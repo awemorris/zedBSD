@@ -1854,6 +1854,16 @@ int layout_map_point(const struct layout_paint_map *map, float x, float y, float
 /* Finds the point a map puts at a place; 0 when there is none. */
 int layout_map_back(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
+/* The map of a box's own transform to its parent's plane, leaving out the chain of a 3D rendering context. */
+int layout_paint_map_own(const struct layout_box *box, struct layout_paint_map *out);
+/* The box whose parent's plane a box's map leads to: the box itself, or the topmost box of the preserve-3d boxes it stands in. */
+const struct layout_box *layout_map_root(const struct layout_box *box);
+/* Tells whether a box is a plane of its own in a 3D rendering context (transformed, inside preserve-3d). */
+int layout_box_in_3d(const struct layout_box *box);
+/* The box whose maps go on from a box's: its parent, or the box above its 3D rendering context for a plane of it. */
+struct layout_box *layout_map_above(const struct layout_box *box);
+/* How far a box's middle is toward the viewer (CSS pixels), in the space of its map's root. */
+float layout_map_depth(const struct layout_box *box);
 int layout_paint_map_plain(const struct layout_box *box, const struct layout_paint_map *map);
 void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);

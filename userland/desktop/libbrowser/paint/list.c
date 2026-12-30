@@ -1695,7 +1695,7 @@ paint_around_begin(
 	count = layout_layer_clips(box, clips, LAYOUT_CLIP_DEPTH);
 	clip = 0;
 	maps = 0;
-	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_above(up)) {
+	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_map_above(up)) {
 		cut = up == box ? own && layout_clip_axes(up) != 0U : clip < count && clips[clip] == up;
 		if (up != box && cut)
 			clip++;
@@ -3038,7 +3038,7 @@ list_groups_close(
 	int clips;
 
 	while (walk->group_depth > 0) {
-		for (up = layer; up != NULL; up = layout_above(up)) {
+		for (up = layer; up != NULL; up = layout_map_above(up)) {
 			if (up == walk->groups[walk->group_depth - 1])
 				break;
 		}
@@ -4085,7 +4085,7 @@ list_layer_groups(
 
 	list_groups_close(walk, layer);
 	count = 0;
-	for (up = layer; up != NULL; up = layout_above(up)) {
+	for (up = layer; up != NULL; up = layout_map_above(up)) {
 		if (!list_effect_grouped(walk, up))
 			continue;
 		for (open = 0; open < walk->group_depth; open++) {
@@ -17365,7 +17365,7 @@ list_filter_scale(
 	scale[1] = 1.0f;
 	offset[0] = 0.0f;
 	offset[1] = 0.0f;
-	for (up = box; up != NULL; up = layered ? layout_above(up) : NULL) {
+	for (up = box; up != NULL; up = layered ? layout_map_above(up) : NULL) {
 		if (!layout_paint_scale(up, &scale_x, &scale_y, &origin_x, &origin_y))
 			continue;
 		scale[0] *= scale_x;
@@ -18049,7 +18049,7 @@ list_layer_opacity(
 
 	/* Each ancestor up to the top. */
 	opacity = 1.0f;
-	for (ancestor = layout_above(layer); ancestor != NULL; ancestor = layout_above(ancestor)) {
+	for (ancestor = layout_map_above(layer); ancestor != NULL; ancestor = layout_map_above(ancestor)) {
 		/* What is in a box that is not seen is not seen either. */
 		if (layout_box_unseen(ancestor))
 			return 0.0f;
@@ -18083,7 +18083,7 @@ list_layer_scale(
 	const struct layout_box *up;
 
 	/* Each ancestor that scales, up to the top. */
-	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
+	for (up = layout_map_above(layer); up != NULL; up = layout_map_above(up)) {
 		list_scale(walk, first, up);
 		if (up == top)
 			break;
@@ -20977,7 +20977,15 @@ list_region_run_of(
 	size_t end;
 	size_t index;
 	int is_context;
+	int preserves;
 	int inside;
+
+	/* A 3D rendering context's planes are listed in order of depth, so its turns do not follow one another: the whole is painted. */
+	for (context = box; context != NULL; context = layout_above(context)) {
+		preserves = css_style_preserves_3d(context->style);
+		if (preserves)
+			return EAGAIN;
+	}
 
 	/* Each context from the box outwards. */
 	from = box;
