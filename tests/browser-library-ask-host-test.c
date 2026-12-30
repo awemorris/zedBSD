@@ -62,6 +62,7 @@ static void expect_changed(struct browser_view *view, uint64_t *visit, const cha
 static void expect_same(struct browser_view *view, uint64_t *visit, const char *what);
 static int make(int threaded, int asks_wanted, const char *page, void *stack_base, struct browser_view **out);
 static void visit_cases(struct browser_view *view);
+static void history_cases(struct browser_view *view);
 static void key_cases(struct browser_view *view, int threaded);
 static void alone_cases(struct browser_view *view);
 
@@ -341,19 +342,41 @@ visit_cases(
 	wait_ms(view, 800);
 	expect_same(view, &visit, "6 the reload of the program");
 
-	/* Back and Forward between documents. */
-	run(view, "location.href='second.html'");
+	/* A title and a scroll. */
+	run(view, "document.title='Other';scrollTo(0,200)");
+	expect_same(view, &visit, "8 a title and a scroll");
+}
+
+/* Back and Forward between documents and within one: the number stays. */
+static void
+history_cases(
+	struct browser_view *view)
+{
+	const char *url;
+	uint64_t visit;
+	size_t length;
+
+	/* Another document, by a click, and Back and Forward between the two. */
+	visit = browser_view_visit(view);
+	click(view, 10, 50);
 	expect_changed(view, &visit, "7 a second document");
 	(void)browser_view_go(view, -1);
 	wait_ms(view, 800);
+	url = browser_view_url(view);
+	length = strlen(url);
+	check(length > 10U && strcmp(url + length - 10U, "plain.html") == 0, "7 Back reached the first document");
 	expect_same(view, &visit, "7 Back to another document");
 	(void)browser_view_go(view, 1);
 	wait_ms(view, 800);
+	url = browser_view_url(view);
+	length = strlen(url);
+	check(length > 11U && strcmp(url + length - 11U, "second.html") == 0, "7 Forward reached the second document");
 	expect_same(view, &visit, "7 Forward to another document");
 
-	/* Back and Forward within a document. */
-	run(view, "location.href='page.html'");
-	expect_changed(view, &visit, "7 a page for a fragment");
+	/* A fragment and Back and Forward within its document. */
+	(void)browser_view_go(view, -1);
+	wait_ms(view, 800);
+	expect_same(view, &visit, "7 Back again");
 	click(view, 10, 10);
 	expect_changed(view, &visit, "7 the fragment");
 	(void)browser_view_go(view, -1);
@@ -362,10 +385,6 @@ visit_cases(
 	(void)browser_view_go(view, 1);
 	wait_ms(view, 800);
 	expect_same(view, &visit, "7 Forward within a document");
-
-	/* A title and a scroll. */
-	run(view, "document.title='Other';scrollTo(0,200)");
-	expect_same(view, &visit, "8 a title and a scroll");
 }
 
 /* The keys that ask for the history and the bookmarks. */
@@ -466,6 +485,14 @@ main(
 			return 1;
 		}
 		visit_cases(view);
+		browser_view_destroy(view);
+
+		error = make(threaded, 1, "plain.html", (void *)stack, &view);
+		if (error != 0) {
+			printf("FAIL (view %d)\n", error);
+			return 1;
+		}
+		history_cases(view);
 		browser_view_destroy(view);
 
 		error = make(threaded, 1, "page.html", (void *)stack, &view);

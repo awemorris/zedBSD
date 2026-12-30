@@ -176,6 +176,7 @@ struct view_snapshot {
 	char *title;
 	size_t history_index;
 	size_t history_count;
+	uint64_t visits;
 	/* How far the history reaches from the entry shown. */
 	struct view_reach reach;
 	/* Whether a reload of the page shown would ask the program to send a POST again. */

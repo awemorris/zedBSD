@@ -445,6 +445,8 @@ struct browser_view {
 	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
+	/* How many times the view came to a new entry of its history (browser_view_visit). */
+	uint64_t visits;
 	layout_unit scroll_y;
 	/* How far the scroll moved with the content it shows, all its life (CSS pixels, browser_view_scroll_held). */
 	double scroll_held;
@@ -1963,8 +1965,17 @@ uint64_t
 browser_view_visit(
 	const struct browser_view *view)
 {
-	(void)view;
-	return 0U;
+	int windowed;
+	const struct view_snapshot *shown;
+
+	/* A view of its own threads: the state it published. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		shown = view_front_snapshot(view);
+		return shown->visits;
+	}
+
+	return view->visits;
 }
 
 /* Stops the page being fetched, if any (the load callback hears BROWSER_LOAD_STOPPED). */
@@ -8229,6 +8240,7 @@ view_fill_snapshot(
 	/* The history, the load, the scroll and the document. */
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
+	snapshot->visits = view->visits;
 	view_history_reach(view, &snapshot->reach);
 	snapshot->resubmits = 0;
 	if (view->callbacks.resubmit != NULL && view->history_index < view->history_count && view->history_post[view->history_index].post != NULL)
@@ -9518,6 +9530,7 @@ view_show_page(
 		view->history_referrer[view->history_count] = referrer_copy;
 		view->history_index = view->history_count;
 		view->history_count++;
+		view->visits++;
 	} else if (step == VIEW_STEP_REPLACE) {
 		/* The replaced step takes the new location; the steps after it stay, and so does a page kept for another step. */
 		for (index = view->kept_count; index > 0; index--) {
@@ -9529,6 +9542,9 @@ view_show_page(
 		view->history[history_index] = history_copy;
 		view->history_referrer[history_index] = referrer_copy;
 		view->history_index = history_index;
+		/* A reload in its place is no new entry. */
+		if (!page->history_reloaded)
+			view->visits++;
 	} else {
 		/* Publishes the destination only after its page has replaced the old one, at the location it arrived at. */
 		free(view->history[history_index]);
@@ -15501,8 +15517,10 @@ view_history_take(
 		return 0;
 	view->history_entries[view->history_index] = bind_window_history_own(view->page->window);
 
-	/* A push ends the steps after this one. */
+	/* A push is a new entry and ends the steps after this one. */
 	pushed = bind_take_history_pushed(view->page->window);
+	if (pushed)
+		view->visits++;
 	if (!pushed || view->history_index + 1U >= view->history_count)
 		return 0;
 	view_history_truncate(view);

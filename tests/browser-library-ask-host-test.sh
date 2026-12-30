@@ -65,12 +65,13 @@ keys = ('<script>var cancelKeys=false;'
         'addEventListener("keydown",function(e){if(cancelKeys)e.preventDefault()});'
         'addEventListener("keyup",function(kev){'
         'if(kev.key.indexOf("eval:")===0)console.log("R "+eval(kev.key.substring(5)))},true);</script>')
+links = ('<a style="top:0" href="#x">fragment</a>'
+         '<a style="top:40px" href="second.html">second</a>'
+         '<input style="top:80px">')
 write("frame.html", "<p>other words</p>")
 write("page.html",
-      '<a style="top:0" href="#x">fragment</a>'
-      '<a style="top:40px" href="second.html">second</a>'
-      '<input style="top:80px">'
-      '<iframe src="http://127.0.0.1:%d/frame.html" style="top:480px;height:40px"></iframe>' % frame_port + keys)
+      links + '<iframe src="http://127.0.0.1:%d/frame.html" style="top:480px;height:40px"></iframe>' % frame_port + keys)
+write("plain.html", links + keys)
 write("second.html", "<title>Second</title><p>second page</p>" + keys)
 write("third.html", "<title>Third</title><p>third page</p>" + keys)
 write("onload.html", '<script>onload=function(){location.replace("third.html")}</script>' + keys)
