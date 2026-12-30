@@ -30,8 +30,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DISPSINK_DEFAULT_W	1920U
-#define DISPSINK_DEFAULT_H	1080U
+/* The window's size once it is no longer maximized, as it is at first without a size asked for. */
+#define DISPSINK_DEFAULT_W	960U
+#define DISPSINK_DEFAULT_H	540U
 #define DISPSINK_POST_OFFER	0x6473706fU
 #define DISPSINK_ADV_POLL_MS	1000
 #define DISPSINK_ADV_RX_BURST	64U
@@ -430,7 +431,6 @@ draw_waiting_screen(
 	float cy;
 	char line1[160];
 	char line2[160];
-	char line3[160];
 
 	if (canvas == NULL || w == 0U || h == 0U)
 		return;
@@ -461,9 +461,10 @@ draw_waiting_screen(
 		(void)kl_text_draw_fit(text, &c, tx, ty + 38, line1, 15U, 0, max_w, DISPSINK_MUTED);
 		snprintf(line2, sizeof(line2), "Verification code: %s", st->fingerprint);
 		(void)kl_text_draw_fit(text, &c, tx, ty + 74, line2, 18U, 1, max_w, DISPSINK_ACCENT);
-		snprintf(line3, sizeof(line3), "Waiting for DisplaySync TV on UDP %u...",
-			 (unsigned)NETDISP_DISCOVERY_PORT);
-		(void)kl_text_draw_fit(text, &c, tx, ty + 114, line3, 14U, 0, max_w, DISPSINK_MUTED);
+
+		/* What to do next, on the other computer; and the way in and out of the full screen, which nothing shows. */
+		(void)kl_text_draw_fit(text, &c, tx, ty + 110, "On the other computer, choose this device in Settings, Display.", 14U, 0, max_w, DISPSINK_MUTED);
+		(void)kl_text_draw_fit(text, &c, tx, ty + 134, "Double-click for the full screen, and again to leave it.", 14U, 0, max_w, DISPSINK_MUTED);
 	}
 	kl_canvas_release(&c);
 	(void)kl_window_present(win, canvas, (size_t)w);
@@ -700,6 +701,7 @@ main(
 	uint32_t win_w;
 	uint32_t win_h;
 	int fullscreen;
+	int maximized;
 	struct dispsink_adv_state adv;
 	struct kl_app_options aopts;
 	struct kl_app *app;
@@ -757,6 +759,11 @@ main(
 	}
 	adv.app = app;
 
+	/* As large as the screen allows, unless a size was asked for. */
+	maximized = 0;
+	if (win_w == DISPSINK_DEFAULT_W && win_h == DISPSINK_DEFAULT_H && !fullscreen)
+		maximized = 1;
+
 	memset(&wopts, 0, sizeof(wopts));
 	wopts.application = "dispsink";
 	wopts.title = "DisplaySync TV";
@@ -771,6 +778,8 @@ main(
 		kl_mutex_destroy(&adv.lock);
 		return 1;
 	}
+	if (maximized)
+		kl_window_set_maximized(win, 1);
 
 	memset(&text, 0, sizeof(text));
 	have_text = (kl_text_open(&text, DISPSINK_FONT_PRIMARY, DISPSINK_FONT_FALLBACK) == 0);
@@ -849,6 +858,16 @@ main(
 					}
 					continue;
 				}
+
+				/* Esc leaves the full screen while nothing is shown (it is the other computer's afterwards). */
+				if (ev.input.kind == KL_WINDOW_KEY &&
+				    ev.input.code == KL_KEY_ESC &&
+				    ev.input.pressed != 0 &&
+				    session == NULL &&
+				    kl_window_fullscreen(win))
+					kl_window_set_fullscreen(win, 0);
+
+				/* A double click turns the full screen over. */
 				if (ev.input.kind == KL_WINDOW_BUTTON &&
 				    ev.input.code == KL_BUTTON_LEFT &&
 				    ev.input.pressed != 0) {
