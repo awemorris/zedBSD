@@ -3712,6 +3712,25 @@ kwl_compose_cursor(
 }
 
 /*
+ * Draws the compositor's arrow alone at the pointer in the pass being
+ * recorded: a recorded window's picture takes it while another client drags
+ * over the window (record-window.c).
+ */
+void
+kwl_compose_arrow(
+	struct kwl_server *server,
+	struct kwl_list *command)
+{
+	/* Where the cursor would be drawn: not before the pointer moved, nor over a bridge that lays its own. */
+	if (server->pointer_unmoved || kwl_bridge_cursor_takes(server))
+		return;
+
+	/* The arrow, its tip at the pointer. */
+	if (server->arrow != NULL)
+		compose_cursor_quad(server, command, server->arrow, NULL, server->pointer_x, server->pointer_y);
+}
+
+/*
  * Returns the image window mode samples for a surface: its GPU buffer's
  * import, or its copy of a wl_shm image; NULL when there is none yet.
  * Every drawing that samples a GPU buffer asks for it here, so the buffer

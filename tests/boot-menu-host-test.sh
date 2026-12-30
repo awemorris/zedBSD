@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds and runs tests/boot-menu-host-test.c against
-# bootloader/common/boot-menu.c, boot-menu-config.c, boot-menu-edits.c and
-# boot-menu-options.c, with the editor, the list and the loader's two parsers
-# they use.
+# bootloader/common/boot-menu.c, boot-menu-config.c, boot-menu-edits.c,
+# boot-menu-options.c, boot-menu-recovery.c and boot-menu-cli.c, with the
+# editor, the list and the loader's two parsers they use.
 #
 #   sh tests/boot-menu-host-test.sh [WORKDIR]
 #
@@ -19,6 +19,7 @@ echo "work directory: $WORK"
 FLAGS="-std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT/include -I$ROOT"
 $CC $FLAGS "$ROOT/bootloader/common/boot-menu.c" "$ROOT/bootloader/common/boot-menu-config.c" \
     "$ROOT/bootloader/common/boot-menu-edits.c" "$ROOT/bootloader/common/boot-menu-options.c" \
+    "$ROOT/bootloader/common/boot-menu-recovery.c" "$ROOT/bootloader/common/boot-menu-cli.c" \
     "$ROOT/bootloader/common/boot-config-edit.c" "$ROOT/bootloader/common/boot-list.c" \
     "$ROOT/bootloader/common/ufs-read.c" "$ROOT/bootloader/uefi/zedbsd-config.c" \
     "$ROOT/bootloader/uefi/root-config.c" "$ROOT/tests/boot-menu-host-test.c" \

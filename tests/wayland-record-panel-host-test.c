@@ -734,6 +734,13 @@ check_window(void)
 	(void)key(TEST_KEY_ENTER);
 	expect(begins == 1U && kwl_record_panel_is_open(), "too small to start");
 
+	/* Too large: the reason, and no start. */
+	window_answer = E2BIG;
+	draw();
+	expect(drawn("This window is too large to record."), "the reason for a large one");
+	(void)key(TEST_KEY_ENTER);
+	expect(begins == 1U && kwl_record_panel_is_open(), "too large to start");
+
 	/* A large window offers its own size. */
 	window_answer = 0;
 	window_extent.width = 2400U;
@@ -750,9 +757,11 @@ check_window(void)
 	expect(begins == 1U, "nothing to start");
 
 	/* Another display is dimmed too, without the panel. */
+	expect(kwl_record_panel_spreads(), "a window's choice is on every display");
 	server->view_output = KWL_PLANE_ANCHOR + 1U;
 	draw();
 	expect(solid_count > 0U && text_count == 0U, "the cover on the other display");
+	expect(solid(97.0f, 97.0f, 406.0f, 3.0f), "and the frame around the window");
 	server->view_output = KWL_PLANE_ANCHOR;
 
 	/* The Screen and Area buttons leave the choice; the Window button asks anew. */
@@ -786,10 +795,21 @@ check_window_count(void)
 	expect(text_count == 1U && text_x[0] == 300 && text_y[0] == 272, "the number");
 	expect(press(200, 200) == 0, "the press goes on");
 
+	/* A window may be on another display, whose pass draws the number there. */
+	expect(kwl_record_panel_spreads(), "a window's count is on every display");
+	server->view_output = KWL_PLANE_ANCHOR + 1U;
+	draw();
+	expect(solid(240.0f, 190.0f, 120.0f, 120.0f) && text_count == 1U, "the number on the other display");
+	server->view_output = KWL_PLANE_ANCHOR;
+	kept_window = NULL;
+	expect(!kwl_record_panel_spreads(), "a screen's count stays on its display");
+	kept_window = window;
+
 	phase = KWL_RECORD_RUNNING;
 	count_number = 0U;
 	draw();
 	expect(solid_count == 0U && text_count == 0U, "nothing drawn while it records");
+	expect(!kwl_record_panel_spreads(), "nothing on the other displays");
 }
 
 /* Tells whether the last frame filled a rectangle. */

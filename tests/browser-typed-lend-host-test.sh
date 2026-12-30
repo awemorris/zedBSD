@@ -17,8 +17,9 @@ mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
 make -f apps/browser/linux/Makefile -j3 CC="${CC:-cc}" MIKUSCAPE_LINUX_BUILD="$build" browser >"$work/make.log" 2>&1 ||
 	{ echo "$name: FAIL (engine build, see $work/make.log)"; exit 1; }
 # The objects libbrowser.so is linked from, as the Makefile's own link command names them.
+# WebGL's objects are left out: they need EGL, and none of the others calls them.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
-    MIKUSCAPE_LINUX_BUILD="$build" browser | grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
+    MIKUSCAPE_LINUX_BUILD="$build" browser | grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/webgl/')
 [ -n "$objects" ] || { echo "$name: FAIL (the engine's objects were not found)"; exit 1; }
 . ./tests/browser-host-heap.sh
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }

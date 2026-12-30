@@ -44,8 +44,6 @@
 #define TEXT_NO_SYSTEM "Choose a system first."
 #define TEXT_LEFT_OUT "Lines of zedbsd.cfg that cannot be used are left out: "
 
-static void config_copy(struct zbl_config *to, const struct zbl_config *from);
-static int config_same(const struct zbl_config *first, const struct zbl_config *second);
 static size_t text_length(const char *string);
 static char lower(char character);
 static int bytes_start(const char *bytes, size_t length, const char *prefix);
@@ -99,7 +97,7 @@ menu_config_init(
 	/* Starts the base from the saved text, or from nothing. */
 	menu->base.size = 0U;
 	if (machine->saved != NULL && machine->saved->size <= ZBL_KERN_CONFIG_FILE_MAX) {
-		config_copy(&menu->base, machine->saved);
+		menu_config_copy(&menu->base, machine->saved);
 		if (!menu->saved_good)
 			base_clean(menu);
 	}
@@ -137,7 +135,7 @@ menu_rebuild(
 		menu->result = NULL;
 
 	/* Starts from a copy of the base with nothing wrong. */
-	config_copy(&menu->made, &menu->base);
+	menu_config_copy(&menu->made, &menu->base);
 	menu->problem = MENU_PROBLEM_NONE;
 	menu->problem_text[0] = '\0';
 	menu->edit_refused = 0;
@@ -160,7 +158,7 @@ menu_rebuild(
 
 		if (refusal != ZBL_CONFIG_OK) {
 			menu->edit_refused = 1;
-			config_copy(&menu->made, &menu->base);
+			menu_config_copy(&menu->made, &menu->base);
 		}
 	}
 
@@ -182,7 +180,7 @@ menu_base_set(
 	const struct zbl_menu_machine *machine;
 
 	/* Takes the text and forgets what was chosen over the old one. */
-	config_copy(&menu->base, base);
+	menu_config_copy(&menu->base, base);
 	choice_clear(&menu->choice);
 	menu->edits_length = 0U;
 	menu->dropped[0] = '\0';
@@ -213,13 +211,13 @@ menu_before_offered(
 	/* Settings equal to the saved ones offer nothing new. */
 	saved = menu->machine->saved;
 	if (saved != NULL) {
-		same = config_same(before, saved);
+		same = menu_config_same(before, saved);
 		if (same)
 			return 0;
 	}
 
 	/* So do settings the menu already starts from. */
-	same = config_same(before, &menu->base);
+	same = menu_config_same(before, &menu->base);
 	if (same)
 		return 0;
 
@@ -807,9 +805,11 @@ menu_choose_data(
 	menu_rebuild(menu);
 }
 
-/* Copies a configuration byte by byte; there is no memcpy here. */
-static void
-config_copy(
+/*
+ * Copies a configuration byte by byte; there is no memcpy here.
+ */
+void
+menu_config_copy(
 	struct zbl_config *to,
 	const struct zbl_config *from)
 {
@@ -823,9 +823,11 @@ config_copy(
 	to->size = from->size;
 }
 
-/* Reports whether two configurations are the same byte for byte. */
-static int
-config_same(
+/*
+ * Reports whether two configurations are the same byte for byte.
+ */
+int
+menu_config_same(
 	const struct zbl_config *first,
 	const struct zbl_config *second)
 {
