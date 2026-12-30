@@ -546,7 +546,11 @@ frame_threads_walk(
 
 		/* Ends the frame of another agent the iframe shows. */
 		if (element != NULL && !resume && element->frame_remote != NULL && page->frame_calls->remote_close != NULL) {
-			/* A frame of another agent is not kept: the iframe loads its source again when the page is shown again. */
+			/*
+			 * A frame of another agent is not kept: the iframe loads its source again when the page is shown again,
+			 * which is no step of the page's history.
+			 */
+			bind_session_abandon(element);
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;

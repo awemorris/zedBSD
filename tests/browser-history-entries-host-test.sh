@@ -251,6 +251,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 page += EARLY % ''
             self.answer(page)
             return
+        # A page with a frame of another site, which has an agent of its own in a view of its own threads.
+        if path == '/framed':
+            self.answer(full('first') + '<iframe src="http://localhost:%d/inner"></iframe>' % second.server_port)
+            return
+        if path == '/inner':
+            self.answer('<!DOCTYPE html><p>inner')
+            return
         if path == '/reloader':
             self.answer(RELOADER)
             return
@@ -333,6 +340,8 @@ check across n,p,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowRight
 # The page before is left at its last entry; there is nothing before its first.
 check before p,n,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowRight,z "$read1,second script null - 3,first shown one ?one 3,first popstate null - 3,first popstate one ?one 3,second shown null - 3"
 
+# The frame of another site of a kept page loads again as the page is shown, which is no new step: Forward still goes on.
+check framed n,z,alt+ArrowLeft,z,alt+ArrowRight,z,alt+ArrowLeft,z "$read1,second script null - 2,first shown null - 2,second shown null - 2,first shown null - 2" /framed
 
 # A kept page left at its third entry is shown, then goes to the first.
 check go3_kept a,p,q,n,g,z,f,z "$read1,second script null - 4,first shown two ?two 4,first popstate zero - 4,first popstate one ?one 4"
