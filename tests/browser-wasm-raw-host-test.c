@@ -42,6 +42,11 @@
 #define TEST_GLOBALS		5U
 #define TEST_REFERENCE_GLOBAL	4U
 
+/* The tables of an instance, of functions then of references, and the items each may hold; the segments. */
+#define TEST_TABLES		2U
+#define TEST_TABLE_ITEMS	4U
+#define TEST_SEGMENTS		2U
+
 /* The bytes of each of the two buffers the memory may be. */
 #define TEST_MEMORY_BYTES	(2U * 65536U)
 
@@ -56,6 +61,13 @@
 #define TEST_HOST_COMPARE	5U
 #define TEST_HOST_STOP		6U
 
+/* The pinned values of functions: the cases take them in turn, but for the last four, which serve as scratch. */
+#define TEST_SLOTS		256U
+#define TEST_SLOT_STUB		(TEST_SLOTS - 1U)
+#define TEST_SLOT_REFUSED	(TEST_SLOTS - 2U)
+#define TEST_SLOT_INSTANCE	(TEST_SLOTS - 3U)
+#define TEST_SLOT_MUTANT	(TEST_SLOTS - 4U)
+
 /* The units a lazy function may be compiled from. */
 #define TEST_LAZY_MODELS	8U
 
@@ -65,9 +77,17 @@
 /* The shape of a function of numbers only. */
 #define TEST_NUMBERS(parameters, results)	VM_RAW_SHAPE((parameters), (results), 0, 0)
 
+/* A table of this test: the loop's part, then its items. */
+struct test_table {
+	struct vm_raw_table raw;
+	vm_value items[TEST_TABLE_ITEMS];
+};
+
 /* An instance of this test: the loop's part, then the tables and the globals it owns. */
 struct test_instance {
 	struct vm_raw_instance raw;
+	vm_value table_values[TEST_TABLES];
+	struct vm_raw_table *tables[TEST_TABLES];
 	vm_value functions[TEST_FUNCTIONS];
 	uint64_t *globals[TEST_GLOBALS];
 	uint64_t values[TEST_GLOBALS];
@@ -96,7 +116,7 @@ static unsigned char test_memory[TEST_MEMORY_BYTES];
 static unsigned char test_memory_grown[TEST_MEMORY_BYTES];
 
 /* The values of the functions the test calls from C, and the references it passes and receives, pinned. */
-static vm_value test_slots[64];
+static vm_value test_slots[TEST_SLOTS];
 static unsigned test_slot_count;
 static vm_value test_arguments[4];
 static vm_value test_results[4];
@@ -117,6 +137,11 @@ static struct vm_code test_lazy_models[TEST_LAZY_MODELS];
 static uint32_t *test_lazy_words[TEST_LAZY_MODELS];
 static int test_ready_collects;
 
+/* The first instance's tables, the words the host last saw, and the value of a global of references. */
+static struct test_table *test_tables_of[TEST_TABLES];
+static uint32_t test_seen_words[4];
+static vm_value test_global_reference;
+
 /* The task of the running call, which a host function may ask to end. */
 static uint32_t test_task;
 
@@ -130,8 +155,8 @@ static uint32_t test_position_count;
 static int test_position_line;
 
 /* The valid units made for the first instance, whose words and counts the mutation pass changes. */
-static struct vm_code test_models[256];
-static uint32_t *test_model_words[256];
+static struct vm_code test_models[512];
+static uint32_t *test_model_words[512];
 static unsigned test_model_count;
 
 static void test_check(int condition, const char *name, const char *what);
@@ -193,12 +218,41 @@ static void test_recursion(void);
 static void test_exits(void);
 static void test_mutant(const struct vm_code *model, unsigned *made, unsigned *other);
 static void test_mutations(void);
+static void test_table_visit(struct vm_visitor *visitor, struct vm_cell *cell);
+static uint64_t test_f32(float value);
+static uint64_t test_f64(double value);
+static uint64_t test_step(uint32_t op, uint64_t left, uint64_t right, int *trap);
+static void test_floats(void);
+static void test_remainders(void);
+static int test_bulk_step(uint32_t op, uint64_t to, uint64_t second, uint64_t length);
+static void test_fill_places(void);
+static int test_memory_is(unsigned first, unsigned count, unsigned value, unsigned step);
+static void test_bulk(void);
+static void test_reference_values(void);
+static void test_tables(void);
+static void test_set_item(uint32_t index, vm_value item);
+static vm_value *test_caller(uint32_t type, uint32_t parameters);
+static void test_indirect(void);
+static void test_host_one(uint32_t op, uint32_t a, const uint32_t *words, uint32_t count);
+static void test_host_group(void);
+static void test_new_refusals(void);
+static void test_every_operation(void);
 static void *test_requester(void *context);
+static vm_value *test_slot(void);
 
 /* The host of this test's instances. */
 static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
 
-/* The class of the instance's body: it traces the functions. */
+/* The class of a table's body: it traces the items. */
+static const struct vm_native_class test_table_class = {
+	{ "wasm-raw-test-table", test_table_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+
+/* The class of the instance's body: it traces the tables and the functions. */
 static const struct vm_native_class test_class = {
 	{ "wasm-raw-test-instance", test_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
 	NULL,
@@ -237,6 +291,12 @@ main(
 	test_memory_object.size = 64U;
 	test_instance = test_instance_new(&test_instance_slot);
 	test_other = test_instance_new(&test_other_slot);
+
+	/* The value of the global of references. */
+	test_global_reference = VM_VALUE_NULL;
+	status = vm_pin_global(test_heap, &test_global_reference);
+	if (status != 0)
+		return 2;
 
 	/* The lazy entry's, the function values' and the references' slots. */
 	test_lazy_value = VM_VALUE_EMPTY;
@@ -292,6 +352,24 @@ main(
 	test_recursion();
 	alarm(TEST_CASE_SECONDS);
 	test_exits();
+	alarm(TEST_CASE_SECONDS);
+	test_floats();
+	alarm(TEST_CASE_SECONDS);
+	test_remainders();
+	alarm(TEST_CASE_SECONDS);
+	test_bulk();
+	alarm(TEST_CASE_SECONDS);
+	test_reference_values();
+	alarm(TEST_CASE_SECONDS);
+	test_tables();
+	alarm(TEST_CASE_SECONDS);
+	test_indirect();
+	alarm(TEST_CASE_SECONDS);
+	test_host_group();
+	alarm(TEST_CASE_SECONDS);
+	test_new_refusals();
+	alarm(TEST_CASE_SECONDS);
+	test_every_operation();
 	alarm(TEST_CASE_SECONDS);
 	test_mutations();
 	alarm(0);
@@ -371,10 +449,10 @@ test_function(
 	slot = &test_instance_slot;
 	if (instance == &test_other->raw)
 		slot = &test_other_slot;
-	status = vm_raw_function_new(realm, slot, index, index, &test_slots[63]);
+	status = vm_raw_function_new(realm, slot, index, index, &test_slots[TEST_SLOT_STUB]);
 	if (status != 0)
 		return status;
-	vm_native_write(test_heap, &instance->native, &instance->functions[index], test_slots[63]);
+	vm_native_write(test_heap, &instance->native, &instance->functions[index], test_slots[TEST_SLOT_STUB]);
 	return 0;
 }
 
@@ -417,6 +495,28 @@ test_operation(
 	int status;
 
 	test_operation_calls++;
+	memcpy(test_seen_words, words, (size_t)vm_raw_ops[words[0] & 0xFFFFU].words * sizeof(uint32_t));
+
+	/* A global of references passes through the host, the other table and segment instructions only reach it. */
+	switch (words[0] & 0xFFFFU) {
+	case VM_RAW_GLOBAL_GET_REF:
+		registers[words[0] >> 16] = test_global_reference;
+		return 0;
+	case VM_RAW_GLOBAL_SET_REF:
+		test_global_reference = registers[words[0] >> 16];
+		return 0;
+	case VM_RAW_MEMORY_INIT:
+	case VM_RAW_DATA_DROP:
+	case VM_RAW_TABLE_SET:
+	case VM_RAW_TABLE_GROW:
+	case VM_RAW_TABLE_FILL:
+	case VM_RAW_TABLE_COPY:
+	case VM_RAW_TABLE_INIT:
+	case VM_RAW_ELEM_DROP:
+		return 0;
+	default:
+		break;
+	}
 
 	/* The memory moves to the other buffer, which is longer: the old size in pages. */
 	if ((words[0] & 0xFFFFU) == VM_RAW_MEMORY_GROW) {
@@ -478,7 +578,20 @@ test_visit(
 	struct test_instance *instance;
 
 	instance = (struct test_instance *)(void *)cell;
+	vm_visit_values(visitor, instance->table_values, TEST_TABLES);
 	vm_visit_values(visitor, instance->functions, TEST_FUNCTIONS);
+}
+
+/* Traces the items of a table's body. */
+static void
+test_table_visit(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct test_table *table;
+
+	table = (struct test_table *)(void *)cell;
+	vm_visit_values(visitor, table->items, TEST_TABLE_ITEMS);
 }
 
 /* Makes an instance's body, kept by a pinned slot, with the shared memory. */
@@ -487,8 +600,11 @@ test_instance_new(
 	vm_value *slot)
 {
 	struct vm_native *native;
+	struct vm_native *made;
 	struct test_instance *instance;
+	struct test_table *table;
 	unsigned index;
+	unsigned item;
 	int status;
 
 	native = vm_native_new(test_heap, &test_class, sizeof(struct test_instance));
@@ -508,6 +624,26 @@ test_instance_new(
 	for (index = 0; index < TEST_GLOBALS; index++)
 		instance->globals[index] = &instance->values[index];
 	instance->globals[TEST_REFERENCE_GLOBAL] = NULL;
+
+	/* A table of 4 functions and one of 3 references, all null. */
+	for (index = 0; index < TEST_TABLES; index++) {
+		made = vm_native_new(test_heap, &test_table_class, sizeof(struct test_table));
+		if (made == NULL)
+			exit(2);
+		table = (struct test_table *)(void *)made;
+		table->raw.items = table->items;
+		table->raw.count = TEST_TABLE_ITEMS - index;
+		for (item = 0; item < TEST_TABLE_ITEMS; item++)
+			table->items[item] = VM_VALUE_NULL;
+		vm_native_write(test_heap, &instance->raw.native, &instance->table_values[index], vm_value_cell(made));
+		instance->tables[index] = &table->raw;
+		if (slot == &test_instance_slot)
+			test_tables_of[index] = table;
+	}
+	instance->raw.tables = instance->tables;
+	instance->raw.table_count = TEST_TABLES;
+	instance->raw.element_count = TEST_SEGMENTS;
+	instance->raw.data_count = TEST_SEGMENTS;
 	return instance;
 }
 
@@ -694,7 +830,7 @@ test_make_in(
 	uint32_t bad;
 	int status;
 
-	slot = &test_slots[test_slot_count++];
+	slot = test_slot();
 	status = vm_raw_function_new(test_realm, instance, 1U, 0U, slot);
 	if (status != 0)
 		exit(2);
@@ -906,7 +1042,7 @@ test_refused_in(
 	instance_slot = &test_instance_slot;
 	if (instance == test_other)
 		instance_slot = &test_other_slot;
-	slot = &test_slots[62];
+	slot = &test_slots[TEST_SLOT_REFUSED];
 	error = vm_raw_function_new(test_realm, instance_slot, 1U, 0U, slot);
 	if (error != 0)
 		exit(2);
@@ -1209,7 +1345,7 @@ test_making(
 	test_check(error == EINVAL, "making create", "vm_code_create refuses it");
 
 	/* A stub is a function's, with the shape no call matches. */
-	slot = &test_slots[test_slot_count++];
+	slot = test_slot();
 	error = vm_raw_function_new(test_realm, &test_instance_slot, 7U, 3U, slot);
 	test_check(error == 0, "making new", "a function is made");
 	stub = vm_function_fixed_part(*slot)->code;
@@ -1230,8 +1366,8 @@ test_making(
 	/* What is no function of WebAssembly's is EINVAL, and so is an instance that is no cell. */
 	error = vm_raw_function_fill(test_heap, VM_VALUE_NULL, &model, &bad);
 	test_check(error == EINVAL, "making value", "null is no function");
-	test_slots[61] = VM_VALUE_NULL;
-	error = vm_raw_function_new(test_realm, &test_slots[61], 1U, 0U, &test_slots[60]);
+	test_slots[TEST_SLOT_INSTANCE] = VM_VALUE_NULL;
+	error = vm_raw_function_new(test_realm, &test_slots[TEST_SLOT_INSTANCE], 1U, 0U, &test_slots[TEST_SLOT_MUTANT]);
 	test_check(error == EINVAL, "making instance", "an instance that is no cell is EINVAL");
 }
 
@@ -1529,7 +1665,7 @@ test_stubs(
 	test_check(status == 0 && results[0] == 42 && test_function_calls == 1U && test_ready_calls == 1U, "row 5 empty", "filled and compiled once");
 
 	/* A stub already there is compiled only. */
-	stub = &test_slots[test_slot_count++];
+	stub = test_slot();
 	status = vm_raw_function_new(test_realm, &test_instance_slot, 6U, 6U, stub);
 	if (status != 0)
 		exit(2);
@@ -1544,7 +1680,7 @@ test_stubs(
 	test_check(status == 0 && results[0] == 42 && test_function_calls == 0U && test_ready_calls == 1U, "row 5 stub", "the stub is compiled");
 
 	/* A call from C compiles a stub too. */
-	stub = &test_slots[test_slot_count++];
+	stub = test_slot();
 	status = vm_raw_function_new(test_realm, &test_instance_slot, 1U, 1U, stub);
 	if (status != 0)
 		exit(2);
@@ -1579,7 +1715,7 @@ test_stubs(
 	caller = test_make_numbers(2, 2, 1);
 	status = test_run(*caller, args, 2, results, 1);
 	test_check(status == EINVAL, "row 6 call", "another shape after compiling is EINVAL");
-	stub = &test_slots[test_slot_count++];
+	stub = test_slot();
 	status = vm_raw_function_new(test_realm, &test_instance_slot, 2U, 2U, stub);
 	if (status != 0)
 		exit(2);
@@ -1587,7 +1723,7 @@ test_stubs(
 	test_check(status == EINVAL, "row 6 from C", "another shape from C is EINVAL");
 
 	/* The host's failure ends the run. */
-	stub = &test_slots[test_slot_count++];
+	stub = test_slot();
 	status = vm_raw_function_new(test_realm, &test_instance_slot, 3U, 3U, stub);
 	if (status != 0)
 		exit(2);
@@ -1710,6 +1846,8 @@ test_expect(
 		if (signed_right == 0) {
 			*traps = 1;
 			*reason = VM_RAW_TRAP_DIVIDE;
+			if (kind == VM_RAW_I32_REM_S - VM_RAW_I32_ADD)
+				*reason = VM_RAW_TRAP_REMAINDER;
 			return 0;
 		}
 		quotient = signed_left / signed_right;
@@ -1727,6 +1865,8 @@ test_expect(
 		if (right == 0) {
 			*traps = 1;
 			*reason = VM_RAW_TRAP_DIVIDE;
+			if (kind == VM_RAW_I32_REM_U - VM_RAW_I32_ADD)
+				*reason = VM_RAW_TRAP_REMAINDER;
 			return 0;
 		}
 		if (kind == VM_RAW_I32_DIV_U - VM_RAW_I32_ADD)
@@ -2408,6 +2548,859 @@ test_throwing(
 	test_clear_exception();
 }
 
+/* The bits of an f32. */
+static uint64_t
+test_f32(
+	float value)
+{
+	uint32_t bits;
+
+	memcpy(&bits, &value, sizeof(bits));
+	return bits;
+}
+
+/* The bits of an f64. */
+static uint64_t
+test_f64(
+	double value)
+{
+	uint64_t bits;
+
+	memcpy(&bits, &value, sizeof(bits));
+	return bits;
+}
+
+/* Runs one instruction of two operands through the loop and tells its result, or its trap (-1 in *trap for none). */
+static uint64_t
+test_step(
+	uint32_t op,
+	uint64_t left,
+	uint64_t right,
+	int *trap)
+{
+	uint64_t args[2];
+	uint64_t results[1];
+	const char *operands;
+	vm_value *function;
+	unsigned slot_mark;
+	int status;
+
+	slot_mark = test_slot_count;
+	test_begin();
+	operands = vm_raw_ops[op].operands;
+	if (strcmp(operands, "d rr") == 0)
+		test_binary(op, 2, 0, 1);
+	else
+		test_unary(op, 2, 0);
+	test_return(2);
+	function = test_make_numbers(3, 2, 1);
+	args[0] = left;
+	args[1] = right;
+	results[0] = 0;
+	test_last_trap = -1;
+	status = test_run(*function, args, 2, results, 1);
+	if (status == VM_THROWN)
+		test_clear_exception();
+	*trap = test_last_trap;
+	test_check(status == 0 || status == VM_THROWN, "float run", vm_raw_ops[op].name);
+	test_slot_count = slot_mark;
+	return results[0];
+}
+
+/* The loop runs each float operation and conversion, on inputs that tell the operations apart. */
+static void
+test_floats(
+	void)
+{
+	struct test_case {
+		uint32_t op;
+		uint64_t left;
+		uint64_t right;
+		uint64_t expected;
+	};
+	static struct test_case cases[80];
+	unsigned count;
+	unsigned index;
+	uint64_t result;
+	int trap;
+
+	count = 0;
+#define TEST_F(operation, a, b, c) \
+	do { \
+		cases[count].op = (operation); \
+		cases[count].left = (a); \
+		cases[count].right = (b); \
+		cases[count].expected = (c); \
+		count++; \
+	} while (0)
+
+	/* 2.5 and -4: each binary and comparison gives another value. */
+	TEST_F(VM_RAW_F32_ADD, test_f32(2.5f), test_f32(-4.0f), test_f32(-1.5f));
+	TEST_F(VM_RAW_F32_SUB, test_f32(2.5f), test_f32(-4.0f), test_f32(6.5f));
+	TEST_F(VM_RAW_F32_MUL, test_f32(2.5f), test_f32(-4.0f), test_f32(-10.0f));
+	TEST_F(VM_RAW_F32_DIV, test_f32(2.5f), test_f32(-4.0f), test_f32(-0.625f));
+	TEST_F(VM_RAW_F32_MIN, test_f32(2.5f), test_f32(-4.0f), test_f32(-4.0f));
+	TEST_F(VM_RAW_F32_MAX, test_f32(2.5f), test_f32(-4.0f), test_f32(2.5f));
+	TEST_F(VM_RAW_F32_COPYSIGN, test_f32(2.5f), test_f32(-4.0f), test_f32(-2.5f));
+	TEST_F(VM_RAW_F32_EQ, test_f32(2.5f), test_f32(2.5f), 1);
+	TEST_F(VM_RAW_F32_NE, test_f32(2.5f), test_f32(2.5f), 0);
+	TEST_F(VM_RAW_F32_LT, test_f32(-4.0f), test_f32(2.5f), 1);
+	TEST_F(VM_RAW_F32_GT, test_f32(-4.0f), test_f32(2.5f), 0);
+	TEST_F(VM_RAW_F32_LE, test_f32(2.5f), test_f32(2.5f), 1);
+	TEST_F(VM_RAW_F32_GE, test_f32(-4.0f), test_f32(2.5f), 0);
+	TEST_F(VM_RAW_F64_ADD, test_f64(2.5), test_f64(-4.0), test_f64(-1.5));
+	TEST_F(VM_RAW_F64_SUB, test_f64(2.5), test_f64(-4.0), test_f64(6.5));
+	TEST_F(VM_RAW_F64_MUL, test_f64(2.5), test_f64(-4.0), test_f64(-10.0));
+	TEST_F(VM_RAW_F64_DIV, test_f64(2.5), test_f64(-4.0), test_f64(-0.625));
+	TEST_F(VM_RAW_F64_MIN, test_f64(2.5), test_f64(-4.0), test_f64(-4.0));
+	TEST_F(VM_RAW_F64_MAX, test_f64(2.5), test_f64(-4.0), test_f64(2.5));
+	TEST_F(VM_RAW_F64_COPYSIGN, test_f64(2.5), test_f64(-4.0), test_f64(-2.5));
+	TEST_F(VM_RAW_F64_EQ, test_f64(2.5), test_f64(2.5), 1);
+	TEST_F(VM_RAW_F64_NE, test_f64(2.5), test_f64(2.5), 0);
+	TEST_F(VM_RAW_F64_LT, test_f64(-4.0), test_f64(2.5), 1);
+	TEST_F(VM_RAW_F64_GT, test_f64(-4.0), test_f64(2.5), 0);
+	TEST_F(VM_RAW_F64_LE, test_f64(2.5), test_f64(2.5), 1);
+	TEST_F(VM_RAW_F64_GE, test_f64(-4.0), test_f64(2.5), 0);
+
+	/* The unary ones. */
+	TEST_F(VM_RAW_F32_ABS, test_f32(-2.5f), 0, test_f32(2.5f));
+	TEST_F(VM_RAW_F32_NEG, test_f32(2.5f), 0, test_f32(-2.5f));
+	TEST_F(VM_RAW_F32_CEIL, test_f32(-2.5f), 0, test_f32(-2.0f));
+	TEST_F(VM_RAW_F32_FLOOR, test_f32(-2.5f), 0, test_f32(-3.0f));
+	TEST_F(VM_RAW_F32_TRUNC, test_f32(-2.7f), 0, test_f32(-2.0f));
+	TEST_F(VM_RAW_F32_NEAREST, test_f32(-2.5f), 0, test_f32(-2.0f));
+	TEST_F(VM_RAW_F32_SQRT, test_f32(6.25f), 0, test_f32(2.5f));
+	TEST_F(VM_RAW_F64_ABS, test_f64(-2.5), 0, test_f64(2.5));
+	TEST_F(VM_RAW_F64_NEG, test_f64(2.5), 0, test_f64(-2.5));
+	TEST_F(VM_RAW_F64_CEIL, test_f64(-2.5), 0, test_f64(-2.0));
+	TEST_F(VM_RAW_F64_FLOOR, test_f64(-2.5), 0, test_f64(-3.0));
+	TEST_F(VM_RAW_F64_TRUNC, test_f64(-2.7), 0, test_f64(-2.0));
+	TEST_F(VM_RAW_F64_NEAREST, test_f64(-2.5), 0, test_f64(-2.0));
+	TEST_F(VM_RAW_F64_SQRT, test_f64(6.25), 0, test_f64(2.5));
+
+	/* The truncations: a negative number for the signed, one past the signed range for the unsigned. */
+	TEST_F(VM_RAW_I32_TRUNC_F32_S, test_f32(-7.9f), 0, 0xFFFFFFF9ULL);
+	TEST_F(VM_RAW_I32_TRUNC_F32_U, test_f32(3000000000.0f), 0, 3000000000ULL);
+	TEST_F(VM_RAW_I32_TRUNC_F64_S, test_f64(-7.9), 0, 0xFFFFFFF9ULL);
+	TEST_F(VM_RAW_I32_TRUNC_F64_U, test_f64(3000000000.5), 0, 3000000000ULL);
+	TEST_F(VM_RAW_I64_TRUNC_F32_S, test_f32(-7.9f), 0, 0xFFFFFFFFFFFFFFF9ULL);
+	TEST_F(VM_RAW_I64_TRUNC_F32_U, test_f32(9223372036854775808.0f), 0, 0x8000000000000000ULL);
+	TEST_F(VM_RAW_I64_TRUNC_F64_S, test_f64(-7.9), 0, 0xFFFFFFFFFFFFFFF9ULL);
+	TEST_F(VM_RAW_I64_TRUNC_F64_U, test_f64(1e19), 0, 10000000000000000000ULL);
+	TEST_F(VM_RAW_I32_TRUNC_SAT_F32_S, test_f32(-1e30f), 0, 0x80000000ULL);
+	TEST_F(VM_RAW_I32_TRUNC_SAT_F32_U, test_f32(1e30f), 0, 0xFFFFFFFFULL);
+	TEST_F(VM_RAW_I32_TRUNC_SAT_F64_S, test_f64(1e30), 0, 0x7FFFFFFFULL);
+	TEST_F(VM_RAW_I32_TRUNC_SAT_F64_U, test_f64(-7.9), 0, 0ULL);
+	TEST_F(VM_RAW_I64_TRUNC_SAT_F32_S, test_f32(-1e30f), 0, 0x8000000000000000ULL);
+	TEST_F(VM_RAW_I64_TRUNC_SAT_F32_U, test_f32(1e30f), 0, 0xFFFFFFFFFFFFFFFFULL);
+	TEST_F(VM_RAW_I64_TRUNC_SAT_F64_S, test_f64(1e30), 0, 0x7FFFFFFFFFFFFFFFULL);
+	TEST_F(VM_RAW_I64_TRUNC_SAT_F64_U, test_f64(-7.9), 0, 0ULL);
+
+	/* From integers, and between the formats; -3 as an unsigned i32 is 4294967293. */
+	TEST_F(VM_RAW_F32_CONVERT_I32_S, 0xFFFFFFFDULL, 0, test_f32(-3.0f));
+	TEST_F(VM_RAW_F32_CONVERT_I32_U, 0xFFFFFFFDULL, 0, test_f32(4294967296.0f));
+	TEST_F(VM_RAW_F32_CONVERT_I64_S, 0xFFFFFFFFFFFFFFFDULL, 0, test_f32(-3.0f));
+	TEST_F(VM_RAW_F32_CONVERT_I64_U, 0xFFFFFFFFFFFFFFFDULL, 0, test_f32(18446744073709551616.0f));
+	TEST_F(VM_RAW_F64_CONVERT_I32_S, 0xFFFFFFFDULL, 0, test_f64(-3.0));
+	TEST_F(VM_RAW_F64_CONVERT_I32_U, 0xFFFFFFFDULL, 0, test_f64(4294967293.0));
+	TEST_F(VM_RAW_F64_CONVERT_I64_S, 0xFFFFFFFFFFFFFFFDULL, 0, test_f64(-3.0));
+	TEST_F(VM_RAW_F64_CONVERT_I64_U, 0xFFFFFFFFFFFFFFFDULL, 0, test_f64(18446744073709551616.0));
+	TEST_F(VM_RAW_F32_DEMOTE_F64, test_f64(1.5), 0, test_f32(1.5f));
+	TEST_F(VM_RAW_F64_PROMOTE_F32, test_f32(1.5f), 0, test_f64(1.5));
+#undef TEST_F
+
+	for (index = 0; index < count; index++) {
+		result = test_step(cases[index].op, cases[index].left, cases[index].right, &trap);
+		test_check(trap == -1 && result == cases[index].expected, "float", vm_raw_ops[cases[index].op].name);
+	}
+
+	/* A truncation that does not fit traps; a signaling NaN stays signaling through a move. */
+	(void)test_step(VM_RAW_I32_TRUNC_F64_S, test_f64(2147483648.0), 0, &trap);
+	test_check(trap == VM_RAW_TRAP_CONVERSION, "float trap", "i32.trunc_f64_s of 2^31");
+	(void)test_step(VM_RAW_I64_TRUNC_F32_U, 0x7FC00000ULL, 0, &trap);
+	test_check(trap == VM_RAW_TRAP_CONVERSION, "float trap", "i64.trunc_f32_u of a NaN");
+	result = test_step(VM_RAW_MOVE, 0x7FA00001ULL, 0, &trap);
+	test_check(result == 0x7FA00001ULL, "float bits", "a move keeps a signaling NaN");
+	test_row("ops row 1", "the loop runs every float operation and conversion");
+}
+
+/* Row 12: a remainder by zero traps with a reason of its own. */
+static void
+test_remainders(
+	void)
+{
+	static const uint32_t ops[] = { VM_RAW_I32_REM_S, VM_RAW_I32_REM_U, VM_RAW_I64_REM_S, VM_RAW_I64_REM_U };
+	unsigned index;
+	int trap;
+
+	for (index = 0; index < 4U; index++) {
+		(void)test_step(ops[index], 7, 0, &trap);
+		test_check(trap == VM_RAW_TRAP_REMAINDER, "row 12", vm_raw_ops[ops[index]].name);
+	}
+	(void)test_step(VM_RAW_I32_DIV_S, 7, 0, &trap);
+	test_check(trap == VM_RAW_TRAP_DIVIDE, "row 12", "a division by zero is another reason");
+	test_row("ops row 12", "a remainder by zero has its own reason");
+}
+
+/* Runs memory.copy or memory.fill and tells the trap (-1 for none). */
+static int
+test_bulk_step(
+	uint32_t op,
+	uint64_t to,
+	uint64_t second,
+	uint64_t length)
+{
+	uint64_t args[3];
+	uint64_t results[1];
+	vm_value *function;
+	unsigned slot_mark;
+	int status;
+
+	slot_mark = test_slot_count;
+	test_begin();
+	test_two(op, 0, VM_RAW_WORD(1, 2));
+	test_return(0);
+	function = test_make_numbers(3, 3, 0);
+	args[0] = to;
+	args[1] = second;
+	args[2] = length;
+	test_last_trap = -1;
+	status = test_run(*function, args, 3, results, 0);
+	if (status == VM_THROWN)
+		test_clear_exception();
+	test_slot_count = slot_mark;
+	if (status != 0 && status != VM_THROWN)
+		return -2;
+	return test_last_trap;
+}
+
+/* Fills the memory's 64 bytes with their places. */
+static void
+test_fill_places(
+	void)
+{
+	unsigned at;
+
+	for (at = 0; at < 64U; at++)
+		test_memory[at] = (unsigned char)at;
+}
+
+/* Whether the memory's 64 bytes are their places, but count from first hold value plus step times their rank. */
+static int
+test_memory_is(
+	unsigned first,
+	unsigned count,
+	unsigned value,
+	unsigned step)
+{
+	unsigned at;
+	unsigned expected;
+
+	for (at = 0; at < 64U; at++) {
+		expected = at;
+		if (at >= first && at < first + count)
+			expected = value + step * (at - first);
+		if (test_memory[at] != (unsigned char)expected)
+			return 0;
+	}
+	return 1;
+}
+
+/* Row 13: memory.copy and memory.fill. */
+static void
+test_bulk(
+	void)
+{
+	static const uint32_t ops[] = { VM_RAW_MEMORY_COPY, VM_RAW_MEMORY_FILL };
+	unsigned index;
+	int trap;
+
+	test_memory_object.bytes = test_memory;
+	test_memory_object.size = 64U;
+
+	/* Overlapping runs, forwards and backwards. */
+	test_fill_places();
+	trap = test_bulk_step(VM_RAW_MEMORY_COPY, 4, 0, 8);
+	test_check(trap == -1 && test_memory_is(4, 8, 0, 1), "row 13 copy", "a copy onto bytes it reads, above");
+	test_fill_places();
+	trap = test_bulk_step(VM_RAW_MEMORY_COPY, 0, 4, 8);
+	test_check(trap == -1 && test_memory_is(0, 8, 4, 1), "row 13 copy", "a copy onto bytes it reads, below");
+	test_fill_places();
+	trap = test_bulk_step(VM_RAW_MEMORY_FILL, 2, 0x1AB, 5);
+	test_check(trap == -1 && test_memory_is(2, 5, 0xAB, 0), "row 13 fill", "the low byte of the value");
+
+	/* Out of the memory, nothing is written. */
+	test_fill_places();
+	trap = test_bulk_step(VM_RAW_MEMORY_COPY, 60, 0, 8);
+	test_check(trap == VM_RAW_TRAP_MEMORY && test_memory_is(0, 0, 0, 0), "row 13 copy", "past the end where to");
+	trap = test_bulk_step(VM_RAW_MEMORY_COPY, 0, 60, 8);
+	test_check(trap == VM_RAW_TRAP_MEMORY && test_memory_is(0, 0, 0, 0), "row 13 copy", "past the end where from");
+	trap = test_bulk_step(VM_RAW_MEMORY_FILL, 60, 1, 8);
+	test_check(trap == VM_RAW_TRAP_MEMORY && test_memory_is(0, 0, 0, 0), "row 13 fill", "past the end");
+	trap = test_bulk_step(VM_RAW_MEMORY_COPY, 0xFFFFFFFFU, 0, 0xFFFFFFFFU);
+	test_check(trap == VM_RAW_TRAP_MEMORY, "row 13 copy", "the sum does not wrap");
+
+	/* No bytes: the start at the end is right, past it is not. */
+	for (index = 0; index < 2U; index++) {
+		trap = test_bulk_step(ops[index], 64, 0, 0);
+		test_check(trap == -1, "row 13 empty", vm_raw_ops[ops[index]].name);
+		trap = test_bulk_step(ops[index], 65, 0, 0);
+		test_check(trap == VM_RAW_TRAP_MEMORY, "row 13 empty past", vm_raw_ops[ops[index]].name);
+	}
+	trap = test_bulk_step(VM_RAW_MEMORY_COPY, 0, 65, 0);
+	test_check(trap == VM_RAW_TRAP_MEMORY, "row 13 empty past", "the source past the end");
+
+	/* A memory of no bytes. */
+	test_instance->raw.memory = &vm_raw_no_memory;
+	trap = test_bulk_step(VM_RAW_MEMORY_COPY, 0, 0, 0);
+	test_check(trap == -1, "row 13 no memory", "a copy of no bytes");
+	trap = test_bulk_step(VM_RAW_MEMORY_FILL, 0, 0, 1);
+	test_check(trap == VM_RAW_TRAP_MEMORY, "row 13 no memory", "a fill of one byte");
+	test_instance->raw.memory = &test_memory_object;
+	test_row("ops row 13", "memory.copy and memory.fill");
+}
+
+/* Row 14: the references' own instructions. */
+static void
+test_reference_values(
+	void)
+{
+	uint64_t args[1];
+	uint64_t results[2];
+	vm_value *function;
+	int status;
+
+	/*
+	 * r0 the condition, r1 whether null is null and r2 whether a is; r3 a,
+	 * r4 b, r5 a null, r6 the selected, r7 a copy of b.
+	 */
+	test_begin();
+	test_one(VM_RAW_REF_NULL, 5);
+	test_unary(VM_RAW_REF_IS_NULL, 1, 5);
+	test_unary(VM_RAW_REF_IS_NULL, 2, 3);
+	test_three(VM_RAW_REF_SELECT, 6, VM_RAW_WORD(3, 4), VM_RAW_WORD(0, 0));
+	test_unary(VM_RAW_REF_MOVE, 7, 4);
+	test_return_wide(1, 6);
+	function = test_make(8, 3, VM_RAW_SHAPE(1, 2, 2, 2));
+
+	test_arguments[0] = test_evaluate("({ tag: 'a' })");
+	test_arguments[1] = VM_VALUE_NULL;
+	args[0] = 1;
+	test_results[0] = VM_VALUE_UNDEFINED;
+	test_results[1] = VM_VALUE_UNDEFINED;
+	status = test_call_values(*function, VM_RAW_SHAPE(1, 2, 2, 2), args, results);
+	test_check(status == 0 && results[0] == 1 && results[1] == 0, "row 14", "null is null and an object is not");
+	test_check(test_results[0] == test_arguments[0] && test_results[1] == VM_VALUE_NULL, "row 14", "the first is taken, and null moved");
+	args[0] = 0;
+	status = test_call_values(*function, VM_RAW_SHAPE(1, 2, 2, 2), args, results);
+	test_check(status == 0 && test_results[0] == VM_VALUE_NULL, "row 14", "the second is taken");
+	test_arguments[0] = VM_VALUE_UNDEFINED;
+	status = test_call_values(*function, VM_RAW_SHAPE(1, 2, 2, 2), args, results);
+	test_check(status == 0 && results[1] == 0, "row 14", "undefined is not the null reference");
+	test_arguments[0] = VM_VALUE_NULL;
+	status = test_call_values(*function, VM_RAW_SHAPE(1, 2, 2, 2), args, results);
+	test_check(status == 0 && results[1] == 1, "row 14", "a null argument is null");
+	test_row("ops row 14", "ref.null, ref.is_null, moves and selects of references");
+}
+
+/* Rows 15 and 16: ref.func makes a function and compiles nothing; table.get and table.size. */
+static void
+test_tables(
+	void)
+{
+	static const uint64_t past[] = { 3U, 0xFFFFFFFFU };
+	uint64_t args[1];
+	uint64_t results[1];
+	vm_value *function;
+	vm_value *getter;
+	const struct vm_code *stub;
+	unsigned index;
+	int status;
+
+	/* ref.func of an empty entry: the host's function, once; the stub stays a stub. */
+	test_instance->functions[5] = VM_VALUE_EMPTY;
+	test_lazy_value = VM_VALUE_EMPTY;
+	test_begin();
+	test_two(VM_RAW_REF_FUNC, 0, 5);
+	test_return_wide(0, 0);
+	function = test_make(1, 0, VM_RAW_SHAPE(0, 0, 0, 1));
+	test_function_calls = 0;
+	test_ready_calls = 0;
+	test_results[0] = VM_VALUE_NULL;
+	status = test_call_values(*function, VM_RAW_SHAPE(0, 0, 0, 1), args, results);
+	test_check(status == 0 && test_results[0] == test_instance->functions[5], "row 15", "the function of the table");
+	stub = vm_function_fixed_part(test_results[0])->code;
+	test_check((stub->flags & VM_CODE_LAZY) != 0U && test_ready_calls == 0U, "row 15", "it is not compiled");
+	status = test_call_values(*function, VM_RAW_SHAPE(0, 0, 0, 1), args, results);
+	test_check(status == 0 && test_function_calls == 1U, "row 15", "the host makes it once");
+
+	/* table.size and table.get of the table of references: 'x', null, 'y'. */
+	vm_native_write(test_heap, &test_tables_of[1]->raw.native, &test_tables_of[1]->items[0], test_evaluate("({ tag: 'x' })"));
+	vm_native_write(test_heap, &test_tables_of[1]->raw.native, &test_tables_of[1]->items[2], test_evaluate("({ tag: 'y' })"));
+	test_begin();
+	test_two(VM_RAW_TABLE_SIZE, 1, 1);
+	test_three(VM_RAW_TABLE_GET, 0, VM_RAW_WORD(0, 2), 1);
+	test_return_wide(1, 2);
+	getter = test_make(3, 2, VM_RAW_SHAPE(1, 1, 0, 1));
+	args[0] = 0;
+	status = test_call_values(*getter, VM_RAW_SHAPE(1, 1, 0, 1), args, results);
+	test_check(status == 0 && results[0] == 3 && test_is_object(test_results[0], "x"), "row 16", "item 0 and the size");
+	args[0] = 1;
+	status = test_call_values(*getter, VM_RAW_SHAPE(1, 1, 0, 1), args, results);
+	test_check(status == 0 && test_results[0] == VM_VALUE_NULL, "row 16", "a null item");
+	args[0] = 2;
+	status = test_call_values(*getter, VM_RAW_SHAPE(1, 1, 0, 1), args, results);
+	test_check(status == 0 && test_is_object(test_results[0], "y"), "row 16", "item 2");
+	for (index = 0; index < 2U; index++) {
+		args[0] = past[index];
+		test_last_trap = -1;
+		status = test_call_values(*getter, VM_RAW_SHAPE(1, 1, 0, 1), args, results);
+		test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_TABLE, "row 16", "past the table");
+		test_clear_exception();
+	}
+	test_results[0] = VM_VALUE_NULL;
+	test_check(test_realm->stack_top == 0, "row 16", "no frame is left");
+	test_row("ops rows 15 and 16", "ref.func, table.get and table.size");
+}
+
+/* Puts an item in the first instance's table of functions. */
+static void
+test_set_item(
+	uint32_t index,
+	vm_value item)
+{
+	vm_native_write(test_heap, &test_tables_of[0]->raw.native, &test_tables_of[0]->items[index], item);
+}
+
+/* Makes a caller through the table of functions: (i64, i32 index) -> i64 of a type. */
+static vm_value *
+test_caller(
+	uint32_t type,
+	uint32_t parameters)
+{
+	test_begin();
+	test_one(VM_RAW_CALL_INDIRECT, 0);
+	test_emit(VM_RAW_WORD(parameters, 1));
+	test_emit(VM_RAW_WORD(2, 0));
+	test_emit(type);
+	test_emit(0);
+	test_return(0);
+	return test_make_numbers(3, parameters + 1U, 1);
+}
+
+/* Row 17: call_indirect. */
+static void
+test_indirect(
+	void)
+{
+	uint64_t args[3];
+	uint64_t results[1];
+	vm_value *twice;
+	vm_value *other;
+	vm_value *caller;
+	vm_value *lazy_caller;
+	vm_value *wrong;
+	vm_value *wide;
+	vm_value *echo;
+	vm_value *stub;
+	const struct vm_code *code;
+	int status;
+
+	/* The items: 0 doubles, 1 a stub of type 4 that will double, 2 the other instance's, 3 null. */
+	test_begin();
+	test_binary(VM_RAW_I64_ADD, 0, 0, 0);
+	test_return(0);
+	twice = test_make_numbers(1, 1, 1);
+	test_set_item(0, *twice);
+	test_save_lazy(4, 1, 1, TEST_NUMBERS(1, 1));
+	stub = test_slot();
+	status = vm_raw_function_new(test_realm, &test_instance_slot, 4U, 4U, stub);
+	if (status != 0)
+		exit(2);
+	test_set_item(1, *stub);
+	test_begin();
+	test_binary(VM_RAW_I64_ADD, 0, 0, 0);
+	test_binary(VM_RAW_I64_ADD, 0, 0, 0);
+	test_return(0);
+	other = test_make_in(&test_other_slot, 1, 1, TEST_NUMBERS(1, 1), 0);
+	test_set_item(2, *other);
+	test_set_item(3, VM_VALUE_NULL);
+
+	/* The arguments: the number, then the index in r1, moved to r2 by the caller's frame. */
+	test_begin();
+	test_unary(VM_RAW_MOVE, 2, 1);
+	test_one(VM_RAW_CALL_INDIRECT, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(2, 0));
+	test_emit(1U);
+	test_emit(0);
+	test_return(0);
+	caller = test_make_numbers(3, 2, 1);
+	args[0] = 21;
+	args[1] = 0;
+	status = test_run(*caller, args, 2, results, 1);
+	test_check(status == 0 && results[0] == 42, "row 17", "the function at index 0");
+	args[1] = 2;
+	status = test_run(*caller, args, 2, results, 1);
+	test_check(status == 0 && results[0] == 84, "row 17", "another instance's function");
+	args[1] = 3;
+	test_last_trap = -1;
+	status = test_run(*caller, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_NULL, "row 17", "a null item traps");
+	test_clear_exception();
+	args[1] = 4;
+	test_last_trap = -1;
+	status = test_run(*caller, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_TABLE, "row 17", "past the table traps");
+	test_clear_exception();
+
+	/* A stub of the type is compiled once. */
+	test_begin();
+	test_unary(VM_RAW_MOVE, 2, 1);
+	test_one(VM_RAW_CALL_INDIRECT, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(2, 0));
+	test_emit(4U);
+	test_emit(0);
+	test_return(0);
+	lazy_caller = test_make_numbers(3, 2, 1);
+	test_ready_calls = 0;
+	args[1] = 1;
+	status = test_run(*lazy_caller, args, 2, results, 1);
+	test_check(status == 0 && results[0] == 42 && test_ready_calls == 1U, "row 17 stub", "the stub is compiled");
+	status = test_run(*lazy_caller, args, 2, results, 1);
+	test_check(status == 0 && results[0] == 42 && test_ready_calls == 1U, "row 17 stub", "once");
+	code = vm_function_fixed_part(test_tables_of[0]->items[1])->code;
+	test_check((code->flags & VM_CODE_LAZY) == 0U, "row 17 stub", "the item is compiled");
+
+	/* Another type traps, the right type of another shape is EINVAL. */
+	args[1] = 1;
+	test_last_trap = -1;
+	status = test_run(*caller, args, 2, results, 1);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_SIGNATURE, "row 17", "a type that is another traps");
+	test_clear_exception();
+	wrong = test_caller(1U, 2U);
+	args[0] = 21;
+	args[1] = 0;
+	args[2] = 0;
+	status = test_run(*wrong, args, 3, results, 1);
+	test_check(status == EINVAL, "row 17 shape", "the type with another shape is EINVAL");
+	test_check(test_realm->stack_top == 0, "row 17", "no frame is left");
+
+	/* The wide form: (i32 index, externref) -> externref through the table. */
+	test_begin();
+	test_return_wide(0, 0);
+	echo = test_make(1, 0, VM_RAW_SHAPE(0, 0, 1, 1));
+	test_set_item(0, *echo);
+	test_begin();
+	test_one(VM_RAW_CALL_INDIRECT_WIDE, 0);
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(1, 0));
+	test_emit(1U);
+	test_emit(0);
+	test_return_wide(0, 1);
+	wide = test_make(3, 1, VM_RAW_SHAPE(1, 0, 1, 1));
+	test_arguments[0] = test_evaluate("({ tag: 'wide' })");
+	test_results[0] = VM_VALUE_NULL;
+	args[0] = 0;
+	status = test_call_values(*wide, VM_RAW_SHAPE(1, 0, 1, 1), args, results);
+	test_check(status == 0 && test_results[0] == test_arguments[0] && test_is_object(test_results[0], "wide"), "row 17 wide",
+	    "a reference through the table");
+	args[0] = 1;
+	test_last_trap = -1;
+	status = test_call_values(*wide, VM_RAW_SHAPE(1, 0, 1, 1), args, results);
+	test_check(status == VM_THROWN && test_last_trap == VM_RAW_TRAP_SIGNATURE, "row 17 wide", "a type that is another traps");
+	test_clear_exception();
+
+	/* The garbage collector while the stub is compiled and while the callee runs. */
+	test_begin();
+	test_host_call(TEST_HOST_COLLECT);
+	test_return_wide(0, 0);
+	test_save_lazy(3, 1, 0, VM_RAW_SHAPE(0, 0, 1, 1));
+	stub = test_slot();
+	status = vm_raw_function_new(test_realm, &test_instance_slot, 1U, 3U, stub);
+	if (status != 0)
+		exit(2);
+	test_lazy_models[3].raw_type = 1U;
+	test_set_item(0, *stub);
+	test_ready_collects = 1;
+	test_ready_calls = 0;
+	test_arguments[0] = test_evaluate("({ tag: 'collected' })");
+	test_results[0] = VM_VALUE_NULL;
+	args[0] = 0;
+	status = test_call_values(*wide, VM_RAW_SHAPE(1, 0, 1, 1), args, results);
+	test_check(status == 0 && test_ready_calls == 1U, "row 17 collect", "the stub is compiled and runs");
+	test_check(test_results[0] == test_arguments[0] && test_is_object(test_results[0], "collected"), "row 17 collect",
+	    "the reference followed through both collections");
+	test_ready_collects = 0;
+	test_arguments[0] = VM_VALUE_NULL;
+	test_results[0] = VM_VALUE_NULL;
+	test_check(test_realm->stack_top == 0, "row 17", "no frame is left");
+	test_row("ops row 17", "call_indirect");
+}
+
+/* Runs a unit of one instruction of the host's and a CONST32 after it, and checks what the host saw. */
+static void
+test_host_one(
+	uint32_t op,
+	uint32_t a,
+	const uint32_t *words,
+	uint32_t count)
+{
+	uint64_t args[2];
+	uint64_t results[1];
+	vm_value *function;
+	unsigned slot_mark;
+	uint32_t index;
+	int status;
+
+	slot_mark = test_slot_count;
+	test_begin();
+	test_one(op, a);
+	for (index = 0; index < count; index++)
+		test_emit(words[index]);
+	test_two(VM_RAW_CONST32, 2, 77U);
+	test_return(2);
+	function = test_make(6, 3, VM_RAW_SHAPE(2, 1, 1, 0));
+	args[0] = 5;
+	args[1] = 6;
+	test_operation_calls = 0;
+	memset(test_seen_words, 0, sizeof(test_seen_words));
+	status = test_call_values(*function, VM_RAW_SHAPE(2, 1, 1, 0), args, results);
+	test_check(status == 0 && results[0] == 77 && test_operation_calls == 1U, "row 18 goes on", vm_raw_ops[op].name);
+	test_check(test_seen_words[0] == VM_RAW_WORD(op, a), "row 18 words", vm_raw_ops[op].name);
+	for (index = 0; index < count; index++)
+		test_check(test_seen_words[index + 1U] == words[index], "row 18 words", vm_raw_ops[op].name);
+	test_slot_count = slot_mark;
+}
+
+/* Row 18: the host's instructions reach the host with their words, and a global of references passes through it. */
+static void
+test_host_group(
+	void)
+{
+	uint32_t words[3];
+	vm_value *function;
+	uint64_t results[1];
+	uint64_t args[1];
+	int status;
+
+	test_arguments[0] = VM_VALUE_NULL;
+	words[0] = VM_RAW_WORD(1, 2);
+	words[1] = 1U;
+	test_host_one(VM_RAW_MEMORY_INIT, 0, words, 2);
+	words[0] = 1U;
+	test_host_one(VM_RAW_DATA_DROP, 0, words, 1);
+	words[0] = VM_RAW_WORD(0, 3);
+	words[1] = 1U;
+	test_host_one(VM_RAW_TABLE_SET, 0, words, 2);
+	test_host_one(VM_RAW_TABLE_GROW, 1, words, 2);
+	words[0] = VM_RAW_WORD(1, 3);
+	test_host_one(VM_RAW_TABLE_FILL, 0, words, 2);
+	words[0] = VM_RAW_WORD(1, 2);
+	words[1] = 1U;
+	words[2] = 0U;
+	test_host_one(VM_RAW_TABLE_COPY, 0, words, 3);
+	words[1] = 0U;
+	words[2] = 1U;
+	test_host_one(VM_RAW_TABLE_INIT, 0, words, 3);
+	words[0] = 1U;
+	test_host_one(VM_RAW_ELEM_DROP, 0, words, 1);
+	words[0] = TEST_REFERENCE_GLOBAL;
+	test_host_one(VM_RAW_GLOBAL_GET_REF, 3, words, 1);
+	test_host_one(VM_RAW_GLOBAL_SET_REF, 3, words, 1);
+
+	/* global.set then global.get of references: the object comes back. */
+	test_begin();
+	test_two(VM_RAW_GLOBAL_SET_REF, 0, TEST_REFERENCE_GLOBAL);
+	test_two(VM_RAW_GLOBAL_GET_REF, 1, TEST_REFERENCE_GLOBAL);
+	test_return_wide(0, 1);
+	function = test_make(2, 0, VM_RAW_SHAPE(0, 0, 1, 1));
+	test_arguments[0] = test_evaluate("({ tag: 'global' })");
+	test_results[0] = VM_VALUE_NULL;
+	status = test_call_values(*function, VM_RAW_SHAPE(0, 0, 1, 1), args, results);
+	test_check(status == 0 && test_is_object(test_results[0], "global"), "row 18", "a global of references");
+	test_global_reference = VM_VALUE_NULL;
+	test_arguments[0] = VM_VALUE_NULL;
+	test_results[0] = VM_VALUE_NULL;
+	test_row("ops row 18", "the host's instructions");
+}
+
+/* The numbers the new instructions name are checked against their kinds and the instance. */
+static void
+test_new_refusals(
+	void)
+{
+	test_begin();
+	test_three(VM_RAW_TABLE_GET, 0, VM_RAW_WORD(0, 2), 2);
+	test_return(0);
+	test_refused("table number", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_two(VM_RAW_DATA_DROP, 0, 2);
+	test_return(0);
+	test_refused("data number", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_two(VM_RAW_ELEM_DROP, 0, 2);
+	test_return(0);
+	test_refused("element number", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_two(VM_RAW_GLOBAL_GET_REF, 2, 0);
+	test_return(0);
+	test_refused("global of numbers", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_unary(VM_RAW_REF_MOVE, 0, 2);
+	test_return(0);
+	test_refused("reference into a number", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_binary(VM_RAW_F32_ADD, 0, 1, 2);
+	test_return(0);
+	test_refused("float of a reference", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_two(VM_RAW_MEMORY_COPY, 0, VM_RAW_WORD(1, 2));
+	test_return(0);
+	test_refused("copy of a reference", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_two(VM_RAW_REF_FUNC, 2, TEST_FUNCTIONS);
+	test_return(0);
+	test_refused("function number", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_one(VM_RAW_CALL_INDIRECT, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(2, 0));
+	test_emit(1);
+	test_emit(0);
+	test_return(0);
+	test_refused("indirect index of a reference", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_one(VM_RAW_CALL_INDIRECT, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(1, 0));
+	test_emit(1);
+	test_emit(TEST_TABLES);
+	test_return(0);
+	test_refused("indirect table number", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_one(VM_RAW_CALL_INDIRECT, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(1);
+	test_emit(0);
+	test_return(0);
+	test_refused("indirect unused half", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_begin();
+	test_one(VM_RAW_CALL_INDIRECT_WIDE, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(1, 0));
+	test_emit(VM_RAW_WORD(0, 0));
+	test_emit(1);
+	test_emit(0);
+	test_return(0);
+	test_refused("indirect references in numbers", 3, 2, TEST_NUMBERS(1, 1), 0);
+	test_row("ops rows 14 to 18", "the checks of the new instructions' numbers");
+}
+
+/* One unit that has every operation of this kind, which the mutation pass changes. */
+static void
+test_every_operation(
+	void)
+{
+	uint32_t op;
+	const char *operands;
+	const char *token;
+	uint32_t half;
+	vm_value *function;
+	struct wb_buffer dump;
+	const char *text;
+	const char *found;
+	int status;
+
+	/* r0 to r3 numbers, r4 to r7 references; each operand by its letter. */
+	test_begin();
+	for (op = VM_RAW_F32_ABS; op <= VM_RAW_I64_TRUNC_SAT_F64_U; op++) {
+		operands = vm_raw_ops[op].operands;
+		if (strcmp(operands, "d rr") == 0)
+			test_binary(op, 1, 2, 3);
+		else
+			test_unary(op, 1, 2);
+	}
+	test_two(VM_RAW_MEMORY_COPY, 0, VM_RAW_WORD(1, 2));
+	test_two(VM_RAW_MEMORY_FILL, 0, VM_RAW_WORD(1, 2));
+	for (op = VM_RAW_REF_MOVE; op < VM_RAW_OP_COUNT; op++) {
+		if (op == VM_RAW_MEMORY_GROW || op == VM_RAW_CALL_HOST)
+			continue;
+		operands = vm_raw_ops[op].operands;
+		half = 0;
+		if (*operands == 'd' || *operands == 'r')
+			half = 1;
+		if (*operands == 'e' || *operands == 's')
+			half = 4;
+		test_one(op, half);
+		for (token = operands; *token != '\0'; token++) {
+			if (*token != ' ')
+				continue;
+			token++;
+			if (*token == 'F' || *token == 'D' || *token == 'L' || *token == 'T') {
+				test_emit(1U);
+			} else if (*token == 'H') {
+				test_emit(TEST_REFERENCE_GLOBAL);
+			} else {
+				half = 0;
+				if (token[0] == 'r' || token[0] == 'd')
+					half = 1;
+				if (token[0] == 's' || token[0] == 'e')
+					half = 5;
+				if (token[1] == 'r' || token[1] == 'd')
+					half |= 2U << 16;
+				if (token[1] == 's' || token[1] == 'e')
+					half |= 6U << 16;
+				test_emit(half);
+				token++;
+			}
+		}
+	}
+	test_one(VM_RAW_CALL_INDIRECT, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(1, 0));
+	test_emit(1U);
+	test_emit(0);
+	test_one(VM_RAW_CALL_INDIRECT_WIDE, 0);
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(1, 1));
+	test_emit(VM_RAW_WORD(4, 1));
+	test_emit(1U);
+	test_emit(0);
+	test_return(0);
+	function = test_make(8, 4, VM_RAW_SHAPE(1, 1, 0, 0));
+
+	/* The dump writes each of them by its name. */
+	wb_buffer_init(&dump);
+	status = vm_code_dump(vm_function_fixed_part(*function)->code, &dump);
+	test_check(status == 0, "every operation", "the unit is dumped");
+	text = wb_buffer_string(&dump);
+	found = strstr(text, "F64_PROMOTE_F32");
+	test_check(found != NULL, "every operation", "the dump has a conversion");
+	found = strstr(text, "CALL_INDIRECT_WIDE");
+	test_check(found != NULL, "every operation", "the dump has a wide call through a table");
+	found = strstr(text, "GLOBAL_SET_REF");
+	test_check(found != NULL, "every operation", "the dump has a host's instruction");
+	wb_buffer_release(&dump);
+	test_row("every operation", "a unit with every new instruction passes the check and is dumped");
+}
+
+/* The next pinned value for a function of a case. */
+static vm_value *
+test_slot(
+	void)
+{
+	/* A case past the last would use memory the collector does not know. */
+	if (test_slot_count >= TEST_SLOT_MUTANT) {
+		printf("FAIL test slots: more functions than TEST_SLOTS\n");
+		exit(1);
+	}
+	return &test_slots[test_slot_count++];
+}
+
 /* The other thread: waits, then asks the task to end. */
 static void *
 test_requester(
@@ -2780,10 +3773,10 @@ test_mutant(
 		return;
 	}
 	(*made)++;
-	error = vm_raw_function_new(test_realm, &test_instance_slot, model->raw_type, 0U, &test_slots[60]);
+	error = vm_raw_function_new(test_realm, &test_instance_slot, model->raw_type, 0U, &test_slots[TEST_SLOT_MUTANT]);
 	if (error != 0)
 		exit(2);
-	error = vm_raw_function_fill(test_heap, test_slots[60], model, &bad);
+	error = vm_raw_function_fill(test_heap, test_slots[TEST_SLOT_MUTANT], model, &bad);
 	if (error != 0)
 		(*other)++;
 }

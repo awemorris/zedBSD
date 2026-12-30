@@ -588,6 +588,19 @@ struct layout_math_glyph {
 	int across;
 };
 
+/*
+ * What a box and the boxes below it hold that a walk over the tree after its
+ * layout looks for (layout_box.within).  A walk passes by a box whose bits have
+ * none of what it looks for.  LAYOUT_WITHIN_UNKNOWN is set where the bits may be
+ * stale (a new box, or one whose style was changed in place): no walk passes by
+ * such a box.
+ */
+#define LAYOUT_WITHIN_MOTION	0x01U	/* a style with an animation or a transition, a transition record, or an inline svg (whose elements have no box) */
+#define LAYOUT_WITHIN_CONTENTS	0x02U	/* a node whose parent element is of display: contents */
+#define LAYOUT_WITHIN_CONTAINER	0x04U	/* a query container */
+#define LAYOUT_WITHIN_FRAME	0x08U	/* an iframe, object or embed element */
+#define LAYOUT_WITHIN_UNKNOWN	0x80U	/* the bits may not tell what is within */
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -598,6 +611,8 @@ struct layout_box {
 	unsigned char unskipped;
 	/* Whether the box has content-visibility auto and is one whose content is skipped now (the page judged it far, or not yet). */
 	unsigned char auto_skipped;
+	/* What the box and the boxes below it hold that a walk after the layout looks for (LAYOUT_WITHIN_*). */
+	unsigned char within;
 	/* Whether the box is the summary a details with no summary child shows in its place, which opens and closes it when clicked. */
 	unsigned char made_summary;
 	/* Whether a text box is the letter split off for a ::first-letter, whose style is the pseudo-element's and not its text's element's. */
@@ -1646,6 +1661,8 @@ struct layout_tree {
 	int in_columns;
 	/* Which build made the tree (boxes carry it), and whether it records what its blocks were laid out with for a later tree. */
 	uint64_t serial;
+	/* The build of the previous tree whose boxes this one took and whose memory it has (0: it took none). */
+	uint64_t adopted_serial;
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
@@ -2517,6 +2534,9 @@ int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxe
  */
 int layout_stacking_kept(const struct layout_tree *tree, const struct layout_stack_entry **turns, size_t *count, size_t *flow_index);
 void layout_release(struct layout_tree *tree);
+/* Combines again what every box of a tree holds for the walks (layout_box.within), and marks a box changed in place and those above it as not known. */
+void layout_within_refresh(struct css_engine *css, const struct layout_tree *tree);
+void layout_within_unknown(struct layout_box *box);
 size_t layout_box_count(const struct layout_tree *tree);
 
 /* Tells whether a box paints a background image or gradient in any layer (a background color is not asked). */

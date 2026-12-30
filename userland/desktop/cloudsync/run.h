@@ -82,6 +82,7 @@ void cl_run_hold_end(struct ol_worker *worker);
 int cl_run_leave_open(struct ol_worker *worker, struct cl_run_view *view, int *mounted);
 void cl_run_leave_close(struct cl_run_view *view, int mounted);
 void cl_run_leave_remove_place(struct ol_worker *worker);	/* the empty directory of a mount no program uses */
+void cl_run_leave_remove_numbers(struct ol_worker *worker);	/* the table of the folders' numbers */
 
 /* Around files moved into the home for the control: EBUSY while the account is being taken away. */
 int cl_run_move_begin(struct cl_run_view *view);
