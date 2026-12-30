@@ -191,6 +191,7 @@ calc_view_draw(
 	view->moving = 0;
 	view->choice = CALC_HISTORY_NOTHING;
 	view->answer = -1;
+	view->unit = engine->unit;
 	over = view->wish.history_over;
 	kl_ui_begin(ui, now_us);
 

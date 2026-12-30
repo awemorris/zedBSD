@@ -65,6 +65,8 @@ struct calc_view {
 	enum calc_history_choice choice;	/* What the last frame's history chose. */
 	int answer;			/* The button of the question chosen in the last frame, or -1. */
 	struct pn_panes *panes;		/* The pane's edge to draw and take, or NULL. */
+	int inverse;			/* "inv" is on: the next function is its inverse. */
+	enum number_angle unit;		/* The unit the key of the unit says; as the last frame drew it. */
 };
 
 /* Starts a view.  Returns 0 or an errno value. */

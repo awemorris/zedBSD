@@ -91,6 +91,7 @@ static const char *test_out;
 
 static void test_pictures(void);
 static void test_picture_marks(const char *look);
+static void test_picture_scientific(const char *look, int width, int height, int functions, int inverse, const char *what);
 static void test_picture_states(const char *look, int width, int height, unsigned scale);
 static void test_answer_sizes(void);
 static void test_raised(void);
@@ -259,6 +260,46 @@ test_pictures(void)
 	keiui_theme_set(KL_APPEARANCE_LIGHT, 0U);
 	test_style.theme = kl_theme_default();
 	test_picture_marks("light");
+
+	/* Scientific: both groups side by side, and each group of a narrow window. */
+	test_picture_scientific("light", 720, 540, 0, 0, "wide");
+	test_picture_scientific("light", 720, 540, 0, 1, "wide-inverse");
+	test_picture_scientific("light", 320, 480, 0, 0, "digits");
+	test_picture_scientific("light", 320, 480, 1, 0, "functions");
+	test_picture_scientific("light", 320, 480, 1, 1, "functions-inverse");
+	test_appearance = KL_APPEARANCE_DARK;
+	keiui_theme_set(KL_APPEARANCE_DARK, 0U);
+	test_style.theme = kl_theme_default();
+	test_picture_scientific("dark", 720, 540, 0, 0, "wide");
+	test_picture_scientific("dark", 360, 540, 1, 1, "functions-inverse");
+	test_appearance = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(KL_APPEARANCE_LIGHT, 0U);
+	test_style.theme = kl_theme_default();
+}
+
+/* The Scientific keys, with the root of two roots typed. */
+static void
+test_picture_scientific(
+	const char *look,
+	int width,
+	int height,
+	int functions,
+	int inverse,
+	const char *what)
+{
+	char name[128];
+
+	test_start(width, height, 96U);
+	test_view.wish.scientific = 1;
+	test_view.wish.functions = functions;
+	test_view.inverse = inverse;
+	test_view.active = 1;
+	test_type("8");
+	(void)calc_engine_press(&test_engine, CALC_ROOT, 0U);
+	test_type("2+S30");
+	test_settle();
+	sprintf(name, "%s-scientific-%s", look, what);
+	test_write(name);
 }
 
 /* A held key, the focused key, the mouse over a key, and a message. */
