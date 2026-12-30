@@ -1569,7 +1569,10 @@ enum css_font_display {
 
 /*
  * One @font-face rule: the family it names (an atom), the
- * range of weights it covers, whether it is italic (or oblique), its
+ * range of weights it covers, the range of widths (font-stretch or
+ * font-width, in percent; both 0 when it gives none) and its
+ * font-variation-settings (an atom in the form the property keeps, NULL for
+ * normal), whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
  * css_font_display), the measures it overrides (ascent-override,
@@ -1588,6 +1591,9 @@ struct css_font_face {
 	int weight_max;
 	/* Whether the rule gives no weight (or auto): a variable font takes the weight asked for. */
 	int weight_auto;
+	float stretch_min;
+	float stretch_max;
+	struct vm_string *variation_settings;
 	int italic;
 	const struct css_unicode_range *ranges;
 	size_t range_count;
@@ -2253,6 +2259,9 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.font_non_shorthand set for font-optical-sizing: none (the bit of its property, counted from font-kerning). */
+#define CSS_FONT_OPTICAL_NONE	(1U << 7)
+
 /* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
 #define CSS_FLEX_CONTENT_STRETCH	0x8000000U
 
@@ -3073,6 +3082,10 @@ struct css_zero_font {
 	/* font-size-adjust of the style (css_font_adjust and its ratio), which changes the size the glyphs are measured at. */
 	int font_adjust_metric;
 	float font_adjust;
+	/* What picks the instance of a variable font: font-stretch, font-variation-settings (an atom) and font-optical-sizing: auto. */
+	float stretch;
+	const struct vm_string *variation_settings;
+	int optical;
 };
 
 /* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */

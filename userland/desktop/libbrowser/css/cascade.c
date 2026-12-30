@@ -2244,6 +2244,11 @@ cascade_zero_key(
 	key->size = size;
 	key->font_adjust_metric = style->font_adjust_metric;
 	key->font_adjust = style->font_adjust;
+	key->stretch = style->font_stretch;
+	key->variation_settings = style->font_variation_settings;
+	key->optical = 0;
+	if ((style->font_non_shorthand & CSS_FONT_OPTICAL_NONE) == 0)
+		key->optical = 1;
 }
 
 /* Tells whether two keys ask the same measure of the same font at the same size. */
@@ -2262,6 +2267,10 @@ cascade_zero_same(
 
 	/* The size adjustment. */
 	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
+		return 0;
+
+	/* What picks a variable font's instance. */
+	if (a->stretch != b->stretch || a->variation_settings != b->variation_settings || a->optical != b->optical)
 		return 0;
 
 	/* The families, whose names are atoms. */
@@ -8782,6 +8791,9 @@ cascade_compute(
 	const struct css_declaration *font_family;
 	const struct css_declaration *font_weight;
 	const struct css_declaration *font_style;
+	const struct css_declaration *font_stretch;
+	const struct css_declaration *font_optical;
+	const struct css_declaration *font_variation;
 	const struct css_declaration *font_adjust;
 	const struct css_declaration *line_height;
 	const struct css_custom *inherited_customs;
@@ -9180,6 +9192,9 @@ cascade_compute(
 	font_weight = NULL;
 	font_style = NULL;
 	font_adjust = NULL;
+	font_stretch = NULL;
+	font_optical = NULL;
+	font_variation = NULL;
 	line_height = NULL;
 	font_compared = 0;
 	for (index = 0; index < list.count; index++) {
@@ -9196,6 +9211,12 @@ cascade_compute(
 			font_style = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE_ADJUST)
 			font_adjust = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_STRETCH)
+			font_stretch = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_OPTICAL_SIZING)
+			font_optical = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_VARIATION_SETTINGS)
+			font_variation = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
@@ -9259,6 +9280,14 @@ cascade_compute(
 		cascade_apply(engine, style, parent, font_weight);
 	if (font_style != NULL)
 		cascade_apply(engine, style, parent, font_style);
+
+	/* The width and the variations too, which pick a variable font's instance. */
+	if (font_stretch != NULL)
+		cascade_apply(engine, style, parent, font_stretch);
+	if (font_optical != NULL)
+		cascade_apply(engine, style, parent, font_optical);
+	if (font_variation != NULL)
+		cascade_apply(engine, style, parent, font_variation);
 
 	/* The size adjustment comes after them: from-font measures the face they pick, and the units after it use its size. */
 	if (font_adjust != NULL)
@@ -9382,6 +9411,12 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE_ADJUST)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
+			continue;
+
+		/* The winners of what picks a variable font's instance are applied: an overridden one would change what a ch before the winner measures. */
+		if (matches[index].declaration->property == CSS_PROP_FONT_STRETCH ||
+		    matches[index].declaration->property == CSS_PROP_FONT_OPTICAL_SIZING ||
+		    matches[index].declaration->property == CSS_PROP_FONT_VARIATION_SETTINGS)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
@@ -20281,6 +20316,8 @@ cascade_container_key(
 	uint32_t zoom_bits;
 	uint32_t weight_bits;
 	uint32_t adjust_bits;
+	uint32_t stretch_bits;
+	uint32_t optical_bits;
 	float width;
 	float height;
 	float line;
@@ -20342,6 +20379,10 @@ cascade_container_key(
 			hash = cascade_container_mix(hash, ((uint64_t)weight_bits << 32) | (uint32_t)cached->style->font_italic);
 			memcpy(&adjust_bits, &cached->style->font_adjust, sizeof(adjust_bits));
 			hash = cascade_container_mix(hash, ((uint64_t)adjust_bits << 32) | (uint32_t)cached->style->font_adjust_metric);
+			memcpy(&stretch_bits, &cached->style->font_stretch, sizeof(stretch_bits));
+			optical_bits = (uint32_t)(cached->style->font_non_shorthand & CSS_FONT_OPTICAL_NONE);
+			hash = cascade_container_mix(hash, ((uint64_t)stretch_bits << 32) | optical_bits);
+			hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->font_variation_settings);
 		}
 	}
 
@@ -27902,6 +27943,7 @@ cascade_apply(
 	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
 		uint16_t bit;
 
+		_Static_assert(CSS_FONT_OPTICAL_NONE == 1U << (CSS_PROP_FONT_OPTICAL_SIZING - CSS_PROP_FONT_KERNING), "the optical sizing bit is its property's");
 		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
 		if (value->keyword != 0)
 			style->font_non_shorthand |= bit;

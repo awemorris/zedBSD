@@ -210,11 +210,38 @@ struct text_bytes {
 	int kern_read;
 };
 
+/* The most variation axes a style or a rule gives values to, and a face is set to besides its weight. */
+#define TEXT_AXES		8
+
+/* The value given to one variation axis, by its tag (the four letters in one number, the first letter highest). */
+struct text_axis {
+	uint32_t tag;
+	float value;
+};
+
+/* Values of variation axes, by tag from the least, each tag once; the places past count are zero. */
+struct text_axes {
+	int count;
+	struct text_axis axis[TEXT_AXES];
+};
+
+/*
+ * What a style asks of the variation axes besides its weight: its width in
+ * percent (font-stretch, 100 for normal), its optical size in pixels
+ * (font-optical-sizing: auto; 0: none asked) and the values its
+ * font-variation-settings give.
+ */
+struct text_variation {
+	float stretch;
+	float optical;
+	struct text_axes settings;
+};
+
 /*
  * The measures an @font-face rule overrides in its face: the ascent, the
  * descent and the line gap as a share of the font size (below zero: the
  * face's own), and the share its glyphs are scaled by (size-adjust, 1.0 for
- * none); and the weight a variable font's face is set to.
+ * none); and the instance a variable font's face is set to.
  */
 struct text_adjust {
 	float ascent;
@@ -223,6 +250,8 @@ struct text_adjust {
 	float size;
 	/* The value of the file's wght axis (0: none, the file's own shapes). */
 	float weight;
+	/* The values of its other axes (only ones its file has, away from their defaults). */
+	struct text_axes axes;
 };
 
 /* How many metrics a face's ratios are kept for (those of text_font_adjust). */
@@ -259,9 +288,8 @@ struct text_face {
 	int open;
 	/* The measures its rule overrides (none for a default face); set before the face is open. */
 	struct text_adjust adjust;
-	/* The range of the wght axis of a web face's variable font (both 0: none); set before the face is open. */
-	float weight_min;
-	float weight_max;
+	/* Whether a web face's file has variation axes, so that other instances of it may open; set before the face is open. */
+	int varies;
 	/*
 	 * A web face's slot: whether a script's face opened it and whether it was opened for another weight of an open
 	 * member's file (both counted against their limits), and, once no open member draws with it, the serial it was
@@ -309,6 +337,10 @@ struct text_face {
 	uint32_t proportional_singles[TEXT_VERTICAL_TABLES];
 	uint16_t proportional_single_lookups[TEXT_VERTICAL_TABLES];
 	unsigned proportional_single_count;
+	/* Those of its 'rvrn' features, the alternates its instance requires of every glyph, the same way. */
+	uint32_t required_singles[TEXT_VERTICAL_TABLES];
+	uint16_t required_single_lookups[TEXT_VERTICAL_TABLES];
+	unsigned required_single_count;
 	/* The font file its upright glyphs' top was found for (NULL before), and the face's typographic ascent and height in font units. */
 	const struct text_bytes *upright_bytes;
 	int upright_ascent;
@@ -362,6 +394,8 @@ struct text_family {
 	int drawn_hidden;
 	/* The measures the rule overrides, which the face takes when it opens. */
 	struct text_adjust adjust;
+	/* The values the rule's font-variation-settings give the axes of a variable font. */
+	struct text_axes settings;
 	/* Whether a script made it (text_script_face), and whether a text was looked up in it once it was open (text_face_used). */
 	int script;
 	int used;
@@ -372,7 +406,7 @@ struct text_family {
 };
 
 /*
- * The declared faces that share a family, weights (a range) and
+ * The declared faces that share a family, weights and widths (ranges) and
  * style: the composite face a style selects.  Its members are listed from
  * the last declared back (the rule defined last is looked at first), and
  * live counts the members that have not failed.
@@ -383,6 +417,9 @@ struct text_composite {
 	const void *family;
 	int weight_min;
 	int weight_max;
+	/* The widths in percent (font-stretch; both 0 when the rules give none). */
+	float stretch_min;
+	float stretch_max;
 	/* Whether a member's rule gives no weight (text_family.weight_auto). */
 	int any_auto;
 	int italic;
@@ -407,6 +444,19 @@ struct text_chain {
 	int weights[TEXT_CHAIN_MAX];
 	/* The palette number (text/palette.h) of each family's colour glyphs (0 in a generic family's place and past the count). */
 	int palettes[TEXT_CHAIN_MAX];
+	/* The number of its variation in the system's table (0: none asked). */
+	int variation;
+};
+
+/*
+ * How well a face's descriptors fit what a style asks, as CSS font matching
+ * orders them: the width's distance first, then whether the style differs,
+ * then the weight's distance; less is better in each.
+ */
+struct text_fit {
+	double width;
+	int style;
+	int weight;
 };
 
 /*
@@ -676,6 +726,12 @@ struct text_system {
 	struct text_chain *chains;
 	int chain_count;
 	int chain_capacity;
+	/* The variations those chains ask of their faces (a chain's variation is the number plus one); kept the same way. */
+	struct text_variation *variations;
+	int variation_count;
+	int variation_capacity;
+	/* Whether a web face with an optical size axis was ever opened: until then a style's optical size changes nothing. */
+	int optical_sizes;
 	/*
 	 * One past the highest web face slot in use (a slot closed below it is opened again first), how many open web
 	 * faces script faces opened, and how many declared faces are wanted and not yet taken.
@@ -754,7 +810,9 @@ int text_system_open_with(struct text_system *system, const struct text_font_pat
 const char *text_default_path(int face);
 void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
-int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
+int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, float stretch_min, float stretch_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
+int text_face_settings(struct text_system *system, int entry, const struct text_axes *settings);
+int text_restyle_face(struct text_system *system, int entry, float stretch_min, float stretch_max, const struct text_axes *settings);
 int text_adjust_face(struct text_system *system, int entry, const struct text_adjust *adjust);
 void text_script_face(struct text_system *system, int entry);
 void text_auto_weight(struct text_system *system, int entry);
@@ -776,7 +834,14 @@ int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);
 int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);
 int text_weight_distance(int weight_min, int weight_max, int weight);
-int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, const uint16_t *palettes, int weight, int italic, struct text_font *font, uint64_t *serial);
+/* Measures how a face of these widths, style and weights fits what a style asks (font.c). */
+void text_fit_of(float stretch_min, float stretch_max, int italic, int weight_min, int weight_max, float stretch, int italic_asked, int weight, struct text_fit *fit);
+int text_fit_better(const struct text_fit *fit, const struct text_fit *best);
+int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, const uint16_t *palettes, int weight, int italic, const struct text_variation *variation, struct text_font *font, uint64_t *serial);
+/* Whether a web face with an optical size axis is open or was (font.c). */
+int text_optical_sizes(const struct text_system *system);
+/* Gives an axis a value in a list kept by tag, the latest value of a tag counting; a tag past the list's room is left out (font.c). */
+void text_axes_put(struct text_axes *axes, uint32_t tag, float value);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 void text_face_adjust(const struct text_system *system, int face, struct text_adjust *adjust);
@@ -816,6 +881,7 @@ int text_glyph_advance(struct text_system *system, const struct text_font *font,
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, float *average, int *maximum);
 unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
+unsigned text_required_index(struct text_system *system, int face, unsigned index);
 unsigned text_proportional_index(struct text_system *system, int face, unsigned index);
 int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
 int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, int required_only, uint32_t *glyph, size_t *units);
