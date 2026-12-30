@@ -357,6 +357,22 @@ struct list_caption_place {
 #define LIST_ARROW_GAP		3
 #define LIST_ARROW_WIDTH	10
 
+/*
+ * A list box's scroll bar: its track and its arrows and thumb in the light
+ * and the dark scheme, and the arrow's base and rows and the thumb's width in
+ * pixels (scrollbar-width auto, then thin), as in Chromium's Linux theme.
+ */
+#define LIST_BAR_TRACK		0xfffcfcfcU
+#define LIST_BAR_TRACK_DARK	0xff2c2c2cU
+#define LIST_BAR_MARK		0xff8b8b8bU
+#define LIST_BAR_MARK_DARK	0xff9f9f9fU
+#define LIST_BAR_ARROW		9
+#define LIST_BAR_ARROW_ROWS	5
+#define LIST_BAR_THUMB		9
+#define LIST_BAR_THIN_ARROW	6
+#define LIST_BAR_THIN_ARROW_ROWS	3
+#define LIST_BAR_THIN_THUMB	6
+
 /* An open select picker's frame, ground and scroll thumb. */
 #define LIST_PICKER_FRAME	0xff767676U
 
@@ -866,6 +882,7 @@ static int list_caret_offset(const struct layout_units_line *line, struct dom_el
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static int list_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
+static void list_list_bar(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, const struct layout_list_bar *bar);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
 static int list_composing(const struct layout_box *box, const struct dom_control *control, size_t length);
@@ -10914,7 +10931,7 @@ list_check(
 	}
 }
 
-/* Fills a rectangle of a checkbox or a radio button, its four corners round by one radius. */
+/* Fills a rectangle of a checkbox, a radio button or a scroll bar's thumb, its four corners round by one radius. */
 static void
 list_check_round(
 	struct list_walk *walk,
@@ -13133,7 +13150,8 @@ list_select(
 /*
  * Draws a list box: a row for each option and optgroup in the place the layout gave it (its margins, paddings
  * and height from its own style), its label after its padding, a chosen option's row shaded, clipped to the
- * content box less the room kept for the scroll bar at its right.  A scroll bar is not drawn.
+ * content box less the room of its scroll bar, which is drawn at the right
+ * (at the left of a right-to-left box).
  */
 static void
 list_list_box(
@@ -13153,6 +13171,7 @@ list_list_box(
 	struct text_font used;
 	struct text_metrics metrics;
 	const struct layout_list_row *entry;
+	struct layout_list_bar bar;
 	layout_unit top;
 	layout_unit start;
 	layout_unit width;
@@ -13167,9 +13186,11 @@ list_list_box(
 	rows = box->style->scheme_dark ? &list_control_dark : &list_control_light;
 
 	/* The rows are drawn clipped horizontally to the content box less the scroll bar and vertically to the padding box. */
+	layout_list_bar(box, layout_from_px((float)(element->scroll_y * box->style->zoom_eff)), &bar);
 	inner = *content;
 	inner.y = content->y - box->padding[CSS_TOP];
-	inner.width = content->width - layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
+	inner.x = content->x + bar.rows_x;
+	inner.width = content->width - bar.width;
 	inner.height = content->height + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	if (inner.width < 0)
 		inner.width = 0;
@@ -13229,6 +13250,72 @@ list_list_box(
 	list_unclip(walk);
 	if (error != 0)
 		walk->error = error;
+
+	/* The scroll bar beside the rows. */
+	list_list_bar(walk, box, content, &bar);
+}
+
+/*
+ * Draws a list box's scroll bar: its track, a triangle pointing up and one
+ * pointing down (a row of pixels at a time, a pixel narrower on each side
+ * toward its point) and the thumb, round at its ends.
+ */
+static void
+list_list_bar(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct list_area *content,
+	const struct layout_list_bar *bar)
+{
+	layout_unit x;
+	layout_unit y;
+	layout_unit pixel;
+	layout_unit wide;
+	layout_unit up;
+	layout_unit down;
+	uint32_t track;
+	uint32_t mark;
+	int base;
+	int rows;
+	int row;
+	int thumb;
+
+	/* A box without a bar draws none. */
+	if (bar->width <= 0)
+		return;
+	track = LIST_BAR_TRACK;
+	mark = LIST_BAR_MARK;
+	if (box->style->scheme_dark) {
+		track = LIST_BAR_TRACK_DARK;
+		mark = LIST_BAR_MARK_DARK;
+	}
+	x = content->x + bar->x;
+	y = content->y + bar->top;
+	list_rect(walk, x, y, bar->width, bar->height, track);
+
+	/* The arrows, each in the middle of its room, the lower one as far from the bottom as the upper one from the top. */
+	base = LIST_BAR_ARROW;
+	rows = LIST_BAR_ARROW_ROWS;
+	thumb = LIST_BAR_THUMB;
+	if (box->style->scrollbar_width == CSS_SCROLLBAR_THIN) {
+		base = LIST_BAR_THIN_ARROW;
+		rows = LIST_BAR_THIN_ARROW_ROWS;
+		thumb = LIST_BAR_THIN_THUMB;
+	}
+	pixel = layout_from_px(box->style->zoom_eff);
+	up = y + (bar->button - (layout_unit)rows * pixel) / 2;
+	down = y + bar->height - (bar->button - (layout_unit)rows * pixel) / 2 - (layout_unit)rows * pixel;
+	for (row = 0; row < rows; row++) {
+		wide = (layout_unit)(base - 2 * (rows - 1 - row)) * pixel;
+		list_rect(walk, x + (bar->width - wide) / 2, up + (layout_unit)row * pixel, wide, pixel, mark);
+		wide = (layout_unit)(base - 2 * row) * pixel;
+		list_rect(walk, x + (bar->width - wide) / 2, down + (layout_unit)row * pixel, wide, pixel, mark);
+	}
+
+	/* The thumb, in the middle of the bar's width. */
+	wide = (layout_unit)thumb * pixel;
+	if (bar->thumb > 0)
+		list_check_round(walk, x + (bar->width - wide) / 2, y + bar->thumb_at, wide, bar->thumb, wide / 2, mark);
 }
 
 /*

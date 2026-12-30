@@ -2643,9 +2643,28 @@ int layout_control_file(const struct layout_tree *tree, struct text_system *text
 void layout_file_release(struct layout_file *file);
 
 /* Form controls (control.c). */
-#define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 #define LAYOUT_RANGE_TICK_ROOM	6	/* the room beside a slider's track for its datalist's ticks, in pixels */
+
+/*
+ * The scroll bar of a list box: where it lies from the box's content box, and its parts from its own top (layout units;
+ * a bar of no width is none, a thumb of no length is none).
+ */
+struct layout_list_bar {
+	layout_unit x;
+	layout_unit width;
+	layout_unit rows_x;	/* where the rows start: past the bar when it is at the left */
+	layout_unit top;	/* the padding box's top, from the content box (0 or less) */
+	layout_unit height;
+	layout_unit button;	/* the room each arrow stands in, at either end */
+	layout_unit track;	/* the room the thumb moves in, and where it starts */
+	layout_unit track_at;
+	layout_unit thumb;
+	layout_unit thumb_at;
+};
+
+/* Finds the scroll bar of a list box scrolled to a place (in the layout's units). */
+void layout_list_bar(const struct layout_box *box, layout_unit scrolled, struct layout_list_bar *bar);
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
