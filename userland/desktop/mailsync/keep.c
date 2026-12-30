@@ -9,8 +9,9 @@
  * Keeping what was not sent when an account goes (keep.h).
  *
  * Counting and keeping choose the same things: every message waiting to be
- * sent that the service has not accepted, every draft that is the user's and
- * every damaged one.  Each draft is made from the very bytes its print is
+ * sent that the service has not accepted, every draft that is the user's,
+ * every damaged one and the attachments left without a draft (a save stopped
+ * before the draft was written).  Each draft is made from the very bytes its print is
  * taken from, and the prints are compared with those of the last count, so
  * that a draft changed meanwhile is never taken for kept.  Nothing of the
  * account is changed or removed here.
@@ -58,6 +59,9 @@
 /* The room of a draft's head besides its words and files, for the space asked. */
 #define KEEP_HEAD_ROOM		4096U
 
+/* The most of an attachment's name kept in the name of its file. */
+#define KEEP_ATTACHED_MOST	160U
+
 /* The uuid before the dot of a file's name in drafts/. */
 #define KEEP_UUID_LENGTH	36U
 
@@ -102,6 +106,9 @@ static int keep_changes_read(struct ol_queue *queue, struct keep_list *list);
 static int keep_change_skipped(const struct ol_change *change);
 static int keep_sends_read(struct ol_db *db, struct keep_list *list);
 static int keep_drafts_count(struct ol_db *db, const char *directory, struct keep_list *list);
+static int keep_loose_count(const char *directory, struct keep_list *list);
+static int keep_group_has_text(char **names, size_t count);
+static int keep_name_attached(const char *name);
 static void keep_item(struct ol_unsent *unsent, const char *word, size_t count, int copy);
 static void keep_folder_name(const struct ol_account *account, char name[KEEP_NAME_ROOM]);
 static void keep_progress(void *context, uint64_t done, uint64_t total);
@@ -113,7 +120,8 @@ static int keep_name_compare(const void *first, const void *second);
 static size_t keep_group_end(char **names, size_t count, size_t start);
 static int keep_group_read(int drafts, char **names, size_t count, struct keep_file *files, struct mb_prints *prints);
 static int keep_group_write(struct ol_keep *keep, struct ol_db *db, const struct keep_list *list, struct keep_file *files, size_t count);
-static int keep_damaged_write(struct ol_keep *keep, const struct keep_file *file);
+static int keep_damaged_write(struct ol_keep *keep, const struct keep_file *text, const struct keep_file *files, size_t count, const struct mb_draft *draft);
+static int keep_loose_write(struct ol_keep *keep, const struct keep_file *file, const struct mb_draft *draft);
 static int keep_draft_write(struct ol_keep *keep, const struct mb_draft *draft, struct keep_file **used, int unsure);
 static int keep_named_write(struct ol_keep *keep, int64_t date, const char *ending, const void *bytes, size_t length);
 static int keep_read_file(int directory, const char *path, size_t most, unsigned char **bytes, size_t *length, time_t *changed);
@@ -481,8 +489,128 @@ keep_drafts_count(
 	}
 	mb_drafts_free(drafts, count);
 
+	/* Attachments without a draft count as a damaged one. */
+	if (error == 0)
+		error = keep_loose_count(directory, list);
+
 	/* Succeeded when 0: the drafts are counted. */
 	return error;
+}
+
+/* Counts the groups of drafts/ that hold attachments and no draft. */
+static int
+keep_loose_count(
+	const char *directory,
+	struct keep_list *list)
+{
+	struct stat status;
+	char path[PATH_MAX];
+	char **names;
+	size_t count;
+	size_t start;
+	size_t end;
+	size_t index;
+	int drafts;
+	int written;
+	int attached;
+	int text;
+	int failed;
+	int found;
+	int error;
+
+	written = snprintf(path, sizeof(path), "%s/drafts", directory);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return ENAMETOOLONG;
+	drafts = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (drafts < 0 && errno == ENOENT)
+		return 0;
+	if (drafts < 0)
+		return errno;
+	error = keep_names_read(drafts, &names, &count);
+	if (error != 0) {
+		(void)close(drafts);
+		return error;
+	}
+
+	for (start = 0U; start < count; start = end) {
+		end = keep_group_end(names, count, start);
+		text = keep_group_has_text(names + start, end - start);
+		if (text)
+			continue;
+		found = 0;
+		for (index = start; index < end; index++) {
+			attached = keep_name_attached(names[index]);
+			if (!attached)
+				continue;
+			found = 1;
+			failed = fstatat(drafts, names[index], &status, AT_SYMLINK_NOFOLLOW);
+			if (failed == 0)
+				list->bytes += (uint64_t)status.st_size;
+		}
+		if (found)
+			list->damaged++;
+	}
+	for (index = 0U; index < count; index++)
+		free(names[index]);
+	free(names);
+	(void)close(drafts);
+
+	/* Succeeded: each loose group is counted once. */
+	return 0;
+}
+
+/* Whether a group holds the text of a draft, <uuid>.json. */
+static int
+keep_group_has_text(
+	char **names,
+	size_t count)
+{
+	size_t length;
+	size_t index;
+	int differs;
+
+	for (index = 0U; index < count; index++) {
+		length = strlen(names[index]);
+		if (length != KEEP_UUID_LENGTH + 5U)
+			continue;
+		differs = strcmp(names[index] + KEEP_UUID_LENGTH, ".json");
+		if (differs == 0)
+			return 1;
+	}
+
+	/* No draft tells of these files. */
+	return 0;
+}
+
+/* Whether a name is that of an attachment, <uuid>.<number>. */
+static int
+keep_name_attached(
+	const char *name)
+{
+	size_t length;
+	size_t at;
+	int hex;
+
+	length = strlen(name);
+	if (length < KEEP_UUID_LENGTH + 2U || name[KEEP_UUID_LENGTH] != '.')
+		return 0;
+	for (at = 0U; at < KEEP_UUID_LENGTH; at++) {
+		if (at == 8U || at == 13U || at == 18U || at == 23U) {
+			if (name[at] != '-')
+				return 0;
+			continue;
+		}
+		hex = (name[at] >= '0' && name[at] <= '9') || (name[at] >= 'a' && name[at] <= 'f');
+		if (!hex)
+			return 0;
+	}
+	for (at = KEEP_UUID_LENGTH + 1U; at < length; at++) {
+		if (name[at] < '0' || name[at] > '9')
+			return 0;
+	}
+
+	/* A uuid, a dot and a number. */
+	return 1;
 }
 
 /* Adds one count to what is told, when there is any. */
@@ -890,10 +1018,11 @@ keep_group_write(
 	unsigned state;
 	int differs;
 	int missing;
+	int attached;
 	int unsure;
 	int error;
 
-	/* The text of a draft, <uuid>.json; a group without one is not a draft. */
+	/* The text of a draft, <uuid>.json; a group without one holds loose attachments, kept as they are. */
 	text = NULL;
 	for (index = 0U; index < count; index++) {
 		length = strlen(files[index].name);
@@ -903,8 +1032,15 @@ keep_group_write(
 		if (differs == 0)
 			text = &files[index];
 	}
-	if (text == NULL)
-		return 0;
+	if (text == NULL) {
+		error = 0;
+		for (index = 0U; index < count && error == 0; index++) {
+			attached = keep_name_attached(files[index].name);
+			if (attached)
+				error = keep_loose_write(keep, &files[index], NULL);
+		}
+		return error;
+	}
 	memcpy(uuid, text->name, KEEP_UUID_LENGTH);
 	uuid[KEEP_UUID_LENGTH] = '\0';
 
@@ -915,7 +1051,7 @@ keep_group_write(
 	if (error == ENOMEM)
 		return ENOMEM;
 	if (error != 0) {
-		error = keep_damaged_write(keep, text);
+		error = keep_damaged_write(keep, text, files, count, NULL);
 		return error;
 	}
 
@@ -933,8 +1069,8 @@ keep_group_write(
 			missing = 1;
 	}
 	if (missing) {
+		error = keep_damaged_write(keep, text, files, count, &draft);
 		mb_draft_clear(&draft);
-		error = keep_damaged_write(keep, text);
 		return error;
 	}
 
@@ -948,17 +1084,76 @@ keep_group_write(
 	return error;
 }
 
-/* Keeps the text of a damaged draft as it is, for the user to read. */
+/* Keeps the text of a damaged draft as it is, for the user to read, and every attachment that is left. */
 static int
 keep_damaged_write(
 	struct ol_keep *keep,
-	const struct keep_file *file)
+	const struct keep_file *text,
+	const struct keep_file *files,
+	size_t count,
+	const struct mb_draft *draft)
 {
+	size_t index;
+	int attached;
 	int error;
 
-	error = keep_named_write(keep, (int64_t)file->changed, ".txt", file->bytes, file->length);
+	error = keep_named_write(keep, (int64_t)text->changed, ".txt", text->bytes, text->length);
+	for (index = 0U; index < count && error == 0; index++) {
+		attached = keep_name_attached(files[index].name);
+		if (attached)
+			error = keep_loose_write(keep, &files[index], draft);
+	}
 
-	/* Succeeded when 0: the text is in the folder. */
+	/* Succeeded when 0: all that is left of the draft is in the folder. */
+	return error;
+}
+
+/*
+ * Keeps one attachment as a file: "<date>-<16 hex>-<its name>" when the draft
+ * tells its name, "<date>-<16 hex>.bin" otherwise.
+ */
+static int
+keep_loose_write(
+	struct ol_keep *keep,
+	const struct keep_file *file,
+	const struct mb_draft *draft)
+{
+	char ending[KEEP_ATTACHED_MOST + 2U];
+	const char *wanted;
+	unsigned long number;
+	size_t length;
+	size_t index;
+	size_t at;
+	unsigned char byte;
+	int error;
+
+	/* The name the draft gives the file of that number. */
+	wanted = NULL;
+	number = strtoul(file->name + KEEP_UUID_LENGTH + 1U, NULL, 10);
+	for (index = 0U; draft != NULL && index < draft->file_count; index++) {
+		if (draft->files[index].number == number && draft->files[index].name != NULL)
+			wanted = draft->files[index].name;
+	}
+
+	/* No slash or control character, cut at a character's end. */
+	(void)snprintf(ending, sizeof(ending), ".bin");
+	if (wanted != NULL && wanted[0] != '\0') {
+		length = strlen(wanted);
+		if (length > KEEP_ATTACHED_MOST) {
+			length = KEEP_ATTACHED_MOST;
+			while (length > 0U && ((unsigned char)wanted[length] & 0xc0U) == 0x80U)
+				length--;
+		}
+		(void)snprintf(ending, sizeof(ending), "-%.*s", (int)length, wanted);
+		for (at = 0U; ending[at] != '\0'; at++) {
+			byte = (unsigned char)ending[at];
+			if (byte == '/' || byte < 0x20U || byte == 0x7fU)
+				ending[at] = '_';
+		}
+	}
+	error = keep_named_write(keep, (int64_t)file->changed, ending, file->bytes, file->length);
+
+	/* Succeeded when 0: the file is in the folder. */
 	return error;
 }
 
@@ -1020,7 +1215,7 @@ keep_draft_write(
 	return error;
 }
 
-/* Writes a file named as a draft kept on this computer: "<date>-<16 hex>-d.eml", or the same as ".txt". */
+/* Writes a file named as a draft kept on this computer: "<date>-<16 hex>-d.eml", or another ending without the mark. */
 static int
 keep_named_write(
 	struct ol_keep *keep,
@@ -1033,14 +1228,14 @@ keep_named_write(
 	unsigned flags;
 	char *dot;
 	size_t room;
-	int text;
+	int message;
 	int error;
 
-	/* A text is no message: no mark of a draft in its name. */
-	text = strcmp(ending, ".txt") == 0;
-	flags = MB_LOCAL_DRAFT;
-	if (text)
-		flags = 0U;
+	/* Only a message has the mark of a draft in its name. */
+	message = strcmp(ending, ".eml") == 0;
+	flags = 0U;
+	if (message)
+		flags = MB_LOCAL_DRAFT;
 	error = mb_local_name(date, flags, name);
 	if (error != 0)
 		return error;

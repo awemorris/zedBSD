@@ -1457,6 +1457,97 @@ test_failures_kept(void)
 	printf("K7 done\n");
 }
 
+/* Whether a file of the folder ends with ending and holds these bytes. */
+static size_t
+folder_holds(
+	const char *folder,
+	const char *ending,
+	const void *bytes,
+	size_t length)
+{
+	const struct dirent *entry;
+	DIR *stream;
+	char path[1400];
+	char *read;
+	size_t read_length;
+	size_t name_length;
+	size_t found;
+
+	found = 0U;
+	stream = opendir(folder);
+	CHECK(stream != NULL);
+	while (stream != NULL && (entry = readdir(stream)) != NULL) {
+		name_length = strlen(entry->d_name);
+		if (entry->d_name[0] == '.' || name_length < strlen(ending) ||
+		    strcmp(entry->d_name + name_length - strlen(ending), ending) != 0)
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+		read = file_read(path, &read_length);
+		if (read != NULL && read_length == length && memcmp(read, bytes, length) == 0)
+			found++;
+		free(read);
+	}
+	if (stream != NULL)
+		closedir(stream);
+	return found;
+}
+
+/*
+ * K7b: a damaged draft keeps the attachments it still has, and attachments
+ * with no draft (a save stopped before the draft) are counted and kept.
+ */
+static void
+test_attachments_left(void)
+{
+	static const char first[] = "the first file";
+	static const char second[] = "the second file";
+	static const char loose[] = "a file with no draft";
+	struct world world;
+	struct reply reply;
+	struct mb_draft draft;
+	char directory[800];
+	char path[900];
+	char name[256];
+	char folder[1024];
+	unsigned number;
+	int64_t through;
+
+	keep_world(&world);
+	account_path(&world, "", directory, sizeof(directory));
+
+	/* Two files, the second of which is then lost. */
+	mb_draft_init(&draft);
+	draft.subject = strdup("lost a file");
+	CHECK(mb_uuid_new(draft.uuid) == 0);
+	CHECK(mb_draft_new_file(&draft, "keep/me.txt", "text/plain", strlen(first), &number) == 0);
+	CHECK(mb_draft_put_file(directory, draft.uuid, number, first, strlen(first)) == 0);
+	CHECK(mb_draft_new_file(&draft, "gone.txt", "text/plain", strlen(second), &number) == 0);
+	CHECK(mb_draft_put_file(directory, draft.uuid, number, second, strlen(second)) == 0);
+	CHECK(mb_draft_store(directory, &draft) == 0);
+	account_path(&world, "/drafts", path, sizeof(path));
+	(void)snprintf(path + strlen(path), sizeof(path) - strlen(path), "/%s.%u", draft.uuid, number);
+	(void)snprintf(folder, sizeof(folder), "%s/lost-file", world.home);
+	CHECK(rename(path, folder) == 0);
+	mb_draft_clear(&draft);
+
+	/* Bytes put, and the save stopped before the draft was written. */
+	CHECK(mb_draft_put_file(directory, "89abcdef-0123-4567-89ab-cdef01234567", 1U, loose, strlen(loose)) == 0);
+
+	keep_daemon(&world);
+	CHECK(hold(&world, USE_REMOVAL) == 0);
+	reply = unsent(&world, &through);
+	CHECK(reply_item(&reply, "draft") == 2);
+	free(reply.json);
+	CHECK(keep(&world, name, sizeof(name), NULL) == 0);
+	(void)snprintf(folder, sizeof(folder), "%s/Documents/Mail/%s", world.home, name);
+	CHECK(folder_holds(folder, "-keep_me.txt", first, strlen(first)) == 1U);
+	CHECK(folder_holds(folder, ".bin", loose, strlen(loose)) == 1U);
+	CHECK(folder_holds(folder, "-gone.txt", second, strlen(second)) == 0U);
+	CHECK(forget(&world, through) == 0);
+	world_end(&world);
+	printf("K7b done\n");
+}
+
 /* K8: with nothing to keep, no folder is made and the removal ends. */
 static void
 test_nothing(void)
@@ -1547,6 +1638,7 @@ main(
 	test_killed("after_finish", 0);
 	test_changed_meanwhile();
 	test_failures_kept();
+	test_attachments_left();
 	test_nothing();
 	test_killed_removing();
 
