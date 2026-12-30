@@ -789,7 +789,8 @@ bind_canvas_offscreen_take(
 
 /*
  * Tells whether a value is a picture source that drawImage takes: an <img>,
- * <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap.
+ * <video> or <canvas> element, an <image> of an svg, an OffscreenCanvas or
+ * an ImageBitmap.
  */
 int
 bind_canvas_is_picture(
@@ -3470,7 +3471,7 @@ canvas_draw_image_method(
 	/* The image: an element of a kind that has a picture, or an OffscreenCanvas. */
 	known = canvas_picture_source_of(args[0], &source);
 	if (!known) {
-		status = vm_throw_type_error(realm, "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		status = vm_throw_type_error(realm, "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
 		return status;
 	}
 
@@ -3556,8 +3557,8 @@ canvas_draw_image_method(
 
 /*
  * Finds the picture source a script value stands for: an <img>, <video> or
- * <canvas> element, an OffscreenCanvas or an ImageBitmap.  Returns nonzero
- * when it is one.
+ * <canvas> element, an <image> of an svg, an OffscreenCanvas or an
+ * ImageBitmap.  Returns nonzero when it is one.
  */
 static int
 canvas_picture_source_of(
@@ -3577,11 +3578,15 @@ canvas_picture_source_of(
 	if (source->image != NULL)
 		return 1;
 
-	/* An element of one of the three kinds. */
+	/* An <image> of an svg, or an HTML element of one of the three kinds. */
 	node = bind_node_of(value);
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 	element = (struct dom_element *)node;
+	if (dom_element_is(node, DOM_NS_SVG, DOM_TAG_IMAGE)) {
+		source->element = element;
+		return 1;
+	}
 	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_IMG && element->tag != DOM_TAG_CANVAS && element->tag != DOM_TAG_VIDEO))
 		return 0;
 
@@ -3682,9 +3687,9 @@ canvas_draw_source(
 		return 0;
 	}
 
-	/* An <img>, or a <video>: the host's decoded picture, or the frame the video holds (none while it has not one). */
+	/* An <img>, an <image> or a <video>: the host's decoded picture, or the frame the video holds (none while it has not one). */
 	element = source->element;
-	if (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO) {
+	if (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_IMAGE || element->tag == DOM_TAG_VIDEO) {
 		if (window->host.element_bitmap == NULL)
 			return 0;
 		*bitmap = window->host.element_bitmap(window->host.context, element, flags);
@@ -4000,7 +4005,7 @@ canvas_create_pattern(
 	}
 	known = canvas_picture_source_of(args[0], &source);
 	if (!known) {
-		status = vm_throw_type_error(realm, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		status = vm_throw_type_error(realm, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
 		return status;
 	}
 
