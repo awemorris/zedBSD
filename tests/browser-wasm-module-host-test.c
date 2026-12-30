@@ -760,6 +760,14 @@ check_custom(void)
 static void
 check_counts(void)
 {
+	static struct image image;
+
+	/* A body larger than the limit, in a module that has its function. */
+	image_begin(&image);
+	ADD_SECTION(&image, 1U, 0x01, 0x60, 0x00, 0x00);
+	ADD_SECTION(&image, 3U, 0x01, 0x00);
+	ADD_SECTION(&image, 10U, 0x01, 0xb2, 0x97, 0xd3, 0x03);
+	expect_bad("row 15: a body past the limit", &image, -1, "too large");
 	SECTION_BAD("row 15: more types than the limit", 1U, "too many", 0xff, 0xff, 0xff, 0xff, 0x0f);
 	SECTION_BAD("row 15: more types than the bytes", 1U, "count", 0x05);
 	SECTION_BAD("row 15: more functions than the limit", 3U, "too many", 0xc1, 0x84, 0x3d);
@@ -771,7 +779,6 @@ check_counts(void)
 	SECTION_BAD("row 15: more exports than the limit", 7U, "too many", 0xc1, 0x84, 0x3d);
 	SECTION_BAD("row 15: more segments than the limit", 9U, "too many", 0xa1, 0x8d, 0x06);
 	SECTION_BAD("row 15: more data segments than the limit", 11U, "too many", 0xa1, 0x8d, 0x06);
-	SECTION_BAD("row 15: a body past the limit", 10U, "too large", 0x01, 0xb2, 0x97, 0xd3, 0x03);
 	SECTION_BAD("row 15: more items than the limit", 9U, "too many", 0x01, 0x01, 0x00, 0x81, 0xad, 0xe2, 0x04);
 }
 
