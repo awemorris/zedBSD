@@ -67,7 +67,6 @@ static int side_name_field(struct cal_view *view, struct kl_ui *ui, const struct
 static void side_name_start(struct cal_view *view, int naming, unsigned list, const char *name);
 static void side_name_stop(struct cal_view *view, struct kl_ui *ui);
 static void side_name_submit(struct cal_view *view, uint64_t now_us);
-static void side_made(struct cal_view *view, unsigned list);
 static void side_renamed(struct cal_view *view, const char *was, unsigned old, unsigned now);
 static void side_menu_open(struct cal_view *view, const char *key, size_t index, const struct kl_rect *row);
 static size_t side_menu_items(const struct cal_view *view, int items[SIDE_MENU_ITEMS]);
@@ -318,6 +317,50 @@ cal_side_context(
 	view->side.context_x = x;
 	view->side.context_y = y;
 	view->again = 1;
+}
+
+/*
+ * Readies a calendar of this computer just made: shown, its alerts told and
+ * its own color, as nothing is chosen for it yet.
+ */
+void
+cal_side_made(
+	struct cal_view *view,
+	unsigned list)
+{
+	char key[CAL_KEY_ROOM];
+
+	view->hidden &= ~((uint64_t)1 << list);
+	view->quiet &= ~((uint64_t)1 << list);
+	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+	cal_model_show(key, 1);
+	cal_model_color_own(key);
+	cal_view_keep(view, CAL_CHOICE_SHOWN, key, NULL, 1, 0);
+	cal_view_keep(view, CAL_CHOICE_QUIET, key, NULL, 0, 0);
+	cal_view_keep(view, CAL_CHOICE_COLOR, key, NULL, 0, -1);
+	cal_log("LIST made");
+}
+
+/*
+ * Clears what was chosen for a calendar of this computer whose folder is
+ * gone, so that a later one of its name starts anew.
+ */
+void
+cal_side_gone(
+	struct cal_view *view,
+	unsigned list)
+{
+	char key[CAL_KEY_ROOM];
+	int there;
+
+	there = cal_list_there(list);
+	if (there)
+		return;
+	view->hidden &= ~((uint64_t)1 << list);
+	view->quiet &= ~((uint64_t)1 << list);
+	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+	cal_model_color_own(key);
+	cal_view_keep(view, CAL_CHOICE_GONE, key, NULL, 0, 0);
 }
 
 /*
@@ -765,7 +808,7 @@ side_name_submit(
 	if (side->naming == CAL_NAMING_NEW) {
 		error = cal_store_make(side->name.text, &list);
 		if (error == 0)
-			side_made(view, list);
+			cal_side_made(view, list);
 	} else {
 		(void)snprintf(was, sizeof(was), "local/%s", cal_list_name(side->naming_list));
 		error = cal_store_rename(side->naming_list, side->name.text, &now);
@@ -787,25 +830,6 @@ side_name_submit(
 	side->name_bad = 1;
 	if (error != EINVAL)
 		cal_view_notice(view, kl_tr("The choice could not be saved."), now_us);
-}
-
-/* Shows a new folder, its alerts on and in its own color, whatever an older folder of its name was told. */
-static void
-side_made(
-	struct cal_view *view,
-	unsigned list)
-{
-	char key[CAL_KEY_ROOM];
-
-	view->hidden &= ~((uint64_t)1 << list);
-	view->quiet &= ~((uint64_t)1 << list);
-	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
-	cal_model_show(key, 1);
-	cal_model_color_own(key);
-	cal_view_keep(view, CAL_CHOICE_SHOWN, key, NULL, 1, 0);
-	cal_view_keep(view, CAL_CHOICE_QUIET, key, NULL, 0, 0);
-	cal_view_keep(view, CAL_CHOICE_COLOR, key, NULL, 0, -1);
-	cal_log("LIST made");
 }
 
 /* Carries a renamed folder's showing and alerts to its new number, and leaves the new name for the window to keep. */
@@ -1191,9 +1215,7 @@ side_remove(
 	unsigned list,
 	uint64_t now_us)
 {
-	char key[CAL_KEY_ROOM];
 	size_t left;
-	int there;
 	int error;
 
 	left = 0;
@@ -1201,14 +1223,7 @@ side_remove(
 	cal_log("LIST removed error=%d left=%zu", error, left);
 
 	/* A folder gone leaves nothing chosen for a folder of its name later. */
-	there = cal_list_there(list);
-	if (!there) {
-		view->hidden &= ~((uint64_t)1 << list);
-		view->quiet &= ~((uint64_t)1 << list);
-		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
-		cal_model_color_own(key);
-		cal_view_keep(view, CAL_CHOICE_GONE, key, NULL, 0, 0);
-	}
+	cal_side_gone(view, list);
 
 	if (error != 0)
 		cal_view_notice(view, kl_tr("Some events could not be deleted."), now_us);

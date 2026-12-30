@@ -28,6 +28,7 @@
 #include "model.h"
 #include "ask.h"
 #include "sheet.h"
+#include "copy-page.h"
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
@@ -511,6 +512,9 @@ struct cal_view {
 	/* The changes that could not be made (sheet.c). */
 	struct cal_sheet sheet;
 
+	/* The copy of one event being made (copy-page.c). */
+	struct cal_copying copying;
+
 	/* The sidebar's scroll, menu and name field, and this computer's calendars kept quiet (a bit for each number). */
 	struct kl_scroll side_scroll;
 	struct cal_side side;
@@ -563,6 +567,9 @@ const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);
 int cal_store_keep(long index);						/* before a removal that writes the file anew */
 int cal_store_delete(long index);
+int cal_store_folder(unsigned list, char *path, size_t size);			/* of one of this computer's calendars */
+int cal_store_copy_source(long index, char **text, int *foreign);		/* the file's text, the caller's; NULL when it holds more */
+void cal_store_touched(void);							/* a file was written beside the store */
 void cal_store_uid(char *uid, size_t size);
 int cal_store_part(long index, const struct ce_group *kept, const struct ce_group *made, long *new_index);
 int cal_store_add_memo(const struct cal_date *date, const char *text);
