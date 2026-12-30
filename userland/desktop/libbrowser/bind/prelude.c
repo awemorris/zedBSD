@@ -14251,7 +14251,7 @@ prelude_request_headers(
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
  * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
  * eventSource, when true, is an EventSource's request.  worker, when true, fetches a dedicated worker's script, which
- * no connect-src is asked about.
+ * no connect-src is asked about.  track, when true, fetches a <track>'s file, which no connect-src is asked about.
  */
 static int
 prelude_send(
@@ -14394,6 +14394,7 @@ prelude_send(
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		request.event_source = vm_to_boolean(js_argument(args, count, 16));
 		request.worker = vm_to_boolean(js_argument(args, count, 17));
+		request.track = vm_to_boolean(js_argument(args, count, 18));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;

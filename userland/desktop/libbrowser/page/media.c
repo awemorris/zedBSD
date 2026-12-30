@@ -257,6 +257,7 @@ static void media_range_answer(struct page_media *media, struct media_fetch *fet
 static int media_walk(struct page *page, struct dom_node *node, int depth, int *frames);
 static void media_resume_known(struct page *page);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
+static void media_tracks_note(struct page_media *media);
 static void media_start(struct page_media *media, const unsigned char *bytes, size_t length);
 static void media_start_bytes(struct page_media *media);
 static int media_given_wanted(const struct page_media *media);
@@ -2178,7 +2179,9 @@ media_walk(
 					return error;
 			} else {
 				media_element_resume(known);
+				added = known;
 			}
+			media_tracks_note(added);
 		}
 
 		/* The document of an iframe, object or embed of this agent has its media played by this page too (one of another agent plays its own). */
@@ -2204,6 +2207,43 @@ media_walk(
 
 	/* Succeeded: the subtree's media are started. */
 	return 0;
+}
+
+/*
+ * Tells a media element's script side when it has other <track> children than
+ * it was last told of, for it to take their text tracks and load them.
+ */
+static void
+media_tracks_note(
+	struct page_media *media)
+{
+	const struct dom_element *element;
+	struct bind_window *window;
+	struct dom_node *child;
+	unsigned count;
+	int error;
+
+	/* How many <track> children it has now. */
+	count = 0;
+	for (child = media->element->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TRACK)
+			count++;
+	}
+	if (count == media->tracks)
+		return;
+
+	/* The script side looks at its tracks in a task of its own. */
+	window = media_window(media);
+	if (window == NULL)
+		return;
+	media->tracks = count;
+	error = bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_ADDED, NULL, NULL);
+	(void)error;
+
+	/* Succeeded: the script side knows. */
 }
 
 /*

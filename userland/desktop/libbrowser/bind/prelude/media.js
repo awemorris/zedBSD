@@ -35,6 +35,7 @@
       if (what === 1) {
         // The cues are looked at first, so that their events come before what the page's listeners do at this one.
         cueMediaEvent(element, text);
+        syncTracksSoon(element);
         list = function () { EVENT_TARGET_DISPATCH(element, new mediaEvent(text)); };
         if (mediaHeld !== null) mediaHeld.push(list);
         else mediaPost(list);
@@ -64,6 +65,10 @@
       }
       if (what === 5) {
         marchCues(element, true);
+        return 0;
+      }
+      if (what === 6) {
+        syncTracksSoon(element);
         return 0;
       }
     } catch (e) {
