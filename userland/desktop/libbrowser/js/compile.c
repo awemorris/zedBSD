@@ -2930,9 +2930,8 @@ compile_prologue(
 		if (binding->kind == JS_BINDING_NEW_TARGET)
 			opcode = VM_OP_LOAD_NEW_TARGET;
 
-		/* A derived class's constructor has no this yet: its super call stores it (compile_super_this). */
-		if (opcode == VM_OP_LOAD_THIS && info->class_node != NULL && info->class_node->first != NULL &&
-		    (info->node->flags & (JS_FLAG_STATIC_INIT | JS_FLAG_FIELD_INIT)) == 0U)
+		/* A derived class's constructor has no this yet: its slot is made empty below, and super(...) stores it. */
+		if (opcode == VM_OP_LOAD_THIS && binding->late)
 			continue;
 		if (binding->in_env) {
 			this_value = js_temp(fc);
@@ -2944,7 +2943,7 @@ compile_prologue(
 		}
 	}
 
-	/* The captured parameters and arguments object move into the environment; a late parameter's slot is empty until its turn. */
+	/* The captured parameters and arguments object move into the environment; the slot of a late parameter or this is empty until its turn. */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 		if (!binding->in_env)
 			continue;
@@ -4744,11 +4743,7 @@ compile_super_binding(
 	else
 		js_emit2(fc, VM_OP_MOV, binding->location, value);
 
-	/* With the constructor itself, its hidden this starts as the empty value: not bound yet. */
-	if (binding->kind == JS_BINDING_SUPER_CALLEE) {
-		js_emit1(fc, VM_OP_LOAD_EMPTY, value);
-		js_store_binding_static(fc, info->node, js_this_name, JS_THIS_NAME_LENGTH, value);
-	}
+	/* The temporary is free again. */
 	fc->temp_top = mark;
 }
 
