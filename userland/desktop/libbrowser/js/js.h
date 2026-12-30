@@ -287,6 +287,10 @@ int js_module_evaluate(struct js_module *module);
 /* The run of a script and of a module, for C code with a cover (vm/gc.h). */
 int js_run_script_source_covered(struct vm_cover cover, struct vm_realm *realm, const uint16_t *source, size_t length, unsigned how, vm_value metadata, vm_value *result, struct js_syntax_error *error);
 int js_module_evaluate_covered(struct vm_cover cover, struct js_module *module);
+/* Whether a module's own body awaits at its top level (its body then runs as an async function). */
+int js_module_awaits(const struct js_module *module);
+/* Runs the body of a module that awaits: *promise is the promise of its end, which the caller has pinned and must add a reaction to. */
+int js_module_start_covered(struct vm_cover cover, struct js_module *module, vm_value *promise);
 void js_module_set_source(struct js_module *module, vm_value source);
 int js_module_namespace(struct js_module *module, vm_value *object);
 int js_module_meta_object(struct js_module *module, struct vm_object **meta);
