@@ -77,6 +77,9 @@
 #define VIEW_TEXT_TITLE		22U
 #define VIEW_TEXT_HEADING	16U
 #define VIEW_TEXT_NAME		14U
+
+/* The height of a line of the words shown where there are no photos. */
+#define VIEW_EMPTY_LINE		20
 #define VIEW_TEXT_SMALL		12U
 
 /* How long a notice shows. */
@@ -1681,6 +1684,8 @@ view_grid(
 	int preserve;
 	int reuse_anchor;
 	int done_width;
+	int baseline;
+	size_t length;
 	size_t picked;
 	double old_y;
 	double delta_y;
@@ -1764,13 +1769,26 @@ view_grid(
 			empty = "No favorites yet. Select a photo and press F to add it.";
 		else if (view->list == PH_LIST_ALBUM)
 			empty = "No photos in this album yet. Select a photo in Timeline and press A to add it.";
-		(void)kl_text_draw(style->text, style->canvas, area->x + VIEW_MARGIN, area->y + VIEW_HEADER + 40, empty, strlen(empty), VIEW_TEXT_NAME, 0,
-		    style->theme->text_faint);
+
+		/* What there is to do, on as many lines as the width asks for. */
+		baseline = area->y + VIEW_HEADER + 40;
+		while (empty[0] != '\0') {
+			length = kl_text_break(style->text, empty, VIEW_TEXT_NAME, 0, area->width - 2 * VIEW_MARGIN);
+			if (length == 0U)
+				break;
+			(void)kl_text_draw(style->text, style->canvas, area->x + VIEW_MARGIN, baseline, empty, length, VIEW_TEXT_NAME, 0, style->theme->text_faint);
+			baseline += VIEW_EMPTY_LINE;
+
+			/* The next line starts after the spaces between the two. */
+			empty += length;
+			while (empty[0] == ' ')
+				empty++;
+		}
 
 		/* An empty library offers the folder most people keep their pictures in, with one press. */
 		if (view->list != PH_LIST_FAVORITES && view->list != PH_LIST_ALBUM) {
 			button.x = area->x + VIEW_MARGIN;
-			button.y = area->y + VIEW_HEADER + 58;
+			button.y = baseline - VIEW_EMPTY_LINE + 18;
 			button.width = kl_button_width(style, "Import My Pictures Folder");
 			clicked = kl_button(ui, style, VIEW_ID_PICTURES, &button, "Import My Pictures Folder", 0U);
 			if (clicked) {
