@@ -138,7 +138,7 @@ build_one fetch "$MAIL/fetch.c" -DMAIL_FETCH_TEST_HOOKS -DMAIL_FETCH_RETRY_MS=20
 # The window's part that reads what the resident keeps, with short times.
 MAILER="$ROOT/userland/desktop/mailer"
 build_one feed "$MAILER/feed.c" -DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=200 -DML_FEED_ABSENT_MS=800
-for unit in account-read shown store mime jis code parts; do
+for unit in account-read shown store mime jis code parts writing; do
 	build_one "$unit" "$MAILER/$unit.c"
 done
 build_one pending "$ONLINE/pending.c"
@@ -161,7 +161,7 @@ done
 	"$OUT/obj/sync-core.o" "$OUT/obj/queue.o" "$OUT/obj/mjson.o" "$OUT/obj/mailbox.o" "$OUT/obj/waiting.o" "$OUT/obj/sha2.o" \
 	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" \
 	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" \
-	"$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" "$OUT/obj/send.o" "$OUT/obj/queue-run.o" "$OUT/obj/session.o" "$OUT/obj/tls.o" "$OUT/obj/http.o" "$OUT/obj/accounts.o" \
+	"$OUT/obj/writing.o" "$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" "$OUT/obj/send.o" "$OUT/obj/queue-run.o" "$OUT/obj/session.o" "$OUT/obj/tls.o" "$OUT/obj/http.o" "$OUT/obj/accounts.o" \
 	"$OUT/obj/online-account.o" "$OUT/obj/answer.o" "$OUT/obj/secret.o" "$OUT/obj/protocol.o" "$OUT/obj/connection.o" "$OUT/obj/platform.o" \
 	-o "$OUT/mail-keep-host-test" -lssl -lcrypto
 
