@@ -163,7 +163,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/table.c \
 	$(LIBBROWSER_DIR)/wasm/instance.c \
 	$(LIBBROWSER_DIR)/wasm/host.c \
-	$(LIBBROWSER_DIR)/wasm/errors.c
+	$(LIBBROWSER_DIR)/wasm/errors.c \
+	$(LIBBROWSER_DIR)/wasm/api.c
 endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \

@@ -355,7 +355,8 @@ int js_json_parse_units(struct vm_realm *realm, const uint16_t *units, size_t le
 #define JS_BUILTIN_LAZY_SUPPRESSED_ERROR	1U
 #define JS_BUILTIN_LAZY_DISPOSABLE_STACK	2U
 #define JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK	3U
-#define JS_BUILTIN_LAZY_COUNT			4U
+#define JS_BUILTIN_LAZY_WEBASSEMBLY		4U
+#define JS_BUILTIN_LAZY_COUNT			5U
 int js_builtin_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 
 /* The attributes of a built-in method: writable and configurable, not enumerable. */

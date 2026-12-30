@@ -16,6 +16,7 @@
  */
 
 #include "js/builtin.h"
+#include "wasm/api.h"
 
 #include <errno.h>
 #include <math.h>
@@ -263,6 +264,11 @@ js_builtin_lazy_make(
 	case JS_BUILTIN_LAZY_ITERATOR:
 		error = js_builtin_iterator_make(realm, value);
 		break;
+#if VM_HEAP_NEW
+	case JS_BUILTIN_LAZY_WEBASSEMBLY:
+		error = wasm_api_make(realm, value);
+		break;
+#endif
 	case JS_BUILTIN_LAZY_SUPPRESSED_ERROR:
 	case JS_BUILTIN_LAZY_DISPOSABLE_STACK:
 	case JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK:
@@ -414,6 +420,9 @@ builtin_install_all(
 	struct vm_realm *realm)
 {
 	int error;
+#if VM_HEAP_NEW
+	int wanted;
+#endif
 
 	/* Installs Error constructors before later failures need native exception objects. */
 	error = js_builtin_install_error(realm);
@@ -544,6 +553,16 @@ builtin_install_all(
 	error = js_builtin_install_resource(realm);
 	if (error != 0)
 		return error;
+
+#if VM_HEAP_NEW
+	/* Installs the name WebAssembly, made at its first read, when the environment asks for it. */
+	wanted = wasm_api_wanted();
+	if (wanted) {
+		error = js_builtin_value(realm, realm->global, "WebAssembly", vm_value_lazy(JS_BUILTIN_LAZY_WEBASSEMBLY), JS_BUILTIN_METHOD);
+		if (error != 0)
+			return error;
+	}
+#endif
 
 	/* Succeeded: the realm has its built-ins. */
 	return 0;
