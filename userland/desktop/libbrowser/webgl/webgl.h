@@ -259,4 +259,26 @@ GLint webgl_get_attrib_location(struct webgl_context *context, struct webgl_obje
 int webgl_get_active_attrib(struct webgl_context *context, struct webgl_object *program, GLuint index, struct webgl_active *active);
 int webgl_get_active_uniform(struct webgl_context *context, struct webgl_object *program, GLuint index, struct webgl_active *active);
 
+/*
+ * Where a uniform is: of which program, of which of its links, and which
+ * element.  It belongs to its caller (the page's wrapper) and holds the
+ * program; webgl_uniform_location_free lets both go.
+ */
+struct webgl_uniform_location;
+void webgl_uniform_location_free(struct webgl_uniform_location *location);
+
+/* A new location, or NULL when the program has no such uniform (with the error recorded when the call was refused). */
+struct webgl_uniform_location *webgl_get_uniform_location(struct webgl_context *context, struct webgl_object *program, const char *name);
+void webgl_get_uniform(struct webgl_context *context, struct webgl_object *program, const struct webgl_uniform_location *location, struct webgl_value *value);
+
+/*
+ * Sets a uniform of the current program: function is the WebGL name the page
+ * called, components those of one element (1 to 4), and count how many
+ * numbers values has.  one is nonzero for the calls that take their numbers
+ * one by one.  A NULL location is ignored.
+ */
+void webgl_uniform_floats(struct webgl_context *context, const char *function, const struct webgl_uniform_location *location, unsigned components, int one, const GLfloat *values, size_t count);
+void webgl_uniform_integers(struct webgl_context *context, const char *function, const struct webgl_uniform_location *location, unsigned components, int one, const GLint *values, size_t count);
+void webgl_uniform_matrix(struct webgl_context *context, const char *function, const struct webgl_uniform_location *location, unsigned columns, int transpose, const GLfloat *values, size_t count);
+
 #endif
