@@ -1461,6 +1461,10 @@ static const struct values_keyword values_cursor[] = {
 	{ "grabbing", CSS_CURSOR_GRABBING },
 	{ "zoom-in", CSS_CURSOR_ZOOM_IN },
 	{ "zoom-out", CSS_CURSOR_ZOOM_OUT },
+	{ "-webkit-grab", CSS_CURSOR_GRAB },
+	{ "-webkit-grabbing", CSS_CURSOR_GRABBING },
+	{ "-webkit-zoom-in", CSS_CURSOR_ZOOM_IN },
+	{ "-webkit-zoom-out", CSS_CURSOR_ZOOM_OUT },
 	{ NULL, 0 }
 };
 
