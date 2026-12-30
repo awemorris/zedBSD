@@ -27,6 +27,7 @@
 #include "extras.h"
 #include "keymap.h"
 #include "ime.h"
+#include "record.h"
 #include "userland/desktop/typed-log.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -69,6 +70,7 @@
 /* The L key and the Super modifier's bit (ws035-p102: Super+L locks). */
 #define SEAT_KEY_L			38U
 #define SEAT_KEY_S			31U
+#define SEAT_KEY_R			19U
 #define SEAT_MODIFIER_SUPER		0x40U
 
 /* The modifiers that keep a Super press from being a tap of its own: Shift, Control and Alt. */
@@ -1306,6 +1308,23 @@ kwl_seat_key(
 		    (SEAT_MODIFIER_SUPER | SEAT_MODIFIER_SHIFT)) {
 			screenshot_key_eaten = 1;
 			kwl_screenshot_trigger(server);
+			return;
+		}
+	}
+
+	/* Shift+Super+R starts a screen recording, and pressed again stops it (record.c); the press and its release are taken. */
+	{
+		static int record_key_eaten;
+		if (key == SEAT_KEY_R && state == 0U && record_key_eaten) {
+			record_key_eaten = 0;
+			return;
+		}
+		if (key == SEAT_KEY_R && state != 0U &&
+		    (server->modifiers & (SEAT_MODIFIER_SUPER | SEAT_MODIFIER_SHIFT |
+		    SEAT_MODIFIER_CONTROL | SEAT_MODIFIER_ALT)) ==
+		    (SEAT_MODIFIER_SUPER | SEAT_MODIFIER_SHIFT)) {
+			record_key_eaten = 1;
+			kwl_record_toggle(server, "key");
 			return;
 		}
 	}
