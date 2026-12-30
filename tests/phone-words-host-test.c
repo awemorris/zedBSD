@@ -339,6 +339,37 @@ dates(
 	check(same == 0, "today");
 }
 
+/* Tells whether the search's words find the conversation of a name. */
+static int
+search_finds(
+	struct ph_view *view,
+	const char *words,
+	const char *name)
+{
+	const struct ph_contact *contacts;
+	size_t indices[64];
+	size_t found;
+	size_t count;
+	size_t i;
+	int same;
+	int finds;
+
+	/* The contacts the search shows, looked through for the name. */
+	kl_field_set(&view->search, words);
+	found = view_filtered(view, indices, sizeof(indices) / sizeof(indices[0]));
+	contacts = ph_contacts(&count);
+	finds = 0;
+	for (i = 0; i < found; i++) {
+		same = strcmp(contacts[indices[i]].name, name);
+		if (same == 0)
+			finds = 1;
+	}
+
+	/* The search left empty. */
+	kl_field_set(&view->search, "");
+	return finds;
+}
+
 /* One run: fills a store, draws it and checks its words. */
 static void
 run(
@@ -377,6 +408,9 @@ run(
 		check(was_drawn("不在着信"), "the missed call");
 		check(was_drawn("電話 \xc2\xb7 10:31"), "the carrier's channel");
 		check(was_drawn_alone("番号非通知") && !was_drawn("No caller ID"), "the reserved conversation");
+		check(search_finds(&view, "番号非通知", "No caller ID"), "found by the name shown");
+		check(search_finds(&view, "caller ID", "No caller ID"), "found by the English name");
+		check(!search_finds(&view, "Alice", "No caller ID"), "not found by another's name");
 		check(was_drawn_alone("Phone"), "a contact named Phone keeps its name");
 		ph_view_notice(&view, "A number is needed.", 0U);
 		check(strcmp(view.notice, "番号が必要です。") == 0, "a notice");
@@ -384,6 +418,7 @@ run(
 		dates("Mon, 28 Dec", "Today");
 		check(was_drawn("Mon, 28 Dec") && was_drawn("Sent") && was_drawn_alone("Answer"), "English as before");
 		check(was_drawn_alone("No caller ID") && was_drawn_alone("Phone"), "the names in English");
+		check(search_finds(&view, "no caller", "No caller ID"), "found by the name shown");
 	}
 
 	ph_view_release(&view);

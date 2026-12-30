@@ -76,15 +76,27 @@
  * the one before: with its full room, its buttons closer together, without
  * Save, and without the new page button (the File menu has both) and the
  * Text tool's switch of writing with a finger, which text does not use.
+ * Where a language's words are still longer than the window has room for
+ * (ui->narrow), every tool's buttons have the least room around them too.
  */
 #define UI_TIGHT_NONE		0
 #define UI_TIGHT_CLOSE		1
 #define UI_TIGHT_NO_SAVE	2
 #define UI_TIGHT_NO_PAGE	3
 
+/* The room at each side of a label with the buttons close, which a short label keeps even in a narrow card. */
+#define UI_LABEL_PAD_CLOSE	7
+
+/*
+ * From this window width a line of text chosen has room for its row of
+ * buttons, and every tool's card must fit with its margins, so that no button
+ * moves; a narrower window only keeps each tool's buttons inside it.
+ */
+#define UI_ROW_WIDTH		960U
+
 /* The gap between groups, the room at each side of a label, and the step from one dot to the next, in pixels. */
-#define UI_GAP			(ui->tight == UI_TIGHT_NONE ? 14 : 8)
-#define UI_LABEL_PAD		(ui->tight == UI_TIGHT_NONE ? 12 : 7)
+#define UI_GAP			(ui->narrow ? 4 : ui->tight == UI_TIGHT_NONE ? 14 : 8)
+#define UI_LABEL_PAD		(ui->narrow ? 5 : ui->tight == UI_TIGHT_NONE ? 12 : UI_LABEL_PAD_CLOSE)
 #define UI_STEP			(ui->tight == UI_TIGHT_NONE ? UI_BUTTON_HEIGHT + 2 : 32)
 
 /* The strip of drawing tools: its top (2 pixels under the toolbar's band), height and the room inside its ends, in pixels. */
@@ -95,8 +107,8 @@
 /* The drawing tools, in the strip's order, with their labels. */
 #define UI_DRAW_TOOLS		6U
 
-/* The room the drawing tool button keeps at its end for the mark that it opens the strip. */
-#define UI_MARK_ROOM		14
+/* The room the drawing tool button keeps at its end for the mark that it opens the strip, less in a narrow card. */
+#define UI_MARK_ROOM		(ui->narrow ? 10 : 14)
 
 /* The status pill's height, the room around its text, and the gap above it when it shows under the card, in pixels. */
 #define UI_STATUS_HEIGHT	32
@@ -143,6 +155,7 @@ static int32_t ui_text_width(struct notes_ui *ui, const char *text);
 static void ui_text(struct notes_ui *ui, int32_t x, int32_t y, const char *text, uint32_t rgb);
 static int32_t ui_label_button(struct notes_ui *ui, int32_t x, const char *label, uint32_t action, uint32_t chosen, int enabled);
 static int32_t ui_label_button_at(struct notes_ui *ui, int32_t x, int32_t y, const char *label, uint32_t action, uint32_t chosen, int enabled);
+static int32_t ui_label_width(const struct notes_ui *ui, int32_t text_width);
 static int32_t ui_draw_button(struct notes_ui *ui, int32_t x, const struct notes_ui_state *state);
 static void ui_strip(struct notes_ui *ui, const struct notes_ui_state *state);
 static const char *ui_draw_label(unsigned action);
@@ -530,12 +543,15 @@ ui_fit(
 	int32_t width;
 	int32_t widest;
 	int32_t wide;
+	int32_t limit;
 	unsigned index;
 	int least;
+	int narrow;
 	int tight;
 
 	/* The buttons go closer together with every tool when one of them needs it (the second Select has a line of text chosen). */
 	other = *state;
+	ui->narrow = 0;
 	least = UI_TIGHT_NONE;
 	for (index = 0; index < sizeof(tools) / sizeof(tools[0]); index++) {
 		other.tool = tools[index];
@@ -543,6 +559,33 @@ ui_fit(
 		(void)ui_measure(ui, &other, UI_TIGHT_NONE);
 		if (ui->tight != UI_TIGHT_NONE)
 			least = UI_TIGHT_CLOSE;
+	}
+
+	/*
+	 * Words so long that a tool's card does not fit even with everything
+	 * left out that can be: every tool's buttons get the least room.  The
+	 * eraser's mode does not count, so changing it moves no button for
+	 * this.
+	 */
+	narrow = 0;
+	other.erase_parts = 0;
+	for (index = 0; index < sizeof(tools) / sizeof(tools[0]); index++) {
+		/* A window too narrow for the row of a line of text chosen does not narrow the other tools for it. */
+		if (index == 2U && ui->width < UI_ROW_WIDTH)
+			continue;
+		other.tool = tools[index];
+		other.text_selected = index == 2U;
+		wide = ui_measure(ui, &other, least);
+		limit = (int32_t)ui->width - 2 * UI_CARD_PADDING - 16;
+		if (ui->width < UI_ROW_WIDTH)
+			limit = (int32_t)ui->width - UI_CARD_PADDING - 8;
+		if (wide > limit)
+			narrow = 1;
+	}
+	other.erase_parts = state->erase_parts;
+	if (narrow) {
+		ui->narrow = 1;
+		least = UI_TIGHT_CLOSE;
 	}
 
 	/* The room the tool shown takes, and that of the widest tool the window has the room for. */
@@ -1206,6 +1249,31 @@ ui_label_button(
 	return next;
 }
 
+/*
+ * Gives the width of a button whose label is as wide as text_width: the label
+ * with its room on both sides.  In a narrow card a short label's button stays
+ * as wide as with the buttons close, up to a dot's, so that a finger still
+ * meets it.
+ */
+static int32_t
+ui_label_width(
+	const struct notes_ui *ui,
+	int32_t text_width)
+{
+	int32_t width;
+
+	/* The room the card gives labels. */
+	width = text_width + 2 * UI_LABEL_PAD;
+	if (ui->narrow && width < UI_STEP - 2) {
+		width = text_width + 2 * UI_LABEL_PAD_CLOSE;
+		if (width > UI_STEP - 2)
+			width = UI_STEP - 2;
+	}
+
+	/* Reports the button's width. */
+	return width;
+}
+
 /* Draws a button with a label at a top (see ui_label_button()), adds it, and returns where the next one goes. */
 static int32_t
 ui_label_button_at(
@@ -1218,13 +1286,15 @@ ui_label_button_at(
 	int enabled)
 {
 	int32_t width;
+	int32_t text_width;
 	uint32_t rgb;
 
 	/* The toolbar's word in the desktop's language (a word without one stays). */
 	label = kl_trc("toolbar", label);
 
 	/* The label's width with room on both sides (a fixed width without the font). */
-	width = ui_text_width(ui, label) + 2 * UI_LABEL_PAD;
+	text_width = ui_text_width(ui, label);
+	width = ui_label_width(ui, text_width);
 	if (!ui->text_ready)
 		width = 44;
 
@@ -1239,7 +1309,7 @@ ui_label_button_at(
 	/* A button that cannot be used is pale. */
 	if (!enabled)
 		rgb = UI_TEXT_DISABLED;
-	ui_text(ui, x + UI_LABEL_PAD, y, label, rgb);
+	ui_text(ui, x + (width - text_width) / 2, y, label, rgb);
 
 	/* A pale button does nothing, so it is not added. */
 	if (enabled)
@@ -1367,7 +1437,7 @@ ui_draw_button(
 
 	/* The label, where the other tools have theirs, the mark that the button opens the strip at its end, and the button. */
 	ui_text(ui, x + UI_LABEL_PAD, UI_BUTTON_TOP, label, rgb);
-	ui_down_mark(ui, (float)(x + width - 14), (float)UI_BUTTON_TOP + (float)UI_BUTTON_HEIGHT / 2.0f, rgb);
+	ui_down_mark(ui, (float)(x + width - UI_MARK_ROOM), (float)UI_BUTTON_TOP + (float)UI_BUTTON_HEIGHT / 2.0f, rgb);
 	ui_add_button(ui, x, UI_BUTTON_TOP, width, UI_BUTTON_HEIGHT, NOTES_ACTION_DRAW);
 	ui->draw_x = x;
 
@@ -1397,7 +1467,7 @@ ui_strip(
 		if (!ui->text_ready)
 			width += 44 + 2;
 		else
-			width += ui_text_width(ui, ui_draw_word(ui_draw_actions[index])) + 2 * UI_LABEL_PAD + 2;
+			width += ui_label_width(ui, ui_text_width(ui, ui_draw_word(ui_draw_actions[index]))) + 2;
 	}
 
 	/* Its place: under the drawing tool button, in the window. */
