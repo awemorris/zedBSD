@@ -22,13 +22,20 @@ for name in crypto ssl png zlib webp jpeglib.h gif_lib.h; do
 done
 
 cd "$root" || exit 2
+
+# The desktop's fonts, as installed, so that signs from other fonts are drawn.
+mkdir -p "$out/share/fonts" || exit 2
+grep -o '/usr/share/fonts/[^= ]*=[^ \\]*' userland/desktop/wayland/Makefile | while IFS='=' read -r installed source; do
+	ln -sfn "$root/$source" "$out/share/fonts/${installed##*/}" || exit 2
+done
+
 desktop=userland/desktop
 ui=$desktop/libkeiland/ui
 keiland=$desktop/libkeiland
 calc=$desktop/calculator
 sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all"
 strict="-std=c89 -pedantic -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -I$out/include -I."
-loose="-std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$out/include -I. -I$ui -I$desktop/libtruetype"
+loose="-std=c11 -D_GNU_SOURCE -DKEILAND_DATADIR=\"$out/share\" -O1 -g -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$out/include -I. -I$ui -I$desktop/libtruetype"
 objects=""
 
 compile() {

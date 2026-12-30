@@ -6,20 +6,247 @@
  */
 
 /*
- * The keys as drawn.
+ * The keys as drawn: rounded rectangles in the theme's colours.  The digits and
+ * the words are text; the four operators, "=" and Backspace are drawn as
+ * lines, so that they look the same whatever the font.
  */
 
 #include "view-keys.h"
 
+#include <keiland/keiland_text.h>
+#include <keiland/keiland_theme.h>
+
+#include <string.h>
+
+/* The text sizes of a digit, the point and the words. */
+#define KEYS_TEXT_DIGIT		22U
+#define KEYS_TEXT_POINT		26U
+#define KEYS_TEXT_WORD		20U
+
+/* The half size and the width of a drawn sign, and the ring of the focused key. */
+#define KEYS_HALF		8.0f
+#define KEYS_STROKE		2.2f
+#define KEYS_DOT		1.6f
+#define KEYS_DOT_AT		6.0f
+#define KEYS_EQUALS_AT		3.5f
+#define KEYS_RING		2.0f
+
+/* Backspace's outline: its half width and height, where the point ends, and its cross. */
+#define KEYS_DELETE_HALF_WIDTH	11.0f
+#define KEYS_DELETE_HALF_HEIGHT	7.5f
+#define KEYS_DELETE_POINT	4.0f
+#define KEYS_DELETE_CROSS	3.2f
+#define KEYS_DELETE_CROSS_AT	2.0f
+
+static void keys_draw_one(const struct calc_view *view, const struct kl_style *style, const struct calc_key_place *place);
+static void keys_draw_face(const struct calc_view *view, const struct kl_style *style, const struct calc_key_place *place);
+static void keys_draw_label(const struct calc_view *view, const struct kl_style *style, const struct calc_key_place *place);
+static void keys_draw_text(const struct kl_style *style, const struct kl_rect *rect, const char *text, unsigned pixels, kl_color color);
+static void keys_draw_sign(const struct kl_style *style, const struct kl_rect *rect, enum calc_key key, kl_color color);
+static void keys_draw_delete(const struct kl_style *style, float x, float y, kl_color color);
+
 /*
- * Not written yet.
+ * Draws the keys of the view's layout on their card.
  */
 void
 calc_view_draw_keys(
 	const struct calc_view *view,
 	const struct kl_style *style)
 {
-	/* Not written yet. */
-	(void)view;
-	(void)style;
+	int i;
+
+	for (i = 0; i < view->layout.key_count; i++)
+		keys_draw_one(view, style, &view->layout.keys[i]);
+}
+
+/* Draws one key: its face, then what it says. */
+static void
+keys_draw_one(
+	const struct calc_view *view,
+	const struct kl_style *style,
+	const struct calc_key_place *place)
+{
+	keys_draw_face(view, style, place);
+	keys_draw_label(view, style, place);
+}
+
+/* Draws a key's ground, edge, and the marks of a press, the mouse and the focus. */
+static void
+keys_draw_face(
+	const struct calc_view *view,
+	const struct kl_style *style,
+	const struct calc_key_place *place)
+{
+	const struct kl_theme *theme;
+	kl_color fill;
+	float x;
+	float y;
+	float width;
+	float height;
+	float radius;
+	int pressed;
+
+	theme = style->theme;
+	x = (float)place->rect.x;
+	y = (float)place->rect.y;
+	width = (float)place->rect.width;
+	height = (float)place->rect.height;
+	radius = theme->control_radius;
+	fill = theme->control;
+	if (place->key == CALC_KEY_EQUALS)
+		fill = theme->accent;
+	kl_canvas_round(style->canvas, x, y, width, height, radius, fill);
+
+	/* The hover once under the mouse, twice while held. */
+	pressed = calc_keypad_pressed(&view->keypad, place->key);
+	if (pressed != 0 || view->keypad.hover == place->key)
+		kl_canvas_round(style->canvas, x, y, width, height, radius, theme->hover);
+	if (pressed != 0)
+		kl_canvas_round(style->canvas, x, y, width, height, radius, theme->hover);
+	kl_canvas_round_border(style->canvas, x, y, width, height, radius, 1.0f, theme->control_edge);
+
+	/* The keyboard's focus is a ring around the key. */
+	if (view->keypad.focus == place->key)
+		kl_canvas_round_border(style->canvas, x - KEYS_RING, y - KEYS_RING, width + 2.0f * KEYS_RING,
+		    height + 2.0f * KEYS_RING, radius + KEYS_RING, KEYS_RING, theme->accent);
+}
+
+/* Draws what a key says. */
+static void
+keys_draw_label(
+	const struct calc_view *view,
+	const struct kl_style *style,
+	const struct calc_key_place *place)
+{
+	const struct kl_theme *theme;
+	char digit[2];
+
+	theme = style->theme;
+	if (place->key >= CALC_KEY_0 && place->key <= CALC_KEY_9) {
+		digit[0] = (char)('0' + (int)(place->key - CALC_KEY_0));
+		digit[1] = '\0';
+		keys_draw_text(style, &place->rect, digit, KEYS_TEXT_DIGIT, theme->text);
+		return;
+	}
+	switch (place->key) {
+	case CALC_KEY_POINT:
+		keys_draw_text(style, &place->rect, view->locale->point, KEYS_TEXT_POINT, theme->text);
+		break;
+	case CALC_KEY_CLEAR:
+		keys_draw_text(style, &place->rect, "C", KEYS_TEXT_WORD, theme->text_secondary);
+		break;
+	case CALC_KEY_PARENTHESIS:
+		keys_draw_text(style, &place->rect, "( )", KEYS_TEXT_WORD, theme->text_secondary);
+		break;
+	case CALC_KEY_PERCENT:
+		keys_draw_text(style, &place->rect, "%", KEYS_TEXT_WORD, theme->text_secondary);
+		break;
+	case CALC_KEY_DELETE:
+		keys_draw_sign(style, &place->rect, place->key, theme->text_secondary);
+		break;
+	case CALC_KEY_EQUALS:
+		keys_draw_sign(style, &place->rect, place->key, theme->accent_ink);
+		break;
+	default:
+		keys_draw_sign(style, &place->rect, place->key, theme->accent_text);
+		break;
+	}
+}
+
+/* Draws a text in the middle of a key. */
+static void
+keys_draw_text(
+	const struct kl_style *style,
+	const struct kl_rect *rect,
+	const char *text,
+	unsigned pixels,
+	kl_color color)
+{
+	size_t length;
+	int width;
+	int baseline;
+
+	length = strlen(text);
+	width = kl_text_width(style->text, text, length, pixels, 0);
+	baseline = kl_text_center(pixels, rect->y, rect->height);
+	(void)kl_text_draw(style->text, style->canvas, rect->x + (rect->width - width) / 2, baseline,
+	    text, length, pixels, 0, color);
+}
+
+/* Draws an operator, "=" or Backspace as lines around the key's middle. */
+static void
+keys_draw_sign(
+	const struct kl_style *style,
+	const struct kl_rect *rect,
+	enum calc_key key,
+	kl_color color)
+{
+	struct kl_canvas *canvas;
+	float x;
+	float y;
+
+	canvas = style->canvas;
+	x = (float)rect->x + (float)rect->width / 2.0f;
+	y = (float)rect->y + (float)rect->height / 2.0f;
+	switch (key) {
+	case CALC_KEY_ADD:
+		kl_canvas_line(canvas, x - KEYS_HALF, y, x + KEYS_HALF, y, KEYS_STROKE, color);
+		kl_canvas_line(canvas, x, y - KEYS_HALF, x, y + KEYS_HALF, KEYS_STROKE, color);
+		break;
+	case CALC_KEY_SUBTRACT:
+		kl_canvas_line(canvas, x - KEYS_HALF, y, x + KEYS_HALF, y, KEYS_STROKE, color);
+		break;
+	case CALC_KEY_MULTIPLY:
+		kl_canvas_line(canvas, x - KEYS_HALF, y - KEYS_HALF, x + KEYS_HALF, y + KEYS_HALF, KEYS_STROKE, color);
+		kl_canvas_line(canvas, x - KEYS_HALF, y + KEYS_HALF, x + KEYS_HALF, y - KEYS_HALF, KEYS_STROKE, color);
+		break;
+	case CALC_KEY_DIVIDE:
+		kl_canvas_line(canvas, x - KEYS_HALF, y, x + KEYS_HALF, y, KEYS_STROKE, color);
+		kl_canvas_circle(canvas, x, y - KEYS_DOT_AT, KEYS_DOT, color);
+		kl_canvas_circle(canvas, x, y + KEYS_DOT_AT, KEYS_DOT, color);
+		break;
+	case CALC_KEY_EQUALS:
+		kl_canvas_line(canvas, x - KEYS_HALF, y - KEYS_EQUALS_AT, x + KEYS_HALF, y - KEYS_EQUALS_AT, KEYS_STROKE, color);
+		kl_canvas_line(canvas, x - KEYS_HALF, y + KEYS_EQUALS_AT, x + KEYS_HALF, y + KEYS_EQUALS_AT, KEYS_STROKE, color);
+		break;
+	default:
+		keys_draw_delete(style, x, y, color);
+		break;
+	}
+}
+
+/* Draws Backspace: a box pointed to the left, with a cross in it. */
+static void
+keys_draw_delete(
+	const struct kl_style *style,
+	float x,
+	float y,
+	kl_color color)
+{
+	struct kl_canvas *canvas;
+	float tip;
+	float left;
+	float right;
+	float top;
+	float bottom;
+	float middle;
+
+	canvas = style->canvas;
+	tip = x - KEYS_DELETE_HALF_WIDTH;
+	left = x - KEYS_DELETE_POINT;
+	right = x + KEYS_DELETE_HALF_WIDTH;
+	top = y - KEYS_DELETE_HALF_HEIGHT;
+	bottom = y + KEYS_DELETE_HALF_HEIGHT;
+	kl_canvas_line(canvas, tip, y, left, top, KEYS_STROKE, color);
+	kl_canvas_line(canvas, left, top, right, top, KEYS_STROKE, color);
+	kl_canvas_line(canvas, right, top, right, bottom, KEYS_STROKE, color);
+	kl_canvas_line(canvas, right, bottom, left, bottom, KEYS_STROKE, color);
+	kl_canvas_line(canvas, left, bottom, tip, y, KEYS_STROKE, color);
+
+	/* The cross, in the middle of the box's square part. */
+	middle = x + KEYS_DELETE_CROSS_AT;
+	kl_canvas_line(canvas, middle - KEYS_DELETE_CROSS, y - KEYS_DELETE_CROSS, middle + KEYS_DELETE_CROSS,
+	    y + KEYS_DELETE_CROSS, KEYS_STROKE, color);
+	kl_canvas_line(canvas, middle - KEYS_DELETE_CROSS, y + KEYS_DELETE_CROSS, middle + KEYS_DELETE_CROSS,
+	    y - KEYS_DELETE_CROSS, KEYS_STROKE, color);
 }

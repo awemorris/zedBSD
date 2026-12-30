@@ -14,6 +14,7 @@
 #define CALCULATOR_VIEW_H
 
 #include "engine.h"
+#include "format.h"
 #include "keypad.h"
 #include "layout.h"
 
@@ -46,8 +47,8 @@ struct calc_view {
 	struct kl_scroll scroll;	/* The expression's lines. */
 	int lines[CALC_LINES_MAX + 1];	/* The first item of each line, and the count after the last. */
 	int line_count;
-	int shown_caret;		/* The caret and the count last brought into sight. */
-	int shown_count;
+	int shown_caret;		/* The caret last brought into sight (-1 while an answer shows). */
+	int shown_count;		/* And the count of items then. */
 	const char *message;		/* In English, or NULL. */
 	uint64_t message_until_us;
 	int moving;			/* Something still moves: draw again. */

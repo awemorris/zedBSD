@@ -34,10 +34,6 @@
 /* The largest picture: 1200 by 1000 units at 150 percent. */
 #define TEST_PIXELS_MAX	(1800L * 1500L)
 
-/* The appearances keiui_theme_set takes. */
-#define TEST_LIGHT	1U
-#define TEST_DARK	2U
-
 /* The failures printed; more are only counted. */
 #define TEST_PRINTED_MAX	30
 
@@ -52,7 +48,7 @@ struct test_drawn {
 };
 
 /* The appearance the stub below tells. */
-static unsigned test_appearance = TEST_LIGHT;
+static unsigned test_appearance = KL_APPEARANCE_LIGHT;
 
 /* The library's setting of the theme, for the pictures. */
 void keiui_theme_set(unsigned appearance, unsigned accent);
@@ -94,6 +90,7 @@ static uint64_t test_now = 1000000U;
 static const char *test_out;
 
 static void test_pictures(void);
+static void test_picture_marks(const char *look);
 static void test_picture_states(const char *look, int width, int height, unsigned scale);
 static void test_answer_sizes(void);
 static void test_languages(void);
@@ -238,23 +235,54 @@ test_pictures(void)
 	size_t j;
 
 	/* Light and dark. */
-	test_appearance = TEST_LIGHT;
-	keiui_theme_set(TEST_LIGHT, 0U);
+	test_appearance = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(KL_APPEARANCE_LIGHT, 0U);
 	test_style.theme = kl_theme_default();
 	for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
 		for (j = 0; j < sizeof(scales) / sizeof(scales[0]); j++)
 			test_picture_states("light", sizes[i][0], sizes[i][1], scales[j]);
 	}
-	test_appearance = TEST_DARK;
-	keiui_theme_set(TEST_DARK, 0U);
+	test_appearance = KL_APPEARANCE_DARK;
+	keiui_theme_set(KL_APPEARANCE_DARK, 0U);
 	test_style.theme = kl_theme_default();
 	test_picture_states("dark", 360, 540, 96U);
 	test_style.glass = 1;
 	test_picture_states("glass", 360, 540, 96U);
 	test_style.glass = 0;
-	test_appearance = TEST_LIGHT;
-	keiui_theme_set(TEST_LIGHT, 0U);
+	test_picture_marks("dark");
+	test_appearance = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(KL_APPEARANCE_LIGHT, 0U);
 	test_style.theme = kl_theme_default();
+	test_picture_marks("light");
+}
+
+/* A held key, the focused key, the mouse over a key, and a message. */
+static void
+test_picture_marks(
+	const char *look)
+{
+	const struct calc_key_place *place;
+	char name[128];
+	int i;
+
+	test_start(360, 540, 96U);
+	test_view.active = 1;
+	test_type("7+");
+	test_settle();
+	for (i = 0; i < test_view.layout.key_count; i++) {
+		place = &test_view.layout.keys[i];
+		if (place->key == CALC_KEY_5)
+			(void)calc_keypad_down(&test_view.keypad, &test_view.layout, 1, (double)(place->rect.x + 10),
+			    (double)(place->rect.y + 10), test_now);
+		if (place->key == CALC_KEY_9)
+			test_view.keypad.hover = place->key;
+		if (place->key == CALC_KEY_EQUALS)
+			test_view.keypad.focus = place->key;
+	}
+	calc_view_message(&test_view, "Not a calculation", test_now);
+	test_frame();
+	sprintf(name, "%s-marks", look);
+	test_write(name);
 }
 
 /* One size's pictures. */
@@ -283,6 +311,7 @@ test_picture_states(
 
 	for (i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
 		test_start(width, height, scale);
+		test_view.active = 1;
 		test_type(states[i].keys);
 		test_settle();
 		sprintf(name, "%s-%dx%d-%u-%s", look, width, height, scale, states[i].name);
@@ -297,45 +326,60 @@ test_picture_states(
 	test_write(name);
 }
 
-/* Checks the size the answer is shown in. */
+/* Checks the size the answer is shown in: the largest of 44, 34 and 26 it fits in. */
 static void
 test_answer_sizes(void)
 {
 	static const struct {
 		const char *keys;
 		const char *expected;
-		unsigned pixels;
 	} rows[] = {
-		{"60=", "60", 44U},
-		{"123456789012=", "123,456,789,012", 34U},
-		{"123456789012345=", "123,456,789,012,345", 26U},
-		{"1/3=", "0.333333333333333", 34U},
-		{"1E999=", NULL, 44U}
+		{"60=", "60"},
+		{"123456789=", "123,456,789"},
+		{"12345678901=", "12,345,678,901"},
+		{"1234567890123=", "1,234,567,890,123"},
+		{"1E999=", "1 \xc3\x97 10\xe2\x81\xb9\xe2\x81\xb9\xe2\x81\xb9"}
 	};
+	static const unsigned sizes[] = {44U, 34U, 26U};
 	const struct test_drawn *drawn;
 	const struct kl_rect *display;
+	unsigned expected;
+	unsigned seen;
 	size_t i;
+	size_t j;
+	int width;
 
+	seen = 0U;
 	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
 		test_start(320, 480, 96U);
 		test_type(rows[i].keys);
 		test_settle();
 		display = &test_view.layout.display;
+
+		/* The size the words ask for in this font. */
+		expected = 0U;
+		for (j = 0; j < sizeof(sizes) / sizeof(sizes[0]); j++) {
+			width = kl_text_width(&test_text, rows[i].expected, strlen(rows[i].expected), sizes[j], 1);
+			if (width <= display->width - 32) {
+				expected = sizes[j];
+				seen |= 1U << j;
+				break;
+			}
+		}
+
 		drawn = test_result();
 		if (drawn == NULL) {
 			test_expect(0, "no answer drawn");
 			continue;
 		}
-		if (drawn->pixels != rows[i].pixels || drawn->bold == 0)
+		if (drawn->pixels != expected || strcmp(drawn->text, rows[i].expected) != 0)
 			printf("%s: %u pixels, \"%s\"\n", rows[i].keys, drawn->pixels, drawn->text);
-		test_expect(drawn->pixels == rows[i].pixels && drawn->bold != 0, "answer size");
-		if (rows[i].expected != NULL && strcmp(drawn->text, rows[i].expected) != 0) {
-			printf("%s: \"%s\"\n", rows[i].keys, drawn->text);
-			test_expect(0, "answer text");
-		}
+		test_expect(drawn->pixels == expected && drawn->bold != 0, "answer size");
+		test_expect(strcmp(drawn->text, rows[i].expected) == 0, "answer text");
 		test_expect(drawn->x >= display->x + 16 && drawn->x + drawn->width <= display->x + display->width - 16,
 		    "answer inside");
 	}
+	test_expect(seen == 7U, "every size taken");
 
 	/* An answer too long even small takes a power of ten and fewer digits. */
 	test_start(160, 480, 96U);
