@@ -62,6 +62,7 @@ static unsigned write_classify(const struct ol_call *call, const struct ol_reply
 static void write_word(struct ol_outcome *outcome);
 static void write_fetch_turn(struct ol_worker *worker, const struct ol_change *change, struct cs_there *there, struct ol_outcome *outcome);
 static void write_settle(struct ol_worker *worker, const char *stream, struct mj_value *event, int spread, const char *original, struct ol_settle *settle, struct ol_outcome *outcome);
+static void write_changed_series(struct ol_worker *worker, const char *id, const char *stream, struct mj_value *reply, int spread, struct ol_settle *settle, struct ol_outcome *outcome);
 static int write_calendar(struct ol_worker *worker, const char *stream, char **id, int *can_write);
 static int write_of_shared(struct ol_worker *worker, struct mj_value *of, int *shared);
 static int write_window(struct mj_value *event, char *from, char *to, size_t room);
@@ -528,7 +529,8 @@ cg_fetch(
  *
  * A change of an online meeting's notes would lose what the service wrote
  * into them, and is refused.  A success that does not tell the event is read
- * back; when that fails too, the next round brings it.
+ * back, and so is a changed series, whose reply does not name its removed
+ * turns; when that fails too, the next round brings it.
  */
 void
 cg_change(
@@ -556,6 +558,7 @@ cg_change(
 	size_t length;
 	int spread;
 	int timed;
+	int series;
 	int answered;
 	int error;
 
@@ -618,7 +621,7 @@ cg_change(
 		cg_end(outcome, OL_DONE, "");
 		return;
 	}
-	url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
+	url = cg_url(base, "%s/me/events/%s", id, outcome);
 	if (url == NULL) {
 		mj_free(body);
 		return;
@@ -632,17 +635,32 @@ cg_change(
 	original = NULL;
 	if (change->op == CE_OP_CHANGE_ONE)
 		original = there->item->event->original;
+
+	/* A series the service took is read again, its reply kept in case. */
+	answered = outcome->status >= 200 && outcome->status <= 299;
+	series = there->item->kind == CE_ITEM_SERIES;
+	if (series != 0 && answered != 0 && (outcome->kind == OL_DONE || outcome->kind == OL_BROKEN)) {
+		free(url);
+		write_changed_series(worker, id, stream, root, spread, settle, outcome);
+		mj_free(root);
+		return;
+	}
 	if (outcome->kind == OL_DONE) {
 		write_settle(worker, stream, root, spread, original, settle, outcome);
 		mj_free(root);
 	}
-	answered = outcome->status >= 200 && outcome->status <= 299;
 	if (outcome->kind != OL_BROKEN || answered == 0) {
 		free(url);
 		return;
 	}
 
 	/* Done but not told: asked for, and left to the next round otherwise. */
+	free(url);
+	url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
+	if (url == NULL) {
+		cg_end(outcome, OL_DONE, "");
+		return;
+	}
 	root = NULL;
 	cg_read(worker, url, 1U, &root, outcome);
 	free(url);
@@ -1279,6 +1297,47 @@ write_settle(
 	settle->length = length;
 	settle->gone = 0;
 	outcome->kind = OL_DONE;
+}
+
+/*
+ * The record of a changed series: read again, because the reply to the change
+ * does not name its removed turns.  When that fails the reply is taken, if it
+ * told the series, and a round is asked for to bring the rest.  The change is
+ * done either way.
+ */
+static void
+write_changed_series(
+	struct ol_worker *worker,
+	const char *id,
+	const char *stream,
+	struct mj_value *reply,
+	int spread,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct mj_value *root;
+	const char *base;
+	char *url;
+
+	base = cg_base(worker);
+	url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
+	if (url != NULL) {
+		root = NULL;
+		cg_read(worker, url, 1U, &root, outcome);
+		free(url);
+		if (outcome->kind == OL_DONE) {
+			write_settle(worker, stream, root, spread, NULL, settle, outcome);
+			mj_free(root);
+			if (outcome->kind == OL_DONE)
+				return;
+		}
+	}
+
+	/* The reply stands for it until the next round. */
+	if (reply != NULL)
+		write_settle(worker, stream, reply, spread, NULL, settle, outcome);
+	ol_worker_wake(worker, stream);
+	cg_end(outcome, OL_DONE, "");
 }
 
 /* The service's id and write permission of the calendar of a stream. */
