@@ -43,6 +43,8 @@
 
 #include "viewer.h"
 
+#include <keiland/keiland.h>
+
 #include "userland/desktop/typed-log.h"
 
 #include <errno.h>
@@ -383,6 +385,8 @@ pv_find_status(
 	size_t size)
 {
 	const struct pv_find_key *key;
+	char number[24];
+	char total[24];
 	size_t before;
 	size_t index;
 	size_t at;
@@ -396,7 +400,8 @@ pv_find_status(
 
 	/* Its page until every page is counted. */
 	if (!app->find_counted) {
-		(void)snprintf(out, size, "Match on page %lu", (unsigned long)(app->find_page + 1U));
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)(app->find_page + 1U));
+		(void)kl_tr_format(out, size, kl_tr("Match on page {1}"), number, (const char *)NULL);
 		return;
 	}
 
@@ -412,7 +417,9 @@ pv_find_status(
 	}
 
 	/* Its number among all. */
-	(void)snprintf(out, size, "Match %lu of %lu", (unsigned long)(before + 1U), (unsigned long)app->find_total);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)(before + 1U));
+	(void)snprintf(total, sizeof(total), "%lu", (unsigned long)app->find_total);
+	(void)kl_tr_format(out, size, kl_tr("Match {1} of {2}"), number, total, (const char *)NULL);
 }
 
 /*
@@ -803,6 +810,7 @@ pv_select_copy(
 	struct pv_app *app)
 {
 	char message[128];
+	char number[24];
 	char *out;
 	size_t first_page;
 	size_t last_page;
@@ -852,14 +860,18 @@ pv_select_copy(
 
 	/* Told when it was cut short. */
 	if (copied_pages < last_page - first_page + 1U) {
-		(void)snprintf(message, sizeof(message), "Copied the first %lu pages", (unsigned long)copied_pages);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)copied_pages);
+		(void)kl_tr_format(message, sizeof(message), kl_trn("Copied the first {1} pages", "Copied the first {1} pages", (unsigned long)copied_pages),
+				   number, (const char *)NULL);
 		pv_app_message(app, message, FIND_MESSAGE_MS);
 		return;
 	}
 
 	/* Told when some characters could not be read (they are copied as U+FFFD). */
 	if (unreadable > 0U) {
-		(void)snprintf(message, sizeof(message), "%lu characters could not be read", (unsigned long)unreadable);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)unreadable);
+		(void)kl_tr_format(message, sizeof(message), kl_trn("{1} characters could not be read", "{1} characters could not be read", (unsigned long)unreadable),
+				   number, (const char *)NULL);
 		pv_app_message(app, message, FIND_MESSAGE_MS);
 	}
 }

@@ -480,7 +480,7 @@ look_tile(
 	/* The name under it; the default says so. */
 	(void)snprintf(name, sizeof(name), "%s", wallpaper->name);
 	if (index == 0U && app->look.has_default != 0)
-		(void)kl_tr_format(name, sizeof(name), kl_tr("{1} (default)"), wallpaper->name, (const char *)NULL);
+		(void)kl_tr_format(name, sizeof(name), kl_tr("{1} (default)"), kl_tr(wallpaper->name), (const char *)NULL);
 	(void)kl_text_draw_fit(app->text, canvas, x + 2, y + height + 20, name, LOOK_TEXT_SMALL, chosen, width - 4, SE_COLOR_TEXT);
 
 	/* A click chooses it. */

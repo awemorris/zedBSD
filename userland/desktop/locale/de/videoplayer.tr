@@ -1,0 +1,46 @@
+# Video Player's texts in de (domain videoplayer).
+# The menu (main.c's table).
+msg	File	Datei
+msg	Open...	Öffnen...
+msg	Close	Schließen
+msg	Quit Video Player	Videoplayer beenden
+msg	Playback	Wiedergabe
+msg	Play or Pause	Wiedergabe/Pause
+msg	Stop	Stopp
+msg	Back 10 Seconds	10 Sekunden zurück
+msg	Forward 10 Seconds	10 Sekunden vor
+msg	View	Darstellung
+msg	Full Screen	Vollbild
+# The file chooser.
+msg	Videos	Videos
+msg	All Files	Alle Dateien
+msg	Open Video	Video öffnen
+# The window.
+msg	Video Player	Videoplayer
+msg	{1} — Video Player	{1} — Videoplayer
+msg	Play	Wiedergeben
+msg	Pause	Pause
+msg	Open…	Öffnen …
+msg	Open a video with Ctrl+O, or from Files	Öffnen Sie ein Video mit Ctrl+O oder aus Dateien
+msg	Playback stopped because the media could not be decoded.	Die Wiedergabe wurde beendet, weil das Medium nicht dekodiert werden konnte.
+# The notices for a file that cannot be played.
+msg	Playing video needs FFmpeg's libavcodec, which is not installed.	Zum Abspielen von Videos wird libavcodec von FFmpeg benötigt, das nicht installiert ist.
+msg	This version of libavcodec is not supported.	Diese Version von libavcodec wird nicht unterstützt.
+msg	Video decoding is unavailable on this system.	Die Videodekodierung ist auf diesem System nicht verfügbar.
+msg	This media format is not supported.	Dieses Medienformat wird nicht unterstützt.
+msg	The video decoder is busy. Try again after closing another video.	Der Videodekoder ist belegt. Schließen Sie ein anderes Video und versuchen Sie es erneut.
+msg	The video's format is not supported.	Das Format des Videos wird nicht unterstützt.
+msg	This file is not a video Video Player can play.	Diese Datei ist kein Video, das der Videoplayer abspielen kann.
+msg	The file is no longer there.	Die Datei ist nicht mehr vorhanden.
+msg	You do not have permission to open this file.	Sie haben keine Berechtigung, diese Datei zu öffnen.
+msg	The file could not be opened: {1}.	Die Datei konnte nicht geöffnet werden: {1}.
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	Datei oder Verzeichnis nicht gefunden
+msg	Permission denied	Keine Berechtigung
+msg	No space left on device	Kein Speicherplatz mehr auf dem Gerät
+msg	Read-only file system	Dateisystem ist schreibgeschützt
+msg	Input/output error	Ein-/Ausgabefehler
+msg	File exists	Datei existiert bereits
+msg	Is a directory	Ist ein Verzeichnis
+msg	Operation not permitted	Vorgang nicht erlaubt
+msg	Cannot allocate memory	Speicher kann nicht zugewiesen werden

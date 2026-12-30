@@ -211,6 +211,7 @@ void iv_menu_refresh(struct iv_menu *menu, const struct iv_state *state);
 void iv_menu_close(struct iv_menu *menu);
 void iv_menu_context(struct iv_menu *menu, const struct iv_state *state, int x, int y);
 void iv_menu_openers(struct iv_menu *menu, char names[][IV_OPENER_NAME], int count);
+void iv_menu_language(struct iv_menu *menu);
 
 /* The titlebar's controls (titlebar.c). */
 int iv_titlebar_open(struct iv_titlebar *titlebar, struct iv_window *window, const struct iv_state *state);

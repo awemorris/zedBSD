@@ -33,6 +33,9 @@
 #define TE_PATH_MAX		1024
 #define TE_FIND_MAX		256
 
+/* The longest message at the bottom of the frame: a sentence of another language with a file's name. */
+#define TE_MESSAGE_MAX		1024
+
 /* The largest file opened, and the largest the text may grow to by editing. */
 #define TE_FILE_MAX		(16UL * 1024UL * 1024UL)
 #define TE_TEXT_MAX		(64UL * 1024UL * 1024UL)
@@ -540,8 +543,8 @@ struct te_app {
 	uint64_t recent_stamp;
 	char open_path[TE_PATH_MAX];
 
-	/* The message shown at the bottom, until when. */
-	char message[160];
+	/* The message shown at the bottom (in the desktop's language), until when. */
+	char message[TE_MESSAGE_MAX];
 	uint64_t message_until;
 
 	/* The dialog shown (drawn and answered by libkeiland's kl_dialog in main.c), and what waits for it. */
@@ -698,7 +701,7 @@ void te_app_event(struct te_app *app, const struct te_event *event);
 void te_app_action(struct te_app *app, enum te_action action);
 int te_app_tick(struct te_app *app, uint64_t now);
 void te_app_message(struct te_app *app, const char *message);
-void te_app_message_typed(struct te_app *app, const char *before, const char *typed, const char *after);
+void te_app_message_typed(struct te_app *app, const char *pattern, const char *typed);
 void te_app_relayout(struct te_app *app);
 void te_app_clamp(struct te_app *app);
 int te_app_sync_scroll(struct te_app *app, uint64_t now_us);

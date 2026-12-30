@@ -36,7 +36,7 @@ static void build_range_add(struct terminal_build *build, size_t first, size_t c
 static float *build_preedit(struct terminal_build *build, struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, float *vertex, int first_row, int last_row);
 static float *build_search_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, const struct terminal_theme *theme, float *vertex);
 static float *build_close_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_window *window, const struct terminal_theme *theme, float *vertex);
-static float *build_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_theme *theme, const char *text, size_t selected, size_t caret, int kana, float *vertex);
+static float *build_bar(struct terminal_build *build, const struct terminal_screen *screen, struct terminal_font *font, const struct terminal_theme *theme, const char *text, size_t from, size_t selected, size_t caret, int kana, float *vertex);
 static uint32_t build_color(const struct terminal_theme *theme, uint32_t color);
 static uint32_t build_text_next(const char *text, size_t *at, unsigned *marks);
 static uint32_t build_utf8_next(const char *text, size_t *at);
@@ -56,9 +56,6 @@ static const struct terminal_theme build_themes[TERMINAL_THEMES] = {
 /* The block cursor of kana input: the accent's blue, the lighter one over a dark theme. */
 #define BUILD_KANA_ON_LIGHT	0x2563ebU
 #define BUILD_KANA_ON_DARK	0x60a5faU
-
-/* How many bytes of the search bar are its label, "Find: ". */
-#define BUILD_FIND_LABEL	6U
 
 /*
  * Makes the build's memory: the vertices of the largest grid, the rows as
@@ -948,7 +945,10 @@ build_search_bar(
 	const struct terminal_theme *theme,
 	float *vertex)
 {
-	char text[TERMINAL_SEARCH_BYTES + 48];
+	char text[TERMINAL_SEARCH_BYTES + 128];
+	const char *pattern;
+	const char *mark;
+	size_t label;
 	size_t selected;
 	size_t caret;
 	int kana;
@@ -957,14 +957,19 @@ build_search_bar(
 	if (window == NULL || !window->search_open)
 		return vertex;
 
-	/* The bar's words; the block goes after the text looked for. */
-	snprintf(text, sizeof(text), "Find: %s", window->search_query);
+	/* The bar's words, in the user's language; what was typed starts after the label, and the block goes after it. */
+	pattern = kl_tr("Find: %s");
+	mark = strstr(pattern, "%s");
+	label = 0;
+	if (mark != NULL)
+		label = (size_t)(mark - pattern);
+	snprintf(text, sizeof(text), pattern, window->search_query);
 	caret = strlen(text);
 	selected = 0;
 	if (window->search_kept)
 		selected = caret;
 	if (window->search_length != 0U && !window->search_found)
-		snprintf(text + caret, sizeof(text) - caret, "   not found");
+		snprintf(text + caret, sizeof(text) - caret, "%s", kl_tr("   not found"));
 
 	/* The blue block cursor in kana mode when nothing is being composed. */
 	kana = 0;
@@ -972,7 +977,7 @@ build_search_bar(
 		kana = 1;
 
 	/* Succeeded: the bar is drawn. */
-	return build_bar(build, screen, font, theme, text, selected, caret, kana, vertex);
+	return build_bar(build, screen, font, theme, text, label, selected, caret, kana, vertex);
 }
 
 /* Writes the question before closing over the grid's last row, while it is shown; returns where the next quad goes. */
@@ -990,14 +995,14 @@ build_close_bar(
 		return vertex;
 
 	/* Succeeded: the question is drawn, with no block of a caret. */
-	return build_bar(build, screen, font, theme, "A program is still running. Enter: close anyway   Esc: cancel", 0, (size_t)-1, 0, vertex);
+	return build_bar(build, screen, font, theme, kl_tr("A program is still running. Enter: close anyway   Esc: cancel"), 0, 0, (size_t)-1, 0, vertex);
 }
 
 /*
  * Writes a bar over the grid's last row: its words, then the bar's
  * background to the row's end, with a caret's block at a byte of the words
  * ((size_t)-1 for none), blue and two cells wide in kana mode.  The words
- * after "Find: " up to the byte selected (0 for none) have the selection's
+ * from the byte from up to the byte selected (0 for none) have the selection's
  * background.  Words past the row's end are cut.  Returns where the next quad goes.
  */
 static float *
@@ -1007,6 +1012,7 @@ build_bar(
 	struct terminal_font *font,
 	const struct terminal_theme *theme,
 	const char *text,
+	size_t from,
 	size_t selected,
 	size_t caret,
 	int kana,
@@ -1079,7 +1085,7 @@ build_bar(
 				at++;
 			caret_cells--;
 		} else if (text[at] != '\0') {
-			if (at >= BUILD_FIND_LABEL && at < selected)
+			if (at >= from && at < selected)
 				background = theme->selection;
 			codepoint = build_text_next(text, &at, &marks);
 		}

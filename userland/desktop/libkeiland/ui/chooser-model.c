@@ -116,9 +116,9 @@ keiui_chooser_init(
 	if (options->title != NULL) {
 		snprintf(chooser->title, sizeof(chooser->title), "%s", options->title);
 	} else if (chooser->mode == KL_FILE_CHOOSER_SAVE) {
-		snprintf(chooser->title, sizeof(chooser->title), "Save As");
+		snprintf(chooser->title, sizeof(chooser->title), "%s", kl_tr("Save As"));
 	} else {
-		snprintf(chooser->title, sizeof(chooser->title), "Open");
+		snprintf(chooser->title, sizeof(chooser->title), "%s", kl_tr("Open"));
 	}
 
 	/* The filters, copied (the application's strings need not outlive the call). */
@@ -853,7 +853,7 @@ keiui_chooser_make_folder(
 	/* A path that would be cut short is not made. */
 	length = strlen(chooser->folder) + strlen(name) + 2U;
 	if (length > sizeof(path)) {
-		model_message(chooser, "The folder can't be made: %s", strerror(ENAMETOOLONG));
+		model_message(chooser, "The folder can't be made: %s", kl_tr(strerror(ENAMETOOLONG)));
 		return;
 	}
 
@@ -865,7 +865,7 @@ keiui_chooser_make_folder(
 		if (error == EEXIST)
 			model_message(chooser, "\"%s\" already exists.", name);
 		else
-			model_message(chooser, "The folder can't be made: %s", strerror(error));
+			model_message(chooser, "The folder can't be made: %s", kl_tr(strerror(error)));
 		return;
 	}
 
@@ -1741,7 +1741,10 @@ model_join(
 		snprintf(out, size, "%s/%s", folder, name);
 }
 
-/* Shows why something was refused (format has one %s for name, or none). */
+/*
+ * Shows why something was refused, in the language: format is the English
+ * text with one %s for name, or none (locale/keiland.keys lists them).
+ */
 static void
 model_message(
 	struct keiui_chooser *chooser,
@@ -1750,9 +1753,9 @@ model_message(
 {
 	/* The line, with the name when it has one. */
 	if (name != NULL)
-		snprintf(chooser->message, sizeof(chooser->message), format, name);
+		snprintf(chooser->message, sizeof(chooser->message), kl_tr(format), name);
 	else
-		snprintf(chooser->message, sizeof(chooser->message), "%s", format);
+		snprintf(chooser->message, sizeof(chooser->message), "%s", kl_tr(format));
 }
 
 /* Sets a field's text with the name up to its extension selected (all of a name without one). */

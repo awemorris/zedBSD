@@ -1,0 +1,78 @@
+# libkeiland's own widgets' texts (domain keiland, shared by every program;
+# mk/tools/tr.py reads this with libkeiland/ui's source).
+# The file chooser's titles, sidebar and columns (libkeiland/ui/chooser-model.c, chooser-view.c).
+msg	Open
+msg	Save As
+msg	Places
+msg	Recent
+msg	Home
+msg	Computer
+msg	Desktop
+msg	Documents
+msg	Downloads
+msg	Pictures
+msg	Music
+msg	Movies
+msg	Media Library
+msg	Name
+msg	Modified
+msg	Size
+msg	%lld bytes
+# Why the list is empty.
+msg	Loading…
+msg	The media library is unavailable
+msg	Can't open this folder: %s
+msg	No recent files
+msg	This folder is empty
+# The buttons, the new folder's field and the question before a file is replaced.
+msg	Cancel
+msg	Save
+msg	Select Folder
+msg	Open (%u+)
+msg	Open (%zu)
+msg	New Folder
+msg	Name of the new folder
+msg	Replace
+msg	Replace "%s"?
+msg	A file with that name already exists in "%s". Replacing it overwrites its contents.
+# Why the chooser refused (chooser-model.c model_message).
+msg	There is no folder "%s".
+msg	There is no file "%s".
+msg	There is no folder for "%s".
+msg	A name can't contain "/".
+msg	"%s" can't be used as a name.
+msg	The folder can't be made: %s
+msg	"%s" already exists.
+msg	Choose a folder to save in.
+msg	"%s" isn't a file.
+msg	You can't save in "%s".
+msg	There is not enough memory.
+# The system's reasons (strerror), which the chooser shows after its refusals.
+msg	No such file or directory
+msg	Permission denied
+msg	Not a directory
+msg	File name too long
+msg	Too many levels of symbolic links
+msg	Too many open files
+msg	No space left on device
+msg	Read-only file system
+msg	Input/output error
+msg	Operation not permitted
+msg	Cannot allocate memory
+# The media picker (picker-model.c, picker-view.c).
+msg	Photos & Videos
+msg	You can choose up to %zu items.
+msg	Not enough memory to choose these items.
+msg	%zu selected, up to %zu
+msg	Choose up to %zu
+msg	Choose one
+msg	Try again later.
+msg	No photos or videos
+msg	Import them into the library with Photos.
+msg	Add
+msg	Add (%zu)
+# The bar over a selection of text (text-bar.c).
+msg	Cut
+msg	Copy
+msg	Paste
+msg	Select All

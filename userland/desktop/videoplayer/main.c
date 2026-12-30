@@ -105,6 +105,10 @@
 #define VP_ACTION_FORWARD	7U
 #define VP_ACTION_FULLSCREEN	8U
 
+/* The longest message shown, in any language, with its NUL; the most items the menu has. */
+#define VP_MESSAGE_MAX		512U
+#define VP_MENU_MAX		16U
+
 /* The player: the application, its window and frame, the controls, the media and what is shown. */
 struct vp_player {
 	/* The application, the window and its input. */
@@ -150,7 +154,7 @@ struct vp_player {
 	uint64_t draw_rest_us;
 
 	/* What the window says instead of a picture when a file could not be played ("" for nothing). */
-	char notice[160];
+	char notice[VP_MESSAGE_MAX];
 	unsigned shown;
 	int need_picture;
 
@@ -243,7 +247,11 @@ static void vp_input(struct vp_player *player, const struct kl_window_event *eve
 static void vp_drop(struct vp_player *player, const struct kl_window_event *event);
 static void vp_action(struct vp_player *player, uint32_t action);
 static void vp_open(struct vp_player *player, const char *path);
+static void vp_title(struct vp_player *player, const char *path);
 static void vp_opened(struct vp_player *player, const char *path);
+static void vp_words_open(const char *language);
+static void vp_language(struct vp_player *player, const char *language);
+static void vp_menu_show(struct vp_player *player);
 static void vp_toggle(struct vp_player *player);
 static void vp_states(struct vp_player *player);
 static void vp_choose(struct vp_player *player);
@@ -262,7 +270,7 @@ static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint
 static void vp_retire_picture(struct vp_player *player);
 static void vp_reap(struct vp_player *player, int all);
 static void vp_notice(struct vp_player *player, int error, int problem);
-static void vp_open_words(struct vp_player *player, int error);
+static const char *vp_open_words(int error);
 static void vp_draw_bar(struct vp_player *player, uint64_t now_us);
 static void vp_time_text(double seconds, char *text, size_t size);
 static uint64_t vp_bar_time(struct vp_player *player);
@@ -319,9 +327,12 @@ main(
 		return 1;
 	}
 
+	/* The words in the user's language, before the window names itself. */
+	vp_words_open(kl_app_language(player.app));
+
 	/* Its window, and the input of its frames. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Video Player";
+	window_options.title = kl_tr("Video Player");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -374,7 +385,7 @@ main(
 	}
 
 	/* The menu, the style, the sound (none is no failure) and the media. */
-	(void)kl_window_set_menu(player.window, vp_menu, sizeof(vp_menu) / sizeof(vp_menu[0]));
+	vp_menu_show(&player);
 	player.style.text = &player.text;
 	player.style.theme = kl_theme_default();
 	player.style.glass = 0;
@@ -553,6 +564,12 @@ vp_loop(
 			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again. */
 			if (event.kind == KL_APP_THEME) {
 				player->dirty = 1;
+				continue;
+			}
+
+			/* The user's language changed: the words are new. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				vp_language(player, event.language);
 				continue;
 			}
 
@@ -855,7 +872,7 @@ vp_open(
 	error = vp_media_open(&player->media, path);
 	vp_log("OPENED path=%s error=%d codec=%d", path, error, player->media.codec_problem);
 	if (error != 0) {
-		kl_window_set_title(player->window, "Video Player");
+		kl_window_set_title(player->window, kl_tr("Video Player"));
 		vp_notice(player, error, player->media.codec_problem);
 		return;
 	}
@@ -872,17 +889,14 @@ vp_open(
 	vp_states(player);
 }
 
-/* After a file opened: the window's title names it, and it joins the recent files. */
+/* Names the open file in the window's title, without its folders. */
 static void
-vp_opened(
+vp_title(
 	struct vp_player *player,
 	const char *path)
 {
-	char resolved[PATH_MAX];
-	char title[NAME_MAX + 32];
+	char title[NAME_MAX + 128];
 	const char *name;
-	char *absolute;
-	int error;
 
 	/* The file's name without its folders. */
 	name = strrchr(path, '/');
@@ -893,8 +907,22 @@ vp_opened(
 	}
 
 	/* The title: the file's name and the application's. */
-	snprintf(title, sizeof(title), "%.*s \xe2\x80\x94 Video Player", NAME_MAX, name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} \xe2\x80\x94 Video Player"), name, (const char *)NULL);
 	kl_window_set_title(player->window, title);
+}
+
+/* After a file opened: the window's title names it, and it joins the recent files. */
+static void
+vp_opened(
+	struct vp_player *player,
+	const char *path)
+{
+	char resolved[PATH_MAX];
+	char *absolute;
+	int error;
+
+	/* The window names the file. */
+	vp_title(player, path);
 
 	/* The recent files, by the absolute path. */
 	absolute = realpath(path, resolved);
@@ -965,6 +993,8 @@ vp_choose(
 	struct vp_player *player)
 {
 	struct kl_file_chooser_options options;
+	struct kl_file_filter filters[sizeof(vp_filters) / sizeof(vp_filters[0])];
+	size_t index;
 
 	/* One chooser at a time. */
 	if (player->chooser != NULL)
@@ -973,9 +1003,13 @@ vp_choose(
 	/* Open a video. */
 	memset(&options, 0, sizeof(options));
 	options.mode = KL_FILE_CHOOSER_OPEN;
-	options.title = "Open Video";
+	options.title = kl_tr("Open Video");
 	options.application = "videoplayer";
-	options.filters = vp_filters;
+	for (index = 0; index < sizeof(vp_filters) / sizeof(vp_filters[0]); index++) {
+		filters[index] = vp_filters[index];
+		filters[index].label = kl_tr(filters[index].label);
+	}
+	options.filters = filters;
 	options.filter_count = sizeof(vp_filters) / sizeof(vp_filters[0]);
 	player->chooser = kl_file_chooser_open(kl_app_display(player->app), kl_window_toplevel(player->window), &options, &vp_chooser_listener, player);
 	if (player->chooser == NULL)
@@ -1091,7 +1125,7 @@ vp_draw(
 
 	/* A failure is told to the user. */
 	if (failure != 0) {
-		(void)snprintf(player->notice, sizeof(player->notice), "Playback stopped because the media could not be decoded.");
+		(void)snprintf(player->notice, sizeof(player->notice), "%s", kl_tr("Playback stopped because the media could not be decoded."));
 		player->dirty = 1;
 	}
 
@@ -1411,7 +1445,7 @@ vp_draw_picture(
 
 		message = player->notice;
 		if (message[0] == '\0' && state == VP_EMPTY)
-			message = "Open a video with Ctrl+O, or from Files";
+			message = kl_tr("Open a video with Ctrl+O, or from Files");
 		if (message[0] == '\0')
 			return;
 		kl_text_metrics(&player->text, 16U, &line);
@@ -1737,64 +1771,69 @@ vp_notice(
 	int error,
 	int problem)
 {
+	char english[256];
+	const char *text;
+
 	/* The add-in's problem, or the file's. */
 	switch (problem) {
 	case MEDIA_PROBLEM_MISSING:
-		(void)snprintf(player->notice, sizeof(player->notice), "Playing video needs FFmpeg's libavcodec, which is not installed.");
+		text = "Playing video needs FFmpeg's libavcodec, which is not installed.";
 		break;
 	case MEDIA_PROBLEM_VERSION:
-		(void)snprintf(player->notice, sizeof(player->notice), "This version of libavcodec is not supported.");
+		text = "This version of libavcodec is not supported.";
 		break;
 	case MEDIA_PROBLEM_DEVICE:
-		(void)snprintf(player->notice, sizeof(player->notice), "Video decoding is unavailable on this system.");
+		text = "Video decoding is unavailable on this system.";
 		break;
 	case MEDIA_PROBLEM_PROFILE:
-		(void)snprintf(player->notice, sizeof(player->notice), "This media format is not supported.");
+		text = "This media format is not supported.";
 		break;
 	case MEDIA_PROBLEM_BUSY:
-		(void)snprintf(player->notice, sizeof(player->notice), "The video decoder is busy. Try again after closing another video.");
+		text = "The video decoder is busy. Try again after closing another video.";
 		break;
 	case MEDIA_PROBLEM_FORMAT:
-		(void)snprintf(player->notice, sizeof(player->notice), "The video's format is not supported.");
+		text = "The video's format is not supported.";
 		break;
 	default:
-		vp_open_words(player, error);
+		text = vp_open_words(error);
 		break;
 	}
 
-	/* The notice is drawn with the next frame. */
-	vp_log("NOTICE problem=%d error=%d text=%s", problem, error, player->notice);
+	/* The words in the user's language; an error without words of its own gives the system's. */
+	if (text != NULL) {
+		(void)snprintf(player->notice, sizeof(player->notice), "%s", kl_tr(text));
+	} else {
+		(void)kl_tr_format(player->notice, sizeof(player->notice), kl_tr("The file could not be opened: {1}."), kl_tr(strerror(error)), (const char *)NULL);
+		(void)snprintf(english, sizeof(english), "The file could not be opened: %s.", strerror(error));
+		text = english;
+	}
+
+	/* The notice is drawn with the next frame; the log keeps the English. */
+	vp_log("NOTICE problem=%d error=%d text=%s", problem, error, text);
 	player->dirty = 1;
 }
 
-/* Says why a file could not be opened, by its error number. */
-static void
+/* The words for why a file could not be opened, NULL when the error has none of its own. */
+static const char *
 vp_open_words(
-	struct vp_player *player,
 	int error)
 {
-	const char *words;
-
-	/* The errors with words of their own; any other has the system's. */
+	/* The errors with words of their own. */
 	switch (error) {
 	case EINVAL:
 	case ENOTSUP:
-		words = "This file is not a video Video Player can play.";
-		break;
+		return "This file is not a video Video Player can play.";
 	case ENOENT:
-		words = "The file is no longer there.";
-		break;
+		return "The file is no longer there.";
 	case EACCES:
 	case EPERM:
-		words = "You do not have permission to open this file.";
-		break;
+		return "You do not have permission to open this file.";
 	default:
-		(void)snprintf(player->notice, sizeof(player->notice), "The file could not be opened: %s.", strerror(error));
-		return;
+		break;
 	}
 
-	/* Succeeded: the words. */
-	(void)snprintf(player->notice, sizeof(player->notice), "%s", words);
+	/* None of its own. */
+	return NULL;
 }
 
 /* Draws the bar of controls while it shows: play or pause, the times, the position. */
@@ -1840,13 +1879,15 @@ vp_draw_bar(
 	/* Play or pause, or a file to open while none is. */
 	button.x = 12;
 	button.y = bar.y + 12;
-	button.width = 84;
 	button.height = 32;
-	label = "Play";
+	label = kl_tr("Play");
 	if (state == VP_PLAYING)
-		label = "Pause";
+		label = kl_tr("Pause");
 	if (state == VP_EMPTY)
-		label = "Open\xe2\x80\xa6";
+		label = kl_tr("Open\xe2\x80\xa6");
+	button.width = kl_button_width(&player->style, label);
+	if (button.width < 84)
+		button.width = 84;
 	pressed = kl_button(player->ui, &player->style, VP_ID_PLAY, &button, label, 0U);
 	if (pressed)
 		vp_toggle(player);
@@ -2040,4 +2081,67 @@ vp_logical_size(
 	kl_canvas_logical(&player->canvas, &pixels, &units);
 	player->logical_width = (uint32_t)units.width;
 	player->logical_height = (uint32_t)units.height;
+}
+
+/* Loads Video Player's words and the shared ones for a language. */
+static void
+vp_words_open(
+	const char *language)
+{
+	int error;
+
+	/* A missing catalog leaves the English; only a failure to read one is logged. */
+	error = kl_tr_open("videoplayer", language);
+	if (error != 0)
+		vp_log("WORDS error=%d", error);
+}
+
+/* The user's language changed: the title, the menu and the window's words. */
+static void
+vp_language(
+	struct vp_player *player,
+	const char *language)
+{
+	unsigned state;
+
+	/* The new catalog. */
+	vp_words_open(language);
+
+	/* The title: of the open file, or the application's. */
+	kl_mutex_lock(&player->media.lock);
+
+	state = player->media.state;
+
+	kl_mutex_unlock(&player->media.lock);
+
+	if (state == VP_EMPTY)
+		kl_window_set_title(player->window, kl_tr("Video Player"));
+	else
+		vp_title(player, player->media.path);
+
+	/* The menu and what it can do, then a new frame. */
+	vp_menu_show(player);
+	vp_states(player);
+	player->dirty = 1;
+}
+
+/* Sends the window's menu in the user's language (a separator has no word). */
+static void
+vp_menu_show(
+	struct vp_player *player)
+{
+	struct kl_menu_entry copy[VP_MENU_MAX];
+	size_t count;
+	size_t index;
+
+	/* The menu's items. */
+	count = sizeof(vp_menu) / sizeof(vp_menu[0]);
+	if (count > VP_MENU_MAX)
+		count = VP_MENU_MAX;
+	for (index = 0; index < count; index++) {
+		copy[index] = vp_menu[index];
+		if (copy[index].label[0] != '\0')
+			copy[index].label = kl_tr(copy[index].label);
+	}
+	(void)kl_window_set_menu(player->window, copy, count);
 }

@@ -20,6 +20,8 @@
 
 #include "userland/desktop/typed-log.h"
 
+#include <keiland/keiland.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +38,9 @@
 /* The name a new folder gets. */
 #define ACTIONS_NEW_FOLDER	"untitled folder"
 
+/* How many bytes the status pill's line of a failure takes in English. */
+#define ACTIONS_ENGLISH_MESSAGE	160U
+
 static int actions_start(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing);
 static void actions_queue(struct fm_app *app, struct fm_task *task);
 static int actions_collision_target(const struct fm_task *task, size_t index, char *target, size_t size);
@@ -45,6 +50,8 @@ static void actions_collision_merge(struct fm_app *app, struct fm_task *task);
 static unsigned actions_collision_default(const struct fm_app *app);
 static void actions_collision_go_on(struct fm_app *app, struct fm_task *task, size_t next);
 static struct fm_task *actions_redo_pairs(struct fm_app *app, unsigned kind, char *const *from, char *const *to, size_t count);
+static void actions_failed_words(unsigned kind, char *text, size_t size);
+static size_t actions_message_limit(const struct fm_app *app);
 static void actions_finish(struct fm_app *app, struct fm_task *task);
 static void actions_record(struct fm_app *app, struct fm_task *task);
 static void actions_record_folders(struct fm_app *app, const struct fm_task *task, size_t owner, int all_failed);
@@ -68,8 +75,8 @@ fm_action_copy(
 	struct fm_app *app,
 	int cut)
 {
-	const char *verb;
-	char message[64];
+	const char *pattern;
+	char message[512];
 	char items[32];
 	char **paths;
 	unsigned mode;
@@ -85,10 +92,10 @@ fm_action_copy(
 
 	/* On the clipboard, to be copied or moved. */
 	mode = FM_CLIP_COPY;
-	verb = "Copied";
+	pattern = kl_tr("Copied {1}");
 	if (cut != 0) {
 		mode = FM_CLIP_CUT;
-		verb = "Cut";
+		pattern = kl_tr("Cut {1}");
 	}
 
 	/* The paths go on the clipboard. */
@@ -104,7 +111,7 @@ fm_action_copy(
 
 	/* Said in the status pill and the log. */
 	fm_dir_items_text((long)count, items, sizeof(items));
-	snprintf(message, sizeof(message), "%s %s", verb, items);
+	(void)kl_tr_format(message, sizeof(message), pattern, items, (const char *)NULL);
 	fm_ui_message(app, message);
 	fm_log("CLIPBOARD mode=%u items=%lu", mode, (unsigned long)count);
 	fm_paths_free(paths, count);
@@ -646,7 +653,7 @@ fm_action_rename_end(
 	}
 	taken = lstat(target, &status);
 	if (taken == 0) {
-		fm_ui_message_typed(app, "An item named \"", app->rename.text, "\" already exists");
+		fm_ui_message_typed(app, kl_tr("An item named \"{1}\" already exists"), app->rename.text);
 		return;
 	}
 
@@ -981,6 +988,20 @@ actions_collision_ask(
 	fm_log("DIALOG collision index=%lu name=%s left=%lu merge=%d", (unsigned long)app->collision_index, name, (unsigned long)left, merge);
 }
 
+/* Writes what a task of a kind could not do, in the display language, up to the name that follows it. */
+static void
+actions_failed_words(
+	unsigned kind,
+	char *text,
+	size_t size)
+{
+	char english[32];
+
+	/* The English of the kind's verb is the key of the words. */
+	snprintf(english, sizeof(english), "Couldn't %s", fm_task_verb(kind));
+	snprintf(text, size, "%s ", kl_tr(english));
+}
+
 /* Finishes a task: its outcome recorded for undo, said when it failed, and the folder read again with what it made selected. */
 static void
 actions_finish(
@@ -991,11 +1012,12 @@ actions_finish(
 	const char *reason;
 	const char *name;
 	const char *stays;
-	char prefix[96];
-	char suffix[160];
-	char message[160];
-	char stranded_prefix[64];
-	char told[256];
+	char prefix[512];
+	char suffix[512];
+	char message[512];
+	char stranded_prefix[512];
+	char count[16];
+	char told[1024];
 	size_t message_limit;
 
 	/* The log line the tests wait for. */
@@ -1007,10 +1029,12 @@ actions_finish(
 	/* Prepares any stranded-trash prefix first so the failure reason still fits in the status pill. */
 	stranded_prefix[0] = '\0';
 	if (task->stranded != 0U) {
-		if (task->stranded == 1U)
-			snprintf(stranded_prefix, sizeof(stranded_prefix), "The replaced item is in the Trash. ");
-		else
-			snprintf(stranded_prefix, sizeof(stranded_prefix), "%u replaced items are in the Trash. ", task->stranded);
+		if (task->stranded == 1U) {
+			snprintf(stranded_prefix, sizeof(stranded_prefix), "%s", kl_tr("The replaced item is in the Trash."));
+		} else {
+			snprintf(count, sizeof(count), "%u", task->stranded);
+			(void)kl_tr_format(stranded_prefix, sizeof(stranded_prefix), kl_tr("{1} replaced items are in the Trash."), count, (const char *)NULL);
+		}
 	}
 
 	/*
@@ -1021,11 +1045,11 @@ actions_finish(
 	message[0] = '\0';
 	if (task->error != 0) {
 		if (task->error_cloud_link != 0 && task->error == EPERM) {
-			snprintf(message, sizeof(message), "Cloud documents cannot be moved. Open them from the cloud website.");
+			snprintf(message, sizeof(message), "%s", kl_tr("Cloud documents cannot be moved. Open them from the cloud website."));
 		} else {
-			reason = strerror(task->error);
+			reason = kl_tr(strerror(task->error));
 			if (task->error_changed != 0)
-				reason = "it changed while being copied";
+				reason = kl_tr("it changed while being copied");
 			name = strrchr(task->error_path, '/');
 			if (name == NULL)
 				name = task->error_path;
@@ -1035,23 +1059,24 @@ actions_finish(
 			/* Only a move leaves something behind. */
 			stays = "";
 			if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
-				stays = ". What was not moved is still in its old place";
+				stays = kl_tr(". What was not moved is still in its old place");
 
-			/* Leaves room for any stranded prefix inside the 160-byte status pill. */
-			message_limit = sizeof(app->message);
+			/* Leaves room for any stranded prefix inside the status pill's line. */
+			message_limit = actions_message_limit(app);
 			if (stranded_prefix[0] != '\0' && strlen(stranded_prefix) + 8U < message_limit)
 				message_limit -= strlen(stranded_prefix);
 
 			/* The words for one failure or several. */
 			snprintf(suffix, sizeof(suffix), ": %s%s", reason, stays);
 			if (task->error_count > 1U) {
-				snprintf(prefix, sizeof(prefix), "Couldn't finish: %u problems, first ", task->error_count);
+				snprintf(count, sizeof(count), "%u", task->error_count);
+				(void)kl_tr_format(prefix, sizeof(prefix), kl_tr("Couldn't finish: {1} problems, first {2}"), count, "", (const char *)NULL);
 				actions_format_path_message(message, message_limit, prefix, name, suffix);
 			} else if (task->error_changed != 0) {
-				snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+				actions_failed_words(task->kind, prefix, sizeof(prefix));
 				actions_format_path_message(message, message_limit, prefix, name, suffix);
 			} else {
-				snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+				actions_failed_words(task->kind, prefix, sizeof(prefix));
 				actions_format_path_message(message, message_limit, prefix, task->error_path, suffix);
 			}
 		}
@@ -1059,7 +1084,7 @@ actions_finish(
 
 	/* A replaced item left in the trash is told first; then the failure. */
 	if (stranded_prefix[0] != '\0') {
-		snprintf(told, sizeof(told), "%s%s", stranded_prefix, message);
+		snprintf(told, sizeof(told), "%s %s", stranded_prefix, message);
 		fm_ui_message(app, told);
 	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
@@ -1539,6 +1564,28 @@ actions_parent(
 	(void)fm_path_parent(path, parent, size);
 }
 
+/*
+ * Gives how many bytes the status pill's line of a failure may take: the
+ * English line's 160, or the whole line under a translation, whose words
+ * take more bytes for the same length on the screen.
+ */
+static size_t
+actions_message_limit(
+	const struct fm_app *app)
+{
+	const char *cancel;
+	int translated;
+
+	/* A catalog in force gives its own word for Cancel. */
+	cancel = kl_tr("Cancel");
+	translated = strcmp(cancel, "Cancel");
+	if (translated != 0)
+		return sizeof(app->message);
+
+	/* Succeeded: the English line. */
+	return ACTIONS_ENGLISH_MESSAGE;
+}
+
 /* Formats prefix + path + suffix into out, middle-truncating path with a UTF-8 ellipsis when needed. */
 static void
 actions_format_path_message(
@@ -1601,17 +1648,17 @@ actions_error(
 	int error,
 	const char *path)
 {
-	char prefix[160];
-	char suffix[160];
-	char message[160];
+	char prefix[512];
+	char suffix[512];
+	char message[512];
 
 	/* One line: what, the path when there is one, and the reason. */
 	if (path[0] != '\0') {
-		snprintf(prefix, sizeof(prefix), "%s: ", what);
-		snprintf(suffix, sizeof(suffix), ": %s", strerror(error));
-		actions_format_path_message(message, sizeof(app->message), prefix, path, suffix);
+		snprintf(prefix, sizeof(prefix), "%s: ", kl_tr(what));
+		snprintf(suffix, sizeof(suffix), ": %s", kl_tr(strerror(error)));
+		actions_format_path_message(message, actions_message_limit(app), prefix, path, suffix);
 	} else {
-		snprintf(message, sizeof(message), "%s: %s", what, strerror(error));
+		snprintf(message, sizeof(message), "%s: %s", kl_tr(what), kl_tr(strerror(error)));
 	}
 	fm_ui_message(app, message);
 }

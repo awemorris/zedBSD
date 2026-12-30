@@ -1874,3 +1874,188 @@ msg	Use the System's Defaults	システムの設定に戻す
 msg	The change could not be saved.	変更を保存できませんでした。
 msg	No app on this computer opens these	このコンピュータには、これを開くアプリがありません
 msg	Some kinds open with another app	一部の種類は別のアプリで開きます
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	新しいパスワード
+msg	Your password	あなたのパスワード
+msg	Lower-case letters and digits	小文字の英字と数字
+msg	The name shown	表示される名前
+msg	At least 8 characters	8 文字以上
+msg	To confirm the change	変更の確認用
+msg	Only an administrator can change the users.	管理者だけがユーザーを変更できます。
+msg	That user no longer exists.	そのユーザーはもう存在しません。
+msg	That user name is already taken.	そのユーザー名はすでに使われています。
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	ユーザー名は英字で始め、小文字、数字、- と _ を使います。フルネームに : は使えません。
+msg	The new password is not accepted: use at least 8 characters.	新しいパスワードは使えません。8 文字以上にしてください。
+msg	The computer must keep at least one administrator.	このコンピュータには管理者が少なくとも 1 人必要です。
+msg	You cannot do that to your own account here.	ここでは自分のアカウントにこの操作はできません。
+msg	System accounts cannot be changed here.	システムのアカウントはここでは変更できません。
+msg	That user is logged in or has programs running. Log them out first.	そのユーザーはログイン中か、プログラムを実行中です。先にログアウトしてください。
+msg	A home folder of that name is already there. It must be moved away first.	同じ名前のホームフォルダがすでにあります。先に移動してください。
+msg	The request was not understood.	要求を理解できませんでした。
+msg	This desktop cannot change the users.	このデスクトップではユーザーを変更できません。
+msg	The names or the password are too long.	名前またはパスワードが長すぎます。
+msg	The change could not be asked ({1}).	変更を依頼できませんでした ({1})。
+msg	Administrator (can change the computer and its users)	管理者（コンピュータとユーザーを変更できる）
+msg	Also delete the home folder and its files	ホームフォルダとその中のファイルも削除する
+msg	Add User...	ユーザーを追加...
+msg	Reset Password...	パスワードを再設定...
+msg	Remove...	削除...
+msg	Make Administrator	管理者にする
+msg	Remove Administrator	管理者から外す
+msg	Allow Wi-Fi Control	Wi-Fi の操作を許可
+msg	Stop Wi-Fi Control	Wi-Fi の操作を止める
+msg	Add a user	ユーザーを追加
+msg	Set a new password for the chosen user	選んだユーザーに新しいパスワードを設定
+msg	Remove the chosen user	選んだユーザーを削除
+msg	Change whether the chosen user is an administrator	選んだユーザーを管理者にするかを変える
+msg	Change whether the chosen user may control Wi-Fi	選んだユーザーの Wi-Fi 操作の許可を変える
+msg	Add User	ユーザーを追加
+msg	Set Password	パスワードを設定
+msg	Remove User	ユーザーを削除
+msg	Administrator	管理者
+msg	Standard	標準
+msg	You	あなた
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	手順 {1} / {2}
+msg	PIN (Software Security Key)	PIN（ソフトウェアセキュリティキー）
+msg	Security Key	セキュリティキー
+msg	Not set up: set a PIN on the Security Keys page.	未設定: 「セキュリティキー」のページで PIN を設定してください。
+msg	No key registered: add one on the Security Keys page.	キーが登録されていません: 「セキュリティキー」のページで追加してください。
+msg	The password or a security key must stay on.	パスワードかセキュリティキーのどちらかはオンにしておく必要があります。
+msg	Your password is changed. Use the new one from now on.	パスワードを変更しました。これからは新しいパスワードを使ってください。
+msg	Sign-in methods	サインインの方法
+msg	Changed. The console, su, sudo and SSH still take your password.	変更しました。コンソール、su、sudo、SSH では引き続きパスワードを使います。
+msg	Change your password	パスワードを変更
+msg	Type the password you use now.	今使っているパスワードを入力してください。
+msg	Current password	現在のパスワード
+msg	Your password now	今のパスワード
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	今のものとは違う、{1} 文字以上の新しいパスワードを決めて、2 回入力してください。
+msg	New password again	新しいパスワードをもう一度
+msg	The same again	同じものをもう一度
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	ログイン画面とロック画面はパスワードを受け付けなくなり、セキュリティキー（とその後の PIN）だけになります。キーをなくした場合は、コンソールでパスワードを使ってサインインし、ここでパスワードを再びオンにしてください。
+msg	Continue	続ける
+msg	The login and locked screens will take your {1}. Type your password to change it.	ログイン画面とロック画面で{1}を使えるようになります。変更するにはパスワードを入力してください。
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	ログイン画面とロック画面で{1}は使えなくなります。変更するにはパスワードを入力してください。
+msg	For your security, type your password again.	安全のため、パスワードをもう一度入力してください。
+msg	The new password and its repeat differ.	新しいパスワードと確認の入力が一致しません。
+msg	Use at least 8 characters.	8 文字以上にしてください。
+msg	Choose a password other than the one you use now.	今使っているものとは違うパスワードにしてください。
+msg	The desktop could not ask for the change.	デスクトップが変更を依頼できませんでした。
+msg	Changing the password...	パスワードを変更しています...
+msg	Changing how you sign in...	サインインの方法を変更しています...
+msg	The current password is wrong.	現在のパスワードが違います。
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	新しいパスワードは使えません。古いものと違う 8 文字以上にしてください。パスワードをもう一度入力してください。
+msg	Another change of the password is under way. Try again in a moment.	別のパスワード変更が進行中です。しばらくしてからやり直してください。
+msg	The password could not be changed.	パスワードを変更できませんでした。
+msg	The password is wrong.	パスワードが違います。
+msg	Too many wrong attempts. Wait, then try again.	間違いが多すぎます。しばらく待ってからやり直してください。
+msg	That needs a security key registered on this computer.	それには、このコンピュータに登録されたセキュリティキーが必要です。
+msg	Another check is under way, or the screen was locked. Try again in a moment.	別の確認が進行中か、画面がロックされました。しばらくしてからやり直してください。
+msg	The sign-in methods could not be changed.	サインインの方法を変更できませんでした。
+msg	Looking for your PIN...	PIN を確認しています...
+msg	No PIN is set. The login and locked screens take your password.	PIN は設定されていません。ログイン画面とロック画面ではパスワードを使います。
+msg	A PIN is set. The login and locked screens ask for it first.	PIN が設定されています。ログイン画面とロック画面ではまず PIN を求めます。
+msg	Set Up PIN	PIN を設定
+msg	The PIN is set. The login and locked screens take it from now on.	PIN を設定しました。これからログイン画面とロック画面で使えます。
+msg	The PIN is removed. The login and locked screens take your password.	PIN を削除しました。ログイン画面とロック画面ではパスワードを使います。
+msg	Your account is locked: it cannot have a PIN.	アカウントがロックされているため、PIN は設定できません。
+msg	The PIN is not accepted: use four to six digits.	この PIN は使えません。4〜6 桁の数字にしてください。
+msg	This desktop cannot set a PIN.	このデスクトップでは PIN を設定できません。
+msg	Another check is under way. Try again in a moment.	別の確認が進行中です。しばらくしてからやり直してください。
+msg	The PIN could not be changed.	PIN を変更できませんでした。
+msg	Remove the PIN	PIN を削除
+msg	Type your password to remove the PIN. The login and locked screens will take your password.	PIN を削除するにはパスワードを入力してください。ログイン画面とロック画面ではパスワードを使うようになります。
+msg	Type your password to set the PIN.	PIN を設定するにはパスワードを入力してください。
+msg	Choose four to six digits.	4〜6 桁の数字を決めてください。
+msg	Set PIN	PIN を設定
+msg	New PIN	新しい PIN
+msg	Four to six digits	4〜6 桁の数字
+msg	New PIN again	新しい PIN をもう一度
+msg	Checking the password...	パスワードを確認しています...
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Enter your account password.	アカウントのパスワードを入力してください。
+plural	{1} folder could not be read and is not counted.	{1} folders could not be read and are not counted.	{1} 個のフォルダを読み取れず、集計に含まれていません。
+msg	The recent list could not be changed ({1}).	最近使った項目の一覧を変更できませんでした ({1})。
+msg	The recent list was cleared and is not kept.	最近使った項目の一覧を消去しました。今後は保存しません。
+msg	The setting could not be changed (error {1}).	設定を変更できませんでした (エラー {1})。
+msg	Dawn	夜明け
+msg	Verification Code: {1}	確認コード: {1}
+msg	Resolution: {1}	解像度: {1}
+msg	{1} ({2}) — Connected	{1} ({2}) — 接続済み
+msg	{1} ({2}) — Connecting...	{1} ({2}) — 接続しています...
+msg	Network Display {1} ({2} — {3})	ネットワークディスプレイ {1} ({2} — {3})
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	キーの PIN が違います。
+msg	No security key was found. Plug it in, or hold it to the reader.	セキュリティキーが見つかりません。差し込むか、リーダーにかざしてください。
+msg	More than one key is there. Leave only the one key.	キーが複数あります。1 本だけにしてください。
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	キーの PIN がロックされています: PIN の間違いが多すぎます。もう一度使うにはキーを初期化してください。
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	PIN の間違いが続いています。キーを抜いて差し直してから、もう一度お試しください。
+msg	The key has no PIN yet. Set one first.	キーにはまだ PIN がありません。先に設定してください。
+msg	The key already has a PIN.	キーにはすでに PIN があります。
+msg	The key does not take that PIN.	キーはその PIN を受け付けません。
+msg	The key came back too late for its reset. Try again, and touch it at once.	初期化するにはキーの差し直しが遅すぎました。もう一度試し、すぐに触れてください。
+msg	The key was not touched in time.	時間内にキーに触れませんでした。
+msg	Cancelled.	キャンセルしました。
+msg	Your account is locked: it cannot have a security key.	アカウントがロックされているため、セキュリティキーは登録できません。
+msg	That key is no longer registered.	そのキーはもう登録されていません。
+msg	The security key did not answer.	セキュリティキーが応答しませんでした。
+msg	The security key could not be changed.	セキュリティキーを変更できませんでした。
+msg	Touch your security key, or hold it to the reader.	キーに触れるか、リーダーにかざしてください。
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	キーを差し直すか、リーダーにかざし直してください。
+msg	PIN and touch	PIN とタッチ
+msg	Touch only (no PIN)	タッチだけ (PIN なし)
+msg	No PIN, and no touch to unlock	PIN なし、ロック解除はタッチもなし
+msg	No security key is registered.	セキュリティキーは登録されていません。
+msg	One security key is registered.	セキュリティキーが 1 個登録されています。
+plural	{1} security key is registered.	{1} security keys are registered.	セキュリティキーが {1} 個登録されています。
+msg	Plug the key in again	キーを差し直してください
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	キーは差し込んだ直後にしか初期化できないため、戻ってきたらすぐに依頼します。
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	「{1}」を削除しますか？ このコンピュータのサインインやロック解除には使えなくなります。削除するにはパスワードを入力してください。
+msg	Remove the security key	セキュリティキーを削除
+msg	Reset the security key	セキュリティキーを初期化
+msg	Type your password. Then you will plug the key in again and touch it.	パスワードを入力してください。そのあと、キーを差し直して触れます。
+msg	Type your password to change how your key signs you in.	キーでのサインインの仕方を変えるには、パスワードを入力してください。
+msg	Add a security key	セキュリティキーを追加
+msg	Type your password to add a security key to your account.	アカウントにセキュリティキーを追加するには、パスワードを入力してください。
+msg	Your security key	お使いのセキュリティキー
+msg	Name the key	キーの名前
+msg	Give the key a name you will know it by in this list.	一覧で見分けられる名前をキーに付けてください。
+msg	YubiKey, for example	例: YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	キーにはまだ PIN がありません。{1}〜{2} 文字で決めてください。サインインのたびにキーが求めます。
+msg	Set the key's PIN	キーの PIN を設定
+msg	The key's new PIN	キーの新しい PIN
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	現在のキーの PIN を入力してから、{1}〜{2} 文字の新しい PIN を入力してください。
+msg	Change the key's PIN	キーの PIN を変更
+msg	Key PIN	キーの PIN
+msg	The key's PIN now	現在のキーの PIN
+msg	Type the key's own PIN.	キー自体の PIN を入力してください。
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	キーを差し込むかリーダーにかざして、キー自体の PIN を入力してください。新しいキーには先に PIN が必要です: ターミナルで fidoctl set-pin を実行してください。
+msg	Type the key's own PIN. {1} tries are left before the key locks.	キー自体の PIN を入力してください。あと {1} 回間違えるとキーがロックされます。
+msg	The key's PIN	キーの PIN
+msg	The key's own PIN	キー自体の PIN
+msg	Forgot the PIN? Reset the key	PIN を忘れた場合はキーを初期化
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	セキュリティキーを持っている人は、PIN なしで触れるだけでこのコンピュータにサインインできます。
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	セキュリティキーを持っている人は、PIN なしで触れるだけでこのコンピュータにサインインできます。キーを差したまま (またはリーダーに置いたまま) の間は、このコンピュータの前にいる誰でもスワイプだけでロックを解除できます。
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	初期化すると、キーの中のものがすべて消えます: PIN と、キーが持つすべてのサインイン (このコンピュータの分も、他のすべてのコンピュータやウェブサイトの分も)。このコンピュータでのこのキーの登録も削除されます。
+msg	Check Again	もう一度確認
+msg	The desktop cannot tell what key is there.	デスクトップはどのキーがあるかを確認できません。
+msg	Looking for your security key...	セキュリティキーを探しています...
+msg	The desktop could not tell what key is there. Try again.	デスクトップはどのキーがあるかを確認できませんでした。もう一度お試しください。
+msg	Plug in your security key, or hold it to the reader.	セキュリティキーを差し込むか、リーダーにかざしてください。
+msg	Setting the key's PIN...	キーの PIN を設定しています...
+msg	Changing the key's PIN...	キーの PIN を変更しています...
+msg	Checking the password and the key...	パスワードとキーを確認しています...
+msg	Touch the key	キーに触れてください
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	キーが求めたら (ランプが点滅したら) 触れてください。リーダーにかざしたキーは、そこにあるだけで触れたことになります。
+msg	Security key	セキュリティキー
+msg	The key's PIN is set. The key asks it whenever it signs you in.	キーの PIN を設定しました。サインインのたびにキーが求めます。
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	キーを初期化しました。このコンピュータの {1} 件のサインイン登録も削除されました。このキーでサインインするには、もう一度追加してください。
+msg	Security key reset	セキュリティキーを初期化しました
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	変更しました。ログイン画面では常にタッチを求め、ロック画面は選んだとおりになります。
+msg	The security key is removed.	セキュリティキーを削除しました。
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	セキュリティキーを追加しました: {1} ({2})。これからログイン画面とロック画面で使えます。
+msg	The security key is added ({1}). The login and locked screens take it from now on.	セキュリティキーを追加しました ({1})。これからログイン画面とロック画面で使えます。
+msg	The security key is added. The login and locked screens take it from now on.	セキュリティキーを追加しました。これからログイン画面とロック画面で使えます。
+msg	The key's name or PIN is not accepted.	キーの名前か PIN が使えません。
+msg	This desktop cannot use security keys.	このデスクトップではセキュリティキーを使えません。
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	キーは初期化されたかもしれませんし、されていないかもしれません。サインインできなくなった場合は、もう一度追加してください。

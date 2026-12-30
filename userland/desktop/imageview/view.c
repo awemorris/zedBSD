@@ -25,6 +25,8 @@
 #include "include/kern/os-name.h"
 #include "userland/desktop/typed-log.h"
 
+#include <keiland/keiland.h>
+
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
@@ -690,7 +692,8 @@ iv_app_quad(
 }
 
 /*
- * Shows a message for a while (0: until replaced).
+ * Shows a message, in the desktop's language, for a while (0: until
+ * replaced).  The log keeps the English words.
  */
 void
 iv_app_message(
@@ -699,7 +702,7 @@ iv_app_message(
 	uint64_t duration)
 {
 	/* Keeps the text and when it goes. */
-	snprintf(app->message, sizeof(app->message), "%s", message);
+	snprintf(app->message, sizeof(app->message), "%s", kl_tr(message));
 	app->message_until = 0;
 	if (duration != 0)
 		app->message_until = app->now + duration;

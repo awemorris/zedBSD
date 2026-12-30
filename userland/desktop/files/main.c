@@ -250,6 +250,7 @@ static void main_desktop_accent_open(void);
 static void main_desktop_accent_changed(void *data, const char *key, const char *value, unsigned flags);
 static void main_language_changed(void *data, const char *language);
 static void main_language_open(void);
+static void main_language_words(void);
 static void main_devices_poll(void);
 static void main_devices_take(int blink_all);
 static void main_home_free_ask(void);
@@ -427,9 +428,8 @@ main(
 	if (options.desktop)
 		main_desktop_accent_open();
 
-	/* The window's words in the display language, and again when it changes. */
-	if (!options.desktop)
-		main_language_open();
+	/* The window's words (the desktop's menus and messages too) in the display language, and again when it changes. */
+	main_language_open();
 
 	/* The loop, until the window closes. */
 	status = main_loop(&options);
@@ -2156,7 +2156,7 @@ main_devices_result(
 	int error)
 {
 	char program[KL_DEVICE_TEXT_MAX];
-	char message[192];
+	char message[512];
 	int named;
 
 	/* Another request's answer. */
@@ -2193,9 +2193,9 @@ main_devices_result(
 	if (error == EBUSY) {
 		named = kl_system_devices_busy_program(main_system, request, program, sizeof(program));
 		if (named) {
-			(void)snprintf(message, sizeof(message), "The device is in use by %s.", program);
+			(void)kl_tr_format(message, sizeof(message), kl_tr("The device is in use by {1}."), program, (const char *)NULL);
 		} else {
-			(void)snprintf(message, sizeof(message), "The device is in use.");
+			(void)snprintf(message, sizeof(message), "%s", kl_tr("The device is in use."));
 		}
 
 		/* Said. */
@@ -2304,9 +2304,8 @@ main_language_open(
 	if (error != 0)
 		fm_log("LANGUAGE follow errno=%d", error);
 
-	/* The window's title and the dashboard's words in it. */
-	fm_home_gather(&main_app);
-	kl_window_set_title(main_window.kui, kl_tr("Files"));
+	/* The window's words in it. */
+	main_language_words();
 }
 
 /* Draws the window again in the display language its catalogs were read in (kl_tr_follow). */
@@ -2315,10 +2314,28 @@ main_language_changed(
 	void *data,
 	const char *language)
 {
-	/* Every word of the window is drawn again, the dashboard's made again and the title told (the menus keep theirs for now); the log line the tests read. */
+	/* Every word of the window in the new language; the log line the tests read. */
 	(void)data;
-	fm_home_gather(&main_app);
-	kl_window_set_title(main_window.kui, kl_tr("Files"));
-	main_app.dirty = 1;
+	main_language_words();
 	fm_log("LANGUAGE language=%s", language);
+}
+
+/*
+ * Puts the words read into what was made with them: the dashboard's, the
+ * window's title, and the menus and the titlebar's controls, which are sent
+ * again; then the window is drawn again.  The desktop (files --desktop) has
+ * no dashboard, title, menus or titlebar, only what it draws.
+ */
+static void
+main_language_words(
+	void)
+{
+	if (!main_app.desktop) {
+		fm_home_gather(&main_app);
+		kl_window_set_title(main_window.kui, kl_tr("Files"));
+		fm_menu_language(&main_menu);
+		fm_titlebar_language(&main_titlebar);
+		main_menu_update();
+	}
+	main_app.dirty = 1;
 }

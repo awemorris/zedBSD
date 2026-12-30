@@ -75,6 +75,7 @@
  */
 static int window_perf = -1;
 
+static void window_words_open(const char *language);
 static void window_event(struct terminal_window *window, const struct kl_window_event *event);
 static void window_selection(const struct kl_window_event *event);
 static void window_drop_enter(const struct kl_window_event *event);
@@ -134,9 +135,12 @@ terminal_window_open(
 	if (window->app == NULL)
 		return -1;
 
+	/* The words, in the user's language, before the window takes its title. */
+	window_words_open(kl_app_language(window->app));
+
 	/* Its window, the size asked for until the compositor gives one, shown as the drawing asks. */
 	memset(&options, 0, sizeof(options));
-	options.title = title;
+	options.title = kl_tr(title);
 	options.width = width;
 	options.height = height;
 	options.present = present;
@@ -240,6 +244,14 @@ terminal_window_dispatch(
 		if (event.kind == KL_APP_WINDOW && event.window == window->kui) {
 			terminal_pace_input(&window->pace, event.input.kind);
 			window_event(window, &event.input);
+			continue;
+		}
+
+		/* The user's language changed: the menus and the bars' words follow it (the title follows in the main loop). */
+		if (event.kind == KL_APP_LANGUAGE) {
+			window_words_open(event.language);
+			terminal_menu_language(window);
+			window->language_changed = 1;
 			continue;
 		}
 
@@ -406,6 +418,19 @@ terminal_perf_step(
 	/* The step's line. */
 	printf("ZTERM LAT %s bytes=%u at_us=%llu\n", step, bytes, (unsigned long long)now);
 	fflush(stdout);
+}
+
+/* Loads the terminal's catalog of a language. */
+static void
+window_words_open(
+	const char *language)
+{
+	int error;
+
+	/* A missing catalog leaves the English; a program elsewhere with no catalogs says ENOTSUP. */
+	error = kl_tr_open("terminal", language);
+	if (error != 0 && error != ENOTSUP)
+		printf("ZTERM WORDS error=%d\n", error);
 }
 
 /* Turns one input of the window into the terminal's. */
