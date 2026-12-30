@@ -26,6 +26,9 @@
 #include "userland/desktop/mediastorage/json.h"
 #include "userland/desktop/remotefiles/servers.h"
 
+/* The token of a result that says what a removed registration left could not be cleared; no request may use it. */
+#define RF_CHILDREN_FORGET_TOKEN	UINT64_MAX
+
 /* What the parent knows of one registration's child. */
 struct rf_child_view {
 	char phase[12];			/* "off", "connecting", "connected", "offline", "question", "failed" */
@@ -42,8 +45,13 @@ struct rf_child_view {
  * A child said something; called from the functions below, on the parent's one
  * thread.  question_gone with number 0 means that the child ended and every
  * question of it with it.  A result has the token given when it was asked for;
- * its "error" is a word, "" for success, and "lost" when the child ended
- * without answering.  The bodies belong to the caller of these functions.
+ * its "error" is a word, "" for success, "lost" when the child ended without
+ * answering, and "canceled" when a later "now" took the place of an "ask".
+ * Every token a request was taken with gets exactly one result; a disconnect
+ * of a test only cancels it, and the test's own result answers that.  A result with
+ * RF_CHILDREN_FORGET_TOKEN ("error" "forget") says that a removed
+ * registration's folder or secret is left.  The bodies belong to the caller of
+ * these functions.
  */
 struct rf_children_calls {
 	void (*changed)(void *context, const char *id);
@@ -58,7 +66,7 @@ struct rf_children;
 int rf_children_open(const char *program, const char *directory, const char *boot, const struct rf_children_calls *calls, struct rf_children **children);
 int rf_children_start(struct rf_children *children, const struct rf_registration *entry, int answers);	/* runs already: tries now */
 int rf_children_try(struct rf_children *children, const struct rf_registration *entry, uint64_t token);	/* one connection for a test; result has the token; EAGAIN: four run */
-int rf_children_disconnect(struct rf_children *children, const char *id, const char *how, uint64_t token);	/* ENOTCONN: no child runs for it */
+int rf_children_disconnect(struct rf_children *children, const char *id, const char *how, uint64_t token);	/* ENOTCONN: no child runs for it; EALREADY: one is under way, and only a "now" takes an "ask"'s place */
 int rf_children_forget(struct rf_children *children, const struct rf_registration *entry, int folder, int secret);	/* a connected one is disconnected first */
 int rf_children_send(struct rf_children *children, const char *id, unsigned op, const struct mj_value *body, int secret);	/* id NULL: all */
 void rf_children_view(struct rf_children *children, const char *id, struct rf_child_view *view);

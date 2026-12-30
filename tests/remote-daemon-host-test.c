@@ -16,6 +16,8 @@
  *   ask...       asks for a password after it connected.
  *   stubborn...  ignores SIGTERM.
  *   slow...      a test of it does not end by itself.
+ *   deaf...      ignores DISCONNECT.
+ *   cannot...    a forgetting of it fails.
  *
  * Run through tests/remote-daemon-host-test.sh with a directory to work in.
  */
@@ -59,6 +61,10 @@ static char seen_result_error[64];
 static int64_t seen_result_busy;
 static char seen_question_id[64];
 
+/* The first results, to tell which token got which. */
+static uint64_t result_tokens[8];
+static char result_errors[8][32];
+
 /* Set by SIGTERM in a child. */
 static volatile sig_atomic_t told_to_end;
 
@@ -79,6 +85,7 @@ static int child_end(struct rf_wire *wire, int status);
 static void start_times(const char *log, const char *needle, int64_t *at, int count);
 static void unit_tests(const char *directory);
 static void daemon_tests(const char *directory);
+static void make_left(const char *directory, const char *id, const char *part);
 
 /* No compositor: the parent never opens one here, and these are not called. */
 struct wl_display *wl_display_connect(const char *name) { (void)name; return NULL; }
@@ -441,11 +448,14 @@ fake_child(
 	ol_json_boolean(body, "forget_secret", &secret);
 	snprintf(name_copy, sizeof(name_copy), "%s", name);
 	snprintf(id_copy, sizeof(id_copy), "%s", id);
-	log_line("start mode=%s use=%s name=%s answers=%d boot=%zu pid=%d", mode, use, name_copy, answers, strlen(ol_json_text(body, "boot")), (int)getpid());
+	if (strcmp(mode, "--forget") != 0)
+		log_line("start mode=%s use=%s name=%s answers=%d boot=%zu pid=%d", mode, use, name_copy, answers, strlen(ol_json_text(body, "boot")), (int)getpid());
 	mj_free(body);
 
 	if (strcmp(mode, "--forget") == 0) {
-		log_line("forget name=%s folder=%d secret=%d pid=%d", name_copy, folder, secret, (int)getpid());
+		log_line("forget name=%s folder=%d secret=%d id=%s", name_copy, folder, secret, id_copy);
+		if (strncmp(name_copy, "cannot", 6) == 0)
+			return child_end(wire, 1);
 		return child_end(wire, 0);
 	}
 
@@ -508,7 +518,7 @@ fake_child(
 			ol_json_parse(json, length, &body);
 			free(json);
 			log_line("got op=%u name=%s pid=%d", op, name_copy, (int)getpid());
-			if (op == RF_WIRE_DISCONNECT) {
+			if (op == RF_WIRE_DISCONNECT && strncmp(name_copy, "deaf", 4) != 0) {
 				how = ol_json_text(body, "how");
 				if (how != NULL && strcmp(how, "ask") == 0 && strncmp(name_copy, "busy", 4) == 0) {
 					child_result(wire, "", 2);
@@ -571,6 +581,11 @@ on_result(
 
 	(void)context;
 	(void)id;
+	if (seen_results < 8) {
+		result_tokens[seen_results] = token;
+		error = ol_json_text(body, "error");
+		snprintf(result_errors[seen_results], sizeof(result_errors[0]), "%s", error != NULL ? error : "?");
+	}
 	seen_results++;
 	seen_token = token;
 	error = ol_json_text(body, "error");
@@ -900,6 +915,48 @@ unit_tests(
 	expect_number("old was told", count_log(log, "old ended"), 1);
 	waitpid(old, NULL, 0);
 
+	/* A second "ask" is refused; "now" takes its place; one that does not end is killed. */
+	fill(&other, "0000000000000012", "deaf");
+	rf_children_start(children, &other, 0);
+	expect("deaf connects", reach(children, other.id, "connected", 5000));
+	seen_results = 0;
+	expect_number("ask", rf_children_disconnect(children, other.id, "ask", 11), 0);
+	expect_number("a second ask", rf_children_disconnect(children, other.id, "ask", 13), EALREADY);
+	expect_number("now", rf_children_disconnect(children, other.id, "now", 12), 0);
+	expect_number("the ask is answered", seen_results, 1);
+	expect_number("its token", (long long)result_tokens[0], 11);
+	expect_text("canceled", result_errors[0], "canceled");
+	expect_number("a second now", rf_children_disconnect(children, other.id, "now", 14), EALREADY);
+	first = now_ms();
+	expect("killed at last", reach(children, other.id, "off", 5000));
+	expect("after its time", now_ms() - first >= 900);
+	expect_number("two results", seen_results, 2);
+	expect_number("the now's token", (long long)result_tokens[1], 12);
+	expect_text("lost", result_errors[1], "lost");
+
+	/* An "ask" that a busy child answers after "now" took its place is not the answer to "now". */
+	fill(&other, "0000000000000013", "busy-two");
+	rf_children_start(children, &other, 0);
+	expect("busy connects", reach(children, other.id, "connected", 5000));
+	seen_results = 0;
+	rf_children_disconnect(children, other.id, "ask", 21);
+	rf_children_disconnect(children, other.id, "now", 22);
+	expect("off", reach(children, other.id, "off", 5000));
+	pump(children, 300, NULL, NULL);
+	expect_number("two results", seen_results, 2);
+	expect_number("first the ask's", (long long)result_tokens[0], 21);
+	expect_number("then the now's", (long long)result_tokens[1], 22);
+	expect_text("success", result_errors[1], "");
+
+	/* A forgetting that fails is told with its own token. */
+	fill(&other, "0000000000000014", "cannot");
+	seen_results = 0;
+	expect_number("forget", rf_children_forget(children, &other, 1, 0), 0);
+	wanted = 1;
+	expect("told", pump(children, 5000, results_are, &wanted));
+	expect("its own token", result_tokens[0] == RF_CHILDREN_FORGET_TOKEN);
+	expect_text("forget", result_errors[0], "forget");
+
 	/* Ending: a child that ignores SIGTERM stays until it is killed. */
 	fill(&other, "0000000000000011", "stubborn");
 	rf_children_start(children, &other, 0);
@@ -912,6 +969,20 @@ unit_tests(
 	expect_number("nothing starts while ending", rf_children_start(children, &entry, 0), ECANCELED);
 	rf_children_close(children);
 	expect("killed", kill(old, 0) != 0 && errno == ESRCH);
+
+	/* A forgetting that the ending keeps from starting is told. */
+	error = rf_children_open(self, lock_dir, "0123456789abcdef0123456789abcdef", &calls, &children);
+	expect_number("open again", error, 0);
+	fill(&other, "0000000000000015", "nas");
+	rf_children_start(children, &other, 0);
+	expect("connected", reach(children, other.id, "connected", 5000));
+	seen_results = 0;
+	expect_number("forget", rf_children_forget(children, &other, 1, 1), 0);
+	rf_children_end(children);
+	wanted = 1;
+	expect("told while ending", pump(children, 5000, results_are, &wanted));
+	expect("with the forgetting's token", result_tokens[0] == RF_CHILDREN_FORGET_TOKEN);
+	rf_children_close(children);
 }
 
 /* Writes the list of servers of the home. */
@@ -1031,6 +1102,23 @@ check_arguments(
 	expect("no password in environ", memmem(bytes, length, "PASSWORD", 8) == NULL);
 }
 
+/* A folder of a registration that is gone, with one file in a part of it. */
+static void
+make_left(
+	const char *directory,
+	const char *id,
+	const char *part)
+{
+	char path[PATH_MAX];
+
+	snprintf(path, sizeof(path), "%s/.local/share/keiland/remote/%s", directory, id);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/.local/share/keiland/remote/%s/%s", directory, id, part);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/.local/share/keiland/remote/%s/%s/1", directory, id, part);
+	touch(path);
+}
+
 static void
 daemon_tests(
 	const char *directory)
@@ -1051,6 +1139,10 @@ daemon_tests(
 
 	log = getenv("RF_FAKE_LOG");
 	truncate(log, 0);
+
+	/* Folders of registrations that are gone: one with a cache, one with unsent changes. */
+	make_left(directory, "aaaaaaaaaaaaaaaa", "cache");
+	make_left(directory, "bbbbbbbbbbbbbbbb", "edit");
 	snprintf(held, sizeof(held), "%s/.local/share/keiland/remote/held", directory);
 	snprintf(socket_path, sizeof(socket_path), "%s/.local/share/keiland/remote/control.sock", directory);
 	write_list(directory, names, automatic, 4);
@@ -1066,6 +1158,10 @@ daemon_tests(
 	expect("boot mark", stat(socket_path, &status) == 0 && status.st_size == 32 && (status.st_mode & 0777) == 0600);
 	snprintf(socket_path, sizeof(socket_path), "%s/.local/share/keiland/remote/control.sock", directory);
 	check_arguments(log_pid(log, "connected name=one", 0));
+
+	/* What a removal left is cleared; unsent changes are kept. */
+	expect("the left folder is cleared", wait_log(log, "forget name= folder=1 secret=0 id=aaaaaaaaaaaaaaaa", 1, 5000));
+	expect_number("the unsent one is kept", count_log(log, "id=bbbbbbbbbbbbbbbb"), 0);
 
 	/* A second parent finds the first one. */
 	second = start_parent();
@@ -1145,5 +1241,6 @@ daemon_tests(
 	parent = start_parent();
 	expect_number("a broken list ends it idle", await_parent(parent, 8000), 0);
 	expect_number("nothing was started", count_log(log, "start "), 0);
+	expect_number("nothing was cleared", count_log(log, "forget name="), 0);
 	expect("the file is left", stat(socket_path, &status) == 0 && status.st_size == 8);
 }
