@@ -660,9 +660,10 @@ monitor_take(
 }
 
 /*
- * Gives the time the last sample of the period being mixed is heard: on
- * audiod's clock without a device, after what waits in the device's ring,
- * or after a daemon's sink's delay.
+ * Gives the time the last sample of the period being mixed is heard where
+ * the streams play: after a daemon's sink's delay, with a device or not;
+ * after what waits in the device's ring; or on audiod's clock without
+ * either.
  */
 static int64_t
 monitor_end_ns(
@@ -672,25 +673,20 @@ monitor_end_ns(
 	double period;
 	double seconds;
 	int64_t now_ns;
-	int direct;
+	int to_sink;
 
-	/* One period of time. */
-	period = (double)device->period_frames / (double)device->rate;
-
-	/* Without a device the period due at timer_next_ns is heard one period later. */
-	if (device->dsp < 0)
+	/* Into a daemon's sink, after the sink's delay (the period in it). */
+	to_sink = audiod_route_streams_to_sink();
+	if (to_sink) {
+		seconds = audiod_route_output_delay();
+	} else if (device->dsp < 0) {
+		/* Without a device the period due at timer_next_ns is heard one period later. */
+		period = (double)device->period_frames / (double)device->rate;
 		return device->timer_next_ns + (int64_t)(period * 1000000000.0);
-
-	/*
-	 * Into the device, after what it has not taken yet, this period and
-	 * its lead; into a daemon's sink, after the sink's delay.
-	 */
-	direct = audiod_route_media_to_device();
-	if (direct) {
+	} else {
+		/* Into the device, after what it has not taken yet, this period and its lead. */
 		ahead = device->written + device->fragment_bytes - device->consumed + device->lead_bytes;
 		seconds = (double)(ahead / device->frame_bytes) / (double)device->rate;
-	} else {
-		seconds = audiod_route_output_delay() + period;
 	}
 
 	/* Succeeded: from now. */
@@ -701,8 +697,9 @@ monitor_end_ns(
 /*
  * Publishes where playback has got to and when, as one pair: a reader
  * retries while the sequence is odd or changed.  The position is what is
- * heard now: what was read less the output's delay,
- * never going back (an output that changed holds it until it catches up).
+ * heard now: what was read, the period being mixed included, less the
+ * output's delay, never going back (an output that changed holds it until
+ * it catches up).
  */
 static void
 audiod_played_store(

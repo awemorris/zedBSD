@@ -488,7 +488,7 @@ drv_i915_worker_serve(
 
 	/* Records which CPU serves the node. */
 	cpu = kern_cpu_current();
-	kern_logf("i915: resident: GPU node published; serving (RCS0, one request at a time, woken by the engine interrupt) on cpu %u\n", cpu);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident: GPU node published; serving (RCS0, one request at a time, woken by the engine interrupt) on cpu %u\n", cpu);
 
 	/* The panel's light as /dev/backlight/backlight0, answered by this loop; the node works without it (a failure is logged). */
 	(void)drv_i915_display_backlight_register(device);
@@ -515,12 +515,22 @@ drv_i915_worker_serve(
 		drv_i915_present_window(device);
 	}
 
-	kern_logf("i915: resident: stopping (executed=%u failed=%u presented=%u; waits woken by the engine interrupt %u, run out %u)\n",
-	    worker->executed,
-	    worker->failed,
-	    drv_i915_present_count(device),
-	    worker->wait_interrupts,
-	    worker->wait_timeouts);
+	/* A node that failed requests says so to everyone; a clean stop only to a reader of the diagnostics. */
+	if (worker->failed != 0U) {
+		kern_logf("i915: resident: stopping (executed=%u failed=%u presented=%u; waits woken by the engine interrupt %u, run out %u)\n",
+		    worker->executed,
+		    worker->failed,
+		    drv_i915_present_count(device),
+		    worker->wait_interrupts,
+		    worker->wait_timeouts);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident: stopping (executed=%u failed=%u presented=%u; waits woken by the engine interrupt %u, run out %u)\n",
+		    worker->executed,
+		    worker->failed,
+		    drv_i915_present_count(device),
+		    worker->wait_interrupts,
+		    worker->wait_timeouts);
+	}
 
 	/* Withdraws the node; open sessions keep it, and the device stop runs anyway. */
 	error = drv_i915_unpublish(device);
@@ -989,7 +999,7 @@ i915_worker_reclaim_table(
 			continue;
 
 		/* Says which record goes, then frees it. */
-		kern_logf("i915: %s: context sw_id=%u retained by hang %u freed after the engine reset\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: %s: context sw_id=%u retained by hang %u freed after the engine reset\n",
 		    engine_name,
 		    record->ce.sw_id,
 		    record->retained);
@@ -2557,7 +2567,7 @@ i915_worker_context_fill(
 	worker->live_contexts++;
 	worker->contexts_ever++;
 	context->created = 1U;
-	kern_logf("i915: resident shim: context sw_id=%u lrca=%08x pml4=0x%llx ring=%u bytes engine=%s\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident shim: context sw_id=%u lrca=%08x pml4=0x%llx ring=%u bytes engine=%s\n",
 	    sw_id,
 	    record->ce.lrca,
 	    (unsigned long long)record->vm.top_pd_dma,

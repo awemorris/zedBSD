@@ -122,10 +122,11 @@ drv_xe_ggtt_init(
 	/* Makes both GTs forget the translations of the entries just written. */
 	drv_xe_ggtt_invalidate(device);
 
-	kern_logf("xe: GGTT: 0x%llx-0x%llx managed, %u firmware plane(s) kept\n",
-	    (unsigned long long)managed_first,
-	    (unsigned long long)XE_GGTT_GUC_TOP,
-	    memory->plane_count);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: GGTT: 0x%llx-0x%llx managed, %u firmware plane(s) kept\n",
+			(unsigned long long)managed_first,
+			(unsigned long long)XE_GGTT_GUC_TOP,
+			memory->plane_count);
 
 	/* Succeeded: the GGTT can bind objects. */
 	return 0;
@@ -489,14 +490,15 @@ xe_ggtt_find_planes(
 			plane->stolen_known = 1U;
 		}
 
-		kern_logf("xe: firmware plane on pipe %c: GGTT 0x%llx, %llu KiB (control 0x%08x), first entry %s, %s, stolen offset 0x%llx\n",
-		    'A' + (int)pipe,
-		    (unsigned long long)plane->ggtt_address,
-		    (unsigned long long)(plane->bytes / 1024U),
-		    (unsigned)control,
-		    ((entry & XE_GGTT_PRESENT) != 0U) ? "present" : "absent",
-		    ((entry & XE_GGTT_DEVICE_MEMORY) != 0U) ? "device memory" : "system memory",
-		    (unsigned long long)plane->stolen_offset);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: firmware plane on pipe %c: GGTT 0x%llx, %llu KiB (control 0x%08x), first entry %s, %s, stolen offset 0x%llx\n",
+				'A' + (int)pipe,
+				(unsigned long long)plane->ggtt_address,
+				(unsigned long long)(plane->bytes / 1024U),
+				(unsigned)control,
+				((entry & XE_GGTT_PRESENT) != 0U) ? "present" : "absent",
+				((entry & XE_GGTT_DEVICE_MEMORY) != 0U) ? "device memory" : "system memory",
+				(unsigned long long)plane->stolen_offset);
 	}
 }
 

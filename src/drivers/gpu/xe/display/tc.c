@@ -293,7 +293,7 @@ drv_xe_tc_connect(
 	}
 
 	/* Succeeded: the display owns the PHY. */
-	kern_logf("xe: tc: TC%u connected in %s, pin assignment %u, %u lanes\n", tc->tc + 1U, xe_tc_mode_name(mode), tc->pin, tc->max_lanes);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: tc: TC%u connected in %s, pin assignment %u, %u lanes\n", tc->tc + 1U, xe_tc_mode_name(mode), tc->pin, tc->max_lanes);
 	return 0;
 }
 

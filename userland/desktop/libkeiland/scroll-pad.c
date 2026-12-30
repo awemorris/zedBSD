@@ -12,9 +12,12 @@
  * moved on the pad (mm/s), and the pad's gain curve makes the screen's speed
  * (logical px/s) of it.  Every 8 ms the finger's speed keeps 0.975 of
  * itself, less below 15.9 mm/s (down to 0.91 at rest), and the flight ends at
- * 1.9 mm/s.  Each step's gain is taken at the speed times a factor that grows
- * from 1 to 2.3 over the first 120 ms, and divided by that factor again.  So
- * the screen's speed falls fastest where it is fast, and the flight is short.
+ * 1.9 mm/s.  It is worked out in steps of 1/60 s: a step keeps what its
+ * 2.083 parts of 8 ms keep, and its way is taken at the speed of the middle
+ * of those parts.  Each step's gain is taken at the speed times a factor that
+ * grows from 1 to 2.3 over the first 120 ms, and divided by that factor again.
+ * So the screen's speed falls fastest where it is fast, and the flight is
+ * short.
  *
  * The values come from Apple's published scroll acceleration tables and the
  * decay that published source shows.
@@ -44,11 +47,17 @@
 #define PAD_ROOT_Q0		(PAD_ROOT_SCREEN * PAD_ROOT_SCREEN - PAD_ROOT_Q1 * PAD_GAIN_ROOT)
 
 /*
- * A step of the flight (s); how much of the finger's speed a step keeps,
- * PAD_KEEP at PAD_SLOW mm/s and above and down to PAD_KEEP_LOW towards rest;
- * and the finger's speed (mm/s) at which the flight ends.
+ * The steps of a second and a step of the flight (s); how much of the finger's
+ * speed 8 ms keep, PAD_KEEP at PAD_SLOW mm/s and above and down to
+ * PAD_KEEP_LOW towards rest; and the finger's speed (mm/s) at which the
+ * flight ends.  A step is PAD_SPEED_PARTS times 8 ms: it keeps that power of
+ * a part's share of the speed, and its way is at the speed PAD_WAY_PARTS parts
+ * on, (PAD_SPEED_PARTS + 1) / 2, the middle of the parts' ends.
  */
-#define PAD_STEP		0.008
+#define PAD_STEPS		60.0
+#define PAD_STEP		(1.0 / PAD_STEPS)
+#define PAD_SPEED_PARTS		((1.0 / 60.0) / 0.008)
+#define PAD_WAY_PARTS		((PAD_SPEED_PARTS + 1.0) / 2.0)
 #define PAD_KEEP		0.975
 #define PAD_KEEP_LOW		0.91
 #define PAD_SLOW		15.9
@@ -97,8 +106,11 @@ pad_flight_at(
 {
 	double place;
 
-	/* The time counted in steps (a time before the start is the start). */
-	place = seconds / PAD_STEP;
+	/*
+	 * The time counted in steps (a time before the start is the start).  Times
+	 * the steps of a second, so that a time on a step's edge counts whole.
+	 */
+	place = seconds * PAD_STEPS;
 	if (place < 0.0)
 		place = 0.0;
 
@@ -119,7 +131,7 @@ pad_flight_at(
 
 	/* Succeeded: the place within the step, on its line. */
 	*way = flight->way - flight->last * ((double)flight->steps - place);
-	*speed = flight->last / PAD_STEP;
+	*speed = flight->last * PAD_STEPS;
 	return 1;
 }
 
@@ -204,6 +216,7 @@ pad_step(
 	struct pad_flight *flight)
 {
 	double keep;
+	double way_speed;
 	double wound;
 	double factor;
 
@@ -211,7 +224,8 @@ pad_step(
 	keep = PAD_KEEP;
 	if (flight->finger < PAD_SLOW)
 		keep = PAD_KEEP - (PAD_KEEP - PAD_KEEP_LOW) * (PAD_SLOW - flight->finger) / PAD_SLOW;
-	flight->finger *= keep;
+	way_speed = flight->finger * pow(keep, PAD_WAY_PARTS);
+	flight->finger *= pow(keep, PAD_SPEED_PARTS);
 
 	/* How far the gain's factor has wound up by the step's middle. */
 	wound = ((double)flight->steps + 0.5) * PAD_STEP / PAD_WIND_TIME;
@@ -220,7 +234,7 @@ pad_step(
 	factor = 1.0 + PAD_WIND_MORE * wound;
 
 	/* The step's way at that gain. */
-	flight->last = pad_screen(flight->finger * factor) / factor * PAD_STEP;
+	flight->last = pad_screen(way_speed * factor) / factor * PAD_STEP;
 	flight->way += flight->last;
 	flight->steps++;
 }

@@ -46,10 +46,12 @@ uefi-runtime=          (the boot loader's; passed over unchecked)
 desktop_balancer=      (only in a kernel built with the desktop thread balancer)
 ```
 
-`logo=` belongs to the amd64 UEFI loader, which draws the picture it names
-and leaves the token in the line it hands over. The parser knows the name so
-that it is not counted as unknown, and passes it over without checking it,
-keeping it or refusing a second one.
+`logo=` belongs to the boot loader, which draws the picture it names
+and leaves the token in the line it hands over. The x86_64 PC/AT HAL looks for
+it there before it starts the ring of dots of a quiet boot
+([section 7](#7-console-and-login)). The parser knows the name so that it is not
+counted as unknown, and passes it over without checking it, keeping it or
+refusing a second one.
 
 `uefi-runtime=off` also belongs to the amd64 UEFI loader. It keeps the
 firmware's runtime services where they are: the loader does not call
@@ -256,8 +258,10 @@ lines too; the diagnostic records of a driver are an exception unless
 the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port
 (the serial line on the boards that have one; nothing on the PC/AT and the
 PC-98);
-the text console keeps what is written but does not draw it, so a boot logo
-stays on the screen. The console is shown again when a process first reads it
+the text console keeps what is written but does not draw it. With `logo=` the
+boot logo then stays on the screen, and on the x86_64 PC/AT kernel a ring of
+dots turns over it; without `logo=` the screen is black, with neither.
+The console is shown again when a process first reads it
 (a login prompt), when a halt, power-off or reboot that init asked for cannot be
 carried out (the shutdown preparation failed, or the power could not be cut),
 when such a preparation still writes the disks after 5 seconds (the kernel then
@@ -297,6 +301,7 @@ not a diagnostic record and is drawn as before.
 | `amdrdna` | the AMD RDNA GPU driver |
 | `boot` | what the log measured of the boot (see below) |
 | `hal` | what the HAL read and measured while it brought the machine up (see below) |
+| `ucsi` | the UCSI (USB Type-C) driver |
 | `gpu` | the four GPU drivers above (not `boot`) |
 | `all` | every class |
 | `off` | no class (it adds nothing to a list) |
@@ -339,7 +344,7 @@ not a diagnostic record and is drawn as before.
   class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
 
   ```text
-  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0); 0 records not timed
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, boot 0, hal 0, ucsi 0); 0 records not timed
   ```
 
   The counts are totals since the log started. The first two numbers are the
@@ -358,8 +363,9 @@ The amd64 image's `zedbsd.cfg` gets `logo=logo.ppm`, `login=graphical` and
 `kmsg=quiet` when the image build options ask for the boot logo, graphical
 login and quiet boot; the default image build options of x86_64 ask for the
 graphical login only, so the file has no `logo=` and no `kmsg=`: the console is
-loud, without the diagnostic records. A machine installed earlier may still have
-`kmsg=quiet` in its `zedbsd.cfg`. For kernel development, remove those tokens or write
+loud, without the diagnostic records. The installer writes neither name. A machine
+installed earlier may still have `logo=` and `kmsg=quiet` in its `zedbsd.cfg`.
+For kernel development, remove those tokens or write
 `kmsg=console login=console` in `zedbsd.cfg` on the boot FAT32 partition
 (labelled `ZEDBSD`; the running system shows it as
 `/boot/boot0/zedbsd.cfg`), or use the boot keys of section 8.
@@ -457,6 +463,9 @@ rootpart=PARTUUID=0F3C2B6A-7D51-4E0B-9A47-2C1D5E8F6A90
 kernel=rootpart:/boot/vmunix
 logo=rootpart:/boot/logo.ppm
 ```
+
+`logo=` is optional: the logo, and the ring of dots a quiet boot turns over it,
+are on the screen only when the file has the line.
 
 The loader removes the prefix before the shared path check. It needs exactly
 one `rootpart=` and only the `PARTUUID=` form. It takes the GPT partition on

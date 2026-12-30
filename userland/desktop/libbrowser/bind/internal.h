@@ -2079,6 +2079,8 @@ void bind_locks_leave(struct bind_window *window);
  * tasks that the timers' round runs from.
  */
 extern const struct bind_group_native bind_scheduler_group_natives[];
+/* support() of a group's host: the built-ins the prelude's scheduler.js gave (scheduler.c). */
+int bind_scheduler_native_support(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_scheduler_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_scheduler_install(struct bind_window *window);
 int bind_scheduler_waits(const struct bind_window *window);
@@ -2090,6 +2092,9 @@ void bind_scheduler_drop(struct bind_window *window);
 /* Byte streams (streams-bytes.c): the natives of the script group "streams-bytes" and of the prelude. */
 extern const struct bind_group_native bind_streams_group_natives[];
 int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
+
+/* The natives of the group "web-audio" (web-audio.c). */
+extern const struct bind_group_native bind_web_audio_natives[];
 
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];

@@ -186,6 +186,30 @@ drv_typec_os_log(
 }
 
 /*
+ * Writes a diagnostic line of the driver's log: a record of the class ucsi,
+ * which the console draws only when kmsg.debug= names it.
+ */
+void
+drv_typec_os_log_debug(
+	const char *format,
+	...)
+{
+	char line[TYPEC_LOG_LINE_MAX];
+	va_list arguments;
+	int length;
+
+	/* The line, cut short when it is too long. */
+	va_start(arguments, format);
+	length = kern_vsnprintf(line, sizeof(line), format, arguments);
+	va_end(arguments);
+	if (length < 0)
+		return;
+
+	/* Into the log. */
+	kern_logf_debug(KERN_LOG_CLASS_UCSI, "%s", line);
+}
+
+/*
  * Maps a device's physical range uncached; the kernel refuses a range that
  * holds RAM, so a mailbox firmware left in memory the kernel hands out is
  * never used.  The range need not start on a page.

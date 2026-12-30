@@ -35,6 +35,9 @@
 /* The least room of the output. */
 #define OUTPUT_ROOM_LEAST	4096U
 
+/* The body of a CANCEL (MS-SMB2 2.2.30). */
+#define CANCEL_BODY		4U
+
 static int options_check(const struct smb_client_options *options);
 static int text_take(char *out, const char *text, size_t length);
 static int account_take(struct smb_client *client, const struct smb_client_options *options);
@@ -46,6 +49,10 @@ static int output_reserve(struct smb_client *client, size_t size);
 static void frame_drop(struct smb_client *client);
 static void frame_open(struct smb_client *client);
 static void message_take(struct smb_client *client);
+static void reply_fill(struct smb_client *client, struct smb_group *group, const struct smb_pending *answered, const struct smb_header *header, const uint8_t *message, size_t size);
+static void group_end(struct smb_client *client, struct smb_group *group);
+static struct smb_group *group_find(struct smb_client *client, uint32_t id);
+static void group_cancel(struct smb_client *client, struct smb_group *group);
 static struct smb_pending *pending_find(struct smb_client *client, uint64_t message_id);
 static void credits_add(struct smb_client *client, uint16_t granted);
 
@@ -316,8 +323,10 @@ smb_client_next(
 
 		/* Takes one message, then does what it left to do. */
 		message_take(client);
-		if (client->state != SMB_STATE_FAILED)
+		if (client->state != SMB_STATE_FAILED) {
 			smb_session_poll(client);
+			smb_file_poll(client);
+		}
 	}
 }
 
@@ -359,7 +368,7 @@ smb_client_room(
 
 	/* A request can be queued only when the tables, the output and the credits allow. */
 	if (client->state != SMB_STATE_READY || client->pending_count >= SMB_CLIENT_REQUESTS ||
-	    client->group_count >= SMB_CLIENT_REQUESTS || client->credits == 0U ||
+	    client->group_count + client->closing_count >= SMB_CLIENT_REQUESTS || client->credits == 0U ||
 	    client->output_end - client->output_start > SMB_ENGINE_UNSENT_MAX)
 		return 0U;
 
@@ -375,6 +384,57 @@ smb_client_room(
 
 	/* Succeeded. */
 	return (size_t)room;
+}
+
+/*
+ * Asks the server to give a request up.  Its answer still comes.
+ */
+void
+smb_client_cancel(
+	struct smb_client *client,
+	uint32_t id)
+{
+	struct smb_group *group;
+
+	/* Only a connection that still works carries a CANCEL. */
+	if (client->state != SMB_STATE_READY && client->state != SMB_STATE_LEAVING)
+		return;
+
+	/* An id that is answered or unknown names nothing. */
+	group = group_find(client, id);
+	if (group == NULL)
+		return;
+
+	group_cancel(client, group);
+}
+
+/*
+ * Gives a request up: its answer is not given out, and what it opens is
+ * closed by the engine.
+ */
+void
+smb_client_abandon(
+	struct smb_client *client,
+	uint32_t id)
+{
+	struct smb_group *group;
+
+	/* Only a connection that still works carries a CANCEL. */
+	if (client->state != SMB_STATE_READY && client->state != SMB_STATE_LEAVING)
+		return;
+
+	/* An id that is answered or unknown names nothing. */
+	group = group_find(client, id);
+	if (group == NULL)
+		return;
+
+	/* The trees and the end of the session are told whatever the caller wants. */
+	if (group->reply.type == SMB_REPLY_TREE || group->reply.type == SMB_REPLY_LOGOFF)
+		return;
+
+	/* The answer is dropped when it comes, and the server is asked to hurry. */
+	group->abandoned = 1;
+	group_cancel(client, group);
 }
 
 /*
@@ -467,6 +527,10 @@ smb_engine_send(
 	/* A place for the id the caller holds, and no more output while much is unsent. */
 	group = NULL;
 	if (id != NULL) {
+		/* The handles to close keep places free: each request can add one to them. */
+		if (client->group_count + client->closing_count >= SMB_CLIENT_REQUESTS)
+			return EAGAIN;
+
 		for (slot = 0U; slot < SMB_CLIENT_REQUESTS && group == NULL; slot++) {
 			/* Takes the first free one. */
 			if (!client->groups[slot].used)
@@ -613,6 +677,78 @@ smb_engine_send(
 		pending->want = messages[index].want;
 		client->pending_count++;
 	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes one CANCEL of a message on its way, with its message id and, after
+ * an interim answer, its async id.  It takes no credit and no message id.
+ */
+int
+smb_engine_cancel(
+	struct smb_client *client,
+	const struct smb_pending *pending)
+{
+	struct smb_header header;
+	uint8_t *frame;
+	uint8_t *message;
+	size_t length;
+	size_t at;
+	int error;
+
+	/* The length, the transform header of an encrypted request, then the message. */
+	length = SMB_HEADER_SIZE + CANCEL_BODY;
+	at = SMB_LENGTH_SIZE;
+	if (pending->sealed)
+		at += SMB_TRANSFORM_SIZE;
+
+	/* Room for it behind what is still unsent. */
+	error = output_reserve(client, at + length);
+	if (error != 0)
+		return error;
+
+	/* Where the frame and the message start. */
+	frame = client->output + client->output_end + SMB_LENGTH_SIZE;
+	message = client->output + client->output_end + at;
+	memset(message, 0, length);
+
+	/* The header names the request; after an interim answer by its async id, else by its tree. */
+	memset(&header, 0, sizeof(header));
+	header.command = SMB_COMMAND_CANCEL;
+	header.message_id = pending->message_id;
+	header.session = client->session;
+	if (pending->async_id != 0U) {
+		header.flags = SMB_HEADER_ASYNC;
+		header.async_id = pending->async_id;
+	} else {
+		header.tree = client->groups[pending->group].tree;
+	}
+
+	/* The header, then the body of a CANCEL. */
+	smb_header_write(message, &header);
+	smb_put16(message + SMB_HEADER_SIZE, (uint16_t)CANCEL_BODY);
+
+	/* Encrypted as the request was, else signed. */
+	if (pending->sealed) {
+		error = smb_seal(&client->sending, client->session, frame, length);
+		if (error != 0) {
+			smb_engine_fail(client, ENOTCONN, SMB_FAILURE_ENDED, 0U);
+			return ENOTCONN;
+		}
+
+		length += SMB_TRANSFORM_SIZE;
+	} else if (client->keyed) {
+		smb_sign(&client->signer, message, length);
+	}
+
+	/* The length in front, then it is queued. */
+	client->output[client->output_end] = 0U;
+	client->output[client->output_end + 1U] = (uint8_t)(length >> 16);
+	client->output[client->output_end + 2U] = (uint8_t)(length >> 8);
+	client->output[client->output_end + 3U] = (uint8_t)length;
+	client->output_end += SMB_LENGTH_SIZE + length;
 
 	/* Succeeded. */
 	return 0;
@@ -1128,40 +1264,176 @@ message_take(
 	if (answered.group == SMB_ENGINE_OWN) {
 		smb_session_own(client, &answered, &header, message, size);
 	} else {
-		/* The status of the whole is that of the first part that failed. */
+		/* Takes this part into the reply. */
 		group = &client->groups[answered.group];
-		if (group->done == 0U || group->reply.status == 0U)
-			group->reply.status = header.status;
-
-		/* An answer framed well whose fields are not fails this request only. */
-		error = smb_session_answer(client, group, &header, message, size);
+		reply_fill(client, group, &answered, &header, message, size);
 		if (client->state == SMB_STATE_FAILED)
 			return;
-		if (error != 0)
-			group->reply.error = error;
 
 		/* The last part gives the reply and frees the group. */
 		group->done++;
-		if (group->done == group->parts) {
-			/* The first tree of a negotiation not yet checked waits for the check. */
-			if (group->reply.type == SMB_REPLY_TREE && client->validate == SMB_VALIDATE_NEEDED &&
-			    group->reply.status == 0U && group->reply.error == 0) {
-				client->held = group->reply;
-				client->validate = SMB_VALIDATE_WANTED;
-			} else {
-				client->report = group->reply;
-				client->reported = 1;
-			}
-
-			group->used = 0;
-			client->group_count--;
-		}
+		if (group->done == group->parts)
+			group_end(client, group);
 	}
 
 	/* With no credit and nothing on its way, no request could ever go again. */
 	if (client->state != SMB_STATE_FAILED && client->state != SMB_STATE_LEAVING &&
 	    client->credits == 0U && client->pending_count == 0U)
 		smb_engine_fail(client, EPROTO, SMB_FAILURE_PROTOCOL, 0U);
+}
+
+/*
+ * Takes one part of a request into its reply.  The status of the whole is
+ * that of the first part that failed; an answer framed well whose fields are
+ * not fails this request only.
+ */
+static void
+reply_fill(
+	struct smb_client *client,
+	struct smb_group *group,
+	const struct smb_pending *answered,
+	const struct smb_header *header,
+	const uint8_t *message,
+	size_t size)
+{
+	enum smb_reply_type type;
+	uint32_t status;
+	int error;
+
+	/* The requests of the session are judged by its rules. */
+	type = group->reply.type;
+	if (type == SMB_REPLY_TREE || type == SMB_REPLY_TREE_END || type == SMB_REPLY_ECHO || type == SMB_REPLY_LOGOFF) {
+		if (group->done == 0U || group->reply.status == 0U)
+			group->reply.status = header->status;
+
+		error = smb_session_answer(client, group, header, message, size);
+		if (client->state != SMB_STATE_FAILED && error != 0)
+			group->reply.error = error;
+
+		/* The part is taken. */
+		return;
+	}
+
+	/* Those on files say which statuses are successes. */
+	status = header->status;
+	error = smb_file_answer(client, group, answered, message, size, &status);
+	if (group->reply.status == 0U)
+		group->reply.status = status;
+
+	/* An answer framed well whose fields are not fails this request only. */
+	if (error != 0 && group->reply.error == 0)
+		group->reply.error = error;
+}
+
+/* Gives the reply of a request whose parts are all answered, and frees its group. */
+static void
+group_end(
+	struct smb_client *client,
+	struct smb_group *group)
+{
+	int given;
+
+	/* A handle left open goes to the caller with a CREATE or a listing; else the engine closes it. */
+	if (group->opened) {
+		given = 0;
+		if (!group->abandoned && (group->reply.type == SMB_REPLY_CREATE || group->reply.type == SMB_REPLY_LIST))
+			given = 1;
+
+		/* Told or closed. */
+		if (given) {
+			group->reply.has_handle = 1;
+			group->reply.handle = group->handle;
+		} else {
+			smb_file_drop(client, &group->handle);
+		}
+	}
+
+	/* A request given up is told to nobody. */
+	if (!group->abandoned) {
+		/* The first tree of a negotiation not yet checked waits for the check. */
+		if (group->reply.type == SMB_REPLY_TREE && client->validate == SMB_VALIDATE_NEEDED &&
+		    group->reply.status == 0U && group->reply.error == 0) {
+			client->held = group->reply;
+			client->validate = SMB_VALIDATE_WANTED;
+		} else {
+			client->report = group->reply;
+			client->reported = 1;
+		}
+	}
+
+	/* The place is free for the next request. */
+	group->used = 0;
+	client->group_count--;
+}
+
+/* The request of that id that is not yet answered, or NULL. */
+static struct smb_group *
+group_find(
+	struct smb_client *client,
+	uint32_t id)
+{
+	size_t index;
+
+	/* Looks at every place that is taken. */
+	for (index = 0U; index < SMB_CLIENT_REQUESTS; index++) {
+		if (client->groups[index].used && client->groups[index].reply.id == id)
+			return &client->groups[index];
+	}
+
+	/* No request has that id. */
+	return NULL;
+}
+
+/*
+ * Sends the CANCEL of a request, once: to the message the server said it is
+ * pending, else to the first one not yet answered.
+ */
+static void
+group_cancel(
+	struct smb_client *client,
+	struct smb_group *group)
+{
+	const struct smb_pending *pending;
+	const struct smb_pending *later;
+	const struct smb_pending *current;
+	uint32_t place;
+	size_t index;
+	int error;
+
+	/* A request is cancelled once. */
+	if (group->cancelled)
+		return;
+
+	/* Looks for the message among those of this group. */
+	place = (uint32_t)(group - client->groups);
+	later = NULL;
+	current = NULL;
+	for (index = 0U; index < SMB_CLIENT_REQUESTS; index++) {
+		pending = &client->pending[index];
+		if (!pending->used || pending->group != place)
+			continue;
+
+		/* One the server answered with an interim answer. */
+		if (pending->async_id != 0U)
+			later = pending;
+
+		/* The first one not yet answered. */
+		if (pending->part == group->done)
+			current = pending;
+	}
+
+	/* The pending one goes first. */
+	if (later != NULL)
+		current = later;
+
+	/* Nothing of it is on its way. */
+	if (current == NULL)
+		return;
+
+	/* Without room for it the request is simply left to end by itself. */
+	error = smb_engine_cancel(client, current);
+	if (error == 0)
+		group->cancelled = 1;
 }
 
 /* The message on its way with that id, or NULL. */

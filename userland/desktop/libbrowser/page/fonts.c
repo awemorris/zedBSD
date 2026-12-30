@@ -128,6 +128,8 @@ struct page_font {
 	size_t range_count;
 	struct text_adjust adjust;
 	char *sources[CSS_FONT_SOURCES];
+	/* For a local() source (sources[] its name), the file of the system's font of that name; NULL for a url(). */
+	const char *local[CSS_FONT_SOURCES];
 	int source_count;
 	int source;
 	int entry;
@@ -197,9 +199,13 @@ struct page_font {
 	/* Non-src descriptors as written in the @font-face rule, owned by this entry (NULL for script faces or when empty). */
 	uint16_t *descriptors;
 	size_t descriptors_length;
-	/* The rule's source atoms when every source resolves independent of document base changes (written_count 0 otherwise). */
+	/*
+	 * The rule's source atoms when every source resolves independent of document base changes (written_count 0 otherwise),
+	 * with a bit set in written_local for each local() one.
+	 */
 	struct vm_string *written[CSS_FONT_SOURCES];
 	int written_count;
+	unsigned written_local;
 	/* The order it left the page's choice in (0: it is in it), and the layout pass it waits for a free slot until (0: none). */
 	uint64_t left;
 	uint32_t slot_wait;
@@ -1263,6 +1269,7 @@ page_fonts_describe(
 	struct wb_units *sources)
 {
 	static const uint16_t url_prefix[5] = { 'u', 'r', 'l', '(', '"' };
+	static const uint16_t local_prefix[7] = { 'l', 'o', 'c', 'a', 'l', '(', '"' };
 	static const uint16_t url_suffix[2] = { '"', ')' };
 	struct page *page;
 	const struct page_font *font;
@@ -1305,7 +1312,7 @@ page_fonts_describe(
 			return error;
 	}
 
-	/* Serializes each resolved source location as url("...") separated by commas. */
+	/* Serializes each resolved source location as url("...") or local("..."), separated by commas. */
 	comma = ',';
 	for (src_index = 0; src_index < font->source_count; src_index++) {
 		if (src_index > 0) {
@@ -1314,8 +1321,11 @@ page_fonts_describe(
 				return error;
 		}
 
-		/* Emits url(" before the escaped source location. */
-		error = wb_units_append(sources, url_prefix, 5U);
+		/* Emits url(" before the escaped source location, or local(" before a local() source's name. */
+		if (font->local[src_index] != NULL)
+			error = wb_units_append(sources, local_prefix, 7U);
+		else
+			error = wb_units_append(sources, url_prefix, 5U);
 		if (error != 0)
 			return error;
 
@@ -1324,7 +1334,7 @@ page_fonts_describe(
 		if (error != 0)
 			return error;
 
-		/* Closes the url("...") item. */
+		/* Closes the item. */
 		error = wb_units_append(sources, url_suffix, 2U);
 		if (error != 0)
 			return error;
@@ -3012,6 +3022,8 @@ fonts_matches_fast(
 			return 0;
 		if (candidate->written[index] != face->sources[index])
 			return 0;
+		if (((candidate->written_local >> index) & 1U) != (unsigned)(face->formats[index] == CSS_FONT_FORMAT_LOCAL))
+			return 0;
 	}
 
 	/* Verifies every unicode-range entry matches. */
@@ -3215,6 +3227,7 @@ fonts_add_face(
 	struct page_font *font;
 	struct page_font *other;
 	struct wb_buffer location;
+	struct wb_units name;
 	struct net_send send;
 	const char *chosen;
 	const char *written_text;
@@ -3229,6 +3242,8 @@ fonts_add_face(
 	int reusable;
 	int same;
 	int readable;
+	int locals;
+	int found;
 	int own;
 	int widths;
 	int error;
@@ -3296,9 +3311,13 @@ fonts_add_face(
 		font->descriptors_length = face->descriptors_length;
 	}
 
-	/* The locations of its sources this pass reads, in the rule's order (resolved with the sheet's URLs already). */
+	/*
+	 * The locations of its sources this pass reads, in the rule's order (resolved with the sheet's URLs already).  A local()
+	 * source is the name of one of the system's fonts: one no font has is dropped here, so it takes none of the fetches.
+	 */
 	written_ok = 1;
 	blanks = 0;
+	locals = 0;
 	for (index = 0; index < face->source_count; index++) {
 		readable = fonts_source_readable(face, index);
 		if (!readable) {
@@ -3313,6 +3332,33 @@ fonts_add_face(
 			return error;
 		}
 		written_text = wb_buffer_string(&location);
+
+		if (face->formats[index] == CSS_FONT_FORMAT_LOCAL) {
+			locals = 1;
+			font->written[index] = face->sources[index];
+			font->written_local |= 1U << index;
+			wb_units_init(&name);
+			error = vm_string_append_units(face->sources[index], &name);
+			if (error != 0) {
+				wb_units_release(&name);
+				wb_buffer_release(&location);
+				fonts_free(font);
+				return error;
+			}
+			found = text_local_font(name.data, name.length, &font->local[font->source_count]);
+			wb_units_release(&name);
+			if (found == 0) {
+				font->sources[font->source_count] = strdup(written_text);
+				if (font->sources[font->source_count] == NULL) {
+					wb_buffer_release(&location);
+					fonts_free(font);
+					return ENOMEM;
+				}
+				font->source_count++;
+			}
+			wb_buffer_release(&location);
+			continue;
+		}
 
 		/* A source that names nothing is not the document's own bytes. */
 		blank = page_url_blank(written_text);
@@ -3345,22 +3391,21 @@ fonts_add_face(
 			fonts_free(font);
 			return ENOMEM;
 		}
-		if (written_ok)
-			font->written[font->source_count] = face->sources[index];
+		font->written[index] = face->sources[index];
 		font->source_count++;
 	}
 
-	/* Records the written source atoms only when every rule source kept a base-independent location. */
-	if (written_ok && font->source_count == (int)face->source_count)
-		font->written_count = font->source_count;
+	/* Records the written source atoms only when every rule source kept a base-independent location (or was a local() one). */
+	if (written_ok)
+		font->written_count = (int)face->source_count;
 	else
 		font->written_count = 0;
 
 	/*
 	 * A face without a source this pass reads is not kept, except a sheet's face that names nothing to fetch (a src of
-	 * local() alone, or an empty url()): it is a face that fails when it is loaded.
+	 * local() sources no font has, or an empty url()): it is a face that fails when it is loaded.
 	 */
-	if (font->source_count == 0 && (script_id != 0U || (!face->local_only && !blanks))) {
+	if (font->source_count == 0 && (script_id != 0U || (!locals && !blanks))) {
 		fonts_free(font);
 		return 0;
 	}
@@ -3469,8 +3514,10 @@ fonts_sources_same(
 	if (left->source_count != right->source_count)
 		return 0;
 
-	/* Each source in turn. */
+	/* Each source in turn (a local() name is not the url() of the same text). */
 	for (index = 0; index < left->source_count; index++) {
+		if ((left->local[index] == NULL) != (right->local[index] == NULL))
+			return 0;
 		differs = strcmp(left->sources[index], right->sources[index]);
 		if (differs != 0)
 			return 0;
@@ -3589,8 +3636,9 @@ fonts_share_later(
 }
 
 /*
- * Tells whether one of a face's sources is one this pass reads: a declared
- * WOFF, WOFF2 or TrueType (or OpenType) one, or one without a format,
+ * Tells whether one of a face's sources is one this pass reads: a local()
+ * one, a declared WOFF, WOFF2 or TrueType (or OpenType) one, or one without
+ * a format,
  * whatever its name ends in (its bytes say what it is once it came, and one
  * that is not read is followed by the face's next source).
  */
@@ -3601,9 +3649,9 @@ fonts_source_readable(
 {
 	int format;
 
-	/* A format this pass reads, or none declared. */
+	/* A format this pass reads, or none declared; a local() source's name. */
 	format = face->formats[index];
-	if (format == CSS_FONT_FORMAT_UNKNOWN)
+	if (format == CSS_FONT_FORMAT_UNKNOWN || format == CSS_FONT_FORMAT_LOCAL)
 		return 1;
 	if (format == CSS_FONT_FORMAT_WOFF || format == CSS_FONT_FORMAT_WOFF2 || format == CSS_FONT_FORMAT_TRUETYPE)
 		return 1;
@@ -3911,6 +3959,7 @@ fonts_start(
 	int64_t begun;
 	int refused;
 	int remote;
+	int local;
 	int error;
 
 	/* The source being tried (the periods of its font-display count from the first). */
@@ -3930,10 +3979,12 @@ fonts_start(
 
 	/*
 	 * A face with no source to fetch, and one whose source Content-Security-Policy font-src refuses, fails at once, before
-	 * caches, preloads, or the network are consulted.
+	 * caches, preloads, or the network are consulted.  A local() source is one of the system's own fonts, which no policy
+	 * refuses: its file comes at once, with no cache, preload nor network.
 	 */
 	refused = location == NULL;
-	if (!refused && font->file == 0U)
+	local = !refused && font->local[font->source] != NULL;
+	if (!refused && !local && font->file == 0U)
 		refused = fonts_policy_refused(page, font, location, NULL);
 	if (refused) {
 		fonts_next_source(font);
@@ -3948,9 +3999,14 @@ fonts_start(
 	}
 
 	/* An http or https font the process keeps fresh comes at once; any other with a loader is fetched without blocking. */
-	remote = font->file == 0U && net_loader_takes(location);
+	remote = font->file == 0U && !local && net_loader_takes(location);
 	if (page->loader != NULL && remote)
 		font->bytes = fonts_kept_find(font, location);
+	if (local) {
+		error = text_local_bytes(font->local[font->source], &font->bytes);
+		if (error != 0)
+			font->bytes = NULL;
+	}
 	/* A face of the same document whose fetch of the same source is on its way is waited for (fonts_settle_followers). */
 	if (font->bytes == NULL && page->loader != NULL && remote) {
 		leader = fonts_find_leader(font, location);
@@ -3968,6 +4024,9 @@ fonts_start(
 	}
 	if (font->bytes != NULL) {
 		font->state = FONTS_ARRIVED;
+	} else if (local) {
+		/* The system's font could not be read: the next source. */
+		fonts_next_source(font);
 	} else if (taken != NULL && taken->pending) {
 		/* The page's preload of it, still on its way, is waited for (page_fonts_preload_end). */
 		font->waiting_on = taken;
@@ -4827,7 +4886,8 @@ page_fonts_wanted(
 		if (font->entry == entry)
 			break;
 	}
-	if (index == page->fonts.count || font->state != FONTS_DECLARED || !net_loader_takes(font->sources[font->source]))
+	if (index == page->fonts.count || font->state != FONTS_DECLARED || font->local[font->source] != NULL ||
+	    !net_loader_takes(font->sources[font->source]))
 		return;
 	if (fonts_window(page, font) != NULL && fonts_window(page, font)->csp_count != 0)
 		return;

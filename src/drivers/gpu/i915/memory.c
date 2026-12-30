@@ -746,8 +746,9 @@ gt_object_grow(
 	/* Published after the ones before it; its slots are found from now on. */
 	gm->object_blocks[gm->object_block_count] = block;
 	gm->object_block_count++;
-	kern_logf("i915: gt memory: object pool grew to %u slots\n",
-		  gm->object_block_count * I915_GT_OBJECT_BLOCK);
+	kern_logf_debug(KERN_LOG_CLASS_I915,
+			"i915: gt memory: object pool grew to %u slots\n",
+			gm->object_block_count * I915_GT_OBJECT_BLOCK);
 
 	/* Succeeded: the block's first slot. */
 	return &block[0];

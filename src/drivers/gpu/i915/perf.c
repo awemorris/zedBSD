@@ -177,11 +177,11 @@ drv_i915_perf_report(
 	rate = rate / 100U;
 
 	/* Says what the window came to. */
-	kern_logf("i915: perf: markers %u: wait %u.%02u ms, run %u.%02u ms\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: perf: markers %u: wait %u.%02u ms, run %u.%02u ms\n",
 	    window.count[I915_PERF_MARKER_RUN],
 	    ms[I915_PERF_MARKER_WAIT], hundredths[I915_PERF_MARKER_WAIT],
 	    ms[I915_PERF_MARKER_RUN], hundredths[I915_PERF_MARKER_RUN]);
-	kern_logf("i915: perf: %u ms: %u presents (%u.%02u/s), %u submits, %u batches | per submit ms: %u.%02u "
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: perf: %u ms: %u presents (%u.%02u/s), %u submits, %u batches | per submit ms: %u.%02u "
 	    "(build %u.%02u, run %u.%02u, gpu %u.%02u) | per present ms: %u.%02u (copy %u.%02u, publish %u.%02u, flip %u.%02u)%s\n",
 	    (unsigned)(elapsed / 1000000U),
 	    window.count[I915_PERF_PRESENT],

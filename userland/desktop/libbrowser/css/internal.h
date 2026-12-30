@@ -1066,12 +1066,14 @@ struct css_declared_inset {
 /*
  * One declared box shadow: its offset, blur and spread as
  * declared lengths (the missing ones zero pixels), how many of them were
- * written, its color and whether it is inset.
+ * written, its color (and the space it was written in, NULL for none) and
+ * whether it is inset.
  */
 struct css_declared_shadow {
 	struct css_value lengths[4];
 	int written;
 	uint32_t color;
+	const struct css_spaced_color *spaced;
 	int inset;
 };
 

@@ -198,13 +198,14 @@ drv_xe_power_start(
 	}
 
 	power->running = 1U;
-	kern_logf("xe: %s GT: frequency %u-%u MHz (fused %u-%u, efficient %u), managed by the GuC\n",
-	    gt->name,
-	    (unsigned)power->min_mhz,
-	    (unsigned)power->max_mhz,
-	    (unsigned)power->lowest_mhz,
-	    (unsigned)power->highest_mhz,
-	    (unsigned)power->efficient_mhz);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: %s GT: frequency %u-%u MHz (fused %u-%u, efficient %u), managed by the GuC\n",
+			gt->name,
+			(unsigned)power->min_mhz,
+			(unsigned)power->max_mhz,
+			(unsigned)power->lowest_mhz,
+			(unsigned)power->highest_mhz,
+			(unsigned)power->efficient_mhz);
 }
 
 /*
