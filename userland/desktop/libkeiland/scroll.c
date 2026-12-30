@@ -107,6 +107,14 @@
 #define SCROLL_ACCELERATE_WITHIN	400000U
 #define SCROLL_ACCELERATE_ANGLE		30.0
 
+/*
+ * A finger's fling adds of a caught speed c (logical px/s) no more than
+ * SCROLL_ADD_SCALE c^SCROLL_ADD_POWER, so that a slow glide caught adds
+ * little and one from about 1550 px/s all of itself.
+ */
+#define SCROLL_ADD_SCALE		0.000816
+#define SCROLL_ADD_POWER		1.967
+
 /* Moving content slower than this (px/s) is not caught (a press on it may tap). */
 #define SCROLL_CATCH_SPEED		50.0
 
@@ -921,6 +929,8 @@ scroller_release(
 	struct scroll_axis *axis;
 	double velocity[2];
 	double caught_speed;
+	double added;
+	double part;
 	double speed;
 	double slowest;
 	double fastest;
@@ -972,10 +982,18 @@ scroller_release(
 		angle = angle_between(velocity[0], velocity[1], scroller->caught_vx, scroller->caught_vy);
 		if (angle <= SCROLL_ACCELERATE_ANGLE) {
 			caught_speed = sqrt(scroller->caught_vx * scroller->caught_vx + scroller->caught_vy * scroller->caught_vy);
-			scale = (speed + caught_speed) / speed;
+
+			/* A touch pad's adds all of it; a finger's on the screen only a part of a slow one. */
+			added = caught_speed;
+			if (!pad) {
+				part = SCROLL_ADD_SCALE * pow(caught_speed / scroller->scale, SCROLL_ADD_POWER) * scroller->scale;
+				if (part < added)
+					added = part;
+			}
+			scale = (speed + added) / speed;
 			velocity[0] *= scale;
 			velocity[1] *= scale;
-			speed += caught_speed;
+			speed += added;
 		}
 	}
 
