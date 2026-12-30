@@ -54,9 +54,10 @@ struct stage {
 	pid_t accountd;
 };
 
-/* A save made while the daemon pauses in a move. */
+/* A save made while the daemon pauses in a move, or that pauses it. */
 struct save {
 	struct stage *stage;
+	int delay;			/* ms before it */
 	const char *name;
 	const char *text;
 };
@@ -90,6 +91,7 @@ static void *save_later(void *argument);
 static void test_kinds(void);
 static void test_strays(void);
 static void test_newest(void);
+static void test_opening(void);
 static void test_lost(void);
 static void test_full(void);
 static void test_killed(void);
@@ -137,6 +139,8 @@ main(
 		test_strays();
 	if (wanted(only, "newest"))
 		test_newest();
+	if (wanted(only, "opening"))
+		test_opening();
 	if (wanted(only, "lost"))
 		test_lost();
 	if (wanted(only, "full"))
@@ -605,7 +609,7 @@ save_later(
 	const struct save *save;
 
 	save = argument;
-	sleep_ms(700);
+	sleep_ms(save->delay);
 	write_file(save->stage, save->name, save->text);
 	return NULL;
 }
@@ -635,25 +639,19 @@ test_kinds(void)
 	     "{\"method\":\"GET\",\"path\":\"^/dl/F2$\",\"count\":null,\"do\":{\"status\":500}}");
 	write_file(&stage, "zq-denied.txt", "denied");
 	write_file(&stage, "zq-bad:name.txt", "badname");
-	write_file(&stage, "zq-full.txt", "full up");
 	write_file(&stage, "zq-busy.txt", "first");
-	mj_free(wait_files(&stage, "failed", 4));
-	(void)snprintf(path, sizeof(path), "%s/zq-b.txt", stage.place.mount);
-	(void)snprintf(documents, sizeof(documents), "{\"path\":\"%s\"}", path);
-	CHECK(control(stage.watch, OP_DOWNLOAD, documents, NULL) == 0);
-	answer = wait_files(&stage, "failed", 5);
+	mj_free(wait_files(&stage, "failed", 3));
+
+	/* The full service last: from its answer on, no other content is sent. */
+	write_file(&stage, "zq-full.txt", "full up");
+	answer = wait_files(&stage, "failed", 4);
 
 	/* What may be done to each. */
 	row = row_named(answer, "zq-denied.txt");
 	CHECK(can(row, "retry") && can(row, "move") && can(row, "discard") && !can(row, "rename"));
 	row = row_named(answer, "zq-bad:name.txt");
 	CHECK(can(row, "rename") && can(row, "move") && can(row, "discard"));
-	row = row_named(answer, "zq-b.txt");
-	CHECK(!can(row, "rename") && !can(row, "move") && !can(row, "discard"));
-	(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
 	mj_free(answer);
-	CHECK(move_row(&stage, key) == EINVAL);
-	CHECK(drop_row(&stage, key) == EINVAL);
 
 	/* Moved: the answer names the folder and how many. */
 	key_of(&stage, "failed", "zq-denied.txt", key, sizeof(key));
@@ -685,8 +683,8 @@ test_kinds(void)
 	moved_path(&stage, "zq-busy.txt", path, sizeof(path));
 	CHECK(access(path, F_OK) != 0);
 	CHECK(command(&stage.child, NULL, 0U, "drop\t%s", stage.place.mount) == 0);
-	mj_free(wait_files(&stage, "failed", 2));
-	key_of(&stage, "failed", "zq-busy.txt", key, sizeof(key));
+
+	/* Closed, it moves with its last byte, whether the write is a change yet or not. */
 	CHECK(move_row(&stage, key) == 0);
 	CHECK(holds(path, "xirst"));
 
@@ -701,7 +699,7 @@ test_kinds(void)
 	moved_path(&stage, "zq-w1.txt", path, sizeof(path));
 	CHECK(holds(path, "unsettled"));
 	CHECK(gone_from(&stage, "failed", "zq-w1.txt"));
-	answer = wait_files(&stage, "failed", 2);
+	answer = wait_files(&stage, "failed", 1);
 	row = row_named(answer, "zq-w2.txt");
 	CHECK(can(row, "move") && can(row, "discard") && !can(row, "rename"));
 	(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
@@ -712,6 +710,23 @@ test_kinds(void)
 	account_path(&stage, "edit", payload, sizeof(payload));
 	CHECK(entries(payload) == 0);
 	CHECK(command(&stage.child, NULL, 0U, "cat\t%s\tzq-w2.txt", stage.place.mount) == ENOENT);
+
+	/*
+	 * A download that failed has nothing of ours.  It is the last: its
+	 * failures make the account's thread, which answers MOVE_LOCAL, wait
+	 * for the service, so a key of its kind is refused before it.
+	 */
+	CHECK(move_row(&stage, "f:1") == EINVAL);
+	(void)snprintf(path, sizeof(path), "%s/zq-b.txt", stage.place.mount);
+	(void)snprintf(documents, sizeof(documents), "{\"path\":\"%s\"}", path);
+	CHECK(control(stage.watch, OP_DOWNLOAD, documents, NULL) == 0);
+	answer = wait_files(&stage, "failed", 1);
+	row = row_named(answer, "zq-b.txt");
+	CHECK(row != NULL && !can(row, "rename") && !can(row, "move") && !can(row, "discard"));
+	(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
+	mj_free(answer);
+	CHECK(key[0] == 'f');
+	CHECK(drop_row(&stage, key) == EINVAL);
 	finish(&stage);
 }
 
@@ -807,6 +822,7 @@ test_newest(void)
 	key_of(&stage, "failed", "zq-n2.txt", key, sizeof(key));
 	CHECK(command(&stage.child, NULL, 0U, "pause\t%s\tlocal_copied", stage.place.mount) == 0);
 	save.stage = &stage;
+	save.delay = 700;
 	save.name = "zq-n2.txt";
 	save.text = "during the copy";
 	CHECK(pthread_create(&thread, NULL, save_later, &save) == 0);
@@ -817,6 +833,57 @@ test_newest(void)
 	moved_path(&stage, "zq-n2 (2).txt", path, sizeof(path));
 	CHECK(access(path, F_OK) != 0);
 	mj_free(wait_files(&stage, "failed", 0));
+	finish(&stage);
+}
+
+/*
+ * A program saves over a refused file, and its OPEN has emptied the file but
+ * is not answered yet: the row is not dropped, and what is moved is what the
+ * program saves, never the empty file and never nothing.
+ */
+static void
+test_opening(void)
+{
+	struct stage stage;
+	struct save save;
+	pthread_t thread;
+	int64_t deadline;
+	char path[600];
+	char edit[600];
+	char key[64];
+	int moves;
+
+	printf("== test_opening\n");
+	begin(&stage);
+	plan(RULE_DENY("zq-o"));
+	account_path(&stage, "edit", edit, sizeof(edit));
+	save.stage = &stage;
+	save.delay = 0;
+	save.name = "zq-o.txt";
+	for (moves = 0; moves < 2; moves++) {
+		write_file(&stage, "zq-o.txt", "saved before");
+		key_of(&stage, "failed", "zq-o.txt", key, sizeof(key));
+		CHECK(command(&stage.child, NULL, 0U, "pause\t%s\topen_emptied", stage.place.mount) == 0);
+		save.text = moves != 0 ? "saved while moved" : "saved while dropped";
+		CHECK(pthread_create(&thread, NULL, save_later, &save) == 0);
+
+		/* The emptied file is there while the OPEN is held up. */
+		deadline = mono_ms() + 30000;
+		while (entries(edit) == 0 && mono_ms() < deadline)
+			sleep_ms(5);
+		CHECK(entries(edit) == 1);
+		if (moves == 0)
+			CHECK(act(&stage, OP_DROP, key, NULL, NULL) == EBUSY);
+		else
+			CHECK(move_row(&stage, key) == 0);
+		CHECK(pthread_join(thread, NULL) == 0);
+		if (moves == 0)
+			expect_cat(&stage.child, stage.place.mount, "zq-o.txt", save.text);
+	}
+	moved_path(&stage, "zq-o.txt", path, sizeof(path));
+	CHECK(holds(path, "saved while moved"));
+	moved_path(&stage, "", path, sizeof(path));
+	CHECK(entries(path) == 1);
 	finish(&stage);
 }
 

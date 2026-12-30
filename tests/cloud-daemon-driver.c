@@ -58,7 +58,7 @@ static int disk_full;		/* "full": the store's writes fail with no space left */
 static int disk_low;		/* "low": the store sees no free space */
 static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
 static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
-static char stop_tag[64];	/* "stop": the daemon is killed where the store or local.c says this; with hook_lock */
+static char stop_tag[64];	/* "stop": the daemon is killed where the store, the mount or local.c says this; with hook_lock */
 static char pause_tag[64];	/* "pause": it waits 2 s there, once */
 
 static void *script_thread(void *argument);
@@ -815,6 +815,14 @@ cl_store_test_stop_hook(
 		(void)raise(SIGKILL);
 	if (pause != 0)
 		sleep_ms(2000);
+}
+
+/* The same tags of the mount's (CL_MOUNT_TEST_HOOKS). */
+void
+cl_mount_test_stop_hook(
+	const char *tag)
+{
+	cl_store_test_stop_hook(tag);
 }
 
 int

@@ -27,6 +27,7 @@
 #include "userland/desktop/cloudsync/digest.h"
 #include "userland/desktop/cloudsync/item.h"
 #include "userland/desktop/cloudsync/mount.h"
+#include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/names.h"
 #include "userland/desktop/cloudsync/run.h"
 #include "userland/desktop/cloudsync/store.h"
@@ -50,6 +51,9 @@
 #define LOCAL_TRIES		3
 #define LOCAL_NAMES		99
 #define LOCAL_BLOCK		65536U
+
+/* How long a drop, which the daemon's main thread does, waits for an OPEN at work. */
+#define LOCAL_OPEN_WAIT_MS	500
 
 #ifdef CL_STORE_TEST_HOOKS
 extern void cl_store_test_stop_hook(const char *tag);
@@ -232,7 +236,8 @@ cl_local_move(
 		if (error == 0)
 			error = local_copy(&set, &moved);
 
-		/* Changed meanwhile: what was put there goes, and it starts over. */
+		/* Changed meanwhile: what was put there goes, and it starts over.  No write is opened until it is given up. */
+		(void)cl_mount_choose(run->mount, -1);
 		cl_account_lock(run->account);
 		if (error == 0)
 			error = cl_account_sync_locked(run->account);
@@ -253,6 +258,7 @@ cl_local_move(
 			local_unput(&set, stale);
 		(void)cl_account_sync_locked(run->account);
 		cl_account_unlock(run->account);
+		cl_mount_chosen(run->mount);
 		local_set_free(&set);
 		local_set_free(&again);
 	}
@@ -287,6 +293,9 @@ cl_local_drop(
 	error = local_key(key, &section, &number);
 	if (error != 0)
 		return error;
+	error = cl_mount_choose(run->mount, LOCAL_OPEN_WAIT_MS);
+	if (error != 0)
+		return error;
 	memset(&set, 0, sizeof(set));
 	cl_account_lock(run->account);
 	error = cl_account_sync_locked(run->account);
@@ -296,6 +305,7 @@ cl_local_drop(
 		error = local_discard(run, &set);
 	(void)cl_account_sync_locked(run->account);
 	cl_account_unlock(run->account);
+	cl_mount_chosen(run->mount);
 	local_set_free(&set);
 	cl_account_wake_senders(run->account);
 	return error;
@@ -572,6 +582,7 @@ local_add(
 	const char *name;
 	int writing;
 	int open;
+	int unused;
 	int failure;
 	int error;
 
@@ -597,7 +608,10 @@ local_add(
 	if (error == 0) {
 		writing = 1;
 		cl_mount_write_state(run->mount, write.file, &open, &failure);
-		if (open != 0)
+
+		/* A file emptied by an OPEN no program had says nothing: it is settled first. */
+		unused = cl_mount_settle_unused(run->mount, write.file);
+		if (open != 0 || unused != 0)
 			error = EBUSY;
 		else
 			error = local_source_write(run, &write, item);
