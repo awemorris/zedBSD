@@ -40,6 +40,8 @@
 #include "confirm-form.h"
 #include "lock-keypad.h"
 
+#include "userland/desktop/paths.h"
+
 #include <stdint.h>
 
 struct kl_backend_change_answer;
@@ -47,6 +49,10 @@ struct kwl_client;
 struct kwl_list;
 struct kwl_object;
 struct kwl_server;
+
+/* The program whose change is the person's own, and how long after a press it is (milliseconds). */
+#define KWL_CONFIRM_ASK_SETTINGS	KEILAND_BINDIR "/settings"
+#define KWL_CONFIRM_ASK_FRESH_MS	10000U
 
 /* What a place of the dialog is. */
 enum kwl_confirm_part {
