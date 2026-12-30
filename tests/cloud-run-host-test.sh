@@ -92,13 +92,13 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 "$CC" $FLAGS -Dmain=cloudsync_main -c "$CLOUD/main.c" -o "$OUT/main.o"
 
 "$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each \
-	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" -DCL_STORE_TEST_HOOKS \
+	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" -DCL_STORE_TEST_HOOKS -DCL_MOUNT_TEST_HOOKS \
 	"$ROOT/tests/$NAME-host-test.c" \
 	"$ROOT/tests/cloud-daemon-driver.c" \
 	"$ROOT/tests/cloud-kernel-fake.c" \
 	"$ROOT/tests/cloudsync-services.c" \
 	"$OUT/main.o" \
-	"$CLOUD/run.c" "$CLOUD/control.c" "$CLOUD/account.c" "$CLOUD/engine.c" "$CLOUD/store.c" "$CLOUD/tree.c" "$CLOUD/order.c" \
+	"$CLOUD/run.c" "$CLOUD/control.c" "$CLOUD/local.c" "$CLOUD/account.c" "$CLOUD/engine.c" "$CLOUD/store.c" "$CLOUD/tree.c" "$CLOUD/order.c" \
 	"$CLOUD/item.c" "$CLOUD/ranges.c" "$CLOUD/hash.c" "$CLOUD/names.c" "$CLOUD/digest.c" \
 	"$CLOUD/fetch.c" "$CLOUD/mount-read.c" "$CLOUD/mount-write.c" \
 	"$CLOUD/onedrive.c" "$CLOUD/onedrive-write.c" "$CLOUD/gdrive.c" "$CLOUD/upload.c" \
@@ -129,7 +129,7 @@ GOOGLE_PORT=$(online_fake_wait_file "$RUN/google.port")
 GOOGLE_CTRL=$(online_fake_wait_file "$RUN/google.ctrl")
 
 failures=0
-if ! timeout 900 "$OUT/$NAME-host-test" "$OUT/accountd-fake" "$HOMES" "$RUN/certs/ca.pem" \
+if ! timeout "${CLOUD_RUN_LIMIT:-900}" "$OUT/$NAME-host-test" "$OUT/accountd-fake" "$HOMES" "$RUN/certs/ca.pem" \
 	"$GRAPH_PORT" "$GRAPH_CTRL" "$GOOGLE_PORT" "$GOOGLE_CTRL" > "$OUT/run.log" 2>&1; then
 	failures=$((failures + 1))
 fi

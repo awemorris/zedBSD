@@ -70,6 +70,7 @@ int rf_server_open(const struct rf_server_options *options, struct rf_server **s
  */
 void rf_server_stop(struct rf_server *server);
 void rf_server_close(struct rf_server *server);		/* after rf_server_stop and after the last call of any function here */
+const struct rf_backend *rf_server_backend(const struct rf_server *server);	/* the one it was opened with */
 
 /*
  * Waits for a connection as long as the grace allows, and starts a call.

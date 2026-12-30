@@ -103,6 +103,7 @@ void pv_titlebar_input(struct pv_titlebar *titlebar, struct pv_app *app, const s
 int pv_menu_open(struct pv_menu *menu, struct pv_window *window, const struct pv_state *state);
 void pv_menu_refresh(struct pv_menu *menu, const struct pv_state *state);
 void pv_menu_close(struct pv_menu *menu);
+void pv_menu_language(struct pv_menu *menu);
 /* Opens the pages' context menu at a place of the window, for its last press. */
 void pv_menu_context(struct pv_menu *menu, int x, int y);
 
@@ -110,5 +111,6 @@ void pv_menu_context(struct pv_menu *menu, int x, int y);
 int pv_titlebar_open(struct pv_titlebar *titlebar, struct pv_window *window, const struct pv_state *state);
 void pv_titlebar_refresh(struct pv_titlebar *titlebar, const struct pv_state *state);
 void pv_titlebar_close(struct pv_titlebar *titlebar);
+void pv_titlebar_language(struct pv_titlebar *titlebar, const struct pv_app *app);
 
 #endif

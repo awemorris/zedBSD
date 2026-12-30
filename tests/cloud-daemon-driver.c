@@ -57,6 +57,10 @@ static int list_fails;		/* "fail-list": a folder cannot be listed, as without me
 static int disk_full;		/* "full": the store's writes fail with no space left */
 static int disk_low;		/* "low": the store sees no free space */
 static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
+static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
+static char stop_tag[64];	/* "stop": the daemon is killed where the store, the mount or local.c says this; with hook_lock */
+static char pause_tag[64];	/* "pause": it waits 2 s there, once or as often as said */
+static int pause_left;		/* how often still; with hook_lock */
 
 static void *script_thread(void *argument);
 static void script_line(char *line);
@@ -377,7 +381,7 @@ make_place(
 	CHECK(mkdir(place->runtime, 0700) == 0);
 	(void)snprintf(place->sock, sizeof(place->sock), "%s/acct.sock", place->home);
 	(void)snprintf(place->accounts, sizeof(place->accounts), "%s/accts.txt", place->home);
-	(void)snprintf(place->mount, sizeof(place->mount), "%s/%s", place->home, mount_name);
+	(void)snprintf(place->mount, sizeof(place->mount), "%s/Cloud/%s", place->home, mount_name);
 	write_text(place->accounts, accounts);
 }
 
@@ -799,7 +803,30 @@ void
 cl_store_test_stop_hook(
 	const char *tag)
 {
-	(void)tag;
+	int stop;
+	int pause;
+
+	(void)pthread_mutex_lock(&hook_lock);
+	stop = strcmp(tag, stop_tag) == 0;
+	pause = strcmp(tag, pause_tag) == 0;
+	if (pause != 0) {
+		pause_left--;
+		if (pause_left <= 0)
+			pause_tag[0] = '\0';
+	}
+	(void)pthread_mutex_unlock(&hook_lock);
+	if (stop != 0)
+		(void)raise(SIGKILL);
+	if (pause != 0)
+		sleep_ms(2000);
+}
+
+/* The same tags of the mount's (CL_MOUNT_TEST_HOOKS). */
+void
+cl_mount_test_stop_hook(
+	const char *tag)
+{
+	cl_store_test_stop_hook(tag);
 }
 
 int
@@ -899,6 +926,8 @@ script_line(
 		error = fake_unlink(session, fields[2]);
 	} else if (error == 0 && strcmp(fields[0], "mkdir") == 0) {
 		error = fake_mkdir(session, fields[2]);
+	} else if (error == 0 && strcmp(fields[0], "rename") == 0) {
+		error = fields[3] != NULL ? fake_rename(session, fields[2], fields[3], 0U, NULL) : EINVAL;
 	} else if (error == 0 && strcmp(fields[0], "list") == 0) {
 		entries = NULL;
 		count = 0U;
@@ -930,6 +959,12 @@ script_line(
 		__atomic_store_n(&disk_full, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
 	} else if (error == 0 && strcmp(fields[0], "low") == 0) {
 		__atomic_store_n(&disk_low, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
+	} else if (error == 0 && (strcmp(fields[0], "stop") == 0 || strcmp(fields[0], "pause") == 0)) {
+		(void)pthread_mutex_lock(&hook_lock);
+		(void)snprintf(fields[0][0] == 's' ? stop_tag : pause_tag, sizeof(stop_tag), "%s", fields[2] != NULL ? fields[2] : "");
+		if (fields[0][0] == 'p')
+			pause_left = fields[3] != NULL ? atoi(fields[3]) : 1;
+		(void)pthread_mutex_unlock(&hook_lock);
 	} else if (error == 0 && strcmp(fields[0], "space") == 0) {
 		fake_space(session, &space);
 		(void)snprintf(text, sizeof(text), "%llu", (unsigned long long)space.blocks);

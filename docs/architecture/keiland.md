@@ -1810,6 +1810,19 @@ only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
 
+## libbrowser: find in a page
+
+`browser_view_find` searches the page shown, its shadow trees and the frames of its own agent in three steps.
+It gathers the text once from the layout boxes (`page/find.c`), parted by a unit of 0 at each block, line break, control and picture, with the annotations of a ruby after the text around them; the copy stays readable when the layout goes, and the collector keeps its documents (and its nodes, once a tree changed) alive.
+It folds the text into keys (`page/find-text.c`, `find-fold-table.c`): letters of either case and width, accents and both kana are one, white space runs are one space, and what cannot be seen is left out.
+It matches the words' keys with a Knuth-Morris-Pratt table, a few milliseconds a round, and tells `find_told` the count.
+A changed page is read again after a rest of at least 250 ms (20 times what the last reading took), and the old count stands until the new one is done; a page shown anew is searched for the same words.
+PDF documents, frames of other agents, text fields' values and skipped content are not searched.
+The places are painted through the highlight table (`page/highlight.c`, over the custom highlights and a `::selection` rule), pale yellow, and the one marked orange, in black; scripts see neither.
+A selection over a place (one a script or the person makes while the search goes on) is highlighted around it: the place keeps its own color (`page/editing.c`).
+The first place from what is shown is marked (after a change of words, the first from the place marked) and brought into view, centered when out of view; a changed page keeps the mark on the same text without scrolling.
+`browser_view_find_next` moves the mark round the ends; `browser_view_find_select` ends the search and selects the marked place.
+
 ## libbrowser: Back and Forward
 
 The program's Back and Forward (`browser_view_go` by one step, the buttons,
@@ -1866,6 +1879,48 @@ a popup (or when that window is gone), a window of its own at the size asked
 (at least 200x150, at most the screen).  A URL handed over by a later start
 of the program opens in a new tab of the window it is handed to, or in a window
 of its own when that window holds its 32 tabs or is closing.
+
+## The Browser App's library
+
+The Browser App records the pages visited and shows them in a window of its
+own, the Library (Ctrl+H or Go, History).  The key is one of the page's first:
+the view tells its program (`library_ask`) only when the page did not take it.
+
+The history is the file `library/history` of the application's data directory
+([shell/history.h](../../userland/desktop/browser/shell/history.h)): a header
+with a version, a generation and the time of the last pruning, then one line
+for each visit and each later title of it, with tabs between the fields.
+Appending adds lines; pruning (visits older than 90 days, and those beyond
+50000) and erasing write the file anew with the next generation and rename it
+over the old one.  A file of another version is left as it is.  The files of
+the folder are read and written under a `flock` of its own lock file, so that
+two instances of the program do not spoil each other; the folder is 0700 and
+the files 0600.  A system without files of this kind (Windows) answers
+`ENOTSUP` and keeps no history.
+
+A thread of its own ([shell/library.c](../../userland/desktop/browser/shell/library.c))
+does everything that waits for the disk, in the order asked, so that the
+window never waits.  Visits are written without an answer; a load answers with
+a list and wakes the program's loop, which takes it between two rounds.
+
+The Library's window is not a page: it is a `kl_ui` window of the same
+application and loop
+([shell/library-window.c](../../userland/desktop/browser/shell/library-window.c),
+drawn by [shell/library-view.c](../../userland/desktop/browser/shell/library-view.c)),
+so that no page can read the history, and it shows no page's content other than
+titles and addresses as plain text.  There is at most one; it lives only while
+a browser window does, and opens pages in the browser window that asked for it
+last.  It is read again when asked for again and when it gets the keyboard more
+than a second after its last reading; closing it frees what was read.
+
+The bar that looks for words in the page
+([shell/find.c](../../userland/desktop/browser/shell/find.c)) is one for a
+window, with its words kept per tab. One part has the keyboard at a time: the
+page, the location's field or the bar, and the page hears of it through
+`browser_view_focus`. The input and the view's `find_ask` and `find_told`
+callbacks only remember what was asked; the round of the window's loop draws
+the bar over the frames and calls the view's find functions once for what
+happened since the last one.
 
 ## libbrowser: dedicated workers
 
@@ -2195,6 +2250,24 @@ asks first, says what is lost, and is never done by Enter.
   the moving one, then the failed one (at least one stays); the rest are
   counted on a row that opens the list in Settings.
 - The log names no file, address, folder or reason.
+
+## Moving windows with the keyboard
+
+The window keys act on the window in front of the desktop shown, and do what the buttons of its title bar do.
+
+| Keys | What happens |
+| --- | --- |
+| Shift+Alt+Up | Maximize; once more, back to the place and size it had |
+| Shift+Alt+Down | Minimize to the bar |
+| Shift+Alt+Delete | Ask the window with the keyboard to close |
+| Alt+F4 | The same |
+| Super+Left, Super+Right | Put the window in the left or right half of the screen, where the arrangement's side by side has its two windows |
+
+Up and Down act on a sheet's parent; a dialog with a parent stays where it is. Close acts on the window that has the keyboard, so a sheet or a dialog closes alone. A fullscreen window stays fullscreen at Shift+Alt+Up (F11 and Super+Down leave it), and Shift+Alt+Down puts it away, still fullscreen when it comes back. These keys never reach the application, whether a window moved or not. Where the right Alt is AltGr (US International, French, Spanish and German layouts), only the left Alt counts. They work while the text field of a title bar has the keyboard, also with an input method on.
+
+A window in a half remembers where it was and how large before its first half: Shift+Alt+Up twice, or dragging its title, gives that back. From one half Super with the other arrow goes straight to the other; the same arrow again goes on to the display beside, to its far half, when there is one. A window whose smallest size is wider than half the screen reaches past the middle, one with a largest size keeps to the outer edge, and a window of a fixed size or larger than the whole work area stays where it is. Arranging, resizing by the frame or carrying a window to another display ends the half; full screen and back keeps it, and a change of the screen's size places it in the new half.
+
+Dragging a window by its title to the left or right side of the screen (within 8 pixels, below the bar) shows a pale frame where it would go, and letting go there puts it in that half; Shift+Alt+Up twice brings back the place and size from before the drag. Only the outer sides count: where another display continues, the window goes over to it. The bar still maximizes, and a window that can be in no half is simply put down.
 
 ## Screenshots
 

@@ -4,7 +4,9 @@ iconv \- convert text from one encoding to another
 .SH SYNOPSIS
 \fBiconv\fR [\fB\-cs\fR] [\fB\-f\fR \fIfromcode\fR] [\fB\-t\fR \fItocode\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Copy each \fIfile\fR, or standard input if there is none or the name is \fB\-\fR, to standard output, converting it from \fIfromcode\fR to \fItocode\fR. The character sets are the ones the C library converts: UTF\-8 (\fBUTF\-8\fR, \fBUTF8\fR) and ASCII (\fBASCII\fR, \fBUS\-ASCII\fR, \fB646\fR), in upper or lower case. Converting from UTF\-8 to UTF\-8 checks a file.
+Copy each \fIfile\fR, or standard input if there is none or the name is \fB\-\fR, to standard output, converting it from \fIfromcode\fR to \fItocode\fR. The character sets are the ones the C library converts, named in upper or lower case: UTF\-8 (\fBUTF\-8\fR, \fBUTF8\fR), ASCII (\fBASCII\fR, \fBUS\-ASCII\fR, \fB646\fR), ISO\-8859\-1 (\fBISO\-8859\-1\fR, \fBLATIN1\fR), UTF\-16 (\fBUTF\-16\fR), UTF\-16BE (\fBUTF\-16BE\fR) and UTF\-16LE (\fBUTF\-16LE\fR); \fBiconv_open\fR(3) lists every name. Converting from UTF\-8 to UTF\-8 checks a file.
+.PP
+With \fB\-f UTF\-16\fR the byte order mark at the start of each file tells its byte order, which is big\-endian without one. With \fB\-t UTF\-16\fR each file that has text starts with a mark of its own, so use \fBUTF\-16BE\fR or \fBUTF\-16LE\fR for output that is joined from several files.
 .PP
 A character that is not valid in \fIfromcode\fR, or that \fItocode\fR cannot hold, stops the file; what came before it has been written. A \fItocode\fR that ends in \fB//TRANSLIT\fR writes \fB?\fR for a character it cannot hold.
 .SH OPTIONS
@@ -37,6 +39,14 @@ Check that a file is UTF\-8:
 iconv \-f UTF\-8 \-t UTF\-8 notes.txt > /dev/null
 .EE
 .RE
+.PP
+Convert a UTF\-16 file to UTF\-8:
+.RS
+.EX
+iconv \-f UTF\-16 \-t UTF\-8 notes.txt > notes\-utf8.txt
+.EE
+.RE
 .SH SEE ALSO
 .BR locale (1),
-.BR od (1)
+.BR od (1),
+.BR iconv_open (3)

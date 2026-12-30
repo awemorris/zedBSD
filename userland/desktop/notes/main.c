@@ -511,8 +511,11 @@ struct notes_app {
 	uint64_t changed_at;
 
 	/* The status on the toolbar, and until when (0: none). */
-	char status[160];
+	char status[512];
 	uint64_t status_until;
+
+	/* Whether the status says the strokes were recovered from a journal, said in the desktop's language once the window is open. */
+	int recovered;
 
 	/* Whether the frame and the toolbar need drawing again, and the width and the signature of the buttons logged last. */
 	int redraw;
@@ -559,6 +562,8 @@ static int app_new_path(char *path, size_t size, const char *current);
 static int app_make_folders(const char *path);
 static void app_set_title(struct notes_app *app);
 static void app_status(struct notes_app *app, const char *text);
+static void app_start_status(struct notes_app *app);
+static void app_language(struct notes_app *app);
 static void app_state(const struct notes_app *app, struct notes_ui_state *state);
 static void app_action(struct notes_app *app, uint32_t action);
 static void app_key(struct notes_app *app, const struct notes_key *key);
@@ -779,6 +784,9 @@ main(
 	/* Its title names the file. */
 	app_set_title(&app);
 
+	/* What starting the notebook had to say, in the desktop's language. */
+	app_start_status(&app);
+
 	/* The desktop's appearance: the desk and the toolbar follow it (light under a compositor without it). */
 	error = kl_appearance_open(app.window.display, app_appearance_changed, &app, &app.appearance);
 	if (error != 0)
@@ -833,6 +841,10 @@ main(
 			printf("NOTES DISCONNECTED\n");
 			break;
 		}
+
+		/* The desktop's language changed: the words follow. */
+		if (app.window.language_changed)
+			app_language(&app);
 
 		/* A new size remakes the swapchain and the toolbar. */
 		if (app.window.resized) {
@@ -1101,6 +1113,7 @@ app_start_document(
 			printf("NOTES RECOVER records=%lu pages=%lu strokes=%lu path=%s\n", (unsigned long)records,
 			       (unsigned long)app->document.page_count, (unsigned long)notes_document_stroke_total(&app->document), app->path);
 			(void)snprintf(app->status, sizeof(app->status), "Recovered %lu strokes", (unsigned long)notes_document_stroke_total(&app->document));
+			app->recovered = 1;
 			app->status_until = notes_clock() + MAIN_STATUS_MS;
 		} else {
 			printf("NOTES RECOVER failed error=%d journal=%s\n", error, journal_path);
@@ -1469,10 +1482,10 @@ static void
 app_set_title(
 	struct notes_app *app)
 {
-	char title[MAIN_PATH_MAX];
+	char title[MAIN_PATH_MAX + 64];
 
 	/* The title with the file's name. */
-	(void)snprintf(title, sizeof(title), "%s \xe2\x80\x94 Notes", app->name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} \xe2\x80\x94 Notes"), app->name, (const char *)NULL);
 	notes_window_set_title(&app->window, title);
 }
 
@@ -1482,11 +1495,65 @@ app_status(
 	struct notes_app *app,
 	const char *text)
 {
-	/* The text and its time. */
-	(void)snprintf(app->status, sizeof(app->status), "%s", text);
+	/* The text, in the desktop's language, and its time. */
+	(void)snprintf(app->status, sizeof(app->status), "%s", kl_tr(text));
 	app->status_until = notes_clock() + MAIN_STATUS_MS;
 	app->toolbar_dirty = 1;
 	app->redraw = 1;
+}
+
+/*
+ * Puts the status the notebook's start left into the desktop's language: it
+ * was written before the window, and so before the words, were there.
+ */
+static void
+app_start_status(
+	struct notes_app *app)
+{
+	char count[24];
+	char english[sizeof(app->status)];
+	unsigned long strokes;
+
+	/* Nothing to say. */
+	if (app->status[0] == '\0')
+		return;
+
+	/* The strokes recovered, counted again. */
+	if (app->recovered) {
+		strokes = (unsigned long)notes_document_stroke_total(&app->document);
+		(void)snprintf(count, sizeof(count), "%lu", strokes);
+		(void)kl_tr_format(app->status, sizeof(app->status), kl_trn("Recovered {1} strokes", "Recovered {1} strokes", strokes), count, (const char *)NULL);
+		return;
+	}
+
+	/* A sentence of its own. */
+	(void)snprintf(english, sizeof(english), "%s", app->status);
+	(void)snprintf(app->status, sizeof(app->status), "%s", kl_tr(english));
+}
+
+/* The desktop's language changed: the words, the title, the menus, the toolbar and the text box follow. */
+static void
+app_language(
+	struct notes_app *app)
+{
+	int error;
+
+	/* The words. */
+	app->window.language_changed = 0;
+	error = kl_tr_open("notes", app->window.language);
+	if (error != 0)
+		printf("NOTES LANGUAGE error=%d\n", error);
+
+	/* The window's title, and the menus again where the compositor shows them. */
+	app_set_title(app);
+	if (app->window.menu_shown)
+		(void)notes_menu_open(&app->window);
+
+	/* The toolbar and the frame, and the text box's hint. */
+	app->toolbar_dirty = 1;
+	app->redraw = 1;
+	if (app->box.open)
+		app_box_frame(app);
 }
 
 /* Gathers what the toolbar and the menus show. */
@@ -2744,7 +2811,7 @@ app_save(
 	struct notes_app *app,
 	const char *reason)
 {
-	char text[160];
+	char text[512];
 	size_t edited_pages;
 	size_t edits;
 	size_t bytes;
@@ -2761,7 +2828,7 @@ app_save(
 	if (error != 0) {
 		printf("NOTES SAVE failed reason=%s error=%d path=%s\n", reason, error, app->path);
 		fflush(stdout);
-		(void)snprintf(text, sizeof(text), "Could not save: %s", strerror(error));
+		(void)kl_tr_format(text, sizeof(text), kl_tr("Could not save: {1}"), kl_tr(strerror(error)), (const char *)NULL);
 		app_status(app, text);
 		return error;
 	}
@@ -3552,6 +3619,7 @@ app_choose(
 		app_chooser_done
 	};
 	struct kl_file_chooser_options options;
+	struct kl_file_filter words[sizeof(filters) / sizeof(filters[0])];
 	char folder[MAIN_PATH_MAX];
 	char clean_name[MAIN_PATH_MAX];
 	const char *word;
@@ -3580,7 +3648,7 @@ app_choose(
 	options.filter = 0;
 	options.font = MAIN_FONT;
 	if (mode == KL_FILE_CHOOSER_SAVE) {
-		options.title = "Save As";
+		options.title = kl_tr("Save As");
 		options.name = app->name;
 	}
 
@@ -3596,7 +3664,7 @@ app_choose(
 			clean_name[length - 4U] = '\0';
 		length = strlen(clean_name);
 		(void)snprintf(clean_name + length, sizeof(clean_name) - length, "-clean.pdf");
-		options.title = "Save Clean Copy";
+		options.title = kl_tr("Save Clean Copy");
 		options.name = clean_name;
 	}
 
@@ -3604,10 +3672,16 @@ app_choose(
 	if (app->chooser_purpose == MAIN_CHOOSE_INSERT || app->chooser_purpose == MAIN_CHOOSE_REPLACE) {
 		options.filters = image_filters;
 		options.filter_count = sizeof(image_filters) / sizeof(image_filters[0]);
-		options.title = "Insert Image";
+		options.title = kl_tr("Insert Image");
 		if (app->chooser_purpose == MAIN_CHOOSE_REPLACE)
-			options.title = "Replace Image";
+			options.title = kl_tr("Replace Image");
 	}
+
+	/* The filters' names in the desktop's language (the chooser copies them; both lists are as long). */
+	memcpy(words, options.filters, options.filter_count * sizeof(words[0]));
+	for (length = 0; length < options.filter_count; length++)
+		words[length].label = kl_tr(words[length].label);
+	options.filters = words;
 
 	/* The chooser's window over Notes'; without it the status says why. */
 	app->chooser = kl_file_chooser_open(app->window.display, app->window.toplevel, &options, &listener, app);
@@ -3773,6 +3847,7 @@ app_replace(
 	app->page = 0;
 	app->status[0] = '\0';
 	app->status_until = 0;
+	app->recovered = 0;
 
 	/* The new one; a notebook that cannot start at all leaves a new one at a new path. */
 	error = app_start_document(app, path);
@@ -3786,7 +3861,8 @@ app_replace(
 		}
 	}
 
-	/* The new notebook shown from its first page, named in the title. */
+	/* The new notebook shown from its first page, named in the title, with what its start had to say. */
+	app_start_status(app);
 	app_place_page(app);
 	app_set_title(app);
 	app->toolbar_dirty = 1;
@@ -4270,7 +4346,7 @@ app_fill(
 		notice = notes_fill_notice(error);
 		app_notice(app, notice);
 	} else {
-		if (strcmp(app->status, "Filling...") == 0) {
+		if (strcmp(app->status, kl_tr("Filling...")) == 0) {
 			app->status[0] = '\0';
 			app->status_until = 0;
 		}

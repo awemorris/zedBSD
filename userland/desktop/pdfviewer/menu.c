@@ -139,6 +139,8 @@ static const struct kl_menu_entry context_items[] = {
 };
 
 
+static int menu_send(struct pv_menu *menu);
+static void menu_translate(struct kl_menu_entry *entries, size_t count);
 static void menu_action_state(struct pv_menu *menu, uint32_t action, int enabled, int checked);
 
 /*
@@ -160,7 +162,7 @@ pv_menu_open(
 	menu->window = window;
 
 	/* The menus; a compositor without the System Menu leaves the viewer without them (the controls still take the state). */
-	error = kl_window_set_menu(window->kui, menu_items, sizeof(menu_items) / sizeof(menu_items[0]));
+	error = menu_send(menu);
 	if (error == ENOTSUP) {
 		pv_log("MENU none errno=%d", error);
 		pv_menu_refresh(menu, state);
@@ -260,10 +262,15 @@ pv_menu_context(
 	int x,
 	int y)
 {
+	struct kl_menu_entry entries[sizeof(context_items) / sizeof(context_items[0])];
 	int error;
 
+	/* The items in the desktop's language. */
+	memcpy(entries, context_items, sizeof(entries));
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+
 	/* The compositor shows it at the press (one still open is replaced); without the System Menu nothing opens. */
-	error = kl_window_popup_menu(menu->window->kui, context_items, sizeof(context_items) / sizeof(context_items[0]), x, y);
+	error = kl_window_popup_menu(menu->window->kui, entries, sizeof(entries) / sizeof(entries[0]), x, y);
 	if (error != 0) {
 		pv_log("CONTEXT-MENU none errno=%d", error);
 		return;
@@ -271,6 +278,25 @@ pv_menu_context(
 
 	/* The log line the tests read. */
 	pv_log("CONTEXT-MENU open x=%d y=%d", x, y);
+}
+
+/*
+ * Sends the menus again in the desktop's language, which changed.
+ */
+void
+pv_menu_language(
+	struct pv_menu *menu)
+{
+	int error;
+
+	/* Without the System Menu there is none to send. */
+	if (!menu->shown_once)
+		return;
+
+	/* The same items with their new words. */
+	error = menu_send(menu);
+	if (error != 0)
+		pv_log("MENU language-failed errno=%d", error);
 }
 
 /*
@@ -284,6 +310,42 @@ pv_menu_close(
 	if (menu->window != NULL && menu->shown_once)
 		(void)kl_window_set_menu(menu->window->kui, NULL, 0U);
 	memset(menu, 0, sizeof(*menu));
+}
+
+/* Gives libkeiland the window's menu in the desktop's language; 0 or an errno value. */
+static int
+menu_send(
+	struct pv_menu *menu)
+{
+	struct kl_menu_entry entries[sizeof(menu_items) / sizeof(menu_items[0])];
+	int error;
+
+	/* The table with its words. */
+	memcpy(entries, menu_items, sizeof(entries));
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+
+	/* libkeiland sends what changed. */
+	error = kl_window_set_menu(menu->window->kui, entries, sizeof(entries) / sizeof(entries[0]));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Puts each label of a menu's items in the desktop's language; a separator has none. */
+static void
+menu_translate(
+	struct kl_menu_entry *entries,
+	size_t count)
+{
+	size_t index;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		if (entries[index].label[0] != '\0')
+			entries[index].label = kl_tr(entries[index].label);
+	}
 }
 
 /* Sets an action's state: enabled or greyed, checked or not (a refusal is logged). */

@@ -1,0 +1,77 @@
+# libkeiland's own widgets' texts in zh (domain keiland, shared by every program).
+# The file chooser's titles, sidebar and columns (libkeiland/ui/chooser-model.c, chooser-view.c).
+msg	Open	打开
+msg	Save As	存储为
+msg	Places	位置
+msg	Recent	最近使用
+msg	Home	主目录
+msg	Computer	计算机
+msg	Desktop	桌面
+msg	Documents	文稿
+msg	Downloads	下载
+msg	Pictures	图片
+msg	Music	音乐
+msg	Movies	影片
+msg	Media Library	媒体资料库
+msg	Name	名称
+msg	Modified	修改时间
+msg	Size	大小
+msg	%lld bytes	%lld 字节
+# Why the list is empty.
+msg	Loading…	正在载入…
+msg	The media library is unavailable	无法使用媒体资料库
+msg	Can't open this folder: %s	无法打开此文件夹：%s
+msg	No recent files	没有最近使用的文件
+msg	This folder is empty	此文件夹为空
+# The buttons, the new folder's field and the question before a file is replaced.
+msg	Cancel	取消
+msg	Save	存储
+msg	Select Folder	选择文件夹
+msg	Open (%u+)	打开 (%u+)
+msg	Open (%zu)	打开 (%zu)
+msg	New Folder	新建文件夹
+msg	Name of the new folder	新文件夹的名称
+msg	Replace	替换
+msg	Replace "%s"?	要替换“%s”吗？
+msg	A file with that name already exists in "%s". Replacing it overwrites its contents.	“%s”中已有同名文件。替换将覆盖其内容。
+# Why the chooser refused (chooser-model.c model_message).
+msg	There is no folder "%s".	没有文件夹“%s”。
+msg	There is no file "%s".	没有文件“%s”。
+msg	There is no folder for "%s".	没有可存放“%s”的文件夹。
+msg	A name can't contain "/".	名称不能包含“/”。
+msg	"%s" can't be used as a name.	“%s”不能用作名称。
+msg	The folder can't be made: %s	无法创建文件夹：%s
+msg	"%s" already exists.	“%s”已存在。
+msg	Choose a folder to save in.	请选择要存储到的文件夹。
+msg	"%s" isn't a file.	“%s”不是文件。
+msg	You can't save in "%s".	无法存储到“%s”中。
+msg	There is not enough memory.	内存不足。
+# The system's reasons (strerror), which the chooser shows after its refusals.
+msg	No such file or directory	没有该文件或目录
+msg	Permission denied	权限不足
+msg	Not a directory	不是目录
+msg	File name too long	文件名过长
+msg	Too many levels of symbolic links	符号链接层数过多
+msg	Too many open files	打开的文件过多
+msg	No space left on device	设备上没有剩余空间
+msg	Read-only file system	只读文件系统
+msg	Input/output error	输入/输出错误
+msg	Operation not permitted	不允许的操作
+msg	Cannot allocate memory	无法分配内存
+# The media picker (picker-model.c, picker-view.c).
+msg	Photos & Videos	照片和视频
+msg	You can choose up to %zu items.	最多可以选择 %zu 项。
+msg	Not enough memory to choose these items.	内存不足，无法选择这些项目。
+msg	%zu selected, up to %zu	已选择 %zu 项，最多 %zu 项
+msg	Choose up to %zu	最多选择 %zu 项
+msg	Choose one	选择一项
+msg	Try again later.	请稍后再试。
+msg	No photos or videos	没有照片或视频
+msg	Import them into the library with Photos.	请用“照片”将它们导入资料库。
+msg	Add	添加
+msg	Add (%zu)	添加 (%zu)
+# The bar over a selection of text (text-bar.c).
+msg	Cut	剪切
+msg	Copy	拷贝
+msg	Paste	粘贴
+msg	Select All	全选

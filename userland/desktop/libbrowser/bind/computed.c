@@ -408,6 +408,10 @@ enum computed_property {
 	COMPUTED_LINE_BREAK
 };
 
+/* The parts of font-variant stand in the order css.h gives them. */
+_Static_assert(COMPUTED_FONT_VARIANT - COMPUTED_FONT_VARIANT_LIGATURES == CSS_FONT_VARIANT_ALL,
+	"the parts stand in their order");
+
 /*
  * One property of a computed declaration: its CSS name and what it is.
  */
@@ -6001,7 +6005,6 @@ computed_write_keyword(
 	case COMPUTED_FONT_VARIANT_POSITION:
 	case COMPUTED_FONT_VARIANT_EMOJI:
 	case COMPUTED_FONT_VARIANT:
-		_Static_assert(COMPUTED_FONT_VARIANT - COMPUTED_FONT_VARIANT_LIGATURES == CSS_FONT_VARIANT_ALL, "the parts stand in their order");
 		error = css_font_variant_write(style, property - COMPUTED_FONT_VARIANT_LIGATURES, out);
 		break;
 	case COMPUTED_FONT_LANGUAGE_OVERRIDE:

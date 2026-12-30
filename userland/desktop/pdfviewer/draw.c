@@ -462,6 +462,7 @@ draw_empty(
 	struct pv_canvas *canvas,
 	struct kl_canvas *kl)
 {
+	const char *words;
 	int middle;
 	int x;
 	int y;
@@ -471,14 +472,15 @@ draw_empty(
 
 	/* Two lines in the middle. */
 	middle = canvas->height / 2;
-	draw_centred(app, canvas, kl, middle - 8, "No document is open", DRAW_TEXT_LARGE, DRAW_TITLE);
-	draw_centred(app, canvas, kl, middle + 22, "Open a PDF with Ctrl+O, or from Files", DRAW_TEXT, DRAW_HINT);
+	draw_centred(app, canvas, kl, middle - 8, kl_tr("No document is open"), DRAW_TEXT_LARGE, DRAW_TITLE);
+	draw_centred(app, canvas, kl, middle + 22, kl_tr("Open a PDF with Ctrl+O, or from Files"), DRAW_TEXT, DRAW_HINT);
 
 	/* The button under them. */
 	pv_app_open_button(app, &x, &y, &width, &height);
 	pv_canvas_round(canvas, x, y, width, height, height / 2, DRAW_BUTTON_DEFAULT);
-	label = pv_draw_text_width(app, "Open\xe2\x80\xa6", DRAW_TEXT);
-	pv_draw_text(app, kl, x + (width - label) / 2, y + height / 2 + 5, "Open\xe2\x80\xa6", DRAW_TEXT, draw_accent_ink);
+	words = kl_tr("Open\xe2\x80\xa6");
+	label = pv_draw_text_width(app, words, DRAW_TEXT);
+	pv_draw_text(app, kl, x + (width - label) / 2, y + height / 2 + 5, words, DRAW_TEXT, draw_accent_ink);
 }
 
 /* Draws the page indicator at the bottom: "Page 3 of 10". */
@@ -488,7 +490,9 @@ draw_indicator(
 	struct pv_canvas *canvas,
 	struct kl_canvas *kl)
 {
-	char text[64];
+	char text[128];
+	char number[24];
+	char total[24];
 	size_t page;
 	double middle;
 	double bottom;
@@ -512,7 +516,9 @@ draw_indicator(
 	}
 
 	/* A dark pill with the text. */
-	snprintf(text, sizeof(text), "Page %lu of %lu", (unsigned long)(page + 1), (unsigned long)app->document.count);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)(page + 1));
+	(void)snprintf(total, sizeof(total), "%lu", (unsigned long)app->document.count);
+	(void)kl_tr_format(text, sizeof(text), kl_tr("Page {1} of {2}"), number, total, (const char *)NULL);
 	width = pv_draw_text_width(app, text, DRAW_TEXT) + 28;
 	height = 30;
 	x = (canvas->width - width) / 2;
@@ -532,6 +538,7 @@ draw_notice(
 	struct pv_canvas *canvas,
 	struct kl_canvas *kl)
 {
+	const char *words;
 	int wanted;
 	int width;
 	int height;
@@ -560,7 +567,8 @@ draw_notice(
 		return;
 
 	/* A light pill with an amber mark and the words, clear of the page indicator in the middle. */
-	width = pv_draw_text_width(app, DRAW_NOTICE_WORDS, 13U) + 40;
+	words = kl_tr(DRAW_NOTICE_WORDS);
+	width = pv_draw_text_width(app, words, 13U) + 40;
 	height = 28;
 	x = 16;
 	y = canvas->height - height - 21;
@@ -568,7 +576,7 @@ draw_notice(
 	pv_canvas_round(canvas, x - 1, y - 1, width + 2, height + 2, height / 2 + 1, DRAW_EDGE);
 	pv_canvas_round(canvas, x, y, width, height, height / 2, DRAW_NOTICE);
 	pv_canvas_round(canvas, x + 12, y + 10, 8, 8, 4, DRAW_NOTICE_MARK);
-	pv_draw_text(app, kl, x + 28, y + 19, DRAW_NOTICE_WORDS, 13U, DRAW_NOTICE_TEXT);
+	pv_draw_text(app, kl, x + 28, y + 19, words, 13U, DRAW_NOTICE_TEXT);
 }
 
 /* Draws the message in a card at the top (in the middle for an empty window). */
@@ -772,8 +780,8 @@ draw_password(
 	}
 
 	/* The title beside the padlock, and the file's name under it. */
-	pv_draw_text(app, kl, x + 56, y + 38, "This document is protected", DRAW_TEXT_LARGE, DRAW_TITLE);
-	snprintf(line, sizeof(line), "Enter the password to open %s.", name);
+	pv_draw_text(app, kl, x + 56, y + 38, kl_tr("This document is protected"), DRAW_TEXT_LARGE, DRAW_TITLE);
+	(void)kl_tr_format(line, sizeof(line), kl_tr("Enter the password to open {1}."), name, (const char *)NULL);
 	draw_text_fit(app, kl, x + 24, y + 78, line, 14U, width - 48, DRAW_HINT);
 
 	/* The field: a dot for each character typed, and the caret after them. */
@@ -791,13 +799,13 @@ draw_password(
 
 	/* The refusal of the last password, in red under the field. */
 	if (app->password_wrong)
-		pv_draw_text(app, kl, x + 24, field_y + 58, "The password is not correct.", 14U, DRAW_WRONG);
+		pv_draw_text(app, kl, x + 24, field_y + 58, kl_tr("The password is not correct."), 14U, DRAW_WRONG);
 
 	/* Cancel, and Open, the default, in the bottom right corner. */
 	open_x = x + width - PV_PASSWORD_BUTTON_INSET - PV_PASSWORD_BUTTON_WIDTH;
 	buttons_y = y + height - PV_PASSWORD_BUTTON_INSET - PV_PASSWORD_BUTTON_HEIGHT;
-	draw_button(app, canvas, kl, open_x - 12 - PV_PASSWORD_BUTTON_WIDTH, buttons_y, "Cancel", 0);
-	draw_button(app, canvas, kl, open_x, buttons_y, "Open", 1);
+	draw_button(app, canvas, kl, open_x - 12 - PV_PASSWORD_BUTTON_WIDTH, buttons_y, kl_tr("Cancel"), 0);
+	draw_button(app, canvas, kl, open_x, buttons_y, kl_tr("Open"), 1);
 }
 
 /* Draws a button of the password card with its label centred; the default button is blue with white words. */

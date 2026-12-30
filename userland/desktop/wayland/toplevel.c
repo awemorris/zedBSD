@@ -32,6 +32,7 @@
 
 #include "toplevel.h"
 #include "extras.h"
+#include "half.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -410,6 +411,9 @@ kwl_toplevel_resize_start(
 	surface->resize_bottom = surface->y + geometry_y + height;
 	surface->window_width = (uint32_t)width;
 	surface->window_height = (uint32_t)height;
+
+	/* A window resized by its frame is a window of its own size again. */
+	surface->half = KWL_HALF_NONE;
 
 	/* Succeeded: the log line the tests read. */
 	printf("KWL RESIZE start surface=%u edges=%u width=%d height=%d client=%llu\n", surface->id, edges, width, height, (unsigned long long)surface->client->number);

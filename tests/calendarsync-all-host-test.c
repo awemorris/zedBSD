@@ -6,9 +6,12 @@
  */
 
 /*
- * The whole road of Microsoft's calendars on the host: Calendar's changes go
- * into the account's directory as the application puts them, calendarsync
- * sends them to a fake service and reads the answers back.
+ * The whole road of Microsoft's and Google's calendars on the host: Calendar's
+ * changes go into the account's directory as the application puts them,
+ * calendarsync sends them to a fake service and reads the answers back.  The
+ * service is named by the last argument; the answers, a declined invitation
+ * and the thousand changes are Microsoft's (Google's answers are in
+ * tests/calendarsync-google-turn-host-test.c).
  *
  * - The three answers to an invitation, to an event and to one turn.
  * - An answer whose end is not known is sent twice at most.
@@ -55,6 +58,7 @@
 
 #define ID_A		"11111111111111111111111111111111"
 #define LINE_A		ID_A "\t1\t2\t0\tuser@example.com\tUser\ttoken-a\t3600\n"
+#define LINE_GOOGLE	ID_A "\t3\t2\t0\tuser@example.com\tUser\ttoken-g\t3600\n"
 
 /* The day the daemon is told it is: 2027-01-10. */
 #define NOW_JAN		1799539200LL
@@ -104,6 +108,37 @@
 	SINGLE("s2", "Review", "2027-01-25", "11", ",\"attendees\":[" GUEST("other@example.com") "]") "," \
 	SINGLE("i1", "Party", "2027-01-23", "18", "," INVITED)
 
+/* The same calendars and events at Google. */
+#define GOOGLE_MAIN_CALENDAR \
+	"{\"id\":\"user@example.com\",\"summary\":\"Calendar\",\"primary\":true,\"accessRole\":\"owner\",\"selected\":true,\"timeZone\":\"Asia/Tokyo\"}"
+#define GOOGLE_HOLIDAY_CALENDAR \
+	"{\"id\":\"holiday@group.v.calendar.google.com\",\"summary\":\"Holidays\",\"accessRole\":\"reader\",\"selected\":true,\"timeZone\":\"Asia/Tokyo\"}"
+#define GOOGLE_TOKYO(t)	"{\"dateTime\":\"" t "+09:00\",\"timeZone\":\"Asia/Tokyo\"}"
+#define GOOGLE_MINE	"\"organizer\":{\"email\":\"user@example.com\",\"self\":true}"
+
+#define GOOGLE_SINGLE(id, subject, day, hour, extra) \
+	"{\"id\":\"" id "\",\"status\":\"confirmed\",\"summary\":\"" subject "\",\"iCalUID\":\"" id "@google.com\"," \
+	"\"start\":" GOOGLE_TOKYO(day "T" hour ":00:00") ",\"end\":" GOOGLE_TOKYO(day "T" hour ":30:00") "," extra "}"
+
+#define GOOGLE_SERIES(id, subject, byday, first, start, end, count) \
+	"{\"id\":\"" id "\",\"status\":\"confirmed\",\"summary\":\"" subject "\",\"iCalUID\":\"" id "@google.com\"," \
+	"\"start\":" GOOGLE_TOKYO(first "T" start) ",\"end\":" GOOGLE_TOKYO(first "T" end) "," \
+	"\"recurrence\":[\"RRULE:FREQ=WEEKLY;BYDAY=" byday ";COUNT=" count "\"]," GOOGLE_MINE "}"
+
+#define GOOGLE_ROAD_EVENTS \
+	GOOGLE_SERIES("w2", "Sixfold", "TU", "2027-01-12", "10:00:00", "11:00:00", "6") "," \
+	GOOGLE_SERIES("m1", "Run", "TU", "2027-01-12", "08:00:00", "08:30:00", "3") "," \
+	"{\"id\":\"a1\",\"status\":\"confirmed\",\"summary\":\"Chores\",\"iCalUID\":\"a1@google.com\"," \
+	"\"start\":{\"date\":\"2027-01-18\"},\"end\":{\"date\":\"2027-01-19\"}," \
+	"\"recurrence\":[\"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3\"]," GOOGLE_MINE "}," \
+	GOOGLE_SINGLE("s1", "Dentist", "2027-01-22", "15", GOOGLE_MINE) "," \
+	GOOGLE_SINGLE("s2", "Review", "2027-01-25", "11", GOOGLE_MINE ",\"attendees\":[" \
+		"{\"email\":\"user@example.com\",\"self\":true,\"organizer\":true,\"responseStatus\":\"accepted\"}," \
+		"{\"email\":\"other@example.com\",\"responseStatus\":\"needsAction\"}]") "," \
+	GOOGLE_SINGLE("i1", "Party", "2027-01-23", "18", "\"organizer\":{\"email\":\"host@example.com\"},\"attendees\":[" \
+		"{\"email\":\"host@example.com\",\"organizer\":true,\"responseStatus\":\"accepted\"}," \
+		"{\"email\":\"user@example.com\",\"self\":true,\"responseStatus\":\"needsAction\"}]")
+
 /* What the events show after every operation of the road, worked out by hand. */
 static const char *const road_lines[] = {
 	"Run|01-11T22:00", "Sixfold|01-12T01:00", "Chores|01-18T00:00", "Run|01-18T22:00",
@@ -146,6 +181,7 @@ static unsigned server_port;
 static unsigned control_port;
 static const char *ca_path;
 static unsigned homes;
+static int google;		/* the service tested is Google's */
 
 static void do_check(int cond, int line, const char *text);
 static void sleep_ms(int ms);
@@ -175,6 +211,9 @@ static void setup(char *home, size_t room, const char *events, const char *optio
 static void teardown(struct ol_watch *watch, pid_t accountd, pid_t daemon);
 static struct mj_value *data_read(void);
 static unsigned data_count(const char *list);
+static unsigned write_count(const char *op, const char *list);
+static const char *main_calendar(void);
+static const char *road_events(void);
 static unsigned mail_total(void);
 static struct ce_item *item_read(const char *home, const char *id);
 static struct ca_view *view_read(const char *home);
@@ -353,7 +392,10 @@ start_accountd(
 
 	(void)snprintf(socket_path, sizeof(socket_path), "%s/acct.sock", home);
 	(void)snprintf(file_path, sizeof(file_path), "%s/accounts.txt", home);
-	write_text(file_path, LINE_A);
+	if (google != 0)
+		write_text(file_path, LINE_GOOGLE);
+	else
+		write_text(file_path, LINE_A);
 	(void)unlink(socket_path);
 	pid = fork();
 	if (pid == 0) {
@@ -642,6 +684,49 @@ data_count(
 	return count;
 }
 
+/* How many changes of a kind the service applied: Google's writes of an op, or a list of Microsoft's. */
+static unsigned
+write_count(
+	const char *op,
+	const char *list)
+{
+	struct mj_value *data;
+	struct mj_value *entry;
+	const char *kind;
+	int64_t status;
+	unsigned count;
+
+	if (google == 0)
+		return data_count(list);
+	data = data_read();
+	count = 0U;
+	for (entry = mj_get(data, "writes") != NULL ? mj_get(data, "writes")->child : NULL; entry != NULL; entry = entry->next) {
+		kind = ol_json_text(entry, "op");
+		status = 0;
+		(void)ol_json_integer(entry, "status", &status);
+		if (kind != NULL && strcmp(kind, op) == 0 && status >= 200 && status <= 299)
+			count++;
+	}
+	mj_free(data);
+	return count;
+}
+
+static const char *
+main_calendar(void)
+{
+	if (google != 0)
+		return GOOGLE_MAIN_CALENDAR;
+	return MAIN_CALENDAR;
+}
+
+static const char *
+road_events(void)
+{
+	if (google != 0)
+		return GOOGLE_ROAD_EVENTS;
+	return ROAD_EVENTS;
+}
+
 /* The account's view as Calendar reads it; NULL while there is no table. */
 static struct ca_view *
 view_read(
@@ -655,6 +740,8 @@ view_read(
 	memset(&card, 0, sizeof(card));
 	(void)snprintf(card.id, sizeof(card.id), "%s", ID_A);
 	card.service = 1U;
+	if (google != 0)
+		card.service = 3U;
 	(void)snprintf(card.address, sizeof(card.address), "%s", "user@example.com");
 	account_path(home, "", directory, sizeof(directory));
 	reader = NULL;
@@ -679,7 +766,10 @@ load(
 
 	room = strlen(calendars) + strlen(events) + strlen(options) + 128U;
 	body = malloc(room);
-	(void)snprintf(body, room, "{\"op\":\"load\",\"data\":{\"calendars\":[%s],\"events\":[%s]%s}}", calendars, events, options);
+	if (google != 0)
+		(void)snprintf(body, room, "{\"op\":\"load\",\"data\":{\"etags\":true,\"calendars\":[%s],\"events\":{\"user@example.com\":[%s]}%s}}", calendars, events, options);
+	else
+		(void)snprintf(body, room, "{\"op\":\"load\",\"data\":{\"calendars\":[%s],\"events\":[%s]%s}}", calendars, events, options);
 	ctrl_post("/change", body);
 	free(body);
 	plan("");
@@ -731,6 +821,10 @@ start_daemon(
 		(void)setenv("KL_ACCOUNTD_SOCKET", socket_path, 1);
 		(void)setenv("CALENDARSYNC_BASE", base, 1);
 		(void)setenv("CALENDARSYNC_HOST", host, 1);
+		if (google != 0) {
+			(void)snprintf(base, sizeof(base), "https://127.0.0.1:%u/calendar/v3", server_port);
+			(void)setenv("CALENDARSYNC_GOOGLE_BASE", base, 1);
+		}
 		(void)setenv("CALENDARSYNC_CA", ca_path, 1);
 		(void)setenv("CALENDARSYNC_NOW", when, 1);
 		(void)unsetenv("WAYLAND_DISPLAY");
@@ -787,7 +881,7 @@ setup(
 	pid_t *daemon)
 {
 	home_new(home, room);
-	load(MAIN_CALENDAR, events, options);
+	load(main_calendar(), events, options);
 	*accountd = start_accountd(home);
 	*daemon = start_daemon(home, daemon_path);
 	*watch = watch_open(home);
@@ -807,7 +901,10 @@ mail_total(void)
 	total = 0U;
 	for (entry = mj_get(data, "mails") != NULL ? mj_get(data, "mails")->child : NULL; entry != NULL; entry = entry->next) {
 		number = 0;
-		CHECK(ol_json_integer(mj_get(data, "mails"), entry->key, &number) == 0);
+		if (google != 0 && entry->text != NULL)
+			number = atoll(entry->text);
+		else
+			CHECK(ol_json_integer(mj_get(data, "mails"), entry->key, &number) == 0);
 		total += (unsigned)number;
 	}
 	mj_free(data);
@@ -1476,7 +1573,7 @@ test_road(void)
 	pid_t daemon;
 
 	printf("== test_road\n");
-	setup(home, sizeof(home), ROAD_EVENTS, "", &watch, &accountd, &daemon);
+	setup(home, sizeof(home), road_events(), "", &watch, &accountd, &daemon);
 	stop_daemon(daemon);
 	memset(&sent, 0, sizeof(sent));
 	road_operations(home, &sent);
@@ -1500,7 +1597,7 @@ test_killed(void)
 	int round;
 
 	printf("== test_killed\n");
-	setup(home, sizeof(home), ROAD_EVENTS, "", &watch, &accountd, &daemon);
+	setup(home, sizeof(home), road_events(), "", &watch, &accountd, &daemon);
 	stop_daemon(daemon);
 	memset(&sent, 0, sizeof(sent));
 	road_operations(home, &sent);
@@ -1521,11 +1618,17 @@ test_killed(void)
 static void
 test_flaky(void)
 {
-	static const char *const faults[] = {
+	static const char *const graph_faults[] = {
 		"{\"cut_after\":true}", "{\"cut_before\":true}",
 		"{\"status\":503,\"retry_after\":1,\"reason\":\"serviceNotAvailable\"}",
 		"{\"status\":429,\"retry_after\":1,\"reason\":\"tooManyRequests\"}"
 	};
+	static const char *const google_faults[] = {
+		"{\"cut_after\":true}", "{\"cut_before\":true}",
+		"{\"status\":503,\"retry_after\":1,\"reason\":\"backendError\",\"error_shape\":\"google\"}",
+		"{\"status\":429,\"retry_after\":1,\"reason\":\"rateLimitExceeded\",\"error_shape\":\"google\"}"
+	};
+	const char *const *faults;
 	static char rules[1U << 17];
 	char home[256];
 	struct ol_watch *watch;
@@ -1536,7 +1639,10 @@ test_flaky(void)
 	unsigned at;
 
 	printf("== test_flaky\n");
-	setup(home, sizeof(home), ROAD_EVENTS, "", &watch, &accountd, &daemon);
+	faults = graph_faults;
+	if (google != 0)
+		faults = google_faults;
+	setup(home, sizeof(home), road_events(), "", &watch, &accountd, &daemon);
 	stop_daemon(daemon);
 	memset(&sent, 0, sizeof(sent));
 	road_operations(home, &sent);
@@ -1577,10 +1683,16 @@ test_elsewhere(void)
 	unsigned n;
 
 	printf("== test_elsewhere\n");
-	(void)snprintf(events, sizeof(events), "%s", ROAD_EVENTS);
+	(void)snprintf(events, sizeof(events), "%s", road_events());
 	used = strlen(events);
 	for (n = 0U; n < 20U; n++) {
-		(void)snprintf(events + used, sizeof(events) - used,
+		if (google != 0)
+			(void)snprintf(events + used, sizeof(events) - used,
+				       ",{\"id\":\"x%u\",\"status\":\"confirmed\",\"summary\":\"Other%02u\",\"iCalUID\":\"x%u@google.com\","
+				       "\"start\":{\"dateTime\":\"2027-03-01T%02u:00:00Z\",\"timeZone\":\"UTC\"},"
+				       "\"end\":{\"dateTime\":\"2027-03-01T%02u:30:00Z\",\"timeZone\":\"UTC\"}," GOOGLE_MINE "}", n, n, n, n, n);
+		else
+			(void)snprintf(events + used, sizeof(events) - used,
 			       ",{\"id\":\"x%u\",\"calendar\":\"AAMkMain\",\"type\":\"single\",\"subject\":\"Other%02u\",\"location\":\"\","
 			       "\"zone\":\"UTC\",\"start\":\"2027-03-01T%02u:00:00\",\"end\":\"2027-03-01T%02u:30:00\","
 			       "\"fields\":{\"body\":{\"contentType\":\"text\",\"content\":\"\"}}}", n, n, n, n);
@@ -1593,7 +1705,10 @@ test_elsewhere(void)
 	daemon = start_daemon(home, daemon_path);
 	for (n = 0U; n < 20U; n++) {
 		(void)snprintf(names[n], sizeof(names[n]), "Changed%02u", n);
-		(void)snprintf(change, sizeof(change), "{\"op\":\"event_set\",\"id\":\"x%u\",\"set\":{\"subject\":\"%.15s\"}}", n, names[n]);
+		if (google != 0)
+			(void)snprintf(change, sizeof(change), "{\"op\":\"event_patch\",\"calendar\":\"user@example.com\",\"id\":\"x%u\",\"patch\":{\"summary\":\"%.15s\"}}", n, names[n]);
+		else
+			(void)snprintf(change, sizeof(change), "{\"op\":\"event_set\",\"id\":\"x%u\",\"set\":{\"subject\":\"%.15s\"}}", n, names[n]);
 		ctrl_post("/change", change);
 		sleep_ms(20);
 	}
@@ -1725,7 +1840,10 @@ test_writes(void)
 
 	printf("== test_writes\n");
 	home_new(home, sizeof(home));
-	load(MAIN_CALENDAR "," HOLIDAY_CALENDAR, SINGLE("s1", "Dentist", "2027-01-22", "15", ""), "");
+	if (google != 0)
+		load(GOOGLE_MAIN_CALENDAR "," GOOGLE_HOLIDAY_CALENDAR, GOOGLE_SINGLE("s1", "Dentist", "2027-01-22", "15", GOOGLE_MINE), "");
+	else
+		load(MAIN_CALENDAR "," HOLIDAY_CALENDAR, SINGLE("s1", "Dentist", "2027-01-22", "15", ""), "");
 	accountd = start_accountd(home);
 	daemon = start_daemon(home, old_daemon_path);
 	watch = watch_open(home);
@@ -1763,7 +1881,7 @@ test_writes(void)
 	app_edit(home, "Dentist", CE_REACH_ALL, NULL, "Dentist2", NULL, NULL, 0, &sent);
 	take(watch);
 	CHECK(wait_done(home, sent.uuid[0], 30000));
-	CHECK(data_count("patches") == 1U);
+	CHECK(write_count("patch", "patches") == 1U);
 
 	/* The build that only looks again: what waits is refused, not sent. */
 	stop_daemon(daemon);
@@ -1773,8 +1891,8 @@ test_writes(void)
 	daemon = start_daemon(home, old_daemon_path);
 	CHECK(wait_blocked(home, sent.uuid[0], "refused", 30000));
 	CHECK(wait_blocked(home, sent.uuid[1], "refused", 30000));
-	CHECK(data_count("patches") == 1U);
-	CHECK(data_count("bodies") == 0U);
+	CHECK(write_count("patch", "patches") == 1U);
+	CHECK(write_count("insert", "bodies") == 0U);
 	teardown(watch, accountd, daemon);
 }
 
@@ -1783,8 +1901,8 @@ main(
 	int argc,
 	char **argv)
 {
-	if (argc != 8) {
-		printf("usage: %s daemon old-daemon accountd work port control ca\n", argv[0]);
+	if (argc != 9) {
+		printf("usage: %s daemon old-daemon accountd work port control ca service\n", argv[0]);
 		return 2;
 	}
 	daemon_path = argv[1];
@@ -1794,17 +1912,21 @@ main(
 	server_port = (unsigned)atoi(argv[5]);
 	control_port = (unsigned)atoi(argv[6]);
 	ca_path = argv[7];
+	google = strcmp(argv[8], "google") == 0;
 	(void)signal(SIGPIPE, SIG_IGN);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
-	test_answers();
-	test_unknown();
-	test_declined();
+	if (google == 0) {
+		test_answers();
+		test_unknown();
+		test_declined();
+	}
 	test_road();
 	test_killed();
 	test_flaky();
 	test_elsewhere();
-	test_thousand();
+	if (google == 0)
+		test_thousand();
 	test_writes();
 
 	if (failures != 0) {

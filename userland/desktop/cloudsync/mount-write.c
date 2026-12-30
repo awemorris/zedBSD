@@ -65,7 +65,7 @@
 /* The last index of a name for bytes that could not go on under their own. */
 #define MOUNT_CONFLICT_MAX	99U
 
-/* Where a test kills the daemon inside a rename. */
+/* Where a test kills the daemon inside a rename, or holds it up inside an OPEN. */
 #ifdef CL_MOUNT_TEST_HOOKS
 extern void cl_mount_test_stop_hook(const char *tag);
 #define CL_MOUNT_STOP(tag)	cl_mount_test_stop_hook(tag)
@@ -908,6 +908,7 @@ cl_mount_truncate(
 	open_content->unused = 1;
 	open_content->ranges.whole = 1U;
 	cl_write_clear(&write);
+	CL_MOUNT_STOP("open_emptied");
 
 	/* Succeeded: the program writes a file of its own. */
 	return 0;
@@ -952,18 +953,13 @@ cl_mount_write_state(
 	int *open,
 	int *error)
 {
-	const struct cl_open *open_content;
 	const struct cl_settle *entry;
 
-	*open = 0;
 	*error = 0;
 	(void)pthread_mutex_lock(&mount->lock);
 
-	/* A content the kernel has not released yet. */
-	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next) {
-		if (open_content->file == file && open_content->released == 0)
-			*open = 1;
-	}
+	/* A content not released yet, or released with its last bytes still to come. */
+	*open = mount_holds_locked(mount, file);
 
 	/* The failure its settling keeps until a try succeeds. */
 	entry = mount_settle_find_locked(mount, file);
@@ -971,6 +967,45 @@ cl_mount_write_state(
 		*error = entry->error;
 
 	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/*
+ * Keeps every OPEN from taking a file until cl_mount_chosen, so that a write
+ * found closed stays closed while it is given up.  Taken before the account's
+ * lock.  EBUSY when an OPEN is still at work after that many milliseconds; -1
+ * waits for it.
+ */
+int
+cl_mount_choose(
+	struct cl_mount *mount,
+	int milliseconds)
+{
+	struct timespec until;
+	int error;
+
+	if (milliseconds < 0) {
+		(void)pthread_mutex_lock(&mount->choosing);
+		return 0;
+	}
+	(void)clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += milliseconds / 1000;
+	until.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
+	if (until.tv_nsec >= 1000000000L) {
+		until.tv_sec++;
+		until.tv_nsec -= 1000000000L;
+	}
+	error = pthread_mutex_timedlock(&mount->choosing, &until);
+	if (error == ETIMEDOUT)
+		return EBUSY;
+	return error;
+}
+
+/* Lets OPENs take files again. */
+void
+cl_mount_chosen(
+	struct cl_mount *mount)
+{
+	(void)pthread_mutex_unlock(&mount->choosing);
 }
 
 /*

@@ -130,6 +130,7 @@ static void view_header(struct mu_view *view, struct kl_ui *ui, const struct kl_
 static void view_song_row(const struct mu_view *view, const struct kl_style *style, size_t song, size_t place, const struct kl_rect *row, unsigned hit);
 static void view_bar(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_problem(const struct mu_view *view, const struct kl_style *style, int x, int baseline, int width);
+static void view_notice_show(struct mu_view *view, const char *words, uint64_t now_us);
 static unsigned view_round_button(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, uint32_t id, int cx, int cy, int radius, int filled, uint64_t now_us);
 static void view_glyph_play(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
 static void view_glyph_pause(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
@@ -605,7 +606,8 @@ mu_view_context(
 }
 
 /*
- * Shows a notice for a while (its words copied).
+ * Shows a notice for a while: the message, given in English, shown in the
+ * user's language.
  */
 void
 mu_view_notice(
@@ -613,10 +615,37 @@ mu_view_notice(
 	const char *message,
 	uint64_t now_us)
 {
-	/* The words and until when, told in the log as well (for the tests). */
-	(void)snprintf(view->notice, sizeof(view->notice), "%s", message);
-	view->notice_until = now_us + VIEW_NOTICE_US;
+	/* The translated words, and the English in the log (for the tests). */
+	view_notice_show(view, kl_tr(message), now_us);
 	mu_log("NOTICE text=%s", message);
+}
+
+/* Shows the notice that more than one dropped file could not be added. */
+void
+mu_view_notice_refused(
+	struct mu_view *view,
+	unsigned refused,
+	uint64_t now_us)
+{
+	char words[MU_MESSAGE_MAX];
+	char number[16];
+
+	/* The count in the translated sentence. */
+	(void)snprintf(number, sizeof(number), "%u", refused);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("{1} files could not be added."), number, (const char *)NULL);
+	view_notice_show(view, words, now_us);
+	mu_log("NOTICE text=%u files could not be added.", refused);
+}
+
+/* Copies a notice's words and says until when it shows. */
+static void
+view_notice_show(
+	struct mu_view *view,
+	const char *words,
+	uint64_t now_us)
+{
+	(void)snprintf(view->notice, sizeof(view->notice), "%s", words);
+	view->notice_until = now_us + VIEW_NOTICE_US;
 }
 
 /* Returns the card gap and corner radius for the current opaque or glass look. */
@@ -788,6 +817,7 @@ view_sidebar(
 	const struct kl_rect *area,
 	uint64_t now_us)
 {
+	const char *heading;
 	struct kl_rect field;
 	struct kl_rect list;
 	struct kl_rect edge;
@@ -808,7 +838,8 @@ view_sidebar(
 	}
 
 	/* The title. */
-	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, "Music", strlen("Music"), VIEW_TEXT_TITLE, 1, style->theme->text);
+	heading = kl_tr("Music");
+	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, heading, strlen(heading), VIEW_TEXT_TITLE, 1, style->theme->text);
 
 	/* Asked for with Ctrl+F: it takes the keyboard, and what is typed takes the place of its words. */
 	if (view->search_focus) {
@@ -823,7 +854,7 @@ view_sidebar(
 	field.y = area->y + 52;
 	field.width = area->width - 32;
 	field.height = 32;
-	changes = kl_field(ui, style, VIEW_ID_SEARCH, &field, &view->search, "Search");
+	changes = kl_field(ui, style, VIEW_ID_SEARCH, &field, &view->search, kl_tr("Search"));
 	if ((changes & KL_FIELD_CANCELLED) != 0U)
 		kl_field_set(&view->search, "");
 	if ((changes & (KL_FIELD_CHANGED | KL_FIELD_CANCELLED)) != 0U)
@@ -887,7 +918,8 @@ view_album_row(
 	struct mu_album *albums;
 	const char *title;
 	const char *artist;
-	char count_text[32];
+	char count_text[64];
+	char number[24];
 	size_t count;
 	size_t songs;
 	int side;
@@ -904,10 +936,9 @@ view_album_row(
 	albums = mu_albums(&count);
 	if (album < 0) {
 		(void)mu_songs(&songs);
-		(void)snprintf(count_text, sizeof(count_text), "%lu songs", (unsigned long)songs);
-		if (songs == 1U)
-			(void)snprintf(count_text, sizeof(count_text), "1 song");
-		title = "All Songs";
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)songs);
+		(void)kl_tr_format(count_text, sizeof(count_text), kl_trn("{1} song", "{1} songs", (unsigned long)songs), number, (const char *)NULL);
+		title = kl_tr("All Songs");
 		artist = count_text;
 	} else {
 		/* An album: its title and artist. */
@@ -929,6 +960,7 @@ view_content(
 	const struct kl_rect *area,
 	uint64_t now_us)
 {
+	const char *words;
 	size_t *indices;
 	struct kl_rect header;
 	struct kl_rect list;
@@ -949,15 +981,15 @@ view_content(
 
 	/* No songs at all. */
 	if (total == 0U) {
-		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, "Put m4a files in the Music folder to see them here.",
-		    strlen("Put m4a files in the Music folder to see them here."), VIEW_TEXT_NAME, 0, style->theme->text_faint);
+		words = kl_tr("Put songs in the Music folder to see them here.");
+		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, words, strlen(words), VIEW_TEXT_NAME, 0, style->theme->text_faint);
 		return;
 	}
 
 	/* None that match. */
 	if (count == 0U) {
-		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, "No songs match.", strlen("No songs match."), VIEW_TEXT_NAME, 0,
-		    style->theme->text_faint);
+		words = kl_tr("No songs match.");
+		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, words, strlen(words), VIEW_TEXT_NAME, 0, style->theme->text_faint);
 		return;
 	}
 
@@ -1018,7 +1050,10 @@ view_header(
 	struct kl_rect button;
 	const char *title;
 	const char *artist;
-	char summary[64];
+	char summary[128];
+	char number[24];
+	char length_number[24];
+	const char *play;
 	int64_t length_ms;
 	size_t total;
 	size_t index;
@@ -1034,13 +1069,13 @@ view_header(
 
 	/* The title and the artist: the album's, or All Songs (the search's words when there are some). */
 	albums = mu_albums(&total);
-	title = "All Songs";
+	title = kl_tr("All Songs");
 	artist = "";
 	if (view->album >= 0 && (size_t)view->album < total) {
 		title = albums[view->album].title;
 		artist = albums[view->album].artist;
 	} else if (view->search.length > 0U) {
-		title = "Search";
+		title = kl_tr("Search");
 		artist = view->search.text;
 	}
 
@@ -1050,10 +1085,9 @@ view_header(
 	for (index = 0; index < count; index++)
 		length_ms += songs[indices[index]].duration_ms;
 	minutes = (long)((length_ms + 59999) / 60000);
-	if (count == 1U)
-		(void)snprintf(summary, sizeof(summary), "1 song, %ld min", minutes);
-	else
-		(void)snprintf(summary, sizeof(summary), "%lu songs, %ld min", (unsigned long)count, minutes);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+	(void)snprintf(length_number, sizeof(length_number), "%ld", minutes);
+	(void)kl_tr_format(summary, sizeof(summary), kl_trn("{1} song, {2} min", "{1} songs, {2} min", (unsigned long)count), number, length_number, (const char *)NULL);
 
 	/* The words beside the cover. */
 	left = area->x + 24 + VIEW_COVER + 24;
@@ -1069,15 +1103,18 @@ view_header(
 	/* How many songs, under them. */
 	(void)kl_text_draw(style->text, style->canvas, left, baseline, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 
-	/* Play: the first song shown. */
+	/* Play: the first song shown (the button wider when its word is). */
+	play = kl_tr("Play");
 	button.x = left;
 	button.y = area->y + 120;
-	button.width = 96;
+	button.width = kl_button_width(style, play);
+	if (button.width < 96)
+		button.width = 96;
 	button.height = 30;
 	flags = KL_BUTTON_PRIMARY;
 	if (count == 0U)
 		flags |= KL_BUTTON_DISABLED;
-	clicked = kl_button(ui, style, VIEW_ID_PLAY_ALBUM, &button, "Play", flags);
+	clicked = kl_button(ui, style, VIEW_ID_PLAY_ALBUM, &button, play, flags);
 	if (clicked && count > 0U) {
 		/* The keyboard is not left on the button: Space then plays or pauses, not starts again. */
 		kl_ui_clear_focus(ui);
@@ -1293,7 +1330,7 @@ view_bar(
 
 	/* Nothing playing. */
 	if (view->playing < 0 || (size_t)view->playing >= count) {
-		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, "Not Playing", VIEW_TEXT_NAME, 0, track.x - 70 - left, style->theme->text_faint);
+		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, kl_tr("Not Playing"), VIEW_TEXT_NAME, 0, track.x - 70 - left, style->theme->text_faint);
 		return;
 	}
 
@@ -1324,7 +1361,7 @@ view_problem(
 	int y;
 
 	/* Each line's words, the spaces between two lines left out. */
-	rest = view->problem;
+	rest = kl_tr(view->problem);
 	count = 0;
 	while (rest[0] != '\0' && count < VIEW_PROBLEM_LINES) {
 		length = kl_text_break(style->text, rest, VIEW_TEXT_SMALL, 0, width);

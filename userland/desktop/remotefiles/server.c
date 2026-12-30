@@ -132,15 +132,21 @@ rf_server_open(
 	int64_t now_ms;
 	int error;
 
-	/* A time that is 0 where one is needed would make the connector spin. */
+	/* There must be a backend to call. */
 	if (options->backend == NULL)
 		return EINVAL;
+
+	/* A time of 0 where one is needed would make the connector spin. */
 	if (options->open_ms <= 0 ||
 	    options->retry_ms <= 0 ||
 	    options->silence_ms <= 0)
 		return EINVAL;
+
+	/* So would a probe or a wake with no time. */
 	if (options->probe_ms <= 0 || options->wake_ms <= 0)
 		return EINVAL;
+
+	/* The offline and grace times may be 0, but never less. */
 	if (options->offline_ms < 0 || options->grace_ms < 0)
 		return EINVAL;
 
@@ -216,6 +222,8 @@ rf_server_stop(
 	atomic_store(&server->given_up, 1);
 	for (turn = server->turns; turn != NULL; turn = turn->next)
 		atomic_store(&turn->given_up, 1);
+
+	/* Wakes everybody who waits, to see the stop. */
 	(void)pthread_cond_broadcast(&server->wake);
 
 	(void)pthread_mutex_unlock(&server->lock);
@@ -248,6 +256,17 @@ rf_server_close(
 }
 
 /*
+ * Gives the backend the server was opened with.
+ */
+const struct rf_backend *
+rf_server_backend(
+	const struct rf_server *server)
+{
+	/* The options never change after the server is opened. */
+	return server->options.backend;
+}
+
+/*
  * Waits for a connection while the grace lasts, and starts a call on it.
  */
 int
@@ -271,6 +290,7 @@ rf_server_enter(
 	deadline_ms = server_after_ms(now_ms, timeout_ms);
 	server_watch_clock(server);
 
+	/* Waits while a connection may still come, then starts the call. */
 	server->waiting++;
 	for (;;) {
 		/* A stopped server makes no more calls. */
@@ -326,6 +346,8 @@ rf_server_enter(
 		turn->next = server->turns;
 		if (server->turns != NULL)
 			server->turns->previous = turn;
+
+		/* The call is under way from here. */
 		server->turns = turn;
 		server->active++;
 		rf_call_begin(&turn->call, &turn->given_up, deadline_ms - now_ms, patience_ms);
@@ -361,8 +383,12 @@ rf_server_leave(
 		turn->previous->next = turn->next;
 	else
 		server->turns = turn->next;
+
+	/* The next one points back past it. */
 	if (turn->next != NULL)
 		turn->next->previous = turn->previous;
+
+	/* One call fewer is under way. */
 	server->active--;
 
 	/* Only what a call on the standing connection answered tells about it. */
@@ -430,6 +456,7 @@ rf_server_ready(
 	int silent;
 	int error;
 
+	/* Says whether a call may be made now. */
 	(void)pthread_mutex_lock(&server->lock);
 
 	server_watch_clock(server);
@@ -501,6 +528,8 @@ rf_server_retry(
 		server->probe_wanted = 1;
 	else
 		server->retry = 1;
+
+	/* Wakes the connector. */
 	(void)pthread_cond_broadcast(&server->wake);
 
 	(void)pthread_mutex_unlock(&server->lock);
@@ -516,6 +545,7 @@ rf_server_abilities(
 {
 	int connected_once;
 
+	/* Copies the last abilities the server told. */
 	(void)pthread_mutex_lock(&server->lock);
 
 	connected_once = server->connected_once;
@@ -668,6 +698,7 @@ server_main(
 
 	server = argument;
 
+	/* Connects and watches until told to stop. */
 	(void)pthread_mutex_lock(&server->lock);
 
 	for (;;) {
@@ -728,6 +759,7 @@ server_settle(
 	if (server->object != NULL)
 		return;
 
+	/* A retry tries at once and starts the waits over. */
 	now_ms = server_now_ms();
 	if (server->retry != 0) {
 		server->retry = 0;
@@ -740,6 +772,8 @@ server_settle(
 			server->phase_error = 0;
 			server->detail[0] = '\0';
 		}
+
+		/* Tells the waiters of the new try. */
 		(void)pthread_cond_broadcast(&server->wake);
 	}
 
@@ -802,6 +836,7 @@ server_without(
 		return;
 	}
 
+	/* Waits for the time of the next try. */
 	now_ms = server_now_ms();
 	if (now_ms < server->next_try_ms) {
 		/* Wakes early to turn a long loss into being offline. */
@@ -847,6 +882,8 @@ server_try(
 	if (server->stopping != 0) {
 		if (error == 0)
 			server_drop(server, object);
+
+		/* A stopping server keeps nothing. */
 		return;
 	}
 
@@ -934,6 +971,8 @@ server_failed(
 		server->wait_ms = server->wait_ms * 2;
 		if (server->wait_ms > longest_ms)
 			server->wait_ms = longest_ms;
+
+		/* The next try waits longer. */
 		break;
 	}
 
@@ -951,6 +990,7 @@ server_drop(
 
 	server->options.backend->stop(object);
 
+	/* Waits until no call uses the server. */
 	(void)pthread_mutex_lock(&server->lock);
 
 	while (server->active > 0)
@@ -1034,6 +1074,8 @@ server_probe(
 		server->timeouts = 0;
 		server_note_heard(server);
 	}
+
+	/* Wakes those who wait for a call to end. */
 	(void)pthread_cond_broadcast(&server->wake);
 }
 
@@ -1047,6 +1089,7 @@ server_watch(
 	void *object;
 	int state;
 
+	/* Waits a while, or until woken. */
 	before_ms = server_now_ms();
 	server_wait_until(server, server_after_ms(before_ms, SERVER_WATCH_MS));
 	if (server->stopping != 0)
@@ -1056,6 +1099,8 @@ server_watch(
 	after_ms = server_now_ms();
 	if (after_ms - before_ms > SERVER_SLEPT_MS)
 		server->probe_wanted = 1;
+
+	/* Looks for a jump of the clock too. */
 	server_watch_clock(server);
 	if (server->probe_wanted != 0 || server->lost != 0)
 		return;
@@ -1081,11 +1126,14 @@ server_watch_clock(
 {
 	int64_t offset_ms;
 
+	/* A wall clock that ran ahead of the monotonic one was asleep. */
 	offset_ms = server_offset_ms();
 	if (offset_ms - server->offset_ms > SERVER_JUMP_MS && server->object != NULL) {
 		server->probe_wanted = 1;
 		(void)pthread_cond_broadcast(&server->wake);
 	}
+
+	/* Remembers what was seen. */
 	server->offset_ms = offset_ms;
 }
 
@@ -1153,9 +1201,12 @@ server_silent_locked(
 	for (turn = server->turns; turn != NULL; turn = turn->next) {
 		if (turn->generation != server->generation || turn->patient != 0)
 			continue;
+
+		/* Keeps the oldest call. */
 		if (turn->started_ms < oldest_ms)
 			oldest_ms = turn->started_ms;
 	}
+
 	/* Nothing waited for is nothing to be silent about. */
 	if (oldest_ms == INT64_MAX)
 		return 0;
@@ -1165,6 +1216,8 @@ server_silent_locked(
 	since_ms = (int64_t)atomic_load(&server->heard_ms);
 	if (oldest_ms > since_ms)
 		since_ms = oldest_ms;
+
+	/* A silence begins that long after the last word. */
 	end_ms = server_after_ms(since_ms, server->options.silence_ms);
 
 	/* Not silent yet: tells when it will be. */

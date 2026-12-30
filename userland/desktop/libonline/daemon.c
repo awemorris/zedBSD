@@ -142,6 +142,7 @@ struct ol_worker {
 	int64_t broken_retry_mono;
 	char phase[12];
 	char error[33];
+	char reason[33];		/* why the kind cannot work with the account, "" when it said nothing; the worker thread's */
 	char round_apart_word[33];
 	int64_t last_sync_s;
 	uint32_t pending;
@@ -247,6 +248,14 @@ struct ol_daemon {
  */
 static volatile sig_atomic_t daemon_sig_write_fd = -1;
 
+/*
+ * What ol_daemon_tick_soon leaves for the main loop: the loop's wake pipe (-1
+ * while no loop runs) and whether a tick is asked for, under their lock.
+ */
+static pthread_mutex_t daemon_tick_lock = PTHREAD_MUTEX_INITIALIZER;
+static int daemon_tick_fd = -1;
+static int daemon_tick_asked;
+
 static int64_t daemon_scale_ms(int64_t ms, int64_t floor_ms);
 static int daemon_set_nonblock_cloexec(int fd);
 static void daemon_pipe_wake(int fd);
@@ -315,6 +324,7 @@ static int daemon_leave_forget_cb(void *context);
 static void daemon_leave_close_store_cb(void *context);
 static int daemon_leave_reopen_store_cb(void *context);
 static void daemon_evaluate_leaves(struct ol_daemon *d);
+static void daemon_worker_tell_broken(struct ol_worker *w, int error);
 static int daemon_worker_open_handles(struct ol_worker *w);
 static void daemon_worker_close_handles(struct ol_worker *w);
 static void *daemon_worker_thread(void *arg);
@@ -453,6 +463,9 @@ ol_daemon_main(
 	(void)pthread_sigmask(SIG_BLOCK, &block_set, &orig_set);
 
 	daemon_sig_write_fd = d.sig_pipe[1];
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_fd = d.worker_pipe[1];
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = daemon_sig_handler;
 	sigemptyset(&sa.sa_mask);
@@ -571,6 +584,14 @@ ol_daemon_main(
 			d.exit_code = 0;
 			break;
 		}
+
+		/* A tick another thread asked for is due now. */
+		(void)pthread_mutex_lock(&daemon_tick_lock);
+		if (daemon_tick_asked != 0) {
+			daemon_tick_asked = 0;
+			d.next_tick_ms = 0;
+		}
+		(void)pthread_mutex_unlock(&daemon_tick_lock);
 
 		/* Calls kind->tick when scheduled on the main thread. */
 		if (kind->tick != NULL && d.system != NULL &&
@@ -769,6 +790,9 @@ ol_daemon_main(
 	if (d.display != NULL)
 		wl_display_disconnect(d.display);
 	ol_control_server_close(d.control);
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_fd = -1;
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 	if (d.sig_pipe[0] >= 0)
 		(void)close(d.sig_pipe[0]);
 	if (d.sig_pipe[1] >= 0)
@@ -1019,6 +1043,19 @@ ol_worker_wake(
 }
 
 /*
+ * Keeps word as the reason the status gives when the begin or the round under
+ * way fails, on the worker's own thread.  It is forgotten when begin is called
+ * again.
+ */
+void
+ol_worker_reason(
+	struct ol_worker *worker,
+	const char *word)
+{
+	(void)snprintf(worker->reason, sizeof(worker->reason), "%s", word);
+}
+
+/*
  * Schedules run(system, context) to execute on the daemon's main loop thread.
  */
 void
@@ -1056,6 +1093,20 @@ ol_daemon_accounts_changed(
 
 	(void)pthread_mutex_unlock(&daemon->state_lock);
 	daemon_pipe_wake(daemon->worker_pipe[1]);
+}
+
+/*
+ * Has the running daemon call its tick at once, from any thread; without a
+ * running daemon the next one calls it in its first turn.
+ */
+void
+ol_daemon_tick_soon(
+	void)
+{
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_asked = 1;
+	daemon_pipe_wake(daemon_tick_fd);
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 }
 
 /*
@@ -3858,6 +3909,9 @@ daemon_worker_open_handles(
 	const struct ol_service *svc;
 	int error;
 
+	/* What stopped the opening before may be over. */
+	w->reason[0] = '\0';
+
 	if (w->db != NULL && w->queue != NULL && w->hold_ended != 0) {
 		w->broken = 0;
 		return 0;
@@ -4028,6 +4082,24 @@ daemon_worker_close_handles(
 	}
 }
 
+/* Shows worker w as broken, with the reason its kind gave, else what error says. */
+static void
+daemon_worker_tell_broken(
+	struct ol_worker *w,
+	int error)
+{
+	const char *word;
+
+	word = w->reason;
+	if (word[0] == '\0' && error == ENOTSUP)
+		word = "newer";
+
+	(void)pthread_mutex_lock(&w->daemon->state_lock);
+	(void)snprintf(w->phase, sizeof(w->phase), "broken");
+	(void)snprintf(w->error, sizeof(w->error), "%s", word);
+	(void)pthread_mutex_unlock(&w->daemon->state_lock);
+}
+
 /* Executes one account worker thread lifecycle: open -> loop -> end/close. */
 static void *
 daemon_worker_thread(
@@ -4042,10 +4114,7 @@ daemon_worker_thread(
 	now_ms = ol_clock_ms();
 
 	if (open_err != 0) {
-		(void)pthread_mutex_lock(&w->daemon->state_lock);
-		(void)snprintf(w->phase, sizeof(w->phase), "broken");
-		(void)snprintf(w->error, sizeof(w->error), "%s", open_err == ENOTSUP ? "newer" : "");
-		(void)pthread_mutex_unlock(&w->daemon->state_lock);
+		daemon_worker_tell_broken(w, open_err);
 		w->broken_retry_mono = now_ms + daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
 	} else {
 		(void)pthread_mutex_lock(&w->daemon->state_lock);
@@ -4100,6 +4169,11 @@ daemon_worker_thread(
 		}
 
 		if (do_sync == 0 && do_take == 0 && do_local_run == 0 && do_reopen == 0) {
+			/* A command put in since the last look is done before the wait. */
+			if (w->cmd_head != NULL) {
+				(void)pthread_mutex_unlock(&w->lock);
+				continue;
+			}
 			wake_mono = 0;
 			if (w->broken != 0) {
 				wake_mono = w->broken_retry_mono;
@@ -4135,10 +4209,7 @@ daemon_worker_thread(
 			open_err = daemon_worker_open_handles(w);
 			now_ms = ol_clock_ms();
 			if (open_err != 0) {
-				(void)pthread_mutex_lock(&w->daemon->state_lock);
-				(void)snprintf(w->phase, sizeof(w->phase), "broken");
-				(void)snprintf(w->error, sizeof(w->error), "%s", open_err == ENOTSUP ? "newer" : "");
-				(void)pthread_mutex_unlock(&w->daemon->state_lock);
+				daemon_worker_tell_broken(w, open_err);
 				w->broken_retry_mono = now_ms + daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
 				daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
 				continue;
@@ -4283,10 +4354,7 @@ daemon_worker_thread(
 					} else {
 						w->broken = 1;
 						w->broken_retry_mono = ol_clock_ms() + daemon_scale_ms(DAEMON_BROKEN_RETRY_MS, 100LL);
-						(void)pthread_mutex_lock(&w->daemon->state_lock);
-						(void)snprintf(w->phase, sizeof(w->phase), "broken");
-						w->error[0] = '\0';
-						(void)pthread_mutex_unlock(&w->daemon->state_lock);
+						daemon_worker_tell_broken(w, EIO);
 					}
 					daemon_post_simple_job(w->daemon, w, DAEMON_JOB_STATUS, 0U);
 					continue;
@@ -4874,6 +4942,7 @@ daemon_worker_exec_release(
 				opts.budget = w->daemon->kind->budget != NULL ? w->daemon->kind->budget(w->account.service) : 0U;
 				err = ol_session_open(&opts, &w->session);
 			}
+			w->reason[0] = '\0';
 			if (err == 0 && w->daemon->kind->begin != NULL)
 				err = w->daemon->kind->begin(w);
 			if (err == 0)
@@ -4898,7 +4967,7 @@ daemon_worker_exec_release(
 	(void)pthread_mutex_lock(&w->daemon->state_lock);
 	if (w->broken != 0) {
 		(void)snprintf(w->phase, sizeof(w->phase), "broken");
-		w->error[0] = '\0';
+		(void)snprintf(w->error, sizeof(w->error), "%s", w->reason);
 	} else if (w->has_forget != 0) {
 		(void)snprintf(w->phase, sizeof(w->phase), "held");
 		w->error[0] = '\0';

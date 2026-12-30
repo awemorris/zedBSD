@@ -15,8 +15,8 @@
  * damaged file still gives what it can.  A candidate's annotation (after
  * ";") is not shown, and a Lisp candidate ("(concat ...)") is skipped.
  * An annotation that is exactly 五段, 一段 or 形容詞 says how a verb's or an
- * adjective's candidate conjugates; any other annotation says nothing to
- * the engine.
+ * adjective's candidate conjugates, and サ変 that a noun is written for the
+ * forms of する alone; any other annotation says nothing to the engine.
  *
  * The system's own dictionary is one file of two parts (SKK-JISYO.ja):
  * the supplement, then the system dictionary from the comment line
@@ -593,6 +593,11 @@ dict_conjugation(
 	same = ja_bytes_equal(annotation, length, "形容詞", strlen("形容詞"));
 	if (same)
 		return JA_CONJUGATION_ADJECTIVE;
+
+	/* A noun written before the forms of する alone. */
+	same = ja_bytes_equal(annotation, length, "サ変", strlen("サ変"));
+	if (same)
+		return JA_CONJUGATION_SURU;
 
 	/* An annotation for the reader only. */
 	return JA_CONJUGATION_ANY;

@@ -46,9 +46,12 @@
 #include "bind/internal.h"
 #include "canvas/canvas-log.h"
 #include "net/net.h"
+#include "page/find.h"
+#include "page/find-text.h"
 #include "page/page.h"
 #include "paint/canvas-gpu.h"
 #include "paint/gpu.h"
+#include "storage/download.h"
 #include "storage/instance.h"
 #include "storage/queue.h"
 #include "view/authenticate.h"
@@ -90,6 +93,12 @@
 
 /* The longest a timer is waited for at once, in milliseconds. */
 #define VIEW_WAIT_MAX		60000.0
+
+/* The most UTF-16 units of words browser_view_find takes. */
+#define VIEW_FIND_UNITS_MAX	1024U
+
+/* The most places find_next moves in one round. */
+#define VIEW_FIND_STEPS_MAX	1000
 
 /* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
 #define VIEW_OVER_REST_NS	100000000U
@@ -173,11 +182,16 @@
 /* The longest code of a key (KeyboardEvent.code) whose keydown is kept for its release, with its NUL. */
 #define VIEW_KEY_CODE_MAX	32U
 
-/* How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it comes, or read whole at its end. */
+/*
+ * How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it
+ * comes, read whole at its end, a response whose first bytes tell whether it is saved, or one the downloads take.
+ */
 #define VIEW_ARRIVAL_AWAITED	0
 #define VIEW_ARRIVAL_HEAD	1
 #define VIEW_ARRIVAL_PARSING	2
 #define VIEW_ARRIVAL_WHOLE	3
+#define VIEW_ARRIVAL_SNIFF	4
+#define VIEW_ARRIVAL_SAVE	5
 
 /* How many bytes of a document tell whether it starts with a byte order mark. */
 #define VIEW_ARRIVAL_DECIDE	3U
@@ -439,6 +453,8 @@ struct browser_view {
 	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
+	/* How many times the view came to a new entry of its history (browser_view_visit). */
+	uint64_t visits;
 	layout_unit scroll_y;
 	/* How far the scroll moved with the content it shows, all its life (CSS pixels, browser_view_scroll_held). */
 	double scroll_held;
@@ -714,6 +730,8 @@ struct browser_view {
 	 */
 	struct wb_instance_blob *opened_blob;
 	int opening;
+	/* Set by view_load_blob when the Blob went to the downloads, so that view_open_page says the load became one. */
+	int blob_downloaded;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
 	char *arrived_headers;
 	size_t arrived_headers_length;
@@ -738,6 +756,13 @@ struct browser_view {
 	struct view_clipboard clipboard;
 	/* The distance the wheel has turned with Control held that is not a zoom step yet (on the thread that runs the page). */
 	double zoom_rest;
+	/*
+	 * What the search in the page looks for (browser_view_find), and the
+	 * page it last searched, compared only: a page shown anew is told of
+	 * again (on the thread that runs the page).
+	 */
+	struct page_find_ask find;
+	const struct page *find_page;
 	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
@@ -784,6 +809,9 @@ static const struct view_key_name view_key_names[] = {
 /* What the console is told of a page a form's POST brought, which is not sent again. */
 static const char view_resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 
+/* What the console says of a download the sandbox of the page refuses. */
+static const char view_download_refused[] = "a download was refused: the frame is sandboxed without 'allow-downloads'";
+
 /*
  * The names of a navigation's marks in browser_view_stats, in the order of
  * enum view_mark.  The strings are static: the program holds the pointers.
@@ -809,7 +837,8 @@ static uint64_t view_clock(void);
 static double view_since(uint64_t epoch);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_warn_insecure_post(struct browser_view *view, const char *initiator, const char *path);
-static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason);
+static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason, int *download);
+static void view_download(struct browser_view *view, const struct net_response *response, const char *url, struct wb_buffer *body);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_script_navigation(struct browser_view *view);
 static void view_history_go(struct browser_view *view, int entries);
@@ -871,8 +900,15 @@ static int view_start_load(struct browser_view *view, const char *path, int step
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
 static void view_document_none(struct browser_view *view, int error, const char *reason);
+static void view_document_downloaded(struct browser_view *view);
+static char *view_document_drop(struct browser_view *view);
 static void view_form_stopped(struct browser_view *view, const char *rules, const char *stopped);
 static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
+static int view_arrival_saved(const struct browser_view *view, const struct net_progress *progress, int attachment);
+static int view_downloads_sandboxed(const struct browser_view *view);
+static int view_arrival_keep(struct browser_view *view, const struct net_progress *progress);
+static void view_arrival_sniff(struct browser_view *view);
+static void view_arrival_download(struct browser_view *view, struct net_request *request);
 static void view_arrival_start(struct browser_view *view);
 static void view_arrival_grow(struct browser_view *view, const unsigned char *bytes, size_t length);
 static void view_arrival_finish(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -940,8 +976,12 @@ static void view_authenticator_cancel(void *context, struct bind_window *window,
 static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
 static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
 static void view_zoom_tell(struct browser_view *view, int step);
+static void view_library_tell(struct browser_view *view, int what);
+static int view_find_of_key(const char *key, uint32_t modifiers);
+static void view_find_ask(struct browser_view *view, int step);
 static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
+static int view_library_of_key(const char *key, uint32_t modifiers);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
 static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
@@ -949,6 +989,8 @@ static int view_drag_start(void *context, struct page *page, const struct bind_c
 static void view_drag_forget(struct browser_view *view);
 static int view_offer_valid(const struct browser_drop *drop);
 static void view_drag_round(struct browser_view *view);
+static int view_find_words(const char *text, struct wb_units *units);
+static void view_find_round(struct browser_view *view);
 static int view_offer_types(struct browser_view *view, const struct browser_drop *drop);
 static int view_offer_forms(struct browser_view *view, const struct browser_drop *drop);
 static const struct browser_clipboard_item *view_offer_find(const struct browser_drop *drop, const char *type);
@@ -1379,6 +1421,9 @@ browser_view_destroy(
 	free(view->pending_referrer);
 	free(view->pending_rules);
 
+	/* The words the search in the page looked for. */
+	wb_units_release(&view->find.words);
+
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
 		view_frames_close(view_front_frames(view->front));
@@ -1419,12 +1464,12 @@ view_end_loader(
 	/* The frames' own requests are the loader's now. */
 	view_take_left(view, &view->left);
 
-	/* The loader with the requests to the instance's drain, or ended here. */
+	/* The loader with the requests to the instance's drain, to the downloads that go on it, or ended here. */
 	if (view->loader != NULL) {
 		error = ENOENT;
 		if (view->left.first != NULL && !view->instance->is_default)
 			error = view_drain_take(view->instance->drain, view->loader, &view->left);
-		if (error != 0)
+		if (error != 0 && !wb_downloads_keep_loader(view->instance->downloads, view->loader))
 			page_net_destroy(view->loader);
 		view->loader = NULL;
 	}
@@ -1937,6 +1982,26 @@ browser_view_load_progress(
 	return -1;
 }
 
+/*
+ * Reports the number of the entry of the history the view came to.
+ */
+uint64_t
+browser_view_visit(
+	const struct browser_view *view)
+{
+	int windowed;
+	const struct view_snapshot *shown;
+
+	/* A view of its own threads: the state it published. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		shown = view_front_snapshot(view);
+		return shown->visits;
+	}
+
+	return view->visits;
+}
+
 /* Stops the page being fetched, if any (the load callback hears BROWSER_LOAD_STOPPED). */
 void
 browser_view_stop(
@@ -2358,6 +2423,15 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* The search in the page, which goes on while the view is seen; a page shown anew has its first round at once. */
+	if (!view->hidden) {
+		media = page_find_timeout(view->page, &view->find);
+		if (view->find.on && view->page != view->find_page)
+			media = 0;
+		if (media >= 0 && (timeout < 0 || media < timeout))
+			timeout = media;
+	}
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(view->scene);
 	if (media >= 0 && (timeout < 0 || media < timeout))
@@ -2672,6 +2746,11 @@ view_process_round(
 	 */
 	if (view->page->document->generation != view->title_generation)
 		view_update_title(view);
+	if (view->page == NULL)
+		return;
+
+	/* The search in the page goes on over the page as the scripts left it. */
+	view_find_round(view);
 	if (view->page == NULL)
 		return;
 
@@ -5311,6 +5390,144 @@ browser_view_focus_field(
 		return error;
 
 	/* Succeeded: the control has the focus. */
+	return 0;
+}
+
+/*
+ * Looks for words in the page shown, its shadow trees and the frames of its
+ * own agent: the search goes on in browser_view_process, and find_told tells
+ * what it finds.  Reports 0, EINVAL without text, E2BIG for too long words,
+ * or ENOMEM.
+ */
+int
+browser_view_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct wb_units words;
+	int windowed;
+	int error;
+
+	/* The words as units, checked before anything changes. */
+	error = view_find_words(text, &words);
+	if (error != 0)
+		return error;
+
+	/* A view of its own threads: the program's thread queues them. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		wb_units_release(&words);
+		error = view_front_find(view, text, flags);
+		return error;
+	}
+
+	/* The new words take the place of the old ones. */
+	wb_units_release(&view->find.words);
+	view->find.words = words;
+	view->find.flags = 0;
+	if ((flags & BROWSER_FIND_MATCH_CASE) != 0U)
+		view->find.flags = FIND_TEXT_AS_TYPED;
+	view->find.on = 1;
+	view->find.serial++;
+	view->find.steps = 0;
+	view->find.reveal = 1;
+	view->find_page = view->page;
+
+	/* Succeeded: the search goes on at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search of browser_view_find, when there is one.  Reports 0 or an
+ * errno value.
+ */
+int
+browser_view_find_end(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_end(view);
+		return error;
+	}
+
+	/* The pages let their copies go at the next round. */
+	view->find.on = 0;
+	view->find.serial++;
+
+	/* Succeeded: nothing more is looked for. */
+	return 0;
+}
+
+/*
+ * Marks the next place the search found, or the one before (backward
+ * nonzero), at the next round.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_next(view, backward);
+		return error;
+	}
+
+	/* Without a search nothing happens; many steps asked before a round are held to a number. */
+	if (!view->find.on)
+		return 0;
+	if (backward && view->find.steps > -VIEW_FIND_STEPS_MAX)
+		view->find.steps--;
+	else if (!backward && view->find.steps < VIEW_FIND_STEPS_MAX)
+		view->find.steps++;
+
+	/* Succeeded: the mark moves at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search, making the place marked the document's selection when
+ * there is one.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_select(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_select(view);
+		return error;
+	}
+
+	/* Without a search nothing happens. */
+	if (!view->find.on)
+		return 0;
+	error = 0;
+	if (view->page != NULL)
+		error = page_find_select(view->page);
+
+	/* The search ends, and the selection is shown. */
+	view->find.on = 0;
+	view->find.serial++;
+	view_changed(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is selected. */
 	return 0;
 }
 
@@ -8199,6 +8416,7 @@ view_fill_snapshot(
 	/* The history, the load, the scroll and the document. */
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
+	snapshot->visits = view->visits;
 	view_history_reach(view, &snapshot->reach);
 	snapshot->resubmits = 0;
 	if (view->callbacks.resubmit != NULL && view->history_index < view->history_count && view->history_post[view->history_index].post != NULL)
@@ -8754,12 +8972,17 @@ view_open_page(
 	}
 
 	view_opener_publish(view, loaded);
+	view->blob_downloaded = 0;
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
 	else
 		error = page_load_location(loaded, path);
 	if (error != 0) {
-		view_failed(view, path, error, page_failure_reason(loaded));
+		/* A load that became a download is no failure. */
+		if (view->blob_downloaded && view->callbacks.load != NULL)
+			view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+		else if (!view->blob_downloaded)
+			view_failed(view, path, error, page_failure_reason(loaded));
 		page_destroy(loaded);
 		return error;
 	}
@@ -8793,6 +9016,7 @@ view_load_blob(
 	const char *reason;
 	int referrer_policy;
 	int usable;
+	int download;
 	int error;
 
 	/* The Blob's bytes and type, from the page shown's tables. */
@@ -8839,8 +9063,15 @@ view_load_blob(
 	/* A Blob with no type is text, whatever it holds; one that is no document leaves the page shown. */
 	if (error == 0 && response.content_type.length == 0)
 		error = wb_buffer_append_string(&response.content_type, "text/plain");
+	download = 0;
 	if (error == 0)
-		error = view_keeps_page(view, &response, location, &reason);
+		error = view_keeps_page(view, &response, location, &reason, &download);
+
+	/* A file to save: the downloads take its bytes, and view_open_page says the load became one. */
+	if (download) {
+		view_download(view, &response, location, &response.body);
+		view->blob_downloaded = 1;
+	}
 
 	/* The policies. */
 	if (error == 0 && opened != NULL)
@@ -9475,6 +9706,7 @@ view_show_page(
 		view->history_referrer[view->history_count] = referrer_copy;
 		view->history_index = view->history_count;
 		view->history_count++;
+		view->visits++;
 	} else if (step == VIEW_STEP_REPLACE) {
 		/* The replaced step takes the new location; the steps after it stay, and so does a page kept for another step. */
 		for (index = view->kept_count; index > 0; index--) {
@@ -9486,6 +9718,9 @@ view_show_page(
 		view->history[history_index] = history_copy;
 		view->history_referrer[history_index] = referrer_copy;
 		view->history_index = history_index;
+		/* A reload in its place is no new entry. */
+		if (!page->history_reloaded)
+			view->visits++;
 	} else {
 		/* Publishes the destination only after its page has replaced the old one, at the location it arrived at. */
 		free(view->history[history_index]);
@@ -9716,6 +9951,7 @@ view_document_arrived(
 	char *rules;
 	int nosniff;
 	int kept;
+	int download;
 	int told;
 	int error;
 
@@ -9787,7 +10023,17 @@ view_document_arrived(
 
 	/* A response that brings no document leaves the page shown, and the history, and the load stops. */
 	reason = "";
-	kept = view_keeps_page(view, response, url, &reason);
+	kept = view_keeps_page(view, response, url, &reason, &download);
+
+	/* A file to save: its bytes go to the instance's downloads, taken without a copy. */
+	if (download) {
+		wb_buffer_init(&body);
+		net_request_take_body(request, &body);
+		view_download(view, response, url, &body);
+		wb_buffer_release(&body);
+		view_document_downloaded(view);
+		return;
+	}
 	if (kept != 0) {
 		view_document_none(view, kept, reason);
 		return;
@@ -9870,12 +10116,7 @@ view_document_none(
 	char *path;
 
 	/* Nothing read of it as it came goes on. */
-	view_prefetch_clear(view);
-	view_parse_discard(view);
-	path = view->pending_path;
-	view->pending_path = NULL;
-	free(view->pending_referrer);
-	view->pending_referrer = NULL;
+	path = view_document_drop(view);
 
 	/* With no page to leave shown (a view's first), the load says why the view shows none. */
 	if (view->page == NULL)
@@ -9883,6 +10124,41 @@ view_document_none(
 	else if (view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
 	free(path);
+}
+
+/* Ends a load that became a download: the page shown and the history stay, with or without a page to show. */
+static void
+view_document_downloaded(
+	struct browser_view *view)
+{
+	char *path;
+
+	/* Nothing read of it as it came goes on. */
+	path = view_document_drop(view);
+
+	/* Says the load became a download. */
+	if (view->callbacks.load != NULL)
+		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+	free(path);
+}
+
+/* Lets go of what a load that brings no document kept, and gives its location, which the caller frees. */
+static char *
+view_document_drop(
+	struct browser_view *view)
+{
+	char *path;
+
+	/* What was parsed of it as it came, and its location and referrer. */
+	view_prefetch_clear(view);
+	view_parse_discard(view);
+	path = view->pending_path;
+	view->pending_path = NULL;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
+
+	/* The location the load was of. */
+	return path;
 }
 
 /*
@@ -9934,29 +10210,36 @@ view_document_progress(
 	net_progress_init(&progress);
 	net_request_take_progress(request, &progress);
 
-	/* The head decides whether it may be read as it comes. */
+	/* The head decides whether it may be read as it comes, or is saved. */
 	if (progress.head && view->arrival == VIEW_ARRIVAL_AWAITED)
 		view_arrival_head(view, request, &progress);
 
-	/* Its bytes wait until the first three tell the encoding, then go to the page that parses them. */
-	if (view->arrival == VIEW_ARRIVAL_HEAD && progress.bytes.length != 0) {
+	/* Its bytes wait until they tell the encoding or the type, then go to the page that parses them. */
+	if (view->arrival == VIEW_ARRIVAL_PARSING) {
+		if (progress.bytes.length != 0)
+			view_arrival_grow(view, progress.bytes.data, progress.bytes.length);
+	} else if (view->arrival != VIEW_ARRIVAL_AWAITED && view->arrival != VIEW_ARRIVAL_WHOLE && progress.bytes.length != 0) {
 		error = wb_buffer_append(&view->arriving, progress.bytes.data, progress.bytes.length);
 		if (error != 0)
 			view->arrival = VIEW_ARRIVAL_WHOLE;
 		if (view->arrival == VIEW_ARRIVAL_HEAD && view->arriving.length >= VIEW_ARRIVAL_DECIDE)
 			view_arrival_start(view);
-	} else if (view->arrival == VIEW_ARRIVAL_PARSING && progress.bytes.length != 0) {
-		view_arrival_grow(view, progress.bytes.data, progress.bytes.length);
+		if (view->arrival == VIEW_ARRIVAL_SNIFF && view->arriving.length >= PAGE_DOCUMENT_SNIFF_BYTES)
+			view_arrival_sniff(view);
 	}
 
 	/* The progress has been taken. */
 	net_progress_release(&progress);
+
+	/* A response to save goes to the downloads, which may end this load: nothing of it is looked at after. */
+	if (view->arrival == VIEW_ARRIVAL_SAVE)
+		view_arrival_download(view, request);
 }
 
 /*
  * Keeps what the head of the document's response says, when the document may
- * be read as it comes: an HTML one of status 200 that is shown (not saved as
- * an attachment).  Any other is read whole.
+ * be read as it comes (an HTML one of status 200 that is shown) or may be
+ * saved (a successful one with a download folder).  Any other is read whole.
  */
 static void
 view_arrival_head(
@@ -9969,37 +10252,37 @@ view_arrival_head(
 	size_t length;
 	int no_store;
 	int attachment;
+	int saved;
 	int error;
 
 	/* Read whole unless all of what follows holds. */
 	view->arrival = VIEW_ARRIVAL_WHOLE;
-	if (progress->status != 200)
-		return;
-
-	/* An HTML document to be shown. */
 	headers = (const char *)progress->headers.data;
 	length = progress->headers.length;
 	error = net_http_header_facts(headers, length, &view->arriving_mime, &no_store);
+	if (error != 0)
+		return;
 	attachment = page_policy_attachment(headers, length);
-	if (error != 0 || attachment || view->arriving_mime.length == 0)
+
+	/* A response to save, or one whose first bytes tell whether it is one, is decided as it comes. */
+	saved = view_arrival_saved(view, progress, attachment);
+	if (saved != VIEW_ARRIVAL_WHOLE) {
+		error = view_arrival_keep(view, progress);
+		if (error == 0)
+			view->arrival = saved;
+		return;
+	}
+
+	/* An HTML document to be shown. */
+	if (progress->status != 200 || attachment || view->arriving_mime.length == 0)
 		return;
 	error = page_document_content(wb_buffer_string(&view->arriving_mime), view->arriving_mime.length, &content);
 	if (error != 0 || content != DOM_CONTENT_HTML)
 		return;
 
 	/* The facts of the response, kept as view_document_arrived keeps them. */
-	free(view->arrived_headers);
-	view->arrived_headers = NULL;
-	view->arrived_headers_length = 0;
-	if (length != 0) {
-		view->arrived_headers = malloc(length);
-		if (view->arrived_headers == NULL)
-			return;
-		memcpy(view->arrived_headers, headers, length);
-		view->arrived_headers_length = length;
-	}
-	view->arriving_url = strdup(wb_buffer_string(&progress->url));
-	if (view->arriving_url == NULL)
+	error = view_arrival_keep(view, progress);
+	if (error != 0)
 		return;
 	view->arrived_timing = progress->timing;
 	view->arrived_no_store = no_store;
@@ -10012,6 +10295,156 @@ view_arrival_head(
 
 	/* The bytes that follow tell the rest. */
 	view->arrival = VIEW_ARRIVAL_HEAD;
+}
+
+/*
+ * How a response is taken by its head, as view_keeps_page takes it at its end:
+ * VIEW_ARRIVAL_SAVE for a file to save, VIEW_ARRIVAL_SNIFF when its first
+ * bytes tell, VIEW_ARRIVAL_WHOLE for a document or what is not saved.
+ */
+static int
+view_arrival_saved(
+	const struct browser_view *view,
+	const struct net_progress *progress,
+	int attachment)
+{
+	struct page_document_choice choice;
+	const char *mime;
+	size_t mime_length;
+	int nosniff;
+	int sniffs;
+	int sandboxed;
+
+	/* Only a successful response with a body is saved, only with a folder, and not where the sandbox refuses it. */
+	sandboxed = view_downloads_sandboxed(view);
+	if (view->instance->downloads == NULL || sandboxed)
+		return VIEW_ARRIVAL_WHOLE;
+	if (progress->status < 200 || progress->status > 299 || progress->status == 204 || progress->status == 205)
+		return VIEW_ARRIVAL_WHOLE;
+
+	/* An attachment is saved whatever its type. */
+	if (attachment)
+		return VIEW_ARRIVAL_SAVE;
+
+	/* A type the declaration does not tell is told by the first bytes. */
+	mime = wb_buffer_string(&view->arriving_mime);
+	mime_length = view->arriving_mime.length;
+	nosniff = page_policy_nosniff((const char *)progress->headers.data, progress->headers.length);
+	sniffs = page_document_sniffs(mime, mime_length, nosniff);
+	if (sniffs)
+		return VIEW_ARRIVAL_SNIFF;
+
+	/* A type the view shows is a document; another is a file to save. */
+	page_document_choose(mime, mime_length, nosniff, NULL, 0, &choice);
+	if (choice.shown || choice.pdf)
+		return VIEW_ARRIVAL_WHOLE;
+
+	/* Succeeded: it is saved. */
+	return VIEW_ARRIVAL_SAVE;
+}
+
+/* Keeps a response's header lines and URL; returns 0, or ENOMEM with neither kept. */
+static int
+view_arrival_keep(
+	struct browser_view *view,
+	const struct net_progress *progress)
+{
+	size_t length;
+
+	/* The header lines. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	length = progress->headers.length;
+	if (length != 0) {
+		view->arrived_headers = malloc(length);
+		if (view->arrived_headers == NULL)
+			return ENOMEM;
+		memcpy(view->arrived_headers, progress->headers.data, length);
+		view->arrived_headers_length = length;
+	}
+
+	/* The URL the response came from. */
+	free(view->arriving_url);
+	view->arriving_url = strdup(wb_buffer_string(&progress->url));
+	if (view->arriving_url == NULL)
+		return ENOMEM;
+
+	/* Succeeded: both are kept. */
+	return 0;
+}
+
+/* Decides by the bytes that came whether a response whose type they tell is saved; a document is read whole. */
+static void
+view_arrival_sniff(
+	struct browser_view *view)
+{
+	struct page_document_choice choice;
+	int nosniff;
+
+	/* The type the declaration and the bytes give. */
+	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
+	page_document_choose(wb_buffer_string(&view->arriving_mime), view->arriving_mime.length, nosniff, view->arriving.data, view->arriving.length, &choice);
+	if (!choice.shown && !choice.pdf) {
+		view->arrival = VIEW_ARRIVAL_SAVE;
+		return;
+	}
+
+	/* A document: what was kept of it goes, and it is read at its end. */
+	view->arrival = VIEW_ARRIVAL_WHOLE;
+	wb_buffer_release(&view->arriving);
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+}
+
+/*
+ * Hands the response still coming to the instance's downloads, which write it
+ * as it comes: the load became a download, and the page shown stays.  When
+ * they cannot take it, it is read whole and saved at its end.
+ */
+static void
+view_arrival_download(
+	struct browser_view *view,
+	struct net_request *request)
+{
+	struct wb_download_source source;
+	uint64_t total;
+	char *rules;
+	int told;
+	int error;
+
+	/* What the name is made from. */
+	memset(&source, 0, sizeof(source));
+	source.headers = view->arrived_headers;
+	source.headers_length = view->arrived_headers_length;
+	source.url = view->arriving_url;
+	source.type = wb_buffer_string(&view->arriving_mime);
+	source.type_length = view->arriving_mime.length;
+	total = page_download_total(view->arrived_headers, view->arrived_headers_length);
+
+	/* The request and what came of it are the downloads'. */
+	error = wb_downloads_take(view->instance->downloads, &source, request, &view->arriving, total);
+	if (error != 0) {
+		view->arrival = VIEW_ARRIVAL_WHOLE;
+		wb_buffer_release(&view->arriving);
+		return;
+	}
+	view->pending = NULL;
+
+	/* A policy that only reports is told of where a redirect ended, as at an arrival's end. */
+	rules = view->pending_rules;
+	view->pending_rules = NULL;
+	if (rules != NULL && view->page != NULL)
+		(void)bind_csp_form_redirected(view->page->windows, rules, view->arriving_url, &told);
+	free(rules);
+
+	/* Nothing of it is kept here, and the load ends. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	view_arrival_reset(view);
+	view_document_downloaded(view);
 }
 
 /*
@@ -13127,6 +13560,61 @@ view_drag_round(
 	view_changed(view);
 }
 
+/* Turns the words of browser_view_find into UTF-16 units, refusing no text and too many of them. */
+static int
+view_find_words(
+	const char *text,
+	struct wb_units *units)
+{
+	int error;
+
+	wb_units_init(units);
+	if (text == NULL)
+		return EINVAL;
+	error = wb_utf8_to_units((const unsigned char *)text, strlen(text), units);
+	if (error != 0) {
+		wb_units_release(units);
+		return error;
+	}
+	if (units->length > VIEW_FIND_UNITS_MAX) {
+		wb_units_release(units);
+		return E2BIG;
+	}
+
+	/* Succeeded: the units are the caller's. */
+	return 0;
+}
+
+/* Does a round of the search in the page and tells the program what it found; a view not seen is not searched. */
+static void
+view_find_round(
+	struct browser_view *view)
+{
+	struct browser_find found;
+	void *phase;
+	int told;
+
+	/* Nothing is looked for, and nothing of a search is left in the page. */
+	if (view->hidden || (!view->find.on && view->page->find == NULL))
+		return;
+
+	/* A page shown anew, also one the history kept, is searched anew and marked from what it shows, without moving it. */
+	if (view->find.on && view->page != view->find_page) {
+		page_find_release(view->page);
+		view->find.serial++;
+		view->find.steps = 0;
+		view->find.reveal = 0;
+		view->find_page = view->page;
+	}
+
+	/* The page's text is read and searched, as a unit of the page's own. */
+	phase = view_front_unit_begin(view, 1);
+	told = page_find_round(view->page, &view->find, &found);
+	view_front_unit_end(phase);
+	if (told && view->callbacks.find_told != NULL)
+		view->callbacks.find_told(view->callbacks.context, view, &found);
+}
+
 /* Tells whether the lists of a drag from outside are there, with their names. */
 static int
 view_offer_valid(
@@ -15260,8 +15748,10 @@ view_history_take(
 		return 0;
 	view->history_entries[view->history_index] = bind_window_history_own(view->page->window);
 
-	/* A push ends the steps after this one. */
+	/* A push is a new entry and ends the steps after this one. */
 	pushed = bind_take_history_pushed(view->page->window);
+	if (pushed)
+		view->visits++;
 	if (!pushed || view->history_index + 1U >= view->history_count)
 		return 0;
 	view_history_truncate(view);
@@ -15543,7 +16033,8 @@ view_warn_insecure_post(
 /*
  * Tells whether a top-level document's response brings no document to show: 204
  * and 205 say there is none, and an attachment, or a type the view cannot show,
- * is a file to save, which the view cannot do yet (the console says so).
+ * is a file to save.  *download is 1 when the instance saves it (a successful
+ * response and a download folder), else the console says it is not saved.
  * Returns 0 for a document, else an errno value, and *reason the text that says
  * why.
  */
@@ -15552,7 +16043,8 @@ view_keeps_page(
 	struct browser_view *view,
 	const struct net_response *response,
 	const char *url,
-	const char **reason)
+	const char **reason,
+	int *download)
 {
 	struct page_document_choice choice;
 	struct wb_buffer origin;
@@ -15560,7 +16052,11 @@ view_keeps_page(
 	struct net_url parts;
 	int attachment;
 	int nosniff;
+	int sandboxed;
 	int error;
+
+	/* Nothing is saved until the response turns out to be a file to save. */
+	*download = 0;
 
 	/* No content. */
 	if (response->status == 204 || response->status == 205) {
@@ -15575,6 +16071,19 @@ view_keeps_page(
 		page_document_choose(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, &choice);
 		if (choice.shown || choice.pdf)
 			return 0;
+	}
+
+	/* A successful response the instance saves; an error page is no file to save.  A sandbox may keep it from being one. */
+	if (response->status >= 200 && response->status <= 299 && view->instance->downloads != NULL) {
+		sandboxed = view_downloads_sandboxed(view);
+		if (sandboxed) {
+			view_console(view, 1, view_download_refused, sizeof(view_download_refused) - 1);
+			*reason = "The page's sandbox does not allow downloads.";
+			return ECANCELED;
+		}
+		*reason = "";
+		*download = 1;
+		return ECANCELED;
 	}
 
 	/* A download, which is not made.  Only the origin of its URL is told, not its path or query, which may be private. */
@@ -15599,6 +16108,62 @@ view_keeps_page(
 	if (attachment)
 		*reason = "Downloads are not supported yet.";
 	return ENOTSUP;
+}
+
+/*
+ * Tells whether the sandbox of the document shown (or the one a window opened for a page's request is born in) keeps
+ * the view from saving a file.
+ */
+static int
+view_downloads_sandboxed(
+	const struct browser_view *view)
+{
+	unsigned flags;
+
+	/* The flags of both. */
+	flags = view->open_sandbox;
+	if (view->page != NULL && view->page->window != NULL)
+		flags |= view->page->window->sandbox;
+	return (flags & BIND_SANDBOX_DOWNLOADS) != 0U;
+}
+
+/* Gives a file to save to the instance's downloads, which take its bytes over. */
+static void
+view_download(
+	struct browser_view *view,
+	const struct net_response *response,
+	const char *url,
+	struct wb_buffer *body)
+{
+	struct wb_download_source source;
+	struct wb_buffer line;
+	int error;
+	int failure;
+
+	/* What the name is made from. */
+	memset(&source, 0, sizeof(source));
+	source.headers = (const char *)response->headers.data;
+	source.headers_length = response->headers.length;
+	source.url = url;
+	source.type = wb_buffer_string(&response->content_type);
+	source.type_length = response->content_type.length;
+
+	/* A response that did not come whole is not saved. */
+	failure = 0;
+	if (response->cut)
+		failure = ECONNABORTED;
+
+	/* Hands the bytes over. */
+	error = wb_downloads_add(view->instance->downloads, &source, body, failure);
+	if (error == 0)
+		return;
+
+	/* A download that could not even be listed is told on the console. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "The file could not be saved: %s", wb_os_error_text(error));
+	if (error == 0)
+		view_console(view, 1, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
 }
 
 /* Tells whether a link's href is a javascript: URL. */
@@ -15817,18 +16382,30 @@ view_key_default(
 	return 0;
 }
 
-/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping and the zoom (VIEW_HISTORY_NONE for every other). */
+/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping, the zoom and the search (VIEW_HISTORY_NONE for every other). */
 int
 view_history_of_key(
 	const char *key,
 	uint32_t modifiers)
 {
 	int zoom;
+	int library;
+	int find;
 
 	/* Control with the plus, the minus or the zero asks for the page larger, smaller or at its own size. */
 	zoom = view_zoom_of_key(key, modifiers);
 	if (zoom != VIEW_HISTORY_NONE)
 		return zoom;
+
+	/* Control with H, D, and with Shift O or B, asks for the program's history and bookmarks. */
+	library = view_library_of_key(key, modifiers);
+	if (library != VIEW_HISTORY_NONE)
+		return library;
+
+	/* Control with F and G, and F3, ask for the search in the page. */
+	find = view_find_of_key(key, modifiers);
+	if (find != VIEW_HISTORY_NONE)
+		return find;
 
 	/* The keys of the history alone, the arrows with Alt and R with Control. */
 	switch (view_key_named(key)) {
@@ -15878,6 +16455,20 @@ view_history_do(
 		view_zoom_tell(view, -1);
 	else if (action == VIEW_ZOOM_NONE)
 		view_zoom_tell(view, 0);
+	else if (action == VIEW_LIBRARY_HISTORY)
+		view_library_tell(view, BROWSER_LIBRARY_HISTORY);
+	else if (action == VIEW_LIBRARY_ADD)
+		view_library_tell(view, BROWSER_LIBRARY_ADD);
+	else if (action == VIEW_LIBRARY_BOOKMARKS)
+		view_library_tell(view, BROWSER_LIBRARY_BOOKMARKS);
+	else if (action == VIEW_LIBRARY_BAR)
+		view_library_tell(view, BROWSER_LIBRARY_BAR);
+	else if (action == VIEW_FIND_OPEN)
+		view_find_ask(view, 0);
+	else if (action == VIEW_FIND_NEXT)
+		view_find_ask(view, 1);
+	else if (action == VIEW_FIND_PREVIOUS)
+		view_find_ask(view, -1);
 }
 
 /* The zoom a key asks for with Control alone of Control, Alt and Meta (VIEW_HISTORY_NONE for no zoom key). */
@@ -15922,6 +16513,129 @@ view_zoom_tell(
 	/* The program lays the view out at its new scale, which it may do from inside the call. */
 	if (view->callbacks.zoom != NULL)
 		view->callbacks.zoom(view->callbacks.context, view, step);
+}
+
+/* The history or bookmarks a key asks for, with Control alone or with Shift (VIEW_HISTORY_NONE for every other key). */
+static int
+view_library_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	uint32_t held;
+	int same;
+
+	/* Only Control, alone or with Shift, and neither Alt nor Meta. */
+	held = modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT | BROWSER_MOD_ALT | BROWSER_MOD_META);
+
+	/* Control alone: H shows the history, D bookmarks the page. */
+	if (held == BROWSER_MOD_CTRL) {
+		same = strcmp(key, "h");
+		if (same != 0)
+			same = strcmp(key, "H");
+		if (same == 0)
+			return VIEW_LIBRARY_HISTORY;
+		same = strcmp(key, "d");
+		if (same != 0)
+			same = strcmp(key, "D");
+		if (same == 0)
+			return VIEW_LIBRARY_ADD;
+		return VIEW_HISTORY_NONE;
+	}
+
+	/* Control with Shift: O shows the bookmarks, B their bar; with Shift the key's name is a capital. */
+	if (held != (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT))
+		return VIEW_HISTORY_NONE;
+	same = strcmp(key, "O");
+	if (same != 0)
+		same = strcmp(key, "o");
+	if (same == 0)
+		return VIEW_LIBRARY_BOOKMARKS;
+	same = strcmp(key, "B");
+	if (same != 0)
+		same = strcmp(key, "b");
+	if (same == 0)
+		return VIEW_LIBRARY_BAR;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for its history or bookmarks; a program that keeps neither hears nothing. */
+static void
+view_library_tell(
+	struct browser_view *view,
+	int what)
+{
+	if (view->callbacks.library_ask != NULL)
+		view->callbacks.library_ask(view->callbacks.context, view, what);
+}
+
+/*
+ * The search a key asks for with neither Alt nor Meta: Control+F opens it,
+ * Control+G and F3 go to the next place, those with Shift to the one before
+ * (VIEW_HISTORY_NONE for no such key).
+ */
+static int
+view_find_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	int ctrl;
+	int shift;
+	int step;
+	int differs;
+
+	/* Alt and Meta make other keys of these. */
+	if ((modifiers & (BROWSER_MOD_ALT | BROWSER_MOD_META)) != 0U)
+		return VIEW_HISTORY_NONE;
+	ctrl = 0;
+	if ((modifiers & BROWSER_MOD_CTRL) != 0U)
+		ctrl = 1;
+	shift = 0;
+	if ((modifiers & BROWSER_MOD_SHIFT) != 0U)
+		shift = 1;
+
+	/* F3 alone, or Control with G, goes to another place. */
+	step = 0;
+	if (ctrl) {
+		differs = strcmp(key, "g");
+		if (differs != 0)
+			differs = strcmp(key, "G");
+		if (differs == 0)
+			step = 1;
+	} else {
+		differs = strcmp(key, "F3");
+		if (differs == 0)
+			step = 1;
+	}
+	if (step) {
+		if (shift)
+			return VIEW_FIND_PREVIOUS;
+		return VIEW_FIND_NEXT;
+	}
+
+	/* Control with F, without Shift. */
+	if (!ctrl || shift)
+		return VIEW_HISTORY_NONE;
+	differs = strcmp(key, "f");
+	if (differs != 0)
+		differs = strcmp(key, "F");
+	if (differs == 0)
+		return VIEW_FIND_OPEN;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for the search field (step 0), or the next place (1) or the one before (-1); a program that does not search hears nothing. */
+static void
+view_find_ask(
+	struct browser_view *view,
+	int step)
+{
+	/* The program searches with browser_view_find and browser_view_find_next, which it may call from inside. */
+	if (view->callbacks.find_ask != NULL)
+		view->callbacks.find_ask(view->callbacks.context, view, step);
 }
 
 /*

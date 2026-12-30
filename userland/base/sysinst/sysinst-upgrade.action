@@ -1,5 +1,6 @@
 program /sbin/sysinst
 argv upgrade
+argv -m upgrade
 title Update zedBSD
 title.ja zedBSD をアップデート
 message sysinst will run as administrator to download and apply system updates.

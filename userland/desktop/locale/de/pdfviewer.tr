@@ -1,0 +1,95 @@
+# PDF Viewer's texts in de (domain pdfviewer).
+# The menus and the context menu (menu.c's tables) and the titlebar's controls (titlebar.c).
+msg	File	Datei
+msg	Open...	Öffnen...
+msg	Annotate in Notes	In Notizen markieren
+msg	Print	Drucken
+msg	Close	Schließen
+msg	Quit PDF Viewer	PDF-Betrachter beenden
+msg	Edit	Bearbeiten
+msg	Copy	Kopieren
+msg	Select All	Alles auswählen
+msg	Find...	Suchen...
+msg	Find Next	Weitersuchen
+msg	Find Previous	Rückwärts suchen
+msg	View	Darstellung
+msg	Page Thumbnails	Seitenminiaturen
+msg	Contents	Inhalt
+msg	Continuous Scroll	Fortlaufend scrollen
+msg	Single Page	Einzelne Seite
+msg	Fit Width	Breite einpassen
+msg	Fit Page	Seite einpassen
+msg	Zoom In	Vergrößern
+msg	Zoom Out	Verkleinern
+msg	Reset Zoom	Zoom zurücksetzen
+msg	Rotate Right	Nach rechts drehen
+msg	Rotate Left	Nach links drehen
+msg	Go	Gehe zu
+msg	Previous Page	Vorherige Seite
+msg	Next Page	Nächste Seite
+msg	First Page	Erste Seite
+msg	Last Page	Letzte Seite
+msg	Go to Page...	Gehe zu Seite...
+msg	No document	Kein Dokument
+msg	Find	Suchen
+msg	Page {1} of {2}	Seite {1} von {2}
+# The find field and the question before a print (bar.c), the sidebar's switch (contents.c).
+msg	Cancel	Abbrechen
+msg	Page	Seite
+msg	Pages	Seiten
+msg	Not a page	Keine Seite
+msg	of {1}	von {1}
+# The empty window, the notice and the password card (draw.c).
+msg	No document is open	Kein Dokument geöffnet
+msg	Open a PDF with Ctrl+O, or from Files	PDF mit Strg+O oder aus Dateien öffnen
+msg	Open…	Öffnen …
+msg	Some content could not be shown	Einige Inhalte konnten nicht angezeigt werden
+msg	This document is protected	Dieses Dokument ist geschützt
+msg	Enter the password to open {1}.	Geben Sie das Passwort ein, um {1} zu öffnen.
+msg	The password is not correct.	Das Passwort ist nicht richtig.
+msg	Open	Öffnen
+# Find's answers (find.c).
+msg	Not found (some text could not be read)	Nicht gefunden (ein Teil des Textes war nicht lesbar)
+msg	Not found	Nicht gefunden
+msg	Match on page {1}	Treffer auf Seite {1}
+msg	Match {1} of {2}	Treffer {1} von {2}
+plural	Copied the first {1} pages	Copied the first {1} pages	Die erste Seite ({1}) kopiert	Die ersten {1} Seiten kopiert
+plural	{1} characters could not be read	{1} characters could not be read	{1} Zeichen konnte nicht gelesen werden	{1} Zeichen konnten nicht gelesen werden
+# The window's title, the application's name and the chooser's filters (main.c).
+msg	PDF Viewer	PDF-Betrachter
+msg	{1} — PDF Viewer	{1} — PDF-Betrachter
+msg	PDF Documents	PDF-Dokumente
+msg	All Files	Alle Dateien
+# The messages (main.c).
+msg	The file chooser could not be shown.	Die Dateiauswahl konnte nicht angezeigt werden.
+msg	Notes is not installed on this system.	Notizen ist auf diesem System nicht installiert.
+msg	Notes could not be started.	Notizen konnte nicht gestartet werden.
+msg	This desktop cannot print.	Dieser Desktop kann nicht drucken.
+msg	No printer is set up. Add one in Settings.	Kein Drucker eingerichtet. Fügen Sie einen in den Einstellungen hinzu.
+msg	The document could not be printed.	Das Dokument konnte nicht gedruckt werden.
+msg	Print "{1}"?	„{1}“ drucken?
+plural	{1} page will be sent to {2}.	{1} pages will be sent to {2}.	{1} Seite wird an {2} gesendet.	{1} Seiten werden an {2} gesendet.
+msg	Sending to the printer...	Wird an den Drucker gesendet...
+msg	No printer took it. Add a printer in Settings.	Kein Drucker hat den Auftrag angenommen. Fügen Sie in den Einstellungen einen Drucker hinzu.
+msg	Printed.	Gedruckt.
+msg	The printing was cancelled.	Der Druck wurde abgebrochen.
+msg	The printer could not print the document.	Der Drucker konnte das Dokument nicht drucken.
+# A document that cannot be opened, and why (view.c).
+msg	Cannot open {1}: {2}.	{1} kann nicht geöffnet werden: {2}.
+msg	it uses PDF features this version does not read yet	es verwendet PDF-Funktionen, die diese Version noch nicht liest
+msg	the file is damaged or is not a PDF	die Datei ist beschädigt oder keine PDF-Datei
+msg	there is no such file	es gibt keine solche Datei
+msg	permission denied	Zugriff verweigert
+msg	not enough memory	nicht genügend Arbeitsspeicher
+msg	the file is too large	die Datei ist zu groß
+msg	the document has no pages	das Dokument hat keine Seiten
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	Datei oder Verzeichnis nicht gefunden
+msg	Permission denied	Keine Berechtigung
+msg	No space left on device	Kein Speicherplatz mehr auf dem Gerät
+msg	Read-only file system	Dateisystem ist schreibgeschützt
+msg	Input/output error	Ein-/Ausgabefehler
+msg	File exists	Datei existiert bereits
+msg	Is a directory	Ist ein Verzeichnis
+msg	Operation not permitted	Vorgang nicht erlaubt
+msg	Cannot allocate memory	Speicher kann nicht zugewiesen werden

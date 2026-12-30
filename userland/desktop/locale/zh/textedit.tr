@@ -1,0 +1,104 @@
+# Text Editor's texts in zh (domain textedit).
+# The menus (menu.c's tables) and their recent files' line.
+msg	File	文件
+msg	New	新建
+msg	Open...	打开...
+msg	Open Recent	打开最近使用
+msg	Save	保存
+msg	Save As...	另存为...
+msg	Close	关闭
+msg	Quit Text Editor	退出文本编辑器
+msg	Edit	编辑
+msg	Undo	撤销
+msg	Redo	重做
+msg	Cut	剪切
+msg	Copy	复制
+msg	Paste	粘贴
+msg	Select All	全选
+msg	Find...	查找...
+msg	Find Next	查找下一个
+msg	Find Previous	查找上一个
+msg	Replace...	替换...
+msg	View	视图
+msg	Line Numbers	行号
+msg	Word Wrap	自动换行
+msg	Bigger Text	放大文字
+msg	Smaller Text	缩小文字
+msg	Actual Size	实际大小
+msg	Help	帮助
+msg	About Text Editor	关于文本编辑器
+msg	No Recent Files	没有最近使用的文件
+# The window's title and a new document's name (main.c, app.c).
+msg	Text Editor	文本编辑器
+msg	{1} — Text Editor	{1} — 文本编辑器
+msg	Untitled	未命名
+msg	Untitled.txt	未命名.txt
+# The chooser's filters (main.c's table).
+msg	Text Files	文本文件
+msg	All Files	所有文件
+# The Find and Replace panels (main.c).
+msg	Replace	替换
+msg	Undo takes back a whole Replace All.	撤销可还原整个“全部替换”。
+msg	Find	查找
+msg	Replace with	替换为
+msg	Replace All	全部替换
+msg	Done	完成
+msg	The place found is selected as you type.	输入时会选中找到的位置。
+msg	Next	下一个
+msg	Previous	上一个
+# The dialogs (app.c te_app_dialog_words).
+msg	Don't Save	不保存
+msg	Cancel	取消
+msg	Overwrite	覆盖
+msg	OK	确定
+msg	Save changes to "{1}"?	要保存对“{1}”的更改吗？
+msg	Your changes will be lost if you don't save them.	如果不保存，更改将会丢失。
+msg	"{1}" changed on disk.	磁盘上的“{1}”已更改。
+msg	Overwrite it with the text here?	要用此处的文本覆盖它吗？
+msg	"{1}" is read-only.	“{1}”是只读的。
+msg	It can't be saved in place. Save the text with another name or in another folder.	无法就地保存。请用其他名称或在其他文件夹中保存文本。
+msg	A simple editor of plain text for {1}.	适用于 {1} 的简易纯文本编辑器。
+# The messages at the bottom of the frame (app.c, edit.c).
+msg	New file	新文件
+msg	Can't open "{1}": {2}	无法打开“{1}”：{2}
+msg	Can't save "{1}": {2}	无法保存“{1}”：{2}
+msg	Can't show the files of "{1}": {2}	无法显示“{1}”中的文件：{2}
+msg	Opened as {1}. Saving writes some bytes another way; the characters stay.	已按 {1} 打开。保存时部分字节的写法会改变，但文字不变。
+msg	Opened as {1}	已按 {1} 打开
+msg	Some bytes aren't valid UTF-8; they are kept as they are.	部分字节不是有效的 UTF-8，将保持原样。
+msg	That file is read-only. Save with another name.	该文件是只读的。请用其他名称保存。
+msg	Only a file can be opened here.	这里只能打开文件。
+msg	The file's name is too long to open.	文件名过长，无法打开。
+msg	Not enough memory to open this file.	内存不足，无法打开此文件。
+msg	Saved as UTF-8: some characters don't exist in {1}.	已按 UTF-8 保存：{1} 中没有部分字符。
+msg	Saved	已保存
+msg	"{1}" is no longer there.	“{1}”已不存在。
+msg	Type the text to find.	请输入要查找的文本。
+msg	No matches for "{1}"	找不到“{1}”
+plural	Replaced {1} place	Replaced {1} places	已替换 {1} 处
+msg	No file chooser is available.	没有可用的文件选择器。
+msg	"{1}" is too large to edit.	“{1}”太大，无法编辑。
+msg	"{1}" isn't a plain text file.	“{1}”不是纯文本文件。
+msg	"{1}" is a folder.	“{1}”是文件夹。
+msg	Not enough memory to copy.	内存不足，无法复制。
+msg	Not enough memory to paste.	内存不足，无法粘贴。
+msg	Not enough memory to undo.	内存不足，无法撤销。
+msg	Not enough memory to redo.	内存不足，无法重做。
+msg	Search wrapped	已从头继续查找
+msg	Not enough memory to replace.	内存不足，无法替换。
+msg	Not enough memory: some places were not replaced.	内存不足：部分位置未替换。
+msg	Not enough memory: this change can't be undone.	内存不足：此更改无法撤销。
+msg	Not enough memory.	内存不足。
+# The line and column at the bottom right (draw.c).
+msg	Ln {1}, Col {2}	第 {1} 行，第 {2} 列
+msg	  ({1} selected)	  （已选择 {1} 个字符）
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	没有该文件或目录
+msg	Permission denied	权限不足
+msg	No space left on device	设备上没有剩余空间
+msg	Read-only file system	只读文件系统
+msg	Input/output error	输入/输出错误
+msg	File exists	文件已存在
+msg	Is a directory	是一个目录
+msg	Operation not permitted	不允许的操作
+msg	Cannot allocate memory	无法分配内存

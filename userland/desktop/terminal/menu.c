@@ -166,6 +166,7 @@ static const struct kl_menu_entry menu_items[] = {
 static struct kl_menu_entry menu_shown_items[sizeof(menu_items) / sizeof(menu_items[0])];
 static size_t menu_shown_count;
 
+static void menu_words(void);
 static int menu_state(struct terminal_window *window, const struct terminal_menu_state *state);
 static void menu_action_state(struct terminal_window *window, uint32_t action, int enabled, int checked);
 static int menu_same(unsigned value, unsigned named);
@@ -234,6 +235,9 @@ terminal_menu_open(
 		menu_shown_count++;
 	}
 
+	/* The items' labels, in the user's language. */
+	menu_words();
+
 	/* The table; a compositor without the System Menu leaves the terminal without menus. */
 	error = kl_window_set_menu(window->kui, menu_shown_items, menu_shown_count);
 	if (error == ENOTSUP) {
@@ -256,6 +260,27 @@ terminal_menu_open(
 	/* Succeeded: the menus are the compositor's to show. */
 	printf("ZTERM MENU ready items=%u\n", (unsigned)menu_shown_count);
 	return 0;
+}
+
+/*
+ * Sends the menus again with their labels in the language now loaded (the
+ * window keeps the actions' states).
+ */
+void
+terminal_menu_language(
+	struct terminal_window *window)
+{
+	int error;
+
+	/* Without menus nothing is sent. */
+	if (!window->menu_shown)
+		return;
+
+	/* The same items with the new words. */
+	menu_words();
+	error = kl_window_set_menu(window->kui, menu_shown_items, menu_shown_count);
+	if (error != 0)
+		printf("ZTERM MENU update-failed errno=%d\n", error);
 }
 
 /*
@@ -340,6 +365,28 @@ terminal_menu_close(
 	if (window->menu_shown)
 		(void)kl_window_set_menu(window->kui, NULL, 0U);
 	window->menu_shown = 0;
+}
+
+/*
+ * Gives each shown item its label in the language loaded, from the item of
+ * menu_items with its ID (the labels of an earlier language are gone with
+ * its catalog).  A separator has no label.
+ */
+static void
+menu_words(void)
+{
+	size_t shown;
+	size_t index;
+
+	for (shown = 0U; shown < menu_shown_count; shown++) {
+		for (index = 0U; index < sizeof(menu_items) / sizeof(menu_items[0]); index++) {
+			if (menu_items[index].id != menu_shown_items[shown].id)
+				continue;
+			if (menu_items[index].label[0] != '\0')
+				menu_shown_items[shown].label = kl_tr(menu_items[index].label);
+			break;
+		}
+	}
 }
 
 /*

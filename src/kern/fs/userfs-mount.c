@@ -36,7 +36,7 @@
 
 /* Maximum simultaneous userfs mounts in the system and per non-root user. */
 #define USERFS_MOUNT_MAX		(MOUNT_MAX / 4U)
-#define USERFS_USER_MOUNT_MAX		4U
+#define USERFS_USER_MOUNT_MAX		12U
 
 static int userfs_mount_fs(struct mount *mountp);
 static int userfs_prepare_unmount(struct mount *mountp);
@@ -624,7 +624,7 @@ userfs_check_limits(
 
 	spin_unlock_irqrestore(&userfs_list_lock, irq);
 
-	/* Non-root callers are capped at 4 userfs mounts. */
+	/* Non-root callers are capped at 12 userfs mounts. */
 	if (is_root == 0 && user_count >= USERFS_USER_MOUNT_MAX)
 		return EDQUOT;
 

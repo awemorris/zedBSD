@@ -18,6 +18,7 @@
 #include <vulkan/vulkan.h>
 
 #include "shell/about.h"
+#include "shell/downloads-rule.h"
 #include "shell/shell.h"
 #include "shell/touch.h"
 #include "shell/unresponsive.h"
@@ -203,6 +204,9 @@ struct shell_window {
 	/* Whether the compositor asked to close. */
 	int closed;
 
+	/* Whether the person asked to close it (which asks first while downloads still go). */
+	int close_wanted;
+
 	/* The modifiers held (SHELL_MOD_*), and the pointer's place in the window. */
 	uint32_t modifiers;
 	int pointer_x;
@@ -303,13 +307,14 @@ struct shell_present {
 	VkFence video_fence[2];
 	int video_busy[2];
 
-	/* Whether the swapchain's images take copies (the question's card and the row of tabs, copied over the page). */
+	/* Whether the swapchain's images take copies (the question's card, the row of tabs and the bar, copied over the page). */
 	int copy;
 	/* Whether the swapchain's images can be copied out of (a backdrop-filter reads the page drawn so far). */
 	int copy_source;
-	/* The host memory the card and the row are copied from, each its own. */
+	/* The host memory the card, the row and the bar are copied from, each its own. */
 	struct shell_present_copy card;
 	struct shell_present_copy row;
+	struct shell_present_copy bar;
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
@@ -353,9 +358,11 @@ struct shell_present {
 
 /*
  * A picture copied over the page's frame (the question about a page that
- * does not respond, prompt.c, in its middle; the row of tabs, tabs.c, along
- * its top): 0xAARRGGBB words, width by height, packed rows (width 0:
- * none), and how many words the memory holds.
+ * does not respond, prompt.c, in its middle; the card of the downloads, at
+ * its top right; the row of tabs, tabs.c, along its top; the bar at the top
+ * right below the row): 0xAARRGGBB words,
+ * width by height, packed rows (width 0: none), and how many words the
+ * memory holds.
  */
 struct shell_overlay {
 	uint32_t *pixels;
@@ -363,6 +370,7 @@ struct shell_overlay {
 	uint32_t height;
 	size_t capacity;
 	int top;	/* rows above it in the frame, or SHELL_OVERLAY_MIDDLE */
+	int right;	/* columns right of it in the frame (negative: across the middle) */
 };
 
 /* The place of a picture over the frames that goes in their middle (a card of prompt.c's). */
@@ -445,6 +453,10 @@ struct shell_cpu_frame {
  * - strip, strip_changed and drawn_strip: the row of tabs, the same way
  *   (shell_render_strip; width 0: none).  The page is drawn below its rows.
  *
+ * - bar, bar_changed and drawn_bar: a picture at the frame's right edge just
+ *   below the row of tabs (shell_render_bar; width 0: none), over the page
+ *   and under the card.
+ *
  * told is set (atomically) when the drawing thread woke the window's
  * thread and cleared by the window's thread before it reads the state, so
  * that a run of frames wakes it once.
@@ -517,6 +529,9 @@ struct shell_render {
 	struct shell_overlay strip;
 	int strip_changed;
 	struct shell_overlay drawn_strip;
+	struct shell_overlay bar;
+	int bar_changed;
+	struct shell_overlay drawn_bar;
 	int told;
 	struct shell_video *video;
 	int video_pending;
@@ -574,6 +589,51 @@ struct shell_notice {
 };
 
 /*
+ * What a tab's search keeps while other tabs show (find.c): whether its bar
+ * is out, whether letters are compared as typed, the words, and what was
+ * told last of what they found.
+ */
+struct shell_find_page {
+	int open;
+	int match_case;
+	struct kl_field field;
+	struct browser_find found;
+	int told;
+};
+
+/*
+ * The bar that looks for words in the page (find.c), one for a window: page
+ * is the front tab's (NULL: none).  focused says the bar has the window's
+ * keyboard, stale that it is to be drawn again; words, steps and shut wait
+ * for the next round, which calls the view.
+ */
+struct shell_find {
+	struct kl_ui *ui;
+	struct shell_find_page *page;
+	int focused;
+	int shown;
+	int stale;
+	int moving;
+	int words;		/* the words or their comparing changed */
+	int steps;		/* the places to go on (below 0: back) */
+	int shut;		/* the bar is to close */
+	int font_told;
+	int composing;
+	int pointed;		/* the pointer is over the bar */
+	int pressed;		/* a button went down on the bar and is held */
+	int finger_down;
+	int32_t finger;
+	uint32_t held_key;	/* the key pressed last while the bar had the keyboard (0: none) */
+	uint32_t *pixels;
+	size_t pixel_count;
+	uint32_t window_width;
+	unsigned scale;
+	uint32_t top;
+	int pixel_width;
+	int pixel_height;
+};
+
+/*
  * The question about a page that does not respond (prompt.c), all the
  * window's thread's: the rule of when (unresponsive.c), the widgets' input
  * and the text it is drawn with (ui NULL: never asked), whether the card
@@ -602,6 +662,10 @@ struct shell_notice {
  * clipboard card does; asked then answers resubmit_view's question
  * resubmit_id (0: taken back, no answer).
  *
+ * The same card asks, of a program about to end with downloads still going,
+ * whether to stop them (kind SHELL_PROMPT_QUIT), with Keep Browsing (wait,
+ * which Enter and Esc choose too) and Quit (stop), which sets *quit.
+ *
  * finger_down says a finger presses the card as the pointer's button does:
  * finger is its wl_touch id, finger_x and finger_y (window pixels) where it
  * is (where it last moved to), which is where it lifts.
@@ -611,7 +675,8 @@ enum shell_prompt_kind {
 	SHELL_PROMPT_PAGE,		/* the question about a page that does not respond */
 	SHELL_PROMPT_ABOUT,		/* the lines about the program */
 	SHELL_PROMPT_CLIPBOARD,		/* whether a page may read the clipboard */
-	SHELL_PROMPT_RESUBMIT		/* whether to send a form again */
+	SHELL_PROMPT_RESUBMIT,		/* whether to send a form again */
+	SHELL_PROMPT_QUIT		/* whether to end with downloads still going */
 };
 
 struct shell_prompt {
@@ -652,6 +717,7 @@ struct shell_prompt {
 	int giving_way;
 	struct browser_view *resubmit_view;
 	uint64_t resubmit_id;
+	int *quit;
 	int title_lines;
 	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];
 	unsigned about_count;
@@ -847,6 +913,7 @@ struct shell_tab_row {
 #define SHELL_CONTROL_RELOAD	3U
 #define SHELL_CONTROL_LOCATION	4U
 #define SHELL_CONTROL_CODE	5U	/* a sign-in code offered, only while there is one */
+#define SHELL_CONTROL_DOWNLOADS	6U	/* the downloads, once there is one */
 
 /* How many things done with the titlebar wait for the main loop at most. */
 #define SHELL_TITLEBAR_EVENTS	16U
@@ -896,6 +963,15 @@ struct shell_tab_row {
 /* The items of the menu over the page on a link: the link in a tab behind the page, and its URL to the clipboard. */
 #define SHELL_MENU_LINK_OPEN	16U
 #define SHELL_MENU_LINK_COPY	17U
+
+/* The menu's item that shows the folder of the downloads. */
+#define SHELL_MENU_DOWNLOADS	18U
+
+/* The item that shows the history. */
+#define SHELL_MENU_HISTORY	19U
+
+/* The menu's item that looks for words in the page (find.c). */
+#define SHELL_MENU_FIND		20U
 
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
@@ -954,7 +1030,9 @@ struct shell_typed {
  * URL was too long for it and was shown cut, else NULL.  typing says the
  * field's text changed and the editing's end has not come yet, and
  * typing_tab is the tab that was in front when it changed (borrowed; NULL
- * once that tab is closed).
+ * once that tab is closed).  The controls declared are the browser's own,
+ * with the sign-in code's at the front while code says so (labelled
+ * code_label) and Downloads at the end once downloads says so.
  */
 struct shell_titlebar {
 	struct kl_window *kui;
@@ -965,6 +1043,95 @@ struct shell_titlebar {
 	char *cut;
 	int typing;
 	struct shell_tab *typing_tab;
+	char code_label[KL_MAIL_CODE_MAX + 8U];
+	int code;
+	int downloads;
+};
+
+/* The longest data or downloads directory the shell keeps. */
+#define SHELL_DIRECTORY_MAX	4096U
+
+/* One download as the window's thread keeps it (downloads.c). */
+struct shell_download {
+	uint64_t id;
+	enum browser_download_state state;
+	uint64_t received;
+	uint64_t total;
+	int error;
+	char name[256];
+	char origin[256];
+};
+
+/* The most downloads kept. */
+#define SHELL_DOWNLOADS_KEPT	20U
+
+/*
+ * The downloads of the program (downloads.c): the engine's instance they
+ * belong to, the folder they are saved in (empty: none is), the newest of
+ * them (the newest first), how many of all still go and a number that grows
+ * with each change.  woken (atomic) says the engine's thread has news, and
+ * poke wakes the window's thread to read it.  started and finished say that
+ * a download began, or ended well or badly, since the card was last told;
+ * newest is the highest id read.
+ */
+struct shell_downloads {
+	struct browser_instance *instance;
+	char folder[SHELL_DIRECTORY_MAX];
+	struct shell_download items[SHELL_DOWNLOADS_KEPT];
+	unsigned count;
+	unsigned going;
+	unsigned serial;
+	int woken;
+	browser_wake poke;
+	void *poke_context;
+	int started;
+	int finished;
+	uint64_t newest;
+};
+
+/* The most rows the card of the downloads has. */
+#define SHELL_DOWNLOADS_CARD_ROWS	6U
+
+/*
+ * The card of the downloads of a window (downloads-card.c), all the window's
+ * thread's: the rule of when it shows, the widgets' input (ui NULL: never
+ * shown), the card's memory (pixel_count words), its place in the window's
+ * pixels and its rows, the downloads drawn in them, the window's size, the
+ * rows of the tabs and the scale it was drawn for, and the list's serial it
+ * was drawn from.  started and finished are the news for it, toggled the
+ * person's asking; files_wanted says the folder is to be shown.  said is set
+ * while the last line written says it shows, moving while its buttons still
+ * move; over says the pointer is on it, pressed that a press on it has not
+ * been let go, escape_held that the Esc which closed it is still down.
+ * finger_down, finger: the finger that presses it, as the pointer does.
+ */
+struct shell_downloads_card {
+	struct shell_downloads_rule rule;
+	struct kl_ui *ui;
+	uint32_t *pixels;
+	size_t pixel_count;
+	int x;
+	int y;
+	int width;
+	int height;
+	int rows;
+	uint64_t ids[SHELL_DOWNLOADS_CARD_ROWS];
+	uint32_t window_width;
+	uint32_t window_height;
+	uint32_t top;
+	unsigned scale;
+	unsigned serial;
+	int started;
+	int finished;
+	int toggled;
+	int files_wanted;
+	int said;
+	int moving;
+	int over;
+	int pressed;
+	int escape_held;
+	int finger_down;
+	int32_t finger;
 };
 
 /*
@@ -1082,11 +1249,19 @@ struct shell_app_news {
 /* Finds the window of the shell that a libkeiland window belongs to (NULL when none does, for a window that is gone). */
 typedef struct shell_window *(*shell_window_find)(void *context, struct kl_window *kui);
 
+/* The dispatch's way to a window of the program's own that find does not know (the library's): it hears its input. */
+typedef void (*shell_window_other)(void *context, struct kl_window *window, const struct kl_window_event *event);
+
 /* The application and its windows (window.c). */
 int shell_app_open(struct kl_app **app, const char *display);
-int shell_app_dispatch(struct kl_app *app, int timeout, shell_window_find find, void *context, struct shell_latency *latency,
+int shell_app_dispatch(struct kl_app *app, int timeout, shell_window_find find, shell_window_other other, void *context, struct shell_latency *latency,
     struct shell_app_news *news);
 void shell_app_close(struct kl_app *app);
+
+/* Forgets the closed tabs a removal from the history takes (shell.c). */
+struct shell_program;
+struct history_erase;
+void shell_closed_forget(struct shell_program *program, const struct history_erase *erase);
 int shell_window_open(struct shell_window *window, struct kl_app *app, uint32_t width, uint32_t height, const char *title, unsigned present);
 int shell_window_pending(const struct shell_window *window);
 void shell_window_drop(struct shell_window *window);
@@ -1107,6 +1282,7 @@ int shell_titlebar_show(struct shell_titlebar *titlebar, int can_back, int can_f
 void shell_titlebar_progress(struct shell_titlebar *titlebar, int progress);
 int shell_titlebar_edit_location(struct shell_titlebar *titlebar);
 int shell_titlebar_offer_code(struct shell_titlebar *titlebar, const char *label);
+int shell_titlebar_offer_downloads(struct shell_titlebar *titlebar);
 int shell_titlebar_take(struct shell_titlebar *titlebar, struct shell_titlebar_event *event);
 int shell_titlebar_take_field(struct shell_titlebar *titlebar, struct shell_titlebar_event *event);
 void shell_titlebar_typing(struct shell_titlebar *titlebar, struct shell_tab *tab);
@@ -1117,6 +1293,26 @@ const char *shell_typed_shown(struct shell_typed *typed, const char *location);
 void shell_typed_drop(struct shell_typed *typed);
 void shell_titlebar_post(struct shell_titlebar *titlebar, const struct kl_window_event *event);
 void shell_titlebar_close(struct shell_titlebar *titlebar);
+
+/* The downloads (downloads.c). */
+int shell_downloads_folder(char *folder, size_t size);
+void shell_downloads_wake(void *context);
+int shell_downloads_round(struct shell_downloads *downloads);
+int shell_downloads_show(struct shell_downloads *downloads, struct kl_app *app, struct kl_window *from);
+
+void shell_downloads_card_open(struct shell_downloads_card *card);
+void shell_downloads_card_close(struct shell_downloads_card *card);
+int shell_downloads_card_round(struct shell_downloads_card *card, struct shell_downloads *downloads, struct kl_text *text, struct shell_render *render,
+    enum shell_downloads_block block, uint32_t width, uint32_t height, uint32_t top, unsigned scale, uint64_t now_ms);
+void shell_downloads_card_redraw(struct shell_downloads_card *card, const struct shell_downloads *downloads, struct kl_text *text,
+    struct shell_render *render, uint64_t now_ms);
+int shell_downloads_card_input(struct shell_downloads_card *card, struct shell_downloads *downloads, struct kl_text *text, struct shell_render *render,
+    const struct shell_event *event, uint64_t now_ms);
+int shell_downloads_card_touch(struct shell_downloads_card *card, struct shell_downloads *downloads, struct kl_text *text, struct shell_render *render,
+    const struct shell_touch_event *event, uint64_t now_ms);
+
+void shell_text_shorten(struct kl_text *text, const char *string, unsigned pixels, int width, char *out, size_t size);
+void shell_text_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
 
 /* The menu (menu.c). */
 int shell_menu_open(struct shell_menu *menu, struct shell_window *window, int fullscreen);
@@ -1212,7 +1408,7 @@ void shell_present_drop(struct shell_present *present, struct browser_view *view
 int shell_present_memory_error(VkResult result);
 VkResult shell_present_premultiply(struct shell_present *present, struct browser_view *view, int on);
 VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *strip,
-    const struct shell_overlay *overlay, struct shell_video *video, uint64_t *serial);
+    const struct shell_overlay *bar, const struct shell_overlay *overlay, struct shell_video *video, uint64_t *serial);
 int shell_present_fence_take(struct shell_present *present);
 int shell_present_fence_signaled(struct shell_present *present, int index);
 int shell_present_fence_wait(struct shell_present *present, int index, uint64_t nanoseconds);
@@ -1231,9 +1427,11 @@ void shell_render_ack(struct shell_render *render);
 struct shell_cpu_frame *shell_render_cpu_frame(struct shell_render *render, int *fresh);
 int shell_render_status(struct shell_render *render, unsigned long *shown, uint32_t *width, uint32_t *height, double *drawn, uint64_t *shown_us);
 void shell_render_overlay(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height, int top);
+void shell_render_overlay_right(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height, int top, int right);
 uint64_t shell_render_card_us(struct shell_render *render);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_strip(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
+void shell_render_bar(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_stop(struct shell_render *render, void (*pump)(void *context), void *context);
 void shell_render_close(struct shell_render *render);
 void shell_render_presented(struct shell_render *render, uint64_t copied_bytes);
@@ -1269,6 +1467,7 @@ void shell_prompt_redraw(struct shell_prompt *prompt, struct shell_render *rende
 void shell_prompt_about(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 int shell_prompt_clipboard(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,
     void (*asked)(void *context, int error), void *context, uint64_t now_ms);
+int shell_prompt_quit(struct shell_prompt *prompt, struct shell_render *render, int *quit, uint64_t now_ms);
 int shell_prompt_resubmit(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, uint64_t id, uint64_t now_ms);
 void shell_prompt_resubmit_dismiss(struct shell_prompt *prompt, struct shell_render *render, const struct browser_view *view,
     int withdrawn);
@@ -1285,6 +1484,20 @@ enum shell_notice_change shell_notice_step(struct shell_notice_rule *rule, int p
 int shell_notice_round(struct shell_notice *notice, struct kl_text *text, struct browser_view *view, struct shell_render *render,
     int page, int card, int touch, uint32_t width, unsigned scale, uint64_t now_ms);
 void shell_notice_close(struct shell_notice *notice);
+
+/* The bar that looks for words in the page (find.c). */
+void shell_find_select(struct shell_find *find, struct shell_find_page *page);
+void shell_find_ask(struct shell_find *find, int step);
+void shell_find_told(struct shell_find *find, struct shell_find_page *page, const struct browser_find *found);
+void shell_find_redraw(struct shell_find *find);
+void shell_find_let_go(struct shell_find *find);
+int shell_find_at(const struct shell_find *find, int x, int y);
+int shell_find_input(struct shell_find *find, const struct shell_event *event, int held, uint64_t now_ms);
+int shell_find_touch(struct shell_find *find, const struct shell_touch_event *event, uint64_t now_ms);
+int shell_find_round(struct shell_find *find, struct browser_view *view, struct kl_text *text, struct shell_render *render,
+    uint32_t width, unsigned scale, uint32_t top, uint64_t now_ms);
+void shell_find_caret(struct shell_find *find, struct kl_window *window);
+void shell_find_close(struct shell_find *find);
 
 /* The row of a window's tabs (tabs.c). */
 void shell_tabs_init(struct shell_tab_row *row, struct kl_text *text);

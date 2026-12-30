@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 /* The width under which the window shows the contacts or the timeline, not both. */
 #define PH_VIEW_NARROW		680
@@ -166,6 +167,10 @@ static const float ph_view_handset[] = {
 	17.96f, 13.11f, 17.86f, 12.87f, 17.71f, 12.67f, 17.51f, 12.52f, 17.27f, 12.42f
 };
 
+/* The weekdays and the months as a date's words say them, in English (the catalogs hold theirs). */
+static const char *const view_days[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+static const char *const view_months[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
 /* Phone's single UI thread owns previews until eviction or view release. */
 static struct view_media_picture view_media_pictures[VIEW_MEDIA_KEPT];
 
@@ -242,6 +247,8 @@ static void view_centred(const struct kl_style *style, int cx, int baseline, con
 static const char *view_channel_name(enum ph_channel channel);
 static const char *view_preview(const struct ph_item *item);
 static const struct ph_item *view_last_message(const struct ph_contact *contact);
+static void view_day(const struct ph_item *item, char *out, size_t size);
+static int view_button_width(const struct kl_style *style, int least, const char *first, const char *second);
 
 /*
  * Makes the view's state: the fields empty, the scrolls at the top, the
@@ -890,12 +897,13 @@ view_filtered(
 	/* Whether the words are a number. */
 	numeric = view_number_words(view, typed, sizeof(typed));
 
-	/* Each contact whose name or number holds the words, or their digits. */
+	/* Each contact whose name, shown or kept, or number holds the words, or their digits. */
 	contacts = ph_contacts(&count);
 	found = 0;
 	for (i = 0; i < count && found < size; i++) {
-		/* The name, then the number. */
-		name = view_contains(contacts[i].name, view->search.text);
+		/* The name, then the number; Phone's two conversations are found by the words shown too. */
+		name = view_contains(contacts[i].name, view->search.text) ||
+		       view_contains(ph_contact_name(&contacts[i]), view->search.text);
 		number = view_contains(contacts[i].number, view->search.text);
 		digits = 0;
 		if (numeric)
@@ -970,8 +978,8 @@ ph_view_notice(
 	const char *message,
 	uint64_t now_us)
 {
-	/* The words and until when. */
-	(void)snprintf(view->notice_text, sizeof(view->notice_text), "%s", message);
+	/* The words, in the user's language, and until when. */
+	(void)snprintf(view->notice_text, sizeof(view->notice_text), "%s", kl_tr(message));
 	view->notice = view->notice_text;
 	view->notice_until = now_us + PH_VIEW_NOTICE_US;
 }
@@ -1217,37 +1225,37 @@ view_new_contact(
 		width = 420;
 	x = area->x + (area->width - width) / 2;
 	y = area->y + 70;
-	title = "New Contact";
+	title = kl_tr("New Contact");
 	if (view->editing)
-		title = "Edit Contact";
+		title = kl_tr("Edit Contact");
 	(void)kl_text_draw(style->text, style->canvas, x, y, title, strlen(title), PH_VIEW_TEXT_TITLE, 1, style->theme->text);
 
 	/* The name. */
 	y += 24;
-	(void)kl_text_draw(style->text, style->canvas, x, y + 21, "Name", strlen("Name"), PH_VIEW_TEXT_BODY, 0, style->theme->text_secondary);
+	(void)kl_text_draw(style->text, style->canvas, x, y + 21, kl_tr("Name"), strlen(kl_tr("Name")), PH_VIEW_TEXT_BODY, 0, style->theme->text_secondary);
 	field.x = x + 90;
 	field.y = y;
 	field.width = width - 90;
 	field.height = 32;
-	changes = kl_field(ui, style, PH_ID_NEW_NAME, &field, &view->new_name, "Their name");
+	changes = kl_field(ui, style, PH_ID_NEW_NAME, &field, &view->new_name, kl_tr("Their name"));
 
 	/* The number. */
 	y += 42;
-	(void)kl_text_draw(style->text, style->canvas, x, y + 21, "Number", strlen("Number"), PH_VIEW_TEXT_BODY, 0, style->theme->text_secondary);
+	(void)kl_text_draw(style->text, style->canvas, x, y + 21, kl_tr("Number"), strlen(kl_tr("Number")), PH_VIEW_TEXT_BODY, 0, style->theme->text_secondary);
 	field.y = y;
 	changes |= kl_field(ui, style, PH_ID_NEW_NUMBER, &field, &view->new_number, "+81 90 1234 5678");
 
 	/* Save, and Cancel before it. */
 	y += 52;
-	button.width = 90;
+	button.width = view_button_width(style, 90, kl_tr("Save"), kl_tr("Cancel"));
 	button.height = 34;
 	button.x = x + width - button.width;
 	button.y = y;
-	clicked = kl_button(ui, style, PH_ID_SAVE, &button, "Save", KL_BUTTON_PRIMARY);
+	clicked = kl_button(ui, style, PH_ID_SAVE, &button, kl_tr("Save"), KL_BUTTON_PRIMARY);
 	if (clicked || (changes & KL_FIELD_SUBMITTED) != 0U)
 		ph_view_action(view, PH_ACTION_SAVE, now_us);
 	button.x -= button.width + 8;
-	clicked = kl_button(ui, style, PH_ID_CANCEL, &button, "Cancel", 0U);
+	clicked = kl_button(ui, style, PH_ID_CANCEL, &button, kl_tr("Cancel"), 0U);
 	if (clicked || (changes & KL_FIELD_CANCELLED) != 0U)
 		ph_view_action(view, PH_ACTION_CANCEL, now_us);
 }
@@ -1319,10 +1327,10 @@ view_delete_dialog(
 	int width,
 	int height)
 {
-	static const char *const labels[] = { "Delete", "Cancel" };
+	const char *labels[2];
 	const struct ph_contact *contacts;
 	struct kl_rect area;
-	char heading[160];
+	char heading[512];
 	size_t count;
 	size_t at;
 	int answer;
@@ -1356,8 +1364,10 @@ view_delete_dialog(
 	area.y = 0;
 	area.width = width;
 	area.height = height;
-	(void)snprintf(heading, sizeof(heading), "Delete %s?", contacts[at].name);
-	answer = kl_dialog(ui, style, PH_ID_DELETE_DIALOG, &area, heading, "The messages with this number are kept.", labels, 2);
+	labels[0] = kl_tr("Delete");
+	labels[1] = kl_tr("Cancel");
+	(void)kl_tr_format(heading, sizeof(heading), kl_tr("Delete {1}?"), contacts[at].name, (const char *)NULL);
+	answer = kl_dialog(ui, style, PH_ID_DELETE_DIALOG, &area, heading, kl_tr("The messages with this number are kept."), labels, 2);
 	if (answer < 0)
 		return;
 
@@ -1554,7 +1564,7 @@ view_dial_row(
 	const char *number,
 	const struct kl_rect *row)
 {
-	char words[PH_FILTER_MAX + 32U];
+	char words[PH_FILTER_MAX + 128U];
 	int centre;
 
 	/* A plus where a contact's picture would be. */
@@ -1563,7 +1573,7 @@ view_dial_row(
 	view_centred(style, row->x + 36, centre + 6, "+", PH_VIEW_TEXT_NAME, 1, style->theme->accent);
 
 	/* The number and what a click does. */
-	(void)snprintf(words, sizeof(words), "%s \xe2\x80\x94 New conversation", number);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("{1} \xe2\x80\x94 New conversation"), number, (const char *)NULL);
 	(void)kl_text_draw_fit(style->text, style->canvas, row->x + 70, centre + 5, words, PH_VIEW_TEXT_BODY, 0, row->width - 78, style->theme->text);
 }
 
@@ -1687,7 +1697,7 @@ view_sidebar(
 	}
 
 	/* The title. */
-	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, "Phone", strlen("Phone"), PH_VIEW_TEXT_TITLE, 1, style->theme->text);
+	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, kl_tr("Phone"), strlen(kl_tr("Phone")), PH_VIEW_TEXT_TITLE, 1, style->theme->text);
 
 	/* A new contact: "+" at the right of the title. */
 	button.width = 32;
@@ -1711,7 +1721,7 @@ view_sidebar(
 	field.y = area->y + 52;
 	field.width = area->width - 32;
 	field.height = 32;
-	changes = kl_field(ui, style, PH_ID_SEARCH, &field, &view->search, "Search");
+	changes = kl_field(ui, style, PH_ID_SEARCH, &field, &view->search, kl_tr("Search"));
 	if ((changes & KL_FIELD_CANCELLED) != 0U)
 		kl_field_set(&view->search, "");
 	if ((changes & (KL_FIELD_CHANGED | KL_FIELD_CANCELLED)) != 0U)
@@ -1798,9 +1808,9 @@ view_sidebar(
 	(void)kl_scroll_draw_bars(&view->contacts_scroll, style->canvas, &list, style->theme, now_us);
 
 	/* Nothing matched, or nobody is there yet. */
-	nothing = "No contacts match.";
+	nothing = kl_tr("No contacts match.");
 	if (view->search.length == 0U)
-		nothing = "No contacts yet.";
+		nothing = kl_tr("No contacts yet.");
 	if (rows == 0U)
 		view_centred(style, area->x + area->width / 2, list.y + 40, nothing, PH_VIEW_TEXT_BODY, 0, style->theme->text_faint);
 }
@@ -1820,6 +1830,8 @@ view_row(
 	const struct ph_item *last;
 	const char *when;
 	const char *line;
+	const char *label;
+	char day[64];
 	char preview[1024];
 	size_t preview_length;
 	kl_color ink;
@@ -1828,6 +1840,7 @@ view_row(
 	int preview_width;
 	int left;
 	int today;
+	int label_room;
 
 	/* The colors of the words. */
 	ink = style->theme->text;
@@ -1847,12 +1860,13 @@ view_row(
 	/* The latest item, and a line of it ("No messages yet" without one). */
 	left = row->x + 70;
 	time_width = 0;
-	line = "No messages yet";
+	line = kl_tr("No messages yet");
 	if (contact->item_count != 0U) {
 		/* The latest item's line and the day it happened. */
 		last = &contact->items[contact->item_count - 1U];
 		line = view_preview(last);
-		when = last->day;
+		view_day(last, day, sizeof(day));
+		when = day;
 		today = strcmp(last->day, "Today");
 
 		/* Today's shows its time instead. */
@@ -1865,14 +1879,17 @@ view_row(
 	}
 
 	/* Identifies a read-only name imported from the paired phone. */
+	label_room = 0;
 	if (contact->phone_named) {
-		(void)kl_text_draw(style->text, style->canvas, row->x + row->width - 45, row->y + 47, "Phone", 5U, PH_VIEW_TEXT_SMALL, 0, soft);
+		label = kl_tr("Phone");
+		label_room = kl_text_width(style->text, label, strlen(label), PH_VIEW_TEXT_SMALL, 0) + 8;
+		if (label_room < 45)
+			label_room = 45;
+		(void)kl_text_draw(style->text, style->canvas, row->x + row->width - label_room, row->y + 47, label, strlen(label), PH_VIEW_TEXT_SMALL, 0, soft);
 	}
 
 	/* Reserves space for the imported-name label in the preview line. */
-	preview_width = row->width - 82;
-	if (contact->phone_named)
-		preview_width -= 45;
+	preview_width = row->width - 82 - label_room;
 
 	/* Shows only the first logical line, with a complete UTF-8 prefix. */
 	if (line == NULL)
@@ -1889,7 +1906,7 @@ view_row(
 	preview[preview_length] = '\0';
 
 	/* The name, and the line under it. */
-	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 26, contact->name, PH_VIEW_TEXT_NAME, 1, row->width - 70 - time_width - 20, ink);
+	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 26, ph_contact_name(contact), PH_VIEW_TEXT_NAME, 1, row->width - 70 - time_width - 20, ink);
 	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 47, preview, PH_VIEW_TEXT_BODY - 1U, 0, preview_width, soft);
 }
 
@@ -1949,13 +1966,13 @@ view_conversation(
 	/* No contact shown. */
 	contacts = ph_contacts(&count);
 	if (count == 0U) {
-		view_empty(style, area, "No contacts yet", "Add one with + at the top of the list.");
+		view_empty(style, area, kl_tr("No contacts yet"), kl_tr("Add one with + at the top of the list."));
 		return;
 	}
 
 	/* None chosen. */
 	if (view->selected < 0 || (size_t)view->selected >= count) {
-		view_empty(style, area, "No conversation", "Choose a contact at the left.");
+		view_empty(style, area, kl_tr("No conversation"), kl_tr("Choose a contact at the left."));
 		return;
 	}
 
@@ -2033,7 +2050,7 @@ view_header(
 
 	/* The picture, the name, and the number with the way messages go. */
 	view_avatar(style, contact, left + 20, area->y + area->height / 2, 20);
-	(void)kl_text_draw_fit(style->text, style->canvas, left + 52, area->y + 28, contact->name, PH_VIEW_TEXT_HEADER, 1, area->width - (left - area->x) - 120, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, left + 52, area->y + 28, ph_contact_name(contact), PH_VIEW_TEXT_HEADER, 1, area->width - (left - area->x) - 120, style->theme->text);
 	message = view_last_message(contact);
 	if (message == NULL)
 		(void)snprintf(line, sizeof(line), "%s", contact->number);
@@ -2094,7 +2111,7 @@ view_timeline(
 	/* A timeline with nothing in it. */
 	if (contact->item_count == 0U) {
 		view->timeline_valid = 0;
-		view_empty(style, area, "No messages yet", "Write a message or call to start.");
+		view_empty(style, area, kl_tr("No messages yet"), kl_tr("Write a message or call to start."));
 		return;
 	}
 
@@ -2278,7 +2295,8 @@ view_item(
 	size_t slot,
 	const struct kl_rect *viewport)
 {
-	char line[96];
+	char line[192];
+	char day[64];
 	int height;
 	int same;
 
@@ -2291,7 +2309,8 @@ view_item(
 	if (previous == NULL || same != 0) {
 		/* The words of the date. */
 		if (draw) {
-			(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s %s", view_channel_name(item->channel), item->day, item->time);
+			view_day(item, day, sizeof(day));
+			(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s %s", view_channel_name(item->channel), day, item->time);
 			view_centred(style, x + width / 2, y + 30, line, PH_VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 		}
 
@@ -2367,6 +2386,7 @@ view_text(
 	size_t starts[PH_VIEW_LINES_MAX];
 	size_t lengths[PH_VIEW_LINES_MAX];
 	const char *text;
+	const char *detail;
 	struct ph_request *request;
 	struct kl_rect bubble;
 	struct kl_rect part;
@@ -2555,8 +2575,9 @@ view_text(
 
 	/* One's own message's state, under it at the right. */
 	if (item->outgoing && item->detail != NULL) {
-		detail_width = kl_text_width(style->text, item->detail, strlen(item->detail), PH_VIEW_TEXT_SMALL - 1U, 0);
-		(void)kl_text_draw(style->text, style->canvas, x + width - PH_VIEW_SIDE - 4 - detail_width, y + bubble_height + 14, item->detail, strlen(item->detail), PH_VIEW_TEXT_SMALL - 1U, 0, style->theme->text_faint);
+		detail = kl_tr(item->detail);
+		detail_width = kl_text_width(style->text, detail, strlen(detail), PH_VIEW_TEXT_SMALL - 1U, 0);
+		(void)kl_text_draw(style->text, style->canvas, x + width - PH_VIEW_SIDE - 4 - detail_width, y + bubble_height + 14, detail, strlen(detail), PH_VIEW_TEXT_SMALL - 1U, 0, style->theme->text_faint);
 	}
 
 	/* The bubble's height, with the state. */
@@ -2757,7 +2778,7 @@ view_call(
 	int draw)
 {
 	const char *title;
-	char line[64];
+	char line[192];
 	kl_color ground;
 	kl_color tone;
 	int card_width;
@@ -2776,15 +2797,15 @@ view_call(
 	/* What kind of call: a call not answered is a missed one, in red. */
 	tone = style->theme->good;
 	if (item->outgoing && item->detail == NULL) {
-		title = "Not answered";
+		title = kl_tr("Not answered");
 		tone = style->theme->text_secondary;
 	} else if (item->outgoing) {
-		title = "Outgoing call";
+		title = kl_tr("Outgoing call");
 	} else if (item->detail == NULL) {
-		title = "Missed call";
+		title = kl_tr("Missed call");
 		tone = style->theme->danger;
 	} else {
-		title = "Incoming call";
+		title = kl_tr("Incoming call");
 	}
 
 	/* The card, the handset in its circle, and the words. */
@@ -2797,7 +2818,7 @@ view_call(
 	view_handset(style->canvas, (float)left + 22.0f, (float)y + 20.0f, 16.0f, PH_COLOR_WHITE);
 	(void)kl_text_draw(style->text, style->canvas, left + 58, y + 24, title, strlen(title), PH_VIEW_TEXT_BODY, 1, style->theme->text);
 	if (item->detail != NULL)
-		(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s \xc2\xb7 %s", view_channel_name(item->channel), item->time, item->detail);
+		(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s \xc2\xb7 %s", view_channel_name(item->channel), item->time, kl_tr(item->detail));
 	else
 		(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s", view_channel_name(item->channel), item->time);
 	(void)kl_text_draw_fit(style->text, style->canvas, left + 58, y + 43, line, PH_VIEW_TEXT_SMALL, 0, card_width - 70, style->theme->text_secondary);
@@ -3137,13 +3158,13 @@ view_media(
 
 		/* The preview keeps the same rectangle as its input target. */
 		kl_canvas_round(style->canvas, (float)left, (float)top, (float)box_width, 160.0f, PH_VIEW_RADIUS, PH_COLOR_SURFACE);
-		label = "Photo unavailable";
+		label = kl_tr("Photo unavailable");
 		if (item->media_video[index]) {
-			label = "Video saved in Photos";
+			label = kl_tr("Video saved in Photos");
 		} else {
 			image = view_media_picture(item->media[index], &loading);
 			if (loading)
-				label = "Loading photo";
+				label = kl_tr("Loading photo");
 			if (image->pixels != NULL && image->width > 0 && image->height > 0) {
 				scale = (float)box_width / (float)image->width;
 				if ((float)image->height * scale > 160.0f)
@@ -3220,7 +3241,7 @@ view_file(
 	kl_icon_file(style->canvas, style->text, (float)left + 10.0f, (float)y + 8.0f, 44.0f, style->theme->danger, label);
 	(void)kl_text_draw_fit(style->text, style->canvas, left + 60, y + 26, item->text, PH_VIEW_TEXT_BODY, 1, card_width - 72, style->theme->text);
 	if (item->detail != NULL)
-		(void)kl_text_draw_fit(style->text, style->canvas, left + 60, y + 45, item->detail, PH_VIEW_TEXT_SMALL, 0, card_width - 72, style->theme->text_secondary);
+		(void)kl_text_draw_fit(style->text, style->canvas, left + 60, y + 45, kl_tr(item->detail), PH_VIEW_TEXT_SMALL, 0, card_width - 72, style->theme->text_secondary);
 
 	/* The card's height. */
 	return 60;
@@ -3391,10 +3412,10 @@ view_composer(
 	kl_icon_draw(style->canvas, KL_ICON_PLUS, (float)button.x + 6.0f, (float)button.y + 6.0f, 20.0f, style->theme->icon);
 
 	/* The field, named after the way the latest message went; Enter sends. */
-	placeholder = "Text Message";
+	placeholder = kl_tr("Text Message");
 	message = view_last_message(contact);
 	if (message != NULL && message->channel == PH_RCS)
-		placeholder = "RCS Message";
+		placeholder = kl_tr("RCS Message");
 	field.x = input.x + 54;
 	field.y = input.y + 12;
 	field.width = area->width - 54 - 56;
@@ -3459,7 +3480,7 @@ view_attach_choices(
 	button.y = card.y + 8;
 	button.width = card.width - 16;
 	button.height = 36;
-	pressed = kl_button(ui, style, PH_ID_ATTACH_MEDIA, &button, "Photos & Videos", 0U);
+	pressed = kl_button(ui, style, PH_ID_ATTACH_MEDIA, &button, kl_tr("Photos & Videos"), 0U);
 	if (pressed) {
 		ph_view_action(view, PH_ACTION_ATTACH_MEDIA, now_us);
 		return;
@@ -3467,7 +3488,7 @@ view_attach_choices(
 
 	/* A file, through the file chooser. */
 	button.y += 36 + 8;
-	pressed = kl_button(ui, style, PH_ID_ATTACH_FILE, &button, "File\xe2\x80\xa6", 0U);
+	pressed = kl_button(ui, style, PH_ID_ATTACH_FILE, &button, kl_tr("File\xe2\x80\xa6"), 0U);
 	if (pressed)
 		ph_view_action(view, PH_ACTION_ATTACH, now_us);
 }
@@ -3525,7 +3546,7 @@ view_call_card(
 	(void)kl_ui_hit(ui, PH_ID_CALL_CARD, 0U, &card);
 
 	/* Who: the name the phone gave, else the number. */
-	who = "Unknown caller";
+	who = kl_tr("Unknown caller");
 	if (call->number[0] != '\0')
 		who = call->number;
 	if (call->name[0] != '\0')
@@ -3545,27 +3566,27 @@ view_call_card(
 	/* Ringing: Answer and Decline. */
 	if (ringing) {
 		button.width = (card.width - 20 * 2 - 10) / 2;
-		pressed = kl_button(ui, style, PH_ID_CALL_ANSWER, &button, "Answer", KL_BUTTON_PRIMARY);
+		pressed = kl_button(ui, style, PH_ID_CALL_ANSWER, &button, kl_tr("Answer"), KL_BUTTON_PRIMARY);
 		if (pressed)
 			ph_view_action(view, PH_ACTION_CALL_ANSWER, now_us);
 		button.x += button.width + 10;
-		pressed = kl_button(ui, style, PH_ID_CALL_HANGUP, &button, "Decline", KL_BUTTON_DANGER);
+		pressed = kl_button(ui, style, PH_ID_CALL_HANGUP, &button, kl_tr("Decline"), KL_BUTTON_DANGER);
 		if (pressed)
 			ph_view_action(view, PH_ACTION_CALL_HANGUP, now_us);
 		return;
 	}
 
 	/* On, being made, held or waiting: Hang Up, Keypad, and Swap when calls can be held and there are two. */
-	pressed = kl_button(ui, style, PH_ID_CALL_HANGUP, &button, "Hang Up", KL_BUTTON_DANGER);
+	pressed = kl_button(ui, style, PH_ID_CALL_HANGUP, &button, kl_tr("Hang Up"), KL_BUTTON_DANGER);
 	if (pressed)
 		ph_view_action(view, PH_ACTION_CALL_HANGUP, now_us);
 	button.x += button.width + 10;
-	pressed = kl_button(ui, style, PH_ID_CALL_KEYPAD, &button, "Keypad", 0U);
+	pressed = kl_button(ui, style, PH_ID_CALL_KEYPAD, &button, kl_tr("Keypad"), 0U);
 	if (pressed)
 		view->keypad = !view->keypad;
 	button.x += button.width + 10;
 	if (view->call_count > 1U && view->hf.hold) {
-		pressed = kl_button(ui, style, PH_ID_CALL_SWAP, &button, "Swap", 0U);
+		pressed = kl_button(ui, style, PH_ID_CALL_SWAP, &button, kl_tr("Swap"), 0U);
 		if (pressed)
 			ph_view_action(view, PH_ACTION_CALL_SWAP, now_us);
 	}
@@ -3631,15 +3652,15 @@ view_call_words(
 	/* Each state's words. */
 	switch (call->state) {
 	case KL_PHONE_CALL_INCOMING:
-		return "Incoming call";
+		return kl_tr("Incoming call");
 	case KL_PHONE_CALL_DIALING:
-		return "Calling\xe2\x80\xa6";
+		return kl_tr("Calling\xe2\x80\xa6");
 	case KL_PHONE_CALL_ALERTING:
-		return "Ringing\xe2\x80\xa6";
+		return kl_tr("Ringing\xe2\x80\xa6");
 	case KL_PHONE_CALL_HELD:
-		return "On hold";
+		return kl_tr("On hold");
 	case KL_PHONE_CALL_WAITING:
-		return "Waiting";
+		return kl_tr("Waiting");
 	default:
 		break;
 	}
@@ -3737,7 +3758,7 @@ view_channel_name(
 	case PH_RCS:
 		return "RCS";
 	case PH_LINE:
-		return "Phone";
+		return kl_tr("Phone");
 	case PH_VOIP:
 		return "VoIP";
 	default:
@@ -3762,8 +3783,8 @@ view_preview(
 		if (item->media_count > 0U &&
 		    (item->text == NULL || item->text[0] == '\0')) {
 			if (item->media_video[0])
-				return "Video";
-			return "Photo";
+				return kl_tr("Video");
+			return kl_tr("Photo");
 		}
 
 		/* A caption remains the contact row's preview when present. */
@@ -3771,17 +3792,17 @@ view_preview(
 	case PH_CALL:
 		/* A call: one's own not answered or made, the person's missed or answered. */
 		if (item->outgoing && item->detail == NULL) {
-			return "Call not answered";
+			return kl_tr("Call not answered");
 		} else if (item->outgoing) {
-			return "Outgoing call";
+			return kl_tr("Outgoing call");
 		} else if (item->detail == NULL) {
-			return "Missed call";
+			return kl_tr("Missed call");
 		} else {
-			return "Incoming call";
+			return kl_tr("Incoming call");
 		}
 
 	case PH_PHOTO:
-		return "Photo";
+		return kl_tr("Photo");
 	case PH_FILE:
 		return item->text;
 	default:
@@ -3790,6 +3811,93 @@ view_preview(
 
 	/* A kind not known. */
 	return "";
+}
+
+/*
+ * Reports the name a contact is shown by: a conversation Phone itself keeps
+ * for messages without a number of their own is named in the user's
+ * language; its file keeps the English name, and a contact's own name is
+ * never translated.
+ */
+const char *
+ph_contact_name(
+	const struct ph_contact *contact)
+{
+	int other;
+	int withheld;
+
+	/* A contact of the user's, by its own name. */
+	if (!contact->conversation)
+		return contact->name;
+
+	/* A number's conversation, by its number; Phone's two, by their words. */
+	other = strcmp(contact->name, "Other numbers");
+	withheld = strcmp(contact->name, "No caller ID");
+	if (other != 0 && withheld != 0)
+		return contact->name;
+	return kl_tr(contact->name);
+}
+
+/*
+ * Writes an item's day as it is shown: today and yesterday by their words,
+ * another day as its date in the user's language.  The item's own words
+ * stay in English, as the list compares them.
+ */
+static void
+view_day(
+	const struct ph_item *item,
+	char *out,
+	size_t size)
+{
+	struct tm when;
+	char number[16];
+	const char *pattern;
+	const char *weekday;
+	const char *month;
+	int today;
+	int yesterday;
+
+	/* Today and yesterday. */
+	today = strcmp(item->day, "Today");
+	yesterday = strcmp(item->day, "Yesterday");
+	if (today == 0 || yesterday == 0) {
+		(void)snprintf(out, size, "%s", kl_tr(item->day));
+		return;
+	}
+
+	/* The weekday, the day of the month and the month, put in the language's order. */
+	(void)localtime_r(&item->date, &when);
+	(void)snprintf(number, sizeof(number), "%d", when.tm_mday);
+	pattern = kl_trc("date", "{1}, {2} {3}");
+	weekday = kl_trc("weekday", view_days[when.tm_wday]);
+	month = kl_trc("month", view_months[when.tm_mon]);
+	(void)kl_tr_format(out, size, pattern, weekday, number, month, (const char *)NULL);
+}
+
+/*
+ * Reports the width two buttons share: what the wider of their words takes,
+ * no narrower than least.
+ */
+static int
+view_button_width(
+	const struct kl_style *style,
+	int least,
+	const char *first,
+	const char *second)
+{
+	int width;
+	int other;
+
+	/* The wider of the two. */
+	width = kl_button_width(style, first);
+	other = kl_button_width(style, second);
+	if (other > width)
+		width = other;
+
+	/* Never narrower than the buttons were. */
+	if (width < least)
+		width = least;
+	return width;
 }
 
 /*

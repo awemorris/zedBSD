@@ -118,6 +118,16 @@ struct bind_font_place {
 	int state;
 };
 
+/*
+ * The file of a face a script made from bytes (bind_host.fonts_declare): the bytes, the caller's, and the number of the
+ * face's first declaration for the document, whose file this one may share (0: this is the first).
+ */
+struct bind_font_file {
+	const unsigned char *bytes;
+	size_t length;
+	uint32_t first;
+};
+
 /* What element_bitmap says of a picture besides its pixels. */
 #define BIND_PICTURE_BROKEN	0x1U
 #define BIND_PICTURE_TAINTED	0x2U
@@ -1081,6 +1091,13 @@ struct bind_host {
 	int (*pdf_viewer)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
+	/*
+	 * A link with the download attribute that may be saved, from window's document: url (resolved) and name (the
+	 * attribute, "" for none).  Returns 0 when it was taken, ENOTSUP when the page saves no files (NULL: it does not).
+	 */
+	int (*download)(void *context, struct bind_window *window, const char *url, const char *name);
+	/* Whether the page saves files at all (context is the page's; NULL: it does not). */
+	int (*saves_files)(void *context);
 	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */
 	int (*program_fullscreen)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */
@@ -1380,9 +1397,9 @@ struct bind_host {
 	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
 	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
 	 * fonts_state of number 0 tells whether any face of the document is on its way (coming), or else a sheet of it that
-	 * may name one (unasked), or neither (in).
+	 * may name one (unasked), or neither (in).  file (NULL: none) is the file of a face made from bytes, in place of its src.
 	 */
-	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, const struct bind_font_file *file, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
 	/* Lists the active sheet faces of a document in cascade order (struct bind_font_place). */
@@ -1841,6 +1858,10 @@ int bind_intersection_frame_note(struct bind_window *window, unsigned which);
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 /* Brings the caret (the focus end of the window's selection) into view, moving to the nearest edge; nothing selected moves nothing. */
 void bind_scroll_caret_into_view(struct bind_window *window);
+/* Brings a place in a document's text into view as focus() does an element: centered where it is out of view, to the nearer edge where it is partly in it. */
+void bind_scroll_place_into_view(struct bind_window *window, struct dom_node *node, uint32_t offset);
+/* Makes the window's selection run from one point to another. */
+int bind_selection_span(struct bind_window *window, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 /* Tells the window, and the frames nested in its document, whether the program's window is fullscreen (timer.c). */
 void bind_window_set_window_fullscreen(struct bind_window *window, int fullscreen);

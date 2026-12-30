@@ -333,6 +333,14 @@ msg	Update the system to continue. Nothing was erased.	更新系统后即可继�
 msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
 # userland/desktop/locale/settings.keys:187
 msg	Check Settings.	请在“设置”中检查。
+# userland/desktop/libonline/words.c
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud 是链接或文件，不是文件夹，因此无法显示云端文件。
+# userland/desktop/libonline/words.c
+msg	Rename it or move it to another folder.	请重命名，或将其移到其他文件夹。
+# userland/desktop/libonline/words.c
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	无法创建或更改文件夹 ~/Cloud，因此无法显示云端文件。
+# userland/desktop/libonline/words.c
+msg	Check the permissions of the home folder and of ~/Cloud.	请检查主文件夹和 ~/Cloud 的权限。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	文件过多，仅显示其中一部分。
 # userland/desktop/locale/settings.keys:190
@@ -1874,3 +1882,188 @@ msg	Use the System's Defaults	恢复系统默认设置
 msg	The change could not be saved.	无法存储更改。
 msg	No app on this computer opens these	此计算机上没有可打开这些文件的应用
 msg	Some kinds open with another app	部分类型使用其他应用打开
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	新密码
+msg	Your password	您的密码
+msg	Lower-case letters and digits	小写字母和数字
+msg	The name shown	显示的名称
+msg	At least 8 characters	至少 8 个字符
+msg	To confirm the change	用于确认更改
+msg	Only an administrator can change the users.	只有管理员可以更改用户。
+msg	That user no longer exists.	该用户已不存在。
+msg	That user name is already taken.	该用户名已被使用。
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	用户名须以字母开头，由小写字母、数字、- 和 _ 组成；全名中不能含 :。
+msg	The new password is not accepted: use at least 8 characters.	新密码不被接受：请至少使用 8 个字符。
+msg	The computer must keep at least one administrator.	此计算机必须至少保留一位管理员。
+msg	You cannot do that to your own account here.	无法在此对自己的账户执行此操作。
+msg	System accounts cannot be changed here.	无法在此更改系统账户。
+msg	That user is logged in or has programs running. Log them out first.	该用户已登录或有程序在运行。请先将其注销。
+msg	A home folder of that name is already there. It must be moved away first.	已存在同名的主目录。必须先将其移走。
+msg	The request was not understood.	无法理解该请求。
+msg	This desktop cannot change the users.	此桌面无法更改用户。
+msg	The names or the password are too long.	名称或密码过长。
+msg	The change could not be asked ({1}).	无法请求更改（{1}）。
+msg	Administrator (can change the computer and its users)	管理员（可以更改计算机及其用户）
+msg	Also delete the home folder and its files	同时删除主目录及其中的文件
+msg	Add User...	添加用户...
+msg	Reset Password...	重置密码...
+msg	Remove...	移除...
+msg	Make Administrator	设为管理员
+msg	Remove Administrator	取消管理员
+msg	Allow Wi-Fi Control	允许控制 Wi-Fi
+msg	Stop Wi-Fi Control	取消 Wi-Fi 控制
+msg	Add a user	添加用户
+msg	Set a new password for the chosen user	为所选用户设置新密码
+msg	Remove the chosen user	移除所选用户
+msg	Change whether the chosen user is an administrator	更改所选用户是否为管理员
+msg	Change whether the chosen user may control Wi-Fi	更改所选用户能否控制 Wi-Fi
+msg	Add User	添加用户
+msg	Set Password	设置密码
+msg	Remove User	移除用户
+msg	Administrator	管理员
+msg	Standard	标准
+msg	You	您
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	第 {1} 步，共 {2} 步
+msg	PIN (Software Security Key)	PIN（软件安全密钥）
+msg	Security Key	安全密钥
+msg	Not set up: set a PIN on the Security Keys page.	未设置：请在“安全密钥”页面设置 PIN。
+msg	No key registered: add one on the Security Keys page.	未注册密钥：请在“安全密钥”页面添加。
+msg	The password or a security key must stay on.	密码或安全密钥必须保持开启。
+msg	Your password is changed. Use the new one from now on.	密码已更改。从现在起请使用新密码。
+msg	Sign-in methods	登录方式
+msg	Changed. The console, su, sudo and SSH still take your password.	已更改。控制台、su、sudo 和 SSH 仍使用您的密码。
+msg	Change your password	更改密码
+msg	Type the password you use now.	请输入您现在使用的密码。
+msg	Current password	当前密码
+msg	Your password now	现在的密码
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	请设置至少 {1} 个字符且与当前不同的新密码，并输入两次。
+msg	New password again	再次输入新密码
+msg	The same again	再次输入相同内容
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	登录界面和锁定界面将不再接受您的密码，只接受安全密钥（及之后的 PIN）。如果丢失密钥，请在控制台用密码登录，然后在此重新开启密码。
+msg	Continue	继续
+msg	The login and locked screens will take your {1}. Type your password to change it.	登录界面和锁定界面将接受{1}。请输入密码以进行更改。
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	登录界面和锁定界面将不再接受{1}。请输入密码以进行更改。
+msg	For your security, type your password again.	为安全起见，请重新输入密码。
+msg	The new password and its repeat differ.	两次输入的新密码不一致。
+msg	Use at least 8 characters.	请至少使用 8 个字符。
+msg	Choose a password other than the one you use now.	请使用与当前不同的密码。
+msg	The desktop could not ask for the change.	桌面无法请求更改。
+msg	Changing the password...	正在更改密码...
+msg	Changing how you sign in...	正在更改登录方式...
+msg	The current password is wrong.	当前密码错误。
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	新密码不被接受：请至少使用 8 个字符且与旧密码不同。请重新输入密码。
+msg	Another change of the password is under way. Try again in a moment.	另一个密码更改正在进行。请稍后再试。
+msg	The password could not be changed.	无法更改密码。
+msg	The password is wrong.	密码错误。
+msg	Too many wrong attempts. Wait, then try again.	错误次数过多。请稍后再试。
+msg	That needs a security key registered on this computer.	此操作需要在本机注册的安全密钥。
+msg	Another check is under way, or the screen was locked. Try again in a moment.	另一项验证正在进行，或屏幕已锁定。请稍后再试。
+msg	The sign-in methods could not be changed.	无法更改登录方式。
+msg	Looking for your PIN...	正在查找您的 PIN...
+msg	No PIN is set. The login and locked screens take your password.	未设置 PIN。登录界面和锁定界面使用您的密码。
+msg	A PIN is set. The login and locked screens ask for it first.	已设置 PIN。登录界面和锁定界面会先要求输入它。
+msg	Set Up PIN	设置 PIN
+msg	The PIN is set. The login and locked screens take it from now on.	PIN 已设置。从现在起登录界面和锁定界面可使用它。
+msg	The PIN is removed. The login and locked screens take your password.	PIN 已移除。登录界面和锁定界面使用您的密码。
+msg	Your account is locked: it cannot have a PIN.	您的账户已锁定，无法设置 PIN。
+msg	The PIN is not accepted: use four to six digits.	PIN 不被接受：请使用 4 到 6 位数字。
+msg	This desktop cannot set a PIN.	此桌面无法设置 PIN。
+msg	Another check is under way. Try again in a moment.	另一项验证正在进行。请稍后再试。
+msg	The PIN could not be changed.	无法更改 PIN。
+msg	Remove the PIN	移除 PIN
+msg	Type your password to remove the PIN. The login and locked screens will take your password.	请输入密码以移除 PIN。登录界面和锁定界面将使用您的密码。
+msg	Type your password to set the PIN.	请输入密码以设置 PIN。
+msg	Choose four to six digits.	请选择 4 到 6 位数字。
+msg	Set PIN	设置 PIN
+msg	New PIN	新 PIN
+msg	Four to six digits	4 到 6 位数字
+msg	New PIN again	再次输入新 PIN
+msg	Checking the password...	正在验证密码...
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Enter your account password.	请输入账户密码。
+plural	{1} folder could not be read and is not counted.	{1} folders could not be read and are not counted.	有 {1} 个文件夹无法读取，未计入。
+msg	The recent list could not be changed ({1}).	无法更改最近使用列表（{1}）。
+msg	The recent list was cleared and is not kept.	最近使用列表已清除，且不再保存。
+msg	The setting could not be changed (error {1}).	无法更改设置（错误 {1}）。
+msg	Dawn	黎明
+msg	Verification Code: {1}	验证码：{1}
+msg	Resolution: {1}	分辨率：{1}
+msg	{1} ({2}) — Connected	{1}（{2}）— 已连接
+msg	{1} ({2}) — Connecting...	{1}（{2}）— 正在连接...
+msg	Network Display {1} ({2} — {3})	网络显示器 {1}（{2} — {3}）
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	密钥的 PIN 错误。
+msg	No security key was found. Plug it in, or hold it to the reader.	未找到安全密钥。请插入或将其靠近读卡器。
+msg	More than one key is there. Leave only the one key.	检测到多个密钥。请只保留一个。
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	密钥的 PIN 已锁定：错误次数过多。请重置密钥后再使用。
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	PIN 错误次数过多。请拔出密钥后重新插入，再试一次。
+msg	The key has no PIN yet. Set one first.	密钥还没有 PIN。请先设置。
+msg	The key already has a PIN.	密钥已经设置了 PIN。
+msg	The key does not take that PIN.	密钥不接受该 PIN。
+msg	The key came back too late for its reset. Try again, and touch it at once.	密钥重新插入太晚，无法重置。请重试并立即触摸它。
+msg	The key was not touched in time.	未在规定时间内触摸密钥。
+msg	Cancelled.	已取消。
+msg	Your account is locked: it cannot have a security key.	您的账户已锁定，无法使用安全密钥。
+msg	That key is no longer registered.	该密钥已不再注册。
+msg	The security key did not answer.	安全密钥没有响应。
+msg	The security key could not be changed.	无法更改安全密钥。
+msg	Touch your security key, or hold it to the reader.	请触摸安全密钥，或将其靠近读卡器。
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	请拔出密钥后重新插入（或从读卡器上移开后再次靠近）。
+msg	PIN and touch	PIN 和触摸
+msg	Touch only (no PIN)	仅触摸（无 PIN）
+msg	No PIN, and no touch to unlock	无 PIN，解锁无需触摸
+msg	No security key is registered.	未注册安全密钥。
+msg	One security key is registered.	已注册 1 个安全密钥。
+plural	{1} security key is registered.	{1} security keys are registered.	已注册 {1} 个安全密钥。
+msg	Plug the key in again	请重新插入密钥
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	密钥只能在刚插入后重置，因此会在重新插入后立即发出请求。
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	要移除“{1}”吗？它将无法再在此计算机上登录或解锁。请输入密码以移除。
+msg	Remove the security key	移除安全密钥
+msg	Reset the security key	重置安全密钥
+msg	Type your password. Then you will plug the key in again and touch it.	请输入密码。然后重新插入密钥并触摸它。
+msg	Type your password to change how your key signs you in.	请输入密码以更改密钥的登录方式。
+msg	Add a security key	添加安全密钥
+msg	Type your password to add a security key to your account.	请输入密码以向账户添加安全密钥。
+msg	Your security key	您的安全密钥
+msg	Name the key	为密钥命名
+msg	Give the key a name you will know it by in this list.	给密钥起一个便于在列表中识别的名称。
+msg	YubiKey, for example	例如 YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	密钥还没有 PIN。请设置 {1} 到 {2} 个字符的 PIN；每次用它登录时密钥都会要求输入。
+msg	Set the key's PIN	设置密钥的 PIN
+msg	The key's new PIN	密钥的新 PIN
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	请先输入密钥当前的 PIN，再输入 {1} 到 {2} 个字符的新 PIN。
+msg	Change the key's PIN	更改密钥的 PIN
+msg	Key PIN	密钥 PIN
+msg	The key's PIN now	密钥当前的 PIN
+msg	Type the key's own PIN.	请输入密钥自身的 PIN。
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	请插入密钥或将其靠近读卡器，然后输入密钥自身的 PIN。新密钥需要先设置 PIN：请在终端中运行 fidoctl set-pin。
+msg	Type the key's own PIN. {1} tries are left before the key locks.	请输入密钥自身的 PIN。密钥锁定前还可尝试 {1} 次。
+msg	The key's PIN	密钥的 PIN
+msg	The key's own PIN	密钥自身的 PIN
+msg	Forgot the PIN? Reset the key	忘记 PIN？重置密钥
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	任何拿到您安全密钥的人都可以只需触摸、无需 PIN 就登录此计算机。
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	任何拿到您安全密钥的人都可以只需触摸、无需 PIN 就登录此计算机。只要密钥保持插入（或放在读卡器上），此计算机前的任何人都可以滑动解锁。
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	重置会清除密钥中的所有内容：它的 PIN 以及它保存的所有登录信息，包括此计算机以及其他所有计算机和网站上的。此计算机上用它进行的登录注册也会被移除。
+msg	Check Again	重新检查
+msg	The desktop cannot tell what key is there.	桌面无法识别当前的密钥。
+msg	Looking for your security key...	正在查找您的安全密钥...
+msg	The desktop could not tell what key is there. Try again.	桌面无法识别当前的密钥。请重试。
+msg	Plug in your security key, or hold it to the reader.	请插入安全密钥，或将其靠近读卡器。
+msg	Setting the key's PIN...	正在设置密钥的 PIN...
+msg	Changing the key's PIN...	正在更改密钥的 PIN...
+msg	Checking the password and the key...	正在验证密码和密钥...
+msg	Touch the key	请触摸密钥
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	当密钥要求时（指示灯闪烁），请触摸它。靠近读卡器的密钥，放在那里即视为已触摸。
+msg	Security key	安全密钥
+msg	The key's PIN is set. The key asks it whenever it signs you in.	密钥的 PIN 已设置。每次用它登录时密钥都会要求输入。
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	密钥已重置。此计算机上的 {1} 条登录注册也随之移除。要用它登录，请重新添加。
+msg	Security key reset	安全密钥已重置
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	已更改。登录界面始终要求触摸；锁定界面按您的选择处理。
+msg	The security key is removed.	安全密钥已移除。
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	已添加安全密钥：{1}（{2}）。从现在起登录界面和锁定界面可使用它。
+msg	The security key is added ({1}). The login and locked screens take it from now on.	已添加安全密钥（{1}）。从现在起登录界面和锁定界面可使用它。
+msg	The security key is added. The login and locked screens take it from now on.	已添加安全密钥。从现在起登录界面和锁定界面可使用它。
+msg	The key's name or PIN is not accepted.	密钥的名称或 PIN 不被接受。
+msg	This desktop cannot use security keys.	此桌面无法使用安全密钥。
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	密钥可能已重置，也可能没有。如果无法再用它登录，请重新添加。

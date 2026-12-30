@@ -50,14 +50,6 @@ te_clock(void)
 	return 1000U;
 }
 
-/* The language of the desktop. */
-const char *
-kl_tr_language(void)
-{
-	/* English. */
-	return "en";
-}
-
 /* The desktop's look. */
 unsigned
 kl_appearance_get(

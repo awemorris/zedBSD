@@ -71,6 +71,14 @@ static void test_busy_mount(void);
 static void test_pause_and_place(void);
 static void test_removal(void);
 static void test_two_accounts(void);
+static void test_place(void);
+static void test_place_none(void);
+static void test_place_first(void);
+static void test_place_existing(void);
+static void test_place_moved_record(void);
+static void test_place_refused(const char *how);
+static void expect_no_mount(struct ol_watch *watch);
+static void expect_reason(struct ol_watch *watch, const char *reason);
 static void test_rescue(void);
 static void test_restored_language(void);
 static int server_has_copy(const char *start);
@@ -135,6 +143,8 @@ main(
 		test_removal();
 	if (wanted(only, "two"))
 		test_two_accounts();
+	if (wanted(only, "place"))
+		test_place();
 	if (wanted(only, "rescue"))
 		test_rescue();
 	if (wanted(only, "restored"))
@@ -637,7 +647,9 @@ test_pause_and_place(void)
 	printf("== test_pause_and_place\n");
 	seed_graph();
 	make_place(&place, "OneDrive 2", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
-	(void)snprintf(path, sizeof(path), "%s/OneDrive", place.home);
+	(void)snprintf(path, sizeof(path), "%s/Cloud", place.home);
+	CHECK(mkdir(path, 0700) == 0);
+	(void)snprintf(path, sizeof(path), "%s/Cloud/OneDrive", place.home);
 	write_text(path, "mine");
 	accountd = start_accountd(&place);
 	start_daemon(&child, &place, NULL);
@@ -767,7 +779,7 @@ test_two_accounts(void)
 	make_place(&place, "OneDrive",
 		   ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n"
 		   ID_B "\t3\t4\t0\tbob@example.com\tbob\tTOK_SECRET_2\t3600\n");
-	(void)snprintf(google, sizeof(google), "%s/Google Drive", place.home);
+	(void)snprintf(google, sizeof(google), "%s/Cloud/Google Drive", place.home);
 	accountd = start_accountd(&place);
 	start_daemon(&child, &place, NULL);
 	watch = open_watch(&place);
@@ -781,6 +793,302 @@ test_two_accounts(void)
 	stop_daemon(&child);
 	(void)kill(accountd, SIGTERM);
 	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * The mounts are in ~/Cloud, made at the first mount; anything else at that
+ * name, or a ~/Cloud that cannot be written, leaves the account unmounted and
+ * nothing of it is put directly in the home.
+ */
+static void
+test_place(void)
+{
+	printf("== test_place\n");
+	test_place_none();
+	test_place_first();
+	test_place_existing();
+	test_place_moved_record();
+	test_place_refused("file");
+	test_place_refused("link");
+	test_place_refused("replaced");
+	if (getuid() == 0) {
+		printf("test_place: permission cases skipped as root\n");
+		return;
+	}
+	test_place_refused("uncreatable");
+	test_place_refused("unwritable");
+}
+
+/* With no account, ~/Cloud is not made. */
+static void
+test_place_none(void)
+{
+	struct place place;
+	struct child child;
+	struct stat status;
+	char path[600];
+	pid_t accountd;
+
+	make_place(&place, "OneDrive", "");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	sleep_ms(300);
+	(void)snprintf(path, sizeof(path), "%s/Cloud", place.home);
+	CHECK(lstat(path, &status) != 0);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* The first mount makes ~/Cloud for the user only; its name is not translated. */
+static void
+test_place_first(void)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	struct stat status;
+	char path[600];
+	pid_t accountd;
+
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	(void)setenv("CLOUD_RUN_LANG", "1", 1);
+	start_daemon(&child, &place, NULL);
+	(void)unsetenv("CLOUD_RUN_LANG");
+	watch = open_watch(&place);
+	expect_mount(watch, ID_A, "OneDrive", place.mount);
+	wait_mounted(&child, place.mount);
+	(void)snprintf(path, sizeof(path), "%s/Cloud", place.home);
+	CHECK(lstat(path, &status) == 0 && S_ISDIR(status.st_mode));
+	CHECK((status.st_mode & 07777) == 0700);
+	(void)snprintf(path, sizeof(path), "%s/OneDrive", place.home);
+	CHECK(lstat(path, &status) != 0);
+	ol_watch_close(watch);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* A ~/Cloud of the user's own is used as it is. */
+static void
+test_place_existing(void)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	struct stat status;
+	char path[600];
+	pid_t accountd;
+
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	(void)snprintf(path, sizeof(path), "%s/Cloud", place.home);
+	CHECK(mkdir(path, 0700) == 0);
+	CHECK(chmod(path, 0755) == 0);
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	watch = open_watch(&place);
+	expect_mount(watch, ID_A, "OneDrive", place.mount);
+	wait_mounted(&child, place.mount);
+	CHECK(lstat(path, &status) == 0 && (status.st_mode & 07777) == 0755);
+	ol_watch_close(watch);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* A kept place outside ~/Cloud is not used again, and is left as it is. */
+static void
+test_place_moved_record(void)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	struct ol_db *db;
+	struct ol_batch *batch;
+	struct stat status;
+	char table[600];
+	char old[600];
+	unsigned damaged;
+	pid_t accountd;
+
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	stop_daemon(&child);
+
+	(void)snprintf(old, sizeof(old), "%s/OneDrive", place.home);
+	CHECK(mkdir(old, 0700) == 0);
+	(void)snprintf(table, sizeof(table), "%s/.local/share/keiland/cloud/" ID_A "/data.db", place.home);
+	db = NULL;
+	batch = NULL;
+	damaged = 0U;
+	CHECK(ol_db_open(table, OL_DB_WRITE, &db, &damaged) == 0);
+	CHECK(ol_batch_new(&batch) == 0);
+	CHECK(ol_batch_put(batch, "k/mount", old, strlen(old)) == 0);
+	CHECK(ol_db_commit(db, batch) == 0);
+	ol_batch_free(batch);
+	ol_db_close(db);
+
+	start_daemon(&child, &place, NULL);
+	watch = open_watch(&place);
+	expect_mount(watch, ID_A, "OneDrive", place.mount);
+	wait_mounted(&child, place.mount);
+	CHECK(lstat(old, &status) == 0 && S_ISDIR(status.st_mode) && (status.st_mode & 07777) == 0700);
+	ol_watch_close(watch);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * The account is not mounted when ~/Cloud is a file, a link, a link put there
+ * after the place was kept, cannot be made, or cannot be written.
+ */
+static void
+test_place_refused(
+	const char *how)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	struct stat status;
+	char cloud[600];
+	char other[600];
+	char inner[700];
+	char local[600];
+	const char *reason;
+	int replaced;
+	pid_t accountd;
+
+	printf("-- refused: %s\n", how);
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	(void)snprintf(cloud, sizeof(cloud), "%s/Cloud", place.home);
+	(void)snprintf(other, sizeof(other), "%s/elsewhere", place.home);
+	accountd = start_accountd(&place);
+	replaced = strcmp(how, "replaced") == 0;
+	if (replaced) {
+		start_daemon(&child, &place, NULL);
+		wait_mounted(&child, place.mount);
+		stop_daemon(&child);
+		CHECK(rename(cloud, other) == 0);
+		CHECK(symlink(other, cloud) == 0);
+	}
+	if (strcmp(how, "file") == 0)
+		write_text(cloud, "mine");
+	if (strcmp(how, "link") == 0) {
+		CHECK(mkdir(other, 0700) == 0);
+		CHECK(symlink(other, cloud) == 0);
+	}
+	if (strcmp(how, "uncreatable") == 0) {
+		(void)snprintf(local, sizeof(local), "%s/.local", place.home);
+		CHECK(mkdir(local, 0700) == 0);
+		(void)snprintf(local, sizeof(local), "%s/.local/share", place.home);
+		CHECK(mkdir(local, 0700) == 0);
+		(void)snprintf(local, sizeof(local), "%s/.local/share/keiland", place.home);
+		CHECK(mkdir(local, 0700) == 0);
+		(void)snprintf(local, sizeof(local), "%s/.local/share/keiland/cloud", place.home);
+		CHECK(mkdir(local, 0700) == 0);
+		CHECK(chmod(place.home, 0500) == 0);
+	}
+	if (strcmp(how, "unwritable") == 0) {
+		CHECK(mkdir(cloud, 0700) == 0);
+		(void)snprintf(inner, sizeof(inner), "%s/OneDrive", cloud);
+		CHECK(mkdir(inner, 0700) == 0);
+		CHECK(chmod(cloud, 0500) == 0);
+	}
+
+	/* The account ends broken, as for any mount that cannot be made. */
+	start_daemon(&child, &place, NULL);
+	watch = open_watch(&place);
+	CHECK(wait_phase(watch, ID_A, "broken", 20000) == 1);
+	sleep_ms(300);
+	expect_no_mount(watch);
+
+	/* The status says why, and says it again after the account was tried again. */
+	reason = "cloud_folder";
+	if (strcmp(how, "uncreatable") == 0 || strcmp(how, "unwritable") == 0)
+		reason = "cloud_access";
+	expect_reason(watch, reason);
+	sleep_ms(4000);
+	expect_reason(watch, reason);
+
+	(void)snprintf(inner, sizeof(inner), "%s/OneDrive", place.home);
+	CHECK(lstat(inner, &status) != 0);
+	if (strcmp(how, "file") == 0)
+		CHECK(lstat(cloud, &status) == 0 && S_ISREG(status.st_mode) && status.st_size == 4);
+	if (strcmp(how, "link") == 0 || replaced)
+		CHECK(lstat(cloud, &status) == 0 && S_ISLNK(status.st_mode));
+	if (strcmp(how, "link") == 0) {
+		(void)snprintf(inner, sizeof(inner), "%s/OneDrive", other);
+		CHECK(lstat(inner, &status) != 0);
+	}
+	if (strcmp(how, "uncreatable") == 0) {
+		CHECK(lstat(cloud, &status) != 0);
+		CHECK(chmod(place.home, 0700) == 0);
+	}
+	if (strcmp(how, "unwritable") == 0)
+		CHECK(chmod(cloud, 0700) == 0);
+
+	/* Once the folder can be used the account mounts, and the reason goes. */
+	if (strcmp(how, "file") == 0)
+		CHECK(rename(cloud, other) == 0);
+	if (strcmp(how, "file") == 0 || strcmp(how, "unwritable") == 0) {
+		wait_mounted(&child, place.mount);
+		CHECK(wait_phase(watch, ID_A, "idle", 10000) == 1);
+		expect_reason(watch, "");
+	}
+	ol_watch_close(watch);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* The status of the account gives reason as its trouble, "" for none. */
+static void
+expect_reason(
+	struct ol_watch *watch,
+	const char *reason)
+{
+	struct ol_status status;
+	size_t at;
+	int found;
+
+	found = 0;
+	(void)ol_watch_get(watch, 0U, &status);
+	for (at = 0; status.running != 0 && at < status.count; at++) {
+		if (strcmp(status.accounts[at].id, ID_A) != 0)
+			continue;
+		found = 1;
+		CHECK(strcmp(status.accounts[at].error, reason) == 0);
+	}
+	CHECK(found == 1);
+}
+
+/* The mounts answer names no mount. */
+static void
+expect_no_mount(
+	struct ol_watch *watch)
+{
+	struct mj_value *root;
+	struct mj_value *array;
+	char *answer;
+
+	answer = NULL;
+	CHECK(control(watch, OP_MOUNTS, "{}", &answer) == 0);
+	root = NULL;
+	CHECK(answer != NULL && ol_json_parse(answer, strlen(answer), &root) == 0);
+	free(answer);
+	if (root == NULL)
+		return;
+	array = ol_json_array(root, "mounts");
+	CHECK(array != NULL && array->child == NULL);
+	mj_free(root);
 }
 
 /*

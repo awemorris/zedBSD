@@ -184,9 +184,9 @@ notes_box_draw(
 			 BOX_SHADOW_SOFT, BOX_SHADOW_COLOR);
 	kl_ui_begin(box->ui, now_us);
 	if (box->shape == NOTES_BOX_AREA)
-		reported = kl_text_area(box->ui, &style, BOX_WIDGET, &box->rect, &box->area, "Type here");
+		reported = kl_text_area(box->ui, &style, BOX_WIDGET, &box->rect, &box->area, kl_tr("Type here"));
 	else
-		reported = kl_field(box->ui, &style, BOX_WIDGET, &box->rect, &box->field, "Type the line");
+		reported = kl_field(box->ui, &style, BOX_WIDGET, &box->rect, &box->field, kl_tr("Type the line"));
 	box->again = kl_ui_end(box->ui, now_us);
 	box->reported |= reported;
 

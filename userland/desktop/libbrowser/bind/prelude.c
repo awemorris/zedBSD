@@ -388,6 +388,8 @@ static int prelude_import_sheet(struct vm_realm *realm, vm_value this_value, con
 static int prelude_import_rewrite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_download(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_downloads(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_blob_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *type, int *has_blob, const unsigned char **bytes, size_t *length);
@@ -6366,6 +6368,76 @@ prelude_set_window_wrapper(
 	return 0;
 }
 
+/*
+ * download(url, name): saves what a link with the download attribute names (url resolved already; name is the
+ * attribute).  Only a window still shown, and not being left, saves.  Reports whether the host took it.
+ */
+static int
+prelude_download(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	struct wb_buffer name;
+	int url_present;
+	int name_present;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a window that is still shown, and not being left, saves, and only where the host does. */
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->unloading || window->dismissal != 0 || window->host.download == NULL)
+		return 0;
+
+	/* The URL and the name, as C strings of their own. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&name);
+	status = prelude_utf8_argument(args, count, 0, &url, &url_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 1, &name, &name_present);
+
+	/* The host takes it. */
+	if (status == 0 && url_present) {
+		error = window->host.download(window->host.context, window, wb_buffer_string(&url), wb_buffer_string(&name));
+		*result = vm_value_boolean(error == 0);
+	}
+	wb_buffer_release(&name);
+	wb_buffer_release(&url);
+	return status;
+}
+
+/* downloads(): whether links with the download attribute are saved here. */
+static int
+prelude_downloads(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int saves;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window of a host with a download folder. */
+	window = bind_window_of(realm);
+	saves = 0;
+	if (window != NULL && window->host.saves_files != NULL)
+		saves = window->host.saves_files(window->host.context);
+	*result = vm_value_boolean(saves != 0);
+	return 0;
+}
+
 /* sandboxFlags(): the window's document's active sandboxing flags (the BIND_SANDBOX_* bits). */
 static int
 prelude_sandbox_flags(
@@ -8183,6 +8255,57 @@ bind_selection_place(
 
 	/* The hook, and the microtasks its events left. */
 	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+	status = bind_callback_status(window, status, "the selection");
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = bind_checkpoint(window);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * Makes the window's selection run from one point to another, telling
+ * selectionchange as any change does.
+ */
+int
+bind_selection_span(
+	struct bind_window *window,
+	struct dom_node *start,
+	uint32_t start_offset,
+	struct dom_node *end,
+	uint32_t end_offset)
+{
+	vm_value arguments[5];
+	vm_value returned;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* Without the prelude's hook there is no selection to move. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The two points, as the hook takes them. */
+	arguments[0] = vm_value_int32(4);
+	status = bind_wrap(window, start, &arguments[1]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	arguments[2] = vm_value_number((double)start_offset);
+	status = bind_wrap(window, end, &arguments[3]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	arguments[4] = vm_value_number((double)end_offset);
+
+	/* The hook, and the microtasks its events left. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 5U, &returned);
 	status = bind_callback_status(window, status, "the selection");
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
@@ -12405,6 +12528,8 @@ prelude_fonts_load(
 /*
  * fontsDeclare(document, cssText, quiet): declares for the document the web
  * face of one @font-face rule a script made (quiet: no page text names it).
+ * A face made from bytes gives them too, and the number of its first declaration
+ * for the document (0: none), as fontsDeclare(document, cssText, quiet, bytes, first).
  * The number that drops it again, or 0 when the text names no face to fetch.
  */
 static int
@@ -12418,6 +12543,10 @@ prelude_fonts_declare(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct vm_string *string;
+	struct bind_font_file file;
+	const struct bind_font_file *given;
+	unsigned char *bytes;
+	int found;
 	struct wb_units units;
 	uint32_t id;
 	int status;
@@ -12438,10 +12567,21 @@ prelude_fonts_declare(
 	wb_units_init(&units);
 	status = vm_string_append_units(string, &units);
 
+	/* The bytes of a face made from a buffer (nothing below moves or frees them), and the number of its first declaration. */
+	given = NULL;
+	if (status == 0 && count > 3U) {
+		found = js_typed_bytes(args[3], &bytes, &file.length);
+		if (found) {
+			file.bytes = bytes;
+			file.first = (uint32_t)vm_value_as_number(js_argument(args, count, 4));
+			given = &file;
+		}
+	}
+
 	/* The face, declared for the document. */
 	id = 0U;
 	if (status == 0)
-		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, &id);
+		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, given, &id);
 	wb_units_release(&units);
 
 	/* A text that names no face to fetch is told by the number 0. */
@@ -16634,6 +16774,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "download", 2, prelude_download, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "download", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "downloads", 0, prelude_downloads, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "downloads", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sandboxFlags", 0, prelude_sandbox_flags, NULL, &function);
 	if (status == 0)

@@ -54,7 +54,11 @@
 #define DIALOG_TEXT_SMALL	13U
 #define DIALOG_TEXT_BODY	14U
 
-/* The rows: a line of the text, a field's label and its box, the busy line, the error, the link and the buttons. */
+/*
+ * The rows: a line of the text, a field's label and its box, the busy line
+ * (taller when its words wrap, up to DIALOG_BUSY_LINES lines right of the
+ * ring's DIALOG_BUSY_TEXT), the error, the link and the buttons.
+ */
 #define DIALOG_LINE		20
 #define DIALOG_BODY_LINES	40
 #define DIALOG_NOTE_LINES	8
@@ -64,6 +68,8 @@
 #define DIALOG_FIELD		36
 #define DIALOG_FIELD_GAP	12
 #define DIALOG_BUSY		44
+#define DIALOG_BUSY_TEXT	32
+#define DIALOG_BUSY_LINES	3
 #define DIALOG_SMALL_ROW	24
 #define DIALOG_BUTTONS		32
 #define DIALOG_GAP		16
@@ -98,6 +104,7 @@ static void dialog_button_ring(struct se_app *app, struct kl_canvas *canvas, int
 static int dialog_stacked_height(struct se_app *app, int width);
 static void dialog_stacked(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int dialog_height(struct se_app *app, int width);
+static int dialog_busy_height(struct se_app *app, int width);
 static void dialog_place(struct se_app *app, struct kl_rect *card);
 
 /*
@@ -543,12 +550,15 @@ se_dialog_draw(
 	struct kl_rect whole;
 	struct kl_rect card;
 	struct kl_rect box;
-	char steps[32];
+	char steps[64];
+	char number[16];
+	char total[16];
 	const char *cancel;
 	kl_color veil;
 	float fraction;
 	int enabled;
 	int inner;
+	int busy;
 	int right;
 	int button;
 	int index;
@@ -580,7 +590,9 @@ se_dialog_draw(
 
 	/* The step among the steps, then the title. */
 	if (dialog->steps > 1U) {
-		(void)snprintf(steps, sizeof(steps), "Step %u of %u", dialog->step, dialog->steps);
+		(void)snprintf(number, sizeof(number), "%u", dialog->step);
+		(void)snprintf(total, sizeof(total), "%u", dialog->steps);
+		(void)kl_tr_format(steps, sizeof(steps), kl_tr("Step {1} of {2}"), number, total, (const char *)NULL);
 		(void)kl_text_draw_fit(app->text, canvas, x, y + 12, steps, DIALOG_TEXT_SMALL, 0, inner, SE_COLOR_TEXT_SECONDARY);
 		y += DIALOG_SMALL_ROW;
 	}
@@ -597,12 +609,14 @@ se_dialog_draw(
 	y = dialog_shown_draw(app, canvas, x, y, inner);
 	y = dialog_switches_draw(app, canvas, x, y, inner);
 
-	/* Busy: the turning ring and the line. */
+	/* Busy: the turning ring and the line, wrapped when it is long. */
 	if (dialog->busy) {
 		fraction = (float)(app->now % DIALOG_RING_MS) / (float)DIALOG_RING_MS;
-		kl_canvas_ring(canvas, (float)x + DIALOG_RING, (float)y + DIALOG_BUSY / 2.0f, DIALOG_RING, DIALOG_RING_LINE, 0.15f + 0.7f * fraction, SE_COLOR_ACCENT);
-		(void)kl_text_draw_fit(app->text, canvas, x + 32, kl_text_center(DIALOG_TEXT_BODY, y, DIALOG_BUSY), dialog->busy_text, DIALOG_TEXT_BODY, 0, inner - 32, SE_COLOR_TEXT);
-		y += DIALOG_BUSY;
+		busy = dialog_busy_height(app, inner);
+		kl_canvas_ring(canvas, (float)x + DIALOG_RING, (float)y + (float)busy / 2.0f, DIALOG_RING, DIALOG_RING_LINE, 0.15f + 0.7f * fraction, SE_COLOR_ACCENT);
+		(void)dialog_text_lines(app, canvas, dialog->busy_text, x + DIALOG_BUSY_TEXT, y + (DIALOG_BUSY - DIALOG_LINE) / 2,
+					inner - DIALOG_BUSY_TEXT, DIALOG_TEXT_BODY, DIALOG_LINE, DIALOG_BUSY_LINES, SE_COLOR_TEXT);
+		y += busy;
 	}
 
 	/* Each field under its label; the one with the keyboard has the focus. */
@@ -1079,7 +1093,7 @@ dialog_height(
 	if (dialog->switch_count != 0U)
 		height += DIALOG_GAP / 2;
 	if (dialog->busy)
-		height += DIALOG_BUSY;
+		height += dialog_busy_height(app, width - 2 * DIALOG_PAD);
 	height += (int)dialog->field_count * (DIALOG_LABEL + DIALOG_FIELD + DIALOG_FIELD_GAP);
 	if (dialog->error[0] != '\0') {
 		lines = dialog_text_lines(app, NULL, dialog->error, 0, 0, width - 2 * DIALOG_PAD, DIALOG_TEXT_SMALL, DIALOG_SMALL_ROW - 6, DIALOG_ERROR_LINES, SE_COLOR_BAD);
@@ -1098,6 +1112,23 @@ dialog_height(
 
 	/* The whole card. */
 	return height;
+}
+
+/* Works out the busy row's height at a width: the ring's row, or taller for words that wrap. */
+static int
+dialog_busy_height(
+	struct se_app *app,
+	int width)
+{
+	int lines;
+
+	/* The words' lines, with the room the ring's row keeps around one. */
+	lines = dialog_text_lines(app, NULL, app->dialog.busy_text, 0, 0, width - DIALOG_BUSY_TEXT, DIALOG_TEXT_BODY, DIALOG_LINE, DIALOG_BUSY_LINES, SE_COLOR_TEXT);
+	if (lines + DIALOG_BUSY - DIALOG_LINE < DIALOG_BUSY)
+		return DIALOG_BUSY;
+
+	/* Reports the taller row. */
+	return lines + DIALOG_BUSY - DIALOG_LINE;
 }
 
 /*

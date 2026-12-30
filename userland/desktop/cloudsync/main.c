@@ -6,10 +6,10 @@
  */
 
 /*
- * cloudsync: the daemon that shows the files of online accounts as folders of
- * the home (~/OneDrive, ~/Google Drive) and keeps them and the service alike.
- * The compositor starts it when an account is used for storage
- * (docs/architecture/cloud-storage.md).
+ * cloudsync: the daemon that shows the files of online accounts as folders in
+ * ~/Cloud of the home (~/Cloud/OneDrive, ~/Cloud/Google Drive) and keeps them
+ * and the service alike.  The compositor starts it when an account is used for
+ * storage (docs/architecture/cloud-storage.md).
  *
  * The loop, the account threads and the control socket are libonline's; run.c
  * puts each account together, and this file gives the loop the kind's table.
@@ -31,6 +31,7 @@
 
 static unsigned cloud_budget(unsigned service);
 static int cloud_urgent(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
+static int cloud_command(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
 
 static struct ol_daemon_kind kind = {
 	.name = "cloud",
@@ -43,6 +44,7 @@ static struct ol_daemon_kind kind = {
 	.front_ms = CLOUD_FRONT_MS,
 	.back_ms = CLOUD_BACK_MS,
 	.battery_ms = CLOUD_BATTERY_MS,
+	.command = cloud_command,
 	.urgent = cloud_urgent,
 	.forget = cl_run_forget
 };
@@ -105,4 +107,20 @@ cloud_urgent(
 
 	/* Succeeded: the answer is made. */
 	return 0;
+}
+
+/* Answers what takes long, on the account's thread: moving files into the home. */
+static int
+cloud_command(
+	struct ol_worker *worker,
+	unsigned op,
+	struct mj_value *json,
+	struct mj_value **answer)
+{
+	int error;
+
+	/* Every account is reached through cl_run_each. */
+	(void)worker;
+	error = cl_control_command(op, json, answer);
+	return error;
 }

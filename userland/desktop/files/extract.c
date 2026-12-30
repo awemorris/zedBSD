@@ -366,7 +366,7 @@ extract_start(
 		whole = realpath(path, NULL);
 		if (whole == NULL) {
 			error = errno;
-			extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), path, strerror(error));
+			extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), path, kl_tr(strerror(error)));
 			return;
 		}
 		source = whole;
@@ -374,7 +374,7 @@ extract_start(
 	error = fm_path_copy(extract->archive, sizeof(extract->archive), source);
 	free(whole);
 	if (error != 0) {
-		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), path, strerror(error));
+		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), path, kl_tr(strerror(error)));
 		return;
 	}
 	base = extract_base(extract->archive);
@@ -386,13 +386,13 @@ extract_start(
 	if (error == 0)
 		error = fm_unique_name(parent, name, NULL, extract->folder, sizeof(extract->folder));
 	if (error != 0) {
-		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, strerror(error));
+		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, kl_tr(strerror(error)));
 		return;
 	}
 	status = mkdir(extract->folder, 0755);
 	if (status != 0) {
 		error = errno;
-		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, strerror(error));
+		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, kl_tr(strerror(error)));
 		return;
 	}
 
@@ -400,7 +400,7 @@ extract_start(
 	error = fm_extract_command(extract->archive, extract->folder, argv);
 	if (error != 0) {
 		(void)rmdir(extract->folder);
-		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, strerror(error));
+		extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, kl_tr(strerror(error)));
 		return;
 	}
 	memset(&options, 0, sizeof(options));
@@ -414,7 +414,7 @@ extract_start(
 		if (error == ENOENT)
 			extract_say_missing(app, argv[0]);
 		else
-			extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, strerror(error));
+			extract_say(app, kl_tr("Couldn't extract \"{1}\": {2}"), base, kl_tr(strerror(error)));
 		return;
 	}
 	extract->lines = 0U;

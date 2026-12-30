@@ -737,3 +737,13 @@ msg	{1} events	{1} évènements
 msg	You have an event	Vous avez un évènement
 # userland/desktop/calendar/words.c:31
 msg	Open Calendar to see them	Ouvrez Calendrier pour les voir
+# userland/desktop/calendarsync/main.c
+msg	Changes could not be synchronized	Des modifications n'ont pas pu être synchronisées
+# userland/desktop/calendarsync/main.c
+plural	{1} calendar change needs your choice.	{1} calendar changes need your choice.	{1} modification du calendrier attend votre choix.	{1} modifications du calendrier attendent votre choix.
+# userland/desktop/calendarsync/main.c
+msg	Calendar is not up to date	Le calendrier n'est pas à jour
+# userland/desktop/calendarsync/main.c
+msg	{1} could not be synchronized since {2} {3}.	{1} n'a pas pu être synchronisé depuis le {3} {2}.
+# userland/desktop/calendarsync/main.c
+msg	Calendar needs your attention	Le calendrier requiert votre attention

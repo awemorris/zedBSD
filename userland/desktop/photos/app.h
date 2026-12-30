@@ -86,6 +86,9 @@ struct ph_thumb {
 	uint64_t drawn;
 };
 
+/* The longest message shown, in any language, with its NUL. */
+#define PH_MESSAGE_MAX		512U
+
 /*
  * The view's state.
  *
@@ -202,7 +205,7 @@ struct ph_view {
 	int refresh;
 	unsigned import;
 	unsigned generation;
-	char notice[160];
+	char notice[PH_MESSAGE_MAX];
 	uint64_t notice_until;
 	int glass;
 	int quit;

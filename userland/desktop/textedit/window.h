@@ -97,6 +97,7 @@ int te_menu_open(struct te_menu *menu, struct te_window *window, const struct te
 void te_menu_refresh(struct te_menu *menu, const struct te_state *state);
 void te_menu_popup(struct te_menu *menu, int x, int y);
 void te_menu_recent(struct te_menu *menu, const struct te_app *app);
+void te_menu_language(struct te_menu *menu);
 void te_menu_close(struct te_menu *menu);
 
 /* The glass (glass.c). */

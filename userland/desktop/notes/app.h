@@ -261,6 +261,10 @@ struct notes_window {
 	struct wl_display *display;
 	struct xdg_toplevel *toplevel;
 
+	/* The desktop's language heard last, and whether it changed since the main loop took it. */
+	char language[KL_TR_NAME_MAX + 1U];
+	int language_changed;
+
 	/* The size the compositor gave, whether it changed since taken, and whether the window is fullscreen. */
 	uint32_t width;
 	uint32_t height;
@@ -438,11 +442,13 @@ struct notes_ui {
 	int drawing;
 
 	/*
-	 * How the card fits the window's width (0: with its full room), and
-	 * the room kept before Undo, so that Undo and the buttons after it
-	 * stay put from one tool to another.
+	 * How the card fits the window's width (0: with its full room),
+	 * whether its buttons have the least room around them for long words,
+	 * and the room kept before Undo, so that Undo and the buttons after
+	 * it stay put from one tool to another.
 	 */
 	int tight;
+	int narrow;
 	int32_t spare;
 
 	/* The buttons, as last laid out. */

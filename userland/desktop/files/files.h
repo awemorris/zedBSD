@@ -1045,7 +1045,7 @@ enum fm_request {
 
 /* How many rows a context menu has at most, and the longest label. */
 #define FM_CONTEXT_ROWS		64
-#define FM_CONTEXT_LABEL	64
+#define FM_CONTEXT_LABEL	128
 
 /* Where a context menu was asked for: on items, on the empty part of a folder, on a place of the sidebar. */
 #define FM_CONTEXT_ITEMS	0U
@@ -1491,8 +1491,8 @@ struct fm_app {
 	size_t typed_length;
 	uint64_t typed_at;
 
-	/* A short message in the status pill, and until when it shows. */
-	char message[160];
+	/* A short message in the status pill, and until when it shows (room for a translation's longer words). */
+	char message[512];
 	uint64_t message_until;
 
 	/* The tasks running, oldest first, whether their list is open, and when their progress was last drawn. */
@@ -1773,7 +1773,7 @@ void fm_ui_back(struct fm_app *app);
 void fm_ui_forward(struct fm_app *app);
 void fm_ui_open(struct fm_app *app, int index);
 void fm_ui_message(struct fm_app *app, const char *message);
-void fm_ui_message_typed(struct fm_app *app, const char *before, const char *typed, const char *after);
+void fm_ui_message_typed(struct fm_app *app, const char *pattern, const char *typed);
 int fm_ui_wait(struct fm_app *app);
 int fm_ui_due(struct fm_app *app, uint64_t now);
 

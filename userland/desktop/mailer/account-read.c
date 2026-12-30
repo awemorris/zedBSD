@@ -47,6 +47,9 @@
 /* Room of the lines of the service's details of a message not sent. */
 #define SEND_DETAIL_ROOM	1024U
 
+/* The largest file of a message to send that is read whole: its attachments in base64, and its words. */
+#define SEND_FILE_MAX		((size_t)64 * 1024 * 1024)
+
 /* The word of a body whose file cannot be read as a message. */
 #define BODY_DAMAGED		"damaged"
 
@@ -102,6 +105,7 @@ static size_t send_place(const struct mr_view *view, const struct mr_send *send)
 static void send_clear(struct mr_send *send);
 static uint64_t sends_stages(struct ol_db *db, const struct ol_pending *pending);
 static int send_path(const char *directory, const char *uuid, const char *payload, char *path, size_t room);
+static int send_file(const char *path, char **raw, size_t *length);
 static int change_order(const void *first, const void *second);
 static size_t changes_of(const struct reading *reading, const char *key, size_t *first);
 static unsigned changes_marks(const struct reading *reading, size_t first, size_t count);
@@ -400,6 +404,44 @@ mr_reader_send_body(
 }
 
 /*
+ * Reads a message still to be sent as it is sent, from payload/ or, where it
+ * is not taken yet, incoming/; payload/ once more, as the resident may take it
+ * meanwhile.  payload: the change's.  ENOENT when its file is nowhere.
+ */
+int
+mr_send_raw(
+	const char *directory,
+	const char *uuid,
+	const char *payload,
+	char **raw,
+	size_t *length)
+{
+	const char *name;
+	char path[PATH_MAX];
+	unsigned look;
+	int error;
+
+	/* Gives the caller nothing on every failure. */
+	if (directory == NULL || uuid == NULL || raw == NULL || length == NULL)
+		return EINVAL;
+	*raw = NULL;
+	*length = 0;
+
+	for (look = 0U; look < 3U; look++) {
+		name = payload;
+		if (look == 1U)
+			name = NULL;
+		error = send_path(directory, uuid, name, path, sizeof(path));
+		if (error == 0)
+			error = send_file(path, raw, length);
+		if (error != ENOENT)
+			return error;
+	}
+
+	return ENOENT;
+}
+
+/*
  * Tells what a draft of the account is next to the changes that wait, and
  * marks it unsure when it may have been sent already.
  */
@@ -470,6 +512,7 @@ mr_view_free(
 
 	free(view->lines);
 	mb_drafts_free(view->drafts, view->draft_count);
+	free(view->draft_moving);
 	for (at = 0U; at < view->send_count; at++)
 		send_clear(&view->sends[at]);
 	free(view->sends);
@@ -516,9 +559,9 @@ drafts_same(
 }
 
 /*
- * Puts the drafts that are the user's into the view and names those that were
- * sent; a draft taken back from a send that still waits shows nowhere.  Takes
- * drafts, also when it fails.
+ * Puts the drafts that are the user's into the view, with those still being
+ * taken back from a send that waits (marked as moving), and names those that
+ * were sent.  Takes drafts, also when it fails.
  */
 static int
 drafts_take(
@@ -537,7 +580,8 @@ drafts_take(
 	/* What this view is made of, and room for both lists. */
 	seen = calloc(count + 1U, sizeof(*seen));
 	view->going = calloc(count + 1U, sizeof(view->going[0]));
-	if (seen == NULL || view->going == NULL) {
+	view->draft_moving = calloc(count + 1U, sizeof(view->draft_moving[0]));
+	if (seen == NULL || view->going == NULL || view->draft_moving == NULL) {
 		free(seen);
 		mb_drafts_free(drafts, count);
 		return ENOMEM;
@@ -561,8 +605,9 @@ drafts_take(
 			view->going_count++;
 		}
 
-		/* The user's: it stays in the list, moved down over those left out. */
-		if (state == MB_DRAFT_MINE) {
+		/* The user's, or becoming so: it stays in the list, moved down over those left out. */
+		if (state == MB_DRAFT_MINE || state == MB_DRAFT_MOVING) {
+			view->draft_moving[view->draft_count] = state == MB_DRAFT_MOVING;
 			drafts[view->draft_count] = drafts[index];
 			view->draft_count++;
 			if (view->draft_count != index + 1U)
@@ -1078,6 +1123,70 @@ send_path(
 	}
 	(void)closedir(opened);
 	return error;
+}
+
+/* Reads a whole message's file; an empty one is not there. */
+static int
+send_file(
+	const char *path,
+	char **raw,
+	size_t *length)
+{
+	struct stat status;
+	char *bytes;
+	size_t size;
+	size_t done;
+	ssize_t got;
+	int descriptor;
+	int result;
+	int error;
+
+	/* Only a regular file, opened without waiting for a writer of a FIFO in its place. */
+	descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (descriptor < 0)
+		return errno;
+	result = fstat(descriptor, &status);
+	error = 0;
+	if (result != 0)
+		error = errno;
+	else if (!S_ISREG(status.st_mode))
+		error = EINVAL;
+	else if (status.st_size <= 0)
+		error = ENOENT;
+	else if ((uint64_t)status.st_size > (uint64_t)SEND_FILE_MAX)
+		error = EFBIG;
+	if (error != 0) {
+		(void)close(descriptor);
+		return error;
+	}
+	size = (size_t)status.st_size;
+	bytes = malloc(size + 1U);
+	if (bytes == NULL) {
+		(void)close(descriptor);
+		return ENOMEM;
+	}
+
+	/* Every byte. */
+	for (done = 0; done < size; done += (size_t)got) {
+		got = read(descriptor, bytes + done, size - done);
+		if (got < 0 && errno == EINTR) {
+			got = 0;
+			continue;
+		}
+		if (got <= 0)
+			break;
+	}
+	(void)close(descriptor);
+	if (done != size) {
+		free(bytes);
+		return EIO;
+	}
+	bytes[size] = '\0';
+
+	/* Succeeded: the message is the caller's. */
+	*raw = bytes;
+	*length = size;
+	return 0;
 }
 
 /* Finds the changes of one message; gives how many and where they start. */

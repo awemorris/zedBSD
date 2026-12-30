@@ -760,6 +760,16 @@ struct kwl_object {
 	 */
 	unsigned restore_default;
 	/*
+	 * The half of the output a window was put in (half-shell.c; KWL_HALF_NONE
+	 * for a window at a place of its own), and the place and size it had
+	 * before, to go back to.
+	 */
+	unsigned half;
+	int32_t half_x;
+	int32_t half_y;
+	uint32_t half_width;
+	uint32_t half_height;
+	/*
 	 * A window the shell docked or brought back whose client has not drawn
 	 * the new size yet (shell.c, BUG-179 and BUG-180): when the size was
 	 * sent (ms; 0 once an image drawn after it came), and the serial of
@@ -2092,6 +2102,8 @@ struct kwl_server {
 	 */
 	int32_t pull_start_x;
 	unsigned drag_left_bar;
+	/* The half the dragged window would go to if let go now (half-shell.c); it means nothing while drag is NULL. */
+	unsigned half_hint;
 	struct kwl_object *anim;
 	uint64_t anim_start_ms;
 	unsigned anim_docking;
@@ -3552,6 +3564,16 @@ void kwl_arrange_output_resized(struct kwl_server *server, unsigned output);
 int kwl_arrange_bar_press(struct kwl_server *server, uint32_t button, uint32_t state);
 void kwl_arrange_swap_cancel(struct kwl_server *server, const char *reason);
 int kwl_arrange_key_swap(struct kwl_server *server, struct kwl_object *surface, uint32_t key, uint32_t state, int super);
+int kwl_arrange_swapping(void);
+int kwl_half_key(struct kwl_server *server, uint32_t key, uint32_t state);
+void kwl_glass_settled_size(const struct kwl_server *server, const struct kwl_object *surface, uint32_t *width, uint32_t *height);
+int kwl_half_place(struct kwl_server *server, struct kwl_object *surface, unsigned side, unsigned slot, const char *via);
+int kwl_half_drag(struct kwl_server *server, struct kwl_object *surface);
+void kwl_half_output_resized(struct kwl_server *server, unsigned slot);
+void kwl_glass_glide(struct kwl_server *server, struct kwl_object *surface, const int32_t from[4]);
+void kwl_half_follow(struct kwl_server *server);
+int kwl_half_release(struct kwl_server *server, struct kwl_object *surface);
+int kwl_half_hint(struct kwl_server *server, struct kwl_arrange_rect *frame);
 void kwl_glass_committed(struct kwl_server *server, struct kwl_object *surface);
 int kwl_glass_key(struct kwl_server *server, uint32_t key, uint32_t state);
 

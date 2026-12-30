@@ -168,6 +168,7 @@ shell_app_dispatch(
 	struct kl_app *app,
 	int timeout,
 	shell_window_find find,
+	shell_window_other other,
 	void *context,
 	struct shell_latency *latency,
 	struct shell_app_news *news)
@@ -195,6 +196,8 @@ shell_app_dispatch(
 				window_event(window, &event.input);
 			else if (event.input.kind == KL_WINDOW_POST && event.input.code == SHELL_POST_OPEN)
 				free(event.input.data);
+			else if (other != NULL)
+				other(context, event.window, &event.input);
 		}
 
 		/* The desktop's appearance changed: the main loop gives the views their scheme. */
@@ -310,6 +313,7 @@ shell_window_drop(
 	window->height = 0U;
 	window->resized = 0;
 	window->closed = 0;
+	window->close_wanted = 0;
 	window->modifiers = 0U;
 	window->titlebar = NULL;
 	window->menu = NULL;
@@ -421,8 +425,9 @@ window_event(
 		window->resized = 1;
 		break;
 	case KL_WINDOW_CLOSE:
-		/* The main loop ends the program. */
+		/* The main loop takes the window down, asking first when it was the last and downloads still go. */
 		window->closed = 1;
+		window->close_wanted = 1;
 		break;
 	case KL_WINDOW_POST:
 		/* The URLs a later start of the program handed over, for the main loop (a full queue drops them). */

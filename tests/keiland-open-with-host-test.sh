@@ -14,6 +14,8 @@ RUN=$(mktemp -d "$WORK/run.XXXXXX") || exit 1
 mkdir -p "$RUN/config/keiland" "$RUN/etc/keiland" "$RUN/bin" "$RUN/home/.config/keiland" || exit 1
 printf '#!/bin/sh\n' >"$RUN/bin/pdfviewer" || exit 1
 chmod +x "$RUN/bin/pdfviewer" || exit 1
+printf '#!/bin/sh\n' >"$RUN/bin/music" || exit 1
+chmod +x "$RUN/bin/music" || exit 1
 cp "$ROOT"/include/libc/keiland/keiland*.h "$WORK/inc/keiland/" || exit 1
 
 cd "$ROOT" || exit 1

@@ -8,9 +8,10 @@
 /*
  * Music: Keiland's music player for the songs in ~/Music.
  *
- * The songs are m4a files (AAC in MP4), their names, artists, albums
- * and covers come from the files' MP4 metadata, and the collection
- * groups them by album (library.c).  Playing (play.c) reads the file
+ * The songs are m4a files (AAC in MP4) and WAVE files; an m4a's names,
+ * artists, albums and covers come from the file's MP4 metadata (a WAVE
+ * file is named by its file), and the collection groups them by album
+ * (library.c).  Playing (play.c) reads the file
  * with mediafile, decodes the AAC with Video Player's add-in of
  * libavcodec (codec.c, opened with dlopen) and writes the sound to
  * libkeiland's sound stream (audio.c).
@@ -33,6 +34,9 @@
 
 /* The longest name, artist or album kept, with its NUL. */
 #define MU_TEXT_MAX		256U
+
+/* The longest message shown, in any language, with its NUL. */
+#define MU_MESSAGE_MAX		512U
 
 /* The largest cover kept from a file. */
 #define MU_COVER_MAX		(8U * 1024U * 1024U)
@@ -204,7 +208,7 @@ struct mu_view {
 	unsigned state;
 	double position;
 	double length;
-	char problem[MU_TEXT_MAX];
+	char problem[MU_MESSAGE_MAX];
 	int shuffle;
 	unsigned repeat;
 
@@ -215,7 +219,7 @@ struct mu_view {
 
 	struct mu_request requests[MU_REQUESTS_MAX];
 	size_t request_count;
-	char notice[160];
+	char notice[MU_MESSAGE_MAX];
 	uint64_t notice_until;
 	int glass;
 	int quit;
@@ -291,6 +295,7 @@ int mu_view_take_request(struct mu_view *view, struct mu_request *request);
  */
 unsigned mu_view_context(struct mu_view *view, double x, double y, uint64_t now_us);
 void mu_view_notice(struct mu_view *view, const char *message, uint64_t now_us);
+void mu_view_notice_refused(struct mu_view *view, unsigned refused, uint64_t now_us);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void mu_log(const char *format, ...) __attribute__((format(printf, 1, 2)));

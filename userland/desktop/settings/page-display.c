@@ -250,6 +250,7 @@ se_display_draw(
 			const struct kl_network_display *nd =
 				&display->network_displays[display->netdisp_confirm_index];
 			char info[160];
+			char size_words[32];
 			card_h = DISPLAY_TITLED + 108 + DISPLAY_BUTTONS + DISPLAY_PAD;
 			ny = se_card_begin(app, canvas, x, y, width, card_h,
 					   kl_tr("Connect Network Display"),
@@ -258,16 +259,17 @@ se_display_draw(
 			(void)kl_text_draw_fit(app->text, canvas, x + DISPLAY_PAD,
 					       ny + 20, info, DISPLAY_TEXT_SMALL, 0,
 					       width - 2 * DISPLAY_PAD, SE_COLOR_TEXT);
-			snprintf(info, sizeof(info), "Verification Code: %s",
-				 nd->fingerprint);
+			(void)kl_tr_format(info, sizeof(info), kl_tr("Verification Code: {1}"),
+					   nd->fingerprint, (const char *)NULL);
 			(void)kl_text_draw_fit(app->text, canvas, x + DISPLAY_PAD,
 					       ny + 44, info, DISPLAY_TEXT_SMALL, 0,
 					       width - 2 * DISPLAY_PAD, SE_COLOR_TEXT);
+			(void)snprintf(size_words, sizeof(size_words), "1280x720");
 			if (nd->width > 0U && nd->height > 0U)
-				snprintf(info, sizeof(info), "Resolution: %ux%u",
-					 (unsigned)nd->width, (unsigned)nd->height);
-			else
-				snprintf(info, sizeof(info), "Resolution: 1280x720");
+				(void)snprintf(size_words, sizeof(size_words), "%ux%u",
+					       (unsigned)nd->width, (unsigned)nd->height);
+			(void)kl_tr_format(info, sizeof(info), kl_tr("Resolution: {1}"),
+					   size_words, (const char *)NULL);
 			(void)kl_text_draw_fit(app->text, canvas, x + DISPLAY_PAD,
 					       ny + 68, info, DISPLAY_TEXT_SMALL, 0,
 					       width - 2 * DISPLAY_PAD, SE_COLOR_TEXT_SECONDARY);
@@ -297,24 +299,26 @@ se_display_draw(
 					const struct kl_network_display *nd =
 						&display->network_displays[ni];
 					char label[128];
+					char number[24];
 					const char *btn_label;
 					int enabled = 1;
 					int ry = ny + (int)ni * DISPLAY_ROW;
 					if (nd->state == KL_NETWORK_DISPLAY_CONNECTED) {
-						snprintf(label, sizeof(label),
-							 "%s (%s) — Connected",
-							 nd->name, nd->ip);
+						(void)kl_tr_format(label, sizeof(label),
+								   kl_tr("{1} ({2}) — Connected"),
+								   nd->name, nd->ip, (const char *)NULL);
 						btn_label = kl_tr("Disconnect");
 					} else if (nd->state == KL_NETWORK_DISPLAY_CONNECTING) {
-						snprintf(label, sizeof(label),
-							 "%s (%s) — Connecting...",
-							 nd->name, nd->ip);
+						(void)kl_tr_format(label, sizeof(label),
+								   kl_tr("{1} ({2}) — Connecting..."),
+								   nd->name, nd->ip, (const char *)NULL);
 						btn_label = kl_tr("Connecting...");
 						enabled = 0;
 					} else {
-						snprintf(label, sizeof(label),
-							 "Network Display %zu (%s — %s)",
-							 ni + 1U, nd->name, nd->ip);
+						(void)snprintf(number, sizeof(number), "%zu", (size_t)(ni + 1U));
+						(void)kl_tr_format(label, sizeof(label),
+								   kl_tr("Network Display {1} ({2} — {3})"),
+								   number, nd->name, nd->ip, (const char *)NULL);
 						btn_label = kl_tr("Connect");
 					}
 					(void)kl_text_draw_fit(app->text, canvas,

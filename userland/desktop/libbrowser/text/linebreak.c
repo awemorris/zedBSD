@@ -385,6 +385,9 @@ text_break_letters(
 	uint32_t raw_before;
 	enum linebreak_class class_before;
 	enum linebreak_class class_after;
+	int quote_before;
+	int quote_after;
+	int allowed;
 	int forbidden;
 
 	if ((flags & TEXT_BREAK_ANYWHERE) != 0)
@@ -393,12 +396,28 @@ text_break_letters(
 	/* Strips any internal context flag before inspecting the previous character. */
 	raw_before = linebreak_strip_flags(before);
 
+	/* Quotation marks are no letters: they stay with their neighbors as in any other text. */
+	quote_before = linebreak_is_quote(raw_before);
+	quote_after = linebreak_is_quote(linebreak_strip_flags(after));
+	if (quote_before || quote_after) {
+		allowed = text_break_between(before, after, flags);
+		return allowed;
+	}
+
 	/* Both-ASCII pairs use the ASCII no-break lists so break-all allows breaking before '|'. */
 	if ((raw_before < 0x80U || raw_before == LINEBREAK_MINUS) && after < 0x80U) {
 		forbidden = linebreak_ascii_no_break_before(after);
 		if (forbidden)
 			return 0;
 		if (raw_before == '(' || raw_before == '[' || raw_before == '{')
+			return 0;
+
+		/* A dollar sign stays with what it is before, a percent sign with what it is after. */
+		class_before = linebreak_class_of(raw_before);
+		class_after = linebreak_class_of(after);
+		if (after == '%' && (class_before == LB_AL || class_before == LB_NU))
+			return 0;
+		if (raw_before == '$' && (class_after == LB_AL || class_after == LB_NU))
 			return 0;
 		return 1;
 	}

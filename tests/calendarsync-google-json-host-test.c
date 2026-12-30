@@ -895,6 +895,10 @@ test_rule_changes(void)
 	test_change(__LINE__, &series, "{\"rules\":[\"RRULE:FREQ=WEEKLY;UNTIL=20270119T010000Z;BYDAY=TU\"]}", "20270126T100000",
 		"{\"recurrence\":[\"RRULE:FREQ=WEEKLY;UNTIL=20270119T010000Z;BYDAY=TU\",\"EXDATE;TZID=Asia/Tokyo:20270119T100000\",\"RDATE;TZID=Asia/Tokyo:20270107T100000\"]}", 0);
 
+	/* A day as the end of a series of times is its last second, told on UTC. */
+	test_change(__LINE__, &series, "{\"rules\":[\"RRULE:FREQ=WEEKLY;UNTIL=20270119;BYDAY=TU\"]}", "20270126T100000",
+		"{\"recurrence\":[\"RRULE:FREQ=WEEKLY;UNTIL=20270119T145959Z;BYDAY=TU\",\"EXDATE;TZID=Asia/Tokyo:20270119T100000\",\"RDATE;TZID=Asia/Tokyo:20270107T100000\"]}", 0);
+
 	/* A cut at the first turn leaves nothing, which is a removal. */
 	test_change_refused(__LINE__, &series, "{\"rules\":[]}", "20270105T100000", ENOTSUP, "rule");
 	test_unload(&series);
