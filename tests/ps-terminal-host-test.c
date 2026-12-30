@@ -223,6 +223,26 @@ main(
 	check_number("-t '': refused", (uint64_t)(parse(&request, "-t", "") != 0), 1U);
 	stderr_end(saved, message, sizeof(message));
 
+	/* A first word without a hyphen: a and x together are every process, and an option may follow. */
+	reset(&request);
+	check_number("ax: parsed", (uint64_t)parse(&request, "ax", NULL), 0U);
+	check_number("ax: every process", (uint64_t)request.every, 1U);
+	check_number("ax: no terminal", (uint64_t)selects(&request, 0U), 1U);
+	check_number("ax: columns", request.column_count, 5U);
+	reset(&request);
+	check_number("auxww: parsed", (uint64_t)parse(&request, "auxww", NULL), 0U);
+	check_number("auxww: columns", request.column_count, 8U);
+	check_number("auxww: wide", (uint64_t)request.wide, 2U);
+	reset(&request);
+	check_number("ax -l: parsed", (uint64_t)parse(&request, "ax", "-l"), 0U);
+	check_number("ax -l: columns", request.column_count, 10U);
+	reset(&request);
+	check_number("x: parsed", (uint64_t)parse(&request, "x", NULL), 0U);
+	check_number("x: not every process", (uint64_t)request.every, 0U);
+	check_number("x: one user", request.effective_users.count, 1U);
+	reset(&request);
+	check_number("aq: refused", (uint64_t)(parse(&request, "aq", NULL) != 0), 1U);
+
 	/* -w counts. */
 	reset(&request);
 	check_number("-w: parsed", (uint64_t)parse(&request, "-w", NULL), 0U);

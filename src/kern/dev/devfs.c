@@ -1235,6 +1235,8 @@ devfs_getattr(
 	struct inode *inode,
 	struct stat *status)
 {
+	const struct inode *dated;
+
 	/* A character device node shows a change made through another node. */
 	if (inode->i_fop == &cdev_file_ops)
 		devfs_cdev_attributes_apply(inode);
@@ -1248,6 +1250,17 @@ devfs_getattr(
 	status->st_uid = inode->i_uid;
 	status->st_gid = inode->i_gid;
 	status->st_blksize = 512;
+
+	/* The nodes are made up as they are looked up, so they all carry the time of the mount, which its root keeps. */
+	dated = inode;
+	if (inode->i_mount != NULL && inode->i_mount->m_root != NULL)
+		dated = inode->i_mount->m_root;
+	status->st_atim.tv_sec = dated->i_atime.tv_sec;
+	status->st_atim.tv_nsec = dated->i_atime.tv_nsec;
+	status->st_mtim.tv_sec = dated->i_mtime.tv_sec;
+	status->st_mtim.tv_nsec = dated->i_mtime.tv_nsec;
+	status->st_ctim.tv_sec = dated->i_ctime.tv_sec;
+	status->st_ctim.tv_nsec = dated->i_ctime.tv_nsec;
 
 	/* Reports the described inode. */
 	return 0;
@@ -2504,6 +2517,7 @@ devfs_mount_impl(
 	root->i_linkcount = 1;
 	root->i_mode = S_IFDIR | 0555U;
 	root->i_flags = INODE_NOCACHE_CHILDREN;
+	inode_touch(root, INODE_ATTR_ATIME | INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 
 	error = devfs_fixed_inode(root, DEVFS_SHM_INO, &shm);
 	if (error != 0)

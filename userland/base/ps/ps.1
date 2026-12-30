@@ -2,7 +2,7 @@
 .SH NAME
 ps \- report process status
 .SH SYNOPSIS
-\fBps\fR [\fB\-aAdeflw\fR] [\fB\-g\fR \fIgrouplist\fR] [\fB\-G\fR \fIgrouplist\fR] [\fB\-n\fR \fInamelist\fR] [\fB\-o\fR \fIformat\fR]... [\fB\-p\fR \fIproclist\fR] [\fB\-t\fR \fItermlist\fR] [\fB\-u\fR \fIuserlist\fR] [\fB\-U\fR \fIuserlist\fR]
+\fBps\fR [\fBaluwx\fR] [\fB\-aAdeflw\fR] [\fB\-g\fR \fIgrouplist\fR] [\fB\-G\fR \fIgrouplist\fR] [\fB\-n\fR \fInamelist\fR] [\fB\-o\fR \fIformat\fR]... [\fB\-p\fR \fIproclist\fR] [\fB\-t\fR \fItermlist\fR] [\fB\-u\fR \fIuserlist\fR] [\fB\-U\fR \fIuserlist\fR]
 .SH DESCRIPTION
 Take a snapshot of the processes from the kernel (\fB/dev/system\fR) and write one line for each one the options select, in the columns of the format. Without selection options, the processes of the calling user in the caller's session are written. Each column is as wide as its heading and its widest value; numbers are right aligned, text left aligned, and the last column is not padded.
 .PP
@@ -52,6 +52,20 @@ Write wide lines. The line limit is raised to at least 132 columns; given twice,
 .TP
 \fB\-n\fR \fInamelist\fR
 Accepted; the system's own name list is always used.
+.SS "A word without a hyphen"
+The first operand may be a word of these letters without a hyphen, as in \fBps aux\fR. The format is then the PID, the terminal, the state, the time and the arguments, unless an option or \fBl\fR or \fBu\fR chooses another.
+.TP
+\fBa\fR
+Select the processes that \fB\-a\fR selects; with \fBx\fR, every process.
+.TP
+\fBx\fR
+Select every process of the calling user, with a terminal or without one.
+.TP
+\fBu\fR
+Write the user, the PID, the share of the CPU, the size, the terminal, the state, the time and the arguments.
+.TP
+\fBl\fR, \fBw\fR
+The same as \fB\-l\fR and \fB\-w\fR.
 .SH FILES
 .TP
 /dev/system
