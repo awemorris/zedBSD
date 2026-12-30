@@ -229,6 +229,7 @@ static int run_root_ask(struct cl_run *run, struct ol_outcome *outcome);
 static int run_commit_text(struct ol_db *db, const char *key, const char *text);
 static int run_place(struct cl_run *run);
 static int run_place_locked(struct cl_run *run);
+static void run_place_reason(struct cl_run *run, int error);
 static int run_place_folder(char folder[PATH_MAX]);
 static int run_place_kept(struct cl_run *run, const char *folder, char path[PATH_MAX], int *usable);
 static int run_place_fresh(struct cl_run *run, const char *folder, char path[PATH_MAX]);
@@ -389,6 +390,7 @@ cl_run_round(
 			}
 		}
 		if (error != 0) {
+			/* EIO has the daemon begin the account again; the reason is told already. */
 			outcome->kind = OL_FAILED;
 			errno = EIO;
 			return;
@@ -1011,8 +1013,10 @@ run_assemble_parts(
 	 * the store is read or changed.
 	 */
 	error = run_place(run);
-	if (error != 0)
+	if (error != 0) {
+		run_place_reason(run, error);
 		return error;
+	}
 	memset(&session_options, 0, sizeof(session_options));
 	session_options.directory = run->mount_path;
 	session_options.name = "onedrive";
@@ -1306,6 +1310,38 @@ run_place(
 	(void)pthread_mutex_unlock(&place_lock);
 
 	return error;
+}
+
+/* Says in the account's status why its mount has no place; a table that fails is not the place's. */
+static void
+run_place_reason(
+	struct cl_run *run,
+	int error)
+{
+	const char *word;
+
+	switch (error) {
+	case ENOTDIR:
+		word = "cloud_folder";
+		break;
+	case EACCES:
+	case EPERM:
+	case EROFS:
+		word = "cloud_access";
+		break;
+	case ENOSPC:
+	case EDQUOT:
+		word = "disk";
+		break;
+	case EIO:
+		word = "";
+		break;
+	default:
+		word = "mount";
+		break;
+	}
+
+	ol_worker_reason(run->worker, word);
 }
 
 /*

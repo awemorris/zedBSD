@@ -387,6 +387,8 @@ test_words_table(void)
 		{ "offline", OL_WORD_ACCOUNT },
 		{ "newer", OL_WORD_ACCOUNT },
 		{ "mount", OL_WORD_ACCOUNT },
+		{ "cloud_folder", OL_WORD_ACCOUNT },
+		{ "cloud_access", OL_WORD_ACCOUNT },
 		{ "crowded", OL_WORD_ACCOUNT },
 		{ "service", OL_WORD_ACCOUNT }
 	};
