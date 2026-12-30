@@ -9,8 +9,9 @@
  * The thread of the browser's library (library.c): nothing until a visit,
  * visits written together, the list dropping what comes beyond its most,
  * failures said once, what waits written at the end, and loads and erases
- * answered in the order asked.  The argument is an empty folder the test works
- * in.  The appends are counted through --wrap of history_store_append.
+ * answered in the order asked; reads and changes of the bookmarks, their
+ * failures, and a change still waiting at the end written.  The argument is an
+ * empty folder the test works in.  The appends are counted through --wrap of history_store_append.
  */
 
 #include "shell/history-store.h"
@@ -57,6 +58,7 @@ static void test_closing(void);
 static void test_none(void);
 static void test_answers(void);
 static void test_after_erase(void);
+static void test_bookmarks(void);
 
 /* Counts the appends, then does the real one. */
 int
@@ -437,6 +439,74 @@ test_after_erase(void)
 	shell_library_close(first);
 }
 
+/* Case 15: the bookmarks are read and changed on the thread, a failed change gives none, and a change waiting at the end is made. */
+static void
+test_bookmarks(void)
+{
+	struct shell_library_answer answer;
+	struct shell_library *library;
+	struct bookmark_change change;
+	struct bookmark_list list;
+	char folder[640];
+	uint32_t made_folder;
+	int error;
+	int got;
+
+	/* A new library has none. */
+	library = open_in("bookmarks", folder, sizeof(folder));
+	atomic_store(&wakes, 0);
+	check(shell_library_bookmarks(library) == 0, "15 a read is asked");
+	got = wait_answer(library, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_BOOKMARKS && answer.error == 0 && answer.changed == 0 && answer.bookmarks.count == 0U, "15 none yet");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+
+	/* A folder, then a page in it. */
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_ADD;
+	change.parent = BOOKMARK_ROOT;
+	change.title = "Work";
+	change.when_ms = TEST_NOW;
+	check(shell_library_change(library, &change) == 0, "15 a folder is asked");
+	got = wait_answer(library, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_BOOKMARKS && answer.error == 0 && answer.changed == 1 && answer.made != 0U && answer.bookmarks.count == 1U, "15 the folder is made");
+	made_folder = 0U;
+	if (got) {
+		made_folder = answer.made;
+		bookmark_release(&answer.bookmarks);
+	}
+	change.parent = made_folder;
+	change.url = "https://e.org/w";
+	change.title = "Page";
+	check(shell_library_change(library, &change) == 0, "15 a page is asked");
+	got = wait_answer(library, &answer);
+	check(got && answer.error == 0 && answer.bookmarks.count == 2U, "15 the page is added");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+
+	/* A folder that is not there cannot hold one. */
+	change.parent = made_folder + 100U;
+	check(shell_library_change(library, &change) == 0, "15 a page in no folder is asked");
+	got = wait_answer(library, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_BOOKMARKS && answer.error != 0 && answer.changed == 1 && answer.bookmarks.count == 0U, "15 a failed change gives no bookmarks");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+
+	/* An answer nobody takes is freed by the close, and a change still waiting is made. */
+	change.parent = BOOKMARK_ROOT;
+	change.title = "Last";
+	check(shell_library_bookmarks(library) == 0, "15 a read nobody takes");
+	check(shell_library_change(library, &change) == 0, "15 a last change");
+	shell_library_close(library);
+	error = bookmark_store_load(folder, &list);
+	check(error == 0 && list.count == 3U, "15 the last change is in the file");
+	bookmark_release(&list);
+
+	/* No library reads and changes nothing. */
+	check(shell_library_bookmarks(NULL) == ENOTSUP, "15 no library reads no bookmarks");
+	check(shell_library_change(NULL, &change) == ENOTSUP, "15 no library changes none");
+}
+
 int
 main(
 	int argc,
@@ -454,6 +524,7 @@ main(
 	test_none();
 	test_answers();
 	test_after_erase();
+	test_bookmarks();
 	if (failures != 0) {
 		printf("browser-library-host-test: FAIL (%d)\n", failures);
 		return 1;

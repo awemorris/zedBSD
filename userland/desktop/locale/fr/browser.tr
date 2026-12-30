@@ -23,7 +23,7 @@ msg	Send the form again?	Renvoyer le formulaire ?
 msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	Cette page est la réponse à un formulaire que vous avez envoyé. La recharger renvoie le formulaire, ce qui peut répéter son effet.
 # userland/desktop/locale/browser.keys:17
 msg	Send again	Renvoyer
-# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-view.c:744, userland/desktop/browser/shell/library-view.c:745
+# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-view.c:1201, userland/desktop/browser/shell/library-view.c:1202
 msg	Cancel	Annuler
 # userland/desktop/locale/browser.keys:20
 msg	Downloads are still going	Des téléchargements sont en cours
@@ -81,51 +81,61 @@ msg	Choose File	Choisir un fichier
 msg	Files for this page	Fichiers pour cette page
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Tous les fichiers
-# userland/desktop/browser/shell/library-view.c:435
+# userland/desktop/browser/shell/library-side.c:121
+msg	History	Historique
+# userland/desktop/browser/shell/library-side.c:122
+msg	Bookmarks	Favoris
+# userland/desktop/browser/shell/library-view.c:663
 msg	The history could not be changed.	Impossible de modifier l'historique.
-# userland/desktop/browser/shell/library-view.c:499
+# userland/desktop/browser/shell/library-view.c:727
 msg	Open	Ouvrir
-# userland/desktop/browser/shell/library-view.c:500
+# userland/desktop/browser/shell/library-view.c:728
 msg	Open in New Tab	Ouvrir dans un nouvel onglet
-# userland/desktop/browser/shell/library-view.c:501
+# userland/desktop/browser/shell/library-view.c:729
 msg	Copy Link	Copier le lien
-# userland/desktop/browser/shell/library-view.c:504
+# userland/desktop/browser/shell/library-view.c:732
 msg	Remove	Supprimer
-# userland/desktop/browser/shell/library-view.c:514
+# userland/desktop/browser/shell/library-view.c:742
 msg	Remove All from {1}	Tout supprimer de {1}
-# userland/desktop/browser/shell/library-view.c:631, userland/desktop/browser/shell/library-view.c:666
+# userland/desktop/browser/shell/library-view.c:929, userland/desktop/browser/shell/library-view.c:1123
 msg	Clear History...	Effacer l'historique...
-# userland/desktop/browser/shell/library-view.c:705
+# userland/desktop/browser/shell/library-view.c:1162
 msg	Clear history?	Effacer l'historique ?
-# userland/desktop/browser/shell/library-view.c:709
+# userland/desktop/browser/shell/library-view.c:1166
 msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	Les pages que vous avez visitées sont supprimées de cet ordinateur. Les marque-pages, les cookies et les sites connectés sont conservés.
-# userland/desktop/browser/shell/library-view.c:713
+# userland/desktop/browser/shell/library-view.c:1170
 msg	Last hour	Dernière heure
-# userland/desktop/browser/shell/library-view.c:714, userland/desktop/browser/shell/library-view.c:1144
+# userland/desktop/browser/shell/library-view.c:1171, userland/desktop/browser/shell/library-view.c:1711
 msg	Today	Aujourd'hui
-# userland/desktop/browser/shell/library-view.c:715
+# userland/desktop/browser/shell/library-view.c:1172
 msg	Last 7 days	7 derniers jours
-# userland/desktop/browser/shell/library-view.c:716
+# userland/desktop/browser/shell/library-view.c:1173
 msg	All time	Depuis toujours
-# userland/desktop/browser/shell/library-view.c:738, userland/desktop/browser/shell/library-view.c:740
+# userland/desktop/browser/shell/library-view.c:1195, userland/desktop/browser/shell/library-view.c:1197
 msg	Clear	Effacer
-# userland/desktop/browser/shell/library-view.c:840
+# userland/desktop/browser/shell/library-view.c:1298
 msg	Search history	Rechercher dans l'historique
-# userland/desktop/browser/shell/library-view.c:1087
+# userland/desktop/browser/shell/library-view.c:1300
+msg	Search bookmarks	Rechercher dans les favoris
+# userland/desktop/browser/shell/library-view.c:1643
+msg	Bookmarks cannot be read.	Impossible de lire les favoris.
+# userland/desktop/browser/shell/library-view.c:1645, userland/desktop/browser/shell/library-view.c:1654
 msg	Loading...	Chargement...
-# userland/desktop/browser/shell/library-view.c:1095
-msg	History cannot be read.	Impossible de lire l'historique.
-# userland/desktop/browser/shell/library-view.c:1097
-msg	No pages yet	Aucune page pour l'instant
-# userland/desktop/browser/shell/library-view.c:1098
+# userland/desktop/browser/shell/library-view.c:1648, userland/desktop/browser/shell/library-view.c:1665
 msg	Nothing found	Aucun résultat
-# userland/desktop/browser/shell/library-view.c:1149
+# userland/desktop/browser/shell/library-view.c:1649
+msg	No bookmarks here	Aucun favori ici
+# userland/desktop/browser/shell/library-view.c:1662
+msg	History cannot be read.	Impossible de lire l'historique.
+# userland/desktop/browser/shell/library-view.c:1664
+msg	No pages yet	Aucune page pour l'instant
+# userland/desktop/browser/shell/library-view.c:1716
 msg	Yesterday	Hier
-# userland/desktop/browser/shell/library-view.c:1171
+# userland/desktop/browser/shell/library-view.c:1738
 ctx	date	{1} {2}	{2} {1}
-# userland/desktop/browser/shell/library-view.c:1176
+# userland/desktop/browser/shell/library-view.c:1743
 ctx	date	{1} {2}, {3}	{2} {1} {3}
-# userland/desktop/browser/shell/library-window.c:134, userland/desktop/browser/shell/library-window.c:428
+# userland/desktop/browser/shell/library-window.c:142, userland/desktop/browser/shell/library-window.c:482
 msg	Library	Bibliothèque
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Nouvel onglet

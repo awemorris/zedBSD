@@ -6,7 +6,7 @@
  */
 
 /*
- * The browser's history, on a thread of its own (see library.h).  The work
+ * The browser's history and bookmarks, on a thread of its own (see library.h).  The work
  * waits in a list and the thread does it in order; visits that come while the
  * last waiting work is visits are written with one append.  The thread is
  * started by the first work, so that a browser that visits nothing makes no
@@ -35,12 +35,14 @@
 enum library_job_kind {
 	LIBRARY_LINES,		/* append lines to the history */
 	LIBRARY_LOAD,		/* read the history */
-	LIBRARY_ERASE		/* take visits out of it */
+	LIBRARY_ERASE,		/* take visits out of it */
+	LIBRARY_BOOKMARKS,	/* read the bookmarks */
+	LIBRARY_CHANGE		/* change them */
 };
 
 /*
- * One piece of work waiting: the lines to append (and how many), or what to
- * erase, whose strings it holds.  It is in the list until the thread takes it
+ * One piece of work waiting: the lines to append (and how many), what to
+ * erase, or a change of the bookmarks, whose strings it holds.  It is in the list until the thread takes it
  * and frees it.
  */
 struct library_job {
@@ -53,6 +55,8 @@ struct library_job {
 	int64_t to_ms;
 	char *url;
 	char *host;
+	struct bookmark_change change;	/* its words point to url and title */
+	char *title;
 };
 
 /* One answer waiting to be taken. */
@@ -89,6 +93,9 @@ static int library_start(struct shell_library *library);
 static void library_enqueue(struct shell_library *library, struct library_job *job);
 static void library_run(void *argument);
 static void library_do(struct shell_library *library, struct library_job *job, int stopping);
+static void library_do_bookmarks(struct shell_library *library, struct library_job *job, int stopping);
+static int library_ask(struct shell_library *library, struct library_job *job);
+static void library_answer_release(struct shell_library_answer *answer);
 static void library_write(struct shell_library *library, const struct library_job *job);
 static void library_answer(struct shell_library *library, const struct shell_library_answer *answer);
 static void library_job_release(struct library_job *job);
@@ -193,13 +200,7 @@ shell_library_load(
 	job->kind = LIBRARY_LOAD;
 
 	/* Gives it to the thread. */
-	kl_mutex_lock(&library->mutex);
-	error = library_start(library);
-	if (error == 0)
-		library_enqueue(library, job);
-	kl_mutex_unlock(&library->mutex);
-	if (error != 0)
-		library_job_release(job);
+	error = library_ask(library, job);
 
 	return error;
 }
@@ -242,13 +243,79 @@ shell_library_erase(
 	}
 
 	/* Gives it to the thread. */
-	kl_mutex_lock(&library->mutex);
-	error = library_start(library);
-	if (error == 0)
-		library_enqueue(library, job);
-	kl_mutex_unlock(&library->mutex);
-	if (error != 0)
-		library_job_release(job);
+	error = library_ask(library, job);
+
+	return error;
+}
+
+/*
+ * Asks for the bookmarks.
+ */
+int
+shell_library_bookmarks(
+	struct shell_library *library)
+{
+	struct library_job *job;
+	int error;
+
+	/* No library answers nothing. */
+	if (library == NULL)
+		return ENOTSUP;
+
+	/* The work of reading. */
+	job = calloc(1, sizeof(*job));
+	if (job == NULL)
+		return ENOMEM;
+	job->kind = LIBRARY_BOOKMARKS;
+
+	/* Gives it to the thread. */
+	error = library_ask(library, job);
+
+	return error;
+}
+
+/*
+ * Asks to change the bookmarks.
+ */
+int
+shell_library_change(
+	struct shell_library *library,
+	const struct bookmark_change *change)
+{
+	struct library_job *job;
+	int error;
+
+	/* No library answers nothing. */
+	if (library == NULL)
+		return ENOTSUP;
+
+	/* The work of changing, with copies of its words. */
+	job = calloc(1, sizeof(*job));
+	if (job == NULL)
+		return ENOMEM;
+	job->kind = LIBRARY_CHANGE;
+	job->change = *change;
+	job->change.url = NULL;
+	job->change.title = NULL;
+	if (change->url != NULL) {
+		job->url = strdup(change->url);
+		if (job->url == NULL) {
+			library_job_release(job);
+			return ENOMEM;
+		}
+		job->change.url = job->url;
+	}
+	if (change->title != NULL) {
+		job->title = strdup(change->title);
+		if (job->title == NULL) {
+			library_job_release(job);
+			return ENOMEM;
+		}
+		job->change.title = job->title;
+	}
+
+	/* Gives it to the thread. */
+	error = library_ask(library, job);
 
 	return error;
 }
@@ -313,7 +380,7 @@ shell_library_close(
 	answer = library->answers;
 	while (answer != NULL) {
 		next = answer->next;
-		history_release(&answer->answer.list);
+		library_answer_release(&answer->answer);
 		free(answer);
 		answer = next;
 	}
@@ -439,6 +506,26 @@ library_start(
 	return error;
 }
 
+/* Gives a load, an erase or a change to the thread; the job is freed when it cannot be taken. */
+static int
+library_ask(
+	struct shell_library *library,
+	struct library_job *job)
+{
+	int error;
+
+	/* The thread, before anything is given to it. */
+	kl_mutex_lock(&library->mutex);
+	error = library_start(library);
+	if (error == 0)
+		library_enqueue(library, job);
+	kl_mutex_unlock(&library->mutex);
+	if (error != 0)
+		library_job_release(job);
+
+	return error;
+}
+
 /* Puts work at the end of the list and wakes the thread; the mutex is held. */
 static void
 library_enqueue(
@@ -505,6 +592,12 @@ library_do(
 		return;
 	}
 
+	/* The bookmarks' work has answers of its own. */
+	if (job->kind == LIBRARY_BOOKMARKS || job->kind == LIBRARY_CHANGE) {
+		library_do_bookmarks(library, job, stopping);
+		return;
+	}
+
 	/* A load or an erase answers. */
 	memset(&answer, 0, sizeof(answer));
 	if (job->kind == LIBRARY_LOAD) {
@@ -521,6 +614,40 @@ library_do(
 		answer.error = history_store_erase(library->folder, &erase, &answer.removed);
 	}
 	library_answer(library, &answer);
+}
+
+/* Reads or changes the bookmarks; a change is made even at the end, a load nobody will take is not. */
+static void
+library_do_bookmarks(
+	struct shell_library *library,
+	struct library_job *job,
+	int stopping)
+{
+	struct shell_library_answer answer;
+
+	/* A load or a change answers with the whole new tree. */
+	memset(&answer, 0, sizeof(answer));
+	answer.kind = SHELL_LIBRARY_BOOKMARKS;
+	if (job->kind == LIBRARY_BOOKMARKS) {
+		if (stopping)
+			return;
+		answer.error = bookmark_store_load(library->folder, &answer.bookmarks);
+	} else {
+		answer.changed = 1;
+		answer.error = bookmark_store_change(library->folder, &job->change, 1U, &answer.bookmarks);
+		if (answer.error == 0 && job->change.kind == BOOKMARK_ADD)
+			answer.made = job->change.id;
+	}
+	library_answer(library, &answer);
+}
+
+/* Frees what an answer holds. */
+static void
+library_answer_release(
+	struct shell_library_answer *answer)
+{
+	history_release(&answer->list);
+	bookmark_release(&answer->bookmarks);
 }
 
 /* Appends the lines of one piece of work; each kind of failure is said once. */
@@ -559,13 +686,13 @@ library_answer(
 	const struct shell_library_answer *answer)
 {
 	struct library_answer *node;
-	struct history_list lost;
+	struct shell_library_answer lost;
 
-	/* Without memory for it the answer is lost, and its list with it. */
+	/* Without memory for it the answer is lost, and its lists with it. */
 	node = malloc(sizeof(*node));
 	if (node == NULL) {
-		lost = answer->list;
-		history_release(&lost);
+		lost = *answer;
+		library_answer_release(&lost);
 		return;
 	}
 	node->next = NULL;
@@ -593,5 +720,6 @@ library_job_release(
 	free(job->lines);
 	free(job->url);
 	free(job->host);
+	free(job->title);
 	free(job);
 }
