@@ -15,6 +15,9 @@
 
 #include "webaudio/graph.h"
 
+/* A sample whose magnitude is below this (-120 dB) is silence to the end of a tail. */
+#define WEBAUDIO_AUDIBLE	1.0e-6f
+
 /*
  * One quantum of samples of some channels.  silent says every sample is 0
  * (they are 0 then as well).
@@ -72,6 +75,9 @@ struct webaudio_node {
 	struct webaudio_node *previous, *next;	/* the graph's nodes */
 	struct webaudio_input *inputs;
 	struct webaudio_output *outputs;
+	uint32_t input_count;		/* of this node: the kind's, unless it was made with others */
+	uint32_t output_count;
+	const void *setting;		/* what webaudio_node_make was given, while open runs */
 	uint32_t channel_count;
 	enum webaudio_count_mode count_mode;
 	enum webaudio_interpretation interpretation;
@@ -82,7 +88,11 @@ struct webaudio_node {
 	uint32_t mark;			/* the walk's state */
 	int muted;			/* on a cycle without a delay */
 	struct webaudio_param *params;	/* param_count of the kind's */
-	int finished;			/* a source that ran out in the quantum being computed */
+	int finished;			/* a source, or a lingering node, that ran out in the quantum being computed */
+	int lingering;			/* it runs to sound on, not as a source: its end is told to nobody */
+	int late;			/* on a cycle: its input is a quantum old */
+	uint64_t taken;			/* the frame of the quantum a late node's inputs were taken for, at the end of the one before */
+	uint64_t waiting;		/* the frame of the quantum in which a late node first has sound to hear, or 0 */
 	int listed;			/* on the graph's list of ended sources */
 	struct webaudio_node *ended_previous, *ended_next;	/* that list */
 };
@@ -92,6 +102,9 @@ int webaudio_bus_set(struct webaudio_bus *bus, uint32_t channels);
 void webaudio_bus_silence(struct webaudio_bus *bus);
 void webaudio_bus_add(struct webaudio_bus *to, const struct webaudio_bus *from, enum webaudio_interpretation how);
 void webaudio_bus_release(struct webaudio_bus *bus);
+
+/* Whether any sample of a bus is at least WEBAUDIO_AUDIBLE in magnitude. */
+int webaudio_bus_audible(const struct webaudio_bus *bus);
 
 /* For the parameters: the graph's lock, and, with it held, the rate and the frames computed. */
 void webaudio_graph_lock(struct webaudio_graph *graph);
@@ -105,5 +118,8 @@ uint64_t webaudio_frame_of(double time, double rate);
 /* For the sources: keeps and computes a started source, and ends one during its process.  With the lock held. */
 void webaudio_graph_start(struct webaudio_node *node);
 void webaudio_graph_finish(struct webaudio_node *node);
+
+/* Keeps and computes a node that has sound left with no input, until it calls webaudio_graph_finish.  From its process. */
+void webaudio_graph_linger(struct webaudio_node *node);
 
 #endif
