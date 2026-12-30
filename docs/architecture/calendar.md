@@ -250,6 +250,25 @@ its group; a file that no longer holds what was read gives `ESTALE`.
   caller writes it (`ce_ics_split`) before changing the old file
   (`ce_ics_apply`).
 
+## Taking back a deletion
+
+For eight seconds after a deletion the window offers Undo (`undo.c`).
+
+A deletion from a local file is written at once.  The store
+(`cal_store_delete`, `cal_store_delete_turns`) keeps the file's bytes before
+and after it, and `cal_store_undo` writes the earlier bytes back only while
+the file is still as the deletion left it, or still absent (`ESTALE`
+otherwise).  The copy under `.original` is left in place.  Only the last
+deletion is kept, and the next change of an event forgets it.
+
+A deletion of a whole event or series of an account is not handed to the
+daemon during those seconds: the view holds the wish and the model leaves the
+event out (`cal_model_conceal`), so that Undo sends nothing.  The wish is let
+go when the time ends, before the next change, and when the window closes.
+The window hands the feed one wish at a time, and the event stays hidden until
+the feed answers.  A program that is killed first sends nothing, so the event
+stays.  A deletion of one turn or of the later turns is sent at once.
+
 ## Alarms
 
 The alarms of an event are minutes before its start (negative after it).  An
@@ -284,10 +303,34 @@ rules of one look:
 A look gives at most 5 notifications, copies with the same title, start and
 moment being one; more are summed into one.  The window of Calendar looks at
 its start, at the next alarm's moment (at the latest after a minute) and after
-a change, without waiting for the lock.  A click on a notification opens its
-day; `calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
+a change, without waiting for the lock.  It looks at this computer's events
+and, from the accounts' snapshot, at theirs, with each calendar's own alarms;
+hidden and quiet calendars and events a deletion on the screen holds back ring
+nothing.  A click on a notification opens its day;
+`calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
 
-Host test: `tests/calendar-alarm-host-test.sh`.
+While no window looks, the daemon `calendarsync` tells the alarms
+(`calendarsync/alarms.c`), by the same rules and the same record, so each is
+told once whichever of the two runs.  A thread of its own keeps the events of
+this computer's folders (Work, Personal, Family, Study, then the other folders
+by name but `Memos`, links and hidden names, as Calendar lists them) and of
+every account under the daemon's directory, with the changes that wait laid
+over them; an account that is no longer listed there rings nothing.  Folder
+times are looked at every minute and every file's size and time every five
+minutes, and only what changed is read again; the tables are read again when a
+round wrote them.  Which calendar is shown or quiet is the user's choice, read
+only (a folder of the user's own that no window has looked at yet stays
+silent).  The thread waits to the next alarm, a minute at most.
+
+The thread offers what is due to the daemon's main thread, which posts the
+notifications with the words of the desktop's language (catalog `calendar`);
+only when the desktop took every one are they marked told.  One not taken in
+time is offered again at once; one refused or not answered, a minute on.  A
+press on a notification starts `calendar --show=` with its day, today for one
+the daemon does not remember.
+
+Host tests: `tests/calendar-alarm-host-test.sh`,
+`tests/calendarsync-alarm-host-test.sh`.
 
 ## Synchronized calendars
 
@@ -608,8 +651,9 @@ Host test: `tests/calendar-compare-host-test.sh`.
 `calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
 compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
-personal ones, and Google Calendar.  An account of another service shows as
-broken.  Google's calendars are only looked at (`can_write` 0).  A Microsoft
+personal ones, Google Calendar, and CalDAV for Apple accounts (iCloud).  An
+account of another service shows as broken.  Google's and Apple's calendars
+are only looked at (`can_write` 0).  A Microsoft
 calendar the service says can be edited (`canEdit`) is written (`can_write` 1),
 and Calendar puts changes for it: new events, changes and removals of an event,
 a whole series or one turn, and answers to invitations are sent (below).  The
@@ -867,6 +911,41 @@ next round is started at once, for its turns.  The log names the operation,
 its result and the HTTP status only.
 
 Host test: `tests/calendarsync-google-write-host-test.sh`.
+
+### What a CalDAV calendar gives
+
+`calendarsync/caldav.c` finds the calendar home of an account with `PROPFIND`
+(the principal, then the home, following up to three redirects to the
+account's own host) and lists the calendars that hold events.  What was found
+is kept a day in `k/home`; a home that is gone is looked for again.
+
+`calendarsync/caldav-read.c` reads a calendar, all of it and with no span of
+days: an object holds a whole series, so no range could be asked for.  A page
+is the next 50 objects of one list of what changed.
+
+| Server | The list | Nothing changed |
+| --- | --- | --- |
+| With `sync-collection` (RFC 6578) | the objects changed since the token; an answer cut short (507 for the collection) is asked again from the token it gives, up to 100 times | one request |
+| Without it | every object's version with `PROPFIND`, against the table; only when the collection's `getctag` moved | none |
+
+The objects of a page are read with one `calendar-multiget`; one whose answer
+does not name it, or says 404, is gone, and an object without an event (a
+reminder) is not kept.  An answer over 16 MiB is asked for again in parts of
+10 and then 1; a single object too large is left out, at most three a page.
+A page puts at most 12 MiB of records into the table and leaves the rest of
+its objects to the next page.  A list that fails takes nothing away.  Only the
+first 50,000 objects of a list are read.  The record's id is the last part of
+the object's address, with the escapes that need none undone.
+
+The mark of a calendar half read keeps the token the reading started from, the
+token of the first list and the last address of the pages done.  A daemon that
+starts again makes the list anew from the first of these and goes on after the
+last.  The token written at the end is always the one of the first list: what
+changed while the pages were read is read again, never missed.  A token the
+server no longer takes (`valid-sync-token`) starts the calendar over.
+
+Host tests: `tests/calendarsync-caldav-host-test.sh` (finding and listing),
+`tests/calendarsync-caldav-read-host-test.sh` (events).
 
 ### What a CalDAV object gives
 

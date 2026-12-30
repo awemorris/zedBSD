@@ -78,6 +78,8 @@ struct cal_part {
 	struct cal_picture *picture;
 	struct cal_calendar *calendars;
 	size_t calendar_count;
+	unsigned char *concealed;	/* one a given event: deleted on the screen, not listed */
+	size_t event_count;
 };
 
 /* What the walk of one item's turns holds; joined is set for an account's event, item for the store's. */
@@ -297,7 +299,9 @@ cal_part_make(
 		return NULL;
 	part->calendars = calloc(calendar_count + 1U, sizeof(*part->calendars));
 	part->picture = calloc(1U, sizeof(*part->picture));
-	if (part->calendars == NULL || part->picture == NULL) {
+	part->concealed = calloc(event_count + 1U, sizeof(*part->concealed));
+	part->event_count = event_count;
+	if (part->calendars == NULL || part->picture == NULL || part->concealed == NULL) {
 		cal_part_free(part);
 		return NULL;
 	}
@@ -341,6 +345,7 @@ cal_part_free(
 		return;
 	model_picture_free(part->picture);
 	free(part->calendars);
+	free(part->concealed);
 	free(part);
 }
 
@@ -355,6 +360,20 @@ cal_model_join(
 		return;
 	cal_part_free(model.part);
 	model.part = part;
+}
+
+/*
+ * Lists an event of the part no more, or again: the ones given to
+ * cal_part_make, by their index.  A new part lists every one.
+ */
+void
+cal_model_conceal(
+	size_t item,
+	int concealed)
+{
+	if (model.part == NULL || item >= model.part->event_count)
+		return;
+	model.part->concealed[item] = concealed != 0;
 }
 
 /*
@@ -714,6 +733,64 @@ cal_model_ring_next(
 		if (item->memo || (hidden & ((uint64_t)1 << item->list)) != 0U)
 			continue;
 		next = ce_ring_next(cal_data_group(data, index), until, ce_zone_system(), NULL, 0);
+		if (next < first)
+			first = next;
+	}
+
+	return first;
+}
+
+/*
+ * Gives the alarms of accounts' events whose moment lies after after and up
+ * to until, each with its number.
+ */
+int
+cal_model_other_rings(
+	const struct cal_alarmed *events,
+	size_t count,
+	int64_t after,
+	int64_t until,
+	int (*each)(void *context, long item, const struct ce_ring *ring),
+	void *context)
+{
+	struct model_ringing ringing;
+	size_t index;
+	int error;
+
+	if (each == NULL || (events == NULL && count != 0U))
+		return EINVAL;
+
+	/* Each event given, with its calendar's alarms. */
+	ringing.each = each;
+	ringing.context = context;
+	for (index = 0; index < count; index++) {
+		ringing.item = events[index].item;
+		error = ce_rings(events[index].group, after, until, ce_zone_system(), events[index].standard, events[index].standard_count, model_ring, &ringing);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every alarm was given. */
+	return 0;
+}
+
+/*
+ * Reports the moment of the first alarm after until of accounts' events, or
+ * INT64_MAX.
+ */
+int64_t
+cal_model_other_ring_next(
+	const struct cal_alarmed *events,
+	size_t count,
+	int64_t until)
+{
+	int64_t first;
+	int64_t next;
+	size_t index;
+
+	first = INT64_MAX;
+	for (index = 0; events != NULL && index < count; index++) {
+		next = ce_ring_next(events[index].group, until, ce_zone_system(), events[index].standard, events[index].standard_count);
 		if (next < first)
 			first = next;
 	}
@@ -1560,6 +1637,8 @@ model_part_turn(
 
 	for (; *at < end; (*at)++) {
 		turn = &part->picture->turns[part->picture->day_turns[*at]];
+		if (part->concealed[turn->item])
+			continue;
 		if (every || part->calendars[turn->calendar].shown)
 			return turn;
 	}

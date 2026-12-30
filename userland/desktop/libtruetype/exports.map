@@ -32,6 +32,7 @@
 		truetype_indic_signs;
 		truetype_find_axis;
 		truetype_set_axis;
+		truetype_axis_coordinate;
 	local:
 		*;
 };

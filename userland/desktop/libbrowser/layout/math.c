@@ -79,6 +79,7 @@ static const struct math_name math_names[] = {
 };
 
 static void math_measure_without_table(const struct layout_tree *tree, const struct text_font *font, struct math_measure *measure);
+static int math_fits(const struct layout_tree *tree, const struct layout_box *box);
 static int math_moved(struct layout_tree *tree, struct layout_box *box, int kind);
 static int math_pairs_whole(const struct layout_box *box);
 static int math_length_read(const struct layout_box *box, const struct math_measure *measure, const char *name, layout_unit base,
@@ -706,16 +707,53 @@ layout_math_take(
 	const struct math_measure *measure,
 	struct math_part *part)
 {
+	int fits;
 	int error;
 
-	/* The child at its content's width. */
-	error = layout_shrink_to_fit(tree, child, MATH_ROOM);
+	/*
+	 * The child at its content's width: one this file places takes the width its content came out at, laid out once (measured
+	 * first, each level of a formula would lay out all below it once more).
+	 */
+	fits = math_fits(tree, child);
+	if (fits) {
+		child->math_fit = 1;
+		error = layout_block(tree, child, MATH_ROOM);
+		child->math_fit = 0;
+	} else {
+		error = layout_shrink_to_fit(tree, child, MATH_ROOM);
+	}
 	if (error != 0)
 		return error;
 	layout_math_part_of(child, measure, part);
 
 	/* Succeeded: the child is laid out and measured. */
 	return 0;
+}
+
+/* Tells whether a child of a formula is as wide as the content this file places in it: no width, limit, ratio or writing mode of its own says otherwise. */
+static int
+math_fits(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	int wanted;
+
+	/* An auto width with no limits. */
+	style = box->style;
+	if (style->width.unit != CSS_UNIT_AUTO || style->max_width.unit != CSS_UNIT_NONE || style->aspect_ratio > 0.0f)
+		return 0;
+	if (style->min_width.unit != CSS_UNIT_AUTO && (style->min_width.unit != CSS_UNIT_PX || style->min_width.value > 0.0f))
+		return 0;
+
+	/* In the writing mode of the tree, and not contained (its size would not be its content's). */
+	wanted = layout_logical_wanted(tree, box);
+	if (wanted || layout_containment(box) != 0)
+		return 0;
+
+	/* A box whose children this file places. */
+	wanted = layout_math_wanted(box);
+	return wanted;
 }
 
 /* Lays a child out again for its operator (the core) to be drawn at its target, the widths measured of it before forgotten. */
@@ -1608,8 +1646,10 @@ math_settle(
 	struct layout_box *child;
 	layout_unit spare;
 
-	/* The content's width is what a measurement of the box takes. */
+	/* The content's width is what a measurement of the box takes, and the width of a box laid out to fit it. */
 	box->grid_content = extent->width;
+	if (box->math_fit)
+		box->width = extent->width;
 	spare = 0;
 	if (box->width > extent->width)
 		spare = math_share(box, kind, box->width - extent->width);

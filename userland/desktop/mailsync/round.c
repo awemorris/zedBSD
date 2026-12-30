@@ -10,7 +10,8 @@
  * then the folders in the order of need, the front ones first.  A round that
  * runs long stops after the page it has and asks for the next round at once;
  * the account's changes go out between rounds (change.c), and the folders
- * they touched are read again in the next one.
+ * they touched are read again in the next one.  The new mail of the inbox and
+ * the messages that could not be sent are told from here (arrive.c).
  *
  * An account's struct mail_account is touched by its own thread alone; only
  * the list that finds it by worker is shared.
@@ -21,6 +22,7 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/libonline/tls.h"
+#include "userland/desktop/mailsync/arrive.h"
 #include "userland/desktop/mailsync/fetch.h"
 #include "userland/desktop/mailsync/mailbox.h"
 
@@ -30,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* How long a list of folders serves, and when a window looks, sooner. */
 #ifndef MAIL_ROUND_FOLDERS_MS
@@ -92,6 +95,7 @@ struct round_fetch {
 	struct mail_line *line;
 	const struct mail_remote *remote;
 	const struct mb_folder *folder;
+	struct mail_arrivals *arrivals;	/* the new mail of the inbox; NULL for another folder */
 	int64_t started_ms;		/* the round's */
 	size_t *pages;			/* taken in this round */
 	int timed_out;
@@ -219,6 +223,9 @@ mail_round(
 		errno = 0;
 		return;
 	}
+
+	/* A send that could not be made is told once. */
+	mail_arrive_unsent(worker, (int64_t)time(NULL));
 
 	/* The folders, then their mail. */
 	failure = 0;
@@ -447,6 +454,7 @@ round_run(
 {
 	struct mail_line line;
 	struct round_fetch fetch;
+	struct mail_arrivals arrivals;
 	struct round_order order;
 	struct ol_outcome result;
 	struct ol_outcome first;
@@ -458,6 +466,7 @@ round_run(
 	size_t at;
 	int64_t started_ms;
 	int64_t now_ms;
+	int64_t now;
 	int first_set;
 	int cancelled;
 	int again;
@@ -514,6 +523,7 @@ round_run(
 	memset(&fetch, 0, sizeof(fetch));
 	memset(&result, 0, sizeof(result));
 	memset(&first, 0, sizeof(first));
+	memset(&arrivals, 0, sizeof(arrivals));
 	first_set = 0;
 	pages = 0U;
 	fetch.line = &line;
@@ -530,11 +540,22 @@ round_run(
 		/* One run of this folder's changes, page by page. */
 		folder = &folders[order.entries[at]];
 		fetch.folder = folder;
+		fetch.arrivals = NULL;
+		if (folder->role == MB_ROLE_INBOX)
+			fetch.arrivals = &arrivals;
 		fetch.timed_out = 0;
 		again = 0;
 		error = ol_sync_run(line.db, queue, folder->stream, account->remote->scope, round_fetch_page, &fetch,
 			line.cancel, &again, &result);
 		round_page_release(&fetch);
+
+		/* What is new in the inbox is told once it is in the table. */
+		if (fetch.arrivals != NULL && error == 0) {
+			now = mail_line_now(&line);
+			mail_arrive_tell(fetch.arrivals, worker, account->remote, &line, now);
+		} else if (fetch.arrivals != NULL) {
+			mail_arrive_drop(fetch.arrivals);
+		}
 
 		/* The table failed: the round ends. */
 		if (error != 0) {
@@ -894,6 +915,7 @@ round_fetch_page(
 {
 	struct round_fetch *fetch;
 	int64_t now_ms;
+	int64_t now;
 
 	fetch = context;
 	round_page_release(fetch);
@@ -913,6 +935,12 @@ round_fetch_page(
 	(*fetch->pages)++;
 	fetch->page = *page;
 	fetch->held = 1;
+
+	/* The new mail of the inbox is noted before the page is committed; a first or a whole reading has none. */
+	if (fetch->arrivals == NULL || whole != 0 || mark == NULL || mark[0] == '\0')
+		return;
+	now = mail_line_now(fetch->line);
+	mail_arrive_page(fetch->arrivals, fetch->line->db, fetch->folder->stream, page, now);
 }
 
 /* Releases the page kept by round_fetch_page. */

@@ -41,9 +41,9 @@
 #define CONTROL_FIND		12U
 
 /*
- * The controls, in their order.  The compositor draws a generic control
- * outside a segmented group as a pill with its label, so the zoom, the fits
- * and Annotate are ungrouped generic controls; the modes are the view pair.
+ * The controls, in their order.  The compositor draws a generic control as a
+ * pill with its label.  The two zoom steps are one group, so that a narrow
+ * window hides both or neither; the modes are the view pair.
  * The page's control is the one whose label changes (titlebar_send).  The
  * find field carries Find's action so that it is disabled without a document,
  * as under the password card: a field that takes the keyboard then would show
@@ -57,8 +57,8 @@ static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_PAGE, KL_CONTROL_GENERIC, KL_PRIORITY_NORMAL, 0U, "No document", PV_ACTION_GO_TO_PAGE },
 	{ CONTROL_SCROLL, KL_CONTROL_VIEW_LIST, KL_PRIORITY_NORMAL, 1U, "Continuous Scroll", PV_ACTION_MODE_SCROLL },
 	{ CONTROL_PAGES, KL_CONTROL_VIEW_COLUMNS, KL_PRIORITY_NORMAL, 1U, "Single Page", PV_ACTION_MODE_PAGE },
-	{ CONTROL_ZOOM_OUT, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "\xe2\x88\x92", PV_ACTION_ZOOM_OUT },
-	{ CONTROL_ZOOM_IN, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "+", PV_ACTION_ZOOM_IN },
+	{ CONTROL_ZOOM_OUT, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 2U, "\xe2\x88\x92", PV_ACTION_ZOOM_OUT },
+	{ CONTROL_ZOOM_IN, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 2U, "+", PV_ACTION_ZOOM_IN },
 	{ CONTROL_FIT_WIDTH, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Fit Width", PV_ACTION_FIT_WIDTH },
 	{ CONTROL_FIT_PAGE, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Fit Page", PV_ACTION_FIT_PAGE },
 	{ CONTROL_ANNOTATE, KL_CONTROL_GENERIC, KL_PRIORITY_NORMAL, 0U, "Annotate in Notes", PV_ACTION_ANNOTATE },

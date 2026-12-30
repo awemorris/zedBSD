@@ -288,7 +288,8 @@ enum fm_undo_kind {
 	FM_UNDO_TRASH,
 	FM_UNDO_RESTORE,
 	FM_UNDO_RENAME,
-	FM_UNDO_NEW_FOLDER
+	FM_UNDO_NEW_FOLDER,
+	FM_UNDO_EXTRACT		/* the folder an archive was extracted into; undone only, to the trash */
 };
 
 /*

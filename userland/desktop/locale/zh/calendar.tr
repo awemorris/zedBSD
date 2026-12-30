@@ -361,6 +361,12 @@ msg	The new repeat was made, but the old one could not be cut short.	新的重�
 msg	It could not be deleted.	无法删除。
 # userland/desktop/calendar/editor.c:460, userland/desktop/calendar/editor.c:3853
 msg	Deleted.	已删除。
+# userland/desktop/calendar/undo.c
+msg	Undo	撤销
+# userland/desktop/calendar/undo.c
+msg	It was changed elsewhere, so it could not be brought back.	已在别处被更改，无法恢复。
+# userland/desktop/calendar/undo.c
+msg	It could not be brought back.	无法恢复。
 # userland/desktop/calendar/editor.c:462, userland/desktop/calendar/editor.c:3148, userland/desktop/calendar/editor.c:3506
 msg	Event saved.	日程已保存。
 # userland/desktop/calendar/editor.c:734, userland/desktop/calendar/meeting-draw.c:133
