@@ -1071,6 +1071,13 @@ enum css_repeat_axis {
 #define CSS_REPEAT_AXES_X(code)		(((code) >> 2) & 3)
 #define CSS_REPEAT_AXES_Y(code)		((code) & 3)
 
+/* The box a layer of a background is placed in (background-origin); the padding box unless the style says so. */
+enum css_background_origin {
+	CSS_BACKGROUND_ORIGIN_PADDING,
+	CSS_BACKGROUND_ORIGIN_BORDER,
+	CSS_BACKGROUND_ORIGIN_CONTENT
+};
+
 /* The values of background-attachment that affect painting. */
 enum css_background_attachment {
 	CSS_BACKGROUND_SCROLL,
@@ -1123,6 +1130,7 @@ enum css_background_list {
 	CSS_BG_LIST_IMAGE,
 	CSS_BG_LIST_REPEAT,
 	CSS_BG_LIST_CLIP,
+	CSS_BG_LIST_ORIGIN,
 	CSS_BG_LIST_ATTACHMENT,
 	CSS_BG_LIST_POSITION_X,
 	CSS_BG_LIST_POSITION_Y,
@@ -1809,6 +1817,7 @@ struct css_background_more {
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
+	int origin[CSS_BACKGROUND_LAYERS];
 	int attachment[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
 	int size_keyword[CSS_BACKGROUND_LAYERS];
@@ -1827,6 +1836,7 @@ struct css_background_layer {
 	int repeat;
 	int repeat_axes;
 	int clip;
+	int origin;
 	int attachment;
 	struct css_length position[2];
 	int size_keyword;
@@ -2383,6 +2393,8 @@ struct css_style {
 	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
+	/* background-origin: enum css_background_origin. */
+	int background_origin;
 	int background_attachment;
 	struct css_length background_position[2];
 
