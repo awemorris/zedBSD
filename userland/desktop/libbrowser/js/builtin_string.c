@@ -14,13 +14,13 @@
  * argument and call its method, and replace, replaceAll and split work on
  * the argument as a string.  Strings are
  * worked on as UTF-16 code units; the case mappings come from the
- * generated Unicode tables (base/unicode.c), with the final sigma rule.
- * normalize returns the string unchanged for now (the normalization tables
- * come later).
+ * generated Unicode tables (base/unicode.c), with the final sigma rule, and
+ * normalize's four forms from base/unicode-normalize.c.
  */
 
 #include "js/builtin.h"
 #include "base/unicode.h"
+#include "base/unicode-normalize.h"
 
 #include <errno.h>
 #include <math.h>
@@ -67,6 +67,8 @@ static int string_is_well_formed(struct vm_realm *realm, vm_value this_value, co
 static int string_last_index_of(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_locale_compare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_normalize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int string_normal_form(struct vm_realm *realm, vm_value value, enum wb_normal_form *form);
+static int string_normalized(struct vm_realm *realm, const vm_value *string, enum wb_normal_form form, vm_value *result);
 static int string_pad_end(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_pad_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_repeat(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -941,7 +943,7 @@ string_locale_compare(
 	return 0;
 }
 
-/* String.prototype.normalize(form): the form must be NFC, NFD, NFKC or NFKD; the string is returned as it is for now. */
+/* String.prototype.normalize(form): the string in the form NFC (the default), NFD, NFKC or NFKD. */
 static int
 string_normalize(
 	struct vm_realm *realm,
@@ -950,41 +952,158 @@ string_normalize(
 	unsigned count,
 	vm_value *result)
 {
-	const struct vm_text *form_text;
-	vm_value form;
+	vm_value string;
 	vm_value form_value;
-	int known;
+	enum wb_normal_form form;
+	size_t mark;
 	int status;
 
-	/* Keeps the form string in a slot for vm_value_to_string. */
-	vm_pin_local(realm->heap, &form);
+	/* Keeps the string in a slot while the form is converted and the result made. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &string);
 
-	/* The string and the form. */
-	status = string_this(realm, this_value, "normalize", result);
+	/* The string. */
+	status = string_this(realm, this_value, "normalize", &string);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The form (NFC when there is none). */
+	form = WB_NFC;
 	form_value = js_argument(args, count, 0);
-	if (form_value == VM_VALUE_UNDEFINED)
-		return 0;
-	status = vm_value_to_string(realm, form_value, &form);
-	if (status != 0)
-		return status;
-	form_text = vm_text_of(form);
-	known = vm_text_equal_ascii(form_text, "NFC");
-	if (!known)
-		known = vm_text_equal_ascii(form_text, "NFD");
-	if (!known)
-		known = vm_text_equal_ascii(form_text, "NFKC");
-	if (!known)
-		known = vm_text_equal_ascii(form_text, "NFKD");
-
-	/* Any other form is refused. */
-	if (!known) {
-		status = vm_throw_range_error(realm, "normalize() knows the forms NFC, NFD, NFKC and NFKD, and was given another");
-		return status;
+	if (form_value != VM_VALUE_UNDEFINED) {
+		status = string_normal_form(realm, form_value, &form);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
-	/* A known form. */
+	/* The string in that form. */
+	status = string_normalized(realm, &string, form, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the normalized string. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Converts the argument of normalize to the name of a form; another name is a RangeError. */
+static int
+string_normal_form(
+	struct vm_realm *realm,
+	vm_value value,
+	enum wb_normal_form *form)
+{
+	const struct vm_text *text;
+	vm_value name;
+	size_t mark;
+	int matches;
+	int status;
+
+	/* Keeps the name in a slot for vm_value_to_string. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &name);
+
+	/* The name as a string. */
+	status = vm_value_to_string(realm, value, &name);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* One of the four, exactly. */
+	text = vm_text_of(name);
+	matches = vm_text_equal_ascii(text, "NFC");
+	if (matches) {
+		*form = WB_NFC;
+		return vm_pin_return(realm->heap, mark, 0);
+	}
+	matches = vm_text_equal_ascii(text, "NFD");
+	if (matches) {
+		*form = WB_NFD;
+		return vm_pin_return(realm->heap, mark, 0);
+	}
+	matches = vm_text_equal_ascii(text, "NFKC");
+	if (matches) {
+		*form = WB_NFKC;
+		return vm_pin_return(realm->heap, mark, 0);
+	}
+	matches = vm_text_equal_ascii(text, "NFKD");
+	if (matches) {
+		*form = WB_NFKD;
+		return vm_pin_return(realm->heap, mark, 0);
+	}
+
+	/* Any other form is refused. */
+	status = vm_throw_range_error(realm, "normalize() knows the forms NFC, NFD, NFKC and NFKD, and was given another");
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Gives a string in a form: the string itself when it is in the form already. */
+static int
+string_normalized(
+	struct vm_realm *realm,
+	const vm_value *string,
+	enum wb_normal_form form,
+	vm_value *result)
+{
+	const struct vm_text *text;
+	const unsigned char *bytes;
+	struct wb_units units;
+	struct wb_units normal;
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	int quick;
+	int status;
+
+	/* Latin-1 text is checked a byte at a time, without copying it. */
+	text = vm_text_of(*string);
+	length = vm_text_length(text);
+	if (!vm_text_wide(text)) {
+		bytes = vm_text_latin1(text);
+		for (index = 0; index < length; index++) {
+			unit = bytes[index];
+			quick = wb_normal_quick(&unit, 1, form);
+			if (!quick)
+				break;
+		}
+
+		/* Every character is already in the form. */
+		if (index == length) {
+			*result = *string;
+			return 0;
+		}
+	} else {
+		quick = wb_normal_quick(vm_text_units(text), length, form);
+		if (quick) {
+			*result = *string;
+			return 0;
+		}
+	}
+
+	/* A copy of the units, which stays where it is while the string may move. */
+	wb_units_init(&units);
+	wb_units_init(&normal);
+	status = vm_text_append_units(text, &units);
+
+	/* The form. */
+	if (status == 0)
+		status = wb_normalize(units.data, units.length, form, &normal);
+
+	/* The string itself when nothing changed, otherwise a new one. */
+	if (status == 0) {
+		if (normal.length == units.length &&
+		    memcmp(normal.data, units.data, units.length * sizeof(units.data[0])) == 0) {
+			*result = *string;
+		} else {
+			status = string_units_value(realm, &normal, result);
+		}
+	}
+
+	/* The copies are done with. */
+	wb_units_release(&units);
+	wb_units_release(&normal);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the string in the form. */
 	return 0;
 }
 
