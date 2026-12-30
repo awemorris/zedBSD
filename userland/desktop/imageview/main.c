@@ -1119,6 +1119,8 @@ main_share(void)
 			if (error == 0) {
 				iv_app_removed(&main_app);
 				iv_app_message(&main_app, "Moved to the Trash", 1500U);
+			} else if (error == EALREADY) {
+				iv_app_message(&main_app, "Already in the Trash", 3000U);
 			} else {
 				iv_app_message(&main_app, "The image could not be moved to the Trash.", 3000U);
 			}
