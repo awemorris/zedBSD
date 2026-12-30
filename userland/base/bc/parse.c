@@ -7,11 +7,14 @@
 
 /*
  * The grammar of bc (POSIX XCU bc).  A statement is an expression, a
- * string, a block in braces, if (with else), while, for, break, continue or
- * quit.  The operators of an expression, from the one that binds loosest:
- * the relations, assignment (to the right, to a variable only), + and -,
- * * / and %, ^ (to the right), unary -, and ++ and --.  A number, a name, a
- * group in parentheses and the built-in functions are the operands.
+ * string, a block in braces, if (with else), while, for, break, continue,
+ * return or quit; a function is defined by define at the start of one.  The
+ * operators of an expression, from the one that binds loosest:
+ * the relations, assignment (to the right, to a variable or an element of an
+ * array only), + and -, * / and %, ^ (to the right), unary -, and ++ and --.
+ * A number, a variable, an element, a call of a function, a group in
+ * parentheses and the built-in functions are the operands, and an argument
+ * may be a whole array, name[].
  *
  * A newline ends a line, and nothing after it is read, except inside braces
  * or parentheses and after the parts that must be followed by a statement.
@@ -30,13 +33,17 @@
 
 /*
  * The parse of one line: the source, how deeply it is nested, how many
- * parentheses and loops are open, and why it stopped, NULL while it has not.
+ * parentheses and loops are open, whether it is inside a function, what the
+ * next operand may be, and why it stopped, NULL while it has not.
  */
 struct parser {
 	struct bc_lexer *lexer;
 	unsigned depth;
 	unsigned parentheses;
 	unsigned loops;
+	int function;
+	int array_allowed;	/* The operand may be a whole array. */
+	int empty_allowed;	/* The group may be empty, as in return(). */
 	const char *message;
 };
 
@@ -63,7 +70,14 @@ static struct bc_node *parse_power(struct parser *parser);
 static struct bc_node *parse_unary(struct parser *parser);
 static struct bc_node *parse_primary(struct parser *parser);
 static struct bc_node *parse_variable(struct parser *parser);
-static struct bc_node *parse_element(struct parser *parser, struct bc_node *node);
+static struct bc_node *parse_named(struct parser *parser, int array);
+static struct bc_node *parse_element(struct parser *parser, struct bc_node *node, int array);
+static struct bc_node *parse_call(struct parser *parser, struct bc_node *node);
+static struct bc_node *parse_return(struct parser *parser);
+static struct bc_node *parse_define(struct parser *parser);
+static int parse_auto(struct parser *parser, struct bc_function *function);
+static int parse_local(struct parser *parser, struct bc_function *function);
+static struct bc_node *new_zero_node(struct parser *parser);
 static struct bc_node *parse_prefix_adjust(struct parser *parser);
 static struct bc_node *parse_postfix(struct parser *parser, struct bc_node *target);
 static struct bc_node *parse_group(struct parser *parser);
@@ -117,7 +131,10 @@ bc_parse_line(
 		}
 
 		/* NULL is an error, or quit. */
-		statement = parse_statement(&parser);
+		if (kind == BC_TOKEN_DEFINE)
+			statement = parse_define(&parser);
+		else
+			statement = parse_statement(&parser);
 		if (statement == NULL)
 			break;
 
@@ -168,6 +185,26 @@ bc_node_free(
 }
 
 /*
+ * Frees a function and its body.
+ */
+void
+bc_function_free(
+	struct bc_function *function)
+{
+	size_t index;
+
+	/* Its names, body and itself. */
+	if (function == NULL)
+		return;
+	for (index = 0; index < function->local_count; index++)
+		free(function->local[index].name);
+	free(function->local);
+	free(function->name);
+	bc_node_free(function->body);
+	free(function);
+}
+
+/*
  * Frees one tree.  Left children are rotated above their parents on the way,
  * so that a long sum takes no stack.
  */
@@ -192,6 +229,7 @@ free_tree(
 		bc_node_free(node->next);
 		bc_node_free(node->extra);
 		bc_node_free(node->body);
+		bc_function_free(node->function);
 		following = node->right;
 		free(node->text);
 		free(node);
@@ -235,6 +273,9 @@ parse_statement(
 		break;
 	case BC_TOKEN_FOR:
 		statement = parse_for(parser);
+		break;
+	case BC_TOKEN_RETURN:
+		statement = parse_return(parser);
 		break;
 	case BC_TOKEN_STRING:
 	case BC_TOKEN_BREAK:
@@ -803,6 +844,7 @@ parse_unary(
 	kind = peek(parser);
 	if (kind == BC_TOKEN_MINUS) {
 		bc_lexer_take(parser->lexer);
+		parser->array_allowed = 0;
 		result = NULL;
 		operand = parse_unary(parser);
 		if (operand != NULL)
@@ -821,6 +863,11 @@ parse_primary(
 {
 	struct bc_node *node;
 	enum bc_token kind;
+	int array;
+
+	/* Only an operand that starts an argument may be a whole array. */
+	array = parser->array_allowed;
+	parser->array_allowed = 0;
 
 	/* The operand the token starts. */
 	kind = peek(parser);
@@ -829,6 +876,8 @@ parse_primary(
 		node = new_text_node(parser, BC_NUMBER);
 		break;
 	case BC_TOKEN_NAME:
+		node = parse_named(parser, array);
+		break;
 	case BC_TOKEN_IBASE:
 	case BC_TOKEN_OBASE:
 		node = parse_variable(parser);
@@ -887,7 +936,7 @@ parse_variable(
 		kind = peek(parser);
 		if (kind != BC_TOKEN_LEFT_BRACKET)
 			return node;
-		node = parse_element(parser, node);
+		node = parse_element(parser, node, 0);
 		return node;
 	}
 
@@ -903,17 +952,63 @@ parse_variable(
 	return node;
 }
 
-/* [index] after the name of an array; the node becomes the element. */
+/* A name as an operand: a variable, an element, a whole array or a call. */
+static struct bc_node *
+parse_named(
+	struct parser *parser,
+	int array)
+{
+	struct bc_node *node;
+	enum bc_token kind;
+
+	/* The name, and what follows it. */
+	node = new_text_node(parser, BC_VARIABLE);
+	if (node == NULL)
+		return NULL;
+	kind = peek(parser);
+	if (kind == BC_TOKEN_LEFT) {
+		node = parse_call(parser, node);
+		return node;
+	}
+	if (kind == BC_TOKEN_LEFT_BRACKET) {
+		node = parse_element(parser, node, array);
+		if (node == NULL || node->kind == BC_ARRAY)
+			return node;
+	}
+	node = parse_postfix(parser, node);
+	return node;
+}
+
+/*
+ * [index] after the name of an array, the node becoming the element; [] where
+ * a whole array may stand, which ends the argument.
+ */
 static struct bc_node *
 parse_element(
 	struct parser *parser,
-	struct bc_node *node)
+	struct bc_node *node,
+	int array)
 {
+	enum bc_token kind;
 	int entered;
 	int status;
 
-	/* The index, which nests like a group. */
+	/* [] is the whole array, and nothing but , or ) may follow it. */
 	bc_lexer_take(parser->lexer);
+	kind = peek(parser);
+	if (kind == BC_TOKEN_RIGHT_BRACKET) {
+		bc_lexer_take(parser->lexer);
+		kind = peek(parser);
+		if (!array || (kind != BC_TOKEN_COMMA && kind != BC_TOKEN_RIGHT)) {
+			bc_node_free(node);
+			fail(parser, "syntax error");
+			return NULL;
+		}
+		node->kind = BC_ARRAY;
+		return node;
+	}
+
+	/* The index, which nests like a group. */
 	entered = enter(parser);
 	if (!entered) {
 		bc_node_free(node);
@@ -934,6 +1029,273 @@ parse_element(
 
 	/* Succeeded: the element. */
 	return node;
+}
+
+/* The arguments of a call, the node holding the name becoming the call. */
+static struct bc_node *
+parse_call(
+	struct parser *parser,
+	struct bc_node *node)
+{
+	struct bc_node *argument;
+	struct bc_node *last;
+	enum bc_token kind;
+
+	/* ( and the arguments, separated by commas. */
+	node->kind = BC_CALL;
+	bc_lexer_take(parser->lexer);
+	parser->parentheses++;
+	last = NULL;
+	kind = peek(parser);
+	while (kind != BC_TOKEN_RIGHT) {
+		parser->array_allowed = 1;
+		argument = parse_expression(parser);
+		if (argument == NULL)
+			break;
+		if (last == NULL)
+			node->left = argument;
+		else
+			last->next = argument;
+		last = argument;
+		kind = peek(parser);
+		if (kind != BC_TOKEN_COMMA)
+			break;
+		bc_lexer_take(parser->lexer);
+		kind = peek(parser);
+		if (kind == BC_TOKEN_RIGHT) {
+			kind = BC_TOKEN_ERROR;
+			break;
+		}
+	}
+
+	/* The ) is taken once newlines count again. */
+	parser->parentheses--;
+	if (parser->message == NULL && kind != BC_TOKEN_RIGHT)
+		fail(parser, "syntax error");
+	if (parser->message != NULL || parser->lexer->quit) {
+		bc_node_free(node);
+		return NULL;
+	}
+	bc_lexer_take(parser->lexer);
+
+	/* Succeeded: the call. */
+	return node;
+}
+
+/* return, with a value or none. */
+static struct bc_node *
+parse_return(
+	struct parser *parser)
+{
+	struct bc_node *value;
+	struct bc_node *statement;
+	enum bc_token kind;
+
+	/* Only inside a function. */
+	if (!parser->function) {
+		fail(parser, "syntax error");
+		return NULL;
+	}
+	bc_lexer_take(parser->lexer);
+
+	/* A value, unless the statement ends here; return() has none. */
+	value = NULL;
+	kind = peek(parser);
+	if (kind != BC_TOKEN_SEMICOLON &&
+	    kind != BC_TOKEN_NEWLINE &&
+	    kind != BC_TOKEN_RIGHT_BRACE &&
+	    kind != BC_TOKEN_ELSE &&
+	    kind != BC_TOKEN_END) {
+		if (kind == BC_TOKEN_LEFT)
+			parser->empty_allowed = 1;
+		value = parse_expression(parser);
+		if (value == NULL)
+			return NULL;
+	}
+
+	/* Succeeded: the return statement. */
+	statement = new_node(parser, BC_RETURN, value, NULL);
+	return statement;
+}
+
+/*
+ * define name(parameters) { auto names; statements }, the { maybe on a later
+ * line.
+ */
+static struct bc_node *
+parse_define(
+	struct parser *parser)
+{
+	struct bc_function *function;
+	struct bc_node *statement;
+	struct bc_node *body;
+	struct bc_node *list;
+	enum bc_token kind;
+	int status;
+
+	/* The name. */
+	bc_lexer_take(parser->lexer);
+	kind = peek(parser);
+	if (kind != BC_TOKEN_NAME) {
+		fail(parser, "syntax error");
+		return NULL;
+	}
+	function = calloc(1, sizeof(*function));
+	if (function != NULL)
+		function->name = strdup(parser->lexer->text);
+	if (function == NULL || function->name == NULL) {
+		free(function);
+		fail(parser, "out of memory");
+		return NULL;
+	}
+	bc_lexer_take(parser->lexer);
+
+	/* The parameters in parentheses. */
+	status = expect(parser, BC_TOKEN_LEFT);
+	if (status != 0)
+		goto failed;
+	parser->parentheses++;
+	kind = peek(parser);
+	while (kind != BC_TOKEN_RIGHT) {
+		status = parse_local(parser, function);
+		if (status != 0)
+			break;
+		kind = peek(parser);
+		if (kind != BC_TOKEN_COMMA)
+			break;
+		bc_lexer_take(parser->lexer);
+		kind = peek(parser);
+	}
+	parser->parentheses--;
+	if (status != 0)
+		goto failed;
+	status = expect(parser, BC_TOKEN_RIGHT);
+	if (status != 0)
+		goto failed;
+	function->parameter_count = function->local_count;
+
+	/* The brace, the autos and the statements. */
+	skip_newlines(parser);
+	status = expect(parser, BC_TOKEN_LEFT_BRACE);
+	if (status != 0)
+		goto failed;
+	status = parse_auto(parser, function);
+	if (status != 0)
+		goto failed;
+	parser->function = 1;
+	status = parse_list(parser, &list);
+	parser->function = 0;
+	if (status != 0)
+		goto failed;
+	body = new_node(parser, BC_BLOCK, NULL, NULL);
+	if (body == NULL) {
+		bc_node_free(list);
+		goto failed;
+	}
+	body->body = list;
+	function->body = body;
+
+	/* Succeeded: the definition, which the run takes. */
+	statement = new_node(parser, BC_DEFINE, NULL, NULL);
+	if (statement == NULL)
+		goto failed;
+	statement->function = function;
+	return statement;
+
+failed:
+	bc_function_free(function);
+	return NULL;
+}
+
+/* auto and its names, when the function has them, at its start. */
+static int
+parse_auto(
+	struct parser *parser,
+	struct bc_function *function)
+{
+	enum bc_token kind;
+	int status;
+
+	/* The separators before it. */
+	kind = peek(parser);
+	while (kind == BC_TOKEN_NEWLINE || kind == BC_TOKEN_SEMICOLON) {
+		bc_lexer_take(parser->lexer);
+		kind = peek(parser);
+	}
+	if (kind != BC_TOKEN_AUTO)
+		return 0;
+	bc_lexer_take(parser->lexer);
+
+	/* The names, separated by commas. */
+	for (;;) {
+		status = parse_local(parser, function);
+		if (status != 0)
+			return -1;
+		kind = peek(parser);
+		if (kind != BC_TOKEN_COMMA)
+			break;
+		bc_lexer_take(parser->lexer);
+	}
+
+	/* The line of them ends. */
+	if (kind != BC_TOKEN_SEMICOLON &&
+	    kind != BC_TOKEN_NEWLINE &&
+	    kind != BC_TOKEN_RIGHT_BRACE) {
+		fail(parser, "syntax error");
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* name or name[] in the parameters or autos, added to the function. */
+static int
+parse_local(
+	struct parser *parser,
+	struct bc_function *function)
+{
+	struct bc_name *local;
+	enum bc_token kind;
+	char *name;
+	int array;
+	int status;
+
+	/* The name. */
+	kind = peek(parser);
+	if (kind != BC_TOKEN_NAME) {
+		fail(parser, "syntax error");
+		return -1;
+	}
+	name = strdup(parser->lexer->text);
+	local = realloc(function->local, (function->local_count + 1U) * sizeof(*local));
+	if (local != NULL)
+		function->local = local;
+	if (name == NULL || local == NULL) {
+		free(name);
+		fail(parser, "out of memory");
+		return -1;
+	}
+	bc_lexer_take(parser->lexer);
+
+	/* [] makes it an array. */
+	array = 0;
+	kind = peek(parser);
+	if (kind == BC_TOKEN_LEFT_BRACKET) {
+		bc_lexer_take(parser->lexer);
+		status = expect(parser, BC_TOKEN_RIGHT_BRACKET);
+		if (status != 0) {
+			free(name);
+			return -1;
+		}
+		array = 1;
+	}
+
+	/* Succeeded: one more. */
+	function->local[function->local_count].name = name;
+	function->local[function->local_count].array = array;
+	function->local_count++;
+	return 0;
 }
 
 /* ++ or -- before a variable. */
@@ -1009,10 +1371,22 @@ parse_group(
 {
 	struct bc_node *node;
 	enum bc_token kind;
+	int empty;
+
+	/* Only the group that return starts with may be empty. */
+	empty = parser->empty_allowed;
+	parser->empty_allowed = 0;
 
 	/* (, the expression and ). */
 	bc_lexer_take(parser->lexer);
 	parser->parentheses++;
+	kind = peek(parser);
+	if (empty && kind == BC_TOKEN_RIGHT) {
+		parser->parentheses--;
+		bc_lexer_take(parser->lexer);
+		node = new_zero_node(parser);
+		return node;
+	}
 	node = parse_expression(parser);
 	if (node == NULL) {
 		parser->parentheses--;
@@ -1105,6 +1479,28 @@ new_text_node(
 	}
 	node->text = text;
 	bc_lexer_take(parser->lexer);
+
+	/* Succeeded. */
+	return node;
+}
+
+/* The constant 0, for return(). */
+static struct bc_node *
+new_zero_node(
+	struct parser *parser)
+{
+	struct bc_node *node;
+
+	/* The node and its digit. */
+	node = new_node(parser, BC_NUMBER, NULL, NULL);
+	if (node == NULL)
+		return NULL;
+	node->text = strdup("0");
+	if (node->text == NULL) {
+		bc_node_free(node);
+		fail(parser, "out of memory");
+		return NULL;
+	}
 
 	/* Succeeded. */
 	return node;

@@ -147,6 +147,18 @@ check quit-in-block 'if(0){quit}\n3\n' ''
 check locals-restored 'define f(x){auto a[];a[0]=x;return(a[0])}\na[0]=1;x=2;f(7);a[0];x\n' '7\n1\n2\n'
 error error-restores 'define f(x){return(1/0)}\nx=4;f(9)\nx\n' '4\n' 'bc: standard input:1: divide by zero\n' 1
 
+# Calls whose statements nest deeply stop with an error, not a crash, in a
+# build without sanitizers on the usual 8 MiB stack.
+cc -std=c99 -D_GNU_SOURCE -O2 -I"$root" -include "$root/tests/host-getprogname.h" \
+    "$root"/userland/base/bc/*.c "$root/userland/base/common/command.c" -o "$tmp/bc-plain" || exit 1
+negations=$(printf -- '-(%.0s' $(seq 60))
+closing=$(printf ')%.0s' $(seq 60))
+body="${negations}r(n-1)${closing}"
+got=$(printf 'define r(n){if(n==0)return(0);return(%s)}\nr(999)\n5\n' "$body" |
+    (ulimit -s 8192; timeout 20 ./bc-plain 2>err; echo "status $?"; cat err))
+wanted=$(printf '5\nstatus 1\nbc: standard input:1: too many nested calls\n')
+report deep-nesting "$wanted" "$got"
+
 # An interrupt at a terminal ends the line, not bc.
 report interrupt ok "$(/usr/bin/python3 -I "$root/tests/bc-language-host-test-tty.py" ./bc)"
 

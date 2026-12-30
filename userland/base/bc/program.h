@@ -13,6 +13,8 @@
 #ifndef KERN_BC_PROGRAM_H
 #define KERN_BC_PROGRAM_H
 
+#include <stddef.h>
+
 /* What a node does. */
 enum bc_node_kind {
 	BC_NUMBER,		/* a constant, its digits in text */
@@ -49,8 +51,12 @@ enum bc_node_kind {
 	BC_CONTINUE,
 	BC_RETURN,		/* left the value, NULL for none */
 	BC_STRING,		/* a string written as it is, in text */
-	BC_ELEMENT		/* an element of the array text, left the index */
+	BC_ELEMENT,		/* an element of the array text, left the index */
+	BC_ARRAY,		/* the whole array text, as an argument */
+	BC_CALL,		/* the function text, left the arguments by next */
+	BC_DEFINE		/* function, which the run takes */
 };
+
 
 /* One node of a statement.  The tree owns its children and its text. */
 struct bc_node {
@@ -62,7 +68,24 @@ struct bc_node {
 	struct bc_node *extra;
 	struct bc_node *body;		/* The statement or statements inside. */
 	struct bc_node *next;		/* The next statement of the list. */
+	struct bc_function *function;
 	unsigned line;
+};
+
+/* A parameter or an auto of a function: a variable, or a whole array. */
+struct bc_name {
+	char *name;
+	int array;
+};
+
+/* A function a program defines.  It owns its names and its body. */
+struct bc_function {
+	char *name;
+	struct bc_name *local;		/* The parameters, then the autos. */
+	size_t parameter_count;
+	size_t local_count;
+	struct bc_node *body;
+	struct bc_function *next;
 };
 
 #endif

@@ -7,13 +7,16 @@
 
 /*
  * The evaluation of bc's trees.  A statement says how the run goes on: to
- * the next one, out of a loop, to its next round, or nowhere after an error.
- * A chain of operators, which the parse hangs to the left, is walked without
+ * the next one, out of a loop, to its next round, out of a function, or
+ * nowhere after an error.  A call binds its parameters and autos over the
+ * variables and arrays of the same names (POSIX dynamic scope) and puts them
+ * back when it ends.  A chain of operators, which the parse hangs to the left, is walked without
  * recursion.  A line of output is broken with a backslash after 68
  * characters, as bc of other systems breaks it.
  */
 
 #include "userland/base/bc/run.h"
+#include "userland/base/bc/parse.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -27,6 +30,19 @@
 /* The bases ibase and obase may take. */
 #define RUN_IBASE_MAXIMUM	16
 #define RUN_OBASE_MAXIMUM	100
+
+/*
+ * How deeply calls may nest (BC_CALL_DEPTH_MAX), and how deeply statements and
+ * expressions of all of them together, which bounds the stack they take.
+ */
+#define RUN_DEPTH_MAXIMUM	1000U
+#define RUN_NESTING_MAXIMUM	20000U
+
+/* What a parameter or an auto holds: the new value, then the one it hides. */
+struct run_local {
+	struct bc_decimal value;
+	struct bc_array array;
+};
 
 /* A variable or an element about to be read or written. */
 struct run_target {
@@ -50,6 +66,13 @@ static enum run_flow run_if(struct bc_machine *machine, const struct bc_node *st
 static enum run_flow run_loop(struct bc_machine *machine, const struct bc_node *statement);
 static int test_condition(struct bc_machine *machine, const struct bc_node *condition, int *holds);
 static int evaluate_and_drop(struct bc_machine *machine, const struct bc_node *expression);
+static enum run_flow run_return(struct bc_machine *machine, const struct bc_node *statement);
+static void define_function(struct bc_machine *machine, struct bc_function *function);
+static const struct bc_function *find_function(const struct bc_machine *machine, const char *name);
+static int call_function(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int check_arguments(struct bc_machine *machine, const struct bc_node *node, const struct bc_function *function);
+static int pass_arguments(struct bc_machine *machine, const struct bc_node *node, struct run_local *locals);
+static int swap_local(struct bc_machine *machine, const struct bc_name *name, struct run_local *local);
 static void print_string(struct bc_machine *machine, const char *text);
 static int evaluate(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
 static int evaluate_chain(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
@@ -93,6 +116,7 @@ void
 bc_machine_free(
 	struct bc_machine *machine)
 {
+	struct bc_function *function;
 	size_t index;
 
 	/* Each variable and the table. */
@@ -114,6 +138,14 @@ bc_machine_free(
 	machine->arrays = NULL;
 	machine->array_count = 0;
 	machine->array_capacity = 0;
+
+	/* The functions and a value left from one. */
+	while (machine->functions != NULL) {
+		function = machine->functions;
+		machine->functions = function->next;
+		bc_function_free(function);
+	}
+	bc_decimal_free(&machine->returned);
 }
 
 /*
@@ -122,14 +154,22 @@ bc_machine_free(
 int
 bc_run(
 	struct bc_machine *machine,
-	const struct bc_node *tree)
+	struct bc_node *tree)
 {
+	struct bc_node *statement;
 	enum run_flow flow;
 
-	/* Each statement, until one fails. */
-	flow = run_list(machine, tree);
-	if (flow == RUN_ERROR)
-		return -1;
+	/* Each statement, until one fails; definitions are only here. */
+	for (statement = tree; statement != NULL; statement = statement->next) {
+		if (statement->kind == BC_DEFINE) {
+			define_function(machine, statement->function);
+			statement->function = NULL;
+			continue;
+		}
+		flow = run_statement(machine, statement);
+		if (flow == RUN_ERROR)
+			return -1;
+	}
 
 	/* Succeeded: the line ran. */
 	return 0;
@@ -163,6 +203,7 @@ run_statement(
 	enum run_flow flow;
 
 	/* By its kind. */
+	machine->nesting++;
 	switch (statement->kind) {
 	case BC_PRINT:
 	case BC_DISCARD:
@@ -188,11 +229,15 @@ run_statement(
 	case BC_CONTINUE:
 		flow = RUN_CONTINUE;
 		break;
+	case BC_RETURN:
+		flow = run_return(machine, statement);
+		break;
 	default:
 		report(machine, statement, "internal error");
 		flow = RUN_ERROR;
 		break;
 	}
+	machine->nesting--;
 	return flow;
 }
 
@@ -341,6 +386,260 @@ evaluate_and_drop(
 	return 0;
 }
 
+/* return: the value, or zero, kept for the call that ends. */
+static enum run_flow
+run_return(
+	struct bc_machine *machine,
+	const struct bc_node *statement)
+{
+	struct bc_decimal value;
+	int status;
+
+	/* The value, computed before the one kept is replaced. */
+	bc_decimal_init(&value);
+	if (statement->left != NULL) {
+		status = evaluate(machine, statement->left, &value);
+		if (status != 0) {
+			bc_decimal_free(&value);
+			return RUN_ERROR;
+		}
+	}
+	bc_decimal_free(&machine->returned);
+	machine->returned = value;
+
+	/* Succeeded: out of the function. */
+	return RUN_RETURN;
+}
+
+/* Keeps a function, in place of an earlier one of its name. */
+static void
+define_function(
+	struct bc_machine *machine,
+	struct bc_function *function)
+{
+	struct bc_function **link;
+	struct bc_function *earlier;
+	int compare;
+
+	/* The earlier one of the name goes. */
+	for (link = &machine->functions; *link != NULL; link = &(*link)->next) {
+		compare = strcmp((*link)->name, function->name);
+		if (compare == 0) {
+			earlier = *link;
+			*link = earlier->next;
+			bc_function_free(earlier);
+			break;
+		}
+	}
+
+	/* The new one takes its place in the list. */
+	function->next = machine->functions;
+	machine->functions = function;
+}
+
+/* The function of a name, or NULL. */
+static const struct bc_function *
+find_function(
+	const struct bc_machine *machine,
+	const char *name)
+{
+	const struct bc_function *function;
+	int compare;
+
+	/* The one of that name. */
+	for (function = machine->functions; function != NULL; function = function->next) {
+		compare = strcmp(function->name, name);
+		if (compare == 0)
+			break;
+	}
+	return function;
+}
+
+/*
+ * A call: the arguments, then each parameter and auto bound over its name,
+ * the body run, and the names given back.  result is zero with nothing held.
+ */
+static int
+call_function(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *result)
+{
+	const struct bc_function *function;
+	struct run_local *locals;
+	enum run_flow flow;
+	size_t index;
+	size_t bound;
+	int status;
+
+	/* The function and what it takes. */
+	function = find_function(machine, node->text);
+	if (function == NULL) {
+		report(machine, node, "function not defined");
+		return -1;
+	}
+	status = check_arguments(machine, node, function);
+	if (status != 0)
+		return -1;
+	if (machine->depth >= RUN_DEPTH_MAXIMUM || machine->nesting >= RUN_NESTING_MAXIMUM) {
+		report(machine, node, "too many nested calls");
+		return -1;
+	}
+
+	/* Every argument before any name changes; autos are zero. */
+	locals = calloc(function->local_count + 1U, sizeof(*locals));
+	if (locals == NULL) {
+		report(machine, node, "out of memory");
+		return -1;
+	}
+	for (index = 0; index < function->local_count; index++) {
+		bc_decimal_init(&locals[index].value);
+		bc_array_init(&locals[index].array);
+	}
+	status = pass_arguments(machine, node, locals);
+
+	/* The names take the new values. */
+	bound = 0;
+	while (status == 0 && bound < function->local_count) {
+		status = swap_local(machine, &function->local[bound], &locals[bound]);
+		if (status == 0)
+			bound++;
+		else
+			report(machine, node, "out of memory");
+	}
+
+	/* The body. */
+	flow = RUN_ERROR;
+	if (status == 0) {
+		machine->depth++;
+		flow = run_statement(machine, function->body);
+		machine->depth--;
+	}
+
+	/* The names get their values back, the last bound first. */
+	while (bound != 0) {
+		bound--;
+		swap_local(machine, &function->local[bound], &locals[bound]);
+	}
+	for (index = 0; index < function->local_count; index++) {
+		bc_decimal_free(&locals[index].value);
+		bc_array_free(&locals[index].array);
+	}
+	free(locals);
+	if (flow == RUN_ERROR)
+		return -1;
+
+	/* Succeeded: what was returned, or zero at the end of the body. */
+	if (flow == RUN_RETURN) {
+		bc_decimal_free(result);
+		*result = machine->returned;
+		bc_decimal_init(&machine->returned);
+	}
+	return 0;
+}
+
+/* The count of the arguments, and arrays where arrays are wanted. */
+static int
+check_arguments(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	const struct bc_function *function)
+{
+	const struct bc_node *argument;
+	size_t count;
+	int array;
+
+	/* Each argument against its parameter. */
+	count = 0;
+	for (argument = node->left; argument != NULL; argument = argument->next) {
+		if (count >= function->parameter_count)
+			break;
+		array = argument->kind == BC_ARRAY;
+		if (array != function->local[count].array) {
+			report(machine, node, "wrong kind of argument");
+			return -1;
+		}
+		count++;
+	}
+	if (argument != NULL || count != function->parameter_count) {
+		report(machine, node, "wrong number of arguments");
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* The values of the arguments: numbers, and copies of whole arrays. */
+static int
+pass_arguments(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct run_local *locals)
+{
+	const struct bc_node *argument;
+	struct bc_array *array;
+	size_t index;
+	int status;
+
+	/* In order, from the left. */
+	index = 0;
+	for (argument = node->left; argument != NULL; argument = argument->next) {
+		if (argument->kind == BC_ARRAY) {
+			array = find_array(machine, argument->text, 0);
+			status = 0;
+			if (array != NULL)
+				status = bc_array_copy(&locals[index].array, array);
+			if (status != 0)
+				report_errno(machine, argument);
+		} else {
+			status = evaluate(machine, argument, &locals[index].value);
+		}
+		if (status != 0)
+			return -1;
+		index++;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Exchanges what a name holds with what local holds.  The first exchange may
+ * make the name, and fail without memory; the one that gives it back cannot.
+ */
+static int
+swap_local(
+	struct bc_machine *machine,
+	const struct bc_name *name,
+	struct run_local *local)
+{
+	struct bc_variable *variable;
+	struct bc_array *array;
+	struct bc_decimal value;
+	struct bc_array elements;
+
+	/* An array, or a variable. */
+	if (name->array) {
+		array = find_array(machine, name->name, 1);
+		if (array == NULL)
+			return -1;
+		elements = *array;
+		*array = local->array;
+		local->array = elements;
+	} else {
+		variable = find_variable(machine, name->name, 1);
+		if (variable == NULL)
+			return -1;
+		value = variable->value;
+		variable->value = local->value;
+		local->value = value;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Evaluates a node into result, which is zero with nothing held. */
 static int
 evaluate(
@@ -352,16 +651,8 @@ evaluate(
 	int binary;
 	int status;
 
-	/* A chain of binary operators is walked in a loop. */
-	binary = is_binary(node->kind);
-	if (binary) {
-		status = evaluate_chain(machine, node, result);
-		if (status != 0)
-			return -1;
-		return 0;
-	}
-
-	/* The other nodes. */
+	/* By its kind. */
+	machine->nesting++;
 	switch (node->kind) {
 	case BC_NUMBER:
 		status = bc_decimal_parse(result, node->text, strlen(node->text), machine->ibase);
@@ -380,7 +671,7 @@ evaluate(
 	case BC_NEGATE:
 		status = evaluate(machine, node->left, result);
 		if (status != 0)
-			return -1;
+			break;
 		status = bc_decimal_negate(result, result);
 		if (status != 0)
 			report_errno(machine, node);
@@ -397,11 +688,20 @@ evaluate(
 	case BC_SQRT:
 		status = evaluate_call_of(machine, node, result);
 		break;
+	case BC_CALL:
+		status = call_function(machine, node, result);
+		break;
 	default:
-		report(machine, node, "internal error");
+		/* A chain of binary operators is walked in a loop. */
+		binary = is_binary(node->kind);
 		status = -1;
+		if (binary)
+			status = evaluate_chain(machine, node, result);
+		else
+			report(machine, node, "internal error");
 		break;
 	}
+	machine->nesting--;
 	if (status != 0)
 		return -1;
 
