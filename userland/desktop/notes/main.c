@@ -67,6 +67,11 @@
  * image, and a double click (or Edit, or Enter) opens its words in the
  * box; its font and size are the toolbar's Font and A- / A+.
  *
+ * The Select tool also chooses strokes of the notebook: a press on one, a
+ * rectangle dragged over several, Shift to put one in or take it out, and
+ * Ctrl+A for all of the page.  They are moved together, deleted, and copied,
+ * cut and pasted (on another page too); each is one change to undo.
+ *
  * --timeout-s ends Notes after that many seconds as if it were closed (the
  * tests use it to bound a run).  The lines starting with "NOTES" on the
  * standard output are what the tests read.
@@ -142,6 +147,10 @@
 #define MAIN_KEY_B		48U
 #define MAIN_KEY_L		38U
 #define MAIN_KEY_F		33U
+#define MAIN_KEY_A		30U
+#define MAIN_KEY_X		45U
+#define MAIN_KEY_C		46U
+#define MAIN_KEY_V		47U
 
 /* The points of a circle the pen's mark is drawn with. */
 #define MAIN_CIRCLE_POINTS	40U
@@ -198,6 +207,17 @@
 #define MAIN_DRAG_NONE		0U
 #define MAIN_DRAG_MOVE		1U
 #define MAIN_DRAG_RESIZE	2U
+#define MAIN_DRAG_STROKES	3U
+#define MAIN_DRAG_MARQUEE	4U
+
+/*
+ * Chosen strokes: how far a paste goes from where the strokes were (page
+ * points) each time, how much of their frame stays on the page when they
+ * are moved, and the fill of the rectangle dragged to choose them.
+ */
+#define MAIN_PASTE_STEP		12.0f
+#define MAIN_STROKES_KEEP	8.0f
+#define MAIN_MARQUEE_COLOR	(((kl_theme_default()->accent & 0xffffffU) << 8) | 0x20U)
 #define MAIN_HANDLE_SIZE	8.0f
 #define MAIN_HANDLE_REACH	12.0f
 #define MAIN_SELECT_COLOR	(((kl_theme_default()->accent & 0xffffffU) << 8) | 0xffU)
@@ -343,6 +363,24 @@ struct notes_app {
 	uint64_t drag_previews;
 	uint64_t drag_previewed_at;
 	int drag_moved;
+
+	/*
+	 * The strokes chosen with the Select tool, by their numbers (none while
+	 * an object is chosen); the strokes copied (Cut and Copy), the page they
+	 * came from (MAIN_NONE after a Cut) and how often they have been pasted
+	 * since; and the rectangle dragged to choose strokes (page points).
+	 */
+	uint32_t *stroke_ids;
+	size_t stroke_id_count;
+	size_t stroke_id_capacity;
+	struct notes_stroke **copied;
+	size_t copied_count;
+	size_t copied_page;
+	unsigned copied_pastes;
+	float marquee_x;
+	float marquee_y;
+	float marquee_to_x;
+	float marquee_to_y;
 
 	/*
 	 * Drag and drop with other windows (ws189-p003): the chosen image
@@ -589,6 +627,29 @@ static int app_selected_state(struct notes_app *app, struct notes_edit *state);
 static void app_drag_preview(struct notes_app *app, struct pdf_page_editor *editor);
 static void app_apply_map(struct notes_app *app, const double map[6]);
 static void app_delete_object(struct notes_app *app);
+static int app_object_drag(const struct notes_app *app);
+static int app_stroke_chosen(const struct notes_app *app, uint32_t id);
+static int app_choose_stroke(struct notes_app *app, uint32_t id);
+static void app_toggle_stroke(struct notes_app *app, uint32_t id);
+static int app_strokes_box(const struct notes_app *app, float box[4]);
+static void app_strokes_clamp(const struct notes_app *app, const float box[4], float *dx, float *dy);
+static int app_stroke_at(const struct notes_app *app, float page_x, float page_y, uint32_t *id);
+static void app_take_stroke(struct notes_app *app, uint32_t id, float page_x, float page_y);
+static void app_strokes_drag(struct notes_app *app, float page_x, float page_y);
+static void app_marquee_start(struct notes_app *app, float page_x, float page_y);
+static void app_marquee_choose(struct notes_app *app);
+static void app_move_strokes(struct notes_app *app, float dx, float dy);
+static void app_delete_strokes(struct notes_app *app);
+static int app_copy_strokes(struct notes_app *app);
+static void app_cut_strokes(struct notes_app *app);
+static void app_paste_strokes(struct notes_app *app);
+static void app_copied_free(struct notes_app *app);
+static void app_select_all_strokes(struct notes_app *app);
+static void app_nudge_strokes(struct notes_app *app, uint32_t key, float step);
+static void app_box_shortcut(struct notes_app *app, uint32_t action);
+static void app_frame_sides(struct notes_app *app, const struct notes_view *view, const double quad[8]);
+static void app_marquee_draw(struct notes_app *app, const struct notes_view *view);
+static void app_strokes_draw(struct notes_app *app, const struct notes_view *view);
 static void app_reset_object(struct notes_app *app);
 static void app_put_image(struct notes_app *app, const char *path, unsigned purpose);
 static void app_dnd(struct notes_app *app);
@@ -932,6 +993,8 @@ main(
 	notes_journal_destroy(app.document.journal);
 	app.document.journal = NULL;
 	notes_document_free(&app.document);
+	app_copied_free(&app);
+	free(app.stroke_ids);
 
 	/* Succeeded: Notes ran to its end. */
 	return 0;
@@ -1186,7 +1249,7 @@ app_background(
 
 	/* Nothing to draw without the PDF, or (a page of Notes' own) without edits, a drag or the text box's words. */
 	dragged = 0;
-	if (app->drag != MAIN_DRAG_NONE && app->drag_previews > 0U)
+	if (app_object_drag(app) && app->drag_previews > 0U)
 		dragged = 1;
 	if (app->box_previewing)
 		dragged = 1;
@@ -1225,7 +1288,7 @@ app_background(
 		app->background_look = look;
 		if (edited) {
 			error = notes_page_editor(&app->document, app->page, &editor);
-			if (error == 0 && app->drag != MAIN_DRAG_NONE && app->drag_previews > 0U)
+			if (error == 0 && app_object_drag(app) && app->drag_previews > 0U)
 				app_drag_preview(app, editor);
 			if (error == 0 && app->box_previewing)
 				app_box_preview(app, editor);
@@ -1469,6 +1532,22 @@ app_state(
 			state->can_reset = 1;
 	}
 
+	/* Chosen strokes can be deleted, cut and copied; a copy can be pasted; the open box has its own. */
+	if (app->stroke_id_count != 0U) {
+		state->selected = 1;
+		state->can_copy = 1;
+	}
+
+	if (app->copied_count != 0U)
+		state->can_paste = 1;
+	if (app->tool == NOTES_ACTION_SELECT && page->stroke_count != 0U)
+		state->can_select_all = 1;
+	if (app->box.open) {
+		state->can_copy = 1;
+		state->can_paste = 1;
+		state->can_select_all = 1;
+	}
+
 	/* A clean copy saved this session can be opened. */
 	if (app->clean_path[0] != '\0')
 		state->can_open_clean = 1;
@@ -1534,6 +1613,13 @@ app_action(
 	if (app->box.open && action == NOTES_ACTION_REDO) {
 		notes_box_key(&app->box, MAIN_KEY_Z, KL_MOD_CTRL | KL_MOD_SHIFT);
 		app_box_frame(app);
+		return;
+	}
+
+	/* Cut, Copy, Paste and Select All are the open box's own. */
+	if (app->box.open &&
+	    (action == NOTES_ACTION_CUT || action == NOTES_ACTION_COPY || action == NOTES_ACTION_PASTE || action == NOTES_ACTION_SELECT_ALL)) {
+		app_box_shortcut(app, action);
 		return;
 	}
 
@@ -1628,8 +1714,31 @@ app_action(
 		app_choose(app, KL_FILE_CHOOSER_OPEN, MAIN_CHOOSE_REPLACE);
 		break;
 	case NOTES_ACTION_DELETE_OBJECT:
-		/* The chosen object deleted. */
-		app_delete_object(app);
+		/* The chosen strokes, or the chosen object, deleted. */
+		if (app->stroke_id_count != 0U)
+			app_delete_strokes(app);
+		else
+			app_delete_object(app);
+		break;
+	case NOTES_ACTION_CUT:
+		/* The chosen strokes copied and deleted. */
+		app_cut_strokes(app);
+		break;
+	case NOTES_ACTION_COPY:
+		/* The chosen strokes copied. */
+		(void)app_copy_strokes(app);
+		break;
+	case NOTES_ACTION_PASTE:
+		/* The copied strokes put on the page, chosen with the Select tool. */
+		if (app->copied_count == 0U)
+			break;
+		if (app->tool != NOTES_ACTION_SELECT)
+			app_action(app, NOTES_ACTION_SELECT);
+		app_paste_strokes(app);
+		break;
+	case NOTES_ACTION_SELECT_ALL:
+		/* Every stroke of the page chosen. */
+		app_select_all_strokes(app);
 		break;
 	case NOTES_ACTION_RESET_OBJECT:
 		/* The chosen object as the page has it. */
@@ -1852,6 +1961,18 @@ app_key(
 		case MAIN_KEY_W:
 			app_action(app, NOTES_ACTION_CLOSE);
 			break;
+		case MAIN_KEY_X:
+			app_action(app, NOTES_ACTION_CUT);
+			break;
+		case MAIN_KEY_C:
+			app_action(app, NOTES_ACTION_COPY);
+			break;
+		case MAIN_KEY_V:
+			app_action(app, NOTES_ACTION_PASTE);
+			break;
+		case MAIN_KEY_A:
+			app_action(app, NOTES_ACTION_SELECT_ALL);
+			break;
 		default:
 			break;
 		}
@@ -1910,7 +2031,7 @@ app_key(
 			fflush(stdout);
 			break;
 		}
-		if (app->selected != MAIN_NONE) {
+		if (app->selected != MAIN_NONE || app->stroke_id_count != 0U) {
 			app_deselect(app);
 			break;
 		}
@@ -1920,20 +2041,24 @@ app_key(
 		break;
 	case MAIN_KEY_DELETE:
 	case MAIN_KEY_BACKSPACE:
-		/* The chosen object deleted (ws175-p008). */
-		if (app->selected != MAIN_NONE)
+		/* The chosen strokes or object deleted. */
+		if (app->selected != MAIN_NONE || app->stroke_id_count != 0U)
 			app_action(app, NOTES_ACTION_DELETE_OBJECT);
 		break;
 	case MAIN_KEY_LEFT:
 	case MAIN_KEY_RIGHT:
 	case MAIN_KEY_UP:
 	case MAIN_KEY_DOWN:
-		/* The chosen object moved by a point (Shift: ten). */
-		if (app->selected == MAIN_NONE || app->contact != MAIN_CONTACT_NONE)
+		/* The chosen strokes or object moved by a point (Shift: ten). */
+		if ((app->selected == MAIN_NONE && app->stroke_id_count == 0U) || app->contact != MAIN_CONTACT_NONE)
 			break;
 		step = MAIN_NUDGE;
 		if (shift)
 			step = MAIN_NUDGE * 10.0;
+		if (app->stroke_id_count != 0U) {
+			app_nudge_strokes(app, key->key, (float)step);
+			break;
+		}
 		map[0] = 1.0;
 		map[1] = 0.0;
 		map[2] = 0.0;
@@ -2074,6 +2199,7 @@ app_input(
 
 	/* The eraser tool, or a pen's eraser end, erases. */
 	if (app->tool == NOTES_ACTION_ERASER || input->source == NOTES_SOURCE_ERASER) {
+		app_deselect(app);
 		app->contact = MAIN_CONTACT_ERASE;
 		notes_document_erase_begin(&app->document);
 		app_sample(app, input);
@@ -2468,9 +2594,13 @@ app_abort_contact(
 
 	/* A drag of the Select tool is dropped: the object stays where it was, the page's editor is made again. */
 	if (app->contact == MAIN_CONTACT_SELECT && app->drag != MAIN_DRAG_NONE) {
+		if (app_object_drag(app)) {
+			notes_page_close_editor(app->document.pages[app->page]);
+			app->drag_previews++;
+		}
+
+		/* The strokes stay where they were, the rectangle goes. */
 		app->drag = MAIN_DRAG_NONE;
-		notes_page_close_editor(app->document.pages[app->page]);
-		app->drag_previews++;
 	}
 
 	/* No contact is under way, and no finger's. */
@@ -2629,7 +2759,7 @@ app_draw(
 
 	/* A drag of the Select tool shows the page with the object where it is now, every MAIN_DRAG_PREVIEW_MS (ws175-p008). */
 	now = notes_clock();
-	if (app->drag != MAIN_DRAG_NONE && app->drag_moved && now - app->drag_previewed_at >= MAIN_DRAG_PREVIEW_MS) {
+	if (app_object_drag(app) && app->drag_moved && now - app->drag_previewed_at >= MAIN_DRAG_PREVIEW_MS) {
 		app->drag_previews++;
 		app->drag_previewed_at = now;
 		app->drag_moved = 0;
@@ -2942,7 +3072,7 @@ app_page_frame(
 		app->picture_strokes = 0;
 		notes_frame_rect(&app->page_frame, 0.0f, 0.0f, page->width * scale, page->height * scale, 0xffffffffU);
 		drawn = 0;
-		if (page->origin == NOTES_ORIGIN_OVER || page->edit_count > 0U || app->drag != MAIN_DRAG_NONE)
+		if (page->origin == NOTES_ORIGIN_OVER || page->edit_count > 0U || app_object_drag(app))
 			drawn = app_background(app, page, scale);
 		if (drawn) {
 			notes_frame_texture(&app->page_frame, NOTES_TEXTURE_BACKGROUND, 0.0f, 0.0f,
@@ -3525,6 +3655,7 @@ app_replace(
 	app->touch_page = NULL;
 	app->selected = MAIN_NONE;
 	app->drag = MAIN_DRAG_NONE;
+	app->stroke_id_count = 0;
 	app->page = 0;
 	app->status[0] = '\0';
 	app->status_until = 0;
@@ -4204,29 +4335,65 @@ app_select_press(
 	float page_y;
 	float corner_x;
 	float corner_y;
+	float box[4];
 	size_t index;
+	uint32_t id;
 	unsigned corner;
 	unsigned status;
+	int on_stroke;
+	int inside;
+	int shift;
 	int error;
 
-	/* The point on the page, and the page's editor. */
+	/* The point on the page. */
 	page_x = (x - app->view.x) / app->view.scale;
 	page_y = (y - app->view.y) / app->view.scale;
 	app->drag = MAIN_DRAG_NONE;
+
+	/* The chosen strokes are dragged from inside their frame; Shift puts a stroke in or takes it out. */
+	shift = 0;
+	if ((app->window.modifiers & NOTES_MODIFIER_SHIFT) != 0U)
+		shift = 1;
+	on_stroke = app_stroke_at(app, page_x, page_y, &id);
+	if (shift && on_stroke) {
+		app_toggle_stroke(app, id);
+		return;
+	}
+
+	/* A press inside the frame moves every chosen stroke. */
+	inside = app_strokes_box(app, box);
+	if (inside && page_x >= box[0] && page_x <= box[2] && page_y >= box[1] && page_y <= box[3]) {
+		app_strokes_drag(app, page_x, page_y);
+		return;
+	}
+
+	/* The page's editor; without one, only strokes can be chosen. */
 	error = notes_page_editor(&app->document, app->page, &editor);
 	if (error != 0) {
 		printf("NOTES EDIT page failed page=%lu error=%d\n", (unsigned long)app->page, error);
 		fflush(stdout);
+		if (on_stroke) {
+			app_take_stroke(app, id, page_x, page_y);
+			return;
+		}
+
+		/* Nothing under the point. */
 		app_status(app, "The objects of this page cannot be edited");
-		app_deselect(app);
+		app_marquee_start(app, page_x, page_y);
 		return;
 	}
 
 	/* A page with a stream that cannot be read cannot be edited (design.md [M5]). */
 	status = pdf_page_editor_status(editor);
 	if ((status & PDF_EDIT_PAGE_READ_ONLY) != 0U) {
+		if (on_stroke) {
+			app_take_stroke(app, id, page_x, page_y);
+			return;
+		}
+
+		/* Nothing under the point. */
 		app_status(app, "This page cannot be edited: part of it cannot be read");
-		app_deselect(app);
+		app_marquee_start(app, page_x, page_y);
 		return;
 	}
 
@@ -4246,14 +4413,27 @@ app_select_press(
 		}
 	}
 
-	/* Otherwise the object under the point: an image, a graphic or a line of text. */
+	/* On a page drawn over another PDF the strokes lie on its graphics: one seen under the point is taken first. */
+	if (app->drag == MAIN_DRAG_NONE && on_stroke && app->document.pages[app->page]->origin != NOTES_ORIGIN_NEW) {
+		app->select_press_object = MAIN_NONE;
+		app_take_stroke(app, id, page_x, page_y);
+		return;
+	}
+
+	/* Otherwise the object under the point: an image, a graphic or a line of text; else a stroke, else a rectangle. */
 	if (app->drag == MAIN_DRAG_NONE) {
 		error = pdf_page_editor_hit(editor, (double)page_x, (double)page_y, &index);
 		if (error == 0)
 			error = pdf_page_editor_object(editor, index, &object);
 		if (error != 0) {
 			app->select_press_object = MAIN_NONE;
-			app_deselect(app);
+			if (on_stroke) {
+				app_take_stroke(app, id, page_x, page_y);
+				return;
+			}
+
+			/* Nothing there: the choice goes, and a drag makes a rectangle. */
+			app_marquee_start(app, page_x, page_y);
 			return;
 		}
 
@@ -4317,7 +4497,11 @@ app_select_motion(
 	double scale_y;
 	double page_x;
 	double page_y;
+	float box[4];
+	float offset_x;
+	float offset_y;
 	unsigned opposite;
+	int inside;
 
 	/* A drag under way, at the point on the page. */
 	if (app->drag == MAIN_DRAG_NONE)
@@ -4334,6 +4518,27 @@ app_select_motion(
 	/* The point on the page. */
 	page_x = (double)((x - app->view.x) / app->view.scale);
 	page_y = (double)((y - app->view.y) / app->view.scale);
+
+	/* The rectangle's other corner. */
+	if (app->drag == MAIN_DRAG_MARQUEE) {
+		app->marquee_to_x = (float)page_x;
+		app->marquee_to_y = (float)page_y;
+		app->redraw = 1;
+		return;
+	}
+
+	/* The chosen strokes: by the point's way, held on the page. */
+	if (app->drag == MAIN_DRAG_STROKES) {
+		offset_x = (float)page_x - app->drag_x;
+		offset_y = (float)page_y - app->drag_y;
+		inside = app_strokes_box(app, box);
+		if (inside)
+			app_strokes_clamp(app, box, &offset_x, &offset_y);
+		app->drag_map[4] = (double)offset_x;
+		app->drag_map[5] = (double)offset_y;
+		app->redraw = 1;
+		return;
+	}
 
 	/* Moved: by the point's way. */
 	if (app->drag == MAIN_DRAG_MOVE) {
@@ -4402,6 +4607,19 @@ app_select_release(
 	app->drag = MAIN_DRAG_NONE;
 	memcpy(map, app->drag_map, sizeof(map));
 
+	/* The rectangle chooses the strokes inside it. */
+	if (drag == MAIN_DRAG_MARQUEE) {
+		app_marquee_choose(app);
+		return;
+	}
+
+	/* The chosen strokes moved as far as the drag went, on the edit data's grid. */
+	if (drag == MAIN_DRAG_STROKES) {
+		app_move_strokes(app, notes_quantize((float)map[4]), notes_quantize((float)map[5]));
+		app->redraw = 1;
+		return;
+	}
+
 	/* Whether it moved the object at all. */
 	moved = fabs(map[0] - 1.0) > 1e-6 || fabs(map[3] - 1.0) > 1e-6 || fabs(map[4]) > 1e-6 || fabs(map[5]) > 1e-6;
 	if (!moved) {
@@ -4457,7 +4675,8 @@ app_select(
 		return;
 	}
 
-	/* Chosen. */
+	/* Chosen; an object and strokes are not chosen at once. */
+	app->stroke_id_count = 0;
 	app->selected = index;
 	app->selected_kind = object.kind;
 	app->selected_inserted = (state.flags & NOTES_EDIT_INSERTED) != 0U;
@@ -4501,10 +4720,11 @@ app_deselect(
 	struct notes_app *app)
 {
 	/* None chosen, no drag. */
-	if (app->selected == MAIN_NONE && app->drag == MAIN_DRAG_NONE)
+	if (app->selected == MAIN_NONE && app->drag == MAIN_DRAG_NONE && app->stroke_id_count == 0U)
 		return;
 	app->selected = MAIN_NONE;
 	app->drag = MAIN_DRAG_NONE;
+	app->stroke_id_count = 0;
 	app->toolbar_dirty = 1;
 	app->redraw = 1;
 }
@@ -4856,20 +5076,28 @@ app_selection_draw(
 {
 	struct pdf_page_editor *editor;
 	struct pdf_edit_object object;
-	struct pdf_point edge[4];
 	double quad[8];
-	double along_x;
-	double along_y;
-	double length;
-	double thick;
 	float x;
 	float y;
 	unsigned corner;
-	unsigned next;
 	int error;
 
-	/* The Select tool's chosen object. */
-	if (app->tool != NOTES_ACTION_SELECT || app->selected == MAIN_NONE)
+	/* The Select tool's: the rectangle being dragged, the chosen strokes, or the chosen object. */
+	if (app->tool != NOTES_ACTION_SELECT)
+		return;
+	if (app->drag == MAIN_DRAG_MARQUEE) {
+		app_marquee_draw(app, view);
+		return;
+	}
+
+	/* Chosen strokes, with no object chosen. */
+	if (app->stroke_id_count != 0U) {
+		app_strokes_draw(app, view);
+		return;
+	}
+
+	/* The chosen object. */
+	if (app->selected == MAIN_NONE)
 		return;
 
 	/* Its corners: where the drag has them, or the editor's. */
@@ -4886,6 +5114,34 @@ app_selection_draw(
 			return;
 		memcpy(quad, object.quad, sizeof(quad));
 	}
+
+	/* Its sides. */
+	app_frame_sides(app, view, quad);
+
+	/* A handle on each corner: white with a blue square in it. */
+	for (corner = 0; corner < 4U; corner++) {
+		x = view->x + (float)quad[corner * 2U] * view->scale;
+		y = view->y + (float)quad[corner * 2U + 1U] * view->scale;
+		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f - 1.0f, y - MAIN_HANDLE_SIZE / 2.0f - 1.0f, MAIN_HANDLE_SIZE + 2.0f,
+				 MAIN_HANDLE_SIZE + 2.0f, 0xffffffffU);
+		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f, y - MAIN_HANDLE_SIZE / 2.0f, MAIN_HANDLE_SIZE, MAIN_HANDLE_SIZE, MAIN_SELECT_COLOR);
+	}
+}
+
+/* Draws the four sides of a quad of page points, two pixels wide, in the selection's colour. */
+static void
+app_frame_sides(
+	struct notes_app *app,
+	const struct notes_view *view,
+	const double quad[8])
+{
+	struct pdf_point edge[4];
+	double along_x;
+	double along_y;
+	double length;
+	double thick;
+	unsigned corner;
+	unsigned next;
 
 	/* Each side, a band two pixels wide. */
 	thick = 1.0 / (double)view->scale;
@@ -4906,15 +5162,690 @@ app_selection_draw(
 		edge[3].y = quad[corner * 2U + 1U] - along_x / length * thick;
 		notes_frame_polygon(&app->frame, edge, 4U, view, MAIN_SELECT_COLOR);
 	}
+}
 
-	/* A handle on each corner: white with a blue square in it. */
-	for (corner = 0; corner < 4U; corner++) {
-		x = view->x + (float)quad[corner * 2U] * view->scale;
-		y = view->y + (float)quad[corner * 2U + 1U] * view->scale;
-		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f - 1.0f, y - MAIN_HANDLE_SIZE / 2.0f - 1.0f, MAIN_HANDLE_SIZE + 2.0f,
-				 MAIN_HANDLE_SIZE + 2.0f, 0xffffffffU);
-		notes_frame_rect(&app->frame, x - MAIN_HANDLE_SIZE / 2.0f, y - MAIN_HANDLE_SIZE / 2.0f, MAIN_HANDLE_SIZE, MAIN_HANDLE_SIZE, MAIN_SELECT_COLOR);
+/* Draws the rectangle being dragged to choose strokes: a pale fill and a thin edge. */
+static void
+app_marquee_draw(
+	struct notes_app *app,
+	const struct notes_view *view)
+{
+	float left;
+	float top;
+	float width;
+	float height;
+
+	/* In window pixels, whichever way it was dragged. */
+	left = view->x + fminf(app->marquee_x, app->marquee_to_x) * view->scale;
+	top = view->y + fminf(app->marquee_y, app->marquee_to_y) * view->scale;
+	width = fabsf(app->marquee_to_x - app->marquee_x) * view->scale;
+	height = fabsf(app->marquee_to_y - app->marquee_y) * view->scale;
+	notes_frame_rect(&app->frame, left, top, width, height, MAIN_MARQUEE_COLOR);
+	notes_frame_rect(&app->frame, left, top, width, 1.0f, MAIN_SELECT_COLOR);
+	notes_frame_rect(&app->frame, left, top + height - 1.0f, width, 1.0f, MAIN_SELECT_COLOR);
+	notes_frame_rect(&app->frame, left, top, 1.0f, height, MAIN_SELECT_COLOR);
+	notes_frame_rect(&app->frame, left + width - 1.0f, top, 1.0f, height, MAIN_SELECT_COLOR);
+}
+
+/*
+ * Draws the chosen strokes' frame and, while they are dragged, the strokes
+ * where the drag has them (the notebook changes when it ends).
+ */
+static void
+app_strokes_draw(
+	struct notes_app *app,
+	const struct notes_view *view)
+{
+	struct notes_view shifted;
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	double quad[8];
+	float box[4];
+	float dx;
+	float dy;
+	size_t index;
+	int chosen;
+	int found;
+	int error;
+
+	/* How far the drag has them. */
+	dx = 0.0f;
+	dy = 0.0f;
+	if (app->drag == MAIN_DRAG_STROKES) {
+		dx = (float)app->drag_map[4];
+		dy = (float)app->drag_map[5];
 	}
+
+	/* The moved strokes over the page's picture. */
+	if (dx != 0.0f || dy != 0.0f) {
+		shifted = *view;
+		shifted.x += dx * view->scale;
+		shifted.y += dy * view->scale;
+		page = app->document.pages[app->page];
+		for (index = 0; index < page->stroke_count; index++) {
+			stroke = page->strokes[index];
+			chosen = app_stroke_chosen(app, stroke->id);
+			if (!chosen)
+				continue;
+			error = notes_stroke_outline(stroke);
+			if (error == 0)
+				notes_frame_stroke(&app->frame, stroke, &shifted);
+		}
+	}
+
+	/* The frame around them all. */
+	found = app_strokes_box(app, box);
+	if (!found)
+		return;
+	quad[0] = (double)(box[0] + dx);
+	quad[1] = (double)(box[1] + dy);
+	quad[2] = (double)(box[2] + dx);
+	quad[3] = (double)(box[1] + dy);
+	quad[4] = (double)(box[2] + dx);
+	quad[5] = (double)(box[3] + dy);
+	quad[6] = (double)(box[0] + dx);
+	quad[7] = (double)(box[3] + dy);
+	app_frame_sides(app, view, quad);
+}
+
+/* Tells whether a drag sizes or moves the chosen object, which the page's editor previews. */
+static int
+app_object_drag(
+	const struct notes_app *app)
+{
+	/* Moved or sized. */
+	if (app->drag == MAIN_DRAG_MOVE || app->drag == MAIN_DRAG_RESIZE)
+		return 1;
+
+	/* Another drag, or none. */
+	return 0;
+}
+
+/* Tells whether the stroke of a number is chosen. */
+static int
+app_stroke_chosen(
+	const struct notes_app *app,
+	uint32_t id)
+{
+	size_t index;
+
+	/* The chosen numbers. */
+	for (index = 0; index < app->stroke_id_count; index++) {
+		if (app->stroke_ids[index] == id)
+			return 1;
+	}
+
+	/* Not one of them. */
+	return 0;
+}
+
+/* Puts a stroke among the chosen ones (no object stays chosen).  Returns 0, or ENOMEM. */
+static int
+app_choose_stroke(
+	struct notes_app *app,
+	uint32_t id)
+{
+	uint32_t *larger;
+	size_t capacity;
+
+	/* Room for one more number. */
+	if (app->stroke_id_count == app->stroke_id_capacity) {
+		capacity = app->stroke_id_capacity * 2U + 16U;
+		larger = realloc(app->stroke_ids, capacity * sizeof(app->stroke_ids[0]));
+		if (larger == NULL)
+			return ENOMEM;
+		app->stroke_ids = larger;
+		app->stroke_id_capacity = capacity;
+	}
+
+	/* Chosen. */
+	app->selected = MAIN_NONE;
+	app->stroke_ids[app->stroke_id_count] = id;
+	app->stroke_id_count++;
+	app->toolbar_dirty = 1;
+	app->redraw = 1;
+
+	/* Succeeded: it is chosen. */
+	return 0;
+}
+
+/* Puts a stroke in the chosen ones, or takes it out (Shift and a press). */
+static void
+app_toggle_stroke(
+	struct notes_app *app,
+	uint32_t id)
+{
+	size_t index;
+
+	/* Taken out when it is in. */
+	for (index = 0; index < app->stroke_id_count; index++) {
+		if (app->stroke_ids[index] != id)
+			continue;
+		app->stroke_id_count--;
+		app->stroke_ids[index] = app->stroke_ids[app->stroke_id_count];
+		app->toolbar_dirty = 1;
+		app->redraw = 1;
+		printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+		fflush(stdout);
+		return;
+	}
+
+	/* Put in. */
+	(void)app_choose_stroke(app, id);
+	printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+	fflush(stdout);
+}
+
+/* Gives the box around the chosen strokes (left, top, right, bottom): 1 when there is one, else 0. */
+static int
+app_strokes_box(
+	const struct notes_app *app,
+	float box[4])
+{
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	size_t index;
+	int chosen;
+	int found;
+	int error;
+
+	/* Each chosen stroke of the page shown widens it. */
+	found = 0;
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count && app->stroke_id_count != 0U; index++) {
+		stroke = page->strokes[index];
+		chosen = app_stroke_chosen(app, stroke->id);
+		if (!chosen)
+			continue;
+		error = notes_stroke_outline(stroke);
+		if (error != 0)
+			continue;
+		if (!found) {
+			memcpy(box, stroke->bounds, sizeof(stroke->bounds));
+			found = 1;
+			continue;
+		}
+
+		box[0] = fminf(box[0], stroke->bounds[0]);
+		box[1] = fminf(box[1], stroke->bounds[1]);
+		box[2] = fmaxf(box[2], stroke->bounds[2]);
+		box[3] = fmaxf(box[3], stroke->bounds[3]);
+	}
+
+	/* Reports whether there is a box. */
+	return found;
+}
+
+/* Holds a move of strokes so that MAIN_STROKES_KEEP points of their box stay on the page. */
+static void
+app_strokes_clamp(
+	const struct notes_app *app,
+	const float box[4],
+	float *dx,
+	float *dy)
+{
+	const struct notes_page *page;
+	float keep_x;
+	float keep_y;
+
+	/* Less than that of a smaller box stays. */
+	page = app->document.pages[app->page];
+	keep_x = fminf(MAIN_STROKES_KEEP, box[2] - box[0]);
+	keep_y = fminf(MAIN_STROKES_KEEP, box[3] - box[1]);
+	*dx = fminf(fmaxf(*dx, keep_x - box[2]), page->width - keep_x - box[0]);
+	*dy = fminf(fmaxf(*dy, keep_y - box[3]), page->height - keep_y - box[1]);
+}
+
+/* Finds the number of the stroke seen on top at a point of the page: 1 found, 0 not. */
+static int
+app_stroke_at(
+	const struct notes_app *app,
+	float page_x,
+	float page_y,
+	uint32_t *id)
+{
+	size_t index;
+	int seen;
+
+	/* The topmost stroke holding the point. */
+	seen = notes_document_seen_at(&app->document, app->page, page_x, page_y, &index);
+	if (!seen)
+		return 0;
+	*id = app->document.pages[app->page]->strokes[index]->id;
+
+	/* One is there. */
+	return 1;
+}
+
+/* Chooses the one stroke pressed and starts dragging it. */
+static void
+app_take_stroke(
+	struct notes_app *app,
+	uint32_t id,
+	float page_x,
+	float page_y)
+{
+	int error;
+
+	/* Alone, whatever was chosen. */
+	app_deselect(app);
+	error = app_choose_stroke(app, id);
+	if (error != 0)
+		return;
+	printf("NOTES STROKES select page=%lu count=1\n", (unsigned long)app->page);
+	fflush(stdout);
+	app_strokes_drag(app, page_x, page_y);
+}
+
+/* Starts dragging the chosen strokes from a point of the page, moving nothing yet. */
+static void
+app_strokes_drag(
+	struct notes_app *app,
+	float page_x,
+	float page_y)
+{
+	/* The point the drag holds them at. */
+	app->drag = MAIN_DRAG_STROKES;
+	app->drag_x = page_x;
+	app->drag_y = page_y;
+	app->drag_map[4] = 0.0;
+	app->drag_map[5] = 0.0;
+	app->drag_moved = 0;
+	app->redraw = 1;
+}
+
+/* Lets the choice go and starts a rectangle at a point of the page. */
+static void
+app_marquee_start(
+	struct notes_app *app,
+	float page_x,
+	float page_y)
+{
+	/* A press on nothing chooses nothing. */
+	app_deselect(app);
+
+	/* The rectangle, empty so far. */
+	app->drag = MAIN_DRAG_MARQUEE;
+	app->marquee_x = page_x;
+	app->marquee_y = page_y;
+	app->marquee_to_x = page_x;
+	app->marquee_to_y = page_y;
+	app->redraw = 1;
+}
+
+/* Chooses the strokes that lie wholly in the rectangle dragged. */
+static void
+app_marquee_choose(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	size_t index;
+	int error;
+
+	/* The rectangle, whichever way it was dragged. */
+	left = fminf(app->marquee_x, app->marquee_to_x);
+	top = fminf(app->marquee_y, app->marquee_to_y);
+	right = fmaxf(app->marquee_x, app->marquee_to_x);
+	bottom = fmaxf(app->marquee_y, app->marquee_to_y);
+	app->redraw = 1;
+
+	/* Every stroke whose box is inside it. */
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count; index++) {
+		stroke = page->strokes[index];
+		error = notes_stroke_outline(stroke);
+		if (error != 0)
+			continue;
+		if (stroke->bounds[0] < left || stroke->bounds[1] < top || stroke->bounds[2] > right || stroke->bounds[3] > bottom)
+			continue;
+		error = app_choose_stroke(app, stroke->id);
+		if (error != 0)
+			break;
+	}
+
+	/* The tests' line. */
+	if (app->stroke_id_count != 0U) {
+		printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+		fflush(stdout);
+	}
+}
+
+/* Moves the chosen strokes by (dx, dy) page points, as one change. */
+static void
+app_move_strokes(
+	struct notes_app *app,
+	float dx,
+	float dy)
+{
+	float step;
+	int error;
+
+	/* A way shorter than the grid's step moves nothing. */
+	step = 1.0f / (float)NOTES_UNITS_PER_POINT;
+	if (app->stroke_id_count == 0U || (fabsf(dx) < step && fabsf(dy) < step))
+		return;
+
+	/* The strokes moved (their numbers change with them). */
+	error = notes_document_move_strokes(&app->document, app->page, app->stroke_ids, app->stroke_id_count, dx, dy);
+	if (error != 0) {
+		printf("NOTES STROKES move failed error=%d\n", error);
+		app_status(app, "Could not move the strokes");
+	} else {
+		printf("NOTES STROKES move page=%lu count=%lu dx=%.1f dy=%.1f\n", (unsigned long)app->page,
+		       (unsigned long)app->stroke_id_count, (double)dx, (double)dy);
+	}
+
+	/* The notebook changed, as far as it went. */
+	fflush(stdout);
+	app_changed(app);
+}
+
+/* Moves the chosen strokes an arrow key's step, held on the page. */
+static void
+app_nudge_strokes(
+	struct notes_app *app,
+	uint32_t key,
+	float step)
+{
+	float box[4];
+	float dx;
+	float dy;
+	int found;
+
+	/* The way of the arrow. */
+	dx = 0.0f;
+	dy = 0.0f;
+	if (key == MAIN_KEY_LEFT)
+		dx = -step;
+	if (key == MAIN_KEY_RIGHT)
+		dx = step;
+	if (key == MAIN_KEY_UP)
+		dy = -step;
+	if (key == MAIN_KEY_DOWN)
+		dy = step;
+
+	/* Held on the page, as a drag is. */
+	found = app_strokes_box(app, box);
+	if (found)
+		app_strokes_clamp(app, box, &dx, &dy);
+	app_move_strokes(app, notes_quantize(dx), notes_quantize(dy));
+}
+
+/* Deletes the chosen strokes, as one change. */
+static void
+app_delete_strokes(
+	struct notes_app *app)
+{
+	size_t count;
+	int error;
+
+	/* Nothing chosen. */
+	count = app->stroke_id_count;
+	if (count == 0U)
+		return;
+
+	/* Taken off the page. */
+	error = notes_document_remove_strokes(&app->document, app->page, app->stroke_ids, count);
+	if (error != 0) {
+		printf("NOTES STROKES delete failed error=%d\n", error);
+		app_status(app, "Could not delete the strokes");
+	} else {
+		printf("NOTES STROKES delete page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)count);
+	}
+
+	/* The choice goes with them. */
+	fflush(stdout);
+	app_deselect(app);
+	app_changed(app);
+}
+
+/*
+ * Keeps copies of the chosen strokes, in the page's order, for a paste.
+ * Returns 0, or ENOMEM with the copies kept before still there.
+ */
+static int
+app_copy_strokes(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct notes_stroke *stroke;
+	struct notes_stroke **copies;
+	size_t index;
+	size_t count;
+	int chosen;
+
+	/* Nothing chosen keeps what was copied. */
+	if (app->stroke_id_count == 0U)
+		return 0;
+
+	/* Room for them all. */
+	copies = calloc(app->stroke_id_count, sizeof(copies[0]));
+	if (copies == NULL) {
+		app_status(app, "Could not copy the strokes");
+		return ENOMEM;
+	}
+
+	/* Each chosen stroke, bottom first. */
+	count = 0;
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count && count < app->stroke_id_count; index++) {
+		stroke = page->strokes[index];
+		chosen = app_stroke_chosen(app, stroke->id);
+		if (!chosen)
+			continue;
+		copies[count] = notes_stroke_copy(stroke, 0U, 0.0f, 0.0f);
+		if (copies[count] == NULL) {
+			while (count > 0U) {
+				count--;
+				notes_stroke_free(copies[count]);
+			}
+
+			free(copies);
+			app_status(app, "Could not copy the strokes");
+			return ENOMEM;
+		}
+
+		count++;
+	}
+
+	/* They take the place of what was copied before. */
+	app_copied_free(app);
+	app->copied = copies;
+	app->copied_count = count;
+	app->copied_page = app->page;
+	app->copied_pastes = 0;
+
+	/* Succeeded: copied. */
+	return 0;
+}
+
+/* Copies the chosen strokes and deletes them. */
+static void
+app_cut_strokes(
+	struct notes_app *app)
+{
+	int error;
+
+	/* Nothing chosen. */
+	if (app->stroke_id_count == 0U)
+		return;
+
+	/* Kept first; a copy that failed deletes nothing. */
+	error = app_copy_strokes(app);
+	if (error != 0)
+		return;
+
+	/* The first paste puts them back where they were. */
+	app->copied_page = MAIN_NONE;
+	app_delete_strokes(app);
+}
+
+/*
+ * Puts the copied strokes on top of the page shown and chooses them: moved
+ * down and right of where they were, more each time, and held on the page.
+ */
+static void
+app_paste_strokes(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct notes_stroke **strokes;
+	float box[4];
+	float offset_x;
+	float offset_y;
+	size_t index;
+	size_t added;
+	unsigned times;
+	int found;
+	int error;
+
+	/* Nothing copied. */
+	if (app->copied_count == 0U)
+		return;
+
+	/* The box of the copies as they were. */
+	found = 0;
+	for (index = 0; index < app->copied_count; index++) {
+		error = notes_stroke_outline(app->copied[index]);
+		if (error != 0)
+			continue;
+		if (!found) {
+			memcpy(box, app->copied[index]->bounds, sizeof(box));
+			found = 1;
+			continue;
+		}
+
+		box[0] = fminf(box[0], app->copied[index]->bounds[0]);
+		box[1] = fminf(box[1], app->copied[index]->bounds[1]);
+		box[2] = fmaxf(box[2], app->copied[index]->bounds[2]);
+		box[3] = fmaxf(box[3], app->copied[index]->bounds[3]);
+	}
+
+	/* On the page they came from, a step further each paste. */
+	times = app->copied_pastes;
+	if (app->copied_page == app->page)
+		times++;
+	offset_x = MAIN_PASTE_STEP * (float)times;
+	offset_y = offset_x;
+
+	/* Held on the page; a box wider or taller than it keeps its top left on it. */
+	page = app->document.pages[app->page];
+	if (found) {
+		offset_x = fmaxf(fminf(offset_x, page->width - box[2]), -box[0]);
+		offset_y = fmaxf(fminf(offset_y, page->height - box[3]), -box[1]);
+	}
+
+	offset_x = notes_quantize(offset_x);
+	offset_y = notes_quantize(offset_y);
+
+	/* The strokes to put in. */
+	strokes = calloc(app->copied_count, sizeof(strokes[0]));
+	if (strokes == NULL) {
+		app_status(app, "Could not paste the strokes");
+		return;
+	}
+
+	for (index = 0; index < app->copied_count; index++) {
+		strokes[index] = notes_stroke_copy(app->copied[index], 0U, offset_x, offset_y);
+		if (strokes[index] == NULL)
+			break;
+	}
+
+	/* A copy that could not be made pastes nothing. */
+	added = 0;
+	error = ENOMEM;
+	if (index == app->copied_count) {
+		app_deselect(app);
+		error = notes_document_add_strokes(&app->document, app->page, strokes, app->copied_count, &added);
+	}
+
+	/* What went in is the page's and chosen; the rest goes. */
+	for (index = 0; index < added; index++)
+		(void)app_choose_stroke(app, strokes[index]->id);
+	for (index = added; index < app->copied_count; index++)
+		notes_stroke_free(strokes[index]);
+	free(strokes);
+	if (error != 0) {
+		printf("NOTES STROKES paste failed error=%d\n", error);
+		app_status(app, "Could not paste the strokes");
+	}
+
+	/* The next paste goes a step further. */
+	if (added != 0U) {
+		app->copied_pastes++;
+		printf("NOTES STROKES paste page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)added);
+		app_changed(app);
+	}
+
+	/* The line is out before the next input. */
+	fflush(stdout);
+}
+
+/* Frees the copied strokes. */
+static void
+app_copied_free(
+	struct notes_app *app)
+{
+	size_t index;
+
+	/* Each copy, then the list. */
+	for (index = 0; index < app->copied_count; index++)
+		notes_stroke_free(app->copied[index]);
+	free(app->copied);
+	app->copied = NULL;
+	app->copied_count = 0;
+}
+
+/* Chooses every stroke of the page (Ctrl+A with the Select tool). */
+static void
+app_select_all_strokes(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	size_t index;
+	int error;
+
+	/* Only the Select tool shows a choice. */
+	if (app->tool != NOTES_ACTION_SELECT)
+		return;
+
+	/* All of them, in place of what was chosen. */
+	app_deselect(app);
+	page = app->document.pages[app->page];
+	for (index = 0; index < page->stroke_count; index++) {
+		error = app_choose_stroke(app, page->strokes[index]->id);
+		if (error != 0)
+			break;
+	}
+
+	/* The tests' line. */
+	printf("NOTES STROKES select page=%lu count=%lu\n", (unsigned long)app->page, (unsigned long)app->stroke_id_count);
+	fflush(stdout);
+}
+
+/* Gives the open text box the Cut, Copy, Paste or Select All the menu took from the keyboard. */
+static void
+app_box_shortcut(
+	struct notes_app *app,
+	uint32_t action)
+{
+	uint32_t key;
+
+	/* The key of the action, with Control. */
+	key = MAIN_KEY_A;
+	if (action == NOTES_ACTION_CUT)
+		key = MAIN_KEY_X;
+	if (action == NOTES_ACTION_COPY)
+		key = MAIN_KEY_C;
+	if (action == NOTES_ACTION_PASTE)
+		key = MAIN_KEY_V;
+	notes_box_key(&app->box, key, KL_MOD_CTRL);
+	app_box_frame(app);
 }
 
 /* Multiplies two maps of the plane (a point goes through left, then right); product may be either. */
