@@ -50,6 +50,7 @@ static int error_throw_type_error_make(struct vm_realm *realm);
 static int error_stack_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_stack_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_capture_stack_trace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int error_is_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_stack_format(struct vm_realm *realm, vm_value target, const struct vm_stack_trace *trace, struct vm_string **text);
 static int error_stack_string(struct wb_units *out, const struct vm_string *string);
 static int error_stack_ascii(struct wb_units *out, const char *text);
@@ -117,6 +118,8 @@ js_builtin_install_error(
 	error = js_builtin_value(realm, vm_object_of(base), "stackTraceLimit", vm_value_int32(10), JS_BUILTIN_METHOD);
 	if (error == 0)
 		error = js_builtin_method(realm, vm_object_of(base), "captureStackTrace", 2, error_capture_stack_trace);
+	if (error == 0)
+		error = js_builtin_method(realm, vm_object_of(base), "isError", 1, error_is_error);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -1572,4 +1575,38 @@ error_throw_type_error_make(
 
 	/* Succeeded: %ThrowTypeError% exists. */
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Error.isError(value): whether the value is a real error: one an error
+ * constructor or the engine made, or a DOMException, of any realm.  An
+ * object that only inherits from an error, and a Proxy, are not.
+ */
+static int
+error_is_error(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *object;
+	vm_value value;
+	int is_object;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an object made as an error is one. */
+	value = js_argument(args, count, 0);
+	*result = vm_value_boolean(0);
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+	object = vm_object_of(value);
+	if (object->kind == VM_KIND_ERROR || (object->flags & VM_OBJECT_ERROR_DATA) != 0U)
+		*result = vm_value_boolean(1);
+
+	/* Succeeded: whether it is one. */
+	return 0;
 }
