@@ -449,6 +449,8 @@ test_bookmarks(void)
 	struct bookmark_list list;
 	char folder[640];
 	uint32_t made_folder;
+	uint32_t first;
+	uint32_t second;
 	int error;
 	int got;
 
@@ -511,6 +513,29 @@ test_bookmarks(void)
 	if (got)
 		bookmark_release(&answer.bookmarks);
 
+	/*
+	 * The library's window asks with numbers no browser window has; a window
+	 * opened again gets another, so that the answer to the closed one is not
+	 * its.
+	 */
+	first = shell_library_ticket(library);
+	second = shell_library_ticket(library);
+	check(first != second && (first & SHELL_LIBRARY_TICKET) != 0U && (second & SHELL_LIBRARY_TICKET) != 0U, "16 the library window's numbers are its own");
+	change.parent = BOOKMARK_ROOT;
+	change.title = "Closed window";
+	check(shell_library_change(library, &change, first) == 0, "16 a change of a window then closed");
+	got = wait_answer(library, &answer);
+	check(got && shell_library_answers(&answer, first) == 1 && shell_library_answers(&answer, second) == 0, "16 the new window does not take it");
+	check(got && shell_library_answers(&answer, 0U) == 0, "16 nobody waiting takes none");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+	check(shell_library_bookmarks(library) == 0, "16 a read");
+	got = wait_answer(library, &answer);
+	check(got && shell_library_answers(&answer, 0U) == 0 && shell_library_answers(&answer, first) == 0, "16 a read is no change's answer");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+	check(shell_library_ticket(NULL) == 0U, "16 no library gives no number");
+
 	/* An answer nobody takes is freed by the close, and a change still waiting is made. */
 	change.parent = BOOKMARK_ROOT;
 	change.title = "Last";
@@ -518,7 +543,7 @@ test_bookmarks(void)
 	check(shell_library_change(library, &change, 0U) == 0, "15 a last change");
 	shell_library_close(library);
 	error = bookmark_store_load(folder, &list);
-	check(error == 0 && list.count == 4U, "15 the last change is in the file");
+	check(error == 0 && list.count == 5U, "15 the last change is in the file");
 	bookmark_release(&list);
 
 	/* No library reads and changes nothing. */

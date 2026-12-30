@@ -38,8 +38,7 @@
           var smooth, doc, kind = typeof option;
           if (places && args.length === 1 && option !== undefined && option !== null && kind !== 'object' && kind !== 'function')
             throw new SAFE_TYPE_ERROR("Failed to execute '" + name + "' on '" + owner + "': The provided value is not of type 'ScrollToOptions'.");
-          REFLECT_APPLY(native, self, args);
-          smooth = args.length === 1 && option !== null && kind === 'object' && option.behavior === 'smooth';
+          smooth = REFLECT_APPLY(native, self, args) === true;
           doc = owner === 'Window' ? g.document : NODE_OWNER(self);
           settle(doc, places ? (owner === 'Window' || self === doc.scrollingElement ? doc : self) : null, smooth, resolve);
         });

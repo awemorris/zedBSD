@@ -393,6 +393,7 @@ static const struct values_name values_names[] = {
 	{ "overscroll-behavior-block", CSS_PROP_OVERSCROLL_BLOCK },
 	{ "scrollbar-width", CSS_PROP_SCROLLBAR_WIDTH },
 	{ "scrollbar-gutter", CSS_PROP_SCROLLBAR_GUTTER },
+	{ "scroll-behavior", CSS_PROP_SCROLL_BEHAVIOR },
 	{ "box-sizing", CSS_PROP_BOX_SIZING },
 	{ "content-visibility", CSS_PROP_CONTENT_VISIBILITY },
 	{ "-webkit-box-sizing", CSS_PROP_BOX_SIZING },
@@ -1074,6 +1075,13 @@ static const struct values_keyword values_scrollbar_width[] = {
 	{ "auto", CSS_SCROLLBAR_AUTO },
 	{ "thin", CSS_SCROLLBAR_THIN },
 	{ "none", CSS_SCROLLBAR_NONE },
+	{ NULL, 0 }
+};
+
+/* The keywords of scroll-behavior. */
+static const struct values_keyword values_scroll_behavior[] = {
+	{ "auto", CSS_SCROLL_BEHAVIOR_AUTO },
+	{ "smooth", CSS_SCROLL_BEHAVIOR_SMOOTH },
 	{ NULL, 0 }
 };
 
@@ -12239,6 +12247,9 @@ values_single(
 		break;
 	case CSS_PROP_SCROLLBAR_WIDTH:
 		table = values_scrollbar_width;
+		break;
+	case CSS_PROP_SCROLL_BEHAVIOR:
+		table = values_scroll_behavior;
 		break;
 	case CSS_PROP_VISIBILITY:
 		table = values_visibility;

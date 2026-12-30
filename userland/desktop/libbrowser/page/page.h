@@ -3189,6 +3189,7 @@ void page_scroll_motion_to(struct page *page, struct dom_node *node, double x, d
 int page_scroll_motion_document(void *context, double x, double y);
 void page_scroll_bound(struct page *page, double *x, double *y);
 void page_scroll_motion_place(struct page *page, double x, double y, int last);
+double page_scroll_goal_y(struct page *page);	/* where the page's own scroll goes (device pixels): its place, or the end of the scroll under way */
 struct page_scroll_motion *page_scroll_motion_find(struct page *page, const struct dom_node *node);
 void page_scroll_motion_velocity(struct page *page, const struct dom_element *element, double vx, double vy);
 int page_scroll_motion_script(void *context, struct dom_element *scroller, double x, double y, int smooth);

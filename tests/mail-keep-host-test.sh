@@ -146,6 +146,8 @@ done
 # belongs to the window and is left out by the link.
 build_one writing "$MAILER/writing.c" -ffunction-sections
 build_one pending "$ONLINE/pending.c"
+# The store writes its dates and file lines in the window's language.
+build_one translate "$KEILAND/translate.c"
 
 build_one round "$MAIL/round.c"
 
@@ -166,7 +168,7 @@ done
 	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" "$OUT/obj/outbox.o" \
 	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" "$OUT/obj/restore.o" "$OUT/obj/parts.o" \
 	"$OUT/obj/writing.o" "$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" "$OUT/obj/send.o" "$OUT/obj/queue-run.o" "$OUT/obj/session.o" "$OUT/obj/tls.o" "$OUT/obj/http.o" "$OUT/obj/accounts.o" \
-	"$OUT/obj/online-account.o" "$OUT/obj/answer.o" "$OUT/obj/secret.o" "$OUT/obj/protocol.o" "$OUT/obj/connection.o" "$OUT/obj/platform.o" \
+	"$OUT/obj/online-account.o" "$OUT/obj/answer.o" "$OUT/obj/secret.o" "$OUT/obj/protocol.o" "$OUT/obj/connection.o" "$OUT/obj/platform.o" "$OUT/obj/translate.o" \
 	-Wl,--gc-sections -o "$OUT/mail-keep-host-test" -lssl -lcrypto
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")

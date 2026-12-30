@@ -43,6 +43,10 @@ static const char *const store_folders[ML_FOLDERS] = { "Inbox", "Sent", "Drafts"
 static const char *const store_days[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 static const char *const store_months[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
 
+/* The short ones, for the dates written in the window's language. */
+static const char *const store_days_short[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+static const char *const store_months_short[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
 /* The senders' colors, chosen by their address. */
 static const kl_color store_colors[8] = {
 	KL_RGB(0x2d9cdb), KL_RGB(0xf2994a), KL_RGB(0x56ccf2), KL_RGB(0x6fcf97),
@@ -76,7 +80,11 @@ static char store_chosen_stream[17];
 static char *store_copy(const char *text, int *failed);
 static void store_drop(int account, int renumber);
 static long store_day(time_t now);
+static void store_redate_all(time_t now);
 static void store_redate(struct ml_message *message, time_t now);
+static void store_redetail(struct ml_message *message);
+static void store_date_words(time_t date, time_t now, char *short_text, size_t short_size, char *long_text, size_t long_size);
+static int store_english(void);
 static void store_file_detail(size_t size, char *detail, size_t room);
 static struct ml_shown *store_find_online(const char *id);
 static int store_body_words(struct ml_message *message, const struct ml_parsed *parsed);
@@ -222,17 +230,14 @@ ml_store_drop_messages(
 }
 
 /*
- * Writes the short dates of every message again when today is another
- * day than the one they were written for.  Returns 1 when they were
+ * Writes the dates of every message again when today is another day
+ * than the one they were written for.  Returns 1 when they were
  * written (the list is drawn again), 0 when today is the same day.
  */
 int
 ml_store_redate(
 	time_t now)
 {
-	struct ml_shown *shown;
-	size_t account;
-	size_t index;
 	long day;
 
 	/* The same day: nothing changes. */
@@ -242,18 +247,36 @@ ml_store_redate(
 	store_dates_day = day;
 
 	/* Each message's dates from today. */
-	for (index = 0; index < store_message_count; index++)
-		store_redate(&store_messages[index], now);
-
-	/* Those of the resident's accounts too. */
-	for (account = 0; account < store_online_count; account++) {
-		shown = store_online[account];
-		for (index = 0; index < shown->message_count; index++)
-			store_redate(&shown->messages[index], now);
-	}
+	store_redate_all(now);
 
 	/* Succeeded: the dates are today's. */
 	return 1;
+}
+
+/*
+ * Writes every date and file line again in the language the window is in
+ * now, after it changed.
+ */
+void
+ml_store_words(
+	time_t now)
+{
+	struct ml_shown *shown;
+	size_t account;
+	size_t index;
+
+	/* The dates, written for today. */
+	store_dates_day = store_day(now);
+	store_redate_all(now);
+
+	/* The lines of the files, of the messages by hand and of the resident's. */
+	for (index = 0; index < store_message_count; index++)
+		store_redetail(&store_messages[index]);
+	for (account = 0; account < store_online_count; account++) {
+		shown = store_online[account];
+		for (index = 0; index < shown->message_count; index++)
+			store_redetail(&shown->messages[index]);
+	}
 }
 
 /*
@@ -330,6 +353,7 @@ ml_store_add_parsed(
 	char date_short[32];
 	char date_long[96];
 	char detail[64];
+	int english;
 	int error;
 
 	/* What the message is. */
@@ -357,6 +381,7 @@ ml_store_add_parsed(
 	if (parsed->file_name[0] != '\0') {
 		message.flags |= ML_ATTACHMENT;
 		message.file_name = (char *)parsed->file_name;
+		message.file_size = parsed->file_size;
 		store_file_detail(parsed->file_size, detail, sizeof(detail));
 		message.file_detail = detail;
 	}
@@ -369,6 +394,11 @@ ml_store_add_parsed(
 	error = ml_store_insert(&message);
 	if (error != 0)
 		return error;
+
+	/* Its dates in the window's language. */
+	english = store_english();
+	if (!english)
+		store_redate(&store_messages[store_message_count - 1U], now);
 
 	/* Succeeded: the message is shown from the next frame. */
 	return 0;
@@ -540,8 +570,18 @@ int
 ml_online_put(
 	struct ml_shown *shown)
 {
+	time_t now;
 	size_t index;
 	int differs;
+	int english;
+
+	/* Its dates were written in English by the reader's thread; in another language, again. */
+	english = store_english();
+	if (!english) {
+		now = time(NULL);
+		for (index = 0; index < shown->message_count; index++)
+			store_redate(&shown->messages[index], now);
+	}
 
 	/* In place of the one of the same id. */
 	for (index = 0; index < store_online_count; index++) {
@@ -920,27 +960,167 @@ store_day(
 	return (long)today.tm_year * 1000L + (long)today.tm_yday;
 }
 
-/* Writes a message's short date again from now (the old one is kept when there is no memory). */
+/* Writes every message's dates again from now. */
+static void
+store_redate_all(
+	time_t now)
+{
+	struct ml_shown *shown;
+	size_t account;
+	size_t index;
+
+	/* Those of the accounts by hand. */
+	for (index = 0; index < store_message_count; index++)
+		store_redate(&store_messages[index], now);
+
+	/* Those of the resident's accounts too. */
+	for (account = 0; account < store_online_count; account++) {
+		shown = store_online[account];
+		for (index = 0; index < shown->message_count; index++)
+			store_redate(&shown->messages[index], now);
+	}
+}
+
+/* Writes a message's dates again from now (the old ones are kept when there is no memory). */
 static void
 store_redate(
 	struct ml_message *message,
 	time_t now)
 {
-	char date_short[32];
-	char date_long[96];
-	char *written;
+	char date_short[64];
+	char date_long[192];
+	char *written_short;
+	char *written_long;
 	int failed;
 
 	/* The date's words from today. */
-	ml_message_dates(message->date, now, date_short, sizeof(date_short), date_long, sizeof(date_long));
+	store_date_words(message->date, now, date_short, sizeof(date_short), date_long, sizeof(date_long));
 
-	/* The short date, in place of the old one. */
+	/* In place of the old ones. */
 	failed = 0;
-	written = store_copy(date_short, &failed);
+	written_short = store_copy(date_short, &failed);
+	written_long = store_copy(date_long, &failed);
+	if (failed) {
+		free(written_short);
+		free(written_long);
+		return;
+	}
+	free(message->date_short);
+	free(message->date_long);
+	message->date_short = written_short;
+	message->date_long = written_long;
+}
+
+/* Writes a message's file line again (the old one is kept when there is no memory). */
+static void
+store_redetail(
+	struct ml_message *message)
+{
+	char detail[64];
+	char *written;
+	int failed;
+
+	/* A message without a file has no line. */
+	if (message->file_name == NULL)
+		return;
+
+	/* In place of the old one. */
+	store_file_detail(message->file_size, detail, sizeof(detail));
+	failed = 0;
+	written = store_copy(detail, &failed);
 	if (failed)
 		return;
-	free(message->date_short);
-	message->date_short = written;
+	free(message->file_detail);
+	message->file_detail = written;
+}
+
+/*
+ * Writes a date in the window's language, as ml_message_dates writes it
+ * in English: the short one and the long one.
+ */
+static void
+store_date_words(
+	time_t date,
+	time_t now,
+	char *short_text,
+	size_t short_size,
+	char *long_text,
+	size_t long_size)
+{
+	struct tm when;
+	struct tm today;
+	const char *weekday;
+	const char *month;
+	const char *pattern;
+	char day[16];
+	char year[16];
+	char clock[16];
+	long days;
+
+	/* No date. */
+	if (date == 0) {
+		(void)snprintf(short_text, short_size, "%s", "");
+		(void)snprintf(long_text, long_size, "%s", "");
+		return;
+	}
+
+	/* The date and today in the local time, and its numbers. */
+	(void)localtime_r(&date, &when);
+	(void)localtime_r(&now, &today);
+	(void)snprintf(day, sizeof(day), "%d", when.tm_mday);
+	(void)snprintf(year, sizeof(year), "%d", when.tm_year + 1900);
+	(void)snprintf(clock, sizeof(clock), "%02d:%02d", when.tm_hour, when.tm_min);
+
+	/* The long form. */
+	weekday = kl_trc("weekday", store_days[when.tm_wday]);
+	month = kl_trc("month", store_months[when.tm_mon]);
+	pattern = kl_trc("message date", "{1}, {2} {3} {4} at {5}");
+	(void)kl_tr_format(long_text, long_size, pattern, weekday, day, month, year, clock, (const char *)NULL);
+
+	/* Today: the time. */
+	if (when.tm_year == today.tm_year && when.tm_yday == today.tm_yday) {
+		(void)snprintf(short_text, short_size, "%s", clock);
+		return;
+	}
+
+	/* Yesterday, and this week by its day. */
+	days = (long)(now - date) / STORE_DAY_SECONDS;
+	if (when.tm_year == today.tm_year && today.tm_yday - when.tm_yday == 1) {
+		(void)snprintf(short_text, short_size, "%s", kl_tr("Yesterday"));
+		return;
+	}
+
+	/* Within the week: the day's name. */
+	weekday = kl_trc("weekday", store_days_short[when.tm_wday]);
+	if (days >= 0L && days < 6L) {
+		(void)snprintf(short_text, short_size, "%s", weekday);
+		return;
+	}
+
+	/* This year, by its day and month; else with its year. */
+	month = kl_trc("month", store_months_short[when.tm_mon]);
+	if (when.tm_year == today.tm_year) {
+		pattern = kl_trc("short date", "{1} {2} {3}");
+		(void)kl_tr_format(short_text, short_size, pattern, weekday, day, month, (const char *)NULL);
+	} else {
+		pattern = kl_trc("short date with year", "{1} {2} {3}");
+		(void)kl_tr_format(short_text, short_size, pattern, day, month, year, (const char *)NULL);
+	}
+}
+
+/* Tells whether the window is in English, as the dates of shown.c already are. */
+static int
+store_english(void)
+{
+	const char *language;
+	int differs;
+
+	/* No catalog, or the English one. */
+	language = kl_tr_language();
+	if (language[0] == '\0')
+		return 1;
+	differs = strcmp(language, "en");
+	return differs == 0;
 }
 
 /* Writes what a file is, with its size in KB or MB. */
@@ -950,14 +1130,18 @@ store_file_detail(
 	char *detail,
 	size_t room)
 {
+	char number[32];
+
 	/* A large one in MB. */
 	if (size >= 1048576U) {
-		(void)snprintf(detail, room, "File, %.1f MB", (double)size / 1048576.0);
+		(void)snprintf(number, sizeof(number), "%.1f", (double)size / 1048576.0);
+		(void)kl_tr_format(detail, room, kl_tr("File, {1} MB"), number, (const char *)NULL);
 		return;
 	}
 
 	/* A small one in KB, rounded up. */
-	(void)snprintf(detail, room, "File, %lu KB", (unsigned long)((size + 1023U) / 1024U));
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)((size + 1023U) / 1024U));
+	(void)kl_tr_format(detail, room, kl_tr("File, {1} KB"), number, (const char *)NULL);
 }
 
 /* Finds an account of the resident by its id; NULL when it is not there. */
@@ -1028,6 +1212,7 @@ store_body_words(
 	message->body = body;
 	message->file_name = file_name;
 	message->file_detail = file_detail;
+	message->file_size = parsed->file_size;
 	message->code = code;
 	message->body_reason = NULL;
 	if (file_name != NULL)

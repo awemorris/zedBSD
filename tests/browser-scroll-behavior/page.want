@@ -1,0 +1,23 @@
+TT supports true false smooth auto
+TT window smooth later 1000 steps 1
+TT window auto at once 1000 one 1
+TT intoview smooth later 2000 steps 1
+TT body has it: window at once 1000 one 1
+TT root: window later 1000 steps 1
+TT root: by later 1000 steps 1
+TT root: instant at once 1000 one 1
+TT root: scrollTop later 1000 steps 1
+TT root: intoview later 2000 steps 1
+TT root: hash later 2000 steps 1
+TT root: link later 2000 steps 1
+TT root: focus later 1621 steps 1
+TT root: past end later 4232 steps 1
+TT two later 500 steps 1
+TT stopped at once 300 one 1
+TT box: scrollTop later 300 steps 1
+TT box: to later 300 steps 1
+TT box: by later 300 steps 1
+TT box: instant at once 300 one 1
+TT box: intoview later 1420 steps 2
+TT box: focus later 1420 steps 1
+TT done

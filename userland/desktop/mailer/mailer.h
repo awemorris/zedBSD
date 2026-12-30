@@ -79,6 +79,7 @@ struct ml_message {
 	char *body;
 	char *file_name;
 	char *file_detail;
+	size_t file_size;	/* of the file, that its line is written again in another language */
 	char *code;
 	char *message_id;
 	char *key;
@@ -396,8 +397,8 @@ struct ml_view {
 	int codes_allowed;
 
 	unsigned question;
-	char question_title[ML_TEXT_MAX];
-	char question_body[ML_TEXT_MAX * 2U];
+	char question_title[512];
+	char question_body[1536];
 	char question_online[33];
 	char question_stream[17];
 	char question_key[481];	/* MB_KEY_ROOM */
@@ -410,15 +411,15 @@ struct ml_view {
 	 */
 	char checking[37];
 	char checked_uuid[37];
-	char checked[80];
+	char checked[512];
 	int resident_away;
 	int question_deliberate;
 	char details[1536];
 
 	struct ml_request requests[ML_REQUESTS_MAX];
 	size_t request_count;
-	char status[ML_TEXT_MAX];
-	char notice[160];
+	char status[512];
+	char notice[512];
 	uint64_t notice_until;
 	int glass;
 	int quit;
@@ -441,6 +442,10 @@ struct ml_message *ml_store_at(long index);
 void ml_store_release(void);
 size_t ml_store_unread(int account, enum ml_folder folder);	/* of an account by hand, whatever is shown */
 void ml_message_dates(time_t date, time_t now, char *short_text, size_t short_size, char *long_text, size_t long_size);
+void ml_store_words(time_t now);	/* every date and file line again, after the language changed */
+
+/* What failed with a server, in the window's language (main.c). */
+void ml_failed_words(const struct ml_result *result, char *words, size_t size);
 kl_color ml_message_color(const char *address);
 void ml_message_free(struct ml_message *message);		/* its strings */
 

@@ -383,13 +383,14 @@ enum computed_property {
 	COMPUTED_SCROLL_SNAP_ALIGN,
 	COMPUTED_SCROLL_SNAP_STOP,
 
-	/* overscroll-behavior's physical and flow-relative axes, and scrollbar-width and -gutter. */
+	/* overscroll-behavior's physical and flow-relative axes, scrollbar-width and -gutter, and scroll-behavior. */
 	COMPUTED_OVERSCROLL_X,
 	COMPUTED_OVERSCROLL_Y,
 	COMPUTED_OVERSCROLL_INLINE,
 	COMPUTED_OVERSCROLL_BLOCK,
 	COMPUTED_SCROLLBAR_WIDTH,
 	COMPUTED_SCROLLBAR_GUTTER,
+	COMPUTED_SCROLL_BEHAVIOR,
 
 	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
@@ -615,7 +616,6 @@ struct computed_fallback {
 };
 
 static const struct computed_fallback computed_fallbacks[] = {
-	{ "scroll-behavior", "auto" },
 	{ "mask-type", "luminance" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
 	{ "caret-color", NULL },
@@ -731,6 +731,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "overscroll-behavior-block", COMPUTED_OVERSCROLL_BLOCK },
 	{ "scrollbar-width", COMPUTED_SCROLLBAR_WIDTH },
 	{ "scrollbar-gutter", COMPUTED_SCROLLBAR_GUTTER },
+	{ "scroll-behavior", COMPUTED_SCROLL_BEHAVIOR },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -5576,6 +5577,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_SCROLLBAR_GUTTER:
 		error = computed_name(computed_scrollbar_gutters, 3, style->scrollbar_gutter, out);
+		break;
+	case COMPUTED_SCROLL_BEHAVIOR:
+		error = computed_ascii(style->scroll_behavior == CSS_SCROLL_BEHAVIOR_SMOOTH ? "smooth" : "auto", out);
 		break;
 	case COMPUTED_FILL:
 		error = computed_paint(style, CSS_COLOR_SLOT_FILL, style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, out);

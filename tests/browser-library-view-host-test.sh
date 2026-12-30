@@ -26,8 +26,8 @@ desktop=userland/desktop
 ui=$desktop/libkeiland/ui
 keiland=$desktop/libkeiland
 shell=$desktop/browser/shell
-sources="tests/browser-library-view-host-test.c $shell/library-view.c $shell/library-side.c $shell/library-rows.c
-	$shell/history.c $shell/bookmark.c $desktop/panes/panes.c
+sources="tests/browser-library-view-host-test.c $shell/library-view.c $shell/library-sheet.c $shell/library-side.c $shell/library-rows.c
+	$shell/history.c $shell/bookmark.c $shell/location.c $desktop/panes/panes.c
 	$ui/canvas.c $ui/drop-look.c $ui/text.c $ui/icons.c $ui/icons-line.c $ui/theme.c $ui/input.c
 	$ui/scroll.c $ui/scroll-bar.c $ui/text-touch.c $ui/text-bar.c $ui/text-select.c $ui/ui.c
 	$ui/widgets.c $ui/field.c $ui/text-area.c $ui/list.c $ui/cards.c

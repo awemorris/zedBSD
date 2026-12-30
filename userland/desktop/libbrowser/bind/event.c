@@ -407,6 +407,7 @@ static int event_build_path(struct bind_window *window, vm_value target, const s
 static int event_retargets(struct bind_window *window, vm_value target, const struct bind_event *event, const struct vm_object *path, struct vm_object *targets, struct vm_object *relateds);
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
 static int event_path_closed(const struct bind_event *event, uint32_t index);
+static int event_form_stops(const struct bind_event *event, vm_value current);
 static int event_invoke(struct vm_cover cover, struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
 static int event_legacy_type(struct bind_window *window, vm_value current, const struct bind_event *event, struct vm_string **type);
 static int event_call_listener(struct vm_cover cover, struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
@@ -937,6 +938,7 @@ event_dispatch_run(
 	unsigned root_index;
 	int at_target;
 	int empty;
+	int stopped;
 	struct vm_object *made;
 	size_t mark;
 	int status;
@@ -1059,6 +1061,13 @@ event_dispatch_run(
 		event->related = vm_object_elements(vm_object_now(vm_object_of(relateds)))[index];
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->target);
 		vm_heap_barrier_value(window->realm->heap, &event->cell, event->related);
+
+		/* A form lets no submit or reset of what is inside it through: neither its own listeners nor those above hear it. */
+		stopped = 0;
+		if (!at_target)
+			stopped = event_form_stops(event, vm_object_elements(vm_object_now(vm_object_of(path)))[index]);
+		if (stopped)
+			event->stop = 1;
 		status = event_invoke(cover, window, vm_object_elements(vm_object_now(vm_object_of(path)))[index], event_value, at_target ? BIND_PHASE_AT_TARGET : BIND_PHASE_BUBBLING, EVENT_INVOKE_BUBBLE);
 	}
 
@@ -6053,8 +6062,12 @@ event_build_path(
 		return vm_pin_return(window->realm->heap, mark, 0);
 	}
 
-	/* The ancestors, nearest first. */
+	/* A submit's button ends the path as the source of the other events does: the submit stays in the button's tree. */
 	source = bind_surface_event_source(event);
+	if (source == NULL)
+		source = bind_node_of(event->submitter);
+
+	/* The ancestors, nearest first. */
 	node = origin;
 	current = origin;
 	length = 1;
@@ -6338,6 +6351,40 @@ event_legacy_type(
 	if (!own && older)
 		*type = legacy;
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Tells whether a target the event bubbles to is a form that ends its way up: a submit or a reset, whoever made
+ * it, belongs to the form it was sent to and not to one around that form, as other browsers have it.
+ */
+static int
+event_form_stops(
+	const struct bind_event *event,
+	vm_value current)
+{
+	const struct dom_node *node;
+	int is_form;
+	int is_submit;
+	int is_reset;
+
+	/* Only an HTML form does. */
+	node = bind_node_of(current);
+	if (node == NULL)
+		return 0;
+	is_form = dom_element_is(node, DOM_NS_HTML, DOM_TAG_FORM);
+	if (!is_form)
+		return 0;
+
+	/* And only to the two events of a form. */
+	is_submit = vm_string_equal_ascii(event->type, "submit");
+	if (is_submit)
+		return 1;
+	is_reset = vm_string_equal_ascii(event->type, "reset");
+	if (is_reset)
+		return 1;
+
+	/* Any other event goes on. */
+	return 0;
 }
 
 /* Runs the listeners of one target of the path, of the kinds a phase invokes (handlers are of the bubble kind). */

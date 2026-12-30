@@ -69,7 +69,8 @@ struct library_answer {
 /*
  * The library.  The mutex guards the lists, waiting_lines, the flags and the
  * thread; the rest does not change after shell_library_open, but said and
- * said_count, which only the thread touches.
+ * said_count, which only the thread touches, and tickets, which only the
+ * window's thread does.
  */
 struct shell_library {
 	char *folder;
@@ -87,6 +88,7 @@ struct shell_library {
 	int queue_said;
 	int said[LIBRARY_SAID_MOST];
 	size_t said_count;
+	uint32_t tickets;
 };
 
 static void library_record(struct shell_library *library, char kind, int64_t when_ms, const char *url, const char *title);
@@ -321,6 +323,40 @@ shell_library_change(
 	error = library_ask(library, job);
 
 	return error;
+}
+
+/*
+ * Gives a number of a library's window.
+ */
+uint32_t
+shell_library_ticket(
+	struct shell_library *library)
+{
+	/* No library answers nothing. */
+	if (library == NULL)
+		return 0U;
+
+	/* The next one, with the bit of the library's windows. */
+	library->tickets++;
+
+	return SHELL_LIBRARY_TICKET | library->tickets;
+}
+
+/*
+ * Tells whether an answer is of a change asked with a number.
+ */
+int
+shell_library_answers(
+	const struct shell_library_answer *answer,
+	uint32_t ticket)
+{
+	/* Only a change's, with that number. */
+	if (answer->kind != SHELL_LIBRARY_BOOKMARKS || !answer->changed || ticket == 0U)
+		return 0;
+	if (answer->ticket != ticket)
+		return 0;
+
+	return 1;
 }
 
 /*

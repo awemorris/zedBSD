@@ -5134,6 +5134,7 @@ geometry_scroll_snap(
 		box->scroll_margin[side] = (double)style->scroll_margin[side];
 	box->snap_align[0] = style->scroll_snap_align[0];
 	box->snap_align[1] = style->scroll_snap_align[1];
+	box->scroll_smooth = style->scroll_behavior == CSS_SCROLL_BEHAVIOR_SMOOTH;
 
 	/* The padding box, or for the root element the viewport and the way its document scrolls. */
 	width = layout_to_px(first->padding[CSS_LEFT] + first->width + first->padding[CSS_RIGHT]);
