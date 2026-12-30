@@ -533,7 +533,32 @@ struct text_math {
 	float script;
 	float script_script;
 	float raise;
+	/* The least height of a large operator in display style (displayOperatorMinHeight), in pixels. */
+	float large;
 	float value[TEXT_MATH_VALUES];
+};
+
+/* The most parts an assembly of a stretched glyph is made of. */
+#define TEXT_MATH_PARTS		16
+
+/* One part of a stretched glyph: its code point for text_glyph, whether it repeats, and its height in pixels. */
+struct text_math_part {
+	uint32_t glyph;
+	int extender;
+	float length;
+};
+
+/*
+ * A glyph as tall as asked (text_math_stretch): its parts from the bottom up
+ * (one when a single glyph does), how often each extender is repeated, how
+ * far neighbours lie over each other, and the whole height in pixels.
+ */
+struct text_math_shape {
+	int count;
+	int repeat;
+	float overlap;
+	float size;
+	struct text_math_part part[TEXT_MATH_PARTS];
 };
 
 /*
@@ -794,6 +819,7 @@ int text_font_underline(struct text_system *system, const struct text_font *font
 void text_select_math(struct text_system *system, struct text_font *font);
 /* What the face's MATH table says; ENOENT when the face has none (font.c). */
 int text_font_math(struct text_system *system, const struct text_font *font, struct text_math *math);
+int text_math_stretch(struct text_system *system, const struct text_font *font, uint32_t code_point, float target, struct text_math_shape *shape);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 int text_font_baselines(struct text_system *system, const struct text_font *font, float *hanging, float *ideographic, int *has_hanging, int *has_ideographic);
 /* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */

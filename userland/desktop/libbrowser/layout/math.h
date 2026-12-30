@@ -42,6 +42,10 @@ struct math_measure {
 	layout_unit constant[TEXT_MATH_VALUES];
 	/* The share of a root's height its index is raised to (1 is 100%). */
 	float raise;
+	/* The font, whether it has a MATH table, and the least height of its large operators. */
+	struct text_font font;
+	int table;
+	layout_unit large;
 };
 
 /* The forms of an operator, by where it stands in its row. */
