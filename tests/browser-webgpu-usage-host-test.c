@@ -9,8 +9,9 @@
  * Checks the record of how WebGPU's buffers and textures are used
  * (libbrowser/webgpu/usage.c) linked alone: which uses can be together in a
  * scope, what a refusal reports, which barriers entering a scope lists and
- * how they are joined, and that a large texture in one state is handled
- * without a record for each part.
+ * how they are joined, that a large texture in one state is handled without
+ * a record for each part, a long run of random scopes against a slow
+ * calculation part by part, and the failure of each allocation.
  *
  * The expected answers below are written by hand from the rules of the
  * uses, not taken from a run of the code.
@@ -18,6 +19,7 @@
 
 #include "webgpu/usage.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +27,17 @@
 
 /* The number of single uses. */
 #define USE_COUNT	13U
+
+/* The resources of the random run, the most parts one has, and the number of scopes. */
+#define RANDOM_RESOURCES	5U
+#define RANDOM_PARTS		32U
+#define RANDOM_SCOPES		2000U
+
+/* The resources of the checks of running out of memory. */
+#define FAILING_RESOURCES	4U
+
+/* The resources a scope is given to make its table grow. */
+#define MANY_RESOURCES		100U
 
 /* A resource of the test: a field of its own, then what the record needs to find in it. */
 struct resource {
@@ -41,6 +54,9 @@ static long allocation_countdown;
 static struct webgpu_scope *scope;
 static struct wb_vector barriers;
 static struct webgpu_conflict last_conflict;
+
+/* The state of the random numbers; a fixed start makes every run the same. */
+static uint32_t random_state = 2463534242U;
 
 /* The single uses, in the order of their bits. */
 static const uint16_t all_uses[USE_COUNT] = {
@@ -104,6 +120,20 @@ static void check_write_again(void);
 static void check_joined(void);
 static void check_large(void);
 static void check_matrix(void);
+static void check_many(void);
+static uint32_t random_below(uint32_t limit);
+static size_t use_number(uint16_t use);
+static int slow_joins(uint16_t before, uint16_t added);
+static uint16_t slow_layout(uint16_t uses);
+static int slow_next(int texture, uint16_t before, uint16_t use, uint16_t *after);
+static uint16_t random_use(const struct resource *resource);
+static struct webgpu_range random_range(const struct resource *resource);
+static void check_random(void);
+static void prepare_failing(struct resource *resources);
+static void read_states(const struct resource *resources, size_t count, uint16_t *states);
+static int same_barriers(const struct wb_vector *one, const struct wb_vector *other);
+static void check_enter_memory(void);
+static void check_add_memory(void);
 
 void *webgpu_test_malloc(size_t size);
 void *webgpu_test_calloc(size_t count, size_t size);
@@ -137,6 +167,10 @@ main(void)
 	check_joined();
 	check_large();
 	check_matrix();
+	check_many();
+	check_random();
+	check_enter_memory();
+	check_add_memory();
 
 	/* Frees what the checks shared, so that the leak check sees only real leaks. */
 	webgpu_scope_free(scope);
@@ -947,6 +981,7 @@ check_large(void)
 	long baseline;
 	long round;
 	int held;
+	int expected;
 
 	/* 256 layers, 14 levels and 2 aspects, written and read by turns. */
 	make_texture(&texture, 14U, 256U, 2U);
@@ -963,7 +998,8 @@ check_large(void)
 		count = single(&texture, part, use);
 		if (count != 1)
 			held = 0;
-		if (!barrier_is(0U, &texture, part, previous, use))
+		expected = barrier_is(0U, &texture, part, previous, use);
+		if (expected == 0)
 			held = 0;
 		if (texture.track.parts != NULL)
 			held = 0;
@@ -1019,4 +1055,673 @@ check_matrix(void)
 
 	webgpu_track_release(&resources[0].track);
 	webgpu_track_release(&resources[1].track);
+}
+
+/* A scope of many resources finds each again, after its table has grown. */
+static void
+check_many(void)
+{
+	static struct resource resources[MANY_RESOURCES];
+	uint32_t count;
+	void *named;
+	size_t index;
+	int held;
+	int error;
+
+	/* Each resource twice: the second use must find the first. */
+	webgpu_scope_clear(scope);
+	held = 1;
+	for (index = 0; index < MANY_RESOURCES; index++) {
+		make_buffer(&resources[index]);
+		error = add(&resources[index], whole_of(&resources[index]), WEBGPU_USE_UNIFORM);
+		if (error != 0)
+			held = 0;
+	}
+	for (index = 0; index < MANY_RESOURCES; index++) {
+		error = add(&resources[index], whole_of(&resources[index]), WEBGPU_USE_COPY_DST);
+		if (error != EINVAL)
+			held = 0;
+	}
+
+	/* The resources are numbered in the order of their first use. */
+	count = webgpu_scope_count(scope);
+	if (count != MANY_RESOURCES)
+		held = 0;
+	for (index = 0; index < count; index++) {
+		named = webgpu_scope_resource(scope, (uint32_t)index);
+		if (named != &resources[index])
+			held = 0;
+	}
+	check("many resources in one scope", held != 0);
+}
+
+/* Gives a number below the limit, from a fixed sequence (xorshift). */
+static uint32_t
+random_below(
+	uint32_t limit)
+{
+	/* Steps the generator. */
+	random_state ^= random_state << 13;
+	random_state ^= random_state >> 17;
+	random_state ^= random_state << 5;
+
+	/* Reports the number. */
+	return random_state % limit;
+}
+
+/* Reports the place of a single use in all_uses. */
+static size_t
+use_number(
+	uint16_t use)
+{
+	size_t index;
+
+	/* The table is small. */
+	for (index = 0; index < USE_COUNT; index++) {
+		if (all_uses[index] == use)
+			break;
+	}
+
+	/* Reports the place. */
+	return index;
+}
+
+/* Reports whether a use joins a set of uses: it must join each of them by the table. */
+static int
+slow_joins(
+	uint16_t before,
+	uint16_t added)
+{
+	size_t index;
+	size_t column;
+
+	/* Each use already there, against the new one. */
+	column = use_number(added);
+	for (index = 0; index < USE_COUNT; index++) {
+		if ((before & all_uses[index]) == 0)
+			continue;
+		if (joins_table[index][column] != '1')
+			return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * Reports the layout of a set of reads of a texture: a single read has its
+ * own, depth reading with sampling has depth reading's, and any other set the
+ * common one.
+ */
+static uint16_t
+slow_layout(
+	uint16_t uses)
+{
+	/* The one set of two reads with a layout of its own. */
+	if (uses == (WEBGPU_USE_SAMPLED | WEBGPU_USE_DEPTH_READ))
+		return WEBGPU_USE_DEPTH_READ;
+
+	/* A single read. */
+	if ((uses & (uses - 1U)) == 0)
+		return uses;
+
+	/* The common layout. */
+	return 0xffffU;
+}
+
+/* Reports whether one part needs a barrier before a use, and its uses after. */
+static int
+slow_next(
+	int texture,
+	uint16_t before,
+	uint16_t use,
+	uint16_t *after)
+{
+	uint16_t old_layout;
+	uint16_t new_layout;
+
+	/* An unused part: only a texture needs a barrier. */
+	*after = use;
+	if (before == WEBGPU_USE_NONE)
+		return texture;
+
+	/* A write on either side. */
+	if (((before | use) & WEBGPU_USE_WRITES) != 0)
+		return 1;
+
+	/* A texture whose layout would change. */
+	old_layout = slow_layout(before);
+	new_layout = slow_layout(before | use);
+	if (texture != 0 && old_layout != new_layout)
+		return 1;
+
+	/* The reads are added. */
+	*after = before | use;
+	return 0;
+}
+
+/* Chooses a use that a resource of this kind has, reads more often than writes. */
+static uint16_t
+random_use(
+	const struct resource *resource)
+{
+	static const uint16_t buffer_reads[6] = {
+		WEBGPU_USE_INDEX,
+		WEBGPU_USE_VERTEX,
+		WEBGPU_USE_INDIRECT,
+		WEBGPU_USE_UNIFORM,
+		WEBGPU_USE_STORAGE_READ,
+		WEBGPU_USE_COPY_SRC
+	};
+	static const uint16_t buffer_writes[2] = {
+		WEBGPU_USE_STORAGE,
+		WEBGPU_USE_COPY_DST
+	};
+	static const uint16_t texture_reads[4] = {
+		WEBGPU_USE_SAMPLED,
+		WEBGPU_USE_STORAGE_READ,
+		WEBGPU_USE_DEPTH_READ,
+		WEBGPU_USE_COPY_SRC
+	};
+	static const uint16_t texture_writes[4] = {
+		WEBGPU_USE_STORAGE_WRITE,
+		WEBGPU_USE_STORAGE_BOTH,
+		WEBGPU_USE_ATTACHMENT,
+		WEBGPU_USE_COPY_DST
+	};
+	uint32_t write;
+
+	/* A third of the uses write. */
+	write = random_below(3U);
+	if (resource->track.shape.texture == 0) {
+		if (write == 0)
+			return buffer_writes[random_below(2U)];
+		return buffer_reads[random_below(6U)];
+	}
+
+	if (write == 0)
+		return texture_writes[random_below(4U)];
+
+	/* A read of a texture. */
+	return texture_reads[random_below(4U)];
+}
+
+/* Chooses a box of a resource's parts, the whole of it one time in three. */
+static struct webgpu_range
+random_range(
+	const struct resource *resource)
+{
+	struct webgpu_range range;
+	uint32_t whole;
+
+	/* The whole resource. */
+	range = whole_of(resource);
+	whole = random_below(3U);
+	if (whole == 0)
+		return range;
+
+	/* A box of some levels and layers and one or both aspects. */
+	range.base_level = random_below(resource->track.shape.levels);
+	range.levels = 1U + random_below(resource->track.shape.levels - range.base_level);
+	range.base_layer = random_below(resource->track.shape.layers);
+	range.layers = 1U + random_below(resource->track.shape.layers - range.base_layer);
+	range.aspects = 1U + random_below(range.aspects);
+	return range;
+}
+
+/*
+ * Runs many random scopes, each a set of uses that can be together, and
+ * compares what entering them lists and records with a calculation that
+ * looks at each part on its own.
+ */
+static void
+check_random(void)
+{
+	static struct resource resources[RANDOM_RESOURCES];
+	static uint16_t states[RANDOM_RESOURCES][RANDOM_PARTS];
+	static uint16_t uses[RANDOM_RESOURCES][RANDOM_PARTS];
+	static uint16_t befores[RANDOM_RESOURCES][RANDOM_PARTS];
+	static uint16_t afters[RANDOM_RESOURCES][RANDOM_PARTS];
+	static int covered[RANDOM_RESOURCES][RANDOM_PARTS];
+	const struct webgpu_barrier *barrier;
+	const struct webgpu_shape *shape;
+	struct webgpu_range range;
+	uint32_t scope_number;
+	uint32_t adds;
+	uint32_t count;
+	uint32_t which;
+	uint32_t aspect;
+	uint32_t level;
+	uint32_t layer;
+	uint32_t position;
+	uint32_t previous;
+	uint32_t named;
+	uint32_t round;
+	uint32_t only;
+	uint16_t use;
+	uint16_t after;
+	size_t index;
+	size_t part;
+	size_t parts;
+	long total;
+	long joined;
+	long both;
+	long unneeded;
+	int allowed;
+	int needed;
+	int uniform;
+	int agreed;
+	int apart;
+	int ordered;
+	int recorded;
+	int collapsed;
+	int joins;
+	int error;
+
+	/* Two buffers, one small texture and two large ones. */
+	make_buffer(&resources[0]);
+	make_buffer(&resources[1]);
+	make_texture(&resources[2], 1U, 1U, 1U);
+	make_texture(&resources[3], 5U, 6U, 1U);
+	make_texture(&resources[4], 3U, 4U, 2U);
+	memset(states, 0, sizeof(states));
+	total = 0;
+	joined = 0;
+	both = 0;
+	unneeded = 0;
+	agreed = 1;
+	apart = 1;
+	ordered = 1;
+	recorded = 1;
+	collapsed = 1;
+
+	/* Each scope adds some uses and is entered. */
+	for (scope_number = 0; scope_number < RANDOM_SCOPES; scope_number++) {
+		webgpu_scope_clear(scope);
+		memset(uses, 0, sizeof(uses));
+		memset(covered, 0, sizeof(covered));
+
+		/* One scope in five is a single use of one whole resource, which brings it back to one state. */
+		only = random_below(5U);
+		adds = 1U + random_below(8U);
+		if (only == 0)
+			adds = 1U;
+		for (round = 0; round < adds; round++) {
+			which = random_below(RANDOM_RESOURCES);
+			use = random_use(&resources[which]);
+			range = random_range(&resources[which]);
+			if (only == 0)
+				range = whole_of(&resources[which]);
+			shape = &resources[which].track.shape;
+
+			/* Keeps only the uses that can be together. */
+			allowed = 1;
+			for (aspect = 0; aspect < shape->aspects; aspect++) {
+				for (level = range.base_level; level < range.base_level + range.levels; level++) {
+					for (layer = range.base_layer; layer < range.base_layer + range.layers; layer++) {
+						part = ((size_t)aspect * shape->levels + level) * shape->layers + layer;
+						if ((range.aspects & (1U << aspect)) == 0)
+							continue;
+						joins = slow_joins(uses[which][part], use);
+						if (joins == 0)
+							allowed = 0;
+					}
+				}
+			}
+			if (allowed == 0)
+				continue;
+
+			/* Records it in the scope and in the slow record. */
+			error = add(&resources[which], range, use);
+			if (error != 0)
+				agreed = 0;
+			for (aspect = 0; aspect < shape->aspects; aspect++) {
+				if ((range.aspects & (1U << aspect)) == 0)
+					continue;
+				for (level = range.base_level; level < range.base_level + range.levels; level++) {
+					for (layer = range.base_layer; layer < range.base_layer + range.layers; layer++) {
+						part = ((size_t)aspect * shape->levels + level) * shape->layers + layer;
+						uses[which][part] |= use;
+					}
+				}
+			}
+		}
+
+		/* Enters the scope. */
+		error = enter();
+		if (error != 0)
+			agreed = 0;
+
+		/* Marks the parts each barrier covers; the barriers come in the order of the resources. */
+		previous = 0;
+		count = webgpu_scope_count(scope);
+		for (index = 0; index < barriers.count; index++) {
+			barrier = wb_vector_at(&barriers, index);
+			for (position = 0; position < count; position++) {
+				if (webgpu_scope_resource(scope, position) == barrier->resource)
+					break;
+			}
+			if (position < previous || position == count)
+				ordered = 0;
+			previous = position;
+			for (named = 0; named < RANDOM_RESOURCES; named++) {
+				if (&resources[named] == barrier->resource)
+					break;
+			}
+			if (named == RANDOM_RESOURCES) {
+				ordered = 0;
+				continue;
+			}
+
+			/* Counts what is joined, to see that the run is not trivial. */
+			total++;
+			if (barrier->range.levels > 1U || barrier->range.layers > 1U)
+				joined++;
+			if (barrier->range.aspects == 3U)
+				both++;
+
+			shape = &resources[named].track.shape;
+			for (aspect = 0; aspect < shape->aspects; aspect++) {
+				if ((barrier->range.aspects & (1U << aspect)) == 0)
+					continue;
+				for (level = barrier->range.base_level; level < barrier->range.base_level + barrier->range.levels; level++) {
+					for (layer = barrier->range.base_layer; layer < barrier->range.base_layer + barrier->range.layers; layer++) {
+						part = ((size_t)aspect * shape->levels + level) * shape->layers + layer;
+						if (covered[named][part] != 0)
+							apart = 0;
+						covered[named][part] = 1;
+						befores[named][part] = barrier->before;
+						afters[named][part] = barrier->after;
+					}
+				}
+			}
+		}
+
+		/* Each part on its own: whether a barrier is needed, from what, to what, and the record after. */
+		for (which = 0; which < RANDOM_RESOURCES; which++) {
+			shape = &resources[which].track.shape;
+			parts = (size_t)shape->aspects * shape->levels * shape->layers;
+			for (part = 0; part < parts; part++) {
+				if (uses[which][part] == WEBGPU_USE_NONE) {
+					if (covered[which][part] != 0)
+						agreed = 0;
+					continue;
+				}
+
+				needed = slow_next(shape->texture, states[which][part], uses[which][part], &after);
+				if (needed != covered[which][part])
+					agreed = 0;
+				if (needed != 0 && covered[which][part] != 0) {
+					if (befores[which][part] != states[which][part] || afters[which][part] != after)
+						agreed = 0;
+				}
+				if (needed == 0)
+					unneeded++;
+				states[which][part] = after;
+			}
+
+			/* The record of the resource matches, and holds parts only while they differ. */
+			uniform = 1;
+			for (part = 0; part < parts; part++) {
+				aspect = (uint32_t)(part / ((size_t)shape->levels * shape->layers));
+				level = (uint32_t)(part / shape->layers % shape->levels);
+				layer = (uint32_t)(part % shape->layers);
+				use = state_of(&resources[which], aspect, level, layer);
+				if (use != states[which][part])
+					recorded = 0;
+				if (states[which][part] != states[which][0])
+					uniform = 0;
+			}
+			if (uniform != (resources[which].track.parts == NULL))
+				collapsed = 0;
+		}
+	}
+
+	/* Reports each property over the whole run. */
+	printf("random: %ld barriers, %ld joined, %ld of both aspects, %ld parts without one\n", total, joined, both, unneeded);
+	check("random: the barriers match the slow calculation", agreed != 0);
+	check("random: the boxes do not overlap", apart != 0);
+	check("random: the barriers follow the order of the resources", ordered != 0);
+	check("random: the records match", recorded != 0);
+	check("random: parts are kept only while they differ", collapsed != 0);
+	check("random: the run is not trivial", total > 2000 && joined > 100 && both > 10 && unneeded > 100);
+
+	for (which = 0; which < RANDOM_RESOURCES; which++)
+		webgpu_track_release(&resources[which].track);
+}
+
+/*
+ * Makes the resources of the memory checks used once, then fills the shared
+ * scope with the uses that are entered while memory runs out.
+ */
+static void
+prepare_failing(
+	struct resource *resources)
+{
+	int error;
+	size_t index;
+
+	/* A buffer, and three textures that the second scope uses part by part. */
+	make_buffer(&resources[0]);
+	make_texture(&resources[1], 4U, 4U, 1U);
+	make_texture(&resources[2], 3U, 5U, 2U);
+	make_texture(&resources[3], 2U, 2U, 1U);
+
+	/* The first use of each, whole. */
+	webgpu_scope_clear(scope);
+	error = 0;
+	for (index = 0; index < FAILING_RESOURCES; index++)
+		error |= add(&resources[index], whole_of(&resources[index]), WEBGPU_USE_COPY_DST);
+	error |= enter();
+	assert(error == 0);
+
+	/* The uses that are entered next, part by part for the textures. */
+	webgpu_scope_clear(scope);
+	error = add(&resources[0], whole_of(&resources[0]), WEBGPU_USE_VERTEX);
+	for (index = 0; index < 4U; index++) {
+		error |= add(&resources[1], box((uint32_t)index, 1U, (uint32_t)index, 1U, 1U), WEBGPU_USE_SAMPLED);
+		error |= add(&resources[1], box((uint32_t)index, 1U, (uint32_t)((index + 2U) % 4U), 1U, 1U), WEBGPU_USE_COPY_SRC);
+	}
+	error |= add(&resources[2], box(0U, 1U, 0U, 1U, 1U), WEBGPU_USE_ATTACHMENT);
+	error |= add(&resources[2], box(1U, 1U, 1U, 3U, 3U), WEBGPU_USE_SAMPLED);
+	error |= add(&resources[2], box(2U, 1U, 4U, 1U, 2U), WEBGPU_USE_STORAGE_WRITE);
+	error |= add(&resources[3], box(0U, 1U, 0U, 1U, 1U), WEBGPU_USE_SAMPLED);
+	error |= add(&resources[3], box(0U, 1U, 1U, 1U, 1U), WEBGPU_USE_COPY_SRC);
+	error |= add(&resources[3], box(1U, 1U, 1U, 1U, 1U), WEBGPU_USE_SAMPLED);
+	assert(error == 0);
+}
+
+/* Reads every part's use of the first count resources, one after another. */
+static void
+read_states(
+	const struct resource *resources,
+	size_t count,
+	uint16_t *states)
+{
+	const struct webgpu_shape *shape;
+	uint32_t aspect;
+	uint32_t level;
+	uint32_t layer;
+	size_t index;
+	size_t place;
+
+	/* Each resource by aspect, level and layer. */
+	place = 0;
+	for (index = 0; index < count; index++) {
+		shape = &resources[index].track.shape;
+		for (aspect = 0; aspect < shape->aspects; aspect++) {
+			for (level = 0; level < shape->levels; level++) {
+				for (layer = 0; layer < shape->layers; layer++) {
+					states[place] = state_of(&resources[index], aspect, level, layer);
+					place++;
+				}
+			}
+		}
+	}
+}
+
+/* Reports whether two barrier lists are the same. */
+static int
+same_barriers(
+	const struct wb_vector *one,
+	const struct wb_vector *other)
+{
+	const struct webgpu_barrier *first;
+	const struct webgpu_barrier *second;
+	size_t index;
+
+	/* As many, and each the same. */
+	if (one->count != other->count)
+		return 0;
+	for (index = 0; index < one->count; index++) {
+		first = wb_vector_at(one, index);
+		second = wb_vector_at(other, index);
+		if (first->resource != second->resource || first->before != second->before || first->after != second->after)
+			return 0;
+		if (first->range.base_level != second->range.base_level || first->range.levels != second->range.levels)
+			return 0;
+		if (first->range.base_layer != second->range.base_layer || first->range.layers != second->range.layers)
+			return 0;
+		if (first->range.aspects != second->range.aspects)
+			return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * Fails each allocation of entering a scope in turn: ENOMEM, with the
+ * barriers and the records as they were, and then the same barriers when it
+ * is entered again.
+ */
+static void
+check_enter_memory(void)
+{
+	static struct resource resources[FAILING_RESOURCES];
+	static uint16_t before[128];
+	static uint16_t after[128];
+	static uint16_t expected[128];
+	struct wb_vector listed;
+	struct wb_vector full;
+	struct webgpu_barrier first;
+	size_t index;
+	long chosen;
+	long failed;
+	int restored;
+	int repeated;
+	int error;
+
+	/* What entering lists and records when nothing fails, after a barrier already in the list. */
+	memset(&first, 0, sizeof(first));
+	prepare_failing(resources);
+	wb_vector_init(&full, sizeof(struct webgpu_barrier));
+	error = wb_vector_push(&full, &first);
+	error |= webgpu_scope_enter(scope, track_of, &full);
+	read_states(resources, FAILING_RESOURCES, expected);
+
+	/* By hand: the one already there, then 1, 8, 4 and 3 barriers of the four resources. */
+	check("row 14: entering without failures", error == 0 && full.count == 17U);
+	for (index = 0; index < FAILING_RESOURCES; index++)
+		webgpu_track_release(&resources[index].track);
+
+	/* Fails the first allocation of the call, then the second, until a call makes no more. */
+	restored = 1;
+	repeated = 1;
+	failed = 0;
+	for (chosen = 1; chosen < 100; chosen++) {
+		prepare_failing(resources);
+		read_states(resources, FAILING_RESOURCES, before);
+		wb_vector_init(&listed, sizeof(struct webgpu_barrier));
+		error = wb_vector_push(&listed, &first);
+		assert(error == 0);
+
+		allocation_countdown = chosen;
+		error = webgpu_scope_enter(scope, track_of, &listed);
+		allocation_countdown = 0;
+		if (error != 0) {
+			failed++;
+			read_states(resources, FAILING_RESOURCES, after);
+			if (error != ENOMEM || listed.count != 1U || memcmp(before, after, sizeof(before)) != 0)
+				restored = 0;
+
+			/* The same call again. */
+			error = webgpu_scope_enter(scope, track_of, &listed);
+			read_states(resources, FAILING_RESOURCES, after);
+			if (error != 0 || same_barriers(&listed, &full) == 0 || memcmp(expected, after, sizeof(expected)) != 0)
+				repeated = 0;
+		}
+
+		wb_vector_release(&listed);
+		for (index = 0; index < FAILING_RESOURCES; index++)
+			webgpu_track_release(&resources[index].track);
+		if (error == 0 && chosen > failed)
+			break;
+	}
+
+	/* Three records of parts, and the list growing past 8 and past 16. */
+	check("row 14: each allocation was failed once", failed == 5);
+	check("row 14: a failed entry changes nothing", restored != 0);
+	check("row 14: entering again gives the same barriers", repeated != 0);
+
+	wb_vector_release(&full);
+}
+
+/* Fails each allocation of making a scope and recording in it: ENOMEM, and nothing recorded. */
+static void
+check_add_memory(void)
+{
+	struct resource texture;
+	struct resource buffer;
+	struct webgpu_scope *made;
+	struct webgpu_range part;
+	struct webgpu_conflict conflict;
+	uint32_t count;
+	long chosen;
+	long failed;
+	int held;
+	int error;
+
+	/* The scope itself. */
+	allocation_countdown = 1;
+	error = webgpu_scope_create(&made);
+	allocation_countdown = 0;
+	check("row 14: a scope is not made without memory", error == ENOMEM && made == NULL);
+
+	/* The first use of a part, which needs the table, the array and the parts. */
+	make_texture(&texture, 3U, 3U, 1U);
+	part = box(1U, 1U, 1U, 1U, 1U);
+	held = 1;
+	failed = 0;
+	for (chosen = 1; chosen < 20; chosen++) {
+		error = webgpu_scope_create(&made);
+		assert(error == 0);
+		allocation_countdown = chosen;
+		error = webgpu_scope_add(made, &texture, &texture.track.shape, &part, WEBGPU_USE_SAMPLED, &conflict);
+		allocation_countdown = 0;
+		count = webgpu_scope_count(made);
+		webgpu_scope_free(made);
+		if (error == 0)
+			break;
+
+		failed++;
+		if (error != ENOMEM || count != 0)
+			held = 0;
+	}
+	check("row 14: a use that fails records nothing", held != 0 && failed == 3);
+
+	/* A later partial use of a resource recorded whole, when its parts cannot be made. */
+	make_buffer(&buffer);
+	webgpu_scope_clear(scope);
+	error = add(&texture, whole_of(&texture), WEBGPU_USE_SAMPLED);
+	assert(error == 0);
+	allocation_countdown = 1;
+	error = add(&texture, part, WEBGPU_USE_COPY_SRC);
+	allocation_countdown = 0;
+	check("row 14: a later use without memory", error == ENOMEM);
+	error = enter();
+	check("row 14: what was recorded before stays",
+	      error == 0 && barriers.count == 1U &&
+	      barrier_is(0U, &texture, whole_of(&texture), WEBGPU_USE_NONE, WEBGPU_USE_SAMPLED));
+
+	webgpu_track_release(&texture.track);
+	webgpu_track_release(&buffer.track);
 }
