@@ -1855,6 +1855,8 @@ static const struct css_spaced_color *cascade_spaced_inherited(struct css_engine
 static int cascade_spaced_inherited_same(const struct css_spaced_color *kept, const struct css_spaced_color *list, int first);
 static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
 static void cascade_svg_target(struct css_style *style, const struct css_style *parent, int property);
+static void cascade_text_target_own(const struct css_style *style, struct css_text_target *target);
+static void cascade_text_target(struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length_on(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
@@ -6336,6 +6338,14 @@ css_style_paint_only(
 	mixed.accent_set = kept->accent_set;
 	mixed.caret_color = kept->caret_color;
 	mixed.caret_set = kept->caret_set;
+	mixed.text_target.text_fill_color = kept->text_target.text_fill_color;
+	mixed.text_target.text_fill_set = kept->text_target.text_fill_set;
+	mixed.text_target.text_stroke_color = kept->text_target.text_stroke_color;
+	mixed.text_target.text_stroke_set = kept->text_target.text_stroke_set;
+	mixed.text_target.accent_color = kept->text_target.accent_color;
+	mixed.text_target.accent_set = kept->text_target.accent_set;
+	mixed.text_target.caret_color = kept->text_target.caret_color;
+	mixed.text_target.caret_set = kept->text_target.caret_set;
 	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
 	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
@@ -6527,6 +6537,7 @@ cascade_svg_target_own(
 	target->stroke_opacity = style->stroke_opacity;
 	target->stroke_width = style->stroke_width;
 	target->stroke_miterlimit = style->stroke_miterlimit;
+	target->stroke_dashoffset = style->stroke_dashoffset;
 }
 
 /*
@@ -6564,6 +6575,83 @@ cascade_svg_target(
 		break;
 	case CSS_PROP_STROKE_MITERLIMIT:
 		style->svg_target.stroke_miterlimit = from->stroke_miterlimit;
+		break;
+	case CSS_PROP_STROKE_DASHOFFSET:
+		style->svg_target.stroke_dashoffset = from->stroke_dashoffset;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * A style's own values of the inherited text properties a transition moves, but for the font's weight, the line height, the
+ * indent and the spacings (the declarations set theirs), as what their transitions go to.
+ */
+static void
+cascade_text_target_own(
+	const struct css_style *style,
+	struct css_text_target *target)
+{
+	target->text_underline_offset = style->text_underline_offset;
+	target->tab_size = style->tab_size;
+	target->font_stretch = style->font_stretch;
+	target->border_spacing[0] = style->border_spacing[0];
+	target->border_spacing[1] = style->border_spacing[1];
+	target->caret_color = style->caret_color;
+	target->caret_set = style->caret_set;
+	target->accent_color = style->accent_color;
+	target->accent_set = style->accent_set;
+	target->text_fill_color = style->text_fill_color;
+	target->text_fill_set = style->text_fill_set;
+	target->text_stroke_color = style->text_stroke_color;
+	target->text_stroke_set = style->text_stroke_set;
+}
+
+/*
+ * Sets what the transitions of a property the cascade just gave a value go to, when it is one of cascade_text_target_own's:
+ * the parent's, when it took the parent's value (parent given), or else the value the style has now.
+ */
+static void
+cascade_text_target(
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	struct css_text_target own;
+	const struct css_text_target *from;
+
+	cascade_text_target_own(style, &own);
+	from = parent != NULL ? &parent->text_target : &own;
+	switch (property) {
+	case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+		style->text_target.text_underline_offset = from->text_underline_offset;
+		break;
+	case CSS_PROP_TAB_SIZE:
+		style->text_target.tab_size = from->tab_size;
+		break;
+	case CSS_PROP_FONT_STRETCH:
+		style->text_target.font_stretch = from->font_stretch;
+		break;
+	case CSS_PROP_BORDER_SPACING_X:
+	case CSS_PROP_BORDER_SPACING_Y:
+		style->text_target.border_spacing[property - CSS_PROP_BORDER_SPACING_X] = from->border_spacing[property - CSS_PROP_BORDER_SPACING_X];
+		break;
+	case CSS_PROP_CARET_COLOR:
+		style->text_target.caret_color = from->caret_color;
+		style->text_target.caret_set = from->caret_set;
+		break;
+	case CSS_PROP_ACCENT_COLOR:
+		style->text_target.accent_color = from->accent_color;
+		style->text_target.accent_set = from->accent_set;
+		break;
+	case CSS_PROP_TEXT_FILL_COLOR:
+		style->text_target.text_fill_color = from->text_fill_color;
+		style->text_target.text_fill_set = from->text_fill_set;
+		break;
+	case CSS_PROP_TEXT_STROKE_COLOR:
+		style->text_target.text_stroke_color = from->text_stroke_color;
+		style->text_target.text_stroke_set = from->text_stroke_set;
 		break;
 	default:
 		break;
@@ -8080,6 +8168,12 @@ cascade_zoom_scale_inherited(
 		style->tab_size.value *= factor;
 	style->border_spacing[0] *= factor;
 	style->border_spacing[1] *= factor;
+	if (style->text_target.text_underline_offset.unit == CSS_UNIT_PX)
+		style->text_target.text_underline_offset.value *= factor;
+	if (style->text_target.tab_size.unit == CSS_UNIT_PX)
+		style->text_target.tab_size.value *= factor;
+	style->text_target.border_spacing[0] *= factor;
+	style->text_target.border_spacing[1] *= factor;
 	for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
 		style->text_shadows[shadow].x *= factor;
 		style->text_shadows[shadow].y *= factor;
@@ -9702,6 +9796,7 @@ css_initial_style(
 	style->widows_target = 2;
 	style->tab_size.unit = CSS_UNIT_NUMBER;
 	style->tab_size.value = 8.0f;
+	cascade_text_target_own(style, &style->text_target);
 	style->auto_row_count = 1;
 	style->auto_rows = &css_intern_auto_track;
 
@@ -25510,15 +25605,26 @@ cascade_apply(
 					if (style->text_target.word_spacing.unit == CSS_UNIT_PX)
 						style->text_target.word_spacing.value *= engine->work.zoom_rel;
 				}
-				if (property == CSS_PROP_TEXT_UNDERLINE_OFFSET &&
-				    style->text_underline_offset.unit == CSS_UNIT_PX)
-					style->text_underline_offset.value *= engine->work.zoom_rel;
-				if (property == CSS_PROP_TAB_SIZE && style->tab_size.unit == CSS_UNIT_PX)
-					style->tab_size.value *= engine->work.zoom_rel;
-				if (property == CSS_PROP_BORDER_SPACING_X)
+				if (property == CSS_PROP_TEXT_UNDERLINE_OFFSET) {
+					if (style->text_underline_offset.unit == CSS_UNIT_PX)
+						style->text_underline_offset.value *= engine->work.zoom_rel;
+					if (style->text_target.text_underline_offset.unit == CSS_UNIT_PX)
+						style->text_target.text_underline_offset.value *= engine->work.zoom_rel;
+				}
+				if (property == CSS_PROP_TAB_SIZE) {
+					if (style->tab_size.unit == CSS_UNIT_PX)
+						style->tab_size.value *= engine->work.zoom_rel;
+					if (style->text_target.tab_size.unit == CSS_UNIT_PX)
+						style->text_target.tab_size.value *= engine->work.zoom_rel;
+				}
+				if (property == CSS_PROP_BORDER_SPACING_X) {
 					style->border_spacing[0] *= engine->work.zoom_rel;
-				if (property == CSS_PROP_BORDER_SPACING_Y)
+					style->text_target.border_spacing[0] *= engine->work.zoom_rel;
+				}
+				if (property == CSS_PROP_BORDER_SPACING_Y) {
 					style->border_spacing[1] *= engine->work.zoom_rel;
+					style->text_target.border_spacing[1] *= engine->work.zoom_rel;
+				}
 			}
 			if (parent != NULL && engine->work.zoom_rel != 1.0f && value->kind == CSS_VALUE_INHERIT) {
 				if (property == CSS_PROP_WIDTH && style->width.unit == CSS_UNIT_PX)
@@ -26761,6 +26867,7 @@ cascade_apply(
 		break;
 	}
 	cascade_svg_target(style, NULL, property);
+	cascade_text_target(style, NULL, property);
 }
 
 /*
@@ -27815,6 +27922,7 @@ cascade_inherit(
 		break;
 	}
 	cascade_svg_target(style, parent, property);
+	cascade_text_target(style, parent, property);
 }
 
 /* Resolves a declared stroke-dasharray list into computed lengths kept on the engine. */
@@ -31656,6 +31764,7 @@ cascade_animation_others(
 			cascade_lock_leave(engine);
 			if (mixed) {
 				cascade_svg_target(style, NULL, group);
+				cascade_text_target(style, NULL, group);
 				cascade_svg_side_taken(style, cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways));
 				continue;
 			}
@@ -31671,6 +31780,7 @@ cascade_animation_others(
 				if (composite != 0) {
 					cascade_animation_compose(engine, group, &work[0], style);
 					cascade_svg_target(style, NULL, group);
+					cascade_text_target(style, NULL, group);
 				}
 			}
 		}

@@ -2034,6 +2034,7 @@ struct css_svg_target {
 	float stroke_opacity;
 	struct css_length stroke_width;
 	float stroke_miterlimit;
+	struct css_length stroke_dashoffset;
 };
 
 /*
@@ -2046,6 +2047,18 @@ struct css_text_target {
 	struct css_length text_indent;
 	struct css_length letter_spacing;
 	struct css_length word_spacing;
+	struct css_length text_underline_offset;
+	struct css_length tab_size;
+	float font_stretch;
+	float border_spacing[2];
+	uint32_t caret_color;
+	uint32_t accent_color;
+	uint32_t text_fill_color;
+	uint32_t text_stroke_color;
+	int caret_set;
+	int accent_set;
+	int text_fill_set;
+	int text_stroke_set;
 };
 
 /*
@@ -2952,6 +2965,7 @@ int css_shape_canonical(const struct vm_string *name, const struct vm_string *va
 int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_path_data_compatible(const char *a, const char *b);
+int css_offset_path_data_same(const char *a, const char *b);
 int css_offset_path_data_mix(const char *a, const char *b, float share, char **out, size_t *out_length);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);

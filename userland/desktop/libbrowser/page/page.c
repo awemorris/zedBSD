@@ -6259,7 +6259,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	86U
+#define PAGE_TRANSITION_ALL	105U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -6394,7 +6394,10 @@ page_transition_cache_of(
 		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
 		"flood-color", "flood-opacity", "lighting-color", "column-count", "flex-grow", "flex-shrink", "flex-basis", "order", "orphans",
 		"widows", "shape-margin", "clip", "backdrop-filter", "column-width", "display", "float", "clear", "position", "overflow-x",
-		"overflow-y", "overlay"
+		"overflow-y", "overlay", "text-underline-offset", "text-decoration-thickness", "stroke-dashoffset", "tab-size", "font-stretch",
+		"aspect-ratio", "border-spacing", "column-rule-width", "vertical-align", "caret-color", "accent-color", "-webkit-text-fill-color",
+		"-webkit-text-stroke-color", "column-rule-color", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
+		"offset-position"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -6580,7 +6583,9 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "background", "background-color background-image background-repeat background-attachment background-position-x "
 	    "background-position-y background-size background-origin background-clip" },
 	{ "background-position", "background-position-x background-position-y" },
-	{ "font", "font-style font-weight font-size line-height font-family" },
+	{ "font", "font-style font-weight font-size line-height font-family font-stretch" },
+	{ "offset", "offset-position offset-path offset-distance offset-rotate offset-anchor" },
+	{ "column-rule", "column-rule-width column-rule-style column-rule-color" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
 	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
 	{ "text-wrap", "text-wrap-mode text-wrap-style" },
