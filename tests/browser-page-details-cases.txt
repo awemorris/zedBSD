@@ -217,3 +217,8 @@ $('c0').style.transform = 'rotateY(180deg)'; t(at(0)); $('c0').style.transform =
 @@ preserve-3d-contains
 <div style="transform-style:preserve-3d;margin:20px;height:5px;width:50px"><div id=c style="position:fixed;top:0;left:0">x</div></div><div style="transform-style:flat;margin:20px;height:5px"><div id=d style="position:fixed;top:0;left:0">x</div></div><div style="backface-visibility:hidden;margin:20px;height:5px"><div id=e style="position:fixed;top:0;left:0">x</div></div><script>t(['c','d','e'].map(function(i){var r=$(i).getBoundingClientRect();return r.x+','+r.y}).join(' '))</script>
 = 20,20 0,0 0,0
+@@ svg-pointer-values
+<svg width=300 height=120 style="display:block"><rect id=b width=300 height=50 /><rect id=n x=0 width=30 height=30 fill=none pointer-events=all /><rect id=f x=40 width=30 height=30 fill=none style="pointer-events:fill" /><rect id=s x=80 y=5 width=30 height=30 stroke=red stroke-width=10 pointer-events=stroke /><rect id=v x=120 width=30 height=30 fill=none pointer-events=visible /><rect id=o x=160 width=30 height=30 fill=none pointer-events=visiblePainted /></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
+= n f b s v b
+= all fill visiblepainted auto

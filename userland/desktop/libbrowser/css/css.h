@@ -832,6 +832,21 @@ enum css_cursor {
 	CSS_CURSOR_ZOOM_OUT
 };
 
+/* The keywords of pointer-events: only none keeps a box from the pointer, the others say which paints of an SVG shape take it. */
+enum css_pointer {
+	CSS_POINTER_AUTO,
+	CSS_POINTER_NONE,
+	CSS_POINTER_VISIBLE_PAINTED,
+	CSS_POINTER_VISIBLE_FILL,
+	CSS_POINTER_VISIBLE_STROKE,
+	CSS_POINTER_VISIBLE,
+	CSS_POINTER_PAINTED,
+	CSS_POINTER_FILL,
+	CSS_POINTER_STROKE,
+	CSS_POINTER_ALL,
+	CSS_POINTER_BOUNDING_BOX
+};
+
 /* The keywords of user-select (the computed value: a selection leaves out only what is none and is not edited, and takes auto as it takes text). */
 enum css_user_select {
 	CSS_USER_SELECT_AUTO,
@@ -2720,7 +2735,7 @@ struct css_style {
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
 	const struct css_cursor_images *cursor_images;
-	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
+	/* pointer-events (css_pointer; inherited): a box of none is not the target of the pointer. */
 	int pointer_events;
 	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
 	int user_select;

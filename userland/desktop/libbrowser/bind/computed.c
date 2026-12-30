@@ -1000,7 +1000,9 @@ static const char *const computed_floats[] = { "none", "left", "right", "both" }
 static const char *const computed_visibilities[] = { "visible", "hidden", "collapse" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
-static const char *const computed_pointer_events[] = { "auto", "none" };
+static const char *const computed_pointer_events[] = {
+	"auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible", "painted", "fill", "stroke", "all", "bounding-box"
+};
 
 /* The names of user-select, by its computed number (css_user_select). */
 static const char *const computed_user_selects[] = { "auto", "text", "none", "all" };
@@ -5844,7 +5846,7 @@ computed_write_keyword(
 			error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
 		break;
 	case COMPUTED_POINTER_EVENTS:
-		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
+		error = computed_name(computed_pointer_events, sizeof(computed_pointer_events) / sizeof(computed_pointer_events[0]), style->pointer_events, out);
 		break;
 	case COMPUTED_USER_SELECT:
 		error = computed_name(computed_user_selects, 4, style->user_select, out);
