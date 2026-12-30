@@ -66,10 +66,10 @@ void kl_system_network_get_state(const struct kl_system *system, struct kl_netwo
 void kl_system_power_get_state(const struct kl_system *system, struct kl_power_state *state) { (void)system; memset(state, 0, sizeof(*state)); state->source = KL_POWER_SOURCE_AC; state->percent = 100; }
 int kl_system_notify(struct kl_system *system, const struct kl_notification *notification, uint32_t *request) { (void)system; (void)notification; (void)request; return 0; }
 int kl_system_take_notify_event(struct kl_system *system, struct kl_notify_event *event) { (void)system; (void)event; return 0; }
-struct kl_settings *kl_settings_open(struct wl_display *display, const char *app) { (void)display; (void)app; return NULL; }
+struct kl_settings *kl_settings_open(struct wl_display *display, const char *app) { static char one; (void)display; (void)app; return (struct kl_settings *)&one; }
 void kl_settings_close(struct kl_settings *settings) { (void)settings; }
 int kl_settings_dispatch(struct kl_settings *settings) { (void)settings; return 0; }
-int kl_settings_get_int(const struct kl_settings *settings, const char *key, int fallback) { (void)settings; (void)key; return fallback; }
+int kl_settings_get_int(const struct kl_settings *settings, const char *key, int fallback) { const char *language = getenv("CLOUD_RUN_LANG"); (void)settings; if (language != NULL && strcmp(key, "ui.language") == 0) return atoi(language); return fallback; }
 STUB
 
 KEILAND="$ROOT/userland/desktop/libkeiland"
@@ -81,6 +81,11 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-rec
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/connection.o"
 "$CC" $FLAGS -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" -c "$ONLINE/control.c" -o "$OUT/control.o"
 "$CC" $FLAGS -D_GNU_SOURCE -c "$ONLINE/keep.c" -o "$OUT/keep.o"
+
+# The translations, read from the catalog of this tree.
+mkdir -p "$OUT/data/keiland/locale/ja"
+cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/"
+"$CC" $FLAGS -D_GNU_SOURCE -DKEILAND_DATADIR="\"$OUT/data\"" -c "$KEILAND/translate.c" -o "$OUT/translate.o"
 "$CC" $FLAGS -Dmain=cloudsync_main -c "$CLOUD/main.c" -o "$OUT/main.o"
 
 "$CC" $FLAGS -pthread \
@@ -98,7 +103,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-rec
 	"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
 	"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \
 	"$ROOT/userland/desktop/mediastorage/json.c" \
-	"$KEILAND/online-account/online-account.c" "$OUT/connection.o" \
+	"$KEILAND/online-account/online-account.c" "$OUT/connection.o" "$OUT/translate.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix.o" \
 	"$OUT/daemon-host-stubs.c" \

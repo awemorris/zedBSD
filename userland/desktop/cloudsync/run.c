@@ -37,6 +37,8 @@
 #include "userland/base/libuserfs/userfs.h"
 
 #include <keiland/keiland_online_account.h>
+#include <keiland/keiland_settings.h>
+#include <keiland/keiland_tr.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -65,8 +67,8 @@
 #define RUN_SPACE_BLOCK		4096ULL
 #define RUN_SPACE_NODES		1000000ULL
 
-/* " から戻したファイル": the end of the folder the store's strays are copied into. */
-#define RUN_RESCUE_END		" \xe3\x81\x8b\xe3\x82\x89\xe6\x88\xbb\xe3\x81\x97\xe3\x81\x9f\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab"
+/* The table's key of the folder the store's strays are copied into, once made. */
+#define RUN_RESCUE_KEY		"k/rescue"
 
 /*
  * One account that has begun.  It is in the list from cl_run_begin until
@@ -100,6 +102,7 @@ struct cl_run {
 	struct cl_store *store;
 	struct cl_fetch *fetch;
 	char mount_path[PATH_MAX];		/* guarded by run_lock; "" until chosen */
+	char rescue[PATH_MAX];			/* where the store's strays go; fixed once the store is open */
 	char boot[RUN_BOOT_BYTES + 1U];		/* the store keeps this pointer while it is open */
 	int ready;				/* guarded by run_lock: MOUNTS tells of it */
 
@@ -149,6 +152,8 @@ static const char *run_boot_locked(void);
 static int run_boot_read(const char *path, char value[RUN_BOOT_BYTES + 1U]);
 static void run_boot_random(char value[RUN_BOOT_BYTES + 1U]);
 static int run_rescue_folder(const struct cl_run *run, char *path, size_t room);
+static void run_rescue_name(const struct cl_run *run, char *name, size_t room);
+static void run_rescue_strays(struct cl_run *run);
 static void *run_watch(void *argument);
 static void *run_send(void *argument);
 static void run_send_wake(struct cl_run *run, size_t *waiting, size_t *blocked, int64_t *woke, int *pending);
@@ -668,7 +673,6 @@ run_assemble_parts(
 	struct cl_fetch_options fetch_options;
 	struct ol_db *db;
 	const char *directory;
-	char rescue[PATH_MAX];
 	int error;
 
 	db = ol_worker_db(run->worker);
@@ -706,7 +710,7 @@ run_assemble_parts(
 		return error;
 
 	/* The store, and what a daemon before left in it. */
-	error = run_rescue_folder(run, rescue, sizeof(rescue));
+	error = run_rescue_folder(run, run->rescue, sizeof(run->rescue));
 	if (error != 0)
 		return error;
 	(void)pthread_mutex_lock(&place_lock);
@@ -715,7 +719,7 @@ run_assemble_parts(
 	memset(&store_options, 0, sizeof(store_options));
 	store_options.db = db;
 	store_options.directory = directory;
-	store_options.rescue = rescue;
+	store_options.rescue = run->rescue;
 	store_options.boot = run->boot;
 	store_options.damaged = run->damaged;
 	cl_mount_store_options(run->account, &store_options);
@@ -1310,7 +1314,11 @@ run_boot_random(
 	value[RUN_BOOT_BYTES] = '\0';
 }
 
-/* Names the folder in Documents where the store's strays are copied. */
+/*
+ * The folder the store's strays go into: the one made before, kept in the
+ * table so that a later change of language uses it again, else
+ * ~/Documents/<the name in the screen's language>.
+ */
 static int
 run_rescue_folder(
 	const struct cl_run *run,
@@ -1318,29 +1326,113 @@ run_rescue_folder(
 	size_t room)
 {
 	const char *home;
-	const char *name;
-	char documents[PATH_MAX];
+	char name[NAME_MAX + 1U];
+	void *value;
+	size_t length;
 	int written;
-	int status;
+	int error;
 
+	/* The folder made before. */
+	value = NULL;
+	length = 0U;
+	error = ol_db_get(ol_worker_db(run->worker), RUN_RESCUE_KEY, &value, &length);
+	if (error != 0 && error != ENOENT)
+		return error;
+	if (error == 0 && length > 1U && length < room && ((const char *)value)[0] == '/') {
+		memcpy(path, value, length);
+		path[length] = '\0';
+		free(value);
+		return 0;
+	}
+	free(value);
+
+	/* A new name, not made until there is something to put in it. */
 	home = getenv("HOME");
 	if (home == NULL || home[0] != '/')
 		return EINVAL;
-
-	/* The store makes the folder itself; its parent must be there. */
-	(void)snprintf(documents, sizeof(documents), "%s/Documents", home);
-	status = mkdir(documents, 0700);
-	if (status != 0 && errno != EEXIST)
-		return errno;
-	name = "OneDrive";
-	if (run->service == KL_ONLINE_SERVICE_GOOGLE)
-		name = "Google Drive";
-	written = snprintf(path, room, "%s/%s%s", documents, name, RUN_RESCUE_END);
+	run_rescue_name(run, name, sizeof(name));
+	written = snprintf(path, room, "%s/Documents/%s", home, name);
 	if (written < 0 || (size_t)written >= room)
 		return ENAMETOOLONG;
 
 	/* Succeeded: the folder's name. */
 	return 0;
+}
+
+/* "<service> Recovered Files" in the language the screen shows. */
+static void
+run_rescue_name(
+	const struct cl_run *run,
+	char *name,
+	size_t room)
+{
+	struct kl_settings *settings;
+	const char *language;
+	const char *service;
+	int setting;
+
+	service = "OneDrive";
+	if (run->service == KL_ONLINE_SERVICE_GOOGLE)
+		service = "Google Drive";
+
+	/* The desktop's language; English when it cannot be read. */
+	setting = 0;
+	settings = kl_settings_open(NULL, "cloudsync");
+	if (settings != NULL) {
+		setting = kl_settings_get_int(settings, "ui.language", 0);
+		kl_settings_close(settings);
+	}
+	language = kl_tr_language_code(setting);
+	if (language == NULL)
+		language = "en";
+
+	/* The catalogs are the process's: one thread at a time, and closed after. */
+	(void)pthread_mutex_lock(&place_lock);
+	(void)kl_tr_open("cloudsync", language);
+	(void)kl_tr_format(name, room, kl_tr("{1} Recovered Files"), service, (const char *)NULL);
+	kl_tr_close();
+	(void)pthread_mutex_unlock(&place_lock);
+}
+
+/*
+ * Copies the files an earlier daemon left without a record into the rescue
+ * folder; with none, nothing is made.  On the sending thread.
+ */
+static void
+run_rescue_strays(
+	struct cl_run *run)
+{
+	char documents[PATH_MAX];
+	char *slash;
+	uint64_t file;
+	uint64_t size;
+	size_t at;
+	unsigned moved;
+	int status;
+	int error;
+
+	/* Nothing to restore: nothing made. */
+	at = 0U;
+	error = cl_store_strays(run->store, &at, &file, &size);
+	if (error != 0)
+		return;
+
+	/* The folder's parent (the store makes the folder itself), then its name kept. */
+	(void)snprintf(documents, sizeof(documents), "%s", run->rescue);
+	slash = strrchr(documents, '/');
+	if (slash != NULL && slash != documents) {
+		*slash = '\0';
+		status = mkdir(documents, 0700);
+		if (status != 0 && errno != EEXIST)
+			return;
+	}
+	error = run_commit_text(ol_worker_db(run->worker), RUN_RESCUE_KEY, run->rescue);
+	if (error != 0)
+		return;
+
+	/* What could not be copied stays where it is. */
+	moved = 0U;
+	(void)cl_store_rescue(run->store, run->send_line.cancel, &moved);
 }
 
 /* Takes the table's commits into the tree until the account stops. */
@@ -1371,7 +1463,6 @@ run_send(
 	int64_t next_time;
 	int64_t woke;
 	int64_t wait;
-	unsigned moved;
 	int stopping;
 	int paused;
 	int again;
@@ -1380,8 +1471,7 @@ run_send(
 
 	run = argument;
 	cl_engine_set_line(&run->send_line);
-	moved = 0U;
-	(void)cl_store_rescue(run->store, run->send_line.cancel, &moved);
+	run_rescue_strays(run);
 	ol_queue_counts(ol_worker_queue(run->worker), &waiting, &blocked);
 	woke = 0;
 	pending = 0;

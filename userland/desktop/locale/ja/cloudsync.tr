@@ -1,0 +1,3 @@
+# The cloud storage daemon's texts in Japanese (domain cloudsync).
+# userland/desktop/cloudsync/run.c
+msg	{1} Recovered Files	{1} から戻したファイル

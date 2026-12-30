@@ -399,6 +399,12 @@ the daemon's own thread for the account runs the rounds that read the service's
 changes.  Every thread that calls the service has its own connection and
 cancel.
 
+A file a daemon before left without a record is copied into
+`~/Documents/<service> Recovered Files`, named in the screen's language (domain
+`cloudsync`); the name is kept in the table (`k/rescue`), so a later change of
+language uses the same folder, and nothing is made while there is nothing to
+restore.
+
 Ending an account (the daemon stops, the account is removed or broken) first
 takes it from the queue's and the commands' reach, cancels its calls, stops the
 threads and the transfers, and only then frees the mount, the session, the
