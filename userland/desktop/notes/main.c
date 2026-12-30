@@ -1378,6 +1378,10 @@ app_state(
 	if (app->clean_path[0] != '\0')
 		state->can_open_clean = 1;
 
+	/* The next words' font and size, by which the toolbar keeps the Text tool's room with every tool. */
+	state->font_label = app_font_label(app->text_font);
+	state->text_size = app->text_size;
+
 	/* A line of text chosen: its words in the box unless they cannot change, its font and size. */
 	if (app->selected != MAIN_NONE && app->selected_kind == PDF_EDIT_TEXT) {
 		state->text_selected = 1;
