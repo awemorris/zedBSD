@@ -38,6 +38,11 @@
 #define EGL_DISPLAY_EXTENSIONS_STRING \
 	"EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context"
 
+/* The name libGLESv2 is opened by (eglGetProcAddress); a build under another name of the library sets it. */
+#ifndef ZEGL_GLES_LIBRARY
+#define ZEGL_GLES_LIBRARY	"libGLESv2.so"
+#endif
+
 /* The number of the surfaceless platform (EGL_MESA_platform_surfaceless). */
 #define ZEGL_PLATFORM_SURFACELESS_MESA	0x31DD
 
@@ -1333,7 +1338,7 @@ eglGetProcAddress(
 
 	/* Then in libGLESv2 itself: a program may have it only as a library of its own. */
 	if (egl_gles == NULL)
-		egl_gles = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
+		egl_gles = dlopen(ZEGL_GLES_LIBRARY, RTLD_NOW | RTLD_LOCAL);
 	if (egl_gles == NULL)
 		return NULL;
 	address = dlsym(egl_gles, procname);

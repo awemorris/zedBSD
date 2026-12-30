@@ -75,16 +75,28 @@ zegl_vulkan_open(
 	VkPhysicalDeviceFeatures available;
 	const char *extensions[3];
 	const char *device_extension;
+	uint32_t extension_count;
+	uint32_t device_extension_count;
 	float priority;
 	uint32_t count;
 	uint32_t family_count;
 	uint32_t family;
 	VkResult result;
 
-	/* The instance, with the surface extensions of both window platforms. */
+	/*
+	 * The instance, with the surface extensions of both window platforms
+	 * and the swapchain of the device; a surfaceless display shows nothing
+	 * and asks for neither.
+	 */
 	extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
 	extensions[1] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
 	extensions[2] = VK_KHR_DISPLAY_EXTENSION_NAME;
+	extension_count = 3U;
+	device_extension_count = 1U;
+	if (display->platform == ZEGL_PLATFORM_SURFACELESS) {
+		extension_count = 0U;
+		device_extension_count = 0U;
+	}
 	memset(&application, 0, sizeof(application));
 	application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 	application.pApplicationName = ZEDBSD_OS_NAME " EGL";
@@ -92,7 +104,7 @@ zegl_vulkan_open(
 	memset(&instance, 0, sizeof(instance));
 	instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance.pApplicationInfo = &application;
-	instance.enabledExtensionCount = 3U;
+	instance.enabledExtensionCount = extension_count;
 	instance.ppEnabledExtensionNames = extensions;
 	result = vkCreateInstance(&instance, NULL, &display->instance);
 	if (result != VK_SUCCESS)
@@ -169,7 +181,7 @@ zegl_vulkan_open(
 	/* Whether it offers OpenGL ES 3.1 (compute, storage images, and its minimums). */
 	display->es31 = vulkan_es31(display->physical, &families[family], &display->features, display->volume_and_array);
 
-	/* The device with one queue of that family, the swapchain extension and those features. */
+	/* The device with one queue of that family, the swapchain extension (for a display that shows) and those features. */
 	priority = 1.0f;
 	memset(&queue, 0, sizeof(queue));
 	queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -181,7 +193,7 @@ zegl_vulkan_open(
 	device.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	device.queueCreateInfoCount = 1U;
 	device.pQueueCreateInfos = &queue;
-	device.enabledExtensionCount = 1U;
+	device.enabledExtensionCount = device_extension_count;
 	device.ppEnabledExtensionNames = &device_extension;
 	device.pEnabledFeatures = &display->features;
 	result = vkCreateDevice(display->physical, &device, NULL, &display->device);
