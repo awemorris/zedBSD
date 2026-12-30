@@ -71,8 +71,7 @@ static uint8_t *content;
 static uint8_t *back;
 static char file_path[PATH_ROOM];
 
-static int session_start(struct server *server, struct link *link, const char *const *server_options,
-    const struct smb_client_options *options, uint32_t *tree);
+static int session_start(struct server *server, struct link *link, const char *const *server_options, const struct smb_client_options *options, uint32_t *tree);
 static void session_end(struct server *server, struct link *link);
 static const char *scratch_name(const char *name);
 static void file_make(const char *name, const uint8_t *bytes, size_t size);
@@ -82,8 +81,7 @@ static int close_ask(struct link *link, const struct smb_handle *handle, struct 
 static int read_ask(struct link *link, const struct smb_handle *handle, uint64_t offset, size_t size, struct smb_client_reply *reply);
 static int write_ask(struct link *link, const struct smb_handle *handle, uint64_t offset, const uint8_t *bytes, size_t size, struct smb_client_reply *reply);
 static int set_ask(struct link *link, const struct smb_handle *handle, const struct smb_change *change, struct smb_client_reply *reply);
-static int transact_ask(struct link *link, const struct smb_handle *handle, const uint8_t *bytes, size_t size, size_t answer_max,
-    struct smb_client_reply *reply);
+static int transact_ask(struct link *link, const struct smb_handle *handle, const uint8_t *bytes, size_t size, size_t answer_max, struct smb_client_reply *reply);
 static int echo_ok(struct link *link);
 static void transfer(struct link *link, const struct smb_handle *handle, int writing, size_t total, size_t concurrent, size_t *peak);
 static void settle(struct link *link);

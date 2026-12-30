@@ -49,8 +49,7 @@ static int output_reserve(struct smb_client *client, size_t size);
 static void frame_drop(struct smb_client *client);
 static void frame_open(struct smb_client *client);
 static void message_take(struct smb_client *client);
-static void reply_fill(struct smb_client *client, struct smb_group *group, const struct smb_pending *answered,
-    const struct smb_header *header, const uint8_t *message, size_t size);
+static void reply_fill(struct smb_client *client, struct smb_group *group, const struct smb_pending *answered, const struct smb_header *header, const uint8_t *message, size_t size);
 static void group_end(struct smb_client *client, struct smb_group *group);
 static struct smb_group *group_find(struct smb_client *client, uint32_t id);
 static void group_cancel(struct smb_client *client, struct smb_group *group);
@@ -704,9 +703,13 @@ smb_engine_cancel(
 	at = SMB_LENGTH_SIZE;
 	if (pending->sealed)
 		at += SMB_TRANSFORM_SIZE;
+
+	/* Room for it behind what is still unsent. */
 	error = output_reserve(client, at + length);
 	if (error != 0)
 		return error;
+
+	/* Where the frame and the message start. */
 	frame = client->output + client->output_end + SMB_LENGTH_SIZE;
 	message = client->output + client->output_end + at;
 	memset(message, 0, length);
@@ -723,6 +726,7 @@ smb_engine_cancel(
 		header.tree = client->groups[pending->group].tree;
 	}
 
+	/* The header, then the body of a CANCEL. */
 	smb_header_write(message, &header);
 	smb_put16(message + SMB_HEADER_SIZE, (uint16_t)CANCEL_BODY);
 
@@ -1305,6 +1309,8 @@ reply_fill(
 		error = smb_session_answer(client, group, header, message, size);
 		if (client->state != SMB_STATE_FAILED && error != 0)
 			group->reply.error = error;
+
+		/* The part is taken. */
 		return;
 	}
 
@@ -1313,6 +1319,8 @@ reply_fill(
 	error = smb_file_answer(client, group, answered, message, size, &status);
 	if (group->reply.status == 0U)
 		group->reply.status = status;
+
+	/* An answer framed well whose fields are not fails this request only. */
 	if (error != 0 && group->reply.error == 0)
 		group->reply.error = error;
 }
@@ -1353,6 +1361,7 @@ group_end(
 		}
 	}
 
+	/* The place is free for the next request. */
 	group->used = 0;
 	client->group_count--;
 }
@@ -1403,8 +1412,12 @@ group_cancel(
 		pending = &client->pending[index];
 		if (!pending->used || pending->group != place)
 			continue;
+
+		/* One the server answered with an interim answer. */
 		if (pending->async_id != 0U)
 			later = pending;
+
+		/* The first one not yet answered. */
 		if (pending->part == group->done)
 			current = pending;
 	}
@@ -1412,6 +1425,8 @@ group_cancel(
 	/* The pending one goes first. */
 	if (later != NULL)
 		current = later;
+
+	/* Nothing of it is on its way. */
 	if (current == NULL)
 		return;
 

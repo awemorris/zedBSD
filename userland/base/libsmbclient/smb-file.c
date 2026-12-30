@@ -80,11 +80,9 @@ static int io_length(const struct smb_client *client, uint32_t server_max, size_
 static void info_read(const uint8_t *body, struct smb_info *info);
 static int create_answer(struct smb_group *group, const uint8_t *message, size_t size);
 static int close_answer(struct smb_group *group, const uint8_t *message, size_t size);
-static int read_answer(struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size,
-    uint32_t *status);
+static int read_answer(struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size, uint32_t *status);
 static int write_answer(struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size);
-static int ioctl_answer(struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size,
-    uint32_t *status);
+static int ioctl_answer(struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size, uint32_t *status);
 
 /*
  * Opens a file or a folder of a tree.
@@ -117,11 +115,15 @@ smb_client_create(
 	if (path == NULL || id == NULL)
 		return EINVAL;
 
-	/* Reading, writing or both; a folder is only read. */
+	/* Reading, writing or both must be asked for. */
 	if ((flags & (SMB_OPEN_READ | SMB_OPEN_WRITE)) == 0U)
 		return EINVAL;
+
+	/* No flag but these is known. */
 	if ((flags & ~(SMB_OPEN_READ | SMB_OPEN_WRITE | SMB_OPEN_NEW | SMB_OPEN_FOLDER)) != 0U)
 		return EINVAL;
+
+	/* A folder is only read. */
 	if ((flags & SMB_OPEN_FOLDER) != 0U && (flags & SMB_OPEN_WRITE) != 0U)
 		return EINVAL;
 
@@ -133,10 +135,12 @@ smb_client_create(
 	if (path[0] == '\0' && ((flags & SMB_OPEN_FOLDER) == 0U || (flags & SMB_OPEN_NEW) != 0U))
 		return EINVAL;
 
-	/* Only a ready connection takes requests, in a tree that is connected. */
+	/* Only a ready connection takes requests. */
 	error = smb_engine_ready(client);
 	if (error != 0)
 		return error;
+
+	/* Only in a tree that is connected. */
 	connected = smb_engine_tree(client, tree);
 	if (connected == NULL)
 		return EINVAL;
@@ -145,6 +149,8 @@ smb_client_create(
 	access = 0U;
 	if ((flags & SMB_OPEN_READ) != 0U)
 		access |= ACCESS_READ;
+
+	/* The rights of writing come on top of those of reading. */
 	if ((flags & SMB_OPEN_WRITE) != 0U)
 		access |= ACCESS_WRITE;
 
@@ -152,6 +158,8 @@ smb_client_create(
 	options = OPTION_FILE;
 	if ((flags & SMB_OPEN_FOLDER) != 0U)
 		options = OPTION_FOLDER;
+
+	/* An open takes what is there; making it takes attributes too. */
 	disposition = DISPOSITION_OPEN;
 	wire_attributes = 0U;
 	if ((flags & SMB_OPEN_NEW) != 0U) {
@@ -167,6 +175,8 @@ smb_client_create(
 	error = smb_file_name(path, &name, &name_size);
 	if (error != 0)
 		return error;
+
+	/* The empty name of the top of the share still has two bytes of buffer. */
 	tail_size = name_size;
 	if (tail_size == 0U)
 		tail_size = 2U;
@@ -472,6 +482,8 @@ smb_client_transact(
 	/* Something to say and room for an answer, within one credit's bytes. */
 	if (size == 0U || size > TRANSACT_MAX)
 		return EINVAL;
+
+	/* The same bounds for the answer. */
 	if (answer_max == 0U || answer_max > TRANSACT_MAX)
 		return EINVAL;
 
@@ -494,6 +506,8 @@ smb_client_transact(
 	length = size;
 	if (answer_max > length)
 		length = answer_max;
+
+	/* The message of the IOCTL, its input behind the fixed part. */
 	memset(&message, 0, sizeof(message));
 	message.command = SMB_COMMAND_IOCTL;
 	message.length = (uint32_t)length;
@@ -530,22 +544,18 @@ smb_file_answer(
 
 	(void)client;
 
-	/* A read and a transaction judge their status themselves. */
-	if (pending->command == SMB_COMMAND_READ) {
-		error = read_answer(group, pending, message, size, status);
-		return error;
-	}
-	if (pending->command == SMB_COMMAND_IOCTL) {
-		error = ioctl_answer(group, pending, message, size, status);
-		return error;
-	}
-
-	/* A failure of the others carries nothing to read. */
-	if (*status != 0U)
+	/* A failure carries nothing to read; a READ and an IOCTL judge their status themselves. */
+	if (*status != 0U && pending->command != SMB_COMMAND_READ && pending->command != SMB_COMMAND_IOCTL)
 		return 0;
 
-	/* A success is read as its command says. */
+	/* The answer is read as its command says. */
 	switch (pending->command) {
+	case SMB_COMMAND_READ:
+		error = read_answer(group, pending, message, size, status);
+		break;
+	case SMB_COMMAND_IOCTL:
+		error = ioctl_answer(group, pending, message, size, status);
+		break;
 	case SMB_COMMAND_CREATE:
 		error = create_answer(group, message, size);
 		break;
@@ -567,8 +577,12 @@ smb_file_answer(
 		break;
 	}
 
-	/* Succeeded or not as the body said. */
-	return error;
+	/* Tells why the answer is not one of its form. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -583,6 +597,7 @@ smb_file_drop(
 	if (client->closing_count >= SMB_CLIENT_REQUESTS)
 		return;
 
+	/* Adds it at the end of the list. */
 	client->closing[client->closing_count] = *handle;
 	client->closing_count++;
 }
@@ -725,6 +740,8 @@ smb_file_name(
 	room = SMB_NAME_PATH_SIZE + 2U;
 	if (length < SMB_NAME_PATH_UNITS)
 		room = 2U * length + 2U;
+
+	/* Zeros, so that the empty name is two bytes of them. */
 	wire = calloc(1U, room);
 	if (wire == NULL)
 		return ENOMEM;
@@ -782,6 +799,8 @@ smb_file_change_check(
 	/* Something known has to be set. */
 	if (change->set == 0U)
 		return EINVAL;
+
+	/* Nothing unknown can be set. */
 	if ((change->set & ~(SMB_SET_SIZE | SMB_SET_ACCESSED | SMB_SET_MODIFIED | SMB_SET_ATTRIBUTES)) != 0U)
 		return EINVAL;
 
@@ -817,6 +836,7 @@ smb_file_kind(
 	if ((attributes & SMB_ATTRIBUTE_DIRECTORY) != 0U)
 		return SMB_KIND_FOLDER;
 
+	/* Anything else is a file. */
 	return SMB_KIND_FILE;
 }
 
@@ -877,8 +897,12 @@ io_length(
 	most = want;
 	if (most > server_max)
 		most = server_max;
+
+	/* No request carries more than this. */
 	if (most > SMB_CLIENT_IO_MAX)
 		most = SMB_CLIENT_IO_MAX;
+
+	/* Without large requests one credit's bytes is the most. */
 	if (!client->large && most > SMB_ENGINE_CREDIT_BYTES)
 		most = SMB_ENGINE_CREDIT_BYTES;
 
@@ -887,12 +911,16 @@ io_length(
 	least = most;
 	if (least > SPLIT_LEAST)
 		least = SPLIT_LEAST;
+
+	/* A shorter piece waits for the answers that bring credits. */
 	if (paid < least && client->pending_count != 0U)
 		return EAGAIN;
 
 	/* Alone, it goes with what the credits pay. */
 	if (most > paid)
 		most = paid;
+
+	/* Without one credit nothing goes. */
 	if (most == 0U)
 		return EAGAIN;
 
@@ -1019,6 +1047,8 @@ read_answer(
 	error = smb_wire_body(message, size, 17U, 16U, &body);
 	if (error != 0)
 		return EPROTO;
+
+	/* The data lies within the message. */
 	length = smb_get32(body + 4);
 	error = smb_wire_slice(message, size, body[2], length, SMB_HEADER_SIZE + 16U, &data);
 	if (error != 0)
@@ -1059,6 +1089,8 @@ write_answer(
 	count = smb_get32(body + 4);
 	if (count == 0U || count > pending->want)
 		return EPROTO;
+
+	/* The reply says how much was written. */
 	group->reply.size = count;
 
 	/* Succeeded. */
@@ -1095,6 +1127,8 @@ ioctl_answer(
 	error = smb_wire_body(message, size, 49U, 48U, &body);
 	if (error != 0)
 		return EPROTO;
+
+	/* It names the control and where the output is. */
 	code = smb_get32(body + 4);
 	offset = smb_get32(body + 32);
 	length = smb_get32(body + 36);
@@ -1105,6 +1139,8 @@ ioctl_answer(
 	error = smb_wire_slice(message, size, offset, length, SMB_HEADER_SIZE + 48U, &data);
 	if (error != 0)
 		return EPROTO;
+
+	/* Never more than was asked. */
 	if (length > pending->want)
 		return EPROTO;
 
