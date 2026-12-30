@@ -5265,8 +5265,10 @@ check_use(
 		if (node->kind == GLSL_N_CALL && (node->flags & GLSL_NODE_SUBROUTINE_CALL) != 0U) {
 			check_use_subroutines(shader, node);
 		} else if (node->kind == GLSL_N_CALL && node->function != NULL) {
-			/* A user function called. */
+			/* A user function called, counted at each place that calls it (a recursive one is refused already). */
 			check_use_function(shader, node->function, node->line);
+			if (!node->function->visiting)
+				glsl_webgl_call(shader, shader->walking, node->function, node->line);
 		}
 
 		/* interpolateAtOffset turns its offset's y into Vulkan's rows by the same hidden uniform. */
@@ -5378,6 +5380,8 @@ check_use_function(
 	struct glsl_function *function,
 	unsigned line)
 {
+	struct glsl_function *caller;
+
 	/* A function called while it is being walked calls itself. */
 	if (function->visiting) {
 		glsl_error(shader, line, "function '%s' is recursive (GLSL does not allow recursion)", function->name);
@@ -5393,11 +5397,19 @@ check_use_function(
 		return;
 	}
 
-	/* The body. */
+	/* A web page's calls too deep are refused before the walk goes down them. */
+	glsl_webgl_walk(shader, line);
+
+	/* The body, its calls made by this function. */
+	caller = shader->walking;
+	shader->walking = function;
+	shader->walk_depth++;
 	function->visiting = 1U;
 	check_use(shader, function->body);
 	function->visiting = 0U;
 	function->visited = 1U;
+	shader->walk_depth--;
+	shader->walking = caller;
 }
 
 /*

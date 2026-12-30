@@ -12,7 +12,9 @@
  * connections as its inputs do.  A source that runs out in a quantum is
  * ended after it, so that the nodes it feeds still read what it gave.  A
  * node with sound left when its input stops (an echo) lingers: it runs as a
- * source does until it has given all of it.
+ * source does until it has given all of it.  A node that listens (an
+ * analyser) is computed while anything enters it, heard or not, though that
+ * alone does not keep it.
  *
  * The computation walks an order made once and kept until a connection, a
  * running source or the set of nodes changes.  The order is that of Tarjan's
@@ -145,11 +147,11 @@ static const struct webaudio_param_info gain_params[] = {
 
 /* The destination: its one input is what the graph gives. */
 static const struct webaudio_kind graph_kind_destination = {
-	"destination", 1, 0, sizeof(struct webaudio_node), 0, NULL, NULL, NULL, NULL, 0
+	"destination", 1, 0, sizeof(struct webaudio_node), 0, NULL, NULL, NULL, NULL, 0, 0
 };
 
 const struct webaudio_kind webaudio_kind_gain = {
-	"gain", 1, 1, sizeof(struct webaudio_node), 0, NULL, NULL, gain_process, gain_params, 1
+	"gain", 1, 1, sizeof(struct webaudio_node), 0, NULL, NULL, gain_process, gain_params, 1, 0
 };
 
 /*
@@ -1679,6 +1681,15 @@ graph_order_walk(
 	/* The running sources, whether anything hears them or not. */
 	for (node = graph->first; node != NULL; node = node->next) {
 		if (!node->running)
+			continue;
+		restart = graph_walk(graph, node->mark, &counter, &parts);
+		if (restart)
+			return 1;
+	}
+
+	/* The nodes that measure what enters them, whether anything hears them or not. */
+	for (node = graph->first; node != NULL; node = node->next) {
+		if (!node->kind->listens || node->incoming == 0)
 			continue;
 		restart = graph_walk(graph, node->mark, &counter, &parts);
 		if (restart)

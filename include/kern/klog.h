@@ -35,31 +35,15 @@ __attribute__((format(printf, 1, 2)));
  * administrator set, the short summary of a device -- is logged with
  * kern_logf() instead.
  *
- * kmsg.debug= takes the name given with each class, and also gpu (the
- * classes of the GPU drivers: i915, xe, nvrtx and amdrdna), all (every
- * class) and off (no class).
+ * The classes and their names are the rows of klog-classes.def.  kmsg.debug=
+ * takes the name of each class, and also gpu (the classes of the GPU
+ * drivers: i915, xe, nvrtx and amdrdna), all (every class) and off (no
+ * class).
  */
 enum kern_log_class {
-	/* "i915": the Intel i915 GPU driver. */
-	KERN_LOG_CLASS_I915,
-
-	/* "xe": the Intel xe GPU driver. */
-	KERN_LOG_CLASS_XE,
-
-	/* "nvrtx": the NVIDIA RTX GPU driver. */
-	KERN_LOG_CLASS_NVRTX,
-
-	/* "amdrdna": the AMD RDNA GPU driver. */
-	KERN_LOG_CLASS_AMDRDNA,
-
-	/* "boot": what the log measured of the boot (kern_log_console_report()). */
-	KERN_LOG_CLASS_BOOT,
-
-	/* "hal": what the HAL measured and found while it brought the machine up. */
-	KERN_LOG_CLASS_HAL,
-
-	/* "ucsi": the UCSI (USB Type-C) driver. */
-	KERN_LOG_CLASS_UCSI,
+	/* One constant for each class row of the table, in its order. */
+#define KERN_LOG_CLASS_ROW(key, name, menu) KERN_LOG_CLASS_##key,
+#include "klog-classes.def"
 
 	/* The number of classes; names no class. */
 	KERN_LOG_CLASS_COUNT

@@ -99,17 +99,17 @@ static const struct webaudio_param_info narrow_params[] = {
 
 /* A source that gives its one parameter. */
 static const struct webaudio_kind tap_kind = {
-	"test-tap", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, tap_process, tap_params, 1
+	"test-tap", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, tap_process, tap_params, 1, 0
 };
 
 /* The same with a narrow range. */
 static const struct webaudio_kind narrow_kind = {
-	"test-narrow", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, tap_process, narrow_params, 1
+	"test-narrow", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, tap_process, narrow_params, 1, 0
 };
 
 /* A source of channels carrying 1, 2, 3 ... (as many as channel_count). */
 static const struct webaudio_kind emit_kind = {
-	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
+	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0, 0
 };
 
 /*

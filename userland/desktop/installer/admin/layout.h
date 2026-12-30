@@ -76,7 +76,7 @@ int layout_gpt_marked(const struct dp_io *io);
  * again, or the errno value to stop with; partly is set when the table may
  * have been partly written.
  */
-int layout_diskpart_failed(int load_error, int strict, int changed, unsigned tries_left, int *partly);
+int layout_diskpart_failed(int load_error, int changed, unsigned tries_left, int *partly);
 
 /*
  * Reports whether a device opened now is the partition looked at before:
