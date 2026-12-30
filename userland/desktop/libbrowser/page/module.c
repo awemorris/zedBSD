@@ -162,6 +162,7 @@ static void module_imports_check(struct page_modules *m);
 static struct page_module_ahead *module_ahead_find(const struct page_modules *m, const char *url);
 static void module_ahead_clear(struct page_modules *m);
 static void module_ahead_leave(struct page_modules *m);
+static int module_ahead_refused(struct page_modules *m, struct bind_window *window, const char *url, int *refused);
 static int module_ahead_root(struct page_modules *m, const struct page_inline_module *entry);
 static int module_ahead_run(struct page_modules *m);
 static int module_ahead_usable(struct page_modules *m, struct page_module_ahead *a, const unsigned char **bytes, size_t *length);
@@ -3326,9 +3327,42 @@ module_ahead_run(
 }
 
 /*
+ * Tells whether a module that no nonce or 'strict-dynamic' let in is left to the graph: a policy of the window refuses
+ * its URL, or the window is a worker's (whose static imports are asked of another directive).  Nothing is told of a
+ * refusal here: the graph judges the URL again when it loads it, and tells then.  Returns 0, or ENOMEM.
+ */
+static int
+module_ahead_refused(
+	struct page_modules *m,
+	struct bind_window *window,
+	const char *url,
+	int *refused)
+{
+	struct bind_csp_request request;
+	int allowed;
+	int status;
+
+	*refused = 1;
+	if (window->worker || m->loading_worker)
+		return 0;
+
+	/* The question the graph asks of an import, quietly. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_SCRIPT_ELEM;
+	request.url = url;
+	request.quiet = 1;
+	allowed = 0;
+	status = bind_csp_check(window, &request, &allowed, NULL);
+	if (status != 0)
+		return status;
+	*refused = !allowed;
+	return 0;
+}
+
+/*
  * Puts a module into the table and starts its fetch, unless the graph or the table has it (*made is the table's entry,
- * NULL for none), the page cannot fetch it through its loader, a policy that has not let its root in could refuse it, or
- * it is a JSON module and the window has a policy (each is judged, and reported, once, when the graph loads it).  What the
+ * NULL for none), the page cannot fetch it through its loader, a policy that has not let its root in refuses it, or it
+ * is a JSON module and the window has a policy (each is judged, and reported, once, when the graph loads it).  What the
  * view fetched ahead is read where it is, and a preload of the view on its way is waited for by the page's own graph (not
  * a frame's).  A root whose fetch by the view has not come while the page's document is parsed is left until it comes (or
  * the end of the parse); one the view does not fetch is fetched at once.  A request that cannot be made leaves the module
@@ -3351,6 +3385,7 @@ module_ahead_start(
 	int credentials;
 	int cors;
 	int own;
+	int refused;
 	int status;
 
 	if (made != NULL)
@@ -3368,8 +3403,13 @@ module_ahead_start(
 	if (!module_ahead_ready(m) || !net_loader_takes(url))
 		return 0;
 	window = modules_window(m);
-	if (window != NULL && window->csp_count != 0 && (json || (!trusted && !root)))
+	if (window != NULL && window->csp_count != 0 && json)
 		return 0;
+	if (window != NULL && window->csp_count != 0 && !trusted && !root) {
+		status = module_ahead_refused(m, window, url, &refused);
+		if (status != 0 || refused)
+			return status;
+	}
 	credentials = module_root_credentials(m, url);
 	cors = credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 	wb_buffer_init(&origin);

@@ -67,6 +67,14 @@ P = {
     '/slow2.js': "postMessage('eval');export const v=9;",
 }
 
+# A policy that names where scripts come from, and no nonce: the modules it allows are fetched side by side all the same.
+P['/policy'] = P['/many']
+P['/refused'] = H + LOG + ("addEventListener('securitypolicyviolation',e=>s('told '+e.blockedURI.replace(location.origin,'')));"
+                          "import('./ok/a.js').catch(e=>s('no '+e.name))</script>")
+P['/ok/a.js'] = "import '../other.js'"
+P['/other.js'] = "s('BAD')"
+CSP = {'/policy': "script-src 'self' 'unsafe-inline'", '/refused': "script-src 'unsafe-inline' http://127.0.0.1:%d/ok/"}
+
 lock = threading.Lock()
 st = {}
 
@@ -101,6 +109,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', kind)
         self.send_header('Cache-Control', 'no-store')
+        if p in CSP:
+            self.send_header('Content-Security-Policy', CSP[p].replace('%d', str(server.server_port)))
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -164,15 +174,19 @@ report('T1', check('T1', '/order', ['before L', 'after L', 'micro L', 'second L'
 report('T2', check('T2', '/dep', ['load C', 'eval C', 'then 7 C']))
 report('T3', check('T3', '/tick', ['load C', 'eval true C', 'then 7 C']))
 
-failures = []
-for mode, extra in MODES:
-    rc, lines, out = run('/many', extra)
-    span = max(st['end']) - min(st['start']) if st['end'] else -1.0
-    if rc != 0 or names(lines) != ['load', 'many']:
-        failures.append('%s: rc %d got %s' % (mode, rc, names(lines)))
-    if st['max'] < 4 or span < 0 or span >= 1.5:
-        failures.append('%s: %d at once over %.2f s' % (mode, st['max'], span))
-report('T4', failures)
+for label, path in (('T4', '/many'), ('T14', '/policy')):
+    failures = []
+    for mode, extra in MODES:
+        rc, lines, out = run(path, extra)
+        span = max(st['end']) - min(st['start']) if st['end'] else -1.0
+        if rc != 0 or names(lines) != ['load', 'many']:
+            failures.append('%s: rc %d got %s' % (mode, rc, names(lines)))
+        if st['max'] < 4 or span < 0 or span >= 1.5:
+            failures.append('%s: %d at once over %.2f s' % (mode, st['max'], span))
+    report(label, failures)
+
+# A module the policy refuses is never asked for, and is told of once.
+report('T15', check('T15', '/refused', ['load', 'no TypeError', 'told /other.js'], names, [('/ok/a.js', 1), ('/other.js', 0)]))
 
 report('T5', check('T5', '/same', ['eval', 'one 42', 'two 42 true'], names, [('/slow.js', 1)]))
 report('T6', check('T6', '/again', ['first', 'sync', 'micro', 'cached true'],
