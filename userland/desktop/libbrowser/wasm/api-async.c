@@ -63,8 +63,9 @@ static const struct vm_native_class request_class = {
 };
 
 /*
- * Puts compile and instantiate on the namespace object, a slot the collector
- * knows, as functions scripts enumerate.  Returns 0, or an errno value.
+ * Puts compile, validate and instantiate on the namespace object, a slot the
+ * collector knows, as functions scripts enumerate, in that order.  Returns 0,
+ * or an errno value.
  */
 int
 wasm_api_install_async(
@@ -78,12 +79,17 @@ wasm_api_install_async(
 	if (status != 0)
 		return status;
 
+	/* validate (api-module.c). */
+	status = api_add_method(realm, space, "validate", wasm_api_validate);
+	if (status != 0)
+		return status;
+
 	/* instantiate. */
 	status = api_add_method(realm, space, "instantiate", async_instantiate);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the namespace has both. */
+	/* Succeeded: the namespace has the three. */
 	return 0;
 }
 
