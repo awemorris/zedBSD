@@ -173,6 +173,7 @@ static void test_io(struct test_disk *disk, struct dp_io *io);
 static int test_make_table(struct test_disk *disk);
 static void test_expect(const struct test_disk *disk, unsigned at, char op, uint64_t lba, uint64_t sectors);
 static void test_write_order(uint32_t sector_size);
+static void test_repair_order(uint32_t sector_size);
 static uint32_t test_get32(const uint8_t *p);
 static uint64_t test_get64(const uint8_t *p);
 static void test_put32(uint8_t *p, uint32_t value);
@@ -236,6 +237,7 @@ main(
 	/* Every check, for both sector sizes. */
 	for (index = 0; index < 2; index++) {
 		test_write_order(sizes[index]);
+		test_repair_order(sizes[index]);
 		test_rows_damage(sizes[index]);
 		test_rows_mbr(sizes[index]);
 		test_rows_size(sizes[index]);
@@ -595,6 +597,61 @@ test_write_order(
 	test_expect(&disk, 17, 'R', 0, 1);
 	test_check(disk.calls == 18U, "a new table makes no other call");
 	test_disk_destroy(&disk);
+}
+
+/*
+ * Checks every call a repair makes, for each copy that may be kept: the MBR
+ * and the kept copy are only read, and the only two writes are the other
+ * copy's entries and then its header.
+ */
+static void
+test_repair_order(
+	uint32_t sector_size)
+{
+	struct test_disk disk;
+	struct dp_repair repair;
+	struct dp_io io;
+	uint64_t blocks;
+	uint64_t header[2];
+	uint64_t entries[2];
+	unsigned source;
+	unsigned target;
+	int started;
+	int error;
+
+	/* Where the two copies lie. */
+	blocks = 16384U / sector_size;
+	header[0] = 1;
+	entries[0] = 2;
+	header[1] = TEST_SECTORS - 1U;
+	entries[1] = TEST_SECTORS - 1U - blocks;
+
+	/* Differing copies, repaired from each. */
+	for (source = 0; source < 2; source++) {
+		target = 1U - source;
+		test_scenario(&disk, sector_size, TEST_DIFFERENT_PARTITIONS);
+		test_io(&disk, &io);
+		error = dp_inspect(&repair, &io);
+		test_check(error == 0, "the table is looked at");
+		disk.calls = 0;
+		error = dp_repair_write(&repair, source, &started);
+		test_check(error == 0 && started == 1, "the repair is made");
+
+		/* The compares before, the write, the readback and the last look. */
+		test_expect(&disk, 0, 'R', 0, 1);
+		test_expect(&disk, 1, 'R', header[source], 1);
+		test_expect(&disk, 2, 'R', entries[source], blocks);
+		test_expect(&disk, 3, 'W', entries[target], blocks);
+		test_expect(&disk, 4, 'W', header[target], 1);
+		test_check(disk.log[5].op == 'F', "the copy is flushed");
+		test_expect(&disk, 6, 'R', header[target], 1);
+		test_expect(&disk, 7, 'R', entries[target], blocks);
+		test_expect(&disk, 8, 'R', header[source], 1);
+		test_expect(&disk, 9, 'R', entries[source], blocks);
+		test_check(disk.calls == 10U, "a repair makes no other call");
+		dp_repair_free(&repair);
+		test_disk_destroy(&disk);
+	}
 }
 
 /* Reads a little-endian 32-bit value. */
