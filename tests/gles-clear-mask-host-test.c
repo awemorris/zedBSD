@@ -69,7 +69,8 @@ static GLuint program;
 static GLint program_colour;
 
 static void check(const char *name, int condition);
-static void open_context(EGLDisplay *display, EGLSurface *surface);
+static void open_context(EGLint version, EGLDisplay *display, EGLSurface *surface);
+static void close_context(EGLDisplay display, EGLSurface surface);
 static GLuint shader_compile(GLenum type, const char *source);
 static void program_open(void);
 static void buffers_open(struct buffers *buffers, unsigned count, const GLenum *formats, GLenum depth, GLsizei samples);
@@ -80,7 +81,7 @@ static void draw_quad(float red, float green, float blue, float alpha);
 static int pixel_is(int x, int y, unsigned red, unsigned green, unsigned blue, unsigned alpha);
 static int integers_are(GLenum type, const GLuint wanted[4]);
 static int stencil_is(unsigned wanted);
-static void test_channels(void);
+static void test_channels(const char *name);
 static void test_scissor(void);
 static void test_buffers(void);
 static void test_clear_buffer(void);
@@ -101,15 +102,14 @@ main(void)
 {
 	EGLDisplay display;
 	EGLSurface surface;
-	EGLContext context;
 	GLenum error;
 
 	/* An ES 3 context with a pbuffer, and the program that draws. */
-	open_context(&display, &surface);
+	open_context(3, &display, &surface);
 	program_open();
 
 	/* What the colour mask, the scissor box and the draw buffers keep. */
-	test_channels();
+	test_channels("each colour mask of glClear");
 	test_scissor();
 	test_buffers();
 	test_clear_buffer();
@@ -130,12 +130,11 @@ main(void)
 	error = glGetError();
 	check("no error", error == GL_NO_ERROR);
 
-	/* The device goes, so the validation layer sees what was left of it. */
-	context = eglGetCurrentContext();
-	(void)eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-	(void)eglDestroyContext(display, context);
-	(void)eglDestroySurface(display, surface);
-	(void)eglTerminate(display);
+	/* An ES 2 context masks its clears too. */
+	close_context(display, surface);
+	open_context(2, &display, &surface);
+	test_channels("each colour mask of glClear in an ES 2 context");
+	close_context(display, surface);
 
 	/* A case that failed fails the run. */
 	if (failures != 0)
@@ -162,9 +161,10 @@ check(
 	printf("%s: PASS\n", name);
 }
 
-/* Makes an ES 3 context current with a pbuffer of the side that has depth and stencil; ends the run when it cannot. */
+/* Makes a context of a version current with a pbuffer of the side that has depth and stencil; ends the run when it cannot. */
 static void
 open_context(
+	EGLint version,
 	EGLDisplay *display,
 	EGLSurface *surface)
 {
@@ -173,7 +173,7 @@ open_context(
 		EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 16, EGL_STENCIL_SIZE, 8, EGL_NONE
 	};
 	static const EGLint surface_attributes[] = { EGL_WIDTH, SIDE, EGL_HEIGHT, SIDE, EGL_NONE };
-	static const EGLint context_attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+	EGLint context_attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 0, EGL_NONE };
 	EGLContext context;
 	EGLConfig config;
 	EGLBoolean made;
@@ -191,6 +191,7 @@ open_context(
 	}
 
 	/* The pbuffer and the context, current. */
+	context_attributes[1] = version;
 	*surface = eglCreatePbufferSurface(*display, config, surface_attributes);
 	context = eglCreateContext(*display, config, EGL_NO_CONTEXT, context_attributes);
 	made = eglMakeCurrent(*display, *surface, *surface, context);
@@ -198,6 +199,22 @@ open_context(
 		printf("no context: FAIL\n");
 		exit(1);
 	}
+}
+
+/* Destroys the context, its pbuffer and the display's device, so the validation layer sees what was left of it. */
+static void
+close_context(
+	EGLDisplay display,
+	EGLSurface surface)
+{
+	EGLContext context;
+
+	/* Released from the thread, then destroyed. */
+	context = eglGetCurrentContext();
+	(void)eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	(void)eglDestroyContext(display, context);
+	(void)eglDestroySurface(display, surface);
+	(void)eglTerminate(display);
 }
 
 /* Compiles one shader; ends the run when it does not compile. */
@@ -415,7 +432,8 @@ stencil_is(
 
 /* Every colour mask, by glClear over the whole buffer: the channels on take the clear's value, the others keep theirs. */
 static void
-test_channels(void)
+test_channels(
+	const char *name)
 {
 	static const GLenum format = GL_RGBA8;
 	struct buffers buffers;
@@ -448,7 +466,7 @@ test_channels(void)
 		right &= pixel_is(SIDE - 1, SIDE - 1, wanted[0], wanted[1], wanted[2], wanted[3]);
 	}
 	buffers_close(&buffers);
-	check("each colour mask of glClear", right);
+	check(name, right);
 }
 
 /* A masked clear changes only the scissor box, whatever the viewport. */
