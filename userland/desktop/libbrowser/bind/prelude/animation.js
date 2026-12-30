@@ -262,8 +262,7 @@
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.resolve(this);
-        var ev = new SAFE_EVENT('finish');
-        fireOwn(this, ev, 'finish');
+        firePlayback(this, 'finish', this.currentTime);
         finishedRelevance(this);
         nativeSync(this);
       }
@@ -390,8 +389,7 @@
         PROMISE_THEN(this._finished.promise, undefined, function () {});
         SET_DELETE(all, this);
         nativeSync(this);
-        var ev = new SAFE_EVENT('cancel');
-        fireOwn(this, ev, 'cancel');
+        firePlayback(this, 'cancel', null);
       }
       reverse() {}
       updatePlaybackRate(playbackRate) {}
@@ -404,6 +402,12 @@
       commitStyles() {}
     }
     tag(Animation, 'Animation');
+    // The time of an animation's timeline (null without one that runs).
+    function timelineTimeOf(anim) { var tl = anim._timeline; return tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null; }
+    // Fires an animation's finish, cancel (it has no time of its own any more) or remove event.
+    function firePlayback(anim, type, time) {
+      fireOwn(anim, new EVENT_INTERFACES.AnimationPlaybackEvent(type, { __proto__: null, currentTime: time, timelineTime: timelineTimeOf(anim) }), type);
+    }
     // Whether an animation's effect is in force after its end (a finished animation that is not has no part in the page: it is not relevant).
     function fillsAfter(anim) { var fill = anim._timing.fill; return fill === 'forwards' || fill === 'both'; }
     // The pseudo-element an animation's effect targets (null for the element itself).
@@ -429,7 +433,7 @@
     // https://drafts.csswg.org/web-animations-1/#removing-replaced-animations: a finished animation whose fill holds its effect is removed
     // when later ones of the same target (and pseudo-element), whose fill holds theirs and that replace what is under them, give all its properties.
     function removeReplaced(anim) {
-      var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered, tl, ev, PlaybackEvent;
+      var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered;
       if (anim._target === null) return;
       for (i = 0; i < pool.length; i++) {
         a = pool[i];
@@ -449,13 +453,7 @@
         SET_DELETE(all, gone[i]);
         nativeSync(gone[i]);
       }
-      PlaybackEvent = EVENT_INTERFACES.AnimationPlaybackEvent;
-      for (i = gone.length - 1; i >= 0; i--) {
-        a = gone[i];
-        tl = a._timeline;
-        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null });
-        fireOwn(a, ev, 'remove');
-      }
+      for (i = gone.length - 1; i >= 0; i--) firePlayback(gone[i], 'remove', gone[i].currentTime);
     }
     function finishedRelevance(anim) {
       if (anim._state !== 'finished') return;
@@ -1120,8 +1118,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('finish');
-          fireOwn(self, ev, 'finish');
+          firePlayback(self, 'finish', self.currentTime);
         }, 0);
       });
       cssAnimControlled(self, 'running', total);
@@ -1151,8 +1148,7 @@
       PROMISE_THEN(self._finished.promise, undefined, function () {});
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('cancel');
-          fireOwn(self, ev, 'cancel');
+          firePlayback(self, 'cancel', null);
         }, 0);
       });
       cssAnimControlled(self, 'idle', before);
@@ -1197,8 +1193,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('finish');
-          fireOwn(self, ev, 'finish');
+          firePlayback(self, 'finish', self.currentTime);
         }, 0);
       });
     }
@@ -1222,8 +1217,7 @@
       PROMISE_THEN(self._finished.promise, undefined, function () {});
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('cancel');
-          fireOwn(self, ev, 'cancel');
+          firePlayback(self, 'cancel', null);
         }, 0);
       });
     }
