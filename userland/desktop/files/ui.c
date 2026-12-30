@@ -1690,8 +1690,8 @@ ui_read_take(
 		first = 1;
 	before = ui_listing_digest(tab);
 
-	/* A folder that answered soon is waited for again next time. */
-	if (app->now - tab->reading_since <= UI_READ_WAIT_MS)
+	/* A folder that answered soon is waited for again next time; an event's reading may begin after the loop's time. */
+	if (app->now < tab->reading_since || app->now - tab->reading_since <= UI_READ_WAIT_MS)
 		tab->slow = 0;
 
 	/* The selection of the listing shown now is kept over to the new one. */

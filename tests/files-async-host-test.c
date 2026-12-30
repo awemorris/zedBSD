@@ -948,6 +948,17 @@ test_read_folder(
 	gate_open();
 	settle(app);
 	check("slow: listed once it answers", tab->listed && tab->listing.count == 12U && tab->listing.error == 0);
+
+	/* A reading begun by an event after the loop's time, taken at once by the tick at that time, is a quick one. */
+	tab->slow = 1;
+	app->now = test_now + 500U;
+	fm_ui_reload(app, tab);
+	check("slow: a folder found slow is not waited for", tab->reading != NULL);
+	if (tab->reading != NULL)
+		(void)fm_work_wait(tab->reading, 5000U);
+	tick(app, 1U);
+	check("slow: answering quickly, it is waited for again", tab->reading == NULL && !tab->slow);
+	test_now += 500U;
 }
 
 /* Going back while a folder is read drops the reading, and what a place was left with stays. */
