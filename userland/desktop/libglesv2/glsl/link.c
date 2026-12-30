@@ -45,6 +45,9 @@
 /* The most leaves the API lists of a program's uniforms. */
 #define LINK_MAX_LEAVES		1024U
 
+/* The longest name of what a link lists ("s[2].member"), with its terminator: as many as libGLESv2 keeps of a name. */
+#define LINK_NAME		264U
+
 /*
  * A link in progress: its arena, where failures jump to, its log, and the
  * program's uniforms.
@@ -1379,7 +1382,7 @@ link_block_element(
 	struct glsl_program *program)
 {
 	struct glsl_block_info *block;
-	char name[256];
+	char name[LINK_NAME];
 	unsigned index;
 
 	/* A block listed already (the vertex stage's) gains the stage. */
@@ -1516,7 +1519,7 @@ link_member_leaves(
 {
 	struct glsl_uniform_info *info;
 	const struct glsl_type *leaf;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned alignment;
 	unsigned stride;
 	unsigned index;
@@ -1811,7 +1814,7 @@ link_leaves(
 {
 	struct glsl_uniform_info *info;
 	const struct glsl_type *leaf;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned index;
 	size_t length;
 
@@ -2002,7 +2005,7 @@ link_storages(
 	struct glsl_symbol *symbol;
 	const struct glsl_type *type;
 	const struct glsl_type *last;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned taken;
 	unsigned offset;
 	unsigned alignment;
@@ -2082,7 +2085,7 @@ link_buffer_top(
 	unsigned block,
 	struct glsl_program *program)
 {
-	char element[256];
+	char element[LINK_NAME];
 
 	/* An array of an aggregate type: its first element. */
 	if (type->kind == GLSL_KIND_ARRAY &&
@@ -2116,7 +2119,7 @@ link_buffer_leaves(
 {
 	struct glsl_buffer_info *info;
 	const struct glsl_type *leaf;
-	char member[256];
+	char member[LINK_NAME];
 	unsigned alignment;
 	unsigned stride;
 	unsigned index;
@@ -2209,6 +2212,7 @@ link_images(
 	unsigned taken;
 	unsigned units;
 	unsigned count;
+	unsigned array;
 
 	/* Room for every unit. */
 	infos = calloc(GLSL_IMAGE_UNITS, sizeof(*infos));
@@ -2225,9 +2229,11 @@ link_images(
 		/* Its images: one, or an array's elements (the check kept them below GLSL_IMAGE_UNITS). */
 		type = symbol->type;
 		count = 1U;
+		array = 0U;
 		if (type->kind == GLSL_KIND_ARRAY) {
 			count = type->length;
 			type = type->element;
+			array = 1U;
 		}
 		if (count == 0U || count > GLSL_IMAGE_UNITS - symbol->layout_binding)
 			continue;
@@ -2246,6 +2252,7 @@ link_images(
 		info->name = link_name(state, symbol->name);
 		info->unit = symbol->layout_binding;
 		info->count = count;
+		info->array = array;
 		info->dimension = type->sampler;
 		info->arrayed = type->arrayed;
 		info->base = GLSL_INFO_FLOAT;
