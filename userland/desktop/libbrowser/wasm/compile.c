@@ -80,6 +80,22 @@ struct compile_block {
 	uint32_t value_base;		/* the values below what it takes */
 	uint32_t number_base;		/* the number values among them */
 	uint32_t reference_base;	/* and the references */
+	uint32_t start;			/* where a loop begins, in words */
+	uint32_t patches;		/* the branches that wait for its end, or WASM_NONE */
+	uint32_t else_patch;		/* the branch of an if to its other arm, or WASM_NONE */
+	uint32_t table_serial;		/* the br_table that last looked at it */
+	uint32_t table_target;		/* where that br_table copies for it, or WASM_NONE to go straight there */
+};
+
+/*
+ * One branch whose target is not yet known: the word its difference goes into,
+ * where its instruction starts, and the next branch that waits for the same
+ * block.
+ */
+struct compile_patch {
+	uint32_t word;
+	uint32_t from;
+	uint32_t next;
 };
 
 /*
@@ -110,12 +126,26 @@ struct compile_state {
 	struct compile_block *blocks;
 	uint32_t block_count;
 	uint32_t block_room;
+	struct compile_patch *patches;
+	uint32_t patch_count;
+	uint32_t patch_room;
+	uint32_t table_serial;		/* the number of the br_table being written */
 	uint32_t *words;
 	uint32_t word_count;
 	uint32_t word_room;
 	uint32_t skip_depth;
 	int dead;
 	int error;
+};
+
+/* The one-type lists of the blocks whose type is a single value type. */
+static const uint8_t compile_single_types[] = {
+	WASM_TYPE_I32,
+	WASM_TYPE_I64,
+	WASM_TYPE_F32,
+	WASM_TYPE_F64,
+	WASM_TYPE_FUNCREF,
+	WASM_TYPE_EXTERNREF
 };
 
 static int compile_is_reference(uint8_t type);
@@ -140,7 +170,25 @@ static void compile_move(struct compile_state *state, int reference, uint32_t de
 static void compile_place(struct compile_state *state, uint32_t index, uint32_t dest);
 static uint32_t compile_use(struct compile_state *state, uint32_t index);
 static int compile_push_block(struct compile_state *state, uint32_t opcode, struct compile_types takes, struct compile_types gives);
+static void compile_settle(struct compile_state *state, uint32_t from);
+static uint32_t compile_patch_new(struct compile_state *state, uint32_t word, uint32_t from);
+static void compile_patch_resolve(struct compile_state *state, uint32_t patch);
+static void compile_target(struct compile_state *state, struct compile_block *block, uint32_t word, uint32_t from);
+static void compile_jump(struct compile_state *state, struct compile_block *block);
+static struct compile_types compile_label_types(const struct compile_block *block);
+static int compile_heights_differ(const struct compile_state *state, const struct compile_block *block, struct compile_types types);
+static int compile_needs_copies(const struct compile_state *state, const struct compile_block *block, struct compile_types types);
+static void compile_copies(struct compile_state *state, const struct compile_block *block, struct compile_types types);
 static void compile_return(struct compile_state *state);
+static void compile_block_type(struct compile_state *state, struct compile_types *takes, struct compile_types *gives);
+static void compile_open(struct compile_state *state);
+static void compile_else(struct compile_state *state);
+static void compile_close(struct compile_state *state);
+static struct compile_block *compile_label(struct compile_state *state, uint32_t depth);
+static void compile_branch(struct compile_state *state);
+static void compile_branch_if(struct compile_state *state);
+static void compile_branch_table(struct compile_state *state);
+static int compile_skip(struct compile_state *state, uint32_t code);
 static void compile_end(struct compile_state *state);
 static void compile_step(struct compile_state *state);
 static void compile_step_plain(struct compile_state *state);
@@ -413,6 +461,7 @@ compile_release(
 	free(state->locals);
 	free(state->values);
 	free(state->blocks);
+	free(state->patches);
 	free(state->words);
 }
 
@@ -778,6 +827,37 @@ compile_use(
 	return own;
 }
 
+/*
+ * Puts every value from index on into its own register.  It goes from the top
+ * down, so that a local's value is the head of its chain when it leaves it.
+ */
+static void
+compile_settle(
+	struct compile_state *state,
+	uint32_t from)
+{
+	struct compile_value *value;
+	uint32_t index;
+	uint32_t own;
+
+	/* Each value that is elsewhere. */
+	for (index = state->value_count; index > from; index--) {
+		value = &state->values[index - 1U];
+		if (value->place == COMPILE_OWN)
+			continue;
+
+		own = compile_register(state, index - 1U);
+		compile_place(state, index - 1U, own);
+		if (value->place == COMPILE_LOCAL)
+			state->locals[value->value].top = value->older;
+		value->place = COMPILE_OWN;
+	}
+
+	/* The values from the bottom are in their own registers when those below from were. */
+	if (from <= state->settled)
+		state->settled = state->value_count;
+}
+
 /* Opens a block, whose values start below what it takes. */
 static int
 compile_push_block(
@@ -812,10 +892,188 @@ compile_push_block(
 	block->value_base = state->value_count - takes.count;
 	block->number_base = state->number_height - (takes.count - takes.references);
 	block->reference_base = state->reference_height - takes.references;
+	block->patches = WASM_NONE;
+	block->else_patch = WASM_NONE;
 	state->block_count++;
 
 	/* Succeeded: the block is open. */
 	return 0;
+}
+
+/* Keeps a branch whose target is not known yet; its number, or WASM_NONE with the error set. */
+static uint32_t
+compile_patch_new(
+	struct compile_state *state,
+	uint32_t word,
+	uint32_t from)
+{
+	struct compile_patch *patches;
+	uint32_t room;
+
+	if (state->patch_count == state->patch_room) {
+		room = COMPILE_FIRST_ROOM;
+		if (state->patch_room != 0U)
+			room = state->patch_room * 2U;
+		patches = realloc(state->patches, (size_t)room * sizeof(*patches));
+		if (patches == NULL) {
+			state->error = ENOMEM;
+			return WASM_NONE;
+		}
+
+		state->patches = patches;
+		state->patch_room = room;
+	}
+
+	state->patches[state->patch_count].word = word;
+	state->patches[state->patch_count].from = from;
+	state->patches[state->patch_count].next = WASM_NONE;
+
+	/* Succeeded: the branch waits under its number. */
+	return state->patch_count++;
+}
+
+/* Points a kept branch at the next word to be written. */
+static void
+compile_patch_resolve(
+	struct compile_state *state,
+	uint32_t patch)
+{
+	const struct compile_patch *branch;
+
+	/* A branch whose words were not written has nothing to point. */
+	branch = &state->patches[patch];
+	if (branch->word >= state->word_count)
+		return;
+
+	state->words[branch->word] = state->word_count - branch->from;
+}
+
+/*
+ * Points a branch's word at the label of a block: the start of a loop, which
+ * is known, or the end of any other block, which the branch waits for.
+ */
+static void
+compile_target(
+	struct compile_state *state,
+	struct compile_block *block,
+	uint32_t word,
+	uint32_t from)
+{
+	uint32_t patch;
+
+	if (block->opcode == WASM_OP_LOOP) {
+		if (word < state->word_count)
+			state->words[word] = block->start - from;
+		return;
+	}
+
+	patch = compile_patch_new(state, word, from);
+	if (patch == WASM_NONE)
+		return;
+
+	state->patches[patch].next = block->patches;
+	block->patches = patch;
+}
+
+/* Writes a branch to a block's label that is always taken. */
+static void
+compile_jump(
+	struct compile_state *state,
+	struct compile_block *block)
+{
+	uint32_t from;
+
+	from = state->word_count;
+	compile_two(state, VM_RAW_JUMP, 0U, 0U);
+	compile_target(state, block, from + 1U, from);
+}
+
+/* What a branch to a block's label carries: a loop's takes, any other's gives. */
+static struct compile_types
+compile_label_types(
+	const struct compile_block *block)
+{
+	if (block->opcode == WASM_OP_LOOP)
+		return block->takes;
+
+	/* What the block gives. */
+	return block->gives;
+}
+
+/* Says whether the values a branch carries are not where the block's label wants them in height. */
+static int
+compile_heights_differ(
+	const struct compile_state *state,
+	const struct compile_block *block,
+	struct compile_types types)
+{
+	uint32_t numbers;
+
+	numbers = types.count - types.references;
+	if (numbers != 0U && state->number_height - numbers != block->number_base)
+		return 1;
+	if (types.references != 0U && state->reference_height - types.references != block->reference_base)
+		return 1;
+
+	/* The heights are the label's. */
+	return 0;
+}
+
+/* Says whether a branch needs any copy: the heights differ, or a value it carries is not in its own register. */
+static int
+compile_needs_copies(
+	const struct compile_state *state,
+	const struct compile_block *block,
+	struct compile_types types)
+{
+	uint32_t index;
+	int differ;
+
+	differ = compile_heights_differ(state, block, types);
+	if (differ != 0)
+		return 1;
+
+	/* The values below settled are in their own registers. */
+	index = state->value_count - types.count;
+	if (index < state->settled)
+		index = state->settled;
+	for (; index < state->value_count; index++) {
+		if (state->values[index].place != COMPILE_OWN)
+			return 1;
+	}
+
+	/* The values are where the label wants them. */
+	return 0;
+}
+
+/*
+ * Writes the copies of the values a branch carries to the registers its label
+ * wants, from the lowest up: a value's own register is never below the one it
+ * goes to, so no copy destroys a value not yet copied.  Nothing of the stack
+ * changes.
+ */
+static void
+compile_copies(
+	struct compile_state *state,
+	const struct compile_block *block,
+	struct compile_types types)
+{
+	uint32_t number;
+	uint32_t reference;
+	uint32_t index;
+	uint32_t dest;
+
+	number = state->number_base + block->number_base;
+	reference = state->reference_base + block->reference_base;
+	for (index = state->value_count - types.count; index < state->value_count; index++) {
+		if (state->values[index].reference != 0U) {
+			dest = reference++;
+		} else {
+			dest = number++;
+		}
+
+		compile_place(state, index, dest);
+	}
 }
 
 /*
@@ -899,18 +1157,435 @@ compile_end(
 	state->block_count = 0U;
 }
 
+/* What a block, loop or if takes and gives, from its block type. */
+static void
+compile_block_type(
+	struct compile_state *state,
+	struct compile_types *takes,
+	struct compile_types *gives)
+{
+	const struct wasm_signature *signature;
+	int64_t block;
+	uint32_t index;
+
+	block = state->instruction.block;
+	*takes = compile_types_of(NULL, 0U);
+	*gives = compile_types_of(NULL, 0U);
+	if (block == WASM_BLOCK_EMPTY)
+		return;
+
+	/* A function type gives both lists. */
+	if ((block & WASM_BLOCK_NUMBER) != 0) {
+		block &= ~WASM_BLOCK_NUMBER;
+		if (block >= (int64_t)state->module->type_count) {
+			state->error = EINVAL;
+			return;
+		}
+
+		signature = &state->module->types[block];
+		*takes = compile_types_of(state->module->value_types + signature->first, signature->parameters);
+		*gives = compile_types_of(state->module->value_types + signature->first + signature->parameters, signature->results);
+		return;
+	}
+
+	/* A value type gives one value. */
+	for (index = 0U; index < sizeof(compile_single_types); index++) {
+		if ((int64_t)compile_single_types[index] == block) {
+			*gives = compile_types_of(&compile_single_types[index], 1U);
+			return;
+		}
+	}
+
+	state->error = EINVAL;
+}
+
+/*
+ * block, loop and if: every value of the stack goes into its own register, so
+ * that nothing inside can change what is below the block, and an if branches
+ * past its first arm when its condition is zero.
+ */
+static void
+compile_open(
+	struct compile_state *state)
+{
+	struct compile_types takes;
+	struct compile_types gives;
+	struct compile_block *block;
+	uint32_t code;
+	uint32_t condition;
+	uint32_t from;
+	int status;
+
+	code = state->instruction.info->code;
+	compile_block_type(state, &takes, &gives);
+	if (state->error != 0)
+		return;
+
+	/* The condition of an if is above what the block takes; its register is chosen first. */
+	condition = 0U;
+	if (code == WASM_OP_IF) {
+		status = compile_require(state, takes.count + 1U);
+		if (status != 0)
+			return;
+
+		condition = compile_use(state, state->value_count - 1U);
+		compile_pop(state);
+	}
+
+	status = compile_require(state, takes.count);
+	if (status != 0)
+		return;
+
+	compile_settle(state, state->settled);
+	status = compile_push_block(state, code, takes, gives);
+	if (status != 0)
+		return;
+
+	block = &state->blocks[state->block_count - 1U];
+	block->start = state->word_count;
+	if (code != WASM_OP_IF)
+		return;
+
+	from = state->word_count;
+	compile_two(state, VM_RAW_BR_UNLESS, condition, 0U);
+	block->else_patch = compile_patch_new(state, from + 1U, from);
+}
+
+/* else: the first arm jumps past the second, which starts with what the block takes. */
+static void
+compile_else(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	uint32_t index;
+	int reference;
+	int status;
+
+	block = &state->blocks[state->block_count - 1U];
+	if (block->opcode != WASM_OP_IF) {
+		state->error = EINVAL;
+		return;
+	}
+
+	/* What the first arm gives stays in its own registers for the end. */
+	if (state->dead == 0) {
+		compile_settle(state, block->value_base);
+		compile_jump(state, block);
+	}
+
+	/* The other arm starts as the first did: what it takes is still in the registers. */
+	while (state->value_count > block->value_base)
+		compile_pop(state);
+	for (index = 0U; index < block->takes.count; index++) {
+		reference = compile_is_reference(block->takes.types[index]);
+		status = compile_push_own(state, reference);
+		if (status != 0)
+			return;
+	}
+
+	state->settled = state->value_count;
+	if (block->else_patch != WASM_NONE)
+		compile_patch_resolve(state, block->else_patch);
+	block->else_patch = WASM_NONE;
+	block->opcode = WASM_OP_ELSE;
+	state->dead = 0;
+}
+
+/* The end of a block inside the function: the ways in meet with the values the block gives in their own registers. */
+static void
+compile_close(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	uint32_t patch;
+	uint32_t index;
+	int reference;
+	int status;
+
+	block = &state->blocks[state->block_count - 1U];
+	if (state->dead == 0)
+		compile_settle(state, block->value_base);
+
+	/* An if with no else goes here when its condition is zero, with what it takes where it gives it. */
+	if (block->else_patch != WASM_NONE)
+		compile_patch_resolve(state, block->else_patch);
+
+	/* The branches to the block. */
+	for (patch = block->patches; patch != WASM_NONE; patch = state->patches[patch].next)
+		compile_patch_resolve(state, patch);
+
+	/* What the block gives goes onto the block around it. */
+	while (state->value_count > block->value_base)
+		compile_pop(state);
+	state->block_count--;
+	for (index = 0U; index < block->gives.count; index++) {
+		reference = compile_is_reference(block->gives.types[index]);
+		status = compile_push_own(state, reference);
+		if (status != 0)
+			return;
+	}
+
+	state->settled = state->value_count;
+	state->dead = 0;
+}
+
+/* The block a branch of a depth names, counted from the innermost; NULL with the error set for none. */
+static struct compile_block *
+compile_label(
+	struct compile_state *state,
+	uint32_t depth)
+{
+	if (depth >= state->block_count) {
+		state->error = EINVAL;
+		return NULL;
+	}
+
+	/* The depth counts from the innermost block. */
+	return &state->blocks[state->block_count - 1U - depth];
+}
+
+/* br: the copies, and a jump; to the function's own block it is a return. */
+static void
+compile_branch(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	struct compile_types types;
+	int status;
+
+	block = compile_label(state, state->instruction.index);
+	if (block == NULL)
+		return;
+
+	if (block == &state->blocks[0]) {
+		compile_return(state);
+		state->dead = 1;
+		return;
+	}
+
+	types = compile_label_types(block);
+	status = compile_require(state, types.count);
+	if (status != 0)
+		return;
+
+	compile_copies(state, block, types);
+	compile_jump(state, block);
+	state->dead = 1;
+}
+
+/*
+ * br_if: one branch when nothing needs copying, else a branch over the copies
+ * and the jump.  The stack stays as it is, as the other way goes on with it.
+ */
+static void
+compile_branch_if(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	struct compile_types types;
+	uint32_t condition;
+	uint32_t from;
+	uint32_t skip;
+	int copies;
+	int status;
+
+	block = compile_label(state, state->instruction.index);
+	if (block == NULL)
+		return;
+
+	status = compile_require(state, 1U);
+	if (status != 0)
+		return;
+
+	condition = compile_use(state, state->value_count - 1U);
+	compile_pop(state);
+
+	/* A return, skipped when the condition is zero. */
+	from = state->word_count;
+	if (block == &state->blocks[0]) {
+		compile_two(state, VM_RAW_BR_UNLESS, condition, 0U);
+		compile_return(state);
+		if (from + 1U < state->word_count)
+			state->words[from + 1U] = state->word_count - from;
+		return;
+	}
+
+	types = compile_label_types(block);
+	status = compile_require(state, types.count);
+	if (status != 0)
+		return;
+
+	copies = compile_needs_copies(state, block, types);
+	if (copies == 0) {
+		compile_two(state, VM_RAW_BR_IF, condition, 0U);
+		compile_target(state, block, from + 1U, from);
+		return;
+	}
+
+	compile_two(state, VM_RAW_BR_UNLESS, condition, 0U);
+	compile_copies(state, block, types);
+	skip = state->word_count;
+	compile_two(state, VM_RAW_JUMP, 0U, 0U);
+	compile_target(state, block, skip + 1U, skip);
+	if (from + 1U < state->word_count)
+		state->words[from + 1U] = state->word_count - from;
+}
+
+/*
+ * br_table: the values go into their own registers first, so that a target
+ * whose heights are theirs is branched to straight; each other target gets one
+ * run of copies and a jump after the table, however often it is named.
+ */
+static void
+compile_branch_table(
+	struct compile_state *state)
+{
+	struct wasm_reader targets;
+	struct compile_block *block;
+	struct compile_types types;
+	struct compile_types carried;
+	uint32_t index_register;
+	uint32_t count;
+	uint32_t depth;
+	uint32_t entry;
+	uint32_t from;
+	uint32_t word;
+	uint32_t serial;
+	int differ;
+	int status;
+
+	status = compile_require(state, 1U);
+	if (status != 0)
+		return;
+
+	index_register = compile_use(state, state->value_count - 1U);
+	compile_pop(state);
+
+	/* Every target takes as many values as the default. */
+	block = compile_label(state, state->instruction.second);
+	if (block == NULL)
+		return;
+
+	types = compile_label_types(block);
+	status = compile_require(state, types.count);
+	if (status != 0)
+		return;
+
+	compile_settle(state, state->value_count - types.count);
+
+	/* The table, its targets filled in below. */
+	count = state->instruction.index;
+	from = state->word_count;
+	compile_two(state, VM_RAW_BR_TABLE, index_register, count);
+	for (entry = 0U; entry <= count && state->error == 0; entry++)
+		compile_emit(state, 0U);
+	if (state->error != 0)
+		return;
+
+	targets = state->reader;
+	targets.at = state->instruction.targets.offset;
+	targets.end = state->instruction.targets.offset + state->instruction.targets.length;
+	serial = ++state->table_serial;
+	for (entry = 0U; entry <= count && state->error == 0; entry++) {
+		depth = state->instruction.second;
+		if (entry < count) {
+			status = wasm_read_u32(&targets, &depth, "label");
+			if (status != 0) {
+				state->error = EINVAL;
+				return;
+			}
+		}
+
+		block = compile_label(state, depth);
+		if (block == NULL)
+			return;
+
+		/* The first time a target is named says where it goes. */
+		if (block->table_serial != serial) {
+			block->table_serial = serial;
+			block->table_target = WASM_NONE;
+			if (block == &state->blocks[0]) {
+				block->table_target = state->word_count;
+				compile_return(state);
+			} else {
+				carried = compile_label_types(block);
+				if (carried.count != types.count) {
+					state->error = EINVAL;
+					return;
+				}
+
+				differ = compile_heights_differ(state, block, carried);
+				if (differ != 0) {
+					block->table_target = state->word_count;
+					compile_copies(state, block, carried);
+					compile_jump(state, block);
+				}
+			}
+		}
+
+		word = from + 2U + entry;
+		if (block->table_target != WASM_NONE) {
+			state->words[word] = block->table_target - from;
+		} else {
+			compile_target(state, block, word, from);
+		}
+	}
+
+	state->dead = 1;
+}
+
+/*
+ * Skips an instruction of code that is never run: the blocks opened in it are
+ * counted, so that only the else or end of its own block ends it.  Returns 0
+ * for that one, which is translated.
+ */
+static int
+compile_skip(
+	struct compile_state *state,
+	uint32_t code)
+{
+	switch (code) {
+	case WASM_OP_BLOCK:
+	case WASM_OP_LOOP:
+	case WASM_OP_IF:
+		state->skip_depth++;
+		return 1;
+	case WASM_OP_ELSE:
+		if (state->skip_depth != 0U)
+			return 1;
+
+		break;
+	case WASM_OP_END:
+		if (state->skip_depth != 0U) {
+			state->skip_depth--;
+			return 1;
+		}
+
+		break;
+	default:
+		return 1;
+	}
+
+	/* The else or end of the block that is not run. */
+	return 0;
+}
+
 /* Turns one instruction into its words. */
 static void
 compile_step(
 	struct compile_state *state)
 {
 	uint32_t code;
+	int skipped;
 	int status;
 
 	/* The rest of a block that is never run is read only to find where it ends. */
 	code = state->instruction.info->code;
-	if (state->dead != 0 && code != WASM_OP_END)
-		return;
+	if (state->dead != 0) {
+		skipped = compile_skip(state, code);
+		if (skipped != 0)
+			return;
+	}
 
 	switch (code) {
 	case WASM_OP_NOP:
@@ -919,8 +1594,30 @@ compile_step(
 		compile_one(state, VM_RAW_UNREACHABLE, 0U);
 		state->dead = 1;
 		break;
+	case WASM_OP_BLOCK:
+	case WASM_OP_LOOP:
+	case WASM_OP_IF:
+		compile_open(state);
+		break;
+	case WASM_OP_ELSE:
+		compile_else(state);
+		break;
 	case WASM_OP_END:
-		compile_end(state);
+		if (state->block_count == 1U) {
+			compile_end(state);
+		} else {
+			compile_close(state);
+		}
+
+		break;
+	case WASM_OP_BR:
+		compile_branch(state);
+		break;
+	case WASM_OP_BR_IF:
+		compile_branch_if(state);
+		break;
+	case WASM_OP_BR_TABLE:
+		compile_branch_table(state);
 		break;
 	case WASM_OP_RETURN:
 		compile_return(state);

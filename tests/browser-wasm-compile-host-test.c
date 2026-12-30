@@ -150,6 +150,7 @@ static void check_units(const char *label, const struct program *program);
 static void test_add(void);
 static void test_globals(void);
 static void test_values(void);
+static void test_control(void);
 
 /* The host of this test's instances. */
 static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
@@ -220,6 +221,7 @@ main(
 	test_add();
 	test_globals();
 	test_values();
+	test_control();
 
 	/* Everything the programs, the realm and the heap hold. */
 	for (index = 0U; index < test_program_count; index++)
@@ -1093,4 +1095,213 @@ test_values(
 		status = program_run(program, 11U, arguments, &wanted);
 		check("values: a division by zero traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_DIVIDE);
 	}
+}
+
+/* Blocks, loops, ifs and branches, with the values they carry. */
+static void
+test_control(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[2];
+	uint64_t wanted[3];
+	uint32_t count;
+	int status;
+
+	text_begin(&text);
+	(void)text_type(&text, "i", "ii");
+	(void)text_type(&text, "i", "i");
+
+	/* 0: factorial with a loop: acc = 1; while (n != 0) { acc *= n; n -= 1 }. */
+	FUNCTION(&text, "I", "I", "I",
+		 WASM_OP_I64_CONST, 1, WASM_OP_LOCAL_SET, 1,
+		 WASM_OP_BLOCK, 0x40, WASM_OP_LOOP, 0x40,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I64_EQZ, WASM_OP_BR_IF, 1,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_I64_MUL, WASM_OP_LOCAL_SET, 1,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I64_CONST, 1, WASM_OP_I64_SUB, WASM_OP_LOCAL_SET, 0,
+		 WASM_OP_BR, 0,
+		 WASM_OP_END, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_END);
+
+	/* 1: the greatest common divisor: the old b is on the stack while b is written. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_BLOCK, 0x40, WASM_OP_LOOP, 0x40,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_I32_EQZ, WASM_OP_BR_IF, 1,
+		 WASM_OP_LOCAL_GET, 1,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_REM_U, WASM_OP_LOCAL_SET, 1,
+		 WASM_OP_LOCAL_SET, 0,
+		 WASM_OP_BR, 0,
+		 WASM_OP_END, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 2: the primes below n, by trial division; a block gives 1 for a prime. */
+	FUNCTION(&text, "i", "i", "iii",
+		 WASM_OP_I32_CONST, 2, WASM_OP_LOCAL_SET, 1,
+		 WASM_OP_BLOCK, 0x40, WASM_OP_LOOP, 0x40,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_GE_U, WASM_OP_BR_IF, 1,
+		 WASM_OP_I32_CONST, 2, WASM_OP_LOCAL_SET, 3,
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_LOOP, 0x7f,
+		 WASM_OP_LOCAL_GET, 3, WASM_OP_LOCAL_GET, 3, WASM_OP_I32_MUL, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_GT_U,
+		 WASM_OP_IF, 0x40, WASM_OP_I32_CONST, 1, WASM_OP_BR, 2, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 3, WASM_OP_I32_REM_U, WASM_OP_I32_EQZ,
+		 WASM_OP_IF, 0x40, WASM_OP_I32_CONST, 0, WASM_OP_BR, 2, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 3, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_LOCAL_SET, 3,
+		 WASM_OP_BR, 0,
+		 WASM_OP_END, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 2, WASM_OP_I32_ADD, WASM_OP_LOCAL_SET, 2,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_LOCAL_SET, 1,
+		 WASM_OP_BR, 0,
+		 WASM_OP_END, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 2, WASM_OP_END);
+
+	/* 3: br_table out of three blocks with values below each: copies differ by target. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 0xe8, 0x07,
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 0xc8, 0x01,
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 30,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_BR_TABLE, 3, 0, 1, 2, 2,
+		 WASM_OP_END, WASM_OP_I32_ADD,
+		 WASM_OP_END, WASM_OP_I32_ADD,
+		 WASM_OP_END, WASM_OP_END);
+
+	/* 4: br_table with nothing below, the targets named more than once. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_BLOCK, 0x7f, WASM_OP_BLOCK, 0x7f,
+		 WASM_OP_I32_CONST, 0xe4, 0x00, WASM_OP_LOCAL_GET, 0, WASM_OP_BR_TABLE, 4, 0, 1, 2, 0, 2,
+		 WASM_OP_END, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD,
+		 WASM_OP_END, WASM_OP_I32_CONST, 10, WASM_OP_I32_ADD,
+		 WASM_OP_END, WASM_OP_END);
+
+	/* 5: a loop that takes and gives its sum: 1 + ... + n. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 0,
+		 WASM_OP_LOOP, 1,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_ADD,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_SUB, WASM_OP_LOCAL_TEE, 0,
+		 WASM_OP_BR_IF, 0,
+		 WASM_OP_END, WASM_OP_END);
+
+	/* 6: a block and a function of several values. */
+	FUNCTION(&text, "i", "iii", "",
+		 WASM_OP_LOCAL_GET, 0,
+		 WASM_OP_BLOCK, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_END,
+		 WASM_OP_I32_CONST, 7, WASM_OP_END);
+
+	/* 7: br_if with a value below: 42 when taken, 7 + 42 when not. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 7, WASM_OP_I32_CONST, 42,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_BR_IF, 0, WASM_OP_I32_ADD, WASM_OP_END, WASM_OP_END);
+
+	/* 8: br_if carrying a local past a constant. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 1, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0,
+		 WASM_OP_BR_IF, 0, WASM_OP_DROP, WASM_OP_DROP, WASM_OP_I32_CONST, 5, WASM_OP_END, WASM_OP_END);
+
+	/* 9: br_if to the function is a return. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_BR_IF, 0, WASM_OP_DROP,
+		 WASM_OP_I32_CONST, 0xcd, 0x00, WASM_OP_END);
+
+	/* 10: br_table to the function and to a block. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 9, WASM_OP_LOCAL_GET, 0, WASM_OP_BR_TABLE, 2, 0, 1, 1,
+		 WASM_OP_END, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 11: if with both arms, taking a value: x + 1 or x * 2. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0,
+		 WASM_OP_IF, 1, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD,
+		 WASM_OP_ELSE, WASM_OP_I32_CONST, 2, WASM_OP_I32_MUL, WASM_OP_END, WASM_OP_END);
+
+	/* 12: if with no else, which gives what it takes. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0,
+		 WASM_OP_IF, 1, WASM_OP_I32_CONST, 10, WASM_OP_I32_ADD, WASM_OP_END, WASM_OP_END);
+
+	/* 13: a local read before an if that writes it in one arm. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0,
+		 WASM_OP_IF, 0x40, WASM_OP_I32_CONST, 0xe4, 0x00, WASM_OP_LOCAL_SET, 1, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 14: a local read before a block whose br_if skips its write. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 1,
+		 WASM_OP_BLOCK, 0x40, WASM_OP_LOCAL_GET, 0, WASM_OP_BR_IF, 0,
+		 WASM_OP_I32_CONST, 0xe4, 0x00, WASM_OP_LOCAL_SET, 1, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 15: blocks, a loop and an unreachable after a br are not translated. */
+	FUNCTION(&text, "", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 4, WASM_OP_BR, 0,
+		 WASM_OP_BLOCK, 0x40, WASM_OP_LOOP, 0x40, WASM_OP_I32_CONST, 1, WASM_OP_DROP, WASM_OP_BR, 0,
+		 WASM_OP_END, WASM_OP_END, WASM_OP_UNREACHABLE, WASM_OP_END, WASM_OP_END);
+
+	/* 16: an unreachable where the results are due. */
+	FUNCTION(&text, "", "ii", "", WASM_OP_UNREACHABLE, WASM_OP_END);
+
+	/* 17: both arms leave: the end of the if is reached from neither. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_IF, 0x40, WASM_OP_I32_CONST, 1, WASM_OP_RETURN,
+		 WASM_OP_ELSE, WASM_OP_I32_CONST, 2, WASM_OP_RETURN, WASM_OP_END,
+		 WASM_OP_UNREACHABLE, WASM_OP_END);
+
+	program = program_new(&text, "control");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("control: every unit passes the check", program);
+	expect_one("control: factorial of 0", program, 0U, 0U, 0U, 1U);
+	expect_one("control: factorial of 20", program, 0U, 20U, 0U, 2432902008176640000ULL);
+	expect_one("control: gcd of 1071 and 462", program, 1U, 1071U, 462U, 21U);
+	expect_one("control: gcd of 17 and 5", program, 1U, 17U, 5U, 1U);
+	expect_one("control: gcd of 0 and 9", program, 1U, 0U, 9U, 9U);
+	expect_one("control: gcd of 9 and 0", program, 1U, 9U, 0U, 9U);
+	expect_one("control: primes below 2", program, 2U, 2U, 0U, 0U);
+	expect_one("control: primes below 100", program, 2U, 100U, 0U, 25U);
+	expect_one("control: primes below 1000", program, 2U, 1000U, 0U, 168U);
+	expect_one("control: br_table to the inner block", program, 3U, 0U, 0U, 1230U);
+	expect_one("control: br_table to the middle block", program, 3U, 1U, 0U, 1030U);
+	expect_one("control: br_table to the outer block", program, 3U, 2U, 0U, 30U);
+	expect_one("control: br_table's default", program, 3U, 99U, 0U, 30U);
+	expect_one("control: br_table in place, 0", program, 4U, 0U, 0U, 111U);
+	expect_one("control: br_table in place, 1", program, 4U, 1U, 0U, 110U);
+	expect_one("control: br_table in place, 2", program, 4U, 2U, 0U, 100U);
+	expect_one("control: br_table in place, 3", program, 4U, 3U, 0U, 111U);
+	expect_one("control: br_table in place, default", program, 4U, 4U, 0U, 100U);
+	expect_one("control: a loop with a value", program, 5U, 10U, 0U, 55U);
+	if (program != NULL) {
+		arguments[0] = 5U;
+		wanted[0] = 5U;
+		wanted[1] = 6U;
+		wanted[2] = 7U;
+		expect("control: a block and a function of several values", program, 6U, arguments, wanted, 3U);
+	}
+
+	expect_one("control: br_if taken", program, 7U, 1U, 0U, 42U);
+	expect_one("control: br_if not taken", program, 7U, 0U, 0U, 49U);
+	expect_one("control: br_if carrying a local", program, 8U, 1U, 33U, 33U);
+	expect_one("control: br_if not carrying", program, 8U, 0U, 33U, 5U);
+	expect_one("control: br_if returns", program, 9U, 1U, 8U, 8U);
+	expect_one("control: br_if goes on", program, 9U, 0U, 8U, 77U);
+	expect_one("control: br_table to a block", program, 10U, 0U, 0U, 10U);
+	expect_one("control: br_table to the function", program, 10U, 1U, 0U, 9U);
+	expect_one("control: br_table's default to the function", program, 10U, 5U, 0U, 9U);
+	expect_one("control: if, the first arm", program, 11U, 1U, 20U, 21U);
+	expect_one("control: if, the other arm", program, 11U, 0U, 20U, 40U);
+	expect_one("control: if without else, true", program, 12U, 1U, 20U, 30U);
+	expect_one("control: if without else, false", program, 12U, 0U, 20U, 20U);
+	expect_one("control: an arm writes the local", program, 13U, 1U, 3U, 103U);
+	expect_one("control: the local is not written", program, 13U, 0U, 3U, 6U);
+	expect_one("control: br_if skips the write", program, 14U, 1U, 3U, 6U);
+	expect_one("control: the write is not skipped", program, 14U, 0U, 3U, 103U);
+	expect_one("control: code after a br", program, 15U, 0U, 0U, 4U);
+	count = unit_length(program->module, 15U, &status);
+	check("control: code after a br is not written", status == 0 && count == 3U);
+	status = program_run(program, 16U, arguments, wanted);
+	check("control: an unreachable where results are due", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_UNREACHABLE);
+	expect_one("control: the first arm returns", program, 17U, 1U, 0U, 1U);
+	expect_one("control: the other arm returns", program, 17U, 0U, 0U, 2U);
 }
