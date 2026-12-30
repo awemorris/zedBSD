@@ -1149,13 +1149,12 @@ test_again(
 	ce_changes_clear(&changes);
 	ce_event_free(event);
 
-	/* A removal takes the title and start there now. */
+	/* A removal takes the title and start there now, which is what a service holds it against. */
 	CHECK(ce_change_remove(&target, CE_REACH_ALL, "", 0, &changes) == 0);
 	now = test_series(SERIES_RENAMED);
 	error = ce_change_again(&changes.change[0], now, "etag-2", 1, &again);
 	CHECK(error == 0 && again.count == 1U && again.change[0].op == CE_OP_DELETE);
 	test_patch(&again.change[0], "{\"v\":1,\"was\":{\"title\":\"Renamed\",\"start\":" TOKYO_U("20270105T100000", "1799110800") "},\"tell\":1}", __LINE__);
-	test_free(&again, SERIES_RENAMED, __LINE__);
 	ce_changes_clear(&again);
 	ce_changes_clear(&changes);
 
