@@ -424,6 +424,7 @@ gles_read_source(
 	struct framebuffer_image *image;
 	struct zegl_surface *surface;
 	struct gles_framebuffer *fbo;
+	const struct gles_format *opaque;
 	unsigned index;
 	GLenum status;
 	EGLint error;
@@ -466,6 +467,15 @@ gles_read_source(
 		read->flip = 1;
 		if (surface->format == VK_FORMAT_B8G8R8A8_UNORM)
 			read->swizzle = 1;
+
+		/* A config without alpha reads it as 1, whatever the image's fourth channel holds. */
+		if (surface->config->alpha == 0) {
+			opaque = gles_format_find(state, GL_RGB8, GL_NONE);
+			if (opaque != NULL)
+				read->format = opaque;
+		}
+
+		/* The surface's image. */
 		return 0;
 	}
 

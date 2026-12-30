@@ -4404,7 +4404,7 @@ draw_clear_buffer(
 	}
 }
 
-/* Returns the channels a colour attachment's format has, as four bits (red first); all four for the surface's own. */
+/* Returns the channels a colour attachment's format has, as four bits (red first); for the surface's own, those of its config. */
 static uint32_t
 draw_channels_kept(
 	const struct gles_target *target,
@@ -4412,7 +4412,9 @@ draw_channels_kept(
 {
 	const struct gles_format *format;
 
-	/* The surface's image. */
+	/* The surface's image, which keeps four channels for a config without alpha too. */
+	if (target->fbo == NULL && target->surface->config->alpha == 0)
+		return 7U;
 	if (target->fbo == NULL)
 		return 15U;
 
