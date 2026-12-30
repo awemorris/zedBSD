@@ -6,7 +6,7 @@
  */
 
 /*
- * sessiond's authentication requests (auth.h; ws172-p002).
+ * sessiond's authentication requests (auth.h).
  *
  * The greeter's (docs/architecture/keiland.md):
  *   STYLES name                     STYLES password[ pin][ fido2]
@@ -14,7 +14,7 @@
  *                                   TOUCH..., then OK, or FAIL reason after the delay
  *   KEYOWNER                        KEYOWNER user=NAME key-pin=0|1 key-touch=0|1 card=0|1,
  *                                   or KEYOWNER REASON (none, many-owners, no-key,
- *                                   many-keys, ...): whose the key there is (ws199-p001)
+ *                                   many-keys, ...): whose the key there is
  *   CANCEL                          stops a security key attempt (FAIL timeout)
  * The session's:
  *   STYLES                          the session user's
@@ -28,16 +28,16 @@
  *   KEYPIN set, then the new key PIN's line
  *   KEYPIN change, then the key PIN's and the new one's lines
  *   SETOPTIONS PIN TOUCH, then the password's line: the key's PIN and touch
- *                                   for signing in (each 0 or 1; ws199-p001)
+ *                                   for signing in (each 0 or 1)
  *   KEYRESET, then the password's line
  *                                   REPLUG while the key is to be plugged in again,
  *                                   TOUCH..., then OK removed=N or FAIL reason
  *   KEYOWNER                        as the greeter's, the session user's keys only
  *   SETMETHODS METHODS, then the password's line: the methods the login
  *                                   and locked screens take ("password,pin,fido2"
- *                                   or part of it; WS200)
+ *                                   or part of it)
  *   CANCEL
- * (the keys' own requests, ws199-p001 section 4.4: KEYINFO and KEYPIN are
+ * (the keys' own requests: KEYINFO and KEYPIN are
  * not attempts of the account and touch no count; KEYRESET counts as a
  * password attempt until passkey-fido2 says the password was right, which
  * clears the counts as a password does, and its later failures are told
@@ -409,7 +409,7 @@ auth_parse(
 
 	/*
 	 * KEYOWNER takes nothing more: the greeter's looks for every account
-	 * ("-"), a session's for its user's alone (R2).
+	 * ("-"), a session's for its user's alone.
 	 */
 	if (command == SESSIOND_COMMAND_KEYOWNER) {
 		exchange->style = SESSIOND_STYLE_FIDO2;
@@ -464,7 +464,7 @@ auth_parse(
 		return 0;
 	}
 
-	/* SETMETHODS takes the methods (passkey checks their words), then the password's line (WS200). */
+	/* SETMETHODS takes the methods (passkey checks their words), then the password's line. */
 	if (command == SESSIOND_COMMAND_SETMETHODS) {
 		if (count < 2U)
 			return -1;
@@ -574,7 +574,7 @@ auth_begin(
 		return;
 	}
 
-	/* A key's owner is no attempt: no count is looked at, and passkey runs as for KEYINFO (R2). */
+	/* A key's owner is no attempt: no count is looked at, and passkey runs as for KEYINFO. */
 	if (exchange->command == SESSIOND_COMMAND_KEYOWNER) {
 		exchange->uid = (uid_t)-1;
 		exchange->count = NULL;
@@ -689,7 +689,7 @@ auth_request(
 		break;
 	case SESSIOND_COMMAND_AUTH:
 	case SESSIOND_COMMAND_UNLOCK:
-		/* A key's: the login or the unlock, as the account's options ask (ws199-p001). */
+		/* A key's: the login or the unlock, as the account's options ask. */
 		if (exchange->style == SESSIOND_STYLE_FIDO2) {
 			context = "login";
 			if (exchange->command == SESSIOND_COMMAND_UNLOCK)
@@ -967,7 +967,7 @@ auth_finish(
 	/* The answer is not kept. */
 	auth_wipe(exchange->answer, sizeof(exchange->answer));
 
-	/* A key's owner is told as it is, touching no count (R2). */
+	/* A key's owner is told as it is, touching no count. */
 	if (exchange->command == SESSIOND_COMMAND_KEYOWNER) {
 		auth_owner_answer(exchange, ok, answer_uid, reason, extra);
 		return;
@@ -989,7 +989,7 @@ auth_finish(
 		return;
 	}
 
-	/* The keys' own requests touch no count, but a reset's wrong password (ws199-p001). */
+	/* The keys' own requests touch no count, but a reset's wrong password. */
 	if (exchange->command == SESSIOND_COMMAND_KEYINFO || exchange->command == SESSIOND_COMMAND_KEYPIN ||
 	    exchange->command == SESSIOND_COMMAND_KEYRESET) {
 		if (!ok && exchange->command == SESSIOND_COMMAND_KEYRESET && !exchange->verified) {
@@ -1132,7 +1132,7 @@ auth_refused(
 		what = "unlock";
 
 	/*
-	 * A key's login or unlock counts by its answer (R4): a wrong key PIN,
+	 * A key's login or unlock counts by its answer: a wrong key PIN,
 	 * a clone or an answer that does not verify; the others are told at
 	 * once.
 	 */
@@ -1146,8 +1146,8 @@ auth_refused(
 
 	/*
 	 * The failure goes on record.  One sessiond ended (CANCEL, the
-	 * deadline) without passkey's judgment is told at once: it says nothing
-	 * of the secret (R5).
+	 * deadline) without passkey's judgment is told at once: it says
+	 * nothing of the secret.
 	 */
 	delay = sessiond_policy_delay(exchange->count);
 	if (!counts)
@@ -1171,10 +1171,9 @@ auth_refused(
 }
 
 /*
- * Answers a key's own request (ws199-p001 section 4.4): KEYINFO's facts,
- * OK for a PIN, OK removed=N for a reset; a failure at once with passkey's
- * word, without a delay or a failed change on record (the key counts its
- * own wrong PINs).
+ * Answers a key's own request: KEYINFO's facts, OK for a PIN, OK removed=N
+ * for a reset; a failure at once with passkey's word, without a delay or a
+ * failed change on record (the key counts its own wrong PINs).
  */
 static void
 auth_key_answer(
@@ -1214,11 +1213,10 @@ auth_key_answer(
 }
 
 /*
- * Answers KEYOWNER (ws199-p001 section 4.2): the owner passkey named, its
- * name looked up again in passwd with the user ID passkey gave (and a
- * session's own user only), with its key's options and whether the key is
- * a card; or passkey's reason.  Nothing is counted, delayed or logged as a
- * failure.
+ * Answers KEYOWNER: the owner passkey named, its name looked up again in
+ * passwd with the user ID passkey gave (and a session's own user only), with
+ * its key's options and whether the key is a card; or passkey's reason.
+ * Nothing is counted, delayed or logged as a failure.
  */
 static void
 auth_owner_answer(

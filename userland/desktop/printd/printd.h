@@ -6,19 +6,19 @@
  */
 
 /*
- * keiland-printd (ws145-p002, plan/ws145/design.md §5): the user's printer
- * daemon.  libkeiland-backend starts it with a socket on descriptor 3 and
- * sends it one command a line (a job comes with the document's descriptor);
- * it copies each document into its spool under $XDG_RUNTIME_DIR, sends it
- * to the printer by IPP (RFC 8010, 8011, plain HTTP/1.1) or LPD (RFC
- * 1179), and tells the backend how each job goes, a line each.
+ * keiland-printd: the user's printer daemon.  libkeiland-backend starts it
+ * with a socket on descriptor 3 and sends it one command a line (a job comes
+ * with the document's descriptor); it copies each document into its spool
+ * under $XDG_RUNTIME_DIR, sends it to the printer by IPP (RFC 8010, 8011,
+ * plain HTTP/1.1) or LPD (RFC 1179), and tells the backend how each job goes,
+ * a line each.
  *
- * The main thread reads the commands; each job is sent by a thread of its
- * own with blocking sockets and time outs, and its lines go out under a
- * lock.  The main thread starts the jobs in the order they came, one at a
- * time for each printer and four at a time in all (the watching of an IPP
- * job that was taken does not count); a host's name is looked up by a
- * helper thread, ten seconds at most (ws177-p022, design §5.3).
+ * The main thread reads the commands; each job is sent by a thread of its own
+ * with blocking sockets and time outs, and its lines go out under a lock.
+ * The main thread starts the jobs in the order they came, one at a time for
+ * each printer and four at a time in all (the watching of an IPP job that was
+ * taken does not count); a host's name is looked up by a helper thread, ten
+ * seconds at most.
  */
 
 #ifndef PRINTD_PRINTD_H

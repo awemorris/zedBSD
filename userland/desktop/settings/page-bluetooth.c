@@ -837,8 +837,8 @@ bluetooth_phone_used(
 }
 
 /*
- * Carries out a phone's "Use as phone" or "Stop using as phone" (section
- * 4.3): on pairs it as the user's first when it is not the user's phone
+ * Carries out a phone's "Use as phone" or "Stop using as phone":
+ * on pairs it as the user's first when it is not the user's phone
  * yet, then turns its switch on; off turns the switch off.
  */
 static void

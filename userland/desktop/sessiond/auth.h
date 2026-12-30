@@ -6,12 +6,12 @@
  */
 
 /*
- * sessiond's authentication (ws172-p002; docs/architecture/security.md,
- * "Login authentication"): every password, PIN and security key attempt,
- * and every change of a PIN or a key, is /usr/sbin/passkey's.  sessiond starts
- * it for the attempt, serves its own loop while passkey works (the answer
- * is a descriptor it polls), keeps the failure counts in memory and delays
- * the answers to wrong ones.
+ * sessiond's authentication (docs/architecture/security.md, "Login
+ * authentication"): every password, PIN and security key attempt, and every
+ * change of a PIN or a key, is /usr/sbin/passkey's.  sessiond starts it for
+ * the attempt, serves its own loop while passkey works (the answer is a
+ * descriptor it polls), keeps the failure counts in memory and delays the
+ * answers to wrong ones.
  *
  * auth-policy.c holds the counts' rules (pure, host-tested); auth.c the
  * attempts, the requests of the greeter and the session, and the answers.
@@ -41,12 +41,12 @@
 #define SESSIOND_PASSKEY_GRACE_MS	2000LL
 #endif
 
-/* A key's reset: the key plugged in again (30 s) and touched (33 s), with room (ws199-p001 section 4.5). */
+/* A key's reset: the key plugged in again (30 s) and touched (33 s), with room. */
 #ifndef SESSIOND_PASSKEY_RESET_MS
 #define SESSIOND_PASSKEY_RESET_MS	75000LL
 #endif
 
-/* The fewest milliseconds between two KEYOWNER of the whole sessiond (ws199-p001 R10: the screen asks for the last key of a burst). */
+/* The fewest milliseconds between two KEYOWNER of the whole sessiond (the screen asks for the last key of a burst). */
 #ifndef SESSIOND_KEYOWNER_MS
 #define SESSIOND_KEYOWNER_MS		1000LL
 #endif
@@ -151,7 +151,7 @@ struct sessiond_exchange {
 	/* A failure's answer, sent at reply_ms. */
 	char held[SESSIOND_LINE_MAX];
 	long long reply_ms;
-	/* A key's reset whose password passkey-fido2 found right (status verified, ws199-p001). */
+	/* A key's reset whose password passkey-fido2 found right (status verified). */
 	int verified;
 	/* A login that passkey granted (the greeter's): the account, in the greeter's login. */
 	int logged_in;
