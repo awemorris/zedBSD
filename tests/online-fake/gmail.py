@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-# Gmail service module for tests/online-fake/server.py: the labels and the
-# messages of one mailbox, the errors in Google's form, and the weight every
-# request counts against the service's per-minute limit.
+# Gmail service module for tests/online-fake/server.py: the labels, the
+# messages and the history of one mailbox, the errors in Google's form, and
+# the weight every request counts against the service's per-minute limit.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import json
@@ -19,6 +19,12 @@ COST_LIST = 5
 COST_GET = 20
 COST_BODY = 60
 COST_SEND = 100
+
+# The history number the mailbox starts at.
+HISTORY_START = 1000
+
+# The places a search can leave out, by the name it gives them.
+SEARCH_PLACES = {"inbox": "INBOX", "sent": "SENT", "drafts": "DRAFT", "trash": "TRASH", "spam": "SPAM", "chats": "CHAT"}
 
 
 def reply(status, payload):
@@ -40,6 +46,9 @@ class GmailStore:
         self.units = 0
         self.gets = 0
         self.empty_list = False
+        self.seq = HISTORY_START
+        self.oldest = 0
+        self.records = []
 
     def load(self, data):
         with self.lock:
@@ -52,6 +61,9 @@ class GmailStore:
             self.messages = {}
             self.units = 0
             self.gets = 0
+            self.seq = HISTORY_START
+            self.oldest = 0
+            self.records = []
             for raw in data.get("labels", []):
                 self._put_label(raw)
             for raw in data.get("messages", []):
@@ -78,10 +90,45 @@ class GmailStore:
 
     def _put_message(self, raw):
         message = {"id": str(raw["id"]), "thread": str(raw["id"]), "labels": [], "headers": [], "snippet": "",
-                   "date": 0, "size": 100, "raw_b64": None}
+                   "date": 0, "size": 100, "raw_b64": None, "history": self.seq, "no_id": False, "bad_date": False}
         message.update({key: raw[key] for key in message if key in raw})
         message["labels"] = list(message["labels"])
         self.messages[message["id"]] = message
+
+    def _record(self, message, fields):
+        self.seq += 1
+        if message["id"] in self.messages:
+            message["history"] = self.seq
+        short = {"id": message["id"], "threadId": message["thread"]}
+        record = {"id": str(self.seq), "messages": [short]}
+        for name, labels in fields:
+            entry = {"message": dict(short)}
+            if labels is not None:
+                entry["labelIds"] = labels
+            record[name] = [entry]
+        self.records.append(record)
+
+    def _msg_put(self, raw):
+        new = str(raw["id"]) not in self.messages
+        self._put_message(raw)
+        message = self.messages[str(raw["id"])]
+        self._record(message, [("messagesAdded" if new else "labelsAdded", None)])
+
+    def _msg_labels(self, payload):
+        message = self.messages[str(payload["id"])]
+        fields = []
+        added = [name for name in payload.get("add", []) if name not in message["labels"]]
+        removed = [name for name in payload.get("remove", []) if name in message["labels"]]
+        message["labels"] = [name for name in message["labels"] if name not in removed] + added
+        if added:
+            fields.append(("labelsAdded", added))
+        if removed:
+            fields.append(("labelsRemoved", removed))
+        self._record(message, fields)
+
+    def _msg_remove(self, message_id):
+        message = self.messages.pop(message_id)
+        self._record(message, [("messagesDeleted", None)])
 
     def change(self, payload):
         op = payload.get("op")
@@ -94,7 +141,13 @@ class GmailStore:
             elif op == "label_remove":
                 self._remove_label(str(payload["id"]))
             elif op == "msg_put":
-                self._put_message(payload)
+                self._msg_put(payload)
+            elif op == "msg_labels":
+                self._msg_labels(payload)
+            elif op == "msg_remove":
+                self._msg_remove(str(payload["id"]))
+            elif op == "expire_marks":
+                self.oldest = self.seq
 
     def get_stats(self):
         with self.lock:
@@ -135,6 +188,101 @@ class GmailStore:
             whole["messagesUnread"] = len(unread)
             return reply(200, whole)
 
+    def _profile(self):
+        with self.lock:
+            self.units += COST_SMALL
+            return reply(200, {"emailAddress": "user@example.com", "historyId": str(self.seq)})
+
+    def _search_parts(self, text):
+        after = None
+        without = []
+        for word in text.split():
+            if word.startswith("after:") and word[len("after:"):].isdigit():
+                after = int(word[len("after:"):])
+            elif word.startswith("-in:") and word[len("-in:"):] in SEARCH_PLACES:
+                without.append(SEARCH_PLACES[word[len("-in:"):]])
+            else:
+                return None
+        return (after, without)
+
+    def _list_messages(self, query):
+        with self.lock:
+            self.units += COST_LIST
+            wanted = query.get("labelIds", [])
+            for name in wanted:
+                if name not in self.system and name not in self.labels:
+                    return error(400, "invalidArgument")
+            parts = self._search_parts(query.get("q", [""])[0])
+            if parts is None:
+                return error(400, "invalidArgument")
+            after, without = parts
+            if query.get("includeSpamTrash", ["false"])[0] != "true":
+                without = without + ["TRASH", "SPAM"]
+            found = []
+            for message in self.messages.values():
+                labels = message["labels"]
+                if any(name not in labels for name in wanted) or any(name in labels for name in without):
+                    continue
+                if after is not None and message["date"] <= after:
+                    continue
+                found.append(message)
+            found.sort(key=lambda m: (m["date"], m["id"]), reverse=True)
+
+            # The token is the place of the last message given, so that a
+            # change between two pages neither repeats nor passes over one.
+            token = query.get("pageToken", [None])[0]
+            if token is not None:
+                _, date, last = token.split(";", 2)
+                found = [m for m in found if (m["date"], m["id"]) < (int(date), last)]
+            size = int(query.get("maxResults", ["100"])[0])
+            page = found[:size]
+            result = {"resultSizeEstimate": len(found)}
+            if page:
+                result["messages"] = [{"id": m["id"], "threadId": m["thread"]} for m in page]
+            if len(found) > size:
+                result["nextPageToken"] = "k;%d;%s" % (page[-1]["date"], page[-1]["id"])
+            return reply(200, result)
+
+    def _get_message(self, message_id, query):
+        with self.lock:
+            self.units += COST_GET
+            self.gets += 1
+            message = self.messages.get(message_id)
+            if message is None:
+                return error(404, "notFound")
+            if query.get("format", ["full"])[0] != "metadata":
+                return error(400, "invalidArgument")
+            asked = [name.lower() for name in query.get("metadataHeaders", [])]
+            headers = [h for h in message["headers"] if h["name"].lower() in asked]
+            whole = {"threadId": message["thread"], "labelIds": message["labels"], "snippet": message["snippet"],
+                     "historyId": str(message["history"]), "sizeEstimate": message["size"],
+                     "payload": {"headers": headers}}
+            if not message["no_id"]:
+                whole["id"] = message["id"]
+            if message["bad_date"]:
+                whole["internalDate"] = [str(message["date"] * 1000)]
+            elif message["date"]:
+                whole["internalDate"] = str(message["date"] * 1000)
+            return reply(200, whole)
+
+    def _history(self, query):
+        with self.lock:
+            self.units += COST_HISTORY
+            start = int(query.get("startHistoryId", ["0"])[0])
+            if start < self.oldest:
+                return error(404, "notFound")
+            records = [r for r in self.records if int(r["id"]) > start]
+            token = query.get("pageToken", [None])[0]
+            if token is not None:
+                records = [r for r in records if int(r["id"]) > int(token.split(";", 1)[1])]
+            size = int(query.get("maxResults", ["100"])[0])
+            result = {"historyId": str(self.seq)}
+            if records:
+                result["history"] = records[:size]
+            if len(records) > size:
+                result["nextPageToken"] = "h;" + records[size - 1]["id"]
+            return reply(200, result)
+
     def handle(self, req):
         method = req["method"]
         path = req["path"]
@@ -142,6 +290,16 @@ class GmailStore:
         if not path.startswith(USER + "/"):
             return None
         rest = path[len(USER):]
+        query = req["query"]
+
+        if method == "GET" and rest == "/profile":
+            return self._profile()
+        if method == "GET" and rest == "/messages":
+            return self._list_messages(query)
+        if method == "GET" and rest.startswith("/messages/"):
+            return self._get_message(urllib.parse.unquote(rest[len("/messages/"):]), query)
+        if method == "GET" and rest == "/history":
+            return self._history(query)
 
         if method == "GET" and rest == "/labels":
             return self._list_labels()
