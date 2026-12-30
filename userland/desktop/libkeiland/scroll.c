@@ -11,14 +11,23 @@
  * Each axis keeps its raw position: where the finger put it, past a bound
  * too.  What is drawn past a bound is the rubber band of the raw distance,
  * f(d) = L c d / (c |d| + L), which resists more the further it goes and
- * never reaches the viewport's size L.  A fling slows by
- * dv/dt = -v/tau - mu sign(v): v(t) = (v0 + mu tau) e^(-t/tau) - mu tau,
- * which stops at t = tau ln(1 + v0 / (mu tau)).  A diagonal fling gives
- * each axis its share of mu, so both axes stop together and the direction
- * holds.  An axis that passes a bound hands its velocity to a critically
- * damped spring on the raw distance, d(t) = (d0 + (v0 + w d0) t) e^(-w t),
- * and a spring that crosses the bound inwards hands its velocity back to a
- * fling.  The position is a closed form of the time within each phase.
+ * never reaches the viewport's size L.
+ *
+ * A finger's fling on the screen loses 0.002 of its speed each millisecond,
+ * the deceleration rate that UIKit publishes (0.998), worked out in steps of
+ * 1/60 s: after n steps it keeps K^n of its speed and has gone
+ * v T (1 - K^n), K = 0.998^(1000/60) and T = -1 / (1000 ln 0.998), a line
+ * between the steps.  It ends at the first step at which the speed of both
+ * axes together is 10 px/s or less, so both stop together and the direction
+ * holds.  An axis that passes a bound hands its speed (5000 px/s at most) to
+ * a spring on the distance that shows, d(t) = (d0 + (v0 + w d0) t) e^(-w t),
+ * w 10/s, and a spring that crosses the bound inwards hands its speed back to
+ * a fling.  A finger that lets go past a bound starts the spring at its speed
+ * as the rubber band shows it, v c L^2 / (c d + L)^2.  The position is a
+ * function of the time within each phase, so frames may come unevenly.  The
+ * rubber band comes from public measurements of UIScrollView; the spring and
+ * the adding of a caught fling's speed follow public implementations that
+ * behave as iOS does.
  *
  * It is the one inertia of every program: a touch screen's finger drags and
  * flings it (kl_scroller_press, _drag, _release); a touch pad's two fingers
