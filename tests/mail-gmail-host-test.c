@@ -103,7 +103,6 @@ static void snapshot_free(struct snapshot *taken);
 static size_t snapshot_differences(const struct snapshot *before, const struct snapshot *after, char *first, size_t room);
 static void put_mail(struct ol_db *db, const char *folder_id);
 static int has_record(struct ol_db *db, const char *prefix, const char *folder_id, const char *suffix);
-static int64_t requests(const char *key);
 static int64_t label_requests(void);
 static void append(char *data, size_t room, const char *text);
 static void test_example(void);
@@ -994,25 +993,4 @@ check_folder(
 	}
 	compare = strcmp(folder->parent, parent);
 	CHECK(compare == 0);
-}
-
-/* Counts the requests of one method and path since the last reset. */
-static int64_t
-requests(
-	const char *key)
-{
-	struct mj_value *stats;
-	struct mj_value *counts;
-	int64_t number;
-	int error;
-
-	stats = control_get("/stats");
-	counts = ol_json_object(stats, "counts");
-	CHECK(counts != NULL);
-	number = 0;
-	error = ol_json_integer(counts, key, &number);
-	if (error != 0)
-		number = 0;
-	mj_free(stats);
-	return number;
 }
