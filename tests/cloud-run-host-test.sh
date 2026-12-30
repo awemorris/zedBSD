@@ -22,6 +22,8 @@ OUT=$(cd "$1" && pwd -P)
 export TMPDIR="$OUT"
 CC=${CC:-cc}
 TIME_DIV=${CLOUD_RUN_TIME_DIV:-120}
+# tests/cloud-control-host-test.sh runs this one with its own test program.
+NAME=${CLOUD_DAEMON_TEST:-cloud-run}
 
 . "$ROOT/tests/online-fake.sh"
 trap online_fake_stop_all EXIT
@@ -91,7 +93,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 
 "$CC" $FLAGS -pthread \
 	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" \
-	"$ROOT/tests/cloud-run-host-test.c" \
+	"$ROOT/tests/$NAME-host-test.c" \
 	"$ROOT/tests/cloud-daemon-driver.c" \
 	"$ROOT/tests/cloud-kernel-fake.c" \
 	"$ROOT/tests/cloudsync-services.c" \
@@ -109,7 +111,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix.o" \
 	"$OUT/daemon-host-stubs.c" \
-	-o "$OUT/cloud-run-host-test" -lssl -lcrypto
+	-o "$OUT/$NAME-host-test" -lssl -lcrypto
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")
 mkdir -p "$ROOT/build/tmp" "$RUN/certs"
@@ -127,7 +129,7 @@ GOOGLE_PORT=$(online_fake_wait_file "$RUN/google.port")
 GOOGLE_CTRL=$(online_fake_wait_file "$RUN/google.ctrl")
 
 failures=0
-if ! timeout 900 "$OUT/cloud-run-host-test" "$OUT/accountd-fake" "$HOMES" "$RUN/certs/ca.pem" \
+if ! timeout 900 "$OUT/$NAME-host-test" "$OUT/accountd-fake" "$HOMES" "$RUN/certs/ca.pem" \
 	"$GRAPH_PORT" "$GRAPH_CTRL" "$GOOGLE_PORT" "$GOOGLE_CTRL" > "$OUT/run.log" 2>&1; then
 	failures=$((failures + 1))
 fi
@@ -145,7 +147,7 @@ if grep -q -E 'zq-|TOK_SECRET|alice@example\.com|bob@example\.com' "$OUT/run.log
 fi
 
 if [ "$failures" -ne 0 ]; then
-	echo "cloud-run: FAIL ($failures)"
+	echo "$NAME: FAIL ($failures)"
 	exit 1
 fi
-echo "cloud-run: PASS"
+echo "$NAME: PASS"

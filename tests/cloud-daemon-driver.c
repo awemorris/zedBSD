@@ -51,11 +51,14 @@ unsigned google_port;
 unsigned google_ctrl;
 int failures;
 static int case_number;
+static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
 
 static void *script_thread(void *argument);
 static void script_line(char *line);
 static int script_write(struct userfs_session *session, const char *path, const char *text);
 static int script_read(struct userfs_session *session, const char *path, char *text, size_t room);
+static int script_hold(struct userfs_session *session, const char *path, int writing);
+static int script_fill(struct userfs_session *session, const char *path, unsigned mib);
 
 /*
  * The daemon's messages, on standard error so that the test can look in them
@@ -812,6 +815,14 @@ script_line(
 			used += (size_t)snprintf(text + used, sizeof(text) - used, "%s%s", used != 0U ? "," : "", entries[i].name);
 		}
 		free(entries);
+	} else if (error == 0 && strcmp(fields[0], "hold") == 0) {
+		error = script_hold(session, fields[2], fields[3] != NULL && strcmp(fields[3], "write") == 0);
+	} else if (error == 0 && strcmp(fields[0], "drop") == 0) {
+		if (held != NULL)
+			fake_close(held);
+		held = NULL;
+	} else if (error == 0 && strcmp(fields[0], "fill") == 0) {
+		error = script_fill(session, fields[2], fields[3] != NULL ? (unsigned)atoi(fields[3]) : 0U);
 	} else if (error == 0 && strcmp(fields[0], "space") == 0) {
 		fake_space(session, &space);
 		(void)snprintf(text, sizeof(text), "%llu", (unsigned long long)space.blocks);
@@ -862,5 +873,47 @@ script_read(
 	error = fake_read(file, 0U, text, room - 1U, &got);
 	text[got] = '\0';
 	fake_close(file);
+	return error;
+}
+
+/* A program that opens a file and keeps it, writing a byte when asked. */
+static int
+script_hold(
+	struct userfs_session *session,
+	const char *path,
+	int writing)
+{
+	int error;
+
+	error = fake_open(session, path, 0U, &held);
+	if (error != 0)
+		held = NULL;
+	if (error == 0 && writing != 0)
+		error = fake_write(held, 0U, "x", 1U);
+	return error;
+}
+
+/* A program that writes a new file of some MiB and closes it. */
+static int
+script_fill(
+	struct userfs_session *session,
+	const char *path,
+	unsigned mib)
+{
+	struct fake_file *file;
+	char *block;
+	unsigned i;
+	int error;
+
+	block = malloc(1024U * 1024U);
+	if (block == NULL)
+		return ENOMEM;
+	memset(block, 'z', 1024U * 1024U);
+	error = fake_create(session, path, &file);
+	for (i = 0U; error == 0 && i < mib; i++)
+		error = fake_write(file, (uint64_t)i * 1024U * 1024U, block, 1024U * 1024U);
+	if (error == 0)
+		fake_close(file);
+	free(block);
 	return error;
 }

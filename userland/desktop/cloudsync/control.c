@@ -73,6 +73,7 @@ struct control_change {
 	unsigned op;
 	int folder;
 	unsigned state;
+	int full;			/* waiting because the service is full */
 	int64_t added;
 	size_t head;			/* 1 + the index of the folder it is inside; 0: a row of its own */
 	uint64_t fold;			/* for a folder the service would not make: how many are inside */
@@ -207,6 +208,7 @@ static size_t control_head_of(struct cl_run_view *view, const struct control_sta
 static int control_fold_compare(const void *left, const void *right);
 static void control_state_free(struct control_state *state);
 static int control_change_failed(const struct control_change *change);
+static int control_full(unsigned state, const char *word);
 static int control_write_failed(const struct control_write *write);
 static int control_fill(struct cl_run_view *view, const struct control_state *state, const struct control_entry *entry, struct control_row *row);
 static int control_fill_change(struct cl_run_view *view, const struct control_state *state, const struct control_change *copied, struct control_row *row);
@@ -912,6 +914,7 @@ control_gather_changes(
 		memset(made, 0, sizeof(*made));
 		made->seq = change.seq;
 		made->state = change.state;
+		made->full = control_full(change.state, change.error);
 		made->added = change.added;
 		made->waits = cl_order_waits(view->account->order, change.seq);
 		if (made->waits == UINT64_MAX)
@@ -1182,12 +1185,29 @@ control_state_free(
 	memset(state, 0, sizeof(*state));
 }
 
-/* 1 for a change that waits for the user or for the object to change. */
+/* 1 for a change that waits for the user, for the object to change or for room at the service. */
 static int
 control_change_failed(
 	const struct control_change *change)
 {
-	return change->state == OL_CHANGE_BLOCKED;
+	return change->state == OL_CHANGE_BLOCKED || change->full != 0;
+}
+
+/*
+ * 1 for a change kept waiting because the service is full: it is not blocked,
+ * but it goes nowhere until there is room.
+ */
+static int
+control_full(
+	unsigned state,
+	const char *word)
+{
+	int differs;
+
+	if (state != OL_CHANGE_WAITING)
+		return 0;
+	differs = strcmp(word, "full");
+	return differs == 0;
 }
 
 /* 1 for a write whose finishing failed, one held open too long, or bytes without a record. */
@@ -1254,6 +1274,7 @@ control_fill_change(
 	size_t length;
 	size_t at;
 	int lost;
+	int full;
 	int seen_there;
 	int error;
 
@@ -1287,12 +1308,13 @@ control_fill_change(
 	}
 
 	/* Why it waits, when it does. */
-	if (change.state == OL_CHANGE_BLOCKED) {
+	full = control_full(change.state, change.error);
+	if (change.state == OL_CHANGE_BLOCKED || full != 0) {
 		row->word = strdup(change.error[0] != '\0' ? change.error : "refused");
 		if (change.detail != NULL && change.detail[0] != '\0')
 			row->detail = strdup(change.detail);
 		word = ol_word_find(change.error);
-		row->trying = (word->flags & OL_WORD_AUTO) != 0U;
+		row->trying = full != 0 || (word->flags & OL_WORD_AUTO) != 0U;
 		row->retry = 1;
 	}
 
@@ -2639,7 +2661,8 @@ control_again_all(
 			error = ENOMEM;
 	}
 	for (at = 0; error == 0 && at < state.change_count; at++) {
-		if (state.changes[at].state != OL_CHANGE_BLOCKED || state.changes[at].object[0] == '\0')
+		failed = control_change_failed(&state.changes[at]);
+		if (failed == 0 || state.changes[at].object[0] == '\0')
 			continue;
 		entries[count].section = CONTROL_Q;
 		entries[count].number = state.changes[at].seq;
@@ -2710,7 +2733,7 @@ control_again_change(
 		error = ENOENT;
 	if (error == 0 && (change.object == NULL || change.object[0] == '\0'))
 		error = EINVAL;
-	if (error == 0 && change.state != OL_CHANGE_BLOCKED)
+	if (error == 0 && change.state != OL_CHANGE_BLOCKED && control_full(change.state, change.error) == 0)
 		error = ENOENT;
 	ol_change_clear(&change);
 	if (error == 0)
