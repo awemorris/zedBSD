@@ -26,5 +26,5 @@ timeout 120 "$CC" -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-forma
 	-ffunction-sections -fdata-sections -Wl,--gc-sections \
 	-I"$OUT/inc" -I. -I$U/photos \
 	tests/photos-drop-host-test.c $U/drop-path/drop-path.c \
-	-o "$OUT/photos-drop-host-test" || exit 2
+	-o "$OUT/photos-drop-host-test" -lm || exit 2
 timeout 120 "$OUT/photos-drop-host-test"

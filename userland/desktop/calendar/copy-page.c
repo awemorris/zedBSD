@@ -10,7 +10,8 @@
  * this computer, a new one, and the accounts' that can be written; the copy
  * itself is made by the feed's thread from a wish (wish.h).  When the copy
  * lacks something, the feed writes nothing and the page first lists what is
- * lacking.  A folder made for a copy that is not kept goes again.
+ * lacking.  A folder made for a copy that is not kept goes again while it is
+ * empty.
  */
 
 #include "calendar.h"
@@ -131,15 +132,14 @@ cal_copy_take(
 }
 
 /*
- * Leaves the page.  A folder made for a copy that is not kept goes again,
- * unless the feed still has the wish that writes into it.
+ * Leaves the page.  A folder made for a copy that is not kept goes again
+ * while it is empty, unless the feed still has the wish that writes into it.
  */
 void
 cal_copy_give_up(
 	struct cal_view *view)
 {
 	struct cal_copying *copying;
-	size_t left;
 	int error;
 
 	copying = &view->copying;
@@ -150,11 +150,11 @@ cal_copy_give_up(
 	if (copying->waits || copying->made == 0)
 		return;
 
-	/* Nothing was written into it. */
-	left = 0;
-	error = cal_store_remove((unsigned)copying->made, &left);
+	/* The folder goes only empty: what came into it meanwhile stays and is shown. */
+	error = cal_store_remove_empty((unsigned)copying->made);
 	if (error != 0)
-		cal_log("COPY folder removal errno=%d", error);
+		cal_log("COPY folder kept errno=%d", error);
+	cal_model_rescan();
 	cal_side_gone(view, (unsigned)copying->made);
 	copying->made = 0;
 }

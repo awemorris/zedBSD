@@ -314,14 +314,14 @@ test_editing(void)
 	terminal_screen_resize(&test_screen, 20U, 6U);
 	test_check("a resize keeps the mark", terminal_screen_cell(&test_screen, 0U, 0U)->marks != 0U && test_total_marks() == 1U);
 
-	/* The alternate screen starts blank, and leaving it brings nothing back. */
+	/* The alternate screen starts blank, and leaving it brings the main screen back. */
 	test_init(10U, 4U);
 	test_write("e\xcc\x81");
 	test_check("the mark is there before the alternate screen", test_total_marks() == 1U);
 	test_write("\x1b[?1049h");
 	test_check("switching to the alternate screen clears the marks", test_total_marks() == 0U);
 	test_write("\x1b[?1049l");
-	test_check("leaving the alternate screen brings no mark back", test_total_marks() == 0U);
+	test_check("leaving the alternate screen brings the mark back", test_total_marks() == 1U);
 }
 
 /* The scrollback keeps marks, and a slot used again keeps none past a narrower grid. */
@@ -375,10 +375,11 @@ test_resize(void)
 	terminal_screen_resize(&test_screen, 10U, 5U);
 	test_check("a grid with room keeps its top", terminal_screen_cell(&test_screen, 0U, 0U)->codepoint == 'a' && test_screen.cursor_row == 3U);
 
-	/* A program's alternate screen leaves nothing in the scrollback. */
+	/* A program's alternate screen leaves nothing in the scrollback; the main screen set aside keeps its rows there when lower. */
 	test_write("\x1b[?1049h\x1b[5;1Hx");
 	terminal_screen_resize(&test_screen, 10U, 2U);
-	test_check("the alternate screen is not kept", test_screen.history_count == 0U);
+	cell = terminal_screen_line_cell(&test_screen, 0U, 0UL);
+	test_check("the alternate screen is not kept", test_screen.history_count == 2U && cell != NULL && cell->codepoint == 'a');
 }
 
 /* Copying gives back the bytes written, and a short buffer is cut at a whole row. */

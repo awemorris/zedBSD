@@ -6,7 +6,7 @@
  */
 
 /*
- * Photos' window (ws157-p005; photos.h, app.h): a libkeiland application
+ * Photos' window (photos.h, app.h): a libkeiland application
  * with one window that shows the view (view.c), its menu (File: Import
  * Photo..., Import Folder..., Refresh, Quit; Photo: Favorite, Rotate Left,
  * Rotate Right, Add to Album..., Slideshow, Back to Photos), and the
@@ -33,6 +33,7 @@
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,10 +59,17 @@
 /* The key Q, which quits with Ctrl. */
 #define PH_KEY_Q		16U
 
+/* The wheel's distance of one notch, and the zoom a notch of it gives the photo shown whole. */
+#define PH_WHEEL_STEP	60.0
+#define PH_WHEEL_ZOOM	1.25
+
+/* How much the distance of two fingers changes before they zoom. */
+#define PH_PINCH_START	0.05
+
 /* The longest list of files (their URIs) a drag of several photos carries. */
 #define PH_DRAG_LIST_MAX	65536U
 
-/* The longest side of a photo handed to another program as a picture (ws189-p003). */
+/* The longest side of a photo handed to another program as a picture. */
 #define PH_DRAG_SIDE		2048
 
 /* The application's id, which the file chooser's window takes too, and the thumbnails' folder under the cache folder. */
@@ -113,7 +121,7 @@ struct ph_window {
 	int marks_failed;
 
 	/*
-	 * The marks' update under way (0: none, ws157-p014) and the photos
+	 * The marks' update under way (0: none) and the photos
 	 * and albums it carries, marked changed again when it fails; and the
 	 * identities a deletion waits on it for.
 	 */
@@ -143,7 +151,7 @@ struct ph_window {
 
 	/*
 	 * Only the lit widget changed since the last frame (a motion or the
-	 * pointer leaving, BUG-226): the next frame is drawn and shown within
+	 * pointer leaving): the next frame is drawn and shown within
 	 * the parts the widgets tell (kl_ui_take_frame) alone.  buttons_held
 	 * counts the buttons held, while which a motion draws the whole window.
 	 */
@@ -152,6 +160,23 @@ struct ph_window {
 
 	/* The Ctrl and Shift keys held (PH_HELD_*), which a click of a press takes. */
 	unsigned held;
+
+	/*
+	 * The fingers over a photo shown whole: their gestures (NULL when they
+	 * could not be made), how many are down, whether two pinch it (with the
+	 * fingers' ratio and the zoom when they started and their last middle),
+	 * and whether one drags a zoomed photo (with the drag followed so far).
+	 */
+	struct kl_gesture *gesture;
+	unsigned fingers;
+	int pinching;
+	double pinch_ratio;
+	double pinch_zoom;
+	double pinch_x;
+	double pinch_y;
+	int finger_pan;
+	double finger_dx;
+	double finger_dy;
 
 	/*
 	 * The files dropped on the window that the media worker has not taken
@@ -181,7 +206,10 @@ static const struct kl_menu_entry ph_menu[] = {
 	{ 11U, 6U, KL_MENU_ITEM_NORMAL, "Slideshow", PH_ACTION_SLIDESHOW, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 14U, 6U, KL_MENU_ITEM_NORMAL, "Show in Files", PH_ACTION_SHOW, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 12U, 6U, KL_MENU_ITEM_NORMAL, "Back to Photos", PH_ACTION_BACK, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ 13U, 6U, KL_MENU_ITEM_NORMAL, "Delete...", PH_ACTION_DELETE, KL_MENU_ROLE_NONE, 0U, 0U }
+	{ 13U, 6U, KL_MENU_ITEM_NORMAL, "Delete...", PH_ACTION_DELETE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 15U, 6U, KL_MENU_ITEM_NORMAL, "Zoom In", PH_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, KL_MENU_CTRL, '+' },
+	{ 16U, 6U, KL_MENU_ITEM_NORMAL, "Zoom Out", PH_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, KL_MENU_CTRL, '-' },
+	{ 17U, 6U, KL_MENU_ITEM_NORMAL, "Fit to Window", PH_ACTION_FIT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, '0' }
 };
 
 int main(int argc, char **argv);
@@ -199,6 +227,10 @@ static void ph_chosen(struct ph_window *photos);
 static void ph_cache_folder(char *folder, size_t size);
 static int ph_loop(struct ph_window *photos, unsigned timeout);
 static void ph_held(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_pan_input(struct ph_window *photos, const struct kl_window_event *event);
+static int ph_touch(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_pinch(struct ph_window *photos, double ratio, double x, double y, uint64_t now_us);
+static void ph_finger_follow(struct ph_window *photos, uint64_t now_us);
 static void ph_input(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_drag(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_drop(struct ph_window *photos, const char *list, size_t length);
@@ -331,9 +363,9 @@ main(
 
 	/*
 	 * The pointer's motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
+	 * compositor took the last one: the pointer crossing
 	 * the view while a frame is on its way draws its latest place once,
-	 * not a frame queued for every widget it crossed (2026-10-12, the Pi 4).
+	 * not a frame queued for every widget it crossed (slow on the Pi 4).
 	 */
 	error = kl_window_set_pacing(photos.window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	ph_log("PACING motion=1 frame=1 errno=%d", error);
@@ -355,6 +387,11 @@ main(
 		return 1;
 	}
 	kl_ui_set_scale(photos.ui, photos.scale);
+
+	/* The fingers' pinch of a photo shown whole; without it, the rest still works. */
+	photos.gesture = kl_gesture_create();
+	if (photos.gesture == NULL)
+		ph_log("FAILED operation=gesture");
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
 	(void)kl_window_set_menu(photos.window, ph_menu, sizeof(ph_menu) / sizeof(ph_menu[0]));
@@ -380,6 +417,8 @@ main(
 
 	/* Thumbnail jobs no longer refer to the library after this join. */
 	ph_worker_stop();
+	if (photos.gesture != NULL)
+		kl_gesture_destroy(photos.gesture);
 	kl_ui_destroy(photos.ui);
 	if (photos.canvas_made)
 		kl_canvas_release(&photos.canvas);
@@ -1047,6 +1086,170 @@ ph_held(
 }
 
 /*
+ * Gives a finger of a photo shown whole to its gestures, and zooms it while
+ * two pinch.  Returns 1 while a pinch keeps the fingers from the widgets
+ * (from its start until every finger is up).
+ */
+static int
+ph_touch(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	struct kl_gesture_event found;
+	double ratio;
+	double x;
+	double y;
+	int taken;
+	int error;
+
+	if (event->kind != KL_WINDOW_TOUCH_DOWN &&
+	    event->kind != KL_WINDOW_TOUCH_MOTION &&
+	    event->kind != KL_WINDOW_TOUCH_UP &&
+	    event->kind != KL_WINDOW_TOUCH_CANCEL)
+		return 0;
+
+	/* Only over a photo shown whole, with no card or confirmation over it. */
+	if (photos->gesture == NULL)
+		return 0;
+	if (photos->view.open < 0 ||
+	    photos->view.adding ||
+	    photos->removing_count != 0U ||
+	    photos->view.removing_count != 0U) {
+		if (photos->fingers != 0U)
+			kl_gesture_cancel(photos->gesture);
+		photos->fingers = 0U;
+		photos->pinching = 0;
+		return 0;
+	}
+
+	/* The finger joins, moves or leaves. */
+	x = ph_units(photos->scale, event->x);
+	y = ph_units(photos->scale, event->y);
+	switch (event->kind) {
+	case KL_WINDOW_TOUCH_DOWN:
+		error = kl_gesture_down(photos->gesture, event->id, event->time_us, event->arrival_us, x, y);
+		if (error == 0)
+			photos->fingers++;
+		break;
+	case KL_WINDOW_TOUCH_MOTION:
+		(void)kl_gesture_motion(photos->gesture, event->id, event->time_us, event->arrival_us, x, y);
+		break;
+	case KL_WINDOW_TOUCH_UP:
+		error = kl_gesture_up(photos->gesture, event->id, event->time_us);
+		if (error == 0 && photos->fingers > 0U)
+			photos->fingers--;
+		break;
+	default:
+		kl_gesture_cancel(photos->gesture);
+		photos->fingers = 0U;
+		break;
+	}
+
+	/* The widgets find the taps and drags; these gestures only pinch, so the rest are dropped. */
+	while (kl_gesture_next(photos->gesture, event->arrival_us, &found)) {
+	}
+
+	if (photos->fingers >= 2U) {
+		error = kl_gesture_pinch(photos->gesture, event->arrival_us, &ratio, &x, &y);
+		if (error == 0)
+			ph_pinch(photos, ratio, x, y, event->arrival_us);
+	}
+
+	/* The last finger up ends the pinch (its lift is still the pinch's). */
+	taken = photos->pinching;
+	if (photos->fingers == 0U)
+		photos->pinching = 0;
+	return taken;
+}
+
+/*
+ * Zooms by the fingers' distance over what it was when the pinch started,
+ * keeping the place between them; the widgets give up their fingers then.
+ */
+static void
+ph_pinch(
+	struct ph_window *photos,
+	double ratio,
+	double x,
+	double y,
+	uint64_t now_us)
+{
+	if (!photos->pinching) {
+		if (fabs(ratio - 1.0) < PH_PINCH_START)
+			return;
+
+		photos->pinching = 1;
+		photos->pinch_ratio = ratio;
+		photos->pinch_zoom = photos->view.zoom;
+		photos->pinch_x = x;
+		photos->pinch_y = y;
+		photos->finger_pan = 0;
+		(void)kl_ui_touch_cancel(photos->ui, now_us);
+		return;
+	}
+
+	/* The place between them follows the fingers, then the size. */
+	ph_view_pan(&photos->view, x - photos->pinch_x, y - photos->pinch_y);
+	photos->pinch_x = x;
+	photos->pinch_y = y;
+	ph_view_zoom(&photos->view, photos->pinch_zoom * ratio / photos->pinch_ratio / photos->view.zoom, x, y);
+}
+
+/* Moves a zoomed photo as far as one finger dragged it since the last frame. */
+static void
+ph_finger_follow(
+	struct ph_window *photos,
+	uint64_t now_us)
+{
+	double dx;
+	double dy;
+	int error;
+
+	if (!photos->finger_pan)
+		return;
+
+	error = kl_ui_drag_offset(photos->ui, now_us, &dx, &dy);
+	if (error != 0) {
+		photos->finger_pan = 0;
+		return;
+	}
+
+	ph_view_pan(&photos->view, dx - photos->finger_dx, dy - photos->finger_dy);
+	photos->finger_dx = dx;
+	photos->finger_dy = dy;
+}
+
+/*
+ * Follows the main button, and moves a zoomed photo while a press on it
+ * drags it (the view starts the drag).
+ */
+static void
+ph_pan_input(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	double x;
+	double y;
+
+	if (event->kind == KL_WINDOW_BUTTON && event->code == KL_BUTTON_LEFT) {
+		photos->view.button_held = event->pressed;
+		if (!event->pressed)
+			photos->view.panning = 0;
+		return;
+	}
+
+	if (event->kind != KL_WINDOW_MOTION || !photos->view.panning || photos->view.open < 0)
+		return;
+
+	x = ph_units(photos->scale, event->x);
+	y = ph_units(photos->scale, event->y);
+	ph_view_pan(&photos->view, x - photos->view.pan_x, y - photos->view.pan_y);
+	photos->view.pan_x = x;
+	photos->view.pan_y = y;
+	photos->dirty = 1;
+}
+
+/*
  * Gives one input of the window to the view's widgets, or takes it as the
  * window's: Ctrl+Q, a new size, the close.
  */
@@ -1060,6 +1263,7 @@ ph_input(
 	int taken;
 
 	ph_held(photos, event);
+	ph_pan_input(photos, event);
 
 	/* Ctrl+Q quits. */
 	if (event->kind == KL_WINDOW_KEY && event->pressed && (event->modifiers & KL_MOD_CTRL) != 0U && event->code == PH_KEY_Q) {
@@ -1090,7 +1294,7 @@ ph_input(
 	if ((pane_flags & PN_TOOK) != 0U)
 		return;
 
-	/* A press on a photo held and moved far enough drags the photo out of the window (ws189-p003); a release spends it. */
+	/* A press on a photo held and moved far enough drags the photo out of the window; a release spends it. */
 	if (event->kind == KL_WINDOW_MOTION) {
 		photo = ph_view_drag_check(&photos->view, ph_units(photos->scale, event->x), ph_units(photos->scale, event->y));
 		if (photo >= 0) {
@@ -1107,7 +1311,7 @@ ph_input(
 
 	/*
 	 * A motion of the pointer draws again only when it lights another
-	 * widget or moves a held one (as Music, 2026-10-12): the lit widgets'
+	 * widget or moves a held one (as Music): the lit widgets'
 	 * part alone, or the whole window while a button is held.
 	 */
 	if (event->kind == KL_WINDOW_MOTION) {
@@ -1133,6 +1337,12 @@ ph_input(
 			photos->buttons_held++;
 		else if (photos->buttons_held != 0U)
 			photos->buttons_held--;
+	}
+
+	/* Two fingers on a photo shown whole zoom it instead of the widgets taking them. */
+	if (ph_touch(photos, event)) {
+		photos->dirty = 1;
+		return;
 	}
 
 	/* The widgets' other input draws again. */
@@ -1338,7 +1548,7 @@ ph_drops_forget(
 }
 
 /*
- * Drags a photo out of the window (ws189-p003): its file (a file:// URI)
+ * Drags a photo out of the window: its file (a file:// URI)
  * and its picture (a PNG, at most PH_DRAG_SIDE on its longer side, turned
  * as shown), as a copy, with its thumbnail under the pointer.  The drag
  * starts first, while the button is held; the picture is made after and
@@ -1700,7 +1910,7 @@ ph_jobs(
 }
 
 /*
- * Starts the update of the marks and albums changed (ws157-p014: without
+ * Starts the update of the marks and albums changed (without
  * waiting; its answer comes to ph_marks_answer).  One at a time: edits
  * made meanwhile wait for its answer.
  */
@@ -2058,6 +2268,9 @@ ph_draw(
 	struct kl_event event;
 	uint64_t started_us;
 	uint64_t ended_us;
+	double wheel_dy;
+	double wheel_x;
+	double wheel_y;
 	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
@@ -2074,7 +2287,7 @@ ph_draw(
 		return;
 
 	/*
-	 * A frame once the compositor took the last one (ws210-p014 F2.2):
+	 * A frame once the compositor took the last one:
 	 * until then nothing is consumed, so what changes meanwhile is drawn
 	 * as one frame in its latest state.
 	 */
@@ -2084,10 +2297,10 @@ ph_draw(
 
 	/*
 	 * Only another widget lit: the frame is drawn and shown within the
-	 * parts the widgets tell alone (BUG-226, ws210-p014: the widget lit
+	 * parts the widgets tell alone (the widget lit
 	 * when the last frame was drawn and the one lit now; none when the
 	 * pointer came back); a whole window for each hover was a CPU frame on
-	 * the Pi 4 (2026-10-12).
+	 * the Pi 4.
 	 */
 	part_count = 0;
 	if (!photos->dirty && !photos->moving && photos->lit_changed) {
@@ -2159,11 +2372,38 @@ ph_draw(
 	ended_us = kl_clock_us();
 	pn_drawn(&photos->view.panes, started_us, ended_us, whole);
 
-	/* The keys no widget took go to the focused pane divider first in grid view, then the view. */
+	/*
+	 * The keys no widget took go to the focused pane divider first in grid
+	 * view, then the view; the wheel over a photo shown whole zooms it, a
+	 * frame's turns together.
+	 */
+	wheel_dy = 0.0;
+	wheel_x = 0.0;
+	wheel_y = 0.0;
 	for (;;) {
 		taken = kl_ui_take(photos->ui, &event);
 		if (!taken)
 			break;
+		/* One finger dragging a zoomed photo moves it, frame by frame. */
+		if (event.kind == KL_EVENT_DRAG_BEGIN) {
+			if (photos->view.open >= 0 && photos->view.zoom > 1.0 && !photos->view.adding) {
+				photos->finger_pan = 1;
+				photos->finger_dx = 0.0;
+				photos->finger_dy = 0.0;
+				photos->dirty = 1;
+			}
+			continue;
+		}
+		if (event.kind == KL_EVENT_DRAG_END) {
+			photos->finger_pan = 0;
+			continue;
+		}
+		if (event.kind == KL_EVENT_WHEEL) {
+			wheel_dy += event.dy;
+			wheel_x = event.x;
+			wheel_y = event.y;
+			continue;
+		}
 		if (event.kind == KL_EVENT_KEY) {
 			if (photos->removing_count == 0U) {
 				if (photos->view.open < 0 && !photos->view.adding) {
@@ -2188,6 +2428,14 @@ ph_draw(
 			ph_view_long_press(&photos->view, event.x, event.y);
 			photos->dirty = 1;
 		}
+	}
+
+	/* Up zooms in, down out (the Image Viewer's way). */
+	if (wheel_dy != 0.0 &&
+	    photos->removing_count == 0U &&
+	    !photos->view.adding) {
+		ph_view_zoom(&photos->view, pow(PH_WHEEL_ZOOM, -wheel_dy / PH_WHEEL_STEP), wheel_x, wheel_y);
+		photos->dirty = 1;
 	}
 }
 
@@ -2235,24 +2483,34 @@ ph_draw_view(
 	long open;
 	long chosen;
 	size_t picked;
+	double zoom;
+	double middle_x;
+	double middle_y;
 	int picking;
 	int list;
 	int adding;
+
+	/* A finger's drag of a zoomed photo, for this frame. */
+	kl_ui_begin(photos->ui, now_us);
+	ph_finger_follow(photos, now_us);
 
 	/* What the view shows before it draws. */
 	open = photos->view.open;
 	chosen = photos->view.chosen;
 	picked = photos->view.picked_count;
 	picking = photos->view.picking;
+	zoom = photos->view.zoom;
+	middle_x = photos->view.middle_x;
+	middle_y = photos->view.middle_y;
 	list = photos->view.list;
 	album = photos->view.album;
 	adding = photos->view.adding;
 
 	/* The view; what it changed while it drew is drawn in the next frame. */
-	kl_ui_begin(photos->ui, now_us);
 	ph_view_draw(&photos->view, photos->ui, &photos->style, (int)photos->logical_width, (int)photos->logical_height, now_us);
 	if (open != photos->view.open || chosen != photos->view.chosen || list != photos->view.list || album != photos->view.album ||
-	    adding != photos->view.adding || picked != photos->view.picked_count || picking != photos->view.picking)
+	    adding != photos->view.adding || picked != photos->view.picked_count || picking != photos->view.picking ||
+	    zoom != photos->view.zoom || middle_x != photos->view.middle_x || middle_y != photos->view.middle_y)
 		photos->dirty = 1;
 
 	/* The dialog consumes input after the view, using the common modal widget. */
@@ -2363,7 +2621,7 @@ ph_remove_start(
 /*
  * Reports how long the loop may wait for input (ms): no time while a frame
  * is due, a frame's time while a widget moves, until the compositor took
- * the last frame (ws210-p014 F2.6: its answer wakes the wait), a little
+ * the last frame (its answer wakes the wait), a little
  * while the thread makes pictures, the view's own time, or a second.
  */
 static int

@@ -975,6 +975,68 @@ cal_store_copy_source(
 }
 
 /*
+ * Reports whether another calendar of one's own may be made: a folder past
+ * the calendars' numbers would not be shown.
+ */
+int
+cal_store_room(void)
+{
+	size_t others;
+	int error;
+
+	if (store_root[0] == '\0')
+		return 0;
+	others = 0;
+	error = store_name_taken("", NULL, &others);
+	if (error != 0 && error != EEXIST)
+		return 0;
+
+	return others < STORE_OTHERS_MAX;
+}
+
+/*
+ * Removes the folder of one of this computer's calendars when nothing is in
+ * it; one that holds anything stays, and is read again.  Returns 0, EPERM for
+ * the four, ENOENT, ENOTEMPTY or an errno value.
+ */
+int
+cal_store_remove_empty(
+	unsigned list)
+{
+	char path[CE_PATH_MAX];
+	int there;
+	int status;
+	int error;
+
+	if (store_root[0] == '\0')
+		return EINVAL;
+	if (list < (unsigned)CAL_LISTS)
+		return EPERM;
+	there = cal_list_there(list);
+	if (!there)
+		return ENOENT;
+
+	/* rmdir leaves a folder with anything in it as it is. */
+	(void)snprintf(path, sizeof(path), "%s/%s", store_root, cal_list_name(list));
+	error = 0;
+	status = rmdir(path);
+	if (status != 0)
+		error = errno;
+	if (error == EEXIST)
+		error = ENOTEMPTY;
+
+	/* What is kept follows the disk. */
+	status = store_read_again();
+	if (error != 0)
+		return error;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the empty folder is gone. */
+	return 0;
+}
+
+/*
  * Says that a file under the root was written by another part of the program,
  * so that what is read is read again.
  */

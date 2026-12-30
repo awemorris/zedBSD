@@ -591,6 +591,74 @@ cf_settle_done(
 }
 
 /*
+ * Stubs for the copy of a whole calendar: there is no feed, so none starts.
+ */
+void *
+cf_view_hold(
+	const struct cf_snapshot *snapshot,
+	size_t calendar)
+{
+	UNUSED_PARAMETER(snapshot);
+	UNUSED_PARAMETER(calendar);
+	return NULL;
+}
+
+void
+cf_view_release(
+	void *held)
+{
+	UNUSED_PARAMETER(held);
+}
+
+int
+ca_all_start(
+	const char *root,
+	const struct ca_calendar *calendar,
+	void (*notify)(void *context),
+	void *context,
+	struct ca_all **all)
+{
+	UNUSED_PARAMETER(root);
+	UNUSED_PARAMETER(calendar);
+	UNUSED_PARAMETER(notify);
+	UNUSED_PARAMETER(context);
+	*all = NULL;
+	return ENOENT;
+}
+
+void
+ca_all_get(
+	struct ca_all *all,
+	struct ca_all_state *state)
+{
+	UNUSED_PARAMETER(all);
+	memset(state, 0, sizeof(*state));
+}
+
+void
+ca_all_stop(
+	struct ca_all *all)
+{
+	UNUSED_PARAMETER(all);
+}
+
+void
+ca_all_close(
+	struct ca_all *all)
+{
+	UNUSED_PARAMETER(all);
+}
+
+void
+ca_all_sweep(
+	const char *root,
+	int64_t now)
+{
+	UNUSED_PARAMETER(root);
+	UNUSED_PARAMETER(now);
+}
+
+/*
  * Stub for cal_trouble_make: the test takes no snapshot, so none is made.
  */
 int

@@ -748,6 +748,8 @@ struct fm_home_card {
 	char path[FM_PATH_MAX];
 	char label[64];
 	int count;
+	time_t modified;	/* the folder's, when its items were counted */
+	time_t counted;		/* when they were */
 };
 
 /*
@@ -1812,6 +1814,7 @@ void fm_search_stop(struct fm_search *search);
 /* Today, the dashboard (ui-home.c). */
 void fm_home_gather(struct fm_app *app);
 void fm_home_summary(struct fm_app *app);
+int fm_home_stale(const struct fm_app *app);
 void fm_home_folder_opened(const char *folder);
 void fm_home_draw(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
 int fm_home_tick(struct fm_app *app);

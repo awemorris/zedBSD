@@ -60,6 +60,9 @@ struct cal_calendar {
 	int alarm_before;	/* an alert may only be before the start */
 	int quiet;		/* no alerts, as the user chose */
 	kl_color own;		/* an account's color before the user's */
+	unsigned events;	/* an account's: the events held, series counted once */
+	char from[9];		/* and the days they are held for, YYYYMMDD; "" no limit */
+	char to[9];
 };
 
 /*

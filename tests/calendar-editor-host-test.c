@@ -49,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* The window's largest size. */
 #define TEST_WIDTH	1280
@@ -2169,10 +2170,13 @@ test_copy_local(
 	struct kl_rect rect;
 	struct cal_wish *wish;
 	struct cal_date span[2];
+	char path[1400];
 	unsigned work;
 	size_t length;
+	FILE *file;
 	int found;
 	int good;
+	int error;
 
 	test_put("Work", "a", "SUMMARY:Alone\r\nDTSTART:20261008T100000\r\nDTEND:20261008T110000\r\n");
 	test_put("Personal", "b", "SUMMARY:Other\r\nDTSTART:20261012T100000\r\nDTEND:20261012T110000\r\n");
@@ -2245,6 +2249,22 @@ test_copy_local(
 	cal_view_copied(&test_view, 0, 0U, NULL, test_now);
 	test_frame();
 	test_expect("copy-kept", strcmp(test_view.notice, "Copied to New Calendar.") == 0 && test_is_folder("New Calendar"));
+
+	/* A folder something else came into meanwhile stays, with what came. */
+	test_press(CAL_ID_COPY_OPEN);
+	wish = test_copy_press(CAL_ID_COPY_NEW);
+	cal_wish_free(wish);
+	(void)snprintf(path, sizeof(path), "%s/New Calendar 2/came.ics", test_root);
+	file = fopen(path, "wb");
+	if (file == NULL)
+		exit(2);
+	fprintf(file, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:came\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20261020T100000\r\nSUMMARY:Came\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+	(void)fclose(file);
+	cal_view_copied(&test_view, EAGAIN, CE_COPY_PEOPLE, NULL, test_now);
+	test_frame();
+	test_press(CAL_ID_COPY_CANCEL);
+	error = access(path, F_OK);
+	test_expect("copy-folder-filled-stays", test_is_folder("New Calendar 2") && error == 0);
 
 	/* A change not saved is not copied, so nothing may be chosen. */
 	test_press(CAL_ID_EDIT_TITLE);
