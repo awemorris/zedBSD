@@ -499,12 +499,14 @@ kwl_admin_tick(
 		if (admin_state.view.refit && !server->screen_off)
 			server->dirty = 1;
 
-		/* The darkening opens frame by frame, from before the first frame to the end of the opening. */
-		if (admin_state.view.first_ms == 0U || now < admin_state.view.opened_ms + ADMIN_OPEN_MS)
+		/* The darkening opens frame by frame, from before the first frame to the end of the opening (nothing is drawn while the screen is off). */
+		if (!server->screen_off &&
+		    (admin_state.view.first_ms == 0U || now < admin_state.view.opened_ms + ADMIN_OPEN_MS))
 			server->dirty = 1;
 
 		/* The frame that shows the dialog armed is drawn when it is. */
-		if (!admin_state.view.armed_drawn &&
+		if (!server->screen_off &&
+		    !admin_state.view.armed_drawn &&
 		    admin_state.view.first_ms != 0U &&
 		    now >= admin_arm_ms())
 			server->dirty = 1;
@@ -1685,8 +1687,9 @@ admin_wake(
 	if (current->stage == ADMIN_FRONT || current->stage == ADMIN_SHOWN)
 		due = current->due_ms;
 
-	/* A dialog drawn but not yet armed wakes the loop to draw it armed. */
+	/* A dialog drawn but not yet armed wakes the loop to draw it armed, when the screen shows it. */
 	if (current->stage == ADMIN_SHOWN &&
+	    !server->screen_off &&
 	    admin_state.view.first_ms != 0U &&
 	    !admin_state.view.armed_drawn) {
 		arm = admin_arm_ms();
