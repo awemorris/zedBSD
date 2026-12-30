@@ -11456,11 +11456,11 @@ prelude_sheet_adopted_count(
 }
 
 /*
- * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state): sets what
+ * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state, rate): sets what
  * an animation a script gave an element (Element.animate) of a number shows: the block of an @keyframes rule, its timing
  * (milliseconds; iterations Infinity for an endless one; direction 0 to 3 as animation-direction's; fill 1 backwards, 2 forwards, 3
  * both; composite 0 replace, 1 add, 2 accumulate), the easing of its whole iteration and the time it is at (milliseconds), which
- * runs (state 1) or is held (2).  scriptAnimation(element, id) ends it.
+ * runs (state 1) at the playback rate (1 when not given) or is held (2).  scriptAnimation(element, id) ends it.
  */
 static int
 prelude_script_animation(
@@ -11478,6 +11478,7 @@ prelude_script_animation(
 	struct wb_buffer easing;
 	uint16_t *units;
 	double number[8];
+	double rate;
 	uint32_t id;
 	size_t unit_count;
 	size_t index;
@@ -11506,7 +11507,7 @@ prelude_script_animation(
 	if (status != 0)
 		return status;
 	if (count < 12U)
-		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 0);
+		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 1.0, 0);
 
 	/* The keyframes' units. */
 	status = vm_to_string(realm, args[2], &text);
@@ -11522,6 +11523,11 @@ prelude_script_animation(
 	/* The numbers of the timing: duration, delay, iterations, direction, fill, (easing), composite, current, state. */
 	for (at = 0; at < 8 && status == 0; at++)
 		status = vm_to_number(realm, args[at < 5 ? 3 + at : 4 + at], &number[at]);
+
+	/* The playback rate follows the state. */
+	rate = 1.0;
+	if (status == 0 && count >= 13U)
+		status = vm_to_number(realm, args[12], &rate);
 	if (status != 0) {
 		free(units);
 		return status;
@@ -11538,7 +11544,7 @@ prelude_script_animation(
 	status = prelude_utf8_argument(args, count, 8U, &easing, &present);
 	if (status == 0)
 		status = window->host.script_animation(window->host.context, element, id, units, unit_count, &timing,
-		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, number[7] == 2.0 ? 2 : 1);
+		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, rate, number[7] == 2.0 ? 2 : 1);
 	wb_buffer_release(&easing);
 	free(units);
 	return status;
@@ -16116,7 +16122,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "scriptAnimation", 12, prelude_script_animation, NULL, &function);
+		status = js_builtin_function(realm, "scriptAnimation", 13, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
