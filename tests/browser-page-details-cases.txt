@@ -75,3 +75,9 @@ y.responseType = 'json'; t(why(function () { y.open('GET', 'a', false); }), why(
 @@ xhr-events-trusted
 <script>var x = new XMLHttpRequest; x.onload = function (e) { t(e.type, e.isTrusted); }; x.open('GET', 'data:text/plain,a'); x.send()</script>
 = load true
+@@ events-trusted
+<div popover id=p>x</div><p id=a>x<script>$('p').addEventListener('beforetoggle', function (e) { t(e.type, e.isTrusted); }); $('p').showPopover();
+var m = new MessageChannel; m.port1.onmessage = function (e) { t(e.type, e.isTrusted); var n = $('a').animate({width: ['1px', '2px']}, 10); n.onfinish = function (e) { t(e.type, e.isTrusted); }; }; m.port2.postMessage(1)</script>
+= beforetoggle true
+= message true
+= finish true

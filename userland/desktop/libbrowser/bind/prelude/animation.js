@@ -257,7 +257,7 @@
         this._timer = 0;
         this._finished.resolve(this);
         var ev = new SAFE_EVENT('finish');
-        EVENT_TARGET_DISPATCH(this, ev);
+        fireOwn(this, ev, 'finish');
         finishedRelevance(this);
         nativeSync(this);
       }
@@ -385,7 +385,7 @@
         SET_DELETE(all, this);
         nativeSync(this);
         var ev = new SAFE_EVENT('cancel');
-        EVENT_TARGET_DISPATCH(this, ev);
+        fireOwn(this, ev, 'cancel');
       }
       reverse() {}
       updatePlaybackRate(playbackRate) {}
@@ -448,7 +448,7 @@
         a = gone[i];
         tl = a._timeline;
         ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null });
-        EVENT_TARGET_DISPATCH(a, ev);
+        fireOwn(a, ev, 'remove');
       }
     }
     function finishedRelevance(anim) {
@@ -1110,7 +1110,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('finish');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'finish');
         }, 0);
       });
       cssAnimControlled(self, 'running', total);
@@ -1141,7 +1141,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('cancel');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'cancel');
         }, 0);
       });
       cssAnimControlled(self, 'idle', before);
@@ -1187,7 +1187,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('finish');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'finish');
         }, 0);
       });
     }
@@ -1212,7 +1212,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('cancel');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'cancel');
         }, 0);
       });
     }
