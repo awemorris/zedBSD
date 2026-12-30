@@ -275,6 +275,7 @@ static int page_layout_verify(struct page *page, const struct page_layout_args *
 static int page_unskip_work(void *argument);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
+static int page_gate_boxless(void *context, const struct dom_node *node);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_reframe_work(void *argument);
 static int page_reframe_verify(struct page *page, const struct paint_scene *scene);
@@ -5330,8 +5331,8 @@ page_touch_actions_find(
  * again for another (the caller has them placed); the styles of every
  * element are current (page_restyle_work) and none came out different, and
  * no change of the document since reaches what
- * a box is made of (its layout bits are all clear; a style that came out
- * different set one).  Then nothing a box is made of can be different: they
+ * a box is made of (its layout bits are all clear, but those in elements
+ * without boxes, a head's; a style that came out different set one).  Then nothing a box is made of can be different: they
  * are the style, the element's attributes the layout reads, its state, its
  * children and text, the resources and the sizes, and each of them leaves a
  * mark (a pseudo-element's rules are told by the element's style).  The
@@ -5352,6 +5353,7 @@ page_layout_gate(
 	const struct layout_tree *previous;
 	const struct dom_document *document;
 	int scrolled;
+	int outside;
 
 	/* Only with the cache on and the styles made current for this layout. */
 	if (page_cache_mode() == PAGE_CACHE_OFF || !page->restyled)
@@ -5379,7 +5381,8 @@ page_layout_gate(
 
 	/* No change of the document that reaches a box (a style that came out different set its bit), and no style that asked for a container's size that was not known. */
 	document = page->document;
-	if (document->change_full_layout != 0U || (document->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+	outside = dom_changes_boxless(document, page_gate_boxless, page);
+	if (!outside)
 		return 0;
 	if (css_engine_container_missed(page->css))
 		return 0;
@@ -5389,6 +5392,22 @@ page_layout_gate(
 	if (*iframes != page->laid_out_iframes)
 		return 0;
 	return 1;
+}
+
+/* Tells whether an element makes no box now: its style, which is current, is of display: none (a dom_changes_boxless of page_layout_gate). */
+static int
+page_gate_boxless(
+	void *context,
+	const struct dom_node *node)
+{
+	const struct css_style *style;
+	struct page *page;
+
+	page = context;
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	style = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	return style != NULL && style->display == CSS_DISPLAY_NONE;
 }
 
 /* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout; the page is laid out with that tree when it runs). */

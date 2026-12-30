@@ -1214,6 +1214,53 @@ dom_changes_within(
 	return child == &element->node.document->node;
 }
 
+/*
+ * Tells whether every change recorded for the layout is inside elements that
+ * make no box, before or now: a head whose style and script elements came and
+ * went.  The caller tells of an element whether it makes none now; one whose
+ * own box may have changed (it came, or its style came out different) may have
+ * had one.
+ */
+int
+dom_changes_boxless(
+	const struct dom_document *document,
+	int (*boxless)(void *context, const struct dom_node *node),
+	void *context)
+{
+	const struct dom_node *node;
+	int none;
+
+	/* A change of everything. */
+	if (document->change_full_layout != 0U)
+		return 0;
+
+	/* Each node with a layout bit on it or below it, down to the elements without boxes. */
+	node = &document->node;
+	for (;;) {
+		none = 1;
+		if ((node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U && (node->change & DOM_CHANGED_BOX) == 0U)
+			none = boxless(context, node);
+		else if ((node->change & DOM_CHANGED_BOX) != 0U)
+			return 0;
+		if (!none) {
+			/* A change of the box, or in the element's shadow tree. */
+			if ((node->change & DOM_CHANGED_LAYOUT) != 0U || change_shadow(node, CHANGE_LAYOUT_KIND) != NULL)
+				return 0;
+			if (node->first_child != NULL) {
+				node = node->first_child;
+				continue;
+			}
+		}
+
+		/* The next node after its subtree. */
+		while (node->next == NULL && node->parent != NULL)
+			node = node->parent;
+		if (node->parent == NULL)
+			return 1;
+		node = node->next;
+	}
+}
+
 /* Marks an element whose kept style is stale or missing (and the host of a shadow tree it is in: the walk goes through the whole of a host's tree). */
 void
 dom_changes_mark_restyle(
