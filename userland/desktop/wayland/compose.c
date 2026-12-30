@@ -121,6 +121,7 @@ static void compose_completed(struct kwl_server *server, const struct kwl_render
 static void compose_frame_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome, uint64_t number, uint64_t drawing);
 static int compose_opening_refused(struct kwl_server *server, VkResult result, enum kwl_output_next next);
 static int compose_may_draw(struct kwl_server *server);
+static int compose_keeps_scene(struct kwl_server *server);
 static VkResult compose_op_acquire_output(void *context, uint64_t timeout_ns, uint32_t *image, uint64_t *cycles, uint64_t *at_us);
 static VkResult compose_op_acquire_head(void *context, unsigned slot, uint32_t *image);
 static void compose_op_run(void *context, const struct kwl_render_job *job, struct kwl_render_outcome *outcome);
@@ -5197,7 +5198,7 @@ compose_record(
 	 * closes is drawn whole.
 	 */
 	capture = 0U;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
+	if (compose_keeps_scene(server))
 		capture = 1U;
 	if (!capture)
 		compose->scene.valid = 0U;
@@ -6309,7 +6310,7 @@ compose_may_draw(
 	}
 	if (compose->turn.image != VK_NULL_HANDLE)
 		return 0;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
+	if (compose_keeps_scene(server))
 		return 0;
 
 	/* No test's screen capture waiting for a frame. */
@@ -6318,6 +6319,35 @@ compose_may_draw(
 		return 0;
 
 	/* Succeeded: the next frame may follow the one in flight. */
+	return 1;
+}
+
+/*
+ * Tells whether the frames keep the cursor-free scene: there is a place for
+ * it and the cursor is drawn into the frames.  A screen recording draws the
+ * cursor into them too, but keeps no scene: keeping it would copy the whole
+ * image, add a second pass and keep one frame in flight at a time.
+ */
+static int
+compose_keeps_scene(
+	struct kwl_server *server)
+{
+	struct kwl_compose *compose;
+	int recording;
+	int cursor;
+
+	/* A place for it, and a cursor that is drawn into the frames. */
+	compose = server->compose;
+	if (compose->scene.buffer == VK_NULL_HANDLE || compose->cursor_plane.shown)
+		return 0;
+	cursor = kwl_bridge_cursor_takes(server);
+	if (cursor)
+		return 0;
+
+	/* Not while the screen is recorded (record.c). */
+	recording = kwl_record_active();
+	if (recording)
+		return 0;
 	return 1;
 }
 
