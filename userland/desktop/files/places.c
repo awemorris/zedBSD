@@ -142,6 +142,37 @@ fm_places_set_cloud(
 }
 
 /*
+ * Gives the name the sidebar shows for one of the usual folders of the
+ * home folder (to be translated), or NULL for any other folder, which is
+ * named by its path.
+ */
+const char *
+fm_places_usual(
+	const char *path,
+	const char *home)
+{
+	size_t length;
+	size_t index;
+	int match;
+
+	/* Only what is right under the home folder. */
+	length = strlen(home);
+	match = strncmp(path, home, length);
+	if (match != 0 || path[length] != '/')
+		return NULL;
+
+	/* One of the usual names. */
+	for (index = 0; index < sizeof(places_folders) / sizeof(places_folders[0]); index++) {
+		match = strcmp(path + length + 1U, places_folders[index].name);
+		if (match == 0)
+			return places_folders[index].label;
+	}
+
+	/* A folder of the user's own. */
+	return NULL;
+}
+
+/*
  * Adds a folder to the Favorites (after the others) and keeps the list;
  * a folder already there is not added again.  Returns 0, EEXIST or an
  * errno value.

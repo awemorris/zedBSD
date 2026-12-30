@@ -271,6 +271,10 @@ dom_element_create(
 	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 		document->svg_foreign_seen = 1;
 
+	/* So is a marquee (the page looks for marquees to move only then). */
+	if (ns == DOM_NS_HTML && element->tag == DOM_TAG_MARQUEE)
+		document->marquee_seen = 1;
+
 	/* Marks elements whose subtrees need option, image or inline-style maintenance on mutation. */
 	if (ns == DOM_NS_HTML && element->tag == DOM_TAG_OPTION)
 		element->node.flags |= DOM_NODE_HAS_OPTION;

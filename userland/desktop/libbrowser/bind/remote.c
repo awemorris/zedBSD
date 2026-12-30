@@ -1241,6 +1241,8 @@ bind_window_request_navigation(
 		free(posted);
 		return ENOMEM;
 	}
+	window->navigation_serial++;
+	window->planned_form = 0;
 	free(window->top_navigation_rules);
 	window->top_navigation_rules = carried;
 	free(window->top_navigation);

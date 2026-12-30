@@ -76,6 +76,10 @@ dom_adopt(
 	if (origin->svg_foreign_seen)
 		document->svg_foreign_seen = 1;
 
+	/* Or marquees. */
+	if (origin->marquee_seen)
+		document->marquee_seen = 1;
+
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);
 	if (status != 0)
@@ -282,6 +286,8 @@ adopt_tree(
 			}
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 				target->svg_foreign_seen = 1;
+			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_MARQUEE)
+				target->marquee_seen = 1;
 			for (index = 0; index < element->attribute_count; index++) {
 				if (element->attributes[index].attr != NULL) {
 					element->attributes[index].attr->node.document = target;

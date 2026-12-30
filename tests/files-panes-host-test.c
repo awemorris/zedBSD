@@ -2357,6 +2357,7 @@ test_group5_rename_and_overlays(
 	struct fm_tab *tab;
 	char home[FM_PATH_MAX];
 	char label[64];
+	const char *usual;
 	int overlay;
 	int folders;
 	size_t item;
@@ -2434,6 +2435,12 @@ test_group5_rename_and_overlays(
 	fm_info_open(&test_main_env.app);
 	check("get_info_of_one_item", test_main_env.app.info.several == 0);
 	fm_info_close(&test_main_env.app);
+
+	/* The usual folders right under the home folder have the sidebar's names; no other folder does. */
+	usual = fm_places_usual("/home/u/Documents", "/home/u");
+	check("usual_folder_of_the_home", usual != NULL && strcmp(usual, "Documents") == 0);
+	check("usual_name_elsewhere", fm_places_usual("/home/u/Work/Documents", "/home/u") == NULL && fm_places_usual("/home/user/Documents", "/home/u") == NULL);
+	check("usual_name_of_another_folder", fm_places_usual("/home/u/Today", "/home/u") == NULL);
 
 	/* 5b. Tests Quick Look (0), Get Info (1), and Dialog (2). */
 	for (overlay = 0; overlay < 3; overlay++) {

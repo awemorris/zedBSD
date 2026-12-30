@@ -2025,6 +2025,7 @@ int bind_open_request_fill(struct bind_window *requester, struct bind_open_reque
 /* Sets (on) or clears whether the window is running the listeners of its beforeunload event, in which it may open no windows. */
 void bind_window_dismissal(struct bind_window *window, int on);
 int bind_navigation_pending(const struct bind_window *window);
+int bind_submission_planned(const struct bind_window *window);
 /*
  * A top-level window's session history, whose other documents the program keeps.  The program gives the number of
  * entries before and after the window's document (set), reads the document's own entries (own), takes whether the
