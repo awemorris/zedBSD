@@ -5829,6 +5829,7 @@ geometry_child_build(
 	record->tree.clip_cover = page_svg_clip_cover;
 	record->tree.filter_lookup = page_svg_filter_lookup;
 	record->tree.overlay_lookup = page_media_overlay;
+	record->tree.caption_lookup = page_media_captions;
 
 	/* Succeeded: the tree is made. */
 	return 0;
