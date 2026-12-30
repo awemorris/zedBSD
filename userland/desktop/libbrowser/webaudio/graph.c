@@ -21,9 +21,9 @@
  * cycle holds a node that may delay, the edges into that node are dropped
  * and the walk starts again; a cycle without one is muted.  Such a node reads
  * what its sources gave a quantum before, mixed at the end of that quantum
- * while they are all still there.  Every array the
- * walk and the release of nodes need is made when a node is, so computing
- * never allocates but for the buses.
+ * while they are all still there.  Every array the walk and the release of
+ * nodes need is made when a node is, so computing never allocates but for the
+ * buses.
  */
 
 #include "webaudio/graph.h"
@@ -1387,6 +1387,8 @@ graph_take_late(
 	/* Each such node of the order. */
 	for (index = 0; index < graph->order_count; index++) {
 		node = graph->order[index];
+
+		/* Only the nodes on broken cycles read a quantum late. */
 		if (!node->late)
 			continue;
 

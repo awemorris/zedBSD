@@ -202,6 +202,8 @@ panner_process(
 		channel_mute(output);
 		return;
 	}
+
+	/* Silence in is silence out. */
 	if (input->silent) {
 		webaudio_bus_silence(output);
 		return;

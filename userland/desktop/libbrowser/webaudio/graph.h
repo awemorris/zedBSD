@@ -74,6 +74,7 @@ void webaudio_node_release(struct webaudio_node *node);
 
 /* Makes a node of a kind with that many inputs and outputs (0 for the kind's own) and a setting its open reads. */
 int webaudio_node_make(struct webaudio_graph *graph, const struct webaudio_kind *kind, uint32_t inputs, uint32_t outputs, const void *setting, struct webaudio_node **node);
+
 int webaudio_node_set_channels(struct webaudio_node *node, uint32_t count, enum webaudio_count_mode mode, enum webaudio_interpretation how);
 
 int webaudio_connect(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input);
