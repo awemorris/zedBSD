@@ -1954,7 +1954,6 @@ static void cascade_animation_apply_decl(struct css_engine *engine, struct css_s
 static void cascade_style_hold(struct css_engine *engine, const struct css_style *style);
 static int cascade_length_add(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
 static int cascade_length_mix(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
-static int cascade_animation_shape_command(struct css_calc_holder *holder, const struct css_shape_command *ca, const struct css_shape_command *cb, float share, int add, struct css_shape_command *out);
 static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_animation_font_style(const struct css_style *from, const struct css_style *to, float share, struct css_style *style);
 static int cascade_animation_layer_size(struct css_calc_holder *holder, int from_keyword, const struct css_length *from_width, const struct css_length *from_height, int to_keyword, const struct css_length *to_width, const struct css_length *to_height, float share, int *out_keyword, struct css_length *out_width, struct css_length *out_height);
@@ -29061,6 +29060,10 @@ static const struct {
 	{ CSS_PROP_PADDING_RIGHT, "padding-right" },
 	{ CSS_PROP_PADDING_BOTTOM, "padding-bottom" },
 	{ CSS_PROP_PADDING_LEFT, "padding-left" },
+	{ CSS_PROP_BACKDROP_FILTER, "backdrop-filter" },
+	{ CSS_PROP_ROTATE_X, "rotate" },
+	{ CSS_PROP_CLIP_PATH, "clip-path" },
+	{ CSS_PROP_SHAPE_OUTSIDE, "shape-outside" },
 	{ CSS_PROP_OFFSET_PATH, "offset-path" },
 	{ CSS_PROP_OFFSET_DISTANCE, "offset-distance" },
 	{ CSS_PROP_OFFSET_ROTATE, "offset-rotate" },
@@ -30369,6 +30372,35 @@ cascade_length_add(
 	return 1;
 }
 
+/* Adds a length under another to it, for css/shape-mix.c (as cascade_length_add). */
+int
+css_length_add_plain(
+	struct css_calc_holder *holder,
+	const struct css_length *below,
+	struct css_length *length)
+{
+	int added;
+
+	added = cascade_length_add(holder, below, length);
+	return added;
+}
+
+/* Mixes two lengths, for css/shape-mix.c (as cascade_length_mix). */
+int
+css_length_mix_plain(
+	struct css_calc_holder *holder,
+	const struct css_length *a,
+	const struct css_length *b,
+	float share,
+	int nonnegative,
+	struct css_length *out)
+{
+	int mixed;
+
+	mixed = cascade_length_mix(holder, a, b, share, nonnegative, out);
+	return mixed;
+}
+
 /* Mixes two lengths of pixels, percentages or kept calculations at a share (a pixel length and a percentage mix as a percentage with the pixels in the offset).  Returns 0, writing nothing, for others. */
 static int
 cascade_length_mix(
@@ -30408,97 +30440,9 @@ cascade_length_mix(
 	return 1;
 }
 
-/* Mixes two lengths of a basic shape at a share, or with add adds the first (the one under) to the second.  Returns 0 for others. */
-static int
-cascade_animation_shape_length(
-	struct css_calc_holder *holder,
-	const struct css_length *a,
-	const struct css_length *b,
-	float share,
-	int add,
-	int nonnegative,
-	struct css_length *out)
-{
-	if (!add)
-		return cascade_length_mix(holder, a, b, share, nonnegative, out);
-	*out = *b;
-	return cascade_length_add(holder, a, out);
-}
-
-/* Mixes one command of a shape() at a share (or adds ca onto cb when add is set).  Returns 0 when incompatible. */
-static int
-cascade_animation_shape_command(
-	struct css_calc_holder *holder,
-	const struct css_shape_command *ca,
-	const struct css_shape_command *cb,
-	float share,
-	int add,
-	struct css_shape_command *out)
-{
-	const struct css_length *ra;
-	const struct css_length *rb;
-	unsigned ctrl;
-	int axis;
-	int ok;
-
-	/* Both commands must share kind and relative-vs-absolute mode. */
-	if (ca->kind != cb->kind || ca->by != cb->by)
-		return 0;
-
-	/* Copies the baseline fields, then mixes the command's numeric parameters. */
-	*out = *ca;
-	ok = 1;
-	switch (ca->kind) {
-	case CSS_SHAPE_CLOSE:
-		break;
-	case CSS_SHAPE_HLINE:
-	case CSS_SHAPE_VLINE:
-		ok = cascade_animation_shape_length(holder, &ca->point[0], &cb->point[0], share, add, 0, &out->point[0]);
-		break;
-	case CSS_SHAPE_MOVE:
-	case CSS_SHAPE_LINE:
-		for (axis = 0; axis < 2 && ok; axis++)
-			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
-		break;
-	case CSS_SHAPE_CURVE:
-	case CSS_SHAPE_SMOOTH:
-		if (ca->controls != cb->controls)
-			return 0;
-		for (axis = 0; axis < 2 && ok; axis++)
-			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
-		for (ctrl = 0; ctrl < ca->controls && ok; ctrl++) {
-			if (ca->anchor[ctrl] != cb->anchor[ctrl])
-				return 0;
-			for (axis = 0; axis < 2 && ok; axis++)
-				ok = cascade_animation_shape_length(holder, &ca->control[ctrl][axis], &cb->control[ctrl][axis], share, add, 0, &out->control[ctrl][axis]);
-		}
-		break;
-	case CSS_SHAPE_ARC:
-		for (axis = 0; axis < 2 && ok; axis++)
-			ok = cascade_animation_shape_length(holder, &ca->point[axis], &cb->point[axis], share, add, 0, &out->point[axis]);
-		out->radii = (ca->radii == 2U || cb->radii == 2U) ? 2U : 1U;
-		for (axis = 0; axis < (int)out->radii && ok; axis++) {
-			ra = axis < (int)ca->radii ? &ca->radius[axis] : &ca->radius[0];
-			rb = axis < (int)cb->radii ? &cb->radius[axis] : &cb->radius[0];
-			ok = cascade_animation_shape_length(holder, ra, rb, share, add, 0, &out->radius[axis]);
-		}
-		out->sweep = share < 0.5f ? ca->sweep : cb->sweep;
-		out->large = share < 0.5f ? ca->large : cb->large;
-		out->rotate = add ? ca->rotate + cb->rotate : ca->rotate + (cb->rotate - ca->rotate) * share;
-		break;
-	default:
-		return 0;
-	}
-
-	/* Reports whether every component mixed cleanly. */
-	return ok;
-}
-
 /*
- * Mixes two basic shapes of the same kind and reference box at a share into a shape the engine keeps: each length of
- * circle(), ellipse(), inset() or polygon() (of as many vertices) mixed, the center from the start sides, a corner that is
- * not rounded zero.  With add, the first shape (the one under) is added to the second instead.  NULL, for the nearer
- * keyframe's, for a pair that does not mix (a radius keyword among them).
+ * Mixes two basic shapes (css_shape_mix) at a share into a shape the engine keeps.  With add, the first shape (the one under)
+ * is added to the second instead.  NULL, for the nearer keyframe's, for a pair that does not mix.
  */
 static const struct css_shape *
 cascade_animation_shape(
@@ -30508,110 +30452,32 @@ cascade_animation_shape(
 	float share,
 	int add)
 {
+	struct css_shape_room room;
 	struct css_shape shape;
-	struct css_length (*points)[2];
-	struct css_shape_command *commands;
-	struct css_length zero;
-	struct css_length center[2];
-	char *data;
-	size_t length;
-	unsigned index;
-	int ok;
-	int axis;
-	int side;
+	const struct css_shape *kept;
+	int error;
 
-	if (a == NULL || b == NULL || a->kind != b->kind || a->box != b->box)
-		return NULL;
-	/* The first shape's bytes (its padding zero too, for the comparison of kept copies), its lengths then mixed. */
-	memcpy(&shape, a, sizeof(shape));
-	ok = 1;
-	zero = cascade_zero_length();
-	switch (a->kind) {
-	case CSS_SHAPE_CIRCLE:
-	case CSS_SHAPE_ELLIPSE:
-		for (axis = 0; axis < (a->kind == CSS_SHAPE_CIRCLE ? 1 : 2) && ok; axis++)
-			ok = a->radius_keyword[axis] == 0 && b->radius_keyword[axis] == 0 &&
-			    cascade_animation_shape_length(&engine->home->calc_holder, &a->radius[axis], &b->radius[axis], share, add, 1, &shape.radius[axis]);
-		for (axis = 0; axis < 2 && ok; axis++) {
-			/* An offset from the end side is 100% less it. */
-			for (side = 0; side < 2; side++) {
-				center[side] = (side == 0 ? a : b)->at[axis];
-				if (!(side == 0 ? a : b)->at_end[axis] || (center[side].unit != CSS_UNIT_PX && center[side].unit != CSS_UNIT_PERCENT))
-					continue;
-				center[side].offset = center[side].unit == CSS_UNIT_PX ? -center[side].value : -center[side].offset;
-				center[side].value = center[side].unit == CSS_UNIT_PX ? 100.0f : 100.0f - center[side].value;
-				center[side].unit = CSS_UNIT_PERCENT;
-			}
-			ok = cascade_animation_shape_length(&engine->home->calc_holder, &center[0], &center[1], share, add, 0, &shape.at[axis]);
-			shape.at_end[axis] = 0;
-		}
-		/* The center is written when either shape wrote one. */
-		shape.at_given = a->at_given || b->at_given;
-		break;
-	case CSS_SHAPE_INSET:
-		shape.rounded = a->rounded || b->rounded;
-		for (side = 0; side < 4 && ok; side++) {
-			ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->inset[side], &b->inset[side], share, add, 0, &shape.inset[side]);
-			for (axis = 0; axis < 2 && ok && shape.rounded; axis++)
-				ok = cascade_animation_shape_length(&engine->home->calc_holder, a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
-				    share, add, 1, &shape.round[side][axis]);
-		}
-		break;
-	case CSS_SHAPE_POLYGON:
-		if (a->point_count == 0 || a->point_count != b->point_count)
-			return NULL;
-
-		/* Two path()s of the same commands mix their data (kept as a polygon of the rectangle around it); any other pair does not mix. */
-		if (a->path_data != NULL || b->path_data != NULL) {
-			if (a->path_data == NULL || b->path_data == NULL || a->evenodd != b->evenodd || add)
-				return NULL;
-			if (css_offset_path_data_mix(a->path_data, b->path_data, share, &data, &length) != 0)
-				return NULL;
-			shape.path_data = cascade_keep(engine, data, length + 1U);
-			free(data);
-			if (shape.path_data == NULL)
-				return NULL;
-		}
-		points = calloc(a->point_count, sizeof(*points));
-		if (points == NULL)
-			return NULL;
-		for (index = 0; index < a->point_count && ok; index++) {
-			for (axis = 0; axis < 2 && ok; axis++)
-				ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->points[index][axis], &b->points[index][axis], share, add, 0, &points[index][axis]);
-		}
-		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
-		free(points);
-		ok = shape.points != NULL;
-		break;
-	case CSS_SHAPE_PATH:
-		if (a->path_data != NULL || b->path_data != NULL ||
-		    a->evenodd != b->evenodd || a->command_count != b->command_count)
-			return NULL;
-		for (axis = 0; axis < 2 && ok; axis++)
-			ok = cascade_animation_shape_length(&engine->home->calc_holder, &a->from[axis], &b->from[axis], share, add, 0, &shape.from[axis]);
-		if (ok && a->command_count > 0U) {
-			commands = calloc(a->command_count, sizeof(*commands));
-			if (commands == NULL)
-				return NULL;
-			for (index = 0; index < a->command_count && ok; index++) {
-				ok = cascade_animation_shape_command(&engine->home->calc_holder,
-								     &a->commands[index],
-								     &b->commands[index],
-								     share,
-								     add,
-								     &commands[index]);
-			}
-			shape.commands = ok ? cascade_keep(engine, commands, a->command_count * sizeof(*commands)) : NULL;
-			free(commands);
-			ok = shape.commands != NULL;
-		}
-		break;
-	default:
+	/* The mixed shape borrows its parts from the room. */
+	memset(&room, 0, sizeof(room));
+	error = css_shape_mix(&engine->home->calc_holder, a, b, share, add, &shape, &room);
+	if (error != 0) {
+		css_shape_room_free(&room);
 		return NULL;
 	}
-	if (!ok)
-		return NULL;
-	return cascade_keep(engine, &shape, sizeof(shape));
+
+	/* Each part is kept by the engine, then the shape that points at them. */
+	if (room.path_data != NULL)
+		shape.path_data = cascade_keep(engine, room.path_data, strlen(room.path_data) + 1U);
+	if (room.points != NULL)
+		shape.points = cascade_keep(engine, room.points, a->point_count * sizeof(*room.points));
+	if (room.commands != NULL)
+		shape.commands = cascade_keep(engine, room.commands, a->command_count * sizeof(*room.commands));
+	kept = NULL;
+	if ((room.path_data == NULL || shape.path_data != NULL) && (room.points == NULL || shape.points != NULL) &&
+	    (room.commands == NULL || shape.commands != NULL))
+		kept = cascade_keep(engine, &shape, sizeof(shape));
+	css_shape_room_free(&room);
+	return kept;
 }
 
 /* Mixes two oblique font-style angles linearly within [-90deg, 90deg]; bare oblique defaults to 14deg. */
