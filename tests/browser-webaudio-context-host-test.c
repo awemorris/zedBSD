@@ -298,9 +298,9 @@ check_holds(
 	again = webaudio_context_keep(context);
 	webaudio_context_release(context);
 	check(again == context && webaudio_graph_count(context->graph) == 2, "4: the graph stays while held");
+	/* The sanitizer reports what the last release leaves; releasing nothing does nothing. */
 	webaudio_context_release(context);
 	webaudio_context_release(NULL);
-	check(1, "4: the last release frees it, and releasing nothing does nothing");
 }
 
 /* News gathers, wakes the watcher and is taken once. */
@@ -358,15 +358,18 @@ check_last_holds(
 	struct wb_thread second;
 	int round;
 	int started;
+	int error;
 
 	/* The sanitizer reports a graph freed twice, used after it or left. */
 	started = 0;
 	for (round = 0; round < ROUNDS; round++) {
 		context = context_new();
 		(void)webaudio_context_keep(context);
-		if (wb_thread_start("release", STACK, release_one, context, &first) != 0)
+		error = wb_thread_start("release", STACK, release_one, context, &first);
+		if (error != 0)
 			break;
-		if (wb_thread_start("release", STACK, release_one, context, &second) != 0) {
+		error = wb_thread_start("release", STACK, release_one, context, &second);
+		if (error != 0) {
 			wb_thread_join(&first);
 			break;
 		}
