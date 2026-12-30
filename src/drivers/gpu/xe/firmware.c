@@ -108,7 +108,7 @@ drv_xe_firmware_request(
 	firmware->data = image;
 	firmware->size = (unsigned)size;
 	firmware->allocation = image;
-	kern_logf("xe: firmware %s: loaded (%u bytes)\n", path, firmware->size);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: firmware %s: loaded (%u bytes)\n", path, firmware->size);
 
 	/* Succeeded: the caller holds the image until the release. */
 	return 0;

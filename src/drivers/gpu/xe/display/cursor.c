@@ -155,19 +155,20 @@ drv_xe_cursor_init(
 	cursor->made = 1;
 	cursor->front = 0U;
 
-	kern_logf("xe: display: cursor plane ready: blocks %u-%u (plane %u-%u%s), %u MHz pixel rate, levels 0x%x\n",
-	    (unsigned)plan.cursor_start,
-	    (unsigned)plan.cursor_end,
-	    (unsigned)plan.plane_start,
-	    (unsigned)plan.plane_end,
-	    plan.plane_changed ? ", moved" : "",
-	    (unsigned)(pipe.pixel_rate_khz / 1000U),
-	    (unsigned)((plan.level[0].enable ? 1U : 0U) |
-		       (plan.level[1].enable ? 2U : 0U) |
-		       (plan.level[2].enable ? 4U : 0U) |
-		       (plan.level[3].enable ? 8U : 0U) |
-		       (plan.level[4].enable ? 16U : 0U) |
-		       (plan.level[5].enable ? 32U : 0U)));
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: cursor plane ready: blocks %u-%u (plane %u-%u%s), %u MHz pixel rate, levels 0x%x\n",
+			(unsigned)plan.cursor_start,
+			(unsigned)plan.cursor_end,
+			(unsigned)plan.plane_start,
+			(unsigned)plan.plane_end,
+			plan.plane_changed ? ", moved" : "",
+			(unsigned)(pipe.pixel_rate_khz / 1000U),
+			(unsigned)((plan.level[0].enable ? 1U : 0U) |
+				   (plan.level[1].enable ? 2U : 0U) |
+				   (plan.level[2].enable ? 4U : 0U) |
+				   (plan.level[3].enable ? 8U : 0U) |
+				   (plan.level[4].enable ? 16U : 0U) |
+				   (plan.level[5].enable ? 32U : 0U)));
 
 	/* Succeeded: the cursor can be shown. */
 	return 0;

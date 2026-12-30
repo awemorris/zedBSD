@@ -332,9 +332,10 @@ drv_xe_overlay_init(
 	compression_text = "off";
 	if ((compression & XE_DE_FBC_ENABLE) != 0U)
 		compression_text = "on (pictures are composed while it is)";
-	kern_logf("xe: overlay: the panel's overlay plane is ready (%u slots; frame buffer compression %s)\n",
-		  XE_OVERLAY_SLOTS,
-		  compression_text);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: overlay: the panel's overlay plane is ready (%u slots; frame buffer compression %s)\n",
+			XE_OVERLAY_SLOTS,
+			compression_text);
 
 	/* Succeeded: the overlay is ready, nothing is written to the hardware. */
 	return 0;
@@ -3300,7 +3301,7 @@ xe_overlay_change_two(
 	}
 
 	/* The first update takes the picture off, with the desktop's words as they are now. */
-	kern_logf("xe: overlay: the change takes two updates (the picture is off for one frame)\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: overlay: the change takes two updates (the picture is off for one frame)\n");
 	kern_memset(&empty, 0, sizeof(empty));
 	error = xe_overlay_build(&overlay->arrangement,
 				 &overlay->record,
