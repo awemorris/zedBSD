@@ -67,6 +67,8 @@ static void test_pause_and_place(void);
 static void test_removal(void);
 static void test_two_accounts(void);
 static void test_rescue(void);
+static void test_restored_language(void);
+static int server_has_copy(const char *start);
 static void rescue_stray(const struct place *place, struct child *child, const char *file, const char *folder);
 static void measure_idle(void);
 
@@ -121,6 +123,8 @@ main(
 		test_two_accounts();
 	if (wanted(only, "rescue"))
 		test_rescue();
+	if (wanted(only, "restored"))
+		test_restored_language();
 
 	if (failures != 0) {
 		printf("cloud-run-test: FAIL (%d)\n", failures);
@@ -448,7 +452,7 @@ check_no_extras(
 		(void)ol_json_boolean(item, "deleted", &gone);
 		if (found == NULL || gone != 0 || strncmp(found, "zq-k", 4) != 0)
 			continue;
-		if (strstr(found, "\xe7\xab\xb6\xe5\x90\x88") != NULL || strstr(found, "\xe5\xbe\xa9\xe5\x85\x83") != NULL) {
+		if (strstr(found, " (Conflict ") != NULL || strstr(found, " (Restored ") != NULL) {
 			copies++;
 			continue;
 		}
@@ -796,6 +800,91 @@ test_rescue(void)
 	CHECK(stat(english, &status) != 0);
 	(void)kill(accountd, SIGTERM);
 	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * The machine stops while a change of a file is half written: the change goes
+ * on as a new file named in the screen's language (Japanese here).
+ */
+static void
+test_restored_language(void)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	char boot[400];
+	pid_t accountd;
+	int64_t deadline;
+	int found;
+
+	printf("== test_restored_language\n");
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	CHECK(command(&child, NULL, 0U, "write\t%s\tzq-lang.txt\tone", place.mount) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-lang.txt", 3, 30000) == 1);
+	watch = open_watch(&place);
+	CHECK(wait_phase(watch, ID_A, "idle", 60000) == 1);
+	ol_watch_close(watch);
+
+	/* A byte written and not closed, then the daemon and the machine stop. */
+	CHECK(command(&child, NULL, 0U, "hold\t%s\tzq-lang.txt\tflush", place.mount) == 0);
+	kill_daemon(&child);
+	(void)close(child.from);
+	(void)snprintf(boot, sizeof(boot), "%s/cloudsync-boot", place.runtime);
+	write_text(boot, "0123456789abcdef0123456789abcdef");
+
+	(void)setenv("CLOUD_RUN_LANG", "1", 1);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	deadline = mono_ms() + 30000;
+	found = 0;
+	while (found == 0 && mono_ms() < deadline) {
+		found = server_has_copy("zq-lang (\xe5\xbe\xa9\xe5\x85\x83 ");
+		if (found == 0)
+			sleep_ms(200);
+	}
+	CHECK(found == 1);
+	(void)unsetenv("CLOUD_RUN_LANG");
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* 1 when the service holds a file, not in the bin, whose name starts so. */
+static int
+server_has_copy(
+	const char *start)
+{
+	struct mj_value *root;
+	struct mj_value *items;
+	struct mj_value *item;
+	const char *found;
+	char *text;
+	int gone;
+	int has;
+
+	text = ctrl_http(graph_ctrl, "GET", "/data", NULL);
+	if (text == NULL)
+		return 0;
+	root = NULL;
+	CHECK(ol_json_parse(text, strlen(text), &root) == 0);
+	free(text);
+	if (root == NULL)
+		return 0;
+	items = ol_json_object(root, "items");
+	has = 0;
+	for (item = items != NULL ? items->child : NULL; item != NULL; item = item->next) {
+		found = ol_json_text(item, "name");
+		gone = 0;
+		(void)ol_json_boolean(item, "deleted", &gone);
+		if (found != NULL && gone == 0 && strncmp(found, start, strlen(start)) == 0)
+			has = 1;
+	}
+	mj_free(root);
+	return has;
 }
 
 /* Leaves a file in edit/, runs the daemon and waits for it in the folder. */
