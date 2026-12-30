@@ -282,6 +282,7 @@ key_item(
 		hash = key_float(hash, item->font.size);
 		hash = key_word(hash, (uint32_t)item->font.pixels);
 		hash = key_word(hash, (uint32_t)item->font.bold);
+		hash = key_word(hash, (uint32_t)item->font.slant);
 		hash = key_word(hash, (uint32_t)item->font.japanese);
 		hash = key_word(hash, item->font.stroke);
 		hash = key_word(hash, (uint32_t)item->colored);

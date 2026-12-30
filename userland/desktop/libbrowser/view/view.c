@@ -794,6 +794,7 @@ static int view_open_options(struct browser_view *view, const struct browser_vie
 static void view_open_release(struct browser_view *view);
 static void view_finish_check(struct browser_view *view);
 static void view_keep(struct browser_view *view, struct page *page, size_t index);
+static struct view_workers *view_page_workers(struct browser_view *view);
 static void view_kept_remove(struct browser_view *view, size_t slot, int destroy);
 static int view_restore(struct browser_view *view, size_t index);
 static int view_make_page(struct browser_view *view, int64_t began_us, struct page **page);
@@ -10076,8 +10077,9 @@ view_commit_document(
  * Keeps the page left at a step of the history for Back and Forward, the
  * oldest kept one going when there are too many; a page that may not be
  * kept (its document came with no-store, it plays media, a script of it
- * was stopped, or a script it inserted has yet to come or run, which
- * would run while the page is put away) goes at once.
+ * was stopped, a script it inserted has yet to come or run, which
+ * would run while the page is put away, or a worker of it is busy) goes at
+ * once.
  */
 static void
 view_keep(
@@ -10090,17 +10092,21 @@ view_keep(
 	size_t slot;
 	int error;
 	int stopped;
+	int rests;
 
 	/*
 	 * A page that may not be kept is unloaded and goes (a failure of its
 	 * listeners does not keep it); a page whose script was stopped runs no
 	 * more script, so it goes without its unload.  A page holding or waiting
-	 * for a Web Lock is let go too, so that others are not held up by it.
+	 * for a Web Lock is let go too, so that others are not held up by it, and
+	 * one whose workers are busy, or too many, so that they do not go on
+	 * while it is not shown.
 	 */
 	stopped = bind_window_was_terminated(page->window);
+	rests = view_workers_rest(view_page_workers(view), page->window->number, 0);
 	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
 	    bind_windows_event_sources(page->window, page->windows) ||
-	    bind_windows_holds_locks(page->window, page->windows)) {
+	    bind_windows_holds_locks(page->window, page->windows) || !rests) {
 		if (!stopped) {
 			(void)page_unload(page);
 			view_left_hold(view, page, index);
@@ -10148,6 +10154,13 @@ view_keep(
 	/* The step holds what a document loaded again takes, should the page be let go before the step is gone to. */
 	view_left_hold(view, page, index);
 
+	/* Its workers are put away with it, unless one went to work while pagehide was heard: then the page goes. */
+	rests = view_workers_rest(view_page_workers(view), page->window->number, 1);
+	if (!rests) {
+		page_destroy(page);
+		return;
+	}
+
 	/*
 	 * A page put away runs nothing: its iframes' threads end (they are made again when it is shown again), and what its
 	 * requests bring is held until then.  The fingers that are down are no longer its.
@@ -10173,6 +10186,19 @@ view_keep(
 	kept->device_scale = view->device_scale;
 	kept->page_epoch = view->page_epoch;
 	kept->left_at = view_clock();
+}
+
+/* The workers of a view's pages (NULL: a view without threads of its own has none). */
+static struct view_workers *
+view_page_workers(
+	struct browser_view *view)
+{
+	/* Only a view with threads of its own has workers. */
+	if (view->front == NULL)
+		return NULL;
+
+	/* Succeeded: they are kept with the front's frames. */
+	return view_remotes_workers(view_frames_remotes(view_front_frames(view->front)));
 }
 
 /* Takes a kept page out of the list, destroying it when asked. */
@@ -10243,6 +10269,9 @@ view_restore(
 		return ENOENT;
 	}
 	page_pdf_resume(kept.page);
+
+	/* Its workers go on from where they stopped. */
+	view_workers_thaw(view_page_workers(view), kept.page->window->number);
 
 	/* The atlas's glyphs are the page shown's (under the drawing lock); that page is kept in its turn. */
 	wb_mutex_lock(&view->render_lock);

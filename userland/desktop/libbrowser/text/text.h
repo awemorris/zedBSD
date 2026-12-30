@@ -239,6 +239,8 @@ struct text_face {
 	int script;
 	int extra;
 	uint64_t retired;
+	/* Whether the rule that draws with it declares it italic or oblique, so that its glyphs lean already. */
+	int italic;
 	/*
 	 * The face's ligatures (text_ligature), read from bytes when first
 	 * asked: the bytes they were read from (NULL: not read yet), and the
@@ -381,7 +383,8 @@ struct text_chain {
  * member of the composite draws (yet) when the face is a member's, and
  * letter (the extra spacing after each grapheme cluster of a form control's
  * text, in 1/64 pixels; 0 for page text, ignored by shaping and the glyph
- * cache).
+ * cache), and whether its glyphs lean (an italic or oblique style), which
+ * those of a face declared as italic do not do again.
  */
 struct text_font {
 	int face;
@@ -393,6 +396,7 @@ struct text_font {
 	unsigned stroke;
 	int default_face;
 	int letter;
+	int slant;
 };
 
 /*
@@ -418,12 +422,13 @@ struct text_metrics {
  * draws once it is open is drawn from the next face until then, and the
  * glyph names that face (the number of the declared face plus one; 0 for
  * none).  bold tells whether the glyph is drawn bold (from its face's bold
- * companion, or emboldened).
+ * companion, or emboldened), and slant whether it is drawn leaning.
  */
 struct text_glyph {
 	int face;
 	int waiting;
 	int bold;
+	int slant;
 	unsigned index;
 	int advance;
 	int32_t advance_units;
@@ -446,7 +451,7 @@ struct text_glyph {
  */
 struct text_glyph_l1_slot {
 	uint64_t key;
-	unsigned stroke;
+	unsigned look;
 	int used;
 	struct text_glyph glyph;
 };

@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# keiland-linux-sync: only userland/desktop/libonline/words.c (the zedBSD Makefile takes it from libonline/sources.mk)
 # keiland-linux-sync: only userland/desktop/wayland/shot-none.c (the zedBSD Makefile picks shot.c or shot-none.c by ZEDBSD_TEST_SCREEN_CAPTURE)
 # keiland-linux-sync: skip userland/desktop/wayland/shot.c (the zedBSD test images' screen capture, Linux builds shot-none.c)
 # keiland-linux-sync: skip userland/base/libpasskey/os-zedbsd.c (the calls to zedBSD, Linux builds os-linux.c)
@@ -187,6 +188,7 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/language-file.c \
 	userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/wayland/text-input.c \
+	userland/desktop/wayland/client-lend.c \
 	userland/desktop/wayland/input-method.c \
 	userland/desktop/wayland/desktop.c \
 	userland/desktop/wayland/inset.c \
