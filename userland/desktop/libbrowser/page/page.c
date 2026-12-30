@@ -435,6 +435,9 @@ static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_motion_scope_of(struct page *page, struct page_motion_scope *scope);
 static void page_animations_sync(const struct page_motion_scope *scope);
+static void page_animations_pump(const struct page_motion_scope *scope);
+static void page_animations_tell(struct page *page);
+static int page_animations_told(const struct page *page);
 static double page_motion_clock(void *context);
 static void page_turn_measure_begin(struct page *page, int alone, int64_t spent);
 static void page_turn_measure_check(struct page *page);
@@ -3935,10 +3938,10 @@ page_layout_run(
 	uint32_t old_visits;
 	const struct layout_auto *listed;
 	struct page_paint_patch patch;
-	struct page_motion_scope scope;
 	int patched;
 	int gated;
 	int stuck;
+	int told;
 	int frames_moved;
 	uint32_t shape;
 
@@ -3953,7 +3956,11 @@ page_layout_run(
 	page->layout_gated = 0;
 	page->motions_control_clean = 0;
 	if (page->motions != NULL) {
+		/* The layout's own step of the revision is no change to tell the prelude of (page_animations_told). */
+		told = page->motions_told_revision == css_motions_revision(page->motions);
 		css_motions_layout_begin(page->motions);
+		if (told)
+			page->motions_told_revision = css_motions_revision(page->motions);
 		page->motions_generation = page_generation(page);
 	}
 
@@ -4144,6 +4151,7 @@ page_layout_run(
 				page_paint_drop(page);
 			page->layout_serial++;
 			page->motions_none = 0;
+			page->motions_told = 0;
 		}
 
 		/*
@@ -4156,8 +4164,7 @@ page_layout_run(
 		page_styles_settle(page);
 		if ((patched && !page->motions_none) || css_motions_running(page->motions) ||
 		    css_motions_cancels(page->motions) != page->motions_cancels) {
-			page_motion_scope_of(page, &scope);
-			page_animations_sync(&scope);
+			page_animations_tell(page);
 		}
 
 		/*
@@ -4221,8 +4228,8 @@ page_layout_run(
 
 	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
 	page->layout_serial++;
-	page_motion_scope_of(page, &scope);
-	page_animations_sync(&scope);
+	page->motions_told = 0;
+	page_animations_tell(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
@@ -7867,6 +7874,8 @@ page_style_restyling(
 	/* A change of an element that has a transition or an animation is one only a layout can tell the events of. */
 	page = context;
 	page->restyling_last = element;
+	if (!ticked)
+		page->motions_told = 0;
 	if (!ticked && !page->timed_changes) {
 		timed = page_style_timed(page, element, before);
 		if (!timed)
@@ -8415,12 +8424,68 @@ page_animations_sync(
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
 
-	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
+	/* The frames of what runs. */
+	page_animations_pump(scope);
+	*scope->syncing = 0;
+}
+
+/* Asks for the frames of what runs: a transition or an animation needs one after each, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
+static void
+page_animations_pump(
+	const struct page_motion_scope *scope)
+{
 	if (css_motions_running(scope->motions))
 		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	else if (css_motions_turn_rest(scope->motions, NULL, NULL) != 0)
 		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0, 0U);
-	*scope->syncing = 0;
+}
+
+/*
+ * Tells the prelude the animations and transitions of the page's layout.  When it was told them of this tree and nothing since
+ * could change them, which is so of most frames of an animation, only the next frame is asked for: the walks look at every box
+ * several times, and the prelude keeps the time of what runs itself.
+ */
+static void
+page_animations_tell(
+	struct page *page)
+{
+	struct page_motion_scope scope;
+	uint32_t generation;
+	uint32_t revision;
+	int told;
+
+	/* Nothing to tell but that frames are needed. */
+	page_motion_scope_of(page, &scope);
+	told = page_animations_told(page);
+	if (told) {
+		page_animations_pump(&scope);
+		return;
+	}
+
+	/* What the walks look at is as it is before them (a change they make is told by the next). */
+	generation = page->document->shape_generation;
+	revision = css_motions_revision(page->motions);
+	page->motions_told = 1;
+	page->motions_told_generation = generation;
+	page->motions_told_revision = revision;
+	page_animations_sync(&scope);
+}
+
+/*
+ * Whether the prelude knows all the walks of page_animations_sync would tell of the page's layout: they walked this tree, no style
+ * changed since but by the animations' own steps, nor the document, nor what the motions have going, and no transition runs.
+ */
+static int
+page_animations_told(
+	const struct page *page)
+{
+	if (!page->motions_told || page->window == NULL || page->window->transition_live)
+		return 0;
+	if (page->motions_told_generation != page->document->shape_generation)
+		return 0;
+	if (page->motions_told_revision != css_motions_revision(page->motions))
+		return 0;
+	return css_motions_cancels(page->motions) == page->motions_cancels;
 }
 
 /*
@@ -8534,7 +8599,7 @@ page_turn_measure_check(
 		return;
 
 	/* A script, a load or an input changed the document. */
-	generation = page_generation(page);
+	generation = page->document->shape_generation;
 	if (generation != page->turn_generation)
 		page->turn_alone = 0;
 
@@ -8769,7 +8834,7 @@ page_script_animation(
 	if (frames != NULL && frames->motions_state != NULL)
 		frames->motions_state->wake = 1;
 	else
-		page->motions_none = 0;
+		page->motions_none = page->motions_told = 0;
 	return window != NULL ? bind_rendering_request(window) : 0;
 }
 
@@ -12040,7 +12105,6 @@ page_paint_patch_work(
 	size_t marked;
 	size_t contents;
 	size_t index;
-	int anchored;
 	int error;
 
 	/* How many elements are marked. */
@@ -12064,8 +12128,13 @@ page_paint_patch_work(
 	if (walk->found != marked)
 		goto cleanup;
 	if (walk->moving != 0U || walk->shown != 0U) {
-		anchored = page_paint_anchored(tree);
-		if (anchored)
+		/* The layout alone anchors a box: a tree is looked through once, however many frames move its boxes. */
+		if (!page->anchored_known || page->anchored_serial != page->layout_serial) {
+			page->anchored = page_paint_anchored(tree);
+			page->anchored_serial = page->layout_serial;
+			page->anchored_known = 1;
+		}
+		if (page->anchored)
 			goto cleanup;
 	}
 

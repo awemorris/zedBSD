@@ -451,6 +451,199 @@ check_edit_moving(
 	ph_view_action(&view, PH_ACTION_CANCEL, now_us);
 }
 
+/* The first contact the search's words show, by name, or NULL for none. */
+static const char *
+first_found(
+	const char *words)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+
+	kl_field_set(&view.search, words);
+	view.selected = -1;
+	ph_view_key(&view, KL_KEY_UP, 0U, now_us);
+	(void)requested(PH_ACTION_READ, NULL);
+	contacts = ph_contacts(&count);
+	if (view.selected < 0 || (size_t)view.selected >= count)
+		return NULL;
+	return contacts[view.selected].name;
+}
+
+/* Reports whether the search's words show this contact first. */
+static int
+finds(
+	const char *words,
+	const char *name)
+{
+	const char *found;
+
+	found = first_found(words);
+	if (name == NULL)
+		return found == NULL;
+	return found != NULL && strcmp(found, name) == 0;
+}
+
+/* A number typed finds a contact however either of them is written. */
+static void
+check_search(
+	void)
+{
+	long index;
+
+	check(ph_store_add_contact("Dan", "+81-50-1234-0000", &index) == 0, "a contact with the country code");
+	check(finds("09011112222", "Alice"), "digits without the hyphens");
+	check(finds("1111 2222", "Alice"), "digits from the middle");
+	check(finds("+81 90 1111", "Alice"), "typed with the country code");
+	check(finds("0081 80 3333", "Bob"), "typed with 00 and the country code");
+	check(finds("(070) 7777", "070-7777-8888"), "a number's conversation too");
+	check(finds("050-1234", "Dan"), "typed as dialled, kept with the country code");
+	check(finds("1111-9999", NULL), "other digits find nothing");
+	check(finds("a1111", NULL), "words are not read as a number");
+	check(finds("ali", "Alice"), "a name as before");
+	kl_field_set(&view.search, "");
+}
+
+/* Reports whether a spot's link reads as these bytes. */
+static int
+spot_reads(
+	const struct ph_spot *spot,
+	const char *words)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t at;
+	size_t length;
+	long contact;
+	int error;
+
+	error = ph_store_find_serial(spot->serial, &contact, &at);
+	if (error != 0)
+		return 0;
+	contacts = ph_contacts(&count);
+	length = strlen(words);
+	if (spot->length != length)
+		return 0;
+	return memcmp(contacts[contact].items[at].text + spot->start, words, length) == 0;
+}
+
+/* The nth line of a link of the last frame, or NULL. */
+static const struct ph_spot *
+link_spot(
+	size_t n)
+{
+	size_t index;
+
+	for (index = 0U; index < view.spot_count; index++) {
+		if (view.spots[index].length == 0U)
+			continue;
+		if (n == 0U)
+			return &view.spots[index];
+		n--;
+	}
+	return NULL;
+}
+
+/* Clicks the middle of a spot and reports the link the window is asked to open. */
+static int
+click_opens(
+	const struct ph_spot *spot,
+	const char *link)
+{
+	struct ph_request request;
+	double x;
+	double y;
+	int found;
+	int taken;
+
+	x = (double)spot->rect.x + (double)spot->rect.width / 2.0;
+	y = (double)spot->rect.y + (double)spot->rect.height / 2.0;
+	now_us += 1000000U;
+	(void)kl_ui_pointer_motion(ui, x, y);
+	(void)kl_ui_pointer_button(ui, 1, now_us);
+	(void)kl_ui_pointer_button(ui, 0, now_us);
+	frame();
+	found = 0;
+	for (;;) {
+		taken = ph_view_take_request(&view, &request);
+		if (!taken)
+			break;
+		if (request.action == PH_ACTION_OPEN_LINK && strcmp(request.path, link) == 0)
+			found++;
+	}
+	return found == 1;
+}
+
+/* Web links of a message are clicked and copied; a right press offers the message. */
+static void
+check_links(
+	void)
+{
+	const struct ph_spot *first;
+	const struct ph_spot *second;
+	const struct ph_spot *line;
+	char long_link[128];
+	size_t item;
+	size_t lines;
+	size_t index;
+	long dan;
+	double x;
+	double y;
+
+	/* Two links between sentences' marks, and words that are no links. */
+	dan = row_named("Dan");
+	check(ph_store_add_item(dan, PH_TEXT, PH_SMS, 0, 100, PH_STATE_READ, "ftp://x.example http:// httpx://y", NULL, &item) == 0, "words without a link");
+	show(dan);
+	frame();
+	check(link_spot(0U) == NULL, "no link in them");
+	check(ph_store_add_item(dan, PH_TEXT, PH_SMS, 0, 200, PH_STATE_READ, "a https://e.example/a)\xe3\x80\x82 b http://f.example/x.", NULL, &item) == 0, "a message with links");
+	show(dan);
+	frame();
+	first = link_spot(0U);
+	second = link_spot(1U);
+	check(first != NULL && spot_reads(first, "https://e.example/a"), "the first link without the marks");
+	check(second != NULL && spot_reads(second, "http://f.example/x"), "the second link without the period");
+	check(link_spot(2U) == NULL, "two links");
+	if (first == NULL || second == NULL)
+		return;
+
+	/* The right button on the link, beside it, and off any message. */
+	x = (double)first->rect.x + 2.0;
+	y = (double)first->rect.y + 2.0;
+	check(ph_view_context(&view, x, y) == 1, "a menu on the link");
+	check(view.menu_link != NULL && strcmp(view.menu_link, "https://e.example/a") == 0, "with the link");
+	check(view.menu_text != NULL && strncmp(view.menu_text, "a https://", 10U) == 0, "and the message");
+	ph_view_action(&view, PH_ACTION_COPY_LINK, now_us);
+	check(requested(PH_ACTION_COPY_LINK, NULL), "Copy Link asks the window");
+	check(ph_view_context(&view, x - 8.0, y) == 1 && view.menu_link == NULL, "beside the link: the message only");
+	ph_view_action(&view, PH_ACTION_COPY_LINK, now_us);
+	check(!requested(PH_ACTION_COPY_LINK, NULL), "no link to copy there");
+	ph_view_action(&view, PH_ACTION_COPY, now_us);
+	check(requested(PH_ACTION_COPY, NULL), "Copy asks the window");
+	check(ph_view_context(&view, 5.0, 5.0) == 0 && view.menu_text == NULL, "nothing off a message");
+	check(click_opens(first, "https://e.example/a"), "a click opens the link");
+	frame();
+	second = link_spot(1U);
+	check(second != NULL && click_opens(second, "http://f.example/x"), "and the other");
+
+	/* A link broken over lines is one link on each. */
+	memcpy(long_link, "https://e.example/", 18U);
+	memset(long_link + 18, 'a', 100U);
+	long_link[118] = '\0';
+	check(ph_store_add_item(dan, PH_TEXT, PH_SMS, 0, 300, PH_STATE_READ, long_link, NULL, &item) == 0, "a long link");
+	show(dan);
+	frame();
+	lines = 0U;
+	line = NULL;
+	for (index = 0U; index < view.spot_count; index++) {
+		if (view.spots[index].length != 118U)
+			continue;
+		lines++;
+		line = &view.spots[index];
+	}
+	check(lines >= 2U, "its lines each take the press");
+	check(line != NULL && spot_reads(line, long_link) && click_opens(line, long_link), "the last line opens the whole link");
+}
+
 /* Runs the checks. */
 int
 main(
@@ -507,6 +700,8 @@ main(
 	check_dial();
 	check_order();
 	check_edit_moving();
+	check_search();
+	check_links();
 
 	ph_view_release(&view);
 	kl_ui_destroy(ui);

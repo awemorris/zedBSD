@@ -575,6 +575,38 @@ ph_album_add(
 }
 
 /*
+ * Stubs renaming an album, taking a photo out of one and deleting one for
+ * Photos' view; the panes' checks do none of them.
+ */
+int
+ph_album_rename(
+	size_t album,
+	const char *name)
+{
+	(void)album;
+	(void)name;
+	return ENOENT;
+}
+
+int
+ph_album_drop(
+	size_t album,
+	const char *id)
+{
+	(void)album;
+	(void)id;
+	return ENOENT;
+}
+
+int
+ph_album_delete(
+	size_t album)
+{
+	(void)album;
+	return ENOENT;
+}
+
+/*
  * Stubs image rotation; counts calls to verify decode/turn stays uncalled.
  */
 int
@@ -679,6 +711,61 @@ ph_contacts(
 	/* Reports all mock contacts. */
 	*count = MOCK_CONTACTS;
 	return mock_contacts;
+}
+
+/*
+ * Stubs the store's order: the mock conversations stay where they are.
+ */
+void
+ph_store_sort(
+	long *selected)
+{
+	(void)selected;
+}
+
+/*
+ * Stubs the number's key: the mock numbers are never compared by key.
+ */
+int
+ph_number_key(
+	const char *number,
+	char *key,
+	size_t size)
+{
+	(void)number;
+	(void)key;
+	(void)size;
+	return EINVAL;
+}
+
+/*
+ * Stubs finding or making a number's conversation: none is found or made.
+ */
+long
+ph_store_conversation(
+	const char *number,
+	const char *name,
+	int create)
+{
+	(void)number;
+	(void)name;
+	(void)create;
+	return -1;
+}
+
+/*
+ * Stubs finding an item by its serial: a press finds none.
+ */
+int
+ph_store_find_serial(
+	unsigned long serial,
+	long *contact,
+	size_t *item)
+{
+	(void)serial;
+	(void)contact;
+	(void)item;
+	return ENOENT;
 }
 
 /*

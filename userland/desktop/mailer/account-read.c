@@ -17,12 +17,16 @@
  *
  * The drafts in drafts/ are given with every view: the ones that are still
  * the user's to write, and the names of those sent meanwhile, which the
- * caller removes.
+ * caller removes.  So are the messages still to be sent, those that wait
+ * for the user first; one the service accepted and only waits for its copy
+ * in Sent is not among them.
  *
  * Nothing here writes the directory, uses the network or knows the window.
  */
 
 #include "userland/desktop/mailer/account-read.h"
+#include "userland/desktop/libonline/detail.h"
+#include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/sync.h"
 
 #include <errno.h>
@@ -32,12 +36,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 /* Room of the prefix of a folder's messages: "i/", the stream, "/" and the end. */
 #define PREFIX_ROOM		(sizeof("i//") - 1U + MB_STREAM_ROOM)
+
+/* Room of the lines of the service's details of a message not sent. */
+#define SEND_DETAIL_ROOM	1024U
 
 /* The word of a body whose file cannot be read as a message. */
 #define BODY_DAMAGED		"damaged"
@@ -61,6 +69,7 @@ struct mr_reader {
 	char stream[MB_STREAM_ROOM];
 	struct seen_draft *seen;
 	size_t seen_count;
+	uint64_t sends_mark;		/* of the stages of the sends the last view was made of */
 	int made;
 };
 
@@ -85,6 +94,14 @@ static int drafts_take(struct mr_reader *reader, const struct ol_pending *pendin
 static int view_make(struct mr_reader *reader, const struct ol_pending *pending, const char *stream, struct mr_view **view);
 static int reading_fill(struct reading *reading, const struct ol_pending *pending);
 static int changes_index(struct reading *reading, const struct ol_pending *pending);
+static int sends_collect(struct reading *reading, const struct ol_pending *pending);
+static int send_take(struct mr_send *send, const struct ol_change *change, int maybe);
+static int send_receivers(struct mj_value *patch, char **text);
+static int send_detail(const char *json, char **lines);
+static size_t send_place(const struct mr_view *view, const struct mr_send *send);
+static void send_clear(struct mr_send *send);
+static uint64_t sends_stages(struct ol_db *db, const struct ol_pending *pending);
+static int send_path(const char *directory, const char *uuid, const char *payload, char *path, size_t room);
 static int change_order(const void *first, const void *second);
 static size_t changes_of(const struct reading *reading, const char *key, size_t *first);
 static unsigned changes_marks(const struct reading *reading, size_t first, size_t count);
@@ -174,6 +191,7 @@ mr_reader_read(
 	struct mr_view *made;
 	struct mb_draft *drafts;
 	const char *wanted;
+	uint64_t mark;
 	size_t draft_count;
 	size_t damaged;
 	size_t length;
@@ -208,10 +226,15 @@ mr_reader_read(
 		return error;
 	}
 
+	/* How far each message to send has come, which alone may change. */
+	mark = sends_stages(reader->db, &pending);
+
 	/* Nothing is made when nothing differs from the last view of this folder. */
 	same = 0;
 	if (reader->made != 0)
 		same = ol_pending_same(&reader->pending, &pending);
+	if (same != 0 && mark != reader->sends_mark)
+		same = 0;
 	if (same != 0)
 		same = drafts_same(reader, drafts, draft_count);
 	if (same != 0) {
@@ -243,6 +266,7 @@ mr_reader_read(
 	ol_pending_clear(&reader->pending);
 	reader->pending = pending;
 	memcpy(reader->stream, wanted, length + 1U);
+	reader->sends_mark = mark;
 	reader->made = 1;
 
 	/* Succeeded: the caller owns the view. */
@@ -309,6 +333,70 @@ mr_reader_body(
 
 	/* Succeeded: the body tells what there is. */
 	return 0;
+}
+
+/*
+ * Reads the body of a message that is still to be sent, by its uuid in the
+ * last view.  The resident may take it from incoming/ into payload/ while it
+ * is looked for, so payload/ is looked at once more.  ENOENT when the message
+ * is not among them or its file is gone.
+ */
+int
+mr_reader_send_body(
+	struct mr_reader *reader,
+	const char *uuid,
+	struct mr_body *body)
+{
+	const struct ol_change *change;
+	const char *payload;
+	char path[PATH_MAX];
+	size_t at;
+	unsigned look;
+	int differs;
+	int error;
+
+	/* Gives the caller an empty body until it is read. */
+	if (body == NULL)
+		return EINVAL;
+	memset(body, 0, sizeof(*body));
+	if (reader == NULL || uuid == NULL)
+		return EINVAL;
+
+	/* Finds the message among those the last view was made of. */
+	change = NULL;
+	for (at = 0U; at < reader->pending.count && change == NULL; at++) {
+		if (reader->pending.changes[at].op != MB_OP_SEND)
+			continue;
+		differs = strcmp(reader->pending.changes[at].uuid, uuid);
+		if (differs == 0)
+			change = &reader->pending.changes[at];
+	}
+	if (change == NULL || change->payload == NULL)
+		return ENOENT;
+
+	/* payload/, then incoming/ where it is not taken yet, then payload/ again. */
+	for (look = 0U; look < 3U; look++) {
+		payload = change->payload;
+		if (look == 1U)
+			payload = NULL;
+		error = send_path(reader->directory, uuid, payload, path, sizeof(path));
+		if (error == ENOENT)
+			continue;
+		if (error != 0)
+			return error;
+		body->state = MB_BODY_THERE;
+		error = body_load(path, MB_BODY_WHOLE, body);
+		if (error != 0) {
+			mr_body_clear(body);
+			return error;
+		}
+		if (body->state != MB_BODY_NOT_ASKED)
+			return 0;
+	}
+
+	/* The file is nowhere. */
+	mr_body_clear(body);
+	return ENOENT;
 }
 
 /*
@@ -382,6 +470,9 @@ mr_view_free(
 
 	free(view->lines);
 	mb_drafts_free(view->drafts, view->draft_count);
+	for (at = 0U; at < view->send_count; at++)
+		send_clear(&view->sends[at]);
+	free(view->sends);
 	free(view->going);
 	mb_folders_free(view->folders, view->folder_count);
 	free(view);
@@ -539,8 +630,11 @@ reading_fill(
 
 	view = reading->view;
 
-	/* Indexes the changes by the message they are of. */
+	/* Indexes the changes by the message they are of, and takes the messages to send. */
 	error = changes_index(reading, pending);
+	if (error != 0)
+		return error;
+	error = sends_collect(reading, pending);
 	if (error != 0)
 		return error;
 
@@ -609,8 +703,6 @@ changes_index(
 	/* Keeps the changes of reading, moving and removing. */
 	for (at = 0U; at < pending->count; at++) {
 		change = &pending->changes[at];
-		if (change->op == MB_OP_SEND && change->state == OL_CHANGE_BLOCKED)
-			reading->view->unsent++;
 		if (change->op == MB_OP_SEND || change->object == NULL)
 			continue;
 		reading->changes[reading->change_count] = change;
@@ -650,6 +742,342 @@ change_order(
 		return 1;
 
 	return 0;
+}
+
+/*
+ * Takes the messages still to be sent, in the Outbox's order: those that wait
+ * for the user first, then the others, each the newest put first.  One the
+ * service accepted, of which only the copy into Sent is left, is left out.
+ */
+static int
+sends_collect(
+	struct reading *reading,
+	const struct ol_pending *pending)
+{
+	const struct ol_change *change;
+	struct mail_stage stage;
+	struct mr_send made;
+	struct mr_view *view;
+	size_t place;
+	size_t at;
+	int maybe;
+	int sent;
+	int error;
+
+	/* Room for every change. */
+	view = reading->view;
+	view->sends = calloc(pending->count + 1U, sizeof(*view->sends));
+	if (view->sends == NULL)
+		return ENOMEM;
+
+	for (at = 0U; at < pending->count; at++) {
+		change = &pending->changes[at];
+		if (change->op != MB_OP_SEND)
+			continue;
+
+		/* How far it came; a record that cannot be read says it may have arrived. */
+		error = mail_stage_read(reading->db, change->uuid, &stage);
+		if (error == ENOMEM)
+			return error;
+		maybe = stage.maybe;
+		if (error != 0 && error != ENOENT)
+			maybe = 1;
+		sent = stage.stage == MAIL_STAGE_SENT;
+		mail_stage_clear(&stage);
+		if (sent)
+			continue;
+
+		/* Its words. */
+		error = send_take(&made, change, maybe);
+		if (error != 0)
+			return error;
+		if (made.state == MR_SEND_BLOCKED)
+			view->unsent++;
+
+		/* In its place among those taken. */
+		place = send_place(view, &made);
+		memmove(&view->sends[place + 1U], &view->sends[place], (view->send_count - place) * sizeof(*view->sends));
+		view->sends[place] = made;
+		view->send_count++;
+	}
+
+	/* Succeeded: every message still to be sent is there. */
+	return 0;
+}
+
+/* Makes what the Outbox shows of one change to send; maybe: it may have arrived. */
+static int
+send_take(
+	struct mr_send *send,
+	const struct ol_change *change,
+	int maybe)
+{
+	const struct mj_value *member;
+	const char *subject;
+	int error;
+
+	/* What the change says of itself. */
+	memset(send, 0, sizeof(*send));
+	send->seq = change->seq;
+	(void)snprintf(send->uuid, sizeof(send->uuid), "%s", change->uuid);
+	(void)snprintf(send->word, sizeof(send->word), "%s", change->error);
+	send->added = change->added;
+	if (change->unsure != 0 || maybe != 0)
+		send->unsure = 1;
+
+	/* How it stands. */
+	send->state = MR_SEND_WAITS;
+	if (change->state == OL_CHANGE_SENDING)
+		send->state = MR_SEND_AT_WORK;
+	if (change->unsure != 0)
+		send->state = MR_SEND_CHECKS;
+	if (change->state == OL_CHANGE_BLOCKED)
+		send->state = MR_SEND_BLOCKED;
+
+	/* Its receivers, its subject and the service's details. */
+	error = send_receivers(change->patch, &send->to);
+	if (error == 0) {
+		subject = "";
+		member = NULL;
+		if (change->patch != NULL)
+			member = mj_get(change->patch, "subject");
+		if (member != NULL && member->type == MJ_STRING && member->text != NULL)
+			subject = member->text;
+		send->subject = strdup(subject);
+		if (send->subject == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0)
+		error = send_detail(change->detail, &send->detail);
+	if (error != 0) {
+		send_clear(send);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the words. */
+	return 0;
+}
+
+/* Joins the receivers of a send's patch as "a@example.com, b@example.com". */
+static int
+send_receivers(
+	struct mj_value *patch,
+	char **text)
+{
+	const struct mj_value *list;
+	const struct mj_value *one;
+	const char *between;
+	char *made;
+	size_t room;
+	size_t at;
+	int written;
+
+	/* The list of the patch; none gives no words. */
+	list = NULL;
+	if (patch != NULL)
+		list = mj_get(patch, "to");
+	one = NULL;
+	if (list != NULL && list->type == MJ_ARRAY)
+		one = list->child;
+
+	/* The room the words take. */
+	room = 1U;
+	for (; one != NULL; one = one->next) {
+		if (one->type == MJ_STRING && one->text != NULL)
+			room += strlen(one->text) + 2U;
+	}
+	made = malloc(room);
+	if (made == NULL)
+		return ENOMEM;
+	made[0] = '\0';
+
+	/* Each receiver after the one before. */
+	at = 0U;
+	between = "";
+	one = NULL;
+	if (list != NULL && list->type == MJ_ARRAY)
+		one = list->child;
+	for (; one != NULL; one = one->next) {
+		if (one->type != MJ_STRING || one->text == NULL)
+			continue;
+		written = snprintf(made + at, room - at, "%s%s", between, one->text);
+		if (written < 0 || (size_t)written >= room - at)
+			break;
+		at += (size_t)written;
+		between = ", ";
+	}
+
+	/* Succeeded: the caller owns the words. */
+	*text = made;
+	return 0;
+}
+
+/* Makes the lines of the details a change kept, as they are shown and copied; NULL for none. */
+static int
+send_detail(
+	const char *json,
+	char **lines)
+{
+	struct ol_detail detail;
+	char *made;
+	int error;
+
+	/* A change without details has none to show. */
+	*lines = NULL;
+	if (json == NULL)
+		return 0;
+	error = ol_detail_read(json, &detail);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return 0;
+
+	/* The lines; an empty text is none. */
+	made = calloc(1U, SEND_DETAIL_ROOM);
+	if (made == NULL)
+		return ENOMEM;
+	(void)ol_detail_lines(&detail, made, SEND_DETAIL_ROOM);
+	if (made[0] == '\0') {
+		free(made);
+		return 0;
+	}
+
+	/* Succeeded: the caller owns the lines. */
+	*lines = made;
+	return 0;
+}
+
+/* Finds where a message to send goes among those already in order; one of the same time goes before those taken before it. */
+static size_t
+send_place(
+	const struct mr_view *view,
+	const struct mr_send *send)
+{
+	const struct mr_send *other;
+	size_t at;
+	int blocked;
+	int other_blocked;
+
+	blocked = send->state == MR_SEND_BLOCKED;
+	for (at = 0U; at < view->send_count; at++) {
+		other = &view->sends[at];
+		other_blocked = other->state == MR_SEND_BLOCKED;
+		if (blocked && !other_blocked)
+			break;
+		if (blocked == other_blocked && send->added >= other->added)
+			break;
+	}
+
+	return at;
+}
+
+/* Releases the words of a message to send. */
+static void
+send_clear(
+	struct mr_send *send)
+{
+	free(send->detail);
+	free(send->to);
+	free(send->subject);
+	send->detail = NULL;
+	send->to = NULL;
+	send->subject = NULL;
+}
+
+/* Mixes how far each message to send has come, which may change while the changes themselves do not. */
+static uint64_t
+sends_stages(
+	struct ol_db *db,
+	const struct ol_pending *pending)
+{
+	const struct ol_change *change;
+	struct mail_stage stage;
+	uint64_t mark;
+	uint64_t value;
+	size_t at;
+	int error;
+
+	mark = 14695981039346656037ULL;
+	for (at = 0U; at < pending->count; at++) {
+		change = &pending->changes[at];
+		if (change->op != MB_OP_SEND)
+			continue;
+		error = mail_stage_read(db, change->uuid, &stage);
+		value = (uint64_t)stage.stage * 8U;
+		if (stage.maybe != 0)
+			value += 1U;
+		if (change->unsure != 0)
+			value += 2U;
+		if (error != 0 && error != ENOENT)
+			value += 4U;
+		mail_stage_clear(&stage);
+		mark = (mark ^ value) * 1099511628211ULL;
+	}
+
+	return mark;
+}
+
+/*
+ * Names the file of a message to send: payload/<payload>, or with no payload
+ * name the one of incoming/ that ends with "-<uuid>.data".  ENOENT when there
+ * is none.
+ */
+static int
+send_path(
+	const char *directory,
+	const char *uuid,
+	const char *payload,
+	char *path,
+	size_t room)
+{
+	char incoming[PATH_MAX];
+	char end[48];
+	struct dirent *entry;
+	DIR *opened;
+	size_t length;
+	size_t tail;
+	int written;
+	int differs;
+	int error;
+
+	/* A taken one is named by the change; only a plain name is followed. */
+	if (payload != NULL) {
+		if (strchr(payload, '/') != NULL || payload[0] == '.')
+			return EINVAL;
+		written = snprintf(path, room, "%s/payload/%s", directory, payload);
+		if (written < 0 || (size_t)written >= room)
+			return ENAMETOOLONG;
+		return 0;
+	}
+
+	/* One not taken is named by when it was put and by its uuid. */
+	written = snprintf(incoming, sizeof(incoming), "%s/incoming", directory);
+	if (written < 0 || (size_t)written >= sizeof(incoming))
+		return ENAMETOOLONG;
+	opened = opendir(incoming);
+	if (opened == NULL)
+		return errno;
+	(void)snprintf(end, sizeof(end), "-%s.data", uuid);
+	tail = strlen(end);
+	error = ENOENT;
+	for (;;) {
+		entry = readdir(opened);
+		if (entry == NULL)
+			break;
+		length = strlen(entry->d_name);
+		if (length <= tail)
+			continue;
+		differs = strcmp(entry->d_name + length - tail, end);
+		if (differs != 0)
+			continue;
+		error = 0;
+		written = snprintf(path, room, "%s/%s", incoming, entry->d_name);
+		if (written < 0 || (size_t)written >= room)
+			error = ENAMETOOLONG;
+		break;
+	}
+	(void)closedir(opened);
+	return error;
 }
 
 /* Finds the changes of one message; gives how many and where they start. */

@@ -1252,6 +1252,10 @@ struct page {
 	int animations_syncing;
 	/* Set by the walk for those events when no box had an animation or a transition (boxes that take new painted values keep it so). */
 	int motions_none;
+	/* Whether the walk told the prelude all of the tree that stands and no style changed since but by an animation's step, and the document's shape_generation and the motions' revision it was made at. */
+	int motions_told;
+	uint32_t motions_told_generation;
+	uint32_t motions_told_revision;
 	/* The motions' count of the transitions they cancelled (css_motions_cancels) at the last walk for those events. */
 	uint32_t motions_cancels;
 	/* Set while a layout runs (one asked for meanwhile is not started, and what would run a script waits for page_set_time). */
@@ -1941,6 +1945,10 @@ struct page {
 	int settle_based;
 	double settle_base;
 	uint32_t layout_serial;
+	/* Whether an anchor places a box of the tree of the layout anchored_serial names (anchored_known: one was looked through). */
+	int anchored_known;
+	int anchored;
+	uint32_t anchored_serial;
 	/*
 	 * The layouts of frames' documents (geometry.c), one a document, read again while nothing one was made from
 	 * changed (struct page_child_tree *; child_tree_clock stamps the lends).  A frame inside a frame asks its parent's

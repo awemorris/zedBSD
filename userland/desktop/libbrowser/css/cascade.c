@@ -118,6 +118,16 @@ struct cascade_scope_memo {
 	int result;
 };
 
+/* The places of the memo of the trees elements are in (a power of two). */
+#define CASCADE_TREE_MEMO	64U
+
+/* One remembered answer: the shadow root an element is in (NULL: another tree), valid while run is the work's (one element's cascade). */
+struct cascade_tree_memo {
+	const struct dom_element *element;
+	struct dom_node *scope;
+	uint64_t run;
+};
+
 /* The places of the memo of the directionality :dir() reads (a power of two), and how many elements of one walk up it keeps. */
 #define CASCADE_DIR_MEMO	1024U
 #define CASCADE_DIR_PATH	64U
@@ -808,6 +818,10 @@ struct cascade_work {
 	 */
 	struct cascade_scope_memo *scope_memo;
 	uint32_t scope_generation;
+	/* The trees the element whose rules are gathered and its ancestors are in, the run that makes them current, and whether they may be read (no tree changes meanwhile). */
+	struct cascade_tree_memo tree_memo[CASCADE_TREE_MEMO];
+	uint64_t tree_run;
+	int tree_memo_on;
 	/* The directionality of the elements :dir() asked of (cascade_directionality; allocated when first used, NULL before). */
 	struct cascade_dir_memo *dir_memo;
 	/* The answers of forms and fieldsets to :valid and :invalid (cascade_validity_kept; allocated when first used, NULL before). */
@@ -1277,7 +1291,7 @@ struct cascade_container_use {
 	float height;
 };
 
-/* What the font units of one container condition are measured by: the container's style and zoom. */
+/* What the font units and style() of one container condition are asked of: the container's style and zoom. */
 struct cascade_container_font {
 	struct css_engine *engine;
 	const struct css_style *style;
@@ -1769,6 +1783,7 @@ static int cascade_container_size(struct css_engine *engine, const struct cascad
 static int cascade_container_holds(struct css_engine *engine, const struct css_container *conditions);
 static int cascade_container_layer_holds(struct css_engine *engine, const struct css_container *layer);
 static float cascade_container_measure(void *context, int measure, int root);
+static int cascade_container_style(void *context, const struct css_token *tokens, size_t count);
 static void cascade_pseudo_contain(struct css_engine *engine, struct cascade_cached *cached, struct dom_element *element);
 static void cascade_pseudo_retire(struct css_engine *engine, struct cascade_cached *cached);
 static uint64_t cascade_container_key(struct css_engine *engine, struct dom_node *node, uint32_t reach, css_container_lookup lookup, void *context);
@@ -1948,6 +1963,7 @@ static const int *cascade_layer_ranks(const struct css_engine *engine, const str
 static struct dom_element *cascade_parent_element(struct dom_element *element);
 static struct dom_element *cascade_selector_parent(const struct css_engine *engine, struct dom_element *element);
 static struct dom_node *cascade_tree_scope(const struct dom_element *element);
+static struct dom_node *cascade_tree_scope_kept(struct css_engine *engine, const struct dom_element *element);
 static int cascade_shadow_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector, size_t index, struct dom_element *anchor, size_t part);
 static struct dom_element *cascade_part_host(struct css_engine *engine, struct dom_element *element, const struct vm_string *requested);
 static int cascade_host_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -6707,7 +6723,7 @@ css_style_preserves_3d(
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
  * and not in what any box is made of: the background color, the places and
- * sizes of the background's layers, the gradients of the layers, of the mask
+ * sizes of the background's layers and of the mask's one layer, the gradients of the layers, of the mask
  * and of the border image that have one in both (the layout reads only
  * whether there is one; they are drawn of the style each time), the border colors, the columns' rule's color, the outline,
  * the corner radii, the box shadows and the opacity, the place
@@ -6790,6 +6806,9 @@ css_style_paint_only(
 	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
 	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
 	mixed.background_size_keyword = kept->background_size_keyword;
+	memcpy(mixed.mask_position, kept->mask_position, sizeof(mixed.mask_position));
+	memcpy(mixed.mask_size, kept->mask_size, sizeof(mixed.mask_size));
+	mixed.mask_size_keyword = kept->mask_size_keyword;
 	memcpy(mixed.object_position, kept->object_position, sizeof(mixed.object_position));
 	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
 	mixed.outline_width = kept->outline_width;
@@ -11162,6 +11181,7 @@ cascade_collect(
 	}
 	context = 1U;
 	ordered = 0;
+	engine->work.tree_run++;
 	for (;;) {
 		/* The sheets of the run, each told its place when it is a tree's. */
 		for (at = 0; at < count; at++) {
@@ -11283,7 +11303,9 @@ cascade_collect_entry(
 	/* The sheet's matching rules. */
 	cascade_sheet_enter(engine, entry);
 	ranks = cascade_layer_ranks(engine, entry);
+	engine->work.tree_memo_on = 1;
 	error = cascade_collect_sheet(engine, element, entry->sheet, ranks, (uint64_t)number, id, type, matches);
+	engine->work.tree_memo_on = 0;
 	cascade_sheet_leave(engine);
 	if (error != 0)
 		return error;
@@ -14914,7 +14936,9 @@ cascade_collect_sheet(
 	size_t count;
 	int matched;
 	struct css_media_env env;
+	const struct css_media *media;
 	uint64_t mark;
+	int media_holds;
 	int holds;
 	int selector_matched;
 	int layer;
@@ -14962,6 +14986,8 @@ cascade_collect_sheet(
 
 	/* Tries the candidates rule by rule. */
 	position = 0;
+	media = NULL;
+	media_holds = 1;
 	while (position < count) {
 		rule = &sheet->rules[candidates[position].rule];
 		matched = 0;
@@ -14972,11 +14998,15 @@ cascade_collect_sheet(
 		while (group < count && candidates[group].rule == candidates[position].rule)
 			group++;
 
-		/* A rule inside @starting-style applies only to a starting style, and one inside @media only while its lists hold. */
+		/* A rule inside @starting-style applies only to a starting style, and one inside @media only while its lists hold (asked once for the rules of one block that follow each other). */
 		holds = !rule->starting || engine->work.starting;
 		if (holds && rule->media != NULL) {
-			cascade_media_env(engine, &env);
-			holds = css_media_matches(rule->media, &env);
+			if (rule->media != media) {
+				media = rule->media;
+				cascade_media_env(engine, &env);
+				media_holds = css_media_matches(media, &env);
+			}
+			holds = media_holds;
 		}
 
 		/* Every candidate selector of the rule (in @scope, from the nearest root that it matches from). */
@@ -20088,9 +20118,15 @@ cascade_container_layer_holds(
 			return 1;
 		if (query->axes != 0U && !cascade_container_sized(engine, &container->node, cached->style))
 			continue;
-		known = cascade_container_size(engine, cached, container, &width, &height);
-		if (!known)
-			return 0;
+
+		/* A condition on styles alone needs no size. */
+		width = -1.0f;
+		height = -1.0f;
+		if (query->axes != 0U) {
+			known = cascade_container_size(engine, cached, container, &width, &height);
+			if (!known)
+				return 0;
+		}
 
 		/* The condition is tested on the container's content box, in its own pixels and font. */
 		zoom = 1.0f;
@@ -20127,6 +20163,7 @@ cascade_container_layer_holds(
 		font.zoom = zoom;
 		env.measure = cascade_container_measure;
 		env.measure_context = &font;
+		env.style = cascade_container_style;
 		holds = css_container_condition_holds(query->condition, &env);
 		if (holds)
 			return 1;
@@ -20162,6 +20199,37 @@ cascade_container_measure(
 
 	/* Succeeded: the measure without the container's zoom. */
 	return measured / font->zoom;
+}
+
+/*
+ * What is inside a container condition's style(), asked of the container's own
+ * custom properties (css_media_env's style).
+ */
+static int
+cascade_container_style(
+	void *context,
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct cascade_container_font *font;
+	struct cascade_subst_ctx ctx;
+	struct wb_arena texts;
+	int holds;
+	int error;
+
+	/* The query as if() reads one, with room of its own for what it substitutes. */
+	font = context;
+	wb_arena_init(&texts, 1024);
+	holds = -1;
+	error = cascade_subst_start(&ctx, &texts);
+	if (error == 0)
+		holds = cascade_if_style(font->engine, font->style->custom, font->style->custom, tokens, count, 0, &texts, &ctx, &error);
+	wb_arena_release(&texts);
+
+	/* Reports the answer, unknown when there was no memory. */
+	if (error != 0)
+		return -1;
+	return holds;
 }
 
 /*
@@ -20661,7 +20729,7 @@ cascade_compound_matches(
 
 	/* A selector reaches only the elements of its sheet's tree, and the host of that tree (through its simple selectors that can name it). */
 	if (!engine->work.scope_any && element != engine->work.scope_bypass) {
-		scope = cascade_tree_scope(element);
+		scope = cascade_tree_scope_kept(engine, element);
 		if (scope != engine->work.sheet_scope && (engine->work.sheet_scope == NULL || dom_shadow_host(engine->work.sheet_scope) != element))
 			return 0;
 
@@ -26670,6 +26738,55 @@ cascade_tree_scope(
 	if (dom_shadow_of(root) != NULL)
 		return root;
 	return NULL;
+}
+
+/*
+ * Reports what cascade_tree_scope does, remembering it for the element and its ancestors while one element's rules are
+ * gathered: every selector asks it of the same few elements, each many levels below the root of its tree.
+ */
+static struct dom_node *
+cascade_tree_scope_kept(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct cascade_tree_memo *slot;
+	const struct dom_node *node;
+	const struct dom_node *last;
+	struct dom_node *scope;
+
+	/* A selector asked outside a cascade remembers nothing. */
+	if (!engine->work.tree_memo_on)
+		return cascade_tree_scope(element);
+
+	/* Up to an element whose tree is known, or to the root. */
+	scope = NULL;
+	last = NULL;
+	for (node = &element->node; node != NULL; node = node->parent) {
+		if (node->type != DOM_ELEMENT) {
+			if (dom_shadow_of(node) != NULL)
+				scope = (struct dom_node *)node;
+			break;
+		}
+		slot = &engine->work.tree_memo[((uintptr_t)node >> 6) % CASCADE_TREE_MEMO];
+		if (slot->element == (const struct dom_element *)node && slot->run == engine->work.tree_run) {
+			scope = slot->scope;
+			break;
+		}
+		last = node;
+	}
+
+	/* The elements passed are in the same tree. */
+	if (last == NULL)
+		return scope;
+	for (node = &element->node; node != NULL; node = node->parent) {
+		slot = &engine->work.tree_memo[((uintptr_t)node >> 6) % CASCADE_TREE_MEMO];
+		slot->element = (const struct dom_element *)node;
+		slot->scope = scope;
+		slot->run = engine->work.tree_run;
+		if (node == last)
+			break;
+	}
+	return scope;
 }
 
 /* A word of an attribute (a part name), at most 63 UTF-16 units. */

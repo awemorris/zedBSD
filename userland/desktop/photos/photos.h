@@ -126,6 +126,19 @@ int ph_album_new(const char *id, const char *name, size_t *album);
 int ph_album_create(const char *name, size_t *album);
 int ph_album_add(size_t album, const char *id);
 int ph_album_has(const struct ph_album *album, const char *id);
+int ph_album_rename(size_t album, const char *name);	/* 0, EINVAL (empty, blank or a control byte), ENAMETOOLONG */
+int ph_album_drop(size_t album, const char *id);	/* 0, ENOENT, or ENOMEM */
+int ph_album_delete(size_t album);	/* 0, ENOENT, or ENOMEM */
+
+/*
+ * What was taken away and is not in the database yet (library.c): albums
+ * deleted and photos taken out of an album.  It outlives ph_library_release,
+ * since it is what the next update of the database says.
+ */
+int ph_unlinked_row(size_t index, const char **album, const char **photo);
+void ph_unlinked_sending(void);
+void ph_unlinked_saved(void);
+void ph_unlinked_failed(void);
 void ph_library_release(void);
 int ph_picture_kind(const unsigned char *data, size_t size);
 

@@ -1,0 +1,49 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html>
+<title>Size containment on replaced items of flex and grid containers</title>
+<style>
+body { margin: 0; font: 0/0 monospace; }
+#host { width: 500px; }
+#host > * { padding: 0; border: 0; margin: 0; background: #ccf; }
+</style>
+<div id="host"></div>
+<script>
+const host = document.getElementById("host");
+const picture = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='60' height='30'><rect width='60' height='30'/></svg>");
+const makers = [
+	["img", () => { const e = new Image(); e.src = picture; return e; }],
+	["canvas", () => { const e = document.createElement("canvas"); e.width = 40; e.height = 20; return e; }],
+	["svg", () => { const e = document.createElementNS("http://www.w3.org/2000/svg", "svg"); e.setAttribute("viewBox", "0 0 4 1"); return e; }],
+	["svg sized", () => { const e = document.createElementNS("http://www.w3.org/2000/svg", "svg"); e.setAttribute("width", "50"); e.setAttribute("height", "25"); return e; }],
+	["iframe", () => document.createElement("iframe")],
+	["video", () => document.createElement("video")],
+];
+const styles = ["", "contain: size", "contain: inline-size; contain-intrinsic-size: 100px 70px", "contain: size; contain-intrinsic-size: 100px 70px"];
+const holders = [
+	"display: flex; width: 400px", "display: flex; width: 400px; align-items: start", "display: flex; width: 60px", "display: flex; flex-direction: column; width: 400px",
+	"display: flex; flex-direction: column; width: 400px; align-items: start", "display: grid; width: 400px", "display: grid; width: 400px; height: 200px",
+	"display: grid; width: 400px; justify-items: start; align-items: start", "display: inline-block", "display: inline-flex", "display: inline-grid",
+	"writing-mode: vertical-rl; height: 300px", "display: flex; writing-mode: vertical-rl; height: 300px", "display: grid; writing-mode: vertical-rl; height: 300px",
+];
+addEventListener("load", async () => {
+	for (const [name, make] of makers) {
+		for (const style of styles) {
+		for (const holder of holders) {
+			const e = make();
+			const h = document.createElement("div");
+			h.style.cssText = holder;
+			e.style.cssText = "padding: 0; border: 0; margin: 0; " + style;
+			host.appendChild(h);
+			h.appendChild(e);
+			if (e.decode)
+				await e.decode().catch(() => 0);
+			const r = e.getBoundingClientRect();
+			const o = h.getBoundingClientRect();
+			console.log("TT " + name + " [" + style + "] in [" + holder + "] " + Math.round(r.width) + "x" + Math.round(r.height) + " of " + Math.round(o.width) + "x" + Math.round(o.height));
+			h.remove();
+		}
+		}
+	}
+	console.log("TT end");
+});
+</script>

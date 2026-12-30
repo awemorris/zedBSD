@@ -4330,18 +4330,6 @@ box_build_element(
 		goto done;
 	}
 
-	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
-	if (replaced || is_iframe || is_loaded_object) {
-		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
-		error = 0;
-		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
-			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
-		}
-		goto done;
-	}
-
 	/* The content of a box with content-visibility hidden, or auto while it is far from the viewport, is skipped: the box has no children, as if it were size-contained. */
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
@@ -4365,6 +4353,23 @@ box_build_element(
 		tree->auto_last = listed;
 		box->auto_skipped = (unsigned char)layout_auto_skips(element, box->style);
 	}
+
+	/* A control's natural size is its text's until size containment takes it away. */
+	if (is_control)
+		layout_control_contain(box);
+
+	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
+	if (replaced || is_iframe || is_loaded_object) {
+		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
+		error = 0;
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
+		}
+		goto done;
+	}
+
 	skips = layout_skips_content(element, kind, box->style, item);
 	if (skips && parent != NULL) {
 		if (!tree->unskip) {
@@ -7972,6 +7977,9 @@ box_styles_paint_same(
 	if (memcmp(style->background_position, with->background_position, sizeof(style->background_position)) != 0 ||
 	    memcmp(style->background_size, with->background_size, sizeof(style->background_size)) != 0 ||
 	    style->background_size_keyword != with->background_size_keyword ||
+	    memcmp(style->mask_position, with->mask_position, sizeof(style->mask_position)) != 0 ||
+	    memcmp(style->mask_size, with->mask_size, sizeof(style->mask_size)) != 0 ||
+	    style->mask_size_keyword != with->mask_size_keyword ||
 	    memcmp(style->object_position, with->object_position, sizeof(style->object_position)) != 0)
 		return 0;
 	if ((style->background_more == NULL) != (with->background_more == NULL) ||
@@ -8038,10 +8046,13 @@ box_patch_colors(
 	style->opacity = from->opacity;
 	style->visibility = from->visibility;
 
-	/* The place and size of the background, and the place of the content. */
+	/* The place and size of the background and of the mask, and the place of the content. */
 	memcpy(style->background_position, from->background_position, sizeof(style->background_position));
 	memcpy(style->background_size, from->background_size, sizeof(style->background_size));
 	style->background_size_keyword = from->background_size_keyword;
+	memcpy(style->mask_position, from->mask_position, sizeof(style->mask_position));
+	memcpy(style->mask_size, from->mask_size, sizeof(style->mask_size));
+	style->mask_size_keyword = from->mask_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
 
 	/* The lists of the layers (only their places and sizes, and the gradients of the layers, differ): over the box's own copy, which box_own_effects made. */
