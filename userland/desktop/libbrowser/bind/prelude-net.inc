@@ -29,6 +29,7 @@ static const char prelude_net_source_0[] =
 	"  // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).\n"
 	"  var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;\n"
 	"  var BRAND_PLATFORM = native.shared.brandPlatform;\n"
+	"  var pairIterators = native.shared.pairIterators, pairsForEach = native.shared.pairsForEach;\n"
 	"  var REGISTRY = native.shared.registry;\n"
 	"  var CLONE_HELPERS = native.shared.clone;\n"
 	"  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;\n"
@@ -224,12 +225,12 @@ static const char prelude_net_source_0[] =
 	"      decode(input) {\n"
 	"        var b;\n"
 	"        if (input === undefined) return '';\n"
-	"        b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);\n"
+	"        b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);\n";
+static const char prelude_net_source_1[] =
 	"        if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) b = b.subarray(3);\n"
 	"        return utf8Decode(b);\n"
 	"      }\n"
-	"    }\n";
-static const char prelude_net_source_1[] =
+	"    }\n"
 	"    def(g, 'TextDecoder', TextDecoder);\n"
 	"  }\n"
 	"\n"
@@ -330,6 +331,8 @@ static const char prelude_net_source_1[] =
 	"    if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }\n"
 	"    headersPush(self, n, v);\n"
 	"  }\n"
+	"  function headerPairs(headers) { return headers._sorted(); }\n"
+	"  var headerIterator = pairIterators('Headers', headerPairs);\n"
 	"  class Headers {\n"
 	"    constructor(init = undefined) {\n"
 	"      BRAND_PLATFORM(this, 'Headers');\n"
@@ -366,10 +369,10 @@ static const char prelude_net_source_1[] =
 	"      this._index.set(n, p);\n"
 	"    }\n"
 	"    _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }\n"
-	"    forEach(fn, thisArg = undefined) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }\n"
-	"    entries() { return this._sorted()[Symbol.iterator](); }\n"
-	"    keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }\n"
-	"    values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }\n"
+	"    forEach(fn, thisArg = undefined) { pairsForEach('Headers', this, headerPairs, fn, thisArg); }\n"
+	"    entries() { return headerIterator(this, -1); }\n"
+	"    keys() { return headerIterator(this, 0); }\n"
+	"    values() { return headerIterator(this, 1); }\n"
 	"  }\n"
 	"  def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);\n"
 	"  tag(Headers, 'Headers');\n"
@@ -527,9 +530,9 @@ static const char prelude_net_source_1[] =
 	"  WEAK_SET_HAS = UNCURRY(WeakSet.prototype.has);\n"
 	"  WEAK_SET_ADD = UNCURRY(WeakSet.prototype.add);\n"
 	"  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');\n"
-	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n"
-	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n";
+	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n";
 static const char prelude_net_source_2[] =
+	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n"
 	"  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');\n"
 	"  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');\n"
 	"  var NODE_TYPE = getterOf(g.Node, 'nodeType');\n"
@@ -701,6 +704,8 @@ static const char prelude_net_source_2[] =
 	"    var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
 	"    return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"  };\n"
+	"  function formPairs(form) { return form._entries; }\n"
+	"  var formIterator = pairIterators('FormData', formPairs);\n"
 	"  class FormData {\n"
 	"    constructor() {\n"
 	"      var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;\n"
@@ -743,10 +748,10 @@ static const char prelude_net_source_2[] =
 	"      if (!done) out.push(made);\n"
 	"      this._entries = out;\n"
 	"    }\n"
-	"    forEach(fn, thisArg = undefined) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }\n"
-	"    entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }\n"
-	"    keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }\n"
-	"    values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }\n"
+	"    forEach(fn, thisArg = undefined) { pairsForEach('FormData', this, formPairs, fn, thisArg); }\n"
+	"    entries() { return formIterator(this, -1); }\n"
+	"    keys() { return formIterator(this, 0); }\n"
+	"    values() { return formIterator(this, 1); }\n"
 	"  }\n"
 	"  def(FormData.prototype, Symbol.iterator, FormData.prototype.entries);\n"
 	"  tag(FormData, 'FormData');\n"
@@ -798,9 +803,9 @@ static const char prelude_net_source_2[] =
 	"  // ---- The body of a Request or a Response: its source (null, a string or a Uint8Array), and its Content-Type when none was given\n"
 	"  function extractBody(body) {\n"
 	"    var boundary;\n"
-	"    if (body === undefined || body === null) return { src: null, type: null };\n"
-	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n";
+	"    if (body === undefined || body === null) return { src: null, type: null };\n";
 static const char prelude_net_source_3[] =
+	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n"
 	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
 	"    if (body instanceof FormData) {\n"
 	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
@@ -1088,9 +1093,9 @@ static const char prelude_net_source_3[] =
 	"      if (givenReferrerPolicy !== undefined) givenReferrerPolicy = SAFE_STRING(givenReferrerPolicy);\n"
 	"      givenSignal = init.signal;\n"
 	"      method = givenMethod !== undefined ? givenMethod : (src ? SAFE_STRING(src._method) : 'GET');\n"
-	"      if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);\n"
-	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n";
+	"      if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);\n";
 static const char prelude_net_source_4[] =
+	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
 	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
 	"      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + givenMode + \"'.\");\n"
@@ -1336,9 +1341,9 @@ static const char prelude_net_source_4[] =
 	"        response = makeResponse(status, finalUrl, lines, type);\n"
 	"        if (hasBody(status)) { response._body = new Uint8Array(buffer); response._owned = true; }\n"
 	"        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
-	"        resolve(response);\n"
-	"      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {\n";
+	"        resolve(response);\n";
 static const char prelude_net_source_5[] =
+	"      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {\n"
 	"        if (finished) return;\n"
 	"        // The head: the response is out, its body still coming.\n"
 	"        if (kind === 0) {\n"
@@ -1676,12 +1681,12 @@ static const char prelude_net_source_5[] =
 	"      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, value: i, enumerable: true });\n"
 	"    });\n"
 	"    def(proto, 'close', { close() {\n"
-	"      var s = stateOf(this);\n"
+	"      var s = stateOf(this);\n";
+static const char prelude_net_source_6[] =
 	"      if (s.state === CLOSED) return;\n"
 	"      setClosed(s);\n"
 	"      stop(s);\n"
-	"    } }.close);\n";
-static const char prelude_net_source_6[] =
+	"    } }.close);\n"
 	"    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: EventSource, writable: true, configurable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(EventSource, 'prototype', { __proto__: null, value: proto, writable: false });\n"
 	"    Object.setPrototypeOf(EventSource, SAFE_EVENT_TARGET);\n"
@@ -1980,10 +1985,10 @@ static const char prelude_net_source_6[] =
 	"  var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];\n"
 	"  class FileReader extends EventTarget {\n"
 	"    constructor() {\n"
-	"      super();\n"
-	"      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);\n"
-	"    }\n";
+	"      super();\n";
 static const char prelude_net_source_7[] =
+	"      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);\n"
+	"    }\n"
 	"    get readyState() { return this._state; }\n"
 	"    get result() { return this._result; }\n"
 	"    get error() { return this._error; }\n"
@@ -2282,10 +2287,10 @@ static const char prelude_net_source_7[] =
 	"      this._status = status;\n"
 	"      this._statusText = STATUS_TEXT[status] || '';\n"
 	"      this._responseHeaders = parseHeaderLines(lines);\n"
-	"      this._responseUrl = finalUrl;\n"
-	"      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))\n"
-	"        this._responseHeaders.set('content-type', dataUrlType(this._url));\n";
+	"      this._responseUrl = finalUrl;\n";
 static const char prelude_net_source_8[] =
+	"      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))\n"
+	"        this._responseHeaders.set('content-type', dataUrlType(this._url));\n"
 	"      length = this._responseHeaders.get('content-length');\n"
 	"      coding = this._responseHeaders.get('content-encoding');\n"
 	"      this._contentLength = length !== null && coding === null && /^\\s*\\d+\\s*$/.test(length) ? Number(length) : 0;\n"

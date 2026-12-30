@@ -90,6 +90,7 @@ static void frame_drop_context(struct dom_element *element);
 static int frame_is_shown(const struct dom_node *node);
 static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
 static int frame_history_forget(struct dom_element *element);
+static int frame_focus_leaves(struct dom_node *root, int with_root);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static void frame_mark_background(struct bind_window *window, int background, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
@@ -1980,6 +1981,71 @@ frame_window_this(
 }
 
 /*
+ * Takes the focus from a focused element of a subtree about to leave its
+ * document, as blur() does: change, blur and focusout are heard while the
+ * element is still in its document, as pages written for Chromium expect.
+ */
+static int
+frame_focus_leaves(
+	struct dom_node *root,
+	int with_root)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct vm_heap *heap;
+	int connected;
+	int within;
+	int iframe;
+	int status;
+
+	/* A whole document that is left keeps its own focus. */
+	if (root->type == DOM_DOCUMENT)
+		return 0;
+
+	/* Only a shown document's window has a focus to take. */
+	window = bind_document_window(root->document);
+	if (window == NULL || window->detached || window->unloading)
+		return 0;
+	if (window->host.focused == NULL || window->host.focus == NULL)
+		return 0;
+
+	/* Asked first: most removals are of a document where nothing is focused. */
+	element = window->host.focused(window->host.context, root->document);
+	if (element == NULL)
+		return 0;
+
+	/* Only a focused element that leaves with the subtree. */
+	if (&element->node == root && !with_root)
+		return 0;
+	within = dom_is_host_including_inclusive_ancestor(root, &element->node);
+	if (!within)
+		return 0;
+	connected = dom_is_connected(root);
+	if (!connected)
+		return 0;
+
+	/* A frame's element holds the focus of the document inside it, which goes its own way. */
+	iframe = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME);
+	if (iframe)
+		return 0;
+
+	/* The element is held over the listeners, which may let go of it. */
+	heap = window->realm->heap;
+	status = vm_heap_add_root(heap, (struct vm_cell **)&element);
+	if (status != 0)
+		return status;
+	status = window->host.focus(window->host.context, element, BIND_FOCUS_BLUR);
+	vm_heap_remove_root(heap, (struct vm_cell **)&element);
+
+	/* Reports a failure of the listeners' run. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the focus has left. */
+	return 0;
+}
+
+/*
  * Has the top-level window of a frame's element that is about to leave its
  * document forget the steps the frame made in the session history, through its
  * joint hook as (11, element).  An exception the prelude throws is its own.
@@ -2030,7 +2096,8 @@ frame_history_forget(
  * Fires pagehide, visibilitychange (hidden) and unload at the windows of the
  * frames in a subtree that is about to leave its document (the root itself
  * counts when with_root is set), each window before its own frames', then
- * retires them.  Nothing runs while the windows are collected.
+ * retires them.  Nothing runs while the windows are collected.  First a focused
+ * element in the subtree hears that it is left (change, blur and focusout).
  */
 int
 bind_frames_unload(
@@ -2049,6 +2116,11 @@ bind_frames_unload(
 	size_t registered;
 	int canceled;
 	int status;
+
+	/* The focus leaves before the subtree does, while the element is still in its document. */
+	status = frame_focus_leaves(root, with_root);
+	if (status != 0)
+		return status;
 
 	/* The steps of the frames of other agents leave the page's history (a whole document that is left keeps its own). */
 	for (walk = with_root ? root : root->first_child; walk != NULL && root->type != DOM_DOCUMENT; walk = dom_shadow_following(walk, root)) {
