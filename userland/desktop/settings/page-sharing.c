@@ -6,7 +6,7 @@
  */
 
 /*
- * The Sharing page (ws089-p025):
+ * The Sharing page:
  *
  *   Remote Login  the switch of the system's SSH server (sshd), on now and
  *                 at every start, which only root and the members of wheel
@@ -261,7 +261,7 @@ sharing_address(
 	size_t index;
 	int differs;
 
-	/* The user, as the desktop told the account (ws188-p002). */
+	/* The user, as the desktop told the account. */
 	user = "you";
 	if (app->users.name[0] != '\0')
 		user = app->users.name;

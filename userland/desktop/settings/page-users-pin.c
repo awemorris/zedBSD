@@ -6,10 +6,9 @@
  */
 
 /*
- * The Security Keys page's Software Security Key (ws199-p001 section 3.1;
- * before it the Users page's PIN card, ws163-p003, ws172-p002): the
- * PIN of four to six digits that logs in and unlocks on this machine's
- * screen, a key with no device.  A new account has the PIN 0000.
+ * The Security Keys page's Software Security Key (before it the Users page's
+ * PIN card): the PIN of four to six digits that logs in and unlocks on this
+ * machine's screen, a key with no device.  A new account has the PIN 0000.
  *
  * The card says whether a PIN is set, as the desktop tells it
  * (kl_system_account_enrolled: the session manager keeps the PIN, in
