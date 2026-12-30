@@ -302,6 +302,8 @@ rf_contents_halt(
 		/* Joins them to those taken before. */
 		for (last = taken; last->next != NULL; last = last->next)
 			continue;
+
+		/* The ones taken before follow them. */
 		last->next = waiting;
 		waiting = taken;
 	}
@@ -439,6 +441,8 @@ rf_contents_fetch(
 	end = size;
 	if (length < size - offset)
 		end = offset + length;
+
+	/* The last unit may be a short one. */
 	first = offset / RF_UNIT;
 	last = end / RF_UNIT;
 	if (end % RF_UNIT != 0)
@@ -475,6 +479,8 @@ rf_contents_fetch(
 	/* The wait joins the end of the list, the oldest staying first. */
 	for (at = &content->waits; *at != NULL; at = &(*at)->next)
 		continue;
+
+	/* Puts it there. */
 	*at = wait;
 
 	/* Looks at how the reader goes, then brings what is missing. */
@@ -849,6 +855,8 @@ content_open_begin(
 	info = &request->shown.info;
 	if (info->kind == RF_KIND_FOLDER)
 		return EISDIR;
+
+	/* The kernel takes no longer content. */
 	if (info->size > CONTENTS_SIZE_MOST)
 		return EFBIG;
 
@@ -1067,6 +1075,8 @@ content_tell_present(
 			there = rf_units_there(&content->copy->units, unit, unit + 1U);
 			if (there != 0)
 				break;
+
+			/* Passes over one that is missing. */
 			unit++;
 		}
 
@@ -1075,6 +1085,8 @@ content_tell_present(
 			there = rf_units_there(&content->copy->units, stop, stop + 1U);
 			if (there == 0)
 				break;
+
+			/* Takes one that is there into the run. */
 			stop++;
 		}
 
@@ -1117,6 +1129,8 @@ content_follow(
 	sequential = content_near(offset, content->read_end);
 	if (sequential == 0)
 		sequential = content_near(offset, content->ahead_end);
+
+	/* Inside what is being brought is sequential too. */
 	if (sequential == 0 && offset >= content->read_end && offset <= content->ahead_end)
 		sequential = 1;
 
@@ -1130,6 +1144,8 @@ content_follow(
 		cap = contents->speed * 4U;
 		if (cap > RF_CONTENTS_AHEAD_MOST)
 			cap = RF_CONTENTS_AHEAD_MOST;
+
+		/* The window stays under it. */
 		if (window > cap)
 			window = cap;
 	}
@@ -1155,6 +1171,8 @@ content_near(
 	/* Both ways, as a reader may step back a little. */
 	if (offset + CONTENTS_NEAR < point)
 		return 0;
+
+	/* Too far behind. */
 	if (point + CONTENTS_NEAR < offset)
 		return 0;
 
@@ -1262,6 +1280,8 @@ content_take_range(
 		from = wait->first;
 		if (from < first)
 			from = first;
+
+		/* The end of what both have. */
 		to = wait->last;
 		if (to > last)
 			to = last;
@@ -1270,6 +1290,8 @@ content_take_range(
 		there = 1;
 		if (from < to)
 			there = rf_units_there(&content->copy->units, from, to);
+
+		/* It stays on the list. */
 		if (there != 0) {
 			at = &wait->next;
 			continue;
@@ -1339,6 +1361,8 @@ content_length_units(
 	bytes = contents->speed * 2U;
 	if (bytes < CONTENTS_LENGTH_LEAST)
 		bytes = CONTENTS_LENGTH_LEAST;
+
+	/* Not more than one FETCH of the kernel. */
 	if (bytes > CONTENTS_LENGTH_MOST)
 		bytes = CONTENTS_LENGTH_MOST;
 
@@ -1661,6 +1685,8 @@ content_bring(
 
 	if (error == 0)
 		error = rf_server_enter(contents->options.server, &transfer->turn, wait_ms, contents->options.patience_ms, 0);
+
+	/* A call that cannot start ends the transfer. */
 	if (error != 0) {
 		free(receive.buffer);
 		free(receive.got);
@@ -1710,8 +1736,12 @@ content_bring(
 	free(receive.got);
 	free(receive.filled);
 
-	/* Succeeded or not: the caller answers who waits. */
-	return error;
+	/* The caller answers who waits with what went wrong. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the run came. */
+	return 0;
 }
 
 /* Gives the server's open file of a content on a turn's connection, opening it when it is not; returns the errno. */
@@ -1820,9 +1850,12 @@ content_sink(
 	/* Only what was asked for is taken. */
 	if (offset < receive->start || size > receive->length || offset - receive->start > receive->length - size)
 		return EIO;
+
+	/* An empty piece says nothing. */
 	if (size == 0U)
 		return 0;
 
+	/* The bytes came, which keeps the time without a byte from running out. */
 	(void)pthread_mutex_lock(&contents->lock);
 
 	content->heard_ms = content_now_ms();
@@ -1845,6 +1878,8 @@ content_sink(
 		low = unit * RF_UNIT;
 		if (low < at)
 			low = at;
+
+		/* Its end within the piece. */
 		high = (unit + 1U) * RF_UNIT;
 		if (high > at + size)
 			high = at + size;
@@ -1931,6 +1966,8 @@ content_fill(
 
 	if (error == ECANCELED || error == ENOSPC)
 		return error;
+
+	/* Any other refusal is the daemon's own fault. */
 	if (error != 0)
 		return EIO;
 
@@ -2003,8 +2040,12 @@ content_give(
 		(void)pthread_mutex_unlock(&contents->lock);
 	}
 
-	/* Succeeded or not: the kernel's answer. */
-	return error;
+	/* The caller takes the kernel's refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the kernel has the bytes. */
+	return 0;
 }
 
 /* Takes a finished transfer's speed into the mount's. */
@@ -2056,6 +2097,8 @@ content_check_whole(
 		content->drop = 1;
 		if (first < content->end_unit)
 			content->end_unit = first;
+
+		/* The reader is read ahead no further. */
 		content->window = 0;
 		content->ahead_end = content->read_end;
 		failed = content_take_range(content, first, transfer->last);

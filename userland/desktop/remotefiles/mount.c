@@ -474,9 +474,11 @@ mount_open(
 	mount_ask_space(mount);
 	number = mount_folder_number(mount, node);
 	error = rf_contents_start(mount->contents, call, number, content, flags);
+	if (error != 0)
+		return error;
 
-	/* Succeeded or not: the contents took the call, or say why not. */
-	return error;
+	/* Succeeded: the contents answer the call. */
+	return 0;
 }
 
 /* Brings bytes of an open file. */
@@ -497,9 +499,11 @@ mount_fetch(
 	mount = context;
 	mount_ask_space(mount);
 	error = rf_contents_fetch(mount->contents, call, content, offset, length);
+	if (error != 0)
+		return error;
 
-	/* Succeeded or not: the contents took the call, or say why not. */
-	return error;
+	/* Succeeded: the contents answer the call. */
+	return 0;
 }
 
 /* Lets go of an open file. */
@@ -583,6 +587,8 @@ mount_space_run(
 	if (error == 0) {
 		if (total > (uint64_t)INT64_MAX)
 			total = (uint64_t)INT64_MAX;
+
+		/* Not more left than there is. */
 		if (left > total)
 			left = total;
 

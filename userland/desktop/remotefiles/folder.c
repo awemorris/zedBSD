@@ -696,8 +696,11 @@ folders_release(
 
 	facts = data;
 	folders_set_names(facts->folders, facts, NULL);
+
+	/* A held node's version goes with it. */
 	if (facts->held != NULL)
 		folders_unhold(facts->folders, facts);
+
 	free(facts);
 }
 
