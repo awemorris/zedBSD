@@ -101,6 +101,7 @@ calc_view_draw_keys(
 {
 	int i;
 
+	/* Each key of the layout, in turn. */
 	for (i = 0; i < view->layout.key_count; i++)
 		keys_draw_one(view, style, &view->layout.keys[i]);
 }
@@ -117,14 +118,21 @@ keys_word_of(
 	if (key == CALC_KEY_UNIT) {
 		if (view->unit == NUMBER_RADIANS)
 			return "rad";
+
+		/* Degrees otherwise. */
 		return "deg";
 	}
 
+	/* The key's word, or its other one while "inv" is on. */
 	for (i = 0; i < sizeof(keys_words) / sizeof(keys_words[0]); i++) {
 		if (keys_words[i].key != key)
 			continue;
+
+		/* With "inv", what the key then does. */
 		if (view->inverse != 0)
 			return keys_words[i].inverse;
+
+		/* Succeeded: the key's own word. */
 		return keys_words[i].word;
 	}
 
@@ -159,6 +167,7 @@ keys_draw_face(
 	float radius;
 	int pressed;
 
+	/* The key's rectangle, and the theme's fill for its kind. */
 	theme = style->theme;
 	x = (float)place->rect.x;
 	y = (float)place->rect.y;
@@ -168,22 +177,31 @@ keys_draw_face(
 	fill = theme->control;
 	if (place->key == CALC_KEY_EQUALS)
 		fill = theme->accent;
+
+	/* The "inv" key shows that it is on. */
 	if (place->key == CALC_KEY_INVERSE && view->inverse != 0)
 		fill = theme->selection;
+
+	/* The face. */
 	kl_canvas_round(style->canvas, x, y, width, height, radius, fill);
 
 	/* The hover once under the mouse, twice while held. */
 	pressed = calc_keypad_pressed(&view->keypad, place->key);
 	if (pressed != 0 || view->keypad.hover == place->key)
 		kl_canvas_round(style->canvas, x, y, width, height, radius, theme->hover);
+
+	/* A held key is marked twice. */
 	if (pressed != 0)
 		kl_canvas_round(style->canvas, x, y, width, height, radius, theme->hover);
+
+	/* The edge goes over the marks. */
 	kl_canvas_round_border(style->canvas, x, y, width, height, radius, 1.0f, theme->control_edge);
 
 	/* The keyboard's focus is a ring around the key. */
-	if (view->keypad.focus == place->key)
+	if (view->keypad.focus == place->key) {
 		kl_canvas_round_border(style->canvas, x - KEYS_RING, y - KEYS_RING, width + 2.0f * KEYS_RING,
 		    height + 2.0f * KEYS_RING, radius + KEYS_RING, KEYS_RING, theme->accent);
+	}
 }
 
 /* Draws what a key says. */
@@ -197,6 +215,7 @@ keys_draw_label(
 	const char *word;
 	char digit[2];
 
+	/* A digit says itself. */
 	theme = style->theme;
 	if (place->key >= CALC_KEY_0 && place->key <= CALC_KEY_9) {
 		digit[0] = (char)('0' + (int)(place->key - CALC_KEY_0));
@@ -211,6 +230,8 @@ keys_draw_label(
 		keys_draw_text(style, &place->rect, word, KEYS_TEXT_FUNCTION, theme->text_secondary);
 		return;
 	}
+
+	/* The point, the words of the top row and the drawn signs. */
 	switch (place->key) {
 	case CALC_KEY_POINT:
 		keys_draw_text(style, &place->rect, view->locale->point, KEYS_TEXT_POINT, theme->text);
@@ -249,6 +270,7 @@ keys_draw_text(
 	int width;
 	int baseline;
 
+	/* Measured, so that it stands in the middle. */
 	length = strlen(text);
 	width = calc_view_text_width(style, text, length, pixels, 0);
 	baseline = kl_text_center(pixels, rect->y, rect->height);
@@ -267,6 +289,7 @@ keys_draw_sign(
 	float x;
 	float y;
 
+	/* The signs are drawn about the key's middle. */
 	canvas = style->canvas;
 	x = (float)rect->x + (float)rect->width / 2.0f;
 	y = (float)rect->y + (float)rect->height / 2.0f;
@@ -313,6 +336,7 @@ keys_draw_delete(
 	float bottom;
 	float middle;
 
+	/* The box's corners about the middle. */
 	canvas = style->canvas;
 	tip = x - KEYS_DELETE_HALF_WIDTH;
 	left = x - KEYS_DELETE_POINT;
