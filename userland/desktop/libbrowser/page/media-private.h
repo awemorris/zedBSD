@@ -216,6 +216,7 @@ struct page_media {
 	int loaded_data;		/* loadeddata fired since the load */
 	int ended_seen;			/* the engine ended and no seek or load came since (the ended attribute) */
 	double current_time;		/* the official playback position */
+	double cue_at;			/* the next time a text track cue starts or ends, NaN for none */
 	double default_start;		/* the default playback start position */
 	double duration;		/* NaN unknown, +inf unbounded */
 	double playback_rate;
