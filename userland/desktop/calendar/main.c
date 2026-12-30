@@ -331,6 +331,7 @@ static void cal_web_open(struct cal_window *calendar, const char *link);
 static void cal_range_note(struct cal_window *calendar);
 static void cal_month_words(int year, int month, char *out, size_t size);
 static void cal_remind(struct cal_window *calendar);
+static struct cal_alarmed *cal_remind_accounts(const struct cal_window *calendar, size_t *count);
 static int cal_ring_take(void *context, long item, const struct ce_ring *ring);
 static void cal_ring_notify(struct cal_window *calendar, const struct ce_say *say, const char *locked);
 static double cal_units(unsigned scale, double pixels);
@@ -2008,6 +2009,7 @@ cal_feed_take(
 		snapshot->part = NULL;
 		cf_snapshot_free(calendar->feed_shown);
 		calendar->feed_shown = snapshot;
+		calendar->ring_at = 0;
 		calendar->held_marked = 0;
 		calendar->held_seen = calendar->view.held_revision - 1U;
 		cal_held_follow(calendar);
@@ -2918,10 +2920,13 @@ cal_remind(
 	struct ce_time clock;
 	const char *home;
 	char directory[1024];
+	struct cal_alarmed *accounts;
 	uint64_t revision;
 	uint64_t hidden;
 	int64_t now;
 	int64_t next;
+	int64_t other;
+	size_t account_count;
 	size_t says;
 	size_t index;
 	int east;
@@ -2954,6 +2959,8 @@ cal_remind(
 	/* The calendars hidden and those kept quiet give no alerts. */
 	hidden = calendar->view.hidden | calendar->view.quiet;
 	(void)cal_model_rings(now - 86400, now, hidden, cal_ring_take, &ringing);
+	accounts = cal_remind_accounts(calendar, &account_count);
+	(void)cal_model_other_rings(accounts, account_count, now - 86400, now, cal_ring_take, &ringing);
 
 	/* The notifications, then the record, so that a stop in between tells twice rather than never. */
 	cal_words(&words);
@@ -2971,11 +2978,74 @@ cal_remind(
 
 	/* The next look: the next alarm, at the latest a minute on. */
 	next = cal_model_ring_next(now, hidden);
+	other = cal_model_other_ring_next(accounts, account_count, now);
+	if (other < next)
+		next = other;
+	free(accounts);
 	if (next > now + CAL_REMIND_S)
 		next = now + CAL_REMIND_S;
 	calendar->ring_at = next;
 	calendar->reminded_at = now;
 	calendar->reminded_revision = revision;
+}
+
+/*
+ * Lists the events of the accounts' snapshot that may remind: of calendars
+ * shown (as the service selects them unless the user chose), not kept quiet,
+ * and not those a deletion on the screen holds back.  The caller frees the
+ * list; NULL with none, also without memory.
+ */
+static struct cal_alarmed *
+cal_remind_accounts(
+	const struct cal_window *calendar,
+	size_t *count)
+{
+	const struct cf_snapshot *snapshot;
+	const struct cal_calendar *source;
+	const struct ca_calendar *held;
+	struct cal_alarmed *list;
+	size_t at;
+	size_t event;
+	size_t item;
+	size_t listed;
+	int shown;
+	int quiet;
+	int concealed;
+
+	*count = 0;
+	snapshot = calendar->feed_shown;
+	if (snapshot == NULL || snapshot->event_count == 0U)
+		return NULL;
+	list = calloc(snapshot->event_count, sizeof(*list));
+	if (list == NULL)
+		return NULL;
+
+	/* Each calendar's events, numbered as the snapshot numbers them. */
+	item = 0;
+	listed = 0;
+	for (at = 0; at < snapshot->calendar_count; at++) {
+		source = &snapshot->calendars[at];
+		held = snapshot->sources[at];
+		shown = source->shown;
+		quiet = 0;
+		if (calendar->choices != NULL) {
+			shown = cal_choices_shown(calendar->choices, source->key, source->shown);
+			quiet = cal_choices_quiet(calendar->choices, source->key);
+		}
+		for (event = 0; event < held->count; event++, item++) {
+			concealed = cal_view_conceals(&calendar->view, source->key, held->events[event].key);
+			if (!shown || quiet || concealed)
+				continue;
+			list[listed].group = held->events[event].group;
+			list[listed].standard = held->info.alarms;
+			list[listed].standard_count = held->info.alarm_count;
+			list[listed].item = (long)item;
+			listed++;
+		}
+	}
+	*count = listed;
+
+	return list;
 }
 
 /* Takes one alarm of a look: one to be said is kept. */
