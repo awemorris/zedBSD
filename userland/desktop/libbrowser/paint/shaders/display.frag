@@ -13,7 +13,9 @@
 // cut by the rounded corners of the clips around it, as the CPU renderer cuts them
 // (one box, each corner one clip's: paint/vulkan.c makes it), each corner's share by
 // area from a formula both renderers evaluate.  A rounded rectangle (kind 5) is also cut by
-// its own corners, from its whole rectangle before the clip cut it.  A shadow
+// its own corners, from its whole rectangle before the clip cut it, and one that
+// is a ring covers only what its outer shape covers beyond the shape inset by the
+// ring (paint/vector/vec-rrect.c's ring coverage).  A shadow
 // without blur (kind 6) covers a pixel by the area its rounded rectangle covers, or
 // for an inset one the share the rectangle leaves.  The color goes out premultiplied (its
 // alpha times the coverage, and the color times that), and the blend state
@@ -29,7 +31,8 @@
 // green and blue in 255ths, item_paint.y its alpha in 255ths plus 256 times the
 // detail word, which is the kind (0 rectangle, 1 glyph, 2 image, 3 sideways
 // glyph, 4 the other way, 5 rounded rectangle, 6 shadow) plus 8 for a mask or an
-// inset shadow, plus 16 for an image that reads the nearest texel.  item_source
+// inset shadow, plus 16 for an image that reads the nearest texel, plus 32 times
+// a ring's width in pixels.  item_source
 // holds a glyph's offset from a pixel to its texel (or an image's unclipped top
 // left and texels to a pixel, or the radii of a rounded rectangle),
 // item_shape an image's place in the atlas or a rounded rectangle before the
@@ -147,6 +150,9 @@ void main()
 	// The detail word and the alpha.
 	float detail = floor(item_paint.y * (1.0 / 256.0));
 	float alpha = (item_paint.y - detail * 256.0) / 255.0;
+	// A rounded rectangle's ring in whole pixels (0 without one), which the rest of the word does not reach.
+	float ring = floor(detail * (1.0 / 32.0));
+	detail -= ring * 32.0;
 	bool nearest = detail > 15.5;
 	detail = nearest ? detail - 16.0 : detail;
 	bool other = detail > 7.5;
@@ -160,6 +166,8 @@ void main()
 		// own corners leave.  A shadow without blur (kind 6): the overlap, times its rectangle's share by area, or what
 		// that leaves for an inset one.
 		float share = rrect(pixel, item_shape, item_source, item_texels);
+		if (ring > 0.5)
+			share = clamp(share - rrect(pixel, item_shape + vec4(ring, ring, -ring, -ring), max(item_source - ring, 0.0), max(item_texels - ring, 0.0)), 0.0, 1.0);
 		if (other)
 			share = 1.0 - share;
 		coverage = kind > 5.5 ? whole * share : min(whole, share);

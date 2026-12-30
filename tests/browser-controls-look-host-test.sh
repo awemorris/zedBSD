@@ -54,10 +54,10 @@ PROBES = [
     (4, 'a checked one has a blue frame', 20, 0, 'blue'), (4, 'a blue dot', 20, 20, BLUE), (4, 'and white between', 20, 4, WHITE), (4, 'and is round', 3, 3, WHITE),
     (5, 'a disabled one has a gray dot', 20, 20, (203, 203, 203)),
     (6, 'a button has a thin frame', 20, 0, FRAME), (6, 'its face inside', 20, 1, FACE), (6, 'on the right too', 39, 20, FRAME), (6, 'and one pixel only', 38, 20, FACE),
-    (6, 'its corner is round', 0, 0, WHITE),
+    (6, 'its corner is round', 0, 0, 'round'),
     (7, 'a disabled button keeps its face', 20, 20, FACE), (7, 'its frame too', 20, 0, PALE),
     (8, 'a submit button has a thin frame', 20, 39, FRAME), (8, 'and its face', 20, 38, FACE), (9, 'a disabled one too', 20, 20, FACE),
-    (10, 'a field has a thin frame', 0, 20, FRAME), (10, 'white inside', 1, 20, WHITE), (10, 'its corner is round', 0, 0, WHITE),
+    (10, 'a field has a thin frame', 0, 20, FRAME), (10, 'white inside', 1, 20, WHITE), (10, 'its corner is round', 0, 0, 'round'),
     (11, 'a disabled field is pale', 20, 20, PALE_FACE), (11, 'its frame too', 0, 20, PALE),
     (12, 'a textarea has a thin frame', 20, 0, FRAME), (13, 'a disabled one is pale', 20, 20, PALE_FACE),
     (14, 'a select has a thin frame', 20, 0, FRAME), (14, 'white inside', 5, 20, WHITE),
@@ -74,6 +74,9 @@ for number, what, x, y, want in PROBES:
         good = got[0] <= 40 and got[2] == 255
     elif want == 'light':
         good = 160 <= got[0] <= 225 and got[0] == got[1] == got[2]
+    elif want == 'round':
+        # A corner pixel the curve crosses: the frame covers about a third of it (a square corner would be the frame's gray).
+        good = got[0] >= 190 and got[0] == got[1] == got[2]
     elif want == 'dark':
         good = got[0] <= 110 and got[0] == got[1] == got[2]
     else:
