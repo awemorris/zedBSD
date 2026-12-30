@@ -375,10 +375,11 @@ test_resize(void)
 	terminal_screen_resize(&test_screen, 10U, 5U);
 	test_check("a grid with room keeps its top", terminal_screen_cell(&test_screen, 0U, 0U)->codepoint == 'a' && test_screen.cursor_row == 3U);
 
-	/* A program's alternate screen leaves nothing in the scrollback. */
+	/* A program's alternate screen leaves nothing in the scrollback; the main screen set aside keeps its rows there when lower. */
 	test_write("\x1b[?1049h\x1b[5;1Hx");
 	terminal_screen_resize(&test_screen, 10U, 2U);
-	test_check("the alternate screen is not kept", test_screen.history_count == 0U);
+	cell = terminal_screen_line_cell(&test_screen, 0U, 0UL);
+	test_check("the alternate screen is not kept", test_screen.history_count == 2U && cell != NULL && cell->codepoint == 'a');
 }
 
 /* Copying gives back the bytes written, and a short buffer is cut at a whole row. */
