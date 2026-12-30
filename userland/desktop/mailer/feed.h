@@ -74,6 +74,7 @@ struct ml_feed_news {
 	struct ol_status status;	/* STATUS */
 	char id[33];			/* DRAFT, DRAFT_OPENED: the account */
 	int local;			/* DRAFT: stored in the local folder Drafts, its account going */
+	int removed;			/* DRAFT: it was taken away */
 	unsigned long serial;		/* DRAFT: of the kept one */
 	struct ml_kept *kept;		/* DRAFT */
 	struct mb_draft *draft;		/* DRAFT_OPENED */

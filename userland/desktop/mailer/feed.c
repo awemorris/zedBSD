@@ -1244,6 +1244,7 @@ feed_kept_news(
 	news.kind = ML_FEED_DRAFT;
 	news.error = error;
 	news.local = local;
+	news.removed = kept->remove;
 	news.serial = kept->serial;
 	(void)snprintf(news.id, sizeof(news.id), "%s", kept->id);
 	(void)snprintf(news.key, sizeof(news.key), "%s", kept->draft.uuid);

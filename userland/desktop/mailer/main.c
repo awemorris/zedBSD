@@ -1423,7 +1423,10 @@ ml_draft_news(
 		mailer->quit_held = 0;
 		if (current)
 			mailer->view.writing.done = news->serial;
-		if (news->local) {
+		if (news->removed) {
+			if (current)
+				mailer->view.writing.stored = 0;
+		} else if (news->local) {
 			ml_view_notice(&mailer->view, "The account was removed. The draft was saved on this computer.", now);
 			if (current)
 				mailer->view.writing.gone = 1;

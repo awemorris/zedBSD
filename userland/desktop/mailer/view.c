@@ -313,7 +313,7 @@ ml_view_attach(
 {
 	struct ml_attachment *attachment;
 	unsigned number;
-	int kept;
+	int drafted;
 	int error;
 
 	/* Room for one more, within the bytes a message takes. */
@@ -323,7 +323,7 @@ ml_view_attach(
 		return EFBIG;
 
 	/* The copy of its bytes. */
-	kept = view->composing && view->writing.id[0] != '\0';
+	drafted = view->composing && view->writing.id[0] != '\0';
 	attachment = &view->attachments[view->attachment_count];
 	memset(attachment, 0, sizeof(*attachment));
 	attachment->data = malloc(length + 1U);
@@ -338,7 +338,7 @@ ml_view_attach(
 	attachment->length = length;
 
 	/* The draft names it at once, with its number (attachments[i] is draft.files[i]). */
-	if (kept) {
+	if (drafted) {
 		error = mb_draft_new_file(&view->writing.draft, attachment->name, attachment->type, length, &number);
 		if (error != 0) {
 			free(attachment->data);
@@ -419,7 +419,7 @@ ml_view_action(
 	uint64_t now_us)
 {
 	int allowed;
-	int kept;
+	int saved;
 	int left;
 
 	/* What an account of the resident does not allow is only told. */
@@ -526,8 +526,8 @@ ml_view_action(
 		 */
 		if (view->editing >= 0)
 			view_setup_clear(view);
-		kept = ml_view_writing_leave(view);
-		if (kept)
+		saved = ml_view_writing_leave(view);
+		if (saved)
 			ml_view_notice(view, "Saved in Drafts", now_us);
 		view->adding = 0;
 		view->editing = -1;
@@ -1290,7 +1290,7 @@ view_row(
 	/* In the resident's Sent and Drafts, to whom it went stands where the sender does. */
 	sender = message->from_name;
 	outgoing = view_outgoing(view);
-	if (outgoing) {
+	if (outgoing && (message->marks & MR_DRAFT) == 0U) {
 		(void)snprintf(receivers, sizeof(receivers), "To: %s", message->to);
 		sender = receivers;
 	}
