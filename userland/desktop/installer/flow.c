@@ -504,6 +504,7 @@ inst_free_size(
 {
 	const struct inst_disk *disk;
 	struct inst_room room;
+	const char *refusal;
 	char least_text[32];
 	uint64_t room_bytes;
 	uint64_t least;
@@ -519,6 +520,13 @@ inst_free_size(
 	disk = flow_disk(app);
 	if (disk == NULL) {
 		*reason = kl_tr("The disk is gone.");
+		return 0;
+	}
+
+	/* The table still allows a free space: a list read again may have found it damaged, with no partition left to see. */
+	refusal = inst_free_refusal(app, disk);
+	if (refusal != NULL) {
+		*reason = kl_tr(refusal);
 		return 0;
 	}
 
