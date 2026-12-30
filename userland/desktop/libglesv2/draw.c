@@ -71,6 +71,7 @@ static unsigned draw_sampler_shape(GLenum type);
 static unsigned draw_sampler_kind(GLenum type);
 static void draw_builtin_uniforms(struct gles_state *state, struct gles_program *program, const struct gles_target *target);
 static int draw_texture_matches(const struct gles_texture *texture, unsigned kind);
+static int draw_acquire_textures(struct zegl_context *context, struct gles_state *state);
 static int draw_indirect_command(struct zegl_context *context, const void *indirect, unsigned words, GLuint *command);
 static int draw_attrib_format(struct zegl_context *context, GLint size, GLenum type, int integer);
 static void draw_raster(struct gles_state *state, const struct gles_target *target, uint32_t topology, struct gles_raster *raster);
@@ -267,6 +268,13 @@ gles_read_pixels(
 		return -1;
 	}
 
+	/* A memory object's image is taken before it is read. */
+	if (read.texture != NULL) {
+		status = gles_memory_acquire(context, read.texture);
+		if (status != 0)
+			return -1;
+	}
+
 	/* The image copied out between two layout changes. */
 	memset(&barrier, 0, sizeof(barrier));
 	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -310,6 +318,10 @@ gles_read_pixels(
 	vkCmdPipelineBarrier(read.surface->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
 			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 	read.surface->recorded = 1;
+
+	/* The memory objects' images the draw surface's recording took go back outside with it. */
+	if (read.surface == context->draw)
+		gles_memory_release(state);
 
 	/* Done before the bytes are read. */
 	error = zegl_frame_flush(read.surface);
@@ -1914,6 +1926,13 @@ draw_program(
 	if (status != 0)
 		return;
 
+	/* The memory objects' images the program samples, taken before the pass. */
+	status = draw_acquire_textures(context, state);
+	if (status != 0) {
+		free(list);
+		return;
+	}
+
 	/* The frame, open and in the target's pass (the surface's or the framebuffer object's). */
 	status = gles_target_open(context, state, NULL, &target);
 	if (status != 0)
@@ -3176,6 +3195,70 @@ draw_texture_matches(
 	return 1;
 }
 
+/*
+ * Takes the memory objects' images the current program samples (2D
+ * textures, the only kind they have), before the draw's pass is entered;
+ * one that reads as black is not sampled, and is left.  Returns 0, or -1
+ * with the error recorded.
+ */
+static int
+draw_acquire_textures(
+	struct zegl_context *context,
+	struct gles_state *state)
+{
+	const struct gles_program *program;
+	const struct gles_uniform *uniform;
+	const struct gles_sampling *sampling;
+	struct gles_texture *texture;
+	unsigned index;
+	unsigned shape;
+	unsigned kind;
+	uint32_t element;
+	int unit;
+	int sampled;
+	int status;
+
+	/* Each sampler of 2D textures, and each element of an array of them. */
+	program = state->program;
+	for (index = 0U; index < program->uniform_count; index++) {
+		uniform = &program->uniforms[index];
+		if (!uniform->sampler)
+			continue;
+		shape = draw_sampler_shape(uniform->type);
+		if (shape != GLES_SHAPE_2D)
+			continue;
+		kind = draw_sampler_kind(uniform->type);
+		for (element = 0U; element < (uint32_t)uniform->size && element < GLES_UNITS; element++) {
+			unit = uniform->units[element];
+			if (unit < 0 || (unsigned)unit >= GLES_UNITS)
+				continue;
+
+			/* A memory object's texture on its unit. */
+			texture = state->units[unit];
+			if (texture == NULL || texture->imported == NULL)
+				continue;
+			sampling = NULL;
+			if (state->unit_samplers[unit] != NULL)
+				sampling = &state->unit_samplers[unit]->sampling;
+
+			/* One the draw samples (not one it reads as black). */
+			sampled = gles_texture_complete(texture, sampling);
+			if (sampled)
+				sampled = draw_texture_matches(texture, kind);
+			if (!sampled)
+				continue;
+
+			/* Taken. */
+			status = gles_memory_acquire(context, texture);
+			if (status != 0)
+				return -1;
+		}
+	}
+
+	/* Succeeded: the pass can sample them. */
+	return 0;
+}
+
 /* Fills the fixed-function part of a pipeline's key from the state. */
 static void
 draw_raster(
@@ -3969,6 +4052,11 @@ gles_draw_descriptors(
 					return VK_NULL_HANDLE;
 			}
 			texture->used = state->frame;
+
+			/* A memory object's image is taken before it is sampled (a draw took it before its pass). */
+			status = gles_memory_acquire(state->context, texture);
+			if (status != 0)
+				return VK_NULL_HANDLE;
 
 			/* A stencil index is read through the stencil aspect's view, never compared (OpenGL ES 3.1 section 8.19.1). */
 			view = texture->view;

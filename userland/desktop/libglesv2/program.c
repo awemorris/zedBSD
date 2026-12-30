@@ -44,6 +44,7 @@
 
 #include "gles.h"
 #include "glsl/glsl.h"
+#include "../portable.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,7 +102,7 @@
 #define PROGRAM_RESOURCE_NAME		(GLES_NAME + 8U)
 #define PROGRAM_RESOURCE_VALUES		1024U
 
-/* The serial of the next link (0 is never one). */
+/* The serial of the next link (0 is never one), taken atomically: contexts of several threads link. */
 static uint64_t program_serial = 1U;
 
 static struct gles_shader *program_shader(struct zegl_context *context, GLuint name);
@@ -4090,7 +4091,7 @@ program_link_compute(
 	}
 
 	/* Succeeded: a serial of its own. */
-	program->serial = program_serial++;
+	program->serial = portable_atomic_fetch_add(&program_serial, 1U, PORTABLE_RELAXED);
 	return 0;
 }
 
@@ -5269,7 +5270,7 @@ program_link_code(
 	}
 
 	/* Succeeded: a serial of its own. */
-	program->serial = program_serial++;
+	program->serial = portable_atomic_fetch_add(&program_serial, 1U, PORTABLE_RELAXED);
 	return 0;
 }
 
