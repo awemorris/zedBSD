@@ -11,11 +11,37 @@
  */
 
 #include <errno.h>
+#include <string.h>
 
+#include "userland/base/libcrypto/cryc-hash.h"
+#include "userland/base/libcrypto/cryc.h"
+#include "userland/base/libsmbclient/smb-client.h"
 #include "userland/base/libsmbclient/smb-crypto.h"
+#include "userland/base/libsmbclient/smb-wire.h"
+
+/* The size of a session key, of a signing key and of a signature. */
+#define SESSION_KEY_SIZE	16U
+#define SIGNING_KEY_SIZE	16U
+#define SIGNATURE_SIZE		16U
+
+/* Where the fields of a header are that the signature needs (MS-SMB2 2.2.1). */
+#define HEADER_COMMAND		12U
+#define HEADER_FLAGS		16U
+#define HEADER_MESSAGE_ID	24U
+#define HEADER_SIGNATURE	48U
+
+/* The bits of the last four bytes of a GMAC nonce (3.1.4.1): sent by the server, and a CANCEL. */
+#define GMAC_FROM_SERVER	1U
+#define GMAC_CANCEL		2U
+
+static uint32_t key_bits(uint16_t cipher);
+static int derive_key(const uint8_t *session_key, const char *label, size_t label_size,
+    const uint8_t *context, size_t context_size, uint32_t bits, uint8_t *out, size_t out_size);
+static void compute_signature(struct smb_signer *signer, const uint8_t *message, size_t size, uint8_t *signature);
 
 /*
- * Takes one more message into the negotiation hash.
+ * Takes one more message into the negotiation hash: value = SHA-512(value
+ * || message), with value starting as SMB_PREAUTH_SIZE zeros.
  */
 void
 smb_preauth_add(
@@ -23,14 +49,20 @@ smb_preauth_add(
 	const uint8_t *message,
 	size_t size)
 {
-	/* Not written yet. */
-	(void)value;
-	(void)message;
-	(void)size;
+	struct cryc_hash hash;
+
+	/* Starts SHA-512, which is always there. */
+	(void)cryc_hash_init(&hash, CRYC_HASH_SHA512);
+
+	/* Hashes what was there and the message over it. */
+	cryc_hash_update(&hash, value, SMB_PREAUTH_SIZE);
+	cryc_hash_update(&hash, message, size);
+	cryc_hash_final(&hash, value);
 }
 
 /*
- * Makes the keys of a session.
+ * Makes the keys of a session from its session key (MS-SMB2 3.1.4.2,
+ * 3.2.5.3.1).
  */
 int
 smb_keys_make(
@@ -40,13 +72,65 @@ smb_keys_make(
 	const uint8_t *preauth,
 	struct smb_keys *keys)
 {
-	/* Not written yet. */
-	(void)dialect;
-	(void)cipher;
-	(void)session_key;
-	(void)preauth;
-	(void)keys;
-	return EINVAL;
+	uint32_t bits;
+	size_t cipher_size;
+	int error;
+
+	/* Starts with no keys. */
+	memset(keys, 0, sizeof(*keys));
+
+	/* Refuses a cipher that is not one. */
+	if (cipher > SMB_CIPHER_AES256_GCM)
+		return EINVAL;
+
+	/* Refuses a dialect that is not one. */
+	if (dialect != SMB_DIALECT_210 && dialect != SMB_DIALECT_300 &&
+	    dialect != SMB_DIALECT_302 && dialect != SMB_DIALECT_311)
+		return EINVAL;
+
+	/* With 2.1 the session key signs and nothing is encrypted. */
+	if (dialect == SMB_DIALECT_210) {
+		memcpy(keys->signing, session_key, SIGNING_KEY_SIZE);
+		return 0;
+	}
+
+	/* Takes the length of the derivation and of the cipher keys. */
+	bits = key_bits(cipher);
+	cipher_size = 0U;
+	if (cipher != 0U)
+		cipher_size = bits / 8U;
+
+	/* 3.1.1 binds the keys to the hash over the negotiation. */
+	if (dialect == SMB_DIALECT_311) {
+		error = derive_key(session_key, "SMBSigningKey", sizeof("SMBSigningKey"),
+		    preauth, SMB_PREAUTH_SIZE, bits, keys->signing, sizeof(keys->signing));
+		if (error == 0 && cipher_size != 0U)
+			error = derive_key(session_key, "SMBC2SCipherKey", sizeof("SMBC2SCipherKey"),
+			    preauth, SMB_PREAUTH_SIZE, bits, keys->sending, cipher_size);
+		if (error == 0 && cipher_size != 0U)
+			error = derive_key(session_key, "SMBS2CCipherKey", sizeof("SMBS2CCipherKey"),
+			    preauth, SMB_PREAUTH_SIZE, bits, keys->receiving, cipher_size);
+	} else {
+		/* 3.0 and 3.0.2 use fixed contexts, their NUL included. */
+		error = derive_key(session_key, "SMB2AESCMAC", sizeof("SMB2AESCMAC"),
+		    (const uint8_t *)"SmbSign", sizeof("SmbSign"), bits, keys->signing, sizeof(keys->signing));
+		if (error == 0 && cipher_size != 0U)
+			error = derive_key(session_key, "SMB2AESCCM", sizeof("SMB2AESCCM"),
+			    (const uint8_t *)"ServerIn ", sizeof("ServerIn "), bits, keys->sending, cipher_size);
+		if (error == 0 && cipher_size != 0U)
+			error = derive_key(session_key, "SMB2AESCCM", sizeof("SMB2AESCCM"),
+			    (const uint8_t *)"ServerOut", sizeof("ServerOut"), bits, keys->receiving, cipher_size);
+	}
+
+	/* Leaves no keys behind a failure. */
+	if (error != 0) {
+		smb_keys_clear(keys);
+		return error;
+	}
+
+	/* Succeeded: says how long the cipher keys are. */
+	keys->cipher_size = cipher_size;
+	return 0;
 }
 
 /*
@@ -56,12 +140,12 @@ void
 smb_keys_clear(
 	struct smb_keys *keys)
 {
-	/* Not written yet. */
-	(void)keys;
+	/* Overwrites all of them. */
+	cryc_wipe(keys, sizeof(*keys));
 }
 
 /*
- * Makes a signer.
+ * Makes a signer with one of SMB_SIGNING_* and the signing key of a session.
  */
 int
 smb_signer_init(
@@ -69,15 +153,43 @@ smb_signer_init(
 	uint16_t algorithm,
 	const uint8_t *key)
 {
-	/* Not written yet. */
-	(void)signer;
-	(void)algorithm;
-	(void)key;
-	return EINVAL;
+	int error;
+
+	/* Starts empty, with the key kept for HMAC. */
+	memset(signer, 0, sizeof(*signer));
+	signer->algorithm = algorithm;
+	memcpy(signer->key, key, SIGNING_KEY_SIZE);
+
+	/* Expands the key in the form the algorithm takes. */
+	switch (algorithm) {
+	case SMB_SIGNING_HMAC_SHA256:
+		error = 0;
+		break;
+	case SMB_SIGNING_AES_CMAC:
+		error = cryc_cmac_init(&signer->cmac, key, SIGNING_KEY_SIZE);
+		break;
+	case SMB_SIGNING_AES_GMAC:
+		error = cryc_gcm_init(&signer->gcm, key, SIGNING_KEY_SIZE);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+
+	/* Leaves nothing of the key behind a refusal. */
+	if (error != 0) {
+		smb_signer_clear(signer);
+		return error;
+	}
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
- * Signs one message.
+ * Signs one message in place: sets SMB_HEADER_SIGNED and writes the
+ * signature (MS-SMB2 3.1.4.1).  A message shorter than a header is left
+ * as it is.
  */
 void
 smb_sign(
@@ -85,14 +197,27 @@ smb_sign(
 	uint8_t *message,
 	size_t size)
 {
-	/* Not written yet. */
-	(void)signer;
-	(void)message;
-	(void)size;
+	uint8_t signature[SIGNATURE_SIZE];
+	uint32_t flags;
+
+	/* Leaves what has no header. */
+	if (size < SMB_HEADER_SIZE)
+		return;
+
+	/* Says the message is signed, which the signature covers. */
+	flags = smb_get32(message + HEADER_FLAGS);
+	smb_put32(message + HEADER_FLAGS, flags | SMB_HEADER_SIGNED);
+
+	/* Computes over a signature of zeros and writes it. */
+	memset(message + HEADER_SIGNATURE, 0, SIGNATURE_SIZE);
+	compute_signature(signer, message, size, signature);
+	memcpy(message + HEADER_SIGNATURE, signature, SIGNATURE_SIZE);
+	cryc_wipe(signature, sizeof(signature));
 }
 
 /*
- * Checks the signature of one message.
+ * Checks the signature of one message, which is as before when this
+ * returns.
  */
 int
 smb_sign_check(
@@ -100,11 +225,34 @@ smb_sign_check(
 	uint8_t *message,
 	size_t size)
 {
-	/* Not written yet. */
-	(void)signer;
-	(void)message;
-	(void)size;
-	return EINVAL;
+	uint8_t received[SIGNATURE_SIZE];
+	uint8_t expected[SIGNATURE_SIZE];
+	uint32_t flags;
+	int equal;
+
+	/* Refuses what has no header. */
+	if (size < SMB_HEADER_SIZE)
+		return EBADMSG;
+
+	/* Refuses an unsigned message. */
+	flags = smb_get32(message + HEADER_FLAGS);
+	if ((flags & SMB_HEADER_SIGNED) == 0U)
+		return EBADMSG;
+
+	/* Computes over a signature of zeros, then puts the received one back. */
+	memcpy(received, message + HEADER_SIGNATURE, SIGNATURE_SIZE);
+	memset(message + HEADER_SIGNATURE, 0, SIGNATURE_SIZE);
+	compute_signature(signer, message, size, expected);
+	memcpy(message + HEADER_SIGNATURE, received, SIGNATURE_SIZE);
+
+	/* Compares in constant time. */
+	equal = cryc_ct_equal(expected, received, SIGNATURE_SIZE);
+	cryc_wipe(expected, sizeof(expected));
+	if (!equal)
+		return EBADMSG;
+
+	/* Succeeded: the signature is right. */
+	return 0;
 }
 
 /*
@@ -114,8 +262,8 @@ void
 smb_signer_clear(
 	struct smb_signer *signer)
 {
-	/* Not written yet. */
-	(void)signer;
+	/* Overwrites the key and everything expanded from it. */
+	cryc_wipe(signer, sizeof(*signer));
 }
 
 /*
@@ -179,4 +327,116 @@ smb_sealer_clear(
 {
 	/* Not written yet. */
 	(void)sealer;
+}
+
+/*
+ * The length in bits of the derivation, the "L" of 3.1.4.2: 256 for the
+ * ciphers of 256 bits, 128 for the others and without a cipher.  The
+ * signing key takes its first 16 bytes whatever it is.
+ */
+static uint32_t
+key_bits(
+	uint16_t cipher)
+{
+	/* The two ciphers of 256 bits. */
+	if (cipher == SMB_CIPHER_AES256_CCM || cipher == SMB_CIPHER_AES256_GCM)
+		return 256U;
+
+	/* All the others. */
+	return 128U;
+}
+
+/*
+ * SP 800-108 in counter mode with HMAC-SHA256, one block: the first
+ * out_size bytes of HMAC(session_key, 00000001 || label || 00 || context ||
+ * bits).  label_size and context_size include the NUL of the words.
+ */
+static int
+derive_key(
+	const uint8_t *session_key,
+	const char *label,
+	size_t label_size,
+	const uint8_t *context,
+	size_t context_size,
+	uint32_t bits,
+	uint8_t *out,
+	size_t out_size)
+{
+	static const uint8_t separator[1] = { 0U };
+	uint8_t counter[4];
+	uint8_t length[4];
+	uint8_t digest[32];
+	struct cryc_hmac hmac;
+	int error;
+
+	/* Keys the MAC with the session key. */
+	error = cryc_hmac_init(&hmac, CRYC_HASH_SHA256, session_key, SESSION_KEY_SIZE);
+	if (error != 0)
+		return error;
+
+	/* Takes the counter 1, the label, the separator, the context and the length. */
+	cryc_store_be32(counter, 1U);
+	cryc_store_be32(length, bits);
+	cryc_hmac_update(&hmac, counter, sizeof(counter));
+	cryc_hmac_update(&hmac, (const uint8_t *)label, label_size);
+	cryc_hmac_update(&hmac, separator, sizeof(separator));
+	cryc_hmac_update(&hmac, context, context_size);
+	cryc_hmac_update(&hmac, length, sizeof(length));
+	cryc_hmac_final(&hmac, digest);
+
+	/* Gives the first bytes of the one block. */
+	memcpy(out, digest, out_size);
+	cryc_wipe(digest, sizeof(digest));
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * The signature of a message whose signature field is zeros, in the
+ * algorithm of the signer.
+ */
+static void
+compute_signature(
+	struct smb_signer *signer,
+	const uint8_t *message,
+	size_t size,
+	uint8_t *signature)
+{
+	uint8_t digest[32];
+	uint8_t nonce[CRYC_GCM_IV];
+	uint32_t flags;
+	uint32_t role;
+	uint16_t command;
+
+	/* HMAC-SHA256 takes the first 16 bytes of the digest. */
+	if (signer->algorithm == SMB_SIGNING_HMAC_SHA256) {
+		memset(digest, 0, sizeof(digest));
+		(void)cryc_hmac(CRYC_HASH_SHA256, signer->key, sizeof(signer->key), message, size, digest);
+		memcpy(signature, digest, SIGNATURE_SIZE);
+		cryc_wipe(digest, sizeof(digest));
+		return;
+	}
+
+	/* AES-CMAC takes the message alone. */
+	if (signer->algorithm == SMB_SIGNING_AES_CMAC) {
+		cryc_cmac_update(&signer->cmac, message, size);
+		cryc_cmac_final(&signer->cmac, signature);
+		return;
+	}
+
+	/* AES-GMAC: the nonce is the MessageId and the direction and CANCEL bits. */
+	flags = smb_get32(message + HEADER_FLAGS);
+	command = smb_get16(message + HEADER_COMMAND);
+	role = 0U;
+	if ((flags & SMB_HEADER_RESPONSE) != 0U)
+		role |= GMAC_FROM_SERVER;
+	if (command == SMB_COMMAND_CANCEL)
+		role |= GMAC_CANCEL;
+	memcpy(nonce, message + HEADER_MESSAGE_ID, 8U);
+	smb_put32(nonce + 8, role);
+
+	/* GCM of no plaintext, with the message as the additional data. */
+	memset(signature, 0, SIGNATURE_SIZE);
+	(void)cryc_gcm_seal(&signer->gcm, nonce, sizeof(nonce), message, size, NULL, 0U, NULL, signature);
 }
