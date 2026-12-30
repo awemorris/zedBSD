@@ -756,8 +756,12 @@
       if (cssSyncing) return;
       if (self._cssState === 'idle') return;
       if (self._cssState === 'finished' && self._cssKind !== 0) return;
-      if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) return;
       if (self._serial === 0 || typeof native.cssAnimationSync !== 'function') return;
+      // One of an element that left the document is cancelled, before the next frame tells of it.
+      if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) {
+        if (self._cssState !== 'finished') { cssAnimSettleCancel(self); self._serial = 0; }
+        return;
+      }
       cssSyncing = true;
       try {
         res = native.cssAnimationSync(self._cssTarget, self._serial, self._cssSyncRev, self._cssSyncTime);
@@ -983,6 +987,7 @@
     function cssAnimCurrentTime(self) {
       var live;
       cssAnimToldRun();
+      if (self._cssTarget && !NODE_IS_CONNECTED(self._cssTarget)) cssAnimSyncIfNeeded(self);
       if (self._cssState === 'idle') return null;
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
         live = native.cssAnimationControl(self._cssTarget, self._serial, 0, 0);
