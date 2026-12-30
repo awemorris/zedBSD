@@ -291,6 +291,7 @@ cl_leave_forget(
 		return error;
 	if (mounted == 0)
 		cl_run_leave_remove_place(worker);
+	cl_run_leave_remove_numbers(worker);
 	LEAVE_STOP("leave_forget_checked");
 
 	/* Succeeded: nothing would be lost that was not counted. */

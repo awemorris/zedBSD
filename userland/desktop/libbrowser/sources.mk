@@ -13,9 +13,11 @@ LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
 	$(LIBBROWSER_DIR)/base/os-time-posix.c \
 	$(LIBBROWSER_DIR)/base/os-affinity.c
-# Its network (sockets, the waits and the wakers) and its child processes, which only the engine uses.
+# Its network (sockets, the waits and the wakers), its child processes and the descriptors of its shared images,
+# which only the engine uses.
 LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c \
-	$(LIBBROWSER_DIR)/base/os-child-posix.c
+	$(LIBBROWSER_DIR)/base/os-child-posix.c \
+	$(LIBBROWSER_DIR)/gpu/share-fd-posix.c
 LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/os-error.c \
 	$(LIBBROWSER_DIR)/base/thread.c \
@@ -148,7 +150,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wasm/module.c \
 	$(LIBBROWSER_DIR)/wasm/reader.c \
 	$(LIBBROWSER_DIR)/wasm/instruction.c \
-	$(LIBBROWSER_DIR)/wasm/validate.c
+	$(LIBBROWSER_DIR)/wasm/validate.c \
+	$(LIBBROWSER_DIR)/wgsl/lexer.c \
+	$(LIBBROWSER_DIR)/wgsl/number.c \
+	$(LIBBROWSER_DIR)/wgsl/template.c
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
@@ -160,6 +165,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
+	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \
@@ -506,6 +512,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-clip.c \
 	$(LIBBROWSER_DIR)/svg/svg-draw.c \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
+	$(LIBBROWSER_DIR)/gpu/share.c \
+	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
 	$(LIBBROWSER_DIR)/paint/compare.c \

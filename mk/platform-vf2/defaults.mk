@@ -285,6 +285,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	accountd \
 	browser \
+	calculator \
 	calendar \
 	calendarsync \
 	cloudsync \

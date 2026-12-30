@@ -1136,6 +1136,12 @@ struct dom_document {
 	 */
 	uint32_t shape_generation;
 	uint32_t listed_generation;
+	/*
+	 * Grows when an element of the document that loads a resource of its own (img, input, object, embed, iframe,
+	 * video, audio, source, track, SVG image or use) may have gone in or out or moved, or the whole document changed:
+	 * the page's lists of them hold while it stays.
+	 */
+	uint32_t loader_generation;
 	/* The last number the parser gave a form of the document (0: it gave none). */
 	uint32_t parser_forms;
 	/*

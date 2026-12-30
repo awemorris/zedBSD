@@ -2496,9 +2496,19 @@ are limited so that it cannot take every thread. A job works only on its own
 copy of the path and builds its own listing, which the window thread takes once
 the job ends; a job that is no longer wanted, because the tab went elsewhere or
 closed, is dropped and its result freed. Opening a folder waits up to 100 ms, so
-a folder that answers appears at once. A slower one shows "Loading..." after
-300 ms and, after ten seconds, that it is still waiting; the window stays usable,
-and a folder found to be slow is not waited for again when it is read once more.
+a folder that answers appears at once; the window stays usable meanwhile, and a
+folder found to be slow is not waited for again when it is read once more.
+
+A slower folder shows its names, in the names' order, as soon as the job has
+read them, with "loading..." after the count; the sizes, times and owners fill
+in as the job asks each item, and the chosen sort is applied once, when all are
+there. An item without its figures yet shows none, asks for no thumbnail and is
+not read for a preview; opening such a file selects it and opens it once the
+folder is listed, since what opens it depends on its kind. Until the names come,
+the window shows "Loading..." after 300 ms and, after ten seconds, that it is
+still waiting. A mount whose server does not answer is told apart from a folder
+that cannot be opened. A folder already shown keeps its old items until the new
+reading is complete, and the desktop never shows a reading part way.
 
 ## Files and cloud storage badges
 

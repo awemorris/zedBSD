@@ -6,6 +6,7 @@
 # was not edited; the old file is kept as PATH.etc-old.  Lines that start with
 # # and empty lines are ignored.
 /etc/keiland/apps.conf 0453ab7304a0de3de5e79a2ce7843c61e42203d924337801bae629795cc8353d
+/etc/keiland/apps.conf 0e33035be99e9e92f6cf061dba20df768288396b72cc0cdf7da881d00c033089
 /etc/keiland/apps.conf 130b3023ae3133077676762da805aac71f62bba45aef040a406ef06cab2a7a53
 /etc/keiland/apps.conf 19a183f9cc1f62421a11eced507338f9c56aca2125cffb2c78851640ef9a9f3e
 /etc/keiland/apps.conf 3b7146a210ab68dd286c68591564ba31a98a3a2e4a2409fc7f76ef8e0f1916ac

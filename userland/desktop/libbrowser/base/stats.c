@@ -203,6 +203,7 @@ static const char *const stats_names[] = {
 	"layout.fork.height.max",
 	"layout.gated.count",
 	"layout.container.pass.count",
+	"layout.walk.boxes.count",
 	"js.ic.global.hit.count",
 	"js.ic.global.miss.count",
 	"js.ic.global.giveup.count",

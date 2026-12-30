@@ -1,0 +1,77 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The calculator's window as drawn: the card of the expression and its answer,
+ * and the card of the keys.
+ */
+
+#ifndef CALCULATOR_VIEW_H
+#define CALCULATOR_VIEW_H
+
+#include "engine.h"
+#include "format.h"
+#include "keypad.h"
+#include "layout.h"
+
+#include <keiland/keiland_canvas.h>
+#include <keiland/keiland_glass.h>
+#include <keiland/keiland_scroll.h>
+#include <keiland/keiland_ui.h>
+#include <keiland/keiland_widgets.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The ids of the parts of the window the widgets' input names. */
+#define CALC_ID_EXPRESSION	1U
+#define CALC_ID_ANSWER		2U
+
+/* The most lines an expression is broken into (one item a line at worst). */
+#define CALC_LINES_MAX		CALC_ITEMS_MAX
+
+/*
+ * What the window shows beyond the calculator itself, kept from one frame to
+ * the next.
+ */
+struct calc_view {
+	struct calc_layout layout;
+	struct calc_keypad keypad;
+	const struct calc_locale *locale;
+	int gap;			/* Between the cards, by the look. */
+	int active;			/* The window has the keyboard. */
+	struct kl_scroll scroll;	/* The expression's lines. */
+	int lines[CALC_LINES_MAX + 1];	/* The first item of each line, and the count after the last. */
+	int line_count;
+	int shown_caret;		/* The caret last brought into sight (-1 while an answer shows). */
+	int shown_count;		/* And the count of items then. */
+	const char *message;		/* In English, or NULL. */
+	uint64_t message_until_us;
+	int moving;			/* Something still moves: draw again. */
+	int changed;			/* Drawing it changed the calculator: draw again. */
+};
+
+/* Starts a view.  Returns 0 or an errno value. */
+int calc_view_init(struct calc_view *view);
+void calc_view_release(struct calc_view *view);
+
+/* Lays the window out; to be called before any place is asked for and before each frame. */
+void calc_view_layout(struct calc_view *view, const struct kl_style *style, int width, int height);
+
+/* Draws one frame (its own kl_ui frame), and puts the caret where the expression was pressed. */
+void calc_view_draw(struct calc_view *view, struct kl_ui *ui, const struct kl_style *style, struct calc_engine *engine, uint64_t now_us);
+
+/* Shows words in English over the display for a while. */
+void calc_view_message(struct calc_view *view, const char *words, uint64_t now_us);
+
+/* How long until the view changes by itself, in ms; -1 for never. */
+int calc_view_wait(const struct calc_view *view, uint64_t now_us);
+
+/* Lists the glass panels of the cards, in units.  Returns how many. */
+size_t calc_view_panels(const struct calc_view *view, struct kl_glass_panel *panels, size_t capacity);
+
+#endif
