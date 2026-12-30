@@ -45,9 +45,16 @@ wb_pdf_text_nearest(
 	double distance;
 	double best;
 	uint32_t at;
+	int off;
+	int best_off;
 
-	/* Each character's box, and how far the point is from it (0 inside). */
+	/*
+	 * Each character's box, and how far the point is from it (0 inside).  A
+	 * box whose height holds the point's is taken before any other, so that a
+	 * point far past the end of a line stays on that line.
+	 */
 	best = 0.0;
+	best_off = 1;
 	for (at = 0U; at < count; at++) {
 		box = &characters[at];
 		away_x = fmax(fmax((double)box->left - x, x - (double)box->right), 0.0);
@@ -58,8 +65,12 @@ wb_pdf_text_nearest(
 			return 1;
 		}
 
-		if (at == 0U || distance < best) {
+		off = 0;
+		if (away_y > 0.0)
+			off = 1;
+		if (at == 0U || off < best_off || (off == best_off && distance < best)) {
 			best = distance;
+			best_off = off;
 			*index = at;
 		}
 	}

@@ -1765,7 +1765,9 @@ find_reveal(
 
 /*
  * Finds the character of a page at a point (points): the one whose corners
- * hold it, or (nearest) the one nearest it.  Returns 1 when one is found.
+ * hold it, or (nearest) the one nearest it, one whose height holds the
+ * point's before any other (a point past a line's end stays on that line).
+ * Returns 1 when one is found.
  */
 static int
 find_character_at(
@@ -1787,10 +1789,13 @@ find_character_at(
 	size_t at;
 	unsigned corner;
 	int found;
+	int off;
+	int best_off;
 
 	/* Each character's box. */
 	found = 0;
 	best = 0.0;
+	best_off = 1;
 	for (at = 0; at < text->count; at++) {
 		quad = text->characters[at].quad;
 		left = quad[0];
@@ -1813,9 +1818,13 @@ find_character_at(
 			return 1;
 		}
 
-		/* The nearest so far. */
-		if (nearest && (!found || distance < best)) {
+		/* The nearest so far, a line at the point's height first. */
+		off = 0;
+		if (away_y > 0.0)
+			off = 1;
+		if (nearest && (!found || off < best_off || (off == best_off && distance < best))) {
 			best = distance;
+			best_off = off;
 			*index = at;
 			found = 1;
 		}
