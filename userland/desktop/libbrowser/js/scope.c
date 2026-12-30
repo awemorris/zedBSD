@@ -76,6 +76,7 @@ struct scope_enclosing {
 static void scope_declare_var(struct js_compiler *compiler, struct js_function_info *info, const struct js_node *target, const uint16_t *name, size_t length);
 static void scope_declarations(struct js_compiler *compiler, struct js_function_info *info, struct js_node *list, const struct scope_enclosing *enclosing, int top);
 static int scope_is_module(const struct js_function_info *info);
+static int scope_reads_name(struct js_compiler *compiler, const struct js_scope *scope, struct js_node *list);
 static int scope_target_has_name(const struct js_node *target, const uint16_t *name, size_t length);
 static int scope_list_declares_lexical(const struct js_node *list, const uint16_t *name, size_t length, int functions);
 static void scope_annex_b(struct js_compiler *compiler, struct js_function_info *info, struct js_node *node, const struct scope_enclosing *enclosing);
@@ -1709,10 +1710,67 @@ scope_visit_for(
 		return;
 	}
 
-	/* for-in and for-of: the object outside, the left side and the body inside. */
-	scope_visit(compiler, scope, node->second);
+	/* for-in and for-of: the object outside (or among the head's names when it reads one, which has no value there), the left side and the body inside. */
+	node->flags &= ~JS_FLAG_HEAD_NAMED;
+	if (head != scope && scope_reads_name(compiler, head, node->second)) {
+		node->flags |= JS_FLAG_HEAD_NAMED;
+		scope_visit(compiler, head, node->second);
+	} else {
+		scope_visit(compiler, scope, node->second);
+	}
 	scope_visit(compiler, head, node->first);
 	scope_visit(compiler, head, node->fourth);
+}
+
+/*
+ * Tells whether the nodes of a list, or the functions in them, may read a name a scope declares: one is written there,
+ * or a direct eval may write any.  A name some scope between them declares anew counts too.
+ */
+static int
+scope_reads_name(
+	struct js_compiler *compiler,
+	const struct js_scope *scope,
+	struct js_node *list)
+{
+	struct js_node **chain;
+	struct js_node *node;
+	size_t count;
+	size_t index;
+
+	for (node = list; node != NULL; node = node->next) {
+		js_compile_check_stack(compiler, node);
+		if (node->kind == JS_NODE_IDENTIFIER) {
+			if (scope_find(scope, node->text, node->text_length) != NULL)
+				return 1;
+			continue;
+		}
+		if (node->kind == JS_NODE_CALL && js_is_direct_eval(node))
+			return 1;
+
+		/* A long row of operators, without recursion. */
+		if (node->kind == JS_NODE_BINARY || node->kind == JS_NODE_LOGICAL) {
+			chain = js_operator_chain(compiler->arena, node, &count);
+			if (chain == NULL || scope_reads_name(compiler, scope, chain[count - 1U]))
+				return 1;
+			for (index = count - 1U; index != 0U; index--) {
+				if (scope_reads_name(compiler, scope, chain[index - 1U]->second))
+					return 1;
+			}
+			continue;
+		}
+
+		/* The children; a member's or a property's plain name reads nothing. */
+		if (node->first != NULL && (node->kind != JS_NODE_PROPERTY || (node->flags & (JS_FLAG_COMPUTED | JS_FLAG_SHORTHAND)) != 0U) &&
+		    scope_reads_name(compiler, scope, node->first))
+			return 1;
+		if ((node->kind != JS_NODE_MEMBER || (node->flags & JS_FLAG_COMPUTED) != 0U) && scope_reads_name(compiler, scope, node->second))
+			return 1;
+		if (scope_reads_name(compiler, scope, node->third) || scope_reads_name(compiler, scope, node->fourth))
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
 }
 
 /* Resolves the names of a switch statement, whose cases share a scope when they declare a let or const. */
