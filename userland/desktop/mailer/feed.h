@@ -21,6 +21,7 @@
 
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/mailer/account-read.h"
+#include "userland/desktop/mailsync/fetch.h"
 
 #include <stddef.h>
 
@@ -29,10 +30,6 @@
 #define ML_FEED_LIST		2U	/* which accounts there are, in order: ml_online_keep */
 #define ML_FEED_BODY		3U	/* the body last asked for */
 #define ML_FEED_STATUS		4U	/* what the resident says of its work */
-
-/* What the window asks the resident of one account beside its round (OL_OP_KIND_BASE and on). */
-#define MB_ASK_BODY		256U
-#define MB_ASK_SEARCH		257U
 
 struct ml_shown;
 

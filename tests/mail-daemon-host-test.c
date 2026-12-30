@@ -10,13 +10,16 @@
  * fake Microsoft Graph, and the test reads the account's table the way the
  * window does, and talks to the daemon on its control socket.  The bodies'
  * build of mailsync has a cap of 1 MiB, retries after 2 s, and stops itself
- * at the point MAIL_TEST_KILL names.
+ * at the point MAIL_TEST_KILL names.  In the last case the feed of Mail's
+ * window (mailer/feed.c) follows the resident beside the test.
  */
 
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/mailer/feed.h"
+#include "userland/desktop/mailer/mailer.h"
 #include "userland/desktop/mailsync/fetch.h"
 #include "userland/desktop/mailsync/mailbox.h"
 #include "userland/desktop/mailsync/waiting.h"
@@ -58,6 +61,14 @@ struct world {
 	pid_t acct;
 	pid_t daemon;
 	struct ol_watch *watch;
+};
+
+/* What a window holds of the first account, as the feed hands it over. */
+struct window {
+	struct ml_shown *shown;		/* the latest of the account; NULL: none yet */
+	unsigned body_state;		/* of the body last told (MB_BODY_*) */
+	char body_key[MB_KEY_ROOM];
+	int away;			/* the resident is told to be away */
 };
 
 /* A buffer that grows while a request's JSON is written. */
@@ -137,6 +148,12 @@ static void test_read_ahead(void);
 static void test_body_cap(void);
 static void test_stop_while_fetching(void);
 static void run_bodies(void);
+static void test_window_feed(void);
+static int window_ready(void *context);
+static void window_take(struct ml_feed *feed, struct window *window);
+static int window_messages(struct ml_feed *feed, struct window *window, const char *stream, size_t count, int timeout_ms);
+static int window_body(struct ml_feed *feed, struct window *window, const char *key, int timeout_ms);
+static int window_away(struct ml_feed *feed, struct window *window, int away, int timeout_ms);
 static int ask(struct world *world, unsigned op, const char *json, int64_t *serial);
 static int ask_body(struct world *world, const char *id, const char *key);
 static int ask_body_begun(struct world *world, const char *id, const char *key);
@@ -207,6 +224,7 @@ main(
 	test_other_service();
 	test_change_refused();
 	run_bodies();
+	test_window_feed();
 
 	if (test_failures != 0) {
 		printf("mail-daemon: FAIL (%d)\n", test_failures);
@@ -2058,4 +2076,199 @@ mailbox_data(
 	}
 	text_add(&text, "]}");
 	return text.bytes;
+}
+
+/*
+ * The window's feed beside the resident itself: the mailbox appears, a new
+ * message comes after "Get Mail", a folder shown is fetched, a message's body
+ * arrives, and with the resident gone what was fetched is still shown.
+ */
+static void
+test_window_feed(void)
+{
+	struct world world;
+	struct window window;
+	struct ml_feed *feed;
+	char directory[512];
+	char inbox[17];
+	char projects[17];
+	char key[MB_KEY_ROOM];
+	char *data;
+	size_t index;
+	int differs;
+
+	inbox_files = 1U;
+	data = mailbox_data(120U, 0U, 5U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	inbox_files = 0U;
+	memset(&window, 0, sizeof(window));
+
+	/* The window starts and the inbox is there. */
+	CHECK(ol_kind_directory("mail", directory, sizeof(directory)) == 0);
+	CHECK(ml_feed_open(directory, window_ready, NULL, &feed) == 0);
+	CHECK(window_messages(feed, &window, NULL, 120U, 20000));
+	ml_feed_front(feed, 1);
+	if (window.shown == NULL) {
+		ml_feed_close(feed);
+		world_end(&world);
+		return;
+	}
+	(void)snprintf(inbox, sizeof(inbox), "%s", window.shown->stream);
+
+	/* A message the service gets appears after "Get Mail". */
+	server_put("F-INBOX", "NEW0001");
+	ml_feed_sync(feed);
+	CHECK(window_messages(feed, &window, inbox, 121U, 10000));
+
+	/* The body of the newest message, which has a file, arrives. */
+	message_key("F-INBOX", "IN0000", key, sizeof(key));
+	ml_feed_body(feed, ID_A, key);
+	CHECK(window_body(feed, &window, key, 10000));
+	ml_feed_body(feed, "", "");
+
+	/* A folder shown for the first time is fetched. */
+	projects[0] = '\0';
+	for (index = 0U; index < window.shown->place_count; index++) {
+		differs = strcmp(window.shown->places[index].name, "SECRET_FOLDER_92");
+		if (differs == 0)
+			(void)snprintf(projects, sizeof(projects), "%s", window.shown->places[index].stream);
+	}
+	CHECK(projects[0] != '\0');
+	ml_feed_show(feed, ID_A, projects);
+	CHECK(window_messages(feed, &window, projects, 5U, 10000));
+	CHECK(window_away(feed, &window, 0, 1000));
+
+	/* The resident goes: the window is told. */
+	CHECK(world_stop_daemon(&world, SIGTERM) >= 0);
+	CHECK(window_away(feed, &window, 1, 5000));
+	ml_feed_close(feed);
+
+	/* A window that starts without it shows what was fetched. */
+	ml_shown_free(window.shown);
+	memset(&window, 0, sizeof(window));
+	CHECK(ml_feed_open(directory, window_ready, NULL, &feed) == 0);
+	CHECK(window_messages(feed, &window, inbox, 121U, 5000));
+	CHECK(window_away(feed, &window, 1, 5000));
+	ml_feed_close(feed);
+	ml_shown_free(window.shown);
+
+	world_end(&world);
+	printf("E8 done\n");
+}
+
+/* The feed's wake-up: the test looks by itself. */
+static int
+window_ready(
+	void *context)
+{
+	(void)context;
+	return 0;
+}
+
+/* Takes all the news there is and keeps the latest of each. */
+static void
+window_take(
+	struct ml_feed *feed,
+	struct window *window)
+{
+	struct ml_feed_news news;
+	int differs;
+
+	while (ml_feed_take(feed, &news) == 1) {
+		switch (news.kind) {
+		case ML_FEED_SHOWN:
+			differs = strcmp(news.shown->id, ID_A);
+			if (differs != 0) {
+				ml_shown_free(news.shown);
+				break;
+			}
+			ml_shown_free(window->shown);
+			window->shown = news.shown;
+			break;
+		case ML_FEED_LIST:
+			free(news.ids);
+			break;
+		case ML_FEED_BODY:
+			window->body_state = news.body.state;
+			(void)snprintf(window->body_key, sizeof(window->body_key), "%s", news.key);
+			mr_body_clear(&news.body);
+			break;
+		case ML_FEED_STATUS:
+			window->away = news.status.running == 0;
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+/* Waits until the folder shown (stream; NULL: any) has count messages; 1: it has. */
+static int
+window_messages(
+	struct ml_feed *feed,
+	struct window *window,
+	const char *stream,
+	size_t count,
+	int timeout_ms)
+{
+	int64_t end;
+	int differs;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		window_take(feed, window);
+		differs = 1;
+		if (window->shown != NULL && window->shown->message_count == count)
+			differs = stream == NULL ? 0 : strcmp(window->shown->stream, stream);
+		if (differs == 0)
+			return 1;
+		if (mono_ms() >= end)
+			return 0;
+		sleep_ms(20);
+	}
+}
+
+/* Waits until the body of key is told to be there; 1: it is. */
+static int
+window_body(
+	struct ml_feed *feed,
+	struct window *window,
+	const char *key,
+	int timeout_ms)
+{
+	int64_t end;
+	int differs;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		window_take(feed, window);
+		differs = strcmp(window->body_key, key);
+		if (differs == 0 && window->body_state == MB_BODY_THERE)
+			return 1;
+		if (mono_ms() >= end)
+			return 0;
+		sleep_ms(20);
+	}
+}
+
+/* Waits until the window is told that the resident is away (1) or not (0). */
+static int
+window_away(
+	struct ml_feed *feed,
+	struct window *window,
+	int away,
+	int timeout_ms)
+{
+	int64_t end;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		window_take(feed, window);
+		if (window->away == away)
+			return 1;
+		if (mono_ms() >= end)
+			return 0;
+		sleep_ms(20);
+	}
 }
