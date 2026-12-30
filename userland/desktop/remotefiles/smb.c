@@ -101,7 +101,7 @@ const struct rf_backend rf_smb_backend = {
 	smb_close_server,
 	smb_state_server,
 	smb_server_abilities,
-	NULL,
+	rf_smb_browse,
 	smb_list,
 	smb_look,
 	smb_read_link,
@@ -251,7 +251,7 @@ smb_server_abilities(
 
 	/* The changes are not offered yet, and names that differ only in case are one. */
 	memset(abilities, 0, sizeof(*abilities));
-	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE;
+	abilities->can = RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE;
 	abilities->time_grain_ns = SMB_TIME_GRAIN_NS;
 	abilities->read_best = facts.read_max;
 	abilities->write_best = facts.write_max;

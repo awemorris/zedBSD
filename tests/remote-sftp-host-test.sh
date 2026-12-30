@@ -290,7 +290,7 @@ build_test() {
 	compile "$variant" "$RF_FLAGS $sanitize" $SMB_SOURCES
 	compile "$variant" "$RF_FLAGS $sanitize -DRF_SFTP_GLOBAL_CONFIG=\"$OUT/global_ssh_config\"" \
 		"$RF/link.c" "$RF/call.c" "$RF/sftp-session.c" "$RF/sftp-connect.c" "$RF/sftp-request.c" "$RF/sftp.c" "$RF/sftp-write.c" "$RF/backends.c" \
-		"$RF/smb-link.c" "$RF/smb-connect.c" "$RF/smb.c" "$RF/smb-read.c" \
+		"$RF/smb-link.c" "$RF/smb-connect.c" "$RF/smb.c" "$RF/smb-read.c" "$RF/smb-browse.c" \
 		"$ROOT/tests/remote-backend-check.c" "$ROOT/tests/remote-sftp-host-test.c"
 	# shellcheck disable=SC2086
 	"$CC" $sanitize -pthread "$OUT/$variant"/*.o -lcrypto -o "$OUT/test-$variant"

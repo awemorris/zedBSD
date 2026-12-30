@@ -44,6 +44,7 @@ REMOTEFILESD_SOURCES := \
 	$(REMOTEFILESD_DIR)/sftp-connect.c \
 	$(REMOTEFILESD_DIR)/smb.c \
 	$(REMOTEFILESD_DIR)/smb-read.c \
+	$(REMOTEFILESD_DIR)/smb-browse.c \
 	$(REMOTEFILESD_DIR)/smb-connect.c \
 	$(REMOTEFILESD_DIR)/smb-link.c \
 	$(REMOTEFILESD_DIR)/link.c

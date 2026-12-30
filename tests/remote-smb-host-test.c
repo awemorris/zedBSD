@@ -769,7 +769,7 @@ test_space(
 	(void)snprintf(context, sizeof(context), "%s", "abilities");
 	memset(&abilities, 0, sizeof(abilities));
 	rf_smb_backend.abilities(server, &abilities);
-	check(abilities.can == (RF_CAN_FOLD | RF_CAN_SPACE), "what it can");
+	check(abilities.can == (RF_CAN_FOLD | RF_CAN_SPACE | RF_CAN_BROWSE), "what it can");
 	check(abilities.read_only == 1 && abilities.time_grain_ns == 100 && abilities.name_max == 255, "the limits");
 	check(abilities.read_best != 0 && abilities.read_best <= MIB && abilities.write_best != 0, "the sizes");
 
@@ -832,6 +832,22 @@ test_folder_target(
 	rf_smb_backend.close(server);
 }
 
+/* Counts the share the tests use among those the server tells. */
+static int
+find_files_share(
+	void *context,
+	const char *name,
+	const char *note)
+{
+	int *found;
+
+	(void)note;
+	found = context;
+	if (strcmp(name, "files") == 0)
+		(*found)++;
+	return 0;
+}
+
 static void
 test_no_share(
 	unsigned port)
@@ -843,6 +859,7 @@ test_no_share(
 	void *server;
 	uint64_t total;
 	uint64_t left;
+	int found;
 	int error;
 
 	(void)snprintf(context, sizeof(context), "%s", "no share");
@@ -859,6 +876,12 @@ test_no_share(
 	call_new(&call);
 	check(rf_smb_backend.space(server, &call, &total, &left) == ENOENT, "space");
 	check(rf_smb_backend.make_folder(server, &call, "x", 0755) == EROFS, "changes");
+
+	/* The list of the host's shares is what such a registration is for. */
+	found = 0;
+	call_new(&call);
+	error = rf_smb_backend.browse(server, &call, find_files_share, &found);
+	check(error == 0 && found == 1, "the shares of the host");
 	rf_smb_backend.close(server);
 }
 

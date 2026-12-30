@@ -5,13 +5,13 @@
 # SPDX-License-Identifier: Zlib
 #
 # Builds and runs tests/remote-smb-host-test.c: the SMB backend of Remote Files
-# (userland/desktop/remotefiles/smb.c and smb-read.c) against the fake server
-# (tests/smb-server-fake.py), and, where there is a Samba, against one of our
-# own (tests/smb-samba-server.sh) on a high port of 127.0.0.1, with the tree's
-# libcrypto, libntlm and libsmbclient; once with the address and undefined
-# behaviour sanitizers and once with the thread sanitizer.  No root is used and
-# the host's Samba is not touched.  The times of the connection are shortened
-# 20 times.
+# (userland/desktop/remotefiles/smb.c, smb-read.c and smb-browse.c) against the
+# fake server (tests/smb-server-fake.py), and, where there is a Samba, against
+# one of our own (tests/smb-samba-server.sh) on a high port of 127.0.0.1, with
+# the tree's libcrypto, libntlm and libsmbclient; once with the address and
+# undefined behaviour sanitizers and once with the thread sanitizer.  No root is
+# used and the host's Samba is not touched.  The times of the connection are
+# shortened 20 times.
 #
 #   sh tests/remote-smb-host-test.sh [OUTDIR]
 #
@@ -67,7 +67,7 @@ build() {
 			-c "$root/$file" -o "$o"
 		objects="$objects $o"
 	done
-	for file in "$rf/link.c" "$rf/call.c" "$rf/smb-link.c" "$rf/smb-connect.c" "$rf/smb.c" "$rf/smb-read.c" \
+	for file in "$rf/link.c" "$rf/call.c" "$rf/smb-link.c" "$rf/smb-connect.c" "$rf/smb.c" "$rf/smb-read.c" "$rf/smb-browse.c" \
 		"$root/tests/remote-smb-host-test.c" "$root/tests/smb-client-link.c"; do
 		o=$out/$variant/$(basename "$file" .c).o
 		# shellcheck disable=SC2086
