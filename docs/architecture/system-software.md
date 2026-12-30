@@ -56,7 +56,8 @@ those an install on the target makes.
 
 ## Commands
 
-`sysinst [-r ROOT] [-c CONF] COMMAND ...` (`-r` and `-c` precede the command).
+`sysinst [-m] [-r ROOT] [-c CONF] COMMAND ...` (`-m`, `-r` and `-c` precede the
+command).
 
 | Command | `-r`/`-c` | Who, lock | Exit |
 | --- | --- | --- | --- |
@@ -79,15 +80,28 @@ those an install on the target makes.
   found nothing, `list -u` could not fetch), 2 wrong command line, 3 the
   kernel or root file system was replaced but a later step failed, 4 another
   sysinst holds `/run/sysinst.lock`.
-- No command asks a question and the output does not depend on a terminal.
+- No command asks a question. What is printed has one of two forms, chosen by
+  `-m` before the command: sentences for a person (the default), and, with `-m`,
+  the lines that other programs read (Settings' Updates page gives `-m`). The
+  words of those lines never change, only lines are added, and no sentence for a
+  person begins with `STEP`, `BYTES`, `PLAN`, `WARN`, `NOTE`, `DONE` or `FAIL`,
+  so that a program that forgets `-m` does not take one for the other; the list
+  of the lines is in `sysinst(8)` (OUTPUT FOR PROGRAMS). The lines about the
+  progress and the end of a command (the upgrade, the package commands, `list`,
+  `update` and `clean`) are written in one place, `report.c`. On a terminal the
+  line of a download (of the base system or of a package) is written over again
+  as the bytes come; elsewhere a download is told by one line.
 - `kernel` and `rootfs` are reserved names: no package has one, a repository
   INDEX line that has one is warned of and ignored, and `info` and `verify`
   answer for them from the base records (`verify rootfs` fails: it has no
   file list).
-- `list` prints tab separated `NAME VERSION AVAILABLE COMMENT`: the kernel
-  and root file system first, then the packages. AVAILABLE is `-` (newest),
-  the newer version, or `?` (not known: nothing cached, or only nightly builds
-  offered, or a package the INDEX lacks). A nightly build published after the
+- `list` prints `NAME VERSION AVAILABLE COMMENT`: the kernel and root file
+  system first, then the packages. Anywhere but a person's terminal, and with
+  `-m`, a line is the four fields with a tab between (older readers, the
+  Updates page and scripts read it); on a terminal it is a table with a head and
+  a line about the updates. AVAILABLE is `-` (newest, `up to date` in the
+  table), the newer version, or `?` (not known: nothing cached, or only nightly builds
+  offered, or a package the INDEX lacks; `not known` in the table). A nightly build published after the
   newest release counts as the newest.
 
 ## The base upgrade
@@ -118,9 +132,9 @@ those an install on the target makes.
   is the release's already is not written. A new file is written beside the old
   one as `BOOTX64.NEW`, flushed, read back and renamed over it. No ESP at
   `/boot/efi`, no loader in it, or one that is not zedBSD's is a
-  `NOTE loader-not-updated: REASON` line, not a failure; a write that fails is
-  a `WARN` and exit status 3, the kernel being in place already. Because the
-  kernel is placed by the sysinst that is running (the new one is brought by
+  note (with `-m` the line `NOTE loader-not-updated: REASON`), not a failure; a
+  write that fails is a warning and exit status 3, the kernel being in place
+  already. Because the kernel is placed by the sysinst that is running (the new one is brought by
   the root file system), the first upgrade to a release that has this does not
   place the loader; the next that replaces the kernel, or `upgrade -f kernel`,
   does.
@@ -159,12 +173,15 @@ those an install on the target makes.
   place, the rest (the removal of what the release moved, then the packages)
   runs in the sysinst the upgrade brought: the old process starts
   `sysinst __after-rootfs` with the lock's descriptor in `SYSINST_LOCK_FD`
-  (the lock stays held), waits, and takes its exit status; a program that
-  answers 2 (it does not know the command) or cannot be started is replaced by
+  (the lock stays held), waits, and takes its exit status. The form of the
+  output is handed on in the environment (`SYSINST_OUTPUT=person`); without
+  that word the new process writes the lines for a program, because the one
+  that started it may be an older sysinst whose output a program reads. A
+  program that answers 2 (it does not know the command) or cannot be started is replaced by
   the old process doing the same steps. A step that fails after the kernel or
-  the root file system was put in place ends the upgrade with `DONE
-  reboot-required` and exit status 3; only the packages failing, with nothing
-  put in place, is exit status 1 and no `DONE`.
+  the root file system was put in place ends the upgrade with the ending that
+  says to restart (`DONE reboot-required` with `-m`) and exit status 3; only the
+  packages failing, with nothing put in place, is exit status 1 and no ending.
 - The base ABI the packages are checked against, for the running system, is the
   file `/usr/share/zedbsd/abi-version` alone (the kernel's `kern.abiversion` is
   not used, because the kernel can be newer than the C library): after an
@@ -179,19 +196,20 @@ those an install on the target makes.
   system replaces). Packages come from the repository, not from the release, so
   an upgrade of the root file system by itself would leave the system without a
   default package that the image gained, or that it was made without.
-- `STEP defaults` runs after the root file system was put in place (in the new
-  sysinst) and in the upgrade with no operand, also when the base system is
-  at the release. A listed package that is installed is recorded in
+- The default packages step (`STEP defaults` with `-m`) runs after the root
+  file system was put in place (in the new sysinst) and in the upgrade with no
+  operand, also when the base system is at the release. A listed package that is installed is recorded in
   `/var/db/sysinst/image-packages.done`; one that is neither installed nor
   recorded is installed from the repository's newest version with what it
   needs; one that is recorded but not installed was taken off by the person and
   stays off. The installer writes the record for all the image's packages when
   it installs, so a system that was installed by it never puts one back.
 - A package that cannot be installed (no network, not in the INDEX) is named in
-  a `WARN default packages not installed: ... (run sysinst install ...)` line,
-  and the step is a failure: exit status 3 when the kernel or the root file
-  system was put in place, else 1. The next upgrade tries again, and `list`
-  shows the package as missing. `-n` lists them as `PLAN default NAME`.
+  a warning (with `-m` the line `WARN default packages not installed: ... (run
+  sysinst install ...)`), and the step is a failure: exit status 3 when the
+  kernel or the root file system was put in place, else 1. The next upgrade tries again, and `list`
+  shows the package as missing. `-n` lists them in the plan (`PLAN default NAME`
+  with `-m`).
 - The default packages are installed by the repository's newest versions, not
   from files in the release, so that a package has one source.
 

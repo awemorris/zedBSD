@@ -49,6 +49,7 @@ static const char usage_text[] =
 	"      what a refusal would stop\n"
 	"  -n  show the plan and change nothing\n"
 	"  -u  list: ask the repositories for what is new first\n"
+	"  -m  (before the command) write the lines that other programs read\n"
 	"exit values: 0 done, 1 failed, 2 wrong command line, 3 done in part\n"
 	"(the kernel or the root file system was replaced, a later step failed),\n"
 	"4 another sysinst is running\n";
