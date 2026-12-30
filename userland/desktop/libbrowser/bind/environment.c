@@ -494,6 +494,7 @@ static int environment_entry_visible_get(struct vm_realm *realm, vm_value this_v
 static int environment_entry_ratio_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_entry_target_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_intersection_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_visibility_notify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_resize_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_observe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_layout_unobserve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1356,6 +1357,7 @@ bind_environment_trace(
 
 	/* The function of the task that delivers the entries, and the pending scroll events. */
 	vm_heap_visit(heap, &window->intersection_notify);
+	vm_heap_visit(heap, &window->visibility_notify);
 	vm_heap_visit(heap, &window->intersection_wake);
 	bind_scroll_trace(heap, window);
 
@@ -11968,6 +11970,101 @@ environment_intersection_schedule(
 
 	/* Succeeded: the entries are delivered by the next round of the timers. */
 	return 0;
+}
+
+/* Fires contentvisibilityautostatechange at the element the task was queued for, when its content is not what the last event told. */
+static int
+environment_visibility_notify(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_cover cover;
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *node;
+	vm_value target;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window and the element; one that left the document hears nothing. */
+	cover = vm_cover_native(realm, environment_visibility_notify);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	target = js_argument(args, count, 0);
+	node = bind_node_of(target);
+	if (window == NULL || window->detached || node == NULL || !dom_is_connected(node))
+		return 0;
+
+	/* It went back to what the last event told before this task ran. */
+	element = (struct dom_element *)node;
+	if (element->auto_state == element->auto_told)
+		return 0;
+
+	/* Tells the page. */
+	element->auto_told = element->auto_state;
+	status = bind_fire_visibility_event(cover, window, target, element->auto_state == DOM_AUTO_SKIPPED);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the page heard of the element. */
+	return 0;
+}
+
+/* Queues the task that tells the page whether the content of an element with content-visibility auto is skipped now. */
+int
+bind_visibility_changed(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct vm_function *notify;
+	struct bind_timer task;
+	vm_value target;
+	vm_value arguments;
+	size_t mark;
+	int status;
+
+	/* Nothing runs in a retired window. */
+	if (window->detached)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &target);
+	vm_pin_local(window->realm->heap, &arguments);
+
+	/* The function is made once for the window. */
+	if (window->visibility_notify == NULL) {
+		status = js_builtin_function(window->realm, "notify", 1, environment_visibility_notify, NULL, &notify);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+		window->visibility_notify = (struct vm_cell *)notify;
+	}
+
+	/* Its argument is the element. */
+	status = bind_wrap(window, &element->node, &target);
+	if (status == 0)
+		status = js_builtin_array(window->realm, &target, 1U, &arguments);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Private identifier zero cannot be canceled by the public positive-id timer API. */
+	memset(&task, 0, sizeof(task));
+	task.id = 0U;
+	task.due = window->now;
+	task.sequence = window->next_sequence;
+	task.callback = vm_value_cell(window->visibility_notify);
+	task.arguments = arguments;
+	status = bind_timer_push(window, &task);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	window->next_sequence++;
+
+	/* Succeeded: the next round of the timers tells the page. */
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Asks for the rendering update a delayed IntersectionObserver is due in. */

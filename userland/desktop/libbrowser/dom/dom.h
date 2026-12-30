@@ -838,6 +838,8 @@ struct dom_element {
 	int fullscreen;
 	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
 	uint8_t auto_state;
+	/* What the last contentvisibilityautostatechange event of the element told (DOM_AUTO_*). */
+	uint8_t auto_told;
 	/*
 	 * Which of the element's last remembered sizes are known (bit 0 the inline size, bit 1 the block size), and them: of the
 	 * content box, in the element's own CSS pixels.  auto_left is the document's remember_count as the element left the
