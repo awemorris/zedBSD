@@ -158,7 +158,10 @@ static const struct split_case split_cases[] = {
 	  { { 0U, 2U, 19U, 19U } }, 1U },
 	{ "P8 after no noun", { 0x304dU, 0x308bU }, 2U, true, 17U, 0U,
 	  { { 0U, 2U, 19U, 19U } }, 1U,
-	  { { 0U, 2U, 19U, 19U } }, 1U }
+	  { { 0U, 2U, 19U, 19U } }, 1U },
+	{ "P9 the third noun of a reading", { 0x306fU, 0x3057U, 0x3092U, 0x3082U, 0x3064U }, 5U, false, 0U, 0U,
+	  { { 0U, 3U, 101U, 17U }, { 3U, 5U, 104U, 104U } }, 2U,
+	  { { 0U, 3U, 103U, 17U }, { 3U, 5U, 104U, 104U } }, 2U }
 };
 
 /*
@@ -234,7 +237,9 @@ static const struct everyday_case everyday_cases[] = {
 	{ "D5 the same start", "kutuwokiruni", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_WEAR_LOAD, WORD_CUT_NI }, { WORD_WEAR_LOAD, WORD_WEAR_NI } },
 	{ "D6 the word after decides", "fukuwokiru", { WORD_LUCK_WO, WORD_CLOTHES_WO }, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
 	{ "D7 cheaper with a word after", "nekowokiru", { WORD_CAT_WO, WORD_CAT_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } },
-	{ "D8 written in kana", "inuwokiru", { KANA_INU_WO, KANA_INU_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } }
+	{ "D8 written in kana", "inuwokiru", { KANA_INU_WO, KANA_INU_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } },
+	{ "D9 the word after decides the noun", "hasiwomotu", { "橋を", "箸を" }, { "持つ", "もつ" }, { "持つ", "もつ" } },
+	{ "D10 another particle", "hasimomotu", { "橋も", "橋も" }, { "持つ", "もつ" }, { "持つ", "もつ" } }
 };
 
 /*
