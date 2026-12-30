@@ -687,6 +687,8 @@ enum css_property {
 	CSS_PROP_FONT_FEATURE_SETTINGS,
 	CSS_PROP_FONT_SIZE_ADJUST,
 	CSS_PROP_FONT_LANGUAGE_OVERRIDE,
+	/* font-palette: not a part of the font shorthand, so it stands outside the range above. */
+	CSS_PROP_FONT_PALETTE,
 	CSS_PROP_COUNT
 };
 

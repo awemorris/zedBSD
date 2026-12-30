@@ -315,6 +315,7 @@ enum computed_property {
 	COMPUTED_FONT_KERNING,
 	COMPUTED_FONT_VARIATION_SETTINGS,
 	COMPUTED_FONT_SIZE_ADJUST,
+	COMPUTED_FONT_PALETTE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
 	COMPUTED_LINE_CLAMP,
@@ -931,6 +932,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "font-kerning", COMPUTED_FONT_KERNING },
 	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
 	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
+	{ "font-palette", COMPUTED_FONT_PALETTE },
 	{ NULL, 0 }
 };
 
@@ -1037,6 +1039,9 @@ static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical
 
 /* What a computed font-size-adjust writes before its ratio, by enum css_font_adjust (none, and the default ex-height: nothing). */
 static const char *const computed_font_adjusts[] = { "", "", "cap-height ", "ch-width ", "ic-width ", "ic-height " };
+
+/* The keywords of font-palette, by enum css_font_palette (a named one is written as its name). */
+static const char *const computed_font_palettes[] = { "normal", "light", "dark" };
 
 /* The kerning names, by enum css_font_kerning. */
 static const char *const computed_font_kernings[] = { "auto", "normal", "none" };
@@ -5697,6 +5702,13 @@ computed_write_keyword(
 				error = computed_number(style->font_adjust, out);
 		}
 
+		break;
+	case COMPUTED_FONT_PALETTE:
+		/* The keyword, or the name of the rule it names. */
+		if (style->font_palette == CSS_FONT_PALETTE_NAMED)
+			error = css_serialize_ident(style->font_palette_name, out);
+		else
+			error = computed_ascii(computed_font_palettes[style->font_palette], out);
 		break;
 	case COMPUTED_FONT_STYLE:
 		/* The keyword, and for oblique the angle when one was given. */

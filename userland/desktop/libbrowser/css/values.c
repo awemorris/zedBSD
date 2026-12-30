@@ -641,6 +641,7 @@ static const struct values_name values_names[] = {
 	{ "font-feature-settings", CSS_PROP_FONT_FEATURE_SETTINGS },
 	{ "font-size-adjust", CSS_PROP_FONT_SIZE_ADJUST },
 	{ "font-language-override", CSS_PROP_FONT_LANGUAGE_OVERRIDE },
+	{ "font-palette", CSS_PROP_FONT_PALETTE },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
 
@@ -10370,6 +10371,28 @@ values_single(
 			return ENOMEM;
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 1;
+		return 0;
+	}
+
+	/* font-palette: normal, light, dark, or the name of an @font-palette-values rule (two hyphens alone are one). */
+	if (property == CSS_PROP_FONT_PALETTE) {
+		if (count != 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_KEYWORD;
+		if (css_ident_equal(&tokens[0], "normal")) {
+			value->keyword = CSS_FONT_PALETTE_NORMAL;
+			return 0;
+		}
+		if (css_ident_equal(&tokens[0], "light") || css_ident_equal(&tokens[0], "dark")) {
+			value->keyword = css_ident_equal(&tokens[0], "light") ? CSS_FONT_PALETTE_LIGHT : CSS_FONT_PALETTE_DARK;
+			return 0;
+		}
+		if (tokens[0].type != CSS_TOKEN_IDENT || tokens[0].length < 2 || tokens[0].text[0] != '-' || tokens[0].text[1] != '-')
+			return EINVAL;
+		value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		if (value->ident == NULL)
+			return ENOMEM;
+		value->keyword = CSS_FONT_PALETTE_NAMED;
 		return 0;
 	}
 

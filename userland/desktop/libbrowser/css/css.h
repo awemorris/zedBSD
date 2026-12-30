@@ -2610,6 +2610,9 @@ struct css_style {
 	/* font-size-adjust: what of a face it measures (css_font_adjust; none: 0) and the ratio of the font size that measure takes. */
 	int font_adjust_metric;
 	float font_adjust;
+	/* font-palette (css_font_palette), and the name of an @font-palette-values rule when it names one (else NULL). */
+	int font_palette;
+	struct vm_string *font_palette_name;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
@@ -2880,6 +2883,37 @@ enum css_font_adjust {
 	CSS_FONT_ADJUST_CH_WIDTH,
 	CSS_FONT_ADJUST_IC_WIDTH,
 	CSS_FONT_ADJUST_IC_HEIGHT
+};
+
+/* font-palette: normal, a palette for a light or a dark background, or the name of an @font-palette-values rule. */
+enum css_font_palette {
+	CSS_FONT_PALETTE_NORMAL,
+	CSS_FONT_PALETTE_LIGHT,
+	CSS_FONT_PALETTE_DARK,
+	CSS_FONT_PALETTE_NAMED
+};
+
+/* One entry of override-colors: its number, its colour, and where the colour is written in the rule's body. */
+struct css_palette_color {
+	uint32_t entry;
+	/* Straight 0xAARRGGBB. */
+	uint32_t color;
+	size_t start;
+	size_t end;
+};
+
+/* An @font-palette-values rule. */
+struct css_palette_rule {
+	/* An atom, with the two hyphens. */
+	struct vm_string *name;
+	/* The families it names (atoms). */
+	struct vm_string **families;
+	size_t family_count;
+	/* CSS_FONT_PALETTE_NORMAL: base-palette not given; LIGHT, DARK, or NAMED, which means base_index. */
+	int base;
+	uint32_t base_index;
+	struct css_palette_color *colors;
+	size_t color_count;
 };
 
 /* What of a font a font-relative length is measured by. */
@@ -3248,6 +3282,12 @@ int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_uni
  * that drops its rule.  Returns 0, or ENOMEM.
  */
 int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
+/*
+ * Reads an @font-palette-values rule from its prelude and body text into *rule, whose names are atoms of heap and whose
+ * lists are in arena.  *valid is 0 when the name is not one <dashed-ident>; a bad descriptor is only dropped.
+ * Returns 0, or ENOMEM.
+ */
+int css_palette_rule_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct css_palette_rule *rule, int *valid);
 /* Parses an @property rule's prelude and body into its CSSOM descriptors; *valid is 0 when the rule is invalid. Returns 0, or ENOMEM. */
 int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct wb_units *name_out, struct wb_units *syntax_out, int *inherits_out, struct wb_units *initial_out, int *has_initial_out, int *valid_out);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
