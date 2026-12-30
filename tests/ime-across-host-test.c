@@ -86,6 +86,10 @@
 #define WORD_AT_HOME		"\xe5\xae\xb6\xe3\x81\xa7"
 #define KANA_MIYOU		"\xe3\x81\xbf\xe3\x82\x88\xe3\x81\x86"
 #define WORD_SEE		"\xe8\xa6\x8b\xe3\x82\x88\xe3\x81\x86"
+#define SPLIT_AME		"\xe9\x9b\xa8"
+#define SPLIT_AMEKAZE		"\xe9\x9b\xa8\xe9\xa2\xa8"
+#define SPLIT_AME_KAZE		"\xe9\x9b\xa8\x7c\xe9\xa2\xa8"
+#define SPLIT_MARKED		"\xe9\x9b\xa8\xe9\xa2\xa8\x7c\xe3\x80\x81\x7c\xe7\xa7\x8b\x7c\xe7\xa9\xba"
 
 /* The most candidates a case of their order looks at. */
 #define ORDER_MAX		4U
@@ -289,6 +293,9 @@ static void case_everyday_chosen(void);
 static void case_everyday_kept(void);
 static void case_two_clauses(const struct two_clause_case *cases, size_t count, const char *group);
 static void case_helper_chosen(void);
+static void case_split(const char *user_name, const char *letters, const char *expected);
+static void case_split_chosen(void);
+static void join_clauses(const struct ja_core *core, char *out, size_t size);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
 static bool convert_typed(struct ja_core *core, const char *letters);
 static bool choose(struct ja_core *core, const char *written);
@@ -398,6 +405,16 @@ main(
 	/* A helping verb, with the table that lists the particle で. */
 	case_two_clauses(helper_cases, sizeof(helper_cases) / sizeof(helper_cases[0]), "helper");
 	case_helper_chosen();
+
+	/*
+	 * A range of everyday words against one word of the table: taken apart
+	 * unless the table's one word is much cheaper (2000 against 1008 here),
+	 * each range between marks on its own, and as the user last split it.
+	 */
+	case_split("user-split-cheap", "amekaze", SPLIT_AMEKAZE);
+	case_split("user-split-near", "akisora", "\xe7\xa7\x8b|\xe7\xa9\xba");
+	case_split("user-split-marked", "amekaze,akisora", SPLIT_MARKED);
+	case_split_chosen();
 
 	/* The same verb at the start of a sentence is written in its own letters. */
 	case_everyday_alone("user-miyou", "miyou", WORD_SEE);
@@ -981,6 +998,105 @@ case_helper_chosen(void)
 	}
 
 	ja_core_close(&core);
+}
+
+/* The clauses the letters split into, with their chosen writings. */
+static void
+case_split(
+	const char *user_name,
+	const char *letters,
+	const char *expected)
+{
+	static struct ja_core core;
+	char joined[TEST_PATH_MAX];
+	bool ready;
+	int differs;
+
+	ready = open_core(&core, user_name, true);
+	check(ready, "split: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, letters);
+	check(ready, "split: convert");
+	if (ready) {
+		join_clauses(&core, joined, sizeof(joined));
+		differs = strcmp(joined, expected);
+		if (differs != 0)
+			fprintf(stderr, "%s: %s\n", letters, joined);
+		check(differs == 0, "split: the clauses");
+	}
+
+	ja_core_close(&core);
+}
+
+/* A split the user made is taken the next time, however cheap the table's one word is. */
+static void
+case_split_chosen(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	char joined[TEST_PATH_MAX];
+	bool ready;
+	int differs;
+
+	/* Shortens the first clause to its first word, converts it and commits. */
+	ready = open_core(&core, "user-split-chosen", true);
+	check(ready, "split chosen: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "amekaze");
+	check(ready && core.segment_count == 1U, "split chosen: one clause");
+	if (ready) {
+		ja_core_resize_focus(&core, -1);
+		ja_core_resize_focus(&core, -1);
+
+		/* Converts the shortened clause (the space bar) and turns back to the first word's writing. */
+		ja_core_next_candidate(&core, 1);
+		(void)choose(&core, SPLIT_AME);
+		join_clauses(&core, joined, sizeof(joined));
+		differs = strcmp(joined, SPLIT_AME_KAZE);
+		check(differs == 0, "split chosen: taken apart");
+		ime_output_clear(&out);
+		ja_core_commit(&core, &out);
+
+		/* The same letters again. */
+		ready = convert_typed(&core, "amekaze");
+		check(ready, "split chosen: converted again");
+		if (ready) {
+			join_clauses(&core, joined, sizeof(joined));
+			differs = strcmp(joined, SPLIT_AME_KAZE);
+			if (differs != 0)
+				fprintf(stderr, "split chosen: %s\n", joined);
+			check(differs == 0, "split chosen: the split is kept");
+		}
+	}
+
+	ja_core_close(&core);
+}
+
+/* Writes the chosen writings of the clauses with a bar between them; out has room for them. */
+static void
+join_clauses(
+	const struct ja_core *core,
+	char *out,
+	size_t size)
+{
+	const struct ja_segment *segment;
+	size_t length;
+	size_t index;
+	int written;
+
+	/* One clause after another, while they fit. */
+	length = 0;
+	out[0] = '\0';
+	for (index = 0; index < core->segment_count; index++) {
+		segment = &core->segments[index];
+		written = snprintf(out + length, size - length, "%s%s", index == 0U ? "" : "|",
+				   segment->candidates[segment->selected]);
+		if (written < 0 || (size_t)written >= size - length)
+			return;
+		length += (size_t)written;
+	}
 }
 
 /* A word converted alone keeps the dictionary's first writing. */
