@@ -164,6 +164,7 @@ test_userinfo(void)
 	check_kept("https://e.org#a@b", "https://e.org#a@b", "3 an @ in the fragment stays");
 	check_kept("https://e.org/a@b", "https://e.org/a@b", "3 an @ in the path stays");
 	check_kept("file:///home/a@b/x", "file:///home/a@b/x", "3 a file's @ stays");
+	check_kept("http:x?u=http://a@b/", "http:x?u=http://a@b/", "3 an @ with no authority stays");
 }
 
 /* Case 4: long URLs and control bytes are not kept. */
