@@ -20,6 +20,7 @@
 #define GLSL_INTERNAL_H
 
 #include "glsl.h"
+#include "../../portable.h"
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -415,6 +416,9 @@ struct glsl_arena_block;
 struct glsl_arena {
 	struct glsl_arena_block *blocks;
 	jmp_buf *failure;
+
+	/* Why the allocation or the emitter gave up (a text that is never freed), NULL for a lack of memory. */
+	const char *reason;
 };
 
 /*
@@ -763,6 +767,13 @@ struct glsl_function {
 	unsigned visited;
 
 	/*
+	 * In a web page's shader: the levels of calls below the function, and
+	 * the calls one run of it makes once they are inlined.
+	 */
+	unsigned depth;
+	unsigned calls;
+
+	/*
 	 * A subroutine function: the subroutine types it is one of (their
 	 * prototypes), its index among the shader's subroutine functions, and
 	 * the next one, in declaration order (GLSL 4.00).
@@ -1022,6 +1033,16 @@ struct glsl_shader {
 	/* The levels of a web page's shader being read right now. */
 	unsigned nesting;
 
+	/*
+	 * The function whose body the walk of main is in, and how many
+	 * functions it is below main.
+	 */
+	struct glsl_function *walking;
+	unsigned walk_depth;
+
+	/* The tokens the macros' expansions have made. */
+	unsigned expanded;
+
 	/* The info log and the errors reported so far. */
 	struct glsl_text log;
 	unsigned errors;
@@ -1171,6 +1192,12 @@ struct glsl_scope {
 void *glsl_alloc(struct glsl_arena *arena, size_t size);
 void glsl_arena_free(struct glsl_arena *arena);
 char *glsl_strndup(struct glsl_arena *arena, const char *text, size_t length);
+/* arena.c: gives a compile or a link up for a reason its log tells. */
+PORTABLE_NORETURN void glsl_give_up(struct glsl_arena *arena, const char *reason);
+
+/* arena.c: the log of a compile or a link that gave up: the text it has, or a new one with the reason. */
+char *glsl_failure_log(const struct glsl_arena *arena, char *log);
+
 void glsl_text_append(struct glsl_text *text, const char *data, size_t length, jmp_buf *failure);
 void glsl_text_printf(struct glsl_text *text, jmp_buf *failure, const char *format, ...);
 void glsl_text_vprintf(struct glsl_text *text, jmp_buf *failure, const char *format, va_list arguments);
@@ -1193,6 +1220,9 @@ void glsl_webgl_leave(struct glsl_shader *shader);
 void glsl_webgl_node(struct glsl_shader *shader, struct glsl_node *node);
 void glsl_webgl_parts(struct glsl_shader *shader, unsigned parts, unsigned line);
 void glsl_webgl_struct(struct glsl_shader *shader, struct glsl_type *type, unsigned line);
+void glsl_webgl_walk(struct glsl_shader *shader, unsigned line);
+void glsl_webgl_call(struct glsl_shader *shader, struct glsl_function *caller, const struct glsl_function *callee, unsigned line);
+void glsl_webgl_expanded(struct glsl_shader *shader, unsigned line);
 
 /*
  * limits.c: what OpenGL ES 2 lets a shader do in its loops and subscripts
