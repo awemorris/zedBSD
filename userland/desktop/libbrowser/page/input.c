@@ -3569,6 +3569,11 @@ page_paint_scroll_shown(
 	node = page->scroll_shown;
 	if (node == NULL || node->document != document)
 		return 0;
+
+	/* One with scrollbar-width none shows no thumb: the element's own value, or for a frame's document its root element's. */
+	box = node->type == DOM_ELEMENT ? layout_box_of(tree, node) : tree->root;
+	if (box != NULL && box->style != NULL && box->style->scrollbar_width == CSS_SCROLLBAR_NONE)
+		return 0;
 	box = NULL;
 	pin = 0;
 	if (node->type == DOM_ELEMENT) {
