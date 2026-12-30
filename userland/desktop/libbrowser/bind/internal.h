@@ -2405,7 +2405,7 @@ void bind_sockets_release(struct bind_window *window);
 void bind_sockets_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
 int bind_viewport_steps_pending(const struct bind_window *window);
-int bind_viewport_steps(struct bind_window *window);
+int bind_viewport_steps(struct vm_cover cover, struct bind_window *window);
 /* The steps of cookieStore's change events (prelude.c): whether changes wait, firing them, and the end of the window's watch. */
 int bind_cookie_steps_pending(const struct bind_window *window);
 int bind_cookie_steps(struct bind_window *window);
