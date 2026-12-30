@@ -2645,6 +2645,8 @@ void layout_file_release(struct layout_file *file);
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 #define LAYOUT_RANGE_TICK_ROOM	6	/* the room beside a slider's track for its datalist's ticks, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+int layout_control_field_text(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, int *hinted);
+int layout_control_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);

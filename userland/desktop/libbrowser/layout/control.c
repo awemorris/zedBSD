@@ -69,6 +69,9 @@
 /* How many rows on a walk over a list box's live options looks for an option's row (layout_list_row_match). */
 #define LIST_MATCH_AHEAD	64
 
+/* The character a password field shows for each unit of its value. */
+#define CONTROL_PASSWORD_BULLET	0x2022U
+
 /* The character whose advance stands for a character's width: the digit zero, as UTF-16. */
 static const uint16_t control_zero[1] = { 0x30U };
 
@@ -113,6 +116,9 @@ static layout_unit control_characters_width(long count, layout_unit average, lay
 static long control_number_length(const struct dom_element *element);
 static void control_number_parts(const struct vm_string *text, long *whole, long *fraction);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
+static int control_field_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
+static int control_text_field_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
+static int control_select_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
 static int control_datetime_input(const struct dom_element *element);
 static int control_datetime_widest(struct text_system *text, const struct text_font *font, const struct dom_datetime *datetime, int field, layout_unit *width);
 static int control_datetime_width(struct text_system *text, const struct text_font *font, const char *utf8, layout_unit *width);
@@ -259,6 +265,13 @@ layout_control_measure(
 	if (error != ENOENT)
 		return error;
 
+	/* A field sized by its content is as large as what it shows. */
+	if (box->style->field_sizing == CSS_FIELD_SIZING_CONTENT) {
+		error = control_field_measure(tree, box, element, &font, line, ascent);
+		if (error != ENOENT)
+			return error;
+	}
+
 	/*
 	 * A character's width, as Chromium takes it: the font's average width,
 	 * with the room of its widest character past that added once to a field
@@ -400,6 +413,266 @@ layout_control_measure(
 	box->has_baseline = 1;
 
 	/* Succeeded: the control's box is measured. */
+	return 0;
+}
+
+/*
+ * Writes the text a one-line field shows: its value, which holds what an
+ * input method composes, or its placeholder when the value is empty (with
+ * the line breaks left out), as text-transform makes it, with a bullet for
+ * each unit of a password's value.  hinted says that it is the placeholder.
+ */
+int
+layout_control_field_text(
+	const struct layout_box *box,
+	struct dom_element *element,
+	struct layout_shown *shown,
+	int *hinted)
+{
+	struct vm_string *placeholder;
+	struct wb_units value;
+	size_t index;
+	uint16_t unit;
+	int transform;
+	int hint;
+	int error;
+
+	/* The field's value. */
+	hint = 0;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+
+	/* An empty field shows its placeholder, a one-line field leaving the line breaks out. */
+	placeholder = dom_attribute_ascii(element, "placeholder");
+	if (error == 0 && value.length == 0 && placeholder != NULL) {
+		hint = 1;
+		for (index = 0; index < placeholder->length && error == 0; index++) {
+			unit = vm_string_at(placeholder, index);
+			if (unit == 0x0aU || unit == 0x0dU)
+				continue;
+			error = wb_units_append(&value, &unit, 1);
+		}
+	}
+
+	/* The text as its text-transform makes it, the placeholder's by the style rules give it. */
+	*hinted = hint;
+	transform = box->style->text_transform;
+	if (hint && box->placeholder != NULL)
+		transform = box->placeholder->style->text_transform;
+	if (error == 0)
+		error = layout_shown_transform(transform, value.data, value.length, shown);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* A password shows a bullet for each unit. */
+	if (box->control == DOM_CONTROL_PASSWORD && !hint) {
+		for (index = 0; index < shown->text.length; index++)
+			shown->text.data[index] = CONTROL_PASSWORD_BULLET;
+	}
+
+	/* Succeeded: the text is written. */
+	return 0;
+}
+
+/* Appends a textarea's placeholder to shown as it is drawn: each line break one line feed. */
+int
+layout_control_textarea_placeholder(
+	struct dom_element *element,
+	struct wb_units *shown)
+{
+	struct vm_string *placeholder;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Nothing to show without the attribute. */
+	placeholder = dom_attribute_ascii(element, "placeholder");
+	if (placeholder == NULL)
+		return 0;
+
+	/* Each unit, but a line feed whose carriage return has already ended the line. */
+	error = 0;
+	for (index = 0; index < placeholder->length && error == 0; index++) {
+		unit = vm_string_at(placeholder, index);
+		if (unit == 0x0aU && index > 0 && vm_string_at(placeholder, index - 1U) == 0x0dU)
+			continue;
+
+		/* A carriage return ends a line as a line feed does. */
+		if (unit == 0x0dU)
+			unit = 0x0aU;
+
+		/* The unit joins the text. */
+		error = wb_units_append(shown, &unit, 1);
+	}
+
+	/* Reports whether the whole placeholder is written. */
+	return error;
+}
+
+/*
+ * Measures a control whose size is its content's (field-sizing: content): a
+ * text field or a select.  ENOENT for a control that keeps its own size.
+ */
+static int
+control_field_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	const struct text_font *font,
+	layout_unit line,
+	layout_unit ascent)
+{
+	int type;
+
+	/* A select is as large as its chosen option, or as all its rows. */
+	if (box->control == DOM_CONTROL_SELECT)
+		return control_select_measure(tree, box, element, font, line, ascent);
+
+	/* Only the inputs that hold typed text: a date or time input that lost its fields keeps its size. */
+	if (box->control != DOM_CONTROL_TEXT && box->control != DOM_CONTROL_PASSWORD)
+		return ENOENT;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_TEXT && type != DOM_INPUT_SEARCH && type != DOM_INPUT_URL && type != DOM_INPUT_TEL &&
+	    type != DOM_INPUT_EMAIL && type != DOM_INPUT_PASSWORD && type != DOM_INPUT_NUMBER)
+		return ENOENT;
+
+	/* Succeeded: the field is as wide as its text. */
+	return control_text_field_measure(tree, box, element, font, line, ascent);
+}
+
+/*
+ * Sizes a one-line field as wide as the text it shows (a pixel when it shows
+ * none), its text-indent and, for a number or a search field, the room of its
+ * button, and one line tall (swapped in vertical writing modes).
+ */
+static int
+control_text_field_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	const struct text_font *font,
+	layout_unit line,
+	layout_unit ascent)
+{
+	struct layout_shown shown;
+	struct text_font shown_font;
+	const struct css_length *indent;
+	layout_unit width;
+	size_t length;
+	int hinted;
+	int relative;
+	int type;
+	int error;
+
+	/* The text shown, and the font it is drawn in: a placeholder's in its own style's. */
+	layout_shown_init(&shown);
+	error = layout_control_field_text(box, element, &shown, &hinted);
+	shown_font = *font;
+	if (error == 0 && hinted && box->placeholder != NULL)
+		layout_control_font(tree, box->placeholder->style, &shown_font);
+
+	/* Its width. */
+	width = 0;
+	if (error == 0)
+		error = layout_units_width(tree->text, &shown_font, shown.text.data, shown.text.length, &width);
+	length = shown.text.length;
+	layout_shown_release(&shown);
+	if (error != 0)
+		return error;
+
+	/* A field that shows nothing is a pixel wide. */
+	if (length == 0)
+		width = layout_from_px(box->style->zoom_eff);
+
+	/* The indent before it; a percentage has no basis while the content is measured. */
+	indent = &box->style->text_indent;
+	relative = css_length_relative(indent);
+	if (!relative)
+		width += layout_from_px(indent->value);
+
+	/* The spin button of a number field, or a search field's cancel button. */
+	type = dom_input_type(element);
+	if (type == DOM_INPUT_NUMBER || type == DOM_INPUT_SEARCH)
+		width += layout_from_px((float)CONTROL_SPIN_BUTTON * box->style->zoom_eff);
+	if (width < 0)
+		width = 0;
+
+	/* One line across the field's inline axis. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		box->natural_width = line;
+		box->natural_height = width;
+	} else {
+		box->natural_width = width;
+		box->natural_height = line;
+	}
+	box->control_baseline = ascent;
+	box->has_baseline = 1;
+
+	/* Succeeded: the field is measured. */
+	return 0;
+}
+
+/*
+ * Sizes a select by its content: a drop-down as wide as the option it shows
+ * and the room around it, a list box as tall as all its rows.
+ */
+static int
+control_select_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	const struct text_font *font,
+	layout_unit line,
+	layout_unit ascent)
+{
+	struct dom_element *option;
+	struct wb_units label;
+	struct layout_shown shown;
+	layout_unit width;
+	layout_unit start;
+	layout_unit end;
+	long rows;
+	int error;
+
+	/* A list box is as wide as ever, and shows every row (an optgroup's label is one), whatever its size says. */
+	rows = dom_select_list_rows(element);
+	if (rows > 0) {
+		if (box->list_rows == NULL)
+			return ENOENT;
+		box->natural_width = box->list_rows->widest + layout_from_px((float)CONTROL_SCROLLBAR * box->style->zoom_eff);
+		box->natural_height = (layout_unit)box->list_rows->count * box->list_rows->item;
+		box->has_baseline = 0;
+		return 0;
+	}
+
+	/* The chosen option's label, the one the box shows. */
+	wb_units_init(&label);
+	layout_shown_init(&shown);
+	option = dom_select_chosen(element);
+	error = 0;
+	if (option != NULL)
+		error = dom_option_text(option, &label);
+	if (error == 0)
+		error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
+	width = 0;
+	if (error == 0)
+		error = layout_units_width(tree->text, font, shown.text.data, shown.text.length, &width);
+	layout_shown_release(&shown);
+	wb_units_release(&label);
+	if (error != 0)
+		return error;
+
+	/* The label (in whole pixels) and the room around it, one line tall. */
+	layout_control_select_inset(box->style, &start, &end);
+	if (width < 0)
+		width = 0;
+	box->natural_width = (width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT + start + end;
+	box->natural_height = line + 2 * control_select_padding(box->style);
+	box->control_baseline = ascent + control_select_padding(box->style);
+	box->has_baseline = 1;
+
+	/* Succeeded: the select is measured. */
 	return 0;
 }
 
