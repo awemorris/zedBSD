@@ -148,6 +148,9 @@ static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, co
 static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *prelude_view_target(struct vm_realm *realm, const vm_value *args, unsigned count, int *error);
+static int prelude_plan_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_plan_take(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_drop_refresh(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_refresh_dropped(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -883,6 +886,9 @@ prelude_navigate_top(
 	/* The request, which the program takes (bind_take_navigation). */
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "navigate: %.200s\n", copy);
+	/* A submission planned before this one is dropped by it. */
+	window->navigation_serial++;
+	window->planned_form = 0;
 	free(window->top_navigation_rules);
 	window->top_navigation_rules = rules;
 	free(window->top_navigation);
@@ -1026,7 +1032,36 @@ int
 bind_navigation_pending(
 	const struct bind_window *window)
 {
-	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0);
+	int planned;
+
+	/* A form's submission waits for its task as a navigation does. */
+	if (window == NULL)
+		return 0;
+	planned = bind_submission_planned(window);
+	return window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0 || planned;
+}
+
+/* Tells whether a form's submission is planned for a window: one whose task will still run. */
+int
+bind_submission_planned(
+	const struct bind_window *window)
+{
+	const struct bind_window *walk;
+
+	/* Nothing was planned, or a navigation since dropped it. */
+	if (window->planned_form == 0)
+		return 0;
+	if (window->host.windows == NULL)
+		return 1;
+
+	/* The task is the form's window's: it runs while that window is among the live ones. */
+	for (walk = *window->host.windows; walk != NULL; walk = walk->list_next) {
+		if (walk == window->planned_from)
+			return !walk->detached;
+	}
+
+	/* The form's window went, and its task with it. */
+	return 0;
 }
 
 /* Gives a window the number of entries of the session history before and after its document. */
@@ -1826,7 +1861,76 @@ prelude_stop_loading(
 	return status;
 }
 
-/* loadEnded(): whether the window's load event has finished (a navigation before that replaces the current entry). */
+/*
+ * planForm(w): a form's submission is planned for the window w, in place of one planned before; its task carries it
+ * out only while it is still the planned one (planTake).  Gives its number (0: w is no live window).
+ */
+static int
+prelude_plan_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a live window is planned for. */
+	*result = vm_value_number(0.0);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->detached)
+		return 0;
+
+	/* A number no earlier plan of the window had (0 stands for none). */
+	target->navigation_serial++;
+	if (target->navigation_serial == 0)
+		target->navigation_serial = 1;
+	target->planned_form = target->navigation_serial;
+	target->planned_from = bind_window_of(realm);
+
+	/* Succeeded: the submission is the window's next navigation. */
+	*result = vm_value_number((double)target->planned_form);
+	return 0;
+}
+
+/* planTake(w, n): whether the submission numbered n is still the one planned for the window w; it is taken if so. */
+static int
+prelude_plan_take(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	double number;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window and the number. */
+	*result = vm_value_boolean(0);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	error = vm_to_number(realm, js_argument(args, count, 1), &number);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->planned_form == 0 || (double)target->planned_form != number)
+		return 0;
+
+	/* Succeeded: its task carries it out now. */
+	target->planned_form = 0;
+	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/* loadEnded(): whether the window's load and its first pageshow have finished (a navigation before that replaces the current entry). */
 static int
 prelude_load_ended(
 	struct vm_realm *realm,
@@ -1843,7 +1947,7 @@ prelude_load_ended(
 
 	/* The window's flag. */
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->load_ended);
+	*result = vm_value_boolean(window->load_ended && !window->in_pageshow);
 	return 0;
 }
 
@@ -15478,6 +15582,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "canOpenWindow", 0, prelude_can_open_window, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "canOpenWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "planForm", 1, prelude_plan_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "planForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "planTake", 2, prelude_plan_take, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "planTake", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)

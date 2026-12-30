@@ -897,6 +897,11 @@ bind_frame_navigate(
 			return ENOMEM;
 		}
 	}
+	/* A submission planned before this navigation is dropped by it. */
+	window->navigation_serial++;
+	window->planned_form = 0;
+
+	/* The frame's element takes it, for its next scan. */
 	bind_frame_source_take(window->frame);
 	window->frame->child_navigation = string;
 	dom_node_barrier(&window->frame->node, string);
