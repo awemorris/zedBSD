@@ -94,6 +94,11 @@ main(
 	check("mpeg has two", count == 2);
 	check("music first for mpeg", count > 0 && offer_is(&ways[0], "Music", path));
 
+	/* And a FLAC one. */
+	count = ow_offers("audio/flac", ways, OW_WAYS);
+	check("flac has two", count == 2);
+	check("music first for flac", count > 0 && offer_is(&ways[0], "Music", path));
+
 	/* A short list keeps to its room. */
 	count = ow_offers("application/x-test", ways, 2);
 	check("capacity", count == 2);
