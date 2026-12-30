@@ -206,6 +206,10 @@ void
 sessiond_confirm_stop(
 	struct sessiond_confirm *confirm)
 {
+	/* A change cut off while passkey made it is recorded, as nobody hears how it went. */
+	if (confirm->state == SESSIOND_CONFIRM_RUNNING)
+		confirm_record(confirm, "cut off by the end of the session, may have been made");
+
 	/* passkey is killed, and nothing secret or half read is left. */
 	sessiond_exchange_stop(&confirm->exchange);
 	confirm_end(confirm);
