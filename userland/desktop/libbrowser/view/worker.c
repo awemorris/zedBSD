@@ -595,13 +595,12 @@ view_workers_working(
 
 /*
  * Tells whether every worker of a page rests, so that the page may be put
- * away, and when freeze is not zero and they do puts them all away with it.
+ * away, and when they all do puts them all away with it.
  */
 int
 view_workers_rest(
 	struct view_workers *workers,
-	uint64_t top,
-	int freeze)
+	uint64_t top)
 {
 	struct view_worker *worker;
 	uint64_t now;
@@ -635,11 +634,11 @@ view_workers_rest(
 			rests = 0;
 	}
 
-	/* Freezes them when asked and all rest, and lets each lock go. */
+	/* Freezes them when all rest, and lets each lock go. */
 	now = wb_os_monotonic_ns();
 	for (index = 0; index < locked; index++) {
 		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
-		if (rests && freeze && worker->top == top && !worker->frozen) {
+		if (rests && worker->top == top && !worker->frozen) {
 			worker->frozen = 1;
 			worker->frozen_ns = now;
 		}
