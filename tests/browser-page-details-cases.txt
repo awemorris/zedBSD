@@ -151,3 +151,16 @@ t(i, o.map(function (x) { return o.filter(function (y) { return y < x }).length 
 = e 0 1 2 3 4 5 6 7 8
 = f 5 4 3 1 2 0
 = true
+@@ table-rowspan
+<style>table{border-spacing:0}td{padding:0;width:20px;height:10px}</style>
+<table id=a><thead><tr><td rowspan=2>a<td>b</thead><tbody><tr><td id=a1>c<td>d</tbody></table>
+<table id=b><tr><td rowspan=0 id=b0><td><tr><td id=b1><tr><td id=b2></table>
+<table id=c><tr><td><td rowspan=2 id=c0><tr><td colspan=2 id=c1><td id=c2></table>
+<table id=d style="border-collapse:collapse"><tr><td rowspan=70000 id=d0><td><tr><td id=d1></table>
+<script>function at(t,c){t=$(t).getBoundingClientRect();c=$(c).getBoundingClientRect();return [c.left-t.left,c.width,(c.top-t.top)/(c.height||1)].join()}
+t($('a').offsetWidth, at('a','a1').split(',')[0]); t(at('b','b0'), at('b','b1'), at('b','b2'), $('b').offsetHeight==$('b0').offsetHeight);
+t(at('c','c0'), at('c','c1'), at('c','c2'), $('c').offsetWidth); t($('d').offsetHeight==$('d0').offsetHeight, at('d','d1'))</script>
+= 40 0
+= 0,20,0 20,20,1 20,20,2 true
+= 20,20,0 0,40,1 40,20,1 60
+= true 20,20,1

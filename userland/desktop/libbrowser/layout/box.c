@@ -8322,7 +8322,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -8334,12 +8334,12 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span"));
+		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	return error;
 }
 
