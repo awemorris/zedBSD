@@ -1511,6 +1511,14 @@ A record holds at most 1024 different parts, 8 MiB of them and 64 MiB of the
 pictures they are of. A part counts nothing against what a frame sends, as the
 GPU keeps it.
 
+A drawing under a `globalCompositeOperation` other than source-over, or with a
+shadow, is made into a picture of its own and laid on the canvas's pixels
+(`canvas/canvas-mode.c`), so a record is settled into pixels before it. With a
+shadow the picture's window is wider than the canvas: it reaches what casts its
+shadow onto the pixels the clip leaves. The shadow is the picture's alpha
+blurred and moved, in the shadow's color (`canvas/canvas-shadow.c`), laid by
+the same mode before the drawing itself.
+
 ## libbrowser: drawing the page on the GPU
 
 The renderer (`userland/desktop/libbrowser/paint/vulkan.c`) draws the page's
