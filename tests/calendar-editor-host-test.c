@@ -13,8 +13,10 @@
  * zone across a clock change, the errors and the keys, narrow windows, and a
  * write that fails when a series is parted.  An account's events are opened
  * as the window hands them over, and what the editor asks of the feed is
- * checked, with the feed's answers given by the test.  libkeiland's ui.c is
- * included so that the test finds a widget's place.
+ * checked, with the feed's answers given by the test.  What is asked before
+ * others are told, and what does not carry over to a new repeat, is checked
+ * from a table and on the question page.  libkeiland's ui.c is included so
+ * that the test finds a widget's place.
  *
  *     calendar-editor-host-test FONT FALLBACK PREFIX FOLDER
  *
@@ -26,6 +28,7 @@
 
 #include "userland/desktop/libkeiland/ui/ui.c"
 
+#include "userland/desktop/calendar/ask.h"
 #include "userland/desktop/calendar/calendar.h"
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/calendar/core/ical.h"
@@ -50,6 +53,23 @@
 /* The key codes of Tab, Esc and A. */
 #define TEST_KEY_TAB	15U
 #define TEST_KEY_A	30U
+
+/* The turn the guest of one turn is asked to. */
+#define TEST_GUEST_TURN		"20261015T100000"
+
+/* The meetings the table of questions is over. */
+#define TEST_MEETING_HOST	0
+#define TEST_MEETING_INVITED	1
+#define TEST_MEETING_SHARED	2
+#define TEST_MEETING_NONE	3
+#define TEST_MEETING_GUEST	4
+#define TEST_MEETINGS		5
+
+/* What is done to a meeting in the table. */
+#define TEST_DO_CHANGE		0
+#define TEST_DO_ALARM		1
+#define TEST_DO_REMOVE		2
+#define TEST_DOINGS		3
 
 /* The weekly event of an account, on Thursdays. */
 #define TEST_ACCOUNT_SERIES	"DTSTART;TZID=Asia/Tokyo:20261001T100000\r\nDTEND;TZID=Asia/Tokyo:20261001T110000\r\nRRULE:FREQ=WEEKLY;BYDAY=TH\r\nSUMMARY:Standup\r\nLOCATION:Room\r\nDESCRIPTION:Daily notes\r\n"
@@ -97,6 +117,9 @@ static void test_case_errors(void);
 static void test_case_narrow(void);
 static void test_case_parted(void);
 static void test_case_account(void);
+static void test_case_tell(void);
+static struct ce_group *test_meeting(int meeting);
+static void test_person(struct ce_event *event, const char *name, const char *mail, int self, int host);
 static void test_account_open_case(void);
 static void test_account_can(void);
 static void test_account_errors(void);
@@ -162,6 +185,7 @@ main(
 	test_case_narrow();
 	test_case_parted();
 	test_case_account();
+	test_case_tell();
 
 	printf("calendar-editor-host-test: %s\n", test_failures == 0 ? "PASS" : "FAIL");
 	return test_failures == 0 ? 0 : 1;
@@ -1377,4 +1401,162 @@ test_account_calendars(
 	if (part == NULL)
 		exit(2);
 	cal_model_join(part);
+}
+
+/* What is asked of each meeting, for each thing done to it and each reach, against a table written by hand. */
+static void
+test_case_tell(
+	void)
+{
+	/* For each meeting and thing done: what, the people, and quiet for this turn only, later and all. */
+	static const struct {
+		unsigned what;
+		size_t people;
+		int quiet[3];
+	} expected[TEST_MEETINGS][TEST_DOINGS] = {
+		/* One's own meeting with two others. */
+		{ { CAL_TELL_CHANGE, 2U, { 0, 0, 0 } }, { CAL_TELL_ALARM, 2U, { 0, 0, 0 } }, { CAL_TELL_CANCEL, 2U, { 0, 0, 0 } } },
+		/* An invitation that may be removed without telling. */
+		{ { CAL_TELL_CHANGE, 2U, { 0, 0, 0 } }, { CAL_TELL_ALARM, 2U, { 0, 0, 0 } }, { CAL_TELL_DECLINE, 2U, { 1, 1, 1 } } },
+		/* Another's meeting others may change; only the series can be removed quietly. */
+		{ { CAL_TELL_CHANGE, 1U, { 0, 0, 0 } }, { CAL_TELL_ALARM, 1U, { 0, 0, 0 } }, { CAL_TELL_DECLINE, 1U, { 0, 1, 1 } } },
+		/* Nobody else. */
+		{ { CAL_TELL_NONE, 0U, { 0, 0, 0 } }, { CAL_TELL_NONE, 0U, { 0, 0, 0 } }, { CAL_TELL_NONE, 0U, { 0, 0, 0 } } },
+		/* One's own series with a guest on one turn. */
+		{ { CAL_TELL_CHANGE, 1U, { 0, 0, 0 } }, { CAL_TELL_ALARM, 1U, { 0, 0, 0 } }, { CAL_TELL_CANCEL, 1U, { 0, 0, 0 } } },
+	};
+	static const unsigned reaches[3] = { CE_REACH_ONE, CE_REACH_LATER, CE_REACH_ALL };
+	struct cal_tell tell;
+	struct ce_group *group;
+	const char *turn;
+	char name[48];
+	unsigned fields;
+	int meeting;
+	int doing;
+	int reach;
+	int good;
+
+	/* Every case of the table. */
+	for (meeting = 0; meeting < TEST_MEETINGS; meeting++) {
+		group = test_meeting(meeting);
+		turn = TEST_GUEST_TURN;
+		for (doing = 0; doing < TEST_DOINGS; doing++) {
+			fields = CE_F_TITLE | CE_F_ALARMS;
+			if (doing == TEST_DO_ALARM)
+				fields = CE_F_ALARMS;
+			if (doing == TEST_DO_REMOVE)
+				fields = 0U;
+			for (reach = 0; reach < 3; reach++) {
+				memset(&tell, 0xff, sizeof(tell));
+				cal_tell_of(group, reaches[reach], turn, doing == TEST_DO_REMOVE, fields, &tell);
+				good = tell.what == expected[meeting][doing].what && tell.people == expected[meeting][doing].people && tell.quiet == expected[meeting][doing].quiet[reach];
+				(void)snprintf(name, sizeof(name), "tell-%d-%d-%d", meeting, doing, reach);
+				test_expect(name, good);
+			}
+		}
+		ce_group_free(group);
+	}
+
+	/* A turn without the guest is told to nobody. */
+	group = test_meeting(TEST_MEETING_GUEST);
+	cal_tell_of(group, CE_REACH_ONE, "20261008T100000", 1, 0U, &tell);
+	test_expect("tell-guest-other-turn", tell.what == CAL_TELL_NONE && tell.people == 0U);
+	ce_group_free(group);
+
+	/* People without an address are not counted; an address in both letters counts once. */
+	group = test_meeting(TEST_MEETING_HOST);
+	free(group->master->people[1].mail);
+	group->master->people[1].mail = NULL;
+	free(group->master->people[2].mail);
+	group->master->people[2].mail = NULL;
+	cal_tell_of(group, CE_REACH_ALL, "", 0, CE_F_TITLE, &tell);
+	test_expect("tell-no-address", tell.what == CAL_TELL_CHANGE && tell.people == 0U);
+	test_person(group->master, "Ann", "ann@example.com", 0, 0);
+	test_person(group->master, "Ann", "ANN@example.com", 0, 0);
+	cal_tell_of(group, CE_REACH_ALL, "", 0, CE_F_TITLE, &tell);
+	test_expect("tell-address-once", tell.people == 1U);
+	ce_group_free(group);
+}
+
+/* A series of an account as the table's meetings are. */
+static struct ce_group *
+test_meeting(
+	int meeting)
+{
+	struct ce_group *group;
+	struct ce_event *master;
+	struct ce_event *change;
+	unsigned marks;
+
+	group = ce_group_new();
+	if (group == NULL)
+		exit(2);
+	master = group->master;
+	marks = CE_TELLS_CHANGE | CE_TELLS_DELETE | CE_TELLS_ALARM;
+	master->can = CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM;
+	switch (meeting) {
+	case TEST_MEETING_HOST:
+		test_person(master, "Me", "me@example.com", 1, 1);
+		test_person(master, "Ann", "ann@example.com", 0, 0);
+		test_person(master, "Bob", "bob@example.com", 0, 0);
+		master->answer = CE_ANSWER_HOST;
+		master->marks = marks;
+		break;
+	case TEST_MEETING_INVITED:
+		test_person(master, "Ann", "ann@example.com", 0, 1);
+		test_person(master, "Me", "me@example.com", 1, 0);
+		test_person(master, "Bob", "bob@example.com", 0, 0);
+		master->answer = CE_ANSWER_YES;
+		master->marks = marks;
+		master->can = CE_CAN_ANSWER | CE_CAN_ALARM | CE_CAN_DELETE | CE_CAN_QUIET | CE_CAN_QUIET_ONE;
+		break;
+	case TEST_MEETING_SHARED:
+		test_person(master, "Ann", "ann@example.com", 0, 1);
+		test_person(master, "Me", "me@example.com", 1, 0);
+		master->marks = marks;
+		master->can |= CE_CAN_QUIET;
+		break;
+	case TEST_MEETING_GUEST:
+		group->changes = calloc(1U, sizeof(*group->changes));
+		change = ce_event_new();
+		if (group->changes == NULL || change == NULL)
+			exit(2);
+		group->changes[0] = change;
+		group->change_count = 1U;
+		(void)snprintf(change->original, sizeof(change->original), "%s", TEST_GUEST_TURN);
+		test_person(change, "Me", "me@example.com", 1, 1);
+		test_person(change, "Carl", "carl@example.com", 0, 0);
+		change->marks = marks;
+		change->can = master->can;
+		break;
+	default:
+		break;
+	}
+
+	return group;
+}
+
+/* Adds a person to an event. */
+static void
+test_person(
+	struct ce_event *event,
+	const char *name,
+	const char *mail,
+	int self,
+	int host)
+{
+	struct ce_person *people;
+	struct ce_person *person;
+
+	people = realloc(event->people, (event->person_count + 1U) * sizeof(*people));
+	if (people == NULL)
+		exit(2);
+	event->people = people;
+	person = &people[event->person_count];
+	memset(person, 0, sizeof(*person));
+	person->name = strdup(name);
+	person->mail = strdup(mail);
+	person->self = self;
+	person->host = host;
+	event->person_count++;
 }
