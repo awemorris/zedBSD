@@ -136,3 +136,4 @@ msg	Keep Both	两者都保留
 msg	Skip	跳过
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	正在从云端获取…
+msg	There is no app to open "{1}".	没有可打开“{1}”的应用。

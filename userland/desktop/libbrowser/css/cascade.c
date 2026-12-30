@@ -1470,7 +1470,7 @@ struct cascade_svg_hint {
 static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
 	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-style", 0), CASCADE_SVG_HINT("font-family", 0),
-	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
+	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("pointer-events", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("stroke-dashoffset", 0), CASCADE_SVG_HINT("stroke-dasharray", 0),
 	CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("clip-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),

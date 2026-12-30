@@ -389,8 +389,8 @@ static int prelude_integrity_matches(struct vm_realm *realm, vm_value this_value
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
 /* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse; a TypeError when either is not a string. */
-static int
-prelude_parse_url(
+int
+bind_prelude_parse_url(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -15715,7 +15715,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
+		status = js_builtin_function(realm, "parseURL", 2, bind_prelude_parse_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "parseURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

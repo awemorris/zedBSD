@@ -27,6 +27,10 @@ static int protocol_decode(const unsigned char *header, struct pdfp_message *mes
 static int protocol_check_header(const unsigned char *header, const struct pdfp_message *message);
 static int protocol_check_opened(const struct pdfp_message *message);
 static int protocol_check_tile_reply(const struct pdfp_message *message);
+static int protocol_check_links_reply(const struct pdfp_message *message);
+static int protocol_check_text_reply(const struct pdfp_message *message);
+static int protocol_check_page(const struct pdfp_message *message);
+static int protocol_box_valid(float left, float top, float right, float bottom);
 static int protocol_check_open(const struct pdfp_message *message);
 static int protocol_check_range(const struct pdfp_message *message);
 static int protocol_check_tile(const struct pdfp_message *message);
@@ -81,6 +85,21 @@ pdfp_encode(
 		protocol_put32(header + 32, message->slot);
 		protocol_put32(header + 36, message->page);
 		break;
+	case PDFP_LINKS:
+	case PDFP_TEXT:
+		protocol_put32(header + 20, message->page);
+		break;
+	case PDFP_LINKS_REPLY:
+		protocol_put32(header + 20, message->status);
+		protocol_put32(header + 24, message->page);
+		protocol_put32(header + 28, message->count);
+		protocol_put32(header + 32, message->uris_length);
+		break;
+	case PDFP_TEXT_REPLY:
+		protocol_put32(header + 20, message->status);
+		protocol_put32(header + 24, message->page);
+		protocol_put32(header + 28, message->count);
+		break;
 	default:
 		break;
 	}
@@ -93,11 +112,15 @@ uint32_t
 pdfp_payload_length(
 	const struct pdfp_message *message)
 {
-	/* An OPEN carries the password, a SIZES answer its entries, the rest nothing. */
+	/* An OPEN carries the password, SIZES, LINKS and TEXT answers their entries, the rest nothing. */
 	if (message->kind == PDFP_OPEN)
 		return message->password_length;
 	if (message->kind == PDFP_SIZES_REPLY)
 		return message->count * PDFP_SIZES_ENTRY;
+	if (message->kind == PDFP_LINKS_REPLY)
+		return message->count * PDFP_LINK_ENTRY + message->uris_length;
+	if (message->kind == PDFP_TEXT_REPLY)
+		return message->count * PDFP_CHARACTER_ENTRY;
 	return 0;
 }
 
@@ -126,6 +149,10 @@ pdfp_decode_request(
 		break;
 	case PDFP_TILE:
 		error = protocol_check_tile(message);
+		break;
+	case PDFP_LINKS:
+	case PDFP_TEXT:
+		error = protocol_check_page(message);
 		break;
 	default:
 		error = -1;
@@ -170,6 +197,12 @@ pdfp_decode_reply(
 		break;
 	case PDFP_TILE_REPLY:
 		error = protocol_check_tile_reply(message);
+		break;
+	case PDFP_LINKS_REPLY:
+		error = protocol_check_links_reply(message);
+		break;
+	case PDFP_TEXT_REPLY:
+		error = protocol_check_text_reply(message);
 		break;
 	default:
 		error = -1;
@@ -240,6 +273,14 @@ pdfp_reply_matches(
 		if (reply->page != request->page || reply->slot != request->slot)
 			return 0;
 		return 1;
+	case PDFP_LINKS:
+		if (reply->kind != PDFP_LINKS_REPLY || reply->page != request->page)
+			return 0;
+		return 1;
+	case PDFP_TEXT:
+		if (reply->kind != PDFP_TEXT_REPLY || reply->page != request->page)
+			return 0;
+		return 1;
 	default:
 		return 0;
 	}
@@ -287,6 +328,150 @@ pdfp_size_decode(
 	/* The width, then the height. */
 	*width = protocol_get_float(entry);
 	*height = protocol_get_float(entry + 4);
+}
+
+/*
+ * Writes one entry of a LINKS answer.
+ */
+void
+pdfp_link_encode(
+	unsigned char entry[PDFP_LINK_ENTRY],
+	const struct pdfp_link *link)
+{
+	/* The place, then what it goes to. */
+	protocol_put_float(entry, link->left);
+	protocol_put_float(entry + 4, link->top);
+	protocol_put_float(entry + 8, link->right);
+	protocol_put_float(entry + 12, link->bottom);
+	protocol_put32(entry + 16, link->kind);
+	protocol_put32(entry + 20, link->value);
+	protocol_put32(entry + 24, link->length);
+	protocol_put_float(entry + 28, link->page_top);
+}
+
+/*
+ * Reads one entry of a LINKS answer.
+ */
+void
+pdfp_link_decode(
+	const unsigned char entry[PDFP_LINK_ENTRY],
+	struct pdfp_link *link)
+{
+	/* The place, then what it goes to. */
+	link->left = protocol_get_float(entry);
+	link->top = protocol_get_float(entry + 4);
+	link->right = protocol_get_float(entry + 8);
+	link->bottom = protocol_get_float(entry + 12);
+	link->kind = protocol_get32(entry + 16);
+	link->value = protocol_get32(entry + 20);
+	link->length = protocol_get32(entry + 24);
+	link->page_top = protocol_get_float(entry + 28);
+}
+
+/*
+ * Reports whether a link as read is usable.
+ */
+int
+pdfp_link_valid(
+	const struct pdfp_link *link,
+	uint32_t uris_length,
+	uint32_t page_count)
+{
+	uint64_t end;
+	int valid;
+
+	/* A box with room inside it, on a page of a size a page can have. */
+	valid = protocol_box_valid(link->left, link->top, link->right, link->bottom);
+	if (!valid)
+		return 0;
+	if (!(link->left < link->right && link->top < link->bottom))
+		return 0;
+
+	/* A URI is within the URIs; the sum is made in 64 bits. */
+	if (link->kind == PDFP_LINK_URI) {
+		end = (uint64_t)link->value + (uint64_t)link->length;
+		if (link->length == 0U || link->length > PDFP_URI_MAX || end > (uint64_t)uris_length)
+			return 0;
+		if (!(link->page_top == 0.0f))
+			return 0;
+		return 1;
+	}
+
+	/* A page of the document, and a place on it or none. */
+	if (link->kind != PDFP_LINK_PAGE)
+		return 0;
+	if (link->value >= page_count || link->length != 0U)
+		return 0;
+	if (link->page_top == -1.0f)
+		return 1;
+	if (!(link->page_top >= 0.0f && link->page_top <= PDFP_SIDE_MAX))
+		return 0;
+	return 1;
+}
+
+/*
+ * Writes one entry of a TEXT answer.
+ */
+void
+pdfp_character_encode(
+	unsigned char entry[PDFP_CHARACTER_ENTRY],
+	const struct pdfp_character *character)
+{
+	uint32_t word;
+
+	/* The code with the line's end in the top bit, then the box. */
+	word = character->character & 0x7fffffffU;
+	if (character->line_end != 0U)
+		word |= 0x80000000U;
+	protocol_put32(entry, word);
+	protocol_put_float(entry + 4, character->left);
+	protocol_put_float(entry + 8, character->top);
+	protocol_put_float(entry + 12, character->right);
+	protocol_put_float(entry + 16, character->bottom);
+}
+
+/*
+ * Reads one entry of a TEXT answer.
+ */
+void
+pdfp_character_decode(
+	const unsigned char entry[PDFP_CHARACTER_ENTRY],
+	struct pdfp_character *character)
+{
+	uint32_t word;
+
+	/* A bit the code cannot have stays in it, so that the check refuses it. */
+	word = protocol_get32(entry);
+	character->character = word & 0x7fffffffU;
+	character->line_end = word >> 31;
+	character->left = protocol_get_float(entry + 4);
+	character->top = protocol_get_float(entry + 8);
+	character->right = protocol_get_float(entry + 12);
+	character->bottom = protocol_get_float(entry + 16);
+}
+
+/*
+ * Reports whether a character as read is usable.
+ */
+int
+pdfp_character_valid(
+	const struct pdfp_character *character)
+{
+	int valid;
+
+	/* A code point, not half of a surrogate pair. */
+	if (character->character == 0U || character->character > 0x10ffffU)
+		return 0;
+	if (character->character >= 0xd800U && character->character <= 0xdfffU)
+		return 0;
+
+	/* A box on a page, which may be empty. */
+	valid = protocol_box_valid(character->left, character->top, character->right, character->bottom);
+	if (!valid)
+		return 0;
+	if (!(character->left <= character->right && character->top <= character->bottom))
+		return 0;
+	return 1;
 }
 
 /* Writes 32 bits, the low byte first. */
@@ -404,6 +589,21 @@ protocol_decode(
 		message->slot = protocol_get32(header + 32);
 		message->page = protocol_get32(header + 36);
 		break;
+	case PDFP_LINKS:
+	case PDFP_TEXT:
+		message->page = protocol_get32(header + 20);
+		break;
+	case PDFP_LINKS_REPLY:
+		message->status = protocol_get32(header + 20);
+		message->page = protocol_get32(header + 24);
+		message->count = protocol_get32(header + 28);
+		message->uris_length = protocol_get32(header + 32);
+		break;
+	case PDFP_TEXT_REPLY:
+		message->status = protocol_get32(header + 20);
+		message->page = protocol_get32(header + 24);
+		message->count = protocol_get32(header + 28);
+		break;
 	default:
 		break;
 	}
@@ -515,4 +715,79 @@ protocol_check_tile(
 	if (!(message->scale >= PDFP_SCALE_MIN && message->scale <= PDFP_SCALE_MAX))
 		return -1;
 	return 0;
+}
+
+/* Checks the page a LINKS or a TEXT names. */
+static int
+protocol_check_page(
+	const struct pdfp_message *message)
+{
+	/* A page a document can have. */
+	if (message->page >= PDFP_PAGES_MAX)
+		return -1;
+	return 0;
+}
+
+/* Checks a LINKS_REPLY's status, page, count and URIs; the counts are checked before any length is made of them. */
+static int
+protocol_check_links_reply(
+	const struct pdfp_message *message)
+{
+	/* A status of this version that an open document can give, and a page there can be. */
+	if (message->status > PDFP_UNSUPPORTED || message->status == PDFP_PASSWORD)
+		return -1;
+	if (message->page >= PDFP_PAGES_MAX)
+		return -1;
+
+	/* A page that was not read says nothing. */
+	if (message->status != PDFP_OK && (message->count != 0U || message->uris_length != 0U))
+		return -1;
+
+	/* No more links or URIs than one answer has, and no URI without a link. */
+	if (message->count > PDFP_LINKS_MAX || message->uris_length > PDFP_URIS_MAX)
+		return -1;
+	if (message->count == 0U && message->uris_length != 0U)
+		return -1;
+	return 0;
+}
+
+/* Checks a TEXT_REPLY's status, page and count. */
+static int
+protocol_check_text_reply(
+	const struct pdfp_message *message)
+{
+	/* A status of this version that an open document can give, and a page there can be. */
+	if (message->status > PDFP_UNSUPPORTED || message->status == PDFP_PASSWORD)
+		return -1;
+	if (message->page >= PDFP_PAGES_MAX)
+		return -1;
+
+	/* A page that was not read says nothing. */
+	if (message->status != PDFP_OK && message->count != 0U)
+		return -1;
+
+	/* No more characters than one answer has. */
+	if (message->count > PDFP_CHARACTERS_MAX)
+		return -1;
+	return 0;
+}
+
+/* Whether a box's four numbers are places a page can have; written so that a value that is not a number fails. */
+static int
+protocol_box_valid(
+	float left,
+	float top,
+	float right,
+	float bottom)
+{
+	/* Each side within a page's largest size. */
+	if (!(left >= 0.0f && left <= PDFP_SIDE_MAX))
+		return 0;
+	if (!(top >= 0.0f && top <= PDFP_SIDE_MAX))
+		return 0;
+	if (!(right >= 0.0f && right <= PDFP_SIDE_MAX))
+		return 0;
+	if (!(bottom >= 0.0f && bottom <= PDFP_SIDE_MAX))
+		return 0;
+	return 1;
 }

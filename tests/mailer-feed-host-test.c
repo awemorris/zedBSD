@@ -1674,7 +1674,7 @@ window_service(
 	window_look();
 	CHECK(window_has("Choose the mail you use."));
 	CHECK(!window_has("Cancel"));
-	CHECK(window_has("The others sign in on the Cloud page of Settings. The account then appears here."));
+	CHECK(window_has("The others sign in under Online Accounts in Settings. The account then appears here."));
 
 	window_click("Outlook.com", 5);
 	window_for(300);
@@ -1833,7 +1833,7 @@ window_stays(
 	window_for(300);
 	window_look();
 	CHECK(window_has("Settings could not be opened."));
-	CHECK(window_has("The others sign in on the Cloud page of Settings. The account then appears here."));
+	CHECK(window_has("The others sign in under Online Accounts in Settings. The account then appears here."));
 	CHECK(!window_has("Finish signing in in Settings. The account appears here by itself."));
 	launch_error = 0;
 

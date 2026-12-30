@@ -613,6 +613,34 @@ struct pdf_page_text {
 int pdf_page_text_open(struct pdf_document *document, size_t index, struct pdf_page_text **text);
 void pdf_page_text_close(struct pdf_page_text *text);
 
+/*
+ * A page's links: where each is on the page as it is shown (points, the top
+ * left the origin, y downward, within the page) and where it goes.  A link
+ * of several quadrilaterals is listed once for each.  Links that run
+ * something, open another file or go to a place that is not there are not
+ * listed.  A link to a URI has it as printable ASCII (what else it held is
+ * percent-encoded); one to a page has the page's index and how far down the
+ * page, as shown, its place is (top, below 0 when the link does not say).
+ */
+#define PDF_LINK_URI		1U
+#define PDF_LINK_PAGE		2U
+struct pdf_link {
+	unsigned kind;
+	double left;
+	double top;
+	double right;
+	double bottom;
+	const char *uri;
+	size_t page;
+	double page_top;
+};
+struct pdf_page_links {
+	size_t count;
+	struct pdf_link *links;
+};
+int pdf_page_links_open(struct pdf_document *document, size_t index, struct pdf_page_links **links);
+void pdf_page_links_close(struct pdf_page_links *links);
+
 #ifdef __cplusplus
 }
 #endif

@@ -257,6 +257,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
 	$(LIBBROWSER_DIR)/bind/trusted-types.c \
+	$(LIBBROWSER_DIR)/bind/url-pattern.c \
 	$(LIBBROWSER_DIR)/bind/html-elements.c \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \

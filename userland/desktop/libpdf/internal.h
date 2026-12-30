@@ -211,6 +211,9 @@ int pdf_reader_resolve_key(struct pdf_document *document, const struct pdf_objec
 int pdf_reader_page(struct pdf_document *document, size_t index, struct pdf_object **page, struct pdf_object **resources);
 const unsigned char *pdf_reader_bytes(const struct pdf_document *document);
 
+/* The matrix from a page's user space to its shown space (content.c). */
+void pdf_page_base_matrix(const struct pdf_page_box *box, double matrix[6]);
+
 /* What an update needs of the document it adds to (reader.c). */
 size_t pdf_reader_size(const struct pdf_document *document);
 void pdf_reader_roots(struct pdf_document *document, struct pdf_object **trailer, struct pdf_object **catalog);
