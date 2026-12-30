@@ -80,7 +80,7 @@ var I32 = 0x7f, I64 = 0x7e, F32 = 0x7d, F64 = 0x7c, FUNCREF = 0x70, EXTERNREF = 
 var FUNC = 0, TABLE = 1, MEMORY = 2, GLOBAL = 3;
 
 // A module of parts: types [[params, results]], imports [[module, name, kind, desc]], funcs [[type, code]],
-// tables [[minimum]], memory minimum, globals [[type, init]], exports [[name, kind, index]], start, data [[offset, bytes]].
+// tables [[minimum]], memory minimum, globals [[type, init, mutable]], exports [[name, kind, index]], start, data [[offset, bytes]].
 function build(parts) {
 	var bytes = [0, 97, 115, 109, 1, 0, 0, 0];
 	if (parts.types)
@@ -98,7 +98,7 @@ function build(parts) {
 	if (parts.memory !== undefined)
 		bytes = bytes.concat(section(5, list([[0].concat(leb(parts.memory))])));
 	if (parts.globals)
-		bytes = bytes.concat(section(6, list(parts.globals.map(function (g) { return [g[0], 0].concat(g[1], [0x0b]); }))));
+		bytes = bytes.concat(section(6, list(parts.globals.map(function (g) { return [g[0], g[2] ? 1 : 0].concat(g[1], [0x0b]); }))));
 	if (parts.exports)
 		bytes = bytes.concat(section(7, list(parts.exports.map(function (e) { return name(e[0]).concat([e[1]], leb(e[2])); }))));
 	if (parts.start !== undefined)
@@ -221,8 +221,8 @@ try {
 	link = error;
 }
 report(5, 'LinkError class', link instanceof W.LinkError && link instanceof Error && link.name === 'LinkError' && !Object.prototype.hasOwnProperty.call(link, 'name'), 'got ' + link);
-throws(5, 'global import', function () { instance({ imports: [['m', 'g', GLOBAL, [I32, 0]]] }, { m: { g: 1 } }); }, W.LinkError,
-    'WebAssembly.Instance(): Import #0 "m" "g": global import is not supported yet');
+throws(5, 'global import', function () { instance({ imports: [['m', 'g', GLOBAL, [I32, 0]]] }, { m: { g: '1' } }); }, W.LinkError,
+    'WebAssembly.Instance(): Import #0 "m" "g": global import must be a number, valid Wasm reference, or WebAssembly.Global object');
 var imported = importing([], [I32], one);
 is(5, 'exported function reexported', imported.raw, one);
 is(5, 'exported function called', imported.f(), 1);
@@ -410,5 +410,144 @@ throws('recursion', 'nested a thousand times', function () { bounded.f(0); }, Ra
 is('recursion', 'after', pair.add(1, 2), 3);
 limit = 100;
 is('recursion', 'nested after', bounded.f(0), 100);
+
+// 17: imports of globals, memories and tables.
+var WRONG_GLOBAL = 'global import must be a number, valid Wasm reference, or WebAssembly.Global object';
+var WRONG_FUNCTION = 'function-typed object must be null (if nullable) or a Wasm function object';
+var MUTABLE = 'imported mutable global must be a WebAssembly.Global object';
+
+// A module that imports m.g, a global of a type, and exports it and a function that reads it.
+function globalUser(type, mutable) {
+	return build({
+		types: [[[], [type]]],
+		imports: [['m', 'g', GLOBAL, [type, mutable ? 1 : 0]]],
+		funcs: [[0, [0x23, 0]]],
+		exports: [['read', FUNC, 0], ['g', GLOBAL, 0]]
+	});
+}
+
+function useGlobal(type, value, mutable) {
+	return new W.Instance(new W.Module(globalUser(type, mutable)), { m: { g: value } }).exports;
+}
+
+function refuses(name, type, value, text, mutable) {
+	throws(17, name, function () { useGlobal(type, value, mutable); }, W.LinkError, 'WebAssembly.Instance(): Import #0 "m" "g": ' + text);
+}
+
+is(17, 'i32 number', useGlobal(I32, 7).read(), 7);
+is(17, 'i32 wraps', useGlobal(I32, 8589934593.5).read(), 1);
+is(17, 'i64 bigint', useGlobal(I64, 2n ** 64n + 5n).read(), 5n);
+is(17, 'f32 number', useGlobal(F32, 0.1).read(), Math.fround(0.1));
+is(17, 'f64 number', useGlobal(F64, 0.1).read(), 0.1);
+is(17, 'f64 int', useGlobal(F64, 3).read(), 3);
+is(17, 'externref number', useGlobal(EXTERNREF, 1).read(), 1);
+is(17, 'externref undefined', useGlobal(EXTERNREF, undefined).read(), undefined);
+is(17, 'externref null', useGlobal(EXTERNREF, null).read(), null);
+is(17, 'externref object', useGlobal(EXTERNREF, object).read(), object);
+is(17, 'funcref null', useGlobal(FUNCREF, null).read(), null);
+is(17, 'funcref function', useGlobal(FUNCREF, one).read(), one);
+refuses('i32 string', I32, '1', WRONG_GLOBAL);
+refuses('i32 undefined', I32, undefined, WRONG_GLOBAL);
+refuses('i32 null', I32, null, WRONG_GLOBAL);
+refuses('i32 bigint', I32, 1n, WRONG_GLOBAL);
+refuses('i32 boxed', I32, new Number(1), WRONG_GLOBAL);
+refuses('i64 number', I64, 1, WRONG_GLOBAL);
+refuses('i64 string', I64, '1', WRONG_GLOBAL);
+refuses('f32 bigint', F32, 1n, WRONG_GLOBAL);
+refuses('f64 object', F64, {}, WRONG_GLOBAL);
+var converted = 0;
+refuses('no conversion', I32, { valueOf: function () { converted++; return 1; } }, WRONG_GLOBAL);
+is(17, 'valueOf not run', converted, 0);
+refuses('funcref number', FUNCREF, 1, WRONG_FUNCTION);
+refuses('funcref undefined', FUNCREF, undefined, WRONG_FUNCTION);
+refuses('funcref script function', FUNCREF, function () {}, WRONG_FUNCTION);
+refuses('mutable number', I32, 1, MUTABLE, true);
+refuses('mutable externref', EXTERNREF, object, MUTABLE, true);
+refuses('mutable funcref', FUNCREF, null, MUTABLE, true);
+
+// A global made of a number is a new one at every instance, the same object within one.
+var madeA = useGlobal(I32, 7);
+var madeB = useGlobal(I32, 7);
+report(17, 'number global object', madeA.g !== madeB.g && String(madeA.g) === '[object WebAssembly.Global]', 'not a new global');
+is(17, 'number global one object', madeA.g, madeA.g);
+
+// A global object is taken as it is, whatever its value's type would say.
+var owner = instance({
+	types: [[[], [I32]], [[I32], []]],
+	funcs: [[0, [0x23, 1]], [1, [0x20, 0, 0x24, 1]]],
+	globals: [[I32, [0x41, 5]], [I32, [0x41, 6], true]],
+	exports: [['c', GLOBAL, 0], ['m', GLOBAL, 1], ['readM', FUNC, 0], ['writeM', FUNC, 1]]
+}).exports;
+var taken = useGlobal(I32, owner.c);
+is(17, 'global value', taken.read(), 5);
+is(17, 'global same object', taken.g, owner.c);
+var shared = new W.Instance(new W.Module(build({
+	types: [[[I32], []]],
+	imports: [['m', 'g', GLOBAL, [I32, 1]]],
+	funcs: [[0, [0x20, 0, 0x24, 0]]],
+	exports: [['set', FUNC, 0]]
+})), { m: { g: owner.m } }).exports;
+shared.set(42);
+is(17, 'mutable shared', owner.readM(), 42);
+refuses('const for mutable', I32, owner.c, 'imported global does not match the expected mutability', true);
+refuses('mutable for const', I32, owner.m, 'imported global does not match the expected mutability');
+refuses('wrong global type', F32, owner.c, 'imported global does not match the expected type');
+refuses('global for externref', EXTERNREF, owner.c, 'imported global does not match the expected type');
+
+// A memory shared between two instances.
+var exporter = instance({ types: [[[], [I32]]], memory: 1, funcs: [[0, [0x41, 0, 0x28, 2, 0]]], exports: [['mem', MEMORY, 0], ['load', FUNC, 0]] }).exports;
+function memoryUser(limits, memory) {
+	return new W.Instance(new W.Module(build({
+		types: [[[], []]],
+		imports: [['m', 'mem', MEMORY, limits]],
+		funcs: [[0, [0x41, 0, 0x41, 42, 0x36, 2, 0]]],
+		exports: [['store', FUNC, 0], ['mem', MEMORY, 0]]
+	})), { m: { mem: memory } }).exports;
+}
+var using = memoryUser([0, 1], exporter.mem);
+using.store();
+is(17, 'memory shared', exporter.load(), 42);
+is(17, 'memory same object', using.mem, exporter.mem);
+var WRONG_MEMORY = 'WebAssembly.Instance(): Import #0 "m" "mem": memory import must be a WebAssembly.Memory object';
+[undefined, null, 1, {}, one, owner.c].forEach(function (value, i) {
+	throws(17, 'not a memory ' + i, function () { memoryUser([0, 1], value); }, W.LinkError, WRONG_MEMORY);
+});
+throws(17, 'memory too small', function () { memoryUser([0, 2], exporter.mem); }, W.LinkError,
+    'WebAssembly.Instance(): Import #0 "m" "mem": memory import has 1 pages which is smaller than the declared initial of 2');
+
+// A table shared between two instances, filled by one and called by the other.
+var tabled = instance({
+	types: [[[], [I32]], [[I32], [I32]]],
+	tables: [[2]],
+	funcs: [[1, [0x20, 0, 0x11, 0, 0]]],
+	exports: [['tab', TABLE, 0], ['call', FUNC, 0]]
+}).exports;
+function tableUser(minimum, table) {
+	return new W.Instance(new W.Module(build({
+		types: [[[], [I32]], [[I32], [I32]]],
+		imports: [['m', 't', TABLE, [FUNCREF, 0, minimum]]],
+		funcs: [[0, [0x41, 9]], [1, [0x20, 0, 0x11, 0, 0]]],
+		exports: [['call', FUNC, 1], ['tab', TABLE, 0]],
+		elements: [[1, [0]]]
+	})), { m: { t: table } }).exports;
+}
+var tableUsing = tableUser(2, tabled.tab);
+is(17, 'table called', tableUsing.call(1), 9);
+is(17, 'table called by its owner', tabled.call(1), 9);
+is(17, 'table same object', tableUsing.tab, tabled.tab);
+var WRONG_TABLE = 'WebAssembly.Instance(): Import #0 "m" "t": table import requires a WebAssembly.Table';
+[undefined, null, 1, {}, one, exporter.mem].forEach(function (value, i) {
+	throws(17, 'not a table ' + i, function () { tableUser(2, value); }, W.LinkError, WRONG_TABLE);
+});
+throws(17, 'table too small', function () { tableUser(3, tabled.tab); }, W.LinkError,
+    'WebAssembly.Instance(): table import 0 is smaller than initial 3, got 2');
+
+// A value that is refused stops the reading there, in the module's order.
+var reading = [];
+throws(17, 'stops at the refused', function () {
+	new W.Instance(new W.Module(build({ types: [[[], []]], imports: [['m', 'g', GLOBAL, [I32, 0]], ['m', 'f', FUNC, [0]]] })),
+	    { m: { get g() { reading.push('g'); return {}; }, get f() { reading.push('f'); return one; } } });
+}, W.LinkError, 'WebAssembly.Instance(): Import #0 "m" "g": ' + WRONG_GLOBAL);
+same(17, 'read order', reading, ['g']);
 
 print('DONE');

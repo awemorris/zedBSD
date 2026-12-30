@@ -63,7 +63,7 @@ script() {
 
 # One group for each thing decided of the object, the Instance and the conversions.
 script api-module.js 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
-script api-instance.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 i32 i64 f32 f64 ext func reentry trap recursion
+script api-instance.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 i32 i64 f32 f64 ext func reentry trap recursion
 
 # The page, served on 127.0.0.1 so that its Worker starts.
 cat >"$work/run.py" <<'PY'
@@ -118,7 +118,7 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
 	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
 	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
-	    instance/constructor:18:29 prototypes:2:5; do
+	    instance/constructor:19:29 instance/constructor-caching:1:1 prototypes:2:5; do
 		page_name=${entry%%:*}
 		count=${entry#*:}
 		total=${count#*:}
