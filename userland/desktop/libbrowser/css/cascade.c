@@ -1979,6 +1979,7 @@ static const struct css_spaced_color *cascade_spaced_node(struct css_engine *eng
 static void cascade_spaced_replace(struct css_engine *engine, struct css_style *style, int slot, const struct css_spaced_color *color);
 static void cascade_spaced_set(struct css_engine *engine, struct css_style *style, int slot, const struct css_value *value);
 static void cascade_spaced_copy(struct css_engine *engine, struct css_style *style, int slot, const struct css_style *from);
+static void cascade_shadow_spaced(struct css_engine *engine, struct css_style *style, int slot, const struct css_declared_shadow *declared);
 static int cascade_formula_attach(struct css_engine *engine, int property, int quirks, const struct css_token *tokens, size_t count, uint32_t with, struct css_declaration *declarations, size_t made, struct wb_arena *scratch);
 static uint32_t *cascade_slot_color(struct css_style *style, int slot);
 static int cascade_formula_color(struct css_engine *engine, const struct css_color_formula *formula, uint32_t with, struct css_spaced_color *color, struct wb_arena *scratch);
@@ -2003,7 +2004,7 @@ static void cascade_shape_edges(int edges, struct css_length *inset);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
 static const struct css_offset_path *cascade_offset_path(struct css_engine *engine, const struct css_declared_offset_path *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
-static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
+static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count, int slot);
 static void cascade_transforms(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters_copy(struct css_filter *copy, const struct css_filter *filters, int count);
 static void cascade_effects_color(struct css_engine *engine, struct css_style *style);
@@ -7917,6 +7918,7 @@ css_engine_compute_highlight(
 	struct css_style *from;
 	uint32_t above;
 	int pseudo;
+	int slot;
 	int error;
 
 	assert(!cascade_compute_forbidden);
@@ -7943,6 +7945,8 @@ css_engine_compute_highlight(
 		cascade_spaced_copy(engine, from, CSS_COLOR_SLOT_TEXT_FILL, parent_highlight);
 		memcpy(from->text_shadows, parent_highlight->text_shadows, sizeof(from->text_shadows));
 		from->text_shadow_count = parent_highlight->text_shadow_count;
+		for (slot = CSS_COLOR_SLOT_TEXT_SHADOW; slot < CSS_COLOR_SLOT_TEXT_SHADOW + CSS_SHADOWS; slot++)
+			cascade_spaced_copy(engine, from, slot, parent_highlight);
 		from->text_stroke_width = parent_highlight->text_stroke_width;
 		from->text_stroke_color = parent_highlight->text_stroke_color;
 		from->text_stroke_set = parent_highlight->text_stroke_set;
@@ -28573,10 +28577,10 @@ cascade_apply(
 		style->opacity = value->number < 0.0f ? 0.0f : value->number > 1.0f ? 1.0f : value->number;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
-		cascade_filters(engine, style, value, &style->backdrop_filters, &style->backdrop_filter_count);
+		cascade_filters(engine, style, value, &style->backdrop_filters, &style->backdrop_filter_count, CSS_COLOR_SLOT_BACKDROP_SHADOW);
 		break;
 	case CSS_PROP_FILTER:
-		cascade_filters(engine, style, value, &style->filters, &style->filter_count);
+		cascade_filters(engine, style, value, &style->filters, &style->filter_count, CSS_COLOR_SLOT_FILTER_SHADOW);
 		break;
 	case CSS_PROP_WILL_CHANGE:
 		style->will_change_contains = value->kind == CSS_VALUE_KEYWORD ? value->keyword : 0;
@@ -29001,6 +29005,7 @@ cascade_inherit(
 	const struct css_filter *filters;
 	const struct css_transform_op *transforms;
 	const struct css_shadow *shadows;
+	int slot;
 	int error;
 
 	/* The property's field or fields. */
@@ -29142,11 +29147,15 @@ cascade_inherit(
 		if (error == 0) {
 			style->shadows = shadows;
 			style->shadow_count = parent->shadow_count;
+			for (slot = CSS_COLOR_SLOT_BOX_SHADOW; slot < CSS_COLOR_SLOT_BOX_SHADOW + CSS_SHADOWS; slot++)
+				cascade_spaced_copy(engine, style, slot, parent);
 		}
 		break;
 	case CSS_PROP_TEXT_SHADOW:
 		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
 		style->text_shadow_count = parent->text_shadow_count;
+		for (slot = CSS_COLOR_SLOT_TEXT_SHADOW; slot < CSS_COLOR_SLOT_TEXT_SHADOW + CSS_SHADOWS; slot++)
+			cascade_spaced_copy(engine, style, slot, parent);
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
 		style->outline_width = parent->outline_width_cascaded;
@@ -29391,6 +29400,8 @@ cascade_inherit(
 		if (error == 0) {
 			style->backdrop_filters = filters;
 			style->backdrop_filter_count = parent->backdrop_filter_count;
+			for (slot = CSS_COLOR_SLOT_BACKDROP_SHADOW; slot < CSS_COLOR_SLOT_BACKDROP_SHADOW + CSS_FILTERS; slot++)
+				cascade_spaced_copy(engine, style, slot, parent);
 		}
 		break;
 	case CSS_PROP_FILTER:
@@ -29398,6 +29409,8 @@ cascade_inherit(
 		if (error == 0) {
 			style->filters = filters;
 			style->filter_count = parent->filter_count;
+			for (slot = CSS_COLOR_SLOT_FILTER_SHADOW; slot < CSS_COLOR_SLOT_FILTER_SHADOW + CSS_FILTERS; slot++)
+				cascade_spaced_copy(engine, style, slot, parent);
 		}
 		break;
 	case CSS_PROP_TRANSITION_PROPERTY:
@@ -37991,6 +38004,27 @@ cascade_spaced_set(
 	cascade_spaced_replace(engine, style, slot, color);
 }
 
+/* Sets the written color space of a place in a list of shadows from the shadow declared there (NULL: none), or takes it away. */
+static void
+cascade_shadow_spaced(
+	struct css_engine *engine,
+	struct css_style *style,
+	int slot,
+	const struct css_declared_shadow *declared)
+{
+	const struct css_spaced_color *color;
+
+	/* A color written in a space of its own, of the color the shadow takes. */
+	color = NULL;
+	if (declared != NULL && declared->spaced != NULL && declared->spaced->packed == declared->color)
+		color = declared->spaced;
+
+	/* Nothing to keep and nothing kept, as with most shadows. */
+	if (color == NULL && style->spaced_colors == NULL)
+		return;
+	cascade_spaced_replace(engine, style, slot, color);
+}
+
 /*
  * Takes the written color space of a property from another style (the parent's), or takes it away.  The caller has copied the
  * property's 8-bit color already; one the other style worked out of currentcolor is worked out again with this style's color.
@@ -38621,6 +38655,12 @@ cascade_shadows(
 		return;
 	style->shadows = items;
 	style->shadow_count = count;
+
+	/* The written spaces of their colors, and none left at a place the list does not have. */
+	for (index = 0; index < CSS_SHADOWS; index++) {
+		declared = (int)index < count ? &value->shadows->shadows[index] : NULL;
+		cascade_shadow_spaced(engine, style, CSS_COLOR_SLOT_BOX_SHADOW + (int)index, declared);
+	}
 }
 
 /* Computes backdrop-filter: the functions with blur in pixels, hue-rotate in degrees and the others as numbers (at most one for the four that saturate). */
@@ -38630,9 +38670,11 @@ cascade_filters(
 	struct css_style *style,
 	const struct css_value *value,
 	const struct css_filter **filters,
-	int *count)
+	int *count,
+	int slot)
 {
 	const struct css_declared_filter *declared;
+	const struct css_declared_shadow *shadow;
 	const struct css_filter *items;
 	struct css_filter built[CSS_FILTERS];
 	struct css_length length;
@@ -38676,6 +38718,14 @@ cascade_filters(
 		return;
 	*filters = items;
 	*count = made;
+
+	/* The written spaces of the drop shadows' colors, and none left at a place with no drop shadow. */
+	for (index = 0; index < CSS_FILTERS; index++) {
+		shadow = NULL;
+		if ((int)index < made && built[index].kind == CSS_FILTER_DROP_SHADOW)
+			shadow = &value->filters->filters[index].shadow;
+		cascade_shadow_spaced(engine, style, slot + (int)index, shadow);
+	}
 }
 
 /* Converts a declared text-shadow list into the style's shadows in pixels (the first CSS_SHADOWS of them; anything but a list is none). */
@@ -38703,6 +38753,12 @@ cascade_text_shadow(
 		shadow->blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
 		shadow->color = declared->color;
 		style->text_shadow_count++;
+	}
+
+	/* The written spaces of their colors, and none left at a place the list does not have. */
+	for (index = 0; index < CSS_SHADOWS; index++) {
+		declared = (int)index < style->text_shadow_count ? &value->shadows->shadows[index] : NULL;
+		cascade_shadow_spaced(engine, style, CSS_COLOR_SLOT_TEXT_SHADOW + (int)index, declared);
 	}
 }
 

@@ -2263,8 +2263,9 @@ struct css_text_target {
 };
 
 /*
- * The properties whose color a style keeps the written space of (struct css_spaced_color), the inherited ones first: those
- * before CSS_COLOR_SLOT_INHERITED_END pass to the children.
+ * The colors a style keeps the written space of (struct css_spaced_color), one for each property and one for each place in a
+ * list of shadows or of filter functions (its drop-shadow()), the inherited ones first: those before
+ * CSS_COLOR_SLOT_INHERITED_END pass to the children.
  */
 enum css_color_slot {
 	CSS_COLOR_SLOT_COLOR,
@@ -2275,7 +2276,8 @@ enum css_color_slot {
 	CSS_COLOR_SLOT_CARET,
 	CSS_COLOR_SLOT_FILL,
 	CSS_COLOR_SLOT_STROKE,
-	CSS_COLOR_SLOT_INHERITED_END,
+	CSS_COLOR_SLOT_TEXT_SHADOW,
+	CSS_COLOR_SLOT_INHERITED_END = CSS_COLOR_SLOT_TEXT_SHADOW + CSS_SHADOWS,
 	CSS_COLOR_SLOT_BACKGROUND = CSS_COLOR_SLOT_INHERITED_END,
 	CSS_COLOR_SLOT_BORDER_TOP,
 	CSS_COLOR_SLOT_BORDER_RIGHT,
@@ -2287,7 +2289,10 @@ enum css_color_slot {
 	CSS_COLOR_SLOT_STOP,
 	CSS_COLOR_SLOT_FLOOD,
 	CSS_COLOR_SLOT_LIGHTING,
-	CSS_COLOR_SLOTS
+	CSS_COLOR_SLOT_BOX_SHADOW,
+	CSS_COLOR_SLOT_FILTER_SHADOW = CSS_COLOR_SLOT_BOX_SHADOW + CSS_SHADOWS,
+	CSS_COLOR_SLOT_BACKDROP_SHADOW = CSS_COLOR_SLOT_FILTER_SHADOW + CSS_FILTERS,
+	CSS_COLOR_SLOTS = CSS_COLOR_SLOT_BACKDROP_SHADOW + CSS_FILTERS
 };
 
 /*
@@ -2305,7 +2310,7 @@ struct css_color_formula {
 
 /*
  * The color a property of a style was written in a space of its own (lab(), oklch(), color() and the like), kept for its
- * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each property, shared
+ * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each slot, shared
  * between the styles of the same list and never changed.
  */
 struct css_spaced_color {
