@@ -79,6 +79,7 @@ static int enc_open(const struct media_encoder_config *config, void **state);
 static int enc_send(void *state, const struct media_encoder_picture *picture, int64_t time_us, unsigned flags);
 static int enc_receive(void *state, unsigned flags, struct media_encoded *packet);
 static int enc_set_rate(void *state, uint32_t bitrate, uint32_t max_bitrate);
+static int enc_set_quantizer(void *state, unsigned qp);
 static int enc_parameter_sets(const void *state, const uint8_t **data, size_t *size);
 static void enc_stats(const void *state, struct media_encoder_stats *stats);
 static void enc_close(void *state);
@@ -112,6 +113,7 @@ const struct media_encoder_ops media_h264sw_encoder_ops = {
 	NULL,
 	enc_receive,
 	enc_set_rate,
+	enc_set_quantizer,
 	enc_parameter_sets,
 	enc_stats,
 	enc_close
@@ -384,6 +386,27 @@ enc_set_rate(
 		enc->qp = 28U;
 	else
 		enc->qp = 24U;
+	return 0;
+}
+
+/* Sets the quantizer of the pictures sent from now on. */
+static int
+enc_set_quantizer(
+	void *state,
+	unsigned qp)
+{
+	struct h264sw_enc *enc;
+
+	enc = (struct h264sw_enc *)state;
+
+	/* Refuses a quantizer outside the range the query states. */
+	if (qp < H264ENC_QP_MIN || qp > H264ENC_QP_MAX)
+		return EINVAL;
+
+	/* Each picture's slice and blocks are made with it. */
+	enc->qp = qp;
+
+	/* Succeeded: the next picture has the new quantizer. */
 	return 0;
 }
 

@@ -60,7 +60,8 @@
  * and what this file keeps around it.
  *
  * config is the configuration as the back end got it (checked and
- * resolved; set_rate keeps bitrate and max_bitrate current).  lost is 1
+ * resolved; set_rate keeps bitrate and max_bitrate current, set_quantizer
+ * qp).  lost is 1
  * once the device was lost (every call but close answers
  * MEDIA_PROBLEM_LOST).  draining is 1 once the drain was sent.  timed is 1
  * once a picture was sent, last_time_us that picture's time.  sent and
@@ -494,6 +495,51 @@ media_encoder_set_rate(
 	encoder->config.max_bitrate = highest;
 
 	/* Succeeded: the next picture sent has the new rate. */
+	return 0;
+}
+
+/*
+ * Changes the quantizer of an encoder opened with CQP.
+ */
+int
+media_encoder_set_quantizer(
+	struct media_encoder *encoder,
+	unsigned qp)
+{
+	int status;
+
+	/* Refuses a missing encoder. */
+	if (encoder == NULL)
+		return EINVAL;
+
+	/* A lost encoder takes nothing more. */
+	if (encoder->lost)
+		return MEDIA_PROBLEM_LOST;
+
+	/* A back end without the change cannot do it whatever the rate control. */
+	if (encoder->ops->set_quantizer == NULL)
+		return ENOTSUP;
+
+	/* Only an encoder that keeps a quantizer can change it. */
+	if (encoder->config.rate_control != MEDIA_ENCODER_RATE_CQP)
+		return EINVAL;
+
+	/* No codec has a quantizer above this; the back end checks its own range. */
+	if (qp > ENCODER_MAX_QP)
+		return EINVAL;
+
+	/* Asks the back end to use the quantizer from the next picture. */
+	status = encoder->ops->set_quantizer(encoder->state, qp);
+	status = encoder_answer(status);
+	if (status == MEDIA_PROBLEM_LOST)
+		encoder->lost = 1;
+	if (status != 0)
+		return status;
+
+	/* Keeps the configuration as the back end now has it. */
+	encoder->config.qp = qp;
+
+	/* Succeeded: the next picture sent has the new quantizer. */
 	return 0;
 }
 
