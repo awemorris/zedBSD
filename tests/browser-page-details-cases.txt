@@ -400,3 +400,19 @@ var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({wid
 <style>#a,#c,#d{display:contents}#a{animation:k .05s}#c{animation:k .05s,j .05s}#d>b{animation:j .05s}@keyframes k{from{color:red}to{color:blue}}@keyframes j{from{top:0}to{top:1px}}</style><div id=a>x<i>y</i>z<p>p</p>q</div><div id=c><div id=d><b id=e>x</b></div><u>k</u></div><script>var l=[];['animationstart','animationend'].forEach(function(n){document.addEventListener(n,function(e){l.push(n+':'+e.target.id+':'+e.animationName)})});onload=function(){t($('a').getAnimations().length,$('c').getAnimations().length);setTimeout(function(){l=l.filter(function(x){return x[9]==='s'});t(l.sort().join(' '))},120)}</script>
 = 1 2
 = animationstart:a:k animationstart:c:j animationstart:c:k animationstart:e:j
+@@ calc-product-of-many-factors
+<div id=a></div><script>function s(v){var e=$('a');e.style.cssText='';e.style.setProperty('width',v);t(v,'=>',e.style.width)}
+s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,1em) / 2)');s('calc(2 * (1px + 1em) * 3)');s('calc(min(1px,1em) * 2 / 4)');s('calc(1px + 2 * min(1px,1em) * 3)');s('calc(6 / 2 * 1px)');s('calc(1px * 6 / 2 / 3)');s('calc(10% - 2 * 3 * min(1px,1em))');s('calc(0 * 2 * min(1px,1em))');s('calc(2 * (3 * min(1px,1em) * 4))');s('calc((1px + 10%) / 2 * 4)');s('calc(2 * 3 * 4px + 1em)')</script>
+= calc(2 * min(1px,1em) * 3) => calc(6 * min(1px, 1em))
+= calc(2 * 3 * min(1px,1em)) => calc(6 * min(1px, 1em))
+= calc(min(1px,1em) / 2) => calc(0.5 * min(1px, 1em))
+= calc(2 * (1px + 1em) * 3) => calc(6em + 6px)
+= calc(min(1px,1em) * 2 / 4) => calc(0.5 * min(1px, 1em))
+= calc(1px + 2 * min(1px,1em) * 3) => calc(1px + (6 * min(1px, 1em)))
+= calc(6 / 2 * 1px) => calc(3px)
+= calc(1px * 6 / 2 / 3) => calc(1px)
+= calc(10% - 2 * 3 * min(1px,1em)) => calc(10% - (6 * min(1px, 1em)))
+= calc(0 * 2 * min(1px,1em)) => calc(0 * min(1px, 1em))
+= calc(2 * (3 * min(1px,1em) * 4)) => calc(24 * min(1px, 1em))
+= calc((1px + 10%) / 2 * 4) => calc(20% + 2px)
+= calc(2 * 3 * 4px + 1em) => calc(1em + 24px)
