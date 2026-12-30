@@ -2181,6 +2181,9 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
+#define CSS_FLEX_CONTENT_STRETCH	0x8000000U
+
 struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
@@ -2835,7 +2838,10 @@ struct css_style {
 	float flex_shrink;
 	struct css_length flex_basis;
 	int align_self;
-	/* Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end. */
+	/*
+	 * Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end (and safe or
+	 * unsafe, and more); CSS_FLEX_CONTENT_STRETCH tells a declared align-content: stretch from the initial normal.
+	 */
 	unsigned flex_keywords;
 	/* Which of align-items (4), align-self (8) and justify-self (0x100) is last baseline (stored as end). */
 	unsigned last_baselines;
