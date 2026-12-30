@@ -16,9 +16,9 @@
  * audiod is started and stopped by the test (only its own child, by its
  * process id), on TEST_SOCKET, with this user as the seat's and as the
  * Bluetooth daemon's.  The test is also the speaker: it registers a sink for
- * the media, takes what audiod puts there at once, and plays a 1 kHz tone of
- * 20 ms once a second.  The moment a tone reaches the sink is when it is
- * heard; the test then sends a white picture of that time.  In the recording
+ * the media, plays what audiod puts there at its own rate, and plays a 1 kHz
+ * tone of 20 ms once a second.  The moment the sink comes to a tone is when
+ * it is heard; the test then sends a white picture of that time.  In the recording
  * the tone's start and the white picture must be within 40 ms of each other,
  * and the sound and the pictures of one length within 30 ms.
  */
@@ -49,10 +49,11 @@
 
 #define TEST_PI			3.14159265358979323846
 
-/* The tone: 1 kHz for 20 ms once a second, and where it starts to be told from quiet. */
+/* The tone: 1 kHz for 20 ms once a second, and where it starts to be told from quiet (the sink's own volume makes it quieter there). */
 #define TONE_FRAMES		960U
 #define TONE_AMPLITUDE		16000.0
 #define TONE_THRESHOLD		3000
+#define SINK_THRESHOLD		500
 #define TONE_QUIET		4800
 
 /* The pictures: their size, their step and their two greys. */
@@ -87,9 +88,10 @@ struct ring {
 };
 
 /*
- * The test as the machine's speaker and player: a sink that takes the media
- * at once and a stream that plays the tones.  playing is 0 while audiod is
- * not there.  heard are the times the tones reached the sink.
+ * The test as the machine's speaker and player: a sink that plays the media
+ * at its own rate (from base_ns on, base_position being the sample then) and
+ * a stream that plays the tones.  playing is 0 while audiod is not there.
+ * heard are the times the tones were played.
  */
 struct speaker {
 	int playing;
@@ -98,7 +100,8 @@ struct speaker {
 	struct ring sink_ring;
 	struct ring play_ring;
 	uint64_t play_position;
-	int tones;
+	int64_t base_ns;
+	uint64_t base_position;
 	int quiet;
 	int64_t heard[TONES_MAX];
 	int count;
@@ -120,6 +123,7 @@ struct run {
 	char path[RECORD_MESSAGE_MAX];
 	int64_t first_ns;
 	int64_t last_ns;
+	int shown;
 };
 
 /* What a recording holds: its streams and, decoded, the tones' and white pictures' starts (seconds). */
@@ -427,6 +431,7 @@ speaker_open(
 	int got;
 
 	speaker.playing = 0;
+	speaker.base_ns = 0;
 	status = link_open(&speaker.sink);
 	CHECK(status == 0, "sink connects");
 
@@ -440,7 +445,12 @@ speaker_open(
 	add.channels = 2U;
 	add.rate = 48000U;
 	add.buffer_frames = 16384U;
-	add.target_frames = 2048U;
+	/*
+	 * Almost no delay: an audiod without a sound device gives the system's
+	 * sound a time on its own clock, without a sink's delay, so this
+	 * speaker plays what it is given about at once.
+	 */
+	add.target_frames = 256U;
 	add.state = AUDIOD_ENDPOINT_ACTIVE;
 	(void)snprintf(add.key, sizeof(add.key), "test:sink");
 	(void)snprintf(add.name, sizeof(add.name), "sink");
@@ -543,7 +553,11 @@ speaker_pump(
 	} while (got > 0);
 }
 
-/* Takes the sink's samples at once; a tone starting there is heard now plus its place in what came. */
+/*
+ * Plays the sink at its own rate, as a device does: from its first samples,
+ * 48000 a second.  A sample is heard when the sink comes to it; where a tone
+ * starts there, that moment is kept.
+ */
 static void
 speaker_hear(
 	void)
@@ -551,19 +565,33 @@ speaker_hear(
 	struct ring *ring;
 	uint64_t written;
 	uint64_t read;
+	uint64_t upto;
 	uint64_t at;
-	int64_t seen;
+	int64_t now;
 	int value;
 
 	ring = &speaker.sink_ring;
 	written = audiod_position_load(&ring->shm->write_position, &ring->shm->write_sequence);
 	read = audiod_position_load(&ring->shm->read_position, &ring->shm->read_sequence);
-	seen = now_ns();
-	for (at = read; at < written; at++) {
+	now = now_ns();
+	if (speaker.base_ns == 0) {
+		if (written == read)
+			return;
+		speaker.base_ns = now;
+		speaker.base_position = read;
+	}
+	upto = speaker.base_position + (uint64_t)((now - speaker.base_ns) * 48 / 1000000);
+
+	/* A sink with nothing to play waits, its clock with it. */
+	if (upto > written) {
+		speaker.base_ns += (int64_t)(upto - written) * 1000000 / 48;
+		upto = written;
+	}
+	for (at = read; at < upto; at++) {
 		value = ring->frames[(at % ring->capacity) * 2U];
-		if (abs(value) > TONE_THRESHOLD) {
+		if (abs(value) > SINK_THRESHOLD) {
 			if (speaker.quiet >= TONE_QUIET && speaker.count < TONES_MAX) {
-				speaker.heard[speaker.count] = seen + (int64_t)(at - read) * 1000000000 / 48000;
+				speaker.heard[speaker.count] = speaker.base_ns + (int64_t)(at - speaker.base_position) * 1000000 / 48;
 				speaker.count++;
 			}
 			speaker.quiet = 0;
@@ -571,7 +599,7 @@ speaker_hear(
 			speaker.quiet++;
 		}
 	}
-	audiod_position_store(&ring->shm->read_position, &ring->shm->read_sequence, written);
+	audiod_position_store(&ring->shm->read_position, &ring->shm->read_sequence, upto);
 }
 
 /* Keeps the player a few periods ahead: a tone of 20 ms once a second of its samples, the rest quiet. */
@@ -631,10 +659,10 @@ test_sources(
 	CHECK(frames > 40000 && frames < 56000, "a second of the monitor");
 	CHECK(steady, "monitor times follow each other");
 	CHECK(llabs(last_end - now_ns()) < 200000000, "monitor times are now");
+	CHECK(audio_source_overruns(monitor) == 0U, "nothing of the monitor dropped");
 	source_listen(capture, 1.0, &frames, &steady, &last_end);
 	CHECK(frames > 40000, "a second of the microphone");
 	CHECK(last_end <= now_ns() + 50000000, "microphone times are past");
-	CHECK(audio_source_overruns(monitor) == 0U, "nothing of the monitor dropped");
 
 	/* audiod goes: the reading says so. */
 	audiod_stop();
@@ -708,7 +736,7 @@ test_sync(
 	CHECK(run.done.flags == 0U, "no sound missing");
 	analyse(&run, &analysis);
 	CHECK(analysis.video == 1 && analysis.audio == 1, "a picture and a sound track");
-	pairs_check(&run, &analysis, run.first_ns, run.last_ns - 500000000, 17, "sync pairs");
+	pairs_check(&run, &analysis, run.first_ns + 100000000, run.last_ns - 500000000, 17, "sync pairs");
 	lengths_check(&analysis, "sync lengths");
 	free(analysis.sound);
 	speaker_close();
@@ -753,7 +781,7 @@ test_restart(
 	CHECK(run.done.flags == 3U, "both marked as partial");
 	analyse(&run, &analysis);
 	CHECK(analysis.video == 1 && analysis.audio == 1, "a picture and a sound track");
-	pairs_check(&run, &analysis, run.first_ns, killed - 500000000, 4, "pairs before");
+	pairs_check(&run, &analysis, run.first_ns + 100000000, killed - 500000000, 4, "pairs before");
 	pairs_check(&run, &analysis, restarted + 2000000000, run.last_ns - 500000000, 6, "pairs after");
 	lengths_check(&analysis, "restart lengths");
 
@@ -868,6 +896,9 @@ run_open(
 
 	memset(run, 0, sizeof(*run));
 	record_reader_start(&run->reader);
+
+	/* Only the tones heard from now get their white picture. */
+	run->shown = speaker.count;
 	(void)snprintf(home, sizeof(home), "%s/%s", work, name);
 	(void)mkdir(home, 0755);
 	status = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
@@ -1022,20 +1053,20 @@ run_record(
 	struct run *run,
 	double seconds)
 {
-	static int shown;
 	int64_t until;
 	int64_t next;
 	int64_t heard;
 
-	if (shown > speaker.count)
-		shown = speaker.count;
+	/* A new speaker counts its tones again. */
+	if (run->shown > speaker.count)
+		run->shown = speaker.count;
 	until = now_ns() + (int64_t)(seconds * 1e9);
 	next = now_ns();
 	while (now_ns() < until && !run->finished) {
 		speaker_pump();
-		if (shown < speaker.count) {
-			heard = speaker.heard[shown];
-			shown++;
+		if (run->shown < speaker.count) {
+			heard = speaker.heard[run->shown];
+			run->shown++;
 			if (heard <= run->last_ns)
 				heard = run->last_ns + 1000000;
 			run_picture(run, heard, LUMA_WHITE, 1);
@@ -1217,7 +1248,7 @@ analyse_pictures(
 	}
 	(void)pclose(pipe);
 
-	(void)snprintf(command, sizeof(command), "ffmpeg -v error -i '%s' -map 0:v -fps_mode passthrough -f rawvideo -pix_fmt gray -", path);
+	(void)snprintf(command, sizeof(command), "ffmpeg -v error -i '%s' -map 0:v -fps_mode passthrough -enc_time_base:v 1/90000 -f rawvideo -pix_fmt gray -", path);
 	pipe = popen(command, "r");
 	if (pipe == NULL)
 		return;
@@ -1257,7 +1288,11 @@ nearest(
 	return best;
 }
 
-/* Each tone heard between two times has its sound and its white picture within 40 ms of each other. */
+/*
+ * Each tone heard between two times has its sound and its white picture
+ * within 40 ms of each other.  A tone heard just as the recording begins
+ * was mixed before its sound was opened, so a caller starts a little after.
+ */
 static void
 pairs_check(
 	const struct run *run,
@@ -1288,7 +1323,8 @@ pairs_check(
 			printf("  pair at %.3f s: sound %.3f, picture %.3f\n", at, tone, white);
 		pairs++;
 	}
-	printf("  %s: %d pairs, at most %.1f ms apart\n", name, pairs, worst * 1000.0);
+	printf("  %s: %d pairs of %d tones heard, %d in the sound, %d white pictures, at most %.1f ms apart\n",
+	       name, pairs, speaker.count, analysis->tones, analysis->whites, worst * 1000.0);
 	CHECK(pairs >= least, "enough pairs");
 	CHECK(worst <= 0.040, "sound and picture within 40 ms");
 }
