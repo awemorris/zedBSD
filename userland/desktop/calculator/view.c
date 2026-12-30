@@ -10,7 +10,8 @@
  * (view-lines.c), with the caret, and under it the answer; the lower card
  * holds the keys (view-keys.c).  The history's card (history-view.c) stands
  * beside them or in the keys' place, and the question before it is cleared
- * over everything.  A press on the expression puts the caret at the nearest
+ * over everything.  The edge of the history's pane is drawn and taken after
+ * the cards.  A press on the expression puts the caret at the nearest
  * edge between two items.
  */
 
@@ -18,6 +19,8 @@
 #include "view-keys.h"
 #include "view-lines.h"
 #include "view-text.h"
+
+#include "userland/desktop/panes/panes.h"
 
 #include <keiland/keiland_text.h>
 #include <keiland/keiland_theme.h>
@@ -88,6 +91,7 @@ static const char *view_failure_words(enum calc_status status);
 static void view_draw_unit(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine);
 static void view_draw_message(struct calc_view *view, const struct kl_style *style, uint64_t now_us);
 static void view_draw_history(struct calc_view *view, struct kl_ui *ui, const struct kl_style *style, uint64_t now_us);
+static void view_draw_edge(struct calc_view *view, struct kl_ui *ui, const struct kl_style *style);
 
 /*
  * Starts a view in the English signs, with nothing shown yet.
@@ -133,6 +137,21 @@ calc_view_release(
 }
 
 /*
+ * Gives the gap between the cards in a style's look.
+ */
+int
+calc_view_gap(
+	const struct kl_style *style)
+{
+	/* On glass the cards stand closer. */
+	if (style->glass != 0)
+		return view_looks[1].gap;
+
+	/* Succeeded: an opaque window's. */
+	return view_looks[0].gap;
+}
+
+/*
  * Lays the window out for a size in units, with the gaps of its look.
  */
 void
@@ -142,13 +161,7 @@ calc_view_layout(
 	int width,
 	int height)
 {
-	int look;
-
-	/* On glass the cards stand closer. */
-	look = 0;
-	if (style->glass != 0)
-		look = 1;
-	view->gap = view_looks[look].gap;
+	view->gap = calc_view_gap(style);
 	view->area.x = 0;
 	view->area.y = 0;
 	view->area.width = width;
@@ -203,6 +216,7 @@ calc_view_draw(
 
 	/* The history, and over everything the question before clearing it. */
 	view_draw_history(view, ui, style, now_us);
+	view_draw_edge(view, ui, style);
 	if (view->confirming != 0)
 		view->answer = calc_history_view_confirm(ui, style, &view->area);
 
@@ -710,4 +724,27 @@ view_draw_history(
 	    view->locale, view->wish.history_over, view->now, now_us);
 	if (view->history_view.moving != 0)
 		view->moving = 1;
+}
+
+/* Takes and draws the edge of the history's pane, between the cards and it. */
+static void
+view_draw_edge(
+	struct calc_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style)
+{
+	struct kl_rect between;
+	const struct kl_rect *card;
+
+	if (view->panes == NULL)
+		return;
+	if (view->layout.history.width > 0 && view->wish.history_over == 0) {
+		card = &view->layout.display;
+		between.x = card->x + card->width;
+		between.y = view->layout.history.y;
+		between.width = view->layout.history.x - between.x;
+		between.height = view->layout.history.height;
+		pn_handle(view->panes, ui, style, 0U, &between);
+	}
+	pn_over(view->panes, style);
 }

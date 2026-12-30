@@ -66,6 +66,7 @@ static void test_remove(void);
 static void test_two_windows(void);
 static void test_unwritable(void);
 static void test_forget(void);
+static void test_keep(void);
 static void test_random(void);
 
 /*
@@ -91,6 +92,7 @@ main(
 	test_two_windows();
 	test_unwritable();
 	test_forget();
+	test_keep();
 	test_random();
 
 	if (test_failures != 0) {
@@ -695,6 +697,44 @@ test_forget(
 	error = calc_history_save(&test_history);
 	check(error == 0, "a save after it");
 	expect_file(folder, TEST_FIRST_LINE, "brings nothing back");
+}
+
+/* A history kept nowhere for a while, and then in a folder again. */
+static void
+test_keep(
+	void)
+{
+	static const char *const both[] = { "2+2", "1+1" };
+	static char long_path[CALC_HISTORY_PATH + 1];
+	char folder[TEST_PATH_ROOM];
+	int error;
+
+	folder_new(folder);
+	error = calc_history_open(&test_history, folder);
+	add(&test_history, 1L, NUMBER_DEGREES, "1+1", "2");
+	error = calc_history_save(&test_history);
+	error = calc_history_forget_file(&test_history);
+
+	/* Nowhere: a save writes nothing. */
+	error = calc_history_keep(&test_history, "");
+	check(error == 0 && test_history.changed == 0, "kept nowhere");
+	add(&test_history, 2L, NUMBER_DEGREES, "2+2", "4");
+	error = calc_history_save(&test_history);
+	check(error == 0, "saving nowhere is no error");
+	expect_file(folder, TEST_FIRST_LINE, "nothing written");
+
+	/* A folder again: what the memory holds is written. */
+	error = calc_history_keep(&test_history, folder);
+	check(error == 0 && test_history.changed != 0, "to be written");
+	error = calc_history_save(&test_history);
+	check(error == 0, "saves the memory");
+	error = calc_history_open(&test_other, folder);
+	expect(&test_other, both, 2, "all written");
+
+	/* A path too long is refused. */
+	memset(long_path, 'a', sizeof(long_path) - 1U);
+	long_path[sizeof(long_path) - 1U] = '\0';
+	check(calc_history_keep(&test_history, long_path) == ENAMETOOLONG, "too long a path");
 }
 
 /* Ten thousand lines, half with one byte changed. */

@@ -125,6 +125,43 @@ calc_history_open(
 }
 
 /*
+ * Changes where the history is kept: nowhere, or a folder that exists.
+ *
+ * The calculations in the memory become new ones for a folder, so that the
+ * next save writes them all; what was to be taken out of a file before no
+ * longer matters.
+ */
+int
+calc_history_keep(
+	struct calc_history *history,
+	const char *folder)
+{
+	size_t length;
+	int i;
+
+	length = strlen(folder);
+	if (length >= sizeof(history->folder))
+		return ENAMETOOLONG;
+	memcpy(history->folder, folder, length + 1U);
+
+	/* A new place is judged anew when written. */
+	history->locked = 0;
+	history->removed_count = 0;
+	history->cleared = 0;
+	history->changed = 0;
+	if (length == 0U)
+		return 0;
+
+	/* Everything in the memory is to be written. */
+	for (i = 0; i < history->count; i++)
+		history->entries[i].added = 1;
+	history->changed = 1;
+
+	/* Succeeded: the next save writes it. */
+	return 0;
+}
+
+/*
  * Adds a calculation as the newest.  The same expression in the same unit as
  * the newest one only takes its place with the new time and answer.
  */

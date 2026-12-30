@@ -52,7 +52,7 @@ compile() {
 	done
 }
 
-compile "$strict" tests/calculator-view-host-test.c $calc/view.c $calc/view-keys.c $calc/history-view.c $calc/view-text.c $calc/view-lines.c \
+compile "$strict -Wno-long-long" tests/calculator-view-host-test.c $calc/view.c $calc/view-keys.c $calc/history-view.c $calc/view-text.c $calc/view-lines.c \
 	$calc/number.c $calc/number-root.c $calc/function.c $calc/angle.c $calc/hyperbolic.c \
 	$calc/expression.c $calc/evaluate.c $calc/format.c $calc/paste.c $calc/engine.c \
 	$calc/layout.c $calc/keypad.c $calc/input.c
@@ -60,7 +60,7 @@ compile "$loose" $ui/canvas.c $ui/drop-look.c $ui/text.c $ui/icons.c $ui/icons-l
 	$ui/input.c $ui/scroll.c $ui/scroll-bar.c $ui/text-touch.c $ui/text-bar.c $ui/text-select.c \
 	$ui/ui.c $ui/widgets.c $ui/field.c $ui/text-area.c $ui/list.c $ui/cards.c \
 	$keiland/gesture.c $keiland/motion.c $keiland/scroll.c $keiland/translate.c \
-	$desktop/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c \
+	$desktop/panes/panes.c $desktop/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c \
 	userland/base/libz/checksum.c $desktop/libpng/read.c
 compile "-std=c11 -D_GNU_SOURCE -O1 -g -w -I$out/include -I. -I$desktop/libtruetype" $desktop/libtruetype/*.c
 

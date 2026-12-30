@@ -50,7 +50,7 @@ compile() {
 # The window's source is part of the test's own file.  It and the menus take
 # all of keiland.h, which has long long.
 compile "$strict -Wno-long-long" tests/calculator-window-host-test.c $calc/menu.c
-compile "$strict" $calc/view.c $calc/view-keys.c $calc/history-view.c \
+compile "$strict -Wno-long-long" $calc/view.c $calc/view-keys.c $calc/history-view.c $calc/history.c \
 	$calc/view-text.c $calc/view-lines.c \
 	$calc/number.c $calc/number-root.c $calc/function.c $calc/angle.c $calc/hyperbolic.c \
 	$calc/expression.c $calc/evaluate.c $calc/format.c $calc/paste.c $calc/engine.c \
@@ -59,7 +59,7 @@ compile "$loose" $ui/canvas.c $ui/drop-look.c $ui/text.c $ui/icons.c $ui/icons-l
 	$ui/input.c $ui/scroll.c $ui/scroll-bar.c $ui/text-touch.c $ui/text-bar.c $ui/text-select.c \
 	$ui/ui.c $ui/widgets.c $ui/field.c $ui/text-area.c $ui/list.c $ui/cards.c \
 	$keiland/gesture.c $keiland/motion.c $keiland/scroll.c $keiland/translate.c \
-	$desktop/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c \
+	$desktop/panes/panes.c $desktop/panes/panes-keep.c $desktop/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c \
 	userland/base/libz/checksum.c $desktop/libpng/read.c
 compile "-std=c11 -D_GNU_SOURCE -O1 -g -w -I$out/include -I. -I$desktop/libtruetype" $desktop/libtruetype/*.c
 
@@ -69,10 +69,15 @@ timeout 120 "$cc" $sanitize -o "$out/calculator-window-host-test" $objects -lpth
 	exit 2
 }
 
+# A new directory for the history each time, in UTC.
+data=$(mktemp -d "$out/data.XXXXXX") || exit 2
+TZ=UTC0
+export TZ
+
 fonts=$desktop/fonts
 status=0
 timeout 300 "$out/calculator-window-host-test" "$fonts/mahora/Mahora-Regular.ttf" \
-	"$fonts/droid-sans-fallback/DroidSansFallbackFull.ttf" 2> "$out/stderr.log" || status=$?
+	"$fonts/droid-sans-fallback/DroidSansFallbackFull.ttf" "$data" 2> "$out/stderr.log" || status=$?
 
 if grep -q '[0-9]' "$out/stderr.log"; then
 	cat "$out/stderr.log"

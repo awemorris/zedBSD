@@ -65,4 +65,11 @@ int calc_history_save(struct calc_history *history);
 /* Leaves the file with no calculation, keeping the memory's.  Returns 0 or an errno value. */
 int calc_history_forget_file(struct calc_history *history);
 
+/*
+ * Keeps the history in folder from now on ("" keeps none).  With a folder,
+ * everything the memory holds is to be written again.  Returns 0 or an errno
+ * value.
+ */
+int calc_history_keep(struct calc_history *history, const char *folder);
+
 #endif

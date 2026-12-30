@@ -6,11 +6,13 @@
  */
 
 /*
- * The calculator's menus: File, Edit and View in the compositor's System Menu,
- * and Copy, Copy Expression and Paste in the context menu.  The compositor
- * chooses an item for its shortcut; the choice comes back as a
- * KL_WINDOW_ACTION input.  A compositor without the System Menu leaves the
- * calculator without menus, and the keys work as they do with them.
+ * The calculator's menus: File, Edit, View and History in the compositor's
+ * System Menu, a History button in its titlebar, Copy, Copy Expression and
+ * Paste in the context menu, and Copy, Copy Expression, Insert and Delete in
+ * the context menu of a calculation of the history.  The compositor chooses an
+ * item for its shortcut; the choice comes back as a KL_WINDOW_ACTION input.
+ * A compositor without the System Menu or the titlebar leaves the calculator
+ * without them, and the keys work as they do with them.
  */
 
 #include "menu.h"
@@ -24,6 +26,7 @@
 #define MENU_FILE		1U
 #define MENU_EDIT		2U
 #define MENU_VIEW		3U
+#define MENU_HISTORY		4U
 
 /* The items. */
 #define MENU_QUIT		10U
@@ -37,11 +40,25 @@
 #define MENU_CLEAR		27U
 #define MENU_DEGREES		30U
 #define MENU_RADIANS		31U
+#define MENU_SHOW_HISTORY	50U
+#define MENU_HISTORY_LINE	51U
+#define MENU_CLEAR_HISTORY	52U
+#define MENU_KEEP_HISTORY	53U
 
 /* The items of the context menu. */
 #define MENU_CONTEXT_COPY	40U
 #define MENU_CONTEXT_EXPRESSION	41U
 #define MENU_CONTEXT_PASTE	42U
+
+/* The items of a calculation's context menu. */
+#define MENU_ROW_COPY		60U
+#define MENU_ROW_EXPRESSION	61U
+#define MENU_ROW_INSERT		62U
+#define MENU_ROW_LINE		63U
+#define MENU_ROW_DELETE		64U
+
+/* The titlebar's History button. */
+#define CONTROL_HISTORY		1U
 
 /*
  * The window's menus, in the order they are shown.
@@ -60,7 +77,12 @@ static const struct kl_menu_entry menu_items[] = {
 	{MENU_CLEAR, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Clear", CALC_ACTION_CLEAR, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_DEGREES, MENU_VIEW, KL_MENU_ITEM_RADIO, "Degrees", CALC_ACTION_DEGREES, KL_MENU_ROLE_NONE, 0U, 0U},
-	{MENU_RADIANS, MENU_VIEW, KL_MENU_ITEM_RADIO, "Radians", CALC_ACTION_RADIANS, KL_MENU_ROLE_NONE, 0U, 0U}
+	{MENU_RADIANS, MENU_VIEW, KL_MENU_ITEM_RADIO, "Radians", CALC_ACTION_RADIANS, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_HISTORY, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "History", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_SHOW_HISTORY, MENU_HISTORY, KL_MENU_ITEM_CHECKBOX, "Show History", CALC_ACTION_HISTORY, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'h'},
+	{MENU_HISTORY_LINE, MENU_HISTORY, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_CLEAR_HISTORY, MENU_HISTORY, KL_MENU_ITEM_NORMAL, "Clear History...", CALC_ACTION_CLEAR_HISTORY, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_KEEP_HISTORY, MENU_HISTORY, KL_MENU_ITEM_CHECKBOX, "Keep History When Closed", CALC_ACTION_KEEP_HISTORY, KL_MENU_ROLE_NONE, 0U, 0U}
 };
 
 /*
@@ -70,6 +92,17 @@ static const struct kl_menu_entry menu_context_items[] = {
 	{MENU_CONTEXT_COPY, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", CALC_ACTION_COPY, KL_MENU_ROLE_COPY, 0U, 0U},
 	{MENU_CONTEXT_EXPRESSION, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy Expression", CALC_ACTION_COPY_EXPRESSION, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_CONTEXT_PASTE, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Paste", CALC_ACTION_PASTE, KL_MENU_ROLE_PASTE, 0U, 0U}
+};
+
+/*
+ * The context menu of a calculation of the history.
+ */
+static const struct kl_menu_entry menu_row_items[] = {
+	{MENU_ROW_COPY, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", CALC_ACTION_ROW_COPY, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_ROW_EXPRESSION, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy Expression", CALC_ACTION_ROW_COPY_EXPRESSION, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_ROW_INSERT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Insert", CALC_ACTION_ROW_INSERT, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_ROW_LINE, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_ROW_DELETE, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Delete", CALC_ACTION_ROW_DELETE, KL_MENU_ROLE_NONE, 0U, 0U}
 };
 
 /*
@@ -105,19 +138,21 @@ calc_menu_send(
 }
 
 /*
- * Tells the menus what can be done now and which unit the angles are in.
+ * Tells the menus what can be done now, which unit the angles are in and
+ * how the history stands.
  */
 void
 calc_menu_states(
 	struct kl_window *window,
-	const struct calc_engine *engine)
+	const struct calc_engine *engine,
+	const struct calc_menu_history *history)
 {
 	unsigned states[CALC_ACTIONS];
 	int can_undo;
 	int can_redo;
 	uint32_t action;
 
-	/* What cannot be done now is greyed; the angle's unit is checked. */
+	/* What cannot be done now is greyed; the angle's unit and the history's choices are checked. */
 	memset(states, 0, sizeof(states));
 	can_undo = calc_engine_can_undo(engine);
 	can_redo = calc_engine_can_redo(engine);
@@ -133,6 +168,12 @@ calc_menu_states(
 		states[CALC_ACTION_RADIANS] = KL_ACTION_CHECKED;
 	else
 		states[CALC_ACTION_DEGREES] = KL_ACTION_CHECKED;
+	if (history->shown != 0)
+		states[CALC_ACTION_HISTORY] = KL_ACTION_CHECKED;
+	if (history->kept != 0)
+		states[CALC_ACTION_KEEP_HISTORY] = KL_ACTION_CHECKED;
+	if (history->empty != 0)
+		states[CALC_ACTION_CLEAR_HISTORY] = KL_ACTION_DISABLED;
 
 	/* Each one that changed; a window without the System Menu refuses them all alike. */
 	for (action = CALC_ACTION_QUIT; action < CALC_ACTIONS; action++) {
@@ -158,6 +199,56 @@ calc_menu_popup(
 
 	/* The items in the desktop's language. */
 	memcpy(entries, menu_context_items, sizeof(menu_context_items));
+	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
+	error = kl_window_popup_menu(window, entries, sizeof(entries) / sizeof(entries[0]), x, y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the menu is open. */
+	return 0;
+}
+
+/*
+ * Gives the window the History button in the titlebar; its state is its
+ * action's.
+ */
+int
+calc_menu_titlebar(
+	struct kl_window *window)
+{
+	struct kl_control_entry control;
+	int error;
+
+	memset(&control, 0, sizeof(control));
+	control.id = CONTROL_HISTORY;
+	control.role = KL_CONTROL_GENERIC;
+	control.priority = KL_PRIORITY_PRIMARY;
+	control.label = kl_tr("History");
+	control.action = CALC_ACTION_HISTORY;
+	error = kl_window_set_controls(window, &control, 1U);
+	if (error == ENOTSUP)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the compositor shows the button. */
+	return 0;
+}
+
+/*
+ * Opens the context menu of a calculation of the history.
+ */
+int
+calc_menu_popup_row(
+	struct kl_window *window,
+	int x,
+	int y)
+{
+	struct kl_menu_entry entries[sizeof(menu_row_items) / sizeof(menu_row_items[0])];
+	int error;
+
+	/* The items in the desktop's language. */
+	memcpy(entries, menu_row_items, sizeof(menu_row_items));
 	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
 	error = kl_window_popup_menu(window, entries, sizeof(entries) / sizeof(entries[0]), x, y);
 	if (error != 0)

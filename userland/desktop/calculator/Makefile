@@ -31,6 +31,8 @@ CALCULATOR_SOURCES := \
 	userland/desktop/calculator/angle.c \
 	userland/desktop/calculator/function.c \
 	userland/desktop/calculator/number-root.c \
-	userland/desktop/calculator/number.c
+	userland/desktop/calculator/number.c \
+	userland/desktop/panes/panes.c \
+	userland/desktop/panes/panes-keep.c
 
 $(eval $(call USERLAND_PACKAGE,calculator,calculator - Calculator,x86_64,n,basic,$(CALCULATOR_SOURCES),y,desktop,desktop/calculator,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,usr/bin))
