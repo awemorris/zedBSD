@@ -1308,6 +1308,11 @@ struct dom_document {
 	 */
 	int (*custom_parsed)(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
 	/*
+	 * Told of each node the page's parser puts into the tree (removed 0) or takes out of it (removed 1), with the siblings
+	 * the node had there, so that the mutation observers get their records; NULL in a document without a window.
+	 */
+	int (*children_parsed)(struct dom_document *document, struct dom_node *parent, struct dom_node *node, int removed, struct dom_node *previous, struct dom_node *next);
+	/*
 	 * Asks the content security policy of a document whether an element's style attribute may give it declarations:
 	 * *admitted is 0 when it is refused.  NULL says the document is under no policy, which is the only flag there is.
 	 * The binding installs it once its window holds a policy.  It may make VM cells and queues what it tells of a

@@ -1825,7 +1825,15 @@ document_stream_script(
 	uint32_t line,
 	uint32_t column)
 {
+	int present;
 	int error;
+
+	/* The microtasks of what the parser put in run first; a callback may take the script out. */
+	error = bind_script_checkpoint(cover, context, script, &present);
+	if (error != 0)
+		return error;
+	if (!present)
+		return 0;
 
 	/* The actual Window owns the parser and its insertion point. */
 	error = bind_run_inline_script_at_covered(cover, context, script, line, column);

@@ -747,6 +747,8 @@ struct bind_window {
 	 */
 	struct vm_cell *custom_parse_hook;
 	unsigned custom_parsing;
+	/* Set while the record of a node the parser has just made is queued, which the custom elements' observer passes over. */
+	int parsed_fresh;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
@@ -2131,6 +2133,7 @@ int bind_mutation_character_interest(struct dom_node *node);
 int bind_mutation_character_data(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
 int bind_mutation_watched(struct dom_node *node);
 int bind_mutation_children(struct bind_window *window, struct dom_node *parent, struct dom_node *const *added, size_t added_count, struct dom_node *const *removed, size_t removed_count, struct dom_node *previous, struct dom_node *next);
+int bind_mutation_parsed(struct dom_document *document, struct dom_node *parent, struct dom_node *node, int removed, struct dom_node *previous, struct dom_node *next);
 int bind_environment_attribute_mutation(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_environment_character_mutation(struct dom_document *document, struct dom_node *node, struct vm_string *old_value);
 int bind_empty_node_list(struct bind_window *window, vm_value *result);
