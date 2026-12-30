@@ -213,7 +213,7 @@ struct script_hop {
 	int tainted;
 	int origin_null;
 	int opaque_redirect;
-	/* It fetches a dedicated worker's script: no connect-src is asked about it. */
+	/* It fetches a dedicated worker's script: worker-src is asked about it, not connect-src. */
 	int worker;
 
 	/*
@@ -453,6 +453,7 @@ static int script_cors_send(struct page *page, struct bind_window *window, int c
 static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
+static int script_url_refused(struct bind_window *window, enum bind_csp_kind kind, const char *location, const char *reached);
 static int script_hop_govern(const struct bind_window *window, struct script_hop *hop);
 static int script_hop_tell(struct bind_window *window, const struct script_hop *hop);
 static void script_hop_release(struct script_hop *hop);
@@ -3763,6 +3764,18 @@ page_connect_refused(
 	const char *location,
 	const char *reached)
 {
+	/* The same question as of a script's request, of connect-src. */
+	return script_url_refused(window, BIND_CSP_CONNECT, location, reached);
+}
+
+/* Asks the policies of window about the location of a request of a kind (reached: as page_connect_refused): 1 when refused. */
+static int
+script_url_refused(
+	struct bind_window *window,
+	enum bind_csp_kind kind,
+	const char *location,
+	const char *reached)
+{
 	struct bind_csp_request check;
 	struct wb_buffer from_path;
 	int allowed;
@@ -3775,7 +3788,7 @@ page_connect_refused(
 	/* A local file's path is named by its file: URL. */
 	wb_buffer_init(&from_path);
 	memset(&check, 0, sizeof(check));
-	check.kind = BIND_CSP_CONNECT;
+	check.kind = kind;
 	check.url = location;
 	error = 0;
 	if (wb_os_path_is_absolute(location)) {
@@ -3802,8 +3815,8 @@ page_connect_refused(
 }
 
 /*
- * Gives a request's hops the rules of the window's connect-src for its
- * redirects.  0 or ENOMEM.
+ * Gives a request's hops the rules of the window's connect-src (of its
+ * worker-src for a worker's script) for its redirects.  0 or ENOMEM.
  */
 static int
 script_hop_govern(
@@ -3811,15 +3824,19 @@ script_hop_govern(
 	struct script_hop *hop)
 {
 	struct wb_buffer rules;
+	enum bind_csp_kind kind;
 	int error;
 
-	/* A window with no policy asks nothing, and a worker's script is not asked about by connect-src. */
-	if (window == NULL || window->csp_count == 0 || hop->worker)
+	/* A window with no policy asks nothing. */
+	if (window == NULL || window->csp_count == 0)
 		return 0;
 
 	/* The rules of the enforced policies, when they have any. */
 	wb_buffer_init(&rules);
-	error = bind_csp_hop_rules(window, BIND_CSP_CONNECT, &rules);
+	kind = BIND_CSP_CONNECT;
+	if (hop->worker)
+		kind = BIND_CSP_WORKER;
+	error = bind_csp_hop_rules(window, kind, &rules);
 	if (error == 0 && rules.length != 0) {
 		hop->rules = strdup(wb_buffer_string(&rules));
 		if (hop->rules == NULL)
@@ -3839,20 +3856,23 @@ script_hop_tell(
 	struct bind_window *window,
 	const struct script_hop *hop)
 {
-	/* A worker's script is not asked about by connect-src. */
+	enum bind_csp_kind kind;
+
+	/* A worker's script is judged by worker-src, another request by connect-src. */
+	kind = BIND_CSP_CONNECT;
 	if (hop->worker)
-		return 0;
+		kind = BIND_CSP_WORKER;
 
 	/* A redirect stopped before it was followed. */
 	if (hop->stopped != NULL) {
-		(void)page_connect_refused(window, hop->first, hop->stopped);
+		(void)script_url_refused(window, kind, hop->first, hop->stopped);
 		return 1;
 	}
 
 	/* A request that was not redirected, or whose redirect is its response, was asked about at its start. */
 	if (hop->redirects == 0 || hop->opaque_redirect)
 		return 0;
-	return page_connect_refused(window, hop->first, hop->location);
+	return script_url_refused(window, kind, hop->first, hop->location);
 }
 
 /* Writes the origin a hop of a script's request goes out from: "null" once a redirect has crossed origins away from the request's. */
@@ -4524,6 +4544,7 @@ script_request_sync(
 	struct bind_window *window;
 	struct wb_buffer location;
 	struct wb_buffer exposed;
+	enum bind_csp_kind kind;
 	int64_t begun;
 	int answered;
 	int refused;
@@ -4540,7 +4561,10 @@ script_request_sync(
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && !request->worker && page_connect_refused(window, wb_buffer_string(&location), NULL);
+	kind = BIND_CSP_CONNECT;
+	if (request->worker)
+		kind = BIND_CSP_WORKER;
+	refused = error == 0 && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -4632,6 +4656,7 @@ script_request(
 	struct bind_window *window;
 	struct wb_buffer location;
 	struct net_response local_response;
+	enum bind_csp_kind kind;
 	const char *response_url;
 	int response_status;
 	int refused;
@@ -4651,7 +4676,10 @@ script_request(
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && !request->worker && page_connect_refused(window, wb_buffer_string(&location), NULL);
+	kind = BIND_CSP_CONNECT;
+	if (request->worker)
+		kind = BIND_CSP_WORKER;
+	refused = error == 0 && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -4816,23 +4844,32 @@ script_import(
 {
 	struct page *page;
 	struct wb_buffer location;
+	struct wb_buffer rules;
 	size_t start;
 	size_t end;
 	int origin_changes;
 	int blob;
 	int remote;
 	int allowed;
+	int trusted;
+	int refused;
+	int judged;
 	int javascript;
 	int error;
 
-	/* A policy of the worker is not judged here, so nothing is read under one. */
+	/* Nothing is read yet. */
 	page = context;
 	*status = 0;
 	*disclosure = BIND_SCRIPT_BY_URL;
-	if (window->csp_count != 0)
-		return EACCES;
 	if (page->base == NULL)
 		return EINVAL;
+
+	/* The policies of the worker, as of a script's source. */
+	error = bind_csp_check_script(window, NULL, href, NULL, 0, 0, &allowed, &trusted);
+	if (error != 0)
+		return error;
+	if (!allowed)
+		return EACCES;
 
 	/* An object URL names a Blob the script side holds. */
 	blob = strncmp(href, "blob:", 5U);
@@ -4852,9 +4889,23 @@ script_import(
 	if (!allowed)
 		return EACCES;
 
-	/* The bytes, the URL they came from, their type and status. */
+	/* The bytes, the URL they came from, their type and status, the policies' rules for its redirects with them. */
 	origin_changes = 0;
-	error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, NULL, bytes, final_url, mime, status, &origin_changes);
+	wb_buffer_init(&rules);
+	error = bind_csp_script_rules(window, NULL, &rules);
+	if (error == 0)
+		error = page_window_fetch_now(page, NULL, href, NET_FETCH_SCRIPT, wb_buffer_string(&rules), bytes, final_url, mime, status, &origin_changes);
+
+	/* What its redirects reached, or were refused at. */
+	refused = 0;
+	judged = 0;
+	if (remote && (error == 0 || error == EPERM))
+		judged = bind_csp_script_redirected(window, NULL, wb_buffer_string(&rules), href, wb_buffer_string(final_url), &refused);
+	wb_buffer_release(&rules);
+	if (judged != 0)
+		return judged;
+	if (refused)
+		return EACCES;
 	if (error != 0)
 		return error;
 
