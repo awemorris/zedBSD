@@ -26,6 +26,9 @@
  *             dialog is typed into or another window changes, another for a
  *             commit of the window's parts and the pointer's moves over it,
  *             minimized or on another desktop too
+ *   nested    a sheet hung under the window's sheet is the window's too
+ *   opacity   the windows' opacity setting does not thin the picture's parts
+ *   large     a window over the GPU's largest image is refused
  *   hidden    half off the desktop and minimized, drawn whole
  *   scale     at 125 % an even picture of the window's size
  *   size      a window of another size ends the recording; one too small
@@ -107,7 +110,11 @@ static struct window menu;
 static struct window edge;
 static struct window sheet;
 static struct window other_menu;
+static struct window nested;
 static struct kwl_import arrow;
+
+/* The opacity of the windows as the drawing read it. */
+static float opacity_drawn;
 
 /* What the compositor shows over the desktop, played. */
 static int dialog_shows;
@@ -151,6 +158,7 @@ static void case_secret(void);
 static void case_drag(void);
 static void case_mark(void);
 static void case_head(void);
+static void case_nested(void);
 static void expect_mark(const char *what, int changed);
 static void expect_cursor(const char *what, int drawn);
 static void case_hidden(void);
@@ -172,6 +180,7 @@ main(
 	case_drag();
 	case_mark();
 	case_head();
+	case_nested();
 	case_hidden();
 	case_scale();
 	case_screen();
@@ -491,6 +500,47 @@ kwl_record_panel_spreads(void)
 	return panel_spreads;
 }
 
+/*
+ * A sheet over the window's sheet belongs to the window: drawn, its own for
+ * what holds the picture and for a press; and the parts are drawn as opaque
+ * as they are whatever the windows' opacity is set to.
+ */
+static void
+case_nested(
+	void)
+{
+	VkExtent2D extent = { 160U, 140U };
+	struct kwl_object *found;
+	struct kwl_object **link;
+
+	/* A second sheet, hung under the first, over a part of the window. */
+	make_window(&nested, 20U, 20U, cyan, KWL_TOPLEVEL);
+	nested.surface.parent_window = &sheet.surface;
+	nested.surface.x = 140;
+	nested.surface.y = 30;
+	nested.surface.map_order = 4U;
+
+	server.window_opacity = 0.5f;
+	opacity_drawn = 0.0f;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("a sheet of the sheet", extent, 125, 15, cyan);
+	check(opacity_drawn == 1.0f, "the parts drawn at full opacity");
+	check(server.window_opacity == 0.5f, "the setting given back");
+	server.window_opacity = 1.0f;
+	check(kwl_record_window_owns(&nested.surface), "the nested sheet is its own");
+	found = kwl_record_window_at(&server, 145, 35);
+	check(found == &lower.surface, "a press on the nested sheet is the window's");
+
+	/* It goes again. */
+	for (link = &client.objects; *link != NULL; ) {
+		if (*link == &nested.surface || *link == &nested.top) {
+			*link = (*link)->next;
+			continue;
+		}
+		link = &(*link)->next;
+	}
+}
+
 /* Looks at the mark and says whether it changed since the look before. */
 static void
 expect_mark(
@@ -608,6 +658,16 @@ case_size(
 	lower.width = 127U;
 	error = kwl_record_window_ready(&server, &lower.surface, &extent);
 	check(error == ERANGE, "too small");
+	lower.width = 160U;
+
+	/* Past the GPU's largest image, and past what the recorder takes. */
+	server.gpu_device.max_dimension = 150U;
+	error = kwl_record_window_ready(&server, &lower.surface, &extent);
+	check(error == E2BIG, "too large for the GPU");
+	server.gpu_device.max_dimension = 0U;
+	lower.width = 16386U;
+	error = kwl_record_window_ready(&server, &lower.surface, &extent);
+	check(error == E2BIG, "too large for the recorder");
 	lower.width = 160U;
 }
 
@@ -1235,6 +1295,7 @@ kwl_viewport_source(
 	float *uv)
 {
 	(void)surface;
+	opacity_drawn = server.window_opacity;
 	uv[0] = 0.0f;
 	uv[1] = 0.0f;
 	uv[2] = 1.0f;

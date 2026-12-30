@@ -805,6 +805,8 @@ panel_layout(
 		layout->reason = kl_tr("Screen recording is not available on this device yet.");
 	} else if (picture == ERANGE) {
 		layout->reason = kl_tr("This window is too small to record.");
+	} else if (picture == E2BIG) {
+		layout->reason = kl_tr("This window is too large to record.");
 	}
 	layout->can_start = readback && available == 1;
 

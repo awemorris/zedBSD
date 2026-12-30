@@ -373,9 +373,11 @@ kwl_record_stop(
 {
 	const char *why;
 
-	/* A start still waiting is given up. */
+	/* A start still waiting is given up; a chosen window that closed meanwhile is told. */
 	if (record_view.state == RECORD_STATE_WAITING) {
 		record_wait_end(server);
+		if (end == KWL_RECORD_CLOSED)
+			record_tell(server, kl_tr("Recording not started"), kl_tr("The window was closed."));
 		return;
 	}
 
@@ -1284,6 +1286,10 @@ record_begin(
 			kwl_record_window_keep(NULL);
 		if (error == ERANGE) {
 			record_tell(server, kl_tr("Recording not started"), kl_tr("This window is too small to record."));
+			return;
+		}
+		if (error == E2BIG) {
+			record_tell(server, kl_tr("Recording not started"), kl_tr("This window is too large to record."));
 			return;
 		}
 		if (error != 0) {

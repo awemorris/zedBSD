@@ -2879,6 +2879,23 @@ check_window(void)
 	expect(strcmp(told_body, "This window is too small to record.") == 0, "and it is told");
 	expect(window_kept == NULL, "nothing of it is left");
 
+	/* A window too large for the GPU or the recorder records nothing. */
+	reset();
+	window_ready_error = E2BIG;
+	expect(kwl_record_begin(server, &choice) == ENODEV && spawns == 0U && !kwl_record_busy(), "too large a window");
+	expect(strcmp(told_body, "This window is too large to record.") == 0, "and it is told");
+
+	/* A window closed while its start waits for the output says why nothing is recorded. */
+	reset();
+	server->scanout = (struct kwl_game_chain *)other;
+	compose->output_open = 0U;
+	expect(kwl_record_begin(server, &choice) == 0 && kwl_record_busy() && spawns == 0U, "the start waits");
+	kwl_record_stop(server, KWL_RECORD_CLOSED);
+	expect(!kwl_record_busy() && strcmp(told_title, "Recording not started") == 0 &&
+	    strcmp(told_body, "The window was closed.") == 0, "a window closed while waited for is told");
+	server->scanout = NULL;
+	compose->output_open = 1U;
+
 	/* The START has the window's picture's size; the frame's copy takes its picture, not the desktop's. */
 	reset();
 	expect(kwl_record_begin(server, &choice) == 0, "the window is taken");

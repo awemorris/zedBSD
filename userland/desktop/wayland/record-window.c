@@ -13,7 +13,7 @@
  * the window's own size (its logical size at its display's scale, rounded
  * down to even pixels): the body without the title bar, shadow and rounded
  * corners, on a plain background for a see-through one, with its
- * sub-surfaces, its sheets and popups where they lie inside it, and the
+ * sub-surfaces, its sheets (and theirs) and popups where they lie inside it, and the
  * cursor while the pointer is over it.  The frame's blit into the recorder's
  * grab then takes that image as it takes the desktop's picture.  A window
  * hidden, minimized or on another desktop is drawn the same way.
@@ -48,6 +48,12 @@
 #define WINDOW_POPUPS	16U
 #define WINDOW_SHEETS	8U
 
+/* The most sheets hung one under another that lead to their window. */
+#define WINDOW_NESTED	8U
+
+/* The longest side of a window's picture: what the recorder takes (the GPU's largest image may be less). */
+#define WINDOW_SIDE_MOST	16384U
+
 /* The most levels of sub-surfaces the picture's mark follows (subsurface.c's own limit). */
 #define WINDOW_DEPTH	16U
 
@@ -74,6 +80,7 @@ static struct {
 } record_window;
 
 static int window_selectable(const struct kwl_server *server, const struct kwl_object *surface);
+static struct kwl_object *window_sheet_root(struct kwl_object *surface);
 static struct kwl_object *window_plain_at(struct kwl_server *server, int32_t x, int32_t y);
 static void window_origin(struct kwl_server *server, struct kwl_object *surface, int32_t *x, int32_t *y);
 static unsigned window_scale(const struct kwl_server *server, struct kwl_object *window);
@@ -117,7 +124,6 @@ kwl_record_window_at(
 {
 	struct kwl_object *popups[WINDOW_POPUPS];
 	struct kwl_object *found;
-	struct kwl_object *parent;
 	uint32_t width;
 	uint32_t height;
 	unsigned count;
@@ -154,10 +160,8 @@ kwl_record_window_at(
 	if (found == NULL)
 		return NULL;
 
-	/* A sheet is its parent's. */
-	parent = kwl_sheet_parent(found);
-	if (parent != NULL)
-		found = parent;
+	/* A sheet is its window's. */
+	found = window_sheet_root(found);
 	selectable = window_selectable(server, found);
 	if (!selectable)
 		return NULL;
@@ -171,22 +175,18 @@ int
 kwl_record_window_owns(
 	struct kwl_object *surface)
 {
-	struct kwl_object *parent;
-
 	/* Nothing is kept, or there is no surface. */
 	if (record_window.window == NULL || surface == NULL)
 		return 0;
 
-	/* Up from a sub-surface, then from a popup to its window, then from a sheet to its parent. */
+	/* Up from a sub-surface, then from a popup to its window, then from a sheet to its window. */
 	while (surface->sub_parent != NULL)
 		surface = surface->sub_parent;
 	if (surface->role != NULL && surface->role->top != NULL && surface->role->top->kind == KWL_POPUP)
 		surface = kwl_popup_root(surface);
 	if (surface == NULL)
 		return 0;
-	parent = kwl_sheet_parent(surface);
-	if (parent != NULL)
-		surface = parent;
+	surface = window_sheet_root(surface);
 
 	/* Succeeded: whether it is the kept one. */
 	return surface == record_window.window;
@@ -256,7 +256,11 @@ kwl_record_window_rect(
 	return 0;
 }
 
-/* Gives a window's picture's size: its body at its display's scale, rounded down to even pixels. */
+/*
+ * Gives a window's picture's size: its body at its display's scale, rounded
+ * down to even pixels.  Returns 0, ERANGE when a side is too small, E2BIG
+ * when one is more than the GPU or the recorder takes, or ENOENT.
+ */
 int
 kwl_record_window_ready(
 	struct kwl_server *server,
@@ -267,6 +271,7 @@ kwl_record_window_ready(
 	unsigned scale;
 	int32_t width;
 	int32_t height;
+	uint32_t most;
 	int error;
 
 	/* Its body now. */
@@ -282,6 +287,13 @@ kwl_record_window_ready(
 	extent->height = (uint32_t)height & ~1U;
 	if (extent->width < KWL_RECORD_WINDOW_LEAST || extent->height < KWL_RECORD_WINDOW_LEAST)
 		return ERANGE;
+
+	/* Nor more than an image or the recorder takes (a viewport may claim any size). */
+	most = WINDOW_SIDE_MOST;
+	if (server->gpu_device.max_dimension != 0U && server->gpu_device.max_dimension < most)
+		most = server->gpu_device.max_dimension;
+	if (extent->width > most || extent->height > most)
+		return E2BIG;
 
 	/* Succeeded: it can be recorded. */
 	return 0;
@@ -529,6 +541,26 @@ window_selectable(
 	return 1;
 }
 
+/* Gives the window a surface hangs under through its sheets: itself when it is no sheet. */
+static struct kwl_object *
+window_sheet_root(
+	struct kwl_object *surface)
+{
+	struct kwl_object *parent;
+	unsigned depth;
+
+	/* Up one parent at a time, no further than a client's loop of them could lead. */
+	for (depth = 0U; depth < WINDOW_NESTED; depth++) {
+		parent = kwl_sheet_parent(surface);
+		if (parent == NULL)
+			break;
+		surface = parent;
+	}
+
+	/* Succeeded: the window. */
+	return surface;
+}
+
 /* Finds the plain look's topmost window at a point: each at its place, as large as it is shown. */
 static struct kwl_object *
 window_plain_at(
@@ -612,11 +644,12 @@ window_sheets(
 	struct kwl_client *client;
 	struct kwl_object *surface;
 	struct kwl_object *parent;
+	struct kwl_object *root;
 	unsigned count;
 	unsigned index;
 	unsigned at;
 
-	/* Every mapped surface with an image whose sheet parent is the window. */
+	/* Every mapped surface with an image that hangs under the window as a sheet, or under one of its sheets. */
 	count = 0U;
 	for (client = server->clients; client != NULL; client = client->next) {
 		if (client->fatal)
@@ -625,7 +658,10 @@ window_sheets(
 			if (surface->kind != KWL_SURFACE || surface->dead || !surface->mapped || surface->current == NULL)
 				continue;
 			parent = kwl_sheet_parent(surface);
-			if (parent != window || count == WINDOW_SHEETS)
+			if (parent == NULL || count == WINDOW_SHEETS)
+				continue;
+			root = window_sheet_root(surface);
+			if (root != window)
 				continue;
 
 			/* In the order mapped. */
@@ -655,7 +691,6 @@ window_popups(
 	struct kwl_object *object;
 	struct kwl_object *surface;
 	struct kwl_object *root;
-	struct kwl_object *parent;
 	unsigned count;
 	unsigned index;
 	unsigned at;
@@ -675,13 +710,11 @@ window_popups(
 			if (image == NULL)
 				continue;
 
-			/* Its window, or a sheet's parent. */
+			/* Its window, or a sheet's. */
 			root = kwl_popup_root(surface);
 			if (root == NULL)
 				continue;
-			parent = kwl_sheet_parent(root);
-			if (parent != NULL)
-				root = parent;
+			root = window_sheet_root(root);
 			if (root != window || count == WINDOW_POPUPS)
 				continue;
 
@@ -899,9 +932,11 @@ window_pass(
 	int32_t view_y_saved;
 	uint32_t view_width_saved;
 	uint32_t view_height_saved;
+	float opacity_saved;
 
 	/* The state the pass changes. */
 	compose = server->compose;
+	opacity_saved = server->window_opacity;
 	counts = server->draw_counts;
 	section_saved = server->draw_section;
 	scissor_saved = compose->scissor_now;
@@ -967,6 +1002,9 @@ window_pass(
 	server->view_pixels_width = record_window.extent.width;
 	server->view_pixels_height = record_window.extent.height;
 	server->view_pixels_scale120 = window_scale(server, window);
+
+	/* The window's own parts, not thinned by the windows' opacity setting, which its body is not. */
+	server->window_opacity = 1.0f;
 	window_draw_parts(server, command, window);
 	kwl_batch_flush(server, command);
 	kwl_list_end_render_pass(command);
@@ -996,6 +1034,7 @@ window_pass(
 	server->view_y = view_y_saved;
 	server->view_width = view_width_saved;
 	server->view_height = view_height_saved;
+	server->window_opacity = opacity_saved;
 	compose->clip_count = clips_saved;
 	compose->scissor_now = scissor_saved;
 	compose->framebuffer_now = framebuffer_saved;

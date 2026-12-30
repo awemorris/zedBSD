@@ -734,6 +734,13 @@ check_window(void)
 	(void)key(TEST_KEY_ENTER);
 	expect(begins == 1U && kwl_record_panel_is_open(), "too small to start");
 
+	/* Too large: the reason, and no start. */
+	window_answer = E2BIG;
+	draw();
+	expect(drawn("This window is too large to record."), "the reason for a large one");
+	(void)key(TEST_KEY_ENTER);
+	expect(begins == 1U && kwl_record_panel_is_open(), "too large to start");
+
 	/* A large window offers its own size. */
 	window_answer = 0;
 	window_extent.width = 2400U;
