@@ -18,7 +18,9 @@
  * receives is compared, byte by byte, with the CPU's NV12 of the picture
  * that was drawn.  Slots not given back make pictures dropped, of which the
  * newest must still arrive; a lane held at the queue must not make any call
- * of the main thread take more than 2 ms.
+ * of the main thread take more than 2 ms.  A recording of a rectangle of a
+ * larger drawn image, red everywhere else, must hold not a pixel of the red,
+ * shrunk or not.
  */
 
 #include "userland/desktop/wayland/record-pictures.h"
@@ -46,6 +48,15 @@
 #define TEST_OFFSET_CHROMA	(TEST_PITCH * TEST_CODED_HEIGHT + 128U)
 #define TEST_SLOT_BYTES		(TEST_OFFSET_CHROMA + TEST_PITCH * TEST_CODED_HEIGHT / 2U)
 #define TEST_SLOTS		4U
+
+/*
+ * The drawn image of the rectangle's cases, and where the rectangle lies in
+ * it (even, as the chosen areas are): large enough for twice the recorded size.
+ */
+#define TEST_AREA_SOURCE_WIDTH	1400U
+#define TEST_AREA_SOURCE_HEIGHT	800U
+#define TEST_AREA_X		38
+#define TEST_AREA_Y		22
 
 /* The longest a test waits for the device, in nanoseconds, and for the lane, in milliseconds. */
 #define TEST_WAIT_NS		20000000000ULL
@@ -105,8 +116,9 @@ static void test_check(int passed, const char *what);
 static void test_vk(VkResult result, const char *what);
 static uint32_t test_memory_type(const struct test_device *device, uint32_t bits, VkMemoryPropertyFlags wanted);
 static void test_device_open(struct test_device *device);
-static void test_source_open(const struct test_device *device, struct test_source *source);
+static void test_source_open(const struct test_device *device, struct test_source *source, uint32_t width, uint32_t height);
 static void test_pattern(uint8_t *pixels, unsigned seed);
+static unsigned test_draw(struct test_device *device, const struct test_source *source, struct kwl_record_pictures *pictures, struct kwl_list *list, const VkRect2D *area, uint32_t width, uint32_t height, VkImageLayout layout, int locked);
 static unsigned test_frame(struct test_device *device, const struct test_source *source, struct kwl_record_pictures *pictures, struct kwl_list *list, unsigned seed, VkImageLayout layout, int locked);
 static void test_slot_shared(struct kwl_record_pictures *pictures, struct test_slot *slot, uint32_t index);
 static void test_slot_gpu(const struct test_device *device, struct kwl_record_pictures *pictures, struct test_slot *slot, uint32_t index);
@@ -120,6 +132,9 @@ static void test_stream(struct test_device *device, const struct test_source *so
 static void test_held_lane(struct test_device *device, const struct test_source *source, struct kwl_record_pictures *pictures, struct test_slot *slots, int wake);
 static void test_no_slot(struct test_device *device, const struct test_source *source, struct kwl_record_pictures *pictures, struct test_slot *slots, int wake);
 static void test_refused(struct kwl_record_pictures *pictures);
+static void test_area(struct test_device *device, struct kwl_record_pictures *pictures, struct test_slot *slots, int wake);
+static void test_area_case(struct test_device *device, const struct test_source *source, struct kwl_record_pictures *pictures, struct test_slot *slots, int wake, uint32_t width, uint32_t height, const uint8_t *inside, const uint8_t *expected, const char *what);
+static void test_compare(const struct test_slot *slot, const uint8_t *pixels, unsigned seed, const char *what);
 
 /*
  * Runs every case and prints the count of the checks.
@@ -140,7 +155,7 @@ main(void)
 
 	/* The device, the drawn image and the lane's wake pipe. */
 	test_device_open(&device);
-	test_source_open(&device, &source);
+	test_source_open(&device, &source, TEST_WIDTH, TEST_HEIGHT);
 	error = pipe2(wake, O_NONBLOCK);
 	test_check(error == 0, "wake pipe");
 
@@ -175,6 +190,7 @@ main(void)
 	test_stream(&device, &source, pictures, slots, wake[0]);
 	test_held_lane(&device, &source, pictures, slots, wake[0]);
 	test_no_slot(&device, &source, pictures, slots, wake[0]);
+	test_area(&device, pictures, slots, wake[0]);
 	test_check(kwl_record_pictures_error(pictures) == 0, "no conversion failed");
 
 	/* Closed with a picture on the lane: it waits and sends nothing. */
@@ -336,7 +352,9 @@ test_device_open(
 static void
 test_source_open(
 	const struct test_device *device,
-	struct test_source *source)
+	struct test_source *source,
+	uint32_t width,
+	uint32_t height)
 {
 	VkImageCreateInfo image;
 	VkBufferCreateInfo buffer;
@@ -349,8 +367,8 @@ test_source_open(
 	image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	image.imageType = VK_IMAGE_TYPE_2D;
 	image.format = VK_FORMAT_R8G8B8A8_UNORM;
-	image.extent.width = TEST_WIDTH;
-	image.extent.height = TEST_HEIGHT;
+	image.extent.width = width;
+	image.extent.height = height;
 	image.extent.depth = 1U;
 	image.mipLevels = 1U;
 	image.arrayLayers = 1U;
@@ -367,7 +385,7 @@ test_source_open(
 
 	memset(&buffer, 0, sizeof(buffer));
 	buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-	buffer.size = (VkDeviceSize)TEST_WIDTH * TEST_HEIGHT * 4U;
+	buffer.size = (VkDeviceSize)width * height * 4U;
 	buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 	test_vk(vkCreateBuffer(device->device, &buffer, NULL, &source->upload), "upload");
 	vkGetBufferMemoryRequirements(device->device, source->upload, &requirements);
@@ -419,6 +437,36 @@ test_frame(
 	VkImageLayout layout,
 	int locked)
 {
+	VkRect2D whole;
+	unsigned grab;
+
+	test_pattern(source->mapped, seed);
+	memset(&whole, 0, sizeof(whole));
+	whole.extent.width = TEST_WIDTH;
+	whole.extent.height = TEST_HEIGHT;
+	grab = test_draw(device, source, pictures, list, &whole, TEST_WIDTH, TEST_HEIGHT, layout, locked);
+
+	/* Succeeded: the grab, or 0. */
+	return grab;
+}
+
+/*
+ * Records the recording's copy of a rectangle of the source (width by height,
+ * whose picture is in its mapped buffer) as the compositor does, then submits
+ * and waits.  locked says the caller holds the queue's lock already.
+ */
+static unsigned
+test_draw(
+	struct test_device *device,
+	const struct test_source *source,
+	struct kwl_record_pictures *pictures,
+	struct kwl_list *list,
+	const VkRect2D *area,
+	uint32_t width,
+	uint32_t height,
+	VkImageLayout layout,
+	int locked)
+{
 	VkCommandBufferBeginInfo begin;
 	VkImageMemoryBarrier barrier;
 	VkBufferImageCopy copy;
@@ -426,12 +474,10 @@ test_frame(
 	unsigned grab;
 	long started;
 
-	test_pattern(source->mapped, seed);
-
 	/* The recording's copy, recorded into the list on the main thread, timed. */
 	kwl_list_reset(list);
 	started = test_now_us();
-	grab = kwl_record_pictures_draw(pictures, list, source->image, layout, TEST_WIDTH, TEST_HEIGHT);
+	grab = kwl_record_pictures_draw(pictures, list, source->image, layout, area);
 	test_timed(started, "draw");
 
 	/* The drawn picture, then the list's commands. */
@@ -453,8 +499,8 @@ test_frame(
 	memset(&copy, 0, sizeof(copy));
 	copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	copy.imageSubresource.layerCount = 1U;
-	copy.imageExtent.width = TEST_WIDTH;
-	copy.imageExtent.height = TEST_HEIGHT;
+	copy.imageExtent.width = width;
+	copy.imageExtent.height = height;
 	copy.imageExtent.depth = 1U;
 	vkCmdCopyBufferToImage(device->command, source->upload, source->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -651,12 +697,24 @@ test_verify(
 	const char *what)
 {
 	static uint8_t pixels[TEST_WIDTH * TEST_HEIGHT * 4U];
+
+	test_pattern(pixels, seed);
+	test_compare(slot, pixels, seed, what);
+}
+
+/* Compares a slot's planes with the CPU's NV12 of a picture of the recorded size, and checks the padding was left. */
+static void
+test_compare(
+	const struct test_slot *slot,
+	const uint8_t *pixels,
+	unsigned seed,
+	const char *what)
+{
 	static uint8_t luma[TEST_CODED_WIDTH * TEST_CODED_HEIGHT];
 	static uint8_t chroma[TEST_CODED_WIDTH * TEST_CODED_HEIGHT / 2U];
 	struct record_nv12_picture picture;
 	struct record_nv12_difference difference;
 
-	test_pattern(pixels, seed);
 	picture.pixels = pixels;
 	picture.stride = TEST_WIDTH * 4U;
 	picture.width = TEST_WIDTH;
@@ -891,4 +949,120 @@ test_refused(
 	test_check(kwl_record_pictures_slot(pictures, &message, -1) == EPROTO, "a slot without its descriptor");
 	test_check(kwl_record_pictures_release(pictures, 0U) == EPROTO, "a slot not lent given back");
 	(void)close(descriptor);
+}
+
+/*
+ * Recordings of a rectangle of a larger drawn image that is red everywhere
+ * else: the recorded size as it is (a pattern, compared byte for byte), half
+ * the rectangle's size (a pattern of 2x2 blocks, whose halving is exact), and
+ * another shrinking (one colour, which a pixel of red would change).
+ */
+static void
+test_area(
+	struct test_device *device,
+	struct kwl_record_pictures *pictures,
+	struct test_slot *slots,
+	int wake)
+{
+	static uint8_t pattern[TEST_WIDTH * TEST_HEIGHT * 4U];
+	static uint8_t doubled[TEST_WIDTH * 2U * TEST_HEIGHT * 2U * 4U];
+	static uint8_t plain[1000U * 564U * 4U];
+	static uint8_t plain_expected[TEST_WIDTH * TEST_HEIGHT * 4U];
+	struct test_source source;
+	uint32_t column;
+	uint32_t row;
+	uint32_t index;
+	uint8_t *pixel;
+
+	/* Every slot back, then a source large enough. */
+	for (index = 0U; index < TEST_SLOTS; index++)
+		(void)kwl_record_pictures_release(pictures, index);
+	(void)test_pump(pictures, wake, test_sent_count);
+	test_source_open(device, &source, TEST_AREA_SOURCE_WIDTH, TEST_AREA_SOURCE_HEIGHT);
+
+	/* The rectangle at the recorded size. */
+	test_pattern(pattern, 500U);
+	test_area_case(device, &source, pictures, slots, wake, TEST_WIDTH, TEST_HEIGHT, pattern, pattern, "an area at its own size");
+
+	/* Twice the recorded size: every block of 2x2 is one pixel of the pattern. */
+	for (row = 0U; row < TEST_HEIGHT * 2U; row++) {
+		for (column = 0U; column < TEST_WIDTH * 2U; column++) {
+			memcpy(doubled + ((size_t)row * TEST_WIDTH * 2U + column) * 4U,
+			    pattern + ((size_t)(row / 2U) * TEST_WIDTH + column / 2U) * 4U, 4U);
+		}
+	}
+	test_area_case(device, &source, pictures, slots, wake, TEST_WIDTH * 2U, TEST_HEIGHT * 2U, doubled, pattern, "an area shrunk to half");
+
+	/* Another shrinking, one colour inside. */
+	for (index = 0U; index < 1000U * 564U; index++) {
+		pixel = plain + (size_t)index * 4U;
+		pixel[0] = 0U;
+		pixel[1] = 180U;
+		pixel[2] = 60U;
+		pixel[3] = 255U;
+	}
+	for (index = 0U; index < TEST_WIDTH * TEST_HEIGHT; index++)
+		memcpy(plain_expected + (size_t)index * 4U, plain, 4U);
+	test_area_case(device, &source, pictures, slots, wake, 1000U, 564U, plain, plain_expected, "an area shrunk unevenly");
+
+	vkDestroyImage(device->device, source.image, NULL);
+	vkFreeMemory(device->device, source.memory, NULL);
+	vkDestroyBuffer(device->device, source.upload, NULL);
+	vkFreeMemory(device->device, source.upload_memory, NULL);
+}
+
+/* Records a rectangle holding inside, red around it, and compares what arrives with expected. */
+static void
+test_area_case(
+	struct test_device *device,
+	const struct test_source *source,
+	struct kwl_record_pictures *pictures,
+	struct test_slot *slots,
+	int wake,
+	uint32_t width,
+	uint32_t height,
+	const uint8_t *inside,
+	const uint8_t *expected,
+	const char *what)
+{
+	struct kwl_list list;
+	VkRect2D area;
+	uint32_t column;
+	uint32_t row;
+	uint8_t *pixel;
+	unsigned grab;
+	unsigned before;
+	int came;
+
+	/* Red everywhere, the rectangle's picture inside it. */
+	for (row = 0U; row < TEST_AREA_SOURCE_HEIGHT; row++) {
+		for (column = 0U; column < TEST_AREA_SOURCE_WIDTH; column++) {
+			pixel = source->mapped + ((size_t)row * TEST_AREA_SOURCE_WIDTH + column) * 4U;
+			pixel[0] = 255U;
+			pixel[1] = 0U;
+			pixel[2] = 0U;
+			pixel[3] = 255U;
+		}
+	}
+	for (row = 0U; row < height; row++)
+		memcpy(source->mapped + ((size_t)(row + TEST_AREA_Y) * TEST_AREA_SOURCE_WIDTH + TEST_AREA_X) * 4U,
+		    inside + (size_t)row * width * 4U, (size_t)width * 4U);
+
+	memset(&area, 0, sizeof(area));
+	area.offset.x = TEST_AREA_X;
+	area.offset.y = TEST_AREA_Y;
+	area.extent.width = width;
+	area.extent.height = height;
+	memset(&list, 0, sizeof(list));
+	grab = test_draw(device, source, pictures, &list, &area, TEST_AREA_SOURCE_WIDTH, TEST_AREA_SOURCE_HEIGHT, VK_IMAGE_LAYOUT_GENERAL, 0);
+	test_check(grab != 0U, "a grab for the area");
+	before = test_sent_count;
+	kwl_record_pictures_drawn(pictures, grab, 0, 500);
+	came = test_pump(pictures, wake, before + 1U);
+	test_check(came, "the area's picture arrives");
+	if (came) {
+		test_compare(&slots[test_sent[before].slot], expected, 500U, what);
+		test_check(kwl_record_pictures_release(pictures, test_sent[before].slot) == 0, "release the area's");
+	}
+	kwl_list_free(&list);
 }

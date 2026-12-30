@@ -199,6 +199,7 @@ int kwl_power_menu_is_open(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
 int kwl_volume_is_open(void) { return 0; }
 int kwl_record_panel_is_open(void) { return 0; }
+int kwl_record_panel_covers(void) { return 0; }
 int kwl_record_panel_showing(void) { return 0; }
 int kwl_record_panel_motion(struct kwl_server *server) { (void)server; return 0; }
 void kwl_record_panel_draw(struct kwl_server *server, struct kwl_list *command) { (void)server; (void)command; }
