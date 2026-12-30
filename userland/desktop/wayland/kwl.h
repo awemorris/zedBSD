@@ -3204,6 +3204,9 @@ int kwl_glass_open_docked(struct kwl_server *server, struct kwl_object *surface)
 unsigned kwl_glass_covers(struct kwl_server *server);
 void kwl_glass_open_wiseview(struct kwl_server *server, const char *via);
 
+/* Closes Wiseview when it shows (for choosing a window to record). */
+void kwl_glass_close_wiseview(struct kwl_server *server);
+
 /* The applications' icons in the system bar and their previews (apps-bar.c, ws142-p004; the drawing is in glass.h). */
 int kwl_apps_bar_motion(struct kwl_server *server);
 int kwl_apps_bar_button(struct kwl_server *server, uint32_t button, uint32_t state_value);

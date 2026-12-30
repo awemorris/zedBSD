@@ -40,6 +40,7 @@
 #include "notify-flow.h"
 #include "notify-view.h"
 #include "record.h"
+#include "record-window.h"
 
 #include "userland/desktop/line-start.h"
 #include "userland/desktop/typed-log.h"
@@ -375,18 +376,25 @@ kwl_notify_board_width(
 
 /*
  * Tells whether a recording keeps a notification off the screen: while
- * pictures are taken, any but the recording's own and urgent ones.
+ * pictures of the screen or an area are taken, any but the recording's own
+ * and urgent ones.  A window's picture never has them.
  */
 static int
 popup_kept_off(
 	const struct kwl_notification *item)
 {
+	const struct kwl_object *window;
 	int active;
 	int own;
 
 	/* Only while the screen is recorded. */
 	active = kwl_record_active();
 	if (!active)
+		return 0;
+
+	/* A window's recording takes the window alone. */
+	window = kwl_record_window_shown();
+	if (window != NULL)
 		return 0;
 
 	/* What may not wait is shown anyway. */
