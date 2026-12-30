@@ -31,12 +31,12 @@ media_pcm_init(
 	uint32_t rate,
 	int64_t end_us)
 {
-	/* Native AAC supports the normative rate table, including 96 kHz down sampling. */
+	/* AAC's rates reach 96 kHz; uncompressed sound (a WAVE file) reaches 192 kHz. */
 	if (sound == NULL)
 		return EINVAL;
 	if (rate < 7350U)
 		return ENOTSUP;
-	if (rate > 96000U)
+	if (rate > 192000U)
 		return ENOTSUP;
 	memset(sound, 0, sizeof(*sound));
 	sound->input_rate = rate;
@@ -329,10 +329,13 @@ pcm_compact(
 	uint64_t count;
 	unsigned radius;
 
-	/* Before rate selection, one maximum lookbehind prevents premature loss of any source samples. */
+	/*
+	 * Before rate selection, one maximum lookbehind prevents premature loss of any source samples: the radius of the
+	 * widest kernel, 192 kHz converted to 8 kHz.
+	 */
 	radius = sound->radius;
-	if (radius < 384U)
-		radius = 384U;
+	if (radius < 768U)
+		radius = 768U;
 	retained = 0U;
 	if (sound->cursor > radius)
 		retained = sound->cursor - radius;

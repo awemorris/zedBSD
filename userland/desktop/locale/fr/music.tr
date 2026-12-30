@@ -35,7 +35,7 @@ msg	A cover could not be shown.	Impossible d’afficher une pochette.
 msg	Music	Musique
 msg	Search	Rechercher
 msg	All Songs	Tous les morceaux
-msg	Put m4a files in the Music folder to see them here.	Placez des fichiers m4a dans le dossier Music pour les voir ici.
+msg	Put songs in the Music folder to see them here.	Placez des morceaux dans le dossier Music pour les voir ici.
 msg	No songs match.	Aucun morceau ne correspond.
 msg	Not Playing	Aucune lecture
 plural	{1} song	{1} songs	{1} morceau	{1} morceaux

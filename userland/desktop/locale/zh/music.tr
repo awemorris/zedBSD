@@ -35,7 +35,7 @@ msg	A cover could not be shown.	无法显示封面。
 msg	Music	音乐
 msg	Search	搜索
 msg	All Songs	所有歌曲
-msg	Put m4a files in the Music folder to see them here.	将 m4a 文件放入 Music 文件夹即可在此处查看。
+msg	Put songs in the Music folder to see them here.	将歌曲放入 Music 文件夹即可在此处查看。
 msg	No songs match.	没有匹配的歌曲。
 msg	Not Playing	未在播放
 plural	{1} song	{1} songs	{1} 首歌曲
