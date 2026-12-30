@@ -3898,7 +3898,7 @@ layout_text_lines_next(
 				else
 					can_break = text_break_between(previous, marked, lines->break_flags);
 				if (lines->break_all && !can_break)
-					can_break = text_break_letters(previous, code_point, lines->break_flags);
+					can_break = text_break_letters(previous, marked, lines->break_flags);
 			}
 			if (can_break) {
 				if (over) {
