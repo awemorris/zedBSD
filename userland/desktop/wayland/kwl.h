@@ -3301,6 +3301,7 @@ void kwl_displays_resolution_answer(struct kwl_object *object, uint32_t request,
 void kwl_displays_written(struct kwl_server *server, uint64_t ticket, int error);
 int kwl_displays_key(struct kwl_server *server, uint32_t key, uint32_t state);
 void kwl_displays_tick(struct kwl_server *server);
+void kwl_displays_light_done(struct kwl_server *server, unsigned percent, int error);
 
 /* The system extension's computer (machine-shell.c, ws188-p002). */
 int kwl_machine_create(struct kwl_object *manager, const unsigned char *bytes, size_t size);
