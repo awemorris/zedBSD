@@ -132,6 +132,8 @@ static void text_free(struct text *text);
 static uint32_t text_type(struct text *text, const char *parameters, const char *results);
 static uint32_t text_function(struct text *text, const char *parameters, const char *results, const char *locals, const uint8_t *body, size_t size);
 static void text_global(struct text *text, char letter, unsigned changes, int64_t value);
+static uint32_t text_type_long(struct text *text, uint32_t results);
+static uint32_t text_function_long(struct text *text, uint32_t type, uint32_t numbers, uint32_t references, const struct blob *body);
 static void text_finish(struct text *text);
 static struct wasm_module *text_module(struct text *text, const char *label);
 static int test_trap(struct vm_realm *realm, enum vm_raw_trap reason);
@@ -145,8 +147,9 @@ static int program_run(struct program *program, uint32_t function, const uint64_
 static void expect(const char *label, struct program *program, uint32_t function, const uint64_t *arguments, const uint64_t *expected, uint32_t count);
 static void expect_one(const char *label, struct program *program, uint32_t function, uint64_t first, uint64_t second, uint64_t expected);
 static uint32_t unit_length(const struct wasm_module *module, uint32_t function, int *status);
-static int unit_check(const struct wasm_module *module, uint32_t function, int *translated);
+static int unit_check(const struct wasm_module *module, uint32_t function, int *answer);
 static void check_units(const char *label, const struct program *program);
+static unsigned dump_lines(const struct wasm_module *module, uint32_t function);
 static void test_add(void);
 static void test_globals(void);
 static void test_values(void);
@@ -154,6 +157,13 @@ static void test_control(void);
 static void test_calls(void);
 static void test_memory_case(void);
 static void test_references(void);
+static void test_layout(void);
+static void test_limits(void);
+static struct wasm_module *time_module(unsigned shape, uint32_t size);
+static double time_translation(const struct wasm_module *module);
+static void test_time(void);
+static void test_memory_failure(void);
+static void test_specification(void);
 
 /* The host of this test's instances. */
 static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
@@ -228,6 +238,11 @@ main(
 	test_calls();
 	test_memory_case();
 	test_references();
+	test_layout();
+	test_limits();
+	test_time();
+	test_memory_failure();
+	test_specification();
 
 	/* Everything the programs, the realm and the heap hold. */
 	for (index = 0U; index < test_program_count; index++)
@@ -477,6 +492,50 @@ text_function(
 	}
 
 	blob_bytes(&entry, body, size);
+	blob_unsigned(&text->code, entry.size);
+	blob_bytes(&text->code, entry.data, entry.size);
+	free(entry.data);
+	return text->function_count++;
+}
+
+/* Adds the type () -> (i32 ... i32) of that many results, and says its number. */
+static uint32_t
+text_type_long(
+	struct text *text,
+	uint32_t results)
+{
+	uint32_t index;
+
+	if (text->type_count >= TEST_TYPES)
+		exit(2);
+	text->type_keys[text->type_count][0] = '*';
+	blob_byte(&text->types, 0x60U);
+	blob_unsigned(&text->types, 0U);
+	blob_unsigned(&text->types, results);
+	for (index = 0U; index < results; index++)
+		blob_byte(&text->types, WASM_TYPE_I32);
+	return text->type_count++;
+}
+
+/* Adds a function of a type with many locals: i32s, then externrefs. */
+static uint32_t
+text_function_long(
+	struct text *text,
+	uint32_t type,
+	uint32_t numbers,
+	uint32_t references,
+	const struct blob *body)
+{
+	struct blob entry;
+
+	blob_unsigned(&text->functions, type);
+	memset(&entry, 0, sizeof(entry));
+	blob_unsigned(&entry, 2U);
+	blob_unsigned(&entry, numbers);
+	blob_byte(&entry, WASM_TYPE_I32);
+	blob_unsigned(&entry, references);
+	blob_byte(&entry, WASM_TYPE_EXTERNREF);
+	blob_bytes(&entry, body->data, body->size);
 	blob_unsigned(&text->code, entry.size);
 	blob_bytes(&text->code, entry.data, entry.size);
 	free(entry.data);
@@ -849,13 +908,13 @@ unit_length(
 /*
  * Translates a function and checks the unit against an instance that has the
  * module's counts; 0 when the answer is one the translator may give and a
- * unit passes, with translated set when a unit was made.
+ * unit passes.  answer gets what the translator said.
  */
 static int
 unit_check(
 	const struct wasm_module *module,
 	uint32_t function,
-	int *translated)
+	int *answer)
 {
 	static uint64_t value;
 	struct vm_raw_instance instance;
@@ -865,9 +924,7 @@ unit_check(
 	uint32_t index;
 	uint32_t bad;
 	int status;
-	int answer;
 
-	*translated = 0;
 	type_ids = calloc((size_t)module->type_count + 1U, sizeof(*type_ids));
 	globals = calloc((size_t)module->global_count + 1U, sizeof(*globals));
 	if (type_ids == NULL || globals == NULL)
@@ -885,18 +942,17 @@ unit_check(
 	instance.element_count = module->element_count;
 	instance.data_count = module->data_count;
 
-	answer = wasm_function_compile(module, function, type_ids, &model);
+	*answer = wasm_function_compile(module, function, type_ids, &model);
 	status = 0;
-	if (answer == 0) {
-		*translated = 1;
+	if (*answer == 0) {
 		bad = 0U;
 		status = vm_raw_check(&model, &instance, &bad);
 		if (status != 0)
 			printf("  function %u: refused at word %u of %u\n", (unsigned)function, (unsigned)bad, (unsigned)model.word_count);
 		wasm_compiled_free(&model);
-	} else if (answer != ENOTSUP && answer != E2BIG) {
-		printf("  function %u: translator answered %d\n", (unsigned)function, answer);
-		status = answer;
+	} else if (*answer != ENOTSUP && *answer != E2BIG) {
+		printf("  function %u: translator answered %d\n", (unsigned)function, *answer);
+		status = *answer;
 	}
 
 	free(type_ids);
@@ -911,7 +967,7 @@ check_units(
 	const struct program *program)
 {
 	uint32_t function;
-	int translated;
+	int answer;
 	int status;
 	int passed;
 
@@ -920,8 +976,8 @@ check_units(
 
 	passed = 1;
 	for (function = 0U; function < program->module->function_count; function++) {
-		status = unit_check(program->module, function, &translated);
-		if (status != 0 || translated == 0)
+		status = unit_check(program->module, function, &answer);
+		if (status != 0 || answer != 0)
 			passed = 0;
 	}
 
@@ -935,8 +991,7 @@ test_add(
 {
 	static struct text text;
 	struct program *program;
-	uint32_t count;
-	int status;
+	unsigned lines;
 
 	text_begin(&text);
 	FUNCTION(&text, "ii", "i", "",
@@ -949,8 +1004,43 @@ test_add(
 	check_units("add: every unit passes the check", program);
 	expect_one("add: 2 + 3", program, 0U, 2U, 3U, 5U);
 	expect_one("add: wraps at 32 bits", program, 0U, 0xffffffffU, 2U, 1U);
-	count = unit_length(program->module, 0U, &status);
-	check("add: two instructions", status == 0 && count == 2U);
+	/* The dump has its line of counts and then one line for each of the two instructions. */
+	lines = dump_lines(program->module, 0U);
+	check("add: two instructions", lines == 3U);
+}
+
+/* The lines vm_code_dump writes for the unit of a function, which are also printed; 0 when it cannot. */
+static unsigned
+dump_lines(
+	const struct wasm_module *module,
+	uint32_t function)
+{
+	static const uint32_t type_ids[TEST_TYPES];
+	struct vm_code model;
+	struct wb_buffer out;
+	size_t index;
+	unsigned lines;
+	int status;
+
+	status = wasm_function_compile(module, function, type_ids, &model);
+	if (status != 0)
+		return 0U;
+
+	wb_buffer_init(&out);
+	lines = 0U;
+	status = vm_code_dump(&model, &out);
+	if (status == 0) {
+		for (index = 0U; index < out.length; index++) {
+			if (out.data[index] == '\n')
+				lines++;
+		}
+
+		printf("%.*s", (int)out.length, (const char *)out.data);
+	}
+
+	wb_buffer_release(&out);
+	wasm_compiled_free(&model);
+	return lines;
 }
 
 /* A global of each number type read and written. */
@@ -988,6 +1078,8 @@ test_values(
 {
 	static struct text text;
 	struct program *program;
+	uint64_t arguments[3];
+	uint64_t wanted[2];
 	uint32_t count;
 	int status;
 
@@ -1059,48 +1151,39 @@ test_values(
 	check("values: a dropped constant writes nothing", status == 0 && count == 1U);
 	count = unit_length(program->module, 4U, &status);
 	check("values: select of two locals needs no copy", status == 0 && count == 2U);
-	{
-		uint64_t arguments[3];
-		uint64_t wanted;
 
-		arguments[0] = 4U;
-		arguments[1] = 5U;
-		arguments[2] = 1U;
-		wanted = 4U;
-		expect("values: select takes the first", program, 4U, arguments, &wanted, 1U);
-		arguments[2] = 0U;
-		wanted = 5U;
-		expect("values: select takes the second", program, 4U, arguments, &wanted, 1U);
-	}
+	/* The select of two locals takes by its condition. */
+	arguments[0] = 4U;
+	arguments[1] = 5U;
+	arguments[2] = 1U;
+	wanted[0] = 4U;
+	expect("values: select takes the first", program, 4U, arguments, wanted, 1U);
+	arguments[2] = 0U;
+	wanted[0] = 5U;
+	expect("values: select takes the second", program, 4U, arguments, wanted, 1U);
 
 	expect_one("values: select of constants, true", program, 5U, 1U, 0U, 11U);
 	expect_one("values: select of constants, false", program, 5U, 0U, 0U, 22U);
 	expect_one("values: f64 add", program, 6U, 0U, 0U, 0x400e000000000000ULL);
 	expect_one("values: f32 multiply and reinterpret", program, 7U, 0U, 0U, 0x3fc00000U);
 	expect_one("values: i64 past 32 bits", program, 8U, 1U, 0U, 3298534883331ULL);
-	{
-		uint64_t argument;
-		uint64_t wanted[2];
 
-		argument = 6U;
-		wanted[0] = 6U;
-		wanted[1] = 3U;
-		expect("values: return in the middle", program, 9U, &argument, wanted, 2U);
-		test_last_trap = -1;
-		status = program_run(program, 10U, &argument, wanted);
-		check("values: unreachable traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_UNREACHABLE);
-	}
+	/* A return in the middle, and the trap of unreachable. */
+	arguments[0] = 6U;
+	wanted[0] = 6U;
+	wanted[1] = 3U;
+	expect("values: return in the middle", program, 9U, arguments, wanted, 2U);
+	test_last_trap = -1;
+	status = program_run(program, 10U, arguments, wanted);
+	check("values: unreachable traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_UNREACHABLE);
 
 	expect_one("values: a division", program, 11U, 100U, 7U, 14U);
-	{
-		uint64_t arguments[2];
-		uint64_t wanted;
 
-		arguments[0] = 1U;
-		arguments[1] = 0U;
-		status = program_run(program, 11U, arguments, &wanted);
-		check("values: a division by zero traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_DIVIDE);
-	}
+	/* A division by zero traps. */
+	arguments[0] = 1U;
+	arguments[1] = 0U;
+	status = program_run(program, 11U, arguments, wanted);
+	check("values: a division by zero traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_DIVIDE);
 }
 
 /* Blocks, loops, ifs and branches, with the values they carry. */
@@ -1465,8 +1548,11 @@ test_references(
 	struct program *program;
 	uint64_t arguments[2];
 	uint64_t results[2];
+	uint32_t function;
 	uint32_t count;
 	int status;
+	int answer;
+	int passed;
 
 	text_begin(&text);
 	(void)text_type(&text, "x", "x");
@@ -1517,22 +1603,17 @@ test_references(
 	if (program == NULL)
 		return;
 
-	{
-		uint32_t function;
-		int translated;
-		int passed;
-
-		passed = 1;
-		for (function = 0U; function < 7U; function++) {
-			status = unit_check(program->module, function, &translated);
-			if (status != 0 || translated == 0)
-				passed = 0;
-		}
-
-		check("references: every unit passes the check", passed);
-		status = unit_check(program->module, 7U, &translated);
-		check("references: a select of references is not translated", status == 0 && translated == 0);
+	/* Every unit but the last passes the check; the select of references is not translated. */
+	passed = 1;
+	for (function = 0U; function < 7U; function++) {
+		status = unit_check(program->module, function, &answer);
+		if (status != 0 || answer != 0)
+			passed = 0;
 	}
+
+	check("references: every unit passes the check", passed);
+	status = unit_check(program->module, 7U, &answer);
+	check("references: a select of references is not translated", status == 0 && answer == ENOTSUP);
 
 	test_arguments[0] = VM_VALUE_TRUE;
 	test_arguments[1] = VM_VALUE_FALSE;
@@ -1559,4 +1640,515 @@ test_references(
 	check("references: a number result", status == 0 && results[0] == 9U);
 	count = unit_length(program->module, 2U, &status);
 	check("references: a single local result is returned from it", status == 0 && count == 1U);
+}
+
+/* Where the registers are, what is copied only when it must be, and what is written for a few instructions. */
+static void
+test_layout(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	struct vm_code model;
+	uint32_t type_ids[TEST_TYPES];
+	uint32_t count;
+	int status;
+
+	memset(type_ids, 0, sizeof(type_ids));
+	text_begin(&text);
+
+	/* 0: number parameters i32 and i64 and the i32 local, then the stack; references after them. */
+	FUNCTION(&text, "ixI", "ixI", "xi",
+		 WASM_OP_LOCAL_GET, 4, WASM_OP_LOCAL_GET, 3, WASM_OP_LOCAL_GET, 2, WASM_OP_END);
+
+	/* 1: a br whose value is where the label wants it. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_ADD, WASM_OP_BR, 0,
+		 WASM_OP_END, WASM_OP_END);
+
+	/* 2: br_table with every target at one height. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_BLOCK, 0x7f, WASM_OP_BLOCK, 0x7f,
+		 WASM_OP_I32_CONST, 0xe4, 0x00, WASM_OP_LOCAL_GET, 0, WASM_OP_BR_TABLE, 2, 0, 1, 2,
+		 WASM_OP_END, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD,
+		 WASM_OP_END, WASM_OP_I32_CONST, 10, WASM_OP_I32_ADD,
+		 WASM_OP_END, WASM_OP_END);
+
+	program = program_new(&text, "layout");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("layout: every unit passes the check", program);
+	status = wasm_function_compile(program->module, 0U, type_ids, &model);
+	check("layout: five number registers and three reference ones",
+	      status == 0 && model.raw_numbers == 5U && model.register_count == 8U);
+	if (status == 0)
+		wasm_compiled_free(&model);
+	count = unit_length(program->module, 1U, &status);
+	check("layout: no copy for a value in place", status == 0 && count == 3U);
+	count = unit_length(program->module, 2U, &status);
+	check("layout: br_table straight to targets in place", status == 0 && count == 7U);
+}
+
+/* A function that needs more registers or words than a code unit has is E2BIG, one just inside is not. */
+static void
+test_limits(
+	void)
+{
+	static struct text text;
+	struct wasm_module *module;
+	struct blob body;
+	uint32_t type;
+	uint32_t index;
+	uint32_t levels;
+	uint32_t pass;
+	int status;
+	int answer;
+	int wanted;
+
+	/* 50000 locals and a stack of 15535 values fill the registers exactly; one more does not fit. */
+	for (pass = 0U; pass < 2U; pass++) {
+		text_begin(&text);
+		type = text_type(&text, "", "");
+		memset(&body, 0, sizeof(body));
+		for (index = 0U; index < 15535U + pass; index++) {
+			blob_byte(&body, WASM_OP_I32_CONST);
+			blob_byte(&body, 0U);
+		}
+
+		for (index = 0U; index < 15535U + pass; index++)
+			blob_byte(&body, WASM_OP_DROP);
+		blob_byte(&body, WASM_OP_END);
+		(void)text_function_long(&text, type, 50000U, 0U, &body);
+		free(body.data);
+		module = text_module(&text, "limits: registers");
+		text_free(&text);
+		if (module == NULL)
+			return;
+
+		status = unit_check(module, 0U, &answer);
+		wanted = 0;
+		if (pass != 0U)
+			wanted = E2BIG;
+		check("limits: registers at the limit", status == 0 && answer == wanted);
+		wasm_module_free(module);
+	}
+
+	/* Locals of both kinds and a number stack that fit one by one but not together. */
+	text_begin(&text);
+	type = text_type(&text, "", "");
+	memset(&body, 0, sizeof(body));
+	for (index = 0U; index < 20000U; index++) {
+		blob_byte(&body, WASM_OP_I32_CONST);
+		blob_byte(&body, 0U);
+	}
+
+	for (index = 0U; index < 20000U; index++)
+		blob_byte(&body, WASM_OP_DROP);
+	blob_byte(&body, WASM_OP_END);
+	(void)text_function_long(&text, type, 40000U, 10000U, &body);
+	free(body.data);
+	module = text_module(&text, "limits: both kinds");
+	text_free(&text);
+	if (module == NULL)
+		return;
+
+	status = unit_check(module, 0U, &answer);
+	check("limits: registers of both kinds together", status == 0 && answer == E2BIG);
+	wasm_module_free(module);
+
+	/* Nested blocks of 1000 results with a br_table to each: 8000 levels fit, 9000 are past 2^24 words. */
+	for (pass = 0U; pass < 2U; pass++) {
+		levels = 8000U + pass * 1000U;
+		text_begin(&text);
+		type = text_type_long(&text, 1000U);
+		(void)text_type(&text, "", "");
+		memset(&body, 0, sizeof(body));
+		for (index = 0U; index < levels; index++) {
+			blob_byte(&body, WASM_OP_I32_CONST);
+			blob_byte(&body, 0U);
+			blob_byte(&body, WASM_OP_BLOCK);
+			blob_byte(&body, (uint8_t)type);
+		}
+
+		for (index = 0U; index < 1000U; index++) {
+			blob_byte(&body, WASM_OP_I32_CONST);
+			blob_byte(&body, 0U);
+		}
+
+		blob_byte(&body, WASM_OP_I32_CONST);
+		blob_byte(&body, 0U);
+		blob_byte(&body, WASM_OP_BR_TABLE);
+		blob_unsigned(&body, levels);
+		for (index = 0U; index < levels; index++)
+			blob_unsigned(&body, index);
+		blob_unsigned(&body, 0U);
+		for (index = 0U; index < levels; index++) {
+			blob_byte(&body, WASM_OP_END);
+			blob_byte(&body, WASM_OP_UNREACHABLE);
+		}
+
+		blob_byte(&body, WASM_OP_END);
+		(void)text_function_long(&text, 1U, 0U, 0U, &body);
+		free(body.data);
+		module = text_module(&text, "limits: words");
+		text_free(&text);
+		if (module == NULL)
+			return;
+
+		status = unit_check(module, 0U, &answer);
+		wanted = 0;
+		if (pass != 0U)
+			wanted = E2BIG;
+		check("limits: words at the limit", status == 0 && answer == wanted);
+		wasm_module_free(module);
+	}
+}
+
+/*
+ * A module of one function for the timing: 0 is nested blocks, 1 locals read
+ * onto the stack and then each written, 2 blocks over many values, 3 a
+ * br_table of many targets; size is how many of the thing there are.
+ */
+static struct wasm_module *
+time_module(
+	unsigned shape,
+	uint32_t size)
+{
+	static struct text text;
+	struct wasm_module *module;
+	struct blob body;
+	uint32_t type;
+	uint32_t index;
+	uint32_t locals;
+
+	text_begin(&text);
+	type = text_type(&text, "", "");
+	memset(&body, 0, sizeof(body));
+	locals = 0U;
+	switch (shape) {
+	case 0U:
+		for (index = 0U; index < size; index++) {
+			blob_byte(&body, WASM_OP_BLOCK);
+			blob_byte(&body, 0x40U);
+		}
+
+		for (index = 0U; index < size; index++)
+			blob_byte(&body, WASM_OP_END);
+		break;
+	case 1U:
+		locals = size;
+		for (index = 0U; index < size; index++) {
+			blob_byte(&body, WASM_OP_LOCAL_GET);
+			blob_unsigned(&body, index);
+		}
+
+		for (index = 0U; index < size; index++) {
+			blob_byte(&body, WASM_OP_I32_CONST);
+			blob_byte(&body, 1U);
+			blob_byte(&body, WASM_OP_LOCAL_SET);
+			blob_unsigned(&body, index);
+		}
+
+		for (index = 0U; index < size; index++)
+			blob_byte(&body, WASM_OP_DROP);
+		break;
+	case 2U:
+		/* A third as many values as blocks. */
+		for (index = 0U; index < size / 3U; index++) {
+			blob_byte(&body, WASM_OP_I32_CONST);
+			blob_byte(&body, 0U);
+		}
+
+		for (index = 0U; index < size; index++) {
+			blob_byte(&body, WASM_OP_BLOCK);
+			blob_byte(&body, 0x40U);
+			blob_byte(&body, WASM_OP_END);
+		}
+
+		for (index = 0U; index < size / 3U; index++)
+			blob_byte(&body, WASM_OP_DROP);
+		break;
+	default:
+		for (index = 0U; index < 8U; index++) {
+			blob_byte(&body, WASM_OP_BLOCK);
+			blob_byte(&body, 0x40U);
+		}
+
+		blob_byte(&body, WASM_OP_I32_CONST);
+		blob_byte(&body, 0U);
+		blob_byte(&body, WASM_OP_BR_TABLE);
+		blob_unsigned(&body, size);
+		for (index = 0U; index < size; index++)
+			blob_unsigned(&body, index % 8U);
+		blob_unsigned(&body, 0U);
+		for (index = 0U; index < 8U; index++)
+			blob_byte(&body, WASM_OP_END);
+		break;
+	}
+
+	blob_byte(&body, WASM_OP_END);
+	(void)text_function_long(&text, type, locals, 0U, &body);
+	free(body.data);
+	module = text_module(&text, "time");
+	text_free(&text);
+	return module;
+}
+
+/* The least processor time of one translation in seconds, of several runs; negative when it fails. */
+static double
+time_translation(
+	const struct wasm_module *module)
+{
+	static const uint32_t type_ids[TEST_TYPES];
+	struct timespec before;
+	struct timespec after;
+	struct vm_code model;
+	double seconds;
+	double least;
+	unsigned run;
+	int status;
+
+	least = 1e9;
+	for (run = 0U; run < 7U; run++) {
+		(void)clock_gettime(CLOCK_THREAD_CPUTIME_ID, &before);
+		status = wasm_function_compile(module, 0U, type_ids, &model);
+		(void)clock_gettime(CLOCK_THREAD_CPUTIME_ID, &after);
+		if (status != 0)
+			return -1.0;
+		wasm_compiled_free(&model);
+		seconds = (double)(after.tv_sec - before.tv_sec) + (double)(after.tv_nsec - before.tv_nsec) / 1e9;
+		if (seconds < least)
+			least = seconds;
+	}
+
+	return least;
+}
+
+/* Twice the size takes at most two and a half times the time. */
+static void
+test_time(
+	void)
+{
+	static const char *const names[] = {
+		"time: nested blocks",
+		"time: locals read and then written",
+		"time: blocks over many values",
+		"time: a br_table of many targets"
+	};
+	static const uint32_t sizes[] = {50000U, 15000U, 50000U, 500000U};
+	struct wasm_module *half;
+	struct wasm_module *whole;
+	double first;
+	double second;
+	unsigned shape;
+
+	for (shape = 0U; shape < 4U; shape++) {
+		half = time_module(shape, sizes[shape]);
+		whole = time_module(shape, sizes[shape] * 2U);
+		if (half == NULL || whole == NULL)
+			return;
+
+		first = time_translation(half);
+		second = time_translation(whole);
+		printf("  %s: %.2f ms for %u, %.2f ms for %u\n", names[shape], first * 1000.0, (unsigned)sizes[shape], second * 1000.0,
+		       (unsigned)(sizes[shape] * 2U));
+		check(names[shape], first > 0.0 && second > 0.0 && second <= first * 2.5);
+		wasm_module_free(half);
+		wasm_module_free(whole);
+	}
+}
+
+/* Each allocation of a translation fails in turn: ENOMEM, no model, and nothing kept (the leak check sees it). */
+static void
+test_memory_failure(
+	void)
+{
+	static struct text text;
+	static const uint32_t type_ids[TEST_TYPES];
+	struct wasm_module *module;
+	struct blob body;
+	struct vm_code model;
+	uint32_t type;
+	uint32_t index;
+	long which;
+	long last;
+	int status;
+	int good;
+
+	/* Deep blocks with branches out of them, a br_table, many values, constants, locals and references. */
+	text_begin(&text);
+	type = text_type(&text, "", "");
+	memset(&body, 0, sizeof(body));
+	for (index = 0U; index < 200U; index++) {
+		blob_byte(&body, WASM_OP_BLOCK);
+		blob_byte(&body, 0x40U);
+		blob_byte(&body, WASM_OP_I32_CONST);
+		blob_byte(&body, 1U);
+		blob_byte(&body, WASM_OP_BR_IF);
+		blob_byte(&body, 0U);
+	}
+
+	blob_byte(&body, WASM_OP_I32_CONST);
+	blob_byte(&body, 3U);
+	blob_byte(&body, WASM_OP_BR_TABLE);
+	blob_unsigned(&body, 100U);
+	for (index = 0U; index < 100U; index++)
+		blob_unsigned(&body, index);
+	blob_unsigned(&body, 0U);
+	for (index = 0U; index < 200U; index++)
+		blob_byte(&body, WASM_OP_END);
+	for (index = 0U; index < 200U; index++) {
+		blob_byte(&body, WASM_OP_LOCAL_GET);
+		blob_unsigned(&body, 10U);
+	}
+
+	blob_byte(&body, WASM_OP_I32_CONST);
+	blob_byte(&body, 1U);
+	blob_byte(&body, WASM_OP_LOCAL_SET);
+	blob_unsigned(&body, 10U);
+	for (index = 0U; index < 200U; index++)
+		blob_byte(&body, WASM_OP_DROP);
+	blob_byte(&body, WASM_OP_LOCAL_GET);
+	blob_unsigned(&body, 100U);
+	blob_byte(&body, WASM_OP_DROP);
+	blob_byte(&body, WASM_OP_END);
+	(void)text_function_long(&text, type, 100U, 20U, &body);
+	free(body.data);
+	module = text_module(&text, "memory failure");
+	text_free(&text);
+	if (module == NULL)
+		return;
+
+	good = 1;
+	last = 0;
+	for (which = 1; which < 10000; which++) {
+		test_countdown = which;
+		memset(&model, 0xff, sizeof(model));
+		status = wasm_function_compile(module, 0U, type_ids, &model);
+		if (test_countdown != 0) {
+			/* No allocation failed: the translation must succeed. */
+			test_countdown = 0;
+			if (status != 0)
+				good = 0;
+			wasm_compiled_free(&model);
+			break;
+		}
+
+		last = which;
+		if (status != ENOMEM || model.words != NULL || model.word_count != 0U)
+			good = 0;
+	}
+
+	printf("  %ld allocations failed one at a time\n", last);
+	check("memory failure: every allocation", good != 0 && last > 8 && which < 10000);
+	wasm_module_free(module);
+}
+
+/* Every function of every module of the specification's tests that the validator accepts. */
+static void
+test_specification(
+	void)
+{
+	const char *path;
+	FILE *cases;
+	struct wasm_module *module;
+	struct wasm_error error;
+	uint8_t *bytes;
+	char *line;
+	char *hex;
+	size_t room;
+	size_t size;
+	size_t index;
+	unsigned long modules;
+	unsigned long refused;
+	unsigned long translated;
+	unsigned long unsupported;
+	unsigned long too_big;
+	uint32_t function;
+	ssize_t got;
+	unsigned value;
+	int answer;
+	int status;
+	int good;
+
+	path = getenv("WASM_SPEC_CASES");
+	if (path == NULL || path[0] == '\0') {
+		printf("SKIP specification (no cases)\n");
+		return;
+	}
+
+	cases = fopen(path, "r");
+	if (cases == NULL) {
+		check("specification: the cases are read", 0);
+		return;
+	}
+
+	line = NULL;
+	room = 0U;
+	modules = 0UL;
+	refused = 0UL;
+	translated = 0UL;
+	unsupported = 0UL;
+	too_big = 0UL;
+	good = 1;
+	for (;;) {
+		got = getline(&line, &room, cases);
+		if (got < 0)
+			break;
+
+		line[strcspn(line, "\n")] = '\0';
+		hex = strchr(line, ' ');
+		if (hex == NULL)
+			continue;
+		*hex = '\0';
+		hex++;
+		size = strlen(hex) / 2U;
+		bytes = malloc(size + 1U);
+		if (bytes == NULL)
+			exit(2);
+		for (index = 0U; index < size; index++) {
+			if (sscanf(hex + index * 2U, "%2x", &value) != 1)
+				exit(2);
+			bytes[index] = (uint8_t)value;
+		}
+
+		module = NULL;
+		status = wasm_module_read(bytes, size, &module, &error);
+		if (status == 0)
+			status = wasm_module_check(module, &error);
+		free(bytes);
+		if (status != 0) {
+			refused++;
+			wasm_module_free(module);
+			continue;
+		}
+
+		modules++;
+		for (function = module->imported_functions; function < module->function_count; function++) {
+			status = unit_check(module, function, &answer);
+			if (status != 0) {
+				printf("  %s: function %u fails\n", line, (unsigned)function);
+				good = 0;
+			}
+
+			if (answer == 0) {
+				translated++;
+			} else if (answer == ENOTSUP) {
+				unsupported++;
+			} else if (answer == E2BIG) {
+				too_big++;
+				printf("  %s: function %u is E2BIG\n", line, (unsigned)function);
+			}
+		}
+
+		wasm_module_free(module);
+	}
+
+	free(line);
+	fclose(cases);
+	printf("specification: %lu modules (%lu refused by the reader or validator); functions: %lu translated, %lu not supported, %lu too big\n",
+	       modules, refused, translated, unsupported, too_big);
+	check("specification: every unit passes the check", good != 0 && translated > 0UL);
 }
