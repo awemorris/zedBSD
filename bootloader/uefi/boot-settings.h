@@ -18,6 +18,7 @@
 #define KERN_BOOTLOADER_UEFI_BOOT_SETTINGS_H
 
 #include "include/uefi.h"
+#include "menu-files.h"
 #include "bootloader/common/boot-choice.h"
 #include "bootloader/common/boot-config-edit.h"
 
