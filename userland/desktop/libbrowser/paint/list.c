@@ -5448,7 +5448,8 @@ list_column_rules(
 
 /*
  * Draws the glyph of a stretched operator or of a root's sign, the parts of
- * an assembly one over the other from the bottom up.
+ * an assembly one over the other from the bottom up, or across one after the
+ * other on the baseline.
  */
 static void
 list_math_glyph(
@@ -5461,6 +5462,7 @@ list_math_glyph(
 	struct paint_item item;
 	struct text_glyph glyph;
 	float bottom;
+	float left;
 	int repeats;
 	int drawn_parts;
 	int index;
@@ -5477,7 +5479,11 @@ list_math_glyph(
 	item.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + sign->x;
 	bottom = layout_to_px(box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + sign->bottom);
 
-	/* Each part with the bottom of its ink on the bottom of its place; no more of them than the limit. */
+	/*
+	 * Each part with the bottom (across, the left) of its ink on that of its
+	 * place; no more of them than the limit.
+	 */
+	left = layout_to_px(item.x);
 	drawn_parts = 0;
 	for (index = 0; index < sign->shape.count; index++) {
 		part = &sign->shape.part[index];
@@ -5497,13 +5503,19 @@ list_math_glyph(
 			drawn->code_point = part->glyph;
 			item.glyphs = drawn;
 			item.glyph_count = 1;
-			item.y = layout_from_px(bottom) - (layout_unit)(glyph.height - glyph.top) * LAYOUT_UNIT;
+			if (sign->across) {
+				item.x = layout_from_px(left) - (layout_unit)glyph.left * LAYOUT_UNIT;
+				item.y = layout_from_px(bottom);
+				left += part->length - sign->shape.overlap;
+			} else {
+				item.y = layout_from_px(bottom) - (layout_unit)(glyph.height - glyph.top) * LAYOUT_UNIT;
+				bottom -= part->length - sign->shape.overlap;
+			}
 			error = list_push_text(walk, &item);
 			if (error != 0) {
 				walk->error = error;
 				return;
 			}
-			bottom -= part->length - sign->shape.overlap;
 			drawn_parts++;
 		}
 	}

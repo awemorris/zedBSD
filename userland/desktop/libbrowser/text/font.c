@@ -2830,9 +2830,10 @@ text_font_math(
 }
 
 /*
- * Finds the glyph of a character stretched upwards to at least target pixels
- * from the MATH table's MathVariants (target 0 asks for the smallest): the
- * first size variant as tall, else an assembly of parts, else the largest
+ * Finds the glyph of a character stretched upwards to at least target pixels,
+ * or across to about target pixels, from the MATH table's MathVariants (target
+ * 0 asks for the smallest): the first size variant as large (across, the one
+ * before it when that is nearer), else an assembly of parts, else the largest
  * variant.  The bytes may be a page's web font, so every offset and count is
  * checked.  Returns ENOENT when the face has no table or no construction for
  * the character.
@@ -2842,6 +2843,7 @@ text_math_stretch(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
+	int across,
 	float target,
 	struct text_math_shape *shape)
 {
@@ -2859,7 +2861,9 @@ text_math_stretch(
 	unsigned count;
 	unsigned overlap;
 	unsigned index;
+	unsigned growing;
 	float scale;
+	float shorter;
 	int covered;
 
 	/* The head table and the MATH table of the face's file. */
@@ -2872,18 +2876,23 @@ text_math_stretch(
 	if (head == NULL || table == NULL)
 		return ENOENT;
 
-	/* MathVariants, and the character's construction by its place in the coverage of those that grow upwards. */
+	/* MathVariants, and the character's construction by its place in the coverage of those that grow that way. */
 	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
 	variants = font_math_u16(table, length, 8U);
 	if (units_per_em == 0U || variants == 0U)
 		return ENOENT;
-	coverage = font_math_u16(table, length, variants + 2U);
+	coverage = font_math_u16(table, length, variants + (across ? 4U : 2U));
+	growing = font_math_u16(table, length, variants + (across ? 8U : 6U));
 	glyph = truetype_glyph_index(face->face, code_point);
 	if (coverage == 0U || glyph == 0U)
 		return ENOENT;
 	covered = font_math_covered(table, length, variants + coverage, glyph, &place);
-	if (!covered || place >= font_math_u16(table, length, variants + 6U))
+	if (!covered || place >= growing)
 		return ENOENT;
+
+	/* The constructions of those that grow across follow those that grow upwards. */
+	if (across)
+		place += font_math_u16(table, length, variants + 6U);
 	construction = font_math_u16(table, length, variants + 10U + 2U * (size_t)place);
 	if (construction == 0U)
 		return ENOENT;
@@ -2897,11 +2906,20 @@ text_math_stretch(
 	shape->part[0].glyph = TEXT_GLYPH_NUMBERED + glyph;
 	count = font_math_u16(table, length, construction + 2U);
 	for (index = 0; index < count; index++) {
+		shorter = shape->size;
 		shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U + 4U * (size_t)index);
 		shape->part[0].length = (float)font_math_u16(table, length, construction + 6U + 4U * (size_t)index) * scale;
 		shape->size = shape->part[0].length;
-		if (shape->size >= target)
-			return 0;
+		if (shape->size < target)
+			continue;
+
+		/* Across, the nearer of the two sizes around the target. */
+		if (across && index > 0U && target - shorter < shape->size - target) {
+			shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U * (size_t)index);
+			shape->part[0].length = shorter;
+			shape->size = shorter;
+		}
+		return 0;
 	}
 
 	/* None is as tall: parts put together, when the font has them. */

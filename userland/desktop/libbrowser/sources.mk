@@ -444,6 +444,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/logical.c \
 	$(LIBBROWSER_DIR)/layout/math.c \
 	$(LIBBROWSER_DIR)/layout/math-operator.c \
+	$(LIBBROWSER_DIR)/layout/math-scripts.c \
 	$(LIBBROWSER_DIR)/layout/anchor.c \
 	$(LIBBROWSER_DIR)/layout/table.c \
 	$(LIBBROWSER_DIR)/layout/inline.c \
