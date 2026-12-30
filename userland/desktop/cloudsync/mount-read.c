@@ -44,6 +44,7 @@
 #include "userland/desktop/cloudsync/engine.h"
 #include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
+#include "userland/desktop/cloudsync/numbers.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/store.h"
 #include "userland/desktop/cloudsync/tree.h"
@@ -286,6 +287,19 @@ cl_mount_serving(
 	mount->fetch = fetch;
 }
 
+/* Has the folders' numbers noted in a table, before the first request is served. */
+void
+cl_mount_numbers(
+	struct cl_mount *mount,
+	struct cl_numbers *numbers)
+{
+	/* Refuses a missing mount. */
+	if (mount == NULL)
+		return;
+
+	mount->numbers = numbers;
+}
+
 /*
  * Turns an errno into one a userfs answer may carry; others become EIO.
  */
@@ -420,8 +434,10 @@ mount_lookup(
 	if (error != 0)
 		return cl_mount_errno(error);
 
-	/* Answers with the node's attributes. */
+	/* Answers with the node's attributes; a folder's number is noted before it is told. */
 	error = mount_node_attr(mount, &node, &attr);
+	if (error == 0 && node.kind == CL_FOLDER && node.node != USERFS_ROOT_NODE)
+		cl_numbers_note(mount->numbers, node.node, node.object);
 	mount_node_clear(&node);
 	if (error != 0)
 		return cl_mount_errno(error);

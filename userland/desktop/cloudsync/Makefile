@@ -30,6 +30,7 @@ CLOUDSYNC_SOURCES := \
 	userland/desktop/cloudsync/fetch.c \
 	userland/desktop/cloudsync/mount-read.c \
 	userland/desktop/cloudsync/mount-write.c \
+	userland/desktop/cloudsync/numbers.c \
 	userland/desktop/cloudsync/onedrive.c \
 	userland/desktop/cloudsync/onedrive-write.c \
 	userland/desktop/cloudsync/gdrive.c \

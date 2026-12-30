@@ -38,6 +38,7 @@
 #include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/gdrive.h"
 #include "userland/desktop/cloudsync/mount.h"
+#include "userland/desktop/cloudsync/numbers.h"
 #include "userland/desktop/cloudsync/onedrive.h"
 #include "userland/desktop/cloudsync/remote.h"
 #include "userland/desktop/cloudsync/store.h"
@@ -164,6 +165,7 @@ struct cl_run {
 	struct cl_mount *mount;
 	struct userfs_session *session;
 	struct cl_store *store;
+	struct cl_numbers *numbers;		/* the folders' numbers kept for a daemon after; NULL: not kept */
 	struct cl_fetch *fetch;
 	char mount_path[PATH_MAX];		/* guarded by run_lock; "" until chosen */
 	char rescue[PATH_MAX];			/* where the store's strays go; fixed once the store is open */
@@ -234,6 +236,8 @@ static int run_new(struct ol_worker *worker, struct cl_run **run);
 static void run_free(struct cl_run *run);
 static int run_open_account(struct cl_run *run);
 static int run_open_store(struct cl_run *run);
+static int run_open_numbers(struct cl_run *run);
+static int run_numbers_path(const char *id, char *path, size_t room);
 static int run_open_unmounted(struct ol_worker *worker, struct cl_run **run);
 static void run_close_unmounted(struct cl_run *run);
 static const char *run_service_name(const struct cl_run *run);
@@ -947,6 +951,23 @@ cl_run_leave_close(
 		run_close_unmounted(view->run);
 }
 
+/* Removes the table of folder numbers of an account taken away. */
+void
+cl_run_leave_remove_numbers(
+	struct ol_worker *worker)
+{
+	const struct ol_account *account;
+	char path[PATH_MAX];
+	int error;
+
+	account = ol_worker_account(worker);
+	if (account == NULL)
+		return;
+	error = run_numbers_path(account->id, path, sizeof(path));
+	if (error == 0)
+		(void)unlink(path);
+}
+
 /* Removes the empty directory a mount was at, once no program uses it. */
 void
 cl_run_leave_remove_place(
@@ -1352,6 +1373,11 @@ run_assemble_parts(
 	error = cl_account_attach(run->account, ol_worker_queue(run->worker), run->store);
 	if (error != 0)
 		return error;
+
+	/* The folders a daemon before told the kernel of get their numbers back before any request. */
+	error = run_open_numbers(run);
+	if (error != 0)
+		return error;
 	(void)pthread_mutex_lock(&run_lock);
 	run->published = run->account;
 	(void)pthread_mutex_unlock(&run_lock);
@@ -1493,6 +1519,8 @@ run_disassemble(
 	if (run->mount != NULL)
 		cl_mount_free(run->mount);
 	run->mount = NULL;
+	cl_numbers_close(run->numbers);
+	run->numbers = NULL;
 	if (run->session != NULL)
 		userfs_session_close(run->session);
 	run->session = NULL;
@@ -1577,6 +1605,47 @@ run_open_store(
 		return error;
 
 	/* Succeeded: every file of it is known. */
+	return 0;
+}
+
+/* The folders' numbers kept in the runtime directory, given back and noted from now on; none without one. */
+static int
+run_open_numbers(
+	struct cl_run *run)
+{
+	char path[PATH_MAX];
+	int error;
+
+	error = run_numbers_path(run->id, path, sizeof(path));
+	if (error != 0)
+		return 0;
+	error = cl_numbers_open(path, run->boot, run->account, &run->numbers);
+	if (error != 0)
+		return error;
+	cl_mount_numbers(run->mount, run->numbers);
+
+	/* Succeeded: kept from here on. */
+	return 0;
+}
+
+/* The table of an account's folder numbers, which goes when the machine stops; ENOENT without a runtime directory. */
+static int
+run_numbers_path(
+	const char *id,
+	char *path,
+	size_t room)
+{
+	const char *runtime;
+	int written;
+
+	runtime = getenv("XDG_RUNTIME_DIR");
+	if (runtime == NULL || runtime[0] != '/')
+		return ENOENT;
+	written = snprintf(path, room, "%s/cloudsync-nodes-%s", runtime, id);
+	if (written < 0 || (size_t)written >= room)
+		return ENOENT;
+
+	/* Succeeded: the path. */
 	return 0;
 }
 
