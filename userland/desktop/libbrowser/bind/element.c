@@ -196,7 +196,7 @@ static const struct bind_operation element_operations[] = {
 	{ "querySelector", 1, bind_query_selector },
 	{ "querySelectorAll", 1, bind_query_selector_all },
 	{ "matches", 1, bind_matches },
-	{ "webkitMatchesSelector", 1, bind_matches },
+	{ "webkitMatchesSelector", 1, bind_webkit_matches_selector },
 	{ "closest", 1, bind_closest },
 	{ "getBoundingClientRect", 0, bind_get_bounding_client_rect },
 	{ "getClientRects", 0, bind_get_client_rects },
