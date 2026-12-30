@@ -12443,10 +12443,11 @@ prelude_set_custom_state(
 	built = given == VM_VALUE_TRUE;
 	dom_element_set_custom_state(element, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
 
-	/* It becomes a control of its form: what reads that of it and of its form is styled again. */
+	/* It becomes a control of its form: the kept lists of controls are made again, and what reads that of it and of its form is styled again. */
 	form = js_argument(args, count, 2);
 	if (form == VM_VALUE_TRUE && (node->flags & DOM_NODE_FORM_CUSTOM) == 0U) {
 		node->flags |= DOM_NODE_FORM_CUSTOM;
+		node->document->listed_generation++;
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 	}
 
@@ -12462,6 +12463,7 @@ prelude_set_custom_state(
 			return status;
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 		node->flags &= ~DOM_NODE_FORM_CUSTOM;
+		node->document->listed_generation++;
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 	}
 	return 0;
