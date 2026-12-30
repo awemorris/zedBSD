@@ -29,6 +29,7 @@
 #include "ask.h"
 #include "sheet.h"
 #include "copy-page.h"
+#include "copy-all.h"
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
@@ -220,6 +221,29 @@ struct cal_side {
 
 	int asking;
 	unsigned asking_list;
+};
+
+/* The states of the card of a copy of a whole calendar (side.c). */
+#define CAL_ALL_NONE		0
+#define CAL_ALL_ASK		1	/* asked to be agreed to */
+#define CAL_ALL_RUNNING		2	/* how far it is, with "Stop" */
+#define CAL_ALL_END		3	/* what was copied, or why not */
+
+/* What the window is asked to do with it (cal_view_take_all). */
+#define CAL_ALL_START		1
+#define CAL_ALL_STOP		2
+
+/* The copy of a whole calendar of an account, as the view shows it. */
+struct cal_all {
+	int state;		/* CAL_ALL_* */
+	int asked;		/* CAL_ALL_START or STOP, not taken by the window yet */
+	char key[CAL_KEY_ROOM];	/* the calendar copied, its name and what it holds */
+	char name[128];
+	unsigned events;
+	char from[9];
+	char to[9];
+	struct ca_all_state progress;
+	struct kl_rect card;	/* where the card shows while it runs; width 0: not shown */
 };
 
 /*
@@ -515,6 +539,9 @@ struct cal_view {
 	/* The copy of one event being made (copy-page.c). */
 	struct cal_copying copying;
 
+	/* The copy of a whole calendar (side.c; main.c runs it). */
+	struct cal_all all;
+
 	/* The sidebar's scroll, menu and name field, and this computer's calendars kept quiet (a bit for each number). */
 	struct kl_scroll side_scroll;
 	struct cal_side side;
@@ -578,6 +605,8 @@ int cal_store_set_memo(const char *text);
 int cal_store_make(const char *name, unsigned *list);				/* EEXIST, EINVAL, ENOSPC: no number is left */
 int cal_store_rename(unsigned list, const char *name, unsigned *now);		/* EPERM for the four */
 int cal_store_remove(unsigned list, size_t *left);				/* left: files that stayed */
+int cal_store_remove_empty(unsigned list);					/* only the folder, when nothing is in it */
+int cal_store_room(void);							/* 1: another calendar of its own may be made */
 const char *cal_list_name(unsigned list);
 const char *cal_list_log(unsigned list);	/* the name of one of the four; a folder's name is the user's, so "other" */
 kl_color cal_list_color(unsigned list);
@@ -624,6 +653,8 @@ int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account
 void cal_view_open(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);	/* opens the editor on the turn pressed */
 int cal_view_take_wish(struct cal_view *view, struct cal_wish **wish);			/* 1: one to hand to the feed, the caller's */
 void cal_view_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);	/* the feed's answer to it */
+int cal_view_take_all(struct cal_view *view, char *key, size_t size);		/* CAL_ALL_START of key or CAL_ALL_STOP; 0: nothing */
+void cal_view_all(struct cal_view *view, const struct ca_all_state *state);	/* how far the copy of a calendar is, or its end */
 int cal_view_take_link(struct cal_view *view, char *link, size_t room);			/* 1: a web page for the browser to open */
 
 /* The log for the tests (main.c, and the host tests' own). */

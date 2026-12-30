@@ -37,6 +37,7 @@
 #include "userland/desktop/calendar/side.h"
 #include "userland/desktop/calendar/core/ical.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,6 +145,9 @@ static void test_menu_rows(struct cal_view *view, struct kl_ui *ui, const struct
 static void test_menu_presses(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix);
 static void test_menu_delete(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix, const char *root);
 static void test_menu_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language, const char *root);
+static void test_copy_card(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
+static void test_copy_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language);
+static int test_copy_menu(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *key);
 static void test_menu_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int height);
 static void test_menu_key(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, uint32_t key, unsigned modifiers);
 static struct kl_rect test_menu_open(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int y);
@@ -492,6 +496,7 @@ main(
 	test_sidebar(&style, &today, argv[3], argv[4]);
 	test_folder_calendars(&style, &today, argv[3], argv[4]);
 	test_menu(&style, &today, argv[3], argv[4]);
+	test_copy_card(&style, &today, argv[3], argv[4]);
 
 	/* Everything goes. */
 	cal_view_release(&view);
@@ -1816,8 +1821,9 @@ test_menu_rows(
 	account.count = 2U;
 	(void)cal_view_accounts(view, &account, 1U);
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
-	test_expect("menu-count-account", test_menu_count(view, ui, style, 430) == 10U);
+	test_expect("menu-count-account", test_menu_count(view, ui, style, 430) == 11U);
 	(void)test_menu_open(view, ui, style, 430);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	calendars = cal_picture_calendars(cal_model_take(), &count);
@@ -2705,4 +2711,198 @@ kl_appearance_get(
 
 	/* What the test set. */
 	return test_appearance;
+}
+
+/*
+ * The copy of a whole calendar of an account: the menu's item, the question,
+ * how far it is with "Stop", and the end, in each language.
+ */
+static void
+test_copy_card(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *folder)
+{
+	static const char *const languages[] = { "en", "ja", "de", "es", "fr", "zh" };
+	struct cal_calendar calendars[3];
+	struct cal_part *part;
+	struct cal_days days;
+	char root[1024];
+	size_t at;
+
+	/* A store of its own, and an account: a calendar held for some months, one empty. */
+	(void)snprintf(root, sizeof(root), "%s-all", folder);
+	test_expect("all-store", cal_store_open(root) == 0);
+	(void)cal_model_changed();
+	memset(calendars, 0, sizeof(calendars));
+	for (at = 0; at < 3U; at++) {
+		(void)snprintf(calendars[at].key, sizeof(calendars[at].key), "A1/c%zu", at);
+		(void)snprintf(calendars[at].name, sizeof(calendars[at].name), "%s", at == 0U ? "Office" : at == 1U ? "Empty" : "Team");
+		(void)snprintf(calendars[at].heading, sizeof(calendars[at].heading), "aki@example.com");
+		calendars[at].color = KL_RGB(0x0f766eU);
+		calendars[at].shown = 1;
+		calendars[at].events = at == 1U ? 0U : 3U;
+	}
+	(void)snprintf(calendars[0].from, sizeof(calendars[0].from), "20250101");
+	(void)snprintf(calendars[0].to, sizeof(calendars[0].to), "20271231");
+	cal_model_days(&days);
+	part = cal_part_make(&days, calendars, 3U, NULL, 0U);
+	test_expect("all-part", part != NULL);
+	cal_model_join(part);
+
+	for (at = 0; at < sizeof(languages) / sizeof(languages[0]); at++)
+		test_copy_language(style, today, prefix, languages[at]);
+	cal_model_join(NULL);
+}
+
+/* The card's states in one language, nothing of the program's cut. */
+static void
+test_copy_language(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *language)
+{
+	struct ca_all_state state;
+	struct cal_account accounts[2];
+	struct cal_view view;
+	struct kl_ui *ui;
+	char key[CAL_KEY_ROOM];
+	char name[64];
+	int translated;
+	int error;
+	int found;
+
+	ui = kl_ui_create();
+	error = 0;
+	translated = strcmp(language, "en") != 0;
+	if (translated)
+		error = kl_tr_open_directory("userland/desktop/locale", "calendar", language);
+	if (error == 0)
+		error = cal_view_init(&view, today, test_now);
+	if (ui == NULL || error != 0) {
+		test_expect("all-view", 0);
+		return;
+	}
+	memset(accounts, 0, sizeof(accounts));
+	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "A1");
+	(void)snprintf(accounts[0].address, sizeof(accounts[0].address), "aki@example.com");
+	accounts[0].first = CAL_LOCAL_MAX;
+	accounts[0].count = 3U;
+	accounts[1] = accounts[0];
+	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "B1");
+	accounts[1].first = CAL_LOCAL_MAX + 3U;
+	accounts[1].count = 0U;
+	test_sidebar_accounts(&view, accounts, CAL_ACCOUNT_CALM);
+	test_cuts = 0;
+	test_watch_cuts = translated;
+	test_now += 1000000U;
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+
+	/* A calendar without events: the item cannot be pressed. */
+	found = test_copy_menu(&view, ui, style, "A1/c1");
+	test_expect("all-empty-menu", found);
+	test_menu_key(&view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("all-empty", view.all.state == CAL_ALL_NONE);
+	test_menu_key(&view, ui, style, KL_KEY_ESC, 0U);
+
+	/* The item, then the question. */
+	found = test_copy_menu(&view, ui, style, "A1/c0");
+	test_expect("all-menu", found);
+	(void)snprintf(name, sizeof(name), "all-menu-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_menu_key(&view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+	(void)snprintf(name, sizeof(name), "all-ask-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_expect(name, view.all.state == CAL_ALL_ASK && cal_view_popup(&view) && cal_view_take_all(&view, key, sizeof(key)) == 0);
+
+	/* "Copy": the window is asked to start, and the card shows how far. */
+	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
+	error = cal_view_take_all(&view, key, sizeof(key));
+	test_expect("all-start", error == CAL_ALL_START && strcmp(key, "A1/c0") == 0 && view.all.state == CAL_ALL_RUNNING && !cal_view_popup(&view));
+	memset(&state, 0, sizeof(state));
+	state.done = 1U;
+	state.count = 3U;
+	cal_view_all(&view, &state);
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+	(void)snprintf(name, sizeof(name), "all-running-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_expect(name, view.all.card.width > 0);
+
+	/* While it runs, the item cannot be pressed. */
+	found = test_copy_menu(&view, ui, style, "A1/c2");
+	test_menu_key(&view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("all-one-at-a-time", found && view.all.state == CAL_ALL_RUNNING);
+	test_menu_key(&view, ui, style, KL_KEY_ESC, 0U);
+
+	/* "Stop" asks the window; a copy stopped shows nothing more. */
+	test_sidebar_click(&view, ui, style, view.all.card.x + view.all.card.width - 30, view.all.card.y + view.all.card.height - 28);
+	error = cal_view_take_all(&view, key, sizeof(key));
+	test_expect("all-stop", error == CAL_ALL_STOP);
+	state.finished = 1;
+	state.error = ECANCELED;
+	cal_view_all(&view, &state);
+	test_expect("all-stopped", view.all.state == CAL_ALL_NONE);
+
+	/* The end: what was copied and what was not. */
+	view.all.state = CAL_ALL_RUNNING;
+	state.done = 3U;
+	state.left_out = 1U;
+	state.lacking = 2U;
+	state.error = 0;
+	(void)snprintf(state.name, sizeof(state.name), "Office 2");
+	cal_view_all(&view, &state);
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+	(void)snprintf(name, sizeof(name), "all-end-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_expect(name, view.all.state == CAL_ALL_END);
+	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("all-end-ok", view.all.state == CAL_ALL_NONE);
+
+	/* The end of a copy that had no room. */
+	view.all.state = CAL_ALL_RUNNING;
+	state.error = ENOSPC;
+	cal_view_all(&view, &state);
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+	(void)snprintf(name, sizeof(name), "all-no-room-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_expect(name, view.all.state == CAL_ALL_END);
+	test_menu_key(&view, ui, style, KL_KEY_ESC, 0U);
+	test_expect("all-no-room-ok", view.all.state == CAL_ALL_NONE);
+	(void)snprintf(name, sizeof(name), "all-%s-cut", language);
+	test_expect(name, test_cuts == 0);
+
+	test_watch_cuts = 0;
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	if (translated)
+		kl_tr_close();
+}
+
+/* Opens the menu of the row of a calendar by right clicks down the sidebar; 1 when it opened. */
+static int
+test_copy_menu(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const char *key)
+{
+	int y;
+
+	for (y = 150; y < TEST_HEIGHT; y += 12) {
+		test_now += 1000000U;
+		cal_view_context(view, 60.0, (double)y);
+		test_menu_frame(view, ui, style, TEST_HEIGHT);
+		if (view->side.menu && strcmp(view->side.menu_key, key) == 0)
+			return 1;
+		if (view->side.menu)
+			test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+	}
+
+	return 0;
 }
