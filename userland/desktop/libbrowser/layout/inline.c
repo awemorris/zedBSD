@@ -2829,6 +2829,20 @@ inline_add_replaced(
 	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
+/* Tells whether a box is an HTML button's. */
+static int
+inline_is_button(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* Only an element's box can be one. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON;
+}
+
 /*
  * Lays an inline block out, shrunk to fit the block's width in a
  * formatting context of its own, finds its baseline, and adds it as a
@@ -2872,6 +2886,10 @@ inline_add_atomic(
 	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
 	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
 		scrolls = 1;
+
+	/* What a button cuts off does not make it a scroll container: it stands on its label. */
+	if (inline_is_button(box))
+		scrolls = 0;
 
 	/* An inline flex, grid, or table container stands on its first baseline, even when it is a scroll container. */
 	first = box->style->display == CSS_DISPLAY_INLINE_FLEX || box->style->display == CSS_DISPLAY_INLINE_GRID ||
