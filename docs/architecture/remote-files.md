@@ -204,10 +204,11 @@ against the host's `sshd` and against one built from zedBSD's sources.
 
 ## The SFTP backend
 
-`sftp.c` is the table of the port and `sftp-request.c` what its files share;
-the server object is the place of the sign-in.  `backends.c` lists the tables.
-This is the reading side; every function that changes the server answers
-`EOPNOTSUPP`.
+`sftp.c` is the table of the port and reads, `sftp-write.c` changes the
+server, and `sftp-request.c` is what both share; the server object is the
+place of the sign-in.  `backends.c` lists the tables.  A call on a connection
+that has ended is `ENOTCONN` and sends nothing, so a change not sent is never
+left in doubt.
 
 A status becomes an errno in one place:
 
@@ -224,7 +225,19 @@ The server's words go into the call's detail, at most 255 bytes without
 splitting a character, other bytes as `?`.  Where version 3 says only that
 something failed, one more request tells why: a folder that cannot be opened
 whose name is a file is `ENOTDIR`, and a `FAILURE` on a followed name that is
-a link is `ELOOP`.  A server that tells no permissions says nothing of the
+a link is `ELOOP`.  For a change, a `FAILURE` is looked into:
+
+| Change | What the names are | errno |
+| --- | --- | --- |
+| `OPEN` of a new file, `MKDIR`, `RENAME` without replacing | the name (the target) is there | `EEXIST` |
+| `OPEN` to write | it is a folder | `EISDIR` |
+| `REMOVE` (any answer but `NO_SUCH_FILE`) | it is a folder | `EISDIR` |
+| `RMDIR` (also `NO_SUCH_FILE`) | it is not a folder, or a folder with a name in it | `ENOTDIR`, `ENOTEMPTY` |
+
+Where `OPEN` to write, `WRITE`, `MKDIR`, `FSETSTAT` or `RENAME` still says
+only that it failed, the space of the top tells a read-only file system
+(`EROFS`) or one with no block or no file left (`ENOSPC`); without the
+extension it stays `EIO`.  A server that tells no permissions says nothing of the
 kind: the top is a folder, any other name is neither.  A name of a list that
 is empty, `.`, `..` or has a `/` is left out.
 
@@ -241,14 +254,29 @@ is empty, `.`, `..` or has a `/` is left out.
 - Only a file is opened: a folder is `EISDIR`, and a pipe, a socket or a device
   is `EOPNOTSUPP` without an `OPEN`, which could stop the server's program.
 - Closing asks the attributes and closes in one round trip.  The close is sent
-  also when the call has ended.
+  also when the call has ended.  A written file whose close cannot be sent,
+  every place among the requests being taken, answers an errno and is unsure.
 - A request whose caller gave up is left; a handle that arrives for it later is
   closed.
 - Space is the `statvfs@openssh.com` extension of the top; without it
   `EOPNOTSUPP`.
+- Writing to a file that is there looks at it first, as reading does; a new
+  file is made with `EXCL` and the mode asked for.
+- A write keeps up to 32 `WRITE`s of the server's size under way, by the rule of
+  reads, and ends at its first failure.  It is unsure when a `WRITE` was sent
+  and not answered.
+- Flushing is `fsync@openssh.com`; without it flush does nothing.
+- Version 3 sends the two times as one pair in whole seconds: a change of one
+  asks the server for the other first.  A time before 1970 or past 32 bits is
+  `EINVAL`.
+- Replacing a name is `posix-rename@openssh.com`; without it a rename that must
+  replace is `EOPNOTSUPP`.
 
 `tests/remote-sftp-host-test.sh` checks it against servers on the loopback,
-among them one that answers badly and one whose extensions are refused.
+among them one that answers badly, one whose extensions are refused and, where
+the host lets a user mount one, one over a small and one over a read-only file
+system; it runs `tests/remote-backend-check.c` against the sftp server with
+and without its extensions.
 
 ## Names
 
