@@ -13,10 +13,13 @@
  * cannot be read is left out.  An answer of 403 is told apart by its reason: a
  * rate limit is waited for (here "quotaExceeded" counts requests, not room),
  * and "forbidden" refuses the one request.
+ *
+ * The calendars are only looked at until the writing side is whole.
  */
 
 #include "userland/desktop/calendarsync/google.h"
 #include "userland/desktop/calendarsync/google-event.h"
+#include "userland/desktop/calendarsync/google-internal.h"
 
 #include "userland/desktop/libonline/link.h"
 
@@ -31,6 +34,11 @@
 #define GC_CALENDARS_MAX	200U
 #define GC_CALENDARS_PAGE	250U
 #define GC_PAGES_MAX		400U
+
+/* 1: changes are sent.  0 until the writing side is whole; a test turns it on. */
+#ifndef CALENDARSYNC_GOOGLE_WRITES
+#define CALENDARSYNC_GOOGLE_WRITES	0
+#endif
 
 static void gc_calendars(struct ol_worker *worker, const char *base, struct cs_found *found, struct ol_outcome *outcome);
 static int calendars_page(struct mj_value *root, struct cs_found *found);
@@ -53,25 +61,26 @@ static const char *const gc_refused_words[] = {
 
 static const struct cs_service gc_row = {
 	KL_ONLINE_SERVICE_GOOGLE,
-	0,
+	CALENDARSYNC_GOOGLE_WRITES,
 	gc_calendars,
 	gc_page,
 	NULL,
 	gc_scope,
 	0,
+	gc_create,
+	gc_created,
+	gc_fetch,
+	gc_change,
+	gc_remove,
+	gc_others,
 	NULL,
 	NULL,
 	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL
+	1
 };
 
 /*
- * Google Calendar.  Its calendars are only looked at.
+ * Google Calendar.
  */
 const struct cs_service *
 gc_service(void)
