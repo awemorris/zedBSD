@@ -128,6 +128,7 @@ static struct spinlock rtc_lock;
  */
 static kern_clock_rtc_write_fn rtc_writer;
 
+static bool clock_cpu_time_id(clockid_t clock, int32_t *tid);
 static void tick_cpu0(void);
 static unsigned tick_far(uint64_t now, uint64_t next);
 static bool counter_elapsed(uint64_t *elapsed, uint64_t *frequency);
@@ -987,7 +988,7 @@ kern_deadline_remaining(
 }
 
 /*
- * Reads the monotonic or realtime clock.
+ * Reads the monotonic, the realtime or a CPU-time clock.
  */
 int
 kern_clock_gettime(
@@ -1004,12 +1005,31 @@ kern_clock_gettime(
 	uint64_t ticks;
 	unsigned before;
 	unsigned after;
+	int32_t tid;
 	bool counted;
+	bool cpu_time;
 	int error;
 
-	/* Rejects a missing result or an unsupported clock. */
+	/* Rejects a missing result. */
 	if (result == NULL)
 		return EINVAL;
+
+	/* A CPU-time clock is the sum of the counts its threads spent on CPUs. */
+	cpu_time = clock_cpu_time_id(clock, &tid);
+	if (cpu_time) {
+		error = kern_clock_cpu_time(tid, result);
+
+		/* A number naming no thread of the process names no clock. */
+		if (error == ESRCH)
+			return EINVAL;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the CPU time. */
+		return 0;
+	}
+
+	/* Rejects an unsupported clock. */
 	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
 		return EINVAL;
 
@@ -1054,20 +1074,31 @@ kern_clock_gettime(
 }
 
 /*
- * Reports the resolution of the monotonic and realtime clocks: one step of
- * the counter, rounded up, or without one the step of the units.
+ * Reports the resolution of the monotonic, realtime and CPU-time clocks: one
+ * step of the counter, rounded up, or without one the step of the units.  A
+ * CPU-time clock exists only with a counter.
  */
 int
 kern_clock_getres(
 	clockid_t clock,
 	struct timespec *result)
 {
+	struct timespec used;
 	uint64_t step;
 	unsigned mode;
+	int32_t tid;
+	bool cpu_time;
+	int error;
 
-	/* Rejects an unsupported clock. */
-	if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
+	/* A CPU-time clock exists when it can be read. */
+	cpu_time = clock_cpu_time_id(clock, &tid);
+	if (cpu_time) {
+		error = kern_clock_cpu_time(tid, &used);
+		if (error != 0)
+			return EINVAL;
+	} else if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME) {
 		return EINVAL;
+	}
 
 	/* The step the clocks are read to. */
 	mode = atomic_raw_load_acquire(&counter_mode);
@@ -1471,6 +1502,45 @@ counter_elapsed(
 	/* Succeeded: the counts since the base. */
 	*elapsed = counter - base_counter;
 	*frequency = rate;
+	return true;
+}
+
+/*
+ * Reports whether a clock number names a CPU-time clock, and whose: *tid is
+ * 0 for the process, else a thread of it.
+ */
+static bool
+clock_cpu_time_id(
+	clockid_t clock,
+	int32_t *tid)
+{
+	int32_t thread;
+
+	/* The whole process. */
+	if (clock == CLOCK_PROCESS_CPUTIME_ID) {
+		*tid = 0;
+		return true;
+	}
+
+	/* The calling thread. */
+	if (clock == CLOCK_THREAD_CPUTIME_ID) {
+		*tid = curthread->tid;
+		return true;
+	}
+
+	/* A negative number has the thread bit set too, and names nothing. */
+	if (clock < 0)
+		return false;
+	if ((clock & KERN_CLOCK_THREAD_CPUTIME) == 0)
+		return false;
+
+	/* The bit with no thread number names nothing. */
+	thread = clock & ~KERN_CLOCK_THREAD_CPUTIME;
+	if (thread == 0)
+		return false;
+
+	/* Succeeded: the clock of the numbered thread. */
+	*tid = thread;
 	return true;
 }
 
