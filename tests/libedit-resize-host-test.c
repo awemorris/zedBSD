@@ -325,7 +325,11 @@ edit(
 	(void)snprintf(expected, sizeof(expected), "%s%s%s\nafter", OUTPUT_TEXT, PROMPT, returned);
 	length = terminal_screen_text(&screen, shown, sizeof(shown) - 1U);
 	shown[length] = '\0';
-	CHECK(strcmp(shown, expected) == 0);
+	checks++;
+	if (strcmp(shown, expected) != 0) {
+		failures++;
+		fprintf(stderr, "FAIL after Enter: screen [%s]; want [%s]\n", shown, expected);
+	}
 
 	free(line);
 	item_count = 0U;
