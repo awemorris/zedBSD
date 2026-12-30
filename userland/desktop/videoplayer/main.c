@@ -256,6 +256,7 @@ static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint
 static void vp_retire_picture(struct vp_player *player);
 static void vp_reap(struct vp_player *player, int all);
 static void vp_notice(struct vp_player *player, int error, int problem);
+static void vp_open_words(struct vp_player *player, int error);
 static void vp_draw_bar(struct vp_player *player, uint64_t now_us);
 static void vp_time_text(double seconds, char *text, size_t size);
 static uint64_t vp_bar_time(struct vp_player *player);
@@ -1750,13 +1751,43 @@ vp_notice(
 		(void)snprintf(player->notice, sizeof(player->notice), "The video's format is not supported.");
 		break;
 	default:
-		(void)snprintf(player->notice, sizeof(player->notice), "The file could not be opened (error %d).", error);
+		vp_open_words(player, error);
 		break;
 	}
 
 	/* The notice is drawn with the next frame. */
-	vp_log("NOTICE problem=%d text=%s", problem, player->notice);
+	vp_log("NOTICE problem=%d error=%d text=%s", problem, error, player->notice);
 	player->dirty = 1;
+}
+
+/* Says why a file could not be opened, by its error number. */
+static void
+vp_open_words(
+	struct vp_player *player,
+	int error)
+{
+	const char *words;
+
+	/* The errors with words of their own; any other has the system's. */
+	switch (error) {
+	case EINVAL:
+	case ENOTSUP:
+		words = "This file is not a video Video Player can play.";
+		break;
+	case ENOENT:
+		words = "The file is no longer there.";
+		break;
+	case EACCES:
+	case EPERM:
+		words = "You do not have permission to open this file.";
+		break;
+	default:
+		(void)snprintf(player->notice, sizeof(player->notice), "The file could not be opened: %s.", strerror(error));
+		return;
+	}
+
+	/* Succeeded: the words. */
+	(void)snprintf(player->notice, sizeof(player->notice), "%s", words);
 }
 
 /* Draws the bar of controls while it shows: play or pause, the times, the position. */
