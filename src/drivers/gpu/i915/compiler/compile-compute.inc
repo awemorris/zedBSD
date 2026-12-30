@@ -166,6 +166,7 @@ i915_compile_storage_size(
 	struct i915_eu_reg source;
 	uint32_t block;
 	uint32_t push_grf;
+	uint32_t range_byte;
 	uint32_t dst;
 	int found;
 
@@ -177,7 +178,8 @@ i915_compile_storage_size(
 	/* Every channel reads the range beside the address. */
 	dst = i915_compile_define(state, inst->dst, 1U);
 	push_grf = payload_inputs - state->push_regs + state->block_push_offset[block] / 32U;
-	source = drv_i915_eu_grf_scalar(push_grf, COMPILE_CS_RANGE_BYTE);
+	range_byte = i915_compile_block_byte(state, block, COMPILE_CS_RANGE_BYTE);
+	source = drv_i915_eu_grf_scalar(push_grf, range_byte);
 	source.type = COMPILE_TYPE_UD;
 	drv_i915_eu_mov(&state->code, drv_i915_eu_grf_ud(dst), source);
 }
@@ -213,6 +215,8 @@ i915_compile_atomic(
 	uint32_t control;
 	uint32_t block;
 	uint32_t push_grf;
+	uint32_t low_byte;
+	uint32_t high_byte;
 	uint32_t offset_grf;
 	uint32_t value_grf;
 	uint32_t compare_grf;
@@ -240,9 +244,11 @@ i915_compile_atomic(
 
 	/* The address's two words in the push data. */
 	push_grf = payload_inputs - state->push_regs + state->block_push_offset[block] / 32U;
-	low = drv_i915_eu_grf_scalar(push_grf, 0U);
+	low_byte = i915_compile_block_byte(state, block, 0U);
+	high_byte = i915_compile_block_byte(state, block, 4U);
+	low = drv_i915_eu_grf_scalar(push_grf, low_byte);
 	low.type = COMPILE_TYPE_UD;
-	high = drv_i915_eu_grf_scalar(push_grf, 4U);
+	high = drv_i915_eu_grf_scalar(push_grf, high_byte);
 	high.type = COMPILE_TYPE_UD;
 
 	/* Reads the operands' registers: the offset and the value. */
