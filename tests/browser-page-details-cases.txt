@@ -45,3 +45,10 @@ $('p').showPopover(); $('o').focus(); $('p').hidePopover(); a()</script>
 = m
 = b
 = o
+@@ style-null
+<p id=a style="color:red">x<script>var s = $('a').style; s.setProperty('color', null); t('1', s.cssText); s.setProperty('color', 'red', null); t('2', s.cssText);
+s.setProperty('color', 'blue', 'IMPORTANT'); t('3', s.cssText); t(why(function () { s.setProperty('color'); }), s.cssText)</script>
+= 1
+= 2 color: red;
+= 3 color: blue !important;
+= TypeError color: blue !important;

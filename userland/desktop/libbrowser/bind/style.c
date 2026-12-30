@@ -10096,6 +10096,8 @@ style_set_property(
 	struct wb_units units;
 	vm_value old_value;
 	unsigned registered;
+	size_t index;
+	char message[128];
 	int important;
 	int status;
 
@@ -10107,6 +10109,10 @@ style_set_property(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
+	if (count < 2U) {
+		snprintf(message, sizeof(message), "Failed to execute 'setProperty' on 'CSSStyleDeclaration': 2 arguments required, but only %u present.", count);
+		return vm_throw_type_error(realm, message);
+	}
 	roots[0] = NULL;
 	roots[1] = NULL;
 	roots[2] = NULL;
@@ -10118,7 +10124,7 @@ style_set_property(
 		registered++;
 	}
 
-	/* Converts each argument while retaining earlier converted strings. */
+	/* Converts each argument while retaining earlier converted strings; a null value or priority is the empty string. */
 	wb_units_init(&units);
 	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
 	if (status == 0)
@@ -10127,12 +10133,16 @@ style_set_property(
 	if (status != 0)
 		goto cleanup;
 	roots[0] = &name->cell;
-	status = bind_to_string(realm, js_argument(args, count, 1), &value);
+	value = vm_atom_from_ascii(realm->heap, "");
+	if (value == NULL)
+		status = ENOMEM;
+	else if (args[1] != VM_VALUE_NULL)
+		status = bind_to_string(realm, args[1], &value);
 	if (status != 0)
 		goto cleanup;
 	roots[1] = &value->cell;
 	priority = NULL;
-	if (count > 2U && args[2] != VM_VALUE_UNDEFINED) {
+	if (count > 2U && args[2] != VM_VALUE_UNDEFINED && args[2] != VM_VALUE_NULL) {
 		status = bind_to_string(realm, args[2], &priority);
 		if (status != 0)
 			goto cleanup;
@@ -10149,10 +10159,12 @@ style_set_property(
 	if (!style_name_settable(name))
 		goto cleanup;
 
-	/* The priority must be "important" or nothing. */
+	/* The priority must be "important", in any ASCII case, or nothing. */
 	important = 0;
 	if (priority != NULL && priority->length != 0) {
-		important = vm_string_equal_ascii(priority, "important");
+		important = priority->length == 9U;
+		for (index = 0; important && index < 9U; index++)
+			important = (vm_string_at(priority, index) | 0x20U) == (uint16_t)"important"[index];
 		if (!important)
 			goto cleanup;
 	}
