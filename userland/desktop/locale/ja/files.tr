@@ -471,6 +471,10 @@ msg	Clear Recents	履歴を消去
 msg	This Folder	このフォルダ
 msg	Projects	プロジェクト
 msg	{1}, searching…	{1}、検索中…
+# userland/desktop/files/ui-grid.c:111
+msg	Loading…	読み込み中…
+# userland/desktop/files/ui-grid.c:111
+msg	Still waiting for an answer.	まだ応答を待っています。
 msg	{1} ({2} bytes)	{1}（{2} バイト）
 msg	No such file or directory	そのようなファイルやディレクトリはありません
 msg	Permission denied	許可がありません
