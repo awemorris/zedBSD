@@ -2861,6 +2861,30 @@ static void main_add_saved(const char *folder, const char *name, const char *add
 static unsigned main_erases_of(const char *label);
 static int main_notice_is(const struct ml_window *mailer, const char *words);
 
+/*
+ * Stub window title: the test shows none.
+ */
+void
+kl_window_set_title(
+	struct kl_window *window,
+	const char *title)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(title);
+}
+
+/*
+ * Stub language: no desktop tells one, so Mail is in English.
+ */
+const char *
+kl_app_language(
+	const struct kl_app *app)
+{
+	UNUSED_PARAMETER(app);
+
+	return "en";
+}
+
 /* Minimal libkeiland stubs needed to link and drive userland/desktop/mailer/main.c. */
 int
 kl_launch(
