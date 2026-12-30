@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "userland/desktop/remotefiles/backend.h"
+#include "userland/desktop/remotefiles/cache.h"
 #include "userland/desktop/remotefiles/server.h"
 #include "userland/desktop/remotefiles/work.h"
 
@@ -61,5 +62,15 @@ uint64_t rf_folders_top(const struct rf_folders *folders);
 void rf_folders_look(struct rf_folders *folders, uint64_t folder, const char *name, rf_look_done *done, void *context);	/* name may be ".." */
 void rf_folders_attr(struct rf_folders *folders, uint64_t number, rf_look_done *done, void *context);
 void rf_folders_list(struct rf_folders *folders, uint64_t number, rf_list_done *done, void *context);
+
+/* As rf_folders_attr, told by the server at most fresh_ms ago: for an open. */
+void rf_folders_fresh(struct rf_folders *folders, uint64_t number, rf_look_done *done, void *context);
+/*
+ * An open file: its node stays, and a name whose version differs from this one
+ * gets a new node.  0 (*path: the file's path, the caller's), ESTALE, or EIO
+ * on no memory.  Each hold is given back with rf_folders_let.
+ */
+int rf_folders_hold(struct rf_folders *folders, uint64_t number, const struct rf_version *version, char **path);
+void rf_folders_let(struct rf_folders *folders, uint64_t number);
 
 #endif

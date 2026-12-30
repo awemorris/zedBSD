@@ -15,6 +15,10 @@
  * everybody who waited is answered from the cache.  A thread of its own, the
  * clock, answers ETIMEDOUT to who waited too long, or to everybody while the
  * server is silent, and drops the lists that are too old.
+ *
+ * A node with open files keeps the version they read.  A later answer that
+ * tells another version of that name takes the node out of the tree and gives
+ * the name a new one, so that the open files keep what they have.
  */
 
 #include "userland/desktop/remotefiles/folder.h"
@@ -107,6 +111,11 @@ struct rf_facts {
 	struct rf_names *names;		/* a folder's list, or NULL */
 	struct rf_facts *list_next;	/* the facts with a list */
 	struct rf_facts *list_previous;
+	const struct rf_version *held;	/* the version of the files open on it, or NULL */
+	unsigned holds;			/* the opens that hold it */
+	int64_t held_ms;		/* when the version was taken */
+	struct rf_node *node;		/* the node, while held */
+	struct rf_facts *held_next;	/* the facts that are held */
 };
 
 /* What somebody waits for. */
@@ -122,6 +131,7 @@ struct rf_waiter {
 	uint64_t number;		/* LOOK and LIST: the folder; ATTR: the node */
 	char name[RF_NAME_MOST + 1];	/* LOOK and ATTR: the name in the folder */
 	int64_t deadline_ms;
+	int64_t since_ms;		/* what was told before this does not count; 0: anything */
 	rf_look_done *looked;
 	rf_list_done *listed;
 	void *context;
@@ -200,6 +210,7 @@ struct rf_folders {
 	struct rf_tree *tree;
 	struct rf_asking *askings;
 	struct rf_facts *lists;		/* the facts that hold a list */
+	struct rf_facts *held;		/* the facts of the nodes with open files */
 };
 
 static int64_t folders_now_ms(void);
@@ -213,7 +224,10 @@ static void folders_set_names(struct rf_folders *folders, struct rf_facts *facts
 static struct rf_node *folders_node(struct rf_folders *folders, uint64_t number);
 static void folders_expire_folder(struct rf_node *folder);
 static void folders_note_link(struct rf_folders *folders, struct rf_node *node, int link);
-static enum folders_known folders_cache(struct rf_folders *folders, struct rf_node *folder, const char *name, int64_t now_ms, int any, struct rf_entry *found);
+static void folders_unhold(struct rf_folders *folders, struct rf_facts *facts);
+static void folders_renew(struct rf_folders *folders, struct rf_node *node, const struct rf_info *info, int64_t began_ms);
+static void folders_renew_listed(struct rf_folders *folders, const struct rf_node *folder, const struct rf_names *names);
+static enum folders_known folders_cache(struct rf_folders *folders, struct rf_node *folder, const char *name, int64_t now_ms, int any, int64_t since_ms, struct rf_entry *found);
 static int folders_show(struct rf_folders *folders, struct rf_node *folder, const char *name, const struct rf_entry *found, struct rf_shown *shown);
 static int folders_request(struct rf_folders *folders, struct rf_waiter *waiter);
 static int folders_request_list(struct rf_folders *folders, struct rf_waiter *waiter, struct rf_node *folder, int connected);
@@ -475,6 +489,155 @@ rf_folders_list(
 	folders_start(folders, waiter);
 }
 
+/*
+ * Answers what a node is from what the server told a moment ago at most, which
+ * an open needs to see what another client changed.
+ */
+void
+rf_folders_fresh(
+	struct rf_folders *folders,
+	uint64_t number,
+	rf_look_done *done,
+	void *context)
+{
+	struct rf_waiter *waiter;
+	int64_t now_ms;
+
+	/* Makes who waits for the answer. */
+	waiter = folders_waiter(folders, FOLDERS_WAITER_ATTR, number, folders->options.look_ms, context);
+	if (waiter == NULL) {
+		done(context, EIO, NULL);
+		return;
+	}
+
+	/* Only what was told within the freshness of a list counts. */
+	now_ms = folders_now_ms();
+	waiter->since_ms = now_ms - folders->options.fresh_ms;
+	waiter->looked = done;
+	folders_start(folders, waiter);
+}
+
+/*
+ * Keeps a file's node while programs have it open, with the version they read,
+ * and gives the file's path.
+ */
+int
+rf_folders_hold(
+	struct rf_folders *folders,
+	uint64_t number,
+	const struct rf_version *version,
+	char **path)
+{
+	struct rf_version *copy;
+	struct rf_node *node;
+	struct rf_facts *facts;
+	char above[RF_PATH_MOST + 1];
+	char *made;
+	int written;
+	int error;
+
+	/* Keeps the version before the lock is taken. */
+	copy = malloc(sizeof(*copy));
+	if (copy == NULL)
+		return EIO;
+
+	*copy = *version;
+
+	(void)pthread_mutex_lock(&folders->lock);
+
+	/* Only a file that is still in the tree can be opened. */
+	error = 0;
+	made = NULL;
+	facts = NULL;
+	node = folders_node(folders, number);
+	if (node == NULL || node->kind != RF_KIND_FILE)
+		error = ESTALE;
+
+	/* The path by which the server knows it. */
+	if (error == 0) {
+		written = rf_tree_path(folders->tree, node, above, sizeof(above));
+		if (written != 0)
+			error = ESTALE;
+	}
+
+	/* A copy of the path for the caller. */
+	if (error == 0) {
+		made = strdup(above);
+		if (made == NULL)
+			error = EIO;
+	}
+
+	/* The facts that keep the version. */
+	if (error == 0) {
+		facts = folders_facts(folders, node);
+		if (facts == NULL)
+			error = EIO;
+	}
+
+	/* The newest open's version is the one that names are compared with. */
+	if (error == 0) {
+		if (facts->held == NULL) {
+			facts->held_next = folders->held;
+			folders->held = facts;
+		}
+
+		free((void *)facts->held);
+		facts->held = copy;
+		facts->node = node;
+		facts->held_ms = folders_now_ms();
+		facts->holds++;
+		node->uses++;
+	}
+
+	(void)pthread_mutex_unlock(&folders->lock);
+
+	/* A failure keeps nothing. */
+	if (error != 0) {
+		free(made);
+		free(copy);
+		return error;
+	}
+
+	*path = made;
+
+	/* Succeeded: the node stays until it is let go of. */
+	return 0;
+}
+
+/*
+ * Gives back a hold of rf_folders_hold.
+ */
+void
+rf_folders_let(
+	struct rf_folders *folders,
+	uint64_t number)
+{
+	struct rf_node *node;
+	struct rf_facts *facts;
+	int error;
+
+	(void)pthread_mutex_lock(&folders->lock);
+
+	/* A node taken out of the tree is still found by its number while held. */
+	facts = NULL;
+	error = rf_tree_find(folders->tree, number, &node);
+	if (error == 0)
+		facts = node->data;
+
+	/* The last open that lets go forgets the version. */
+	if (facts != NULL && facts->holds > 0U) {
+		facts->holds--;
+		node->uses--;
+		if (facts->holds == 0U)
+			folders_unhold(folders, facts);
+	}
+
+	/* A node nothing holds any more may go now. */
+	rf_tree_settle(folders->tree);
+
+	(void)pthread_mutex_unlock(&folders->lock);
+}
+
 /* Reads the monotonic clock in milliseconds. */
 static int64_t
 folders_now_ms(
@@ -533,7 +696,86 @@ folders_release(
 
 	facts = data;
 	folders_set_names(facts->folders, facts, NULL);
+	if (facts->held != NULL)
+		folders_unhold(facts->folders, facts);
 	free(facts);
+}
+
+/* Takes a node's facts off those of the open files and forgets their version; the lock is held. */
+static void
+folders_unhold(
+	struct rf_folders *folders,
+	struct rf_facts *facts)
+{
+	struct rf_facts **at;
+
+	/* Unlinks them from the list of the held. */
+	for (at = &folders->held; *at != NULL; at = &(*at)->held_next) {
+		if (*at == facts) {
+			*at = facts->held_next;
+			break;
+		}
+	}
+
+	free((void *)facts->held);
+	facts->held = NULL;
+	facts->held_next = NULL;
+	facts->holds = 0U;
+}
+
+/* Takes out of the tree a node with open files whose name tells another version now; the lock is held. */
+static void
+folders_renew(
+	struct rf_folders *folders,
+	struct rf_node *node,
+	const struct rf_info *info,
+	int64_t began_ms)
+{
+	struct rf_facts *facts;
+	struct rf_version version;
+	int same;
+
+	/* Only a node with open files keeps what they read. */
+	facts = node->data;
+	if (facts == NULL || facts->held == NULL)
+		return;
+
+	/* What was asked before the open says nothing newer than the open saw. */
+	if (began_ms < facts->held_ms)
+		return;
+
+	/* The same content keeps the node. */
+	rf_version_of(info, &version);
+	same = rf_version_same(facts->held, &version);
+	if (same != 0)
+		return;
+
+	/* The name gets a new node when it is next given one. */
+	rf_tree_drop(folders->tree, node);
+}
+
+/* folders_renew for every open file of a folder that a new list names; the lock is held. */
+static void
+folders_renew_listed(
+	struct rf_folders *folders,
+	const struct rf_node *folder,
+	const struct rf_names *names)
+{
+	struct rf_facts *facts;
+	struct rf_entry *entry;
+
+	/* The open files are few; each is looked for in the list. */
+	for (facts = folders->held; facts != NULL; facts = facts->held_next) {
+		if (facts->node->parent != folder)
+			continue;
+
+		/* A link the list did not follow tells nothing of its target. */
+		entry = folders_names_find(names, facts->node->name);
+		if (entry == NULL || entry->known == 0)
+			continue;
+
+		folders_renew(folders, facts->node, &entry->info, names->began_ms);
+	}
 }
 
 /* Lets go of one hold on a list; the lock is held. */
@@ -719,7 +961,8 @@ folders_note_link(
 
 /*
  * Finds what is known of a name in a folder: of what was told of the node
- * itself and of the folder's list, the newer one.  any: age does not matter.
+ * itself and of the folder's list, the newer one.  any: age does not matter;
+ * else what was told before since_ms does not count either.
  */
 static enum folders_known
 folders_cache(
@@ -728,6 +971,7 @@ folders_cache(
 	const char *name,
 	int64_t now_ms,
 	int any,
+	int64_t since_ms,
 	struct rf_entry *found)
 {
 	struct rf_facts *facts;
@@ -741,7 +985,7 @@ folders_cache(
 	names = NULL;
 	facts = folder->data;
 	if (facts != NULL && facts->names != NULL) {
-		if (any != 0 || now_ms < facts->names->until_ms)
+		if (any != 0 || (now_ms < facts->names->until_ms && facts->names->began_ms >= since_ms))
 			names = facts->names;
 	}
 
@@ -760,7 +1004,7 @@ folders_cache(
 
 	/* The node's own word decides when it is the newer one. */
 	if (newer != 0) {
-		if (any == 0 && now_ms >= own->until_ms)
+		if (any == 0 && (now_ms >= own->until_ms || own->began_ms < since_ms))
 			return FOLDERS_MISS;
 
 		/* Hands over what was told of the node itself. */
@@ -906,7 +1150,7 @@ folders_request(
 	now_ms = folders_now_ms();
 	if (waiter->kind == FOLDERS_WAITER_ATTR && node->number == folders->top) {
 		facts = node->data;
-		if (connected != 0 && facts != NULL && facts->told != 0 && now_ms < facts->until_ms) {
+		if (connected != 0 && facts != NULL && facts->told != 0 && now_ms < facts->until_ms && facts->began_ms >= waiter->since_ms) {
 			waiter->shown.number = node->number;
 			waiter->shown.info = facts->info;
 			waiter->error = 0;
@@ -934,7 +1178,7 @@ folders_request(
 	/* The cache is only trusted while the connection stands. */
 	known = FOLDERS_MISS;
 	if (connected != 0)
-		known = folders_cache(folders, folder, waiter->name, now_ms, 0, &found);
+		known = folders_cache(folders, folder, waiter->name, now_ms, 0, waiter->since_ms, &found);
 
 	/* A link its list did not follow must be looked at. */
 	if (known == FOLDERS_HIT && found.known == 0)
@@ -1160,7 +1404,7 @@ folders_again(
 
 	/* Any age is good: the answer just came in. */
 	now_ms = folders_now_ms();
-	known = folders_cache(folders, folder, waiter->name, now_ms, 1, &found);
+	known = folders_cache(folders, folder, waiter->name, now_ms, 1, 0, &found);
 	if (known != FOLDERS_HIT) {
 		waiter->error = gone;
 		return 1;
@@ -2446,6 +2690,7 @@ folders_store(
 		names->until_ms = began_ms + folders->options.life_ms + 4 * took_ms;
 		names->fresh_until_ms = began_ms + folders->options.fresh_ms + 2 * took_ms;
 		folders_set_names(folders, facts, names);
+		folders_renew_listed(folders, folder, names);
 		(void)pthread_cond_signal(&folders->clock_wake);
 		return 0;
 	}
@@ -2458,6 +2703,11 @@ folders_store(
 		folder = folders_node(folders, asking->folder);
 		if (folder == NULL)
 			return 0;
+
+		/* A node with open files of another content than the answer tells goes first. */
+		node = rf_tree_child(folders->tree, folder, asking->name);
+		if (node != NULL)
+			folders_renew(folders, node, &result->info, began_ms);
 
 		/* Gives the name looked at its node. */
 		error = rf_tree_add(folders->tree, folder, asking->name, result->info.kind, &node);
