@@ -17,6 +17,12 @@
  *         newkey...  asks whether to take a new key.
  *         err-WORD   fails to open with the errno of that word.
  *
+ * The scheme "smb" is the same server listing shared folders, which the host
+ * name says: shares-none, shares-one, shares-256, shares-257, shares-long
+ * (a long Japanese note), shares-odd (names that cannot be shown), shares-big
+ * (long names), shares-quote (quotes), shares-deny (EACCES), shares-cannot
+ * (EOPNOTSUPP), shares-unable (the server does not list).
+ *
  * Files under $HOME: busy (the number rf_mount_busy gives), mount-busy (how
  * many MOUNTs a serving child finds refused with EBUSY), mount-error (its
  * MOUNT fails with EIO), read-request (a directory the child looks into
@@ -94,6 +100,11 @@ static char *heard;
 static size_t heard_length;
 
 static struct rf_backend test_backend;
+static struct rf_backend share_backend;
+
+/* The result of the last test a child told, as it came. */
+static char last_result[70000];
+static size_t last_result_length;
 static char test_hosts[64][64];
 static int test_host_count;
 
@@ -139,6 +150,7 @@ static void test_orphan(void);
 static void test_occupied(void);
 static void test_mount_wait(void);
 static void test_words(void);
+static void test_shares(void);
 static void test_forget(void);
 static void test_bad_start(void);
 static void test_children(void);
@@ -228,11 +240,117 @@ test_open_file(
 	return error;
 }
 
+/* The host the last connection of this child was opened to. */
+static char share_host[256];
+
+/* The abilities of the fake SMB server: it lists its shared folders, unless the host is shares-unable. */
+static void
+share_abilities(
+	void *server,
+	struct rf_abilities *abilities)
+{
+	rf_fake_backend.abilities(server, abilities);
+	if (strcmp(share_host, "shares-unable") != 0)
+		abilities->can |= RF_CAN_BROWSE;
+}
+
+static int
+share_browse(
+	void *server,
+	struct rf_call *call,
+	int (*each)(void *context, const char *name, const char *note),
+	void *context)
+{
+	static const char *const odd[] = {
+		"a/b", "es\x1b[31m", "tab\tname", "one\ntwo", "c1\xc2\x9b", "bad\xff", "", "Good Name", "写真"
+	};
+	char name[300];
+	char note[600];
+	size_t index;
+	size_t count;
+	int error;
+
+	(void)server;
+	(void)call;
+	if (strcmp(share_host, "shares-none") == 0)
+		return 0;
+	if (strcmp(share_host, "shares-one") == 0)
+		return each(context, "Photos", "");
+	if (strcmp(share_host, "shares-deny") == 0)
+		return EACCES;
+	if (strcmp(share_host, "shares-cannot") == 0)
+		return EOPNOTSUPP;
+	if (strcmp(share_host, "shares-long") == 0) {
+		note[0] = '\0';
+		for (index = 0; index < 100; index++)
+			strcat(note, "\xe3\x81\x82");
+		return each(context, "\xe5\x86\x99\xe7\x9c\x9f", note);
+	}
+	if (strcmp(share_host, "shares-odd") == 0) {
+		for (index = 0; index < sizeof(odd) / sizeof(odd[0]); index++) {
+			error = each(context, odd[index], "note\twith\x1b");
+			if (error != 0)
+				return error;
+		}
+		memset(name, 'n', 256);
+		name[256] = '\0';
+		error = each(context, name, "");
+		if (error != 0)
+			return error;
+		name[255] = '\0';
+		return each(context, name, "");
+	}
+	if (strcmp(share_host, "shares-256") == 0 || strcmp(share_host, "shares-257") == 0) {
+		count = strcmp(share_host, "shares-256") == 0 ? 256U : 257U;
+		for (index = 0; index < count; index++) {
+			snprintf(name, sizeof(name), "s%03zu", index);
+			error = each(context, name, "");
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+	if (strcmp(share_host, "shares-big") == 0) {
+		for (index = 0; index < 200; index++) {
+			memset(name, 'b', 250);
+			snprintf(name + 250, sizeof(name) - 250U, "%03zu", index);
+			name[253] = '\0';
+			error = each(context, name, "");
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+	if (strcmp(share_host, "shares-quote") == 0) {
+		for (index = 0; index < 256; index++) {
+			memset(name, '"', 120);
+			snprintf(name + 120, sizeof(name) - 120U, "%03zu", index);
+			memset(note, '\\', 127);
+			note[127] = '\0';
+			error = each(context, name, note);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	return EADDRNOTAVAIL;
+}
+
 /* The test's own list of protocols: the fake one behind questions. */
 const struct rf_backend *
 rf_backend_find(
 	const char *scheme)
 {
+	if (strcmp(scheme, "smb") == 0) {
+		share_backend = rf_fake_backend;
+		share_backend.scheme = "smb";
+		share_backend.open = test_open;
+		share_backend.look = test_look;
+		share_backend.browse = share_browse;
+		share_backend.abilities = share_abilities;
+		return &share_backend;
+	}
 	if (strcmp(scheme, "sftp") != 0)
 		return NULL;
 	test_backend = rf_fake_backend;
@@ -377,6 +495,7 @@ main(
 	test_occupied();
 	test_mount_wait();
 	test_words();
+	test_shares();
 	test_forget();
 	test_bad_start();
 	test_children();
@@ -589,6 +708,7 @@ test_open(
 
 	if (strncmp(target->host, "err-", 4) == 0)
 		return refusal(target->host + 4, call);
+	snprintf(share_host, sizeof(share_host), "%s", target->host);
 
 	/* The fake server's files are made at its first connection. */
 	for (index = 0; index < test_host_count; index++) {
@@ -867,6 +987,11 @@ pump(
 		}
 	}
 
+	if (op == RF_WIRE_RESULT && length < sizeof(last_result)) {
+		memcpy(last_result, json, length);
+		last_result[length] = '\0';
+	}
+
 	grown = realloc(heard, heard_length + length);
 	if (grown != NULL) {
 		heard = grown;
@@ -902,6 +1027,7 @@ pump(
 		probe->gones++;
 	} else if (op == RF_WIRE_RESULT) {
 		probe->results++;
+		last_result_length = length;
 		copy_field(body, "error", probe->result_error, sizeof(probe->result_error));
 		ol_json_integer(body, "busy", &number);
 		probe->busy = number;
@@ -1444,6 +1570,164 @@ test_words(
 	expect("a result", wait_results(&probe, 1, 10000));
 	expect_text("given up", probe.result_error, "canceled");
 	expect_number("exit", finish(&probe, 10000), 0);
+}
+
+/* One test of a smb connection; the result is left in last_result. */
+static struct mj_value *
+list_one(
+	const char *host,
+	const char *place,
+	const char *want)
+{
+	struct rf_registration entry;
+	struct probe probe;
+	struct mj_value *body;
+
+	fill(&entry, "", "try", host);
+	snprintf(entry.place.scheme, sizeof(entry.place.scheme), "smb");
+	snprintf(entry.place.place, sizeof(entry.place.place), "%s", place);
+	spawn_probe(&probe, "--try", "");
+	send_start(&probe, &entry, "test", 1, 0, 0);
+	expect(host, wait_results(&probe, 1, 10000));
+	expect_text(host, probe.result_error, want);
+	expect_number(host, finish(&probe, 10000), 0);
+	expect("the answer is under one message", last_result_length <= RF_WIRE_PAYLOAD_MOST);
+	body = NULL;
+	expect("the answer is JSON", ol_json_parse(last_result, strlen(last_result), &body) == 0);
+	return body;
+}
+
+/* How many shared folders the answer tells, -1 without the item. */
+static long long
+share_number(
+	struct mj_value *body)
+{
+	struct mj_value *array;
+	struct mj_value *item;
+	long long count;
+
+	array = ol_json_array(body, "shares");
+	if (array == NULL)
+		return -1;
+	count = 0;
+	for (item = array->child; item != NULL; item = item->next)
+		count++;
+	return count;
+}
+
+static const char *
+share_text(
+	struct mj_value *body,
+	long long index,
+	const char *key)
+{
+	struct mj_value *array;
+	struct mj_value *item;
+	const char *text;
+
+	array = ol_json_array(body, "shares");
+	item = array != NULL ? array->child : NULL;
+	while (item != NULL && index > 0) {
+		item = item->next;
+		index--;
+	}
+	if (item == NULL)
+		return "(none)";
+	text = ol_json_text(item, key);
+	return text != NULL ? text : "(none)";
+}
+
+static int
+share_more(
+	struct mj_value *body)
+{
+	int more;
+
+	more = 0;
+	(void)ol_json_boolean(body, "more", &more);
+	return more;
+}
+
+/* The shared folders a test lists, and how they are cut. */
+static void
+test_shares(
+	void)
+{
+	struct mj_value *body;
+	char expected[256];
+	char longest[256];
+	size_t index;
+
+	body = list_one("shares-none", "", "");
+	expect_number("no shared folders is an empty list", share_number(body), 0);
+	expect_number("nothing more", share_more(body), 0);
+	mj_free(body);
+
+	body = list_one("shares-one", "", "");
+	expect_number("one", share_number(body), 1);
+	expect_text("its name", share_text(body, 0, "name"), "Photos");
+	expect_text("its note", share_text(body, 0, "note"), "");
+	mj_free(body);
+
+	body = list_one("shares-256", "", "");
+	expect_number("256", share_number(body), 256);
+	expect_number("all of them", share_more(body), 0);
+	expect_text("the last", share_text(body, 255, "name"), "s255");
+	mj_free(body);
+
+	body = list_one("shares-257", "", "");
+	expect_number("257 are cut to 256", share_number(body), 256);
+	expect_number("more", share_more(body), 1);
+	mj_free(body);
+
+	/* 42 characters of 3 bytes fit 127 bytes; the 43rd would be cut. */
+	body = list_one("shares-long", "", "");
+	expected[0] = '\0';
+	for (index = 0; index < 42; index++)
+		strcat(expected, "\xe3\x81\x82");
+	expect_number("one", share_number(body), 1);
+	expect_text("a Japanese name", share_text(body, 0, "name"), "\xe5\x86\x99\xe7\x9c\x9f");
+	expect_text("the note is cut between characters", share_text(body, 0, "note"), expected);
+	mj_free(body);
+
+	body = list_one("shares-odd", "", "");
+	memset(longest, 'n', 255);
+	longest[255] = '\0';
+	expect_number("only the names that can be shown", share_number(body), 3);
+	expect_text("a name with a space", share_text(body, 0, "name"), "Good Name");
+	expect_text("Japanese", share_text(body, 1, "name"), "\xe5\x86\x99\xe7\x9c\x9f");
+	expect_text("255 bytes", share_text(body, 2, "name"), longest);
+	expect_text("a note loses its controls", share_text(body, 0, "note"), "note with ");
+	mj_free(body);
+
+	/* 32768 bytes hold 129 names of 253 bytes. */
+	body = list_one("shares-big", "", "");
+	expect_number("cut by the bytes", share_number(body), 129);
+	expect_number("more", share_more(body), 1);
+	mj_free(body);
+
+	/* Quotes and backslashes are written in two bytes each: 243 + 254 bytes a folder. */
+	body = list_one("shares-quote", "", "");
+	expect_number("cut by the written bytes", share_number(body), 32768 / (243 + 254));
+	expect_number("more", share_more(body), 1);
+	mj_free(body);
+
+	body = list_one("shares-deny", "", "access");
+	expect_number("a refused list tells none", share_number(body), -1);
+	mj_free(body);
+
+	body = list_one("shares-cannot", "", "no-files");
+	expect_number("none", share_number(body), -1);
+	mj_free(body);
+
+	/* A share in the URL, and a server that cannot list, are looked at instead. */
+	body = list_one("shares-one", "Photos", "");
+	expect_number("no list for a share", share_number(body), -1);
+	mj_free(body);
+
+	body = list_one("shares-unable", "", "");
+	expect_number("no list without the ability", share_number(body), -1);
+	mj_free(body);
 }
 
 static void

@@ -955,6 +955,23 @@ kl_system_account_administer(
 
 /* Not on Linux. */
 int
+kl_system_account_change(
+	struct kl_system *system,
+	struct kl_window *window,
+	uint32_t what,
+	uint32_t *request)
+{
+	(void)system;
+	(void)window;
+	(void)what;
+	(void)request;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
+int
 kl_system_account_enrolled(
 	const struct kl_system *system,
 	unsigned *pin,
@@ -1103,6 +1120,23 @@ kl_system_account_methods(
 {
 	(void)system;
 	(void)methods;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
+int
+kl_system_account_pin_state(
+	const struct kl_system *system,
+	unsigned *state,
+	int *secure,
+	int *password)
+{
+	(void)system;
+	(void)state;
+	(void)secure;
+	(void)password;
 
 	/* Not on Linux. */
 	return ENOTSUP;

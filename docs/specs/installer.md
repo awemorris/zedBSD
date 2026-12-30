@@ -413,7 +413,8 @@ The `settings` step:
 - replaces the image's default user (uid 1000) with the chosen user (renaming
   its group, gid 1000, its membership of `wheel` and `network`, and the owner of
   its home), sets the user's password, locks root's (`*` in `/etc/shadow`, so
-  root logs in nowhere and the user administers with `sudo`), and leaves no
+  root logs in nowhere and the user administers with `sudo`; a system without
+  `/usr/bin/sudo` gives root the user's password instead), and leaves no
   fixed password hash of the image;
 - replaces `/etc/passkey` with its first line and one `pin` line of the chosen
   user, so that no PIN of the image stays; a system without the file (made

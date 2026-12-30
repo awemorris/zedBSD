@@ -221,6 +221,8 @@ extern "C" {
  * 141: a screen finger's fling slows as a phone's does and ends at 10 px/s, starts from 100 px/s
  *      (KL_SCROLLER_FLING_MIN), and returns from past an end more softly; every inertia is worked out in steps
  *      of 1/60 s
+ * 142: a change of the PIN the user signs in with, confirmed and asked for by the system,
+ *      kl_system_account_pin_state and kl_system_account_change (<keiland/keiland_system.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -230,7 +232,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 141U
+#define KL_VERSION 142U
 
 /*
  * Reports the interface version of the library that was loaded.
