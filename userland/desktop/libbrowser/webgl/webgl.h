@@ -203,4 +203,60 @@ void webgl_stencil_op_separate(struct webgl_context *context, GLenum face, GLenu
 void webgl_object_retain(struct webgl_object *object);
 void webgl_object_drop(struct webgl_object *object);
 
+/*
+ * Shaders and programs.  Both live on after their delete while something uses
+ * them: a shader while a program has it, a program while it is in use.  A
+ * call on one that is gone records INVALID_VALUE, one of another context
+ * INVALID_OPERATION.
+ */
+
+/* An active attribute or uniform; name is the caller's to free. */
+struct webgl_active {
+	char *name;
+	GLenum type;
+	GLint size;
+};
+
+/* A new shader of a type, or NULL.  Its one hold is the caller's (webgl_object_drop). */
+struct webgl_object *webgl_create_shader(struct webgl_context *context, GLenum type);
+void webgl_delete_shader(struct webgl_context *context, struct webgl_object *shader);
+int webgl_is_shader(struct webgl_context *context, const struct webgl_object *shader);
+
+/* Keeps the source (bytes of it, any character); compile gives it to the compiler. */
+void webgl_shader_source(struct webgl_context *context, struct webgl_object *shader, const char *source, size_t bytes);
+void webgl_compile_shader(struct webgl_context *context, struct webgl_object *shader);
+
+/* The source kept (the layer's, until the next source or the shader goes) and a copy of the log (the caller frees it); NULL for no answer. */
+const char *webgl_get_shader_source(struct webgl_context *context, struct webgl_object *shader, size_t *bytes);
+char *webgl_get_shader_info_log(struct webgl_context *context, struct webgl_object *shader);
+void webgl_get_shader_parameter(struct webgl_context *context, struct webgl_object *shader, GLenum parameter, struct webgl_value *value);
+
+/* range has room for two numbers.  1 when answered. */
+int webgl_get_shader_precision_format(struct webgl_context *context, GLenum type, GLenum precision, GLint *range, GLint *bits);
+
+/* A new program, or NULL; its one hold is the caller's. */
+struct webgl_object *webgl_create_program(struct webgl_context *context);
+void webgl_delete_program(struct webgl_context *context, struct webgl_object *program);
+int webgl_is_program(struct webgl_context *context, const struct webgl_object *program);
+void webgl_attach_shader(struct webgl_context *context, struct webgl_object *program, struct webgl_object *shader);
+void webgl_detach_shader(struct webgl_context *context, struct webgl_object *program, struct webgl_object *shader);
+
+/* The shaders attached, at most two, no hold taken.  1 when answered. */
+int webgl_get_attached_shaders(struct webgl_context *context, struct webgl_object *program, struct webgl_object **shaders, unsigned *count);
+void webgl_link_program(struct webgl_context *context, struct webgl_object *program);
+
+/* A NULL program leaves none in use. */
+void webgl_use_program(struct webgl_context *context, struct webgl_object *program);
+void webgl_validate_program(struct webgl_context *context, struct webgl_object *program);
+void webgl_get_program_parameter(struct webgl_context *context, struct webgl_object *program, GLenum parameter, struct webgl_value *value);
+char *webgl_get_program_info_log(struct webgl_context *context, struct webgl_object *program);
+
+/* The attributes of a program. */
+void webgl_bind_attrib_location(struct webgl_context *context, struct webgl_object *program, GLuint index, const char *name);
+GLint webgl_get_attrib_location(struct webgl_context *context, struct webgl_object *program, const char *name);
+
+/* 1 when active holds the one at the index. */
+int webgl_get_active_attrib(struct webgl_context *context, struct webgl_object *program, GLuint index, struct webgl_active *active);
+int webgl_get_active_uniform(struct webgl_context *context, struct webgl_object *program, GLuint index, struct webgl_active *active);
+
 #endif
