@@ -1461,6 +1461,10 @@ static const struct values_keyword values_cursor[] = {
 	{ "grabbing", CSS_CURSOR_GRABBING },
 	{ "zoom-in", CSS_CURSOR_ZOOM_IN },
 	{ "zoom-out", CSS_CURSOR_ZOOM_OUT },
+	{ "-webkit-grab", CSS_CURSOR_GRAB },
+	{ "-webkit-grabbing", CSS_CURSOR_GRABBING },
+	{ "-webkit-zoom-in", CSS_CURSOR_ZOOM_IN },
+	{ "-webkit-zoom-out", CSS_CURSOR_ZOOM_OUT },
 	{ NULL, 0 }
 };
 
@@ -2186,6 +2190,7 @@ static int values_rgb_function(const struct css_token *tokens, size_t count, uin
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int css_parse_color_value(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_mix_color(const struct css_token *tokens, size_t count, struct css_color *color);
 static int values_mix_split(const struct css_token *tokens, size_t count, size_t starts[3], size_t ends[3], size_t *parts);
 static void values_mix_channels_of(const struct css_color *color, int space, double channels[4]);
 static int values_color_into(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -3573,7 +3578,7 @@ values_mix_part(
 	} else {
 		/* The color first, and the percentage, if any, after it. */
 		rest = first + length;
-		error = css_parse_color_value(tokens + first, rest - first, color);
+		error = values_mix_color(tokens + first, rest - first, color);
 		if (error != 0)
 			return error;
 		rest = values_skip_space(tokens, count, rest);
@@ -3599,7 +3604,7 @@ values_mix_part(
 	rest = values_skip_space(tokens, count, first + length);
 	if (rest >= count)
 		return EINVAL;
-	error = css_parse_color_value(tokens + rest, count - rest, color);
+	error = values_mix_color(tokens + rest, count - rest, color);
 	if (error != 0)
 		return error;
 	return color->current ? EINVAL : 0;
@@ -3660,6 +3665,8 @@ values_mix_channels_of(
 		memcpy(channels, color->own, sizeof(color->own));
 		channels[3] = color->alpha;
 		for (index = 0; index < 4; index++) {
+			if ((space == CSS_COLOR_SPACE_HSL || space == CSS_COLOR_SPACE_HWB) && (index == 1 || index == 2))
+				channels[index] /= 100.0;
 			if (color->none & (1U << index))
 				channels[index] = NAN;
 		}
@@ -4749,6 +4756,34 @@ css_parse_color_value(
 	if (error != 0)
 		return error;
 	css_color_unpack(packed, color);
+	return 0;
+}
+
+/*
+ * Parses one color of a color-mix(): rgb(), hsl() and hwb() of the syntax without commas keep the components they are
+ * written with (unrounded, a missing one noted), which a color of its own rounds to 8 bits.
+ */
+static int
+values_mix_color(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_color *color)
+{
+	const struct values_color_function *function;
+	int error;
+
+	/* A valid color, as it is read alone. */
+	error = css_parse_color_value(tokens, count, color);
+	if (error != 0 || tokens[0].type != CSS_TOKEN_FUNCTION || values_color_relative(tokens, count))
+		return error;
+	function = values_color_function_find(&tokens[0]);
+	if (function->kind != VALUES_COLOR_LEGACY && function->space != CSS_COLOR_SPACE_HWB)
+		return 0;
+
+	/* Its components; the syntax with commas has none of these. */
+	error = values_modern_arguments(tokens + 1, count - 1U, function->space, 1.0, function->space == CSS_COLOR_SPACE_SRGB, color);
+	if (error != 0)
+		return css_parse_color_value(tokens, count, color);
 	return 0;
 }
 
@@ -21519,8 +21554,8 @@ values_content(
 
 /*
  * Parses counter-reset, counter-increment or counter-set: none, or counter names each with an optional integer (the
- * fallback when it is left out: 1 for counter-increment, else 0).  A name that is none or a reserved word, a number that is
- * not an integer and any other token make it invalid.  Operations past the room there is are dropped.
+ * fallback when it is left out: 1 for counter-increment, else 0), which may be a calculation.  A name that is none or a
+ * reserved word, a number that is not an integer and any other token make it invalid.  Operations past the room there is are dropped.
  */
 static int
 values_counters(
@@ -21531,8 +21566,11 @@ values_counters(
 	struct css_value *value)
 {
 	struct css_counter_list *list;
+	struct css_value calculated;
 	size_t index;
+	size_t used;
 	double number;
+	int error;
 
 	/* none. */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
@@ -21562,17 +21600,32 @@ values_counters(
 			list->ops[list->count].value = fallback;
 		}
 		index = values_skip_space(tokens, count, index + 1U);
+		used = 0;
+		number = 0.0;
 		if (index < count && tokens[index].type == CSS_TOKEN_NUMBER) {
 			if (!tokens[index].integer)
 				return EINVAL;
 			number = tokens[index].number;
+			used = 1;
+		} else if (index < count && tokens[index].type == CSS_TOKEN_FUNCTION) {
+			/* A calculation of numbers, rounded to an integer. */
+			used = values_function_length(tokens + index, count - index);
+			if (used == 0 || !values_unitless_function(tokens + index, used))
+				return EINVAL;
+			memset(&calculated, 0, sizeof(calculated));
+			error = values_calc(parse, CSS_PROP_ORDER, tokens + index, used, &calculated);
+			if (error != 0 || calculated.kind != CSS_VALUE_NUMBER)
+				return EINVAL;
+			number = floor((double)calculated.number + 0.5);
+		}
+		if (used != 0) {
 			if (number > 2147483647.0)
 				number = 2147483647.0;
 			if (number < -2147483647.0)
 				number = -2147483647.0;
 			if (list->count < CSS_COUNTER_OPS)
 				list->ops[list->count].value = (int)number;
-			index++;
+			index += used;
 		}
 		if (list->count < CSS_COUNTER_OPS)
 			list->count++;
