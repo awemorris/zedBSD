@@ -2799,6 +2799,7 @@ input_click_carry(
 	struct dom_node *link;
 	int handled;
 	int blank;
+	int taken;
 	int error;
 
 	/*
@@ -2864,6 +2865,13 @@ input_click_carry(
 		} else {
 			error = bind_click_activate(page_input_window(page, target), (struct dom_element *)target, &mouse, &handled);
 		}
+	}
+
+	/* A link of a PDF viewer's pages takes the click, which then does nothing else. */
+	if (error == 0 && !handled && !blank && target != NULL) {
+		error = page_pdf_click(page, target, pointer, href, follow, &taken);
+		if (error == 0 && taken)
+			handled = 1;
 	}
 	if (error == 0 && !handled)
 		error = input_click_run(page, target, anchor, blank, pointer->x, pointer->y, href, follow);
