@@ -1346,6 +1346,14 @@ A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
 `font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
 length, a percentage or a math function and none of `font-size`'s keywords.
 
+## libbrowser: content that is skipped, and size containment
+
+`content-visibility` lets a box skip its content, and size containment gives it the size of `contain-intrinsic-size` in
+place of its content's. The page remembers the size of the content box, as inline and block sizes, at each rendering update
+for every box with `content-visibility: auto` or an `auto` in `contain-intrinsic-size` whose content is laid out, and a box
+whose content is skipped has that size again. It is forgotten when a box is made without `auto` on the axis, and when the
+element has been out of the document for a rendering update.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read

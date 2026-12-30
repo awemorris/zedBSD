@@ -186,6 +186,7 @@ static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static int box_makes_context(const struct layout_box *box, const struct css_style *style);
 static void box_mark_below(struct layout_box *top);
+static void box_forget_size(struct dom_element *element, const struct css_style *style);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
@@ -3830,6 +3831,33 @@ layout_build_element(
 	return box_build_element(tree, css, element, parent_style, parent, depth);
 }
 
+/*
+ * Forgets the last remembered sizes of an element whose box is made: all of them when a rendering update found it out of
+ * the document, else that of each axis its style does not ask for with auto.
+ */
+static void
+box_forget_size(
+	struct dom_element *element,
+	const struct css_style *style)
+{
+	int vertical;
+	int axis;
+
+	/* It left the document, and an update came before it was put back. */
+	if (element->auto_left != 0U && element->auto_left != element->node.document->remember_count + 1U)
+		element->auto_sized = 0;
+	element->auto_left = 0;
+
+	/* The style does not ask for the size (content-visibility auto asks for both). */
+	if (style->content_visibility == 1)
+		return;
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	for (axis = 0; axis < 2; axis++) {
+		if (style->contain_intrinsic_auto[axis] == 0U)
+			element->auto_sized &= (uint8_t)~(1U << (vertical ? 1 - axis : axis));
+	}
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -4317,10 +4345,12 @@ box_build_element(
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
 	listable = 0;
-	if (parent != NULL && box->style->content_visibility == 1)
+	if (element->auto_sized != 0U)
+		box_forget_size(element, box->style);
+	if (parent != NULL && box->style->content_visibility != 2)
 		listable = layout_skippable(kind, box->style, item);
 	if (listable) {
-		/* Lists a box of content-visibility auto for the page to judge, and marks it where its content is skipped now. */
+		/* Lists a box for the page to remember its size and to judge one of content-visibility auto, and marks it where its content is skipped now. */
 		listed = wb_arena_zalloc(&tree->arena, sizeof(*listed));
 		if (listed == NULL) {
 			error = ENOMEM;

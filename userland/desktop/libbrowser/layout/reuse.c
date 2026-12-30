@@ -198,10 +198,11 @@ layout_reuse_adopt(
 }
 
 /*
- * Moves the boxes of content-visibility auto that came with the boxes taken from the previous tree into the list of the new
- * one, which has only those the build made: a box taken is not built, nor is any below it.  A box is in the new tree when
- * the parents above it lead to a box this tree made; the ones above a box left behind are all of earlier trees.  The
- * entries are in the memory the new tree takes with the boxes, and the previous tree lists none afterwards.
+ * Moves the listed boxes (of content-visibility auto, or with a remembered size) that came with the boxes taken from the
+ * previous tree into the list of the new one, which has only those the build made: a box taken is not built, nor is any
+ * below it.  A box is in the new tree when the parents above it lead to a box this tree made; the ones above a box left
+ * behind are all of earlier trees.  The entries are in the memory the new tree takes with the boxes, and the previous tree
+ * lists none afterwards.
  */
 static void
 reuse_auto_take(
