@@ -371,8 +371,9 @@ platform).
 2. The root UFS image: `mk/tools/make-rootfs.py` builds it from `$(BUILD)/rootfs/` (`--profile` is the platform's
    architecture).
 3. The swap image: `mk/tools/make-swapfile.py`.
-4. The boot configuration file: on x86 and PC-98, lines depending on `CONFIG_BOOT_SPLASH`, `CONFIG_GRAPHICAL_LOGIN` and
-   `CONFIG_QUIET_BOOT` (`logo=`, `login=graphical`, `kmsg=quiet`) are added to the `zedbsd.cfg` source. On rpi4 and
+4. The boot configuration file: on x86 and PC-98, lines depending on `CONFIG_GRAPHICAL_LOGIN` and
+   `CONFIG_QUIET_BOOT` (`login=graphical`, `kmsg=quiet`) are added to the `zedbsd.cfg` source. (`CONFIG_BOOT_SPLASH` is
+   reserved and does nothing now.) On rpi4 and
    rpi5, `bootloader.mk` generates `cmdline.txt` and `config.txt`, and on vf2 and mp1 `image.mk` generates `zedbsd.cfg`. A file is
    replaced only when its contents change.
 5. The disk image itself, `$(BUILD)/hdd-image.img`: the platform's image tool is given the kernel, the bootloader and
@@ -508,7 +509,6 @@ parentheses.
 | `make-rootfs.py`, `zedimage-host.c`, `zedimage.py`, `ufs_format.py` | Build a UFS image from the root tree. `zedimage-host.c` is the C program that writes the image, `zedimage.py` is a helper that calls it, and `ufs_format.py` is a Python UFS writer |
 | `make-swapfile.py`, `make-data-image.py`, `overlay_journal_format.py` | The swap file, the data image that an overlay writes to, and the initial form of its journal |
 | `hfs.py`, `apm.py`, `apm-driver-dump.py` | An HFS volume, the Apple partition map, and a development helper that extracts the driver from an Apple disk |
-| `make-boot-splash.py` | The image the loader draws at boot |
 
 **Finishing boot components**
 

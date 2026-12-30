@@ -51,7 +51,6 @@
 #define BASE_STAGE_TREE_REL	"var/db/sysinst/work/stage/tree"
 #define BASE_STAGE_KERNEL_REL	"var/db/sysinst/work/stage/vmunix"
 #define BASE_STAGE_LOADER_REL	"var/db/sysinst/work/stage/BOOTX64.EFI"
-#define BASE_STAGE_LOGO_REL	"var/db/sysinst/work/stage/logo.ppm"
 #define BASE_JOURNAL_REL	"var/db/sysinst/work/journal"
 
 /*
@@ -178,7 +177,6 @@ static void base_loader_note(const char *reason);
 static int base_file_clusters(int directory_fd, const char *name, uint64_t cluster, uint64_t *clusters);
 static int base_keep_loader(int directory_fd, int root_fd, const uint8_t digest[32], const char **reason);
 static int base_place_efi_loader(int root_fd);
-static int base_place_logo(int root_fd);
 static int base_place_loader(int root_fd);
 static void base_swap_records(int root_fd);
 static int base_hand_over(int lock_fd, int packages, int failed);
@@ -745,7 +743,7 @@ su_base_upgrade(
 	} else if (jobs[BASE_JOB_KERNEL].wanted) {
 		status = base_place_kernel(root_fd, &jobs[BASE_JOB_KERNEL]);
 		if (status == SU_EXIT_PARTIAL) {
-			report_warning("the loader and the logo were not updated");
+			report_warning("the loader was not updated");
 			placed_kernel = 1;
 			failed = 1;
 		} else if (status != 0) {
@@ -753,7 +751,7 @@ su_base_upgrade(
 		} else {
 			placed_kernel = 1;
 
-			/* The loader and the logo that come with the kernel; a failure ends the upgrade in part. */
+			/* The loader that comes with the kernel; a failure ends the upgrade in part. */
 			status = base_place_loader(root_fd);
 			if (status != 0)
 				failed = 1;
@@ -1662,11 +1660,11 @@ base_stage_boot_file(
 }
 
 /*
- * Copies the kernel, and the loader and the logo when the tarball has them, out
- * of a tarball to the stage, and checks each copy against the index's size and
+ * Copies the kernel, and the loader when the tarball has one, out of a
+ * tarball to the stage, and checks each copy against the index's size and
  * SHA-256.  The loader is the boot file that goes to the ESP (its place begins
- * with "esp:"); the logo is /boot/logo.ppm.  Returns 0 or an errno value; the
- * system's files are not touched.
+ * with "esp:").  Returns 0 or an errno value; the system's files are not
+ * touched.
  */
 static int
 base_stage_kernel(
@@ -1692,14 +1690,6 @@ base_stage_kernel(
 	record = base_find_boot(&loaded->index, "esp:", 1);
 	if (record != NULL) {
 		error = base_stage_boot_file(root_fd, tarball, loaded, record, BASE_STAGE_LOADER_REL, "loader");
-		if (error != 0)
-			return error;
-	}
-
-	/* The logo, when the tarball has one. */
-	record = base_find_boot(&loaded->index, "/boot/logo.ppm", 0);
-	if (record != NULL) {
-		error = base_stage_boot_file(root_fd, tarball, loaded, record, BASE_STAGE_LOGO_REL, "logo");
 		if (error != 0)
 			return error;
 	}
@@ -2151,7 +2141,6 @@ base_release(
 	/* The staged kernel, and the staged tree unless an unfinished switch needs it. */
 	(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
 	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
-	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
 	journal = faccessat(root_fd, BASE_JOURNAL_REL, F_OK, 0);
 	if (journal != 0)
 		base_clear_stage_tree(root_fd);
@@ -2846,57 +2835,9 @@ base_place_efi_loader(
 }
 
 /*
- * Puts the staged logo in /boot/logo.ppm, unless the one there is the same.
- * Returns 0 or an errno value.
- */
-static int
-base_place_logo(
-	int root_fd)
-{
-	uint8_t wanted[32];
-	uint8_t current[32];
-	int boot_fd;
-	int difference;
-	int error;
-
-	/* The staged logo's digest, and the logo that is there. */
-	error = su_records_sha256_file(root_fd, BASE_STAGE_LOGO_REL, wanted);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: the staged logo: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: the staged logo: %s", strerror(error));
-		return error;
-	}
-	error = su_records_sha256_file(root_fd, "boot/logo.ppm", current);
-	if (error == 0) {
-		difference = memcmp(current, wanted, sizeof(current));
-		if (difference == 0)
-			return 0;
-	}
-
-	/* Writes the new logo beside the old one and renames it over. */
-	boot_fd = openat(root_fd, "boot", O_RDONLY | O_DIRECTORY);
-	if (boot_fd < 0) {
-		error = errno;
-		fprintf(stderr, "sysinst: /boot: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: /boot: %s", strerror(error));
-		return error;
-	}
-	error = base_replace_file(boot_fd, "logo.ppm", "logo.ppm.new", root_fd, BASE_STAGE_LOGO_REL, wanted);
-	close(boot_fd);
-	if (error != 0) {
-		fprintf(stderr, "sysinst: the logo cannot be put in /boot: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: the logo cannot be put in /boot: %s", strerror(error));
-		return error;
-	}
-
-	/* Succeeded: the logo is the release's. */
-	return 0;
-}
-
-/*
- * Puts the staged loader in the ESP and the staged logo in /boot, after the
- * kernel was put in place.  The tarball of a platform with no loader stages
- * neither, and then this does nothing and prints nothing.  A loader or a logo
+ * Puts the staged loader in the ESP, after the kernel was put in place.  The
+ * tarball of a platform with no loader stages none, and then this does nothing
+ * and prints nothing.  A loader
  * that cannot be put in place is told as an error and as a warning, and fails the step: the
  * kernel is already in place, so the upgrade ends in part (exit status 3).
  * Reports its step.  Returns 0 or 1.
@@ -2905,26 +2846,21 @@ static int
 base_place_loader(
 	int root_fd)
 {
-	int staged_loader;
-	int staged_logo;
+	int staged;
 	int failed;
 	int error;
 
 	/* What the stage holds. */
-	staged_loader = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
-	staged_logo = (faccessat(root_fd, BASE_STAGE_LOGO_REL, F_OK, 0) == 0);
-	if (!staged_loader && !staged_logo)
+	staged = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
+	if (!staged)
 		return 0;
 	report_step(REPORT_STEP_LOADER);
 
-	/* Puts each in its place; a failure of one does not stop the other. */
+	/* Puts it in its place. */
 	failed = 0;
-	if (staged_loader && base_place_efi_loader(root_fd) != 0)
-		failed = 1;
-	if (staged_logo && base_place_logo(root_fd) != 0)
+	if (base_place_efi_loader(root_fd) != 0)
 		failed = 1;
 	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
-	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
 
 	/* What was put in place is written out. */
 	error = base_write_out(root_fd);
@@ -2933,9 +2869,9 @@ base_place_loader(
 
 	/* A failure is told where the packages' failures are. */
 	if (failed)
-		report_warning("the loader or the logo was not updated");
+		report_warning("the loader was not updated");
 
-	/* Reports whether both were put in place. */
+	/* Reports whether it was put in place. */
 	return failed;
 }
 

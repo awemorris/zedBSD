@@ -18,6 +18,9 @@
   // that end its sources, stop it, settle the promises and fire the events.
   // decodeAudioData takes the ArrayBuffer's bytes and has them decoded on a parse thread (webaudio/decode.h); the
   // engine's news (__decoded) becomes a task that makes the AudioBuffer and settles the promise and the callbacks.
+  // The nodes that shape sound (delay, channel splitter and merger, stereo panner, biquad filter, wave shaper and
+  // analyser) are made with host.nodeMake.  A node whose channel settings are held has them in its record's limits;
+  // a node's options are checked before its node is made.
   // An AudioContext plays in real time (webaudio/live.h).  It is 'suspended' until it may run: not closed, asked to
   // play (suspend() and resume() say so) and touched by the user, which only the constructor, resume() and a
   // source's start() look at.  Its state, the promises of the call and statechange come together in one task, the event
@@ -54,6 +57,28 @@
   var CONSTANT = 1;
   var BUFFER_SOURCE = 2;
   var OSCILLATOR = 3;
+
+  // The kinds of nodes host.nodeMake makes.
+  var DELAY = 4;
+  var SPLITTER = 5;
+  var MERGER = 6;
+  var STEREO_PANNER = 7;
+  var BIQUAD = 8;
+  var SHAPER = 9;
+  var ANALYSER = 10;
+
+  // The values of BiquadFilterType, with the numbers the graph has for them, and of OverSampleType, with how many
+  // times the rate each is.
+  var FILTERS = {
+    __proto__: null, 'lowpass': 0, 'highpass': 1, 'bandpass': 2, 'lowshelf': 3, 'highshelf': 4, 'peaking': 5, 'notch': 6,
+    'allpass': 7
+  };
+  var OVERSAMPLES = { __proto__: null, 'none': 1, '2x': 2, '4x': 4 };
+
+  // The channel settings a kind of node holds to: a fixed count, mode or interpretation, another of which is an
+  // InvalidStateError, or a most of the count and a mode it never has, which are a NotSupportedError.
+  var MERGER_LIMITS = { __proto__: null, count: 1, mode: 'explicit' };
+  var PANNER_LIMITS = { __proto__: null, most: 2, never: 'max' };
 
   // The waveforms of OscillatorType, with the numbers host.waveShape has for the four shapes, and every value of the
   // enumeration.
@@ -163,6 +188,7 @@
       count: 2,
       mode: 'max',
       how: 'speakers',
+      limits: null,
       params: []
     };
     keep(object, name, node);
@@ -191,8 +217,35 @@
     return param;
   }
 
+  // Throws unless a node of limits may have these channel settings.
+  function checkChannels(limits, count, mode, how, told) {
+    if (limits === null) return;
+    if (limits.count !== undefined && count !== limits.count)
+      throw host.domException('InvalidStateError', `${told}The channel count of this node cannot be changed from ${limits.count}.`);
+    if (limits.mode !== undefined && mode !== limits.mode)
+      throw host.domException('InvalidStateError', `${told}The channel count mode of this node cannot be changed from '${limits.mode}'.`);
+    if (limits.how !== undefined && how !== limits.how)
+      throw host.domException('InvalidStateError', `${told}The channel interpretation of this node cannot be changed from '${limits.how}'.`);
+    if (limits.most !== undefined && count > limits.most)
+      throw host.domException('NotSupportedError', `${told}The channel count provided (${count}) is greater than the maximum (${limits.most}).`);
+    if (limits.never !== undefined && mode === limits.never)
+      throw host.domException('NotSupportedError', `${told}The channel count mode '${mode}' is not supported by this node.`);
+  }
+
+  // Throws, before its node is made, unless the channel settings the options name are ones it may have; count, mode and
+  // how are the node's where the options name none.
+  function checkNodeOptions(limits, count, mode, how, options, told) {
+    if (options.count !== undefined) count = options.count;
+    if (options.mode !== undefined) mode = options.mode;
+    if (options.how !== undefined) how = options.how;
+    checkChannels(limits, count, mode, how, told);
+    if (count < 1 || count > 32)
+      throw host.domException('NotSupportedError', `${told}The channel count provided (${count}) is outside the range [1, 32].`);
+  }
+
   // Gives a node its channelCount, channelCountMode and channelInterpretation, as a setter or its options ask.
   function setChannels(node, count, mode, how, told) {
+    checkChannels(node.limits, count, mode, how, told);
     if (node.type === 'destination' && node.context.offline && count !== node.count)
       throw host.domException('InvalidStateError', `${told}The channel count of an offline destination cannot be changed.`);
     if (node.type === 'destination' && !node.context.offline && count > node.context.channels)
@@ -1232,6 +1285,285 @@
     return object;
   }
 
+  // ---- The nodes that shape sound.
+
+  // The record of a new node of a kind host.nodeMake makes, over an object that has its prototype.  setting is a delay's
+  // longest delay in seconds, 0 for the others.
+  function openNode(object, context, name, type, kind, inputs, outputs, setting) {
+    var handle = host.nodeMake(context.handle, kind, inputs, outputs, setting);
+    return keepNode(object, name, context, handle, type, inputs, outputs);
+  }
+
+  // A member of a node's options, or undefined when there are none.
+  function memberOf(value, name) {
+    if (value === undefined || value === null) return undefined;
+    return value[name];
+  }
+
+  // Throws unless a longest delay is a number of seconds above 0 and below 180.
+  function checkLongest(longest, told) {
+    if (!(longest > 0 && longest < 180))
+      throw host.domException('NotSupportedError', `${told}The maximum delay time provided (${longest}) is outside the range (0, 180).`);
+  }
+
+  // Makes a delay node's object, whose delayTime is up to its longest.
+  function openDelay(object, context, longest) {
+    var node = openNode(object, context, 'DelayNode', 'delay', DELAY, 1, 1, longest);
+    addParam(node).most = host.single(longest);
+    return node;
+  }
+
+  // new DelayNode(context, options).
+  function newDelay(object, given, context, options) {
+    var told = "Failed to construct 'DelayNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var time = floatMember(options, 'delayTime', told);
+    var longest = doubleMember(options, 'maxDelayTime', told);
+    var node;
+    if (longest === undefined) longest = 1;
+    checkLongest(longest, told);
+    checkNodeOptions(null, 2, 'max', 'speakers', settings, told);
+    node = openDelay(object, record, longest);
+    applyOptions(node, settings, told);
+    if (time !== undefined) host.paramWrite(node.handle, 0, time);
+  }
+
+  // Throws unless a number of outputs of a splitter or of inputs of a merger is within 1 to 32.
+  function checkPorts(count, told) {
+    if (count < 1 || count > 32)
+      throw host.domException('IndexSizeError', `${told}The number of channels provided (${count}) is outside the range [1, 32].`);
+  }
+
+  // A number of ports a node's options name, or 6 when they name none.
+  function portsOf(options, name) {
+    var member = memberOf(options, name);
+    return member === undefined ? 6 : member >>> 0;
+  }
+
+  // The channel settings a splitter of that many outputs holds to.
+  function splitterLimits(outputs) {
+    return { __proto__: null, count: outputs, mode: 'explicit', how: 'discrete' };
+  }
+
+  // Makes a channel splitter's object.
+  function openSplitter(object, context, outputs) {
+    var node = openNode(object, context, 'ChannelSplitterNode', 'splitter', SPLITTER, 1, outputs, 0);
+    node.count = outputs;
+    node.mode = 'explicit';
+    node.how = 'discrete';
+    node.limits = splitterLimits(outputs);
+    return node;
+  }
+
+  // Makes a channel merger's object.
+  function openMerger(object, context, inputs) {
+    var node = openNode(object, context, 'ChannelMergerNode', 'merger', MERGER, inputs, 1, 0);
+    node.count = 1;
+    node.mode = 'explicit';
+    node.limits = MERGER_LIMITS;
+    return node;
+  }
+
+  // new ChannelSplitterNode(context, options).
+  function newSplitter(object, given, context, options) {
+    var told = "Failed to construct 'ChannelSplitterNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var outputs = portsOf(options, 'numberOfOutputs');
+    checkPorts(outputs, told);
+    checkNodeOptions(splitterLimits(outputs), outputs, 'explicit', 'discrete', settings, told);
+    applyOptions(openSplitter(object, record, outputs), settings, told);
+  }
+
+  // new ChannelMergerNode(context, options).
+  function newMerger(object, given, context, options) {
+    var told = "Failed to construct 'ChannelMergerNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var inputs = portsOf(options, 'numberOfInputs');
+    checkPorts(inputs, told);
+    checkNodeOptions(MERGER_LIMITS, 1, 'explicit', 'speakers', settings, told);
+    applyOptions(openMerger(object, record, inputs), settings, told);
+  }
+
+  // Makes a stereo panner's object.
+  function openPanner(object, context) {
+    var node = openNode(object, context, 'StereoPannerNode', 'panner', STEREO_PANNER, 1, 1, 0);
+    node.mode = 'clamped-max';
+    node.limits = PANNER_LIMITS;
+    addParam(node);
+    return node;
+  }
+
+  // new StereoPannerNode(context, options).
+  function newPanner(object, given, context, options) {
+    var told = "Failed to construct 'StereoPannerNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var pan = floatMember(options, 'pan', told);
+    var node;
+    checkNodeOptions(PANNER_LIMITS, 2, 'clamped-max', 'speakers', settings, told);
+    node = openPanner(object, record);
+    applyOptions(node, settings, told);
+    if (pan !== undefined) host.paramWrite(node.handle, 0, pan);
+  }
+
+  // Makes a biquad filter's object: a lowpass whose frequency is up to half the rate.
+  function openBiquad(object, context) {
+    var node = openNode(object, context, 'BiquadFilterNode', 'biquad', BIQUAD, 1, 1, 0);
+    addParam(node).most = host.single(context.rate / 2);
+    addParam(node);
+    addParam(node);
+    addParam(node);
+    node.filter = 'lowpass';
+    return node;
+  }
+
+  // Gives a biquad filter a type.
+  function setFilter(node, type) {
+    host.biquadType(node.handle, FILTERS[type]);
+    node.filter = type;
+  }
+
+  // new BiquadFilterNode(context, options), whose own members are read in the order of their names (Q first).
+  function newBiquad(object, given, context, options) {
+    var told = "Failed to construct 'BiquadFilterNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var quality = floatMember(options, 'Q', told);
+    var detune = floatMember(options, 'detune', told);
+    var frequency = floatMember(options, 'frequency', told);
+    var gain = floatMember(options, 'gain', told);
+    var member = memberOf(options, 'type');
+    var type, node;
+    type = member === undefined ? undefined : enumOf(member, FILTERS, 'BiquadFilterType', told);
+    checkNodeOptions(null, 2, 'max', 'speakers', settings, told);
+    node = openBiquad(object, record);
+    applyOptions(node, settings, told);
+    if (frequency !== undefined) host.paramWrite(node.handle, 0, frequency);
+    if (detune !== undefined) host.paramWrite(node.handle, 1, detune);
+    if (quality !== undefined) host.paramWrite(node.handle, 2, quality);
+    if (gain !== undefined) host.paramWrite(node.handle, 3, gain);
+    if (type !== undefined) setFilter(node, type);
+  }
+
+  // biquad.getFrequencyResponse(frequencyHz, magResponse, phaseResponse), of three Float32Arrays of one length.
+  function frequencyResponse(receiver, given, frequency, magnitude, phase) {
+    var told = "Failed to execute 'getFrequencyResponse' on 'BiquadFilterNode': ";
+    var node = needType(receiver, 'biquad');
+    var count;
+    needArguments(given, 3, told);
+    count = host.floatsLength(frequency);
+    if (count < 0) throw new TypeError(`${told}parameter 1 is not of type 'Float32Array'.`);
+    if (host.floatsLength(magnitude) < 0) throw new TypeError(`${told}parameter 2 is not of type 'Float32Array'.`);
+    if (host.floatsLength(phase) < 0) throw new TypeError(`${told}parameter 3 is not of type 'Float32Array'.`);
+    if (host.floatsLength(magnitude) !== count || host.floatsLength(phase) !== count)
+      throw host.domException('InvalidAccessError', `${told}The three arrays are not of one length.`);
+    host.biquadResponse(node.handle, frequency, magnitude, phase);
+  }
+
+  // Makes a wave shaper's object, with no curve.
+  function openShaper(object, context) {
+    var node = openNode(object, context, 'WaveShaperNode', 'shaper', SHAPER, 1, 1, 0);
+    node.curve = null;
+    node.oversample = 'none';
+    return node;
+  }
+
+  // Gives a wave shaper a curve of floats (a Float32Array or a list of the group's own), or null to take it away.  The
+  // node keeps a copy, which curve gives.
+  function setCurve(node, curve, told) {
+    var made = host.shaperCurve(node.handle, curve);
+    if (made === 1) throw host.domException('InvalidStateError', `${told}The curve needs at least 2 points.`);
+    node.curve = made;
+  }
+
+  // Gives a wave shaper an oversampling.
+  function setOversample(node, oversample) {
+    host.shaperOversample(node.handle, OVERSAMPLES[oversample]);
+    node.oversample = oversample;
+  }
+
+  // new WaveShaperNode(context, options).
+  function newShaper(object, given, context, options) {
+    var told = "Failed to construct 'WaveShaperNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var member = memberOf(options, 'curve');
+    var curve, oversample, node;
+    if (member !== undefined) curve = floatList(member, told);
+    member = memberOf(options, 'oversample');
+    if (member !== undefined) oversample = enumOf(member, OVERSAMPLES, 'OverSampleType', told);
+    if (curve !== undefined && curve.length < 2)
+      throw host.domException('InvalidStateError', `${told}The curve needs at least 2 points.`);
+    checkNodeOptions(null, 2, 'max', 'speakers', settings, told);
+    node = openShaper(object, record);
+    applyOptions(node, settings, told);
+    if (curve !== undefined) setCurve(node, curve, told);
+    if (oversample !== undefined) setOversample(node, oversample);
+  }
+
+  // Makes an analyser's object, with the settings of a new one.
+  function openAnalyser(object, context) {
+    var node = openNode(object, context, 'AnalyserNode', 'analyser', ANALYSER, 1, 1, 0);
+    node.fftSize = 2048;
+    node.least = -100;
+    node.most = -30;
+    node.smoothing = 0.8;
+    return node;
+  }
+
+  // Throws unless an analyser may measure so.
+  function checkAnalysis(size, least, most, smoothing, told) {
+    if (size < 32 || size > 32768 || (size & (size - 1)) !== 0)
+      throw host.domException('IndexSizeError', `${told}The FFT size provided (${size}) is not a power of two in [32, 32768].`);
+    if (!(least < most))
+      throw host.domException('IndexSizeError', `${told}The minimum of decibels (${least}) is not less than the maximum (${most}).`);
+    if (!(smoothing >= 0 && smoothing <= 1))
+      throw host.domException('IndexSizeError', `${told}The smoothing time constant provided (${smoothing}) is outside the range [0, 1].`);
+  }
+
+  // Gives an analyser how to measure.
+  function setAnalysis(node, size, least, most, smoothing, told) {
+    checkAnalysis(size, least, most, smoothing, told);
+    host.analyserSet(node.handle, size, least, most, smoothing);
+    node.fftSize = size;
+    node.least = least;
+    node.most = most;
+    node.smoothing = smoothing;
+  }
+
+  // new AnalyserNode(context, options), whose own members are read in the order of their names, and checked together.
+  function newAnalyser(object, given, context, options) {
+    var told = "Failed to construct 'AnalyserNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var member = memberOf(options, 'fftSize');
+    var size = member === undefined ? 2048 : member >>> 0;
+    var most = doubleMember(options, 'maxDecibels', told);
+    var least = doubleMember(options, 'minDecibels', told);
+    var smoothing = doubleMember(options, 'smoothingTimeConstant', told);
+    var node;
+    if (most === undefined) most = -30;
+    if (least === undefined) least = -100;
+    if (smoothing === undefined) smoothing = 0.8;
+    checkAnalysis(size, least, most, smoothing, told);
+    checkNodeOptions(null, 2, 'max', 'speakers', settings, told);
+    node = openAnalyser(object, record);
+    applyOptions(node, settings, told);
+    setAnalysis(node, size, least, most, smoothing, told);
+  }
+
+  // The four readings of an analyser: the spectrum or the latest sound, as floats or as bytes.
+  function analyse(receiver, given, method, array, spectrum, bytes) {
+    var told = `Failed to execute '${method}' on 'AnalyserNode': `;
+    var node = needType(receiver, 'analyser');
+    needArguments(given, 1, told);
+    if (!bytes && host.floatsLength(array) < 0) throw new TypeError(`${told}parameter 1 is not of type 'Float32Array'.`);
+    host.analyserRead(node.handle, array, spectrum, bytes);
+  }
+
   return {
     // The engine's news of the context of a number, told on the page's thread; a task acts on them.
     __news: function (number, bits) {
@@ -1334,6 +1666,58 @@
         var context = need(receiver, 'context');
         var object = create(host.prototype('GainNode'));
         openGain(object, context);
+        return object;
+      },
+      createDelay: function (receiver, longest) {
+        var told = "Failed to execute 'createDelay' on 'BaseAudioContext': ";
+        var context = need(receiver, 'context');
+        var seconds = longest === undefined ? 1 : timeOf(longest, told);
+        var object;
+        checkLongest(seconds, told);
+        object = create(host.prototype('DelayNode'));
+        openDelay(object, context, seconds);
+        return object;
+      },
+      createChannelSplitter: function (receiver, outputs) {
+        var context = need(receiver, 'context');
+        var count = outputs === undefined ? 6 : outputs >>> 0;
+        var object;
+        checkPorts(count, "Failed to execute 'createChannelSplitter' on 'BaseAudioContext': ");
+        object = create(host.prototype('ChannelSplitterNode'));
+        openSplitter(object, context, count);
+        return object;
+      },
+      createChannelMerger: function (receiver, inputs) {
+        var context = need(receiver, 'context');
+        var count = inputs === undefined ? 6 : inputs >>> 0;
+        var object;
+        checkPorts(count, "Failed to execute 'createChannelMerger' on 'BaseAudioContext': ");
+        object = create(host.prototype('ChannelMergerNode'));
+        openMerger(object, context, count);
+        return object;
+      },
+      createStereoPanner: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('StereoPannerNode'));
+        openPanner(object, context);
+        return object;
+      },
+      createBiquadFilter: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('BiquadFilterNode'));
+        openBiquad(object, context);
+        return object;
+      },
+      createWaveShaper: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('WaveShaperNode'));
+        openShaper(object, context);
+        return object;
+      },
+      createAnalyser: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('AnalyserNode'));
+        openAnalyser(object, context);
         return object;
       },
       get_renderQuantumSize: function (receiver) {
@@ -1516,6 +1900,94 @@
     },
     PeriodicWave: {
       construct: function (object, context, options) { newWave(object, arguments.length - 1, context, options); }
+    },
+    DelayNode: {
+      construct: function (object, context, options) { newDelay(object, arguments.length - 1, context, options); },
+      get_delayTime: function (receiver) { return needType(receiver, 'delay').params[0].object; }
+    },
+    ChannelSplitterNode: {
+      construct: function (object, context, options) { newSplitter(object, arguments.length - 1, context, options); }
+    },
+    ChannelMergerNode: {
+      construct: function (object, context, options) { newMerger(object, arguments.length - 1, context, options); }
+    },
+    StereoPannerNode: {
+      construct: function (object, context, options) { newPanner(object, arguments.length - 1, context, options); },
+      get_pan: function (receiver) { return needType(receiver, 'panner').params[0].object; }
+    },
+    BiquadFilterNode: {
+      construct: function (object, context, options) { newBiquad(object, arguments.length - 1, context, options); },
+      get_type: function (receiver) { return needType(receiver, 'biquad').filter; },
+      set_type: function (receiver, value) {
+        var node = needType(receiver, 'biquad');
+        var text = `${value}`;
+        if (FILTERS[text] !== undefined) setFilter(node, text);
+      },
+      get_frequency: function (receiver) { return needType(receiver, 'biquad').params[0].object; },
+      get_detune: function (receiver) { return needType(receiver, 'biquad').params[1].object; },
+      get_Q: function (receiver) { return needType(receiver, 'biquad').params[2].object; },
+      get_gain: function (receiver) { return needType(receiver, 'biquad').params[3].object; },
+      getFrequencyResponse: function (receiver, frequency, magnitude, phase) {
+        frequencyResponse(receiver, arguments.length - 1, frequency, magnitude, phase);
+      }
+    },
+    WaveShaperNode: {
+      construct: function (object, context, options) { newShaper(object, arguments.length - 1, context, options); },
+      get_curve: function (receiver) { return needType(receiver, 'shaper').curve; },
+      set_curve: function (receiver, value) {
+        var told = "Failed to set the 'curve' property on 'WaveShaperNode': ";
+        var node = needType(receiver, 'shaper');
+        var curve = value === undefined ? null : value;
+        if (curve !== null && host.floatsLength(curve) < 0)
+          throw new TypeError(`${told}The provided value is not of type 'Float32Array'.`);
+        setCurve(node, curve, told);
+      },
+      get_oversample: function (receiver) { return needType(receiver, 'shaper').oversample; },
+      set_oversample: function (receiver, value) {
+        var node = needType(receiver, 'shaper');
+        var text = `${value}`;
+        if (OVERSAMPLES[text] !== undefined) setOversample(node, text);
+      }
+    },
+    AnalyserNode: {
+      construct: function (object, context, options) { newAnalyser(object, arguments.length - 1, context, options); },
+      get_fftSize: function (receiver) { return needType(receiver, 'analyser').fftSize; },
+      set_fftSize: function (receiver, value) {
+        var told = "Failed to set the 'fftSize' property on 'AnalyserNode': ";
+        var node = needType(receiver, 'analyser');
+        setAnalysis(node, value >>> 0, node.least, node.most, node.smoothing, told);
+      },
+      get_frequencyBinCount: function (receiver) { return needType(receiver, 'analyser').fftSize / 2; },
+      get_minDecibels: function (receiver) { return needType(receiver, 'analyser').least; },
+      set_minDecibels: function (receiver, value) {
+        var told = "Failed to set the 'minDecibels' property on 'AnalyserNode': ";
+        var node = needType(receiver, 'analyser');
+        setAnalysis(node, node.fftSize, timeOf(value, told), node.most, node.smoothing, told);
+      },
+      get_maxDecibels: function (receiver) { return needType(receiver, 'analyser').most; },
+      set_maxDecibels: function (receiver, value) {
+        var told = "Failed to set the 'maxDecibels' property on 'AnalyserNode': ";
+        var node = needType(receiver, 'analyser');
+        setAnalysis(node, node.fftSize, node.least, timeOf(value, told), node.smoothing, told);
+      },
+      get_smoothingTimeConstant: function (receiver) { return needType(receiver, 'analyser').smoothing; },
+      set_smoothingTimeConstant: function (receiver, value) {
+        var told = "Failed to set the 'smoothingTimeConstant' property on 'AnalyserNode': ";
+        var node = needType(receiver, 'analyser');
+        setAnalysis(node, node.fftSize, node.least, node.most, timeOf(value, told), told);
+      },
+      getFloatFrequencyData: function (receiver, array) {
+        analyse(receiver, arguments.length - 1, 'getFloatFrequencyData', array, true, false);
+      },
+      getByteFrequencyData: function (receiver, array) {
+        analyse(receiver, arguments.length - 1, 'getByteFrequencyData', array, true, true);
+      },
+      getFloatTimeDomainData: function (receiver, array) {
+        analyse(receiver, arguments.length - 1, 'getFloatTimeDomainData', array, false, false);
+      },
+      getByteTimeDomainData: function (receiver, array) {
+        analyse(receiver, arguments.length - 1, 'getByteTimeDomainData', array, false, true);
+      }
     }
   };
 })

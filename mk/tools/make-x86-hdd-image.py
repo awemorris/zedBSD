@@ -219,10 +219,6 @@ def create(args: argparse.Namespace) -> None:
             copy_to_fat(temporary, boot_offset, args.bootzbsd, "/BOOTZBSD.EXE")
             copy_to_fat(temporary, boot_offset, args.kernel, "/vmunix")
             copy_to_fat(temporary, boot_offset, args.zedbsd_config, "/zedbsd.cfg")
-            if args.logo is not None and args.logo.is_file():
-                copy_to_fat(temporary, boot_offset, args.logo, "/logo.ppm")
-            if args.logo_vert is not None and args.logo_vert.is_file():
-                copy_to_fat(temporary, boot_offset, args.logo_vert, "/logovert.ppm")
 
         else:
             # UEFI or Hybrid
@@ -352,10 +348,6 @@ def create(args: argparse.Namespace) -> None:
                 copy_to_fat(temporary, boot_offset, args.bootzbsd, "/BOOTZBSD.EXE")
             copy_to_fat(temporary, boot_offset, args.kernel, "/vmunix")
             copy_to_fat(temporary, boot_offset, args.zedbsd_config, "/zedbsd.cfg")
-            if args.logo is not None and args.logo.is_file():
-                copy_to_fat(temporary, boot_offset, args.logo, "/logo.ppm")
-            if args.logo_vert is not None and args.logo_vert.is_file():
-                copy_to_fat(temporary, boot_offset, args.logo_vert, "/logovert.ppm")
 
         # Run validation
         checker = Path(__file__).with_name("check-x86-hdd-image.py")
@@ -376,10 +368,6 @@ def create(args: argparse.Namespace) -> None:
             check_args += ["--partition-pbr", str(args.partition_pbr)]
         if args.bootzbsd is not None:
             check_args += ["--bootzbsd", str(args.bootzbsd)]
-        if args.logo is not None and args.logo.is_file():
-            check_args += ["--logo", str(args.logo)]
-        if args.logo_vert is not None and args.logo_vert.is_file():
-            check_args += ["--logo-vert", str(args.logo_vert)]
         check_args.append(str(temporary))
         run(*check_args)
 
@@ -395,8 +383,6 @@ def main() -> None:
                         default="uefi")
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--zedbsd-config", type=Path, required=True)
-    parser.add_argument("--logo", type=Path)
-    parser.add_argument("--logo-vert", type=Path)
     parser.add_argument("--ufs-root", type=Path, required=True)
     parser.add_argument("--root-partuuid", type=uuid.UUID,
                         help="the root partition's unique GUID (default: a new one)")

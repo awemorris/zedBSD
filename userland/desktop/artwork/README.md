@@ -1,13 +1,6 @@
 # Keiland artwork
 
-`zedbsd-boot-splash.png` is the boot screen: the mark, the word
-"zedBSD", "operating system", a dotted spinner, over a bright blurred
-lake landscape. `zedbsd-boot-splash-vertical.png` is the same for a
-screen held upright.
-
-Fonts do not reach a picture made with them. It is the design base for
-the boot screen, the wallpaper, the greeter, the lock screen and the
-file manager's Welcome. Other reference pictures stay out of the tree.
+Reference pictures stay out of the tree.
 
 ## The mark
 

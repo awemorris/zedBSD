@@ -192,7 +192,7 @@ function connections() {
   throws('shown c8 output huge', function () { g.connect(h, -1); }, 'IndexSizeError');
   throws('shown c8 input', function () { g.connect(h, 0, 1); }, 'IndexSizeError');
   throws('shown c8 input of source', function () { g.connect(s); }, 'IndexSizeError');
-  throws('shown c8 destination output', function () { c.destination.connect(g); }, 'IndexSizeError');
+  equal('shown c8 destination output', c.destination.connect(g), g);
   throws('shown c8 other context', function () { g.connect(other.destination); }, 'InvalidAccessError');
   throws('shown c8 nothing', function () { g.connect(); }, 'TypeError');
   throws('shown c8 not a node', function () { g.connect({}); }, 'TypeError');

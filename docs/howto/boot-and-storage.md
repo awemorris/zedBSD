@@ -44,14 +44,14 @@ configuration file. See the exact
 
 UEFI may execute the loader from an ESP while reading configuration and kernel
 from another FAT partition; the amd64 UEFI image does so, with only the loader
-on the ESP and `zedbsd.cfg`, the logo and a copy of the kernel (`vmunix`) on a
+on the ESP and `zedbsd.cfg` and a copy of the kernel (`vmunix`) on a
 FAT32 partition of the Basic Data type labelled `BOOT`. Its `zedbsd.cfg` starts
 the kernel in `/boot/vmunix` of the image's UFS root
 (`kernel=rootpart:/boot/vmunix`, with `rootpart=PARTUUID=` naming the root), so
 a kernel `sysinst` installs on the stick is the one started; changing the line to
 `kernel=vmunix` starts the FAT's copy, which the stick keeps as it was written.
 The bios and hybrid images start the FAT's `vmunix`. A system the installer
-installed has the loader and `zedbsd.cfg` on its ESP and the kernel and logo in
+installed has the loader and `zedbsd.cfg` on its ESP and the kernel in
 `/boot` of its UFS root. The FAT the configuration came from is
 `boot0` and is shown at `/boot/boot0`; the ESP the firmware started the loader
 from is shown at `/boot/efi` (the same mount twice when one partition is both).
@@ -379,7 +379,7 @@ loads at the linked address and ignores this setting.
 ## Failure diagnosis
 
 - No loader under SeaBIOS: check whether the image is UEFI-only.
-- A graphical boot (logo, quiet kernel messages) that stops before the login:
+- A graphical boot (quiet kernel messages) that stops before the login:
   on amd64 UEFI, power on and hold Ctrl and Shift while tapping Space until
   kernel messages scroll.  That one boot shows the kernel's messages on the
   console and logs in on the console, so the last message before the stop

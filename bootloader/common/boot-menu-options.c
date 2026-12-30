@@ -535,12 +535,14 @@ menu_save_sub(
 	const struct zbl_menu *menu,
 	struct menu_text *sub)
 {
-	/* A file that can be read is kept; one that cannot is not copied. */
+	/* A usable file is kept as the backup and an unusable one under another name; one that cannot be read is not copied. */
 	menu_text(sub, "Written to zedbsd.cfg on the EFI partition.");
 	if (menu->machine->usual == ZBL_BOOT_FILE_GOOD)
 		menu_text(sub, " The file there now is kept as zedbsd.bak.");
-	else if (menu->machine->usual != ZBL_BOOT_FILE_ABSENT)
-		menu_text(sub, " The file there now cannot be used and is replaced.");
+	else if (menu->machine->usual == ZBL_BOOT_FILE_REJECTED)
+		menu_text(sub, " The file there now cannot be used and is kept as zedbsd.bad.");
+	else if (menu->machine->usual == ZBL_BOOT_FILE_UNREADABLE)
+		menu_text(sub, " The file there now cannot be read.");
 }
 
 /*

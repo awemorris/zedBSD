@@ -60,7 +60,6 @@ The asset is an uncompressed ustar archive:
 index                  the index (2.4)
 boot/BOOTX64.EFI       the loader, for the target's ESP
 boot/vmunix            the kernel, for /boot/vmunix of the target
-boot/logo.ppm          the logo, for /boot/logo.ppm of the target
 units/NAME.tar.gz      one per unit, e.g. base.tar.gz, lang-clang.tar.gz
 ```
 
@@ -322,6 +321,9 @@ DONE TOTAL`, `UNIT NAME`, `STATE TEXT` (what the disk holds now, such as
 `table written`, `formatted`, `table written, reload-failed` or `swap
 partition`), `DONE`, and `FAIL STEP ERRNO TEXT`. `cancel` or end of input is taken at the end of a step or
 between files of a unit; a table write or a format is never left half done.
+`STATE disk unchanged` comes before a `FAIL` only when nothing was written to
+the disk (diskpart was never run, or refused a busy disk and the disk's ends
+read as before).
 
 Before writing, every request is checked again against the disk as it is now:
 registration, size and table digest match what the screen showed; the disk is
@@ -357,7 +359,7 @@ is `EIO` with `the partition table may have been partly written`.
 | 3 | `table` | whole disk: `diskpart init` with a new random disk GUID and PARTUUIDs. Free space: one `diskpart batch` that deletes the named partitions and adds the ESP, the swap partition and the root; the table is read back and has to be the planned one |
 | 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` the new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
 | 5 | `mount` | mount the root on `/run/installer-helper/target`, `nosuid`, `nodev` |
-| 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel and logo into `/boot`, checked against the index |
+| 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel into `/boot`, checked against the index |
 | 7 | `packages` | the default packages (2.5): `/sbin/sysinst -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log, then the downloaded files in the new root's `/var/pkg/cache` removed (2.5); nothing to do when there are none or the person switched them off |
 | 8 | `settings` | accounts, hostname, sshd, records |
 | 9 | `sync` | unmount and synchronize the root |
@@ -445,10 +447,11 @@ There is no `logo=` and no `kmsg=quiet`: the kernel's messages stay on the
 screen until the graphical login takes it, so a boot that stops shows where.
 
 There is no `boot0=`: the loader adds `boot0=UUID=` from the ESP's random
-volume serial. The kernel and the logo's file are in the root's `/boot`, which the
-loader reads from UFS
+volume serial. The kernel is in the root's `/boot`, which the loader reads from
+UFS
 ([kernel boot parameters](kernel-boot-parameters.md#9-loader-configuration-and-handoff));
-the logo is drawn only when a person adds `logo=rootpart:/boot/logo.ppm`.
+no logo is installed, and one is drawn only when a person adds a `logo=` line
+naming a picture of their own.
 Replacing the kernel of an installed system is described in the
 [how-to](../howto/boot-and-storage.md#replacing-the-kernel-of-an-installed-system).
 

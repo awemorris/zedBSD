@@ -87,7 +87,7 @@ static const struct report_step_text report_step_texts[] = {
 	{ "staging", "Unpacking and checking the files..." },
 	{ "applying", "Replacing the system files..." },
 	{ "kernel", "Installing the kernel..." },
-	{ "loader", "Updating the boot loader and the logo..." },
+	{ "loader", "Updating the boot loader..." },
 	{ "pruning", "Removing old files..." },
 	{ "defaults", "Checking the default packages..." },
 	{ "packages", "Updating the packages..." }

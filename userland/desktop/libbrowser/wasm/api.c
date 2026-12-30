@@ -151,7 +151,7 @@ wasm_api_add_function(
 	return 0;
 }
 
-/* Makes the namespace object with its tag, compile, validate, instantiate, Module, Instance, Memory and its error classes. */
+/* Makes the namespace object with its tag, its functions, Module, Instance, Table, Memory, Global and its error classes. */
 static int
 api_make_space(
 	struct vm_realm *realm,
@@ -205,8 +205,14 @@ api_make_space(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* Memory, whose prototype is one of those just made. */
+	/* Table, Memory and Global, whose prototypes are those just made. */
+	status = wasm_api_install_table(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 	status = wasm_api_install_memory(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = wasm_api_install_global(realm, &space);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

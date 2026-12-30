@@ -1120,15 +1120,15 @@ M	BaseAudioContext	currentTime	script:web-audio
 M	BaseAudioContext	listener	absent
 M	BaseAudioContext	state	script:web-audio
 M	BaseAudioContext	onstatechange	script:web-audio
-M	BaseAudioContext	createAnalyser	absent
-M	BaseAudioContext	createBiquadFilter	absent
+M	BaseAudioContext	createAnalyser	script:web-audio
+M	BaseAudioContext	createBiquadFilter	script:web-audio
 M	BaseAudioContext	createBuffer	script:web-audio
 M	BaseAudioContext	createBufferSource	script:web-audio
-M	BaseAudioContext	createChannelMerger	absent
-M	BaseAudioContext	createChannelSplitter	absent
+M	BaseAudioContext	createChannelMerger	script:web-audio
+M	BaseAudioContext	createChannelSplitter	script:web-audio
 M	BaseAudioContext	createConstantSource	script:web-audio
 M	BaseAudioContext	createConvolver	absent
-M	BaseAudioContext	createDelay	absent
+M	BaseAudioContext	createDelay	script:web-audio
 M	BaseAudioContext	createDynamicsCompressor	absent
 M	BaseAudioContext	createGain	script:web-audio
 M	BaseAudioContext	createIIRFilter	absent
@@ -1136,8 +1136,8 @@ M	BaseAudioContext	createOscillator	script:web-audio
 M	BaseAudioContext	createPanner	absent
 M	BaseAudioContext	createPeriodicWave	script:web-audio
 M	BaseAudioContext	createScriptProcessor	absent
-M	BaseAudioContext	createStereoPanner	absent
-M	BaseAudioContext	createWaveShaper	absent
+M	BaseAudioContext	createStereoPanner	script:web-audio
+M	BaseAudioContext	createWaveShaper	script:web-audio
 M	BaseAudioContext	decodeAudioData	script:web-audio
 M	BaseAudioContext	renderQuantumSize	script:web-audio
 M	BaseAudioContext	audioWorklet	absent
@@ -1231,3 +1231,36 @@ R	PeriodicWave	object
 X	ConstantSourceNode	lazy	script:web-audio	wrap
 R	ConstantSourceNode	surface:AudioScheduledSourceNode
 M	ConstantSourceNode	offset	script:web-audio
+X	AnalyserNode	lazy	script:web-audio	wrap
+R	AnalyserNode	surface:AudioNode
+M	AnalyserNode	fftSize	script:web-audio
+M	AnalyserNode	frequencyBinCount	script:web-audio
+M	AnalyserNode	minDecibels	script:web-audio
+M	AnalyserNode	maxDecibels	script:web-audio
+M	AnalyserNode	smoothingTimeConstant	script:web-audio
+M	AnalyserNode	getByteFrequencyData	script:web-audio
+M	AnalyserNode	getByteTimeDomainData	script:web-audio
+M	AnalyserNode	getFloatFrequencyData	script:web-audio
+M	AnalyserNode	getFloatTimeDomainData	script:web-audio
+X	BiquadFilterNode	lazy	script:web-audio	wrap
+R	BiquadFilterNode	surface:AudioNode
+M	BiquadFilterNode	type	script:web-audio
+M	BiquadFilterNode	frequency	script:web-audio
+M	BiquadFilterNode	detune	script:web-audio
+M	BiquadFilterNode	Q	script:web-audio
+M	BiquadFilterNode	gain	script:web-audio
+M	BiquadFilterNode	getFrequencyResponse	script:web-audio
+X	ChannelMergerNode	lazy	script:web-audio	wrap
+R	ChannelMergerNode	surface:AudioNode
+X	ChannelSplitterNode	lazy	script:web-audio	wrap
+R	ChannelSplitterNode	surface:AudioNode
+X	DelayNode	lazy	script:web-audio	wrap
+R	DelayNode	surface:AudioNode
+M	DelayNode	delayTime	script:web-audio
+X	StereoPannerNode	lazy	script:web-audio	wrap
+R	StereoPannerNode	surface:AudioNode
+M	StereoPannerNode	pan	script:web-audio
+X	WaveShaperNode	lazy	script:web-audio	wrap
+R	WaveShaperNode	surface:AudioNode
+M	WaveShaperNode	curve	script:web-audio
+M	WaveShaperNode	oversample	script:web-audio

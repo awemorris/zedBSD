@@ -147,7 +147,9 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      (`mailsync`, `calendarsync`, `cloudsync`) whenever at least one account
      enables that use, its background setting is enabled, or its local `held`
      marker exists, stopping them gracefully with `SIGTERM` (and `SIGKILL` after
-     10 seconds) on logout or when no longer wanted.
+     10 seconds) on logout or when no longer wanted.  The daemon of Remote
+     Files, `remotefilesd`, is watched in the same way and is started by its
+     `held` marker alone.
 
 ---
 

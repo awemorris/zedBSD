@@ -17,9 +17,10 @@
  *         newkey...  asks whether to take a new key.
  *         err-WORD   fails to open with the errno of that word.
  *
- * Files under $HOME: busy (the number rf_mount_busy gives), read-request (a
- * directory the child looks into through the fake kernel; the answer is
- * read-result), secrets/.
+ * Files under $HOME: busy (the number rf_mount_busy gives), mount-busy (how
+ * many MOUNTs a serving child finds refused with EBUSY), mount-error (its
+ * MOUNT fails with EIO), read-request (a directory the child looks into
+ * through the fake kernel; the answer is read-result), secrets/.
  *
  * Run through tests/remote-child-host-test.sh with a directory to work in.
  */
@@ -65,6 +66,7 @@ struct probe {
 	pid_t pid;
 	struct rf_wire *wire;		/* NULL: closed */
 	int states;
+	int failed_states;		/* how many of them said "failed" */
 	char phase[16];
 	char error[40];
 	char path[1024];
@@ -135,6 +137,7 @@ static void test_nobody(void);
 static void test_lock(void);
 static void test_orphan(void);
 static void test_occupied(void);
+static void test_mount_wait(void);
 static void test_words(void);
 static void test_forget(void);
 static void test_bad_start(void);
@@ -260,6 +263,26 @@ __wrap_rf_mount_busy(
 static pthread_t reader;
 static int reader_running;
 
+int __real_userfs_session_open(const struct userfs_options *options, const struct userfs_operations *operations, void *context,
+			       struct userfs_session **result);
+int __wrap_userfs_session_open(const struct userfs_options *options, const struct userfs_operations *operations, void *context,
+			       struct userfs_session **result);
+
+/* A MOUNT that fails otherwise than with EBUSY, from $HOME/mount-error. */
+int
+__wrap_userfs_session_open(
+	const struct userfs_options *options,
+	const struct userfs_operations *operations,
+	void *context,
+	struct userfs_session **result)
+{
+	char text[32];
+
+	if (read_text("mount-error", text, sizeof(text)) != 0)
+		return EIO;
+	return __real_userfs_session_open(options, operations, context, result);
+}
+
 void __real_userfs_session_close(struct userfs_session *session);
 void __wrap_userfs_session_close(struct userfs_session *session);
 
@@ -352,6 +375,7 @@ main(
 	test_lock();
 	test_orphan();
 	test_occupied();
+	test_mount_wait();
 	test_words();
 	test_forget();
 	test_bad_start();
@@ -664,6 +688,10 @@ child_program(
 			reader_running = 1;
 	}
 
+	/* The MOUNTs of this child that are refused, as when an earlier child's files are open. */
+	if (strcmp(mode, "--serve") == 0 && read_text("mount-busy", request, sizeof(request)) != 0)
+		fake_busy_opens((unsigned)atoi(request));
+
 	return rf_child_main(3);
 }
 
@@ -853,6 +881,8 @@ pump(
 	if (op == RF_WIRE_STATE) {
 		probe->states++;
 		copy_field(body, "phase", probe->phase, sizeof(probe->phase));
+		if (strcmp(probe->phase, "failed") == 0)
+			probe->failed_states++;
 		copy_field(body, "error", probe->error, sizeof(probe->error));
 		copy_field(body, "path", probe->path, sizeof(probe->path));
 		ol_json_integer(body, "total", &number);
@@ -1275,6 +1305,57 @@ test_occupied(
 	finish(&probe, 10000);
 }
 
+/*
+ * While an earlier mount is in use the child stays connecting and mounts when
+ * it is free; a SIGTERM ends it meanwhile; another error of the mount fails it.
+ */
+static void
+test_mount_wait(
+	void)
+{
+	struct rf_registration entry;
+	struct probe probe;
+	int64_t start;
+
+	/* Refused a while, then free. */
+	fill(&entry, "00000000000000a7", "waits", "open-m1");
+	write_text("mount-busy", "25");
+	spawn_probe(&probe, "--serve", entry.id);
+	send_start(&probe, &entry, "serve", 0, 0, 0);
+	expect("connecting while busy", wait_phase(&probe, "connecting", "", 10000));
+	while (pump(&probe, 200) > 0)
+		;
+	expect("connected once free", wait_phase(&probe, "connected", "", 10000));
+	expect_number("never failed", probe.failed_states, 0);
+	send_how(&probe, "now");
+	expect_number("exit", finish(&probe, 10000), 0);
+
+	/* Ended while it waits. */
+	fill(&entry, "00000000000000a8", "waits-end", "open-m2");
+	write_text("mount-busy", "1000000");
+	spawn_probe(&probe, "--serve", entry.id);
+	send_start(&probe, &entry, "serve", 0, 0, 0);
+	expect("connecting while busy", wait_phase(&probe, "connecting", "", 10000));
+	while (pump(&probe, 300) > 0)
+		;
+	expect_text("still connecting", probe.phase, "connecting");
+	start = now_ms();
+	kill(probe.pid, SIGTERM);
+	expect_number("exit", finish(&probe, 5000), 0);
+	expect("within three seconds", now_ms() - start < 3000);
+	write_text("mount-busy", "");
+
+	/* Not a matter of waiting. */
+	fill(&entry, "00000000000000a9", "waits-not", "open-m3");
+	write_text("mount-error", "1");
+	spawn_probe(&probe, "--serve", entry.id);
+	send_start(&probe, &entry, "serve", 0, 0, 0);
+	expect("failed", wait_phase(&probe, "failed", "mount", 10000));
+	send_how(&probe, "now");
+	expect_number("exit", finish(&probe, 10000), 0);
+	write_text("mount-error", "");
+}
+
 /* One test of a connection; the word of its result. */
 static void
 try_one(
@@ -1581,8 +1662,9 @@ test_children(
 	expect("mounted", view.path[0] != '\0');
 	expect_number("disconnect", rf_children_disconnect(keeper, entry.id, "now", 5), 0);
 	expect("off", keeper_reach(entry.id, "off", 10000));
+	/* The parent says "off" as soon as the child says it is done; the process ends a moment later. */
 	end = now_ms() + 3000;
-	while (keeper_results == 0 && now_ms() < end)
+	while ((keeper_results == 0 || rf_children_idle(keeper) == 0) && now_ms() < end)
 		keeper_reach(entry.id, "none", 50);
 	expect_number("one result", keeper_results, 1);
 	expect_text("success", keeper_error, "");
