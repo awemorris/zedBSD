@@ -32,9 +32,8 @@
  * leaves its system-internal mounts alone): the root, /tmp, /var/tmp and
  * /var, and anything under /dev, /proc, /sys, /run, /boot, /snap and
  * /var/lib.  An item there goes to the home trash.  So does an item on a
- * file system a program serves (a server's or a cloud's folder): the list
- * of trashes does not look into those, whose server may not answer, so a
- * trash made there would never be seen.
+ * file system a program serves (userfs): the list of trashes does not look
+ * into those, whose server may not answer.
  */
 
 #include "ops.h"
@@ -80,7 +79,6 @@ static int trash_list_volume(char ***trashes, size_t *count, const char *topdir)
 static int trash_list_volume_add(char ***trashes, size_t *count, const char *path);
 static int trash_elsewhere(const char *item, const char *home, char *trash, size_t size);
 static int trash_system_top(const char *topdir);
-static int trash_served_top(const char *topdir);
 
 /*
  * Writes the trash's path (its files and info folders are made when
@@ -1110,7 +1108,6 @@ trash_elsewhere(
 	char files[FM_OPS_PATH_MAX + 8];
 	char topdir[FM_OPS_PATH_MAX];
 	int system;
-	int served;
 	int written;
 	int error;
 
@@ -1145,11 +1142,6 @@ trash_elsewhere(
 	if (system != 0 || fm_mounts_is_cloud(topdir) != 0)
 		return EXDEV;
 
-	/* Nor does one a program serves, where the list of trashes never looks. */
-	served = trash_served_top(topdir);
-	if (served != 0)
-		return EXDEV;
-
 	/* The trash there, made when missing. */
 	error = trash_volume(topdir, trash, size);
 	if (error != 0)
@@ -1164,8 +1156,10 @@ static int
 trash_system_top(
 	const char *topdir)
 {
+	struct statvfs volume;
 	size_t index;
 	size_t length;
+	int error;
 	int match;
 
 	/* The tops named whole. */
@@ -1187,39 +1181,16 @@ trash_system_top(
 			return 1;
 	}
 
+	/* A userfs, asked of itself: the mounts the desktop told may lack a new one.  Only zedBSD names the type. */
+	match = 1;
+	error = statvfs(topdir, &volume);
+#ifdef LIBC_SYS_STATVFS_H
+	if (error == 0)
+		match = strcmp(volume.f_basetype, "userfs");
+#endif
+	if (error == 0 && match == 0)
+		return 1;
+
 	/* A volume of the user's. */
 	return 0;
-}
-
-/*
- * Tells whether a volume is a userfs, a file system a program serves.  The
- * file system itself is asked, not the desktop's list of mounts, which may
- * not have a new one yet and which Image Viewer does not keep.
- */
-static int
-trash_served_top(
-	const char *topdir)
-{
-#ifdef LIBC_SYS_STATVFS_H
-	struct statvfs volume;
-	int match;
-	int error;
-
-	/* A volume that does not tell is taken for the user's own. */
-	error = statvfs(topdir, &volume);
-	if (error != 0)
-		return 0;
-
-	/* The type's name, which only this system's C library gives. */
-	match = strcmp(volume.f_basetype, "userfs");
-	if (match != 0)
-		return 0;
-
-	/* Succeeded: a program serves this one. */
-	return 1;
-#else
-	/* Only zedBSD has a userfs. */
-	(void)topdir;
-	return 0;
-#endif
 }
