@@ -24,8 +24,11 @@
 #include "userland/desktop/mailsync/gmail-internal.h"
 #include "userland/desktop/mailsync/mailbox.h"
 #include "userland/desktop/mailsync/remote.h"
+#include "userland/desktop/mailsync/waiting.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -174,6 +177,17 @@ static void test_unreadable(void);
 static void test_known_requests(void);
 static void test_known(void);
 static void *known_work(void *context);
+static void test_bodies(void);
+static void test_body_troubles(void);
+static void test_search(void);
+static void test_search_places(void);
+static unsigned body_call(struct mail_env *env, const char *id, int output);
+static void check_body(int output, size_t size);
+static int scratch_file(struct mail_env *env);
+static size_t raw_files(struct mail_env *env);
+static unsigned search_call(struct mail_env *env, const char *text, int64_t serial, int *more);
+static size_t found_count(struct mail_env *env, int64_t serial);
+static int found_read(struct mail_env *env, int64_t serial, const char *folder_id, const char *id, struct mb_item *item);
 
 /* Runs the cases against the fake service. */
 int
@@ -231,6 +245,10 @@ main(
 	test_unreadable();
 	test_known_requests();
 	test_known();
+	test_bodies();
+	test_body_troubles();
+	test_search();
+	test_search_places();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-gmail: all tests passed\n");
@@ -2121,4 +2139,430 @@ known_work(
 		gm_message_clear(&taken);
 	}
 	return NULL;
+}
+
+/* Has the adapter write one message into a file. */
+static unsigned
+body_call(
+	struct mail_env *env,
+	const char *id,
+	int output)
+{
+	struct ol_outcome outcome;
+	unsigned kind;
+
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->body(&env->line, id, output, &outcome);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	return kind;
+}
+
+/* The file holds size bytes of the fake's made message and no more. */
+static void
+check_body(
+	int output,
+	size_t size)
+{
+	unsigned char *bytes;
+	struct stat status;
+	ssize_t got;
+	size_t at;
+	int result;
+
+	result = fstat(output, &status);
+	CHECK(result == 0);
+	CHECK((size_t)status.st_size == size);
+	bytes = malloc(size + 1U);
+	CHECK(bytes != NULL);
+	got = pread(output, bytes, size + 1U, 0);
+	CHECK(got == (ssize_t)size);
+	for (at = 0U; at < size; at++)
+		CHECK(bytes[at] == (unsigned char)((at * 31U + 7U) % 256U));
+	free(bytes);
+}
+
+/* A file of the test, already holding more than the next message. */
+static int
+scratch_file(
+	struct mail_env *env)
+{
+	char path[1024];
+	char junk[4096];
+	ssize_t put;
+	unsigned at;
+	int fd;
+
+	(void)snprintf(path, sizeof(path), "%s/out", env->directory);
+	fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	CHECK(fd >= 0);
+	memset(junk, 'j', sizeof(junk));
+	for (at = 0U; at < 32U; at++) {
+		put = write(fd, junk, sizeof(junk));
+		CHECK(put == (ssize_t)sizeof(junk));
+	}
+	return fd;
+}
+
+/* The unfinished replies left in the account's directory. */
+static size_t
+raw_files(
+	struct mail_env *env)
+{
+	struct dirent *entry;
+	DIR *directory;
+	size_t count;
+	int differs;
+
+	directory = opendir(env->directory);
+	CHECK(directory != NULL);
+	count = 0U;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		differs = strncmp(entry->d_name, "raw.", 4U);
+		if (differs == 0)
+			count++;
+	}
+	(void)closedir(directory);
+	return count;
+}
+
+/* Messages of many sizes come out as they were, whatever way the reply is written. */
+static void
+test_bodies(void)
+{
+	static const size_t sizes[] = { 1U, 2U, 3U, 49152U, 49153U, 5U * 1024U * 1024U };
+	static const char *const styles[] = { "plain", "padded", "escaped", "last", "nested" };
+	struct mail_env env;
+	char *data;
+	char id[64];
+	char extra[128];
+	struct stat status;
+	size_t size_at;
+	size_t style_at;
+	unsigned kind;
+	int result;
+	int fd;
+
+	data = malloc(DATA_ROOM);
+	CHECK(data != NULL);
+	data_begin(data, DATA_ROOM);
+	for (size_at = 0U; size_at < sizeof(sizes) / sizeof(sizes[0]); size_at++) {
+		for (style_at = 0U; style_at < sizeof(styles) / sizeof(styles[0]); style_at++) {
+			(void)snprintf(id, sizeof(id), "b%zu-%s", size_at, styles[style_at]);
+			(void)snprintf(extra, sizeof(extra), ",\"raw_size\":%zu,\"raw_style\":\"%s\"", sizes[size_at], styles[style_at]);
+			data_message(data, DATA_ROOM, id, "\"INBOX\"", g_now, extra);
+		}
+	}
+	data_end(data, DATA_ROOM);
+	serve(data);
+	free(data);
+	env_open(&env, "bodies");
+
+	for (size_at = 0U; size_at < sizeof(sizes) / sizeof(sizes[0]); size_at++) {
+		for (style_at = 0U; style_at < sizeof(styles) / sizeof(styles[0]); style_at++) {
+			(void)snprintf(id, sizeof(id), "b%zu-%s", size_at, styles[style_at]);
+			fd = scratch_file(&env);
+			kind = body_call(&env, id, fd);
+			if (kind != OL_DONE)
+				fprintf(stderr, "body %zu %zu: outcome %u\n", size_at, style_at, kind);
+			CHECK(kind == OL_DONE);
+			check_body(fd, sizes[size_at]);
+			(void)close(fd);
+		}
+	}
+	CHECK(raw_files(&env) == 0U);
+
+	/* A connection cut inside the reply leaves nothing behind. */
+	control_call("POST", "/plan", "[{\"when\":{\"method\":\"GET\",\"path\":\"/messages/\",\"count\":1},"
+		     "\"do\":{\"cut_body\":true}}]", NULL);
+	fd = scratch_file(&env);
+	kind = body_call(&env, "b3-plain", fd);
+	CHECK(kind == OL_BROKEN);
+	result = fstat(fd, &status);
+	CHECK(result == 0);
+	CHECK(status.st_size == 0);
+	(void)close(fd);
+	CHECK(raw_files(&env) == 0U);
+	reset_counts();
+	env_close(&env);
+}
+
+/* A reply that is not a message, a message gone, a failure: the file is empty. */
+static void
+test_body_troubles(void)
+{
+	static const struct {
+		const char *id;
+		unsigned kind;
+	} cases[] = {
+		{ "missing", OL_BROKEN },
+		{ "cut", OL_BROKEN },
+		{ "mark", OL_BROKEN },
+		{ "one", OL_BROKEN },
+		{ "nothere", OL_MISSING },
+		{ "bad id", OL_REFUSED }
+	};
+	struct mail_env env;
+	struct stat status;
+	char *data;
+	unsigned kind;
+	size_t at;
+	int result;
+	int fd;
+
+	data = malloc(DATA_ROOM);
+	CHECK(data != NULL);
+	data_begin(data, DATA_ROOM);
+	data_message(data, DATA_ROOM, "missing", "\"INBOX\"", g_now, ",\"raw_style\":\"missing\"");
+	data_message(data, DATA_ROOM, "cut", "\"INBOX\"", g_now, ",\"raw_style\":\"cut\",\"raw_size\":4000");
+	data_message(data, DATA_ROOM, "mark", "\"INBOX\"", g_now, ",\"raw_b64\":\"QUJD!A\"");
+	data_message(data, DATA_ROOM, "one", "\"INBOX\"", g_now, ",\"raw_b64\":\"QUJDR\"");
+	data_message(data, DATA_ROOM, "fine", "\"INBOX\"", g_now, ",\"raw_size\":10");
+	data_end(data, DATA_ROOM);
+	serve(data);
+	free(data);
+	env_open(&env, "body-troubles");
+
+	for (at = 0U; at < sizeof(cases) / sizeof(cases[0]); at++) {
+		fd = scratch_file(&env);
+		kind = body_call(&env, cases[at].id, fd);
+		if (kind != cases[at].kind)
+			fprintf(stderr, "body case %zu: outcome %u\n", at, kind);
+		CHECK(kind == cases[at].kind);
+		result = fstat(fd, &status);
+		CHECK(result == 0);
+		CHECK(status.st_size == 0);
+		(void)close(fd);
+	}
+
+	control_call("POST", "/plan", "[{\"when\":{\"method\":\"GET\",\"path\":\"/messages/\",\"count\":null},"
+		     "\"do\":{\"status\":500,\"reason\":\"backendError\",\"error_shape\":\"google\",\"retry_after\":120}}]", NULL);
+	fd = scratch_file(&env);
+	kind = body_call(&env, "fine", fd);
+	CHECK(kind == OL_SERVER);
+	result = fstat(fd, &status);
+	CHECK(result == 0);
+	CHECK(status.st_size == 0);
+	(void)close(fd);
+	CHECK(raw_files(&env) == 0U);
+	reset_counts();
+	env_close(&env);
+}
+
+/* Has the adapter search and commits what it found. */
+static unsigned
+search_call(
+	struct mail_env *env,
+	const char *text,
+	int64_t serial,
+	int *more)
+{
+	struct ol_outcome outcome;
+	struct ol_batch *batch;
+	unsigned kind;
+	int error;
+
+	batch = NULL;
+	error = ol_batch_new(&batch);
+	CHECK(error == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	*more = 0;
+	env->remote->search(&env->line, text, serial, batch, more, &outcome);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	if (kind == OL_DONE) {
+		error = ol_db_commit(env->db, batch);
+		CHECK(error == 0);
+	}
+	ol_batch_free(batch);
+	return kind;
+}
+
+/* The results kept of a search. */
+static size_t
+found_count(
+	struct mail_env *env,
+	int64_t serial)
+{
+	char prefix[64];
+	char key[OL_DB_KEY_MAX + 1U];
+	char previous[OL_DB_KEY_MAX + 1U];
+	const char *after;
+	size_t count;
+	int error;
+
+	(void)snprintf(prefix, sizeof(prefix), "k/found/%lld/", (long long)serial);
+	after = NULL;
+	count = 0U;
+	for (;;) {
+		error = ol_db_next(env->db, prefix, after, key, sizeof(key));
+		if (error == ENOENT)
+			break;
+		CHECK(error == 0);
+		(void)snprintf(previous, sizeof(previous), "%s", key);
+		after = previous;
+		count++;
+	}
+	return count;
+}
+
+/* One result of a search, told in a folder; 0 when there is none. */
+static int
+found_read(
+	struct mail_env *env,
+	int64_t serial,
+	const char *folder_id,
+	const char *id,
+	struct mb_item *item)
+{
+	char stream[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char found[MB_KEY_ROOM + 32];
+	void *value;
+	size_t length;
+	int error;
+
+	error = mb_stream(folder_id, stream);
+	CHECK(error == 0);
+	error = mb_key(stream, id, key);
+	CHECK(error == 0);
+	error = mb_found_key(serial, key, found, sizeof(found));
+	CHECK(error == 0);
+	value = NULL;
+	length = 0U;
+	error = ol_db_get(env->db, found, &value, &length);
+	if (error == ENOENT)
+		return 0;
+	CHECK(error == 0);
+	error = mb_item_read(value, length, item);
+	CHECK(error == 0);
+	free(value);
+	return 1;
+}
+
+/* Words of the subject and of the sender, and more than one page's worth. */
+static void
+test_search(void)
+{
+	struct mail_env env;
+	struct mb_item item;
+	struct mj_value *stats;
+	const char *last;
+	char *data;
+	char id[32];
+	char extra[256];
+	unsigned at;
+	unsigned kind;
+	int differs;
+	int found;
+	int more;
+
+	data = malloc(DATA_ROOM);
+	CHECK(data != NULL);
+	data_begin(data, DATA_ROOM);
+	for (at = 0U; at < 3U; at++) {
+		(void)snprintf(id, sizeof(id), "a%u", at);
+		data_message(data, DATA_ROOM, id, "\"INBOX\"", g_now - (int64_t)at,
+			     ",\"headers\":[{\"name\":\"From\",\"value\":\"carol@example.com\"},{\"name\":\"Subject\",\"value\":\"an Apple\"}]");
+	}
+	for (at = 0U; at < 2U; at++) {
+		(void)snprintf(id, sizeof(id), "f%u", at);
+		data_message(data, DATA_ROOM, id, "\"INBOX\"", g_now - (int64_t)at,
+			     ",\"headers\":[{\"name\":\"From\",\"value\":\"bob@example.com\"},{\"name\":\"Subject\",\"value\":\"hello\"}]");
+	}
+	for (at = 0U; at < 30U; at++) {
+		(void)snprintf(id, sizeof(id), "p%u", at);
+		(void)snprintf(extra, sizeof(extra),
+			       ",\"headers\":[{\"name\":\"Subject\",\"value\":\"pear %u\"}]", at);
+		data_message(data, DATA_ROOM, id, "\"INBOX\"", g_now - (int64_t)at, extra);
+	}
+	data_end(data, DATA_ROOM);
+	serve(data);
+	free(data);
+	env_open(&env, "search");
+
+	kind = search_call(&env, "apple", 1, &more);
+	CHECK(kind == OL_DONE);
+	CHECK(more == 0);
+	CHECK(found_count(&env, 1) == 3U);
+	mb_item_init(&item);
+	found = found_read(&env, 1, "INBOX", "a1", &item);
+	CHECK(found == 1);
+	CHECK(item.subject != NULL);
+	differs = strcmp(item.subject, "an Apple");
+	CHECK(differs == 0);
+	CHECK(item.from.address != NULL);
+	differs = strcmp(item.from.address, "carol@example.com");
+	CHECK(differs == 0);
+	mb_item_clear(&item);
+
+	kind = search_call(&env, "from:bob", 2, &more);
+	CHECK(kind == OL_DONE);
+	CHECK(found_count(&env, 2) == 2U);
+
+	kind = search_call(&env, "pear", 3, &more);
+	CHECK(kind == OL_DONE);
+	CHECK(more == 1);
+	CHECK(found_count(&env, 3) == 25U);
+
+	/* Blank text is refused without a request. */
+	reset_counts();
+	kind = search_call(&env, " \t\r\n ", 4, &more);
+	CHECK(kind == OL_REFUSED);
+	CHECK(requests(PATH_LIST) == 0);
+
+	/* The words reach the service as they are written. */
+	kind = search_call(&env, "  \xe6\x97\xa5\xe6\x9c\xac \"a b\" \r", 5, &more);
+	CHECK(kind == OL_DONE);
+	stats = control_get("/data");
+	last = ol_json_text(stats, "last_q");
+	CHECK(last != NULL);
+	differs = strcmp(last, "\xe6\x97\xa5\xe6\x9c\xac \"a b\"");
+	CHECK(differs == 0);
+	mj_free(stats);
+	env_close(&env);
+}
+
+/* A result is told in the first folder it is in. */
+static void
+test_search_places(void)
+{
+	struct mail_env env;
+	struct mb_item item;
+	char *data;
+	unsigned kind;
+	int found;
+	int more;
+
+	data = malloc(DATA_ROOM);
+	CHECK(data != NULL);
+	data_begin(data, DATA_ROOM);
+	data_message(data, DATA_ROOM, "tri1", "\"INBOX\",\"Label_7\"", g_now, "");
+	data_message(data, DATA_ROOM, "tri2", "\"Label_7\"", g_now - 1, "");
+	data_message(data, DATA_ROOM, "tri3", "\"STARRED\"", g_now - 2, "");
+	data_end(data, DATA_ROOM);
+	serve(data);
+	free(data);
+	env_open(&env, "search-places");
+	folders_call(&env, OL_DONE);
+
+	kind = search_call(&env, "s", 9, &more);
+	CHECK(kind == OL_DONE);
+	CHECK(found_count(&env, 9) == 3U);
+	mb_item_init(&item);
+	found = found_read(&env, 9, "INBOX", "tri1", &item);
+	CHECK(found == 1);
+	mb_item_clear(&item);
+	mb_item_init(&item);
+	found = found_read(&env, 9, "Label_7", "tri2", &item);
+	CHECK(found == 1);
+	mb_item_clear(&item);
+	mb_item_init(&item);
+	found = found_read(&env, 9, "archive", "tri3", &item);
+	CHECK(found == 1);
+	mb_item_clear(&item);
+	env_close(&env);
 }

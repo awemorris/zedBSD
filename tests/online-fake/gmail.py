@@ -4,8 +4,10 @@
 # the weight every request counts against the service's per-minute limit.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
+import base64
 import json
 import threading
+import time
 import urllib.parse
 
 SYSTEM = ("INBOX", "SENT", "DRAFT", "TRASH", "SPAM", "UNREAD", "STARRED", "IMPORTANT", "CHAT", "CATEGORY_SOCIAL")
@@ -49,6 +51,25 @@ class GmailStore:
         self.seq = HISTORY_START
         self.oldest = 0
         self.records = []
+        self.charges = []
+        self.last_q = ""
+
+    def _charge(self, cost):
+        self.units += cost
+        self.charges.append((time.monotonic(), cost))
+
+    def _window(self):
+        # The most units charged within any 60 seconds.
+        most = 0
+        total = 0
+        start = 0
+        for index, (when, cost) in enumerate(self.charges):
+            total += cost
+            while when - self.charges[start][0] > 60.0:
+                total -= self.charges[start][1]
+                start += 1
+            most = max(most, total)
+        return most
 
     def load(self, data):
         with self.lock:
@@ -64,6 +85,8 @@ class GmailStore:
             self.seq = HISTORY_START
             self.oldest = 0
             self.records = []
+            self.charges = []
+            self.last_q = ""
             for raw in data.get("labels", []):
                 self._put_label(raw)
             for raw in data.get("messages", []):
@@ -90,7 +113,8 @@ class GmailStore:
 
     def _put_message(self, raw):
         message = {"id": str(raw["id"]), "thread": str(raw["id"]), "labels": [], "headers": [], "snippet": "",
-                   "date": 0, "size": 100, "raw_b64": None, "history": self.seq, "no_id": False, "bad_date": False}
+                   "date": 0, "size": 100, "raw_b64": None, "history": self.seq, "no_id": False, "bad_date": False,
+                   "raw_size": None, "raw_style": "plain"}
         message.update({key: raw[key] for key in message if key in raw})
         message["labels"] = list(message["labels"])
         self.messages[message["id"]] = message
@@ -155,7 +179,7 @@ class GmailStore:
 
     def get_data(self):
         with self.lock:
-            return {"units": self.units, "gets": self.gets}
+            return {"units": self.units, "gets": self.gets, "units_window": self._window(), "last_q": self.last_q}
 
     def _system_object(self, name):
         return {"id": name, "name": name, "type": "system"}
@@ -168,7 +192,7 @@ class GmailStore:
 
     def _list_labels(self):
         with self.lock:
-            self.units += COST_SMALL
+            self._charge(COST_SMALL)
             if self.empty_list:
                 return reply(200, {})
             listed = [self._system_object(name) for name in self.system]
@@ -177,7 +201,7 @@ class GmailStore:
 
     def _get_label(self, label_id):
         with self.lock:
-            self.units += COST_SMALL
+            self._charge(COST_SMALL)
             if label_id in self.system:
                 whole = self._system_object(label_id)
             elif label_id in self.labels:
@@ -190,32 +214,46 @@ class GmailStore:
 
     def _profile(self):
         with self.lock:
-            self.units += COST_SMALL
+            self._charge(COST_SMALL)
             return reply(200, {"emailAddress": "user@example.com", "historyId": str(self.seq)})
 
     def _search_parts(self, text):
         after = None
         without = []
+        words = []
         for word in text.split():
             if word.startswith("after:") and word[len("after:"):].isdigit():
                 after = int(word[len("after:"):])
             elif word.startswith("-in:") and word[len("-in:"):] in SEARCH_PLACES:
                 without.append(SEARCH_PLACES[word[len("-in:"):]])
-            else:
+            elif word.startswith("-"):
                 return None
-        return (after, without)
+            else:
+                words.append(word.lower())
+        return (after, without, words)
+
+    def _matches(self, message, words):
+        heads = {h["name"].lower(): h["value"].lower() for h in message["headers"]}
+        for word in words:
+            if word.startswith("from:"):
+                if word[len("from:"):] not in heads.get("from", ""):
+                    return False
+            elif word not in heads.get("subject", "") and word not in heads.get("from", ""):
+                return False
+        return True
 
     def _list_messages(self, query):
         with self.lock:
-            self.units += COST_LIST
+            self._charge(COST_LIST)
             wanted = query.get("labelIds", [])
             for name in wanted:
                 if name not in self.system and name not in self.labels:
                     return error(400, "invalidArgument")
-            parts = self._search_parts(query.get("q", [""])[0])
+            self.last_q = query.get("q", [""])[0]
+            parts = self._search_parts(self.last_q)
             if parts is None:
                 return error(400, "invalidArgument")
-            after, without = parts
+            after, without, words = parts
             if query.get("includeSpamTrash", ["false"])[0] != "true":
                 without = without + ["TRASH", "SPAM"]
             found = []
@@ -224,6 +262,8 @@ class GmailStore:
                 if any(name not in labels for name in wanted) or any(name in labels for name in without):
                     continue
                 if after is not None and message["date"] <= after:
+                    continue
+                if words and not self._matches(message, words):
                     continue
                 found.append(message)
             found.sort(key=lambda m: (m["date"], m["id"]), reverse=True)
@@ -243,13 +283,46 @@ class GmailStore:
                 result["nextPageToken"] = "k;%d;%s" % (page[-1]["date"], page[-1]["id"])
             return reply(200, result)
 
+    def _raw_bytes(self, message):
+        if message["raw_size"] is not None:
+            return bytes((i * 31 + 7) % 256 for i in range(message["raw_size"]))
+        lines = ["%s: %s\r\n" % (h["name"], h["value"]) for h in message["headers"]]
+        return ("".join(lines) + "\r\n" + message["snippet"] + "\r\n").encode("utf-8")
+
+    def _raw_reply(self, message):
+        style = message["raw_style"]
+        text = message["raw_b64"]
+        if text is None:
+            text = base64.urlsafe_b64encode(self._raw_bytes(message)).decode("ascii")
+            if style == "plain" or style in ("last", "nested"):
+                text = text.rstrip("=")
+            elif style == "escaped":
+                text = text.replace("=", "\\u003d")
+        head = '"id":%s,"threadId":%s,"labelIds":%s' % (json.dumps(message["id"]), json.dumps(message["thread"]),
+                                                      json.dumps(message["labels"]))
+        if style == "missing":
+            body = "{%s}" % head
+        elif style == "last":
+            body = '{%s,"sizeEstimate":1,"raw":"%s"}' % (head, text)
+        elif style == "nested":
+            body = '{"x":{"raw":"AAAA"},"y":"\\"raw\\":\\"AAAA\\"",%s,"raw":"%s","z":["raw"]}' % (head, text)
+        elif style == "cut":
+            body = '{%s,"raw":"%s"' % (head, text[:len(text) // 2])
+        else:
+            body = '{"raw":"%s",%s}' % (text, head)
+        return (200, JSON_HEADERS, body.encode("utf-8"))
+
     def _get_message(self, message_id, query):
         with self.lock:
-            self.units += COST_GET
-            self.gets += 1
+            raw = query.get("format", ["full"])[0] == "raw"
+            self._charge(COST_BODY if raw else COST_GET)
+            if not raw:
+                self.gets += 1
             message = self.messages.get(message_id)
             if message is None:
                 return error(404, "notFound")
+            if raw:
+                return self._raw_reply(message)
             if query.get("format", ["full"])[0] != "metadata":
                 return error(400, "invalidArgument")
             asked = [name.lower() for name in query.get("metadataHeaders", [])]
@@ -267,7 +340,7 @@ class GmailStore:
 
     def _history(self, query):
         with self.lock:
-            self.units += COST_HISTORY
+            self._charge(COST_HISTORY)
             start = int(query.get("startHistoryId", ["0"])[0])
             if start < self.oldest:
                 return error(404, "notFound")
