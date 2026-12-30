@@ -10,6 +10,7 @@ MAILSYNC_SHARED_SOURCES := \
 
 # Only mailsync compiles these.
 MAILSYNC_REMOTE_SOURCES := \
+	userland/desktop/mailsync/gmail-json.c \
 	userland/desktop/mailsync/graph-json.c \
 	userland/desktop/mailsync/graph.c \
 	userland/desktop/mailsync/graph-read.c \
@@ -19,3 +20,9 @@ MAILSYNC_REMOTE_SOURCES := \
 MAILSYNC_SEND_SOURCES := \
 	userland/desktop/mailsync/send.c \
 	userland/desktop/mailsync/change.c
+
+# The decoding of the words of a message's head, which only mailsync needs.
+MAILSYNC_MIME_SOURCES := \
+	userland/desktop/mailer/mime.c \
+	userland/desktop/mailer/code.c \
+	userland/desktop/mailer/jis.c
