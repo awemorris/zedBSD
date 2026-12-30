@@ -227,6 +227,7 @@ unsigned kwl_output_at(struct kwl_server *server, int32_t x, int32_t y) { (void)
 int kwl_arrange_glide(struct kwl_server *server, const struct kwl_object *surface, int32_t body[4]) { (void)server; (void)surface; (void)body; return 0; }
 int kwl_menu_keysym(uint32_t key, uint32_t modifiers, uint32_t *keysym) { (void)modifiers; *keysym = 'a'; return key == TEST_KEY_A; }
 void kwl_keyboard_focus_leaving(struct kwl_server *server) { (void)server; }
+void kwl_menu_key_released(uint32_t key) { (void)key; }
 void kwl_key_ask_pressed(struct kwl_object *surface) { (void)surface; }
 void kwl_data_focus(struct kwl_server *server, struct kwl_object *surface) { (void)server; (void)surface; }
 void kwl_primary_focus(struct kwl_server *server, struct kwl_object *surface) { (void)server; (void)surface; }
