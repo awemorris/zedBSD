@@ -392,10 +392,10 @@ layout_control_measure(
 
 /*
  * Lays out what a date or time input's box holds: each field as wide as the
- * widest text it can show and a pixel on each side, the separators, and the
- * picker's indicator at the right.  In a box wider or narrower than that, the
- * fields are aligned by text-align or cut, and the indicator stays at the
- * right.  Only reads the input's fields, which the layout made.
+ * text it shows and a pixel on each side, the separators, and the picker's
+ * indicator at the right.  The box is by itself wide enough for the widest text
+ * of each field; the fields are aligned by text-align in it or cut, and the
+ * indicator stays at the right.  Only reads the input's fields, which the layout made.
  */
 int
 layout_control_datetime(
@@ -414,6 +414,7 @@ layout_control_datetime(
 	layout_unit pad;
 	layout_unit shown_width;
 	layout_unit total;
+	layout_unit widest;
 	layout_unit natural;
 	layout_unit room;
 	layout_unit icon_box;
@@ -450,6 +451,7 @@ layout_control_datetime(
 	count = dom_datetime_pieces(datetime, pieces, DOM_DATETIME_PIECE_MAX);
 	pad = layout_from_px(box->style->zoom_eff);
 	total = 0;
+	widest = 0;
 	for (index = 0; index < count; index++) {
 		part = &edit->parts[index];
 		part->field = pieces[index].field;
@@ -460,26 +462,28 @@ layout_control_datetime(
 		}
 		part->length = control_datetime_units(shown, part->units, LAYOUT_DATETIME_UNITS);
 		if (part->field >= 0) {
-			/* A field's text is centered in the room of its widest one. */
+			/* A field is as wide as what it shows; the input has room for the widest it can show. */
 			error = control_datetime_widest(text, &font, datetime, part->field, &width);
 			if (error != 0)
 				return error;
 			error = layout_units_width(text, &font, part->units, part->length, &shown_width);
 			if (error != 0)
 				return error;
-			part->width = width + 2 * pad;
-			part->pad = (part->width - shown_width) / 2;
+			part->width = shown_width + 2 * pad;
+			part->pad = pad;
+			widest += width + 2 * pad;
 		} else {
 			error = layout_units_width(text, &font, part->units, part->length, &part->width);
 			if (error != 0)
 				return error;
 			part->pad = 0;
+			widest += part->width;
 		}
 		part->x = total;
 		total += part->width;
 	}
 	edit->count = count;
-	natural = (total + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+	natural = (widest + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
 
 	/* The indicator takes its room after the fields. */
 	control_datetime_icon(box, datetime, edit, &room, &icon_box);
