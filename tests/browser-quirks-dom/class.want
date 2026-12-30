@@ -1,0 +1,28 @@
+TT css 11px 12px rgb(1, 2, 3) 5px 0px 0px | 11px 0px rgb(0, 0, 0) 0px 0px 0px | rgb(1, 2, 3)
+TT qs .FOO 2
+TT qs #BAR 1
+TT qs [class~=FOO] 0
+TT byclass 2
+TT byclass 2 1
+TT el byclass 2
+TT byid null
+TT matches true
+TT closest DIV
+TT contains false
+TT add foo baz FOO
+TT xpath 0
+TT live 1
+TT css 11px 12px rgb(1, 2, 3) 5px 0px 0px | 11px 0px rgb(0, 0, 0) 0px 9px 0px | rgb(1, 2, 3)
+TT css 11px 12px rgb(1, 2, 3) 5px 0px 0px | 784px 0px rgb(0, 0, 0) 0px 0px 0px | rgb(1, 2, 3)
+TT css 11px 12px rgb(1, 2, 3) 5px 0px 0px | 781px 12px rgb(0, 0, 0) 0px 0px 3px | rgb(1, 2, 3)
+TT css 11px 12px rgb(1, 2, 3) 5px 0px 0px | 784px 0px rgb(0, 0, 0) 0px 0px 0px | rgb(1, 2, 3)
+TT doc q 1
+TT doc s 0
+TT moved 0
+TT moved here 1
+TT xml 0
+TT template 0
+TT detached 1
+TT kelvin 0
+TT text .Foo ; #Bar ; .foo.BAZ ; div:has(.INNER) ; :not(.FOO) > i
+TT done

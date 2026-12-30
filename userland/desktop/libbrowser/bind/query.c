@@ -790,6 +790,7 @@ query_prepare(
 	struct wb_buffer message;
 	uint32_t flags;
 	unsigned states;
+	int quirks;
 	int cached;
 	int status;
 
@@ -822,15 +823,16 @@ query_prepare(
 	text = (struct vm_string *)text_root;
 	cached = 0;
 	*owned = 0;
+	quirks = root->document != NULL && root->document->quirks == DOM_QUIRKS;
 	if (*engine != NULL && text->length <= QUERY_CACHE_MAX_LENGTH) {
 		flags = query_context_flags(root);
-		status = css_engine_query_parse(*engine, text, flags, query, &cached);
+		status = css_engine_query_parse(*engine, text, flags, quirks, query, &cached);
 	} else {
 		wb_units_init(&units);
 		status = vm_string_append_units(text, &units);
 		if (status == 0) {
 			parsed_owned = NULL;
-			status = css_query_parse(realm->heap, units.data, units.length, &parsed_owned);
+			status = css_query_parse_quirks(realm->heap, units.data, units.length, quirks, &parsed_owned);
 			*query = parsed_owned;
 			*owned = 1;
 		}

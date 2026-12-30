@@ -361,7 +361,8 @@ const struct bind_interface bind_html_script_element_interface = {
 
 /*
  * Tells whether an element's class attribute lists a class name (an
- * atom), as a whole word between ASCII whitespace.
+ * atom), as a whole word between ASCII whitespace; in a quirks-mode
+ * document without regard to ASCII case.
  */
 int
 bind_element_has_class(
@@ -379,6 +380,7 @@ bind_element_has_class(
 	uint16_t name_unit;
 	int space;
 	int same;
+	int folds;
 
 	/* The class attribute (its name's atom is found by comparing names). */
 	classes = NULL;
@@ -397,7 +399,8 @@ bind_element_has_class(
 	if (classes == NULL)
 		return 0;
 
-	/* Compares each word of the attribute with the name. */
+	/* Compares each word of the attribute with the name, both folded in a quirks-mode document. */
+	folds = element->node.document != NULL && element->node.document->quirks == DOM_QUIRKS;
 	start = 0;
 	for (index = 0; index <= classes->length; index++) {
 		/* The end of the value ends the last word. */
@@ -421,6 +424,10 @@ bind_element_has_class(
 		for (offset = 0; same && offset < length; offset++) {
 			word_unit = vm_string_at(classes, start + offset);
 			name_unit = vm_string_at(name, offset);
+			if (folds && word_unit >= 'A' && word_unit <= 'Z')
+				word_unit = (uint16_t)(word_unit + 0x20U);
+			if (folds && name_unit >= 'A' && name_unit <= 'Z')
+				name_unit = (uint16_t)(name_unit + 0x20U);
 			if (word_unit != name_unit)
 				same = 0;
 		}
