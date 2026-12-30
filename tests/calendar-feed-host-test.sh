@@ -47,6 +47,7 @@ build() {
 		"$ROOT/tests/calendar-feed-host-test.c" \
 		"$CALENDAR/feed.c" \
 		"$CALENDAR/account-read.c" \
+		"$CALENDAR/wish.c" \
 		"$CALENDAR/model.c" \
 		"$CALENDAR/store.c" \
 		"$CALENDAR/date.c" \

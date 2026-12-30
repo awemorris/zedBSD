@@ -25,8 +25,10 @@
 #include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/feed.h"
 #include "userland/desktop/calendar/model.h"
+#include "userland/desktop/calendar/wish.h"
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/db.h"
+#include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/sync.h"
 
 #include <errno.h>
@@ -93,6 +95,18 @@ struct streams {
 	char home[CE_STREAM_ROOM];
 };
 
+/* The changes that wait in an account's incoming/, in the order they were put. */
+struct spool {
+	size_t count;
+	struct {
+		char uuid[37];
+		char after[37];
+		char object[128];
+		unsigned op;
+		char *patch;		/* its JSON text */
+	} change[8];
+};
+
 /* How many checks failed so far; only the main thread counts. */
 static int failures;
 
@@ -131,6 +145,13 @@ static void *daemon_run(void *argument);
 static int64_t daemon_now(void);
 static unsigned daemon_count(struct daemon *daemon, unsigned *count);
 static void test_watch(const char *base);
+static void test_create(const char *base);
+static struct cal_wish *wish_new_event(const char *account, const char *stream, const char *title, int day, int all_day, const char *rule);
+static int wish_put(struct cf_feed *feed, struct cal_wish *wish, struct cf_snapshot **held, int *error, int *half);
+static void spool_read(const struct account *account, struct spool *spool);
+static int spool_each(void *context, const struct ol_change *change);
+static void spool_clear(struct spool *spool);
+static const char *patch_text(const char *patch, const char *first, const char *second, const char *third, const char *fourth, char *text, size_t room);
 
 /*
  * Runs the cases asked for, each in its own home, and reports the failures.
@@ -162,6 +183,7 @@ main(
 		test_watch(argv[1]);
 	} else {
 		test_accounts(argv[1]);
+		test_create(argv[1]);
 		test_many(argv[1]);
 	}
 
@@ -1157,4 +1179,270 @@ test_watch(
 	(void)pthread_mutex_destroy(&daemon.lock);
 	account_close(&account);
 	account_close(&other);
+}
+
+/* P1: a new event, a new series and a new all-day one, each put into incoming/ and shown waiting. */
+static void
+test_create(
+	const char *base)
+{
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	struct cal_turn turn;
+	struct cal_days days;
+	struct spool spool;
+	char kind[700];
+	char text[128];
+	const char *zone;
+	const char *value;
+	int result;
+	int found;
+	int error;
+	int half;
+
+	home_make(base, "p", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	feed = NULL;
+	error = cf_open(kind, test_ready, NULL, &feed);
+	CHECK(error == 0);
+	if (error != 0)
+		return;
+	days = days_of(2027);
+	cf_days(feed, &days);
+	held = snapshot_join(feed, NULL);
+	zone = ce_zone_name(ce_zone_system());
+	CHECK(strcmp(zone, "Asia/Tokyo") == 0);
+
+	/* A single event: one create, its times in the zone of the system. */
+	wish = wish_new_event("acct-a", streams.work, "Review", 8, 0, "");
+	result = wish_put(feed, wish, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && half == 0);
+	found = turn_of(held, 2027, 1, 8, "Review", &turn);
+	CHECK(found);
+	CHECK((turn.marks & CAL_TURN_WAITING) != 0U);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 1U);
+	CHECK(spool.change[0].op == CE_OP_CREATE);
+	value = patch_text(spool.change[0].patch, "event", "when", "start", "z", text, sizeof(text));
+	CHECK(value != NULL && strcmp(value, zone) == 0);
+	spool_clear(&spool);
+
+	/* A repeating one: its turns a week later are shown. */
+	wish = wish_new_event("acct-a", streams.work, "Weekly", 11, 0, "FREQ=WEEKLY;COUNT=3");
+	result = wish_put(feed, wish, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && half == 0);
+	found = turn_of(held, 2027, 1, 18, "Weekly", &turn);
+	CHECK(found);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 2U);
+	spool_clear(&spool);
+
+	/* A whole day has no zone. */
+	wish = wish_new_event("acct-b", streams.home, "Holiday", 9, 1, "");
+	result = wish_put(feed, wish, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && half == 0);
+	found = turn_of(held, 2027, 1, 9, "Holiday", &turn);
+	CHECK(found);
+	spool_read(&b, &spool);
+	CHECK(spool.count == 1U);
+	value = patch_text(spool.change[0].patch, "event", "when", "start", "z", text, sizeof(text));
+	CHECK(value == NULL);
+	spool_clear(&spool);
+
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	account_close(&a);
+	account_close(&b);
+}
+
+/* A wish for a new event of a day of January 2027, 10 to 11 or the whole day. */
+static struct cal_wish *
+wish_new_event(
+	const char *account,
+	const char *stream,
+	const char *title,
+	int day,
+	int all_day,
+	const char *rule)
+{
+	struct cal_wish *wish;
+	struct ce_event *event;
+	int error;
+
+	wish = cal_wish_new();
+	event = ce_event_new();
+	CHECK(wish != NULL && event != NULL);
+	if (wish == NULL || event == NULL) {
+		cal_wish_free(wish);
+		ce_event_free(event);
+		return NULL;
+	}
+	error = ce_event_text(&event->title, title);
+	CHECK(error == 0);
+	event->start.clock.year = 2027;
+	event->start.clock.month = 1;
+	event->start.clock.day = day;
+	event->start.all_day = all_day;
+	event->start.instant = CE_NO_INSTANT;
+	event->end = event->start;
+	if (all_day) {
+		event->end.clock.day = day + 1;
+	} else {
+		event->start.clock.hour = 10;
+		event->end.clock.hour = 11;
+		event->start.zone = ce_zone_system();
+		(void)snprintf(event->start.zone_name, sizeof(event->start.zone_name), "%s", ce_zone_name(event->start.zone));
+		event->end.zone = event->start.zone;
+		memcpy(event->end.zone_name, event->start.zone_name, sizeof(event->end.zone_name));
+	}
+
+	wish->kind = CAL_WISH_CREATE;
+	(void)snprintf(wish->calendar, sizeof(wish->calendar), "%s/%s", account, stream);
+	wish->event = event;
+	(void)snprintf(wish->rule, sizeof(wish->rule), "%s", rule);
+
+	return wish;
+}
+
+/* Hands a wish to the feed and waits for its answer, showing what comes before it: 1 when it came. */
+static int
+wish_put(
+	struct cf_feed *feed,
+	struct cal_wish *wish,
+	struct cf_snapshot **held,
+	int *error,
+	int *half)
+{
+	struct cf_snapshot *snapshot;
+	struct timespec start;
+	double spent;
+	int result;
+	int taken;
+	int done;
+
+	*error = -1;
+	*half = -1;
+	result = cf_put(feed, wish);
+	CHECK(result == 0);
+	if (result != 0)
+		return 0;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		taken = cf_take(feed, &snapshot);
+		if (taken) {
+			cal_model_join(snapshot->part);
+			snapshot->part = NULL;
+			cf_snapshot_free(*held);
+			*held = snapshot;
+		}
+		done = cf_put_done(feed, error, half);
+		if (done)
+			return 1;
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			return 0;
+		test_sleep(5U);
+	}
+}
+
+/* Reads what waits in an account's incoming/. */
+static void
+spool_read(
+	const struct account *account,
+	struct spool *spool)
+{
+	int error;
+
+	memset(spool, 0, sizeof(*spool));
+	error = ol_incoming_each(account->path, spool_each, spool);
+	CHECK(error == 0);
+}
+
+/* Keeps one waiting change. */
+static int
+spool_each(
+	void *context,
+	const struct ol_change *change)
+{
+	struct spool *spool;
+	size_t at;
+	size_t length;
+	int error;
+
+	spool = context;
+	at = spool->count;
+	CHECK(at < sizeof(spool->change) / sizeof(spool->change[0]));
+	if (at >= sizeof(spool->change) / sizeof(spool->change[0]))
+		return 0;
+	(void)snprintf(spool->change[at].uuid, sizeof(spool->change[at].uuid), "%s", change->uuid);
+	(void)snprintf(spool->change[at].after, sizeof(spool->change[at].after), "%s", change->after[0]);
+	(void)snprintf(spool->change[at].object, sizeof(spool->change[at].object), "%s", change->object);
+	spool->change[at].op = change->op;
+	error = ol_json_write(change->patch, &spool->change[at].patch, &length);
+	CHECK(error == 0);
+	spool->count++;
+
+	return 0;
+}
+
+/* Releases what spool_read kept. */
+static void
+spool_clear(
+	struct spool *spool)
+{
+	size_t at;
+
+	for (at = 0; at < spool->count; at++)
+		free(spool->change[at].patch);
+	spool->count = 0;
+}
+
+/* The text at a path of up to four keys of a patch, copied into text; NULL when there is none. */
+static const char *
+patch_text(
+	const char *patch,
+	const char *first,
+	const char *second,
+	const char *third,
+	const char *fourth,
+	char *text,
+	size_t room)
+{
+	const char *keys[4];
+	struct mj_value *root;
+	struct mj_value *at;
+	const char *found;
+	size_t index;
+	int error;
+
+	keys[0] = first;
+	keys[1] = second;
+	keys[2] = third;
+	keys[3] = fourth;
+	root = NULL;
+	error = ol_json_parse(patch, strlen(patch), &root);
+	CHECK(error == 0);
+	if (error != 0)
+		return NULL;
+	at = root;
+	found = NULL;
+	for (index = 0; index < 4U && at != NULL && keys[index] != NULL; index++) {
+		if (index + 1U < 4U && keys[index + 1U] != NULL)
+			at = mj_get(at, keys[index]);
+		else
+			found = ol_json_text(at, keys[index]);
+	}
+	if (found != NULL)
+		(void)snprintf(text, room, "%s", found);
+	mj_free(root);
+	if (found == NULL)
+		return NULL;
+
+	return text;
 }
