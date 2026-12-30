@@ -192,8 +192,23 @@ else takes the place of the compose or the window closes; a message emptied
 entirely is removed.  A save that fails keeps the writing and is tried again,
 and holds closing the window once.  A kept draft opened again is composed from
 it, with the files it names.  When the account is gone, what is written is
-saved in the local `Drafts` folder (see Mail on this computer).  Sending from
-these accounts is not offered.
+saved in the local `Drafts` folder (see Mail on this computer).
+
+The window sends for the Microsoft and Google accounts whose table says what
+they can do (the resident has read them).  The thread that reads the accounts
+does it in this order, so that the message is at every point in Drafts or on
+its way:
+
+1. the draft is stored with every file (an account being removed: the message
+   goes to the local `Drafts` folder instead and is not sent);
+2. the message and its change, which names the draft, are put into
+   `incoming/`;
+3. the draft is taken away, and the resident is asked to take the change.
+
+The window makes the change's uuid once for the writing, so that pressing
+Send again after a failure that may have stored the change does not send it
+twice.  While the thread has the message, Send does nothing and the writing is
+not kept; closing it then is safe, as the draft is stored first.
 
 ## A round
 
