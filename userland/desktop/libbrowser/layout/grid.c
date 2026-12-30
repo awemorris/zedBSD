@@ -148,6 +148,7 @@ static layout_unit grid_outer_height(const struct layout_box *item);
 static layout_unit grid_percent_limit(layout_unit whole, const struct css_length *length);
 static layout_unit grid_track_length(const struct css_length *length, layout_unit whole, int measuring);
 static void grid_release(struct grid_state *grid);
+static int grid_expand_axis(struct layout_tree *tree, struct layout_box *box, int columns, layout_unit available, layout_unit gap, int at_least);
 static int grid_expand_repeats(struct layout_tree *tree, struct layout_box *box);
 static layout_unit grid_repeat_gap(const struct css_length *length, layout_unit content, int definite);
 static void grid_height_limits(const struct layout_tree *tree, const struct layout_box *box, layout_unit *maximum, layout_unit *minimum);
@@ -200,15 +201,20 @@ grid_repeat_track(
  * Puts an auto-fill or auto-fit repeat's tracks in a template as many
  * times as fill the available size (once when it is indefinite).
  */
-static void
+static int
 grid_expand_axis(
-	struct css_track *tracks,
-	int *count,
-	struct css_track_repeat *repeat,
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int columns,
 	layout_unit available,
 	layout_unit gap,
 	int at_least)
 {
+	struct css_style *style;
+	struct css_track *tracks;
+	struct css_track_repeat *repeat;
+	int *count;
+	int error;
 	int64_t others;
 	int64_t pattern;
 	int64_t denominator;
@@ -219,8 +225,22 @@ grid_expand_axis(
 	int index;
 	int tail;
 
+	/* The axis of the box's own style and tracks. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	tracks = box->own_rows;
+	count = &style->row_count;
+	repeat = &style->row_repeat;
+	if (columns) {
+		tracks = box->own_columns;
+		count = &style->column_count;
+		repeat = &style->column_repeat;
+	}
+
+	/* A template with no automatic repeat stays as it is. */
 	if (repeat->length <= 0 || repeat->at + repeat->length > *count)
-		return;
+		return 0;
 
 	/* A template that is already expanded returns to its single repeat first. */
 	if (repeat->count > 1) {
@@ -261,7 +281,15 @@ grid_expand_axis(
 	if (fitting < times)
 		times = (int)fitting;
 	if (times <= 1)
-		return;
+		return 0;
+
+	/* Room for the repeats, which may move the tracks. */
+	error = layout_box_tracks_room(tree, box, columns, *count + repeat->length * (times - 1));
+	if (error != 0)
+		return error;
+	tracks = box->own_rows;
+	if (columns)
+		tracks = box->own_columns;
 
 	/* Shifts the tracks after the pattern and copies the pattern. */
 	tail = *count - (repeat->at + repeat->length);
@@ -272,6 +300,9 @@ grid_expand_axis(
 		    (size_t)repeat->length * sizeof(tracks[0]));
 	*count += repeat->length * (times - 1);
 	repeat->count = times;
+
+	/* Succeeded: the repeats are in the template. */
+	return 0;
 }
 
 /* Expands the auto-fill and auto-fit repeats of a horizontal grid against its definite sizes.  Returns 0 or ENOMEM. */
@@ -280,7 +311,6 @@ grid_expand_repeats(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
-	struct css_style *style;
 	int measuring;
 
 	layout_unit available;
@@ -297,9 +327,6 @@ grid_expand_repeats(
 	error = layout_box_own_tracks(tree, box);
 	if (error != 0)
 		return error;
-	style = layout_style_w(tree, box);
-	if (style == NULL)
-		return ENOMEM;
 	measuring = tree->measuring;
 
 	/* The columns: a block-level grid fills its container, and one out of the flow the room between two insets; others need a width of their own. */
@@ -358,8 +385,9 @@ grid_expand_repeats(
 		at_least = available < 0 && !box->max_width_hidden;
 		available = minimum;
 	}
-	grid_expand_axis(box->own_columns, &style->column_count, &style->column_repeat,
-	    available, gap, at_least);
+	error = grid_expand_axis(tree, box, 1, available, gap, at_least);
+	if (error != 0)
+		return error;
 
 	/* The rows need a definite height. */
 	available = -1;
@@ -388,8 +416,11 @@ grid_expand_repeats(
 			available = minimum;
 		}
 	}
-	grid_expand_axis(box->own_rows, &style->row_count, &style->row_repeat,
-	    available, gap, at_least);
+	error = grid_expand_axis(tree, box, 0, available, gap, at_least);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both axes hold their repeats. */
 	return 0;
 }
 
@@ -1720,8 +1751,8 @@ grid_vertical_fixed(
 	struct grid_state grid;
 	struct grid_item *placed;
 	struct layout_box *child;
-	layout_unit columns[CSS_TRACKS + 1];
-	layout_unit rows[CSS_TRACKS + 1];
+	layout_unit *columns;
+	layout_unit *rows;
 	layout_unit area_width;
 	layout_unit area_height;
 	size_t index;
@@ -1816,6 +1847,18 @@ grid_vertical_fixed(
 			grid_release(&grid);
 			return 0;
 		}
+	}
+
+	/* The line positions of both axes, one more than the tracks. */
+	columns = wb_arena_alloc(&tree->arena, ((size_t)grid.column_count + 1U) * sizeof(*columns));
+	if (columns == NULL) {
+		grid_release(&grid);
+		return ENOMEM;
+	}
+	rows = wb_arena_alloc(&tree->arena, ((size_t)grid.row_count + 1U) * sizeof(*rows));
+	if (rows == NULL) {
+		grid_release(&grid);
+		return ENOMEM;
 	}
 
 	/* Columns advance downwards; rows advance in the writing mode's block direction. */
@@ -3873,6 +3916,9 @@ grid_subgrid_prepare(
 		count = sub->subgrid_column_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
+		error = layout_box_tracks_room(tree, sub, 1, count);
+		if (error != 0)
+			return error;
 		own->column_count = count;
 		memset(&own->column_repeat, 0, sizeof(own->column_repeat));
 		for (track = 0; track < count; track++) {
@@ -3885,6 +3931,9 @@ grid_subgrid_prepare(
 		count = sub->subgrid_row_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
+		error = layout_box_tracks_room(tree, sub, 0, count);
+		if (error != 0)
+			return error;
 		own->row_count = count;
 		memset(&own->row_repeat, 0, sizeof(own->row_repeat));
 		for (track = 0; track < count; track++) {

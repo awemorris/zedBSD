@@ -341,6 +341,7 @@ grid_names_prepend(
 	int *track_count;
 	int pattern_count;
 	int index;
+	int error;
 
 	/* The axis. */
 	style = layout_style_w(tree, box);
@@ -368,6 +369,14 @@ grid_names_prepend(
 		count = CSS_TRACKS - *track_count;
 	if (count <= 0)
 		return 0;
+
+	/* Room for the tracks in front, which may move the template's tracks. */
+	error = layout_box_tracks_room(tree, box, columns, *track_count + count);
+	if (error != 0)
+		return error;
+	tracks = box->own_rows;
+	if (columns)
+		tracks = box->own_columns;
 
 	/* The template moves on; the tracks in front cycle the implicit sizes backwards. */
 	memmove(tracks + count, tracks, (size_t)*track_count * sizeof(*tracks));
