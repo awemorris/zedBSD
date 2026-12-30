@@ -1720,6 +1720,7 @@ static int anchor_sum_collect(const struct wb_units *source, size_t start, size_
 static int anchor_sum_term(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth);
 static int anchor_sum_product(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *term, int depth);
 static int anchor_term_add(struct anchor_term *terms, size_t *count, double value, const char *unit);
+static int anchor_product_split(const struct wb_units *source, size_t start, size_t end, double *number, size_t *factor_start, size_t *factor_end);
 static int anchor_sum_scaled(const struct wb_units *source, size_t start, size_t end, int negate, struct anchor_term *terms, size_t *count, int depth, int *matched);
 static int anchor_sum_write(const struct wb_units *source, const struct anchor_term *terms, size_t count, struct wb_units *out);
 static int anchor_function_write(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, struct anchor_term *single);
@@ -2066,6 +2067,81 @@ anchor_term_add(
 }
 
 /*
+ * Splits a term into its factors at the " * " and " / " that are not inside
+ * parentheses: the number the plain ones make (one divided by counts as its
+ * inverse) and the range of the only other one.  When all are plain the
+ * first is that one.  EINVAL for any other form.
+ */
+static int
+anchor_product_split(
+	const struct wb_units *source,
+	size_t start,
+	size_t end,
+	double *number,
+	size_t *factor_start,
+	size_t *factor_end)
+{
+	size_t at;
+	size_t stop;
+	double leading;
+	double value;
+	char unit[8];
+	int found;
+	int plain;
+	int divide;
+	int level;
+
+	/* Each factor in turn. */
+	leading = 1.0;
+	*number = 1.0;
+	*factor_start = start;
+	found = 0;
+	divide = 0;
+	for (at = start; at < end; at = stop + 3U) {
+		/* It goes to the next operator at depth 0. */
+		level = 0;
+		for (stop = at; stop < end; stop++) {
+			if (source->data[stop] == '(')
+				level++;
+			else if (source->data[stop] == ')')
+				level--;
+			else if (level == 0 && source->data[stop] == ' ' && stop + 2U < end &&
+			    (source->data[stop + 1U] == '*' || source->data[stop + 1U] == '/') && source->data[stop + 2U] == ' ')
+				break;
+		}
+
+		/* The first one is the other factor until another that is not plain is found. */
+		if (at == start)
+			*factor_end = stop;
+		plain = anchor_number_unit(source, at, stop, &value, unit) && unit[0] == '\0';
+		if (!plain) {
+			if (found || divide)
+				return EINVAL;
+			found = 1;
+			*factor_start = at;
+			*factor_end = stop;
+		} else if (at == start) {
+			leading = value;
+		} else if (divide) {
+			if (value == 0.0)
+				return EINVAL;
+			*number /= value;
+		} else {
+			*number *= value;
+		}
+
+		/* The operator after it. */
+		if (stop < end)
+			divide = source->data[stop + 1U] == '/';
+	}
+
+	/* A leading number counts with the others. */
+	if (found)
+		*number *= leading;
+	return 0;
+}
+
+/*
  * Collects a term that is a number times, or divided into, numbers with
  * units (one, or a parenthesized sum of them): each is multiplied and added
  * to the term of its unit.  *matched is 0 when the term is another form
@@ -2085,51 +2161,20 @@ anchor_sum_scaled(
 {
 	struct anchor_term inner[ANCHOR_SUM_TERMS];
 	size_t inner_count;
-	size_t operator_at;
 	size_t factor_start;
 	size_t factor_end;
 	size_t inner_start;
 	size_t inner_end;
 	size_t index;
 	double number;
-	char unit[8];
-	int level;
-	int divide;
 	int error;
 
 	*matched = 0;
 
-	/* One operator at depth 0, a number without a unit on one side (the right of a quotient). */
-	level = 0;
-	operator_at = (size_t)-1;
-	for (index = start; index + 2U < end; index++) {
-		if (source->data[index] == '(')
-			level++;
-		else if (source->data[index] == ')')
-			level--;
-		else if (level == 0 && source->data[index] == ' ' && (source->data[index + 1U] == '*' || source->data[index + 1U] == '/') &&
-		    source->data[index + 2U] == ' ') {
-			if (operator_at != (size_t)-1)
-				return EINVAL;
-			operator_at = index;
-		}
-	}
-	if (operator_at == (size_t)-1)
-		return EINVAL;
-	divide = source->data[operator_at + 1U] == '/';
-	if (!divide && anchor_number_unit(source, start, operator_at, &number, unit) && unit[0] == '\0') {
-		factor_start = operator_at + 3U;
-		factor_end = end;
-	} else if (anchor_number_unit(source, operator_at + 3U, end, &number, unit) && unit[0] == '\0') {
-		factor_start = start;
-		factor_end = operator_at;
-	} else
-		return EINVAL;
-	if (divide) {
-		if (number == 0.0)
-			return EINVAL;
-		number = 1.0 / number;
-	}
+	/* The number its other factors make, and the one that is no plain number. */
+	error = anchor_product_split(source, start, end, &number, &factor_start, &factor_end);
+	if (error != 0)
+		return error;
 	if (negate)
 		number = -number;
 
@@ -2170,56 +2215,17 @@ anchor_sum_product(
 {
 	struct anchor_term inner[ANCHOR_SUM_TERMS];
 	size_t inner_count;
-	size_t operator_at;
-	size_t other;
 	size_t factor_start;
 	size_t factor_end;
-	size_t index;
 	size_t inner_start;
 	size_t inner_end;
 	double value;
-	double number;
-	char unit[8];
-	int level;
-	int divide;
-	int left_number;
+	int error;
 
-	/* One operator at depth 0. */
-	level = 0;
-	operator_at = (size_t)-1;
-	for (index = start; index + 2U < end; index++) {
-		if (source->data[index] == '(')
-			level++;
-		else if (source->data[index] == ')')
-			level--;
-		else if (level == 0 && source->data[index] == ' ' && (source->data[index + 1U] == '*' || source->data[index + 1U] == '/') &&
-		    source->data[index + 2U] == ' ') {
-			if (operator_at != (size_t)-1)
-				return EINVAL;
-			operator_at = index;
-		}
-	}
-	if (operator_at == (size_t)-1)
-		return EINVAL;
-	divide = source->data[operator_at + 1U] == '/';
-	other = operator_at + 3U;
-
-	/* A number on one side, the factor on the other. */
-	left_number = anchor_number_unit(source, start, operator_at, &number, unit) && unit[0] == '\0';
-	if (left_number && !divide) {
-		factor_start = other;
-		factor_end = end;
-	} else if (anchor_number_unit(source, other, end, &number, unit) && unit[0] == '\0') {
-		factor_start = start;
-		factor_end = operator_at;
-	} else
-		return EINVAL;
-	value = number;
-	if (divide) {
-		if (number == 0.0)
-			return EINVAL;
-		value = 1.0 / number;
-	}
+	/* The number its other factors make, and the one that is no plain number. */
+	error = anchor_product_split(source, start, end, &value, &factor_start, &factor_end);
+	if (error != 0)
+		return error;
 
 	/* The factor, flattening nested scalar multipliers such as 2 * (0.2 * min(...)). */
 	if (anchor_units_call(source, factor_start, factor_end) ||

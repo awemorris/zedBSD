@@ -131,6 +131,14 @@
 /* How far a press of an arrow key scrolls, in pixels. */
 #define VIEW_LINE_SCROLL	40
 
+/*
+ * The distance of one notch of a wheel, in the page's pixels (the shell scales
+ * a notch to it), which asks one zoom step with Control held; and the most
+ * steps one turn asks.
+ */
+#define VIEW_ZOOM_NOTCH		100.0
+#define VIEW_ZOOM_TURN_MOST	8
+
 /* How far the pointer may move between a press and its release for a click, in pixels. */
 #define VIEW_CLICK_SLOP		4.0f
 
@@ -712,6 +720,8 @@ struct browser_view {
 	uint64_t file_requests;
 	/* The clipboard: the paste or the cut under way and the input held meanwhile (on the thread that runs the page). */
 	struct view_clipboard clipboard;
+	/* The distance the wheel has turned with Control held that is not a zoom step yet (on the thread that runs the page). */
+	double zoom_rest;
 	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
@@ -911,6 +921,7 @@ static int view_authenticator_start(void *context, struct bind_window *window, s
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
 static void view_menu_tell(struct browser_view *view, unsigned edits);
 static void view_zoom_tell(struct browser_view *view, int step);
+static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
 static void view_file_cancel(void *context, uint64_t id);
@@ -4369,12 +4380,12 @@ browser_view_wheel(
 
 	/* Control with the wheel asks for the page smaller (turned down) or larger (up); nothing scrolls then. */
 	if (zoomed) {
-		if (delta_y < 0.0f)
-			view_zoom_tell(view, 1);
-		else if (delta_y > 0.0f)
-			view_zoom_tell(view, -1);
+		view_zoom_wheel(view, delta_y);
 		return 0;
 	}
+
+	/* A turn that is no zoom's ends the one a zoom was being gathered from. */
+	view->zoom_rest = 0.0;
 
 	/* A canceled wheel does not scroll; the innermost scroller under the point (an element or a frame's document) that can move took it, and is drawn again. */
 	if (canceled || scrolled)
@@ -15738,6 +15749,40 @@ view_zoom_tell(
 	/* The program lays the view out at its new scale, which it may do from inside the call. */
 	if (view->callbacks.zoom != NULL)
 		view->callbacks.zoom(view->callbacks.context, view, step);
+}
+
+/*
+ * Gathers a turn of the wheel with Control held and asks a zoom step for each
+ * notch's distance: a wheel or a pad that turns by small parts of a notch
+ * asks one step a notch, and a turn the other way starts again.
+ */
+static void
+view_zoom_wheel(
+	struct browser_view *view,
+	float delta_y)
+{
+	int steps;
+
+	/* A turn the other way drops what was gathered. */
+	if ((view->zoom_rest > 0.0 && delta_y < 0.0f) || (view->zoom_rest < 0.0 && delta_y > 0.0f))
+		view->zoom_rest = 0.0;
+
+	/* The distance so far: down is smaller, up larger. */
+	view->zoom_rest += (double)delta_y;
+	for (steps = 0; steps < VIEW_ZOOM_TURN_MOST; steps++) {
+		if (view->zoom_rest >= VIEW_ZOOM_NOTCH) {
+			view->zoom_rest -= VIEW_ZOOM_NOTCH;
+			view_zoom_tell(view, -1);
+		} else if (view->zoom_rest <= -VIEW_ZOOM_NOTCH) {
+			view->zoom_rest += VIEW_ZOOM_NOTCH;
+			view_zoom_tell(view, 1);
+		} else {
+			return;
+		}
+	}
+
+	/* A turn past the most steps leaves nothing over. */
+	view->zoom_rest = 0.0;
 }
 
 /* Tells the program that Tab (backward 1: Shift+Tab) went past an end of the view's page (its focus_left callback). */

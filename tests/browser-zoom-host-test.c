@@ -328,6 +328,7 @@ cases(
 {
 	const uint32_t ctrl = BROWSER_MOD_CTRL;
 	const uint32_t shift = BROWSER_MOD_SHIFT;
+	int turns;
 
 	/* The keys, with and without Shift; a release asks nothing. */
 	start(view, NULL);
@@ -353,24 +354,38 @@ cases(
 
 	/* The wheel: down is smaller, up larger, nothing vertical nothing; the page does not scroll. */
 	start(view, "scrollTo(0,0)");
-	wheel(view, 10, 100, 60, ctrl);
-	wheel(view, 10, 100, -60, ctrl);
+	wheel(view, 10, 100, 100, ctrl);
+	wheel(view, 10, 100, -100, ctrl);
 	wheel(view, 10, 100, 0, ctrl);
 	expect_steps("wheel", "-+");
 	expect_value(view, "wheel: the page did not scroll", "String(scrollY)", "0");
 	start(view, "scrollTo(0,0)");
-	wheel(view, 10, 100, 60, ctrl | BROWSER_MOD_ALT);
+	wheel(view, 10, 100, 100, ctrl | BROWSER_MOD_ALT);
 	expect_steps("wheel with Alt", "");
+
+	/* Parts of a notch are gathered to one step a notch; a turn the other way starts again. */
+	start(view, "scrollTo(0,0)");
+	for (turns = 0; turns < 4; turns++)
+		wheel(view, 10, 100, 25, ctrl);
+	expect_steps("a notch in parts", "-");
+	start(view, "scrollTo(0,0)");
+	for (turns = 0; turns < 3; turns++)
+		wheel(view, 10, 100, 25, ctrl);
+	for (turns = 0; turns < 3; turns++)
+		wheel(view, 10, 100, -25, ctrl);
+	expect_steps("less than a notch each way", "");
+	wheel(view, 10, 100, -25, ctrl);
+	expect_steps("less than a notch each way, then the rest", "+");
 
 	/* A wheel the page cancels is the page's. */
 	start(view, "cancelWheel=true;scrollTo(0,0)");
-	wheel(view, 10, 100, 60, ctrl);
+	wheel(view, 10, 100, 100, ctrl);
 	expect_steps("canceled wheel", "");
 	start(view, "cancelWheel=false");
 
 	/* A frame of the page's origin. */
 	start(view, "scrollTo(0,0)");
-	wheel(view, 10, 410, -60, ctrl);
+	wheel(view, 10, 410, -100, ctrl);
 	expect_steps("frame wheel", "+");
 	click(view, 10, 410);
 	start(view, NULL);
@@ -386,7 +401,7 @@ cases(
 		stroke(view, "0", "Digit0", ctrl);
 		expect_steps("other origin keys", "+0");
 		start(view, "scrollTo(0,0)");
-		wheel(view, 10, 490, 60, ctrl);
+		wheel(view, 10, 490, 100, ctrl);
 		expect_steps("other origin wheel", "");
 	}
 }

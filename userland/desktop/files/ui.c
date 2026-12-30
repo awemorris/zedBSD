@@ -718,6 +718,7 @@ fm_ui_go(
 	tab->scroll = 0;
 	fm_dir_free(&tab->listing);
 	fm_ui_reload(app, tab);
+	fm_home_key_clear(app);
 	app->focus = FM_FOCUS_CONTENT;
 	app->band = 0;
 	app->dirty = 1;
@@ -1152,7 +1153,8 @@ fm_ui_back(
 	if (tab->history_index == 0)
 		return;
 
-	/* The step before, at the scroll it was left with. */
+	/* The step before, at the scroll it was left with, without Today's ring. */
+	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index--;
 	fm_dir_free(&tab->listing);
@@ -1175,7 +1177,8 @@ fm_ui_forward(
 	if (tab->history_index + 1 >= tab->history_count)
 		return;
 
-	/* The step after, at the scroll it was left with. */
+	/* The step after, at the scroll it was left with, without Today's ring. */
+	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index++;
 	fm_dir_free(&tab->listing);
