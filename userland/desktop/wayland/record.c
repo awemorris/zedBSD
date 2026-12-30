@@ -1247,6 +1247,8 @@ record_begin(
 		error = kwl_record_window_open(server, window);
 		if (error == 0)
 			error = kwl_record_window_ready(server, window, &extent);
+		if (error != 0)
+			kwl_record_window_keep(NULL);
 		if (error == ERANGE) {
 			record_tell(server, kl_tr("Recording not started"), kl_tr("This window is too small to record."));
 			return;
@@ -1262,6 +1264,7 @@ record_begin(
 	if (error != 0) {
 		printf("KWL RECORD socketpair errno=%d\n", errno);
 		record_tell(server, kl_tr("Recording not started"), strerror(errno));
+		kwl_record_window_keep(NULL);
 		kwl_record_window_close(server);
 		return;
 	}
