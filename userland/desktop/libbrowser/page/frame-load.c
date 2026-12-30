@@ -9092,13 +9092,36 @@ frame_scroll_kept(
 }
 
 /*
+ * Tells whether the page's own document, shown in a frame, keeps a scroll of a distance it did not take from what is
+ * around the frame (its root element's overscroll-behavior), as page_scroll_find does for a frame of the same agent.
+ */
+int
+page_scroll_root_kept(
+	struct page *page,
+	double delta_x,
+	double delta_y)
+{
+	int laid_out;
+	int kept;
+
+	/* The root element's behavior, as the document is laid out now. */
+	laid_out = page_layout_current(page);
+	if (!laid_out)
+		return 0;
+	kept = frame_scroll_kept(page->layout.root, 1, delta_x, delta_y);
+
+	/* Reports whether it keeps it. */
+	return kept;
+}
+
+/*
  * Finds the innermost scroller around a node that can move by a distance (pixels of the page, down and right
  * positive): the elements around the node that the person may scroll, then the node's document when an iframe of the
  * same agent shows it, then the same in the document around that, out to the page's own document (whose elements
  * count, but not the document itself: the view scrolls it).  Returns the element or the frame's document, or NULL
  * when none can (the page's scroll is the view's), with where it is and its range in *state.  A scroller or a frame's
- * document that cannot move and keeps the scroll to itself (overscroll-behavior) ends the search with NULL and
- * state->kept set; with state NULL (a selection being dragged) the behavior is not looked at.
+ * document that cannot move and keeps the scroll to itself (overscroll-behavior) ends the search with NULL,
+ * state->kept set and state->keeper naming it; with state NULL (a selection being dragged) the behavior is not looked at.
  */
 struct dom_node *
 page_scroll_find(
@@ -9141,6 +9164,7 @@ page_scroll_find(
 				kept = frame_scroll_kept(box, 0, delta_x, delta_y);
 				if (kept) {
 					state->kept = 1;
+					state->keeper = walk;
 					return NULL;
 				}
 			}
@@ -9158,6 +9182,7 @@ page_scroll_find(
 			kept = frame_scroll_kept(tree->root, 1, delta_x, delta_y);
 			if (kept) {
 				state->kept = 1;
+				state->keeper = &document->node;
 				return NULL;
 			}
 		}

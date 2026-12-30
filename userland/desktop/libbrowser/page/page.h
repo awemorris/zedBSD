@@ -3091,6 +3091,8 @@ struct page_scroll_state {
 
 	/* page_scroll_find gave none because a scroller on the way keeps the scroll to itself (overscroll-behavior): nothing around it is to move. */
 	int kept;
+	/* The one that keeps it (an element, or a frame's document), when kept is set. */
+	struct dom_node *keeper;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
@@ -3140,6 +3142,7 @@ int page_scroll_step(struct page *page, struct dom_node *node, int step);
 
 /* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moves; apply 0 only tells), and kept inside the document as it is laid out now. */
 int page_scroll_own(struct page *page, int apply, double delta_x, double delta_y);
+int page_scroll_root_kept(struct page *page, double delta_x, double delta_y);
 void page_scroll_keep(struct page *page);
 void page_scroll_settle(struct page *page, const struct layout_tree *tree);
 void page_frame_scrolls_note(struct page *page);
