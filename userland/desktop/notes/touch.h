@@ -262,8 +262,12 @@ void notes_touch_middle(const struct notes_touch *touch, float *x, float *y);
  */
 int notes_touch_axis(struct notes_touch *touch, const struct kl_window_event *event, int zoom);
 
-/* The touch pad's fingers lifted: the page flies on. */
-void notes_touch_axis_stop(struct notes_touch *touch, const struct kl_window_event *event);
+/*
+ * The touch pad's fingers lifted: the page flies on, or with fly 0 (something
+ * is being drawn on it) stays where it is.  Either way the fingers no longer
+ * hold it.
+ */
+void notes_touch_axis_stop(struct notes_touch *touch, const struct kl_window_event *event, int fly);
 
 uint64_t notes_touch_clock(void);
 

@@ -40,7 +40,7 @@ msg	View	表示
 msg	Full Screen	フルスクリーン
 msg	Zoom In	拡大
 msg	Zoom Out	縮小
-msg	Whole Page	頁の全体
+msg	Whole Page	ページ全体
 msg	No Recent Notes	最近使ったノートはありません
 # The toolbar's words (ui.c), short to fit the card.
 ctx	toolbar	Pen	ペン

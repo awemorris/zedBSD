@@ -2566,7 +2566,8 @@ app_touch(
 /*
  * Gives the wheel's and the touch pad's inputs to the page (with Control they
  * zoom); while something is drawn or dragged, or the strip of drawing tools is
- * open, they are dropped.
+ * open, their motion is dropped, and the lift of a touch pad's fingers lets the
+ * page go where it is.
  */
 static void
 app_axes(
@@ -2574,19 +2575,27 @@ app_axes(
 {
 	const struct kl_window_event *event;
 	unsigned index;
+	int free_page;
 	int zoom;
 
-	/* Each in turn, while the page is free. */
+	/* The page is free while nothing is drawn or dragged and the strip is closed. */
+	free_page = 0;
+	if (app->contact == MAIN_CONTACT_NONE && !app->draws_open)
+		free_page = 1;
+
+	/* Each in turn. */
 	for (index = 0; index < app->window.axis_count; index++) {
-		if (app->contact != MAIN_CONTACT_NONE || app->draws_open)
-			break;
 		event = &app->window.axes[index];
 
-		/* The touch pad's fingers lifted. */
+		/* The touch pad's fingers lifted: always told to the page, which flies only when free. */
 		if (event->kind == KL_WINDOW_AXIS_STOP) {
-			notes_touch_axis_stop(&app->touch, event);
+			notes_touch_axis_stop(&app->touch, event, free_page);
 			continue;
 		}
+
+		/* Motion over a page that is not free is dropped. */
+		if (!free_page)
+			continue;
 
 		/* A scroll, or a zoom with Control. */
 		zoom = 0;

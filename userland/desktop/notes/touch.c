@@ -649,18 +649,32 @@ notes_touch_axis(
 	return 1;
 }
 
-/* The touch pad's fingers lifted: the page flies on. */
+/*
+ * The touch pad's fingers lifted: the page flies on, or with fly 0 (something
+ * is being drawn on it) stays where it is.  Either way the fingers no longer
+ * hold it.
+ */
 void
 notes_touch_axis_stop(
 	struct notes_touch *touch,
-	const struct kl_window_event *event)
+	const struct kl_window_event *event,
+	int fly)
 {
+	int holding;
+
 	/* Nothing without the scroll. */
 	if (touch->gesture == NULL)
 		return;
 
-	/* Only a page the pad's fingers held flies (the scroll tells). */
+	/* Only a page the pad's fingers held. */
+	holding = kl_scroll_axis_holding(&touch->scroll);
+	if (!holding)
+		return;
+
+	/* They let it go; a page that must not move is then stopped where it is drawn. */
 	(void)kl_scroll_axis_stop_at(&touch->scroll, event->time_us, event->arrival_us, NULL, NULL);
+	if (!fly)
+		touch_stop(touch, event->arrival_us);
 }
 
 /*

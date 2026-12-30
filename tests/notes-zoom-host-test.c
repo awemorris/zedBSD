@@ -337,10 +337,57 @@ test_pad(void)
 	/* The fingers lift after resting: no flight, and the page rests. */
 	now += 2U * GLIDE_US;
 	axis_event(&event, KL_WINDOW_AXIS_STOP, KL_AXIS_SOURCE_FINGER, 400.0, 328.0, 0.0, 0.0, now);
-	notes_touch_axis_stop(&touch, &event);
+	notes_touch_axis_stop(&touch, &event, 1);
 	due = settle(&touch, now);
 	CHECK(touch.moving == 0, "lifted moving %d", touch.moving);
 	CHECK(due == -1, "lifted due %d", due);
+	notes_touch_close(&touch);
+}
+
+/*
+ * The fingers lifting from a touch pad while something is drawn: the page is
+ * let go where it is drawn, without flying, though the fingers moved fast.
+ */
+static void
+test_pad_lift_while_drawing(void)
+{
+	struct notes_touch touch;
+	struct kl_window_event event;
+	uint64_t now;
+	float x;
+	float y;
+	float scale;
+	float before_y;
+	unsigned turn;
+	int holding;
+	int due;
+
+	start(&touch);
+	for (turn = 0; turn < 4U; turn++)
+		(void)zoom(&touch, NOTES_ZOOM_IN);
+	notes_touch_view(&touch, &x, &before_y, &scale);
+
+	/* Three fast moves of 40 pixels, a frame apart, each drawn. */
+	now = notes_touch_clock();
+	for (turn = 0; turn < 3U; turn++) {
+		axis_event(&event, KL_WINDOW_AXIS, KL_AXIS_SOURCE_FINGER, 400.0, 328.0, 0.0, 40.0, now);
+		(void)notes_touch_axis(&touch, &event, 0);
+		(void)notes_touch_tick(&touch, now);
+		now += FRAME_US;
+	}
+	holding = kl_scroll_axis_holding(&touch.scroll);
+	CHECK(holding == 1, "holding %d", holding);
+
+	/* They lift at once: without flight the page stays, and nothing is due. */
+	axis_event(&event, KL_WINDOW_AXIS_STOP, KL_AXIS_SOURCE_FINGER, 400.0, 328.0, 0.0, 0.0, now);
+	notes_touch_axis_stop(&touch, &event, 0);
+	holding = kl_scroll_axis_holding(&touch.scroll);
+	CHECK(holding == 0, "still holding %d", holding);
+	due = settle(&touch, now);
+	notes_touch_view(&touch, &x, &y, &scale);
+	CHECK(near(y, before_y - 120.0f, 1.0), "stayed %.2f from %.2f", (double)y, (double)before_y);
+	CHECK(touch.moving == 0, "moving %d", touch.moving);
+	CHECK(due == -1, "due %d", due);
 	notes_touch_close(&touch);
 }
 
@@ -399,6 +446,7 @@ main(void)
 	test_wheel();
 	test_wheel_zoom();
 	test_pad();
+	test_pad_lift_while_drawing();
 	test_fingers();
 
 	printf("%u checks, %d failures\n", checks, failures);
