@@ -6,11 +6,13 @@
  */
 
 /*
- * Checks the reading side of the SFTP backend (sftp.h) on the host: lists,
- * looks, links, opens, reads and space against the host's sshd on 127.0.0.1,
- * over a relay that delays every byte, against a server that stalls and
- * answers badly, giving calls up at each stage, and after the server is
- * killed.
+ * Checks the SFTP backend (sftp.h) on the host: lists, looks, links, opens,
+ * reads and space against the host's sshd on 127.0.0.1, over a relay that
+ * delays every byte, against a server that stalls and answers badly, giving
+ * calls up at each stage, and after the server is killed; then the changes, the
+ * checks of tests/remote-backend-check.c, a full and a read-only file system
+ * (where the host lets a user mount one), a write and a close the server does
+ * not answer.
  *
  *   remote-sftp-host-test DIRECTORY SCRIPTS
  *
@@ -23,6 +25,7 @@
 #include "userland/desktop/remotefiles/backends.h"
 #include "userland/desktop/remotefiles/sftp-connect.h"
 #include "userland/desktop/remotefiles/sftp.h"
+#include "tests/remote-backend-check.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -51,7 +54,7 @@
 #define BIG_SIZE	(20U * 1024U * 1024U)
 #define MANY		20000
 #define DELAY_MS	20
-#define SERVERS		5
+#define SERVERS		7
 
 /* One server process the test runs. */
 struct sshd {
@@ -70,7 +73,9 @@ static struct sshd servers[SERVERS] = {
 	{ "noext", 0, 0 },
 	{ "own", 0, 0 },
 	{ "fake", 0, 0 },
-	{ "kill", 0, 0 }
+	{ "kill", 0, 0 },
+	{ "full", 0, 0 },
+	{ "rofs", 0, 0 }
 };
 
 static void
@@ -329,6 +334,9 @@ sshd_stop(
 	server->pid = 0;
 }
 
+/* The sftp program a stall stopped, so that it is never left stopped. */
+static pid_t stalled_pid;
+
 /* Stops every server when the test is interrupted. */
 static void
 interrupted(
@@ -336,6 +344,8 @@ interrupted(
 {
 	int index;
 
+	if (stalled_pid > 0)
+		(void)kill(stalled_pid, SIGCONT);
 	for (index = 0; index < SERVERS; index++) {
 		if (servers[index].pid > 0)
 			(void)kill(-servers[index].pid, SIGKILL);
@@ -919,13 +929,6 @@ test_opens(
 	check_error(open_in(place, "nothing", &file, &info), ENOENT, "open what is not there");
 	check_error(open_in(place, "dead", &file, &info), ENOENT, "open a dangling link");
 	check(file == NULL, "nothing is open after a refusal");
-
-	begin(&call, 30000);
-	error = rf_sftp_backend.open_file(place, &call, "new", RF_OPEN_WRITE | RF_OPEN_NEW, 0644, &info, &file);
-	check_error(error, EOPNOTSUPP, "making a file is not offered");
-	begin(&call, 30000);
-	error = rf_sftp_backend.open_file(place, &call, "plain", RF_OPEN_WRITE, 0, &info, &file);
-	check_error(error, EOPNOTSUPP, "writing is not offered");
 
 	check_error(open_in(place, "lf", &file, &info), 0, "open through a link");
 	if (file != NULL) {
@@ -1762,6 +1765,509 @@ test_kill(
 	rf_sftp_backend.close(place);
 }
 
+/*
+ * The writing side: the checks of tests/remote-backend-check.c, the failures a
+ * plain answer is told apart into, a full and a read-only file system, a
+ * connection that ends in the middle of a write, and a close with every place
+ * among the requests taken.
+ */
+
+/* The process of the sftp program last started by a wrapper, 0 when there is none. */
+static pid_t
+server_sftp_pid(
+	const char *name)
+{
+	char path[PATH_SIZE];
+	char line[64];
+	char command[64];
+	FILE *file;
+	pid_t pid = 0;
+
+	path_in(path, scripts, "sftp-pids.%s", name);
+	file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+	while (fgets(line, sizeof(line), file) != NULL)
+		pid = (pid_t)atol(line);
+	(void)fclose(file);
+	if (pid <= 1)
+		return 0;
+	(void)parent_of(pid, command, sizeof(command));
+	if (strncmp(command, "sftp-server", 11) != 0)
+		return 0;
+	return pid;
+}
+
+struct contract {
+	const char *name;
+};
+
+static int
+contract_cut(
+	void *context)
+{
+	struct contract *contract = context;
+	pid_t pid = server_sftp_pid(contract->name);
+
+	if (pid == 0)
+		return ENOENT;
+	(void)kill(pid, SIGKILL);
+	sleep_ms(200);
+	return 0;
+}
+
+static int
+contract_stall(
+	void *context,
+	int on)
+{
+	struct contract *contract = context;
+
+	if (on != 0) {
+		stalled_pid = server_sftp_pid(contract->name);
+		if (stalled_pid == 0)
+			return ENOENT;
+		(void)kill(stalled_pid, SIGSTOP);
+		return 0;
+	}
+	if (stalled_pid != 0)
+		(void)kill(stalled_pid, SIGCONT);
+	stalled_pid = 0;
+	return 0;
+}
+
+static void
+test_contract(
+	struct sshd *server)
+{
+	struct contract contract;
+	struct rf_check check_made;
+	char folder[PATH_SIZE];
+	int found;
+	int64_t started;
+
+	started = now_ms();
+	path_in(folder, directory, "contract-%s", server->name);
+	(void)mkdir(folder, 0700);
+	home_make(server->port);
+	contract.name = server->name;
+	memset(&check_made, 0, sizeof(check_made));
+	check_made.backend = &rf_sftp_backend;
+	check_made.target.host = "127.0.0.1";
+	check_made.target.port = server->port;
+	check_made.target.user = user_name;
+	check_made.target.domain = "";
+	check_made.target.place = "";
+	check_made.target.folder = folder;
+	check_made.target.key_file = "";
+	check_made.cut = contract_cut;
+	check_made.stall = contract_stall;
+	check_made.context = &contract;
+	found = rf_backend_check(&check_made);
+	printf("remote-sftp: the contract on %s: %d failures, %lld ms\n", server->name, found, (long long)(now_ms() - started));
+	failures += found;
+}
+
+/* One call of a change, with a call of its own. */
+static int
+open_to(
+	struct rf_sftp_place *place,
+	const char *path,
+	unsigned flags,
+	struct rf_file **file,
+	struct rf_info *info)
+{
+	struct rf_call call;
+
+	begin(&call, 30000);
+	*file = NULL;
+	return rf_sftp_backend.open_file(place, &call, path, flags, 0644, info, file);
+}
+
+static int
+make_in(
+	struct rf_sftp_place *place,
+	const char *path)
+{
+	struct rf_call call;
+
+	begin(&call, 30000);
+	return rf_sftp_backend.make_folder(place, &call, path, 0755);
+}
+
+static int
+write_in(
+	struct rf_sftp_place *place,
+	struct rf_file *file,
+	uint64_t offset,
+	const void *bytes,
+	size_t size,
+	int *unsure)
+{
+	struct rf_call call;
+	int error;
+
+	begin(&call, 30000);
+	error = rf_sftp_backend.write(place, &call, file, offset, bytes, size);
+	if (unsure != NULL)
+		*unsure = call.unsure;
+	return error;
+}
+
+static int
+rename_in(
+	struct rf_sftp_place *place,
+	const char *from,
+	const char *to,
+	unsigned flags)
+{
+	struct rf_call call;
+
+	begin(&call, 30000);
+	return rf_sftp_backend.rename(place, &call, from, to, flags);
+}
+
+/* Reads a range of a file just changed and checks how much comes and where it ends. */
+static void
+size_check(
+	struct rf_sftp_place *place,
+	struct rf_file *file,
+	uint64_t offset,
+	uint64_t length,
+	uint64_t wanted,
+	uint64_t wanted_end,
+	const char *what)
+{
+	struct taking taking;
+	uint64_t end;
+	int error;
+
+	memset(&taking, 0, sizeof(taking));
+	error = read_in(place, file, &taking, offset, length, &end, 30000, NULL);
+	check_error(error, 0, what);
+	check(taking.broken == 0 && taking.received == wanted && end == wanted_end, what);
+	free(taking.bytes);
+}
+
+/* Times one at a time, the range of the protocol, and the reads after a write. */
+static void
+test_changes(
+	struct sshd *server,
+	int extensions)
+{
+	struct rf_sftp_place *place;
+	struct rf_file *file = NULL;
+	struct rf_info info;
+	struct rf_info looked;
+	struct rf_call call;
+	char folder[PATH_SIZE];
+	unsigned char bytes[200];
+	int error;
+
+	path_in(folder, directory, "changes-%s", server->name);
+	(void)mkdir(folder, 0700);
+	place = connect_to(server->port, folder);
+	if (place == NULL)
+		return;
+	memset(bytes, 'q', sizeof(bytes));
+	check_error(open_to(place, "t", RF_OPEN_WRITE | RF_OPEN_NEW, &file, &info), 0, "make t");
+	if (file == NULL) {
+		rf_sftp_backend.close(place);
+		return;
+	}
+	check_error(write_in(place, file, 0, bytes, 5, NULL), 0, "write t");
+	check_error(close_in(place, file, &info), 0, "close t");
+
+	/* One time given keeps the other. */
+	memset(&info, 0, sizeof(info));
+	info.accessed.tv_sec = 1111111111;
+	info.modified.tv_sec = 1222222222;
+	begin(&call, 30000);
+	check_error(rf_sftp_backend.set(place, &call, "t", RF_SET_ACCESSED | RF_SET_MODIFIED, &info), 0, "set both times");
+	info.modified.tv_sec = 1333333333;
+	begin(&call, 30000);
+	check_error(rf_sftp_backend.set(place, &call, "t", RF_SET_MODIFIED, &info), 0, "set the modification time alone");
+	check_error(look_in(place, "t", 0, &looked), 0, "look at the times");
+	check(looked.modified.tv_sec == 1333333333 && looked.accessed.tv_sec == 1111111111, "the other time is kept");
+
+	/* A time the protocol cannot carry. */
+	info.modified.tv_sec = -1;
+	begin(&call, 30000);
+	check_error(rf_sftp_backend.set(place, &call, "t", RF_SET_MODIFIED, &info), EINVAL, "a time before 1970");
+	info.modified.tv_sec = (time_t)0x100000000LL;
+	begin(&call, 30000);
+	check_error(rf_sftp_backend.set(place, &call, "t", RF_SET_MODIFIED, &info), EINVAL, "a time past 32 bits");
+	begin(&call, 30000);
+	check_error(rf_sftp_backend.set(place, &call, "t", 0, &info), 0, "nothing to set");
+
+	/* The handle knows the size it wrote and resized. */
+	check_error(open_to(place, "t", RF_OPEN_READ | RF_OPEN_WRITE, &file, &info), 0, "open t");
+	if (file != NULL) {
+		check_error(write_in(place, file, 100, bytes, 100, NULL), 0, "write past the end");
+		size_check(place, file, 150, 100, 50, 200, "read past the old size");
+		begin(&call, 30000);
+		check_error(rf_sftp_backend.resize(place, &call, file, 1000), 0, "grow t");
+		size_check(place, file, 900, 200, 100, 1000, "read in what the resize made");
+		check_error(close_in(place, file, &info), 0, "close t");
+		check(info.size == 1000, "the size at close");
+	}
+
+	/* An empty write sends nothing, and a range past the last offset cannot be. */
+	check_error(open_to(place, "t", RF_OPEN_WRITE, &file, &info), 0, "open t to write");
+	if (file != NULL) {
+		check_error(write_in(place, file, 0, bytes, 0, NULL), 0, "an empty write");
+		check_error(write_in(place, file, UINT64_MAX - 10U, bytes, 100, NULL), EFBIG, "a write past the last offset");
+		check_error(close_in(place, file, &info), 0, "close t");
+	}
+
+	/* Replacing needs the extension. */
+	check_error(open_to(place, "r", RF_OPEN_WRITE | RF_OPEN_NEW, &file, &info), 0, "make r");
+	if (file != NULL)
+		check_error(close_in(place, file, &info), 0, "close r");
+	error = rename_in(place, "r", "t", RF_RENAME_REPLACE);
+	check_error(error, extensions != 0 ? 0 : EOPNOTSUPP, "replace a name");
+	check_error(open_to(place, "t", RF_OPEN_WRITE | RF_OPEN_NEW, &file, &info), EEXIST, "a name that is taken");
+	check(file == NULL, "nothing is open after EEXIST");
+	rf_sftp_backend.close(place);
+}
+
+/* What a plain answer of the scripted server is told apart into. */
+static void
+test_write_broken(
+	unsigned port)
+{
+	struct rf_sftp_place *place;
+	struct rf_file *file = NULL;
+	struct rf_info info;
+	struct listing listing;
+	unsigned char bytes[100];
+	int unsure = 0;
+
+	place = connect_to(port, "/fake");
+	if (place == NULL)
+		return;
+	memset(bytes, 'w', sizeof(bytes));
+	check_error(open_to(place, "race-dir", RF_OPEN_WRITE, &file, &info), EISDIR, "a folder that took the file's place");
+	check_error(open_to(place, "plain-fail", RF_OPEN_WRITE, &file, &info), EIO, "a failure without statvfs stays EIO");
+	check(file == NULL, "nothing is open");
+	memset(&listing, 0, sizeof(listing));
+	check_error(list_in(place, "dir-short", &listing, 30000), EIO, "a reply with fewer names than it says");
+	listing_free(&listing);
+	check_error(open_to(place, "w-fail", RF_OPEN_WRITE, &file, &info), 0, "open the file whose writes fail");
+	if (file != NULL) {
+		check_error(write_in(place, file, 0, bytes, sizeof(bytes), &unsure), EIO, "a WRITE that fails");
+		check(unsure == 0, "an answered failure is sure");
+		check_error(close_in(place, file, &info), 0, "close it");
+	}
+	fake_all_closed("the writes");
+	check_error(open_to(place, "w-cut", RF_OPEN_WRITE, &file, &info), 0, "open the file whose server leaves");
+	if (file != NULL) {
+		check_error(write_in(place, file, 0, bytes, sizeof(bytes), &unsure), ENOTCONN, "the server leaves on a write");
+		check(unsure != 0, "a write nobody answered is unsure");
+		check_error(write_in(place, file, 0, bytes, sizeof(bytes), &unsure), ENOTCONN, "a write after it");
+		check(unsure == 0, "a write never sent is sure");
+		check_error(close_in(place, file, &info), ENOTCONN, "close after it");
+	}
+	rf_sftp_backend.close(place);
+}
+
+/* A full or a read-only file system, on a server that runs where a small one is mounted. */
+static void
+test_full(
+	struct sshd *server)
+{
+	struct rf_sftp_place *place;
+	struct rf_file *file = NULL;
+	struct rf_info info;
+	char folder[PATH_SIZE];
+	char name[32];
+	unsigned char *bytes;
+	int error = 0;
+	int index;
+
+	path_in(folder, directory, "%s", server->name);
+	place = connect_to(server->port, folder);
+	if (place == NULL)
+		return;
+
+	/* No file left: folders until the file system has no more. */
+	for (index = 0; index < 100; index++) {
+		(void)snprintf(name, sizeof(name), "d%d", index);
+		error = make_in(place, name);
+		if (error != 0)
+			break;
+	}
+	check_error(error, ENOSPC, "a folder where no file is left");
+	for (index = index - 1; index >= 0; index--) {
+		struct rf_call call;
+
+		(void)snprintf(name, sizeof(name), "d%d", index);
+		begin(&call, 30000);
+		check_error(rf_sftp_backend.remove_folder(place, &call, name), 0, "remove it again");
+	}
+
+	/* No block left. */
+	bytes = calloc(1, 1U << 20);
+	check_error(open_to(place, "big", RF_OPEN_WRITE | RF_OPEN_NEW, &file, &info), 0, "make big");
+	if (file != NULL) {
+		check_error(write_in(place, file, 0, bytes, 1U << 20, NULL), ENOSPC, "a write where no block is left");
+		(void)close_in(place, file, &info);
+	}
+	free(bytes);
+	rf_sftp_backend.close(place);
+}
+
+static void
+test_read_only(
+	struct sshd *server)
+{
+	struct rf_sftp_place *place;
+	struct rf_file *file = NULL;
+	struct rf_info info;
+	struct rf_call call;
+	char folder[PATH_SIZE];
+
+	path_in(folder, directory, "%s", server->name);
+	place = connect_to(server->port, folder);
+	if (place == NULL)
+		return;
+	check_error(open_to(place, "new", RF_OPEN_WRITE | RF_OPEN_NEW, &file, &info), EROFS, "a new file, read only");
+	check_error(open_to(place, "f", RF_OPEN_WRITE, &file, &info), EROFS, "a write open, read only");
+	check_error(make_in(place, "made"), EROFS, "a folder, read only");
+	check_error(rename_in(place, "f", "g", 0), EROFS, "a rename, read only");
+	begin(&call, 30000);
+	check_error(rf_sftp_backend.remove_file(place, &call, "f"), EIO, "a removal, read only");
+	rf_sftp_backend.close(place);
+}
+
+/* A write under way when the server ends. */
+struct writer {
+	struct rf_sftp_place *place;
+	struct rf_file *file;
+	unsigned char *bytes;
+	size_t size;
+	int error;
+	int unsure;
+};
+
+static void *
+writer_thread(
+	void *argument)
+{
+	struct writer *writer = argument;
+
+	writer->error = write_in(writer->place, writer->file, 0, writer->bytes, writer->size, &writer->unsure);
+	return NULL;
+}
+
+static void
+test_write_cut(
+	struct sshd *server)
+{
+	static struct relay relay;
+	struct rf_sftp_place *place;
+	struct rf_info info;
+	struct writer writer;
+	pthread_t thread;
+	char folder[PATH_SIZE];
+	pid_t pid;
+
+	relay_start(&relay, server->port);
+	path_in(folder, directory, "write-cut");
+	(void)mkdir(folder, 0700);
+	place = connect_to(relay.port, folder);
+	if (place == NULL)
+		return;
+	memset(&writer, 0, sizeof(writer));
+	writer.place = place;
+	writer.size = BIG_SIZE;
+	writer.bytes = calloc(1, writer.size);
+	check_error(open_to(place, "big", RF_OPEN_WRITE | RF_OPEN_NEW, &writer.file, &info), 0, "make the file of the cut");
+	if (writer.file != NULL) {
+		(void)pthread_create(&thread, NULL, writer_thread, &writer);
+		sleep_ms(300);
+		pid = server_sftp_pid(server->name);
+		check(pid != 0, "the server of the cut is found");
+		if (pid != 0)
+			(void)kill(pid, SIGKILL);
+		(void)pthread_join(thread, NULL);
+		check_error(writer.error, ENOTCONN, "a write when the server ends");
+		check(writer.unsure != 0, "and it is unsure");
+		check_error(close_in(place, writer.file, &info), ENOTCONN, "close after it");
+	}
+	free(writer.bytes);
+	rf_sftp_backend.close(place);
+}
+
+/* A thread that only looks, until it is answered. */
+struct looker {
+	struct rf_sftp_place *place;
+	int error;
+};
+
+static void *
+looker_thread(
+	void *argument)
+{
+	struct looker *looker = argument;
+	struct rf_info info;
+
+	looker->error = look_in(looker->place, "t", 0, &info);
+	return NULL;
+}
+
+/* A written file whose close finds every place among the requests taken. */
+static void
+test_close_full(
+	struct sshd *server)
+{
+	struct rf_sftp_place *place;
+	struct rf_file *file = NULL;
+	struct rf_info info;
+	struct rf_call call;
+	struct looker lookers[72];
+	pthread_t threads[72];
+	char folder[PATH_SIZE];
+	pid_t pid;
+	int64_t started;
+	int index;
+	int error;
+
+	path_in(folder, directory, "close-full");
+	(void)mkdir(folder, 0700);
+	place = connect_to(server->port, folder);
+	if (place == NULL)
+		return;
+	check_error(open_to(place, "t", RF_OPEN_WRITE | RF_OPEN_NEW, &file, &info), 0, "make the file to close");
+	pid = server_sftp_pid(server->name);
+	check(pid != 0, "the server is found");
+	if (file == NULL || pid == 0) {
+		rf_sftp_backend.close(place);
+		return;
+	}
+	stalled_pid = pid;
+	(void)kill(pid, SIGSTOP);
+	for (index = 0; index < 72; index++) {
+		lookers[index].place = place;
+		lookers[index].error = -1;
+		(void)pthread_create(&threads[index], NULL, looker_thread, &lookers[index]);
+	}
+	sleep_ms(500);
+	rf_call_begin(&call, NULL, 200, 0);
+	started = now_ms();
+	error = rf_sftp_backend.close_file(place, &call, file, &info);
+	printf("remote-sftp: the close with no place left answered in %lld ms\n", (long long)(now_ms() - started));
+	check_error(error, ETIMEDOUT, "a close that cannot be sent");
+	check(call.unsure != 0, "and the written file is unsure");
+	(void)kill(pid, SIGCONT);
+	stalled_pid = 0;
+	for (index = 0; index < 72; index++) {
+		(void)pthread_join(threads[index], NULL);
+		check_error(lookers[index].error, 0, "a look after the stall");
+	}
+	rf_sftp_backend.close(place);
+}
+
 int
 main(
 	int argc,
@@ -1772,6 +2278,7 @@ main(
 	struct rf_sftp_place *place;
 	FILE *file;
 	size_t length;
+	int small;
 	int index;
 
 	if (argc != 3) {
@@ -1796,7 +2303,11 @@ main(
 		host_key[--length] = '\0';
 
 	make_files();
-	for (index = 0; index < SERVERS; index++)
+	small = 0;
+	path_in(path, scripts, "sftp-full");
+	if (access(path, X_OK) == 0)
+		small = 1;
+	for (index = 0; index < (small != 0 ? SERVERS : SERVERS - 2); index++)
 		sshd_start(&servers[index]);
 
 	test_matrix(&servers[0], 1, "openssh");
@@ -1808,8 +2319,21 @@ main(
 		test_broken(place);
 		rf_sftp_backend.close(place);
 	}
+	test_write_broken(servers[3].port);
 	test_cut(servers[3].port);
 	test_leak(&servers[2]);
+	test_changes(&servers[0], 1);
+	test_changes(&servers[1], 0);
+	test_contract(&servers[0]);
+	test_contract(&servers[1]);
+	test_write_cut(&servers[0]);
+	test_close_full(&servers[0]);
+	if (small != 0) {
+		test_full(&servers[5]);
+		test_read_only(&servers[6]);
+	} else {
+		printf("remote-sftp: full and read-only file systems not run (no user namespaces)\n");
+	}
 	test_kill(&servers[4]);
 
 	for (index = 0; index < SERVERS; index++)

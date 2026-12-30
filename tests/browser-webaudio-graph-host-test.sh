@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks the Web Audio graph (webaudio/graph.c, webaudio/bus.c) linked alone
+# Checks the Web Audio graph (webaudio/graph.c, webaudio/bus.c,
+# webaudio/param.c) linked alone
 # with the engine's threads over POSIX: under ASan and UBSan, and the two
 # thread check under TSan.
 # Last line: browser-webaudio-graph-host-test: PASS or FAIL.
@@ -16,7 +17,7 @@ cc=${CC:-gcc}
 library=userland/desktop/libbrowser
 includes="-I. -Iapps/keiland/include -I$library"
 cflags="-std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
-support="$library/base/thread.c userland/tests/browser-threads/threads-posix.c tests/browser-webaudio-graph-host-test.c"
+support="$library/base/thread.c $library/base/once.c userland/tests/browser-threads/threads-posix.c tests/browser-webaudio-graph-host-test.c"
 failed=0
 
 # The graph's own allocations go through the test's, which can refuse them.
@@ -35,12 +36,12 @@ build() {
 	sanitize=$1
 	dir=$work/$2
 	mkdir -p "$dir" || return 1
-	for part in graph bus; do
+	for part in graph bus param source oscillator; do
 		"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
 		    -c "$library/webaudio/$part.c" -o "$dir/$part.o" || return 1
 	done
 	"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes \
-	    "$dir/graph.o" "$dir/bus.o" $support -lm -lpthread -o "$work/test-$2"
+	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" "$dir/source.o" "$dir/oscillator.o" $support -lm -lpthread -o "$work/test-$2"
 }
 
 run() {

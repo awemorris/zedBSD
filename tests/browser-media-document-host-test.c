@@ -20,7 +20,7 @@
  * Run by tests/browser-media-document-host-test.sh, which serves the pictures
  * on 127.0.0.1:PORT, builds the engine and links this program with its
  * objects, and checks in the server's log that nothing refused was asked for.
- * DIRECTORY holds the bytes served (red.png, tone.wav, clip.mp4).  Prints one
+ * DIRECTORY holds the bytes served (red.png, tone.wav, tone.flac, clip.mp4).  Prints one
  * line per failed check and a summary.
  */
 
@@ -87,6 +87,7 @@ static void test_empty_view(const char *path);
 static void test_unplayable(void);
 static void test_local_sound(void);
 static void test_media_view(const char *name, int red);
+static void test_flac_sound(void);
 
 int
 main(
@@ -133,7 +134,9 @@ main(
 	test_empty_view("empty-post.html");
 	test_unplayable();
 	test_local_sound();
+	test_flac_sound();
 	test_media_view("view.wav", 0);
+	test_media_view("view.flac", 0);
 	test_media_view("view.mp4", 1);
 
 	/* The summary. */
@@ -869,6 +872,24 @@ test_local_sound(void)
 	check(page->given.length == 0, "a local sound is not read into the page", path);
 	answer = pump_until_known(page);
 	check(answer[0] >= '1' && strstr(answer, " 0 hidden") != NULL, "a local sound plays", answer);
+	page_destroy(page);
+}
+
+/* A FLAC sound plays from the response, with its length. */
+static void
+test_flac_sound(void)
+{
+	struct page *page;
+	char location[256];
+	const char *answer;
+	size_t length;
+
+	length = read_media("tone.flac");
+	snprintf(location, sizeof(location), "http://127.0.0.1:%s/kept.flac", port);
+	page = open_media(location, "audio/flac", media_bytes, length, NULL);
+	answer = pump_until_known(page);
+	check(answer[0] >= '1' && strstr(answer, " 0 hidden") != NULL, "a FLAC sound plays from the response", answer);
+	expect(page, "document.title = document.querySelector('video').duration > 0.5 ? 'long' : 'short'", "long", "the FLAC sound has its length");
 	page_destroy(page);
 }
 

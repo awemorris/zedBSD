@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds and runs tests/remote-sftp-host-test.c: the reading side of the SFTP
-# backend of Remote Files (userland/desktop/remotefiles/sftp.c) against servers
+# Builds and runs tests/remote-sftp-host-test.c: the SFTP backend of Remote
+# Files (userland/desktop/remotefiles/sftp.c and sftp-write.c) against servers
 # on 127.0.0.1, all of them the host's /usr/sbin/sshd with keys made for the
 # test: with OpenSSH's sftp-server, with that server refusing its extensions,
 # with zedBSD's own sftp-server, and with a scripted server that stalls and
@@ -80,6 +80,19 @@ wrapper noext "$SERVER -P posix-rename,statvfs,fsync,limits"
 wrapper own "$OUT/sftp-server"
 wrapper kill "$SERVER"
 
+# A server with a small file system mounted over its folder, and one with a
+# read-only one, where the host lets a user mount in a namespace of its own.
+mkdir -p "$OUT/probe"
+if unshare -Urm mount -t tmpfs -o size=64k tmpfs "$OUT/probe" 2>/dev/null; then
+	for variant in asan tsan; do
+		mkdir -p "$OUT/run-$variant/full" "$OUT/run-$variant/rofs"
+	done
+	# The folder is chosen by the run's directory, told in FOLDERS.
+	printf '#!/bin/sh\necho $$ >> %s/sftp-pids.full\nexec unshare -Urm sh -c '"'"'mount -t tmpfs -o size=64k,nr_inodes=16 tmpfs "$(cat %s/folders)/full" && exec %s'"'"'\n' "$OUT" "$OUT" "$SERVER" > "$OUT/sftp-full"
+	printf '#!/bin/sh\necho $$ >> %s/sftp-pids.rofs\nexec unshare -Urm sh -c '"'"'folder="$(cat %s/folders)/rofs"; mount -t tmpfs -o size=64k tmpfs "$folder" && echo x > "$folder/f" && mount --options-mode ignore -o remount,ro "$folder" && exec %s'"'"'\n' "$OUT" "$OUT" "$SERVER" > "$OUT/sftp-rofs"
+	chmod 700 "$OUT/sftp-full" "$OUT/sftp-rofs"
+fi
+
 # The scripted server: what it answers is chosen by the name asked for.
 cat > "$OUT/fake.py" <<'PY'
 import os, struct, sys, time
@@ -146,7 +159,9 @@ while True:
         names(number, [(text, 0o40755)])
     elif kind in (7, 17):  # LSTAT, STAT
         link = kind == 7
-        if name in ("fake", "") or name.startswith("dir-") or name in ("names", "stall-opendir", "stall-readdir"):
+        if name == "race-dir":
+            send(105, struct.pack(">I", number) + attributes(0, 0o40755 if link else 0o100644))
+        elif name in ("fake", "") or name.startswith("dir-") or name in ("names", "stall-opendir", "stall-readdir"):
             send(105, struct.pack(">I", number) + attributes(0, 0o40755))
         elif name == "err-utf8":
             status(number, 4, b"bad \xff\x01 \xc3\xa9 end")
@@ -167,7 +182,7 @@ while True:
         else:
             send(105, struct.pack(">I", number) + attributes(SIZE, 0o100644))
     elif kind in (3, 11):  # OPEN, OPENDIR
-        if name == "notdir":
+        if name in ("notdir", "race-dir", "plain-fail"):
             status(number, 4)
             continue
         if (kind == 3 and name == "stall-open") or (kind == 11 and name == "stall-opendir"):
@@ -177,6 +192,11 @@ while True:
         handles[handle] = name
         note("open " + handle.decode())
         send(102, struct.pack(">I", number) + string(handle))
+    elif kind == 6:  # WRITE
+        name = handles.get(text, "")
+        if name == "w-cut":
+            sys.exit(0)
+        status(number, 4 if name == "w-fail" else 0, b"cannot write")
     elif kind == 4:  # CLOSE
         note("close " + text.decode())
         handles.pop(text, None)
@@ -189,6 +209,9 @@ while True:
             status(number, 3, b"no more for you")
         elif listed.get(text):
             status(number, 1)
+        elif name == "dir-short":
+            listed[text] = True
+            send(104, struct.pack(">II", number, 3) + string(b"one") + string(b"one") + attributes(1, 0o100644))
         else:
             listed[text] = True
             names(number, [(b".", 0o40755), (b"..", 0o40755), (b"", 0o100644), (b"a/b", 0o100644), (b"ok", 0o100644)])
@@ -235,7 +258,8 @@ build_test() {
 	sanitize=$2
 	compile "$variant" "$SSH_FLAGS $sanitize" $client_modules
 	compile "$variant" "$RF_FLAGS $sanitize -DRF_SFTP_GLOBAL_CONFIG=\"$OUT/global_ssh_config\"" \
-		"$RF/link.c" "$RF/call.c" "$RF/sftp-session.c" "$RF/sftp-connect.c" "$RF/sftp-request.c" "$RF/sftp.c" "$RF/backends.c" "$ROOT/tests/remote-sftp-host-test.c"
+		"$RF/link.c" "$RF/call.c" "$RF/sftp-session.c" "$RF/sftp-connect.c" "$RF/sftp-request.c" "$RF/sftp.c" "$RF/sftp-write.c" "$RF/backends.c" \
+		"$ROOT/tests/remote-backend-check.c" "$ROOT/tests/remote-sftp-host-test.c"
 	# shellcheck disable=SC2086
 	"$CC" $sanitize -pthread "$OUT/$variant"/*.o -lcrypto -o "$OUT/test-$variant"
 }
@@ -250,6 +274,7 @@ for variant in asan tsan; do
 	done
 	chmod 600 "$OUT/run-$variant/hostkey" "$OUT/run-$variant/userkey"
 	: > "$OUT/fake.log"
+	echo "$OUT/run-$variant" > "$OUT/folders"
 	TSAN_OPTIONS=halt_on_error=1 timeout 900 "$OUT/test-$variant" "$OUT/run-$variant" "$OUT" > "$OUT/$variant.log" 2>&1 || failed=$((failed + 1))
 	cat "$OUT/$variant.log"
 done

@@ -135,7 +135,7 @@ list() {
 }
 
 # The sources the changes are in are compiled with every warning an error, the others as they are.
-strict="$U/music/library.c $U/music/tags.c $U/music/tags-id3.c $U/libbrowser/base/media-type.c tests/music-formats-host-test.c
+strict="$U/music/library.c $U/music/tags.c $U/music/tags-id3.c $U/music/tags-flac.c $U/libbrowser/base/media-type.c tests/music-formats-host-test.c
     $U/libmedia/audio/sound.c $U/libmedia/pcm/pcm.c $(ls $U/mediafile/*.c)"
 others=
 for file in $(list $U/libmedia/sources.mk LIBMEDIA_SOURCES) $U/libmedia/media-os-posix.c; do
