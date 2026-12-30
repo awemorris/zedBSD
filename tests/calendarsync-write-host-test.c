@@ -88,7 +88,7 @@ struct spec {
 	const char *rule;
 	int alarm;		/* minutes; -1000: none */
 	const char *of;		/* the key a copy was made from */
-	const char *extra;	/* "dates" or "gone" added to the change */
+	const char *extra;	/* "dates" added to the change */
 };
 
 /* The record the queue holds of one change, when it still does. */
@@ -1269,7 +1269,6 @@ test_refusals(void)
 		const char *word;
 	} cases[] = {
 		{ "AAMkMain", "FREQ=DAILY", "dates", -1000, 0, "rule" },
-		{ "AAMkMain", "FREQ=DAILY", "gone", -1000, 0, "rule" },
 		{ "AAMkMain", "FREQ=HOURLY", NULL, -1000, 0, "rule" },
 		{ "AAMkMain", NULL, NULL, -10, 0, "refused" },
 		{ "AAMkMain", NULL, NULL, -1000, 1, "refused" },

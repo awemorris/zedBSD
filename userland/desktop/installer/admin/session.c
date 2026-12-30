@@ -139,6 +139,9 @@
 /* How often an unmount that is refused for the moment is tried, half a second apart. */
 #define SESSION_UNMOUNT_TRIES	6U
 
+/* How often the trial of the swap file is made while the kernel refuses it, a second apart. */
+#define SESSION_SWAPON_TRIES	3U
+
 /* The steps of an installation. */
 #define SESSION_STEPS		11U
 
@@ -3143,10 +3146,12 @@ session_install_swapfile(
 	struct session_installation *installation)
 {
 	char *argument[3];
+	struct timespec pause;
 	uint8_t *zero;
 	uint64_t written;
 	size_t piece;
 	ssize_t count;
+	unsigned tries;
 	int status;
 	int ended;
 	int fd;
@@ -3215,9 +3220,24 @@ session_install_swapfile(
 	if (status != 0)
 		return EIO;
 
-	/* The trial: a file the kernel does not take is no swap file. */
+	/*
+	 * The trial: a file the kernel does not take is no swap file.  The
+	 * kernel can be busy with another swap for a moment, so a refusal is
+	 * tried again before the system is left without one.
+	 */
 	argument[0] = SESSION_SWAPON;
-	error = session_run(argument, NULL, NULL, 0, SESSION_SWAP_SECONDS, &status);
+	pause.tv_sec = 1;
+	pause.tv_nsec = 0;
+	for (tries = 1;; tries++) {
+		error = session_run(argument, NULL, NULL, 0, SESSION_SWAP_SECONDS, &status);
+		if (error != 0 || status == 0)
+			break;
+		if (tries >= SESSION_SWAPON_TRIES)
+			break;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* A trial that did not end may still have the file in use. */
 	if (error == ETIMEDOUT)
 		return ETIMEDOUT;
 	if (error != 0 || status != 0) {

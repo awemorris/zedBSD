@@ -282,6 +282,23 @@ extern const unsigned short pdf_encoding_mac_roman[256];
 extern const struct pdf_glyph_name pdf_glyph_names[];
 extern const size_t pdf_glyph_names_count;
 
+/* The national codings of CJK text (cjk.c). */
+enum pdf_cjk_coding {
+	PDF_CJK_SHIFT_JIS,
+	PDF_CJK_EUC_JP,
+	PDF_CJK_JIS,
+	PDF_CJK_GBK,
+	PDF_CJK_BIG5,
+	PDF_CJK_UHC
+};
+
+/*
+ * Reads one character of a national coding: *used is the bytes it took (1 to
+ * 4, never more than length), *character what it stands for, 0 for bytes
+ * that stand for nothing.  length is at least one.
+ */
+void pdf_cjk_decode(enum pdf_cjk_coding coding, const unsigned char *bytes, size_t length, size_t *used, uint32_t *character);
+
 /*
  * A font of a document, and a document's fonts (font.c).
  *

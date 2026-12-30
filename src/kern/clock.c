@@ -23,9 +23,10 @@
  *
  * The realtime clock is the monotonic time plus an offset seeded from the
  * RTC and adjusted by clock_settime(); the offset is published through a
- * sequence lock so that readers never see a torn value.  The remaining
- * functions are the timespec arithmetic shared by the timer and sleep
- * paths.
+ * sequence lock so that readers never see a torn value.  Where a driver
+ * can set the machine's own clock, clock_settime() sets it too.  The
+ * remaining functions are the timespec arithmetic shared by the timer and
+ * sleep paths.
  */
 
 #include "kern/random.h"
@@ -39,6 +40,7 @@
 #include "kern/usync.h"
 #include "kern/waitq.h"
 #include "kern/lock.h"
+#include "kern/klog.h"
 #include "kern/panic.h"
 
 #include <uapi/errno.h>
@@ -112,12 +114,25 @@ static int realtime_synchronized;
 static volatile unsigned realtime_sequence;
 static atomic_uint_t realtime_writer;
 
+/*
+ * Held while the RTC's registers are used after boot, so a read and a write
+ * of them never mix.  Made by kern_clock_init().
+ */
+static struct spinlock rtc_lock;
+
+/*
+ * The function that sets the RTC, or NULL where no driver can.  Set once
+ * during boot, with release, and never changed after.
+ */
+static kern_clock_rtc_write_fn rtc_writer;
+
 static void tick_cpu0(void);
 static unsigned tick_far(uint64_t now, uint64_t next);
 static bool counter_elapsed(uint64_t *elapsed, uint64_t *frequency);
 static uint64_t global_next_swap(uint64_t value);
 static void realtime_write_begin(void);
 static void realtime_write_end(void);
+static void rtc_store(void);
 static uint64_t scale_floor(uint64_t value, uint64_t multiplier, uint64_t divisor);
 static uint64_t scale_ceil(uint64_t value, uint64_t multiplier, uint64_t divisor);
 
@@ -141,6 +156,7 @@ kern_clock_init(
 	realtime_offset.tv_nsec = 0;
 	atomic_raw_store_release((volatile unsigned *)&realtime_synchronized, 0);
 	process_timer_init();
+	spin_init(&rtc_lock, LOCK_RANK_DEVICE, "rtc");
 
 	/* Adopts the RTC time when the platform can read it. */
 	if (hal_rtc_read_epoch_time(&seconds)) {
@@ -1072,7 +1088,9 @@ kern_clock_getres(
  * Sets the realtime clock.
  *
  * Only the superuser may set it.  The new offset is published under the
- * sequence lock and marks the clock synchronized.
+ * sequence lock and marks the clock synchronized.  The RTC is then set to
+ * the new time where a driver can; its failure is logged and does not fail
+ * the call.
  */
 int
 kern_clock_settime(
@@ -1116,10 +1134,14 @@ kern_clock_settime(
 		atomic_raw_store_release((volatile unsigned *)&realtime_synchronized, 1);
 	realtime_write_end();
 
-	/* Wakes absolute-time waiters, and has CPU 0 look at its realtime timers again, after a successful change. */
+	/*
+	 * After a successful change, wakes absolute-time waiters, has CPU 0
+	 * look at its realtime timers again, and sets the RTC to the new time.
+	 */
 	if (error == 0) {
 		usync_realtime_changed();
 		kern_clock_timer_armed(0U);
+		rtc_store();
 	}
 
 	/* Reports why the change failed. */
@@ -1128,6 +1150,42 @@ kern_clock_settime(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Names the function that sets the RTC.
+ *
+ * clock_settime() calls it from then on.  Called once, during boot.
+ */
+void
+kern_clock_set_rtc_writer(
+	kern_clock_rtc_write_fn write)
+{
+	/* Publishes the function for every CPU that sets the clock. */
+	__atomic_store_n(&rtc_writer, write, __ATOMIC_RELEASE);
+}
+
+/*
+ * Reads the RTC as whole seconds since the epoch.
+ *
+ * No CPU sets it meanwhile.  Reports false when it cannot be read.
+ */
+bool
+kern_clock_read_rtc(
+	uint64_t *unix_seconds)
+{
+	unsigned long irq;
+	bool read;
+
+	/* Reads the registers while no writer is at them. */
+	irq = spin_lock_irqsave(&rtc_lock);
+
+	read = hal_rtc_read_epoch_time(unix_seconds);
+
+	spin_unlock_irqrestore(&rtc_lock, irq);
+
+	/* Whether the RTC gave a time. */
+	return read;
 }
 
 /*
@@ -1400,6 +1458,50 @@ realtime_write_end(
 	/* Marks the offset as stable again and releases the writer. */
 	(void)atomic_raw_fetch_add_relaxed(&realtime_sequence, 1U);
 	atomic_store_release(&realtime_writer, 0);
+}
+
+/*
+ * Sets the RTC to the realtime clock's time, rounded to the nearest second,
+ * where a driver can.
+ */
+static void
+rtc_store(
+	void)
+{
+	kern_clock_rtc_write_fn write;
+	time_t seconds;
+	long nanoseconds;
+	unsigned long irq;
+	int error;
+
+	/* A machine with no function to set the RTC keeps it as it is. */
+	write = __atomic_load_n(&rtc_writer, __ATOMIC_ACQUIRE);
+	if (write == NULL)
+		return;
+
+	/*
+	 * The time is read before the lock.  The realtime sequence lock's
+	 * writer leaves interrupts on, so waiting for it with them off could
+	 * spin forever on a writer this CPU interrupted.
+	 */
+	clock_realtime(&seconds, &nanoseconds);
+	if (nanoseconds >= (long)(KERN_NSEC_PER_SEC / 2U))
+		seconds++;
+
+	/* Sets the RTC while nothing else uses its registers; it has no time before the epoch. */
+	if (seconds < 0) {
+		error = ERANGE;
+	} else {
+		irq = spin_lock_irqsave(&rtc_lock);
+
+		error = write((uint64_t)seconds);
+
+		spin_unlock_irqrestore(&rtc_lock, irq);
+	}
+
+	/* The kernel's clock is set all the same, so the failure is only logged. */
+	if (error != 0)
+		kern_logf("clock: the machine's clock could not be set (error %d)\n", error);
 }
 
 /*

@@ -348,8 +348,9 @@ The `settings` step:
 - writes `/etc/keiland/autologin` (the name, or empty) and sets `hostname` in
   `/etc/rc.conf`;
 - without a swap partition, writes a zero-filled `/swapfile` of
-  min(memory, 2 GiB - 4 KiB), formats it with `mkswap`, and tries `swapon` and
-  `swapoff` on it with a 30-second limit. When the kernel accepts it,
+  min(memory, 2 GiB - 4 KiB), formats it with `mkswap`, and tries `swapon` (three
+  times at most while it is refused) and `swapoff` on it with a 30-second limit.
+  When the kernel accepts it,
   `/etc/fstab` gets `/swapfile none swap sw 0 0`; otherwise the file is removed
   and the system has no swap (`STATE swap none`). If `swapoff` fails, the
   installation stops, because the running system is using the target;

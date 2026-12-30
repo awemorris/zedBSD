@@ -123,6 +123,14 @@ report "tar -x: files too large" "2: 24" \
     "$( (trap '' XFSZ; ulimit -f 8; ulimit -n 20; run "$TAR" -x -f many.tar -C short >/dev/null
 	echo "$status: $(grep -c ': File too large$' err)"))"
 report "tar -x: the file after them" "z z" "$(cd short && echo * $(cat z))"
+mkdir -p over
+echo old >over/1
+report "tar -x: a file too large leaves the one that was there" "1 z old" \
+    "$( (trap '' XFSZ; ulimit -f 8; run "$TAR" -x -f many.tar -C over 1 z >/dev/null)
+	cd over && echo * $(cat 1))"
+report "tar -x: over a file, and over a link without following it" "0: z x old" \
+    "$(mkdir -p onto/d && echo old >onto/z && echo old >onto/target && ln -s ../target onto/d/x &&
+	run "$TAR" -x -f all.tar -C onto d z)$(cd onto && echo $(cat z d/x target))"
 if [ -c /dev/full ]; then
 	status=0
 	"$TAR" -x -O -f all.tar big >/dev/full 2>err || status=$?

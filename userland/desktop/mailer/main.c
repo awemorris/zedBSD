@@ -210,6 +210,14 @@ struct ml_window {
 	 */
 	char arrived[33];
 	int listed_known;
+
+	/*
+	 * The system's online accounts, for the rows of the page of a new
+	 * account: the connection, made when the page first shows, and whether
+	 * it was tried.
+	 */
+	struct ml_offers_link *offers_link;
+	int offers_tried;
 };
 
 /* The window's menu. */
@@ -293,6 +301,8 @@ static void ml_list_news(struct ml_window *mailer, char (*ids)[33], size_t count
 static void ml_shown_news(struct ml_window *mailer, struct ml_shown *shown);
 static void ml_arrived_find(struct ml_window *mailer, char (*ids)[33], size_t count);
 static void ml_arrived_show(struct ml_window *mailer);
+static void ml_offers_begin(struct ml_window *mailer);
+static void ml_offers_news(struct ml_window *mailer);
 static void ml_body_news(struct ml_window *mailer, const char *key, struct mr_body *body);
 static void ml_body_show(struct ml_window *mailer, const char *key);
 static void ml_body_wanted(struct ml_window *mailer, const struct ml_request *request);
@@ -441,6 +451,8 @@ main(
 	ml_feed_close(mailer.feed);
 	mailer.feed = NULL;
 	ml_sync_stop(mailer.sync);
+	ml_offers_close(mailer.offers_link);
+	mailer.offers_link = NULL;
 	if (mailer.chooser != NULL)
 		kl_file_chooser_destroy(mailer.chooser);
 	if (mailer.settings != NULL)
@@ -600,6 +612,12 @@ ml_loop(
 				continue;
 			}
 
+			/* The online accounts answered. */
+			if (event.kind == KL_APP_POST && event.code == ML_POST_OFFERS) {
+				ml_offers_news(mailer);
+				continue;
+			}
+
 			/* Another window's event is not this one's. */
 			if (event.kind != KL_APP_WINDOW || event.window != mailer->window)
 				continue;
@@ -683,6 +701,9 @@ ml_loop(
 		/* The status line as the selected account and the passwords now ask. */
 		ml_status_show(mailer);
 
+		/* The page of a new account asks the system which services it can add. */
+		ml_offers_begin(mailer);
+
 		/* A frame. */
 		ml_draw(mailer, now);
 
@@ -758,6 +779,12 @@ ml_add_service(
 {
 	const char *word;
 	int error;
+
+	/* An account of it already signed in with its mail off is turned on there. */
+	if (service <= KL_ONLINE_SERVICE_APPLE && mailer->view.offers.off[service][0] != '\0') {
+		(void)ml_settings_open(mailer, NULL);
+		return;
+	}
 
 	/* The word Settings takes for the service. */
 	switch (service) {
@@ -1354,6 +1381,55 @@ ml_feed_start(
 	mailer->view.adding = 0;
 	mailer->view.looking = 1;
 	mailer->look_until = kl_clock_us() + ML_LOOK_US;
+}
+
+/*
+ * Connects to the online accounts when the page of a new account first
+ * shows; a system without them offers IMAP alone, and any other failure
+ * leaves the page as before an answer.
+ */
+static void
+ml_offers_begin(
+	struct ml_window *mailer)
+{
+	int shown;
+	int error;
+
+	/* Once, and only when the page shows. */
+	if (mailer->offers_tried)
+		return;
+	shown = ml_view_services_shown(&mailer->view);
+	if (!shown)
+		return;
+	mailer->offers_tried = 1;
+
+	/* The connection and the list. */
+	error = ml_offers_open(mailer->app, &mailer->offers_link);
+	if (error == ENOTSUP) {
+		mailer->view.offers.known = 1;
+		mailer->view.offers.services = 0U;
+		mailer->dirty = 1;
+		return;
+	}
+	if (error != 0)
+		ml_log("OFFERS failed error=%d", error);
+}
+
+/* Takes the online accounts' answers into the page. */
+static void
+ml_offers_news(
+	struct ml_window *mailer)
+{
+	int changed;
+
+	/* None without a connection. */
+	if (mailer->offers_link == NULL)
+		return;
+
+	/* Drawn again when the rows may be others. */
+	changed = ml_offers_take(mailer->offers_link, &mailer->view.offers);
+	if (changed)
+		mailer->dirty = 1;
 }
 
 /* Tells the window the feed has news; on the feed's thread. */
