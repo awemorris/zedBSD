@@ -17,7 +17,7 @@
  * test so that the modules made are read as a driver reads them.
  *
  * usage: glsl-webgl-host-test [DIR]   One line per check, PASS or FAIL; the
- * modules of the subscript checks are written into DIR for spirv-val.
+ * modules of the subscript and size checks are written into DIR for spirv-val.
  * Nothing here is evidence about any GPU.
  */
 
@@ -179,10 +179,14 @@ static const uint32_t *definition(const uint32_t *words, size_t count, uint32_t 
 static int inside(const uint32_t *words, size_t count, uint32_t lasts, unsigned *clamps);
 static unsigned instructions(const uint32_t *words, size_t count, unsigned opcode);
 static void write_module(const char *name, unsigned stage, const uint32_t *words, size_t count);
+static struct glsl_shader *compile_case(unsigned stage, const char *source, unsigned webgl, char **log);
 static int link_case(const struct subscripts *check, struct glsl_program *program);
 static void check_subscripts(const struct subscripts *check);
 static void test_subscripts(void);
 static void test_once(void);
+static void check_size(const char *form, unsigned webgl, unsigned parts, const char *fragment);
+static void test_sizes(void);
+static void test_values(void);
 
 int
 main(
@@ -203,6 +207,8 @@ main(
 	test_lengths();
 	test_subscripts();
 	test_once();
+	test_sizes();
+	test_values();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -1000,6 +1006,27 @@ write_module(
 		report("write module", 0, path);
 }
 
+/* Compiles a case's shader: a web page's, or (version 0) any other program's. */
+static struct glsl_shader *
+compile_case(
+	unsigned stage,
+	const char *source,
+	unsigned webgl,
+	char **log)
+{
+	struct glsl_shader *shader;
+
+	/* Not a web page's. */
+	if (webgl == 0U) {
+		shader = glsl_compile(stage, source, 100U, log);
+		return shader;
+	}
+
+	/* A web page's. */
+	shader = glsl_compile_webgl(stage, source, webgl, 0U, log);
+	return shader;
+}
+
 /* Compiles and links a case's two shaders; returns whether they did. */
 static int
 link_case(
@@ -1012,14 +1039,14 @@ link_case(
 	int status;
 
 	/* Both shaders, saying which failed. */
-	vertex = glsl_compile_webgl(GLSL_STAGE_VERTEX, check->vertex, check->webgl, 0U, &log);
+	vertex = compile_case(GLSL_STAGE_VERTEX, check->vertex, check->webgl, &log);
 	if (vertex == NULL) {
 		report(check->name, 0, log);
 		free(log);
 		return 0;
 	}
 	free(log);
-	fragment = glsl_compile_webgl(GLSL_STAGE_FRAGMENT, check->fragment, check->webgl, 0U, &log);
+	fragment = compile_case(GLSL_STAGE_FRAGMENT, check->fragment, check->webgl, &log);
 	if (fragment == NULL) {
 		report(check->name, 0, log);
 		free(log);
@@ -1227,6 +1254,171 @@ test_once(
 		}
 		free(source.text);
 	}
+}
+
+
+/* A program of an aggregate of many parts, whose modules the drivers' parser takes. */
+static void
+check_size(
+	const char *form,
+	unsigned webgl,
+	unsigned parts,
+	const char *fragment)
+{
+	static const char *vertex = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	const uint32_t *words;
+	const char *refused;
+	char label[128];
+	size_t count;
+	int linked;
+
+	/* Compiled and linked. */
+	snprintf(label, sizeof(label), "size: %s of %u, webgl %u", form, parts, webgl);
+	memset(&check, 0, sizeof(check));
+	check.name = label;
+	check.webgl = webgl;
+	check.vertex = vertex;
+	check.fragment = fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+
+	/* The fragment module, as spirv-val and a driver read it. */
+	words = program.code[GLSL_STAGE_FRAGMENT];
+	count = program.words[GLSL_STAGE_FRAGMENT];
+	write_module(label, GLSL_STAGE_FRAGMENT, words, count);
+	refused = webgl_front_end(words, count, 1);
+	report(label, refused == NULL, refused);
+	glsl_program_free(&program);
+}
+
+/* Aggregates of about as many parts as the compiler's small tables hold, and of many more. */
+static void
+test_sizes(
+	void)
+{
+	static const char *head = "#version 300 es\nprecision highp float;\nuniform int n;\nuniform float u;\nout vec4 color;\n";
+	static const unsigned sizes[] = { 1U, 61U, 62U, 63U, 64U, 65U, 66U, 100U, 200U };
+	struct source source;
+	char text[256];
+	unsigned parts;
+	unsigned webgl;
+	unsigned size;
+	unsigned index;
+
+	/* Each size in both languages. */
+	memset(&source, 0, sizeof(source));
+	for (size = 0U; size < sizeof(sizes) / sizeof(sizes[0]); size++) {
+		parts = sizes[size];
+		for (webgl = 0U; webgl <= 2U; webgl += 2U) {
+			/* A local array, first zero. */
+			snprintf(text, sizeof(text), "void main() { float a[%u]; a[%u] = u; color = vec4(a[0], a[%u], 0.0, 1.0); }\n", parts, parts - 1U, parts - 1U);
+			source.length = 0U;
+			append(&source, head);
+			append(&source, text);
+			check_size("local array", webgl, parts, source.text);
+
+			/* A constant array from as many arguments, its last value followed by another member. */
+			source.length = 0U;
+			append(&source, head);
+			snprintf(text, sizeof(text), "struct s { float a[%u]; float b; };\nconst s k = s(float[](1.0", parts);
+			append(&source, text);
+			append_times(&source, ", 2.0", parts - 1U);
+			append(&source, "), 3.0);\nvoid main() { s v = k; color = vec4(v.a[0], v.b, k.b, 1.0); }\n");
+			check_size("constant array", webgl, parts, source.text);
+
+			/* An array made of values known at run time. */
+			source.length = 0U;
+			append(&source, head);
+			append(&source, "void main() { color = vec4(float[](u");
+			append_times(&source, ", u", parts - 1U);
+			append(&source, ")[0]); }\n");
+			check_size("constructed array", webgl, parts, source.text);
+
+			/* A uniform struct of as many members, read whole and by its last member. */
+			source.length = 0U;
+			append(&source, head);
+			append(&source, "struct s {");
+			for (index = 0U; index < parts; index++) {
+				snprintf(text, sizeof(text), " float m%u;", index);
+				append(&source, text);
+			}
+			snprintf(text, sizeof(text), " };\nuniform s k;\nvoid main() { s v = k; color = vec4(v.m0, v.m%u, k.m%u, 1.0); }\n", parts - 1U, parts - 1U);
+			append(&source, text);
+			check_size("uniform struct", webgl, parts, source.text);
+
+			/* The same struct in a uniform block. */
+			source.length = 0U;
+			append(&source, head);
+			append(&source, "struct s {");
+			for (index = 0U; index < parts; index++) {
+				snprintf(text, sizeof(text), " float m%u;", index);
+				append(&source, text);
+			}
+			snprintf(text, sizeof(text), " };\nuniform b { s k; };\nvoid main() { s v = k; color = vec4(v.m0, k.m%u, 0.0, 1.0); }\n", parts - 1U);
+			append(&source, text);
+			check_size("struct in a block", webgl, parts, source.text);
+
+			/* As many uniforms, all used. */
+			source.length = 0U;
+			append(&source, head);
+			for (index = 0U; index < parts; index++) {
+				snprintf(text, sizeof(text), "uniform vec4 v%u;\n", index);
+				append(&source, text);
+			}
+			append(&source, "void main() { color = vec4(0.0);\n");
+			for (index = 0U; index < parts; index++) {
+				snprintf(text, sizeof(text), "color += v%u;\n", index);
+				append(&source, text);
+			}
+			append(&source, "}\n");
+			check_size("uniforms", webgl, parts, source.text);
+		}
+	}
+
+	/* A uniform array read whole. */
+	snprintf(text, sizeof(text), "uniform float a[200];\nvoid main() { float v[200] = a; color = vec4(v[199]); }\n");
+	source.length = 0U;
+	append(&source, head);
+	append(&source, text);
+	check_size("uniform array", 2U, 200U, source.text);
+	free(source.text);
+}
+
+/* Types of more values than one may hold are refused with the reason. */
+static void
+test_values(
+	void)
+{
+	static const char *more = "a type of more than 32768 values";
+	static const char *const refused[] = {
+		"void main() { float a[32769]; color = vec4(a[0]); }\n",
+		"void main() { vec4 a[1073741825]; color = a[0]; }\n",
+		"void main() { mat4 a[2147483647]; color = a[0][0]; }\n",
+		"struct s { float a[20000]; float b[20000]; };\nvoid main() { s v; color = vec4(v.a[0]); }\n",
+		"struct s { float a[256]; };\nstruct t { s b[16777216]; };\nvoid main() { t v; color = vec4(v.b[0].a[0]); }\n",
+		"uniform float a[40000];\nvoid main() { color = vec4(a[0]); }\n",
+		"struct s { float a[32768]; };\nvoid main() { s v; color = vec4(s[](v, v)[0].a[0]); }\n"
+	};
+	static const char *head = "#version 300 es\nprecision highp float;\nout vec4 color;\n";
+	struct source source;
+	unsigned index;
+
+	/* Each form. */
+	memset(&source, 0, sizeof(source));
+	for (index = 0U; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		source.length = 0U;
+		append(&source, head);
+		append(&source, refused[index]);
+		expect_log("values: too many", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, more);
+	}
+
+	/* The most a web page's may hold. */
+	expect_ok("values: the most", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		  "#version 300 es\nprecision highp float;\nout vec4 color;\nvoid main() { float a[32768]; color = vec4(a[0]); }\n");
+	free(source.text);
 }
 
 #endif
