@@ -115,7 +115,7 @@ struct userfs_request {
 	uint32_t name_length;	/* without the NUL that follows the name */
 	uint32_t name2_offset;	/* RENAME: the new name */
 	uint32_t name2_length;
-	struct userfs_attr attr;	/* SETATTR; RELEASE: size and mtime */
+	struct userfs_attr attr;	/* SETATTR; RELEASE: size, mtime and ctime */
 };
 
 /* The flags of a reply: every byte is in the local file already (OPEN). */
