@@ -351,6 +351,9 @@ struct canvas_apart {
 	struct vec_matrix matrix;
 	/* The path moved into the window (canvas_apart_path). */
 	struct vec_path moved;
+	/* The surface's record, put away while the drawing goes apart, and the run kind it keeps the drawing as (-1 when the drawing settles it instead). */
+	struct canvas_log *log;
+	int kind;
 };
 
 struct canvas_surface {
@@ -519,6 +522,7 @@ void canvas_draw_nothing(struct canvas_surface *surface, int *note);
 void canvas_emit_quads(struct canvas_surface *surface, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 void canvas_emit_coverage(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape);
 int canvas_emit_fill(struct canvas_surface *surface, struct canvas_fill *fill, const struct vec_coverage *shape);
+int canvas_emit_picture(struct canvas_surface *surface, int kind, const struct img_bitmap *picture, int left, int top);
 /* Whether a record may point at a part of a picture (canvas-image.c). */
 int canvas_picture_fits(const struct canvas_surface *surface, const struct img_bitmap *picture, const int part[4]);
 /* Whether single precision reads a sampled picture as double does (canvas-draw.c). */

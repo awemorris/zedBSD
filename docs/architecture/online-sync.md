@@ -352,7 +352,8 @@ header (`L` or `X`, 10-digit decimal generation, and `\n`).
 Local mutations (`queue.h`, `queue.c`, `queue-run.c`) live under `q/<seq>`
 (20-digit zero-padded sequence) with monotonic sequence numbers tracked in
 `n/last`, outcome deduplication in `u/<uuid>` (retained for 30 days after all
-older queued changes finish), created-object ID mappings in
+older queued changes finish; `ol_queue_record` reads what became of a change),
+created-object ID mappings in
 `a/<temporary name>`, and kind-owned multi-step send checkpoints in
 `k/send/<uuid>`.
 
