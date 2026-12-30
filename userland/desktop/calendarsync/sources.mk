@@ -9,3 +9,6 @@ CALENDARSYNC_GRAPH_SOURCES := \
 	userland/desktop/calendarsync/graph-json.c \
 	userland/desktop/calendarsync/graph-rule.c \
 	userland/desktop/calendarsync/notes.c
+
+CALENDARSYNC_GOOGLE_SOURCES := \
+	userland/desktop/calendarsync/google-event.c
