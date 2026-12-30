@@ -994,6 +994,107 @@ test_reload(void)
 		CHECK(cal_store_adopt(data) == 0);
 }
 
+/* Calendars made, renamed and removed here; the four are kept. */
+static void
+test_calendars(void)
+{
+	static const char event[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:made-1\r\nSUMMARY:Ferry\r\n"
+		"DTSTART:20270108T090000\r\nDTEND:20270108T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	const struct cal_item *items;
+	struct stat found;
+	size_t count;
+	size_t left;
+	unsigned list;
+	unsigned other;
+	unsigned now;
+	uint64_t revision;
+	long index;
+
+	test_begin("calendars");
+	CHECK(test_open() == 0U);
+
+	/* A new one is shown at once, and the store needs no new reading. */
+	revision = cal_store_revision();
+	list = CAL_LOCAL_MAX;
+	CHECK(cal_store_make("Trips", &list) == 0);
+	CHECK(list >= CAL_LISTS && list < CAL_LOCAL_MAX);
+	CHECK(stat(test_path("Trips"), &found) == 0 && S_ISDIR(found.st_mode) && (found.st_mode & 0777) == 0700);
+	CHECK(strcmp(cal_list_name(list), "Trips") == 0);
+	CHECK(cal_list_there(list));
+	CHECK(test_number("Trips") == list);
+	CHECK(cal_store_revision() != revision);
+	CHECK(!cal_store_stale());
+
+	/* A name there already, the memos' and nothing are refused. */
+	CHECK(cal_store_make("trips", &other) == EEXIST);
+	CHECK(cal_store_make("work", &other) == EEXIST);
+	CHECK(cal_store_make("Memos", &other) == EINVAL);
+	CHECK(cal_store_make("  ", &other) == EINVAL);
+	CHECK(cal_store_make("a/b", &other) == 0);
+	CHECK(test_there("a-b"));
+
+	/* Renaming takes every file along. */
+	test_put("Trips/one.ics", event);
+	test_put("Trips/broken.ics", "nonsense\r\n");
+	test_put("Trips/note.txt", "keep me\n");
+	CHECK(test_open() == 1U);
+	list = test_number("Trips");
+	CHECK(cal_store_rename(list, "Work", &now) == EEXIST);
+	CHECK(cal_store_rename(list, "A-B", &now) == EEXIST);
+	CHECK(cal_store_rename(list, "Journeys", &now) == 0);
+	CHECK(now != list && now >= CAL_LISTS);
+	CHECK(!test_there("Trips"));
+	CHECK(test_there("Journeys/one.ics") && test_there("Journeys/broken.ics") && test_there("Journeys/note.txt"));
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == now);
+	CHECK(!cal_list_there(list));
+	CHECK(cal_store_rename(now, "journeys", &list) == 0);
+	CHECK(test_there("journeys/one.ics"));
+
+	/* The four stay as they are. */
+	CHECK(cal_store_rename(CAL_WORK, "Elsewhere", &other) == EPERM);
+	CHECK(cal_store_remove(CAL_WORK, &left) == EPERM);
+	CHECK(test_there("Work"));
+
+	/* Removing takes the events read, a copy kept first, and nothing else. */
+	CHECK(cal_store_remove(list, &left) == 0);
+	CHECK(left == 2U);
+	CHECK(!test_there("journeys/one.ics"));
+	CHECK(test_holds(".original/journeys/one.ics", event));
+	CHECK(test_there("journeys/broken.ics") && test_there("journeys/note.txt"));
+	CHECK(test_find("Ferry") < 0);
+	CHECK(cal_list_there(list));
+
+	/* A calendar with nothing else goes with its folder. */
+	CHECK(cal_store_make("Short", &other) == 0);
+	test_put("Short/one.ics", event);
+	CHECK(test_open() == 1U);
+	other = test_number("Short");
+	index = test_find("Ferry");
+	CHECK(index >= 0);
+	left = 9U;
+	CHECK(cal_store_remove(other, &left) == 0);
+	CHECK(left == 0U);
+	CHECK(!test_there("Short"));
+	CHECK(!cal_list_there(other));
+	CHECK(test_find("Ferry") < 0);
+	CHECK(!cal_store_stale());
+
+	/* A file that cannot be removed stops it, and its event stays. */
+	CHECK(cal_store_make("Locked", &other) == 0);
+	test_put("Locked/one.ics", event);
+	CHECK(test_open() == 1U);
+	other = test_number("Locked");
+	CHECK(chmod(test_path("Locked"), 0500) == 0);
+	if (geteuid() != 0) {
+		CHECK(cal_store_remove(other, &left) != 0);
+		CHECK(test_there("Locked/one.ics"));
+		CHECK(test_find("Ferry") >= 0);
+	}
+	CHECK(chmod(test_path("Locked"), 0700) == 0);
+}
+
 /* A folder of its own is a calendar; what is not one is not shown. */
 static void
 test_folders(void)
@@ -1227,6 +1328,7 @@ main(
 	test_folders();
 	test_folder_added();
 	test_folder_events();
+	test_calendars();
 	cal_store_close();
 
 	if (test_failures != 0U) {

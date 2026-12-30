@@ -505,6 +505,9 @@ int cal_store_part(long index, const struct ce_group *kept, const struct ce_grou
 int cal_store_add_memo(const struct cal_date *date, const char *text);
 const char *cal_store_memo(void);
 int cal_store_set_memo(const char *text);
+int cal_store_make(const char *name, unsigned *list);				/* EEXIST, EINVAL, ENOSPC: no number is left */
+int cal_store_rename(unsigned list, const char *name, unsigned *now);		/* EPERM for the four */
+int cal_store_remove(unsigned list, size_t *left);				/* left: files that stayed */
 const char *cal_list_name(unsigned list);
 const char *cal_list_log(unsigned list);	/* the name of one of the four; a folder's name is the user's, so "other" */
 kl_color cal_list_color(unsigned list);
