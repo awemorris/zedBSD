@@ -1623,6 +1623,9 @@ struct layout_tree {
 	 * until the next for the engine's own color not to be laid over them; freed with the tree.
 	 */
 	struct wb_vector selection_texts;
+	/* The focused field whose selection a ::selection rule paints, and its style, kept as the texts are (NULL: none). */
+	const struct dom_element *selection_control;
+	struct layout_highlight_style selection_style;
 	/*
 	 * The caret of a kana input, set with focused: the text control whose
 	 * caret is a block over the next character (NULL: none), and whether the

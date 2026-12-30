@@ -6869,6 +6869,10 @@ form_paint_selection(
 	int found;
 	int error;
 
+	/* A ::selection rule's colors are drawn with the field's text. */
+	if (tree->selection_control == element)
+		return 0;
+
 	/* The control's box, without which nothing is drawn. */
 	control = element->control;
 	box = layout_box_of(tree, &element->node);

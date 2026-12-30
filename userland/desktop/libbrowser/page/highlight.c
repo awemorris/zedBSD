@@ -18,7 +18,8 @@
  * page_highlights_release frees it once the list is built.  The nodes and
  * names it keeps are those the copy keeps, for that time only.  The texts the
  * selection's rules paint stay in the tree (selection_texts) until the next
- * table, for the engine's own color not to be laid over them.
+ * table, for the engine's own color not to be laid over them, and so does the
+ * style of the selection in the focused field, whose text the list draws.
  */
 
 #include "page/page.h"
@@ -108,6 +109,8 @@ struct highlight_making {
 	int selected;
 };
 
+static int highlight_control(struct highlight_making *making, struct dom_element *element);
+static struct dom_element *highlight_field(const struct page *page, const struct layout_tree *tree, const struct dom_document *document);
 static int highlight_selectable(struct highlight_making *making, const struct dom_element *element, const struct dom_node *node);
 static int highlight_order(const void *a, const void *b);
 static int highlight_entry_order(const void *a, const void *b);
@@ -201,6 +204,7 @@ page_highlights_make(
 	struct wb_vector given;
 	struct wb_vector entries;
 	struct highlight_given one;
+	struct dom_element *field;
 	const struct highlight_entry *all;
 	struct highlight_given *ranked;
 	size_t looked;
@@ -217,18 +221,22 @@ page_highlights_make(
 	tree->highlights = NULL;
 	wb_vector_release(&tree->selection_texts);
 	wb_vector_init(&tree->selection_texts, sizeof(struct dom_node *));
+	tree->selection_control = NULL;
 	if (engine == NULL || window == NULL || window->detached || window->document == NULL)
 		return;
 
 	/* The selection counts only where a ::selection rule has matched; composed text is marked by its grounds instead. */
 	selected = 0;
+	field = NULL;
 	found = css_engine_selection_seen(engine);
-	if (found != 0 && !tree->composition_marked)
+	if (found != 0 && !tree->composition_marked) {
 		selected = page_highlights_selection(page, window, &selection);
+		field = highlight_field(page, tree, window->document);
+	}
 
 	/* A page without highlights and selection ends here, before anything is taken. */
 	found = bind_highlights_at(window, 0, &highlight);
-	if (found == 0 && !selected)
+	if (found == 0 && !selected && field == NULL)
 		return;
 
 	/* The highlights with a name and a range, which can paint. */
@@ -262,7 +270,7 @@ page_highlights_make(
 		qsort(ranked, given.count, sizeof(*ranked), highlight_order);
 
 	/* The selection goes over every highlight, its own range gathered after theirs. */
-	if (error == 0 && selected) {
+	if (error == 0 && (selected || field != NULL)) {
 		memset(&one, 0, sizeof(one));
 		making.selection = (uint32_t)given.count;
 		error = wb_vector_push(&given, &one);
@@ -282,7 +290,7 @@ page_highlights_make(
 		error = highlight_gather(&entries, window->document, &selection, making.selection, &looked);
 
 	/* The table, its parts found a text node at a time. */
-	if (error == 0 && entries.count != 0) {
+	if (error == 0 && (entries.count != 0 || field != NULL)) {
 		making.table = malloc(sizeof(*making.table));
 		making.scratch = malloc(sizeof(*making.scratch));
 		making.above = malloc(sizeof(*making.above));
@@ -306,10 +314,15 @@ page_highlights_make(
 		error = highlight_text(&making, all + first, last - first);
 	}
 
+	/* The focused field's selection, drawn with its text. */
+	if (error == 0 && making.table != NULL && field != NULL)
+		error = highlight_control(&making, field);
+
 	/* The tree takes the table; after a failure it takes none, and the selection is the engine's color. */
 	tree->highlights = making.table;
 	if (error != 0) {
 		tree->selection_texts.count = 0;
+		tree->selection_control = NULL;
 		page_highlights_release(tree);
 	}
 	free(making.memo);
@@ -338,6 +351,57 @@ page_highlights_release(
 	wb_vector_release(&table->styles);
 	free(table);
 	tree->highlights = NULL;
+}
+
+/*
+ * Gives the focused element of a painting when it is a field of the document
+ * with a selection to show (not while text is composed in it), or NULL.
+ */
+static struct dom_element *
+highlight_field(
+	const struct page *page,
+	const struct layout_tree *tree,
+	const struct dom_document *document)
+{
+	const struct dom_control *control;
+	const struct dom_element *element;
+
+	/* The element the focus is on, of this document, while the view has the focus. */
+	element = tree->focused;
+	if (!page->window_focused || element == NULL || element->node.document != document)
+		return NULL;
+
+	/* A field with something selected. */
+	control = element->control;
+	if (control == NULL || control->caret == control->anchor || control->compose_length != 0)
+		return NULL;
+
+	/* Succeeded: the field. */
+	return (struct dom_element *)element;
+}
+
+/* Keeps in the tree the style of the focused field's selection, when a ::selection rule gives it one. */
+static int
+highlight_control(
+	struct highlight_making *making,
+	struct dom_element *element)
+{
+	uint32_t style;
+	int error;
+
+	/* The selection's style over the field, inherited as a text's is. */
+	error = highlight_style(making, element, making->selection, &style);
+	if (error != 0)
+		return error;
+	if (style == HIGHLIGHT_NO_STYLE)
+		return 0;
+
+	/* The list draws the field's text in it. */
+	making->tree->selection_control = element;
+	making->tree->selection_style = ((const struct layout_highlight_style *)making->table->styles.items)[style];
+
+	/* Succeeded: the style is kept. */
+	return 0;
 }
 
 /* Tells whether a text of an element can be selected: not one its user-select keeps out, unless it is edited. */
