@@ -35,6 +35,11 @@
 #define SCENE_WIDTH		1280.0f
 #define SCENE_HEIGHT		800.0f
 
+/* The logical window of the compact layout, and the scale of the text under which the whole one is too small to read. */
+#define SCENE_COMPACT_WIDTH	440.0f
+#define SCENE_COMPACT_HEIGHT	480.0f
+#define SCENE_COMPACT_SCALE	0.72f
+
 /* The longest graph, in samples, and the points of a sparkline. */
 #define SCENE_POINTS		SM_HISTORY_MAX
 
@@ -137,7 +142,7 @@ sm_layout_compute(
 	float width,
 	float height)
 {
-	static const struct sm_box logical[SM_PLATES] = {
+	static const struct sm_box whole[SM_PLATES] = {
 		{ 24.0f, 48.0f, 233.6f, 112.0f },
 		{ 273.6f, 48.0f, 233.6f, 112.0f },
 		{ 523.2f, 48.0f, 233.6f, 112.0f },
@@ -152,13 +157,38 @@ sm_layout_compute(
 		{ 1100.0f, 572.0f, 140.0f, 152.0f },
 		{ 24.0f, 752.0f, 1232.0f, 36.0f }
 	};
+	static const struct sm_box compact[SM_PLATES] = {
+		[SM_PLATE_CPU] = { 24.0f, 48.0f, 188.0f, 112.0f },
+		[SM_PLATE_GPU] = { 228.0f, 48.0f, 188.0f, 112.0f },
+		[SM_PLATE_MEMORY] = { 24.0f, 176.0f, 188.0f, 112.0f },
+		[SM_PLATE_NETWORK] = { 228.0f, 176.0f, 188.0f, 112.0f },
+		[SM_PLATE_DISK] = { 24.0f, 304.0f, 188.0f, 112.0f },
+		[SM_PLATE_STATE] = { 228.0f, 304.0f, 188.0f, 112.0f },
+		[SM_PLATE_EVENTS] = { 24.0f, 432.0f, 392.0f, 36.0f }
+	};
+	const struct sm_box *logical;
+	float logical_width;
 	float sx;
 	float sy;
 	unsigned plate;
 
 	/* The scales: the boxes stretch, the text keeps to the smaller. */
+	logical = whole;
+	logical_width = SCENE_WIDTH;
 	sx = width / SCENE_WIDTH;
 	sy = height / SCENE_HEIGHT;
+	layout->compact = 0;
+
+	/* A window too small to read all of it in shows the summaries, the state and the events, larger. */
+	if (sx < SCENE_COMPACT_SCALE || sy < SCENE_COMPACT_SCALE) {
+		logical = compact;
+		logical_width = SCENE_COMPACT_WIDTH;
+		sx = width / SCENE_COMPACT_WIDTH;
+		sy = height / SCENE_COMPACT_HEIGHT;
+		layout->compact = 1;
+	}
+
+	/* The window, and its text's scale. */
 	layout->width = width;
 	layout->height = height;
 	layout->scale = sx;
@@ -168,7 +198,7 @@ sm_layout_compute(
 	/* The header's band and each plate. */
 	layout->header.x = 24.0f * sx;
 	layout->header.y = 8.0f * sy;
-	layout->header.width = 1232.0f * sx;
+	layout->header.width = (logical_width - 48.0f) * sx;
 	layout->header.height = 32.0f * sy;
 	for (plate = 0; plate < SM_PLATES; plate++) {
 		layout->plates[plate].x = logical[plate].x * sx;
@@ -276,13 +306,17 @@ sm_scene_build(
 	/* The parts, back to front. */
 	build_header(app, now_ms);
 	build_summary(app, shift, now_ms);
-	build_cores(app);
 	build_state(app, now_ms);
-	build_graphics(app, now_ms);
-	build_network(app, shift);
-	build_memory(app);
-	build_disk(app, shift, now_ms);
 	build_events(app);
+
+	/* The details, which a small window leaves to the summaries' cards. */
+	if (!layout->compact) {
+		build_cores(app);
+		build_graphics(app, now_ms);
+		build_network(app, shift);
+		build_memory(app);
+		build_disk(app, shift, now_ms);
+	}
 
 	/* In front of everything: the keyboard's plate's edge, then the card (ws134-p004). */
 	build_keyboard(app);
@@ -565,11 +599,11 @@ build_summary(
 		(void)value_text(app, (enum sm_plate)(SM_PLATE_CPU + plate), SM_STYLE_VALUE, box->x + 16.0f * s, box->y + 66.0f * s, value, now_ms);
 		shown_text(app, (enum sm_plate)(SM_PLATE_CPU + plate), names[plate], value);
 
-		/* The graph across the plate's foot. */
+		/* The graph across what is left of the plate. */
 		graph.x = box->x + 16.0f * s;
 		graph.y = box->y + 76.0f * s;
 		graph.width = box->width - 32.0f * s;
-		graph.height = 26.0f * s;
+		graph.height = box->height - 86.0f * s;
 		switch (plate) {
 		case 0:
 			scene_graph(app, &graph, SM_SERIES_CPU, 1.0f, sm_rgb(TOKEN_CYAN, 1.0f), 1, shift);
@@ -665,6 +699,15 @@ build_state(
 	box = &app->view.plates[SM_PLATE_STATE];
 	state_plate(app, SM_PLATE_STATE, 2, 14.0f * s);
 	(void)sm_draw_text(app, SM_STYLE_TITLE, box->x + 18.0f * s, box->y + 28.0f * s, "System state", sm_rgb(TOKEN_TEXT, 1.0f), 0);
+
+	/* A small window's plate has room for the level's word and what holds it alone. */
+	if (app->layout.compact) {
+		(void)sm_draw_text(app, SM_STYLE_VALUE, box->x + 18.0f * s, box->y + 66.0f * s, sm_level_name(app->level), sm_level_color(app->level), 0);
+		(void)sm_draw_text(app, SM_STYLE_NOTE, box->x + 18.0f * s, box->y + 94.0f * s, app->rules.summary, sm_rgb(TOKEN_TEXT_DIM, 1.0f), 0);
+		return;
+	}
+
+	/* The note at the right. */
 	note = "all nominal";
 	if (app->level != SM_LEVEL_NORMAL)
 		note = "attention";
@@ -980,6 +1023,7 @@ build_events(
 	const struct sm_box *box;
 	const struct sm_event *event;
 	char line[120];
+	float line_width;
 	float s;
 	float x;
 	float baseline;
@@ -1008,9 +1052,16 @@ build_events(
 	for (index = 0; index < shown; index++) {
 		event = &app->events[(app->event_count - 1U - index) % SM_EVENTS_MAX];
 		seconds = event->time_ms / 1000U;
-		sm_draw_disc(&app->scene, x + 4.0f * s, box->y + box->height * 0.5f, 4.0f * s, sm_level_color(event->level));
 		(void)snprintf(line, sizeof(line), "%02llu:%02llu  %s", (unsigned long long)((seconds / 60U) % 60U),
 			       (unsigned long long)(seconds % 60U), event->text);
+
+		/* An older one the strip has no room for is left out. */
+		line_width = sm_atlas_width(&app->atlas, SM_STYLE_NOTE, line) + 14.0f * s;
+		if (index != 0U && x + line_width > box->x + box->width - 12.0f * s)
+			break;
+
+		/* Its dot and its words. */
+		sm_draw_disc(&app->scene, x + 4.0f * s, box->y + box->height * 0.5f, 4.0f * s, sm_level_color(event->level));
 		x += 14.0f * s;
 		x += sm_draw_text(app, SM_STYLE_NOTE, x, baseline, line, sm_rgb(TOKEN_TEXT_DIM, 1.0f), 0) + 32.0f * s;
 	}
@@ -1064,6 +1115,8 @@ view_compute(
 	app->view = app->layout;
 	for (plate = 0; plate < SM_PLATES; plate++) {
 		box = &app->view.plates[plate];
+		if (box->width <= 0.0f)
+			continue;
 		box->x += tilt_x * layer_parallax[plate_layers[plate]] * app->layout.scale;
 		box->y += tilt_y * layer_parallax[plate_layers[plate]] * app->layout.scale;
 
@@ -1353,12 +1406,14 @@ build_keyboard(
 	float width;
 	float height;
 
-	/* No plate has the keyboard. */
+	/* No plate has the keyboard, or one this window does not show. */
 	if (app->focus.keyboard < 0)
+		return;
+	box = &app->view.plates[app->focus.keyboard];
+	if (box->width <= 0.0f)
 		return;
 
 	/* The edge's box, a few pixels around the plate. */
-	box = &app->view.plates[app->focus.keyboard];
 	gap = 4.0f * app->layout.scale;
 	line = fmaxf(2.0f * app->layout.scale, 1.0f);
 	x = box->x - gap;

@@ -192,11 +192,16 @@ enum sm_plate {
 	SM_PLATES
 };
 
-/* The layout: the window's size, the scales, the header's band and each plate's box. */
+/*
+ * The layout: the window's size, the scale of the text, the header's band
+ * and each plate's box.  A small window has the compact layout: the
+ * summaries, the state and the events alone, the other plates' boxes empty.
+ */
 struct sm_layout {
 	float width;
 	float height;
 	float scale;
+	int compact;
 	struct sm_box header;
 	struct sm_box plates[SM_PLATES];
 };
