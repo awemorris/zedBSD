@@ -125,6 +125,12 @@ static void test_repeats(struct cal_view *view, struct kl_ui *ui, const struct k
 static void test_put(const char *folder, const char *name, const char *lines);
 static void test_accounts(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
 static struct cal_part *test_account_part(struct ce_ics **ics);
+static void test_sidebar(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
+static struct cal_part *test_sidebar_part(size_t count, struct ce_ics **ics);
+static void test_sidebar_accounts(struct cal_view *view, struct cal_account *accounts, unsigned mark);
+static void test_sidebar_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
+static void test_sidebar_click(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int x, int y);
+static void test_sidebar_picture(const struct cal_date *today, const struct kl_style *style, const char *prefix, const char *name, const char *language, int width, int height);
 static void test_type(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int x, int y);
 static void test_expect(const char *name, int good);
 static void test_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
@@ -453,6 +459,9 @@ main(
 
 	/* Events of accounts beside the store's. */
 	test_accounts(&style, &today, argv[3], argv[4]);
+
+	/* The accounts' calendars in the sidebar. */
+	test_sidebar(&style, &today, argv[3], argv[4]);
 
 	/* Everything goes. */
 	cal_view_release(&view);
@@ -1070,6 +1079,414 @@ test_accounts(
 	test_appearance = KL_APPEARANCE_LIGHT;
 	keiui_theme_set(KL_APPEARANCE_LIGHT, 0);
 	free(pixels);
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	cal_model_join(NULL);
+	ce_ics_free(ics);
+	test_log_length = 0;
+	test_log[0] = '\0';
+}
+
+/*
+ * A part with the sidebar's calendars: of one account or two, a made event of
+ * each of the first five on the 8th, the fifth calendar hidden.
+ */
+static struct cal_part *
+test_sidebar_part(
+	size_t count,
+	struct ce_ics **ics)
+{
+	static const char *const names[] = { "Office", "Sales team", "Holidays", "Aki", "Yoga class" };
+	static const uint32_t colors[] = { 0x0f766eU, 0x8b5cf6U, 0x64748bU, 0xea580cU, 0xef4444U };
+	static const char body[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+		"BEGIN:VEVENT\r\nUID:s1\r\nSUMMARY:One\r\nDTSTART:20261008T090000\r\nDTEND:20261008T100000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:s2\r\nSUMMARY:Two\r\nDTSTART:20261008T100000\r\nDTEND:20261008T110000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:s3\r\nSUMMARY:Three\r\nDTSTART:20261008T110000\r\nDTEND:20261008T120000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:s4\r\nSUMMARY:Four\r\nDTSTART:20261008T120000\r\nDTEND:20261008T130000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:s5\r\nSUMMARY:Five\r\nDTSTART:20261008T130000\r\nDTEND:20261008T140000\r\nEND:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	struct cal_calendar calendars[64];
+	struct cal_joined events[5];
+	struct ce_group **groups;
+	struct cal_part *part;
+	struct cal_days days;
+	size_t group_count;
+	size_t at;
+	int error;
+
+	error = ce_ics_read(body, strlen(body), ics);
+	if (error == 0)
+		error = ce_ics_groups(*ics, &groups, &group_count);
+	if (error != 0 || group_count != 5U || count > 64U)
+		return NULL;
+
+	/* The calendars: the first three of one account, the next two of another. */
+	memset(calendars, 0, sizeof(calendars));
+	for (at = 0; at < count; at++) {
+		if (count <= 5U && at >= 3U)
+			(void)snprintf(calendars[at].key, sizeof(calendars[at].key), "B1/c%zu", at - 3U);
+		else
+			(void)snprintf(calendars[at].key, sizeof(calendars[at].key), "A1/c%zu", at);
+		(void)snprintf(calendars[at].name, sizeof(calendars[at].name), "%s", names[at % 5U]);
+		calendars[at].color = KL_RGB(colors[at % 5U]);
+		calendars[at].shown = at != 4U;
+	}
+	for (at = 0; at < 5U; at++) {
+		events[at].group = groups[at];
+		events[at].calendar = (unsigned)(at % count);
+		events[at].marks = 0;
+	}
+
+	/* October and November 2026. */
+	memset(&days, 0, sizeof(days));
+	days.from.year = 2026;
+	days.from.month = 9;
+	days.from.day = 1;
+	days.to.year = 2026;
+	days.to.month = 12;
+	days.to.day = 1;
+	days.today.year = 2026;
+	days.today.month = 10;
+	days.today.day = 5;
+	part = cal_part_make(&days, calendars, count, events, 5U);
+	ce_groups_free(groups, group_count);
+
+	return part;
+}
+
+/* Gives the view the two accounts of the pictures, the first with a mark. */
+static void
+test_sidebar_accounts(
+	struct cal_view *view,
+	struct cal_account *accounts,
+	unsigned mark)
+{
+	int error;
+
+	accounts[0].mark = mark;
+	accounts[0].refused = 0;
+	if (mark == CAL_ACCOUNT_REFUSED)
+		accounts[0].refused = 3U;
+	error = cal_view_accounts(view, accounts, 2U);
+	test_expect("sidebar-accounts", error == 0);
+}
+
+/* One frame of the view in a window of a size, and once more when the view asks. */
+static void
+test_sidebar_frame(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int width,
+	int height)
+{
+	view->again = 0;
+	kl_ui_begin(ui, test_now);
+	cal_view_draw(view, ui, style, width, height, test_now);
+	(void)kl_ui_end(ui, test_now);
+	if (!view->again)
+		return;
+	view->again = 0;
+	kl_ui_begin(ui, test_now);
+	cal_view_draw(view, ui, style, width, height, test_now);
+	(void)kl_ui_end(ui, test_now);
+}
+
+/* A click at a point of the 1280 by 800 window. */
+static void
+test_sidebar_click(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int x,
+	int y)
+{
+	test_now += 1000000U;
+	(void)kl_ui_pointer_motion(ui, (double)x, (double)y);
+	(void)kl_ui_pointer_button(ui, 1, test_now);
+	(void)kl_ui_pointer_button(ui, 0, test_now + 50000U);
+	test_sidebar_frame(view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+}
+
+/* Writes a picture of the sidebar with the two accounts, in a language and a window of a size; nothing of the program's is cut in another language. */
+static void
+test_sidebar_picture(
+	const struct cal_date *today,
+	const struct kl_style *style,
+	const char *prefix,
+	const char *name,
+	const char *language,
+	int width,
+	int height)
+{
+	struct cal_account accounts[2];
+	struct cal_view view;
+	struct kl_canvas canvas;
+	struct kl_style sized;
+	struct kl_ui *ui;
+	uint32_t *pixels;
+	int error;
+
+	pixels = malloc((size_t)width * (size_t)height * sizeof(pixels[0]));
+	ui = kl_ui_create();
+	error = -1;
+	if (pixels != NULL && ui != NULL)
+		error = kl_canvas_init(&canvas, pixels, width, width, height);
+	if (error == 0 && language != NULL)
+		error = kl_tr_open_directory("userland/desktop/locale", "calendar", language);
+	if (error == 0)
+		error = cal_view_init(&view, today, test_now);
+	test_expect(name, error == 0);
+	if (error != 0)
+		return;
+	sized = *style;
+	sized.canvas = &canvas;
+	memset(accounts, 0, sizeof(accounts));
+	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "A1");
+	(void)snprintf(accounts[0].address, sizeof(accounts[0].address), "aki@example.com");
+	accounts[0].first = CAL_LISTS;
+	accounts[0].count = 3U;
+	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "B1");
+	(void)snprintf(accounts[1].address, sizeof(accounts[1].address), "aki.m@example.net");
+	accounts[1].first = CAL_LISTS + 3U;
+	accounts[1].count = 2U;
+	test_sidebar_accounts(&view, accounts, CAL_ACCOUNT_SYNCING);
+	test_cuts = 0;
+	test_watch_cuts = language != NULL;
+	test_now += 1000000U;
+	test_sidebar_frame(&view, ui, &sized, width, height);
+	test_sidebar_frame(&view, ui, &sized, width, height);
+	(void)test_save(&view, &canvas, prefix, name, 0);
+	test_watch_cuts = 0;
+	test_expect(name, test_cuts == 0);
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	kl_canvas_release(&canvas);
+	free(pixels);
+	if (language != NULL)
+		kl_tr_close();
+}
+
+/*
+ * The accounts' calendars in the sidebar: a click shows and hides one, many
+ * scroll under the places, the marks of the headings, no account, and the
+ * line under the days' names.
+ */
+static void
+test_sidebar(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *folder)
+{
+	static const char *const marks[] = { "calm", "syncing", "offline", "missing", "refused", "trouble" };
+	static char long_address[321];
+	struct cal_account accounts[2];
+	struct cal_choice choice;
+	struct cal_view view;
+	struct cal_turn turns[16];
+	struct cal_date eighth;
+	struct kl_ui *ui;
+	struct ce_ics *ics;
+	struct cal_part *part;
+	uint32_t *short_mark;
+	uint32_t *pixels;
+	const struct cal_calendar *calendars;
+	char root[1024];
+	char name[64];
+	size_t calendar_count;
+	size_t before;
+	size_t after;
+	size_t at;
+	int width;
+	int same;
+	int taken;
+	int error;
+	int row;
+	int x;
+	int y;
+
+	/* A store of its own, and the accounts' part. */
+	(void)snprintf(root, sizeof(root), "%s-sidebar", folder);
+	test_expect("sidebar-store", cal_store_open(root) == 0);
+	ics = NULL;
+	part = test_sidebar_part(5U, &ics);
+	test_expect("sidebar-part", part != NULL);
+	cal_model_join(part);
+
+	/* N1: the two accounts in English and Japanese, in two sizes of window. */
+	test_sidebar_picture(today, style, prefix, "sidebar-en", NULL, TEST_WIDTH, TEST_HEIGHT);
+	test_sidebar_picture(today, style, prefix, "sidebar-en-small", NULL, 1024, 640);
+	test_sidebar_picture(today, style, prefix, "sidebar-ja", "ja", TEST_WIDTH, TEST_HEIGHT);
+	test_sidebar_picture(today, style, prefix, "sidebar-ja-small", "ja", 1024, 640);
+
+	ui = kl_ui_create();
+	error = cal_view_init(&view, today, test_now);
+	if (ui == NULL || error != 0) {
+		test_expect("sidebar-view", 0);
+		return;
+	}
+	memset(accounts, 0, sizeof(accounts));
+	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "A1");
+	(void)snprintf(accounts[0].address, sizeof(accounts[0].address), "aki@example.com");
+	accounts[0].first = CAL_LISTS;
+	accounts[0].count = 3U;
+	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "B1");
+	(void)snprintf(accounts[1].address, sizeof(accounts[1].address), "aki.m@example.net");
+	accounts[1].first = CAL_LISTS + 3U;
+	accounts[1].count = 2U;
+	test_sidebar_accounts(&view, accounts, CAL_ACCOUNT_CALM);
+	test_log_length = 0;
+	test_log[0] = '\0';
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+
+	/* N2: the first account calendar's row hides it from the month and tells the window; a second click shows it. */
+	eighth = *today;
+	eighth.day = 8;
+	before = cal_picture_day(cal_model_take(), &eighth, turns, 16, NULL);
+	test_sidebar_click(&view, ui, style, 60, 346 + 16);
+	after = cal_picture_day(cal_model_take(), &eighth, turns, 16, NULL);
+	test_expect("sidebar-hide", after + 1U == before);
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("sidebar-hide-choice", taken == 1 && strcmp(choice.key, "A1/c0") == 0 && choice.shown == 0);
+	test_sidebar_click(&view, ui, style, 60, 346 + 16);
+	after = cal_picture_day(cal_model_take(), &eighth, turns, 16, NULL);
+	test_expect("sidebar-show", after == before);
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("sidebar-show-choice", taken == 1 && choice.shown == 1);
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("sidebar-one-choice", taken == 0);
+	test_has("sidebar-hide-log", "LIST calendar=4 shown=0");
+
+	/* A local row keeps its choice too. */
+	test_sidebar_click(&view, ui, style, 60, 180 + 16);
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("sidebar-local-choice", taken == 1 && strcmp(choice.key, "local/Work") == 0 && choice.shown == 0);
+	cal_view_hide(&view, CAL_WORK, 0);
+	test_expect("sidebar-local-hide", (view.hidden & (1U << CAL_WORK)) == 0U);
+
+	/* N4: each mark beside the first heading; "!" asks for Settings or says why. */
+	for (at = 0; at < 6U; at++) {
+		test_sidebar_accounts(&view, accounts, (unsigned)at);
+		view.notice[0] = '\0';
+		view.ask = 0U;
+		test_now += 1000000U;
+		test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+		(void)snprintf(name, sizeof(name), "sidebar-mark-%s", marks[at]);
+		(void)test_save(&view, style->canvas, prefix, name, 0);
+		test_sidebar_click(&view, ui, style, 212 - 8 - 14, 316 + 15);
+		if (at == CAL_ACCOUNT_TROUBLE)
+			test_expect("sidebar-trouble", view.ask == CAL_ACTION_ACCOUNTS);
+		else if (at == CAL_ACCOUNT_REFUSED)
+			test_expect("sidebar-refused", view.ask == 0U && strstr(view.notice, "3 changes could not be made.") != NULL);
+		else
+			test_expect(name, view.ask == 0U && view.notice[0] == '\0');
+	}
+
+	/* A long address is cut before the mark: the mark's pixels are those beside a short one. */
+	test_sidebar_accounts(&view, accounts, CAL_ACCOUNT_TROUBLE);
+	view.ask = 0U;
+	view.notice[0] = '\0';
+	(void)kl_ui_pointer_motion(ui, 600.0, 600.0);
+	test_now += 1000000U;
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	pixels = style->canvas->pixels;
+	width = style->canvas->width;
+	short_mark = calloc(24U * 30U, sizeof(short_mark[0]));
+	test_expect("sidebar-mark-memory", short_mark != NULL);
+	if (short_mark == NULL)
+		return;
+	for (y = 0; y < 30; y++) {
+		for (x = 0; x < 24; x++)
+			short_mark[y * 24 + x] = pixels[(316 + y) * width + 180 + x];
+	}
+	memset(long_address, 'a', 300U);
+	(void)snprintf(long_address + 300, sizeof(long_address) - 300U, "@example.com");
+	(void)snprintf(accounts[0].address, sizeof(accounts[0].address), "%s", long_address);
+	test_sidebar_accounts(&view, accounts, CAL_ACCOUNT_TROUBLE);
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)test_save(&view, style->canvas, prefix, "sidebar-long", 0);
+	same = 1;
+	for (y = 0; y < 30; y++) {
+		for (x = 0; x < 24; x++) {
+			if (short_mark[y * 24 + x] != pixels[(316 + y) * width + 180 + x])
+				same = 0;
+		}
+	}
+	test_expect("sidebar-long-cut", same);
+	free(short_mark);
+	(void)snprintf(accounts[0].address, sizeof(accounts[0].address), "aki@example.com");
+
+	/* N5: no account: the local calendars and the row that adds one, where they were. */
+	error = cal_view_accounts(&view, NULL, 0U);
+	test_expect("sidebar-none", error == 0);
+	view.ask = 0U;
+	test_now += 1000000U;
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)test_save(&view, style->canvas, prefix, "sidebar-none", 0);
+	test_sidebar_click(&view, ui, style, 60, 316 + 16);
+	test_expect("sidebar-add", view.ask == CAL_ACTION_ACCOUNTS);
+
+	/* N6: the line under the days' names takes its height, and gives it back. */
+	view.ask = 0U;
+	(void)kl_ui_pointer_motion(ui, 600.0, 600.0);
+	test_now += 2000000U;
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	short_mark = calloc((size_t)TEST_WIDTH * TEST_HEIGHT, sizeof(short_mark[0]));
+	test_expect("sidebar-note-memory", short_mark != NULL);
+	if (short_mark == NULL)
+		return;
+	memcpy(short_mark, pixels, (size_t)TEST_WIDTH * TEST_HEIGHT * sizeof(short_mark[0]));
+	row = view.cells[0].rect.y;
+	cal_view_range_note(&view, "Office: events before October 2026 are not kept here.");
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)test_save(&view, style->canvas, prefix, "sidebar-note", 0);
+	test_expect("sidebar-note-moves", view.cells[0].rect.y != row);
+	cal_view_range_note(&view, "");
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	same = memcmp(short_mark, pixels, (size_t)TEST_WIDTH * TEST_HEIGHT * sizeof(short_mark[0]));
+	test_expect("sidebar-note-gone", same == 0);
+	free(short_mark);
+
+	/* N3: forty calendars scroll under the places, to the end. */
+	cal_model_join(NULL);
+	ce_ics_free(ics);
+	ics = NULL;
+	part = test_sidebar_part(40U, &ics);
+	test_expect("sidebar-many-part", part != NULL);
+	cal_model_join(part);
+	accounts[0].count = 40U;
+	error = cal_view_accounts(&view, accounts, 1U);
+	test_expect("sidebar-many", error == 0);
+	test_now += 1000000U;
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)kl_ui_pointer_motion(ui, 60.0, 500.0);
+	(void)kl_ui_wheel(ui, 0.0, 100000.0, test_now);
+	test_now += 2000000U;
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)test_save(&view, style->canvas, prefix, "sidebar-many-end", 0);
+	calendars = cal_picture_calendars(cal_model_take(), &calendar_count);
+	test_expect("sidebar-many-count", calendars != NULL && calendar_count == CAL_LISTS + 40U);
+	test_expect("sidebar-many-scrolled", view.side_scroll.y == 946.0);
+	test_log_length = 0;
+	test_log[0] = '\0';
+	test_sidebar_click(&view, ui, style, 60, 316 + 30 + 39 * 34 - 946 + 16);
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("sidebar-many-last", taken == 1 && strcmp(choice.key, "A1/c39") == 0 && choice.shown == 0);
+	view.ask = 0U;
+	test_sidebar_click(&view, ui, style, 60, 316 + 30 + 40 * 34 - 946 + 16);
+	test_expect("sidebar-many-add", view.ask == CAL_ACTION_ACCOUNTS);
+	cal_view_select(&view, &eighth, test_now);
+	test_log_length = 0;
+	test_log[0] = '\0';
+	test_sidebar_click(&view, ui, style, 60, 117);
+	test_has("sidebar-many-today", "SELECT date=2026-10-05");
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("sidebar-many-under", taken == 0);
+	test_absent("sidebar-no-address", "example.com");
+
 	cal_view_release(&view);
 	kl_ui_destroy(ui);
 	cal_model_join(NULL);
