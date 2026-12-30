@@ -1021,6 +1021,7 @@ writing_address_check(
 {
 	const char *at;
 	const char *space;
+	char shown[WRITING_SHOWN + 1];
 	size_t length;
 
 	at = strchr(address, '@');
@@ -1034,7 +1035,9 @@ writing_address_check(
 		while (length > 0U && ((unsigned char)address[length] & 0xc0U) == 0x80U)
 			length--;
 	}
-	(void)snprintf(notice, room, "\"%.*s\" is not an address.", (int)length, address);
+	memcpy(shown, address, length);
+	shown[length] = '\0';
+	(void)kl_tr_format(notice, room, kl_tr("\"{1}\" is not an address."), shown, (const char *)NULL);
 
 	/* Not one to send to. */
 	return EINVAL;

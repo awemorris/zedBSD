@@ -89,6 +89,8 @@ ml_services_draw(
 	const char *words;
 	unsigned count;
 	unsigned number;
+	int needed;
+	int differs;
 	int clicked;
 	int height;
 	int gap;
@@ -110,8 +112,9 @@ ml_services_draw(
 	x = area->x + (area->width - width) / 2;
 
 	/* The title and what to do. */
-	(void)kl_text_draw(style->text, style->canvas, x, area->y + 76, "Add an Account", strlen("Add an Account"), SERVICES_TITLE, 1, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, x, area->y + 103, "Choose the mail you use.", SERVICES_SMALL, 0, width, style->theme->text_secondary);
+	words = kl_tr("Add an Account");
+	(void)kl_text_draw(style->text, style->canvas, x, area->y + 76, words, strlen(words), SERVICES_TITLE, 1, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, area->y + 103, kl_tr("Choose the mail you use."), SERVICES_SMALL, 0, width, style->theme->text_secondary);
 
 	/* A low card has lower rows. */
 	height = SERVICES_ROW;
@@ -139,9 +142,9 @@ ml_services_draw(
 
 	/* Where the services' rows lead, when there is one beside IMAP's. */
 	if (count > 1U) {
-		words = "The others sign in under Online Accounts in Settings. The account then appears here.";
+		words = kl_tr("The others sign in under Online Accounts in Settings. The account then appears here.");
 		if (view->asked)
-			words = "Finish signing in in Settings. The account appears here by itself.";
+			words = kl_tr("Finish signing in in Settings. The account appears here by itself.");
 		y = services_note(style, words, x, y - gap + step, width, step);
 	} else {
 		y -= gap;
@@ -150,11 +153,16 @@ ml_services_draw(
 	/* Cancel, when an account is there to go back to. */
 	if (!cancel)
 		return;
+	words = kl_tr("Cancel");
 	rect.width = 110;
+	differs = strcmp(words, "Cancel");
+	needed = kl_button_width(style, words);
+	if (differs != 0 && needed > rect.width)
+		rect.width = needed;
 	rect.height = 34;
 	rect.x = x + width - rect.width;
 	rect.y = y + 12;
-	clicked = kl_button(ui, style, ML_ID_SERVICES_CANCEL, &rect, "Cancel", 0U);
+	clicked = kl_button(ui, style, ML_ID_SERVICES_CANCEL, &rect, words, 0U);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_CANCEL, now_us);
 }
@@ -323,7 +331,7 @@ services_row_draw(
 	unsigned number,
 	const struct kl_rect *rect)
 {
-	char off_words[ML_TEXT_MAX + 64];
+	char off_words[ML_TEXT_MAX + 256];
 	const char *address;
 	const char *about;
 	unsigned hit;
@@ -368,17 +376,17 @@ services_row_draw(
 	(void)kl_text_draw(style->text, style->canvas, badge_x + (SERVICES_BADGE - letter) / 2, kl_text_center(SERVICES_LETTER, badge_y, SERVICES_BADGE), row->letter, strlen(row->letter), SERVICES_LETTER, 1, KL_RGB(0xffffff));
 
 	/* What it is, or the account signed in whose mail is off. */
-	about = row->about;
+	about = kl_tr(row->about);
 	address = services_off_address(view, row->service);
 	if (address != NULL) {
-		(void)snprintf(off_words, sizeof(off_words), "%s is signed in. Turn on Mail in Settings.", address);
+		(void)kl_tr_format(off_words, sizeof(off_words), kl_tr("{1} is signed in. Turn on Mail in Settings."), address, (const char *)NULL);
 		about = off_words;
 	}
 
 	/* The name and what it is, up to the icon. */
 	icon_x = rect->x + rect->width - 14 - SERVICES_ICON;
 	words = icon_x - (rect->x + 62) - 8;
-	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + 62, rect->y + rect->height / 2 - 4, row->name, SERVICES_NAME, 1, words, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + 62, rect->y + rect->height / 2 - 4, kl_tr(row->name), SERVICES_NAME, 1, words, style->theme->text);
 	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + 62, rect->y + rect->height / 2 + 14, about, SERVICES_SMALL, 0, words, style->theme->text_secondary);
 	kl_icon_draw(style->canvas, KL_ICON_DISCLOSURE, (float)icon_x, (float)(rect->y + (rect->height - SERVICES_ICON) / 2), (float)SERVICES_ICON, style->theme->text_faint);
 
