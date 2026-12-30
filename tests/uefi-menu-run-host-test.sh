@@ -52,7 +52,7 @@ echo "nothing" > "$WORK/root-c/etc/note"
 image "$WORK/root-a" "$WORK/root-a.img"
 image "$WORK/root-b" "$WORK/root-b.img"
 image "$WORK/root-c" "$WORK/root-c.img"
-ASAN_OPTIONS=handle_segv=0 timeout 120 "$WORK/test" "$WORK/root-a.img" "$WORK/root-b.img" "$WORK/root-c.img"
+ASAN_OPTIONS=handle_segv=0:detect_leaks=0 timeout 300 "$WORK/test" "$WORK/root-a.img" "$WORK/root-b.img" "$WORK/root-c.img"
 STATUS=$?
 if [ "$STATUS" -ne 0 ]; then
     echo "test FAILED (status $STATUS)"

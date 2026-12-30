@@ -176,6 +176,7 @@ static unsigned script_count;
 static unsigned script_next;
 static unsigned stall_calls;
 static unsigned stall_limit;
+static unsigned checked_next;
 
 /* What the run left to look at. */
 static enum outcome ran;
@@ -872,8 +873,10 @@ fake_stall(UINTN microseconds)
 
 	(void)microseconds;
 	stall_calls++;
-	if (pictures_held() > 0 && boot_menu.machine != 0 && mode_info.HorizontalResolution == SCREEN_WIDTH) {
-		if (stall_calls % 50U == 1U || script_next > 0U) {
+	/* A countdown is redrawn only now and then, so it is not compared. */
+	if (pictures_held() > 0 && boot_menu.machine != 0 && boot_menu.seconds == 0U && mode_info.HorizontalResolution == SCREEN_WIDTH) {
+		if (script_next != checked_next) {
+			checked_next = script_next;
 			memset(expected_screen, 0, sizeof(expected_screen));
 			zbl_canvas_init(&canvas, expected_screen, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
 			zbl_menu_draw(&boot_menu, &canvas);
@@ -1053,8 +1056,9 @@ world_reset(void)
 	set_disk(2, image_b, image_b_bytes, 0, 3, uuid_b, 1);
 
 	set_entry("vmunix", kernels[0], KERNEL_FILE_BYTES, 1);
-	set_entry("vmunix.new", kernels[1], KERNEL_FILE_BYTES, 9);
+	set_entry("vmunix-2", kernels[1], KERNEL_FILE_BYTES, 9);
 	set_entry("rootfs.img", image_bytes_small, sizeof(image_bytes_small), 1);
+	set_entry("data.img", image_bytes_small, sizeof(image_bytes_small), 1);
 	set_text("zedbsd.cfg", USUAL);
 
 	memset(&root_partition, 0, sizeof(root_partition));
@@ -1093,6 +1097,7 @@ run(unsigned limit)
 	console_text[0] = '\0';
 	boot_parameters[0] = '\0';
 	boot_seed = 0;
+	checked_next = 0;
 	code = sigsetjmp(stopped, 1);
 	if (code == 0) {
 		(void)loader_efi_main(&image_token, &system_table);
@@ -1180,7 +1185,9 @@ test_usual(void)
 	case_name = "key, Enter";
 	world_reset();
 	KEY_PLAIN(10);
-	KEY_ENTER(20);
+	KEY_DOWN(20);
+	KEY_UP(30);
+	KEY_ENTER(40);
 	run(5000);
 	check(pictures_allocated == 2, "the menu took two pictures");
 	check(screen_checks > 0, "the menu was drawn");
@@ -1192,7 +1199,7 @@ test_usual(void)
 static void
 test_choices(void)
 {
-	static const char before[] = "kernel=vmunix.new\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n";
+	static const char before[] = "kernel=vmunix-2\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n";
 
 	case_name = "another kernel, once";
 	world_reset();
@@ -1391,7 +1398,7 @@ test_pictures(void)
 static void
 test_refusals(void)
 {
-	static const char before[] = "kernel=vmunix.new\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n";
+	static const char before[] = "kernel=vmunix-2\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n";
 
 	case_name = "a video mode the screen has not";
 	world_reset();
@@ -1465,7 +1472,7 @@ test_refusals(void)
 	check_clean();
 }
 
-/* A configuration file of exactly the largest size, ending in comment lines. */
+/* A configuration file of exactly the largest size, padded with offered options. */
 static void
 padded_configuration(char *text, size_t size, const char *kernel)
 {
@@ -1475,9 +1482,12 @@ padded_configuration(char *text, size_t size, const char *kernel)
 	used = (size_t)sprintf(text, "kernel=%s\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n", kernel);
 	while (used < size) {
 		line = size - used;
-		if (line > 100U)
-			line = 100U;
-		memset(text + used, '#', line);
+		if (line > 300U)
+			line = 300U;
+		if (size - used - line != 0U && size - used - line < 20U)
+			line -= 20U;
+		memset(text + used, 'a', line);
+		memcpy(text + used, "menu.option=x=", 14);
 		text[used + line - 1U] = '\n';
 		used += line;
 	}
@@ -1501,7 +1511,7 @@ test_sizes(void)
 
 	case_name = "settings before of the largest size";
 	world_reset();
-	padded_configuration(before, ZBL_KERN_CONFIG_FILE_MAX, "vmunix.new");
+	padded_configuration(before, ZBL_KERN_CONFIG_FILE_MAX, "vmunix-2");
 	set_text("zedbsd.bak", before);
 	KEY_PLAIN(10);
 	KEY_DOWN(20);
@@ -1521,7 +1531,7 @@ test_sizes(void)
 
 	case_name = "broken settings larger than that";
 	world_reset();
-	padded_configuration(usual, ZBL_KERN_CONFIG_FILE_MAX + 100U, "vmunix.new");
+	padded_configuration(usual, ZBL_KERN_CONFIG_FILE_MAX + 100U, "vmunix-2");
 	set_text("zedbsd.cfg", usual);
 	set_text("zedbsd.bak", USUAL);
 	KEY_PLAIN(10);
@@ -1685,7 +1695,7 @@ test_list(void)
 	set_disk(3, image_no_boot, image_no_boot_bytes, 0, 4, uuid_esp, 1);
 	open_kernel_list();
 	check(boot_menu.listed && !boot_menu.incomplete, "the list is whole");
-	check(boot_menu_list.count == 6U, "three of the partitions and three of the volume");
+	check(boot_menu_list.count == 7U, "three of the partitions and four of the volume");
 	check_clean();
 
 	case_name = "an unreadable EFI volume";
