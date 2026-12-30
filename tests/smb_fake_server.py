@@ -22,6 +22,7 @@ from smb_fake_wire import (
     signature_is_right, signed_message, SIGNING_CMAC, SIGNING_HMAC, spnego_read_init, spnego_read_response,
     spnego_write_init2, spnego_write_response, STATUS, TREE_COMMANDS, unseal, Violation,
 )
+from smb_fake_files import FID_OFFSETS, FileCommands, PREVIOUS, Refused, status_of
 
 # The fault names, each with the command it applies to by default.
 FAULTS = {
@@ -36,7 +37,9 @@ FAULTS = {
     "short-frame": "ECHO", "bad-offset": "SESSION_SETUP",
     "short-body": "TREE_CONNECT", "bad-next": "ECHO", "unknown-message": "ECHO",
     "wrong-command": "ECHO", "expire": "ECHO", "cut-before": "ECHO",
-    "cut-after": "ECHO",
+    "cut-after": "ECHO", "short-read": "READ", "split-compound": "CREATE",
+    "bad-entry": "QUERY_DIRECTORY", "long-read": "READ", "long-write": "WRITE",
+    "stall": "READ", "chain-error": "CLOSE",
 }
 
 
@@ -114,6 +117,10 @@ class Options:
         self.blob = "init2"
         self.seed = None
         self.faults = []
+        # The virtual folders at the top of every share, with their number of files,
+        # and the paths shown as reparse points, with their tags.
+        self.many = {}
+        self.reparse = {}
 
 
 class Session:
@@ -135,6 +142,19 @@ class Session:
         self.server_challenge = None
         self.nonce = 0
         self.trees = {}
+        self.handles = {}
+
+
+class Chain:
+    """What the related requests of one compound share, and their answers."""
+
+    def __init__(self, header):
+        self.session = header.session
+        self.tree = header.tree
+        self.file_id = None
+        self.create_failed = None
+        self.error = None
+        self.replies = []
 
 
 class Tree:
@@ -160,6 +180,8 @@ class Server:
         self.count = 0
         self.random = random.Random(options.seed) if options.seed is not None else None
         self.guid = self.random_bytes(16)
+        self.started = self.now()
+        self.issued = set()
         self.log_file = None
         self.listener = None
         self.thread = None
@@ -226,7 +248,7 @@ class Server:
             return [line for line in self.lines if line.startswith("violation ")]
 
 
-class Connection:
+class Connection(FileCommands):
     """One client connection: its negotiation, its credit window and its thread."""
 
     def __init__(self, server, sock, number):
@@ -252,6 +274,9 @@ class Connection:
         self.tree_count = 0
         self.later = []
         self.closed = False
+        self.chain = None
+        self.stalled = {}
+        self.made = []
 
     def close(self):
         self.closed = True
@@ -278,6 +303,10 @@ class Connection:
             self.log("violation %d server: %s" % (self.number, type(error).__name__))
             traceback.print_exc()
         finally:
+            with self.server.lock:
+                self.log("left %d %d" % (self.number, sum(len(session.handles) for session in self.made)))
+                for session in self.made:
+                    self.release_handles(session)
             self.log("end %d window=%d" % (self.number, len(self.window)))
             self.sock.close()
 
@@ -329,6 +358,7 @@ class Connection:
             need(session_of_frame.keys is not None and self.cipher != 0, "encrypted frame without keys")
             _, frame = unseal(self.cipher, session_of_frame.keys[1], frame)
         position = 0
+        self.chain = None
         while True:
             message = frame[position:]
             header = Header.read(message)
@@ -337,10 +367,21 @@ class Connection:
                 message = message[:header.next_offset]
             if sealed:
                 need(header.session == session_of_frame.identifier, "session id inside an encrypted frame")
-            self.handle(Request(header, message, sealed))
+            request = Request(header, message, sealed)
+            if not position:
+                need(not request.related, "the first message is related")
+                if header.next_offset:
+                    self.chain = Chain(header)
+            elif request.related:
+                need(header.session == self.chain.session and header.tree == self.chain.tree,
+                     "a related message names another session or tree")
+            self.handle(request)
             if not header.next_offset:
-                return
+                break
             position += header.next_offset
+        if self.chain is not None:
+            chain, self.chain = self.chain, None
+            self.send_chain(chain)
 
     def handle(self, request):
         header = request.header
@@ -356,11 +397,15 @@ class Connection:
         if name != "CANCEL":
             self.take_credits(header)
         self.check_body(request)
+        if request.related and name in FID_OFFSETS:
+            offset = FID_OFFSETS[name]
+            need(request.body[offset:offset + 16] == PREVIOUS, "a related request with its own FileId")
 
         # CANCEL has no answer; its signature is checked like any other.
         session = self.find_session(request)
         status = self.check_protection(request, session) if session is not None else None
         if name == "CANCEL":
+            self.cancel(header)
             return
         if name != "NEGOTIATE" and name != "SESSION_SETUP":
             need(session is not None, "request before SESSION_SETUP")
@@ -371,10 +416,36 @@ class Connection:
             status = STATUS["USER_SESSION_DELETED"]
         if status is None and name in TREE_COMMANDS:
             need(header.tree in session.trees, "unknown tree")
+        # In a compound, a failed CREATE leaves no handle for what follows: it fails the
+        # same way. After another failure this server goes on with the handle, unless
+        # asked to carry that status too.
+        chain = self.chain
+        if status is None and chain is not None and request.related:
+            if chain.create_failed is not None:
+                status = chain.create_failed
+            elif chain.error is not None and self.server.faults.hit("chain-error", name, self.log, self.number):
+                status = chain.error
+        if status is None and chain is None and self.server.faults.hit("stall", name, self.log, self.number):
+            async_id = self.send_interim(request, session)
+            self.stalled[header.message_id] = (request, session, async_id)
+            return
         if status is None:
-            status, body = getattr(self, "do_" + name, self.do_other)(request, session)
+            try:
+                status, body = getattr(self, "do_" + name, self.do_other)(request, session)
+            except Refused as refusal:
+                status, body = refusal.status, error_body()
+            except OSError as error:
+                status, body = status_of(error), error_body()
         else:
             body = error_body()
+        if chain is not None:
+            failed = status not in (STATUS["SUCCESS"], STATUS["BUFFER_OVERFLOW"])
+            if name == "CREATE":
+                chain.create_failed = status if failed else None
+                if failed:
+                    chain.file_id = None
+            elif failed:
+                chain.error = status
         if self.server.faults.hit("cut-after", name, self.log, self.number):
             raise Cut()
         self.answer(request, session, status, body)
@@ -435,12 +506,12 @@ class Connection:
                 return STATUS["ACCESS_DENIED"]
         return None
 
-    def grant(self, header):
-        """The credits this answer gives, which join the window."""
+    def grant(self, wanted):
+        """The credits an answer gives, which join the window."""
         if self.no_credit:
             return 0
         room = self.options.credits - len(self.window) - self.in_flight
-        count = max(0, min(max(header.credits, 1), room))
+        count = max(0, min(max(wanted, 1), room))
         if not count and not self.window and not self.in_flight:
             count = 1
         self.window.update(range(self.next_id, self.next_id + count))
@@ -458,7 +529,7 @@ class Connection:
         if self.expired and name != "NEGOTIATE" and name != "SESSION_SETUP":
             status = STATUS["NETWORK_SESSION_EXPIRED"]
             body = error_body()
-        if faults.hit("pending", name, self.log, self.number):
+        if self.chain is None and faults.hit("pending", name, self.log, self.number):
             self.answer_pending(request, session, status, body)
             return
 
@@ -466,30 +537,84 @@ class Connection:
         reply = Header(command=header.command, message_id=header.message_id, charge=header.charge or 1,
                        flags=FLAG_RESPONSE | (header.flags & FLAG_RELATED), status=status,
                        tree=header.tree, session=session.identifier if session else header.session)
-        reply.credits = self.grant(header)
         if name == "SESSION_SETUP" and session is None:
             reply.session = self.pending_session
         if name == "TREE_CONNECT" and status == STATUS["SUCCESS"]:
             reply.tree = self.new_tree
-        self.send_reply(request, session, reply, body)
+        if self.chain is None:
+            reply.credits = self.grant(header.credits)
+            self.send_reply(request, session, reply, body)
+        else:
+            reply.credits = 0
+            self.chain.replies.append((request, session, reply, body))
         if name == "LOGOFF" and status == STATUS["SUCCESS"]:
             session.deleted = True
             self.server.sessions.pop(session.identifier, None)
 
-    def answer_pending(self, request, session, status, body):
+    def send_interim(self, request, session):
+        """The PENDING answer of a request answered later; returns its async id."""
         header = request.header
         self.async_count += 1
         interim = Header(command=header.command, message_id=header.message_id, charge=header.charge or 1,
                          flags=FLAG_RESPONSE | FLAG_ASYNC, status=STATUS["PENDING"],
                          session=header.session, async_id=self.async_count)
-        interim.credits = self.grant(header)
+        interim.credits = self.grant(header.credits)
         self.send_reply(request, session, interim, error_body(), signing=False)
-        final = Header(command=header.command, message_id=header.message_id, charge=header.charge or 1,
-                       flags=FLAG_RESPONSE | FLAG_ASYNC, status=status, session=header.session,
-                       async_id=self.async_count)
+        return self.async_count
+
+    def final_header(self, request, status, async_id):
+        header = request.header
+        return Header(command=header.command, message_id=header.message_id, charge=header.charge or 1,
+                      flags=FLAG_RESPONSE | FLAG_ASYNC, status=status, session=header.session, async_id=async_id)
+
+    def answer_pending(self, request, session, status, body):
+        async_id = self.send_interim(request, session)
+        final = self.final_header(request, status, async_id)
         data = self.make_frame(request, session, final, body, True)
         line = self.answer_line(request, final)
-        self.later.append((time.monotonic() + ASYNC_DELAY, header.charge or 1, data, line))
+        self.later.append((time.monotonic() + ASYNC_DELAY, request.header.charge or 1, data, line))
+
+    def cancel(self, header):
+        """Ends a stalled request that a CANCEL names; other CANCELs do nothing."""
+        for message_id, (request, session, async_id) in list(self.stalled.items()):
+            if header.flags & FLAG_ASYNC:
+                named = header.async_id == async_id
+            else:
+                named = header.message_id == message_id
+            if named:
+                del self.stalled[message_id]
+                self.in_flight -= request.header.charge or 1
+                final = self.final_header(request, STATUS["CANCELLED"], async_id)
+                self.send_reply(request, session, final, error_body())
+
+    def send_chain(self, chain):
+        """The answers to a compound in one frame, the credits on the last one."""
+        split = False
+        for request, _, _, _ in chain.replies:
+            if self.server.faults.hit("split-compound", request.name, self.log, self.number):
+                split = True
+        last_reply = chain.replies[-1][2]
+        last_reply.credits = self.grant(sum(max(request.header.credits, 1) for request, _, _, _ in chain.replies))
+        if split:
+            for request, session, reply, body in chain.replies:
+                self.send_reply(request, session, reply, body)
+            return
+        messages = []
+        signed = []
+        for index, (request, session, reply, body) in enumerate(chain.replies):
+            body, wants_signature = self.spoil(request, session, reply, body, True)
+            if index + 1 < len(chain.replies):
+                body += bytes((-len(body)) % 8)
+                reply.next_offset = 64 + len(body)
+            message, was_signed = self.finish(request, session, reply, body, wants_signature)
+            messages.append(message)
+            signed.append(was_signed)
+        request, session = chain.replies[0][0], chain.replies[0][1]
+        message, self.last_sealed = self.wrap(request, session, b"".join(messages))
+        for (each, _, reply, _), was_signed in zip(chain.replies, signed):
+            self.last_signed = was_signed
+            self.log(self.answer_line(each, reply))
+        self.send(self.frame(request.name, message))
 
     def send_reply(self, request, session, reply, body, signing=True):
         data = self.make_frame(request, session, reply, body, signing)
@@ -503,6 +628,13 @@ class Connection:
 
     def make_frame(self, request, session, reply, body, signing):
         """The bytes on the wire of one answer, with the faults applied."""
+        body, wants_signature = self.spoil(request, session, reply, body, signing)
+        message, self.last_signed = self.finish(request, session, reply, body, wants_signature)
+        message, self.last_sealed = self.wrap(request, session, message)
+        return self.frame(request.name, message)
+
+    def spoil(self, request, session, reply, body, signing):
+        """The faults on an answer's header and body; returns the body and whether to sign."""
         name = request.name
         faults = self.server.faults
         keys = session.keys if session is not None else None
@@ -529,7 +661,13 @@ class Connection:
             body = body[:4] + struct.pack("<H", 0xFFF0) + body[6:]
         if wants_signature and faults.hit("unsigned", name, self.log, self.number):
             wants_signature = False
+        return body, wants_signature
 
+    def finish(self, request, session, reply, body, wants_signature):
+        """One message, signed when asked, and counted in the preauthentication hash."""
+        name = request.name
+        faults = self.server.faults
+        keys = session.keys if session is not None else None
         message = reply.write() + body
         signed = False
         if wants_signature:
@@ -541,9 +679,15 @@ class Connection:
             self.preauth_session.preauth = preauth(self.preauth_session.preauth, message)
         if name == "NEGOTIATE" and reply.status == STATUS["SUCCESS"]:
             self.preauth = preauth(self.preauth, message)
+        return message, signed
 
+    def wrap(self, request, session, message):
+        """Encrypts an answer to an encrypted request; returns it and whether it was."""
+        name = request.name
+        faults = self.server.faults
+        keys = session.keys if session is not None else None
         out_sealed = False
-        if sealed and keys is not None:
+        if request.sealed and keys is not None:
             if not faults.hit("unsealed", name, self.log, self.number):
                 identifier = session.identifier
                 if faults.hit("wrong-session", name, self.log, self.number):
@@ -553,9 +697,11 @@ class Connection:
                 out_sealed = True
                 if faults.hit("bad-tag", name, self.log, self.number):
                     message = message[:19] + bytes([message[19] ^ 1]) + message[20:]
-        self.last_signed = signed
-        self.last_sealed = out_sealed
+        return message, out_sealed
 
+    def frame(self, name, message):
+        """The message with its length in front, with the faults on the length."""
+        faults = self.server.faults
         if faults.hit("huge-length", name, self.log, self.number):
             return b"\x00\xff\xff\xff" + bytes(64)
         if faults.hit("short-frame", name, self.log, self.number):
@@ -708,6 +854,7 @@ class Connection:
         while identifier == 0 or identifier in self.server.sessions:
             identifier = int.from_bytes(self.server.random_bytes(8), "little")
         session = Session(identifier, self)
+        self.made.append(session)
         session.negotiate = token
         session.mechanisms = mechanisms
         session.preauth = preauth(self.preauth, request.message)
@@ -787,6 +934,7 @@ class Connection:
             old = self.server.sessions.get(previous)
             if old is not None and old.connection is not self and old.keys is not None and old.name.upper() == user.upper():
                 old.deleted = True
+                self.release_handles(old)
         self.log("login %d %s %s dialect=%04x cipher=%d signing=%d spn=%s" % (
             self.number, user or "-", kind, self.dialect, self.cipher, self.signing, spn))
         answer = spnego_write_response(0, None, final_mic)
@@ -797,6 +945,7 @@ class Connection:
         return status, error_body()
 
     def do_LOGOFF(self, request, session):
+        self.release_handles(session)
         return STATUS["SUCCESS"], struct.pack("<HH", 4, 0)
 
     def do_ECHO(self, request, session):
@@ -824,6 +973,7 @@ class Connection:
         return STATUS["SUCCESS"], struct.pack("<HBBIII", 16, kind, 0, share_flags, 0, 0x001F01FF)
 
     def do_TREE_DISCONNECT(self, request, session):
+        self.release_handles(session, request.header.tree)
         del session.trees[request.header.tree]
         return STATUS["SUCCESS"], struct.pack("<HH", 4, 0)
 

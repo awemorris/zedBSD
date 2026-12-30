@@ -483,12 +483,20 @@ def test_process(checks, directory):
                           capture_output=True, timeout=30)
     checks.check("ends with its input", done.returncode == 0 and done.stdout.startswith(b"port "))
     process = subprocess.Popen(command + ["--share", "data=" + directory, "--user", "kei:pw",
-                                          "--log", os.path.join(directory, "log")],
+                                          "--log", os.path.join(directory, "log"),
+                                          "--many", "big=3", "--reparse", "big=80000013"],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         port = int(process.stdout.readline().split()[1])
         client = Client(port)
         client.session_run()
+        client.close()
+        client = Client(port)
+        client.negotiate()
+        client.login()
+        entries, _ = client.listing(client.tree_connect("data"), "big")
+        checks.check("--many from the command line", [entry["name"] for entry in entries][2:]
+                     == ["f000000", "f000001", "f000002"])
         client.close()
     finally:
         process.stdin.close()
@@ -498,7 +506,9 @@ def test_process(checks, directory):
         lines = handle.read()
     checks.check("log", "login 1 kei account dialect=0311" in lines and "end 1 window=" in lines
                  and "violation" not in lines and " pw" not in lines)
-    for arguments in ([], ["--share", "data"], ["--share", "data=" + directory, "--fault", "nothing"]):
+    for arguments in ([], ["--share", "data"], ["--share", "data=" + directory, "--fault", "nothing"],
+                      ["--share", "data=" + directory, "--many", "big"],
+                      ["--share", "data=" + directory, "--reparse", "a=zz"]):
         done = subprocess.run(command + arguments, input=b"", capture_output=True, timeout=30)
         checks.check("usage error %s" % arguments, done.returncode == 2 and not done.stdout)
 

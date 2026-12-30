@@ -10,10 +10,21 @@
 The server listens on a free port of 127.0.0.1, prints "port N" and serves
 until its standard input ends.  It speaks NEGOTIATE, SESSION_SETUP (NTLMv2 in
 SPNEGO), TREE_CONNECT, TREE_DISCONNECT, IOCTL (the validation of the
-negotiation), ECHO and LOGOFF, signs and encrypts as the options say, and
+negotiation), ECHO, LOGOFF and the file commands CREATE, CLOSE, FLUSH, READ,
+WRITE, SET_INFO, QUERY_INFO, QUERY_DIRECTORY and CANCEL, compounds included,
+on the directory of each share.  It signs and encrypts as the options say, and
 closes the connection of a client that breaks the protocol.  --fault makes it
 misbehave in one chosen answer.  --self-test checks the computations against
 recorded values and runs every combination against a small client of its own.
+
+Files: a name is mapped back from the private use characters that Services for
+Macintosh uses for the characters a server name may not have; symbolic links
+are shown as reparse points and never followed.  --many NAME=N shows at the
+top of every share a read only folder NAME of N empty files f000000 up.
+--reparse PATH=TAGHEX shows PATH (with "/") of every share as a reparse point.
+In a compound, the related requests after a failed CREATE fail as it did;
+after another failure this server goes on with the handle, unless the fault
+chain-error makes it carry that status too.
 
 With --log FILE every event is appended to the file, one per line (C is the
 number of the connection, from 1):
@@ -23,8 +34,14 @@ number of the connection, from 1):
     answer C COMMAND mid=N status=%08x credits=N signed=0|1 sealed=0|1
     login C NAME account|guest|anonymous dialect=%04x cipher=N signing=N spn=TEXT
     fault C NAME
+    open C FID SHARE/PATH
+    close C FID
     violation C TEXT
+    left C N
     end C window=N
+
+FID is the number of the handle; "close" is written for a CLOSE, and "left"
+gives the handles still open when the connection ended.
 
 No password, key or hash is written anywhere.
 
@@ -83,6 +100,8 @@ def parse_arguments(arguments):
     parser.add_argument("--blob", choices=("init2", "empty", "junk", "no-ntlm"), default="init2")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--fault", action="append", default=[], metavar="NAME[@COMMAND][:N]")
+    parser.add_argument("--many", action="append", default=[], metavar="NAME=N")
+    parser.add_argument("--reparse", action="append", default=[], metavar="PATH=TAGHEX")
     values = parser.parse_args(arguments)
     if values.self_test:
         return values, None
@@ -110,6 +129,16 @@ def parse_arguments(arguments):
             options.negotiate_status = int(values.negotiate_status, 16)
         for text in values.fault:
             parse_fault(text)
+        for text in values.many:
+            name, _, count = text.rpartition("=")
+            if not name or int(count) < 0:
+                raise ValueError("--many needs NAME=N: " + text)
+            options.many[name] = int(count)
+        for text in values.reparse:
+            path, _, tag = text.rpartition("=")
+            if not path:
+                raise ValueError("--reparse needs PATH=TAGHEX: " + text)
+            options.reparse[path] = int(tag, 16)
     except (KeyError, ValueError) as error:
         parser.error("bad value: %s" % error)
     if values.credits < 1 or values.max_io < 1:

@@ -90,7 +90,7 @@ def guarded(checks, name, function, *arguments):
 def test_content(checks, root):
     run = Run(checks, root, "content")
     client = run.client
-    file = run.opened("new.txt", ACCESS_WRITE, 2)
+    file = run.opened("new.txt", ACCESS_READ | ACCESS_WRITE, 2)
     run.check("made", file["action"] == 2 and file["attributes"] == 0x20 and file["size"] == 0)
     run.check("write count", client.write(run.tree, file["id"], 0, b"hello") == 5)
     run.check("write past end", client.write(run.tree, file["id"], 10, b"x") == 1)
@@ -111,7 +111,7 @@ def test_content(checks, root):
     client.close_handle(run.tree, other["id"])
 
     # 1 MiB in one request, charged 16.
-    big = run.opened("big", ACCESS_WRITE, 2)
+    big = run.opened("big", ACCESS_READ | ACCESS_WRITE, 2)
     data = bytes(range(256)) * 4096
     run.check("1 MiB write", client.write(run.tree, big["id"], 0, data) == 1048576)
     run.check("1 MiB read", client.read(run.tree, big["id"], 0, 1048576) == data)
@@ -146,6 +146,9 @@ def test_refusals(checks, root):
     run.expect("no pipes here", "OBJECT_NAME_NOT_FOUND", client.create, pipes, "srvsvc", ACCESS_READ, 1, 0)
 
     reader = run.opened("file")
+    writer = run.opened("file", ACCESS_WRITE)
+    run.expect("read on a write handle", "ACCESS_DENIED", client.read, run.tree, writer["id"], 0, 1)
+    client.close_handle(run.tree, writer["id"])
     run.expect("write on a read handle", "ACCESS_DENIED", client.write, run.tree, reader["id"], 0, b"z")
     run.expect("set on a read handle", "ACCESS_DENIED", client.set_info, run.tree, reader["id"], 20, bytes(8))
     run.expect("delete on a read handle", "ACCESS_DENIED", client.set_info, run.tree, reader["id"], 13, b"\x01")
@@ -191,7 +194,7 @@ def test_changes(checks, root):
     client = run.client
     run.make("file", b"hello")
     before = os.stat(run.path("file")).st_atime_ns
-    handle = run.opened("file", ACCESS_WRITE)
+    handle = run.opened("file", ACCESS_WRITE | ACCESS_DELETE)
     client.set_info(run.tree, handle["id"], 4, struct.pack("<QQQQII", 0, 0, STAMP_FILETIME, 0, 0, 0))
     status = os.stat(run.path("file"))
     run.check("write time set", status.st_mtime_ns == STAMP_SECONDS * 1000000000)
@@ -551,7 +554,7 @@ def test_file_faults(checks, root):
         client.negotiate()
         client.login()
         tree = client.tree_connect("data")
-        handle = client.create(tree, "long", ACCESS_WRITE, 3)
+        handle = client.create(tree, "long", ACCESS_READ | ACCESS_WRITE, 3)
         client.write(tree, handle["id"], 0, b"abcdefgh")
         client.read(tree, handle["id"], 0, 4)
 
