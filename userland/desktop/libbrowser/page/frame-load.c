@@ -17,6 +17,7 @@
 #include "page/find.h"
 #include "page/page.h"
 #include "base/encoding.h"
+#include "base/stats.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "html/encoding.h"
@@ -6813,6 +6814,9 @@ frame_size_walk(
 	int embeds;
 
 	for (; box != NULL; box = box->next) {
+		/* Counts the box the walk looks at. */
+		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
 		if (box->node != NULL && box->node->type == DOM_ELEMENT) {
 			element = (const struct dom_element *)box->node;
 			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->frame_remote != NULL && page->frame_calls != NULL &&

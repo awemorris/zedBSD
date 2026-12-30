@@ -6552,6 +6552,9 @@ page_animations_walk(
 		return;
 	climbed = NULL;
 	for (child = box; child != NULL; child = child->next) {
+		/* Counts the box the walk looks at. */
+		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
 		/* The elements of display: contents above the first of the boxes that follow each other under one parent. */
 		if (child->node != NULL && !child->vt_tree && child->node->parent != climbed) {
 			climbed = child->node->parent;
@@ -8093,6 +8096,9 @@ page_transitions_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box; child != NULL; child = child->next) {
+		/* Counts the box the walk looks at. */
+		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
 		if (child->node != NULL && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
 			status = page_transitions_contents(pass, child->node);
 			if (status != 0)
@@ -11258,6 +11264,9 @@ page_containers_walk(
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
+
+	/* Counts the box the walk looks at. */
+	wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
 
 	/* An element's box whose style makes it a container (a part of a split box stands for the split box). */
 	if (box->style != NULL && box->style->container_type != CSS_CONTAINER_NORMAL && box->node != NULL && box->node->type == DOM_ELEMENT) {

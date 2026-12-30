@@ -24,6 +24,7 @@
  * document; the view takes it as its own).
  */
 
+#include "base/stats.h"
 #include "base/thread.h"
 #include "page/page.h"
 #include "bind/internal.h"
@@ -7231,6 +7232,9 @@ geometry_index_boxes(
 	/* Past the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
+
+	/* Counts the box the index looks at. */
+	wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
 
 	/* The node's first box. */
 	if (box->node != NULL) {
