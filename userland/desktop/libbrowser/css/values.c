@@ -2176,6 +2176,16 @@ static int values_declared_text(struct css_parse *parse, const struct css_token 
 static int values_token_utf8(const struct css_token *token, struct wb_buffer *out);
 static int values_subgrid(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
 #define VALUES_POSITION_PARTS 4
+/* A walk over a value's tokens for the lengths and percentages an element measures. */
+struct values_math_walk {
+	/* The next token, and the end of the math function being walked (0 outside one). */
+	size_t index;
+	size_t end;
+
+	/* The parentheses open in the function, and how many were when a sign() opened (0 outside one). */
+	size_t depth;
+	size_t sign;
+};
 /* A component of a position: one token, or a calculation with its arguments. */
 struct values_part {
 	const struct css_token *tokens;
@@ -2271,6 +2281,7 @@ static int values_math_fold(struct css_parse *parse, const struct css_token *tok
 static int values_math_fold_impl(struct wb_arena *arena, const struct css_token *tokens, size_t count, int fold_all, const struct css_token **folded, size_t *folded_count);
 static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, int fold_all, struct css_token *out, size_t made);
 static int values_math_needs(const struct css_token *tokens, size_t count);
+static size_t values_math_relative(const struct css_token *tokens, size_t count, struct values_math_walk *walk, int *unit);
 static size_t values_math_term_end(const struct css_token *tokens, size_t limit, size_t index);
 static size_t values_math_put(const struct css_token *span, size_t used, const struct values_fixed *fixed, int nested, struct css_token *out, size_t made);
 static int values_angle(const struct css_token *token, float *degrees);
@@ -20197,6 +20208,150 @@ css_math_fold_constants(
 	*out = (struct css_token *)(uintptr_t)folded;
 
 	/* Succeeded: folded tokens are ready in *out. */
+	return 0;
+}
+
+/*
+ * Gives the next token of a value an element must measure before its math
+ * can be worked out: a relative length in a math function that needs its
+ * values, or a percentage in a sign() there.  Returns count after the last
+ * one; *unit is its CSS_DUNIT_*.
+ */
+static size_t
+values_math_relative(
+	const struct css_token *tokens,
+	size_t count,
+	struct values_math_walk *walk,
+	int *unit)
+{
+	const struct css_token *token;
+	double pixels;
+	size_t used;
+	size_t at;
+	int is_sign;
+	int needed;
+	int absolute;
+	int found;
+
+	/* Each token in turn. */
+	while (walk->index < count) {
+		at = walk->index;
+		token = &tokens[at];
+
+		/* Outside a function that needs its values, only the start of one is looked for. */
+		if (at >= walk->end) {
+			walk->end = 0U;
+			walk->index++;
+			if (!css_is_math_function(token))
+				continue;
+			used = values_function_length(token, count - at);
+			needed = values_math_needs(token, used);
+			if (!needed) {
+				walk->index = at + used;
+				continue;
+			}
+			walk->end = at + used;
+			walk->depth = 0U;
+			walk->sign = 0U;
+			walk->index = at;
+			continue;
+		}
+		walk->index++;
+
+		/* The parentheses, and where a sign() starts and ends. */
+		if (token->type == CSS_TOKEN_FUNCTION || token->type == CSS_TOKEN_OPEN_PAREN) {
+			walk->depth++;
+			is_sign = token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "sign");
+			if (is_sign && walk->sign == 0U)
+				walk->sign = walk->depth;
+			continue;
+		}
+		if (token->type == CSS_TOKEN_CLOSE_PAREN) {
+			if (walk->sign == walk->depth)
+				walk->sign = 0U;
+			if (walk->depth > 0U)
+				walk->depth--;
+			continue;
+		}
+
+		/* A percentage sign() takes. */
+		if (token->type == CSS_TOKEN_PERCENTAGE && walk->sign != 0U) {
+			*unit = CSS_DUNIT_PERCENT;
+			return at;
+		}
+
+		/* A length that is not absolute. */
+		found = values_unit(token, unit);
+		if (!found)
+			continue;
+		absolute = values_fixed_length(token, &pixels);
+		if (!absolute)
+			return at;
+	}
+
+	/* No more. */
+	return count;
+}
+
+/* Tells whether css_math_measure() would replace a token. */
+int
+css_math_measurable(
+	const struct css_token *tokens,
+	size_t count)
+{
+	struct values_math_walk walk;
+	size_t at;
+	int unit;
+
+	/* The first one decides. */
+	memset(&walk, 0, sizeof(walk));
+	at = values_math_relative(tokens, count, &walk, &unit);
+	return at < count;
+}
+
+/* Copies tokens with the lengths and percentages an element measures as pixels (css/internal.h). */
+int
+css_math_measure(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	css_math_measure_fn measure,
+	void *context,
+	const struct css_token **measured,
+	int *found)
+{
+	static const uint16_t px[] = { 'p', 'x' };
+	struct values_math_walk walk;
+	struct css_token *copy;
+	size_t at;
+	int unit;
+
+	/* Without one, the tokens stand as they are. */
+	*measured = tokens;
+	*found = 0;
+	memset(&walk, 0, sizeof(walk));
+	at = values_math_relative(tokens, count, &walk, &unit);
+	if (at >= count)
+		return 0;
+
+	/* A copy in the arena takes the pixels. */
+	copy = wb_arena_alloc(arena, count * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, tokens, count * sizeof(*copy));
+	while (at < count) {
+		copy[at].type = CSS_TOKEN_DIMENSION;
+		copy[at].number = measure(context, unit, tokens[at].number);
+		copy[at].integer = 0;
+		copy[at].synthesized = 1;
+		copy[at].text = px;
+		copy[at].length = 2;
+		at = values_math_relative(tokens, count, &walk, &unit);
+	}
+
+	/* Succeeded: the measured copy. */
+	*measured = copy;
+	*found = 1;
 	return 0;
 }
 

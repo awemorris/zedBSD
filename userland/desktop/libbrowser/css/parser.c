@@ -439,6 +439,8 @@ static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, str
 static int parser_all(struct wb_vector *list, struct token_range value, int important);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
+static int parser_measured_math(struct css_parse *parse, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
+static double parser_measure_as_pixels(void *context, int unit, double number);
 static int parser_takes_color(const struct css_token *name);
 static int parser_scheme_value(const struct css_token *name, struct token_range value);
 static int parser_current_value(struct token_range value);
@@ -5746,6 +5748,14 @@ parser_declarations(
 			return error;
 		}
 
+		/* One whose math reads once its relative lengths are known waits for the element's font size. */
+		if (made == 0 && error != 0 && error != ENOMEM)
+			error = parser_measured_math(&parse, arena, name, value, expanded, &made);
+		if (error == ENOMEM) {
+			wb_vector_release(&list);
+			return error;
+		}
+
 		/* Keeps each longhand with the importance and quirks mode. */
 		for (item = 0; item < made; item++) {
 			expanded[item].important = important;
@@ -5861,7 +5871,7 @@ parser_special(
 	is_var = 0;
 	for (index = 0; index < value.count && !is_var; index++) {
 		if (value.tokens[index].type == CSS_TOKEN_FUNCTION)
-			is_var = css_ident_equal(&value.tokens[index], "var") || css_ident_equal(&value.tokens[index], "sign") ||
+			is_var = css_ident_equal(&value.tokens[index], "var") ||
 			    css_ident_equal(&value.tokens[index], "sibling-index") || css_ident_equal(&value.tokens[index], "sibling-count");
 	}
 
@@ -6004,6 +6014,58 @@ parser_substitutes_late(
 		}
 	}
 	return late;
+}
+
+/*
+ * Keeps a declaration the parser refused as tokens when it reads with its
+ * relative lengths taken as pixels: its math is worked out with the
+ * element's font size.  *made is 0 (and EINVAL given) for one that is
+ * invalid all the same; ENOMEM.
+ */
+static int
+parser_measured_math(
+	struct css_parse *parse,
+	struct wb_arena *arena,
+	const struct css_token *name,
+	struct token_range value,
+	struct css_declaration *out,
+	size_t *made)
+{
+	const struct css_token *measured;
+	int found;
+	int error;
+
+	/* Only a value with a length to measure can read another way. */
+	*made = 0;
+	error = css_math_measure(arena, value.tokens, value.count, parser_measure_as_pixels, NULL, &measured, &found);
+	if (error != 0)
+		return error;
+	if (!found)
+		return EINVAL;
+
+	/* The trial's declarations are not kept. */
+	error = css_parse_value(parse, measured, value.count, name, out, made, PARSER_EXPANSION_MAX);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0 || *made == 0) {
+		*made = 0;
+		return EINVAL;
+	}
+
+	/* Succeeded: the value waits as it was written. */
+	return parser_keep_pending(arena, name, value, &out[0], made);
+}
+
+/* Takes a number of a relative unit as that number of pixels (a value read only to tell whether it is one). */
+static double
+parser_measure_as_pixels(
+	void *context,
+	int unit,
+	double number)
+{
+	(void)context;
+	(void)unit;
+	return number;
 }
 
 /*
