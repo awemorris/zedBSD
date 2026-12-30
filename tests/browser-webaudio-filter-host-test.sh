@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks the Web Audio nodes that filter and measure what goes through them
-# (webaudio/biquad.c, over webaudio/graph.c), linked alone with the engine's
+# (webaudio/biquad.c and webaudio/analyser.c, over webaudio/graph.c), linked alone with the engine's
 # threads over POSIX, under ASan and UBSan with the leak check, and prints the
 # time of many filters built with -O2.
 # Last line: browser-webaudio-filter-host-test: PASS or FAIL.

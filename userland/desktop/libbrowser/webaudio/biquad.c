@@ -68,7 +68,7 @@ static void biquad_process(struct webaudio_node *node, const struct webaudio_qua
 static void biquad_reshape(struct biquad_node *biquad, uint32_t channels);
 static int biquad_keeps_sound(const struct biquad_node *biquad);
 static void biquad_forget(struct biquad_node *biquad);
-static int biquad_table(struct biquad_node *biquad, const struct webaudio_quantum *quantum, struct biquad_coefficients *table);
+static int biquad_table(struct biquad_node *biquad, const struct webaudio_quantum *quantum, int design, struct biquad_coefficients *table);
 static void biquad_design(enum webaudio_filter type, const struct biquad_settings *settings, double rate, struct biquad_coefficients *coefficients);
 static double biquad_frequency(const struct biquad_settings *settings, double rate);
 static int biquad_uses_ratio(enum webaudio_filter type);
@@ -226,17 +226,24 @@ biquad_process(
 	uint32_t channel;
 	uint32_t index;
 	int constant;
+	int idle;
 	int audible;
 	int ringing;
 	int finite;
 	int silent;
 	int error;
 
-	/* The coefficients of each frame, the parameters computed whatever comes in. */
 	biquad = (struct biquad_node *)node;
-	constant = biquad_table(biquad, quantum, table);
 	input = &node->inputs[0].bus;
 	output = &node->outputs[0].bus;
+
+	/* Silence into a filter that does not ring leaves nothing to filter. */
+	idle = 0;
+	if (input->silent && !biquad->ringing)
+		idle = 1;
+
+	/* The parameters move on whatever comes in; coefficients only for something to filter. */
+	constant = biquad_table(biquad, quantum, !idle, table);
 
 	/* The input's channels; a silent input leaves those still ringing. */
 	channels = input->channels;
@@ -244,8 +251,8 @@ biquad_process(
 		channels = biquad->channels;
 	biquad_reshape(biquad, channels);
 
-	/* Silence into a filter that does not ring is silence out, with nothing to work out. */
-	if (input->silent && !biquad->ringing) {
+	/* Nothing to filter is silence out. */
+	if (idle) {
 		biquad_forget(biquad);
 
 		/* A filter that lingered has rung out. */
@@ -365,13 +372,15 @@ biquad_forget(
 }
 
 /*
- * Computes the parameters and the coefficients of the quantum: 1 when
- * table[0] holds for every frame, else 0 with one entry a frame.
+ * Computes the parameters and, when design is set, the coefficients of the
+ * quantum: 1 when table[0] holds for every frame, else 0 with one entry a
+ * frame.
  */
 static int
 biquad_table(
 	struct biquad_node *biquad,
 	const struct webaudio_quantum *quantum,
+	int design,
 	struct biquad_coefficients *table)
 {
 	struct webaudio_param *params;
@@ -390,6 +399,12 @@ biquad_table(
 	constant_detune = webaudio_param_compute(&params[1], quantum);
 	constant_quality = webaudio_param_compute(&params[2], quantum);
 	constant_gain = webaudio_param_compute(&params[3], quantum);
+
+	/* Nothing to filter needs no coefficients. */
+	if (!design)
+		return 1;
+
+	/* The first frame's coefficients. */
 	settings.frequency = params[0].values[0];
 	settings.detune = params[1].values[0];
 	settings.quality = params[2].values[0];

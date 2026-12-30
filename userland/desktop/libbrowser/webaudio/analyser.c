@@ -312,6 +312,7 @@ analyser_process(
 {
 	const struct webaudio_bus *input;
 
+	/* Keeps what enters and gives it on. */
 	input = &node->inputs[0].bus;
 	analyser_keep((struct analyser_node *)node, input, quantum->frame);
 	analyser_give(node, input);
@@ -331,8 +332,10 @@ analyser_keep(
 	from = analyser->written;
 	if (frame > from && frame - from > ANALYSER_RING)
 		from = frame - ANALYSER_RING;
-	for (; from < frame; from++)
+	while (from < frame) {
 		analyser->ring[from % ANALYSER_RING] = 0.0f;
+		from++;
+	}
 
 	/* The input mixed down to one channel. */
 	analyser->mono.silent = 0;
