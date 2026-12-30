@@ -63,6 +63,7 @@
  */
 
 #include "shell/internal.h"
+#include "shell/library.h"
 #include "shell/location.h"
 #include "shell/log.h"
 #include "../../picture/png-write.h"
@@ -198,6 +199,11 @@ struct shell_state;
  * downloaded says the tab's first load became a download, so it shows no
  * page (nothing of it is kept to open again), and blank_wanted that the
  * loop is to show about:blank in it.
+ *
+ * What the history knows of the tab: visit_seen and visit_url are the
+ * view's number of entries and location as seen last, visit_ms the moment of
+ * the visit recorded for the page shown (0: none), and visit_title and
+ * visit_titles its title as written last and how many titles followed it.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -226,6 +232,11 @@ struct shell_tab {
 	unsigned zoom;
 	int downloaded;
 	int blank_wanted;
+	uint64_t visit_seen;
+	char *visit_url;
+	int64_t visit_ms;
+	char *visit_title;
+	unsigned visit_titles;
 };
 
 /*
@@ -467,6 +478,8 @@ struct shell_program {
 	struct kl_app *wake_app;
 	int wake_missed;
 	int quitting;
+	/* The history of the pages visited (NULL without a data directory). */
+	struct shell_library *library;
 };
 
 /*
@@ -554,6 +567,9 @@ static void shell_row_act(struct shell_state *state, int action, unsigned index)
 static void shell_frame_wake(void *context);
 static void shell_loop(struct shell_program *program);
 static void shell_window_after(struct shell_state *state);
+static void shell_library_start(struct shell_program *program);
+static void shell_visit_note(struct shell_tab *tab);
+static void shell_visit_title(struct shell_tab *tab, const char *url);
 static void shell_window_destroy(struct shell_program *program, struct shell_state *state);
 static void shell_program_release(struct shell_program *program);
 static struct shell_window *shell_find_window(void *context, struct kl_window *kui);
@@ -676,6 +692,9 @@ shell_run(
 		shell_app_close(program.app);
 		return 1;
 	}
+
+	/* The history of the pages visited, under the application's data directory. */
+	shell_library_start(&program);
 
 	/* The words of the question about a page that does not respond, in the desktop's language. */
 	shell_prompt_catalogs(kl_app_language(program.app));
@@ -1011,6 +1030,10 @@ shell_tab_destroy(
 
 	/* The view, with its page, its history, its threads and its network. */
 	browser_view_destroy(tab->view);
+
+	/* What the history knew of the tab. */
+	free(tab->visit_url);
+	free(tab->visit_title);
 
 	/* A menu asked for over it is shown over no other page. */
 	if (state->menu_tab == tab) {
@@ -2495,6 +2518,10 @@ shell_window_after(
 	for (tab = state->tabs; tab != NULL; tab = tab->next)
 		browser_view_process(tab->view);
 
+	/* What the tabs visit, those behind the front one too, goes into the history. */
+	for (tab = state->tabs; tab != NULL; tab = tab->next)
+		shell_visit_note(tab);
+
 	/* The menu over the page a view asked for in that. */
 	shell_menu_ask(state);
 
@@ -2759,6 +2786,141 @@ shell_window_destroy(
 	fflush(stdout);
 }
 
+/* Opens the history of the pages visited; without a data directory nothing is recorded. */
+static void
+shell_library_start(
+	struct shell_program *program)
+{
+	char directory[SHELL_DIRECTORY_MAX];
+	int error;
+
+	/* The application's data directory, which the engine's storage is in too. */
+	error = kl_app_storage_directory(program->app, directory, sizeof(directory));
+	if (error != 0) {
+		fprintf(stderr, "browser: no data directory: the history is not kept\n");
+		return;
+	}
+
+	/* The thread's library, which wakes the loop when it has answers. */
+	error = shell_library_open(&program->library, directory, shell_wake, program);
+	if (error != 0)
+		fprintf(stderr, "browser: cannot keep the history: %s\n", wb_os_error_text(error));
+}
+
+/*
+ * Records what a tab's view has come to.  A visit is a new entry and a new
+ * location together: a reload changes neither, Back or a replaceState only the
+ * location.  The page that says why a load failed is no visit.
+ */
+static void
+shell_visit_note(
+	struct shell_tab *tab)
+{
+	struct shell_program *program;
+	const char *url;
+	const char *title;
+	char *kept;
+	uint64_t visit;
+	int new_entry;
+	int new_url;
+	int differs;
+	int failed;
+	int error;
+
+	/* Nothing before the first page. */
+	visit = browser_view_visit(tab->view);
+	if (visit == 0U)
+		return;
+	url = browser_view_url(tab->view);
+	if (url == NULL)
+		return;
+
+	/* What changed since the view was seen last. */
+	new_entry = 0;
+	if (visit != tab->visit_seen)
+		new_entry = 1;
+	new_url = 0;
+	if (tab->visit_url == NULL) {
+		new_url = 1;
+	} else {
+		differs = strcmp(url, tab->visit_url);
+		if (differs != 0)
+			new_url = 1;
+	}
+
+	/* The same page: only a title that came later. */
+	if (!new_entry && !new_url) {
+		shell_visit_title(tab, url);
+		return;
+	}
+
+	/* Keeps what was seen, both together. */
+	tab->visit_seen = visit;
+	free(tab->visit_url);
+	tab->visit_url = strdup(url);
+	if (!new_entry || !new_url) {
+		tab->visit_ms = 0;
+		return;
+	}
+
+	/* A new visit: forgets the one before, and records the page unless it says why a load failed. */
+	tab->visit_ms = 0;
+	tab->visit_titles = 0U;
+	free(tab->visit_title);
+	tab->visit_title = NULL;
+	failed = shell_failure_shown(tab);
+	if (failed)
+		return;
+	error = history_url_keep(url, &kept);
+	if (error != 0)
+		return;
+	program = tab->window->program;
+	title = browser_view_title(tab->view);
+	tab->visit_ms = shell_library_now();
+	shell_library_visit(program->library, tab->visit_ms, kept, title);
+	if (title != NULL)
+		tab->visit_title = strdup(title);
+	free(kept);
+}
+
+/* Writes a title that came after the visit was recorded, at most four of them. */
+static void
+shell_visit_title(
+	struct shell_tab *tab,
+	const char *url)
+{
+	struct shell_program *program;
+	const char *title;
+	char *kept;
+	int differs;
+	int error;
+
+	/* Only for a visit recorded, and only so many times. */
+	if (tab->visit_ms == 0 || tab->visit_titles >= 4U)
+		return;
+
+	/* A title there is, and other than the one written last. */
+	title = browser_view_title(tab->view);
+	if (title == NULL || title[0] == '\0')
+		return;
+	if (tab->visit_title != NULL) {
+		differs = strcmp(title, tab->visit_title);
+		if (differs == 0)
+			return;
+	}
+
+	/* The title's line carries the URL as the visit keeps it. */
+	error = history_url_keep(url, &kept);
+	if (error != 0)
+		return;
+	program = tab->window->program;
+	shell_library_title(program->library, tab->visit_ms, kept, title);
+	free(tab->visit_title);
+	tab->visit_title = strdup(title);
+	tab->visit_titles++;
+	free(kept);
+}
+
 /* Closes everything of the program, in this order: the diagnostic clock, the script of input, the offer of codes, the windows, what is left of the requests, the engine's instance and the application. */
 static void
 shell_program_release(
@@ -2800,6 +2962,10 @@ shell_program_release(
 	if (program->instance != NULL)
 		(void)browser_instance_destroy(program->instance);
 	program->instance = NULL;
+
+	/* The history, which writes what waits; its thread wakes the application until then. */
+	shell_library_close(program->library);
+	program->library = NULL;
 
 	/* The application, once nothing posts to it. */
 	shell_app_close(program->app);
