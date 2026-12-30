@@ -382,7 +382,7 @@ object_new(
 	(void)webgl_context_begin(context);
 	*name = 0U;
 	glGenBuffers(1, name);
-	object = webgl_object_make(context, WEBGL_BUFFER, sizeof(*object), *name);
+	object = webgl_object_make(context, WEBGL_BUFFER, sizeof(struct webgl_buffer), *name);
 	return object;
 }
 

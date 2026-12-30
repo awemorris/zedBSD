@@ -8,10 +8,11 @@
 /*
  * Host test of how OpenGL ES takes the values it is given: a scissor box
  * whose far corner is past the largest int, a clear colour outside [0, 1]
- * (OpenGL ES 3.0, 4.2.3), the sample coverage (4.1.3), a destination
- * alpha of a buffer that has none (4.1.7), and a clear depth outside
- * [0, 1].  It draws into framebuffer objects and pbuffers over the host's
- * Vulkan (lavapipe) and prints one line a case.
+ * (OpenGL ES 3.0, 4.2.3), the sample coverage (4.1.3) and the other ways
+ * to leave samples out, a destination alpha of a buffer that has none
+ * (4.1.7), what a blit writes for that alpha (4.3.3), and a clear depth
+ * outside [0, 1].  It draws into framebuffer objects and pbuffers over
+ * the host's Vulkan (lavapipe) and prints one line a case.
  */
 
 #define EGL_EGLEXT_PROTOTYPES	1
@@ -25,6 +26,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The sample mask's capability and its call (OpenGL ES 3.1, which the library offers to a context of 3.0 too). */
+#ifndef GL_SAMPLE_MASK
+#define GL_SAMPLE_MASK	0x8E51
+extern void GL_APIENTRY glSampleMaski(GLuint maskNumber, GLbitfield mask);
+#endif
 
 /* The side of every buffer. */
 #define SIDE	16
@@ -87,9 +94,11 @@ static void test_scissor_blit(void);
 static void test_clear_color(void);
 static void test_clear_color_surface(EGLDisplay display, EGLSurface surface);
 static void test_coverage(void);
+static void test_sample_mask(void);
 static void test_clear_depth(void);
 static int factors_hold(void);
 static void test_destination_alpha(void);
+static void test_blit_alpha(void);
 static void test_surface_alpha(EGLDisplay display, EGLSurface surface);
 
 /*
@@ -120,10 +129,12 @@ main(void)
 	test_clear_color();
 	test_clear_color_surface(display, surface);
 	test_coverage();
+	test_sample_mask();
 	test_clear_depth();
 
 	/* The destination alpha of a framebuffer object without alpha. */
 	test_destination_alpha();
+	test_blit_alpha();
 
 	/* No case left an error. */
 	error = glGetError();
@@ -333,6 +344,7 @@ state_reset(void)
 	glDisable(GL_BLEND);
 	glDisable(GL_SAMPLE_COVERAGE);
 	glSampleCoverage(1.0f, GL_FALSE);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
 	glBlendFunc(GL_ONE, GL_ZERO);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glViewport(0, 0, SIDE, SIDE);
@@ -711,6 +723,63 @@ test_coverage(void)
 	check("the sample coverage glGet returns", kept[0] == 1.0f && kept[1] == 0.0f);
 }
 
+/* The fragment's alpha and the sample mask leave samples out of a multisampled buffer's draws alone. */
+static void
+test_sample_mask(void)
+{
+	static const GLenum format = GL_RGBA8;
+	struct buffers buffers;
+	int red;
+	int right;
+
+	/* A buffer of one sample: a draw of alpha 0, then one with every sample masked. */
+	buffers_open(&buffers, 1U, &format, 0U, 0);
+	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 0U);
+	check("the alpha's coverage of a buffer of one sample", right);
+	glEnable(GL_SAMPLE_MASK);
+	glSampleMaski(0U, 0U);
+	draw_quad(0.0f, 1.0f, 0.0f, 1.0f);
+	glDisable(GL_SAMPLE_MASK);
+	right = pixel_is(SIDE - 1, SIDE - 1, 0U, 255U, 0U, 255U);
+	buffers_close(&buffers);
+	check("the sample mask of a buffer of one sample", right);
+
+	/* A pbuffer has one sample too. */
+	glBindFramebuffer(GL_FRAMEBUFFER, 0U);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 0U);
+	check("the alpha's coverage of a pbuffer", right);
+
+	/* Four samples: none for an alpha of 0, two of them for a mask of two, all without either. */
+	buffers_open(&buffers, 1U, &format, 0U, 4);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	draw_quad(1.0f, 1.0f, 1.0f, 0.0f);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	red = samples_resolve(&buffers);
+	right = red == 0;
+	glEnable(GL_SAMPLE_MASK);
+	glSampleMaski(0U, 5U);
+	draw_quad(1.0f, 1.0f, 1.0f, 1.0f);
+	glDisable(GL_SAMPLE_MASK);
+	glSampleMaski(0U, 0xffffffffU);
+	red = samples_resolve(&buffers);
+	right &= red >= 127 && red <= 128;
+	draw_quad(1.0f, 1.0f, 1.0f, 1.0f);
+	red = samples_resolve(&buffers);
+	right &= red == 255;
+	buffers_close(&buffers);
+	check("the alpha's coverage and the sample mask of four samples", right);
+}
+
 /* glClearBuffer's depths outside [0, 1] are clamped to it. */
 static void
 test_clear_depth(void)
@@ -835,12 +904,86 @@ test_destination_alpha(void)
 	check("the destination alpha beside and of an RGBA buffer", right);
 }
 
+/* A blit out of a buffer without alpha writes an alpha of 1, inside its rectangle and the scissor box alone. */
+static void
+test_blit_alpha(void)
+{
+	static const GLenum opaque = GL_RGB8;
+	static const GLenum formats[2] = { GL_RGBA8, GL_RGBA8 };
+	struct buffers source;
+	struct buffers target;
+	int right;
+
+	/* A red source drawn with an alpha of 0, and two empty buffers with alpha. */
+	buffers_open(&source, 1U, &opaque, 0U, 0);
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	buffers_open(&target, 2U, formats, 0U, 0);
+	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+
+	/* A mirrored rectangle from the corner on, whatever the colour mask and with the scissor box cutting its top. */
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, source.framebuffer);
+	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(0, 0, SIDE, SIDE - CORNER);
+	glBlitFramebuffer(0, 0, SIDE, SIDE, SIDE, CORNER, CORNER, SIDE, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	state_reset();
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer);
+	right = pixel_is(CORNER, CORNER, 255U, 0U, 0U, 255U);
+	right &= pixel_is(SIDE - 1, SIDE - CORNER - 1, 255U, 0U, 0U, 255U);
+	right &= pixel_is(CORNER - 1, CORNER, 0U, 0U, 0U, 0U);
+	right &= pixel_is(CORNER, CORNER - 1, 0U, 0U, 0U, 0U);
+	right &= pixel_is(CORNER, SIDE - CORNER, 0U, 0U, 0U, 0U);
+	glReadBuffer(GL_COLOR_ATTACHMENT1);
+	right &= pixel_is(CORNER, CORNER, 255U, 0U, 0U, 255U);
+	right &= pixel_is(CORNER - 1, CORNER, 0U, 0U, 0U, 0U);
+	check("the alpha a blit of an RGB buffer writes", right);
+
+	/* Drawn after the blit, the target is as ever; a source with alpha gives its own. */
+	draw_quad(0.0f, 1.0f, 0.0f, 0.4f);
+	glReadBuffer(GL_COLOR_ATTACHMENT0);
+	right = pixel_is(CORNER, CORNER, 0U, 255U, 0U, 102U);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0U);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glBlitFramebuffer(0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0U);
+	right &= pixel_is(CORNER, CORNER, 0U, 255U, 0U, 102U);
+	check("the alpha a blit of an RGBA buffer writes", right);
+
+	/* Into the pbuffer, whose rows go down. */
+	glClear(GL_COLOR_BUFFER_BIT);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, source.framebuffer);
+	glBlitFramebuffer(0, 0, SIDE, CORNER, 0, 0, SIDE, CORNER, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0U);
+	right = pixel_is(0, 0, 255U, 0U, 0U, 255U);
+	right &= pixel_is(SIDE - 1, CORNER - 1, 255U, 0U, 0U, 255U);
+	right &= pixel_is(0, CORNER, 0U, 0U, 0U, 0U);
+	right &= pixel_is(0, SIDE - 1, 0U, 0U, 0U, 0U);
+	buffers_close(&source);
+	buffers_close(&target);
+	check("the alpha a blit of an RGB buffer writes into a pbuffer", right);
+
+	/* Four samples resolved. */
+	buffers_open(&source, 1U, &opaque, 0U, 4);
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	buffers_open(&target, 1U, formats, 0U, 0);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, source.framebuffer);
+	glBlitFramebuffer(0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer);
+	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 255U);
+	buffers_close(&source);
+	buffers_close(&target);
+	check("the alpha a blit of four RGB samples writes", right);
+}
+
 /* A pbuffer of a config without alpha reads as opaque and blends as if it held an alpha of 1, whatever is cleared or drawn into it. */
 static void
 test_surface_alpha(
 	EGLDisplay display,
 	EGLSurface surface)
 {
+	static const GLenum format = GL_RGBA8;
+	struct buffers target;
 	GLint bits;
 	int right;
 
@@ -869,4 +1012,14 @@ test_surface_alpha(
 	right &= factors_hold();
 	state_reset();
 	check("the destination alpha of a pbuffer without alpha", right);
+
+	/* A blit out of it writes an alpha of 1. */
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	buffers_open(&target, 1U, &format, 0U, 0);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0U);
+	glBlitFramebuffer(0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer);
+	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 255U);
+	buffers_close(&target);
+	check("the alpha a blit of a pbuffer without alpha writes", right);
 }

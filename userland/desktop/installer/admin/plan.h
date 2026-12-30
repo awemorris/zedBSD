@@ -13,9 +13,6 @@
  *
  *   probe
  *   cancel
- *   edit delete DISK part TUPLE
- *   edit create DISK new START COUNT
- *   edit create-with-esp DISK esp START COUNT new START COUNT
  *   install DISK LAYOUT units N NAME... user FIELD fullname FIELD
  *           password FIELD root-password FIELD autologin yes|no
  *           hostname FIELD [packages yes|no]
@@ -23,15 +20,14 @@
  * where DISK is "disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST" (the
  * disk's registration number, its device name, its logical sector size,
  * its size in sectors and the SHA-256, in hex, of the partition table the
- * screen showed), LAYOUT is "whole ESP-BYTES SWAP-BYTES" (the whole disk,
- * no swap partition when SWAP-BYTES is 0), "chosen esp TUPLE root TUPLE
- * swap TUPLE|none" or "free START COUNT ESP-BYTES SWAP-BYTES delete N
- * TUPLE{N}" (the ESP, the swap partition and the root are made, in that
- * order, in the COUNT sectors from START; the N partitions of the TUPLEs,
- * at most 16, are deleted in the same write, and every other partition
- * stays), and TUPLE is REGISTRATION:START:SECTORS:PARTUUID (the
- * disk's registration number, the partition's first sector and its size
- * in sectors, and its PARTUUID).  START and COUNT are sectors.  A FIELD,
+ * screen showed), LAYOUT is "whole ESP-BYTES SWAP-BYTES" (the whole disk)
+ * or "free START COUNT ESP-BYTES SWAP-BYTES delete N TUPLE{N}" (the ESP,
+ * the swap partition and the root are made, in that order, in the COUNT
+ * sectors from START; the N partitions of the TUPLEs, at most 16, are
+ * deleted in the same write, and every other partition stays), and TUPLE
+ * is REGISTRATION:START:SECTORS:PARTUUID (the disk's registration number,
+ * the partition's first sector and its size in sectors, and its
+ * PARTUUID).  START and COUNT are sectors, and SWAP-BYTES is never 0.  A FIELD,
  * the text a person typed, is LENGTH:BYTES -- the byte count in decimal,
  * a colon and exactly that many bytes -- so no space or newline in it can
  * break the request.  Other tokens are printable ASCII without a space.
@@ -77,16 +73,12 @@
 enum plan_verb {
 	PLAN_PROBE = 1,
 	PLAN_CANCEL,
-	PLAN_EDIT_DELETE,
-	PLAN_EDIT_CREATE,
-	PLAN_EDIT_CREATE_WITH_ESP,
 	PLAN_INSTALL
 };
 
 /* How an installation lays out its disk. */
 enum plan_layout {
 	PLAN_WHOLE = 1,
-	PLAN_CHOSEN,
 	PLAN_FREE
 };
 
@@ -123,10 +115,6 @@ struct install_plan {
 	enum plan_layout layout;
 	uint64_t whole_esp_bytes;
 	uint64_t whole_swap_bytes;
-	struct plan_tuple esp;
-	struct plan_tuple root;
-	struct plan_tuple swap;
-	int has_swap_partition;
 	struct plan_extent free;		/* the sectors the three partitions are made in */
 	uint64_t free_esp_bytes;
 	uint64_t free_swap_bytes;
@@ -147,9 +135,6 @@ struct install_plan {
 struct plan_request {
 	enum plan_verb verb;
 	struct plan_disk disk;
-	struct plan_tuple part;
-	struct plan_extent esp_new;
-	struct plan_extent part_new;
 	struct install_plan install;
 };
 
@@ -162,7 +147,6 @@ struct plan_cfg {
 
 int plan_request_read(const char *text, size_t length, struct plan_request *request, size_t *consumed);
 int plan_install_check(const struct plan_disk *disk, const struct install_plan *plan);
-int plan_edit_check(const struct plan_request *request);
 int plan_user_valid(const char *name);
 int plan_fullname_valid(const char *text);
 int plan_password_valid(const char *password);

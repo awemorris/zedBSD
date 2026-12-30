@@ -216,6 +216,9 @@ main(
 	main_open_log();
 	openlog("sessiond", LOG_PID, LOG_AUTH);
 
+	/* Nothing of the graphical login is on the display yet: a mark an earlier run left goes. */
+	sessiond_login_gone(NULL);
+
 	/* The boot parameters choose the console login unless an option says which. */
 	if (!graphical && !console)
 		graphical = main_boot_graphical();
@@ -285,6 +288,10 @@ main(
 		attempt_ms = sessiond_milliseconds();
 		end = sessiond_greeter_run(&daemon, &account);
 
+		/* But for a login, the greeter has left the display. */
+		if (end != SESSIOND_GREETER_LOGIN)
+			sessiond_login_gone(NULL);
+
 		/* sessiond is being stopped. */
 		if (end == SESSIOND_GREETER_STOP)
 			break;
@@ -340,6 +347,7 @@ main(
 
 	/* Stopped: a greeter a Log Out left goes, and the devices go back to root. */
 	sessiond_greeter_finish(&daemon);
+	sessiond_login_gone(NULL);
 	sessiond_seat_restore();
 	sessiond_log("SESSIOND STOP");
 
@@ -376,6 +384,9 @@ main_session(
 	daemon->session_start_locked = 0;
 	for (;;) {
 		error = sessiond_session_run(daemon, account);
+
+		/* A session that ended, or never started, shows nothing (a Log Out's greeter may). */
+		sessiond_login_gone(daemon);
 		if (daemon->session_ready)
 			took = 1;
 		if (!daemon->session_crashed || sessiond_stopping)
@@ -428,12 +439,13 @@ sessiond_log(
 }
 
 /*
- * Leaves the mark that a desktop has taken the display, once a boot.
+ * Leaves the marks that the login screen or a desktop has taken the display.
  *
- * init waits for it before it starts the services the desktop does not need
- * at once (the network, sound, sshd), so that they do not compete with the
- * desktop's start.  A mark that cannot be made only makes init wait its
- * bound.
+ * The first one of a boot is what init waits for before it starts the
+ * services the desktop does not need at once (the network, sound, sshd), so
+ * that they do not compete with the desktop's start; a mark that cannot be
+ * made only makes init wait its bound.  The other, KERN_LOGIN_SHOWN, is
+ * there only while something is on the display (login-mark.c).
  */
 void
 sessiond_desktop_shown(
@@ -441,6 +453,9 @@ sessiond_desktop_shown(
 {
 	/* The mark, with the word the log has always had for it. */
 	main_desktop_mark("shown");
+
+	/* And the one that says something is on the display now. */
+	sessiond_login_shown();
 }
 
 /*
@@ -961,6 +976,9 @@ main_console_back(
 	int descriptor;
 	int error;
 	int length;
+
+	/* The graphical login leaves the display. */
+	sessiond_login_gone(NULL);
 
 	/* The kernel's messages to the console, the logo gone. */
 	descriptor = open(MAIN_SYSTEM_PATH, O_RDONLY | O_CLOEXEC);

@@ -150,9 +150,9 @@ webgl_state_restore(
 	glScissor(state->scissor[0], state->scissor[1], state->scissor[2], state->scissor[3]);
 
 	/*
-	 * The clear values.  Without alpha a clear writes 1: this OpenGL ES
-	 * clears every channel of an attachment whose colour mask writes any of
-	 * them, so the mask alone would not keep the 1.
+	 * The clear values.  Without alpha a clear writes 1: a clear of every
+	 * colour opens the alpha channel too (webgl_clear), and the clear value
+	 * then keeps it reading 1.
 	 */
 	clear_alpha = state_effective_clear_alpha(context);
 	glClearColor(state->clear_color[0], state->clear_color[1], state->clear_color[2], clear_alpha);
@@ -1052,11 +1052,12 @@ state_capability(
 		glDisable(capability);
 }
 
-/* Binds what the page has bound: its program, nothing else yet of its own, and the drawing buffer as the framebuffer. */
+/* Binds what the page has bound: its program and its array buffer, nothing else yet of its own, and the drawing buffer as the framebuffer. */
 static void
 state_restore_bindings(
 	struct webgl_context *context)
 {
+	GLuint array;
 	GLuint program;
 
 	/* The vertex array, which the layer's copy uses its own of. */
@@ -1071,8 +1072,13 @@ state_restore_bindings(
 	glBindTexture(GL_TEXTURE_2D, 0U);
 	glActiveTexture(context->state.active_texture);
 
-	/* The buffer, the renderbuffer and the framebuffer. */
-	glBindBuffer(GL_ARRAY_BUFFER, 0U);
+	/* The page's array buffer (the vertex array 0 keeps the rest of its arrays), or none. */
+	array = 0U;
+	if (context->bindings.array_buffer != NULL)
+		array = context->bindings.array_buffer->name;
+	glBindBuffer(GL_ARRAY_BUFFER, array);
+
+	/* The renderbuffer and the framebuffer. */
 	glBindRenderbuffer(GL_RENDERBUFFER, 0U);
 	glBindFramebuffer(GL_FRAMEBUFFER, context->drawbuffer.framebuffer);
 }

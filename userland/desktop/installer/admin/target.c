@@ -64,7 +64,6 @@ static int target_write_all(int fd, const char *text, size_t length);
 static int target_edit_file(int root, const char *path, int (*change)(struct target_edit *, const void *), const void *argument);
 static int target_change_hostname(struct target_edit *edit, const void *argument);
 static int target_change_sshd(struct target_edit *edit, const void *argument);
-static int target_change_fstab(struct target_edit *edit, const void *argument);
 static int target_shadow_passwords(const struct install_plan *plan, const char *old_name, struct target_edit *edit, char *spare, size_t spare_capacity);
 static int target_home_rename(int root, const char *old_name, const char *name);
 static int target_autologin(int root, const struct install_plan *plan);
@@ -446,70 +445,6 @@ target_sshd_no_root(
 		if (error != 0)
 			return error;
 	}
-
-	/* Succeeded: the new text. */
-	return 0;
-}
-
-/*
- * Adds the swap file's line to /etc/fstab, unless a line that is not a
- * comment names /swapfile already.  Returns 0 or ERANGE.
- */
-int
-target_fstab_swapfile(
-	struct target_edit *edit)
-{
-	struct target_line line;
-	size_t offset;
-	size_t skip;
-	size_t word;
-	int found;
-	int differs;
-	int error;
-
-	/* Each line, copied, noting one of the swap file. */
-	found = 0;
-	offset = 0;
-	edit->written = 0;
-	for (;;) {
-		error = target_next_line(edit->text, edit->length, &offset, &line);
-		if (error == ENOENT)
-			break;
-		error = target_put(edit, line.text, line.piece);
-		if (error != 0)
-			return error;
-
-		/* The line's first word, after its blanks. */
-		skip = 0;
-		while (skip < line.length && (line.text[skip] == ' ' || line.text[skip] == '\t'))
-			skip++;
-		word = 0;
-		while (skip + word < line.length && line.text[skip + word] != ' ' && line.text[skip + word] != '\t')
-			word++;
-
-		/* The swap file's own line. */
-		if (word == 9U) {
-			differs = memcmp(line.text + skip, "/swapfile", 9U);
-			if (differs == 0)
-				found = 1;
-		}
-	}
-
-	/* Already there. */
-	if (found)
-		return 0;
-
-	/* A last line without its newline gets one before the new line. */
-	if (edit->written != 0U && edit->output[edit->written - 1U] != '\n') {
-		error = target_puts(edit, "\n");
-		if (error != 0)
-			return error;
-	}
-
-	/* The swap file's line. */
-	error = target_puts(edit, TARGET_SWAPFILE_LINE);
-	if (error != 0)
-		return error;
 
 	/* Succeeded: the new text. */
 	return 0;
@@ -977,22 +912,6 @@ target_image_packages_done(
 	return 0;
 }
 
-/* Adds the swap file to the installed /etc/fstab. */
-int
-target_fstab_set(
-	int root)
-{
-	int error;
-
-	/* The file, edited. */
-	error = target_edit_file(root, TARGET_FSTAB, target_change_fstab, NULL);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: init turns the swap file on at boot. */
-	return 0;
-}
-
 /*
  * Takes the next line of a text.  Returns ENOENT at the end of the text.
  * The last line need not end with a newline.
@@ -1394,25 +1313,6 @@ target_change_sshd(
 
 	/* The setting. */
 	error = target_sshd_no_root(edit);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the text is changed. */
-	return 0;
-}
-
-/* Adds the swap file to /etc/fstab. */
-static int
-target_change_fstab(
-	struct target_edit *edit,
-	const void *argument)
-{
-	int error;
-
-	UNUSED_PARAMETER(argument);
-
-	/* The swap file's line. */
-	error = target_fstab_swapfile(edit);
 	if (error != 0)
 		return error;
 

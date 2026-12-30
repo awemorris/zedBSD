@@ -274,6 +274,10 @@ sessiond_greeter_run(
 		return SESSIOND_GREETER_LOGIN;
 	}
 
+	/* Without a login this greeter is off the display. */
+	if (!greeter.logged_in)
+		sessiond_login_gone(NULL);
+
 	/* The greeter ends: after a login it ends itself, otherwise it has already. */
 	end = greeter_wait(&greeter);
 	sessiond_sleep_forget(greeter.socket);

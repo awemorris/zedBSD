@@ -414,7 +414,7 @@ query_binding(
 		answer_object(value, bindings->array_buffer);
 		return 1;
 	case GL_ELEMENT_ARRAY_BUFFER_BINDING:
-		answer_object(value, bindings->element_array_buffer);
+		answer_object(value, context->arrays->element_buffer);
 		return 1;
 	case GL_CURRENT_PROGRAM:
 		answer_object(value, bindings->program);
