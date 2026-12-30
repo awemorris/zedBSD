@@ -89,6 +89,9 @@
 /* The largest font size a text item's glyphs are drawn at (the rasterizer draws none larger). */
 #define LIST_TEXT_PIXELS_MAX	1024.0f
 
+/* The deepest boxes the search for the columns in use looks into. */
+#define LIST_COLUMN_DEPTH	64
+
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
@@ -658,6 +661,8 @@ static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set
 static int list_inline_paints(const struct layout_box *box, int outline);
 static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
+static void list_column_rules(struct list_walk *walk, const struct layout_box *box);
+static int list_columns_used(const struct layout_box *box, const struct list_area *run, layout_unit pitch, int mirror, int depth);
 static void list_cut_borders(struct list_walk *walk, const struct layout_box *box, const struct layout_box *legend, const struct list_shape *rounded);
 static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
@@ -4231,6 +4236,10 @@ list_box_own(
 		list_borders(walk, paint_box);
 	}
 
+	/* The lines between its columns. */
+	if (own && box->style->column_rule_style != CSS_BORDER_NONE && box->style->column_rule_style != CSS_BORDER_HIDDEN)
+		list_column_rules(walk, box);
+
 	/* The theme draws the progress bar. */
 	if (own && themed)
 		list_progress(walk, box);
@@ -5065,6 +5074,126 @@ list_table_grid(
 
 	/* Succeeded: reports the trimmed table grid box. */
 	return grid;
+}
+
+/*
+ * Tells how many of a run's columns a box's content reaches: run is the
+ * content box's width and the run's top and height, pitch the way from one
+ * column to the next, from the right when mirror is set.
+ */
+static int
+list_columns_used(
+	const struct layout_box *box,
+	const struct list_area *run,
+	layout_unit pitch,
+	int mirror,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_line *line;
+	layout_unit x;
+	layout_unit y;
+	size_t index;
+	int nested;
+	int used;
+	int most;
+
+	/* The column of each line in the run. */
+	most = 0;
+	for (index = 0; index < box->line_count; index++) {
+		line = &box->lines[index];
+		x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + line->left;
+		y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + line->y;
+		if (y < run->y || y >= run->y + run->height)
+			continue;
+		used = (int)((mirror ? run->x + run->width - x - 1 : x - run->x) / pitch) + 1;
+		if (used > most)
+			most = used;
+	}
+
+	/* The column of each block in it, and of what it holds, but for the columns of its own. */
+	for (child = box->first_child; child != NULL && depth < LIST_COLUMN_DEPTH; child = child->next) {
+		if (child->out_of_flow || child->kind == LAYOUT_TEXT || child->kind == LAYOUT_INLINE)
+			continue;
+		used = 0;
+		if (child->y >= run->y && child->y < run->y + run->height)
+			used = (int)((mirror ? run->x + run->width - child->x - 1 : child->x - run->x) / pitch) + 1;
+		if (used > most)
+			most = used;
+		nested = layout_multicol_wanted(child);
+		used = 0;
+		if (!nested)
+			used = list_columns_used(child, run, pitch, mirror, depth + 1);
+		if (used > most)
+			most = used;
+	}
+	return most;
+}
+
+/* Adds the lines between a box's columns (column-rule): in the middle of each gap with content at both sides, as long as the columns between the boxes that span them. */
+static void
+list_column_rules(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_box *spanning;
+	struct list_edges edges;
+	struct list_area run;
+	layout_unit column;
+	layout_unit gap;
+	layout_unit bottom;
+	int columns;
+	int wanted;
+	int mirror;
+	int used;
+	int index;
+
+	/* Only the columns of a horizontal box. */
+	wanted = layout_multicol_wanted(box);
+	if (!wanted || box->physical_style != NULL || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return;
+	layout_multicol_geometry(box, box->width, &columns, &column, &gap);
+	mirror = box->style->direction == CSS_DIRECTION_RTL;
+
+	/* The rule is one side of a box of its own width; its two shades are swapped as it stands between and not around. */
+	memset(&edges, 0, sizeof(edges));
+	edges.width = layout_from_px(box->style->column_rule_width);
+	edges.side[CSS_LEFT] = edges.width;
+	edges.style[CSS_LEFT] = box->style->column_rule_style;
+	if (box->style->column_rule_style == CSS_BORDER_INSET)
+		edges.style[CSS_LEFT] = CSS_BORDER_RIDGE;
+	if (box->style->column_rule_style == CSS_BORDER_OUTSET)
+		edges.style[CSS_LEFT] = CSS_BORDER_GROOVE;
+	edges.color[CSS_LEFT] = box->style->column_rule_color;
+
+	/* Each run of columns: down to the next box that spans them, or to the end of the content. */
+	run.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	run.y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	run.width = box->width;
+	bottom = run.y + box->height;
+	spanning = box->first_child;
+	for (;;) {
+		while (spanning != NULL && (spanning->out_of_flow || spanning->floating != CSS_FLOAT_NONE || spanning->style->multicol_span != 1))
+			spanning = spanning->next;
+		run.height = (spanning != NULL ? spanning->y - spanning->margin[CSS_TOP] : bottom) - run.y;
+		used = 0;
+		if (run.height > 0)
+			used = list_columns_used(box, &run, column + gap, mirror, 0);
+		if (used > columns)
+			used = columns;
+		for (index = 1; index < used; index++) {
+			edges.x = index * (column + gap) - gap / 2;
+			edges.x = (mirror ? run.x + run.width - edges.x : run.x + edges.x) - edges.width / 2;
+			edges.y = run.y;
+			edges.height = run.height;
+			list_edges(walk, &edges);
+		}
+		if (spanning == NULL)
+			return;
+		run.y = spanning->y + spanning->border[CSS_TOP] + spanning->padding[CSS_TOP] + spanning->height + spanning->padding[CSS_BOTTOM] + spanning->border[CSS_BOTTOM] +
+		    spanning->margin[CSS_BOTTOM];
+		spanning = spanning->next;
+	}
 }
 
 /*
