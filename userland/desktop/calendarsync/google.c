@@ -14,7 +14,8 @@
  * rate limit is waited for (here "quotaExceeded" counts requests, not room),
  * and "forbidden" refuses the one request.
  *
- * The calendars are only looked at until the writing side is whole.
+ * A calendar the account owns or may write takes changes; the others are only
+ * looked at.
  */
 
 #include "userland/desktop/calendarsync/google.h"
@@ -35,9 +36,9 @@
 #define GC_CALENDARS_PAGE	250U
 #define GC_PAGES_MAX		400U
 
-/* 1: changes are sent.  0 until the writing side is whole; a test turns it on. */
+/* 1: changes are sent.  A test turns it off to stand for a build that only looks. */
 #ifndef CALENDARSYNC_GOOGLE_WRITES
-#define CALENDARSYNC_GOOGLE_WRITES	0
+#define CALENDARSYNC_GOOGLE_WRITES	1
 #endif
 
 static void gc_calendars(struct ol_worker *worker, const char *base, struct cs_found *found, struct ol_outcome *outcome);

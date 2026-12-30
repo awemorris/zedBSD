@@ -912,7 +912,7 @@ test_events(void)
 	lines_free(&lines);
 	CHECK(record_read(&worker, MAIN_ID, &record) == 0);
 	CHECK(strcmp(record.from, "20260101") == 0 && record.to[0] == '\0');
-	CHECK(record.can_write == 0 && record.first == 1 && record.mode == CE_MODE_DELTA);
+	CHECK(record.can_write == 1 && record.first == 1 && record.mode == CE_MODE_DELTA);
 	ce_calendar_clear(&record);
 
 	/* The removed turn is kept, named on the series' clock. */
@@ -997,7 +997,7 @@ test_list(void)
 		CHECK(strcmp(calendars[0].name, "Me") == 0 && calendars[0].first == 1 && calendars[0].order == 0);
 		CHECK(calendars[0].has_color == 1 && calendars[0].color == 0x112233U);
 		CHECK(calendars[0].alarm_count == 1U && calendars[0].alarms[0] == 10);
-		CHECK(calendars[0].can_write == 0 && calendars[1].can_write == 0);
+		CHECK(calendars[0].can_write == 1 && calendars[1].can_write == 0);
 		CHECK(strcmp(calendars[1].name, "Holidays") == 0 && calendars[1].order == 1);
 		CHECK(calendars[1].color == 0x4caf6aU && calendars[1].alarm_count == 0U);
 	}

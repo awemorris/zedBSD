@@ -652,9 +652,10 @@ Host test: `tests/calendar-compare-host-test.sh`.
 compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
 personal ones, Google Calendar, and CalDAV for Apple accounts (iCloud).  An
-account of another service shows as broken.  Google's and Apple's calendars
-are only looked at (`can_write` 0).  A Microsoft
-calendar the service says can be edited (`canEdit`) is written (`can_write` 1),
+account of another service shows as broken.  Apple's calendars are only looked
+at (`can_write` 0).  A Microsoft calendar the service says can be edited
+(`canEdit`), and a Google calendar the account owns or may write (`accessRole`
+`owner`, `writer` or `writerWithoutPrivateAccess`), is written (`can_write` 1),
 and Calendar puts changes for it: new events, changes and removals of an event,
 a whole series or one turn, and answers to invitations are sent (below).  The
 calendars of birthdays and holidays and those shared to be read only stay
@@ -887,8 +888,7 @@ Host test: `tests/calendarsync-google-json-host-test.sh`.
 
 `calendarsync/google-write.c` and `google-turn.c` send the changes that wait:
 a new event, a change and a removal of an event, a series or one turn of it,
-and an answer to an invitation.  The calendars stay looked at only (`writes` 0
-in the service's row) until the writing side is whole.
+and an answer to an invitation (`writes` 1 in the service's row).
 
 | Change | Request | Id | `If-Match` | `sendUpdates` |
 | --- | --- | --- | --- | --- |

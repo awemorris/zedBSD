@@ -1176,7 +1176,6 @@ test_daemon_google(void)
 	struct ce_calendar *calendars;
 	struct ol_watch *watch;
 	size_t count;
-	size_t at;
 	pid_t accountd;
 	pid_t daemon;
 
@@ -1206,8 +1205,10 @@ test_daemon_google(void)
 	count = 0U;
 	CHECK(cs_calendars_read(db, &calendars, &count) == 0);
 	CHECK(count == 2U);
-	for (at = 0; at < count; at++)
-		CHECK(calendars[at].can_write == 0);
+
+	/* The account owns the first and only reads the second. */
+	if (count == 2U)
+		CHECK(calendars[0].can_write == 1 && calendars[1].can_write == 0);
 	cs_calendars_free(calendars, count);
 	ol_db_close(db);
 
