@@ -231,12 +231,12 @@ TT 17 -webkit-text-fill-color rgb(64, 0, 191)
 TT 18 -webkit-text-stroke-color rgb(64, 0, 191)
 WANT
 
-# A zoom while a transition runs leaves the CSS value where it was.
+# A zoom of the element while a transition runs leaves the CSS value where it was.
 cat > "$work/zoom.html" <<'HTML'
 <!doctype html><meta charset=utf-8><body>
-<div id=e style="transition:all 100s linear -50s;text-underline-offset:0px;tab-size:0px;border-spacing:0px;text-decoration-thickness:0px;vertical-align:0px">e</div>
+<div id=e style="transition:all 100s linear -50s;text-underline-offset:0px;tab-size:0px;border-spacing:0px;text-decoration-thickness:0px;vertical-align:0px;width:0px;letter-spacing:0px">e</div>
 <script>
-var e=document.getElementById('e'),N=['text-underline-offset','tab-size','border-spacing','text-decoration-thickness','vertical-align'];
+var e=document.getElementById('e'),N=['text-underline-offset','tab-size','border-spacing','text-decoration-thickness','vertical-align','width','letter-spacing'];
 getComputedStyle(e).tabSize;
 N.forEach(function(n){e.style.setProperty(n,'40px')});
 function row(i,w){console.log('TT '+i+' '+w+' '+N.map(n=>getComputedStyle(e).getPropertyValue(n)).join(' '))}
@@ -244,8 +244,8 @@ row(0,'zoom1');e.style.zoom=2;row(1,'zoom2');
 </script>
 HTML
 cat > "$work/zoom.want" <<'WANT'
-TT 0 zoom1 20px 20px 20px 20px 20px
-TT 1 zoom2 20px 20px 20px 20px 20px
+TT 0 zoom1 20px 20px 20px 20px 20px 20px 20px
+TT 1 zoom2 20px 20px 20px 20px 20px 20px 20px
 WANT
 
 # Each transition ends once.

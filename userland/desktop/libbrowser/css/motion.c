@@ -650,7 +650,8 @@ struct motion_scripted {
 /*
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
- * (anim_seen).  zoom is the zoom of the document its values were taken under (css_style.zoom_base; 0 before the first).
+ * (anim_seen).  zoom is the zoom its values were taken under, the document's times the element's and its ancestors'
+ * (css_style.zoom_eff; 0 before the first).
  *
  * The channels (MOTION_CHANNELS_ALL of them) are made only while the element needs them: a transition runs, an animation gives a
  * value, or the last computation found a value of a transition changed.  Without them, the style the cascade kept before holds the
@@ -4491,7 +4492,7 @@ motion_forget(
 }
 
 /*
- * The document's zoom changed since an element's record took its values (a device pixel for a CSS pixel is another): the values
+ * The zoom changed since an element's record took its values (the document's or the element's: a device pixel for a CSS pixel is another): the values
  * the cascade gave last and the ones of a transition that runs are scaled, so that they are the same CSS pixels.  A value only
  * scaled is then the one the cascade gives now, and starts no transition; one the same computation changed (a media query of the
  * resolution) differs from it, and moves as any change does (css_motions_apply goes on).  When there is no memory, the channels
@@ -4605,7 +4606,7 @@ motion_channels_take(
 	need = record->anim_seen && motion_mask_meets(&record->anim_mask, &record->anim_mask);
 	/* A style of display: none needs them too when its display may be held by a transition that allows the discrete values. */
 	if (usable && (style->display != CSS_DISPLAY_NONE || (motion_mask_has(&moved, MOTION_DISPLAY) && items[MOTION_DISPLAY].discrete)) &&
-	    (before->zoom_base != style->zoom_base || (!ticked && motion_mask_meets(&moved, &eligible))))
+	    (before->zoom_eff != style->zoom_eff || (!ticked && motion_mask_meets(&moved, &eligible))))
 		need = 1;
 	if (!need)
 		return 0;
@@ -4622,7 +4623,7 @@ motion_channels_take(
 			return error;
 		record->channel[kind].has_last = 1;
 	}
-	record->zoom = before->zoom_base;
+	record->zoom = before->zoom_eff;
 	return 0;
 }
 
@@ -4808,9 +4809,9 @@ css_motions_apply(
 			*started = 0;
 	}
 
-	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
-	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base)
-		motion_rezoom(record, style, style->zoom_base / record->zoom, &motions->calc_holder);
+	/* A new zoom (the document's or the element's) scales the values first: one only scaled is no change of it, one changed with it is. */
+	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_eff > 0.0f && record->zoom != style->zoom_eff)
+		motion_rezoom(record, style, style->zoom_eff / record->zoom, &motions->calc_holder);
 	idle = record->channel != NULL;
 	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		if (kind == MOTION_DISPLAY) {
@@ -4836,7 +4837,7 @@ css_motions_apply(
 		if (record->channel[kind].run != NULL || record->channel[kind].animated)
 			idle = 0;
 	}
-	record->zoom = style->zoom_base;
+	record->zoom = style->zoom_eff;
 	if (record->channel != NULL && style->display == CSS_DISPLAY_NONE) {
 		motion_forget(record);
 		motion_bump_revision(motions);
