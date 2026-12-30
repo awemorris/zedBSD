@@ -139,13 +139,17 @@ struct view_place {
  * and after it in the whole history, and those of them that are the shown
  * document's own (own_before and own_after), which a traversal reaches without
  * loading anything.  A page whose scripts were stopped has none of its own, and
- * moves between documents only.
+ * moves between documents only.  back and forward are the entries one press of
+ * the program's Back or Forward moves (negative: back; 0: nowhere), which pass
+ * over what no user touched.
  */
 struct view_reach {
 	uint32_t before;
 	uint32_t after;
 	uint32_t own_before;
 	uint32_t own_after;
+	int32_t back;
+	int32_t forward;
 };
 
 /*

@@ -755,6 +755,7 @@ view_front_go(
 	struct front_item item;
 	int possible;
 	int within;
+	int moves;
 	int error;
 
 	/* A step outside the history the program sees does nothing. */
@@ -773,7 +774,12 @@ view_front_go(
 	 * reload that only asks whether to send a POST again leaves it working.
 	 */
 	shown = view_front_snapshot(view);
-	within = view_reach_within(&shown->reach, steps);
+	moves = steps;
+	if (steps == -1)
+		moves = shown->reach.back;
+	else if (steps == 1)
+		moves = shown->reach.forward;
+	within = view_reach_within(&shown->reach, moves);
 	if (!within && (steps != 0 || !shown->resubmits))
 		front_navigation(view_front_of(view));
 	error = front_push(view, &item);
