@@ -104,7 +104,7 @@ static const struct mail_remote gm_table = {
 	gm_close,
 	gm_folders,
 	"90d25;v1",
-	NULL,		/* page */
+	gm_page,
 	NULL,		/* body */
 	NULL,		/* search */
 	NULL,		/* read */
@@ -308,6 +308,7 @@ gm_open(
 {
 	struct gm_state *gmail;
 	size_t length;
+	int error;
 
 	/* Takes the service's own address unless another is given. */
 	if (state == NULL)
@@ -330,6 +331,12 @@ gm_open(
 		free(gmail);
 		return ENOMEM;
 	}
+	error = gm_known_new(&gmail->known);
+	if (error != 0) {
+		free(gmail->base);
+		free(gmail);
+		return error;
+	}
 
 	/* Succeeded: the caller owns the state until close. */
 	*state = gmail;
@@ -347,8 +354,9 @@ gm_close(
 	if (state == NULL)
 		return;
 
-	/* Releases the address and the state. */
+	/* Releases the address, what is known and the state. */
 	gmail = state;
+	gm_known_free(gmail->known);
 	free(gmail->base);
 	free(gmail);
 }

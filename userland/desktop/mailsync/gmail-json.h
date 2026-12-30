@@ -38,6 +38,7 @@ struct gm_message {
 
 int gm_message_read(struct mj_value *json, struct gm_message *message);	/* EINVAL: no id that can be used; ENOMEM; the caller clears it on 0 */
 void gm_message_clear(struct gm_message *message);
+int gm_message_copy(const struct gm_message *from, struct gm_message *to);	/* ENOMEM: to holds nothing */
 int gm_message_has(const struct gm_message *message, const char *label);
 int gm_message_in(const struct gm_message *message, const char *folder_id);
 

@@ -18,6 +18,7 @@
 #include "userland/desktop/mailer/mime-internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -29,6 +30,7 @@
 #define SEEN_SUBJECT	8U
 #define SEEN_MESSAGE_ID	16U
 #define SEEN_TYPE	32U
+#define SEEN_DATE	64U
 
 /* The longest entity of a snippet that is read, its & and ; in. */
 #define ENTITY_MAX	12U
@@ -41,12 +43,16 @@ struct people_list {
 	int named_too;		/* keep a person who has a name but no address */
 };
 
+static int record_copy(const struct mb_item *from, struct mb_item *to);
+static int text_copy(const char *from, char **to);
+static int people_copy(const struct mb_person *from, size_t count, struct mb_person **to, size_t *copied);
 static int numbers_read(struct mj_value *json, struct gm_message *message);
 static int labels_read(struct mj_value *json, struct gm_message *message);
 static int headers_read(struct mj_value *json, struct gm_message *message);
 static int header_take(struct gm_message *message, const char *name, const char *value, unsigned *seen);
 static unsigned header_seen(const char *name);
 static int header_words(const char *value, char **text);
+static int header_date(const char *value, int64_t *date);
 static int sender_read(const char *value, struct mb_person *person);
 static int people_parse(const char *text, struct people_list *list);
 static int person_add(const char *segment, size_t length, struct people_list *list);
@@ -148,6 +154,48 @@ gm_message_clear(
 	message->labels = NULL;
 	message->label_count = 0U;
 	message->history = 0;
+}
+
+/*
+ * Copies a message and all it owns into to, which holds nothing on failure.
+ * Returns 0 or ENOMEM.
+ */
+int
+gm_message_copy(
+	const struct gm_message *from,
+	struct gm_message *to)
+{
+	size_t index;
+	int error;
+
+	/* Nothing yet. */
+	memset(to, 0, sizeof(*to));
+	mb_item_init(&to->item);
+	to->history = from->history;
+
+	/* The id and the labels. */
+	error = text_copy(from->id, &to->id);
+	if (error == 0 && from->label_count != 0U) {
+		to->labels = calloc(from->label_count, sizeof(*to->labels));
+		if (to->labels == NULL)
+			error = ENOMEM;
+	}
+	for (index = 0U; index < from->label_count && error == 0; index++) {
+		error = text_copy(from->labels[index], &to->labels[index]);
+		if (error == 0)
+			to->label_count++;
+	}
+
+	/* The record. */
+	if (error == 0)
+		error = record_copy(&from->item, &to->item);
+	if (error != 0) {
+		gm_message_clear(to);
+		return error;
+	}
+
+	/* Succeeded: to holds the same as from. */
+	return 0;
 }
 
 /*
@@ -287,6 +335,90 @@ gm_people_read(
 	/* Succeeded: the caller owns the list. */
 	*people = list.people;
 	*count = list.count;
+	return 0;
+}
+
+/* Copies what a record of this adapter holds. */
+static int
+record_copy(
+	const struct mb_item *from,
+	struct mb_item *to)
+{
+	int error;
+
+	/* The numbers and the marks. */
+	to->more = from->more;
+	to->date = from->date;
+	to->size = from->size;
+	to->read = from->read;
+	to->draft = from->draft;
+	to->file = from->file;
+
+	/* The texts and the people. */
+	error = text_copy(from->from.name, &to->from.name);
+	if (error == 0)
+		error = text_copy(from->from.address, &to->from.address);
+	if (error == 0)
+		error = people_copy(from->to, from->to_count, &to->to, &to->to_count);
+	if (error == 0)
+		error = people_copy(from->cc, from->cc_count, &to->cc, &to->cc_count);
+	if (error == 0)
+		error = text_copy(from->subject, &to->subject);
+	if (error == 0)
+		error = text_copy(from->message_id, &to->message_id);
+	if (error == 0)
+		error = text_copy(from->preview, &to->preview);
+	if (error == 0)
+		error = text_copy(from->thread, &to->thread);
+	return error;
+}
+
+/* Copies a text that may not be there. */
+static int
+text_copy(
+	const char *from,
+	char **to)
+{
+	*to = NULL;
+	if (from == NULL)
+		return 0;
+	*to = strdup(from);
+	if (*to == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the copy is the caller's. */
+	return 0;
+}
+
+/* Copies a list of people; copied counts what to holds, for its release. */
+static int
+people_copy(
+	const struct mb_person *from,
+	size_t count,
+	struct mb_person **to,
+	size_t *copied)
+{
+	size_t index;
+	int error;
+
+	/* Room for all. */
+	if (count == 0U)
+		return 0;
+	*to = calloc(count, sizeof(**to));
+	if (*to == NULL)
+		return ENOMEM;
+
+	/* Each person. */
+	for (index = 0U; index < count; index++) {
+		*copied = index + 1U;
+		error = text_copy(from[index].name, &(*to)[index].name);
+		if (error == 0)
+			error = text_copy(from[index].address, &(*to)[index].address);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the list is copied. */
 	return 0;
 }
 
@@ -435,6 +567,11 @@ header_take(
 		if (length != 0U)
 			error = piece_copy(start, length, &message->item.message_id);
 		break;
+	case SEEN_DATE:
+		/* The mail's own time serves when the service tells none. */
+		if (message->item.date == 0)
+			error = header_date(value, &message->item.date);
+		break;
 	default:
 		/* A message of parts that are not alternatives carries a file. */
 		start = value;
@@ -462,7 +599,8 @@ header_seen(
 		{ "Cc", SEEN_CC },
 		{ "Subject", SEEN_SUBJECT },
 		{ "Message-ID", SEEN_MESSAGE_ID },
-		{ "Content-Type", SEEN_TYPE }
+		{ "Content-Type", SEEN_TYPE },
+		{ "Date", SEEN_DATE }
 	};
 	size_t index;
 	int differs;
@@ -474,6 +612,43 @@ header_seen(
 			return headers[index].which;
 	}
 	return 0U;
+}
+
+/* The time of a Date header's text; left as it is when it cannot be read. */
+static int
+header_date(
+	const char *value,
+	int64_t *date)
+{
+	struct ml_parsed *parsed;
+	char *head;
+	size_t room;
+	int length;
+	int error;
+
+	/* The mail reader reads it as the head of a message. */
+	room = strlen(value) + sizeof("Date: \r\n\r\n");
+	head = malloc(room);
+	parsed = malloc(sizeof(*parsed));
+	if (head == NULL || parsed == NULL) {
+		free(head);
+		free(parsed);
+		return ENOMEM;
+	}
+	length = snprintf(head, room, "Date: %s\r\n\r\n", value);
+	error = 0;
+	if (length > 0 && (size_t)length < room)
+		error = ml_mime_parse(head, (size_t)length, parsed);
+	else
+		memset(parsed, 0, sizeof(*parsed));
+	if (error == 0) {
+		if (parsed->date > 0)
+			*date = parsed->date;
+		ml_mime_release(parsed);
+	}
+	free(head);
+	free(parsed);
+	return error;
 }
 
 /* A header's text with its encoded words decoded and no space around it; NULL when empty. */

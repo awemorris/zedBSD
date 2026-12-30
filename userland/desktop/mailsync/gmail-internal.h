@@ -13,6 +13,7 @@
 #ifndef MAILSYNC_GMAIL_INTERNAL_H
 #define MAILSYNC_GMAIL_INTERNAL_H
 
+#include "userland/desktop/mailsync/gmail-json.h"
 #include "userland/desktop/mailsync/remote.h"
 #include "userland/desktop/mediastorage/json.h"
 
@@ -29,9 +30,18 @@
 #define GM_COST_BODY	60U
 #define GM_COST_SEND	100U
 
+/* How many messages taken lately are kept for an account. */
+#define GM_KNOWN_MAX	1000U
+
+/* The word of the outcome of a message whose JSON cannot be read. */
+#define GM_UNREADABLE	"unreadable"
+
+struct gm_known;	/* the messages taken lately, shared by an account's threads */
+
 /* What the adapter keeps for one account. */
 struct gm_state {
-	char *base;	/* the service's address, without a slash at the end */
+	char *base;		/* the service's address, without a slash at the end */
+	struct gm_known *known;
 };
 
 int gm_url(const struct mail_line *line, char *url, size_t room, const char *format, ...);	/* the address and the rest; EMSGSIZE */
@@ -39,5 +49,17 @@ void gm_call_begin(const struct mail_line *line, struct ol_call *call, const cha
 void gm_get(struct mail_line *line, const char *url, unsigned flags, unsigned cost, struct mj_value **root, struct ol_outcome *outcome);	/* *root: the caller's object on OL_DONE, else NULL */
 void gm_outcome_end(struct ol_outcome *outcome, unsigned kind, const char *word);
 int gm_encode(const char *text, char *encoded, size_t room);	/* all but A-Z a-z 0-9 - . _ ~ as %XX; EMSGSIZE */
+
+
+int gm_known_new(struct gm_known **known);
+void gm_known_free(struct gm_known *known);
+int gm_known_take(struct gm_known *known, const char *id, int64_t at_least, struct gm_message *message);	/* a copy, the caller's; ENOENT: none as new as that; ENOMEM */
+void gm_known_put(struct gm_known *known, const struct gm_message *message, int64_t as_of);	/* no memory: not kept */
+
+/* One message as of the history number at_least or later, from what is known or from the service.  OL_MISSING: it is gone. */
+void gm_message_get(struct mail_line *line, const char *id, int64_t at_least, struct gm_message *message, struct ol_outcome *outcome);
+
+/* struct mail_remote's page (gmail-read.c). */
+void gm_page(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
 
 #endif
