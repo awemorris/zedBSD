@@ -316,6 +316,10 @@ label="a reference to a global library"
 both "open open closed 61" speEPS "O$D/libp.so" "o$D/libe.so" c0 g1
 label="a reference to a global library, both closed"
 both "open open closed closed " speEPS "O$D/libp.so" "o$D/libe.so" c0 c1 list
+
+# One object has one handle, which is closed once for each opening.
+label="an object opened twice has one handle"
+both "open open open same other closed 61 closed not-closed" speEPS "O$D/libp.so" "o$D/libp.so" "o$D/libe.so" q01 q02 c0 f1 c1 c0
 label="a library kept by a reference stays in the global scope"
 both "open open closed 61" speEPS "O$D/libp.so" "o$D/libe.so" c0 d
 label="a library kept by a reference is opened again"
