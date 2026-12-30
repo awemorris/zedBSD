@@ -4765,7 +4765,7 @@ frame_load_activate(
 					/* A picture whose response keeps this origin out is one that cannot be shown. */
 					allowed = 1;
 					if (parent != NULL && !parent->detached) {
-						allowed = page_policy_resource_allows((const char *)load->response.headers.data, load->response.headers.length,
+						allowed = net_http_resource_allows((const char *)load->response.headers.data, load->response.headers.length,
 						    bind_window_origin(parent)->text, wb_buffer_string(&load->response.url), load->response.url.length);
 					}
 					if (!allowed) {

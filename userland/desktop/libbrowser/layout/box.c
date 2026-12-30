@@ -1287,7 +1287,7 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = (float)LAYOUT_LENGTH_MAX;
+	limit = LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT;
 	if (units >= limit)
 		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
@@ -1302,7 +1302,8 @@ layout_from_px(
 }
 
 /*
- * Takes a number of layout units a calculation in floats gave, truncated: no number is 0, and one past the longest length is that.
+ * Takes a number of layout units a calculation in floats gave, truncated: no number is 0, and one past what a length
+ * can be is an endless one.
  */
 layout_unit
 layout_from_units(
@@ -1311,9 +1312,9 @@ layout_from_units(
 	/* Neither a NaN nor what does not fit is cast. */
 	if (units != units)
 		return 0;
-	if (units >= (float)LAYOUT_LENGTH_MAX)
+	if (units >= LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT)
 		return LAYOUT_LENGTH_MAX;
-	if (units <= -(float)LAYOUT_LENGTH_MAX)
+	if (units <= -LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT)
 		return -LAYOUT_LENGTH_MAX;
 
 	/* The whole units. */
@@ -1327,6 +1328,12 @@ float
 layout_to_px(
 	layout_unit value)
 {
+	/* An endless length is told as the pixels it begins at. */
+	if (value == LAYOUT_LENGTH_MAX)
+		return LAYOUT_ENDLESS_PX;
+	if (value == -LAYOUT_LENGTH_MAX)
+		return -LAYOUT_ENDLESS_PX;
+
 	/* Divides by the units in a pixel. */
 	return (float)value / (float)LAYOUT_UNIT;
 }
@@ -3080,6 +3087,14 @@ layout_font_features(
 	named = box_font_feature(style, "\"pwid\"");
 	if (named > 0 || (named < 0 && style->font_east_asian_proportional != 0))
 		font->alternates |= TEXT_ALTERNATE_PWID;
+
+	/*
+	 * A run of full-width punctuation closes up unless text-spacing-trim keeps it apart or the style names alternates
+	 * of its own, for either direction of line.
+	 */
+	font->trims = 0;
+	if (style->text_spacing_trim != CSS_TEXT_SPACING_TRIM_SPACE_ALL && font->alternates == 0U)
+		font->trims = 1;
 
 	/* A box of a vertical mode not laid out as a logical one has none of them. */
 	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
@@ -9573,6 +9588,7 @@ box_anonymous_style(
 	style->text_emphasis_left = parent->text_emphasis_left;
 	style->white_space = parent->white_space;
 	style->text_wrap_style = parent->text_wrap_style;
+	style->text_spacing_trim = parent->text_spacing_trim;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->line_break = parent->line_break;

@@ -9,7 +9,7 @@ msg	Sync Now	立即同步
 msg	Quit Calendar	退出日历
 # userland/desktop/locale/calendar.keys:7
 msg	View	视图
-# userland/desktop/locale/calendar.keys:8, userland/desktop/calendar/view.c:1560, userland/desktop/calendar/view.c:1564
+# userland/desktop/locale/calendar.keys:8, userland/desktop/calendar/view.c:1568, userland/desktop/calendar/view.c:1572
 msg	Today	今天
 # userland/desktop/locale/calendar.keys:9
 msg	Previous Month	上个月
@@ -122,144 +122,152 @@ msg	This and Later Events	此日程及以后
 # userland/desktop/locale/calendar.keys:69, userland/desktop/calendar/ask.c:515
 msg	All Events	所有日程
 # userland/desktop/locale/calendar.keys:71
-msg	Attachments	附件
+msg	The end of the details	详情的结尾部分
 # userland/desktop/locale/calendar.keys:72
-msg	Online meeting	联机会议
+msg	Invitation and people	邀请和参与者
 # userland/desktop/locale/calendar.keys:73
-msg	Categories	类别
+msg	Attachments and online meeting	附件和联机会议
 # userland/desktop/locale/calendar.keys:74
-msg	Color	颜色
-# userland/desktop/locale/calendar.keys:75
-msg	Private	私密
+msg	Occurrences changed on their own	单独更改过的各次
 # userland/desktop/locale/calendar.keys:76
-msg	Shown as	显示为
+msg	Attachments	附件
 # userland/desktop/locale/calendar.keys:77
-msg	Formatted details	带格式的详细信息
+msg	Online meeting	联机会议
 # userland/desktop/locale/calendar.keys:78
-msg	Items of other apps	其他应用的项目
-# userland/desktop/locale/calendar.keys:79, userland/desktop/calendar/ask.c:180
-msg	, 	、
+msg	Categories	类别
+# userland/desktop/locale/calendar.keys:79
+msg	Color	颜色
+# userland/desktop/locale/calendar.keys:80
+msg	Private	私密
 # userland/desktop/locale/calendar.keys:81
-msg	Going	参加
+msg	Shown as	显示为
 # userland/desktop/locale/calendar.keys:82
-msg	Maybe	暂定
+msg	Formatted details	带格式的详细信息
 # userland/desktop/locale/calendar.keys:83
-msg	Not Going	不参加
-# userland/desktop/locale/calendar.keys:85
-msg	When	时间
+msg	Items of other apps	其他应用的项目
+# userland/desktop/locale/calendar.keys:84, userland/desktop/calendar/ask.c:180
+msg	, 	、
+# userland/desktop/locale/calendar.keys:86
+msg	Going	参加
 # userland/desktop/locale/calendar.keys:87
-msg	The service gave an unexpected reply.	服务返回了意外的应答。
+msg	Maybe	暂定
 # userland/desktop/locale/calendar.keys:88
-msg	Check the details and try again.	请查看详情后重试。
-# userland/desktop/locale/calendar.keys:89
-msg	This name cannot be used at the service.	服务上不能使用此名称。
+msg	Not Going	不参加
 # userland/desktop/locale/calendar.keys:90
-msg	Rename it.	请重命名。
-# userland/desktop/locale/calendar.keys:91
-msg	The folder path and name are too long.	文件夹路径和名称过长。
+msg	When	时间
 # userland/desktop/locale/calendar.keys:92
-msg	Shorten the name or move it to a higher folder.	请缩短名称或移到上层文件夹。
+msg	The service gave an unexpected reply.	服务返回了意外的应答。
 # userland/desktop/locale/calendar.keys:93
-msg	This is larger than the service allows.	超过了服务允许的大小。
+msg	Check the details and try again.	请查看详情后重试。
 # userland/desktop/locale/calendar.keys:94
-msg	Split it or move it to a local folder.	请拆分或移到本地文件夹。
+msg	This name cannot be used at the service.	服务上不能使用此名称。
 # userland/desktop/locale/calendar.keys:95
-msg	Changes cannot be saved in this location.	无法在此位置保存更改。
+msg	Rename it.	请重命名。
 # userland/desktop/locale/calendar.keys:96
-msg	Move it to another folder.	请移到其他文件夹。
+msg	The folder path and name are too long.	文件夹路径和名称过长。
 # userland/desktop/locale/calendar.keys:97
-msg	The destination folder was deleted at the service.	目标文件夹已在服务上删除。
+msg	Shorten the name or move it to a higher folder.	请缩短名称或移到上层文件夹。
 # userland/desktop/locale/calendar.keys:98
-msg	The file on this computer cannot be read.	无法读取此计算机上的文件。
+msg	This is larger than the service allows.	超过了服务允许的大小。
 # userland/desktop/locale/calendar.keys:99
-msg	Check the original file.	请检查原始文件。
+msg	Split it or move it to a local folder.	请拆分或移到本地文件夹。
 # userland/desktop/locale/calendar.keys:100
-msg	This was also changed elsewhere.	此项在别处也被更改。
+msg	Changes cannot be saved in this location.	无法在此位置保存更改。
 # userland/desktop/locale/calendar.keys:101
-msg	Choose which version to keep.	请选择要保留的版本。
+msg	Move it to another folder.	请移到其他文件夹。
 # userland/desktop/locale/calendar.keys:102
-msg	An earlier change this depends on was discarded.	它依赖的先前更改已被放弃。
+msg	The destination folder was deleted at the service.	目标文件夹已在服务上删除。
 # userland/desktop/locale/calendar.keys:103
-msg	Try again or discard this change.	请重试或放弃此更改。
+msg	The file on this computer cannot be read.	无法读取此计算机上的文件。
 # userland/desktop/locale/calendar.keys:104
-msg	This change was made while the account was removed.	此更改是在帐户被移除期间进行的。
+msg	Check the original file.	请检查原始文件。
 # userland/desktop/locale/calendar.keys:105
-msg	Choose whether to send or discard it.	请选择发送或放弃。
+msg	This was also changed elsewhere.	此项在别处也被更改。
 # userland/desktop/locale/calendar.keys:106
-msg	It is not known whether it was sent.	不确定是否已发送。
+msg	Choose which version to keep.	请选择要保留的版本。
 # userland/desktop/locale/calendar.keys:107
-msg	Check the service. Sending again may send it twice.	请查看服务。再次发送可能会重复。
+msg	An earlier change this depends on was discarded.	它依赖的先前更改已被放弃。
 # userland/desktop/locale/calendar.keys:108
-msg	The saved record is damaged.	保存的记录已损坏。
+msg	Try again or discard this change.	请重试或放弃此更改。
 # userland/desktop/locale/calendar.keys:109
-msg	Check the contents and save again.	请检查内容并重新保存。
+msg	This change was made while the account was removed.	此更改是在帐户被移除期间进行的。
 # userland/desktop/locale/calendar.keys:110
-msg	The address was refused.	地址被拒绝。
+msg	Choose whether to send or discard it.	请选择发送或放弃。
 # userland/desktop/locale/calendar.keys:111
-msg	Check the address.	请检查地址。
+msg	It is not known whether it was sent.	不确定是否已发送。
 # userland/desktop/locale/calendar.keys:112
-msg	This occurrence cannot cross a neighboring one.	此次事件不能越过相邻的事件。
+msg	Check the service. Sending again may send it twice.	请查看服务。再次发送可能会重复。
 # userland/desktop/locale/calendar.keys:113
-msg	Choose another date or time.	请选择其他日期或时间。
+msg	The saved record is damaged.	保存的记录已损坏。
 # userland/desktop/locale/calendar.keys:114
-msg	This repeat rule cannot be used at the service.	服务上不能使用此重复规则。
+msg	Check the contents and save again.	请检查内容并重新保存。
 # userland/desktop/locale/calendar.keys:115
-msg	Change how it repeats.	请更改重复方式。
+msg	The address was refused.	地址被拒绝。
 # userland/desktop/locale/calendar.keys:116
-msg	You are not invited to this event.	您未受邀参加此活动。
+msg	Check the address.	请检查地址。
 # userland/desktop/locale/calendar.keys:117
-msg	Check with the organizer.	请向组织者确认。
+msg	This occurrence cannot cross a neighboring one.	此次事件不能越过相邻的事件。
 # userland/desktop/locale/calendar.keys:118
-msg	The service will not share this file.	服务不提供此文件。
+msg	Choose another date or time.	请选择其他日期或时间。
 # userland/desktop/locale/calendar.keys:119
-msg	Check it at the service.	请在服务上查看。
+msg	This repeat rule cannot be used at the service.	服务上不能使用此重复规则。
 # userland/desktop/locale/calendar.keys:120
-msg	No progress for 5 minutes.	5 分钟没有进展。
+msg	Change how it repeats.	请更改重复方式。
 # userland/desktop/locale/calendar.keys:121
-msg	Sync will try again automatically. You can also start over.	同步将自动重试。您也可以重新开始。
+msg	You are not invited to this event.	您未受邀参加此活动。
 # userland/desktop/locale/calendar.keys:122
-msg	Failed repeatedly.	多次失败。
+msg	Check with the organizer.	请向组织者确认。
 # userland/desktop/locale/calendar.keys:123
-msg	This item is still in use.	此项目仍在使用中。
+msg	The service will not share this file.	服务不提供此文件。
 # userland/desktop/locale/calendar.keys:124
-msg	Close the application using it to sync.	要同步，请关闭正在使用它的应用。
+msg	Check it at the service.	请在服务上查看。
 # userland/desktop/locale/calendar.keys:125
-msg	Another person has this open.	其他人正在打开此项。
+msg	No progress for 5 minutes.	5 分钟没有进展。
 # userland/desktop/locale/calendar.keys:126
-msg	Sync will continue automatically once it is closed.	关闭后同步将自动继续。
+msg	Sync will try again automatically. You can also start over.	同步将自动重试。您也可以重新开始。
 # userland/desktop/locale/calendar.keys:127
-msg	This computer is out of storage.	此计算机存储空间不足。
+msg	Failed repeatedly.	多次失败。
 # userland/desktop/locale/calendar.keys:128
-msg	Free up some space on this computer.	请释放此计算机的空间。
+msg	This item is still in use.	此项目仍在使用中。
 # userland/desktop/locale/calendar.keys:129
-msg	The service is out of storage.	服务的存储空间已满
+msg	Close the application using it to sync.	要同步，请关闭正在使用它的应用。
 # userland/desktop/locale/calendar.keys:130
-msg	Free up some space.	请释放空间。
+msg	Another person has this open.	其他人正在打开此项。
 # userland/desktop/locale/calendar.keys:131
-msg	You need to sign in again.	需要重新登录。
+msg	Sync will continue automatically once it is closed.	关闭后同步将自动继续。
 # userland/desktop/locale/calendar.keys:132
-msg	Sign in.	请登录。
+msg	This computer is out of storage.	此计算机存储空间不足。
 # userland/desktop/locale/calendar.keys:133
-msg	This cannot be used with this account.	此账户无法使用
+msg	Free up some space on this computer.	请释放此计算机的空间。
 # userland/desktop/locale/calendar.keys:134
-msg	Check with your administrator.	请联系管理员。
+msg	The service is out of storage.	服务的存储空间已满
 # userland/desktop/locale/calendar.keys:135
-msg	Offline.	离线。
+msg	Free up some space.	请释放空间。
 # userland/desktop/locale/calendar.keys:136
-msg	Sync will continue when connected.	连接后同步将继续。
+msg	You need to sign in again.	需要重新登录。
 # userland/desktop/locale/calendar.keys:137
-msg	This record was created by a newer version and cannot sync here.	此记录由较新版本创建，无法在此版本中同步。
+msg	Sign in.	请登录。
 # userland/desktop/locale/calendar.keys:138
-msg	Update the system to continue. Nothing was erased.	更新系统后即可继续。没有删除任何内容。
+msg	This cannot be used with this account.	此账户无法使用
 # userland/desktop/locale/calendar.keys:139
-msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
+msg	Check with your administrator.	请联系管理员。
 # userland/desktop/locale/calendar.keys:140
-msg	Check Settings.	请在“设置”中检查。
+msg	Offline.	离线。
 # userland/desktop/locale/calendar.keys:141
-msg	There are too many files, so only some are shown.	文件过多，仅显示其中一部分。
+msg	Sync will continue when connected.	连接后同步将继续。
 # userland/desktop/locale/calendar.keys:142
-msg	The service is having trouble.	服务出现问题。
+msg	This record was created by a newer version and cannot sync here.	此记录由较新版本创建，无法在此版本中同步。
 # userland/desktop/locale/calendar.keys:143
+msg	Update the system to continue. Nothing was erased.	更新系统后即可继续。没有删除任何内容。
+# userland/desktop/locale/calendar.keys:144
+msg	A folder cannot be created in this location.	无法在此位置创建文件夹。
+# userland/desktop/locale/calendar.keys:145
+msg	Check Settings.	请在“设置”中检查。
+# userland/desktop/locale/calendar.keys:146
+msg	There are too many files, so only some are shown.	文件过多，仅显示其中一部分。
+# userland/desktop/locale/calendar.keys:147
+msg	The service is having trouble.	服务出现问题。
+# userland/desktop/locale/calendar.keys:148
 msg	Sync will try again automatically.	同步将自动重试。
 # userland/desktop/calendar/ask.c:137
 msg	The people invited may be told about this change.	受邀者可能会收到此项更改的通知。
@@ -289,17 +297,17 @@ plural	{1} changed event will lose its changes.	{1} changed events will lose the
 plural	{1} deleted event will not carry over.	{1} deleted events will not carry over.	{1} 个已删除的日程不会保留。
 # userland/desktop/calendar/ask.c:472
 msg	These do not carry over to the new repeat: {1}	以下内容不会带到新的重复中：{1}
-# userland/desktop/calendar/ask.c:481, userland/desktop/calendar/ask.c:556, userland/desktop/calendar/sheet.c:967
+# userland/desktop/calendar/ask.c:481, userland/desktop/calendar/ask.c:556, userland/desktop/calendar/sheet.c:1060
 msg	Continue	继续
 # userland/desktop/calendar/ask.c:506
 msg	Answer for	回复哪个日程？
 # userland/desktop/calendar/ask.c:514
 msg	This Event Only	仅此日程
-# userland/desktop/calendar/ask.c:558, userland/desktop/calendar/sheet.c:969
+# userland/desktop/calendar/ask.c:558, userland/desktop/calendar/sheet.c:1062
 msg	Tell and Delete	通知并删除
-# userland/desktop/calendar/ask.c:559, userland/desktop/calendar/sheet.c:970
+# userland/desktop/calendar/ask.c:559, userland/desktop/calendar/sheet.c:1063
 msg	Delete Without Telling	不通知直接删除
-# userland/desktop/calendar/ask.c:561, userland/desktop/calendar/editor.c:1551, userland/desktop/calendar/editor.c:1552
+# userland/desktop/calendar/ask.c:561, userland/desktop/calendar/editor.c:1557, userland/desktop/calendar/editor.c:1558
 msg	Delete	删除
 # userland/desktop/calendar/ask.c:600
 msg	"{1}" repeats every day.	“{1}”每天重复。
@@ -311,19 +319,45 @@ msg	"{1}" repeats every month.	“{1}”每月重复。
 msg	"{1}" repeats every year.	“{1}”每年重复。
 # userland/desktop/calendar/ask.c:608
 msg	"{1}" repeats.	“{1}”会重复。
-# userland/desktop/calendar/editor.c:173, userland/desktop/calendar/editor.c:1592
+# userland/desktop/calendar/copy-page.c:242
+msg	Copied to {1}.	已复制到{1}。
+# userland/desktop/calendar/copy-page.c:250, userland/desktop/calendar/copy-page.c:558
+msg	The copy could not be made.	无法复制。
+# userland/desktop/calendar/copy-page.c:252
+msg	This event cannot be copied: its time zone is not known.	无法复制此日程：时区未知。
+# userland/desktop/calendar/copy-page.c:254, userland/desktop/calendar/copy-page.c:453
+msg	This repeat can only be copied to this computer.	此重复日程只能复制到此电脑。
+# userland/desktop/calendar/copy-page.c:256, userland/desktop/calendar/editor.c:3720
+msg	There is no room left to keep the event.	没有空间保存该日程。
+# userland/desktop/calendar/copy-page.c:292
+msg	The copy will not have:	副本将不包含：
+# userland/desktop/calendar/copy-page.c:302
+msg	Occurrences outside {1} to {2}	{1}至{2}以外的各次
+# userland/desktop/calendar/copy-page.c:316, userland/desktop/calendar/copy-page.c:318, userland/desktop/calendar/sheet.c:1113
+msg	Copy	复制
+# userland/desktop/calendar/copy-page.c:365
+msg	The whole repeating event is copied.	将复制整个重复日程。
+# userland/desktop/calendar/copy-page.c:371, userland/desktop/calendar/sheet.c:859, userland/desktop/calendar/side.c:141
+msg	On This Computer	在此电脑上
+# userland/desktop/calendar/copy-page.c:396
+msg	New Calendar...	新日历...
+# userland/desktop/calendar/copy-page.c:473, userland/desktop/calendar/editor.c:3059
+msg	Choose a time zone in Settings to repeat this event.	请在“设置”中选择时区，才能重复此日程。
+# userland/desktop/calendar/copy-page.c:551, userland/desktop/calendar/copy-page.c:553, userland/desktop/calendar/side.c:677
+msg	New Calendar	新日历
+# userland/desktop/calendar/editor.c:168, userland/desktop/calendar/editor.c:1598
 msg	New Event	新建日程
-# userland/desktop/calendar/editor.c:285, userland/desktop/calendar/editor.c:354
+# userland/desktop/calendar/editor.c:280, userland/desktop/calendar/editor.c:349
 msg	The event could not be opened.	无法打开该日程。
-# userland/desktop/calendar/editor.c:437
+# userland/desktop/calendar/editor.c:432
 msg	Your answer will be sent.	将发送您的回复。
-# userland/desktop/calendar/editor.c:444
+# userland/desktop/calendar/editor.c:439
 msg	The new repeat was made, but the old one could not be cut short.	新的重复已创建，但无法缩短原来的重复。
-# userland/desktop/calendar/editor.c:448, userland/desktop/calendar/editor.c:3682, userland/desktop/calendar/editor.c:3716
+# userland/desktop/calendar/editor.c:443, userland/desktop/calendar/editor.c:3808, userland/desktop/calendar/editor.c:3846
 msg	It could not be deleted.	无法删除。
-# userland/desktop/calendar/editor.c:465, userland/desktop/calendar/editor.c:3723
+# userland/desktop/calendar/editor.c:460, userland/desktop/calendar/editor.c:3853
 msg	Deleted.	已删除。
-# userland/desktop/calendar/editor.c:467, userland/desktop/calendar/editor.c:3022, userland/desktop/calendar/editor.c:3380
+# userland/desktop/calendar/editor.c:462, userland/desktop/calendar/editor.c:3148, userland/desktop/calendar/editor.c:3506
 msg	Event saved.	日程已保存。
 # userland/desktop/calendar/editor.c:734, userland/desktop/calendar/meeting-draw.c:133
 msg	People	人员
@@ -357,7 +391,7 @@ plural	{1} day before	{1} days before	提前 {1} 天
 plural	{1} hour before	{1} hours before	提前 {1} 小时
 # userland/desktop/calendar/editor.c:932
 plural	{1} minute before	{1} minutes before	提前 {1} 分钟
-# userland/desktop/calendar/editor.c:978, userland/desktop/calendar/editor.c:3965
+# userland/desktop/calendar/editor.c:978, userland/desktop/calendar/editor.c:4095
 msg	A special repeat	特殊重复
 # userland/desktop/calendar/editor.c:1084
 msg	Never	永不
@@ -369,141 +403,141 @@ msg	Every week	每周
 msg	Every month on day {1}	每月 {1} 日
 # userland/desktop/calendar/editor.c:1106
 msg	Every year on {1} {2}	每年{1}{2}日
-# userland/desktop/calendar/editor.c:1253
-msg	Only the start of the details is shown.	仅显示详情的开头。
 # userland/desktop/calendar/editor.c:1255
+msg	Only the start of the details is shown.	仅显示详情的开头。
+# userland/desktop/calendar/editor.c:1257
 msg	Only some of its repeats are shown.	仅显示部分重复。
-# userland/desktop/calendar/editor.c:1535, userland/desktop/calendar/view.c:2700, userland/desktop/calendar/view.c:2997
+# userland/desktop/calendar/editor.c:1541, userland/desktop/calendar/view.c:2708, userland/desktop/calendar/view.c:3005
 msg	Memo	备忘录
-# userland/desktop/calendar/editor.c:1592
+# userland/desktop/calendar/editor.c:1598
 msg	Edit Event	编辑日程
-# userland/desktop/calendar/editor.c:1601
+# userland/desktop/calendar/editor.c:1608
 msg	Only part of this repeat can be shown.	只能显示该重复的一部分。
-# userland/desktop/calendar/editor.c:1608
+# userland/desktop/calendar/editor.c:1615
 msg	This event can only be looked at.	此日程只能查看。
-# userland/desktop/calendar/editor.c:1608
+# userland/desktop/calendar/editor.c:1615
 msg	This calendar can only be looked at.	此日历只能查看。
-# userland/desktop/calendar/editor.c:1619
+# userland/desktop/calendar/editor.c:1626
 msg	Title	标题
-# userland/desktop/calendar/editor.c:1639, userland/desktop/calendar/editor.c:1641, userland/desktop/calendar/editor.c:1939
+# userland/desktop/calendar/editor.c:1646, userland/desktop/calendar/editor.c:1648, userland/desktop/calendar/editor.c:1946
 msg	Calendar	日历
-# userland/desktop/calendar/editor.c:1650, userland/desktop/calendar/editor.c:1652, userland/desktop/calendar/editor.c:2133
+# userland/desktop/calendar/editor.c:1657, userland/desktop/calendar/editor.c:1659, userland/desktop/calendar/editor.c:2140
 msg	Repeat	重复
-# userland/desktop/calendar/editor.c:1661, userland/desktop/calendar/editor.c:1663, userland/desktop/calendar/editor.c:2070
+# userland/desktop/calendar/editor.c:1668, userland/desktop/calendar/editor.c:1670, userland/desktop/calendar/editor.c:2077
 msg	Alert	提醒
-# userland/desktop/calendar/editor.c:1673
+# userland/desktop/calendar/editor.c:1680
 msg	Location	地点
-# userland/desktop/calendar/editor.c:1685
+# userland/desktop/calendar/editor.c:1692
 msg	Changing the details removes their formatting.	更改详细信息会清除其格式。
-# userland/desktop/calendar/editor.c:1706, userland/desktop/calendar/sheet.c:1006, userland/desktop/calendar/sheet.c:1008
+# userland/desktop/calendar/editor.c:1713, userland/desktop/calendar/sheet.c:1099, userland/desktop/calendar/sheet.c:1101
 msg	Details	详情
-# userland/desktop/calendar/editor.c:1788, userland/desktop/calendar/words.c:27
+# userland/desktop/calendar/editor.c:1795, userland/desktop/calendar/words.c:27
 msg	All day	全天
-# userland/desktop/calendar/editor.c:1807, userland/desktop/calendar/editor.c:1807, userland/desktop/calendar/editor.c:1816
+# userland/desktop/calendar/editor.c:1814, userland/desktop/calendar/editor.c:1814, userland/desktop/calendar/editor.c:1823
 msg	Starts	开始
-# userland/desktop/calendar/editor.c:1808, userland/desktop/calendar/editor.c:1808, userland/desktop/calendar/editor.c:1816
+# userland/desktop/calendar/editor.c:1815, userland/desktop/calendar/editor.c:1815, userland/desktop/calendar/editor.c:1823
 msg	Ends	结束
-# userland/desktop/calendar/editor.c:1910
+# userland/desktop/calendar/editor.c:1917
 msg	{1}: {2} {3} {4}, {5}	{1}: {4}{3}日{2} {5}
-# userland/desktop/calendar/editor.c:2083, userland/desktop/calendar/editor.c:2138
+# userland/desktop/calendar/editor.c:2090, userland/desktop/calendar/editor.c:2145
 msg	Now: {1}	当前: {1}
-# userland/desktop/calendar/editor.c:2167, userland/desktop/calendar/editor.c:2168, userland/desktop/calendar/editor.c:2168
+# userland/desktop/calendar/editor.c:2174, userland/desktop/calendar/editor.c:2175, userland/desktop/calendar/editor.c:2175
 msg	Every	每
-# userland/desktop/calendar/editor.c:2324
+# userland/desktop/calendar/editor.c:2331
 msg	times	次
-# userland/desktop/calendar/editor.c:2509
+# userland/desktop/calendar/editor.c:2423, userland/desktop/calendar/sheet.c:984
+msg	Copy to...	复制到...
+# userland/desktop/calendar/editor.c:2427
+msg	Save or cancel your changes first.	请先保存或取消更改。
+# userland/desktop/calendar/editor.c:2635
 msg	Close	关闭
-# userland/desktop/calendar/editor.c:2511, userland/desktop/calendar/editor.c:2525, userland/desktop/calendar/editor.c:3923
+# userland/desktop/calendar/editor.c:2637, userland/desktop/calendar/editor.c:2651, userland/desktop/calendar/editor.c:4053
 msg	Save	保存
-# userland/desktop/calendar/editor.c:2560
+# userland/desktop/calendar/editor.c:2686
 msg	{1}  All day	{1}  全天
-# userland/desktop/calendar/editor.c:2562, userland/desktop/calendar/trouble.c:474, userland/desktop/calendar/trouble.c:477
+# userland/desktop/calendar/editor.c:2688, userland/desktop/calendar/trouble.c:478, userland/desktop/calendar/trouble.c:481
 msg	{1} to {2}	{1} 至 {2}
-# userland/desktop/calendar/editor.c:2564
+# userland/desktop/calendar/editor.c:2690
 msg	{1}  {2} to {3}	{1}  {2} 至 {3}
-# userland/desktop/calendar/editor.c:2566, userland/desktop/calendar/trouble.c:479
+# userland/desktop/calendar/editor.c:2692, userland/desktop/calendar/trouble.c:483
 msg	{1} {2} to {3} {4}	{1} {2} 至 {3} {4}
-# userland/desktop/calendar/editor.c:2798, userland/desktop/calendar/editor.c:3591, userland/desktop/calendar/editor.c:3709
+# userland/desktop/calendar/editor.c:2924, userland/desktop/calendar/editor.c:3717, userland/desktop/calendar/editor.c:3839
 msg	This event was changed elsewhere. Open it again.	该日程已在别处更改。请重新打开。
-# userland/desktop/calendar/editor.c:2933
-msg	Choose a time zone in Settings to repeat this event.	请在“设置”中选择时区，才能重复此日程。
-# userland/desktop/calendar/editor.c:3046, userland/desktop/calendar/editor.c:3112
+# userland/desktop/calendar/editor.c:3172, userland/desktop/calendar/editor.c:3238
 msg	Write the date as 2026-12-31.	请按 2026-12-31 的格式输入日期。
-# userland/desktop/calendar/editor.c:3060
+# userland/desktop/calendar/editor.c:3186
 msg	Write the times as 09:30.	请按 09:30 的格式输入时间。
-# userland/desktop/calendar/editor.c:3068, userland/desktop/calendar/editor.c:3073
+# userland/desktop/calendar/editor.c:3194, userland/desktop/calendar/editor.c:3199
 msg	The end is before the start.	结束早于开始。
-# userland/desktop/calendar/editor.c:3100
+# userland/desktop/calendar/editor.c:3226
 msg	Write the interval as 1 to 99.	间隔请输入 1 到 99。
-# userland/desktop/calendar/editor.c:3106
+# userland/desktop/calendar/editor.c:3232
 msg	Write the number of times as 1 to 999.	次数请输入 1 到 999。
-# userland/desktop/calendar/editor.c:3114
+# userland/desktop/calendar/editor.c:3240
 msg	The repeat ends before it starts.	重复在开始之前就结束了。
-# userland/desktop/calendar/editor.c:3561
+# userland/desktop/calendar/editor.c:3687
 msg	Open on the Web	在网页上打开
-# userland/desktop/calendar/editor.c:3565
+# userland/desktop/calendar/editor.c:3691
 msg	Attachments and online meetings open there.	附件和联机会议可在那里打开。
-# userland/desktop/calendar/editor.c:3579
+# userland/desktop/calendar/editor.c:3705
 msg	This account was removed.	该账户已被移除。
-# userland/desktop/calendar/editor.c:3587
+# userland/desktop/calendar/editor.c:3713
 msg	This event cannot be changed that way here.	无法在此处这样更改该日程。
-# userland/desktop/calendar/editor.c:3594
-msg	There is no room left to keep the event.	没有空间保存该日程。
-# userland/desktop/calendar/editor.c:3597
+# userland/desktop/calendar/editor.c:3723
 msg	The details are too long to keep.	详情过长，无法保存。
-# userland/desktop/calendar/editor.c:3600
+# userland/desktop/calendar/editor.c:3726
 msg	Choose the weekdays again.	请重新选择星期。
-# userland/desktop/calendar/editor.c:3606, userland/desktop/calendar/view.c:3280
+# userland/desktop/calendar/editor.c:3732, userland/desktop/calendar/view.c:3288
 msg	The event could not be kept.	无法保存该日程。
-# userland/desktop/calendar/editor.c:3876
+# userland/desktop/calendar/editor.c:4006
 ctx	Sunday	S	日
-# userland/desktop/calendar/editor.c:3878
+# userland/desktop/calendar/editor.c:4008
 ctx	Monday	M	一
-# userland/desktop/calendar/editor.c:3880
+# userland/desktop/calendar/editor.c:4010
 ctx	Tuesday	T	二
-# userland/desktop/calendar/editor.c:3882
+# userland/desktop/calendar/editor.c:4012
 ctx	Wednesday	W	三
-# userland/desktop/calendar/editor.c:3884
+# userland/desktop/calendar/editor.c:4014
 ctx	Thursday	T	四
-# userland/desktop/calendar/editor.c:3886
+# userland/desktop/calendar/editor.c:4016
 ctx	Friday	F	五
-# userland/desktop/calendar/editor.c:3888
+# userland/desktop/calendar/editor.c:4018
 ctx	Saturday	S	六
-# userland/desktop/calendar/editor.c:3938
+# userland/desktop/calendar/editor.c:4068
 msg	Every month on the first {1}	每月第一个{1}
-# userland/desktop/calendar/editor.c:3940
+# userland/desktop/calendar/editor.c:4070
 msg	Every month on the second {1}	每月第二个{1}
-# userland/desktop/calendar/editor.c:3942
+# userland/desktop/calendar/editor.c:4072
 msg	Every month on the third {1}	每月第三个{1}
-# userland/desktop/calendar/editor.c:3944
+# userland/desktop/calendar/editor.c:4074
 msg	Every month on the fourth {1}	每月第四个{1}
-# userland/desktop/calendar/editor.c:3946
+# userland/desktop/calendar/editor.c:4076
 msg	Every month on the last {1}	每月最后一个{1}
-# userland/desktop/calendar/editor.c:3957
+# userland/desktop/calendar/editor.c:4087
 msg	A special daily repeat	特殊的每日重复
-# userland/desktop/calendar/editor.c:3959
+# userland/desktop/calendar/editor.c:4089
 msg	A special weekly repeat	特殊的每周重复
-# userland/desktop/calendar/editor.c:3961
+# userland/desktop/calendar/editor.c:4091
 msg	A special monthly repeat	特殊的每月重复
-# userland/desktop/calendar/editor.c:3963
+# userland/desktop/calendar/editor.c:4093
 msg	A special yearly repeat	特殊的每年重复
-# userland/desktop/calendar/main.c:806
+# userland/desktop/calendar/main.c:807
 msg	Settings could not be opened.	无法打开“设置”。
-# userland/desktop/calendar/main.c:2242, userland/desktop/calendar/side.c:776
+# userland/desktop/calendar/main.c:2253, userland/desktop/calendar/side.c:832
 msg	The choice could not be saved.	无法保存您的选择。
-# userland/desktop/calendar/main.c:2333
+# userland/desktop/calendar/main.c:2351
 msg	The browser could not be opened.	无法打开浏览器。
-# userland/desktop/calendar/main.c:2484
+# userland/desktop/calendar/main.c:2502
 msg	{1}: events before {2} are not kept here.	{1}：此处未保存 {2} 之前的日程。
-# userland/desktop/calendar/main.c:2486
+# userland/desktop/calendar/main.c:2504
 msg	Some calendars keep no events before {1} here.	部分日历在此处未保存 {1} 之前的日程。
-# userland/desktop/calendar/main.c:2490
+# userland/desktop/calendar/main.c:2508
 msg	{1}: events after {2} are not kept here.	{1}：此处未保存 {2} 之后的日程。
-# userland/desktop/calendar/main.c:2492
+# userland/desktop/calendar/main.c:2510
 msg	Some calendars keep no events after {1} here.	部分日历在此处未保存 {1} 之后的日程。
-# userland/desktop/calendar/main.c:2516, userland/desktop/calendar/view.c:1669
+# userland/desktop/calendar/main.c:2534, userland/desktop/calendar/view.c:1677
 ctx	year	{1}	{1}年
-# userland/desktop/calendar/main.c:2518, userland/desktop/calendar/view.c:1671
+# userland/desktop/calendar/main.c:2536, userland/desktop/calendar/view.c:1679
 ctx	month heading	{1} {2}	{2} {1}
 # userland/desktop/calendar/meeting-draw.c:131
 msg	Invitation from {1}	来自 {1} 的邀请
@@ -515,151 +549,147 @@ msg	Going {1}, Maybe {2}, Not going {3}, No answer {4}	参加 {1}，暂定 {2}�
 msg	and {1} more	另外 {1} 人
 # userland/desktop/calendar/meeting-draw.c:235
 plural	{1} more person is not shown.	{1} more people are not shown.	另有 {1} 人未显示。
-# userland/desktop/calendar/sheet.c:213
+# userland/desktop/calendar/sheet.c:216
 msg	All changes are settled.	所有更改均已处理完毕。
-# userland/desktop/calendar/sheet.c:222
+# userland/desktop/calendar/sheet.c:225
 msg	Synchronization is not running.	同步未运行。
-# userland/desktop/calendar/sheet.c:224
+# userland/desktop/calendar/sheet.c:227
 msg	This change is being sent now.	正在发送此更改。
-# userland/desktop/calendar/sheet.c:226
+# userland/desktop/calendar/sheet.c:229
 msg	That could not be done. Try again.	无法完成。请重试。
-# userland/desktop/calendar/sheet.c:348
+# userland/desktop/calendar/sheet.c:351
 plural	{1} change could not be synchronized	{1} changes could not be synchronized	{1} 项更改无法同步
-# userland/desktop/calendar/sheet.c:555
-msg	Discard Change...	放弃更改...
 # userland/desktop/calendar/sheet.c:565
+msg	Discard Change...	放弃更改...
+# userland/desktop/calendar/sheet.c:575
 msg	Use the Cloud's	使用云端版本
-# userland/desktop/calendar/sheet.c:568, userland/desktop/calendar/sheet.c:574
+# userland/desktop/calendar/sheet.c:578, userland/desktop/calendar/sheet.c:584
 msg	Use This Computer's	使用此电脑的版本
-# userland/desktop/calendar/sheet.c:570
-msg	Delete Anyway	仍要删除
 # userland/desktop/calendar/sheet.c:580
+msg	Delete Anyway	仍要删除
+# userland/desktop/calendar/sheet.c:590
 msg	Leave It Deleted	保持删除
-# userland/desktop/calendar/sheet.c:586
+# userland/desktop/calendar/sheet.c:596
 msg	Make It Again	重新创建
-# userland/desktop/calendar/sheet.c:591
-msg	Try Again	重试
-# userland/desktop/calendar/sheet.c:594
-msg	Send Again Even If It Arrives Twice	即使可能送达两次也重新发送
 # userland/desktop/calendar/sheet.c:601
+msg	Try Again	重试
+# userland/desktop/calendar/sheet.c:604
+msg	Send Again Even If It Arrives Twice	即使可能送达两次也重新发送
+# userland/desktop/calendar/sheet.c:611
 msg	Send	发送
-# userland/desktop/calendar/sheet.c:607
+# userland/desktop/calendar/sheet.c:617
 msg	Start Over	重新开始
-# userland/desktop/calendar/sheet.c:690, userland/desktop/calendar/sheet.c:692
+# userland/desktop/calendar/sheet.c:700, userland/desktop/calendar/sheet.c:702
 msg	Back	返回
-# userland/desktop/calendar/sheet.c:703
+# userland/desktop/calendar/sheet.c:713
 msg	{1} of {2}	{1} / {2}
-# userland/desktop/calendar/sheet.c:789
+# userland/desktop/calendar/sheet.c:799
 msg	This event was also changed elsewhere.	此日程也在别处被更改。
-# userland/desktop/calendar/sheet.c:793
+# userland/desktop/calendar/sheet.c:803
 msg	Other people have joined this event.	其他人已加入此日程。
-# userland/desktop/calendar/sheet.c:797
+# userland/desktop/calendar/sheet.c:807
 msg	This event was deleted elsewhere.	此日程已在别处删除。
-# userland/desktop/calendar/sheet.c:801
+# userland/desktop/calendar/sheet.c:811
 msg	You deleted this event. It was also changed elsewhere.	你删除了此日程，但它也在别处被更改。
-# userland/desktop/calendar/sheet.c:805
+# userland/desktop/calendar/sheet.c:815
 msg	It is not known whether this was sent.	不确定是否已发送。
-# userland/desktop/calendar/sheet.c:808
+# userland/desktop/calendar/sheet.c:818
 msg	The new repeat was discarded, so this change is not needed. The old repeat stays as it is.	新的重复已放弃，因此无需此更改。原有重复保持不变。
-# userland/desktop/calendar/sheet.c:849, userland/desktop/calendar/side.c:142
-msg	On This Computer	在此电脑上
-# userland/desktop/calendar/sheet.c:850
+# userland/desktop/calendar/sheet.c:860
 msg	In the Cloud	云端
-# userland/desktop/calendar/sheet.c:895
+# userland/desktop/calendar/sheet.c:905
 plural	{1} changed event will not be made again.	{1} changed events will not be made again.	{1} 个单独更改过的日程不会重新创建。
-# userland/desktop/calendar/sheet.c:949
+# userland/desktop/calendar/sheet.c:932
+msg	Keep a Copy	保留副本
+# userland/desktop/calendar/sheet.c:1042
 msg	This change will be lost.	此更改将丢失。
-# userland/desktop/calendar/sheet.c:951
+# userland/desktop/calendar/sheet.c:1044
 msg	This event will be lost.	此日程将丢失。
-# userland/desktop/calendar/sheet.c:965
+# userland/desktop/calendar/sheet.c:1058
 msg	Discard	放弃
-# userland/desktop/calendar/sheet.c:1020, userland/desktop/calendar/sheet.c:1021
-msg	Copy	复制
-# userland/desktop/calendar/side.c:190
+# userland/desktop/calendar/side.c:189
 msg	Add Account...	添加账户...
-# userland/desktop/calendar/side.c:208
+# userland/desktop/calendar/side.c:207
 msg	A more organized you	井井有条的每一天
-# userland/desktop/calendar/side.c:209
+# userland/desktop/calendar/side.c:208
 msg	Plan today for a brighter tomorrow.	今天的计划，让明天更美好。
-# userland/desktop/calendar/side.c:550
+# userland/desktop/calendar/side.c:601
 msg	Not found	未找到
-# userland/desktop/calendar/side.c:626
-msg	New Calendar	新日历
-# userland/desktop/calendar/side.c:691
+# userland/desktop/calendar/side.c:744
 msg	There is a calendar with this name.	已有同名日历。
-# userland/desktop/calendar/side.c:1038
+# userland/desktop/calendar/side.c:1073
 msg	Rename...	重命名...
-# userland/desktop/calendar/side.c:1041
+# userland/desktop/calendar/side.c:1076
 msg	Default Color	默认颜色
-# userland/desktop/calendar/side.c:1045
+# userland/desktop/calendar/side.c:1080
 msg	Mute Alerts	关闭提醒
-# userland/desktop/calendar/side.c:1047
+# userland/desktop/calendar/side.c:1082
 msg	Allow Alerts	开启提醒
-# userland/desktop/calendar/side.c:1050
+# userland/desktop/calendar/side.c:1085
 msg	Delete...	删除...
-# userland/desktop/calendar/side.c:1152
+# userland/desktop/calendar/side.c:1187
 msg	Delete "{1}"?	要删除“{1}”吗？
-# userland/desktop/calendar/side.c:1156
+# userland/desktop/calendar/side.c:1191
 plural	{1} event will be deleted.	{1} events will be deleted.	将删除 {1} 个日程。
-# userland/desktop/calendar/side.c:1199
+# userland/desktop/calendar/side.c:1229
 msg	Some events could not be deleted.	部分日程无法删除。
-# userland/desktop/calendar/side.c:1201
+# userland/desktop/calendar/side.c:1231
 msg	Other files are in it, so the folder was kept.	其中还有其他文件，因此保留了文件夹。
 # userland/desktop/calendar/trouble.c:83
 msg	(No title)	（无标题）
-# userland/desktop/calendar/view.c:688
+# userland/desktop/calendar/view.c:689
 msg	Drop to use the date in the text	放下以使用文字中的日期
-# userland/desktop/calendar/view.c:1618
+# userland/desktop/calendar/view.c:1626
 msg	The menu is not in this version yet.	此版本尚无菜单。
-# userland/desktop/calendar/view.c:1977
+# userland/desktop/calendar/view.c:1985
 msg	+{1} more	还有 {1} 项
-# userland/desktop/calendar/view.c:2199
+# userland/desktop/calendar/view.c:2207
 msg	Add Event	添加日程
-# userland/desktop/calendar/view.c:2200
+# userland/desktop/calendar/view.c:2208
 msg	Drag an icon to a date on the calendar to create a new event.	将图标拖到日历的日期上即可新建日程。
-# userland/desktop/calendar/view.c:2236
+# userland/desktop/calendar/view.c:2244
 msg	Custom kinds are not in this version yet.	此版本尚不支持自定义类型。
-# userland/desktop/calendar/view.c:2246
+# userland/desktop/calendar/view.c:2254
 msg	Custom	自定义
-# userland/desktop/calendar/view.c:2247
+# userland/desktop/calendar/view.c:2255
 msg	Create your own	创建自己的类型
-# userland/desktop/calendar/view.c:2520
+# userland/desktop/calendar/view.c:2528
 ctx	month of a year	{1} {2}	{2}年{1}
-# userland/desktop/calendar/view.c:2564
+# userland/desktop/calendar/view.c:2572
 msg	Drag the memo onto a date to keep it there.	将备忘录拖到日期上即可保留在当天。
-# userland/desktop/calendar/view.c:2567
+# userland/desktop/calendar/view.c:2575
 msg	Drag the card onto a date to add an event.	将卡片拖到日期上即可添加日程。
-# userland/desktop/calendar/view.c:2701
+# userland/desktop/calendar/view.c:2709
 msg	Drag to a date	拖到日期上
-# userland/desktop/calendar/view.c:2717
+# userland/desktop/calendar/view.c:2725
 msg	Write a memo...	输入备忘录...
-# userland/desktop/calendar/view.c:2773
+# userland/desktop/calendar/view.c:2781
 ctx	date	{1} {2}, {3}	{3}年{1}{2}日
-# userland/desktop/calendar/view.c:2776
+# userland/desktop/calendar/view.c:2784
 plural	{1} item	{1} items	{1} 项
-# userland/desktop/calendar/view.c:2797
+# userland/desktop/calendar/view.c:2805
 msg	All day  {1}	全天  {1}
-# userland/desktop/calendar/view.c:2817, userland/desktop/calendar/view.c:3560
+# userland/desktop/calendar/view.c:2825, userland/desktop/calendar/view.c:3568
 msg	Nothing on this day.	当天没有内容。
-# userland/desktop/calendar/view.c:2836
+# userland/desktop/calendar/view.c:2844
 msg	Write something in the memo first.	请先在备忘录中输入内容。
-# userland/desktop/calendar/view.c:2843
+# userland/desktop/calendar/view.c:2851
 msg	The memo could not be kept.	无法保存备忘录。
-# userland/desktop/calendar/view.c:2860
+# userland/desktop/calendar/view.c:2868
 msg	Kept the memo on {1} {2}.	备忘录已保留在{1}{2}日。
-# userland/desktop/calendar/view.c:3298
+# userland/desktop/calendar/view.c:3306
 msg	Added to {1} {2}.	已添加到{1}{2}日。
-# userland/desktop/calendar/view.c:3497
+# userland/desktop/calendar/view.c:3505
 ctx	weekday and day	{1} {2}	{2}日 {1}
-# userland/desktop/calendar/view.c:3499
+# userland/desktop/calendar/view.c:3507
 ctx	weekday, month and day	{1}, {2} {3}	{2}{3}日 {1}
-# userland/desktop/calendar/view.c:3913
+# userland/desktop/calendar/view.c:3921
 msg	There is no text to add.	没有可添加的文字。
-# userland/desktop/calendar/view.c:3918, userland/desktop/calendar/view.c:3985
+# userland/desktop/calendar/view.c:3926, userland/desktop/calendar/view.c:3993
 msg	The text could not be read.	无法读取文字。
-# userland/desktop/calendar/view.c:3954
+# userland/desktop/calendar/view.c:3962
 msg	No date was found in the text. Set the date and save.	文字中未找到日期。请设置日期后保存。
-# userland/desktop/calendar/view.c:3971
+# userland/desktop/calendar/view.c:3979
 msg	The text was too long; its start was kept.	文字过长，仅保留开头。
 # userland/desktop/calendar/words.c:24
 msg	{1}–{2}	{1}–{2}

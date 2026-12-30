@@ -1364,9 +1364,9 @@ flow_edit_line(
 			text++;
 
 		/* The message says whether the table was already written. */
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The disk was not changed"), text, error);
+		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The disk was not changed"), kl_tr(text), error);
 		if (flow_pending_wrote)
-			(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The change failed after the table was written"), text, error);
+			(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The change failed after the table was written"), kl_tr(text), error);
 		app->edit_failed = 1;
 	}
 }

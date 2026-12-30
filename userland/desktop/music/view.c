@@ -869,6 +869,7 @@ view_header(
 	long minutes;
 	int clicked;
 	int left;
+	int baseline;
 
 	/* The cover. */
 	(void)now_us;
@@ -900,8 +901,16 @@ view_header(
 	/* The words beside the cover. */
 	left = area->x + 24 + VIEW_COVER + 24;
 	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 62, title, VIEW_TEXT_ALBUM, 1, area->x + area->width - left - 24, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 88, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
-	(void)kl_text_draw(style->text, style->canvas, left, area->y + 110, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
+
+	/* The artist's line, which every song and an album without an artist do not have. */
+	baseline = area->y + 88;
+	if (artist[0] != '\0') {
+		(void)kl_text_draw_fit(style->text, style->canvas, left, baseline, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
+		baseline += 22;
+	}
+
+	/* How many songs, under them. */
+	(void)kl_text_draw(style->text, style->canvas, left, baseline, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 
 	/* Play: the first song shown. */
 	button.x = left;

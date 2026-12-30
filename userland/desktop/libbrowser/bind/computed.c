@@ -109,6 +109,7 @@ enum computed_property {
 	COMPUTED_WHITE_SPACE_COLLAPSE,
 	COMPUTED_TEXT_WRAP_MODE,
 	COMPUTED_TEXT_WRAP_STYLE,
+	COMPUTED_TEXT_SPACING_TRIM,
 	COMPUTED_TEXT_WRAP,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
@@ -820,6 +821,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "white-space-collapse", COMPUTED_WHITE_SPACE_COLLAPSE },
 	{ "text-wrap-mode", COMPUTED_TEXT_WRAP_MODE },
 	{ "text-wrap-style", COMPUTED_TEXT_WRAP_STYLE },
+	{ "text-spacing-trim", COMPUTED_TEXT_SPACING_TRIM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
 	{ "hyphens", COMPUTED_HYPHENS },
@@ -1177,6 +1179,9 @@ static const char *const computed_white_spaces[] = {
 static const char *const computed_white_collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces" };
 static const char *const computed_wrap_styles[] = { "auto", "balance", "stable", "pretty" };
 static const char *const computed_line_breaks[] = { "auto", "loose", "normal", "strict", "anywhere" };
+
+/* The names of text-spacing-trim, by enum css_text_spacing_trim. */
+static const char *const computed_spacing_trims[] = { "normal", "space-all", "space-first", "trim-start" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -6145,6 +6150,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_WRAP_STYLE:
 		error = computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+		break;
+	case COMPUTED_TEXT_SPACING_TRIM:
+		error = computed_name(computed_spacing_trims, 4, style->text_spacing_trim, out);
 		break;
 	case COMPUTED_TEXT_WRAP:
 		error = computed_write_text_wrap(style, out);

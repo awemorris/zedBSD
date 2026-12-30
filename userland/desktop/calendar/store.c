@@ -908,6 +908,83 @@ cal_store_keep(
 }
 
 /*
+ * Gives the path of the folder of one of this computer's calendars.  Returns 0,
+ * ENOENT or ENAMETOOLONG.
+ */
+int
+cal_store_folder(
+	unsigned list,
+	char *path,
+	size_t size)
+{
+	int there;
+	int written;
+
+	there = cal_list_there(list);
+	if (store_root[0] == '\0' || !there)
+		return ENOENT;
+	written = snprintf(path, size, "%s/%s", store_root, cal_list_name(list));
+	if (written < 0 || (size_t)written >= size)
+		return ENAMETOOLONG;
+
+	/* Succeeded: the path is the folder's. */
+	return 0;
+}
+
+/*
+ * Gives the text of the file of an item, as a copy of the event is made from
+ * it; NULL with foreign set when the file holds more than the event.  Returns
+ * 0 or an errno value.
+ */
+int
+cal_store_copy_source(
+	long index,
+	char **text,
+	int *foreign)
+{
+	const struct cal_item *item;
+	struct ce_ics *ics;
+	char path[CE_PATH_MAX];
+	size_t length;
+	int folder;
+	int error;
+
+	*text = NULL;
+	*foreign = 0;
+	if (index < 0 || (size_t)index >= store_data.count)
+		return EINVAL;
+	item = &store_data.items[index];
+	folder = store_folder_of(item);
+	store_path(store_root, folder, item->file, path, sizeof(path));
+	error = ce_file_read(path, &ics);
+	if (error != 0)
+		return error;
+
+	/* Other events or to-dos of the file are no part of the copy. */
+	*foreign = ce_ics_foreign(ics, store_data.entries[index].group);
+	if (*foreign == 0) {
+		length = 0;
+		error = ce_ics_write(ics, text, &length);
+	}
+	ce_ics_free(ics);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: text is the caller's. */
+	return 0;
+}
+
+/*
+ * Says that a file under the root was written by another part of the program,
+ * so that what is read is read again.
+ */
+void
+cal_store_touched(void)
+{
+	store_revision++;
+}
+
+/*
  * Removes an event or a memo kept on a day: its lines out of its file, or
  * the file when nothing else is in it (the items after it move up one).
  * Returns 0 or an errno value.

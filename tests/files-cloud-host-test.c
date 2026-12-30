@@ -2119,7 +2119,7 @@ test_url_links_and_30_cases(
 	char huge_doc[65600];
 	char out[8192];
 	char mounts_json[2048];
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	const struct fm_mime *mime;
 	size_t idx;
 	int err;
