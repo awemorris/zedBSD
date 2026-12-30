@@ -104,6 +104,13 @@ static uint32_t test_win_height = 740U;
 static unsigned test_win_scale = KL_SCALE_BASE;
 static int test_win_glass = 0;
 
+/* The pointer shape last passed to kl_window_set_cursor, or TEST_NO_CURSOR before any. */
+#define TEST_NO_CURSOR	99U
+static unsigned test_cursor = TEST_NO_CURSOR;
+
+/* Rounds of ml_loop left before the stub dispatch ends the loop. */
+static unsigned test_rounds_left;
+
 /* Last glass panels submitted by ml_draw via kl_window_set_glass. */
 static struct kl_glass_panel test_glass_panels[ML_PANELS_MAX];
 static size_t test_glass_count;
@@ -182,6 +189,8 @@ static void test_tab_order_and_keys(void);
 static void test_compose_focus_preserved(void);
 static void test_persistence_and_report(void);
 static void test_account_save_keeps_lines(const char *home);
+static void run_round(struct ml_window *mailer);
+static void test_pointer_shape(void);
 static void write_text(const char *path, const char *text);
 static size_t read_text(const char *path, char *text, size_t capacity);
 static unsigned count_lines(const char *text, const char *start);
@@ -517,7 +526,29 @@ kl_app_dispatch(
 	UNUSED_PARAMETER(app);
 	UNUSED_PARAMETER(timeout_ms);
 
+	/* Ends the loop once the rounds the test asked for have run. */
+	if (test_rounds_left == 0U)
+		return 1;
+	test_rounds_left--;
+
 	/* Reports immediate completion. */
+	return 0;
+}
+
+/*
+ * Stub cursor shape: remembers what the loop passed.
+ */
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	UNUSED_PARAMETER(window);
+
+	/* Records the shape for the checks. */
+	test_cursor = cursor;
+
+	/* Succeeded: the shape is taken. */
 	return 0;
 }
 
@@ -1141,6 +1172,7 @@ main(
 	test_tab_order_and_keys();
 	test_compose_focus_preserved();
 	test_persistence_and_report();
+	test_pointer_shape();
 	test_account_save_keeps_lines(argv[3]);
 
 	/* Releases shared resources. */
@@ -2934,4 +2966,61 @@ test_account_save_keeps_lines(
 	(void)read_text(path, before, sizeof(before));
 	check("too large file makes the save fail and stays",
 	      error == E2BIG && strcmp(before, large) == 0);
+}
+
+/* Runs one round of ml_loop, so that the loop itself passes the pointer's shape. */
+static void
+run_round(
+	struct ml_window *mailer)
+{
+	/* The dispatch lets one round run, and then ends the loop. */
+	test_rounds_left = 1U;
+	test_cursor = TEST_NO_CURSOR;
+	test_now_us += 16000ULL;
+	(void)ml_loop(mailer, 0U);
+}
+
+/* Checks that the loop passes the shape of the gap under the pointer. */
+static void
+test_pointer_shape(void)
+{
+	static struct ml_window mailer;
+	struct kl_window_event event;
+	int status;
+
+	/* An opaque window: the folders' gap stands at 220 and the list's at 560. */
+	status = harness_init(&mailer, 1180U, 740U, 0);
+	check("pointer shape init", status == 0);
+	if (status != 0)
+		return;
+	harness_draw(&mailer);
+
+	/* Each gap asks for the left and right arrows. */
+	event = ev_motion(220.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer over the folders gap", test_cursor == KL_CURSOR_RESIZE_WIDTH);
+	event = ev_motion(560.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer over the list gap", test_cursor == KL_CURSOR_RESIZE_WIDTH);
+
+	/* A drag keeps the shape away from the gap. */
+	event = ev_button(KL_BUTTON_LEFT, 1, 560.0, 300.0);
+	ml_input(&mailer, &event);
+	event = ev_motion(1000.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer keeps the shape while dragging", test_cursor == KL_CURSOR_RESIZE_WIDTH);
+	event = ev_button(KL_BUTTON_LEFT, 0, 1000.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer released away from the gap", test_cursor == KL_CURSOR_ARROW);
+
+	/* Over the reader there is no gap. */
+	event = ev_motion(900.0, 300.0);
+	ml_input(&mailer, &event);
+	run_round(&mailer);
+	check("pointer over the reader", test_cursor == KL_CURSOR_ARROW);
+	harness_release(&mailer);
 }
