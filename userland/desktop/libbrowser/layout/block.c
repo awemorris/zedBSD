@@ -797,8 +797,9 @@ layout_block_beside(
 	if (table && box->height < content_height)
 		box->height = content_height;
 
-	/* A <button> centers its content in the height it was given beyond it. */
-	layout_center_button(box, content_height);
+	/* A <button> centers its content in the height it was given beyond it; a grid or a flex one has aligned it already. */
+	if (!ratio_shares)
+		layout_center_button(box, content_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
 	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
