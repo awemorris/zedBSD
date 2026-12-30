@@ -7166,6 +7166,7 @@ remote_key(
 	int handled;
 	int armed;
 	int step;
+	int kept;
 
 	/* The key as the page sees it. */
 	page = remote->own;
@@ -7273,7 +7274,12 @@ remote_key(
 	if (page_scroll_step(page, NULL, step))
 		return;
 	page_scroll_step_distance(step, (double)page->viewport_height, &delta_x, &delta_y);
-	if (entry->still || !page_scroll_own(page, 1, delta_x, delta_y))
+	if (!entry->still && page_scroll_own(page, 1, delta_x, delta_y))
+		return;
+
+	/* What is around the frame may move, unless the document keeps the scroll to itself. */
+	kept = page_scroll_root_kept(page, delta_x, delta_y);
+	if (!kept)
 		remote_scroll_unused(remote, step, 0.0, 0.0);
 }
 
@@ -7281,7 +7287,8 @@ remote_key(
  * A wheel over a frame's page (its task begun): the wheel event, and unless a
  * listener canceled it the innermost scroller under it that can move takes the
  * distance, then the frame's document (not when the iframe keeps it still);
- * when neither can, what is around the frame may.
+ * when neither can, what is around the frame may, unless a scroller or the
+ * document keeps the scroll to itself (overscroll-behavior).
  */
 static void
 remote_wheel(
@@ -7292,6 +7299,7 @@ remote_wheel(
 	struct page *page;
 	int canceled;
 	int scrolled;
+	int kept;
 	int error;
 
 	/* The event, on the page as it is laid out now, and the scrollers inside. */
@@ -7301,9 +7309,12 @@ remote_wheel(
 	if (error != 0 || canceled || scrolled)
 		return;
 
-	/* The frame's document, then what is around the frame. */
+	/* The frame's document, then what is around the frame, unless the document keeps the scroll to itself. */
 	scrolled = !still && page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
-	if (!scrolled)
+	if (scrolled)
+		return;
+	kept = page_scroll_root_kept(page, pointer->delta_x, pointer->delta_y);
+	if (!kept)
 		remote_scroll_unused(remote, PAGE_SCROLL_NONE, pointer->delta_x, pointer->delta_y);
 }
 
@@ -7393,8 +7404,10 @@ remote_gesture_move(
 /*
  * The program's scroll gesture begins over a frame's page: the innermost scroller
  * under the place that can move toward its distance is the gesture's, or the
- * frame's document (not when the iframe keeps it still).  The view's agent is told
- * only whether there is one.
+ * frame's document (not when the iframe keeps it still).  One that keeps the scroll
+ * to itself (overscroll-behavior) is the gesture's too: it stays at its end, a move
+ * back moves it, and nothing around it moves.  The view's agent is told only whether
+ * there is one.
  */
 static void
 remote_gesture_begin(
@@ -7410,11 +7423,14 @@ remote_gesture_begin(
 	int offset_x;
 	int offset_y;
 	int blank;
+	int moves;
+	int there;
 	int error;
 
 	/* The scroller around the element under the place, on the page as it is laid out now (an image map's area is looked for by its point: its map may be outside the img's ancestors). */
 	page = remote->own;
 	scroller = NULL;
+	memset(&state, 0, sizeof(state));
 	(void)page_layout_current(page);
 	error = page_input_target_at(page, pointer->x, pointer->y, 0, &target, &blank);
 	if (error == 0) {
@@ -7422,17 +7438,30 @@ remote_gesture_begin(
 			target = page_hit_node(page, pointer->x, pointer->y, &offset_x, &offset_y);
 		if (target != NULL)
 			scroller = page_scroll_find(page, target, pointer->delta_x, pointer->delta_y, &state);
-		if (scroller == NULL && !entry->still && page_scroll_own(page, 0, pointer->delta_x, pointer->delta_y))
+		if (state.kept)
+			scroller = state.keeper;
+		if (scroller == NULL && !entry->still) {
+			moves = page_scroll_own(page, 0, pointer->delta_x, pointer->delta_y);
+			if (moves)
+				scroller = &page->document->node;
+		}
+	}
+
+	/* A root element that keeps the scroll makes the gesture the frame's, with its document unless the iframe keeps it still. */
+	there = scroller != NULL;
+	if (!there) {
+		there = page_scroll_root_kept(page, pointer->delta_x, pointer->delta_y);
+		if (there && !entry->still)
 			scroller = &page->document->node;
 	}
 	page->scroll_latch = scroller;
-	page->scroll_gesture = scroller != NULL ? entry->contact : 0U;
+	page->scroll_gesture = there ? entry->contact : 0U;
 
 	/* The answer (without memory for it, the view stops waiting by itself). */
 	memset(&up, 0, sizeof(up));
 	up.kind = REMOTE_UP_GESTURE;
 	up.target = BIND_REMOTE_TOP;
-	up.op = scroller != NULL;
+	up.op = there;
 	up.a = entry->contact;
 	up.cluster = remote->home->number;
 	bind_tape_init(&up.tape);
