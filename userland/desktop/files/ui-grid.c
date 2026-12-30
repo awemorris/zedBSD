@@ -55,9 +55,9 @@ static void grid_cell(struct fm_app *app, struct kl_canvas *canvas, struct fm_en
 static void grid_message(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner, const char *message, const char *hint);
 static void grid_band(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
 static void grid_status(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
-static void grid_trash_buttons(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
-static void grid_scope_chips(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
-static void grid_button(struct fm_app *app, struct kl_canvas *canvas, int right, int y, const char *label, int index, int enabled);
+static int grid_trash_buttons(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
+static int grid_scope_chips(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
+static int grid_button(struct fm_app *app, struct kl_canvas *canvas, int right, int y, const char *label, int index, int enabled);
 static void grid_thumbnail(struct kl_canvas *canvas, const struct kl_image *thumb, float x, float y, float size);
 
 /*
@@ -283,6 +283,8 @@ grid_title(
 	int baseline;
 	int width;
 	int left;
+	int right;
+	int room;
 
 	/* The place's name, large (a search says what it looks for). */
 	tab = fm_ui_tab(app);
@@ -297,29 +299,36 @@ grid_title(
 	baseline = area->y + 38;
 	left = area->x + 24;
 
-	/* The name itself. */
-	width = kl_text_draw_fit(app->text, canvas, left, baseline, name, GRID_TEXT_TITLE, 1, area->width / 2, FM_COLOR_TEXT);
-	width += left - (area->x + 24);
+	/* What is at the right of the title ends the room it has. */
+	right = area->x + area->width - 20;
 
 	/* In the trash: Put Back (for a selection) and Empty Trash at the right. */
 	if (location->kind == FM_LOCATION_TRASH)
-		grid_trash_buttons(app, canvas, area);
+		right = grid_trash_buttons(app, canvas, area);
 
 	/* In the recent files: Clear Recents at the right. */
 	if (location->kind == FM_LOCATION_RECENTS)
-		grid_button(app, canvas, area->x + area->width - 20, area->y + 18, "Clear Recents", FM_BUTTON_CLEAR_RECENTS, tab->listing.count != 0U);
+		right = grid_button(app, canvas, right, area->y + 18, "Clear Recents", FM_BUTTON_CLEAR_RECENTS, tab->listing.count != 0U);
 
 	/* A search: where it looks, as three chips at the right. */
 	if (location->kind == FM_LOCATION_SEARCH)
-		grid_scope_chips(app, canvas, area);
+		right = grid_scope_chips(app, canvas, area);
 
-	/* How many items, after it, quietly (a search still walking says so). */
+	/* The name itself, in half the area at most and clear of what is at the right. */
+	room = right - 12 - left;
+	if (room > area->width / 2)
+		room = area->width / 2;
+	left += kl_text_draw_fit(app->text, canvas, left, baseline, name, GRID_TEXT_TITLE, 1, room, FM_COLOR_TEXT) + 12;
+
+	/* How many items, after it, quietly, where there is room (a search still walking says so). */
 	if (tab->listing.error != 0)
 		return;
 	fm_dir_items_text((long)tab->listing.count, count, sizeof(count));
 	if (location->kind == FM_LOCATION_SEARCH && app->search.active != 0)
 		snprintf(count + strlen(count), sizeof(count) - strlen(count), ", searching\u2026");
-	(void)kl_text_draw(app->text, canvas, area->x + 24 + width + 12, baseline, count, strlen(count), GRID_TEXT_COUNT, 0, FM_COLOR_TEXT_SECONDARY);
+	width = kl_text_width(app->text, count, strlen(count), GRID_TEXT_COUNT, 0);
+	if (left + width + 12 <= right)
+		(void)kl_text_draw(app->text, canvas, left, baseline, count, strlen(count), GRID_TEXT_COUNT, 0, FM_COLOR_TEXT_SECONDARY);
 }
 
 /* Scrolls the item with the cursor into sight, once, when it was selected by a path (the items' place is laid out by now). */
@@ -633,8 +642,8 @@ grid_status(
 	kl_chip(&style, area->x + area->width / 2, area->y + area->height - 16, text);
 }
 
-/* Draws the trash's buttons at the right of the title: Put Back (with a selection) and Empty Trash. */
-static void
+/* Draws the trash's buttons at the right of the title: Put Back (with a selection) and Empty Trash; returns their left end. */
+static int
 grid_trash_buttons(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
@@ -649,12 +658,12 @@ grid_trash_buttons(
 	tab = fm_ui_tab(app);
 	selected = fm_select_count(tab, &bytes);
 	right = area->x + area->width - 20;
-	grid_button(app, canvas, right, area->y + 18, "Empty Trash", FM_BUTTON_EMPTY_TRASH, tab->listing.count != 0U);
-	grid_button(app, canvas, right - 120, area->y + 18, "Put Back", FM_BUTTON_PUT_BACK, selected != 0U);
+	right = grid_button(app, canvas, right, area->y + 18, "Empty Trash", FM_BUTTON_EMPTY_TRASH, tab->listing.count != 0U);
+	return grid_button(app, canvas, right - 8, area->y + 18, "Put Back", FM_BUTTON_PUT_BACK, selected != 0U);
 }
 
-/* Draws a small pill button ending at a right edge; a disabled one is pale and not clickable. */
-static void
+/* Draws a small pill button ending at a right edge; a disabled one is pale and not clickable.  Returns its left end. */
+static int
 grid_button(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
@@ -676,10 +685,11 @@ grid_button(
 	if (enabled == 0)
 		flags = KL_BUTTON_DISABLED;
 	fm_button(app, canvas, &rect, label, index, flags);
+	return rect.x;
 }
 
-/* Draws the search's scope as three chips at the right of the title: This Folder, Home, Computer. */
-static void
+/* Draws the search's scope as three chips at the right of the title: This Folder, Home, Computer; returns their left end. */
+static int
 grid_scope_chips(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
@@ -721,6 +731,9 @@ grid_scope_chips(
 		fm_ui_hit(app, &chip, FM_HIT_SCOPE, index);
 		chip.x += chip.width + 6;
 	}
+
+	/* Where the first begins. */
+	return right + 6;
 }
 
 /* Draws a thumbnail fitted in an icon's square: a large one in a white frame with a shadow, a small one bare. */
