@@ -1874,3 +1874,44 @@ msg	Use the System's Defaults	システムの設定に戻す
 msg	The change could not be saved.	変更を保存できませんでした。
 msg	No app on this computer opens these	このコンピュータには、これを開くアプリがありません
 msg	Some kinds open with another app	一部の種類は別のアプリで開きます
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	新しいパスワード
+msg	Your password	あなたのパスワード
+msg	Lower-case letters and digits	小文字の英字と数字
+msg	The name shown	表示される名前
+msg	At least 8 characters	8 文字以上
+msg	To confirm the change	変更の確認用
+msg	Only an administrator can change the users.	管理者だけがユーザーを変更できます。
+msg	That user no longer exists.	そのユーザーはもう存在しません。
+msg	That user name is already taken.	そのユーザー名はすでに使われています。
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	ユーザー名は英字で始め、小文字、数字、- と _ を使います。フルネームに : は使えません。
+msg	The new password is not accepted: use at least 8 characters.	新しいパスワードは使えません。8 文字以上にしてください。
+msg	The computer must keep at least one administrator.	このコンピュータには管理者が少なくとも 1 人必要です。
+msg	You cannot do that to your own account here.	ここでは自分のアカウントにこの操作はできません。
+msg	System accounts cannot be changed here.	システムのアカウントはここでは変更できません。
+msg	That user is logged in or has programs running. Log them out first.	そのユーザーはログイン中か、プログラムを実行中です。先にログアウトしてください。
+msg	A home folder of that name is already there. It must be moved away first.	同じ名前のホームフォルダがすでにあります。先に移動してください。
+msg	The request was not understood.	要求を理解できませんでした。
+msg	This desktop cannot change the users.	このデスクトップではユーザーを変更できません。
+msg	The names or the password are too long.	名前またはパスワードが長すぎます。
+msg	The change could not be asked ({1}).	変更を依頼できませんでした ({1})。
+msg	Administrator (can change the computer and its users)	管理者（コンピュータとユーザーを変更できる）
+msg	Also delete the home folder and its files	ホームフォルダとその中のファイルも削除する
+msg	Add User...	ユーザーを追加...
+msg	Reset Password...	パスワードを再設定...
+msg	Remove...	削除...
+msg	Make Administrator	管理者にする
+msg	Remove Administrator	管理者から外す
+msg	Allow Wi-Fi Control	Wi-Fi の操作を許可
+msg	Stop Wi-Fi Control	Wi-Fi の操作を止める
+msg	Add a user	ユーザーを追加
+msg	Set a new password for the chosen user	選んだユーザーに新しいパスワードを設定
+msg	Remove the chosen user	選んだユーザーを削除
+msg	Change whether the chosen user is an administrator	選んだユーザーを管理者にするかを変える
+msg	Change whether the chosen user may control Wi-Fi	選んだユーザーの Wi-Fi 操作の許可を変える
+msg	Add User	ユーザーを追加
+msg	Set Password	パスワードを設定
+msg	Remove User	ユーザーを削除
+msg	Administrator	管理者
+msg	Standard	標準
+msg	You	あなた

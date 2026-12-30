@@ -1874,3 +1874,44 @@ msg	Use the System's Defaults	Systemstandards verwenden
 msg	The change could not be saved.	Die Änderung konnte nicht gespeichert werden.
 msg	No app on this computer opens these	Keine App auf diesem Computer öffnet diese Dateien
 msg	Some kinds open with another app	Manche Arten werden mit einer anderen App geöffnet
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	Neues Passwort
+msg	Your password	Ihr Passwort
+msg	Lower-case letters and digits	Kleinbuchstaben und Ziffern
+msg	The name shown	Der angezeigte Name
+msg	At least 8 characters	Mindestens 8 Zeichen
+msg	To confirm the change	Zur Bestätigung der Änderung
+msg	Only an administrator can change the users.	Nur ein Administrator kann die Benutzer ändern.
+msg	That user no longer exists.	Diesen Benutzer gibt es nicht mehr.
+msg	That user name is already taken.	Dieser Benutzername ist bereits vergeben.
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	Benutzername aus Kleinbuchstaben, Ziffern, - und _, mit einem Buchstaben beginnend; kein : im vollständigen Namen.
+msg	The new password is not accepted: use at least 8 characters.	Das neue Passwort wird nicht akzeptiert: mindestens 8 Zeichen verwenden.
+msg	The computer must keep at least one administrator.	Der Computer muss mindestens einen Administrator behalten.
+msg	You cannot do that to your own account here.	Für Ihr eigenes Konto ist das hier nicht möglich.
+msg	System accounts cannot be changed here.	Systemkonten können hier nicht geändert werden.
+msg	That user is logged in or has programs running. Log them out first.	Dieser Benutzer ist angemeldet oder führt Programme aus. Melden Sie ihn zuerst ab.
+msg	A home folder of that name is already there. It must be moved away first.	Ein persönlicher Ordner dieses Namens ist schon vorhanden. Er muss erst verschoben werden.
+msg	The request was not understood.	Die Anfrage wurde nicht verstanden.
+msg	This desktop cannot change the users.	Dieser Desktop kann die Benutzer nicht ändern.
+msg	The names or the password are too long.	Die Namen oder das Passwort sind zu lang.
+msg	The change could not be asked ({1}).	Die Änderung konnte nicht angefordert werden ({1}).
+msg	Administrator (can change the computer and its users)	Administrator (darf den Computer und seine Benutzer ändern)
+msg	Also delete the home folder and its files	Auch den persönlichen Ordner und seine Dateien löschen
+msg	Add User...	Benutzer hinzufügen...
+msg	Reset Password...	Passwort zurücksetzen...
+msg	Remove...	Entfernen...
+msg	Make Administrator	Zum Administrator machen
+msg	Remove Administrator	Administratorrecht entziehen
+msg	Allow Wi-Fi Control	WLAN-Steuerung erlauben
+msg	Stop Wi-Fi Control	WLAN-Steuerung entziehen
+msg	Add a user	Benutzer hinzufügen
+msg	Set a new password for the chosen user	Neues Passwort für den gewählten Benutzer festlegen
+msg	Remove the chosen user	Gewählten Benutzer entfernen
+msg	Change whether the chosen user is an administrator	Ändern, ob der gewählte Benutzer Administrator ist
+msg	Change whether the chosen user may control Wi-Fi	Ändern, ob der gewählte Benutzer das WLAN steuern darf
+msg	Add User	Benutzer hinzufügen
+msg	Set Password	Passwort festlegen
+msg	Remove User	Benutzer entfernen
+msg	Administrator	Administrator
+msg	Standard	Standard
+msg	You	Sie

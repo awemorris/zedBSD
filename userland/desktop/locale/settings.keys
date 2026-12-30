@@ -284,3 +284,45 @@ msg	Text Editor
 msg	Quick Look
 msg	Terminal (less)
 msg	Terminal (ed)
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	User name
+msg	Full name
+msg	New password
+msg	Your password
+msg	Lower-case letters and digits
+msg	The name shown
+msg	At least 8 characters
+msg	To confirm the change
+msg	Only an administrator can change the users.
+msg	Your password is wrong.
+msg	That user no longer exists.
+msg	That user name is already taken.
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.
+msg	The new password is not accepted: use at least 8 characters.
+msg	The computer must keep at least one administrator.
+msg	You cannot do that to your own account here.
+msg	System accounts cannot be changed here.
+msg	That user is logged in or has programs running. Log them out first.
+msg	A home folder of that name is already there. It must be moved away first.
+msg	The request was not understood.
+msg	Done.
+msg	The change could not be made.
+msg	This desktop cannot change the users.
+msg	Administrator (can change the computer and its users)
+msg	Also delete the home folder and its files
+msg	Add User...
+msg	Reset Password...
+msg	Remove...
+msg	Make Administrator
+msg	Remove Administrator
+msg	Allow Wi-Fi Control
+msg	Stop Wi-Fi Control
+msg	Add a user
+msg	Set a new password for the chosen user
+msg	Remove the chosen user
+msg	Change whether the chosen user is an administrator
+msg	Change whether the chosen user may control Wi-Fi
+msg	Add User
+msg	Set Password
+msg	Remove User
+msg	Change

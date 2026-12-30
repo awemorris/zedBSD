@@ -1874,3 +1874,44 @@ msg	Use the System's Defaults	恢复系统默认设置
 msg	The change could not be saved.	无法存储更改。
 msg	No app on this computer opens these	此计算机上没有可打开这些文件的应用
 msg	Some kinds open with another app	部分类型使用其他应用打开
+# The Users page's administration (page-users-admin.c) and the users list (page-users.c).
+msg	New password	新密码
+msg	Your password	您的密码
+msg	Lower-case letters and digits	小写字母和数字
+msg	The name shown	显示的名称
+msg	At least 8 characters	至少 8 个字符
+msg	To confirm the change	用于确认更改
+msg	Only an administrator can change the users.	只有管理员可以更改用户。
+msg	That user no longer exists.	该用户已不存在。
+msg	That user name is already taken.	该用户名已被使用。
+msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.	用户名须以字母开头，由小写字母、数字、- 和 _ 组成；全名中不能含 :。
+msg	The new password is not accepted: use at least 8 characters.	新密码不被接受：请至少使用 8 个字符。
+msg	The computer must keep at least one administrator.	此计算机必须至少保留一位管理员。
+msg	You cannot do that to your own account here.	无法在此对自己的账户执行此操作。
+msg	System accounts cannot be changed here.	无法在此更改系统账户。
+msg	That user is logged in or has programs running. Log them out first.	该用户已登录或有程序在运行。请先将其注销。
+msg	A home folder of that name is already there. It must be moved away first.	已存在同名的主目录。必须先将其移走。
+msg	The request was not understood.	无法理解该请求。
+msg	This desktop cannot change the users.	此桌面无法更改用户。
+msg	The names or the password are too long.	名称或密码过长。
+msg	The change could not be asked ({1}).	无法请求更改（{1}）。
+msg	Administrator (can change the computer and its users)	管理员（可以更改计算机及其用户）
+msg	Also delete the home folder and its files	同时删除主目录及其中的文件
+msg	Add User...	添加用户...
+msg	Reset Password...	重置密码...
+msg	Remove...	移除...
+msg	Make Administrator	设为管理员
+msg	Remove Administrator	取消管理员
+msg	Allow Wi-Fi Control	允许控制 Wi-Fi
+msg	Stop Wi-Fi Control	取消 Wi-Fi 控制
+msg	Add a user	添加用户
+msg	Set a new password for the chosen user	为所选用户设置新密码
+msg	Remove the chosen user	移除所选用户
+msg	Change whether the chosen user is an administrator	更改所选用户是否为管理员
+msg	Change whether the chosen user may control Wi-Fi	更改所选用户能否控制 Wi-Fi
+msg	Add User	添加用户
+msg	Set Password	设置密码
+msg	Remove User	移除用户
+msg	Administrator	管理员
+msg	Standard	标准
+msg	You	您

@@ -336,6 +336,7 @@ users_list_draw(
 	const char *role;
 	const char *wifi;
 	const char *own;
+	const char *you;
 	const char *shown;
 	int administer;
 	int last;
@@ -363,17 +364,20 @@ users_list_draw(
 	for (i = 0; i < users->row_count; i++) {
 		/* The words of the row. */
 		row = &users->rows[i];
-		role = "Standard";
+		role = kl_tr("Standard");
 		if (row->admin)
-			role = "Administrator";
+			role = kl_tr("Administrator");
 
 		/* Whether it may control Wi-Fi, and whether it is the user's own. */
 		wifi = "";
 		if (row->network)
 			wifi = " \xc2\xb7 Wi-Fi";
 		own = "";
-		if (row->self)
-			own = " \xc2\xb7 You";
+		you = "";
+		if (row->self) {
+			own = " \xc2\xb7 ";
+			you = kl_tr("You");
+		}
 
 		/* The full name, or the name when there is none. */
 		shown = row->full_name;
@@ -386,7 +390,7 @@ users_list_draw(
 			last = 1;
 
 		/* Drawn; for an administrator a click chooses it, and the chosen one has the selection's ground. */
-		(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s%s%s", shown, role, wifi, own);
+		(void)snprintf(line, sizeof(line), "%s \xc2\xb7 %s%s%s%s", shown, role, wifi, own, you);
 		box.x = x + 8;
 		box.y = y;
 		box.width = width - 16;
