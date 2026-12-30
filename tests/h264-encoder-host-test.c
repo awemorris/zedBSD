@@ -27,6 +27,7 @@
  *	h264-encoder-host-test --bands DIRECTORY THREADS
  *	h264-encoder-host-test --bands-check DIRECTORY
  *	h264-encoder-host-test --threads
+ *	h264-encoder-host-test --rate
  *
  * The first writes, for scenes of pictures that hardly change, the stream
  * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
@@ -46,10 +47,13 @@
  * threads, and --bands-check compares ffmpeg's decoding (band.dec.yuv) with
  * both.  --threads checks, without ffmpeg, a picture with rows for one band
  * only, the caller's threads (which may fail to start) against the system's,
- * and an open and close again and again.
+ * and an open and close again and again.  --rate checks, without ffmpeg, the
+ * bit rate control alone with made pictures' sizes: its budgets, quantizers
+ * and guess, worked out by hand from the rates.
  */
 
 #include "userland/desktop/libmedia/h264/h264enc-mb.h"
+#include "userland/desktop/libmedia/h264/h264enc-rate.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 #include "userland/desktop/libmedia/media-private.h"
 
@@ -138,6 +142,8 @@ static void test_keep(FILE *kept, const struct h264sw_enc *encoder);
 static int test_bands(const char *directory, unsigned threads);
 static int test_bands_check(const char *directory);
 static int test_threads(void);
+static int test_rate(void);
+static void test_value(const char *label, long long got, long long expected);
 static void test_short(void);
 static void test_caller_threads(void);
 static void test_caller_stream(const struct media_threads *threads, uint8_t *stream, size_t *size);
@@ -219,6 +225,15 @@ main(
 		order = strcmp(argv[1], "--threads");
 		if (order == 0) {
 			status = test_threads();
+			return status;
+		}
+	}
+
+	/* The bit rate control alone. */
+	if (argc == 2) {
+		order = strcmp(argv[1], "--rate");
+		if (order == 0) {
+			status = test_rate();
 			return status;
 		}
 	}
@@ -1453,6 +1468,97 @@ test_threads(
 
 	/* Succeeded: the threads behave. */
 	return 0;
+}
+
+/*
+ * The bit rate control with 4 Mbit/s on average and 8 Mbit/s at most, on 3600
+ * macroblocks: each budget, quantizer and guess is worked out here.
+ */
+static int
+test_rate(
+	void)
+{
+	struct h264enc_rate rate;
+	uint64_t budget;
+	uint64_t spare;
+	uint32_t qp;
+
+	/*
+	 * The first picture is a key one, budget B / 10 = 400000 bits: 3600
+	 * macroblocks of 400 bits are 1440000 at quantizer 26, and fit at 38,
+	 * a quarter (at 37 they are 404000).
+	 */
+	h264enc_rate_init(&rate, 4000000U, 8000000U);
+	qp = h264enc_rate_picture(&rate, 0, 0U, 3600U, 1, &budget);
+	test_value("first budget", (long long)budget, 400000);
+	test_value("first quantizer", qp, 38);
+
+	/* It took 400000 bits at 38: a macroblock at 26 is 400000 / 3600 * 4 = 444.4, and the guess 413.3. */
+	h264enc_rate_done(&rate, 400000U, 3600U, (uint64_t)38U * 3600U);
+	test_value("debt", (long long)rate.debt, 400000);
+	test_value("guess", (long long)(rate.scale * 10.0), 4133);
+
+	/* A thirtieth of a second gives back 133332, so the budget is 400000 - 266668; the quantizer comes down by 2. */
+	qp = h264enc_rate_picture(&rate, 33333, 100U, 3600U, 0, &budget);
+	test_value("second budget", (long long)budget, 133332);
+	test_value("second quantizer", qp, 36);
+
+	/* What 100 changed macroblocks at 36 leave of it, in macroblocks of 413.3 bits at 26: (133332 - 13019) / 413.3. */
+	spare = h264enc_rate_spare(&rate, 100U, budget);
+	test_value("spare", (long long)spare, 291);
+	test_value("spare without changes", (long long)h264enc_rate_spare(&rate, 0U, budget), 322);
+	test_value("no spare", (long long)h264enc_rate_spare(&rate, 100000U, budget), 0);
+
+	/* A picture that wrote fewer than 16 macroblocks changes the debt and not the guess. */
+	h264enc_rate_done(&rate, 10000U, 15U, 15U * 36U);
+	test_value("guess after few", (long long)(rate.scale * 10.0), 4133);
+
+	/* A quiet minute, of which 10 s count: the debt goes down to minus half a second, and the budget to a quarter of M. */
+	qp = h264enc_rate_picture(&rate, 60000000, 0U, 3600U, 0, &budget);
+	test_value("debt after quiet", (long long)rate.debt, -2000000);
+	test_value("budget after quiet", (long long)budget, 2000000);
+	test_value("quantizer after quiet", qp, 34);
+
+	/* 10 Mbit on one picture: the next budget is B / 200, and nothing fits, so the quantizer is the coarsest. */
+	h264enc_rate_done(&rate, 12000000U, 3600U, (uint64_t)34U * 3600U);
+	qp = h264enc_rate_picture(&rate, 60033333, 3600U, 3600U, 0, &budget);
+	test_value("floor budget", (long long)budget, 20000);
+	test_value("coarsest quantizer", qp, 51);
+
+	/* Half the rates take effect at the next picture: after a quiet time, half of B is 1000000 and M / 4 1000000. */
+	h264enc_rate_set(&rate, 2000000U, 4000000U);
+	h264enc_rate_picture(&rate, 80000000, 0U, 3600U, 0, &budget);
+	test_value("budget at half the rate", (long long)budget, 1000000);
+
+	/* CBR saves no more than a tenth of a second: a budget of B / 10 + B / 10. */
+	h264enc_rate_init(&rate, 4000000U, 4000000U);
+	h264enc_rate_picture(&rate, 0, 0U, 3600U, 1, &budget);
+	h264enc_rate_done(&rate, 0U, 0U, 0U);
+	h264enc_rate_picture(&rate, 10000000, 0U, 3600U, 0, &budget);
+	test_value("CBR's budget after quiet", (long long)budget, 800000);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: the control answers as worked out. */
+	return 0;
+}
+
+/* Fails and reports a value that is not the one expected. */
+static void
+test_value(
+	const char *label,
+	long long got,
+	long long expected)
+{
+	/* Anything else is a failure. */
+	if (got != expected) {
+		printf("%s: %lld, not %lld\n", label, got, expected);
+		test_failures++;
+	}
 }
 
 /* A picture 32 samples high has rows for one band only, whatever threads are asked. */
