@@ -13,10 +13,10 @@
  * the window's own size (its logical size at its display's scale, rounded
  * down to even pixels): the body without the title bar, shadow and rounded
  * corners, on a plain background for a see-through one, with its
- * sub-surfaces, its sheets (and theirs) and popups where they lie inside it, and the
- * cursor while the pointer is over it.  The frame's blit into the recorder's
- * grab then takes that image as it takes the desktop's picture.  A window
- * hidden, minimized or on another desktop is drawn the same way.
+ * sub-surfaces, its sheets (and theirs) and popups where they lie inside it,
+ * and the cursor while the pointer is over it.  The frame's blit into the
+ * recorder's grab then takes that image as it takes the desktop's picture.  A
+ * window hidden, minimized or on another desktop is drawn the same way.
  *
  * The pointer's place may tell what is typed with it (the keys of a dialog's
  * keypad or of the on-screen keyboard), and none of those are in this
