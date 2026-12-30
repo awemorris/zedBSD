@@ -3440,6 +3440,8 @@ int kwl_plain_shell_popup_open(void);
 typedef void kwl_spawn_fn(struct kwl_server *server, pid_t pid, int error, void *context);
 int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context);
 int kwl_spawn_lent(struct kwl_server *server, const char *path, const char *argument, const char *variable, int descriptor, kwl_spawn_fn *then, void *context);
+/* As kwl_spawn_lent with WAYLAND_SOCKET, and the programs it starts find the compositor too. */
+int kwl_spawn_connected(struct kwl_server *server, const char *path, const char *argument, int descriptor, kwl_spawn_fn *then, void *context);
 
 /* The top-right corner's swipe that brings Notes (corner.c; the drawing is in glass.h). */
 int kwl_corner_contact_begin(struct kwl_server *server, enum kwl_contact_source source, int32_t x, int32_t y, uint32_t time);
@@ -3574,6 +3576,7 @@ struct kwl_online_daemon_spec {
 	const char *kind;
 	const char *program;
 	const char *key;
+	unsigned lent;		/* 1: started on a connection of its own, which tells it from others */
 };
 
 /* The notice that an online account has to be signed in to again (accounts.c). */
@@ -3586,6 +3589,7 @@ void kwl_online_daemons_accounts(struct kwl_server *server, const struct kl_back
 int kwl_online_daemons_has_use(unsigned use);
 size_t kwl_online_daemons_get_accounts(struct kl_backend_online_account *list, size_t capacity);
 void kwl_online_daemons_kick(struct kwl_server *server, unsigned use);
+int kwl_online_daemon_client(const struct kwl_client *client, unsigned use);	/* 1: the running daemon of this use has this connection */
 void kwl_online_daemons_tick(struct kwl_server *server);
 int kwl_online_daemons_child_ended(struct kwl_server *server, long child, int status);
 void kwl_online_daemons_close(struct kwl_server *server);
