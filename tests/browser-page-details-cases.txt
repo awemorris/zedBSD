@@ -191,3 +191,7 @@ $('c').showPopover(); $('c').popover = 'manual'; t($('c').matches(':popover-open
 = false
 = a closed closed
 = c closed closed
+@@ filter-many-functions
+<div id=a style="filter:brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)">x</div>
+<script>t(css('a', 'filter'))</script>
+= brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)

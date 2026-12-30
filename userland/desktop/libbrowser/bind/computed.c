@@ -1013,6 +1013,9 @@ static const char *const computed_scrollbar_gutters[] = { "auto", "stable", "sta
 /* The names of a radial gradient's size keywords, by enum css_gradient_extent (the first stands for an explicit size and is never written). */
 static const char *const computed_extents[] = { "", "closest-side", "closest-corner", "farthest-side", "farthest-corner" };
 
+/* How many items of a shadow or filter list the kind of its value for a transition tells the sorts of (bind_computed_smooth). */
+#define COMPUTED_KIND_ITEMS	8
+
 /* The reserved color a gradient stop keeps for currentcolor (the cascade's encoding, css/internal.h). */
 #define COMPUTED_CURRENT_COLOR 0x00000001U
 
@@ -4809,7 +4812,7 @@ bind_computed_property_text(
 	return 1;
 }
 
-_Static_assert(CSS_SHADOWS <= 8 && CSS_FILTERS <= 8, "a list's kind has four bits for each item");
+_Static_assert(CSS_SHADOWS <= COMPUTED_KIND_ITEMS, "a list's kind has four bits for each item");
 _Static_assert(CSS_FILTER_URL + 2 <= 15, "a filter function's sort fits in four bits");
 
 /*
@@ -4884,13 +4887,14 @@ bind_computed_smooth(
 		return kind != 0U ? kind : 1U;
 	case COMPUTED_FILTER:
 	case COMPUTED_BACKDROP_FILTER:
-		/* A list: each function's sort, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
+		/* A list: the sort of each of its first functions, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
 		filters = property == COMPUTED_FILTER ? style->filters : style->backdrop_filters;
 		count = property == COMPUTED_FILTER ? style->filter_count : style->backdrop_filter_count;
 		for (at = 0, kind = 0U; at < count && filters != NULL; at++) {
 			if (filters[at].kind == CSS_FILTER_URL)
 				return 0;
-			kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
+			if (at < COMPUTED_KIND_ITEMS)
+				kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
 		}
 		return kind != 0U ? kind : 1U;
 	case COMPUTED_Z_INDEX:
