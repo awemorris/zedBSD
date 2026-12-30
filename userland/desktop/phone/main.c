@@ -74,6 +74,9 @@
 #define PH_MESSAGES_OFF		0U
 #define PH_MESSAGES_READY	2U
 
+/* The most entries of the window's menu. */
+#define PH_MENU_MAX		32U
+
 /* What the app says when no phone is set up, and when the paired phone is not connected. */
 #define PH_NOTICE_SET_UP	"No phone is set up: in Settings, Bluetooth, press Use as phone on your phone."
 #define PH_NOTICE_NOT_LINKED	"The phone is not connected: turn its Bluetooth on and keep it near. Settings, Bluetooth shows its state."
@@ -249,6 +252,9 @@ static int ph_parse(int argc, char **argv, unsigned *width, unsigned *height, un
 static int ph_loop(struct ph_window *phone, unsigned timeout);
 static void ph_input(struct ph_window *phone, const struct kl_window_event *event);
 static void ph_handed_over(struct ph_window *phone);
+static void ph_words_open(const char *language);
+static void ph_language(struct ph_window *phone, const char *language);
+static void ph_menu_show(struct ph_window *phone);
 static void ph_show_number(struct ph_window *phone, const char *number);
 static int ph_resize(struct ph_window *phone);
 static double ph_units(unsigned scale, double pixels);
@@ -381,9 +387,12 @@ main(
 		return 1;
 	}
 
+	/* Its words, in the user's language. */
+	ph_words_open(kl_app_language(phone.app));
+
 	/* Its window, and the input of its frames. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Phone";
+	window_options.title = kl_tr("Phone");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -419,7 +428,7 @@ main(
 	(void)kl_window_accept_drops(phone.window, KL_DROP_URIS | KL_DROP_IMAGE | KL_DROP_TEXT);
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
-	(void)kl_window_set_menu(phone.window, ph_menu, sizeof(ph_menu) / sizeof(ph_menu[0]));
+	ph_menu_show(&phone);
 	phone.style.text = &phone.text;
 	phone.style.theme = kl_theme_default();
 	phone.style.glass = 0;
@@ -607,6 +616,12 @@ ph_loop(
 			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again. */
 			if (event.kind == KL_APP_THEME) {
 				phone->dirty = 1;
+				continue;
+			}
+
+			/* The user's language changed: the words follow it. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				ph_language(phone, event.language);
 				continue;
 			}
 
@@ -891,6 +906,55 @@ ph_show_number(
 	if (contact >= 0)
 		ph_view_select(&phone->view, contact);
 	ph_log("PEER found=%d", contact >= 0);
+}
+
+/* Loads Phone's catalog of a language. */
+static void
+ph_words_open(
+	const char *language)
+{
+	int error;
+
+	/* A missing catalog leaves the English; only a failure to read one is logged. */
+	error = kl_tr_open("phone", language);
+	if (error != 0)
+		ph_log("WORDS error=%d", error);
+}
+
+/* The user's language changed: the title, the menu and the window's words. */
+static void
+ph_language(
+	struct ph_window *phone,
+	const char *language)
+{
+	/* The new catalog. */
+	ph_words_open(language);
+
+	/* The title, the menu and what it can do, then a new frame. */
+	kl_window_set_title(phone->window, kl_tr("Phone"));
+	ph_menu_show(phone);
+	ph_menu_state(phone);
+	phone->dirty = 1;
+}
+
+/* Sends the window's menu in the user's language. */
+static void
+ph_menu_show(
+	struct ph_window *phone)
+{
+	struct kl_menu_entry copy[PH_MENU_MAX];
+	size_t count;
+	size_t index;
+
+	/* The menu's items. */
+	count = sizeof(ph_menu) / sizeof(ph_menu[0]);
+	if (count > PH_MENU_MAX)
+		count = PH_MENU_MAX;
+	for (index = 0; index < count; index++) {
+		copy[index] = ph_menu[index];
+		copy[index].label = kl_tr(copy[index].label);
+	}
+	(void)kl_window_set_menu(phone->window, copy, count);
 }
 
 /*
@@ -1306,7 +1370,7 @@ ph_received(
 	const struct kl_phone_event *event)
 {
 	const struct ph_contact *contacts;
-	char title[128];
+	char title[512];
 	size_t count;
 	size_t item;
 	long contact;
@@ -1337,7 +1401,7 @@ ph_received(
 
 	/* Told. */
 	contacts = ph_contacts(&count);
-	(void)snprintf(title, sizeof(title), "Message from %s", contacts[contact].name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Message from {1}"), ph_contact_name(&contacts[contact]), (const char *)NULL);
 	(void)kl_app_notify(phone->app, title, event->text);
 }
 
@@ -1429,7 +1493,7 @@ ph_media_choose(
 
 	/* The picker reads the library's metadata through the compositor; Phone makes the thumbnails the cache lacks. */
 	memset(&options, 0, sizeof(options));
-	options.title = "Attach Photos & Videos";
+	options.title = kl_tr("Attach Photos & Videos");
 	options.application = "phone";
 	options.limit = room;
 	options.thumbnail = ph_media_thumbnail;
@@ -1545,6 +1609,7 @@ ph_file_choose(
 	static const struct kl_file_filter filters[] = {
 		{"Photos and Videos", "jpg jpeg png gif mp4 m4v mov 3gp"},
 		{"All Files", NULL}};
+	struct kl_file_filter words[2];
 	struct kl_file_chooser_options options;
 	int error;
 
@@ -1553,12 +1618,18 @@ ph_file_choose(
 	if (error != 0)
 		return;
 
+	/* The filters' names in the user's language. */
+	words[0] = filters[0];
+	words[0].label = kl_tr(filters[0].label);
+	words[1] = filters[1];
+	words[1].label = kl_tr(filters[1].label);
+
 	/* The ordinary chooser, in the home folder. */
 	memset(&options, 0, sizeof(options));
 	options.mode = KL_FILE_CHOOSER_OPEN;
-	options.title = "Attach File";
+	options.title = kl_tr("Attach File");
 	options.application = "phone";
-	options.filters = filters;
+	options.filters = words;
 	options.filter_count = sizeof(filters) / sizeof(filters[0]);
 	options.filter = 0U;
 	phone->chooser = kl_file_chooser_open(kl_app_display(phone->app), kl_window_toplevel(phone->window), &options, &listener, phone);
@@ -1814,6 +1885,7 @@ ph_context_menu(
 	static const struct kl_menu_entry entries[] = {
 		{20U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", PH_ACTION_COPY, KL_MENU_ROLE_COPY, 0U, 0U},
 		{21U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy Link", PH_ACTION_COPY_LINK, KL_MENU_ROLE_NONE, 0U, 0U}};
+	struct kl_menu_entry words[2];
 	size_t count;
 	int found;
 	int error;
@@ -1832,8 +1904,14 @@ ph_context_menu(
 	if (phone->view.menu_link != NULL)
 		count = 2U;
 
+	/* The entries in the user's language. */
+	words[0] = entries[0];
+	words[0].label = kl_tr(entries[0].label);
+	words[1] = entries[1];
+	words[1].label = kl_tr(entries[1].label);
+
 	/* Without the System Menu nothing opens. */
-	error = kl_window_popup_menu(phone->window, entries, count, (int)x, (int)y);
+	error = kl_window_popup_menu(phone->window, words, count, (int)x, (int)y);
 	if (error != 0)
 		ph_log("MENU popup-failed errno=%d", error);
 }
@@ -2272,7 +2350,7 @@ ph_change_contact(
 	struct ph_window *phone)
 {
 	const struct ph_contact *contacts;
-	char notice[160];
+	char notice[512];
 	size_t count;
 	long index;
 	long other;
@@ -2303,7 +2381,7 @@ ph_change_contact(
 		contacts = ph_contacts(&count);
 		(void)snprintf(notice, sizeof(notice), "The number is taken.");
 		if (other >= 0 && (size_t)other < count)
-			(void)snprintf(notice, sizeof(notice), "%s already has this number.", contacts[other].name);
+			(void)kl_tr_format(notice, sizeof(notice), kl_tr("{1} already has this number."), ph_contact_name(&contacts[other]), (const char *)NULL);
 		ph_view_notice(&phone->view, notice, kl_clock_us());
 		return;
 	}
@@ -2512,9 +2590,9 @@ ph_item(
 	struct ph_import *import;
 	const struct ph_contact *contacts;
 	const struct ph_item *kept;
-	char title[160];
+	char title[512];
 	char body[160];
-	char lock_text[128];
+	char lock_text[512];
 	size_t count;
 	size_t at;
 	long contact;
@@ -2625,18 +2703,18 @@ ph_item(
 	}
 
 	/* Told: the other side's name and the first line; the lock screen shows the name alone. */
-	(void)snprintf(title, sizeof(title), "Message from %s", contacts[contact].name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Message from {1}"), ph_contact_name(&contacts[contact]), (const char *)NULL);
 	(void)snprintf(body, sizeof(body), "%.*s", (int)strcspn(item->text, "\n"), item->text);
 	if (body[0] == '\0' && kept->media_count > 0U) {
 		if (kept->media_video[0]) {
-			(void)snprintf(body, sizeof(body), "%s", "Video");
+			(void)snprintf(body, sizeof(body), "%s", kl_tr("Video"));
 		} else {
-			(void)snprintf(body, sizeof(body), "%s", "Photo");
+			(void)snprintf(body, sizeof(body), "%s", kl_tr("Photo"));
 		}
 	}
 
 	/* The lock screen retains the sender-only preview. */
-	(void)snprintf(lock_text, sizeof(lock_text), "New message from %s", contacts[contact].name);
+	(void)kl_tr_format(lock_text, sizeof(lock_text), kl_tr("New message from {1}"), ph_contact_name(&contacts[contact]), (const char *)NULL);
 	(void)kl_app_notify_lock(phone->app, title, body, lock_text);
 }
 

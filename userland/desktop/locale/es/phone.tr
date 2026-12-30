@@ -1,0 +1,142 @@
+# Phone's texts in es (domain phone).
+# The menus (main.c's tables) and the message's context menu.
+msg	File	Archivo
+msg	Quit Phone	Salir de Teléfono
+msg	Conversation	Conversación
+msg	Call	Llamar
+msg	Send Message	Enviar mensaje
+msg	Attach File...	Adjuntar archivo...
+msg	Attach Photo or Video...	Adjuntar foto o vídeo...
+msg	Sync Now	Sincronizar ahora
+msg	Edit Contact...	Editar contacto...
+msg	Delete Contact	Eliminar contacto
+msg	Copy	Copiar
+msg	Copy Link	Copiar enlace
+# The app's name: the title, the list's heading, the carrier's channel and a name the phone gave.
+msg	Phone	Teléfono
+# The new and edited contact, and the question before removing one.
+msg	New Contact	Contacto nuevo
+msg	Edit Contact	Editar contacto
+msg	Name	Nombre
+msg	Their name	Su nombre
+msg	Number	Número
+msg	Save	Guardar
+msg	Cancel	Cancelar
+msg	Delete	Eliminar
+msg	Delete {1}?	¿Eliminar a {1}?
+msg	The messages with this number are kept.	Los mensajes con este número se conservan.
+# The list, the conversation and the writing field.
+msg	{1} — New conversation	{1} — Conversación nueva
+msg	Search	Buscar
+msg	No contacts match.	Ningún contacto coincide.
+msg	No contacts yet.	Todavía no hay contactos.
+msg	No messages yet	Todavía no hay mensajes
+msg	No contacts yet	Todavía no hay contactos
+msg	Add one with + at the top of the list.	Añada uno con + en la parte superior de la lista.
+msg	No conversation	Ninguna conversación
+msg	Choose a contact at the left.	Elija un contacto a la izquierda.
+msg	Write a message or call to start.	Escriba un mensaje o llame para empezar.
+msg	Text Message	Mensaje de texto
+msg	RCS Message	Mensaje RCS
+msg	Photos & Videos	Fotos y vídeos
+msg	File…	Archivo…
+# The cards of the timeline and the lines of the list.
+msg	Photo	Foto
+msg	Video	Vídeo
+msg	Call not answered	Llamada sin respuesta
+msg	Not answered	Sin respuesta
+msg	Outgoing call	Llamada saliente
+msg	Missed call	Llamada perdida
+msg	Incoming call	Llamada entrante
+msg	Photo unavailable	Foto no disponible
+msg	Video saved in Photos	Vídeo guardado en Fotos
+msg	Loading photo	Cargando foto
+# A sent message's state (store.c keeps it in English in the message's file).
+msg	Sending	Enviando
+msg	Sent	Enviado
+msg	Delivered	Entregado
+msg	Not delivered	No entregado
+# The conversations Phone keeps for messages without a number of their own (their files keep the English).
+msg	Other numbers	Otros números
+msg	No caller ID	Número oculto
+# A day's date: {1} the weekday, {2} the day of the month, {3} the month.
+ctx	date	{1}, {2} {3}	{1}, {2} {3}
+msg	Today	Hoy
+msg	Yesterday	Ayer
+# The weekdays.
+ctx	weekday	Sun	dom
+ctx	weekday	Mon	lun
+ctx	weekday	Tue	mar
+ctx	weekday	Wed	mié
+ctx	weekday	Thu	jue
+ctx	weekday	Fri	vie
+ctx	weekday	Sat	sáb
+# The months.
+ctx	month	Jan	ene
+ctx	month	Feb	feb
+ctx	month	Mar	mar
+ctx	month	Apr	abr
+ctx	month	May	may
+ctx	month	Jun	jun
+ctx	month	Jul	jul
+ctx	month	Aug	ago
+ctx	month	Sep	sept
+ctx	month	Oct	oct
+ctx	month	Nov	nov
+ctx	month	Dec	dic
+# The paired phone's call.
+msg	Unknown caller	Llamante desconocido
+msg	Calling…	Llamando…
+msg	Ringing…	Sonando…
+msg	On hold	En espera
+msg	Waiting	En cola
+msg	Answer	Responder
+msg	Decline	Rechazar
+msg	Hang Up	Colgar
+msg	Keypad	Teclado
+msg	Swap	Alternar
+# The notifications ({1}: the other side's name).
+msg	Message from {1}	Mensaje de {1}
+msg	New message from {1}	Mensaje nuevo de {1}
+# The chooser of photos, videos and files.
+msg	Attach Photos & Videos	Adjuntar fotos y vídeos
+msg	Attach File	Adjuntar archivo
+msg	Photos and Videos	Fotos y vídeos
+msg	All Files	Todos los archivos
+# The notices at the bottom of the window.
+msg	No phone is set up: in Settings, Bluetooth, press Use as phone on your phone.	No hay ningún teléfono configurado: en Ajustes, Bluetooth, pulse «Usar como teléfono» en su teléfono.
+msg	The phone is not connected: turn its Bluetooth on and keep it near. Settings, Bluetooth shows its state.	El teléfono no está conectado: active su Bluetooth y manténgalo cerca. Ajustes, Bluetooth muestra su estado.
+msg	Allow access to the messages on the phone.	Permita el acceso a los mensajes en el teléfono.
+msg	A number is needed.	Se necesita un número.
+msg	Calls are not connected to the phone yet.	Las llamadas aún no están conectadas al teléfono.
+msg	Close a viewer before opening another attachment.	Cierre un visor antes de abrir otro adjunto.
+msg	Media could not be saved; sync to retry	No se pudo guardar el contenido; sincronice para reintentar
+msg	No phone: the compositor has none.	No hay teléfono: el compositor no tiene ninguno.
+msg	Only photos and videos can be attached.	Solo se pueden adjuntar fotos y vídeos.
+msg	Photos and videos are sent through a paired phone.	Las fotos y los vídeos se envían a través de un teléfono emparejado.
+msg	Some dropped items could not be added to the draft.	No se pudieron añadir al borrador algunos elementos soltados.
+msg	Some older messages were not brought in.	No se trajeron algunos mensajes antiguos.
+msg	Some photos or videos could not be attached.	No se pudieron adjuntar algunas fotos o vídeos.
+msg	The attachment viewer could not be started.	No se pudo iniciar el visor de adjuntos.
+msg	The browser could not be opened.	No se pudo abrir el navegador.
+msg	The contact could not be kept.	No se pudo guardar el contacto.
+msg	The contact could not be removed.	No se pudo eliminar el contacto.
+msg	The contact is no longer there.	El contacto ya no existe.
+msg	The conversation could not be started.	No se pudo iniciar la conversación.
+msg	The file chooser could not be opened.	No se pudo abrir el selector de archivos.
+msg	The file could not be attached.	No se pudo adjuntar el archivo.
+msg	The media library is unavailable.	La biblioteca multimedia no está disponible.
+msg	The message could not be kept.	No se pudo guardar el mensaje.
+msg	The number is taken.	El número ya está en uso.
+msg	{1} already has this number.	{1} ya tiene este número.
+msg	The number or the message cannot be sent.	No se puede enviar el número o el mensaje.
+msg	The phone could not be asked.	No se pudo consultar al teléfono.
+msg	The phone does not share its messages.	El teléfono no comparte sus mensajes.
+msg	The phone does not take texts to send.	El teléfono no admite mensajes para enviar.
+msg	The photos and videos are too large for one message.	Las fotos y los vídeos son demasiado grandes para un mensaje.
+msg	The photos and videos cannot be sent.	No se pueden enviar las fotos y los vídeos.
+msg	The photos and videos could not be kept in the library.	No se pudieron guardar las fotos y los vídeos en la biblioteca.
+msg	The photos and videos could not be read.	No se pudieron leer las fotos y los vídeos.
+msg	The selector could not be opened.	No se pudo abrir el selector.
+msg	This desktop cannot send photos and videos to the phone.	Este escritorio no puede enviar fotos y vídeos al teléfono.
+msg	Write the contact's number.	Escriba el número del contacto.
