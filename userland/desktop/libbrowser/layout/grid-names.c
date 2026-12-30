@@ -32,7 +32,7 @@
 
 static int grid_names_explicit(const struct css_style *style, int columns);
 static int grid_names_has(const struct css_style *style, int columns, int line, const struct vm_string *name, const char *suffix);
-static int grid_names_template_has(const struct css_line_names *names, int tracks, const struct css_track_repeat *repeat, int line, const struct vm_string *name, const char *suffix);
+static int grid_names_template_has(const struct css_name_lines *names, int tracks, const struct css_track_repeat *repeat, int line, const struct vm_string *name, const char *suffix);
 static int grid_names_range(const struct css_line_names *names, int first, int last, const struct vm_string *name, const char *suffix);
 static int grid_names_area_edge(const struct css_grid_areas *areas, int columns, int line, const struct vm_string *name, const char *suffix);
 static int grid_names_outer_area_edge(const struct css_grid_area_edge *edges, int count, int line, const struct vm_string *name, const char *suffix);
@@ -639,7 +639,7 @@ grid_names_has(
 	const struct vm_string *name,
 	const char *suffix)
 {
-	const struct css_line_names *names;
+	const struct css_name_lines *names;
 	const struct css_track_repeat *repeat;
 	int tracks;
 	int same;
@@ -684,13 +684,14 @@ grid_names_has(
  */
 static int
 grid_names_template_has(
-	const struct css_line_names *names,
+	const struct css_name_lines *names,
 	int tracks,
 	const struct css_track_repeat *repeat,
 	int line,
 	const struct vm_string *name,
 	const char *suffix)
 {
+	const struct css_line_names *named;
 	int original;
 	int written;
 	int offset;
@@ -705,10 +706,12 @@ grid_names_template_has(
 			offset = (line - repeat->at) % repeat->length;
 			if (offset == 0) {
 				/* Between two repetitions: the last line's own names, then the first line's. */
-				same = grid_names_range(&names[repeat->at + repeat->length], 0, repeat->name_end, name, suffix);
+				named = css_name_line(names, repeat->at + repeat->length);
+				same = grid_names_range(named, 0, repeat->name_end, name, suffix);
 				if (same)
 					return 1;
-				same = grid_names_range(&names[repeat->at], repeat->name_prefix, names[repeat->at].count, name, suffix);
+				named = css_name_line(names, repeat->at);
+				same = grid_names_range(named, repeat->name_prefix, CSS_LINE_NAMES, name, suffix);
 				return same;
 			}
 			original = repeat->at + offset;
@@ -721,11 +724,12 @@ grid_names_template_has(
 	written = tracks;
 	if (repeat->length > 0 && repeat->count > 1)
 		written = tracks - repeat->length * (repeat->count - 1);
-	if (original < 0 || original > written || original > CSS_TRACKS)
+	if (original < 0 || original > written)
 		return 0;
 
 	/* Succeeded: whether the written line has the name. */
-	same = grid_names_range(&names[original], 0, names[original].count, name, suffix);
+	named = css_name_line(names, original);
+	same = grid_names_range(named, 0, CSS_LINE_NAMES, name, suffix);
 	return same;
 }
 
@@ -740,6 +744,10 @@ grid_names_range(
 {
 	int index;
 	int same;
+
+	/* A line with no name has none of them. */
+	if (names == NULL)
+		return 0;
 
 	/* Each name in the range. */
 	if (last > names->count)

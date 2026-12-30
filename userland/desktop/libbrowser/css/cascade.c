@@ -1910,7 +1910,7 @@ static void cascade_align(struct css_style *style, unsigned bit, int *field, int
 static void cascade_stroke_dasharray(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_tracks_copy(struct css_track *copy, const struct css_track *tracks, int count);
 static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_track **tracks, int *count, struct css_track_repeat *repeat);
-static const struct css_line_names *cascade_line_names(struct css_engine *engine, const struct css_value *value);
+static const struct css_name_lines *cascade_line_names(struct css_engine *engine, const struct css_value *value);
 static void *cascade_arena_take(struct css_engine *engine, size_t size);
 static void cascade_lock_enter(struct css_engine *engine);
 static void cascade_lock_leave(struct css_engine *engine);
@@ -2414,7 +2414,7 @@ css_engine_create(
 	wb_buffer_init(&created->class_text);
 	wb_vector_init(&created->container_uses, sizeof(struct cascade_container_use));
 	wb_vector_init(&created->kept_areas, sizeof(const struct css_grid_areas *));
-	wb_vector_init(&created->kept_names, sizeof(const struct css_line_names *));
+	wb_vector_init(&created->kept_names, sizeof(const struct css_name_lines *));
 	wb_arena_init(&created->arena, 0);
 	cascade_hints_init(&created->hints[CASCADE_HINT_PRESENTATIONAL]);
 	cascade_hints_init(&created->hints[CASCADE_HINT_STYLE]);
@@ -28844,15 +28844,16 @@ cascade_tracks(
  * The line names a declared grid template gives its lines, kept in the
  * engine's arena, or NULL when it names none (or there is no memory).
  */
-static const struct css_line_names *
+static const struct css_name_lines *
 cascade_line_names(
 	struct css_engine *engine,
 	const struct css_value *value)
 {
-	const struct css_line_names *const *kept;
-	const struct css_line_names *result;
-	struct css_line_names *copy;
+	const struct css_name_lines *const *kept;
+	const struct css_name_lines *result;
+	struct css_name_lines *copy;
 	size_t lines;
+	size_t bytes;
 	size_t index;
 	int error;
 
@@ -28866,21 +28867,29 @@ cascade_line_names(
 	cascade_lock_enter(engine);
 	result = NULL;
 
-	/* A copy kept before with the same names. */
-	lines = CSS_TRACKS + 1U;
+	/* A copy kept before with the same lines: one before each track and one after the last. */
+	lines = value->tracks->count + 1U;
+	bytes = lines * sizeof(value->tracks->names[0]);
 	for (index = 0; index < engine->home->kept_names.count; index++) {
 		kept = wb_vector_at(&engine->home->kept_names, index);
-		if (memcmp(*kept, value->tracks->names, lines * sizeof(**kept)) == 0) {
+
+		/* A copy of another number of lines is another one. */
+		if ((size_t)(*kept)->count != lines)
+			continue;
+
+		/* The same names on every line. */
+		if (memcmp((*kept)->lines, value->tracks->names, bytes) == 0) {
 			result = *kept;
 			goto done;
 		}
 	}
 
 	/* A new copy. */
-	copy = cascade_arena_take(engine, lines * sizeof(*copy));
+	copy = cascade_arena_take(engine, sizeof(*copy) + bytes);
 	if (copy == NULL)
 		goto done;
-	memcpy(copy, value->tracks->names, lines * sizeof(*copy));
+	copy->count = (int)lines;
+	memcpy(copy->lines, value->tracks->names, bytes);
 	error = wb_vector_push(&engine->home->kept_names, &copy);
 	if (error != 0)
 		goto done;

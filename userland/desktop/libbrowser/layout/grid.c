@@ -3612,8 +3612,9 @@ grid_subgrid_line_names(
 {
 	struct css_style *own;
 	const struct css_subgrid_names *declared;
-	const struct css_line_names *outer;
-	struct css_line_names *lines;
+	const struct css_name_lines *outer;
+	const struct css_line_names *outer_line;
+	struct css_name_lines *lines;
 	int line;
 	int same;
 	int count;
@@ -3623,13 +3624,14 @@ grid_subgrid_line_names(
 	if (count > CSS_TRACKS)
 		count = CSS_TRACKS;
 	count++;
-	lines = wb_arena_zalloc(&tree->arena, ((size_t)CSS_TRACKS + 1U) * sizeof(*lines));
+	lines = wb_arena_zalloc(&tree->arena, sizeof(*lines) + (size_t)count * sizeof(lines->lines[0]));
 	if (lines == NULL)
 		return ENOMEM;
+	lines->count = count;
 
 	/* The declared names over the lines. */
 	declared = columns ? sub->style->column_subgrid_names : sub->style->row_subgrid_names;
-	css_subgrid_lines(declared, count, lines);
+	css_subgrid_lines(declared, count, lines->lines);
 
 	/* The parent's names of the same lines. */
 	outer = columns ? parent->style->column_names : parent->style->row_names;
@@ -3639,8 +3641,9 @@ grid_subgrid_line_names(
 			same = first + count - 1 - line;
 
 		/* Lines past the parent's template have no names of it. */
-		if (same <= CSS_TRACKS)
-			grid_names_merge(&lines[line], &outer[same]);
+		outer_line = css_name_line(outer, same);
+		if (outer_line != NULL)
+			grid_names_merge(&lines->lines[line], outer_line);
 	}
 
 	own = layout_style_w(tree, sub);
