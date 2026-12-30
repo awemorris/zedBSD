@@ -23,7 +23,7 @@ directory=$(mktemp -d "$out/modules.XXXXXX") || exit 1
 status=0
 ASAN_OPTIONS=detect_leaks=1 timeout 600 "$out/test" "$directory" || status=1
 
-# Every module of the subscript checks is valid SPIR-V for Vulkan 1.0.
+# Every module of the subscript and size checks is valid SPIR-V for Vulkan 1.0.
 modules=0
 for module in "$directory"/*.spv; do
 	spirv-val --target-env vulkan1.0 "$module" || { echo "FAIL spirv-val $module"; status=1; }

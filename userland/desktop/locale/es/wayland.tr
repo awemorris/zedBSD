@@ -789,3 +789,10 @@ msg	No sound output	Sin salida de audio
 msg	Sound Settings...	Ajustes de sonido...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	Salida
+# userland/desktop/wayland/record.c
+msg	Recording not started	No se inició la grabación
+msg	Screen recording is not available on this device yet.	La grabación de pantalla aún no está disponible en este dispositivo.
+msg	The recording stopped.	La grabación se detuvo.
+msg	Recording not saved	No se guardó la grabación
+msg	Recording saved	Grabación guardada
+msg	Nothing was recorded.	No se grabó nada.

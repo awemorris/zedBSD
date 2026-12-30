@@ -11,6 +11,7 @@
 #   make -C apps/browser/linux ...                     (the same from here)
 #   ... keiland                                        (libkeiland.so, bin/kuidemo and the fonts)
 #   ... browser                                        (libbrowser.so, bin/browser and share/browser/*.html)
+#   ... gles-host                                      (libzed-egl.so and libzed-gles.so, not part of all)
 #   ... keiland-objects flags print-keiland-excluded   (what the stubs' generator reads)
 #   ... print-browser-excluded                         (the engine's files this build leaves out)
 #   ... clean                                          (removes $(MIKUSCAPE_LINUX_BUILD))
@@ -79,6 +80,9 @@ include apps/keiland/linux/compat/Makefile.linux
 include userland/desktop/libpdf/Makefile.linux
 include userland/desktop/pdfhelper/Makefile.linux
 include apps/libvulkan/Makefile.linux
+# zedBSD's EGL and OpenGL ES over that Vulkan; built by the gles-host goal only.
+include userland/desktop/libegl/Makefile.linux
+include userland/desktop/libglesv2/Makefile.linux
 include apps/libkeiland/linux/Makefile.linux
 include userland/tests/kuidemo/Makefile.linux
 
@@ -273,7 +277,7 @@ MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	zedbsd/LICENSE \
 	$(MIKUSCAPE_LINUX_NEON_LICENSE))
 
-.PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
+.PHONY: all keiland browser gles-host keiland-objects flags print-keiland-excluded print-browser-excluded clean
 
 all: keiland browser
 
@@ -284,6 +288,9 @@ browser: $(MIKUSCAPE_LINUX_BUILD)/lib/libbrowser.so $(MIKUSCAPE_LINUX_BUILD)/bin
 	$(MIKUSCAPE_LINUX_BUILD)/libexec/keiland-pdf \
 	$(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/browser/,start.html about.html text.html) $(MIKUSCAPE_LINUX_FONTS) \
 	$(MIKUSCAPE_LINUX_FONT_LICENSES) $(MIKUSCAPE_LINUX_CODE_LICENSES)
+
+# zedBSD's EGL and OpenGL ES, with the Vulkan and Wayland libraries they link, for programs and tests of the host.
+gles-host: $(MIKUSCAPE_LINUX_BUILD)/lib/libzed-egl.so $(MIKUSCAPE_LINUX_BUILD)/lib/libzed-gles.so
 
 # The objects of the layer's files but the stubs, which the generator makes the stubs from.
 keiland-objects: $(LIBKEILAND_LINUX_OBJECTS)

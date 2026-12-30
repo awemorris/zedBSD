@@ -28,6 +28,7 @@
 #include "rdp-headless.h"
 #include "bridge.h"
 #include "netdisp.h"
+#include "record.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -828,6 +829,9 @@ kwl_compose_output_let_go(
 {
 	struct kwl_compose *compose;
 
+	/* A screen recording of this output ends (record.c). */
+	kwl_record_output_changed(server);
+
 	/* The images held of the swapchains about to go. */
 	compose = server->compose;
 	kwl_overlay_output_closed(server);
@@ -1025,6 +1029,9 @@ kwl_compose_draw(
 		compose->drawing_open = 0U;
 		compose->turn.frame = 0U;
 		compose->scene.valid = 0U;
+		if (compose->recorded != 0U)
+			kwl_record_frame_done(server, compose->recorded, 1);
+		compose->recorded = 0U;
 		printf("KWL VULKAN_ERROR operation=record result=%d\n", (int)result);
 		kwl_heads_frame_skipped(server);
 
@@ -1044,6 +1051,8 @@ kwl_compose_draw(
 	slot->layers_generation = compose->frame_layers_generation;
 	slot->scene_written = compose->scene.written;
 	compose->scene.written = 0U;
+	slot->recorded = compose->recorded;
+	compose->recorded = 0U;
 	slot->copies = 0U;
 	if (compose->list.copy_count != 0U)
 		slot->copies = 1U;
@@ -5173,6 +5182,7 @@ compose_record(
 	/* A fresh list for the frame's drawing, which compose_replay records; no rectangle is drawn apart yet. */
 	command = &compose->list;
 	kwl_compose_list_begin(compose);
+	compose->recorded = 0U;
 	compose->clip_count = 0U;
 	compose->clip_scissor_valid = 0U;
 
@@ -5427,6 +5437,9 @@ compose_record(
 	/* A test image's capture copies the finished image (shot.c; nothing elsewhere). */
 	kwl_shot_record(server, command, compose->output.images[image]);
 	kwl_screenshot_record(server, command, compose->output.images[image]);
+
+	/* The screen recording's copy of the finished picture, at its logical size and angle (record.c; nothing otherwise). */
+	kwl_record_draw(server, command, target, kwl_compose_target_layout(compose));
 
 	/* The heads' pictures: the desktop copied (mirror, from the turn image when it turns), or the wallpaper (extended). */
 	kwl_heads_record(server, command, target, kwl_compose_target_layout(compose));
@@ -6172,6 +6185,7 @@ kwl_compose_submit_quiet(
 	slot->overlay_buffer = NULL;
 	slot->layers_generation = compose->frame_layers_generation;
 	slot->scene_written = 0U;
+	slot->recorded = 0U;
 	slot->copies = 0U;
 	if (compose->list.copy_count != 0U)
 		slot->copies = 1U;
@@ -6773,6 +6787,9 @@ compose_completed(
 	/* A drawing that could not be recorded, submitted or waited for ends the compositor. */
 	if (outcome->result != VK_SUCCESS) {
 		compose->scene.valid = 0U;
+		if (slot->recorded != 0U)
+			kwl_record_frame_done(server, slot->recorded, 1);
+		slot->recorded = 0U;
 		if (compose->in_flight > 0U)
 			compose->in_flight--;
 		slot->bake = 0U;
@@ -6814,6 +6831,11 @@ compose_completed(
 	if (slot->scene_written)
 		compose->scene.valid = 1U;
 	slot->scene_written = 0U;
+
+	/* The screen recording's copy in this frame is whole. */
+	if (slot->recorded != 0U)
+		kwl_record_frame_done(server, slot->recorded, 0);
+	slot->recorded = 0U;
 
 	/* The slot is free for the next frame. */
 	if (compose->in_flight > 0U)

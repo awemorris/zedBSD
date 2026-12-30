@@ -11,7 +11,8 @@
  * never hold up the desktop.
  *
  * It talks only over the socket RECORD_SOCKET names (record-wire.h).  It
- * encodes each picture the compositor puts into a slot, writes an MP4 file
+ * encodes each picture the compositor puts into a slot, records the system's
+ * sound and the microphone when START asks (sound.h), writes an MP4 file
  * under ~/Videos and ends the file properly when the compositor says STOP,
  * when the socket closes (the compositor gone) or on SIGTERM.  Exits 0 after a
  * recording ended as asked, 1 when it ended in an error, 2 without a socket.
@@ -19,6 +20,7 @@
 
 #include "userland/desktop/recorder/output.h"
 #include "userland/desktop/recorder/record-wire.h"
+#include "userland/desktop/recorder/sound.h"
 #include "userland/desktop/recorder/video.h"
 
 #include <errno.h>
@@ -33,8 +35,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* How long the loop waits for the socket, how often it reports, and how long a full socket is waited for. */
+/* How long the loop waits for the socket (20 ms while sound is recorded), how often it reports, and how long a full socket is waited for. */
 #define RECORDER_POLL_MS	100
+#define RECORDER_SOUND_POLL_MS	20
 #define RECORDER_STATUS_US	1000000
 #define RECORDER_SEND_MS	5000
 
@@ -68,6 +71,7 @@ struct recorder {
 	int video_open;
 	struct record_output output;
 	int output_open;
+	struct record_sound sound;
 	int owned[RECORD_SLOTS_MAX];
 	int timed;
 	int64_t first_ns;
@@ -234,6 +238,7 @@ recorder_run(
 {
 	struct pollfd polled[2];
 	int64_t now;
+	int timeout;
 	int ready;
 	int error;
 
@@ -245,7 +250,10 @@ recorder_run(
 		polled[1].fd = recorder_signal_pipe[0];
 		polled[1].events = POLLIN;
 		polled[1].revents = 0;
-		ready = poll(polled, 2, RECORDER_POLL_MS);
+		timeout = RECORDER_POLL_MS;
+		if (recorder->sound.encoder != NULL)
+			timeout = RECORDER_SOUND_POLL_MS;
+		ready = poll(polled, 2, timeout);
 		if (ready < 0 && errno != EINTR) {
 			recorder_fail(recorder, errno);
 			break;
@@ -260,6 +268,12 @@ recorder_run(
 		/* What the compositor sent, or its end of the socket closed. */
 		if (ready > 0 && polled[0].revents != 0)
 			recorder_read(recorder);
+
+		/* The sound that came, and its units that are due. */
+		if (recorder->state == RECORDER_RUNNING && recorder->output_open) {
+			now = recorder_now_us();
+			record_sound_step(&recorder->sound, &recorder->output, now * 1000);
+		}
 
 		/* A write or a sync that failed ends the recording. */
 		if (recorder->output_open) {
@@ -403,6 +417,9 @@ recorder_start(
 	}
 	recorder->video_open = 1;
 
+	/* The sound's sources, before the file, whose header says whether it has a sound track. */
+	record_sound_open(&recorder->sound, start->flags);
+
 	/* The file, whose header carries the encoder's parameter sets, named by the time of its start. */
 	wall = time(NULL);
 	memset(&config, 0, sizeof(config));
@@ -411,6 +428,7 @@ recorder_start(
 	config.avcc = recorder->video.avcc;
 	config.avcc_size = recorder->video.avcc_size;
 	config.created = (int64_t)wall;
+	record_sound_describe(&recorder->sound, &config);
 	error = record_output_open(&recorder->output, getenv("HOME"), wall, &config);
 	if (error != 0) {
 		printf("RECORDER no file: %s\n", strerror(error));
@@ -524,6 +542,13 @@ recorder_picture(
 			recorder_fail(recorder, error);
 			return;
 		}
+
+		/* The sound goes as far as the pictures, its 0 the first picture in the file. */
+		if (recorder->output.timed) {
+			record_sound_picture(&recorder->sound,
+					     recorder->first_ns + recorder->output.base_us * 1000,
+					     picture->time_ns);
+		}
 	}
 
 	/* The slot is the compositor's again. */
@@ -628,6 +653,14 @@ recorder_end(
 	struct recorder *recorder,
 	struct record_result *result)
 {
+	int64_t end_us;
+
+	/* The sound up to where the last picture ends. */
+	if (recorder->output_open && recorder->output.pictures > 0U) {
+		end_us = record_output_end(&recorder->output, recorder->stop_us);
+		record_sound_finish(&recorder->sound, &recorder->output, end_us);
+	}
+
 	/* The file takes its end, or goes away with no picture in it. */
 	if (recorder->output_open) {
 		record_output_finish(&recorder->output, recorder->stop_us, recorder->error, result);
@@ -656,6 +689,7 @@ recorder_done(
 	memset(&message, 0, sizeof(message));
 	record_header_set(&message.header, RECORD_DONE, sizeof(message.done) + length + 1U);
 	message.done.error = result->error;
+	message.done.flags = record_sound_flags(&recorder->sound);
 	message.done.duration_us = result->duration_us;
 	message.done.bytes = result->bytes;
 	memcpy(message.bytes + sizeof(message.done), result->path, length + 1U);
@@ -665,6 +699,9 @@ recorder_done(
 	       (long long)result->duration_us,
 	       (unsigned long long)result->bytes,
 	       result->path);
+
+	/* The sound's streams and encoder. */
+	record_sound_close(&recorder->sound);
 
 	/* The encoder last: the compositor lets its images go after DONE. */
 	if (recorder->video_open) {

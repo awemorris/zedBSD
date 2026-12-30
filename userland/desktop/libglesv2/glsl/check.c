@@ -29,6 +29,10 @@
 /* The deepest nesting of loops and switches the checker tracks. */
 #define CHECK_MAX_BREAKABLE	64U
 
+/* The most values one type holds: a web page's (one SPIR-V instruction can list them), and any other shader's (they are counted in 32 bits). */
+#define CHECK_MAX_VALUES_WEBGL	32768U
+#define CHECK_MAX_VALUES	(1U << 26)
+
 /* What a break or continue leaves: a loop or a switch. */
 #define CHECK_BREAKABLE_LOOP	1U
 #define CHECK_BREAKABLE_SWITCH	2U
@@ -146,6 +150,7 @@ static const struct glsl_type *check_assign(struct glsl_shader *shader, struct g
 static const struct glsl_type *check_ternary(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_call(struct glsl_shader *shader, struct glsl_node *node);
 static unsigned check_arguments(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned capacity, int *error);
+static int check_values(struct glsl_shader *shader, uint64_t values, unsigned line);
 static const struct glsl_type *check_constructor(struct glsl_shader *shader, struct glsl_node *node);
 static int check_construct_components(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *type);
 static int check_construct_aggregate(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *type);
@@ -1724,11 +1729,13 @@ check_struct(
 	const struct glsl_type *member_type;
 	const struct glsl_type *field_type;
 	struct glsl_symbol *symbol;
+	uint64_t values;
 	unsigned count;
 	unsigned index;
 	unsigned other;
 	int differs;
 	int has_sampler;
+	int status;
 
 	/* A definition is resolved once. */
 	if (type_node->symbol != NULL)
@@ -1751,6 +1758,7 @@ check_struct(
 
 	/* Each member's fields. */
 	index = 0U;
+	values = 0U;
 	for (member = type_node->child[0]; member != NULL; member = member->next) {
 		member_type = check_type(shader, member->child[0]);
 		check_float_precision(shader, member->child[0]->precision, member_type, member->line);
@@ -1781,6 +1789,12 @@ check_struct(
 			type->fields[index].name = variable->name;
 			type->fields[index].type = field_type;
 			index++;
+
+			/* A struct of too many values is no type. */
+			values += glsl_type_scalars(field_type);
+			status = check_values(shader, values, variable->line);
+			if (status != 0)
+				return glsl_type_error();
 		}
 	}
 
@@ -1816,6 +1830,7 @@ check_array(
 	unsigned line)
 {
 	unsigned length;
+	int status;
 
 	/* An error stays one. */
 	if (element->kind == GLSL_KIND_ERROR)
@@ -1842,8 +1857,35 @@ check_array(
 			return glsl_type_error();
 	}
 
+	/* An array of too many values is no type. */
+	status = check_values(shader, (uint64_t)glsl_type_scalars(element) * length, line);
+	if (status != 0)
+		return glsl_type_error();
+
 	/* Succeeded: the array type. */
 	return glsl_type_array(&shader->arena, element, length);
+}
+
+/* Reports a type that holds more values than one may; returns -1 for one, else 0. */
+static int
+check_values(
+	struct glsl_shader *shader,
+	uint64_t values,
+	unsigned line)
+{
+	unsigned most;
+
+	/* A web page's shader may have fewer. */
+	most = CHECK_MAX_VALUES;
+	if (shader->webgl != 0U)
+		most = CHECK_MAX_VALUES_WEBGL;
+	if (values > most) {
+		glsl_error(shader, line, "a type of more than %u values", most);
+		return -1;
+	}
+
+	/* Succeeded: the values fit. */
+	return 0;
 }
 
 /* Returns the value of an array size: a constant integer expression above 0 (0 after an error). */
@@ -3741,7 +3783,7 @@ check_call(
 	return glsl_type_error();
 }
 
-/* Checks a call's arguments; returns how many, with their types, and whether any had an error. */
+/* Checks a call's arguments; returns how many, with their types (any number when types is NULL), and whether any had an error. */
 static unsigned
 check_arguments(
 	struct glsl_shader *shader,
@@ -3767,14 +3809,15 @@ check_arguments(
 		}
 
 		/* Room for its type. */
-		if (count == capacity) {
+		if (types != NULL && count == capacity) {
 			glsl_error(shader, node->line, "too many arguments");
 			*error = 1;
 			break;
 		}
 
 		/* The type is kept. */
-		types[count] = type;
+		if (types != NULL)
+			types[count] = type;
 		count++;
 	}
 
@@ -3788,7 +3831,6 @@ check_constructor(
 	struct glsl_shader *shader,
 	struct glsl_node *node)
 {
-	const struct glsl_type *types[64];
 	const struct glsl_type *type;
 	unsigned count;
 	int error;
@@ -3798,7 +3840,7 @@ check_constructor(
 
 	/* The type constructed, and the arguments. */
 	type = check_type(shader, node->child[0]);
-	count = check_arguments(shader, node, types, 64U, &error);
+	count = check_arguments(shader, node, NULL, 0U, &error);
 	if (error || type->kind == GLSL_KIND_ERROR)
 		return glsl_type_error();
 	if (count == 0U) {
@@ -3821,9 +3863,12 @@ check_constructor(
 			return glsl_type_error();
 		}
 
-		/* An unsized array takes the count of the arguments. */
+		/* An unsized array takes the count of the arguments, when not too many values. */
 		if (type->length == 0U)
 			type = glsl_type_array(&shader->arena, type->element, count);
+		status = check_values(shader, (uint64_t)glsl_type_scalars(type->element) * count, node->line);
+		if (status != 0)
+			return glsl_type_error();
 	}
 
 	/* Structs and arrays take one argument per member or element. */

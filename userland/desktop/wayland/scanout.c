@@ -66,6 +66,7 @@
 #include "extras.h"
 #include "menu.h"
 #include "scanout-rules.h"
+#include "record.h"
 
 #include "lane.h"
 
@@ -609,9 +610,9 @@ scanout_facts(
 			facts->size_matches = 1U;
 	}
 
-	/* What may be drawn over it, a screenshot waiting, a refusal of it. */
+	/* What may be drawn over it, a screenshot waiting or a screen recording, a refusal of it. */
 	facts->overlay = (unsigned)scanout_overlay(server, top);
-	facts->shot = (unsigned)(kwl_shot_waiting() || kwl_screenshot_waiting());
+	facts->shot = (unsigned)(kwl_shot_waiting() || kwl_screenshot_waiting() || kwl_record_active());
 	if (server->scanout_refused == top)
 		facts->refused = 1U;
 }

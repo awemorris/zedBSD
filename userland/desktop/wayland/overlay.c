@@ -33,6 +33,7 @@
 #include "glass.h"
 #include "menu.h"
 #include "popup.h"
+#include "record.h"
 #include "titlebar.h"
 #include "userland/desktop/portable.h"
 
@@ -843,10 +844,12 @@ overlay_global_blocked(
 	if (server->switcher.on || server->anim != NULL || server->transition != NULL)
 		return KWL_OVERLAY_WHY_ANIMATION;
 
-	/* A picture of the desktop being taken. */
+	/* A picture of the desktop being taken, or the screen being recorded (the video is in the frames then). */
 	open = kwl_shot_waiting();
 	if (!open)
 		open = kwl_screenshot_waiting();
+	if (!open)
+		open = kwl_record_active();
 	if (open)
 		return KWL_OVERLAY_WHY_CAPTURE;
 

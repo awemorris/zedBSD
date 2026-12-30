@@ -1,0 +1,18 @@
+#version 450
+// textureSize of levels 0 and 1 of a three-layer array, and its number of levels.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Out { uint o[]; };
+layout(set = 0, binding = 1) uniform sampler2DArray tex;
+void main()
+{
+	ivec3 base = textureSize(tex, 0);
+	ivec3 next = textureSize(tex, 1);
+	o[0] = uint(base.x);
+	o[1] = uint(base.y);
+	o[2] = uint(base.z);
+	o[3] = uint(next.x);
+	o[4] = uint(next.y);
+	o[5] = uint(next.z);
+	o[6] = uint(textureQueryLevels(tex));
+}
