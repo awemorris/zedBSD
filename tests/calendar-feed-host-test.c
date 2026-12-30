@@ -87,6 +87,15 @@ struct daemon {
 	int ready;
 	unsigned fronts;
 	unsigned syncs;
+
+	/* What a discard or retry is answered, and what was last asked. */
+	int silent;
+	int reply_error;
+	unsigned asked_op;
+	unsigned asks;
+	char asked[256];
+	char account[600];		/* where incoming/ is counted at a discard; "" for none */
+	unsigned incoming_then;
 };
 
 /* The calendars of the examples, by their streams. */
@@ -162,6 +171,15 @@ static void *daemon_run(void *argument);
 static int64_t daemon_now(void);
 static unsigned daemon_count(struct daemon *daemon, unsigned *count);
 static void test_watch(const char *base);
+static void daemon_start(struct daemon *daemon, const char *kind);
+static void daemon_stop(struct daemon *daemon);
+static void daemon_note(struct daemon *daemon, const struct ol_control_request *request);
+static void running_wait(struct cf_feed *feed);
+static int asked_is(const char *json, uint64_t seq, int twice);
+static uint64_t refuse(struct cf_feed *feed, struct account *account, struct cf_snapshot **held, const char *stream, const char *title);
+static int settle(struct cf_feed *feed, uint64_t seq, unsigned how, struct cf_snapshot **held, int *error, int *half);
+static int settle_wait(struct cf_feed *feed, struct cf_snapshot **held, int *error, int *half);
+static void test_settle(const char *base);
 static void test_create(const char *base);
 static void test_reach(const char *base);
 static void test_changed(const char *base);
@@ -212,6 +230,7 @@ main(
 
 	if (watch) {
 		test_watch(argv[1]);
+		test_settle(argv[1]);
 	} else {
 		test_accounts(argv[1]);
 		test_create(argv[1]);
@@ -1013,6 +1032,8 @@ daemon_run(
 	size_t length;
 	size_t count;
 	uint64_t serial;
+	int silent;
+	int reply;
 	int stop;
 	int error;
 
@@ -1060,7 +1081,17 @@ daemon_run(
 			if (request.op == OL_OP_SYNC)
 				daemon->syncs++;
 			(void)pthread_mutex_unlock(&daemon->lock);
-			(void)ol_control_server_reply_error(server, request.client_id, request.request, 0);
+			silent = 0;
+			reply = 0;
+			if (request.op == OL_OP_RETRY || request.op == OL_OP_DISCARD) {
+				daemon_note(daemon, &request);
+				(void)pthread_mutex_lock(&daemon->lock);
+				silent = daemon->silent;
+				reply = daemon->reply_error;
+				(void)pthread_mutex_unlock(&daemon->lock);
+			}
+			if (!silent)
+				(void)ol_control_server_reply_error(server, request.client_id, request.request, reply);
 			free(request.json);
 		}
 		(void)ol_control_server_flush_watches(server, daemon_now(), status, length);
@@ -2161,4 +2192,387 @@ send_probe(
 	outcome->kind = OL_DONE;
 
 	return OL_PROBE_NOT_DONE;
+}
+
+/* Serves the control socket of a kind on a thread, ready when it returns. */
+static void
+daemon_start(
+	struct daemon *daemon,
+	const char *kind)
+{
+	struct timespec start;
+	double spent;
+	int ready;
+	int error;
+
+	memset(daemon, 0, sizeof(*daemon));
+	(void)pthread_mutex_init(&daemon->lock, NULL);
+	(void)snprintf(daemon->path, sizeof(daemon->path), "%s/control.sock", kind);
+	error = pthread_create(&daemon->thread, NULL, daemon_run, daemon);
+	CHECK(error == 0);
+	ready = 0;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (!ready) {
+		(void)pthread_mutex_lock(&daemon->lock);
+		ready = daemon->ready;
+		(void)pthread_mutex_unlock(&daemon->lock);
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			break;
+		test_sleep(5U);
+	}
+	CHECK(ready);
+}
+
+/* Stops the daemon. */
+static void
+daemon_stop(
+	struct daemon *daemon)
+{
+	(void)pthread_mutex_lock(&daemon->lock);
+	daemon->stop = 1;
+	(void)pthread_mutex_unlock(&daemon->lock);
+	(void)pthread_join(daemon->thread, NULL);
+	(void)pthread_mutex_destroy(&daemon->lock);
+}
+
+/* Keeps what a discard or retry asked, and counts incoming/ as it was then. */
+static void
+daemon_note(
+	struct daemon *daemon,
+	const struct ol_control_request *request)
+{
+	struct spool spool;
+	struct account account;
+
+	(void)pthread_mutex_lock(&daemon->lock);
+	daemon->asked_op = request->op;
+	daemon->asks++;
+	(void)snprintf(daemon->asked, sizeof(daemon->asked), "%.*s", (int)request->length, request->json);
+	if (request->op == OL_OP_DISCARD && daemon->account[0] != '\0') {
+		memset(&account, 0, sizeof(account));
+		(void)snprintf(account.path, sizeof(account.path), "%s", daemon->account);
+		memset(&spool, 0, sizeof(spool));
+		(void)ol_incoming_each(account.path, spool_each, &spool);
+		daemon->incoming_then = (unsigned)spool.count;
+		spool_clear(&spool);
+	}
+	(void)pthread_mutex_unlock(&daemon->lock);
+}
+
+/* Tells whether what was asked names the account and change, and twice or not. */
+static int
+asked_is(
+	const char *json,
+	uint64_t seq,
+	int twice)
+{
+	struct mj_value *root;
+	const char *account;
+	int64_t number;
+	int64_t again;
+	int good;
+	int error;
+
+	root = NULL;
+	error = ol_json_parse(json, strlen(json), &root);
+	if (error != 0)
+		return 0;
+	account = ol_json_text(root, "account");
+	good = account != NULL && strcmp(account, "acct-a") == 0;
+	number = 0;
+	error = ol_json_integer(root, "seq", &number);
+	good = good && error == 0 && (uint64_t)number == seq;
+	again = 0;
+	error = ol_json_integer(root, "twice", &again);
+	good = good && again == twice;
+	mj_free(root);
+
+	return good;
+}
+
+/* Waits until the feed hears that the daemon answers. */
+static void
+running_wait(
+	struct cf_feed *feed)
+{
+	struct ol_status status;
+	struct timespec start;
+	double spent;
+	int changed;
+
+	changed = 0;
+	memset(&status, 0, sizeof(status));
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (!changed || !status.running) {
+		changed = cf_status(feed, &status);
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			break;
+		test_sleep(10U);
+	}
+	CHECK(status.running);
+}
+
+/*
+ * Renames the lunch through the feed, has the daemon take the change and
+ * refuse it as a conflict, and gives its number once the feed shows it.
+ */
+static uint64_t
+refuse(
+	struct cf_feed *feed,
+	struct account *account,
+	struct cf_snapshot **held,
+	const char *stream,
+	const char *title)
+{
+	struct cal_wish *wish;
+	struct cf_snapshot *snapshot;
+	struct timespec start;
+	double spent;
+	unsigned taken;
+	int result;
+	int error;
+	int half;
+
+	wish = wish_on(*held, "acct-a", stream, "l", CAL_WISH_EDIT, CE_REACH_ALL, "", title);
+	result = wish_put(feed, wish, held, &error, &half);
+	CHECK(result == 1 && error == 0);
+	error = ol_queue_take(account->queue, &taken);
+	CHECK(error == 0);
+	error = ol_queue_hold(account->queue, "conflict");
+	CHECK(error == 0);
+	cf_look(feed);
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		if ((*held)->refused_count != 0U)
+			return (*held)->refused[(*held)->refused_count - 1U]->seq;
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			break;
+		snapshot = NULL;
+		result = cf_take(feed, &snapshot);
+		if (result) {
+			cal_model_join(snapshot->part);
+			snapshot->part = NULL;
+			cf_snapshot_free(*held);
+			*held = snapshot;
+		} else {
+			test_sleep(5U);
+		}
+	}
+	CHECK(0);
+
+	return 0U;
+}
+
+/* Asks the feed for a choice and waits for its answer, taking the snapshots. */
+static int
+settle(
+	struct cf_feed *feed,
+	uint64_t seq,
+	unsigned how,
+	struct cf_snapshot **held,
+	int *error,
+	int *half)
+{
+	int result;
+	int done;
+
+	*error = -1;
+	*half = -1;
+	result = cf_settle(feed, "acct-a", seq, how, 0);
+	CHECK(result == 0);
+	if (result != 0)
+		return 0;
+
+	done = settle_wait(feed, held, error, half);
+
+	return done;
+}
+
+/* Takes the snapshots until the choice is answered. */
+static int
+settle_wait(
+	struct cf_feed *feed,
+	struct cf_snapshot **held,
+	int *error,
+	int *half)
+{
+	struct cf_snapshot *snapshot;
+	struct timespec start;
+	double spent;
+	int taken;
+	int done;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		taken = cf_take(feed, &snapshot);
+		if (taken) {
+			cal_model_join(snapshot->part);
+			snapshot->part = NULL;
+			cf_snapshot_free(*held);
+			*held = snapshot;
+		}
+		done = cf_settle_done(feed, error, half);
+		if (done)
+			return 1;
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			return 0;
+		test_sleep(5U);
+	}
+}
+
+/* What the user chooses for a refused change: the daemon asked, and its answer. */
+static void
+test_settle(
+	const char *base)
+{
+	static struct daemon daemon;
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct spool spool;
+	struct mj_value *patch;
+	struct mj_value *event;
+	struct ol_item item;
+	char kind[700];
+	char text[1024];
+	uint64_t seq;
+	int result;
+	int error;
+	int half;
+
+	/* Without the daemon nothing is put. */
+	home_make(base, "s0", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+	seq = refuse(feed, &a, &held, streams.work, "Mine");
+	CHECK(held->refused_count == 1U && held->refused_accounts[0] == 0U);
+	CHECK(held->accounts[0].refused == 1U);
+	result = settle(feed, seq, CF_SETTLE_MINE, &held, &error, &half);
+	CHECK(result == 1 && error == ENOTCONN && half == 0);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 0U);
+	spool_clear(&spool);
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	account_close(&a);
+	account_close(&b);
+
+	/* With it: the new change waits before the old one is discarded. */
+	home_make(base, "s1", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	daemon_start(&daemon, kind);
+	(void)snprintf(daemon.account, sizeof(daemon.account), "%s", a.path);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+	running_wait(feed);
+	seq = refuse(feed, &a, &held, streams.work, "Mine");
+
+	/* The service changed the place meanwhile: the new change is made on that. */
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"one\",\"id\":\"l\",\"etag\":\"etag-new\",\"title\":\"Lunch\",\"place\":\"Room\",\"can\":" CAN_ALL ","
+		       "\"start\":" TOKYO("20270107T120000") ",\"end\":" TOKYO("20270107T130000") "}");
+	item_set(&item, "l", text);
+	account_sync(&a, streams.work, &item, 1U);
+	items_clear(&item, 1U);
+
+	result = cf_settle(feed, "acct-a", 0U, CF_SETTLE_DROP, 0);
+	CHECK(result == EINVAL);
+	result = settle(feed, seq + 100U, CF_SETTLE_DROP, &held, &error, &half);
+	CHECK(result == 1 && error == ENOENT);
+	result = settle(feed, seq, CF_SETTLE_MINE, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && half == 0);
+	CHECK(daemon.asked_op == OL_OP_DISCARD && daemon.incoming_then == 1U);
+	CHECK(asked_is(daemon.asked, seq, 0));
+	spool_read(&a, &spool);
+	CHECK(spool.count == 1U && spool.change[0].op == CE_OP_CHANGE && strcmp(spool.change[0].base, "etag-new") == 0);
+	spool_clear(&spool);
+
+	/* Sending again, and knowing it may arrive twice. */
+	result = settle(feed, seq, CF_SETTLE_AGAIN, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && daemon.asked_op == OL_OP_RETRY);
+	CHECK(asked_is(daemon.asked, seq, 0));
+	result = settle(feed, seq, CF_SETTLE_TWICE, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && asked_is(daemon.asked, seq, 1));
+
+	/* The daemon at work on it: the new change stays, and that is said. */
+	(void)pthread_mutex_lock(&daemon.lock);
+	daemon.reply_error = EBUSY;
+	(void)pthread_mutex_unlock(&daemon.lock);
+	result = settle(feed, seq, CF_SETTLE_MINE, &held, &error, &half);
+	CHECK(result == 1 && error == EBUSY && half == 1);
+	result = settle(feed, seq, CF_SETTLE_DROP, &held, &error, &half);
+	CHECK(result == 1 && error == EBUSY && half == 0);
+
+	/* No answer: said so after its time, and the next goes through. */
+	(void)pthread_mutex_lock(&daemon.lock);
+	daemon.reply_error = 0;
+	daemon.silent = 1;
+	(void)pthread_mutex_unlock(&daemon.lock);
+	result = cf_settle(feed, "acct-a", seq, CF_SETTLE_DROP, 0);
+	CHECK(result == 0);
+	result = cf_settle(feed, "acct-a", seq, CF_SETTLE_DROP, 0);
+	CHECK(result == EBUSY);
+	result = settle_wait(feed, &held, &error, &half);
+	CHECK(result == 1 && error == ETIMEDOUT && half == 0);
+	(void)pthread_mutex_lock(&daemon.lock);
+	daemon.silent = 0;
+	(void)pthread_mutex_unlock(&daemon.lock);
+	result = settle(feed, seq, CF_SETTLE_DROP, &held, &error, &half);
+	CHECK(result == 1 && error == 0);
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	daemon_stop(&daemon);
+	account_close(&a);
+	account_close(&b);
+
+	/* Removed by the service: made anew, without the people. */
+	home_make(base, "s2", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	daemon_start(&daemon, kind);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+	running_wait(feed);
+	seq = refuse(feed, &a, &held, streams.work, "Mine");
+	result = settle(feed, seq, CF_SETTLE_REMAKE, &held, &error, &half);
+	CHECK(result == 1 && error == ENOENT);
+	memset(&item, 0, sizeof(item));
+	item.id = strdup("l");
+	item.gone = 1;
+	account_sync(&a, streams.work, &item, 1U);
+	items_clear(&item, 1U);
+	result = settle(feed, seq, CF_SETTLE_MINE, &held, &error, &half);
+	CHECK(result == 1 && error == ENOENT);
+	result = settle(feed, seq, CF_SETTLE_REMAKE, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && daemon.asked_op == OL_OP_DISCARD);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 1U && spool.change[0].op == CE_OP_CREATE);
+	patch = NULL;
+	if (spool.count == 1U) {
+		error = ol_json_parse(spool.change[0].patch, strlen(spool.change[0].patch), &patch);
+		CHECK(error == 0);
+	}
+	event = NULL;
+	if (patch != NULL)
+		event = mj_get(patch, "event");
+	CHECK(event != NULL && mj_get(event, "people") == NULL);
+	CHECK(event != NULL && ol_json_text(event, "title") != NULL && strcmp(ol_json_text(event, "title"), "Mine") == 0);
+	mj_free(patch);
+	spool_clear(&spool);
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	daemon_stop(&daemon);
+	account_close(&a);
+	account_close(&b);
 }

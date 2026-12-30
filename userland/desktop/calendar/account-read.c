@@ -89,10 +89,10 @@ static int reader_event(struct reader_build *build, size_t calendar, const char 
 static int reader_add(struct reader_build *build, size_t calendar, const struct ca_event *event);
 static int reader_event_compare(const void *a, const void *b);
 static int reader_leftover(struct reader_build *build);
-static int reader_refused(struct reader_build *build, size_t calendar, const char *key, const struct ce_group *base, size_t low, size_t high);
+static int reader_refused(struct reader_build *build, size_t calendar, const char *key, const struct ce_group *base, const char *etag, size_t low, size_t high);
 static int reader_gone(struct reader_build *build, const char *key, struct ce_group **last, int *gone);
 static int reader_mine(const struct reader_build *build, const struct ce_group *base, size_t low, size_t high, struct ce_group **mine);
-static int reader_refused_add(struct reader_build *build, size_t calendar, const struct ol_change *change, const struct ce_group *base, const struct ce_group *mine, int gone);
+static int reader_refused_add(struct reader_build *build, size_t calendar, const struct ol_change *change, const struct ce_group *base, const char *etag, const struct ce_group *mine, int gone);
 static int reader_turn(const struct ce_group *group, const char *name, struct ce_group **turned, const struct ce_event **turn);
 static int reader_once(const struct ce_group *theirs, const struct ol_change *change, const char *name, struct ce_group **once);
 static unsigned reader_fields(struct mj_value *patch);
@@ -257,6 +257,28 @@ ca_reader_key(
 
 	/* Succeeded: now holds the key. */
 	return 0;
+}
+
+/*
+ * Gives a waiting change of the last view made, NULL when none has the number.
+ */
+const struct ol_change *
+ca_reader_change(
+	const struct ca_reader *reader,
+	uint64_t seq)
+{
+	size_t at;
+
+	if (reader == NULL || reader->made == 0)
+		return NULL;
+
+	for (at = 0U; at < reader->pending.count; at++) {
+		if (reader->pending.changes[at].seq == seq)
+			return &reader->pending.changes[at];
+	}
+
+	/* None of them has it. */
+	return NULL;
 }
 
 /*
@@ -913,7 +935,7 @@ reader_event(
 	count = high - low;
 
 	/* What could not be made is listed with the event as the service has it. */
-	error = reader_refused(build, calendar, key, base, low, high);
+	error = reader_refused(build, calendar, key, base, etag, low, high);
 	if (error != 0) {
 		ce_group_free(base);
 		return error;
@@ -1045,7 +1067,7 @@ reader_leftover(
 		found = reader_calendar_of(build->view, object, &calendar);
 		if (found == 0)
 			calendar = SIZE_MAX;
-		error = reader_refused(build, calendar, object, NULL, start, end);
+		error = reader_refused(build, calendar, object, NULL, NULL, start, end);
 		if (error != 0)
 			return error;
 	}
@@ -1065,6 +1087,7 @@ reader_refused(
 	size_t calendar,
 	const char *key,
 	const struct ce_group *base,
+	const char *etag,
 	size_t low,
 	size_t high)
 {
@@ -1105,7 +1128,7 @@ reader_refused(
 	for (at = low; error == 0 && at < high; at++) {
 		change = &build->pending->changes[build->changes[at].at];
 		if (change->state == OL_CHANGE_BLOCKED)
-			error = reader_refused_add(build, calendar, change, base, mine, gone);
+			error = reader_refused_add(build, calendar, change, base, etag, mine, gone);
 	}
 	ce_group_free(mine);
 	ce_group_free(last);
@@ -1226,6 +1249,7 @@ reader_refused_add(
 	size_t calendar,
 	const struct ol_change *change,
 	const struct ce_group *base,
+	const char *etag,
 	const struct ce_group *mine,
 	int gone)
 {
@@ -1268,6 +1292,11 @@ reader_refused_add(
 	if (change->detail != NULL) {
 		entry.detail = strdup(change->detail);
 		if (entry.detail == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0 && etag != NULL) {
+		entry.etag = strdup(etag);
+		if (entry.etag == NULL)
 			error = ENOMEM;
 	}
 	if (error == 0 && base != NULL)
@@ -1581,6 +1610,7 @@ reader_refused_clear(
 {
 	free(entry->detail);
 	free(entry->title);
+	free(entry->etag);
 	ce_group_free(entry->theirs);
 	ce_group_free(entry->mine);
 }

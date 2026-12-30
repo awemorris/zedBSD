@@ -49,6 +49,7 @@ struct ca_refused {
 	int part;			/* it cuts a series short for a new one */
 	int gone;			/* the service has the event, or that turn, no more */
 	size_t calendar;		/* into the view's calendars; SIZE_MAX: none */
+	char *etag;			/* of theirs; NULL: none */
 	struct ce_group *theirs;	/* as the service has it; NULL: gone or never there */
 	struct ce_group *mine;		/* with the changes laid over; NULL: nothing to be seen */
 };
@@ -70,6 +71,7 @@ struct ca_reader;		/* one thread's */
 int ca_reader_open(const char *directory, const struct ol_card *card, struct ca_reader **reader);	/* ENOENT, ENOTSUP, ENOMEM and errors of the table */
 int ca_reader_read(struct ca_reader *reader, struct ca_view **view);	/* the caller's; NULL: nothing changed since the last one */
 int ca_reader_key(struct ca_reader *reader, const char *key, char *now, size_t room);	/* the key as it is now, the same one if unchanged; ERANGE, ENOMEM */
+const struct ol_change *ca_reader_change(const struct ca_reader *reader, uint64_t seq);	/* a waiting change of the last view; NULL: none */
 void ca_reader_close(struct ca_reader *reader);
 void ca_view_free(struct ca_view *view);
 

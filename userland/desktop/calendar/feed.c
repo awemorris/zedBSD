@@ -66,6 +66,11 @@
 #define CF_FRONT_MS		50000
 #endif
 
+/* The milliseconds the daemon has to answer what the user chose for a refused change. */
+#ifndef CF_SETTLE_MS
+#define CF_SETTLE_MS		10000
+#endif
+
 /* The most accounts (as many as ol_cards_read gives), and the colors of calendars the service gives none. */
 #define FEED_SLOTS		64U
 #define FEED_COLORS		8U
@@ -93,6 +98,14 @@ struct feed_slot {
 	struct feed_view *view;		/* the last one read; NULL: none yet */
 	uint64_t retry_ms;		/* not read again before this time; 0: at any look */
 	int told;			/* to be read now, the daemon said it changed or it is new */
+};
+
+/* What the user chose for a change that could not be made. */
+struct feed_choice {
+	char account[33];
+	uint64_t seq;
+	unsigned how;		/* CF_SETTLE_* */
+	int tell;
 };
 
 /*
@@ -125,6 +138,22 @@ struct cf_feed {
 	int done_error;
 	int done_half;
 
+	/* What the user chose for a refused change: handed over, waiting for the daemon, then its answer until taken. */
+	struct feed_choice choice;
+	int choice_asked;
+	int choice_busy;
+	int choice_done;
+	int choice_error;
+	int choice_half;
+	int status_unseen;	/* the thread read the daemon's new state, so the window is told it once more */
+
+	/* The thread's: the request the daemon is to answer (0: none), when it was sent, whether changes were put before it, and its answer. */
+	uint32_t request;
+	uint64_t request_ms;
+	int request_placed;
+	int request_answered;
+	int request_error;
+
 	/* The thread's: the accounts by id, whether a snapshot is due, how many accounts the last one had, and the last look and word to the daemon. */
 	struct feed_slot slots[FEED_SLOTS];
 	struct feed_slot spare[FEED_SLOTS];
@@ -147,6 +176,13 @@ static void *feed_run(void *argument);
 static void feed_wait(struct cf_feed *feed);
 static void feed_notify(void *context);
 static void feed_cards(struct cf_feed *feed);
+static int feed_choose(struct cf_feed *feed, const struct feed_choice *choice, uint64_t now, int *half);
+static int feed_replace(struct cf_feed *feed, struct feed_slot *slot, const struct ca_refused *refused, const struct feed_choice *choice, int *half);
+static int feed_ask(struct cf_feed *feed, const struct feed_choice *choice);
+static void feed_settled(struct cf_feed *feed, const struct cal_days *days, uint64_t now, int error, int half);
+static struct feed_slot *feed_slot_id(struct cf_feed *feed, const char *account);
+static const struct ca_refused *feed_refused(const struct feed_slot *slot, uint64_t seq);
+static int feed_running(struct cf_feed *feed);
 static void feed_told(struct cf_feed *feed);
 static void feed_read(struct cf_feed *feed, struct feed_slot *slot, uint64_t now);
 static void feed_slot_close(struct feed_slot *slot);
@@ -389,6 +425,78 @@ cf_put_done(
 }
 
 /*
+ * Hands the thread what the user chose for a change that could not be made.
+ * Returns 0, EINVAL, or EBUSY while the one before is not done.
+ */
+int
+cf_settle(
+	struct cf_feed *feed,
+	const char *account,
+	uint64_t seq,
+	unsigned how,
+	int tell)
+{
+	int written;
+	int error;
+
+	if (feed == NULL || account == NULL || seq == 0U || how < CF_SETTLE_AGAIN || how > CF_SETTLE_REMAKE)
+		return EINVAL;
+
+	/* One at a time, as the answer is of the one waited for. */
+	error = 0;
+	(void)pthread_mutex_lock(&feed->lock);
+	if (feed->choice_asked || feed->choice_busy || feed->choice_done) {
+		error = EBUSY;
+	} else {
+		written = snprintf(feed->choice.account, sizeof(feed->choice.account), "%s", account);
+		if (written < 0 || (size_t)written >= sizeof(feed->choice.account)) {
+			error = EINVAL;
+		} else {
+			feed->choice.seq = seq;
+			feed->choice.how = how;
+			feed->choice.tell = tell != 0;
+			feed->choice_asked = 1;
+			(void)pthread_cond_signal(&feed->wake);
+		}
+	}
+	(void)pthread_mutex_unlock(&feed->lock);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: ready is called when it is done. */
+	return 0;
+}
+
+/*
+ * Gives the answer of the last choice, once, after the snapshot made with it
+ * was taken: 1 with its errno (0: done; ETIMEDOUT: the daemon did not answer
+ * and may still do it), and half when the new change was put but the old one
+ * not discarded.
+ */
+int
+cf_settle_done(
+	struct cf_feed *feed,
+	int *error,
+	int *half)
+{
+	int done;
+
+	if (feed == NULL || error == NULL || half == NULL)
+		return 0;
+	(void)pthread_mutex_lock(&feed->lock);
+	done = feed->choice_done && feed->snapshot == NULL;
+	if (done) {
+		*error = feed->choice_error;
+		*half = feed->choice_half;
+		feed->choice_done = 0;
+	}
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	/* Reports whether there was one. */
+	return done;
+}
+
+/*
  * Takes the newest snapshot not taken yet: 1 with it (the caller's to free),
  * or 0.
  */
@@ -419,11 +527,21 @@ cf_status(
 	struct cf_feed *feed,
 	struct ol_status *status)
 {
+	int changed;
+
 	if (feed == NULL || feed->watch == NULL)
 		return 0;
 
-	/* The watch keeps the state under its own lock. */
-	return ol_watch_get(feed->watch, 0U, status);
+	/* The watch keeps the state under its own lock; a new state the thread read first is told here too. */
+	changed = ol_watch_get(feed->watch, 0U, status);
+	(void)pthread_mutex_lock(&feed->lock);
+	if (feed->status_unseen) {
+		changed = 1;
+		feed->status_unseen = 0;
+	}
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	return changed;
 }
 
 /*
@@ -450,6 +568,8 @@ cf_snapshot_free(
 	free(snapshot->calendars);
 	free(snapshot->sources);
 	free(snapshot->events);
+	free(snapshot->refused);
+	free(snapshot->refused_accounts);
 	free(snapshot);
 }
 
@@ -501,6 +621,10 @@ feed_run(
 	int has_days;
 	int days_new;
 	int word;
+	struct feed_choice choice;
+	int asked;
+	int half;
+	int error;
 
 	feed = argument;
 	for (;;) {
@@ -519,6 +643,12 @@ feed_run(
 		feed->wish = NULL;
 		if (wish != NULL)
 			feed->busy = 1;
+		asked = feed->choice_asked;
+		choice = feed->choice;
+		if (asked) {
+			feed->choice_asked = 0;
+			feed->choice_busy = 1;
+		}
 		feed->look = 0;
 		feed->notified = 0;
 		feed->came = 0;
@@ -526,7 +656,7 @@ feed_run(
 		(void)pthread_mutex_unlock(&feed->lock);
 
 		/* A wish handed over is carried out even as the feed closes: the user already pressed. */
-		if (stop && wish == NULL)
+		if (stop && wish == NULL && !asked)
 			break;
 
 		/* A look once its time came reads every account; the daemon's word reads those it names. */
@@ -559,6 +689,25 @@ feed_run(
 				feed_wish(feed, wish, &days, now);
 			else
 				feed_wish(feed, wish, NULL, now);
+		}
+
+		/* What the user chose for a refused change: started, then ended by the daemon's answer or its time. */
+		if (asked) {
+			half = 0;
+			error = feed_choose(feed, &choice, now, &half);
+			if (error != 0 && has_days)
+				feed_settled(feed, &days, now, error, half);
+			else if (error != 0)
+				feed_settled(feed, NULL, now, error, half);
+		} else if (feed->request != 0U && (feed->request_answered || now - feed->request_ms >= CF_SETTLE_MS)) {
+			error = ETIMEDOUT;
+			if (feed->request_answered)
+				error = feed->request_error;
+			half = feed->request_placed && error != 0;
+			if (has_days)
+				feed_settled(feed, &days, now, error, half);
+			else
+				feed_settled(feed, NULL, now, error, half);
 		}
 		if (stop)
 			break;
@@ -599,11 +748,15 @@ feed_wait(
 	for (;;) {
 		if (feed->stop || feed->look || feed->notified || feed->came || feed->days_new || feed->wish != NULL)
 			return;
+		if (feed->choice_asked)
+			return;
 		due = feed->looked_ms + CF_BEHIND_MS;
 		if (feed->front)
 			due = feed->looked_ms + CF_LOOK_MS;
 		if (feed->front && feed->front_sent_ms + CF_FRONT_MS < due)
 			due = feed->front_sent_ms + CF_FRONT_MS;
+		if (feed->request != 0U && feed->request_ms + CF_SETTLE_MS < due)
+			due = feed->request_ms + CF_SETTLE_MS;
 		now = feed_now();
 		if (now >= due)
 			return;
@@ -681,16 +834,20 @@ feed_cards(
 	feed->slot_count = count;
 }
 
-/* Marks the accounts whose stores the daemon said changed; its answers are not looked at. */
+/* Marks the accounts whose stores the daemon said changed, and takes its answer to what was asked of it. */
 static void
 feed_told(
 	struct cf_feed *feed)
 {
+	struct mj_value *answer;
 	char account[33];
 	char *json;
+	uint32_t request;
+	int64_t number;
 	size_t at;
 	int different;
 	int taken;
+	int error;
 
 	if (feed->watch == NULL)
 		return;
@@ -705,9 +862,22 @@ feed_told(
 		}
 	}
 	for (;;) {
-		taken = ol_watch_answer(feed->watch, NULL, NULL, &json);
+		taken = ol_watch_answer(feed->watch, NULL, &request, &json);
 		if (!taken)
 			break;
+
+		/* Only the answer to the request waited on says anything; others (a sync asked) are let go. */
+		if (feed->request != 0U && request == feed->request) {
+			feed->request_answered = 1;
+			feed->request_error = EIO;
+			answer = NULL;
+			error = ol_json_parse(json, strlen(json), &answer);
+			if (error == 0)
+				error = ol_json_integer(answer, "error", &number);
+			if (error == 0 && number >= 0 && number <= INT_MAX)
+				feed->request_error = (int)number;
+			mj_free(answer);
+		}
 		free(json);
 	}
 }
@@ -838,6 +1008,7 @@ feed_snapshot(
 	const struct ca_view *view;
 	size_t calendars;
 	size_t events;
+	size_t refused;
 	size_t at;
 	size_t calendar;
 	size_t item;
@@ -845,11 +1016,13 @@ feed_snapshot(
 	/* Counts what there is. */
 	calendars = 0;
 	events = 0;
+	refused = 0;
 	for (at = 0; at < feed->slot_count; at++) {
 		if (feed->slots[at].view == NULL)
 			continue;
 		view = feed->slots[at].view->view;
 		calendars += view->count;
+		refused += view->refused_count;
 		for (calendar = 0; calendar < view->count; calendar++)
 			events += view->calendars[calendar].count;
 	}
@@ -864,11 +1037,14 @@ feed_snapshot(
 	snapshot->calendars = calloc(calendars + 1U, sizeof(*snapshot->calendars));
 	snapshot->sources = calloc(calendars + 1U, sizeof(*snapshot->sources));
 	snapshot->events = calloc(events + 1U, sizeof(*snapshot->events));
+	snapshot->refused = calloc(refused + 1U, sizeof(*snapshot->refused));
+	snapshot->refused_accounts = calloc(refused + 1U, sizeof(*snapshot->refused_accounts));
 	joined = calloc(events + 1U, sizeof(*joined));
 	if (kept != NULL)
 		kept->views = calloc(feed->slot_count + 1U, sizeof(*kept->views));
 	if (kept == NULL || kept->views == NULL || snapshot->accounts == NULL || snapshot->calendars == NULL ||
-	    snapshot->sources == NULL || snapshot->events == NULL || joined == NULL) {
+	    snapshot->sources == NULL || snapshot->events == NULL || joined == NULL ||
+	    snapshot->refused == NULL || snapshot->refused_accounts == NULL) {
 		free(joined);
 		cf_snapshot_free(snapshot);
 		return NULL;
@@ -890,6 +1066,12 @@ feed_snapshot(
 		kept->views[kept->count] = slot->view;
 		kept->count++;
 		view = slot->view->view;
+		account->refused = (unsigned)view->refused_count;
+		for (refused = 0U; refused < view->refused_count; refused++) {
+			snapshot->refused[snapshot->refused_count] = &view->refused[refused];
+			snapshot->refused_accounts[snapshot->refused_count] = at;
+			snapshot->refused_count++;
+		}
 		for (source = view->calendars; source < view->calendars + view->count; source++) {
 			feed_calendar(&snapshot->calendars[calendar], &slot->card, source);
 			snapshot->sources[calendar] = source;
@@ -899,10 +1081,8 @@ feed_snapshot(
 				joined[item].calendar = (unsigned)calendar;
 				if ((event->marks & CE_WAITING) != 0U)
 					joined[item].marks |= CAL_TURN_WAITING;
-				if ((event->marks & CE_REFUSED) != 0U) {
+				if ((event->marks & CE_REFUSED) != 0U)
 					joined[item].marks |= CAL_TURN_REFUSED;
-					account->refused++;
-				}
 				item++;
 			}
 			calendar++;
@@ -1053,6 +1233,274 @@ feed_carry_out(
 
 	/* Succeeded: the changes wait to be sent. */
 	return 0;
+}
+
+/*
+ * Starts what the user chose for a refused change: the new change put where
+ * one is made, then the daemon asked.  An error ends it at once; half says the
+ * new change waits but the old one was not discarded.
+ */
+static int
+feed_choose(
+	struct cf_feed *feed,
+	const struct feed_choice *choice,
+	uint64_t now,
+	int *half)
+{
+	const struct ca_refused *refused;
+	struct feed_slot *slot;
+	int running;
+	int placed;
+	int error;
+
+	/* The account, unless it was removed, with its newest view. */
+	feed_cards(feed);
+	slot = feed_slot_id(feed, choice->account);
+	if (slot == NULL)
+		return ENOENT;
+	slot->told = 1;
+	feed_read(feed, slot, now);
+	slot->told = 0;
+
+	refused = feed_refused(slot, choice->seq);
+	if (refused == NULL)
+		return ENOENT;
+
+	/* Nothing is put while the daemon could not discard the old one. */
+	running = feed_running(feed);
+	if (!running)
+		return ENOTCONN;
+
+	/* The new change is put first, so that stopping between the two loses nothing. */
+	placed = 0;
+	if (choice->how == CF_SETTLE_MINE || choice->how == CF_SETTLE_REMAKE) {
+		error = feed_replace(feed, slot, refused, choice, half);
+		if (error != 0)
+			return error;
+		placed = 1;
+	}
+
+	error = feed_ask(feed, choice);
+	if (error != 0) {
+		*half = placed;
+		return error;
+	}
+	feed->request_ms = now;
+	feed->request_placed = placed;
+
+	/* Succeeded: the daemon is waited for. */
+	return 0;
+}
+
+/* Puts the change that takes a refused one's place. */
+static int
+feed_replace(
+	struct cf_feed *feed,
+	struct feed_slot *slot,
+	const struct ca_refused *refused,
+	const struct feed_choice *choice,
+	int *half)
+{
+	const struct ol_change *change;
+	const struct ca_view *view;
+	struct ce_changes changes;
+	const char *rule;
+	char path[PATH_MAX];
+	int written;
+	int different;
+	int error;
+
+	memset(&changes, 0, sizeof(changes));
+	view = slot->view->view;
+	if (choice->how == CF_SETTLE_MINE) {
+		/*
+		 * Only a conflict: a change refused for another reason may have the
+		 * new one joined into it, and both would then be discarded.
+		 */
+		different = strcmp(refused->error, "conflict");
+		if (different != 0)
+			return EINVAL;
+		change = ca_reader_change(slot->reader, choice->seq);
+		if (change == NULL || refused->gone || refused->theirs == NULL)
+			return ENOENT;
+		error = ce_change_again(change, refused->theirs, refused->etag, choice->tell, &changes);
+	} else {
+		/* Made anew, without its people, in the calendar it was in. */
+		if (!refused->gone || refused->mine == NULL || refused->calendar >= view->count)
+			return ENOENT;
+		rule = NULL;
+		if (refused->mine->rule_count != 0U)
+			rule = refused->mine->rule_text[0];
+		error = ce_change_create(view->calendars[refused->calendar].info.stream, refused->mine->master, rule, NULL, &changes);
+	}
+
+	if (error == 0) {
+		written = snprintf(path, sizeof(path), "%s/%s", feed->directory, slot->card.id);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			error = ENAMETOOLONG;
+		else
+			error = feed_put(path, &changes, half);
+	}
+	ce_changes_clear(&changes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new change waits. */
+	return 0;
+}
+
+/* Sends the daemon the choice: the change discarded or sent again. */
+static int
+feed_ask(
+	struct cf_feed *feed,
+	const struct feed_choice *choice)
+{
+	struct mj_value *object;
+	char *json;
+	size_t length;
+	uint32_t request;
+	unsigned op;
+	int error;
+
+	object = mj_new(MJ_OBJECT);
+	if (object == NULL)
+		return ENOMEM;
+	error = ol_json_set_text(object, "account", choice->account);
+	if (error == 0)
+		error = ol_json_set_integer(object, "seq", (int64_t)choice->seq);
+	if (error == 0 && choice->how == CF_SETTLE_TWICE)
+		error = ol_json_set_integer(object, "twice", 1);
+	json = NULL;
+	length = 0U;
+	if (error == 0)
+		error = ol_json_write(object, &json, &length);
+	mj_free(object);
+	if (error != 0)
+		return error;
+
+	op = OL_OP_DISCARD;
+	if (choice->how == CF_SETTLE_AGAIN || choice->how == CF_SETTLE_TWICE)
+		op = OL_OP_RETRY;
+	request = 0U;
+	error = ol_watch_send(feed->watch, 0U, op, json, &request);
+	free(json);
+	if (error != 0)
+		return error;
+	feed->request = request;
+	feed->request_answered = 0;
+
+	/* Succeeded: the answer comes by the number. */
+	return 0;
+}
+
+/* Reads the account again and answers the choice with a snapshot of what there is now. */
+static void
+feed_settled(
+	struct cf_feed *feed,
+	const struct cal_days *days,
+	uint64_t now,
+	int error,
+	int half)
+{
+	struct cf_snapshot *snapshot;
+	struct cf_snapshot *old;
+	struct feed_slot *slot;
+	uint32_t taken;
+
+	feed->request = 0U;
+
+	/* The daemon takes what was put, and the account is shown as it is after the choice. */
+	if (feed->watch != NULL)
+		(void)ol_watch_send(feed->watch, 0U, OL_OP_TAKE, "{}", &taken);
+	slot = feed_slot_id(feed, feed->choice.account);
+	if (slot != NULL) {
+		slot->told = 1;
+		feed_read(feed, slot, now);
+		slot->told = 0;
+	}
+
+	snapshot = NULL;
+	if (feed->changed && days != NULL)
+		snapshot = feed_snapshot(feed, days);
+	if (snapshot != NULL) {
+		feed->changed = 0;
+		feed->given = feed->slot_count;
+	}
+
+	/* The snapshot and the answer under one lock, so that neither is seen without the other. */
+	old = NULL;
+	(void)pthread_mutex_lock(&feed->lock);
+	if (snapshot != NULL) {
+		old = feed->snapshot;
+		feed->snapshot = snapshot;
+	}
+	feed->choice_busy = 0;
+	feed->choice_done = 1;
+	feed->choice_error = error;
+	feed->choice_half = half;
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	cf_snapshot_free(old);
+	feed->ready(feed->context);
+}
+
+/* The slot of an account's id, or NULL. */
+static struct feed_slot *
+feed_slot_id(
+	struct cf_feed *feed,
+	const char *account)
+{
+	size_t at;
+	int different;
+
+	for (at = 0U; at < feed->slot_count; at++) {
+		different = strcmp(feed->slots[at].card.id, account);
+		if (different == 0)
+			return &feed->slots[at];
+	}
+
+	return NULL;
+}
+
+/* The refused change of an account's view with a number, or NULL. */
+static const struct ca_refused *
+feed_refused(
+	const struct feed_slot *slot,
+	uint64_t seq)
+{
+	const struct ca_view *view;
+	size_t at;
+
+	if (slot->view == NULL)
+		return NULL;
+	view = slot->view->view;
+	for (at = 0U; at < view->refused_count; at++) {
+		if (view->refused[at].seq == seq)
+			return &view->refused[at];
+	}
+
+	return NULL;
+}
+
+/* Tells whether the daemon answers on its socket. */
+static int
+feed_running(
+	struct cf_feed *feed)
+{
+	struct ol_status status;
+	int changed;
+
+	if (feed->watch == NULL)
+		return 0;
+	memset(&status, 0, sizeof(status));
+	changed = ol_watch_get(feed->watch, 0U, &status);
+	if (changed) {
+		(void)pthread_mutex_lock(&feed->lock);
+		feed->status_unseen = 1;
+		(void)pthread_mutex_unlock(&feed->lock);
+	}
+
+	return status.running != 0;
 }
 
 /* The slot of a calendar "<account>/<stream>", or NULL. */
