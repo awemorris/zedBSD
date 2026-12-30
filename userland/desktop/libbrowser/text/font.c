@@ -2508,17 +2508,17 @@ font_typo_metrics(
 }
 
 /*
- * Reports a font's average and largest character widths in whole pixels,
- * as Chromium's font code takes them: the OS/2 table's xAvgCharWidth and
- * the width of the head table's bounding box, scaled to the font's size
- * and rounded.  A form control's natural width is measured with them.
+ * Reports a font's average and largest character widths in pixels, as
+ * Chromium's font code takes them: the OS/2 table's xAvgCharWidth and the
+ * width of the head table's bounding box, scaled to the font's size, the
+ * largest rounded.  A form control's natural width is measured with them.
  * Returns ENOENT when the face lacks either table.
  */
 int
 text_font_char_widths(
 	struct text_system *system,
 	const struct text_font *font,
-	int *average,
+	float *average,
 	int *maximum)
 {
 	const unsigned char *head;
@@ -2547,9 +2547,9 @@ text_font_char_widths(
 	if (units_per_em == 0 || average_units <= 0)
 		return ENOENT;
 
-	/* Scaled to the size and rounded to whole pixels. */
+	/* Scaled to the size. */
 	scale = text_face_size(system, font->face, font) / (float)units_per_em;
-	*average = (int)((float)average_units * scale + 0.5f);
+	*average = (float)average_units * scale;
 	*maximum = (int)((float)(x_max - x_min) * scale + 0.5f);
 
 	/* Succeeded: the widths are reported. */
