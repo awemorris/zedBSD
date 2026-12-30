@@ -301,10 +301,11 @@ glass belongs to the glass, and does not move.
 
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KL_VERSION` (126 at the time of
-writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
-`kl_version()` reports the version of the library actually loaded, so a program can detect an older
-library.
+Vulkan. Its API is public and stable. `KL_VERSION`, in
+`<keiland/keiland_version.h>`, is 139 now. It goes up by one with each change
+that adds to the API, and the comment above it says what each version added.
+`kl_version()` reports the version of the library actually loaded, so a
+program can detect an older library.
 
 The API covers the UI and also settings of the whole system. Its families
 include:
