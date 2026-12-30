@@ -436,24 +436,6 @@ cf_close(
 }
 
 void
-cf_days(
-	struct cf_feed *feed,
-	const struct cal_days *days)
-{
-	UNUSED_PARAMETER(feed);
-	UNUSED_PARAMETER(days);
-}
-
-void
-cf_front(
-	struct cf_feed *feed,
-	int front)
-{
-	UNUSED_PARAMETER(feed);
-	UNUSED_PARAMETER(front);
-}
-
-void
 cf_sync(
 	struct cf_feed *feed)
 {
