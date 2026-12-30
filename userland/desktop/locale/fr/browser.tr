@@ -49,6 +49,8 @@ msg	The connection was lost.	La connexion a été perdue.
 msg	The file could not be saved.	Impossible d’enregistrer le fichier.
 # userland/desktop/locale/browser.keys:34
 msg	Show in Files	Afficher dans Fichiers
+# userland/desktop/locale/browser.keys:37
+msg	Find in page	Rechercher dans la page
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Choisir un dossier
 # userland/desktop/browser/shell/files.c:76

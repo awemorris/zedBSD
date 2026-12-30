@@ -49,6 +49,8 @@ msg	The connection was lost.	连接已断开。
 msg	The file could not be saved.	无法保存文件。
 # userland/desktop/locale/browser.keys:34
 msg	Show in Files	在“文件”中显示
+# userland/desktop/locale/browser.keys:37
+msg	Find in page	在页面中查找
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	选择文件夹
 # userland/desktop/browser/shell/files.c:76

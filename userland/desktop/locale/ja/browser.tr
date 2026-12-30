@@ -49,6 +49,8 @@ msg	The connection was lost.	接続が切れました。
 msg	The file could not be saved.	ファイルを保存できませんでした。
 # userland/desktop/locale/browser.keys:34
 msg	Show in Files	「ファイル」で表示
+# userland/desktop/locale/browser.keys:37
+msg	Find in page	ページ内を検索
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	フォルダを選択
 # userland/desktop/browser/shell/files.c:76

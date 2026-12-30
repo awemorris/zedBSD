@@ -1879,6 +1879,15 @@ a popup (or when that window is gone), a window of its own at the size asked
 of the program opens in a new tab of the window it is handed to, or in a window
 of its own when that window holds its 32 tabs or is closing.
 
+The bar that looks for words in the page
+([shell/find.c](../../userland/desktop/browser/shell/find.c)) is one for a
+window, with its words kept per tab. One part has the keyboard at a time: the
+page, the location's field or the bar, and the page hears of it through
+`browser_view_focus`. The input and the view's `find_ask` and `find_told`
+callbacks only remember what was asked; the round of the window's loop draws
+the bar over the frames and calls the view's find functions once for what
+happened since the last one.
+
 ## libbrowser: dedicated workers
 
 A dedicated worker (`userland/desktop/libbrowser/view/worker.c`) is a thread
