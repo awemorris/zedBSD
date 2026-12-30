@@ -138,18 +138,19 @@ case('17', 1500, "<script>var w=new Worker('w.js',{type:'module'});w.onmessage=e
      'a.js': "export let v=1;await new Promise(r=>setTimeout(r,100));v=2;"},
     ['w | s', 'w | ns 2'], worker=True)
 
-# A frame removed while its module waits runs nothing more.
-case('18', 1200, "<iframe src=f.html></iframe><script>setTimeout(()=>{document.querySelector('iframe').remove();R('removed')},150)</script>",
+# A frame removed while its module waits runs nothing more.  The module asks for the removal itself, so the order does
+# not depend on how fast the frame loads; it keeps the parent in a global, as a removed frame has no parent.
+case('18', 1500, "<script>function go(){document.querySelector('iframe').remove();R('removed')}</script><iframe src=f.html></iframe>",
     {'f.html': "<script type=module src=m.js></script>",
-     'm.js': "import './a.js';parent.R('main-ran');",
-     'a.js': "parent.R('a1');await new Promise(r=>setTimeout(r,300));parent.R('a2');"},
+     'm.js': "import './a.js';up.R('main-ran');",
+     'a.js': "window.up=parent;up.R('a1');up.setTimeout(up.go,50);await new Promise(r=>setTimeout(r,300));up.R('a2');"},
     ['a1', 'removed'])
 
 # The same, the awaited promise settled by the parent's timer after the frame's modules are let go.
-case('19', 1200, "<iframe src=f.html></iframe><script>setTimeout(()=>{document.querySelector('iframe').remove();R('removed')},150)</script>",
+case('19', 1500, "<script>function go(){document.querySelector('iframe').remove();R('removed')}</script><iframe src=f.html></iframe>",
     {'f.html': "<script type=module src=m.js></script>",
-     'm.js': "import './a.js';parent.R('main-ran');",
-     'a.js': "var up=parent;up.R('a1');await new Promise(r=>up.setTimeout(r,400));up.R('a2');"},
+     'm.js': "import './a.js';up.R('main-ran');",
+     'a.js': "window.up=parent;up.R('a1');up.setTimeout(up.go,50);await new Promise(r=>up.setTimeout(r,400));up.R('a2');"},
     ['a1', 'removed', 'a2'])
 
 # One module imported by several statements of one importer is waited for once.
@@ -184,6 +185,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
+# A browser that ends while a request is on its way (a favicon) is no failure of the test.
+http.server.ThreadingHTTPServer.handle_error = lambda *a: None
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=top))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = 'http://127.0.0.1:%d' % server.server_port

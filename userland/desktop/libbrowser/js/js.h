@@ -322,13 +322,20 @@ int js_module_graph_has(const struct js_module_graph *graph, const char *url, in
 int js_module_graph_linked(struct js_module_graph *graph, const char *url);
 int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
-int js_module_graph_run(struct js_module_graph *graph, const char *url,
-	struct js_syntax_error *error);
-/* Loads and links one canonical root and its dependencies, and runs nothing (js_module_graph_run then runs them). */
+/* The host keeps the graph (begin 1) and lets it go (begin 0) around the modules the graph runs on its own when an awaited one ends. */
+typedef void (*js_module_hold)(void *context, int begin);
+int js_module_graph_set_hold(struct js_module_graph *graph, js_module_hold hold);
+/* Whether a module of the graph is being evaluated now, on this thread's stack. */
+int js_module_graph_evaluating(const struct js_module_graph *graph);
+/* Loads and links one canonical root and its dependencies, and runs nothing (js_module_graph_run_covered then runs them). */
 int js_module_graph_load(struct js_module_graph *graph, const char *url, struct js_syntax_error *error);
-/* The same, for C code with a cover (vm/gc.h). */
-int js_module_graph_run_covered(struct vm_cover cover, struct js_module_graph *graph, const char *url, struct js_syntax_error *error);
-int js_module_graph_import(struct js_module_graph *graph, const char *url, int json, struct js_syntax_error *error, vm_value *namespace_object);
+/*
+ * Loads, links and evaluates.  Returns 0 with *evaluation undefined when the evaluation has ended well, 0 with *evaluation
+ * a pending promise when a module still awaits, and as before when it failed at once.  evaluation is a slot the caller pinned.
+ */
+int js_module_graph_run_covered(struct vm_cover cover, struct js_module_graph *graph, const char *url, struct js_syntax_error *error, vm_value *evaluation);
+/* Evaluates one module as js_module_graph_run_covered does and gives its namespace too; both are slots the caller pinned. */
+int js_module_graph_import(struct js_module_graph *graph, const char *url, int json, struct js_syntax_error *error, vm_value *namespace_object, vm_value *evaluation);
 void js_module_graph_release(struct js_module_graph *graph);
 
 /* The built-in objects (builtin.c). */
