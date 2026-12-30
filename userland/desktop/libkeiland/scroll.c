@@ -50,12 +50,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The fling's time constant (seconds) and constant friction (px/s^2). */
-#define SCROLL_TAU			0.45
-#define SCROLL_FRICTION			300.0
+/*
+ * A finger's fling on the screen, worked out in SCROLL_STEPS steps a second:
+ * a step keeps SCROLL_KEEP of the speed (0.998 of it each millisecond), and a
+ * whole fling goes SCROLL_GLIDE seconds times its speed
+ * (-1 / (1000 ln 0.998)).  It ends at the step that brings the speed down to
+ * SCROLL_FLING_END (px/s).
+ */
+#define SCROLL_STEPS			60.0
+#define SCROLL_KEEP			0.9671838174
+#define SCROLL_GLIDE			0.4994998332
+#define SCROLL_FLING_END		10.0
 
 /* The fastest fling (px/s). */
-#define SCROLL_SPEED_MAX		8000.0
+#define SCROLL_SPEED_MAX		20000.0
 
 /* The rubber band's stiffness under a finger on the screen and under a touch pad's, and the spring's rate (1/s). */
 #define SCROLL_RUBBER			0.55
@@ -113,7 +121,7 @@ enum scroll_mode {
 /*
  * One axis: its bounds and viewport, the raw position, what it is doing,
  * and the phase's start: its time, and for a fling the start position,
- * velocity, friction and stopping time, for a spring the bound and the
+ * velocity and the step it ends at, for a spring the bound and the
  * raw distance and velocity at the start.  spring_pending asks the next
  * step to start a spring at rest (the bounds shrank under it).
  * press_position is where a drag started; locked says the drag's lock
@@ -135,8 +143,7 @@ struct scroll_axis {
 	uint64_t start_us;
 	double start_position;
 	double start_velocity;
-	double friction;
-	double stop_time;
+	unsigned end_step;
 	double bound;
 	double overshoot;
 	int spring_pending;
@@ -184,7 +191,7 @@ static double rubber_pull(double shown, double viewport, double stiffness);
 static int scroller_press(struct kl_scroller *scroller, uint64_t now_us, double stiffness);
 static int scroller_release(struct kl_scroller *scroller, uint64_t now_us, double vx, double vy, int pad, uint64_t momentum_us);
 static void axis_stiffen(struct scroll_axis *axis, double stiffness);
-static void axis_fling(struct scroll_axis *axis, uint64_t now_us, double velocity, double friction);
+static void axis_fling(struct scroll_axis *axis, uint64_t now_us, double velocity, double speed);
 static void axis_spring(struct scroll_axis *axis, uint64_t now_us, double velocity);
 static void axis_settle(struct scroll_axis *axis, uint64_t now_us, double velocity, int pad);
 static void axis_momentum(struct scroll_axis *axis, uint64_t start_us, double velocity, double speed);
@@ -193,7 +200,8 @@ static int axis_advance(struct scroll_axis *axis, uint64_t now_us, double *veloc
 static int axis_advance_pad(struct scroll_axis *axis, uint64_t now_us, double *velocity);
 static int momentum_at(struct scroll_axis *axis, uint64_t now_us, double *velocity);
 static int rebound_at(struct scroll_axis *axis, uint64_t now_us, double *velocity);
-static void fling_at(const struct scroll_axis *axis, double t, double *position, double *velocity);
+static int fling_at(const struct scroll_axis *axis, double t, double *position, double *velocity);
+static double fling_way(const struct scroll_axis *axis, unsigned steps);
 static void spring_at(const struct scroll_axis *axis, double t, double *distance, double *velocity);
 static double seconds_since(uint64_t now_us, uint64_t start_us);
 static double angle_between(double ax, double ay, double bx, double by);
@@ -979,8 +987,9 @@ scroller_release(
 
 	/*
 	 * Each axis flies with its share of the speed (both stop together and
-	 * the direction holds): a finger's fling with its share of the friction,
-	 * or a touch pad's momentum; an axis past a bound comes back.
+	 * the direction holds): a finger's fling, which ends where the whole
+	 * speed has slowed enough, or a touch pad's momentum; an axis past a
+	 * bound comes back.
 	 */
 	for (index = 0; index < 2; index++) {
 		axis = &scroller->axes[index];
@@ -992,7 +1001,7 @@ scroller_release(
 		} else if (pad) {
 			axis_momentum(axis, momentum_us, velocity[index], speed);
 		} else {
-			axis_fling(axis, now_us, velocity[index], SCROLL_FRICTION * axis->unit * fabs(velocity[index]) / speed);
+			axis_fling(axis, now_us, velocity[index], speed);
 		}
 	}
 
@@ -1024,27 +1033,42 @@ axis_stiffen(
 	axis->stiffness = stiffness;
 }
 
-/* Starts a fling on an axis from its position, with a velocity and a friction. */
+/*
+ * Starts a fling on an axis from its position, with its velocity; speed is the
+ * whole throw's (both axes'), whose slowing ends the fling of each.
+ */
 static void
 axis_fling(
 	struct scroll_axis *axis,
 	uint64_t now_us,
 	double velocity,
-	double friction)
+	double speed)
 {
-	/* A fling with no speed or no friction does not move. */
-	if (velocity == 0.0 || friction <= 0.0) {
+	double slow;
+	double left;
+	unsigned steps;
+
+	/* A fling with no velocity, or too slow already, does not move. */
+	slow = SCROLL_FLING_END * axis->unit;
+	if (velocity == 0.0 || speed <= slow) {
 		axis->mode = SCROLL_REST;
 		return;
 	}
 
-	/* Its start, and when it stops: tau ln(1 + |v0| / (mu tau)). */
+	/* The first step at which the speed is down to the end's. */
+	steps = 0U;
+	left = speed;
+	while (left > slow) {
+		steps++;
+		left = speed * pow(SCROLL_KEEP, (double)steps);
+	}
+
+	/* Its start, and where it ends. */
 	axis->mode = SCROLL_FLING;
 	axis->start_us = now_us;
 	axis->start_position = axis->position;
 	axis->start_velocity = velocity;
-	axis->friction = friction;
-	axis->stop_time = SCROLL_TAU * log(1.0 + fabs(velocity) / (friction * SCROLL_TAU));
+	axis->end_step = steps;
 	axis->spring_pending = 0;
 }
 
@@ -1138,9 +1162,9 @@ axis_advance(
 	}
 	t = seconds_since(now_us, axis->start_us);
 
-	/* A fling: where the closed form puts it. */
+	/* A fling: where its steps put it. */
 	if (axis->mode == SCROLL_FLING) {
-		fling_at(axis, t, &position, velocity);
+		moving = fling_at(axis, t, &position, velocity);
 		axis->position = position;
 
 		/* Past a bound the spring takes over, with the fling's velocity. */
@@ -1151,9 +1175,8 @@ axis_advance(
 		}
 
 		/* A fling that has stopped rests. */
-		if (t >= axis->stop_time) {
+		if (moving == 0) {
 			axis->mode = SCROLL_REST;
-			*velocity = 0.0;
 			return 0;
 		}
 
@@ -1167,7 +1190,7 @@ axis_advance(
 	/* Crossed inwards: the bound, and a fling with the spring's velocity. */
 	if (distance * axis->overshoot < 0.0) {
 		axis->position = axis->bound;
-		axis_fling(axis, now_us, *velocity, SCROLL_FRICTION * axis->unit);
+		axis_fling(axis, now_us, *velocity, fabs(*velocity));
 		return 1;
 	}
 
@@ -1425,34 +1448,64 @@ rebound_at(
 	return 1;
 }
 
-/* Gives a fling's position and velocity t seconds after it started (it stays where it stopped). */
-static void
+/*
+ * Gives a fling's position and velocity t seconds after it started, between
+ * its steps on a line.  Returns 1 while it moves, 0 from its last step on (it
+ * stays there, at no velocity).
+ */
+static int
 fling_at(
 	const struct scroll_axis *axis,
 	double t,
 	double *position,
 	double *velocity)
 {
-	double speed;
-	double friction_tau;
-	double decay;
-	double sign;
+	double place;
+	double before;
+	double after;
+	unsigned step;
 
-	/* The fling is one-dimensional in its direction; after its stop it stays. */
-	if (t > axis->stop_time)
-		t = axis->stop_time;
-	if (t < 0.0)
-		t = 0.0;
-	sign = 1.0;
-	if (axis->start_velocity < 0.0)
-		sign = -1.0;
-	speed = fabs(axis->start_velocity);
-	friction_tau = axis->friction * SCROLL_TAU;
-	decay = exp(-t / SCROLL_TAU);
+	/*
+	 * The time counted in steps (a time before the start is the start).  Times
+	 * the steps of a second, so that a time on a step's edge counts whole.
+	 */
+	place = t * SCROLL_STEPS;
+	if (place < 0.0)
+		place = 0.0;
 
-	/* v(t) = (v0 + mu tau) e^(-t/tau) - mu tau; x(t) = x0 + (v0 + mu tau) tau (1 - e^(-t/tau)) - mu tau t. */
-	*velocity = sign * ((speed + friction_tau) * decay - friction_tau);
-	*position = axis->start_position + sign * ((speed + friction_tau) * SCROLL_TAU * (1.0 - decay) - friction_tau * t);
+	/* Past the last step: at the end, at rest. */
+	if (place >= (double)axis->end_step) {
+		*position = axis->start_position + fling_way(axis, axis->end_step);
+		*velocity = 0.0;
+		return 0;
+	}
+
+	/* The ways at the edges of the step that holds the time. */
+	step = (unsigned)place;
+	before = fling_way(axis, step);
+	after = fling_way(axis, step + 1U);
+
+	/* Succeeded: the place within the step, on its line. */
+	*position = axis->start_position + before + (after - before) * (place - (double)step);
+	*velocity = (after - before) * SCROLL_STEPS;
+	return 1;
+}
+
+/* Gives the way a fling has gone after a number of steps, signed as its velocity. */
+static double
+fling_way(
+	const struct scroll_axis *axis,
+	unsigned steps)
+{
+	double left;
+	double way;
+
+	/* What the steps keep of the speed, and the way the lost speed made. */
+	left = pow(SCROLL_KEEP, (double)steps);
+	way = axis->start_velocity * SCROLL_GLIDE * (1.0 - left);
+
+	/* Succeeded: the way. */
+	return way;
 }
 
 /* Gives a spring's distance past its bound and its velocity t seconds after it started. */

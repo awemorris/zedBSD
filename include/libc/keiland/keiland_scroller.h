@@ -48,8 +48,8 @@ extern "C" {
  */
 struct kl_scroller;
 
-/* The slowest fling (px/s): a release slower than this only settles. */
-#define KL_SCROLLER_FLING_MIN	300.0
+/* The slowest fling (logical px/s): a release slower than this only settles (300 before KL_VERSION 141). */
+#define KL_SCROLLER_FLING_MIN	100.0
 
 /* The slowest throw of a touch pad's fingers (logical px/s, KL_VERSION 140). */
 #define KL_SCROLLER_PAD_FLING_MIN	14.0
