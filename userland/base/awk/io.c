@@ -159,8 +159,8 @@ io_getline(
 	/* The record, the end, or -1 on a read failure. */
 	read = record_read(stream->file, buffer, &stream->reader);
 	if (!read) {
-		failed = ferror(stream->file);
-		if (failed)
+		failed = record_error(stream->file, &stream->reader);
+		if (failed != 0)
 			return -1;
 	}
 
@@ -368,6 +368,7 @@ static int
 close_stream(
 	struct stream *stream)
 {
+	struct record_reader *input;
 	int status;
 	int result;
 
@@ -377,8 +378,12 @@ close_stream(
 		fflush(stream->file);
 
 		/* The end typed at a terminal is forgotten, so that a later getline reads on. */
-		if (stream->file == stdin)
+		if (stream->file == stdin) {
 			clearerr(stdin);
+			input = record_input_of(stdin, &stream->reader);
+			input->ended = 0;
+			input->error = 0;
+		}
 	} else if (stream->kind == STREAM_OUTPUT_PIPE || stream->kind == STREAM_INPUT_PIPE) {
 		status = pclose(stream->file);
 		if (status == -1)
@@ -390,7 +395,7 @@ close_stream(
 	}
 
 	/* Succeeded: the stream goes, with what was read ahead of it. */
-	free(stream->reader.pushback.bytes.data);
+	free(stream->reader.bytes.data);
 	free(stream->name);
 	free(stream);
 	return result;
