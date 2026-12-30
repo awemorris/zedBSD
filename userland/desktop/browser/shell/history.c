@@ -262,10 +262,10 @@ history_read_header(
 	int number;
 	int same;
 
-	/* What a file that is no history gives: nothing of it is read. */
+	/* What a file that is no history gives: no header, so nothing of it is read. */
 	*generation = 0U;
 	*pruned_ms = 0;
-	*used = length;
+	*used = 0U;
 
 	/* The name the file begins with. */
 	if (length < HISTORY_MAGIC_LENGTH)
@@ -335,6 +335,8 @@ history_parse(
 	error = history_read_header(data, length, &list->generation, &list->pruned_ms, &used);
 	if (error != 0)
 		return error;
+	if (used == 0U)
+		return 0;
 
 	/* Reads the lines one by one; one with no end is not read. */
 	line = data + used;

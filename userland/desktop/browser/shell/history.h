@@ -93,8 +93,8 @@ int history_header(const struct history_list *list, char *out, size_t size);
 /*
  * Reads the header of a file's bytes: its generation, when it was last
  * pruned and, in *used, where the lines begin.  A file that is empty or is
- * not a history gives a generation of 0 and uses all the bytes, so that
- * nothing of it is read.  Returns 0, or ENOTSUP for another version.
+ * not a history gives a generation of 0 and a *used of 0, and nothing of it
+ * is read.  Returns 0, or ENOTSUP for another version.
  */
 int history_read_header(const char *data, size_t length, uint64_t *generation, int64_t *pruned_ms, size_t *used);
 
