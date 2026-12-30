@@ -59,6 +59,9 @@
 #define CAL_IDLE_MS		1000
 #define CAL_MOVING_MS		10
 
+/* The time after a finger's touch at which a frame is drawn, so that a long press is taken while the finger is held still. */
+#define CAL_PRESS_US		520000U
+
 /* A frame that takes longer than this is logged, in milliseconds (a lit widget's frame on the Pi 4 among them, ws210-p014). */
 #define CAL_SLOW_FRAME_MS	100U
 
@@ -155,6 +158,9 @@ struct cal_window {
 	/* Touch drag state for dragging a kind card or memo onto a date. */
 	int touch_drag;
 	int32_t touch_id;
+
+	/* When the long press of a finger that is down is due (0: none). */
+	uint64_t press_due;
 
 	/* Why the whole window is to be drawn, for the log of a slow frame (NULL: nothing told). */
 	const char *why;
@@ -261,6 +267,7 @@ static void cal_choices_start(struct cal_window *calendar);
 static void cal_choices_local(struct cal_window *calendar);
 static void cal_lists_follow(struct cal_window *calendar);
 static void cal_choices_accounts(struct cal_window *calendar);
+static int cal_choices_one(struct cal_window *calendar, const struct cal_choice *choice);
 static void cal_choices_keep(struct cal_window *calendar);
 static void cal_view_asked(struct cal_window *calendar);
 static void cal_editor_asked(struct cal_window *calendar);
@@ -696,6 +703,10 @@ cal_loop(
 
 		/* The end: the window closed or Quit. */
 		now = kl_clock_us();
+		if (calendar->press_due != 0U && now >= calendar->press_due) {
+			calendar->press_due = 0;
+			cal_dirty(calendar, "long_press");
+		}
 		if (calendar->view.quit) {
 			cal_log("DONE reason=close");
 			return 0;
@@ -898,6 +909,8 @@ cal_input(
 		redraw = kl_ui_pointer_motion(calendar->ui, cal_units(calendar->scale, event->x), cal_units(calendar->scale, event->y));
 		if (event->code == KL_BUTTON_LEFT)
 			(void)kl_ui_pointer_button(calendar->ui, event->pressed, event->arrival_us);
+		if (event->code == KL_BUTTON_RIGHT && event->pressed)
+			cal_view_context(&calendar->view, cal_units(calendar->scale, event->x), cal_units(calendar->scale, event->y));
 
 		/*
 		 * Over a day's cell, a press changes nothing drawn and a release
@@ -937,6 +950,7 @@ cal_input(
 			cal_dirty(calendar, "touch_drag");
 		} else {
 			(void)kl_ui_touch_down(calendar->ui, event->id, event->time_us, event->arrival_us, tx, ty);
+			calendar->press_due = kl_clock_us() + CAL_PRESS_US;
 		}
 		break;
 	case KL_WINDOW_TOUCH_MOTION:
@@ -951,6 +965,7 @@ cal_input(
 		}
 		break;
 	case KL_WINDOW_TOUCH_UP:
+		calendar->press_due = 0;
 		if (calendar->touch_drag && event->id == calendar->touch_id) {
 			cal_view_drag_end(&calendar->view, calendar->view.drag_x, calendar->view.drag_y, event->arrival_us, 0);
 			calendar->touch_drag = 0;
@@ -960,6 +975,7 @@ cal_input(
 		}
 		break;
 	case KL_WINDOW_TOUCH_CANCEL:
+		calendar->press_due = 0;
 		if (calendar->touch_drag) {
 			cal_view_drag_end(&calendar->view, calendar->view.drag_x, calendar->view.drag_y, event->arrival_us, 1);
 			calendar->touch_drag = 0;
@@ -1035,11 +1051,13 @@ cal_button_cell(
 {
 	int wanted;
 	int found;
+	int popup;
 
-	/* Only the left button, with nothing dragged. */
+	/* Only the left button, with nothing dragged and nothing over the window. */
 	if (event->code != KL_BUTTON_LEFT)
 		return 0;
-	if (calendar->view.dragging >= 0)
+	popup = cal_view_popup(&calendar->view);
+	if (calendar->view.dragging >= 0 || popup)
 		return 0;
 
 	/* A field with the keyboard, or a widget the keys may have lit, loses the focus to a press. */
@@ -1439,6 +1457,13 @@ cal_draw(
 		if (!taken)
 			break;
 
+		/* A long press opens the menu of the calendar's row under it. */
+		if (event.kind == KL_EVENT_LONG_PRESS) {
+			cal_view_context(&calendar->view, event.x, event.y);
+			cal_dirty(calendar, "long_press");
+			continue;
+		}
+
 		/* A key goes to a focused pane gap first, else to the view. */
 		if (event.kind == KL_EVENT_KEY) {
 			pane_flags = pn_key(&calendar->view.panes, calendar->ui, &event, now_us);
@@ -1530,6 +1555,15 @@ cal_wait(
 		view = cal_view_wait(&calendar->view, now_us);
 	if (view >= 0 && view < wait)
 		wait = view;
+
+	/* A finger's long press due. */
+	if (calendar->press_due != 0U) {
+		view = 0;
+		if (calendar->press_due > now_us)
+			view = (int)((calendar->press_due - now_us) / 1000U) + 1;
+		if (view < wait)
+			wait = view;
+	}
 
 	/* Pending pane timers (delayed keyboard save or reset redraw). */
 	pane_wait = pn_wait(&calendar->view.panes, now_us);
@@ -2032,7 +2066,7 @@ cal_choices_start(
 	cal_choices_local(calendar);
 }
 
-/* Hides this computer's calendars the user's choices hide and shows the others, each in the color chosen. */
+/* Hides this computer's calendars the user's choices hide and shows the others, each in the color chosen and quiet as chosen. */
 static void
 cal_choices_local(
 	struct cal_window *calendar)
@@ -2044,6 +2078,7 @@ cal_choices_local(
 	size_t count;
 	size_t at;
 	int chosen;
+	int quiet;
 	int shown;
 
 	calendar->note_again = 1;
@@ -2056,6 +2091,8 @@ cal_choices_local(
 		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(lists[at]));
 		shown = cal_choices_shown(calendar->choices, key, 1);
 		cal_view_hide(&calendar->view, lists[at], !shown);
+		quiet = cal_choices_quiet(calendar->choices, key);
+		cal_view_quiet(&calendar->view, key, quiet);
 		color = cal_list_color(lists[at]);
 		chosen = cal_choices_color(calendar->choices, key, &rgb);
 		if (chosen == 1)
@@ -2116,6 +2153,7 @@ cal_choices_accounts(
 	kl_color color;
 	size_t at;
 	int chosen;
+	int quiet;
 	int shown;
 
 	calendar->note_again = 1;
@@ -2125,12 +2163,50 @@ cal_choices_accounts(
 		source = &calendar->feed_shown->calendars[at];
 		shown = cal_choices_shown(calendar->choices, source->key, source->shown);
 		cal_model_show(source->key, shown);
+		quiet = cal_choices_quiet(calendar->choices, source->key);
+		cal_model_quiet(source->key, quiet);
 		color = source->color;
 		chosen = cal_choices_color(calendar->choices, source->key, &rgb);
 		if (chosen == 1)
 			color = KL_RGB(rgb);
 		cal_model_color(source->key, color);
 	}
+}
+
+/* Keeps one choice of the view in the choices' file, and applies a new name's choices. */
+static int
+cal_choices_one(
+	struct cal_window *calendar,
+	const struct cal_choice *choice)
+{
+	const uint32_t *color;
+	uint32_t rgb;
+	int error;
+
+	switch (choice->kind) {
+	case CAL_CHOICE_COLOR:
+		/* A chosen color, or the calendar's own again. */
+		rgb = (uint32_t)choice->value;
+		color = &rgb;
+		if (choice->value < 0)
+			color = NULL;
+		error = cal_choices_set_color(calendar->choices, choice->key, color);
+		break;
+	case CAL_CHOICE_QUIET:
+		error = cal_choices_set_quiet(calendar->choices, choice->key, choice->shown);
+		break;
+	case CAL_CHOICE_NAME:
+		/* The choices follow the new name. */
+		error = cal_choices_rename(calendar->choices, choice->was, choice->key);
+		cal_choices_local(calendar);
+		break;
+	default:
+		error = cal_choices_show(calendar->choices, choice->key, choice->shown);
+		break;
+	}
+
+	/* 0, or why it could not be kept. */
+	return error;
 }
 
 /* Keeps the choices made in the view; an account's calendar turned on is asked of the service, for what it has not kept while hidden. */
@@ -2150,13 +2226,13 @@ cal_choices_keep(
 			return;
 		calendar->note_again = 1;
 		local = strncmp(choice.key, "local/", 6U);
-		if (local != 0 && choice.shown)
+		if (local != 0 && choice.kind == CAL_CHOICE_SHOWN && choice.shown)
 			cf_sync(calendar->feed);
 		if (calendar->choices == NULL)
 			continue;
 
 		/* Kept in the file; a failure is told once. */
-		error = cal_choices_show(calendar->choices, choice.key, choice.shown);
+		error = cal_choices_one(calendar, &choice);
 		if (error == 0)
 			continue;
 		cal_log("CHOICES write errno=%d", error);
@@ -2470,6 +2546,7 @@ cal_remind(
 	const char *home;
 	char directory[1024];
 	uint64_t revision;
+	uint64_t hidden;
 	int64_t now;
 	int64_t next;
 	size_t says;
@@ -2500,7 +2577,10 @@ cal_remind(
 	}
 	ringing.now = now;
 	ringing.count = 0;
-	(void)cal_model_rings(now - 86400, now, calendar->view.hidden, cal_ring_take, &ringing);
+
+	/* The calendars hidden and those kept quiet give no alerts. */
+	hidden = calendar->view.hidden | calendar->view.quiet;
+	(void)cal_model_rings(now - 86400, now, hidden, cal_ring_take, &ringing);
 
 	/* The notifications, then the record, so that a stop in between tells twice rather than never. */
 	cal_words(&words);
@@ -2517,7 +2597,7 @@ cal_remind(
 		cal_log("TOLD unwritten errno=%d", error);
 
 	/* The next look: the next alarm, at the latest a minute on. */
-	next = cal_model_ring_next(now, calendar->view.hidden);
+	next = cal_model_ring_next(now, hidden);
 	if (next > now + CAL_REMIND_S)
 		next = now + CAL_REMIND_S;
 	calendar->ring_at = next;

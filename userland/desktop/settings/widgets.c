@@ -56,6 +56,9 @@
 /* The room at each end of libkeiland's slider's track (its knob's radius, widgets.c of libkeiland). */
 #define WIDGETS_SLIDER_KNOB	9
 
+/* How many steps the keyboard's arrows move a slider through when its page tells none. */
+#define WIDGETS_SLIDER_STEPS	20
+
 /* The A key (Ctrl+A selects a field's whole text). */
 #define WIDGETS_KEY_A		30U
 
@@ -307,6 +310,7 @@ se_slider_draw(
 	struct kl_rect track;
 	unsigned flags;
 	double shown;
+	int before;
 
 	/* Within the track. */
 	if (fraction < 0.0f)
@@ -331,8 +335,41 @@ se_slider_draw(
 	rect->y = y;
 	rect->width = width + 24;
 	rect->height = WIDGETS_SLIDER_HEIGHT;
-	if (enabled != 0)
-		se_ui_hit(app, rect, SE_HIT_CONTROL, index);
+	if (enabled == 0)
+		return;
+	before = app->hit_count;
+	se_ui_hit(app, rect, SE_HIT_CONTROL, index);
+
+	/* The keyboard's steps and the knob's place, when the control was recorded. */
+	if (app->hit_count > before) {
+		app->hits[before].slider = WIDGETS_SLIDER_STEPS;
+		app->hits[before].knob = x + (int)(fraction * (float)width + 0.5f);
+	}
+}
+
+/*
+ * Tells how many steps the slider drawn last has, for the keyboard's arrows
+ * (20 when it is not told).  It is called only for a slider that works, right
+ * after it is drawn.
+ */
+void
+se_slider_steps(
+	struct se_app *app,
+	int steps)
+{
+	struct se_hit *hit;
+
+	/* Only a slider recorded last. */
+	if (app->hit_count == 0)
+		return;
+	hit = &app->hits[app->hit_count - 1];
+	if (hit->slider == 0)
+		return;
+
+	/* At least one step. */
+	if (steps < 1)
+		steps = 1;
+	hit->slider = steps;
 }
 
 /*

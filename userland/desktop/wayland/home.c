@@ -222,6 +222,9 @@
 #define HOME_KEY_UP		103U
 #define HOME_KEY_DOWN		108U
 
+/* How many ways the search finds an application, the best 1 (home_rank). */
+#define HOME_RANKS		5U
+
 /* How many evdev codes the character table covers (up to the space bar). */
 #define HOME_KEYS		58U
 
@@ -358,8 +361,8 @@ static void home_settled_log(struct kwl_server *server, int opened);
 static void home_draw_clock(struct kwl_server *server, struct kwl_list *command, float opacity);
 static void home_clock_texts(char *time_text, size_t time_size, char *date_text, size_t date_size);
 static uint64_t home_hash(uint64_t hash, const void *bytes, size_t length);
-static int home_matches(const struct home_app *app, const char *query);
-static int home_contains(const char *text, const char *query);
+static unsigned home_rank(const struct home_app *app, const char *query);
+static unsigned home_contains(const char *text, const char *query);
 static int home_icon_at(struct kwl_server *server, int32_t x, int32_t y);
 static void home_draw_icon(struct kwl_server *server, struct kwl_list *command, unsigned slot, float opacity, float rise);
 static float home_content(struct kwl_server *server, unsigned order, float progress, float *rise);
@@ -2076,18 +2079,21 @@ home_layout(
 	float position;
 	int32_t x;
 	int32_t y;
-	int found;
+	unsigned found;
+	unsigned rank;
 	int placed;
 
-	/* The applications the search finds (all, without one). */
+	/* The applications the search finds (all, without one), the best found first and otherwise in the list's order. */
 	home_shown_count = 0U;
-	for (index = 0U; index < home_app_count; index++) {
-		/* The plain look has nowhere to show what the "@" commands open. */
-		if (!server->glass && home_apps[index].command[0] == '@')
-			continue;
-		found = home_matches(&home_apps[index], server->home_query);
-		if (found)
-			home_shown[home_shown_count++] = index;
+	for (rank = 1U; rank <= HOME_RANKS; rank++) {
+		for (index = 0U; index < home_app_count; index++) {
+			/* The plain look has nowhere to show what the "@" commands open. */
+			if (!server->glass && home_apps[index].command[0] == '@')
+				continue;
+			found = home_rank(&home_apps[index], server->home_query);
+			if (found == rank)
+				home_shown[home_shown_count++] = index;
+		}
 	}
 
 	/* The grid of the output, and a search's one page of it. */
@@ -2132,62 +2138,99 @@ home_layout(
 	}
 }
 
-/* Tells whether an application is found by the search (an empty search finds all). */
-static int
-home_matches(
+/*
+ * Tells how well the search finds an application: 1 by a name's start (the
+ * name in the desktop's language or the list's), 2 by the start of a word
+ * of a name, 3 by the start of a keyword or of the program's name, 4 inside
+ * a name and HOME_RANKS inside another of them; 0 when it is not found.  An
+ * empty search finds everything alike.
+ */
+static unsigned
+home_rank(
 	const struct home_app *app,
 	const char *query)
 {
-	int found;
+	const char *program;
+	unsigned name;
+	unsigned other;
+	unsigned place;
 
 	/* Nothing typed finds everything. */
 	if (query[0] == '\0')
-		return 1;
+		return 1U;
 
-	/* The name, then the command, then the keywords. */
-	found = home_contains(app->name, query);
-	if (found)
-		return 1;
-	found = home_contains(app->command, query);
-	if (found)
-		return 1;
-	found = home_contains(app->keywords, query);
-	if (found)
-		return 1;
+	/* The names: the one under the icon, and the list's own (English). */
+	name = home_contains(kl_tr(app->name), query);
+	place = home_contains(app->name, query);
+	if (name == 0U || (place != 0U && place < name))
+		name = place;
+	if (name == 1U || name == 2U)
+		return name;
+
+	/* The keywords, and the command from its last directory's end (what is before it is in every command). */
+	other = home_contains(app->keywords, query);
+	program = strrchr(app->command, '/');
+	program = program != NULL ? program + 1 : app->command;
+	place = home_contains(program, query);
+	if (other == 0U || (place != 0U && place < other))
+		other = place;
+	if (other == 1U || other == 2U)
+		return 3U;
+
+	/* Inside a word of a name, then of the others. */
+	if (name != 0U)
+		return 4U;
+	if (other != 0U)
+		return HOME_RANKS;
 
 	/* Not found. */
-	return 0;
+	return 0U;
 }
 
-/* Tells whether a text contains the query, ignoring the case of letters. */
-static int
+/*
+ * Tells where a text has the query, ignoring the case of letters: 1 at its
+ * start, 2 at a word's, 3 elsewhere, the best of them; 0 nowhere.
+ */
+static unsigned
 home_contains(
 	const char *text,
 	const char *query)
 {
 	size_t start;
 	size_t index;
+	unsigned best;
 	char a;
 	char b;
 
 	/* Tries the query at each place of the text. */
+	best = 0U;
 	for (start = 0U; text[start] != '\0'; start++) {
 		for (index = 0U; query[index] != '\0'; index++) {
 			a = text[start + index];
 			b = query[index];
 			if (a >= 'A' && a <= 'Z')
 				a = (char)(a - 'A' + 'a');
+			if (b >= 'A' && b <= 'Z')
+				b = (char)(b - 'A' + 'a');
 			if (a != b)
 				break;
 		}
 
-		/* Every character of the query matched here. */
-		if (query[index] == '\0')
-			return 1;
+		/* Only where every character of the query matched. */
+		if (query[index] != '\0')
+			continue;
+
+		/* At the start nothing is better; a word's start is better than its inside. */
+		if (start == 0U)
+			return 1U;
+		if (text[start - 1U] == ' ')
+			best = 2U;
+		else if (best == 0U)
+			best = 3U;
 	}
 
-	/* No place matches. */
-	return 0;
+	/* The best place, or none. */
+	return best;
 }
 
 /* Returns the application whose icon (or label) is under a point, or -1. */

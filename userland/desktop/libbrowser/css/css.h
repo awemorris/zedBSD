@@ -4036,6 +4036,13 @@ void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, 
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
+/*
+ * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
+ * transform; sixteen numbers column by column.  The transform-origin and the parent's perspective are not in it.
+ */
+void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
+/* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */
+int css_transform_divides(const struct css_style *style);
 /* Takes a style's transform apart (the list of functions stays the style's). */
 void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
 /*

@@ -9,7 +9,7 @@ msg	Sync Now	今すぐ同期
 msg	Quit Calendar	カレンダーを終了
 # userland/desktop/locale/calendar.keys:7
 msg	View	表示
-# userland/desktop/locale/calendar.keys:8, userland/desktop/calendar/view.c:1756, userland/desktop/calendar/view.c:1760
+# userland/desktop/locale/calendar.keys:8, userland/desktop/calendar/view.c:1560, userland/desktop/calendar/view.c:1564
 msg	Today	今日
 # userland/desktop/locale/calendar.keys:9
 msg	Previous Month	前の月
@@ -373,7 +373,7 @@ msg	Every year on {1} {2}	毎年{1}{2}日
 msg	Only the start of the details is shown.	詳細は先頭だけを表示しています。
 # userland/desktop/calendar/editor.c:1255
 msg	Only some of its repeats are shown.	繰り返しは一部だけを表示しています。
-# userland/desktop/calendar/editor.c:1535, userland/desktop/calendar/view.c:2896, userland/desktop/calendar/view.c:3193
+# userland/desktop/calendar/editor.c:1535, userland/desktop/calendar/view.c:2700, userland/desktop/calendar/view.c:2997
 msg	Memo	メモ
 # userland/desktop/calendar/editor.c:1592
 msg	Edit Event	予定を編集
@@ -453,7 +453,7 @@ msg	There is no room left to keep the event.	予定を保存する空きがあ�
 msg	The details are too long to keep.	詳細が長すぎて保存できません。
 # userland/desktop/calendar/editor.c:3600
 msg	Choose the weekdays again.	曜日を選び直してください。
-# userland/desktop/calendar/editor.c:3606, userland/desktop/calendar/view.c:3476
+# userland/desktop/calendar/editor.c:3606, userland/desktop/calendar/view.c:3280
 msg	The event could not be kept.	予定を保存できませんでした。
 # userland/desktop/calendar/editor.c:3876
 ctx	Sunday	S	日
@@ -487,23 +487,23 @@ msg	A special weekly repeat	特別な繰り返し (毎週)
 msg	A special monthly repeat	特別な繰り返し (毎月)
 # userland/desktop/calendar/editor.c:3963
 msg	A special yearly repeat	特別な繰り返し (毎年)
-# userland/desktop/calendar/main.c:795
+# userland/desktop/calendar/main.c:806
 msg	Settings could not be opened.	「設定」を開けませんでした。
-# userland/desktop/calendar/main.c:2166
+# userland/desktop/calendar/main.c:2242, userland/desktop/calendar/side.c:776
 msg	The choice could not be saved.	選んだ内容を保存できませんでした。
-# userland/desktop/calendar/main.c:2257
+# userland/desktop/calendar/main.c:2333
 msg	The browser could not be opened.	ブラウザを開けませんでした。
-# userland/desktop/calendar/main.c:2408
+# userland/desktop/calendar/main.c:2484
 msg	{1}: events before {2} are not kept here.	{1} の {2} より前の予定は、ここには保存していません。
-# userland/desktop/calendar/main.c:2410
+# userland/desktop/calendar/main.c:2486
 msg	Some calendars keep no events before {1} here.	一部のカレンダーは、{1} より前の予定をここに保存していません。
-# userland/desktop/calendar/main.c:2414
+# userland/desktop/calendar/main.c:2490
 msg	{1}: events after {2} are not kept here.	{1} の {2} より後の予定は、ここには保存していません。
-# userland/desktop/calendar/main.c:2416
+# userland/desktop/calendar/main.c:2492
 msg	Some calendars keep no events after {1} here.	一部のカレンダーは、{1} より後の予定をここに保存していません。
-# userland/desktop/calendar/main.c:2440, userland/desktop/calendar/view.c:1865
+# userland/desktop/calendar/main.c:2516, userland/desktop/calendar/view.c:1669
 ctx	year	{1}	{1}年
-# userland/desktop/calendar/main.c:2442, userland/desktop/calendar/view.c:1867
+# userland/desktop/calendar/main.c:2518, userland/desktop/calendar/view.c:1671
 ctx	month heading	{1} {2}	{2} {1}
 # userland/desktop/calendar/meeting-draw.c:131
 msg	Invitation from {1}	{1} さんからの招待
@@ -561,7 +561,7 @@ msg	You deleted this event. It was also changed elsewhere.	この予定を削除
 msg	It is not known whether this was sent.	送信できたか分かりません。
 # userland/desktop/calendar/sheet.c:808
 msg	The new repeat was discarded, so this change is not needed. The old repeat stays as it is.	新しい繰り返しを破棄したため、この変更は必要ありません。元の繰り返しはそのまま残ります。
-# userland/desktop/calendar/sheet.c:849, userland/desktop/calendar/view.c:1426
+# userland/desktop/calendar/sheet.c:849, userland/desktop/calendar/side.c:142
 msg	On This Computer	このコンピューター
 # userland/desktop/calendar/sheet.c:850
 msg	In the Cloud	クラウド
@@ -575,69 +575,91 @@ msg	This event will be lost.	この予定は無くなります。
 msg	Discard	破棄
 # userland/desktop/calendar/sheet.c:1020, userland/desktop/calendar/sheet.c:1021
 msg	Copy	コピー
+# userland/desktop/calendar/side.c:190
+msg	Add Account...	アカウントを追加...
+# userland/desktop/calendar/side.c:208
+msg	A more organized you	整った毎日を
+# userland/desktop/calendar/side.c:209
+msg	Plan today for a brighter tomorrow.	今日の計画が明日を明るくします。
+# userland/desktop/calendar/side.c:550
+msg	Not found	見つかりません
+# userland/desktop/calendar/side.c:626
+msg	New Calendar	新しいカレンダー
+# userland/desktop/calendar/side.c:691
+msg	There is a calendar with this name.	同じ名前のカレンダーがあります。
+# userland/desktop/calendar/side.c:1038
+msg	Rename...	名前を変える...
+# userland/desktop/calendar/side.c:1041
+msg	Default Color	既定の色
+# userland/desktop/calendar/side.c:1045
+msg	Mute Alerts	知らせを止める
+# userland/desktop/calendar/side.c:1047
+msg	Allow Alerts	知らせを出す
+# userland/desktop/calendar/side.c:1050
+msg	Delete...	削除...
+# userland/desktop/calendar/side.c:1152
+msg	Delete "{1}"?	「{1}」を削除しますか？
+# userland/desktop/calendar/side.c:1156
+plural	{1} event will be deleted.	{1} events will be deleted.	{1} 件の予定が削除されます。
+# userland/desktop/calendar/side.c:1199
+msg	Some events could not be deleted.	一部の予定を削除できませんでした。
+# userland/desktop/calendar/side.c:1201
+msg	Other files are in it, so the folder was kept.	ほかのファイルがあるので、フォルダーは残しました。
 # userland/desktop/calendar/trouble.c:83
 msg	(No title)	（タイトルなし）
-# userland/desktop/calendar/view.c:693
+# userland/desktop/calendar/view.c:688
 msg	Drop to use the date in the text	ドロップすると文中の日付を使います
-# userland/desktop/calendar/view.c:1464
-msg	Add Account...	アカウントを追加...
-# userland/desktop/calendar/view.c:1482
-msg	A more organized you	整った毎日を
-# userland/desktop/calendar/view.c:1483
-msg	Plan today for a brighter tomorrow.	今日の計画が明日を明るくします。
-# userland/desktop/calendar/view.c:1604
-msg	Not found	見つかりません
-# userland/desktop/calendar/view.c:1814
+# userland/desktop/calendar/view.c:1618
 msg	The menu is not in this version yet.	このバージョンではメニューはまだ使えません。
-# userland/desktop/calendar/view.c:2173
+# userland/desktop/calendar/view.c:1977
 msg	+{1} more	他 {1} 件
-# userland/desktop/calendar/view.c:2395
+# userland/desktop/calendar/view.c:2199
 msg	Add Event	予定を追加
-# userland/desktop/calendar/view.c:2396
+# userland/desktop/calendar/view.c:2200
 msg	Drag an icon to a date on the calendar to create a new event.	アイコンをカレンダーの日付にドラッグすると予定を作れます。
-# userland/desktop/calendar/view.c:2432
+# userland/desktop/calendar/view.c:2236
 msg	Custom kinds are not in this version yet.	このバージョンでは独自の種類はまだ使えません。
-# userland/desktop/calendar/view.c:2442
+# userland/desktop/calendar/view.c:2246
 msg	Custom	カスタム
-# userland/desktop/calendar/view.c:2443
+# userland/desktop/calendar/view.c:2247
 msg	Create your own	自分で作成
-# userland/desktop/calendar/view.c:2716
+# userland/desktop/calendar/view.c:2520
 ctx	month of a year	{1} {2}	{2}年{1}
-# userland/desktop/calendar/view.c:2760
+# userland/desktop/calendar/view.c:2564
 msg	Drag the memo onto a date to keep it there.	メモを日付にドラッグすると、その日に残せます。
-# userland/desktop/calendar/view.c:2763
+# userland/desktop/calendar/view.c:2567
 msg	Drag the card onto a date to add an event.	カードを日付にドラッグすると予定を追加できます。
-# userland/desktop/calendar/view.c:2897
+# userland/desktop/calendar/view.c:2701
 msg	Drag to a date	日付へドラッグ
-# userland/desktop/calendar/view.c:2913
+# userland/desktop/calendar/view.c:2717
 msg	Write a memo...	メモを入力...
-# userland/desktop/calendar/view.c:2969
+# userland/desktop/calendar/view.c:2773
 ctx	date	{1} {2}, {3}	{3}年{1}{2}日
-# userland/desktop/calendar/view.c:2972
+# userland/desktop/calendar/view.c:2776
 plural	{1} item	{1} items	{1} 件
-# userland/desktop/calendar/view.c:2993
+# userland/desktop/calendar/view.c:2797
 msg	All day  {1}	終日  {1}
-# userland/desktop/calendar/view.c:3013, userland/desktop/calendar/view.c:3756
+# userland/desktop/calendar/view.c:2817, userland/desktop/calendar/view.c:3560
 msg	Nothing on this day.	この日の予定はありません。
-# userland/desktop/calendar/view.c:3032
+# userland/desktop/calendar/view.c:2836
 msg	Write something in the memo first.	先にメモを書いてください。
-# userland/desktop/calendar/view.c:3039
+# userland/desktop/calendar/view.c:2843
 msg	The memo could not be kept.	メモを保存できませんでした。
-# userland/desktop/calendar/view.c:3056
+# userland/desktop/calendar/view.c:2860
 msg	Kept the memo on {1} {2}.	{1}{2}日にメモを残しました。
-# userland/desktop/calendar/view.c:3494
+# userland/desktop/calendar/view.c:3298
 msg	Added to {1} {2}.	{1}{2}日に追加しました。
-# userland/desktop/calendar/view.c:3693
+# userland/desktop/calendar/view.c:3497
 ctx	weekday and day	{1} {2}	{2}日 ({1})
-# userland/desktop/calendar/view.c:3695
+# userland/desktop/calendar/view.c:3499
 ctx	weekday, month and day	{1}, {2} {3}	{2}{3}日 {1}
-# userland/desktop/calendar/view.c:4106
+# userland/desktop/calendar/view.c:3913
 msg	There is no text to add.	追加するテキストがありません。
-# userland/desktop/calendar/view.c:4111, userland/desktop/calendar/view.c:4178
+# userland/desktop/calendar/view.c:3918, userland/desktop/calendar/view.c:3985
 msg	The text could not be read.	テキストを読み込めませんでした。
-# userland/desktop/calendar/view.c:4147
+# userland/desktop/calendar/view.c:3954
 msg	No date was found in the text. Set the date and save.	テキストに日付がありません。日付を設定して保存してください。
-# userland/desktop/calendar/view.c:4164
+# userland/desktop/calendar/view.c:3971
 msg	The text was too long; its start was kept.	テキストが長すぎたため、先頭だけを残しました。
 # userland/desktop/calendar/words.c:24
 msg	{1}–{2}	{1}〜{2}

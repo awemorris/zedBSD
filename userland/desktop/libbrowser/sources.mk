@@ -34,6 +34,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/file.c \
 	$(LIBBROWSER_DIR)/base/unicode.c \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
+	$(LIBBROWSER_DIR)/base/unicode-normalize.c \
+	$(LIBBROWSER_DIR)/base/unicode-normalize-table.c \
+	$(LIBBROWSER_DIR)/base/collate.c \
+	$(LIBBROWSER_DIR)/base/collate-table.c \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \
@@ -482,6 +486,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
 	$(LIBBROWSER_DIR)/paint/compare.c \
+	$(LIBBROWSER_DIR)/paint/mapping.c \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \

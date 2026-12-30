@@ -377,6 +377,41 @@ service while this machine wrote it is kept beside the local one as a conflict
 copy.  A write the machine went down on arrives as a restored copy, which can
 be a mix of the old and new bytes.
 
+## The daemon
+
+`cloudsync` is the libonline daemon of the kind `cloud`
+(`userland/desktop/cloudsync/main.c`); `run.c` puts the parts of one account
+together when the daemon begins it: the service (OneDrive or Google Drive, from
+the table of `services.c`), the account and the mount's state, then the mount
+point, then the userfs session, and only then the store.  A mount that cannot
+be made (an earlier daemon's file still held open) leaves the store and the
+table as they were, and libonline tries again later.  The store opens, recovers
+what a daemon before left, the account is attached to the queue, the transfers
+start and the writes not finished are settled; only then is the account ready.
+
+The mount point is `~/OneDrive` or `~/Google Drive`; when that name is taken by
+something that is not an empty directory of the user's, ` 2` to ` 99` is added,
+and the name chosen is kept in the table.
+
+Each account has a thread that watches the table, one that sends the queue
+(the changes wait while the account is paused) and four that serve the mount;
+the daemon's own thread for the account runs the rounds that read the service's
+changes.  Every thread that calls the service has its own connection and
+cancel.
+
+A file a daemon before left without a record is copied into
+`~/Documents/<service> Recovered Files`, named in the screen's language (domain
+`cloudsync`); the name is kept in the table (`k/rescue`), so a later change of
+language uses the same folder, and nothing is made while there is nothing to
+restore.
+
+Ending an account (the daemon stops, the account is removed or broken) first
+takes it from the queue's and the commands' reach, cancels its calls, stops the
+threads and the transfers, and only then frees the mount, the session, the
+account and the store.  An account is not forgotten while anything of it is
+only here: a queued change, a write not finished, a file kept after a crash or
+a conflict, or a mount that is still in use answers `EBUSY`.
+
 ## The daemon's commands
 
 Control commands expose sync status, marks, mounts, trash, rename, local move,
@@ -465,3 +500,8 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   in and out; the order of an unpacking program while
   the bytes are still being stored; and two hundred seeds of two programs working
   at random while the daemon dies and the machine goes down.
+- `tests/cloud-run-host-test.{c,sh}`: the whole daemon over the stand-in
+  kernel, a stand-in accounts service and both fake services: reading, writing
+  and removing, writing while the service is away and restarting, twenty kills
+  while writing, a refused mount, a pause and a taken mount point, removing an
+  account, and two accounts.

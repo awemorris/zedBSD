@@ -22,8 +22,9 @@
 
 /*
  * Finds the lines a text takes in limit pixels at a size: each line ends at
- * its last space that fits, else at the last character that fits (a text
- * without spaces, such as Japanese); at most most lines, the last of which
+ * its last space that fits, else at the last character that fits and leaves
+ * the next line one that may start it (a text without spaces, such as
+ * Japanese, line-start.h); at most most lines, the last of which
  * takes the rest and is cut where it is drawn.  Writes each line's place in
  * the text and its length in bytes, and returns how many lines there are.
  */
