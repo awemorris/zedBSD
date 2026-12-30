@@ -2162,7 +2162,6 @@ document_title_set(
 	struct dom_element *head;
 	struct dom_element *created;
 	struct dom_node *title;
-	struct dom_node *text;
 	struct vm_string *string;
 	struct vm_string *name;
 	struct vm_cell *string_root;
@@ -2215,30 +2214,24 @@ document_title_set(
 			return ENOMEM;
 		}
 
-		/* The head now owns the new title before text replacement begins. */
+		/* The head owns the new title before text replacement begins; mutation observers hear of it. */
 		title = &created->node;
-		dom_append_child(&head->node, title);
+		status = bind_insert(realm, &head->node, title, NULL);
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &string_root);
+			return status;
+		}
 	}
 
-	/* Its children go, and one text node holds the title. */
-	while (title->first_child != NULL)
-		dom_remove(title->first_child);
+	/* One text node takes the place of its children, as one change. */
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = vm_string_append_units((struct vm_string *)string_root, &units);
 	vm_heap_remove_root(realm->heap, &string_root);
-	text = NULL;
-	if (status == 0 && units.length != 0) {
-		text = dom_text_create(document, units.data, units.length);
-		if (text == NULL)
-			status = ENOMEM;
-	}
-
-	/* The characters are in the node now; the node goes into the title. */
+	if (status == 0)
+		status = bind_replace_all_text(realm, title, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
-	if (text != NULL)
-		dom_append_child(title, text);
 
 	/* Succeeded: the title is set. */
 	return 0;

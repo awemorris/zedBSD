@@ -15144,9 +15144,13 @@ values_timing(
 				position = ", jump-none";
 			else if (css_ident_equal(&tokens[index], "jump-both"))
 				position = ", jump-both";
+			else if (css_ident_equal(&tokens[index], "end") || css_ident_equal(&tokens[index], "jump-end"))
+				position = "";
+			else
+				return 0;
 		}
 	}
-	if (css_ident_equal(&tokens[0], "steps") && found == 1 && number[0] >= 1) {
+	if (css_ident_equal(&tokens[0], "steps") && found == 1 && number[0] >= (strcmp(position, ", jump-none") == 0 ? 2 : 1)) {
 		snprintf(text, size, "steps(%d%s)", (int)number[0], position);
 		return end + 1U;
 	}
