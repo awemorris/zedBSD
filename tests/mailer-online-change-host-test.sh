@@ -58,7 +58,7 @@ compile ml "$STRICT $TIMES" "$U/mailer/feed.c"
 compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/outbox.c" "$U/mailer/store.c" \
 	"$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c" \
 	"$U/mailsync/mailbox.c" "$U/mailsync/waiting.c" "$U/mailsync/draft.c" "$U/mailsync/local.c" "$U/mailsync/stage.c" \
-	"$U/mailer/writing.c"
+	"$U/mailer/writing.c" "$U/mailer/restore.c" "$U/mailer/parts.c"
 # compose.c for the drafts; the test keeps its own ml_compose_with.
 compile ml "$STRICT -Dml_compose_with=ml_compose_with_linked" "$U/mailer/compose.c"
 compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h" \

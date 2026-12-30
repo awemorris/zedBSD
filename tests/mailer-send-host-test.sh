@@ -58,7 +58,7 @@ compile ml "$STRICT $TIMES" "$U/mailer/feed.c"
 compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/outbox.c" "$U/mailer/store.c" \
 	"$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c" \
 	"$U/mailsync/mailbox.c" "$U/mailsync/waiting.c" "$U/mailsync/local.c" "$U/mailsync/stage.c" \
-	"$U/mailer/writing.c"
+	"$U/mailer/writing.c" "$U/mailer/restore.c" "$U/mailer/parts.c"
 compile ml "$STRICT" "$U/mailsync/draft.c"
 compile ml "$STRICT" "$U/mailer/compose.c"
 compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h" \
