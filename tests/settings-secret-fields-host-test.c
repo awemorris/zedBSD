@@ -152,6 +152,7 @@ case_admin_secret_before_draw(void)
 	memset(&test_app, 0, sizeof(test_app));
 	se_users_admin_wipe(&test_app.users);
 	check(test_app.users.admin_fields[SE_ADMIN_PASSWORD].secret == 1, "admin new-password field has secret flag after wipe");
+	check(test_app.users.admin_fields[SE_ADMIN_PIN].secret == 1, "admin new-PIN field has secret flag after wipe");
 	check(test_app.users.admin_fields[SE_ADMIN_YOURS].secret == 1, "admin own-password field has secret flag after wipe");
 	check(test_app.users.admin_fields[SE_ADMIN_NAME].secret == 0, "admin name field is not secret");
 	check(test_app.users.admin_fields[SE_ADMIN_NAME].plain == 1, "admin name field is plain");
