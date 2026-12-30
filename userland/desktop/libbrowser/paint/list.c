@@ -16799,10 +16799,10 @@ list_group_turned_bounds(
 		if (index == 0 || mapped_y > bottom)
 			bottom = mapped_y;
 	}
-	*x = (layout_unit)floorf(left);
-	*y = (layout_unit)floorf(top);
-	*width = (layout_unit)ceilf(right) - *x;
-	*height = (layout_unit)ceilf(bottom) - *y;
+	*x = layout_from_units(floorf(left));
+	*y = layout_from_units(floorf(top));
+	*width = layout_from_units(ceilf(right)) - *x;
+	*height = layout_from_units(ceilf(bottom)) - *y;
 }
 
 /*
@@ -17892,15 +17892,15 @@ list_scale(
 				}
 				shadow_from = item->shadow;
 			}
-			shadow_x = origin_x + (layout_unit)((float)(item->x + item->shadow_x - origin_x) * scale_x);
-			shadow_y = origin_y + (layout_unit)((float)(item->y + item->shadow_y - origin_y) * scale_y);
+			shadow_x = origin_x + layout_from_units((float)(item->x + item->shadow_x - origin_x) * scale_x);
+			shadow_y = origin_y + layout_from_units((float)(item->y + item->shadow_y - origin_y) * scale_y);
 			item->shadow = shadow_to;
 		} else {
 			shadow_x = 0;
 			shadow_y = 0;
 		}
-		item->x = origin_x + (layout_unit)((float)(item->x - origin_x) * scale_x);
-		item->y = origin_y + (layout_unit)((float)(item->y - origin_y) * scale_y);
+		item->x = origin_x + layout_from_units((float)(item->x - origin_x) * scale_x);
+		item->y = origin_y + layout_from_units((float)(item->y - origin_y) * scale_y);
 		if (item->shadow != NULL) {
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
@@ -17921,8 +17921,8 @@ list_scale(
 
 		/* A group's map is applied before this scale, so the scale goes through it: the same map as the scaled group draws it. */
 		if (item->kind == PAINT_GROUP && item->transformed && scale_x > 0.0f && scale_y > 0.0f) {
-			item->map_x = origin_x + (layout_unit)((float)(item->map_x - origin_x) * scale_x);
-			item->map_y = origin_y + (layout_unit)((float)(item->map_y - origin_y) * scale_y);
+			item->map_x = origin_x + layout_from_units((float)(item->map_x - origin_x) * scale_x);
+			item->map_y = origin_y + layout_from_units((float)(item->map_y - origin_y) * scale_y);
 			list_group_map_scale(item, scale_x, scale_y);
 		}
 		if (item->kind == PAINT_TEXT) {
@@ -17932,7 +17932,7 @@ list_scale(
 
 			/* The glyphs' pen positions follow the scale of the axis they run on, the size the vertical one. */
 			along = item->vertical ? scale_y : scale_x;
-			item->middle = (layout_unit)((float)item->middle * scale_x);
+			item->middle = layout_from_units((float)item->middle * scale_x);
 			glyphs = wb_arena_alloc(&walk->list->arena, item->glyph_count * sizeof(*glyphs));
 			if (glyphs == NULL) {
 				walk->error = ENOMEM;
@@ -17940,10 +17940,10 @@ list_scale(
 			}
 			for (glyph = 0; glyph < item->glyph_count; glyph++) {
 				glyphs[glyph].code_point = item->glyphs[glyph].code_point;
-				glyphs[glyph].x = (layout_unit)((float)item->glyphs[glyph].x * along);
+				glyphs[glyph].x = layout_from_units((float)item->glyphs[glyph].x * along);
 			}
 			item->glyphs = glyphs;
-			pixels = (unsigned)((float)item->font.pixels * scale_y + 0.5f);
+			pixels = (unsigned)layout_from_units((float)item->font.pixels * scale_y + 0.5f);
 			item->font.pixels = pixels < 1U ? 1U : pixels;
 			item->font.size *= scale_y;
 			item->reach *= scale_y;
@@ -17957,22 +17957,22 @@ list_scale(
 			}
 
 			/* The tile its glyphs show, from the item's origin. */
-			item->fill_x = (layout_unit)((float)item->fill_x * scale_x);
-			item->fill_y = (layout_unit)((float)item->fill_y * scale_y);
-			item->fill_width = (layout_unit)((float)item->fill_width * scale_x);
-			item->fill_height = (layout_unit)((float)item->fill_height * scale_y);
+			item->fill_x = layout_from_units((float)item->fill_x * scale_x);
+			item->fill_y = layout_from_units((float)item->fill_y * scale_y);
+			item->fill_width = layout_from_units((float)item->fill_width * scale_x);
+			item->fill_height = layout_from_units((float)item->fill_height * scale_y);
 			continue;
 		}
 		item->width = list_scale_side(item, item->width, scale_x, origin_x, &item->x);
 		item->height = list_scale_side(item, item->height, scale_y, origin_y, &item->y);
 		if (item->rounded) {
 			for (corner = 0; corner < 4; corner++) {
-				item->radius[corner][0] = (layout_unit)((float)item->radius[corner][0] * scale_x);
-				item->radius[corner][1] = (layout_unit)((float)item->radius[corner][1] * scale_y);
+				item->radius[corner][0] = layout_from_units((float)item->radius[corner][0] * scale_x);
+				item->radius[corner][1] = layout_from_units((float)item->radius[corner][1] * scale_y);
 			}
 
 			/* A ring is one width all around: the two scales' mean stands for both. */
-			item->ring = (layout_unit)((float)item->ring * (fabsf(scale_x) + fabsf(scale_y)) * 0.5f);
+			item->ring = layout_from_units((float)item->ring * (fabsf(scale_x) + fabsf(scale_y)) * 0.5f);
 		}
 	}
 }
@@ -17992,7 +17992,7 @@ list_scale_side(
 	layout_unit scaled;
 
 	/* The side as the scale makes it, which is it for all but a border's piece scaled to less than a pixel (not to nothing). */
-	scaled = (layout_unit)((float)length * scale);
+	scaled = layout_from_units((float)length * scale);
 	if (!item->edge ||
 	    length < LAYOUT_UNIT ||
 	    scaled >= LAYOUT_UNIT ||
