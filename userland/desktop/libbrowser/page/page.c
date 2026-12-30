@@ -1315,6 +1315,65 @@ page_pdf_wheel(
 }
 
 /*
+ * Carries out a click or a tap on the box of a PDF viewer's pages: *taken says
+ * a link was there.  A URL the page itself is to follow is left in href with
+ * *follow 1; a frame's viewer points its frame at it.  Returns 0 or ENOMEM.
+ */
+int
+page_pdf_click(
+	struct page *page,
+	const struct dom_node *node,
+	const struct page_pointer *pointer,
+	struct wb_buffer *href,
+	int *follow,
+	int *taken)
+{
+	struct dom_document *document;
+	struct wb_buffer url;
+	double x;
+	double y;
+	int across;
+	int along;
+	int started;
+	int error;
+
+	/* Only the box of the pages of a viewer's document. */
+	*taken = 0;
+	document = node->document;
+	if (document == NULL || document->pdf == NULL || document->pdf_box == NULL || node != &document->pdf_box->node)
+		return 0;
+
+	/* A mouse that moved away from where it was pressed did not click. */
+	if (pointer->contact == 0U) {
+		across = abs(pointer->x - page->pointers[0].down_x);
+		along = abs(pointer->y - page->pointers[0].down_y);
+		if (across > PAGE_DRAG_SLOP || along > PAGE_DRAG_SLOP)
+			return 0;
+	}
+
+	/* The viewer carries out a link into the document and hands back the URL of another. */
+	wb_buffer_init(&url);
+	page_pdf_point(page, document, pointer, &x, &y);
+	*taken = pdf_view_click(document->pdf, x, y, &url);
+
+	/* The page follows its own; a frame's viewer points the frame at it, with no referrer. */
+	error = 0;
+	if (url.length != 0 && document == page->document) {
+		error = wb_buffer_append_string(href, wb_buffer_string(&url));
+		if (error == 0)
+			*follow = 1;
+	} else if (url.length != 0) {
+		error = bind_frame_navigate(document->view, bind_window_origin(document->view), NULL, 0, wb_buffer_string(&url), url.length, NULL, NULL, &started);
+	}
+	wb_buffer_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the click was looked at. */
+	return 0;
+}
+
+/*
  * Reports how long until a PDF viewer's zoom has rested.
  */
 int

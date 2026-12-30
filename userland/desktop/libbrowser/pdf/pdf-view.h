@@ -106,6 +106,14 @@ int pdf_view_timeout(const struct page_pdf *first);
 int pdf_view_key(struct page_pdf *pdf, const char *key, unsigned modifiers);
 
 /*
+ * Carries out a click or a tap at a place of the viewer's viewport, in device
+ * pixels, on the box of the pages: a link into the document moves to its
+ * place, and one to an http or https URL puts it in url for the caller to
+ * open.  Returns 1 when a link was there, 0 when none was.
+ */
+int pdf_view_click(struct page_pdf *pdf, double x, double y, struct wb_buffer *url);
+
+/*
  * Whether a viewer's window has a size or scale other than the one its pages
  * were arranged for (a frame's box after its parent's layout): 1 or 0.  The
  * next pdf_view_process arranges them anew.
