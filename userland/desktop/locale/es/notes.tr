@@ -43,24 +43,24 @@ msg	No Recent Notes	No hay notas recientes
 ctx	toolbar	Pen	Pluma
 ctx	toolbar	Brush	Pincel
 ctx	toolbar	Pencil	Lápiz
-ctx	toolbar	Water	Acuarela
-ctx	toolbar	Marker	Marcador
+ctx	toolbar	Water	Acuar.
+ctx	toolbar	Marker	Marc.
 ctx	toolbar	Fill	Relleno
-ctx	toolbar	Eraser	Borrador
-ctx	toolbar	Part Eraser	Borrador parcial
+ctx	toolbar	Eraser	Goma
+ctx	toolbar	Part Eraser	Goma parcial
 ctx	toolbar	Select	Elegir
 ctx	toolbar	Text	Texto
 ctx	toolbar	Finger	Dedo
 ctx	toolbar	Undo	Deshacer
 ctx	toolbar	Redo	Rehacer
-ctx	toolbar	+ Page	+ Página
+ctx	toolbar	+ Page	+ Pág.
 ctx	toolbar	Save	Guardar
 ctx	toolbar	Edit	Editar
 ctx	toolbar	Delete	Borrar
 ctx	toolbar	Reset	Restaurar
 ctx	toolbar	Image	Imagen
 ctx	toolbar	Replace	Cambiar
-ctx	toolbar	Font	Fuente
+ctx	toolbar	Font	Letra
 ctx	toolbar	Sans	Sans
 ctx	toolbar	Mono	Mono
 ctx	toolbar	Japanese	Japonés

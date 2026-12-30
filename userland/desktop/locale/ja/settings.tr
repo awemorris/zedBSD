@@ -2000,8 +2000,8 @@ msg	Your account is locked: it cannot have a security key.	アカウントがロ
 msg	That key is no longer registered.	そのキーはもう登録されていません。
 msg	The security key did not answer.	セキュリティキーが応答しませんでした。
 msg	The security key could not be changed.	セキュリティキーを変更できませんでした。
-msg	Touch your security key, or hold it to the reader.	キーに触れるか、リーダーにかざしてください。
-msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	キーを差し直すか、リーダーにかざし直してください。
+msg	Touch your security key, or hold it to the reader.	セキュリティキーに触れるか、リーダーにかざしてください。
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	キーを抜いて差し直してください (リーダーから離して、もう一度かざしてもかまいません)。
 msg	PIN and touch	PIN とタッチ
 msg	Touch only (no PIN)	タッチだけ (PIN なし)
 msg	No PIN, and no touch to unlock	PIN なし、ロック解除はタッチもなし
