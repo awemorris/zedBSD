@@ -12,7 +12,7 @@
 
 #include "rdp-decoder.h"
 
-#include "userland/desktop/libmedia/vcodec-nal.h"
+#include "userland/desktop/libmedia/video/vcodec-nal.h"
 
 #include <android/log.h>
 #include <media/NdkMediaCodec.h>
