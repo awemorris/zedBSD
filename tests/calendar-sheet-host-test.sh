@@ -30,7 +30,7 @@ K=$U/libkeiland/ui
 L=$U/libkeiland
 C=$U/calendar
 timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-	-I"$WORK/inc" -I. -I$K -I$U/libtruetype \
+	-I"$WORK/inc" -I. -I$K -I$U/libtruetype -idirafter include/libc \
 	tests/calendar-sheet-host-test.c $C/trouble.c $C/sheet.c $C/view.c $C/editor.c $C/ask.c $C/meeting.c $C/meeting-draw.c $C/wish.c $C/store.c $C/model.c $C/core/event.c $C/core/event-ics.c $C/core/folder.c $C/core/alarm.c $C/core/ical.c $C/core/recur.c $C/core/zone.c $C/core/zone-data.c $C/core/windows-zones.c $C/core/compare.c $C/core/item.c $C/core/item-group.c $C/core/record.c $C/date.c $C/event-text.c $C/labels.c $C/scene.c $C/render3d.c \
 	$U/libonline/words.c $U/libonline/detail.c $U/libonline/json.c $U/mediastorage/json.c \
 	$U/panes/panes.c \
@@ -39,7 +39,7 @@ timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-u
 	$L/gesture.c $L/motion.c $L/scroll.c \
 	$U/libtruetype/*.c $U/picture/color-glyph.c \
 	$L/translate.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
-	$U/libpng/read.c -pthread -lm -o "$WORK/calendar-sheet-host-test" || exit 2
+	$U/libpng/read.c src/libc/openbsd-sha2.c -pthread -lm -o "$WORK/calendar-sheet-host-test" || exit 2
 
 F=$U/fonts
 exec timeout 300 "$WORK/calendar-sheet-host-test" $F/mahora/Mahora-Regular.ttf $F/droid-sans-fallback/DroidSansFallbackFull.ttf "$WORK/pic"

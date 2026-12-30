@@ -35,6 +35,24 @@ struct cal_view;
 #define CAL_TROUBLE_DISCARD	8U	/* it can only be discarded */
 #define CAL_TROUBLE_OTHER	9U	/* started over or discarded */
 
+/* The page's widgets (ids above those of the view and the editor). */
+#define CAL_ID_SHEET_BACK	0x90U
+#define CAL_ID_SHEET_PREVIOUS	0x91U
+#define CAL_ID_SHEET_NEXT	0x92U
+#define CAL_ID_SHEET_FIRST	0x93U	/* the choices, from the top */
+#define CAL_ID_SHEET_SECOND	0x94U
+#define CAL_ID_SHEET_DETAILS	0x95U
+#define CAL_ID_SHEET_COPY	0x96U
+#define CAL_ID_SHEET_BAND	0x97U
+#define CAL_ID_SHEET_SCROLL	0x98U
+#define CAL_ID_SHEET_VEIL	0x99U
+#define CAL_ID_SHEET_CANCEL	0x9aU
+
+/* What is asked before a choice is made. */
+#define CAL_SHEET_ASK_NONE	0
+#define CAL_SHEET_ASK_DISCARD	1
+#define CAL_SHEET_ASK_TELL	2
+
 /* The most rows of a change's two sides, and the room of one of their values. */
 #define CAL_TROUBLE_ROWS	6U
 #define CAL_TROUBLE_VALUE	512U
@@ -83,7 +101,7 @@ struct cal_sheet {
 	size_t at;			/* the one shown */
 	int listed;			/* a list has come at least once */
 	int open;
-	int question;			/* 0, or what is being asked first (sheet.c) */
+	int question;			/* CAL_SHEET_ASK_* */
 	int details;			/* the details are shown */
 
 	/* The choice made: taken by the window, then waited for. */

@@ -26,6 +26,7 @@
 #include "date.h"
 #include "scene.h"
 #include "ask.h"
+#include "sheet.h"
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
@@ -438,6 +439,10 @@ struct cal_view {
 	struct cal_choice choices[CAL_CHOICES_MAX];
 	size_t choice_count;
 	unsigned ask;
+
+	/* The changes that could not be made (sheet.c). */
+	struct cal_sheet sheet;
+
 	struct kl_scroll side_scroll;
 	char range_note[256];
 

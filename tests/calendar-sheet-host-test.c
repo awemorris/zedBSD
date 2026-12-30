@@ -17,12 +17,15 @@
  * "calendar-sheet: FAIL (N)".
  */
 
+#include "userland/desktop/libkeiland/ui/ui.c"
+
 #include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/calendar/core/recur.h"
 #include "userland/desktop/calendar/core/zone.h"
 #include "userland/desktop/calendar/trouble.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,6 +108,34 @@ main(void)
 	/* Succeeded: every check held. */
 	printf("calendar-sheet: PASS\n");
 	return 0;
+}
+
+/* The view's log, printed. */
+void
+cal_log(
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	va_start(arguments, format);
+	(void)printf("CALENDAR ");
+	(void)vprintf(format, arguments);
+	(void)printf("\n");
+	va_end(arguments);
+}
+
+/* The appearance asked: dark when DARK is set. */
+unsigned
+kl_appearance_get(
+	const struct kl_appearance *appearance)
+{
+	(void)appearance;
+
+	if (getenv("DARK") != NULL)
+		return KL_APPEARANCE_DARK;
+
+	return KL_APPEARANCE_LIGHT;
 }
 
 /* Prints a check's result and counts a failure. */
