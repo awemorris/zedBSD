@@ -1269,8 +1269,7 @@ record_stop_now(
 	const char *why)
 {
 	printf("KWL RECORD stop why=%s\n", why);
-	if (record_view.state == RECORD_STATE_COUNTING)
-		server->dirty = 1;
+	server->dirty = 1;
 	record_view.state = RECORD_STATE_STOPPING;
 	record_view.stop_pending = 1;
 	record_view.owed = 0;
@@ -1675,8 +1674,7 @@ record_end(
 {
 	unsigned flying;
 
-	if (record_view.state == RECORD_STATE_COUNTING)
-		server->dirty = 1;
+	server->dirty = 1;
 	record_slots_drop();
 	record_reader_close(&record_view.reader);
 	record_reader_start(&record_view.reader);

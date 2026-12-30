@@ -69,8 +69,8 @@
 #define STATUS_SLIDER_KNOB	28
 #define STATUS_TITLE_LINE	36
 
-/* The most rows: the two recordings, Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery, notifications and Settings. */
-#define STATUS_ROWS_MAX		10U
+/* The most rows: the two recordings, Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery, screen recording, notifications and Settings. */
+#define STATUS_ROWS_MAX		11U
 
 /* What a row is. */
 enum status_row_kind {
@@ -83,7 +83,8 @@ enum status_row_kind {
 	STATUS_ROW_NOTIFICATIONS,
 	STATUS_ROW_SETTINGS,
 	STATUS_ROW_MICROPHONE,
-	STATUS_ROW_RECORDED
+	STATUS_ROW_RECORDED,
+	STATUS_ROW_RECORD
 };
 
 /*
@@ -649,6 +650,7 @@ status_layout(
 		status_add_row(STATUS_ROW_INPUT, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 4U) != 0U)
 		status_add_row(STATUS_ROW_BATTERY, &top, STATUS_BATTERY_HEIGHT);
+	status_add_row(STATUS_ROW_RECORD, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_NOTIFICATIONS, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_SETTINGS, &top, STATUS_ROW_HEIGHT);
 	status_view.height = top - STATUS_GAP + STATUS_PADDING - status_view.y;
@@ -804,8 +806,9 @@ status_row_at(
  * Acts on a press on a row: a switch turns its radio on or off, the rest of
  * Wi-Fi's or Bluetooth's row opens its menu (the panel closes), the mute
  * button switches mute, the slider sets the volume and starts a drag, the
- * input method's row asks for the next language, and the notifications' row
- * opens their log.
+ * input method's row asks for the next language, the screen recording's row
+ * opens its panel or ends the recording, and the notifications' row opens
+ * their log.
  */
 static void
 status_act(
@@ -900,6 +903,14 @@ status_act(
 		status_close(server, "item");
 		printf("KWL STATUS act name=battery-more\n");
 		kwl_power_menu_open(server, status_view.output);
+		break;
+	case STATUS_ROW_RECORD:
+		/* The screen recording: its panel, or the end of the one that runs; nothing while a file is saved. */
+		if (kwl_record_phase() == KWL_RECORD_SAVING)
+			break;
+		status_close(server, "item");
+		printf("KWL STATUS act name=record\n");
+		kwl_record_toggle(server, "status");
 		break;
 	case STATUS_ROW_NOTIFICATIONS:
 		/* The log of the notifications, which the keyboard opens with Super+N. */
@@ -1040,7 +1051,7 @@ static void
 status_log_layout(
 	void)
 {
-	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "notifications", "settings", "microphone", "recorded" };
+	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "notifications", "settings", "microphone", "recorded", "record" };
 	const struct status_row *row;
 	unsigned index;
 	int32_t x;
@@ -1159,6 +1170,21 @@ status_draw_row(
 	case STATUS_ROW_RECORDED:
 		/* The sound being played is recorded; the row only says so, with the room the long line needs. */
 		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The sound of this device is being recorded"), row->width - 20, dark);
+		break;
+	case STATUS_ROW_RECORD:
+		/* The screen recording: what a press does, or that the file is being saved. */
+		switch (kwl_record_phase()) {
+		case KWL_RECORD_IDLE:
+			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Screen Recording"), row->width - 48, dark);
+			glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+			break;
+		case KWL_RECORD_SAVING:
+			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Saving the recording…"), row->width - 20, soft);
+			break;
+		default:
+			glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Stop Recording"), row->width - 20, dark);
+			break;
+		}
 		break;
 	default:
 		break;
