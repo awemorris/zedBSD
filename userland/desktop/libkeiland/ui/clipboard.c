@@ -2514,8 +2514,9 @@ clipboard_icon_draw(
 				pixel |= (uint32_t)value << (24U - channel * 8U);
 			}
 
-			/* The edge: a faint black laid over the outermost pixels. */
-			if (x == 0 || y == 0 || x == width - 1 || y == height - 1)
+			/* The edge: a faint black laid over the outermost pixels, except clear ones (a cut-out has no frame). */
+			if ((pixel >> 24) != 0U &&
+			    (x == 0 || y == 0 || x == width - 1 || y == height - 1))
 				pixel = clipboard_icon_edge(pixel);
 
 			/* The distance into a corner's square, from its outer edges. */
