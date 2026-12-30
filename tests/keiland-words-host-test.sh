@@ -55,7 +55,7 @@ compile ui "$UI_FLAGS" \
 	"$K/text-bar.c" "$K/text-select.c" "$K/ui.c" "$K/widgets.c" \
 	"$K/field.c" "$K/text-area.c" "$K/list.c" "$K/cards.c" "$K/views.c"
 compile kl "$UI_FLAGS" \
-	"$L/recent.c" "$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/translate.c" "$L/platform/thread-posix.c" \
+	"$L/recent.c" "$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/scroll-pad.c" "$L/translate.c" "$L/platform/thread-posix.c" \
 	"$U/picture/color-glyph.c" \
 	userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	"$U/libpng/read.c"

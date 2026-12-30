@@ -58,7 +58,7 @@ compile ui "$UI_FLAGS" \
 	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \
 	$K/text-touch.c $K/text-bar.c $K/text-select.c $K/ui.c $K/widgets.c $K/field.c $K/text-area.c $K/list.c $K/cards.c
 compile kl "$UI_FLAGS" \
-	$L/gesture.c $L/motion.c $L/scroll.c $L/translate.c $L/settings-cache.c $L/settings-app.c \
+	$L/gesture.c $L/motion.c $L/scroll.c $L/scroll-pad.c $L/translate.c $L/settings-cache.c $L/settings-app.c \
 	$U/settings-keys/settings-keys.c $U/picture/color-glyph.c $U/picture/png-write.c \
 	userland/base/libz/deflate.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	$U/libpng/read.c
