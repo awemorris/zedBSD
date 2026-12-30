@@ -87,6 +87,7 @@ enum style_family {
 	STYLE_FAMILY_INSET,
 	STYLE_FAMILY_OUTLINE,
 	STYLE_FAMILY_OVERFLOW,
+	STYLE_FAMILY_OVERSCROLL,
 	STYLE_FAMILY_GAP,
 	STYLE_FAMILY_FLEX,
 	STYLE_FAMILY_DECORATION,
@@ -325,6 +326,7 @@ static int style_canonical_grid_placement(struct vm_realm *realm, const struct v
 static int style_canonical_flex(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_wide_keyword(const struct vm_string *value);
 static int style_canonical_overflow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_gutter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_comments(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_space(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_substitutes(const struct wb_units *source);
@@ -3620,6 +3622,7 @@ style_canonical_value(
 {
 	static int (*const steps[])(struct vm_realm *, const struct vm_string *, struct vm_string *, struct vm_string **) = {
 		style_canonical_overflow,
+		style_canonical_gutter,
 		style_canonical_display,
 		style_canonical_decoration_line,
 		style_canonical_scroll_snap,
@@ -4171,6 +4174,51 @@ style_canonical_flex(
 	for (index = 0; index < 3U; index++)
 		wb_units_release(&parts[index]);
 	return status;
+}
+
+/* Writes scrollbar-gutter's two words in their order, stable then both-edges. */
+static int
+style_canonical_gutter(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const char ordered[] = "stable both-edges";
+	uint16_t units[sizeof(ordered) - 1U];
+	struct wb_units source;
+	size_t index;
+	int reversed;
+	int status;
+
+	/* Only scrollbar-gutter. */
+	*out = value;
+	if (!vm_string_equal_ascii(name, "scrollbar-gutter"))
+		return 0;
+
+	/* Its two words in either order (any other value stays as written). */
+	wb_units_init(&source);
+	status = vm_string_append_units(value, &source);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+	reversed = style_units_is(source.data, source.length, "both-edges stable");
+	if (!reversed)
+		reversed = style_units_is(source.data, source.length, ordered);
+	wb_units_release(&source);
+	if (!reversed)
+		return 0;
+
+	/* The ordered spelling. */
+	for (index = 0; index < sizeof(ordered) - 1U; index++)
+		units[index] = (unsigned char)ordered[index];
+	*out = vm_string_fixed_units(realm->heap, units, sizeof(ordered) - 1U);
+	if (*out == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the words are in order. */
+	return 0;
 }
 
 /* Puts overflow in its canonical form: one keyword when the two are the same. */
@@ -4983,6 +5031,7 @@ static const struct style_expansion style_expansions[] = {
 	{ "border-inline-color", 19, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-inline-start-color"), STYLE_LONGHAND("border-inline-end-color") } },
 	{ "border-block-color", 18, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-block-start-color"), STYLE_LONGHAND("border-block-end-color") } },
 	{ "overflow", 8, STYLE_KIND_TWO, STYLE_FAMILY_OVERFLOW, 2, { STYLE_LONGHAND("overflow-x"), STYLE_LONGHAND("overflow-y") } },
+	{ "overscroll-behavior", 19, STYLE_KIND_TWO, STYLE_FAMILY_OVERSCROLL, 2, { STYLE_LONGHAND("overscroll-behavior-x"), STYLE_LONGHAND("overscroll-behavior-y") } },
 	{ "gap", 3, STYLE_KIND_TWO, STYLE_FAMILY_GAP, 2, { STYLE_LONGHAND("row-gap"), STYLE_LONGHAND("column-gap") } },
 	{ "grid", 4, STYLE_KIND_GRID, STYLE_FAMILY_GRID, 6, {
 	    STYLE_LONGHAND("grid-template-rows"), STYLE_LONGHAND("grid-template-columns"), STYLE_LONGHAND("grid-template-areas"),
@@ -5195,6 +5244,8 @@ style_name_family(
 			return STYLE_FAMILY_OFFSET;
 		if (STYLE_BYTES_START(bytes, length, "outline-"))
 			return STYLE_FAMILY_OUTLINE;
+		if (STYLE_BYTES_START(bytes, length, "overscroll-behavior-"))
+			return STYLE_FAMILY_OVERSCROLL;
 		return STYLE_BYTES_START(bytes, length, "overflow-") ? STYLE_FAMILY_OVERFLOW : STYLE_FAMILY_NONE;
 	case 'p':
 		if (STYLE_BYTES_START(bytes, length, "padding-"))
