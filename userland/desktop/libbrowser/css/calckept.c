@@ -158,7 +158,7 @@ css_calc_keep(
 	/* Refuses what no calculation is made of. */
 	if (calc->count < 1 || calc->count > CSS_CALC_ARGUMENTS)
 		return 0;
-	if (calc->operation < CSS_CALC_KEPT_SUM || calc->operation > CSS_CALC_KEPT_REM)
+	if (calc->operation < CSS_CALC_KEPT_SUM || calc->operation > CSS_CALC_KEPT_HYPOT)
 		return 0;
 	if (calc->operation == CSS_CALC_KEPT_MIX && calc->count != 2)
 		return 0;
@@ -777,6 +777,10 @@ calc_kept_raw(
 			least = values[2];
 		if (least < values[0])
 			least = values[0];
+	} else if (calc->operation == CSS_CALC_KEPT_HYPOT) {
+		least = fabsf(values[0]);
+		for (index = 1; index < calc->count; index++)
+			least = hypotf(least, values[index]);
 	} else {
 		least = values[0];
 		for (index = 1; index < calc->count; index++) {

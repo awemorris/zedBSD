@@ -8828,6 +8828,8 @@ computed_calc_function(
 		open = "mod(";
 	if (calc->operation == CSS_CALC_KEPT_REM)
 		open = "rem(";
+	if (calc->operation == CSS_CALC_KEPT_HYPOT)
+		open = calc->count == 1 ? "abs(" : "hypot(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);

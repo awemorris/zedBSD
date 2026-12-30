@@ -18790,6 +18790,10 @@ cascade_calc(
 		least = (float)css_math_round(calc->round_strategy, values[0], values[1]);
 	} else if (calc->operation == CSS_CALC_MOD || calc->operation == CSS_CALC_REM) {
 		least = (float)css_math_modulo(calc->operation == CSS_CALC_MOD, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_HYPOT) {
+		least = fabsf(values[0]);
+		for (index = 1; index < calc->count; index++)
+			least = hypotf(least, values[index]);
 	} else if (calc->operation == CSS_CALC_CLAMP) {
 		least = values[1];
 
@@ -19000,6 +19004,8 @@ cascade_calc_keep(
 		kept.operation = CSS_CALC_KEPT_MOD;
 	if (calc->operation == CSS_CALC_REM)
 		kept.operation = CSS_CALC_KEPT_REM;
+	if (calc->operation == CSS_CALC_HYPOT)
+		kept.operation = CSS_CALC_KEPT_HYPOT;
 	kept.count = (int)calc->count;
 	kept.nonnegative = nonnegative;
 	if (calc->operation == CSS_CALC_ROUND)

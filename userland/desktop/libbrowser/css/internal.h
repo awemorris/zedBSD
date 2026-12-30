@@ -187,7 +187,9 @@ enum css_calc_operation {
 	CSS_CALC_CLAMP,
 	CSS_CALC_ROUND,
 	CSS_CALC_MOD,
-	CSS_CALC_REM
+	CSS_CALC_REM,
+	/* The square root of the sum of the squares of the arguments; one argument's is its size (abs() too). */
+	CSS_CALC_HYPOT
 };
 
 /* The kinds of declared value. */

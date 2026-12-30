@@ -43,6 +43,9 @@
 #define VALUES_NEST_MAX		128U
 #define VALUES_MATH_NEST_MAX	100U
 
+/* The most arguments of a math function that is evaluated at once. */
+#define VALUES_FIXED_ARGUMENTS	32U
+
 /* The greatest angle in degrees, or percentage, css_parse_angle_component gives. */
 #define VALUES_ANGLE_MAX	33554432.0
 
@@ -2219,6 +2222,8 @@ static int values_columns(struct css_parse *parse, const struct css_token *token
 static int values_webkit_column_break(int property, int inside, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_calc(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_calc_arguments(struct wb_arena *arena, const struct css_token *tokens, size_t count, int operation, struct css_calc *calc);
+static int values_calc_arguments_fold(struct wb_arena *arena, int operation, struct css_calc_sum *sums, int *numbers, size_t *non_none);
+static int values_calc_abs_alone(const struct css_token *name, const struct css_token *tokens, size_t count);
 static int values_calc_sum(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_product(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
@@ -17827,7 +17832,40 @@ values_calc_operation(
 		return CSS_CALC_MOD;
 	if (css_ident_equal(token, "rem"))
 		return CSS_CALC_REM;
+	if (css_ident_equal(token, "hypot") || css_ident_equal(token, "abs"))
+		return CSS_CALC_HYPOT;
 	return -1;
+}
+
+/* Tells whether a math function of one argument is given no more: abs() (its argument has no comma outside parentheses). */
+static int
+values_calc_abs_alone(
+	const struct css_token *name,
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t depth;
+	int is_abs;
+
+	/* Only abs() takes one argument alone of the functions read this way. */
+	is_abs = css_ident_equal(name, "abs");
+	if (!is_abs)
+		return 1;
+
+	/* A comma of its own. */
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && depth > 0U)
+			depth--;
+		else if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0U)
+			return 0;
+	}
+
+	/* Succeeded: one argument. */
+	return 1;
 }
 
 /* Reads a bare none argument for clamp(), advancing *index when matched. */
@@ -17851,7 +17889,7 @@ values_argument_none(
 }
 
 /*
- * Parses calc(), min(), max(), clamp(), round(), mod() or rem() (the whole value)
+ * Parses calc(), min(), max(), clamp(), round(), mod(), rem(), hypot() or abs() (the whole value)
  * into a calculation in the parse's arena: a length whose unit is CSS_DUNIT_CALC,
  * or for number properties a plain number.
  */
@@ -17889,6 +17927,8 @@ values_calc(
 	}
 
 	/* The arguments, as sums. */
+	if (!values_calc_abs_alone(&tokens[0], tokens + 1, count - 2U))
+		return EINVAL;
 	memset(&calc, 0, sizeof(calc));
 	error = values_calc_arguments(parse->arena, tokens + 1, count - 2U, operation, &calc);
 	if (error != 0)
@@ -17952,8 +17992,8 @@ values_calc(
 
 /*
  * Reads a calculation's arguments (the tokens inside its parentheses):
- * one sum for calc(), one to three separated by commas for min() and
- * max(), three for clamp() (with optional none bounds), and two for
+ * one sum for calc(), one or more separated by commas for min(), max()
+ * and hypot(), three for clamp() (with optional none bounds), and two for
  * mod(), rem() or round() (with an optional leading rounding strategy).
  * A calculation of plain numbers leaves count zero with the number in
  * the first sum's px.
@@ -18000,9 +18040,15 @@ values_calc_arguments(
 	numbers = 0;
 	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
-		/* Too many arguments spoil the calculation. */
-		if (made >= CSS_CALC_ARGUMENTS)
-			return EINVAL;
+		/* Past the arguments one calculation holds, those of min(), max() and hypot() become one of them; others are refused. */
+		if (made >= CSS_CALC_ARGUMENTS) {
+			if (operation != CSS_CALC_MIN && operation != CSS_CALC_MAX && operation != CSS_CALC_HYPOT)
+				return EINVAL;
+			error = values_calc_arguments_fold(arena, operation, calc->sums, &numbers, &non_none);
+			if (error != 0)
+				return error;
+			made = 1;
+		}
 
 		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
 		if (operation == CSS_CALC_CLAMP && (made == 0U || made == 2U) &&
@@ -18091,6 +18137,10 @@ values_calc_arguments(
 				    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
 					calc->sums[0].px = calc->sums[each].px;
 			}
+		} else if (operation == CSS_CALC_HYPOT) {
+			calc->sums[0].px = fabsf(calc->sums[0].px);
+			for (each = 1; each < made; each++)
+				calc->sums[0].px = hypotf(calc->sums[0].px, calc->sums[each].px);
 		} else if (operation == CSS_CALC_CLAMP) {
 			if (is_none[0] && is_none[2])
 				calc->sums[0].px = calc->sums[1].px;
@@ -18125,6 +18175,66 @@ values_calc_arguments(
 	}
 
 	/* Succeeded: the arguments are read. */
+	return 0;
+}
+
+/*
+ * Makes the arguments one calculation holds into one, so that min(), max()
+ * and hypot() go on: numbers into the number they give, lengths into a
+ * calculation of the same operation nested in the first.
+ */
+static int
+values_calc_arguments_fold(
+	struct wb_arena *arena,
+	int operation,
+	struct css_calc_sum *sums,
+	int *numbers,
+	size_t *non_none)
+{
+	struct css_calc *nested;
+	size_t index;
+	float result;
+	int any_nan;
+
+	/* Numbers and lengths cannot mix. */
+	if (*numbers != 0 && *numbers != (int)*non_none)
+		return EINVAL;
+
+	/* Numbers give one number. */
+	if (*numbers != 0) {
+		result = sums[0].px;
+		if (operation == CSS_CALC_HYPOT)
+			result = fabsf(result);
+		any_nan = isnan(sums[0].px);
+		for (index = 1; index < CSS_CALC_ARGUMENTS; index++) {
+			if (isnan(sums[index].px))
+				any_nan = 1;
+			if (operation == CSS_CALC_HYPOT)
+				result = hypotf(result, sums[index].px);
+			else if ((operation == CSS_CALC_MIN && sums[index].px < result) ||
+			    (operation == CSS_CALC_MAX && sums[index].px > result))
+				result = sums[index].px;
+		}
+		memset(&sums[0], 0, sizeof(sums[0]));
+		sums[0].px = any_nan ? NAN : result;
+		*numbers = 1;
+		*non_none = 1;
+		return 0;
+	}
+
+	/* Lengths go into a calculation nested in the first. */
+	nested = wb_arena_zalloc(arena, sizeof(*nested));
+	if (nested == NULL)
+		return ENOMEM;
+	nested->operation = operation;
+	nested->count = CSS_CALC_ARGUMENTS;
+	memcpy(nested->sums, sums, sizeof(nested->sums));
+	memset(&sums[0], 0, sizeof(sums[0]));
+	sums[0].nested = nested;
+	sums[0].nested_factor = 1.0f;
+	*non_none = 1;
+
+	/* Succeeded: one argument stands for those before. */
 	return 0;
 }
 
@@ -18349,7 +18459,7 @@ values_calc_value(
 		return 0;
 	}
 
-	/* A min(), max(), clamp(), round(), mod() or rem() inside the sum: its arguments, kept in the arena, times one. */
+	/* A min(), max(), clamp(), round(), mod(), rem(), hypot() or abs() inside the sum: its arguments, kept in the arena, times one. */
 	operation = values_calc_operation(token);
 	if (operation > CSS_CALC_SUM) {
 		used = values_function_length(tokens + *index, count - *index);
@@ -18362,6 +18472,8 @@ values_calc_value(
 			return ENOMEM;
 
 		/* Parses the complete child before publishing its arena pointer. */
+		if (!values_calc_abs_alone(token, tokens + *index + 1U, used - 2U))
+			return EINVAL;
 		error = values_calc_arguments(arena, tokens + *index + 1U, used - 2U, operation, nested);
 		if (error != 0)
 			return error;
@@ -18859,11 +18971,11 @@ values_fixed_arguments(
 	int operation,
 	struct values_fixed *out)
 {
-	struct values_fixed argument[CSS_CALC_ARGUMENTS];
+	struct values_fixed argument[VALUES_FIXED_ARGUMENTS];
 	size_t index;
 	size_t made;
 	size_t each;
-	int is_none[CSS_CALC_ARGUMENTS];
+	int is_none[VALUES_FIXED_ARGUMENTS];
 	int have_type;
 	int first_type;
 	double result;
@@ -18876,7 +18988,7 @@ values_fixed_arguments(
 	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
 		/* Too many arguments spoil the calculation. */
-		if (made >= CSS_CALC_ARGUMENTS)
+		if (made >= VALUES_FIXED_ARGUMENTS)
 			return EINVAL;
 
 		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
@@ -19273,7 +19385,7 @@ values_resolution_token(
 /* The math functions other than calc(), min(), max() and clamp(). */
 static const char *const values_math_names[] = {
 	"round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
-	"hypot", "log", "exp", NULL
+	"hypot", "log", "exp", "progress", NULL
 };
 
 /* Tells whether a token is the name of round(), mod(), sin() or another math function past calc()'s four. */
@@ -19467,7 +19579,7 @@ values_fixed_math_arguments(
 	/* The arguments, separated by commas. */
 	*made = 0;
 	for (;;) {
-		if (*made >= CSS_CALC_ARGUMENTS)
+		if (*made >= VALUES_FIXED_ARGUMENTS)
 			return EINVAL;
 		if (values_fixed_sum(tokens, end, &index, &argument[*made]) != 0)
 			return EINVAL;
@@ -19632,8 +19744,8 @@ values_fixed_exponential(
 }
 
 /*
- * Evaluates round(), mod(), rem(), abs(), sign(), the trigonometric functions, pow(), sqrt(), hypot(), log() or
- * exp() (from its name to its closing parenthesis).
+ * Evaluates round(), mod(), rem(), abs(), sign(), the trigonometric functions, pow(), sqrt(), hypot(), log(),
+ * exp() or progress() (from its name to its closing parenthesis).
  */
 static int
 values_fixed_math(
@@ -19641,7 +19753,7 @@ values_fixed_math(
 	size_t count,
 	struct values_fixed *out)
 {
-	struct values_fixed argument[CSS_CALC_ARGUMENTS];
+	struct values_fixed argument[VALUES_FIXED_ARGUMENTS];
 	const struct css_token *name;
 	size_t made;
 	int strategy;
@@ -19665,6 +19777,15 @@ values_fixed_math(
 		return values_fixed_modulo(name, argument, made, out);
 	if (css_ident_equal(name, "abs") || css_ident_equal(name, "sign") || css_ident_equal(name, "hypot"))
 		return values_fixed_magnitude(name, argument, made, out);
+
+	/* progress(): how far of the way from the second to the third the first is, three values of one type. */
+	if (css_ident_equal(name, "progress")) {
+		if (made != 3U || argument[1].type != argument[0].type || argument[2].type != argument[0].type)
+			return EINVAL;
+		out->type = VALUES_FIXED_NUMBER;
+		out->value = (argument[0].value - argument[1].value) / (argument[2].value - argument[1].value);
+		return 0;
+	}
 	if (css_ident_equal(name, "sin") || css_ident_equal(name, "cos") || css_ident_equal(name, "tan") ||
 	    css_ident_equal(name, "asin") || css_ident_equal(name, "acos") || css_ident_equal(name, "atan") ||
 	    css_ident_equal(name, "atan2"))
@@ -27865,6 +27986,10 @@ values_computed_pick(
 		if (calc->count != 2U)
 			return 0;
 		result = css_math_modulo(calc->operation == CSS_CALC_MOD, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_HYPOT) {
+		result = fabs(values[0]);
+		for (index = 1; index < calc->count; index++)
+			result = hypot(result, values[index]);
 	}
 	*px = result;
 	return 1;
