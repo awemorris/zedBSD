@@ -108,7 +108,7 @@ _Static_assert((unsigned)TEXT_PATHS <= FONT_FILES, "every default path has a pla
  */
 struct text_glyph_entry {
 	uint64_t key;
-	uint64_t look;
+	struct text_look look;
 	unsigned stroke;
 	struct text_glyph glyph;
 	uint8_t *pixels;
@@ -232,9 +232,9 @@ static const char *font_default_name(int path);
 static unsigned font_script_find(struct text_system *system, enum truetype_script script, uint32_t code_point, int *face_index);
 static void font_script_open(struct text_system *system, enum truetype_script script);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
-static uint64_t font_look(const struct text_font *font);
-static size_t font_hash(const struct text_system *system, uint64_t key, uint64_t look);
-static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key, uint64_t look);
+static struct text_look font_look(const struct text_font *font);
+static size_t font_hash(const struct text_system *system, uint64_t key, struct text_look look);
+static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key, struct text_look look);
 static int font_slants(const struct text_system *system, const struct text_font *font, int face);
 static int font_set_slant(struct text_face *face, int slant);
 static int font_grow(struct text_system *system);
@@ -263,7 +263,6 @@ static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
-static const unsigned char *font_table_sized(const struct wb_buffer *data, const char *tag, size_t min_length, size_t *table_length);
 static int font_base_read_u16(const unsigned char *bytes, size_t length, size_t offset, unsigned *value);
 static int font_base_coord(const unsigned char *values, size_t values_len, size_t coord_count, int index, int *coordinate);
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
@@ -292,7 +291,7 @@ static const struct font_space *font_space_of(uint32_t code_point);
 static void font_lock(struct text_system *system);
 static void font_unlock(struct text_system *system);
 static int font_glyph_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
-static size_t font_l1_index(uint64_t key, uint64_t look);
+static size_t font_l1_index(uint64_t key, struct text_look look);
 static void font_measure_aspects(struct text_face *face);
 static int font_outline_top(const struct truetype_face *face, uint32_t code_point, float *top);
 static int font_advance_share(const struct truetype_face *face, uint32_t code_point, unsigned units_per_em, float *share);
@@ -515,6 +514,9 @@ text_select_font(
 	/* The glyphs' ink, not an outline (a text stroke sets its own), and upright (an italic style sets its own). */
 	font->stroke = 0;
 	font->slant = 0;
+
+	/* The colour of a colour face's layers is decided where the text is drawn. */
+	font->ink = 0U;
 
 	/* Page text applies letter-spacing separately; control paths set their own. */
 	font->letter = 0;
@@ -1056,6 +1058,9 @@ font_open_slot(
 		face->face = NULL;
 		return error;
 	}
+
+	/* Reads the colour layers before any other thread sees the face. */
+	text_layers_read(&bytes->data, &face->layers);
 
 	/* Publishes it. */
 	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
@@ -2310,6 +2315,7 @@ text_system_use_face(
 	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	slot->bytes = bytes;
 	slot->adjust = *adjust;
+	text_layers_read(&bytes->data, &slot->layers);
 	slot->open = 1;
 
 	/* Succeeded: the face is the other system's, its glyphs drawn anew. */
@@ -2429,9 +2435,11 @@ text_glyph_l1_enter(
 static size_t
 font_l1_index(
 	uint64_t key,
-	uint64_t look)
+	struct text_look look)
 {
-	key += look * 0xff51afd7ed558ccdULL;
+	/* The key's bits mixed with the look's (no colour adds nothing). */
+	key += look.outline * 0xff51afd7ed558ccdULL;
+	key += (uint64_t)look.ink * 0x9e3779b1ULL;
 	return (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 32) & (TEXT_GLYPH_L1_SLOTS - 1U);
 }
 
@@ -2742,7 +2750,7 @@ text_font_baselines(
 
 	/* Reads unitsPerEm from head and the bounded BASE table. */
 	head = font_table(&face->bytes->data, "head", 44U);
-	base = font_table_sized(&face->bytes->data, "BASE", 8U, &base_len);
+	base = text_font_table(&face->bytes->data, "BASE", 8U, &base_len);
 	if (head == NULL || base == NULL)
 		return ENOENT;
 	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
@@ -3024,7 +3032,7 @@ text_glyph(
 	struct text_font probe;
 	uint64_t generation;
 	uint64_t key;
-	uint64_t look;
+	struct text_look look;
 	float ratio;
 	int error;
 
@@ -3066,7 +3074,7 @@ text_glyph(
 			l1->generation = generation;
 		}
 		place = &l1->slots[font_l1_index(key, look)];
-		if (place->used && place->key == key && place->look == look &&
+		if (place->used && place->key == key && place->look.outline == look.outline && place->look.ink == look.ink &&
 		    (!with_bitmap || place->glyph.bitmap != NULL || place->glyph.width <= 0 || place->glyph.height <= 0)) {
 			*glyph = place->glyph;
 			return 0;
@@ -3102,7 +3110,7 @@ font_glyph_find(
 	struct text_glyph_entry **slot;
 	struct text_glyph_entry *entry;
 	uint64_t key;
-	uint64_t look;
+	struct text_look look;
 	int error;
 
 	/* Grows the cache before publishing an entry that would exceed its load bound. */
@@ -3170,7 +3178,7 @@ text_glyph_cached(
 	struct text_font probe;
 	uint64_t key;
 	size_t slot;
-	uint64_t look;
+	struct text_look look;
 	unsigned index;
 
 	/* A zero size, and an adjustment to nothing, have none. */
@@ -3195,7 +3203,7 @@ text_glyph_cached(
 	slot = font_hash(system, key, look);
 	while (system->cache[slot] != NULL) {
 		entry = system->cache[slot];
-		if (entry->key == key && entry->look == look) {
+		if (entry->key == key && entry->look.outline == look.outline && entry->look.ink == look.ink) {
 			index = entry->glyph.index;
 			if (entry->glyph.face != font->face)
 				index = 0;
@@ -3258,19 +3266,25 @@ font_key(
 	return key;
 }
 
-/* What a font's glyphs look like past their key: their outline's width, a bit when they lean, and their size adjustment. */
-static uint64_t
+/*
+ * What a font's glyphs look like past their key: their outline's width, a bit when they lean, their size adjustment,
+ * and the text's colour the layers of a colour face take.
+ */
+static struct text_look
 font_look(
 	const struct text_font *font)
 {
-	uint64_t look;
+	struct text_look look;
 	float fixed;
 	uint32_t ratio;
 
+	/* The colour the text is drawn in. */
+	look.ink = font->ink;
+
 	/* The width leaves the highest bit of its half free. */
-	look = font->stroke & ~FONT_LOOK_SLANT;
+	look.outline = font->stroke & ~FONT_LOOK_SLANT;
 	if (font->slant != 0)
-		look |= FONT_LOOK_SLANT;
+		look.outline |= FONT_LOOK_SLANT;
 
 	/* Without an adjustment the upper half is nothing. */
 	if (font->font_adjust_metric == TEXT_FONT_ADJUST_NONE)
@@ -3281,8 +3295,8 @@ font_look(
 	ratio = FONT_LOOK_ADJUST_MAX;
 	if (fixed < (float)FONT_LOOK_ADJUST_MAX)
 		ratio = (uint32_t)fixed;
-	look |= (uint64_t)ratio << FONT_LOOK_ADJUST_SHIFT;
-	look |= (uint64_t)font->font_adjust_metric << FONT_LOOK_METRIC_SHIFT;
+	look.outline |= (uint64_t)ratio << FONT_LOOK_ADJUST_SHIFT;
+	look.outline |= (uint64_t)font->font_adjust_metric << FONT_LOOK_METRIC_SHIFT;
 
 	/* Succeeded: the look. */
 	return look;
@@ -3331,10 +3345,11 @@ static size_t
 font_hash(
 	const struct text_system *system,
 	uint64_t key,
-	uint64_t look)
+	struct text_look look)
 {
-	/* The key's bits mixed with the look's. */
-	key += look * 0xff51afd7ed558ccdULL;
+	/* The key's bits mixed with the look's (no colour adds nothing). */
+	key += look.outline * 0xff51afd7ed558ccdULL;
+	key += (uint64_t)look.ink * 0x9e3779b1ULL;
 	return (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 20) & (system->cache_capacity - 1U);
 }
 
@@ -3343,14 +3358,16 @@ static struct text_glyph_entry **
 font_slot(
 	struct text_system *system,
 	uint64_t key,
-	uint64_t look)
+	struct text_look look)
 {
+	const struct text_glyph_entry *held;
 	size_t slot;
 
 	/* Probes linearly from the key's hash. */
 	slot = font_hash(system, key, look);
 	while (system->cache[slot] != NULL) {
-		if (system->cache[slot]->key == key && system->cache[slot]->look == look)
+		held = system->cache[slot];
+		if (held->key == key && held->look.outline == look.outline && held->look.ink == look.ink)
 			return &system->cache[slot];
 
 		/* The next slot of the probe. */
@@ -4819,7 +4836,7 @@ font_table(
 	const char *tag,
 	size_t length)
 {
-	return font_table_sized(data, tag, length, NULL);
+	return text_font_table(data, tag, length, NULL);
 }
 
 /*
@@ -4827,8 +4844,8 @@ font_table(
  * within the file buffer; NULL when absent, shorter than min_length, or
  * outside the buffer.
  */
-static const unsigned char *
-font_table_sized(
+const unsigned char *
+text_font_table(
 	const struct wb_buffer *data,
 	const char *tag,
 	size_t min_length,

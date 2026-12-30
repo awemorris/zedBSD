@@ -406,6 +406,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/linebreak-table.c \
 	$(LIBBROWSER_DIR)/text/kern.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
+	$(LIBBROWSER_DIR)/text/layers.c \
 	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/shape.c \
 	$(LIBBROWSER_DIR)/text/arabic.c \
