@@ -6690,7 +6690,9 @@ list_block_marker(
 		walk->error = error;
 		return;
 	}
-	gap = layout_glyph_advance(walk->text, box, &font, 0x20U, &glyph);
+	gap = 0;
+	if (!box->marker_tight)
+		gap = layout_glyph_advance(walk->text, box, &font, 0x20U, &glyph);
 
 	/* Reads the font metrics for the marker fragment and empty-item fallback. */
 	error = text_font_metrics(walk->text, &font, &metrics);

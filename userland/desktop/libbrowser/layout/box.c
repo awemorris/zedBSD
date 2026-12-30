@@ -64,6 +64,21 @@ struct box_static_walk {
 	size_t line;
 };
 
+/* The kana in their two orders, as offsets from U+3000; a katakana is 0x60 past its hiragana. */
+static const uint8_t box_kana[48] = {
+	0x42U, 0x44U, 0x46U, 0x48U, 0x4aU, 0x4bU, 0x4dU, 0x4fU, 0x51U, 0x53U, 0x55U, 0x57U, 0x59U, 0x5bU, 0x5dU, 0x5fU,
+	0x61U, 0x64U, 0x66U, 0x68U, 0x6aU, 0x6bU, 0x6cU, 0x6dU, 0x6eU, 0x6fU, 0x72U, 0x75U, 0x78U, 0x7bU, 0x7eU, 0x7fU,
+	0x80U, 0x81U, 0x82U, 0x84U, 0x86U, 0x88U, 0x89U, 0x8aU, 0x8bU, 0x8cU, 0x8dU, 0x8fU, 0x90U, 0x91U, 0x92U, 0x93U
+};
+static const uint8_t box_iroha[47] = {
+	0x44U, 0x8dU, 0x6fU, 0x6bU, 0x7bU, 0x78U, 0x68U, 0x61U, 0x8aU, 0x6cU, 0x8bU, 0x92U, 0x8fU, 0x4bU, 0x88U, 0x5fU,
+	0x8cU, 0x5dU, 0x64U, 0x6dU, 0x6aU, 0x89U, 0x80U, 0x46U, 0x90U, 0x6eU, 0x4aU, 0x4fU, 0x84U, 0x7eU, 0x51U, 0x75U,
+	0x53U, 0x48U, 0x66U, 0x42U, 0x55U, 0x4dU, 0x86U, 0x81U, 0x7fU, 0x57U, 0x91U, 0x72U, 0x82U, 0x5bU, 0x59U
+};
+
+/* The ten digits as ideographs, for cjk-decimal. */
+static const uint16_t box_ideograph_digits[10] = { 0x3007U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU };
+
 static void layout_measure_font(struct text_system *text, uint32_t scope, const struct css_zero_font *font, struct text_font *picked);
 static int box_clips_table_whole(const struct layout_box *box);
 static const struct layout_box *box_first_body(const struct layout_box *box);
@@ -137,10 +152,11 @@ static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struc
 static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
 static int box_build_transition(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *root);
 static void box_anonymous_style(const struct css_style *parent, struct css_style *style);
-static void box_marker(struct layout_tree *tree, struct layout_box *box, int number);
+static int box_marker(struct layout_tree *tree, struct layout_box *box, int number);
 static int box_marker_picture(struct layout_tree *tree, const struct layout_box *item, const struct img_bitmap **image, const struct css_gradient **gradient, layout_unit *width, layout_unit *height);
 static int box_inline_marker_picture(struct layout_tree *tree, struct layout_box *box);
-static size_t box_marker_text(const struct layout_box *item, int number, uint16_t *marker);
+static int box_marker_text(const struct layout_box *item, int number, struct wb_units *text, int *tight);
+static int box_append_ideographic(struct wb_units *text, int value, int japanese);
 static int box_inline_marker(struct layout_tree *tree, struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
@@ -4256,7 +4272,9 @@ box_details_summary(
 	error = box_fix_children(tree, summary);
 	if (error != 0)
 		return error;
-	box_marker(tree, summary, 0);
+	error = box_marker(tree, summary, 0);
+	if (error != 0)
+		return error;
 	summary->made_summary = 1;
 
 	/* It goes first, after the ::before box. */
@@ -4748,7 +4766,7 @@ box_counters_apply(
 		if ((counts || numbered) && counter != NULL && counter->depth < depth &&
 		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
 			tree->ordered_content = 1;
-		if ((counts || numbered) && style->list_style == CSS_LIST_DECIMAL && (counter == NULL || (counter->depth == depth && !counter->list)))
+		if ((counts || numbered) && (style->list_style == CSS_LIST_DECIMAL || style->list_style >= CSS_LIST_NUMBERED) && (counter == NULL || (counter->depth == depth && !counter->list)))
 			tree->ordered_content = 1;
 		if ((counts || numbered) && counter == NULL && tree->counter_floor > 0 && box_counter_innermost(tree, NULL) != NULL)
 			tree->ordered_content = 1;
@@ -4895,6 +4913,52 @@ box_append_alphabetic(
 	return error;
 }
 
+/* Appends a value from 0 to 9999 in ideographs, the Chinese way (a hundred and one has a one before the hundred and a zero after it) or the Japanese one (neither). */
+static int
+box_append_ideographic(
+	struct wb_units *text,
+	int value,
+	int japanese)
+{
+	static const uint16_t digits[10] = { 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU };
+	static const uint16_t units[4] = { 0U, 0x5341U, 0x767eU, 0x5343U };
+	int divisor;
+	int digit;
+	int place;
+	int begun;
+	int zeros;
+	int error;
+
+	/* Zero has a character of its own. */
+	if (value == 0)
+		return wb_units_append_code_point(text, japanese ? 0x3007U : digits[0]);
+
+	/* Each digit with its place; one zero stands for those between two digits. */
+	divisor = 1000;
+	begun = 0;
+	zeros = 0;
+	error = 0;
+	for (place = 3; error == 0 && place >= 0; place--) {
+		digit = value / divisor % 10;
+		divisor /= 10;
+		if (digit == 0) {
+			zeros = begun;
+			continue;
+		}
+		if (zeros && !japanese)
+			error = wb_units_append_code_point(text, digits[0]);
+		zeros = 0;
+
+		/* A one is left out before a place in Japanese, and in Chinese where the number starts with ten. */
+		if (error == 0 && (digit != 1 || place == 0 || (!japanese && (begun || place != 1))))
+			error = wb_units_append_code_point(text, digits[digit]);
+		if (error == 0 && place != 0)
+			error = wb_units_append_code_point(text, units[place]);
+		begun = 1;
+	}
+	return error;
+}
+
 /* Appends a value in a counter style (a value out of the style's range is drawn as a decimal one). */
 static int
 box_counter_format(
@@ -4909,7 +4973,8 @@ box_counter_format(
 		{ 1000, "m" }, { 900, "cm" }, { 500, "d" }, { 400, "cd" }, { 100, "c" }, { 90, "xc" }, { 50, "l" },
 		{ 40, "xl" }, { 10, "x" }, { 9, "ix" }, { 5, "v" }, { 4, "iv" }, { 1, "i" }
 	};
-	uint32_t letters[26];
+	uint32_t letters[48];
+	uint32_t moved;
 	size_t entry;
 	size_t at;
 	char letter;
@@ -4952,6 +5017,37 @@ box_counter_format(
 		for (entry = 0; entry < 24U; entry++)
 			letters[entry] = (uint32_t)(entry < 17U ? 0x03b1U + entry : 0x03c3U + (entry - 17U));
 		return box_append_alphabetic(text, value, letters, 24);
+	case CSS_COUNTER_STYLE_HIRAGANA:
+	case CSS_COUNTER_STYLE_KATAKANA:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		moved = counter_style == CSS_COUNTER_STYLE_KATAKANA ? 0x3060U : 0x3000U;
+		for (entry = 0; entry < sizeof(box_kana); entry++)
+			letters[entry] = moved + box_kana[entry];
+		return box_append_alphabetic(text, value, letters, (int)sizeof(box_kana));
+	case CSS_COUNTER_STYLE_HIRAGANA_IROHA:
+	case CSS_COUNTER_STYLE_KATAKANA_IROHA:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		moved = counter_style == CSS_COUNTER_STYLE_KATAKANA_IROHA ? 0x3060U : 0x3000U;
+		for (entry = 0; entry < sizeof(box_iroha); entry++)
+			letters[entry] = moved + box_iroha[entry];
+		return box_append_alphabetic(text, value, letters, (int)sizeof(box_iroha));
+	case CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC:
+	case CSS_COUNTER_STYLE_JAPANESE_INFORMAL:
+		if (value < 0 || value > 9999)
+			return box_append_decimal(text, value, 0);
+		return box_append_ideographic(text, value, counter_style == CSS_COUNTER_STYLE_JAPANESE_INFORMAL);
+	case CSS_COUNTER_STYLE_CJK_DECIMAL:
+		if (value < 0)
+			return box_append_decimal(text, value, 0);
+
+		/* The decimal digits as ideographs. */
+		at = text->length;
+		error = box_append_decimal(text, value, 0);
+		for (; error == 0 && at < text->length; at++)
+			text->data[at] = box_ideograph_digits[text->data[at] - '0'];
+		return error;
 	case CSS_COUNTER_STYLE_DISC:
 		return wb_units_append_code_point(text, 0x2022U);
 	case CSS_COUNTER_STYLE_CIRCLE:
@@ -5329,8 +5425,11 @@ box_build_pseudo(
 		return error;
 
 	/* Gives a list-item pseudo-element its bullet or number marker. */
-	if (generated->style->display == CSS_DISPLAY_LIST_ITEM)
-		box_marker(tree, generated, list_value);
+	if (generated->style->display == CSS_DISPLAY_LIST_ITEM) {
+		error = box_marker(tree, generated, list_value);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the pseudo-element's box is built. */
 	return 0;
@@ -5752,7 +5851,7 @@ box_build_child(
 	const struct dom_character_data *text;
 	struct layout_box *text_box;
 	struct layout_box *target;
-	uint16_t saved[8];
+	const uint16_t *saved;
 	uint16_t *units;
 	const struct img_bitmap *saved_picture;
 	layout_unit saved_width;
@@ -5770,8 +5869,10 @@ box_build_child(
 			saved_length = target->marker_length;
 			saved_picture = target->marker_image;
 			saved_width = target->marker_picture_width;
-			memcpy(saved, target->marker, sizeof(saved));
-			box_marker(tree, box->last_child, tree->list_value);
+			saved = target->marker;
+			error = box_marker(tree, box->last_child, tree->list_value);
+			if (error != 0)
+				return error;
 
 			/*
 			 * A box taken from the previous tree (with the list item, or alone) whose marker is another one is laid out
@@ -5779,7 +5880,7 @@ box_build_child(
 			 * reaches the children of an item the build made, and further down only when told.
 			 */
 			if (target->born != tree->serial &&
-			    (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0 ||
+			    (saved_length != target->marker_length || saved != target->marker ||
 			    saved_picture != target->marker_image || saved_width != target->marker_picture_width)) {
 				if (box->last_child->born != tree->serial || target->parent != box->last_child)
 					tree->marker_taken = 1;
@@ -8258,6 +8359,7 @@ box_anonymous_style(
 	style->widows_target = parent->widows_target;
 	style->visibility = parent->visibility;
 	style->list_style = parent->list_style;
+	style->list_style_text = parent->list_style_text;
 	style->list_style_inside = parent->list_style_inside;
 	style->quotes = parent->quotes;
 	style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
@@ -8367,21 +8469,42 @@ box_marker_changed(
 	}
 }
 
-/* Gives a list item its marker: a bullet, or its number (with its sign) and a period, or its picture. */
-static void
+/*
+ * Gives a list item its marker: a bullet, or its number and what ends it, or its string, or its picture.  A marker that
+ * is as it was keeps its characters where they are.  Returns 0, or ENOMEM.
+ */
+static int
 box_marker(
 	struct layout_tree *tree,
 	struct layout_box *item,
 	int number)
 {
+	static const uint16_t bullet[1] = { BOX_BULLET_DISC };
+	struct wb_units text;
 	struct layout_box *box;
+	uint16_t *units;
 	int picture;
+	int error;
 
 	/* The box whose first line carries the marker. */
 	box = box_marker_target(item);
 
 	/* Its characters, by the item's list style. */
-	box->marker_length = box_marker_text(item, number, box->marker);
+	wb_units_init(&text);
+	error = box_marker_text(item, number, &text, &box->marker_tight);
+	if (error == 0 && text.length != 0 &&
+	    (text.length != box->marker_length || memcmp(text.data, box->marker, text.length * sizeof(uint16_t)) != 0)) {
+		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
+		if (units != NULL)
+			memcpy(units, text.data, text.length * sizeof(uint16_t));
+		else
+			error = ENOMEM;
+		box->marker = units;
+	}
+	box->marker_length = error == 0 ? text.length : 0;
+	wb_units_release(&text);
+	if (error != 0)
+		return error;
 
 	/* A picture that can be had stands for them; an item of no type shows it too, held in one character's place. */
 	box->marker_image = NULL;
@@ -8390,9 +8513,12 @@ box_marker(
 	box->marker_picture_height = 0;
 	picture = box_marker_picture(tree, item, &box->marker_image, &box->marker_gradient, &box->marker_picture_width, &box->marker_picture_height);
 	if (picture && box->marker_length == 0) {
-		box->marker[0] = 0x2022U;
+		box->marker = bullet;
 		box->marker_length = 1;
 	}
+
+	/* Succeeded: the box carries the marker. */
+	return 0;
 }
 
 /*
@@ -8462,84 +8588,83 @@ box_marker_picture(
 }
 
 /*
- * Writes the characters of a list item's marker into marker (room for a
- * box's marker): a bullet, or its number (with its sign) and a period.
- * Returns how many, 0 for no marker.
+ * Writes the characters of a list item's marker: a bullet, its number with what ends it, or its string (nothing for no
+ * marker).  *tight tells that no space follows them.  Returns 0, or ENOMEM.
  */
-static size_t
+static int
 box_marker_text(
 	const struct layout_box *item,
 	int number,
-	uint16_t *marker)
+	struct wb_units *text,
+	int *tight)
 {
-	char digits[16];
-	uint32_t magnitude;
-	size_t length;
+	const struct css_style *style;
 	size_t index;
-	size_t sign;
-	size_t length_given;
+	size_t length;
+	int counter_style;
+	int ideographic;
+	int rtl;
+	int error;
 
-	/* The bullets are one character. */
-	length_given = 0;
-	switch (item->style->list_style) {
+	/* The bullets are one character, and a string is as it is written. */
+	style = item->style;
+	*tight = 0;
+	error = 0;
+	rtl = style->direction == CSS_DIRECTION_RTL && item->physical_style == NULL && style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+	switch (style->list_style) {
 	case CSS_LIST_DISC:
-		marker[0] = BOX_BULLET_DISC;
-		length_given = 1;
-		break;
+		return wb_units_append_code_point(text, BOX_BULLET_DISC);
 	case CSS_LIST_CIRCLE:
-		marker[0] = BOX_BULLET_CIRCLE;
-		length_given = 1;
-		break;
+		return wb_units_append_code_point(text, BOX_BULLET_CIRCLE);
 	case CSS_LIST_SQUARE:
-		marker[0] = BOX_BULLET_SQUARE;
-		length_given = 1;
-		break;
+		return wb_units_append_code_point(text, BOX_BULLET_SQUARE);
 	case CSS_LIST_DISCLOSURE_CLOSED:
-		marker[0] = BOX_DISCLOSURE_CLOSED;
-		length_given = 1;
-		break;
+		return wb_units_append_code_point(text, BOX_DISCLOSURE_CLOSED);
 	case CSS_LIST_DISCLOSURE_OPEN:
-		marker[0] = BOX_DISCLOSURE_OPEN;
-		length_given = 1;
-		break;
-	case CSS_LIST_DECIMAL:
-		/* The sign, the digits (as many as the marker holds) and a period. */
-		sign = number < 0 ? 1U : 0U;
-		magnitude = number < 0 ? 0U - (uint32_t)number : (uint32_t)number;
-		length = 0;
-		do {
-			digits[length] = (char)('0' + magnitude % 10U);
-			magnitude /= 10U;
-			length++;
-		} while (magnitude > 0 && sign + length < 7U);
+		return wb_units_append_code_point(text, BOX_DISCLOSURE_OPEN);
+	case CSS_LIST_STRING:
+		*tight = 1;
 
-		/* In horizontal right-to-left lists, the visual order is period, digits, and trailing minus sign. */
-		if (item->style->direction == CSS_DIRECTION_RTL &&
-		    item->physical_style == NULL &&
-		    item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-			marker[0] = '.';
-			for (index = 0; index < length; index++)
-				marker[1U + index] = (uint16_t)digits[length - 1U - index];
-			if (sign != 0)
-				marker[1U + length] = '-';
-			length_given = 1U + length + sign;
-		} else {
-			if (sign != 0)
-				marker[0] = '-';
-
-			/* The digits were gathered from the lowest; the marker reads from the highest. */
-			for (index = 0; index < length; index++)
-				marker[sign + index] = (uint16_t)digits[length - 1U - index];
-			marker[sign + length] = '.';
-			length_given = sign + length + 1U;
-		}
-		break;
+		/* The spaces that end it are beside the content of a right-to-left item too. */
+		length = style->list_style_text->length;
+		while (rtl && length > 0 && vm_string_at(style->list_style_text, length - 1U) == 0x20U)
+			length--;
+		for (index = length; error == 0 && index < style->list_style_text->length; index++)
+			error = wb_units_append_code_point(text, 0x20U);
+		for (index = 0; error == 0 && index < length; index++)
+			error = wb_units_append_code_point(text, vm_string_at(style->list_style_text, index));
+		return error;
+	case CSS_LIST_NONE:
+		return 0;
 	default:
 		break;
 	}
 
-	/* The characters written. */
-	return length_given;
+	/* A number, which the ideographs and the kana end with an ideographic comma that has its own space. */
+	counter_style = CSS_COUNTER_STYLE_DECIMAL;
+	if (style->list_style >= CSS_LIST_NUMBERED)
+		counter_style = css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].style;
+	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL;
+	*tight = ideographic;
+
+	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
+	if (rtl && !ideographic) {
+		error = wb_units_append_code_point(text, '.');
+		if (error == 0 && number < 0 && number != INT_MIN && counter_style == CSS_COUNTER_STYLE_DECIMAL) {
+			error = box_append_decimal(text, -number, 0);
+			if (error == 0)
+				error = wb_units_append_code_point(text, '-');
+		} else if (error == 0) {
+			error = box_counter_format(text, number, counter_style);
+		}
+		return error;
+	}
+
+	/* The number and its end. */
+	error = box_counter_format(text, number, counter_style);
+	if (error == 0)
+		error = wb_units_append_code_point(text, ideographic ? 0x3001U : '.');
+	return error;
 }
 
 /*
@@ -8555,10 +8680,12 @@ box_inline_marker(
 {
 	const struct css_style *style;
 	struct layout_box *text_box;
-	uint16_t marker[8];
+	struct wb_units marker;
 	uint16_t *units;
 	size_t length;
 	int pictured;
+	int tight;
+	int error;
 
 	/* Only an inline-level list item that shows a marker, and holds content of its own. */
 	if (!box->style->display_item || box->kind == LAYOUT_REPLACED)
@@ -8568,19 +8695,28 @@ box_inline_marker(
 	pictured = box_inline_marker_picture(tree, box);
 	if (pictured < 0)
 		return ENOMEM;
-	length = 0;
-	if (!pictured) {
-		length = box_marker_text(box, number, marker);
-		if (length == 0)
-			return 0;
+	wb_units_init(&marker);
+	tight = 0;
+	error = 0;
+	if (!pictured)
+		error = box_marker_text(box, number, &marker, &tight);
+	if (error != 0 || (!pictured && marker.length == 0)) {
+		wb_units_release(&marker);
+		return error;
 	}
 
 	/* The marker's characters and the space after them, in the tree's arena. */
-	units = wb_arena_alloc(&tree->arena, (length + 1U) * sizeof(uint16_t));
+	if (!tight)
+		error = wb_units_append_code_point(&marker, 0x20U);
+	units = NULL;
+	length = marker.length;
+	if (error == 0)
+		units = wb_arena_alloc(&tree->arena, length * sizeof(uint16_t));
+	if (units != NULL)
+		memcpy(units, marker.data, length * sizeof(uint16_t));
+	wb_units_release(&marker);
 	if (units == NULL)
 		return ENOMEM;
-	memcpy(units, marker, length * sizeof(uint16_t));
-	units[length] = 0x20U;
 
 	/* A text box in the ::marker rules' style, else the item's own. */
 	style = box->style;
@@ -8590,7 +8726,7 @@ box_inline_marker(
 	if (text_box == NULL)
 		return ENOMEM;
 	text_box->text = units;
-	text_box->text_length = length + 1U;
+	text_box->text_length = length;
 
 	/* It goes before what the box holds, after a picture. */
 	text_box->parent = box;
@@ -8607,7 +8743,7 @@ box_inline_marker(
 	}
 
 	/* A numbered one is remade with what comes before it: the box is not taken from this tree for the next one. */
-	if (box->style->list_style == CSS_LIST_DECIMAL)
+	if (box->style->list_style == CSS_LIST_DECIMAL || box->style->list_style >= CSS_LIST_NUMBERED)
 		tree->ordered_content = 1;
 	return 0;
 }

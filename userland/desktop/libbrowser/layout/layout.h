@@ -724,8 +724,10 @@ struct layout_box {
 	const size_t *text_map;
 
 	/* The list marker of a list item ("•" or "1."), empty when none. */
-	uint16_t marker[8];
+	const uint16_t *marker;
 	size_t marker_length;
+	/* The marker ends with no space before the content: a string, or a number that ends with an ideographic comma. */
+	int marker_tight;
 	/*
 	 * The picture a marker shows in place of its characters
 	 * (list-style-image): a loaded image, or a gradient, at this size; the

@@ -1048,7 +1048,10 @@ enum css_list_style {
 	CSS_LIST_DECIMAL,
 	CSS_LIST_NONE,
 	CSS_LIST_DISCLOSURE_CLOSED,
-	CSS_LIST_DISCLOSURE_OPEN
+	CSS_LIST_DISCLOSURE_OPEN,
+	CSS_LIST_STRING,		/* The characters of list_style_text. */
+	/* The numbered ones but for decimal: CSS_LIST_NUMBERED and the place of the name in css_counter_style_names. */
+	CSS_LIST_NUMBERED
 };
 
 /* The values of background-repeat (the two axes together). */
@@ -1698,8 +1701,24 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_SQUARE,
 	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
 	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
-	CSS_COUNTER_STYLE_NONE
+	CSS_COUNTER_STYLE_NONE,
+	CSS_COUNTER_STYLE_CJK_DECIMAL,
+	CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC,
+	CSS_COUNTER_STYLE_JAPANESE_INFORMAL,
+	CSS_COUNTER_STYLE_HIRAGANA,
+	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
+	CSS_COUNTER_STYLE_KATAKANA,
+	CSS_COUNTER_STYLE_KATAKANA_IROHA
 };
+
+/* The name of a counter style, as list-style-type and counter() write it. */
+struct css_counter_style_name {
+	const char *name;
+	int style;
+};
+
+/* The names (values.c), decimal the first; ended by a NULL name. */
+extern const struct css_counter_style_name css_counter_style_names[];
 
 /* The most candidates an image-set() keeps. */
 #define CSS_IMAGE_SET_OPTIONS	32
@@ -2668,6 +2687,7 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
+	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING (an atom), else NULL. */
 	/*
 	 * list-style-image: the URL as written (an atom; NULL for none) with how
 	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
