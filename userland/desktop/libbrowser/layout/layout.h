@@ -569,9 +569,11 @@ struct layout_box {
 	 * A whole copy of a box (the saved box of a placement, a paint's placed and snapped boxes) keeps pointing at the original's own_style, and nothing writes through it.
 	 */
 	struct css_style *own_style;
-	/* The box's own copies of its style's template tracks, room for CSS_TRACKS each (layout writes the repeats into them), or NULL. */
+	/* The box's own copies of its style's template tracks (layout writes the repeats into them), or NULL, and how many each holds. */
 	struct css_track *own_columns;
 	struct css_track *own_rows;
+	int own_column_room;
+	int own_row_room;
 	struct layout_box *parent;
 	struct layout_box *first_child;
 	struct layout_box *last_child;
@@ -2138,11 +2140,14 @@ int layout_transition_group_rect(const struct layout_transition_name *name, cons
 
 /*
  * Gives a box its own copies of its style's tracks in the tree's arena
- * (the templates with room for CSS_TRACKS, the implicit tracks as many as
- * they are) and points its style at them; a box that has them already is
- * left as it is.  Returns 0 or ENOMEM.
+ * (the templates and the implicit tracks as many as they are) and points
+ * its style at them; a box that has them already is left as it is.
+ * Returns 0 or ENOMEM.
  */
 int layout_box_own_tracks(struct layout_tree *tree, struct layout_box *box);
+
+/* Makes room for count tracks in a box's own copy of its template's columns or rows; the tracks there stay.  Returns 0 or ENOMEM. */
+int layout_box_tracks_room(struct layout_tree *tree, struct layout_box *box, int columns, int count);
 
 /* Makes a copy of a box's style that keeps its own tracks (a copy that is later put back with layout_box_put_tracks). */
 int layout_style_keep_tracks(struct layout_tree *tree, struct css_style *copy, const struct layout_box *box);

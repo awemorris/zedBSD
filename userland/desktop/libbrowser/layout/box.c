@@ -2694,12 +2694,22 @@ box_own_rooms(
 	struct css_track *rows;
 	const struct css_track *auto_columns;
 	const struct css_track *auto_rows;
+	int column_room;
+	int row_room;
 
-	/* The templates' tracks, with room for the repeats the layout puts in. */
-	columns = box_copy_tracks(tree, style->columns, style->column_count, CSS_TRACKS);
+	/* Room for the tracks the style has, one at least; layout_box_tracks_room makes more where the layout puts more in. */
+	column_room = style->column_count;
+	if (column_room < 1)
+		column_room = 1;
+	row_room = style->row_count;
+	if (row_room < 1)
+		row_room = 1;
+
+	/* The templates' tracks. */
+	columns = box_copy_tracks(tree, style->columns, style->column_count, column_room);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, style->rows, style->row_count, CSS_TRACKS);
+	rows = box_copy_tracks(tree, style->rows, style->row_count, row_room);
 	if (rows == NULL)
 		return ENOMEM;
 
@@ -2720,12 +2730,88 @@ box_own_rooms(
 	/* The box and its style point at the copies. */
 	box->own_columns = columns;
 	box->own_rows = rows;
+	box->own_column_room = column_room;
+	box->own_row_room = row_room;
 	style->columns = columns;
 	style->rows = rows;
 	style->auto_columns = auto_columns;
 	style->auto_rows = auto_rows;
 
 	/* Succeeded: no tree box's style points at a shared value any more. */
+	return 0;
+}
+
+/*
+ * Makes room for count tracks in a box's own copy of its template's columns
+ * or rows.
+ *
+ * The tracks the style has stay.  A longer run comes from the tree's arena,
+ * and the box and its style point at it, so a pointer taken into the old run
+ * is taken again after this.  The box has copies of its own.  Returns 0 or
+ * ENOMEM.
+ */
+int
+layout_box_tracks_room(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int columns,
+	int count)
+{
+	struct css_style *style;
+	struct css_track *tracks;
+	const struct css_track *old;
+	int held;
+	int room;
+	int used;
+
+	/* No template keeps more tracks than this. */
+	if (count > CSS_TRACKS)
+		count = CSS_TRACKS;
+
+	/* A run that holds them already stays. */
+	held = box->own_row_room;
+	if (columns)
+		held = box->own_column_room;
+	if (count <= held)
+		return 0;
+
+	/* Twice the room, or what is asked, so that a template that grows a little at a time is not copied at each step. */
+	room = held * 2;
+	if (room < count)
+		room = count;
+	if (room > CSS_TRACKS)
+		room = CSS_TRACKS;
+
+	/* The box's style and the tracks it has in the run. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	old = box->own_rows;
+	used = style->row_count;
+	if (columns) {
+		old = box->own_columns;
+		used = style->column_count;
+	}
+	if (used > held)
+		used = held;
+
+	/* The longer run, holding them. */
+	tracks = box_copy_tracks(tree, old, used, room);
+	if (tracks == NULL)
+		return ENOMEM;
+
+	/* The box and its style point at it. */
+	if (columns) {
+		box->own_columns = tracks;
+		box->own_column_room = room;
+		style->columns = tracks;
+	} else {
+		box->own_rows = tracks;
+		box->own_row_room = room;
+		style->rows = tracks;
+	}
+
+	/* Succeeded: the run holds count tracks. */
 	return 0;
 }
 
@@ -2744,16 +2830,26 @@ layout_style_keep_tracks(
 {
 	struct css_track *columns;
 	struct css_track *rows;
+	int column_room;
+	int row_room;
 
 	/* A box with no copies of its own has tracks nobody writes: the copy may share them. */
 	if (box->own_columns == NULL)
 		return 0;
 
-	/* The copy's templates' tracks are copies of the box's, whole. */
-	columns = box_copy_tracks(tree, box->own_columns, CSS_TRACKS, CSS_TRACKS);
+	/* The copy holds the tracks its style has, one at least. */
+	column_room = copy->column_count;
+	if (column_room < 1)
+		column_room = 1;
+	row_room = copy->row_count;
+	if (row_room < 1)
+		row_room = 1;
+
+	/* The copy's templates' tracks are copies of the box's. */
+	columns = box_copy_tracks(tree, box->own_columns, copy->column_count, column_room);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, box->own_rows, CSS_TRACKS, CSS_TRACKS);
+	rows = box_copy_tracks(tree, box->own_rows, copy->row_count, row_room);
 	if (rows == NULL)
 		return ENOMEM;
 	copy->columns = columns;
@@ -2784,11 +2880,11 @@ layout_box_put_tracks(
 	if (style == NULL)
 		return ENOMEM;
 
-	/* The kept tracks go into the box's copies (a kept copy that is the box's own is already there). */
+	/* The kept tracks go into the box's copies, whose room never shrinks (a kept copy that is the box's own is already there). */
 	if (kept->columns != box->own_columns && kept->columns != NULL)
-		memcpy(box->own_columns, kept->columns, (size_t)CSS_TRACKS * sizeof(*box->own_columns));
+		memcpy(box->own_columns, kept->columns, (size_t)kept->column_count * sizeof(*box->own_columns));
 	if (kept->rows != box->own_rows && kept->rows != NULL)
-		memcpy(box->own_rows, kept->rows, (size_t)CSS_TRACKS * sizeof(*box->own_rows));
+		memcpy(box->own_rows, kept->rows, (size_t)kept->row_count * sizeof(*box->own_rows));
 
 	/* The style points at the box's copies. */
 	style->columns = box->own_columns;

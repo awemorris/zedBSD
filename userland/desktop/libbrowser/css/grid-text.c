@@ -211,6 +211,33 @@ css_line_names_serialize(
 }
 
 /*
+ * Gives the names of a template's line (index from 0), or NULL where the
+ * template names none there.
+ */
+const struct css_line_names *
+css_name_line(
+	const struct css_name_lines *names,
+	int line)
+{
+	/* A template that names no line. */
+	if (names == NULL)
+		return NULL;
+
+	/* A line outside the template. */
+	if (line < 0)
+		return NULL;
+	if (line >= names->count)
+		return NULL;
+
+	/* A line with no name. */
+	if (names->lines[line].count == 0)
+		return NULL;
+
+	/* Succeeded: the line's names. */
+	return &names->lines[line];
+}
+
+/*
  * Writes one grid line of a place (its end when end is nonzero).
  *
  * auto, a number, a name, a number and a name, or span with its count
