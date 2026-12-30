@@ -36,6 +36,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -53,6 +54,8 @@ unsigned google_ctrl;
 int failures;
 static int case_number;
 static int list_fails;		/* "fail-list": a folder cannot be listed, as without memory */
+static int disk_full;		/* "full": the store's writes fail with no space left */
+static int disk_low;		/* "low": the store sees no free space */
 static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
 
 static void *script_thread(void *argument);
@@ -740,6 +743,7 @@ daemon_script(void)
 	busy = getenv("CLOUD_RUN_BUSY");
 	if (busy != NULL)
 		fake_busy_opens((unsigned)atoi(busy));
+	disk_full = getenv("CLOUD_RUN_FULL") != NULL;
 	(void)pthread_create(&thread, NULL, script_thread, NULL);
 	(void)pthread_detach(thread);
 }
@@ -788,6 +792,77 @@ __wrap_cl_tree_each(
 	if (failing != 0)
 		return ENOMEM;
 	return __real_cl_tree_each(tree, parent, at, seen);
+}
+
+/* The store's calls of the system (CL_STORE_TEST_HOOKS): real, or a full disk. */
+void
+cl_store_test_stop_hook(
+	const char *tag)
+{
+	(void)tag;
+}
+
+int
+cl_store_test_fsync(
+	int fd)
+{
+	return fsync(fd);
+}
+
+int
+cl_store_test_link(
+	const char *oldpath,
+	const char *newpath)
+{
+	return link(oldpath, newpath);
+}
+
+int
+cl_store_test_rename(
+	const char *oldpath,
+	const char *newpath)
+{
+	return rename(oldpath, newpath);
+}
+
+int
+cl_store_test_unlink(
+	const char *path)
+{
+	return unlink(path);
+}
+
+int
+cl_store_test_statvfs(
+	const char *path,
+	struct statvfs *buf)
+{
+	int full;
+	int low;
+	int result;
+
+	result = statvfs(path, buf);
+	full = __atomic_load_n(&disk_full, __ATOMIC_SEQ_CST);
+	low = __atomic_load_n(&disk_low, __ATOMIC_SEQ_CST);
+	if (result == 0 && (full != 0 || low != 0))
+		buf->f_bavail = 0;
+	return result;
+}
+
+ssize_t
+cl_store_test_write(
+	int fd,
+	const void *buf,
+	size_t count)
+{
+	int full;
+
+	full = __atomic_load_n(&disk_full, __ATOMIC_SEQ_CST);
+	if (full != 0) {
+		errno = ENOSPC;
+		return -1;
+	}
+	return write(fd, buf, count);
 }
 
 /* One operation: its verb, the mount, the path and the text, tab separated. */
@@ -851,6 +926,10 @@ script_line(
 		error = script_fill(session, fields[2], fields[3] != NULL ? (unsigned)atoi(fields[3]) : 0U);
 	} else if (error == 0 && strcmp(fields[0], "fail-list") == 0) {
 		__atomic_store_n(&list_fails, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
+	} else if (error == 0 && strcmp(fields[0], "full") == 0) {
+		__atomic_store_n(&disk_full, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
+	} else if (error == 0 && strcmp(fields[0], "low") == 0) {
+		__atomic_store_n(&disk_low, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
 	} else if (error == 0 && strcmp(fields[0], "space") == 0) {
 		fake_space(session, &space);
 		(void)snprintf(text, sizeof(text), "%llu", (unsigned long long)space.blocks);

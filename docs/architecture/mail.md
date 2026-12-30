@@ -215,6 +215,13 @@ it first.  A message changed since is not put while the earlier version waits
 in the Outbox.  When the earlier version was already sent, the user is told so
 once, and the Send after that sends the changed message as one of its own.
 
+This holds also when the window is closed and the draft opened again.  Before
+a message is put, its draft notes the send: the change's uuid (`send_uuid`),
+a mark of what was written (`send_mark`, 16 hexadecimal digits) and the name
+of the draft that change names (`send_draft`).  A draft opened with the note
+is looked for first in the same way, and the note leaves the draft once no
+earlier version can be there.
+
 ## A round
 
 `mailsync` keeps each account in rounds.  A round takes what changed since
@@ -543,7 +550,7 @@ account's copy.
 
 | File | What |
 | --- | --- |
-| `<uuid>.json` | `{"v":1,"to","cc","subject","body","reply_id","reply_key","files":[{"n","name","type","size"}],"saved","unsure":1,"from_change"}`; what is empty or 0 is left out |
+| `<uuid>.json` | `{"v":1,"to","cc","subject","body","reply_id","reply_key","files":[{"n","name","type","size"}],"saved","unsure":1,"from_change","send_uuid","send_mark","send_draft"}`; what is empty or 0 is left out. The last three note a send that may be there already (see Writing); they are read only together and of their shape, else taken as none and the draft is read all the same |
 | `<uuid>.<n>` | the bytes of one attachment; `n` from 1, never used twice in a draft |
 
 | Case | What happens |

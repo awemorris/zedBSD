@@ -15,7 +15,8 @@
  * action shows.  The compositor draws them and chooses an item for its
  * shortcut; the choice comes back as a KL_WINDOW_ACTION input among the
  * window's.  A compositor without the System Menu leaves the viewer without
- * menus, and the keys work as they do with them.
+ * menus, and the keys work as they do with them.  The pages' context menu
+ * (a right press or a long press) is opened as a popup of its own.
  */
 
 #include "window.h"
@@ -118,6 +119,23 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_LAST, MENU_GO, KL_MENU_ITEM_NORMAL, "Last Page", PV_ACTION_LAST, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_GO_PAGE_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_GO_PAGE, MENU_GO, KL_MENU_ITEM_NORMAL, "Go to Page...", PV_ACTION_GO_TO_PAGE, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'g' }
+};
+
+/* The pages' context menu; its actions' states are the menus'. */
+static const struct kl_menu_entry context_items[] = {
+	{ 100U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", PV_ACTION_COPY, KL_MENU_ROLE_COPY, 0U, 0U },
+	{ 101U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Select All", PV_ACTION_SELECT_ALL, KL_MENU_ROLE_SELECT_ALL, 0U, 0U },
+	{ 102U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 103U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Zoom In", PV_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, 0U, 0U },
+	{ 104U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Zoom Out", PV_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, 0U, 0U },
+	{ 105U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Fit Width", PV_ACTION_FIT_WIDTH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 106U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Fit Page", PV_ACTION_FIT_PAGE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 107U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 108U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rotate Right", PV_ACTION_ROTATE_RIGHT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 109U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rotate Left", PV_ACTION_ROTATE_LEFT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 110U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 111U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Annotate in Notes", PV_ACTION_ANNOTATE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 112U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Print", PV_ACTION_PRINT, KL_MENU_ROLE_NONE, 0U, 0U }
 };
 
 
@@ -233,6 +251,26 @@ pv_menu_refresh(
 	/* Shown. */
 	menu->shown = *state;
 	menu->sent = 1;
+}
+
+/* Opens the pages' context menu at a place of the window, for its last press. */
+void
+pv_menu_context(
+	struct pv_menu *menu,
+	int x,
+	int y)
+{
+	int error;
+
+	/* The compositor shows it at the press (one still open is replaced); without the System Menu nothing opens. */
+	error = kl_window_popup_menu(menu->window->kui, context_items, sizeof(context_items) / sizeof(context_items[0]), x, y);
+	if (error != 0) {
+		pv_log("CONTEXT-MENU none errno=%d", error);
+		return;
+	}
+
+	/* The log line the tests read. */
+	pv_log("CONTEXT-MENU open x=%d y=%d", x, y);
 }
 
 /*

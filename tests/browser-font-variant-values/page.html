@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<style>body { font: 20px/24px monospace }</style>
+<div id=d></div>
+<script>
+const say = (...a) => console.log('TT ' + a.join(' '));
+for (const v of ['small-caps', 'all-small-caps', 'petite-caps', 'all-petite-caps', 'unicase', 'titling-caps', 'small-caps tabular-nums', 'none', 'no-common-ligatures', 'ordinal slashed-zero', 'jis78', 'super', 'emoji', 'historical-forms', 'small-caps no-common-ligatures tabular-nums ruby sub']) {
+	d.style.cssText = '';
+	d.style.fontVariant = v;
+	const c = getComputedStyle(d);
+	say(v, '|', d.style.fontVariant, '|', c.fontVariant, '|', c.fontVariantCaps, '|', c.fontVariantLigatures, '|', c.fontVariantNumeric, '|', c.fontVariantEastAsian, '|', c.fontVariantPosition, '|', c.fontVariantEmoji, '|', c.fontVariantAlternates, '|', c.font.slice(0, 30));
+}
+d.style.cssText = 'font: small-caps 20px serif';
+say(getComputedStyle(d).font, getComputedStyle(d).fontVariantCaps);
+d.style.cssText = 'font-variant-ligatures: contextual no-common-ligatures; font-variant-numeric: slashed-zero oldstyle-nums; font-language-override: "SRB"';
+say(getComputedStyle(d).fontVariant, '|', getComputedStyle(d).fontLanguageOverride);
+d.innerHTML = '<b style="font-variant-caps: unicase"><i id=e></i></b>';
+say(getComputedStyle(e).fontVariantCaps, '|', getComputedStyle(e).fontVariant);
+</script>

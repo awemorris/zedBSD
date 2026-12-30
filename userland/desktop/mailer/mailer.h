@@ -520,7 +520,7 @@ void ml_letter_free(struct ml_letter *letter);
 void ml_view_writing_sent(struct ml_view *view);									/* closes it without keeping */
 void ml_view_writing_unsent(struct ml_view *view, uint64_t now_us, unsigned long serial, int stored, int local);
 struct ml_feed_news;
-void ml_view_writing_send_state(struct ml_view *view, const struct ml_feed_news *news);	/* after a send that failed */
+void ml_view_writing_send_state(struct ml_view *view, const struct ml_feed_news *news, uint64_t now_us);	/* after a send that failed */
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ml_log(const char *format, ...);

@@ -325,6 +325,16 @@ enum computed_property {
 	COMPUTED_FONT_VARIATION_SETTINGS,
 	COMPUTED_FONT_SIZE_ADJUST,
 	COMPUTED_FONT_PALETTE,
+	/* font-variant and its longhands: the parts in enum css_font_variant_part's order. */
+	COMPUTED_FONT_VARIANT_LIGATURES,
+	COMPUTED_FONT_VARIANT_CAPS,
+	COMPUTED_FONT_VARIANT_ALTERNATES,
+	COMPUTED_FONT_VARIANT_NUMERIC,
+	COMPUTED_FONT_VARIANT_EAST_ASIAN,
+	COMPUTED_FONT_VARIANT_POSITION,
+	COMPUTED_FONT_VARIANT_EMOJI,
+	COMPUTED_FONT_VARIANT,
+	COMPUTED_FONT_LANGUAGE_OVERRIDE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
 	COMPUTED_LINE_CLAMP,
@@ -397,6 +407,10 @@ enum computed_property {
 	COMPUTED_MARKER_END,
 	COMPUTED_LINE_BREAK
 };
+
+/* The parts of font-variant stand in the order css.h gives them. */
+_Static_assert(COMPUTED_FONT_VARIANT - COMPUTED_FONT_VARIANT_LIGATURES == CSS_FONT_VARIANT_ALL,
+	"the parts stand in their order");
 
 /*
  * One property of a computed declaration: its CSS name and what it is.
@@ -594,10 +608,6 @@ struct computed_fallback {
 
 static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-size-adjust", "auto" },
-	{ "font-variant", "normal" },
-	{ "font-variant-ligatures", "normal" },
-	{ "font-variant-numeric", "normal" },
-	{ "font-variant-east-asian", "normal" },
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
@@ -980,6 +990,15 @@ static const struct computed_entry computed_entries[] = {
 	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
 	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
 	{ "font-palette", COMPUTED_FONT_PALETTE },
+	{ "font-variant-ligatures", COMPUTED_FONT_VARIANT_LIGATURES },
+	{ "font-variant-caps", COMPUTED_FONT_VARIANT_CAPS },
+	{ "font-variant-alternates", COMPUTED_FONT_VARIANT_ALTERNATES },
+	{ "font-variant-numeric", COMPUTED_FONT_VARIANT_NUMERIC },
+	{ "font-variant-east-asian", COMPUTED_FONT_VARIANT_EAST_ASIAN },
+	{ "font-variant-position", COMPUTED_FONT_VARIANT_POSITION },
+	{ "font-variant-emoji", COMPUTED_FONT_VARIANT_EMOJI },
+	{ "font-variant", COMPUTED_FONT_VARIANT },
+	{ "font-language-override", COMPUTED_FONT_LANGUAGE_OVERRIDE },
 	{ NULL, 0 }
 };
 
@@ -2131,7 +2150,7 @@ computed_order_compare(
 /* The shorthands of the tables: they are read by name but not listed, as in other browsers. */
 static const char *const computed_unlisted[] = {
 	"-webkit-border-image", "-webkit-column-rule", "-webkit-columns", "-webkit-line-break", "-webkit-text-stroke",
-	"background", "border-image", "columns", "font", "gap", "marker", "mask", "outline", "place-content",
+	"background", "border-image", "columns", "font", "font-variant", "gap", "marker", "mask", "outline", "place-content",
 	"place-items", "place-self", NULL
 };
 
@@ -5977,6 +5996,22 @@ computed_write_keyword(
 		break;
 	case COMPUTED_FONT_KERNING:
 		error = computed_name(computed_font_kernings, 3, style->font_kerning, out);
+		break;
+	case COMPUTED_FONT_VARIANT_LIGATURES:
+	case COMPUTED_FONT_VARIANT_CAPS:
+	case COMPUTED_FONT_VARIANT_ALTERNATES:
+	case COMPUTED_FONT_VARIANT_NUMERIC:
+	case COMPUTED_FONT_VARIANT_EAST_ASIAN:
+	case COMPUTED_FONT_VARIANT_POSITION:
+	case COMPUTED_FONT_VARIANT_EMOJI:
+	case COMPUTED_FONT_VARIANT:
+		error = css_font_variant_write(style, property - COMPUTED_FONT_VARIANT_LIGATURES, out);
+		break;
+	case COMPUTED_FONT_LANGUAGE_OVERRIDE:
+		if (style->font_language_override != NULL)
+			error = computed_write_url_quoted(style->font_language_override, out);
+		else
+			error = computed_ascii("normal", out);
 		break;
 	case COMPUTED_FONT_FEATURE_SETTINGS:
 		if (style->font_feature_settings != NULL) {

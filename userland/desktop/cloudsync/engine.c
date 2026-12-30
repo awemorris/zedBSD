@@ -550,6 +550,37 @@ cl_engine_sender_loop(
 }
 
 /*
+ * The bytes of a change's upload that the service has, as the sender last
+ * told; 0 for a change that sends none or has not begun.  The account is
+ * locked, which keeps the engine's state.
+ */
+uint64_t
+cl_engine_confirmed(
+	const struct cl_account *account,
+	uint64_t seq)
+{
+	struct engine_state *st;
+	uint64_t confirmed;
+	size_t i;
+
+	if (account == NULL || account->engine_state == NULL)
+		return 0U;
+	st = (struct engine_state *)account->engine_state;
+
+	/* The stall record of the change keeps where its upload stands. */
+	confirmed = 0U;
+	(void)pthread_mutex_lock(&st->lock);
+	for (i = 0U; i < st->stall_count; i++) {
+		if (st->stalls[i].seq == seq)
+			confirmed = st->stalls[i].stall.now_at;
+	}
+	(void)pthread_mutex_unlock(&st->lock);
+
+	/* Succeeded: what the service has of it. */
+	return confirmed;
+}
+
+/*
  * Formats a sibling conflict filename replacing any trailing existing conflict
  * qualifier and appending index (2..99) when index > 1.
  */
