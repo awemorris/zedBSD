@@ -6045,11 +6045,15 @@ drv_gpu_spirv_chain_block(
 	int error;
 	struct drv_gpu_spirv_id *column;
 	uint32_t selected;
+	uint32_t stride;
+	uint32_t length;
 	int constant;
 
 	/*
 	 * A constant index names its element now; any other is an IR integer.
 	 */
+	stride = 0U;
+	length = 0U;
 	constant = 0;
 	selected = 0U;
 	if (index_record->kind == ID_CONSTANT) {
@@ -6058,9 +6062,13 @@ drv_gpu_spirv_chain_block(
 	}
 
 	/*
-	 * An element of an array may be selected at run time; nothing else may.
+	 * An element of an array, a column of a matrix or a component of a
+	 * vector may be selected at run time; a member of a structure may not.
 	 */
-	if (constant == 0 && pointee->kind != ID_TYPE_ARRAY) {
+	if (constant == 0 &&
+	    pointee->kind != ID_TYPE_ARRAY &&
+	    pointee->kind != ID_TYPE_MATRIX &&
+	    pointee->kind != ID_TYPE_VECTOR) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -6128,7 +6136,7 @@ drv_gpu_spirv_chain_block(
 		if (record->ptr_kind == PTR_SSBO && (pointee->stride & 3U) != 0U)
 			return EINVAL;
 
-		/* Resolves a constant index before choosing between fixed and dynamic addressing. */
+		/* A constant index adds its element's offset now. */
 		if (constant != 0) {
 			if (pointee->length != 0U &&
 			    selected >= pointee->length)
@@ -6136,34 +6144,11 @@ drv_gpu_spirv_chain_block(
 			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * pointee->stride);
 			if (error != 0)
 				return error;
-		} else if (record->ptr_kind == PTR_SSBO) {
-			/* A storage buffer's index is an address: it joins the byte offset. */
-			error = drv_gpu_spirv_storage_step(parser, record, index_id, pointee->stride, opcode, offset);
-			if (error != 0)
-				return error;
-		} else {
-			/* An array of no declared length cannot be selected from. */
-			if (pointee->length == 0U) {
-				/*
-				 * Records the unsupported instruction in the
-				 * caller's diagnostic.
-				 */
-				error = drv_gpu_spirv_refuse(
-				    parser,
-				    opcode,
-				    offset,
-				    "dynamic index into an array longer than "
-				    "supported");
-				return error;
-			}
-
-			/* A uniform or push constant index is kept for the load. */
-			error = drv_gpu_spirv_step_add(parser, record, index_id, pointee->stride, pointee->length, opcode, offset);
-			if (error != 0)
-				return error;
 		}
 
 		/* What follows the element is addressed from it. */
+		stride = pointee->stride;
+		length = pointee->length;
 		record->component_stride = 4U;
 		record->pointee = pointee->type;
 		break;
@@ -6190,10 +6175,13 @@ drv_gpu_spirv_chain_block(
 		}
 
 		/* Applies the decorated matrix row or column stride. */
+		length = pointee->count;
 		if (record->row_major != 0U) {
+			stride = 4U;
 			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * 4U);
 			record->component_stride = record->matrix_stride;
 		} else {
+			stride = record->matrix_stride;
 			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * record->matrix_stride);
 			record->component_stride = 4U;
 		}
@@ -6208,6 +6196,8 @@ drv_gpu_spirv_chain_block(
 		/* A component: its stride apart. */
 		if (selected >= pointee->count)
 			return EINVAL;
+		stride = record->component_stride;
+		length = pointee->count;
 		error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * record->component_stride);
 		if (error != 0)
 			return error;
@@ -6225,6 +6215,36 @@ drv_gpu_spirv_chain_block(
 					     "access chain into a scalar");
 		return error;
 	}
+
+	/* A constant index is wholly in the byte offset. */
+	if (constant != 0)
+		return 0;
+
+	/* A storage buffer's index is an address: it joins the byte offset. */
+	if (record->ptr_kind == PTR_SSBO) {
+		error = drv_gpu_spirv_storage_step(parser, record, index_id, stride, opcode, offset);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* An array of no declared length cannot be selected from. */
+	if (length == 0U) {
+		/*
+		 * Records the unsupported instruction in the caller's
+		 * diagnostic.
+		 */
+		error = drv_gpu_spirv_refuse(parser,
+					     opcode,
+					     offset,
+					     "dynamic index into an array longer than supported");
+		return error;
+	}
+
+	/* A uniform or push constant index is kept for the load. */
+	error = drv_gpu_spirv_step_add(parser, record, index_id, stride, length, opcode, offset);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the pointer addresses the selected part. */
 	return 0;
