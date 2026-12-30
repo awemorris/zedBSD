@@ -1666,6 +1666,7 @@ struct css_query {
 /* The user agent's style sheet (ua.c). */
 extern const char css_user_agent_sheet[];
 extern const char css_user_agent_any_sheet[];
+extern const char css_user_agent_quirks_sheet[];
 
 /* The tokenizer (tokenizer.c). */
 int css_tokenize(struct wb_arena *arena, const uint16_t *units, size_t length, struct css_token **tokens, size_t *count);

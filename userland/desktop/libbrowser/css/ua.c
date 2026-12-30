@@ -195,6 +195,13 @@ const char css_user_agent_sheet[] =
 	":root::view-transition-old(*) { animation-name: -ua-view-transition-fade-out; }\n"
 	":root::view-transition-new(*) { animation-name: -ua-view-transition-fade-in; }\n";
 
+/* The rules of the user agent for the documents in quirks mode alone. */
+const char css_user_agent_quirks_sheet[] =
+	"input:not([type=image i]), textarea { box-sizing: border-box; }\n"
+	"img[align=left i] { margin-right: 3px; }\n"
+	"img[align=right i] { margin-left: 3px; }\n"
+	"form { margin-block-end: 1em; }\n";
+
 /*
  * The rules of the user agent that elements of every namespace take, SVG and
  * MathML too: a fullscreen element fills the viewport over a black backdrop
