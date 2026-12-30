@@ -458,6 +458,7 @@ lexer_is_line_break(
 	if (code_point == 0x85U || code_point == 0x2028U || code_point == 0x2029U)
 		return 1;
 
+	/* Any other code point stays on the line. */
 	return 0;
 }
 
@@ -494,6 +495,7 @@ lexer_line_comment(
 		if (status != 0)
 			return status;
 
+		/* The break itself is not part of the comment. */
 		line_break = lexer_is_line_break(code_point);
 		if (line_break != 0)
 			break;
@@ -527,6 +529,7 @@ lexer_block_comment(
 			return EINVAL;
 		}
 
+		/* An opening or an end is two bytes; every other character is read to be checked. */
 		first = lexer_peek(lexer, 0U);
 		second = lexer_peek(lexer, 1U);
 		if (first == '/' && second == '*') {
@@ -536,7 +539,6 @@ lexer_block_comment(
 			depth--;
 			lexer->position += 2U;
 		} else {
-			/* Every other character is read to be checked. */
 			status = lexer_character(lexer, lexer->position, &code_point, &size);
 			if (status != 0)
 				return status;
@@ -565,6 +567,7 @@ lexer_property(
 			return &js_properties[index];
 	}
 
+	/* No property of that name. */
 	return NULL;
 }
 
@@ -597,6 +600,7 @@ lexer_has(
 			return 1;
 	}
 
+	/* No range holds the code point. */
 	return 0;
 }
 
@@ -618,6 +622,7 @@ lexer_is_name_start(
 	if (code_point < 0x80U)
 		return 0;
 
+	/* Succeeded: the answer of the tables. */
 	has = lexer_has(lexer->name_start, code_point);
 	return has;
 }
@@ -641,6 +646,7 @@ lexer_is_name_continue(
 		return 0;
 	}
 
+	/* Succeeded: the answer of the tables. */
 	has = lexer_has(lexer->name_continue, code_point);
 	return has;
 }
@@ -671,6 +677,7 @@ lexer_word(
 		if (status != 0)
 			return status;
 
+		/* The first other character ends the name. */
 		continues = lexer_is_name_continue(lexer, code_point);
 		if (continues == 0)
 			break;
@@ -704,6 +711,7 @@ lexer_word(
 		return EINVAL;
 	}
 
+	/* Succeeded: an identifier. */
 	status = lexer_push(lexer, WGSL_TOKEN_IDENTIFIER, start, length);
 	return status;
 }
@@ -731,6 +739,7 @@ lexer_keyword(
 		}
 	}
 
+	/* The word is no keyword. */
 	return 0;
 }
 
@@ -747,22 +756,24 @@ lexer_is_reserved(
 	size_t shared;
 	int order;
 
+	/* Halves the words until the word is met or none is left. */
 	low = 0;
 	high = sizeof(reserved_words) / sizeof(reserved_words[0]);
 	while (low < high) {
 		middle = low + (high - low) / 2U;
 		size = strlen(reserved_words[middle]);
+
+		/* The shared bytes decide, and then the shorter comes first. */
 		shared = size;
 		if (length < shared)
 			shared = length;
-
-		/* The shared bytes decide, and then the shorter comes first. */
 		order = memcmp(word, reserved_words[middle], shared);
 		if (order == 0 && length < size)
 			order = -1;
 		if (order == 0 && length > size)
 			order = 1;
 
+		/* Goes on in the half that can hold the word. */
 		if (order < 0)
 			high = middle;
 		else if (order > 0)
@@ -771,6 +782,7 @@ lexer_is_reserved(
 			return 1;
 	}
 
+	/* The word is not reserved. */
 	return 0;
 }
 
@@ -786,6 +798,7 @@ lexer_number(
 	int status;
 	int continues;
 
+	/* Measures and computes the number. */
 	status = wgsl_number_read((const char *)lexer->source, lexer->length, lexer->position, &token, lexer->error);
 	if (status != 0)
 		return status;
@@ -797,6 +810,7 @@ lexer_number(
 		if (status != 0)
 			return status;
 
+		/* The error covers the number and the character it runs into. */
 		continues = lexer_is_name_continue(lexer, code_point);
 		if (continues != 0) {
 			wgsl_error_set(lexer->error, lexer->position, end + size - lexer->position, "a number cannot run into a letter or a digit");
@@ -871,6 +885,7 @@ lexer_push(
 	token.offset = (uint32_t)offset;
 	token.length = (uint32_t)length;
 
+	/* Succeeded or out of memory: the array's answer. */
 	status = wb_vector_push(&lexer->tokens, &token);
 	return status;
 }

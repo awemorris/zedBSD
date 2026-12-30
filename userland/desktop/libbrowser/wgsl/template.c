@@ -103,6 +103,7 @@ template_discover(
 
 			candidate.token = index;
 			candidate.depth = depth;
+			/* Keeps the '<' until something closes or forgets it. */
 			status = wb_vector_push(&candidates, &candidate);
 			if (status != 0) {
 				wb_vector_release(&candidates);
@@ -185,6 +186,7 @@ template_is_word(
 	if (kind >= WGSL_TOKEN_ALIAS && kind <= WGSL_TOKEN_WHILE)
 		return 1;
 
+	/* A sign or a number begins no list. */
 	return 0;
 }
 
@@ -197,6 +199,7 @@ template_adjacent(
 	if (first->offset + first->length != second->offset)
 		return 0;
 
+	/* Nothing stands between them. */
 	return 1;
 }
 
@@ -253,6 +256,7 @@ template_join(
 				assigned = WGSL_TOKEN_SHIFT_RIGHT_ASSIGN;
 			}
 
+			/* Takes the second sign and the = that stand right against the first. */
 			adjacent = template_adjacent(&token, &tokens[index + 1U]);
 			if (adjacent != 0 && tokens[index + 1U].kind == token.kind) {
 				token.kind = doubled;

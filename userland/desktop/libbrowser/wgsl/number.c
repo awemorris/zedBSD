@@ -113,6 +113,7 @@ number_is_digit(
 	if (source[at] < '0' || source[at] > '9')
 		return 0;
 
+	/* A digit stands there. */
 	return 1;
 }
 
@@ -129,6 +130,7 @@ number_hex_value(
 	if (at >= length)
 		return -1;
 
+	/* A digit, or a letter from a to f in either case. */
 	byte = source[at];
 	if (byte >= '0' && byte <= '9')
 		return byte - '0';
@@ -137,6 +139,7 @@ number_hex_value(
 	if (byte >= 'A' && byte <= 'F')
 		return byte - 'A' + 10;
 
+	/* Any other byte is no hex digit. */
 	return -1;
 }
 
@@ -155,6 +158,7 @@ number_is(
 	if (source[at] != first && source[at] != second)
 		return 0;
 
+	/* One of the two stands there. */
 	return 1;
 }
 
@@ -253,6 +257,7 @@ number_decimal(
 				value = value * 10U + digit_value;
 		}
 
+		/* Succeeded or too large: the integer's answer. */
 		status = number_integer(offset, &form, value, overflowed, token, error);
 		return status;
 	}
@@ -353,6 +358,7 @@ number_hex(
 		return status;
 	}
 
+	/* Succeeded or not held by the type: the float's answer. */
 	status = number_hex_float(offset, &form, &hex, token, error);
 	return status;
 }
@@ -404,6 +410,7 @@ number_exponent(
 	if (sign != 0)
 		place++;
 
+	/* The digits must be there. */
 	digit = number_is_digit(source, length, place);
 	if (digit == 0) {
 		*at = place;
@@ -419,6 +426,7 @@ number_exponent(
 		digit = number_is_digit(source, length, place);
 	}
 
+	/* The sign applies to the whole exponent. */
 	if (negative != 0)
 		value = -value;
 	*exponent = value;
@@ -442,6 +450,7 @@ number_suffix(
 	if (form->end >= length)
 		return;
 
+	/* f and h name float types; i and u only follow an integer. */
 	byte = source[form->end];
 	if (byte == 'f') {
 		form->suffix = WGSL_SUFFIX_F;
@@ -480,6 +489,7 @@ number_integer(
 	else if (form->suffix == WGSL_SUFFIX_U)
 		limit = (uint64_t)UINT32_MAX;
 
+	/* Refuses a value the type cannot hold. */
 	if (overflowed != 0 || value > limit) {
 		status = number_fail(error, offset, form->end, "the integer is too large for its type");
 		return status;
@@ -503,6 +513,7 @@ number_format(
 	if (suffix == WGSL_SUFFIX_H)
 		return &number_f16;
 
+	/* A float without a suffix is abstract. */
 	return &number_f64;
 }
 
@@ -626,6 +637,7 @@ number_token(
 	const struct wgsl_form *form)
 {
 	memset(token, 0, sizeof(*token));
+	/* The token's kind, suffix and place follow from the form. */
 	token->kind = WGSL_TOKEN_INTEGER;
 	if (form->is_float != 0)
 		token->kind = WGSL_TOKEN_FLOAT;

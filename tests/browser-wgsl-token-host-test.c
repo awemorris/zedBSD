@@ -84,6 +84,7 @@ static const char reserved_words[] =
 static void check(const char *label, int condition);
 static int read_copy(const char *source, size_t length, struct wgsl_token **tokens, uint32_t *count, struct wgsl_error *error);
 static void list_of(const struct wgsl_token *tokens, uint32_t count, char *list, size_t size);
+static void print_refusal(int status, const struct wgsl_error *error);
 static void check_kinds_n(const char *label, const char *source, size_t length, const char *expected);
 static void check_kinds(const char *label, const char *source, const char *expected);
 static void check_error_n(const char *label, const char *source, size_t length, long offset, long bytes, const char *text);
@@ -211,8 +212,23 @@ list_of(
 	for (index = 0; index + 1U < count; index++) {
 		if (used + 32U >= size)
 			return;
-		used += (size_t)snprintf(list + used, size - used, "%s%s", index == 0 ? "" : " ", kind_words[tokens[index].kind]);
+		if (index != 0)
+			list[used++] = ' ';
+		used += (size_t)snprintf(list + used, size - used, "%s", kind_words[tokens[index].kind]);
 	}
+}
+
+/* Prints why a source that should be read was refused. */
+static void
+print_refusal(
+	int status,
+	const struct wgsl_error *error)
+{
+	/* Only a refusal carries a text. */
+	if (status == EINVAL)
+		printf("  error at %u: %s\n", error->offset, error->text);
+	else
+		printf("  error %d\n", status);
 }
 
 /* Reads a source and compares its list of kinds, and its END, with the expected ones. */
@@ -234,7 +250,7 @@ check_kinds_n(
 	count = 0;
 	status = read_copy(source, length, &tokens, &count, &error);
 	if (status != 0) {
-		printf("  error %d at %u: %s\n", status, status == EINVAL ? error.offset : 0U, status == EINVAL ? error.text : "");
+		print_refusal(status, &error);
 		check(label, 0);
 		return;
 	}
@@ -359,7 +375,7 @@ check_float(
 	tokens = NULL;
 	status = read_copy(source, strlen(source), &tokens, &count, &error);
 	if (status != 0) {
-		printf("  error: %s\n", status == EINVAL ? error.text : "");
+		print_refusal(status, &error);
 		check(label, 0);
 		return;
 	}
@@ -818,8 +834,8 @@ check_damaged(void)
 	tokens = NULL;
 	status = read_copy(full, length, &tokens, &count, &error);
 	if (status != 0) {
-		printf("  error at %u: %s\n", error.offset, status == EINVAL ? error.text : "");
-		check("row 3 of the damage: the full source is read", 0);
+		print_refusal(status, &error);
+		check("damage: the full source is read", 0);
 		return;
 	}
 	for (index = 0; index < count; index++)
