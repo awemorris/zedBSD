@@ -82,6 +82,7 @@ static void mount_release(void *context, uint64_t node, uint64_t content, uint32
 static void mount_content_forget(struct cl_mount *mount, struct cl_open *open_content);
 static int mount_complete(struct cl_mount *mount, struct cl_open *open_content);
 static void mount_content_moved_locked(struct cl_open *open_content, const char *from, const char *to);
+static void mount_keep_number(struct cl_mount *mount, const char *object, uint64_t node);
 static struct cl_open *mount_adopt(struct cl_mount *mount, uint64_t node);
 static void mount_content_give_up(struct cl_mount *mount, struct cl_open *open_content);
 static int mount_hook_open(void *context, const char *object);
@@ -1010,18 +1011,60 @@ mount_hook_moved(
 {
 	struct cl_mount *mount;
 	struct cl_open *open_content;
+	uint64_t held;
+	int compared;
 
 	mount = (struct cl_mount *)context;
 
 	/* Renames the object of every content that had the old id. */
+	held = 0U;
 	(void)pthread_mutex_lock(&mount->lock);
 
-	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next)
+	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next) {
+		compared = strcmp(open_content->object, from);
+		if (compared == 0 && open_content->gone == 0)
+			held = open_content->node;
 		mount_content_moved_locked(open_content, from, to);
+	}
 	for (open_content = mount->jobs; open_content != NULL; open_content = open_content->next)
 		mount_content_moved_locked(open_content, from, to);
 
 	(void)pthread_mutex_unlock(&mount->lock);
+
+	/* A program that has it open keeps its number. */
+	if (held != 0U)
+		mount_keep_number(mount, to, held);
+}
+
+/*
+ * A thing listed under its real id before it was known to be ours has a
+ * number of its own.  The number a content is on stays the thing's, so that
+ * no second content is opened on the same file.  Called with the account
+ * locked.
+ */
+static void
+mount_keep_number(
+	struct cl_mount *mount,
+	const char *object,
+	uint64_t node)
+{
+	struct cl_seen seen;
+	struct cl_open *other;
+	int error;
+
+	error = cl_tree_get(mount->account->tree, object, &seen);
+	if (error != 0 || seen.node == node)
+		return;
+
+	/* A content on the number shown now keeps that one. */
+	(void)pthread_mutex_lock(&mount->lock);
+	other = cl_mount_content_of_node_locked(mount, seen.node);
+	(void)pthread_mutex_unlock(&mount->lock);
+	if (other != NULL)
+		return;
+
+	/* The number stays as it is when the tree cannot take it. */
+	(void)cl_tree_take(mount->account->tree, object, node);
 }
 
 /* Gives a content of from the name to. */

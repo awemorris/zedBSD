@@ -145,6 +145,8 @@ static void test_number_kept(const char *base);
 static void test_changed_there_while_waiting(const char *base);
 static void test_numbers_after_restart(const char *base);
 static void test_removed_after_rename(const char *base);
+static void test_known_after_listed(const char *base);
+static void test_changed_while_stored(const char *base);
 static void test_random_programs(const char *base);
 static size_t restored_copies(struct cl_model *model, const char *want);
 static void send_and_round(struct env *env);
@@ -3234,6 +3236,121 @@ test_removed_after_rename(
 }
 
 /*
+ * A new file made with no answer is listed by a round before it is known to be
+ * ours, under a number of its own.  Once it is known, the name keeps the
+ * number a program's content is on, so no second content of it is opened on
+ * the same file.
+ */
+static void
+test_known_after_listed(
+	const char *base)
+{
+	struct cl_model model;
+	struct cl_model_fault fault;
+	struct env env;
+	struct fake_file *held;
+	struct fake_file *again;
+	struct userfs_attr first;
+	struct userfs_attr after;
+	char name[64];
+	char bytes[16];
+	size_t got;
+	int writing;
+
+	for (writing = 0; writing < 2; writing++) {
+		cl_model_init(&model, 'q', 0, 0, 0U);
+		(void)snprintf(name, sizeof(name), "known-after-listed-%d", writing);
+		env_open(&env, base, name, &model);
+		env_round(&env);
+		memset(&fault, 0, sizeof(fault));
+		fault.active = 1;
+		fault.op_filter = 1;
+		fault.kind = CL_MODEL_FAULT_CUT_AFTER;
+		cl_model_add_fault(&model, &fault);
+		program_create(&env, "n.txt", "one");
+		wait_settled(&env);
+		CHECK(fake_open(env.session, "n.txt", 0U, &held) == 0);
+		CHECK(fake_stat(env.session, "n.txt", &first) == 0);
+		if (writing != 0)
+			CHECK(fake_write(held, 0U, "two", 3U) == 0);
+		send_once(&env);
+		env_round(&env);
+		send_and_round(&env);
+		CHECK(fake_stat(env.session, "n.txt", &after) == 0);
+		CHECK(after.node == first.node);
+		CHECK(fake_open(env.session, "n.txt", 0U, &again) == 0);
+		got = 0U;
+		CHECK(fake_read(again, 0U, bytes, sizeof(bytes), &got) == 0);
+		CHECK(got == 3U && memcmp(bytes, writing != 0 ? "two" : "one", 3U) == 0);
+		fake_close(again);
+		fake_close(held);
+		wait_settled(&env);
+		send_and_round(&env);
+		send_and_round(&env);
+		expect_file(&env, "n.txt", writing != 0 ? "two" : "one");
+		expect_model(&model, model.root_id, "n.txt", writing != 0 ? "two" : "one");
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
+/*
+ * The order an unpacking program uses: written and closed, then renamed and
+ * given a time while its bytes are still being stored.  What came after the
+ * close stays once they are stored and sent.
+ */
+static void
+test_changed_while_stored(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_model_item item;
+	struct userfs_attr given;
+	struct userfs_attr after;
+	char name[64];
+	char id[128];
+	int existing;
+	int round;
+
+	for (existing = 0; existing < 2; existing++) {
+		cl_model_init(&model, 'q', 0, 0, 0U);
+		if (existing != 0)
+			CHECK(cl_model_put_file(&model, model.root_id, "f.txt", "old", 3U, 1000, id) == 0);
+		(void)snprintf(name, sizeof(name), "changed-while-stored-%d", existing);
+		env_open(&env, base, name, &model);
+		env_round(&env);
+
+		set_slow(1);
+		if (existing != 0)
+			program_write(&env, "f.txt", USERFS_OPEN_TRUNCATE, 0U, "packed");
+		else
+			program_create(&env, "f.txt", "packed");
+		wait_hashing(1);
+		CHECK(fake_rename(env.session, "f.txt", "g.txt", 0U, NULL) == 0);
+		CHECK(fake_set_time(env.session, "g.txt", 5000) == 0);
+		CHECK(fake_stat(env.session, "g.txt", &given) == 0);
+		CHECK(given.mtime == 5000);
+		set_slow(0);
+		wait_settled(&env);
+		for (round = 0; round < 3; round++) {
+			CHECK(fake_stat(env.session, "g.txt", &after) == 0);
+			CHECK(after.mtime == 5000 && after.ctime == given.ctime && after.size == 6U);
+			expect_gone(&env, "f.txt");
+			send_and_round(&env);
+		}
+		expect_file(&env, "g.txt", "packed");
+		expect_model(&model, model.root_id, "g.txt", "packed");
+		CHECK(cl_model_count_live(&model, model.root_id, "f.txt") == 0U);
+		CHECK(cl_model_find_live(&model, model.root_id, "g.txt", &item) == 0);
+		CHECK(item.modified == 5000);
+		free(item.bytes);
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
+/*
  * Two programs at random, two hundred seeds from CLOUD_WRITE_FIRST (1).
  */
 static void
@@ -3454,6 +3571,10 @@ main(
 	printf("cloud-write: numbers_after_restart ok\n");
 	test_removed_after_rename(base);
 	printf("cloud-write: removed_after_rename ok\n");
+	test_known_after_listed(base);
+	printf("cloud-write: known_after_listed ok\n");
+	test_changed_while_stored(base);
+	printf("cloud-write: changed_while_stored ok\n");
 	test_random_programs(base);
 	printf("cloud-write: random_programs ok\n");
 

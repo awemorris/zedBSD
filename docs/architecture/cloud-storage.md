@@ -80,6 +80,11 @@ content *gone*: later writes go nowhere and the name never comes back from
 them.  A program that begins to write after the service's content changed (its
 node number is older than the name's), or while another content writes the same
 thing, writes a new thing under a conflict name, so both keep their bytes.
+A settle that gives the bytes to another object keeps the number the program
+saw on the name.  A new thing made with no answer may be listed under a number
+of its own before it is known to be ours; once it is known, the name goes back to
+the number a program's content is on, so one file is never given to two
+contents.
 
 **Removals** queue a REMOVE with the version that was seen, so a file another
 machine changed since stays.  A thing that was only being made is discarded from
@@ -457,5 +462,6 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   stand-in kernel and service: a daemon killed at every step of the store and of
   a rename over a file, on the same boot and another; saving by rename in every
   state of both files; writers crossing a change at the service; moving files
-  in and out; and two hundred seeds of two programs working at random while the
-  daemon dies and the machine goes down.
+  in and out; the order of an unpacking program while
+  the bytes are still being stored; and two hundred seeds of two programs working
+  at random while the daemon dies and the machine goes down.
