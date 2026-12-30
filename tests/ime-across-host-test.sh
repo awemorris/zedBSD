@@ -63,6 +63,7 @@ cat >> "$WORK/supplement.skk" <<'EOF_HONORIFIC'
 いす /椅子/
 かべ /壁/
 やま /山/
+はし /橋/
 てんき /天気/
 EOF_HONORIFIC
 

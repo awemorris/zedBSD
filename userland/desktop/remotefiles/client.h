@@ -93,6 +93,14 @@ int rf_client_disconnect(struct rf_client *client, const char *id, const char *h
 int rf_client_answer(struct rf_client *client, uint32_t number, const char *user, const char *secret, int remember);
 int rf_client_cancel(struct rf_client *client, uint32_t number);
 
+/* One shared folder of a server, as the last test told. */
+struct rf_client_share {
+	char name[256];
+	char note[128];			/* what the server says of it; may be cut */
+};
+/* The shared folders the last test told, valid until the next step or test; *more: the server has others.  NULL and 0 without any. */
+const struct rf_client_share *rf_client_shares(struct rf_client *client, size_t *count, int *more);
+
 /* What a request came to. */
 struct rf_client_result {
 	uint32_t ticket;

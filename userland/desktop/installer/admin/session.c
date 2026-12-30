@@ -2870,9 +2870,9 @@ session_packages_line(
 }
 
 /*
- * Step 8: the installed system's settings: its user and both
- * passwords, the automatic login, the hostname and sshd kept from root
- * logins.
+ * Step 8: the installed system's settings: its user with the password and
+ * the PIN, root's password locked, the automatic login, the hostname and
+ * sshd kept from root logins.
  */
 static int
 session_install_settings(

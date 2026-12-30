@@ -53,6 +53,15 @@ it there before it starts the ring of dots of a quiet boot
 counted as unknown, and passes it over without checking it, keeping it or
 refusing a second one.
 
+`logo=firmware` is a reserved word of the amd64 UEFI loader, not a file name:
+the loader reads no file and keeps the picture the firmware left on the screen
+(the maker's logo) as the logo. It asks for no splash size, so the picture
+stays unless `video=` or the monitor's own size changes the GOP mode, which
+clears the screen; once text was written to the screen or the boot menu was
+opened, the screen is black instead. A quiet boot turns its ring of dots over
+it, as over any logo. The BIOS loaders take the word as a file name and, with
+no such file, draw nothing.
+
 `uefi-runtime=off` also belongs to the amd64 UEFI loader. It keeps the
 firmware's runtime services where they are: the loader does not call
 SetVirtualAddressMap, the handoff carries no runtime services, and the kernel
@@ -362,8 +371,10 @@ not a diagnostic record and is drawn as before.
 The amd64 image's `zedbsd.cfg` gets `login=graphical` and `kmsg=quiet` when the
 image build options ask for graphical login and quiet boot; the default image
 build options of x86_64 ask for the graphical login only, so the file has no
-`kmsg=`: the console is loud, without the diagnostic records. No image has a
-`logo=` line or a logo file. The installer writes neither name. A machine
+`kmsg=`: the console is loud, without the diagnostic records. With
+`CONFIG_BOOT_SPLASH=y`, an image that starts by UEFI gets `kmsg=quiet` and
+`logo=firmware`. No other image has a `logo=` line, and no image has a logo
+file. The installer writes neither name. A machine
 installed earlier may still have `logo=` and `kmsg=quiet` in its `zedbsd.cfg`.
 For kernel development, remove those tokens or write
 `kmsg=console login=console` in `zedbsd.cfg` on the boot FAT32 partition

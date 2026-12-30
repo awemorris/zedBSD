@@ -6,17 +6,17 @@
  */
 
 /*
- * The mark, as in zedbsd-boot-splash.png: a tall bar with rounded corners (the
- * lower left one wide) and a leaf, a lens leaning from the bar's foot to
- * the upper right, over it.  Each layer is a square of coverage (0..255)
- * sampled sixteen times a pixel; the programs tint them (kl_mark_colour: the bar
- * pale blue, the leaf deeper, the shades deeper still where they are strong).
+ * The mark: a tall bar with rounded corners (the lower left one wide) and
+ * a leaf, a lens leaning from the bar's foot to the upper right, over it.
+ * Each layer is a square of coverage (0..255) sampled sixteen times a pixel;
+ * the programs tint them (kl_mark_colour: the bar pale blue, the leaf
+ * deeper, the shades deeper still where they are strong).
  *
  * The panes are frosted glass: the part the two share is a
  * layer of its own, deepest towards the leaf's lower point, so the overlap
  * darkens as two sheets of tinted glass do; a soft band of light runs just
  * inside every edge; and a sheen falls over the upper part of the bar and
- * the tip of the leaf, as the light does on the splash's glass.
+ * the tip of the leaf, as the light does on glass.
  *
  * The mark is measured in units of its own height, centred in the square
  * with a small margin.
@@ -42,7 +42,7 @@
  * The leaf: the part two circles share.  The upper side is an arc that
  * rises steeply from the lower point and runs almost level to the tip; the
  * lower side a rounder arc along the foot and up the right to the tip.  The
- * circles were fitted to points of the two sides in the splash.
+ * circles were fitted to points of the two sides of the mark's first drawing.
  */
 #define MARK_LEAF_UPPER_X	0.769f
 #define MARK_LEAF_UPPER_Y	0.997f
@@ -425,7 +425,7 @@ mark_sheen(
 		light = light * light;
 	}
 
-	/* The leaf towards its tip, where the splash's glass is palest. */
+	/* The leaf towards its tip, where the glass is palest. */
 	if (leaf_depth >= 0.0f) {
 		along = mark_leaf_along(u, v);
 		tip = along * along * 0.8f;

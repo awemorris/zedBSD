@@ -56,6 +56,9 @@
 #define CLIENT_QUESTIONS_MOST	36U
 #define CLIENT_ANSWERED_MOST	8U
 
+/* The shared folders kept of a test, as many as the parent gives. */
+#define CLIENT_SHARES_MOST	256U
+
 /* The longest secret an answer carries, and the message of an answer with every byte escaped. */
 #define CLIENT_SECRET_MOST	1024U
 #define CLIENT_USER_MOST	255U
@@ -103,6 +106,9 @@ struct rf_client {
 	uint32_t list_request;
 	int questions_wanted;
 	uint32_t questions_request;
+	struct rf_client_share *shares;	/* of the last test that listed them, else NULL */
+	size_t share_count;
+	int shares_more;
 	unsigned changed;
 };
 
@@ -120,6 +126,8 @@ static void client_send_requests(struct rf_client *client);
 static void client_drop_request(struct rf_client *client, size_t index);
 static void client_answered_by(struct rf_client *client, uint32_t request, const char *json);
 static void client_take_result(struct rf_client *client, const struct client_request *asked, const char *json);
+static void client_take_shares(struct rf_client *client, struct mj_value *root);
+static void client_free_shares(struct rf_client *client);
 static void client_push_result(struct rf_client *client, const struct rf_client_result *result);
 static void client_take_list(struct rf_client *client, const char *json);
 static void client_take_server(struct rf_client *client, struct mj_value *object);
@@ -222,6 +230,7 @@ rf_client_close(
 	ol_watch_close(client->watch);
 	for (index = 0U; index < client->request_count; index++)
 		free(client->requests[index].json);
+	client_free_shares(client);
 	free(client);
 }
 
@@ -419,8 +428,25 @@ rf_client_test(
 	const struct rf_registration *entry,
 	uint32_t *ticket)
 {
+	/* What an earlier test told does not go with this one. */
+	client_free_shares(client);
+
 	/* The same body as a SAVE. */
 	return client_queue_server(client, RF_OP_TEST, entry, ticket);
+}
+
+/*
+ * Gives the shared folders the last test told.
+ */
+const struct rf_client_share *
+rf_client_shares(
+	struct rf_client *client,
+	size_t *count,
+	int *more)
+{
+	*count = client->share_count;
+	*more = client->shares_more;
+	return client->shares;
 }
 
 /*
@@ -897,11 +923,64 @@ client_take_result(
 	error = ol_json_integer(root, "pending", &number);
 	if (error == 0 && number > 0)
 		result.pending = (uint32_t)number;
+	if (asked->op == RF_OP_TEST)
+		client_take_shares(client, root);
 	mj_free(root);
 
 	/* A saved or removed registration changes the list. */
 	client->list_wanted = 1;
 	client_push_result(client, &result);
+}
+
+/* Keeps the shared folders a test listed; without the item there is no list, and an empty one is not NULL. */
+static void
+client_take_shares(
+	struct rf_client *client,
+	struct mj_value *root)
+{
+	struct mj_value *list;
+	struct mj_value *item;
+	struct rf_client_share *share;
+	size_t count;
+	int more;
+	int error;
+
+	client_free_shares(client);
+	list = ol_json_array(root, "shares");
+	if (list == NULL)
+		return;
+	count = 0U;
+	for (item = list->child; item != NULL && count < CLIENT_SHARES_MOST; item = item->next)
+		count++;
+	client->shares = calloc(count != 0U ? count : 1U, sizeof(client->shares[0]));
+	if (client->shares == NULL)
+		return;
+
+	for (item = list->child; item != NULL && client->share_count < count; item = item->next) {
+		if (item->type != MJ_OBJECT)
+			continue;
+		share = &client->shares[client->share_count];
+		client_copy_text(item, "name", share->name, sizeof(share->name));
+		client_copy_text(item, "note", share->note, sizeof(share->note));
+		if (share->name[0] != '\0')
+			client->share_count++;
+	}
+
+	more = 0;
+	error = ol_json_boolean(root, "more", &more);
+	if (error == 0)
+		client->shares_more = more;
+}
+
+/* Lets go of the shared folders of a test. */
+static void
+client_free_shares(
+	struct rf_client *client)
+{
+	free(client->shares);
+	client->shares = NULL;
+	client->share_count = 0U;
+	client->shares_more = 0;
 }
 
 /* Keeps a result, dropping the oldest when nobody takes them. */

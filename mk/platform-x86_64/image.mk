@@ -72,6 +72,10 @@ $(SWAP_IMAGE): mk/tools/make-swapfile.py
 
 ZEDBSD_CONFIG_SRC := mk/platform-x86_64/zedbsd.cfg
 
+# CONFIG_BOOT_SPLASH: an image that starts by UEFI keeps the firmware's logo
+# on the screen (logo=firmware) under a quiet boot's turning dots.
+FIRMWARE_LOGO := $(if $(filter uefi native hybrid,$(VARIANT)),$(filter y,$(CONFIG_BOOT_SPLASH)))
+
 BOOT_CONFIG_STAMP := $(BUILD)/.boot-config-$(VARIANT)-splash_$(CONFIG_BOOT_SPLASH)-login_$(CONFIG_GRAPHICAL_LOGIN)-quiet_$(CONFIG_QUIET_BOOT)
 $(BOOT_CONFIG_STAMP):
 	@mkdir -p $(dir $@)
@@ -86,7 +90,8 @@ $(ZEDBSD_CONFIG): $(ZEDBSD_CONFIG_SRC) $(VARIANT_STAMP) $(BOOT_CONFIG_STAMP) $(P
 	$(if $(filter y,$(KERNEL_ON_ROOT)),sed -e 's|^kernel=.*|kernel=rootpart:/boot/vmunix|' \
 		-e "s|^rootpart=.*|rootpart=PARTUUID=$$(cat $(ROOT_PARTUUID_FILE))|" $@.tmp > $@.edit && mv -f $@.edit $@.tmp)
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),printf '%s\n' login=graphical >> $@.tmp)
-	$(if $(filter y,$(CONFIG_QUIET_BOOT)),printf '%s\n' kmsg=quiet >> $@.tmp)
+	$(if $(filter y,$(CONFIG_QUIET_BOOT) $(FIRMWARE_LOGO)),printf '%s\n' kmsg=quiet >> $@.tmp)
+	$(if $(FIRMWARE_LOGO),printf '%s\n' logo=firmware >> $@.tmp)
 	mv -f $@.tmp $@
 
 ROOT_IMAGE := $(BUILD)/x86_64-native-root-$(ROOT_MIB)m.ufs

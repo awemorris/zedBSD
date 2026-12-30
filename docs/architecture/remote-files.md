@@ -691,7 +691,7 @@ child is wiped before it is freed.
 | `DISCONNECT` `{"id","how"}` | `"ask"` or `"now"`; answered with the child's result, `{"busy","pending"}` |
 | `QUESTIONS` `{"answers","id"}` | says whether this client answers (for one registration, or `""` for all) and lists the questions it may see |
 | `ANSWER` `{"number","action",...}` | hands the answer to the child that asked |
-| `TEST` `{"server"}` | one connection of a registration that is not kept; answered `{"error","detail"}` |
+| `TEST` `{"server"}` | one connection of a registration that is not kept; answered `{"error","detail"}`, and for one that lists the shared folders `shares` (objects with `name` and `note`) and, when the server has more than are told, `more` |
 
 `PROBLEMS`, `RESOLVE` and `BROWSE` answer `EOPNOTSUPP` until they are made.
 
@@ -727,8 +727,17 @@ remotefiles disconnect NAME [--force]
 remotefiles remove NAME [--force] [--discard]
 ```
 
-- `URL` is `sftp://[user@]host[:port][/path]`; one with a password in it is
-  refused.  A name is matched without regard to capitals.
+- `URL` is `sftp://[user@]host[:port][/path]` or
+  `smb://[[domain;]user@]host[:port][/share[/folder]]`; one with a password in
+  it is refused.  A name is matched without regard to capitals.
+- `add` of an SMB URL without a share sends TEST first, answering only the
+  test's own questions (`id` `""`), lists the shared folders and saves and
+  connects the one whose number is typed.  A password typed (or given with
+  `--password-fd`) for the test also answers the connection's first question,
+  and is then wiped; a failed or given up test wipes it at once.  Without a
+  terminal the list goes to standard output (name, tab, note) and nothing is
+  saved; `--no-connect` needs a share in the URL.  Nothing is changed on the
+  server: the folders are read-only.
 - The exit status is 0, 1 when it could not be done, or 2 for a wrong call.
   `list` writes one line per server: name, phase, URL and path, split by tabs.
 - The questions of the connection are asked on the controlling terminal
@@ -788,7 +797,11 @@ descriptor 3; START says what it is for.
   when there are any, and stays.
 - **A test** signs in, looks at the top and tells the word of what happened
   (`""` for success, `canceled` when nobody answered or it was given up); it
-  keeps no secret.
+  keeps no secret.  A test of a registration without a place (an SMB URL with
+  no share) on a backend that can browse lists the shared folders instead of
+  looking: at most 256 of them and 32 KiB of names and notes as they are
+  written (`more` when there are others), a note cut between characters at 127
+  bytes, and no name with `/` or a control character or that is not UTF-8.
 - **Forgetting** removes `<id>/` following no link and leaving anything on
   another file system, and erases the saved password; without a user in the
   registration the label of the local account is erased.
