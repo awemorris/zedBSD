@@ -1990,6 +1990,7 @@ int fm_dir_read(struct fm_listing *listing, const char *path, int hidden);
 void fm_dir_sort(struct fm_listing *listing, unsigned sort, int reverse);
 void fm_dir_free(struct fm_listing *listing);
 struct fm_entry *fm_dir_add(struct fm_listing *listing, const char *folder, const char *name);
+struct fm_entry *fm_dir_add_name(struct fm_listing *listing, const char *folder, const char *name);
 size_t fm_dir_refresh(struct fm_listing *listing, size_t first, size_t count);
 int fm_dir_count(const char *path, int hidden);
 int fm_dir_read_trash(struct fm_listing *listing);

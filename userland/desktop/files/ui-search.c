@@ -17,6 +17,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -216,6 +217,7 @@ fm_search_load(
 	size_t count;
 	size_t index;
 	int folder_entry;
+	int served;
 	int keep;
 	int error;
 	char room[TYPED_LOG_ROOM];
@@ -239,7 +241,11 @@ fm_search_load(
 		return;
 	}
 
-	/* The recent files, newest first (folders and files that are gone are left out), and whether recording is stopped. */
+	/*
+	 * The recent files, newest first (folders and files that are gone are
+	 * left out; a server's are taken as there, without their figures), and
+	 * whether recording is stopped.
+	 */
 	if (location->kind == FM_LOCATION_RECENTS) {
 		keep = 1;
 		error = kl_recent_keep(&keep);
@@ -249,10 +255,16 @@ fm_search_load(
 		fm_log("RECENTS kept=%d", keep);
 		error = kl_recent_list(search_recents, SEARCH_RECENTS, &count);
 		for (index = 0; error == 0 && index < count; index++) {
-			error = stat(search_recents[index].path, &status);
+			served = fm_mounts_served(search_recents[index].path);
+			error = 0;
 			folder_entry = 0;
-			if (error == 0)
-				folder_entry = S_ISDIR(status.st_mode);
+			if (served == 0) {
+				error = stat(search_recents[index].path, &status);
+				if (error == 0)
+					folder_entry = S_ISDIR(status.st_mode);
+			}
+
+			/* A folder or a file that is gone is left out. */
 			if (error != 0 || folder_entry != 0) {
 				error = 0;
 				continue;
@@ -264,7 +276,13 @@ fm_search_load(
 			if (slash == NULL)
 				continue;
 			*slash = '\0';
-			entry = fm_dir_add(&tab->listing, folder, slash + 1);
+			if (served != 0) {
+				entry = fm_dir_add_name(&tab->listing, folder, slash + 1);
+			} else {
+				entry = fm_dir_add(&tab->listing, folder, slash + 1);
+			}
+
+			/* Without memory the list ends here. */
 			if (entry == NULL)
 				break;
 			search_home_text(app, folder, folder, sizeof(folder));
