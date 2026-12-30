@@ -414,7 +414,7 @@ preview_one(
 	char modified[64];
 	char where[FM_PATH_MAX];
 	char size[64];
-	char detail[160];
+	char detail[512];
 	int away;
 	int baseline;
 	int y;
@@ -457,7 +457,7 @@ preview_one(
 
 	/* The name, in up to two lines, and the kind under it. */
 	baseline = preview_name(app, canvas, entry->name, box.x, box.width, box.y + box.height + 24);
-	preview_centered(app, canvas, area, baseline + 20, app->peek.mime->kind, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
+	preview_centered(app, canvas, area, baseline + 20, kl_tr(app->peek.mime->kind), PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
 
 	/* A rule, and the information's header. */
 	y = baseline + 36;
@@ -800,7 +800,7 @@ look_header(
 {
 	struct kl_rect close;
 	char size[64];
-	char detail[160];
+	char detail[512];
 
 	/* The name. */
 	(void)kl_text_draw_fit(app->text, canvas, card->x + 22, card->y + 27, entry->name, 15U, 1, card->width - 90, FM_COLOR_TEXT);

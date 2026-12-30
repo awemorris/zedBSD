@@ -433,3 +433,51 @@ msg	7-Zip Archive	7-Zip アーカイブ
 msg	3D Model	3D モデル
 # userland/desktop/files/ui-info.c info_total_size
 plural	{2}, {1} file	{2}, {1} files	{2}、{1} ファイル
+# the help, the desktop's apps in Open With, the headings and the reasons of failures
+msg	Files shows the folders of this computer and what they hold.	ファイルは、このコンピュータのフォルダとその中身を表示します。
+msg	Today is a dashboard: your folders, and the files you opened last; Home is your home folder.	「今日」はダッシュボードで、フォルダと最後に開いたファイルを表示します。「ホーム」はあなたのホームフォルダです。
+msg	The sidebar leads to your favorite folders and the trash.	サイドバーから、よく使うフォルダとゴミ箱に移動できます。
+msg	Double-click a folder to open it, a file to open it with its application.	フォルダはダブルクリックで開き、ファイルはダブルクリックするとそのアプリで開きます。
+msg	Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum.	スペースキーでファイルを大きく表示し（クイックルック）、「情報を見る」では所有者、権限、属性、チェックサムなど、すべての情報を表示します。
+msg	Deleted items go to the Trash, from which they can be put back.	削除した項目はゴミ箱に入り、そこから元に戻せます。
+msg	Almost everything can be undone with Undo in the Edit menu.	ほとんどの操作は、編集メニューの「取り消す」で取り消せます。
+msg	Type in the search field to find items by name, kind (kind:image) or extension (.png).	検索欄に入力すると、名前、種類（kind:image）、拡張子（.png）で項目を探せます。
+msg	New window	新しいウインドウ
+msg	New tab, close tab	新しいタブ、タブを閉じる
+msg	Next tab, previous tab	次のタブ、前のタブ
+msg	New folder	新規フォルダ
+msg	Go to a location	場所へ移動
+msg	Copy, cut, paste	コピー、切り取り、貼り付け
+msg	Undo, redo	取り消す、やり直す
+msg	Move to the Trash, delete for good	ゴミ箱に入れる、完全に削除
+msg	Quick Look	クイックルック
+msg	Enclosing folder	上のフォルダ
+msg	Icons, list	アイコン、リスト
+msg	Show hidden files	不可視ファイルを表示
+msg	Show the preview	プレビューを表示
+msg	The file manager of {1}.	{1} のファイル管理アプリです。
+msg	Zlib license	Zlib ライセンス
+msg	Run in Terminal	ターミナルで実行
+msg	PDF Viewer	PDF ビューア
+msg	Image Viewer	画像ビューア
+msg	Video Player	ビデオプレーヤー
+msg	Browser	ブラウザ
+msg	Text Editor	テキストエディタ
+msg	Terminal (less)	ターミナル (less)
+msg	Terminal (ed)	ターミナル (ed)
+msg	Preview	プレビュー
+msg	Operations	実行中の操作
+msg	Clear Recents	履歴を消去
+msg	This Folder	このフォルダ
+msg	Projects	プロジェクト
+msg	{1}, searching…	{1}、検索中…
+msg	{1} ({2} bytes)	{1}（{2} バイト）
+msg	No such file or directory	そのようなファイルやディレクトリはありません
+msg	Permission denied	許可がありません
+msg	No space left on device	デバイスの空き容量がありません
+msg	Read-only file system	読み取り専用のファイルシステムです
+msg	Input/output error	入出力エラーです
+msg	File exists	ファイルが既に存在します
+msg	Is a directory	ディレクトリです
+msg	Operation not permitted	この操作は許可されていません
+msg	Cannot allocate memory	メモリを確保できません

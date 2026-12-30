@@ -36,8 +36,7 @@
 #define OVERLAY_TASKS_WIDTH	320
 #define OVERLAY_TASK_ROW	58
 
-static void overlay_button(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary);
-static void overlay_button_wide(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width, const char *label, int index, int primary);
+static int overlay_button(struct fm_app *app, struct kl_canvas *canvas, int right, int y, const char *label, int index, int primary);
 static void overlay_card(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width, int height);
 static void overlay_collision(struct fm_app *app, struct kl_canvas *canvas);
 static void overlay_mount(struct fm_app *app, struct kl_canvas *canvas);
@@ -54,11 +53,12 @@ fm_overlay_draw(
 	struct kl_canvas *canvas)
 {
 	struct kl_rect whole;
-	char title[128];
-	char detail[256];
+	char title[512];
+	char detail[512];
 	char items[32];
 	const char *action;
 	const char *name;
+	int right;
 	int x;
 	int y;
 
@@ -122,8 +122,8 @@ fm_overlay_draw(
 		action = kl_tr("Empty");
 	if (app->dialog == FM_DIALOG_CLEAR_RECENTS)
 		action = kl_tr("Clear");
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - 2 * OVERLAY_BUTTON_WIDTH - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - OVERLAY_BUTTON_WIDTH, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, action, FM_BUTTON_CONFIRM, 1);
+	right = overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, action, FM_BUTTON_CONFIRM, 1);
+	(void)overlay_button(app, canvas, right - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
 }
 
 /*
@@ -140,7 +140,7 @@ fm_tasks_draw(
 {
 	const struct fm_task *task;
 	struct kl_rect cancel;
-	char text[160];
+	char text[512];
 	float fraction;
 	int extracting;
 	int height;
@@ -201,7 +201,7 @@ overlay_extract_row(
 	struct kl_rect cancel;
 	char number[32];
 	char count[64];
-	char text[160];
+	char text[512];
 	size_t length;
 	int width;
 
@@ -238,29 +238,18 @@ fm_task_text(
 	overlay_task_text(task, text, size);
 }
 
-/* Draws a button of the question: a light one, or the primary one in red. */
-static void
+/*
+ * Draws a button of the question ending at a right edge: a light one, or
+ * the primary one in red (1) or the default (2), with its label in the
+ * display language, of the dialog's button width or wider when the label
+ * needs it.  Returns its left edge.
+ */
+static int
 overlay_button(
 	struct fm_app *app,
 	struct kl_canvas *canvas,
-	int x,
+	int right,
 	int y,
-	const char *label,
-	int index,
-	int primary)
-{
-	/* The standard dialog button width, and the label in the display language. */
-	overlay_button_wide(app, canvas, x, y, OVERLAY_BUTTON_WIDTH, kl_tr(label), index, primary);
-}
-
-/* Draws a button of the question with an explicit width. */
-static void
-overlay_button_wide(
-	struct fm_app *app,
-	struct kl_canvas *canvas,
-	int x,
-	int y,
-	int width,
 	const char *label,
 	int index,
 	int primary)
@@ -268,17 +257,25 @@ overlay_button_wide(
 	struct kl_rect rect;
 	unsigned flags;
 
-	/* libkeiland's button (1: danger, the action that loses something; 2: primary, the default). */
-	rect.x = x;
+	/* The width the label needs, at least the dialog's. */
+	label = kl_tr(label);
+	rect.width = fm_button_width(app, label);
+	if (rect.width < OVERLAY_BUTTON_WIDTH)
+		rect.width = OVERLAY_BUTTON_WIDTH;
+	rect.x = right - rect.width;
 	rect.y = y;
-	rect.width = width;
 	rect.height = OVERLAY_BUTTON_HEIGHT;
+
+	/* libkeiland's button (1: danger, the action that loses something; 2: primary, the default). */
 	flags = 0U;
 	if (primary == 1)
 		flags = KL_BUTTON_DANGER;
 	else if (primary == 2)
 		flags = KL_BUTTON_PRIMARY;
 	fm_button(app, canvas, &rect, label, index, flags);
+
+	/* Reports where it starts. */
+	return rect.x;
 }
 
 /*
@@ -295,17 +292,15 @@ overlay_collision(
 	const struct fm_task *task;
 	const char *name;
 	const char *folder;
-	const char *replace_label;
 	char title[FM_PATH_MAX + 32];
 	char where[FM_PATH_MAX + 64];
-	char question[192];
-	char all[128];
+	char question[512];
+	char all[512];
 	char number[24];
 	size_t left;
 	int merge;
 	int doubled;
 	int width;
-	int replace_width;
 	int x;
 	int y;
 	int buttons_y;
@@ -380,37 +375,26 @@ overlay_collision(
 	buttons_y = y + OVERLAY_COLLISION_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT;
 	right = x + width - 24;
 	if (app->collision_forever != 0) {
-		replace_label = kl_tr("Delete and Replace");
-		replace_width = fm_button_width(app, replace_label);
-		if (replace_width < OVERLAY_BUTTON_WIDTH)
-			replace_width = OVERLAY_BUTTON_WIDTH;
-		overlay_button_wide(app, canvas, right - replace_width, buttons_y, replace_width, replace_label, FM_BUTTON_REPLACE, 1);
-		right -= replace_width + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2);
-		right -= OVERLAY_BUTTON_WIDTH + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
+		right = overlay_button(app, canvas, right, buttons_y, "Delete and Replace", FM_BUTTON_REPLACE, 1) - 10;
+		right = overlay_button(app, canvas, right, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2) - 10;
+		(void)overlay_button(app, canvas, right, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
 		return;
 	}
 
 	if (merge != 0) {
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Merge", FM_BUTTON_MERGE, 2);
-		right -= OVERLAY_BUTTON_WIDTH + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Replace", FM_BUTTON_REPLACE, 1);
-		right -= OVERLAY_BUTTON_WIDTH + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 0);
+		right = overlay_button(app, canvas, right, buttons_y, "Merge", FM_BUTTON_MERGE, 2) - 10;
+		right = overlay_button(app, canvas, right, buttons_y, "Replace", FM_BUTTON_REPLACE, 1) - 10;
+		right = overlay_button(app, canvas, right, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 0) - 10;
 	} else {
-		if (doubled == 0) {
-			overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Replace", FM_BUTTON_REPLACE, 1);
-			right -= OVERLAY_BUTTON_WIDTH + 10;
-		}
+		if (doubled == 0)
+			right = overlay_button(app, canvas, right, buttons_y, "Replace", FM_BUTTON_REPLACE, 1) - 10;
 
 		/* Keep Both, the default. */
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2);
+		right = overlay_button(app, canvas, right, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2) - 10;
 	}
 
 	/* Skip, leftmost of the answers. */
-	right -= OVERLAY_BUTTON_WIDTH + 10;
-	overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
+	(void)overlay_button(app, canvas, right, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
 }
 
 /* Draws a check box with its label at (x, y), clickable as FM_BUTTON_APPLY_ALL. */
@@ -526,11 +510,12 @@ overlay_mount(
 	struct kl_canvas *canvas)
 {
 	const struct fm_device *device;
-	char title[128];
-	char detail[192];
+	char title[512];
+	char detail[512];
 	char size[32];
 	const char *system;
 	int same;
+	int right;
 	int x;
 	int y;
 
@@ -571,8 +556,8 @@ overlay_mount(
 	(void)kl_text_draw_fit(app->text, canvas, x + 24, y + 70, detail, 13U, 0, OVERLAY_DIALOG_WIDTH - 48, FM_COLOR_TEXT_SECONDARY);
 
 	/* Cancel, and Mount in blue, the default (not red: mounting loses nothing). */
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - 2 * OVERLAY_BUTTON_WIDTH - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
-	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - OVERLAY_BUTTON_WIDTH, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Mount", FM_BUTTON_CONFIRM, 2);
+	right = overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Mount", FM_BUTTON_CONFIRM, 2);
+	(void)overlay_button(app, canvas, right - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
 }
 
 /* Draws a question's or the operations' card: libkeiland's white panel with its shadow and edge. */

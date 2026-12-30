@@ -433,3 +433,51 @@ msg	7-Zip Archive	Archive 7-Zip
 msg	3D Model	Modèle 3D
 # userland/desktop/files/ui-info.c info_total_size
 plural	{2}, {1} file	{2}, {1} files	{2}, {1} fichier	{2}, {1} fichiers
+# the help, the desktop's apps in Open With, the headings and the reasons of failures
+msg	Files shows the folders of this computer and what they hold.	Fichiers affiche les dossiers de cet ordinateur et leur contenu.
+msg	Today is a dashboard: your folders, and the files you opened last; Home is your home folder.	Aujourd’hui est un tableau de bord : vos dossiers et les derniers fichiers ouverts ; Dossier personnel est votre dossier.
+msg	The sidebar leads to your favorite folders and the trash.	La barre latérale mène à vos dossiers favoris et à la corbeille.
+msg	Double-click a folder to open it, a file to open it with its application.	Double-cliquez sur un dossier pour l’ouvrir, sur un fichier pour l’ouvrir avec son application.
+msg	Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum.	La barre d’espace affiche un fichier en grand (Aperçu rapide) ; « Lire les informations » montre tout : propriétaire et autorisations, attributs et somme de contrôle.
+msg	Deleted items go to the Trash, from which they can be put back.	Les éléments supprimés vont dans la corbeille, d’où ils peuvent être remis en place.
+msg	Almost everything can be undone with Undo in the Edit menu.	Presque tout peut être annulé avec « Annuler » dans le menu Édition.
+msg	Type in the search field to find items by name, kind (kind:image) or extension (.png).	Saisissez dans le champ de recherche pour trouver des éléments par nom, type (kind:image) ou extension (.png).
+msg	New window	Nouvelle fenêtre
+msg	New tab, close tab	Nouvel onglet, fermer l’onglet
+msg	Next tab, previous tab	Onglet suivant, onglet précédent
+msg	New folder	Nouveau dossier
+msg	Go to a location	Aller à un emplacement
+msg	Copy, cut, paste	Copier, couper, coller
+msg	Undo, redo	Annuler, rétablir
+msg	Move to the Trash, delete for good	Placer dans la corbeille, supprimer définitivement
+msg	Quick Look	Aperçu rapide
+msg	Enclosing folder	Dossier parent
+msg	Icons, list	Icônes, liste
+msg	Show hidden files	Afficher les fichiers cachés
+msg	Show the preview	Afficher l’aperçu
+msg	The file manager of {1}.	Le gestionnaire de fichiers de {1}.
+msg	Zlib license	Licence Zlib
+msg	Run in Terminal	Exécuter dans le terminal
+msg	PDF Viewer	Visionneuse PDF
+msg	Image Viewer	Visionneuse d’images
+msg	Video Player	Lecteur vidéo
+msg	Browser	Navigateur
+msg	Text Editor	Éditeur de texte
+msg	Terminal (less)	Terminal (less)
+msg	Terminal (ed)	Terminal (ed)
+msg	Preview	Aperçu
+msg	Operations	Opérations
+msg	Clear Recents	Effacer les récents
+msg	This Folder	Ce dossier
+msg	Projects	Projets
+msg	{1}, searching…	{1}, recherche…
+msg	{1} ({2} bytes)	{1} ({2} octets)
+msg	No such file or directory	Aucun fichier ou dossier de ce type
+msg	Permission denied	Permission refusée
+msg	No space left on device	Aucun espace libre sur le périphérique
+msg	Read-only file system	Système de fichiers en lecture seule
+msg	Input/output error	Erreur d’entrée/sortie
+msg	File exists	Le fichier existe déjà
+msg	Is a directory	C’est un dossier
+msg	Operation not permitted	Opération non autorisée
+msg	Cannot allocate memory	Impossible d’allouer la mémoire

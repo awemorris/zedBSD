@@ -361,6 +361,18 @@ fm_menu_refresh(
 }
 
 /*
+ * Has the menus sent again, their names in the display language read now,
+ * at the next refresh, whether or not the state changed.
+ */
+void
+fm_menu_language(
+	struct fm_menu *menu)
+{
+	/* What was sent is in the old words. */
+	menu->sent = 0;
+}
+
+/*
  * Takes the menus away from the compositor (before the window goes).
  */
 void

@@ -118,13 +118,25 @@ fm_titlebar_refresh(
 	if (!titlebar->controls)
 		return;
 	same = memcmp(state, &titlebar->shown, sizeof(*state));
-	if (same == 0)
+	if (titlebar->sent && same == 0)
 		return;
 
 	/* The new state; a refusal is reported and the titlebar stays as it was. */
 	error = titlebar_state(titlebar, state);
 	if (error != 0)
 		fm_log("TITLEBAR update-failed errno=%d", error);
+}
+
+/*
+ * Has the titlebar's controls and fields sent again, their names in the
+ * display language read now, at the next refresh.
+ */
+void
+fm_titlebar_language(
+	struct fm_titlebar *titlebar)
+{
+	/* What was sent is in the old words. */
+	titlebar->sent = 0;
 }
 
 /*
@@ -256,6 +268,7 @@ titlebar_controls_send(
 {
 	struct kl_control_entry controls[TITLEBAR_CONTROLS];
 	size_t count;
+	size_t index;
 	int error;
 
 	/* The controls always there, and the progress. */
@@ -263,6 +276,10 @@ titlebar_controls_send(
 	memcpy(controls, titlebar_controls, sizeof(titlebar_controls));
 	if (progress)
 		controls[count++] = titlebar_progress;
+
+	/* Each name in the display language. */
+	for (index = 0; index < count; index++)
+		controls[index].label = kl_tr(controls[index].label);
 
 	/* The table (libkeiland sends only what changed). */
 	error = kl_window_set_controls(titlebar->window->kui, controls, count);

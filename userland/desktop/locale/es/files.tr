@@ -433,3 +433,51 @@ msg	7-Zip Archive	Archivo comprimido 7-Zip
 msg	3D Model	Modelo 3D
 # userland/desktop/files/ui-info.c info_total_size
 plural	{2}, {1} file	{2}, {1} files	{2}, {1} archivo	{2}, {1} archivos
+# the help, the desktop's apps in Open With, the headings and the reasons of failures
+msg	Files shows the folders of this computer and what they hold.	Archivos muestra las carpetas de este equipo y lo que contienen.
+msg	Today is a dashboard: your folders, and the files you opened last; Home is your home folder.	Hoy es un panel: sus carpetas y los últimos archivos abiertos; Inicio es su carpeta personal.
+msg	The sidebar leads to your favorite folders and the trash.	La barra lateral lleva a sus carpetas favoritas y a la papelera.
+msg	Double-click a folder to open it, a file to open it with its application.	Haga doble clic en una carpeta para abrirla, o en un archivo para abrirlo con su aplicación.
+msg	Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum.	La barra espaciadora muestra un archivo en grande (Vista rápida); «Obtener información» muestra todo sobre él: propietario y permisos, atributos y suma de comprobación.
+msg	Deleted items go to the Trash, from which they can be put back.	Los elementos eliminados van a la papelera, de donde se pueden recuperar.
+msg	Almost everything can be undone with Undo in the Edit menu.	Casi todo se puede deshacer con «Deshacer» en el menú Edición.
+msg	Type in the search field to find items by name, kind (kind:image) or extension (.png).	Escriba en el campo de búsqueda para encontrar elementos por nombre, tipo (kind:image) o extensión (.png).
+msg	New window	Nueva ventana
+msg	New tab, close tab	Nueva pestaña, cerrar pestaña
+msg	Next tab, previous tab	Pestaña siguiente, pestaña anterior
+msg	New folder	Nueva carpeta
+msg	Go to a location	Ir a una ubicación
+msg	Copy, cut, paste	Copiar, cortar, pegar
+msg	Undo, redo	Deshacer, rehacer
+msg	Move to the Trash, delete for good	Mover a la papelera, eliminar definitivamente
+msg	Quick Look	Vista rápida
+msg	Enclosing folder	Carpeta contenedora
+msg	Icons, list	Iconos, lista
+msg	Show hidden files	Mostrar archivos ocultos
+msg	Show the preview	Mostrar la previsualización
+msg	The file manager of {1}.	El gestor de archivos de {1}.
+msg	Zlib license	Licencia Zlib
+msg	Run in Terminal	Ejecutar en Terminal
+msg	PDF Viewer	Visor de PDF
+msg	Image Viewer	Visor de imágenes
+msg	Video Player	Reproductor de vídeo
+msg	Browser	Navegador
+msg	Text Editor	Editor de texto
+msg	Terminal (less)	Terminal (less)
+msg	Terminal (ed)	Terminal (ed)
+msg	Preview	Previsualización
+msg	Operations	Operaciones
+msg	Clear Recents	Borrar recientes
+msg	This Folder	Esta carpeta
+msg	Projects	Proyectos
+msg	{1}, searching…	{1}, buscando…
+msg	{1} ({2} bytes)	{1} ({2} bytes)
+msg	No such file or directory	No existe el archivo o el directorio
+msg	Permission denied	Permiso denegado
+msg	No space left on device	No queda espacio en el dispositivo
+msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Input/output error	Error de entrada/salida
+msg	File exists	El archivo ya existe
+msg	Is a directory	Es un directorio
+msg	Operation not permitted	Operación no permitida
+msg	Cannot allocate memory	No se puede reservar memoria

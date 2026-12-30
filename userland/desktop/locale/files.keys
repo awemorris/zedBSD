@@ -238,3 +238,50 @@ msg	TrueType Font
 msg	OpenType Font
 msg	7-Zip Archive
 msg	3D Model
+# the help, the titlebar, the headings, the apps in Open With (open-with.c) and the reasons of failures
+msg	Files shows the folders of this computer and what they hold.
+msg	Today is a dashboard: your folders, and the files you opened last; Home is your home folder.
+msg	The sidebar leads to your favorite folders and the trash.
+msg	Double-click a folder to open it, a file to open it with its application.
+msg	Space shows a file large (Quick Look); Get Info shows everything about it, its owner and permissions, its attributes and its checksum.
+msg	Deleted items go to the Trash, from which they can be put back.
+msg	Almost everything can be undone with Undo in the Edit menu.
+msg	Type in the search field to find items by name, kind (kind:image) or extension (.png).
+msg	New window
+msg	New tab, close tab
+msg	Next tab, previous tab
+msg	New folder
+msg	Go to a location
+msg	Copy, cut, paste
+msg	Undo, redo
+msg	Move to the Trash, delete for good
+msg	Quick Look
+msg	Enclosing folder
+msg	Icons, list
+msg	Show hidden files
+msg	Show the preview
+msg	The file manager of {1}.
+msg	Zlib license
+msg	Run in Terminal
+msg	PDF Viewer
+msg	Image Viewer
+msg	Video Player
+msg	Browser
+msg	Text Editor
+msg	Terminal (less)
+msg	Terminal (ed)
+msg	Preview
+msg	Operations
+msg	Clear Recents
+msg	This Folder
+msg	Projects
+msg	No such file or directory
+msg	Permission denied
+msg	No space left on device
+msg	Read-only file system
+msg	Input/output error
+msg	File exists
+msg	Is a directory
+msg	Operation not permitted
+msg	Cannot allocate memory
+msg	Delete and Replace

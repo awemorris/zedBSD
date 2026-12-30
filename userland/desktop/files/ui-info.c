@@ -55,6 +55,13 @@
 #define INFO_SIZE_DRAW		100U
 
 /*
+ * The width of the labels' column for the card being drawn: the usual one,
+ * or wider when a label's translation needs it.  Set by fm_info_draw before
+ * anything is drawn or measured; the card is drawn by one thread.
+ */
+static int info_label_column = INFO_LABEL_WIDTH;
+
+/*
  * One row of the card being drawn: its label (empty for a row that
  * continues the one before) and its value.
  */
@@ -78,6 +85,7 @@ static int info_checksum_row(struct fm_app *app, struct kl_canvas *canvas, const
 static int info_openers(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y, int draw);
 static int info_unread(const struct ow_way *opener, const struct fm_mime *mime);
 static int info_pill(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary, int draw);
+static int info_column(struct fm_app *app, const struct info_row *rows, int count);
 
 /*
  * Opens the information card on the item shown by the preview (the
@@ -186,6 +194,7 @@ fm_info_draw(
 
 	/* The rows, and the card's height: the header, the rows, the checksum and the openers. */
 	count = info_rows(app, rows);
+	info_label_column = info_column(app, rows, count);
 	card.width = INFO_WIDTH;
 	if (card.width > app->width - 40)
 		card.width = app->width - 40;
@@ -220,7 +229,7 @@ fm_info_draw(
 	for (index = 0; index < count; index++) {
 		baseline = kl_text_center(INFO_TEXT_ROW, y, INFO_ROW);
 		(void)kl_text_draw(app->text, canvas, card.x + INFO_PADDING, baseline, rows[index].label, strlen(rows[index].label), INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
-		(void)kl_text_draw_fit(app->text, canvas, card.x + INFO_PADDING + INFO_LABEL_WIDTH, baseline, rows[index].value, INFO_TEXT_ROW, 0, card.width - 2 * INFO_PADDING - INFO_LABEL_WIDTH, FM_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, card.x + INFO_PADDING + info_label_column, baseline, rows[index].value, INFO_TEXT_ROW, 0, card.width - 2 * INFO_PADDING - info_label_column, FM_COLOR_TEXT);
 		y += INFO_ROW;
 	}
 
@@ -407,7 +416,7 @@ fm_open_with(
 	const char *path)
 {
 	const char *name;
-	char message[160];
+	char message[512];
 	int quicklook;
 	int extract;
 	int error;
@@ -446,7 +455,7 @@ fm_open_with(
 
 	/* The file is kept among the recent ones, and the pill says what opens it. */
 	fm_recent_add(path);
-	(void)kl_tr_format(message, sizeof(message), kl_tr("Opening \"{1}\" with {2}"), name, opener->name, (const char *)NULL);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Opening \"{1}\" with {2}"), name, kl_tr(opener->name), (const char *)NULL);
 	fm_ui_message(app, message);
 }
 
@@ -586,7 +595,7 @@ info_rows(
 	/* A path that could not be read says why, and nothing more. */
 	count = 0;
 	if (info->error != 0) {
-		snprintf(value, sizeof(value), "%s", strerror(info->error));
+		snprintf(value, sizeof(value), "%s", kl_tr(strerror(info->error)));
 		info_add(rows, &count, "Can't read", value);
 		return count;
 	}
@@ -822,7 +831,7 @@ info_bytes(
 
 	/* The short size, and the bytes after it. */
 	fm_dir_size_text(bytes, shortly, sizeof(shortly));
-	snprintf(text, size, "%s (%s bytes)", shortly, grouped);
+	(void)kl_tr_format(text, size, kl_tr("{1} ({2} bytes)"), shortly, grouped, (const char *)NULL);
 }
 
 /* Writes the owner and the group by name, each with its number: "awe (1000)". */
@@ -909,14 +918,14 @@ info_checksum_row(
 	int y)
 {
 	const struct fm_info *info;
-	char text[160];
+	char text[512];
 	int baseline;
 	int x;
 	int percent;
 
 	/* The label. */
 	info = &app->info;
-	x = card->x + INFO_PADDING + INFO_LABEL_WIDTH;
+	x = card->x + INFO_PADDING + info_label_column;
 	baseline = kl_text_center(INFO_TEXT_ROW, y, INFO_ROW);
 	(void)kl_text_draw(app->text, canvas, card->x + INFO_PADDING, baseline, "SHA-256", 7, INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
 
@@ -938,8 +947,8 @@ info_checksum_row(
 
 	/* Failed: why. */
 	if (info->checksum_state == FM_CHECKSUM_FAILED) {
-		(void)kl_tr_format(text, sizeof(text), kl_tr("Can't compute: {1}"), strerror(info->checksum_error), (const char *)NULL);
-		(void)kl_text_draw_fit(app->text, canvas, x, baseline, text, INFO_TEXT_ROW, 0, card->width - 2 * INFO_PADDING - INFO_LABEL_WIDTH, FM_COLOR_TEXT_SECONDARY);
+		(void)kl_tr_format(text, sizeof(text), kl_tr("Can't compute: {1}"), kl_tr(strerror(info->checksum_error)), (const char *)NULL);
+		(void)kl_text_draw_fit(app->text, canvas, x, baseline, text, INFO_TEXT_ROW, 0, card->width - 2 * INFO_PADDING - info_label_column, FM_COLOR_TEXT_SECONDARY);
 		return y + 2 * INFO_ROW;
 	}
 
@@ -974,7 +983,7 @@ info_openers(
 	int index;
 
 	/* The label. */
-	left = card->x + INFO_PADDING + INFO_LABEL_WIDTH;
+	left = card->x + INFO_PADDING + info_label_column;
 	right = card->x + card->width - INFO_PADDING;
 	if (draw != 0) {
 		baseline = kl_text_center(INFO_TEXT_ROW, y, INFO_ROW);
@@ -986,14 +995,14 @@ info_openers(
 	x = left;
 	top = y;
 	for (index = 0; index < app->info.opener_count; index++) {
-		width = info_pill(app, canvas, x, top - 2, app->info.openers[index].name, FM_BUTTON_OPENER + index, index == 0, 0);
+		width = info_pill(app, canvas, x, top - 2, kl_tr(app->info.openers[index].name), FM_BUTTON_OPENER + index, index == 0, 0);
 		if (x != left && x + width > right) {
 			x = left;
 			top += INFO_ROW + 8;
 		}
 
 		/* The pill where it fits. */
-		(void)info_pill(app, canvas, x, top - 2, app->info.openers[index].name, FM_BUTTON_OPENER + index, index == 0, draw);
+		(void)info_pill(app, canvas, x, top - 2, kl_tr(app->info.openers[index].name), FM_BUTTON_OPENER + index, index == 0, draw);
 		x += width + 8;
 	}
 
@@ -1034,4 +1043,33 @@ info_pill(
 
 	/* Reports its width. */
 	return width;
+}
+
+/* Gives the labels' column its width: the usual one, or the widest label's and a gap when that is more. */
+static int
+info_column(
+	struct fm_app *app,
+	const struct info_row *rows,
+	int count)
+{
+	const char *label;
+	int column;
+	int width;
+	int index;
+
+	/* The labels of the rows, then the checksum's and the ways' own. */
+	column = INFO_LABEL_WIDTH;
+	for (index = 0; index < count + 2; index++) {
+		label = "SHA-256";
+		if (index < count)
+			label = rows[index].label;
+		else if (index == count + 1)
+			label = kl_tr("Open With");
+		width = kl_text_width(app->text, label, strlen(label), INFO_TEXT_ROW, 0) + 12;
+		if (width > column)
+			column = width;
+	}
+
+	/* Succeeded: the column. */
+	return column;
 }

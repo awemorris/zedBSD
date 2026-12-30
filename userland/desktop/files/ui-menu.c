@@ -364,7 +364,7 @@ menu_go_folder(
 {
 	struct stat status;
 	char path[FM_PATH_MAX];
-	char message[128];
+	char message[512];
 	int written;
 	int error;
 
@@ -481,7 +481,7 @@ menu_always(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
-	char message[192];
+	char message[512];
 	int away;
 	int count;
 	int error;
@@ -520,7 +520,7 @@ menu_always(
 	fm_open_entry(app, item, 0);
 
 	/* The pill says which files open with the way from now on. */
-	(void)kl_tr_format(message, sizeof(message), kl_tr("{1} files now open with {2}"), kl_tr(mime->kind), openers[opener].name, (const char *)NULL);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("{1} files now open with {2}"), kl_tr(mime->kind), kl_tr(openers[opener].name), (const char *)NULL);
 	fm_ui_message(app, message);
 }
 
@@ -533,7 +533,7 @@ menu_system_default(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
-	char message[192];
+	char message[512];
 	int away;
 	int error;
 

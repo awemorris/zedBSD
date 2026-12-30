@@ -927,7 +927,7 @@ drag_drop_favorites(
 	size_t index;
 	int added;
 	int error;
-	char message[128];
+	char message[512];
 	char number[16];
 
 	/* Each dragged folder. */

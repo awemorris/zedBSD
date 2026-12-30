@@ -1575,7 +1575,7 @@ cloud_parse_free(
 		else if (message != NULL && message[0] != '\0')
 			shown = message;
 		else
-			shown = strerror((int)err);
+			shown = kl_tr(strerror((int)err));
 		fm_ui_message(app, shown);
 	} else {
 		cloud_reload_active(app);
@@ -1603,7 +1603,7 @@ cloud_parse_trash(
 	int64_t top_err;
 	int saw_eperm;
 	int other_err;
-	char message[160];
+	char message[512];
 
 	/* Reloads the folder whenever a service trash batch settles. */
 	if (json == NULL) {
@@ -1685,7 +1685,7 @@ cloud_parse_trash(
 	if (saw_eperm != 0)
 		fm_ui_message(app, kl_tr("Please delete this item from the cloud website."));
 	else if (other_err != 0 && done_count == 0U && fallback_count == 0U)
-		fm_ui_message(app, strerror(other_err));
+		fm_ui_message(app, kl_tr(strerror(other_err)));
 	app->dirty = 1;
 }
 
