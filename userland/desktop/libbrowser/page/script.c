@@ -8692,6 +8692,9 @@ page_set_visible(
 		return 0;
 	page->background = background;
 
+	/* A page seen again decodes the pictures near its viewport, which one not seen leaves (images.c). */
+	page->images_tiers_dirty = 1;
+
 	/* A page without a window has no listeners; its window is made with the state. */
 	if (page->window == NULL)
 		return 0;

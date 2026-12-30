@@ -8,8 +8,6 @@ msg	Ethernet
 msg	Wired connections and their addresses.
 msg	Bluetooth
 msg	Pair and connect wireless devices.
-msg	VPN
-msg	Connect securely to other networks.
 msg	Network
 msg	Manage connections and internet settings.
 msg	Remote Desktop
@@ -43,7 +41,6 @@ msg	Date & Time
 msg	The time zone of this computer.
 msg	Users
 msg	Accounts on this computer.
-msg	Cloud
 msg	The accounts you use for mail, calendars and files.
 msg	Online Accounts
 msg	Updates
@@ -73,7 +70,7 @@ msg	How you type, and the language of the desktop's words.
 msg	Your time zone
 msg	The time for everyone on this computer.
 msg	Add your accounts
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.
 msg	Keys to know
 msg	{1} is quick to use from the keyboard.
 msg	You are all set

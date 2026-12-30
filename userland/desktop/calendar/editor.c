@@ -56,6 +56,7 @@
 #define CAL_PAGE_ALERT		2
 #define CAL_PAGE_REPEAT		3
 #define CAL_PAGE_ASK		4
+#define CAL_PAGE_PEOPLE		5
 
 /* What may be done with a local or a new event: all the editor does. */
 #define CAL_MAY_ALL		(CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM)
@@ -98,8 +99,6 @@ static void editor_words_only(const struct kl_style *style, const struct kl_rect
 static void editor_paragraph(const struct kl_style *style, const struct kl_rect *rect, const char *text);
 static int editor_account_choices(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, uint64_t now_us);
 static void editor_form_read(struct cal_view *view, const struct ce_group *group);
-static void editor_shown(const struct ce_when *when, struct cal_date *date, int *minute);
-static void editor_values_end(const struct ce_event *values, struct cal_date *date, int *minute);
 static void editor_when(struct ce_when *when, const struct ce_when *old, int all_day, const struct cal_date *date, int minute);
 static void editor_zone_date(const struct cal_view *view, const struct cal_date *date, int minute, struct cal_date *zoned);
 static void editor_anchor(const struct cal_view *view, struct cal_date *date);
@@ -108,7 +107,7 @@ static void editor_from_minutes(long long minutes, struct cal_date *date, int *m
 static void editor_follow_start(struct cal_view *view, struct kl_ui *ui);
 static void editor_shift_end(struct cal_view *view);
 static void editor_page(struct cal_view *view, struct kl_ui *ui, int page);
-static void editor_reveal(struct cal_view *view, struct kl_ui *ui, uint32_t id, const struct kl_rect *rect, int top, uint64_t now_us);
+static void editor_answer_send(struct cal_view *view, unsigned answer, unsigned reach, uint64_t now_us);
 static void editor_memo(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static int editor_main(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, int bottom, uint64_t now_us);
 static int editor_when_rows(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, uint64_t now_us);
@@ -125,7 +124,6 @@ static void editor_form_fill(struct cal_view *view);
 static int editor_header(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, const char *name);
 static int editor_row(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, const char *label, const char *value);
 static int editor_option(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, const char *label, int chosen);
-static void editor_alarm_label(const struct cal_view *view, int alarm, char *text, size_t size);
 static void editor_repeat_label(const struct cal_view *view, int kind, char *text, size_t size);
 static void editor_buttons(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static int editor_fixed_when(const struct cal_view *view, const struct kl_style *style, int x, int y);
@@ -135,6 +133,7 @@ static void editor_answer(struct cal_view *view, struct kl_ui *ui, uint32_t pres
 static void editor_agree_nothing(struct cal_view *view);
 static unsigned editor_parted_turns(const struct cal_view *view, const struct ce_edit *edit);
 static const char *editor_link(const struct cal_view *view);
+static int editor_under(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, int meeting, const char *link, uint64_t now_us);
 static int editor_web_rows(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, uint64_t now_us);
 static long editor_resolve(struct cal_view *view, uint64_t now_us);
 static void editor_save(struct cal_view *view, struct kl_ui *ui, unsigned reach, uint64_t now_us);
@@ -158,8 +157,8 @@ static void editor_set_time(struct kl_field *field, int minute);
 static int editor_parse_minute(const char *text, int *minute);
 static int editor_parse_number(const char *text, int most, int *number);
 static const char *editor_weekday_letter(int weekday);
-static void editor_long_date(char *text, size_t size, const struct cal_date *date);
 static int editor_button_width(const struct kl_style *style, const char *label);
+static int editor_buttons_height(const struct cal_view *view, const struct kl_style *style, const struct kl_rect *area);
 static const char *editor_ordinal_words(int nth);
 static const char *editor_special_words(unsigned frequency);
 
@@ -426,6 +425,19 @@ editor_wish_done(
 	view->again = 1;
 	removal = view->edit_wish_kind == CAL_WISH_REMOVE;
 
+	/* An answer put shows on the event, which stays open. */
+	if (view->edit_wish_kind == CAL_WISH_ANSWER) {
+		if (error != 0) {
+			editor_refused(view, error, now_us);
+			return;
+		}
+		view->edit_values->answer = view->edit_answer;
+		if (view->edit_reach != CE_REACH_ONE)
+			view->edit_group->master->answer = view->edit_answer;
+		cal_view_notice(view, kl_tr("Your answer will be sent."), now_us);
+		return;
+	}
+
 	/* A series parted with only its new part put is shown twice, and closes. */
 	if (half != 0) {
 		view->editing = 0;
@@ -483,8 +495,63 @@ editor_take_link(
 }
 
 /*
- * Draws a text in lines cut at a space where one is, from the baseline y
- * while above bottom; returns the next line's baseline.
+ * Scrolls the editor to a widget that has just taken the keyboard.
+ */
+void
+editor_reveal(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	uint32_t id,
+	const struct kl_rect *rect,
+	int top,
+	uint64_t now_us)
+{
+	struct kl_rect content;
+
+	if (view->edit_shown == id || !kl_ui_has_focus(ui, id, 0U))
+		return;
+	view->edit_shown = id;
+	content = *rect;
+	content.x = 0;
+	content.y = rect->y - top;
+	kl_scroll_reveal(&view->edit_scroll, &content, now_us);
+	view->again = 1;
+}
+
+/*
+ * Takes a press in the meeting's part: the page of all the people, or an
+ * answer.  A series asks for which turns first; the answer the event has is
+ * not sent again.
+ */
+void
+editor_meeting_pressed(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	uint32_t id,
+	uint64_t now_us)
+{
+	unsigned answer;
+	int series;
+
+	if (id == CAL_ID_EDIT_PEOPLE) {
+		editor_page(view, ui, CAL_PAGE_PEOPLE);
+		return;
+	}
+	answer = CE_ANSWER_YES + (unsigned)(id - CAL_ID_EDIT_ANSWER);
+	if (view->edit_waits || answer == view->edit_values->answer)
+		return;
+	series = editor_series(view);
+	if (series) {
+		view->edit_answer = answer;
+		editor_ask(view, ui, CAL_ASK_ANSWER);
+		return;
+	}
+	editor_answer_send(view, answer, CE_REACH_ALL, now_us);
+}
+
+/*
+ * Draws a text in lines cut at a space or before an ideograph where one is,
+ * from the baseline y while above bottom; returns the next line's baseline.
  */
 int
 editor_wrap(
@@ -632,7 +699,7 @@ editor_draw(
 	/* The room that scrolls: down to the buttons on the event, to the bottom on a page. */
 	bottom = area->y + area->height;
 	if (view->edit_page == CAL_PAGE_MAIN)
-		bottom -= CAL_EDIT_BUTTONS + 10;
+		bottom -= editor_buttons_height(view, style, area) + 10;
 	region.x = area->x;
 	region.y = area->y;
 	region.width = area->width;
@@ -662,6 +729,10 @@ editor_draw(
 		break;
 	case CAL_PAGE_ASK:
 		end = editor_ask_page(view, ui, style, area, top, now_us);
+		break;
+	case CAL_PAGE_PEOPLE:
+		end = editor_header(view, ui, style, area, top, kl_tr("People"));
+		end = meeting_page(view, style, area, end);
 		break;
 	default:
 		end = editor_main(view, ui, style, area, top, bottom, now_us);
@@ -729,6 +800,317 @@ editor_over(
 	editor_draw(view, ui, style, &editor, now_us);
 }
 
+/*
+ * Gives the day and minute a start is shown at: the system's clock, unless a
+ * date or a time of no known zone.
+ */
+void
+editor_shown(
+	const struct ce_when *when,
+	struct cal_date *date,
+	int *minute)
+{
+	struct ce_time clock;
+	int east;
+
+	clock = when->clock;
+	if (!when->all_day && when->zone != NULL)
+		ce_zone_clock(ce_zone_system(), ce_zone_instant(when->zone, &when->clock, NULL), &clock, &east);
+	date->year = clock.year;
+	date->month = clock.month;
+	date->day = clock.day;
+	*minute = clock.hour * 60 + clock.minute;
+}
+
+/*
+ * Gives the day and minute an end is shown at; an event of the whole day ends
+ * on its last day.
+ */
+void
+editor_values_end(
+	const struct ce_event *values,
+	struct cal_date *date,
+	int *minute)
+{
+	struct cal_date start;
+	int start_minute;
+
+	editor_shown(&values->end, date, minute);
+	if (!values->start.all_day)
+		return;
+	editor_shown(&values->start, &start, &start_minute);
+	if (ce_days(date->year, date->month, date->day) > ce_days(start.year, start.month, start.day))
+		cal_add_days(date, -1);
+}
+
+/*
+ * Writes a day with its weekday, month and year, as the language writes it.
+ */
+void
+editor_long_date(
+	char *text,
+	size_t size,
+	const struct cal_date *date)
+{
+	char day[16];
+	char year[16];
+
+	(void)snprintf(day, sizeof(day), "%d", date->day);
+	(void)snprintf(year, sizeof(year), "%d", date->year);
+	(void)kl_tr_format(text, size, kl_trc("weekday date", "{1} {2} {3} {4}"), cal_weekday_label(cal_weekday(date)), day, cal_month_label(date->month), year, NULL);
+}
+
+/*
+ * Writes the words of an alert of an event: minutes before the start, none,
+ * or those left as they are (CAL_ALARM_*).
+ */
+void
+editor_alarm_words(
+	const struct ce_event *values,
+	int all_day,
+	int alarm,
+	char *text,
+	size_t size)
+{
+	int days;
+	int at;
+	char number[24];
+	char clock_text[16];
+
+	if (alarm == CAL_ALARM_NONE) {
+		(void)snprintf(text, size, "%s", kl_tr("None"));
+		return;
+	}
+	if (alarm == CAL_ALARM_KEEP) {
+		if ((values->marks & CE_ALARM_DEFAULT) != 0U) {
+			(void)snprintf(text, size, "%s", kl_tr("The calendar's default"));
+		} else if (values->alarm_count > 1U) {
+			(void)snprintf(number, sizeof(number), "%u", values->alarm_count);
+			(void)kl_tr_format(text, size, kl_trn("{1} alert", "{1} alerts", values->alarm_count), number, NULL);
+		} else {
+			(void)snprintf(text, size, "%s", kl_tr("A special alert"));
+		}
+		return;
+	}
+
+	/* For the whole day: the day and the time of day. */
+	if (all_day) {
+		at = -alarm;
+		days = at >= 0 ? at / 1440 : -((-at + 1439) / 1440);
+		at -= days * 1440;
+		(void)snprintf(clock_text, sizeof(clock_text), "%d:%02d", at / 60, at % 60);
+		if (days == 0) {
+			(void)kl_tr_format(text, size, kl_tr("On the day at {1}"), clock_text, NULL);
+		} else if (days == -1) {
+			(void)kl_tr_format(text, size, kl_tr("The day before at {1}"), clock_text, NULL);
+		} else if (days == -7) {
+			(void)kl_tr_format(text, size, kl_tr("A week before at {1}"), clock_text, NULL);
+		} else if (days < 0) {
+			(void)snprintf(number, sizeof(number), "%d", -days);
+			(void)kl_tr_format(text, size, kl_trn("{1} day before at {2}", "{1} days before at {2}", (unsigned long)-days), number, clock_text, NULL);
+		} else {
+			(void)snprintf(number, sizeof(number), "%d", days);
+			(void)kl_tr_format(text, size, kl_trn("{1} day after at {2}", "{1} days after at {2}", (unsigned long)days), number, clock_text, NULL);
+		}
+		return;
+	}
+
+	/* For a time: so long before (or after) the start. */
+	if (alarm == 0) {
+		(void)snprintf(text, size, "%s", kl_tr("When it starts"));
+	} else if (alarm < 0) {
+		(void)snprintf(number, sizeof(number), "%d", -alarm);
+		(void)kl_tr_format(text, size, kl_trn("{1} minute after", "{1} minutes after", (unsigned long)-alarm), number, NULL);
+	} else if (alarm % 1440 == 0) {
+		(void)snprintf(number, sizeof(number), "%d", alarm / 1440);
+		(void)kl_tr_format(text, size, kl_trn("{1} day before", "{1} days before", (unsigned long)(alarm / 1440)), number, NULL);
+	} else if (alarm % 60 == 0) {
+		(void)snprintf(number, sizeof(number), "%d", alarm / 60);
+		(void)kl_tr_format(text, size, kl_trn("{1} hour before", "{1} hours before", (unsigned long)(alarm / 60)), number, NULL);
+	} else {
+		(void)snprintf(number, sizeof(number), "%d", alarm);
+		(void)kl_tr_format(text, size, kl_trn("{1} minute before", "{1} minutes before", (unsigned long)alarm), number, NULL);
+	}
+}
+
+/*
+ * Reads a series' rule into the repeat the editor shows, for a series shown
+ * from date: the form, the day its rule counts from, and words for a repeat
+ * the form cannot show.
+ */
+void
+editor_rule_form(
+	const struct ce_group *group,
+	const struct cal_date *date,
+	struct cal_repeat_form *form,
+	struct cal_date *anchor,
+	char *words,
+	size_t room)
+{
+	const struct ce_rule *rule;
+	const struct ce_event *master;
+	struct ce_time clock;
+	int64_t instant;
+	unsigned bits;
+	int days_in_month;
+	int weekday;
+	int nth;
+	int plain;
+	int east;
+	unsigned i;
+
+	/* Once, unless the series says otherwise. */
+	memset(form, 0, sizeof(*form));
+	form->kind = CAL_REPEAT_NEVER;
+	form->interval = 1;
+	form->ends = CAL_ENDS_NEVER;
+	form->count = 10;
+	*anchor = *date;
+	if (group != NULL && (group->rule_count != 0 || group->date_count != 0)) {
+		form->kind = CAL_REPEAT_KEEP;
+		master = group->master;
+		anchor->year = master->start.clock.year;
+		anchor->month = master->start.clock.month;
+		anchor->day = master->start.clock.day;
+	}
+	form->until = *anchor;
+	cal_add_months(&form->until, 3);
+	(void)snprintf(words, room, "%s", kl_tr("A special repeat"));
+
+	/* Only one rule, with no added dates, may be shown. */
+	if (form->kind != CAL_REPEAT_KEEP || group->rule_count != 1 || group->date_count != 0)
+		return;
+	rule = &group->rules[0];
+	if (rule->freq >= CE_FREQ_DAILY && rule->freq <= CE_FREQ_YEARLY)
+		(void)snprintf(words, room, "%s", editor_special_words(rule->freq));
+
+	/* The parts every form leaves out, and numbers the fields take. */
+	plain = rule->strange == 0 && rule->position_count == 0 && rule->year_day_count == 0 && rule->week_count == 0 &&
+		rule->interval >= 1 && rule->interval <= CAL_EDIT_INTERVAL_MOST && rule->count <= CAL_EDIT_TIMES_MOST;
+	weekday = cal_weekday(anchor);
+	days_in_month = cal_days_in_month(anchor->year, anchor->month);
+
+	/* Its kind, as far as the parts it gives are the editor's. */
+	bits = 0U;
+	for (i = 0; i < rule->day_count; i++) {
+		if (rule->days[i].nth == 0)
+			bits |= 1U << rule->days[i].weekday;
+	}
+	switch (plain ? rule->freq : 0U) {
+	case CE_FREQ_DAILY:
+		if (rule->day_count == 0 && rule->month_day_count == 0 && rule->months == 0U)
+			form->kind = CAL_REPEAT_DAILY;
+		break;
+	case CE_FREQ_WEEKLY:
+		if (rule->month_day_count != 0 || rule->months != 0U)
+			break;
+		for (i = 0; i < rule->day_count; i++) {
+			if (rule->days[i].nth != 0)
+				break;
+		}
+		if (i == rule->day_count) {
+			form->kind = CAL_REPEAT_WEEKLY;
+			form->days = bits == (1U << weekday) ? 0U : bits;
+		}
+		break;
+	case CE_FREQ_MONTHLY:
+		if (rule->months != 0U)
+			break;
+		if (rule->day_count == 0 && (rule->month_day_count == 0 || (rule->month_day_count == 1 && rule->month_days[0] == anchor->day))) {
+			form->kind = CAL_REPEAT_MONTHLY_DAY;
+			break;
+		}
+		if (rule->day_count != 1 || rule->month_day_count != 0 || rule->days[0].weekday != weekday)
+			break;
+		nth = rule->days[0].nth;
+		if (nth >= 1 && nth <= 4 && nth == (anchor->day - 1) / 7 + 1) {
+			form->kind = CAL_REPEAT_MONTHLY_WEEKDAY;
+		} else if (nth == -1 && anchor->day + 7 > days_in_month) {
+			form->kind = CAL_REPEAT_MONTHLY_WEEKDAY;
+			form->last = 1;
+		}
+		break;
+	case CE_FREQ_YEARLY:
+		if (rule->day_count != 0 || (rule->months != 0U && rule->months != (1U << anchor->month)))
+			break;
+		if (rule->month_day_count == 0 || (rule->month_day_count == 1 && rule->month_days[0] == anchor->day))
+			form->kind = CAL_REPEAT_YEARLY;
+		break;
+	default:
+		break;
+	}
+
+	/* How often, and when it stops (a moment read on the series' own clock). */
+	if (form->kind != CAL_REPEAT_KEEP) {
+		form->interval = (int)rule->interval;
+		if (rule->has_until != 0) {
+			clock = rule->until;
+			if (rule->until_utc != 0) {
+				instant = ce_zone_instant(ce_zone_utc(), &rule->until, NULL);
+				ce_zone_clock(group->master->start.zone != NULL ? group->master->start.zone : ce_zone_system(), instant, &clock, &east);
+			}
+			form->ends = CAL_ENDS_DATE;
+			form->until.year = clock.year;
+			form->until.month = clock.month;
+			form->until.day = clock.day;
+		} else if (rule->count != 0) {
+			form->ends = CAL_ENDS_COUNT;
+			form->count = (int)rule->count;
+		}
+	}
+}
+
+/*
+ * Writes the words of a kind of repeat counting from a day; last takes the
+ * last weekday of a month, and special is what a repeat the form cannot show
+ * is called.
+ */
+void
+editor_repeat_words(
+	int kind,
+	const struct cal_date *anchor,
+	int last,
+	const char *special,
+	char *text,
+	size_t size)
+{
+	const char *weekday;
+	int days;
+	int nth;
+	char number[24];
+
+	switch (kind) {
+	case CAL_REPEAT_NEVER:
+		(void)snprintf(text, size, "%s", kl_tr("Never"));
+		break;
+	case CAL_REPEAT_DAILY:
+		(void)snprintf(text, size, "%s", kl_tr("Every day"));
+		break;
+	case CAL_REPEAT_WEEKLY:
+		(void)snprintf(text, size, "%s", kl_tr("Every week"));
+		break;
+	case CAL_REPEAT_MONTHLY_DAY:
+		(void)snprintf(number, sizeof(number), "%d", anchor->day);
+		(void)kl_tr_format(text, size, kl_tr("Every month on day {1}"), number, NULL);
+		break;
+	case CAL_REPEAT_MONTHLY_WEEKDAY:
+		days = cal_days_in_month(anchor->year, anchor->month);
+		nth = (anchor->day - 1) / 7 + 1;
+		if (nth > 4 || (last && anchor->day + 7 > days))
+			nth = 5;
+		weekday = cal_weekday_label(cal_weekday(anchor));
+		(void)kl_tr_format(text, size, editor_ordinal_words(nth), weekday, NULL);
+		break;
+	case CAL_REPEAT_YEARLY:
+		(void)snprintf(number, sizeof(number), "%d", anchor->day);
+		(void)kl_tr_format(text, size, kl_tr("Every year on {1} {2}"), cal_month_label(anchor->month), number, NULL);
+		break;
+	default:
+		(void)snprintf(text, size, "%s", special);
+		break;
+	}
+}
+
 /* Forgets the event of the editor and every change of it. */
 static void
 editor_reset(
@@ -753,6 +1135,8 @@ editor_reset(
 	editor_agree_nothing(view);
 	view->edit_notes_touched = 0;
 	view->edit_link_asked = 0;
+	view->edit_answer = CE_ANSWER_NONE;
+	view->edit_meeting_room = 0;
 	view->edit_changed = 0;
 	view->edit_text_changed = 0;
 	view->edit_text_rest = 0U;
@@ -955,161 +1339,8 @@ editor_form_read(
 	struct cal_view *view,
 	const struct ce_group *group)
 {
-	const struct ce_rule *rule;
-	const struct ce_event *master;
-	struct cal_repeat_form *form;
-	struct ce_time clock;
-	struct cal_date anchor;
-	int64_t instant;
-	unsigned bits;
-	int days_in_month;
-	int weekday;
-	int nth;
-	int plain;
-	int east;
-	unsigned i;
-
-	/* Once, unless the series says otherwise. */
-	form = &view->edit_repeat;
-	memset(form, 0, sizeof(*form));
-	form->kind = CAL_REPEAT_NEVER;
-	form->interval = 1;
-	form->ends = CAL_ENDS_NEVER;
-	form->count = 10;
-	anchor = view->edit.date;
-	if (group != NULL && (group->rule_count != 0 || group->date_count != 0)) {
-		form->kind = CAL_REPEAT_KEEP;
-		master = group->master;
-		anchor.year = master->start.clock.year;
-		anchor.month = master->start.clock.month;
-		anchor.day = master->start.clock.day;
-	}
-	view->edit_anchor = anchor;
-	form->until = anchor;
-	cal_add_months(&form->until, 3);
-	(void)snprintf(view->edit_words, sizeof(view->edit_words), "%s", kl_tr("A special repeat"));
-
-	/* Only one rule, with no added dates, may be shown. */
-	if (form->kind != CAL_REPEAT_KEEP || group->rule_count != 1 || group->date_count != 0) {
-		view->edit_repeat_was = *form;
-		return;
-	}
-	rule = &group->rules[0];
-	if (rule->freq >= CE_FREQ_DAILY && rule->freq <= CE_FREQ_YEARLY)
-		(void)snprintf(view->edit_words, sizeof(view->edit_words), "%s", editor_special_words(rule->freq));
-
-	/* The parts every form leaves out, and numbers the fields take. */
-	plain = rule->strange == 0 && rule->position_count == 0 && rule->year_day_count == 0 && rule->week_count == 0 &&
-		rule->interval >= 1 && rule->interval <= CAL_EDIT_INTERVAL_MOST && rule->count <= CAL_EDIT_TIMES_MOST;
-	weekday = cal_weekday(&anchor);
-	days_in_month = cal_days_in_month(anchor.year, anchor.month);
-
-	/* Its kind, as far as the parts it gives are the editor's. */
-	bits = 0U;
-	for (i = 0; i < rule->day_count; i++) {
-		if (rule->days[i].nth == 0)
-			bits |= 1U << rule->days[i].weekday;
-	}
-	switch (plain ? rule->freq : 0U) {
-	case CE_FREQ_DAILY:
-		if (rule->day_count == 0 && rule->month_day_count == 0 && rule->months == 0U)
-			form->kind = CAL_REPEAT_DAILY;
-		break;
-	case CE_FREQ_WEEKLY:
-		if (rule->month_day_count != 0 || rule->months != 0U)
-			break;
-		for (i = 0; i < rule->day_count; i++) {
-			if (rule->days[i].nth != 0)
-				break;
-		}
-		if (i == rule->day_count) {
-			form->kind = CAL_REPEAT_WEEKLY;
-			form->days = bits == (1U << weekday) ? 0U : bits;
-		}
-		break;
-	case CE_FREQ_MONTHLY:
-		if (rule->months != 0U)
-			break;
-		if (rule->day_count == 0 && (rule->month_day_count == 0 || (rule->month_day_count == 1 && rule->month_days[0] == anchor.day))) {
-			form->kind = CAL_REPEAT_MONTHLY_DAY;
-			break;
-		}
-		if (rule->day_count != 1 || rule->month_day_count != 0 || rule->days[0].weekday != weekday)
-			break;
-		nth = rule->days[0].nth;
-		if (nth >= 1 && nth <= 4 && nth == (anchor.day - 1) / 7 + 1) {
-			form->kind = CAL_REPEAT_MONTHLY_WEEKDAY;
-		} else if (nth == -1 && anchor.day + 7 > days_in_month) {
-			form->kind = CAL_REPEAT_MONTHLY_WEEKDAY;
-			form->last = 1;
-		}
-		break;
-	case CE_FREQ_YEARLY:
-		if (rule->day_count != 0 || (rule->months != 0U && rule->months != (1U << anchor.month)))
-			break;
-		if (rule->month_day_count == 0 || (rule->month_day_count == 1 && rule->month_days[0] == anchor.day))
-			form->kind = CAL_REPEAT_YEARLY;
-		break;
-	default:
-		break;
-	}
-
-	/* How often, and when it stops (a moment read on the series' own clock). */
-	if (form->kind != CAL_REPEAT_KEEP) {
-		form->interval = (int)rule->interval;
-		if (rule->has_until != 0) {
-			clock = rule->until;
-			if (rule->until_utc != 0) {
-				instant = ce_zone_instant(ce_zone_utc(), &rule->until, NULL);
-				ce_zone_clock(group->master->start.zone != NULL ? group->master->start.zone : ce_zone_system(), instant, &clock, &east);
-			}
-			form->ends = CAL_ENDS_DATE;
-			form->until.year = clock.year;
-			form->until.month = clock.month;
-			form->until.day = clock.day;
-		} else if (rule->count != 0) {
-			form->ends = CAL_ENDS_COUNT;
-			form->count = (int)rule->count;
-		}
-	}
-	view->edit_repeat_was = *form;
-}
-
-/* The day and minute a start is shown at: the system's clock, unless a date or a time of no known zone. */
-static void
-editor_shown(
-	const struct ce_when *when,
-	struct cal_date *date,
-	int *minute)
-{
-	struct ce_time clock;
-	int east;
-
-	clock = when->clock;
-	if (!when->all_day && when->zone != NULL)
-		ce_zone_clock(ce_zone_system(), ce_zone_instant(when->zone, &when->clock, NULL), &clock, &east);
-	date->year = clock.year;
-	date->month = clock.month;
-	date->day = clock.day;
-	*minute = clock.hour * 60 + clock.minute;
-}
-
-/* The day and minute an end is shown at; an event of the whole day ends on its last day. */
-static void
-editor_values_end(
-	const struct ce_event *values,
-	struct cal_date *date,
-	int *minute)
-{
-	struct cal_date start;
-	int start_minute;
-
-	editor_shown(&values->end, date, minute);
-	if (!values->start.all_day)
-		return;
-	editor_shown(&values->start, &start, &start_minute);
-	if (ce_days(date->year, date->month, date->day) > ce_days(start.year, start.month, start.day))
-		cal_add_days(date, -1);
+	editor_rule_form(group, &view->edit.date, &view->edit_repeat, &view->edit_anchor, view->edit_words, sizeof(view->edit_words));
+	view->edit_repeat_was = view->edit_repeat;
 }
 
 /* Makes a start or end of a day and minute shown, on the clock of the zone the old one was in. */
@@ -1283,28 +1514,6 @@ editor_page(
 	kl_ui_clear_focus(ui);
 }
 
-/* Scrolls to a widget that has just taken the keyboard. */
-static void
-editor_reveal(
-	struct cal_view *view,
-	struct kl_ui *ui,
-	uint32_t id,
-	const struct kl_rect *rect,
-	int top,
-	uint64_t now_us)
-{
-	struct kl_rect content;
-
-	if (view->edit_shown == id || !kl_ui_has_focus(ui, id, 0U))
-		return;
-	view->edit_shown = id;
-	content = *rect;
-	content.x = 0;
-	content.y = rect->y - top;
-	kl_scroll_reveal(&view->edit_scroll, &content, now_us);
-	view->again = 1;
-}
-
 /* Draws a memo kept on a day: its words, Delete and Cancel. */
 static void
 editor_memo(
@@ -1371,6 +1580,9 @@ editor_main(
 	int rich;
 	int cut;
 	int web;
+	int meeting;
+	int people;
+	int answerable;
 	int x;
 	int y;
 
@@ -1390,8 +1602,9 @@ editor_main(
 		y += 22;
 	}
 
-	/* An account's event that can only be looked at says why. */
-	if (view->edit_foreign && view->edit_may == 0U) {
+	/* An account's event that can only be looked at, and not answered either, says why. */
+	answerable = meeting_answerable(view);
+	if (view->edit_foreign && view->edit_may == 0U && !answerable) {
 		words = view->edit_can_write ? kl_tr("This event can only be looked at.") : kl_tr("This calendar can only be looked at.");
 		(void)kl_text_draw_fit(style->text, style->canvas, x, y + 14, words, 12U, 0, area->width - 8, style->theme->text_secondary);
 		y += 22;
@@ -1442,7 +1655,7 @@ editor_main(
 	editor_reveal(view, ui, CAL_ID_EDIT_REPEAT, &field, top, now_us);
 	y += CAL_EDIT_ROW;
 	field.y = y;
-	editor_alarm_label(view, view->edit_alarm, line, sizeof(line));
+	editor_alarm_words(view->edit_values, view->edit.all_day, view->edit_alarm, line, sizeof(line));
 	clicked = 0;
 	if ((view->edit_may & CE_CAN_ALARM) != 0U)
 		clicked = editor_row(ui, style, CAL_ID_EDIT_ALERT, &field, kl_tr("Alert"), line);
@@ -1473,11 +1686,13 @@ editor_main(
 		y += 18;
 	}
 
-	/* The details, in the room left above the buttons and the event's web page. */
+	/* The details, in the room left above the buttons, the meeting's part and the event's web page. */
 	link = editor_link(view);
 	web = link != NULL ? CAL_EDIT_WEB_ROOM : 0;
+	meeting = meeting_shown(view);
+	people = meeting ? view->edit_meeting_room : 0;
 	field.y = y;
-	field.height = bottom - y - 6 - web;
+	field.height = bottom - y - 6 - web - people;
 	if (field.height < CAL_EDIT_DETAILS)
 		field.height = CAL_EDIT_DETAILS;
 
@@ -1486,9 +1701,7 @@ editor_main(
 	if ((view->edit_may & CE_CAN_NOTES) == 0U || cut) {
 		editor_paragraph(style, &field, view->edit_text.text);
 		y = field.y + field.height + 6;
-		if (link != NULL)
-			y = editor_web_rows(view, ui, style, area, y, top, now_us);
-		return y;
+		return editor_under(view, ui, style, area, y, top, meeting, link, now_us);
 	}
 	changes = kl_text_area(ui, style, CAL_ID_EDIT_TEXT, &field, &view->edit_text, kl_tr("Details"));
 	if ((changes & KL_FIELD_CHANGED) != 0U) {
@@ -1504,8 +1717,40 @@ editor_main(
 
 	/* Where the content ends. */
 	y = field.y + field.height + 6;
+	return editor_under(view, ui, style, area, y, top, meeting, link, now_us);
+}
+
+/*
+ * Draws what comes under the details: the meeting's part and the event's web
+ * page.  The room the meeting takes is kept for the next frame's details.
+ * Returns where the content ends.
+ */
+static int
+editor_under(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int top,
+	int meeting,
+	const char *link,
+	uint64_t now_us)
+{
+	int end;
+
+	if (meeting) {
+		end = meeting_draw(view, ui, style, area, y, top, now_us);
+		if (end - y != view->edit_meeting_room) {
+			view->edit_meeting_room = end - y;
+			view->again = 1;
+		}
+		y = end;
+	}
 	if (link != NULL)
 		y = editor_web_rows(view, ui, style, area, y, top, now_us);
+
+	/* Succeeded: the content ends here. */
 	return y;
 }
 
@@ -1816,7 +2061,7 @@ editor_alert_page(
 			listed = 1;
 	}
 	if (!listed) {
-		editor_alarm_label(view, view->edit_alarm, now, sizeof(now));
+		editor_alarm_words(view->edit_values, view->edit.all_day, view->edit_alarm, now, sizeof(now));
 		(void)kl_tr_format(line, sizeof(line), kl_tr("Now: {1}"), now, NULL);
 		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 4, y + 16, line, 13U, 0, area->width - 8, style->theme->text_secondary);
 		y += 28;
@@ -1831,7 +2076,7 @@ editor_alert_page(
 		if (after)
 			continue;
 		row.y = y;
-		editor_alarm_label(view, alarms[i], line, sizeof(line));
+		editor_alarm_words(view->edit_values, view->edit.all_day, alarms[i], line, sizeof(line));
 		clicked = editor_option(ui, style, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, line, alarms[i] == view->edit_alarm);
 		editor_reveal(view, ui, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, top, now_us);
 		if (clicked) {
@@ -2181,77 +2426,6 @@ editor_option(
 	return clicked;
 }
 
-/* Words for an alert: minutes before the start, none, or those left as they are. */
-static void
-editor_alarm_label(
-	const struct cal_view *view,
-	int alarm,
-	char *text,
-	size_t size)
-{
-	const struct ce_event *values;
-	int days;
-	int at;
-	char number[24];
-	char clock_text[16];
-
-	values = view->edit_values;
-	if (alarm == CAL_ALARM_NONE) {
-		(void)snprintf(text, size, "%s", kl_tr("None"));
-		return;
-	}
-	if (alarm == CAL_ALARM_KEEP) {
-		if ((values->marks & CE_ALARM_DEFAULT) != 0U) {
-			(void)snprintf(text, size, "%s", kl_tr("The calendar's default"));
-		} else if (values->alarm_count > 1U) {
-			(void)snprintf(number, sizeof(number), "%u", values->alarm_count);
-			(void)kl_tr_format(text, size, kl_trn("{1} alert", "{1} alerts", values->alarm_count), number, NULL);
-		} else {
-			(void)snprintf(text, size, "%s", kl_tr("A special alert"));
-		}
-		return;
-	}
-
-	/* For the whole day: the day and the time of day. */
-	if (view->edit.all_day) {
-		at = -alarm;
-		days = at >= 0 ? at / 1440 : -((-at + 1439) / 1440);
-		at -= days * 1440;
-		(void)snprintf(clock_text, sizeof(clock_text), "%d:%02d", at / 60, at % 60);
-		if (days == 0) {
-			(void)kl_tr_format(text, size, kl_tr("On the day at {1}"), clock_text, NULL);
-		} else if (days == -1) {
-			(void)kl_tr_format(text, size, kl_tr("The day before at {1}"), clock_text, NULL);
-		} else if (days == -7) {
-			(void)kl_tr_format(text, size, kl_tr("A week before at {1}"), clock_text, NULL);
-		} else if (days < 0) {
-			(void)snprintf(number, sizeof(number), "%d", -days);
-			(void)kl_tr_format(text, size, kl_trn("{1} day before at {2}", "{1} days before at {2}", (unsigned long)-days), number, clock_text, NULL);
-		} else {
-			(void)snprintf(number, sizeof(number), "%d", days);
-			(void)kl_tr_format(text, size, kl_trn("{1} day after at {2}", "{1} days after at {2}", (unsigned long)days), number, clock_text, NULL);
-		}
-		return;
-	}
-
-	/* For a time: so long before (or after) the start. */
-	if (alarm == 0) {
-		(void)snprintf(text, size, "%s", kl_tr("When it starts"));
-	} else if (alarm < 0) {
-		(void)snprintf(number, sizeof(number), "%d", -alarm);
-		(void)kl_tr_format(text, size, kl_trn("{1} minute after", "{1} minutes after", (unsigned long)-alarm), number, NULL);
-	} else if (alarm % 1440 == 0) {
-		(void)snprintf(number, sizeof(number), "%d", alarm / 1440);
-		(void)kl_tr_format(text, size, kl_trn("{1} day before", "{1} days before", (unsigned long)(alarm / 1440)), number, NULL);
-	} else if (alarm % 60 == 0) {
-		(void)snprintf(number, sizeof(number), "%d", alarm / 60);
-		(void)kl_tr_format(text, size, kl_trn("{1} hour before", "{1} hours before", (unsigned long)(alarm / 60)), number, NULL);
-	} else {
-		(void)snprintf(number, sizeof(number), "%d", alarm);
-		(void)kl_tr_format(text, size, kl_trn("{1} minute before", "{1} minutes before", (unsigned long)alarm), number, NULL);
-	}
-}
-
 /* Words for a kind of repeat counting from the start's day. */
 static void
 editor_repeat_label(
@@ -2261,42 +2435,9 @@ editor_repeat_label(
 	size_t size)
 {
 	struct cal_date anchor;
-	const char *weekday;
-	int days;
-	int nth;
-	char number[24];
 
 	editor_anchor(view, &anchor);
-	switch (kind) {
-	case CAL_REPEAT_NEVER:
-		(void)snprintf(text, size, "%s", kl_tr("Never"));
-		break;
-	case CAL_REPEAT_DAILY:
-		(void)snprintf(text, size, "%s", kl_tr("Every day"));
-		break;
-	case CAL_REPEAT_WEEKLY:
-		(void)snprintf(text, size, "%s", kl_tr("Every week"));
-		break;
-	case CAL_REPEAT_MONTHLY_DAY:
-		(void)snprintf(number, sizeof(number), "%d", anchor.day);
-		(void)kl_tr_format(text, size, kl_tr("Every month on day {1}"), number, NULL);
-		break;
-	case CAL_REPEAT_MONTHLY_WEEKDAY:
-		days = cal_days_in_month(anchor.year, anchor.month);
-		nth = (anchor.day - 1) / 7 + 1;
-		if (nth > 4 || (view->edit_repeat.last && anchor.day + 7 > days))
-			nth = 5;
-		weekday = cal_weekday_label(cal_weekday(&anchor));
-		(void)kl_tr_format(text, size, editor_ordinal_words(nth), weekday, NULL);
-		break;
-	case CAL_REPEAT_YEARLY:
-		(void)snprintf(number, sizeof(number), "%d", anchor.day);
-		(void)kl_tr_format(text, size, kl_tr("Every year on {1} {2}"), cal_month_label(anchor.month), number, NULL);
-		break;
-	default:
-		(void)snprintf(text, size, "%s", view->edit_words);
-		break;
-	}
+	editor_repeat_words(kind, &anchor, view->edit_repeat.last, view->edit_words, text, size);
 }
 
 /*
@@ -2320,15 +2461,18 @@ editor_buttons(
 	int series;
 	int cancel_width;
 	int save_width;
+	int height;
 
 	button.height = 32;
 	button.y = area->y + area->height - CAL_EDIT_BUTTONS;
+	height = editor_buttons_height(view, style, area);
 	view_only = view->edit_foreign && view->edit_may == 0U;
 	pressable = view->edit_waits ? NULL : ui;
 
-	/* Delete, for one kept that may be. */
+	/* Delete, for one kept that may be, on a row of its own where the three do not fit in one. */
 	if (!editor_is_new(view) && (view->edit_may & CE_CAN_DELETE) != 0U) {
 		button.x = area->x + 4;
+		button.y = area->y + area->height - height;
 		button.width = editor_button_width(style, kl_tr("Delete"));
 		clicked = kl_button(pressable, style, CAL_ID_EDIT_DELETE, &button, kl_tr("Delete"), 0U);
 		series = editor_series(view);
@@ -2343,6 +2487,7 @@ editor_buttons(
 	}
 
 	/* Cancel closes the editor, at the right edge when there is no Save. */
+	button.y = area->y + area->height - CAL_EDIT_BUTTONS;
 	cancel = view_only ? kl_tr("Close") : kl_tr("Cancel");
 	cancel_width = editor_button_width(style, cancel);
 	save_width = view_only ? 0 : editor_button_width(style, kl_tr("Save")) + 6;
@@ -2471,6 +2616,12 @@ editor_answer(
 		}
 		editor_save(view, ui, view->edit_reach, now_us);
 		break;
+	case CAL_ID_EDIT_ANSWER_ONE:
+		editor_answer_send(view, view->edit_answer, CE_REACH_ONE, now_us);
+		break;
+	case CAL_ID_EDIT_ANSWER_ALL:
+		editor_answer_send(view, view->edit_answer, CE_REACH_ALL, now_us);
+		break;
 	case CAL_ID_EDIT_TELL:
 	case CAL_ID_EDIT_QUIET:
 		view->edit_agreed |= CAL_AGREED_TELL;
@@ -2481,6 +2632,33 @@ editor_answer(
 		(void)editor_escape(view);
 		break;
 	}
+}
+
+/*
+ * Makes the wish of an answer to the turn opened or to the whole series, and
+ * waits for the feed; the editor stays open with the event's fields as they are.
+ */
+static void
+editor_answer_send(
+	struct cal_view *view,
+	unsigned answer,
+	unsigned reach,
+	uint64_t now_us)
+{
+	struct cal_wish *wish;
+
+	wish = editor_wish_of(view, CAL_WISH_ANSWER, reach);
+	if (wish == NULL) {
+		editor_refused(view, ENOMEM, now_us);
+		return;
+	}
+	wish->answer = answer;
+	if (reach != CE_REACH_ONE)
+		wish->name[0] = '\0';
+	view->edit_answer = answer;
+	view->edit_reach = reach;
+	editor_wait(view, wish, &view->edit.date);
+	cal_log("EVENT wish kind=%u reach=%u answer=%u", CAL_WISH_ANSWER, reach, answer);
 }
 
 /* Forgets what was agreed to, so that it is asked again. */
@@ -3693,21 +3871,6 @@ editor_weekday_letter(
 	}
 }
 
-/* Writes a day with its weekday, month and year, as the language writes it. */
-static void
-editor_long_date(
-	char *text,
-	size_t size,
-	const struct cal_date *date)
-{
-	char day[16];
-	char year[16];
-
-	(void)snprintf(day, sizeof(day), "%d", date->day);
-	(void)snprintf(year, sizeof(year), "%d", date->year);
-	(void)kl_tr_format(text, size, kl_trc("weekday date", "{1} {2} {3} {4}"), cal_weekday_label(cal_weekday(date)), day, cal_month_label(date->month), year, NULL);
-}
-
 /* The width of a button of the editor: its words, and no narrower than the others. */
 static int
 editor_button_width(
@@ -3723,6 +3886,28 @@ editor_button_width(
 
 	/* The width of the button. */
 	return width;
+}
+
+/*
+ * The height of the buttons under the event: two rows where Delete, Cancel
+ * and Save do not fit side by side in the language's words, one otherwise.
+ */
+static int
+editor_buttons_height(
+	const struct cal_view *view,
+	const struct kl_style *style,
+	const struct kl_rect *area)
+{
+	int width;
+
+	if (editor_is_new(view) || (view->edit_may & CE_CAN_DELETE) == 0U)
+		return CAL_EDIT_BUTTONS;
+	width = editor_button_width(style, kl_tr("Delete")) + editor_button_width(style, kl_tr("Cancel")) + editor_button_width(style, kl_tr("Save"));
+	if (width + 12 <= area->width - 8)
+		return CAL_EDIT_BUTTONS;
+
+	/* Succeeded: Delete takes the row above. */
+	return 2 * CAL_EDIT_BUTTONS + 6;
 }
 
 /* The words for a repeat on the nth weekday of a month (5: the last), {1} being the weekday. */

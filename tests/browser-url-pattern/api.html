@@ -1,0 +1,55 @@
+<!DOCTYPE html><meta charset="utf-8"><title>api</title><script src="lib.js"></script>
+<script>
+t('typeof', function () { return typeof URLPattern + ' ' + URLPattern.length + ' ' + URLPattern.name + ' ' + Object.prototype.toString.call(new URLPattern()); });
+t('members', function () { return Object.getOwnPropertyNames(URLPattern.prototype).sort().join(' '); });
+t('statics', function () { return Object.getOwnPropertyNames(URLPattern).sort().join(' '); });
+t('lengths', function () { return URLPattern.prototype.test.length + ' ' + URLPattern.prototype.exec.length; });
+t('no new', function () { return URLPattern('/a', 'https://x/'); });
+row('none', [], 'https://a.example/b?c#d', {}, [], ['nonsense'], [undefined]);
+row('empty object', [{}], 'https://a.example/');
+row('undefined', [undefined], 'https://a.example/');
+row('null', [null]);
+row('empty string', ['']);
+row('path without a base', ['/a']);
+row('path with a base', ['/a/:b', 'https://x.example'], 'https://x.example/a/1', 'http://x.example/a/1', ['/a/2', 'https://x.example/z'], ['/a/2'], { pathname: '/a/3' }, { pathname: '/a/3', protocol: 'https', hostname: 'x.example' });
+row('options second', ['https://X.example/A', { ignoreCase: true }], 'https://x.example/a', 'https://x.example/A');
+row('options third', ['/A/:n', 'https://x.example', { ignoreCase: true }], 'https://x.example/a/B');
+row('case matters', [{ pathname: '/A' }], 'https://x.example/a');
+row('ignoreCase object', [{ pathname: '/A', search: 'Q', hash: 'H', hostname: 'x.example' }, { ignoreCase: true }], 'https://x.example/a?q#h');
+row('object with a base argument', [{ pathname: '/a' }, 'https://x.example']);
+row('object with baseURL', [{ pathname: 'b', baseURL: 'https://x.example:8080/a/c?q#h' }], 'https://x.example:8080/a/b', 'https://x.example:8080/a/b?q');
+row('baseURL alone', [{ baseURL: 'https://u:p@x.example/a?q#h' }], 'https://x.example/a?q#h');
+row('baseURL and search', [{ search: 'z', baseURL: 'https://x.example/a?q#h' }]);
+row('baseURL and hash', [{ hash: 'z', baseURL: 'https://x.example/a?q#h' }]);
+row('baseURL and hostname', [{ hostname: 'y.example', baseURL: 'https://x.example:81/a?q#h' }]);
+row('baseURL with signs', [{ baseURL: 'https://x.example/a+(b)/:c/*' }]);
+row('bad baseURL', [{ pathname: '/a', baseURL: 'nonsense' }]);
+row('bad base', ['/a', 'nonsense']);
+row('number', [5]);
+row('members ignored', [{ pathname: '/a', other: 1, href: 'x' }]);
+row('undefined member', [{ pathname: undefined, hash: null }]);
+var p = new URLPattern({ pathname: '/a/:b/*' });
+t('test', function () { return [p.test('https://x/a/1/2'), p.test('https://x/a'), p.test({ pathname: '/a/1/2' }), p.test('/a/1/2'), p.test('/a/1/2', 'https://x'), p.test()].join(' '); });
+t('test object and base', function () { return p.test({ pathname: '/a/1/2' }, 'https://x'); });
+t('exec object and base', function () { return p.exec({ pathname: '/a/1/2' }, 'https://x'); });
+t('exec bad base', function () { return p.exec('/a/1/2', 'nonsense'); });
+t('exec object bad baseURL', function () { return p.exec({ pathname: '/a/1/2', baseURL: 'nonsense' }); });
+t('exec object baseURL', function () { return found(p.exec({ pathname: '1/2', baseURL: 'https://x.example/a/' })); });
+t('exec bad port', function () { return new URLPattern().exec({ port: 'x', protocol: 'https' }); });
+t('exec default port', function () { return found(new URLPattern().exec({ port: '443', protocol: 'https' })); });
+t('exec colon', function () { return found(new URLPattern().exec({ protocol: 'https:', search: '?a', hash: '#b' })); });
+t('exec null', function () { return new URLPattern().exec(null) !== null; });
+t('exec url object', function () { return found(p.exec(new URL('https://x.example/a/1/2'))); });
+t('result', function () { var r = p.exec('https://x.example/a/1/2'); return Object.keys(r).join(' ') + ' ' + JSON.stringify(r.inputs) + ' ' + JSON.stringify(r.pathname) + ' ' + Object.getPrototypeOf(r.pathname.groups).constructor.name; });
+t('result inputs with a base', function () { return JSON.stringify(p.exec('/a/1/2', 'https://x.example').inputs); });
+t('result inputs of an object', function () { return JSON.stringify(p.exec({ pathname: '/a/1/2', other: 1 }).inputs); });
+t('write', function () { 'use strict'; p.pathname = 'x'; return p.pathname; });
+t('strict write', function () { return (function () { 'use strict'; p.pathname = 'x'; })(); });
+t('wrong this', function () { return URLPattern.prototype.test.call({}, 'https://x/'); });
+t('wrong this getter', function () { return Object.getOwnPropertyDescriptor(URLPattern.prototype, 'pathname').get.call({}); });
+t('stringifier', function () { return JSON.stringify(p) + ' ' + String(p); });
+t('order of reads', function () { var log = []; new URLPattern(new Proxy({}, { get: function (o, k) { log.push(String(k)); return undefined; } })); return log.join(' '); });
+</script><script>
+var w = new Worker(URL.createObjectURL(new Blob(["postMessage(typeof URLPattern + ' ' + new URLPattern({ pathname: '/:a' }).exec('https://x/b').pathname.groups.a)"])));
+w.onmessage = function (e) { out('worker says', e.data); };
+</script>

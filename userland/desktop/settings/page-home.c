@@ -134,8 +134,6 @@ home_tile(
 	char summary_text[SE_SUMMARY_TEXT];
 	const char *line;
 	kl_color ground;
-	kl_color glyph;
-	kl_color summary;
 	size_t first;
 	int room;
 	int live;
@@ -155,16 +153,8 @@ home_tile(
 	kl_canvas_round(canvas, (float)x, (float)y, (float)tile.width, (float)tile.height, 14.0f, ground);
 	kl_canvas_round_border(canvas, (float)x, (float)y, (float)tile.width, (float)tile.height, 14.0f, 1.0f, SE_COLOR_CARD_EDGE);
 
-	/* The picture in the accent for a page that works, faint for one that is coming. */
-	glyph = SE_COLOR_ACCENT;
-	summary = SE_COLOR_TEXT_SECONDARY;
-	if (page->ready == 0) {
-		glyph = SE_COLOR_ICON;
-		summary = SE_COLOR_TEXT_FAINT;
-	}
-
-	/* The picture at the tile's upper left. */
-	se_glyph_draw(canvas, page->glyph, (float)x + 16.0f, (float)y + 14.0f, 26.0f, glyph);
+	/* The picture in the accent, at the tile's upper left. */
+	se_glyph_draw(canvas, page->glyph, (float)x + 16.0f, (float)y + 14.0f, 26.0f, SE_COLOR_ACCENT);
 
 	/* The name. */
 	(void)kl_text_draw_fit(app->text, canvas, x + 16, y + 62, kl_tr(page->name), HOME_TEXT_NAME, 1, tile.width - 28, SE_COLOR_TEXT);
@@ -190,13 +180,13 @@ home_tile(
 	room = tile.width - 12 - (left - x);
 	first = kl_text_break(app->text, line, HOME_TEXT_SUMMARY, 0, room);
 	if (first == 0U || line[first] == '\0') {
-		(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, room, summary);
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, room, SE_COLOR_TEXT_SECONDARY);
 	} else {
-		(void)kl_text_draw(app->text, canvas, left, y + 80, line, first, HOME_TEXT_SUMMARY, 0, summary);
+		(void)kl_text_draw(app->text, canvas, left, y + 80, line, first, HOME_TEXT_SUMMARY, 0, SE_COLOR_TEXT_SECONDARY);
 		line += first;
 		while (*line == ' ')
 			line++;
-		(void)kl_text_draw_fit(app->text, canvas, left, y + 80 + HOME_SUMMARY_LINE, line, HOME_TEXT_SUMMARY, 0, room, summary);
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80 + HOME_SUMMARY_LINE, line, HOME_TEXT_SUMMARY, 0, room, SE_COLOR_TEXT_SECONDARY);
 	}
 
 	/* A click opens the page. */

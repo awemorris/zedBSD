@@ -98,6 +98,7 @@ static void test_button(void);
 static void test_clear(void);
 static void test_single(void);
 static void test_modes(void);
+static void test_places(void);
 static int button_differs(const struct tester *left, const struct tester *right);
 
 /*
@@ -137,6 +138,7 @@ main(
 	test_clear();
 	test_single();
 	test_modes();
+	test_places();
 	kl_text_close(&test_text);
 
 	/* The outcome. */
@@ -789,4 +791,38 @@ kl_appearance_get(
 
 	/* The light appearance. */
 	return KL_APPEARANCE_LIGHT;
+}
+
+/* The sidebar has every usual folder of the home that is there, and the computer after them. */
+static void
+test_places(void)
+{
+	static const char *const names[] = { "Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies" };
+	struct tester tester;
+	const struct keiui_chooser *chooser;
+	char path[1200];
+	size_t index;
+	int error;
+
+	/* The usual folders, but one that is not there. */
+	for (index = 0; index < sizeof(names) / sizeof(names[0]) - 1U; index++) {
+		snprintf(path, sizeof(path), "%s/%s", getenv("HOME"), names[index]);
+		mkdir(path, 0755);
+	}
+	error = start(&tester, KL_FILE_CHOOSER_OPEN);
+	check(error == 0, "places: init");
+	chooser = &tester.chooser;
+	check(chooser->place_count == 8U, "places: Recent, Home, the five there, Computer");
+	check(strcmp(chooser->places[5].label, "Pictures") == 0, "places: Pictures");
+	check(strcmp(chooser->places[7].label, "Computer") == 0, "places: Computer last");
+	finish(&tester);
+
+	/* All of them. */
+	snprintf(path, sizeof(path), "%s/Movies", getenv("HOME"));
+	mkdir(path, 0755);
+	error = start(&tester, KL_FILE_CHOOSER_OPEN);
+	check(error == 0, "places: init with every folder");
+	check(chooser->place_count == 9U, "places: every folder has room");
+	check(strcmp(chooser->places[8].label, "Computer") == 0, "places: Computer is still there");
+	finish(&tester);
 }

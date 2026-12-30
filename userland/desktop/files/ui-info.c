@@ -26,6 +26,9 @@
 #include <sys/stat.h>
 #include <time.h>
 
+/* The command of the way of last resort (apps.c): the pager in a terminal. */
+#define INFO_PAGER		"@terminal less %f"
+
 /* The card's width, its padding, the width of its labels' column and the height of a row. */
 #define INFO_WIDTH		580
 #define INFO_PADDING		24
@@ -65,6 +68,7 @@ static void info_person(struct fm_app *app, char *owner, size_t owner_size, char
 static void info_header(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card);
 static int info_checksum_row(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y);
 static int info_openers(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y, int draw);
+static int info_unread(const struct fm_opener *opener, const struct fm_mime *mime);
 static int info_pill(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary, int draw);
 
 /*
@@ -270,8 +274,11 @@ fm_info_button(
 }
 
 /*
- * Opens an item of the listing with one of its ways (0 is the default):
- * Quick Look shows it in the window, any other way starts its program.
+ * Opens an item of the listing with one of its ways, by its index, or with
+ * its default way (-1): Quick Look shows it in the window, any other way
+ * starts its program.  An item opened with its default way, when that is
+ * only the pager for a file that is not text, says instead that no
+ * application opens it.
  */
 void
 fm_open_entry(
@@ -283,8 +290,10 @@ fm_open_entry(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
+	char message[FM_NAME_MAX + 80];
 	int away;
 	int count;
+	int unread;
 	int quicklook;
 
 	/* The item, and the type its contents tell (extension only if away). */
@@ -300,8 +309,20 @@ fm_open_entry(
 
 	/* The ways it opens, and the one asked for. */
 	count = fm_apps_for(entry->path, mime, entry->mode, openers, FM_OPENERS);
-	if (opener < 0 || opener >= count)
+	if (opener >= count || count == 0)
 		return;
+
+	/* The default way, unless nothing here reads the file: Open With still offers the terminal. */
+	if (opener < 0) {
+		opener = 0;
+		unread = info_unread(&openers[0], mime);
+		if (unread != 0) {
+			fm_log("OPEN path=%s app=none", entry->path);
+			(void)kl_tr_format(message, sizeof(message), kl_tr("There is no app to open \"{1}\"."), entry->name, (const char *)NULL);
+			fm_ui_message(app, message);
+			return;
+		}
+	}
 
 	/* Quick Look shows the item, which becomes the selection. */
 	quicklook = fm_apps_is_quicklook(&openers[opener]);
@@ -316,6 +337,38 @@ fm_open_entry(
 
 	/* Any other way starts its program. */
 	fm_open_with(app, &openers[opener], entry->path);
+}
+
+/*
+ * Tells whether an item's default way is only the pager in a terminal for
+ * a file that is not text: no application here reads its kind, and the
+ * pager shows bytes nobody can read.  A pager the user chose for the type
+ * is the user's way.
+ */
+static int
+info_unread(
+	const struct fm_opener *opener,
+	const struct fm_mime *mime)
+{
+	int chosen;
+	int match;
+
+	/* Text and code are what the pager is for. */
+	if (mime->category == FM_CATEGORY_TEXT || mime->category == FM_CATEGORY_CODE)
+		return 0;
+
+	/* Another way than the pager. */
+	match = strcmp(opener->command, INFO_PAGER);
+	if (match != 0)
+		return 0;
+
+	/* The user's own choice stands. */
+	chosen = fm_apps_has_default(mime->type);
+	if (chosen != 0)
+		return 0;
+
+	/* Nothing here reads the file. */
+	return 1;
 }
 
 /*

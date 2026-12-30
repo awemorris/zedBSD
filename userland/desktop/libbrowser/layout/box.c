@@ -2349,7 +2349,7 @@ layout_measure_font(
 			if (((font->family_generics >> index) & 1U) != 0)
 				families[index] = NULL;
 		}
-		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, picked, NULL);
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, NULL, font->weight, font->italic, picked, NULL);
 	}
 }
 
@@ -2469,7 +2469,7 @@ box_font_memo_holds(
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
 	for (index = 0; index < style->family_count; index++) {
-		if (memo->families[index] != style->families[index])
+		if (memo->families[index] != style->families[index] || memo->palettes[index] != style->font_palettes[index])
 			return 0;
 	}
 	return 1;
@@ -2584,7 +2584,7 @@ layout_font_of(
 		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
 		    (uintptr_t)font->default_face * 3U;
 		for (index = 0; index < style->family_count; index++)
-			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4);
+			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4) + (uintptr_t)style->font_palettes[index] * 5U;
 		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
 		if (box_font_memo_holds(memo, serial, style, font->default_face)) {
 			font->face = memo->face;
@@ -2597,13 +2597,15 @@ layout_font_of(
 		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_palettes, style->font_weight, style->font_italic, font, &serial);
 
 	/* Remembered under the faces the pick was made under (picking may have opened one; another thread may open one after); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
 		memo->serial = serial;
-		for (index = 0; index < style->family_count; index++)
+		for (index = 0; index < style->family_count; index++) {
 			memo->families[index] = style->families[index];
+			memo->palettes[index] = style->font_palettes[index];
+		}
 		memo->family_count = style->family_count;
 		memo->family_generics = style->family_generics;
 		memo->weight = (int)style->font_weight;
@@ -8453,6 +8455,7 @@ box_anonymous_style(
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
 	style->family_generics = parent->family_generics;
+	memcpy(style->font_palettes, parent->font_palettes, sizeof(style->font_palettes));
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;

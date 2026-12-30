@@ -92,7 +92,7 @@ build() {
 }
 
 build calendar-feed-host-test -DCF_LOOK_MS=100 -DCF_BEHIND_MS=100 || exit 2
-build calendar-feed-watch-test -DCF_LOOK_MS=10000 -DCF_BEHIND_MS=10000 -DCF_FRONT_MS=200 || exit 2
+build calendar-feed-watch-test -DCF_LOOK_MS=10000 -DCF_BEHIND_MS=10000 -DCF_FRONT_MS=200 -DCF_SETTLE_MS=1500 || exit 2
 
 # The control socket's path must be short enough for a socket's name.
 RUN=$(mktemp -d "$ROOT/build/tmp/cf.XXXXXX") || exit 2
