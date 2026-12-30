@@ -937,7 +937,7 @@ test_folders_and_words(void)
 	check("V1 dates", message->date_short[0] != '\0' && message->date_long[0] != '\0');
 	message = &shown->messages[1];
 	check("V1 receivers", strncmp(message->to, "Cy <cy@example.com>, Cy <cy@example.com>", 40) == 0);
-	check("V1 more receivers", strstr(message->to, "> and 10 more") != NULL);
+	check("V1 more receivers", strstr(message->to, "> (+10)") != NULL);
 	check("V1 copy", strcmp(message->cc, "Cy <cy@example.com>") == 0);
 	check("V1 read with a file", message->flags == ML_ATTACHMENT);
 	check("V1 id and marks", strcmp(message->message_id, "<id@example.com>") == 0 && message->marks == MR_WAITING);

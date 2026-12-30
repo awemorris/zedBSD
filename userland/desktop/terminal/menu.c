@@ -153,6 +153,17 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ABOUT, MENU_HELP, KL_MENU_ITEM_NORMAL, "About Terminal", TERMINAL_ACTION_ABOUT, KL_MENU_ROLE_ABOUT, 0U, 0U }
 };
 
+/* The context menu's items (terminal_menu_context), by their IDs in menu_items. */
+static const uint32_t menu_context_ids[] = {
+	MENU_COPY,
+	MENU_PASTE,
+	MENU_EDIT_LINE,
+	MENU_SELECT_ALL,
+	MENU_FIND,
+	MENU_FIND_LINE,
+	MENU_CLEAR
+};
+
 /*
  * The menus the window shows: menu_items without the items the program
  * did not ask for (Session > Disable Input Method unless
@@ -352,6 +363,42 @@ terminal_menu_chosen(
 	/* The count is how many choices wait for the main loop (terminal_menu_take). */
 	window->actions[window->action_count] = event->code;
 	window->action_count++;
+}
+
+/*
+ * Opens the context menu at a place of the window (surface pixels), for its
+ * last press.  Its items are the menus' own as shown, so their words, states
+ * and shortcuts are the same.  A compositor without the System Menu opens
+ * none, and the log says so.
+ */
+void
+terminal_menu_context(
+	struct terminal_window *window,
+	int x,
+	int y)
+{
+	struct kl_menu_entry entries[sizeof(menu_context_ids) / sizeof(menu_context_ids[0])];
+	size_t count;
+	size_t index;
+	size_t item;
+	int error;
+
+	/* The menus' items, in the user's language, in this menu's order and at its top level. */
+	count = 0U;
+	for (index = 0U; index < sizeof(menu_context_ids) / sizeof(menu_context_ids[0]); index++) {
+		for (item = 0U; item < menu_shown_count; item++) {
+			if (menu_shown_items[item].id != menu_context_ids[index])
+				continue;
+			entries[count] = menu_shown_items[item];
+			entries[count].parent = KL_MENU_ROOT;
+			count++;
+		}
+	}
+
+	/* The compositor shows it at the press; the log line the tests read. */
+	error = kl_window_popup_menu(window->kui, entries, count, x, y);
+	printf("ZTERM MENU context x=%d y=%d errno=%d\n", x, y, error);
+	fflush(stdout);
 }
 
 /*

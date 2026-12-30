@@ -35,6 +35,8 @@ void fm_mounts_set(const struct kl_machine_mount *list, size_t count);
 void fm_mounts_set_cloud(const char *const *paths, size_t count);
 /* Reports whether path equals or lies inside a known cloud mount prefix. */
 int fm_mounts_is_cloud(const char *path);
+/* Writes the path of the mount (never the root) that holds a path, or "" when the computer's own disk does; asks no file system. */
+void fm_mounts_of(const char *path, char *mount, size_t size);
 /* Tells once whether a walk found the mounts old and wants a new reading (main.c asks the desktop). */
 int fm_mounts_wanted(void);
 

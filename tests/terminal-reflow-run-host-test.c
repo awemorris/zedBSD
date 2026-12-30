@@ -181,6 +181,7 @@ void kl_window_set_cursor_hidden(struct kl_window *w, int hidden) { (void)w; (vo
 int kl_window_fullscreen(const struct kl_window *w) { (void)w; return 0; }
 int kl_window_set_menu(struct kl_window *w, const struct kl_menu_entry *e, size_t c) { (void)w; (void)e; (void)c; return 0; }
 int kl_window_set_action_state(struct kl_window *w, uint32_t a, unsigned s) { (void)w; (void)a; (void)s; return 0; }
+int kl_window_popup_menu(struct kl_window *w, const struct kl_menu_entry *e, size_t c, int x, int y) { (void)w; (void)e; (void)c; (void)x; (void)y; return 0; }
 int kl_window_set_tabs(struct kl_window *w, const struct kl_tab_entry *t, size_t c, unsigned o) { (void)w; (void)t; (void)c; (void)o; return 0; }
 int kl_window_set_repeat(struct kl_window *w, int e) { (void)w; (void)e; return 0; }
 void kl_window_answer_drop(struct kl_window *w, unsigned a, unsigned p) { (void)w; (void)a; (void)p; }
