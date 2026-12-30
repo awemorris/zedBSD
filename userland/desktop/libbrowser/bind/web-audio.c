@@ -25,19 +25,25 @@
 #include "bind/internal.h"
 #include "bind/surface.h"
 #include "js/builtin.h"
+#include "js/js.h"
 #include "userland/desktop/portable.h"
 #include "webaudio/context.h"
 #include "webaudio/node.h"
 #include "webaudio/param.h"
+#include "webaudio/source.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* The kinds of nodes nodeOpen makes, as the script numbers them. */
 #define WEB_AUDIO_NODE_GAIN		0U
 #define WEB_AUDIO_NODE_CONSTANT		1U
+#define WEB_AUDIO_NODE_BUFFER_SOURCE	2U
+#define WEB_AUDIO_NODE_OSCILLATOR	3U
 
 /* The answers of the calls of the graph the script sorts its exceptions by. */
 #define WEB_AUDIO_DONE			0
@@ -49,6 +55,15 @@
 #define WEB_AUDIO_CURVE_IN_THE_WAY	1
 #define WEB_AUDIO_BAD_RANGE		2
 #define WEB_AUDIO_BAD_NUMBER		3
+
+/* The answer of a start of a source already started, and of a stop of one not started, as the script sorts them. */
+#define WEB_AUDIO_NOT_NOW		1
+
+/*
+ * The most frames of a channel of a buffer: an ArrayBuffer holds 2^30 bytes
+ * at most, and each channel is lent to the script as one of floats.
+ */
+#define WEB_AUDIO_BUFFER_FRAMES_MAX	(1U << 28)
 
 /* The changes of a schedule paramEvent adds, as the script numbers them. */
 #define WEB_AUDIO_EVENT_SET		0U
@@ -67,22 +82,37 @@
 /* What a handle is of. */
 enum web_audio_handle_kind {
 	WEB_AUDIO_HANDLE_CONTEXT,
-	WEB_AUDIO_HANDLE_NODE
+	WEB_AUDIO_HANDLE_NODE,
+	WEB_AUDIO_HANDLE_BUFFER,
+	WEB_AUDIO_HANDLE_WAVE
 };
 
 /*
- * A handle: what one record of the group holds of the engine's graph.  It
- * holds its context once and, for a node's handle, the node; it lets both go
- * when the collector finalizes it.
+ * What a handle holds of the engine, each once, and lets go of when it goes:
+ * a context's handle its context, a node's its context and its node, a
+ * buffer's its samples and a wave's its wave.  What a kind does not hold is
+ * NULL.
+ */
+struct web_audio_holds {
+	int kind;			/* enum web_audio_handle_kind */
+	struct webaudio_context *context;
+	struct webaudio_node *node;
+	struct webaudio_buffer *buffer;
+	struct webaudio_wave *wave;
+	size_t bytes;			/* outside the heap, which the heap is told of: a buffer's samples */
+};
+
+/*
+ * A handle: what one record of the group holds of the engine's graph, its
+ * buffers and its waves.  It lets go of what it holds when the collector
+ * finalizes it.
  */
 struct web_audio_handle {
 	struct vm_cell cell;
 #if VM_HEAP_NEW
 	vm_value native_object;
 #endif
-	int kind;			/* enum web_audio_handle_kind */
-	struct webaudio_context *context;
-	struct webaudio_node *node;
+	struct web_audio_holds holds;
 };
 
 #if VM_HEAP_NEW
@@ -103,11 +133,15 @@ static uint32_t web_audio_tags;
 
 #if VM_HEAP_NEW
 static void web_audio_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t web_audio_external(const struct vm_native *native);
 #else
 static void web_audio_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
-static void web_audio_release(struct web_audio_handle *handle);
-static int web_audio_wrap(struct vm_realm *realm, int kind, struct webaudio_context *context, struct webaudio_node *node, vm_value *result);
+static void web_audio_release(struct vm_heap *heap, struct web_audio_handle *handle);
+static void web_audio_drop(const struct web_audio_holds *holds);
+static int web_audio_wrap(struct vm_realm *realm, const struct web_audio_holds *holds, vm_value *result);
+static int web_audio_floats(struct vm_realm *realm, vm_value *list, float **values, uint32_t *length);
+static void web_audio_buffer_done(void *context);
 static int web_audio_of(struct vm_realm *realm, vm_value value, int kind, struct web_audio_handle **handle);
 static int web_audio_number(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, double *number);
 static uint32_t web_audio_port(double number);
@@ -135,6 +169,17 @@ static int web_audio_param_curve(struct vm_realm *realm, vm_value this_value, co
 static int web_audio_single(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_event_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_attached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_buffer_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_buffer_channel(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_buffer_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_floats_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_source_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_source_stop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_source_buffer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_source_loop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_wave_shape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_wave_custom(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_source_wave(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #if VM_HEAP_NEW
 /* The body class of a handle: a leaf, which holds no cell. */
@@ -142,7 +187,7 @@ static const struct vm_native_class web_audio_class = {
 	{ "web-audio-handle", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
 	NULL,
 	web_audio_finalize_native,
-	NULL,
+	web_audio_external,
 	0U
 };
 #else
@@ -173,6 +218,17 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "single", 1, web_audio_single },
 	{ "eventTarget", 1, web_audio_event_target },
 	{ "attached", 0, web_audio_attached },
+	{ "bufferOpen", 3, web_audio_buffer_open },
+	{ "bufferChannel", 2, web_audio_buffer_channel },
+	{ "bufferCopy", 5, web_audio_buffer_copy },
+	{ "floatsLength", 1, web_audio_floats_length },
+	{ "sourceStart", 4, web_audio_source_start },
+	{ "sourceStop", 2, web_audio_source_stop },
+	{ "sourceBuffer", 2, web_audio_source_buffer },
+	{ "sourceLoop", 4, web_audio_source_loop },
+	{ "waveShape", 2, web_audio_wave_shape },
+	{ "waveCustom", 4, web_audio_wave_custom },
+	{ "sourceWave", 2, web_audio_source_wave },
 	{ "support", 0, bind_scheduler_native_support },
 	{ NULL, 0, NULL }
 };
@@ -184,10 +240,20 @@ web_audio_finalize_native(
 	struct vm_heap *heap,
 	struct vm_native *native)
 {
-	UNUSED_PARAMETER(heap);
+	/* The handle is the body. */
+	web_audio_release(heap, (struct web_audio_handle *)(void *)native);
+}
+
+/* Reports the bytes outside the heap a handle holds. */
+static size_t
+web_audio_external(
+	const struct vm_native *native)
+{
+	const struct web_audio_handle *handle;
 
 	/* The handle is the body. */
-	web_audio_release((struct web_audio_handle *)(void *)native);
+	handle = (const struct web_audio_handle *)(const void *)native;
+	return handle->holds.bytes;
 }
 #else
 /* Lets go of what a collected handle holds. */
@@ -196,33 +262,45 @@ web_audio_finalize(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
-	UNUSED_PARAMETER(heap);
-
 	/* The handle is the cell. */
-	web_audio_release((struct web_audio_handle *)cell);
+	web_audio_release(heap, (struct web_audio_handle *)cell);
 }
 #endif
 
-/* Lets go of the node, which only the context's hold keeps the graph of alive for, and then of the context. */
+/* Lets go of what a handle holds and takes its bytes off the heap's count. */
 static void
 web_audio_release(
+	struct vm_heap *heap,
 	struct web_audio_handle *handle)
 {
-	/* The destination is the graph's own; the graph refuses its release. */
-	webaudio_node_release(handle->node);
-	webaudio_context_release(handle->context);
+	/* What it holds. */
+	web_audio_drop(&handle->holds);
+
+	/* The bytes the heap was told of when the handle was made. */
+	if (handle->holds.bytes != 0U)
+		vm_heap_external(heap, -(ptrdiff_t)handle->holds.bytes);
+}
+
+/* Lets go of the holds: the node, which only the context's hold keeps the graph of alive for, before the context. */
+static void
+web_audio_drop(
+	const struct web_audio_holds *holds)
+{
+	/* The destination is the graph's own; the graph refuses its release.  Each takes NULL. */
+	webaudio_node_release(holds->node);
+	webaudio_context_release(holds->context);
+	webaudio_buffer_release(holds->buffer);
+	webaudio_wave_release(holds->wave);
 }
 
 /*
- * Makes the object that carries a new handle.  It takes over one hold of the
- * context and the node, which it lets go of itself when it fails.
+ * Makes the object that carries a new handle.  It takes over the holds, which
+ * it lets go of itself when it fails.
  */
 static int
 web_audio_wrap(
 	struct vm_realm *realm,
-	int kind,
-	struct webaudio_context *context,
-	struct webaudio_node *node,
+	const struct web_audio_holds *holds,
 	vm_value *result)
 {
 	struct web_audio_handle *handle;
@@ -238,8 +316,7 @@ web_audio_wrap(
 	/* The object, which has no prototype: the script alone holds it. */
 	status = vm_object_new(realm->heap, NULL, &kept);
 	if (status != 0) {
-		webaudio_node_release(node);
-		webaudio_context_release(context);
+		web_audio_drop(holds);
 		return vm_pin_return(realm->heap, mark, status);
 	}
 
@@ -250,13 +327,14 @@ web_audio_wrap(
 	handle = vm_heap_alloc(realm->heap, &web_audio_type, sizeof(*handle));
 #endif
 	if (handle == NULL) {
-		webaudio_node_release(node);
-		webaudio_context_release(context);
+		web_audio_drop(holds);
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	}
-	handle->kind = kind;
-	handle->context = context;
-	handle->node = node;
+	handle->holds = *holds;
+
+	/* Bytes outside the heap count toward its collections from now on. */
+	if (holds->bytes != 0U)
+		vm_heap_external(realm->heap, (ptrdiff_t)holds->bytes);
 
 	/* The object carries the handle. */
 	object = vm_object_of(kept);
@@ -320,7 +398,7 @@ web_audio_of(
 		return status;
 	}
 	found = (struct web_audio_handle *)cell;
-	if (found->kind != kind) {
+	if (found->holds.kind != kind) {
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -433,6 +511,7 @@ web_audio_context_open(
 	vm_value *result)
 {
 	struct webaudio_context *context;
+	struct web_audio_holds holds;
 	double rate;
 	double channels;
 	int status;
@@ -453,7 +532,10 @@ web_audio_context_open(
 	status = webaudio_context_create(rate, web_audio_port(channels), &context);
 	if (status != 0)
 		return status;
-	status = web_audio_wrap(realm, WEB_AUDIO_HANDLE_CONTEXT, context, NULL, result);
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_CONTEXT;
+	holds.context = context;
+	status = web_audio_wrap(realm, &holds, result);
 	if (status != 0)
 		return status;
 
@@ -483,7 +565,7 @@ web_audio_context_rate(
 		return status;
 
 	/* Succeeded: its rate. */
-	*result = vm_value_number(handle->context->rate);
+	*result = vm_value_number(handle->holds.context->rate);
 	return 0;
 }
 
@@ -510,7 +592,7 @@ web_audio_context_frame(
 		return status;
 
 	/* Succeeded: the frames. */
-	frame = webaudio_graph_frame(handle->context->graph);
+	frame = webaudio_graph_frame(handle->holds.context->graph);
 	*result = vm_value_number((double)frame);
 	return 0;
 }
@@ -537,7 +619,7 @@ web_audio_context_number(
 		return status;
 
 	/* Succeeded: its number. */
-	*result = vm_value_number((double)handle->context->number);
+	*result = vm_value_number((double)handle->holds.context->number);
 	return 0;
 }
 
@@ -553,6 +635,7 @@ web_audio_context_destination(
 	struct web_audio_handle *handle;
 	struct webaudio_context *context;
 	struct webaudio_node *destination;
+	struct web_audio_holds holds;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -565,9 +648,13 @@ web_audio_context_destination(
 		return status;
 
 	/* A handle of the destination holds the context once more. */
-	context = webaudio_context_keep(handle->context);
+	context = webaudio_context_keep(handle->holds.context);
 	destination = webaudio_graph_destination(context->graph);
-	status = web_audio_wrap(realm, WEB_AUDIO_HANDLE_NODE, context, destination, result);
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_NODE;
+	holds.context = context;
+	holds.node = destination;
+	status = web_audio_wrap(realm, &holds, result);
 	if (status != 0)
 		return status;
 
@@ -587,6 +674,7 @@ web_audio_node_open(
 	struct web_audio_handle *handle;
 	struct webaudio_context *context;
 	struct webaudio_node *node;
+	struct web_audio_holds holds;
 	const struct webaudio_kind *kind;
 	double number;
 	int status;
@@ -606,12 +694,16 @@ web_audio_node_open(
 		kind = &webaudio_kind_gain;
 	} else if (number == (double)WEB_AUDIO_NODE_CONSTANT) {
 		kind = &webaudio_kind_constant;
+	} else if (number == (double)WEB_AUDIO_NODE_BUFFER_SOURCE) {
+		kind = &webaudio_kind_buffer_source;
+	} else if (number == (double)WEB_AUDIO_NODE_OSCILLATOR) {
+		kind = &webaudio_kind_oscillator;
 	} else {
 		return EINVAL;
 	}
 
 	/* The node, numbered before anything else can read its tag. */
-	context = handle->context;
+	context = handle->holds.context;
 	node = NULL;
 	status = webaudio_node_create(context->graph, kind, &node);
 	if (status != 0)
@@ -620,7 +712,11 @@ web_audio_node_open(
 
 	/* The handle holds the context once more, and the node. */
 	context = webaudio_context_keep(context);
-	status = web_audio_wrap(realm, WEB_AUDIO_HANDLE_NODE, context, node, result);
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_NODE;
+	holds.context = context;
+	holds.node = node;
+	status = web_audio_wrap(realm, &holds, result);
 	if (status != 0)
 		return status;
 
@@ -650,7 +746,7 @@ web_audio_node_tag(
 		return status;
 
 	/* Succeeded: its tag. */
-	*result = vm_value_number((double)handle->node->tag);
+	*result = vm_value_number((double)handle->holds.node->tag);
 	return 0;
 }
 
@@ -688,7 +784,7 @@ web_audio_node_channels(
 		return status;
 
 	/* The graph checks them. */
-	status = webaudio_node_set_channels(handle->node, web_audio_port(channels), (enum webaudio_count_mode)web_audio_port(mode),
+	status = webaudio_node_set_channels(handle->holds.node, web_audio_port(channels), (enum webaudio_count_mode)web_audio_port(mode),
 	    (enum webaudio_interpretation)web_audio_port(how));
 	status = web_audio_answer(status, result);
 	if (status != 0)
@@ -735,7 +831,7 @@ web_audio_connect(
 		return status;
 
 	/* The graph checks them and connects. */
-	status = webaudio_connect(from->node, web_audio_port(output), to->node, web_audio_port(input));
+	status = webaudio_connect(from->holds.node, web_audio_port(output), to->holds.node, web_audio_port(input));
 	status = web_audio_answer(status, result);
 	if (status != 0)
 		return status;
@@ -778,7 +874,7 @@ web_audio_disconnect(
 		status = web_audio_of(realm, given, WEB_AUDIO_HANDLE_NODE, &to);
 		if (status != 0)
 			return status;
-		target = to->node;
+		target = to->holds.node;
 	}
 
 	/* The output and the input. */
@@ -790,7 +886,7 @@ web_audio_disconnect(
 		return status;
 
 	/* The graph drops what matches. */
-	status = webaudio_disconnect(from->node, web_audio_port(output), target, web_audio_port(input));
+	status = webaudio_disconnect(from->holds.node, web_audio_port(output), target, web_audio_port(input));
 	status = web_audio_answer(status, result);
 	if (status != 0)
 		return status;
@@ -830,7 +926,7 @@ web_audio_connect_param(
 		return status;
 
 	/* The graph checks them and connects. */
-	status = webaudio_param_connect(from->node, web_audio_port(output), param);
+	status = webaudio_param_connect(from->holds.node, web_audio_port(output), param);
 	status = web_audio_answer(status, result);
 	if (status != 0)
 		return status;
@@ -870,7 +966,7 @@ web_audio_disconnect_param(
 		return status;
 
 	/* The graph drops what matches. */
-	status = webaudio_param_disconnect(from->node, web_audio_port(output), param);
+	status = webaudio_param_disconnect(from->holds.node, web_audio_port(output), param);
 	status = web_audio_answer(status, result);
 	if (status != 0)
 		return status;
@@ -903,7 +999,7 @@ web_audio_param_of(
 	status = web_audio_number(realm, args, count, index + 1U, &place);
 	if (status != 0)
 		return status;
-	found = webaudio_node_param(handle->node, web_audio_port(place));
+	found = webaudio_node_param(handle->holds.node, web_audio_port(place));
 	if (found == NULL) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -1121,14 +1217,10 @@ web_audio_param_curve(
 {
 	struct webaudio_param *param;
 	vm_value list;
-	vm_value item;
-	vm_key key;
 	float *values;
-	double number;
 	double time;
 	double span;
 	uint32_t length;
-	uint32_t index;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1137,7 +1229,6 @@ web_audio_param_curve(
 	/* The list is read after calls that may collect. */
 	list = js_argument(args, count, 2);
 	vm_pin_argument(realm->heap, &list);
-	vm_pin_local(realm->heap, &item);
 
 	/* The parameter, the time and the span. */
 	param = NULL;
@@ -1151,43 +1242,634 @@ web_audio_param_curve(
 	if (status != 0)
 		return status;
 
-	/* The number of points of the list, which the script made. */
-	key = vm_key_from_ascii(realm->heap, "length");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	status = vm_property_get(realm, &list, key, &item);
+	/* The points of the list, which the script made. */
+	values = NULL;
+	length = 0;
+	status = web_audio_floats(realm, &list, &values, &length);
 	if (status != 0)
 		return status;
-	status = vm_to_number(realm, item, &number);
-	if (status != 0)
-		return status;
-	if (number > (double)INT32_MAX)
-		return ENOMEM;
-	length = (uint32_t)number;
-
-	/* The points, each a number the script made a float; the list has them as its own values. */
-	values = calloc((size_t)length + 1U, sizeof(*values));
-	if (values == NULL)
-		return ENOMEM;
-	for (index = 0; index < length; index++) {
-		status = vm_property_get(realm, &list, vm_value_int32((int32_t)index), &item);
-		if (status != 0)
-			goto cleanup;
-		status = vm_to_number(realm, item, &number);
-		if (status != 0)
-			goto cleanup;
-		values[index] = (float)number;
-	}
 
 	/* The curve, of which the graph keeps a copy. */
 	status = webaudio_param_curve(param, values, length, time, span);
 	status = web_audio_param_answer(status, result);
-cleanup:
 	free(values);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the answer. */
+	return 0;
+}
+
+/*
+ * Reads a list of floats the script made into new memory, which the caller
+ * frees.  The list is read from a pinned slot of the caller's; it has its
+ * numbers as its own values, so nothing of the page runs.
+ */
+static int
+web_audio_floats(
+	struct vm_realm *realm,
+	vm_value *list,
+	float **values,
+	uint32_t *length)
+{
+	vm_value item;
+	vm_key key;
+	float *points;
+	double number;
+	uint32_t count;
+	uint32_t index;
+	size_t mark;
+	int status;
+
+	/* An element is read after calls that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &item);
+
+	/* The number of points of the list. */
+	key = vm_key_from_ascii(realm->heap, "length");
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = vm_property_get(realm, list, key, &item);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_to_number(realm, item, &number);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (number > (double)INT32_MAX)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	count = (uint32_t)number;
+
+	/* The points, each a number the script made a float. */
+	points = calloc((size_t)count + 1U, sizeof(*points));
+	if (points == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	for (index = 0; index < count; index++) {
+		status = vm_property_get(realm, list, vm_value_int32((int32_t)index), &item);
+		if (status != 0) {
+			free(points);
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		status = vm_to_number(realm, item, &number);
+		if (status != 0) {
+			free(points);
+			return vm_pin_return(realm->heap, mark, status);
+		}
+		points[index] = (float)number;
+	}
+
+	/* Succeeded: the points. */
+	*values = points;
+	*length = count;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Lets go of the hold an ArrayBuffer had on a buffer's samples; a collection may call it. */
+static void
+web_audio_buffer_done(
+	void *context)
+{
+	webaudio_buffer_release(context);
+}
+
+/* bufferOpen(rate, channels, length): a buffer of silence, or null when there is no memory for it. */
+static int
+web_audio_buffer_open(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_buffer *buffer;
+	struct web_audio_holds holds;
+	double rate;
+	double channels;
+	double length;
+	uint32_t channel_count;
+	uint32_t frames;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The rate, the channels and the length, which the script checked. */
+	status = web_audio_number(realm, args, count, 0, &rate);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &channels);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &length);
+	if (status != 0)
+		return status;
+	channel_count = web_audio_port(channels);
+	frames = web_audio_port(length);
+
+	/* A channel too long to be lent, or bytes that do not fit a size, are memory there is not. */
+	*result = VM_VALUE_NULL;
+	if (channel_count == 0 || frames > WEB_AUDIO_BUFFER_FRAMES_MAX)
+		return 0;
+	if ((size_t)frames > SIZE_MAX / sizeof(float) / channel_count)
+		return 0;
+
+	/* The samples, held once, by the handle. */
+	buffer = NULL;
+	status = webaudio_buffer_create(rate, channel_count, frames, &buffer);
+	if (status == ENOMEM)
+		return 0;
+	if (status != 0)
+		return status;
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_BUFFER;
+	holds.buffer = buffer;
+	holds.bytes = (size_t)channel_count * frames * sizeof(float);
+	status = web_audio_wrap(realm, &holds, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the buffer's handle. */
+	return 0;
+}
+
+/* bufferChannel(buffer, channel): a new Float32Array over a channel's samples, which it holds. */
+static int
+web_audio_buffer_channel(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_buffer *buffer;
+	float *samples;
+	vm_value lent;
+	double number;
+	uint32_t channel;
+	uint32_t length;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The ArrayBuffer is read after calls that may collect. */
+	vm_pin_local(realm->heap, &lent);
+
+	/* The buffer's handle and the channel, which the script checked. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_BUFFER, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &number);
+	if (status != 0)
+		return status;
+	buffer = handle->holds.buffer;
+	channel = web_audio_port(number);
+	if (channel >= buffer->channels)
+		return EINVAL;
+	samples = buffer->samples[channel];
+	length = buffer->length;
+
+	/* The ArrayBuffer holds the buffer until the collector takes it, after which the samples stay for others. */
+	(void)webaudio_buffer_keep(buffer);
+	status = js_typed_buffer_lend(realm, (unsigned char *)samples, (size_t)length * sizeof(float), web_audio_buffer_done, buffer, &lent);
+	if (status != 0) {
+		webaudio_buffer_release(buffer);
+		return status;
+	}
+
+	/* The view of the whole of it. */
+	status = js_typed_floats_over(realm, lent, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the channel's samples. */
+	return 0;
+}
+
+/*
+ * bufferCopy(buffer, channel, array, start, toBuffer): copies where a
+ * channel's samples from start and a Float32Array overlap, one way or the
+ * other; the two may share bytes.
+ */
+static int
+web_audio_buffer_copy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_buffer *buffer;
+	unsigned char *bytes;
+	size_t size;
+	size_t frames;
+	double number;
+	double start;
+	double to_buffer;
+	uint32_t channel;
+	uint32_t from;
+	size_t copied;
+	int found;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The buffer's handle and the numbers, which the script checked. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_BUFFER, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &number);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &start);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 4, &to_buffer);
+	if (status != 0)
+		return status;
+	buffer = handle->holds.buffer;
+	channel = web_audio_port(number);
+	from = web_audio_port(start);
+	if (channel >= buffer->channels)
+		return EINVAL;
+
+	/* The array's bytes as they are now, none when it was detached; nothing collects before the copy. */
+	bytes = NULL;
+	size = 0;
+	found = js_typed_bytes(js_argument(args, count, 2), &bytes, &size);
+	if (!found)
+		return EINVAL;
+
+	/* A start past the end of the channel copies nothing. */
+	if (from >= buffer->length)
+		return 0;
+
+	/* As many frames as both have. */
+	frames = size / sizeof(float);
+	copied = (size_t)buffer->length - from;
+	if (frames < copied)
+		copied = frames;
+	if (copied == 0U)
+		return 0;
+
+	/* Copies them one way or the other. */
+	if (to_buffer != 0.0) {
+		memmove(buffer->samples[channel] + from, bytes, copied * sizeof(float));
+	} else {
+		memmove(bytes, buffer->samples[channel] + from, copied * sizeof(float));
+	}
+
+	/* Succeeded: the frames are copied. */
+	return 0;
+}
+
+/* floatsLength(value): the length of a Float32Array, 0 once it was detached, or -1 for another value. */
+static int
+web_audio_floats_length(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	size_t length;
+	int is_floats;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Reads no element. */
+	length = 0;
+	is_floats = js_typed_float_values(js_argument(args, count, 0), 32, NULL, 0U, &length);
+	if (!is_floats) {
+		*result = vm_value_int32(-1);
+		return 0;
+	}
+
+	/* Succeeded: the length. */
+	*result = vm_value_number((double)length);
+	return 0;
+}
+
+/* sourceStart(node, when, offset, duration): starts a source; a duration below 0 is the whole of a buffer. */
+static int
+web_audio_source_start(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	double when;
+	double offset;
+	double duration;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The source's handle and the times, which the script checked. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &when);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &offset);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &duration);
+	if (status != 0)
+		return status;
+	if (duration < 0.0)
+		duration = INFINITY;
+
+	/* The graph starts it once. */
+	error = webaudio_source_start_at(handle->holds.node, when, offset, duration);
+	if (error == EALREADY) {
+		*result = vm_value_int32(WEB_AUDIO_NOT_NOW);
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: it starts. */
+	*result = vm_value_int32(WEB_AUDIO_DONE);
+	return 0;
+}
+
+/* sourceStop(node, when): sets when a started source stops. */
+static int
+web_audio_source_stop(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	double when;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The source's handle and the time, which the script checked. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &when);
+	if (status != 0)
+		return status;
+
+	/* A source not started cannot be stopped. */
+	error = webaudio_source_stop(handle->holds.node, when);
+	if (error == EINVAL) {
+		*result = vm_value_int32(WEB_AUDIO_NOT_NOW);
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the stop is noted. */
+	*result = vm_value_int32(WEB_AUDIO_DONE);
+	return 0;
+}
+
+/* sourceBuffer(node, buffer): the buffer a buffer source plays, or null for none. */
+static int
+web_audio_source_buffer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_handle *held;
+	struct webaudio_buffer *buffer;
+	vm_value given;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The source's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+
+	/* The buffer's, when one is given. */
+	buffer = NULL;
+	given = js_argument(args, count, 1);
+	if (given != VM_VALUE_NULL) {
+		held = NULL;
+		status = web_audio_of(realm, given, WEB_AUDIO_HANDLE_BUFFER, &held);
+		if (status != 0)
+			return status;
+		buffer = held->holds.buffer;
+	}
+
+	/* The node keeps it for itself. */
+	webaudio_source_set_buffer(handle->holds.node, buffer);
+
+	/* Succeeded: the buffer is set. */
+	return 0;
+}
+
+/* sourceLoop(node, loop, start, end): the loop of a buffer source. */
+static int
+web_audio_source_loop(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	double loop;
+	double start;
+	double end;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The source's handle and the settings. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &loop);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &start);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &end);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the loop is set. */
+	webaudio_source_set_loop(handle->holds.node, loop != 0.0, start, end);
+	return 0;
+}
+
+/* waveShape(rate, shape): the wave of one of the four shapes. */
+static int
+web_audio_wave_shape(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_wave *wave;
+	struct web_audio_holds holds;
+	double rate;
+	double shape;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The rate and the shape, which the script numbers as the graph does. */
+	status = web_audio_number(realm, args, count, 0, &rate);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &shape);
+	if (status != 0)
+		return status;
+
+	/* The wave, held once, by the handle. */
+	wave = NULL;
+	status = webaudio_wave_shape(rate, (enum webaudio_shape)web_audio_port(shape), &wave);
+	if (status != 0)
+		return status;
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_WAVE;
+	holds.wave = wave;
+	status = web_audio_wrap(realm, &holds, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the wave's handle. */
+	return 0;
+}
+
+/* waveCustom(rate, real, imag, normalize): the wave of two lists of coefficients of one length. */
+static int
+web_audio_wave_custom(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_wave *wave;
+	struct web_audio_holds holds;
+	vm_value real_list;
+	vm_value imaginary_list;
+	float *real;
+	float *imaginary;
+	uint32_t real_length;
+	uint32_t imaginary_length;
+	double rate;
+	double normalize;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The lists are read after calls that may collect. */
+	real_list = js_argument(args, count, 1);
+	imaginary_list = js_argument(args, count, 2);
+	vm_pin_argument(realm->heap, &real_list);
+	vm_pin_argument(realm->heap, &imaginary_list);
+
+	/* The rate and whether the wave is scaled. */
+	status = web_audio_number(realm, args, count, 0, &rate);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &normalize);
+	if (status != 0)
+		return status;
+
+	/* The coefficients. */
+	real = NULL;
+	real_length = 0;
+	status = web_audio_floats(realm, &real_list, &real, &real_length);
+	if (status != 0)
+		return status;
+	imaginary = NULL;
+	imaginary_length = 0;
+	status = web_audio_floats(realm, &imaginary_list, &imaginary, &imaginary_length);
+	if (status != 0) {
+		free(real);
+		return status;
+	}
+	if (real_length != imaginary_length) {
+		free(real);
+		free(imaginary);
+		return EINVAL;
+	}
+
+	/* The wave, of which the graph keeps a copy of the coefficients. */
+	wave = NULL;
+	status = webaudio_wave_custom(rate, real, imaginary, real_length, normalize != 0.0, &wave);
+	free(real);
+	free(imaginary);
+	if (status != 0)
+		return status;
+	memset(&holds, 0, sizeof(holds));
+	holds.kind = WEB_AUDIO_HANDLE_WAVE;
+	holds.wave = wave;
+	status = web_audio_wrap(realm, &holds, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the wave's handle. */
+	return 0;
+}
+
+/* sourceWave(node, wave): the wave an oscillator reads. */
+static int
+web_audio_source_wave(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_handle *held;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The oscillator's handle and the wave's. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+	held = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 1), WEB_AUDIO_HANDLE_WAVE, &held);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node keeps it for itself. */
+	webaudio_source_set_wave(handle->holds.node, held->holds.wave);
 	return 0;
 }
 
