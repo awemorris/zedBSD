@@ -11571,9 +11571,12 @@ values_single(
 			value->keyword = 1;
 			return 0;
 		}
+		/* Something other than normal; proportional-width adds bit 1, whose glyphs' forms it asks for. */
+		value->keyword = 1;
 		{
 			unsigned seen_groups;
 			unsigned group_bit;
+			int proportional;
 
 			seen_groups = 0;
 			for (word = 0; word < count; word++) {
@@ -11633,6 +11636,9 @@ values_single(
 						group_bit = 1U << 2;
 					else
 						return EINVAL;
+					proportional = css_ident_equal(&tokens[word], "proportional-width");
+					if (proportional)
+						value->keyword |= 2;
 				} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
 					if (!css_ident_equal(&tokens[word], "historical-forms"))
 						return EINVAL;
@@ -11645,7 +11651,6 @@ values_single(
 				}
 			}
 		}
-		value->keyword = 1;
 		return 0;
 	}
 

@@ -8872,6 +8872,7 @@ cascade_compute(
 		style->font_stretch = parent->font_stretch;
 		style->font_non_shorthand = parent->font_non_shorthand;
 		style->font_kerning = parent->font_kerning;
+		style->font_east_asian_proportional = parent->font_east_asian_proportional;
 		style->font_feature_settings = parent->font_feature_settings;
 		style->font_variation_settings = parent->font_variation_settings;
 		style->font_adjust_metric = parent->font_adjust_metric;
@@ -27578,6 +27579,11 @@ cascade_apply(
 			style->font_variation_settings = value->ident;
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
 			cascade_font_adjust(engine, style, value);
+		else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian_proportional = 0;
+			if ((value->keyword & 2) != 0)
+				style->font_east_asian_proportional = 1;
+		}
 		break;
 	}
 	case CSS_PROP_FONT_FAMILY:
@@ -29140,6 +29146,8 @@ cascade_inherit(
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST) {
 			style->font_adjust_metric = parent->font_adjust_metric;
 			style->font_adjust = parent->font_adjust;
+		} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian_proportional = parent->font_east_asian_proportional;
 		}
 
 		break;
