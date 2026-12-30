@@ -5860,6 +5860,11 @@ script_node_inserted(
 			if (error != 0)
 				return error;
 		}
+
+		/* A video or an audio, or a source put into one, chooses what it plays, in the document's tree or not. */
+		error = page_media_inserted(page, node);
+		if (error != 0)
+			return error;
 	}
 
 	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
