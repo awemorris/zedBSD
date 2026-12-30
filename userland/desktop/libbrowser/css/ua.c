@@ -64,7 +64,6 @@ const char css_user_agent_sheet[] =
 	"tr, td, th { vertical-align: inherit; }\n"
 	/* A form that the parser leaves empty in a table takes no place (the HTML Standard's rendering section). */
 	":is(table, thead, tbody, tfoot, tr) > form { display: none !important; }\n"
-	"th { text-align: center; }\n"
 	"html { color: CanvasText; font-family: serif; font-size: medium; line-height: normal; }\n"
 	":root { view-transition-name: root; }\n"
 	"body { margin: 8px; }\n"
@@ -111,7 +110,7 @@ const char css_user_agent_sheet[] =
 	"[contenteditable=plaintext-only i] { white-space: pre-wrap !important; }\n"
 	"hr { color: gray; border-style: inset; border-width: 1px; margin-block-start: 0.5em; margin-block-end: 0.5em; margin-inline-start: auto; margin-inline-end: auto; overflow: hidden; unicode-bidi: isolate; }\n"
 	"td, th { padding: 1px; }\n"
-	"th { text-align: center; }\n"
+	"th { text-align: -internal-center; }\n"
 	"mark { background-color: yellow; color: black; }\n"
 	"fieldset { margin-inline-start: 2px; margin-inline-end: 2px; border: 2px groove threedface;"
 	" padding: 0.35em 0.75em 0.625em; min-inline-size: min-content; }\n"
