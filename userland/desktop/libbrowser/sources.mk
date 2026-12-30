@@ -282,6 +282,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/collection.c \
 	$(LIBBROWSER_DIR)/bind/canvas.c \
 	$(LIBBROWSER_DIR)/bind/canvas-renderer.c \
+	$(LIBBROWSER_DIR)/bind/canvas-placeholder.c \
 	$(LIBBROWSER_DIR)/bind/table.c \
 	$(LIBBROWSER_DIR)/bind/table-row.c \
 	$(LIBBROWSER_DIR)/bind/select.c \
