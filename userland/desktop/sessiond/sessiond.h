@@ -171,7 +171,10 @@ void sessiond_seat_poll_done(const struct pollfd *entries, nfds_t count);
 
 void sessiond_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
-/* Leaves the mark init waits for once a desktop has taken the display (KERN_INIT_DESKTOP_SHOWN). */
+/*
+ * The display has been taken: leaves the mark init waits for, once a boot
+ * (KERN_INIT_DESKTOP_SHOWN), and the login mark (KERN_LOGIN_SHOWN).
+ */
 void sessiond_desktop_shown(void);
 
 /* The mark that the login screen or a desktop is on the display (KERN_LOGIN_SHOWN, login-mark.c). */

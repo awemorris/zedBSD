@@ -392,7 +392,10 @@ sessiond_session_run(
 			sessiond_seat_give(account->passwd.pw_uid, account->passwd.pw_gid, 1);
 	}
 
-	/* The session has ended: what is left of it goes, and the record says so. */
+	/* The session has ended and shows nothing more (a Log Out's greeter may). */
+	sessiond_login_gone(daemon);
+
+	/* What is left of it goes, and the record says so. */
 	sessiond_exchange_stop(&exchange);
 	sessiond_admin_end(control);
 	sessiond_sleep_forget(control);
