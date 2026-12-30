@@ -138,6 +138,45 @@ ml_feed_drop_refused(
 }
 
 /*
+ * Has nowhere to keep a draft; it stays the caller's.
+ */
+int
+ml_feed_keep(
+	struct ml_feed *feed,
+	struct ml_kept *kept)
+{
+	(void)feed;
+	(void)kept;
+	return ENOMEM;
+}
+
+/*
+ * Has no draft to read back.
+ */
+int
+ml_feed_draft_open(
+	struct ml_feed *feed,
+	const char *id,
+	const char *uuid)
+{
+	(void)feed;
+	(void)id;
+	(void)uuid;
+	return ENOMEM;
+}
+
+/*
+ * Has nothing left to do.
+ */
+int
+ml_feed_busy(
+	struct ml_feed *feed)
+{
+	(void)feed;
+	return 0;
+}
+
+/*
  * Has no news.
  */
 int

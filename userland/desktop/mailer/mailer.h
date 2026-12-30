@@ -32,6 +32,7 @@
 #include "sync.h"
 
 #include <keiland/keiland.h>
+#include "userland/desktop/mailsync/draft.h"
 #include "userland/desktop/panes/panes.h"
 
 #include <stddef.h>
@@ -151,6 +152,9 @@ struct ml_shown {
 #define ML_ACTION_ONLINE_STATUS	21U	/* the status line of an account of the resident was pressed */
 #define ML_ACTION_REMOVE_MESSAGE	22U	/* a message of the trash of the resident deleted for good, confirmed */
 #define ML_ACTION_DROP_REFUSED	23U	/* the refused changes of the account shown discarded, confirmed */
+#define ML_ACTION_DRAFT		24U	/* a draft of the resident's account, clicked, is to be written again */
+#define ML_ACTION_ASK_DELETE_DRAFT	25U	/* Delete Draft: asks first */
+#define ML_ACTION_DELETE_DRAFT	26U	/* the draft being written taken away, confirmed */
 
 /* The questions the view asks over the window (ws177-p015). */
 #define ML_QUESTION_NONE	0U
@@ -158,6 +162,10 @@ struct ml_shown {
 #define ML_QUESTION_REMOVE	2U	/* whether to remove the account edited */
 #define ML_QUESTION_REMOVE_MESSAGE	3U	/* whether to delete a message of the resident for good */
 #define ML_QUESTION_REFUSED	4U	/* that changes of an account could not be made */
+#define ML_QUESTION_DELETE_DRAFT	5U	/* whether to delete the draft being written */
+
+/* Over a draft that may have been sent already. */
+#define ML_UNSURE_TEXT		"It is not known whether this was sent. If it is sent again, it may arrive twice."
 
 /* The longest message body quoted in a reply, with its NUL. */
 #define ML_BODY_MAX		8192U
@@ -185,6 +193,32 @@ struct ml_request {
 	char key[481];		/* MB_KEY_ROOM */
 };
 
+/* One file of a draft to be kept. */
+struct ml_kept_file {
+	unsigned number;		/* of the draft's file */
+	unsigned char *bytes;		/* owned; NULL: given before */
+	size_t length;
+};
+
+/*
+ * What is being written, to be kept: the draft of the account id and the
+ * bytes of its files not yet given, or the draft to be taken away (remove).
+ * last: the window let go of it, so every file has its bytes.  stored: the
+ * draft was on the disk when this was made.  serial counts what one writing
+ * gave; tried: given once more after it could not be kept.
+ */
+struct ml_kept {
+	char id[33];
+	struct mb_draft draft;
+	struct ml_kept_file *files;	/* one for each of draft.files */
+	int remove;
+	int last;
+	int stored;
+	int tried;
+	unsigned long serial;
+	struct ml_kept *next;
+};
+
 /*
  * The view's state.
  *
@@ -202,6 +236,15 @@ struct ml_request {
  * The search, and the message being written: whether it is open, its
  * fields and its body (libkeiland's text area, ws090-p022), and the ID of
  * the message it answers (empty for a new one).
+ *
+ * One written for an account of the resident is kept as a draft (writing.c):
+ * writing.id names the account ("" for one by hand), writing.draft the
+ * draft's name and files (its texts are the fields'), given the files whose
+ * bytes were handed on (bit i: attachments[i]), mark what it looked like when
+ * last handed on, changed_us the first change since (0: none), serial how
+ * often it was handed on and done the last known to be on the disk, stored
+ * whether it is on the disk, gone whether its account is.  kept holds what
+ * waits to be taken (ml_view_take_kept), the oldest first.
  *
  * An account being added or edited: whether its form shows, the account
  * edited (-1 for a new one), its fields, and whether the browser may fill
@@ -244,6 +287,19 @@ struct ml_view {
 	struct kl_field subject;
 	struct kl_text_area body;
 	char reply_id[ML_TEXT_MAX];
+
+	struct {
+		char id[33];
+		struct mb_draft draft;
+		unsigned given;
+		uint64_t mark;
+		uint64_t changed_us;
+		unsigned long serial;
+		unsigned long done;
+		int stored;
+		int gone;
+	} writing;
+	struct ml_kept *kept;
 
 	/*
 	 * The files attached to the message being written (ws189-p004): each
@@ -345,6 +401,19 @@ int ml_view_attach(struct ml_view *view, const char *name, const char *type, con
 void ml_view_attach_remove(struct ml_view *view, size_t index);
 void ml_view_attach_clear(struct ml_view *view);
 void ml_view_place(struct ml_view *view, const char *id, const char *stream);	/* shows a folder of the resident */
+
+/* The message being written, kept as a draft (writing.c). */
+void ml_view_writing_start(struct ml_view *view, const char *key);		/* key: the message answered, or NULL */
+int ml_view_writing_leave(struct ml_view *view);				/* ends the writing; 1: a draft of it stands */
+int ml_view_writing_due(struct ml_view *view, uint64_t now_us, int now);	/* 2 s after the first change, or now (the whole of it); 1: one made */
+int ml_view_writing_wait(const struct ml_view *view, uint64_t now_us);		/* ms until it is due; -1 */
+void ml_view_writing_delete(struct ml_view *view);
+void ml_view_write_draft(struct ml_view *view, const char *id, struct mb_draft *draft, struct ml_attachment *files);	/* takes both; files: one for each of draft->files */
+int ml_view_writing_restore(struct ml_view *view, struct ml_kept *kept, uint64_t now_us);	/* 1: taken back */
+void ml_view_writing_failed(struct ml_view *view, uint64_t now_us);
+struct ml_kept *ml_view_take_kept(struct ml_view *view);			/* NULL: nothing to keep */
+void ml_view_return_kept(struct ml_view *view, struct ml_kept *kept);
+void ml_kept_free(struct ml_kept *kept);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ml_log(const char *format, ...);

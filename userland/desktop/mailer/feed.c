@@ -27,6 +27,7 @@
 #include "userland/desktop/mailer/mailer.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/pending.h"
+#include "userland/desktop/mailsync/local.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -36,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -62,6 +64,13 @@
 /* In the queue of changes: the refused changes of an account are discarded. */
 #define FEED_DROP_REFUSED	100U
 
+/* In the queue of changes: a draft to be stored (or taken away), and one to be read back. */
+#define FEED_KEEP		101U
+#define FEED_DRAFT_OPEN		102U
+
+/* The local folder of the drafts of accounts that are going. */
+#define FEED_LOCAL_DRAFTS	"Drafts"
+
 /* The kind of accounts the feed watches, and the name it gives the resident. */
 #define FEED_KIND		"mail"
 #define FEED_NAME		"mailer"
@@ -71,6 +80,7 @@ struct feed_account {
 	struct ol_card card;
 	struct mr_reader *reader;	/* NULL: its table is not open */
 	int named;			/* the form with its name alone was given */
+	int swept;			/* what old writes left in drafts/ was removed */
 	int changed;			/* its table is to be read again */
 	int64_t retry_at;		/* after a failure of the table, not before this */
 };
@@ -87,9 +97,11 @@ struct feed_node {
  */
 struct feed_change {
 	struct feed_change *next;
-	unsigned change;		/* ML_CHANGE_* or FEED_DROP_REFUSED */
+	unsigned change;		/* ML_CHANGE_* or FEED_* */
 	char id[33];
-	char key[MB_KEY_ROOM];
+	char key[MB_KEY_ROOM];		/* FEED_DRAFT_OPEN: the draft's uuid */
+	struct ml_kept *kept;		/* FEED_KEEP */
+	int busy;			/* the thread is doing it; under the lock */
 	char from[MB_STREAM_ROOM];	/* of a MOVE */
 	char to[MB_STREAM_ROOM];	/* of a MOVE */
 };
@@ -179,6 +191,16 @@ static void feed_wait(struct ml_feed *feed);
 static void feed_queue_change(struct ml_feed *feed, struct feed_change *change);
 static void feed_changes(struct ml_feed *feed);
 static int feed_save(struct ml_feed *feed, const struct feed_change *change);
+static void feed_keep(struct ml_feed *feed, struct ml_kept *kept);
+static void feed_merge(struct ml_kept *newer, struct ml_kept *older);
+static int feed_keep_store(const char *directory, struct ml_kept *kept);
+static int feed_keep_local(const char *directory, struct ml_kept *kept, int *missing);
+static int feed_local_put(const char *raw, size_t length);
+static int feed_forgotten(const char *directory);
+static void feed_kept_news(struct ml_feed *feed, struct ml_kept *kept, int error, int local);
+static void feed_draft_read(struct ml_feed *feed, const char *id, const char *uuid);
+static int feed_draft_files(const char *directory, const struct mb_draft *draft, struct ml_attachment **files);
+static int feed_directory(const struct ml_feed *feed, const char *id, char *directory, size_t room);
 static void feed_discard(struct ml_feed *feed, const char *id);
 static void feed_failed(struct ml_feed *feed, const char *key, int error);
 static void feed_read_again(struct ml_feed *feed, const char *id);
@@ -455,6 +477,121 @@ ml_feed_drop_refused(
 }
 
 /*
+ * Stores what is being written as its account's draft, or takes the draft
+ * away, in the order asked; DRAFT news tells how it went.  One still waiting
+ * for the same draft is joined with it, the newer texts with the bytes of
+ * both.  Returns EINVAL or ENOMEM; then kept stays the caller's.
+ */
+int
+ml_feed_keep(
+	struct ml_feed *feed,
+	struct ml_kept *kept)
+{
+	struct feed_change *made;
+	struct feed_change *change;
+	struct feed_change *same;
+	struct ml_kept *older;
+	int differs;
+
+	if (feed == NULL || kept == NULL)
+		return EINVAL;
+
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* The last one of this draft that waits, not the one the thread is doing. */
+	(void)pthread_mutex_lock(&feed->lock);
+
+	same = NULL;
+	for (change = feed->first_change; change != NULL; change = change->next) {
+		if (change->busy || change->change != FEED_KEEP)
+			continue;
+		differs = strcmp(change->id, kept->id);
+		if (differs == 0)
+			differs = strcmp(change->kept->draft.uuid, kept->draft.uuid);
+		if (differs == 0)
+			same = change;
+	}
+
+	/* One the window did not let go of takes the newer form in its place. */
+	older = NULL;
+	if (same != NULL && !same->kept->last && !same->kept->remove) {
+		older = same->kept;
+		feed_merge(kept, older);
+		same->kept = kept;
+	}
+
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	if (older != NULL) {
+		ml_kept_free(older);
+		free(made);
+		feed_wake(feed);
+		return 0;
+	}
+
+	/* Queued like a change. */
+	made->change = FEED_KEEP;
+	(void)snprintf(made->id, sizeof(made->id), "%s", kept->id);
+	made->kept = kept;
+	feed_queue_change(feed, made);
+
+	/* Succeeded: the thread stores it. */
+	return 0;
+}
+
+/*
+ * Asks for the draft uuid of the account id to be read back; it comes as
+ * DRAFT_OPENED news, after what was asked before is done.  Returns EINVAL or
+ * ENOMEM.
+ */
+int
+ml_feed_draft_open(
+	struct ml_feed *feed,
+	const char *id,
+	const char *uuid)
+{
+	struct feed_change *made;
+
+	if (feed == NULL || id == NULL || uuid == NULL)
+		return EINVAL;
+
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->change = FEED_DRAFT_OPEN;
+	(void)snprintf(made->id, sizeof(made->id), "%s", id);
+	(void)snprintf(made->key, sizeof(made->key), "%s", uuid);
+	feed_queue_change(feed, made);
+
+	/* Succeeded: the thread reads it. */
+	return 0;
+}
+
+/*
+ * Reports whether something the window asked is still to be done; its news
+ * is queued before this is 0.
+ */
+int
+ml_feed_busy(
+	struct ml_feed *feed)
+{
+	int busy;
+
+	if (feed == NULL)
+		return 0;
+
+	(void)pthread_mutex_lock(&feed->lock);
+
+	busy = feed->first_change != NULL;
+
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	return busy;
+}
+
+/*
  * Takes the oldest news waiting into *news; 0 when there is none.  What it
  * carries is the caller's (feed.h).
  */
@@ -725,16 +862,23 @@ feed_changes(
 		(void)pthread_mutex_lock(&feed->lock);
 
 		change = feed->first_change;
+		if (change != NULL)
+			change->busy = 1;
 
 		(void)pthread_mutex_unlock(&feed->lock);
 
 		if (change == NULL)
 			break;
 
-		/* Saved, or the refused ones discarded. */
+		/* Saved, the refused ones discarded, or a draft stored or read. */
 		saved = 0;
 		if (change->change == FEED_DROP_REFUSED) {
 			feed_discard(feed, change->id);
+		} else if (change->change == FEED_KEEP) {
+			feed_keep(feed, change->kept);
+			change->kept = NULL;
+		} else if (change->change == FEED_DRAFT_OPEN) {
+			feed_draft_read(feed, change->id, change->key);
 		} else {
 			error = feed_save(feed, change);
 			if (error == 0)
@@ -824,6 +968,393 @@ feed_save(
 		return error;
 
 	/* Succeeded: the change waits for the resident. */
+	return 0;
+}
+
+/*
+ * Stores one kept writing as its account's draft, or takes the draft away.
+ * The draft of an account being removed goes to the local folder Drafts:
+ * forget.json is looked for before and after, so that one written just as the
+ * account goes is either asked about by the resident or kept here.  Takes
+ * kept.
+ */
+static void
+feed_keep(
+	struct ml_feed *feed,
+	struct ml_kept *kept)
+{
+	char directory[PATH_MAX];
+	int missing;
+	int gone;
+	int error;
+
+	error = feed_directory(feed, kept->id, directory, sizeof(directory));
+	if (error != 0) {
+		feed_kept_news(feed, kept, error, 0);
+		return;
+	}
+
+	/* Taken away (of an account that went there is nothing to take). */
+	if (kept->remove) {
+		error = mb_draft_remove(directory, kept->draft.uuid);
+		feed_kept_news(feed, kept, error, 0);
+		return;
+	}
+
+	/* Stored in the account, unless it is going or gone. */
+	gone = feed_forgotten(directory);
+	if (!gone) {
+		error = feed_keep_store(directory, kept);
+		gone = feed_forgotten(directory);
+		if (error != 0 && error != ENOENT) {
+			feed_kept_news(feed, kept, error, 0);
+			return;
+		}
+		if (error == 0 && !gone) {
+			feed_kept_news(feed, kept, 0, 0);
+			return;
+		}
+	}
+
+	/* On this computer; without a file's bytes the window gives all of it. */
+	missing = 0;
+	error = feed_keep_local(directory, kept, &missing);
+	if (error == ENOENT)
+		error = EIO;
+	if (missing && !kept->last)
+		error = ENOENT;
+	feed_kept_news(feed, kept, error, error == 0);
+}
+
+/* Gives a newer writing the bytes the older one of the same draft still has. */
+static void
+feed_merge(
+	struct ml_kept *newer,
+	struct ml_kept *older)
+{
+	size_t index;
+	size_t other;
+
+	for (index = 0U; index < newer->draft.file_count; index++) {
+		if (newer->files[index].bytes != NULL)
+			continue;
+		for (other = 0U; other < older->draft.file_count; other++) {
+			if (older->draft.files[other].number != newer->draft.files[index].number)
+				continue;
+			newer->files[index].bytes = older->files[other].bytes;
+			older->files[other].bytes = NULL;
+		}
+	}
+}
+
+/* Puts the files whose bytes came, then the draft naming them. */
+static int
+feed_keep_store(
+	const char *directory,
+	struct ml_kept *kept)
+{
+	const struct ml_kept_file *file;
+	size_t index;
+	int error;
+
+	for (index = 0U; index < kept->draft.file_count; index++) {
+		file = &kept->files[index];
+		if (file->bytes == NULL)
+			continue;
+		error = mb_draft_put_file(directory, kept->draft.uuid, file->number, file->bytes, file->length);
+		if (error != 0)
+			return error;
+	}
+
+	error = mb_draft_store(directory, &kept->draft);
+	return error;
+}
+
+/*
+ * Writes the kept writing as a message into the local folder Drafts, with
+ * every file: its bytes, or those of the account's drafts/ while they are
+ * there.  *missing is 1 when a file's bytes are nowhere.
+ */
+static int
+feed_keep_local(
+	const char *directory,
+	struct ml_kept *kept,
+	int *missing)
+{
+	const struct mb_draft *draft;
+	const char *texts[5];
+	struct ml_attachment *attachments;
+	unsigned char **read_bytes;
+	char *raw;
+	size_t length;
+	size_t size;
+	size_t index;
+	int error;
+
+	draft = &kept->draft;
+	attachments = calloc(draft->file_count + 1U, sizeof(*attachments));
+	read_bytes = calloc(draft->file_count + 1U, sizeof(*read_bytes));
+	if (attachments == NULL || read_bytes == NULL) {
+		free(attachments);
+		free(read_bytes);
+		return ENOMEM;
+	}
+
+	/* Each file with its bytes. */
+	error = 0;
+	for (index = 0U; index < draft->file_count && error == 0; index++) {
+		(void)snprintf(attachments[index].name, sizeof(attachments[index].name), "%s", draft->files[index].name);
+		(void)snprintf(attachments[index].type, sizeof(attachments[index].type), "%s", draft->files[index].type);
+		attachments[index].data = kept->files[index].bytes;
+		attachments[index].length = kept->files[index].length;
+		if (attachments[index].data != NULL)
+			continue;
+		error = mb_draft_file_bytes(directory, draft, index, &read_bytes[index], &size);
+		if (error == ENOENT || error == EIO)
+			*missing = 1;
+		attachments[index].data = read_bytes[index];
+		attachments[index].length = size;
+	}
+
+	/* The message, then the folder. */
+	raw = NULL;
+	length = 0U;
+	texts[0] = "";
+	if (draft->to != NULL)
+		texts[0] = draft->to;
+	texts[1] = "";
+	if (draft->cc != NULL)
+		texts[1] = draft->cc;
+	texts[2] = "";
+	if (draft->subject != NULL)
+		texts[2] = draft->subject;
+	texts[3] = "";
+	if (draft->body != NULL)
+		texts[3] = draft->body;
+	texts[4] = "";
+	if (draft->reply_id != NULL)
+		texts[4] = draft->reply_id;
+	if (error == 0)
+		error = ml_compose_draft(texts[0], texts[1], texts[2], texts[3], texts[4], attachments, draft->file_count, draft->unsure, time(NULL), &raw, &length);
+	if (error == 0)
+		error = feed_local_put(raw, length);
+	free(raw);
+	for (index = 0U; index < draft->file_count; index++)
+		free(read_bytes[index]);
+	free(read_bytes);
+	free(attachments);
+	return error;
+}
+
+/* Puts a message into the local folder Drafts, through a file with no name. */
+static int
+feed_local_put(
+	const char *raw,
+	size_t length)
+{
+	char root[MB_LOCAL_PATH_ROOM];
+	char path[MB_LOCAL_PATH_ROOM + 32];
+	char name[MB_LOCAL_NAME_ROOM];
+	size_t done;
+	ssize_t wrote;
+	off_t back;
+	int descriptor;
+	int removed;
+	int error;
+
+	error = mb_local_root(root, sizeof(root));
+	if (error != 0)
+		return error;
+	error = mb_local_folder("", FEED_LOCAL_DRAFTS);
+	if (error != 0 && error != EEXIST)
+		return error;
+
+	/* A file of our own, whose name goes at once. */
+	(void)snprintf(path, sizeof(path), "%s/.mail-draft-XXXXXX", root);
+	descriptor = mkstemp(path);
+	if (descriptor < 0)
+		return errno;
+	removed = unlink(path);
+	if (removed != 0) {
+		error = errno;
+		(void)close(descriptor);
+		return error;
+	}
+
+	/* The message into it, then from its start into the folder. */
+	for (done = 0U; done < length; done += (size_t)wrote) {
+		wrote = write(descriptor, raw + done, length - done);
+		if (wrote < 0 && errno == EINTR) {
+			wrote = 0;
+			continue;
+		}
+		if (wrote <= 0) {
+			error = errno;
+			(void)close(descriptor);
+			return error;
+		}
+	}
+	back = lseek(descriptor, 0, SEEK_SET);
+	if (back != 0) {
+		error = errno;
+		(void)close(descriptor);
+		return error;
+	}
+	error = mb_local_put(FEED_LOCAL_DRAFTS, descriptor, (int64_t)length, (int64_t)time(NULL), MB_LOCAL_DRAFT, name);
+	(void)close(descriptor);
+	return error;
+}
+
+/* Whether the account of a directory is being removed (forget.json), or is gone. */
+static int
+feed_forgotten(
+	const char *directory)
+{
+	char path[PATH_MAX + 16];
+	struct stat status;
+	int failed;
+
+	(void)snprintf(path, sizeof(path), "%s/forget.json", directory);
+	failed = stat(path, &status);
+	if (failed == 0)
+		return 1;
+
+	/* Its directory gone: so is the account. */
+	failed = stat(directory, &status);
+	if (failed != 0 && errno == ENOENT)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Tells the window how keeping went.  One the window let go of that could not
+ * be stored goes back with the news; else kept is freed.
+ */
+static void
+feed_kept_news(
+	struct ml_feed *feed,
+	struct ml_kept *kept,
+	int error,
+	int local)
+{
+	struct ml_feed_news news;
+
+	memset(&news, 0, sizeof(news));
+	news.kind = ML_FEED_DRAFT;
+	news.error = error;
+	news.local = local;
+	news.serial = kept->serial;
+	(void)snprintf(news.id, sizeof(news.id), "%s", kept->id);
+	(void)snprintf(news.key, sizeof(news.key), "%s", kept->draft.uuid);
+	if (error != 0 && kept->last && !kept->remove)
+		news.kept = kept;
+	else
+		ml_kept_free(kept);
+	feed_push(feed, &news);
+}
+
+/* Reads a draft and its files back for the window. */
+static void
+feed_draft_read(
+	struct ml_feed *feed,
+	const char *id,
+	const char *uuid)
+{
+	struct feed_account *account;
+	struct ml_feed_news news;
+	struct mb_draft *draft;
+	char directory[PATH_MAX];
+	unsigned state;
+	int opened;
+	int error;
+
+	memset(&news, 0, sizeof(news));
+	news.kind = ML_FEED_DRAFT_OPENED;
+	(void)snprintf(news.id, sizeof(news.id), "%s", id);
+	(void)snprintf(news.key, sizeof(news.key), "%s", uuid);
+
+	/* The draft with its files. */
+	draft = calloc(1U, sizeof(*draft));
+	error = ENOMEM;
+	if (draft != NULL) {
+		mb_draft_init(draft);
+		error = feed_directory(feed, id, directory, sizeof(directory));
+	}
+	if (error == 0)
+		error = mb_draft_read(directory, uuid, draft);
+	if (error == 0)
+		error = feed_draft_files(directory, draft, &news.files);
+
+	/* Marked unsure as the table says, as the list shows it. */
+	account = feed_find(feed, id);
+	if (error == 0 && account != NULL) {
+		opened = feed_open_reader(feed, account, feed_clock());
+		if (opened == 0)
+			(void)mr_reader_draft_state(account->reader, draft, &state);
+	}
+
+	if (error != 0 && draft != NULL) {
+		mb_draft_clear(draft);
+		free(draft);
+		draft = NULL;
+	}
+	news.draft = draft;
+	news.error = error;
+	feed_push(feed, &news);
+}
+
+/* Reads the bytes of every file of a draft into attachments. */
+static int
+feed_draft_files(
+	const char *directory,
+	const struct mb_draft *draft,
+	struct ml_attachment **files)
+{
+	struct ml_attachment *made;
+	size_t index;
+	size_t length;
+	int error;
+
+	made = calloc(draft->file_count + 1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	for (index = 0U; index < draft->file_count; index++) {
+		(void)snprintf(made[index].name, sizeof(made[index].name), "%s", draft->files[index].name);
+		(void)snprintf(made[index].type, sizeof(made[index].type), "%s", draft->files[index].type);
+		error = mb_draft_file_bytes(directory, draft, index, &made[index].data, &length);
+		if (error != 0) {
+			while (index > 0U) {
+				index--;
+				free(made[index].data);
+			}
+			free(made);
+			return error;
+		}
+		made[index].length = length;
+	}
+
+	/* Succeeded: the caller's. */
+	*files = made;
+	return 0;
+}
+
+/* Names an account's directory. */
+static int
+feed_directory(
+	const struct ml_feed *feed,
+	const char *id,
+	char *directory,
+	size_t room)
+{
+	int written;
+
+	written = snprintf(directory, room, "%s/%s", feed->directory, id);
+	if (written < 0 || (size_t)written >= room)
+		return ENAMETOOLONG;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -1313,6 +1844,9 @@ feed_table(
 {
 	struct mr_view *view;
 	const char *stream;
+	char directory[PATH_MAX];
+	size_t index;
+	int written;
 	int error;
 
 	/* The table, or the account's name alone until there is one. */
@@ -1333,6 +1867,11 @@ feed_table(
 	account->changed = 0;
 	if (view == NULL)
 		return;
+
+	/* A draft that was sent is taken away. */
+	written = feed_directory(feed, account->card.id, directory, sizeof(directory));
+	for (index = 0U; written == 0 && index < view->going_count; index++)
+		(void)mb_draft_remove(directory, view->going[index]);
 
 	/* Until the window chooses, the first account's inbox is read for it. */
 	if (!feed->chosen && first && stream[0] == '\0')
@@ -1370,6 +1909,12 @@ feed_open_reader(
 	if (error != 0) {
 		account->retry_at = now + ML_FEED_BROKEN_MS;
 		return error;
+	}
+
+	/* What old writes left in drafts/ goes, once. */
+	if (!account->swept) {
+		mb_drafts_sweep(directory);
+		account->swept = 1;
 	}
 
 	/* Succeeded: the reader is open. */
@@ -1741,7 +2286,7 @@ feed_replaces(
 {
 	int differs;
 
-	if (newer->kind != older->kind)
+	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT)
 		return 0;
 
 	/* An account's only takes the place of the same account's. */
@@ -1759,11 +2304,27 @@ static void
 feed_release(
 	struct ml_feed_news *news)
 {
+	size_t index;
+
 	ml_shown_free(news->shown);
 	news->shown = NULL;
 	free(news->ids);
 	news->ids = NULL;
 	mr_body_clear(&news->body);
+
+	/* The files' bytes go with the draft that names them. */
+	if (news->files != NULL && news->draft != NULL) {
+		for (index = 0U; index < news->draft->file_count; index++)
+			free(news->files[index].data);
+	}
+	free(news->files);
+	news->files = NULL;
+	if (news->draft != NULL)
+		mb_draft_clear(news->draft);
+	free(news->draft);
+	news->draft = NULL;
+	ml_kept_free(news->kept);
+	news->kept = NULL;
 }
 
 /* Wakes the window for news queued since it had none; a refusal is tried again. */

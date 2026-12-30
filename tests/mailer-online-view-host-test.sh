@@ -48,7 +48,14 @@ TEST_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-trun
 UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$OUT/inc -I. -I$K -I$L -I$U/libtruetype"
 TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 
-compile ml "$STRICT" "$U/mailer/view.c" "$U/mailer/store.c" "$U/mailer/shown.c" "$U/libonline/words.c" "$U/panes/panes.c"
+compile ml "$STRICT" "$U/mailer/view.c" "$U/mailer/store.c" "$U/mailer/shown.c" "$U/libonline/words.c" "$U/panes/panes.c" "$U/mailer/writing.c"
+# What writing.c takes from the drafts' part, and what that takes.
+compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h -idirafter include/libc" \
+	"$U/mailsync/draft.c" "$U/mailsync/waiting.c" "$U/mailsync/mailbox.c" \
+	"$U/libonline/db.c" "$U/libonline/json.c" "$U/libonline/sync-core.c" \
+	"$U/libonline/queue.c" "$U/libonline/pending.c" "$U/libonline/stall.c" \
+	"$U/libonline/detail.c" "$U/libonline/control.c" src/libc/openbsd-sha2.c
+compile ms "$TEST_FLAGS -idirafter include/libc" "$U/mediastorage/json.c"
 compile test "$TEST_FLAGS" tests/mailer-online-view-host-test.c
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/drop-look.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
@@ -63,7 +70,7 @@ compile kl "$UI_FLAGS" \
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
 timeout 120 "$CC" $SAN -Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -Wl,--wrap=kl_icon_draw \
-	-o "$OUT/mailer-online-view-host-test" $OBJECTS -lm || exit 2
+	-o "$OUT/mailer-online-view-host-test" $OBJECTS -pthread -lm || exit 2
 
 F=$U/fonts
 exec timeout 300 "$OUT/mailer-online-view-host-test" \

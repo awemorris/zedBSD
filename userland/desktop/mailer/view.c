@@ -103,6 +103,7 @@
 #define ML_ID_PLACE		29U
 #define ML_ID_RETRY		30U
 #define ML_ID_STATUS		31U
+#define ML_ID_DELETE_DRAFT	32U
 #define ML_ID_ATTACH_REMOVE	100U
 #define ML_ID_PANE		200U
 
@@ -200,6 +201,8 @@ static const struct ml_place *view_place_of(const struct ml_shown *account, cons
 static const char *view_inbox(const struct ml_shown *account);
 static void view_follow(struct ml_view *view);
 static void view_first_online(struct ml_view *view);
+static void view_place(struct ml_view *view, const char *id, const char *stream);
+static int view_leave(struct ml_view *view);
 static void view_to_hand(struct ml_view *view);
 static int view_allowed(const struct ml_view *view, unsigned right);
 static int view_action_allowed(const struct ml_view *view, unsigned action);
@@ -272,6 +275,8 @@ void
 ml_view_release(
 	struct ml_view *view)
 {
+	struct ml_kept *kept;
+
 	/* The scrolls. */
 	kl_scroll_release(&view->sidebar_scroll);
 	kl_scroll_release(&view->reader_scroll);
@@ -284,6 +289,13 @@ ml_view_release(
 
 	/* The files attached. */
 	ml_view_attach_clear(view);
+
+	/* What is being written and what waits to be kept (the window kept it before). */
+	mb_draft_clear(&view->writing.draft);
+	while (view->kept != NULL) {
+		kept = ml_view_take_kept(view);
+		ml_kept_free(kept);
+	}
 }
 
 /*
@@ -300,6 +312,9 @@ ml_view_attach(
 	size_t length)
 {
 	struct ml_attachment *attachment;
+	unsigned number;
+	int kept;
+	int error;
 
 	/* Room for one more, within the bytes a message takes. */
 	if (view->attachment_count >= ML_ATTACH_MAX)
@@ -308,6 +323,7 @@ ml_view_attach(
 		return EFBIG;
 
 	/* The copy of its bytes. */
+	kept = view->composing && view->writing.id[0] != '\0';
 	attachment = &view->attachments[view->attachment_count];
 	memset(attachment, 0, sizeof(*attachment));
 	attachment->data = malloc(length + 1U);
@@ -320,6 +336,18 @@ ml_view_attach(
 	(void)snprintf(attachment->name, sizeof(attachment->name), "%s", name);
 	(void)snprintf(attachment->type, sizeof(attachment->type), "%s", type);
 	attachment->length = length;
+
+	/* The draft names it at once, with its number (attachments[i] is draft.files[i]). */
+	if (kept) {
+		error = mb_draft_new_file(&view->writing.draft, attachment->name, attachment->type, length, &number);
+		if (error != 0) {
+			free(attachment->data);
+			memset(attachment, 0, sizeof(*attachment));
+			if (error == EMSGSIZE)
+				return EFBIG;
+			return error;
+		}
+	}
 	view->attachment_count++;
 	view->attachment_bytes += length;
 
@@ -336,9 +364,25 @@ ml_view_attach_remove(
 	struct ml_view *view,
 	size_t index)
 {
+	struct mb_draft *draft;
+	unsigned below;
+	unsigned above;
+
 	/* Only a file attached. */
 	if (index >= view->attachment_count)
 		return;
+
+	/* The draft's file and what was given move as the attachments do. */
+	draft = &view->writing.draft;
+	if (view->composing && view->writing.id[0] != '\0' && index < draft->file_count) {
+		free(draft->files[index].name);
+		free(draft->files[index].type);
+		memmove(&draft->files[index], &draft->files[index + 1U], (draft->file_count - index - 1U) * sizeof(draft->files[0]));
+		draft->file_count--;
+		below = view->writing.given & ((1U << index) - 1U);
+		above = (view->writing.given >> (index + 1U)) << index;
+		view->writing.given = below | above;
+	}
 
 	/* Its bytes, and the later ones moved up. */
 	view->attachment_bytes -= view->attachments[index].length;
@@ -375,6 +419,8 @@ ml_view_action(
 	uint64_t now_us)
 {
 	int allowed;
+	int kept;
+	int left;
 
 	/* What an account of the resident does not allow is only told. */
 	allowed = view_action_allowed(view, action);
@@ -386,6 +432,11 @@ ml_view_action(
 	/* Each action. */
 	switch (action) {
 	case ML_ACTION_NEW:
+		/* What was being written is kept first. */
+		left = view_leave(view);
+		if (!left)
+			break;
+
 		/* An empty message to write. */
 		view->composing = 1;
 		view->opened = 1;
@@ -396,6 +447,7 @@ ml_view_action(
 		kl_field_set(&view->subject, "");
 		kl_text_area_set(&view->body, "");
 		ml_view_attach_clear(view);
+		ml_view_writing_start(view, NULL);
 		ml_log("COMPOSE kind=new");
 		break;
 	case ML_ACTION_REPLY:
@@ -407,6 +459,13 @@ ml_view_action(
 		/* The message written, for the window to send (it closes the writing when it is sent). */
 		if (!view->composing)
 			break;
+
+		/* One kept for the resident's account is not sent from here yet. */
+		if (view->writing.id[0] != '\0') {
+			ml_view_notice(view, ML_VIEW_READ_ONLY_TEXT, now_us);
+			break;
+		}
+
 		view_request(view, ML_ACTION_SEND, -1);
 		ml_log("REQUEST action=send to=%zu subject=%zu body=%zu", view->to.length, view->subject.length, view->body.length);
 		break;
@@ -432,11 +491,15 @@ ml_view_action(
 		view->opened = 0;
 		break;
 	case ML_ACTION_ADD_ACCOUNT:
+		/* What was being written is kept first. */
+		left = view_leave(view);
+		if (!left)
+			break;
+
 		/* The form of a new account, empty (an account edited or tried before leaves nothing in it). */
 		view_setup_clear(view);
 		view->editing = -1;
 		view->adding = 1;
-		view->composing = 0;
 		view->opened = 1;
 		ml_log("SETUP open");
 		break;
@@ -457,13 +520,30 @@ ml_view_action(
 		ml_log("REQUEST action=sign-in address=%zu imap=%zu smtp=%zu", view->setup_address.length, view->setup_imap.length, view->setup_smtp.length);
 		break;
 	case ML_ACTION_CANCEL:
-		/* The message written goes (no drafts are kept), or the form of an account closes (an edited one's words go). */
+		/*
+		 * The message written closes (kept as a draft for the resident's
+		 * account), or the form of an account closes (an edited one's words go).
+		 */
 		if (view->editing >= 0)
 			view_setup_clear(view);
-		view->composing = 0;
+		kept = ml_view_writing_leave(view);
+		if (kept)
+			ml_view_notice(view, "Saved in Drafts", now_us);
 		view->adding = 0;
 		view->editing = -1;
 		ml_log("COMPOSE kind=cancel");
+		break;
+	case ML_ACTION_ASK_DELETE_DRAFT:
+		/* The draft being written goes only when the user says so. */
+		if (!view->composing || view->writing.id[0] == '\0')
+			break;
+		ml_view_ask(view, ML_QUESTION_DELETE_DRAFT, "Delete this draft?", "It cannot be brought back.");
+		(void)snprintf(view->question_key, sizeof(view->question_key), "%s", view->writing.draft.uuid);
+		break;
+	case ML_ACTION_DELETE_DRAFT:
+		ml_view_writing_delete(view);
+		view->selected = -1;
+		view->opened = 0;
 		break;
 	case ML_ACTION_QUIT:
 		view->quit = 1;
@@ -700,7 +780,8 @@ ml_view_panels(
 
 /*
  * Reports how long the window may wait for input (ms) before the next
- * frame is due by itself: until the notice goes, or -1 for no time.
+ * frame is due by itself: until the notice goes or the writing is to be
+ * kept, or -1 for no time.
  */
 int
 ml_view_wait(
@@ -708,14 +789,24 @@ ml_view_wait(
 	uint64_t now_us)
 {
 	uint64_t left;
+	int writing;
+	int wait;
 
-	/* No notice: only input changes the view. */
+	/* The time the writing is to be kept. */
+	writing = ml_view_writing_wait(view, now_us);
+
+	/* No notice: only that, or input, changes the view. */
 	if (view->notice[0] == '\0' || now_us >= view->notice_until)
-		return -1;
+		return writing;
 
-	/* The notice's time left, rounded up. */
+	/* The notice's time left, rounded up, when it comes first. */
 	left = view->notice_until - now_us;
-	return (int)(left / 1000U) + 1;
+	wait = (int)(left / 1000U) + 1;
+	if (writing >= 0 && writing < wait)
+		return writing;
+
+	/* Succeeded: the notice's time. */
+	return wait;
 }
 
 /* Selects the gap and corner radius table entry for the view's current look. */
@@ -933,7 +1024,7 @@ view_sidebar(
 				view->account = (int)a;
 				view->folder = (enum ml_folder)folder;
 				view->selected = -1;
-				view->composing = 0;
+				(void)ml_view_writing_leave(view);
 				kl_scroll_move_to(&view->list_scroll, 0.0, 0.0, 0, now_us);
 				ml_log("FOLDER account=%zu folder=%s", a, ml_folder_name((enum ml_folder)folder));
 			}
@@ -1269,9 +1360,9 @@ view_reader(
 	int y;
 	int i;
 
-	/* Nothing chosen. */
+	/* Nothing chosen (a draft is read in the writing, once it is there). */
 	messages = ml_messages(&count);
-	if (view->selected < 0 || (size_t)view->selected >= count) {
+	if (view->selected < 0 || (size_t)view->selected >= count || (messages[view->selected].marks & MR_DRAFT) != 0U) {
 		view->reader_message = -1;
 		view->reader_width = 0;
 		view->reader_height = 0;
@@ -1444,13 +1535,15 @@ view_compose(
 	struct kl_rect body;
 	struct kl_rect row;
 	int clicked;
+	int remove;
+	int title;
+	int wide;
 	int x;
 	int y;
 	int i;
 
 	/* The title, Cancel and Send. */
 	x = area->x + ML_VIEW_PAD;
-	(void)kl_text_draw(style->text, style->canvas, x, area->y + 36, "New Message", strlen("New Message"), ML_VIEW_TEXT_TITLE, 1, style->theme->text);
 	button.width = 80;
 	button.height = 32;
 	button.x = area->x + area->width - 16 - button.width;
@@ -1465,14 +1558,36 @@ view_compose(
 	if (clicked)
 		ml_view_action(view, ML_ACTION_CANCEL, now_us);
 
+	/* The title, and Delete Draft after it once the draft is on the disk; without room for both, the button alone. */
+	title = kl_text_width(style->text, "New Message", strlen("New Message"), ML_VIEW_TEXT_TITLE, 1);
+	remove = view->writing.id[0] != '\0' && view->writing.stored && !view->writing.gone;
+	wide = button.x - x;
+	if (remove)
+		wide -= kl_button_width(style, "Delete Draft") + 16;
+	if (title + 8 <= wide)
+		(void)kl_text_draw(style->text, style->canvas, x, area->y + 36, "New Message", strlen("New Message"), ML_VIEW_TEXT_TITLE, 1, style->theme->text);
+	else
+		title = -16;
+	if (remove) {
+		button.width = kl_button_width(style, "Delete Draft");
+		button.x = x + title + 16;
+		clicked = kl_button(ui, style, ML_ID_DELETE_DRAFT, &button, "Delete Draft", 0U);
+		if (clicked)
+			ml_view_action(view, ML_ACTION_ASK_DELETE_DRAFT, now_us);
+	}
+
 	/* The bar's edge. */
 	view_edge(view, style, area->x, area->y + ML_VIEW_BAR, area->width);
+
+	/* The warning of a draft that may have been sent. */
+	y = area->y + ML_VIEW_BAR + 10;
+	if (view->writing.id[0] != '\0' && view->writing.draft.unsure)
+		y += view_words(style, ML_UNSURE_TEXT, x, y, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_SMALL, style->theme->text_secondary, 1) + 4;
 
 	/* The fields, a label each. */
 	fields[0] = &view->to;
 	fields[1] = &view->cc;
 	fields[2] = &view->subject;
-	y = area->y + ML_VIEW_BAR + 10;
 	for (i = 0; i < 3; i++) {
 		(void)kl_text_draw(style->text, style->canvas, x, y + 21, labels[i], strlen(labels[i]), ML_VIEW_TEXT_BODY - 1U, 0, style->theme->text_secondary);
 		field.x = x + 70;
@@ -1876,18 +1991,29 @@ view_open(
 	long index)
 {
 	struct ml_message *message;
+	int left;
 
 	/* A message that is not there. */
 	message = ml_store_at(index);
 	if (message == NULL)
 		return;
 
+	/* What was being written is kept first. */
+	left = view_leave(view);
+	if (!left)
+		return;
+
 	/* Shown from its top. */
 	view->selected = index;
-	view->composing = 0;
 	view->adding = 0;
 	kl_scroll_move_to(&view->reader_scroll, 0.0, 0.0, 0, 0U);
 	ml_log("OPEN message=%ld", index);
+
+	/* A draft is written again, once the window has read it. */
+	if ((message->marks & MR_DRAFT) != 0U) {
+		view_request(view, ML_ACTION_DRAFT, index);
+		return;
+	}
 
 	/* One of the resident's: marked and its body asked for as the account allows. */
 	if (message->key != NULL) {
@@ -1917,12 +2043,21 @@ view_reply(
 	size_t count;
 	const char *kind;
 	const char *prefix;
+	const char *answered;
+	int left;
 
 	/* A message to answer. */
 	messages = ml_messages(&count);
 	if (view->selected < 0 || (size_t)view->selected >= count)
 		return;
 	message = &messages[view->selected];
+
+	/* A draft is not answered; what was being written is kept first. */
+	if ((message->marks & MR_DRAFT) != 0U)
+		return;
+	left = view_leave(view);
+	if (!left)
+		return;
 
 	/* The ID it answers (a forward answers none). */
 	view->reply_id[0] = '\0';
@@ -1965,7 +2100,27 @@ view_reply(
 	ml_view_attach_clear(view);
 	view->composing = 1;
 	view->opened = 1;
+	answered = NULL;
+	if (action != ML_ACTION_FORWARD)
+		answered = message->key;
+	ml_view_writing_start(view, answered);
 	ml_log("COMPOSE kind=%s", kind);
+}
+
+/*
+ * Keeps what is being written and ends the writing, before something else
+ * takes its place; 0 when it stays (there was no memory to keep it).
+ */
+static int
+view_leave(
+	struct ml_view *view)
+{
+	(void)ml_view_writing_leave(view);
+	if (view->composing)
+		return 0;
+
+	/* Succeeded: nothing is being written. */
+	return 1;
 }
 
 /* Queues a request for the window (a full queue drops it: the user asks again). */
@@ -1994,7 +2149,7 @@ view_request(
 		return;
 	(void)snprintf(request->online, sizeof(request->online), "%s", view->online);
 	(void)snprintf(request->stream, sizeof(request->stream), "%s", view->stream);
-	if (action != ML_ACTION_SEEN && action != ML_ACTION_ARCHIVE && action != ML_ACTION_DELETE && action != ML_ACTION_BODY)
+	if (action != ML_ACTION_SEEN && action != ML_ACTION_ARCHIVE && action != ML_ACTION_DELETE && action != ML_ACTION_BODY && action != ML_ACTION_DRAFT)
 		return;
 	about = ml_store_at(message);
 	if (about != NULL && about->key != NULL)
@@ -2044,7 +2199,7 @@ view_take_away(
 	/* The account, its folder shown, and the message. */
 	account = view_account(view);
 	message = ml_store_at(view->selected);
-	if (account == NULL || message == NULL || message->key == NULL)
+	if (account == NULL || message == NULL || message->key == NULL || (message->marks & MR_DRAFT) != 0U)
 		return;
 	place = view_place_of(account, view->stream);
 	role = MB_ROLE_NONE;
@@ -2336,8 +2491,6 @@ ml_view_question(
 	long trusted;
 	int answer;
 
-	UNUSED_PARAMETER(now_us);
-
 	/* No question. */
 	if (view->question == ML_QUESTION_NONE)
 		return;
@@ -2347,7 +2500,7 @@ ml_view_question(
 	label_count = 2;
 	if (view->question == ML_QUESTION_REMOVE)
 		labels = remove_labels;
-	if (view->question == ML_QUESTION_REMOVE_MESSAGE)
+	if (view->question == ML_QUESTION_REMOVE_MESSAGE || view->question == ML_QUESTION_DELETE_DRAFT)
 		labels = delete_labels;
 	if (view->question == ML_QUESTION_REFUSED) {
 		labels = refused_labels;
@@ -2380,6 +2533,15 @@ ml_view_question(
 	/* An account: removed when the user said so. */
 	if (question == ML_QUESTION_REMOVE && answer == 0)
 		view_request(view, ML_ACTION_REMOVE_ACCOUNT, view->editing);
+
+	/* The draft being written, when it is still the one asked about. */
+	differs = 1;
+	if (question == ML_QUESTION_DELETE_DRAFT && answer == 0)
+		differs = strcmp(view->writing.draft.uuid, view->question_key);
+	if (differs == 0) {
+		ml_view_action(view, ML_ACTION_DELETE_DRAFT, now_us);
+		return;
+	}
 
 	/* The refused changes: seen, and discarded. */
 	if (question == ML_QUESTION_REFUSED && answer == 0)
@@ -2474,6 +2636,9 @@ view_edit(
 	if (view->account < 0 || (size_t)view->account >= count)
 		return;
 
+	/* What was being written is kept first. */
+	(void)ml_view_writing_leave(view);
+
 	/* Its name, address and password. */
 	kl_field_set(&view->setup_name, accounts[view->account].name);
 	kl_field_set(&view->setup_address, accounts[view->account].address);
@@ -2488,7 +2653,6 @@ view_edit(
 	/* The form shows it. */
 	view->editing = view->account;
 	view->adding = 1;
-	view->composing = 0;
 	view->opened = 1;
 	view->status[0] = '\0';
 	ml_log("SETUP open edit=%d", view->editing);
@@ -2644,7 +2808,7 @@ view_follow(
 		inbox = view_inbox(account);
 		differs = strcmp(inbox, view->stream);
 		if (differs != 0 && inbox[0] != '\0')
-			ml_view_place(view, account->id, inbox);
+			view_place(view, account->id, inbox);
 		return;
 	}
 
@@ -2673,7 +2837,7 @@ view_first_online(
 	/* The first account and its inbox. */
 	account = ml_online(0U);
 	inbox = view_inbox(account);
-	ml_view_place(view, account->id, inbox);
+	view_place(view, account->id, inbox);
 }
 
 /* Goes back to the side of the accounts by hand. */
@@ -2697,6 +2861,21 @@ ml_view_place(
 	const char *id,
 	const char *stream)
 {
+	/* What was being written is kept first. */
+	(void)ml_view_writing_leave(view);
+	view_place(view, id, stream);
+}
+
+/*
+ * Shows a folder of an account of the resident, from its top, with no message
+ * chosen; what is being written stays (the place follows the accounts).
+ */
+static void
+view_place(
+	struct ml_view *view,
+	const char *id,
+	const char *stream)
+{
 	const struct ml_shown *account;
 	const struct ml_place *place;
 	unsigned role;
@@ -2706,9 +2885,8 @@ ml_view_place(
 	(void)snprintf(view->stream, sizeof(view->stream), "%s", stream);
 	ml_online_choose(view->online, view->stream);
 
-	/* From its top, with no message chosen or being written. */
+	/* From its top, with no message chosen. */
 	view->selected = -1;
-	view->composing = 0;
 	kl_scroll_move_to(&view->list_scroll, 0.0, 0.0, 0, 0U);
 	view_request(view, ML_ACTION_PLACE, -1);
 

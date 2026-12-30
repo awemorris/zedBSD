@@ -60,6 +60,9 @@
 /* How long, with no account by hand, the form waits for the resident's accounts to be listed, in us. */
 #define ML_LOOK_US		1000000ULL
 
+/* How long the end waits for what is being written to be stored. */
+#define ML_QUIT_WAIT_US		(5ULL * 1000000ULL)
+
 /* The most glass panels of a frame. */
 #define ML_PANELS_MAX		4U
 
@@ -190,6 +193,10 @@ struct ml_window {
 	char told_id[33];
 	char told_stream[17];
 	char body_key[MB_KEY_ROOM];
+
+	/* A draft that could not be kept: since the end was last asked, and whether the end was held for one. */
+	int save_failed;
+	int quit_held;
 	struct mr_body body;
 	struct ol_status said;
 	int said_known;
@@ -280,6 +287,11 @@ static int ml_hex_digit(char character);
 static void ml_feed_start(struct ml_window *mailer);
 static int ml_feed_ready(void *context);
 static void ml_feed_news(struct ml_window *mailer);
+static void ml_kept_hand(struct ml_window *mailer);
+static void ml_draft_news(struct ml_window *mailer, struct ml_feed_news *news);
+static void ml_draft_failed(struct ml_window *mailer, int error);
+static void ml_draft_opened(struct ml_window *mailer, struct ml_feed_news *news);
+static int ml_quit_hold(struct ml_window *mailer);
 static void ml_list_news(struct ml_window *mailer, char (*ids)[33], size_t count);
 static void ml_shown_news(struct ml_window *mailer, struct ml_shown *shown);
 static void ml_body_news(struct ml_window *mailer, const char *key, struct mr_body *body);
@@ -426,6 +438,10 @@ main(
 	ml_panes_report(&mailer);
 	ml_panes_save(&mailer, kl_clock_us(), 1);
 
+	/* What is being written is kept, however the loop ended. */
+	(void)ml_view_writing_leave(&mailer.view);
+	ml_kept_hand(&mailer);
+
 	/* Everything goes: the threads first (the feed posts no more, the thread ends its sessions), the chooser, then the window. */
 	ml_feed_close(mailer.feed);
 	mailer.feed = NULL;
@@ -542,6 +558,7 @@ ml_loop(
 	unsigned pane_flags;
 	unsigned cursor;
 	int redated;
+	int held;
 	int status;
 	int taken;
 	int wait;
@@ -606,6 +623,9 @@ ml_loop(
 		if (mailer->settings != NULL)
 			(void)kl_settings_dispatch(mailer->settings);
 
+		/* What is being written is kept a while after it changed. */
+		(void)ml_view_writing_due(&mailer->view, kl_clock_us(), 0);
+
 		/* What the view asked of the servers. */
 		ml_requests(mailer);
 
@@ -621,8 +641,11 @@ ml_loop(
 		/* The end: the window closed or Quit. */
 		now = kl_clock_us();
 		if (mailer->view.quit) {
-			ml_log("DONE reason=close");
-			return 0;
+			held = ml_quit_hold(mailer);
+			if (!held) {
+				ml_log("DONE reason=close");
+				return 0;
+			}
 		}
 
 		/* The timeout, when one was given. */
@@ -1336,10 +1359,208 @@ ml_feed_news(
 		case ML_FEED_FAILED:
 			ml_change_failed(mailer, news.error);
 			break;
+		case ML_FEED_DRAFT:
+			ml_draft_news(mailer, &news);
+			break;
+		case ML_FEED_DRAFT_OPENED:
+			ml_draft_opened(mailer, &news);
+			break;
 		default:
 			break;
 		}
 	}
+}
+
+/* Hands what is to be kept to the feed, which stores it. */
+static void
+ml_kept_hand(
+	struct ml_window *mailer)
+{
+	struct ml_kept *kept;
+	int error;
+
+	for (;;) {
+		kept = ml_view_take_kept(&mailer->view);
+		if (kept == NULL)
+			break;
+
+		/* Without a feed there are no accounts of the resident. */
+		if (mailer->feed == NULL) {
+			ml_kept_free(kept);
+			continue;
+		}
+
+		/* Without memory it waits for the next round. */
+		error = ml_feed_keep(mailer->feed, kept);
+		if (error != 0) {
+			ml_view_return_kept(&mailer->view, kept);
+			ml_draft_failed(mailer, error);
+			break;
+		}
+	}
+}
+
+/* Takes how keeping a draft went. */
+static void
+ml_draft_news(
+	struct ml_window *mailer,
+	struct ml_feed_news *news)
+{
+	struct ml_kept *kept;
+	uint64_t now;
+	int current;
+	int differs;
+	int restored;
+	int error;
+
+	/* Whether it is of what is being written now. */
+	now = kl_clock_us();
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	current = mailer->view.composing && differs == 0;
+
+	/* Stored: in the account, or on this computer as the account goes. */
+	if (news->error == 0) {
+		mailer->quit_held = 0;
+		if (current)
+			mailer->view.writing.done = news->serial;
+		if (news->local) {
+			ml_view_notice(&mailer->view, "The account was removed. The draft was saved on this computer.", now);
+			if (current)
+				mailer->view.writing.gone = 1;
+		} else if (current) {
+			mailer->view.writing.stored = 1;
+		}
+		return;
+	}
+
+	/* A file's bytes are nowhere: the window gives all of it. */
+	if (news->error == ENOENT && !news->local && news->kept == NULL) {
+		if (current) {
+			(void)ml_view_writing_due(&mailer->view, now, 1);
+			mailer->view.writing.gone = 1;
+		}
+		return;
+	}
+
+	/* Not stored: what is being written stays and is kept again. */
+	ml_draft_failed(mailer, news->error);
+	kept = news->kept;
+	news->kept = NULL;
+	if (kept == NULL) {
+		ml_view_writing_failed(&mailer->view, now);
+		return;
+	}
+
+	/* The writing is still that draft: it is newer than what failed. */
+	if (current) {
+		ml_view_writing_failed(&mailer->view, now);
+		ml_kept_free(kept);
+		return;
+	}
+
+	/* The one the window let go of comes back, or is given once more. */
+	restored = ml_view_writing_restore(&mailer->view, kept, now);
+	if (restored)
+		return;
+	if (!kept->tried) {
+		kept->tried = 1;
+		error = ml_feed_keep(mailer->feed, kept);
+		if (error == 0)
+			return;
+	}
+	ml_kept_free(kept);
+}
+
+/* Tells the user a draft could not be saved. */
+static void
+ml_draft_failed(
+	struct ml_window *mailer,
+	int error)
+{
+	const char *words;
+
+	words = "The draft could not be saved.";
+	if (error == ENOSPC || error == EDQUOT)
+		words = "The draft could not be saved: the disk is full.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+	mailer->save_failed = 1;
+	mailer->dirty = 1;
+	ml_log("DRAFT failed error=%d", error);
+}
+
+/* Writes a draft read back again. */
+static void
+ml_draft_opened(
+	struct ml_window *mailer,
+	struct ml_feed_news *news)
+{
+	size_t index;
+	int differs;
+
+	/* It could not be read, or it is being written already. */
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	if (news->error != 0) {
+		ml_view_notice(&mailer->view, "The draft could not be opened.", kl_clock_us());
+		ml_log("DRAFT open error=%d", news->error);
+	} else if (!mailer->view.composing || differs != 0) {
+		ml_view_write_draft(&mailer->view, news->id, news->draft, news->files);
+	}
+
+	/* What the writing did not take goes. */
+	if (news->files != NULL && news->draft != NULL) {
+		for (index = 0; index < news->draft->file_count; index++)
+			free(news->files[index].data);
+	}
+	free(news->files);
+	news->files = NULL;
+	if (news->draft != NULL)
+		mb_draft_clear(news->draft);
+	free(news->draft);
+	news->draft = NULL;
+}
+
+/*
+ * Keeps what is being written before the end, and waits a while for it to be
+ * stored; returns 1 to hold the end once when it could not be.
+ */
+static int
+ml_quit_hold(
+	struct ml_window *mailer)
+{
+	struct timespec pause;
+	uint64_t started;
+	uint64_t now;
+	int busy;
+
+	mailer->save_failed = 0;
+	(void)ml_view_writing_leave(&mailer->view);
+	if (mailer->view.composing && mailer->view.writing.id[0] != '\0')
+		mailer->save_failed = 1;
+	ml_kept_hand(mailer);
+
+	/* Its news is queued before the feed stops being busy. */
+	started = kl_clock_us();
+	for (;;) {
+		busy = ml_feed_busy(mailer->feed);
+		if (mailer->feed != NULL)
+			ml_feed_news(mailer);
+		now = kl_clock_us();
+		if (!busy || now - started >= ML_QUIT_WAIT_US)
+			break;
+		pause.tv_sec = 0;
+		pause.tv_nsec = 10000000L;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Held once: asked again, the window closes. */
+	if (!mailer->save_failed || mailer->quit_held)
+		return 0;
+	mailer->quit_held = 1;
+	mailer->view.quit = 0;
+	mailer->dirty = 1;
+
+	/* Held: the writing is back. */
+	return 1;
 }
 
 /* Takes which accounts the resident keeps (ids, taken). */
@@ -1349,12 +1570,30 @@ ml_list_news(
 	char (*ids)[33],
 	size_t count)
 {
+	size_t index;
+	int differs;
+	int made;
+	int gone;
+
 	/* The list kept, and the accounts not in it gone. */
 	free(mailer->listed);
 	mailer->listed = ids;
 	mailer->listed_count = count;
 	ml_online_keep((const char (*)[33])mailer->listed, mailer->listed_count);
 	ml_log("ONLINE accounts=%zu", count);
+
+	/* What is written for an account that went is kept on this computer now. */
+	gone = mailer->view.composing && mailer->view.writing.id[0] != '\0' && !mailer->view.writing.gone;
+	for (index = 0; gone && index < count; index++) {
+		differs = strcmp(ids[index], mailer->view.writing.id);
+		if (differs == 0)
+			gone = 0;
+	}
+	if (gone) {
+		made = ml_view_writing_due(&mailer->view, kl_clock_us(), 1);
+		if (made)
+			mailer->view.writing.gone = 1;
+	}
 
 	/* None: the form, when there is none by hand either. */
 	if (count != 0U)
@@ -1375,6 +1614,7 @@ ml_shown_news(
 	size_t index;
 	long found;
 	int differs;
+	int draft;
 	int error;
 
 	/* The message chosen, by its key, before its place in the list changes. */
@@ -1399,13 +1639,14 @@ ml_shown_news(
 	}
 	ml_online_choose(mailer->view.online, mailer->view.stream);
 
-	/* The same message stays chosen, with its body; one gone leaves none. */
+	/* The same message stays chosen, with its body (a draft has none to ask for); one gone leaves none. */
 	if (key[0] != '\0') {
 		found = ml_online_find(key);
 		mailer->view.selected = found;
-		if (found < 0)
+		if (found < 0 && !mailer->view.composing)
 			mailer->view.opened = 0;
-		else
+		draft = key[0] == 'd';
+		if (found >= 0 && !draft)
 			ml_body_show(mailer, key);
 	}
 
@@ -2058,6 +2299,9 @@ ml_requests(
 	int differs;
 	int taken;
 
+	/* What is to be kept goes first, so that a draft asked for after it is read as kept. */
+	ml_kept_hand(mailer);
+
 	/* Each request. */
 	for (;;) {
 		taken = ml_view_take_request(&mailer->view, &request);
@@ -2091,6 +2335,13 @@ ml_requests(
 		}
 		if (request.action == ML_ACTION_BODY) {
 			ml_body_wanted(mailer, &request);
+			continue;
+		}
+
+		/* A draft of the resident's account to be written again. */
+		if (request.action == ML_ACTION_DRAFT) {
+			if (request.key[0] == 'd' && request.key[1] == '/')
+				(void)ml_feed_draft_open(mailer->feed, request.online, request.key + 2);
 			continue;
 		}
 
