@@ -10,7 +10,9 @@
  * mask keeps, the stencil bits a stencil mask keeps, the pixels outside the
  * scissor box, and the buffers a clear does not name (OpenGL ES 3.2, 15.2.2
  * and 15.2.3).  It draws into framebuffer objects and a pbuffer over the
- * host's Vulkan (lavapipe) and prints one line a case.
+ * host's Vulkan (lavapipe) and prints one line a case.  It counts the
+ * draws the library records (its own vkCmdDraw passes them on), so that a
+ * clear whose masks let everything through records none.
  */
 
 #define EGL_EGLEXT_PROTOTYPES	1
@@ -19,7 +21,9 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <vulkan/vulkan.h>
 
+#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,6 +68,9 @@ static const char *const fragment_source =
 /* The cases that failed. */
 static int failures;
 
+/* The draws the library has recorded since the start. */
+static unsigned draws;
+
 /* The program that draws the quad, and its colour's location. */
 static GLuint program;
 static GLint program_colour;
@@ -93,6 +100,8 @@ static void test_query(void);
 static void test_discard(void);
 static void test_stencil(void);
 static void test_pbuffer(EGLDisplay display, EGLSurface surface);
+static void test_coverage_switch(void);
+static void test_draws(EGLDisplay display, EGLSurface surface);
 
 /*
  * Runs every case.
@@ -116,6 +125,7 @@ main(void)
 	test_integers();
 	test_formats();
 	test_samples();
+	test_coverage_switch();
 
 	/* What a masked clear does not take from or give to the state around it. */
 	test_state();
@@ -125,6 +135,9 @@ main(void)
 	/* The stencil mask, and the pbuffer's own images. */
 	test_stencil();
 	test_pbuffer(display, surface);
+
+	/* Which clears take a draw. */
+	test_draws(display, surface);
 
 	/* No case left an error. */
 	error = glGetError();
@@ -142,6 +155,29 @@ main(void)
 
 	/* Succeeded: every case passed. */
 	return 0;
+}
+
+/*
+ * Counts a draw the library records, and passes it on to the Vulkan
+ * library's: the program's definition is the one the library's call finds.
+ */
+VKAPI_ATTR void VKAPI_CALL
+vkCmdDraw(
+	VkCommandBuffer command,
+	uint32_t vertices,
+	uint32_t instances,
+	uint32_t first_vertex,
+	uint32_t first_instance)
+{
+	static PFN_vkCmdDraw next;
+
+	/* The Vulkan library's, found the first time. */
+	if (next == NULL)
+		*(void **)&next = dlsym(RTLD_NEXT, "vkCmdDraw");
+
+	/* One more draw, recorded as asked. */
+	draws++;
+	next(command, vertices, instances, first_vertex, first_instance);
 }
 
 /* Prints a case's result and counts a failure. */
@@ -853,4 +889,97 @@ test_pbuffer(
 	right &= pixel_is(0, SIDE - 1, 0U, 0U, 0U, 0U);
 	state_reset();
 	check("a pbuffer with a mask", right);
+}
+
+/* Alpha to coverage turned on between two draws of otherwise the same state holds for the second one. */
+static void
+test_coverage_switch(void)
+{
+	static const GLenum format = GL_RGBA8;
+	struct buffers samples;
+	struct buffers resolved;
+	int right;
+
+	/* A red draw of alpha 0 without alpha to coverage, then a green one with it, which covers no sample. */
+	buffers_open(&resolved, 1U, &format, 0U, 0);
+	buffers_open(&samples, 1U, &format, 0U, 4);
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	draw_quad(0.0f, 1.0f, 0.0f, 0.0f);
+
+	/* Resolved: red still. */
+	state_reset();
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, samples.framebuffer);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolved.framebuffer);
+	glBlitFramebuffer(0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, resolved.framebuffer);
+	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 0U);
+	buffers_close(&samples);
+	buffers_close(&resolved);
+	check("alpha to coverage switched between draws", right);
+}
+
+/*
+ * A clear records no draw when its masks let everything its buffers have
+ * through, and one a masked buffer otherwise.
+ */
+static void
+test_draws(
+	EGLDisplay display,
+	EGLSurface surface)
+{
+	static const GLenum formats[2] = { GL_RGBA8, GL_RGBA8 };
+	static const GLenum opaque = GL_RGB8;
+	static const GLenum red = GL_R8;
+	static const GLfloat white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	struct buffers buffers;
+	unsigned before;
+
+	/* The surface's own buffers: at a frame's start, later in it, and in a scissor box. */
+	state_reset();
+	glBindFramebuffer(GL_FRAMEBUFFER, 0U);
+	(void)eglSwapBuffers(display, surface);
+	before = draws;
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(0, 0, CORNER, CORNER);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glDisable(GL_SCISSOR_TEST);
+	check("no draw for a whole clear of the surface", draws == before);
+
+	/* Framebuffer objects with depth and stencil, by every clear call, and a stencil mask of no bit. */
+	buffers_open(&buffers, 2U, formats, GL_DEPTH24_STENCIL8, 0);
+	before = draws;
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	glClearBufferfv(GL_COLOR, 1, white);
+	glClearBufferfi(GL_DEPTH_STENCIL, 0, 1.0f, 0);
+	glStencilMask(0U);
+	glDepthMask(GL_FALSE);
+	glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	check("no draw for a whole clear of a framebuffer object", draws == before);
+
+	/* A masked one: one draw a colour attachment, and one for the stencil. */
+	glStencilMask(0x0fU);
+	colour_mask(5U);
+	before = draws;
+	glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	check("a draw for each masked buffer", draws == before + 3U);
+	buffers_close(&buffers);
+
+	/* A mask that keeps only channels the format does not have keeps nothing. */
+	buffers_open(&buffers, 1U, &opaque, 0U, 0);
+	colour_mask(7U);
+	before = draws;
+	glClear(GL_COLOR_BUFFER_BIT);
+	check("no draw for an RGB buffer with every colour channel on", draws == before);
+	buffers_close(&buffers);
+
+	/* And of a single channel. */
+	buffers_open(&buffers, 1U, &red, 0U, 0);
+	colour_mask(1U);
+	before = draws;
+	glClear(GL_COLOR_BUFFER_BIT);
+	check("no draw for a red buffer with red on", draws == before);
+	buffers_close(&buffers);
 }

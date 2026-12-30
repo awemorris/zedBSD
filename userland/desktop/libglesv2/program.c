@@ -112,6 +112,7 @@ static int program_link_alone(struct gles_state *state, struct gles_program *pro
 static int program_bound_room(struct gles_program *program);
 static int program_bound_copy(struct gles_program *program, const struct gles_program *from);
 static struct gles_shader *program_hidden_shader(struct zegl_context *context, GLenum type, const char *source);
+static struct gles_shader *program_internal_shader(GLenum type, const char *source);
 static void program_keep_sources(struct gles_program *program);
 static struct gles_program *program_uniform_program(struct gles_state *state);
 static struct gles_program *program_combine(struct zegl_context *context, struct gles_state *state, struct gles_program *vertex, struct gles_program *fragment);
@@ -206,6 +207,69 @@ gles_program_release(
 	free(program->bound);
 	free(program->log);
 	free(program);
+}
+
+/*
+ * Links a program of the library's own from GLSL ES 3.00 sources, one
+ * with no name that no application sees, in a context of any version.
+ * Returns it (gles_program_release frees it), or NULL with the failure
+ * said on stderr.
+ */
+struct gles_program *
+gles_program_internal(
+	struct gles_state *state,
+	const char *vertex_source,
+	const char *fragment_source)
+{
+	struct gles_program *program;
+	struct gles_shader *vertex_shader;
+	struct gles_shader *fragment_shader;
+	char log[PROGRAM_LOG];
+	int status;
+
+	/* The two stages' shaders. */
+	vertex_shader = program_internal_shader(GL_VERTEX_SHADER, vertex_source);
+	if (vertex_shader == NULL)
+		return NULL;
+
+	fragment_shader = program_internal_shader(GL_FRAGMENT_SHADER, fragment_source);
+	if (fragment_shader == NULL) {
+		gles_shader_release(vertex_shader);
+		return NULL;
+	}
+
+	/* The program, with no built-in uniform placed until the link finds one. */
+	program = calloc(1U, sizeof(*program));
+	if (program == NULL) {
+		gles_shader_release(vertex_shader);
+		gles_shader_release(fragment_shader);
+		return NULL;
+	}
+	program->kind = GLES_KIND_PROGRAM;
+	program->zed_fragment = -1;
+	program->zed_images = -1;
+	program->depth_range[0] = -1;
+	program->depth_range[1] = -1;
+	program->depth_range[2] = -1;
+
+	/* The link, then the shaders go (the program keeps what it made of them). */
+	program->vertex = vertex_shader;
+	program->fragment = fragment_shader;
+	log[0] = '\0';
+	status = program_link(state, program, log);
+	program->vertex = NULL;
+	program->fragment = NULL;
+	gles_shader_release(vertex_shader);
+	gles_shader_release(fragment_shader);
+	if (status != 0) {
+		gles_report(log, -1);
+		gles_program_release(state, program);
+		return NULL;
+	}
+
+	/* Succeeded: the program, linked. */
+	program->linked = 1;
+	return program;
 }
 
 /*
@@ -7453,6 +7517,45 @@ program_hidden_shader(
 	}
 
 	/* Succeeded: the shader. */
+	return shader;
+}
+
+/*
+ * Makes and compiles a shader of the library's own, whatever version the
+ * context is (an OpenGL ES 2 context refuses an application's GLSL ES
+ * 3.00, not the library's); NULL when it does not compile.
+ */
+static struct gles_shader *
+program_internal_shader(
+	GLenum type,
+	const char *source)
+{
+	struct gles_shader *shader;
+	unsigned stage;
+	char *log;
+
+	/* The shader, without a source of its own: it is never compiled again. */
+	shader = calloc(1U, sizeof(*shader));
+	if (shader == NULL)
+		return NULL;
+	shader->kind = GLES_KIND_SHADER;
+	shader->type = type;
+
+	/* Compiled from GLSL ES 3.00. */
+	stage = GLSL_STAGE_VERTEX;
+	if (type == GL_FRAGMENT_SHADER)
+		stage = GLSL_STAGE_FRAGMENT;
+	log = NULL;
+	shader->glsl = glsl_compile(stage, source, PROGRAM_ES3_VERSION, &log);
+	free(log);
+	if (shader->glsl == NULL) {
+		gles_report("compiling a shader of the library's", -1);
+		gles_shader_release(shader);
+		return NULL;
+	}
+
+	/* Succeeded: the compiled shader. */
+	shader->compiled = 1;
 	return shader;
 }
 
