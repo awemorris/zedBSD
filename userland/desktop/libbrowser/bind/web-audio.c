@@ -2715,6 +2715,7 @@ web_audio_live_start(
 	/* The list's readers see the live from here. */
 	error = wb_static_mutex_lock(&web_audio_lock);
 	if (error != 0) {
+		webaudio_context_watch(playing->context, NULL, NULL);
 		webaudio_live_close(live);
 		return error;
 	}

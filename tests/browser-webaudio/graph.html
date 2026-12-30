@@ -79,7 +79,7 @@ function attributes() {
   equal('shown c3 tag', Object.prototype.toString.call(c), '[object OfflineAudioContext]');
   equal('shown c3 node context', c.destination.context, c);
   equal('shown c3 destination inputs', c.destination.numberOfInputs, 1);
-  equal('shown c3 destination outputs', c.destination.numberOfOutputs, 0);
+  equal('shown c3 destination outputs', c.destination.numberOfOutputs, 1);
   var said = [];
   var handler = function (e) { said.push(e.type); };
   equal('shown c3 onstatechange', c.onstatechange, null);

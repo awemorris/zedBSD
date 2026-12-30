@@ -359,7 +359,7 @@
     var destination, node;
     keep(object, offline ? 'OfflineAudioContext' : 'AudioContext', context);
     destination = create(host.prototype('AudioDestinationNode'));
-    node = keepNode(destination, 'AudioDestinationNode', context, host.contextDestination(handle), 'destination', 1, 0);
+    node = keepNode(destination, 'AudioDestinationNode', context, host.contextDestination(handle), 'destination', 1, 1);
     node.count = asked.channels;
     node.mode = 'explicit';
     context.destination = destination;

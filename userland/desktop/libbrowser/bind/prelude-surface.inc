@@ -6466,7 +6466,7 @@ static const char prelude_group_web_audio_1[] =
 	"    var destination, node;\n"
 	"    keep(object, offline ? 'OfflineAudioContext' : 'AudioContext', context);\n"
 	"    destination = create(host.prototype('AudioDestinationNode'));\n"
-	"    node = keepNode(destination, 'AudioDestinationNode', context, host.contextDestination(handle), 'destination', 1, 0);\n"
+	"    node = keepNode(destination, 'AudioDestinationNode', context, host.contextDestination(handle), 'destination', 1, 1);\n"
 	"    node.count = asked.channels;\n"
 	"    node.mode = 'explicit';\n"
 	"    context.destination = destination;\n"
