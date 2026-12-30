@@ -16,7 +16,8 @@
  *
  * A cut the file system refuses leaves the blocks it has, so the file must
  * end where it did before the write all the same: no block the write never
- * filled may lie inside it.
+ * filled may lie inside it.  A write that stopped short of its allocation
+ * leaves the file at what it wrote.
  *
  * Build and run it with tests/file-allocation-undo-host-test.sh.  The last
  * line is "file-allocation-undo-host-test: PASS".
@@ -46,6 +47,8 @@ main(
 {
 	static struct inode victim;
 	static struct file_io io;
+	off_t end;
+	int cut;
 
 	victim.i_op = &test_ops;
 	io.content_inode = &victim;
@@ -70,6 +73,23 @@ main(
 	file_io_allocation_undo(&io, 4096);
 	CHECK(victim.i_size == 4096);
 	CHECK(lines_logged == 2U);
+
+	/* A write that stopped short ends the file at what it wrote. */
+	victim.i_size = 12345;
+	end = 4096;
+	cut = file_io_allocation_short(&io, &end, 5000);
+	CHECK(cut == 1 && end == 5000 && victim.i_size == 5000);
+
+	/* One that stopped inside the old file leaves the old end. */
+	victim.i_size = 12345;
+	end = 4096;
+	cut = file_io_allocation_short(&io, &end, 1000);
+	CHECK(cut == 1 && end == 4096 && victim.i_size == 4096);
+
+	/* A file that did not grow is not cut. */
+	end = 4096;
+	cut = file_io_allocation_short(&io, &end, 1000);
+	CHECK(cut == 0 && victim.i_size == 4096);
 
 	printf("file-allocation-undo-host-test: PASS\n");
 	return 0;
