@@ -307,13 +307,14 @@ struct shell_present {
 	VkFence video_fence[2];
 	int video_busy[2];
 
-	/* Whether the swapchain's images take copies (the question's card and the row of tabs, copied over the page). */
+	/* Whether the swapchain's images take copies (the question's card, the row of tabs and the bar, copied over the page). */
 	int copy;
 	/* Whether the swapchain's images can be copied out of (a backdrop-filter reads the page drawn so far). */
 	int copy_source;
-	/* The host memory the card and the row are copied from, each its own. */
+	/* The host memory the card, the row and the bar are copied from, each its own. */
 	struct shell_present_copy card;
 	struct shell_present_copy row;
+	struct shell_present_copy bar;
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
@@ -358,7 +359,8 @@ struct shell_present {
 /*
  * A picture copied over the page's frame (the question about a page that
  * does not respond, prompt.c, in its middle; the card of the downloads, at
- * its top right; the row of tabs, tabs.c, along its top): 0xAARRGGBB words,
+ * its top right; the row of tabs, tabs.c, along its top; the bar at the top
+ * right below the row): 0xAARRGGBB words,
  * width by height, packed rows (width 0: none), and how many words the
  * memory holds.
  */
@@ -451,6 +453,10 @@ struct shell_cpu_frame {
  * - strip, strip_changed and drawn_strip: the row of tabs, the same way
  *   (shell_render_strip; width 0: none).  The page is drawn below its rows.
  *
+ * - bar, bar_changed and drawn_bar: a picture at the frame's right edge just
+ *   below the row of tabs (shell_render_bar; width 0: none), over the page
+ *   and under the card.
+ *
  * told is set (atomically) when the drawing thread woke the window's
  * thread and cleared by the window's thread before it reads the state, so
  * that a run of frames wakes it once.
@@ -523,6 +529,9 @@ struct shell_render {
 	struct shell_overlay strip;
 	int strip_changed;
 	struct shell_overlay drawn_strip;
+	struct shell_overlay bar;
+	int bar_changed;
+	struct shell_overlay drawn_bar;
 	int told;
 	struct shell_video *video;
 	int video_pending;
@@ -1340,7 +1349,7 @@ void shell_present_drop(struct shell_present *present, struct browser_view *view
 int shell_present_memory_error(VkResult result);
 VkResult shell_present_premultiply(struct shell_present *present, struct browser_view *view, int on);
 VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *strip,
-    const struct shell_overlay *overlay, struct shell_video *video, uint64_t *serial);
+    const struct shell_overlay *bar, const struct shell_overlay *overlay, struct shell_video *video, uint64_t *serial);
 int shell_present_fence_take(struct shell_present *present);
 int shell_present_fence_signaled(struct shell_present *present, int index);
 int shell_present_fence_wait(struct shell_present *present, int index, uint64_t nanoseconds);
@@ -1363,6 +1372,7 @@ void shell_render_overlay_right(struct shell_render *render, const uint32_t *pix
 uint64_t shell_render_card_us(struct shell_render *render);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_strip(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
+void shell_render_bar(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_stop(struct shell_render *render, void (*pump)(void *context), void *context);
 void shell_render_close(struct shell_render *render);
 void shell_render_presented(struct shell_render *render, uint64_t copied_bytes);
