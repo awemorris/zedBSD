@@ -248,8 +248,9 @@ A link is opened itself and never followed (`FILE_OPEN_REPARSE_POINT`).
 
 The top of the share (`""`) can be looked at, changed and listed, not removed
 or renamed.  DELETE_ON_CLOSE is not used, so that a folder that is not empty is
-refused instead of staying behind a success; `replace` lets a rename take over
-a file, never a folder.
+refused instead of staying behind a success.  `replace` asks for a rename to
+take over what has the new name; what may be replaced is the server's choice,
+and Samba replaces an empty folder with a folder.
 
 The status of a request is that of the first message that failed; the server
 spreads the failure of a CREATE to every message after it.  A CLOSE that alone
@@ -258,7 +259,9 @@ stays open and the engine closes it with a CLOSE of its own.  A removal is done
 when the server closes the handle, so in that case the name may stay until then,
 which a new listing shows.  A connection that ends before the answer gives no
 reply, and what happened is unknown.  When a change of both the size and the
-times fails, the size may already have been changed.
+times fails, the size may already have been changed, and the times may have
+changed when the size was refused; a caller that needs an order sends two
+requests.
 
 A look takes the size, the times, the attributes, the links and the id of the
 file.  A reparse point whose tag cannot be read is shown as neither a file nor
@@ -343,3 +346,19 @@ caller then takes a share's name typed by hand.
 | an entry of a listing that does not fit its bytes | `smb_list_entry` gives `EPROTO` |
 | an answer of the list of shares that does not fit, is cut, or goes past its limits | `smb_rpc_answer_add` or `smb_rpc_share` gives `EPROTO` |
 | too few credits for a compound, also after being asked for more | `SMB_FAILURE_PROTOCOL` |
+
+## What a Samba server does
+
+Seen with Samba 4.22 as the server; `tests/smb-samba-host-test.sh` runs a
+Samba of its own and checks these.  None of them has been checked with Windows.
+
+| Situation | What happens |
+| --- | --- |
+| a `replace` rename onto a file that anyone has open, this connection too | `STATUS_ACCESS_DENIED`; both files stay as they were |
+| a name replaced over and over while others open it | a reader never sees mixed or short content, but an open of the name that is always there can once give `STATUS_OBJECT_NAME_NOT_FOUND` |
+| a removal of a file that another has open | a success; the name stays until the last handle closes, listed, and a look or an open gets `STATUS_DELETE_PENDING` |
+| the file or folder of such a removal cannot be deleted at the last close (its parent made read-only, a file made in the folder) | it stays although the removal was a success; only the one who closes it last gets the error |
+| a rename of a folder that holds an open file | `STATUS_ACCESS_DENIED` |
+| a WRITE that fills the disk | `STATUS_DISK_FULL`, and the start of that request may already be written and the file longer |
+| a listing of a folder with links | a link is listed as what it leads to; one that leads nowhere or out of the share is not listed.  A look is of the link itself, so a caller looks before it goes into or removes a listed folder |
+| a removal of a folder that looks empty (only links that are not listed, or files the share hides) | `STATUS_DIRECTORY_NOT_EMPTY` |

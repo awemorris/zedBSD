@@ -199,6 +199,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/channel.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
+	$(LIBBROWSER_DIR)/webaudio/convolve.c \
 	$(LIBBROWSER_DIR)/webaudio/decode.c \
 	$(LIBBROWSER_DIR)/webaudio/delay.c \
 	$(LIBBROWSER_DIR)/webaudio/fourier.c \
@@ -206,6 +207,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/offline.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
+	$(LIBBROWSER_DIR)/webaudio/panner.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \

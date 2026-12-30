@@ -54,7 +54,9 @@ calc_view_measure(
 		/* A digit that starts a group is written with the mark before it. */
 		frame->marks[i] = 0;
 		item = &expression->items[i];
-		if (item->kind == CALC_DIGIT && group != 0U && length > group) {
+		if (item->kind == CALC_DIGIT &&
+		    group != 0U &&
+		    length > group) {
 			order = strncmp(text, view->locale->group, group);
 			if (order == 0)
 				frame->marks[i] = mark;
@@ -64,6 +66,8 @@ calc_view_measure(
 		frame->trims[i] = 0;
 		if (length > 0U && text[length - 1U] == ' ')
 			frame->trims[i] = space;
+
+		/* An operator written with a space before it joins two operands. */
 		frame->binary[i] = 0;
 		if (text[0] == ' ')
 			frame->binary[i] = 1;
@@ -97,6 +101,7 @@ calc_view_break(
 	int from;
 	int i;
 
+	/* The first line starts at the first item. */
 	view->lines[0] = 0;
 	view->line_count = 1;
 	width = 0;
@@ -105,9 +110,13 @@ calc_view_break(
 		end = view_chunk_end(expression, start);
 		while (end < expression->count && frame->binary[end] != 0)
 			end++;
+
+		/* The unit's width. */
 		full = 0;
 		for (i = start; i < end; i++)
 			full += frame->widths[i];
+
+		/* The space at its end, which a line's end drops. */
 		trim = frame->trims[end - 1];
 
 		/* It starts a new line when it does not fit this one. */
@@ -121,18 +130,26 @@ calc_view_break(
 		split = 0;
 		if (width == 0 && full - trim > frame->room)
 			split = 1;
+
+		/* A unit that fits goes on the line as it is. */
 		if (split == 0) {
 			width += full;
 			continue;
 		}
+
+		/* Else it is broken between its items. */
 		for (i = start; i < end; i++) {
 			/* Room is kept for the next item's mark, which stays here if the line ends after this one. */
 			mark = 0;
 			if (i + 1 < end)
 				mark = frame->marks[i + 1];
+
+			/* Whether the item would go past the line's room. */
 			over = 0;
 			if (width > 0 && width + frame->widths[i] + mark - frame->trims[i] > frame->room)
 				over = 1;
+
+			/* The item stays on this line, as does one that may not start a line. */
 			if (over == 0 || frame->binary[i] != 0) {
 				width += frame->widths[i];
 				continue;
@@ -145,12 +162,16 @@ calc_view_break(
 			width = -frame->marks[from];
 			for (; from < i; from++)
 				width += frame->widths[from];
+
+			/* An item that begins the new line is placed; a later one is tried again. */
 			if (i == view->lines[view->line_count - 1])
 				width += frame->widths[i];
 			else
 				i--;
 		}
 	}
+
+	/* The end of the last line. */
 	view->lines[view->line_count] = expression->count;
 }
 
@@ -165,6 +186,7 @@ calc_view_caret_line(
 {
 	int line;
 
+	/* At the end of the expression the caret is on the last line. */
 	if (expression->caret >= expression->count)
 		return view->line_count - 1;
 
@@ -202,9 +224,12 @@ calc_view_boundary_x(
 	width = 0;
 	for (i = first; i < last; i++)
 		width += calc_view_item_width(frame, first, i);
+
+	/* The next item's mark stays on this line, and its last space goes. */
 	if (last < count)
 		width += frame->marks[last] - frame->trims[last - 1];
 
+	/* The line ends at the right margin; each item before the edge moves it right. */
 	x = frame->right - width;
 	for (i = first; i < index; i++)
 		x += calc_view_item_width(frame, first, i);
@@ -239,6 +264,7 @@ view_chunk_end(
 	int part;
 	int end;
 
+	/* The item alone, unless it begins a number. */
 	end = start + 1;
 	part = view_is_number_part(expression, start);
 	if (part == 0)
@@ -269,6 +295,8 @@ view_group_before(
 	for (i = index; i > first; i--) {
 		if (frame->marks[i] != 0)
 			return i;
+
+		/* An item that is no digit ends the run of digits. */
 		if (expression->items[i - 1].kind != CALC_DIGIT)
 			break;
 	}
@@ -286,13 +314,19 @@ view_is_number_part(
 	enum calc_kind kind;
 	enum calc_kind before;
 
+	/* Digits, the point and the exponent's mark. */
 	kind = (enum calc_kind)expression->items[index].kind;
-	if (kind == CALC_DIGIT || kind == CALC_POINT || kind == CALC_EXPONENT)
+	if (kind == CALC_DIGIT ||
+	    kind == CALC_POINT ||
+	    kind == CALC_EXPONENT)
 		return 1;
 
 	/* A sign right after the exponent's mark is the exponent's. */
-	if (index == 0 || (kind != CALC_ADD && kind != CALC_SUBTRACT))
+	if (index == 0 ||
+	    (kind != CALC_ADD && kind != CALC_SUBTRACT))
 		return 0;
+
+	/* What stands before the sign tells whose it is. */
 	before = (enum calc_kind)expression->items[index - 1].kind;
 	if (before == CALC_EXPONENT)
 		return 1;

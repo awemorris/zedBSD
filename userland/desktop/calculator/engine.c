@@ -71,6 +71,8 @@ calc_engine_press(
 		changed = calc_expression_insert(&engine->expression, kind, detail);
 		if (changed == 0)
 			return 0;
+
+		/* Follows the change. */
 		engine_changed(engine);
 
 		/* Succeeded: the item is in. */
@@ -86,10 +88,13 @@ calc_engine_press(
 	takes = engine_takes_answer(kind);
 	if (takes != 0)
 		calc_expression_insert_value(&next, &engine->answer);
+
+	/* Puts the key's item after it. */
 	changed = calc_expression_insert(&next, kind, detail);
 	if (changed == 0)
 		return 0;
 
+	/* The new expression takes the place of the answered one. */
 	engine->expression = next;
 	engine_changed(engine);
 
@@ -107,7 +112,7 @@ calc_engine_press_parenthesis(
 	struct calc_expression closed;
 	int changed;
 
-	/* After "=" it starts a new expression with a parenthesis. */
+	/* While it is typed, the key closes where it may; after "=" it opens a new expression. */
 	if (engine->answered == 0) {
 		/* Closes where a closing one is taken. */
 		closed = engine->expression;
@@ -123,8 +128,11 @@ calc_engine_press_parenthesis(
 
 	/* Opens otherwise. */
 	changed = calc_engine_press(engine, CALC_OPEN, 0U);
+	if (changed == 0)
+		return 0;
 
-	return changed;
+	/* Succeeded: a parenthesis is opened. */
+	return 1;
 }
 
 /*
@@ -148,6 +156,8 @@ calc_engine_press_items(
 	if (engine->answered != 0 && take == 0) {
 		if (count <= 0)
 			return 0;
+
+		/* Starts the new expression. */
 		changed = engine_begin(engine, &items[0], &next);
 		if (changed == 0)
 			return 0;
@@ -169,6 +179,7 @@ calc_engine_press_items(
 			return 0;
 	}
 
+	/* The changed expression takes the old one's place. */
 	engine->expression = next;
 	engine_changed(engine);
 
@@ -192,6 +203,8 @@ calc_engine_insert_value(
 		changed = calc_expression_insert_value(&engine->expression, value);
 		if (changed == 0)
 			return 0;
+
+		/* Follows the change. */
 		engine_changed(engine);
 
 		/* Succeeded: the number is in. */
@@ -204,6 +217,7 @@ calc_engine_insert_value(
 	if (changed == 0)
 		return 0;
 
+	/* The new expression takes the place of the answered one. */
 	engine->expression = next;
 	engine_changed(engine);
 
@@ -269,9 +283,12 @@ calc_engine_clear(
 	struct calc_engine *engine)
 {
 	/* Nothing typed, no answer and no failure leave nothing to clear. */
-	if (engine->expression.count == 0 && engine->answered == 0 && engine->failure == CALC_OK)
+	if (engine->expression.count == 0 &&
+	    engine->answered == 0 &&
+	    engine->failure == CALC_OK)
 		return 0;
 
+	/* Empties it, which is a change to take back. */
 	calc_expression_clear(&engine->expression);
 	engine_changed(engine);
 
@@ -288,9 +305,13 @@ calc_engine_delete_before(
 {
 	int changed;
 
+	/* Takes the item before the caret, or only the answer. */
 	changed = engine_delete(engine, 1);
+	if (changed == 0)
+		return 0;
 
-	return changed;
+	/* Succeeded: the item or the answer is gone. */
+	return 1;
 }
 
 /*
@@ -302,9 +323,13 @@ calc_engine_delete_after(
 {
 	int changed;
 
+	/* Takes the item after the caret, or only the answer. */
 	changed = engine_delete(engine, 0);
+	if (changed == 0)
+		return 0;
 
-	return changed;
+	/* Succeeded: the item or the answer is gone. */
+	return 1;
 }
 
 /*
@@ -328,6 +353,7 @@ calc_engine_set_caret(
 	if (moved != 0)
 		engine->undo[engine->undo_place].caret = engine->expression.caret;
 
+	/* A caret that stayed with no answer to let go changed nothing. */
 	if (moved == 0 && answered == 0)
 		return 0;
 
@@ -363,6 +389,7 @@ calc_engine_paste(
 			return 0;
 	}
 
+	/* Follows the change. */
 	engine_changed(engine);
 
 	/* Succeeded: the text is in. */
@@ -413,6 +440,7 @@ calc_engine_undo(
 	if (engine->undo_place == 0)
 		return 0;
 
+	/* Goes one step back. */
 	engine->undo_place--;
 	engine_restore(engine);
 
@@ -431,6 +459,7 @@ calc_engine_redo(
 	if (engine->undo_place + 1 >= engine->undo_count)
 		return 0;
 
+	/* Goes one step forward. */
 	engine->undo_place++;
 	engine_restore(engine);
 
@@ -503,6 +532,7 @@ engine_remember(
 		engine->undo_count--;
 	}
 
+	/* Keeps the present one at the end of the list. */
 	engine->undo[engine->undo_count] = engine->expression;
 	engine->undo_place = engine->undo_count;
 	engine->undo_count++;
@@ -522,6 +552,7 @@ engine_live(
 	if (work == 0)
 		return;
 
+	/* An expression that makes sense has its answer so far. */
 	status = calc_evaluate(&engine->live, &engine->expression, engine->unit);
 	if (status == CALC_OK)
 		engine->has_live = 1;
@@ -613,14 +644,19 @@ engine_put(
 	if (item->kind == CALC_VALUE) {
 		if (engine->has_last == 0)
 			return 0;
+
+		/* Puts the last answer in. */
 		changed = calc_expression_insert_value(expression, &engine->last);
 		return changed;
 	}
 
 	/* Any other item follows the rules of its key. */
 	changed = calc_expression_insert(expression, (enum calc_kind)item->kind, item->detail);
+	if (changed == 0)
+		return 0;
 
-	return changed;
+	/* Succeeded: the item is in. */
+	return 1;
 }
 
 /* Takes away the item before (before not 0) or after the caret. */
@@ -639,6 +675,7 @@ engine_delete(
 	else
 		changed = calc_expression_delete_after(&engine->expression);
 
+	/* A deleted item is a change. */
 	if (changed != 0) {
 		engine_changed(engine);
 
@@ -646,8 +683,11 @@ engine_delete(
 		return 1;
 	}
 
+	/* With no item taken and no answer, nothing changed. */
 	if (answered == 0)
 		return 0;
+
+	/* Lets the answer go. */
 	engine_forget_answer(engine);
 
 	/* Succeeded: the answer is gone. */

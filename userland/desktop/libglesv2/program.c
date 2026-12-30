@@ -44,8 +44,8 @@
 
 #include "gles.h"
 #include "glsl/glsl.h"
-#include "../portable.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,7 +102,11 @@
 #define PROGRAM_RESOURCE_NAME		(GLES_NAME + 8U)
 #define PROGRAM_RESOURCE_VALUES		1024U
 
-/* The serial of the next link (0 is never one), taken atomically: contexts of several threads link. */
+/*
+ * The serial of the next link (0 is never one) and its lock: contexts of
+ * several threads link, and a 32-bit processor has no 64-bit atomic addition.
+ */
+static pthread_mutex_t program_serial_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t program_serial = 1U;
 
 static struct gles_shader *program_shader(struct zegl_context *context, GLuint name);
@@ -130,6 +134,7 @@ static int program_stage_modules(struct gles_state *state, const uint32_t *code,
 static int program_link_glsl(struct gles_program *program, struct glsl_program *linked, char *log);
 static int program_link_compute(struct gles_state *state, struct gles_program *program, char *log);
 static int program_compute_images(struct gles_state *state, struct gles_program *program, const struct glsl_program *linked, char *log);
+static uint64_t program_serial_take(void);
 static int program_multisample_refused(struct gles_state *state, const struct gles_program *program, char *log);
 static int program_compute_storages(struct gles_state *state, struct gles_program *program, const struct glsl_program *linked, char *log);
 static int program_compute_pipeline(struct gles_state *state, struct gles_program *program, const uint32_t *code, size_t words, char *log);
@@ -4231,8 +4236,25 @@ program_link_compute(
 	}
 
 	/* Succeeded: a serial of its own. */
-	program->serial = portable_atomic_fetch_add(&program_serial, 1U, PORTABLE_RELAXED);
+	program->serial = program_serial_take();
 	return 0;
+}
+
+/* Takes the serial of a link that succeeded, which no other link has. */
+static uint64_t
+program_serial_take(void)
+{
+	uint64_t serial;
+
+	(void)pthread_mutex_lock(&program_serial_lock);
+
+	serial = program_serial;
+	program_serial++;
+
+	(void)pthread_mutex_unlock(&program_serial_lock);
+
+	/* Reports the serial taken. */
+	return serial;
 }
 
 /*
@@ -5414,7 +5436,7 @@ program_link_code(
 	}
 
 	/* Succeeded: a serial of its own. */
-	program->serial = portable_atomic_fetch_add(&program_serial, 1U, PORTABLE_RELAXED);
+	program->serial = program_serial_take();
 	return 0;
 }
 
