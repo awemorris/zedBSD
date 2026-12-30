@@ -83,6 +83,10 @@ glsl_words_add(
 	const uint32_t *operands,
 	unsigned count)
 {
+	/* A longer instruction than SPIR-V's 16-bit word count allows fails the link. */
+	if (count >= 0xffffU)
+		longjmp(*module->arena->failure, 1);
+
 	/* Room for the instruction. */
 	module_grow(module, words, (size_t)count + 1U);
 
@@ -144,8 +148,8 @@ glsl_module_declare(
 	unsigned count,
 	int unique)
 {
-	uint32_t key[GLSL_MAX_OPERANDS + 1U];
-	uint32_t words[GLSL_MAX_OPERANDS];
+	uint32_t small[GLSL_MAX_OPERANDS + 1U];
+	uint32_t *key;
 	uint32_t hash;
 	uint32_t id;
 	unsigned result_at;
@@ -157,6 +161,11 @@ glsl_module_declare(
 	if (opcode == SPV_OP_CONSTANT || opcode == SPV_OP_CONSTANT_COMPOSITE ||
 	    opcode == SPV_OP_CONSTANT_TRUE || opcode == SPV_OP_CONSTANT_FALSE)
 		result_at = 1U;
+
+	/* Room for the key: a struct's members or a composite's parts can be any number. */
+	key = small;
+	if (count > GLSL_MAX_OPERANDS)
+		key = glsl_alloc(module->arena, ((size_t)count + 1U) * sizeof(*key));
 
 	/* The key: the opcode and the operands but the result id. */
 	key[0] = opcode;
@@ -176,12 +185,11 @@ glsl_module_declare(
 			return id;
 	}
 
-	/* A new declaration with a new id. */
+	/* A new declaration with a new id, in the key's place for it. */
 	id = glsl_module_id(module);
-	memcpy(words, operands, count * sizeof(uint32_t));
-	words[result_at] = id;
+	key[result_at + 1U] = id;
 	offset = module->globals.count;
-	glsl_words_add(module, &module->globals, opcode, words, count);
+	glsl_words_add(module, &module->globals, opcode, key + 1U, count);
 
 	/* It is found again by its key (a unique one never is). */
 	if (!unique)
@@ -247,10 +255,11 @@ glsl_module_composite(
 	const uint32_t *parts,
 	unsigned count)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	uint32_t id;
 
 	/* OpConstantComposite type id parts... */
+	operands = glsl_alloc(module->arena, ((size_t)count + 2U) * sizeof(*operands));
 	operands[0] = type;
 	operands[1] = 0U;
 	memcpy(operands + 2, parts, count * sizeof(uint32_t));
