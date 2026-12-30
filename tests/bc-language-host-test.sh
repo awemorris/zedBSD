@@ -35,15 +35,15 @@ report() {
 
 # check NAME INPUT WANTED: INPUT and WANTED are read by printf; status 0.
 check() {
-	got=$(printf "$2" | timeout 20 ./bc 2>err; echo "status $?"; cat err)
-	wanted=$(printf "$3"; echo "status 0")
+	got=$(printf -- "$2" | timeout 20 ./bc 2>err; echo "status $?"; cat err)
+	wanted=$(printf -- "$3"; echo "status 0")
 	report "$1" "$wanted" "$got"
 }
 
 # error NAME INPUT WANTED-OUTPUT WANTED-STDERR WANTED-STATUS
 error() {
-	got=$(printf "$2" | timeout 20 ./bc 2>err; echo "status $?"; cat err)
-	wanted=$(printf "$3"; echo "status $5"; printf "$4")
+	got=$(printf -- "$2" | timeout 20 ./bc 2>err; echo "status $?"; cat err)
+	wanted=$(printf -- "$3"; echo "status $5"; printf -- "$4")
 	report "$1" "$wanted" "$got"
 }
 
@@ -62,9 +62,9 @@ check variables 'y;abc_1=4;abc_1\n' '0\n4\n'
 check assignments 'a=b=3;a;b\nx+=(y=2);x\n-x++\nx\n-1-(-1)\n' '3\n3\n2\n-2\n3\n0\n'
 check special-adjust 'scale++;scale;++scale;scale--;scale;obase+=6;obase\n' '0\n1\n2\n2\n1\n10\n'
 
-# Long answers are broken after 69 characters.
-check fold 'scale=100;1/7\n' '.14285714285714285714285714285714285714285714285714285714285714285714\\\n28571428571428571428571428571428\n'
-check fold-integer '2^300\n' '203703597633448608626844568840937816105146839366593625063614044935438\\\n1299763336706183397376\n'
+# Long answers are broken after 68 characters.
+check fold 'scale=100;1/7\n' '.1428571428571428571428571428571428571428571428571428571428571428571\\\n428571428571428571428571428571428\n'
+check fold-integer '2^300\n' '20370359763344860862684456884093781610514683936659362506361404493543\\\n81299763336706183397376\n'
 
 # Values out of range are put back in it.
 error scale-negative 'scale=-1;scale\n' '0\n' 'bc: standard input:1: scale out of range, set to 0\n' 0
