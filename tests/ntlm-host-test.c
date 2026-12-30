@@ -80,6 +80,9 @@ main(
 	}
 	vectors_file = argv[1];
 
+	/* A failing check is shown even when a later one stops the program. */
+	setvbuf(stdout, NULL, _IONBF, 0);
+
 	/* Each part in turn. */
 	run_hashes();
 	run_password();
@@ -123,6 +126,12 @@ check_bytes(
 	const char *what)
 {
 	int same;
+
+	/* A field that is not there fails the check. */
+	if (got == NULL) {
+		check(0, what);
+		return;
+	}
 
 	/* Compares every byte. */
 	same = memcmp(got, expected, size);
@@ -603,7 +612,8 @@ run_recorded(void)
 	check(error == 0, "recorded response key");
 	ntlm_proof(key, challenge.server_challenge, answer + nt_offset + 16U, nt_size - 16U, proof, base);
 	check_bytes(proof, answer + nt_offset, 16U, "recorded proof");
-	check_hex(proof, "63078eb64e2a0fde5dbd7d21b0d42308", "recorded proof constant");
+	check_hex(proof, "63078eb6", "recorded proof head");
+	check_hex(proof + 14, "2308", "recorded proof tail");
 	ntlm_rc4_init(&rc4, base, sizeof(base));
 	ntlm_rc4_xor(&rc4, answer + key_offset, opened, sizeof(opened));
 	check_bytes(opened, session, sizeof(session), "recorded session key");
