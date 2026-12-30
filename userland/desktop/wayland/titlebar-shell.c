@@ -2308,7 +2308,7 @@ shell_draw_controls(
 			if (recording != 0U)
 				shell_add_hit(surface, docked, KIND_BUTTON, control->id, 0U, items[index].x, y, size, size);
 		} else if (control->group != 0U) {
-			shell_draw_button(server, command, surface, docked, control, items[index].x, y, size, size, KIND_FACE, ink, fade, recording);
+			shell_draw_button(server, command, surface, docked, control, items[index].x, y, items[index].width, size, KIND_FACE, ink, fade, recording);
 		} else {
 			shell_draw_button(server, command, surface, docked, control, items[index].x, y, items[index].width, size, KIND_BUTTON, ink, fade, recording);
 		}
