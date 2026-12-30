@@ -56,6 +56,10 @@ static int allocations_left = -1;
 /* The checks that failed. */
 static int failures;
 
+/* What the probe node saw of its input last. */
+static uint32_t probe_channels;
+static int probe_silent;
+
 void *webaudio_test_malloc(size_t size);
 void *webaudio_test_calloc(size_t count, size_t size);
 void *webaudio_test_realloc(void *pointer, size_t size);
@@ -65,6 +69,7 @@ static int allocation_allowed(void);
 static void tail_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void pass_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void emit_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
+static void probe_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static struct webaudio_graph *graph_new(uint32_t channels);
 static struct webaudio_node *node_new(struct webaudio_graph *graph, const struct webaudio_kind *kind);
 static struct webaudio_node *pulse_new(struct webaudio_graph *graph, float value, uint32_t quanta);
@@ -85,6 +90,14 @@ static void check_delay_limits(void);
 static void check_delay_change(void);
 static void check_delay_channels(void);
 static void check_delay_memory(void);
+static void check_splitter(void);
+static void check_merger(void);
+static void check_panner(void);
+static void check_panner_change(void);
+static void check_channel_memory(void);
+static struct webaudio_node *emit_new(struct webaudio_graph *graph, uint32_t channels);
+static struct webaudio_node *make_new(struct webaudio_graph *graph, const struct webaudio_kind *kind, uint32_t inputs, uint32_t outputs);
+static int near(float got, double wanted);
 
 /* A node that sounds on after its input; through it a cycle may not go. */
 static const struct webaudio_kind tail_kind = {
@@ -104,6 +117,11 @@ static const struct webaudio_kind pass_kind = {
 /* A source of channels carrying 1, 2 ... (as many as channel_count). */
 static const struct webaudio_kind emit_kind = {
 	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
+};
+
+/* A node that records what reaches it. */
+static const struct webaudio_kind probe_kind = {
+	"test-probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, NULL, probe_process, NULL, 0
 };
 
 /*
@@ -132,6 +150,11 @@ main(
 	check_delay_change();
 	check_delay_channels();
 	check_delay_memory();
+	check_splitter();
+	check_merger();
+	check_panner();
+	check_panner_change();
+	check_channel_memory();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -301,6 +324,17 @@ emit_process(
 			out->samples[channel * WEBAUDIO_QUANTUM + frame] = (float)(channel + 1);
 	}
 	out->silent = 0;
+}
+
+/* Records the input's channels and silence, and passes it on. */
+static void
+probe_process(
+	struct webaudio_node *node,
+	const struct webaudio_quantum *quantum)
+{
+	probe_channels = node->inputs[0].bus.channels;
+	probe_silent = node->inputs[0].bus.silent;
+	pass_process(node, quantum);
 }
 
 /* Makes a graph, ending the test where that fails. */
@@ -1042,5 +1076,275 @@ check_delay_memory(
 	check(all_are(out[0], 0.0f) && all_are(out[1], 0.0f), "11: a ring that cannot grow is silence");
 	render(graph, out);
 	check(all_are(out[0], 1.0f) && all_are(out[1], 2.0f), "11: and sounds once it can");
+	webaudio_graph_destroy(graph);
+}
+
+/* A test source of so many channels carrying 1, 2 ... */
+static struct webaudio_node *
+emit_new(
+	struct webaudio_graph *graph,
+	uint32_t channels)
+{
+	struct webaudio_node *node;
+
+	node = node_new(graph, &emit_kind);
+	(void)webaudio_node_set_channels(node, channels, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	return node;
+}
+
+/* Makes a node with numbers of inputs and outputs, ending the test where that fails. */
+static struct webaudio_node *
+make_new(
+	struct webaudio_graph *graph,
+	const struct webaudio_kind *kind,
+	uint32_t inputs,
+	uint32_t outputs)
+{
+	struct webaudio_node *node;
+	int error;
+
+	error = webaudio_node_make(graph, kind, inputs, outputs, NULL, &node);
+	if (error != 0) {
+		printf("FAIL node make %d\n", error);
+		exit(1);
+	}
+	return node;
+}
+
+/* Tells whether a sample is a value worked out in double, to a float's precision. */
+static int
+near(
+	float got,
+	double wanted)
+{
+	double difference;
+
+	difference = fabs((double)got - wanted);
+	if (difference > 1.0e-6)
+		return 0;
+	return 1;
+}
+
+/* A splitter gives each channel of its input an output, silence past them; a merger puts them back. */
+static void
+check_splitter(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *splitter;
+	struct webaudio_node *merger;
+	struct webaudio_node *other;
+	float samples[4][WEBAUDIO_QUANTUM];
+	float *channels[4];
+	uint32_t index;
+	int error;
+
+	/* Stereo 1 and 2 split four ways and merged back in reverse order. */
+	graph = graph_new(4);
+	source = emit_new(graph, 2);
+	splitter = make_new(graph, &webaudio_kind_splitter, 0, 4);
+	merger = make_new(graph, &webaudio_kind_merger, 4, 0);
+	connect(source, splitter);
+	for (index = 0; index < 4; index++) {
+		error = webaudio_connect(splitter, index, merger, 3U - index);
+		if (error != 0) {
+			printf("FAIL connect %d\n", error);
+			exit(1);
+		}
+	}
+	connect(merger, webaudio_graph_destination(graph));
+	for (index = 0; index < 4; index++)
+		channels[index] = samples[index];
+	webaudio_graph_render(graph, channels);
+	check(all_are(samples[3], 1.0f) && all_are(samples[2], 2.0f), "8: each channel on its own output");
+	check(all_are(samples[1], 0.0f) && all_are(samples[0], 0.0f), "8: a channel the input has not is silent");
+	webaudio_graph_destroy(graph);
+
+	/* Six outputs where no number is given, and up to 32. */
+	graph = graph_new(2);
+	splitter = node_new(graph, &webaudio_kind_splitter);
+	other = node_new(graph, &probe_kind);
+	error = webaudio_connect(splitter, 5, other, 0);
+	check(error == 0, "8: six outputs by default");
+	error = webaudio_connect(splitter, 6, other, 0);
+	check(error == ERANGE, "8: and no seventh");
+	splitter = make_new(graph, &webaudio_kind_splitter, 0, 32);
+	error = webaudio_connect(splitter, 31, other, 0);
+	check(error == 0, "8: 32 outputs when asked");
+	error = webaudio_node_make(graph, &webaudio_kind_splitter, 0, 33, NULL, &splitter);
+	check(error == ERANGE && splitter == NULL, "8: 33 is ERANGE");
+	webaudio_graph_destroy(graph);
+}
+
+/* A merger makes its channels from its inputs, silence where none comes. */
+static void
+check_merger(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *merger;
+	struct webaudio_node *probe;
+	float out[2][WEBAUDIO_QUANTUM];
+	int error;
+
+	/* Nothing connected: two channels of silence, marked silent. */
+	graph = graph_new(2);
+	merger = make_new(graph, &webaudio_kind_merger, 2, 0);
+	probe = node_new(graph, &probe_kind);
+	connect(merger, probe);
+	connect(probe, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(probe_channels == 2 && probe_silent == 1, "9: nothing in, silence marked so");
+
+	/* Stereo 1 and 2 into the second input: mixed to 1.5 on the right, the left silent. */
+	source = emit_new(graph, 2);
+	error = webaudio_connect(source, 0, merger, 1);
+	check(error == 0, "9: connect to the second input");
+	render(graph, out);
+	check(probe_channels == 2 && probe_silent == 0, "9: the merged output sounds");
+	check(all_are(out[0], 0.0f) && all_are(out[1], 1.5f), "9: an input mixed to mono, an unconnected one silent");
+
+	/* Gone again: the channel falls silent and the mark comes back. */
+	webaudio_node_release(source);
+	render(graph, out);
+	check(probe_silent == 1 && all_are(out[1], 0.0f), "9: silent again once the source went");
+	webaudio_graph_destroy(graph);
+}
+
+/* The stereo panner's equal-power gains for mono and stereo inputs. */
+static void
+check_panner(
+	void)
+{
+	static const float pans[5] = { 0.0f, -1.0f, 1.0f, -0.5f, 0.5f };
+	static const double mono_left[5] = { 0.70710678118654752, 1.0, 0.0, 0.92387953251128676, 0.38268343236508977 };
+	static const double mono_right[5] = { 0.70710678118654752, 0.0, 1.0, 0.38268343236508977, 0.92387953251128676 };
+	static const double stereo_left[5] = { 1.0, 3.0, 0.0, 2.41421356237309505, 0.70710678118654752 };
+	static const double stereo_right[5] = { 2.0, 0.0, 3.0, 1.41421356237309505, 2.70710678118654752 };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *panner;
+	struct webaudio_node *probe;
+	float out[2][WEBAUDIO_QUANTUM];
+	uint32_t channels;
+	uint32_t index;
+	const double *left;
+	const double *right;
+	int ok;
+
+	for (channels = 1; channels <= 2; channels++) {
+		graph = graph_new(2);
+		source = emit_new(graph, channels);
+		panner = node_new(graph, &webaudio_kind_stereo_panner);
+		probe = node_new(graph, &probe_kind);
+		connect(source, panner);
+		connect(panner, probe);
+		connect(probe, webaudio_graph_destination(graph));
+		left = mono_left;
+		right = mono_right;
+		if (channels == 2) {
+			left = stereo_left;
+			right = stereo_right;
+		}
+
+		ok = 1;
+		for (index = 0; index < 5; index++) {
+			set_value(panner, pans[index]);
+			render(graph, out);
+			if (probe_channels != 2 || !near(out[0][0], left[index]) || !near(out[1][0], right[index]))
+				ok = 0;
+			if (!near(out[0][127], left[index]) || !near(out[1][127], right[index]))
+				ok = 0;
+		}
+		check(ok, "10: the equal-power gains, always two channels");
+
+		/* The source goes: silence, still two channels and marked silent. */
+		webaudio_node_release(source);
+		render(graph, out);
+		check(probe_silent == 1 && all_are(out[0], 0.0f) && all_are(out[1], 0.0f), "10: silence in is silence out");
+		webaudio_graph_destroy(graph);
+	}
+}
+
+/* pan is read frame by frame. */
+static void
+check_panner_change(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *panner;
+	float out[2][WEBAUDIO_QUANTUM];
+	int error;
+
+	/* A straight line from -1 at frame 0 to 1 at frame 128. */
+	graph = graph_new(2);
+	source = emit_new(graph, 1);
+	panner = node_new(graph, &webaudio_kind_stereo_panner);
+	connect(source, panner);
+	connect(panner, webaudio_graph_destination(graph));
+	error = webaudio_param_set(webaudio_node_param(panner, 0), -1.0f, 0.0);
+	if (error == 0)
+		error = webaudio_param_linear(webaudio_node_param(panner, 0), 1.0f, 128.0 / RATE);
+	check(error == 0, "10: a ramp of pan scheduled");
+	render(graph, out);
+	check(out[0][0] == 1.0f && out[1][0] == 0.0f, "10: all left at the start");
+	check(near(out[0][32], 0.92387953251128676) && near(out[1][32], 0.38268343236508977), "10: a quarter of the way");
+	check(near(out[0][64], 0.70710678118654752) && near(out[1][64], 0.70710678118654752), "10: the middle half way");
+	webaudio_graph_destroy(graph);
+}
+
+/* The channel nodes are made whole or not at all, and a merger with no room is silent for a quantum. */
+static void
+check_channel_memory(
+	void)
+{
+	const struct webaudio_kind *kinds[3];
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *merger;
+	struct webaudio_node *made;
+	float out[2][WEBAUDIO_QUANTUM];
+	int error;
+	int at;
+	int kind;
+	int refused;
+	int created;
+
+	kinds[0] = &webaudio_kind_splitter;
+	kinds[1] = &webaudio_kind_merger;
+	kinds[2] = &webaudio_kind_stereo_panner;
+	graph = graph_new(2);
+	for (kind = 0; kind < 3; kind++) {
+		refused = 0;
+		created = 0;
+		for (at = 0; at < 32; at++) {
+			allocations_left = at;
+			error = webaudio_node_create(graph, kinds[kind], &made);
+			allocations_left = -1;
+			if (error == ENOMEM) {
+				refused++;
+			} else if (error == 0) {
+				created++;
+				webaudio_node_release(made);
+			}
+		}
+		check(refused > 0 && created > 0 && refused + created == 32, "11: a channel node is made whole or ENOMEM");
+	}
+	check(webaudio_graph_count(graph) == 1, "11: and leaves nothing");
+
+	/* The merger's output grows at its first quantum. */
+	source = emit_new(graph, 1);
+	merger = node_new(graph, &webaudio_kind_merger);
+	connect(source, merger);
+	connect(merger, webaudio_graph_destination(graph));
+	allocations_left = 0;
+	render(graph, out);
+	allocations_left = -1;
+	check(all_are(out[0], 0.0f), "11: a merger with no room is silent");
+	render(graph, out);
+	check(all_are(out[0], 1.0f), "11: and sounds once it has");
 	webaudio_graph_destroy(graph);
 }

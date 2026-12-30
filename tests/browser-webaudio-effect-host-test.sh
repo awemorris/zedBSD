@@ -33,7 +33,7 @@ void *webaudio_test_realloc(void *pointer, size_t size);
 WRAP
 
 objects=
-for part in graph bus param source oscillator delay; do
+for part in graph bus param source oscillator delay channel; do
 	"$cc" $cflags $sanitize $includes -include "$work/alloc-wrap.h" \
 	    -c "$library/webaudio/$part.c" -o "$work/asan/$part.o" || { echo "$name: FAIL (build $part)"; exit 1; }
 	objects="$objects $work/asan/$part.o"
