@@ -27620,6 +27620,9 @@ values_computed_unit(
 	case CSS_DUNIT_LH:
 		*px = number * metrics->line_height;
 		return 1;
+	case CSS_DUNIT_RLH:
+		*px = number * metrics->root_line_height;
+		return 1;
 	case CSS_DUNIT_VW:
 		*px = number * metrics->viewport_width / 100.0;
 		return 1;
@@ -28528,6 +28531,15 @@ values_computed_rule_emit(
 	/* Succeeded: reports the computed list token count. */
 	*out_count = made;
 	return 1;
+}
+
+/* Tells whether a property number (css_property_lookup's) is the font shorthand's. */
+int
+css_property_is_font_shorthand(
+	int property)
+{
+	/* The one shorthand that sets the font size and takes it from the same value. */
+	return property == SHORT_FONT;
 }
 
 /*

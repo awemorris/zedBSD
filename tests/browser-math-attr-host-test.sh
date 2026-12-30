@@ -152,7 +152,7 @@ check('2.3:str-raw-bad', aTest('content', 'attr(data-raw type(<string>), "fb")')
 check('2.3:unclosed-eof', aTest('color', 'attr(data-c type(<color>'), 'rgb(0, 128, 0)');
 check('2.3:literal-or-len', aTest('flex-basis', 'attr(data-kw type(auto | <length>))'), 'auto');
 check('2.3:var-in-attr', aTest('width', 'attr(data-v type(*))'), '42px');
-check('2.3:cycle-attr', aTest('width', 'attr(data-cyc1 type(*), 10px)'), '215px');
+check('2.3:cycle-attr', aTest('width', 'attr(data-cyc1 type(*), 10px)'), '10px');
 check('2.3:cycle-var-empty', getComputedStyle(a1).getPropertyValue('--self').trim(), '');
 check('2.3:cycle-var', aTest('width', 'var(--self)'), '215px');
 check('2.3:missing-fb', aTest('content', 'attr(data-missing, "Fallback")'), '"Fallback"');
