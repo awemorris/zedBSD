@@ -535,3 +535,5 @@ msg	The installation has finished	インストールが終わりました
 msg	SATA/IDE	SATA/IDE
 # userland/desktop/installer/screens.c:2376
 msg	USB or removable	USB・取り外し可能
+# userland/desktop/installer/screens.c:2383
+msg	(4096-byte sectors)	（4096 バイトセクタ）
