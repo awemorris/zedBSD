@@ -227,6 +227,7 @@ static void compile_place_binding(struct js_function_compiler *fc, struct js_sco
 static void compile_prologue(struct js_function_compiler *fc, uint32_t env_count);
 static void compile_import_meta(struct js_function_compiler *fc, struct js_binding *binding);
 static void compile_super_binding(struct js_function_compiler *fc, struct js_binding *binding);
+static void compile_empty_binding(struct js_function_compiler *fc, const struct js_binding *binding);
 static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_compiler *compiler, const struct js_function_info *info);
@@ -2943,10 +2944,14 @@ compile_prologue(
 		}
 	}
 
-	/* The captured parameters and arguments object move into the environment. */
+	/* The captured parameters and arguments object move into the environment; a late parameter's slot is empty until its turn. */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 		if (!binding->in_env)
 			continue;
+		if (binding->late) {
+			compile_empty_binding(fc, binding);
+			continue;
+		}
 		if (binding->kind == JS_BINDING_PARAMETER)
 			js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, binding->parameter);
 		if (binding->kind == JS_BINDING_ARGUMENTS)
@@ -4562,10 +4567,12 @@ compile_parameters(
 	struct js_function_compiler *fc)
 {
 	struct js_function_info *info;
+	struct js_binding *binding;
 	struct js_node *parameter;
 	uint32_t mark;
 	uint32_t rest;
 	uint32_t index;
+	uint32_t hops;
 
 	/* A list of plain names needs nothing. */
 	info = fc->info;
@@ -4590,9 +4597,14 @@ compile_parameters(
 		if (parameter->kind == JS_NODE_ASSIGNMENT_PATTERN && parameter->first->kind == JS_NODE_IDENTIFIER)
 			fc->pending_parameter = parameter;
 
-		/* A default or a pattern takes its argument. */
-		if (parameter->kind != JS_NODE_IDENTIFIER)
+		/* A default or a pattern takes its argument; a late plain name takes its own now. */
+		if (parameter->kind != JS_NODE_IDENTIFIER) {
 			js_bind_pattern(fc, parameter, index, JS_BIND_VAR);
+		} else {
+			binding = js_scope_resolve(fc, parameter->text, parameter->text_length, &hops);
+			if (binding->late && binding->in_env)
+				js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, index);
+		}
 		index++;
 	}
 
@@ -4737,6 +4749,22 @@ compile_super_binding(
 		js_emit1(fc, VM_OP_LOAD_EMPTY, value);
 		js_store_binding_static(fc, info->node, js_this_name, JS_THIS_NAME_LENGTH, value);
 	}
+	fc->temp_top = mark;
+}
+
+/* Puts the empty value in a binding's slot of the environment: its value is not there yet. */
+static void
+compile_empty_binding(
+	struct js_function_compiler *fc,
+	const struct js_binding *binding)
+{
+	uint32_t mark;
+	uint32_t empty;
+
+	mark = fc->temp_top;
+	empty = js_temp(fc);
+	js_emit1(fc, VM_OP_LOAD_EMPTY, empty);
+	js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, empty);
 	fc->temp_top = mark;
 }
 

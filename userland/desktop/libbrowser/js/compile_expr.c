@@ -297,6 +297,7 @@ expr_load_binding_plain(
 	uint32_t global;
 	uint32_t end;
 	int pending;
+	int late;
 
 	/* A global (or a script's top-level let or const, which the global lookup checks). */
 	binding = js_scope_resolve(fc, name, length, &hops);
@@ -348,8 +349,9 @@ expr_load_binding_plain(
 		js_emit2(fc, VM_OP_MOV, target, binding->location);
 	}
 
-	/* A let or const cannot be read before its declaration runs. */
-	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) {
+	/* A let or const cannot be read before its declaration runs, nor another function's late parameter before its turn. */
+	late = js_scope_binding_late(fc, binding, name, length);
+	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST || late) {
 		key = js_constant_key(fc, name, length);
 		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
 	}
@@ -586,6 +588,7 @@ expr_store_resolved(
 	uint32_t key;
 	uint32_t mark;
 	uint32_t current;
+	int late;
 
 	UNUSED_PARAMETER(node);
 
@@ -624,8 +627,9 @@ expr_store_resolved(
 		return;
 	}
 
-	/* A let or const: its declaration must have run, and a const is never assigned. */
-	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST) {
+	/* A let or const: its declaration must have run, and a const is never assigned; another function's late parameter must have its value. */
+	late = js_scope_binding_late(fc, binding, name, length);
+	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST || late) {
 		mark = fc->temp_top;
 		current = js_temp(fc);
 		expr_load_binding_plain(fc, name, length, current, 0);
