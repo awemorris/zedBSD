@@ -230,13 +230,21 @@ h264enc_mb_write(
 {
 	struct h264enc_bits *bits;
 	uint32_t type;
+	int32_t delta;
 
 	/* The syntax goes into the band's slice. */
 	bits = &band->bits;
 
-	/* The counts of the blocks that are not written stay 0; the macroblock is written at this quantizer. */
+	/* The counts of the blocks that are not written stay 0; the macroblock is written at its quantizer. */
 	h264enc_mb_skip(enc, mbx, mby);
-	enc->coded_qp[mby * enc->mb_w + mbx] = (uint8_t)enc->qp;
+	enc->coded_qp[mby * enc->mb_w + mbx] = (uint8_t)mb->qp;
+
+	/* mb_qp_delta, from the quantizer of the macroblock written before in the slice, within -26 to 25 (7.4.5). */
+	delta = (int32_t)mb->qp - (int32_t)band->last_qp;
+	if (delta > 25)
+		delta -= 52;
+	if (delta < -26)
+		delta += 52;
 
 	/*
 	 * An I_16x16 macroblock's type says its prediction (DC, 2) and its
@@ -251,15 +259,18 @@ h264enc_mb_write(
 			type += 12U;
 		h264enc_bits_ue(bits, type);
 		h264enc_bits_ue(bits, 0U);
-		h264enc_bits_se(bits, 0);
+		h264enc_bits_se(bits, delta);
+		band->last_qp = mb->qp;
 	} else {
 		h264enc_bits_ue(bits, skip_run);
 		h264enc_bits_ue(bits, 0U);
 		h264enc_bits_se(bits, 0);
 		h264enc_bits_se(bits, 0);
 		h264enc_bits_ue(bits, enc->code_of_cbp[1][mb->cbp]);
-		if (mb->cbp != 0U)
-			h264enc_bits_se(bits, 0);
+		if (mb->cbp != 0U) {
+			h264enc_bits_se(bits, delta);
+			band->last_qp = mb->qp;
+		}
 	}
 
 	/* The residual blocks, luma first. */
@@ -419,12 +430,12 @@ mb_transform_intra_luma(
 		mb_residual_flat(enc->cur_y + offset, enc->stride_y, mb->pred_luma, samples);
 		h264enc_forward(samples, mb->luma[block]);
 		dc[raster] = mb->luma[block][0];
-		coded |= h264enc_quantize(mb->luma[block], enc->qp, 1, 1);
+		coded |= h264enc_quantize(mb->luma[block], mb->qp, 1, 1);
 	}
 
 	/* The sixteen DC values. */
 	h264enc_hadamard(dc, mb->luma_dc);
-	h264enc_quantize_dc(mb->luma_dc, 16U, enc->qp);
+	h264enc_quantize_dc(mb->luma_dc, 16U, mb->qp);
 
 	/* Succeeded: the AC values are coded when one is left. */
 	if (coded != 0U)
@@ -453,7 +464,7 @@ mb_transform_inter_luma(
 		offset = mb_luma_offset(enc, mbx, mby, block, &raster);
 		mb_residual(enc->cur_y + offset, enc->ref_y + offset, enc->stride_y, samples);
 		h264enc_forward(samples, mb->luma[block]);
-		coded = h264enc_quantize(mb->luma[block], enc->qp, 0, 0);
+		coded = h264enc_quantize(mb->luma[block], mb->qp, 0, 0);
 		pattern |= coded << (block / 4U);
 	}
 
@@ -487,8 +498,8 @@ mb_transform_chroma(
 	uint32_t qp;
 	int coded_dc;
 
-	/* The chroma's quantizer for the picture's. */
-	qp = h264sw_chroma_qp[enc->qp];
+	/* The chroma's quantizer for the macroblock's. */
+	qp = h264sw_chroma_qp[mb->qp];
 
 	/* Each plane. */
 	coded_ac = 0U;
@@ -631,7 +642,7 @@ mb_rebuild_luma(
 	memset(dc, 0, sizeof(dc));
 	if (is_idr != 0) {
 		h264enc_hadamard_inverse(mb->luma_dc, dc);
-		h264enc_dequantize_dc(dc, 16U, enc->qp, 0);
+		h264enc_dequantize_dc(dc, 16U, mb->qp, 0);
 	}
 
 	/* Each block over its prediction. */
@@ -648,7 +659,7 @@ mb_rebuild_luma(
 		}
 
 		/* The levels scaled back, with the DC value of an intra block, and transformed over the prediction. */
-		h264enc_dequantize(mb->luma[block], enc->qp, is_idr);
+		h264enc_dequantize(mb->luma[block], mb->qp, is_idr);
 		if (is_idr != 0)
 			mb->luma[block][0] = dc[raster];
 		h264enc_inverse(mb->luma[block], samples);
@@ -678,8 +689,8 @@ mb_rebuild_chroma(
 	unsigned block;
 	uint32_t qp;
 
-	/* The chroma's quantizer for the picture's, and each plane. */
-	qp = h264sw_chroma_qp[enc->qp];
+	/* The chroma's quantizer for the macroblock's, and each plane. */
+	qp = h264sw_chroma_qp[mb->qp];
 	index = (size_t)mby * enc->mb_w + mbx;
 	for (plane = 0U; plane < 2U; plane++) {
 		ref = enc->ref_u;

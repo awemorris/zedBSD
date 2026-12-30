@@ -57,7 +57,7 @@ static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 
 /* The least bytes a detached buffer gives up at once (js_typed_detach); fewer go with its cell. */
 #define TYPED_LATER_MIN	(64U * 1024U)
 
-/* A byte buffer: the bytes follow in their own allocation. */
+/* A byte buffer: the bytes follow in their own allocation, or are lent by their owner. */
 struct typed_buffer {
 #if VM_HEAP_NEW
 	struct vm_native native;
@@ -71,8 +71,11 @@ struct typed_buffer {
 	/* The external bytes currently accounted for in the heap for this buffer. */
 	size_t tracked_bytes;
 #endif
-	/* The bytes, freed with the cell; or typed_no_bytes, once a detached buffer gave them up. */
+	/* The bytes, freed with the cell unless lent; or typed_no_bytes, once a detached buffer gave them up. */
 	unsigned char *data;
+	/* A buffer over lent bytes (js_typed_buffer_lend): called once when the cell goes; NULL for one that owns its bytes. */
+	void (*done)(void *context);
+	void *done_context;
 	/* Transferred to another agent: it has no bytes; its views reach none either (their length reads as 0). */
 	int detached;
 	/* Made with a maxByteLength: resize changes its length (data never moves). */
@@ -141,6 +144,7 @@ static int typed_put_index(struct vm_object *object, uint32_t index, vm_value va
 static int typed_make_buffer(struct vm_realm *realm, size_t length, struct vm_object *prototype, vm_value *result);
 static int typed_alloc_buffer(struct vm_realm *realm, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
 static int typed_own_buffer(struct vm_realm *realm, unsigned char *data, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
+static int typed_hold_bytes(struct vm_realm *realm, unsigned char *data, size_t length, size_t max_length, int resizable, void (*done)(void *context), void *done_context, struct vm_object *prototype, vm_value *result);
 
 static const struct vm_native_operations typed_operations = {
 	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL, typed_get_index, typed_put_index};
@@ -338,7 +342,7 @@ typed_view_trace(
 }
 
 #if VM_HEAP_NEW
-/* Frees a dead buffer body's bytes and releases any external bytes still charged to the heap. */
+/* Frees a dead buffer body's bytes, or tells their owner, and releases any external bytes still charged to the heap. */
 static void
 typed_buffer_finalize_native(
 	struct vm_heap *heap,
@@ -346,9 +350,13 @@ typed_buffer_finalize_native(
 {
 	struct typed_buffer *buffer;
 
-	/* Releases the owned backing bytes unless they were already handed off on detach. */
+	/* Lent bytes stay their owner's, who is told once; owned ones go unless detach handed them off. */
 	buffer = (struct typed_buffer *)native;
-	if (buffer->data != NULL && buffer->data != typed_no_bytes) {
+	if (buffer->done != NULL) {
+		buffer->done(buffer->done_context);
+		buffer->done = NULL;
+		buffer->data = NULL;
+	} else if (buffer->data != NULL && buffer->data != typed_no_bytes) {
 		free(buffer->data);
 		buffer->data = NULL;
 	}
@@ -372,7 +380,7 @@ typed_buffer_external(
 	return buffer->tracked_bytes;
 }
 #else
-/* Frees a buffer's bytes, unless it gave them up when it was detached. */
+/* Frees a buffer's bytes, unless it gave them up when it was detached; lent ones are their owner's, who is told. */
 static void
 typed_buffer_finalize(
 	struct vm_heap *heap,
@@ -380,8 +388,15 @@ typed_buffer_finalize(
 {
 	struct typed_buffer *buffer;
 
-	/* A buffer that gave its bytes up, or got none when it was made, has none. */
+	/* The owner of lent bytes is told once; the heap was never told of them. */
 	buffer = (struct typed_buffer *)cell;
+	if (buffer->done != NULL) {
+		buffer->done(buffer->done_context);
+		buffer->done = NULL;
+		return;
+	}
+
+	/* A buffer that gave its bytes up, or got none when it was made, has none. */
 	if (buffer->data == NULL || buffer->data == typed_no_bytes)
 		return;
 
@@ -721,6 +736,12 @@ js_typed_detach(
 	buffer->length = 0;
 	buffer->detached = 1;
 
+	/* Lent bytes are let be: their owner is told when the cell goes. */
+	if (buffer->done != NULL) {
+		buffer->data = typed_no_bytes;
+		return;
+	}
+
 	/* Few bytes go with the cell. */
 	if (buffer->max_length < TYPED_LATER_MIN)
 		return;
@@ -845,6 +866,88 @@ js_typed_buffer_adopt(
 
 	/* The buffer of the bytes. */
 	return typed_own_buffer(realm, bytes, length, length, 0, NULL, result);
+}
+
+/*
+ * Makes an ArrayBuffer of the realm over bytes that stay their owner's.
+ *
+ * done(context) is called once, when the buffer's cell goes, and may run
+ * inside a collection: it takes no heap.  A detach does not call it.  The
+ * heap is not told of the bytes: the owner tells it.  A failure never calls
+ * done, and leaves the bytes the caller's.
+ */
+int
+js_typed_buffer_lend(
+	struct vm_realm *realm,
+	unsigned char *bytes,
+	size_t length,
+	void (*done)(void *context),
+	void *context,
+	vm_value *result)
+{
+	unsigned char *data;
+	int status;
+
+	/* The owner must be told, and bytes given must be there. */
+	*result = VM_VALUE_UNDEFINED;
+	if (done == NULL)
+		return EINVAL;
+	if (bytes == NULL && length != 0U)
+		return EINVAL;
+
+	/* A length too large throws a RangeError (VM_THROWN), as a new buffer's does. */
+	if (length > TYPED_BYTES_MAX) {
+		status = vm_throw_range_error(realm, "Array buffer allocation failed");
+		return status;
+	}
+
+	/* A buffer of no bytes still points somewhere. */
+	data = bytes;
+	if (data == NULL)
+		data = typed_no_bytes;
+
+	/* The buffer over the owner's bytes. */
+	status = typed_hold_bytes(realm, data, length, length, 0, done, context, NULL, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the buffer, a new object of the realm. */
+	return 0;
+}
+
+/*
+ * Makes a Float32Array over the whole of an ArrayBuffer (for the host's own
+ * users): EINVAL for another value, for a detached buffer and for a length
+ * that is not a multiple of 4.
+ */
+int
+js_typed_floats_over(
+	struct vm_realm *realm,
+	vm_value buffer,
+	vm_value *result)
+{
+	const struct typed_buffer *bytes;
+	size_t size;
+	size_t length;
+	int status;
+
+	/* Only a buffer that has its bytes, whole floats of them. */
+	*result = VM_VALUE_UNDEFINED;
+	bytes = typed_buffer_of(buffer);
+	if (bytes == NULL || bytes->detached)
+		return EINVAL;
+	size = typed_sizes[TYPED_FLOAT32];
+	if (bytes->length % size != 0U)
+		return EINVAL;
+
+	/* The view of the whole buffer, which the making keeps over its collections. */
+	length = bytes->length / size;
+	status = typed_make_view(realm, TYPED_FLOAT32, typed_type_prototype(realm, TYPED_FLOAT32), buffer, 0, (uint32_t)length, 0, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the typed array. */
+	return 0;
 }
 
 /* Makes a Uint8Array over a new ArrayBuffer holding a copy of some bytes (for the host's own users). */
@@ -1317,6 +1420,33 @@ typed_own_buffer(
 	struct vm_object *prototype,
 	vm_value *result)
 {
+	int status;
+
+	/* Owned bytes have no owner to tell, and are counted outside the heap. */
+	status = typed_hold_bytes(realm, data, length, max_length, resizable, NULL, NULL, prototype, result);
+
+	/* Gives the answer back. */
+	return status;
+}
+
+/*
+ * Makes a buffer object over data, bytes of max_length: with done NULL the
+ * buffer owns them (from malloc) and the heap is told of them; with done they
+ * stay their owner's, the heap is not told, and done(done_context) is called
+ * when the cell goes.  A failure leaves data the caller's and never calls done.
+ */
+static int
+typed_hold_bytes(
+	struct vm_realm *realm,
+	unsigned char *data,
+	size_t length,
+	size_t max_length,
+	int resizable,
+	void (*done)(void *context),
+	void *done_context,
+	struct vm_object *prototype,
+	vm_value *result)
+{
 	struct typed_buffer *buffer;
 	vm_value prototype_value;
 	size_t mark;
@@ -1367,12 +1497,17 @@ typed_own_buffer(
 	buffer->detached = 0;
 	buffer->resizable = resizable;
 	buffer->data = data;
+	buffer->done = done;
+	buffer->done_context = done_context;
 	object = vm_object_of(object_value);
 	object->kind = VM_KIND_ARRAY_BUFFER;
 	vm_native_tie(realm->heap, &buffer->native, &object->cell);
-	buffer->tracked_bytes = max_length;
-	if (max_length != 0U)
+
+	/* Only bytes the buffer owns are the heap's to count. */
+	if (done == NULL && max_length != 0U) {
+		buffer->tracked_bytes = max_length;
 		vm_heap_external(realm->heap, (ptrdiff_t)max_length);
+	}
 	*result = object_value;
 #else
 	/* Allocates the fixed buffer body and accounts for its external byte storage. */
@@ -1384,7 +1519,10 @@ typed_own_buffer(
 	buffer->detached = 0;
 	buffer->resizable = resizable;
 	buffer->data = data;
-	vm_heap_external(realm->heap, (ptrdiff_t)max_length);
+	buffer->done = done;
+	buffer->done_context = done_context;
+	if (done == NULL)
+		vm_heap_external(realm->heap, (ptrdiff_t)max_length);
 	object->kind = VM_KIND_ARRAY_BUFFER;
 	object->internal = vm_value_cell(buffer);
 	*result = vm_value_cell(object);

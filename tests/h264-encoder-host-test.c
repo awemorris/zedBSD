@@ -27,6 +27,10 @@
  *	h264-encoder-host-test --bands DIRECTORY THREADS
  *	h264-encoder-host-test --bands-check DIRECTORY
  *	h264-encoder-host-test --threads
+ *	h264-encoder-host-test --rate
+ *	h264-encoder-host-test --rated DIRECTORY THREADS
+ *	h264-encoder-host-test --rated-check DIRECTORY
+ *	h264-encoder-host-test --recover THREADS
  *
  * The first writes, for scenes of pictures that hardly change, the stream
  * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
@@ -46,10 +50,32 @@
  * threads, and --bands-check compares ffmpeg's decoding (band.dec.yuv) with
  * both.  --threads checks, without ffmpeg, a picture with rows for one band
  * only, the caller's threads (which may fail to start) against the system's,
- * and an open and close again and again.
+ * and an open and close again and again.  --rate checks, without ffmpeg, the
+ * bit rate control alone with made pictures' sizes: its budgets, quantizers
+ * and guess, worked out by hand from the rates, and the SPS's level of some
+ * sizes and frame rates.
+ *
+ * --rated codes 1280 by 720 pictures under VBR with 4 Mbit/s on average and
+ * 8 Mbit/s at most, with THREADS threads, into rated.h264: a page that
+ * scrolls for five seconds and stops for two, a moving pattern in a box for
+ * five, five pictures a second apart, and after the rates are halved twelve
+ * and a half more seconds of a narrower page scrolling.  Each part changes
+ * more than the rates hold at quantizer 26 and less than they hold at the
+ * coarsest.  A key picture comes every sixty.  It checks the bits of every second and of
+ * every ten, and that once the page stops every macroblock is soon written at
+ * quantizer 26 or finer, and prints the bits and the quantizer of each
+ * second.  --rated-check compares the picture the page stopped at as ffmpeg
+ * decoded it (still.dec.yuv) with the one sent.
+ *
+ * --recover codes, at the same rates, ten seconds of a moving pattern over the
+ * whole picture, which takes more than the rates hold at the coarsest
+ * quantizer, then the pattern stopped, and checks that the pattern did take
+ * more and that within a second and a half of the stop every macroblock is
+ * written at quantizer 26 or finer.
  */
 
 #include "userland/desktop/libmedia/h264/h264enc-mb.h"
+#include "userland/desktop/libmedia/h264/h264enc-rate.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 #include "userland/desktop/libmedia/media-private.h"
 
@@ -104,13 +130,66 @@
 #define TEST_BAND_HEIGHT	512U
 #define TEST_BAND_FRAMES	12U
 
-/* The size of the streams made with the caller's threads, 16 rows of macroblocks: four bands. */
+/*
+ * The size of the streams made with the caller's threads, 40 rows of
+ * macroblocks: four bands, with enough outside one band for the threads to be
+ * woken.
+ */
 #define TEST_THREADS_WIDTH	320U
-#define TEST_THREADS_HEIGHT	256U
-#define TEST_THREADS_FRAMES	6U
+#define TEST_THREADS_HEIGHT	640U
+#define TEST_THREADS_FRAMES	8U
+
+/*
+ * The picture of those streams that repeats the one before: the threads are
+ * not woken for the one after it, which changes everything again.
+ */
+#define TEST_THREADS_STILL	3U
 
 /* The room of one of those streams. */
 #define TEST_THREADS_BYTES	(1024U * 1024U)
+
+/*
+ * The pictures under VBR: their size and rates, how long each part lasts at
+ * thirty pictures a second, and the pictures a second apart.
+ */
+#define TEST_RATED_WIDTH	1280U
+#define TEST_RATED_HEIGHT	720U
+#define TEST_RATED_BITRATE	4000000U
+#define TEST_RATED_PEAK		8000000U
+#define TEST_RATED_SCROLL	150U
+#define TEST_RATED_STILL	60U
+#define TEST_RATED_PATTERN	150U
+#define TEST_RATED_SLOW		5U
+#define TEST_RATED_HALVED	375U
+
+/* The right margins of the page's text, before and after the rates are halved, and the box of the moving pattern. */
+#define TEST_RATED_TEXT		480U
+#define TEST_RATED_NARROW	320U
+#define TEST_RATED_BOX_LEFT	320U
+#define TEST_RATED_BOX_TOP	192U
+#define TEST_RATED_BOX_WIDTH	640U
+#define TEST_RATED_BOX_HEIGHT	352U
+#define TEST_RATED_FRAMES	(TEST_RATED_SCROLL + TEST_RATED_STILL + TEST_RATED_PATTERN + TEST_RATED_SLOW + TEST_RATED_HALVED)
+
+/* The time between pictures at thirty a second, in microseconds. */
+#define TEST_RATED_PERIOD	33333
+
+/* The pictures after the page stops by which every macroblock is fine, and the coarsest quantizer that counts as fine. */
+#define TEST_RATED_SETTLED	10U
+#define TEST_RATED_FINE		26U
+
+/* The seconds after the rates are halved from which they are kept. */
+#define TEST_RATED_HALVED_LATE	2000000
+
+/* The least PSNR of the stopped page's luma. */
+#define TEST_RATED_PSNR		38.0
+
+/*
+ * The pictures of the moving pattern the rates do not hold, ten seconds, and
+ * those after it stops by which every macroblock is fine, a second and a half.
+ */
+#define TEST_RECOVER_PATTERN	300U
+#define TEST_RECOVER_STILL	45U
 
 /* The opens and closes. */
 #define TEST_OPENS		200U
@@ -138,6 +217,16 @@ static void test_keep(FILE *kept, const struct h264sw_enc *encoder);
 static int test_bands(const char *directory, unsigned threads);
 static int test_bands_check(const char *directory);
 static int test_threads(void);
+static int test_rate(void);
+static void test_level(uint32_t width, uint32_t height, uint32_t rate, unsigned level, unsigned expected);
+static void *test_rated_open(unsigned threads);
+static int test_rated(const char *directory, unsigned threads);
+static int test_recover(unsigned threads);
+static int test_rated_check(const char *directory);
+static void test_window(uint8_t *luma, uint8_t *chroma, unsigned scroll, unsigned right);
+static void test_rated_picture(uint8_t *luma, uint8_t *chroma, unsigned frame);
+static void test_seconds(const size_t *bytes, const int64_t *times, const uint32_t *quantizers, unsigned halved);
+static void test_value(const char *label, long long got, long long expected);
 static void test_short(void);
 static void test_caller_threads(void);
 static void test_caller_stream(const struct media_threads *threads, uint8_t *stream, size_t *size);
@@ -219,6 +308,40 @@ main(
 		order = strcmp(argv[1], "--threads");
 		if (order == 0) {
 			status = test_threads();
+			return status;
+		}
+	}
+
+	/* The bit rate control alone. */
+	if (argc == 2) {
+		order = strcmp(argv[1], "--rate");
+		if (order == 0) {
+			status = test_rate();
+			return status;
+		}
+	}
+
+	/* The pattern the rates do not hold, and the stop after it. */
+	if (argc == 3) {
+		order = strcmp(argv[1], "--recover");
+		if (order == 0) {
+			status = test_recover((unsigned)atoi(argv[2]));
+			return status;
+		}
+	}
+
+	/* The pictures under VBR, or their check. */
+	if (argc == 4) {
+		order = strcmp(argv[1], "--rated");
+		if (order == 0) {
+			status = test_rated(argv[2], (unsigned)atoi(argv[3]));
+			return status;
+		}
+	}
+	if (argc == 3) {
+		order = strcmp(argv[1], "--rated-check");
+		if (order == 0) {
+			status = test_rated_check(argv[2]);
 			return status;
 		}
 	}
@@ -1455,6 +1578,640 @@ test_threads(
 	return 0;
 }
 
+/*
+ * The bit rate control with 4 Mbit/s on average and 8 Mbit/s at most, on 3600
+ * macroblocks: each budget, quantizer and guess is worked out here.
+ */
+static int
+test_rate(
+	void)
+{
+	struct h264enc_rate rate;
+	uint64_t budget;
+	uint64_t spare;
+	uint32_t qp;
+
+	/*
+	 * The first picture is a key one, budget B / 10 = 400000 bits: 3600
+	 * macroblocks of 400 bits are 1440000 at quantizer 26, and fit at 38,
+	 * a quarter (at 37 they are 404000).
+	 */
+	h264enc_rate_init(&rate, 4000000U, 8000000U);
+	qp = h264enc_rate_picture(&rate, 0, 0U, 3600U, 1, &budget);
+	test_value("first budget", (long long)budget, 400000);
+	test_value("first quantizer", qp, 38);
+
+	/* It took 400000 bits at 38: a macroblock at 26 is 400000 / 3600 * 4 = 444.4, and the guess 413.3. */
+	h264enc_rate_done(&rate, 400000U, 3600U, (uint64_t)38U * 3600U);
+	test_value("debt", (long long)rate.debt, 400000);
+	test_value("guess", (long long)(rate.scale * 10.0), 4133);
+
+	/* A thirtieth of a second gives back 133332, so the budget is 400000 - 266668; the quantizer comes down by 2. */
+	qp = h264enc_rate_picture(&rate, 33333, 100U, 3600U, 0, &budget);
+	test_value("second budget", (long long)budget, 133332);
+	test_value("second quantizer", qp, 36);
+
+	/* What 100 changed macroblocks at 36 leave of it, in macroblocks of 413.3 bits at 26: (133332 - 13019) / 413.3. */
+	spare = h264enc_rate_spare(&rate, 100U, budget);
+	test_value("spare", (long long)spare, 291);
+	test_value("spare without changes", (long long)h264enc_rate_spare(&rate, 0U, budget), 322);
+	test_value("no spare", (long long)h264enc_rate_spare(&rate, 100000U, budget), 0);
+
+	/* A picture that wrote fewer than 16 macroblocks changes the debt and not the guess. */
+	h264enc_rate_done(&rate, 10000U, 15U, 15U * 36U);
+	test_value("guess after few", (long long)(rate.scale * 10.0), 4133);
+
+	/* A quiet minute, of which 10 s count: the debt goes down to minus half a second, and the budget to a quarter of M. */
+	qp = h264enc_rate_picture(&rate, 60000000, 0U, 3600U, 0, &budget);
+	test_value("debt after quiet", (long long)rate.debt, -2000000);
+	test_value("budget after quiet", (long long)budget, 2000000);
+	test_value("quantizer after quiet", qp, 34);
+
+	/* 10 Mbit on one picture: the next budget is B / 200, and nothing fits, so the quantizer is the coarsest. */
+	h264enc_rate_done(&rate, 12000000U, 3600U, (uint64_t)34U * 3600U);
+	qp = h264enc_rate_picture(&rate, 60033333, 3600U, 3600U, 0, &budget);
+	test_value("floor budget", (long long)budget, 20000);
+	test_value("coarsest quantizer", qp, 51);
+	test_value("debt at most a second", (long long)rate.debt, 4000000);
+
+	/* Half the rates take effect at the next picture: after a quiet time, half of B is 1000000 and M / 4 1000000. */
+	h264enc_rate_set(&rate, 2000000U, 4000000U);
+	h264enc_rate_picture(&rate, 80000000, 0U, 3600U, 0, &budget);
+	test_value("budget at half the rate", (long long)budget, 1000000);
+
+	/* CBR saves no more than a tenth of a second: a budget of B / 10 + B / 10. */
+	h264enc_rate_init(&rate, 4000000U, 4000000U);
+	h264enc_rate_picture(&rate, 0, 0U, 3600U, 1, &budget);
+	h264enc_rate_done(&rate, 0U, 0U, 0U);
+	h264enc_rate_picture(&rate, 10000000, 0U, 3600U, 0, &budget);
+	test_value("CBR's budget after quiet", (long long)budget, 800000);
+
+	/*
+	 * The level: 4.1 while a frame has at most 8192 macroblocks and a second
+	 * 245760, then 4.2 (8704, 522240), 5.0 (22080, 589824), 5.1 (36864,
+	 * 983040) and 5.2 (36864, 2073600); the one configured when there is one.
+	 */
+	test_level(1280U, 720U, 30U, 0U, 41U);
+	test_level(1920U, 1080U, 60U, 0U, 42U);
+	test_level(2560U, 1440U, 30U, 0U, 50U);
+	test_level(3840U, 2160U, 30U, 0U, 51U);
+	test_level(3840U, 2160U, 60U, 0U, 52U);
+	test_level(3840U, 2160U, 300U, 0U, 52U);
+	test_level(1280U, 720U, 30U, 31U, 31U);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: the control answers as worked out. */
+	return 0;
+}
+
+/* Checks the level_idc of the SPS of a stream of a size and frame rate, with the level configured (0: none). */
+static void
+test_level(
+	uint32_t width,
+	uint32_t height,
+	uint32_t rate,
+	unsigned level,
+	unsigned expected)
+{
+	struct media_encoder_config config;
+	const uint8_t *sets;
+	void *state;
+	size_t size;
+	int error;
+
+	/* The back end's encoder of the stream. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = width;
+	config.height = height;
+	config.rate_num = rate;
+	config.rate_den = 1U;
+	config.level = level;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.thread_count = 1U;
+	error = media_h264sw_encoder_ops.open(&config, &state);
+	if (error != 0) {
+		printf("level %ux%u: open error %d\n", width, height, error);
+		exit(2);
+	}
+
+	/* level_idc follows the start code, the NAL header, profile_idc and the constraint flags. */
+	error = media_h264sw_encoder_ops.parameter_sets(state, &sets, &size);
+	if (error != 0 || size < 8U) {
+		printf("level %ux%u: no parameter sets\n", width, height);
+		test_failures++;
+	} else if (sets[7] != expected) {
+		printf("level %ux%u@%u: %u, not %u\n", width, height, rate, sets[7], expected);
+		test_failures++;
+	}
+
+	/* The encoder goes. */
+	media_h264sw_encoder_ops.close(state);
+}
+
+/*
+ * A window over a page of text that scrolls: white paper, with lines of
+ * letters 14 rows high every 32, from column 160 to right, and grey chroma.
+ */
+static void
+test_window(
+	uint8_t *luma,
+	uint8_t *chroma,
+	unsigned scroll,
+	unsigned right)
+{
+	unsigned x;
+	unsigned y;
+	unsigned row;
+
+	/* The paper, and the letters of each line. */
+	for (y = 0U; y < TEST_RATED_HEIGHT; y++) {
+		row = y + scroll;
+		for (x = 0U; x < TEST_RATED_WIDTH; x++) {
+			luma[y * TEST_RATED_WIDTH + x] = 235U;
+			if (x >= 160U && x < right && row % 32U < 14U)
+				luma[y * TEST_RATED_WIDTH + x] = test_text_pixel(x, row / 32U * 20U + row % 32U);
+		}
+	}
+	memset(chroma, 128, (size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT / 2U);
+}
+
+/*
+ * The picture number frame of the stream under VBR: the page scrolling by 8
+ * rows a picture, the page stopped where it was, the moving pattern in a box
+ * over it, the page scrolling again a second apart, and a narrower page at
+ * the halved rates.
+ */
+static void
+test_rated_picture(
+	uint8_t *luma,
+	uint8_t *chroma,
+	unsigned frame)
+{
+	unsigned stopped;
+	unsigned halved;
+	unsigned x;
+	unsigned y;
+
+	/* The page scrolls, then stops. */
+	stopped = (TEST_RATED_SCROLL - 1U) * 8U;
+	if (frame < TEST_RATED_SCROLL) {
+		test_window(luma, chroma, frame * 8U, TEST_RATED_TEXT);
+		return;
+	}
+	if (frame < TEST_RATED_SCROLL + TEST_RATED_STILL) {
+		test_window(luma, chroma, stopped, TEST_RATED_TEXT);
+		return;
+	}
+
+	/* The moving pattern, its luma, in a box over the stopped page. */
+	if (frame < TEST_RATED_SCROLL + TEST_RATED_STILL + TEST_RATED_PATTERN) {
+		test_window(luma, chroma, stopped, TEST_RATED_TEXT);
+		for (y = TEST_RATED_BOX_TOP; y < TEST_RATED_BOX_TOP + TEST_RATED_BOX_HEIGHT; y++) {
+			for (x = TEST_RATED_BOX_LEFT; x < TEST_RATED_BOX_LEFT + TEST_RATED_BOX_WIDTH; x++)
+				luma[y * TEST_RATED_WIDTH + x] = (uint8_t)(16U + ((x * 3U + frame * 5U) ^ (y * 2U + frame * 3U)) % 200U);
+		}
+		return;
+	}
+
+	/* The page again, from where it is, narrower once the rates are halved. */
+	halved = TEST_RATED_FRAMES - TEST_RATED_HALVED;
+	if (frame < halved) {
+		test_window(luma, chroma, frame * 8U, TEST_RATED_TEXT);
+		return;
+	}
+	test_window(luma, chroma, frame * 8U, TEST_RATED_NARROW);
+}
+
+/*
+ * Opens the back end's encoder of the streams under VBR, with threads threads:
+ * the rated size and rates, BT.709 in limited range.
+ */
+static void *
+test_rated_open(
+	unsigned threads)
+{
+	struct media_encoder_config config;
+	void *state;
+	int error;
+
+	/* The stream. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = TEST_RATED_WIDTH;
+	config.height = TEST_RATED_HEIGHT;
+	config.rate_num = 30U;
+	config.rate_den = 1U;
+	config.rate_control = MEDIA_ENCODER_RATE_VBR;
+	config.bitrate = TEST_RATED_BITRATE;
+	config.max_bitrate = TEST_RATED_PEAK;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.colour_description = 1;
+	config.primaries = 1U;
+	config.transfer = 1U;
+	config.matrix = 1U;
+	config.thread_count = threads;
+	error = media_h264sw_encoder_ops.open(&config, &state);
+	if (error != 0) {
+		printf("rated: open error %d\n", error);
+		exit(2);
+	}
+
+	/* Succeeded: the encoder. */
+	return state;
+}
+
+/*
+ * Encodes ten seconds of a moving pattern over the whole picture, which takes
+ * more than the rates hold, then the pattern stopped where it was, and checks
+ * that every macroblock is soon written at quantizer 26 or finer.
+ */
+static int
+test_recover(
+	unsigned threads)
+{
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	const struct h264sw_enc *encoder;
+	uint8_t *luma;
+	uint8_t *chroma;
+	void *state;
+	size_t index;
+	size_t macroblocks;
+	uint64_t bits;
+	int64_t time_us;
+	uint32_t coarse;
+	unsigned settled;
+	unsigned still;
+	unsigned frame;
+	int error;
+
+	/* The pictures and the encoder. */
+	luma = malloc((size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT);
+	chroma = malloc((size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT / 2U);
+	if (luma == NULL || chroma == NULL)
+		exit(2);
+	state = test_rated_open(threads);
+	encoder = state;
+	macroblocks = (size_t)encoder->mb_w * encoder->mb_h;
+
+	/* The moving pattern, then its last picture again and again. */
+	bits = 0U;
+	settled = 0U;
+	time_us = 0;
+	for (frame = 0U; frame < TEST_RECOVER_PATTERN + TEST_RECOVER_STILL; frame++) {
+		time_us += TEST_RATED_PERIOD;
+		if (frame < TEST_RECOVER_PATTERN)
+			test_picture(luma, chroma, TEST_RATED_WIDTH, TEST_RATED_HEIGHT, TEST_PATTERN, frame);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.plane[1] = chroma;
+		picture.stride[0] = TEST_RATED_WIDTH;
+		picture.stride[1] = TEST_RATED_WIDTH;
+		error = media_h264sw_encoder_ops.send(state, &picture, time_us, 0U);
+		if (error == 0)
+			error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+		if (error != 0) {
+			printf("recover picture %u: error %d\n", frame, error);
+			test_failures++;
+			break;
+		}
+		if (frame < TEST_RECOVER_PATTERN) {
+			bits += (uint64_t)packet.size * 8U;
+			continue;
+		}
+
+		/* How many macroblocks are still coarse. */
+		coarse = 0U;
+		for (index = 0U; index < macroblocks; index++) {
+			if (encoder->coded_qp[index] > TEST_RATED_FINE)
+				coarse++;
+		}
+		still = frame - TEST_RECOVER_PATTERN + 1U;
+		if (coarse == 0U && settled == 0U)
+			settled = still;
+		if (still % 5U == 0U || still == 1U)
+			printf("recover still picture %u: quantizer %u, %u coarse macroblocks, %zu bytes\n", still, encoder->qp,
+			       coarse, packet.size);
+	}
+
+	/* The pattern must have taken more than the ten seconds' limit, or the check says nothing. */
+	printf("recover: the pattern took %llu bits in ten seconds, every macroblock fine from still picture %u\n",
+	       (unsigned long long)bits, settled);
+	if (bits <= (uint64_t)TEST_RATED_BITRATE * 11U) {
+		printf("recover: the pattern fits the rates\n");
+		test_failures++;
+	}
+	if (settled == 0U) {
+		printf("recover: macroblocks coarser than %u after %u pictures\n", TEST_RATED_FINE, TEST_RECOVER_STILL);
+		test_failures++;
+	}
+
+	/* The encoder and the pictures go. */
+	media_h264sw_encoder_ops.close(state);
+	free(luma);
+	free(chroma);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: the quality came back. */
+	return 0;
+}
+
+/* Encodes the pictures under VBR into rated.h264 and checks their bits and quantizers. */
+static int
+test_rated(
+	const char *directory,
+	unsigned threads)
+{
+	static size_t bytes[TEST_RATED_FRAMES];
+	static int64_t times[TEST_RATED_FRAMES];
+	static uint32_t quantizers[TEST_RATED_FRAMES];
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	const struct h264sw_enc *encoder;
+	const uint8_t *sets;
+	char path[1024];
+	uint8_t *luma;
+	uint8_t *chroma;
+	FILE *stream;
+	void *state;
+	size_t size;
+	size_t index;
+	size_t macroblocks;
+	int64_t time_us;
+	uint32_t coarse;
+	unsigned halved;
+	unsigned settled;
+	unsigned still;
+	unsigned frame;
+	int error;
+
+	/* The pictures and the stream's file. */
+	luma = malloc((size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT);
+	chroma = malloc((size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT / 2U);
+	if (luma == NULL || chroma == NULL)
+		exit(2);
+	snprintf(path, sizeof(path), "%s/rated.h264", directory);
+	stream = fopen(path, "wb");
+	if (stream == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* The back end's encoder, so that its quantizers can be read. */
+	state = test_rated_open(threads);
+	encoder = state;
+	error = media_h264sw_encoder_ops.parameter_sets(state, &sets, &size);
+	if (error != 0) {
+		printf("rated: parameter sets error %d\n", error);
+		exit(2);
+	}
+	fwrite(sets, 1, size, stream);
+
+	/* Each picture at its time, the rates halved before the last part. */
+	macroblocks = (size_t)encoder->mb_w * encoder->mb_h;
+	halved = TEST_RATED_FRAMES - TEST_RATED_HALVED;
+	settled = 0U;
+	time_us = 0;
+	for (frame = 0U; frame < TEST_RATED_FRAMES; frame++) {
+		if (frame == halved) {
+			error = media_h264sw_encoder_ops.set_rate(state, TEST_RATED_BITRATE / 2U, TEST_RATED_PEAK / 2U);
+			if (error != 0) {
+				printf("rated: set_rate error %d\n", error);
+				test_failures++;
+			}
+		}
+		if (frame >= halved - TEST_RATED_SLOW && frame < halved)
+			time_us += 1000000;
+		else
+			time_us += TEST_RATED_PERIOD;
+		test_rated_picture(luma, chroma, frame);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.plane[1] = chroma;
+		picture.stride[0] = TEST_RATED_WIDTH;
+		picture.stride[1] = TEST_RATED_WIDTH;
+		error = media_h264sw_encoder_ops.send(state, &picture, time_us, 0U);
+		if (error == 0)
+			error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+		if (error != 0) {
+			printf("rated picture %u: error %d\n", frame, error);
+			test_failures++;
+			break;
+		}
+		fwrite(packet.data, 1, packet.size, stream);
+		bytes[frame] = packet.size;
+		times[frame] = time_us;
+		quantizers[frame] = encoder->qp;
+
+		/* While the page is stopped, the first picture after which every macroblock is fine. */
+		if (frame < TEST_RATED_SCROLL || frame >= TEST_RATED_SCROLL + TEST_RATED_STILL)
+			continue;
+		coarse = 0U;
+		for (index = 0U; index < macroblocks; index++) {
+			if (encoder->coded_qp[index] > TEST_RATED_FINE)
+				coarse++;
+		}
+		still = frame - TEST_RATED_SCROLL + 1U;
+		if (coarse == 0U && settled == 0U)
+			settled = still;
+		if (still <= TEST_RATED_SETTLED || still % 10U == 0U)
+			printf("rated still picture %u: quantizer %u, %u coarse macroblocks, %zu bytes\n", still, encoder->qp,
+			       coarse, packet.size);
+		if (still >= TEST_RATED_SETTLED && coarse != 0U) {
+			printf("rated still picture %u: %u macroblocks coarser than %u\n", still, coarse, TEST_RATED_FINE);
+			test_failures++;
+		}
+	}
+	if (settled != 0U)
+		printf("rated: every macroblock is fine from still picture %u\n", settled);
+
+	/* The bits of each second and of every ten. */
+	if (frame == TEST_RATED_FRAMES)
+		test_seconds(bytes, times, quantizers, halved);
+
+	/* The encoder, the file and the pictures go. */
+	media_h264sw_encoder_ops.close(state);
+	fclose(stream);
+	free(luma);
+	free(chroma);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: the rates are kept. */
+	return 0;
+}
+
+/*
+ * Checks every second (at most 1.3 times the peak, the first picture, a key
+ * one, left out) and every ten seconds (at most 1.1 times the average) of the stream, both
+ * before the rates are halved and from two seconds after, and prints the bits
+ * and the mean quantizer of each second.
+ */
+static void
+test_seconds(
+	const size_t *bytes,
+	const int64_t *times,
+	const uint32_t *quantizers,
+	unsigned halved)
+{
+	uint64_t bits;
+	uint64_t peak;
+	uint64_t average;
+	uint64_t most_second[2];
+	uint64_t most_ten[2];
+	uint64_t quantizer;
+	int64_t span;
+	int64_t change;
+	int64_t end;
+	int64_t second;
+	unsigned first;
+	unsigned frame;
+	unsigned count;
+	unsigned part;
+
+	/* The most bits of a second and of ten that start in each part, the windows of the first part ending in it. */
+	change = times[halved];
+	memset(most_second, 0, sizeof(most_second));
+	memset(most_ten, 0, sizeof(most_ten));
+	for (first = 0U; first < TEST_RATED_FRAMES; first++) {
+		part = 0U;
+		if (first >= halved)
+			part = 1U;
+		if (part == 1U && times[first] < change + TEST_RATED_HALVED_LATE)
+			continue;
+		for (span = 1000000; span <= 10000000; span *= 10) {
+			end = times[first] + span;
+			if (end > times[TEST_RATED_FRAMES - 1U] + TEST_RATED_PERIOD)
+				continue;
+			if (part == 0U && end > change)
+				continue;
+			bits = 0U;
+			for (frame = first; frame < TEST_RATED_FRAMES && times[frame] < end; frame++) {
+				if (frame != 0U)
+					bits += (uint64_t)bytes[frame] * 8U;
+			}
+			if (span == 1000000 && bits > most_second[part])
+				most_second[part] = bits;
+			if (span == 10000000 && bits > most_ten[part])
+				most_ten[part] = bits;
+		}
+	}
+
+	/* Against the rates of each part. */
+	for (part = 0U; part < 2U; part++) {
+		peak = TEST_RATED_PEAK;
+		average = TEST_RATED_BITRATE;
+		if (part == 1U) {
+			peak /= 2U;
+			average /= 2U;
+		}
+		printf("rated %s: at most %llu bits in a second (limit %llu), %llu in ten (limit %llu)\n",
+		       part == 0U ? "before halving" : "after halving", (unsigned long long)most_second[part],
+		       (unsigned long long)(peak * 13U / 10U), (unsigned long long)most_ten[part],
+		       (unsigned long long)(average * 11U));
+		if (most_second[part] > peak * 13U / 10U || most_ten[part] > average * 11U) {
+			printf("rated: the rates are not kept\n");
+			test_failures++;
+		}
+		if (most_ten[part] == 0U) {
+			printf("rated: no ten seconds to check\n");
+			test_failures++;
+		}
+	}
+
+	/* Each second's bits and mean quantizer. */
+	frame = 0U;
+	for (second = 0; frame < TEST_RATED_FRAMES; second++) {
+		bits = 0U;
+		quantizer = 0U;
+		count = 0U;
+		for (; frame < TEST_RATED_FRAMES && times[frame] < (second + 1) * 1000000; frame++) {
+			bits += (uint64_t)bytes[frame] * 8U;
+			quantizer += quantizers[frame];
+			count++;
+		}
+		if (count == 0U)
+			continue;
+		printf("rated second %2lld: %8llu bit/s, %2u pictures, mean quantizer %.1f\n", (long long)second,
+		       (unsigned long long)bits, count, (double)quantizer / count);
+	}
+}
+
+/* Compares the stopped page as decoded with the one sent. */
+static int
+test_rated_check(
+	const char *directory)
+{
+	char path[1024];
+	uint8_t *sent;
+	uint8_t *chroma;
+	uint8_t *decoded;
+	FILE *file;
+	size_t size;
+	size_t got;
+	double psnr;
+
+	/* The page as it was sent, and as decoded. */
+	size = (size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT;
+	sent = malloc(size);
+	chroma = malloc(size / 2U);
+	decoded = malloc(size);
+	if (sent == NULL || chroma == NULL || decoded == NULL)
+		exit(2);
+	test_rated_picture(sent, chroma, TEST_RATED_SCROLL + TEST_RATED_STILL - 1U);
+	snprintf(path, sizeof(path), "%s/still.dec.yuv", directory);
+	file = fopen(path, "rb");
+	if (file == NULL) {
+		perror(path);
+		exit(2);
+	}
+	got = fread(decoded, 1, size, file);
+	fclose(file);
+
+	/* Its luma, the first plane of the picture. */
+	psnr = 0.0;
+	if (got == size)
+		psnr = test_psnr(sent, decoded, size);
+	printf("rated: the stopped page's luma PSNR %.2f dB\n", psnr);
+	free(sent);
+	free(chroma);
+	free(decoded);
+	if (psnr < TEST_RATED_PSNR)
+		return 1;
+
+	/* Succeeded: the stopped page is clear. */
+	return 0;
+}
+
+/* Fails and reports a value that is not the one expected. */
+static void
+test_value(
+	const char *label,
+	long long got,
+	long long expected)
+{
+	/* Anything else is a failure. */
+	if (got != expected) {
+		printf("%s: %lld, not %lld\n", label, got, expected);
+		test_failures++;
+	}
+}
+
 /* A picture 32 samples high has rows for one band only, whatever threads are asked. */
 static void
 test_short(
@@ -1585,6 +2342,7 @@ test_caller_stream(
 	static uint8_t chroma[TEST_THREADS_WIDTH * TEST_THREADS_HEIGHT / 2U];
 	void *state;
 	unsigned frame;
+	unsigned page;
 	int error;
 
 	/* The encoder with four threads. */
@@ -1605,7 +2363,10 @@ test_caller_stream(
 	/* Each picture's access unit after the others. */
 	*size = 0U;
 	for (frame = 0; frame < TEST_THREADS_FRAMES; frame++) {
-		test_picture(luma, chroma, TEST_THREADS_WIDTH, TEST_THREADS_HEIGHT, TEST_SCROLL, frame);
+		page = frame;
+		if (frame == TEST_THREADS_STILL)
+			page = frame - 1U;
+		test_picture(luma, chroma, TEST_THREADS_WIDTH, TEST_THREADS_HEIGHT, TEST_SCROLL, page);
 		memset(&picture, 0, sizeof(picture));
 		picture.plane[0] = luma;
 		picture.plane[1] = chroma;

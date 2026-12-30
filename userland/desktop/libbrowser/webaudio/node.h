@@ -76,6 +76,7 @@ struct webaudio_node {
 	enum webaudio_count_mode count_mode;
 	enum webaudio_interpretation interpretation;
 	int held;
+	uint32_t tag;			/* the owner's number for it; the graph never reads it */
 	int running;			/* a source that sounds: it is kept, and computed even when nothing hears it */
 	uint32_t incoming;		/* connections to it */
 	uint32_t mark;			/* the walk's state */

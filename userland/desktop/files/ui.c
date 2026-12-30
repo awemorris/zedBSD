@@ -267,6 +267,9 @@ fm_app_release(
 	fm_peek_release(&app->peek);
 	fm_info_release(&app->info);
 
+	/* The folders still to be counted. */
+	fm_count_forget(app);
+
 	/* Each tab's readings and listing, then the tab. */
 	for (index = 0; index < app->tab_count; index++) {
 		fm_ui_unread(app->tabs[index]);
@@ -416,6 +419,11 @@ fm_ui_tick(
 
 	/* The check of the shown tab that finished. */
 	ui_check_take(app);
+
+	/* The item counts of its folders, asked by the drawing, move on. */
+	made = fm_count_tick(app);
+	if (made != 0)
+		app->dirty = 1;
 
 	/* The words about a folder slow to be listed appear at their times. */
 	stage = ui_waiting_stage(app);
@@ -863,10 +871,20 @@ fm_ui_wait(
 			return 0;
 	}
 
+	/* Item counts that finished wait to be taken, and folders asked about to be counted: no sleep. */
+	if (tab->counting != NULL) {
+		done = fm_work_wait(tab->counting, 0U);
+		if (done != 0)
+			return 0;
+	} else if (app->count_wanted_count != 0U) {
+		return 0;
+	}
+
 	/*
 	 * A thumbnail asked for that a free maker can take: no sleep.  With
-	 * every maker at work the children are looked at below, every little
-	 * while, until one ends and takes the next.
+	 * every maker at work, a job looking at a file wakes the loop when it
+	 * ends, and the children are looked at below, every little while, until
+	 * one ends and takes the next.
 	 */
 	free_maker = fm_thumb_maker_free();
 	if (app->thumb_wanted[0][0] != '\0' && free_maker != 0)
@@ -1196,6 +1214,8 @@ fm_ui_unread(
 	tab->reading = NULL;
 	fm_work_drop(tab->check);
 	tab->check = NULL;
+	fm_work_drop(tab->counting);
+	tab->counting = NULL;
 
 	/* Nothing is read, listed or waiting to open, and no item has the cursor. */
 	tab->reading_again = 0;
