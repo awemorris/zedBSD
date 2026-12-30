@@ -45,6 +45,7 @@
 #include "base/thread.h"
 #include "bind/internal.h"
 #include "canvas/canvas-log.h"
+#include "gpu/share.h"
 #include "net/net.h"
 #include "page/find.h"
 #include "page/find-text.h"
@@ -8552,6 +8553,9 @@ browser_offscreen_target(
 	gpu->physical = offscreen->offscreen.physical;
 	gpu->device = offscreen->offscreen.device;
 	gpu->queue_family = offscreen->offscreen.family;
+	gpu->flags = 0U;
+	if (offscreen->offscreen.shared_images)
+		gpu->flags |= BROWSER_GPU_SHARED_IMAGES;
 
 	/* The image, left as the copy that reads it back needs. */
 	target->image = offscreen->offscreen.image;
@@ -14417,6 +14421,7 @@ view_gpu_ready(
 	const struct browser_target *target)
 {
 	VkResult result;
+	int usable;
 	int error;
 
 	/* Without the caller's GPU there is nothing to draw with. */
@@ -14449,6 +14454,12 @@ view_gpu_ready(
 		error = view_gpu_failed(view, view->gpu.operation, result);
 		paint_gpu_close(&view->gpu);
 		return error;
+	}
+
+	/* A device made with the extensions of shared images reads them, where their format can be imported. */
+	if ((view->device.flags & BROWSER_GPU_SHARED_IMAGES) != 0U) {
+		usable = gpu_share_usable(view->device.instance, view->device.physical);
+		view->gpu.shared_images = usable;
 	}
 
 	/* Succeeded: the renderer draws this kind of target. */

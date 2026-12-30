@@ -99,6 +99,9 @@
 #define CHILD_USE_TEST		1
 #define CHILD_USE_FORGET	2
 
+/* The bytes of the mark of this boot: 32 digits and the end. */
+#define CHILD_BOOT_SIZE		33U
+
 /* Why the child ends. */
 #define CHILD_GOES_ON		0
 #define CHILD_END_DISCONNECT	1	/* the parent asked for it: a result is due */
@@ -141,6 +144,7 @@ struct child_state {
 	char home[PATH_MAX];
 	char directory[PATH_MAX];	/* ~/.local/share/keiland/remote/<id> */
 	char place[PATH_MAX];		/* ~/Servers/<name> while it is mounted */
+	char boot[CHILD_BOOT_SIZE];	/* the mark of this start of the machine, of a serving child */
 	const struct rf_backend *backend;
 	struct rf_target target;
 	struct rf_server *server;
@@ -192,6 +196,7 @@ static int child_prepare(struct child_state *state, int descriptor);
 static void child_release(struct child_state *state);
 static int child_start(struct child_state *state);
 static int child_read_start(struct child_state *state, const char *json, size_t length);
+static int child_boot_fine(const char *boot);
 static int child_serve(struct child_state *state);
 static int child_make_folders(struct child_state *state);
 static int child_take_lock(struct child_state *state);
@@ -469,6 +474,7 @@ child_read_start(
 	struct mj_value *body;
 	struct mj_value *server;
 	const char *use;
+	const char *boot;
 	int written;
 	int different;
 	int fine;
@@ -501,7 +507,19 @@ child_read_start(
 	(void)ol_json_boolean(body, "answers", &state->answers);
 	(void)ol_json_boolean(body, "forget_folder", &state->forget_folder);
 	(void)ol_json_boolean(body, "forget_secret", &state->forget_secret);
+
+	/* A serving child keeps copies, which the mark of this boot tells apart from an earlier one's. */
+	fine = 1;
+	if (state->use == CHILD_USE_SERVE) {
+		boot = ol_json_text(body, "boot");
+		fine = child_boot_fine(boot);
+		if (fine != 0)
+			(void)snprintf(state->boot, sizeof(state->boot), "%s", boot);
+	}
+
 	mj_free(body);
+	if (fine == 0)
+		return 78;
 
 	/* A registration's own directory is named by its id, which must be one. */
 	if (state->use != CHILD_USE_TEST) {
@@ -524,6 +542,34 @@ child_read_start(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Tells whether a text is a mark of a boot: 32 digits of 0-9 and a-f. */
+static int
+child_boot_fine(
+	const char *boot)
+{
+	size_t index;
+
+	/* A missing one is not. */
+	if (boot == NULL)
+		return 0;
+
+	/* One digit at a time. */
+	for (index = 0; index < CHILD_BOOT_SIZE - 1U; index++) {
+		if (boot[index] >= '0' && boot[index] <= '9')
+			continue;
+		if (boot[index] >= 'a' && boot[index] <= 'f')
+			continue;
+		return 0;
+	}
+
+	/* Nothing may follow the thirty-second. */
+	if (boot[index] != '\0')
+		return 0;
+
+	/* Succeeded: the mark is fine. */
+	return 1;
 }
 
 /* Serves one registration until there is a reason to end.  The value is the exit status. */
@@ -897,6 +943,7 @@ child_make_mount(
 	struct rf_mount_options options;
 	struct rf_mount *mount;
 	char lists[PATH_MAX];
+	char cache[PATH_MAX];
 	const char *word;
 	int written;
 	int error;
@@ -909,6 +956,13 @@ child_make_mount(
 			error = ENAMETOOLONG;
 	}
 
+	/* The copies of the files read, beside the lists. */
+	if (error == 0) {
+		written = snprintf(cache, sizeof(cache), "%s/cache", state->directory);
+		if (written < 0 || (size_t)written >= sizeof(cache))
+			error = ENAMETOOLONG;
+	}
+
 	/* The mount itself. */
 	mount = NULL;
 	if (error == 0) {
@@ -918,6 +972,8 @@ child_make_mount(
 		options.host = state->entry.place.host;
 		options.directory = state->place;
 		options.lists = lists;
+		options.cache = cache;
+		options.boot = state->boot;
 		options.wait_seconds = CHILD_MOUNT_SECONDS;
 		options.gone = child_gone;
 		options.context = state;

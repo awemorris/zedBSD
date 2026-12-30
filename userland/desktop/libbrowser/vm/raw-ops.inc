@@ -16,19 +16,36 @@
  * of the first word, and every other token is a whole word: two register
  * halves (the low one first) or one number.
  *
- *	d	a register the instruction writes (never a reference register)
- *	r	a register the instruction reads
+ *	d	a number register the instruction writes
+ *	r	a number register the instruction reads
+ *	e	a reference register the instruction writes
+ *	s	a reference register the instruction reads
  *	-	an unused half or field, which is zero
  *	I	an immediate
  *	J	a branch target: the difference from the instruction's start
- *	G	the number of a global
+ *	G	the number of a global of numbers
+ *	H	the number of a global of references
  *	F	the number of a function
+ *	T	the number of a table
+ *	L	the number of an element segment
+ *	D	the number of a data segment
  *	C	the check is the operation's own
  *
- * An i32 value is in the low 32 bits of a register, with the high ones zero.
+ * The number registers are the first raw_numbers of a frame, the reference
+ * registers the others (struct vm_code); the check lets no operation read or
+ * write a register of the other kind.  An i32 value is in the low 32 bits of
+ * a register, with the high ones zero.
+ *
+ * The operations from MEMORY_GROW on (VM_RAW_HOST_FIRST) are the host's: the
+ * loop hands them to the host of the instance.
  */
 
-/* Control: ENTER zeroes the count registers from a, BR_TABLE's targets are count + 1 (the last for every other index), RETURN's results are the count registers from a. */
+/*
+ * Control: ENTER zeroes the count number registers from a, BR_TABLE's targets
+ * are count + 1 (the last for every other index).  RETURN's results, as many
+ * as its unit's shape says, are the number registers from a and the reference
+ * registers from the low half of the second word (the high half is zero).
+ */
 VM_RAW_OPERATION(ENTER, 2, "C")
 VM_RAW_OPERATION(JUMP, 2, "- J")
 VM_RAW_OPERATION(BR_IF, 2, "r J")
@@ -38,13 +55,15 @@ VM_RAW_OPERATION(RETURN, 2, "C")
 VM_RAW_OPERATION(UNREACHABLE, 1, "-")
 
 /*
- * Calls.  CALL: a is the first register of the arguments and of the results,
- * the second word is the number of arguments and of results, the third the
- * function, the fourth zero.  COLD: the second word is the whole length, the
- * rest is the host's.
+ * Calls, of a function of the instance's.  CALL takes and gives numbers only:
+ * a is the first register of the arguments and of the results, the second
+ * word the number of each (arguments, then results), the third the function.
+ * CALL_WIDE has references too: a and the second word as CALL's, the third
+ * the number of reference arguments and results, the fourth the first register
+ * of those (the high half zero), the fifth the function.
  */
-VM_RAW_OPERATION(CALL, 4, "C")
-VM_RAW_OPERATION(COLD, 0, "C")
+VM_RAW_OPERATION(CALL, 3, "C")
+VM_RAW_OPERATION(CALL_WIDE, 5, "C")
 
 /* Values.  SELECT takes the first of its two registers when the third is not zero, the second when it is. */
 VM_RAW_OPERATION(MOVE, 2, "d r-")
@@ -148,3 +167,13 @@ VM_RAW_OPERATION(STORE16, 3, "- rr I")
 VM_RAW_OPERATION(STORE32, 3, "- rr I")
 VM_RAW_OPERATION(STORE64, 3, "- rr I")
 VM_RAW_OPERATION(MEMORY_SIZE, 1, "d")
+
+/*
+ * The host's: MEMORY_GROW grows the memory by the pages in r and gives the old
+ * size in pages, or -1, in a.  CALL_HOST calls the host's function of the
+ * number in the second word with the unit's own arguments (numbers from
+ * register 0, references from raw_numbers) and puts the results in the same
+ * places; a is zero.
+ */
+VM_RAW_OPERATION(MEMORY_GROW, 2, "d r-")
+VM_RAW_OPERATION(CALL_HOST, 2, "C")

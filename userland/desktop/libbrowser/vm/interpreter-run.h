@@ -24,6 +24,7 @@
 
 #include "vm/bytecode.h"
 #include "vm/jit/abi.h"
+#include "vm/raw.h"
 #include "vm/vm.h"
 
 #include <stddef.h>
@@ -127,8 +128,7 @@ _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATE
  * new.target, until the frame does, or what a resumption brings.
  *
  * A run that C entered in WebAssembly (vm_raw_call) has where its entry
- * frame's results go, raw numbers, and how many there are (NULL and zero for
- * a run of JavaScript).
+ * frame's results go (vm/raw.h; NULL arrays for a run of JavaScript).
  */
 #define INTERPRETER_SLOTS	3U
 struct interpreter {
@@ -143,8 +143,7 @@ struct interpreter {
 	int suspended;
 	struct interpreter *outer;
 	struct interpreter *heap_outer;
-	uint64_t *raw_results;
-	uint32_t raw_result_count;
+	struct vm_raw_values raw_results;
 };
 
 /* The values of a run are one run of slots, which one pin stands for. */
@@ -169,6 +168,12 @@ int vm_jit_op(uint32_t opcode, vm_jit_function *function, uint32_t *operands);
  */
 #define VM_JIT_OP_NOTED_COUNT	20U
 int vm_jit_op_noted(uint32_t rank, uint32_t *opcode, vm_jit_function *function);
+
+/*
+ * Pushes the frame of a function of WebAssembly's whose code is compiled and
+ * whose shape the caller compared (raw.c).
+ */
+int vm_raw_push(struct interpreter *run, vm_value callee, uint32_t caller, uint32_t return_pc, const uint64_t *numbers, const vm_value *references);
 
 /*
  * Writes the header of a frame being pushed, which the interpreter's push and

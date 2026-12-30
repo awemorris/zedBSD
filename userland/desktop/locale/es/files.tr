@@ -74,6 +74,8 @@ msg	Free Up Space on This Computer	Liberar espacio en este equipo
 msg	Sync Details...	Detalles de sincronización...
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	No se puede abrir esta carpeta.
+# userland/desktop/files/ui-grid.c:126
+msg	The server doesn't answer.	El servidor no responde.
 # userland/desktop/files/ui-grid.c:111
 msg	Recent items are not kept	No se guardan los elementos recientes
 # userland/desktop/files/ui-grid.c:111
@@ -471,6 +473,8 @@ msg	Clear Recents	Borrar recientes
 msg	This Folder	Esta carpeta
 msg	Projects	Proyectos
 msg	{1}, searching…	{1}, buscando…
+# userland/desktop/files/ui-grid.c:352
+msg	{1}, loading…	{1}, cargando…
 # userland/desktop/files/ui-grid.c:111
 msg	Loading…	Cargando…
 # userland/desktop/files/ui-grid.c:111
