@@ -1333,6 +1333,14 @@ which the form and the attributes of its `mo` change. A box that carries an
 operator (a script of one, a row whose only child that is not space-like is
 one) is an operator too, and the room goes around it in the row outside.
 
+A stretchy operator of one character is as tall as the rest of its row: the
+row lays its parts out as they are, gives the operator's `mo` their reach
+above and below the baseline, and lays it out again. The glyph is the first of
+the font's size variants that is tall enough, else an assembly of the parts
+(MATH table's MathVariants, `text_math_stretch`); large operators of display
+style and root signs are chosen the same way. The text keeps its place
+without showing, and the box paints the glyph (`list_math_glyph`).
+
 A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
 `scriptlevel` are presentational hints (`color`, `background-color`,
 `font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
