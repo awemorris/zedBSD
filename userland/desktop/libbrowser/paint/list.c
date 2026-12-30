@@ -1892,10 +1892,12 @@ paint_dump(
 				program = item->filters[index_filter].program;
 				if (program == NULL)
 					continue;
-				wb_buffer_printf(out, " program %d region %.2f %.2f %.2f %.2f from %.2f %.2f fade %.2f", program->step_count,
+				wb_buffer_printf(out, " program %d region %.2f %.2f %.2f %.2f from %.2f %.2f", program->step_count,
 				    (double)program->region[0], (double)program->region[1], (double)program->region[2], (double)program->region[3],
-				    (double)layout_to_px(item->filter_x), (double)layout_to_px(item->filter_y), (double)item->filter_fade);
+				    (double)layout_to_px(item->filter_x), (double)layout_to_px(item->filter_y));
 			}
+			if (item->faded)
+				wb_buffer_printf(out, " fade %.2f", (double)item->fade);
 			wb_buffer_append_string(out, "\n");
 			continue;
 		}
@@ -16655,7 +16657,8 @@ list_group_end(
 		if (applied < 1.0f && applied > 0.0f)
 			list_fade(walk, start + 1U, 1.0f / applied);
 		group = wb_vector_at(&walk->list->items, start);
-		group->filter_fade = applied * pending;
+		group->faded = 1;
+		group->fade = applied * pending;
 
 		/* What the program names may change with no box of the list changing: the list is painted again whole. */
 		walk->url_clips = 1;
@@ -17391,7 +17394,7 @@ list_fade(
 
 		/* A group with a filter's program fades its filtered pixels, not what it holds. */
 		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
-			item->filter_fade *= opacity;
+			item->fade *= opacity;
 			index = paint_group_end(walk->list, index, walk->list->items.count);
 			continue;
 		}
