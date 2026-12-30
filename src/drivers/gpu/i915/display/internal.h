@@ -1121,8 +1121,15 @@ struct i915_display_head {
 	uint64_t generation;
 	unsigned pipe;
 
-	/* The output the claim prepared (its mode, link and PLL); the worker lights it. */
+	/*
+	 * The output the claim prepared (its mode, link and PLL); the worker
+	 * lights it.  A present of another listed mode retimes it, only while
+	 * the head is dark and not kept.
+	 */
 	struct i915_display_output output;
+
+	/* How many lightings in a row did not come up, of this connector's generation. */
+	unsigned light_failures;
 
 	/* Nonzero while the head is lit (the worker writes it). */
 	int up;

@@ -116,6 +116,7 @@
 #include "internal.h"
 #include "display.h"
 #include "output.h"
+#include "output-modes.h"
 #include "present.h"
 #include "present-direct.h"
 #include "resident.h"
@@ -144,6 +145,7 @@
 #include <drivers/kapi/boot.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
 #include <drivers/kapi/platform.h>
 #include <drivers/kapi/pmem.h>
@@ -247,6 +249,7 @@ static int i915_present_blit_build(void *ctx, uint64_t dst_va, uint32_t width, u
 static int i915_present_blit_prepare(void *session, void *object, const struct gpu_display_present *request, struct i915_present_blit *blit);
 static int i915_present_shared(struct i915_device *device, void *session, void *object, struct gpu_display_present *request, int head, struct i915_present_direct_request *direct);
 static int i915_present_head(struct i915_device *device, void *session, void *object, struct gpu_display_present *request);
+static int i915_present_head_mode(struct i915_device *device, struct i915_display_head *head, const struct gpu_display_present *request, struct i915_display_output *previous, int *changed);
 static int i915_present_head_wait(struct i915_device *device, void *session, struct gpu_display_wait *request);
 static int i915_present_window_retry(struct i915_display *display, int error, int *spared);
 static int i915_present_unplug_take(struct i915_display *display);
@@ -4244,9 +4247,12 @@ i915_present_head(
 	struct i915_display_head *head;
 	struct i915_gem_object *storage;
 	struct i915_worker_present item;
+	struct i915_display_output previous;
 	struct i915_hpd_output found;
 	const uint8_t *pixels;
 	void *resident_owner;
+	unsigned long irq;
+	int changed;
 	int error;
 
 	display = device->display;
@@ -4296,6 +4302,13 @@ i915_present_head(
 		return ENXIO;
 	}
 
+	/* A frame of another listed mode changes the head's mode first. */
+	error = i915_present_head_mode(device, head, request, &previous, &changed);
+	if (error != 0) {
+		mutex_unlock(&head->mutex);
+		return error;
+	}
+
 	/* The frame must fit the head's mode. */
 	if (request->width > (uint32_t)head->output.mode.hdisplay ||
 	    request->height > (uint32_t)head->output.mode.vdisplay) {
@@ -4331,6 +4344,15 @@ i915_present_head(
 	if (error == EIO || error == ETIMEDOUT)
 		error = ENXIO;
 
+	/* A head that did not light in the new mode goes back to the one it had. */
+	if (error != 0 && changed && !head->up) {
+		irq = spin_lock_irqsave(&device->irq_lock);
+
+		head->output = previous;
+
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+	}
+
 	/* A completed presentation: the sequence advances; the first frame is named. */
 	if (error == 0) {
 		head->sequence++;
@@ -4347,6 +4369,94 @@ i915_present_head(
 		return error;
 
 	/* Succeeded: the frame is on the second output. */
+	return 0;
+}
+
+/*
+ * Gives the head the mode a present asks for.  The head keeps its mode when
+ * the frame has its size and rate (or names no rate), or when its connector
+ * has no list of modes.  Otherwise the listed mode of the size and rate is
+ * planned, a lit or kept head is stopped, and the head's output takes the
+ * new mode: previous is the output left and changed nonzero.  The caller
+ * holds the head's mutex.  0, EINVAL for a mode that is not listed, ENOMEM,
+ * or ENXIO when the head could not be stopped.
+ */
+static int
+i915_present_head_mode(
+	struct i915_device *device,
+	struct i915_display_head *head,
+	const struct gpu_display_present *request,
+	struct i915_display_output *previous,
+	int *changed)
+{
+	struct i915_display *display;
+	struct i915_display_output next;
+	struct i915_worker_present item;
+	struct gpu_mode_list *list;
+	unsigned long irq;
+	uint32_t width;
+	uint32_t height;
+	uint32_t refresh;
+	uint32_t index;
+	int same;
+	int error;
+
+	display = device->display;
+	*changed = 0;
+
+	/* The present mode's size and rate keep the head as it is. */
+	error = drv_i915_head_mode(display, head->connector, &width, &height, &refresh);
+	if (error == 0 && request->width == width && request->height == height) {
+		same = 1;
+		if (request->refresh_millihz != 0U)
+			same = gpu_display_timing_same_rate(refresh, request->refresh_millihz);
+		if (same)
+			return 0;
+	}
+
+	/* A connector without a list keeps its one mode (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	error = drv_i915_output_modes(display, head->connector, list);
+	if (error != 0) {
+		kern_free(list);
+		return 0;
+	}
+
+	/* The listed mode, its link and PLL planned before anything is stopped. */
+	error = gpu_modes_find(list, request->width, request->height, request->refresh_millihz, &index);
+	if (error == 0)
+		error = drv_i915_output_retimed(display, &head->output, &list->modes[index], &next);
+	kern_free(list);
+	if (error != 0)
+		return EINVAL;
+
+	/* A lit or kept head goes dark and gives its buffers back (the resident output stays lit). */
+	if (head->up || head->dormant) {
+		kern_memset(&item, 0, sizeof(item));
+		item.head = 1;
+		error = drv_i915_worker_sync_display(device, I915_WORKER_SYNC_RELEASE, &item);
+		if (error != 0 || head->broken || head->up || head->dormant)
+			return ENXIO;
+	}
+
+	/* The head's output in the new mode, which the next frame lights. */
+	*previous = head->output;
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	head->output = next;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	kern_logf("i915: display head: connector %u is re-timed to %ux%u, %d kHz\n",
+	    head->connector,
+	    (unsigned)next.mode.hdisplay,
+	    (unsigned)next.mode.vdisplay,
+	    next.mode.clock_khz);
+
+	/* Succeeded: the head is in the new mode. */
+	*changed = 1;
 	return 0;
 }
 
