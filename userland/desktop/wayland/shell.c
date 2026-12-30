@@ -564,6 +564,7 @@ static void wiseview_glass(struct kwl_server *server, struct kwl_list *command, 
 static void draw_tile(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, const struct shell_rect *tile, float progress, unsigned current, unsigned over);
 static int wiseview_button(struct kwl_server *server, uint32_t button, uint32_t state);
 static void wiseview_log(struct kwl_server *server);
+static void wiseview_pill(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, float opacity);
 static int home_edge_press(struct kwl_server *server, uint32_t button, uint32_t state);
 static int band_button(struct kwl_server *server, uint32_t button, uint32_t state, int replays);
 static int band_motion(struct kwl_server *server, int replays);
@@ -4848,9 +4849,9 @@ draw_sign(
 	memcpy(colour, sign, sizeof(colour));
 	colour[3] *= fade;
 
-	/* Minimize: a short line. */
+	/* Minimize: a short line, thick enough for two whole pixels at every place and scale (its edges are snapped). */
 	if (button == BUTTON_MINIMIZE) {
-		glass_draw_solid(server, command, (float)(cx - 6), (float)cy - 0.75f, 12.0f, 1.5f, 0.75f, colour);
+		glass_draw_solid(server, command, (float)(cx - 6), (float)cy - 0.9f, 12.0f, 1.8f, 0.9f, colour);
 		return;
 	}
 
@@ -9174,24 +9175,58 @@ draw_wiseview(
 	 */
 	memcpy(ink, dark, sizeof(ink));
 	ink[3] = progress;
-	if (count == 1U)
-		glass_draw_text(server, command, SIZE_BAR, WISEVIEW_SIDE, KWL_GLASS_BAR + 34, kl_tr("No other windows"), 400, ink);
+	if (count == 1U) {
+		footer = kl_tr("No other windows");
+		width = glass_text_width(server, SIZE_BAR, footer);
+		wiseview_pill(server, command, WISEVIEW_SIDE - 14, KWL_GLASS_BAR + 14, width + 28, 30, progress);
+		glass_draw_text(server, command, SIZE_BAR, WISEVIEW_SIDE, KWL_GLASS_BAR + 34, footer, 400, ink);
+	}
 
-	/* The footer: a handle and how to choose (two fingers across, then down, ws142-p009). */
-	ink[3] = progress * 0.35f;
-	glass_draw_solid(server, command, (float)((int32_t)server->width / 2 - 24), (float)((int32_t)server->height - 44), 48.0f, 5.0f, 2.5f, ink);
-	ink[3] = progress * 0.7f;
+	/* The footer: a handle and how to choose (two fingers across, then down). */
 	footer = kl_tr("Swipe left or right to choose · Swipe down to open");
 	width = glass_text_width(server, SIZE_BAR, footer);
 	limit = (int32_t)server->width - 2 * WISEVIEW_SIDE;
 	if (width > limit)
 		width = limit;
+	wiseview_pill(server, command, ((int32_t)server->width - width) / 2 - 18, (int32_t)server->height - 52, width + 36, 44, progress);
+	ink[3] = progress * 0.35f;
+	glass_draw_solid(server, command, (float)((int32_t)server->width / 2 - 24), (float)((int32_t)server->height - 44), 48.0f, 5.0f, 2.5f, ink);
+	ink[3] = progress * 0.8f;
 	glass_draw_text(server, command, SIZE_BAR, ((int32_t)server->width - width) / 2, (int32_t)server->height - 18, footer, limit, ink);
 
 	/* A frame of the way. */
 	logged = kwl_log_frames(server);
 	if (logged)
 		printf("KWL WISEVIEW frame progress=%.2f windows=%u\n", (double)progress, count);
+}
+
+/*
+ * Draws the glass pill Wiseview's own words are read on, as the windows'
+ * names are: the wallpaper under them may be as dark as they are.
+ */
+static void
+wiseview_pill(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	int32_t x,
+	int32_t y,
+	int32_t width,
+	int32_t height,
+	float opacity)
+{
+	struct glass_shape shape;
+
+	/* The labels' glass. */
+	glass_shape_init(&shape, (float)x, (float)y, (float)width, (float)height);
+	shape.mode = MODE_GLASS;
+	shape.radius = 15.0f;
+	shape.color[0] = 1.0f;
+	shape.color[1] = 1.0f;
+	shape.color[2] = 1.0f;
+	shape.color[3] = 0.60f;
+	shape.edge = 0.8f;
+	shape.opacity = opacity;
+	glass_shape_draw(server, command, &shape);
 }
 
 /*
