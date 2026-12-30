@@ -560,6 +560,7 @@ int cal_store_put(long index, unsigned list, const struct ce_group *after, long 
 void cal_store_close(void);
 const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);
+int cal_store_keep(long index);						/* before a removal that writes the file anew */
 int cal_store_delete(long index);
 void cal_store_uid(char *uid, size_t size);
 int cal_store_part(long index, const struct ce_group *kept, const struct ce_group *made, long *new_index);

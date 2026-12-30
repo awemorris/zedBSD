@@ -942,6 +942,10 @@ test_original(void)
 	CHECK(cal_store_delete(0) == 0);
 	CHECK(!test_there("Work/old.ics"));
 	CHECK(test_holds(".original/Work/old.ics", old));
+
+	/* What was deleted is there too, as it was last. */
+	CHECK(strstr(test_read(".original/Work/old.ics.removed"), "SUMMARY:Second change") != NULL);
+	CHECK(test_open() == 0U);
 }
 
 /* Makes a folder of the case's root. */
@@ -1093,6 +1097,82 @@ test_calendars(void)
 		CHECK(test_find("Ferry") >= 0);
 	}
 	CHECK(chmod(test_path("Locked"), 0700) == 0);
+}
+
+/* The last content of what is deleted stays with the files as they were, and nothing kept there is written over. */
+static void
+test_removed(void)
+{
+	static const char first[] = EVENT("trip", "Ferry");
+	static const char second[] = EVENT("ride", "Bus");
+	static const char two[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20270108T140000\r\nSUMMARY:Alpha\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20270109T140000\r\nSUMMARY:Beta\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static char last[TEST_FILE_MAX];
+	const struct cal_item *items;
+	unsigned list;
+	size_t count;
+	size_t left;
+	long index;
+
+	test_begin("removed");
+	CHECK(test_open() == 0U);
+
+	/* A calendar with a changed event: the first copy and the last content both stay. */
+	CHECK(cal_store_make("Voyage", &list) == 0);
+	test_put("Voyage/one.ics", first);
+	CHECK(test_open() == 1U);
+	list = test_number("Voyage");
+	CHECK(test_save(0, "Ferry home", list) == 0);
+	(void)snprintf(last, sizeof(last), "%s", test_read("Voyage/one.ics"));
+	CHECK(cal_store_remove(list, &left) == 0);
+	CHECK(left == 0U && !test_there("Voyage"));
+	CHECK(test_holds(".original/Voyage/one.ics", first));
+	CHECK(strcmp(test_read(".original/Voyage/one.ics.removed"), last) == 0);
+	CHECK(test_open() == 0U);
+
+	/* The same names again: what was kept before stays beside the new. */
+	CHECK(cal_store_make("Voyage", &list) == 0);
+	test_put("Voyage/one.ics", second);
+	CHECK(test_open() == 1U);
+	list = test_number("Voyage");
+	CHECK(cal_store_remove(list, &left) == 0);
+	CHECK(test_holds(".original/Voyage/one.ics", first));
+	CHECK(strcmp(test_read(".original/Voyage/one.ics.removed"), last) == 0);
+	CHECK(test_holds(".original/Voyage/one.ics.removed-2", second));
+	CHECK(test_open() == 0U);
+	CHECK(cal_store_make("Voyage", &list) == 0);
+	CHECK(test_open() == 0U);
+
+	/* One event of a file of two, never changed: the file is copied first. */
+	test_put("Work/two.ics", two);
+	CHECK(test_open() == 2U);
+	index = test_find("Alpha");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	CHECK(test_holds(".original/Work/two.ics", two));
+	CHECK(!test_there(".original/Work/two.ics.removed"));
+	CHECK(strstr(test_read("Work/two.ics"), "SUMMARY:Alpha") == NULL);
+
+	/* Changed and then deleted: the content as it was last is kept as well. */
+	items = cal_items(&count);
+	CHECK(count == 1U && strcmp(items[0].title, "Beta") == 0);
+	CHECK(test_save(0, "Beta changed", CAL_WORK) == 0);
+	(void)snprintf(last, sizeof(last), "%s", test_read("Work/two.ics"));
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/two.ics"));
+	CHECK(test_holds(".original/Work/two.ics", two));
+	CHECK(strcmp(test_read(".original/Work/two.ics.removed"), last) == 0);
+
+	/* Before turns are written out of a file, it is kept the same way. */
+	test_put("Work/series.ics", first);
+	CHECK(test_open() == 1U);
+	CHECK(test_save(0, "Ferry later", CAL_WORK) == 0);
+	(void)snprintf(last, sizeof(last), "%s", test_read("Work/series.ics"));
+	CHECK(cal_store_keep(0) == 0);
+	CHECK(test_holds(".original/Work/series.ics", first));
+	CHECK(strcmp(test_read(".original/Work/series.ics.removed"), last) == 0);
+	CHECK(strcmp(test_read("Work/series.ics"), last) == 0);
+	CHECK(test_open() == 1U);
 }
 
 /* A folder of its own is a calendar; what is not one is not shown. */
@@ -1325,6 +1405,7 @@ main(
 	test_failed_rewrite();
 	test_time_validation();
 	test_original();
+	test_removed();
 	test_folders();
 	test_folder_added();
 	test_folder_events();

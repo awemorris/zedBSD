@@ -15,6 +15,10 @@
  *   memo.txt                                  the application's memo
  *   .original/<folder>/<name>.ics             a file as it was before the
  *                                             first change made to it here
+ *   .original/<folder>/<name>.ics.removed     the last content of a file
+ *                                             something was removed from, when
+ *                                             that name is taken (then
+ *                                             .removed-2 and so on)
  *
  * The files are read and written with Calendar core (core/): an item is one
  * series or one event of a file, so a file may give several.  A change
@@ -71,6 +75,9 @@
 /* The application's memo's file, and the folder of the files as they were. */
 #define STORE_MEMO_FILE		"memo.txt"
 #define STORE_ORIGINAL		".original"
+
+/* The names tried for the last content of one file. */
+#define STORE_REMOVED_MAX	1000U
 
 /* What an item holds beside what the view shows. */
 struct store_entry {
@@ -158,6 +165,8 @@ static void store_cut(char *to, size_t room, const char *from);
 static void store_remove_at(size_t index);
 static void store_path(const char *root, int folder, const char *file, char *path, size_t size);
 static int store_keep_original(int folder, const char *file);
+static int store_keep_removed(int folder, const char *file, int move);
+static int store_original_folder(int folder, char *path, size_t size);
 static int store_folder_of(const struct cal_item *item);
 static void store_new_uid(char *uid, size_t size, const char *suffix);
 static int store_set_category(struct ce_part *part, int folder);
@@ -874,6 +883,31 @@ cal_store_save_event(
 }
 
 /*
+ * Keeps the file of an item as it is now with the files as they were, before
+ * something of the item is removed by writing the file anew.  Returns 0 or an
+ * errno value.
+ */
+int
+cal_store_keep(
+	long index)
+{
+	const struct cal_item *item;
+	int folder;
+	int error;
+
+	if (index < 0 || (size_t)index >= store_data.count)
+		return EINVAL;
+	item = &store_data.items[index];
+	folder = store_folder_of(item);
+	error = store_keep_removed(folder, item->file, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the content is kept. */
+	return 0;
+}
+
+/*
  * Removes an event or a memo kept on a day: its lines out of its file, or
  * the file when nothing else is in it (the items after it move up one).
  * Returns 0 or an errno value.
@@ -888,6 +922,7 @@ cal_store_delete(
 	char path[CE_PATH_MAX];
 	uint64_t old_hash;
 	int folder;
+	int empty;
 	int error;
 
 	if (index < 0 || (size_t)index >= store_data.count)
@@ -908,16 +943,15 @@ cal_store_delete(
 	if (error != 0)
 		return error;
 	error = ce_ics_apply(ics, group, NULL, (int64_t)time(NULL));
-	if (error == 0)
-		error = store_keep_original(folder, item->file);
+
+	/* The last content is kept: a file with nothing else in it goes there whole. */
+	empty = 0;
 	if (error == 0) {
-		if (ce_ics_empty(ics) != 0) {
-			if (unlink(path) != 0 && errno != ENOENT)
-				error = errno;
-		} else {
-			error = ce_file_write(path, ics);
-		}
+		empty = ce_ics_empty(ics);
+		error = store_keep_removed(folder, item->file, empty);
 	}
+	if (error == 0 && empty == 0)
+		error = ce_file_write(path, ics);
 	ce_ics_free(ics);
 	if (error != 0)
 		return error;
@@ -1817,23 +1851,109 @@ store_keep_original(
 {
 	char from[CE_PATH_MAX];
 	char to[CE_PATH_MAX];
-	char made[CE_PATH_MAX];
-	const char *name;
+	char directory[CE_PATH_MAX];
+	int written;
 	int error;
 
-	name = store_folder_name(folder);
-	(void)snprintf(made, sizeof(made), "%s/%s", store_root, STORE_ORIGINAL);
-	(void)mkdir(made, 0700);
-	(void)snprintf(made, sizeof(made), "%s/%s/%s", store_root, STORE_ORIGINAL, name);
-	if (mkdir(made, 0700) != 0 && errno != EEXIST)
-		return errno;
+	error = store_original_folder(folder, directory, sizeof(directory));
+	if (error != 0)
+		return error;
 	store_path(store_root, folder, file, from, sizeof(from));
-	(void)snprintf(to, sizeof(to), "%s/%s/%s/%s", store_root, STORE_ORIGINAL, name, file);
+	written = snprintf(to, sizeof(to), "%s/%s", directory, file);
+	if (written < 0 || (size_t)written >= sizeof(to))
+		return ENAMETOOLONG;
 	error = ce_file_keep(from, to);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: a copy is there. */
+	return 0;
+}
+
+/*
+ * Keeps the last content of a file something is about to be removed from, in
+ * the folder of the files as they were, under a name no file there has: the
+ * file's own, else with ".removed", ".removed-2" and so on.  With move the
+ * file itself goes there; else it is copied and stays.
+ */
+static int
+store_keep_removed(
+	int folder,
+	const char *file,
+	int move)
+{
+	struct stat found;
+	char from[CE_PATH_MAX];
+	char to[CE_PATH_MAX];
+	char directory[CE_PATH_MAX];
+	unsigned at;
+	int written;
+	int status;
+	int error;
+
+	error = store_original_folder(folder, directory, sizeof(directory));
+	if (error != 0)
+		return error;
+
+	/* The first name of these that is free; nothing kept before is written over. */
+	for (at = 0; at < STORE_REMOVED_MAX; at++) {
+		if (at == 0U)
+			written = snprintf(to, sizeof(to), "%s/%s", directory, file);
+		else if (at == 1U)
+			written = snprintf(to, sizeof(to), "%s/%s.removed", directory, file);
+		else
+			written = snprintf(to, sizeof(to), "%s/%s.removed-%u", directory, file, at);
+		if (written < 0 || (size_t)written >= sizeof(to))
+			return ENAMETOOLONG;
+		status = lstat(to, &found);
+		if (status == 0)
+			continue;
+		if (errno != ENOENT)
+			return errno;
+		break;
+	}
+	if (at == STORE_REMOVED_MAX)
+		return EEXIST;
+
+	store_path(store_root, folder, file, from, sizeof(from));
+	if (move) {
+		status = rename(from, to);
+		if (status != 0 && errno != ENOENT)
+			return errno;
+	} else {
+		error = ce_file_keep(from, to);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the content is kept. */
+	return 0;
+}
+
+/* Makes the folder of one calendar's files as they were, and reports its path. */
+static int
+store_original_folder(
+	int folder,
+	char *path,
+	size_t size)
+{
+	const char *name;
+	int written;
+	int status;
+
+	name = store_folder_name(folder);
+	written = snprintf(path, size, "%s/%s", store_root, STORE_ORIGINAL);
+	if (written < 0 || (size_t)written >= size)
+		return ENAMETOOLONG;
+	(void)mkdir(path, 0700);
+	written = snprintf(path, size, "%s/%s/%s", store_root, STORE_ORIGINAL, name);
+	if (written < 0 || (size_t)written >= size)
+		return ENAMETOOLONG;
+	status = mkdir(path, 0700);
+	if (status != 0 && errno != EEXIST)
+		return errno;
+
+	/* Succeeded: the folder is there. */
 	return 0;
 }
 
@@ -2149,7 +2269,7 @@ store_name_taken(
 	return 0;
 }
 
-/* Removes one file of a calendar, a copy kept first; a link stays. */
+/* Moves one file of a calendar to the files as they were; a link stays. */
 static int
 store_remove_file(
 	unsigned list,
@@ -2169,12 +2289,9 @@ store_remove_file(
 	if (!S_ISREG(found.st_mode))
 		return 0;
 
-	error = store_keep_original((int)list, file);
+	error = store_keep_removed((int)list, file, 1);
 	if (error != 0)
 		return error;
-	status = unlink(path);
-	if (status != 0 && errno != ENOENT)
-		return errno;
 
 	/* Succeeded: the file is gone. */
 	return 0;
