@@ -8,11 +8,11 @@
 /*
  * The window's menu (kl_window_set_menu): the compositor's System Menu on
  * zedBSD, the button at the title bar's left on Windows.  It offers what the
- * browser does: File (New Tab, Close, Quit), Edit (Copy, Paste), View
- * (Reload, Full Screen), Go (Back, Forward) and Help (About).
+ * browser does: File (New Tab, Reopen Closed Tab, Close, Quit), Edit (Copy,
+ * Paste), View (Reload, Full Screen), Go (Back, Forward) and Help (About).
  *
- * New Tab, Close, Quit and Full Screen carry a shortcut (Ctrl+T, Ctrl+W,
- * Ctrl+Q and F11): a shortcut of a menu is taken by the compositor, or by Windows' window,
+ * New Tab, Reopen Closed Tab, Close, Quit and Full Screen carry a shortcut
+ * (Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Q and F11): a shortcut of a menu is taken by the compositor, or by Windows' window,
  * before the page, so the other items have none and a page that carries out
  * its own Ctrl+C, Ctrl+V or Ctrl+R keeps them.  F11 is the way back from full
  * screen on Windows; a compositor that takes it for that itself (as zedBSD's
@@ -53,6 +53,7 @@
 #define MENU_CLOSE		10U
 #define MENU_QUIT		11U
 #define MENU_TAB_NEW		12U
+#define MENU_TAB_REOPEN		13U
 #define MENU_COPY		20U
 #define MENU_PASTE		21U
 #define MENU_RELOAD		30U
@@ -68,6 +69,7 @@
 static const struct kl_menu_entry menu_items[] = {
 	{ MENU_FILE, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_TAB_NEW, MENU_FILE, KL_MENU_ITEM_NORMAL, "New Tab", SHELL_MENU_ACTION + SHELL_MENU_TAB_NEW, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 't' },
+	{ MENU_TAB_REOPEN, MENU_FILE, KL_MENU_ITEM_NORMAL, "Reopen Closed Tab", SHELL_MENU_ACTION + SHELL_MENU_TAB_REOPEN, KL_MENU_ROLE_NONE, KL_MENU_CTRL | KL_MENU_SHIFT, 't' },
 	{ MENU_CLOSE, MENU_FILE, KL_MENU_ITEM_NORMAL, "Close", SHELL_MENU_ACTION + SHELL_MENU_CLOSE, KL_MENU_ROLE_CLOSE, KL_MENU_CTRL, 'w' },
 	{ MENU_QUIT, MENU_FILE, KL_MENU_ITEM_NORMAL, "Quit " SHELL_MENU_NAME, SHELL_MENU_ACTION + SHELL_MENU_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
 	{ MENU_EDIT, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Edit", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
