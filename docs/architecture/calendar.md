@@ -602,6 +602,44 @@ is done (`CE_DONE`).  The other members of a change are not looked at.
 
 Host test: `tests/calendar-compare-host-test.sh`.
 
+### What Microsoft Graph gives
+
+`calendarsync/graph-event.c` reads one element of Graph's events or calendars
+into the records above.  It uses no network and no table.
+
+| `type` | `kind` | Read |
+| --- | --- | --- |
+| `singleInstance`, or none with no `seriesMasterId` | `one` | Everything |
+| `seriesMaster` | `series` | Everything, the rule in `rules` and `turns` 1; a rule no line says gives no line and `partly` 1 |
+| `occurrence` | `turn` | The id, the entity tag, `series`, `original`, the times, `can`, the answer and the people; the texts are the series' |
+| `exception`, or another with `seriesMasterId` | `change` | Everything, `series` and `original` |
+| `isCancelled` with `seriesMasterId` | `gone` | The id, the entity tag, `series` and `original` |
+
+An element with `@removed` has nothing to read.  A cancelled `one` or `series`
+is read as usual and can only be deleted.
+
+Times arrive as clocks of UTC.  A time in a zone known here, told by
+`originalStartTimeZone` (or `originalEndTimeZone`), is the clock of that zone
+under its IANA name; in a zone nobody knows it is the clock of UTC under the
+name as it came, with the moment, and the event is not moved.  `original` is
+`originalStart` on the clock of the series.
+
+| What may be done | When |
+| --- | --- |
+| `change`, `when`, `notes`, `delete`, `alarm` | The account organizes the event, or nobody else is in it |
+| `answer`, `alarm`, `delete` | The account is invited |
+| Without `notes` | An online meeting, or the body did not come |
+| Without `when` | A zone nobody knows (of the series too), or a rule no line says |
+
+`tells` holds `change`, `delete` and `alarm` whenever anyone but the account is
+in the event.  The calendar's own right to write (`can_write`) is not put into
+`can`: the reader looks at both.
+
+A list of more than 200 people keeps the account and the organizer among the
+first 200, and `people_count` tells how many there are.
+
+Host test: `tests/calendarsync-graph-event-host-test.sh`.
+
 ## Languages
 
 Every text on the screen and in notifications comes from the `calendar`

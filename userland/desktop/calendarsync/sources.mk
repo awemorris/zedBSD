@@ -5,5 +5,6 @@
 
 # Sources of calendarsync that need neither TLS nor network libraries.
 CALENDARSYNC_GRAPH_SOURCES := \
+	userland/desktop/calendarsync/graph-event.c \
 	userland/desktop/calendarsync/graph-rule.c \
 	userland/desktop/calendarsync/notes.c

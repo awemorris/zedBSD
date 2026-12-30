@@ -39,6 +39,7 @@ $CC -std=c11 -D_DEFAULT_SOURCE -g -O2 -Wall -Wextra -Werror \
 	"$ONLINE/queue.c" \
 	"$ONLINE/words.c" \
 	"$ONLINE/pending.c" \
+	"$ONLINE/detail.c" \
 	"$ROOT/userland/desktop/mediastorage/json.c" \
 	"$ROOT/src/libc/openbsd-sha2.c" \
 	-pthread -o "$OUT/calendarsync-graph-event-host-test" || exit 2
