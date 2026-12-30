@@ -339,6 +339,7 @@ static int window_script_run(struct vm_cover cover, struct bind_window *window, 
     struct wb_units *made, int *string);
 static int window_script_classic(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
 static int window_checkpoint_run(struct vm_cover cover, struct bind_window *window);
+static int window_jobs_run(struct vm_cover cover, struct bind_window *window);
 #if VM_HEAP_NEW
 static void window_callback_end(struct vm_cover cover, struct bind_window *window);
 #endif
@@ -593,6 +594,9 @@ static const struct {
 	{ WINDOW_SECURE_SURFACE, "Crypto", "subtle" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "ClipboardItem" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "cookieStore" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "CookieStore" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "CookieChangeEvent" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "CryptoKey" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "Lock" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "LockManager" },
@@ -2204,6 +2208,53 @@ bind_checkpoint_covered(
 }
 
 /*
+ * Runs a microtask checkpoint as bind_checkpoint_covered does, without the
+ * host's frame work: for a checkpoint in the middle of the parser's token,
+ * where no other script or parse may begin.
+ */
+int
+bind_microtasks_covered(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
+	struct vm_cell *realm_root;
+	void *unit;
+	unsigned depth;
+	int registered;
+	int running;
+	int status;
+
+	/* A detached window delivers nothing, and only the outermost script of the agent ends in a checkpoint. */
+	if (window->detached)
+		return 0;
+	running = vm_jobs_running(window->realm->heap);
+	depth = vm_script_depth(window->realm->heap);
+	if (running || depth != 0U)
+		return 0;
+
+	/* A job can retire this child while its checkpoint still owns the Window record. */
+	unit = bind_unit_begin(window, 0);
+	realm_root = NULL;
+	registered = 0;
+	status = 0;
+	if (window->realm->managed) {
+		realm_root = &window->realm->cell;
+		status = vm_heap_add_root(window->realm->heap, &realm_root);
+		registered = status == 0;
+	}
+	if (status == 0)
+		status = window_jobs_run(cover, window);
+	if (registered)
+		vm_heap_remove_root(window->realm->heap, &realm_root);
+	bind_unit_end(unit);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the microtasks ran. */
+	return 0;
+}
+
+/*
  * Begins a unit of the window's thread's work (vm_agent_unit_begin; weak
  * for a phase of the round) in the agent of the window's heap.  Returns
  * what bind_unit_end takes (NULL when no unit began).
@@ -2305,17 +2356,10 @@ window_checkpoint_run(
 		registered = 1;
 	}
 
-	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
-	status = bind_mutation_requeue(window);
-	if (status == 0)
-		status = vm_run_jobs_covered(cover, window->realm, window_report_job, window_report_job_failure, window);
-
-	/* The queue is empty after a run, so no notification microtask is queued any more. */
-	bind_mutation_dropped(window, 1);
-	if (status != 0) {
-		window_report_stop(window, status);
+	/* The queued microtasks. */
+	status = window_jobs_run(cover, window);
+	if (status != 0)
 		goto cleanup;
-	}
 
 	/* Host frame processing follows the completed checkpoint and may legitimately request another one. */
 	if (status == 0 &&
@@ -2342,6 +2386,32 @@ cleanup:
 		return status;
 
 	/* Succeeded: no reentrant checkpoint ran the same pending work twice. */
+	return 0;
+}
+
+/*
+ * Runs the queued microtasks of a checkpoint and reports a stop; the caller has checked that no script runs.
+ */
+static int
+window_jobs_run(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
+	int status;
+
+	/* Observers that wait with no notification queued (its microtask was dropped) get one. */
+	status = bind_mutation_requeue(window);
+	if (status == 0)
+		status = vm_run_jobs_covered(cover, window->realm, window_report_job, window_report_job_failure, window);
+
+	/* The queue is empty after a run, so no notification microtask is queued any more. */
+	bind_mutation_dropped(window, 1);
+	if (status != 0) {
+		window_report_stop(window, status);
+		return status;
+	}
+
+	/* Succeeded: the queue is empty. */
 	return 0;
 }
 
@@ -5722,6 +5792,7 @@ window_trace(
 	vm_heap_visit(heap, &window->media_hook);
 	vm_heap_visit(heap, &window->object_url_reader);
 	vm_heap_visit(heap, &window->media_query_hook);
+	vm_heap_visit(heap, &window->cookie_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->fullscreen_asker);

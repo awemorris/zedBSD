@@ -28,6 +28,9 @@
 /* The most alarms a value holds, and how far before the start one may ring. */
 #define OVERLAY_ALARM_LIMIT 1666666L
 
+/* The most added days, and the most removed days, a creation carries. */
+#define OVERLAY_DAY_MAX 5000U
+
 /* What may be done with an event that has not reached the service yet. */
 #define OVERLAY_NEW_CAN (CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM)
 
@@ -40,7 +43,9 @@ static int overlay_answer(const struct ce_group *now, struct mj_value *patch, st
 static int overlay_create(struct mj_value *patch, struct ce_group **next);
 static int overlay_turn(const struct ce_group *now, const char *name, struct ce_group **group, struct ce_event **turn);
 static void overlay_answered(struct ce_event *event, unsigned answer);
-static int overlay_values(struct mj_value *values, struct ce_event *event, unsigned *fields, char **rule);
+static int overlay_values(struct mj_value *values, int creation, struct ce_event *event, unsigned *fields, char **rule);
+static int overlay_days(struct mj_value *dates, struct mj_value *gone, struct ce_group *group);
+static int overlay_day_count(const struct mj_value *list, int all_day, size_t *count);
 static int overlay_field(struct mj_value *value, struct ce_event *event, unsigned *fields, char **rule);
 static int overlay_text(struct mj_value *value, char **field);
 static int overlay_when(struct mj_value *value, struct ce_event *event);
@@ -247,7 +252,7 @@ overlay_change(
 		return error;
 	rule = NULL;
 	fields = 0;
-	error = overlay_values(set, event, &fields, &rule);
+	error = overlay_values(set, 0, event, &fields, &rule);
 
 	/* The whole series takes them, as the user's own edit did. */
 	kept = NULL;
@@ -306,7 +311,7 @@ overlay_change_one(
 		return error;
 	rule = NULL;
 	fields = 0;
-	error = overlay_values(set, event, &fields, &rule);
+	error = overlay_values(set, 0, event, &fields, &rule);
 
 	/* The turn takes them, and only the turn. */
 	kept = NULL;
@@ -414,6 +419,8 @@ overlay_create(
 	struct ce_group **next)
 {
 	struct mj_value *values;
+	struct mj_value *dates;
+	struct mj_value *gone;
 	struct ce_item *item;
 	const struct ce_item *given;
 	struct ce_group *group;
@@ -427,15 +434,21 @@ overlay_create(
 	values = mj_get(patch, "event");
 	if (values == NULL || values->type != MJ_OBJECT)
 		return EINVAL;
+	dates = mj_get(values, "dates");
+	gone = mj_get(values, "gone");
 	item = ce_item_new();
 	if (item == NULL)
 		return ENOMEM;
 	rule = NULL;
 	fields = 0;
-	error = overlay_values(values, item->event, &fields, &rule);
+	error = overlay_values(values, 1, item->event, &fields, &rule);
 	if (error == 0 && (fields & CE_F_WHEN) == 0U)
 		error = EINVAL;
 	item->kind = CE_ITEM_ONE;
+
+	/* An event that happens once has no days added or removed. */
+	if (error == 0 && (rule == NULL || rule[0] == '\0') && (dates != NULL || gone != NULL))
+		error = EINVAL;
 
 	/* A rule makes it a series of one rule line. */
 	if (error == 0 && rule != NULL && rule[0] != '\0') {
@@ -467,11 +480,113 @@ overlay_create(
 	if (error != 0)
 		return error;
 
+	/* The days a parted series carried go onto it. */
+	error = overlay_days(dates, gone, group);
+	if (error != 0) {
+		ce_group_free(group);
+		return error;
+	}
+
 	/* What has not reached the service can still be changed. */
 	group->master->can = OVERLAY_NEW_CAN;
 	*next = group;
 
 	/* Succeeded: the new event. */
+	return 0;
+}
+
+/*
+ * Puts the added and removed days of a creation onto its series.  Each list
+ * may be absent; a name is a day or a time of the clock of the start.
+ */
+static int
+overlay_days(
+	struct mj_value *dates,
+	struct mj_value *gone,
+	struct ce_group *group)
+{
+	struct mj_value *name;
+	size_t date_count;
+	size_t gone_count;
+	size_t at;
+	int all_day;
+	int day;
+	int error;
+
+	/* Both lists are looked at before either is put on. */
+	all_day = group->master->start.all_day != 0;
+	error = overlay_day_count(dates, all_day, &date_count);
+	if (error != 0)
+		return error;
+	error = overlay_day_count(gone, all_day, &gone_count);
+	if (error != 0)
+		return error;
+
+	/* The added days are clocks of the series. */
+	if (date_count != 0) {
+		group->dates = calloc(date_count, sizeof(*group->dates));
+		if (group->dates == NULL)
+			return ENOMEM;
+		at = 0;
+		for (name = dates->child; name != NULL; name = name->next) {
+			error = ce_name_read(name->text, &group->dates[at], &day);
+			if (error != 0)
+				return error;
+			at++;
+		}
+		group->date_count = date_count;
+	}
+
+	/* The removed days stay names, cancelled by no component of a file. */
+	if (gone_count != 0) {
+		group->gone = calloc(gone_count, sizeof(*group->gone));
+		group->gone_source = calloc(gone_count, sizeof(*group->gone_source));
+		if (group->gone == NULL || group->gone_source == NULL)
+			return ENOMEM;
+		at = 0;
+		for (name = gone->child; name != NULL; name = name->next) {
+			snprintf(group->gone[at], sizeof(group->gone[at]), "%s", name->text);
+			at++;
+		}
+		group->gone_count = gone_count;
+	}
+
+	/* Succeeded: the series has its days. */
+	return 0;
+}
+
+/* Checks a list of days, NULL for none, and counts it. */
+static int
+overlay_day_count(
+	const struct mj_value *list,
+	int all_day,
+	size_t *count)
+{
+	const struct mj_value *name;
+	struct ce_time clock;
+	size_t found;
+	int day;
+	int error;
+
+	*count = 0;
+	if (list == NULL)
+		return 0;
+	if (list->type != MJ_ARRAY)
+		return EINVAL;
+
+	/* Every name is of the same kind as the start. */
+	found = 0;
+	for (name = list->child; name != NULL; name = name->next) {
+		if (name->type != MJ_STRING || name->text == NULL || found >= OVERLAY_DAY_MAX)
+			return EINVAL;
+		error = ce_name_read(name->text, &clock, &day);
+		if (error != 0 || (day != 0) != all_day)
+			return EINVAL;
+		found++;
+	}
+	*count = found;
+
+	/* Succeeded: the list can be read. */
 	return 0;
 }
 
@@ -537,20 +652,28 @@ overlay_answered(
 /*
  * Reads new values onto an event.  fields gets the CE_F_ marks of what is in
  * them, and rule the rule without "RRULE:", "" for once, which the caller
- * releases.
+ * releases.  The values of a creation may hold the added and removed days,
+ * which are no fields of the event and are passed over.
  */
 static int
 overlay_values(
 	struct mj_value *values,
+	int creation,
 	struct ce_event *event,
 	unsigned *fields,
 	char **rule)
 {
 	struct mj_value *value;
+	int dates;
+	int gone;
 	int error;
 
 	/* Each member is one field. */
 	for (value = values->child; value != NULL; value = value->next) {
+		dates = strcmp(value->key, "dates");
+		gone = strcmp(value->key, "gone");
+		if (creation != 0 && (dates == 0 || gone == 0))
+			continue;
 		error = overlay_field(value, event, fields, rule);
 		if (error != 0)
 			return error;

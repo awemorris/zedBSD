@@ -110,6 +110,7 @@
  *   flush-lost-fsync          after a flush of an fsync lost writes, no fsync of the disk succeeds
  *   flush-lost-silent         the same when the flush was one that nobody waited for
  *   flush-lost-errno          which errors of a failed flush count as a loss
+ *   flush-lost-after-resume   a flush fails after the driver flushed for a sleep
  *   flush-lost-driver-close   a flush the driver made by itself fails, with and
  *                             without another flush that waits for it
  *   flush-lost-at-boot        a flush fails in the first mount a boot tries
@@ -304,7 +305,9 @@ static void scenario_flush_lost_driver_close(void);
 static void scenario_flush_lost_fsync(void);
 static void scenario_flush_lost_silent(void);
 static void scenario_flush_lost_errno(void);
+static void scenario_flush_lost_after_resume(void);
 static void flush_lost_start(void);
+static void driver_reports_flush(void);
 static void driver_loses_cache(void);
 static void scenario_flush_lost_at_boot(void);
 static void record_ahead_of_homes(const struct bio *bio, int error);
@@ -554,6 +557,7 @@ static const struct scenario scenarios[] = {
 	{ "flush-lost-fsync", scenario_flush_lost_fsync },
 	{ "flush-lost-silent", scenario_flush_lost_silent },
 	{ "flush-lost-errno", scenario_flush_lost_errno },
+	{ "flush-lost-after-resume", scenario_flush_lost_after_resume },
 	{ "flush-lost-driver-close", scenario_flush_lost_driver_close },
 	{ "flush-lost-at-boot", scenario_flush_lost_at_boot },
 	{ "flush-lost-at-boot-on-tail", scenario_flush_lost_at_boot }
@@ -5350,6 +5354,89 @@ scenario_flush_lost_errno(void)
 		}
 		unmount_ends();
 	}
+}
+
+/* The rounds: no write after the driver's flush, one after it, and one under way as the driver reports. */
+#define RESUME_NO_WRITE		0U
+#define RESUME_WRITE_AFTER	1U
+#define RESUME_WRITE_UNDER_WAY	2U
+#define RESUME_ROUNDS		3U
+
+/*
+ * A driver flushes by itself before a sleep, and the first flush after the
+ * resume fails once.  Nothing is lost when no write came since the driver's
+ * flush; a write that did, or one not yet done as the driver reports, makes
+ * it a loss.
+ */
+static void
+scenario_flush_lost_after_resume(void)
+{
+	uint8_t *base;
+	struct inode *file;
+	struct bio bio;
+	unsigned round;
+	unsigned before;
+	int expected;
+
+	/* Makes the volume every round starts from. */
+	volume_mount(MOUNT_NO_JOURNAL);
+	file = make_pattern("a", 4096);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	medium = calloc(1, image_bytes);
+	base = calloc(1, image_bytes);
+	CHECK(medium != NULL && base != NULL);
+	kern_memcpy(base, image, image_bytes);
+
+	/* Runs each round from the same volume. */
+	for (round = 0; round < RESUME_ROUNDS; round++) {
+		disk_restarts();
+		kern_memcpy(image, base, image_bytes);
+		kern_memcpy(medium, base, image_bytes);
+		cache_count = 0;
+		volume_mount(MOUNT_NO_JOURNAL);
+		ANSWER(once_operation(ONCE_OVERWRITE), 0);
+		ANSWER(buf_sync(volume_disk), 0);
+		CHECK(cache_count != 0);
+
+		/* The driver's flush before the sleep, which the disk layer only hears of. */
+		kern_memset(&bio, 0, sizeof(bio));
+		bio.b_op = BIO_FLUSH;
+		cache_request(&bio, 0);
+		if (round != RESUME_WRITE_UNDER_WAY)
+			disk_flush_succeeded(volume_disk);
+
+		/* What is written after the flush is not covered by it. */
+		if (round != RESUME_NO_WRITE) {
+			before = write_requests;
+			if (round == RESUME_WRITE_UNDER_WAY)
+				during_write = driver_reports_flush;
+			ANSWER(once_operation(ONCE_OVERWRITE), 0);
+			ANSWER(buf_sync(volume_disk), 0);
+			during_write = NULL;
+			CHECK(write_requests > before);
+			CHECK(cache_count != 0);
+		}
+
+		/* The first flush after the resume fails once. */
+		flush_error = EIO;
+		CHECK(bio_flush(volume_disk) == EIO);
+		flush_error = 0;
+		expected = 0;
+		if (round != RESUME_NO_WRITE)
+			expected = EROFS;
+		printf("in round %u the next flush is expected to answer %d\n", round, expected);
+		CHECK(bio_flush(volume_disk) == expected);
+		unmount_ends();
+	}
+}
+
+/* The driver reports its flush while each write of the disk is still under way, the last one too. */
+static void
+driver_reports_flush(void)
+{
+	disk_flush_succeeded(volume_disk);
+	during_write = driver_reports_flush;
 }
 
 /* Leaves the content of "a" in the cache of the disk alone, beside a file that is safe. */

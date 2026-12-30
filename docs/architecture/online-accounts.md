@@ -8,11 +8,11 @@ State of the tree: the public headers, the protocol module
 (`userland/desktop/accountd/protocol.c`), the library's side
 (`userland/desktop/libkeiland/online-account/`), the daemon and the page in
 Settings exist. The daemon keeps the named secrets, lists the accounts,
-changes an account's uses, removes an account, signs in to Apple and gives its
-password, and gives and renews the tokens of Microsoft and Google accounts. It
-does not yet sign in to Microsoft or Google, so Apple is the only service it
-offers to add. On a system without the daemon the library's calls answer
-`ENOTSUP`.
+changes an account's uses, removes an account, gives the Apple app password,
+and gives and renews the tokens of Microsoft and Google accounts. It signs in
+to Microsoft, Google and Apple; a service whose client identifier is not set is
+not offered. Sign-in has been tested against a stand-in service only. On a
+system without the daemon the library's calls answer `ENOTSUP`.
 
 ## Scope
 
@@ -63,8 +63,8 @@ parent watches, so the net parent and its children end when the store does,
 even if the starting process is not there to end them. The starting process
 likewise holds the only write end of a pipe whose read end both the store and
 the net parent watch, so all remaining processes end if the starting process
-ends unexpectedly. A job has a time limit (60 seconds; a sign-in 900), and at most 8 jobs
-run at once, 4 for one user.
+ends unexpectedly. A job has a time limit (60 seconds; 970 for a sign-in,
+whose page waits 15 minutes), and at most 8 jobs run at once, 4 for one user.
 
 ## What is protected
 
@@ -143,6 +143,83 @@ on a new connection, the library checks the listening peer's effective user id
 (`getpeereid` on zedBSD): only user id 0 is accepted on the default socket,
 and on a socket named by `KL_ACCOUNTD_SOCKET` the caller's own effective user
 id is accepted as well.
+
+## Signing in
+
+Microsoft and Google accounts are signed in on the service's own page, in the
+system's browser, with the authorization code flow and PKCE (RFC 8252, RFC
+7636).
+
+### The flow
+
+The net child makes the PKCE verifier, the state and the nonce, listens on a
+free port of 127.0.0.1 (and of ::1 when it can), and passes the page's URL
+through the store to the program that asked, which opens it in the browser.
+When the browser comes back, the child answers it with a short page, stops
+listening and then exchanges the code for tokens.
+
+### What the listener accepts
+
+Anyone on the machine can reach the port. Only a `GET` of the sign-in's own
+path, with a `Host` that names this port, this sign-in's state and a code or an
+error, is taken. Anything else is answered 404 and the wait goes on. At most 8
+connections are read at once; when all are taken, the oldest is closed.
+
+### Who signed in
+
+A Microsoft user is named by the tenant and object numbers (`tid.oid`) and a
+Google user by `sub`. Accounts are never compared by address, which a service
+may change or give to someone else. The id_token's signature is not checked,
+because the token is read from the token endpoint over a verified TLS
+connection (OpenID Connect Core 3.1.3.7); its client identifier and nonce are.
+
+### Uses
+
+Only the uses the service granted are turned on. A sign-in that asked for uses
+and was granted none counts as declined, and changes nothing. A use whose
+scope was granted before is turned on again without a page. Adding any other
+use opens the page again, with the scopes of every use that is to be on.
+
+### How a sign-in ends
+
+| Result | When |
+| --- | --- |
+| `KL_ONLINE_OK` | the account is saved |
+| `KL_ONLINE_SERVER` | `server_error` or `temporarily_unavailable` (retry after 60 seconds), or the service's replies cannot be used |
+| `KL_ONLINE_OFFLINE` | the service could not be reached |
+| `KL_ONLINE_POLICY` | Microsoft code 53000, 53001, 53002, 53003, 50005, 50097, 50131, 530032 or 50105, or `admin_policy_enforced` or `org_internal` |
+| `KL_ONLINE_ADMIN` | Microsoft code 65001, 90094 or 90095, or `consent_required` |
+| `KL_ONLINE_DECLINED` | Microsoft code 65004, `access_denied`, or none of the asked uses granted |
+| `KL_ONLINE_NOT_SET_UP` | no client identifier, Microsoft code 700016, or `invalid_client`, `unauthorized_client` or `redirect_uri_mismatch` |
+| `KL_ONLINE_EXPIRED` | the page did not come back within 15 minutes |
+| `KL_ONLINE_CANCELLED` | the program cancelled it |
+| `KL_ONLINE_OTHER_ACCOUNT` | an account was signed in again as another user |
+| `KL_ONLINE_GONE` | the account to sign in again is no longer there |
+| `KL_ONLINE_FULL` | no room for another account |
+| `KL_ONLINE_FAILED` | anything else |
+
+A code is looked at before the word it comes with, except that `server_error`,
+`temporarily_unavailable` and the two policy words decide whatever code they
+carry. Codes and words only choose the sentence that is shown; no refusal
+changes an account.
+
+### Administrator approval
+
+Only Microsoft work or school has a page on which an organization's
+administrator approves the program. Its URL comes with the page to open and
+with a `KL_ONLINE_ADMIN` end, so that the user can send it on.
+
+### Removing an account
+
+Removing deletes only what this machine holds. The permission given at the
+service is left in place: revoking it at Google would also stop the same user's
+other machines.
+
+### Testing
+
+The services' hosts and paths are a table compiled into the daemon. A test
+replaces the service only by linking another table file in its place; the
+product has no option, file or environment variable for it.
 
 ## Handing out a token
 

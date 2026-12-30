@@ -151,10 +151,10 @@ COMMON="$A/https.c $A/provider.c $A/oauth.c $A/authorize.c $A/identity.c $A/loop
 
 # Build test-table-linked accountd and the Apple host test binary.
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/worker.c" \
+"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/keep.c" "$A/worker.c" \
 	"$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-test" -lssl -lcrypto
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-apple-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" \
+"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-apple-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/keep.c" \
 	"$A/privsep.c" "$A/worker.c" "$RUN/test-table.o" "$A/vault.c" $COMMON -o "$RUN/accountd-apple-host-test" -lssl -lcrypto
 
 failed=0

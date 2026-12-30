@@ -467,14 +467,20 @@ changes of one series.  `base` is the etag of the item, except for a creation.
 
 | `op` | Change | `patch` |
 | --- | --- | --- |
-| 1, create | A new event | `{"v":1,"stream","event":{"title","place","notes","when","rules","alarms"},"from","of"}`. `from` is `"copy"` for a copied event and `"split"` for a parted series, with `of` `{"key","original"}` |
+| 1, create | A new event | `{"v":1,"stream","event":{"title","place","notes","when","rules","alarms","dates","gone"},"from","of"}`. `from` is `"copy"` for a copied event and `"split"` for a parted series, with `of` `{"key","original"}`. `dates` and `gone` are written only when there are some |
 | 2, change | The event or the whole series | `{"v":1,"set","was","tell"}`, with only the fields that came out different; `{"v":1,"part":1,"cut","set":{"rules"},"was":{"rules"},"tell"}` cuts a series short |
 | 3, change one | One turn | `{"v":1,"original","set","was","tell"}` |
 | 4, delete | The event or the series | `{"v":1,"was":{"title","start"},"tell"}` |
 | 5, delete one | One turn | `{"v":1,"original","tell"}` |
 | 6, answer | The invitation | `{"v":1,"original","answer","tell"}`; `original` only for one turn, `answer` `yes`, `maybe` or `no` |
 
-`rules` holds only the `RRULE` lines.  `cut` names the first turn that is no
+`rules` holds only the `RRULE` lines.  The added and removed days of a new
+series are `dates` and `gone`: names of days of the clock of the series
+(`20270128T100000`, whole days `20270128`), read in the zone of `when`, in time
+order.  Only a series with a rule has them.  A service that cannot hold added
+days (Microsoft) refuses a creation with `dates` with the word `rule`; the cut
+of the old series is sent only after the creation, so a refusal leaves the old
+series whole.  Removed days are deleted once the series is created.  `cut` names the first turn that is no
 longer in the series.  `tell` is 1 only when the user agreed that the others
 are told.  New objects are `i/<stream>/new-<uuid>` with the uuid of the change.
 
@@ -483,7 +489,9 @@ stored in this order: the creation of the new series, waiting (`after`) for the
 last change of the old key, and then the cut of the old series, waiting for the
 creation and marked with `part`.  Stopping between them leaves turns twice and
 never loses them.  From the first turn on it is a change or removal of the
-whole series.
+whole series.  The added and removed days from the cut on go to the new series.
+Turns changed on their own from the cut on do not: they become as the others
+again, and their number is given (`lost`) so that the user is asked first.
 
 An edit in which nothing differs makes no change.  It is refused when the event
 does not allow a word it needs (`EACCES`: `change` for title and place,
@@ -495,7 +503,9 @@ repeating (`ENOTSUP`), and when a patch would pass 64 KiB (`EMSGSIZE`).
 
 Two changes of one key that have not been sent are joined into one
 (`core/join.h`) for three pairs only: a change into a creation (the `event`
-takes the values of `set`), two changes, and two changes of the same turn.  In
+takes the values of `set`; not when it has `dates` or `gone` and `set` has
+`when` or `rules`, which would leave the days where they were), two changes,
+and two changes of the same turn.  In
 the last two, `set` takes the later values and `was` keeps the earlier ones (a
 field the earlier change did not have in `was` but did in `set` stays without
 one).  A value that comes back to the old one leaves both `set` and `was`
@@ -527,7 +537,7 @@ For two changes of a parted series, "This and later" from 19 January:
 
 | `op` | Waiting | Refused (blocked) |
 | --- | --- | --- |
-| create | Made from `event` when there is no series; else nothing (it has arrived) | The same |
+| create | Made from `event`, with the days of `dates` and `gone`, when there is no series; else nothing (it has arrived) | The same |
 | change | `set` on the whole series; with `cut`, no turn from that name on | The same; a cut with `part` blocked with `needs` is not applied |
 | change one | `set` on the turn `original` | The same |
 | delete | Nothing is shown | Shown as it is |
@@ -537,7 +547,7 @@ For two changes of a parted series, "This and later" from 19 January:
 | Case | Result |
 | --- | --- |
 | No change | A copy of the series, no mark |
-| A change that no longer fits (the turn is gone, `EDOM`, a broken patch) | That one is left out, marked, and the next is applied |
+| A change that no longer fits (the turn is gone, `EDOM`, a broken patch, `dates` or `gone` that are no list of names of the start's kind, over 5000 of either, or on an event that happens once) | That one is left out, marked, and the next is applied |
 | No series, and the first change is not a creation | Marked, nothing shown |
 | Changes after a removal | Still nothing shown, marked |
 | The times of a series with removed, added or changed turns | They move with it; removed turns stay removed |

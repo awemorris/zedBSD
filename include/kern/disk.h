@@ -644,6 +644,17 @@ disk_flush_failed(
 	struct disk *disk,
 	int error);
 
+/*
+ * Notes a flush the driver made by itself, and that worked: a later failure
+ * does not count the writes it made safe.  It covers the writes completed
+ * when it is called, so a driver may call it only if no write has reached the
+ * device since before the flush was given to it, as when the driver still
+ * holds the port or takes no request.
+ */
+void
+disk_flush_succeeded(
+	struct disk *disk);
+
 /* Counts the failed flushes that may have lost writes of the disk's device. */
 unsigned
 disk_flush_lost(

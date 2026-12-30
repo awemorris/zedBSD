@@ -102,6 +102,7 @@ struct script_left {
 struct net_loader;
 struct net_request;
 struct net_cookie_jar;
+struct net_cookie_watch;
 struct net_cache;
 struct browser_instance;
 struct view_video;
@@ -1549,6 +1550,10 @@ struct page {
 	struct wb_buffer embedder_origins;
 	/* The site for cookies page_cookie_send last gave (a copy of the top-level origin, or "null"). */
 	struct wb_buffer cookie_site;
+	/* The page's watch of the cookies (cookieStore's change events), the jar it is on, and how many windows watch. */
+	struct net_cookie_watch *cookie_watch;
+	struct net_cookie_jar *cookie_watch_jar;
+	unsigned cookie_watchers;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry *, each allocated on its own). */
 	struct wb_vector frame_cache;
 	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
@@ -2888,6 +2893,7 @@ int page_net_fetch_send(struct net_loader *loader, const char *location, int kin
 int page_net_fetch_send_progress(struct net_loader *loader, const char *location, int kind, const struct net_send *send, page_request_done done, net_request_progress progress, void *context, struct net_request **request);
 void page_cookie_send(struct page *page, const char *initiator, struct net_send *send);
 void page_window_cookie_send(struct page *page, struct bind_window *window, struct net_send *send);
+void page_cookie_unwatch(struct page *page);
 const char *page_cookie_initiator(struct page *page);
 const char *page_cookie_site_of(struct wb_buffer *out, const char *own, const char *lines, size_t length);
 int page_cookie_context(struct page *page, struct bind_window *window, const struct net_url *url);

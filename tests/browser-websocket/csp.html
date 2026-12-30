@@ -1,0 +1,4 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+document.addEventListener('securitypolicyviolation', e => out('violation', [e.blockedURI, e.effectiveDirective]));
+t('csp', () => { var r = new WebSocket(W + 'echo'); r.onerror = e => out('csp error', r.readyState); r.onclose = e => out('csp close', e.code); setTimeout(() => watch('csp allowed', 'ws://localhost:' + location.port + '/ws/echo', undefined, { open: s => s.close() }, () => parent.postMessage(1, '*')), 300); return 'made'; });
+</script>

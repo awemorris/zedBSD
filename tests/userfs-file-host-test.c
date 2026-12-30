@@ -1189,35 +1189,31 @@ test_open_read_release(void)
 }
 
 static void
-test_open_refuses_writing(void)
+test_open_writing(void)
 {
 	static struct job job;
-	static const int refused[] = { O_WRONLY, O_RDWR, O_RDONLY | O_TRUNC,
-				       O_WRONLY | O_APPEND };
+	static const int flags[] = { O_WRONLY, O_RDWR, O_RDONLY | O_TRUNC,
+				     O_WRONLY | O_APPEND };
 	struct taken request;
-	struct file *file;
-	struct file *content;
 	unsigned i;
 	unsigned mark;
 
 	env_start();
 
-	for (i = 0U; i < sizeof(refused) / sizeof(refused[0]); i++) {
-		open_start(&job, "/work/mp/a", refused[i]);
-		CHECK_EQ(job_join(&g_daemon, &job), EROFS);
+	/* An open for writing asks for the content as any open, and changes nothing. */
+	for (i = 0U; i < sizeof(flags) / sizeof(flags[0]); i++) {
+		mark = g_daemon.release_count;
+		open_start(&job, "/work/mp/a", flags[i]);
+		expect_request(&g_daemon, USERFS_OPEN, &request);
+		CHECK_EQ(request.request.flags, 0U);
+		answer_open(&g_daemon, &request);
+		CHECK_EQ(job_join(&g_daemon, &job), 0);
+		CHECK_EQ(file_prepare(job.file, FILE_PREPARE_WRITE, 0, 0U), 0);
+		CHECK_EQ(file_prepare(job.file, FILE_PREPARE_NONE, 0, 10U), 0);
+		CHECK_EQ(file_close(job.file), 0);
+		expect_release(&g_daemon, mark, request.request.content, 0U);
 	}
 	CHECK_EQ(g_daemon.conn->contents, 0U);
-
-	/* An open for reading takes no preparation for writing. */
-	mark = g_daemon.release_count;
-	file = open_good(&g_daemon, "/work/mp/a", &request);
-	content = NULL;
-	CHECK_EQ(file_content_get(file, FILE_PREPARE_WRITE, 0, 10U, &content), EROFS);
-	CHECK_EQ(file_content_get(file, FILE_PREPARE_MAP_WRITE, 0, 10U, &content), EROFS);
-	CHECK_EQ(file_prepare(file, FILE_PREPARE_MAP, 0, 10U), 0);
-	CHECK_EQ(file_prepare(file, FILE_PREPARE_NONE, 0, 10U), 0);
-	CHECK_EQ(file_close(file), 0);
-	expect_release(&g_daemon, mark, request.request.content, 0U);
 
 	env_stop();
 }
@@ -2498,7 +2494,7 @@ main(void)
 		kern_path_buffer_put(buffers[i]);
 
 	test_open_read_release();
-	test_open_refuses_writing();
+	test_open_writing();
 	test_inner_flags();
 	test_shared_content();
 	test_abandon_queued();
