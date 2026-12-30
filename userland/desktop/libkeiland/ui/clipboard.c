@@ -2514,9 +2514,8 @@ clipboard_icon_draw(
 				pixel |= (uint32_t)value << (24U - channel * 8U);
 			}
 
-			/* The edge: a faint black laid over the outermost pixels, except clear ones (a cut-out has no frame). */
-			if ((pixel >> 24) != 0U &&
-			    (x == 0 || y == 0 || x == width - 1 || y == height - 1))
+			/* The edge: a faint black laid over the outermost pixels. */
+			if (x == 0 || y == 0 || x == width - 1 || y == height - 1)
 				pixel = clipboard_icon_edge(pixel);
 
 			/* The distance into a corner's square, from its outer edges. */
@@ -2539,18 +2538,20 @@ clipboard_icon_draw(
 	}
 }
 
-/* Lays the drag's picture's faint black edge over one premultiplied pixel. */
+/* Lays the drag's picture's faint black edge over one premultiplied pixel, as strong as the pixel is opaque (a cut-out has no frame). */
 static uint32_t
 clipboard_icon_edge(
 	uint32_t pixel)
 {
+	unsigned edge;
 	unsigned keep;
 	unsigned channel;
 	unsigned value;
 	uint32_t blended;
 
 	/* What shows through the edge's black: the pixel scaled by what the edge leaves. */
-	keep = 255U - CLIPBOARD_ICON_EDGE;
+	edge = (CLIPBOARD_ICON_EDGE * (unsigned)(pixel >> 24) + 127U) / 255U;
+	keep = 255U - edge;
 	blended = 0;
 	for (channel = 0; channel < 4U; channel++) {
 		value = (unsigned)((pixel >> (24U - channel * 8U)) & 0xffU);
@@ -2559,7 +2560,7 @@ clipboard_icon_edge(
 	}
 
 	/* Succeeded: the edge's own alpha added (its colour is black). */
-	return blended + ((uint32_t)CLIPBOARD_ICON_EDGE << 24);
+	return blended + ((uint32_t)edge << 24);
 }
 
 /* Frees the drag's picture: its surface and its buffer. */
