@@ -1844,6 +1844,8 @@ change_disk(
 		error = change_modify_error(error);
 		(void)pthread_mutex_lock(&changes->lock);
 
+		/* The record on the disk may say CLOSED: it is made to say OPEN before any write. */
+		change->record_unsure = 1;
 		change->blocked = error;
 		change->unflushed = 1;
 		change_answer_all(change, error, answers);

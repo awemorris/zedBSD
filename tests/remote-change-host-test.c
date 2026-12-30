@@ -236,6 +236,7 @@ static void test_other_between_fsyncs(void);
 static void test_other_after_close(void);
 static void test_other_after_failure(void);
 static void test_single_failures(void);
+static void test_closed_unsure(void);
 
 int
 main(
@@ -281,6 +282,7 @@ main(
 	test_other_after_close();
 	test_other_after_failure();
 	test_single_failures();
+	test_closed_unsure();
 	test_sweep();
 
 	printf("remote-change-host-test: %d failures\n", test_failures);
@@ -2708,6 +2710,41 @@ test_single_failures(void)
 		world_close(&world);
 	}
 	printf("single failures: all reach the server\n");
+}
+
+/* The record may say CLOSED though its save failed: a MODIFY saves OPEN before anything is written. */
+static void
+test_closed_unsure(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *joined;
+	struct rf_info info;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 2);
+	CHECK(rf_changes_join(world.changes, NODE, &joined, &info, &descriptor) == 0);
+
+	/* The flush of the directory after the CLOSED record took the old one's place fails. */
+	fault_arm(1, 0, 0, EIO);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, 3000));
+	CHECK(record_says(&world, "phase closed"));
+	CHECK(rf_changes_modify(world.changes, joined) == 0);
+	CHECK(record_says(&world, "phase open"));
+	rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &info.modified, &info.changed);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	(void)pthread_mutex_lock(&fault_lock);
+	fault_hits = 0;
+	(void)pthread_mutex_unlock(&fault_lock);
+	printf("CLOSED not known to be written: OPEN saved before the next write\n");
 }
 
 /* A release while a refused write is under way: the bytes are still made CLOSED, and tried once more. */
