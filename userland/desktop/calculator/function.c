@@ -246,7 +246,11 @@ number_power(
 	fits = 0;
 	if (is_whole != 0)
 		fits = number_to_long(&whole, &times);
-	if (fits != 0 && times >= -NUMBER_POWER_WHOLE_MAX && times <= NUMBER_POWER_WHOLE_MAX) {
+
+	/* Multiplies out the whole power. */
+	if (fits != 0 &&
+	    times >= -NUMBER_POWER_WHOLE_MAX &&
+	    times <= NUMBER_POWER_WHOLE_MAX) {
 		status = number_power_whole(result, base, times);
 		if (status != NUMBER_OK)
 			return status;
@@ -259,6 +263,8 @@ number_power(
 	if (base->count == 0) {
 		if (power->negative != 0)
 			return NUMBER_DIVIDE_BY_ZERO;
+
+		/* Gives the zero base back. */
 		zero = *base;
 		*result = zero;
 
@@ -271,6 +277,8 @@ number_power(
 	if (base->negative != 0) {
 		if (is_whole == 0)
 			return NUMBER_NOT_REAL;
+
+		/* The oddness of the whole power gives the sign. */
 		odd = number_whole_is_odd(&whole);
 	}
 
@@ -315,6 +323,8 @@ number_root(
 	if (value->count == 0) {
 		if (index->negative != 0)
 			return NUMBER_DIVIDE_BY_ZERO;
+
+		/* Gives the zero value back. */
 		magnitude = *value;
 		*result = magnitude;
 
@@ -328,9 +338,13 @@ number_root(
 		is_whole = number_is_whole(index, &whole);
 		if (is_whole == 0)
 			return NUMBER_NOT_REAL;
+
+		/* The oddness of the index decides. */
 		odd = number_whole_is_odd(&whole);
 		if (odd == 0)
 			return NUMBER_NOT_REAL;
+
+		/* The root of a negative value is negative. */
 		negative = 1;
 	} else {
 		/* The square root is worked out digit by digit, so a square's stays exact. */
@@ -380,6 +394,8 @@ number_factorial(
 	is_whole = number_is_whole(value, &whole);
 	if (is_whole == 0)
 		return NUMBER_NOT_DEFINED;
+
+	/* A negative whole number has none either. */
 	if (whole.negative != 0)
 		return NUMBER_NOT_DEFINED;
 
@@ -479,6 +495,7 @@ number_ln_work(
 		number_add_at(&logarithm, &tens, &logarithm, NUMBER_WORK_DIGITS);
 	}
 
+	/* Gives the logarithm of the value. */
 	*result = logarithm;
 }
 
@@ -571,6 +588,8 @@ number_exp_work(
 		done = number_series_done(&term, &sum);
 		if (done != 0)
 			break;
+
+		/* The next term has one more factor. */
 		n++;
 	}
 
@@ -662,6 +681,7 @@ atanh_series(
 			break;
 	}
 
+	/* Gives the sum of the series. */
 	*result = sum;
 }
 
@@ -721,6 +741,8 @@ number_give_exp(
 	if (order >= 0) {
 		if (power->negative == 0)
 			return NUMBER_TOO_LARGE;
+
+		/* Makes the 0, which is not exact. */
 		number_zero(&value);
 		value.exact = 0;
 		*result = value;
@@ -733,6 +755,8 @@ number_give_exp(
 	number_exp_work(&value, power);
 	if (negative != 0)
 		number_negate(&value);
+
+	/* The answer of a series is rounded and marked as not exact. */
 	status = number_give_inexact(result, &value);
 	if (status != NUMBER_OK)
 		return status;

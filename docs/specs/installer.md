@@ -147,7 +147,7 @@ through the helper. Each screen's Next is refused as follows.
 | How to use the disk | the whole disk, or a free space on it | nothing chosen, or the way chosen is not open on the disk |
 | Free space (only for a free space) | the free space and the size used of it, partitions marked for deletion; nothing is written | see **Free space** below |
 | Install | items, the default packages and firmware licences | the root is too small, or Firmware is on without accepting its licences |
-| User | name, display name, passwords, automatic login, hostname | a field breaks its rule |
+| User | name, display name, password, PIN, automatic login, hostname | a field breaks its rule |
 | Confirm | the whole plan | with the whole disk, the erase box is not ticked; with a free space, the size no longer holds, or partitions are marked for deletion and the box is not ticked |
 | Progress, Failure, Finished | steps and bytes; the failing step and what the target now holds (Start over or Close); how to start the installed system | |
 
@@ -166,7 +166,11 @@ Rules the screens apply (the helper checks them again, section 4.3):
 - **A damaged table** (`probe`'s `damaged`, 4.2) lists no partitions, so the
   disk may look empty. The whole disk may still be used, with a warning in the
   colour of danger on the How to use the disk and Confirm screens; a new list
-  that finds the table damaged takes back an agreement already given.
+  that finds the table damaged takes back an agreement already given. The
+  refusal of a free space says that `diskpart repair`, in a terminal, shows
+  whether the table can be repaired; a GPT with one damaged copy is named as
+  such and `diskpart repair` can restore it. The installer repairs nothing
+  itself.
 - **Free space.** The screen shows the partitions and the free ranges in the
   disk's order. A free range is what no partition that stays holds between the
   disk's first and last MiB, cut to the 1 MiB grid; a partition marked for
@@ -219,9 +223,10 @@ Rules the screens apply (the helper checks them again, section 4.3):
   UFS root; with the whole disk the root takes the rest of the disk.
 - **User.** Login name: a lower-case letter followed by lower-case letters,
   digits, `-` and `_`, at most 32 bytes, not `root` or a system account;
-  display name at most 64 bytes; passwords non-empty and repeated; hostname
-  of lower-case letters, digits and `-`, at most 63 bytes. Automatic login can
-  always be chosen.
+  display name at most 64 bytes; the password non-empty and repeated; a PIN
+  of four to six digits, repeated, which the user signs in with at the login
+  and lock screens; hostname of lower-case letters, digits and `-`, at most 63
+  bytes. No password is asked for root. Automatic login can always be chosen.
 
 Text is translated through the `installer` domain and follows the desktop's
 language.
@@ -244,7 +249,7 @@ ignores SIGPIPE, SIGHUP, SIGINT and SIGTERM so nothing sent to the installer's
 process group stops it half-way; and takes `/run/installer-helper/lock`
 (directory mode 0700, made without following links). A second helper is refused
 while one holds the lock. It asks no password. Requests are logged to syslog
-(`auth`) without passwords.
+(`auth`) without passwords or PINs.
 
 Exit status: 0 done, 1 failure, 2 usage, 3 refused (not root), 4 busy (lock
 held).
@@ -295,7 +300,7 @@ A request is at most 16384 bytes.
 probe
 cancel
 install DISK LAYOUT units N NAME... user FIELD fullname FIELD
-        password FIELD root-password FIELD autologin yes|no hostname FIELD
+        password FIELD pin FIELD autologin yes|no hostname FIELD
         [packages yes|no]
 ```
 
@@ -310,6 +315,8 @@ install DISK LAYOUT units N NAME... user FIELD fullname FIELD
 - TUPLE is `REGISTRATION:START:SECTORS:PARTUUID`. A slot number or device
   name is never enough, because a delete and an add can reuse them for another
   range.
+- `pin` is the user's PIN, four to six digits; a request with anything else
+  is refused (`EINVAL`) before the disk is touched.
 - `packages no` leaves the default packages out; `packages yes`, or no word,
   installs those of the settings (2.5). The installer always sends the word.
 - FIELD, any text a person typed, is `LENGTH:BYTES`: a decimal byte count, a
@@ -405,8 +412,12 @@ The `settings` step:
 
 - replaces the image's default user (uid 1000) with the chosen user (renaming
   its group, gid 1000, its membership of `wheel` and `network`, and the owner of
-  its home), sets the user's and root's passwords, and leaves no fixed password
-  hash of the image;
+  its home), sets the user's password, locks root's (`*` in `/etc/shadow`, so
+  root logs in nowhere and the user administers with `sudo`), and leaves no
+  fixed password hash of the image;
+- replaces `/etc/passkey` with its first line and one `pin` line of the chosen
+  user, so that no PIN of the image stays; a system without the file (made
+  before PINs) is left without it;
 - writes `/etc/keiland/autologin` (the name, or empty) and sets `hostname` in
   `/etc/rc.conf`;
 - with OpenSSH, makes every non-comment `PermitRootLogin` line of

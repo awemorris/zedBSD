@@ -26,9 +26,13 @@
  * waits for it: sessiond's TERM reaches passkey-fido2 and its helper in
  * the same process group, which end the key's work (a cancel the key
  * answers) before passkey-fido2 answers and exits.
+ *
+ * The wrong PINs in a row are counted here (tries.h), whichever program
+ * asks; five turn the PIN off until the password or a key proves the account.
  */
 
 #include "passkey.h"
+#include "tries.h"
 
 #include "userland/base/common/account.h"
 #include "userland/base/login/verify.h"
@@ -94,6 +98,7 @@ main(
 	char *secret;
 	size_t length;
 	unsigned method;
+	int proves;
 	int found;
 	int same;
 	int off;
@@ -126,9 +131,26 @@ main(
 	if (request.operation == PASSKEY_OP_AUTH && strcmp(request.fields[2], "fido2") == 0)
 		same = 1;
 	if (same) {
+		/* A sign-in or a change with a key, and a reset (the password), prove the account, whose PIN's tries then start again. */
+		proves = 0;
+		if (request.operation == PASSKEY_OP_AUTH || request.operation == PASSKEY_OP_AUTH_FIDO2)
+			proves = 1;
+		if (request.operation == PASSKEY_OP_ENROLL_FIDO2 || request.operation == PASSKEY_OP_REMOVE_FIDO2)
+			proves = 1;
+		if (request.operation == PASSKEY_OP_KEY_RESET)
+			proves = 1;
+
+		/* Its user ID, looked up before the request (and the name in it) is wiped; none for an unknown name. */
+		found = 0;
+		if (proves)
+			found = passkey_account(request.fields[1], &account, strings, sizeof(strings));
 		passkey_wipe(buffer, sizeof(buffer));
+
+		/* passkey-fido2's work and answer. */
 		status = passkey_fido2(copy, length);
 		passkey_wipe(copy, sizeof(copy));
+		if (found && status == PASSKEY_EXIT_OK)
+			passkey_tries_clear(account.pw_uid);
 		return status;
 	}
 	passkey_wipe(copy, sizeof(copy));
@@ -165,7 +187,13 @@ main(
 		/* The password, or the PIN. */
 		if (strcmp(request.fields[2], "password") == 0) {
 			error = login_verify(request.fields[1], secret, &account, strings, sizeof(strings));
-			status = error == 0 ? passkey_ok(account.pw_uid, NULL) : passkey_fail("bad-secret");
+			if (error != 0) {
+				status = passkey_fail("bad-secret");
+			} else {
+				/* The password proved the account, before the answer is out. */
+				passkey_tries_clear(account.pw_uid);
+				status = passkey_ok(account.pw_uid, NULL);
+			}
 		} else if (strcmp(request.fields[2], "pin") == 0) {
 			status = passkey_auth_pin(request.fields[1], account.pw_uid, secret);
 		} else {
@@ -409,6 +437,9 @@ passkey_auth_pin(
 	const char *hash;
 	char *made;
 	size_t length;
+	int descriptor;
+	int good;
+	int same;
 	int error;
 	int usable;
 
@@ -437,9 +468,27 @@ passkey_auth_pin(
 		return passkey_fail("not-enrolled");
 	}
 	hash += 5;
+
+	/* The try counted before the PIN is looked at; a PIN that is off, or uncountable, is not looked at. */
+	error = passkey_tries_begin(uid, &descriptor);
+	if (error != 0) {
+		passkey_wipe(pin, strlen(pin));
+		return passkey_fail("pin-off");
+	}
+
+	/* The PIN hashed as the account's was. */
 	made = crypt(pin, hash);
 	passkey_wipe(pin, strlen(pin));
-	if (made == NULL || strcmp(made, hash) != 0)
+	good = 0;
+	if (made != NULL) {
+		same = strcmp(made, hash);
+		if (same == 0)
+			good = 1;
+	}
+
+	/* The count settled before the answer is out. */
+	passkey_tries_end(descriptor, good);
+	if (!good)
 		return passkey_fail("bad-secret");
 
 	/* Succeeded. */
@@ -610,6 +659,9 @@ passkey_change_pin(
 	if (error != 0)
 		return passkey_fail("internal");
 
+	/* The password proved the account to set or remove its PIN: its tries start again, before the answer is out. */
+	passkey_tries_clear(uid);
+
 	/* Succeeded. */
 	return passkey_ok(uid, NULL);
 }
@@ -760,6 +812,9 @@ passkey_options_write(
 	(void)sigprocmask(SIG_SETMASK, &previous, NULL);
 	if (error != 0)
 		return passkey_fail("internal");
+
+	/* The password proved the account to change its sign-in settings: its PIN's tries start again, before the answer is out. */
+	passkey_tries_clear(uid);
 
 	/* Succeeded. */
 	return passkey_ok(uid, NULL);

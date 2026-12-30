@@ -206,6 +206,7 @@ calc_window_open(
 	int radians;
 	int error;
 
+	/* The window's record, all of it zero. */
 	w = (struct calc_window *)calloc(1U, sizeof(*w));
 	if (w == NULL)
 		return ENOMEM;
@@ -216,6 +217,8 @@ calc_window_open(
 		free(w);
 		return error;
 	}
+
+	/* The view is there to release from now on. */
 	w->view_made = 1;
 	window_history_start(w, app);
 	error = pn_init(&w->panes, &window_pane, 1U, WINDOW_MAIN_LEAST, WINDOW_ID_PANE);
@@ -223,16 +226,26 @@ calc_window_open(
 		window_destroy(w);
 		return error;
 	}
+
+	/* The pane's width of last time. */
 	pn_keep_load(&w->panes, WINDOW_APP);
 	w->view.panes = &w->panes;
+
+	/* The signs of the display language, and an empty calculator. */
 	language = kl_tr_language();
 	w->view.locale = calc_locale_of(language);
 	calc_engine_init(&w->engine);
+
+	/* The unit of last time. */
 	radians = 0;
 	if (app->own != NULL)
 		radians = kl_settings_get_int(app->own, WINDOW_ANGLE_KEY, 0);
+
+	/* Radians, where those were chosen. */
 	if (radians == 1)
 		calc_engine_set_unit(&w->engine, NUMBER_RADIANS);
+
+	/* The Scientific keys, where those were shown. */
 	if (app->own != NULL)
 		w->scientific = kl_settings_get_int(app->own, WINDOW_MODE_KEY, 0);
 
@@ -250,19 +263,29 @@ calc_window_open(
 	options.width = WINDOW_WIDTH;
 	if (w->scientific != 0)
 		options.width = WINDOW_WIDTH_SCIENTIFIC;
+
+	/* The usual height; the frames are presented with Vulkan. */
 	options.height = WINDOW_HEIGHT;
 	options.present = KL_PRESENT_VULKAN;
 	errno = 0;
 	w->window = kl_app_window_create(app->app, &options);
 	if (w->window == NULL) {
-		error = errno != 0 ? errno : EIO;
+		error = errno;
+		if (error == 0)
+			error = EIO;
+
+		/* The window as far as it was made goes. */
 		window_destroy(w);
 		return error;
 	}
+
+	/* The compositor's scale, followed as it changes. */
 	(void)kl_window_follow_scale(w->window);
 	w->scale = kl_window_scale(w->window);
 	if (w->scale == 0U)
 		w->scale = KL_SCALE_BASE;
+
+	/* The widgets work at that scale. */
 	kl_ui_set_scale(w->ui, w->scale);
 	(void)kl_window_set_pacing(w->window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 
@@ -275,13 +298,17 @@ calc_window_open(
 		return ENOMEM;
 	}
 
-	/* The menus and the titlebar's button; without them the keys do the same. */
+	/* The menus and the titlebar's buttons; without them the keys do the same. */
 	error = calc_menu_send(w->window);
 	if (error != 0)
 		fprintf(stderr, "calculator: the menu could not be made: %s\n", strerror(error));
+
+	/* The titlebar's buttons, too. */
 	error = calc_menu_titlebar(w->window);
 	if (error != 0)
 		fprintf(stderr, "calculator: the titlebar could not be made: %s\n", strerror(error));
+
+	/* The menus are told what can be done now. */
 	window_states(w);
 
 	/* Succeeded: the window is drawn next. */
@@ -299,6 +326,7 @@ calc_window_close(
 	struct calc_window *w;
 	int error;
 
+	/* A window that was not opened has nothing to close. */
 	w = app->window;
 	if (w == NULL)
 		return;
@@ -309,10 +337,13 @@ calc_window_close(
 		if (error != 0)
 			fprintf(stderr, "calculator: the history could not be saved: %s\n", strerror(error));
 	}
+
+	/* The pane's width, at once. */
 	error = pn_keep_save(&w->panes, WINDOW_APP, kl_clock_us(), 1);
 	if (error != 0)
 		fprintf(stderr, "calculator: the pane's width could not be saved: %s\n", strerror(error));
 
+	/* Lets go of everything. */
 	window_destroy(w);
 	app->window = NULL;
 }
@@ -330,6 +361,7 @@ calc_window_event(
 	unsigned flags;
 	int held;
 
+	/* Only an open window takes input. */
 	w = app->window;
 	if (w == NULL)
 		return;
@@ -345,13 +377,18 @@ calc_window_event(
 		held = 0;
 		if (event->kind == KL_WINDOW_TOUCH_MOTION)
 			held = window_keypad_holds(&w->view.keypad, event->id);
+
+		/* Where the pane takes what held a key, the keys are let go. */
 		if (held != 0 || (flags & PN_STOLE) != 0U) {
 			calc_keypad_cancel(&w->view.keypad);
 			w->press_due_us = 0U;
 		}
+
+		/* The pane's input goes no further. */
 		return;
 	}
 
+	/* The rest goes by its kind. */
 	switch (event->kind) {
 	case KL_WINDOW_MOTION:
 		window_motion(w, event);
@@ -369,6 +406,7 @@ calc_window_event(
 			calc_keypad_cancel(&w->view.keypad);
 			w->press_due_us = 0U;
 		}
+
 		break;
 	case KL_WINDOW_TOUCH_DOWN:
 	case KL_WINDOW_TOUCH_MOTION:
@@ -394,6 +432,8 @@ calc_window_event(
 		scale = kl_window_scale(w->window);
 		if (scale == 0U)
 			scale = KL_SCALE_BASE;
+
+		/* Everything is laid out again for it. */
 		w->scale = scale;
 		kl_ui_set_scale(w->ui, scale);
 		w->resized = 1;
@@ -405,6 +445,7 @@ calc_window_event(
 		break;
 	}
 
+	/* What the input changed is followed up. */
 	window_follow(w);
 }
 
@@ -425,9 +466,12 @@ calc_window_draw(
 	int pace;
 	int error;
 
+	/* Only an open window that was not asked to close draws. */
 	w = app->window;
 	if (w == NULL || w->ended != 0)
 		return;
+
+	/* The time of this look. */
 	now = kl_clock_us();
 
 	/* A held Backspace, a long press due, and a message's end. */
@@ -437,10 +481,14 @@ calc_window_draw(
 		window_follow(w);
 		w->dirty = 1;
 	}
+
+	/* A finger held long enough is a long press, which the next frame finds. */
 	if (w->press_due_us != 0U && now >= w->press_due_us) {
 		w->press_due_us = 0U;
 		w->dirty = 1;
 	}
+
+	/* A message whose time is up goes with a new frame. */
 	waiting = calc_view_wait(&w->view, now);
 	if (waiting == 0)
 		w->dirty = 1;
@@ -454,6 +502,8 @@ calc_window_draw(
 	/* The history and the pane's width, when due. */
 	if (w->save_at_us != 0U && now >= w->save_at_us)
 		window_save(w, now);
+
+	/* The pane's width, when its own time has come. */
 	error = pn_keep_save(&w->panes, WINDOW_APP, now, 0);
 	if (error != 0)
 		fprintf(stderr, "calculator: the pane's width could not be saved: %s\n", strerror(error));
@@ -463,13 +513,18 @@ calc_window_draw(
 		w->resized = 0;
 		window_resize(w);
 	}
-	if (w->pixels == NULL || (w->dirty == 0 && w->moving == 0))
+
+	/* Nothing to draw, or nothing to draw on. */
+	if (w->pixels == NULL ||
+	    (w->dirty == 0 && w->moving == 0))
 		return;
 
 	/* A frame once the compositor took the last one. */
 	pace = kl_window_frame_wait(w->window, now);
 	if (pace != 0)
 		return;
+
+	/* Draws it. */
 	window_frame(w, now);
 }
 
@@ -488,11 +543,16 @@ calc_window_wait(
 	int other;
 	int pace;
 
+	/* Without a window to draw there is nothing to wait for. */
 	w = app->window;
 	if (w == NULL || w->pixels == NULL)
 		return -1;
+
+	/* A new size is taken at once. */
 	if (w->resized != 0)
 		return 0;
+
+	/* The waits are counted from now. */
 	now = kl_clock_us();
 	wait = -1;
 
@@ -511,6 +571,8 @@ calc_window_wait(
 	other = calc_view_wait(&w->view, now);
 	if (other == 0 && w->dirty != 0)
 		other = -1;
+
+	/* The message's end. */
 	wait = window_sooner(wait, other);
 	other = calc_keypad_wait(&w->view.keypad, now);
 	wait = window_sooner(wait, other);
@@ -518,6 +580,8 @@ calc_window_wait(
 		left = 0U;
 		if (w->press_due_us > now)
 			left = (w->press_due_us - now + 999U) / 1000U;
+
+		/* The long press. */
 		wait = window_sooner(wait, (int)left);
 	}
 
@@ -526,8 +590,12 @@ calc_window_wait(
 		left = 0U;
 		if (w->save_at_us > now)
 			left = (w->save_at_us - now + 999U) / 1000U;
+
+		/* The save. */
 		wait = window_sooner(wait, (int)left);
 	}
+
+	/* The pane's timers. */
 	other = pn_wait(&w->panes, now);
 	wait = window_sooner(wait, other);
 
@@ -548,9 +616,12 @@ calc_window_mark(
 	const char *language;
 	int error;
 
+	/* Only an open window is marked. */
 	w = app->window;
 	if (w == NULL)
 		return;
+
+	/* A frame is due. */
 	w->dirty = 1;
 	if (words == 0)
 		return;
@@ -562,9 +633,13 @@ calc_window_mark(
 	error = calc_menu_send(w->window);
 	if (error != 0)
 		fprintf(stderr, "calculator: the menu could not be made: %s\n", strerror(error));
+
+	/* The titlebar's buttons in the new words. */
 	error = calc_menu_titlebar(w->window);
 	if (error != 0)
 		fprintf(stderr, "calculator: the titlebar could not be made: %s\n", strerror(error));
+
+	/* The new menus are told their states. */
 	window_states(w);
 }
 
@@ -575,6 +650,7 @@ int
 calc_window_ended(
 	const struct calc_app *app)
 {
+	/* A window that is not there has ended. */
 	if (app->window == NULL)
 		return 1;
 
@@ -592,15 +668,27 @@ window_destroy(
 		(void)kl_window_set_menu(w->window, NULL, 0U);
 		(void)kl_window_set_controls(w->window, NULL, 0U);
 	}
+
+	/* The view. */
 	if (w->view_made != 0)
 		calc_view_release(&w->view);
+
+	/* The widgets. */
 	if (w->ui != NULL)
 		kl_ui_destroy(w->ui);
+
+	/* The canvas, before the pixels it draws into. */
 	if (w->canvas_made != 0)
 		kl_canvas_release(&w->canvas);
+
+	/* The pixels. */
 	free(w->pixels);
+
+	/* The compositor's window. */
 	if (w->window != NULL)
 		kl_window_close(w->window);
+
+	/* The record last. */
 	free(w);
 }
 
@@ -615,10 +703,13 @@ window_motion(
 	int changed;
 	int held;
 
+	/* The question takes the input while it shows. */
 	if (w->view.confirming != 0) {
 		window_question_event(w, event);
 		return;
 	}
+
+	/* The place in units, for the keys first. */
 	x = window_units(w->scale, event->x);
 	y = window_units(w->scale, event->y);
 	changed = calc_keypad_motion(&w->view.keypad, &w->view.layout, CALC_CONTACT_MOUSE, x, y);
@@ -629,6 +720,8 @@ window_motion(
 	held = window_keypad_holds(&w->view.keypad, CALC_CONTACT_MOUSE);
 	if (held != 0)
 		return;
+
+	/* Else the widgets see it move. */
 	changed = kl_ui_pointer_motion(w->ui, x, y);
 	if (changed != 0 || w->pointer_held != 0)
 		w->dirty = 1;
@@ -647,18 +740,27 @@ window_button(
 	int took;
 	int held;
 
+	/* The question takes the input while it shows. */
 	w = app->window;
 	if (w->view.confirming != 0) {
 		window_question_event(w, event);
 		return;
 	}
+
+	/* The place in units. */
 	x = window_units(w->scale, event->x);
 	y = window_units(w->scale, event->y);
+
+	/* The right button opens the context menu, on its press. */
 	if (event->code == KL_BUTTON_RIGHT) {
 		if (event->pressed != 0)
 			window_context(w, (int)event->x, (int)event->y);
+
+		/* Its release does nothing. */
 		return;
 	}
+
+	/* Other buttons do nothing. */
 	if (event->code != KL_BUTTON_LEFT)
 		return;
 
@@ -668,6 +770,8 @@ window_button(
 		took = calc_keypad_down(&w->view.keypad, &w->view.layout, CALC_CONTACT_MOUSE, x, y, event->arrival_us);
 		if (took != 0)
 			return;
+
+		/* Else the press is the widgets'. */
 		(void)kl_ui_pointer_button(w->ui, 1, event->arrival_us);
 		w->pointer_held = 1;
 		return;
@@ -680,6 +784,8 @@ window_button(
 		window_press_key(w, key);
 		return;
 	}
+
+	/* The release of a press the widgets took. */
 	if (w->pointer_held != 0) {
 		(void)kl_ui_pointer_button(w->ui, 0, event->arrival_us);
 		w->pointer_held = 0;
@@ -699,23 +805,32 @@ window_touch(
 	int took;
 	int held;
 
+	/* The question takes the input while it shows. */
 	w = app->window;
 	if (w->view.confirming != 0) {
 		window_question_event(w, event);
 		return;
 	}
+
+	/* The place in units. */
 	x = window_units(w->scale, event->x);
 	y = window_units(w->scale, event->y);
+
+	/* A cancelled touch lets go of the keys and the widgets. */
 	if (event->kind == KL_WINDOW_TOUCH_CANCEL) {
 		calc_keypad_cancel(&w->view.keypad);
 		(void)kl_ui_touch_cancel(w->ui, event->arrival_us);
 		w->press_due_us = 0U;
 		return;
 	}
+
+	/* A new finger goes to the keypad first. */
 	if (event->kind == KL_WINDOW_TOUCH_DOWN) {
 		took = calc_keypad_down(&w->view.keypad, &w->view.layout, event->id, x, y, event->arrival_us);
 		if (took != 0)
 			return;
+
+		/* Else it is the widgets', and may become a long press. */
 		(void)kl_ui_touch_down(w->ui, event->id, event->time_us, event->arrival_us, x, y);
 		w->press_due_us = kl_clock_us() + WINDOW_PRESS_US;
 		return;
@@ -728,13 +843,19 @@ window_touch(
 			(void)calc_keypad_motion(&w->view.keypad, &w->view.layout, event->id, x, y);
 		else
 			(void)kl_ui_touch_motion(w->ui, event->id, event->time_us, event->arrival_us, x, y);
+
+		/* A motion ends here. */
 		return;
 	}
+
+	/* A lifted finger that held a key enters it. */
 	if (held != 0) {
 		key = calc_keypad_up(&w->view.keypad, &w->view.layout, event->id, x, y, &took);
 		window_press_key(w, key);
 		return;
 	}
+
+	/* Else the widgets' finger lifts. */
 	w->press_due_us = 0U;
 	(void)kl_ui_touch_up(w->ui, event->id, event->time_us, event->arrival_us);
 }
@@ -747,6 +868,7 @@ window_axis(
 {
 	struct kl_window_event units;
 
+	/* The same event with its places in units. */
 	units = *event;
 	units.x = window_units(w->scale, event->x);
 	units.y = window_units(w->scale, event->y);
@@ -774,17 +896,24 @@ window_key(
 		return;
 	}
 
-	/* Releases mean nothing, and a held Enter or Escape acts once. */
+	/* Releases mean nothing. */
 	if (event->pressed == 0)
 		return;
+
+	/* A held Enter or Escape acts once. */
 	if (event->repeated != 0 &&
-	    (event->code == KL_KEY_ENTER || event->code == KL_KEY_KPENTER || event->code == KL_KEY_ESC))
+	    (event->code == KL_KEY_ENTER ||
+	     event->code == KL_KEY_KPENTER ||
+	     event->code == KL_KEY_ESC))
 		return;
 
+	/* Control makes a shortcut. */
 	if ((event->modifiers & KL_MOD_CTRL) != 0U) {
 		window_control_key(app, event);
 		return;
 	}
+
+	/* Alt and Super are not the calculator's. */
 	if ((event->modifiers & (KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
 		return;
 
@@ -802,21 +931,29 @@ window_key(
 			keypad->focus = CALC_KEY_NONE;
 		else
 			calc_keypad_focus_move(keypad, &w->view.layout, 0, 0);
+
+		/* Tab types nothing. */
 		return;
 	}
+
+	/* With the focus on a key, its keys come first. */
 	if (keypad->focus != CALC_KEY_NONE) {
 		handled = window_focus_key(w, event);
 		if (handled != 0)
 			return;
 	}
+
+	/* Then the keys that edit the expression. */
 	handled = window_edit_key(w, event);
 	if (handled != 0)
 		return;
 
-	/* A character typed takes the focus off the keys. */
+	/* A key without a character types nothing. */
 	first = (unsigned char)event->text[0];
 	if (first < 0x20U || first == 0x7fU)
 		return;
+
+	/* A character typed takes the focus off the keys. */
 	keypad->focus = CALC_KEY_NONE;
 	window_type(w, event->text);
 }
@@ -829,6 +966,7 @@ window_control_key(
 {
 	unsigned shift;
 
+	/* Shift turns Copy into Copy Expression, and Undo into Redo. */
 	shift = event->modifiers & KL_MOD_SHIFT;
 	switch (event->code) {
 	case WINDOW_KEY_C:
@@ -836,6 +974,7 @@ window_control_key(
 			window_action(app, CALC_ACTION_COPY_EXPRESSION);
 		else
 			window_action(app, CALC_ACTION_COPY);
+
 		break;
 	case WINDOW_KEY_V:
 		window_action(app, CALC_ACTION_PASTE);
@@ -845,6 +984,7 @@ window_control_key(
 			window_action(app, CALC_ACTION_REDO);
 		else
 			window_action(app, CALC_ACTION_UNDO);
+
 		break;
 	case WINDOW_KEY_Q:
 		window_action(app, CALC_ACTION_QUIT);
@@ -871,6 +1011,7 @@ window_focus_key(
 {
 	struct calc_keypad *keypad;
 
+	/* The keys the focus takes. */
 	keypad = &w->view.keypad;
 	switch (event->code) {
 	case KL_KEY_LEFT:
@@ -909,6 +1050,7 @@ window_edit_key(
 {
 	int caret;
 
+	/* The caret, which the arrows move. */
 	caret = w->engine.expression.caret;
 	switch (event->code) {
 	case KL_KEY_ENTER:
@@ -957,7 +1099,9 @@ window_action(
 	uint32_t action)
 {
 	struct calc_window *w;
+	int toggled;
 
+	/* The choice acts on the open window. */
 	w = app->window;
 	switch (action) {
 	case CALC_ACTION_QUIT:
@@ -994,13 +1138,23 @@ window_action(
 		window_set_mode(w, 1);
 		break;
 	case CALC_ACTION_HISTORY:
-		window_show_history(w, w->history_shown == 0);
+		toggled = 0;
+		if (w->history_shown == 0)
+			toggled = 1;
+
+		/* Shown becomes hidden, and hidden shown. */
+		window_show_history(w, toggled);
 		break;
 	case CALC_ACTION_CLEAR_HISTORY:
 		window_ask_clear(w);
 		break;
 	case CALC_ACTION_KEEP_HISTORY:
-		window_keep_history(w, w->history_kept == 0);
+		toggled = 0;
+		if (w->history_kept == 0)
+			toggled = 1;
+
+		/* Kept becomes not kept, and back. */
+		window_keep_history(w, toggled);
 		break;
 	case CALC_ACTION_ROW_COPY:
 		window_copy_row(w, 0);
@@ -1028,22 +1182,35 @@ window_press_key(
 	enum number_angle unit;
 	enum calc_did did;
 
+	/* The keys about the keypad itself are done here. */
 	switch (key) {
 	case CALC_KEY_NONE:
 		return;
 	case CALC_KEY_INVERSE:
-		w->view.inverse = w->view.inverse == 0;
+		/* "inv" goes on, or off. */
+		if (w->view.inverse == 0)
+			w->view.inverse = 1;
+		else
+			w->view.inverse = 0;
+
+		/* The keys are drawn with their other words. */
 		w->dirty = 1;
 		return;
 	case CALC_KEY_UNIT:
 		unit = NUMBER_RADIANS;
 		if (w->engine.unit == NUMBER_RADIANS)
 			unit = NUMBER_DEGREES;
+
+		/* The unit's key goes over to the other one. */
 		window_set_unit(w, unit);
 		return;
 	case CALC_KEY_FUNCTIONS:
 	case CALC_KEY_DIGITS:
-		w->functions = key == CALC_KEY_FUNCTIONS;
+		w->functions = 0;
+		if (key == CALC_KEY_FUNCTIONS)
+			w->functions = 1;
+
+		/* The other group is laid out. */
 		window_layout(w);
 		w->dirty = 1;
 		return;
@@ -1051,9 +1218,12 @@ window_press_key(
 		break;
 	}
 
+	/* The rest go to the calculator. */
 	did = calc_input_key(&w->engine, key, w->view.inverse);
 	if (did == CALC_DID_NOTHING)
 		return;
+
+	/* A calculation made goes into the history. */
 	if (did == CALC_DID_ANSWER)
 		window_remember(w);
 
@@ -1074,13 +1244,18 @@ window_set_unit(
 	int radians;
 	int error;
 
+	/* The engine counts in it, and the next frame says it. */
 	calc_engine_set_unit(&w->engine, unit);
 	w->dirty = 1;
 	if (w->own == NULL)
 		return;
+
+	/* Else the choice is kept. */
 	radians = 0;
 	if (unit == NUMBER_RADIANS)
 		radians = 1;
+
+	/* Written to the program's settings. */
 	error = kl_settings_set_int(w->own, WINDOW_ANGLE_KEY, radians, NULL);
 	if (error != 0)
 		fprintf(stderr, "calculator: the angle's unit could not be saved: %s\n", strerror(error));
@@ -1105,6 +1280,8 @@ window_set_mode(
 	w->dirty = 1;
 	if (w->own == NULL)
 		return;
+
+	/* Written to the program's settings. */
 	error = kl_settings_set_int(w->own, WINDOW_MODE_KEY, scientific, NULL);
 	if (error != 0)
 		fprintf(stderr, "calculator: the mode could not be saved: %s\n", strerror(error));
@@ -1120,17 +1297,24 @@ window_keep_focus(
 	enum calc_key other;
 	int i;
 
+	/* Without a focus there is nothing to keep. */
 	keypad = &w->view.keypad;
 	if (keypad->focus == CALC_KEY_NONE)
 		return;
+
+	/* Looks for the focused key, and for the one that changes the groups. */
 	layout = &w->view.layout;
 	other = CALC_KEY_NONE;
 	for (i = 0; i < layout->key_count; i++) {
 		if (layout->keys[i].key == keypad->focus)
 			return;
+
+		/* The key that changes the groups. */
 		if (layout->keys[i].key == CALC_KEY_FUNCTIONS || layout->keys[i].key == CALC_KEY_DIGITS)
 			other = layout->keys[i].key;
 	}
+
+	/* The focused key is not shown: the focus moves to that key, or off. */
 	keypad->focus = other;
 }
 
@@ -1142,16 +1326,20 @@ window_copy_answer(
 	const struct number *number;
 	size_t length;
 
+	/* The answer, else the answer so far. */
 	number = NULL;
 	if (w->engine.answered != 0)
 		number = &w->engine.answer;
 	else if (w->engine.has_live != 0)
 		number = &w->engine.live;
+
+	/* Without either there is nothing to copy. */
 	if (number == NULL) {
 		window_message(w, "Nothing to copy");
 		return;
 	}
 
+	/* As text another program can read. */
 	length = calc_format_answer(number, w->view.locale, CALC_FORM_COPY, CALC_SHOWN_DIGITS, w->copy, sizeof(w->copy));
 	kl_window_copy(w->window, w->copy, length);
 }
@@ -1165,10 +1353,13 @@ window_copy_expression(
 	size_t length;
 	size_t answered;
 
+	/* An empty expression has nothing to copy. */
 	if (w->engine.expression.count == 0) {
 		window_message(w, "Nothing to copy");
 		return;
 	}
+
+	/* The expression as text. */
 	length = calc_format_copy(&w->engine.expression, w->view.locale, w->copy, sizeof(w->copy));
 	if (w->engine.answered != 0) {
 		answered = calc_format_answer(&w->engine.answer, w->view.locale, CALC_FORM_COPY, CALC_SHOWN_DIGITS, answer, sizeof(answer));
@@ -1178,6 +1369,8 @@ window_copy_expression(
 		length += answered;
 		w->copy[length] = '\0';
 	}
+
+	/* Onto the clipboard. */
 	kl_window_copy(w->window, w->copy, length);
 }
 
@@ -1196,6 +1389,7 @@ window_paste(
 		window_message(w, "Nothing to paste");
 		return;
 	}
+
 	/* A name being typed is made first, then the text follows it. */
 	(void)calc_names_settle(&w->engine, 0, &used);
 	taken = calc_engine_paste(&w->engine, w->paste, length, w->view.locale);
@@ -1221,6 +1415,7 @@ window_keypad_holds(
 {
 	int i;
 
+	/* Any contact of that id that holds a key. */
 	for (i = 0; i < CALC_CONTACTS_MAX; i++) {
 		if (keypad->contacts[i].used != 0 && keypad->contacts[i].id == id)
 			return 1;
@@ -1243,7 +1438,9 @@ window_resize(
 
 	/* The presenter at the window's size. */
 	error = kl_window_present_resize(w->window, &w->width, &w->height);
-	if (error != 0 || w->width == 0U || w->height == 0U)
+	if (error != 0 ||
+	    w->width == 0U ||
+	    w->height == 0U)
 		return;
 
 	/* The compositor's glass, when the frames are blended by their alpha (decided at the first size). */
@@ -1257,17 +1454,23 @@ window_resize(
 	/* A frame's pixels and the canvas on them, in place of the old ones. */
 	if (w->canvas_made != 0)
 		kl_canvas_release(&w->canvas);
+
+	/* Nothing is there until the new ones are made. */
 	w->canvas_made = 0;
 	free(w->pixels);
 	w->pixels = NULL;
 	pixels = (uint32_t *)malloc((size_t)w->width * (size_t)w->height * sizeof(*pixels));
 	if (pixels == NULL)
 		return;
+
+	/* The canvas over the pixels. */
 	error = kl_canvas_init(&w->canvas, pixels, (size_t)w->width, (int)w->width, (int)w->height);
 	if (error != 0) {
 		free(pixels);
 		return;
 	}
+
+	/* The new pixels are the frame's. */
 	w->pixels = pixels;
 	w->canvas_made = 1;
 	w->style.canvas = &w->canvas;
@@ -1294,6 +1497,7 @@ window_frame(
 	uint64_t started;
 	uint64_t ended;
 
+	/* The layout and the time of this frame. */
 	w->dirty = 0;
 	window_layout(w);
 	w->view.now = (int64_t)time(NULL);
@@ -1339,6 +1543,7 @@ window_glass(
 		panels[index].radius = window_pixel(panels[index].radius, w->scale);
 	}
 
+	/* A compositor that refuses the glass leaves the window opaque. */
 	error = kl_window_set_glass(w->window, panels, count);
 	if (error != 0) {
 		w->style.glass = 0;
@@ -1357,6 +1562,8 @@ window_present(
 	error = kl_window_present_parts(w->window, w->pixels, (size_t)w->width, NULL, 0U);
 	if (error == EAGAIN)
 		w->resized = 1;
+
+	/* A busy buffer has the frame drawn again. */
 	w->present_busy = 0;
 	if (error == EBUSY) {
 		w->present_busy = 1;
@@ -1376,18 +1583,26 @@ window_events(
 	int x;
 	int y;
 
+	/* Each event the widgets left. */
 	for (;;) {
 		taken = kl_ui_take(w->ui, &event);
-		if (!taken)
+		if (taken == 0)
 			break;
+
+		/* A key goes to the pane's edge. */
 		if (event.kind == KL_EVENT_KEY) {
 			flags = pn_key(&w->panes, w->ui, &event, now_us);
 			window_pane_flags(w, flags);
 			continue;
 		}
+
+		/* Else only a long press acts, and not under the question. */
 		if (event.kind != KL_EVENT_LONG_PRESS || w->view.confirming != 0)
 			continue;
-		if (event.region != CALC_ID_EXPRESSION && event.region != CALC_ID_ANSWER &&
+
+		/* Only one on the expression, the answer or a row. */
+		if (event.region != CALC_ID_EXPRESSION &&
+		    event.region != CALC_ID_ANSWER &&
 		    event.region != CALC_ID_HISTORY_ROW)
 			continue;
 		x = window_pixel((int)event.x, w->scale);
@@ -1409,8 +1624,11 @@ window_context(
 	int row;
 	int error;
 
+	/* The place in units. */
 	unit_x = window_units(w->scale, (double)x);
 	unit_y = window_units(w->scale, (double)y);
+
+	/* The upper card has the expression's menu, a row of the history its own. */
 	error = 0;
 	inside = window_on_card(&w->view.layout.display, unit_x, unit_y);
 	if (inside != 0) {
@@ -1419,12 +1637,18 @@ window_context(
 		inside = window_on_card(&w->view.layout.history, unit_x, unit_y);
 		if (inside == 0)
 			return;
+
+		/* The row under the place. */
 		row = calc_history_view_at(&w->view.history_view, &w->view.layout.history, &w->history, w->view.now, unit_y);
 		if (row < 0)
 			return;
+
+		/* The menu is about that row. */
 		w->menu_row = row;
 		error = calc_menu_popup_row(w->window, x, y);
 	}
+
+	/* A compositor without menus shows none. */
 	if (error != 0 && error != ENOTSUP)
 		fprintf(stderr, "calculator: the menu could not be opened: %s\n", strerror(error));
 }
@@ -1436,8 +1660,11 @@ window_on_card(
 	double x,
 	double y)
 {
+	/* Between its sides, */
 	if (x < (double)card->x || x >= (double)(card->x + card->width))
 		return 0;
+
+	/* and between its top and bottom. */
 	if (y < (double)card->y || y >= (double)(card->y + card->height))
 		return 0;
 
@@ -1454,13 +1681,15 @@ window_history_start(
 	const char *folder;
 	int error;
 
-	/* The choices of last time: not shown, and kept. */
+	/* The choices of last time; without any, not shown, and kept. */
 	w->own = app->own;
 	w->history_kept = 1;
 	if (w->own != NULL) {
 		w->history_shown = kl_settings_get_int(w->own, WINDOW_SHOWN_KEY, 0);
 		w->history_kept = kl_settings_get_int(w->own, WINDOW_KEPT_KEY, 1);
 	}
+
+	/* No calculation is recalled, inserted or under a menu yet. */
 	w->recall = -1;
 	w->inserted_row = -1;
 	w->menu_row = -1;
@@ -1470,9 +1699,13 @@ window_history_start(
 	folder = "";
 	if (w->history_kept != 0)
 		folder = w->folder;
+
+	/* Reads the file, where a folder was given. */
 	error = calc_history_open(&w->history, folder);
 	if (error != 0)
 		fprintf(stderr, "calculator: the history could not be read: %s\n", strerror(error));
+
+	/* The view shows it. */
 	w->view.history = &w->history;
 }
 
@@ -1485,11 +1718,14 @@ window_history_folder(
 {
 	int error;
 
+	/* The program's own folder. */
 	error = kl_app_storage_directory(app->app, folder, size);
 	if (error != 0) {
 		folder[0] = '\0';
 		return;
 	}
+
+	/* Makes what of it is missing. */
 	error = window_make_folder(folder);
 	if (error != 0) {
 		fprintf(stderr, "calculator: the history's folder could not be made: %s\n", strerror(error));
@@ -1524,12 +1760,16 @@ window_make_folder(
 	for (i = start + 1U; i <= length; i++) {
 		if (path[i] != '/' && path[i] != '\0')
 			continue;
+
+		/* The path up to here. */
 		held = path[i];
 		path[i] = '\0';
 		made = mkdir(path, 0700);
 		error = 0;
 		if (made != 0 && errno != EEXIST)
 			error = errno;
+
+		/* The path as it was. */
 		path[i] = held;
 		if (error != 0)
 			return error;
@@ -1555,6 +1795,8 @@ window_layout(
 	shown = 0U;
 	if (w->history_shown != 0 && width >= WINDOW_WIDE)
 		shown = 1U;
+
+	/* The pane takes its width from the window. */
 	normal[0] = WINDOW_PANE_NORMAL;
 	pn_layout(&w->panes, width - 2 * gap, gap, normal, shown);
 
@@ -1567,6 +1809,8 @@ window_layout(
 	w->view.wish.history_over = 0;
 	if (w->history_shown != 0 && shown == 0U)
 		w->view.wish.history_over = 1;
+
+	/* The view in the room left. */
 	calc_view_layout(&w->view, &w->style, width, (int)w->logical_height);
 	window_keep_focus(w);
 }
@@ -1596,6 +1840,8 @@ window_question_event(
 		(void)kl_ui_window_input(w->ui, event);
 		return;
 	}
+
+	/* Places in units. */
 	x = window_units(w->scale, event->x);
 	y = window_units(w->scale, event->y);
 	switch (event->kind) {
@@ -1605,6 +1851,8 @@ window_question_event(
 	case KL_WINDOW_BUTTON:
 		if (event->code != KL_BUTTON_LEFT)
 			break;
+
+		/* The left button is the question's. */
 		(void)kl_ui_pointer_motion(w->ui, x, y);
 		(void)kl_ui_pointer_button(w->ui, event->pressed, event->arrival_us);
 		break;
@@ -1633,6 +1881,7 @@ window_type(
 {
 	enum calc_did did;
 
+	/* The engine takes the characters. */
 	did = calc_input_text(&w->engine, text, w->scientific);
 	if (did == CALC_DID_ANSWER)
 		window_remember(w);
@@ -1672,6 +1921,7 @@ window_keep_history(
 {
 	int error;
 
+	/* The choice is kept for the next time. */
 	w->history_kept = kept;
 	window_keep_setting(w, WINDOW_KEPT_KEY, kept);
 	if (kept != 0) {
@@ -1681,11 +1931,17 @@ window_keep_history(
 		error = calc_history_forget_file(&w->history);
 		if (error != 0)
 			window_message(w, "The history could not be saved");
+
+		/* From now on nothing is written. */
 		error = calc_history_keep(&w->history, "");
 		w->save_at_us = 0U;
 	}
+
+	/* A failure is logged. */
 	if (error != 0)
 		fprintf(stderr, "calculator: the history could not be kept: %s\n", strerror(error));
+
+	/* The history's card is drawn again. */
 	w->dirty = 1;
 }
 
@@ -1698,8 +1954,11 @@ window_keep_setting(
 {
 	int error;
 
+	/* Without settings a choice lasts as long as the window. */
 	if (w->own == NULL)
 		return;
+
+	/* Written to the program's settings. */
 	error = kl_settings_set_int(w->own, key, value, NULL);
 	if (error != 0)
 		fprintf(stderr, "calculator: the history's choice could not be saved: %s\n", strerror(error));
@@ -1712,6 +1971,8 @@ window_ask_clear(
 {
 	if (w->history.count == 0)
 		return;
+
+	/* The question shows from the next frame. */
 	w->view.confirming = 1;
 
 	/* No key stays held or lit under the question. */
@@ -1731,6 +1992,8 @@ window_answer(
 	w->dirty = 1;
 	if (button != 0)
 		return;
+
+	/* Removes them. */
 	calc_history_clear(&w->history);
 	w->recall = -1;
 	w->inserted_row = -1;
@@ -1746,8 +2009,11 @@ window_choices(
 	int chosen;
 	int took;
 
+	/* The question's answer first. */
 	if (w->view.answer >= 0)
 		window_answer(w, w->view.answer);
+
+	/* Then what was pressed in the history. */
 	chosen = w->view.history_view.chosen;
 	switch (w->view.choice) {
 	case CALC_HISTORY_INSERT:
@@ -1755,6 +2021,7 @@ window_choices(
 		took = window_insert(w, chosen);
 		if (took != 0)
 			w->inserted_row = chosen;
+
 		break;
 	case CALC_HISTORY_RECALL:
 		window_recall_entry(w, chosen);
@@ -1768,6 +2035,8 @@ window_choices(
 	default:
 		return;
 	}
+
+	/* What was chosen shows in the next frame. */
 	w->dirty = 1;
 }
 
@@ -1780,6 +2049,7 @@ window_insert(
 	int used;
 	int took;
 
+	/* Only a calculation there is. */
 	if (index < 0 || index >= w->history.count)
 		return 0;
 
@@ -1800,10 +2070,15 @@ window_recall_entry(
 {
 	const struct calc_history_entry *entry;
 
+	/* Only a calculation there is. */
 	if (index < 0 || index >= w->history.count)
 		return;
+
+	/* The second press of a pair takes back the answer the first put in. */
 	if (w->inserted_row == index)
 		(void)calc_engine_undo(&w->engine);
+
+	/* No answer waits to be taken back any more. */
 	w->inserted_row = -1;
 	entry = &w->history.entries[index];
 	calc_engine_recall(&w->engine, &entry->expression, entry->unit);
@@ -1818,11 +2093,14 @@ window_recall_step(
 	const struct calc_history_entry *entry;
 	int next;
 
+	/* Older goes up the history, newer down it. */
 	if (older > 0) {
 		/* The first Up keeps what is typed. */
 		next = w->recall + 1;
 		if (next >= w->history.count)
 			return;
+
+		/* The first Up keeps what is typed. */
 		if (w->recall < 0) {
 			w->recall_start = w->engine.expression;
 			w->recall_unit = w->engine.unit;
@@ -1830,6 +2108,8 @@ window_recall_step(
 	} else {
 		if (w->recall < 0)
 			return;
+
+		/* Past the newest is what was typed. */
 		next = w->recall - 1;
 		if (next < 0) {
 			w->recall = -1;
@@ -1838,6 +2118,7 @@ window_recall_step(
 		}
 	}
 
+	/* Shows that calculation. */
 	entry = &w->history.entries[next];
 	calc_engine_recall(&w->engine, &entry->expression, entry->unit);
 	w->recall = next;
@@ -1855,14 +2136,19 @@ window_copy_row(
 	size_t length;
 	size_t answered;
 
+	/* Only a calculation there is. */
 	if (w->menu_row < 0 || w->menu_row >= w->history.count)
 		return;
+
+	/* Its answer as text. */
 	entry = &w->history.entries[w->menu_row];
 	answered = calc_format_answer(&entry->answer, w->view.locale, CALC_FORM_COPY, CALC_SHOWN_DIGITS, answer, sizeof(answer));
 	if (expression == 0) {
 		kl_window_copy(w->window, answer, answered);
 		return;
 	}
+
+	/* Else the expression, "=" and the answer. */
 	length = calc_format_copy(&entry->expression, w->view.locale, w->copy, sizeof(w->copy));
 	memcpy(w->copy + length, " = ", 3U);
 	length += 3U;
@@ -1879,6 +2165,8 @@ window_delete_row(
 {
 	if (w->menu_row < 0 || w->menu_row >= w->history.count)
 		return;
+
+	/* Removes it; the places counted before are forgotten. */
 	calc_history_remove(&w->history, w->menu_row);
 	w->menu_row = -1;
 	w->recall = -1;
@@ -1892,8 +2180,13 @@ window_note_history(
 	struct calc_window *w,
 	uint64_t now_us)
 {
-	if (w->history_kept == 0 || w->history.changed == 0 || w->save_at_us != 0U)
+	/* Nothing to write, or a save already set. */
+	if (w->history_kept == 0 ||
+	    w->history.changed == 0 ||
+	    w->save_at_us != 0U)
 		return;
+
+	/* A save a moment later. */
 	w->save_at_us = now_us + WINDOW_SAVE_US;
 }
 
@@ -1905,6 +2198,7 @@ window_save(
 {
 	int error;
 
+	/* Saves now. */
 	w->save_at_us = 0U;
 	error = calc_history_save(&w->history);
 	if (error == 0) {
@@ -1912,10 +2206,14 @@ window_save(
 		w->dirty = 1;
 		return;
 	}
+
+	/* Every failure is logged, and the first one said. */
 	fprintf(stderr, "calculator: the history could not be saved: %s\n", strerror(error));
 	w->save_at_us = now_us + WINDOW_RETRY_US;
 	if (w->save_told != 0)
 		return;
+
+	/* The first failure is said. */
 	w->save_told = 1;
 	window_message(w, "The history could not be saved");
 }
@@ -1927,11 +2225,14 @@ window_follow(
 {
 	int same;
 
+	/* Up's place holds while its expression is unchanged. */
 	if (w->recall >= 0) {
 		same = calc_expression_same(&w->engine.expression, &w->recall_shown);
 		if (same == 0)
 			w->recall = -1;
 	}
+
+	/* A changed history is to be saved, and the menus told. */
 	window_note_history(w, kl_clock_us());
 	window_states(w);
 }
@@ -1943,11 +2244,14 @@ window_states(
 {
 	struct calc_menu_history history;
 
+	/* What the menus show of the history. */
 	history.shown = w->history_shown;
 	history.kept = w->history_kept;
 	history.empty = 0;
 	if (w->history.count == 0)
 		history.empty = 1;
+
+	/* Only what changed is sent. */
 	calc_menu_states(w->window, &w->engine, &history, w->scientific);
 }
 
@@ -1957,8 +2261,11 @@ window_sooner(
 	int wait,
 	int other)
 {
+	/* A wait of never changes nothing. */
 	if (other < 0)
 		return wait;
+
+	/* The other, when it is the only one or the sooner. */
 	if (wait < 0 || other < wait)
 		return other;
 

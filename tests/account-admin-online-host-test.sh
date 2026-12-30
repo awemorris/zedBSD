@@ -14,7 +14,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -I. -Iinclude -Iuserland/base \
     userland/base/account-admin/edit.c \
     userland/base/common/account.c userland/base/login/verify.c \
-    userland/base/passkey/record.c \
+    userland/base/passkey/record.c userland/base/passkey/request.c \
     tests/account-admin-online-host-test.c -o "$out/test" -lcrypt ||
 	{ echo "FAIL (build)"; exit 1; }
 run=$(mktemp -d "$out/r.XXXXXX")

@@ -180,6 +180,8 @@ number_tan(
 		angle_sine_cosine(&sine, &cosine, &part);
 		if (cosine.count == 0)
 			return NUMBER_NOT_DEFINED;
+
+		/* Divides the sine by the cosine. */
 		number_divide_at(&tangent, &sine, &cosine, NUMBER_WORK_DIGITS);
 	}
 
@@ -237,6 +239,7 @@ number_arcsin(
 		arctan_work(&radians, &ratio);
 	}
 
+	/* Gives the angle in the unit asked, exact only where no turn is. */
 	status = angle_give_inverse(result, &radians, unit, value->exact);
 	if (status != NUMBER_OK)
 		return status;
@@ -284,6 +287,7 @@ number_arccos(
 		number_add_at(&radians, &half, &half, NUMBER_WORK_DIGITS);
 	}
 
+	/* Gives the angle in the unit asked, exact only where no turn is. */
 	status = angle_give_inverse(result, &radians, unit, value->exact);
 	if (status != NUMBER_OK)
 		return status;
@@ -352,10 +356,11 @@ angle_split_degrees(
 	struct number within;
 	struct number quarters;
 	struct number pi;
-	struct number half_turn;
+	struct number part_of_turn;
 	long turn;
 	int quadrant;
 	int is_whole;
+	int order;
 	int start;
 	int i;
 
@@ -398,13 +403,15 @@ angle_split_degrees(
 		part->degrees = turn;
 
 	/* Past half a quarter the next axis is nearer. */
-	number_from_integer(&half_turn, 45L);
-	if (number_compare(&within, &half_turn) > 0) {
+	number_from_integer(&part_of_turn, 45L);
+	order = number_compare(&within, &part_of_turn);
+	if (order > 0) {
 		number_from_integer(&quarters, 90L);
 		number_subtract_at(&within, &within, &quarters, NUMBER_WORK_DIGITS);
 		quadrant = (quadrant + 1) % 4;
 	}
 
+	/* Records the quarter turn, and whether the angle lies on an axis. */
 	part->quadrant = quadrant;
 	part->on_axis = 0;
 	if (within.count == 0)
@@ -412,9 +419,9 @@ angle_split_degrees(
 
 	/* The rest in radians. */
 	number_pi_work(&pi);
-	number_from_integer(&half_turn, 180L);
+	number_from_integer(&part_of_turn, 180L);
 	number_multiply_at(&within, &within, &pi, NUMBER_WORK_DIGITS);
-	number_divide_at(&part->rest, &within, &half_turn, NUMBER_WORK_DIGITS);
+	number_divide_at(&part->rest, &within, &part_of_turn, NUMBER_WORK_DIGITS);
 }
 
 /* Splits an angle in radians: the nearest whole number of quarter turns is taken off. */
@@ -474,6 +481,7 @@ angle_split_radians(
 	else if (angle->exact == 0 && rest.exponent < magnitude.exponent - ANGLE_NOISE_PLACES)
 		part->on_axis = 1;
 
+	/* Keeps the rest, which has no whole degrees. */
 	part->rest = rest;
 	part->degrees = -1;
 
@@ -497,6 +505,7 @@ angle_constant(
 	for (i = 0; i < length; i++)
 		run[i] = (unsigned char)(digits[i] - '0');
 
+	/* The digits of a constant are never exact. */
 	number_make(result, run, (int)length, exponent, NUMBER_WORK_DIGITS, 0, 0);
 }
 
@@ -538,6 +547,7 @@ angle_series(
 		n = 1;
 	}
 
+	/* The sum starts as the first term. */
 	sum = term;
 
 	/* Each term is the one before times -r^2 over the next two whole numbers. */
@@ -550,9 +560,12 @@ angle_series(
 		done = angle_series_done(&term, &sum);
 		if (done != 0)
 			break;
+
+		/* The next term takes the next two whole numbers. */
 		n += 2;
 	}
 
+	/* Gives the sum of the series. */
 	*result = sum;
 }
 
@@ -643,10 +656,12 @@ angle_give(
 	struct number answer;
 	enum number_status status;
 
-	/* The answers known by heart in degrees are as exact as the angle. */
+	/* Gives the value its sign. */
 	answer = *value;
 	if (negative != 0)
 		number_negate(&answer);
+
+	/* The answers known by heart in degrees are as exact as the angle. */
 	answer.exact = 0;
 	if (unit == NUMBER_DEGREES && known != 0)
 		answer.exact = angle->exact;
@@ -706,6 +721,8 @@ arctan_work(
 		order = number_compare_magnitude(&a, &tenth);
 		if (order <= 0)
 			break;
+
+		/* Divides by 1 + sqrt(1 + a^2), which gives the tangent of half the angle. */
 		number_multiply_at(&square, &a, &a, NUMBER_WORK_DIGITS);
 		number_add_at(&root, &one, &square, NUMBER_WORK_DIGITS);
 		number_square_root_at(&root, &root, NUMBER_WORK_DIGITS);
@@ -743,8 +760,11 @@ arctan_work(
 		number_subtract_at(&sum, &pi, &sum, NUMBER_WORK_DIGITS);
 	}
 
+	/* Turns the sign back, since atan is odd. */
 	if (negative != 0)
 		number_negate(&sum);
+
+	/* Gives the angle. */
 	*result = sum;
 }
 
@@ -774,6 +794,7 @@ angle_give_inverse(
 			number_divide_at(&answer, &answer, &pi, NUMBER_WORK_DIGITS);
 		}
 
+		/* Any turn worked out is not exact. */
 		answer.exact = 0;
 	}
 
