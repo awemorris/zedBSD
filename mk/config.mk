@@ -600,6 +600,19 @@ CONFIG_DRIVER_CAMERA              ?= n
 CONFIG_DRIVER_SMARTCARD           ?= n
 
 ################################################
+# Security Chip
+################################################
+
+########################
+# Drivers
+########################
+
+# [TPM 2.0 driver] (/dev/security)
+#  - Note: Not implemented yet, only the interfaces exist and no chip is looked for.
+#  - Depends: CONFIG_DRIVER_ACPI
+CONFIG_DRIVER_TPM                 ?= n
+
+################################################
 # ACPI
 ################################################
 

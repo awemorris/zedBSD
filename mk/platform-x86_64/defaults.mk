@@ -72,6 +72,7 @@ CONFIG_DRIVER_DELL_SMM_BOOST      := n
 CONFIG_DRIVER_CAMERA              := y
 CONFIG_DRIVER_ACPI                := y
 CONFIG_DRIVER_ACPI_SDHCI          := y
+CONFIG_DRIVER_TPM                 := y
 CONFIG_DRIVER_I2C                 := y
 CONFIG_DRIVER_GPIO                := y
 CONFIG_DRIVER_PCI_LPSS_I2C        := y
