@@ -6,11 +6,11 @@
  */
 
 /*
- * The window's glass in the compositor (the file manager's, ws071-p015): the list
- * of pages and the page float as cards on the compositor's frosted glass, and the
- * desktop shows between them.  The compositor draws the glass, its rim
- * and the cards' shadows (through libkeiland's window, kl_window_set_glass,
- * WS131 p019); the frame leaves its ground clear and only tints the cards.
+ * The window's glass in the compositor (the file manager's): the list of
+ * pages and the page float as cards on the compositor's frosted glass, and
+ * the desktop shows between them.  The compositor draws the glass, its rim
+ * and the cards' shadows (through libkeiland's window, kl_window_set_glass);
+ * the frame leaves its ground clear and only tints the cards.
  *
  * The window is glass when its swapchain is see-through and the compositor has
  * glass; otherwise it keeps its own opaque ground.  The panels are worked
@@ -50,10 +50,9 @@ se_glass_open(
 	}
 
 	/*
-	 * The compositor's glass for the window, which shows the windows under it
-	 * blurred (Settings is not open all the time, the user's choice of
-	 * 2026-09-30, ws075-p029); a compositor whose glass has no such choice
-	 * shows the blurred wallpaper.
+	 * The compositor's glass for the window, which shows the windows
+	 * under it blurred (Settings is not open all the time); a compositor
+	 * whose glass has no such choice shows the blurred wallpaper.
 	 */
 	error = kl_window_set_glass_blur(window->kui, 1);
 	if (error == ENODEV) {

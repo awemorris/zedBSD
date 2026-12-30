@@ -723,6 +723,8 @@ msg	Cloud Storage	クラウドストレージ
 msg	Input	入力
 # userland/desktop/wayland/status-panel.c:1088
 msg	Tap to switch the language	タップして言語を切り替え
+# userland/desktop/wayland/status-panel.c
+msg	Notifications	通知
 # userland/desktop/wayland/status-panel.c:1097
 msg	Battery	バッテリー
 # userland/desktop/wayland/status-panel.c:1099

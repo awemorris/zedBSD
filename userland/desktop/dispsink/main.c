@@ -30,8 +30,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DISPSINK_DEFAULT_W	1920U
-#define DISPSINK_DEFAULT_H	1080U
+/* The window's size without one asked for: it fits every screen, and a double click fills the screen. */
+#define DISPSINK_DEFAULT_W	960U
+#define DISPSINK_DEFAULT_H	540U
 #define DISPSINK_POST_OFFER	0x6473706fU
 #define DISPSINK_ADV_POLL_MS	1000
 #define DISPSINK_ADV_RX_BURST	64U
@@ -430,7 +431,6 @@ draw_waiting_screen(
 	float cy;
 	char line1[160];
 	char line2[160];
-	char line3[160];
 
 	if (canvas == NULL || w == 0U || h == 0U)
 		return;
@@ -461,9 +461,10 @@ draw_waiting_screen(
 		(void)kl_text_draw_fit(text, &c, tx, ty + 38, line1, 15U, 0, max_w, DISPSINK_MUTED);
 		snprintf(line2, sizeof(line2), "Verification code: %s", st->fingerprint);
 		(void)kl_text_draw_fit(text, &c, tx, ty + 74, line2, 18U, 1, max_w, DISPSINK_ACCENT);
-		snprintf(line3, sizeof(line3), "Waiting for DisplaySync TV on UDP %u...",
-			 (unsigned)NETDISP_DISCOVERY_PORT);
-		(void)kl_text_draw_fit(text, &c, tx, ty + 114, line3, 14U, 0, max_w, DISPSINK_MUTED);
+
+		/* What to do next, on the other computer; and the way in and out of the full screen, which nothing shows. */
+		(void)kl_text_draw_fit(text, &c, tx, ty + 110, "On the other computer, choose this device in Settings, Display.", 14U, 0, max_w, DISPSINK_MUTED);
+		(void)kl_text_draw_fit(text, &c, tx, ty + 134, "Double-click for the full screen, and again to leave it.", 14U, 0, max_w, DISPSINK_MUTED);
 	}
 	kl_canvas_release(&c);
 	(void)kl_window_present(win, canvas, (size_t)w);
@@ -849,6 +850,16 @@ main(
 					}
 					continue;
 				}
+
+				/* Esc leaves the full screen while nothing is shown (it is the other computer's afterwards). */
+				if (ev.input.kind == KL_WINDOW_KEY &&
+				    ev.input.code == KL_KEY_ESC &&
+				    ev.input.pressed != 0 &&
+				    session == NULL &&
+				    kl_window_fullscreen(win))
+					kl_window_set_fullscreen(win, 0);
+
+				/* A double click turns the full screen over. */
 				if (ev.input.kind == KL_WINDOW_BUTTON &&
 				    ev.input.code == KL_BUTTON_LEFT &&
 				    ev.input.pressed != 0) {

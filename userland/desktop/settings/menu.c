@@ -10,13 +10,12 @@
  * group), Window and Help.
  *
  * The compositor draws them (in the window's floating title bar, or in the
- * system bar while the window is docked) from the table given to
- * libkeiland's window (kl_window_set_menu, WS131 p019; the System Menu,
- * WS070).  A choice arrives among the window's inputs as a
- * KL_WINDOW_ACTION input; it is queued with them (SE_EVENT_ACTION,
- * window.c) and carried out by se_ui_action, after which the main loop
- * tells the menus the window's state as the actions' states.  Without the
- * System Menu the window has no menus, and the keys still work.
+ * system bar while the window is docked) from the table given to libkeiland's
+ * window (kl_window_set_menu; the System Menu).  A choice arrives among the
+ * window's inputs as a KL_WINDOW_ACTION input; it is queued with them
+ * (SE_EVENT_ACTION, window.c) and carried out by se_ui_action, after which
+ * the main loop tells the menus the window's state as the actions' states.
+ * Without the System Menu the window has no menus, and the keys still work.
  */
 
 #include "window.h"

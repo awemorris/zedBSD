@@ -6,14 +6,13 @@
  */
 
 /*
- * The window's titlebar in the compositor (WS070's CONTROLS presentation, the
- * file manager's way, ws071-p014): Back, Forward and Home, the breadcrumb
- * (Settings and the page), the search field (ws089-p008) and the list of
- * pages' switch, drawn by the compositor in the floating titlebar, or in the
- * system bar while the window is docked, from the table given to
- * libkeiland's window (kl_window_set_controls, WS131 p019).  A control
- * chosen and a field's text come among the window's inputs (window.c) and
- * are queued here for the main loop.
+ * The window's titlebar in the compositor (its CONTROLS presentation, the
+ * file manager's way): Back, Forward and Home, the breadcrumb (Settings and
+ * the page), the search field and the list of pages' switch, drawn by the
+ * compositor in the floating titlebar, or in the system bar while the window
+ * is docked, from the table given to libkeiland's window
+ * (kl_window_set_controls).  A control chosen and a field's text come among
+ * the window's inputs (window.c) and are queued here for the main loop.
  */
 
 #include "window.h"
