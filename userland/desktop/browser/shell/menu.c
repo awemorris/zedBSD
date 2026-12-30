@@ -30,7 +30,9 @@
  *
  * The menu over the page (shell_menu_context) is a context menu at the point
  * pressed: Cut, Copy, Paste and, below a separator, Select All, those that
- * cannot be done now greyed.  Its actions are its own, so greying one leaves
+ * cannot be done now greyed; on a link, above them and a separator, Open
+ * Link in New Tab (for a web page's link, and for a file's from a file) and
+ * Copy Link.  Its actions are its own, so greying one leaves
  * the window menu's Copy and Paste as they are.  The keys its rows name are
  * only shown: the compositor matches keys against the window's menu and not
  * a context menu, so Ctrl+C and the rest still reach the page.
@@ -68,6 +70,9 @@
 #define MENU_FORWARD		41U
 #define MENU_ABOUT		50U
 
+/* The most rows the menu over the page has: a link's three and the five of the edits. */
+#define MENU_CONTEXT_ROWS	8U
+
 /* The keysym of F11, the shortcut of Full Screen. */
 #define MENU_KEY_F11		0xffc8U
 
@@ -94,6 +99,14 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ABOUT, MENU_HELP, KL_MENU_ITEM_NORMAL, "About " SHELL_MENU_NAME, SHELL_MENU_ACTION + SHELL_MENU_ABOUT, KL_MENU_ROLE_ABOUT, 0U, 0U }
 };
 
+/* The rows a link adds above the others: it opens in a new tab, its URL is copied, and the separator below them. */
+static const struct kl_menu_entry link_open_item =
+	{ 0U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Open Link in New Tab", SHELL_MENU_ACTION + SHELL_MENU_LINK_OPEN, KL_MENU_ROLE_NONE, 0U, 0U };
+static const struct kl_menu_entry link_copy_item =
+	{ 0U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy Link", SHELL_MENU_ACTION + SHELL_MENU_LINK_COPY, KL_MENU_ROLE_NONE, 0U, 0U };
+static const struct kl_menu_entry link_separator =
+	{ 0U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U };
+
 /* The menu over the page: the three edits of the clipboard, and Select All below a separator. */
 static const struct kl_menu_entry context_items[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Cut", SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_CUT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'x' },
@@ -116,6 +129,8 @@ static const struct {
 
 /* The page's zooms in percent, from the smallest to the largest, which a step moves along. */
 static const unsigned zoom_steps[] = { 50U, 67U, 75U, 80U, 90U, 100U, 110U, 125U, 150U, 175U, 200U, 250U, 300U };
+
+static int menu_link_opens(const char *link, const char *page_url);
 
 /*
  * Gives the window its menu, showing whether it is fullscreen; the window
@@ -191,7 +206,8 @@ shell_menu_refresh(
 /*
  * Shows the menu over the page at a point of the window, for the window's
  * last press, with the edits that cannot be carried out now (those not among
- * edits, BROWSER_EDIT_*) greyed.
+ * edits, BROWSER_EDIT_*) greyed, and the rows of the link pressed (link, NULL
+ * for none) above them; page_url is the page's location.
  *
  * Returns 0, or an errno value (ENOTSUP without the window's menu or without
  * context menus), after which no menu is shown.
@@ -200,11 +216,16 @@ int
 shell_menu_context(
 	struct shell_menu *menu,
 	unsigned edits,
+	const char *link,
+	const char *page_url,
 	int x,
 	int y)
 {
+	struct kl_menu_entry rows[MENU_CONTEXT_ROWS];
 	unsigned state;
+	size_t count;
 	size_t index;
+	int opens;
 	int error;
 
 	/* Without the window's menu nothing chosen would come back. */
@@ -221,12 +242,64 @@ shell_menu_context(
 			return error;
 	}
 
+	/* A link's rows first, the one that opens it only for a link a new tab may read. */
+	count = 0U;
+	if (link != NULL) {
+		opens = menu_link_opens(link, page_url);
+		if (opens)
+			rows[count++] = link_open_item;
+		rows[count++] = link_copy_item;
+		rows[count++] = link_separator;
+	}
+
+	/* The edits' rows after them, each row numbered from 1 in its order. */
+	for (index = 0U; index < sizeof(context_items) / sizeof(context_items[0]); index++)
+		rows[count++] = context_items[index];
+	for (index = 0U; index < count; index++)
+		rows[index].id = (uint32_t)index + 1U;
+
 	/* The rows, at the point. */
-	error = kl_window_popup_menu(menu->kui, context_items, sizeof(context_items) / sizeof(context_items[0]), x, y);
+	error = kl_window_popup_menu(menu->kui, rows, count, x, y);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the menu is the compositor's to show. */
+	return 0;
+}
+
+/*
+ * Says whether a link opens in a new tab: a web page's link always, and a
+ * file's only from a page that is a file (its location a file: URL or a
+ * path), since a new tab reads its location as the person's own.
+ */
+static int
+menu_link_opens(
+	const char *link,
+	const char *page_url)
+{
+	int differs;
+
+	/* A web page's link. */
+	differs = strncmp(link, "http:", 5U);
+	if (differs == 0)
+		return 1;
+	differs = strncmp(link, "https:", 6U);
+	if (differs == 0)
+		return 1;
+
+	/* Only a file's is left to open. */
+	differs = strncmp(link, "file:", 5U);
+	if (differs != 0 || page_url == NULL)
+		return 0;
+
+	/* A file is opened from a file alone. */
+	if (page_url[0] == '/')
+		return 1;
+	differs = strncmp(page_url, "file:", 5U);
+	if (differs == 0)
+		return 1;
+
+	/* Not from a page of the network. */
 	return 0;
 }
 

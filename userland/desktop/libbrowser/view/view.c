@@ -919,7 +919,8 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
-static void view_menu_tell(struct browser_view *view, unsigned edits);
+static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
+static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
 static void view_zoom_tell(struct browser_view *view, int step);
 static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
@@ -3175,6 +3176,7 @@ view_pointer_button_run(
 	int menu;
 	int taken;
 	unsigned edits;
+	struct wb_buffer link;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
@@ -3385,17 +3387,27 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
-		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
-		if (error != 0)
+
+		/* The link the press landed on, taken before the listeners, which may move or take it away. */
+		wb_buffer_init(&link);
+		error = view_menu_link(view, &pointer, &link);
+		if (error == 0)
+			error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
+		if (error != 0) {
+			wb_buffer_release(&link);
 			return error;
+		}
 
 		/* The program hears what can be done now, after the listeners, unless the page canceled the menu. */
 		if (!menu && view->page != NULL && view->callbacks.context_menu != NULL) {
 			error = page_menu_edits(view->page, &edits);
-			if (error != 0)
+			if (error != 0) {
+				wb_buffer_release(&link);
 				return error;
-			view_menu_tell(view, edits);
+			}
+			view_menu_tell(view, edits, link.length > 0U ? wb_buffer_string(&link) : NULL);
 		}
+		wb_buffer_release(&link);
 	}
 
 	/* The page as the listeners and the focus left it is drawn again. */
@@ -12743,16 +12755,52 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
-/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out. */
+/*
+ * Writes the absolute URL of the link a press for a menu landed on into link,
+ * which stays empty away from a link, for a link in a frame's document and for
+ * a program that shows no menu.
+ *
+ * Returns 0, or ENOMEM.
+ */
+static int
+view_menu_link(
+	struct browser_view *view,
+	const struct page_pointer *pointer,
+	struct wb_buffer *link)
+{
+	struct dom_node *target;
+	int found;
+	int error;
+
+	/* A program without the callback is told of no link. */
+	if (view->callbacks.context_menu == NULL)
+		return 0;
+
+	/* Only an element of the page's own document: a frame's href is not made absolute here. */
+	target = page_input_element_at(view->page, pointer->x, pointer->y, 1);
+	if (target == NULL || target->document != view->page->document)
+		return 0;
+
+	/* The link around it, as its absolute URL. */
+	error = page_link_of(view->page, target, link, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: link holds the URL, or nothing. */
+	return 0;
+}
+
+/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out and the link there (NULL for none). */
 static void
 view_menu_tell(
 	struct browser_view *view,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	/* A program without the callback shows no menu. */
 	if (view->callbacks.context_menu == NULL)
 		return;
-	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits);
+	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits, link);
 }
 
 /* Keeps the forms of a drag of the view's page for a drop into it, and lets go of the buttons the drag takes over. */
@@ -12866,7 +12914,7 @@ view_remote_menu(
 {
 	/* A frame of a page the view shows no more asks for no menu. */
 	if (page == view->page)
-		view_menu_tell(view, edits);
+		view_menu_tell(view, edits, NULL);
 }
 
 /* Gives the program the selected text a frame of another agent drags out (on the page's own thread). */
