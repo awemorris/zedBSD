@@ -916,6 +916,20 @@ A usage error on the same line still counts.
 .B \-E
 The command only preprocesses.
 .TP
+.B \-pipe
+.TQ
+.B \-s
+They are for the stages after the preprocessor.
+.TP
+.B \-m64
+.TQ
+.B \-m32
+The width of the target's addresses.
+Only the width that the target has is taken; the other one is a usage error,
+because the text would need the macros of another target
+.RB ( \-\-target
+names it).
+.TP
 .BI \-O level
 .TQ
 .BI \-g level
