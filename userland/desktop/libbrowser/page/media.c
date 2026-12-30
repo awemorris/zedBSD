@@ -317,6 +317,7 @@ static void media_sized_layout(struct page_media *media);
 static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
 static int media_overlay_moved(struct page_media *media);
+static int media_captions_same(const struct layout_caption *first, const struct layout_caption *second, size_t count);
 static int media_overlay_played(const struct page_media *media, int width, int bar);
 static int media_is_audio(const struct dom_element *element);
 static int media_audio_usable(const struct page_media *media);
@@ -744,7 +745,8 @@ media_free(
 	/* The heap counts nothing of it any more. */
 	bind_external_tell(page->heap, &media->told, 0);
 
-	/* The picture and the record. */
+	/* The captions, the picture and the record. */
+	free(media->captions);
 	img_bitmap_release(&media->bitmap);
 	wb_stats_add(WB_STAT_MEDIA_ELEMENTS, -1);
 	free(media);
@@ -4162,6 +4164,10 @@ media_poster_end(
 		return;
 	media->poster_done = 1;
 	media_poster_changed(media);
+
+	/* The captions held since before it are drawn from now. */
+	if (media->caption_count != 0)
+		media->page->media_generation++;
 }
 
 /* Lays the box of a video with a poster out again, for it to take the picture shown now. */
@@ -4907,6 +4913,142 @@ page_media_overlay(
 	count = media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, track_width, 4, MEDIA_BAR_TRACK);
 	return media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, media_overlay_played(media, width, bar), 4,
 	    MEDIA_BAR_PLAYED);
+}
+
+/*
+ * Gives the cues a <video>'s captions show, and the height its controls take
+ * at the bottom of its picture.  Nothing shows before the video played or was
+ * sought.  Called while the list is made (the page's thread waits for it).
+ * Returns the count of cues.
+ */
+size_t
+page_media_captions(
+	void *context,
+	const struct dom_element *element,
+	const struct layout_caption **captions,
+	int *reserved)
+{
+	const struct page_media *media;
+	const struct vm_string *controls;
+
+	/* Only a video that played or was sought shows its captions. */
+	*captions = NULL;
+	*reserved = 0;
+	media = media_find(context, element);
+	if (media == NULL || !media->poster_done || media->caption_count == 0)
+		return 0;
+
+	/* The controls' bar is drawn over the picture, which captions stay above. */
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls != NULL && media->bitmap.height > 0)
+		*reserved = media_bar_height(media->bitmap.height);
+
+	/* Succeeded: the cues as the script last gave them. */
+	*captions = media->captions;
+	return media->caption_count;
+}
+
+/* Tells whether two lists of captions show the same. */
+static int
+media_captions_same(
+	const struct layout_caption *first,
+	const struct layout_caption *second,
+	size_t count)
+{
+	size_t index;
+	size_t bytes;
+	int differ;
+
+	/* Every cue's words and place. */
+	for (index = 0; index < count; index++) {
+		if (first[index].length != second[index].length ||
+		    first[index].line_auto != second[index].line_auto ||
+		    first[index].line != second[index].line ||
+		    first[index].snap != second[index].snap ||
+		    first[index].position_auto != second[index].position_auto ||
+		    first[index].position != second[index].position ||
+		    first[index].size != second[index].size ||
+		    first[index].align != second[index].align)
+			return 0;
+		bytes = first[index].length * sizeof(uint16_t);
+		differ = bytes == 0 ? 0 : memcmp(first[index].units, second[index].units, bytes);
+		if (differ != 0)
+			return 0;
+	}
+
+	/* Succeeded: the same captions. */
+	return 1;
+}
+
+/*
+ * Takes the cues a video shows now in place of those it showed before (the
+ * page's thread, which alone reads them while the list is made).  An element
+ * without media has none.
+ */
+int
+page_media_captions_host(
+	void *context,
+	struct dom_element *element,
+	const struct bind_caption *captions,
+	size_t count)
+{
+	struct page_media *media;
+	struct page *page;
+	struct layout_caption *made;
+	uint16_t *words;
+	size_t units;
+	size_t index;
+	int same;
+
+	/* The element's media. */
+	page = page_of_document(context, element->node.document);
+	media = media_find(page, element);
+	if (media == NULL)
+		return 0;
+
+	/* One block holds the cues and their words. */
+	made = NULL;
+	if (count != 0) {
+		units = 0;
+		for (index = 0; index < count; index++)
+			units += captions[index].length;
+		made = malloc(count * sizeof(*made) + units * sizeof(uint16_t));
+		if (made == NULL)
+			return ENOMEM;
+		words = (uint16_t *)(made + count);
+		for (index = 0; index < count; index++) {
+			made[index].units = words;
+			made[index].length = captions[index].length;
+			made[index].line = captions[index].line;
+			made[index].line_auto = captions[index].line_auto;
+			made[index].snap = captions[index].snap;
+			made[index].position = captions[index].position;
+			made[index].position_auto = captions[index].position_auto;
+			made[index].size = captions[index].size;
+			made[index].align = captions[index].align;
+			if (captions[index].length != 0)
+				memcpy(words, captions[index].units, captions[index].length * sizeof(uint16_t));
+			words += captions[index].length;
+		}
+	}
+
+	/* The same captions change nothing. */
+	if (count == media->caption_count) {
+		same = media_captions_same(made, media->captions, count);
+		if (same) {
+			free(made);
+			return 0;
+		}
+	}
+
+	/* The new ones are drawn when the list is made again. */
+	free(media->captions);
+	media->captions = made;
+	media->caption_count = count;
+	page->media_generation++;
+
+	/* Succeeded: the captions are kept. */
+	return 0;
 }
 
 /* Tells whether an element is an HTML <audio> element. */

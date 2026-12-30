@@ -883,7 +883,7 @@ test_stage4_upper_utf16(void)
 		{ 0x017AU, 0x0179U },	/* second even range start */
 		{ 0x017EU, 0x017DU },	/* second even range end */
 		{ 0x03B1U, 0x0391U },	/* Greek alpha -> Alpha */
-		{ 0x03C2U, 0x03C2U },	/* Greek final sigma unchanged */
+		{ 0x03C2U, 0x03A3U },	/* Greek final sigma -> Sigma */
 		{ 0x03C3U, 0x03A3U },	/* Greek sigma -> Sigma */
 		{ 0x03C9U, 0x03A9U },	/* Greek omega -> Omega */
 		{ 0x03ACU, 0x0386U },	/* Greek alpha with tonos -> Alpha with tonos */
