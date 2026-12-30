@@ -726,7 +726,17 @@ test_trash(void)
 	write_file(&stage, "zq-p/zq-new.txt", "only here");
 	CHECK(trash(&stage, waiting, 1, done, sizeof(done), errors) == 0);
 	CHECK(errors[0] == ENOTEMPTY);
+
+	/* A folder whose children cannot be listed is not taken for one with nothing only here. */
+	CHECK(command(&stage.child, NULL, 0U, "fail-list\t%s\t1", stage.place.mount) == 0);
+	CHECK(trash(&stage, waiting, 1, done, sizeof(done), errors) == 0);
+	CHECK(errors[0] == ENOMEM);
+	CHECK(done[0] == '\0');
+	CHECK(command(&stage.child, NULL, 0U, "fail-list\t%s\t0", stage.place.mount) == 0);
 	cut_service(graph_ctrl, 0);
+
+	/* The file waiting goes once the service is back; then the rest is read. */
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-new.txt", 9, 90000) == 1);
 
 	/* A file a program writes. */
 	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");

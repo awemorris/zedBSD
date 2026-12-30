@@ -216,7 +216,7 @@ static int control_fill_behind(struct cl_run_view *view, const struct control_st
 static int control_fill_write(struct cl_run_view *view, const struct control_write *write, struct control_row *row);
 static int control_fill_fetch(struct cl_run_view *view, size_t index, struct control_row *row);
 static int control_fill_place(struct cl_run_view *view, const char *parent, const char *name, struct control_row *row);
-static int64_t control_service(struct cl_account *account, const char *object, char **parent, char **name);
+static int control_service(struct cl_account *account, const char *object, int64_t *modified, char **parent, char **name);
 static int control_marks(struct mj_value *json, struct mj_value **answer);
 static int control_marks_each(void *context, struct cl_run_view *view);
 static int control_marks_sets(struct cl_run_view *view, struct control_set *moving, struct control_set *failed);
@@ -524,7 +524,7 @@ control_recent(
 			row.dir = seen.kind == CL_FOLDER;
 			row.size = (int64_t)seen.size;
 			error = control_fill_place(view, seen.parent, seen.name, &row);
-		} else {
+		} else if (error == ENOENT) {
 			error = control_fill_place(view, NULL, recent->name, &row);
 		}
 		if (error == 0)
@@ -864,8 +864,9 @@ control_gather(
 	int error;
 
 	memset(state, 0, sizeof(*state));
-	(void)cl_account_sync_locked(view->account);
-	error = control_gather_changes(view, state);
+	error = cl_account_sync_locked(view->account);
+	if (error == 0)
+		error = control_gather_changes(view, state);
 	if (error == 0)
 		error = control_gather_writes(view, state);
 	if (error == 0)
@@ -935,6 +936,10 @@ control_gather_changes(
 			if (error == 0)
 				error = cl_edit_read(text, length, &edit);
 			free(text);
+			if (error == ENOMEM) {
+				ol_change_clear(&change);
+				return ENOMEM;
+			}
 			if (error == 0) {
 				made->op = edit.op;
 				made->folder = edit.folder;
@@ -1325,14 +1330,28 @@ control_fill_change(
 	if (change.patch != NULL) {
 		error = ol_json_write(change.patch, &text, &length);
 		if (error == 0)
-			(void)cl_edit_read(text, length, &edit);
+			error = cl_edit_read(text, length, &edit);
 		free(text);
+
+		/* A damaged record is still listed; a lack of memory is not. */
+		if (error == ENOMEM) {
+			ol_change_clear(&change);
+			return ENOMEM;
+		}
 	}
 	service_parent = NULL;
 	service_name = NULL;
-	row->old = control_service(view->account, change.object, &service_parent, &service_name);
+	error = control_service(view->account, change.object, &row->old, &service_parent, &service_name);
 	memset(&seen, 0, sizeof(seen));
-	error = cl_tree_get(view->account->tree, change.object, &seen);
+	if (error == 0)
+		error = cl_tree_get(view->account->tree, change.object, &seen);
+	if (error != 0 && error != ENOENT) {
+		free(service_parent);
+		free(service_name);
+		cl_edit_clear(&edit);
+		ol_change_clear(&change);
+		return error;
+	}
 	seen_there = error == 0;
 	if (seen_there != 0) {
 		parent = seen.parent;
@@ -1390,8 +1409,10 @@ control_fill_behind(
 		return 0;
 	memset(&seen, 0, sizeof(seen));
 	error = cl_tree_get(view->account->tree, first->object, &seen);
-	if (error != 0)
+	if (error == ENOENT)
 		return 0;
+	if (error != 0)
+		return error;
 	row->behind = strdup(seen.name);
 	if (row->behind == NULL)
 		return ENOMEM;
@@ -1454,13 +1475,14 @@ control_fill_write(
 		return error;
 	service_parent = NULL;
 	service_name = NULL;
-	row->old = control_service(view->account, write->object, &service_parent, &service_name);
+	error = control_service(view->account, write->object, &row->old, &service_parent, &service_name);
 	memset(&seen, 0, sizeof(seen));
-	error = cl_tree_get(view->account->tree, write->object, &seen);
+	if (error == 0)
+		error = cl_tree_get(view->account->tree, write->object, &seen);
 	if (error == 0) {
 		row->size = (int64_t)seen.size;
 		error = control_fill_place(view, seen.parent, seen.name, row);
-	} else {
+	} else if (error == ENOENT) {
 		error = control_fill_place(view, record.parent, record.name, row);
 	}
 	cl_write_clear(&record);
@@ -1486,7 +1508,7 @@ control_fill_fetch(
 	memset(&seen, 0, sizeof(seen));
 	error = cl_tree_node(view->account->tree, fail->node, &seen);
 	if (error != 0)
-		return ENOENT;
+		return error;
 	row->word = strdup(fail->word);
 	if (row->word == NULL)
 		return ENOMEM;
@@ -1494,10 +1516,11 @@ control_fill_fetch(
 	row->size = (int64_t)seen.size;
 	service_parent = NULL;
 	service_name = NULL;
-	row->old = control_service(view->account, seen.object, &service_parent, &service_name);
+	error = control_service(view->account, seen.object, &row->old, &service_parent, &service_name);
 	free(service_parent);
 	free(service_name);
-	error = control_fill_place(view, seen.parent, seen.name, row);
+	if (error == 0)
+		error = control_fill_place(view, seen.parent, seen.name, row);
 	return error;
 }
 
@@ -1525,6 +1548,8 @@ control_fill_place(
 	error = ENOENT;
 	if (parent != NULL && parent[0] != '\0')
 		error = cl_tree_path(view->account->tree, parent, path, sizeof(path));
+	if (error != 0 && error != ENOENT && error != ERANGE)
+		return error;
 	if (error != 0) {
 		row->place = strdup("");
 		if (row->place == NULL)
@@ -1553,12 +1578,14 @@ control_fill_place(
 
 /*
  * The service's version of an object: its time (0: none), and where the
- * service has it, both malloc'd or NULL.
+ * service has it, both malloc'd or NULL.  An object the service has not is
+ * no failure.
  */
-static int64_t
+static int
 control_service(
 	struct cl_account *account,
 	const char *object,
+	int64_t *modified,
 	char **parent,
 	char **name)
 {
@@ -1566,10 +1593,10 @@ control_service(
 	char key[OL_DB_KEY_MAX + 1U];
 	void *raw;
 	size_t length;
-	int64_t modified;
 	int gone;
 	int error;
 
+	*modified = 0;
 	*parent = NULL;
 	*name = NULL;
 	error = ol_key(key, sizeof(key), "drive", object);
@@ -1579,24 +1606,36 @@ control_service(
 	length = 0U;
 	gone = 0;
 	error = ol_item_get(account->db, key, &raw, &length, &gone);
-	if (error != 0)
+	if (error == ENOENT)
 		return 0;
-	modified = 0;
+	if (error != 0)
+		return error;
 	memset(&item, 0, sizeof(item));
 	if (gone == 0) {
 		error = cl_item_read(raw, length, &item);
+		if (error == ENOMEM) {
+			free(raw);
+			return ENOMEM;
+		}
 		if (error == 0) {
 			if (item.modified > 0)
-				modified = item.modified;
+				*modified = item.modified;
 			if (item.parent != NULL)
 				*parent = strdup(item.parent);
 			if (item.name != NULL)
 				*name = strdup(item.name);
+			if ((item.parent != NULL && *parent == NULL) || (item.name != NULL && *name == NULL)) {
+				cl_item_clear(&item);
+				free(raw);
+				return ENOMEM;
+			}
 			cl_item_clear(&item);
 		}
 	}
 	free(raw);
-	return modified;
+
+	/* Succeeded: what the service has. */
+	return 0;
 }
 
 /* MARKS: {"path":folder} -> {"moving":[names],"failed":[names]}. */
@@ -1685,8 +1724,12 @@ control_marks_each(
 	while (error == 0) {
 		memset(&child, 0, sizeof(child));
 		found = cl_tree_each(view->account->tree, object, &at, &child);
-		if (found != 0)
+		if (found == ENOENT)
 			break;
+		if (found != 0) {
+			error = found;
+			break;
+		}
 		has_failed = control_set_has(&failed, child.object);
 		has_moving = control_set_has(&moving, child.object);
 		if (has_failed != 0) {
@@ -1741,8 +1784,11 @@ control_marks_sets(
 		if (account->fetch_fails[at].count < CL_ACCOUNT_FETCH_FAIL_THRESHOLD)
 			continue;
 		memset(&seen, 0, sizeof(seen));
-		if (cl_tree_node(account->tree, account->fetch_fails[at].node, &seen) == 0)
+		error = cl_tree_node(account->tree, account->fetch_fails[at].node, &seen);
+		if (error == 0)
 			error = control_mark(account, failed, seen.object);
+		else if (error == ENOENT)
+			error = 0;
 	}
 	control_state_free(&state);
 	if (error != 0)
@@ -1776,6 +1822,8 @@ control_mark(
 			return error;
 		memset(&seen, 0, sizeof(seen));
 		error = cl_tree_get(account->tree, next, &seen);
+		if (error != 0 && error != ENOENT)
+			return error;
 		if (error != 0 || seen.parent == NULL)
 			break;
 		differs = strcmp(seen.parent, account->root_id);
@@ -2053,7 +2101,9 @@ control_trash_one(
 	if (view->mount->held != 0)
 		return EROFS;
 	cl_account_lock(view->account);
-	error = control_resolve(view, path, &seen, object, sizeof(object));
+	error = cl_account_sync_locked(view->account);
+	if (error == 0)
+		error = control_resolve(view, path, &seen, object, sizeof(object));
 	node = 0U;
 	kind = CL_FILE;
 	if (error == 0 && (seen.read_only != 0 || seen.kind == CL_DOCUMENT || seen.kind == CL_SHORTCUT))
@@ -2073,7 +2123,9 @@ control_trash_one(
 
 	/* Looked up and checked again: it may have changed meanwhile. */
 	cl_account_lock(view->account);
-	error = control_resolve(view, path, &seen, object, sizeof(object));
+	error = cl_account_sync_locked(view->account);
+	if (error == 0)
+		error = control_resolve(view, path, &seen, object, sizeof(object));
 	if (error == 0) {
 		kind = seen.kind;
 		error = control_removable(view, kind, object, 0U);
@@ -2109,8 +2161,10 @@ control_removable(
 	for (;;) {
 		memset(&child, 0, sizeof(child));
 		found = cl_tree_each(view->account->tree, object, &at, &child);
-		if (found != 0)
+		if (found == ENOENT)
 			break;
+		if (found != 0)
+			return found;
 		(void)snprintf(inside, sizeof(inside), "%s", child.object);
 		error = control_removable(view, child.kind, inside, depth + 1U);
 		if (error != 0)
@@ -2162,8 +2216,10 @@ control_local(
 	for (;;) {
 		change = NULL;
 		error = cl_order_of(view->account->order, object, &at, &change);
-		if (error != 0 || change == NULL)
+		if (error == ENOENT)
 			break;
+		if (error != 0)
+			return error;
 		if (change->edit == NULL)
 			continue;
 		if (change->edit->op == CL_CONTENT || (change->edit->op == CL_MAKE && kind != CL_FOLDER))
@@ -2309,8 +2365,10 @@ control_files_below(
 	for (;;) {
 		memset(&child, 0, sizeof(child));
 		found = cl_tree_each(account->tree, object, &at, &child);
-		if (found != 0)
+		if (found == ENOENT)
 			break;
+		if (found != 0)
+			return found;
 		(void)snprintf(inside, sizeof(inside), "%s", child.object);
 		error = 0;
 		if (child.kind == CL_FOLDER)
@@ -2488,7 +2546,9 @@ control_free_each(
 	request->found = 1;
 	(void)pthread_mutex_lock(&view->mount->choosing);
 	cl_account_lock(view->account);
-	error = control_resolve(view, request->path, &seen, object, sizeof(object));
+	error = cl_account_sync_locked(view->account);
+	if (error == 0)
+		error = control_resolve(view, request->path, &seen, object, sizeof(object));
 	differs = strcmp(view->path, request->path);
 	if (error == 0 && differs == 0)
 		error = EINVAL;
@@ -2527,8 +2587,10 @@ control_free_tree(
 	for (;;) {
 		memset(&child, 0, sizeof(child));
 		found = cl_tree_each(view->account->tree, object, &at, &child);
-		if (found != 0)
+		if (found == ENOENT)
 			break;
+		if (found != 0)
+			return found;
 		(void)snprintf(inside, sizeof(inside), "%s", child.object);
 		if (child.kind == CL_FOLDER) {
 			error = control_free_tree(view, inside, count, depth + 1U);
