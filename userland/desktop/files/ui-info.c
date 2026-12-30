@@ -439,14 +439,14 @@ fm_open_with(
 
 	/* A program that could not start says so. */
 	if (error != 0) {
-		snprintf(message, sizeof(message), "Couldn't open \"%s\".", name);
+		(void)kl_tr_format(message, sizeof(message), kl_tr("Couldn't open \"{1}\"."), name, (const char *)NULL);
 		fm_ui_message(app, message);
 		return;
 	}
 
 	/* The file is kept among the recent ones, and the pill says what opens it. */
 	fm_recent_add(path);
-	snprintf(message, sizeof(message), "Opening \"%s\" with %s", name, opener->name);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Opening \"{1}\" with {2}"), name, opener->name, (const char *)NULL);
 	fm_ui_message(app, message);
 }
 
@@ -542,7 +542,7 @@ info_several_rows(
 
 	/* Their kind, when it is one. */
 	if (info->mime != NULL)
-		info_add(rows, &count, "Kind", info->mime->kind);
+		info_add(rows, &count, "Kind", kl_tr(info->mime->kind));
 
 	/* How many of each. */
 	snprintf(value, sizeof(value), "%d", info->several - info->folders);
@@ -599,7 +599,7 @@ info_rows(
 	info_add(rows, &count, "Where", value);
 
 	/* Its kind and its MIME type. */
-	info_add(rows, &count, "Kind", info->mime->kind);
+	info_add(rows, &count, "Kind", kl_tr(info->mime->kind));
 	info_add(rows, &count, "MIME type", info->mime->type);
 
 	/*
@@ -649,7 +649,7 @@ info_rows(
 
 	/* Its extended attributes' names, one a row. */
 	if (info->attribute_count == 0)
-		info_add(rows, &count, "Attributes", "None");
+		info_add(rows, &count, "Attributes", kl_tr("None"));
 	for (index = 0; index < info->attribute_count; index++) {
 		snprintf(value, sizeof(value), "%s", info->attributes[index].name);
 		info_add(rows, &count, "", value);
@@ -678,7 +678,7 @@ info_add(
 		return;
 
 	/* The row. */
-	rows[*count].label = label;
+	rows[*count].label = kl_tr(label);
 	snprintf(rows[*count].value, sizeof(rows[*count].value), "%s", value);
 	(*count)++;
 }
@@ -720,27 +720,25 @@ info_total_size(
 	size_t size)
 {
 	char total[128];
-	const char *noun;
+	char number[24];
 
 	/* The walk could not be kept. */
 	if (info->size_state == FM_SIZE_FAILED) {
-		snprintf(text, size, "Can't calculate the size");
+		snprintf(text, size, "%s", kl_tr("Can't calculate the size"));
 		return;
 	}
 
 	/* Still counting: the total so far. */
 	if (info->size_state == FM_SIZE_RUNNING) {
 		fm_dir_size_text(bytes, total, sizeof(total));
-		snprintf(text, size, "Calculating\xe2\x80\xa6 %s", total);
+		(void)kl_tr_format(text, size, kl_tr("Calculating... {1}"), total, (const char *)NULL);
 		return;
 	}
 
 	/* The bytes and the number of files. */
-	noun = "files";
-	if (files == 1U)
-		noun = "file";
 	info_bytes(bytes, total, sizeof(total));
-	snprintf(text, size, "%s, %llu %s", total, (unsigned long long)files, noun);
+	snprintf(number, sizeof(number), "%llu", (unsigned long long)files);
+	(void)kl_tr_format(text, size, kl_trn("{2}, {1} file", "{2}, {1} files", (unsigned long)files), number, total, (const char *)NULL);
 }
 
 /*
@@ -759,9 +757,9 @@ info_size_notes(
 
 	/* Each thing left out. */
 	if (info->size_unread != 0)
-		info_add(rows, count, "", "Some folders could not be read");
+		info_add(rows, count, "", kl_tr("Some folders could not be read"));
 	if (info->size_cloud != 0)
-		info_add(rows, count, "", "Cloud folders not included");
+		info_add(rows, count, "", kl_tr("Cloud folders not included"));
 }
 
 /* Writes a time in full, in local time: "2026-09-27 16:20:05". */
@@ -888,7 +886,7 @@ info_header(
 
 	/* Its name and kind beside it. */
 	(void)kl_text_draw_fit(app->text, canvas, card->x + INFO_PADDING + 56, card->y + 36, name, INFO_TEXT_NAME, 1, card->width - 2 * INFO_PADDING - 100, FM_COLOR_TEXT);
-	(void)kl_text_draw_fit(app->text, canvas, card->x + INFO_PADDING + 56, card->y + 56, "Information", 12U, 0, card->width - 2 * INFO_PADDING - 100, FM_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, card->x + INFO_PADDING + 56, card->y + 56, kl_tr("Information"), 12U, 0, card->width - 2 * INFO_PADDING - 100, FM_COLOR_TEXT_SECONDARY);
 
 	/* The close button at the right, lit under the pointer. */
 	close.x = card->x + card->width - 44;
@@ -924,7 +922,7 @@ info_checksum_row(
 
 	/* Not asked for yet: the button that asks. */
 	if (info->checksum_state == FM_CHECKSUM_NONE) {
-		(void)info_pill(app, canvas, x, y - 2, "Compute", FM_BUTTON_INFO_CHECKSUM, 0, 1);
+		(void)info_pill(app, canvas, x, y - 2, kl_tr("Compute"), FM_BUTTON_INFO_CHECKSUM, 0, 1);
 		return y + 2 * INFO_ROW;
 	}
 
@@ -933,14 +931,14 @@ info_checksum_row(
 		percent = 100;
 		if (info->size != 0U)
 			percent = (int)(info->checksum_done * 100U / info->size);
-		snprintf(text, sizeof(text), "Computing\xe2\x80\xa6 %d%%", percent);
+		snprintf(text, sizeof(text), "%s %d%%", kl_tr("Computing..."), percent);
 		(void)kl_text_draw(app->text, canvas, x, baseline, text, strlen(text), INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
 		return y + 2 * INFO_ROW;
 	}
 
 	/* Failed: why. */
 	if (info->checksum_state == FM_CHECKSUM_FAILED) {
-		snprintf(text, sizeof(text), "Can't compute: %s", strerror(info->checksum_error));
+		(void)kl_tr_format(text, sizeof(text), kl_tr("Can't compute: {1}"), strerror(info->checksum_error), (const char *)NULL);
 		(void)kl_text_draw_fit(app->text, canvas, x, baseline, text, INFO_TEXT_ROW, 0, card->width - 2 * INFO_PADDING - INFO_LABEL_WIDTH, FM_COLOR_TEXT_SECONDARY);
 		return y + 2 * INFO_ROW;
 	}
@@ -980,7 +978,7 @@ info_openers(
 	right = card->x + card->width - INFO_PADDING;
 	if (draw != 0) {
 		baseline = kl_text_center(INFO_TEXT_ROW, y, INFO_ROW);
-		label = "Open with";
+		label = kl_tr("Open With");
 		(void)kl_text_draw(app->text, canvas, card->x + INFO_PADDING, baseline, label, strlen(label), INFO_TEXT_ROW, 0, FM_COLOR_TEXT_SECONDARY);
 	}
 

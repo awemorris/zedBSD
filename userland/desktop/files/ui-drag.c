@@ -915,7 +915,8 @@ drag_drop_favorites(
 	size_t index;
 	int added;
 	int error;
-	char message[64];
+	char message[128];
+	char number[16];
 
 	/* Each dragged folder. */
 	tab = fm_ui_tab(app);
@@ -942,7 +943,8 @@ drag_drop_favorites(
 	}
 
 	/* How many were added. */
-	snprintf(message, sizeof(message), "Added %d to the sidebar", added);
+	snprintf(number, sizeof(number), "%d", added);
+	(void)kl_tr_format(message, sizeof(message), kl_tr("Added {1} to the sidebar"), number, (const char *)NULL);
 	fm_ui_message(app, message);
 }
 

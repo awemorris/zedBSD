@@ -612,6 +612,7 @@ grid_status(
 	size_t count;
 	char text[256];
 	char size[32];
+	char number[24];
 
 	/* A message while it lasts. */
 	tab = fm_ui_tab(app);
@@ -630,12 +631,13 @@ grid_status(
 		count = fm_select_count(tab, &bytes);
 		if (count < 2U)
 			return;
-		snprintf(text, sizeof(text), "%lu items selected", (unsigned long)count);
+		snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+		(void)kl_tr_format(text, sizeof(text), kl_tr("{1} items selected"), number, (const char *)NULL);
 
 		/* The size, when files (not only folders) are among them. */
 		if (bytes != 0U) {
 			fm_dir_size_text(bytes, size, sizeof(size));
-			snprintf(text, sizeof(text), "%lu items selected \xe2\x80\x94 %s", (unsigned long)count, size);
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), " \xe2\x80\x94 %s", size);
 		}
 	}
 

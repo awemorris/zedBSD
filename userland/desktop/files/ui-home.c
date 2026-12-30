@@ -388,7 +388,7 @@ fm_home_draw(
 
 	/* The removable devices, while there are some. */
 	if (app->places.device_count > 0) {
-		y = home_section(app, canvas, x, y, width, "Devices", -1);
+		y = home_section(app, canvas, x, y, width, kl_tr("Devices"), -1);
 		y = home_devices(app, canvas, x, y, width) + HOME_SECTION_GAP;
 	}
 
@@ -1276,7 +1276,7 @@ home_devices(
 		/* The volume, the name, and where it is or how to mount it. */
 		kl_icon_draw(canvas, KL_ICON_VOLUME, (float)rect.x + 14.0f, (float)rect.y + 12.0f, 40.0f, FM_COLOR_ACCENT);
 		(void)kl_text_draw_fit(app->text, canvas, rect.x + 14, rect.y + 70, device->name, 14U, 1, rect.width - 28, FM_COLOR_TEXT);
-		where = "Double-click to mount";
+		where = kl_tr("Double-click to mount");
 		if (device->mounted)
 			where = device->path;
 		(void)kl_text_draw_fit(app->text, canvas, rect.x + 64, rect.y + 36, where, 12U, 0, rect.width - 72, FM_COLOR_TEXT_SECONDARY);
@@ -1453,7 +1453,7 @@ home_where(
 
 	/* The home folder itself. */
 	if (folder[length] == '\0') {
-		snprintf(text, size, "Home");
+		snprintf(text, size, "%s", kl_tr("Home"));
 		return;
 	}
 

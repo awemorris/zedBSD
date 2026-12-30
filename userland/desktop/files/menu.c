@@ -275,7 +275,7 @@ fm_menu_context(
 		entries[index].id = row->id;
 		entries[index].parent = row->parent;
 		entries[index].type = types[row->kind];
-		entries[index].label = row->label;
+		entries[index].label = kl_tr(row->label);
 		action = 0U;
 		if (row->action != 0U) {
 			action = FM_CONTEXT_ACTION + row->action;
@@ -444,6 +444,10 @@ menu_build(
 		entry->label = menu_column_labels[index];
 		entry->action = FM_ACTION_COLUMN_FIRST + menu_columns[index];
 	}
+
+	/* Every name in the display language (an app's own name has no translation and stays). */
+	for (index = 0; index < count; index++)
+		entries[index].label = kl_tr(entries[index].label);
 
 	/* Succeeded: the table. */
 	return count;

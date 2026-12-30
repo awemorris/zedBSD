@@ -2179,9 +2179,9 @@ main_devices_result(
 	if (error == EBUSY) {
 		named = kl_system_devices_busy_program(main_system, request, program, sizeof(program));
 		if (named) {
-			(void)snprintf(message, sizeof(message), "The device is in use by %s.", program);
+			(void)kl_tr_format(message, sizeof(message), kl_tr("The device is in use by {1}."), program, (const char *)NULL);
 		} else {
-			(void)snprintf(message, sizeof(message), "The device is in use.");
+			(void)snprintf(message, sizeof(message), "%s", kl_tr("The device is in use."));
 		}
 
 		/* Said. */
