@@ -161,7 +161,8 @@ static struct feed_slot *feed_slot_of(struct cf_feed *feed, const char *calendar
 static int feed_changes(const struct feed_slot *slot, const struct cal_wish *wish, struct ce_changes *changes);
 static int feed_find(const struct feed_slot *slot, const char *key, const struct ca_event **found);
 static const struct ca_event *feed_event(const struct ca_view *view, const char *key);
-static int feed_fits(const struct cal_wish *wish, const struct ce_group *group);
+static int feed_fits(const struct cal_wish *wish, const struct ce_group *group, const char *etag);
+static int feed_rules_may_be_cut(const struct ce_group *group);
 static int feed_turn(const struct ce_group *group, const char *name, struct ce_group **holder, const struct ce_event **turn);
 static int feed_field_same(const char *field, const struct ce_group *a, const struct ce_event *a_event, const struct ce_group *b, const struct ce_event *b_event);
 static int feed_value(const struct ce_group *group, const struct ce_event *event, const char *field, struct mj_value **value);
@@ -1112,7 +1113,7 @@ feed_changes(
 	error = feed_find(slot, wish->key, &event);
 	if (error != 0)
 		return error;
-	fits = feed_fits(wish, event->group);
+	fits = feed_fits(wish, event->group, event->etag);
 	if (fits != 0)
 		return fits;
 
@@ -1200,7 +1201,8 @@ feed_event(
 static int
 feed_fits(
 	const struct cal_wish *wish,
-	const struct ce_group *group)
+	const struct ce_group *group,
+	const char *etag)
 {
 	static const char *const names[] = { "title", "place", "notes", "when", "alarms" };
 	static const unsigned bits[] = { CE_F_TITLE, CE_F_PLACE, CE_F_NOTES, CE_F_WHEN, CE_F_ALARMS };
@@ -1216,6 +1218,9 @@ feed_fits(
 	size_t people_now;
 	size_t at;
 	int series;
+	int cut_was;
+	int cut_now;
+	int changed;
 	int error;
 
 	opened = wish->group;
@@ -1246,6 +1251,18 @@ feed_fits(
 			error = feed_field_same(names[at], opened, was, group, now);
 	}
 
+	/*
+	 * A series may hold rules past the ones kept, which the compare does not
+	 * see: when its rules matter, it must be as it was opened.
+	 */
+	cut_was = feed_rules_may_be_cut(opened);
+	cut_now = feed_rules_may_be_cut(group);
+	changed = 0;
+	if (wish->etag != NULL && etag != NULL)
+		changed = strcmp(wish->etag, etag) != 0;
+	if (error == 0 && (fields & (CE_F_WHEN | CE_F_RULE)) != 0U && (cut_was || cut_now) && changed)
+		error = ESTALE;
+
 	/* The times and the rules go together: the rules, and of a series its start too. */
 	series = opened->rule_count != 0U || opened->date_count != 0U || opened->spread != 0;
 	if (error == 0 && (fields & (CE_F_WHEN | CE_F_RULE)) != 0U) {
@@ -1262,6 +1279,14 @@ feed_fits(
 
 	/* Succeeded: the wish can be carried out. */
 	return 0;
+}
+
+/* Tells whether a series holds as many rules as are kept and was read in part, so it may have more. */
+static int
+feed_rules_may_be_cut(
+	const struct ce_group *group)
+{
+	return group->rule_count == FEED_RULE_MAX && (group->partly & CE_PARTLY_STRANGE) != 0U;
 }
 
 /*

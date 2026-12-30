@@ -165,6 +165,7 @@ static void test_watch(const char *base);
 static void test_create(const char *base);
 static void test_reach(const char *base);
 static void test_changed(const char *base);
+static void test_rules_cut(const char *base);
 static void test_stopped(const char *base);
 static void test_gone(const char *base);
 static struct cf_snapshot *feed_open_on(const char *kind, struct cf_feed **feed);
@@ -215,6 +216,7 @@ main(
 		test_create(argv[1]);
 		test_reach(argv[1]);
 		test_changed(argv[1]);
+		test_rules_cut(argv[1]);
 		test_stopped(argv[1]);
 		test_gone(argv[1]);
 		test_many(argv[1]);
@@ -1704,6 +1706,69 @@ test_changed(
 	account_close(&b);
 }
 
+/*
+ * A series of more rules than are kept: its rules are compared only as far
+ * as they are kept, so a removal after it changed at all is refused.
+ */
+static void
+test_rules_cut(
+	const char *base)
+{
+	static const char *const counts[2] = { "1", "2" };
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	struct ol_item item;
+	struct spool spool;
+	char kind[700];
+	char home[64];
+	char text[1024];
+	size_t at;
+	int result;
+	int error;
+	int half;
+
+	/* Unchanged since it was opened: removed.  Its fifth rule changed: refused. */
+	for (at = 0U; at < 2U; at++) {
+		(void)snprintf(home, sizeof(home), "cut%u", (unsigned)at);
+		home_make(base, home, kind, sizeof(kind));
+		examples_make(kind, &a, &b, &streams);
+		(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"r\",\"etag\":\"etag-r1\",\"title\":\"Many\",\"can\":" CAN_ALL ","
+			       "\"start\":" TOKYO("20270105T140000") ",\"end\":" TOKYO("20270105T150000") ",\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\","
+			       "\"RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=1\",\"RRULE:FREQ=WEEKLY;BYDAY=TH;COUNT=1\",\"RRULE:FREQ=WEEKLY;BYDAY=FR;COUNT=1\",\"RRULE:FREQ=WEEKLY;BYDAY=SA;COUNT=1\"]}");
+		item_set(&item, "r", text);
+		account_sync(&a, streams.work, &item, 1U);
+		items_clear(&item, 1U);
+		held = feed_open_on(kind, &feed);
+		if (held == NULL)
+			return;
+		wish = wish_on(held, "acct-a", streams.work, "r", CAL_WISH_REMOVE, CE_REACH_ALL, "", "");
+		if (at == 1U) {
+			(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"r\",\"etag\":\"etag-r2\",\"title\":\"Many\",\"can\":" CAN_ALL ","
+				       "\"start\":" TOKYO("20270105T140000") ",\"end\":" TOKYO("20270105T150000") ",\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\","
+				       "\"RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=1\",\"RRULE:FREQ=WEEKLY;BYDAY=TH;COUNT=1\",\"RRULE:FREQ=WEEKLY;BYDAY=FR;COUNT=1\",\"RRULE:FREQ=WEEKLY;BYDAY=SA;COUNT=%s\"]}", counts[at]);
+			item_set(&item, "r", text);
+			account_sync(&a, streams.work, &item, 1U);
+			items_clear(&item, 1U);
+		}
+		result = wish_put(feed, wish, &held, &error, &half);
+		spool_read(&a, &spool);
+		if (at == 0U)
+			CHECK(result == 1 && error == 0 && spool.count == 1U);
+		else
+			CHECK(result == 1 && error == ESTALE && spool.count == 0U);
+		spool_clear(&spool);
+		cf_close(feed);
+		cal_model_join(NULL);
+		cf_snapshot_free(held);
+		account_close(&a);
+		account_close(&b);
+	}
+}
+
 /* P4: a process ended around the two puts of a parted series, and a second put that fails. */
 static void
 test_stopped(
@@ -1870,6 +1935,8 @@ wish_on(
 	wish->kind = kind;
 	(void)snprintf(wish->calendar, sizeof(wish->calendar), "%s/%s", account, stream);
 	wish->key = strdup(event->key);
+	if (event->etag != NULL)
+		wish->etag = strdup(event->etag);
 	error = ce_group_copy(event->group, &wish->group);
 	CHECK(error == 0);
 	wish->reach = reach;

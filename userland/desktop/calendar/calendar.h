@@ -25,6 +25,7 @@
 
 #include "date.h"
 #include "scene.h"
+#include "ask.h"
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
@@ -227,6 +228,11 @@ struct cal_choice {
 #define CAL_ASK_SAVE			1
 #define CAL_ASK_DELETE			2
 #define CAL_ASK_LOST			3
+#define CAL_ASK_TELL			4
+
+/* The questions already agreed to (edit_agreed). */
+#define CAL_AGREED_LOST			1U	/* what does not carry over to a new repeat */
+#define CAL_AGREED_TELL			2U	/* who is told */
 
 /* No alert, and alerts the editor cannot show, left as they are (minutes before the start otherwise). */
 #define CAL_ALARM_NONE			(-2147483647 - 1)
@@ -311,6 +317,7 @@ struct cal_view {
 	char edit_calendar[96];
 	char edit_calendar_name[128];
 	char *edit_key;
+	char *edit_etag;
 	unsigned edit_may;
 	int edit_can_write;
 	int edit_alarm_before;
@@ -320,6 +327,19 @@ struct cal_view {
 	int edit_waits;
 	unsigned edit_wish_kind;
 	struct cal_date edit_wish_date;
+
+	/*
+	 * What the user agreed to before an account's event is changed: the
+	 * questions answered, whether others are to be told, and the question
+	 * asked now.  Back to the fields, they are asked again.
+	 */
+	unsigned edit_agreed;
+	int edit_tell;
+	struct cal_tell edit_question;
+
+	/* The formatted details were touched, and the web page of the event was asked for. */
+	int edit_notes_touched;
+	int edit_link_asked;
 
 	/* The account's turn pressed in the months, for the window to open. */
 	int open_asked;
@@ -501,6 +521,7 @@ int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account
 void cal_view_open(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);	/* opens the editor on the turn pressed */
 int cal_view_take_wish(struct cal_view *view, struct cal_wish **wish);			/* 1: one to hand to the feed, the caller's */
 void cal_view_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);	/* the feed's answer to it */
+int cal_view_take_link(struct cal_view *view, char *link, size_t room);			/* 1: a web page for the browser to open */
 
 /* The log for the tests (main.c, and the host tests' own). */
 void cal_log(const char *format, ...);

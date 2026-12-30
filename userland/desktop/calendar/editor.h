@@ -45,6 +45,9 @@
 #define CAL_ID_EDIT_ONE		32U
 #define CAL_ID_EDIT_LATER	33U
 #define CAL_ID_EDIT_CONTINUE	34U
+#define CAL_ID_EDIT_TELL	35U	/* delete, others told */
+#define CAL_ID_EDIT_QUIET	36U	/* delete, nobody told */
+#define CAL_ID_EDIT_WEB		37U
 #define CAL_ID_EDIT_END_DATE	40U
 #define CAL_ID_EDIT_PLACE	41U
 #define CAL_ID_EDIT_CALENDAR	42U
@@ -97,6 +100,8 @@ void editor_release(struct cal_view *view);
 void editor_open_account(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);
 int editor_take_wish(struct cal_view *view, struct cal_wish **wish);
 void editor_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);
+int editor_take_link(struct cal_view *view, char *link, size_t room);
+int editor_wrap(const struct kl_style *style, int x, int y, int width, int bottom, const char *text, uint32_t size, kl_color color);
 
 /* What the editor asks of the view (view.c). */
 void cal_view_notice(struct cal_view *view, const char *message, uint64_t now_us);

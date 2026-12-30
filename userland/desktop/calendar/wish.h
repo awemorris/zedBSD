@@ -27,6 +27,7 @@ struct cal_wish {
 	unsigned kind;
 	char calendar[96];	/* "<account>/<stream>" */
 	char *key;		/* of the event as it was opened; NULL: a new one */
+	char *etag;		/* as it was opened; NULL: none */
 	struct ce_group *group;	/* as it was opened; NULL: a new one */
 	struct ce_event *event;	/* the new values; NULL: a removal */
 	unsigned fields;	/* CE_F_* */
@@ -43,6 +44,7 @@ void cal_wish_free(struct cal_wish *wish);
 struct cal_opened {
 	const struct ce_group *group;
 	const char *key;
+	const char *etag;	/* as the service has it; NULL: none */
 	const char *calendar;
 	const char *calendar_name;
 	int can_write;
