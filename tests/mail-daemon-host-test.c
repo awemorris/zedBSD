@@ -163,6 +163,10 @@ static void run_bodies(void);
 static void test_window_feed(void);
 static void test_google(void);
 static void test_google_budget(void);
+static void test_google_changes(void);
+static void gmail_labels(const char *id, char *labels, size_t room);
+static void put_waiting_google(struct world *world, const char *from_id, const char *to_id, const char *id);
+static void google_settled(struct world *world, const char *id, const char *from_id, const char *to_id, const char *labels);
 static void gmail_load(const char *data);
 static void gmail_change(const char *json);
 static int64_t gmail_units_window(void);
@@ -247,6 +251,7 @@ main(
 	test_window_feed();
 	test_google();
 	test_google_budget();
+	test_google_changes();
 	test_changes_sent();
 	test_changes_cut();
 
@@ -2648,6 +2653,177 @@ gmail_units_window(void)
 	}
 	free(body);
 	return units;
+}
+
+/* The labels Gmail's fake has of a message, each followed by a space. */
+static void
+gmail_labels(
+	const char *id,
+	char *labels,
+	size_t room)
+{
+	struct mj_value *root;
+	struct mj_value *list;
+	struct mj_value *element;
+	char *body;
+	size_t used;
+	unsigned graph;
+	int written;
+
+	labels[0] = '\0';
+	graph = control_port;
+	control_port = gmail_control;
+	body = NULL;
+	CHECK(ctrl_http("GET", "/data", NULL, &body) == 0);
+	control_port = graph;
+	root = NULL;
+	if (body != NULL && ol_json_parse(body, strlen(body), &root) == 0) {
+		list = ol_json_array(ol_json_object(root, "labels"), id);
+		used = 0U;
+		for (element = list != NULL ? list->child : NULL; element != NULL; element = element->next) {
+			written = snprintf(labels + used, room - used, "%s ", element->text);
+			CHECK(written > 0 && (size_t)written < room - used);
+			used += (size_t)written;
+		}
+		mj_free(root);
+	}
+	free(body);
+}
+
+/* Puts a change of a Google message the way the window does; from_id NULL: it is marked read in to_id. */
+static void
+put_waiting_google(
+	struct world *world,
+	const char *from_id,
+	const char *to_id,
+	const char *id)
+{
+	struct ol_change change;
+	char from[MB_STREAM_ROOM];
+	char to[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char directory[600];
+	char json[96];
+	char uuid[37];
+	uint32_t request;
+
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_stream(to_id, to) == 0);
+	if (from_id == NULL) {
+		CHECK(mb_key(to, id, key) == 0);
+		CHECK(mb_change_read(key, 1, &change) == 0);
+	} else {
+		CHECK(mb_stream(from_id, from) == 0);
+		CHECK(mb_key(from, id, key) == 0);
+		CHECK(mb_change_move(key, from, to, &change) == 0);
+	}
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_C, world->home);
+	CHECK(ol_incoming_put(directory, &change, -1, uuid) == 0);
+	ol_change_clear(&change);
+	(void)snprintf(json, sizeof(json), "{\"account\":\"" ID_C "\"}");
+	CHECK(ol_watch_send(world->watch, 0U, OL_OP_TAKE, json, &request) == 0);
+}
+
+/*
+ * Waits until the change is gone from the queue, the service has the labels and
+ * the table has the message where it went, and not where it was; then another
+ * round brings nothing back.
+ */
+static void
+google_settled(
+	struct world *world,
+	const char *id,
+	const char *from_id,
+	const char *to_id,
+	const char *labels)
+{
+	char now[256];
+	char stream[MB_STREAM_ROOM];
+	char front[128];
+	uint32_t request;
+	int64_t end;
+	int settled;
+	int turn;
+
+	/* The window that made the change shows the folder it left, which is then read again. */
+	CHECK(mb_stream(from_id != NULL ? from_id : to_id, stream) == 0);
+	(void)snprintf(front, sizeof(front), "{\"account\":\"" ID_C "\",\"stream\":\"%s\"}", stream);
+
+	end = mono_ms() + 20000;
+	for (;;) {
+		(void)ol_watch_send(world->watch, 0U, OL_OP_FRONT, front, &request);
+		gmail_labels(id, now, sizeof(now));
+		settled = strcmp(now, labels) == 0;
+		settled = settled && db_count(world, ID_C, "q/") == 0U;
+		settled = settled && item_read_flag(world, ID_C, to_id, id) >= 0;
+		settled = settled && (from_id == NULL || item_read_flag(world, ID_C, from_id, id) == -1);
+		if (settled || mono_ms() >= end)
+			break;
+		sleep_ms(100);
+	}
+	if (!settled)
+		printf("google %s: labels [%s]\n", id, now);
+	CHECK(settled);
+
+	/* The next rounds read the history: the old folder stays without it. */
+	for (turn = 0; turn < 3; turn++) {
+		(void)ol_watch_send(world->watch, 0U, OL_OP_FRONT, front, &request);
+		send_sync(world, ID_C);
+		sleep_ms(400);
+	}
+	CHECK(item_read_flag(world, ID_C, to_id, id) >= 0);
+	CHECK(from_id == NULL || item_read_flag(world, ID_C, from_id, id) == -1);
+}
+
+/* A read and moves of Google mail reach Gmail once, also when the answer is cut. */
+static void
+test_google_changes(void)
+{
+	static const char data[] =
+		"{\"labels\":[{\"id\":\"Label_7\",\"name\":\"SECRET_FOLDER_92\"}],\"messages\":["
+		"{\"id\":\"c1\",\"labels\":[\"INBOX\",\"UNREAD\"],\"date\":1800000000,\"snippet\":\"one\"},"
+		"{\"id\":\"c2\",\"labels\":[\"INBOX\"],\"date\":1799999000,\"snippet\":\"two\"}]}";
+	struct world world;
+	char inbox[MB_KEY_ROOM];
+	char *mail;
+	unsigned graph;
+
+	item_prefix("INBOX", inbox, sizeof(inbox));
+	gmail_load(data);
+	mail = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	daemon_gmail = 1;
+	world_start(&world, binary_short, account_a_c, mail, NULL);
+	daemon_gmail = 0;
+	free(mail);
+	CHECK(wait_phase(&world, ID_C, "idle", NULL, 20000));
+	CHECK(wait_count(&world, ID_C, inbox, 2U, 10000));
+
+	put_waiting_google(&world, NULL, "INBOX", "c1");
+	google_settled(&world, "c1", NULL, "INBOX", "INBOX ");
+	CHECK(item_read_flag(&world, ID_C, "INBOX", "c1") == 1);
+
+	put_waiting_google(&world, "INBOX", "Label_7", "c2");
+	google_settled(&world, "c2", "INBOX", "Label_7", "Label_7 ");
+	put_waiting_google(&world, "Label_7", "TRASH", "c2");
+	google_settled(&world, "c2", "Label_7", "TRASH", "TRASH ");
+	put_waiting_google(&world, "TRASH", "INBOX", "c2");
+	google_settled(&world, "c2", "TRASH", "INBOX", "INBOX ");
+
+	/* The answer to the change is cut: it is asked where the message is, not made again. */
+	graph = control_port;
+	control_port = gmail_control;
+	CHECK(ctrl_http("POST", "/reset", "{}", NULL) == 0);
+	server_plan("[{\"when\":{\"method\":\"POST\",\"path\":\"/modify$\",\"count\":1},\"do\":{\"cut_after\":true}}]");
+	control_port = graph;
+	put_waiting_google(&world, "INBOX", "Label_7", "c1");
+	google_settled(&world, "c1", "INBOX", "Label_7", "Label_7 ");
+	control_port = gmail_control;
+	CHECK(server_requests("/modify") == 1);
+	server_plan("[]");
+	control_port = graph;
+
+	world_end(&world);
+	printf("G3 done\n");
 }
 
 /* The read mark of a message the table has; -1 when it has none. */
