@@ -54,6 +54,10 @@ struct fm_work_pool;
 /* How many places the sidebar lists. */
 #define FM_PLACES		40
 
+/* How long a folder may take to be listed before the window says it is loading, and that it still waits, in milliseconds. */
+#define FM_LOADING_MS		300U
+#define FM_WAITING_MS		10000U
+
 /* The list view's header and row heights (ui-list.c; the keyboard and the rubber band use them too). */
 #define FM_LIST_HEADER		30
 #define FM_LIST_ROW		28
@@ -1581,6 +1585,9 @@ struct fm_app {
 	/* The threads that read folders for the window. */
 	struct fm_work_pool *work;
 
+	/* Which words about the shown folder's wait the last frame was asked for: 0 none, 1 loading, 2 still waiting. */
+	int waited_stage;
+
 	/* The paths to select once the folder is read again (a finished task's outcome). */
 	char **select_paths;
 	size_t select_count;
@@ -1794,6 +1801,9 @@ void fm_ui_reload(struct fm_app *app, struct fm_tab *tab);
 
 /* Gives up what a tab reads and empties its listing, before the tab goes elsewhere or closes. */
 void fm_ui_unread(struct fm_tab *tab);
+
+/* Tells how long the shown place has kept the user waiting for its first listing, in milliseconds; 0 when it does not. */
+uint64_t fm_ui_waited(struct fm_app *app);
 
 /* Drops the paths to select once a folder is read. */
 void fm_ui_select_drop(struct fm_app *app);

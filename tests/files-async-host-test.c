@@ -22,6 +22,7 @@
 #include <keiland/keiland.h>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -70,6 +71,9 @@ static char test_recent[FM_PATH_MAX];
 static uint64_t test_now = 1000000U;
 static char test_fast[FM_PATH_MAX];
 
+/* Whether stat on the slow folder fails, as when its server stops answering. */
+static int test_stat_fails;
+
 /* The checks made and failed. */
 static unsigned test_checks;
 static unsigned test_failures;
@@ -107,6 +111,9 @@ static void test_back_drops(struct fm_app *app);
 static void test_tabs(struct fm_app *app);
 static void test_reload(struct fm_app *app);
 static void test_select_paths(struct fm_app *app);
+static void test_checks_folder(struct fm_app *app);
+static void test_waiting(struct fm_app *app);
+static void move_folder_time(const char *path, time_t at);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -165,6 +172,8 @@ main(
 	test_tabs(&app);
 	test_reload(&app);
 	test_select_paths(&app);
+	test_checks_folder(&app);
+	test_waiting(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -368,6 +377,111 @@ test_go_returns(
 	pthread_join(opener, NULL);
 }
 
+/* Gives a folder a modification time of its own. */
+static void
+move_folder_time(
+	const char *path,
+	time_t at)
+{
+	struct timespec times[2];
+
+	times[0].tv_sec = at;
+	times[0].tv_nsec = 0;
+	times[1] = times[0];
+	(void)utimensat(AT_FDCWD, path, times, 0);
+}
+
+/* The check of a shown folder runs away from the window: one at a time, and a silent folder changes nothing. */
+static void
+test_checks_folder(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	struct fm_work *started;
+	char path[FM_PATH_MAX];
+
+	gate_open();
+	go_folder(app, gate_slow);
+	settle(app);
+	tab = fm_ui_tab(app);
+
+	/* A check of a silent folder: the window does not wait, and no second one begins. */
+	gate_close();
+	gate_reset_calls();
+	tick(app, 2001U);
+	started = tab->check;
+	check("check: begun", started != NULL);
+	tick(app, 2001U);
+	check("check: only one at a time", tab->check == started);
+	check("check: the window made no call on the folder", gate_window_calls == 0U);
+	check("check: the list stays", tab->listing.count == 12U);
+	gate_open();
+	settle(app);
+	check("check: taken once it answers", tab->check == NULL && tab->listing.count == 12U);
+
+	/* A folder that moved is read again. */
+	snprintf(path, sizeof(path), "%s/item-12.txt", gate_slow);
+	make_file(path);
+	move_folder_time(gate_slow, 1000000000);
+	tick(app, 2001U);
+	settle(app);
+	check("check: a changed folder is read again", tab->listing.count == 13U);
+
+	/* One that stops answering keeps what is shown. */
+	test_stat_fails = 1;
+	move_folder_time(gate_slow, 1000000001);
+	tick(app, 2001U);
+	settle(app);
+	check("check: a folder that does not answer changes nothing", tab->listing.count == 13U && tab->listing.error == 0);
+	test_stat_fails = 0;
+	(void)unlink(path);
+	tick(app, 2001U);
+	settle(app);
+
+	/* A tab left lets its check go. */
+	gate_close();
+	tick(app, 2001U);
+	check("check: begun before the tab is left", tab->check != NULL);
+	fm_tabs_duplicate(app);
+	check("check: let go when the tab is left", tab->check == NULL);
+	gate_open();
+	settle(app);
+	fm_tabs_close(app, app->tab_index);
+}
+
+/* A folder that stays silent: the loop wakes for the words at 300 ms and 10 s, and finds a finished reading at once. */
+static void
+test_waiting(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	int due;
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	gate_close();
+	go_folder(app, gate_slow);
+	tick(app, 1U);
+	tab = fm_ui_tab(app);
+	due = fm_ui_due(app, test_now);
+	check("waiting: due at 300 ms", due > 0 && due <= 300);
+	check("waiting: nothing to say yet", fm_ui_waited(app) < 300U && app->waited_stage == 0);
+	app->dirty = 0;
+	tick(app, 300U);
+	check("waiting: loading words are due", app->waited_stage == 1 && app->dirty);
+	app->dirty = 0;
+	tick(app, 9800U);
+	check("waiting: still waiting words are due", app->waited_stage == 2 && app->dirty);
+	check("waiting: the loop sleeps on", fm_ui_wait(app) != 0);
+
+	gate_open();
+	(void)fm_work_wait(tab->reading, 5000U);
+	check("waiting: a finished reading is not slept over", fm_ui_wait(app) == 0);
+	settle(app);
+	check("waiting: nothing is waited for after", fm_ui_waited(app) == 0U && app->waited_stage == 0);
+}
+
 /* Records a drawn run of text and draws it. */
 int
 __wrap_kl_text_draw(
@@ -424,7 +538,14 @@ __wrap_stat(
 	const char *path,
 	struct stat *status)
 {
+	size_t length;
+
 	gate_pass(path, 0);
+	length = strlen(gate_slow);
+	if (test_stat_fails && length != 0U && strncmp(path, gate_slow, length) == 0) {
+		errno = EIO;
+		return -1;
+	}
 	return __real_stat(path, status);
 }
 
@@ -542,7 +663,7 @@ tick(
 	fm_ui_tick(app, test_now);
 }
 
-/* Ticks until the shown tab's readings are done and taken. */
+/* Ticks until the shown tab's readings and checks are done and taken. */
 static void
 settle(
 	struct fm_app *app)
@@ -553,9 +674,13 @@ settle(
 	tick(app, 1U);
 	for (round = 0; round < 40; round++) {
 		tab = fm_ui_tab(app);
-		if (tab->reading == NULL)
+		if (tab->reading == NULL && tab->check == NULL)
 			return;
-		(void)fm_work_wait(tab->reading, 200U);
+		if (tab->reading != NULL) {
+			(void)fm_work_wait(tab->reading, 200U);
+		} else {
+			(void)fm_work_wait(tab->check, 200U);
+		}
 		tick(app, 1U);
 	}
 	check("the reading finished", 0);

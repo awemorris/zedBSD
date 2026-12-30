@@ -17,6 +17,7 @@
  */
 
 #include "files.h"
+#include "work.h"
 
 #include <keiland/keiland.h>
 
@@ -300,6 +301,14 @@ static void
 tabs_leave(
 	struct fm_app *app)
 {
+	int index;
+
+	/* A check is let go: only the shown tab's is ever taken. */
+	for (index = 0; index < app->tab_count; index++) {
+		fm_work_drop(app->tabs[index]->check);
+		app->tabs[index]->check = NULL;
+	}
+
 	/* A name being changed keeps what was typed. */
 	if (app->focus == FM_FOCUS_RENAME)
 		fm_action_rename_end(app, 1);

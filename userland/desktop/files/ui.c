@@ -120,7 +120,9 @@ static void ui_leave(struct fm_tab *tab);
 static void ui_mark_cut(struct fm_tab *tab);
 static void ui_start_file(struct fm_app *app, struct fm_location *location);
 static void ui_select_paths(struct fm_app *app, struct fm_tab *tab);
-static void ui_tick_entries(struct fm_app *app, struct fm_tab *tab);
+static void ui_check_start(struct fm_app *app, struct fm_tab *tab);
+static void ui_check_take(struct fm_app *app);
+static int ui_waiting_stage(struct fm_app *app);
 static uint64_t ui_listing_digest(const struct fm_tab *tab);
 static uint64_t ui_digest_bytes(uint64_t digest, const void *bytes, size_t length);
 static void ui_message_show(struct fm_app *app, const char *message);
@@ -346,8 +348,9 @@ fm_ui_event(
 }
 
 /*
- * Lets time pass: reloads a folder that changed on disk (checked every
- * two seconds).
+ * Lets time pass: takes the readings and checks of folders that finished,
+ * and checks every two seconds that the folder shown has not changed on
+ * disk.
  */
 void
 fm_ui_tick(
@@ -356,12 +359,9 @@ fm_ui_tick(
 {
 	struct fm_tab *tab;
 	struct fm_visit *visit;
-	struct stat status;
-	uint64_t before;
-	uint64_t after;
 	int made;
 	int stale;
-	int error;
+	int stage;
 	int index;
 
 	/* The time now, which the lists' dates and the messages are measured by. */
@@ -412,6 +412,16 @@ fm_ui_tick(
 			app->tabs[index]->reading_since = now;
 	}
 
+	/* The check of the shown tab that finished. */
+	ui_check_take(app);
+
+	/* The words about a folder slow to be listed appear at their times. */
+	stage = ui_waiting_stage(app);
+	if (stage != app->waited_stage) {
+		app->waited_stage = stage;
+		app->dirty = 1;
+	}
+
 	/* The tab shown, checked no more often than every two seconds. */
 	tab = fm_ui_tab(app);
 	if (now < tab->checked_at + 2000U)
@@ -431,32 +441,9 @@ fm_ui_tick(
 		return;
 	}
 
-	/* Otherwise only a folder is watched, and not while it is being read. */
-	if (visit->location.kind != FM_LOCATION_FOLDER || tab->reading != NULL)
-		return;
-
-	/* A folder whose modification time moved is read again. */
-	error = stat(visit->location.path, &status);
-	if (error != 0)
-		return;
-
-	/* One whose time stands still keeps its items; a file in it may have been written. */
-	if (status.st_mtime == tab->listing.modified) {
-		ui_tick_entries(app, tab);
-		return;
-	}
-
-	/*
-	 * Reads it again, and draws it again only when its items or the cursor
-	 * differ from before: a file made and removed again (a hidden one, or
-	 * one the list does not show) moves the folder's time but nothing
-	 * shown.
-	 */
-	before = ui_listing_digest(tab);
-	fm_ui_reload(app, tab);
-	after = ui_listing_digest(tab);
-	if (after != before)
-		app->dirty = 1;
+	/* Otherwise only a folder is watched, away from the window's thread. */
+	if (visit->location.kind == FM_LOCATION_FOLDER)
+		ui_check_start(app, tab);
 }
 
 /*
@@ -849,8 +836,30 @@ int
 fm_ui_wait(
 	struct fm_app *app)
 {
+	const struct fm_tab *tab;
 	int busy;
 	int free_maker;
+	int done;
+	int index;
+
+	/*
+	 * A finished reading, of any tab, or a finished check of the shown one
+	 * waits to be taken: no sleep.  A check of a tab not shown is let go
+	 * when the tab is left, so none is waited on here.
+	 */
+	for (index = 0; index < app->tab_count; index++) {
+		if (app->tabs[index]->reading == NULL)
+			continue;
+		done = fm_work_wait(app->tabs[index]->reading, 0U);
+		if (done != 0)
+			return 0;
+	}
+	tab = app->tabs[app->tab_index];
+	if (tab->check != NULL) {
+		done = fm_work_wait(tab->check, 0U);
+		if (done != 0)
+			return 0;
+	}
 
 	/*
 	 * A thumbnail asked for that a free maker can take: no sleep.  With
@@ -913,7 +922,8 @@ fm_ui_wait(
 
 /*
  * Reports how long the main loop may sleep before fm_ui_tick has timed
- * work, in milliseconds: the message shown runs out, or the folder shown
+ * work, in milliseconds: the message shown runs out, the words about a
+ * folder slow to be listed are due, or the folder shown
  * (or the folders on the Today page) is checked for changes, every two
  * seconds.  Returns -1 when neither is due (only input and the file
  * manager's work wake the loop).
@@ -944,8 +954,18 @@ fm_ui_due(
 			earliest = check;
 	}
 
-	/* The folder shown, or Today's folders, checked two seconds after the last check. */
+	/* The words of a folder not listed yet, at their two times, until the frame for them was asked for. */
 	tab = fm_ui_tab(app);
+	if (tab->reading != NULL && tab->listed == 0 && tab->reading_since != 0U) {
+		check = tab->reading_since + FM_LOADING_MS;
+		if (app->waited_stage < 1 && check < earliest)
+			earliest = check;
+		check = tab->reading_since + FM_WAITING_MS;
+		if (app->waited_stage < 2 && check < earliest)
+			earliest = check;
+	}
+
+	/* The folder shown, or Today's folders, checked two seconds after the last check. */
 	visit = &tab->history[tab->history_index];
 	if (visit->location.kind == FM_LOCATION_FOLDER ||
 	    visit->location.kind == FM_LOCATION_TODAY) {
@@ -1199,6 +1219,29 @@ fm_ui_select_drop(
 	fm_paths_free(app->select_paths, app->select_count);
 	app->select_paths = NULL;
 	app->select_count = 0;
+}
+
+/*
+ * Tells how long the shown place has kept the user waiting for its first
+ * listing, in milliseconds; 0 when it does not.
+ */
+uint64_t
+fm_ui_waited(
+	struct fm_app *app)
+{
+	const struct fm_tab *tab;
+
+	/* Only a place not listed yet, with a reading timed. */
+	tab = fm_ui_tab(app);
+	if (tab->reading == NULL || tab->listed != 0 || tab->reading_since == 0U)
+		return 0U;
+
+	/* A clock behind the reading's beginning has waited for nothing. */
+	if (app->now < tab->reading_since)
+		return 0U;
+
+	/* Reports the wait. */
+	return app->now - tab->reading_since;
 }
 
 /*
@@ -2049,26 +2092,83 @@ ui_rect_union(
 }
 
 /*
- * Looks at the next items of the folder shown for files written since they
- * were listed, and draws the frame again when there are some.  A long
- * folder is gone through over several checks.
+ * Begins looking whether the shown folder, and the next of its items,
+ * changed.  A long folder is gone through over several checks.  Nothing
+ * begins while a reading or a check is under way.
  */
 static void
-ui_tick_entries(
+ui_check_start(
 	struct fm_app *app,
 	struct fm_tab *tab)
 {
-	size_t changed;
+	const struct fm_location *location;
+
+	/* One at a time. */
+	if (tab->reading != NULL || tab->check != NULL)
+		return;
 
 	/* The items from where the last check stopped; from the first one again after the last. */
+	location = &tab->history[tab->history_index].location;
 	if (tab->check_next >= tab->listing.count)
 		tab->check_next = 0;
-	changed = fm_dir_refresh(&tab->listing, tab->check_next, UI_CHECK_ITEMS);
-	tab->check_next += UI_CHECK_ITEMS;
+	tab->check = fm_check_start(app->work, location->path, &tab->listing, tab->check_next, UI_CHECK_ITEMS);
+	if (tab->check != NULL)
+		tab->check_next += UI_CHECK_ITEMS;
+}
+
+/*
+ * Takes the shown tab's check if it finished: the items that changed are
+ * put in, and a folder that moved is read again.  A folder that did not
+ * answer changes nothing.
+ */
+static void
+ui_check_take(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	size_t changed;
+	int again;
+	int done;
+
+	/* Only a check that finished. */
+	tab = fm_ui_tab(app);
+	if (tab->check == NULL)
+		return;
+	done = fm_work_wait(tab->check, 0U);
+	if (done == 0)
+		return;
+
+	/* What it found, and two seconds from now the next one. */
+	again = fm_check_take(tab->check, &tab->listing, &changed);
+	fm_work_drop(tab->check);
+	tab->check = NULL;
+	tab->checked_at = app->now;
 
 	/* The new sizes and times are shown. */
 	if (changed != 0U)
 		app->dirty = 1;
+
+	/* A folder that moved is read again, and drawn again only when the list shows something else. */
+	if (again != 0)
+		ui_read(app, tab, 0U);
+}
+
+/* Tells which words about the shown folder's wait are due: 0 none, 1 loading, 2 still waiting. */
+static int
+ui_waiting_stage(
+	struct fm_app *app)
+{
+	uint64_t waited;
+
+	/* How long the folder has been waited for. */
+	waited = fm_ui_waited(app);
+	if (waited >= FM_WAITING_MS)
+		return 2;
+	if (waited >= FM_LOADING_MS)
+		return 1;
+
+	/* Nothing to say. */
+	return 0;
 }
 
 /*
