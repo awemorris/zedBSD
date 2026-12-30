@@ -1,6 +1,6 @@
 # Remote Files
 
-Status: design
+Status: SFTP servers are shown read-only; writing, SMB and the window are to come
 
 This document describes how Remote Files shows a place on a server (SFTP, SMB
 and later others) as a folder of the home, and where each part of that work
@@ -24,6 +24,13 @@ lost because a connection ended.
 
 A server that stops answering, or a parser that fails, affects only its own
 process and mount.
+
+The compositor starts `remotefilesd` for the user while
+`~/.local/share/keiland/remote/held` exists (the command makes that file when it
+needs the daemon); with no registration there is no process at all.  The command and the daemon
+are two packages, `remotefiles` and `remotefilesd`, built from the same
+directory of sources.  The mounts are read-only for now: the kernel refuses every
+change, and the part that keeps unsent changes is not part of the daemon.
 
 ## The backend port
 
@@ -707,10 +714,14 @@ descriptor 3; START says what it is for.
   taking over what an earlier child left.  The copies of the files read are in
   `<id>/cache/`; the mark of the boot START carries tells them apart from an
   earlier boot's (a serving START without a mark of 32 hexadecimal digits ends
-  the child with 78).  A mount that cannot be made leaves the
-  phase failed (`occupied`, `many` or `mount`) until a retry.  STATE is sent only
-  when something changed; the space is asked after the mount and every 60
-  seconds.
+  the child with 78).  While programs keep files open of the mount an earlier
+  child left, the mount is busy: the child stays `connecting` without a limit,
+  tries it again every 2 seconds (at once on a retry) and mounts when the files
+  are closed.  Meanwhile what was already fetched reads and the rest answers
+  `EIO`, as what a daemon that went had open is not taken over.  Another mount
+  that cannot be made leaves the phase failed (`occupied`, `many` or `mount`)
+  until a retry.  STATE is sent only when something changed; the space is asked
+  after the mount and every 60 seconds.
 - **A question** is first answered from the account's secret store (a password
   or a passphrase, once for each try).  Else QUESTION goes to the parent: with
   `answered` false when nobody answers (the try ends and the phase is
