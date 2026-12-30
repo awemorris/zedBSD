@@ -671,7 +671,7 @@ test_refused(
 	test_check(error != EINVAL || bad == expected_offset, name, "the position of the fault is told");
 }
 
-/* Row 1: the check of a unit refuses what would break the memory, and says where. */
+/* The check of a unit refuses what would break the memory, and says where. */
 static void
 test_checking(
 	void)
@@ -826,7 +826,7 @@ test_checking(
 	}
 }
 
-/* Row 2: calls, results and their counts. */
+/* Calls, results and their counts. */
 static void
 test_calls(
 	void)
@@ -845,8 +845,8 @@ test_calls(
 	int same;
 
 	/*
-	 * fact(n) = n == 0 ? 1 : n * fact(n - 1), in i64 (the example of
-	 * the design): r0 n, r1 the test, r2 the one, r3 the call.
+	 * fact(n) = n == 0 ? 1 : n * fact(n - 1), in i64: r0 n, r1 the
+	 * test, r2 the one, r3 the call.
 	 */
 	test_begin();
 	test_unary(VM_RAW_I64_EQZ, 1, 0);
@@ -964,7 +964,7 @@ test_calls(
 	test_check(status == EINVAL, "call counts", "a callee with another count of results is EINVAL");
 }
 
-/* Row 3: a stack that runs out is a RangeError, and the realm goes on. */
+/* A stack that runs out is a RangeError, and the realm goes on. */
 static void
 test_depth(
 	void)
@@ -1426,7 +1426,7 @@ test_values(
 	test_check(status == 0 && results[0] == 0, "enter", "the locals are zero");
 }
 
-/* Row 7: the memory, in bounds and past them, unaligned, little endian. */
+/* The memory, in bounds and past them, unaligned, little endian. */
 static void
 test_memory_case(
 	void)
@@ -1556,7 +1556,7 @@ test_memory_case(
 	test_instance->raw.memory_bytes = 64U;
 }
 
-/* Row 8: the host's calls, a lazy function, and the memory read again afterwards. */
+/* The host's calls, a lazy function, and the memory read again afterwards. */
 static void
 test_host_calls(
 	void)
@@ -1634,7 +1634,7 @@ test_host_calls(
 	test_instance->raw.memory_bytes = 64U;
 }
 
-/* Row 9: a throw and a trap in the third frame end every frame, and tell where each stood. */
+/* A throw and a trap in the third frame end every frame, and tell where each stood. */
 static void
 test_throwing(
 	void)
@@ -1749,7 +1749,7 @@ test_stop_case(
 	test_check(test_realm->stack_top == 0, name, "every frame is popped");
 }
 
-/* Row 10: a loop with no end stops when another thread asks. */
+/* A loop with no end stops when another thread asks. */
 static void
 test_stopping(
 	void)
@@ -1829,7 +1829,7 @@ test_object_keeps(
 }
 
 /*
- * Row 11: what a reference register holds stays alive through a collection,
+ * What a reference register holds stays alive through a collection,
  * which moves it and follows it there; the other registers are not looked at,
  * even when their bits are a cell's address.
  */
@@ -1929,7 +1929,7 @@ test_collecting(
 	test_check(status == EINVAL, "gc", "a number is not passed for a reference");
 }
 
-/* Condition 3: each word of the good units changed is either taken or refused with EINVAL, and nothing breaks. */
+/* Each word of the good units changed is either taken or refused with EINVAL, and nothing breaks. */
 static void
 test_mutations(
 	void)
