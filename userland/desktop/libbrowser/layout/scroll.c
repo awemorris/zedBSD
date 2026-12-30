@@ -332,41 +332,57 @@ layout_scroll_flow(
 	scroll_inflow(box, left, top, right, bottom);
 }
 
-/* Moves bounds (left, top, right and bottom) to the bounds of where a transform puts their corners. */
+/*
+ * Moves bounds (left, top, right and bottom) to the bounds of where a transform puts their corners.  A corner behind the
+ * viewer is left out; when all are behind, their places at the nearest depth drawn are taken.
+ */
 void
 layout_map_bounds(
 	const struct layout_paint_map *map,
 	layout_unit *bounds)
 {
-	float x;
-	float y;
+	float x[4];
+	float y[4];
+	int seen[4];
 	float low_x;
 	float low_y;
 	float high_x;
 	float high_y;
+	int any;
+	int counted;
 	int index;
 
-	/* The bounds of the mapped corners, the first one starting them. */
+	/* Where the corners go, and whether any is before the viewer. */
+	any = 0;
+	for (index = 0; index < 4; index++) {
+		seen[index] = layout_map_point(map, (float)bounds[(index & 1) != 0 ? 2 : 0], (float)bounds[(index & 2) != 0 ? 3 : 1],
+		    &x[index], &y[index]);
+		any |= seen[index];
+	}
+
+	/* The bounds of the corners that count, the first one starting them. */
 	low_x = 0.0f;
 	low_y = 0.0f;
 	high_x = 0.0f;
 	high_y = 0.0f;
+	counted = 0;
 	for (index = 0; index < 4; index++) {
-		/* A corner behind the viewer is held at the nearest depth drawn. */
-		(void)layout_map_point(map, (float)bounds[(index & 1) != 0 ? 2 : 0], (float)bounds[(index & 2) != 0 ? 3 : 1], &x, &y);
-		if (index == 0) {
-			low_x = x;
-			low_y = y;
-			high_x = x;
-			high_y = y;
+		if (any && !seen[index])
+			continue;
+		if (counted == 0) {
+			low_x = x[index];
+			low_y = y[index];
+			high_x = x[index];
+			high_y = y[index];
+			counted = 1;
 			continue;
 		}
 
 		/* A further corner widens them. */
-		low_x = x < low_x ? x : low_x;
-		low_y = y < low_y ? y : low_y;
-		high_x = x > high_x ? x : high_x;
-		high_y = y > high_y ? y : high_y;
+		low_x = x[index] < low_x ? x[index] : low_x;
+		low_y = y[index] < low_y ? y[index] : low_y;
+		high_x = x[index] > high_x ? x[index] : high_x;
+		high_y = y[index] > high_y ? y[index] : high_y;
 	}
 
 	/* In layout units. */

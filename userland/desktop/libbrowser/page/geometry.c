@@ -213,7 +213,7 @@ static void geometry_edges(const struct layout_box *box, layout_unit margin[4], 
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static void geometry_map_rect(const struct layout_box *box, const struct layout_box *end, struct layout_rect *rect);
-static int geometry_map_points(const struct layout_box *box, const struct layout_box *end, float *xs, float *ys, int count);
+static int geometry_map_points(const struct layout_box *box, const struct layout_box *end, float *xs, float *ys, unsigned char *behind, int count);
 static int geometry_svg_query(const struct layout_tree *tree, struct dom_node *node, struct geometry_svg_query *query);
 static int geometry_svg_box(const struct layout_tree *tree, struct dom_node *node, struct bind_box *box);
 static void geometry_box_moved(const struct layout_box *first, struct bind_box *box);
@@ -627,7 +627,7 @@ geometry_svg_query(
 	ys[1] = (float)top;
 	xs[2] = (float)left;
 	ys[2] = (float)((double)top + span * unit);
-	geometry_map_points(box, NULL, xs, ys, 3);
+	geometry_map_points(box, NULL, xs, ys, NULL, 3);
 	zoom = geometry_box_zoom(box);
 	map[0] = ((double)xs[1] - (double)xs[0]) / span / unit / zoom;
 	map[1] = ((double)ys[1] - (double)ys[0]) / span / unit / zoom;
@@ -6785,8 +6785,10 @@ geometry_map_rect(
 	float right;
 	float bottom;
 	float limit;
+	unsigned char behind[4];
 	int index;
 	int mapped;
+	int first;
 
 	/* The corners. */
 	corner_x[0] = (float)rect->x;
@@ -6799,16 +6801,24 @@ geometry_map_rect(
 	corner_y[3] = (float)((int64_t)rect->y + (int64_t)rect->height);
 
 	/* The box, then each ancestor that maps what is inside it. */
-	mapped = geometry_map_points(box, end, corner_x, corner_y, 4);
+	memset(behind, 0, sizeof(behind));
+	mapped = geometry_map_points(box, end, corner_x, corner_y, behind, 4);
 	if (!mapped)
 		return;
 
-	/* The bounds of the mapped corners. */
-	left = corner_x[0];
-	right = corner_x[0];
-	top = corner_y[0];
-	bottom = corner_y[0];
-	for (index = 1; index < 4; index++) {
+	/* The bounds of the mapped corners before the viewer (of all of them when none is). */
+	first = 0;
+	while (first < 3 && behind[first])
+		first++;
+	if (behind[first])
+		first = 0;
+	left = corner_x[first];
+	right = corner_x[first];
+	top = corner_y[first];
+	bottom = corner_y[first];
+	for (index = first + 1; index < 4; index++) {
+		if (behind[index] && !behind[first])
+			continue;
 		if (corner_x[index] < left)
 			left = corner_x[index];
 		if (corner_x[index] > right)
@@ -6834,7 +6844,8 @@ geometry_map_rect(
 /*
  * Moves points of a box's layout (in layout units) to where they are painted:
  * each is mapped by the transform of the box and then of each ancestor up to
- * end (not of end), about each one's origin, as the painting maps them.  Tells
+ * end (not of end), about each one's origin, as the painting maps them.  behind
+ * (NULL: not wanted) gets 1 for a point some box put behind its viewer.  Tells
  * whether any box mapped them.
  */
 static int
@@ -6843,12 +6854,14 @@ geometry_map_points(
 	const struct layout_box *end,
 	float *xs,
 	float *ys,
+	unsigned char *behind,
 	int count)
 {
 	const struct layout_box *up;
 	struct layout_paint_map map;
 	int index;
 	int mapped;
+	int seen;
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
@@ -6857,9 +6870,12 @@ geometry_map_points(
 			continue;
 		mapped = 1;
 
-		/* A point behind the viewer is held at the nearest depth drawn. */
-		for (index = 0; index < count; index++)
-			(void)layout_map_point(&map, xs[index], ys[index], &xs[index], &ys[index]);
+		/* A point behind the viewer is held at the nearest depth drawn, and told. */
+		for (index = 0; index < count; index++) {
+			seen = layout_map_point(&map, xs[index], ys[index], &xs[index], &ys[index]);
+			if (!seen && behind != NULL)
+				behind[index] = 1;
+		}
 	}
 
 	/* Succeeded: whether a transform was applied. */
