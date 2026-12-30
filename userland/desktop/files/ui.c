@@ -1873,6 +1873,10 @@ ui_mark_cut(
 	int error;
 	int match;
 
+	/* A listing kept from an earlier cut starts unmarked. */
+	for (index = 0; index < tab->listing.count; index++)
+		tab->listing.entries[index].cut = 0;
+
 	/* The clipboard; only a cut marks anything. */
 	error = fm_clip_get(&mode, &paths, &count);
 	if (error != 0 || mode != FM_CLIP_CUT) {

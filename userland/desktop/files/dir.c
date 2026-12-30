@@ -117,8 +117,12 @@ fm_dir_read_names(
 	for (;;) {
 		errno = 0;
 		item = readdir(folder);
-		if (item == NULL)
+		if (item == NULL) {
+			/* The end, or a folder that stopped answering part way. */
+			if (errno != 0)
+				listing->error = errno;
 			break;
+		}
 
 		/* The folder itself and its parent are not items. */
 		dot = dir_is_dot(item->d_name);

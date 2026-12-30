@@ -51,6 +51,7 @@ static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_change = PTHREAD_COND_INITIALIZER;
 static int gate_closed;
 static int gate_window_waits;
+static int gate_window_passes;
 static unsigned gate_blocked;
 static unsigned gate_opens;
 static unsigned gate_window_calls;
@@ -61,8 +62,8 @@ static pthread_t gate_window_thread;
 static char test_drawn[TEST_DRAWN][TEST_TEXT];
 static unsigned test_drawn_count;
 
-/* The paths the desktop was asked to launch. */
-static char test_launched[FM_PATH_MAX];
+/* The last file the desktop was told was opened. */
+static char test_opened[FM_PATH_MAX];
 
 /* The recent file the Today page lists, when set. */
 static char test_recent[FM_PATH_MAX];
@@ -114,6 +115,13 @@ static void test_select_paths(struct fm_app *app);
 static void test_checks_folder(struct fm_app *app);
 static void test_waiting(struct fm_app *app);
 static void move_folder_time(const char *path, time_t at);
+static int drawn_has(const char *word);
+static void draw_window(struct fm_app *app);
+static void test_words(struct fm_app *app);
+static void test_new_folder(struct fm_app *app);
+static void test_recent_file(struct fm_app *app);
+static void test_cut_marks(struct fm_app *app);
+static void test_desktop_places(struct fm_app *app);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -127,6 +135,9 @@ main(
 	char path[FM_PATH_MAX];
 	int error;
 	int index;
+
+	/* Each failure is seen even when the sanitizers end the run. */
+	(void)setvbuf(stdout, NULL, _IOLBF, 0U);
 
 	/* The fonts and a work folder. */
 	if (argc < 4) {
@@ -174,12 +185,18 @@ main(
 	test_select_paths(&app);
 	test_checks_folder(&app);
 	test_waiting(&app);
+	test_words(&app);
+	test_new_folder(&app);
+	test_recent_file(&app);
+	test_cut_marks(&app);
+	test_desktop_places(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
 	gate_close();
 	go_folder(&app, gate_slow);
 	gate_wait_blocked();
+	fm_desktop_release(&app.desk);
 	fm_app_release(&app);
 	gate_open();
 
@@ -227,6 +244,12 @@ gate_pass(
 		gate_window_calls++;
 	if (open && path[length] == '\0')
 		gate_opens++;
+
+	/* A change the window itself makes to the folder goes on at once. */
+	if (window && gate_window_passes) {
+		pthread_mutex_unlock(&gate_lock);
+		return;
+	}
 
 	/* Waits until the gate opens; the window itself gives up after a while, so that a wrong wait fails and does not hang. */
 	clock_gettime(CLOCK_REALTIME, &until);
@@ -482,6 +505,197 @@ test_waiting(
 	check("waiting: nothing is waited for after", fm_ui_waited(app) == 0U && app->waited_stage == 0);
 }
 
+/* Tells whether the last frame drew a word. */
+static int
+drawn_has(
+	const char *word)
+{
+	unsigned index;
+
+	for (index = 0U; index < test_drawn_count; index++) {
+		if (strcmp(test_drawn[index], word) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/* Draws the window's frame and keeps its words. */
+static void
+draw_window(
+	struct fm_app *app)
+{
+	static struct kl_canvas canvas;
+	static uint32_t pixels[TEST_WIDTH * TEST_HEIGHT];
+	static int made;
+
+	if (!made) {
+		kl_canvas_init(&canvas, pixels, TEST_WIDTH, TEST_WIDTH, TEST_HEIGHT);
+		made = 1;
+	}
+	app->width = TEST_WIDTH;
+	app->height = TEST_HEIGHT;
+	test_drawn_count = 0U;
+	if (app->desktop) {
+		fm_desktop_draw(app, &canvas);
+	} else {
+		fm_ui_draw(app, &canvas);
+	}
+}
+
+/* The words of a folder that does not answer: nothing at first, then that it loads, then that it still waits. */
+static void
+test_words(
+	struct fm_app *app)
+{
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	app->show_preview = 1;
+	draw_window(app);
+	check("words: the preview counts the items of a listed folder", drawn_has("2 items"));
+
+	gate_close();
+	go_folder(app, gate_slow);
+	tick(app, 1U);
+	draw_window(app);
+	check("words: nothing is said at first", !drawn_has("Nothing here") && !drawn_has("Loading\xe2\x80\xa6"));
+	check("words: no count for a folder not listed", !drawn_has("0 items"));
+	tick(app, 300U);
+	draw_window(app);
+	check("words: loading is said", drawn_has("Loading\xe2\x80\xa6") && !drawn_has("Still waiting for an answer."));
+	tick(app, 9800U);
+	draw_window(app);
+	check("words: still waiting is said", drawn_has("Loading\xe2\x80\xa6") && drawn_has("Still waiting for an answer."));
+	gate_open();
+	settle(app);
+	draw_window(app);
+	check("words: the listed folder says nothing of loading", !drawn_has("Loading\xe2\x80\xa6"));
+	app->show_preview = 0;
+}
+
+/* A new folder's name is changed at once only where the folder is listed already. */
+static void
+test_new_folder(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	fm_action_new_folder(app);
+	check("new folder: named at once where listed", app->focus == FM_FOCUS_RENAME);
+	fm_action_rename_end(app, 0);
+	snprintf(path, sizeof(path), "%s/untitled folder", test_fast);
+	(void)rmdir(path);
+
+	/* A slow folder: the old items stay, and the name is not asked for. */
+	go_folder(app, gate_slow);
+	settle(app);
+	tab = fm_ui_tab(app);
+	gate_close();
+	gate_window_passes = 1;
+	fm_action_new_folder(app);
+	gate_window_passes = 0;
+	check("new folder: not named while the folder is read", tab->reading != NULL && app->focus != FM_FOCUS_RENAME);
+	gate_open();
+	settle(app);
+	check("new folder: selected once listed", name_selected(app, "untitled folder"));
+	snprintf(path, sizeof(path), "%s/untitled folder", gate_slow);
+	(void)rmdir(path);
+}
+
+/* A recent file of a slow folder is selected and opened once the folder is listed. */
+static void
+test_recent_file(
+	struct fm_app *app)
+{
+	struct fm_location location;
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+
+	gate_open();
+	snprintf(path, sizeof(path), "%s/item-02.txt", gate_slow);
+	snprintf(test_recent, sizeof(test_recent), "%s", path);
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_TODAY;
+	snprintf(location.path, sizeof(location.path), "%s", app->home);
+	fm_ui_go(app, &location);
+	check("recent: listed on Today", app->dashboard.recent_count == 1);
+
+	gate_close();
+	test_opened[0] = '\0';
+	fm_home_click(app, FM_HIT_RECENT, 0, 1);
+	tab = fm_ui_tab(app);
+	check("recent: opens once listed", tab->reading != NULL && tab->open_listed && test_opened[0] == '\0');
+	gate_open();
+	settle(app);
+	check("recent: selected", name_selected(app, "item-02.txt"));
+	check("recent: opened", strcmp(test_opened, path) == 0);
+	app->quicklook = -1;
+	fm_look_close(app);
+	test_recent[0] = '\0';
+}
+
+/* The cut marks of a listing follow the clipboard when the folder is read again. */
+static void
+test_cut_marks(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+	char *paths[1];
+	int index;
+
+	gate_open();
+	go_folder(app, gate_slow);
+	settle(app);
+	tab = fm_ui_tab(app);
+	snprintf(path, sizeof(path), "%s/item-01.txt", gate_slow);
+	paths[0] = path;
+	(void)fm_clip_set(FM_CLIP_CUT, paths, 1U);
+
+	gate_close();
+	fm_ui_reload(app, tab);
+	index = find_item(app, "item-01.txt");
+	check("cut: marked at once on the items shown", index >= 0 && tab->listing.entries[index].cut);
+	(void)fm_clip_set(FM_CLIP_COPY, paths, 1U);
+	fm_ui_reload(app, tab);
+	check("cut: unmarked at once", !tab->listing.entries[index].cut);
+	gate_open();
+	settle(app);
+	index = find_item(app, "item-01.txt");
+	check("cut: unmarked after the reading", index >= 0 && !tab->listing.entries[index].cut);
+	fm_clip_clear();
+}
+
+/* The desktop keeps the places saved for icons until its folder is listed. */
+static void
+test_desktop_places(
+	struct fm_app *app)
+{
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	app->desktop = 1;
+
+	/* The saved places are read from their file at the first frame; the ones of the case are set after it. */
+	draw_window(app);
+	(void)fm_desktop_layout_set(&app->desk, "item-00.txt", 1, 1);
+	(void)fm_desktop_layout_set(&app->desk, "gone.txt", 2, 2);
+
+	gate_close();
+	go_folder(app, gate_slow);
+	draw_window(app);
+	check("desktop: places kept while the folder is not listed", app->desk.saved_count == 2U);
+	gate_open();
+	settle(app);
+	draw_window(app);
+	check("desktop: a place of a missing file goes once listed", app->desk.saved_count == 1U);
+	app->desktop = 0;
+}
+
 /* Records a drawn run of text and draws it. */
 int
 __wrap_kl_text_draw(
@@ -567,7 +781,7 @@ int kl_settings_get_int(const struct kl_settings *s, const char *k, int f) { UNU
 int kl_settings_set(struct kl_settings *s, const char *k, const char *v, uint32_t *r) { UNUSED_PARAMETER(s); UNUSED_PARAMETER(k); UNUSED_PARAMETER(v); UNUSED_PARAMETER(r); return 0; }
 int kl_settings_set_int(struct kl_settings *s, const char *k, int v, uint32_t *r) { UNUSED_PARAMETER(s); UNUSED_PARAMETER(k); UNUSED_PARAMETER(v); UNUSED_PARAMETER(r); return 0; }
 int kl_settings_reset(struct kl_settings *s, const char *k, uint32_t *r) { UNUSED_PARAMETER(s); UNUSED_PARAMETER(k); UNUSED_PARAMETER(r); return 0; }
-int kl_recent_add(const char *p, const char *a) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(a); return 0; }
+int kl_recent_add(const char *p, const char *a) { UNUSED_PARAMETER(a); snprintf(test_opened, sizeof(test_opened), "%s", p); return 0; }
 int kl_recent_clear(void) { return 0; }
 int kl_recent_keep(int *k) { if (k != NULL) *k = 1; return 0; }
 int kl_recent_list(struct kl_recent_item *items, size_t capacity, size_t *count)
@@ -583,8 +797,7 @@ int kl_recent_list(struct kl_recent_item *items, size_t capacity, size_t *count)
 int kl_launch(struct kl_app *a, const struct kl_launch_options *o)
 {
 	UNUSED_PARAMETER(a);
-	if (o != NULL && o->argv != NULL && o->argv[0] != NULL && o->argv[1] != NULL)
-		snprintf(test_launched, sizeof(test_launched), "%s", o->argv[1]);
+	UNUSED_PARAMETER(o);
 	return 0;
 }
 int kl_process_start(struct kl_app *a, const struct kl_process_options *o, struct kl_process **p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(o); UNUSED_PARAMETER(p); return ENOENT; }
