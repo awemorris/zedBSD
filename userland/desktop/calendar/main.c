@@ -251,7 +251,8 @@ static void cal_feed_days(struct cal_window *calendar);
 static void cal_accounts_show(struct cal_window *calendar);
 static unsigned cal_account_mark(const struct cal_window *calendar, const struct cf_account *account);
 static void cal_choices_start(struct cal_window *calendar);
-static void cal_choices_apply(struct cal_window *calendar);
+static void cal_choices_local(struct cal_window *calendar);
+static void cal_choices_accounts(struct cal_window *calendar);
 static void cal_choices_keep(struct cal_window *calendar);
 static void cal_view_asked(struct cal_window *calendar);
 static void cal_range_note(struct cal_window *calendar);
@@ -977,7 +978,8 @@ cal_input(
 			cal_model_rescan();
 			changed = cal_choices_refresh(calendar->choices);
 			if (changed == 1) {
-				cal_choices_apply(calendar);
+				cal_choices_local(calendar);
+				cal_choices_accounts(calendar);
 				cal_dirty(calendar, "choices");
 			}
 		}
@@ -1808,7 +1810,7 @@ cal_feed_take(
 		snapshot->part = NULL;
 		cf_snapshot_free(calendar->feed_shown);
 		calendar->feed_shown = snapshot;
-		cal_choices_apply(calendar);
+		cal_choices_accounts(calendar);
 	}
 
 	/* The sidebar's accounts follow either. */
@@ -1926,20 +1928,15 @@ cal_choices_start(
 		cal_log("CHOICES errno=%d", error);
 		return;
 	}
-	cal_choices_apply(calendar);
+	cal_choices_local(calendar);
 }
 
-/* Shows and colors the calendars as the user chose: this computer's, and the accounts' of the snapshot shown. */
+/* Hides this computer's calendars the user's choices hide, and shows the others. */
 static void
-cal_choices_apply(
+cal_choices_local(
 	struct cal_window *calendar)
 {
-	const struct cal_calendar *source;
 	char key[96];
-	uint32_t rgb;
-	kl_color color;
-	size_t at;
-	int chosen;
 	int shown;
 	int list;
 
@@ -1947,15 +1944,28 @@ cal_choices_apply(
 	if (calendar->choices == NULL)
 		return;
 
-	/* This computer's, shown unless hidden. */
+	/* Each, shown unless hidden. */
 	for (list = 0; list < CAL_LISTS; list++) {
 		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((enum cal_list)list));
 		shown = cal_choices_shown(calendar->choices, key, 1);
 		cal_view_hide(&calendar->view, (enum cal_list)list, !shown);
 	}
+}
 
-	/* The accounts', as the service selects them unless the user chose. */
-	if (calendar->feed_shown == NULL)
+/* Shows and colors the calendars of the accounts' snapshot shown, as the service selects them unless the user chose. */
+static void
+cal_choices_accounts(
+	struct cal_window *calendar)
+{
+	const struct cal_calendar *source;
+	uint32_t rgb;
+	kl_color color;
+	size_t at;
+	int chosen;
+	int shown;
+
+	calendar->note_again = 1;
+	if (calendar->choices == NULL || calendar->feed_shown == NULL)
 		return;
 	for (at = 0; at < calendar->feed_shown->calendar_count; at++) {
 		source = &calendar->feed_shown->calendars[at];

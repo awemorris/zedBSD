@@ -218,11 +218,12 @@ static void view_ground_draw(const struct cal_view *view, const struct kl_style 
 static void view_redraw_day(struct cal_view *view, const struct cal_date *before);
 static void view_sidebar(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_side_calendars(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *region, uint64_t now_us);
-static void view_calendar_row(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *region, int y, size_t index, const struct cal_calendar *calendar, const char *name, kl_color color, int shown, uint64_t now_us);
+static void view_calendar_row(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *region, int y, size_t index, const struct cal_calendar *calendar, const char *name, kl_color color, int shown);
 static void view_account_heading(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *region, int y, size_t index, uint64_t now_us);
 static void view_offline_mark(struct kl_canvas *canvas, float x, float y, kl_color color);
 static unsigned view_side_hit(struct kl_ui *ui, const struct kl_rect *region, uint32_t id, uint32_t index, const struct kl_rect *rect);
 static void view_choose(struct cal_view *view, const char *key, int shown);
+static void view_unhide(struct cal_view *view, enum cal_list list);
 static void view_topbar(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_weekdays(const struct kl_style *style, const struct kl_rect *area);
 static void view_month_heading(const struct kl_style *style, int x, int y, const struct cal_date *first);
@@ -1336,7 +1337,7 @@ view_side_calendars(
 		if ((view->hidden & (1U << i)) != 0U)
 			shown = 0;
 		color = cal_list_color((enum cal_list)i);
-		view_calendar_row(view, ui, style, region, y, i, NULL, cal_list_label((enum cal_list)i), color, shown, now_us);
+		view_calendar_row(view, ui, style, region, y, i, NULL, cal_list_label((enum cal_list)i), color, shown);
 		y += CAL_SIDE_STEP;
 	}
 
@@ -1347,7 +1348,7 @@ view_side_calendars(
 		y += CAL_SIDE_HEADING;
 		for (i = account->first; i < account->first + account->count; i++) {
 			if (calendars != NULL && i < calendar_count)
-				view_calendar_row(view, ui, style, region, y, i, &calendars[i], calendars[i].name, calendars[i].color, calendars[i].shown, now_us);
+				view_calendar_row(view, ui, style, region, y, i, &calendars[i], calendars[i].name, calendars[i].color, calendars[i].shown);
 			y += CAL_SIDE_STEP;
 		}
 	}
@@ -1404,14 +1405,11 @@ view_calendar_row(
 	const struct cal_calendar *calendar,
 	const char *name,
 	kl_color color,
-	int shown,
-	uint64_t now_us)
+	int shown)
 {
 	struct kl_rect row;
 	char key[96];
 	unsigned hit;
-
-	UNUSED_PARAMETER(now_us);
 
 	/* The row and its input. */
 	row.x = region->x + 8;
@@ -1563,6 +1561,22 @@ view_side_hit(
 	hit = kl_ui_hit(ui, id, index, &seen);
 
 	return hit;
+}
+
+/* Shows a hidden calendar of this computer again, and leaves that choice for the window to keep. */
+static void
+view_unhide(
+	struct cal_view *view,
+	enum cal_list list)
+{
+	char key[96];
+
+	if ((view->hidden & (1U << list)) == 0U)
+		return;
+	view->hidden &= ~(1U << list);
+	cal_log("LIST %s shown=1", cal_list_name(list));
+	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+	view_choose(view, key, 1);
 }
 
 /* Leaves a choice for the window: the same calendar's replaced; the oldest dropped when there is no room. */
@@ -3353,10 +3367,7 @@ view_add(
 	}
 
 	/* A hidden calendar is shown again: what was made must be seen. */
-	if ((view->hidden & (1U << item->list)) != 0U) {
-		view->hidden &= ~(1U << item->list);
-		cal_log("LIST %s shown=1", cal_list_name(item->list));
-	}
+	view_unhide(view, item->list);
 
 	/* The cell sinks (not with the motion reduced). */
 	if (!view->reduce_motion) {
@@ -3996,10 +4007,7 @@ cal_view_text_drop(
 	/* With no day to be found: on today, unsaved, with the date to write. */
 	if (!dated) {
 		/* A calendar all hidden is shown: what is saved later must be seen. */
-		if ((view->hidden & (1U << item.list)) != 0U) {
-			view->hidden &= ~(1U << item.list);
-			cal_log("LIST %s shown=1", cal_list_name(item.list));
-		}
+		view_unhide(view, item.list);
 		cal_view_select(view, &item.date, now_us);
 		editor_unsaved(view, &item);
 		view->edit_focus = CAL_ID_EDIT_DATE;

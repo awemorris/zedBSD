@@ -1377,8 +1377,23 @@ test_sidebar(
 	test_sidebar_click(&view, ui, style, 60, 180 + 16);
 	taken = cal_view_take_choice(&view, &choice);
 	test_expect("sidebar-local-choice", taken == 1 && strcmp(choice.key, "local/Work") == 0 && choice.shown == 0);
+	/* An event kept on the hidden calendar shows it again, and that choice is kept too. */
+	test_now += 2000000U;
+	(void)kl_ui_pointer_motion(ui, 1048.0, 160.0);
+	(void)kl_ui_pointer_button(ui, 1, test_now);
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)kl_ui_pointer_motion(ui, TEST_GRID_X + 4 * TEST_COLUMN + 49, TEST_GRID_Y + 52 + 3 * TEST_ROW + 52);
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)kl_ui_pointer_button(ui, 0, test_now + 20000U);
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("sidebar-drop-shows", taken == 1 && strcmp(choice.key, "local/Work") == 0 && choice.shown == 1);
+	test_expect("sidebar-drop-unhidden", (view.hidden & (1U << CAL_WORK)) == 0U);
+	test_sidebar_click(&view, ui, style, TEST_CANCEL_X, TEST_SAVE_Y);
+	cal_view_hide(&view, CAL_WORK, 1);
+	test_expect("sidebar-local-hide", (view.hidden & (1U << CAL_WORK)) != 0U);
 	cal_view_hide(&view, CAL_WORK, 0);
-	test_expect("sidebar-local-hide", (view.hidden & (1U << CAL_WORK)) == 0U);
+	test_expect("sidebar-local-show", (view.hidden & (1U << CAL_WORK)) == 0U);
 
 	/* N4: each mark beside the first heading; "!" asks for Settings or says why. */
 	for (at = 0; at < 6U; at++) {
