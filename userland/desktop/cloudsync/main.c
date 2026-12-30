@@ -24,7 +24,7 @@
 
 #include <errno.h>
 
-#define CLOUD_PARALLEL		5U
+#define CLOUD_PARALLEL		7U	/* three fetches, the round, three senders */
 #define CLOUD_FRONT_MS		30000
 #define CLOUD_BACK_MS		300000
 #define CLOUD_BATTERY_MS	900000
