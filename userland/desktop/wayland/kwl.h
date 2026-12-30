@@ -2102,6 +2102,8 @@ struct kwl_server {
 	 */
 	int32_t pull_start_x;
 	unsigned drag_left_bar;
+	/* The half the dragged window would go to if let go now (half-shell.c); it means nothing while drag is NULL. */
+	unsigned half_hint;
 	struct kwl_object *anim;
 	uint64_t anim_start_ms;
 	unsigned anim_docking;
@@ -3569,6 +3571,9 @@ int kwl_half_place(struct kwl_server *server, struct kwl_object *surface, unsign
 int kwl_half_drag(struct kwl_server *server, struct kwl_object *surface);
 void kwl_half_output_resized(struct kwl_server *server, unsigned slot);
 void kwl_glass_glide(struct kwl_server *server, struct kwl_object *surface, const int32_t from[4]);
+void kwl_half_follow(struct kwl_server *server);
+int kwl_half_release(struct kwl_server *server, struct kwl_object *surface);
+int kwl_half_hint(struct kwl_server *server, struct kwl_arrange_rect *frame);
 void kwl_glass_committed(struct kwl_server *server, struct kwl_object *surface);
 int kwl_glass_key(struct kwl_server *server, uint32_t key, uint32_t state);
 
