@@ -1063,6 +1063,8 @@ actions_finish(
 		fm_ui_message(app, told);
 	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
+	} else if (task->kind == FM_TASK_TRASH && task->state != FM_TASK_CANCELLED && task->step_count == 0U) {
+		fm_ui_message(app, "Already in the Trash");
 	}
 
 	/* The outcome for undo, unless this was an undo itself. */
