@@ -13,10 +13,9 @@
  * Every import is read, in the module's order, before anything is made: each
  * takes the object of the module name and its member anew, so a getter runs
  * each time.  The values read are kept by a body of their own until the
- * instance has them.
- *
- * Only functions can be imported so far; an import of a table, a memory or a
- * global is a LinkError.
+ * instance has them: the function of WebAssembly's for a function, and the
+ * body for a table, a memory or a global, which for a global given as a
+ * number, a reference or a function is a new one that cannot be changed.
  */
 
 #include "vm/internal.h"
@@ -37,13 +36,8 @@
 /* What heads the messages of the constructor. */
 static const char instance_who[] = "WebAssembly.Instance()";
 
-/* What an import of a kind that cannot be imported yet is called. */
-static const char *const import_unsupported[] = {
-	"",
-	"table import is not supported yet",
-	"memory import is not supported yet",
-	"global import is not supported yet"
-};
+/* What a number of a script's that cannot be a global of a number's type is told. */
+static const char global_value_text[] = "global import must be a number, valid Wasm reference, or WebAssembly.Global object";
 
 static void imports_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static void imports_finalize(struct vm_heap *heap, struct vm_native *native);
@@ -54,6 +48,12 @@ static int api_read_import(struct vm_realm *realm, const char *who, const struct
     struct wasm_api_imports *body, uint32_t number);
 static int api_take_function(struct vm_realm *realm, const char *who, const struct wasm_shared_module *shared,
     struct wasm_api_imports *body, uint32_t number, const vm_value *value);
+static int api_take_table(struct vm_realm *realm, const char *who, const struct wasm_module *module, struct wasm_api_imports *body,
+    uint32_t number, const vm_value *value);
+static int api_take_memory(struct vm_realm *realm, const char *who, const struct wasm_module *module, struct wasm_api_imports *body,
+    uint32_t number, const vm_value *value);
+static int api_take_global(struct vm_realm *realm, const char *who, const struct wasm_module *module, struct wasm_api_imports *body,
+    uint32_t number, const vm_value *value);
 static int api_import_type_error(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number);
 static int api_name_key(struct vm_realm *realm, const struct wasm_module *module, const struct wasm_span *span, vm_value *key);
 static int api_exports(struct vm_realm *realm, const struct wasm_module *module, const vm_value *instance, vm_value *space);
@@ -481,11 +481,23 @@ api_read_import(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* Only functions can be imported yet. */
-	if (import->kind == WASM_KIND_FUNCTION) {
+	/* Takes what stands for the value in the module, by the kind of the import. */
+	switch (import->kind) {
+	case WASM_KIND_FUNCTION:
 		status = api_take_function(realm, who, shared, body, number, &value);
-	} else {
-		status = wasm_instance_link_error(realm, who, module, number, import_unsupported[import->kind]);
+		break;
+	case WASM_KIND_TABLE:
+		status = api_take_table(realm, who, module, body, number, &value);
+		break;
+	case WASM_KIND_MEMORY:
+		status = api_take_memory(realm, who, module, body, number, &value);
+		break;
+	case WASM_KIND_GLOBAL:
+		status = api_take_global(realm, who, module, body, number, &value);
+		break;
+	default:
+		status = EINVAL;
+		break;
 	}
 
 	/* Reports what became of the import. */
@@ -537,6 +549,142 @@ api_take_function(
 
 	/* Succeeded: the body has the function. */
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Puts the body of the table an object shows into the body of the values; anything else is a LinkError. */
+static int
+api_take_table(
+	struct vm_realm *realm,
+	const char *who,
+	const struct wasm_module *module,
+	struct wasm_api_imports *body,
+	uint32_t number,
+	const vm_value *value)
+{
+	struct wasm_table *table;
+	int status;
+
+	/* Only the object of a table stands for one. */
+	table = wasm_table_of_object(*value);
+	if (table == NULL) {
+		status = wasm_instance_link_error(realm, who, module, number, "table import requires a WebAssembly.Table");
+		return status;
+	}
+	vm_native_write(realm->heap, &body->native, &body->values[number], vm_value_cell(table));
+
+	/* Succeeded: the body has the table's. */
+	return 0;
+}
+
+/* Puts the body of the memory an object shows into the body of the values; anything else is a LinkError. */
+static int
+api_take_memory(
+	struct vm_realm *realm,
+	const char *who,
+	const struct wasm_module *module,
+	struct wasm_api_imports *body,
+	uint32_t number,
+	const vm_value *value)
+{
+	struct wasm_memory *memory;
+	int status;
+
+	/* Only the object of a memory stands for one. */
+	memory = wasm_memory_of_object(*value);
+	if (memory == NULL) {
+		status = wasm_instance_link_error(realm, who, module, number, "memory import must be a WebAssembly.Memory object");
+		return status;
+	}
+	vm_native_write(realm->heap, &body->native, &body->values[number], vm_value_cell(memory));
+
+	/* Succeeded: the body has the memory's. */
+	return 0;
+}
+
+/*
+ * Puts the body of a global into the body of the values: that of the object
+ * of a global, or else a new one that cannot be changed, made of the value
+ * when the declared type takes it.  value is a slot the collector knows.
+ */
+static int
+api_take_global(
+	struct vm_realm *realm,
+	const char *who,
+	const struct wasm_module *module,
+	struct wasm_api_imports *body,
+	uint32_t number,
+	const vm_value *value)
+{
+	const struct wasm_global *declared;
+	struct wasm_variable *variable;
+	struct vm_bigint *big;
+	const char *refused;
+	vm_value reference;
+	vm_value inside;
+	vm_value made;
+	uint64_t bits;
+	int is_number;
+	int status;
+
+	/* The object of a global stands for it; the instance's check sees its type and whether it can be changed. */
+	variable = wasm_variable_of_object(*value);
+	if (variable != NULL) {
+		vm_native_write(realm->heap, &body->native, &body->values[number], vm_value_cell(variable));
+		return 0;
+	}
+
+	/* A global the module changes must be given as one. */
+	declared = &module->globals[module->imports[number].index];
+	if (declared->changes != 0U) {
+		status = wasm_instance_link_error(realm, who, module, number, "imported mutable global must be a WebAssembly.Global object");
+		return status;
+	}
+
+	/* What the declared type takes of the value, which is converted without running a script. */
+	refused = NULL;
+	bits = 0U;
+	reference = VM_VALUE_NULL;
+	switch (declared->type) {
+	case WASM_TYPE_I32:
+	case WASM_TYPE_F32:
+	case WASM_TYPE_F64:
+		is_number = vm_value_is_number(*value);
+		if (!is_number)
+			refused = global_value_text;
+		break;
+	case WASM_TYPE_I64:
+		big = vm_value_as_bigint(*value);
+		if (big == NULL)
+			refused = global_value_text;
+		break;
+	case WASM_TYPE_EXTERNREF:
+		break;
+	case WASM_TYPE_FUNCREF:
+		inside = wasm_api_function_inside(*value);
+		if (*value != VM_VALUE_NULL && inside == VM_VALUE_EMPTY)
+			refused = "function-typed object must be null (if nullable) or a Wasm function object";
+		break;
+	default:
+		return EINVAL;
+	}
+	if (refused != NULL) {
+		status = wasm_instance_link_error(realm, who, module, number, refused);
+		return status;
+	}
+
+	/* The number or the reference, as the new global holds it. */
+	status = wasm_api_from_js(realm, declared->type, *value, &bits, &reference);
+	if (status != 0)
+		return status;
+
+	/* The new global, which making does not collect. */
+	status = wasm_variable_new(realm->heap, declared->type, 0U, bits, reference, &made);
+	if (status != 0)
+		return status;
+	vm_native_write(realm->heap, &body->native, &body->values[number], made);
+
+	/* Succeeded: the body has the new global's. */
+	return 0;
 }
 
 /* Throws the TypeError of an import whose module name has no object. */

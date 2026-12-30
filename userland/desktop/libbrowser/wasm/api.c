@@ -124,7 +124,7 @@ wasm_api_throw(
 	return status;
 }
 
-/* Makes the namespace object with its tag, its error classes, Module, Instance and validate. */
+/* Makes the namespace object with its tag, its error classes, Module, Instance, compile, instantiate and validate. */
 static int
 api_make_space(
 	struct vm_realm *realm,
@@ -165,6 +165,11 @@ api_make_space(
 
 	/* Instance. */
 	status = wasm_api_install_instance(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* compile and instantiate. */
+	status = wasm_api_install_async(realm, &space);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
