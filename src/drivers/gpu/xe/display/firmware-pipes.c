@@ -18,6 +18,7 @@
 #include "ports.h"
 #include "power-well.h"
 #include "tc.h"
+#include "../memory.h"
 
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -150,6 +151,39 @@ drv_xe_firmware_pipes_panel(
 
 	/* Succeeded: the single pipe whose port cannot be read. */
 	return lit_pipe;
+}
+
+/*
+ * Reports whether the panel's plane may be taken with the loader's
+ * framebuffer.
+ */
+int
+drv_xe_firmware_pipes_framebuffer(
+	unsigned found,
+	unsigned plane_count,
+	unsigned stolen_known,
+	uint64_t stolen_offset,
+	uint64_t framebuffer_offset)
+{
+	uint64_t named;
+	uint64_t drawn;
+
+	/* The only lit plane is the one the framebuffer was found with. */
+	if (found == 0U && plane_count < 2U)
+		return 1;
+
+	/* A plane whose pages were not read cannot be told apart. */
+	if (stolen_known == 0U)
+		return 1;
+
+	/* The first pages of the plane and of the framebuffer. */
+	named = stolen_offset & ~((uint64_t)XE_PAGE_BYTES - 1U);
+	drawn = framebuffer_offset & ~((uint64_t)XE_PAGE_BYTES - 1U);
+	if (named != drawn)
+		return 0;
+
+	/* Succeeded: the plane shows the framebuffer. */
+	return 1;
 }
 
 /*

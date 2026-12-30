@@ -129,6 +129,7 @@ static struct xe_firmware_pipe dark(void);
 static unsigned panel_of(struct xe_firmware_pipe first, struct xe_firmware_pipe second);
 static void test_panel(void);
 static void test_read(void);
+static void test_framebuffer(void);
 static void board_ports(struct xe_ports *ports);
 static void run_stop(const struct xe_firmware_pipe *pipes, const struct xe_ports *ports, uint32_t first_buffer, uint32_t second_buffer, struct xe_de_power *power);
 static void test_stop_alt(void);
@@ -146,6 +147,7 @@ main(void)
 {
 	test_panel();
 	test_read();
+	test_framebuffer();
 	test_stop_alt();
 	test_stop_alone();
 	test_stop_thunderbolt();
@@ -747,6 +749,26 @@ test_read(void)
 	check(pipes[2].plane_on == 0U && pipes[2].transcoder_on == 0U && pipes[2].ddi == XE_PORT_NONE, "F7: an unpowered pipe shows nothing");
 	check(pipes[3].plane_on == 0U && pipes[3].transcoder_on != 0U && pipes[3].ddi == XE_PORT_NONE, "F7: no port in the DDI function");
 	check(event_count == 0U, "F8: the read writes nothing");
+}
+
+/* F9: with a second lit plane, the panel's plane must show the loader's framebuffer. */
+static void
+test_framebuffer(void)
+{
+	int taken;
+
+	taken = drv_xe_firmware_pipes_framebuffer(0U, 1U, 1U, 0x200000U, 0U);
+	check(taken != 0, "F9: the only lit plane is taken as it is");
+	taken = drv_xe_firmware_pipes_framebuffer(0U, 2U, 1U, 0x200000U, 0U);
+	check(taken == 0, "F9: the first of two planes on another framebuffer is refused");
+	taken = drv_xe_firmware_pipes_framebuffer(0U, 2U, 1U, 0x200000U, 0x200040U);
+	check(taken != 0, "F9: the first of two planes on the framebuffer's page is taken");
+	taken = drv_xe_firmware_pipes_framebuffer(1U, 2U, 1U, 0x200000U, 0U);
+	check(taken == 0, "F9: a second plane on another framebuffer is refused");
+	taken = drv_xe_firmware_pipes_framebuffer(1U, 2U, 1U, 0U, 0U);
+	check(taken != 0, "F9: a second plane on the framebuffer is taken");
+	taken = drv_xe_firmware_pipes_framebuffer(1U, 2U, 0U, 0x200000U, 0U);
+	check(taken != 0, "F9: a plane whose pages are not known is taken");
 }
 
 /*

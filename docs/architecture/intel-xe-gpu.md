@@ -268,8 +268,9 @@ nonzero, finds `/dev/gpu0`.
   anything the driver reads each pipe's first plane, transcoder and the port
   its DDI function names. The panel's pipe is the only lit one on port A
   (the panel's eDP port), or the single lit pipe when it names no port.
-  Its plane is taken as the panel's, and must read the stolen pages of the
-  loader's framebuffer when it is not the first one the start kept. When no
+  Its plane is taken as the panel's; when the start kept more than one lit
+  plane, or it is not the first one, it must also read the loader's
+  framebuffer, or the takeover is refused like the cases that follow. When no
   pipe can be told to be the panel's (only external screens are lit, or two
   pipes drive port A), nothing is written, no panel light is made and the
   copies below stay. A panel the driver cannot take over (its plane's

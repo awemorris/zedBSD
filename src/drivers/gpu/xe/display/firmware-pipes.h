@@ -18,6 +18,8 @@
 #ifndef DRIVERS_GPU_XE_DISPLAY_FIRMWARE_PIPES_H
 #define DRIVERS_GPU_XE_DISPLAY_FIRMWARE_PIPES_H
 
+#include <stdint.h>
+
 struct xe_de;
 struct xe_ports;
 
@@ -58,6 +60,23 @@ unsigned
 drv_xe_firmware_pipes_panel(
 	const struct xe_firmware_pipe *pipes,
 	unsigned count);
+
+/*
+ * Reports nonzero when the panel's plane may be taken with the loader's
+ * framebuffer.  found is its place among the plane_count lit planes the
+ * start kept, stolen_known and stolen_offset the stolen pages it reads, and
+ * framebuffer_offset the framebuffer's place in the stolen memory.  The only
+ * lit plane is taken as it is.  With another lit plane, the panel's must
+ * read the framebuffer's first page, or the console would draw on another
+ * screen; a plane whose pages are not known is taken.  Pure.
+ */
+int
+drv_xe_firmware_pipes_framebuffer(
+	unsigned found,
+	unsigned plane_count,
+	unsigned stolen_known,
+	uint64_t stolen_offset,
+	uint64_t framebuffer_offset);
 
 /*
  * Stops every pipe but the panel's and leaves their ports as an external

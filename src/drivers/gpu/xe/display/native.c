@@ -4184,8 +4184,8 @@ xe_native_cursor_wm_register(
  * Chooses the panel's pipe among those the firmware left lit and puts its
  * plane first in the device's list, which the rest of the display takes as
  * the panel's.  Writes no register.  Returns 0, or ENOENT when no lit pipe
- * is known to be the panel's, or when the panel's plane reads another
- * stolen memory than the loader's framebuffer.
+ * is known to be the panel's, or when, with more than one lit plane, the
+ * panel's reads other stolen memory than the loader's framebuffer.
  */
 static int
 xe_native_choose(
@@ -4197,10 +4197,10 @@ xe_native_choose(
 	struct xe_memory *memory;
 	struct xe_firmware_plane swapped;
 	uint64_t offset;
-	uint64_t named;
 	unsigned panel;
 	unsigned found;
 	unsigned index;
+	int shown;
 
 	memory = &device->memory;
 
@@ -4225,21 +4225,19 @@ xe_native_choose(
 		return ENOENT;
 	}
 
+	/* With more than one lit plane, the panel's must show the loader's framebuffer. */
+	offset = layout->fb_physical - memory->stolen_bus_base;
+	shown = drv_xe_firmware_pipes_framebuffer(found, memory->plane_count, memory->planes[found].stolen_known, memory->planes[found].stolen_offset, offset);
+	if (!shown) {
+		kern_logf("xe: display: the panel's plane reads stolen offset 0x%llx, the framebuffer is at 0x%llx; the copies stay\n",
+		    (unsigned long long)memory->planes[found].stolen_offset,
+		    (unsigned long long)offset);
+		return ENOENT;
+	}
+
 	/* The panel's plane already first needs no change. */
 	if (found == 0U)
 		return 0;
-
-	/* A plane moved first must read the stolen pages of the loader's framebuffer. */
-	if (memory->planes[found].stolen_known != 0U) {
-		offset = (layout->fb_physical - memory->stolen_bus_base) & ~((uint64_t)XE_PAGE_BYTES - 1U);
-		named = memory->planes[found].stolen_offset & ~((uint64_t)XE_PAGE_BYTES - 1U);
-		if (offset != named) {
-			kern_logf("xe: display: the panel's plane reads stolen offset 0x%llx, the framebuffer is at 0x%llx; the copies stay\n",
-			    (unsigned long long)named,
-			    (unsigned long long)offset);
-			return ENOENT;
-		}
-	}
 
 	/* Puts the panel's plane first. */
 	swapped = memory->planes[0];
