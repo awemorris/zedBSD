@@ -52,6 +52,9 @@
 /* The most workers a view has at once. */
 #define WORKERS_MAX		64U
 
+/* The most workers of a page that is put away. */
+#define WORKERS_KEPT_MAX	16U
+
 /* The most messages a worker's inbox holds that were not sent again. */
 #define WORKER_INBOX_MAX	65536U
 
@@ -158,6 +161,8 @@ struct view_worker {
 	uint64_t move;
 	/* The number of the window that made it (no pointer: the window may go first). */
 	uint64_t owner_number;
+	/* The number of the window at the top of the page it is of: its owner's page's, or its owner's when that is a worker (the frames' lock). */
+	uint64_t top;
 	/* WORKER_* (the frames' lock). */
 	int state;
 	/* Its thread, whether it has one, and whether it was started and is over (its own lock). */
@@ -188,6 +193,10 @@ struct view_worker {
 	uint64_t due_ns;
 	size_t requests;
 	uint64_t epoch_ns;
+	/* It is put away with its page, since when, and whether its page may not be put away for what it holds (its own lock). */
+	int frozen;
+	uint64_t frozen_ns;
+	int held;
 	/* The note told to the owner when it ends, made at its reservation so that the end allocates nothing. */
 	struct bind_tape note;
 	/* What it was given at its start (written before its thread starts). */
@@ -218,11 +227,13 @@ static int workers_url_get(struct view_workers *workers, struct bind_window *win
 static struct worker_url *workers_url_find(struct view_workers *workers, struct bind_window *window, const char *url);
 static struct worker_blob *workers_url_remove(struct view_workers *workers, struct worker_url *entry);
 static struct worker_blob *worker_blob_unref(struct worker_blob *blob);
-static int workers_open(struct view_workers *workers, struct bind_window *owner, uint64_t *number, uint64_t *stay, uint64_t *move);
+static int workers_open(struct view_workers *workers, struct bind_window *owner, uint64_t top, uint64_t *number, uint64_t *stay, uint64_t *move);
 static int workers_start(struct view_workers *workers, struct bind_window *owner, uint64_t number, const struct bind_worker_script *script);
 static int workers_start_thread(struct view_workers *workers, uint64_t number, struct worker_script *script, struct wb_buffer *ancestors);
 static void workers_terminate(struct view_workers *workers, uint64_t number);
 static void workers_forget(struct view_workers *workers, const struct bind_window *owner);
+static size_t workers_awake(struct view_workers *workers);
+static int worker_rests(struct view_worker *worker);
 static struct view_worker *workers_find(struct view_workers *workers, uint64_t number);
 static int worker_create(struct view_workers *workers, struct view_worker **worker);
 static int worker_script_copy(const struct bind_worker_script *script, struct worker_script *copy);
@@ -558,6 +569,13 @@ view_workers_working(
 		busy = worker->state != WORKER_RUNNING;
 		wb_mutex_lock(&worker->lock);
 
+		/* One put away does nothing until its page is shown. */
+		if (worker->frozen) {
+			wb_mutex_unlock(&worker->lock);
+			continue;
+		}
+
+		/* One with news, work, requests or a timer due goes on, and is watched. */
 		if (worker->rung || worker->working || worker->requests != 0 || worker->due_ns <= by_ns)
 			busy = 1;
 		if (busy)
@@ -572,6 +590,105 @@ view_workers_working(
 	return working;
 }
 
+/*
+ * Tells whether every worker of a page rests, so that the page may be put
+ * away, and when freeze is not zero and they do puts them all away with it.
+ */
+int
+view_workers_rest(
+	struct view_workers *workers,
+	uint64_t top,
+	int freeze)
+{
+	struct view_worker *worker;
+	uint64_t now;
+	size_t index;
+	size_t count;
+	size_t locked;
+	int rests;
+
+	/* A view without workers has none that could be busy. */
+	if (workers == NULL)
+		return 1;
+
+	/* Looks at the workers of the page, and freezes them in the same critical section. */
+	wb_mutex_lock(workers->lock);
+
+	/* Each stays locked until all were looked at, so that none begins a task in between. */
+	rests = 1;
+	count = 0;
+	for (locked = 0; rests && locked < workers->list.count; locked++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, locked);
+		wb_mutex_lock(&worker->lock);
+
+		/* Only the live workers of the page count. */
+		if (worker->top != top || worker->state == WORKER_ENDED || worker->closing)
+			continue;
+
+		/* One that is busy, or one too many, keeps the page from being put away. */
+		count++;
+		rests = worker_rests(worker);
+		if (count > WORKERS_KEPT_MAX)
+			rests = 0;
+	}
+
+	/* Freezes them when asked and all rest, and lets each lock go. */
+	now = wb_os_monotonic_ns();
+	for (index = 0; index < locked; index++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
+		if (rests && freeze && worker->top == top && !worker->frozen) {
+			worker->frozen = 1;
+			worker->frozen_ns = now;
+		}
+		wb_mutex_unlock(&worker->lock);
+	}
+
+	wb_mutex_unlock(workers->lock);
+
+	/* Succeeded: whether the page may be put away. */
+	return rests;
+}
+
+/* The workers of a page shown again go on, their clocks from where they stopped. */
+void
+view_workers_thaw(
+	struct view_workers *workers,
+	uint64_t top)
+{
+	struct view_worker *worker;
+	uint64_t now;
+	size_t index;
+
+	/* A view without workers has none put away. */
+	if (workers == NULL)
+		return;
+
+	/* Wakes the workers of the page, under the lock. */
+	wb_mutex_lock(workers->lock);
+
+	now = wb_os_monotonic_ns();
+	for (index = 0; index < workers->list.count; index++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
+		if (worker->top != top)
+			continue;
+		wb_mutex_lock(&worker->lock);
+
+		/* Its clock and its next timer go on as if the time away had not passed. */
+		if (worker->frozen) {
+			worker->frozen = 0;
+			worker->epoch_ns += now - worker->frozen_ns;
+			if (worker->due_ns != UINT64_MAX)
+				worker->due_ns += now - worker->frozen_ns;
+			worker->rung = 1;
+			wb_cond_signal(&worker->changed);
+		}
+
+		wb_mutex_unlock(&worker->lock);
+	}
+
+	wb_mutex_unlock(workers->lock);
+}
+
 /* open of a window of the view's threads. */
 static int
 workers_calls_open(
@@ -581,8 +698,11 @@ workers_calls_open(
 	uint64_t *stay,
 	uint64_t *move)
 {
-	/* The view's workers. */
-	return workers_open(context, owner, worker, stay, move);
+	const struct page *page;
+
+	/* The view's workers, under the number of the window at the top of the owner's page. */
+	page = owner->host.context;
+	return workers_open(context, owner, page->window->number, worker, stay, move);
 }
 
 /* start of a window of the view's threads. */
@@ -630,7 +750,7 @@ worker_calls_open(
 
 	/* The workers of the view the worker is one of. */
 	worker = context;
-	return workers_open(worker->workers, owner, number, stay, move);
+	return workers_open(worker->workers, owner, worker->top, number, stay, move);
 }
 
 /* start of a worker's window. */
@@ -1007,6 +1127,7 @@ static int
 workers_open(
 	struct view_workers *workers,
 	struct bind_window *owner,
+	uint64_t top,
 	uint64_t *number,
 	uint64_t *stay,
 	uint64_t *move)
@@ -1017,7 +1138,7 @@ workers_open(
 	/* Without a loader a worker's thread has no client; a view that ends, or has its workers, takes no more. */
 	wb_mutex_lock(workers->lock);
 
-	if (workers->ending || workers->list.count >= WORKERS_MAX || workers->view == NULL || view_loader(workers->view) == NULL) {
+	if (workers->ending || workers_awake(workers) >= WORKERS_MAX || workers->view == NULL || view_loader(workers->view) == NULL) {
 		wb_mutex_unlock(workers->lock);
 		return EAGAIN;
 	}
@@ -1029,6 +1150,7 @@ workers_open(
 	if (error == 0) {
 		worker->number = (*workers->next_number)++;
 		worker->owner_number = owner->number;
+		worker->top = top;
 		error = wb_vector_push(&workers->list, &worker);
 		if (error != 0) {
 			view_ports_close(workers->ports, worker->stay);
@@ -1230,6 +1352,48 @@ workers_forget(
 	}
 
 	wb_mutex_unlock(workers->lock);
+}
+
+/* Counts the workers that are not put away with their pages (the frames' lock held). */
+static size_t
+workers_awake(
+	struct view_workers *workers)
+{
+	struct view_worker *worker;
+	size_t index;
+	size_t count;
+
+	/* Each, under its lock. */
+	count = 0;
+	for (index = 0; index < workers->list.count; index++) {
+		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
+		wb_mutex_lock(&worker->lock);
+
+		if (!worker->frozen)
+			count++;
+
+		wb_mutex_unlock(&worker->lock);
+	}
+
+	/* Succeeded: how many are awake. */
+	return count;
+}
+
+/* Tells whether a worker sleeps with nothing on its way (the frames' lock and its own held). */
+static int
+worker_rests(
+	struct view_worker *worker)
+{
+	/* One already put away is resting. */
+	if (worker->frozen)
+		return 1;
+
+	/* Its script is not yet running, or it is at work, waits for a request or has a stream of events. */
+	if (worker->state != WORKER_RUNNING || worker->working || worker->requests != 0 || worker->held)
+		return 0;
+
+	/* Succeeded: nothing of it goes on, though messages may wait for it. */
+	return 1;
 }
 
 /* Finds a worker by its number (the frames' lock held). */
@@ -1631,8 +1795,13 @@ worker_task_script(
 
 	/* From now on it is running. */
 	wb_mutex_lock(worker->workers->lock);
+	wb_mutex_lock(&worker->lock);
+
+	worker->working = 1;
 	if (worker->state != WORKER_ENDED)
 		worker->state = WORKER_RUNNING;
+
+	wb_mutex_unlock(&worker->lock);
 	wb_mutex_unlock(worker->workers->lock);
 
 	/* The script, then the port. */
@@ -1778,7 +1947,16 @@ worker_wait(
 	/* The wait, under the lock. */
 	wb_mutex_lock(&worker->lock);
 
-	while (!worker->rung) {
+	while (!worker->closing) {
+		/* One put away waits for its page to be shown, whatever comes. */
+		if (worker->frozen) {
+			(void)wb_cond_wait_for(&worker->changed, &worker->lock, WORKER_WAIT_MAX);
+			continue;
+		}
+
+		/* Work has come, or the next timer is due. */
+		if (worker->rung)
+			break;
 		now = wb_os_monotonic_ns();
 		if (deadline != UINT64_MAX && now >= deadline)
 			break;
@@ -2010,6 +2188,7 @@ worker_publish(
 	uint64_t deadline;
 	size_t requests;
 	int preparing;
+	int held;
 	int watched;
 
 	/* A worker lays nothing out, so the fonts' ready is looked at here (its next turn settles it). */
@@ -2021,6 +2200,7 @@ worker_publish(
 	preparing = page_scripts_preparing(worker->page);
 	if (preparing)
 		requests++;
+	held = bind_windows_event_sources(worker->page->window, worker->page->windows);
 
 	/* Under the lock, then the settle looks again. */
 	wb_mutex_lock(&worker->lock);
@@ -2028,6 +2208,7 @@ worker_publish(
 	worker->working = 0;
 	worker->due_ns = deadline;
 	worker->requests = requests;
+	worker->held = held;
 	watched = worker->watched;
 	worker->watched = 0;
 
