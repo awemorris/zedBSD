@@ -6,10 +6,11 @@
  */
 
 /*
- * The evaluation of bc's trees.  A chain of operators, which the parse
- * hangs to the left, is walked without recursion.  A line of output is
- * broken with a backslash after 68 characters, as bc of other systems
- * breaks it.
+ * The evaluation of bc's trees.  A statement says how the run goes on: to
+ * the next one, out of a loop, to its next round, or nowhere after an error.
+ * A chain of operators, which the parse hangs to the left, is walked without
+ * recursion.  A line of output is broken with a backslash after 68
+ * characters, as bc of other systems breaks it.
  */
 
 #include "userland/base/bc/run.h"
@@ -27,7 +28,23 @@
 #define RUN_IBASE_MAXIMUM	16
 #define RUN_OBASE_MAXIMUM	100
 
-static int run_statement(struct bc_machine *machine, const struct bc_node *statement);
+/* How a run goes on after a statement. */
+enum run_flow {
+	RUN_NEXT,
+	RUN_BREAK,
+	RUN_CONTINUE,
+	RUN_RETURN,
+	RUN_ERROR
+};
+
+static enum run_flow run_statement(struct bc_machine *machine, const struct bc_node *statement);
+static enum run_flow run_list(struct bc_machine *machine, const struct bc_node *statement);
+static enum run_flow run_value(struct bc_machine *machine, const struct bc_node *statement);
+static enum run_flow run_if(struct bc_machine *machine, const struct bc_node *statement);
+static enum run_flow run_loop(struct bc_machine *machine, const struct bc_node *statement);
+static int test_condition(struct bc_machine *machine, const struct bc_node *condition, int *holds);
+static int evaluate_and_drop(struct bc_machine *machine, const struct bc_node *expression);
+static void print_string(struct bc_machine *machine, const char *text);
 static int evaluate(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
 static int evaluate_chain(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
 static int apply(struct bc_machine *machine, const struct bc_node *node, enum bc_node_kind operation, struct bc_decimal *result, const struct bc_decimal *right);
@@ -87,25 +104,81 @@ bc_run(
 	struct bc_machine *machine,
 	const struct bc_node *tree)
 {
-	const struct bc_node *statement;
-	int status;
+	enum run_flow flow;
 
-	/* Each statement, until one quits or fails. */
-	for (statement = tree; statement != NULL; statement = statement->next) {
-		if (statement->kind == BC_QUIT)
-			return 1;
-		status = run_statement(machine, statement);
-		if (status != 0)
-			return -1;
-	}
+	/* Each statement, until one fails. */
+	flow = run_list(machine, tree);
+	if (flow == RUN_ERROR)
+		return -1;
 
 	/* Succeeded: the line ran. */
 	return 0;
 }
 
-/* Runs one statement: its value, written when the statement writes. */
-static int
+/* Runs statements in order until one leaves them. */
+static enum run_flow
+run_list(
+	struct bc_machine *machine,
+	const struct bc_node *statement)
+{
+	enum run_flow flow;
+
+	/* Each one that goes on to the next. */
+	for (; statement != NULL; statement = statement->next) {
+		flow = run_statement(machine, statement);
+		if (flow != RUN_NEXT)
+			return flow;
+	}
+
+	/* Succeeded: all of them. */
+	return RUN_NEXT;
+}
+
+/* Runs one statement. */
+static enum run_flow
 run_statement(
+	struct bc_machine *machine,
+	const struct bc_node *statement)
+{
+	enum run_flow flow;
+
+	/* By its kind. */
+	switch (statement->kind) {
+	case BC_PRINT:
+	case BC_DISCARD:
+		flow = run_value(machine, statement);
+		break;
+	case BC_STRING:
+		print_string(machine, statement->text);
+		flow = RUN_NEXT;
+		break;
+	case BC_BLOCK:
+		flow = run_list(machine, statement->body);
+		break;
+	case BC_IF:
+		flow = run_if(machine, statement);
+		break;
+	case BC_WHILE:
+	case BC_FOR:
+		flow = run_loop(machine, statement);
+		break;
+	case BC_BREAK:
+		flow = RUN_BREAK;
+		break;
+	case BC_CONTINUE:
+		flow = RUN_CONTINUE;
+		break;
+	default:
+		report(machine, statement, "internal error");
+		flow = RUN_ERROR;
+		break;
+	}
+	return flow;
+}
+
+/* An expression statement: its value, written when the statement writes. */
+static enum run_flow
+run_value(
 	struct bc_machine *machine,
 	const struct bc_node *statement)
 {
@@ -117,6 +190,129 @@ run_statement(
 	status = evaluate(machine, statement->left, &value);
 	if (status == 0 && statement->kind == BC_PRINT)
 		status = print_value(machine, statement, &value);
+	bc_decimal_free(&value);
+	if (status != 0)
+		return RUN_ERROR;
+
+	/* Succeeded. */
+	return RUN_NEXT;
+}
+
+/* if: the statement, or the else one, by the condition. */
+static enum run_flow
+run_if(
+	struct bc_machine *machine,
+	const struct bc_node *statement)
+{
+	enum run_flow flow;
+	int holds;
+	int status;
+
+	/* The condition. */
+	status = test_condition(machine, statement->left, &holds);
+	if (status != 0)
+		return RUN_ERROR;
+
+	/* The statement it chooses, if there is one. */
+	flow = RUN_NEXT;
+	if (holds)
+		flow = run_statement(machine, statement->body);
+	else if (statement->extra != NULL)
+		flow = run_statement(machine, statement->extra);
+	return flow;
+}
+
+/*
+ * while and for.  for runs its first part, then tests, runs the statement and
+ * steps, round after round; an absent condition holds.
+ */
+static enum run_flow
+run_loop(
+	struct bc_machine *machine,
+	const struct bc_node *statement)
+{
+	const struct bc_node *condition;
+	enum run_flow flow;
+	int holds;
+	int status;
+
+	/* What comes before the first round. */
+	condition = statement->left;
+	if (statement->kind == BC_FOR) {
+		status = evaluate_and_drop(machine, statement->left);
+		if (status != 0)
+			return RUN_ERROR;
+		condition = statement->right;
+	}
+
+	/* Each round. */
+	for (;;) {
+		holds = 1;
+		if (condition != NULL) {
+			status = test_condition(machine, condition, &holds);
+			if (status != 0)
+				return RUN_ERROR;
+		}
+		if (!holds)
+			break;
+		flow = run_statement(machine, statement->body);
+		if (flow == RUN_BREAK)
+			break;
+		if (flow == RUN_RETURN || flow == RUN_ERROR)
+			return flow;
+
+		/* for steps before the next test, after continue too. */
+		if (statement->kind == BC_FOR) {
+			status = evaluate_and_drop(machine, statement->extra);
+			if (status != 0)
+				return RUN_ERROR;
+		}
+	}
+
+	/* Succeeded: out of the loop. */
+	return RUN_NEXT;
+}
+
+/* Whether a condition holds: its value is not zero. */
+static int
+test_condition(
+	struct bc_machine *machine,
+	const struct bc_node *condition,
+	int *holds)
+{
+	struct bc_decimal value;
+	int status;
+	int zero;
+
+	/* The value. */
+	bc_decimal_init(&value);
+	status = evaluate(machine, condition, &value);
+	if (status != 0) {
+		bc_decimal_free(&value);
+		return -1;
+	}
+	zero = bc_decimal_is_zero(&value);
+	bc_decimal_free(&value);
+
+	/* Succeeded. */
+	*holds = !zero;
+	return 0;
+}
+
+/* Evaluates a part of for, which may be absent, and drops its value. */
+static int
+evaluate_and_drop(
+	struct bc_machine *machine,
+	const struct bc_node *expression)
+{
+	struct bc_decimal value;
+	int status;
+
+	/* Nothing to do without one. */
+	if (expression == NULL)
+		return 0;
+	bc_decimal_init(&value);
+	status = evaluate(machine, expression, &value);
 	bc_decimal_free(&value);
 	if (status != 0)
 		return -1;
@@ -716,6 +912,17 @@ print_value(
 	return 0;
 }
 
+/* Writes a string as it is; a newline in it starts the columns again. */
+static void
+print_string(
+	struct bc_machine *machine,
+	const char *text)
+{
+	/* The same folding as a number. */
+	print_text(machine, text);
+	fflush(stdout);
+}
+
 /* Writes text, breaking a line that would go past its columns. */
 static void
 print_text(
@@ -724,14 +931,20 @@ print_text(
 {
 	size_t index;
 
-	/* Each character, a backslash and newline before one past the end. */
+	/*
+	 * Each character, a backslash and newline before one past the end.  A
+	 * newline of the text is never preceded by them.
+	 */
 	for (index = 0; text[index] != '\0'; index++) {
-		if (machine->column >= OUTPUT_COLUMNS) {
+		if (machine->column >= OUTPUT_COLUMNS && text[index] != '\n') {
 			fputs("\\\n", stdout);
 			machine->column = 0;
 		}
 		putchar((unsigned char)text[index]);
-		machine->column++;
+		if (text[index] == '\n')
+			machine->column = 0;
+		else
+			machine->column++;
 	}
 }
 

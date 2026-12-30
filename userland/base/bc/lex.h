@@ -31,6 +31,16 @@ enum bc_token {
 	BC_TOKEN_LENGTH,
 	BC_TOKEN_SQRT,
 	BC_TOKEN_QUIT,
+	BC_TOKEN_IF,
+	BC_TOKEN_ELSE,
+	BC_TOKEN_WHILE,
+	BC_TOKEN_FOR,
+	BC_TOKEN_BREAK,
+	BC_TOKEN_CONTINUE,
+	BC_TOKEN_DEFINE,
+	BC_TOKEN_RETURN,
+	BC_TOKEN_AUTO,
+	BC_TOKEN_STRING,
 	BC_TOKEN_PLUS,
 	BC_TOKEN_MINUS,
 	BC_TOKEN_STAR,
@@ -43,6 +53,11 @@ enum bc_token {
 	BC_TOKEN_RELATION,		/* < <= > >= == !=, the operation in operation */
 	BC_TOKEN_LEFT,
 	BC_TOKEN_RIGHT,
+	BC_TOKEN_LEFT_BRACE,
+	BC_TOKEN_RIGHT_BRACE,
+	BC_TOKEN_LEFT_BRACKET,
+	BC_TOKEN_RIGHT_BRACKET,
+	BC_TOKEN_COMMA,
 	BC_TOKEN_ERROR
 };
 
@@ -60,7 +75,7 @@ struct bc_lexer {
 	enum bc_token kind;
 	unsigned token_line;
 	enum bc_node_kind operation;	/* of BC_TOKEN_ASSIGN and BC_TOKEN_RELATION */
-	char *text;			/* of BC_TOKEN_NUMBER and BC_TOKEN_NAME */
+	char *text;			/* of BC_TOKEN_NUMBER, NAME and STRING */
 	size_t length;
 	size_t capacity;
 	int failed;			/* out of memory */

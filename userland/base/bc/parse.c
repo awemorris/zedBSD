@@ -6,11 +6,17 @@
  */
 
 /*
- * The grammar of bc's expressions (POSIX XCU bc), from the operators that
- * bind loosest: the relations, assignment (to the right, to a variable
- * only), + and -, * / and %, ^ (to the right), unary -, and ++ and --.  A
- * number, a name, a group in parentheses and the built-in functions are the
- * operands.  A newline ends a line and nothing after it is read.
+ * The grammar of bc (POSIX XCU bc).  A statement is an expression, a
+ * string, a block in braces, if (with else), while, for, break, continue or
+ * quit.  The operators of an expression, from the one that binds loosest:
+ * the relations, assignment (to the right, to a variable only), + and -,
+ * * / and %, ^ (to the right), unary -, and ++ and --.  A number, a name, a
+ * group in parentheses and the built-in functions are the operands.
+ *
+ * A newline ends a line, and nothing after it is read, except inside braces
+ * or parentheses and after the parts that must be followed by a statement.
+ * quit ends bc as soon as it is read: the statements of the line before the
+ * one that holds it run.
  */
 
 #include "userland/base/bc/parse.h"
@@ -19,20 +25,36 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How deeply one expression may nest. */
+/* How deeply the statements and expressions of one may nest. */
 #define PARSE_DEPTH_MAXIMUM	128U
 
 /*
- * The parse of one line: the source, how deeply it is nested, and why it
- * stopped, NULL while it has not.
+ * The parse of one line: the source, how deeply it is nested, how many
+ * parentheses and loops are open, and why it stopped, NULL while it has not.
  */
 struct parser {
 	struct bc_lexer *lexer;
 	unsigned depth;
+	unsigned parentheses;
+	unsigned loops;
 	const char *message;
 };
 
+static void free_tree(struct bc_node *node);
 static struct bc_node *parse_statement(struct parser *parser);
+static struct bc_node *parse_simple(struct parser *parser, enum bc_token token);
+static struct bc_node *parse_value_statement(struct parser *parser);
+static struct bc_node *parse_block(struct parser *parser);
+static int parse_list(struct parser *parser, struct bc_node **list);
+static struct bc_node *parse_if(struct parser *parser);
+static struct bc_node *parse_while(struct parser *parser);
+static struct bc_node *parse_for(struct parser *parser);
+static int parse_for_part(struct parser *parser, enum bc_token closing, struct bc_node **part);
+static struct bc_node *parse_loop_body(struct parser *parser);
+static struct bc_node *parse_condition(struct parser *parser);
+static enum bc_token peek(struct parser *parser);
+static void skip_newlines(struct parser *parser);
+static int expect(struct parser *parser, enum bc_token token);
 static struct bc_node *parse_expression(struct parser *parser);
 static struct bc_node *parse_assignment(struct parser *parser);
 static struct bc_node *parse_sum(struct parser *parser);
@@ -76,9 +98,8 @@ bc_parse_line(
 		return 1;
 
 	/* The statements of the line, separated by semicolons. */
+	memset(&parser, 0, sizeof(parser));
 	parser.lexer = lexer;
-	parser.depth = 0;
-	parser.message = NULL;
 	first = NULL;
 	last = NULL;
 	for (;;) {
@@ -94,13 +115,8 @@ bc_parse_line(
 			continue;
 		}
 
-		/* quit ends bc once what came before it on the line has run. */
-		if (kind == BC_TOKEN_QUIT) {
-			lexer->quit = 1;
-			statement = new_node(&parser, BC_QUIT, NULL, NULL);
-		} else {
-			statement = parse_statement(&parser);
-		}
+		/* NULL is an error, or quit. */
+		statement = parse_statement(&parser);
 		if (statement == NULL)
 			break;
 
@@ -110,11 +126,9 @@ bc_parse_line(
 		else
 			last->next = statement;
 		last = statement;
-		if (lexer->quit)
-			break;
 
 		/* A statement ends at a semicolon, the line or the source. */
-		kind = bc_lexer_peek(lexer);
+		kind = peek(&parser);
 		if (kind != BC_TOKEN_SEMICOLON && kind != BC_TOKEN_NEWLINE && kind != BC_TOKEN_END) {
 			fail(&parser, "syntax error");
 			break;
@@ -135,17 +149,35 @@ bc_parse_line(
 }
 
 /*
- * Frees a tree and the statements after it.  Left children are rotated
- * above their parents on the way, so that a long sum takes no stack.
+ * Frees a tree and the statements after it.
  */
 void
 bc_node_free(
 	struct bc_node *node)
 {
+	struct bc_node *following;
+
+	/* Each statement of the list, one after the other. */
+	while (node != NULL) {
+		following = node->next;
+		node->next = NULL;
+		free_tree(node);
+		node = following;
+	}
+}
+
+/*
+ * Frees one tree.  Left children are rotated above their parents on the way,
+ * so that a long sum takes no stack.
+ */
+static void
+free_tree(
+	struct bc_node *node)
+{
 	struct bc_node *child;
 	struct bc_node *following;
 
-	/* Each node of the list, and of its tree. */
+	/* Down the tree. */
 	while (node != NULL) {
 		if (node->left != NULL) {
 			child = node->left;
@@ -155,21 +187,98 @@ bc_node_free(
 			continue;
 		}
 
-		/* The node goes; its right child is next, or else its list. */
+		/* What hangs beside it, then the node; its right one is next. */
+		bc_node_free(node->next);
+		bc_node_free(node->extra);
+		bc_node_free(node->body);
 		following = node->right;
-		if (following == NULL)
-			following = node->next;
-		else if (node->next != NULL)
-			bc_node_free(node->next);
 		free(node->text);
 		free(node);
 		node = following;
 	}
 }
 
-/* A statement: an expression, whose value is written unless it assigns. */
+/* One statement, or NULL after an error or quit. */
 static struct bc_node *
 parse_statement(
+	struct parser *parser)
+{
+	struct bc_node *statement;
+	enum bc_token token;
+	int entered;
+
+	/* Statements nest as expressions do. */
+	entered = enter(parser);
+	if (!entered)
+		return NULL;
+
+	/* By the token it starts with. */
+	statement = NULL;
+	token = peek(parser);
+	switch (token) {
+	case BC_TOKEN_QUIT:
+		parser->lexer->quit = 1;
+		break;
+	case BC_TOKEN_SEMICOLON:
+		/* An empty statement, as a loop body may be; the ; stays. */
+		statement = new_node(parser, BC_BLOCK, NULL, NULL);
+		break;
+	case BC_TOKEN_LEFT_BRACE:
+		statement = parse_block(parser);
+		break;
+	case BC_TOKEN_IF:
+		statement = parse_if(parser);
+		break;
+	case BC_TOKEN_WHILE:
+		statement = parse_while(parser);
+		break;
+	case BC_TOKEN_FOR:
+		statement = parse_for(parser);
+		break;
+	case BC_TOKEN_STRING:
+	case BC_TOKEN_BREAK:
+	case BC_TOKEN_CONTINUE:
+		statement = parse_simple(parser, token);
+		break;
+	default:
+		statement = parse_value_statement(parser);
+		break;
+	}
+	parser->depth--;
+	return statement;
+}
+
+/* A string, break or continue: one token. */
+static struct bc_node *
+parse_simple(
+	struct parser *parser,
+	enum bc_token token)
+{
+	struct bc_node *statement;
+
+	/* A string keeps its text. */
+	if (token == BC_TOKEN_STRING) {
+		statement = new_text_node(parser, BC_STRING);
+		return statement;
+	}
+
+	/* break and continue need a loop around them. */
+	if (parser->loops == 0) {
+		fail(parser, "syntax error");
+		return NULL;
+	}
+	if (token == BC_TOKEN_BREAK)
+		statement = new_node(parser, BC_BREAK, NULL, NULL);
+	else
+		statement = new_node(parser, BC_CONTINUE, NULL, NULL);
+	if (statement != NULL)
+		bc_lexer_take(parser->lexer);
+	return statement;
+}
+
+/* An expression as a statement: its value is written unless it assigns. */
+static struct bc_node *
+parse_value_statement(
 	struct parser *parser)
 {
 	struct bc_node *expression;
@@ -180,7 +289,7 @@ parse_statement(
 
 	/* A statement in parentheses writes what it assigns. */
 	grouped = 0;
-	token = bc_lexer_peek(parser->lexer);
+	token = peek(parser);
 	if (token == BC_TOKEN_LEFT)
 		grouped = 1;
 	expression = parse_expression(parser);
@@ -193,6 +302,303 @@ parse_statement(
 		kind = BC_DISCARD;
 	statement = new_node(parser, kind, expression, NULL);
 	return statement;
+}
+
+/* { and the statements up to }. */
+static struct bc_node *
+parse_block(
+	struct parser *parser)
+{
+	struct bc_node *block;
+	struct bc_node *list;
+	int status;
+
+	/* The statements inside. */
+	bc_lexer_take(parser->lexer);
+	status = parse_list(parser, &list);
+	if (status != 0)
+		return NULL;
+
+	/* Succeeded: the block over them. */
+	block = new_node(parser, BC_BLOCK, NULL, NULL);
+	if (block == NULL) {
+		bc_node_free(list);
+		return NULL;
+	}
+	block->body = list;
+	return block;
+}
+
+/* The statements of braces up to and including }; -1 after an error or quit. */
+static int
+parse_list(
+	struct parser *parser,
+	struct bc_node **list)
+{
+	struct bc_node *first;
+	struct bc_node *last;
+	struct bc_node *statement;
+	enum bc_token token;
+
+	/* Each statement, separated by semicolons and newlines. */
+	first = NULL;
+	last = NULL;
+	for (;;) {
+		token = peek(parser);
+		if (token == BC_TOKEN_NEWLINE || token == BC_TOKEN_SEMICOLON) {
+			bc_lexer_take(parser->lexer);
+			continue;
+		}
+		if (token == BC_TOKEN_RIGHT_BRACE)
+			break;
+		statement = parse_statement(parser);
+		if (statement == NULL) {
+			bc_node_free(first);
+			return -1;
+		}
+		if (last == NULL)
+			first = statement;
+		else
+			last->next = statement;
+		last = statement;
+
+		/* A statement ends at a separator or the closing brace. */
+		token = peek(parser);
+		if (token != BC_TOKEN_SEMICOLON &&
+		    token != BC_TOKEN_NEWLINE &&
+		    token != BC_TOKEN_RIGHT_BRACE) {
+			bc_node_free(first);
+			fail(parser, "syntax error");
+			return -1;
+		}
+	}
+	bc_lexer_take(parser->lexer);
+
+	/* Succeeded: the statements. */
+	*list = first;
+	return 0;
+}
+
+/* if, its condition and statement, and else on the same line as its end. */
+static struct bc_node *
+parse_if(
+	struct parser *parser)
+{
+	struct bc_node *condition;
+	struct bc_node *statement;
+	enum bc_token token;
+
+	/* The condition and the statement. */
+	bc_lexer_take(parser->lexer);
+	condition = parse_condition(parser);
+	if (condition == NULL)
+		return NULL;
+	statement = new_node(parser, BC_IF, condition, NULL);
+	if (statement == NULL)
+		return NULL;
+	skip_newlines(parser);
+	statement->body = parse_statement(parser);
+	if (statement->body == NULL) {
+		bc_node_free(statement);
+		return NULL;
+	}
+
+	/* The else statement, if one follows. */
+	token = peek(parser);
+	if (token == BC_TOKEN_ELSE) {
+		bc_lexer_take(parser->lexer);
+		skip_newlines(parser);
+		statement->extra = parse_statement(parser);
+		if (statement->extra == NULL) {
+			bc_node_free(statement);
+			return NULL;
+		}
+	}
+
+	/* Succeeded: the if statement. */
+	return statement;
+}
+
+/* while, its condition and statement. */
+static struct bc_node *
+parse_while(
+	struct parser *parser)
+{
+	struct bc_node *condition;
+	struct bc_node *statement;
+
+	/* The condition and the statement. */
+	bc_lexer_take(parser->lexer);
+	condition = parse_condition(parser);
+	if (condition == NULL)
+		return NULL;
+	statement = new_node(parser, BC_WHILE, condition, NULL);
+	if (statement == NULL)
+		return NULL;
+	statement->body = parse_loop_body(parser);
+	if (statement->body == NULL) {
+		bc_node_free(statement);
+		return NULL;
+	}
+
+	/* Succeeded: the loop. */
+	return statement;
+}
+
+/* for (first; condition; step) and its statement; each part may be empty. */
+static struct bc_node *
+parse_for(
+	struct parser *parser)
+{
+	struct bc_node *statement;
+	int status;
+
+	/* The statement and its (. */
+	statement = new_node(parser, BC_FOR, NULL, NULL);
+	if (statement == NULL)
+		return NULL;
+	bc_lexer_take(parser->lexer);
+	status = expect(parser, BC_TOKEN_LEFT);
+	if (status != 0) {
+		bc_node_free(statement);
+		return NULL;
+	}
+
+	/* The three parts, newlines between their tokens left out. */
+	parser->parentheses++;
+	status = parse_for_part(parser, BC_TOKEN_SEMICOLON, &statement->left);
+	if (status == 0)
+		status = parse_for_part(parser, BC_TOKEN_SEMICOLON, &statement->right);
+	if (status == 0)
+		status = parse_for_part(parser, BC_TOKEN_RIGHT, &statement->extra);
+	parser->parentheses--;
+	if (status != 0) {
+		bc_node_free(statement);
+		return NULL;
+	}
+	statement->body = parse_loop_body(parser);
+	if (statement->body == NULL) {
+		bc_node_free(statement);
+		return NULL;
+	}
+
+	/* Succeeded: the loop. */
+	return statement;
+}
+
+/* A part of for: an expression or nothing, then the token that closes it. */
+static int
+parse_for_part(
+	struct parser *parser,
+	enum bc_token closing,
+	struct bc_node **part)
+{
+	enum bc_token token;
+
+	/* The expression, unless the part is empty. */
+	token = peek(parser);
+	if (token != closing) {
+		*part = parse_expression(parser);
+		if (*part == NULL)
+			return -1;
+	}
+
+	/* What closes it; the ) of the last is taken after the count drops. */
+	token = peek(parser);
+	if (token != closing) {
+		fail(parser, "syntax error");
+		return -1;
+	}
+	bc_lexer_take(parser->lexer);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* The statement of a loop, inside which break and continue may be. */
+static struct bc_node *
+parse_loop_body(
+	struct parser *parser)
+{
+	struct bc_node *body;
+
+	/* It may be on a later line. */
+	skip_newlines(parser);
+	parser->loops++;
+	body = parse_statement(parser);
+	parser->loops--;
+	return body;
+}
+
+/* The condition of if and while, in parentheses. */
+static struct bc_node *
+parse_condition(
+	struct parser *parser)
+{
+	struct bc_node *condition;
+	enum bc_token token;
+
+	/* The ( must be there. */
+	token = peek(parser);
+	if (token != BC_TOKEN_LEFT) {
+		fail(parser, "syntax error");
+		return NULL;
+	}
+	condition = parse_group(parser);
+	return condition;
+}
+
+/* The token at hand; inside parentheses newlines are passed over. */
+static enum bc_token
+peek(
+	struct parser *parser)
+{
+	enum bc_token token;
+
+	/* A newline inside them is not the end of a line. */
+	token = bc_lexer_peek(parser->lexer);
+	while (token == BC_TOKEN_NEWLINE && parser->parentheses != 0) {
+		bc_lexer_take(parser->lexer);
+		token = bc_lexer_peek(parser->lexer);
+	}
+
+	/* Succeeded: the token. */
+	return token;
+}
+
+/* Passes over the newlines before a statement that must come. */
+static void
+skip_newlines(
+	struct parser *parser)
+{
+	enum bc_token token;
+
+	/* Each one. */
+	token = peek(parser);
+	while (token == BC_TOKEN_NEWLINE) {
+		bc_lexer_take(parser->lexer);
+		token = peek(parser);
+	}
+}
+
+/* Takes the wanted token, or refuses. */
+static int
+expect(
+	struct parser *parser,
+	enum bc_token token)
+{
+	enum bc_token found;
+
+	/* It must be the one at hand. */
+	found = peek(parser);
+	if (found != token) {
+		fail(parser, "syntax error");
+		return -1;
+	}
+	bc_lexer_take(parser->lexer);
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* The relations, which bind loosest. */
@@ -208,7 +614,7 @@ parse_expression(
 	/* Left to right. */
 	left = parse_assignment(parser);
 	while (left != NULL) {
-		kind = bc_lexer_peek(parser->lexer);
+		kind = peek(parser);
 		if (kind != BC_TOKEN_RELATION)
 			break;
 		operation = parser->lexer->operation;
@@ -240,14 +646,14 @@ parse_assignment(
 	int assignable;
 
 	/* Only an expression that starts with a name can be assigned to. */
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	named = is_name_token(kind);
 	left = parse_sum(parser);
 	if (left == NULL)
 		return NULL;
 
 	/* Without = after a variable it is a sum. */
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	if (kind != BC_TOKEN_ASSIGN || !named)
 		return left;
 	assignable = is_assignable(left);
@@ -290,7 +696,7 @@ parse_sum(
 	/* The first term, then each more. */
 	left = parse_product(parser);
 	while (left != NULL) {
-		kind = bc_lexer_peek(parser->lexer);
+		kind = peek(parser);
 		if (kind == BC_TOKEN_PLUS)
 			operation = BC_ADD;
 		else if (kind == BC_TOKEN_MINUS)
@@ -323,7 +729,7 @@ parse_product(
 	/* The first factor, then each more. */
 	left = parse_power(parser);
 	while (left != NULL) {
-		kind = bc_lexer_peek(parser->lexer);
+		kind = peek(parser);
 		if (kind == BC_TOKEN_STAR)
 			operation = BC_MULTIPLY;
 		else if (kind == BC_TOKEN_SLASH)
@@ -360,7 +766,7 @@ parse_power(
 	left = parse_unary(parser);
 	if (left == NULL)
 		return NULL;
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	if (kind != BC_TOKEN_CARET)
 		return left;
 	bc_lexer_take(parser->lexer);
@@ -393,7 +799,7 @@ parse_unary(
 	entered = enter(parser);
 	if (!entered)
 		return NULL;
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	if (kind == BC_TOKEN_MINUS) {
 		bc_lexer_take(parser->lexer);
 		result = NULL;
@@ -416,7 +822,7 @@ parse_primary(
 	enum bc_token kind;
 
 	/* The operand the token starts. */
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	switch (kind) {
 	case BC_TOKEN_NUMBER:
 		node = new_text_node(parser, BC_NUMBER);
@@ -432,7 +838,7 @@ parse_primary(
 		node = parse_variable(parser);
 		if (node == NULL)
 			break;
-		kind = bc_lexer_peek(parser->lexer);
+		kind = peek(parser);
 		if (kind == BC_TOKEN_LEFT) {
 			bc_node_free(node);
 			node = parse_call_of(parser, BC_SCALE_OF);
@@ -472,7 +878,7 @@ parse_variable(
 	enum bc_token kind;
 
 	/* A named one keeps its name. */
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	if (kind == BC_TOKEN_NAME) {
 		node = new_text_node(parser, BC_VARIABLE);
 		return node;
@@ -502,14 +908,14 @@ parse_prefix_adjust(
 	int named;
 
 	/* Which way it goes. */
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	operation = BC_ADD;
 	if (kind == BC_TOKEN_DECREMENT)
 		operation = BC_SUBTRACT;
 	bc_lexer_take(parser->lexer);
 
 	/* Only a variable can follow. */
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	named = is_name_token(kind);
 	if (!named) {
 		fail(parser, "syntax error");
@@ -540,7 +946,7 @@ parse_postfix(
 	/* Without ++ or -- it is the variable. */
 	if (target == NULL)
 		return NULL;
-	kind = bc_lexer_peek(parser->lexer);
+	kind = peek(parser);
 	if (kind != BC_TOKEN_INCREMENT && kind != BC_TOKEN_DECREMENT)
 		return target;
 	operation = BC_ADD;
@@ -566,10 +972,14 @@ parse_group(
 
 	/* (, the expression and ). */
 	bc_lexer_take(parser->lexer);
+	parser->parentheses++;
 	node = parse_expression(parser);
-	if (node == NULL)
+	if (node == NULL) {
+		parser->parentheses--;
 		return NULL;
-	kind = bc_lexer_peek(parser->lexer);
+	}
+	kind = peek(parser);
+	parser->parentheses--;
 	if (kind != BC_TOKEN_RIGHT) {
 		bc_node_free(node);
 		fail(parser, "syntax error");
@@ -592,7 +1002,7 @@ parse_call_of(
 	enum bc_token token;
 
 	/* The ( must be there. */
-	token = bc_lexer_peek(parser->lexer);
+	token = peek(parser);
 	if (token != BC_TOKEN_LEFT) {
 		fail(parser, "syntax error");
 		return NULL;
