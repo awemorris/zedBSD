@@ -104,6 +104,10 @@
 #define PH_ID_CALL_KEYS		22U	/* to 33: the keypad's twelve keys */
 #define PH_ID_CALL_CARD		40U
 #define PH_ID_DELETE_DIALOG	41U
+#define PH_ID_DIAL		42U
+
+/* The fewest digits a number typed into the search needs to start a conversation. */
+#define PH_VIEW_DIAL_DIGITS	3U
 #define PH_ID_PANES		0xfd00U
 
 /*
@@ -198,6 +202,9 @@ static void view_edit_open(struct ph_view *view);
 static void view_delete_open(struct ph_view *view);
 static void view_delete_dialog(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
 static const struct ph_contact *view_shown(const struct ph_view *view);
+static int view_dial_number(const struct ph_view *view, char *number, size_t size);
+static void view_dial_open(struct ph_view *view, const char *number, uint64_t now_us);
+static void view_dial_row(const struct kl_style *style, const char *number, const struct kl_rect *row);
 static void view_sidebar(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_row(const struct kl_style *style, const struct ph_contact *contact, const struct kl_rect *row, int selected, int unread);
 static void view_avatar(const struct kl_style *style, const struct ph_contact *contact, int cx, int cy, int radius);
@@ -284,9 +291,11 @@ ph_view_release(
 	kl_scroll_release(&view->timeline_scroll);
 	kl_scroll_release(&view->contacts_scroll);
 
-	/* A question not answered goes. */
+	/* A question not answered goes, and a form not saved. */
 	free(view->delete_id);
 	view->delete_id = NULL;
+	free(view->editing_id);
+	view->editing_id = NULL;
 
 	/* The timeline's measured heights. */
 	free(view->item_heights);
@@ -397,6 +406,8 @@ ph_view_action(
 		/* The form of a new contact, in place of the timeline. */
 		view->adding = 1;
 		view->editing = 0;
+		free(view->editing_id);
+		view->editing_id = NULL;
 		view->adding_focus = 1;
 		view->opened = 1;
 		kl_field_set(&view->new_name, "");
@@ -856,6 +867,33 @@ ph_view_notice(
 }
 
 /*
+ * Reports the row of the contact the form changes, or -1 when it is no
+ * longer there.
+ */
+long
+ph_view_editing_row(
+	const struct ph_view *view)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t at;
+	int same;
+
+	/* The contact of the ID taken when the form opened, wherever it is now. */
+	if (view->editing_id == NULL)
+		return -1;
+	contacts = ph_contacts(&count);
+	for (at = 0U; at < count; at++) {
+		same = strcmp(contacts[at].id, view->editing_id);
+		if (same == 0 && !contacts[at].conversation)
+			return (long)at;
+	}
+
+	/* Gone. */
+	return -1;
+}
+
+/*
  * Reports how the menu shows an action for the contact shown: a contact
  * with a number can be edited, and only a contact (not a number's
  * conversation) removed.
@@ -878,6 +916,34 @@ ph_view_action_state(
 
 	/* Every other action as it is. */
 	return 0U;
+}
+
+/*
+ * Puts the latest conversation first.  The row shown stays the same
+ * conversation, and the list stays where it is scrolled.  Returns 1 when
+ * that row moved.
+ */
+int
+ph_view_sort(
+	struct ph_view *view)
+{
+	long selected;
+
+	/* The store's order, the chosen row followed. */
+	selected = view->selected;
+	ph_store_sort(&selected);
+	if (selected == view->selected)
+		return 0;
+
+	/* The timeline's place belongs to the conversation, not to its row. */
+	if (view->timeline_contact == view->selected)
+		view->timeline_contact = selected;
+	else
+		view->timeline_valid = 0;
+	view->selected = selected;
+
+	/* Succeeded: it moved. */
+	return 1;
 }
 
 /*
@@ -1093,7 +1159,14 @@ view_edit_open(
 	if (shown == NULL || shown->number[0] == '\0')
 		return;
 
-	/* The form, changing the contact or making one. */
+	/* The form, changing the contact or making one; a change remembers whom, as the list may move. */
+	free(view->editing_id);
+	view->editing_id = NULL;
+	if (!shown->conversation) {
+		view->editing_id = strdup(shown->id);
+		if (view->editing_id == NULL)
+			return;
+	}
 	view->adding = 1;
 	view->editing = !shown->conversation;
 	view->adding_focus = 1;
@@ -1185,6 +1258,109 @@ view_delete_dialog(
 	if (answer == 0)
 		view_request(view, PH_ACTION_DELETE, (long)at);
 	ph_log("DELETE answer=%d", answer == 0);
+}
+
+/*
+ * Tells whether the search's words are a number to start a conversation
+ * with -- at least three digits, with spaces and -.() between them and a +
+ * in front allowed, that no conversation has -- and gives it trimmed.
+ */
+static int
+view_dial_number(
+	const struct ph_view *view,
+	char *number,
+	size_t size)
+{
+	const char *words;
+	const char *separator;
+	unsigned digits;
+	unsigned plus;
+	size_t length;
+	size_t at;
+	long found;
+
+	/* The words without the spaces around them. */
+	words = view->search.text;
+	while (*words == ' ')
+		words++;
+	length = strlen(words);
+	while (length > 0U && words[length - 1U] == ' ')
+		length--;
+	if (length == 0U || length >= size)
+		return 0;
+
+	/* Digits and the separators of a number only. */
+	digits = 0U;
+	plus = 0U;
+	for (at = 0U; at < length; at++) {
+		if (words[at] >= '0' && words[at] <= '9') {
+			digits++;
+			continue;
+		}
+		if (words[at] == '+' && digits == 0U && plus == 0U) {
+			plus++;
+			continue;
+		}
+		separator = strchr(" -.()", words[at]);
+		if (separator == NULL)
+			return 0;
+	}
+	if (digits < PH_VIEW_DIAL_DIGITS)
+		return 0;
+
+	/* One no conversation has yet. */
+	memcpy(number, words, length);
+	number[length] = '\0';
+	found = ph_store_conversation(number, NULL, 0);
+	if (found >= 0)
+		return 0;
+
+	/* Succeeded: a number to start with. */
+	return 1;
+}
+
+/* Starts a number's conversation, shows it and empties the search. */
+static void
+view_dial_open(
+	struct ph_view *view,
+	const char *number,
+	uint64_t now_us)
+{
+	long contact;
+
+	/* The number's conversation, made. */
+	contact = ph_store_conversation(number, NULL, 1);
+	ph_log("DIAL open found=%d", contact >= 0);
+	if (contact < 0) {
+		ph_view_notice(view, "The conversation could not be started.", now_us);
+		return;
+	}
+
+	/* Shown, with the whole list again. */
+	kl_field_set(&view->search, "");
+	kl_scroll_move_to(&view->contacts_scroll, 0.0, 0.0, 0, now_us);
+	ph_view_select(view, contact);
+	view->opened = 1;
+}
+
+/* Draws the row that starts a conversation with a number typed. */
+static void
+view_dial_row(
+	const struct kl_style *style,
+	const char *number,
+	const struct kl_rect *row)
+{
+	char words[PH_FILTER_MAX + 32U];
+	int centre;
+
+	/* A plus where a contact's picture would be. */
+	centre = row->y + row->height / 2;
+	kl_canvas_circle(style->canvas, (float)row->x + 36.0f, (float)centre, 22.0f, style->theme->control);
+	view_centred(style, row->x + 36, centre + 6, "+", PH_VIEW_TEXT_NAME, 1, style->theme->accent);
+
+	/* The number and what a click does. */
+	(void)snprintf(words, sizeof(words), "%s \xe2\x80\x94 New conversation", number);
+	(void)kl_text_draw_fit(style->text, style->canvas, row->x + 70, centre + 5, words, PH_VIEW_TEXT_BODY, 0, row->width - 78, style->theme->text);
 }
 
 /* Reports the contact shown, or NULL for none. */
@@ -1285,14 +1461,17 @@ view_sidebar(
 	struct kl_rect row;
 	struct kl_rect button;
 	const char *nothing;
+	char number[PH_FILTER_MAX];
 	unsigned hit;
 	unsigned changes;
 	size_t shown;
 	size_t total;
+	size_t rows;
 	size_t i;
 	int selected;
 	int unread;
 	int clicked;
+	int dial;
 
 	/* The column's ground and its edge against the timeline (on glass, its card is drawn already). */
 	if (!view->glass) {
@@ -1338,14 +1517,24 @@ view_sidebar(
 	if ((changes & (KL_FIELD_SUBMITTED | KL_FIELD_CANCELLED)) != 0U)
 		kl_ui_clear_focus(ui);
 
+	/* Enter on a number no conversation has starts one. */
+	dial = view_dial_number(view, number, sizeof(number));
+	if (dial && (changes & KL_FIELD_SUBMITTED) != 0U) {
+		view_dial_open(view, number, now_us);
+		dial = 0;
+	}
+
 	/* The list's viewport, which scrolls. */
 	contacts = ph_contacts(&total);
 	shown = view_filtered(view, indices, PH_VIEW_CONTACTS_MAX);
+	rows = shown;
+	if (dial)
+		rows++;
 	list.x = area->x;
 	list.y = area->y + PH_VIEW_TITLE;
 	list.width = area->width - 1;
 	list.height = area->height - PH_VIEW_TITLE;
-	kl_scroll_set_size(&view->contacts_scroll, (double)list.width, (double)shown * PH_VIEW_ROW + 8.0, (double)list.width, (double)list.height);
+	kl_scroll_set_size(&view->contacts_scroll, (double)list.width, (double)rows * PH_VIEW_ROW + 8.0, (double)list.width, (double)list.height);
 	kl_ui_scroll_region(ui, PH_ID_CONTACTS, &list, &view->contacts_scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 
@@ -1386,6 +1575,20 @@ view_sidebar(
 		view_row(style, &contacts[indices[i]], &row, selected, unread);
 	}
 
+	/* Below them, a new conversation with the number typed. */
+	if (dial) {
+		row.x = list.x + 8;
+		row.y = list.y + (int)shown * PH_VIEW_ROW - (int)view->contacts_scroll.y;
+		row.width = list.width - 16;
+		row.height = PH_VIEW_ROW - 4;
+		hit = kl_ui_hit(ui, PH_ID_DIAL, 0U, &row);
+		if ((hit & KL_HIT_HOT) != 0U)
+			kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 10.0f, style->theme->hover);
+		view_dial_row(style, number, &row);
+		if ((hit & KL_HIT_CLICKED) != 0U)
+			view_dial_open(view, number, now_us);
+	}
+
 	/* The rows' clip goes, and the bar shows while the list moves. */
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->contacts_scroll, style->canvas, &list, style->theme, now_us);
@@ -1394,7 +1597,7 @@ view_sidebar(
 	nothing = "No contacts match.";
 	if (view->search.length == 0U)
 		nothing = "No contacts yet.";
-	if (shown == 0U)
+	if (rows == 0U)
 		view_centred(style, area->x + area->width / 2, list.y + 40, nothing, PH_VIEW_TEXT_BODY, 0, style->theme->text_faint);
 }
 

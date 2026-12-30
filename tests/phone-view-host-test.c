@@ -6,8 +6,10 @@
  */
 
 /*
- * A host test of Phone's view: editing a contact and the question before
- * removing one, driven with keys as the window drives it.
+ * A host test of Phone's view: editing a contact, the question before
+ * removing one, starting a conversation from a number typed into the
+ * search, driven with keys as the window drives it, and the order of the
+ * list as messages come.
  *
  *   test FOLDER FONT FALLBACK
  */
@@ -349,6 +351,106 @@ check_waiting(
 	check(view.selected == (bob > alice ? bob - 1 : bob), "the row shown stays the same contact");
 }
 
+/* Types words into the search field and presses Enter. */
+static void
+search_and_enter(
+	const char *words)
+{
+	view.search_focus = 1;
+	frame();
+	kl_field_set(&view.search, words);
+	frame();
+	key(KL_KEY_ENTER, 0U);
+}
+
+/* A number typed into the search starts a conversation; other words do not. */
+static void
+check_dial(
+	void)
+{
+	const struct ph_contact *contacts;
+	size_t before;
+	size_t count;
+
+	contacts = ph_contacts(&before);
+	search_and_enter("12");
+	contacts = ph_contacts(&count);
+	check(count == before, "two digits start nothing");
+	search_and_enter("03a123456");
+	contacts = ph_contacts(&count);
+	check(count == before, "letters start nothing");
+	search_and_enter("+819011112222");
+	contacts = ph_contacts(&count);
+	check(count == before, "a number a contact has makes no new one");
+	search_and_enter(" 03-1234-5678 ");
+	contacts = ph_contacts(&count);
+	check(count == before + 1U, "a new number starts a conversation");
+	check(view.selected >= 0 && strcmp(contacts[view.selected].id, "n81312345678") == 0, "and shows it");
+	check(view.selected >= 0 && strcmp(contacts[view.selected].number, "03-1234-5678") == 0, "with the number trimmed");
+	check(view.search.length == 0U, "and empties the search");
+	(void)requested(PH_ACTION_READ, NULL);
+}
+
+/* A new message puts its conversation first; the row shown stays the same one. */
+static void
+check_order(
+	void)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t item;
+	long alice;
+	long at;
+	int moved;
+
+	/* The latest first from the store's opening: Bob, Alice, then the conversations without a new message. */
+	at = row_named("Alice");
+	show(row_named("070-7777-8888"));
+	check(ph_store_add_item(at, PH_TEXT, PH_SMS, 0, 9000, PH_STATE_READ, "new", NULL, &item) == 0, "a message comes");
+	moved = ph_view_sort(&view);
+	contacts = ph_contacts(&count);
+	alice = row_named("Alice");
+	check(alice == 0, "its conversation is first");
+	check(view.selected >= 0 && strcmp(contacts[view.selected].name, "070-7777-8888") == 0, "the row shown is the same conversation");
+	check(moved == 0, "the row shown, below the two first, stays where it is");
+
+	/* The row shown is the one that moves. */
+	show(row_named("070-7777-8888"));
+	check(ph_store_add_item(view.selected, PH_TEXT, PH_SMS, 1, 9500, PH_STATE_SENT, "sent", NULL, &item) == 0, "a message is sent");
+	moved = ph_view_sort(&view);
+	check(moved == 1 && view.selected == 0, "the row shown goes first with it");
+	check(ph_view_sort(&view) == 0, "a sorted list does not move");
+}
+
+/* The form stays on its contact while rows come, go and move. */
+static void
+check_edit_moving(
+	void)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t item;
+	long carol;
+	long at;
+
+	/* A contact without messages, then the form on Alice. */
+	check(ph_store_add_contact("Carol", "080-5555-0000", &carol) == 0, "another contact");
+	show(row_named("Alice"));
+	ph_view_action(&view, PH_ACTION_EDIT, now_us);
+	check(ph_view_editing_row(&view) == row_named("Alice"), "the form is Alice's");
+
+	/* A message moves a conversation up, and a row goes away. */
+	check(ph_store_add_item(row_named("Bob"), PH_TEXT, PH_SMS, 0, 9900, PH_STATE_READ, "up", NULL, &item) == 0, "a message comes");
+	(void)ph_view_sort(&view);
+	check(ph_store_remove_contact(row_named("Carol")) == 0, "a row goes away");
+	at = ph_view_editing_row(&view);
+	check(at == row_named("Alice"), "the form is still Alice's");
+	check(ph_store_change_contact(at, "Alice", "090-1111-2222") == 0, "saved on Alice");
+	contacts = ph_contacts(&count);
+	check(row_named("Bob") >= 0 && strcmp(contacts[row_named("Bob")].number, "080-3333-4444") == 0, "the others stay as they were");
+	ph_view_action(&view, PH_ACTION_CANCEL, now_us);
+}
+
 /* Runs the checks. */
 int
 main(
@@ -402,6 +504,9 @@ main(
 	check_delete();
 	check_conversation();
 	check_waiting();
+	check_dial();
+	check_order();
+	check_edit_moving();
 
 	ph_view_release(&view);
 	kl_ui_destroy(ui);
