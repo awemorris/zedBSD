@@ -1266,6 +1266,9 @@ test_shares(
 	static const struct step interrupted[] = {
 		{ "Folder to open (1-2): ", "1\x03", 1 }
 	};
+	static const struct step unsigned_in[] = {
+		{ "Password for tester@secretsmbend: ", "\x04", 0 }
+	};
 	static const struct step one[] = {
 		{ "Folder to open (1-1): ", "1\n", 1 }
 	};
@@ -1321,6 +1324,12 @@ test_shares(
 	run_terminal(home, &out, interrupted, 1, "add", "smb://tester@opensmbc", NULL);
 	expect_status("SIGINT at the prompt", &out, 128 + SIGINT);
 	expect_unsaved(home, "opensmbc");
+
+	run_terminal(home, &out, unsigned_in, 1, "add", "smb://tester@secretsmbend", NULL);
+	expect_status("the end of input at the password", &out, 1);
+	expect_has("canceled", out.out, "remotefiles: The connection was canceled.");
+	expect_lacks("no list", out.out, "Shared folders");
+	expect_unsaved(home, "secretsmbend");
 
 	run_terminal(home, &out, one, 1, "add", "smb://tester@openlockx", NULL);
 	expect_status("a share that may not be opened", &out, 1);
