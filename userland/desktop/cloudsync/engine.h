@@ -26,6 +26,7 @@ const struct ol_queue_ops *cl_engine_queue_ops(void);
 void cl_engine_set_line(struct cl_line *line);
 
 int cl_engine_add(struct cl_account *account, struct ol_change *change, struct cl_edit *edit, uint64_t *seq);
+int cl_engine_link(struct cl_account *account, const char *payload, uint64_t size, char uuid[37]);	/* a new uuid, and payload/<uuid> is the same file as payload/<payload>; the directory is on the disk */
 int cl_engine_round(struct cl_account *account, struct cl_line *line, int *again, struct ol_outcome *outcome);
 int cl_engine_sender_step(struct cl_account *account, struct cl_line *line, int64_t *next_time, int *again);
 int cl_engine_sender_loop(struct cl_account *account, struct cl_line *line);

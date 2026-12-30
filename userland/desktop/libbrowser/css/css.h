@@ -2610,11 +2610,16 @@ struct css_style {
 	/* font-size-adjust: what of a face it measures (css_font_adjust; none: 0) and the ratio of the font size that measure takes. */
 	int font_adjust_metric;
 	float font_adjust;
+	/* font-palette (css_font_palette), and the name of an @font-palette-values rule when it names one (else NULL). */
+	int font_palette;
+	struct vm_string *font_palette_name;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
+	/* The palette number (text/palette.h) of each family's colour glyphs, as font-palette and the rules decide (0: normal). */
+	uint16_t font_palettes[CSS_FAMILIES_MAX];
 	/* The language of the text (css_language): the nearest declaration of the element or its ancestors. */
 	int language;
 
@@ -2882,6 +2887,37 @@ enum css_font_adjust {
 	CSS_FONT_ADJUST_IC_HEIGHT
 };
 
+/* font-palette: normal, a palette for a light or a dark background, or the name of an @font-palette-values rule. */
+enum css_font_palette {
+	CSS_FONT_PALETTE_NORMAL,
+	CSS_FONT_PALETTE_LIGHT,
+	CSS_FONT_PALETTE_DARK,
+	CSS_FONT_PALETTE_NAMED
+};
+
+/* One entry of override-colors: its number, its colour, and where the colour is written in the rule's body. */
+struct css_palette_color {
+	uint32_t entry;
+	/* Straight 0xAARRGGBB. */
+	uint32_t color;
+	size_t start;
+	size_t end;
+};
+
+/* An @font-palette-values rule. */
+struct css_palette_rule {
+	/* An atom, with the two hyphens. */
+	struct vm_string *name;
+	/* The families it names (atoms). */
+	struct vm_string **families;
+	size_t family_count;
+	/* CSS_FONT_PALETTE_NORMAL: base-palette not given; LIGHT, DARK, or NAMED, which means base_index. */
+	int base;
+	uint32_t base_index;
+	struct css_palette_color *colors;
+	size_t color_count;
+};
+
 /* What of a font a font-relative length is measured by. */
 enum css_font_measure {
 	/* The advance of the digit 0 (ch), the height of the letter x (ex), of the capitals (cap) and the advance of an ideograph (ic). */
@@ -2976,6 +3012,8 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 #define CSS_SHEET_WIDE_LINK		0x80U
 /* Told with those by css_engine_sheets_end: a sheet that differs has a style rule. */
 #define CSS_SHEET_HAS_RULES		0x100U
+/* Told too: a sheet of the document that differs has an @font-palette-values rule. */
+#define CSS_SHEET_HAS_PALETTES		0x200U
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
@@ -3248,6 +3286,17 @@ int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_uni
  * that drops its rule.  Returns 0, or ENOMEM.
  */
 int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
+/*
+ * Reads an @font-palette-values rule from its prelude and body text into *rule, whose names are atoms of heap and whose
+ * lists are in arena.  *valid is 0 when the name is not one <dashed-ident>; a bad descriptor is only dropped.
+ * Returns 0, or ENOMEM.
+ */
+int css_palette_rule_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct css_palette_rule *rule, int *valid);
+/*
+ * Writes a family name of an @font-palette-values rule as CSSOM shows it: as it is when it reads back as one identifier
+ * that names a family, else as a string.  Returns 0, or ENOMEM.
+ */
+int css_palette_family_write(const struct vm_string *family, struct wb_units *out);
 /* Parses an @property rule's prelude and body into its CSSOM descriptors; *valid is 0 when the rule is invalid. Returns 0, or ENOMEM. */
 int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct wb_units *name_out, struct wb_units *syntax_out, int *inherits_out, struct wb_units *initial_out, int *has_initial_out, int *valid_out);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
@@ -4023,6 +4072,9 @@ int css_engine_query_all(struct css_engine *engine, struct dom_node *root, const
 
 /* The keyword a font-family name is of a generic family (serif, sans-serif, monospace, cursive, fantasy, system-ui; in small letters), in any ASCII case, or NULL. */
 const char *css_family_generic(const struct vm_string *family);
+
+/* Tells whether two names name one font family, ignoring ASCII case. */
+int css_family_same(const struct vm_string *left, const struct vm_string *right);
 
 /* The generic family (css_generic_family) whose face the system draws a family name with, or -1 when it has none for the name. */
 int css_family_face(const uint16_t *units, size_t length);

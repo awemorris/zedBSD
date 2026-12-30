@@ -1624,9 +1624,9 @@ loader_link_priority(
 	if (request->speculative && *urgency < 2U)
 		*urgency = 2;
 
-	/* An image that waits in the background goes after the other images. */
-	if (request->background && request->kind == NET_FETCH_IMAGE)
-		*urgency = 5;
+	/* An image that waits behind the other images goes after them. */
+	if (request->kind == NET_FETCH_IMAGE)
+		*urgency += (unsigned)request->background;
 }
 
 /*

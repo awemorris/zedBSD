@@ -1332,6 +1332,7 @@ struct layout_font_memo {
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	uint32_t family_generics;
+	uint16_t palettes[CSS_FAMILIES_MAX];
 	int weight;
 	int italic;
 	int default_face;

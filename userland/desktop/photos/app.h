@@ -51,6 +51,7 @@
 #define PH_ACTION_OPEN		10U
 #define PH_ACTION_IMPORT	11U	/* a photo chosen in the file chooser */
 #define PH_ACTION_IMPORT_FOLDER	12U	/* the folder of a photo chosen in it */
+#define PH_ACTION_IMPORT_PICTURES	15U	/* the home's Pictures folder, without the chooser */
 #define PH_ACTION_ALBUM		13U	/* the card that adds the photo to an album */
 
 #define PH_ACTION_DELETE 14U
@@ -93,7 +94,7 @@ struct ph_thumb {
  *
  * For the window: the marks or the albums changed (to save), the library
  * to read again, an import asked for (PH_ACTION_IMPORT or
- * PH_ACTION_IMPORT_FOLDER; 0 for none), the generation of the library (a
+ * PH_ACTION_IMPORT_FOLDER or _PICTURES; 0 for none), the generation of the library (a
  * result of another is not taken).  The
  * notice at the bottom until a time, whether the window stands on glass,
  * and whether the program is to end.

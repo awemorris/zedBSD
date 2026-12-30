@@ -301,10 +301,11 @@ glass belongs to the glass, and does not move.
 
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KL_VERSION` (126 at the time of
-writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
-`kl_version()` reports the version of the library actually loaded, so a program can detect an older
-library.
+Vulkan. Its API is public and stable. `KL_VERSION`, in
+`<keiland/keiland_version.h>`, is 139 now. It goes up by one with each change
+that adds to the API, and the comment above it says what each version added.
+`kl_version()` reports the version of the library actually loaded, so a
+program can detect an older library.
 
 The API covers the UI and also settings of the whole system. Its families
 include:
@@ -1328,6 +1329,11 @@ Each document has one client, one thread and one reader process, `keiland-pdf`
 (`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
 The page's thread never waits for the reader: it puts requests on a list and
 takes answers off one.
+
+The viewer asks the links of the pages on the screen and keeps those of up to
+32 pages. A click or a tap on one moves to its page and height, or follows an
+`http` or `https` URL (the frame's only, for a viewer in a frame) with no
+referrer; other schemes and a mouse moved from where it was pressed do nothing.
 
 A reader is started only for a document that shows. The browser keeps the
 document's bytes in its own memory and sends them down a pipe each time a

@@ -1802,6 +1802,7 @@ flex_layout(
 	int flex;
 	int row;
 	int wrap;
+	int idle;
 	int sized;
 	int error;
 
@@ -1953,6 +1954,21 @@ flex_layout(
 			return error;
 		}
 	}
+
+	/* So does a wrapping row, by the minimums that can raise an item above its base; the line's flexing does not find them again. */
+	for (index = 0; wrap && row && available >= 0 && index < count; index++) {
+		idle = flex_minimum_idle(&items[index], row, available);
+		if (idle)
+			continue;
+		error = flex_auto_minimum(tree, box, &items[index], row, available);
+		if (error != 0) {
+			free(lines);
+			free(items);
+			return error;
+		}
+		items[index].auto_minimum = 0;
+	}
+
 	start = 0;
 	while (start < count) {
 		/* The items of the line: all of them without wrapping or a size to wrap in. */

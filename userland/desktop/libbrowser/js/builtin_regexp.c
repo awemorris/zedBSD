@@ -409,6 +409,25 @@ js_regexp_create(
 	return 0;
 }
 
+/* Runs a regular expression's built-in exec on a string (RegExpBuiltinExec), for the browser's own use. */
+int
+js_regexp_exec(
+	struct vm_realm *realm,
+	vm_value regexp,
+	vm_value string,
+	vm_value *result)
+{
+	int error;
+
+	/* The algorithm the exec method runs. */
+	error = regexp_builtin_exec(realm, regexp, string, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the result array or null. */
+	return 0;
+}
+
 /*
  * Matches a regular expression against a string (RegExp.prototype[@@match]):
  * without g the first match's result, with it an array of every match

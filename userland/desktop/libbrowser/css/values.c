@@ -641,6 +641,7 @@ static const struct values_name values_names[] = {
 	{ "font-feature-settings", CSS_PROP_FONT_FEATURE_SETTINGS },
 	{ "font-size-adjust", CSS_PROP_FONT_SIZE_ADJUST },
 	{ "font-language-override", CSS_PROP_FONT_LANGUAGE_OVERRIDE },
+	{ "font-palette", CSS_PROP_FONT_PALETTE },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
 
@@ -8792,6 +8793,79 @@ values_quoted_append(
 	return error;
 }
 
+/* Tells whether an unquoted family name of an @font-palette-values rule is a generic family's or a CSS-wide keyword. */
+int
+css_palette_name_reserved(
+	const uint16_t *units,
+	size_t length)
+{
+	static const char *const reserved[] = {
+		"serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "math", "default",
+		"inherit", "initial", "unset", "revert", "revert-layer", NULL
+	};
+	size_t index;
+	int same;
+
+	/* Each of the names, ignoring ASCII case. */
+	for (index = 0; reserved[index] != NULL; index++) {
+		same = css_units_equal_ascii(units, length, reserved[index]);
+		if (same)
+			return 1;
+	}
+
+	/* An author's name. */
+	return 0;
+}
+
+/*
+ * Writes a family name of an @font-palette-values rule as CSSOM shows it: as it is when it reads back as one identifier
+ * that names a family, else as a string.
+ */
+int
+css_palette_family_write(
+	const struct vm_string *family,
+	struct wb_units *out)
+{
+	struct wb_units name;
+	struct wb_units identifier;
+	uint16_t unit;
+	size_t index;
+	int reserved;
+	int plain;
+	int error;
+
+	/* The name's units, and what they are written as as an identifier. */
+	wb_units_init(&name);
+	wb_units_init(&identifier);
+	error = 0;
+	for (index = 0; index < family->length && error == 0; index++) {
+		unit = vm_string_at(family, index);
+		error = wb_units_append(&name, &unit, 1U);
+	}
+	if (error == 0 && name.length != 0U)
+		error = css_serialize_ident_units(name.data, name.length, &identifier);
+
+	/* The name as it is when nothing needs an escape and it is no reserved word. */
+	plain = 0;
+	if (error == 0 && name.length != 0U && identifier.length == name.length) {
+		plain = memcmp(identifier.data, name.data, name.length * sizeof(*name.data)) == 0;
+		reserved = css_palette_name_reserved(name.data, name.length);
+		if (reserved)
+			plain = 0;
+	}
+	if (error == 0) {
+		if (plain)
+			error = wb_units_append(out, name.data, name.length);
+		else
+			error = values_quoted_append(out, name.data, name.length);
+	}
+	wb_units_release(&name);
+	wb_units_release(&identifier);
+
+	/* Succeeded unless memory ran out. */
+	return error;
+}
+
 /*
  * Whether a color function's specified value is written as rgb(): rgb(),
  * rgba(), hsl(), hsla() and hwb(), but not their relative colors.  The other
@@ -10370,6 +10444,28 @@ values_single(
 			return ENOMEM;
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 1;
+		return 0;
+	}
+
+	/* font-palette: normal, light, dark, or the name of an @font-palette-values rule (two hyphens alone are one). */
+	if (property == CSS_PROP_FONT_PALETTE) {
+		if (count != 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_KEYWORD;
+		if (css_ident_equal(&tokens[0], "normal")) {
+			value->keyword = CSS_FONT_PALETTE_NORMAL;
+			return 0;
+		}
+		if (css_ident_equal(&tokens[0], "light") || css_ident_equal(&tokens[0], "dark")) {
+			value->keyword = css_ident_equal(&tokens[0], "light") ? CSS_FONT_PALETTE_LIGHT : CSS_FONT_PALETTE_DARK;
+			return 0;
+		}
+		if (tokens[0].type != CSS_TOKEN_IDENT || tokens[0].length < 2 || tokens[0].text[0] != '-' || tokens[0].text[1] != '-')
+			return EINVAL;
+		value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		if (value->ident == NULL)
+			return ENOMEM;
+		value->keyword = CSS_FONT_PALETTE_NAMED;
 		return 0;
 	}
 
@@ -12527,8 +12623,12 @@ values_families(
 				if (face >= 0)
 					value->family_face = (uint16_t)face;
 			}
-			if (name.length != 0 && value->family_count < CSS_DECLARED_FAMILIES) {
-				names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
+			/* A quoted name is a family's even when it is empty. */
+			if ((name.length != 0 || quoted) && value->family_count < CSS_DECLARED_FAMILIES) {
+				if (name.length == 0)
+					names[value->family_count] = css_atom_from_ascii(parse->heap, "");
+				else
+					names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
 
 				/* A generic family's keyword is kept in small letters; the same name in quotes is a family's own. */
 				generic = NULL;
@@ -15048,9 +15148,13 @@ values_timing(
 				position = ", jump-none";
 			else if (css_ident_equal(&tokens[index], "jump-both"))
 				position = ", jump-both";
+			else if (css_ident_equal(&tokens[index], "end") || css_ident_equal(&tokens[index], "jump-end"))
+				position = "";
+			else
+				return 0;
 		}
 	}
-	if (css_ident_equal(&tokens[0], "steps") && found == 1 && number[0] >= 1) {
+	if (css_ident_equal(&tokens[0], "steps") && found == 1 && number[0] >= (strcmp(position, ", jump-none") == 0 ? 2 : 1)) {
 		snprintf(text, size, "steps(%d%s)", (int)number[0], position);
 		return end + 1U;
 	}
@@ -28667,4 +28771,36 @@ values_quirks_rewrite(
 
 	/* Succeeded: *tokens points to the rewritten sequence when any token changed. */
 	return 0;
+}
+
+/* Tells whether two names name one font family, ignoring ASCII case. */
+int
+css_family_same(
+	const struct vm_string *left,
+	const struct vm_string *right)
+{
+	uint16_t one;
+	uint16_t other;
+	size_t index;
+
+	/* One string names one family; two of different lengths do not. */
+	if (left == right)
+		return 1;
+	if (left->length != right->length)
+		return 0;
+
+	/* Unit by unit, capital letters as small ones. */
+	for (index = 0; index < left->length; index++) {
+		one = vm_string_at(left, index);
+		other = vm_string_at(right, index);
+		if (one >= 'A' && one <= 'Z')
+			one = (uint16_t)(one + 0x20U);
+		if (other >= 'A' && other <= 'Z')
+			other = (uint16_t)(other + 0x20U);
+		if (one != other)
+			return 0;
+	}
+
+	/* Succeeded: one family. */
+	return 1;
 }

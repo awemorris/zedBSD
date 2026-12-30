@@ -14,6 +14,7 @@
 #include "bind/internal.h"
 #include "html/html.h"
 #include "net/net.h"
+#include "userland/desktop/website/psl.h"
 #include "xml/xml.h"
 
 #include <errno.h>
@@ -100,6 +101,7 @@ static int document_cookie_set(struct vm_realm *realm, vm_value this_value, cons
 static int document_cookie_store(struct dom_document *document, const struct wb_buffer *text, int *opaque);
 static int document_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_domain(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_domain_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_location(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_referrer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_hidden(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -146,7 +148,7 @@ static const struct bind_attribute document_attributes[] = {
 	{ "cookie", document_cookie_get, document_cookie_set },
 	{ "URL", document_url, NULL },
 	{ "documentURI", document_url, NULL },
-	{ "domain", document_domain, NULL },
+	{ "domain", document_domain, document_domain_set },
 	{ "location", document_location, NULL },
 	{ "referrer", document_referrer, NULL },
 	{ "hidden", document_hidden, NULL },
@@ -2160,7 +2162,6 @@ document_title_set(
 	struct dom_element *head;
 	struct dom_element *created;
 	struct dom_node *title;
-	struct dom_node *text;
 	struct vm_string *string;
 	struct vm_string *name;
 	struct vm_cell *string_root;
@@ -2213,30 +2214,24 @@ document_title_set(
 			return ENOMEM;
 		}
 
-		/* The head now owns the new title before text replacement begins. */
+		/* The head owns the new title before text replacement begins; mutation observers hear of it. */
 		title = &created->node;
-		dom_append_child(&head->node, title);
+		status = bind_insert(realm, &head->node, title, NULL);
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &string_root);
+			return status;
+		}
 	}
 
-	/* Its children go, and one text node holds the title. */
-	while (title->first_child != NULL)
-		dom_remove(title->first_child);
+	/* One text node takes the place of its children, as one change. */
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = vm_string_append_units((struct vm_string *)string_root, &units);
 	vm_heap_remove_root(realm->heap, &string_root);
-	text = NULL;
-	if (status == 0 && units.length != 0) {
-		text = dom_text_create(document, units.data, units.length);
-		if (text == NULL)
-			status = ENOMEM;
-	}
-
-	/* The characters are in the node now; the node goes into the title. */
+	if (status == 0)
+		status = bind_replace_all_text(realm, title, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
-	if (text != NULL)
-		dom_append_child(title, text);
 
 	/* Succeeded: the title is set. */
 	return 0;
@@ -2954,6 +2949,71 @@ document_domain(
 
 	/* Succeeded: the domain is reported. */
 	return 0;
+}
+
+/*
+ * Takes a domain a page gives its document: the host of its origin or a registrable suffix of it.  Nothing changes with it, as in
+ * a page Chromium keys by its origin: windows of two hosts of a site stay apart.  Any other name throws a SecurityError.
+ */
+static int
+document_domain_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct bind_window *window;
+	struct vm_string *value;
+	struct wb_buffer text;
+	struct net_url own;
+	struct net_url given;
+	int allowed;
+	int status;
+
+	/* The document and the name. */
+	*result = VM_VALUE_UNDEFINED;
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &value);
+	if (status != 0)
+		return status;
+
+	/* The name as the host of a URL; one with more than a host in it is none. */
+	wb_buffer_init(&text);
+	memset(&own, 0, sizeof(own));
+	memset(&given, 0, sizeof(given));
+	allowed = 0;
+	status = wb_buffer_append_string(&text, "http://");
+	if (status == 0)
+		status = vm_string_to_utf8(value, &text);
+	if (status != 0)
+		goto done;
+	if (strpbrk(wb_buffer_string(&text) + strlen("http://"), ":/\\?#@") != NULL)
+		goto done;
+	if (net_url_parse(wb_buffer_string(&text), text.length, NULL, &given) != 0 || given.host == NULL)
+		goto done;
+
+	/* The host of the origin of the document's window: a document without one, and an origin that is no web one, have none. */
+	window = document->view;
+	if (window == NULL || window->origin.kind != BIND_ORIGIN_TUPLE)
+		goto done;
+	if (net_url_parse(window->origin.text, strlen(window->origin.text), NULL, &own) != 0 || own.host == NULL || own.host[0] == '\0')
+		goto done;
+
+	/* The host itself (an IP address has no other), or a suffix of it no other site shares. */
+	allowed = strcmp(given.host, own.host) == 0;
+	if (!allowed && (own.host[strlen(own.host) - 1U] < '0' || own.host[strlen(own.host) - 1U] > '9'))
+		allowed = net_psl_registrable_suffix(given.host, own.host);
+done:
+	net_url_release(&given);
+	net_url_release(&own);
+	wb_buffer_release(&text);
+	if (status == 0 && !allowed)
+		status = bind_throw_dom(realm, "SecurityError", "Failed to set the 'domain' property on 'Document': the domain is not a suffix of the document's host.");
+	return status;
 }
 
 /* Reports the window's Location object (location). */

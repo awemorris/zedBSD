@@ -173,7 +173,7 @@ changes below; without it the window changes nothing of the account.
 | What the user does | Change | Also needs |
 | --- | --- | --- |
 | opens an unread message | read | |
-| Archive | move to the folder with the archive role | such a folder, and the message not in it |
+| Archive | move to the folder with the archive role | such a folder, and the message not in it, in the sent messages or in the drafts |
 | Delete, outside the trash | move to the trash | a trash folder |
 | Delete, in the trash, after a question | remove | `MB_CAN_REMOVE` |
 
@@ -525,7 +525,7 @@ kind's `unsent`, `keep` and `forget`).
 | Thing | Word | Kept |
 | --- | --- | --- |
 | a message waiting to be sent, in any state, but one the service accepted (stage `sent`) | `sending` | yes |
-| a draft that is the user's (see Drafts), and a damaged one | `draft` | yes |
+| a draft that is the user's (see Drafts), a damaged one, and attachments left without a draft | `draft` | yes |
 | a waiting mark as read, move or removal (not a blocked one) | `flag`, `moved`, `removed` | no |
 | a change the loop counts as damaged (`unreadable`, `damaged`) | the loop's `damaged` | no |
 
@@ -538,7 +538,8 @@ draft of this computer (see Mail on this computer):
 | a message to send | its message without `Message-ID`, dated when it was queued |
 | a draft | `ml_compose_draft`, dated when it was saved |
 | either, when it may have been sent | `X-Keiland-Unsure: 1` first |
-| a damaged draft | its `.json` as `<date>-<16 hex>.txt` |
+| a damaged draft | its `.json` as `<date>-<16 hex>.txt`, and every attachment left |
+| an attachment of a damaged draft, or one left without a draft (a save stopped before the draft was written) | `<date>-<16 hex>-<name>` when the draft names it, `<date>-<16 hex>.bin` otherwise |
 
 All are kept or none: a message file that is missing or of another size, a
 full disk or a draft changed meanwhile (`EAGAIN`) leaves no folder, and the

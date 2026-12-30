@@ -636,6 +636,7 @@ int fm_peek_tick(struct fm_peek *pk) { UNUSED_PARAMETER(pk); return 0; }
 void fm_peek_release(struct fm_peek *pk) { UNUSED_PARAMETER(pk); }
 int fm_apps_for(const char *p, const struct fm_mime *m, mode_t md, struct fm_opener *o, int c) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(m); UNUSED_PARAMETER(md); UNUSED_PARAMETER(o); UNUSED_PARAMETER(c); return 0; }
 int fm_apps_is_quicklook(const struct fm_opener *o) { UNUSED_PARAMETER(o); return 0; }
+int fm_apps_has_default(const char *t) { UNUSED_PARAMETER(t); return 0; }
 int fm_apps_launch(const struct fm_opener *o, const char *p) { UNUSED_PARAMETER(o); UNUSED_PARAMETER(p); return 0; }
 int fm_info_gather(struct fm_info *in, const char *p) { memset(in, 0, sizeof(*in)); in->checksum_descriptor = -1; in->mime = fm_mime_guess(p, S_IFREG); snprintf(in->path, sizeof(in->path), "%s", p); return 0; }
 int fm_info_gather_path(struct fm_info *in, const char *p, int sniff) { UNUSED_PARAMETER(sniff); return fm_info_gather(in, p); }
@@ -2357,6 +2358,7 @@ test_group5_rename_and_overlays(
 	struct fm_tab *tab;
 	char home[FM_PATH_MAX];
 	char label[64];
+	const char *usual;
 	int overlay;
 	int folders;
 	size_t item;
@@ -2434,6 +2436,12 @@ test_group5_rename_and_overlays(
 	fm_info_open(&test_main_env.app);
 	check("get_info_of_one_item", test_main_env.app.info.several == 0);
 	fm_info_close(&test_main_env.app);
+
+	/* The usual folders right under the home folder have the sidebar's names; no other folder does. */
+	usual = fm_places_usual("/home/u/Documents", "/home/u");
+	check("usual_folder_of_the_home", usual != NULL && strcmp(usual, "Documents") == 0);
+	check("usual_name_elsewhere", fm_places_usual("/home/u/Work/Documents", "/home/u") == NULL && fm_places_usual("/home/user/Documents", "/home/u") == NULL);
+	check("usual_name_of_another_folder", fm_places_usual("/home/u/Today", "/home/u") == NULL);
 
 	/* 5b. Tests Quick Look (0), Get Info (1), and Dialog (2). */
 	for (overlay = 0; overlay < 3; overlay++) {

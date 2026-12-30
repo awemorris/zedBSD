@@ -22,6 +22,7 @@ static struct dom_element *form_numbered(struct dom_node *root, uint32_t number)
 static int form_html_node(const struct dom_node *node, int tag);
 static void form_past_remove(struct dom_past_names *names, size_t index);
 static int form_edit_state(const struct dom_element *element);
+static int form_edit_designed(const struct dom_element *element);
 static int form_equal_folded(const struct vm_string *string, const char *ascii);
 static int form_reset_control(struct dom_element *element);
 static int form_user_judged(const struct dom_element *element);
@@ -728,7 +729,8 @@ form_equal_folded(
 /*
  * Reads an HTML element's contenteditable attribute: FORM_EDIT_ON (empty,
  * "true" or "plaintext-only", in any ASCII case), FORM_EDIT_OFF ("false"),
- * or FORM_EDIT_INHERIT (none, or another value).
+ * or FORM_EDIT_INHERIT (none, or another value).  The body of a document in
+ * designMode that says nothing is on: it is the document's editing host.
  */
 static int
 form_edit_state(
@@ -739,7 +741,7 @@ form_edit_state(
 	/* No attribute inherits. */
 	value = dom_attribute_ascii(element, "contenteditable");
 	if (value == NULL)
-		return FORM_EDIT_INHERIT;
+		return form_edit_designed(element) ? FORM_EDIT_ON : FORM_EDIT_INHERIT;
 
 	/* The keywords. */
 	if (value->length == 0 || form_equal_folded(value, "true") || form_equal_folded(value, "plaintext-only"))
@@ -748,7 +750,23 @@ form_edit_state(
 		return FORM_EDIT_OFF;
 
 	/* Any other value inherits. */
-	return FORM_EDIT_INHERIT;
+	return form_edit_designed(element) ? FORM_EDIT_ON : FORM_EDIT_INHERIT;
+}
+
+/* Tells whether an element is the <body> of the root of a document in designMode. */
+static int
+form_edit_designed(
+	const struct dom_element *element)
+{
+	const struct dom_node *root;
+
+	/* The document's mode, then the element's place. */
+	if (element->node.document == NULL || !element->node.document->design_mode)
+		return 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY))
+		return 0;
+	root = element->node.parent;
+	return root != NULL && root->parent == &element->node.document->node;
 }
 
 /*

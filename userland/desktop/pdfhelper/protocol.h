@@ -9,7 +9,8 @@
  * What the PDF helper (keiland-pdf) and the program that starts it say to
  * each other.  The helper reads a PDF document it does not trust in a
  * process that can do nothing but compute, and the program asks it for
- * the pages' sizes and for tiles of pages drawn into memory.
+ * the pages' sizes, for tiles of pages drawn into memory, and for a
+ * page's links and text.
  *
  * The program writes requests to the helper's fd 0 and reads the answers
  * from its fd 1; a tile's pixels pass through a file with no name that
@@ -40,6 +41,13 @@
  *   TILE_REPLY   20 status, 24 the display list's flags (PDFP_TILE_FLAGS_KNOWN),
  *                28 blank, 32 slot, 36 page; flags and blank are 0 unless
  *                the status is PDFP_OK
+ *   LINKS        20 page
+ *   LINKS_REPLY  20 status, 24 page, 28 count, 32 the length of the URIs; the
+ *                payload is count entries of PDFP_LINK_ENTRY bytes, then the
+ *                URIs one after another
+ *   TEXT         20 page
+ *   TEXT_REPLY   20 status, 24 page, 28 count; the payload is count entries of
+ *                PDFP_CHARACTER_ENTRY bytes
  *
  * A tile's pixels are width by height 32-bit values 0xffRRGGBB in the
  * machine's order, the top row first, with no padding, at slot times
@@ -59,7 +67,7 @@
 
 /* The size of a message's header, and the version of this protocol. */
 #define PDFP_HEADER_SIZE	64U
-#define PDFP_VERSION		1U
+#define PDFP_VERSION		2U
 
 /* The helper's descriptors. */
 #define PDFP_FD_REQUEST		0
@@ -95,6 +103,23 @@
 #define PDFP_SCALE_MIN		0.01f
 #define PDFP_SCALE_MAX		64.0f
 
+/* The most links and bytes of URIs one answer has, the longest URI, and the bytes of an entry. */
+#define PDFP_LINKS_MAX		2048U
+#define PDFP_URIS_MAX		(256U * 1024U)
+#define PDFP_URI_MAX		4096U
+#define PDFP_LINK_ENTRY		32U
+
+/* The most characters one answer has, and the bytes of an entry. */
+#define PDFP_CHARACTERS_MAX	32768U
+#define PDFP_CHARACTER_ENTRY	20U
+
+/* The longest payload of an answer. */
+#define PDFP_REPLY_PAYLOAD_MAX	(PDFP_CHARACTERS_MAX * PDFP_CHARACTER_ENTRY)
+
+/* What a link goes to. */
+#define PDFP_LINK_URI		1U
+#define PDFP_LINK_PAGE		2U
+
 /* The exit statuses of the helper. */
 #define PDFP_EXIT_OK		0	/* the conversation ended (also after an OPENED that is not PDFP_OK) */
 #define PDFP_EXIT_BAD_REQUEST	1	/* a request that is not as the protocol says */
@@ -103,8 +128,8 @@
 #define PDFP_EXIT_NO_SANDBOX	70	/* the system's confinement could not be entered */
 
 /*
- * The kinds of message.  TEXT, LINKS and OUTLINE are numbers kept for a
- * later version and refused by this one.
+ * The kinds of message.  OUTLINE is a number kept for a later version and
+ * refused by this one.
  */
 enum pdfp_kind {
 	PDFP_OPEN = 1,
@@ -115,7 +140,9 @@ enum pdfp_kind {
 	PDFP_TILE_REPLY = 6,
 	PDFP_TEXT = 7,
 	PDFP_LINKS = 8,
-	PDFP_OUTLINE = 9
+	PDFP_OUTLINE = 9,
+	PDFP_LINKS_REPLY = 10,
+	PDFP_TEXT_REPLY = 11
 };
 
 /* How a document opened or a tile was drawn. */
@@ -150,6 +177,35 @@ struct pdfp_message {
 	uint32_t slot;
 	uint32_t flags;
 	uint32_t blank;
+	uint32_t uris_length;
+};
+
+/*
+ * One link of a LINKS answer's payload: its place on the page as shown (in
+ * points, the top left the origin, y downward) and what it goes to (kind).
+ * For a URI, value is where it starts among the URIs after the entries and
+ * length its bytes, page_top 0; for a page, value is the page, length 0, and
+ * page_top how far down that page its place is (-1 when not said).
+ */
+struct pdfp_link {
+	float left;
+	float top;
+	float right;
+	float bottom;
+	uint32_t kind;
+	uint32_t value;
+	uint32_t length;
+	float page_top;
+};
+
+/* One character of a TEXT answer's payload: its code, whether it ends a line, and its box on the page as shown. */
+struct pdfp_character {
+	uint32_t character;
+	uint32_t line_end;
+	float left;
+	float top;
+	float right;
+	float bottom;
 };
 
 /* Writes a message's header; the payload length follows from the kind and its fields. */
@@ -182,5 +238,19 @@ int pdfp_page_size_valid(float width, float height);
 /* Writes and reads one entry of a SIZES answer's payload. */
 void pdfp_size_encode(unsigned char entry[PDFP_SIZES_ENTRY], float width, float height);
 void pdfp_size_decode(const unsigned char entry[PDFP_SIZES_ENTRY], float *width, float *height);
+
+/*
+ * Writes and reads one entry of a LINKS answer's payload, and says whether a
+ * link as read is usable (1) or not (0): uris_length is the answer's, and
+ * page_count the document's pages.
+ */
+void pdfp_link_encode(unsigned char entry[PDFP_LINK_ENTRY], const struct pdfp_link *link);
+void pdfp_link_decode(const unsigned char entry[PDFP_LINK_ENTRY], struct pdfp_link *link);
+int pdfp_link_valid(const struct pdfp_link *link, uint32_t uris_length, uint32_t page_count);
+
+/* Writes and reads one entry of a TEXT answer's payload, and says whether a character as read is usable. */
+void pdfp_character_encode(unsigned char entry[PDFP_CHARACTER_ENTRY], const struct pdfp_character *character);
+void pdfp_character_decode(const unsigned char entry[PDFP_CHARACTER_ENTRY], struct pdfp_character *character);
+int pdfp_character_valid(const struct pdfp_character *character);
 
 #endif

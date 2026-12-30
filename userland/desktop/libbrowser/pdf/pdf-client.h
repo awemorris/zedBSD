@@ -37,6 +37,10 @@
  * - A SIZES of count 0 and a TILE not drawn are failures: the same thing is
  *   not asked again at once, since the answer would come back at once.
  *   A SIZES may also hold fewer pages than were asked.
+ * - A page's links and text are asked one at a time.  Once the helper fails
+ *   while reading them, the links and text of the document are not asked of
+ *   it again (every such question is answered at once, not read), while the
+ *   pages go on being drawn.
  * - Only what is visible and about a screen beyond is asked; after a new
  *   layout the tiles are cancelled and asked again.  When
  *   wb_pdf_client_cancel returns 0, the answer still comes.
@@ -86,7 +90,9 @@ enum wb_pdf_failure {
 enum wb_pdf_answer_kind {
 	WB_PDF_ANSWER_STATE = 1,
 	WB_PDF_ANSWER_SIZES = 2,
-	WB_PDF_ANSWER_TILE = 3
+	WB_PDF_ANSWER_TILE = 3,
+	WB_PDF_ANSWER_LINKS = 4,
+	WB_PDF_ANSWER_TEXT = 5
 };
 
 /* A tile asked for: a rectangle of a page at a scale, in the page's pixels, and the caller's own tag. */
@@ -98,6 +104,31 @@ struct wb_pdf_tile {
 	uint32_t width;		/* at most PDFP_TILE_WIDTH_MAX */
 	uint32_t height;	/* at most PDFP_TILE_HEIGHT_MAX */
 	uint64_t tag;
+};
+
+/*
+ * A link of a page: its place on the page as shown (points, the top left the
+ * origin, y downward), and its URI, or with uri NULL the page it goes to and
+ * how far down that page (-1 when the link does not say).
+ */
+struct wb_pdf_link {
+	float left;
+	float top;
+	float right;
+	float bottom;
+	const char *uri;	/* into the answer's uris */
+	uint32_t page;
+	float page_top;
+};
+
+/* A character of a page's text, in the order of its lines, with the box it covers as shown. */
+struct wb_pdf_character {
+	uint32_t character;
+	int line_end;		/* 1: the last character of its line */
+	float left;
+	float top;
+	float right;
+	float bottom;
 };
 
 /*
@@ -127,6 +158,13 @@ struct wb_pdf_answer {
 	unsigned flags;			/* the reader's PDF_DISPLAY_* flags */
 	int blank;			/* 1: all white; no pixels */
 	uint32_t *pixels;		/* width * height pixels 0xffRRGGBB, or NULL */
+
+	/* WB_PDF_ANSWER_LINKS and WB_PDF_ANSWER_TEXT: count of them on the page, NULL when count is 0 */
+	uint32_t page;
+	int read;			/* 1: the page was read; 0: it could not be, and is not asked again */
+	struct wb_pdf_link *links;
+	char *uris;			/* what the links' uri point into */
+	struct wb_pdf_character *characters;
 };
 
 /* The limits of the clients of the whole process; wb_pdf_client_limits gives the ones in force. */
@@ -176,6 +214,12 @@ int wb_pdf_client_ask_sizes(struct wb_pdf_client *client, uint32_t first, uint32
 
 /* Asks a tile; 0, EINVAL (the tile is outside the protocol's range) or ENOMEM. */
 int wb_pdf_client_ask_tile(struct wb_pdf_client *client, const struct wb_pdf_tile *tile);
+
+/* Asks the links of a page; 0, EINVAL or ENOMEM. */
+int wb_pdf_client_ask_links(struct wb_pdf_client *client, uint32_t page);
+
+/* Asks the text of a page; 0, EINVAL or ENOMEM. */
+int wb_pdf_client_ask_text(struct wb_pdf_client *client, uint32_t page);
 
 /* Takes back a tile not sent yet; 1 when one of that tag was taken back, 0 when it was sent, answered or never asked. */
 int wb_pdf_client_cancel(struct wb_pdf_client *client, uint64_t tag);

@@ -1557,6 +1557,41 @@ typed_to_index(
 	return 0;
 }
 
+/* Throws unless a value is a Uint8Array (for its base64 and hex methods; a detached one passes here). */
+int
+js_typed_uint8_check(
+	struct vm_realm *realm,
+	vm_value value)
+{
+	struct typed_view *view;
+
+	/* A view of the one type. */
+	view = typed_view_of(value);
+	if (view == NULL || view->type != TYPED_UINT8)
+		return vm_throw_type_error(realm, "Uint8Array method called on an incompatible receiver");
+
+	/* Succeeded: it is one. */
+	return 0;
+}
+
+/* Finds the bytes a Uint8Array reaches, and returns 1; 0 when it is detached or out of bounds. */
+int
+js_typed_uint8_bytes(
+	vm_value value,
+	unsigned char **bytes,
+	size_t *length)
+{
+	struct typed_view *view;
+
+	/* A view that reaches its elements. */
+	view = typed_view_of(value);
+	if (view == NULL || typed_view_out_of_bounds(view))
+		return 0;
+	*bytes = typed_view_bytes(view);
+	*length = typed_view_length(view);
+	return 1;
+}
+
 /* Finds the typed array a method's this value is, or throws. */
 static int
 typed_this(
@@ -4337,6 +4372,13 @@ js_builtin_install_typed(
 			error = js_builtin_value(realm, vm_object_of(prototype), "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error != 0)
 			return vm_pin_return(realm->heap, mark, error);
+
+		/* Uint8Array alone has the base64 and hex conversions. */
+		if (type == TYPED_UINT8) {
+			error = js_builtin_install_base64(realm, vm_value_cell(&vm_function_now(constructor)->object), prototype);
+			if (error != 0)
+				return vm_pin_return(realm->heap, mark, error);
+		}
 	}
 
 	/* DataView. */

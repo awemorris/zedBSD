@@ -117,7 +117,7 @@
     });
     // Fires beforetoggle at a dialog about to open (which may be canceled) or to close; false when it was canceled.
     function beforeToggle(d, from, to, source) {
-      return EVENT_TARGET_DISPATCH(d, toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, source: source, cancelable: to === 'open' }));
+      return fireOwn(d, toggleEvent('beforetoggle', { __proto__: null, oldState: from, newState: to, source: source, cancelable: to === 'open' }), 'beforetoggle');
     }
     def(P, 'show', function show() {
       if (isOpen(this)) {
