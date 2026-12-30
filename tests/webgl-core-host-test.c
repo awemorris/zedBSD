@@ -16,18 +16,38 @@
 #include "webgl/internal.h"
 
 #include "gpu/share.h"
+#include "paint/shared-image.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-/* The device that stands for the page's renderer. */
+/* The longest side of an image the reader reads. */
+#define READ_SIDE		512U
+
+/* The rounds each thread draws, and the rounds that make, show and end a context. */
+#define THREAD_ROUNDS		50U
+#define CYCLES			200U
+
+/* The device that stands for the page's renderer: it reads each presented image back into a buffer. */
 struct reader {
 	VkInstance instance;
 	VkPhysicalDevice physical;
+	VkDevice device;
+	VkQueue queue;
+	uint32_t family;
+	VkCommandPool pool;
+	VkCommandBuffer command;
+	VkFence fence;
+	VkBuffer buffer;
+	VkDeviceMemory buffer_memory;
+	uint8_t *map;
+	uint32_t width;
 };
 
 /* What a thread of the session cases finds: its own session, and the one it was told of. */
@@ -35,6 +55,13 @@ struct opened {
 	struct gpu_share *share;
 	const struct webgl_session *other;
 	int differs;
+};
+
+/* What a drawing thread is given, and what it found wrong. */
+struct painter {
+	struct gpu_share *share;
+	int green;
+	unsigned wrong;
 };
 
 /* The shaders of a triangle over the whole viewport in one colour. */
@@ -69,7 +96,22 @@ static void state_other(struct webgl_state *state);
 static void state_check(const struct webgl_context *context);
 static void floats_check(GLenum name, const GLfloat *wanted, unsigned count, const char *label);
 static void integer_check(GLenum name, GLint wanted, const char *label);
-static void test_state(struct gpu_share *share);
+static void test_state(struct gpu_share *share, struct reader *reader);
+static int reader_device(struct reader *reader);
+static int reader_picture(struct reader *reader, const struct paint_shared_image *image);
+static int reader_record(struct reader *reader, VkImage image, uint32_t width, uint32_t height);
+static int reader_is(const struct reader *reader, uint32_t x, uint32_t y, int red, int green, int blue, int alpha);
+static int frame(struct webgl_context *context, GLuint program, float red, float green, float blue, float alpha, struct paint_shared_image **image);
+static void *paint_on_thread(void *argument);
+static void test_threads(struct gpu_share *share);
+static void test_picture(struct gpu_share *share, struct reader *reader);
+static void test_antialias(struct gpu_share *share, struct reader *reader);
+static void test_waiting(struct gpu_share *share, struct reader *reader);
+static void test_preserve(struct gpu_share *share);
+static void test_resize(struct gpu_share *share, struct reader *reader);
+static unsigned count_descriptors(void);
+static void test_cycles(struct gpu_share *share);
+static void test_lost(struct gpu_share *share, struct reader *reader);
 
 /* Runs the checks and prints the count of those that failed. */
 int
@@ -98,7 +140,15 @@ main(
 	test_sizes(share);
 	test_first_contents(share);
 	test_missing_tests(share);
-	test_state(share);
+	test_state(share, &reader);
+	test_threads(share);
+	test_picture(share, &reader);
+	test_antialias(share, &reader);
+	test_waiting(share, &reader);
+	test_preserve(share);
+	test_resize(share, &reader);
+	test_cycles(share);
+	test_lost(share, &reader);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -153,8 +203,8 @@ reader_open(
 	if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || count == 0U)
 		return ENODEV;
 
-	/* Succeeded: the device is chosen. */
-	return 0;
+	/* Succeeded: the device is chosen, and one is made to read with. */
+	return reader_device(reader);
 }
 
 /* Ends the reader. */
@@ -162,6 +212,11 @@ static void
 reader_close(
 	struct reader *reader)
 {
+	vkDestroyBuffer(reader->device, reader->buffer, NULL);
+	vkFreeMemory(reader->device, reader->buffer_memory, NULL);
+	vkDestroyFence(reader->device, reader->fence, NULL);
+	vkDestroyCommandPool(reader->device, reader->pool, NULL);
+	vkDestroyDevice(reader->device, NULL);
 	vkDestroyInstance(reader->instance, NULL);
 }
 
@@ -796,15 +851,20 @@ state_check(
 	check(error == GL_NO_ERROR, "no error is left");
 }
 
-/* The page's state comes back after the layer's own drawing. */
+/* The page's state comes back after the layer's own drawing, which the page's state does not touch. */
 static void
 test_state(
-	struct gpu_share *share)
+	struct gpu_share *share,
+	struct reader *reader)
 {
 	struct webgl_session *session;
 	struct webgl_context *context;
 	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	GLuint program;
+	GLenum recorded;
 	int error;
+	int right;
 
 	attributes_all(&wanted);
 	error = context_new(share, &wanted, 64U, 64U, &session, &context);
@@ -812,8 +872,872 @@ test_state(
 		check(0, "a context for the state");
 		return;
 	}
+	program = fill_program();
+	fill_draw(program, 1.0f, 0.0f, 0.0f, 1.0f);
+	glDeleteProgram(program);
+	webgl_context_drawn(context);
 	state_other(&context->state);
 	webgl_state_restore(context);
 	state_check(context);
+
+	/* A present, whose copy turns the page's state off and puts it back. */
+	error = webgl_context_present(context, &image);
+	check(error == 0, "a present with every state set");
+	if (error == 0) {
+		recorded = glGetError();
+		check(recorded == GL_NO_ERROR, "the present records no error");
+		state_check(context);
+		error = reader_picture(reader, image);
+		right = 0;
+		if (error == 0)
+			right = reader_is(reader, 63U, 63U, 255, 0, 0, 255) && reader_is(reader, 0U, 0U, 255, 0, 0, 255);
+		check(right, "the picture is copied whole, whatever the page set");
+		paint_shared_image_drop(image);
+	}
 	context_end(session, context);
+}
+
+/* Makes the reader's device, command buffer and the buffer it reads into. */
+static int
+reader_device(
+	struct reader *reader)
+{
+	VkQueueFamilyProperties families[16];
+	VkPhysicalDeviceMemoryProperties memory;
+	VkDeviceQueueCreateInfo queue;
+	VkDeviceCreateInfo create;
+	VkCommandPoolCreateInfo pool;
+	VkCommandBufferAllocateInfo commands;
+	VkFenceCreateInfo fence;
+	VkBufferCreateInfo buffer;
+	VkMemoryRequirements requirements;
+	VkMemoryAllocateInfo allocate;
+	VkMemoryPropertyFlags wanted;
+	float priority;
+	uint32_t count;
+	uint32_t index;
+	uint32_t bit;
+	void *map;
+	VkResult result;
+
+	/* A queue family that draws. */
+	count = 16U;
+	vkGetPhysicalDeviceQueueFamilyProperties(reader->physical, &count, families);
+	for (index = 0U; index < count; index++) {
+		if ((families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0U)
+			break;
+	}
+	if (index == count)
+		return ENODEV;
+	reader->family = index;
+
+	/* The device, with the extensions that import. */
+	priority = 1.0f;
+	memset(&queue, 0, sizeof(queue));
+	queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+	queue.queueFamilyIndex = reader->family;
+	queue.queueCount = 1U;
+	queue.pQueuePriorities = &priority;
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+	create.queueCreateInfoCount = 1U;
+	create.pQueueCreateInfos = &queue;
+	create.enabledExtensionCount = GPU_SHARE_EXTENSIONS;
+	create.ppEnabledExtensionNames = gpu_share_extensions;
+	result = vkCreateDevice(reader->physical, &create, NULL, &reader->device);
+	if (result != VK_SUCCESS)
+		return EIO;
+	vkGetDeviceQueue(reader->device, reader->family, 0U, &reader->queue);
+
+	/* The command buffer and its fence. */
+	memset(&pool, 0, sizeof(pool));
+	pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+	pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+	pool.queueFamilyIndex = reader->family;
+	result = vkCreateCommandPool(reader->device, &pool, NULL, &reader->pool);
+	if (result != VK_SUCCESS)
+		return EIO;
+	memset(&commands, 0, sizeof(commands));
+	commands.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+	commands.commandPool = reader->pool;
+	commands.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	commands.commandBufferCount = 1U;
+	result = vkAllocateCommandBuffers(reader->device, &commands, &reader->command);
+	if (result != VK_SUCCESS)
+		return EIO;
+	memset(&fence, 0, sizeof(fence));
+	fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+	result = vkCreateFence(reader->device, &fence, NULL, &reader->fence);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* A buffer of the largest picture it reads, mapped. */
+	memset(&buffer, 0, sizeof(buffer));
+	buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	buffer.size = (VkDeviceSize)READ_SIDE * READ_SIDE * 4U;
+	buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	result = vkCreateBuffer(reader->device, &buffer, NULL, &reader->buffer);
+	if (result != VK_SUCCESS)
+		return EIO;
+	vkGetBufferMemoryRequirements(reader->device, reader->buffer, &requirements);
+	vkGetPhysicalDeviceMemoryProperties(reader->physical, &memory);
+	wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	for (index = 0U; index < memory.memoryTypeCount; index++) {
+		bit = 1U << index;
+		if ((requirements.memoryTypeBits & bit) != 0U && (memory.memoryTypes[index].propertyFlags & wanted) == wanted)
+			break;
+	}
+	if (index == memory.memoryTypeCount)
+		return ENODEV;
+	memset(&allocate, 0, sizeof(allocate));
+	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	allocate.allocationSize = requirements.size;
+	allocate.memoryTypeIndex = index;
+	result = vkAllocateMemory(reader->device, &allocate, NULL, &reader->buffer_memory);
+	if (result != VK_SUCCESS)
+		return ENOMEM;
+	result = vkBindBufferMemory(reader->device, reader->buffer, reader->buffer_memory, 0U);
+	if (result != VK_SUCCESS)
+		return EIO;
+	result = vkMapMemory(reader->device, reader->buffer_memory, 0U, VK_WHOLE_SIZE, 0U, &map);
+	if (result != VK_SUCCESS)
+		return EIO;
+	reader->map = map;
+
+	/* Succeeded: it can read. */
+	return 0;
+}
+
+/* Imports a presented image as the page's renderer does, takes it and reads it into the buffer. */
+static int
+reader_picture(
+	struct reader *reader,
+	const struct paint_shared_image *image)
+{
+	VkImage imported;
+	VkDeviceMemory memory;
+	int error;
+
+	/* Only pictures that fit the buffer are read. */
+	if (image->layout.width > READ_SIDE || image->layout.height > READ_SIDE)
+		return EINVAL;
+	memset(reader->map, 0x7f, (size_t)READ_SIDE * READ_SIDE * 4U);
+	error = gpu_share_import(reader->physical, reader->device, &image->layout, image->descriptor, &imported, &memory);
+	if (error != 0)
+		return error;
+	error = reader_record(reader, imported, image->layout.width, image->layout.height);
+	reader->width = image->layout.width;
+	vkDestroyImage(reader->device, imported, NULL);
+	vkFreeMemory(reader->device, memory, NULL);
+
+	/* Succeeded when the copy ran. */
+	return error;
+}
+
+/* Records the taking of the image and its copy, runs it and waits. */
+static int
+reader_record(
+	struct reader *reader,
+	VkImage image,
+	uint32_t width,
+	uint32_t height)
+{
+	VkCommandBufferBeginInfo begin;
+	VkImageMemoryBarrier acquire;
+	VkBufferMemoryBarrier written;
+	VkBufferImageCopy copy;
+	VkSubmitInfo submit;
+	VkResult result;
+
+	memset(&begin, 0, sizeof(begin));
+	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	result = vkBeginCommandBuffer(reader->command, &begin);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* The pair of layouts the drawer released it with. */
+	memset(&acquire, 0, sizeof(acquire));
+	acquire.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	acquire.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	acquire.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	acquire.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+	acquire.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+	acquire.dstQueueFamilyIndex = reader->family;
+	acquire.image = image;
+	acquire.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	acquire.subresourceRange.levelCount = 1U;
+	acquire.subresourceRange.layerCount = 1U;
+	vkCmdPipelineBarrier(reader->command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &acquire);
+
+	memset(&copy, 0, sizeof(copy));
+	copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	copy.imageSubresource.layerCount = 1U;
+	copy.imageExtent.width = width;
+	copy.imageExtent.height = height;
+	copy.imageExtent.depth = 1U;
+	vkCmdCopyImageToBuffer(reader->command, image, VK_IMAGE_LAYOUT_GENERAL, reader->buffer, 1U, &copy);
+	memset(&written, 0, sizeof(written));
+	written.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+	written.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	written.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	written.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	written.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	written.buffer = reader->buffer;
+	written.size = VK_WHOLE_SIZE;
+	vkCmdPipelineBarrier(reader->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0U, 0U, NULL, 1U, &written, 0U, NULL);
+
+	/* Run and waited for. */
+	result = vkEndCommandBuffer(reader->command);
+	if (result != VK_SUCCESS)
+		return EIO;
+	memset(&submit, 0, sizeof(submit));
+	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	submit.commandBufferCount = 1U;
+	submit.pCommandBuffers = &reader->command;
+	result = vkQueueSubmit(reader->queue, 1U, &submit, reader->fence);
+	if (result != VK_SUCCESS)
+		return EIO;
+	result = vkWaitForFences(reader->device, 1U, &reader->fence, VK_TRUE, UINT64_MAX);
+	if (result != VK_SUCCESS)
+		return EIO;
+	result = vkResetFences(reader->device, 1U, &reader->fence);
+	if (result != VK_SUCCESS)
+		return EIO;
+
+	/* Succeeded: the buffer holds the picture. */
+	return 0;
+}
+
+/* Tells whether a pixel of the picture read last is a colour; row 0 is the top. */
+static int
+reader_is(
+	const struct reader *reader,
+	uint32_t x,
+	uint32_t y,
+	int red,
+	int green,
+	int blue,
+	int alpha)
+{
+	const uint8_t *pixel;
+
+	pixel = reader->map + ((size_t)y * reader->width + x) * 4U;
+	return pixel_is(pixel, red, green, blue, alpha);
+}
+
+/* One frame of a page: the whole buffer in one colour, presented. */
+static int
+frame(
+	struct webgl_context *context,
+	GLuint program,
+	float red,
+	float green,
+	float blue,
+	float alpha,
+	struct paint_shared_image **image)
+{
+	int error;
+
+	*image = NULL;
+	error = webgl_context_begin(context);
+	if (error != 0)
+		return error;
+	fill_draw(program, red, green, blue, alpha);
+	webgl_context_drawn(context);
+	error = webgl_context_present(context, image);
+
+	/* Succeeded when presented. */
+	return error;
+}
+
+/* A thread with a session and a reader of its own draws one colour and reads it, again and again. */
+static void *
+paint_on_thread(
+	void *argument)
+{
+	struct painter *painter;
+	struct reader reader;
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	GLuint program;
+	float red;
+	float green;
+	unsigned round;
+	int error;
+	int right;
+
+	painter = argument;
+	red = 1.0f;
+	green = 0.0f;
+	if (painter->green) {
+		red = 0.0f;
+		green = 1.0f;
+	}
+	error = reader_open(&reader);
+	if (error != 0) {
+		painter->wrong = THREAD_ROUNDS;
+		return NULL;
+	}
+	attributes_all(&wanted);
+	error = context_new(painter->share, &wanted, 32U, 32U, &session, &context);
+	if (error != 0) {
+		painter->wrong = THREAD_ROUNDS;
+		reader_close(&reader);
+		return NULL;
+	}
+	program = fill_program();
+	for (round = 0U; round < THREAD_ROUNDS; round++) {
+		error = frame(context, program, red, green, 0.0f, 1.0f, &image);
+		right = 0;
+		if (error == 0) {
+			error = reader_picture(&reader, image);
+			if (error == 0)
+				right = reader_is(&reader, 16U, 16U, (int)(red * 255.0f), (int)(green * 255.0f), 0, 255);
+			paint_shared_image_drop(image);
+		}
+		if (!right)
+			painter->wrong++;
+	}
+	glDeleteProgram(program);
+	context_end(session, context);
+	reader_close(&reader);
+	return NULL;
+}
+
+/* Two threads, each with its own session, do not mix their pictures. */
+static void
+test_threads(
+	struct gpu_share *share)
+{
+	struct painter painters[2];
+	pthread_t threads[2];
+	unsigned index;
+
+	for (index = 0U; index < 2U; index++) {
+		memset(&painters[index], 0, sizeof(painters[index]));
+		painters[index].share = share;
+		painters[index].green = (int)index;
+		pthread_create(&threads[index], NULL, paint_on_thread, &painters[index]);
+	}
+	for (index = 0U; index < 2U; index++)
+		pthread_join(threads[index], NULL);
+	check(painters[0].wrong == 0U && painters[1].wrong == 0U, "two threads draw 50 pictures each in their own colours");
+}
+
+/* The presented picture: its rows from the top, premultiplied, and opaque without alpha. */
+static void
+test_picture(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	GLenum recorded;
+	int error;
+	int right;
+
+	/* The upper half of the canvas red, the lower green. */
+	attributes_all(&wanted);
+	error = context_new(share, &wanted, 64U, 64U, &session, &context);
+	if (error != 0) {
+		check(0, "a context for the picture");
+		return;
+	}
+	glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(0, 32, 64, 32);
+	glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	webgl_context_drawn(context);
+	error = webgl_context_present(context, &image);
+	right = 0;
+	if (error == 0) {
+		recorded = glGetError();
+		error = reader_picture(reader, image);
+		if (error == 0 && recorded == GL_NO_ERROR)
+			right = reader_is(reader, 5U, 0U, 255, 0, 0, 255) && reader_is(reader, 5U, 31U, 255, 0, 0, 255) &&
+				reader_is(reader, 5U, 32U, 0, 255, 0, 255) && reader_is(reader, 5U, 63U, 0, 255, 0, 255);
+		paint_shared_image_drop(image);
+	}
+	check(right, "the image's row 0 is the top of the canvas");
+	context_end(session, context);
+
+	/* Colours the page does not premultiply are premultiplied. */
+	wanted.premultiplied_alpha = 0;
+	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	if (error != 0) {
+		check(0, "a context without premultiplied alpha");
+		return;
+	}
+	glClearColor(1.0f, 0.0f, 0.0f, 0.5f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	webgl_context_drawn(context);
+	error = webgl_context_present(context, &image);
+	right = 0;
+	if (error == 0) {
+		error = reader_picture(reader, image);
+		if (error == 0)
+			right = reader_is(reader, 8U, 8U, 128, 0, 0, 128);
+		paint_shared_image_drop(image);
+	}
+	check(right, "(1, 0, 0, 0.5) not premultiplied is shown as (128, 0, 0, 128)");
+	context_end(session, context);
+
+	/* Without alpha the picture is opaque. */
+	wanted.alpha = 0;
+	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	if (error != 0) {
+		check(0, "a context without alpha for the picture");
+		return;
+	}
+	webgl_context_drawn(context);
+	error = webgl_context_present(context, &image);
+	right = 0;
+	if (error == 0) {
+		error = reader_picture(reader, image);
+		if (error == 0)
+			right = reader_is(reader, 8U, 8U, 0, 0, 0, 255);
+		paint_shared_image_drop(image);
+	}
+	check(right, "without alpha the picture is opaque");
+	context_end(session, context);
+}
+
+/* With antialiasing a slanted edge has colours in between. */
+static void
+test_antialias(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	static const GLfloat corners[] = { -1.0f, -1.0f, 1.0f, -0.7f, -1.0f, 0.9f };
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct webgl_attributes given;
+	struct paint_shared_image *image;
+	GLuint program;
+	GLint place;
+	GLenum recorded;
+	uint32_t index;
+	unsigned between;
+	uint8_t alpha;
+	int error;
+
+	attributes_all(&wanted);
+	wanted.antialias = 1;
+	error = context_new(share, &wanted, 64U, 64U, &session, &context);
+	if (error != 0) {
+		check(0, "a context with antialiasing");
+		return;
+	}
+	webgl_context_attributes(context, &given);
+	check(given.antialias == 1, "antialiasing is given");
+	program = fill_program();
+	glUseProgram(program);
+	place = glGetUniformLocation(program, "colour");
+	glUniform4f(place, 1.0f, 0.0f, 0.0f, 1.0f);
+	glVertexAttribPointer(0U, 2, GL_FLOAT, GL_FALSE, 0, corners);
+	glEnableVertexAttribArray(0U);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glDisableVertexAttribArray(0U);
+	webgl_context_drawn(context);
+	between = 0U;
+	error = webgl_context_present(context, &image);
+	if (error == 0) {
+		recorded = glGetError();
+		error = reader_picture(reader, image);
+		if (error == 0 && recorded == GL_NO_ERROR) {
+			for (index = 0U; index < 64U * 64U; index++) {
+				alpha = reader->map[index * 4U + 3U];
+				if (alpha > 16U && alpha < 240U)
+					between++;
+			}
+		}
+		paint_shared_image_drop(image);
+	}
+	check(between > 8U, "an antialiased edge has colours in between");
+	glDeleteProgram(program);
+	context_end(session, context);
+}
+
+/* Three images held: the fourth present waits and gives EAGAIN, keeps the drawing, and succeeds once one is let go. */
+static void
+test_waiting(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *images[3];
+	struct paint_shared_image *fourth;
+	struct paint_shared_image *freed;
+	struct timespec before;
+	struct timespec after;
+	GLuint program;
+	long waited;
+	unsigned index;
+	int error;
+	int right;
+
+	attributes_all(&wanted);
+	error = context_new(share, &wanted, 16U, 16U, &session, &context);
+	if (error != 0) {
+		check(0, "a context for the waiting");
+		return;
+	}
+	program = fill_program();
+	for (index = 0U; index < 3U; index++) {
+		error = frame(context, program, (float)index * 0.25f, 0.0f, 0.0f, 1.0f, &images[index]);
+		if (error != 0)
+			break;
+	}
+	check(index == 3U, "three pictures are held at once");
+	if (index != 3U) {
+		context_end(session, context);
+		return;
+	}
+	check(images[0] != images[1] && images[1] != images[2] && images[0] != images[2], "each in an image of its own");
+
+	/* The fourth finds none free. */
+	clock_gettime(CLOCK_MONOTONIC, &before);
+	error = frame(context, program, 0.0f, 0.0f, 1.0f, 1.0f, &fourth);
+	clock_gettime(CLOCK_MONOTONIC, &after);
+	waited = (long)(after.tv_sec - before.tv_sec) * 1000L + (after.tv_nsec - before.tv_nsec) / 1000000L;
+	check(error == EAGAIN && fourth == NULL, "the fourth present is EAGAIN");
+	check(waited >= 100L && waited < 5000L, "after about 100 ms");
+
+	/* One let go: the drawing that stayed is presented into it. */
+	freed = images[1];
+	paint_shared_image_drop(images[1]);
+	error = webgl_context_present(context, &fourth);
+	check(error == 0 && fourth == freed, "a present succeeds into the image let go");
+	right = 0;
+	if (error == 0) {
+		error = reader_picture(reader, fourth);
+		if (error == 0)
+			right = reader_is(reader, 8U, 8U, 0, 0, 255, 255);
+		paint_shared_image_drop(fourth);
+	}
+	check(right, "and it holds the fourth drawing");
+
+	/* The first two pictures were not written over. */
+	error = reader_picture(reader, images[2]);
+	right = 0;
+	if (error == 0)
+		right = reader_is(reader, 8U, 8U, 128, 0, 0, 255);
+	check(right, "a held picture is left as it was");
+	paint_shared_image_drop(images[0]);
+	paint_shared_image_drop(images[2]);
+	glDeleteProgram(program);
+	context_end(session, context);
+}
+
+/* A second present without a drawing gives nothing; an unpreserved buffer is cleared before its next use. */
+static void
+test_preserve(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	struct paint_shared_image *again;
+	unsigned char pixel[4];
+	GLuint program;
+	int preserve;
+	int error;
+	int read;
+	int right;
+	char name[96];
+
+	for (preserve = 0; preserve < 2; preserve++) {
+		attributes_all(&wanted);
+		wanted.preserve_drawing_buffer = preserve;
+		error = context_new(share, &wanted, 16U, 16U, &session, &context);
+		if (error != 0) {
+			check(0, "a context for the preserving");
+			continue;
+		}
+		program = fill_program();
+		error = frame(context, program, 1.0f, 0.0f, 0.0f, 1.0f, &image);
+		check(error == 0, "a first present");
+		if (error == 0)
+			paint_shared_image_drop(image);
+		error = webgl_context_present(context, &again);
+		check(error == EALREADY && again == NULL, "a present without a drawing is EALREADY");
+		error = webgl_context_begin(context);
+		right = 0;
+		read = 0;
+		if (error == 0)
+			read = pixel_read(8, 8, pixel);
+		if (read && preserve)
+			right = pixel_is(pixel, 255, 0, 0, 255);
+		if (read && !preserve)
+			right = pixel_is(pixel, 0, 0, 0, 0);
+		snprintf(name, sizeof(name), "with preserveDrawingBuffer %d the next frame starts as it should", preserve);
+		check(right, name);
+		glDeleteProgram(program);
+		context_end(session, context);
+	}
+}
+
+/* New sizes: the buffer starts cleared, and pictures of the old sizes stay readable. */
+static void
+test_resize(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	static const uint32_t sizes[3][2] = { { 300U, 150U }, { 64U, 64U }, { 300U, 150U } };
+	static const float colours[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *images[3];
+	struct paint_shared_image *cleared;
+	GLuint program;
+	GLenum recorded;
+	uint32_t width;
+	uint32_t height;
+	unsigned index;
+	unsigned made;
+	int error;
+	int right;
+
+	attributes_all(&wanted);
+	wanted.antialias = 1;
+	error = context_new(share, &wanted, 300U, 150U, &session, &context);
+	if (error != 0) {
+		check(0, "a context for the sizes");
+		return;
+	}
+	program = fill_program();
+	made = 0U;
+	for (index = 0U; index < 3U; index++) {
+		if (index != 0U) {
+			/* A drawing not yet submitted goes with the old buffer. */
+			fill_draw(program, 1.0f, 1.0f, 1.0f, 1.0f);
+			webgl_context_drawn(context);
+			error = webgl_context_resize(context, sizes[index][0], sizes[index][1]);
+			recorded = glGetError();
+			webgl_context_size(context, &width, &height);
+			check(error == 0 && recorded == GL_NO_ERROR && width == sizes[index][0] && height == sizes[index][1], "a new size is given");
+			webgl_context_drawn(context);
+			right = 0;
+			error = webgl_context_present(context, &cleared);
+			if (error == 0) {
+				error = reader_picture(reader, cleared);
+				if (error == 0)
+					right = reader_is(reader, 1U, 1U, 0, 0, 0, 0);
+				paint_shared_image_drop(cleared);
+			}
+			check(right, "and the new buffer is cleared");
+		}
+		error = frame(context, program, colours[index][0], colours[index][1], colours[index][2], 1.0f, &images[index]);
+		if (error != 0)
+			break;
+		made++;
+	}
+	check(made == 3U, "each size is presented");
+	for (index = 0U; index < made; index++) {
+		error = reader_picture(reader, images[index]);
+		right = 0;
+		if (error == 0 && images[index]->layout.width == sizes[index][0] && images[index]->layout.height == sizes[index][1])
+			right = reader_is(reader, sizes[index][0] - 1U, sizes[index][1] - 1U,
+				(int)(colours[index][0] * 255.0f), (int)(colours[index][1] * 255.0f), (int)(colours[index][2] * 255.0f), 255);
+		check(right, "a picture of an earlier size is still read");
+		paint_shared_image_drop(images[index]);
+	}
+	glDeleteProgram(program);
+	context_end(session, context);
+}
+
+/* The open descriptors of the process. */
+static unsigned
+count_descriptors(
+	void)
+{
+	DIR *directory;
+	struct dirent *entry;
+	unsigned count;
+
+	count = 0U;
+	directory = opendir("/proc/self/fd");
+	if (directory == NULL)
+		return 0U;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		count++;
+	}
+	closedir(directory);
+	return count;
+}
+
+/* Contexts made, shown and ended again and again leave no descriptor, whether the page drops its picture first or last. */
+static void
+test_cycles(
+	struct gpu_share *share)
+{
+	struct webgl_session *session;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	GLuint program;
+	unsigned before;
+	unsigned after;
+	unsigned round;
+	unsigned wrong;
+	int error;
+
+	error = webgl_session_open(share, "https://a.example", &session);
+	if (error != 0) {
+		check(0, "a session for the cycles");
+		return;
+	}
+	attributes_all(&wanted);
+	before = 0U;
+	wrong = 0U;
+	for (round = 0U; round < CYCLES + 4U; round++) {
+		/* The first rounds make what is made once. */
+		if (round == 4U)
+			before = count_descriptors();
+		error = webgl_context_create(session, 1U, &wanted, 16U, 16U, &context);
+		if (error != 0) {
+			wrong++;
+			continue;
+		}
+		error = webgl_context_begin(context);
+		program = 0U;
+		if (error == 0) {
+			program = fill_program();
+			error = frame(context, program, 1.0f, 0.0f, 0.0f, 1.0f, &image);
+		}
+		if (error != 0) {
+			wrong++;
+			webgl_context_destroy(context);
+			continue;
+		}
+		glDeleteProgram(program);
+		if ((round & 1U) == 0U) {
+			paint_shared_image_drop(image);
+			webgl_context_destroy(context);
+		} else {
+			webgl_context_destroy(context);
+			paint_shared_image_drop(image);
+		}
+	}
+	after = count_descriptors();
+	printf("descriptors: %u before, %u after\n", before, after);
+	check(wrong == 0U, "200 contexts are made, shown and ended");
+	check(before == after, "no descriptor is left open");
+	webgl_session_close(session);
+}
+
+/* A loss takes every context of the session; a session opened after all closed draws again. */
+static void
+test_lost(
+	struct gpu_share *share,
+	struct reader *reader)
+{
+	struct webgl_session *session;
+	struct webgl_session *again;
+	struct webgl_context *first;
+	struct webgl_context *second;
+	struct webgl_context *context;
+	struct webgl_attributes wanted;
+	struct paint_shared_image *image;
+	struct paint_shared_image *other;
+	GLuint program;
+	GLuint program_second;
+	int error;
+	int lost;
+	int right;
+
+	attributes_all(&wanted);
+	error = context_new(share, &wanted, 16U, 16U, &session, &first);
+	if (error != 0) {
+		check(0, "a context to lose");
+		return;
+	}
+	error = webgl_context_create(session, 1U, &wanted, 16U, 16U, &second);
+	if (error != 0) {
+		check(0, "a second context of the session");
+		context_end(session, first);
+		return;
+	}
+
+	/* Two contexts drawn in turn before either is presented; each makes its program while it is current. */
+	error = webgl_context_begin(second);
+	program_second = 0U;
+	if (error == 0) {
+		program_second = fill_program();
+		fill_draw(program_second, 0.0f, 1.0f, 0.0f, 1.0f);
+		webgl_context_drawn(second);
+	}
+	error = webgl_context_begin(first);
+	program = 0U;
+	if (error == 0) {
+		program = fill_program();
+		fill_draw(program, 1.0f, 0.0f, 0.0f, 1.0f);
+		webgl_context_drawn(first);
+	}
+	image = NULL;
+	other = NULL;
+	right = 0;
+	error = webgl_context_present(second, &other);
+	if (error == 0)
+		error = webgl_context_present(first, &image);
+	if (error == 0) {
+		error = reader_picture(reader, image);
+		if (error == 0)
+			right = reader_is(reader, 8U, 8U, 255, 0, 0, 255);
+		error = reader_picture(reader, other);
+		if (error == 0 && right)
+			right = reader_is(reader, 8U, 8U, 0, 255, 0, 255);
+	}
+	check(right, "two contexts of a session keep their own pictures");
+
+	/* Lost: every context of the session, and no call draws any more. */
+	webgl_context_lose(first);
+	lost = webgl_context_lost(first) && webgl_context_lost(second);
+	check(lost, "both contexts are lost");
+	error = webgl_context_begin(second);
+	check(error == EIO, "begin is EIO");
+	webgl_context_drawn(second);
+	paint_shared_image_drop(other);
+	error = webgl_context_present(second, &other);
+	check(error == EIO && other == NULL, "present is EIO");
+	error = webgl_context_resize(second, 8U, 8U);
+	check(error == EIO, "resize is EIO");
+	error = webgl_context_create(session, 1U, &wanted, 16U, 16U, &context);
+	check(error == EIO && context == NULL, "no context is made on a lost session");
+	webgl_context_destroy(first);
+	webgl_context_destroy(second);
+	webgl_session_close(session);
+	paint_shared_image_drop(image);
+
+	/* A new session draws. */
+	error = context_new(share, &wanted, 16U, 16U, &again, &context);
+	right = 0;
+	if (error == 0) {
+		program = fill_program();
+		error = frame(context, program, 0.0f, 0.0f, 1.0f, 1.0f, &image);
+		if (error == 0) {
+			error = reader_picture(reader, image);
+			if (error == 0)
+				right = reader_is(reader, 8U, 8U, 0, 0, 255, 255);
+			paint_shared_image_drop(image);
+		}
+		glDeleteProgram(program);
+		context_end(again, context);
+	}
+	check(right, "a session opened afterwards draws");
 }

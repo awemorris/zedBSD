@@ -546,4 +546,5 @@ LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
 LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/context.c \
 	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
-	$(LIBBROWSER_DIR)/webgl/state.c
+	$(LIBBROWSER_DIR)/webgl/state.c \
+	$(LIBBROWSER_DIR)/webgl/present.c

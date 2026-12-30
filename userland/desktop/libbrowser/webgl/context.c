@@ -60,6 +60,11 @@ webgl_context_create(
 	made->session = session;
 	made->version = version;
 	made->egl = EGL_NO_CONTEXT;
+	error = webgl_present_init(made);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
 	session->contexts++;
 
 	/* Its OpenGL ES context, made current. */
@@ -116,9 +121,14 @@ webgl_context_destroy(
 		if (error == 0)
 			current = 1;
 	}
-	if (current) {
-		webgl_drawbuffer_release(&context->drawbuffer);
+	if (current)
 		(void)webgl_session_flush(session);
+
+	/* The images first, so that no drop of the page's reaches them after, then the objects. */
+	webgl_present_drop(context, current);
+	if (current) {
+		webgl_present_release(context);
+		webgl_drawbuffer_release(&context->drawbuffer);
 	}
 
 	/* The OpenGL ES context, which frees what is left of it. */
@@ -126,6 +136,7 @@ webgl_context_destroy(
 		webgl_session_uncurrent(context);
 		(void)eglDestroyContext(session->display, context->egl);
 	}
+	webgl_present_finish(context);
 	free(context);
 
 	/* The session loses a context, and ends when nothing holds it. */
@@ -155,6 +166,48 @@ webgl_context_size(
 {
 	*width = context->drawbuffer.width;
 	*height = context->drawbuffer.height;
+}
+
+/*
+ * Gives the drawing buffer a new size, its contents cleared.  The images of
+ * the old size are let go; the page keeps the picture it shows.  Without
+ * memory the old buffer stays.
+ */
+int
+webgl_context_resize(
+	struct webgl_context *context,
+	uint32_t width,
+	uint32_t height)
+{
+	struct webgl_drawbuffer made;
+	int error;
+
+	/* A lost context makes no call of OpenGL ES. */
+	if (context->session->lost)
+		return EIO;
+
+	/* Current on this thread. */
+	error = webgl_session_current(context);
+	if (error != 0)
+		return error;
+
+	/* The new buffer before the old one goes. */
+	error = webgl_drawbuffer_make(context, width, height, &made);
+	if (error != 0) {
+		webgl_state_restore(context);
+		return error;
+	}
+
+	/* The old images and buffer go; nothing was drawn into the new one. */
+	webgl_present_drop(context, 1);
+	webgl_drawbuffer_release(&context->drawbuffer);
+	context->drawbuffer = made;
+	context->drawn = 0;
+	context->clear_due = 0;
+	webgl_state_restore(context);
+
+	/* Succeeded: the new size. */
+	return 0;
 }
 
 /*

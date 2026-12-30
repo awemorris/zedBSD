@@ -135,6 +135,24 @@ struct webgl_state {
 };
 
 /*
+ * One of the images a context's pictures are copied into, and the objects its
+ * context draws into it with.  A place with no shared image is not made yet.
+ */
+struct webgl_image {
+	/* The context whose lock guards busy, and the image as the page holds it. */
+	struct webgl_context *owner;
+	struct paint_shared_image *shared;
+
+	/* The imported memory, the texture of it and the framebuffer of that. */
+	GLuint memory;
+	GLuint texture;
+	GLuint framebuffer;
+
+	/* Whether the page holds it. */
+	int busy;
+};
+
+/*
  * One canvas's context: an OpenGL ES context of the session's display.
  */
 struct webgl_context {
@@ -156,6 +174,17 @@ struct webgl_context {
 	/* Whether something was drawn since the last picture, and whether the buffer is cleared before the next use. */
 	int drawn;
 	int clear_due;
+
+	/* The images the pictures are copied into; lock guards their busy marks, and freed is signalled when the page lets one go. */
+	struct webgl_image images[WEBGL_IMAGES];
+	pthread_mutex_t lock;
+	pthread_cond_t freed;
+
+	/* The copy's program, vertex array and buffer, made at the first picture. */
+	GLuint program;
+	GLuint vertex_array;
+	GLuint vertex_buffer;
+	GLint mode_location;
 };
 
 /* The session of a context (session.c): made current, released, its recording submitted, and the session freed when nothing holds it. */
@@ -169,6 +198,12 @@ int webgl_drawbuffer_make(struct webgl_context *context, uint32_t width, uint32_
 void webgl_drawbuffer_release(struct webgl_drawbuffer *drawbuffer);
 void webgl_drawbuffer_clear(const struct webgl_context *context, const struct webgl_drawbuffer *drawbuffer);
 void webgl_drawbuffer_resolve(const struct webgl_context *context);
+
+/* The images (present.c): their lock and condition made and ended, the images let go, and the copy's objects deleted. */
+int webgl_present_init(struct webgl_context *context);
+void webgl_present_finish(struct webgl_context *context);
+void webgl_present_drop(struct webgl_context *context, int current);
+void webgl_present_release(struct webgl_context *context);
 
 /* Reads away the errors OpenGL ES recorded; tells whether there was one (drawbuffer.c). */
 int webgl_gl_failed(void);
