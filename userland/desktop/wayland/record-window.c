@@ -13,18 +13,27 @@
  * the window's own size (its logical size at its display's scale, rounded
  * down to even pixels): the body without the title bar, shadow and rounded
  * corners, on a plain background for a see-through one, with its
- * sub-surfaces, its sheets and popups where they lie inside it, and the
- * cursor while the pointer is over it.  The frame's blit into the recorder's
- * grab then takes that image as it takes the desktop's picture.  A window
- * hidden, minimized or on another desktop is drawn the same way.
+ * sub-surfaces, its sheets (and theirs) and popups where they lie inside it,
+ * and the cursor while the pointer is over it.  The frame's blit into the
+ * recorder's grab then takes that image as it takes the desktop's picture.  A
+ * window hidden, minimized or on another desktop is drawn the same way.
+ *
+ * The pointer's place may tell what is typed with it (the keys of a dialog's
+ * keypad or of the on-screen keyboard), and none of those are in this
+ * picture.  So the cursor is taken only while the window has the pointer:
+ * not over the compositor's screens, menus and dialogs, nor while the
+ * pointer's place is one the log keeps quiet about (input-secret.c).  A drag
+ * of another client shows as the compositor's arrow alone, without its icon.
  */
 
 #include "record-window.h"
 
 #include "compose.h"
 #include "extras.h"
+#include "glass.h"
 #include "kwl.h"
 #include "menu.h"
+#include "notify-view.h"
 #include "popup.h"
 #include "record.h"
 #include "scale.h"
@@ -38,6 +47,24 @@
 /* The most popups and sheets one window's picture draws. */
 #define WINDOW_POPUPS	16U
 #define WINDOW_SHEETS	8U
+
+/* The most sheets hung one under another that lead to their window. */
+#define WINDOW_NESTED	8U
+
+/* The longest side of a window's picture: what the recorder takes (the GPU's largest image may be less). */
+#define WINDOW_SIDE_MOST	16384U
+
+/* The most levels of sub-surfaces the picture's mark follows (subsurface.c's own limit). */
+#define WINDOW_DEPTH	16U
+
+/* The mark's start and step (FNV-1a, 64 bits). */
+#define MARK_START	0xcbf29ce484222325ULL
+#define MARK_PRIME	0x00000100000001b3ULL
+
+/* What a window's picture takes of the pointer. */
+#define WINDOW_POINTER_NONE	0U	/* nothing: it is not the window's, or its place tells a secret */
+#define WINDOW_POINTER_CURSOR	1U	/* the cursor and a drag's icon, as the frame draws them */
+#define WINDOW_POINTER_ARROW	2U	/* the compositor's arrow alone, over another client's drag */
 
 /* The kept window and its picture. */
 static struct {
@@ -53,13 +80,19 @@ static struct {
 } record_window;
 
 static int window_selectable(const struct kwl_server *server, const struct kwl_object *surface);
+static struct kwl_object *window_sheet_root(struct kwl_object *surface);
 static struct kwl_object *window_plain_at(struct kwl_server *server, int32_t x, int32_t y);
 static void window_origin(struct kwl_server *server, struct kwl_object *surface, int32_t *x, int32_t *y);
 static unsigned window_scale(const struct kwl_server *server, struct kwl_object *window);
 static unsigned window_sheets(const struct kwl_server *server, const struct kwl_object *window, struct kwl_object **sheets);
 static unsigned window_popups(struct kwl_server *server, const struct kwl_object *window, struct kwl_object **popups);
 static void window_draw_surface(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, int32_t x, int32_t y);
+static int window_covered(struct kwl_server *server);
+static unsigned window_pointer(struct kwl_server *server, const struct kwl_object *window);
 static void window_draw_parts(struct kwl_server *server, struct kwl_list *command, struct kwl_object *window);
+static uint64_t mark_word(uint64_t mark, uint64_t word);
+static uint64_t mark_surface(uint64_t mark, const struct kwl_object *surface, int32_t x, int32_t y, unsigned depth);
+static uint64_t mark_pointer(struct kwl_server *server, uint64_t mark, const struct kwl_object *window, const VkRect2D *rect);
 static void window_pass(struct kwl_server *server, struct kwl_list *command, struct kwl_object *window, const VkRect2D *rect);
 static VkResult window_make_pass(struct kwl_compose *compose);
 static VkResult window_make_image(struct kwl_compose *compose, const VkExtent2D *extent);
@@ -91,7 +124,6 @@ kwl_record_window_at(
 {
 	struct kwl_object *popups[WINDOW_POPUPS];
 	struct kwl_object *found;
-	struct kwl_object *parent;
 	uint32_t width;
 	uint32_t height;
 	unsigned count;
@@ -128,10 +160,8 @@ kwl_record_window_at(
 	if (found == NULL)
 		return NULL;
 
-	/* A sheet is its parent's. */
-	parent = kwl_sheet_parent(found);
-	if (parent != NULL)
-		found = parent;
+	/* A sheet is its window's. */
+	found = window_sheet_root(found);
 	selectable = window_selectable(server, found);
 	if (!selectable)
 		return NULL;
@@ -145,22 +175,18 @@ int
 kwl_record_window_owns(
 	struct kwl_object *surface)
 {
-	struct kwl_object *parent;
-
 	/* Nothing is kept, or there is no surface. */
 	if (record_window.window == NULL || surface == NULL)
 		return 0;
 
-	/* Up from a sub-surface, then from a popup to its window, then from a sheet to its parent. */
+	/* Up from a sub-surface, then from a popup to its window, then from a sheet to its window. */
 	while (surface->sub_parent != NULL)
 		surface = surface->sub_parent;
 	if (surface->role != NULL && surface->role->top != NULL && surface->role->top->kind == KWL_POPUP)
 		surface = kwl_popup_root(surface);
 	if (surface == NULL)
 		return 0;
-	parent = kwl_sheet_parent(surface);
-	if (parent != NULL)
-		surface = parent;
+	surface = window_sheet_root(surface);
 
 	/* Succeeded: whether it is the kept one. */
 	return surface == record_window.window;
@@ -230,7 +256,11 @@ kwl_record_window_rect(
 	return 0;
 }
 
-/* Gives a window's picture's size: its body at its display's scale, rounded down to even pixels. */
+/*
+ * Gives a window's picture's size: its body at its display's scale, rounded
+ * down to even pixels.  Returns 0, ERANGE when a side is too small, E2BIG
+ * when one is more than the GPU or the recorder takes, or ENOENT.
+ */
 int
 kwl_record_window_ready(
 	struct kwl_server *server,
@@ -241,6 +271,7 @@ kwl_record_window_ready(
 	unsigned scale;
 	int32_t width;
 	int32_t height;
+	uint32_t most;
 	int error;
 
 	/* Its body now. */
@@ -256,6 +287,13 @@ kwl_record_window_ready(
 	extent->height = (uint32_t)height & ~1U;
 	if (extent->width < KWL_RECORD_WINDOW_LEAST || extent->height < KWL_RECORD_WINDOW_LEAST)
 		return ERANGE;
+
+	/* Nor more than an image or the recorder takes (a viewport may claim any size). */
+	most = WINDOW_SIDE_MOST;
+	if (server->gpu_device.max_dimension != 0U && server->gpu_device.max_dimension < most)
+		most = server->gpu_device.max_dimension;
+	if (extent->width > most || extent->height > most)
+		return E2BIG;
 
 	/* Succeeded: it can be recorded. */
 	return 0;
@@ -299,6 +337,66 @@ kwl_record_window_open(
 	record_window.extent = extent;
 	record_window.size = rect.extent;
 	return 0;
+}
+
+/*
+ * Gives a mark of what the window's picture would hold now: the surfaces
+ * drawn, their commits, places and sizes, and the pointer as far as the
+ * picture takes it.  It is never 0, and two looks give the same mark when the
+ * picture would be the same.
+ */
+uint64_t
+kwl_record_window_mark(
+	struct kwl_server *server)
+{
+	struct kwl_object *sheets[WINDOW_SHEETS];
+	struct kwl_object *popups[WINDOW_POPUPS];
+	struct kwl_object *window;
+	struct kwl_object *root;
+	VkRect2D rect;
+	uint64_t mark;
+	unsigned count;
+	unsigned index;
+	int32_t x;
+	int32_t y;
+	int32_t left;
+	int32_t top;
+	int error;
+
+	/* The ground's appearance, and the body's size and scale. */
+	mark = mark_word(MARK_START, server->dark);
+	window = record_window.window;
+	if (window == NULL)
+		return mark | 1U;
+	error = kwl_record_window_rect(server, window, &rect);
+	if (error != 0)
+		return mark | 1U;
+	mark = mark_word(mark, rect.extent.width);
+	mark = mark_word(mark, rect.extent.height);
+	mark = mark_word(mark, window_scale(server, window));
+
+	/* The window and its sheets, from the body's corner: where the window lies on the desktop is not in the picture. */
+	window_origin(server, window, &x, &y);
+	mark = mark_surface(mark, window, x - rect.offset.x, y - rect.offset.y, 0U);
+	count = window_sheets(server, window, sheets);
+	for (index = 0U; index < count; index++) {
+		window_origin(server, sheets[index], &x, &y);
+		mark = mark_surface(mark, sheets[index], x - rect.offset.x, y - rect.offset.y, 0U);
+	}
+
+	/* The popups. */
+	count = window_popups(server, window, popups);
+	for (index = 0U; index < count; index++) {
+		root = kwl_popup_offset(popups[index], &left, &top);
+		if (root == NULL)
+			continue;
+		window_origin(server, root, &x, &y);
+		mark = mark_surface(mark, popups[index], x + left - rect.offset.x, y + top - rect.offset.y, 0U);
+	}
+
+	/* Succeeded: with the pointer over them. */
+	mark = mark_pointer(server, mark, window, &rect);
+	return mark | 1U;
 }
 
 /* Records the drawing of the window's picture and gives its image. */
@@ -445,6 +543,26 @@ window_selectable(
 	return 1;
 }
 
+/* Gives the window a surface hangs under through its sheets: itself when it is no sheet. */
+static struct kwl_object *
+window_sheet_root(
+	struct kwl_object *surface)
+{
+	struct kwl_object *parent;
+	unsigned depth;
+
+	/* Up one parent at a time, no further than a client's loop of them could lead. */
+	for (depth = 0U; depth < WINDOW_NESTED; depth++) {
+		parent = kwl_sheet_parent(surface);
+		if (parent == NULL)
+			break;
+		surface = parent;
+	}
+
+	/* Succeeded: the window. */
+	return surface;
+}
+
 /* Finds the plain look's topmost window at a point: each at its place, as large as it is shown. */
 static struct kwl_object *
 window_plain_at(
@@ -528,11 +646,12 @@ window_sheets(
 	struct kwl_client *client;
 	struct kwl_object *surface;
 	struct kwl_object *parent;
+	struct kwl_object *root;
 	unsigned count;
 	unsigned index;
 	unsigned at;
 
-	/* Every mapped surface with an image whose sheet parent is the window. */
+	/* Every mapped surface with an image that hangs under the window as a sheet, or under one of its sheets. */
 	count = 0U;
 	for (client = server->clients; client != NULL; client = client->next) {
 		if (client->fatal)
@@ -541,7 +660,10 @@ window_sheets(
 			if (surface->kind != KWL_SURFACE || surface->dead || !surface->mapped || surface->current == NULL)
 				continue;
 			parent = kwl_sheet_parent(surface);
-			if (parent != window || count == WINDOW_SHEETS)
+			if (parent == NULL || count == WINDOW_SHEETS)
+				continue;
+			root = window_sheet_root(surface);
+			if (root != window)
 				continue;
 
 			/* In the order mapped. */
@@ -571,7 +693,6 @@ window_popups(
 	struct kwl_object *object;
 	struct kwl_object *surface;
 	struct kwl_object *root;
-	struct kwl_object *parent;
 	unsigned count;
 	unsigned index;
 	unsigned at;
@@ -591,13 +712,11 @@ window_popups(
 			if (image == NULL)
 				continue;
 
-			/* Its window, or a sheet's parent. */
+			/* Its window, or a sheet's. */
 			root = kwl_popup_root(surface);
 			if (root == NULL)
 				continue;
-			parent = kwl_sheet_parent(root);
-			if (parent != NULL)
-				root = parent;
+			root = window_sheet_root(root);
 			if (root != window || count == WINDOW_POPUPS)
 				continue;
 
@@ -635,6 +754,107 @@ window_draw_surface(
 	kwl_subsurface_draw(server, command, surface, (float)x, (float)y, 1.0f, 1.0f, 1U);
 }
 
+/*
+ * Tells whether a screen, menu or dialog of the compositor's has the pointer:
+ * App Home, Wiseview, the switchers, an open menu or panel, or a dialog that
+ * is not a system one (those keep the pointer's place secret, input-secret.c).
+ */
+static int
+window_covered(
+	struct kwl_server *server)
+{
+	float home;
+	int open;
+
+	/* App Home, opening, open or closing. */
+	home = kwl_home_progress(server);
+	if (home > 0.0f || server->home_to > 0.0f)
+		return 1;
+
+	/* Wiseview, the application switcher and the placement's menu. */
+	if (server->wiseview_gesture || server->wiseview > 0.0f || server->wiseview_moving)
+		return 1;
+	if (server->switcher.on || server->apps_bar.state == KWL_APPS_SHOWN)
+		return 1;
+	open = kwl_arrange_showing(server);
+	if (open)
+		return 1;
+
+	/* A menu of a title bar, or of the system bar's parts. */
+	open = kwl_menu_is_open();
+	if (open)
+		return 1;
+	open = kwl_network_is_open();
+	if (open)
+		return 1;
+	open = kwl_bluetooth_is_open();
+	if (open)
+		return 1;
+	open = kwl_cloud_is_open();
+	if (open)
+		return 1;
+	open = kwl_power_menu_is_open();
+	if (open)
+		return 1;
+	open = kwl_volume_is_open();
+	if (open)
+		return 1;
+	open = kwl_status_panel_is_open();
+	if (open)
+		return 1;
+	open = kwl_notify_log_showing();
+	if (open)
+		return 1;
+
+	/* The pairing's window and the power dialog. */
+	open = kwl_bluetooth_ask_showing();
+	if (open)
+		return 1;
+	open = kwl_power_dialog_showing(server);
+	if (open)
+		return 1;
+
+	/* Succeeded: nothing of the compositor's holds it. */
+	return 0;
+}
+
+/* Tells what the window's picture takes of the pointer now. */
+static unsigned
+window_pointer(
+	struct kwl_server *server,
+	const struct kwl_object *window)
+{
+	struct kwl_object *under;
+	int hidden;
+	int on_keys;
+	int covered;
+
+	/* Only while the pointer is over this window. */
+	under = kwl_record_window_at(server, server->pointer_x, server->pointer_y);
+	if (under != window)
+		return WINDOW_POINTER_NONE;
+
+	/* A place that tells what is typed: a secret's, or a key of the on-screen keyboard. */
+	hidden = kwl_pointer_hidden(server);
+	if (hidden)
+		return WINDOW_POINTER_NONE;
+	on_keys = kwl_keyboard_at(server->pointer_x, server->pointer_y);
+	if (on_keys)
+		return WINDOW_POINTER_NONE;
+
+	/* A screen, menu or dialog of the compositor's over the window. */
+	covered = window_covered(server);
+	if (covered)
+		return WINDOW_POINTER_NONE;
+
+	/* Another client's drag, whose icon is not this window's to show. */
+	if (server->dnd_active && (server->dnd_origin == NULL || server->dnd_origin->client != window->client))
+		return WINDOW_POINTER_ARROW;
+
+	/* Succeeded: the cursor. */
+	return WINDOW_POINTER_CURSOR;
+}
+
 /* Draws what the window's picture holds: the window, its sheets, its popups and the cursor over it. */
 static void
 window_draw_parts(
@@ -645,9 +865,9 @@ window_draw_parts(
 	struct kwl_object *sheets[WINDOW_SHEETS];
 	struct kwl_object *popups[WINDOW_POPUPS];
 	struct kwl_object *root;
-	struct kwl_object *under;
 	unsigned count;
 	unsigned index;
+	unsigned pointer;
 	int32_t x;
 	int32_t y;
 	int32_t left;
@@ -674,10 +894,12 @@ window_draw_parts(
 		window_draw_surface(server, command, popups[index], x + left, y + top);
 	}
 
-	/* The cursor only while the pointer is over this window. */
-	under = kwl_record_window_at(server, server->pointer_x, server->pointer_y);
-	if (under == window)
+	/* The pointer, as far as it is the window's. */
+	pointer = window_pointer(server, window);
+	if (pointer == WINDOW_POINTER_CURSOR)
 		kwl_compose_cursor(server, command);
+	if (pointer == WINDOW_POINTER_ARROW)
+		kwl_compose_arrow(server, command);
 }
 
 /*
@@ -712,9 +934,11 @@ window_pass(
 	int32_t view_y_saved;
 	uint32_t view_width_saved;
 	uint32_t view_height_saved;
+	float opacity_saved;
 
 	/* The state the pass changes. */
 	compose = server->compose;
+	opacity_saved = server->window_opacity;
 	counts = server->draw_counts;
 	section_saved = server->draw_section;
 	scissor_saved = compose->scissor_now;
@@ -780,6 +1004,9 @@ window_pass(
 	server->view_pixels_width = record_window.extent.width;
 	server->view_pixels_height = record_window.extent.height;
 	server->view_pixels_scale120 = window_scale(server, window);
+
+	/* The window's own parts, not thinned by the windows' opacity setting, which its body is not. */
+	server->window_opacity = 1.0f;
 	window_draw_parts(server, command, window);
 	kwl_batch_flush(server, command);
 	kwl_list_end_render_pass(command);
@@ -809,6 +1036,7 @@ window_pass(
 	server->view_y = view_y_saved;
 	server->view_width = view_width_saved;
 	server->view_height = view_height_saved;
+	server->window_opacity = opacity_saved;
 	compose->clip_count = clips_saved;
 	compose->scissor_now = scissor_saved;
 	compose->framebuffer_now = framebuffer_saved;
@@ -954,4 +1182,111 @@ window_make_image(
 	framebuffer.height = extent->height;
 	framebuffer.layers = 1U;
 	return vkCreateFramebuffer(compose->device, &framebuffer, NULL, &record_window.framebuffer);
+}
+
+/* Mixes one value into a mark. */
+static uint64_t
+mark_word(
+	uint64_t mark,
+	uint64_t word)
+{
+	unsigned index;
+
+	/* Byte by byte. */
+	for (index = 0U; index < 8U; index++) {
+		mark ^= (word >> (index * 8U)) & 0xffU;
+		mark *= MARK_PRIME;
+	}
+
+	/* Succeeded: the mark with it. */
+	return mark;
+}
+
+/* Mixes a surface drawn at a place, and its sub-surfaces at theirs, into a mark. */
+static uint64_t
+mark_surface(
+	uint64_t mark,
+	const struct kwl_object *surface,
+	int32_t x,
+	int32_t y,
+	unsigned depth)
+{
+	const struct kwl_object *child;
+	uint32_t width;
+	uint32_t height;
+
+	/* The surface, its latest commit, its place and size. */
+	kwl_surface_size(surface, &width, &height);
+	mark = mark_word(mark, (uint64_t)(uintptr_t)surface);
+	mark = mark_word(mark, surface->adoptions);
+	mark = mark_word(mark, (uint32_t)x);
+	mark = mark_word(mark, (uint32_t)y);
+	mark = mark_word(mark, width);
+	mark = mark_word(mark, height);
+	if (depth >= WINDOW_DEPTH)
+		return mark;
+
+	/* Its sub-surfaces in their order, each on its side. */
+	for (child = surface->sub_children; child != NULL; child = child->sub_next) {
+		if (child->dead || child->current == NULL)
+			continue;
+		mark = mark_word(mark, child->sub_above);
+		mark = mark_surface(mark, child, x + child->sub_x, y + child->sub_y, depth + 1U);
+	}
+
+	/* Succeeded: the mark with them. */
+	return mark;
+}
+
+/* Mixes what the picture takes of the pointer into a mark. */
+static uint64_t
+mark_pointer(
+	struct kwl_server *server,
+	uint64_t mark,
+	const struct kwl_object *window,
+	const VkRect2D *rect)
+{
+	const struct kwl_object *surface;
+	unsigned pointer;
+
+	/* Nothing of a pointer the picture does not take: its moves elsewhere change nothing. */
+	pointer = window_pointer(server, window);
+	mark = mark_word(mark, pointer);
+	if (pointer == WINDOW_POINTER_NONE)
+		return mark;
+
+	/* Its place on the window. */
+	mark = mark_word(mark, (uint32_t)(server->pointer_x - rect->offset.x));
+	mark = mark_word(mark, (uint32_t)(server->pointer_y - rect->offset.y));
+	mark = mark_word(mark, server->pointer_unmoved);
+	if (pointer == WINDOW_POINTER_ARROW)
+		return mark;
+
+	/* What the cursor looks like. */
+	mark = mark_word(mark, server->cursor_hidden);
+	mark = mark_word(mark, (uint64_t)(uintptr_t)server->cursor_client);
+	surface = server->cursor_surface;
+	mark = mark_word(mark, (uint64_t)(uintptr_t)surface);
+	if (surface != NULL)
+		mark = mark_word(mark, surface->adoptions);
+	mark = mark_word(mark, (uint32_t)server->cursor_hotspot_x);
+	mark = mark_word(mark, (uint32_t)server->cursor_hotspot_y);
+	mark = mark_word(mark, server->cursor_shape);
+	mark = mark_word(mark, server->frame_edges);
+
+	/* The window's own drag: its icon and what the drop would do. */
+	mark = mark_word(mark, server->dnd_active);
+	if (!server->dnd_active)
+		return mark;
+	mark = mark_word(mark, server->dnd_state);
+	surface = server->dnd_icon;
+	mark = mark_word(mark, (uint64_t)(uintptr_t)surface);
+	if (surface != NULL) {
+		mark = mark_word(mark, surface->adoptions);
+		mark = mark_word(mark, (uint32_t)surface->offset_x);
+		mark = mark_word(mark, (uint32_t)surface->offset_y);
+	}
+
+	/* Succeeded: the mark with the cursor. */
+	return mark;
 }

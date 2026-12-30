@@ -155,6 +155,8 @@ static unsigned window_opens;
 static unsigned window_closes;
 static unsigned window_draws;
 static int window_draw_fails;
+static uint64_t window_serial;
+static int window_still;
 static VkImage drawn_source;
 static VkImageLayout drawn_layout;
 
@@ -186,6 +188,7 @@ static void check_disk(void);
 static void check_file_words(void);
 static void check_area(void);
 static void check_window(void);
+static void check_window_still(void);
 static void recorder_ready_sized(uint32_t width, uint32_t height);
 static void send_status(uint64_t disk_free);
 static void end_told(int error, uint32_t flags, const char *path);
@@ -250,6 +253,7 @@ main(void)
 	check_file_words();
 	check_area();
 	check_window();
+	check_window_still();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -336,6 +340,7 @@ reset(void)
 	window_closes = 0U;
 	window_draws = 0U;
 	window_draw_fails = 0;
+	window_still = 0;
 	drawn_source = VK_NULL_HANDLE;
 	memset(&drawn_area, 0, sizeof(drawn_area));
 }
@@ -2705,6 +2710,117 @@ kwl_record_window_close(
 	window_closes++;
 }
 
+/* The window changes between two looks unless a test holds it still. */
+uint64_t
+kwl_record_window_mark(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	if (!window_still)
+		window_serial++;
+	return window_serial + 1U;
+}
+
+/*
+ * A window that does not change takes no new picture, however many frames are
+ * drawn for something else: their times would tell what drew them.
+ */
+static void
+check_window_still(void)
+{
+	struct kwl_record_choice choice;
+	struct kwl_object *window;
+	unsigned before;
+	unsigned sent;
+	unsigned index;
+
+	window = calloc(1U, sizeof(*window));
+	if (window == NULL) {
+		expect(0, "memory for the window");
+		return;
+	}
+	memset(&choice, 0, sizeof(choice));
+	choice.range = KWL_RECORD_WINDOW;
+	choice.window = window;
+
+	/* The first picture is taken of a window that never changes. */
+	reset();
+	window_still = 1;
+	(void)kwl_record_begin(server, &choice);
+	spawn_deliver(0);
+	tick();
+	recorder_ready_sized(400U, 300U);
+	tick();
+	clock_ms += 3000U;
+	tick();
+	expect(kwl_record_active(), "on");
+	before = draws;
+	kwl_record_draw_window(server, NULL);
+	expect(draws == before + 1U, "the first picture of a still window");
+	kwl_record_frame_done(server, compose->recorded, 0);
+	send_slot[0] = 0U;
+	send_time[0] = 7000000000000LL;
+	sends_waiting = 1U;
+	tick();
+
+	/* Frames drawn for something else take none, and none is owed. */
+	damaged = 0U;
+	sent = window_draws;
+	for (index = 0U; index < 3U; index++) {
+		(void)usleep(40000);
+		kwl_record_draw_window(server, NULL);
+		tick();
+	}
+	expect(draws == before + 1U && window_draws == sent, "no picture of a window that did not change");
+	expect(damaged == 0U, "none is owed");
+
+	/* The last picture is still sent again once a second. */
+	sent = resends;
+	clock_ms += 1100U;
+	tick();
+	expect(resends == sent + 1U, "the last picture again");
+
+	/* A change is taken. */
+	window_still = 0;
+	(void)usleep(40000);
+	kwl_record_draw_window(server, NULL);
+	window_still = 1;
+	expect(draws == before + 2U, "the change is taken");
+
+	/* One whose frame failed is taken again. */
+	kwl_record_frame_done(server, compose->recorded, 1);
+	(void)usleep(40000);
+	damaged = 0U;
+	tick();
+	expect(damaged == 1U, "a frame is asked for after one that failed");
+	kwl_record_draw_window(server, NULL);
+	expect(draws == before + 3U, "the picture of the failed frame is taken again");
+	kwl_record_frame_done(server, compose->recorded, 0);
+
+	/* A change too soon after a picture is owed and taken after the interval. */
+	window_still = 0;
+	kwl_record_draw_window(server, NULL);
+	window_still = 1;
+	expect(draws == before + 3U, "too soon");
+	(void)usleep(40000);
+	damaged = 0U;
+	tick();
+	expect(damaged == 1U, "it is asked for");
+	kwl_record_draw_window(server, NULL);
+	expect(draws == before + 4U, "then taken");
+	kwl_record_frame_done(server, compose->recorded, 0);
+
+	/* The key's stop of a still window stops at once. */
+	kwl_record_toggle(server, "test");
+	expect(!kwl_record_active(), "stopped at once");
+	tick();
+	recorder_done(0, "/home/someone/Videos/still.mp4");
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy(), "off");
+	free(window);
+}
+
 /* A recording of one window: its size, its own picture drawn and taken, what holds it, and the ends. */
 static void
 check_window(void)
@@ -2762,6 +2878,23 @@ check_window(void)
 	expect(kwl_record_begin(server, &choice) == ENODEV && spawns == 0U && !kwl_record_busy(), "too small a window");
 	expect(strcmp(told_body, "This window is too small to record.") == 0, "and it is told");
 	expect(window_kept == NULL, "nothing of it is left");
+
+	/* A window too large for the GPU or the recorder records nothing. */
+	reset();
+	window_ready_error = E2BIG;
+	expect(kwl_record_begin(server, &choice) == ENODEV && spawns == 0U && !kwl_record_busy(), "too large a window");
+	expect(strcmp(told_body, "This window is too large to record.") == 0, "and it is told");
+
+	/* A window closed while its start waits for the output says why nothing is recorded. */
+	reset();
+	server->scanout = (struct kwl_game_chain *)other;
+	compose->output_open = 0U;
+	expect(kwl_record_begin(server, &choice) == 0 && kwl_record_busy() && spawns == 0U, "the start waits");
+	kwl_record_stop(server, KWL_RECORD_CLOSED);
+	expect(!kwl_record_busy() && strcmp(told_title, "Recording not started") == 0 &&
+	    strcmp(told_body, "The window was closed.") == 0, "a window closed while waited for is told");
+	server->scanout = NULL;
+	compose->output_open = 1U;
 
 	/* The START has the window's picture's size; the frame's copy takes its picture, not the desktop's. */
 	reset();
