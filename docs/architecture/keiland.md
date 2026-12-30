@@ -1706,6 +1706,14 @@ A view has at most 64 workers at once. A worker's heap has a limit of its own
 (512 MiB). `BROWSER_WORKER_LOG=1` says on standard error when each worker
 starts and ends.
 
+The workers of a page that is put away for Back and Forward are put away with
+it when all of them rest (their scripts have run, and they wait for no request,
+no script and no stream of events) and there are at most 16: they stand still,
+with their timers, their clocks and the messages sent to them, until the page
+is shown again, and they do not count among the 64. A page whose workers are
+busy, or more than that, is not put away: it unloads, its workers end with it
+and it is loaded again when gone back to.
+
 The root script of a module worker (`type: 'module'`) is fetched by its owner,
 as a classic one's is, and what it imports by the worker's own thread, through
 the module graph of its page (`page_run_worker_module` in `page/module.c`,
