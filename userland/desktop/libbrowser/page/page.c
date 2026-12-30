@@ -8518,7 +8518,7 @@ page_animation_elapsed(
 }
 
 /*
- * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
+ * Sets an element's animation a script gave it (state 1 running at rate, 2 held at current) from the block of an @keyframes rule, or ends it
  * (state 0).  A frame's document keeps them in its window's table; an element of any other document has none; one of its
  * document out of its tree keeps it (it shows when it comes back).  0 or ENOMEM.
  */
@@ -8532,6 +8532,7 @@ page_script_animation(
 	const struct css_animation *timing,
 	const char *easing,
 	double current,
+	double rate,
 	int state)
 {
 	static const char head[] = "@keyframes a{";
@@ -8597,7 +8598,7 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
-	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, state == 1);
+	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, rate, state == 1);
 	if (error != 0)
 		return error;
 
