@@ -1,0 +1,62 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The parts of calendarsync, the daemon that keeps the calendars of online
+ * accounts in each account's table: one row of struct cs_service per service
+ * it speaks to, the rounds of an account's thread, and the table's list of
+ * calendars.
+ */
+
+#ifndef CALENDARSYNC_H
+#define CALENDARSYNC_H
+
+#include "userland/desktop/calendar/core/record.h"
+#include "userland/desktop/libonline/daemon.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Calendars of an account at its service, in the service's order. */
+struct cs_found {
+	struct ce_calendar *calendars;
+	size_t count;
+};
+
+/* What one round of one calendar needs.  seen is the service's own, NULL at the start. */
+struct cs_stream {
+	struct ol_worker *worker;
+	const char *base;
+	const struct ce_calendar *calendar;
+	int64_t now;		/* seconds */
+	void *seen;
+};
+
+/* One service: a row of the table. */
+struct cs_service {
+	unsigned service;		/* KL_ONLINE_SERVICE_* */
+	int writes;			/* 0: its calendars are only looked at */
+	void (*calendars)(struct ol_worker *worker, const char *base, struct cs_found *found, struct ol_outcome *outcome);	/* found is empty unless OL_DONE */
+	ol_page_fn *page;		/* its context is a struct cs_stream; NULL: no events yet */
+	void (*page_end)(struct cs_stream *stream);
+	int (*scope)(const struct ce_calendar *calendar, int64_t now, char *text, size_t room, char from[9], char to[9]);
+	int64_t poll_ms;		/* how often a calendar without changes to ask for is read whole */
+};
+
+const struct cs_service *cs_service_of(unsigned service);	/* NULL: not served */
+const struct ol_service *cs_services(size_t *count);		/* the addresses, or a test's */
+
+int cs_begin(struct ol_worker *worker);
+void cs_round(struct ol_worker *worker, unsigned why, struct ol_outcome *outcome);
+void cs_end(struct ol_worker *worker);
+
+/* Makes the table's calendars those found, at the pace the text above calendars.c tells. */
+int cs_calendars_put(struct ol_db *db, const struct cs_found *found, int writes, int64_t now);	/* errno */
+int cs_calendars_read(struct ol_db *db, struct ce_calendar **calendars, size_t *count);		/* in their order */
+void cs_calendars_free(struct ce_calendar *calendars, size_t count);
+
+#endif

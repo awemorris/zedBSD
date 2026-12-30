@@ -2181,6 +2181,8 @@ int page_url_trustworthy(const struct net_url *url);
 int page_http_date(const char *text, size_t length, int64_t *seconds);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
 int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
+/* The same for the response of a worker's script: its Content-Security-Policies and its Referrer-Policy. */
+int page_policy_install_worker(struct bind_window *window, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
 void page_sandbox_add(struct page *page, unsigned flags);
 

@@ -3832,6 +3832,7 @@ svg_text_font(
 	computed = style->css;
 	if (computed == NULL)
 		return;
+	font->slant = computed->font_italic;
 	count = text_family_count(run->text);
 	if (count == 0)
 		return;

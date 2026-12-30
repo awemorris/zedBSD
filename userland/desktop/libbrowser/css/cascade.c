@@ -1462,7 +1462,7 @@ struct cascade_svg_hint {
 #define CASCADE_SVG_HINT(name, numbers) { name, sizeof(name) - 1U, numbers }
 static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
-	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
+	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-style", 0), CASCADE_SVG_HINT("font-family", 0),
 	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("stroke-dashoffset", 0), CASCADE_SVG_HINT("stroke-dasharray", 0),
@@ -8105,6 +8105,7 @@ cascade_compute(
 	int any_held;
 	int reverts;
 	int inside;
+	int input_type;
 	int decorates;
 	int key;
 	const struct css_declaration *font_size;
@@ -8695,9 +8696,10 @@ cascade_compute(
 		mark = now;
 	}
 
-	/* A progress bar or a meter keeps the theme's look unless the page turns it off, or gives it a background or a border. */
+	/* A progress bar, a meter, a button, a field or a select keeps the theme's look unless the page turns it off, or gives it a background or a border. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
-	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
+	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER || element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_INPUT ||
+	    element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_TEXTAREA)) {
 		/* Takes the theme's look away from one whose appearance is none. */
 		style->native_look = 0;
 		if (style->appearance != CSS_APPEARANCE_NONE)
@@ -8707,6 +8709,13 @@ cascade_compute(
 		if (style->native_look) {
 			decorates = cascade_author_decorates(style, matches, list.count);
 			if (decorates)
+				style->native_look = 0;
+		}
+
+		/* A file input and an image button have no frame to draw. */
+		if (style->native_look && element->tag == DOM_TAG_INPUT) {
+			input_type = dom_input_type(element);
+			if (input_type == DOM_INPUT_FILE || input_type == DOM_INPUT_IMAGE)
 				style->native_look = 0;
 		}
 	}
