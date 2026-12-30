@@ -46,7 +46,7 @@ sh "$ROOT/tests/accountd-fake.sh" "$RUN/fake-bin" > "$RUN/fake-build.log"
 # shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS -DTEST_MODE_FAKE -Wl,--wrap=read,--wrap=unlink,--wrap=fsync \
 	"$ROOT/tests/mailer-secret-host-test.c" \
-	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
+	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" \
 	-o "$RUN/fake/test"
 
 for scenario in \
@@ -80,7 +80,7 @@ done
 # shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS -DTEST_MODE_DAEMON -pthread \
 	"$ROOT/tests/mailer-secret-host-test.c" \
-	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
+	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" \
 	"$KEILAND/online-account/secret.c" "$RUN/d/connection.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/online-account.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$RUN/d/platform-posix.o" \
@@ -137,7 +137,8 @@ fi
 # shellcheck disable=SC2086
 "$CC" $ASAN_FLAGS $MAIN_EXTRA_FLAGS -DTEST_MODE_MAIN -I"$MAILER" \
 	"$ROOT/tests/mailer-secret-host-test.c" \
-	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" \
+	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" \
+	"$ROOT/tests/mailer-feed-absent.c" "$ROOT/userland/desktop/libonline/words.c" \
 	-o "$RUN/main/test"
 
 for scenario in \
