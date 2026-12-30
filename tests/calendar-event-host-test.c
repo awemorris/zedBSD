@@ -1081,6 +1081,44 @@ test_follow(void)
 	ce_event_free(turn);
 }
 
+/* The scheme of a person's address is dropped in any case, and one person listed twice is one. */
+static void
+test_people(void)
+{
+	static const char text[] =
+	    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:people\r\nDTSTART:20260105T100000Z\r\n"
+	    "ORGANIZER:Mailto:boss@example.com\r\n"
+	    "ATTENDEE;PARTSTAT=ACCEPTED:mailto:boss@example.com\r\n"
+	    "ATTENDEE:MAILTO:one@example.com\r\n"
+	    "ATTENDEE:MailTo:two@example.com\r\n"
+	    "END:VEVENT\r\nEND:VCALENDAR\r\n";
+	const struct ce_event *event;
+	struct ce_group **groups;
+	struct ce_ics *ics;
+	int same;
+
+	/* The event of the file. */
+	current_case = "people";
+	ics = test_ics(text);
+	groups = test_groups(ics, 1U);
+	event = groups[0]->master;
+
+	/* Three people, each address without its scheme. */
+	CHECK(event->person_count == 3U);
+	if (event->person_count == 3U) {
+		same = strcmp(event->people[0].mail, "boss@example.com");
+		CHECK(same == 0);
+		same = strcmp(event->people[1].mail, "one@example.com");
+		CHECK(same == 0);
+		same = strcmp(event->people[2].mail, "two@example.com");
+		CHECK(same == 0);
+	}
+
+	/* The file and its groups go. */
+	ce_groups_free(groups, 1U);
+	ce_ics_free(ics);
+}
+
 int
 main(void)
 {
@@ -1090,6 +1128,7 @@ main(void)
 	test_turns();
 	test_follow();
 	test_table();
+	test_people();
 	printf("table: %u rows\n", rows);
 
 	if (failures != 0) {
