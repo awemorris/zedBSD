@@ -1834,7 +1834,7 @@ ml_sent_news(
 	if (news->error == EALREADY && news->earlier == ML_EARLIER_WAITS)
 		words = "An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.";
 	if (news->error == EALREADY && news->earlier == ML_EARLIER_SENT)
-		words = "An earlier version of this message was already sent.";
+		words = "An earlier version of this message was already sent. Send again to send this one too.";
 	ml_view_notice(&mailer->view, words, now);
 	ml_log("SEND failed error=%d", news->error);
 }

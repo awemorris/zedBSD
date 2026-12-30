@@ -1295,13 +1295,14 @@ window_put_unknown_sent(
 	writing_end(&account);
 }
 
-/* The earlier version already sent: an edited writing is told so and kept. */
+/* The earlier version already sent: an edited writing is told so and kept, and sent once when Send is pressed again. */
 static void
 window_put_unknown_sent_changed(
 	void)
 {
 	struct test_account account;
 	struct resident resident;
+	size_t all;
 
 	window_writing(&account, &resident, "x7");
 	put_fault = PUT_PLACED;
@@ -1311,11 +1312,22 @@ window_put_unknown_sent_changed(
 	resident_settle(&resident);
 	window_field("Subject", " edited");
 	window_action(ML_ACTION_SEND);
-	CHECK(window_has("An earlier version of this message was already sent."));
+	CHECK(window_has("An earlier version of this message was already sent. Send again to send this one too."));
 	CHECK(window_has("Attach..."));
 	CHECK(incoming_count(&account) == 0U);
 	resident_settle(&resident);
 	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan") == 0);
+
+	/* Told so, the user sends it too. */
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	CHECK(window_has("The message is being sent."));
+	CHECK(incoming_count(&account) == 1U);
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 2U && strcmp(resident.subjects[1], "ok plan edited") == 0);
+	window_for(1500);
+	(void)drafts_about(&account, "ok plan edited", &all);
+	CHECK(all == 0U);
 	writing_end(&account);
 }
 

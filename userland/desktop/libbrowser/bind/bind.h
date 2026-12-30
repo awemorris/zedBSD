@@ -212,6 +212,8 @@ struct bind_box {
 	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
 	int no_generated_box;
+	/* Whether the box is in content that is skipped (content-visibility, a closed details): it was measured in a layout with that content made. */
+	int skipped;
 	/* A box out of the flow's used insets (top, right, bottom, left) from its containing block, when inset_known. */
 	int inset_known;
 	double inset[4];

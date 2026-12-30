@@ -1700,6 +1700,57 @@ computed_shown(
 	return 0;
 }
 
+/* skipsContent(element): whether content-visibility skips the content of an element now (the prelude's innerText asks). */
+int
+bind_skips_content(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct dom_node *node;
+	struct css_style *style;
+	int kind;
+	int skips;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element's content is skipped. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	window = node->document->view != NULL ? node->document->view : bind_window_of(realm);
+
+	/* Its style, on the heap: it is large. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = computed_cascaded_style(window, element, style);
+	if (error != 0) {
+		free(style);
+		return error == ENOENT ? 0 : error;
+	}
+
+	/* A box of its kind, as the page judged it. */
+	skips = 0;
+	if (style->content_visibility != 0) {
+		computed_blockify(window, element, style, 0);
+		kind = style->display == CSS_DISPLAY_INLINE ? LAYOUT_INLINE : LAYOUT_BLOCK;
+		skips = layout_skips_content(element, kind, style, 0);
+	}
+	free(style);
+
+	/* Succeeded: the answer. */
+	*result = vm_value_boolean(skips);
+	return 0;
+}
+
 /* Element's checkVisibility(options). */
 int
 bind_check_visibility(
