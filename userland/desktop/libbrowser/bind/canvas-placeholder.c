@@ -22,10 +22,16 @@
  * The page shows a second bitmap of the picture, whose natural size the
  * layout takes; its record stays at one address while the placeholder lives,
  * which the layout keeps.
+ *
+ * For an OffscreenCanvas in another agent (a Worker), a delivery calls the
+ * message prelude's hook, which sends the picture over the port the canvas
+ * came with and answers whether it could; one busy is noted again when the
+ * page has taken the last picture.
  */
 
 #include "bind/canvas-placeholder.h"
 
+#include "bind/bind.h"
 #include "js/builtin.h"
 
 #include <errno.h>
@@ -68,6 +74,7 @@ static size_t canvas_placeholder_external(const struct vm_native *native);
 static void canvas_placeholder_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
 static int canvas_placeholder_deliver_one(struct vm_realm *realm, struct canvas_offscreen *offscreen);
+static int canvas_placeholder_send(struct vm_realm *realm, struct canvas_offscreen *offscreen);
 static int canvas_placeholder_attribute(struct vm_realm *realm, struct dom_element *element, const char *name, int size);
 static void canvas_placeholder_empty(struct vm_heap *heap, struct canvas_placeholder *placeholder);
 
@@ -291,8 +298,8 @@ bind_canvas_placeholder_note(
 	struct bind_window *window;
 	int status;
 
-	/* Only a canvas with a placeholder and a context has a picture to deliver. */
-	if (offscreen->placeholder == NULL || offscreen->context == NULL)
+	/* Only a canvas with a placeholder, here or away, and a context has a picture to deliver. */
+	if ((offscreen->placeholder == NULL && !offscreen->away) || offscreen->context == NULL)
 		return;
 	offscreen->fresh = 1;
 	if (offscreen->noted)
@@ -371,9 +378,17 @@ canvas_placeholder_deliver_one(
 	int status;
 
 	/* A canvas whose picture was taken, or that was transferred, keeps what it shows. */
-	if (!offscreen->fresh || offscreen->placeholder == NULL || offscreen->context == NULL || offscreen->detached)
+	if (!offscreen->fresh || (offscreen->placeholder == NULL && !offscreen->away) || offscreen->context == NULL || offscreen->detached)
 		return 0;
 	offscreen->fresh = 0;
+
+	/* One away is sent by the message prelude. */
+	if (offscreen->away) {
+		status = canvas_placeholder_send(realm, offscreen);
+		if (status != 0)
+			return status;
+		return 0;
+	}
 
 	/* The picture, none when it is transparent, and the canvas's size with it. */
 	status = bind_canvas_offscreen_snapshot(realm, offscreen, &picture, &width, &height, &origin_clean);
@@ -388,6 +403,329 @@ canvas_placeholder_deliver_one(
 		return status;
 
 	/* Succeeded: the canvas has it. */
+	return 0;
+}
+
+/*
+ * Calls the message prelude's hook for an OffscreenCanvas whose placeholder is
+ * away; one the hook did not send stays to be sent.  An exception of the hook
+ * is reported like a callback's.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+static int
+canvas_placeholder_send(
+	struct vm_realm *realm,
+	struct canvas_offscreen *offscreen)
+{
+	struct bind_window *window;
+	vm_value object;
+	vm_value sent;
+	size_t mark;
+	int status;
+
+	/* No hook, no way to send. */
+	window = bind_window_of(realm);
+	if (window->canvas_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &sent);
+	object = vm_value_cell(offscreen->object);
+	vm_pin_argument(realm->heap, &object);
+
+	/* The hook, with the canvas. */
+	status = vm_call(realm, vm_value_cell(window->canvas_hook), VM_VALUE_UNDEFINED, &object, 1, &sent);
+	status = bind_callback_status(window, status, "a canvas picture");
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* One busy is sent once the page answers. */
+	if (sent == VM_VALUE_FALSE)
+		offscreen->fresh = 1;
+
+	/* Succeeded: sent, or kept. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* canvasPlaced(offscreen): 0 for one with no placeholder, 1 for one of this heap, 2 for one away. */
+int
+bind_canvas_placed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_offscreen *offscreen;
+	int kind;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The canvas's kind. */
+	kind = 0;
+	offscreen = bind_canvas_offscreen_of(js_argument(args, count, 0));
+	if (offscreen != NULL && offscreen->placeholder != NULL)
+		kind = 1;
+	if (offscreen != NULL && offscreen->away)
+		kind = 2;
+
+	/* Succeeded: the kind. */
+	*result = vm_value_int32(kind);
+	return 0;
+}
+
+/* canvasElement(offscreen): the canvas element of its placeholder in this heap, or null. */
+int
+bind_canvas_element(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_offscreen *offscreen;
+	struct canvas_placeholder *placeholder;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The placeholder's element. */
+	*result = VM_VALUE_NULL;
+	offscreen = bind_canvas_offscreen_of(js_argument(args, count, 0));
+	if (offscreen == NULL || offscreen->placeholder == NULL)
+		return 0;
+	placeholder = (struct canvas_placeholder *)offscreen->placeholder;
+	status = bind_wrap(bind_window_of(realm), &placeholder->element->node, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the element. */
+	return 0;
+}
+
+/* canvasAway(offscreen): its placeholder is in another agent. */
+int
+bind_canvas_away(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_offscreen *offscreen;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Its pictures go over a port from now on. */
+	*result = VM_VALUE_UNDEFINED;
+	offscreen = bind_canvas_offscreen_of(js_argument(args, count, 0));
+	if (offscreen == NULL)
+		return 0;
+	offscreen->away = 1;
+	offscreen->placeholder = NULL;
+
+	/* Succeeded: it is away. */
+	return 0;
+}
+
+/* canvasPicture(offscreen): [width, height, the picture as an ImageBitmap or null, whether it may be read]. */
+int
+bind_canvas_away_picture(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_offscreen *offscreen;
+	struct img_bitmap taken;
+	vm_value items[4];
+	size_t mark;
+	int width;
+	int height;
+	int origin_clean;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A canvas with a context has a picture. */
+	*result = VM_VALUE_NULL;
+	offscreen = bind_canvas_offscreen_of(js_argument(args, count, 0));
+	if (offscreen == NULL || offscreen->context == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	items[0] = VM_VALUE_UNDEFINED;
+	items[1] = VM_VALUE_UNDEFINED;
+	items[2] = VM_VALUE_NULL;
+	items[3] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, items, 4U);
+
+	/* The picture held once more, as an ImageBitmap of the page's own origin, its taint told apart. */
+	status = bind_canvas_offscreen_snapshot(realm, offscreen, &taken, &width, &height, &origin_clean);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (taken.pixels != NULL) {
+		status = bind_image_bitmap_make(realm, &taken, 1, &items[2]);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+	items[0] = vm_value_int32(width);
+	items[1] = vm_value_int32(height);
+	items[3] = origin_clean ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+
+	/* Succeeded: the list of them. */
+	status = js_builtin_array(realm, items, 4U, result);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* canvasPut(canvas, bitmap or null, width, height, clean): a picture from another agent goes to a placeholder. */
+int
+bind_canvas_put(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_image_bitmap *image;
+	struct canvas_placeholder *placeholder;
+	struct dom_element *element;
+	struct dom_node *node;
+	struct img_bitmap picture;
+	double width;
+	double height;
+	int clean;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The canvas and its placeholder. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	if (element->canvas_context == NULL)
+		return 0;
+	placeholder = bind_canvas_placeholder_of(element->canvas_context);
+	if (placeholder == NULL)
+		return 0;
+
+	/* The size. */
+	status = vm_to_number(realm, js_argument(args, count, 2), &width);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, js_argument(args, count, 3), &height);
+	if (status != 0)
+		return status;
+	if (!(width >= 0.0 && width <= 2147483647.0 && height >= 0.0 && height <= 2147483647.0))
+		return 0;
+	clean = vm_to_boolean(js_argument(args, count, 4));
+
+	/* A transparent one. */
+	image = bind_image_bitmap_of(js_argument(args, count, 1));
+	if (image == NULL || image->detached) {
+		status = bind_canvas_placeholder_put(realm, placeholder, NULL, (int)width, (int)height, clean);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* The picture held once more, which the placeholder takes. */
+	status = bind_image_bitmap_picture(realm, image, &picture);
+	if (status != 0)
+		return status;
+	status = bind_canvas_placeholder_put(realm, placeholder, &picture, (int)width, (int)height, clean);
+	img_bitmap_release(&picture);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the canvas shows it. */
+	return 0;
+}
+
+/* canvasNote(offscreen): notes it again, after a delivery that was busy. */
+int
+bind_canvas_note(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_offscreen *offscreen;
+	int fresh;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only one still to be sent. */
+	*result = VM_VALUE_UNDEFINED;
+	offscreen = bind_canvas_offscreen_of(js_argument(args, count, 0));
+	if (offscreen == NULL || !offscreen->fresh)
+		return 0;
+	fresh = offscreen->fresh;
+	bind_canvas_placeholder_note(realm, offscreen);
+	offscreen->fresh = fresh;
+
+	/* Succeeded: the next update sends it. */
+	return 0;
+}
+
+/* setCanvasHook(f): the function a delivery calls for an OffscreenCanvas whose placeholder is away. */
+int
+bind_canvas_set_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A function. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setCanvasHook: parameter 1 is not a function.");
+
+	/* The window keeps it (and marks it). */
+	window = bind_window_of(realm);
+	window->canvas_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* canvasTake(to, from): the placeholder of one of this heap goes to the one that is read from its message. */
+int
+bind_canvas_take(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_offscreen *to;
+	struct canvas_offscreen *from;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Both, and a placeholder to move. */
+	*result = VM_VALUE_UNDEFINED;
+	to = bind_canvas_offscreen_of(js_argument(args, count, 0));
+	from = bind_canvas_offscreen_of(js_argument(args, count, 1));
+	if (to == NULL || from == NULL || from->placeholder == NULL)
+		return 0;
+	to->placeholder = from->placeholder;
+	vm_heap_barrier(realm->heap, &to->cell, to->placeholder);
+	from->placeholder = NULL;
+
+	/* Succeeded: the new one has it. */
 	return 0;
 }
 

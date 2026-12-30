@@ -972,6 +972,8 @@ struct bind_window {
 	int video_frames;
 	/* The head of the OffscreenCanvases whose pictures wait for the next rendering update (canvas-placeholder.c). */
 	struct vm_cell *canvas_noted;
+	/* The message prelude's function that sends the picture of one whose canvas is in another agent (NULL until set). */
+	struct vm_cell *canvas_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
@@ -1725,6 +1727,8 @@ void bind_worker_error(struct bind_window *window, const struct wb_buffer *messa
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_canvas_carry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_canvas_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_run_inline_script_at(struct bind_window *window, struct dom_element *script, uint32_t line, uint32_t column);

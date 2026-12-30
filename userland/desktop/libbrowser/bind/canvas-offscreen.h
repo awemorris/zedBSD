@@ -43,6 +43,8 @@ struct canvas_offscreen {
 	int detached;
 	/* The placeholder its picture goes to (transferControlToOffscreen), or NULL. */
 	struct vm_cell *placeholder;
+	/* Set when the placeholder is in another agent: its picture goes over a message port (prelude/messaging.js). */
+	int away;
 	/* Set while it is in its window's list to deliver, and since its picture was drawn after the last delivery or taking. */
 	int noted;
 	int fresh;
