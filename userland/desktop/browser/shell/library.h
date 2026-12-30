@@ -26,6 +26,9 @@
 /* The visits and titles waiting beyond which new ones are dropped (the disk has stopped). */
 #define SHELL_LIBRARY_QUEUE_MOST	1024U
 
+/* The bit of the numbers the library's window asks changes with, which no browser window's number has. */
+#define SHELL_LIBRARY_TICKET		0x80000000U
+
 /* What the library's thread finished. */
 enum shell_library_answer_kind {
 	SHELL_LIBRARY_HISTORY,		/* a load: list is the taker's */
@@ -81,6 +84,16 @@ int shell_library_bookmarks(struct shell_library *library);
  * an errno.
  */
 int shell_library_change(struct shell_library *library, const struct bookmark_change *change, uint32_t ticket);
+
+/*
+ * Gives a number for a library's window to ask its changes with, another at
+ * each call, so that an answer to a window now closed is not taken for a new
+ * one's; 0 with no library.  Called on the window's thread.
+ */
+uint32_t shell_library_ticket(struct shell_library *library);
+
+/* Tells whether an answer is of a change asked with ticket. */
+int shell_library_answers(const struct shell_library_answer *answer, uint32_t ticket);
 
 /* Takes the oldest answer: 1 with *answer, 0 when none waits. */
 int shell_library_take(struct shell_library *library, struct shell_library_answer *answer);

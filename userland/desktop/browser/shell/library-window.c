@@ -58,6 +58,7 @@ struct shell_library_window {
 	struct shell_library *library;
 	int view_made;
 	int answered;			/* A load has answered. */
+	uint32_t ticket;		/* The number its changes of the bookmarks are asked with. */
 	int64_t loaded_ms;		/* When the last load was asked. */
 	uint32_t *pixels;
 	uint32_t width;
@@ -118,6 +119,7 @@ shell_library_window_open(
 	if (w == NULL)
 		return ENOMEM;
 	w->library = library;
+	w->ticket = shell_library_ticket(library);
 
 	/* The view, the text it is written with and the widgets' input. */
 	error = library_view_init(&w->view);
@@ -289,13 +291,30 @@ shell_library_window_place(
 }
 
 /*
- * Takes the history a load read, or the end of a removal.
+ * Takes the history a load read, the end of a removal or the answer of a change
+ * of the bookmarks the window asked.
  */
 void
 shell_library_window_answer(
 	struct shell_library_window *w,
 	struct shell_library_answer *answer)
 {
+	int mine;
+
+	/* A change this window asked; another's (or a closed window's) is none of its. */
+	if (answer->kind == SHELL_LIBRARY_BOOKMARKS) {
+		mine = shell_library_answers(answer, w->ticket);
+		if (!mine)
+			return;
+		library_view_answer(&w->view, answer->error, answer->made);
+		w->dirty = 1;
+
+		/* One removed by another browser: what there is now is read. */
+		if (answer->error == ENOENT)
+			shell_library_window_reload(w);
+		return;
+	}
+
 	/* A removal that changed the file is followed by reading it again. */
 	if (answer->kind == SHELL_LIBRARY_ERASED) {
 		library_view_erased(&w->view, answer->error);
@@ -808,6 +827,15 @@ window_act(
 	if (act->kind == LIBRARY_ACT_MENU) {
 		window_menu(w, act->x, act->y);
 		act->kind = LIBRARY_ACT_NONE;
+		return;
+	}
+	if (act->kind == LIBRARY_ACT_CHANGE) {
+		/* A change the library's thread makes; one it cannot take is said at once. */
+		error = shell_library_change(w->library, &act->change, w->ticket);
+		if (error != 0)
+			library_view_answer(&w->view, error, 0U);
+		act->kind = LIBRARY_ACT_NONE;
+		w->dirty = 1;
 		return;
 	}
 	if (act->kind != LIBRARY_ACT_ERASE)

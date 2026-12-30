@@ -23,6 +23,7 @@
 #define SIDE_INDENT		16
 #define SIDE_FIXED		2
 
+static void side_list(const struct kl_rect *panel, struct kl_rect *list);
 static void side_add_folders(struct library_view *view, const size_t *candidates, size_t count, uint32_t parent, unsigned depth);
 static void side_row(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *list, int place_row, uint32_t index, enum kl_icon icon, const char *label, int depth, int place);
 
@@ -104,10 +105,7 @@ library_side_draw(
 	size_t i;
 
 	/* The rows' place inside the panel. */
-	list.x = panel->x + SIDE_PADDING;
-	list.y = panel->y + SIDE_PADDING;
-	list.width = panel->width - 2 * SIDE_PADDING;
-	list.height = panel->height - 2 * SIDE_PADDING;
+	side_list(panel, &list);
 	if (list.width <= 0 || list.height <= 0)
 		return;
 
@@ -127,6 +125,55 @@ library_side_draw(
 
 	/* Nothing draws outside the panel after this. */
 	kl_canvas_clip_pop(style->canvas);
+}
+
+/*
+ * Tells whether a point of the panel is on the bookmarks' root or on a folder,
+ * and gives which (0 the root).
+ */
+int
+library_side_row_at(
+	const struct library_view *view,
+	const struct kl_style *style,
+	const struct kl_rect *panel,
+	int x,
+	int y,
+	uint32_t *folder)
+{
+	struct kl_rect list;
+	long row;
+
+	/* The point has to be among the rows. */
+	side_list(panel, &list);
+	if (x < list.x || x >= list.x + list.width)
+		return 0;
+	if (y < list.y || y >= list.y + list.height)
+		return 0;
+
+	/* The row the scroll has under it: after "History" the root, then the folders. */
+	row = (long)(y - list.y + (int)view->side_scroll.y) / (long)style->theme->row_height;
+	if (row == 1L) {
+		*folder = BOOKMARK_ROOT;
+		return 1;
+	}
+	if (row < SIDE_FIXED || (size_t)(row - SIDE_FIXED) >= view->folder_count)
+		return 0;
+	*folder = view->bookmarks->items[view->folders[row - SIDE_FIXED]].id;
+
+	/* Succeeded: a folder. */
+	return 1;
+}
+
+/* Places the rows inside the panel. */
+static void
+side_list(
+	const struct kl_rect *panel,
+	struct kl_rect *list)
+{
+	list->x = panel->x + SIDE_PADDING;
+	list->y = panel->y + SIDE_PADDING;
+	list->width = panel->width - 2 * SIDE_PADDING;
+	list->height = panel->height - 2 * SIDE_PADDING;
 }
 
 /* Adds the folders of one folder, each with the folders in it after it. */
