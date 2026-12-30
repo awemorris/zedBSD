@@ -49,6 +49,9 @@ void drv_i915_head_lease_close(struct i915_device *device, void *session);
 /* The query's state of a connector that is not the resident output: whether it is the head, lit, or the limit. */
 void drv_i915_head_connector_state(struct i915_display *display, unsigned connector, int *head, int *lit, int *limited);
 
+/* The head's present mode when it is the connector: 0, or ENOENT. */
+int drv_i915_head_mode(struct i915_display *display, unsigned connector, uint32_t *width, uint32_t *height, uint32_t *refresh_millihz);
+
 /* The pipes besides the resident output's that its run leaves room for: BIT(the claimed head's pipe), or 0. */
 unsigned drv_i915_head_run_pipes(struct i915_display *display);
 

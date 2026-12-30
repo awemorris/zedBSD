@@ -89,6 +89,9 @@
 /* How many polls a live port whose sink did not answer is probed again. */
 #define XE_OUTPUTS_RETRIES		4U
 
+/* How many lightings in a row fail before the output is limited until its generation moves. */
+#define XE_OUTPUTS_LIGHT_FAILURES	2U
+
 /* How many links training is tried on before the lighting fails. */
 #define XE_OUTPUTS_LINK_TRIES		4U
 
@@ -621,6 +624,7 @@ xe_outputs_poll_step(
 		output->connected = 1U;
 		output->retries = 0U;
 		output->generation++;
+		output->failures = 0U;
 		output->limited = 0U;
 		moved = 1;
 		kern_logf("xe: outputs: display %u: %s sink with %u mode(s) after a retry, generation %llu\n",
@@ -1039,7 +1043,7 @@ drv_xe_outputs_present(
 		return ENXIO;
 	}
 
-	/* An output whose lighting failed is not lit again until its generation moves. */
+	/* An output whose lightings failed is not lit again until its generation moves. */
 	if (output->limited) {
 		mutex_unlock(&outputs->lock);
 		return EIO;
@@ -1073,13 +1077,21 @@ drv_xe_outputs_present(
 		mutex_unlock(&outputs->lock);
 		return EBUSY;
 	} else if (outputs->lit != output) {
-		/* The first frame lights the output on a black buffer; a failure limits it. */
+		/*
+		 * The first frame lights the output on a black buffer.  One
+		 * failure may be the mode's: a client that tried another mode
+		 * leases the output again and presents the mode it had.  The
+		 * second failure in a row limits the output.
+		 */
 		error = xe_outputs_light(outputs, output, index);
 		if (error != 0) {
-			output->limited = 1U;
+			output->failures++;
+			if (output->failures >= XE_OUTPUTS_LIGHT_FAILURES)
+				output->limited = 1U;
 			mutex_unlock(&outputs->lock);
 			return EIO;
 		}
+		output->failures = 0U;
 	} else if (index != outputs->mode_index) {
 		/* Another mode: dark, then lit in the new mode, or back in the old one. */
 		old_index = outputs->mode_index;
@@ -1675,6 +1687,7 @@ xe_outputs_change(
 
 	/* A new topology of the output: its generation moves and its limit is lifted. */
 	output->generation++;
+	output->failures = 0U;
 	output->limited = 0U;
 	kern_logf("xe: outputs: display %u: %s, generation %llu\n",
 	    output->display_id,

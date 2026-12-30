@@ -23,8 +23,12 @@
  * locked, a game shown or the display lost puts the old mode back.  Only
  * a kept trial is written to displays.conf, by the monitor's identity.
  *
- * Only the display the desktop is shown on, while it is shown alone, can
- * be changed in this version; another display, or one beside it, is not.
+ * In the extended mode a display beside the desktop's (a head, heads.c)
+ * changes by the same trial: it alone is opened again (kwl_heads_reopen_mode),
+ * its windows stay on it, the displays are placed again around its new
+ * size, and a trial not kept puts every display back where it was.  The
+ * display the desktop is shown on can be changed only while it is shown
+ * alone.
  */
 
 #include "kwl.h"
@@ -46,8 +50,11 @@
  * the trial (owner; its going calls the trial off), the timer of the
  * trial's times, an opening a display change refused (retried until the
  * state's time ends), whether a client's going called the trial off (done
- * at the timer, outside the object's destruction), and whether a keep
- * wrote the choice (saved, for its answer).
+ * at the timer, outside the object's destruction), whether a keep wrote
+ * the choice (saved, for its answer), the display the desktop was shown on
+ * when the trial began (anchor), where the displays were then, kept for a
+ * head's trial (places, places_kept), and whether they are to be put back
+ * at the timer (restore_soon).
  */
 static struct {
 	struct kwl_object *asker;
@@ -59,6 +66,10 @@ static struct {
 	struct kwl_resolution_mode pending_mode;
 	unsigned cancel_soon;
 	int saved;
+	VkDisplayKHR anchor;
+	struct kwl_display_config places;
+	unsigned places_kept;
+	unsigned restore_soon;
 } output_resolution;
 
 static unsigned output_resolution_listed(struct kwl_server *server, VkDisplayKHR display, struct kwl_resolution_mode *listed, unsigned capacity);
@@ -67,6 +78,9 @@ static unsigned output_resolution_why(struct kwl_server *server, VkDisplayKHR di
 static VkDisplayKHR output_resolution_display(struct kwl_server *server, const char *key);
 static void output_resolution_do(struct kwl_server *server, const struct kwl_resolution_step *step);
 static void output_resolution_open(struct kwl_server *server, const struct kwl_resolution_mode *mode);
+static int output_resolution_reopen(struct kwl_server *server, VkDisplayKHR display, const struct kwl_resolution_mode *mode);
+static void output_resolution_places_keep(struct kwl_server *server);
+static void output_resolution_places_restore(struct kwl_server *server);
 static void output_resolution_opened(struct kwl_server *server, int error, void *context);
 static void output_resolution_arm(struct kwl_server *server);
 static void output_resolution_fired(void *context, struct kwl_timer *timer);
@@ -189,8 +203,9 @@ kwl_output_resolution_kept(
  * when the answer is given (or held until the switch ends), or the errno
  * the request is answered with at once: ENODEV for no such display,
  * ENOTSUP for a mode not offered or a display that cannot change now (one
- * mode, not the desktop's), ENOSPC beside another display, EBUSY during a
- * change or a game, EINVAL for no size.
+ * mode, neither the desktop's nor a head of the extended mode), ENOSPC for
+ * the desktop's beside another display, EBUSY during a change or a game,
+ * EINVAL for no size.
  */
 int
 kwl_output_resolution_set(
@@ -215,8 +230,13 @@ kwl_output_resolution_set(
 	unsigned count;
 	unsigned index;
 	unsigned why;
+	unsigned places_new;
 	int found;
 	int error;
+
+	/* The displays a trial before left to put back go back first. */
+	if (output_resolution.restore_soon)
+		output_resolution_places_restore(server);
 
 	/* The display, connected. */
 	compose = server->compose;
@@ -276,12 +296,23 @@ kwl_output_resolution_set(
 		return 0;
 	}
 
-	/* The opening at the new mode; refused now, nothing changed. */
+	/* A trial beginning remembers the desktop's display, and a head's where the displays are. */
 	compose->resolution_display = display;
-	error = kwl_output_reopen_mode(server, step.open.width, step.open.height, step.open.refresh_mhz, output_resolution_opened, NULL);
+	if (before.state == KWL_RESOLUTION_IDLE)
+		output_resolution.anchor = compose->display;
+	places_new = 0U;
+	if (display != compose->display && !output_resolution.places_kept) {
+		output_resolution_places_keep(server);
+		places_new = 1U;
+	}
+
+	/* The opening at the new mode; refused now, nothing changed. */
+	error = output_resolution_reopen(server, display, &step.open);
 	if (error != 0) {
 		compose->resolution = before;
 		output_resolution.asked = 0U;
+		if (places_new)
+			output_resolution.places_kept = 0U;
 		printf("KWL RESOLUTION set refused key=%s errno=%d\n", key, error);
 		return error;
 	}
@@ -512,7 +543,9 @@ output_resolution_current(
 	struct kwl_resolution_mode *current)
 {
 	struct kwl_compose *compose;
+	struct kwl_resolution_mode shown;
 	VkResult result;
+	int error;
 
 	/* Nothing known. */
 	(void)key;
@@ -524,6 +557,13 @@ output_resolution_current(
 		current->width = compose->mode_width;
 		current->height = compose->mode_height;
 		current->refresh_mhz = server->refresh;
+		return;
+	}
+
+	/* A head's mode. */
+	error = kwl_heads_mode(server, display, &shown);
+	if (error == 0) {
+		*current = shown;
 		return;
 	}
 
@@ -540,12 +580,22 @@ output_resolution_why(
 	VkDisplayKHR display)
 {
 	struct kwl_compose *compose;
+	struct kwl_resolution_mode shown;
 	unsigned slot;
 	unsigned why;
+	int error;
 
-	/* Only the display the desktop is shown on. */
+	/* A head of the extended mode changes on its own: only a game stands in its way. */
 	compose = server->compose;
 	why = 0U;
+	error = kwl_heads_mode(server, display, &shown);
+	if (error == 0) {
+		if (server->scanout != NULL)
+			why |= KWL_RESOLUTION_WHY_GAME;
+		return why;
+	}
+
+	/* Otherwise only the display the desktop is shown on. */
 	if (display != compose->display || !compose->output_open || compose->output_lost)
 		why |= KWL_RESOLUTION_WHY_ANCHOR;
 
@@ -602,6 +652,7 @@ output_resolution_do(
 	struct kwl_compose *compose;
 	const struct kwl_resolution_trial *trial;
 	int error;
+	int lost;
 
 	/* The trial's record. */
 	compose = server->compose;
@@ -632,6 +683,22 @@ output_resolution_do(
 	if (trial->state == KWL_RESOLUTION_IDLE) {
 		output_resolution.owner = NULL;
 		compose->resolution_proving = 0U;
+		compose->head_proving = 0U;
+
+		/*
+		 * A head's trial not kept puts the displays back where they were,
+		 * at the timer: this may be inside a frame's completion.
+		 */
+		if (output_resolution.places_kept) {
+			if ((step->what & (KWL_RESOLUTION_DO_SAVE | KWL_RESOLUTION_DO_FORGET)) == 0U)
+				output_resolution.restore_soon = 1U;
+			output_resolution.places_kept = 0U;
+		}
+
+		/* A head left without a picture is closed by the follow, which opens it again. */
+		lost = kwl_heads_lost(server);
+		if (lost)
+			kwl_output_follow_later(server);
 	}
 
 	/* Everyone sees the new state; the timer follows it. */
@@ -658,9 +725,9 @@ output_resolution_open(
 	struct kwl_resolution_step step;
 	int error;
 
-	/* The opening. */
+	/* The opening, of the trial's display. */
 	output_resolution.pending_open = 0U;
-	error = kwl_output_reopen_mode(server, mode->width, mode->height, mode->refresh_mhz, output_resolution_opened, NULL);
+	error = output_resolution_reopen(server, server->compose->resolution_display, mode);
 	printf("KWL RESOLUTION open mode=%ux%u@%u errno=%d\n", mode->width, mode->height, mode->refresh_mhz, error);
 	if (error == 0)
 		return;
@@ -675,6 +742,90 @@ output_resolution_open(
 	/* The mode cannot be opened. */
 	kwl_resolution_failed(&server->compose->resolution, kwl_milliseconds(), &step);
 	output_resolution_do(server, &step);
+}
+
+/*
+ * Opens a display again at a mode: the output's for the desktop's display,
+ * else the head on it.  Returns what kwl_output_reopen_mode or
+ * kwl_heads_reopen_mode returns.
+ */
+static int
+output_resolution_reopen(
+	struct kwl_server *server,
+	VkDisplayKHR display,
+	const struct kwl_resolution_mode *mode)
+{
+	int error;
+
+	/* The desktop's display. */
+	if (display == server->compose->display) {
+		error = kwl_output_reopen_mode(server, mode->width, mode->height, mode->refresh_mhz, output_resolution_opened, NULL);
+		return error;
+	}
+
+	/* A head's. */
+	error = kwl_heads_reopen_mode(server, display, mode, output_resolution_opened, NULL);
+	return error;
+}
+
+/*
+ * Keeps where the displays are before a head's trial: the choice, with the
+ * place of every display shown now.
+ */
+static void
+output_resolution_places_keep(
+	struct kwl_server *server)
+{
+	struct kwl_compose *compose;
+	const struct kwl_head *head;
+	unsigned index;
+
+	/* The choice, then the desktop's display. */
+	compose = server->compose;
+	output_resolution.places = compose->config;
+	if (compose->display_name[0] != '\0')
+		(void)kwl_displays_set(&output_resolution.places, compose->display_name, compose->output_x, compose->output_y);
+
+	/* Each head. */
+	for (index = 0U; index < KWL_HEADS; index++) {
+		head = &compose->heads[index];
+		if (!head->open || head->name[0] == '\0')
+			continue;
+		(void)kwl_displays_set(&output_resolution.places, head->name, head->x, head->y);
+	}
+
+	/* Succeeded: kept until the trial ends. */
+	output_resolution.places_kept = 1U;
+}
+
+/* Puts the displays back where they were before a head's trial, the mode chosen now (extended or mirror) kept. */
+static void
+output_resolution_places_restore(
+	struct kwl_server *server)
+{
+	const struct kwl_display_place *place;
+	struct kwl_compose *compose;
+	unsigned index;
+	int saved;
+	int error;
+
+	/* Owed no more. */
+	output_resolution.restore_soon = 0U;
+	compose = server->compose;
+	if (compose == NULL)
+		return;
+
+	/* A display closed meanwhile takes its place from before too. */
+	for (index = 0U; index < output_resolution.places.count; index++) {
+		place = &output_resolution.places.places[index];
+		(void)kwl_displays_set(&compose->config, place->key, place->x, place->y);
+	}
+
+	/* The places, applied as a choice of them. */
+	output_resolution.places.mode = compose->display_mode;
+	saved = 0;
+	error = kwl_displays_apply(server, &output_resolution.places, &saved);
+	printf("KWL RESOLUTION places back errno=%d saved=%d\n", error, saved);
 }
 
 /* Takes the end of an opening at a mode: refused (the output is back at its old mode), the mode failed. */
@@ -712,24 +863,27 @@ output_resolution_arm(
 
 	/* No trial: nothing to wait for. */
 	trial = &server->compose->resolution;
-	if (trial->state == KWL_RESOLUTION_IDLE && !output_resolution.cancel_soon) {
+	if (trial->state == KWL_RESOLUTION_IDLE && !output_resolution.cancel_soon && !output_resolution.restore_soon) {
 		kwl_timer_disarm(&server->timers, &output_resolution.timer);
 		return;
 	}
 
-	/* The earliest of the state's end, the next look, and a refused opening's retry. */
+	/* The earliest of the state's end, the next look, and a refused opening's retry; at once to put the displays back. */
 	now = kwl_milliseconds();
 	at = now + OUTPUT_RESOLUTION_LOOK_MS;
 	if (output_resolution.pending_open)
 		at = now + OUTPUT_RESOLUTION_RETRY_MS;
 	if (trial->state != KWL_RESOLUTION_IDLE && trial->deadline_ms < at)
 		at = trial->deadline_ms;
+	if (output_resolution.restore_soon)
+		at = now;
 	kwl_timer_set(server, &output_resolution.timer, at);
 }
 
 /*
- * Takes the trial's timer: a refused opening asked again, what calls the
- * trial off, and the end of its state.
+ * Takes the trial's timer: the displays put back after a head's trial, a
+ * refused opening asked again, what calls the trial off, and the end of its
+ * state.
  */
 static void
 output_resolution_fired(
@@ -750,6 +904,8 @@ output_resolution_fired(
 	compose = server->compose;
 	if (compose == NULL)
 		return;
+	if (output_resolution.restore_soon)
+		output_resolution_places_restore(server);
 	now = kwl_milliseconds();
 
 	/* A client's going, a lock, a game or the display lost calls it off. */
@@ -783,14 +939,16 @@ output_resolution_fired(
 
 /*
  * Tells whether something calls a trial off: the session locked or
- * ended, a game shown, or the display of the trial no longer under the
- * output.
+ * ended, a game shown, the desktop moved to another display, or the display
+ * of the trial no longer under the output or a head.
  */
 static int
 output_resolution_called_off(
 	struct kwl_server *server)
 {
 	struct kwl_compose *compose;
+	struct kwl_resolution_mode shown;
+	int error;
 
 	/* No trial to call off. */
 	compose = server->compose;
@@ -806,10 +964,17 @@ output_resolution_called_off(
 		return 1;
 
 	/* The display lost or left (a switch running keeps its display). */
-	if (compose->display != compose->resolution_display)
+	if (compose->display != output_resolution.anchor)
 		return 1;
 	if (compose->output_lost && compose->resolution.state == KWL_RESOLUTION_TRIAL)
 		return 1;
+
+	/* A head's trial needs its head: gone, lost or no longer shown beside the desktop calls it off. */
+	if (compose->resolution_display != compose->display) {
+		error = kwl_heads_mode(server, compose->resolution_display, &shown);
+		if (error != 0)
+			return 1;
+	}
 
 	/* Succeeded: nothing calls it off. */
 	return 0;

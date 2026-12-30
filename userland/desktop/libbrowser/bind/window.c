@@ -332,7 +332,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_path_2d_interface,
 	&bind_offscreen_canvas_interface,
 	&bind_offscreen_canvas_rendering_context_2d_interface,
-	&bind_image_bitmap_interface
+	&bind_image_bitmap_interface,
+	&bind_image_bitmap_rendering_context_interface
 };
 
 static int window_script_run(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,
@@ -715,6 +716,7 @@ bind_window_detach(
 
 	/* Detached contexts no longer deliver tasks, jobs or observer callbacks. */
 	window->detached = 1;
+	window->canvas_noted = NULL;
 	bind_frames_detach(window);
 
 	/* Its transitions and animations hold pointers to its elements: they go while those are still alive. */
@@ -5834,6 +5836,8 @@ window_trace(
 	vm_heap_visit(heap, &window->transition_hook);
 	vm_heap_visit(heap, &window->media_hook);
 	vm_heap_visit(heap, &window->video_frame_hook);
+	vm_heap_visit(heap, &window->canvas_noted);
+	vm_heap_visit(heap, &window->canvas_hook);
 	vm_heap_visit(heap, &window->object_url_reader);
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->cookie_hook);

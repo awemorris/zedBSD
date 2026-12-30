@@ -12,7 +12,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 
-MIN_CHECKS=60
+MIN_CHECKS=200
 mkdir -p build/tmp
 WORK=$(mktemp -d "$ROOT/build/tmp/userfs-sample.XXXXXX") || exit 1
 echo "work directory: $WORK"
@@ -30,7 +30,7 @@ for spec in "gcc:gcc:" "clang:clang:" "gcc-m32:gcc:-m32"; do
 	flags="$arch -std=gnu11 -O0 -g -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -D_FILE_OFFSET_BITS=64 -I. -Iinclude"
 	if ! "$cc" $flags -Dmain=sample_main -c userland/base/userfs-sample/main.c -o "$out/main.o" >"$out/build.log" 2>&1 ||
 	    ! "$cc" $flags tests/userfs-sample-host-test.c "$out/main.o" userland/base/userfs-sample/journal.c \
-	    -lpthread -o "$out/test" >>"$out/build.log" 2>&1; then
+	    -Wl,--wrap=journal_copy -lpthread -o "$out/test" >>"$out/build.log" 2>&1; then
 		echo "$tag: FAIL (build, see $out/build.log)"
 		status=1
 		continue

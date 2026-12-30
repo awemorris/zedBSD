@@ -994,8 +994,8 @@ mutex_lock(
 	if (slot == NULL)
 		abort();
 	(void)pthread_mutex_lock(&slot->mtx);
-	slot->owner = pthread_self();
-	slot->held = 1;
+	__atomic_store_n(&slot->owner, pthread_self(), __ATOMIC_RELAXED);
+	__atomic_store_n(&slot->held, 1, __ATOMIC_RELEASE);
 }
 
 void
@@ -1013,7 +1013,7 @@ mutex_unlock(
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL || slot->held == 0)
 		abort();
-	slot->held = 0;
+	__atomic_store_n(&slot->held, 0, __ATOMIC_RELEASE);
 	(void)pthread_mutex_unlock(&slot->mtx);
 }
 
@@ -1026,7 +1026,10 @@ mutex_owned(
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
 	slot = stub_mutex_find_or_alloc(mutex, 0);
-	owned = (slot != NULL && slot->held != 0 && pthread_equal(slot->owner, pthread_self())) ? 1 : 0;
+	/* Another thread may take or give the mutex meanwhile; only the caller's own hold is answered. */
+	owned = 0;
+	if (slot != NULL && __atomic_load_n(&slot->held, __ATOMIC_ACQUIRE) != 0)
+		owned = pthread_equal(__atomic_load_n(&slot->owner, __ATOMIC_RELAXED), pthread_self()) ? 1 : 0;
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	return owned;
 }
@@ -1687,8 +1690,8 @@ mutex_trylock(
 		return 0;
 	if (pthread_mutex_trylock(&slot->mtx) != 0)
 		return 0;
-	slot->owner = pthread_self();
-	slot->held = 1;
+	__atomic_store_n(&slot->owner, pthread_self(), __ATOMIC_RELAXED);
+	__atomic_store_n(&slot->held, 1, __ATOMIC_RELEASE);
 	return 1;
 }
 
@@ -1929,6 +1932,15 @@ disk_close(
 	struct disk *disk)
 {
 	(void)disk;
+}
+
+/* No disk of these tests loses a write. */
+unsigned
+disk_flush_lost(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0U;
 }
 
 int

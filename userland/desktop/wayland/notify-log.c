@@ -52,7 +52,7 @@
 #define LOG_ARROW_GAP		8
 
 /* The clearing board's button, in pixels. */
-#define LOG_BUTTON_WIDTH	220
+#define LOG_BUTTON_WIDTH	268
 #define LOG_BUTTON_HEIGHT	32
 
 /* The parts of the board a press lands on. */

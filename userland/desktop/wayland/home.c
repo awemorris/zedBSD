@@ -164,6 +164,7 @@
 #define HOME_ICON		KWL_HOME_ICON
 #define HOME_ICON_RADIUS	18.0f
 #define HOME_LABEL		49
+#define HOME_LABEL_WIDTH	(HOME_CELL_WIDTH - 2)
 
 /* Where an icon without a place is put: far off the output, to the left and up, where nothing draws or hits it. */
 #define HOME_NO_PLACE		100000
@@ -2221,6 +2222,7 @@ home_draw_icon(
 {
 	const struct home_app *app;
 	struct kwl_object *running;
+	enum glass_size label_size;
 	const char *label;
 	struct glass_shape shape;
 	float color[4];
@@ -2305,10 +2307,19 @@ home_draw_icon(
 	color[2] = 1.0f;
 	color[3] = HOME_NAME_ALPHA * opacity;
 	label = kl_tr(app->name);
-	width = glass_text_width(server, SIZE_TITLE, label);
-	if (width > HOME_CELL_WIDTH - 8)
-		width = HOME_CELL_WIDTH - 8;
-	glass_draw_text(server, command, SIZE_TITLE, x + (HOME_ICON - width) / 2, y + HOME_ICON + HOME_LABEL, label, HOME_CELL_WIDTH - 8, color);
+
+	/* A name wider than its cell is written smaller, before it is cut. */
+	label_size = SIZE_TITLE;
+	width = glass_text_width(server, label_size, label);
+	if (width > HOME_LABEL_WIDTH) {
+		label_size = SIZE_BAR;
+		width = glass_text_width(server, label_size, label);
+	}
+
+	/* Even so it keeps to the cell. */
+	if (width > HOME_LABEL_WIDTH)
+		width = HOME_LABEL_WIDTH;
+	glass_draw_text(server, command, label_size, x + (HOME_ICON - width) / 2, y + HOME_ICON + HOME_LABEL, label, HOME_LABEL_WIDTH, color);
 
 	/* An application that runs already has a short line under its name, as the bar's current application (BUG-232). */
 	running = home_running_window(server, home_shown[slot]);

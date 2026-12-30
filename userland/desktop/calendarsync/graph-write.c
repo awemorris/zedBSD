@@ -21,6 +21,7 @@
 
 #include "userland/desktop/calendarsync/graph-internal.h"
 
+#include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/core/compare.h"
 #include "userland/desktop/calendar/core/item.h"
 #include "userland/desktop/calendar/core/record.h"
@@ -56,15 +57,14 @@
 
 static unsigned write_classify(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
 static void write_word(struct ol_outcome *outcome);
-static const char *write_base(struct ol_worker *worker);
+static void write_fetch_turn(struct ol_worker *worker, const struct ol_change *change, struct cs_there *there, struct ol_outcome *outcome);
+static void write_series(struct ol_worker *worker, const char *key, struct ce_item **series, struct ol_outcome *outcome);
+static void write_settle(struct ol_worker *worker, const char *stream, struct mj_value *event, int spread, const char *original, struct ol_settle *settle, struct ol_outcome *outcome);
 static int write_calendar(struct ol_worker *worker, const char *stream, char **id, int *can_write);
 static int write_of_shared(struct ol_worker *worker, struct mj_value *of, int *shared);
-static char *write_url(const char *base, const char *format, const char *id, struct ol_outcome *outcome);
 static int write_window(struct mj_value *event, char *from, char *to, size_t room);
 static void write_look(struct ol_worker *worker, const char *base, const char *url, const char *uuid, char **found, struct ol_outcome *outcome);
 static const char *write_match(struct mj_value *root, const char *uuid);
-static void write_end(struct ol_outcome *outcome, unsigned kind, const char *word);
-static int write_key_parts(const char *key, char *stream, char *id, size_t room);
 static int write_decode(const char *from, size_t length, char *out, size_t room);
 static int write_record(struct ol_db *db, const char *key, const void *item, size_t length, struct ce_item **record);
 static int write_body(struct mj_value *set, const struct ce_item *item, struct mj_value *body, const char **word, int *timed);
@@ -112,7 +112,7 @@ cg_call(
 	if (body != NULL) {
 		error = ol_json_write(body, &text, &length);
 		if (error != 0) {
-			write_end(outcome, OL_FAILED, "");
+			cg_end(outcome, OL_FAILED, "");
 			return;
 		}
 	}
@@ -168,7 +168,7 @@ cg_call(
 	ol_reply_clear(&outcome->reply);
 	if (error != 0 || parsed->type != MJ_OBJECT) {
 		mj_free(parsed);
-		write_end(outcome, OL_BROKEN, "");
+		cg_end(outcome, OL_BROKEN, "");
 		return;
 	}
 
@@ -191,54 +191,8 @@ cg_settle_event(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	const struct ol_account *account;
-	struct cg_where where;
-	struct cg_head head;
-	struct ce_item *item;
-	char id[CE_ITEM_ID_ROOM];
-	char key[OL_DB_KEY_MAX + 1U];
-	char *text;
-	size_t length;
-	int error;
-
-	/* The event as the reading side reads it. */
-	account = ol_worker_account(worker);
-	memset(&where, 0, sizeof(where));
-	where.stream = stream;
-	where.address = account->address;
-	item = NULL;
-	text = NULL;
-	length = 0U;
-	error = cg_event_head(event, &head);
-	if (error == 0)
-		error = ce_item_id(head.id, id);
-	if (error == 0)
-		error = ol_key(key, sizeof(key), stream, id);
-	if (error == 0)
-		error = cg_event_read(event, &where, &item);
-
-	/* Whether the turns come from the service or are counted from the rule. */
-	if (error == 0 && item->kind == CE_ITEM_SERIES)
-		item->spread = spread;
-	if (error == 0)
-		error = ce_item_write(item, &text, &length);
-	ce_item_free(item);
-	if (error == 0) {
-		settle->key = strdup(key);
-		if (settle->key == NULL)
-			error = ENOMEM;
-	}
-	if (error != 0) {
-		free(text);
-		outcome->kind = OL_BROKEN;
-		return;
-	}
-
-	/* Succeeded: the queue owns the key and the record. */
-	settle->value = text;
-	settle->length = length;
-	settle->gone = 0;
-	outcome->kind = OL_DONE;
+	/* A turn is named by the zone the service gives it. */
+	write_settle(worker, stream, event, spread, NULL, settle, outcome);
 }
 
 /*
@@ -273,25 +227,25 @@ cg_create(
 	/* The calendar the event goes into. */
 	stream = ol_json_text(change->patch, "stream");
 	event = ol_json_object(change->patch, "event");
-	base = write_base(worker);
+	base = cg_base(worker);
 	if (stream == NULL || event == NULL || base == NULL) {
-		write_end(outcome, OL_REFUSED, "refused");
+		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	calendar = NULL;
 	can_write = 0;
 	error = write_calendar(worker, stream, &calendar, &can_write);
 	if (error == ENOENT) {
-		write_end(outcome, OL_REFUSED, "gone");
+		cg_end(outcome, OL_REFUSED, "gone");
 		return;
 	}
 	if (error != 0) {
-		write_end(outcome, OL_FAILED, "");
+		cg_end(outcome, OL_FAILED, "");
 		return;
 	}
 	if (can_write == 0) {
 		free(calendar);
-		write_end(outcome, OL_REFUSED, "read_only");
+		cg_end(outcome, OL_REFUSED, "read_only");
 		return;
 	}
 
@@ -302,13 +256,13 @@ cg_create(
 		error = write_of_shared(worker, of, &shared);
 		if (error != 0) {
 			free(calendar);
-			write_end(outcome, OL_FAILED, "");
+			cg_end(outcome, OL_FAILED, "");
 			return;
 		}
 	}
 	if (shared != 0) {
 		free(calendar);
-		write_end(outcome, OL_REFUSED, "refused");
+		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 
@@ -319,14 +273,14 @@ cg_create(
 	if (error != 0) {
 		free(calendar);
 		if (error == ENOTSUP)
-			write_end(outcome, OL_REFUSED, word);
+			cg_end(outcome, OL_REFUSED, word);
 		else if (error == ENOMEM)
-			write_end(outcome, OL_FAILED, "");
+			cg_end(outcome, OL_FAILED, "");
 		else
-			write_end(outcome, OL_REFUSED, "refused");
+			cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
-	url = write_url(base, "%s/me/calendars/%s/events", calendar, outcome);
+	url = cg_url(base, "%s/me/calendars/%s/events", calendar, outcome);
 	free(calendar);
 	if (url == NULL) {
 		mj_free(body);
@@ -341,7 +295,7 @@ cg_create(
 
 	/* The calendar went away at the service. */
 	if (outcome->kind == OL_MISSING) {
-		write_end(outcome, OL_REFUSED, "gone");
+		cg_end(outcome, OL_REFUSED, "gone");
 		return;
 	}
 	if (outcome->kind != OL_DONE)
@@ -390,9 +344,9 @@ cg_created(
 	/* The calendar and the days to look in. */
 	stream = ol_json_text(change->patch, "stream");
 	event = ol_json_object(change->patch, "event");
-	base = write_base(worker);
+	base = cg_base(worker);
 	if (stream == NULL || event == NULL || base == NULL) {
-		write_end(outcome, OL_REFUSED, "refused");
+		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	calendar = NULL;
@@ -400,25 +354,25 @@ cg_created(
 	error = write_calendar(worker, stream, &calendar, &can_write);
 	if (error == ENOENT) {
 		settle->gone = 1;
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 		return;
 	}
 	if (error == 0)
 		error = write_window(event, from, to, sizeof(from));
 	if (error != 0) {
 		free(calendar);
-		write_end(outcome, error == EINVAL ? OL_REFUSED : OL_FAILED, error == EINVAL ? "refused" : "");
+		cg_end(outcome, error == EINVAL ? OL_REFUSED : OL_FAILED, error == EINVAL ? "refused" : "");
 		return;
 	}
 	(void)snprintf(query, sizeof(query), "?startDateTime=%s&endDateTime=%s&$select=id,seriesMasterId,type,transactionId", from, to);
-	url = write_url(base, "%s/me/calendars/%s/calendarView", calendar, outcome);
+	url = cg_url(base, "%s/me/calendars/%s/calendarView", calendar, outcome);
 	free(calendar);
 	if (url == NULL)
 		return;
 	found = malloc(strlen(url) + strlen(query) + 1U);
 	if (found == NULL) {
 		free(url);
-		write_end(outcome, OL_FAILED, "");
+		cg_end(outcome, OL_FAILED, "");
 		return;
 	}
 	(void)strcpy(found, url);
@@ -432,14 +386,14 @@ cg_created(
 	free(url);
 	if (outcome->kind == OL_MISSING || (outcome->kind == OL_DONE && found == NULL)) {
 		settle->gone = 1;
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 		return;
 	}
 	if (outcome->kind != OL_DONE) {
 		free(found);
 		return;
 	}
-	url = write_url(base, "%s/me/events/%s", found, outcome);
+	url = cg_url(base, "%s/me/events/%s", found, outcome);
 	free(found);
 	if (url == NULL)
 		return;
@@ -450,7 +404,7 @@ cg_created(
 	free(url);
 	if (outcome->kind == OL_MISSING) {
 		settle->gone = 1;
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 		return;
 	}
 	if (outcome->kind != OL_DONE)
@@ -488,17 +442,23 @@ cg_fetch(
 	char *url;
 	int error;
 
+	/* A change of one turn finds the turn of its series. */
+	if (change->op == CE_OP_CHANGE_ONE || change->op == CE_OP_DELETE_ONE) {
+		write_fetch_turn(worker, change, there, outcome);
+		return;
+	}
+
 	/* The key of the object as it is now: a new one has its real key. */
 	db = ol_worker_db(worker);
 	there->key = ol_queue_resolve_object(db, change->object);
 	if (there->key == NULL) {
-		write_end(outcome, OL_FAILED, "");
+		cg_end(outcome, OL_FAILED, "");
 		return;
 	}
-	base = write_base(worker);
-	error = write_key_parts(there->key, stream, id, sizeof(stream));
+	base = cg_base(worker);
+	error = cg_key_parts(there->key, stream, id, sizeof(stream));
 	if (base == NULL || error != 0) {
-		write_end(outcome, OL_REFUSED, "refused");
+		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 
@@ -506,7 +466,7 @@ cg_fetch(
 	record = NULL;
 	error = write_record(db, there->key, item, length, &record);
 	if (error != 0) {
-		write_end(outcome, OL_FAILED, "");
+		cg_end(outcome, OL_FAILED, "");
 		return;
 	}
 	wanted = id;
@@ -514,10 +474,10 @@ cg_fetch(
 		wanted = record->event->id;
 	if (wanted[0] == '#') {
 		ce_item_free(record);
-		write_end(outcome, OL_REFUSED, "unreadable");
+		cg_end(outcome, OL_REFUSED, "unreadable");
 		return;
 	}
-	url = write_url(base, "%s/me/events/%s", wanted, outcome);
+	url = cg_url(base, "%s/me/events/%s", wanted, outcome);
 	if (url == NULL) {
 		ce_item_free(record);
 		return;
@@ -525,12 +485,11 @@ cg_fetch(
 
 	/* The event at the service. */
 	root = NULL;
-	cg_get_classified(worker, url, 0U, 1U, write_classify, &root, outcome);
+	cg_read(worker, url, 1U, &root, outcome);
 	free(url);
-	write_word(outcome);
 	if (outcome->kind == OL_MISSING) {
 		ce_item_free(record);
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 		return;
 	}
 	if (outcome->kind != OL_DONE) {
@@ -546,16 +505,16 @@ cg_fetch(
 		ce_item_free(record);
 		mj_free(root);
 		if (error == ENOMEM)
-			write_end(outcome, OL_FAILED, "");
+			cg_end(outcome, OL_FAILED, "");
 		else
-			write_end(outcome, OL_BROKEN, "");
+			cg_end(outcome, OL_BROKEN, "");
 		return;
 	}
 	if (record != NULL && there->item->kind == CE_ITEM_SERIES)
 		there->item->spread = record->spread;
 	ce_item_free(record);
 	there->raw = root;
-	write_end(outcome, OL_DONE, "");
+	cg_end(outcome, OL_DONE, "");
 }
 
 /*
@@ -583,6 +542,7 @@ cg_change(
 	const char *word;
 	const char *id;
 	const char *etag;
+	const char *original;
 	char stream[OL_DB_KEY_MAX + 1U];
 	char unused[OL_DB_KEY_MAX + 1U];
 	char *url;
@@ -593,24 +553,24 @@ cg_change(
 	int answered;
 	int error;
 
-	base = write_base(worker);
+	base = cg_base(worker);
 	set = ol_json_object(left, "set");
 	id = ol_json_text(there->raw, "id");
-	error = write_key_parts(there->key, stream, unused, sizeof(stream));
+	error = cg_key_parts(there->key, stream, unused, sizeof(stream));
 	if (base == NULL || set == NULL || id == NULL || error != 0) {
-		write_end(outcome, OL_REFUSED, "refused");
+		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	notes = mj_get(set, "notes");
 	if (notes != NULL && (there->item->event->more & CE_MORE_ONLINE) != 0U) {
-		write_end(outcome, OL_REFUSED, "refused");
+		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 
 	/* The body: the fields left, or for a series cut short its repetition. */
 	body = mj_new(MJ_OBJECT);
 	if (body == NULL) {
-		write_end(outcome, OL_FAILED, "");
+		cg_end(outcome, OL_FAILED, "");
 		return;
 	}
 	word = NULL;
@@ -623,11 +583,11 @@ cg_change(
 	if (error != 0) {
 		mj_free(body);
 		if (error == ENOTSUP)
-			write_end(outcome, OL_REFUSED, word);
+			cg_end(outcome, OL_REFUSED, word);
 		else if (error == ENOMEM)
-			write_end(outcome, OL_FAILED, "");
+			cg_end(outcome, OL_FAILED, "");
 		else
-			write_end(outcome, OL_REFUSED, "refused");
+			cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	spread = there->item->spread;
@@ -644,15 +604,15 @@ cg_change(
 			settle->key = strdup(there->key);
 		if (error != 0 || settle->key == NULL) {
 			free(text);
-			write_end(outcome, OL_FAILED, "");
+			cg_end(outcome, OL_FAILED, "");
 			return;
 		}
 		settle->value = text;
 		settle->length = length;
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 		return;
 	}
-	url = write_url(base, "%s/me/events/%s", id, outcome);
+	url = cg_url(base, "%s/me/events/%s", id, outcome);
 	if (url == NULL) {
 		mj_free(body);
 		return;
@@ -663,8 +623,11 @@ cg_change(
 	root = NULL;
 	cg_call(worker, "PATCH", url, etag, body, &root, outcome);
 	mj_free(body);
+	original = NULL;
+	if (change->op == CE_OP_CHANGE_ONE)
+		original = there->item->event->original;
 	if (outcome->kind == OL_DONE) {
-		cg_settle_event(worker, stream, root, spread, settle, outcome);
+		write_settle(worker, stream, root, spread, original, settle, outcome);
 		mj_free(root);
 	}
 	answered = outcome->status >= 200 && outcome->status <= 299;
@@ -675,14 +638,14 @@ cg_change(
 
 	/* Done but not told: asked for, and left to the next round otherwise. */
 	root = NULL;
-	cg_get_classified(worker, url, 0U, 1U, write_classify, &root, outcome);
+	cg_read(worker, url, 1U, &root, outcome);
 	free(url);
 	if (outcome->kind == OL_DONE) {
-		cg_settle_event(worker, stream, root, spread, settle, outcome);
+		write_settle(worker, stream, root, spread, original, settle, outcome);
 		mj_free(root);
 	}
 	if (outcome->kind != OL_DONE)
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 }
 
 /* Removes an event, on the version that was looked at. */
@@ -702,13 +665,13 @@ cg_remove(
 	(void)change;
 	(void)settle;
 
-	base = write_base(worker);
+	base = cg_base(worker);
 	id = ol_json_text(there->raw, "id");
 	if (base == NULL || id == NULL) {
-		write_end(outcome, OL_REFUSED, "refused");
+		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
-	url = write_url(base, "%s/me/events/%s", id, outcome);
+	url = cg_url(base, "%s/me/events/%s", id, outcome);
 	if (url == NULL)
 		return;
 	etag = ol_json_text(there->raw, "@odata.etag");
@@ -753,25 +716,24 @@ cg_others(
 		found = write_element_others(there->raw, account->address);
 	if (found != 0 || there->item->kind != CE_ITEM_SERIES) {
 		*others = found;
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 		return;
 	}
 
 	/* The turns changed on their own. */
-	base = write_base(worker);
+	base = cg_base(worker);
 	id = ol_json_text(there->raw, "id");
 	if (base == NULL || id == NULL) {
 		*others = 1;
-		write_end(outcome, OL_DONE, "");
+		cg_end(outcome, OL_DONE, "");
 		return;
 	}
-	url = write_url(base, "%s/me/events/%s?$select=id,exceptionOccurrences&$expand=exceptionOccurrences", id, outcome);
+	url = cg_url(base, "%s/me/events/%s?$select=id,exceptionOccurrences&$expand=exceptionOccurrences", id, outcome);
 	if (url == NULL)
 		return;
 	root = NULL;
-	cg_get_classified(worker, url, 0U, 1U, write_classify, &root, outcome);
+	cg_read(worker, url, 1U, &root, outcome);
 	free(url);
-	write_word(outcome);
 	if (outcome->kind != OL_DONE)
 		return;
 	list = mj_get(root, "exceptionOccurrences");
@@ -784,7 +746,7 @@ cg_others(
 	}
 	mj_free(root);
 	*others = found;
-	write_end(outcome, OL_DONE, "");
+	cg_end(outcome, OL_DONE, "");
 }
 
 /*
@@ -812,6 +774,140 @@ cg_as_told(
 
 	/* Succeeded: the values are as they will come back. */
 	return 0;
+}
+
+/*
+ * The address of the account's service; NULL: none.
+ */
+const char *
+cg_base(
+	struct ol_worker *worker)
+{
+	const struct ol_account *account;
+	const struct ol_service *table;
+	size_t count;
+	size_t at;
+
+	account = ol_worker_account(worker);
+	table = cs_services(&count);
+	for (at = 0; at < count; at++) {
+		if (table[at].service == account->service)
+			return table[at].base;
+	}
+
+	/* Succeeded: no address is known for it. */
+	return NULL;
+}
+
+/*
+ * An address with a service's id in it, the caller's; NULL sets the outcome.
+ */
+char *
+cg_url(
+	const char *base,
+	const char *format,
+	const char *id,
+	struct ol_outcome *outcome)
+{
+	char encoded[WRITE_ID_ROOM];
+	char *url;
+	size_t length;
+	int error;
+
+	error = ol_link_encode(id, encoded, sizeof(encoded));
+	if (error != 0) {
+		cg_end(outcome, OL_REFUSED, "refused");
+		return NULL;
+	}
+	length = strlen(base) + strlen(format) + strlen(encoded) + 1U;
+	url = malloc(length);
+	if (url == NULL) {
+		cg_end(outcome, OL_FAILED, "");
+		return NULL;
+	}
+	(void)snprintf(url, length, format, base, encoded);
+
+	/* Succeeded: the caller owns the address. */
+	return url;
+}
+
+/*
+ * Reads one object of the service, a refusal of it told by Calendar's word.
+ */
+void
+cg_read(
+	struct ol_worker *worker,
+	const char *url,
+	unsigned most,
+	struct mj_value **root,
+	struct ol_outcome *outcome)
+{
+	cg_get_classified(worker, url, 0U, most, write_classify, root, outcome);
+	write_word(outcome);
+}
+
+/*
+ * Gives an outcome that is not a request's own.
+ */
+void
+cg_end(
+	struct ol_outcome *outcome,
+	unsigned kind,
+	const char *word)
+{
+	/* The reply was released where it was read. */
+	ol_reply_clear(&outcome->reply);
+	outcome->kind = kind;
+	(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
+}
+
+/*
+ * The stream and the id of a key "i/<stream>/<id>".
+ */
+int
+cg_key_parts(
+	const char *key,
+	char *stream,
+	char *id,
+	size_t room)
+{
+	const char *slash;
+	size_t length;
+	int order;
+	int error;
+
+	order = strncmp(key, "i/", 2U);
+	slash = strrchr(key, '/');
+	if (order != 0 || slash == NULL || slash <= key + 1)
+		return EINVAL;
+	error = write_decode(key + 2, (size_t)(slash - (key + 2)), stream, room);
+	if (error != 0)
+		return error;
+	length = strlen(slash + 1);
+	error = write_decode(slash + 1, length, id, room);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both are told. */
+	return 0;
+}
+
+/*
+ * Writes a moment as a UTC time of the service's addresses.
+ */
+void
+cg_moment(
+	int64_t instant,
+	char *out,
+	size_t room)
+{
+	struct ce_time clock;
+	int east;
+
+	ce_zone_clock(ce_zone_utc(), instant, &clock, &east);
+	(void)snprintf(out, room, "%04u-%02u-%02uT%02u:%02u:%02uZ",
+		       (unsigned)clock.year % 10000U, (unsigned)clock.month % 100U, (unsigned)clock.day % 100U,
+		       (unsigned)clock.hour % 100U, (unsigned)clock.minute % 100U, (unsigned)clock.second % 100U);
 }
 
 /* A refusal of one shared calendar stops that change, not the account. */
@@ -856,25 +952,214 @@ write_word(
 	(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
 }
 
-/* The address of the account's service; NULL: none. */
-static const char *
-write_base(
-	struct ol_worker *worker)
+/*
+ * The turn a change of one turn names, as the service has it now: there->item
+ * is NULL when the service removed it.  A turn that cannot be found refuses
+ * the change, with the code TurnNotFound.
+ */
+static void
+write_fetch_turn(
+	struct ol_worker *worker,
+	const struct ol_change *change,
+	struct cs_there *there,
+	struct ol_outcome *outcome)
 {
-	const struct ol_account *account;
-	const struct ol_service *table;
-	size_t count;
-	size_t at;
+	struct ce_item *series;
+	struct ol_db *db;
+	const char *original;
+	char *key;
+	unsigned found;
 
-	account = ol_worker_account(worker);
-	table = cs_services(&count);
-	for (at = 0; at < count; at++) {
-		if (table[at].service == account->service)
-			return table[at].base;
+	/* The series of the turn, under its key as it is now. */
+	original = ol_json_text(change->patch, "original");
+	db = ol_worker_db(worker);
+	key = ol_queue_resolve_object(db, change->object);
+	if (key == NULL) {
+		cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+	if (original == NULL) {
+		free(key);
+		cg_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+	series = NULL;
+	write_series(worker, key, &series, outcome);
+	if (outcome->kind != OL_DONE || series == NULL) {
+		free(key);
+		return;
 	}
 
-	/* Succeeded: no address is known for it. */
-	return NULL;
+	/* The record takes the key. */
+	free(series->key);
+	series->key = key;
+	found = cg_turn_find(worker, series, original, there, outcome);
+	ce_item_free(series);
+	if (outcome->kind == OL_DONE && found == CG_TURN_UNKNOWN)
+		cg_end(outcome, OL_REFUSED, "TurnNotFound");
+}
+
+/*
+ * The record of a series: the table's, unless the service took it away, else
+ * the service's.  OL_DONE with none says the service has no series.
+ */
+static void
+write_series(
+	struct ol_worker *worker,
+	const char *key,
+	struct ce_item **series,
+	struct ol_outcome *outcome)
+{
+	const struct ol_account *account;
+	struct cg_where where;
+	struct ce_item *record;
+	struct mj_value *root;
+	struct ol_db *db;
+	const char *base;
+	const char *wanted;
+	void *value;
+	char stream[OL_DB_KEY_MAX + 1U];
+	char id[OL_DB_KEY_MAX + 1U];
+	char *url;
+	size_t length;
+	int gone;
+	int error;
+
+	/* The table's record. */
+	*series = NULL;
+	db = ol_worker_db(worker);
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	record = NULL;
+	error = ol_item_get(db, key, &value, &length, &gone);
+	if (error == 0)
+		error = ce_item_read(value, length, &record);
+	free(value);
+	if (error == ENOMEM) {
+		cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+	if (error == 0 && gone == 0 && record->kind == CE_ITEM_SERIES) {
+		*series = record;
+		cg_end(outcome, OL_DONE, "");
+		return;
+	}
+
+	/* The service's, by the record's id or the key's. */
+	base = cg_base(worker);
+	error = cg_key_parts(key, stream, id, sizeof(stream));
+	wanted = id;
+	if (record != NULL && record->event->id != NULL && record->event->id[0] != '\0')
+		wanted = record->event->id;
+	if (base == NULL || error != 0 || wanted[0] == '#') {
+		ce_item_free(record);
+		cg_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+	url = cg_url(base, "%s/me/events/%s", wanted, outcome);
+	ce_item_free(record);
+	if (url == NULL)
+		return;
+	root = NULL;
+	cg_read(worker, url, 1U, &root, outcome);
+	free(url);
+	if (outcome->kind == OL_MISSING) {
+		cg_end(outcome, OL_DONE, "");
+		return;
+	}
+	if (outcome->kind != OL_DONE)
+		return;
+	account = ol_worker_account(worker);
+	memset(&where, 0, sizeof(where));
+	where.stream = stream;
+	where.address = account->address;
+	record = NULL;
+	error = cg_event_read(root, &where, &record);
+	mj_free(root);
+	if (error != 0) {
+		cg_end(outcome, OL_BROKEN, "");
+		if (error == ENOMEM)
+			cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+
+	/* One that no longer repeats has no turns to find. */
+	if (record->kind != CE_ITEM_SERIES) {
+		ce_item_free(record);
+		cg_end(outcome, OL_REFUSED, "TurnNotFound");
+		return;
+	}
+	*series = record;
+	cg_end(outcome, OL_DONE, "");
+}
+
+/*
+ * The record of an answered event; original: the name a changed turn keeps,
+ * or NULL.
+ */
+static void
+write_settle(
+	struct ol_worker *worker,
+	const char *stream,
+	struct mj_value *event,
+	int spread,
+	const char *original,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	const struct ol_account *account;
+	struct cg_where where;
+	struct cg_head head;
+	struct ce_item *item;
+	char id[CE_ITEM_ID_ROOM];
+	char key[OL_DB_KEY_MAX + 1U];
+	char *text;
+	size_t length;
+	int error;
+
+	/* The event as the reading side reads it. */
+	account = ol_worker_account(worker);
+	memset(&where, 0, sizeof(where));
+	where.stream = stream;
+	where.address = account->address;
+	item = NULL;
+	text = NULL;
+	length = 0U;
+	error = cg_event_head(event, &head);
+	if (error == 0)
+		error = ce_item_id(head.id, id);
+	if (error == 0)
+		error = ol_key(key, sizeof(key), stream, id);
+	if (error == 0)
+		error = cg_event_read(event, &where, &item);
+
+	/* Whether the turns come from the service or are counted from the rule. */
+	if (error == 0 && item->kind == CE_ITEM_SERIES)
+		item->spread = spread;
+
+	/* A turn that was changed keeps the name it was found by. */
+	if (error == 0 && original != NULL && (item->kind == CE_ITEM_CHANGE || item->kind == CE_ITEM_TURN))
+		(void)snprintf(item->event->original, sizeof(item->event->original), "%s", original);
+	if (error == 0)
+		error = ce_item_write(item, &text, &length);
+	ce_item_free(item);
+	if (error == 0) {
+		settle->key = strdup(key);
+		if (settle->key == NULL)
+			error = ENOMEM;
+	}
+	if (error != 0) {
+		free(text);
+		outcome->kind = OL_BROKEN;
+		return;
+	}
+
+	/* Succeeded: the queue owns the key and the record. */
+	settle->value = text;
+	settle->length = length;
+	settle->gone = 0;
+	outcome->kind = OL_DONE;
 }
 
 /* The service's id and write permission of the calendar of a stream. */
@@ -985,36 +1270,6 @@ write_of_shared(
 	return 0;
 }
 
-/* An address with a service's id in it, the caller's; NULL sets the outcome. */
-static char *
-write_url(
-	const char *base,
-	const char *format,
-	const char *id,
-	struct ol_outcome *outcome)
-{
-	char encoded[WRITE_ID_ROOM];
-	char *url;
-	size_t length;
-	int error;
-
-	error = ol_link_encode(id, encoded, sizeof(encoded));
-	if (error != 0) {
-		write_end(outcome, OL_REFUSED, "refused");
-		return NULL;
-	}
-	length = strlen(base) + strlen(format) + strlen(encoded) + 1U;
-	url = malloc(length);
-	if (url == NULL) {
-		write_end(outcome, OL_FAILED, "");
-		return NULL;
-	}
-	(void)snprintf(url, length, format, base, encoded);
-
-	/* Succeeded: the caller owns the address. */
-	return url;
-}
-
 /* A day either side of the change's start, as moments of UTC. */
 static int
 write_window(
@@ -1026,11 +1281,7 @@ write_window(
 	struct mj_value *when;
 	struct mj_value *node;
 	struct ce_when start;
-	struct ce_time clock;
 	int64_t instant;
-	char *out;
-	int east;
-	int side;
 	int error;
 
 	/* The start as a moment: a day at its midnight of UTC. */
@@ -1049,13 +1300,8 @@ write_window(
 		instant = ce_zone_instant(ce_zone_system(), &start.clock, NULL);
 
 	/* The two ends of the window. */
-	for (side = 0; side < 2; side++) {
-		ce_zone_clock(ce_zone_utc(), side == 0 ? instant - WRITE_DAY : instant + WRITE_DAY, &clock, &east);
-		out = side == 0 ? from : to;
-		(void)snprintf(out, room, "%04u-%02u-%02uT%02u:%02u:%02uZ",
-			       (unsigned)clock.year % 10000U, (unsigned)clock.month % 100U, (unsigned)clock.day % 100U,
-			       (unsigned)clock.hour % 100U, (unsigned)clock.minute % 100U, (unsigned)clock.second % 100U);
-	}
+	cg_moment(instant - WRITE_DAY, from, room);
+	cg_moment(instant + WRITE_DAY, to, room);
 
 	/* Succeeded: the window is written. */
 	return 0;
@@ -1080,7 +1326,7 @@ write_look(
 
 	address = strdup(url);
 	if (address == NULL) {
-		write_end(outcome, OL_FAILED, "");
+		cg_end(outcome, OL_FAILED, "");
 		return;
 	}
 	for (pages = 0U; pages < WRITE_PAGES_MAX; pages++) {
@@ -1093,7 +1339,7 @@ write_look(
 			*found = strdup(id);
 			mj_free(root);
 			if (*found == NULL)
-				write_end(outcome, OL_FAILED, "");
+				cg_end(outcome, OL_FAILED, "");
 			break;
 		}
 
@@ -1108,20 +1354,20 @@ write_look(
 			same = ol_link_same_server(next->text, base);
 		if (same == 0) {
 			mj_free(root);
-			write_end(outcome, OL_BROKEN, "");
+			cg_end(outcome, OL_BROKEN, "");
 			break;
 		}
 		free(address);
 		address = strdup(next->text);
 		mj_free(root);
 		if (address == NULL) {
-			write_end(outcome, OL_FAILED, "");
+			cg_end(outcome, OL_FAILED, "");
 			break;
 		}
 	}
 	free(address);
 	if (pages == WRITE_PAGES_MAX)
-		write_end(outcome, OL_BROKEN, "");
+		cg_end(outcome, OL_BROKEN, "");
 }
 
 /* The id that stands for the event of the mark on a page; NULL: none. */
@@ -1155,48 +1401,6 @@ write_match(
 
 	/* Succeeded: no element of the page carries it. */
 	return NULL;
-}
-
-/* Gives an outcome that is not a request's own. */
-static void
-write_end(
-	struct ol_outcome *outcome,
-	unsigned kind,
-	const char *word)
-{
-	/* The reply was released where it was read. */
-	ol_reply_clear(&outcome->reply);
-	outcome->kind = kind;
-	(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
-}
-
-/* The stream and the id of a key "i/<stream>/<id>". */
-static int
-write_key_parts(
-	const char *key,
-	char *stream,
-	char *id,
-	size_t room)
-{
-	const char *slash;
-	size_t length;
-	int order;
-	int error;
-
-	order = strncmp(key, "i/", 2U);
-	slash = strrchr(key, '/');
-	if (order != 0 || slash == NULL || slash <= key + 1)
-		return EINVAL;
-	error = write_decode(key + 2, (size_t)(slash - (key + 2)), stream, room);
-	if (error != 0)
-		return error;
-	length = strlen(slash + 1);
-	error = write_decode(slash + 1, length, id, room);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: both are told. */
-	return 0;
 }
 
 /* Undoes the %XX of one part of a key. */

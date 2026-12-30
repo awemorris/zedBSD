@@ -199,6 +199,7 @@ enum bind_interface_index {
 	BIND_OFFSCREEN_CANVAS,
 	BIND_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_IMAGE_BITMAP,
+	BIND_IMAGE_BITMAP_RENDERING_CONTEXT,
 	BIND_INTERFACES
 };
 
@@ -860,6 +861,8 @@ struct bind_window {
 	uint32_t history_own;
 	/* The current one of them, counted from 1 (0: none told, the first). */
 	uint32_t history_at;
+	/* Whether the user touched the document or a frame in it (bind_window_history_touch). */
+	int history_touched;
 	int history_pushed;
 	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
@@ -969,6 +972,10 @@ struct bind_window {
 	/* The prelude's function of the video frame callbacks (NULL until the prelude sets it), and whether a new picture waits for it. */
 	struct vm_cell *video_frame_hook;
 	int video_frames;
+	/* The head of the OffscreenCanvases whose pictures wait for the next rendering update (canvas-placeholder.c). */
+	struct vm_cell *canvas_noted;
+	/* The message prelude's function that sends the picture of one whose canvas is in another agent (NULL until set). */
+	struct vm_cell *canvas_hook;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
@@ -1484,6 +1491,7 @@ extern const struct bind_interface bind_path_2d_interface;
 extern const struct bind_interface bind_offscreen_canvas_interface;
 extern const struct bind_interface bind_offscreen_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_image_bitmap_interface;
+extern const struct bind_interface bind_image_bitmap_rendering_context_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -1590,6 +1598,8 @@ int bind_window_is_global(const struct vm_object *object);
 int bind_window_global_value(struct vm_realm *realm, const char *name, vm_value value, uint32_t attributes, int replaceable);
 /* Records a user's activation of the window, and of its ancestors of this agent. */
 void bind_window_activate(struct bind_window *window);
+/* The same without the history's touch: a press that is the user's activation but no touch of the document. */
+void bind_window_activate_untouched(struct bind_window *window);
 /* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
 int bind_window_activation_take(struct bind_window *window, int consume);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
@@ -1721,6 +1731,8 @@ void bind_worker_error(struct bind_window *window, const struct wb_buffer *messa
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_canvas_carry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_port_canvas_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_run_inline_script_at(struct bind_window *window, struct dom_element *script, uint32_t line, uint32_t column);

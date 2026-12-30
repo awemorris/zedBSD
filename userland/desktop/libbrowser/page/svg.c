@@ -3484,6 +3484,7 @@ svg_text_glyph(
 	const struct svg_matrix *turn;
 	float advance;
 	float scale;
+	float pen;
 	int error;
 
 	/* The advance, at the font's size scaled to the text's, with the kerning of the character after it. */
@@ -3514,9 +3515,11 @@ svg_text_glyph(
 			text->matrix = &turned;
 		}
 	}
+	pen = text->x;
+	text->x += (float)glyph.place_units / 64.0f * size / font->size;
 	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, shaped->code_point, &glyph, advance, turn);
 	text->matrix = text->base;
-	text->x += advance;
+	text->x = pen + advance;
 	return error;
 }
 
@@ -3838,6 +3841,7 @@ svg_text_font(
 	if (computed == NULL)
 		return;
 	font->slant = computed->font_italic;
+	layout_font_features(computed, font);
 	count = text_family_count(run->text);
 	if (count == 0)
 		return;

@@ -18,8 +18,16 @@ msg	Allow	允许
 # userland/desktop/locale/browser.keys:13
 msg	Block	阻止
 # userland/desktop/locale/browser.keys:15
-msg	Press Esc to leave full screen	按 Esc 键退出全屏
+msg	Send the form again?	要重新提交表单吗？
 # userland/desktop/locale/browser.keys:16
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	此页面是您提交表单后得到的结果。重新加载会再次发送表单，可能会重复之前的操作。
+# userland/desktop/locale/browser.keys:17
+msg	Send again	重新发送
+# userland/desktop/locale/browser.keys:18
+msg	Cancel	取消
+# userland/desktop/locale/browser.keys:20
+msg	Press Esc to leave full screen	按 Esc 键退出全屏
+# userland/desktop/locale/browser.keys:21
 msg	Swipe up from the bottom edge to leave full screen	从屏幕底部边缘向上滑动即可退出全屏
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	选择文件夹

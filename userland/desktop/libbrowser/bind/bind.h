@@ -2048,6 +2048,14 @@ struct bind_history_copy;
 void bind_window_set_history(struct bind_window *window, uint32_t before, uint32_t after);
 uint32_t bind_window_history_own(const struct bind_window *window);
 uint32_t bind_window_history_at(const struct bind_window *window);
+/* A user's press or key reached a window's document (or a frame in it): the program's Back and Forward stop at each of its entries. */
+void bind_window_history_touch(struct bind_window *window);
+/* Whether one did. */
+int bind_window_history_touched(const struct bind_window *window);
+/* Whether a key's press is such a touch: not Escape, not a modifier alone, not with Alt or Meta, not the keys of Back and Forward. */
+int bind_key_touches_history(const char *key, unsigned modifiers);
+/* Whether a mouse button's press is one (a DOM button number): every button but Back and Forward. */
+int bind_button_touches_history(int button);
 int bind_take_history_pushed(struct bind_window *window);
 int bind_take_history_go(struct bind_window *window);
 int bind_window_history_land(struct bind_window *window, uint32_t entry);

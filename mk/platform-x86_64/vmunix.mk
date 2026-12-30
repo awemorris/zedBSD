@@ -104,6 +104,7 @@ KERN_SOURCES += \
 	src/drivers/platform/pcat/uefi-variables.c \
 	src/drivers/platform/pcat/uefi-runtime-reason.c \
 	src/drivers/platform/pcat/pcat-ide.c \
+	src/drivers/platform/pcat/cmos-clock.c \
 	src/drivers/platform/pcat/intel-tco.c \
 	src/drivers/platform/pcat/cpu-x86/cpu-x86.c \
 	src/drivers/platform/pcat/cpu-x86/cpu-x86-insn.c \
@@ -118,7 +119,7 @@ KERN_SOURCES += \
 	src/drivers/isa/ps2-8042.c \
 	src/drivers/platform/pcat/serial-mirror.c
 # The manual pages (man4/NAME.4) of the drivers above.
-KERN_MANPAGES += uefi-variables ide intel-tco cpu-x86 ps2 serial-console
+KERN_MANPAGES += uefi-variables ide cmos-clock intel-tco cpu-x86 ps2 serial-console
 
 ifneq ($(filter y,$(CONFIG_DRIVER_ACPI_SDHCI)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_ACPI_SDHCI=1

@@ -24,6 +24,16 @@
  * others only where it is.  The clip's coverage mixes the result with what
  * was there.  An opaque canvas is worked on with a backdrop of alpha 1 and
  * stays opaque.
+ *
+ * A record keeps a drawing under source-over with a shadow or a filter, and
+ * one under source-atop, destination-over, destination-out, lighter or xor,
+ * as the picture drawn apart, with the clip's coverage in its alpha, laid by
+ * a run of that kind: each of those takes the backdrop by a factor of 1 or
+ * of 1 less the source's alpha, so scaling the source by the coverage mixes
+ * as the clip does.  Not so lighter where a color saturates, nor a shadow and
+ * its shape laid over one another first, so under a clip of another shape
+ * than a box lighter draws into pixels and the two are put one by one.
+ * Another mode draws the record into pixels first.
  */
 
 #include "canvas/canvas.h"
@@ -42,11 +52,16 @@ struct canvas_factors {
 	float backdrop;
 };
 
+static int canvas_apart_kind(const struct canvas_surface *surface);
 static int canvas_apart_clip_empty(const struct canvas_clip *clip);
 static int canvas_apart_whole(int mode);
 static void canvas_apart_seen(const struct canvas_surface *surface, int area[4]);
 static void canvas_apart_open(struct canvas_surface *surface, struct canvas_apart *apart);
+static int canvas_apart_join(const struct canvas_surface *surface, const struct canvas_apart *shadow, struct canvas_apart *apart);
+static void canvas_apart_add(struct img_bitmap *picture, const int area[4], const struct canvas_apart *apart);
 static void canvas_apart_put(struct canvas_surface *surface, const struct canvas_apart *apart, int *note);
+static void canvas_apart_record(struct canvas_surface *surface, const struct canvas_apart *apart, const int area[4], const unsigned char *cover, int *note);
+static int canvas_apart_picture(const struct canvas_apart *apart, const int area[4], const unsigned char *cover, struct img_bitmap *picture);
 static void canvas_apart_restore(struct canvas_surface *surface, const struct canvas_apart *apart);
 static unsigned char *canvas_apart_cover(const struct canvas_clip *clip, const int area[4]);
 static void canvas_apart_tile(unsigned char *cover, const int area[4], int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
@@ -92,10 +107,17 @@ canvas_apart_begin(
 	if (empty)
 		return 0;
 
-	/* The mode reads the canvas's pixels. */
-	error = canvas_settle(surface);
-	if (error != 0)
-		return 0;
+	/* A record keeps the drawing as a picture laid by its mode, or else the mode reads the canvas's pixels. */
+	apart->kind = canvas_apart_kind(surface);
+	if (apart->kind < 0) {
+		error = canvas_settle(surface);
+		if (error != 0)
+			return 0;
+	}
+
+	/* While the drawing goes apart nothing is written into a record: one kept is put away. */
+	apart->log = surface->log;
+	surface->log = NULL;
 
 	/* What the drawing is made with is put away, and set to draw the shape itself. */
 	apart->active = 1;
@@ -257,6 +279,7 @@ canvas_apart_end(
 	struct canvas_apart shadow;
 	int seen[4];
 	int first;
+	int joined;
 	int error;
 	double scale;
 
@@ -287,8 +310,18 @@ canvas_apart_end(
 		canvas_apart_seen(surface, seen);
 		if (apart->picture.pixels != NULL)
 			error = canvas_shadow_make(&surface->state, &apart->picture, apart->left, apart->top, seen, &shadow.picture, &shadow.left, &shadow.top);
-		if (error == 0)
-			canvas_apart_put(surface, &shadow, &first);
+		/*
+		 * A record takes the shadow and the shape laid over one another as one
+		 * picture under source-over, where the clip covers pixels wholly, else
+		 * each by itself, so the clip mixes each as drawing directly does.
+		 */
+		if (error == 0) {
+			joined = 0;
+			if (surface->log != NULL && apart->kind == CANVAS_RUN_OVER && (apart->clip == NULL || apart->clip->plain))
+				joined = canvas_apart_join(surface, &shadow, apart);
+			if (!joined)
+				canvas_apart_put(surface, &shadow, &first);
+		}
 		img_bitmap_release(&shadow.picture);
 	}
 
@@ -425,15 +458,198 @@ canvas_apart_put(
 			area[2] = area[0];
 	}
 
-	/* Laid on the canvas's pixels. */
+	/* Into the record where it keeps the drawing, else laid on the canvas's pixels. */
 	if (area[2] > area[0] && area[3] > area[1]) {
+		if (surface->log != NULL && apart->kind >= 0) {
+			canvas_apart_record(surface, apart, area, cover, note);
+		} else {
+			error = canvas_touch(surface, area[0], area[1], area[2], area[3], 0, note);
+			if (error == 0)
+				canvas_apart_lay(surface, apart, area, cover);
+			else
+				*note = CANVAS_NOTE_NONE;
+		}
+	}
+	free(cover);
+}
+
+/*
+ * Puts the picture of a drawing apart into the record over an area, with the
+ * clip's coverage (NULL for all of it) in its alpha, or lays it on the
+ * pixels where the canvas keeps no record any more.
+ */
+static void
+canvas_apart_record(
+	struct canvas_surface *surface,
+	const struct canvas_apart *apart,
+	const int area[4],
+	const unsigned char *cover,
+	int *note)
+{
+	struct img_bitmap picture;
+	int made;
+	int error;
+
+	/* The picture the record keeps; without its memory the record is drawn into pixels. */
+	made = canvas_apart_picture(apart, area, cover, &picture);
+	if (!made) {
 		error = canvas_touch(surface, area[0], area[1], area[2], area[3], 0, note);
 		if (error == 0)
 			canvas_apart_lay(surface, apart, area, cover);
 		else
 			*note = CANVAS_NOTE_NONE;
+		return;
 	}
-	free(cover);
+
+	/* The canvas ready: with its record still, or with pixels. */
+	error = canvas_begin(surface, area[0], area[1], area[2], area[3], 0, note);
+	if (error != 0) {
+		*note = CANVAS_NOTE_NONE;
+		img_bitmap_release(&picture);
+		return;
+	}
+
+	/* The record takes the picture, or (drawn into pixels) they take the drawing. */
+	if (surface->log != NULL)
+		(void)canvas_emit_picture(surface, apart->kind, &picture, area[0], area[1]);
+	else
+		canvas_apart_lay(surface, apart, area, cover);
+	img_bitmap_release(&picture);
+}
+
+/*
+ * Makes the picture a record keeps of a drawing apart over an area: its
+ * colors, their alpha scaled by the drawing's and by the clip's coverage.
+ * Returns 1, or 0 without the memory.
+ */
+static int
+canvas_apart_picture(
+	const struct canvas_apart *apart,
+	const int area[4],
+	const unsigned char *cover,
+	struct img_bitmap *picture)
+{
+	uint32_t *pixels;
+	uint32_t source;
+	float alpha;
+	float part;
+	unsigned level;
+	int width;
+	int row;
+	int column;
+	int error;
+
+	/* Transparent to start with. */
+	width = area[2] - area[0];
+	error = img_bitmap_create(picture, width, area[3] - area[1]);
+	if (error != 0)
+		return 0;
+
+	/* Each pixel of the drawing in the area. */
+	alpha = canvas_apart_unit((float)apart->alpha);
+	for (row = area[1]; row < area[3]; row++) {
+		pixels = picture->pixels + (size_t)(row - area[1]) * (size_t)picture->width;
+		for (column = area[0]; column < area[2]; column++) {
+			if (column < apart->left || row < apart->top || column >= apart->left + apart->picture.width || row >= apart->top + apart->picture.height)
+				continue;
+			source = apart->picture.pixels[(size_t)(row - apart->top) * (size_t)apart->picture.width + (size_t)(column - apart->left)];
+			part = 1.0f;
+			if (cover != NULL)
+				part = (float)cover[(size_t)(row - area[1]) * (size_t)width + (size_t)(column - area[0])] / 255.0f;
+			level = (unsigned)((float)(source >> 24) * alpha * part + 0.5f);
+			if (level != 0U)
+				pixels[column - area[0]] = (level << 24) | (source & 0x00ffffffU);
+		}
+	}
+
+	/* Succeeded: the picture. */
+	return 1;
+}
+
+/*
+ * Lays the shape over its shadow into one picture, which the drawing then
+ * is, its alpha taken in: the two extents cut to what the clip leaves.
+ * Returns 1, or 0 when there is nothing to lay them into (each is put by
+ * itself then).
+ */
+static int
+canvas_apart_join(
+	const struct canvas_surface *surface,
+	const struct canvas_apart *shadow,
+	struct canvas_apart *apart)
+{
+	struct img_bitmap joined;
+	int seen[4];
+	int area[4];
+	int error;
+
+	/* Both pictures, or nothing to join. */
+	if (apart->picture.pixels == NULL || shadow->picture.pixels == NULL)
+		return 0;
+
+	/* The box of the two, cut to what the clip leaves. */
+	area[0] = shadow->left;
+	if (apart->left < area[0])
+		area[0] = apart->left;
+	area[1] = shadow->top;
+	if (apart->top < area[1])
+		area[1] = apart->top;
+	area[2] = shadow->left + shadow->picture.width;
+	if (apart->left + apart->picture.width > area[2])
+		area[2] = apart->left + apart->picture.width;
+	area[3] = shadow->top + shadow->picture.height;
+	if (apart->top + apart->picture.height > area[3])
+		area[3] = apart->top + apart->picture.height;
+	canvas_apart_seen(surface, seen);
+	if (area[0] < seen[0])
+		area[0] = seen[0];
+	if (area[1] < seen[1])
+		area[1] = seen[1];
+	if (area[2] > seen[2])
+		area[2] = seen[2];
+	if (area[3] > seen[3])
+		area[3] = seen[3];
+	if (area[2] <= area[0] || area[3] <= area[1])
+		return 0;
+
+	/* The shadow first, the shape over it. */
+	error = img_bitmap_create(&joined, area[2] - area[0], area[3] - area[1]);
+	if (error != 0)
+		return 0;
+	canvas_apart_add(&joined, area, shadow);
+	canvas_apart_add(&joined, area, apart);
+
+	/* Succeeded: the drawing is the joined picture. */
+	img_bitmap_release(&apart->picture);
+	apart->picture = joined;
+	apart->left = area[0];
+	apart->top = area[1];
+	apart->alpha = 1.0;
+	return 1;
+}
+
+/* Lays a drawing's picture, scaled by its alpha, source-over on a transparent picture over an area. */
+static void
+canvas_apart_add(
+	struct img_bitmap *picture,
+	const int area[4],
+	const struct canvas_apart *apart)
+{
+	uint32_t *pixels;
+	uint32_t source;
+	int row;
+	int column;
+
+	/* Each pixel of the drawing that lies in the area. */
+	for (row = area[1]; row < area[3]; row++) {
+		pixels = picture->pixels + (size_t)(row - area[1]) * (size_t)picture->width;
+		for (column = area[0]; column < area[2]; column++) {
+			if (column < apart->left || row < apart->top || column >= apart->left + apart->picture.width || row >= apart->top + apart->picture.height)
+				continue;
+			source = apart->picture.pixels[(size_t)(row - apart->top) * (size_t)apart->picture.width + (size_t)(column - apart->left)];
+			pixels[column - area[0]] = canvas_apart_pixel(pixels[column - area[0]], source, (float)apart->alpha, CANVAS_COMPOSITE_SOURCE_OVER, 0, 1.0f);
+		}
+	}
 }
 
 /*
@@ -471,6 +687,94 @@ canvas_apart_clip_empty(
 	return clip->cover.bounds.right <= clip->cover.bounds.left || clip->cover.bounds.bottom <= clip->cover.bounds.top;
 }
 
+/*
+ * Gives the kind of run a record keeps a drawing under the surface's
+ * compositing as, or -1 when the drawing draws the record into pixels: a
+ * surface without a record whose fills the page keeps, a mode that changes
+ * pixels where the shape is not or mixes colors, one that takes alpha from
+ * an opaque canvas, or lighter under a clip that covers pixels in part.
+ */
+static int
+canvas_apart_kind(
+	const struct canvas_surface *surface)
+{
+	/* Only a record the drawing side paints from what it keeps. */
+	if (surface->log == NULL || surface->spares == NULL || !surface->spares->fills)
+		return -1;
+
+	/*
+	 * The modes that change only where the shape is; an opaque canvas's alpha
+	 * does not stay 1 where one takes it away, and lighter's sum saturates, so
+	 * a picture scaled by a partial coverage is not the clip's mix.
+	 */
+	switch (surface->state.composite) {
+	case CANVAS_COMPOSITE_SOURCE_OVER:
+		return CANVAS_RUN_OVER;
+	case CANVAS_COMPOSITE_SOURCE_ATOP:
+		return CANVAS_RUN_ATOP;
+	case CANVAS_COMPOSITE_DESTINATION_OVER:
+		return CANVAS_RUN_UNDER;
+	case CANVAS_COMPOSITE_LIGHTER:
+		if (surface->state.clip != NULL && !surface->state.clip->plain)
+			return -1;
+		return CANVAS_RUN_LIGHTER;
+	case CANVAS_COMPOSITE_DESTINATION_OUT:
+		if (surface->opaque)
+			return -1;
+		return CANVAS_RUN_OUT;
+	case CANVAS_COMPOSITE_XOR:
+		if (surface->opaque)
+			return -1;
+		return CANVAS_RUN_XOR;
+	default:
+		break;
+	}
+
+	/* Succeeded: the record is drawn into pixels. */
+	return -1;
+}
+
+/*
+ * Lays one pixel of a picture's run (straight alpha) on the backdrop by the
+ * mode of its kind.  An opaque canvas's backdrop has an alpha of 1, and the
+ * modes a record keeps on one leave it so.
+ */
+uint32_t
+canvas_mode_pixel(
+	uint32_t backdrop,
+	uint32_t source,
+	int kind)
+{
+	uint32_t pixel;
+	int mode;
+
+	/* The mode the kind stands for. */
+	mode = CANVAS_COMPOSITE_SOURCE_OVER;
+	switch (kind) {
+	case CANVAS_RUN_ATOP:
+		mode = CANVAS_COMPOSITE_SOURCE_ATOP;
+		break;
+	case CANVAS_RUN_UNDER:
+		mode = CANVAS_COMPOSITE_DESTINATION_OVER;
+		break;
+	case CANVAS_RUN_OUT:
+		mode = CANVAS_COMPOSITE_DESTINATION_OUT;
+		break;
+	case CANVAS_RUN_LIGHTER:
+		mode = CANVAS_COMPOSITE_LIGHTER;
+		break;
+	case CANVAS_RUN_XOR:
+		mode = CANVAS_COMPOSITE_XOR;
+		break;
+	default:
+		break;
+	}
+
+	/* Succeeded: the pixel by that mode, the whole of it covered. */
+	pixel = canvas_apart_pixel(backdrop, source, 1.0f, mode, 0, 1.0f);
+	return pixel;
+}
+
 /* Tells whether a mode changes pixels where the shape is not. */
 static int
 canvas_apart_whole(
@@ -499,6 +803,7 @@ canvas_apart_restore(
 		*apart->paint = apart->saved;
 	surface->opaque = apart->opaque;
 	surface->apart = NULL;
+	surface->log = apart->log;
 }
 
 /* Makes the coverage of a clip over an area, a byte to a pixel; NULL without the memory. */

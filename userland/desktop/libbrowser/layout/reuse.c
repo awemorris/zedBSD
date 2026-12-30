@@ -666,6 +666,8 @@ reuse_inputs(
 		inputs |= 4U;
 	if (box->max_width_hidden)
 		inputs |= 8U;
+	if (box->min_width_hidden)
+		inputs |= 128U;
 	inputs |= (unsigned)tree->logical_mode << 8;
 
 	/* A block whose lines a clamp around it counts is laid out for that count. */

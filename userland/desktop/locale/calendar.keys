@@ -67,3 +67,13 @@ msg	Ends after some times
 msg	This Event
 msg	This and Later Events
 msg	All Events
+# What does not carry over to a new repeat, and the separator of the list (ask.c).
+msg	Attachments
+msg	Online meeting
+msg	Categories
+msg	Color
+msg	Private
+msg	Shown as
+msg	Formatted details
+msg	Items of other apps
+msg	, 

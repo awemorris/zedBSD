@@ -408,6 +408,12 @@ both "open done open f1b done" 1fbBF1 "o$D/libf.so" hide "o$D/libb.so" list show
 label="another file put at the name of a needed library"
 both "open done open f1b done" 1fbBF1 "o$D/libf.so" swap "o$D/libb.so" list unswap
 
+# A thread-local variable asked for by name is the calling thread's copy, with
+# and without a use by the library before.
+label="dlsym() of a thread-local variable"
+both "open 80 80" 88 "o$D/lib8.so" f0 g0
+both "open 80 80" 88 "o$D/lib8.so" g0 f0
+
 # RTLD_NOLOAD finds a loaded library under every path that leads to its file.
 # The relative paths are taken from the directory of the libraries.
 ln -s libp.so "$D/alias.so" || exit 1

@@ -18,8 +18,16 @@ msg	Allow	Zulassen
 # userland/desktop/locale/browser.keys:13
 msg	Block	Blockieren
 # userland/desktop/locale/browser.keys:15
-msg	Press Esc to leave full screen	Zum Beenden des Vollbilds Esc drücken
+msg	Send the form again?	Formular erneut senden?
 # userland/desktop/locale/browser.keys:16
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	Diese Seite ist die Antwort auf ein Formular, das Sie gesendet haben. Beim erneuten Laden wird das Formular erneut gesendet, wodurch sich die Aktion wiederholen kann.
+# userland/desktop/locale/browser.keys:17
+msg	Send again	Erneut senden
+# userland/desktop/locale/browser.keys:18
+msg	Cancel	Abbrechen
+# userland/desktop/locale/browser.keys:20
+msg	Press Esc to leave full screen	Zum Beenden des Vollbilds Esc drücken
+# userland/desktop/locale/browser.keys:21
 msg	Swipe up from the bottom edge to leave full screen	Zum Beenden des Vollbilds vom unteren Rand nach oben wischen
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Ordner auswählen

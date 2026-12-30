@@ -69,7 +69,7 @@ compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h" \
 	"$U/libonline/detail.c" "$U/libonline/control.c" "$U/mediastorage/json.c" src/libc/openbsd-sha2.c
 compile test "$TEST_FLAGS" tests/mailer-drafts-host-test.c
 compile ml "$STRICT -Wno-format-truncation -Dmain=mailer_main" "$U/mailer/main.c"
-compile ml "$STRICT" "$U/mailer/view.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
+compile ml "$STRICT" "$U/mailer/view.c" "$U/mailer/services.c" "$U/mailer/offers.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/drop-look.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
 	"$K/input.c" "$K/scroll.c" "$K/scroll-bar.c" "$K/text-touch.c" \

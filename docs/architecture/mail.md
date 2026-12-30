@@ -346,7 +346,7 @@ keeps its id when it moves.  Nothing is removed for good.
 | Change | Request |
 | --- | --- |
 | read, unread | `POST .../messages/{id}/modify`, the label `UNREAD` off or on |
-| move | one `modify`: the label of the folder gone to on (the archive has none), that of the folder left off; into the archive, the junk or the trash also off the inbox |
+| move | one `modify`: the label of the folder gone to on (the archive has none), that of the folder left off (into the trash a label of the user's stays, as in Gmail itself, so the message comes back to it); into the archive, the junk or the trash also off the inbox |
 | a sent message or a draft | only into the trash; a move into Sent or Drafts is refused, with no request |
 | where it is | `GET .../messages/{id}?format=minimal`: the folder the table has it in while it is there, else trash, junk, inbox, drafts, sent, a label of the user's, the archive |
 
@@ -428,6 +428,29 @@ before, and before an upload that failed is started over (twice in one try),
 the service is asked what the draft has: the counted ones, or those and the
 next one, go on from there; anything else has the draft removed (only while
 `maybe` is not set) and made again, once.
+
+### Sending with Gmail
+
+Gmail sends in two requests too (`mailsync/gmail-send.c`): the first uploads
+the whole message, attachments and all, as a draft, the second sends the
+draft.  `messages.send` is not used, for the same reason as `sendMail`.  Gmail
+takes the draft away when it sends it and puts a new message into the sent, so
+a draft that is gone proves nothing: the user can delete one.
+
+| Step | Requests |
+| --- | --- |
+| prepare | the draft of the record, if it is still there (`GET drafts/{id}`; gone: the sent is looked through, as for the proof); else one of the same `Message-ID` among the drafts; else, when a draft had been uploaded before (the stage `draft` without an id), the sent, as the user may have sent it elsewhere; else the conversation of the mail answered (`In-Reply-To`), and `POST /upload/.../drafts?uploadType=multipart` |
+| send | `POST .../drafts/send` |
+| proof of arrival | the `Message-ID` is found in the sent; else a message of the draft's conversation in the sent has it, as `Message-ID` or as `X-Google-Original-Message-ID` |
+| remove the draft | `DELETE drafts/{id}`, only after the service answers that it still holds it |
+
+The record's `draft` holds the draft's id and its conversation's id.  A
+message of more than 36,700,160 bytes is refused with the word `large`, before
+any request.  Surely refused are a receiver Google cannot take
+(`invalidArgument` whose message names the header), with the word `address`,
+and too large (413), with `large`; a 403 that tells of a limit turned the
+request away unread, as 401 and 429 do.  Everything else is not known.  The
+service keeps the copy in the sent itself.
 
 ## Mail on this computer
 

@@ -495,7 +495,9 @@ static void inline_align_mark(struct inline_reach *into, int *held, const struct
 static int inline_at_edge(const struct css_style *style);
 static size_t inline_align_gone_by(const struct inline_align_node *list, size_t index);
 static void inline_align_fit(struct inline_reach *reach, int *held, layout_unit tallest, int align);
-static void inline_place_atomics(const struct layout_line *line);
+static int inline_mirrored(const struct layout_box *box);
+static layout_unit inline_line_baseline(const struct layout_box *box, const struct layout_line *line);
+static void inline_place_atomics(const struct layout_box *box, const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
 static void inline_flush_word(struct inline_cutter *cutter);
@@ -2588,6 +2590,7 @@ inline_cut_text(
 	layout_unit space_width;
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
+	const struct css_style *physical;
 	size_t ligature_end;
 	int more;
 	int inside;
@@ -2598,6 +2601,10 @@ inline_cut_text(
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
+	physical = cutter->block->physical_style;
+	if (font.no_kern == TEXT_KERN_ALL && physical != NULL && physical->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    physical->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		font.no_kern = TEXT_KERN_TURNED;
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
 	preserve = css_white_space_preserves(box->style->white_space);
@@ -3033,13 +3040,13 @@ inline_last_baseline(
 		line = &box->lines[box->line_count - 1U];
 		if (box->clamp_line != 0)
 			line = &box->lines[box->clamp_line - 1];
-		*baseline = line->y + line->baseline;
+		*baseline = line->y + inline_line_baseline(box, line);
 		if (layout_multicol_wanted(box)) {
 			size_t at;
 
 			for (at = 0; at < box->line_count; at++) {
-				if (box->lines[at].y + box->lines[at].baseline > *baseline)
-					*baseline = box->lines[at].y + box->lines[at].baseline;
+				if (box->lines[at].y + inline_line_baseline(box, &box->lines[at]) > *baseline)
+					*baseline = box->lines[at].y + inline_line_baseline(box, &box->lines[at]);
 			}
 		}
 		return 1;
@@ -3120,6 +3127,12 @@ inline_replaced_extent(
 	/* A control's text baseline is its margin, border and padding above its content, and its text's baseline in it. */
 	*above = box->margin[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
 	*below = height - *above;
+
+	/* In a vertical-lr line that distance is from the left edge, which is under the glyphs. */
+	if (box->control == DOM_CONTROL_NONE && inline_mirrored(box)) {
+		*below = *above;
+		*above = height - *below;
+	}
 }
 
 /*
@@ -4873,6 +4886,8 @@ inline_finish_pieces(
 	layout_unit ruby_share;
 	layout_unit push;
 	layout_unit marker_gap;
+	layout_unit marker_left;
+	layout_unit marker_right;
 	int align;
 	int has_marker;
 	int marker_rtl;
@@ -4894,6 +4909,7 @@ inline_finish_pieces(
 
 	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
+	line.central = (below - above) / 2;
 	count = 0;
 	for (index = start; index < end; index++) {
 		if (!pieces[index].forced_break && !inline_dropped_space(tree, pieces, index, trim_from))
@@ -5066,6 +5082,7 @@ inline_finish_pieces(
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
 	has_marker = 0;
+	marker_owner = NULL;
 	marker_rtl = 0;
 	marker_gap = 0;
 
@@ -5324,12 +5341,14 @@ inline_finish_pieces(
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = inline_pen_add(line_left, room);
 
-	/* An outside marker hangs from the start edge of the line's room, whatever the content's alignment and indent. */
+	/* An outside marker hangs from the edge of the box, or of a float beside the whole item, whatever the item's own floats and the content's alignment and indent. */
+	marker_left = 0;
+	marker_right = box->width;
+	if (has_marker && !box->style->list_style_inside)
+		layout_marker_room(tree, marker_owner->floats_before, *cursor, box->width, &marker_left, &marker_right);
 	if (has_marker && !marker_rtl && !box->style->list_style_inside) {
 		fragment = &line.fragments[piece_count];
-		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(line_left, line.left));
-		if (box->style->direction != CSS_DIRECTION_RTL)
-			fragment->x = inline_pen_sub(fragment->x, layout_text_indent(box, 1));
+		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(marker_left, line.left));
 	}
 
 	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
@@ -5337,7 +5356,7 @@ inline_finish_pieces(
 		if (box->style->list_style_inside)
 			line.fragments[piece_count].x = inline_pen_sub(x, line.fragments[piece_count].width);
 		else
-			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(inline_pen_add(line_left, line_width), marker_gap), line.left);
+			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(marker_right, marker_gap), line.left);
 	}
 
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
@@ -5358,6 +5377,7 @@ inline_finish_pieces(
 	/* Stacks the line under the ones before, clear of the ruby annotations between them. */
 	line.height = above + below;
 	line.baseline = above;
+	line.central += above;
 	push = 0;
 	line_above = NULL;
 	if (lines->count != 0)
@@ -5379,7 +5399,7 @@ inline_finish_pieces(
 	*cursor = line.y + line.height;
 
 	/* The inline blocks on the line now know where they are, and the annotations. */
-	inline_place_atomics(&line);
+	inline_place_atomics(box, &line);
 	inline_ruby_place(&line, columns, column_count);
 	free(columns);
 
@@ -8077,16 +8097,49 @@ inline_half_x_height(
 }
 
 /*
+ * Tells whether a box's lines, laid out in the logical frame, are painted
+ * mirrored: a vertical-lr block's lines run from its left, but its glyphs' tops
+ * are on the right (sideways-lr turns them the other way).
+ */
+static int
+inline_mirrored(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+
+	style = box->physical_style;
+	if (style == NULL || style->writing_mode != CSS_WRITING_VERTICAL_LR)
+		return 0;
+	return style->writing_sideways != 1;
+}
+
+/* The distance from a line's start to its baseline, in the frame its box is laid out in. */
+static layout_unit
+inline_line_baseline(
+	const struct layout_box *box,
+	const struct layout_line *line)
+{
+	if (inline_mirrored(box))
+		return line->height - line->baseline;
+	return line->baseline;
+}
+
+/*
  * Places the inline blocks and the replaced pieces of a stacked line: each border box relative to
  * the block's content box, from the line's left and its piece's baseline.
  */
 static void
 inline_place_atomics(
+	const struct layout_box *box,
 	const struct layout_line *line)
 {
 	const struct layout_fragment *fragment;
 	struct layout_box *atomic;
 	size_t index;
+	int mirrored;
+
+	/* Whether the pieces' tops are at the lines' ends. */
+	mirrored = inline_mirrored(box);
 
 	/* Each one's margin box starts at its piece, its top its reach above the piece's baseline. */
 	for (index = 0; index < line->fragment_count; index++) {
@@ -8096,6 +8149,8 @@ inline_place_atomics(
 			continue;
 		atomic->x = line->left + fragment->x + atomic->margin[CSS_LEFT];
 		atomic->y = line->y + line->baseline + fragment->shift - fragment->ascent + atomic->margin[CSS_TOP];
+		if (mirrored)
+			atomic->y = line->y + line->height - line->baseline - fragment->shift - fragment->descent + atomic->margin[CSS_TOP];
 	}
 }
 
@@ -9244,9 +9299,12 @@ inline_items_baseline(
 
 	/* Its baseline, or its border box's bottom (an orthogonal item's always), below the container's content box's top. */
 	if (best->style->writing_mode != box->style->writing_mode ||
-	    !inline_border_baseline(best, &inner, best_last, placed))
+	    !inline_border_baseline(best, &inner, best_last, placed)) {
 		inner = best->border[CSS_TOP] + best->padding[CSS_TOP] + best->height + best->padding[CSS_BOTTOM] +
 		    best->border[CSS_BOTTOM];
+		if (box->physical_style != NULL && box->physical_style->writing_sideways != 1)
+			inner = inline_item_made_baseline(box->physical_style, 0, inner);
+	}
 	*baseline = inline_child_top(best, placed) + inner;
 	return 1;
 }
@@ -9434,7 +9492,7 @@ inline_first_baseline(
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
-		*baseline = box->lines[0].y + box->lines[0].baseline;
+		*baseline = box->lines[0].y + inline_line_baseline(box, &box->lines[0]);
 		return 1;
 	}
 
@@ -9830,9 +9888,10 @@ layout_last_baseline(
  * horizontal one), as a distance from the item's border box's left (or top)
  * edge, and whether its group is flush to the axis's end.  An axis across the
  * item's lines takes the item's line; one along them, or an item without a
- * line, takes a made baseline of the container's kind.
+ * line, takes a made baseline of the container's kind.  Reports whether the
+ * baseline is one of the item's own lines, not a made one.
  */
-void
+int
 layout_item_baseline(
 	const struct layout_box *container,
 	const struct layout_box *item,
@@ -9889,11 +9948,12 @@ layout_item_baseline(
 	/* The last baselines' group is at the other end. */
 	if (last)
 		*at_end = !*at_end;
+	return found;
 }
 
 /*
  * The distance from a vertical line's box's start to its baseline: the middle
- * of the line for upright text, the line's alphabetic baseline for sideways
+ * of the block's font on it for upright text, the line's alphabetic baseline for sideways
  * text (logical is 1 for a box laid out in the logical frame).
  */
 static layout_unit
@@ -9903,24 +9963,26 @@ inline_line_across(
 	int logical)
 {
 	const struct css_style *style;
+	layout_unit below;
 
 	/* The style of the box whose line it is. */
 	style = box->style;
 	if (box->physical_style != NULL)
 		style = box->physical_style;
 
-	/* Upright text is centred on its line. */
+	/* Below the glyphs' tops: the middle of the block's font for upright text, else the alphabetic baseline. */
+	below = line->baseline;
 	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
-		return line->height / 2;
+		below = line->central;
 
-	/* In the frame the line's top is the glyphs' top. */
-	if (logical)
-		return line->baseline;
+	/* sideways-lr turns the glyphs' top to the left, where its lines start. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+		return below;
 
-	/* Turned clockwise, the glyphs' bottom is on the left. */
-	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
-		return line->height - line->baseline;
-	return line->baseline;
+	/* Turned clockwise, the glyphs' bottom is on the left: a vertical-rl line's end, a vertical-lr line's start. */
+	if (logical && style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return below;
+	return line->height - below;
 }
 
 /*

@@ -4,10 +4,12 @@
 # receiver has the bytes, for a view, for a buffer named twice, beside a buffer
 # that is copied, beside a port, and from the options; a list with a buffer twice
 # or a detached one is a DataCloneError; a message that throws takes nothing.
-# A message that holds an object a copy cannot carry yet (ImageBitmap,
-# OffscreenCanvas, CryptoKey, a stream) goes as it is and the sender keeps its
-# buffers (a limit of this engine; a standard browser detaches them), a getter
-# of the value runs once, and a Worker's messages stay as they were.
+# A transferred ImageBitmap leaves the sender's empty and the receiver has a
+# picture of its own.  A message that holds an object a copy cannot carry yet
+# (an ImageBitmap it does not transfer, OffscreenCanvas, CryptoKey, a stream)
+# goes as it is and the sender keeps its buffers (a limit of this engine; a
+# standard browser detaches them), a getter of the value runs once, and a
+# Worker's messages stay as they were.
 # Last line: browser-message-transfer-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-message-transfer-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -26,8 +28,8 @@ cat > "$work/index.html" <<'EOT'
 function bytes(b) { return b instanceof ArrayBuffer || Object.prototype.toString.call(b) === '[object ArrayBuffer]' ? '[' + new Uint8Array(b).join() + ']' : String(b); }
 function make(n) { var b = new ArrayBuffer(n || 4), u = new Uint8Array(b); for (var i = 0; i < u.length; i++) u[i] = i + 1; return b; }
 function err(e) { return e.name; }
-// The objects a copy cannot carry yet, made before the first case.
-var bitmap, key;
+// The objects a copy cannot carry yet, made before the first case, and the bitmaps that are transferred (one for each way).
+var bitmap, key, spares;
 // Sends one of them beside a transferred buffer and tells what the sender keeps.
 function keeps(send, value, list, more) {
   var b = make(), r = '';
@@ -51,7 +53,7 @@ var cases = {
   iterable: function (send) { var r = ''; try { send({ f: function () { } }, { transfer: new Set() }); } catch (e) { r = err(e); } return function () { return 'sent' + r; }; },
   iterablebuffer: function (send) { var b = make(); send(b, { transfer: new Set([b]) }); return function () { return b.byteLength; }; },
   bitmap: function (send) { return keeps(send, { bm: bitmap }, [], function () { return bitmap.width; }); },
-  bitmaplisted: function (send) { return keeps(send, { bm: bitmap }, [bitmap], function () { return bitmap.width; }); },
+  bitmaplisted: function (send) { var m = spares.pop(); return keeps(send, { bm: m }, [m], function () { return m.width; }); },
   canvas: function (send) { var c = new OffscreenCanvas(3, 5); return keeps(send, { cv: c }, [c], function () { return c.width; }); },
   key: function (send) { return keeps(send, { ky: key }, []); },
   stream: function (send) { var s = new ReadableStream(); return keeps(send, { rs: s }, [s], function () { return s.locked; }); },
@@ -131,8 +133,9 @@ function worker() {
 }
 var list = [];
 ['channel', 'self', 'frame'].forEach(function (k) { Object.keys(cases).forEach(function (n) { list.push([k, n]); }); });
-Promise.all([createImageBitmap(new ImageData(2, 2)), crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt'])]).then(function (made) {
-  bitmap = made[0]; key = made[1];
+function picture() { return createImageBitmap(new ImageData(2, 2)); }
+Promise.all([picture(), crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt']), picture(), picture(), picture()]).then(function (made) {
+  bitmap = made[0]; key = made[1]; spares = made.slice(2);
   (function next() { var c = list.shift(); if (!c) { worker(); return; } run(c[0], c[1]); setTimeout(next, 220); })();
 });
 </script>
@@ -157,7 +160,7 @@ port | 0 back | port true 1 [1,2,3,4]
 iterable | sentDataCloneError | nothing
 iterablebuffer | 0 | [1,2,3,4]
 bitmap | 4 2 | bitmap 2x2 [1,2,3,4]
-bitmaplisted | 4 2 | bitmap 2x2 [1,2,3,4]
+bitmaplisted | 0 0 | bitmap 2x2 [1,2,3,4]
 canvas | 4 3 | canvas 3x5 [1,2,3,4]
 key | 4 | key secret [1,2,3,4]
 stream | 4 false | stream function [1,2,3,4]

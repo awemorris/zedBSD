@@ -129,6 +129,7 @@ bind_fire_pointer_event_covered(
 	vm_value target_value;
 	vm_value kept_realm;
 	size_t mark;
+	int touches;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -152,8 +153,14 @@ bind_fire_pointer_event_covered(
 
 	/* A mouse's press, or a touch's or a pen's lift, is the user's activation. */
 	if (pointer != NULL &&
-	    ((strcmp(type, "pointerdown") == 0 && pointer->type == BIND_POINTER_MOUSE) || (strcmp(type, "pointerup") == 0 && pointer->type != BIND_POINTER_MOUSE)))
-		bind_window_activate(window);
+	    ((strcmp(type, "pointerdown") == 0 && pointer->type == BIND_POINTER_MOUSE) || (strcmp(type, "pointerup") == 0 && pointer->type != BIND_POINTER_MOUSE))) {
+		/* A mouse's Back and Forward buttons do not touch the document (the program steps the history with them). */
+		touches = pointer->type != BIND_POINTER_MOUSE || bind_button_touches_history(mouse->button);
+		if (touches)
+			bind_window_activate(window);
+		else
+			bind_window_activate_untouched(window);
+	}
 
 	/* The event and its target. */
 	status = bind_event_prepare(window, target, BIND_POINTER_EVENT, type, flags, &event_value, &target_value, &event);

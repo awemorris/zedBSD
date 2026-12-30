@@ -1655,11 +1655,13 @@ drv_i915_xd9_node_refresh(
 	unsigned index;
 	int connected;
 	int lit;
+	int error;
 
 	UNUSED_PARAMETER(device);
 
 	node = &i915_xd9_node_state;
-	if (!i915_xd9_node_index(request->display_id, &index))
+	error = i915_xd9_node_index(request->display_id, &index);
+	if (error != 0)
 		return ENOENT;
 
 	now = clock_ticks();
@@ -1718,7 +1720,8 @@ drv_i915_xd9_node_edid(
 	UNUSED_PARAMETER(device);
 
 	node = &i915_xd9_node_state;
-	if (!i915_xd9_node_index(request->display_id, &index))
+	error = i915_xd9_node_index(request->display_id, &index);
+	if (error != 0)
 		return ENOENT;
 
 	mutex_lock(&node->mutex);

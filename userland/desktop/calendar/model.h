@@ -54,6 +54,7 @@ struct cal_calendar {
 	int shown;
 	int can_write;
 	unsigned state;
+	int alarm_before;	/* an alert may only be before the start */
 };
 
 /*

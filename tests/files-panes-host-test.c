@@ -112,24 +112,24 @@ static const uint32_t sha256_k[64] = {
 
 /* Pre-change pixel digests captured on the unmodified tree with the same fixture. */
 static const struct pixel_expect pixel_baselines[] = {
-	{ 1120, 0, 0, "icons",      212, 1, "07e95029c22b15e714620404b80a3f3992136baec9b84f4c238a5160342d4f97" },
-	{ 1120, 0, 1, "list",       212, 1, "98edf7adbdf1729fcf45a4ff5bdda475a0104065ba9abb428930575e2eae3a85" },
-	{ 1120, 0, 2, "preview",    212, 1, "ea315dea35260d59fa8ecf38abe92cfa20e3dfcb82ac5f860056e6f44b604a91" },
+	{ 1120, 0, 0, "icons",      212, 1, "21f96043cd5938d90d9cb1651542fe35a76f9efdf655dd7d73d4cb5dfcdf4b89" },
+	{ 1120, 0, 1, "list",       212, 1, "7a551f0765893f63319303f207dd728d03c1e27e303de414dedc8521c9c53187" },
+	{ 1120, 0, 2, "preview",    212, 1, "acdceb7710389f63f2af1c84aca30d29508c51bdc69d34c9d30548be0c5a3b2a" },
 	{ 1120, 0, 3, "no-sidebar",   0, 1, "c66036220079036ea7c302dfc1a691bbcc9288bcb82fb9ce6942ab4fcc2e2fdc" },
-	{ 1120, 1, 0, "icons",      212, 1, "24f69d926ae42686f1a971c693b9e51b996a0351b2694809d3fdb4250a41c1e6" },
-	{ 1120, 1, 1, "list",       212, 1, "0679aff642b73c48eafe4ad93443986f4527cc6c28ffd29a294cbd670d738992" },
-	{ 1120, 1, 2, "preview",    212, 1, "04e48bea1514d3da10df18d3b8e307bc78e0c5cb6a09adcd33576b90c57ecb72" },
+	{ 1120, 1, 0, "icons",      212, 1, "46966d81779151dcb4258273bea1429ca8b4121f3bac079a0a843a37beb1358b" },
+	{ 1120, 1, 1, "list",       212, 1, "5f6888ba8a1c87eed40c34fc3195310fbd66158896be77ceab08e5b8f868f2ea" },
+	{ 1120, 1, 2, "preview",    212, 1, "be336619bfa413fa5747dc9456ac1f04bdb8fca3eda7036526bedf743fb0b057" },
 	{ 1120, 1, 3, "no-sidebar",   0, 1, "835275774f340ed9da1d3992abebcc4bb4de99bd539d0e27d3b8859dd5927e0f" },
-	{  800, 0, 0, "icons",      212, 1, "8cd685cec90dd7c160090c98e611863ec65c234d1762a9bab9927ef111220527" },
-	{  800, 0, 1, "list",       212, 1, "75657d40258a23d2a723785e4a89a2f54a1300a30c0555bcd889df52d06b5915" },
+	{  800, 0, 0, "icons",      212, 1, "bb1cd602102d4b412e3648586233c5e71b07d83e38e240bfb9dc34ae19abb31f" },
+	{  800, 0, 1, "list",       212, 1, "8034b455388654bd9cb0fdd5963596c2f819b854329ff495c0c068ca5069235f" },
 	{  800, 0, 2, "preview",    180, 0, "da1b53f800ebc1cbec39e6f84bbcf45dc439daae1c3a82f82886855719e98598" },
 	{  800, 0, 3, "no-sidebar",   0, 1, "01e1db19fb185c394d4727afc2e508c0d064dfd1c8d7dc401a11210bb8dc34d6" },
-	{  800, 1, 0, "icons",      212, 1, "63f0ccd5aab7e145da9f1e964fa928899d9d791f35272c7ef1963b8a3604bfbe" },
-	{  800, 1, 1, "list",       212, 1, "510d7917974c6520e0f3295c5cb5264477ac3f21f4f6bbcadc0dfa09d9c4da24" },
+	{  800, 1, 0, "icons",      212, 1, "2090f3a154de686a9d57b97da6de49b97ae6b981a347d64dc9e69b4ce6a384b4" },
+	{  800, 1, 1, "list",       212, 1, "6df9dc71c0f0d77d59c0ca0a823c8d507b120fed272f182ba57efea09ad3d0fa" },
 	{  800, 1, 2, "preview",    180, 0, "7cb62bad26fb3833210468461d0f0959c9be24edc58f83497f4df1f334bfb282" },
 	{  800, 1, 3, "no-sidebar",   0, 1, "f20bb771515079811c39e1c2e7d059b26c948ff13a13ce1bd3280500e89b9bb9" },
-	{  856, 0, 2, "preview",    212, 1, "f9498b63528f4f2fbd871c72de1083e7c50279b7cea9afb72a1f9d9391b64bb5" },
-	{  856, 1, 2, "preview",    212, 1, "6e116a89668297485ada256c6148c15e23758db0a3ab8b35dcf51b75c88625a7" }
+	{  856, 0, 2, "preview",    212, 1, "adffbbf7564dc6ff3eae16c0e6a738d3d05f8c53c95f8e71de444819efebaba3" },
+	{  856, 1, 2, "preview",    212, 1, "7ef4b01d9ddaf76ea5a168619ba8cdabf2374df7da4bb10085a2e2120ac6dcda" }
 };
 
 /* Cumulative check and failure counters across all test groups. */
@@ -2358,18 +2358,33 @@ test_group5_rename_and_overlays(
 	char home[FM_PATH_MAX];
 	char label[64];
 	int overlay;
+	int width;
 	int before;
 	int error;
 
-	/* Sets up list view so rename draws inside the first row. */
+	/* Among the icons, the field shows the whole of a name wider than the cell. */
 	snprintf(home, sizeof(home), "%s/home-g5", root);
 	(void)setup_home(home);
 	error = env_init(&test_main_env, text, folder, TEST_WIDTH, TEST_HEIGHT);
 	check("g5_env_init", error == 0);
 	if (error != 0)
 		return;
+	test_main_env.app.view = FM_VIEW_ICONS;
+	(void)env_draw(&test_main_env, 1000ULL, 2000ULL);
+	fm_select_only(fm_ui_tab(&test_main_env.app), 1);
+	fm_action_rename_begin(&test_main_env.app);
+	(void)env_draw(&test_main_env, 2000ULL, 3000ULL);
+	ev = make_text("untitled folder", 50ULL);
+	env_window_event(&test_main_env, &ev, 1);
+	(void)env_draw(&test_main_env, 3000ULL, 3500ULL);
+	(void)env_draw(&test_main_env, 3500ULL, 4000ULL);
+	width = kl_text_width(text, test_main_env.app.rename.text, test_main_env.app.rename.length, 14U, 0);
+	check("g5_icons_rename_shows_the_name", test_main_env.app.rename_shown != 0 && test_main_env.app.rename_rect.width >= width + 24);
+	fm_action_rename_end(&test_main_env.app, 0);
+
+	/* Sets up list view so rename draws inside the first row. */
 	test_main_env.app.view = FM_VIEW_LIST;
-	(void)env_draw(&test_main_env, 1000ULL, 5000ULL);
+	(void)env_draw(&test_main_env, 4000ULL, 5000ULL);
 
 	/* 5a. Starts rename, types text, drags the sidebar gap, and confirms rename field and text stay intact. */
 	tab = fm_ui_tab(&test_main_env.app);

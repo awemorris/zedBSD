@@ -11302,6 +11302,7 @@ cascade_hint_align(
 	case DOM_TAG_IFRAME:
 	case DOM_TAG_IMG:
 	case DOM_TAG_INPUT:
+	case DOM_TAG_MARQUEE:
 	case DOM_TAG_OBJECT:
 		return 0;
 	default:
@@ -11346,6 +11347,7 @@ cascade_presentational(
 	struct wb_units units;
 	int body;
 	int hr;
+	int marquee;
 	int table;
 	int cell;
 	int row;
@@ -11377,6 +11379,7 @@ cascade_presentational(
 	/* Classifies the elements that accept each old HTML attribute. */
 	body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 	hr = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_HR);
+	marquee = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_MARQUEE);
 	table = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE);
 	cell = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TH);
@@ -11396,13 +11399,14 @@ cascade_presentational(
 	embed = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED);
 	canvas = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_CANVAS);
 
-	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
+	/* The embedded content, and the marquee, whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
 	dimension = img ||
 	    video ||
 	    input_image ||
 	    iframe ||
 	    embed ||
-	    object;
+	    object ||
+	    marquee;
 
 	/* Resolves any matching <source> element for an <img> inside a <picture>. */
 	picture_source = NULL;
@@ -11539,8 +11543,8 @@ cascade_presentational(
 		}
 	}
 
-	/* hspace and vspace map to horizontal and vertical margins on img, input, object and embed. */
-	if (error == 0 && (img || input || object || embed)) {
+	/* hspace and vspace map to horizontal and vertical margins on img, input, object, embed and marquee. */
+	if (error == 0 && (img || input || object || embed || marquee)) {
 		/* Maps hspace onto the left and right margins. */
 		value = dom_attribute_ascii(element, "hspace");
 		if (value != NULL) {
@@ -11605,7 +11609,7 @@ cascade_presentational(
 
 	/* Legacy table colors, body colors/margins/background, and font colors are still used by simple pages. */
 	value = cascade_html_attribute(element, "bgcolor");
-	if (error == 0 && (body || table || cell || row || row_group) && value != NULL)
+	if (error == 0 && (body || table || cell || row || row_group || marquee) && value != NULL)
 		error = cascade_hint_color(&units, "background-color", value);
 	if (error == 0 && body) {
 		value = dom_attribute_ascii(element, "text");
@@ -26353,6 +26357,13 @@ cascade_apply(
 		} else if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_CENTER) {
 			style->text_align = CSS_TEXT_ALIGN_CENTER;
 			style->text_align_webkit = 1;
+		} else if (value->keyword == CSS_TEXT_ALIGN_INTERNAL_CENTER) {
+			/* An alignment the parent has is inherited; with the initial one the text is centred. */
+			style->text_align = CSS_TEXT_ALIGN_CENTER;
+			if (parent != NULL && parent->text_align != CSS_TEXT_ALIGN_START) {
+				style->text_align = parent->text_align;
+				style->text_align_webkit = parent->text_align_webkit;
+			}
 		} else {
 			style->text_align = value->keyword;
 		}

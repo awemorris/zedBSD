@@ -1823,3 +1823,26 @@ msg	This desktop cannot change the wired settings.	此桌面无法更改有线�
 msg	Another network change is under way. Try again in a moment.	另一项网络更改正在进行中。请稍后重试。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	无法应用设置。
+msg	This page is coming in a later version of {1}.	此页面将在 {1} 的后续版本中提供。
+msg	{1} d {2} h {3} min	{1} 天 {2} 小时 {3} 分钟
+msg	{1} h {2} min	{1} 小时 {2} 分钟
+msg	{1} min	{1} 分钟
+msg	{1} GB ({2} GB free)	{1} GB（可用 {2} GB）
+msg	The PIN and the security keys you sign in with.	用于登录的 PIN 和安全密钥。
+msg	The device is paired.	设备已配对。
+msg	The phone is paired.	手机已配对。
+msg	The device is removed.	设备已移除。
+msg	The device is connected.	设备已连接。
+msg	The device is disconnected.	设备已断开。
+msg	Bluetooth is busy. Try again in a moment.	蓝牙正忙。请稍后再试。
+msg	The device did not answer.	设备没有响应。
+msg	The pairing was refused.	配对被拒绝。
+msg	Bluetooth is off or not available.	蓝牙已关闭或不可用。
+msg	This account may not change Bluetooth.	此帐户不能更改蓝牙。
+msg	The device did not take the pairing. Try again, and confirm on both.	设备未接受配对。请重试，并在两边都确认。
+msg	The device did not answer in time.	设备未及时响应。
+msg	That device is not known.	未知的设备。
+msg	The device refused the connection.	设备拒绝了连接。
+msg	This computer cannot connect to this kind of device.	此计算机无法连接这类设备。
+msg	The device did not answer. Check that it is on and nearby.	设备没有响应。请确认设备已开启且在附近。
+msg	The device could not be connected.	无法连接设备。

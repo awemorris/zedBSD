@@ -18,10 +18,12 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/main.c \
 	userland/desktop/calendar/view.c \
 	userland/desktop/calendar/editor.c \
+	userland/desktop/calendar/ask.c \
 	userland/desktop/calendar/store.c \
 	userland/desktop/calendar/model.c \
 	userland/desktop/calendar/feed.c \
 	userland/desktop/calendar/account-read.c \
+	userland/desktop/calendar/wish.c \
 	userland/desktop/calendar/choices.c \
 	userland/desktop/calendar/words.c \
 	userland/desktop/calendar/labels.c \
