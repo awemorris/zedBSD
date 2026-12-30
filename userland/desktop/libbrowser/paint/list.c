@@ -749,6 +749,7 @@ static void list_inline_paint(struct list_walk *walk, const struct layout_box *p
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline, int breaks);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
+static void list_text_ink(struct list_walk *walk, struct paint_item *item, int face);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
@@ -7512,6 +7513,7 @@ list_push_text(
 	if (item->font.composite == 0 || item->glyph_count == 0) {
 		run = *item;
 		run.font.composite = 0;
+		list_text_ink(walk, &run, run.font.face);
 		run.reach = list_larger_size(walk, &run.font, run.font.face);
 		error = wb_vector_push(&walk->list->items, &run);
 		return error;
@@ -7539,6 +7541,7 @@ list_push_text(
 			run.font.bold = run_bold;
 			run.font.slant = run_slant;
 			run.font.composite = 0;
+			list_text_ink(walk, &run, run_face);
 			run.reach = list_larger_size(walk, &run.font, run_face);
 			run.glyphs = item->glyphs + start;
 			run.glyph_count = index - start;
@@ -7552,6 +7555,21 @@ list_push_text(
 		run_slant = glyph.slant;
 	}
 	return 0;
+}
+
+/* Gives an item's font the text's colour when a layer of the face it draws from takes it (others keep none, and one picture). */
+static void
+list_text_ink(
+	struct list_walk *walk,
+	struct paint_item *item,
+	int face)
+{
+	int inks;
+
+	/* The colour, opaque: the painting applies its alpha to the whole picture. */
+	inks = text_face_inks(walk->text, face);
+	if (inks)
+		item->font.ink = 0xff000000U | (item->color & 0xffffffU);
 }
 
 /* The size a face draws a font's glyphs at when its size-adjust makes that larger than the font's size (0: it does not). */
@@ -13677,6 +13695,7 @@ list_text_run(
 	float reach;
 	size_t count;
 	int colored;
+	int inks;
 	int hidden;
 	int more;
 	int error;
@@ -13708,6 +13727,7 @@ list_text_run(
 	pen = 0;
 	reach = 0.0f;
 	colored = 0;
+	inks = 0;
 	hidden = 0;
 	text_shape_begin(&shape, walk->text, font, units, length, start, end, layout_shape_joins(letter, 0));
 	for (more = text_shape_next(&shape, &shaped);
@@ -13738,6 +13758,8 @@ list_text_run(
 			ends[count - 1U] = pen;
 		if (glyph.colored)
 			colored = 1;
+		if (!inks)
+			inks = text_face_inks(walk->text, glyph.face);
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
@@ -13766,6 +13788,8 @@ list_text_run(
 	item.glyph_count = count;
 	item.reach = reach;
 	item.colored = (uint8_t)colored;
+	if (inks)
+		item.font.ink = 0xff000000U | (color & 0xffffffU);
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
