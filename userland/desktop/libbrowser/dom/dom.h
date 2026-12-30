@@ -1043,6 +1043,8 @@ struct dom_document {
 	/* The anchors of the scrolled containers of the last layout, and of a frame's viewport (malloc; layout/scroll-anchor.c). */
 	struct dom_scroll_anchor *scroll_anchors;
 	size_t scroll_anchor_count;
+	/* Whether the page's next layout leaves its scroll as it is: an element went into or out of the flow since the last one. */
+	int scroll_anchor_off;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
 	 * Whether a modal dialog or a fullscreen element took a place in the top layer of this document since a look
