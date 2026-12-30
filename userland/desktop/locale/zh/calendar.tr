@@ -15,6 +15,10 @@ msg	Today	今天
 msg	Previous Month	上个月
 # userland/desktop/locale/calendar.keys:10
 msg	Next Month	下个月
+msg	Previous Week	上一周
+msg	Next Week	下一周
+msg	Previous Day	前一天
+msg	Next Day	后一天
 # userland/desktop/locale/calendar.keys:11
 msg	Reduce Motion	减弱动态效果
 # userland/desktop/locale/calendar.keys:13
@@ -665,8 +669,6 @@ msg	Other files are in it, so the folder was kept.	其中还有其他文件，�
 msg	(No title)	（无标题）
 # userland/desktop/calendar/view.c:690
 msg	Drop to use the date in the text	放下以使用文字中的日期
-# userland/desktop/calendar/view.c:1629
-msg	The menu is not in this version yet.	此版本尚无菜单。
 # userland/desktop/calendar/view.c:1988
 msg	+{1} more	还有 {1} 项
 # userland/desktop/calendar/view.c:2210

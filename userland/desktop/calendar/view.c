@@ -420,6 +420,7 @@ cal_view_action(
 {
 	struct cal_date date;
 	int step;
+	int waits;
 
 	/* Each action. */
 	switch (action) {
@@ -444,6 +445,12 @@ cal_view_action(
 		cal_view_select(view, &date, now_us);
 		view->scroll_to = cal_month_index(&view->first_month, &date) + 1;
 		view->scroll_glide = 1;
+		break;
+	case CAL_ACTION_NEW:
+		/* A new event of the day chosen, unless a question waits over the window. */
+		waits = cal_view_popup(view);
+		if (!waits)
+			view_blank(view, &view->selected, now_us);
 		break;
 	case CAL_ACTION_MONTH:
 	case CAL_ACTION_WEEK:
@@ -1537,8 +1544,7 @@ view_unhide(
 
 /*
  * Draws the bar over the months: back and forward and Today at
- * the left, Month / Week / Day in the middle, the search and the menu at
- * the right.
+ * the left, Month / Week / Day in the middle, the menu at the right.
  */
 static void
 view_topbar(
@@ -1634,14 +1640,15 @@ view_topbar(
 		view_centred_fit(style, button.x + button.width / 2, button.y + 18, kl_tr(view_segments[i]), 13U, chosen, button.width - 4, ink);
 	}
 
-	/* The menu at the right, and the search before it. */
+	/* The menu at the right, which the window opens. */
 	button.x = area->x + area->width - 16 - 32;
 	button.y = middle - 16;
 	button.width = 32;
 	button.height = 32;
 	hit = kl_ui_hit(ui, CAL_ID_MORE, 0U, &button);
+	view->more = button;
 	if ((hit & KL_HIT_CLICKED) != 0U)
-		cal_view_notice(view, kl_tr("The menu is not in this version yet."), now_us);
+		view->ask = CAL_ACTION_MORE;
 
 	/* The menu's three dots, on a soft circle under the pointer. */
 	if ((hit & KL_HIT_HOT) != 0U)

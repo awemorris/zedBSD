@@ -15,6 +15,10 @@ msg	Today	今日
 msg	Previous Month	前の月
 # userland/desktop/locale/calendar.keys:10
 msg	Next Month	次の月
+msg	Previous Week	前の週
+msg	Next Week	次の週
+msg	Previous Day	前の日
+msg	Next Day	次の日
 # userland/desktop/locale/calendar.keys:11
 msg	Reduce Motion	動きを減らす
 # userland/desktop/locale/calendar.keys:13
@@ -665,8 +669,6 @@ msg	Other files are in it, so the folder was kept.	ほかのファイルがあ�
 msg	(No title)	（タイトルなし）
 # userland/desktop/calendar/view.c:690
 msg	Drop to use the date in the text	ドロップすると文中の日付を使います
-# userland/desktop/calendar/view.c:1629
-msg	The menu is not in this version yet.	このバージョンではメニューはまだ使えません。
 # userland/desktop/calendar/view.c:1988
 msg	+{1} more	他 {1} 件
 # userland/desktop/calendar/view.c:2210

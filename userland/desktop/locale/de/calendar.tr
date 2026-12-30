@@ -15,6 +15,10 @@ msg	Today	Heute
 msg	Previous Month	Vorheriger Monat
 # userland/desktop/locale/calendar.keys:10
 msg	Next Month	Nächster Monat
+msg	Previous Week	Vorherige Woche
+msg	Next Week	Nächste Woche
+msg	Previous Day	Vorheriger Tag
+msg	Next Day	Nächster Tag
 # userland/desktop/locale/calendar.keys:11
 msg	Reduce Motion	Bewegung reduzieren
 # userland/desktop/locale/calendar.keys:13
@@ -665,8 +669,6 @@ msg	Other files are in it, so the folder was kept.	Der Ordner enthält andere Da
 msg	(No title)	(Ohne Titel)
 # userland/desktop/calendar/view.c:690
 msg	Drop to use the date in the text	Loslassen, um das Datum im Text zu nutzen
-# userland/desktop/calendar/view.c:1629
-msg	The menu is not in this version yet.	Das Menü gibt es in dieser Version noch nicht.
 # userland/desktop/calendar/view.c:1988
 msg	+{1} more	+{1} weitere
 # userland/desktop/calendar/view.c:2210

@@ -69,6 +69,13 @@ static unsigned stub_cursor = TEST_NO_CURSOR;
 /* Rounds of cal_loop left before the stub dispatch ends the loop. */
 static unsigned stub_rounds_left;
 
+/* The name of the step back in the window's menu last set, and what the menu opened last held: its rows, that name, and its place. */
+static char stub_menu_back[64];
+static char stub_popup_back[64];
+static size_t stub_popup_count;
+static int stub_popup_x;
+static int stub_popup_y;
+
 /* Virtual clock, window size, glass state, and present counters for the stub window. */
 static uint64_t stub_now_us = 1000000000ULL;
 static uint64_t stub_frame_cost_us;
@@ -113,6 +120,7 @@ int kl_window_follow_scale(struct kl_window *window);
 unsigned kl_window_scale(const struct kl_window *window);
 int kl_window_set_pacing(struct kl_window *window, unsigned flags, unsigned max_fps);
 int kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count);
+int kl_window_popup_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count, int x, int y);
 int kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned state);
 int kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height);
 int kl_window_see_through(const struct kl_window *window);
@@ -156,6 +164,7 @@ static void test_guide_mode_whole_draws(void);
 static void test_keyboard_tab_and_keep(void);
 static void test_run_round(struct cal_window *cal);
 static void test_pointer_shape(void);
+static void test_menus(void);
 
 /*
  * Runs all Calendar resizable-pane checks on the host.
@@ -200,6 +209,7 @@ main(
 	test_guide_mode_whole_draws();
 	test_keyboard_tab_and_keep();
 	test_pointer_shape();
+	test_menus();
 
 	/* Releases shared font resources and any open store. */
 	cal_store_close();
@@ -906,11 +916,45 @@ kl_window_set_menu(
 	const struct kl_menu_entry *entries,
 	size_t count)
 {
+	size_t index;
+
 	UNUSED_PARAMETER(window);
-	UNUSED_PARAMETER(entries);
-	UNUSED_PARAMETER(count);
+
+	/* Keeps the name of the step back. */
+	for (index = 0; index < count; index++) {
+		if (entries[index].action == CAL_ACTION_PREVIOUS)
+			(void)snprintf(stub_menu_back, sizeof(stub_menu_back), "%s", entries[index].label);
+	}
 
 	/* Reports menu set. */
+	return 0;
+}
+
+/*
+ * Keeps what the context menu opened holds.
+ */
+int
+kl_window_popup_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count,
+	int x,
+	int y)
+{
+	size_t index;
+
+	UNUSED_PARAMETER(window);
+
+	/* Its rows, the name of the step back, and its place. */
+	stub_popup_count = count;
+	stub_popup_x = x;
+	stub_popup_y = y;
+	for (index = 0; index < count; index++) {
+		if (entries[index].action == CAL_ACTION_PREVIOUS)
+			(void)snprintf(stub_popup_back, sizeof(stub_popup_back), "%s", entries[index].label);
+	}
+
+	/* Reports the menu opened. */
 	return 0;
 }
 
@@ -2825,6 +2869,47 @@ test_run_round(
 	stub_cursor = TEST_NO_CURSOR;
 	stub_now_us += 16000ULL;
 	(void)cal_loop(cal, 0U);
+}
+
+/* Checks that the window's menu names its steps after the view, and that the three dots open a menu with the same names under them. */
+static void
+test_menus(void)
+{
+	struct cal_window cal;
+	double x;
+	int error;
+
+	/* A window, whose menu is of the months. */
+	test_open_fresh_store();
+	error = test_window_init(&cal, 1280U, TEST_HEIGHT, 1);
+	test_expect("menus-init", error == 0);
+	if (error != 0)
+		return;
+	test_window_settle(&cal);
+	cal_menu_set(&cal);
+	test_expect("menu-month", strcmp(stub_menu_back, "Previous Month") == 0);
+
+	/* The week chosen from the menu. */
+	cal_action(&cal, CAL_ACTION_WEEK);
+	test_run_round(&cal);
+	test_expect("menu-week", strcmp(stub_menu_back, "Previous Week") == 0);
+
+	/* The three dots. */
+	x = (double)(cal.view.more.x + 16);
+	test_send_motion(&cal, x, 30.0);
+	test_send_button(&cal, KL_BUTTON_LEFT, 1, x, 30.0);
+	test_run_round(&cal);
+	test_send_button(&cal, KL_BUTTON_LEFT, 0, x, 30.0);
+	test_run_round(&cal);
+	test_expect("more-rows", stub_popup_count == sizeof(cal_more) / sizeof(cal_more[0]));
+	test_expect("more-week", strcmp(stub_popup_back, "Previous Week") == 0);
+	test_expect("more-place", stub_popup_x == cal.view.more.x && stub_popup_y > cal.view.more.y);
+
+	/* A new event from the menu opens the editor. */
+	cal_action(&cal, CAL_ACTION_NEW);
+	test_expect("menu-new", cal.view.editing);
+
+	test_window_release(&cal);
 }
 
 /* Checks that the loop passes the shape of the gap under the pointer. */
