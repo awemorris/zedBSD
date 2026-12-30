@@ -1139,7 +1139,7 @@ children_state(
 	same = memcmp(&view, &slot->view, sizeof(view));
 	if (same == 0)
 		return;
-	slot->view = view;
+	memcpy(&slot->view, &view, sizeof(view));
 	children_tell_changed(children, slot->id);
 }
 
