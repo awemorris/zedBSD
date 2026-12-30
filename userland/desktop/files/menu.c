@@ -98,6 +98,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ACTION_ID(FM_ACTION_OPEN), MENU_FILE, KL_MENU_ITEM_NORMAL, "Open", FM_ACTION_OPEN, KL_MENU_ROLE_OPEN, MENU_CTRL, 'o' },
 	{ MENU_OPEN_WITH, MENU_FILE, KL_MENU_ITEM_SUBMENU, "Open With", MENU_ACTION_OPEN_WITH, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ALWAYS_WITH, MENU_FILE, KL_MENU_ITEM_SUBMENU, "Always Open With", MENU_ACTION_ALWAYS_WITH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ACTION_ID(FM_ACTION_EXTRACT), MENU_FILE, KL_MENU_ITEM_NORMAL, "Extract", FM_ACTION_EXTRACT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_LINE, MENU_FILE, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ACTION_ID(FM_ACTION_GET_INFO), MENU_FILE, KL_MENU_ITEM_NORMAL, "Get Info", FM_ACTION_GET_INFO, KL_MENU_ROLE_NONE, MENU_CTRL, 'i' },
 	{ MENU_ACTION_ID(FM_ACTION_TRASH), MENU_FILE, KL_MENU_ITEM_NORMAL, "Move to Trash", FM_ACTION_TRASH, KL_MENU_ROLE_DELETE, 0U, 0U },
@@ -498,6 +499,7 @@ menu_state(
 	menu_action_state(menu, FM_ACTION_NEW_FOLDER, state->folder, 0);
 	menu_action_state(menu, FM_ACTION_OPEN, selected, 0);
 	menu_action_state(menu, MENU_ACTION_OPEN_WITH, openers, 0);
+	menu_action_state(menu, FM_ACTION_EXTRACT, state->extractable, 0);
 	menu_action_state(menu, FM_ACTION_TRASH, editable, 0);
 	menu_action_state(menu, FM_ACTION_UNDO, undo, 0);
 	menu_action_state(menu, FM_ACTION_REDO, redo, 0);

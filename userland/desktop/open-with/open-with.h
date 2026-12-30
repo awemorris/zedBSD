@@ -26,7 +26,8 @@
  * One way to open a type of file: the name a window shows ("Terminal
  * (less)") and the command, where %f stands for the file's path.  A command
  * that starts with "@terminal " runs the rest in a new terminal window, and
- * "@quicklook" shows the file in Quick Look.
+ * "@quicklook" shows the file in Quick Look, and "@extract" has Files
+ * extract an archive.
  */
 struct ow_way {
 	char name[OW_NAME];

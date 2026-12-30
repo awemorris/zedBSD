@@ -155,3 +155,18 @@ ctx	month	Sep	Sep
 ctx	month	Oct	Okt
 ctx	month	Nov	Nov
 ctx	month	Dec	Dez
+# userland/desktop/files/extract.c, ui-context.c and ui-menu.c, extracting archives
+msg	Extract	Entpacken
+msg	Put it back first to extract it.	Legen Sie es zum Entpacken zuerst zurück.
+msg	Too many archives are waiting to be extracted.	Zu viele Archive warten auf das Entpacken.
+msg	Out of memory	Nicht genügend Arbeitsspeicher
+msg	Extracting "{1}"...	„{1}“ wird entpackt …
+msg	Couldn't extract "{1}": {2}	„{1}“ konnte nicht entpackt werden: {2}
+msg	Stopped.	Abgebrochen.
+msg	Stopped. What was extracted is in "{1}".	Abgebrochen. Das Entpackte liegt in „{1}“.
+msg	Couldn't extract "{1}".	„{1}“ konnte nicht entpackt werden.
+msg	Some items in "{1}" couldn't be extracted.	Einige Objekte in „{1}“ konnten nicht entpackt werden.
+msg	What was extracted is in "{1}".	Das Entpackte liegt in „{1}“.
+msg	Extracted "{1}"	„{1}“ entpackt
+msg	This system can't open ZIP archives.	Dieses System kann keine ZIP-Archive öffnen.
+msg	This system can't open tar archives.	Dieses System kann keine tar-Archive öffnen.

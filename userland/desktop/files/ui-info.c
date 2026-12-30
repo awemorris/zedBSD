@@ -409,12 +409,20 @@ fm_open_with(
 	const char *name;
 	char message[160];
 	int quicklook;
+	int extract;
 	int error;
 
 	/* Quick Look is the window's own, not a program's. */
 	quicklook = fm_apps_is_quicklook(opener);
 	if (quicklook != 0) {
 		fm_look_toggle(app);
+		return;
+	}
+
+	/* Extracting is the file manager's own, too. */
+	extract = fm_apps_is_extract(opener);
+	if (extract != 0) {
+		fm_extract_add(app, path);
 		return;
 	}
 
