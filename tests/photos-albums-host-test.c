@@ -14,9 +14,13 @@
  * know.  Photos' window code (main.c, built into this test) sends what the
  * model lost: a removal stays noted until an update that carried it is
  * saved, also across a failed update and one made while another is under
- * way.
+ * way.  Then the window itself is used: the album card, the keys typed in
+ * it, a click on an album of the card, a right click on an album in the
+ * lists, the Album menu's actions and the deletion's question, ending with
+ * the library read again as on the next opening.  Each step's frame is
+ * written as a PNG under SHOTS_DIR.
  *
- *   photos-albums-host-test MEDIASTORAGE HOME_DIR
+ *   photos-albums-host-test MEDIASTORAGE HOME_DIR FONT FALLBACK SHOTS_DIR
  *
  * Built with -DPHOTOS_ALBUMS_STUBS it is the stand-ins mediastorage's import
  * and notice need instead.  Nothing outside HOME_DIR is written.
@@ -99,6 +103,13 @@ static uint32_t update_next = 1U;
 static int update_answer_ready;
 static int update_answer;
 
+/* The window's size, its frames' folder, and the context menu asked for last (its items; -1 for none). */
+#define WINDOW_WIDTH	1040
+#define WINDOW_HEIGHT	700
+static const char *shots_folder;
+static int popup_items = -1;
+static uint64_t frame_now = 1000000000U;
+
 static void expect(int good, const char *what);
 static void library_write(void);
 static void file_write(const char *path, const char *text);
@@ -112,6 +123,18 @@ static void window_open(void);
 static void update_finish(int error);
 static int update_has(const char *row);
 static void check_sending(void);
+static void check_window(const char *font, const char *fallback);
+static void view_start(void);
+static void frame(void);
+static void shot(const char *name);
+static void key(uint32_t code, unsigned modifiers);
+static void type(const char *text);
+static void act(unsigned action);
+static void click(double x, double y);
+static void right_click(const char *name);
+static void save(void);
+static const struct ph_album *album_named(const char *name);
+static void expect_notice(const char *notice, const char *what);
 
 /*
  * Runs the checks.
@@ -121,8 +144,8 @@ main(
 	int argc,
 	char **argv)
 {
-	if (argc < 3) {
-		printf("usage: photos-albums-host-test MEDIASTORAGE HOME_DIR\n");
+	if (argc < 6) {
+		printf("usage: photos-albums-host-test MEDIASTORAGE HOME_DIR FONT FALLBACK SHOTS_DIR\n");
 		return 2;
 	}
 	mediastorage = argv[1];
@@ -130,8 +153,11 @@ main(
 	(void)snprintf(rows_path, sizeof(rows_path), "%s/rows", argv[2]);
 	(void)snprintf(output_path, sizeof(output_path), "%s/snapshot", argv[2]);
 
+	shots_folder = argv[5];
+
 	check_cli();
 	check_sending();
+	check_window(argv[3], argv[4]);
 
 	if (failures != 0) {
 		printf("photos-albums-host-test: FAIL (%d)\n", failures);
@@ -189,6 +215,44 @@ uint64_t
 kl_clock_us(void)
 {
 	return 1000000000U;
+}
+
+/* The stand-in for the compositor's context menu: its items are noted. */
+int
+kl_window_popup_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count,
+	int x,
+	int y)
+{
+	(void)window;
+	(void)entries;
+	(void)x;
+	(void)y;
+	popup_items = (int)count;
+	return 0;
+}
+
+/* Stand-ins for what only a turn of a photo and the desktop's colours reach. */
+int
+ph_turn(
+	const struct kl_image *picture,
+	int turns,
+	struct kl_image *turned)
+{
+	(void)picture;
+	(void)turns;
+	(void)turned;
+	return ENOTSUP;
+}
+
+unsigned
+kl_appearance_get(
+	const struct kl_appearance *appearance)
+{
+	(void)appearance;
+	return 0U;
 }
 
 /* The media worker's stand-ins: idle, and nothing asked of it matters here. */
@@ -575,6 +639,370 @@ check_sending(void)
 	reload();
 	expect(album_of(ALBUM_TRIP) == NULL, "it is gone");
 	check_files("and every photo stays");
+	ph_library_release();
+}
+
+/* The view of the window on the library as read. */
+static void
+view_start(void)
+{
+	struct kl_image picture;
+	struct ph_result result;
+	static const uint32_t colours[3] = {0xff5b8def, 0xfff2a65a, 0xff5bbd72};
+	size_t count;
+	size_t index;
+	int pixel;
+	int status;
+
+	status = ph_view_reset(&window_under_test.view);
+	expect(status == 0, "the view starts");
+
+	/* A plain picture for each thumbnail, so that the frames show which is which. */
+	(void)ph_photos(&count);
+	for (index = 0U; index < count; index++) {
+		status = kl_image_create(&picture, PH_THUMB_SIDE, PH_THUMB_SIDE);
+		if (status != 0)
+			continue;
+		for (pixel = 0; pixel < PH_THUMB_SIDE * PH_THUMB_SIDE; pixel++)
+			picture.pixels[pixel] = colours[index % 3U];
+		memset(&result, 0, sizeof(result));
+		result.photo = index;
+		result.generation = window_under_test.view.generation;
+		result.image = picture;
+		ph_view_result(&window_under_test.view, &result);
+	}
+}
+
+/* Draws one frame and gives the view the keys no widget took, as ph_draw does. */
+static void
+frame(void)
+{
+	struct kl_event event;
+	int taken;
+
+	frame_now += 16000U;
+	ph_draw_view(&window_under_test, frame_now);
+	for (;;) {
+		taken = kl_ui_take(window_under_test.ui, &event);
+		if (!taken)
+			break;
+		if (event.kind == KL_EVENT_KEY && !ph_confirming(&window_under_test))
+			ph_view_key(&window_under_test.view, event.code, event.modifiers, frame_now);
+	}
+}
+
+/* Writes the frame drawn as a PNG. */
+static void
+shot(
+	const char *name)
+{
+	unsigned char *png;
+	char path[PH_PATH_MAX];
+	FILE *output;
+	size_t size;
+	int status;
+
+	frame();
+	frame();
+	status = kl_picture_png(window_under_test.pixels, WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_WIDTH, &png, &size);
+	expect(status == 0, "the frame is written");
+	if (status != 0)
+		return;
+	(void)snprintf(path, sizeof(path), "%s/%s.png", shots_folder, name);
+	output = fopen(path, "w");
+	if (output != NULL) {
+		(void)fwrite(png, 1U, size, output);
+		(void)fclose(output);
+	}
+	free(png);
+}
+
+/* One key pressed and released, and a frame that takes it. */
+static void
+key(
+	uint32_t code,
+	unsigned modifiers)
+{
+	(void)kl_ui_key(window_under_test.ui, code, 1, modifiers);
+	(void)kl_ui_key(window_under_test.ui, code, 0, modifiers);
+	frame();
+}
+
+/* Types letters, digits and spaces, by their key codes. */
+static void
+type(
+	const char *text)
+{
+	static const char letters[] = "qwertyuiopasdfghjklzxcvbnm";
+	static const uint32_t codes[] = {
+		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45, 46, 47, 48, 49, 50
+	};
+	const char *found;
+	unsigned modifiers;
+	uint32_t code;
+	char lower;
+
+	for (; *text != '\0'; text++) {
+		modifiers = 0U;
+		lower = *text;
+		if (lower >= 'A' && lower <= 'Z') {
+			modifiers = KL_MOD_SHIFT;
+			lower = (char)(lower - 'A' + 'a');
+		}
+		found = strchr(letters, lower);
+		code = 57U;
+		if (lower >= '1' && lower <= '9')
+			code = 2U + (uint32_t)(lower - '1');
+		else if (lower == '0')
+			code = 11U;
+		else if (lower != ' ' && found != NULL)
+			code = codes[found - letters];
+		key(code, modifiers);
+	}
+}
+
+/* An action of the menu, then a frame. */
+static void
+act(
+	unsigned action)
+{
+	ph_view_action(&window_under_test.view, action, frame_now);
+	frame();
+}
+
+/* A click of the left button at a place of the window. */
+static void
+click(
+	double x,
+	double y)
+{
+	(void)kl_ui_pointer_motion(window_under_test.ui, x, y);
+	frame();
+	(void)kl_ui_pointer_button(window_under_test.ui, 1, frame_now);
+	frame();
+	(void)kl_ui_pointer_button(window_under_test.ui, 0, frame_now);
+	frame();
+	frame();
+}
+
+/* A right click on the row of the album of a name in the lists (the albums are in the order of their names). */
+static void
+right_click(
+	const char *name)
+{
+	struct kl_window_event event;
+	const struct kl_rect *area;
+	const struct ph_album *albums;
+	size_t count;
+	int album_row;
+
+	albums = ph_albums(&count);
+	album_row = (int)(album_named(name) - albums);
+	area = &window_under_test.view.lists_area;
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_BUTTON;
+	event.code = KL_BUTTON_RIGHT;
+	event.pressed = 1;
+	event.x = area->x + 60;
+	event.y = area->y + 2 * 44 + 36 + album_row * 52 + 20;
+	popup_items = -1;
+	(void)ph_album_context(&window_under_test, &event);
+	frame();
+}
+
+/* Sends what changed, the compositor's stand-in saving it. */
+static void
+save(void)
+{
+	ph_marks(&window_under_test);
+	expect(window_under_test.marks_request != 0U, "an update is sent");
+	update_finish(0);
+}
+
+/* The album of a name (NULL when there is none). */
+static const struct ph_album *
+album_named(
+	const char *name)
+{
+	const struct ph_album *albums;
+	size_t count;
+	size_t index;
+
+	albums = ph_albums(&count);
+	for (index = 0U; index < count; index++) {
+		if (strcmp(albums[index].name, name) == 0)
+			return &albums[index];
+	}
+	return NULL;
+}
+
+/* The notice shown. */
+static void
+expect_notice(
+	const char *notice,
+	const char *what)
+{
+	int same;
+
+	same = strcmp(window_under_test.view.notice, notice);
+	expect(same == 0, what);
+	if (same != 0)
+		printf("  notice \"%s\"\n", window_under_test.view.notice);
+}
+
+/*
+ * Makes an album, adds photos, renames it, takes photos out, deletes it and
+ * opens the library again, using the window.
+ */
+static void
+check_window(
+	const char *font,
+	const char *fallback)
+{
+	static uint32_t pixels[WINDOW_WIDTH * WINDOW_HEIGHT];
+	struct ph_window *photos;
+	struct ph_view_keep keep;
+	const struct ph_album *album;
+	size_t count;
+	int status;
+
+	/* The library and the window: its text, widgets and canvas, without a compositor. */
+	library_write();
+	reload();
+	window_open();
+	photos = &window_under_test;
+	status = kl_text_open(&photos->text, font, fallback);
+	expect(status == 0, "the fonts open");
+	status = ph_view_init(&photos->view);
+	expect(status == 0, "the view is made");
+	photos->ui = kl_ui_create();
+	photos->pixels = pixels;
+	photos->scale = KL_SCALE_BASE;
+	photos->width = WINDOW_WIDTH;
+	photos->height = WINDOW_HEIGHT;
+	photos->logical_width = WINDOW_WIDTH;
+	photos->logical_height = WINDOW_HEIGHT;
+	status = kl_canvas_init(&photos->canvas, pixels, WINDOW_WIDTH, WINDOW_WIDTH, WINDOW_HEIGHT);
+	expect(status == 0 && photos->ui != NULL, "the window is drawn on");
+	photos->style.canvas = &photos->canvas;
+	photos->style.text = &photos->text;
+	photos->style.theme = kl_theme_default();
+	view_start();
+	frame();
+	shot("01-timeline");
+
+	/* Without an album shown, the others ask for one. */
+	act(PH_ACTION_ALBUM_RENAME);
+	expect_notice("Choose an album first.", "rename needs an album");
+	act(PH_ACTION_ALBUM_DELETE);
+	expect(photos->view.delete_album[0] == '\0', "delete needs an album");
+	act(PH_ACTION_ALBUM_REMOVE);
+	expect_notice("Choose an album first.", "remove needs an album");
+
+	/* New Album... makes an empty album and shows it. */
+	act(PH_ACTION_ALBUM_NEW);
+	type("Holiday");
+	shot("02-new-album");
+	key(KL_KEY_ENTER, 0U);
+	album = album_named("Holiday");
+	expect(album != NULL && album->count == 0U, "Holiday is made, empty");
+	expect(photos->view.adding == 0 && photos->view.list == PH_LIST_ALBUM, "and shown");
+	shot("03-empty-album");
+	save();
+
+	/* Two photos added to it, with a click on it in the card. */
+	photos->view.list = PH_LIST_TIMELINE;
+	photos->view.grid_valid = 0;
+	ph_pick_only(&photos->view, 0);
+	ph_pick_toggle(&photos->view, 1);
+	act(PH_ACTION_ALBUM);
+	shot("04-add-card");
+	click(WINDOW_WIDTH / 2, (WINDOW_HEIGHT - (160 + 3 * 36)) / 2 + 48 + 16);
+	album = album_named("Holiday");
+	expect(album != NULL && album->count == 2U, "two photos are in Holiday");
+	expect_notice("Added 2 photos to Holiday", "and said");
+	save();
+
+	/* A right click on Holiday shows it and offers its menu; Rename Album... there. */
+	right_click("Holiday");
+	expect(popup_items == 2, "the menu has two items");
+	expect(photos->view.list == PH_LIST_ALBUM && strcmp(ph_albums(&count)[photos->view.album].name, "Holiday") == 0, "Holiday is shown");
+	act(PH_ACTION_ALBUM_RENAME);
+	shot("05-rename-card");
+	type("Trip 2026");
+	key(KL_KEY_ENTER, 0U);
+	album = album_named("Trip 2026");
+	expect(album != NULL && album->count == 2U, "the album has the new name, typed over the old");
+	expect(photos->view.list == PH_LIST_ALBUM && strcmp(ph_albums(&count)[photos->view.album].name, "Trip 2026") == 0, "and stays shown");
+	shot("06-renamed");
+	save();
+
+	/* A blank name is refused, the card stays, and Esc closes it. */
+	act(PH_ACTION_ALBUM_RENAME);
+	type("   ");
+	key(KL_KEY_ENTER, 0U);
+	expect(photos->view.adding == 1, "the card stays for a blank name");
+	expect_notice("That name cannot be an album's.", "and says why");
+	shot("07-blank-name");
+	key(KL_KEY_ESC, 0U);
+	expect(photos->view.adding == 0 && album_named("Trip 2026") != NULL, "Esc closes it, the name kept");
+
+	/* The card that renames stays through a reread of the library. */
+	act(PH_ACTION_ALBUM_RENAME);
+	ph_view_remember(&photos->view, &keep);
+	reload();
+	status = ph_view_reset(&photos->view);
+	expect(status == 0, "the view starts again");
+	ph_view_restore(&photos->view, &keep);
+	expect(photos->view.adding == 1 && photos->view.card_kind == PH_CARD_RENAME, "the rename card stays through a reread");
+	key(KL_KEY_ESC, 0U);
+	view_start();
+	right_click("Trip 2026");
+	expect(photos->view.list == PH_LIST_ALBUM && strcmp(ph_albums(&count)[photos->view.album].name, "Trip 2026") == 0, "a right click shows it again");
+
+	/* Remove from Album takes the two photos selected out. */
+	ph_pick_only(&photos->view, 0);
+	ph_pick_toggle(&photos->view, 1);
+	act(PH_ACTION_ALBUM_REMOVE);
+	album = album_named("Trip 2026");
+	expect(album != NULL && album->count == 0U, "the photos are out of the album");
+	expect_notice("Removed 2 photos from Trip 2026", "and said");
+	check_files("and stay in the library");
+	shot("08-removed");
+	save();
+	reload();
+	view_start();
+	album = album_named("Trip 2026");
+	expect(album != NULL && album->count == 0U, "the database has the album empty");
+
+	/* Delete Album... asks; Esc keeps it, Delete (Enter) deletes it alone. */
+	photos->view.list = PH_LIST_TIMELINE;
+	right_click("Trip 2026");
+	act(PH_ACTION_ALBUM_DELETE);
+	shot("09-delete-question");
+	key(KL_KEY_ESC, 0U);
+	expect(photos->view.delete_album[0] == '\0' && album_named("Trip 2026") != NULL, "Cancel keeps the album");
+	act(PH_ACTION_ALBUM_DELETE);
+	key(KL_KEY_ENTER, 0U);
+	expect(album_named("Trip 2026") == NULL, "Delete deletes it");
+	expect(photos->view.list == PH_LIST_TIMELINE, "and shows the Timeline");
+	check_files("with every photo kept");
+	shot("10-deleted");
+	save();
+
+	/* Opened again, the album is gone and the photos are all there. */
+	reload();
+	view_start();
+	expect(album_named("Trip 2026") == NULL && album_named("Holiday") == NULL, "the album is gone on the next opening");
+	expect(album_named("Trip") != NULL && album_named("Tests") != NULL, "the other albums are there");
+	check_files("as are the photos");
+	shot("11-reopened");
+
+	/* The window goes. */
+	ph_view_release(&photos->view);
+	kl_ui_destroy(photos->ui);
+	kl_canvas_release(&photos->canvas);
+	kl_text_close(&photos->text);
 	ph_library_release();
 }
 

@@ -52,7 +52,7 @@ compile() {
 		OBJECTS="$OBJECTS $obj"
 	done
 }
-compile app "$STRICT" tests/photos-albums-host-test.c $P/view.c $P/pick.c $P/zoom.c $P/library.c $P/snapshot.c \
+compile app "$STRICT" tests/photos-albums-host-test.c $P/view.c $P/pick.c $P/zoom.c $P/library.c $P/snapshot.c $P/exif.c \
 	$U/panes/panes.c $U/panes/panes-keep.c $U/drop-path/drop-path.c
 compile ui "$UI_FLAGS" \
 	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \
@@ -60,8 +60,10 @@ compile ui "$UI_FLAGS" \
 compile kl "$UI_FLAGS" \
 	$L/gesture.c $L/motion.c $L/scroll.c $L/translate.c $L/settings-cache.c $L/settings-app.c \
 	$U/settings-keys/settings-keys.c $U/picture/color-glyph.c $U/picture/png-write.c \
-	userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
+	userland/base/libz/deflate.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	$U/libpng/read.c
 compile tt "$TT_FLAGS" $U/libtruetype/*.c
 timeout 120 "$CC" $SAN -Wl,--gc-sections -o "$OUT/photos-albums-host-test" $OBJECTS -lm || exit 2
-timeout 300 "$OUT/photos-albums-host-test" "$OUT/mediastorage" "$HOME_DIR"
+mkdir -p "$OUT/shots" || exit 2
+timeout 300 "$OUT/photos-albums-host-test" "$OUT/mediastorage" "$HOME_DIR" \
+	$U/fonts/mahora/Mahora-Regular.ttf $U/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf "$OUT/shots"
