@@ -43,6 +43,8 @@ FAULTS = {
     "bad-mic": "SESSION_SETUP", "plain-pending": "ECHO",
     "rpc-nak": "IOCTL", "rpc-fault": "IOCTL", "rpc-status": "IOCTL",
     "rpc-length": "IOCTL", "rpc-cut": "IOCTL",
+    # "REMOVE" is not an SMB command: the CLOSE that would remove a marked file.
+    "close-refused": "REMOVE", "partial-write": "WRITE", "lost-name": "CREATE",
 }
 
 
@@ -86,7 +88,7 @@ def parse_fault(text):
     if name not in FAULTS or number < 1:
         raise ValueError("unknown fault " + name)
     command = command or FAULTS[name]
-    if command not in COMMANDS:
+    if command not in COMMANDS and command != FAULTS[name]:
         raise ValueError("unknown command " + command)
     return name, command, number
 
@@ -126,6 +128,9 @@ class Options:
         # and the paths shown as reparse points, with their tags.
         self.many = {}
         self.reparse = {}
+        # Whether a listing shows a symbolic link as what it leads to, and leaves
+        # out one that leads nowhere or out of the share.
+        self.list_follows_links = False
         # What the srvsvc pipe lists besides the shares: (name, type, comment or
         # None) of each, a number of more of them, and the most bytes of the
         # stub of one fragment of an answer.
@@ -186,6 +191,10 @@ class Server:
         self.lock = threading.RLock()
         self.log_lock = threading.Lock()
         self.sessions = {}
+        # The handles of every connection by the file or folder of the disk they
+        # hold, and the ones marked to be removed by the last CLOSE.
+        self.opens = {}
+        self.pending = set()
         self.connections = []
         self.stopping = False
         self.count = 0
