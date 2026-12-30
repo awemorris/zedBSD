@@ -3009,7 +3009,10 @@ grid_place_row(
 			item->column_span = grid->column_count;
 	}
 
-	/* The items with a column and a row, then those with a row only: in free columns of their rows, past the last ones they took. */
+	/*
+	 * The items with a column and a row, then those with a row only: in free columns of their rows, past the last ones they
+	 * took (a row is always one of the most tracks).
+	 */
 	columns = grid->column_count;
 	past = NULL;
 	for (pass = 0; pass < 2; pass++) {
@@ -3029,7 +3032,7 @@ grid_place_row(
 				if (past == NULL)
 					return ENOMEM;
 				item->column = 0;
-				if (!dense && item->row < LAYOUT_GRID_TRACKS)
+				if (!dense)
 					item->column = past[item->row];
 				error = grid_free_column(grid, item);
 				if (error != 0) {
