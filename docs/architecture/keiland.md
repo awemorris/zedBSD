@@ -1315,11 +1315,14 @@ element that would ask for it again.
 
 ## libbrowser: PDF documents
 
-A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
-is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
-`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
-is fixed markup, with nothing of the PDF, its name or its title in it, and it
-has an origin of its own, so the page around it cannot read what it shows.
+A PDF is shown in a viewer where its reader, `keiland-pdf`, can be started
+(`page_pdf_available`); elsewhere, such as on a system that cannot narrow a
+process's rights, it is a file the browser cannot show, and
+`navigator.pdfViewerEnabled` is false. The same viewer serves a PDF opened as
+a page and one in an `iframe`, `object` or `embed` (`page/page.h`,
+`pdf/pdf-view.c`). The viewer's document is fixed markup, with nothing of the
+PDF, its name or its title in it, and it has an origin of its own, so the page
+around it cannot read what it shows.
 
 Each document has one client, one thread and one reader process, `keiland-pdf`
 (`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).

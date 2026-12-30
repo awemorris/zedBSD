@@ -2061,8 +2061,8 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
 /*
- * Whether a PDF is shown in the viewer here: the build lets it in
- * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
+ * Whether a PDF is shown in the viewer here: a helper can be started.  Found
+ * out once.
  */
 int page_pdf_available(void);
 
