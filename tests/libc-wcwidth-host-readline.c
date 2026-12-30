@@ -148,6 +148,7 @@ test_readline_redraw(
 			step = &test->steps[at];
 			update_display(step->line, strlen(step->line), step->point, step->changed);
 		}
+		write_pending();
 
 		/* Draws what was written, and compares every cell and its marks. */
 		terminal_screen_init(&screen, test->columns, TEST_ROWS);
@@ -182,6 +183,7 @@ test_readline_redraw(
 		if (!char_incomplete(typed_line, at))
 			update_display(typed_line, at, at, at - 1U);
 	}
+	write_pending();
 	if (written_length != strlen(typed_line) || memcmp(written, typed_line, written_length) != 0) {
 		printf("FAIL: line editor writes %.*s for a typed %s\n", (int)written_length, (const char *)written, typed_line);
 		failures++;
