@@ -286,6 +286,8 @@ static void main_text_mode(void);
 static int main_resize(void);
 static void main_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void main_appearance_changed(void);
+static void main_words_open(const char *language);
+static void main_language(const char *language);
 static void main_action(const struct kl_window_event *event);
 static void main_rescale(unsigned scale);
 static void main_touch(const struct kl_window_event *event);
@@ -344,9 +346,12 @@ main(
 		return 1;
 	}
 
+	/* The words in the desktop's language, before the window's title. */
+	main_words_open(kl_app_language(main_kl));
+
 	/* The window, its frames shown with Vulkan. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Text Editor";
+	window_options.title = kl_tr("Text Editor");
 	window_options.width = options.width;
 	window_options.height = options.height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -708,6 +713,8 @@ main_loop(
 			taken = kl_app_take(main_kl, &app_event);
 			if (taken == 0)
 				break;
+			if (app_event.kind == KL_APP_LANGUAGE)
+				main_language(app_event.language);
 			if (app_event.kind == KL_APP_THEME)
 				main_appearance_changed();
 			if (app_event.kind == KL_APP_WINDOW && app_event.window == main_window.kui)
@@ -873,7 +880,7 @@ main_overlay(
 	struct te_rect card;
 	const char *const *labels;
 	const char *words;
-	char title[TE_PATH_MAX + 64];
+	char title[TE_PATH_MAX + 256];
 	int answer;
 	int count;
 	int taken;
@@ -1046,6 +1053,7 @@ main_title_refresh(void)
 {
 	char title[MAIN_TITLE_MAX];
 	const char *mark;
+	size_t length;
 	int modified;
 	int same;
 
@@ -1054,7 +1062,9 @@ main_title_refresh(void)
 	mark = "";
 	if (modified)
 		mark = "\xe2\x80\xa2 ";
-	snprintf(title, sizeof(title), "%s%s \xe2\x80\x94 Text Editor", mark, te_app_name(&main_app));
+	snprintf(title, sizeof(title), "%s", mark);
+	length = strlen(title);
+	(void)kl_tr_format(title + length, sizeof(title) - length, kl_tr("{1} \xe2\x80\x94 Text Editor"), te_app_name(&main_app), (const char *)NULL);
 
 	/* Sent only when it differs. */
 	same = strcmp(title, main_title);
@@ -1249,6 +1259,7 @@ main_replace_panel(
 	int top;
 	int taken;
 	char room[TYPED_LOG_ROOM];
+	const char *word;
 	const char *said;
 
 	/* Opened just now: the text to find is the selection (a short one on one line) or the last, the replacement the last. */
@@ -1276,26 +1287,29 @@ main_replace_panel(
 	/* The frame of input of its own: the panel, the two fields and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
 	main_float_panel(style, &panel);
-	top = kl_card(style, &panel, "Replace", "Undo takes back a whole Replace All.");
+	top = kl_card(style, &panel, kl_tr("Replace"), kl_tr("Undo takes back a whole Replace All."));
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
 	rect.height = MAIN_REPLACE_ROW;
 	rect.y = top;
-	find_flags = kl_field(main_panel_input, style, MAIN_REPLACE_FIND, &rect, &main_find_field, "Find");
+	find_flags = kl_field(main_panel_input, style, MAIN_REPLACE_FIND, &rect, &main_find_field, kl_tr("Find"));
 	rect.y = top + MAIN_REPLACE_ROW + MAIN_REPLACE_GAP;
-	with_flags = kl_field(main_panel_input, style, MAIN_REPLACE_WITH, &rect, &main_with_field, "Replace with");
+	with_flags = kl_field(main_panel_input, style, MAIN_REPLACE_WITH, &rect, &main_with_field, kl_tr("Replace with"));
 
 	/* The buttons at the bottom right: Replace (the default), Replace All, Done. */
 	rect.y = top + 2 * (MAIN_REPLACE_ROW + MAIN_REPLACE_GAP) + 4;
-	rect.width = kl_button_width(style, "Replace");
+	word = kl_tr("Replace");
+	rect.width = kl_button_width(style, word);
 	rect.x = panel.x + panel.width - 20 - rect.width;
-	replace_one = kl_button(main_panel_input, style, MAIN_REPLACE_ONE, &rect, "Replace", KL_BUTTON_PRIMARY);
-	rect.width = kl_button_width(style, "Replace All");
+	replace_one = kl_button(main_panel_input, style, MAIN_REPLACE_ONE, &rect, word, KL_BUTTON_PRIMARY);
+	word = kl_tr("Replace All");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	replace_all = kl_button(main_panel_input, style, MAIN_REPLACE_ALL, &rect, "Replace All", 0U);
-	rect.width = kl_button_width(style, "Done");
+	replace_all = kl_button(main_panel_input, style, MAIN_REPLACE_ALL, &rect, word, 0U);
+	word = kl_tr("Done");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	done = kl_button(main_panel_input, style, MAIN_REPLACE_DONE, &rect, "Done", 0U);
+	done = kl_button(main_panel_input, style, MAIN_REPLACE_DONE, &rect, word, 0U);
 	main_moving = kl_ui_end(main_panel_input, now_us);
 
 	/* A key no widget took: Esc closes the panel, anything else is nothing. */
@@ -1357,6 +1371,7 @@ main_find_panel(
 	int top;
 	int taken;
 	char room[TYPED_LOG_ROOM];
+	const char *word;
 	const char *said;
 
 	/* Opened just now: the text to find is the selection (a short one on one line) or the last, with the keyboard. */
@@ -1377,24 +1392,27 @@ main_find_panel(
 	/* The frame of input of its own: the panel, the field and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
 	main_float_panel(style, &panel);
-	top = kl_card(style, &panel, "Find", "The place found is selected as you type.");
+	top = kl_card(style, &panel, kl_tr("Find"), kl_tr("The place found is selected as you type."));
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
 	rect.height = MAIN_REPLACE_ROW;
 	rect.y = top;
-	find_flags = kl_field(main_panel_input, style, MAIN_FIND_TEXT, &rect, &main_find_field, "Find");
+	find_flags = kl_field(main_panel_input, style, MAIN_FIND_TEXT, &rect, &main_find_field, kl_tr("Find"));
 
 	/* The buttons at the bottom right: Next (the default), Previous, Done. */
 	rect.y = top + MAIN_REPLACE_ROW + MAIN_REPLACE_GAP + 4;
-	rect.width = kl_button_width(style, "Next");
+	word = kl_tr("Next");
+	rect.width = kl_button_width(style, word);
 	rect.x = panel.x + panel.width - 20 - rect.width;
-	next = kl_button(main_panel_input, style, MAIN_FIND_NEXT, &rect, "Next", KL_BUTTON_PRIMARY);
-	rect.width = kl_button_width(style, "Previous");
+	next = kl_button(main_panel_input, style, MAIN_FIND_NEXT, &rect, word, KL_BUTTON_PRIMARY);
+	word = kl_tr("Previous");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	previous = kl_button(main_panel_input, style, MAIN_FIND_PREVIOUS, &rect, "Previous", 0U);
-	rect.width = kl_button_width(style, "Done");
+	previous = kl_button(main_panel_input, style, MAIN_FIND_PREVIOUS, &rect, word, 0U);
+	word = kl_tr("Done");
+	rect.width = kl_button_width(style, word);
 	rect.x -= rect.width + 10;
-	done = kl_button(main_panel_input, style, MAIN_FIND_DONE, &rect, "Done", 0U);
+	done = kl_button(main_panel_input, style, MAIN_FIND_DONE, &rect, word, 0U);
 	main_moving = kl_ui_end(main_panel_input, now_us);
 
 	/* A key no widget took: Esc closes the panel, anything else is nothing. */
@@ -1785,6 +1803,8 @@ main_choose(
 		main_chosen
 	};
 	struct te_window *window;
+	struct kl_file_filter filters[sizeof(main_filters) / sizeof(main_filters[0])];
+	size_t index;
 
 	/* A chooser left open goes first (one at a time). */
 	window = data;
@@ -1802,8 +1822,11 @@ main_choose(
 	/* The editor's mark on the chooser, its folder, its filters and the interface's font. */
 	options.application = MAIN_APPLICATION;
 	options.folder = folder;
-	options.filters = main_filters;
-	options.filter_count = sizeof(main_filters) / sizeof(main_filters[0]);
+	memcpy(filters, main_filters, sizeof(filters));
+	for (index = 0; index < sizeof(filters) / sizeof(filters[0]); index++)
+		filters[index].label = kl_tr(filters[index].label);
+	options.filters = filters;
+	options.filter_count = sizeof(filters) / sizeof(filters[0]);
 	options.filter = 0;
 	options.font = main_ui_font;
 
@@ -2159,6 +2182,36 @@ main_fingers(
 
 	/* The view where its scroll has it (a new place is drawn, the handles with it). */
 	(void)te_app_sync_scroll(&main_app, now_us);
+}
+
+/* Reads the words of a language (a failure leaves them in English). */
+static void
+main_words_open(
+	const char *language)
+{
+	int error;
+
+	/* The editor's catalog and the shared one. */
+	error = kl_tr_open("textedit", language);
+	if (error != 0)
+		te_log("LANGUAGE error=%d", error);
+}
+
+/* The desktop's language changed: the words, the title, the menus and the frame follow. */
+static void
+main_language(
+	const char *language)
+{
+	/* The words. */
+	main_words_open(language);
+
+	/* The title is sent again whatever it was. */
+	main_title[0] = '\0';
+	main_title_refresh();
+
+	/* The menus, and a new frame. */
+	te_menu_language(&main_menu);
+	main_app.dirty = 1;
 }
 
 /* Takes the desktop's new appearance: the editor is drawn again in its colours. */

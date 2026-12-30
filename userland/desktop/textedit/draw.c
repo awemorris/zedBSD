@@ -710,7 +710,10 @@ draw_status(
 	struct te_canvas *canvas)
 {
 	struct te_rect card;
-	char status[96];
+	char status[256];
+	char line_number[24];
+	char column_number[24];
+	char count_number[24];
 	size_t line;
 	size_t line_start;
 	size_t column;
@@ -718,7 +721,7 @@ draw_status(
 	size_t selected;
 	unsigned pixels;
 	int width;
-	int length;
+	size_t length;
 	int x;
 	int y;
 
@@ -730,12 +733,20 @@ draw_status(
 		position = te_buffer_next_char(&app->buffer, position);
 
 	/* The words, with the selection's length and CR LF when there are. */
-	length = snprintf(status, sizeof(status), "Ln %lu, Col %lu", (unsigned long)(line + 1U), (unsigned long)column);
+	snprintf(line_number, sizeof(line_number), "%lu", (unsigned long)(line + 1U));
+	snprintf(column_number, sizeof(column_number), "%lu", (unsigned long)column);
+	(void)kl_tr_format(status, sizeof(status), kl_tr("Ln {1}, Col {2}"), line_number, column_number, (const char *)NULL);
+	length = strlen(status);
 	selected = draw_count(app);
-	if (selected > 0U && length > 0 && (size_t)length < sizeof(status))
-		length += snprintf(status + length, sizeof(status) - (size_t)length, "  (%lu selected)", (unsigned long)selected);
-	if (app->file.crlf && length > 0 && (size_t)length < sizeof(status))
-		(void)snprintf(status + length, sizeof(status) - (size_t)length, "  CRLF");
+	if (selected > 0U) {
+		snprintf(count_number, sizeof(count_number), "%lu", (unsigned long)selected);
+		(void)kl_tr_format(status + length, sizeof(status) - length, kl_tr("  ({1} selected)"), count_number, (const char *)NULL);
+		length = strlen(status);
+	}
+
+	/* CR LF line ends are said too (a name, not a word). */
+	if (app->file.crlf)
+		(void)snprintf(status + length, sizeof(status) - length, "  CRLF");
 
 	/* The chip at the bottom right of the card. */
 	te_app_card(app, &card);
