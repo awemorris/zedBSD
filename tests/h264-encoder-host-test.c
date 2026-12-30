@@ -17,13 +17,23 @@
  * two sizes (one not a multiple of 16), NV12 and I420, three quantizers,
  * with forced key pictures and high quality pictures among them.  A last
  * case fills a picture too large for the encoder's buffer and expects
- * ENOBUFS.
+ * ENOBUFS, and after it a key picture.
+ *
+ *	h264-encoder-host-test --scenes DIRECTORY
+ *	h264-encoder-host-test --check DIRECTORY
+ *
+ * The first writes, for scenes of pictures that hardly change, the stream
+ * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
+ * of the access units that have nothing to say.  The script decodes each
+ * stream with ffmpeg into NAME.dec.yuv, and the second compares those pictures
+ * with the sent ones.
  */
 
 #include "userland/desktop/libmedia/media-encoder.h"
 #include "userland/desktop/libmedia/media-private.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +55,32 @@
 #define TEST_NOISE		3U
 #define TEST_KINDS		4U
 
+/* The scenes of pictures that hardly change. */
+#define TEST_SCENE_STILL	0U
+#define TEST_SCENE_PIXEL	1U
+#define TEST_SCENE_BETTER	2U
+#define TEST_SCENE_EDGE		3U
+#define TEST_SCENE_EDGE_I420	4U
+#define TEST_SCENE_COLOUR	5U
+#define TEST_SCENE_COLOUR_I420	6U
+#define TEST_SCENES		7U
+
+/* The most bytes of an access unit that skips every macroblock. */
+#define TEST_SKIPPED_BYTES	32U
+
+/* The least PSNR of a scene's plane at quantizer 26. */
+#define TEST_PSNR_MINIMUM	34.0
+
+/* One scene: its name, size, input form, quantizer and number of pictures. */
+struct test_scene {
+	const char *name;
+	unsigned width;
+	unsigned height;
+	unsigned input;
+	unsigned qp;
+	unsigned frames;
+};
+
 static int test_none_query(unsigned codec, struct media_encoder_info *infos, unsigned capacity, unsigned *count);
 static uint8_t test_text_pixel(unsigned x, unsigned row);
 static uint32_t test_random(uint32_t *state);
@@ -52,9 +88,26 @@ static void test_picture(uint8_t *luma, uint8_t *chroma, unsigned width, unsigne
 static void test_stream(FILE *output, unsigned width, unsigned height, unsigned input, unsigned qp, unsigned kind);
 static void test_large(void);
 static struct media_encoder *test_open(unsigned width, unsigned height, unsigned input, unsigned qp);
+static int test_scenes(const char *directory);
+static void test_scene_stream(const char *directory, unsigned scene);
+static void test_scene_picture(uint8_t *luma, uint8_t *chroma, unsigned scene, unsigned frame);
+static int test_check(const char *directory);
+static void test_scene_check(const char *directory, unsigned scene);
+static double test_psnr(const uint8_t *first, const uint8_t *second, size_t size);
 
 /* The checks that failed. */
 static unsigned test_failures;
+
+/* The scenes, in the order of the TEST_SCENE_ numbers. */
+static const struct test_scene test_scene_table[TEST_SCENES] = {
+	{ "still", 320U, 192U, MEDIA_ENCODER_INPUT_NV12, 26U, 5U },
+	{ "pixel", 320U, 192U, MEDIA_ENCODER_INPUT_NV12, 26U, 2U },
+	{ "better", 320U, 192U, MEDIA_ENCODER_INPUT_NV12, 40U, 3U },
+	{ "edge", 130U, 98U, MEDIA_ENCODER_INPUT_NV12, 26U, 2U },
+	{ "edge-i420", 130U, 98U, MEDIA_ENCODER_INPUT_I420, 26U, 2U },
+	{ "colour", 320U, 192U, MEDIA_ENCODER_INPUT_NV12, 26U, 3U },
+	{ "colour-i420", 130U, 98U, MEDIA_ENCODER_INPUT_I420, 26U, 3U }
+};
 
 /* There is no hardware encoder. */
 const struct media_encoder_ops media_vkvideo_encoder_ops = {
@@ -77,6 +130,22 @@ main(
 	unsigned quantizer;
 	unsigned kind;
 	int failed;
+	int order;
+	int status;
+
+	/* The scenes, or their check. */
+	if (argc == 3) {
+		order = strcmp(argv[1], "--scenes");
+		if (order == 0) {
+			status = test_scenes(argv[2]);
+			return status;
+		}
+		order = strcmp(argv[1], "--check");
+		if (order == 0) {
+			status = test_check(argv[2]);
+			return status;
+		}
+	}
 
 	/* The file the streams go to. */
 	if (argc != 2) {
@@ -345,6 +414,7 @@ test_large(
 {
 	struct media_encoder *encoder;
 	struct media_encoder_picture picture;
+	struct media_encoded packet;
 	uint8_t *luma;
 	uint8_t *chroma;
 	int error;
@@ -368,7 +438,348 @@ test_large(
 		printf("large picture: error %d, not ENOBUFS\n", error);
 		test_failures++;
 	}
+
+	/* The picture after the one that failed starts again from a key picture. */
+	memset(luma, 100, (size_t)TEST_LARGE_WIDTH * TEST_LARGE_HEIGHT);
+	memset(chroma, 128, (size_t)TEST_LARGE_WIDTH * TEST_LARGE_HEIGHT / 2U);
+	error = media_encoder_send(encoder, &picture, 33333, 0U);
+	if (error == 0)
+		error = media_encoder_receive(encoder, 0U, &packet);
+	if (error != 0) {
+		printf("picture after ENOBUFS: error %d\n", error);
+		test_failures++;
+	} else if ((packet.flags & MEDIA_ENCODED_KEY) == 0U) {
+		printf("picture after ENOBUFS: not a key picture\n");
+		test_failures++;
+	}
 	media_encoder_close(encoder);
 	free(luma);
 	free(chroma);
+}
+
+/* Encodes every scene into the directory and checks the sizes. */
+static int
+test_scenes(
+	const char *directory)
+{
+	unsigned scene;
+
+	/* Each scene. */
+	for (scene = 0U; scene < TEST_SCENES; scene++)
+		test_scene_stream(directory, scene);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: every scene was encoded. */
+	return 0;
+}
+
+/* Encodes one scene into NAME.h264, with its pictures in NAME.yuv. */
+static void
+test_scene_stream(
+	const char *directory,
+	unsigned scene)
+{
+	const struct test_scene *shape;
+	struct media_encoder *encoder;
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	uint8_t sets[256];
+	char path[1024];
+	uint8_t *luma;
+	uint8_t *chroma;
+	uint8_t *u;
+	uint8_t *v;
+	FILE *stream;
+	FILE *sent;
+	size_t size;
+	size_t index;
+	size_t chroma_width;
+	size_t chroma_height;
+	unsigned frame;
+	unsigned flags;
+	int skipped;
+	int error;
+
+	/* The buffers: the luma, NV12's chroma, and the two planes of I420. */
+	shape = &test_scene_table[scene];
+	chroma_width = shape->width / 2U;
+	chroma_height = shape->height / 2U;
+	luma = malloc((size_t)shape->width * shape->height);
+	chroma = malloc((size_t)shape->width * chroma_height);
+	u = malloc(chroma_width * chroma_height);
+	v = malloc(chroma_width * chroma_height);
+	if (luma == NULL || chroma == NULL || u == NULL || v == NULL)
+		exit(2);
+
+	/* The two files of the scene. */
+	snprintf(path, sizeof(path), "%s/%s.h264", directory, shape->name);
+	stream = fopen(path, "wb");
+	snprintf(path, sizeof(path), "%s/%s.yuv", directory, shape->name);
+	sent = fopen(path, "wb");
+	if (stream == NULL || sent == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* The parameter sets go first. */
+	encoder = test_open(shape->width, shape->height, shape->input, shape->qp);
+	size = 0;
+	error = media_encoder_codec_data(encoder, MEDIA_CODEC_DATA_PARAMETER_SETS, sets, sizeof(sets), &size);
+	if (error != 0) {
+		printf("parameter sets: error %d\n", error);
+		exit(2);
+	}
+	fwrite(sets, 1, size, stream);
+
+	/* Each picture: kept as sent, then encoded. */
+	for (frame = 0; frame < shape->frames; frame++) {
+		test_scene_picture(luma, chroma, scene, frame);
+		for (index = 0; index < chroma_width * chroma_height; index++) {
+			u[index] = chroma[index * 2U];
+			v[index] = chroma[index * 2U + 1U];
+		}
+		fwrite(luma, 1, (size_t)shape->width * shape->height, sent);
+		fwrite(u, 1, chroma_width * chroma_height, sent);
+		fwrite(v, 1, chroma_width * chroma_height, sent);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.stride[0] = shape->width;
+		if (shape->input == MEDIA_ENCODER_INPUT_NV12) {
+			picture.plane[1] = chroma;
+			picture.stride[1] = shape->width;
+		} else {
+			picture.plane[1] = u;
+			picture.plane[2] = v;
+			picture.stride[1] = (uint32_t)chroma_width;
+			picture.stride[2] = (uint32_t)chroma_width;
+		}
+
+		/* The second picture of the better scene is asked for in high quality. */
+		flags = 0U;
+		if (scene == TEST_SCENE_BETTER && frame == 1U)
+			flags = MEDIA_ENCODE_HIGH_QUALITY;
+		error = media_encoder_send(encoder, &picture, (int64_t)frame * 33333, flags);
+		if (error == 0)
+			error = media_encoder_receive(encoder, 0U, &packet);
+		if (error != 0) {
+			printf("%s picture %u: error %d\n", shape->name, frame, error);
+			test_failures++;
+			break;
+		}
+		fwrite(packet.data, 1, packet.size, stream);
+
+		/* A picture that says nothing new is all P_Skip: every repeat, and the one after the high quality picture. */
+		skipped = 0;
+		if (scene == TEST_SCENE_STILL && frame >= 1U)
+			skipped = 1;
+		if (scene == TEST_SCENE_BETTER && frame == 2U)
+			skipped = 1;
+		if (skipped != 0 && packet.size > TEST_SKIPPED_BYTES) {
+			printf("%s picture %u: %zu bytes, more than %u\n", shape->name, frame, packet.size, TEST_SKIPPED_BYTES);
+			test_failures++;
+		}
+	}
+
+	/* The encoder, the files and the pictures go. */
+	media_encoder_close(encoder);
+	fclose(stream);
+	fclose(sent);
+	free(luma);
+	free(chroma);
+	free(u);
+	free(v);
+}
+
+/* Makes one picture of a scene: a page of letters over a smooth chroma (NV12's pairs), and what the scene changes. */
+static void
+test_scene_picture(
+	uint8_t *luma,
+	uint8_t *chroma,
+	unsigned scene,
+	unsigned frame)
+{
+	const struct test_scene *shape;
+	unsigned x;
+	unsigned y;
+	unsigned chroma_height;
+
+	/* The page and the colour behind it. */
+	shape = &test_scene_table[scene];
+	chroma_height = shape->height / 2U;
+	for (y = 0; y < shape->height; y++) {
+		for (x = 0; x < shape->width; x++)
+			luma[y * shape->width + x] = test_text_pixel(x, y);
+	}
+	for (y = 0; y < chroma_height; y++) {
+		for (x = 0; x < shape->width; x += 2U) {
+			chroma[y * shape->width + x] = (uint8_t)(100U + x / 8U);
+			chroma[y * shape->width + x + 1U] = (uint8_t)(150U - y / 4U);
+		}
+	}
+
+	/* The first picture of a scene is the page as it is. */
+	if (frame == 0U)
+		return;
+
+	/* One pixel, 16 brighter or darker. */
+	if (scene == TEST_SCENE_PIXEL) {
+		if (luma[50U * shape->width + 100U] > 128U)
+			luma[50U * shape->width + 100U] -= 16U;
+		else
+			luma[50U * shape->width + 100U] += 16U;
+	}
+
+	/* The last two columns and rows, which are in the macroblocks the picture does not fill. */
+	if (scene == TEST_SCENE_EDGE || scene == TEST_SCENE_EDGE_I420) {
+		for (y = 0; y < shape->height; y++) {
+			for (x = 0; x < shape->width; x++) {
+				if (x + 2U >= shape->width || y + 2U >= shape->height)
+					luma[y * shape->width + x] = (uint8_t)(255U - luma[y * shape->width + x]);
+			}
+		}
+	}
+
+	/* The colour alone: Cb of a square from the second picture, then Cr of the corner from the third. */
+	if (scene != TEST_SCENE_COLOUR && scene != TEST_SCENE_COLOUR_I420)
+		return;
+	for (y = 8U; y < 24U; y++) {
+		for (x = 32U; x < 64U; x += 2U)
+			chroma[y * shape->width + x] = 220U;
+	}
+	if (frame < 2U)
+		return;
+	for (y = chroma_height - 2U; y < chroma_height; y++) {
+		for (x = shape->width - 4U; x < shape->width; x += 2U)
+			chroma[y * shape->width + x + 1U] = 30U;
+	}
+}
+
+/* Compares every scene's decoded pictures with the sent ones. */
+static int
+test_check(
+	const char *directory)
+{
+	unsigned scene;
+
+	/* Each scene. */
+	for (scene = 0U; scene < TEST_SCENES; scene++)
+		test_scene_check(directory, scene);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: every scene decodes to what was sent. */
+	return 0;
+}
+
+/* Compares one scene's decoded pictures (NAME.dec.yuv) with NAME.yuv. */
+static void
+test_scene_check(
+	const char *directory,
+	unsigned scene)
+{
+	const struct test_scene *shape;
+	char path[1024];
+	uint8_t *sent_picture;
+	uint8_t *decoded_picture;
+	FILE *sent;
+	FILE *decoded;
+	size_t luma_size;
+	size_t chroma_size;
+	size_t picture_size;
+	size_t got_sent;
+	size_t got_decoded;
+	double luma;
+	double cb;
+	double cr;
+	double first_luma;
+	unsigned frame;
+
+	/* The two files and a picture of each. */
+	shape = &test_scene_table[scene];
+	luma_size = (size_t)shape->width * shape->height;
+	chroma_size = luma_size / 4U;
+	picture_size = luma_size + 2U * chroma_size;
+	sent_picture = malloc(picture_size);
+	decoded_picture = malloc(picture_size);
+	if (sent_picture == NULL || decoded_picture == NULL)
+		exit(2);
+	snprintf(path, sizeof(path), "%s/%s.yuv", directory, shape->name);
+	sent = fopen(path, "rb");
+	snprintf(path, sizeof(path), "%s/%s.dec.yuv", directory, shape->name);
+	decoded = fopen(path, "rb");
+	if (sent == NULL || decoded == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* Each picture's three planes. */
+	first_luma = 0.0;
+	for (frame = 0; frame < shape->frames; frame++) {
+		got_sent = fread(sent_picture, 1, picture_size, sent);
+		got_decoded = fread(decoded_picture, 1, picture_size, decoded);
+		if (got_sent != picture_size || got_decoded != picture_size) {
+			printf("%s picture %u: missing\n", shape->name, frame);
+			test_failures++;
+			break;
+		}
+		luma = test_psnr(sent_picture, decoded_picture, luma_size);
+		cb = test_psnr(sent_picture + luma_size, decoded_picture + luma_size, chroma_size);
+		cr = test_psnr(sent_picture + luma_size + chroma_size, decoded_picture + luma_size + chroma_size, chroma_size);
+		printf("%-12s picture %u: PSNR y %.2f u %.2f v %.2f\n", shape->name, frame, luma, cb, cr);
+
+		/* At quantizer 26 every plane is close to what was sent, so nothing that changed was left behind. */
+		if (shape->qp == 26U && (luma < TEST_PSNR_MINIMUM || cb < TEST_PSNR_MINIMUM || cr < TEST_PSNR_MINIMUM)) {
+			printf("%s picture %u: below %.0f dB\n", shape->name, frame, TEST_PSNR_MINIMUM);
+			test_failures++;
+		}
+
+		/* The high quality picture is better than the first, and the one after it keeps that. */
+		if (frame == 0U) {
+			first_luma = luma;
+		} else if (scene == TEST_SCENE_BETTER && luma <= first_luma) {
+			printf("%s picture %u: not better than the first\n", shape->name, frame);
+			test_failures++;
+		}
+	}
+
+	/* The files and the pictures go. */
+	fclose(sent);
+	fclose(decoded);
+	free(sent_picture);
+	free(decoded_picture);
+}
+
+/* The PSNR of two planes, 99 dB when they are the same. */
+static double
+test_psnr(
+	const uint8_t *first,
+	const uint8_t *second,
+	size_t size)
+{
+	double error;
+	double difference;
+	double ratio;
+	size_t index;
+
+	/* The mean square of the differences. */
+	error = 0.0;
+	for (index = 0; index < size; index++) {
+		difference = (double)first[index] - (double)second[index];
+		error += difference * difference;
+	}
+	if (error == 0.0)
+		return 99.0;
+
+	/* Succeeded: against the largest sample. */
+	ratio = 255.0 * 255.0 * (double)size / error;
+	return 10.0 * log10(ratio);
 }

@@ -3,7 +3,8 @@
 # UBSan) and checks that the bytes it gives are those recorded here: a change
 # that only moves or speeds up code must leave every access unit and parameter
 # set as it was.  A change that is meant to change the output records the new
-# hash.
+# hash.  The scenes of pictures that hardly change are decoded with ffmpeg,
+# and are skipped without it.
 # Last line: h264-encoder-host-test: PASS or FAIL.
 #   sh tests/h264-encoder-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -32,4 +33,19 @@ timeout 600 "$out/test" "$out/streams.h264" || { echo "$name: FAIL"; exit 1; }
 hash=$(sha256sum "$out/streams.h264" | cut -d' ' -f1)
 echo "streams: $(wc -c < "$out/streams.h264") bytes, sha256 $hash"
 [ "$hash" = "$expected" ] || { echo "$name: FAIL (the output differs from the recorded one)"; exit 1; }
+
+# The scenes of pictures that hardly change: encoded, decoded by ffmpeg and compared with what was sent.
+if command -v ffmpeg >/dev/null 2>&1; then
+	mkdir -p "$out/scenes"
+	timeout 600 "$out/test" --scenes "$out/scenes" || { echo "$name: FAIL (scenes)"; exit 1; }
+	for stream in "$out"/scenes/*.h264; do
+		scene=${stream%.h264}
+		errors=$(timeout 600 ffmpeg -nostdin -hide_banner -loglevel error -y -f h264 -i "$stream" -f rawvideo \
+			-pix_fmt yuv420p "$scene.dec.yuv" 2>&1) || { echo "$errors"; echo "$name: FAIL (ffmpeg $scene)"; exit 1; }
+		[ -z "$errors" ] || { echo "$errors"; echo "$name: FAIL (ffmpeg found errors in $scene)"; exit 1; }
+	done
+	timeout 600 "$out/test" --check "$out/scenes" || { echo "$name: FAIL (scenes' pictures)"; exit 1; }
+else
+	echo "$name: skip: the scenes need ffmpeg"
+fi
 echo "$name: PASS"
