@@ -12,6 +12,8 @@ msg	VPN
 msg	Connect securely to other networks.
 msg	Network
 msg	Manage connections and internet settings.
+msg	Remote Desktop
+msg	Connect to this computer over RDP.
 msg	Appearance
 msg	The look of windows and the desktop.
 msg	Wallpaper

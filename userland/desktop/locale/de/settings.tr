@@ -1177,6 +1177,17 @@ msg	Volume	Lautstärke
 msg	Output volume	Ausgabelautstärke
 # userland/desktop/settings/page-input.c:297
 msg	Muted	Stumm
+msg	{1} (default)	{1} (Standard)
+msg	Opaque windows	Undurchsichtige Fenster
+msg	{1} available	{1} verfügbar
+msg	No sound service	Kein Audiodienst
+msg	Sound service running	Audiodienst läuft
+msg	Speed	Geschwindigkeit
+msg	Repeat {1} a second after {2} ms	{1}-mal pro Sekunde nach {2} ms
+msg	Unavailable	Nicht verfügbar
+msg	No Wi-Fi radio	Kein Wi-Fi-Gerät
+msg	Searching	Suche läuft
+msg	On, not connected	Ein, nicht verbunden
 # userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
 msg	Quiet	Leise
 # userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
@@ -1489,6 +1500,7 @@ msg	Remote Desktop	Remote-Desktop
 msg	Other computers may connect to this desktop with RDP.	Andere Computer können sich per RDP mit diesem Desktop verbinden.
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	Remote-Desktop (RDP)
+msg	Connect to this computer over RDP.	Mit RDP auf diesen Computer zugreifen.
 # userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	Aktiviert startet es auch mit dem Computer.
 # userland/desktop/settings/page-remote-desktop.c:85
