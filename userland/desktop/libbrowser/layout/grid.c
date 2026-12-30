@@ -357,6 +357,12 @@ grid_expand_repeats(
 		gap = grid_repeat_gap(&box->style->row_gap, available, 1);
 	} else {
 		gap = grid_repeat_gap(&box->style->row_gap, 0, 0);
+
+		/* The limits of a border box hold the frame too. */
+		if (maximum >= 0)
+			maximum = maximum > frame ? maximum - frame : 0;
+		if (minimum >= 0)
+			minimum = minimum > frame ? minimum - frame : 0;
 		available = maximum;
 		at_least = 0;
 		if (minimum > available) {
