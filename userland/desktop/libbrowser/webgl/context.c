@@ -1,0 +1,291 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * A canvas's context: the OpenGL ES context of its session, what it was
+ * really given, and its end.
+ */
+
+#include "webgl/internal.h"
+
+#include "gpu/share.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The extension that imports another device's memory. */
+#define CONTEXT_SHARING		"GL_EXT_memory_object_fd"
+
+static int context_egl_make(struct webgl_context *context);
+static int context_check_sharing(const struct webgl_context *context);
+static int context_extension_listed(const char *extensions, const char *name);
+static void context_attributes_give(struct webgl_context *context, const struct webgl_attributes *wanted);
+
+/*
+ * Makes a context of WebGL 1 or 2.
+ */
+int
+webgl_context_create(
+	struct webgl_session *session,
+	unsigned version,
+	const struct webgl_attributes *wanted,
+	uint32_t width,
+	uint32_t height,
+	struct webgl_context **context)
+{
+	struct webgl_context *made;
+	int error;
+
+	*context = NULL;
+
+	/* The drawing buffer of this size comes with the buffer's file. */
+	(void)width;
+	(void)height;
+
+	/* A version there is, on a session that draws. */
+	if (version != 1U && version != 2U)
+		return ENOTSUP;
+	if (session->lost)
+		return EIO;
+
+	/* WebGL 2 is OpenGL ES 3. */
+	if (version == 2U && !session->three)
+		return ENOTSUP;
+
+	/* The context, counted against its session from here on. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->session = session;
+	made->version = version;
+	made->egl = EGL_NO_CONTEXT;
+	session->contexts++;
+
+	/* Its OpenGL ES context, made current. */
+	error = context_egl_make(made);
+	if (error == 0)
+		error = webgl_session_current(made);
+
+	/* A device that cannot share with the page's cannot show a picture. */
+	if (error == 0)
+		error = context_check_sharing(made);
+	if (error != 0) {
+		webgl_context_destroy(made);
+		return error;
+	}
+
+	/* What it is given of what was asked. */
+	context_attributes_give(made, wanted);
+
+	/* Succeeded: a context. */
+	*context = made;
+	return 0;
+}
+
+/*
+ * Ends a context.  Nothing of it is left: the session ends too when it was the
+ * last thing that held it.
+ */
+void
+webgl_context_destroy(
+	struct webgl_context *context)
+{
+	struct webgl_session *session;
+	int current;
+	int error;
+
+	/* No context. */
+	if (context == NULL)
+		return;
+	session = context->session;
+
+	/* What is recorded is submitted while every object it names lives (a lost device runs nothing). */
+	current = 0;
+	if (!session->lost && context->egl != EGL_NO_CONTEXT) {
+		error = webgl_session_current(context);
+		if (error == 0)
+			current = 1;
+	}
+	if (current)
+		(void)webgl_session_flush(session);
+
+	/* The OpenGL ES context, which frees what is left of it. */
+	if (context->egl != EGL_NO_CONTEXT) {
+		webgl_session_uncurrent(context);
+		(void)eglDestroyContext(session->display, context->egl);
+	}
+	free(context);
+
+	/* The session loses a context, and ends when nothing holds it. */
+	session->contexts--;
+	webgl_session_collect(session);
+}
+
+/*
+ * Gives the attributes the context really has.
+ */
+void
+webgl_context_attributes(
+	const struct webgl_context *context,
+	struct webgl_attributes *attributes)
+{
+	*attributes = context->attributes;
+}
+
+/*
+ * Tells whether the context is lost.
+ */
+int
+webgl_context_lost(
+	const struct webgl_context *context)
+{
+	int lost;
+
+	/* A session's loss is every one of its contexts'. */
+	lost = context->session->lost;
+
+	/* Succeeded: the answer. */
+	return lost;
+}
+
+/* Makes the OpenGL ES context: ES 3 when the session has it (WebGL 1 falls back to ES 2).  0, ENOTSUP, ENOMEM or EIO. */
+static int
+context_egl_make(
+	struct webgl_context *context)
+{
+	EGLint attributes[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+	struct webgl_session *session;
+	EGLint error;
+
+	/* OpenGL ES 3 when the config offers it. */
+	session = context->session;
+	if (session->three) {
+		context->egl = eglCreateContext(session->display, session->config, EGL_NO_CONTEXT, attributes);
+		if (context->egl != EGL_NO_CONTEXT) {
+			context->three = 1;
+			return 0;
+		}
+
+		/* Only WebGL 1 can be made with less. */
+		error = eglGetError();
+		if (error == EGL_BAD_ALLOC)
+			return ENOMEM;
+		if (context->version == 2U)
+			return ENOTSUP;
+	}
+
+	/* OpenGL ES 2. */
+	attributes[1] = 2;
+	context->egl = eglCreateContext(session->display, session->config, EGL_NO_CONTEXT, attributes);
+	if (context->egl == EGL_NO_CONTEXT) {
+		error = eglGetError();
+		if (error == EGL_BAD_ALLOC)
+			return ENOMEM;
+		return ENOTSUP;
+	}
+
+	/* Succeeded: an OpenGL ES 2 context. */
+	return 0;
+}
+
+/* Tells whether the current context's device imports the page's images: the extension, and the same physical device and driver.  0 or ENOTSUP. */
+static int
+context_check_sharing(
+	const struct webgl_context *context)
+{
+	GLubyte device[GL_UUID_SIZE_EXT];
+	GLubyte driver[GL_UUID_SIZE_EXT];
+	const char *extensions;
+	int listed;
+	int same;
+	GLenum error;
+
+	/* The extension that imports memory. */
+	extensions = (const char *)glGetString(GL_EXTENSIONS);
+	listed = context_extension_listed(extensions, CONTEXT_SHARING);
+	if (!listed)
+		return ENOTSUP;
+
+	/* The two identifiers, which must be those of the maker's device. */
+	memset(device, 0, sizeof(device));
+	memset(driver, 0, sizeof(driver));
+	glGetUnsignedBytei_vEXT(GL_DEVICE_UUID_EXT, 0U, device);
+	glGetUnsignedBytevEXT(GL_DRIVER_UUID_EXT, driver);
+	error = glGetError();
+	if (error != GL_NO_ERROR)
+		return ENOTSUP;
+	same = gpu_share_same_device(context->session->share, device, driver);
+	if (!same)
+		return ENOTSUP;
+
+	/* Succeeded: images are shared. */
+	return 0;
+}
+
+/* Tells whether a space-separated list of extensions holds a name. */
+static int
+context_extension_listed(
+	const char *extensions,
+	const char *name)
+{
+	const char *place;
+	size_t length;
+	int starts;
+	int ends;
+
+	/* A context that lists none. */
+	if (extensions == NULL)
+		return 0;
+
+	/* Each occurrence, which must be a whole word. */
+	length = strlen(name);
+	place = strstr(extensions, name);
+	while (place != NULL) {
+		starts = 0;
+		if (place == extensions || place[-1] == ' ')
+			starts = 1;
+		ends = 0;
+		if (place[length] == ' ' || place[length] == '\0')
+			ends = 1;
+		if (starts && ends)
+			return 1;
+		place = strstr(place + length, name);
+	}
+
+	/* None. */
+	return 0;
+}
+
+/* Fills in what the context is given: what was asked, with antialiasing only where four samples can be had. */
+static void
+context_attributes_give(
+	struct webgl_context *context,
+	const struct webgl_attributes *wanted)
+{
+	GLint samples;
+
+	/* Antialiasing needs OpenGL ES 3's multisampled renderbuffers of four samples. */
+	samples = 0;
+	if (context->three)
+		glGetIntegerv(GL_MAX_SAMPLES, &samples);
+
+	/* Each attribute as a truth value. */
+	memset(&context->attributes, 0, sizeof(context->attributes));
+	if (wanted->alpha != 0)
+		context->attributes.alpha = 1;
+	if (wanted->depth != 0)
+		context->attributes.depth = 1;
+	if (wanted->stencil != 0)
+		context->attributes.stencil = 1;
+	if (wanted->antialias != 0 && samples >= 4)
+		context->attributes.antialias = 1;
+	if (wanted->premultiplied_alpha != 0)
+		context->attributes.premultiplied_alpha = 1;
+	if (wanted->preserve_drawing_buffer != 0)
+		context->attributes.preserve_drawing_buffer = 1;
+}
