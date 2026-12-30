@@ -354,6 +354,10 @@ static int page_paint_item_visible(const struct paint_item *item, const struct p
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
+
+/* The boxes the walks for animations and transitions go into (layout_box.within); the others have nothing for them. */
+#define PAGE_WALK_MOTIONS	(LAYOUT_WITHIN_MOTION | LAYOUT_WITHIN_CONTENTS | LAYOUT_WITHIN_UNKNOWN)
+
 /* The document the animations of a pass are of (the page's own, or a frame's), with what the pass reads and marks of it. */
 struct page_motion_scope {
 	struct page *page;
@@ -365,6 +369,10 @@ struct page_motion_scope {
 	int *none;
 	int *syncing;
 	uint32_t *cancels;
+	/* Set when the bits of the boxes must be combined again before the next walk (page.motions_walk_whole). */
+	int *whole;
+	/* The engine of the document's styles, which the restyle hook of a frame has too (css may be NULL there). */
+	struct css_engine *styles;
 };
 
 static int page_mask_owners(const struct layout_tree *tree, struct wb_vector *owners);
@@ -379,6 +387,7 @@ static struct bind_motions *page_child_motions_make(struct page *page, struct bi
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_motion_none_shown(void *context, const struct dom_element *element);
+static int page_element_boxed(struct css_engine *css, const struct dom_element *element);
 static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
 static const char *page_styles_refusal(const struct page *page);
@@ -4256,6 +4265,8 @@ page_layout_run(
 
 	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
 	page->layout_serial++;
+	if (page->box_index != NULL && page->box_index_tree == page->layout.serial)
+		page->box_index_serial = page->layout_serial;
 	page->motions_told = 0;
 	page_animations_tell(page);
 	page->laid_out_transition = page->transition_generation;
@@ -5028,10 +5039,10 @@ page_layout_work(
 	}
 
 	/*
-	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone, and the serial
-	 * that tells so moves only once the layout is complete: what asks for a box from here on has it made of this tree.
+	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone: it is brought up
+	 * to this tree, or released to be made of it, as what asks for a box from here on is to find this one's.
 	 */
-	page_box_index_release(page);
+	page_box_index_update(page);
 
 	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
 	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {
@@ -6552,6 +6563,13 @@ page_animations_walk(
 		return;
 	climbed = NULL;
 	for (child = box; child != NULL; child = child->next) {
+		/* Passes by a box with nothing for the walk in it or below it. */
+		if ((child->within & PAGE_WALK_MOTIONS) == 0U)
+			continue;
+
+		/* Counts the box the walk looks at. */
+		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
 		/* The elements of display: contents above the first of the boxes that follow each other under one parent. */
 		if (child->node != NULL && !child->vt_tree && child->node->parent != climbed) {
 			climbed = child->node->parent;
@@ -7447,6 +7465,10 @@ page_transition_bases_collect(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
+		/* Passes by a box with no transition in it or below it. */
+		if ((child->within & PAGE_WALK_MOTIONS) == 0U)
+			continue;
+
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 && child->split_of == NULL &&
 		    child->style->transition_duration != NULL && css_style_animates(child->style)) {
 			element = (struct dom_element *)child->node;
@@ -7877,6 +7899,7 @@ page_restyle_note(
 	int moved;
 	int added;
 	int gated;
+	int shown;
 	int begun;
 
 	/* A change the animations alone made (their own or inherited) starts no transition. */
@@ -7902,8 +7925,12 @@ page_restyle_note(
 
 	/* Elements not shown by the previous layout pass only record properties whose motions already began a pending run. */
 	gated = 0;
-	if (element->transition_box_pass != pass && element->transition_box_pass != 0U)
-		gated = 1;
+	if (element->transition_box_pass != pass && element->transition_box_pass != 0U) {
+		/* The walks pass by boxes with nothing for them and mark no element there: one the styles still give a box is shown. */
+		shown = page_element_boxed(scope->styles, element);
+		if (!shown)
+			gated = 1;
+	}
 	if (gated) {
 		begun = css_motions_begun(scope->motions, element);
 		if (!begun)
@@ -7943,6 +7970,8 @@ page_restyle_note(
 		record = page_transition_record(element, entry->property, index, &added);
 		if (record == NULL)
 			return;
+		if (added && element->transition_count == 1U)
+			*scope->whole = 1;
 		if (!added && record->pass == pass) {
 			record->zoom = after->zoom_base;
 			continue;
@@ -8093,6 +8122,13 @@ page_transitions_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box; child != NULL; child = child->next) {
+		/* Passes by a box with nothing for the walk in it or below it. */
+		if ((child->within & PAGE_WALK_MOTIONS) == 0U)
+			continue;
+
+		/* Counts the box the walk looks at. */
+		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
 		if (child->node != NULL && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
 			status = page_transitions_contents(pass, child->node);
 			if (status != 0)
@@ -8141,7 +8177,8 @@ page_transitions_walk(
  * Whether an element is shown by the layout the transition pass walked (the pass is the context): it had a box in the walk, or it is of
  * display: contents (no box of its own, its children's boxes go to its parent's) or an element inside an svg (the svg's box draws it)
  * and the element above it is shown.  An element above
- * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell and counts as not shown.
+ * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell.  The walk passes by boxes with
+ * nothing for it, so an element it did not mark that an earlier walk marked is shown when its styles still give it a box.
  */
 static int
 page_motion_shown(
@@ -8149,24 +8186,110 @@ page_motion_shown(
 	const struct dom_element *element)
 {
 	const struct page_transition_pass *pass;
+	const struct dom_element *asked;
 	const struct css_style *kept;
 	const struct dom_node *up;
+	int boxed;
 	int depth;
 
 	pass = context;
+	asked = element;
 	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
 		if (element->transition_box_pass == pass->number)
 			return 1;
 		kept = css_engine_kept_style(pass->scope->css, element);
 		up = element->node.parent;
 		if (kept == NULL || up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
-			return 0;
+			break;
 
 		/* An element inside an svg has no box (the svg's box draws it): it is shown when the svg is, but not one of display: none. */
 		if (kept->display != CSS_DISPLAY_CONTENTS &&
 		    (element->ns != DOM_NS_SVG || ((const struct dom_element *)up)->ns != DOM_NS_SVG || kept->display == CSS_DISPLAY_NONE))
-			return 0;
+			break;
 		element = (const struct dom_element *)up;
+	}
+
+	/* An element a walk marked before, in a part the walk passed by now. */
+	if (asked->transition_box_pass == 0U)
+		return 0;
+	kept = css_engine_kept_style(pass->scope->css, asked);
+	if (kept == NULL || kept->display == CSS_DISPLAY_NONE)
+		return 0;
+	boxed = page_element_boxed(pass->scope->css, asked);
+	return boxed;
+}
+
+/*
+ * Tells whether the styles give an element a box: no element above it in the
+ * flat tree is of display: none, has no boxes for its children or skips them,
+ * or is a closed details whose content it is (the walk that computes the
+ * styles goes down by the same rules).  The element's own display is the
+ * caller's to judge.
+ */
+static int
+page_element_boxed(
+	struct css_engine *css,
+	const struct dom_element *element)
+{
+	const struct css_style *above;
+	const struct css_style *grand_style;
+	const struct dom_node *node;
+	const struct dom_node *child;
+	struct dom_element *parent;
+	struct dom_node *up;
+	struct dom_node *grand;
+	int childless;
+	int contents;
+	int closed;
+	int skips;
+	int summary;
+	int depth;
+	int error;
+
+	/* Up the flat tree to the document. */
+	if (css == NULL)
+		return 1;
+	node = &element->node;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
+		up = dom_flat_parent_assigned(node);
+		if (up == NULL)
+			return 0;
+		if (up->type == DOM_DOCUMENT)
+			return 1;
+		if (up->type != DOM_ELEMENT)
+			return 0;
+		parent = (struct dom_element *)up;
+		above = css_engine_kept_style(css, parent);
+		if (above == NULL || above->display == CSS_DISPLAY_NONE)
+			return 0;
+
+		/* The parent's style and its own parent's say whether its children have boxes. */
+		grand = dom_flat_parent_assigned(up);
+		grand_style = NULL;
+		if (grand != NULL && grand->type == DOM_ELEMENT)
+			grand_style = css_engine_kept_style(css, (const struct dom_element *)grand);
+		contents = above->display == CSS_DISPLAY_CONTENTS && grand_style != NULL;
+		childless = layout_element_restyle_childless(parent, contents);
+		if (childless)
+			return 0;
+		skips = layout_element_skips(parent, above, grand_style);
+		if (skips)
+			return 0;
+
+		/* A closed details has boxes for its first summary alone. */
+		closed = 0;
+		error = layout_details_closed(css, parent, above, &closed);
+		if (error == 0 && closed) {
+			summary = 0;
+			for (child = parent->node.first_child; child != NULL; child = child->next) {
+				summary = dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY);
+				if (summary)
+					break;
+			}
+			if (child != node)
+				return 0;
+		}
+		node = up;
 	}
 	return 0;
 }
@@ -8186,6 +8309,8 @@ page_motion_scope_of(
 	scope->none = &page->motions_none;
 	scope->syncing = &page->animations_syncing;
 	scope->cancels = &page->motions_cancels;
+	scope->whole = &page->motions_walk_whole;
+	scope->styles = page->css;
 }
 
 /*
@@ -8240,6 +8365,8 @@ page_child_motions(
 		return;
 
 	/* The engine computes styles with them, and tells the changes they start. */
+	if (!verification)
+		state->engine = engine;
 	css_engine_set_motions(engine, state->motions);
 	if (!verification)
 		css_engine_set_restyling(engine, page_child_restyling, state);
@@ -8318,6 +8445,8 @@ page_child_motion_scope(
 	scope->none = none;
 	scope->syncing = &state->syncing;
 	scope->cancels = &state->cancels;
+	scope->whole = &state->walk_whole;
+	scope->styles = state->engine;
 }
 
 /* The restyling hook of a frame's engine (css_engine_set_restyling): as the page's, and the next rendering update tells it. */
@@ -8478,6 +8607,12 @@ page_animations_sync(
 	*scope->none = 0;
 	if (scope->css == NULL || scope->layout->root == NULL)
 		return;
+
+	/* A record a restyle made may be on an element whose box does not tell of it: the boxes' bits are combined again. */
+	if (*scope->whole) {
+		layout_within_refresh(scope->css, scope->layout);
+		*scope->whole = 0;
+	}
 	*scope->cancels = css_motions_cancels(scope->motions);
 	*scope->syncing = 1;
 	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0, 0U);
@@ -11259,6 +11394,13 @@ page_containers_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
+	/* Passes by a box with no query container in it or below it. */
+	if ((box->within & (LAYOUT_WITHIN_CONTAINER | LAYOUT_WITHIN_UNKNOWN)) == 0U)
+		return 0;
+
+	/* Counts the box the walk looks at. */
+	wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+
 	/* An element's box whose style makes it a container (a part of a split box stands for the split box). */
 	if (box->style != NULL && box->style->container_type != CSS_CONTAINER_NORMAL && box->node != NULL && box->node->type == DOM_ELEMENT) {
 		whole = box;
@@ -12498,6 +12640,7 @@ page_paint_patch_walk(
 				error = layout_box_patch_paint(tree, box, from);
 				if (error != 0)
 					return error;
+				layout_within_unknown(box);
 				if (recolored)
 					page_paint_patch_fragments(box, from->paint_color);
 			}
@@ -12771,6 +12914,7 @@ page_paint_pseudo_patch(
 	error = layout_box_patch_paint(tree, child, style);
 	if (error != 0)
 		return error;
+	layout_within_unknown(child);
 	if (recolored)
 		page_paint_patch_box_lines(child);
 
@@ -12862,6 +13006,7 @@ page_paint_patch_one(
 	error = page_paint_patch_box(page, tree, box, from);
 	if (error != 0)
 		return error;
+	layout_within_unknown(box);
 
 	/* A picture drawn again (an inline svg's) is painted again, not turned. */
 	if (box->image != picture || (picture != NULL && picture->serial != serial))

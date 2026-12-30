@@ -183,6 +183,8 @@ static void box_mark_first_line(struct layout_box *box);
 static void box_mark_vertical(struct layout_tree *tree);
 static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
 static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
+static void box_within_combine(struct css_engine *css, struct layout_box *box, uint64_t serial, int every);
+static unsigned box_within_own(struct css_engine *css, const struct layout_box *box);
 static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static int box_makes_context(const struct layout_box *box, const struct css_style *style);
@@ -634,6 +636,9 @@ box_build_tree(
 	tree->document_base = tree->document_height;
 	box_document_measure(tree);
 
+	/* What the walks after the layout look for, within each box made (a box taken keeps what it had). */
+	box_within_combine(css, root, tree->serial, 0);
+
 	/* How the time went by stage, and how much memory the tree took. */
 	finished = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_BUILD_US, built - begun);
@@ -785,6 +790,35 @@ layout_build_unskipped_within(
 	return 0;
 }
 
+/*
+ * Combines again what every box of a tree holds for the walks after its
+ * layout (layout_box.within), from the styles and the records its boxes and
+ * elements have now.  Every node of the tree is alive.
+ */
+void
+layout_within_refresh(
+	struct css_engine *css,
+	const struct layout_tree *tree)
+{
+	/* A tree without a rendered root has no boxes. */
+	if (tree->root == NULL)
+		return;
+	box_within_combine(css, tree->root, tree->serial, 1);
+}
+
+/*
+ * Marks a box whose style was changed in place, and every box above it, as not
+ * known to the walks after a layout: they pass none of them by.
+ */
+void
+layout_within_unknown(
+	struct layout_box *box)
+{
+	/* The box, then its parents up to the root. */
+	for (; box != NULL; box = box->parent)
+		box->within |= LAYOUT_WITHIN_UNKNOWN;
+}
+
 /* Tells whether a length is a percentage, or a calculation with one: what it comes to depends on the containing block. */
 static int
 box_unskip_relative(
@@ -861,6 +895,7 @@ box_unskip_stub(
 	stub->style = own;
 	stub->writable = LAYOUT_WRITABLE_NO;
 	stub->born = tree->serial;
+	stub->within = LAYOUT_WITHIN_UNKNOWN;
 	return stub;
 }
 
@@ -7475,6 +7510,80 @@ box_find_mask_picture(
 	return picture;
 }
 
+/*
+ * Combines what a box and the boxes below it hold for the walks after the
+ * layout.  Below it, it goes into the boxes this tree (serial) made or laid
+ * out and the ones not known, and every box when every is set; a box taken as
+ * it was keeps its bits.
+ */
+static void
+box_within_combine(
+	struct css_engine *css,
+	struct layout_box *box,
+	uint64_t serial,
+	int every)
+{
+	struct layout_box *child;
+	unsigned within;
+
+	/* What the box itself holds, then what is below it. */
+	within = box_within_own(css, box);
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (every || child->born == serial || (child->within & LAYOUT_WITHIN_UNKNOWN) != 0U)
+			box_within_combine(css, child, serial, every);
+		within |= child->within;
+	}
+	box->within = (unsigned char)within;
+}
+
+/* What a box by itself holds for the walks after the layout (LAYOUT_WITHIN_*). */
+static unsigned
+box_within_own(
+	struct css_engine *css,
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+	const struct dom_node *up;
+	const struct css_style *kept;
+	unsigned within;
+	int animates;
+
+	/* A style of the box's own with an animation or a transition (a ::before's and an ::after's boxes have no node). */
+	within = 0U;
+	if (box->style != NULL) {
+		animates = css_style_animates(box->style);
+		if (animates || box->style->transition_duration != NULL)
+			within |= LAYOUT_WITHIN_MOTION;
+	}
+	if (box->node == NULL)
+		return within;
+
+	/* An element's box: a transition record, an inline svg, a query container, an embedded document. */
+	if (box->node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)box->node;
+		if (element->transition_count != 0U || (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG))
+			within |= LAYOUT_WITHIN_MOTION;
+		if (box->style != NULL && box->style->container_type != CSS_CONTAINER_NORMAL)
+			within |= LAYOUT_WITHIN_CONTAINER;
+		if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED))
+			within |= LAYOUT_WITHIN_FRAME;
+	}
+
+	/*
+	 * A node whose parent element is of display: contents, which the walks report with it.  A parent that has the box's
+	 * parent box is not, but for the root element, which keeps a box of its own.
+	 */
+	up = box->node->parent;
+	if (up == NULL || up->type != DOM_ELEMENT)
+		return within;
+	if (box->parent != NULL && box->parent->node == up && up->parent != NULL && up->parent->type == DOM_ELEMENT)
+		return within;
+	kept = css_engine_kept_style(css, (const struct dom_element *)up);
+	if (kept == NULL || kept->display == CSS_DISPLAY_CONTENTS)
+		within |= LAYOUT_WITHIN_CONTENTS;
+	return within;
+}
+
 /* Allocates a box in the tree's arena, noting whether the layout writes its style (LAYOUT_WRITABLE_NO or _YES). */
 static struct layout_box *
 box_new(
@@ -7507,6 +7616,7 @@ box_new(
 	box->style = own;
 	box->writable = (unsigned char)writable;
 	box->born = tree->serial;
+	box->within = LAYOUT_WITHIN_UNKNOWN;
 	if (style->width.unit == CSS_UNIT_AUTO || style->width.unit == CSS_UNIT_MIN_CONTENT || style->width.unit == CSS_UNIT_MAX_CONTENT)
 		box->table_auto = 1;
 	if (style->offset_path != NULL) {
