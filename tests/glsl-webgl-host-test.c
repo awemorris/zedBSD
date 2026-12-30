@@ -100,6 +100,7 @@ webgl_front_end(
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The most bytes one generated source takes. */
 #define SOURCE_ROOM	(4U * 1024U * 1024U)
@@ -113,11 +114,23 @@ webgl_front_end(
 /* The stack of the thread the long chains compile and link on: a small thread's. */
 #define SMALL_STACK	(512U * 1024U)
 
+/* The stack of the thread the deepest inlined shaders compile and link on: a thread's default. */
+#define THREAD_STACK	(1024U * 1024U)
+
+/* What the log says of a web page's shader past a limit of what it makes. */
+#define LOG_DEEP_CALLS	"the calls nest deeper than 64 functions"
+#define LOG_MANY_CALLS	"the shader makes more than 16384 calls when they are inlined"
+#define LOG_MACROS	"the macros expand to more than 131072 tokens"
+#define LOG_STRUCTS	"structs nest deeper than 4 levels"
+#define LOG_DEEP_EMIT	"error: the shader nests too deeply once its functions are inlined"
+#define LOG_LARGE	"error: the shader is too large once its functions are inlined"
+
 /* The fragment shader header most cases start with. */
 #define FRAGMENT_HEADER	"precision mediump float;\n"
 
 /* The SPIR-V instructions the checks read. */
 #define OP_EXT_INST			12U
+#define OP_ENTRY_POINT			15U
 #define OP_CONSTANT			43U
 #define OP_LOOP_MERGE			246U
 #define OP_ACCESS_CHAIN			65U
@@ -177,7 +190,9 @@ static void append(struct source *source, const char *text);
 static void append_times(struct source *source, const char *text, unsigned times);
 static void build_link(struct job *job);
 static void *run_link(void *argument);
+static void link_on_stack(struct job *job, size_t stack);
 static void expect_link(const char *name, unsigned webgl, const char *vertex, const char *fragment, size_t stack);
+static void expect_macro_arguments(unsigned depth, const char *message);
 static void expect_nesting(const char *form, unsigned deep, const char *head, const char *open, const char *middle, const char *close, const char *tail);
 static void test_nesting(void);
 static void expect_length(const char *form, const char *head, const char *first, const char *part, const char *tail, unsigned parts, int compiles);
@@ -203,6 +218,26 @@ static void test_long_chains(void);
 static void expect_program(const char *name, unsigned vertex_webgl, const char *vertex, unsigned fragment_webgl, const char *fragment, const struct glsl_binding *bindings, unsigned binding_count, const char *message);
 static void test_program_rules(void);
 static void test_early_returns(void);
+static void test_give_up(void);
+static void check_tables(const char *name, const char *vertex, const char *fragment);
+static void expect_interface(const char *name, const char *vertex, const char *fragment, unsigned count);
+static void test_tables(void);
+static void deep_structs(struct source *source, unsigned levels);
+static void expect_deep(const char *name, unsigned levels, const char *body, const char *message);
+static void test_paths(void);
+static void call_chain(struct source *source, unsigned functions, int shallow_first);
+static void expect_chain(unsigned functions, int shallow_first, const char *message);
+static void expect_doubled(unsigned levels, unsigned extra, const char *message);
+static void test_calls(void);
+static void expect_macro_chain(unsigned levels, const char *message);
+static void expect_macro_body(const char *name, unsigned tokens, const char *message);
+static void test_macros(void);
+static void test_structs(void);
+static void expect_stacked(const char *name, unsigned webgl, const char *fragment, const char *message);
+static void expect_depth(const char *name, unsigned webgl, unsigned outer, unsigned middle, unsigned inner, unsigned arguments, const char *message);
+static void test_depth(void);
+static void expect_size(const char *name, unsigned webgl, const char *body, unsigned statements, unsigned calls, const char *message);
+static void test_module_size(void);
 
 int
 main(
@@ -231,6 +266,14 @@ main(
 	test_long_chains();
 	test_program_rules();
 	test_early_returns();
+	test_give_up();
+	test_tables();
+	test_paths();
+	test_calls();
+	test_macros();
+	test_structs();
+	test_depth();
+	test_module_size();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -617,11 +660,11 @@ build_link(
 
 	/* Both shaders. */
 	job->linked = 0;
-	vertex = glsl_compile_webgl(GLSL_STAGE_VERTEX, job->vertex, job->webgl, GLSL_WEBGL_STANDARD_DERIVATIVES, &job->log);
+	vertex = compile_case(GLSL_STAGE_VERTEX, job->vertex, job->webgl, &job->log);
 	if (vertex == NULL)
 		return;
 	free(job->log);
-	fragment = glsl_compile_webgl(GLSL_STAGE_FRAGMENT, job->fragment, job->webgl, GLSL_WEBGL_STANDARD_DERIVATIVES, &job->log);
+	fragment = compile_case(GLSL_STAGE_FRAGMENT, job->fragment, job->webgl, &job->log);
 	if (fragment == NULL) {
 		glsl_shader_free(vertex);
 		return;
@@ -649,6 +692,33 @@ run_link(
 	return NULL;
 }
 
+/* Compiles and links a job on a thread of the given stack (0: this one). */
+static void
+link_on_stack(
+	struct job *job,
+	size_t stack)
+{
+	pthread_attr_t attributes;
+	pthread_t thread;
+	int status;
+
+	/* Here, or on a small thread. */
+	if (stack == 0U) {
+		build_link(job);
+	} else {
+		status = pthread_attr_init(&attributes);
+		if (status == 0)
+			status = pthread_attr_setstacksize(&attributes, stack);
+		if (status == 0)
+			status = pthread_create(&thread, &attributes, run_link, job);
+		if (status == 0)
+			status = pthread_join(thread, NULL);
+		(void)pthread_attr_destroy(&attributes);
+		if (status != 0)
+			job->linked = 0;
+	}
+}
+
 /* A web page's program that compiles and links, on a thread of the given stack (0: this one). */
 static void
 expect_link(
@@ -658,32 +728,13 @@ expect_link(
 	const char *fragment,
 	size_t stack)
 {
-	pthread_attr_t attributes;
-	pthread_t thread;
 	struct job job;
-	int status;
 
 	memset(&job, 0, sizeof(job));
 	job.webgl = webgl;
 	job.vertex = vertex;
 	job.fragment = fragment;
-
-	/* Here, or on a small thread. */
-	if (stack == 0U) {
-		build_link(&job);
-	} else {
-		status = pthread_attr_init(&attributes);
-		if (status == 0)
-			status = pthread_attr_setstacksize(&attributes, stack);
-		if (status == 0)
-			status = pthread_create(&thread, &attributes, run_link, &job);
-		if (status == 0)
-			status = pthread_join(thread, NULL);
-		(void)pthread_attr_destroy(&attributes);
-		if (status != 0)
-			job.linked = 0;
-	}
-
+	link_on_stack(&job, stack);
 	report(name, job.linked, job.log);
 	free(job.log);
 }
@@ -774,8 +825,9 @@ test_nesting(
 	expect_nesting("loops", 60U, head, "for (int k = 0; k < 1; k++) ", "a += u;", "", " color = vec4(a); }\n");
 	expect_nesting("#if parentheses", 120U, "#version 300 es\n#if ", "(", "1", ")",
 		       "\n#endif\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n");
-	expect_nesting("macro arguments", 120U, "#version 300 es\n#define G(x) x\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(",
-		       "G(", "1.0", ")", "); }\n");
+	expect_macro_arguments(120U, NULL);
+	expect_macro_arguments(200U, "the shader nests deeper than 128 levels");
+	expect_macro_arguments(100000U, LOG_MACROS);
 	expect_log("nesting: array sizes 100000 levels", 2U, GLSL_STAGE_FRAGMENT, 0U,
 		   "#version 300 es\nvoid main() { float a[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
 		   "float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
@@ -809,11 +861,9 @@ test_nesting(
 		append(&source, name);
 		append(&source, " copy = deep; color = vec4(copy == deep); }\n");
 		if (index == 0U) {
-			expect_link("nesting: struct types 120 levels", 2U, "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n",
-				    source.text, 0U);
+			expect_log("nesting: struct types 120 levels", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, LOG_STRUCTS);
 		} else {
-			expect_log("nesting: struct types 2000 levels", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0,
-				   "the shader nests deeper than 128 levels");
+			expect_log("nesting: struct types 2000 levels", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, LOG_STRUCTS);
 		}
 		free(source.text);
 	}
@@ -824,6 +874,31 @@ test_nesting(
 	append_times(&source, "struct { ", 100000U);
 	expect_log("nesting: struct definitions 100000 levels", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0,
 		   "the shader nests deeper than 128 levels");
+	free(source.text);
+}
+
+/* A call of a macro with another as its argument, depth deep: it links, or the log says message. */
+static void
+expect_macro_arguments(
+	unsigned depth,
+	const char *message)
+{
+	static const char *vertex = "void main() { gl_Position = vec4(0.0); }\n";
+	struct source source;
+	char label[128];
+
+	source.text = NULL;
+	append(&source, "#version 300 es\n#define G(x) x\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(");
+	append_times(&source, "G(", depth);
+	append(&source, "1.0");
+	append_times(&source, ")", depth);
+	append(&source, "); }\n");
+	snprintf(label, sizeof(label), "nesting: macro arguments %u levels", depth);
+	if (message == NULL) {
+		expect_link(label, 2U, vertex, source.text, 0U);
+	} else {
+		expect_log(label, 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, message);
+	}
 	free(source.text);
 }
 
@@ -1196,11 +1271,11 @@ test_subscripts(
 		{ "varying array", 2U,
 		  "#version 300 es\nin vec4 p;\nout float v[3];\nvoid main() { int i = int(p.x); v[i] = p.y; gl_Position = p; }\n",
 		  "#version 300 es\nprecision mediump float;\nuniform int n;\nin float v[3];\nout vec4 color;\nvoid main() { color = vec4(v[n]); }\n",
-		  1U << 2, 0 },
+		  1U << 2, 1 },
 		{ "attribute matrix", 2U,
 		  "#version 300 es\nin mat3 a;\nuniform int n;\nvoid main() { gl_Position = vec4(a[n], 1.0); }\n",
 		  "#version 300 es\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n",
-		  1U << 2, 0 },
+		  1U << 2, 1 },
 		{ "vertex uniform array", 1U,
 		  "attribute vec4 p;\nuniform mat4 bones[24];\nvoid main() { gl_Position = bones[int(p.w)] * p; }\n",
 		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
@@ -1899,6 +1974,539 @@ test_early_returns(
 		}
 		free(source.text);
 	}
+}
+
+/*
+ * A link that gives up for a reason says it: an instruction longer than
+ * SPIR-V's word count holds (a constant array of 70000 elements).
+ */
+static void
+test_give_up(
+	void)
+{
+	static const char *vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+	struct source source;
+
+	/* The array, read at a computed index so that all of it is declared. */
+	source.text = NULL;
+	append(&source, "#version 300 es\nprecision mediump float;\nuniform int n;\nout vec4 color;\n"
+		"const float a[70000] = float[70000](1.0");
+	append_times(&source, ", 1.0", 69999U);
+	append(&source, ");\nvoid main() { color = vec4(a[n]); }\n");
+	expect_program("give up: an instruction of more than 65535 words", 0U, vertex, 0U, source.text, NULL, 0U,
+		       "error: the shader is too large once its functions are inlined");
+	free(source.text);
+}
+
+/* A program that is not a web page's links, and both its modules are written for spirv-val. */
+static void
+check_tables(
+	const char *name,
+	const char *vertex,
+	const char *fragment)
+{
+	struct subscripts check;
+	struct glsl_program program;
+	int linked;
+
+	/* Compiled and linked. */
+	memset(&check, 0, sizeof(check));
+	check.name = name;
+	check.vertex = vertex;
+	check.fragment = fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+
+	/* Both modules. */
+	report(name, 1, NULL);
+	write_module(name, GLSL_STAGE_VERTEX, program.code[0], program.words[0]);
+	write_module(name, GLSL_STAGE_FRAGMENT, program.code[1], program.words[1]);
+	glsl_program_free(&program);
+}
+
+/* A program that is not a web page's links, its vertex entry point listing count inputs and outputs. */
+static void
+expect_interface(
+	const char *name,
+	const char *vertex,
+	const char *fragment,
+	unsigned count)
+{
+	struct subscripts check;
+	struct glsl_program program;
+	const uint32_t *words;
+	size_t at;
+	unsigned listed;
+	int linked;
+
+	/* Compiled and linked. */
+	memset(&check, 0, sizeof(check));
+	check.name = name;
+	check.vertex = vertex;
+	check.fragment = fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+
+	/* OpEntryPoint: its length, the model, main's id and name (two words), then one id each. */
+	words = program.code[0];
+	listed = 0U;
+	for (at = 5U; at < program.words[0] && words[at] >> 16 != 0U; at += words[at] >> 16) {
+		if ((words[at] & 0xffffU) == OP_ENTRY_POINT)
+			listed = (words[at] >> 16) - 5U;
+	}
+	report(name, listed == count, NULL);
+	glsl_program_free(&program);
+}
+
+/*
+ * The tables of the emitter grow: functions with early returns inlined 70
+ * deep (more break targets than one function's statements can open), and
+ * an entry point with more than 64 inputs and outputs.
+ */
+static void
+test_tables(
+	void)
+{
+	static const char *plain_vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *plain_fragment = "precision mediump float;\nvoid main() { gl_FragColor = vec4(0.0); }\n";
+	struct source vertex;
+	struct source fragment;
+	char line[160];
+	unsigned index;
+
+	/* The innermost returns from inside a loop it may also break. */
+	fragment.text = NULL;
+	append(&fragment, "precision mediump float;\nuniform float u;\n"
+		"float f0(float x) { for (int i = 0; i < 4; i++) { if (x > 0.5) return 1.0; if (x > 0.2) break; x += 0.1; } return x; }\n");
+	for (index = 1U; index < 70U; index++) {
+		snprintf(line, sizeof(line), "float f%u(float x) { if (x > 0.5) return 1.0; return f%u(x); }\n", index, index - 1U);
+		append(&fragment, line);
+	}
+	append(&fragment, "void main() { gl_FragColor = vec4(f69(u)); }\n");
+	check_tables("tables: 70 functions with early returns", plain_vertex, fragment.text);
+	free(fragment.text);
+
+	/*
+	 * 70 attributes, which a desktop program may put at one location (the
+	 * link holds any other program to 16 of each), and gl_Position: an
+	 * entry point of 71 inputs and outputs.  Vulkan takes no two at one
+	 * location, so the module is read here rather than by spirv-val.
+	 */
+	vertex.text = NULL;
+	append(&vertex, "#version 330\n");
+	for (index = 0U; index < 70U; index++) {
+		snprintf(line, sizeof(line), "layout(location = 0) in float a%u;\n", index);
+		append(&vertex, line);
+	}
+	append(&vertex, "void main() { float s = 0.0;\n");
+	for (index = 0U; index < 70U; index++) {
+		snprintf(line, sizeof(line), "s += a%u;\n", index);
+		append(&vertex, line);
+	}
+	append(&vertex, "gl_Position = vec4(s); }\n");
+	expect_interface("tables: 71 inputs and outputs", vertex.text, "#version 330\nvoid main() { }\n", 71U);
+	free(vertex.text);
+	check_tables("tables: a plain program", plain_vertex, plain_fragment);
+}
+
+/* Appends struct s0 (a float x) and s1 to sLEVELS, each holding the one before as m. */
+static void
+deep_structs(
+	struct source *source,
+	unsigned levels)
+{
+	char line[64];
+	unsigned index;
+
+	append(source, "#version 300 es\nprecision mediump float;\nstruct s0 { float x; };\n");
+	for (index = 1U; index <= levels; index++) {
+		snprintf(line, sizeof(line), "struct s%u { s%u m; };\n", index, index - 1U);
+		append(source, line);
+	}
+}
+
+/*
+ * A fragment shader over structs nested LEVELS deep (not a web page's, whose
+ * structs nest 4 levels): body is main's, with "@" for the deepest type and
+ * "~" for the members down to its float.  It links, or the link says message.
+ */
+static void
+expect_deep(
+	const char *name,
+	unsigned levels,
+	const char *body,
+	const char *message)
+{
+	static const char *vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+	struct source source;
+	char type[16];
+	char text[2];
+	unsigned index;
+	const char *at;
+
+	/* The structs, and a uniform of the deepest. */
+	source.text = NULL;
+	deep_structs(&source, levels);
+	snprintf(type, sizeof(type), "s%u", levels);
+	append(&source, "uniform float u;\nuniform ");
+	append(&source, type);
+	append(&source, " k;\nout vec4 color;\nvoid main() { ");
+
+	/* The body with the type and the members written out. */
+	for (at = body; *at != '\0'; at++) {
+		if (*at == '@') {
+			append(&source, type);
+		} else if (*at == '~') {
+			for (index = 0U; index < levels; index++)
+				append(&source, ".m");
+			append(&source, ".x");
+		} else {
+			text[0] = *at;
+			text[1] = '\0';
+			append(&source, text);
+		}
+	}
+	append(&source, " }\n");
+	expect_program(name, 0U, vertex, 0U, source.text, NULL, 0U, message);
+	free(source.text);
+}
+
+/* A chain reaches 16 levels; one more gives the link up, and is never lost. */
+static void
+test_paths(
+	void)
+{
+	static const char *message = "error: a member is reached through more than 16 levels";
+
+	/* The uniform read whole: its member of the block, then one level a struct. */
+	expect_deep("paths: a uniform struct read whole, 16 levels", 14U, "@ v = k; color = vec4(v~);", NULL);
+	expect_deep("paths: a uniform struct read whole, 17 levels", 15U, "@ v = k; color = vec4(u);", message);
+
+	/* A local written: one index a level. */
+	expect_deep("paths: a member written, 16 levels", 15U, "@ v; v~ = u; color = vec4(u);", NULL);
+	expect_deep("paths: a member written, 17 levels", 16U, "@ v; v~ = u; color = vec4(u);", message);
+	expect_deep("paths: a member added to, 17 levels", 16U, "@ v; v~ += u; color = vec4(u);", message);
+	expect_deep("paths: a member incremented, 17 levels", 16U, "@ v; v~++; color = vec4(u);", message);
+
+	/* A read further down goes on from the value. */
+	expect_deep("paths: a member read, 20 levels", 19U, "@ v; color = vec4(v~);", NULL);
+}
+
+/*
+ * functions float f1 .. fN, each calling the one before, and a main that
+ * calls the last, or with shallow_first calls each from f1 on, so that
+ * every function is walked before the one that calls it is.
+ */
+static void
+call_chain(
+	struct source *source,
+	unsigned functions,
+	int shallow_first)
+{
+	char line[96];
+	unsigned index;
+
+	append(source, FRAGMENT_HEADER "uniform float u;\nfloat f1(float x) { return x; }\n");
+	for (index = 2U; index <= functions; index++) {
+		snprintf(line, sizeof(line), "float f%u(float x) { return f%u(x); }\n", index, index - 1U);
+		append(source, line);
+	}
+	append(source, "void main() { float s = 0.0;\n");
+	if (shallow_first) {
+		for (index = 1U; index <= functions; index++) {
+			snprintf(line, sizeof(line), "s += f%u(u);\n", index);
+			append(source, line);
+		}
+	} else {
+		snprintf(line, sizeof(line), "s += f%u(u);\n", functions);
+		append(source, line);
+	}
+	append(source, "gl_FragColor = vec4(s); }\n");
+}
+
+/* A chain of calls below main, in both versions of WebGL and in a program that is not a web page's. */
+static void
+expect_chain(
+	unsigned functions,
+	int shallow_first,
+	const char *message)
+{
+	struct source source;
+	char label[128];
+
+	source.text = NULL;
+	call_chain(&source, functions, shallow_first);
+	snprintf(label, sizeof(label), "calls: %u deep%s", functions, shallow_first ? ", the shallow walked first" : "");
+	expect_limit(label, GLSL_STAGE_FRAGMENT, source.text, message);
+	free(source.text);
+}
+
+/*
+ * g0 adds to a global, g1 .. gLEVELS-1 each call the one before twice, and
+ * main calls the last twice (2^(levels+1) - 2 calls), then g0 extra times.
+ */
+static void
+expect_doubled(
+	unsigned levels,
+	unsigned extra,
+	const char *message)
+{
+	struct source source;
+	char line[96];
+	char label[128];
+	unsigned index;
+	struct timespec before;
+	struct timespec after;
+	long long milliseconds;
+
+	source.text = NULL;
+	append(&source, FRAGMENT_HEADER "uniform float u;\nfloat a;\nvoid g0() { a += u; }\n");
+	for (index = 1U; index < levels; index++) {
+		snprintf(line, sizeof(line), "void g%u() { g%u(); g%u(); }\n", index, index - 1U, index - 1U);
+		append(&source, line);
+	}
+	snprintf(line, sizeof(line), "void main() { g%u(); g%u();\n", levels - 1U, levels - 1U);
+	append(&source, line);
+	append_times(&source, "g0(); ", extra);
+	append(&source, "gl_FragColor = vec4(a); }\n");
+
+	/* Refused or not before anything is inlined: at once, however many calls. */
+	snprintf(label, sizeof(label), "calls: %u doubled levels and %u more", levels, extra);
+	(void)timespec_get(&before, TIME_UTC);
+	expect_limit(label, GLSL_STAGE_FRAGMENT, source.text, message);
+	(void)timespec_get(&after, TIME_UTC);
+	milliseconds = (long long)(after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000;
+	snprintf(label, sizeof(label), "calls: %u doubled levels and %u more within a second (%lld ms)", levels, extra, milliseconds);
+	report(label, milliseconds < 1000, NULL);
+	free(source.text);
+}
+
+/* Calls of a web page's shader: how deep, and how many once inlined. */
+static void
+test_calls(
+	void)
+{
+	static const char *vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	struct source source;
+
+	/* 64 functions below main at the most, whichever way the walk meets them. */
+	expect_chain(64U, 0, NULL);
+	expect_chain(65U, 0, LOG_DEEP_CALLS);
+	expect_chain(10000U, 0, LOG_DEEP_CALLS);
+	expect_chain(64U, 1, NULL);
+	expect_chain(65U, 1, LOG_DEEP_CALLS);
+
+	/* The deepest taken links too. */
+	source.text = NULL;
+	call_chain(&source, 64U, 0);
+	expect_link("calls: 64 deep links", 1U, vertex, source.text, SMALL_STACK);
+	free(source.text);
+
+	/* 16384 calls at the most: 13 doubled levels are 16382, 14 are 32766. */
+	expect_doubled(13U, 0U, NULL);
+	expect_doubled(13U, 2U, NULL);
+	expect_doubled(13U, 3U, LOG_MANY_CALLS);
+	expect_doubled(14U, 0U, LOG_MANY_CALLS);
+	expect_doubled(25U, 0U, LOG_MANY_CALLS);
+}
+
+/* #define M0 as a statement and M1 .. MLEVELS each twice the one before, MLEVELS used once. */
+static void
+expect_macro_chain(
+	unsigned levels,
+	const char *message)
+{
+	struct source source;
+	char line[128];
+	char label[128];
+	unsigned index;
+
+	source.text = NULL;
+	append(&source, FRAGMENT_HEADER "#define M0 a += 1.0;\n");
+	for (index = 1U; index <= levels; index++) {
+		snprintf(line, sizeof(line), "#define M%u M%u M%u\n", index, index - 1U, index - 1U);
+		append(&source, line);
+	}
+	snprintf(line, sizeof(line), "void main() { float a = 0.0; M%u gl_FragColor = vec4(a); }\n", levels);
+	append(&source, line);
+	snprintf(label, sizeof(label), "macros: %u doubled levels", levels);
+	expect_limit(label, GLSL_STAGE_FRAGMENT, source.text, message);
+	free(source.text);
+}
+
+/* A macro of as many empty statements, used once: its body and the output are twice as many tokens. */
+static void
+expect_macro_body(
+	const char *name,
+	unsigned tokens,
+	const char *message)
+{
+	struct source source;
+
+	source.text = NULL;
+	append(&source, FRAGMENT_HEADER "#define S ");
+	append_times(&source, ";", tokens);
+	append(&source, "\nvoid main() { S gl_FragColor = vec4(0.0); }\n");
+	expect_limit(name, GLSL_STAGE_FRAGMENT, source.text, message);
+	free(source.text);
+}
+
+/* The tokens a web page's macros may make; what the source writes is not counted. */
+static void
+test_macros(
+	void)
+{
+	struct source source;
+
+	expect_macro_chain(10U, NULL);
+	expect_macro_chain(17U, LOG_MACROS);
+	expect_macro_body("macros: 131072 tokens made", 65536U, NULL);
+	expect_macro_body("macros: 131074 tokens made", 65537U, LOG_MACROS);
+
+	/* 200000 tokens written in the source. */
+	source.text = NULL;
+	append(&source, FRAGMENT_HEADER "void main() { ");
+	append_times(&source, ";", 200000U);
+	append(&source, " gl_FragColor = vec4(0.0); }\n");
+	expect_limit("macros: 200000 tokens in the source", GLSL_STAGE_FRAGMENT, source.text, NULL);
+	free(source.text);
+}
+
+/* Four levels of structs at the most, with or without arrays between them. */
+static void
+test_structs(
+	void)
+{
+	static const char *four = FRAGMENT_HEADER "struct a { float x; };\nstruct b { a m; };\nstruct c { b m; };\nstruct d { c m; };\n"
+		"uniform d k;\nvoid main() { gl_FragColor = vec4(k.m.m.m.x); }\n";
+	static const char *five = FRAGMENT_HEADER "struct a { float x; };\nstruct b { a m; };\nstruct c { b m; };\nstruct d { c m; };\n"
+		"struct e { d m; };\nuniform e k;\nvoid main() { gl_FragColor = vec4(k.m.m.m.m.x); }\n";
+	static const char *four_arrays = FRAGMENT_HEADER "struct a { float x; };\nstruct b { a m[2]; };\nstruct c { b m[2]; };\n"
+		"struct d { c m[2]; };\nuniform d k;\nvoid main() { gl_FragColor = vec4(k.m[1].m[0].m[1].x); }\n";
+	static const char *five_arrays = FRAGMENT_HEADER "struct a { float x; };\nstruct b { a m[2]; };\nstruct c { b m[2]; };\n"
+		"struct d { c m[2]; };\nstruct e { d m[2]; };\nuniform e k;\nvoid main() { gl_FragColor = vec4(k.m[1].m[0].m[1].m[0].x); }\n";
+
+	expect_limit("structs: 4 levels", GLSL_STAGE_FRAGMENT, four, NULL);
+	expect_limit("structs: 5 levels", GLSL_STAGE_FRAGMENT, five, LOG_STRUCTS);
+	expect_limit("structs: 4 levels of arrays", GLSL_STAGE_FRAGMENT, four_arrays, NULL);
+	expect_limit("structs: 5 levels of arrays", GLSL_STAGE_FRAGMENT, five_arrays, LOG_STRUCTS);
+}
+
+/* A fragment shader that links on a thread of the default stack, or whose link says message. */
+static void
+expect_stacked(
+	const char *name,
+	unsigned webgl,
+	const char *fragment,
+	const char *message)
+{
+	static const char *vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+	const char *found;
+	struct job job;
+	int passed;
+
+	memset(&job, 0, sizeof(job));
+	job.webgl = webgl;
+	job.vertex = vertex;
+	job.fragment = fragment;
+	link_on_stack(&job, THREAD_STACK);
+	passed = job.linked;
+	if (message != NULL) {
+		found = NULL;
+		if (job.log != NULL)
+			found = strstr(job.log, message);
+		passed = !job.linked && found != NULL;
+	}
+	report(name, passed, job.log);
+	free(job.log);
+}
+
+/*
+ * main nests outer ifs around a call of f, f nests middle ifs around a call
+ * of g, and g nests inner ifs around "a = h(h(...u...))" of as many calls.
+ * With no calls of h, "a = u" is at level outer + middle + inner + 7.
+ */
+static void
+expect_depth(
+	const char *name,
+	unsigned webgl,
+	unsigned outer,
+	unsigned middle,
+	unsigned inner,
+	unsigned arguments,
+	const char *message)
+{
+	struct source source;
+
+	source.text = NULL;
+	append(&source, "#version 300 es\nprecision mediump float;\nuniform float u;\nout vec4 color;\nfloat a;\n"
+		"float h(float x) { return x; }\nvoid g() { ");
+	append_times(&source, "if (u > 0.0) ", inner);
+	append(&source, "a = ");
+	append_times(&source, "h(", arguments);
+	append(&source, "u");
+	append_times(&source, ")", arguments);
+	append(&source, "; }\nvoid f() { ");
+	append_times(&source, "if (u > 0.0) ", middle);
+	append(&source, "g(); }\nvoid main() { ");
+	append_times(&source, "if (u > 0.0) ", outer);
+	append(&source, "f(); color = vec4(a); }\n");
+	expect_stacked(name, webgl, source.text, message);
+	free(source.text);
+}
+
+/* The levels a web page's shader may emit once its functions are inlined. */
+static void
+test_depth(
+	void)
+{
+	expect_depth("depth: 256 levels inlined", 2U, 83U, 83U, 83U, 0U, NULL);
+	expect_depth("depth: 257 levels inlined", 2U, 84U, 83U, 83U, 0U, LOG_DEEP_EMIT);
+	expect_depth("depth: 257 levels inlined, not WebGL", 0U, 84U, 83U, 83U, 0U, NULL);
+	expect_depth("depth: calls in arguments below 256 levels", 2U, 40U, 40U, 20U, 60U, NULL);
+	expect_depth("depth: calls in arguments past 256 levels", 2U, 100U, 100U, 50U, 60U, LOG_DEEP_EMIT);
+	expect_depth("depth: calls in arguments past 256 levels, not WebGL", 0U, 100U, 100U, 50U, 60U, NULL);
+}
+
+/*
+ * A function of as many statements (body) called as many times: it links,
+ * or its link says message.
+ */
+static void
+expect_size(
+	const char *name,
+	unsigned webgl,
+	const char *body,
+	unsigned statements,
+	unsigned calls,
+	const char *message)
+{
+	struct source source;
+
+	source.text = NULL;
+	append(&source, "#version 300 es\nprecision mediump float;\nuniform float u;\nout vec4 color;\nfloat a;\nvoid f() { ");
+	append_times(&source, body, statements);
+	append(&source, "}\nvoid main() { ");
+	append_times(&source, "f(); ", calls);
+	append(&source, "color = vec4(a); }\n");
+	expect_stacked(name, webgl, source.text, message);
+	free(source.text);
+}
+
+/* The ids and the words a web page's module may have. */
+static void
+test_module_size(
+	void)
+{
+	/* Each addition takes ids: 2000 calls of 100 of them pass 65535 ids. */
+	expect_size("size: ids past 65535", 2U, "a += u; ", 100U, 2000U, LOG_LARGE);
+	expect_size("size: ids past 65535, not WebGL", 0U, "a += u; ", 100U, 2000U, NULL);
+
+	/* A store of a constant takes none: 400 calls of 1000 of them are 1.2 million words. */
+	expect_size("size: words past 1048576", 2U, "a = 1.0; ", 1000U, 400U, LOG_LARGE);
+	expect_size("size: words past 1048576, not WebGL", 0U, "a = 1.0; ", 1000U, 400U, NULL);
 }
 
 #endif

@@ -114,9 +114,11 @@ static uint32_t draw_channels_kept(const struct gles_target *target, unsigned in
 static int draw_clear_whole(const struct gles_state *state, const struct zegl_surface *surface, GLbitfield mask);
 static struct gles_program *draw_clear_program(struct gles_state *state, unsigned kind, unsigned index);
 static int draw_clear_masked(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, unsigned kind, unsigned index, uint32_t channels, const VkClearValue *value);
+static void draw_clear_clamp(VkClearValue *value);
 static void draw_clear_attachment(struct gles_state *state, const struct gles_target *target, const VkClearAttachment *attachment);
 static void draw_clear_color(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, unsigned index, const VkClearValue *value);
 static void draw_clear_depth(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, VkImageAspectFlags aspects, const VkClearValue *value);
+static uint32_t draw_blend_opaque(uint32_t factor);
 static VkBlendFactor draw_blend_factor(GLenum factor);
 static int draw_dual_source(const struct gles_raster *raster);
 static int draw_blend_alike(const struct gles_state *state, const struct gles_raster *raster);
@@ -802,6 +804,7 @@ glClear(
 	struct zegl_surface *surface;
 	struct gles_target target;
 	VkClearValue values[2];
+	VkClearValue given;
 	VkClearValue color;
 	const VkClearValue *clear;
 	VkImageAspectFlags aspects;
@@ -839,9 +842,12 @@ glClear(
 		return;
 	}
 
-	/* The values. */
+	/* The values: the colour as it was given, and clamped to [0, 1] for the surface's own image and for integers. */
+	memset(&given, 0, sizeof(given));
+	memcpy(given.color.float32, context->gles.clear_color, 4U * sizeof(float));
 	memset(values, 0, sizeof(values));
-	memcpy(values[0].color.float32, context->gles.clear_color, 4U * sizeof(float));
+	values[0] = given;
+	draw_clear_clamp(&values[0]);
 	values[1].depthStencil.depth = state->clear_depth;
 	values[1].depthStencil.stencil = (uint32_t)state->clear_stencil & 0xffU;
 
@@ -860,7 +866,7 @@ glClear(
 
 	/* Each colour attachment in the mask (integers get the colour's values as integers). */
 	for (index = 0U; (mask & GL_COLOR_BUFFER_BIT) != 0U && index < target.color_count; index++) {
-		color = values[0];
+		color = given;
 		if ((target.integer_mask & (1U << index)) != 0U) {
 			for (channel = 0U; channel < 4U; channel++)
 				color.color.int32[channel] = (int32_t)values[0].color.float32[channel];
@@ -3276,6 +3282,9 @@ draw_raster(
 	unsigned index;
 	uint32_t channels;
 	uint32_t buffers;
+	uint32_t covered;
+	uint32_t coverage;
+	int apart;
 
 	/* Everything not set is 0, so equal states compare equal. */
 	memset(raster, 0, sizeof(*raster));
@@ -3295,6 +3304,11 @@ draw_raster(
 	if (buffers != 0U)
 		raster->blend = buffers & ((1U << target->color_count) - 1U) & ~(target->integer_mask | target->opaque_mask);
 
+	/* Whether the attachments' factors may differ from each other (draw_blend_alike). */
+	apart = 0;
+	if (target->color_count == 1U || state->display->features.independentBlend)
+		apart = 1;
+
 	/* Each blending attachment's factors and equations: its draw buffer's (desktop GL 4.0's glBlendFunci), or the shared ones. */
 	for (index = 0U; index < target->color_count; index++) {
 		if ((raster->blend & (1U << index)) == 0U)
@@ -3306,6 +3320,17 @@ draw_raster(
 		raster->blend_dst_alpha[index] = function.dst_alpha;
 		raster->blend_equation_rgb[index] = function.equation_rgb;
 		raster->blend_equation_alpha[index] = function.equation_alpha;
+
+		/*
+		 * An attachment without alpha has a destination alpha of 1,
+		 * whatever draws and uploads left in the fourth channel of the
+		 * image that keeps it.
+		 */
+		channels = draw_channels_kept(target, index);
+		if ((channels & 8U) == 0U && apart) {
+			raster->blend_src_rgb[index] = draw_blend_opaque(function.src_rgb);
+			raster->blend_dst_rgb[index] = draw_blend_opaque(function.dst_rgb);
+		}
 	}
 
 	/* The colour mask as four bits on each attachment a draw buffer writes (its own mask once one was set). */
@@ -3358,6 +3383,15 @@ draw_raster(
 	raster->sample_mask = 0xffffffffU;
 	if (state->sample_mask)
 		raster->sample_mask = (uint32_t)state->sample_mask_value;
+
+	/* Of a multisampled target's (at most 8), the share the sample coverage keeps: the first ones, or inverted the others. */
+	if (state->sample_coverage && target->samples > 1U) {
+		covered = (uint32_t)(state->sample_coverage_value * (float)target->samples + 0.5f);
+		coverage = (1U << covered) - 1U;
+		if (state->sample_coverage_invert)
+			coverage = ~coverage;
+		raster->sample_mask &= coverage;
+	}
 
 	/* Per-sample shading, of a multisample target (a fraction of 0 shades as without it). */
 	if (state->sample_shading && target->samples > 1U && state->min_sample_shading > 0.0f)
@@ -4370,7 +4404,7 @@ draw_clear_buffer(
 	}
 }
 
-/* Returns the channels a colour attachment's format has, as four bits (red first); all four for the surface's own. */
+/* Returns the channels a colour attachment's format has, as four bits (red first); for the surface's own, those of its config. */
 static uint32_t
 draw_channels_kept(
 	const struct gles_target *target,
@@ -4378,7 +4412,9 @@ draw_channels_kept(
 {
 	const struct gles_format *format;
 
-	/* The surface's image. */
+	/* The surface's image, which keeps four channels for a config without alpha too. */
+	if (target->fbo == NULL && target->surface->config->alpha == 0)
+		return 7U;
 	if (target->fbo == NULL)
 		return 15U;
 
@@ -4633,6 +4669,24 @@ draw_clear_masked(
 	return 0;
 }
 
+/* Clamps each channel of a clear colour to [0, 1], as a normalized buffer takes it (0 for a channel that is not a number). */
+static void
+draw_clear_clamp(
+	VkClearValue *value)
+{
+	float *channels;
+	unsigned index;
+
+	/* Each channel. */
+	channels = value->color.float32;
+	for (index = 0U; index < 4U; index++) {
+		if (!(channels[index] > 0.0f))
+			channels[index] = 0.0f;
+		if (channels[index] > 1.0f)
+			channels[index] = 1.0f;
+	}
+}
+
 /* Clears an attachment over the scissor box or the whole target, every channel and bit of it. */
 static void
 draw_clear_attachment(
@@ -4667,11 +4721,11 @@ draw_clear_color(
 {
 	VkClearAttachment attachment;
 	VkClearValue color;
-	const struct gles_format *format;
 	uint32_t channels;
 	uint32_t kept;
 	uint32_t written;
 	unsigned kind;
+	unsigned program_kind;
 	int status;
 
 	/* Not an attachment no draw buffer writes, or one whose colour mask writes none of its channels. */
@@ -4683,8 +4737,15 @@ draw_clear_color(
 	if (written == 0U)
 		return;
 
-	/* A format without alpha is kept with an alpha that stays 1. */
+	/* The value: a normalized format takes it clamped, a float or integer one as it is. */
 	color = *value;
+	kind = GLES_TEXEL_NORM;
+	if (target->fbo != NULL)
+		kind = target->fbo->color_formats[index]->kind;
+	if (kind == GLES_TEXEL_NORM)
+		draw_clear_clamp(&color);
+
+	/* A format without alpha is kept with an alpha that stays 1. */
 	if ((kept & 8U) == 0U) {
 		if ((target->integer_mask & (1U << index)) != 0U) {
 			color.color.int32[3] = 1;
@@ -4695,18 +4756,15 @@ draw_clear_color(
 
 	/* The mask keeps a channel of the format: drawn, with a fragment shader of the attachment's type. */
 	if (written != kept) {
-		kind = GLES_CLEAR_FLOAT;
-		if (target->fbo != NULL) {
-			format = target->fbo->color_formats[index];
-			if (format->kind == GLES_TEXEL_INT) {
-				kind = GLES_CLEAR_INT;
-			} else if (format->kind == GLES_TEXEL_UINT) {
-				kind = GLES_CLEAR_UINT;
-			}
+		program_kind = GLES_CLEAR_FLOAT;
+		if (kind == GLES_TEXEL_INT) {
+			program_kind = GLES_CLEAR_INT;
+		} else if (kind == GLES_TEXEL_UINT) {
+			program_kind = GLES_CLEAR_UINT;
 		}
 
 		/* Done, unless the target cannot be drawn so. */
-		status = draw_clear_masked(context, state, target, kind, index, channels, &color);
+		status = draw_clear_masked(context, state, target, program_kind, index, channels, &color);
 		if (status == 0)
 			return;
 	}
@@ -4756,10 +4814,14 @@ draw_clear_depth(
 	if (aspects == 0U)
 		return;
 
-	/* The rest whole. */
+	/* The rest whole, the depth clamped to [0, 1], outside which Vulkan takes none (0 for one that is not a number). */
 	memset(&attachment, 0, sizeof(attachment));
 	attachment.aspectMask = aspects;
 	attachment.clearValue = *value;
+	if (!(value->depthStencil.depth > 0.0f))
+		attachment.clearValue.depthStencil.depth = 0.0f;
+	if (value->depthStencil.depth > 1.0f)
+		attachment.clearValue.depthStencil.depth = 1.0f;
 	draw_clear_attachment(state, target, &attachment);
 }
 
@@ -4770,10 +4832,12 @@ draw_scissor_rect(
 	const struct gles_target *target)
 {
 	VkRect2D rect;
-	int32_t left;
-	int32_t right;
-	int32_t top;
-	int32_t bottom;
+	int64_t width;
+	int64_t height;
+	int64_t left;
+	int64_t right;
+	int64_t top;
+	int64_t bottom;
 
 	/* The whole target. */
 	rect.offset.x = 0;
@@ -4782,36 +4846,66 @@ draw_scissor_rect(
 	if (!state->scissor_test)
 		return rect;
 
-	/* The box, from GL's bottom-left origin to a window's top-left one (a framebuffer object keeps GL's rows). */
+	/*
+	 * The box, from GL's bottom-left origin to a window's top-left one (a
+	 * framebuffer object keeps GL's rows), in 64 bits: its far corner may
+	 * be past the largest int.
+	 */
+	width = (int64_t)target->extent.width;
+	height = (int64_t)target->extent.height;
 	left = state->scissor[0];
-	right = state->scissor[0] + state->scissor[2];
+	right = left + state->scissor[2];
 	top = state->scissor[1];
-	bottom = state->scissor[1] + state->scissor[3];
+	bottom = top + state->scissor[3];
 	if (target->flip) {
-		top = (int32_t)target->extent.height - (state->scissor[1] + state->scissor[3]);
-		bottom = (int32_t)target->extent.height - state->scissor[1];
+		bottom = height - state->scissor[1];
+		top = bottom - state->scissor[3];
 	}
 
 	/* Clipped to the target. */
 	if (left < 0)
 		left = 0;
+	if (left > width)
+		left = width;
 	if (top < 0)
 		top = 0;
-	if (right > (int32_t)target->extent.width)
-		right = (int32_t)target->extent.width;
-	if (bottom > (int32_t)target->extent.height)
-		bottom = (int32_t)target->extent.height;
+	if (top > height)
+		top = height;
+	if (right > width)
+		right = width;
+	if (bottom > height)
+		bottom = height;
 	if (right < left)
 		right = left;
 	if (bottom < top)
 		bottom = top;
 
 	/* The clipped box. */
-	rect.offset.x = left;
-	rect.offset.y = top;
+	rect.offset.x = (int32_t)left;
+	rect.offset.y = (int32_t)top;
 	rect.extent.width = (uint32_t)(right - left);
 	rect.extent.height = (uint32_t)(bottom - top);
 	return rect;
+}
+
+/* Returns the GL blend factor of the colours that is the same as a given one where the destination's alpha is 1. */
+static uint32_t
+draw_blend_opaque(
+	uint32_t factor)
+{
+	/* The three factors that read the destination's alpha: itself, one less it, and the least of that and the source's. */
+	switch (factor) {
+	case GL_DST_ALPHA:
+		return GL_ONE;
+	case GL_ONE_MINUS_DST_ALPHA:
+	case GL_SRC_ALPHA_SATURATE:
+		return GL_ZERO;
+	default:
+		break;
+	}
+
+	/* The others do not read it. */
+	return factor;
 }
 
 /* Returns Vulkan's blend factor for a GL one. */

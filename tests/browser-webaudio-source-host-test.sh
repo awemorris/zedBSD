@@ -35,12 +35,12 @@ build() {
 	sanitize=$1
 	dir=$work/$2
 	mkdir -p "$dir" || return 1
-	for part in graph bus param source oscillator; do
+	for part in graph bus param source oscillator fourier; do
 		"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
 		    -c "$library/webaudio/$part.c" -o "$dir/$part.o" || return 1
 	done
 	"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes \
-	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" "$dir/source.o" "$dir/oscillator.o" $support -lm -lpthread -o "$work/test-$2"
+	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" "$dir/source.o" "$dir/oscillator.o" "$dir/fourier.o" $support -lm -lpthread -o "$work/test-$2"
 }
 
 run() {
@@ -64,7 +64,7 @@ run asan ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 600 "
 mkdir -p "$work/bench"
 if "$cc" -std=c11 -D_GNU_SOURCE -O2 $includes \
     "$library/webaudio/graph.c" "$library/webaudio/bus.c" "$library/webaudio/param.c" \
-    "$library/webaudio/source.c" "$library/webaudio/oscillator.c" \
+    "$library/webaudio/source.c" "$library/webaudio/oscillator.c" "$library/webaudio/fourier.c" \
     $support -lm -lpthread -o "$work/bench/test"; then
 	timeout 600 "$work/bench/test" bench
 else
