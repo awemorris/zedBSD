@@ -199,6 +199,7 @@ enum bind_interface_index {
 	BIND_OFFSCREEN_CANVAS,
 	BIND_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_IMAGE_BITMAP,
+	BIND_IMAGE_BITMAP_RENDERING_CONTEXT,
 	BIND_INTERFACES
 };
 
@@ -1484,6 +1485,7 @@ extern const struct bind_interface bind_path_2d_interface;
 extern const struct bind_interface bind_offscreen_canvas_interface;
 extern const struct bind_interface bind_offscreen_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_image_bitmap_interface;
+extern const struct bind_interface bind_image_bitmap_rendering_context_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;

@@ -79,6 +79,7 @@
 
 #include "base/os-time.h"
 #include "bind/canvas-offscreen.h"
+#include "bind/canvas-renderer.h"
 #include "bind/internal.h"
 #include "canvas/canvas.h"
 #include "css/css.h"
@@ -285,6 +286,7 @@ static int canvas_native_path_op(struct vm_realm *realm, vm_value this_value, co
 static int canvas_native_path_add(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_path_use(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct canvas_context *canvas_context_2d(struct vm_object *object);
+static vm_value canvas_context_again(struct vm_object *context, int renderer);
 static void canvas_context_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_trace_paint(struct vm_visitor *visitor, const struct canvas_paint *paint);
@@ -1379,6 +1381,23 @@ canvas_native_path_use(
 	return 0;
 }
 
+/* Gives getContext on a canvas with a context: the same object to its own kind, null to the other. */
+static vm_value
+canvas_context_again(
+	struct vm_object *context,
+	int renderer)
+{
+	struct canvas_renderer *held;
+
+	/* Whether the context is the kind asked for. */
+	held = bind_canvas_renderer_of(context);
+	if ((held != NULL) != (renderer != 0))
+		return VM_VALUE_NULL;
+
+	/* Succeeded: the context itself. */
+	return vm_value_cell(context);
+}
+
 /* The 2D context a canvas's context object is; NULL for another kind of context's. */
 static struct canvas_context *
 canvas_context_2d(
@@ -1532,9 +1551,10 @@ canvas_context_finalize(
 #endif
 
 /*
- * Gives a canvas's context (getContext): the 2D context, made the first
- * time and the same object after, or null for a kind of context this
- * engine does not have.
+ * Gives a canvas's context (getContext): the 2D context or the
+ * bitmaprenderer, made the first time and the same object after, or null for
+ * the other kind once there is one, and for a kind of context this engine
+ * does not have.
  */
 static int
 canvas_get_context(
@@ -1553,6 +1573,7 @@ canvas_get_context(
 	int alpha;
 	int frequently;
 	int is_2d;
+	int renderer;
 	int status;
 
 	/* The canvas, and the kind of context asked for. */
@@ -1576,15 +1597,16 @@ canvas_get_context(
 	if (status != 0)
 		return status;
 
-	/* Only the 2D context exists; any other kind is not available. */
+	/* Only the 2D context and the bitmaprenderer exist; any other kind is not available. */
 	*result = VM_VALUE_NULL;
 	is_2d = vm_string_equal_ascii(kind, "2d");
-	if (!is_2d)
+	renderer = vm_string_equal_ascii(kind, "bitmaprenderer");
+	if (!is_2d && !renderer)
 		return 0;
 
-	/* A canvas that has its context gives it again. */
+	/* A canvas that has a context gives it again, to its own kind. */
 	if (element->canvas_context != NULL) {
-		*result = vm_value_cell(element->canvas_context);
+		*result = canvas_context_again(element->canvas_context, renderer);
 		return 0;
 	}
 
@@ -1599,20 +1621,25 @@ canvas_get_context(
 		return status;
 	if (present)
 		alpha = vm_to_boolean(option);
-	status = bind_get_option(realm, js_argument(args, count, 1), "willReadFrequently", &present, &option);
-	if (status != 0)
-		return status;
-	if (present)
-		frequently = vm_to_boolean(option);
+	if (!renderer) {
+		status = bind_get_option(realm, js_argument(args, count, 1), "willReadFrequently", &present, &option);
+		if (status != 0)
+			return status;
+		if (present)
+			frequently = vm_to_boolean(option);
+	}
 
 	/* Reading the options ran script, which may have made the context. */
 	if (element->canvas_context != NULL) {
-		*result = vm_value_cell(element->canvas_context);
+		*result = canvas_context_again(element->canvas_context, renderer);
 		return 0;
 	}
 
-	/* The context, at the canvas's size. */
-	status = canvas_context_make(realm, element, NULL, alpha, frequently, &object);
+	/* The context; a 2D one at the canvas's size. */
+	if (renderer)
+		status = bind_canvas_renderer_make(realm, element, NULL, alpha, &object);
+	else
+		status = canvas_context_make(realm, element, NULL, alpha, frequently, &object);
 	if (status != 0)
 		return status;
 
@@ -3683,10 +3710,12 @@ canvas_draw_source(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct canvas_context *from;
+	struct canvas_renderer *renderer;
 	char message[200];
 	size_t pictures;
 	int width;
 	int height;
+	int clean;
 	int status;
 
 	/* Nothing yet. */
@@ -3749,9 +3778,18 @@ canvas_draw_source(
 	}
 	if (element->canvas_context == NULL)
 		return 0;
-	from = canvas_context_2d(element->canvas_context);
-	if (from == NULL)
+
+	/* A bitmaprenderer's picture is drawn at its own size. */
+	renderer = bind_canvas_renderer_of(element->canvas_context);
+	if (renderer != NULL) {
+		*bitmap = bind_canvas_renderer_picture(renderer, &clean);
+		if (!clean)
+			*flags |= BIND_PICTURE_TAINTED;
+		if (*bitmap != NULL)
+			*skip = 0;
 		return 0;
+	}
+	from = canvas_context_2d(element->canvas_context);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
