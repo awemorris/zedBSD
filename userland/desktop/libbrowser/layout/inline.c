@@ -508,6 +508,8 @@ static int inline_walked_met(struct inline_walked *walked, const struct layout_b
 static int inline_quirky(const struct layout_box *box);
 static int inline_lone_covered(const struct layout_line *line, size_t count, const struct layout_box *base);
 static const struct layout_box *inline_unseen_box(const struct inline_unseen *unseen, size_t index, int *kind);
+static int inline_central(const struct layout_box *box);
+static layout_unit inline_central_shift(const struct layout_tree *tree, const struct layout_box *parent, const struct layout_box *box);
 static void inline_box_strut(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, const struct layout_box *inner, struct inline_reach *strut);
 static layout_unit inline_shift(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
 static layout_unit inline_half_x_height(const struct layout_tree *tree, const struct css_style *style);
@@ -5389,6 +5391,7 @@ inline_finish_pieces(
 	int apart;
 	int has_marker;
 	int marker_rtl;
+	int central;
 	int error;
 
 	/* Trailing spaces hang past the line and are dropped (even before closing inline edges, and preserved ones in narrowest width). */
@@ -5404,6 +5407,9 @@ inline_finish_pieces(
 
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
 	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
+
+	/* Whether its boxes line up by their middles. */
+	central = inline_central(box);
 
 	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
@@ -5500,14 +5506,17 @@ inline_finish_pieces(
 			 * the one that aligns: an atomic inline without a baseline is centered
 			 * on the strut's middle.
 			 */
-			if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-			    box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS &&
+			if (central &&
 			    !pieces[index].box->has_baseline &&
 			    pieces[index].box->control == DOM_CONTROL_NONE) {
 				layout_unit whole;
+				layout_unit ascent;
+				layout_unit descent;
+				layout_unit unused;
 
 				whole = fragment->ascent + fragment->descent;
-				fragment->ascent = whole / 2 + (above - below) / 2;
+				layout_strut(tree, box->style, &ascent, &descent, &unused);
+				fragment->ascent = whole / 2 + (ascent - descent) / 2;
 				fragment->descent = whole - fragment->ascent;
 			}
 			reach[line.fragment_count - 1U].above = fragment->ascent;
@@ -7898,6 +7907,7 @@ inline_align(
 	size_t at;
 	int align;
 	size_t unseen_count;
+	int central;
 	int moved;
 	int held;
 	int own;
@@ -7907,14 +7917,15 @@ inline_align(
 	int line_marked;
 	int line_edges;
 
-	/* Does any box on the line leave its parent's baseline? */
+	/* Does any box on the line leave its parent's baseline?  In a line of central baselines one of another font does. */
+	central = inline_central(box);
 	moved = 0;
 	for (index = 0; index < count && !moved; index++) {
 		fragment = &line->fragments[index];
 		own = fragment->box->kind != LAYOUT_TEXT;
 		start = own ? fragment->box : fragment->box->parent;
 		for (up = start; up != NULL && up != box && (up->kind == LAYOUT_INLINE || (own && up == start)); up = up->parent) {
-			if (up->style->vertical_align != CSS_VALIGN_BASELINE)
+			if (up->style->vertical_align != CSS_VALIGN_BASELINE || (central && up->style->font_size != up->parent->style->font_size))
 				moved = 1;
 		}
 	}
@@ -7922,7 +7933,7 @@ inline_align(
 	for (index = 0; index < unseen_count && !moved; index++) {
 		start = inline_unseen_box(unseen, index, &kind);
 		for (up = start; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
-			if (up->style->vertical_align != CSS_VALIGN_BASELINE)
+			if (up->style->vertical_align != CSS_VALIGN_BASELINE || (central && up->style->font_size != up->parent->style->font_size))
 				moved = 1;
 		}
 	}
@@ -8109,6 +8120,8 @@ inline_align(
 		if (!node->held) {
 			if (node->marked && align != CSS_VALIGN_BASELINE && !inline_at_edge(node->box->style))
 				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+			if (node->marked && central && !inline_at_edge(node->box->style))
+				node->shift += inline_central_shift(tree, up, node->box);
 		} else if (align == CSS_VALIGN_TOP || align == CSS_VALIGN_BOTTOM) {
 			/*
 			 * One at the top or bottom needs the box it goes by (the line, or the nearest around it also at the top or
@@ -8128,6 +8141,8 @@ inline_align(
 			/* The others go by their parent's font and their own reach. */
 			if (align != CSS_VALIGN_BASELINE)
 				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+			if (central)
+				node->shift += inline_central_shift(tree, up, node->box);
 			if (node->parent == SIZE_MAX)
 				inline_align_hold(&line_reach, &held, &node->reach, node->shift);
 			else
@@ -8178,6 +8193,48 @@ inline_align(
 	*nodes = list;
 	*node_count = used;
 	return 0;
+}
+
+/* Tells whether a block's lines are vertical ones of upright-or-mixed text, whose boxes line up by their central baselines. */
+static int
+inline_central(
+	const struct layout_box *box)
+{
+	if (box->physical_style == NULL || box->physical_style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	return box->physical_style->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+}
+
+/*
+ * Finds how far down a box on a line of central baselines moves from where its vertical-align puts it by the alphabetic ones:
+ * the middle of its font goes to the middle of its parent's, which vertical-align: middle too goes by.
+ */
+static layout_unit
+inline_central_shift(
+	const struct layout_tree *tree,
+	const struct layout_box *parent,
+	const struct layout_box *box)
+{
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit outer;
+	layout_unit unused;
+	int align;
+
+	/* The parent's text's top and bottom are where they were. */
+	align = box->style->vertical_align;
+	if (align == CSS_VALIGN_TEXT_TOP || align == CSS_VALIGN_TEXT_BOTTOM)
+		return 0;
+	layout_strut(tree, parent->style, &ascent, &descent, &unused);
+	outer = (ascent - descent) / 2;
+	if (align == CSS_VALIGN_MIDDLE || align == CSS_VALIGN_WEBKIT_BASELINE_MIDDLE)
+		return -outer;
+
+	/* A box of its own was centered on the line's font, or stands on its text's baseline. */
+	if (box->kind != LAYOUT_INLINE)
+		return 0;
+	layout_strut(tree, box->style, &ascent, &descent, &unused);
+	return (ascent - descent) / 2 - outer;
 }
 
 /*
