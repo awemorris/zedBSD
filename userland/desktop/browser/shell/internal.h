@@ -6,11 +6,10 @@
  */
 
 /*
- * The parts of the shell that speak to the desktop and to Vulkan: the
- * window (window.c, a window of libkeiland's application, WS131 p025), the
- * names of its keys for the view (keys.c) and the presenter that shows the
- * view's frames in it (present.c).  The host build leaves the whole
- * directory out.
+ * The parts of the shell that speak to the desktop and to Vulkan: the window
+ * (window.c, a window of libkeiland's application), the names of its keys for
+ * the view (keys.c) and the presenter that shows the view's frames in it
+ * (present.c).  The host build leaves the whole directory out.
  */
 
 #ifndef KEILAND_BROWSER_SHELL_INTERNAL_H
@@ -61,7 +60,7 @@
 /* How many inputs wait for the main loop at most. */
 #define SHELL_WINDOW_EVENTS	256U
 
-/* How many touch inputs wait for the main loop at most (ws081-p006). */
+/* How many touch inputs wait for the main loop at most. */
 #define SHELL_WINDOW_TOUCHES	256U
 
 /* The kinds of input the window queues. */
@@ -97,15 +96,14 @@ enum shell_event_type {
 #define SHELL_BUTTON_EXTRA	0x114U
 
 /*
- * One input for the main loop: a key pressed, repeated or let go (its
- * evdev code), a scroll of some pixels (scroll down and scroll_x right are
- * positive), a pointer button pressed or let go (its evdev code), the
- * pointer moving or leaving, or the keyboard's focus gained or lost
- * (pressed), with the pointer's place in the window and the modifiers
- * held.  A key pressed carries in text the character it types, in UTF-8,
- * when the window's backend knows it (empty otherwise).  An input method's
- * text (ws090-p025) is the text it commits, the
- * text it composes with its cursor's byte offsets (begin and end, -1 when
+ * One input for the main loop: a key pressed, repeated or let go (its evdev
+ * code), a scroll of some pixels (scroll down and scroll_x right are
+ * positive), a pointer button pressed or let go (its evdev code), the pointer
+ * moving or leaving, or the keyboard's focus gained or lost (pressed), with
+ * the pointer's place in the window and the modifiers held.  A key pressed
+ * carries in text the character it types, in UTF-8, when the window's backend
+ * knows it (empty otherwise).  An input method's text is the text it commits,
+ * the text it composes with its cursor's byte offsets (begin and end, -1 when
  * hidden), or the bytes it deletes before and after the caret.  A composed
  * text too long for text carries the whole of it in data (NULL when it fits).
  * An open (SHELL_EVENT_OPEN) carries the URLs a later start handed over in
@@ -113,8 +111,8 @@ enum shell_event_type {
  * data.  A drag over the window (SHELL_EVENT_DRAG_ENTER, whose pressed says
  * it is the window's own; _MOTION, _LEAVE and _DROP) is at the pointer's
  * place, and the window's own drag's end (SHELL_EVENT_DRAG_DONE) says in
- * pressed whether it was dropped and in begin the action (KL_DND_*, 0 when
- * it is not known).
+ * pressed whether it was dropped and in begin the action (KL_DND_*, 0 when it
+ * is not known).
  */
 struct shell_event {
 	int type;
@@ -234,7 +232,7 @@ struct shell_window {
 	unsigned event_first;
 	unsigned event_count;
 
-	/* The touch inputs not yet taken by the main loop, oldest first (ws081-p006; a full queue drops the newest). */
+	/* The touch inputs not yet taken by the main loop, oldest first (a full queue drops the newest). */
 	struct shell_touch_event touches[SHELL_WINDOW_TOUCHES];
 	unsigned touch_count;
 };
@@ -293,10 +291,11 @@ struct shell_present {
 	int in_flight;
 
 	/*
-	 * Whether the device has present fences (swapchain maintenance), whether
-	 * the surface takes premultiplied alpha, whether the swapchain is made
-	 * with it, and the two fences a present that places the video signals
-	 * (busy: one is attached to a present that has not been seen done).
+	 * Whether the device has present fences (swapchain maintenance),
+	 * whether the surface takes premultiplied alpha, whether the
+	 * swapchain is made with it, and the two fences a present that places
+	 * the video signals (busy: one is attached to a present that has not
+	 * been seen done).
 	 */
 	int fences_ok;
 	int premultiply_ok;
@@ -324,17 +323,21 @@ struct shell_present {
 	uint64_t fence_wait_us;
 
 	/*
-	 * How long the frames waited for an image of the swapchain, in all and at most, in microseconds, whether or not
-	 * one came (the drawing thread's; render.c copies them for the statistics after every frame it tried).
+	 * How long the frames waited for an image of the swapchain, in all
+	 * and at most, in microseconds, whether or not one came (the drawing
+	 * thread's; render.c copies them for the statistics after every frame
+	 * it tried).
 	 */
 	uint64_t acquire_wait_us;
 	uint64_t acquire_wait_max_us;
 
 	/*
-	 * The same, apart for the frames that changed the scroll and for the rest, with how many frames each had; the
-	 * bytes the presents' copy of the whole image moves (the size of each image presented); the scroll of the frame
-	 * submitted last, whether that frame changed it, and when it was submitted.  profile (BROWSER_GPU_PROFILE set
-	 * and not empty) writes a line for each wait to the standard error.
+	 * The same, apart for the frames that changed the scroll and for the
+	 * rest, with how many frames each had; the bytes the presents' copy
+	 * of the whole image moves (the size of each image presented); the
+	 * scroll of the frame submitted last, whether that frame changed it,
+	 * and when it was submitted.  profile (BROWSER_GPU_PROFILE set and
+	 * not empty) writes a line for each wait to the standard error.
 	 */
 	uint64_t fence_scroll_us;
 	uint64_t fence_scroll_count;
@@ -588,11 +591,11 @@ struct shell_notice {
  *
  * The same card asks whether a page may read the clipboard (kind
  * SHELL_PROMPT_CLIPBOARD), with Allow (wait) and Block (stop).  asked is
- * called exactly once with the answer as the card goes, with asked_context:
- * 0 allowed, EACCES refused, ECANCELED closed by the person, EPERM
- * (asked_error's first value) when it went for another reason.  giving_way
- * is set while such an answer is told: nothing is asked meanwhile.  A press before
- * the card was in the window for a short while is not taken.
+ * called exactly once with the answer as the card goes, with asked_context: 0
+ * allowed, EACCES refused, ECANCELED closed by the person, EPERM
+ * (asked_error's first value) when it went for another reason.  giving_way is
+ * set while such an answer is told: nothing is asked meanwhile.  A press
+ * before the card was in the window for a short while is not taken.
  *
  * The same card asks whether to send a form again (kind
  * SHELL_PROMPT_RESUBMIT), with Send again (wait) and Cancel (stop), as the
@@ -722,16 +725,17 @@ struct shell_stats {
  * once told a format, and then told none (lost, atomically; a picture
  * the compositor refused may then need the video made again).
  *
- * The rest is the thread's that places the video: the drawing thread in
- * the GPU's way, the window's thread in the CPU's.  allowed says holes are
- * drawn (the page's allowance, which the GPU's way gives only once the
- * swapchain is made with premultiplied alpha); fruitless that no layer was
- * placed since the allowance was given (the video that asked for it is out
- * of sight: the allowance stays, as it would only be asked for again); sync that the video still
- * waits for the window's commit; await is the fence (of the presenter's two)
- * whose signal says that commit was sent (-1 for none); used says a place
- * was made since the video was made; shown and place are what was placed last; identity and area those of the last picture and of
- * the hole it was placed in; seen_us when a layer was last shown (the allowance is taken
+ * The rest is the thread's that places the video: the drawing thread in the
+ * GPU's way, the window's thread in the CPU's.  allowed says holes are drawn
+ * (the page's allowance, which the GPU's way gives only once the swapchain is
+ * made with premultiplied alpha); fruitless that no layer was placed since
+ * the allowance was given (the video that asked for it is out of sight: the
+ * allowance stays, as it would only be asked for again); sync that the video
+ * still waits for the window's commit; await is the fence (of the presenter's
+ * two) whose signal says that commit was sent (-1 for none); used says a
+ * place was made since the video was made; shown and place are what was
+ * placed last; identity and area those of the last picture and of the hole it
+ * was placed in; seen_us when a layer was last shown (the allowance is taken
  * back after a while without one); told how many errors were said.
  */
 struct shell_video {
@@ -842,7 +846,7 @@ struct shell_tab_row {
 #define SHELL_CONTROL_FORWARD	2U
 #define SHELL_CONTROL_RELOAD	3U
 #define SHELL_CONTROL_LOCATION	4U
-#define SHELL_CONTROL_CODE	5U	/* a sign-in code offered (WS169 p005), only while there is one */
+#define SHELL_CONTROL_CODE	5U	/* a sign-in code offered, only while there is one */
 
 /* How many things done with the titlebar wait for the main loop at most. */
 #define SHELL_TITLEBAR_EVENTS	16U
@@ -964,11 +968,13 @@ struct shell_titlebar {
 };
 
 /*
- * The sign-in codes of mail (mail.c, WS169 p005): the application's system
- * (NULL when the compositor tells no arrivals), the code offered (empty
- * for none) and the label of its titlebar control, until when, the request that posted its notification and the
- * notification's number (0 before it comes or after it closed).  asked says the view was asked for the page's
- * field for one-time codes and its answer (the view's field callback, shell_mail_field) has not come.
+ * The sign-in codes of mail (mail.c): the application's system (NULL when the
+ * compositor tells no arrivals), the code offered (empty for none) and the
+ * label of its titlebar control, until when, the request that posted its
+ * notification and the notification's number (0 before it comes or after it
+ * closed).  asked says the view was asked for the page's field for one-time
+ * codes and its answer (the view's field callback, shell_mail_field) has not
+ * come.
  */
 struct shell_mail {
 	struct kl_system *system;
@@ -1188,7 +1194,8 @@ void shell_drag_view_gone(struct shell_drag *drag, const struct browser_view *vi
 int shell_drag_paths(const char *list, size_t length, const char *host, char ***paths, size_t *count);
 /*
  * The URLs a drop left for the window to open: NUL-terminated ones one after
- * another, ended by an empty one, freed by the caller; NULL when there are none.
+ * another, ended by an empty one, freed by the caller; NULL when there are
+ * none.
  */
 char *shell_drag_take_urls(struct shell_drag *drag);
 

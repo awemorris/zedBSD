@@ -6,16 +6,16 @@
  */
 
 /*
- * The menus of PDF Viewer in the compositor's System Menu: File (Open, Annotate
- * in Notes, Print (ws145-p007), Close, Quit), Edit (ws128-p004: Copy, Select All (ws177-p042), Find, Find Next and
- * Previous), View (the sidebar of page thumbnails, the two
- * modes, the two fits, the zoom) and Go (the pages), given to libkeiland
- * as a table (WS131 p017: kl_window_set_menu).  The viewer's state is the
- * actions' state (kl_window_set_action_state), which every item and
- * titlebar control of an action shows.  The compositor draws them and chooses an
- * item for its shortcut; the choice comes back as a KL_WINDOW_ACTION input
- * among the window's.  A compositor without the System Menu leaves the
- * viewer without menus, and the keys work as they do with them.
+ * The menus of PDF Viewer in the compositor's System Menu: File (Open,
+ * Annotate in Notes, Print, Close, Quit), Edit (Copy, Select All, Find, Find
+ * Next and Previous), View (the sidebar of page thumbnails, the two modes,
+ * the two fits, the zoom) and Go (the pages), given to libkeiland as a table
+ * (kl_window_set_menu).  The viewer's state is the actions' state
+ * (kl_window_set_action_state), which every item and titlebar control of an
+ * action shows.  The compositor draws them and chooses an item for its
+ * shortcut; the choice comes back as a KL_WINDOW_ACTION input among the
+ * window's.  A compositor without the System Menu leaves the viewer without
+ * menus, and the keys work as they do with them.
  */
 
 #include "window.h"
@@ -38,7 +38,7 @@
 #define MENU_CLOSE		13U
 #define MENU_QUIT		14U
 
-/* The items of Edit (ws128-p004). */
+/* The items of Edit. */
 #define MENU_COPY		40U
 #define MENU_EDIT_LINE		41U
 #define MENU_FIND		42U

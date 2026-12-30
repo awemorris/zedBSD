@@ -84,7 +84,7 @@
 #define VIEW_ID_REPEAT		12U
 #define VIEW_ID_PANES		0xfd00U
 
-/* The ground of an opaque window, and the cover of All Songs (yamabuki like the app's icon, the UAT of 2026-10-07). */
+/* The ground of an opaque window, and the cover of All Songs (yamabuki like the app's icon). */
 #define VIEW_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
 #define VIEW_COLOR_SIDEBAR	kl_theme_choose(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
 #define VIEW_COLOR_TILE		KL_RGB(0xf2a900)
@@ -525,7 +525,7 @@ mu_view_notice(
 	const char *message,
 	uint64_t now_us)
 {
-	/* The words and until when, told in the log as well (for the tests, ws177-p021). */
+	/* The words and until when, told in the log as well (for the tests). */
 	(void)snprintf(view->notice, sizeof(view->notice), "%s", message);
 	view->notice_until = now_us + VIEW_NOTICE_US;
 	mu_log("NOTICE text=%s", message);
@@ -1204,10 +1204,10 @@ view_problem(
 }
 
 /*
- * Draws a round button of the bar and reports how many times it was
- * pressed since the last frame: a click is one, and a double click is two
- * unless its first click was counted just before (both clicks came within
- * one frame, which the input keeps as one click, ws177-p021).
+ * Draws a round button of the bar and reports how many times it was pressed
+ * since the last frame: a click is one, and a double click is two unless its
+ * first click was counted just before (both clicks came within one frame,
+ * which the input keeps as one click).
  */
 static unsigned
 view_round_button(

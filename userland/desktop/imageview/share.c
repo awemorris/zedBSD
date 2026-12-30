@@ -6,8 +6,8 @@
  */
 
 /*
- * What Image Viewer shares with Files (ws128-p005): moving the image shown
- * to the trash, and the applications that open it.
+ * What Image Viewer shares with Files: moving the image shown to the trash,
+ * and the applications that open it.
  *
  * Both are Files' own code, built into the viewer from Files' sources, so
  * that the two follow one set of rules: the trash is the freedesktop.org

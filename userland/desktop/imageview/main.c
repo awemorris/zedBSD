@@ -6,19 +6,19 @@
  */
 
 /*
- * Image Viewer (ws091): PNG, JPEG and GIF images in a Wayland window,
- * decoded on the CPU and drawn with Vulkan.
+ * Image Viewer: PNG, JPEG and GIF images in a Wayland window, decoded on the
+ * CPU and drawn with Vulkan.
  *
  *   imageview [--display=NAME] [--font=PATH] [--width=N] [--height=N]
  *             [--fullscreen] [--timeout-s=N] [FILE|FOLDER]
  *
  * The file is opened from the command line (with the other images of its
- * folder to go through), or with File > Open (Ctrl+O).  The outcome is
- * one line on standard error: IMAGEVIEW DONE with the reason, or
- * IMAGEVIEW FAILED naming what failed; IMAGEVIEW READY says the first
- * frame is shown, and IMAGEVIEW SHOW each image shown.  ws090-p008: the
- * window and its input are libkeiland's (kl_window); the viewer's own
- * presenter draws the image and the canvas on its surface.
+ * folder to go through), or with File > Open (Ctrl+O).  The outcome is one
+ * line on standard error: IMAGEVIEW DONE with the reason, or IMAGEVIEW FAILED
+ * naming what failed; IMAGEVIEW READY says the first frame is shown, and
+ * IMAGEVIEW SHOW each image shown.  The window and its input are libkeiland's
+ * (kl_window); the viewer's own presenter draws the image and the canvas on
+ * its surface.
  */
 
 #include "window.h"
@@ -129,9 +129,9 @@ static uint32_t *main_pixels;
 static struct iv_canvas main_canvas;
 
 /*
- * The application (WS131 p017, libkeiland's kl_app): the connection, its
- * one queue of inputs (the window's, the actions of its menus and
- * controls), and the desktop's appearance, which the viewer draws in.
+ * The application (libkeiland's kl_app): the connection, its one queue of
+ * inputs (the window's, the actions of its menus and controls), and the
+ * desktop's appearance, which the viewer draws in.
  */
 static struct kl_app *main_kl;
 
@@ -509,7 +509,7 @@ main_loop(
 		/* The chooser the viewer asked for (File > Open), or one it no longer waits for closed. */
 		main_choose();
 
-		/* The image to the trash, or to an application of Open With, when asked (ws128-p005). */
+		/* The image to the trash, or to an application of Open With, when asked. */
 		main_share();
 
 		/* The image put back, or the one shown onto the clipboard, when asked. */
@@ -1003,7 +1003,7 @@ main_opened(void)
 	if (!main_app.opened)
 		return;
 
-	/* The opening is being answered now; Open With follows the image (ws128-p005). */
+	/* The opening is being answered now; Open With follows the image. */
 	main_app.opened = 0;
 	main_openers();
 
@@ -1036,9 +1036,9 @@ main_opened(void)
 }
 
 /*
- * Carries out what the viewer asked of the files (ws128-p005): the image
- * shown into the trash (the viewer then goes on to the next image), or
- * the image opened in an application of Open With.
+ * Carries out what the viewer asked of the files: the image shown into the
+ * trash (the viewer then goes on to the next image), or the image opened in
+ * an application of Open With.
  */
 static void
 main_share(void)

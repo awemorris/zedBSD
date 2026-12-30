@@ -6,18 +6,18 @@
  */
 
 /*
- * PDF Viewer (ws079-p006): the parts that know neither Wayland nor Vulkan.
+ * PDF Viewer: the parts that know neither Wayland nor Vulkan.
  *
  * The viewer draws each frame on the CPU into a canvas of premultiplied
- * 0xAARRGGBB words, which the presenter (present.c) shows with Vulkan.
- * Pages are interpreted by libpdf into display lists and rasterized by
- * libpdf's CPU rasterizer at the zoom in force; the rasters are kept in a
- * cache and copied into the frame.  The view (view.c) lays the pages out
- * in one of two modes: a vertical continuous scroll, or one page at a time
- * turned by a sideways drag (a swipe) or the keys.  ws079-p015: a sidebar
- * of page thumbnails on the left, and a card that asks for the password
- * of an encrypted document.  ws081-p012: the touch screen (touch.c) scrolls
- * with inertia, zooms with two fingers and swipes pages.
+ * 0xAARRGGBB words, which the presenter (present.c) shows with Vulkan.  Pages
+ * are interpreted by libpdf into display lists and rasterized by libpdf's CPU
+ * rasterizer at the zoom in force; the rasters are kept in a cache and copied
+ * into the frame.  The view (view.c) lays the pages out in one of two modes:
+ * a vertical continuous scroll, or one page at a time turned by a sideways
+ * drag (a swipe) or the keys.  A sidebar of page thumbnails on the left, and
+ * a card that asks for the password of an encrypted document.  The touch
+ * screen (touch.c) scrolls with inertia, zooms with two fingers and swipes
+ * pages.
  */
 
 #ifndef PDFVIEWER_VIEWER_H
@@ -97,8 +97,7 @@ enum pv_event_type {
 /*
  * One input: where the pointer was, what happened, the modifiers held and
  * when (milliseconds of the monotonic clock), and for a key whether it is a
- * repeat of a key held (BUG-111).  Only the fields of its type are
- * meaningful.
+ * repeat of a key held.  Only the fields of its type are meaningful.
  */
 struct pv_event {
 	enum pv_event_type type;
@@ -180,11 +179,10 @@ struct pv_canvas {
 
 /*
  * One page of the open document: its shown size in points (after the
- * document's turns), its display
- * list once interpreted (NULL before), its raster at one scale once
- * drawn, and its thumbnail once drawn for the sidebar (NULL before).  used
- * orders the rasters for the cache's eviction.  ws128-p004: its words as
- * libpdf reads them (NULL: none), once read (text_read).  ws177-p041: its
+ * document's turns), its display list once interpreted (NULL before), its
+ * raster at one scale once drawn, and its thumbnail once drawn for the
+ * sidebar (NULL before).  used orders the rasters for the cache's eviction.
+ * Its words as libpdf reads them (NULL: none), once read (text_read).  Its
  * words as Find's keys (find.c, NULL until made), and how many places the
  * words looked for are found on it (find_count, which holds while
  * find_generation is the viewer's).
@@ -257,40 +255,38 @@ struct pv_document {
  * has been typed (never logged, cleared after each try), and
  * password_wrong says the last try was refused.
  *
- * ws081-p012: touching says fingers are on the pages or the content glides
- * after them (touch.c), and zooming that two fingers are changing the zoom:
- * while zooming, the frame shows the pages' rasters stretched to the new
- * scale instead of drawing them again, until the fingers stop.
+ * Touching says fingers are on the pages or the content glides after them
+ * (touch.c), and zooming that two fingers are changing the zoom: while
+ * zooming, the frame shows the pages' rasters stretched to the new scale
+ * instead of drawing them again, until the fingers stop.
  *
- * BUG-259: resizing says the window's size changed at resized_at (the
- * view's clock) and has not stayed still long enough since; the frame
- * shows the pages' rasters stretched to the new scale, as while zooming,
- * and pv_app_tick draws them again once it settles.
+ * Resizing says the window's size changed at resized_at (the view's clock)
+ * and has not stayed still long enough since; the frame shows the pages'
+ * rasters stretched to the new scale, as while zooming, and pv_app_tick draws
+ * them again once it settles.
  *
- * ws090-p008: choosing says the viewer waits for the answer of libkeiland's
- * file chooser, which the window shows starting at chooser_folder
- * (pv_app_chosen takes the answer).  keyboard_right and keyboard_bottom are how much of the
- * window the on-screen keyboard covers from its right and its bottom edge
- * (0 without it); the password card stays in the part it leaves.
+ * Choosing says the viewer waits for the answer of libkeiland's file chooser,
+ * which the window shows starting at chooser_folder (pv_app_chosen takes the
+ * answer).  keyboard_right and keyboard_bottom are how much of the window the
+ * on-screen keyboard covers from its right and its bottom edge (0 without
+ * it); the password card stays in the part it leaves.
  *
- * ws128-p004 (find.c): the words Find looks for, the place found (its
- * page, first character and length; find_found: one is shown), and whether
- * the titlebar's find field is asked to take the keyboard (main.c); the
- * selection (a drag under way, whether it moved, whether there is one, its
- * page and its two ends, characters of the page's text); and the words
- * copied that main.c puts on the clipboard (copy_text, malloc'd, NULL when
- * none waits).
+ * The words Find looks for, the place found (its page, first character and
+ * length; find_found: one is shown), and whether the titlebar's find field is
+ * asked to take the keyboard (main.c); the selection (a drag under way,
+ * whether it moved, whether there is one, its page and its two ends,
+ * characters of the page's text); and the words copied that main.c puts on
+ * the clipboard (copy_text, malloc'd, NULL when none waits).
  *
- * ws177-p041: the words' keys (find_keys, find_key_length), the place
- * shown as a key (find_key_at), and the count of the places: its
- * generation (one more each time the words change), whether every page is
- * counted, the next page to count and the total so far.  ws177-p042: the
- * selection's end may be on another page than its start (select_caret_page);
- * the last press of the pointer (click_*) and how many clicks in a row it
- * ends (two: a word, three: a line); and whether the handles of a finger's
- * selection are shown.  ws177-p043: the find field inside the window
- * (without the titlebar): whether it is open, and whether main.c is asked
- * to give it the keyboard.
+ * The words' keys (find_keys, find_key_length), the place shown as a key
+ * (find_key_at), and the count of the places: its generation (one more each
+ * time the words change), whether every page is counted, the next page to
+ * count and the total so far.  The selection's end may be on another page
+ * than its start (select_caret_page); the last press of the pointer (click_*)
+ * and how many clicks in a row it ends (two: a word, three: a line); and
+ * whether the handles of a finger's selection are shown.  The find field
+ * inside the window (without the titlebar): whether it is open, and whether
+ * main.c is asked to give it the keyboard.
  *
  * The same panel asks a page's number to go to (bar_page; bar_wrong: what
  * was typed is no number).
@@ -401,11 +397,11 @@ struct pv_app {
 	int sidebar_asked;		/* the document opened the sidebar, not the user */
 
 	/*
-	 * Drag and drop out of the window (ws189-p003): a press in the
-	 * selection that waits to drag its text (where it pressed), when the
-	 * last press went down (a press held still PV_DRAG_HOLD_MS on an
-	 * image drags the image), and the drag asked of main.c (PV_DRAG_*)
-	 * with the image's page and corners (page points, from the top left).
+	 * Drag and drop out of the window: a press in the selection that
+	 * waits to drag its text (where it pressed), when the last press went
+	 * down (a press held still PV_DRAG_HOLD_MS on an image drags the
+	 * image), and the drag asked of main.c (PV_DRAG_*) with the image's
+	 * page and corners (page points, from the top left).
 	 */
 	int text_drag_armed;
 	int text_press_x;
@@ -416,7 +412,7 @@ struct pv_app {
 	double drag_quad[8];
 };
 
-/* The drags out of the window main.c is asked for (ws189-p003). */
+/* The drags out of the window main.c is asked for. */
 #define PV_DRAG_NONE		0
 #define PV_DRAG_TEXT		1
 #define PV_DRAG_IMAGE		2
@@ -481,8 +477,8 @@ void pv_app_swipe_end(struct pv_app *app, double velocity, int may_turn);
 void pv_app_go_to(struct pv_app *app, size_t index);
 
 /*
- * The find field inside the window (ws177-p043): its panel, the field in
- * it, and where the place's number is written, in window coordinates.
+ * The find field inside the window: its panel, the field in it, and where the
+ * place's number is written, in window coordinates.
  */
 struct pv_bar_place {
 	int x;
@@ -502,7 +498,7 @@ struct pv_bar_place {
 #define PV_BAR_PADDING		8
 #define PV_BAR_STATUS		110
 
-/* Find and the selection (find.c, ws128-p004). */
+/* Find and the selection (find.c). */
 void pv_find_text(struct pv_app *app, const char *query);
 void pv_find_next(struct pv_app *app, int direction);
 int pv_select_button(struct pv_app *app, const struct pv_event *event);

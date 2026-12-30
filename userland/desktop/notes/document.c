@@ -6,8 +6,8 @@
  */
 
 /*
- * The notebook model of Notes: pages of strokes, and the history that
- * takes changes back (plan/ws079/design-input-notes.md section 5.1).
+ * The notebook model of Notes: pages of strokes, and the history that takes
+ * changes back.
  *
  * Four primitive changes alter a document: a stroke inserted at a place on
  * a page, a stroke removed by its number, a page inserted, a page removed.
@@ -29,8 +29,7 @@
 
 /*
  * How far past a line's visible half width the eraser's centre may be and
- * still erase the line rather than a fill under it (ws216-p005, the
- * user's choice for D7 (c)), in points.
+ * still erase the line rather than a fill under it, in points.
  */
 #define DOCUMENT_ERASE_NEAR	2.0f
 
@@ -310,11 +309,11 @@ notes_stroke_append(
  *
  * The polygons come from libpdf's outlines (shape.c), the one source of a
  * stroke's shape on the screen and in the PDF: the pen's from
- * pdf_outline_stroke() (a highlighter ignores the pressure and draws its
- * full width), the brush's, the pencil's and the watercolour's from their
- * baked factors (ws216-p003).  The box holds every shape.  Returns 0,
- * EINVAL for a stroke without samples (or values that do not fit its
- * tool), or the errno value libpdf reports.
+ * pdf_outline_stroke() (a highlighter ignores the pressure and draws its full
+ * width), the brush's, the pencil's and the watercolour's from their baked
+ * factors.  The box holds every shape.  Returns 0, EINVAL for a stroke
+ * without samples (or values that do not fit its tool), or the errno value
+ * libpdf reports.
  */
 int
 notes_stroke_outline(
@@ -695,8 +694,8 @@ notes_document_add_stroke(
 
 /*
  * Adds a finished stroke on a page before the stroke at a place (the count
- * puts it on top), as a change the user can undo (ws216-p005: a fill goes
- * just above what is seen where it was poured).
+ * puts it on top), as a change the user can undo (a fill goes just above what
+ * is seen where it was poured).
  *
  * The page owns the stroke afterwards; on failure the caller still does.
  * Returns 0, EINVAL or ENOMEM.
@@ -717,8 +716,8 @@ notes_document_add_stroke_at(
 		return EINVAL;
 
 	/*
-	 * The values the formulas give the finished stroke are baked into it
-	 * (ws216-p003): its shape is kept as drawn from now on.
+	 * The values the formulas give the finished stroke are baked into it:
+	 * its shape is kept as drawn from now on.
 	 */
 	error = notes_stroke_bake(stroke);
 	if (error != 0)
@@ -1039,11 +1038,10 @@ notes_document_add_strokes(
 }
 
 /*
- * Finds the stroke seen at a point of a page (ws216-p005, D6 (a)): the
- * topmost whose shapes hold the point by the nonzero rule, a shape too
- * faint for the fill to see as a border (shape_seen()) not counted.
- * Returns 1 with its index, or 0 when the point shows the paper (or the
- * page's background).
+ * Finds the stroke seen at a point of a page: the topmost whose
+ * shapes hold the point by the nonzero rule, a shape too faint for the fill
+ * to see as a border (shape_seen()) not counted.  Returns 1 with its index,
+ * or 0 when the point shows the paper (or the page's background).
  */
 int
 notes_document_seen_at(
@@ -1139,12 +1137,11 @@ notes_document_erase_begin(
  * Removes every stroke of a page that an eraser circle touches.
  *
  * The circle is at (x, y) with a radius, in points.  An eraser operation
- * removes lines, or fills (ws216-p005, the user's choice for D7 (c),
- * decided where it first meets something: erase_decide()).  A line under
- * an opaque fill where the circle meets it is not removed; a fill goes
- * whole, the topmost one under the centre only.  *removed tells how many
- * strokes went.  Returns 0, or ENOMEM (the strokes removed so far stay
- * removed and in the history).
+ * removes lines, or fills (decided where it
+ * first meets something: erase_decide()).  A line under an opaque fill where
+ * the circle meets it is not removed; a fill goes whole, the topmost one
+ * under the centre only.  *removed tells how many strokes went.  Returns 0,
+ * or ENOMEM (the strokes removed so far stay removed and in the history).
  */
 int
 notes_document_erase_at(
@@ -1231,19 +1228,18 @@ notes_document_erase_at(
 
 /*
  * Cuts the ink an eraser circle covers out of the strokes of a page (the
- * partial eraser, design-input-notes.md section 5.1).
+ * partial eraser).
  *
- * The circle is at (x, y) with a radius, in points.  A stroke it touches
- * is taken off the page and the pieces of its path outside the circle
- * (widened by the stroke's reach, so that the circle's edge is where the
- * ink ends) are put in its place, each a new stroke of the same tool,
- * colour and width with a new number and the baked values of the samples
- * it keeps (ws216-p003); where the path crosses the circle the pieces end
- * at the crossing.  A stroke wholly inside leaves no piece.  What an
- * operation reaches is decided as in notes_document_erase_at(); a fill
- * goes whole (ws216-p005).  *cut tells how many strokes were cut.  The drag's cuts gather into one
- * change to undo.  Returns 0, EINVAL or ENOMEM (the cuts made so far stay,
- * and in the history).
+ * The circle is at (x, y) with a radius, in points.  A stroke it touches is
+ * taken off the page and the pieces of its path outside the circle (widened
+ * by the stroke's reach, so that the circle's edge is where the ink ends) are
+ * put in its place, each a new stroke of the same tool, colour and width with
+ * a new number and the baked values of the samples it keeps; where the path
+ * crosses the circle the pieces end at the crossing.  A stroke wholly inside
+ * leaves no piece.  What an operation reaches is decided as in
+ * notes_document_erase_at(); a fill goes whole.  *cut tells how many strokes
+ * were cut.  The drag's cuts gather into one change to undo.  Returns 0,
+ * EINVAL or ENOMEM (the cuts made so far stay, and in the history).
  */
 int
 notes_document_erase_parts_at(
@@ -1350,11 +1346,11 @@ notes_document_redo(
 }
 
 /*
- * Edits an object of a page, as a change the user can undo (ws175-p007):
- * state is the object's new state (copied, its image held once more) --
- * one of the page's own objects by its key, on a page drawn over the base
- * PDF, or an inserted image by its number, which a new one puts over the
- * page's other inserted objects.  Returns 0, EINVAL, or ENOMEM.
+ * Edits an object of a page, as a change the user can undo: state is the
+ * object's new state (copied, its image held once more) -- one of the page's
+ * own objects by its key, on a page drawn over the base PDF, or an inserted
+ * image by its number, which a new one puts over the page's other inserted
+ * objects.  Returns 0, EINVAL, or ENOMEM.
  */
 int
 notes_document_edit_object(
@@ -1371,7 +1367,7 @@ notes_document_edit_object(
 	if ((state->flags & ~known) != 0U)
 		return EINVAL;
 
-	/* New words are UTF-8 there (a line's of the page, ws175-p004, or an inserted text's of a size, ws175-p005). */
+	/* New words are UTF-8 there (a line's of the page, or an inserted text's of a size). */
 	if ((state->flags & NOTES_EDIT_TEXT) != 0U && state->text == NULL)
 		return EINVAL;
 
@@ -1397,8 +1393,8 @@ notes_document_edit_object(
 
 /*
  * Puts an object of a page back as the page has it (Reset), or takes an
- * inserted object off the page, as a change the user can undo (ws175-p007).
- * Returns 0, EINVAL, ENOENT when the object has no edit, or ENOMEM.
+ * inserted object off the page, as a change the user can undo.  Returns 0,
+ * EINVAL, ENOENT when the object has no edit, or ENOMEM.
  */
 int
 notes_document_reset_object(
@@ -1770,8 +1766,9 @@ undo_revert(
 		}
 
 		/*
-		 * The entry holds the stroke until it is redone; its count of one
-		 * is what lets the history free it when the entry is forgotten.
+		 * The entry holds the stroke until it is redone; its count of
+		 * one is what lets the history free it when the entry is
+		 * forgotten.
 		 */
 		entry->strokes[0] = stroke;
 		entry->count = 1U;
@@ -1937,7 +1934,7 @@ stroke_touches(
 	/*
 	 * A fill is not touched by its path (its corners are contours, not a
 	 * line): the eraser removes it by what is seen at its centre
-	 * (erase_fill(), ws216-p005).
+	 * (erase_fill()).
 	 */
 	if (stroke->tool == NOTES_TOOL_FILL)
 		return 0;
@@ -2013,9 +2010,10 @@ erase_parts_cut(
 			continue;
 
 		/*
-		 * The pieces of the path outside the circle widened by the stroke's
-		 * reach (so that a piece's round end stops at the circle's edge); a
-		 * path the circle does not cross stays.  A fill leaves no piece.
+		 * The pieces of the path outside the circle widened by the
+		 * stroke's reach (so that a piece's round end stops at the
+		 * circle's edge); a path the circle does not cross stays.  A
+		 * fill leaves no piece.
 		 */
 		pieces = NULL;
 		piece_count = 0;
@@ -2127,12 +2125,12 @@ erase_reached(
 
 /*
  * Decides what an eraser operation removes, where it first meets something
- * (ws216-p005, the user's choice for D7 (c), 2026-10-13: what is seen comes
- * first).  Lines, when the centre is within a line's visible half width
- * and DOCUMENT_ERASE_NEAR of it there, the line not under an opaque fill;
- * otherwise fills, when the centre is inside a fill; otherwise lines, when
- * the circle touches one not under a fill.  A drag keeps the decision
- * until it ends; a single call decides for itself.
+ * (what is seen comes first).  Lines, when the
+ * centre is within a line's visible half width and DOCUMENT_ERASE_NEAR of it
+ * there, the line not under an opaque fill; otherwise fills, when the centre
+ * is inside a fill; otherwise lines, when the circle touches one not under a
+ * fill.  A drag keeps the decision until it ends; a single call decides for
+ * itself.
  */
 static unsigned
 erase_decide(
@@ -2326,7 +2324,7 @@ stroke_near(
 	size_t index;
 	int error;
 
-	/* The line's box widened by the margin, which a point outside is not near (p005 code review M1). */
+	/* The line's box widened by the margin, which a point outside is not near (code review M1). */
 	error = notes_stroke_outline(stroke);
 	if (error != 0)
 		return 0;
@@ -2358,11 +2356,11 @@ stroke_near(
 }
 
 /*
- * Tells whether the line at an index of a page is covered by fills above
- * it (fills are opaque) wherever the eraser meets it: at the place of its
- * path nearest the centre, and at each of its samples within the radius
- * and its visible half width of the centre (p005 code review 4: a line
- * seen anywhere in the circle is not covered).
+ * Tells whether the line at an index of a page is covered by fills above it
+ * (fills are opaque) wherever the eraser meets it: at the place of its path
+ * nearest the centre, and at each of its samples within the radius and its
+ * visible half width of the centre (a line seen anywhere in the circle is not
+ * covered).
  */
 static int
 stroke_covered(
@@ -2458,11 +2456,11 @@ point_covered(
 
 /*
  * Tells whether a shape on white paper differs from the paper by more than
- * NOTES_FILL_THRESHOLD in a channel (review-1 L-1): the same test the
- * fill's borders take, so that what a fill goes above is what bounds it.
- * Its opacity is the colour's times the shape's, through the grain's mean
- * for the pencil; laid over or multiplied, white changes by the opacity
- * times the channel's distance from white.
+ * NOTES_FILL_THRESHOLD in a channel: the same test the fill's borders take,
+ * so that what a fill goes above is what bounds it.  Its opacity is the
+ * colour's times the shape's, through the grain's mean for the pencil; laid
+ * over or multiplied, white changes by the opacity times the channel's
+ * distance from white.
  */
 static int
 shape_seen(
@@ -2827,7 +2825,8 @@ piece_add(
 
 	/*
 	 * Room for the baked values: a piece never has more samples than the
-	 * stroke has and two crossings, so its arrays are made that large once.
+	 * stroke has and two crossings, so its arrays are made that large
+	 * once.
 	 */
 	room = stroke->point_count + 2U;
 	if (stroke->factors != NULL && (*piece)->factors == NULL) {
