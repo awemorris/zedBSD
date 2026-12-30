@@ -1130,7 +1130,7 @@ sftp_list_copy(
 	for (index = 0; index < reply->count; index++) {
 		error = sftp_client_name_next(client, &name, &name_size, &long_name, &long_size, &attrs);
 		if (error != 0)
-			break;
+			return EIO;
 
 		/* An empty name is not a name. */
 		if (name_size == 0)
