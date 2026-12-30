@@ -408,6 +408,16 @@ struct list_caption_place {
  */
 struct list_text_fill;
 
+/* How many of the gradients drawn last a walk keeps for the boxes after them. */
+#define LIST_GRADIENTS_KEPT	8
+
+/* A gradient drawn, the list its bitmap lasts as long as (NULL: an empty place), and the bitmap. */
+struct list_gradient_kept {
+	const struct paint_list *list;
+	const struct css_gradient *gradient;
+	const struct img_bitmap *bitmap;
+};
+
 struct list_walk {
 	struct paint_list *list;
 	struct text_system *text;
@@ -434,6 +444,9 @@ struct list_walk {
 	int loop_groups;
 	/* The layers whose filter groups are open in that loop. */
 	const struct layout_box *groups[16];
+	/* The gradients drawn last, and the place the next one takes. */
+	struct list_gradient_kept gradients[LIST_GRADIENTS_KEPT];
+	unsigned gradient_next;
 	/* The index of each open group's PAINT_GROUP item, which is fitted to what it holds when it ends. */
 	size_t group_items[16];
 	/* How many clips were added around each open group (those of the boxes around its box, which cut it after it is filtered or turned). */
@@ -15879,11 +15892,14 @@ list_gradient(
 	layout_unit height,
 	int axis)
 {
+	struct list_gradient_kept *kept;
 	struct css_gradient scaled;
+	struct css_gradient *copy;
 	struct img_bitmap *bitmap;
 	float fit;
 	int pixel_width;
 	int pixel_height;
+	int index;
 	int error;
 
 	/* The tile's size in pixels. */
@@ -15903,6 +15919,14 @@ list_gradient(
 		pixel_height = list_fit_side((float)pixel_height * fit);
 	}
 
+	/* The same gradient drawn a while ago in the same size is the same picture (a page has many boxes of one style; equal gradients have equal bytes). */
+	for (index = 0; index < LIST_GRADIENTS_KEPT; index++) {
+		kept = &walk->gradients[index];
+		if (kept->list == walk->list && kept->bitmap->width == pixel_width && kept->bitmap->height == pixel_height &&
+		    memcmp(kept->gradient, gradient, sizeof(*gradient)) == 0)
+			return kept->bitmap;
+	}
+
 	/* The bitmap record and its pixels last as long as the list. */
 	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));
 	if (bitmap == NULL) {
@@ -15915,6 +15939,17 @@ list_gradient(
 		if (error == ENOMEM)
 			walk->error = error;
 		return NULL;
+	}
+
+	/* Kept for the boxes after this one, in the place of the oldest (without memory it is only not kept). */
+	copy = wb_arena_alloc(&walk->list->arena, sizeof(*copy));
+	if (copy != NULL) {
+		memcpy(copy, gradient, sizeof(*copy));
+		kept = &walk->gradients[walk->gradient_next];
+		kept->list = walk->list;
+		kept->gradient = copy;
+		kept->bitmap = bitmap;
+		walk->gradient_next = (walk->gradient_next + 1U) % LIST_GRADIENTS_KEPT;
 	}
 
 	/* Succeeded: the gradient's bitmap. */
