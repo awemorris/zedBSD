@@ -114,6 +114,7 @@ static uint32_t draw_channels_kept(const struct gles_target *target, unsigned in
 static int draw_clear_whole(const struct gles_state *state, const struct zegl_surface *surface, GLbitfield mask);
 static struct gles_program *draw_clear_program(struct gles_state *state, unsigned kind, unsigned index);
 static int draw_clear_masked(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, unsigned kind, unsigned index, uint32_t channels, const VkClearValue *value);
+static void draw_clear_clamp(VkClearValue *value);
 static void draw_clear_attachment(struct gles_state *state, const struct gles_target *target, const VkClearAttachment *attachment);
 static void draw_clear_color(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, unsigned index, const VkClearValue *value);
 static void draw_clear_depth(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, VkImageAspectFlags aspects, const VkClearValue *value);
@@ -802,6 +803,7 @@ glClear(
 	struct zegl_surface *surface;
 	struct gles_target target;
 	VkClearValue values[2];
+	VkClearValue given;
 	VkClearValue color;
 	const VkClearValue *clear;
 	VkImageAspectFlags aspects;
@@ -839,9 +841,12 @@ glClear(
 		return;
 	}
 
-	/* The values. */
+	/* The values: the colour as it was given, and clamped to [0, 1] for the surface's own image and for integers. */
+	memset(&given, 0, sizeof(given));
+	memcpy(given.color.float32, context->gles.clear_color, 4U * sizeof(float));
 	memset(values, 0, sizeof(values));
-	memcpy(values[0].color.float32, context->gles.clear_color, 4U * sizeof(float));
+	values[0] = given;
+	draw_clear_clamp(&values[0]);
 	values[1].depthStencil.depth = state->clear_depth;
 	values[1].depthStencil.stencil = (uint32_t)state->clear_stencil & 0xffU;
 
@@ -860,7 +865,7 @@ glClear(
 
 	/* Each colour attachment in the mask (integers get the colour's values as integers). */
 	for (index = 0U; (mask & GL_COLOR_BUFFER_BIT) != 0U && index < target.color_count; index++) {
-		color = values[0];
+		color = given;
 		if ((target.integer_mask & (1U << index)) != 0U) {
 			for (channel = 0U; channel < 4U; channel++)
 				color.color.int32[channel] = (int32_t)values[0].color.float32[channel];
@@ -4633,6 +4638,24 @@ draw_clear_masked(
 	return 0;
 }
 
+/* Clamps each channel of a clear colour to [0, 1], as a normalized buffer takes it (0 for a channel that is not a number). */
+static void
+draw_clear_clamp(
+	VkClearValue *value)
+{
+	float *channels;
+	unsigned index;
+
+	/* Each channel. */
+	channels = value->color.float32;
+	for (index = 0U; index < 4U; index++) {
+		if (!(channels[index] > 0.0f))
+			channels[index] = 0.0f;
+		if (channels[index] > 1.0f)
+			channels[index] = 1.0f;
+	}
+}
+
 /* Clears an attachment over the scissor box or the whole target, every channel and bit of it. */
 static void
 draw_clear_attachment(
@@ -4667,11 +4690,11 @@ draw_clear_color(
 {
 	VkClearAttachment attachment;
 	VkClearValue color;
-	const struct gles_format *format;
 	uint32_t channels;
 	uint32_t kept;
 	uint32_t written;
 	unsigned kind;
+	unsigned program_kind;
 	int status;
 
 	/* Not an attachment no draw buffer writes, or one whose colour mask writes none of its channels. */
@@ -4683,8 +4706,15 @@ draw_clear_color(
 	if (written == 0U)
 		return;
 
-	/* A format without alpha is kept with an alpha that stays 1. */
+	/* The value: a normalized format takes it clamped, a float or integer one as it is. */
 	color = *value;
+	kind = GLES_TEXEL_NORM;
+	if (target->fbo != NULL)
+		kind = target->fbo->color_formats[index]->kind;
+	if (kind == GLES_TEXEL_NORM)
+		draw_clear_clamp(&color);
+
+	/* A format without alpha is kept with an alpha that stays 1. */
 	if ((kept & 8U) == 0U) {
 		if ((target->integer_mask & (1U << index)) != 0U) {
 			color.color.int32[3] = 1;
@@ -4695,18 +4725,15 @@ draw_clear_color(
 
 	/* The mask keeps a channel of the format: drawn, with a fragment shader of the attachment's type. */
 	if (written != kept) {
-		kind = GLES_CLEAR_FLOAT;
-		if (target->fbo != NULL) {
-			format = target->fbo->color_formats[index];
-			if (format->kind == GLES_TEXEL_INT) {
-				kind = GLES_CLEAR_INT;
-			} else if (format->kind == GLES_TEXEL_UINT) {
-				kind = GLES_CLEAR_UINT;
-			}
+		program_kind = GLES_CLEAR_FLOAT;
+		if (kind == GLES_TEXEL_INT) {
+			program_kind = GLES_CLEAR_INT;
+		} else if (kind == GLES_TEXEL_UINT) {
+			program_kind = GLES_CLEAR_UINT;
 		}
 
 		/* Done, unless the target cannot be drawn so. */
-		status = draw_clear_masked(context, state, target, kind, index, channels, &color);
+		status = draw_clear_masked(context, state, target, program_kind, index, channels, &color);
 		if (status == 0)
 			return;
 	}
