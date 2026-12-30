@@ -189,6 +189,8 @@ main(
 	const char *cache;
 	const char *boot_path;
 	char default_boot[64];
+	char here[PATH_MAX];
+	char cache_path[2U * PATH_MAX];
 	struct timespec now;
 	sigset_t signals;
 	int flags;
@@ -244,6 +246,16 @@ main(
 		cache = getenv("TMPDIR");
 		if (cache == NULL || cache[0] == '\0')
 			cache = "/tmp";
+	}
+
+	/* The daemon leaves the directory it was started in, so the path must not depend on it. */
+	if (cache[0] != '/') {
+		if (getcwd(here, sizeof(here)) == NULL) {
+			fprintf(stderr, "userfs-sample: %s: %s\n", cache, strerror(errno));
+			return 1;
+		}
+		(void)snprintf(cache_path, sizeof(cache_path), "%s/%s", here, cache);
+		cache = cache_path;
 	}
 	sample.cache = cache;
 
@@ -323,6 +335,10 @@ main(
 		fprintf(stderr, "userfs-sample: cannot mount on %s: %s\n", mount_point, strerror(error));
 		return 1;
 	}
+
+	/* A daemon standing in its own mount would keep it from being unmounted at the end. */
+	if (chdir("/") != 0)
+		fprintf(stderr, "userfs-sample: /: %s\n", strerror(errno));
 
 	/* Once mounted, nothing writes what an earlier daemon left, and nothing is served before it is back. */
 	if (sample.journal != NULL) {

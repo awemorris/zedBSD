@@ -542,6 +542,35 @@ test_times_after_release(void)
 	daemon_kill();
 }
 
+/* A daemon does not keep the directory it was started in, which may be in its own mount. */
+static void
+test_leaves_directory(void)
+{
+	struct userfs_attr attr;
+	char path[64];
+	char target[PATH_MAX];
+	ssize_t length;
+	int status;
+
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, USERFS_ROOT_NODE, "", 0U, &attr), 0);
+	(void)snprintf(path, sizeof(path), "/proc/%ld/cwd", (long)daemon_pid);
+	length = readlink(path, target, sizeof(target) - 1U);
+	CHECK_EQ(length > 0, 1);
+	target[length > 0 ? length : 0] = '\0';
+	CHECK_EQ(strcmp(target, "/"), 0);
+
+	/* The relative cache directory still works. */
+	CHECK_EQ(ask_daemon(USERFS_LOOKUP, USERFS_ROOT_NODE, "written", 0U, &attr), 0);
+	CHECK_EQ(ask_daemon(USERFS_OPEN, attr.node, "", USERFS_OPEN_TRUNCATE, &attr), 0);
+	CHECK_EQ(ask_daemon(USERFS_RELEASE, attr.node, "", USERFS_RELEASE_UNUSED, NULL), 0);
+	(void)kill(daemon_pid, SIGTERM);
+	if (waitpid(daemon_pid, &status, 0) != daemon_pid)
+		give_up("waitpid");
+	(void)close(test_socket);
+	CHECK_EQ(WIFEXITED(status) != 0 && WEXITSTATUS(status) == 0, 1);
+}
+
 int
 main(void)
 {
@@ -564,6 +593,7 @@ main(void)
 
 	test_numbers_after_takeover();
 	test_times_after_release();
+	test_leaves_directory();
 
 	printf("checks: %u\n", test_checks);
 	if (test_failures != 0U) {
