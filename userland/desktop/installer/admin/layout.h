@@ -1,0 +1,59 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The partitions of an installation into a free range of a disk, planned
+ * and checked against the disk's table: where the ESP, the swap partition
+ * and the root go, which slots they take, which entries are deleted and
+ * which have to stay exactly as they are.  Only the plan and the table are
+ * looked at (no device), so the planning is checked on the host.
+ */
+
+#ifndef USERLAND_DESKTOP_INSTALLER_ADMIN_LAYOUT_H
+#define USERLAND_DESKTOP_INSTALLER_ADMIN_LAYOUT_H
+
+#include "plan.h"
+
+#include "userland/base/diskpart/table.h"
+
+/* The names the partitions an installation makes take. */
+#define SESSION_ESP_NAME	"EFI System"
+#define SESSION_ROOT_NAME	"zedBSD installed root"
+#define SESSION_SWAP_NAME	"zedBSD installed swap"
+
+/* The most entries a table may have, and the partitions an installation makes. */
+#define LAYOUT_ENTRIES_MAX	16U
+#define LAYOUT_NEW		3U
+
+/*
+ * An installation into a free range as it is planned: the three partitions
+ * with their slots, the slots deleted, and the entries that have to stay
+ * exactly as they are.
+ */
+struct layout_free {
+	struct plan_tuple esp;
+	struct plan_tuple swap;
+	struct plan_tuple root;
+	unsigned esp_slot;
+	unsigned swap_slot;
+	unsigned root_slot;
+	unsigned delete_slot[PLAN_DELETES_MAX];
+	struct dp_part kept[LAYOUT_ENTRIES_MAX];
+	unsigned kept_count;
+};
+
+/*
+ * Plans the partitions inside the range and rehearses the change on the
+ * loaded table, in memory only.  The caller sets the three PARTUUIDs first.
+ * Returns 0, or the errno value of the first check that fails.
+ */
+int layout_free_make(struct dp_table *table, const struct plan_disk *disk, const struct install_plan *plan, struct layout_free *layout);
+
+/* Checks that a table is the planned one: the kept entries unchanged, the three new ones exact, nothing else. */
+int layout_free_check(const struct dp_table *table, const struct layout_free *layout);
+
+#endif

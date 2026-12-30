@@ -6,15 +6,22 @@
  */
 
 /*
- * Host check for an installation into a free range: the request's grammar
- * and the plan's checks, with 512 and 4096 byte sectors.
+ * Host check for an installation into a free range: the request's grammar,
+ * the plan's checks, and the partitions laid out and written into a table
+ * on a sparse file (in the directory given), with 512 and 4096 byte
+ * sectors.  No device is opened.
  */
 
+#include "userland/desktop/installer/admin/layout.h"
 #include "userland/desktop/installer/admin/plan.h"
 
+#include <uapi/gpt-type.h>
+
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The request's text before the layout: a disk of 512 byte sectors. */
 #define TEST_HEAD \
@@ -29,6 +36,50 @@
 /* A PARTUUID a tuple of the test names. */
 #define TEST_UUID	"11111111-2222-4333-8444-555555555555"
 
+/* The PARTUUIDs of the three partitions a layout makes. */
+#define TEST_ESP_UUID	"eeeeeeee-2222-4333-8444-555555555551"
+#define TEST_SWAP_UUID	"eeeeeeee-2222-4333-8444-555555555552"
+#define TEST_ROOT_UUID	"eeeeeeee-2222-4333-8444-555555555553"
+
+/* The GUID of the test's disks. */
+#define TEST_DISK_UUID	"99999999-2222-4333-8444-555555555555"
+
+/* The size of the test's disk, 72 GiB of sparse file. */
+#define TEST_DISK_MIB	73728ULL
+
+/* The disk file of a test, its geometry and the file descriptor on it. */
+struct test_disk {
+	int fd;
+	uint32_t sector_bytes;
+	uint64_t sectors;
+};
+
+/* One partition a test's table starts with. */
+struct test_part {
+	unsigned slot;
+	uint64_t start_mib;
+	uint64_t mib;
+	const char *type;
+	const char *name;
+	uint64_t attributes;
+};
+
+/* A table as Windows leaves a disk: free space between its two data partitions. */
+static const struct test_part test_windows[] = {
+	{ 1U, 1U, 100U, KERN_GPT_TYPE_EFI_SYSTEM, "EFI system partition", 0x8000000000000000ULL },
+	{ 2U, 101U, 16U, KERN_GPT_TYPE_MICROSOFT_RESERVED, "Microsoft reserved partition", 0x8000000000000000ULL },
+	{ 3U, 117U, 20480U, KERN_GPT_TYPE_BASIC_DATA, "Basic data partition", 0U },
+	{ 4U, 61557U, 8192U, KERN_GPT_TYPE_BASIC_DATA, "Data", 0U },
+	{ 5U, 69749U, 750U, KERN_GPT_TYPE_WINDOWS_RECOVERY, "Recovery", 0x8000000000000001ULL },
+};
+
+/* Where the free space of the Windows table starts and how long it is, in MiB. */
+#define TEST_FREE_MIB		20597ULL
+#define TEST_FREE_SIZE_MIB	40960ULL
+
+/* The directory the disk files are made in. */
+static const char *test_directory;
+
 /* Count of failed checks the run reports. */
 static int test_failures;
 
@@ -40,16 +91,66 @@ static void test_prefixes(void);
 static void test_plan_fill(uint32_t sector_bytes, struct plan_disk *disk, struct install_plan *plan);
 static int test_plan_check(const struct plan_disk *disk, const struct install_plan *plan);
 static void test_plan_checks(uint32_t sector_bytes);
+static int test_disk_open(struct test_disk *disk, uint32_t sector_bytes);
+static int test_disk_table(struct test_disk *disk, const struct test_part *parts, unsigned count);
+static int test_disk_windows(struct test_disk *disk, uint32_t sector_bytes);
+static void test_disk_close(struct test_disk *disk);
+static int test_read_at(void *context, uint64_t offset, void *data, size_t size);
+static int test_write_at(void *context, uint64_t offset, const void *data, size_t size);
+static int test_flush(void *context);
+static void test_io(struct test_disk *disk, struct dp_io *io);
+static int test_load(struct test_disk *disk, struct dp_table *table);
+static void test_mark(struct test_disk *disk, uint64_t sector);
+static void test_marks(struct test_disk *disk, const struct test_part *parts, unsigned count);
+static uint64_t test_digest(const struct test_disk *disk, int skip_tables);
+static void test_fill_plan(const struct test_disk *disk, uint64_t start_mib, uint64_t mib, struct plan_disk *request_disk, struct install_plan *plan);
+static void test_delete(const struct test_disk *disk, struct install_plan *plan, const struct test_part *part);
+static void test_layout_uuids(struct layout_free *layout);
+static int test_make(struct test_disk *disk, const struct plan_disk *request_disk, const struct install_plan *plan, struct layout_free *layout);
+static void test_refused(struct test_disk *disk, const struct plan_disk *request_disk, const struct install_plan *plan, int expected, const char *what);
+static void test_entries(struct test_disk *disk, uint8_t *primary, uint8_t *backup);
+static void test_written(struct test_disk *disk, const struct plan_disk *request_disk, const struct install_plan *plan, const unsigned *slots, const char *what);
+static void test_digest_sees(uint32_t sector_bytes);
+static void test_images(uint32_t sector_bytes);
+static void test_image_refusals(uint32_t sector_bytes);
+static void test_slots(uint32_t sector_bytes);
+static void test_example(uint32_t sector_bytes);
+static void test_check_refusals(uint32_t sector_bytes);
 
 int
-main(void)
+main(
+	int argc,
+	char **argv)
 {
+	/* The disk files go in the directory given. */
+	if (argc != 2) {
+		fprintf(stderr, "usage: installer-layout-host-test DIRECTORY\n");
+		return 2;
+	}
+	test_directory = argv[1];
+
 	/* Runs the checks of the grammar and of the plan, both sector sizes. */
 	test_grammar();
 	test_grammar_refusals();
 	test_prefixes();
 	test_plan_checks(512U);
 	test_plan_checks(4096U);
+
+	/* The comparison the checks below rest on notices a byte changed anywhere. */
+	test_digest_sees(512U);
+	test_digest_sees(4096U);
+
+	/* Lays partitions out and writes them, on files of both sector sizes. */
+	test_images(512U);
+	test_images(4096U);
+	test_image_refusals(512U);
+	test_image_refusals(4096U);
+	test_slots(512U);
+	test_slots(4096U);
+	test_example(512U);
+	test_example(4096U);
+	test_check_refusals(512U);
+	test_check_refusals(4096U);
 
 	/* Reports the run's result. */
 	printf("installer-layout-host-test: %s (%d failures)\n", test_failures == 0 ? "PASS" : "FAIL", test_failures);
@@ -328,4 +429,865 @@ test_plan_checks(
 	test_check(test_plan_check(&disk, &plan) == EINVAL, "the same partition twice");
 	plan.deleted[1].start += grid;
 	test_check(test_plan_check(&disk, &plan) == 0, "two partitions");
+}
+
+/* Makes an empty sparse disk file of the test's size. */
+static int
+test_disk_open(
+	struct test_disk *disk,
+	uint32_t sector_bytes)
+{
+	char path[512];
+	int error;
+
+	/* The file, emptied if a check before left it. */
+	snprintf(path, sizeof(path), "%s/disk%u.img", test_directory, sector_bytes);
+	disk->sector_bytes = sector_bytes;
+	disk->sectors = TEST_DISK_MIB * (PLAN_ALIGN_BYTES / sector_bytes);
+	disk->fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (disk->fd < 0)
+		return errno;
+
+	/* Its size, without any block. */
+	error = ftruncate(disk->fd, (off_t)(TEST_DISK_MIB * PLAN_ALIGN_BYTES));
+	if (error != 0)
+		return errno;
+
+	/* Succeeded: the disk is empty. */
+	return 0;
+}
+
+/* Writes a new GPT with the partitions given to the disk file. */
+static int
+test_disk_table(
+	struct test_disk *disk,
+	const struct test_part *parts,
+	unsigned count)
+{
+	struct dp_table table;
+	struct dp_io io;
+	char uuid[PLAN_GUID_TEXT + 1U];
+	uint64_t grid;
+	unsigned i;
+	int started;
+	int error;
+
+	/* A new, empty GPT. */
+	test_io(disk, &io);
+	error = dp_initialize_gpt(&table, &io, TEST_DISK_UUID);
+	if (error != 0)
+		return error;
+
+	/* Each partition, its PARTUUID made from its slot. */
+	grid = PLAN_ALIGN_BYTES / disk->sector_bytes;
+	for (i = 0; i < count; i++) {
+		snprintf(uuid, sizeof(uuid), "cccccccc-2222-4333-8444-%012u", parts[i].slot);
+		error = dp_add(&table, parts[i].slot, parts[i].start_mib * grid, parts[i].mib * grid, parts[i].type, uuid, parts[i].name);
+		if (error != 0)
+			break;
+
+		/* The attributes, which dp_add leaves clear. */
+		if (parts[i].attributes != 0U) {
+			error = dp_modify(&table, parts[i].slot, parts[i].type, uuid, parts[i].name, parts[i].attributes);
+			if (error != 0)
+				break;
+		}
+	}
+
+	/* The write. */
+	if (error == 0)
+		error = dp_write(&table, &started);
+	dp_free(&table);
+
+	/* Reports why the table was not written. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file holds the table. */
+	return 0;
+}
+
+/* Makes a disk as Windows leaves it, with marks in its partitions and its free space. */
+static int
+test_disk_windows(
+	struct test_disk *disk,
+	uint32_t sector_bytes)
+{
+	unsigned count;
+	int error;
+
+	/* The empty file and the table. */
+	error = test_disk_open(disk, sector_bytes);
+	if (error != 0)
+		return error;
+	count = sizeof(test_windows) / sizeof(test_windows[0]);
+	error = test_disk_table(disk, test_windows, count);
+	if (error != 0)
+		return error;
+
+	/* Marks where a write outside the table would be seen. */
+	test_marks(disk, test_windows, count);
+
+	/* Succeeded: the disk is ready. */
+	return 0;
+}
+
+/* Closes a disk file. */
+static void
+test_disk_close(
+	struct test_disk *disk)
+{
+	/* The file stays for a look after a failed run. */
+	close(disk->fd);
+}
+
+/* Reads from the disk file. */
+static int
+test_read_at(
+	void *context,
+	uint64_t offset,
+	void *data,
+	size_t size)
+{
+	ssize_t count;
+
+	/* The bytes at the offset. */
+	count = pread(*(int *)context, data, size, (off_t)offset);
+	if (count < 0)
+		return errno;
+	if ((size_t)count != size)
+		return EIO;
+
+	/* Succeeded: all of them were read. */
+	return 0;
+}
+
+/* Writes to the disk file. */
+static int
+test_write_at(
+	void *context,
+	uint64_t offset,
+	const void *data,
+	size_t size)
+{
+	ssize_t count;
+
+	/* The bytes at the offset. */
+	count = pwrite(*(int *)context, data, size, (off_t)offset);
+	if (count < 0)
+		return errno;
+	if ((size_t)count != size)
+		return EIO;
+
+	/* Succeeded: all of them were written. */
+	return 0;
+}
+
+/* Flushes the disk file, which needs nothing here. */
+static int
+test_flush(
+	void *context)
+{
+	/* The test's file is read back through the same cache. */
+	(void)context;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Describes a disk file to the table codec. */
+static void
+test_io(
+	struct test_disk *disk,
+	struct dp_io *io)
+{
+	/* The file behind the calls, and its geometry. */
+	memset(io, 0, sizeof(*io));
+	io->context = &disk->fd;
+	io->sectors = disk->sectors;
+	io->sector_size = disk->sector_bytes;
+	io->read = test_read_at;
+	io->write = test_write_at;
+	io->flush = test_flush;
+}
+
+/* Reads a disk file's table. */
+static int
+test_load(
+	struct test_disk *disk,
+	struct dp_table *table)
+{
+	struct dp_io io;
+	int error;
+
+	/* The table of the file. */
+	test_io(disk, &io);
+	error = dp_load(table, &io);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the table is loaded. */
+	return 0;
+}
+
+/* Writes a mark at a sector. */
+static void
+test_mark(
+	struct test_disk *disk,
+	uint64_t sector)
+{
+	char mark[32];
+	int error;
+
+	/* A text that names the sector. */
+	memset(mark, 0, sizeof(mark));
+	snprintf(mark, sizeof(mark), "mark at %llu", (unsigned long long)sector);
+	error = test_write_at(&disk->fd, sector * disk->sector_bytes, mark, sizeof(mark));
+	test_check(error == 0, "a mark is written");
+}
+
+/* Marks the first and the last sector of each partition, and places of the free space. */
+static void
+test_marks(
+	struct test_disk *disk,
+	const struct test_part *parts,
+	unsigned count)
+{
+	uint64_t grid;
+	unsigned i;
+
+	/* Each partition's head and tail. */
+	grid = PLAN_ALIGN_BYTES / disk->sector_bytes;
+	for (i = 0; i < count; i++) {
+		test_mark(disk, parts[i].start_mib * grid);
+		test_mark(disk, (parts[i].start_mib + parts[i].mib) * grid - 1U);
+	}
+
+	/* The head, the middle and the tail of the free space. */
+	test_mark(disk, TEST_FREE_MIB * grid);
+	test_mark(disk, (TEST_FREE_MIB + TEST_FREE_SIZE_MIB / 2U) * grid);
+	test_mark(disk, (TEST_FREE_MIB + TEST_FREE_SIZE_MIB) * grid - 1U);
+}
+
+/*
+ * Digests every byte that is not zero with its place, looking only at the
+ * parts of the file that have blocks.  With skip_tables, the protective MBR
+ * and both copies of the GPT are left out.
+ */
+static uint64_t
+test_digest(
+	const struct test_disk *disk,
+	int skip_tables)
+{
+	static uint8_t buffer[65536];
+	uint64_t digest;
+	uint64_t table_bytes;
+	uint64_t end;
+	uint64_t at;
+	uint64_t offset;
+	off_t data;
+	off_t hole;
+	ssize_t got;
+	ssize_t i;
+
+	/* The bytes of the GPT at each end, beside the MBR: the header and the 16 KiB of entries. */
+	table_bytes = disk->sector_bytes + 16384U;
+	end = disk->sectors * disk->sector_bytes;
+	digest = 1469598103934665603ULL;
+
+	/* Each part of the file that has blocks. */
+	for (data = lseek(disk->fd, 0, SEEK_DATA); data >= 0; data = lseek(disk->fd, hole, SEEK_DATA)) {
+		hole = lseek(disk->fd, data, SEEK_HOLE);
+		if (hole < 0)
+			break;
+
+		/* Its bytes, piece by piece. */
+		for (at = (uint64_t)data; at < (uint64_t)hole; at += (uint64_t)got) {
+			got = pread(disk->fd, buffer, sizeof(buffer), (off_t)at);
+			if (got <= 0)
+				return 0U;
+
+			/* Each byte that is not zero, with its place. */
+			for (i = 0; i < got && at + (uint64_t)i < (uint64_t)hole; i++) {
+				offset = at + (uint64_t)i;
+				if (buffer[i] == 0U)
+					continue;
+				if (skip_tables && (offset < disk->sector_bytes + table_bytes || offset >= end - table_bytes))
+					continue;
+				digest = (digest ^ offset) * 1099511628211ULL;
+				digest = (digest ^ buffer[i]) * 1099511628211ULL;
+			}
+		}
+	}
+
+	/* The digest of the file. */
+	return digest;
+}
+
+/* Fills a request's disk and a plan into the range given, without deletes. */
+static void
+test_fill_plan(
+	const struct test_disk *disk,
+	uint64_t start_mib,
+	uint64_t mib,
+	struct plan_disk *request_disk,
+	struct install_plan *plan)
+{
+	uint64_t grid;
+
+	/* The disk as the request names it. */
+	test_plan_fill(disk->sector_bytes, request_disk, plan);
+	request_disk->sectors = disk->sectors;
+
+	/* The range, in sectors. */
+	grid = PLAN_ALIGN_BYTES / disk->sector_bytes;
+	plan->free.start = start_mib * grid;
+	plan->free.sectors = mib * grid;
+}
+
+/* Adds a partition of a test's table to a plan's deletes. */
+static void
+test_delete(
+	const struct test_disk *disk,
+	struct install_plan *plan,
+	const struct test_part *part)
+{
+	struct plan_tuple *tuple;
+	uint64_t grid;
+
+	/* The tuple the screen would send. */
+	grid = PLAN_ALIGN_BYTES / disk->sector_bytes;
+	tuple = &plan->deleted[plan->delete_count];
+	tuple->disk = 7U;
+	tuple->start = part->start_mib * grid;
+	tuple->sectors = part->mib * grid;
+	snprintf(tuple->partuuid, sizeof(tuple->partuuid), "cccccccc-2222-4333-8444-%012u", part->slot);
+	plan->delete_count++;
+}
+
+/* Sets the three PARTUUIDs a layout's caller sets. */
+static void
+test_layout_uuids(
+	struct layout_free *layout)
+{
+	/* Clears the layout, then names the three. */
+	memset(layout, 0, sizeof(*layout));
+	strcpy(layout->esp.partuuid, TEST_ESP_UUID);
+	strcpy(layout->swap.partuuid, TEST_SWAP_UUID);
+	strcpy(layout->root.partuuid, TEST_ROOT_UUID);
+}
+
+/* Plans a layout on a disk's table as the helper does: the plan first, then the table. */
+static int
+test_make(
+	struct test_disk *disk,
+	const struct plan_disk *request_disk,
+	const struct install_plan *plan,
+	struct layout_free *layout)
+{
+	struct dp_table table;
+	int error;
+
+	/* The request's own checks. */
+	error = plan_install_check(request_disk, plan);
+	if (error != 0)
+		return error;
+
+	/* Then the table's. */
+	error = test_load(disk, &table);
+	if (error != 0)
+		return error;
+	test_layout_uuids(layout);
+	error = layout_free_make(&table, request_disk, plan, layout);
+	dp_free(&table);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the layout is planned. */
+	return 0;
+}
+
+/* Checks that a plan is refused with an errno and that the disk is untouched. */
+static void
+test_refused(
+	struct test_disk *disk,
+	const struct plan_disk *request_disk,
+	const struct install_plan *plan,
+	int expected,
+	const char *what)
+{
+	struct layout_free layout;
+	uint64_t before;
+	uint64_t after;
+	int error;
+
+	/* The disk before, the refusal and the disk after. */
+	before = test_digest(disk, 0);
+	error = test_make(disk, request_disk, plan, &layout);
+	after = test_digest(disk, 0);
+	test_check(error == expected, what);
+	test_check(before == after, "the refusal changes no byte");
+}
+
+/* Reads both copies of the 128 entries of 128 bytes. */
+static void
+test_entries(
+	struct test_disk *disk,
+	uint8_t *primary,
+	uint8_t *backup)
+{
+	uint64_t blocks;
+	int error;
+
+	/* The primary after the header, the backup before the last sector. */
+	blocks = 16384U / disk->sector_bytes;
+	error = test_read_at(&disk->fd, 2U * (uint64_t)disk->sector_bytes, primary, 16384U);
+	test_check(error == 0, "the primary entries read");
+	error = test_read_at(&disk->fd, (disk->sectors - 1U - blocks) * disk->sector_bytes, backup, 16384U);
+	test_check(error == 0, "the backup entries read");
+}
+
+/*
+ * Plans a layout, writes it and reads it back: the table passes the check,
+ * nothing outside the GPT and the MBR changed, every kept entry's 128 bytes
+ * stand in both copies, and the three partitions took the slots given.
+ */
+static void
+test_written(
+	struct test_disk *disk,
+	const struct plan_disk *request_disk,
+	const struct install_plan *plan,
+	const unsigned *slots,
+	const char *what)
+{
+	static uint8_t before_primary[16384];
+	static uint8_t before_backup[16384];
+	static uint8_t after_primary[16384];
+	static uint8_t after_backup[16384];
+	struct layout_free layout;
+	struct dp_table table;
+	uint64_t outside_before;
+	uint64_t outside_after;
+	unsigned i;
+	size_t at;
+	int same;
+	int differs;
+	int started;
+	int error;
+
+	/* What the disk holds before. */
+	printf("case %s (%u byte sectors)\n", what, disk->sector_bytes);
+	test_entries(disk, before_primary, before_backup);
+	outside_before = test_digest(disk, 1);
+
+	/* The layout, on the table as the helper loads it. */
+	error = plan_install_check(request_disk, plan);
+	test_check(error == 0, "the plan passes");
+	error = test_load(disk, &table);
+	test_check(error == 0, "the table loads");
+	if (error != 0)
+		return;
+	test_layout_uuids(&layout);
+	error = layout_free_make(&table, request_disk, plan, &layout);
+	test_check(error == 0, "the layout is planned");
+
+	/* The write, as diskpart does it. */
+	if (error == 0)
+		error = dp_write(&table, &started);
+	test_check(error == 0, "the table is written");
+	dp_free(&table);
+
+	/* The slots. */
+	test_check(layout.esp_slot == slots[0] && layout.swap_slot == slots[1] && layout.root_slot == slots[2], "the slots");
+
+	/* The table read back is the planned one. */
+	error = test_load(disk, &table);
+	test_check(error == 0, "the written table loads");
+	if (error != 0)
+		return;
+	error = layout_free_check(&table, &layout);
+	test_check(error == 0, "the written table passes the check");
+	dp_free(&table);
+
+	/* Nothing outside the table changed. */
+	outside_after = test_digest(disk, 1);
+	test_check(outside_before == outside_after, "no byte outside the table changed");
+
+	/* Every kept entry's bytes, in both copies. */
+	test_entries(disk, after_primary, after_backup);
+	same = 1;
+	for (i = 0; i < layout.kept_count; i++) {
+		at = (size_t)(layout.kept[i].slot - 1U) * 128U;
+		differs = memcmp(before_primary + at, after_primary + at, 128U);
+		if (differs != 0)
+			same = 0;
+		differs = memcmp(before_backup + at, after_backup + at, 128U);
+		if (differs != 0)
+			same = 0;
+	}
+	test_check(same, "the kept entries' records stand");
+}
+
+/* Checks that the digest changes for a byte changed in a partition, in the free space and, unless skipped, in the table. */
+static void
+test_digest_sees(
+	uint32_t sector_bytes)
+{
+	struct test_disk disk;
+	uint64_t grid;
+	uint64_t whole;
+	uint64_t outside;
+	int error;
+
+	/* The Windows disk and both its digests. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the Windows disk is made");
+	grid = PLAN_ALIGN_BYTES / sector_bytes;
+	whole = test_digest(&disk, 0);
+	outside = test_digest(&disk, 1);
+
+	/* A byte in the table is seen only by the whole digest. */
+	test_mark(&disk, 1U);
+	test_check(test_digest(&disk, 0) != whole, "the digest sees the table");
+	test_check(test_digest(&disk, 1) == outside, "the outside digest leaves the table out");
+
+	/* A byte in the free space and one in a partition are seen by both. */
+	test_mark(&disk, (TEST_FREE_MIB + 1U) * grid);
+	test_check(test_digest(&disk, 1) != outside, "the digest sees the free space");
+	outside = test_digest(&disk, 1);
+	test_mark(&disk, 120U * grid);
+	test_check(test_digest(&disk, 1) != outside, "the digest sees a partition");
+	test_disk_close(&disk);
+}
+
+/* Writes layouts with no delete, one and two into the Windows disk. */
+static void
+test_images(
+	uint32_t sector_bytes)
+{
+	const unsigned slots[3] = { 6U, 7U, 8U };
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	int error;
+
+	/* No delete: the free space between the partitions; the highest slot kept is 5. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the Windows disk is made");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_written(&disk, &request_disk, &plan, slots, "no delete");
+	test_disk_close(&disk);
+
+	/* One delete: the data partition after the free space, whose range is taken too. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the Windows disk is made");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB + 8192U, &request_disk, &plan);
+	test_delete(&disk, &plan, &test_windows[3]);
+	test_written(&disk, &request_disk, &plan, slots, "one delete");
+	test_disk_close(&disk);
+
+	/* Two deletes: both data partitions and the free space between them. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the Windows disk is made");
+	test_fill_plan(&disk, 117U, 61557U - 117U + 8192U, &request_disk, &plan);
+	test_delete(&disk, &plan, &test_windows[2]);
+	test_delete(&disk, &plan, &test_windows[3]);
+	test_written(&disk, &request_disk, &plan, slots, "two deletes");
+	test_disk_close(&disk);
+}
+
+/* Checks the refusals of rows 1 to 9 on real tables, each leaving the disk as it was. */
+static void
+test_image_refusals(
+	uint32_t sector_bytes)
+{
+	struct test_part many[17];
+	struct test_part edge;
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct layout_free layout;
+	struct dp_table table;
+	uint8_t mbr[4096];
+	uint64_t grid;
+	uint64_t before;
+	uint64_t after;
+	unsigned i;
+	int started;
+	int error;
+
+	/* Rows 1 to 4 are the request's: refused before the table is looked at. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the Windows disk is made");
+	grid = PLAN_ALIGN_BYTES / sector_bytes;
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	plan.free.start += 1U;
+	test_refused(&disk, &request_disk, &plan, EINVAL, "row 1: a range off the grid");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	plan.free_swap_bytes = 0U;
+	test_refused(&disk, &request_disk, &plan, EINVAL, "row 2: no swap");
+	test_fill_plan(&disk, TEST_FREE_MIB, 16896U, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, EINVAL, "row 3: no room for a root");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_delete(&disk, &plan, &test_windows[3]);
+	test_delete(&disk, &plan, &test_windows[3]);
+	test_refused(&disk, &request_disk, &plan, EINVAL, "row 4: the same delete twice");
+
+	/* Row 5: a delete that names another range or PARTUUID than the table's. */
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_delete(&disk, &plan, &test_windows[3]);
+	plan.deleted[0].start += grid;
+	test_refused(&disk, &request_disk, &plan, ESTALE, "row 5: another start");
+	plan.deleted[0].start -= grid;
+	plan.deleted[0].sectors -= grid;
+	test_refused(&disk, &request_disk, &plan, ESTALE, "row 5: another size");
+	plan.deleted[0].sectors += grid;
+	strcpy(plan.deleted[0].partuuid, TEST_UUID);
+	test_refused(&disk, &request_disk, &plan, ESTALE, "row 5: another PARTUUID");
+
+	/* Row 8: a range that takes a partition not deleted. */
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB + 8192U, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: the range takes a kept partition");
+	test_fill_plan(&disk, TEST_FREE_MIB - 1U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: the range starts in a kept partition");
+
+	/* Row 6: a degraded GPT, its backup header spoiled. */
+	memset(mbr, 0, sizeof(mbr));
+	error = test_write_at(&disk.fd, (disk.sectors - 1U) * sector_bytes, mbr, sector_bytes);
+	test_check(error == 0, "the backup header is spoiled");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "row 6: a degraded table");
+	test_disk_close(&disk);
+
+	/* Row 9: a range outside the sectors an empty table uses, its limits moved in memory. */
+	error = test_disk_open(&disk, sector_bytes);
+	test_check(error == 0, "an empty disk is made");
+	error = test_disk_table(&disk, NULL, 0U);
+	test_check(error == 0, "an empty table is written");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	before = test_digest(&disk, 0);
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	table.copy[table.selected].last = (TEST_FREE_MIB + 100U) * grid;
+	test_layout_uuids(&layout);
+	error = layout_free_make(&table, &request_disk, &plan, &layout);
+	test_check(error == EINVAL, "row 9: past the last usable sector");
+	dp_free(&table);
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	table.copy[table.selected].first = TEST_FREE_MIB * grid + 1U;
+	error = layout_free_make(&table, &request_disk, &plan, &layout);
+	test_check(error == EINVAL, "row 9: before the first usable sector");
+	dp_free(&table);
+	after = test_digest(&disk, 0);
+	test_check(before == after, "the refusals change no byte");
+	test_disk_close(&disk);
+
+	/* Row 6: an MBR, with one partition of type 7. */
+	error = test_disk_open(&disk, sector_bytes);
+	test_check(error == 0, "an empty disk is made");
+	memset(mbr, 0, sizeof(mbr));
+	mbr[446 + 4] = 0x07;
+	mbr[446 + 9] = 0x08;
+	mbr[446 + 13] = 0x10;
+	mbr[510] = 0x55;
+	mbr[511] = 0xaa;
+	error = test_write_at(&disk.fd, 0U, mbr, sector_bytes);
+	test_check(error == 0, "an MBR is written");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "row 6: an MBR");
+	test_disk_close(&disk);
+
+	/* Row 7: fourteen partitions leave no room for three more; seventeen are more than a table may have. */
+	for (i = 0; i < 17U; i++) {
+		many[i].slot = i + 1U;
+		many[i].start_mib = 1U + i * 2U;
+		many[i].mib = 1U;
+		many[i].type = KERN_GPT_TYPE_BASIC_DATA;
+		many[i].name = "part";
+		many[i].attributes = 0U;
+	}
+	error = test_disk_open(&disk, sector_bytes);
+	test_check(error == 0, "an empty disk is made");
+	error = test_disk_table(&disk, many, 14U);
+	test_check(error == 0, "fourteen partitions are written");
+	test_fill_plan(&disk, 1000U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, ENOSPC, "row 7: fourteen kept partitions");
+	test_delete(&disk, &plan, &many[13]);
+	error = test_make(&disk, &request_disk, &plan, &layout);
+	test_check(error == 0 && layout.kept_count == 13U, "thirteen kept partitions fit");
+	error = test_disk_table(&disk, many, 17U);
+	test_check(error == 0, "seventeen partitions are written");
+	test_fill_plan(&disk, 1000U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, ENOSPC, "row 7: seventeen partitions");
+
+	/* Row 8 to the sector: a partition that ends or begins one sector inside the range. */
+	edge.slot = 1U;
+	edge.start_mib = 999U;
+	edge.mib = 1U;
+	edge.type = KERN_GPT_TYPE_BASIC_DATA;
+	edge.name = "edge";
+	edge.attributes = 0U;
+	error = test_disk_table(&disk, &edge, 1U);
+	test_check(error == 0, "a partition before the range is written");
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	error = dp_delete(&table, 1U);
+	if (error == 0)
+		error = dp_add(&table, 1U, 999U * grid, grid + 1U, KERN_GPT_TYPE_BASIC_DATA, TEST_UUID, "edge");
+	if (error == 0)
+		error = dp_write(&table, &started);
+	test_check(error == 0, "it is one sector into the range");
+	dp_free(&table);
+	test_fill_plan(&disk, 1000U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: one sector at the start");
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	error = dp_delete(&table, 1U);
+	if (error == 0)
+		error = dp_add(&table, 1U, (1000U + TEST_FREE_SIZE_MIB) * grid - 1U, grid, KERN_GPT_TYPE_BASIC_DATA, TEST_UUID, "edge");
+	if (error == 0)
+		error = dp_write(&table, &started);
+	test_check(error == 0, "it begins at the range's last sector");
+	dp_free(&table);
+	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: one sector at the end");
+	test_disk_close(&disk);
+}
+
+/* Checks the slots the three partitions take. */
+static void
+test_slots(
+	uint32_t sector_bytes)
+{
+	static const unsigned highest[3] = { 125U, 126U, 127U };
+	const unsigned after[3] = { 126U, 127U, 128U };
+	const unsigned lowest[3] = { 3U, 4U, 6U };
+	const unsigned *slots;
+	struct test_part parts[4];
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	unsigned i;
+	unsigned j;
+	int error;
+
+	/* Slots 1, 2 and 5, and one higher: after the highest when it fits, else the lowest free. */
+	for (i = 0; i < 3U; i++) {
+		for (j = 0; j < 4U; j++) {
+			parts[j].start_mib = 1U + j * 2U;
+			parts[j].mib = 1U;
+			parts[j].type = KERN_GPT_TYPE_BASIC_DATA;
+			parts[j].name = "part";
+			parts[j].attributes = 0U;
+		}
+
+		/* The slots of the four, the last one the highest. */
+		parts[0].slot = 1U;
+		parts[1].slot = 2U;
+		parts[2].slot = 5U;
+		parts[3].slot = highest[i];
+		error = test_disk_open(&disk, sector_bytes);
+		test_check(error == 0, "an empty disk is made");
+		error = test_disk_table(&disk, parts, 4U);
+		test_check(error == 0, "the partitions are written");
+		test_fill_plan(&disk, 1000U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+		slots = lowest;
+		if (highest[i] == 125U)
+			slots = after;
+		test_written(&disk, &request_disk, &plan, slots, "slots");
+		test_disk_close(&disk);
+	}
+}
+
+/* Checks the design's example: 32 GiB from 1 MiB, of which 512 MiB of ESP and 16 GiB of swap. */
+static void
+test_example(
+	uint32_t sector_bytes)
+{
+	struct test_part after;
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct layout_free layout;
+	int error;
+
+	/* A partition after the range, which stays. */
+	after.slot = 1U;
+	after.start_mib = 32769U;
+	after.mib = 100U;
+	after.type = KERN_GPT_TYPE_BASIC_DATA;
+	after.name = "after";
+	after.attributes = 0U;
+	error = test_disk_open(&disk, sector_bytes);
+	test_check(error == 0, "an empty disk is made");
+	error = test_disk_table(&disk, &after, 1U);
+	test_check(error == 0, "a partition after the range is written");
+	test_fill_plan(&disk, 1U, 32768U, &request_disk, &plan);
+	error = test_make(&disk, &request_disk, &plan, &layout);
+	test_check(error == 0, "the example is planned");
+
+	/* The sectors the design gives, and the same in 4096 byte sectors. */
+	if (sector_bytes == 512U) {
+		test_check(layout.esp.start == 2048U && layout.esp.sectors == 1048576U, "the ESP's sectors");
+		test_check(layout.swap.start == 1050624U && layout.swap.sectors == 33554432U, "the swap's sectors");
+		test_check(layout.root.start == 34605056U && layout.root.sectors == 32505856U, "the root's sectors");
+	} else {
+		test_check(layout.esp.start == 256U && layout.esp.sectors == 131072U, "the ESP's sectors");
+		test_check(layout.swap.start == 131328U && layout.swap.sectors == 4194304U, "the swap's sectors");
+		test_check(layout.root.start == 4325632U && layout.root.sectors == 4063232U, "the root's sectors");
+	}
+	test_check(layout.esp.disk == 7U && layout.swap.disk == 7U && layout.root.disk == 7U, "the disk of each");
+	test_disk_close(&disk);
+}
+
+/* Checks that a table other than the planned one fails the check after a write. */
+static void
+test_check_refusals(
+	uint32_t sector_bytes)
+{
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct layout_free layout;
+	struct layout_free other;
+	struct dp_table table;
+	int started;
+	int error;
+
+	/* A written layout on the Windows disk. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the Windows disk is made");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	test_layout_uuids(&layout);
+	error = layout_free_make(&table, &request_disk, &plan, &layout);
+	test_check(error == 0, "the layout is planned");
+	error = dp_write(&table, &started);
+	test_check(error == 0, "the table is written");
+	dp_free(&table);
+
+	/* The check passes on the table and fails on any difference from the plan. */
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads again");
+	test_check(layout_free_check(&table, &layout) == 0, "the written table passes");
+	other = layout;
+	strcpy(other.root.partuuid, TEST_UUID);
+	test_check(layout_free_check(&table, &other) == EIO, "another PARTUUID of a new partition fails");
+	other = layout;
+	other.swap.sectors -= 1U;
+	test_check(layout_free_check(&table, &other) == EIO, "another size of a new partition fails");
+	other = layout;
+	other.kept[2].attributes ^= 1U;
+	test_check(layout_free_check(&table, &other) == EIO, "a changed attribute of a kept entry fails");
+	other = layout;
+	other.kept[3].name[0] = 'X';
+	test_check(layout_free_check(&table, &other) == EIO, "a changed name of a kept entry fails");
+	other = layout;
+	other.kept_count--;
+	test_check(layout_free_check(&table, &other) == EIO, "an entry too many fails");
+	error = dp_delete(&table, 5U);
+	test_check(error == 0 && layout_free_check(&table, &layout) == EIO, "a kept entry gone fails");
+	dp_free(&table);
+	test_disk_close(&disk);
 }
