@@ -10,7 +10,8 @@
  * plan/ws135/design.md sections 4.1 and 4.3).
  *
  * desktop.conf is the compositor's own file: key=value lines, read once
- * when the session starts and written once when it ends.  The write is a
+ * when the session starts and written as its settings change and when it
+ * ends (settings.c says when).  Each write is a
  * merge: under an flock of a lock file beside it, the file is read again,
  * only the settings this session changed are put in (or taken out, for a
  * setting back at its default), every other line stays as it is (a hand
@@ -454,11 +455,11 @@ kwl_settings_store_save_later(
 
 /*
  * Gives the session's changes as they are now to the writer, for a thread
- * of the caller's to merge with kwl_settings_store_save_run (the Log Out,
- * on the compositor's file I/O thread); writer.given says there was
- * something to write.  A change made afterwards is written by
- * kwl_settings_store_finish, which the caller calls once that thread ran
- * it.  Returns 0 (also with nothing to write or no home), or EBUSY when a
+ * of the caller's to merge with kwl_settings_store_save_run (on the
+ * compositor's file I/O thread); writer.given says there was something to
+ * write.  The caller calls kwl_settings_store_save_taken once that thread
+ * ran it, and may give again then; what is left is written by
+ * kwl_settings_store_finish.  Returns 0 (also with nothing to write or no home), or EBUSY when a
  * writer was given or started already.
  */
 int
@@ -471,7 +472,7 @@ kwl_settings_store_save_give(
 	if (!store->present)
 		return 0;
 
-	/* One writer a session. */
+	/* One writer at a time. */
 	writer = &store->writer;
 	if (writer->started || writer->given)
 		return EBUSY;
@@ -516,6 +517,28 @@ kwl_settings_store_save_run(
 }
 
 /*
+ * Takes what a writer given to the caller's thread wrote there as the
+ * file's, once that thread ran it, and frees the writer for the next.  One
+ * that never ran, or failed, leaves its changes to be written again.
+ */
+void
+kwl_settings_store_save_taken(
+	struct kwl_settings_store *store)
+{
+	struct kwl_settings_writer *writer;
+
+	/* Only a writer given. */
+	writer = &store->writer;
+	if (!writer->given)
+		return;
+
+	/* What it wrote is in the file: those settings start from it now (done 0: it never ran). */
+	if (writer->done && writer->error == 0)
+		store_mark_saved(store, writer->changes, writer->count);
+	writer->given = 0;
+}
+
+/*
  * Ends the session's writing, once, as the compositor ends: waits for the
  * writer, takes what it wrote as written, and merges now whatever changed
  * since (or everything, when the writer failed or never ran).  Returns 0
@@ -540,12 +563,8 @@ kwl_settings_store_finish(
 			store_mark_saved(store, writer->changes, writer->count);
 	}
 
-	/* What a writer given to the caller's thread wrote there is in the file (done 0: it never ran). */
-	if (writer->given && writer->done && writer->error == 0)
-		store_mark_saved(store, writer->changes, writer->count);
-
-	/* No writer is given from now on. */
-	writer->given = 0;
+	/* What a writer given to the caller's thread wrote there. */
+	kwl_settings_store_save_taken(store);
 
 	/* Merges now whatever the writer did not write. */
 	error = kwl_settings_store_save(store);

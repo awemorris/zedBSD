@@ -396,6 +396,53 @@ var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({wid
 <script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
 = n f b s v b
 = all fill visiblepainted auto
+@@ perspective-rects
+<style>.p{perspective:600px;width:150px;height:90px;margin:20px 0 0 40px}.p>div{width:150px;height:90px}</style>
+<div class=p><div id=a style="transform:rotateY(50deg)"></div></div>
+<div class=p style="perspective-origin:0 0"><div id=b style="transform:rotateX(40deg) translateZ(30px)"></div></div>
+<div class=p style="perspective:200px"><div id=c style="transform:translate(20px,10px) translateZ(100px)"></div></div>
+<div style="margin:20px 0 0 40px;width:150px;height:90px"><div id=d style="width:150px;height:90px;transform:perspective(300px) rotateY(50deg);transform-origin:0 0"></div></div>
+<div class=p><div id=e style="transform:rotateY(50deg)"><p id=f style="margin:0;width:50px;height:20px"></p></div></div>
+<div class=p style="padding:10px;border:5px solid"><div id=g style="transform:rotateY(50deg)"></div></div>
+<div class=p><div><div id=h style="width:150px;height:90px;transform:rotateY(50deg)"></div></div></div>
+<script>['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].forEach(function (x) { t(x, box(x)); })</script>
+= a 62,15,97,100
+= b 40,121,164,75
+= c 5,215,300,180
+= d 40,350,70,90
+= e 62,455,97,100
+= f 62,455,37,24
+= g 77,580,97,100
+= h 67,710,96,90
+@@ perspective-hit
+<style>body{margin:0}.p{perspective:200px;width:200px;height:200px;margin:50px}.p>div{width:200px;height:200px;transform:rotateY(60deg)}</style>
+<div class=p><div id=a></div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e ? e.id || e.tagName : null; }
+t(box('a')); [[110, 60], [110, 20], [60, 60], [175, 60], [175, 90], [180, 150], [95, 150], [70, 150]].forEach(function (p) { t(p, at(p[0], p[1])); })</script>
+= 62,-26,123,353
+= 110,60 a
+= 110,20 a
+= 60,60 DIV
+= 175,60 DIV
+= 175,90 a
+= 180,150 a
+= 95,150 a
+= 70,150 a
+@@ perspective-none-changes-nothing
+<style>.p{width:150px;height:90px}.p>div{width:150px;height:90px}</style>
+<div class=p><div id=a style="transform:translateZ(100px)"></div></div><div class=p style="perspective:600px"><div id=b style="transform:rotate(30deg)"></div></div>
+<div class=p style="perspective:600px"><div id=c></div></div><div class=p style="perspective:0"><div id=d style="transform:rotateY(30deg)"></div></div>
+<script>['a', 'b', 'c', 'd'].forEach(function (x) { t(x, box(x)); })</script>
+= a 0,0,150,90
+= b -12,59,175,153
+= c 0,180,150,90
+= d 77,314,0,2
+@@ perspective-origin-changed-with-a-transform
+<style>.p{perspective:200px;width:200px;height:200px;transform:rotate(0deg)}.p>div{width:200px;height:200px;transform:rotateY(60deg)}</style>
+<div class=p id=p><div id=a></div></div>
+<script>t(box('a')); $('p').style.cssText = 'transform:rotate(0.001deg);perspective-origin:0 0'; t(box('a'));</script>
+= 12,-76,123,353
+= 88,0,16,353
 @@ contents-element-animation-events
 <style>#a,#c,#d{display:contents}#a{animation:k .05s}#c{animation:k .05s,j .05s}#d>b{animation:j .05s}@keyframes k{from{color:red}to{color:blue}}@keyframes j{from{top:0}to{top:1px}}</style><div id=a>x<i>y</i>z<p>p</p>q</div><div id=c><div id=d><b id=e>x</b></div><u>k</u></div><script>var l=[];['animationstart','animationend'].forEach(function(n){document.addEventListener(n,function(e){l.push(n+':'+e.target.id+':'+e.animationName)})});onload=function(){t($('a').getAnimations().length,$('c').getAnimations().length);setTimeout(function(){l=l.filter(function(x){return x[9]==='s'});t(l.sort().join(' '))},120)}</script>
 = 1 2

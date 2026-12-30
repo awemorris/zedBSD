@@ -135,6 +135,8 @@
 
 static void clipboard_offer(void *data, struct wl_data_device *device, struct wl_data_offer *offer);
 static void clipboard_enter(void *data, struct wl_data_device *device, uint32_t serial, struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *offer);
+static void clipboard_refuse(struct keiui_data_device *record, uint32_t serial, struct wl_data_offer *offer);
+static void clipboard_refused_end(struct keiui_data_device *record);
 static void clipboard_leave(void *data, struct wl_data_device *device);
 static void clipboard_motion(void *data, struct wl_data_device *device, uint32_t time, wl_fixed_t x, wl_fixed_t y);
 static void clipboard_drop(void *data, struct wl_data_device *device);
@@ -1405,7 +1407,8 @@ void
 keiui_clipboard_device_close(
 	struct keiui_data_device *data)
 {
-	/* The offer, then the device that gave it. */
+	/* The offers, then the device that gave them. */
+	clipboard_refused_end(data);
 	if (data->offer != NULL)
 		wl_data_offer_destroy(data->offer);
 	if (data->device != NULL)
@@ -1464,6 +1467,7 @@ clipboard_enter(
 	(void)device;
 	record = data;
 	record->over = NULL;
+	clipboard_refused_end(record);
 	for (window = clipboard_next(record, NULL); window != NULL; window = clipboard_next(record, window)) {
 		if (surface != NULL && window->surface == surface)
 			break;
@@ -1471,10 +1475,8 @@ clipboard_enter(
 
 	/* A drag over another surface of the program is refused. */
 	if (window == NULL) {
-		if (offer != NULL) {
-			wl_data_offer_accept(offer, serial, NULL);
-			wl_data_offer_destroy(offer);
-		}
+		if (offer != NULL)
+			clipboard_refuse(record, serial, offer);
 		return;
 	}
 
@@ -1500,8 +1502,7 @@ clipboard_enter(
 		offered |= KL_DROP_ANY;
 	offered &= window->drop_types;
 	if (offered == 0U) {
-		wl_data_offer_accept(offer, serial, NULL);
-		wl_data_offer_destroy(offer);
+		clipboard_refuse(record, serial, offer);
 		return;
 	}
 
@@ -1532,6 +1533,33 @@ clipboard_enter(
 		event->pressed = 1;
 }
 
+/*
+ * Refuses a drag where it is now.  Its offer is kept until the drag leaves:
+ * a compositor may take the end of the offer for the end of the drag, which
+ * would then not reach the next window.
+ */
+static void
+clipboard_refuse(
+	struct keiui_data_device *record,
+	uint32_t serial,
+	struct wl_data_offer *offer)
+{
+	/* No type of it is taken. */
+	wl_data_offer_accept(offer, serial, NULL);
+	record->refused = offer;
+}
+
+/* Destroys the offer of a drag refused, once the drag has left (nothing without one). */
+static void
+clipboard_refused_end(
+	struct keiui_data_device *record)
+{
+	/* The offer goes. */
+	if (record->refused != NULL)
+		wl_data_offer_destroy(record->refused);
+	record->refused = NULL;
+}
+
 /* The drag left the window: its offer goes (not one that was dropped and waits to be taken). */
 static void
 clipboard_leave(
@@ -1546,6 +1574,7 @@ clipboard_leave(
 	record = data;
 	window = record->over;
 	record->over = NULL;
+	clipboard_refused_end(record);
 
 	/* Nothing over a window, or a drop waiting. */
 	if (window == NULL)

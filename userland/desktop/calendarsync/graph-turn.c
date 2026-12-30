@@ -15,6 +15,9 @@
  * its original start gives (graph-event.h), so that a moved turn is found by
  * where it was.  A turn that cannot be found and that the service does not say
  * was removed is unknown: it is never taken as removed.
+ *
+ * The days the master says were removed are also listed for a series parted at
+ * a turn, whose new half the queue asks to remove them from (queue.c).
  */
 
 #include "userland/desktop/calendarsync/graph-internal.h"
@@ -66,6 +69,7 @@ static int turn_read(struct turn_search *search, struct mj_value *element, struc
 static int turn_named(struct turn_search *search, struct mj_value *element, int *named);
 static unsigned turn_take(struct turn_search *search, struct mj_value *element, struct cs_there *there, struct ol_outcome *outcome);
 static int turn_date_removed(const struct turn_search *search, const struct mj_value *list);
+static int turn_cancelled_name(const struct mj_value *entry, const struct ce_item *series, char name[CE_NAME_ROOM]);
 static int turn_yearly(const struct ce_item *series);
 
 /*
@@ -119,6 +123,107 @@ cg_turn_find(
 
 	/* Succeeded: the master has the last word. */
 	return found;
+}
+
+/*
+ * Adds to names, an array of texts, the original names from "from" on that the
+ * master of the series under key says were removed.
+ *
+ * A series the service has no more, or that repeats no more, adds none.  The
+ * days are read on the clock of the series, which the service does not promise,
+ * so each one is only to be looked at: cg_fetch says whether its turn is gone.
+ * The names are read only when the outcome is OL_DONE.
+ */
+void
+cg_cancelled(
+	struct ol_worker *worker,
+	const char *key,
+	const char *from,
+	struct mj_value *names,
+	struct ol_outcome *outcome)
+{
+	struct ce_item *series;
+	struct mj_value *root;
+	struct mj_value *list;
+	struct mj_value *entry;
+	struct mj_value *value;
+	const char *base;
+	const char *id;
+	char name[CE_NAME_ROOM];
+	char *url;
+	int order;
+	int error;
+
+	/* The series; one that is not a series any more has no removed turns. */
+	series = NULL;
+	cg_series(worker, key, &series, outcome);
+	if (outcome->kind == OL_REFUSED) {
+		order = strcmp(outcome->word, "TurnNotFound");
+		if (order == 0)
+			cg_end(outcome, OL_DONE, "");
+	}
+	if (outcome->kind != OL_DONE || series == NULL)
+		return;
+	base = cg_base(worker);
+	id = series->event->id;
+	if (base == NULL || id == NULL || id[0] == '\0' || id[0] == '#') {
+		ce_item_free(series);
+		cg_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+
+	/* The days the master says were removed. */
+	url = cg_url(base, "%s/me/events/%s?$select=id,cancelledOccurrences", id, outcome);
+	if (url == NULL) {
+		ce_item_free(series);
+		return;
+	}
+	root = NULL;
+	cg_read(worker, url, 1U, &root, outcome);
+	free(url);
+	if (outcome->kind == OL_MISSING)
+		cg_end(outcome, OL_DONE, "");
+	if (outcome->kind != OL_DONE || root == NULL) {
+		ce_item_free(series);
+		return;
+	}
+
+	/* Each day as the name its turn has on the series' clock. */
+	list = mj_get(root, "cancelledOccurrences");
+	entry = NULL;
+	if (list != NULL && list->type == MJ_ARRAY)
+		entry = list->child;
+	error = 0;
+	for (; entry != NULL && error == 0; entry = entry->next) {
+		error = turn_cancelled_name(entry, series, name);
+		if (error == EINVAL) {
+			error = 0;
+			continue;
+		}
+		if (error != 0)
+			break;
+		order = strcmp(name, from);
+		if (order < 0)
+			continue;
+		value = mj_new(MJ_STRING);
+		if (value == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		value->text = strdup(name);
+		if (value->text == NULL) {
+			mj_free(value);
+			error = ENOMEM;
+			break;
+		}
+		mj_append(names, value);
+	}
+	mj_free(root);
+	ce_item_free(series);
+
+	/* Succeeded: the names, or nothing but memory failed. */
+	if (error != 0)
+		cg_end(outcome, OL_FAILED, "");
 }
 
 /*
@@ -632,6 +737,51 @@ turn_date_removed(
 	}
 
 	/* Succeeded: the day is not named. */
+	return 0;
+}
+
+/*
+ * The name of the turn an entry "OID.<id>.<YYYY-MM-DD>" removes, on the clock
+ * of its series; EINVAL for an entry of another shape.
+ */
+static int
+turn_cancelled_name(
+	const struct mj_value *entry,
+	const struct ce_item *series,
+	char name[CE_NAME_ROOM])
+{
+	struct ce_time clock;
+	const char *dot;
+	char date[CE_NAME_ROOM];
+	size_t length;
+	int all_day;
+	int error;
+
+	/* The date after the last dot: ten characters, two of them dashes. */
+	if (entry->type != MJ_STRING || entry->text == NULL)
+		return EINVAL;
+	dot = strrchr(entry->text, '.');
+	if (dot == NULL)
+		return EINVAL;
+	length = strlen(dot + 1);
+	if (length != 10U || dot[5] != '-' || dot[8] != '-')
+		return EINVAL;
+	(void)snprintf(date, sizeof(date), "%.4s%.2s%.2s", dot + 1, dot + 6, dot + 9);
+	error = ce_name_read(date, &clock, &all_day);
+	if (error != 0)
+		return EINVAL;
+
+	/* Its turn starts at the time the series does. */
+	if (series->event->start.all_day == 0) {
+		clock.hour = series->event->start.clock.hour;
+		clock.minute = series->event->start.clock.minute;
+		clock.second = series->event->start.clock.second;
+	}
+	error = ce_name_of(&clock, series->event->start.all_day, name);
+	if (error != 0)
+		return EINVAL;
+
+	/* Succeeded: the name is written. */
 	return 0;
 }
 

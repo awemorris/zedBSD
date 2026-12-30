@@ -21,6 +21,7 @@
 
 #include "paint/blend.h"
 #include "paint/paint.h"
+#include "paint/mapping.h"
 #include "canvas/canvas-log.h"
 #include "svg/svg-filter-program.h"
 #include "vector/vec-rrect.h"
@@ -207,6 +208,7 @@ static int software_group_single(const struct paint_list *list, size_t start, si
 static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
 static float software_mask_join(int composite, float layer, float under);
 static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_clip *clip, const struct paint_video_state *video, const struct software_place *place, float **colors, float **coverage);
+static int software_unmap(const float *map, const float *inverse, float x, float y, float *out_x, float *out_y);
 static int software_budget_collect(struct paint_budget *budget, const struct paint_list *list, int width, paint_budget_gpu gpu_draws, void *context);
 static void software_budget_record(struct software_budget_group *record, const struct paint_item *group, const struct paint_item *turned, int width);
 static void software_budget_turned(struct software_budget_group *record, const struct paint_item *turned, int64_t left, int64_t top, int64_t right, int64_t bottom);
@@ -2581,17 +2583,28 @@ software_budget_turned(
 	double from_x;
 	double from_y;
 	double to;
+	double weight;
 	double highest;
 	double lowest;
+	int divides;
 	int corner;
 
 	/* Each corner's row after the map: y' = b x + d y about the map's point. */
 	highest = 0.0;
 	lowest = 0.0;
+	divides = paint_map_divides(turned->map);
 	for (corner = 0; corner < 4; corner++) {
 		from_x = (double)((corner & 1) != 0 ? right : left) - (double)turned->map_x;
 		from_y = (double)((corner & 2) != 0 ? bottom : top) - (double)turned->map_y;
 		to = (double)turned->map[1] * from_x + (double)turned->map[3] * from_y;
+
+		/* In perspective, over the corner's w, one behind the viewer held at the nearest depth drawn. */
+		if (divides) {
+			weight = 1.0 + (double)turned->map[6] * from_x + (double)turned->map[7] * from_y;
+			if (weight < (double)LAYOUT_MAP_NEAR)
+				weight = (double)LAYOUT_MAP_NEAR;
+			to = (to + (double)turned->map[5]) / weight;
+		}
 		if (corner == 0 || to < highest)
 			highest = to;
 		if (corner == 0 || to > lowest)
@@ -2936,6 +2949,10 @@ software_place_turned(
 	struct software_place *place)
 {
 	layout_unit group_scroll;
+	float map[8];
+	float inverse[9];
+	float cut[4];
+	float mapped[4];
 	float map_a;
 	float map_b;
 	float map_c;
@@ -2963,19 +2980,28 @@ software_place_turned(
 	int grow_top;
 	int grow_right;
 	int grow_bottom;
+	int divides;
+	int found;
 	int k;
 
-	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels. */
+	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels (and a division in perspective). */
 	group_scroll = paint_item_scroll(scroll, group);
-	map_a = group->map[0];
-	map_b = group->map[1];
-	map_c = group->map[2];
-	map_d = group->map[3];
+	paint_map_pixels(group, map);
+	divides = paint_map_divides(map);
+	map_a = map[0];
+	map_b = map[1];
+	map_c = map[2];
+	map_d = map[3];
 	origin_x = layout_to_px(group->map_x);
 	origin_y = layout_to_px(group->map_y - group_scroll);
 	determinant = map_a * map_d - map_b * map_c;
-	if (fabsf(determinant) < 1e-6f)
+	if (divides) {
+		found = paint_map_inverse(map, inverse);
+		if (!found)
+			return 0;
+	} else if (fabsf(determinant) < 1e-6f) {
 		return 0;
+	}
 
 	/* The group's rectangle, and the bounds of where it is drawn, cut to the clip and the target. */
 	rect_left = layout_to_px(group->x);
@@ -2997,17 +3023,37 @@ software_place_turned(
 	corner_y[2] = rect_bottom;
 	corner_x[3] = rect_right;
 	corner_y[3] = rect_bottom;
-	for (k = 0; k < 4; k++) {
-		mapped_x = origin_x + map_a * (corner_x[k] - origin_x) + map_c * (corner_y[k] - origin_y);
-		mapped_y = origin_y + map_b * (corner_x[k] - origin_x) + map_d * (corner_y[k] - origin_y);
-		if (k == 0 || mapped_x < left)
-			left = mapped_x;
-		if (k == 0 || mapped_x > right)
-			right = mapped_x;
-		if (k == 0 || mapped_y < top)
-			top = mapped_y;
-		if (k == 0 || mapped_y > bottom)
-			bottom = mapped_y;
+	if (divides) {
+		/* In perspective, the rectangle is cut to what is before the viewer, and its cut corners bound where it goes. */
+		cut[0] = rect_left - origin_x;
+		cut[1] = rect_top - origin_y;
+		cut[2] = rect_right - origin_x;
+		cut[3] = rect_bottom - origin_y;
+		found = paint_map_cut(map, cut);
+		if (!found)
+			return 0;
+		paint_map_bounds(map, cut, mapped);
+		left = origin_x + mapped[0];
+		top = origin_y + mapped[1];
+		right = origin_x + mapped[2];
+		bottom = origin_y + mapped[3];
+		rect_left = origin_x + cut[0];
+		rect_top = origin_y + cut[1];
+		rect_right = origin_x + cut[2];
+		rect_bottom = origin_y + cut[3];
+	} else {
+		for (k = 0; k < 4; k++) {
+			mapped_x = origin_x + map_a * (corner_x[k] - origin_x) + map_c * (corner_y[k] - origin_y);
+			mapped_y = origin_y + map_b * (corner_x[k] - origin_x) + map_d * (corner_y[k] - origin_y);
+			if (k == 0 || mapped_x < left)
+				left = mapped_x;
+			if (k == 0 || mapped_x > right)
+				right = mapped_x;
+			if (k == 0 || mapped_y < top)
+				top = mapped_y;
+			if (k == 0 || mapped_y > bottom)
+				bottom = mapped_y;
+		}
 	}
 	bounds_x = software_floor_int(left);
 	bounds_y = software_floor_int(top);
@@ -3033,40 +3079,48 @@ software_place_turned(
 		return 0;
 
 	/* The part of the rectangle that maps into the result: the corners put back by the inverse, cut to the rectangle, a pixel wider. */
-	corner_x[0] = (float)bounds_x;
-	corner_y[0] = (float)bounds_y;
-	corner_x[1] = (float)bounds_right;
-	corner_y[1] = (float)bounds_y;
-	corner_x[2] = (float)bounds_x;
-	corner_y[2] = (float)bounds_bottom;
-	corner_x[3] = (float)bounds_right;
-	corner_y[3] = (float)bounds_bottom;
-	for (k = 0; k < 4; k++) {
-		mapped_x = origin_x + (map_d * (corner_x[k] - origin_x) - map_c * (corner_y[k] - origin_y)) / determinant;
-		mapped_y = origin_y + (map_a * (corner_y[k] - origin_y) - map_b * (corner_x[k] - origin_x)) / determinant;
-		if (k == 0 || mapped_x < left)
-			left = mapped_x;
-		if (k == 0 || mapped_x > right)
-			right = mapped_x;
-		if (k == 0 || mapped_y < top)
-			top = mapped_y;
-		if (k == 0 || mapped_y > bottom)
-			bottom = mapped_y;
-	}
-
-	/* The part is as wide again as the filters take pixels from: a side by how far they spread toward the other (a drop shadow comes from away from its offset). */
-	left -= (float)grow_right;
-	top -= (float)grow_bottom;
-	right += (float)grow_left;
-	bottom += (float)grow_top;
-	if (left < rect_left)
+	if (divides) {
+		/* In perspective, the whole cut rectangle: the corners put back do not bound it where the division turns. */
 		left = rect_left;
-	if (top < rect_top)
 		top = rect_top;
-	if (right > rect_right)
 		right = rect_right;
-	if (bottom > rect_bottom)
 		bottom = rect_bottom;
+	} else {
+		corner_x[0] = (float)bounds_x;
+		corner_y[0] = (float)bounds_y;
+		corner_x[1] = (float)bounds_right;
+		corner_y[1] = (float)bounds_y;
+		corner_x[2] = (float)bounds_x;
+		corner_y[2] = (float)bounds_bottom;
+		corner_x[3] = (float)bounds_right;
+		corner_y[3] = (float)bounds_bottom;
+		for (k = 0; k < 4; k++) {
+			mapped_x = origin_x + (map_d * (corner_x[k] - origin_x) - map_c * (corner_y[k] - origin_y)) / determinant;
+			mapped_y = origin_y + (map_a * (corner_y[k] - origin_y) - map_b * (corner_x[k] - origin_x)) / determinant;
+			if (k == 0 || mapped_x < left)
+				left = mapped_x;
+			if (k == 0 || mapped_x > right)
+				right = mapped_x;
+			if (k == 0 || mapped_y < top)
+				top = mapped_y;
+			if (k == 0 || mapped_y > bottom)
+				bottom = mapped_y;
+		}
+
+		/* The part is as wide again as the filters take pixels from: a side by how far they spread toward the other (a drop shadow comes from away from its offset). */
+		left -= (float)grow_right;
+		top -= (float)grow_bottom;
+		right += (float)grow_left;
+		bottom += (float)grow_top;
+		if (left < rect_left)
+			left = rect_left;
+		if (top < rect_top)
+			top = rect_top;
+		if (right > rect_right)
+			right = rect_right;
+		if (bottom > rect_bottom)
+			bottom = rect_bottom;
+	}
 	if (right <= left || bottom <= top)
 		return 0;
 	place->source_x = (int)floorf(left) - 1;
@@ -3360,6 +3414,10 @@ software_group_turned(
 	layout_unit group_scroll;
 	layout_unit shift_x;
 	layout_unit shift_y;
+	float map[8];
+	float inverse[9];
+	float back_x;
+	float back_y;
 	float map_a;
 	float map_b;
 	float map_c;
@@ -3398,17 +3456,23 @@ software_group_turned(
 	int i;
 	int j;
 	int k;
+	int divides;
+	int seen;
 
-	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels (its determinant not 0, as the place was found). */
+	/* The map: x' = a x + c y, y' = b x + d y about the origin, in the target's pixels (with an inverse, as the place was found). */
 	group = wb_vector_at(&list->items, start);
 	group_scroll = paint_item_scroll(scroll, group);
-	map_a = group->map[0];
-	map_b = group->map[1];
-	map_c = group->map[2];
-	map_d = group->map[3];
+	paint_map_pixels(group, map);
+	divides = paint_map_divides(map);
+	map_a = map[0];
+	map_b = map[1];
+	map_c = map[2];
+	map_d = map[3];
 	origin_x = layout_to_px(group->map_x);
 	origin_y = layout_to_px(group->map_y - group_scroll);
 	determinant = map_a * map_d - map_b * map_c;
+	if (divides)
+		(void)paint_map_inverse(map, inverse);
 
 	/* Where it is drawn, and the part drawn apart. */
 	bounds_x = place->first_x;
@@ -3547,8 +3611,20 @@ software_group_turned(
 			index = y * (bounds_right - bounds_x) + x;
 			center_x = (float)(bounds_x + x) + 0.5f;
 			center_y = (float)(bounds_y + y) + 0.5f;
-			u = origin_x + (map_d * (center_x - origin_x) - map_c * (center_y - origin_y)) / determinant - (float)source_x - 0.5f;
-			v = origin_y + (map_a * (center_y - origin_y) - map_b * (center_x - origin_x)) / determinant - (float)source_y - 0.5f;
+			if (divides) {
+				seen = software_unmap(map, inverse, center_x - origin_x, center_y - origin_y, &back_x, &back_y);
+				u = origin_x + back_x - (float)source_x - 0.5f;
+				v = origin_y + back_y - (float)source_y - 0.5f;
+
+				/* A pixel no point before the viewer goes to takes nothing. */
+				if (!seen) {
+					u = -2.0f;
+					v = -2.0f;
+				}
+			} else {
+				u = origin_x + (map_d * (center_x - origin_x) - map_c * (center_y - origin_y)) / determinant - (float)source_x - 0.5f;
+				v = origin_y + (map_a * (center_y - origin_y) - map_b * (center_x - origin_x)) / determinant - (float)source_y - 0.5f;
+			}
 			i = (int)floorf(u);
 			j = (int)floorf(v);
 			sum = 0.0f;
@@ -3591,6 +3667,36 @@ software_group_turned(
 	*colors = pixels;
 	*coverage = alpha;
 	return 0;
+}
+
+/*
+ * Finds the point of a group seen in perspective that a place (both from the map's point) shows; 0 when none before the
+ * viewer does.
+ */
+static int
+software_unmap(
+	const float *map,
+	const float *inverse,
+	float x,
+	float y,
+	float *out_x,
+	float *out_y)
+{
+	float weight;
+
+	/* The homogeneous point the inverse gives: its last number is one over the point's w, positive before the viewer. */
+	weight = inverse[6] * x + inverse[7] * y + inverse[8];
+	if (!(weight > 0.0f))
+		return 0;
+	*out_x = (inverse[0] * x + inverse[1] * y + inverse[2]) / weight;
+	*out_y = (inverse[3] * x + inverse[4] * y + inverse[5]) / weight;
+
+	/* A point the cut left out is not drawn. */
+	if (1.0f + map[6] * *out_x + map[7] * *out_y < LAYOUT_MAP_NEAR)
+		return 0;
+
+	/* Succeeded: the point is found. */
+	return 1;
 }
 
 /*

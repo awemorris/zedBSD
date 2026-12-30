@@ -208,8 +208,9 @@ void
 se_search_focus(
 	struct se_app *app)
 {
-	/* A new serial is a new request, which the titlebar notices. */
+	/* A new serial is a new request, which the titlebar notices; the page's keyboard ring goes. */
 	app->search.focus_serial++;
+	app->key_shown = 0;
 	app->dirty = 1;
 	se_log("SEARCH focus");
 }

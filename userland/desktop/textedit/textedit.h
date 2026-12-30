@@ -524,7 +524,8 @@ struct te_app {
 	 * File > Open Recent (ws128-p003): the files the editor used, newest
 	 * first (main.c reads them from libkeiland's recent list), whether each
 	 * is still there (one that is not is shown greyed), and the file chosen
-	 * that waits for unsaved changes to be dealt with (TE_AFTER_OPEN_PATH).
+	 * there or dropped on the window that waits for unsaved changes to be
+	 * dealt with (TE_AFTER_OPEN_PATH).
 	 * recent_stamp is the list's stamp when it was read (kl_recent_stamp,
 	 * ws177-p008): the window's getting the keyboard reads it again when
 	 * another program changed it.
@@ -706,6 +707,7 @@ void te_app_tap(struct te_app *app, int x, int y, int count);
 int te_app_drop_over(struct te_app *app, int x, int y);
 void te_app_drop_leave(struct te_app *app);
 void te_app_drop_text(struct te_app *app, const char *text, size_t length);
+void te_app_drop_file(struct te_app *app, const char *path);
 void te_app_drag_done(struct te_app *app);
 void te_app_drop_rect(const struct te_app *app, struct te_rect *rect);
 void te_app_dialog_choose(struct te_app *app, int button);

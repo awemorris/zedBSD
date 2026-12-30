@@ -1819,11 +1819,24 @@ struct vec_path;
 int layout_motion_point(const struct vec_path *path, float distance, int percent, int *closed, float *x, float *y, float *angle);
 void layout_motion_place(struct layout_box *box, layout_unit x, layout_unit y);
 
-/* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
+/*
+ * The map the painting applies to a box and what is inside it, about the origin (in the document's layout units): for
+ * d = p - origin, w = 1 + g d.x + h d.y and p' = origin + (a d.x + c d.y + e, b d.x + d d.y + f) / w.  e, f, g and h are
+ * zero but under a perspective (e and f in layout units, g and h for each layout unit).
+ */
 struct layout_paint_map {
 	float a, b, c, d;
+	float e, f, g, h;
 	layout_unit origin_x, origin_y;
 };
+
+/* The least w a point is divided by: what is nearer is behind the viewer. */
+#define LAYOUT_MAP_NEAR	0.05f
+
+/* Puts a point (layout units) where a map puts it; 0 when it is behind the viewer, its place then being that of the nearest depth drawn. */
+int layout_map_point(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
+/* Finds the point a map puts at a place; 0 when there is none. */
+int layout_map_back(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
 int layout_paint_map_plain(const struct layout_box *box, const struct layout_paint_map *map);
 void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
@@ -2798,7 +2811,7 @@ int layout_units_run_span(const struct layout_units_line *line, size_t run, size
 size_t layout_units_line_run(const struct layout_units_line *line, layout_unit x);
 size_t layout_units_line_edge(const struct layout_units_line *line, size_t run, int right);
 int layout_control_rtl(const struct dom_element *element, const struct css_style *style, const uint16_t *units, size_t length, size_t start);
-layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang);
+layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang, int last);
 layout_unit layout_control_row_lead(const struct css_style *style, const struct layout_units_line *line, layout_unit room, int soft, int wraps);
 
 /*

@@ -322,12 +322,13 @@ window_event(
 		window_axis(window, event);
 		break;
 	case KL_WINDOW_KEY:
-		/* The key (a held key's repeats are presses too). */
+		/* The key (a held key's repeats are presses too, marked as such). */
 		input = se_window_push(window, SE_EVENT_KEY);
 		if (input == NULL)
 			break;
 		input->key = event->code;
 		input->pressed = event->pressed;
+		input->repeat = event->repeated;
 		break;
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:

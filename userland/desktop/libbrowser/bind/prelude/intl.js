@@ -122,6 +122,9 @@
         return defaultTagCache;
       }
       function supportedKeyword(key, value) {
+        // A collator's numeric (kn; no value is true) and caseFirst (kf) keywords.
+        if (key === 'kn') return value === '' || value === 'true' || value === 'false';
+        if (key === 'kf') return value === 'upper' || value === 'lower' || value === 'false';
         return key === 'ca' ? value === 'gregory' : key === 'nu' ? value === 'latn' : key === 'hc' ? /^h(11|12|23|24)$/.test(value) : false;
       }
       // The first requested tag whose language has data (else the default's): its data, its language with the region when the language has a locale for it, and the keywords of its extension that apply.
@@ -1734,6 +1737,129 @@
         return new Locale(joinLocale(full));
       });
 
+      // ---- Collator (and String.prototype.localeCompare), over the engine's collation (base/collate.c)
+      var COLLATOR_STATE = new SAFE_WEAK_MAP();
+      var COLLATOR_WHO = 'Intl.Collator';
+      var SENSITIVITIES = ['base', 'accent', 'case', 'variant'];
+      var CASE_FIRSTS = ['false', 'upper', 'lower'];
+      function collatorState(object, method) {
+        var state = WEAK_MAP_GET(COLLATOR_STATE, object);
+        if (state === undefined) {
+          throw new TypeError('Method ' + method + ' called on incompatible receiver ' +
+            (object !== null && (typeof object === 'object' || typeof object === 'function') ? '#<Object>' : String(object)));
+        }
+        return state;
+      }
+      // A string option of a collator: one of values, or fallback when it is not given.
+      function collatorOption(options, property, values, fallback) {
+        var value = options[property];
+        if (value === undefined) return fallback;
+        value = `${value}`;
+        if (values.indexOf(value) < 0) throw new RangeError('Value ' + value + ' out of range for ' + COLLATOR_WHO + ' options property ' + property);
+        return value;
+      }
+      // What a collator of the locales and options given compares by, read in the order of the standard.
+      function createCollatorState(locales, options) {
+        var requested = canonicalizeLocaleList(locales), usage, collation, numeric, caseFirst, sensitivity, ignorePunctuation, resolved, keys = [], extension, language, order = 0;
+        if (options === null) throw new TypeError(COLLATOR_WHO + ' called on null or undefined');
+        options = options === undefined ? OBJECT_CREATE(null) : toObject(options);
+        usage = collatorOption(options, 'usage', ['sort', 'search'], 'sort');
+        collatorOption(options, 'localeMatcher', ['lookup', 'best fit'], 'best fit');
+        collation = options.collation;
+        if (collation !== undefined && !/^[a-z0-9]{3,8}(-[a-z0-9]{3,8})*$/i.test(collation = `${collation}`)) {
+          throw new RangeError('Value ' + collation + ' out of range for ' + COLLATOR_WHO + ' options property collation');
+        }
+        numeric = options.numeric;
+        if (numeric !== undefined) numeric = !!numeric;
+        caseFirst = collatorOption(options, 'caseFirst', CASE_FIRSTS, undefined);
+        sensitivity = collatorOption(options, 'sensitivity', SENSITIVITIES, 'variant');
+        ignorePunctuation = !!options.ignorePunctuation;
+        resolved = resolveLocale(requested, ['kf', 'kn']);
+        // An extension's keyword stays in the locale when no option said otherwise.
+        extension = resolved.keys.kf;
+        if (extension !== undefined) {
+          if (caseFirst === undefined || caseFirst === extension) keys.push('kf-' + extension);
+          if (caseFirst === undefined) caseFirst = extension;
+        }
+        extension = resolved.keys.kn;
+        if (extension !== undefined) {
+          extension = extension !== 'false';
+          if (numeric === undefined || numeric === extension) keys.push(extension ? 'kn' : 'kn-false');
+          if (numeric === undefined) numeric = extension;
+        }
+        if (numeric === undefined) numeric = false;
+        if (caseFirst === undefined) caseFirst = 'false';
+        language = splitTag(resolved.base).language;
+        if (language === 'es') order = 1;
+        else if (language === 'ja') order = 2;
+        else if (language === 'zh') order = 3;
+        else if (language === 'de' && usage === 'search') order = 4;
+        return {
+          locale: resolved.base + (keys.length > 0 ? '-u-' + keys.join('-') : ''),
+          usage: usage,
+          sensitivity: sensitivity,
+          ignorePunctuation: ignorePunctuation,
+          numeric: numeric,
+          caseFirst: caseFirst,
+          strength: SENSITIVITIES.indexOf(sensitivity),
+          caseCode: CASE_FIRSTS.indexOf(caseFirst),
+          language: order,
+          flags: (numeric ? 1 : 0) | (ignorePunctuation ? 2 : 0),
+          bound: null
+        };
+      }
+      function collate(state, a, b) {
+        return native.collate(a, b, state.strength, state.caseCode, state.language, state.flags);
+      }
+      function Collator() {
+        var self = new.target ? this : OBJECT_CREATE(Collator.prototype);
+        WEAK_MAP_SET(COLLATOR_STATE, self, createCollatorState(arguments[0], arguments[1]));
+        BRAND_PLATFORM(self, COLLATOR_WHO);
+        return self;
+      }
+      tag(Collator, COLLATOR_WHO);
+      hidden(Collator, 'supportedLocalesOf', supportedLocalesOf);
+      hidden(Collator.prototype, 'resolvedOptions', function resolvedOptions() {
+        var state = collatorState(this, COLLATOR_WHO + '.prototype.resolvedOptions');
+        return { locale: state.locale, usage: state.usage, sensitivity: state.sensitivity, ignorePunctuation: state.ignorePunctuation,
+          collation: 'default', numeric: state.numeric, caseFirst: state.caseFirst };
+      });
+      (function () {
+        // compare is a getter of a function bound to the collator (so that it can be handed to sort).
+        var compareGetter = function () {
+          var state = collatorState(this, 'get ' + COLLATOR_WHO + '.prototype.compare');
+          if (state.bound === null) state.bound = function (x, y) { return collate(state, `${x}`, `${y}`); };
+          return state.bound;
+        };
+        OBJECT_DEFINE_PROPERTY(compareGetter, 'name', { __proto__: null, value: 'get compare' });
+        OBJECT_DEFINE_PROPERTY(Collator.prototype, 'compare', { __proto__: null, get: compareGetter, configurable: true, enumerable: false });
+      })();
+      // localeCompare: the collator of no arguments is made once, and the last one of a locale string alone is kept (options may run getters).
+      var defaultCollatorState, lastCollatorLocale, lastCollatorState;
+      var STRING_METHODS = {
+        localeCompare(that) {
+          'use strict';
+          var string, other, locales = arguments[1], options = arguments[2], state;
+          if (this === undefined || this === null) throw new TypeError('String.prototype.localeCompare called on null or undefined');
+          string = `${this}`;
+          other = `${that}`;
+          if (locales === undefined && options === undefined) {
+            if (defaultCollatorState === undefined) defaultCollatorState = createCollatorState(undefined, undefined);
+            state = defaultCollatorState;
+          } else if (options === undefined && typeof locales === 'string') {
+            if (locales !== lastCollatorLocale) {
+              lastCollatorState = createCollatorState(locales, undefined);
+              lastCollatorLocale = locales;
+            }
+            state = lastCollatorState;
+          } else {
+            state = createCollatorState(locales, options);
+          }
+          return collate(state, string, other);
+        }
+      };
+      hidden(String.prototype, 'localeCompare', STRING_METHODS.localeCompare);
+
       // ---- The other formats, which do not follow the locale yet
       function intlType(name, methods) {
         var C = function () {
@@ -1748,10 +1874,6 @@
         hidden(C, 'supportedLocalesOf', supportedLocalesOf);
         return C;
       }
-      var Collator = intlType('Collator', {
-        compare: function (a, b) { return String(a).localeCompare(String(b)); },
-        resolvedOptions: function () { return { locale: this._l, usage: 'sort', sensitivity: 'variant' }; }
-      });
       var Segmenter = intlType('Segmenter', {
         segment: function (s) { s = String(s); return Array.from(s).map(function (c, i) { return { segment: c, index: i, input: s }; }); }
       });

@@ -23,6 +23,7 @@
 
 #include "window.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
@@ -105,6 +106,9 @@ static struct iv_touch main_touch;
  */
 static struct kl_file_chooser *main_chooser;
 
+/* Whether the drag now over the window is the window's own, which is not taken; set when it enters. */
+static int main_drop_own;
+
 /* The font the chooser draws with: the viewer's own. */
 static const char *main_font;
 
@@ -140,6 +144,7 @@ static int main_loop(const struct main_options *options);
 static int main_frame(void);
 static int main_resize(void);
 static void main_window_event(const struct kl_window_event *event);
+static void main_drop(const struct kl_window_event *event);
 static void main_event(enum iv_event_type type, const struct kl_window_event *event, struct iv_event *input);
 static void main_choose(void);
 static void main_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
@@ -209,6 +214,11 @@ main(
 
 	/* The applications that open the image are started from the viewer's window. */
 	iv_share_attach(main_kl, main_window.kui);
+
+	/* Files dragged from other windows are taken and the first one opened. */
+	error = kl_window_accept_drops(main_window.kui, KL_DROP_URIS);
+	if (error != 0)
+		iv_log("DND none errno=%d", error);
 
 	/* The presenter. */
 	result = iv_present_open(&main_present, &main_window);
@@ -693,11 +703,86 @@ main_window_event(
 	case KL_WINDOW_TOUCH_CANCEL:
 		iv_touch_event(&main_touch, &main_app, event);
 		break;
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+	case KL_WINDOW_DROP_LEAVE:
+	case KL_WINDOW_DROP:
+		main_drop(event);
+		break;
 	case KL_WINDOW_RESIZE:
 		main_resized = 1;
 		break;
 	case KL_WINDOW_CLOSE:
 		main_closed = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * the chooser is up or the drag is the window's own, and a drop opens the
+ * first file (or folder) in this window.
+ */
+static void
+main_drop(
+	const struct kl_window_event *event)
+{
+	char path[IV_PATH_MAX];
+	char *list;
+	size_t length;
+	unsigned type;
+	unsigned files;
+	int refused;
+	int error;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		main_drop_own = event->pressed;
+	refused = 0;
+	if (main_drop_own || main_app.chooser_open)
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused) {
+			kl_window_answer_drop(main_window.kui, 0U, 0U);
+		} else {
+			kl_window_answer_drop(main_window.kui, KL_DND_COPY, KL_DND_COPY);
+		}
+
+		/* Answered. */
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		main_drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		error = kl_window_receive_drop(main_window.kui, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			iv_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The first file of this machine it names. */
+		error = dp_first_path(list, length, path, sizeof(path), &files);
+		free(list);
+		iv_log("DROP files=%u error=%d", files, error);
+		if (error != 0) {
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The source is let go before the image is read, then it is opened. */
+		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+		(void)iv_app_open(&main_app, path);
+		main_app.dirty = 1;
+		main_app.ui_dirty = 1;
 		break;
 	default:
 		break;

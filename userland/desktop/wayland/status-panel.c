@@ -1062,6 +1062,7 @@ status_draw_row(
 	unsigned on;
 	unsigned usable;
 	unsigned alert;
+	size_t length;
 	int32_t width;
 
 	/* The card the row's controls stand on. */
@@ -1115,8 +1116,11 @@ status_draw_row(
 	case STATUS_ROW_NOTIFICATIONS:
 		/* The notifications: how many the log keeps, or that there is none. */
 		(void)snprintf(state, sizeof(state), "%s", kl_tr("No notifications"));
-		if (kwl_notify_log_length() > 0U)
-			(void)snprintf(state, sizeof(state), "%lu", (unsigned long)kwl_notify_log_length());
+		length = kwl_notify_log_length();
+		if (length > 0U) {
+			(void)snprintf(percent, sizeof(percent), "%lu", (unsigned long)length);
+			(void)kl_tr_format(state, sizeof(state), kl_trn("{1} notification", "{1} notifications", (unsigned long)length), percent, (const char *)NULL);
+		}
 		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 24, kl_tr("Notifications"), row->width - 48, dark);
 		glass_draw_text(server, command, SIZE_BAR, row->x + 14, row->y + 44, state, row->width - 48, soft);
 		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);

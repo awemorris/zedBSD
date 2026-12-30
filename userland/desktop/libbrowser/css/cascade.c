@@ -2429,6 +2429,60 @@ cascade_node_flags(
 }
 
 /*
+ * Finds what a line is aligned by under a style (css_text_align): text-align's
+ * value, or on a line that no wrap ends (last) text-align-last's when it is not
+ * auto, and the start when it is and text-align is justify.
+ */
+int
+css_text_align_value(
+	const struct css_style *style,
+	int last)
+{
+	/* A line that a wrap ends takes text-align. */
+	if (!last)
+		return style->text_align;
+
+	/* The last one takes text-align-last, unless it is auto. */
+	if (style->text_align_last != CSS_TEXT_ALIGN_AUTO)
+		return style->text_align_last;
+
+	/* Succeeded: text-align's, which justify leaves at the start here. */
+	if (style->text_align == CSS_TEXT_ALIGN_JUSTIFY)
+		return CSS_TEXT_ALIGN_START;
+	return style->text_align;
+}
+
+/* Finds the side a line is aligned to (left, right, center or justify), start and end taking the sides of the style's direction. */
+int
+css_text_align_line(
+	const struct css_style *style,
+	int last)
+{
+	int align;
+	int rtl;
+
+	/* The value, and the direction its start is at. */
+	align = css_text_align_value(style, last);
+	rtl = 0;
+	if (style->direction == CSS_DIRECTION_RTL)
+		rtl = 1;
+
+	/* Start and end are the sides of the direction. */
+	if (align == CSS_TEXT_ALIGN_START) {
+		align = CSS_TEXT_ALIGN_LEFT;
+		if (rtl)
+			align = CSS_TEXT_ALIGN_RIGHT;
+	} else if (align == CSS_TEXT_ALIGN_END) {
+		align = CSS_TEXT_ALIGN_RIGHT;
+		if (rtl)
+			align = CSS_TEXT_ALIGN_LEFT;
+	}
+
+	/* Succeeded: the side. */
+	return align;
+}
+
+/*
  * Makes an engine with the user agent's style sheet.
  */
 int
@@ -6730,7 +6784,6 @@ css_style_paint_only(
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 		mixed.transform_origin_z = kept->transform_origin_z;
-		memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -6807,6 +6860,10 @@ css_style_paint_fits(
 	/* What the layout reads of the painted values. */
 	same = cascade_painted_reads_same(kept, style);
 	if (!same)
+		return 0;
+
+	/* The point a perspective is seen from, which the maps of the boxes inside are made of. */
+	if (memcmp(kept->perspective_origin, style->perspective_origin, sizeof(kept->perspective_origin)) != 0)
 		return 0;
 
 	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
@@ -7710,7 +7767,7 @@ cascade_letter_filter(
 		case CSS_PROP_BLOCK_SIZE: case CSS_PROP_MIN_BLOCK_SIZE: case CSS_PROP_MAX_BLOCK_SIZE:
 		case CSS_PROP_OVERFLOW_X: case CSS_PROP_OVERFLOW_Y: case CSS_PROP_OVERFLOW_INLINE: case CSS_PROP_OVERFLOW_BLOCK:
 		case CSS_PROP_ORDER: case CSS_PROP_FLEX_GROW: case CSS_PROP_FLEX_SHRINK: case CSS_PROP_FLEX_BASIS:
-		case CSS_PROP_TEXT_ALIGN: case CSS_PROP_TEXT_INDENT: case CSS_PROP_TEXT_WRAP_MODE: case CSS_PROP_WHITE_SPACE_COLLAPSE:
+		case CSS_PROP_TEXT_ALIGN: case CSS_PROP_TEXT_ALIGN_LAST: case CSS_PROP_TEXT_INDENT: case CSS_PROP_TEXT_WRAP_MODE: case CSS_PROP_WHITE_SPACE_COLLAPSE:
 		case CSS_PROP_DIRECTION: case CSS_PROP_CURSOR:
 		case CSS_PROP_OUTLINE_WIDTH: case CSS_PROP_OUTLINE_STYLE: case CSS_PROP_OUTLINE_COLOR: case CSS_PROP_OUTLINE_OFFSET:
 			continue;
@@ -8758,6 +8815,7 @@ cascade_compute(
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
 		style->text_align_webkit = parent->text_align_webkit;
+		style->text_align_last = parent->text_align_last;
 		if (pseudo == CSS_PSEUDO_ELEMENT_NONE &&
 		    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE) &&
 		    parent->text_align_webkit) {
@@ -10237,6 +10295,7 @@ css_initial_style(
 	style->text_target.font_weight = 400;
 	style->text_target.line_height.unit = CSS_UNIT_NORMAL;
 	style->text_align = CSS_TEXT_ALIGN_START;
+	style->text_align_last = CSS_TEXT_ALIGN_AUTO;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_wrap_style = CSS_TEXT_WRAP_STYLE_AUTO;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
@@ -26874,6 +26933,7 @@ cascade_apply(
 		    property == CSS_PROP_FONT_PALETTE ||
 		    property == CSS_PROP_LINE_HEIGHT ||
 		    property == CSS_PROP_TEXT_ALIGN ||
+		    property == CSS_PROP_TEXT_ALIGN_LAST ||
 		    property == CSS_PROP_TEXT_INDENT ||
 		    property == CSS_PROP_LETTER_SPACING ||
 		    property == CSS_PROP_WORD_SPACING ||
@@ -27725,6 +27785,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_APPEARANCE:
 		style->appearance = value->keyword;
+		break;
+	case CSS_PROP_TEXT_ALIGN_LAST:
+		style->text_align_last = value->keyword;
 		break;
 	case CSS_PROP_FIELD_SIZING:
 		style->field_sizing = value->keyword;
@@ -28938,6 +29001,9 @@ cascade_inherit(
 	case CSS_PROP_TEXT_ALIGN:
 		style->text_align = parent->text_align;
 		style->text_align_webkit = parent->text_align_webkit;
+		break;
+	case CSS_PROP_TEXT_ALIGN_LAST:
+		style->text_align_last = parent->text_align_last;
 		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = parent->text_indent;

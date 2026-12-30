@@ -131,6 +131,14 @@
 /* How far a press of an arrow key scrolls, in pixels. */
 #define VIEW_LINE_SCROLL	40
 
+/*
+ * The distance of one notch of a wheel, in the page's pixels (the shell scales
+ * a notch to it), which asks one zoom step with Control held; and the most
+ * steps one turn asks.
+ */
+#define VIEW_ZOOM_NOTCH		100.0
+#define VIEW_ZOOM_TURN_MOST	8
+
 /* How far the pointer may move between a press and its release for a click, in pixels. */
 #define VIEW_CLICK_SLOP		4.0f
 
@@ -712,6 +720,8 @@ struct browser_view {
 	uint64_t file_requests;
 	/* The clipboard: the paste or the cut under way and the input held meanwhile (on the thread that runs the page). */
 	struct view_clipboard clipboard;
+	/* The distance the wheel has turned with Control held that is not a zoom step yet (on the thread that runs the page). */
+	double zoom_rest;
 	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
@@ -909,7 +919,11 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
-static void view_menu_tell(struct browser_view *view, unsigned edits);
+static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
+static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
+static void view_zoom_tell(struct browser_view *view, int step);
+static void view_zoom_wheel(struct browser_view *view, float delta_y);
+static int view_zoom_of_key(const char *key, uint32_t modifiers);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
 static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
@@ -3162,6 +3176,7 @@ view_pointer_button_run(
 	int menu;
 	int taken;
 	unsigned edits;
+	struct wb_buffer link;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
@@ -3372,17 +3387,27 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
-		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
-		if (error != 0)
+
+		/* The link the press landed on, taken before the listeners, which may move or take it away. */
+		wb_buffer_init(&link);
+		error = view_menu_link(view, &pointer, &link);
+		if (error == 0)
+			error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
+		if (error != 0) {
+			wb_buffer_release(&link);
 			return error;
+		}
 
 		/* The program hears what can be done now, after the listeners, unless the page canceled the menu. */
 		if (!menu && view->page != NULL && view->callbacks.context_menu != NULL) {
 			error = page_menu_edits(view->page, &edits);
-			if (error != 0)
+			if (error != 0) {
+				wb_buffer_release(&link);
 				return error;
-			view_menu_tell(view, edits);
+			}
+			view_menu_tell(view, edits, link.length > 0U ? wb_buffer_string(&link) : NULL);
 		}
+		wb_buffer_release(&link);
 	}
 
 	/* The page as the listeners and the focus left it is drawn again. */
@@ -3421,6 +3446,13 @@ view_pointer_button_run(
 		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
 		if (error != 0)
 			return error;
+
+		/* The middle button's click the page did not cancel opens the link under it in a window behind the page. */
+		if (!menu && button == BROWSER_BUTTON_MIDDLE && view->page != NULL) {
+			error = page_link_click_apart(view->page, &pointer);
+			if (error != 0)
+				return error;
+		}
 		view_changed(view);
 	}
 
@@ -4295,6 +4327,8 @@ browser_view_wheel(
 	int scrolled;
 	int windowed;
 	int taken;
+	int zooms;
+	int zoomed;
 
 	/* A view of its own threads: the program's thread only queues the turn. */
 	windowed = view_front_window(view);
@@ -4348,10 +4382,22 @@ browser_view_wheel(
 	pointer.button = 0;
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
-	error = page_wheel_turn(view->page, &pointer, &canceled, &scrolled);
+	zooms = 0;
+	if (view->callbacks.zoom != NULL)
+		zooms = 1;
+	error = page_wheel_turn(view->page, &pointer, zooms, &canceled, &scrolled, &zoomed);
 	if (error != 0)
 		return error;
 	view_changed(view);
+
+	/* Control with the wheel asks for the page smaller (turned down) or larger (up); nothing scrolls then. */
+	if (zoomed) {
+		view_zoom_wheel(view, delta_y);
+		return 0;
+	}
+
+	/* A turn that is no zoom's ends the one a zoom was being gathered from. */
+	view->zoom_rest = 0.0;
 
 	/* A canceled wheel does not scroll; the innermost scroller under the point (an element or a frame's document) that can move took it, and is drawn again. */
 	if (canceled || scrolled)
@@ -12709,16 +12755,52 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
-/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out. */
+/*
+ * Writes the absolute URL of the link a press for a menu landed on into link,
+ * which stays empty away from a link, for a link in a frame's document and for
+ * a program that shows no menu.
+ *
+ * Returns 0, or ENOMEM.
+ */
+static int
+view_menu_link(
+	struct browser_view *view,
+	const struct page_pointer *pointer,
+	struct wb_buffer *link)
+{
+	struct dom_node *target;
+	int found;
+	int error;
+
+	/* A program without the callback is told of no link. */
+	if (view->callbacks.context_menu == NULL)
+		return 0;
+
+	/* Only an element of the page's own document: a frame's href is not made absolute here. */
+	target = page_input_element_at(view->page, pointer->x, pointer->y, 1);
+	if (target == NULL || target->document != view->page->document)
+		return 0;
+
+	/* The link around it, as its absolute URL. */
+	error = page_link_of(view->page, target, link, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: link holds the URL, or nothing. */
+	return 0;
+}
+
+/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out and the link there (NULL for none). */
 static void
 view_menu_tell(
 	struct browser_view *view,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	/* A program without the callback shows no menu. */
 	if (view->callbacks.context_menu == NULL)
 		return;
-	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits);
+	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits, link);
 }
 
 /* Keeps the forms of a drag of the view's page for a drop into it, and lets go of the buttons the drag takes over. */
@@ -12832,7 +12914,7 @@ view_remote_menu(
 {
 	/* A frame of a page the view shows no more asks for no menu. */
 	if (page == view->page)
-		view_menu_tell(view, edits);
+		view_menu_tell(view, edits, NULL);
 }
 
 /* Gives the program the selected text a frame of another agent drags out (on the page's own thread). */
@@ -14170,6 +14252,7 @@ view_script_open(
 	request.popup = asked.popup;
 	request.width = asked.width;
 	request.height = asked.height;
+	request.background = asked.background;
 	error = view->callbacks.open_window(view->callbacks.context, view, &request);
 	if (error != 0 && serial != 0)
 		wb_instance_blob_drop(view->instance, serial);
@@ -15509,8 +15592,17 @@ view_key_default(
 		}
 	}
 
-	/* The history, reloading and stopping, with or without a page. */
+	/* A PDF's viewer at the focus takes its own zoom keys before the page is made larger or smaller. */
 	action = view_history_of_key(key, modifiers);
+	if (view->page != NULL && (action == VIEW_ZOOM_IN || action == VIEW_ZOOM_OUT || action == VIEW_ZOOM_NONE)) {
+		handled = page_pdf_key(view->page, key, view_bind_modifiers(modifiers));
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* The history, reloading and stopping, and the page's zoom, with or without a page. */
 	if (action != VIEW_HISTORY_NONE) {
 		view_history_do(view, action);
 		return 0;
@@ -15600,12 +15692,19 @@ view_key_default(
 	return 0;
 }
 
-/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading and stopping (VIEW_HISTORY_NONE for every other). */
+/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping and the zoom (VIEW_HISTORY_NONE for every other). */
 int
 view_history_of_key(
 	const char *key,
 	uint32_t modifiers)
 {
+	int zoom;
+
+	/* Control with the plus, the minus or the zero asks for the page larger, smaller or at its own size. */
+	zoom = view_zoom_of_key(key, modifiers);
+	if (zoom != VIEW_HISTORY_NONE)
+		return zoom;
+
 	/* The keys of the history alone, the arrows with Alt and R with Control. */
 	switch (view_key_named(key)) {
 	case VIEW_KEY_BACK:
@@ -15648,6 +15747,90 @@ view_history_do(
 		(void)browser_view_go(view, 0);
 	else if (action == VIEW_HISTORY_STOP)
 		view_stop_load(view, 1);
+	else if (action == VIEW_ZOOM_IN)
+		view_zoom_tell(view, 1);
+	else if (action == VIEW_ZOOM_OUT)
+		view_zoom_tell(view, -1);
+	else if (action == VIEW_ZOOM_NONE)
+		view_zoom_tell(view, 0);
+}
+
+/* The zoom a key asks for with Control alone of Control, Alt and Meta (VIEW_HISTORY_NONE for no zoom key). */
+static int
+view_zoom_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	int differs;
+
+	/* Only with Control, and neither Alt nor Meta. */
+	if ((modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_ALT | BROWSER_MOD_META)) != BROWSER_MOD_CTRL)
+		return VIEW_HISTORY_NONE;
+
+	/* The plus, or the equals sign it shares a key with on many keyboards. */
+	differs = strcmp(key, "+");
+	if (differs != 0)
+		differs = strcmp(key, "=");
+	if (differs == 0)
+		return VIEW_ZOOM_IN;
+
+	/* The minus. */
+	differs = strcmp(key, "-");
+	if (differs == 0)
+		return VIEW_ZOOM_OUT;
+
+	/* The zero puts the page at its own size. */
+	differs = strcmp(key, "0");
+	if (differs == 0)
+		return VIEW_ZOOM_NONE;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for the page larger (step 1), smaller (-1) or at its own size (0); a program that does not zoom hears nothing. */
+static void
+view_zoom_tell(
+	struct browser_view *view,
+	int step)
+{
+	/* The program lays the view out at its new scale, which it may do from inside the call. */
+	if (view->callbacks.zoom != NULL)
+		view->callbacks.zoom(view->callbacks.context, view, step);
+}
+
+/*
+ * Gathers a turn of the wheel with Control held and asks a zoom step for each
+ * notch's distance: a wheel or a pad that turns by small parts of a notch
+ * asks one step a notch, and a turn the other way starts again.
+ */
+static void
+view_zoom_wheel(
+	struct browser_view *view,
+	float delta_y)
+{
+	int steps;
+
+	/* A turn the other way drops what was gathered. */
+	if ((view->zoom_rest > 0.0 && delta_y < 0.0f) || (view->zoom_rest < 0.0 && delta_y > 0.0f))
+		view->zoom_rest = 0.0;
+
+	/* The distance so far: down is smaller, up larger. */
+	view->zoom_rest += (double)delta_y;
+	for (steps = 0; steps < VIEW_ZOOM_TURN_MOST; steps++) {
+		if (view->zoom_rest >= VIEW_ZOOM_NOTCH) {
+			view->zoom_rest -= VIEW_ZOOM_NOTCH;
+			view_zoom_tell(view, -1);
+		} else if (view->zoom_rest <= -VIEW_ZOOM_NOTCH) {
+			view->zoom_rest += VIEW_ZOOM_NOTCH;
+			view_zoom_tell(view, 1);
+		} else {
+			return;
+		}
+	}
+
+	/* A turn past the most steps leaves nothing over. */
+	view->zoom_rest = 0.0;
 }
 
 /* Tells the program that Tab (backward 1: Shift+Tab) went past an end of the view's page (its focus_left callback). */
