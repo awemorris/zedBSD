@@ -1810,6 +1810,15 @@ only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
 
+## libbrowser: find in a page
+
+`browser_view_find` searches the page shown, its shadow trees and the frames of its own agent in three steps.
+It gathers the text once from the layout boxes (`page/find.c`), parted by a unit of 0 at each block, line break, control and picture, with the annotations of a ruby after the text around them; the copy stays readable when the layout goes, and the collector keeps its documents (and its nodes, once a tree changed) alive.
+It folds the text into keys (`page/find-text.c`, `find-fold-table.c`): letters of either case and width, accents and both kana are one, white space runs are one space, and what cannot be seen is left out.
+It matches the words' keys with a Knuth-Morris-Pratt table, a few milliseconds a round, and tells `find_told` the count.
+A changed page is read again after a rest of at least 250 ms (20 times what the last reading took), and the old count stands until the new one is done; a page shown anew is searched for the same words.
+PDF documents, frames of other agents, text fields' values and skipped content are not searched.
+
 ## libbrowser: Back and Forward
 
 The program's Back and Forward (`browser_view_go` by one step, the buttons,
