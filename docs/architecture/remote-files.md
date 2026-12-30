@@ -81,6 +81,36 @@ keeps its server in memory (`tests/remote-backend-fake.c`) runs it on the host
 and can cut a connection before or after a change, delay or fail any operation,
 and change files as another client would.
 
+## The network thread
+
+A protocol that runs over a socket puts it on `link.c`, which knows no
+protocol.  The protocol is an engine that does no I/O (`struct rf_engine`,
+`link.h`): it takes received bytes, gives bytes to send, is told the time and
+finishes what was waited for.  One connection has one thread and one lock, and
+every function of the engine is called with the lock held, so an engine needs no
+lock of its own.
+
+- `rf_link_dial` connects on the calling thread.  A name is looked up by a
+  helper thread (four at most at once, given fifteen seconds); the addresses
+  (up to eight) are tried in their order, the next one started 300 ms after the
+  one before or as soon as one failed, each given ten seconds or the time the
+  configuration says.  The first to connect wins.  A refusal is reported in
+  place of another address's error.
+- The thread reads only while the engine takes what it is given, so an engine
+  that waits for the user stops the server by its own window and does not spin.
+  It sleeps until the time the engine's `tick` named (never more than 60 s) and
+  is woken by a byte on a pipe when a caller queued something.  A keepalive
+  belongs to the engine.
+- A caller takes the lock, queues its request with the engine and waits on a
+  `struct rf_wait` (`rf_link_wait`).  It looks at its call every 200 ms, so a
+  deadline or a given up call ends the wait within 500 ms.
+- The first reason the connection ends is kept (`rf_link_state`), every waiter
+  is woken with `ENOTCONN`, and the thread ends after sending what the engine
+  still had, such as a disconnect.  `rf_link_stop` does the same on request,
+  from any thread.
+
+`tests/remote-link-host-test.sh` checks it against a server on the loopback.
+
 ## Names
 
 Names are strings of bytes and are carried as they are, UTF-8 or not; neither
