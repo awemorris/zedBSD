@@ -2967,6 +2967,19 @@ int css_offset_path_data_write(const char *data, int absolute, struct wb_units *
 int css_offset_path_data_compatible(const char *a, const char *b);
 int css_offset_path_data_same(const char *a, const char *b);
 int css_offset_path_data_mix(const char *a, const char *b, float share, char **out, size_t *out_length);
+
+/* Room a shape mixed by css_shape_mix borrows its points, commands and path() text from (zeroed before, freed after). */
+struct css_shape_room {
+	struct css_length (*points)[2];
+	struct css_shape_command *commands;
+	char *path_data;
+};
+
+/* Basic shapes between two others (css/shape-mix.c). */
+int css_shape_mixable(const struct css_shape *a, const struct css_shape *b, int add);
+int css_shape_mix(struct css_calc_holder *holder, const struct css_shape *a, const struct css_shape *b, float share, int add, struct css_shape *out, struct css_shape_room *room);
+void css_shape_room_free(struct css_shape_room *room);
+int css_shape_same(const struct css_shape *a, const struct css_shape *b);
 int css_offset_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_offset_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 /*
