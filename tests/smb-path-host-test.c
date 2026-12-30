@@ -664,6 +664,7 @@ drain(
 {
 	struct smb_client_reply reply;
 	time_t deadline;
+	time_t now;
 	size_t size;
 	int error;
 
@@ -683,7 +684,8 @@ drain(
 		(void)smb_client_output(link->client, &size);
 		if (link->client->pending_count == 0U && link->client->closing_count == 0U && size == 0U)
 			return 0;
-		if (time(NULL) > deadline) {
+		now = time(NULL);
+		if (now > deadline) {
 			check(0, "the engine settles");
 			return ETIMEDOUT;
 		}
@@ -784,7 +786,8 @@ test_look(void)
 	folder_make("sub");
 	link_make("link", "file");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -849,7 +852,8 @@ test_set_path(void)
 	folder_make("sub");
 	link_make("link", "file");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -939,7 +943,8 @@ test_remove(void)
 	file_make("full/inside", 1U, 0600);
 	link_make("link", "file");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -993,7 +998,8 @@ test_rename(void)
 	file_make("Case", 3U, 0600);
 	folder_make("sub");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -1062,7 +1068,8 @@ test_space(void)
 
 	(void)snprintf(context, sizeof(context), "space");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -1103,6 +1110,7 @@ test_list(void)
 	unsigned number;
 	uint32_t tree;
 	int error;
+	int fields;
 
 	/* An empty folder, one entry, a thousand and names of every kind. */
 	folder_start("list");
@@ -1123,7 +1131,8 @@ test_list(void)
 	folder_make("closed");
 	check(chmod(local_path("closed"), 0) == 0, "no rights");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -1151,7 +1160,8 @@ test_list(void)
 	check(error == 0 && listing.status == 0U && listing.count == 1000U, "a thousand entries");
 	memset(seen, 0, sizeof(seen));
 	for (index = 0U; index < listing.count; index++) {
-		if (sscanf(listing.names[index], "f%u", &number) != 1 || number >= 1000U)
+		fields = sscanf(listing.names[index], "f%u", &number);
+		if (fields != 1 || number >= 1000U)
 			check(0, "a name of the folder");
 		else
 			seen[number]++;
@@ -1211,7 +1221,8 @@ test_list(void)
 	session_end(&server, &link);
 
 	/* An entry whose next one does not fit its form is refused. */
-	if (session_start(&server, &link, bad, &options, &tree) == 0) {
+	error = session_start(&server, &link, bad, &options, &tree);
+	if (error == 0) {
 		error = list_collect(&link, tree, in_folder("one"), &listing);
 		check(error == EPROTO, "a bad entry");
 		listing_free(&listing);
@@ -1240,7 +1251,8 @@ test_list_many(void)
 
 	(void)snprintf(context, sizeof(context), "a hundred thousand names");
 	options_default(&options);
-	if (session_start(&server, &link, many, &options, &tree) != 0) {
+	error = session_start(&server, &link, many, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -1305,7 +1317,8 @@ test_reparse(void)
 	}
 	arguments[8] = NULL;
 	options_default(&options);
-	if (session_start(&server, &link, arguments, &options, &tree) != 0) {
+	error = session_start(&server, &link, arguments, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -1343,10 +1356,12 @@ test_arguments(void)
 	uint32_t tree;
 	uint32_t id;
 	unsigned before;
+	int error;
 
 	(void)snprintf(context, sizeof(context), "arguments");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -1470,7 +1485,8 @@ test_variants(void)
 	for (which = 0U; which < 6U; which++) {
 		folder_start("split");
 		options_default(&options);
-		if (session_start(&server, &link, split, &options, &tree) == 0)
+		error = session_start(&server, &link, split, &options, &tree);
+		if (error == 0)
 			representative(&link, tree, which);
 		session_end(&server, &link);
 		check(log_has(&server, "fault 1 split-compound"), "the compound was split");
@@ -1481,7 +1497,8 @@ test_variants(void)
 	folder_make("full");
 	file_make("full/inside", 1U, 0600);
 	options_default(&options);
-	if (session_start(&server, &link, split, &options, &tree) == 0) {
+	error = session_start(&server, &link, split, &options, &tree);
+	if (error == 0) {
 		error = remove_ask(&link, tree, in_folder("full"), 1, &reply);
 		check(error == 0 && reply.status == STATUS_NOT_EMPTY && exists("full/inside"), "not empty, apart");
 	}
@@ -1492,7 +1509,8 @@ test_variants(void)
 	folder_make("full");
 	file_make("full/inside", 1U, 0600);
 	options_default(&options);
-	if (session_start(&server, &link, chain_close, &options, &tree) == 0) {
+	error = session_start(&server, &link, chain_close, &options, &tree);
+	if (error == 0) {
 		error = remove_ask(&link, tree, in_folder("full"), 1, &reply);
 		check(error == 0 && reply.status == STATUS_NOT_EMPTY && exists("full/inside"), "the first failure");
 		check(drain(&link) == 0, "the engine closes");
@@ -1507,7 +1525,8 @@ test_variants(void)
 	file_make("file", 1U, 0600);
 	link_make("link", "file");
 	options_default(&options);
-	if (session_start(&server, &link, chain_set, &options, &tree) == 0) {
+	error = session_start(&server, &link, chain_set, &options, &tree);
+	if (error == 0) {
 		memset(&change, 0, sizeof(change));
 		change.set = SMB_SET_SIZE | SMB_SET_MODIFIED;
 		change.modified.tv_sec = 1577934245;
@@ -1521,7 +1540,8 @@ test_variants(void)
 	/* A CREATE that fails takes the whole compound with it, its status first. */
 	folder_start("create-fails");
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) == 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error == 0) {
 		error = look_ask(&link, tree, in_folder("nothing"), &reply);
 		check(error == 0 && reply.status == STATUS_NOT_FOUND, "the status of the CREATE");
 		error = remove_ask(&link, tree, in_folder("nothing"), 0, &reply);
@@ -1532,14 +1552,16 @@ test_variants(void)
 	/* Everything encrypted. */
 	folder_start("sealed");
 	options_default(&options);
-	if (session_start(&server, &link, sealed, &options, &tree) == 0)
+	error = session_start(&server, &link, sealed, &options, &tree);
+	if (error == 0)
 		representatives(&link, tree);
 	session_end(&server, &link);
 
 	/* 2.1 without requests of several credits. */
 	folder_start("old");
 	options_default(&options);
-	if (session_start(&server, &link, old, &options, &tree) == 0)
+	error = session_start(&server, &link, old, &options, &tree);
+	if (error == 0)
 		representatives(&link, tree);
 	session_end(&server, &link);
 }
@@ -1585,7 +1607,8 @@ test_closing(void)
 	folder_start("cut-close");
 	file_make("file", 1U, 0600);
 	options_default(&options);
-	if (session_start(&server, &link, cut, &options, &tree) == 0) {
+	error = session_start(&server, &link, cut, &options, &tree);
+	if (error == 0) {
 		error = smb_client_remove(link.client, tree, in_folder("file"), 0, &id);
 		check(error == 0, "queued");
 		error = link_run(&link, id, &reply);
@@ -1617,7 +1640,8 @@ test_credits(void)
 	/* Four are enough for every request. */
 	folder_start("four");
 	options_default(&options);
-	if (session_start(&server, &link, four, &options, &tree) == 0)
+	error = session_start(&server, &link, four, &options, &tree);
+	if (error == 0)
 		representatives(&link, tree);
 	session_end(&server, &link);
 
@@ -1625,7 +1649,8 @@ test_credits(void)
 	folder_start("three");
 	file_make("file", 1U, 0600);
 	options_default(&options);
-	if (session_start(&server, &link, three, &options, &tree) == 0) {
+	error = session_start(&server, &link, three, &options, &tree);
+	if (error == 0) {
 		started = time(NULL);
 		error = smb_client_look(link.client, tree, in_folder("file"), &id);
 		check(error == EAGAIN, "not yet");
@@ -1643,7 +1668,8 @@ test_credits(void)
 	folder_start("one");
 	file_make("file", 1U, 0600);
 	options_default(&options);
-	if (session_start(&server, &link, one, &options, &tree) == 0) {
+	error = session_start(&server, &link, one, &options, &tree);
+	if (error == 0) {
 		error = smb_client_create(link.client, tree, in_folder("file"), SMB_OPEN_WRITE, 0U, &id);
 		check(error == 0, "open");
 		error = link_run(&link, id, &reply);
@@ -1678,7 +1704,8 @@ test_hunger(void)
 	folder_start("hunger");
 	file_make("file", 1U, 0600);
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) != 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error != 0) {
 		session_end(&server, &link);
 		return;
 	}
@@ -1718,7 +1745,8 @@ test_abandon(void)
 
 	/* A next one that the server holds: it is cancelled and nobody hears of it; the handle stays the caller's. */
 	options_default(&options);
-	if (session_start(&server, &link, stall, &options, &tree) == 0) {
+	error = session_start(&server, &link, stall, &options, &tree);
+	if (error == 0) {
 		error = list_ask(&link, tree, folder, &reply);
 		check(error == 0 && reply.status == 0U && reply.has_handle == 1, "a listing");
 		handle = reply.handle;
@@ -1734,7 +1762,8 @@ test_abandon(void)
 
 	/* One given up as soon as it is sent: the engine closes what it opens. */
 	options_default(&options);
-	if (session_start(&server, &link, NULL, &options, &tree) == 0) {
+	error = session_start(&server, &link, NULL, &options, &tree);
+	if (error == 0) {
 		error = smb_client_list(link.client, tree, folder, &id);
 		check(error == 0, "a listing");
 		smb_client_abandon(link.client, id);

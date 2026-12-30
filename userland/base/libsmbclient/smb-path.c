@@ -562,6 +562,7 @@ smb_list_entry(
 			continue;
 		}
 
+		/* This one is given. */
 		break;
 	}
 
