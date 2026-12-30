@@ -20,6 +20,8 @@
           return isFinite(v) && v >= 0 && v <= 2147483647 ? v : fallback;
         },
         set: function (v) {
+          // A canvas whose drawing went to an OffscreenCanvas takes its size from there only.
+          if (native.canvasHeld(this)) throw new SAFE_DOM_EXCEPTION("Failed to set the '" + name + "' property on 'HTMLCanvasElement': Cannot resize a canvas that has transferred its control to an OffscreenCanvas.", 'InvalidStateError');
           v = Math.trunc(Number(v));
           this.setAttribute(name, String(isFinite(v) && v >= 0 && v <= 2147483647 ? v : fallback));
           native.canvasReset(this);

@@ -28,6 +28,7 @@
 
 #include "bind/canvas-renderer.h"
 
+#include "bind/canvas-placeholder.h"
 #include "canvas/canvas.h"
 
 #include <errno.h>
@@ -246,45 +247,6 @@ bind_canvas_renderer_shown(
 
 	/* Succeeded: the bitmap the page shows. */
 	return &renderer->shown;
-}
-
-/*
- * Draws the picture on a transparent one of width by height, its top left
- * corner kept, as the canvas read whole; *made holds no pixels when there is
- * no picture.  Returns 0, or ENOMEM.
- */
-int
-bind_canvas_renderer_composed(
-	const struct canvas_renderer *renderer,
-	int width,
-	int height,
-	struct img_bitmap *made)
-{
-	const struct img_bitmap *picture;
-	int columns;
-	int row;
-	int error;
-
-	/* Nothing to draw. */
-	memset(made, 0, sizeof(*made));
-	if (!renderer->has)
-		return 0;
-
-	/* The transparent picture of the canvas's size. */
-	error = img_bitmap_create(made, width, height);
-	if (error != 0)
-		return ENOMEM;
-
-	/* The rows and columns both have. */
-	picture = &renderer->picture;
-	columns = picture->width;
-	if (columns > width)
-		columns = width;
-	for (row = 0; row < picture->height && row < height; row++)
-		memcpy(made->pixels + (size_t)row * (size_t)width, picture->pixels + (size_t)row * (size_t)picture->width, (size_t)columns * sizeof(*made->pixels));
-
-	/* Succeeded: the canvas's picture. */
-	return 0;
 }
 
 /*
@@ -604,7 +566,7 @@ canvas_renderer_told(
 	bind_external_tell(heap, &renderer->told, bytes);
 }
 
-/* Tells the page an element's picture changed, its box to be laid out again. */
+/* Tells the page an element's picture changed, its box to be laid out again, or an OffscreenCanvas's placeholder. */
 static void
 canvas_renderer_changed(
 	struct vm_realm *realm,
@@ -612,9 +574,11 @@ canvas_renderer_changed(
 {
 	struct bind_window *window;
 
-	/* Only an element is shown, and only where the host listens. */
-	if (renderer->element == NULL)
+	/* An OffscreenCanvas is shown only by its placeholder. */
+	if (renderer->offscreen != NULL) {
+		bind_canvas_placeholder_note(realm, renderer->offscreen);
 		return;
+	}
 	window = bind_window_of(realm);
 	if (window->host.canvas_changed == NULL)
 		return;

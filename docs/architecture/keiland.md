@@ -1558,6 +1558,14 @@ give. drawImage and createPattern take the picture at its own size, while the
 canvas read whole (createImageBitmap, toDataURL, toBlob, convertToBlob) is the
 attributes' size.
 
+A canvas whose drawing went to an OffscreenCanvas
+(`transferControlToOffscreen`, `bind/canvas-placeholder.c`) holds no pixels of
+its own: drawing on the OffscreenCanvas only notes it in its window. The next
+rendering update, after the animation frame callbacks, holds the picture's
+pixels once more, gives them to the canvas element and writes its width and
+height attributes to the picture's size, and the canvas keeps that picture
+until another comes.
+
 ## libbrowser: drawing the page on the GPU
 
 The renderer (`userland/desktop/libbrowser/paint/vulkan.c`) draws the page's
