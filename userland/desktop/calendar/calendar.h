@@ -353,6 +353,18 @@ struct cal_repeat_form {
 	int last;
 };
 
+/* The kinds of deletion that may be taken back for a while (undo.c). */
+#define CAL_UNDO_NONE		0U
+#define CAL_UNDO_STORE		1U	/* of a file of this computer */
+#define CAL_UNDO_ACCOUNT	2U	/* of an account's event, held before it is sent */
+
+/* The deletion offered to be taken back, and until when. */
+struct cal_undo {
+	unsigned kind;
+	uint64_t until_us;
+	struct cal_wish *wish;	/* an account's, not handed to the feed yet */
+};
+
 struct cal_view {
 	struct cal_date today;
 	struct cal_date selected;
@@ -514,6 +526,20 @@ struct cal_view {
 	int today_y;
 	char notice[256];
 	uint64_t notice_until;
+
+	/*
+	 * A deletion that may be taken back (undo.c); the accounts' deletions
+	 * let go but not handed to the feed, oldest first; the one at the feed,
+	 * whose event stays hidden until the answer; and a count of the changes
+	 * of what is hidden.
+	 */
+	struct cal_undo undo;
+	struct cal_wish *undo_sends;
+	int held_out;
+	char held_out_calendar[CAL_KEY_ROOM];
+	char *held_out_key;
+	unsigned held_revision;
+
 	int glass;
 	int quit;
 	int again;
