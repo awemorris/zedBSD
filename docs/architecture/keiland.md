@@ -1497,7 +1497,7 @@ With the same setting, `drawImage` of a picture that keeps its pixels by a hold
 that holds those pixels and the placement: the part of the picture read, the
 rectangle drawn into and the map between them. Nothing draws into pixels
 another holds, so they stay as they were. This applies where the transform only
-moves, the clip is a box of pixels, the compositing draws on the canvas
+moves and stretches, the clip is a box of pixels, the compositing draws on the canvas
 itself, the downscale needs no area averaging, and the part is at most 2048 on
 a side, 4 MiB and the canvas's own bytes. The CPU samples such a run as
 drawing directly does. The GPU keeps each part, told apart by the picture's
