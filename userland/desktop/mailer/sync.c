@@ -141,7 +141,7 @@ static void sync_idle_all(struct ml_sync *sync);
 static void sync_idle_stop_all(struct ml_sync *sync);
 static void sync_check(struct ml_sync *sync, struct ml_job *job);
 static void sync_send(struct ml_sync *sync, struct ml_job *job);
-static void sync_failed(struct ml_sync *sync, int account, const char *what, int error, const char *words, const struct ml_server *server);
+static void sync_failed(struct ml_sync *sync, int account, enum ml_failed_what what, int error, const char *words, const struct ml_server *server);
 static void sync_reason(int error, const char *words, char *text, size_t size);
 static struct ml_result *sync_result(enum ml_result_kind kind, int account);
 static void sync_post(struct ml_sync *sync, struct ml_result *result);
@@ -475,7 +475,7 @@ sync_wait(
 		/* What it said. */
 		error = ml_imap_idle_take(&sync->accounts[accounts[index]].imap, &arrived);
 		if (error != 0) {
-			sync_failed(sync, accounts[index], "Lost the connection to", error, sync->accounts[accounts[index]].imap.error, &sync->accounts[accounts[index]].config.imap);
+			sync_failed(sync, accounts[index], ML_FAILED_LOST, error, sync->accounts[accounts[index]].imap.error, &sync->accounts[accounts[index]].config.imap);
 			sync_close(sync, accounts[index]);
 			continue;
 		}
@@ -513,7 +513,7 @@ sync_do(
 	/* A new account: its login and folders tried; taken when they work. */
 	if (job->kind == ML_JOB_SIGN_IN) {
 		if (sync->account_count == ML_ACCOUNTS_MAX) {
-			sync_failed(sync, -1, "Cannot add", ENOSPC, "Mail has as many accounts as it can keep", &job->config.imap);
+			sync_failed(sync, -1, ML_FAILED_ADD, ENOSPC, "Mail has as many accounts as it can keep", &job->config.imap);
 			return;
 		}
 
@@ -525,7 +525,7 @@ sync_do(
 		sync->account_count++;
 		error = sync_open(sync, (int)sync->account_count - 1);
 		if (error != 0) {
-			sync_failed(sync, -1, "Cannot sign in to", error, account->imap.error, &account->config.imap);
+			sync_failed(sync, -1, ML_FAILED_SIGN_IN, error, account->imap.error, &account->config.imap);
 			sync_close(sync, (int)sync->account_count - 1);
 			sync->account_count--;
 			return;
@@ -579,7 +579,7 @@ sync_do(
 		if (error == 0)
 			error = ml_imap_flag(&account->imap, job->uid, "\\Seen", 1);
 		if (error != 0)
-			sync_failed(sync, job->account, "Cannot mark the message read on", error, account->imap.error, &account->config.imap);
+			sync_failed(sync, job->account, ML_FAILED_MARK, error, account->imap.error, &account->config.imap);
 		return;
 	}
 
@@ -591,7 +591,7 @@ sync_do(
 		if (error == 0)
 			error = ml_imap_move(&account->imap, job->uid, account->folders[job->to_folder]);
 		if (error != 0) {
-			sync_failed(sync, job->account, "Cannot move the message on", error, account->imap.error, &account->config.imap);
+			sync_failed(sync, job->account, ML_FAILED_MOVE, error, account->imap.error, &account->config.imap);
 			return;
 		}
 
@@ -606,7 +606,7 @@ sync_do(
 		if (error == 0)
 			error = ml_imap_delete(&account->imap, job->uid);
 		if (error != 0)
-			sync_failed(sync, job->account, "Cannot delete the message on", error, account->imap.error, &account->config.imap);
+			sync_failed(sync, job->account, ML_FAILED_DELETE, error, account->imap.error, &account->config.imap);
 	}
 }
 
@@ -624,7 +624,7 @@ sync_check(
 	/* The login. */
 	error = ml_imap_open(&trial, &job->config);
 	if (error != 0) {
-		sync_failed(sync, -1, "Cannot sign in to", error, trial.error, &job->config.imap);
+		sync_failed(sync, -1, ML_FAILED_SIGN_IN, error, trial.error, &job->config.imap);
 		return;
 	}
 
@@ -632,7 +632,7 @@ sync_check(
 	error = ml_imap_folders(&trial, folders);
 	ml_imap_close(&trial);
 	if (error != 0) {
-		sync_failed(sync, -1, "Cannot read the folders on", error, trial.error, &job->config.imap);
+		sync_failed(sync, -1, ML_FAILED_FOLDERS, error, trial.error, &job->config.imap);
 		return;
 	}
 
@@ -660,13 +660,13 @@ sync_send(
 	/* Refuses to send with an empty password when the saved password could not be read. */
 	account = &sync->accounts[job->account];
 	if (account->config.password_unread) {
-		sync_failed(sync, job->account, NULL, EIO, NULL, &account->config.smtp);
+		sync_failed(sync, job->account, ML_FAILED_NOTHING, EIO, NULL, &account->config.smtp);
 		return;
 	}
 
 	/* Refuses to send with an empty password when no password is saved for the account. */
 	if (account->config.password[0] == '\0') {
-		sync_failed(sync, job->account, NULL, ENOENT, NULL, &account->config.smtp);
+		sync_failed(sync, job->account, ML_FAILED_NOTHING, ENOENT, NULL, &account->config.smtp);
 		return;
 	}
 
@@ -675,7 +675,7 @@ sync_send(
 	if (error == 0 && count == 0U)
 		error = EINVAL;
 	if (error != 0) {
-		sync_failed(sync, job->account, "Cannot send through", error, "the receivers are not written right", &account->config.smtp);
+		sync_failed(sync, job->account, ML_FAILED_SEND, error, "the receivers are not written right", &account->config.smtp);
 		return;
 	}
 
@@ -687,7 +687,7 @@ sync_send(
 	words[0] = '\0';
 	error = ml_smtp_send(&account->config, receivers, count, job->raw, job->length, words, sizeof(words));
 	if (error != 0) {
-		sync_failed(sync, job->account, "Cannot send through", error, words, &account->config.smtp);
+		sync_failed(sync, job->account, ML_FAILED_SEND, error, words, &account->config.smtp);
 		return;
 	}
 
@@ -840,7 +840,7 @@ sync_refresh(
 	if (error == ENOENT && kept->open)
 		return;
 	if (error != 0) {
-		sync_failed(sync, account, "Cannot get mail from", error, kept->imap.error, &kept->config.imap);
+		sync_failed(sync, account, ML_FAILED_GET, error, kept->imap.error, &kept->config.imap);
 		sync_close(sync, account);
 		return;
 	}
@@ -859,7 +859,7 @@ sync_refresh(
 		first = kept->last_uid[folder] + 1U;
 	error = ml_imap_fetch(&kept->imap, first, SYNC_LATEST, sync_fetched, &fetch);
 	if (error != 0) {
-		sync_failed(sync, account, "Cannot get mail from", error, kept->imap.error, &kept->config.imap);
+		sync_failed(sync, account, ML_FAILED_GET, error, kept->imap.error, &kept->config.imap);
 		sync_close(sync, account);
 		return;
 	}
@@ -882,7 +882,7 @@ sync_refresh_account(
 	if (sync->accounts[account].config.password_unread ||
 	    sync->accounts[account].config.password[0] == '\0') {
 		error = sync_open(sync, account);
-		sync_failed(sync, account, NULL, error, NULL, &sync->accounts[account].config.imap);
+		sync_failed(sync, account, ML_FAILED_NOTHING, error, NULL, &sync->accounts[account].config.imap);
 		return;
 	}
 
@@ -972,7 +972,7 @@ sync_fetch_large(
 		if (error != 0) {
 			ml_mime_release(&result->parsed);
 			free(result);
-			sync_failed(fetch->sync, fetch->account, "Cannot get a large message from", error, kept->imap.error, &kept->config.imap);
+			sync_failed(fetch->sync, fetch->account, ML_FAILED_GET_LARGE, error, kept->imap.error, &kept->config.imap);
 			return;
 		}
 
@@ -1049,18 +1049,28 @@ sync_idle_stop_all(
 /*
  * Tells the window that something failed, in words: what could not be
  * done on which server, and why (the server's or the TLS library's words, or the
- * failure's meaning).  An untrusted certificate's fingerprint goes with
- * it, and whether the server is the account's SMTP one.
+ * failure's meaning).  The words are in English; what failed and what was
+ * said go with them, for the window to say it in the user's language.  An
+ * untrusted certificate's fingerprint goes with it, and whether the server
+ * is the account's SMTP one.
  */
 static void
 sync_failed(
 	struct ml_sync *sync,
 	int account,
-	const char *what,
+	enum ml_failed_what what,
 	int error,
 	const char *words,
 	const struct ml_server *server)
 {
+	/* What could not be done, by ML_FAILED_*. */
+	static const char *const failed[] = {
+		"", "Lost the connection to", "Cannot add", "Cannot sign in to",
+		"Cannot mark the message read on", "Cannot move the message on",
+		"Cannot delete the message on", "Cannot read the folders on",
+		"Cannot send through", "Cannot get mail from",
+		"Cannot get a large message from"
+	};
 	struct ml_result *result;
 	char reason[ML_TEXT_MAX];
 
@@ -1069,19 +1079,24 @@ sync_failed(
 	if (result == NULL)
 		return;
 	result->error = error;
+	result->what = what;
+	if (words != NULL)
+		(void)snprintf(result->said, sizeof(result->said), "%s", words);
 
 	/* Why, in words. */
 	if (account >= 0 &&
 	    (size_t)account < sync->account_count &&
 	    sync->accounts[account].config.password_unread) {
+		result->what = ML_FAILED_UNREAD;
 		(void)snprintf(result->text, sizeof(result->text), "%s", SYNC_PASSWORDS_UNREAD_TEXT);
 	} else if (account >= 0 &&
 		   (size_t)account < sync->account_count &&
 		   sync->accounts[account].config.password[0] == '\0') {
+		result->what = ML_FAILED_MISSING;
 		(void)snprintf(result->text, sizeof(result->text), "%s", SYNC_PASSWORD_MISSING_TEXT);
 	} else {
 		sync_reason(error, words, reason, sizeof(reason));
-		(void)snprintf(result->text, sizeof(result->text), "%s %.80s: %.150s.", what, server->host, reason);
+		(void)snprintf(result->text, sizeof(result->text), "%s %.80s: %.150s.", failed[what], server->host, reason);
 	}
 
 	/* The server: the account's SMTP one, or its IMAP one (a new account's is always IMAP). */
