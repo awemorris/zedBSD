@@ -556,9 +556,11 @@ struct net_request {
 	int track;
 	/* Whether it waits for a place behind the others (net_send; the network thread clears it once urged), and whether its urge was asked (under lock). */
 	int speculative;
-	/* Whether an image waits for a place behind the other images (net_send; the network thread clears it once urged). */
-	int background;
 	int asked_urge;
+	/* How far behind the other images an image waits for a place (net_send; the network thread's), and what was asked since and whether anything was (under lock). */
+	int background;
+	int asked_background;
+	int asked_place;
 	/* The time on the loader's clock by which it ends (0: none): as asked (under lock), and the network thread's copy (net_request_expire). */
 	uint64_t asked_expiry;
 	uint64_t expiry;

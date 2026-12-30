@@ -112,6 +112,9 @@ struct net_response {
 #define NET_NESTED_OBJECT	2
 #define NET_NESTED_EMBED	3
 
+/* The furthest behind the other images an image may wait for a place (net_send's background). */
+#define NET_BACKGROUND_LAST	2
+
 /*
  * What a script's request adds to a plain GET: the method
  * (NULL is GET), extra header lines (each "Name: value" ending in CR LF,
@@ -156,7 +159,7 @@ struct net_send {
 	int cache;
 	/* Whether it fetches ahead what may not be used (a preload): it waits for a place behind all but images until it is urged (net_request_urge). */
 	int speculative;
-	/* Whether an image waits for a place behind the other images (what the page does not know yet to be near the viewport) until it is urged (net_request_urge). */
+	/* How far behind the other images an image waits for a place: 0 with them, 1 behind them, 2 behind those too (net_request_background changes it). */
 	int background;
 	/*
 	 * What a redirect's next URL is asked of before it is followed (NULL: nothing): hop_check tells whether the rules
@@ -611,8 +614,10 @@ void net_request_cancel(struct net_request *request);
 int net_request_cancelled(const struct net_request *request);
 /* Whether a request has ended and its callback, which the next dispatch calls, was not called yet; from its client's thread. */
 int net_request_ended(const struct net_request *request);
-/* Lets a speculative request, or an image sent in the background, that something now needs wait for a place as the others do; from its client's thread, before its callback. */
+/* Lets a speculative request that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
+/* Changes how far behind the other images an image waits for a place (net_send's background, 0 to NET_BACKGROUND_LAST); from its client's thread, before its callback. */
+void net_request_background(struct net_request *request, int background);
 /*
  * Has a request end with ETIMEDOUT if it has not ended by a time of wb_os_monotonic_ns, whatever it is doing then
  * (waiting for its place too); its callback is called as at any end.  From its client's thread, or one that cannot
