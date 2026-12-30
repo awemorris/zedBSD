@@ -258,6 +258,10 @@ drv_i915_xd_tc_ports_stop(
 	struct i915_xd_tc_port *p;
 	unsigned index;
 	unsigned blocked;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* Ports that are not live, or already stopped, have nothing to give back. */
 	if (!ports->live)
@@ -275,7 +279,7 @@ drv_i915_xd_tc_ports_stop(
 
 		/* An output that did not put its link back no longer drives the port. */
 		if (p->links != 0U)
-			ports->env.log(ports->env.ctx, "i915: TC%u: stop: %u link(s) still held: given back\n", index + 1U, p->links);
+			say(ports->env.ctx, "i915: TC%u: stop: %u link(s) still held: given back\n", index + 1U, p->links);
 		p->links = 0U;
 
 		/* The PHY and the TC cold block go back to the Type-C subsystem. */
@@ -558,6 +562,10 @@ drv_i915_xd_tc_ports_put_link(
 	unsigned tc)
 {
 	struct i915_xd_tc_port *p;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* A port of ports that are not live has no links. */
 	p = i915_xd_tc_port_of(ports, tc);
@@ -569,7 +577,7 @@ drv_i915_xd_tc_ports_put_link(
 
 	/* A link never taken is reported, not counted below zero. */
 	if (p->links == 0U) {
-		ports->env.log(ports->env.ctx, "i915: TC%u: a link was put back that was never taken\n", tc + 1U);
+		say(ports->env.ctx, "i915: TC%u: a link was put back that was never taken\n", tc + 1U);
 	} else {
 		p->links--;
 	}
@@ -687,6 +695,10 @@ drv_i915_xd_tc_ports_set_lanes(
 	struct i915_xd_tc_port *p;
 	struct i915_xd_tc_fia fia;
 	int error;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* A port of ports that are not live has no FIA slot. */
 	p = i915_xd_tc_port_of(ports, tc);
@@ -696,7 +708,7 @@ drv_i915_xd_tc_ports_set_lanes(
 	/* The port's FIA. */
 	error = drv_i915_xd_tc_fia(ports->io, ports->platform, tc, &fia);
 	if (error != 0) {
-		ports->env.log(ports->env.ctx, "i915: TC%u: the FIA could not be read: its lanes are not set\n", tc + 1U);
+		say(ports->env.ctx, "i915: TC%u: the FIA could not be read: its lanes are not set\n", tc + 1U);
 		return;
 	}
 
@@ -709,7 +721,7 @@ drv_i915_xd_tc_ports_set_lanes(
 	}
 
 	/* Any other count leaves the port's slot without lanes. */
-	ports->env.log(ports->env.ctx, "i915: TC%u: no FIA lanes for a %u-lane link\n", tc + 1U, lanes);
+	say(ports->env.ctx, "i915: TC%u: no FIA lanes for a %u-lane link\n", tc + 1U, lanes);
 	(void)drv_i915_xd_io_rmw(ports->io, fia.base + I915_XD_FIA_DFLEXDPMLE1, I915_XD_DFLEXDPMLE1_LANES(fia.index), 0U);
 }
 
@@ -1039,6 +1051,10 @@ i915_xd_tc_port_fix_legacy(
 	unsigned live)
 {
 	int live_legacy;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* Only a single live bit says what is wired to the port. */
 	if (live != I915_XD_TC_LIVE_DP_ALT &&
@@ -1056,7 +1072,7 @@ i915_xd_tc_port_fix_legacy(
 		return;
 
 	/* Trusts the live state over the VBT. */
-	ports->env.log(ports->env.ctx, "i915: TC%u: live status 0x%x contradicts the VBT's legacy flag %d: the flag is corrected\n", p->index + 1U, live, p->legacy);
+	say(ports->env.ctx, "i915: TC%u: live status 0x%x contradicts the VBT's legacy flag %d: the flag is corrected\n", p->index + 1U, live, p->legacy);
 	p->legacy = live_legacy;
 }
 
@@ -1082,13 +1098,17 @@ i915_xd_tc_port_wait_ready(
 	int ready;
 	int clock_error;
 	int sleep_error;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* The time the wait starts at; without a clock the ready bit is read once. */
 	clock_error = ports->env.now_us(ports->env.ctx, &start_us);
 	if (clock_error != 0) {
 		ready = drv_i915_xd_tc_ready(ports->io, ports->platform, p->index, fia);
 		if (!ready)
-			ports->env.log(ports->env.ctx, "i915: TC%u: the legacy port's PHY is not ready and the clock failed (error %d)\n", p->index + 1U, clock_error);
+			say(ports->env.ctx, "i915: TC%u: the legacy port's PHY is not ready and the clock failed (error %d)\n", p->index + 1U, clock_error);
 		return;
 	}
 
@@ -1115,7 +1135,7 @@ i915_xd_tc_port_wait_ready(
 	}
 
 	/* Reports a legacy PHY that never became ready. */
-	ports->env.log(ports->env.ctx, "i915: TC%u: timeout waiting for the legacy port's PHY to become ready\n", p->index + 1U);
+	say(ports->env.ctx, "i915: TC%u: timeout waiting for the legacy port's PHY to become ready\n", p->index + 1U);
 }
 
 /*
@@ -1142,6 +1162,10 @@ i915_xd_tc_port_current_mode(
 	unsigned live;
 	int ready;
 	int owned;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* Reads what is plugged in. */
 	live = drv_i915_xd_tc_live(ports->io, ports->platform, p->desc, fia);
@@ -1157,7 +1181,7 @@ i915_xd_tc_port_current_mode(
 
 	/* An owned PHY that is not ready is a hardware contradiction: it counts as not held. */
 	if (owned && !ready)
-		ports->env.log(ports->env.ctx, "i915: TC%u: the PHY is owned but not ready\n", p->index + 1U);
+		say(ports->env.ctx, "i915: TC%u: the PHY is owned but not ready\n", p->index + 1U);
 
 	/* The PHY the display holds: held for what is plugged in, or for the port's kind. */
 	if (ready && owned) {
@@ -1205,6 +1229,10 @@ i915_xd_tc_port_take(
 	unsigned lanes)
 {
 	int error;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* The platform's flow. */
 	error = drv_i915_xd_tc_connect(ports->io, ports->platform, p->desc, p->aux, mode, lanes, &ports->power, &p->connection);
@@ -1213,13 +1241,13 @@ i915_xd_tc_port_take(
 
 	/* Logs why the port was refused. */
 	if (error == EBUSY) {
-		ports->env.log(ports->env.ctx, "i915: TC%u: the PHY is not ready\n", p->index + 1U);
+		say(ports->env.ctx, "i915: TC%u: the PHY is not ready\n", p->index + 1U);
 	} else if (error == ENODEV) {
-		ports->env.log(ports->env.ctx, "i915: TC%u: the DP-alt partner went away during the connect\n", p->index + 1U);
+		say(ports->env.ctx, "i915: TC%u: the DP-alt partner went away during the connect\n", p->index + 1U);
 	} else if (error == ENOSPC) {
-		ports->env.log(ports->env.ctx, "i915: TC%u: the partner offers %u lanes, %u are required\n", p->index + 1U, p->connection.max_lanes, lanes);
+		say(ports->env.ctx, "i915: TC%u: the partner offers %u lanes, %u are required\n", p->index + 1U, p->connection.max_lanes, lanes);
 	} else {
-		ports->env.log(ports->env.ctx, "i915: TC%u: the %s connect failed (error %d)\n", p->index + 1U, drv_i915_xd_tc_mode_name(mode), error);
+		say(ports->env.ctx, "i915: TC%u: the %s connect failed (error %d)\n", p->index + 1U, drv_i915_xd_tc_mode_name(mode), error);
 	}
 
 	/* The port was refused. */
@@ -1348,12 +1376,16 @@ i915_xd_tc_port_readout(
 	unsigned mode;
 	int held;
 	int error;
+	void (*say)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+	/* A failure is for everyone; the diagnostics only for their reader. */
+	say = ports->env.warn != NULL ? ports->env.warn : ports->env.log;
 
 	/* The port's lanes, and TC cold kept off where the FIA is read. */
 	hold = i915_xd_tc_port_probe_functions(ports, p);
 	error = ports->power.get(ports->power.context, hold);
 	if (error != 0) {
-		ports->env.log(ports->env.ctx, "i915: TC%u: readout skipped: the port's power did not come (error %d)\n", p->index + 1U, error);
+		say(ports->env.ctx, "i915: TC%u: readout skipped: the port's power did not come (error %d)\n", p->index + 1U, error);
 		return;
 	}
 
@@ -1361,7 +1393,7 @@ i915_xd_tc_port_readout(
 	error = drv_i915_xd_tc_fia(ports->io, ports->platform, p->index, &fia);
 	if (error != 0) {
 		ports->power.put(ports->power.context, hold);
-		ports->env.log(ports->env.ctx, "i915: TC%u: readout skipped: the FIA could not be read (error %d)\n", p->index + 1U, error);
+		say(ports->env.ctx, "i915: TC%u: readout skipped: the FIA could not be read (error %d)\n", p->index + 1U, error);
 		return;
 	}
 
