@@ -41,6 +41,7 @@ msg	{1} — Image Viewer	{1} — Visionneur d'images
 msg	The file chooser could not be shown.	Impossible d'afficher le sélecteur de fichiers.
 msg	Moved to the Trash	Placé dans la corbeille
 msg	The image could not be moved to the Trash.	Impossible de placer l'image dans la corbeille.
+msg	Already in the Trash	Déjà dans la corbeille
 msg	The application could not be started.	Impossible de lancer l'application.
 msg	There is another file with that name.	Un autre fichier porte ce nom.
 msg	The image is no longer in the Trash.	L'image n'est plus dans la corbeille.

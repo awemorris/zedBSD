@@ -447,7 +447,11 @@ void iv_app_slideshow(struct iv_app *app, int on);
 struct kl_app;
 struct kl_window;
 
-/* What the viewer shares with Files: the trash and Open With (share.c). */
+/*
+ * What the viewer shares with Files: the trash and Open With (share.c).
+ * iv_share_trash returns 0, EALREADY for a file that is in a trash already,
+ * or another errno value.
+ */
 void iv_share_attach(struct kl_app *app, struct kl_window *window);
 int iv_share_trash(const char *path, char *trashed, size_t size);
 int iv_share_undo(char *path, size_t size);

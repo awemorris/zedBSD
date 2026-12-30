@@ -146,6 +146,9 @@ bookmark_store_change_locked(
 	char *data;
 	size_t length;
 	size_t i;
+	size_t number;
+	uint32_t last_folder;
+	int made;
 	int error;
 
 	/* The file as it is now; one that cannot be read is left alone. */
@@ -153,9 +156,27 @@ bookmark_store_change_locked(
 	if (error != 0)
 		return error;
 
-	/* Every change, or nothing is written. */
-	for (i = 0U; i < count && error == 0; i++)
+	/*
+	 * Every change, or nothing is written.  A folder an earlier change made
+	 * is named by that change's number; filling such a folder leaves the
+	 * folder added to as it was.
+	 */
+	last_folder = list->last_folder;
+	made = 0;
+	for (i = 0U; i < count && error == 0; i++) {
+		if ((changes[i].parent & BOOKMARK_MADE) != 0U) {
+			number = changes[i].parent & ~BOOKMARK_MADE;
+			if (number >= i) {
+				error = EINVAL;
+				break;
+			}
+			changes[i].parent = changes[number].id;
+			made = 1;
+		}
 		error = bookmark_apply(list, &changes[i]);
+	}
+	if (made)
+		list->last_folder = last_folder;
 
 	/* What cannot be read of the old file is kept aside before it is lost. */
 	if (error == 0 && list->skipped != 0U)

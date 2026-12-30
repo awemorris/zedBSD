@@ -89,6 +89,10 @@
 
 /* View. */
 #define MENU_FULLSCREEN		50U
+#define MENU_ZOOM_IN		51U
+#define MENU_ZOOM_OUT		52U
+#define MENU_ZOOM_WHOLE		53U
+#define MENU_VIEW_LINE		54U
 
 /* File > Open Recent's items: one a recent notebook, or a greyed line. */
 #define MENU_RECENT_FIRST	70U
@@ -124,6 +128,9 @@
 #define MENU_KEY_PAGE_UP	0xff55U
 #define MENU_KEY_PAGE_DOWN	0xff56U
 #define MENU_KEY_F11		0xffc8U
+#define MENU_KEY_PLUS		0x2bU
+#define MENU_KEY_MINUS		0x2dU
+#define MENU_KEY_ZERO		0x30U
 
 /* The menus, in the order they are shown. */
 static const struct kl_menu_entry menu_items[] = {
@@ -168,6 +175,10 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_SELECT, MENU_TOOL, KL_MENU_ITEM_RADIO, "Select", NOTES_ACTION_SELECT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_TEXT, MENU_TOOL, KL_MENU_ITEM_RADIO, "Text", NOTES_ACTION_TEXT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ZOOM_IN, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom In", NOTES_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, KL_MENU_CTRL, MENU_KEY_PLUS },
+	{ MENU_ZOOM_OUT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom Out", NOTES_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, KL_MENU_CTRL, MENU_KEY_MINUS },
+	{ MENU_ZOOM_WHOLE, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Whole Page", NOTES_ACTION_ZOOM_WHOLE, KL_MENU_ROLE_NONE, KL_MENU_CTRL, MENU_KEY_ZERO },
+	{ MENU_VIEW_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Full Screen", NOTES_ACTION_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, MENU_KEY_F11 }
 };
 
@@ -259,6 +270,11 @@ notes_menu_refresh(
 	menu_action_state(window, NOTES_ACTION_PASTE, state->can_paste, 0);
 	menu_action_state(window, NOTES_ACTION_SELECT_ALL, state->can_select_all, 0);
 	menu_action_state(window, NOTES_ACTION_OPEN_CLEAN, state->can_open_clean, 0);
+
+	/* Zoom In always (the most the device holds is not known before); out and back while zoomed. */
+	menu_action_state(window, NOTES_ACTION_ZOOM_IN, 1, 0);
+	menu_action_state(window, NOTES_ACTION_ZOOM_OUT, state->zoomed, 0);
+	menu_action_state(window, NOTES_ACTION_ZOOM_WHOLE, state->zoomed, 0);
 
 	/* The page before and the page after, when there are such pages. */
 	earlier = 0;
