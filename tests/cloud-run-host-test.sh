@@ -92,7 +92,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 "$CC" $FLAGS -Dmain=cloudsync_main -c "$CLOUD/main.c" -o "$OUT/main.o"
 
 "$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each \
-	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" \
+	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" -DCL_STORE_TEST_HOOKS \
 	"$ROOT/tests/$NAME-host-test.c" \
 	"$ROOT/tests/cloud-daemon-driver.c" \
 	"$ROOT/tests/cloud-kernel-fake.c" \
