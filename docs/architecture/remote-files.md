@@ -439,3 +439,36 @@ wrong header ends the wire.  An answer to a question carries a password, so
 every byte is wiped from the wire's buffers as soon as it is sent or taken.
 
 `tests/remote-servers-host-test.sh` checks both.
+
+## The parent and its children
+
+The parent (`daemon.c`) is one for each user, held by a lock in
+`~/.local/share/keiland/remote/`; a second one ends with 75.  It starts every
+registration that connects at login, listens on `control.sock` there, and tells
+all children when the network comes back or the wall clock jumped (the machine
+slept).  It keeps the file `held` while a registration is there.  With no
+registration, no child and nobody on the socket for 30 seconds it removes
+`held`, goes on answering for 2 seconds (a client or a new `held` takes the
+ending back) and ends with 0.  On SIGTERM it tells the children, waits up to 9
+seconds, kills what is left and leaves `held` as it is.  The boot mark, 32 random
+digits in `$XDG_RUNTIME_DIR/keiland-remote-boot`, is new after each start of the
+machine.
+
+The parent's children (`children.c`) are started with `posix_spawn`, their
+socket as descriptor 3 and `--serve <id>`, `--try` or `--forget` as their only
+arguments; all else is in the first message, START, so that no argument or
+environment carries a password.
+
+- A serving child that ends with 0, or that was told to end, leaves its
+  registration off.  One that fell is started again after 2, 5, 15 and then every
+  60 seconds; a run of a minute starts the waits over, and a change of the network
+  or a retry starts a waiting one at once.
+- Before a serving child starts, a process that still holds the lock of its
+  `<id>/pid.lock` (the child of an earlier parent) is sent SIGTERM once; the new
+  child waits for the lock itself.
+- At most 4 tests run at once.  A test's child belongs to no registration.
+- A removed registration whose child runs is disconnected first, then forgotten.
+- A result that a child did not send is made up for it: success when it was told
+  to disconnect now and ended with 0, else `lost`.
+
+`tests/remote-daemon-host-test.sh` checks both with children of its own.
