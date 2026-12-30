@@ -6,8 +6,9 @@
  */
 
 /*
- * A host test of Phone's view: editing a contact and the question before
- * removing one, driven with keys as the window drives it.
+ * A host test of Phone's view: editing a contact, the question before
+ * removing one and starting a conversation from a number typed into the
+ * search, driven with keys as the window drives it.
  *
  *   test FOLDER FONT FALLBACK
  */
@@ -349,6 +350,46 @@ check_waiting(
 	check(view.selected == (bob > alice ? bob - 1 : bob), "the row shown stays the same contact");
 }
 
+/* Types words into the search field and presses Enter. */
+static void
+search_and_enter(
+	const char *words)
+{
+	view.search_focus = 1;
+	frame();
+	kl_field_set(&view.search, words);
+	frame();
+	key(KL_KEY_ENTER, 0U);
+}
+
+/* A number typed into the search starts a conversation; other words do not. */
+static void
+check_dial(
+	void)
+{
+	const struct ph_contact *contacts;
+	size_t before;
+	size_t count;
+
+	contacts = ph_contacts(&before);
+	search_and_enter("12");
+	contacts = ph_contacts(&count);
+	check(count == before, "two digits start nothing");
+	search_and_enter("03a123456");
+	contacts = ph_contacts(&count);
+	check(count == before, "letters start nothing");
+	search_and_enter("+819011112222");
+	contacts = ph_contacts(&count);
+	check(count == before, "a number a contact has makes no new one");
+	search_and_enter(" 03-1234-5678 ");
+	contacts = ph_contacts(&count);
+	check(count == before + 1U, "a new number starts a conversation");
+	check(view.selected >= 0 && strcmp(contacts[view.selected].id, "n81312345678") == 0, "and shows it");
+	check(view.selected >= 0 && strcmp(contacts[view.selected].number, "03-1234-5678") == 0, "with the number trimmed");
+	check(view.search.length == 0U, "and empties the search");
+	(void)requested(PH_ACTION_READ, NULL);
+}
+
 /* Runs the checks. */
 int
 main(
@@ -402,6 +443,7 @@ main(
 	check_delete();
 	check_conversation();
 	check_waiting();
+	check_dial();
 
 	ph_view_release(&view);
 	kl_ui_destroy(ui);
