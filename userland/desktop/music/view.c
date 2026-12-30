@@ -40,6 +40,9 @@
 #define VIEW_HEADER		168
 #define VIEW_COVER		120
 #define VIEW_SONG_ROW		40
+
+/* The F key (evdev), for Ctrl+F. */
+#define VIEW_KEY_F		33U
 #define VIEW_BAR		80
 
 /* The text sizes: the title, an album's title, a name, a detail. */
@@ -267,7 +270,7 @@ mu_view_action(
 /*
  * Takes a key no widget took: Space plays or pauses, Left and Right go
  * back and forward, Up and Down move through the songs shown, Enter plays
- * the one chosen.
+ * the one chosen, Ctrl+F goes to the search field.
  */
 void
 mu_view_key(
@@ -276,10 +279,17 @@ mu_view_key(
 	unsigned modifiers,
 	uint64_t now_us)
 {
+	struct kl_rect row;
 	size_t *indices;
 	size_t count;
 	size_t at;
 	size_t index;
+
+	/* Ctrl+F: the search field. */
+	if (key == VIEW_KEY_F && (modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) == KL_MOD_CTRL) {
+		view->search_focus = 1;
+		return;
+	}
 
 	/* The keys with a modifier are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -326,6 +336,13 @@ mu_view_key(
 	else if (key == KL_KEY_DOWN && at + 1U < count)
 		at++;
 	view->chosen = (long)indices[at];
+
+	/* The list scrolls until its row is shown. */
+	row.x = 0;
+	row.y = (int)at * VIEW_SONG_ROW;
+	row.width = 1;
+	row.height = VIEW_SONG_ROW;
+	kl_scroll_reveal(&view->songs_scroll, &row, now_us);
 }
 
 /*
@@ -639,16 +656,26 @@ view_sidebar(
 	/* The title. */
 	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, "Music", strlen("Music"), VIEW_TEXT_TITLE, 1, style->theme->text);
 
+	/* Asked for with Ctrl+F: it takes the keyboard, and what is typed takes the place of its words. */
+	if (view->search_focus) {
+		view->search_focus = 0;
+		view->search.anchor = 0;
+		view->search.caret = view->search.length;
+		kl_ui_set_focus(ui, VIEW_ID_SEARCH, 0U);
+	}
+
 	/* The search field; what it holds filters the songs. */
 	field.x = area->x + 16;
 	field.y = area->y + 52;
 	field.width = area->width - 32;
 	field.height = 32;
 	changes = kl_field(ui, style, VIEW_ID_SEARCH, &field, &view->search, "Search");
-	if ((changes & KL_FIELD_CHANGED) != 0U)
+	if ((changes & KL_FIELD_CANCELLED) != 0U)
+		kl_field_set(&view->search, "");
+	if ((changes & (KL_FIELD_CHANGED | KL_FIELD_CANCELLED)) != 0U)
 		kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
 
-	/* Enter or Escape leaves the field: Space plays or pauses again (ws177-p021). */
+	/* Enter or Escape, which ends the search, leaves the field: Space plays or pauses again. */
 	if ((changes & (KL_FIELD_SUBMITTED | KL_FIELD_CANCELLED)) != 0U)
 		kl_ui_clear_focus(ui);
 
@@ -842,6 +869,7 @@ view_header(
 	long minutes;
 	int clicked;
 	int left;
+	int baseline;
 
 	/* The cover. */
 	(void)now_us;
@@ -873,8 +901,16 @@ view_header(
 	/* The words beside the cover. */
 	left = area->x + 24 + VIEW_COVER + 24;
 	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 62, title, VIEW_TEXT_ALBUM, 1, area->x + area->width - left - 24, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 88, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
-	(void)kl_text_draw(style->text, style->canvas, left, area->y + 110, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
+
+	/* The artist's line, which every song and an album without an artist do not have. */
+	baseline = area->y + 88;
+	if (artist[0] != '\0') {
+		(void)kl_text_draw_fit(style->text, style->canvas, left, baseline, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
+		baseline += 22;
+	}
+
+	/* How many songs, under them. */
+	(void)kl_text_draw(style->text, style->canvas, left, baseline, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 
 	/* Play: the first song shown. */
 	button.x = left;

@@ -39,6 +39,7 @@ int cal_choices_set_color(struct cal_choices *choices, const char *key, const ui
 int cal_choices_set_quiet(struct cal_choices *choices, const char *key, int quiet);
 int cal_choices_set_first(struct cal_choices *choices, const char *key);
 int cal_choices_rename(struct cal_choices *choices, const char *from, const char *to);	/* the whole entry, and "first" */
+int cal_choices_forget(struct cal_choices *choices, const char *key);			/* a removed calendar's entry, and "first" if it is that */
 
 /* The folders there were seen once (also 1 when the file cannot be read or is a later version's), and keeping that. */
 int cal_choices_looked(const struct cal_choices *choices);

@@ -1,0 +1,21 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: M; src: url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf); }
+body { margin: 0; font: 100px sans-serif; }
+span { display: inline-block; }
+</style>
+<body><div id="d"></div><script>
+// The generic family math is the system's mathematical font (Noto Sans Math here), its table with it.  The expected lines are this browser's own.
+const d = document.getElementById('d');
+const w = (family, html) => { d.innerHTML = `<math style="font-family: ${family}">${html}</math>`; const r = d.firstChild.getBoundingClientRect(); return r.width.toFixed(1) + 'x' + r.height.toFixed(1); };
+document.fonts.load('100px M').then(() => {
+  const s = '<mspace width="20px" height="30px" depth="10px"></mspace>';
+  for (const [name, html] of [['letters', '<mi>x</mi><mi>&beta;</mi><mn>1</mn>'], ['latin', '<mtext>Wide text</mtext>'], ['fraction', `<mfrac>${s}${s}</mfrac>`], ['scripts', `<msubsup>${s}${s}${s}</msubsup>`]]) {
+    const m = w('M', html);
+    console.log('TT ' + name + ' ' + (w('math', html) === m) + ' ' + (w('Nowhere, math', html) === m) + ' ' + (w('sans-serif', html) === m));
+  }
+  d.innerHTML = `<math>${s}</math>`;
+  console.log('TT math element ' + getComputedStyle(d.firstChild).fontFamily);
+});
+</script>

@@ -21,6 +21,7 @@
 #include "css/css.h"
 #include "js/builtin.h"
 #include "net/net.h"
+#include "text/segment.h"
 #include "base/collate.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
@@ -107,6 +108,9 @@ struct prelude_open_features {
 /* The most rectangles one textRects lists. */
 #define PRELUDE_RECTS_MAX	1048576U
 
+/* The most boundaries segmentEnds gives at once. */
+#define PRELUDE_SEGMENTS_MAX	1024U
+
 /* What the editing hook is asked (the prelude's editing.js holds the same numbers). */
 #define PRELUDE_EDITING_TARGET		0
 #define PRELUDE_EDITING_APPLY		1
@@ -166,6 +170,7 @@ static int prelude_language(struct vm_realm *realm, vm_value this_value, const v
 static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_collate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_collate_setting(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, unsigned maximum, unsigned *setting);
+static int prelude_segment_ends(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_zone_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_run_data(struct vm_realm *realm, const struct prelude_piece *pieces, size_t count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2267,6 +2272,88 @@ prelude_collate(
 
 	/* Succeeded: -1, 0 or 1. */
 	*result = vm_value_int32(order);
+	return 0;
+}
+
+/*
+ * segmentEnds(string, offset, kind, limit): the ends of the segments of a
+ * string from the boundary at offset on, at most limit of them, each as
+ * end * 2 + 1 for a word of letters, digits or ideographs and end * 2
+ * otherwise (text/segment.h; kind 0 is grapheme, 1 word, 2 sentence).
+ */
+static int
+prelude_segment_ends(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_text *text;
+	const uint16_t *units;
+	struct wb_units copy;
+	vm_value string;
+	vm_value ends[PRELUDE_SEGMENTS_MAX];
+	size_t length;
+	size_t offset;
+	double offset_number;
+	double limit_number;
+	unsigned kind;
+	unsigned found;
+	int word_like;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The arguments, which the prelude made. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &offset_number);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 2, TEXT_SEGMENT_SENTENCE, &kind);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 3), &limit_number);
+	if (status != 0)
+		return status;
+	string = js_argument(args, count, 0);
+	if (!vm_value_is_string(string) || !(offset_number >= 0) || !(limit_number >= 0))
+		return EINVAL;
+	if (limit_number > PRELUDE_SEGMENTS_MAX)
+		limit_number = PRELUDE_SEGMENTS_MAX;
+
+	/* The units of the string: its own when it has them, else a copy.  Nothing collects until the array is made. */
+	text = vm_text_of(string);
+	length = vm_text_length(text);
+	wb_units_init(&copy);
+	if (vm_text_wide(text)) {
+		units = vm_text_units(text);
+	} else {
+		status = vm_text_append_units(text, &copy);
+		if (status != 0) {
+			wb_units_release(&copy);
+			return status;
+		}
+		units = copy.data;
+	}
+
+	/* The boundaries one after another. */
+	offset = 0;
+	if (offset_number < (double)length)
+		offset = (size_t)offset_number;
+	else
+		offset = length;
+	found = 0;
+	while (offset < length && found < (unsigned)limit_number) {
+		offset = text_segment_end(units, length, offset, (enum text_segment_kind)kind, &word_like);
+		ends[found] = vm_value_number((double)offset * 2.0 + (double)word_like);
+		found++;
+	}
+	wb_units_release(&copy);
+
+	/* The array of them, numbers, which are no cells. */
+	status = js_builtin_array(realm, ends, found, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the boundaries. */
 	return 0;
 }
 
@@ -10087,8 +10174,9 @@ bind_window_fullscreen_left(
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
  * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
- * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).  serial is the
- * one of the animation named (the one its Animation object has), 0 for the other ops and for none.
+ * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).  16 or 32 added
+ * to 1 or 4 (the pseudo-element shifted by 4) say the animation is of the element's ::before or ::after.  serial is the one of the
+ * animation named (the one its Animation object has), 0 for the other ops and for none.
  */
 int
 bind_animation_sync(
@@ -10158,7 +10246,8 @@ bind_transition_begin(
 
 /*
  * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, the
- * transition's delay and duration in milliseconds, and the serial of the transition the motions run for it (0 when they run none).
+ * transition's delay and duration in milliseconds, and the serial of the transition the motions run for it (0 when they run none).  The
+ * number of one of the element's ::before or ::after has the pseudo-element above DOM_TRANSITION_PSEUDO_SHIFT.
  */
 int
 bind_transition_start(
@@ -16029,6 +16118,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "collate", 6, prelude_collate, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "collate", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "segmentEnds", 4, prelude_segment_ends, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "segmentEnds", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "zoneData", 0, prelude_zone_data, NULL, &function);
 	if (status == 0)

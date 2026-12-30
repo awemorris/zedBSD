@@ -405,6 +405,7 @@ cal_view_release(
 
 	/* The event the editor opened. */
 	editor_release(view);
+	cal_copy_release(view);
 }
 
 /*
@@ -948,6 +949,13 @@ cal_view_take_wish(
 	struct cal_view *view,
 	struct cal_wish **wish)
 {
+	int taken;
+
+	/* A copy's first: it was chosen on a page that stays open. */
+	taken = cal_copy_take(view, wish);
+	if (taken)
+		return 1;
+
 	return editor_take_wish(view, wish);
 }
 

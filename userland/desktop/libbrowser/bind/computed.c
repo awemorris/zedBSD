@@ -109,6 +109,7 @@ enum computed_property {
 	COMPUTED_WHITE_SPACE_COLLAPSE,
 	COMPUTED_TEXT_WRAP_MODE,
 	COMPUTED_TEXT_WRAP_STYLE,
+	COMPUTED_TEXT_SPACING_TRIM,
 	COMPUTED_TEXT_WRAP,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
@@ -238,6 +239,7 @@ enum computed_property {
 	COMPUTED_RUBY_OVERHANG,
 	COMPUTED_MATH_STYLE,
 	COMPUTED_MATH_DEPTH,
+	COMPUTED_MATH_SHIFT,
 	COMPUTED_COLOR_SCHEME,
 	COMPUTED_TOUCH_ACTION,
 	COMPUTED_FILL,
@@ -819,6 +821,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "white-space-collapse", COMPUTED_WHITE_SPACE_COLLAPSE },
 	{ "text-wrap-mode", COMPUTED_TEXT_WRAP_MODE },
 	{ "text-wrap-style", COMPUTED_TEXT_WRAP_STYLE },
+	{ "text-spacing-trim", COMPUTED_TEXT_SPACING_TRIM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
 	{ "hyphens", COMPUTED_HYPHENS },
@@ -828,6 +831,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "ruby-overhang", COMPUTED_RUBY_OVERHANG },
 	{ "math-style", COMPUTED_MATH_STYLE },
 	{ "math-depth", COMPUTED_MATH_DEPTH },
+	{ "math-shift", COMPUTED_MATH_SHIFT },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
 	{ "user-select", COMPUTED_USER_SELECT },
@@ -1145,7 +1149,7 @@ static const char *const computed_cursors[] = {
 };
 
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
-static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
+static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase", "math-auto" };
 
 /* The names of text-overflow, -webkit-box-orient, word-break, overflow-wrap and hyphens, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
@@ -1159,7 +1163,7 @@ static const char *const computed_ruby_positions[] = { "over", "under" };
 static const char *const computed_ruby_aligns[] = { "space-around", "start", "center", "space-between" };
 static const char *const computed_ruby_overhangs[] = { "auto", "none", "spaces" };
 
-/* The names of math-style, by its enum in css.h. */
+/* The names of math-style and math-shift, by their enum in css.h. */
 static const char *const computed_math_styles[] = { "normal", "compact" };
 
 /* The text decoration keyword names follow their computed enums. */
@@ -1175,6 +1179,9 @@ static const char *const computed_white_spaces[] = {
 static const char *const computed_white_collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces" };
 static const char *const computed_wrap_styles[] = { "auto", "balance", "stable", "pretty" };
 static const char *const computed_line_breaks[] = { "auto", "loose", "normal", "strict", "anywhere" };
+
+/* The names of text-spacing-trim, by enum css_text_spacing_trim. */
+static const char *const computed_spacing_trims[] = { "normal", "space-all", "space-first", "trim-start" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -6061,7 +6068,7 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_TRANSFORM:
 		/* Serialize the actual cascaded keyword in CSS and camel-case accessors alike. */
-		error = computed_name(computed_text_transforms, 4, style->text_transform, out);
+		error = computed_name(computed_text_transforms, 5, style->text_transform, out);
 		break;
 	case COMPUTED_TEXT_OVERFLOW:
 		error = computed_name(computed_text_overflows, 2, style->text_overflow, out);
@@ -6089,6 +6096,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_MATH_DEPTH:
 		error = computed_integer(style->math_depth, out);
+		break;
+	case COMPUTED_MATH_SHIFT:
+		error = computed_name(computed_math_styles, 2, style->math_shift, out);
 		break;
 	case COMPUTED_TEXT_DECORATION:
 		error = computed_decoration(style, out);
@@ -6140,6 +6150,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_WRAP_STYLE:
 		error = computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+		break;
+	case COMPUTED_TEXT_SPACING_TRIM:
+		error = computed_name(computed_spacing_trims, 4, style->text_spacing_trim, out);
 		break;
 	case COMPUTED_TEXT_WRAP:
 		error = computed_write_text_wrap(style, out);
@@ -8833,6 +8846,10 @@ computed_list_type(
 	/* The string. */
 	if (style->list_style == CSS_LIST_STRING)
 		return computed_write_url_quoted(style->list_style_text, out);
+
+	/* The name of a counter style this engine has not, as written. */
+	if (style->list_style == CSS_LIST_NAMED)
+		return vm_string_append_units(style->list_style_text, out);
 
 	/* A keyword of its own. */
 	if (style->list_style < CSS_LIST_NUMBERED)

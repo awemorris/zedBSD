@@ -1316,12 +1316,27 @@ A MathML formula is laid out by `userland/desktop/libbrowser/layout/math.c`
 MathML treats the box as a block. `math.c` places the children of rows,
 fractions, scripts, roots, spaces and matrix cells (`mtd`) by their
 baselines; a token element of one line is as tall as its text's ink. The
-font's MATH table is not read: the thickness of fraction bars and root lines
-is the font's underline thickness, the axis half the x-height, and the gaps
-are multiples of these, as the comment at the top of `math.c` says. The
-display list paints the bar or line in the text color after the box's own
+lengths come from the MATH table of the element's font (`text_font_math`);
+a font without one gets stand-ins made of its x-height and underline
+thickness, as the comment at the top of `math.c` says. `font-family: math`,
+which the user agent's sheet gives `math`, is the system's Noto Sans Math
+(`text_select_math`), whose table also sizes scripts for `font-size: math`;
+`mi` writes a single letter in mathematical italic (`text-transform:
+math-auto`). The display list paints the bar or line in the text color after the box's own
 background and border (`list_math` in `paint/list.c`), at least one pixel
 thick, and the root's sign as a polygon filled by runs of pixels.
+
+In a row an operator has room before and after it
+(`layout/math-operator.c`): the `lspace` and `rspace` of the operator
+dictionary of MathML Core for its text and form (`layout/math-operators.inc`),
+which the form and the attributes of its `mo` change. A box that carries an
+operator (a script of one, a row whose only child that is not space-like is
+one) is an operator too, and the room goes around it in the row outside.
+
+A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
+`scriptlevel` are presentational hints (`color`, `background-color`,
+`font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
+length, a percentage or a math function and none of `font-size`'s keywords.
 
 ## libbrowser: a picture, a sound or a video opened by itself
 
@@ -1466,7 +1481,10 @@ a new entry), for an `<object>` or an `<embed>` always, and for a `replace()`.
 - A picture's bytes go from that load to the page's picture table, so they are
   not fetched twice.
 - Only a picture follows the response's `Cross-Origin-Resource-Policy`
-  (`page/frame-policy.c`); a document does not.
+  (`net_http_resource_allows`); a document does not. A no-cors request of a
+  picture, a script, a style sheet or a script's `fetch` follows it in the
+  network layer (`net_http_resource_refused`): each redirect's response and the
+  final one, from the cache too, make it a network error.
 - The type is decided as for an iframe (`page_document_choose`); only a picture
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
@@ -2027,6 +2045,15 @@ default, or moving a focused gap with the keyboard.
   glass gap width and card corner radius in a `struct pn_look` table and builds
   its `KL_GLASS_CARD` panels with `pn_glass`, so a future unified layout with
   zero gaps only changes the look table and `pn_glass`.
+
+### The bottom edge
+
+A swipe up from the bottom 20 pixels of the desktop opens App Home. The strip
+is a finger's: a touch that starts there is the swipe's, also over a window.
+The mouse has the launcher for App Home, so its press in the strip goes to the
+window under it (the frame that resizes it, or the body), and starts the swipe
+only where no window is. Over a fullscreen window the same strip takes the
+window back to a window, for a finger and the mouse alike.
 
 ## Titlebar and system bar
 

@@ -173,6 +173,8 @@ struct layout_fragment {
 	 * text is width + hang wide, past the right, or past the left in a right-to-left run).
 	 */
 	layout_unit hang;
+	/* What stands beside the fragment's text in other boxes' text, and whether it heads its line (struct text_beside). */
+	struct text_beside beside;
 };
 
 /*
@@ -388,7 +390,7 @@ struct layout_memo_entry {
 };
 
 /* The most layouts of an item a record keeps. */
-#define LAYOUT_MEMO_ENTRIES	12
+#define LAYOUT_MEMO_ENTRIES	16
 
 /*
  * What a flex container or a grid remembers of the layouts of one of its items (flex.c), so that measuring the item
@@ -540,6 +542,9 @@ struct layout_svg_fo {
  */
 #define LAYOUT_KEPT_WIDTHS	4
 
+/* The room of lines that run down a column or a row whose height is not fixed: more than any line needs. */
+#define LAYOUT_ROOM_UNBOUNDED	((layout_unit)1 << 23)
+
 /*
  * A max-content width a box was measured to have, with a hash of what it was
  * measured under: the box's own sizes and the containing block's height,
@@ -551,6 +556,19 @@ struct layout_kept_width {
 	int known;
 	uint64_t key;
 	uint64_t rest;
+};
+
+/*
+ * What a list item's ::marker content writes, worked out when the item's box was
+ * built (the counters and the quotes are those at the marker's place): its
+ * characters, or a picture when a url() stands with nothing but spaces.
+ */
+struct layout_marker_content {
+	const uint16_t *text;		/* The characters, or NULL. */
+	size_t length;			/* 0 with no url: there is no marker. */
+	struct vm_string *url;		/* The picture, or NULL: a style's URL atom, which the heap's atom table keeps and never moves. */
+	float density;			/* The picture's resolution. */
+	int spaced;			/* A space follows the picture. */
 };
 
 struct layout_box {
@@ -754,6 +772,8 @@ struct layout_box {
 	layout_unit marker_picture_height;
 	/* The ::marker pseudo-element style of a list item when specified, or NULL to use the list item's own style. */
 	const struct css_style *marker_style;
+	/* What a list item's ::marker content gives in place of the list style's marker (content: none too), or NULL. */
+	const struct layout_marker_content *marker_content;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
 	int list_end;
 	/* Whether the element's boxes, or what makes them, read or set a counter or a quote the build carries on past them: such a box is not taken from the tree. */
@@ -2554,6 +2574,7 @@ struct layout_marker_symbol {
 	layout_unit bottom;
 };
 
+int layout_has_marker(const struct layout_box *box);
 int layout_marker_symbol(const struct layout_tree *tree, const struct layout_box *box, const struct text_font *font, struct layout_marker_symbol *symbol);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
 layout_unit layout_empty_line_height(const struct layout_tree *tree, const struct layout_box *box);

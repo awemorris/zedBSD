@@ -738,7 +738,7 @@ layout_block_beside(
 
 	/* An outside-marker list item with no laid-out lines takes at least one line height so consecutive markers do not overlap. */
 	if (box->style->display == CSS_DISPLAY_LIST_ITEM &&
-	    box->style->list_style != CSS_LIST_NONE &&
+	    layout_has_marker(box) &&
 	    !box->style->list_style_inside &&
 	    (layout_containment(box) & 1U) == 0 &&
 	    !block_has_descendant_line(box, 0)) {
@@ -797,8 +797,9 @@ layout_block_beside(
 	if (table && box->height < content_height)
 		box->height = content_height;
 
-	/* A <button> centers its content in the height it was given beyond it. */
-	layout_center_button(box, content_height);
+	/* A <button> centers its content in the height it was given beyond it; a grid or a flex one has aligned it already. */
+	if (!ratio_shares)
+		layout_center_button(box, content_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
 	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
@@ -1625,7 +1626,7 @@ layout_auto_margins(
 	if (box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO && box->floating == CSS_FLOAT_NONE)
 		right_auto = 1;
 
-	/* A formula places its parts itself: theirs are zero too, and no alignment moves them. */
+	/* A formula places its parts itself: theirs are zero too, and no alignment or direction moves them. */
 	formula = 0;
 	if (box->parent != NULL)
 		formula = layout_math_wanted(box->parent);
@@ -1702,7 +1703,7 @@ layout_auto_margins(
 	    box->parent->style->display == CSS_DISPLAY_GRID ||
 	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID))
 		rtl = 0;
-	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow) {
+	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow && !formula) {
 		box->margin[CSS_LEFT] = block_clamp_unit((int64_t)containing_width - box->width - block_frame(box) -
 		    box->margin[CSS_RIGHT]);
 		return;

@@ -1586,6 +1586,9 @@ static int cascade_hint_hex_digit(uint16_t unit);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_url(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_math(struct wb_units *units, const struct dom_element *element);
+static int cascade_hint_math_size(const struct vm_string *value);
+static int cascade_hint_math_level(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_math(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_size(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -2124,6 +2127,7 @@ static float cascade_font_size(struct css_engine *engine, const struct css_value
 static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
 static float cascade_font_size_limit(float size, float zoom);
 static void cascade_math_depth(struct css_style *style, const struct css_style *parent, const struct css_value *value);
+static float cascade_math_scale(struct css_engine *engine, const struct css_style *parent, int depth);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static struct css_length *cascade_text_target_length(struct css_style *style, int group);
 static float cascade_relative_weight(float parent, int bolder);
@@ -8913,6 +8917,7 @@ cascade_compute(
 		style->ruby_overhang = parent->ruby_overhang;
 		style->math_style = parent->math_style;
 		style->math_depth = parent->math_depth;
+		style->math_shift = parent->math_shift;
 		style->text_emphasis_mark = parent->text_emphasis_mark;
 		style->text_emphasis_open = parent->text_emphasis_open;
 		style->text_emphasis_text = parent->text_emphasis_text;
@@ -8922,6 +8927,7 @@ cascade_compute(
 		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_wrap_style = parent->text_wrap_style;
+		style->text_spacing_trim = parent->text_spacing_trim;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
 		style->line_break = parent->line_break;
@@ -10382,6 +10388,7 @@ css_initial_style(
 	style->text_align_last = CSS_TEXT_ALIGN_AUTO;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_wrap_style = CSS_TEXT_WRAP_STYLE_AUTO;
+	style->text_spacing_trim = CSS_TEXT_SPACING_TRIM_NORMAL;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
 	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
 	style->appearance = CSS_APPEARANCE_AUTO;
@@ -12338,11 +12345,13 @@ cascade_presentational(
 		}
 	}
 
-	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
+	/* A MathML element's dir attribute is a presentational hint that sets its direction, and others set its looks. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
 		value = dom_attribute_ascii(element, "dir");
 		if (value != NULL)
 			error = cascade_hint_keywords(&units, value, cascade_direction);
+		if (error == 0)
+			error = cascade_hint_math(&units, element);
 	}
 
 	/* A line break's clear attribute clears the floats beside it. */
@@ -13896,6 +13905,161 @@ cascade_hint_value(
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
 	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Writes the hints of a MathML element's mathcolor, mathbackground, mathsize and scriptlevel attributes (MathML Core). */
+static int
+cascade_hint_math(
+	struct wb_units *units,
+	const struct dom_element *element)
+{
+	const struct vm_string *value;
+	int sized;
+	int error;
+
+	/* The colors are CSS colors. */
+	error = 0;
+	value = dom_attribute_ascii(element, "mathcolor");
+	if (value != NULL)
+		error = cascade_hint_value(units, "color", value);
+	value = dom_attribute_ascii(element, "mathbackground");
+	if (error == 0 && value != NULL)
+		error = cascade_hint_value(units, "background-color", value);
+
+	/* A size is a length or a percentage: not one of font-size's keywords. */
+	value = dom_attribute_ascii(element, "mathsize");
+	if (error == 0 && value != NULL) {
+		sized = cascade_hint_math_size(value);
+		if (sized)
+			error = cascade_hint_value(units, "font-size", value);
+	}
+
+	/* A level of scripts is a math-depth. */
+	value = dom_attribute_ascii(element, "scriptlevel");
+	if (error == 0 && value != NULL)
+		error = cascade_hint_math_level(units, value);
+
+	/* Reports whether the declarations were written. */
+	return error;
+}
+
+/*
+ * Tells whether a mathsize is a length, a percentage or a math function:
+ * not a keyword, and not a number without a unit other than zero.  The CSS
+ * of font-size refuses what else is wrong (a negative length).
+ */
+static int
+cascade_hint_math_size(
+	const struct vm_string *value)
+{
+	static const char *const functions[] = { "calc(", "min(", "max(", "clamp(" };
+	size_t first;
+	size_t last;
+	size_t at;
+	size_t index;
+	size_t length;
+	uint16_t unit;
+	int nonzero;
+	int white;
+
+	/* The value without the white space around it. */
+	first = 0;
+	white = 1;
+	while (first < value->length && white) {
+		white = cascade_hint_white(vm_string_at(value, first));
+		if (white)
+			first++;
+	}
+	last = value->length;
+	white = 1;
+	while (last > first && white) {
+		white = cascade_hint_white(vm_string_at(value, last - 1U));
+		if (white)
+			last--;
+	}
+	if (first == last)
+		return 0;
+
+	/* A math function's name, in any case. */
+	for (at = 0; at < sizeof(functions) / sizeof(functions[0]); at++) {
+		length = strlen(functions[at]);
+		if (last - first <= length)
+			continue;
+		for (index = 0; index < length; index++) {
+			unit = vm_string_at(value, first + index);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + ('a' - 'A'));
+			if (unit != (unsigned char)functions[at][index])
+				break;
+		}
+		if (index == length)
+			return 1;
+	}
+
+	/* Else a number, after its sign. */
+	unit = vm_string_at(value, first);
+	if ((unit == '+' || unit == '-') && first + 1U < last)
+		unit = vm_string_at(value, first + 1U);
+	if ((unit < '0' || unit > '9') && unit != '.')
+		return 0;
+
+	/* One that ends in a digit has no unit, and then only zero is a length. */
+	unit = vm_string_at(value, last - 1U);
+	if ((unit < '0' || unit > '9') && unit != '.')
+		return 1;
+	nonzero = 0;
+	for (index = first; index < last; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= '1' && unit <= '9')
+			nonzero = 1;
+	}
+	return !nonzero;
+}
+
+/*
+ * Writes the math-depth of a scriptlevel: an integer of a few digits, which
+ * with a sign is added to the parent's and without one is the level itself.
+ * Anything else (white space among it) is not a hint.
+ */
+static int
+cascade_hint_math_level(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t index;
+	size_t digits;
+	uint16_t unit;
+	int added;
+	int error;
+
+	/* A sign, then one to five digits and nothing else. */
+	added = 0;
+	index = 0;
+	if (value->length != 0) {
+		unit = vm_string_at(value, 0);
+		if (unit == '+' || unit == '-') {
+			added = 1;
+			index = 1;
+		}
+	}
+	digits = value->length - index;
+	if (digits == 0 || digits > 5U)
+		return 0;
+	for (; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			return 0;
+	}
+
+	/* The declaration: a level with a sign is add() of it. */
+	error = cascade_hint_ascii(units, added ? "math-depth:add(" : "math-depth:");
+	for (index = 0; index < value->length && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, added ? ");" : ";");
+
+	/* Reports whether the declaration was written. */
 	return error;
 }
 
@@ -25575,7 +25739,7 @@ cascade_share_put_name(
 /*
  * Tells whether an attribute of an element may make one of its presentational hints (what cascade_presentational reads), by
  * its name: an HTML element's old attributes, an SVG element's presentation attributes (its geometry attributes among them), a
- * MathML element's dir.  Such an attribute is in the element's key, so the elements of one key make the same hints (one
+ * MathML element's dir, mathcolor, mathbackground, mathsize and scriptlevel.  Such an attribute is in the element's key, so the elements of one key make the same hints (one
  * whose value makes no declaration is in it too, which only parts keys).
  */
 static int
@@ -25590,6 +25754,7 @@ cascade_share_hint_named(
 		"topmargin", "leftmargin", "marginwidth", "marginheight"
 	};
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry", "width", "height" };
+	static const char *const math[] = { "dir", "mathcolor", "mathbackground", "mathsize", "scriptlevel" };
 	size_t at;
 
 	/* Only an attribute in no namespace makes a hint. */
@@ -25605,8 +25770,13 @@ cascade_share_hint_named(
 			return 1;
 		return cascade_svg_hint_of(attribute->name) >= 0;
 	}
-	if (element->ns == DOM_NS_MATHML)
-		return vm_string_equal_ascii(attribute->name, "dir");
+	if (element->ns == DOM_NS_MATHML) {
+		for (at = 0; at < sizeof(math) / sizeof(math[0]); at++) {
+			if (vm_string_equal_ascii(attribute->name, math[at]))
+				return 1;
+		}
+		return 0;
+	}
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
@@ -27085,6 +27255,7 @@ cascade_apply(
 		    property == CSS_PROP_WHITE_SPACE_COLLAPSE ||
 		    property == CSS_PROP_TEXT_WRAP_MODE ||
 		    property == CSS_PROP_TEXT_WRAP_STYLE ||
+		    property == CSS_PROP_TEXT_SPACING_TRIM ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_LINE_BREAK ||
@@ -27096,6 +27267,7 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_OVERHANG ||
 		    property == CSS_PROP_MATH_STYLE ||
 		    property == CSS_PROP_MATH_DEPTH ||
+		    property == CSS_PROP_MATH_SHIFT ||
 		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
 		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
 		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
@@ -27135,6 +27307,7 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_INHERIT && property == CSS_PROP_CONTENT) {
 			style->content_kind = CSS_CONTENT_NONE;
 			style->content = NULL;
+			style->content_none = 0;
 			return;
 		}
 
@@ -27522,9 +27695,9 @@ cascade_apply(
 		else
 			style->font_size = cascade_root_font_size(engine, value);
 
-		/* font-size: math also scales the parent's size down by each step the math-depth went up (MathML Core's 0.71). */
+		/* font-size: math also scales the parent's size by the change of math-depth. */
 		if (parent != NULL && value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_MATH)
-			style->font_size *= powf(0.71f, (float)(style->math_depth - parent->math_depth));
+			style->font_size *= cascade_math_scale(engine, parent, style->math_depth);
 		style->font_size = cascade_font_size_limit(style->font_size, style->zoom_eff);
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
@@ -27975,6 +28148,9 @@ cascade_apply(
 	case CSS_PROP_MATH_DEPTH:
 		cascade_math_depth(style, parent, value);
 		break;
+	case CSS_PROP_MATH_SHIFT:
+		style->math_shift = value->keyword;
+		break;
 	case CSS_PROP_TEXT_EMPHASIS_STYLE:
 		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
 		style->text_emphasis_open = (value->keyword & CSS_EMPHASIS_VALUE_OPEN) != 0;
@@ -27997,6 +28173,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		style->text_wrap_style = value->keyword;
+		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		style->text_spacing_trim = (uint8_t)value->keyword;
 		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = value->keyword;
@@ -28468,9 +28647,10 @@ cascade_apply(
 		/* The alignment is set. */
 		break;
 	case CSS_PROP_CONTENT:
-		/* A list of items, or none (normal and none). */
+		/* A list of items, or none (normal and none, which are told apart for a ::marker). */
 		style->content_kind = CSS_CONTENT_NONE;
 		style->content = NULL;
+		style->content_none = value->kind == CSS_VALUE_KEYWORD && value->keyword == 1;
 		if (value->kind == CSS_VALUE_CONTENT) {
 			/* Kept in the engine's arena: the declaration's own arena may end with this cascade. */
 			style->content = cascade_keep_content(engine, value->content, style->font_size);
@@ -28622,6 +28802,7 @@ cascade_inherit(
 	case CSS_PROP_CONTENT:
 		style->content_kind = parent->content_kind;
 		style->content = parent->content;
+		style->content_none = parent->content_none;
 		break;
 	case CSS_PROP_QUOTES:
 		style->quotes = parent->quotes;
@@ -29431,6 +29612,9 @@ cascade_inherit(
 	case CSS_PROP_MATH_DEPTH:
 		style->math_depth = parent->math_depth;
 		break;
+	case CSS_PROP_MATH_SHIFT:
+		style->math_shift = parent->math_shift;
+		break;
 	case CSS_PROP_TEXT_EMPHASIS_STYLE:
 		style->text_emphasis_mark = parent->text_emphasis_mark;
 		style->text_emphasis_open = parent->text_emphasis_open;
@@ -29453,6 +29637,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		style->text_wrap_style = parent->text_wrap_style;
+		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		style->text_spacing_trim = parent->text_spacing_trim;
 		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = parent->text_decoration_line;
@@ -38688,6 +38875,75 @@ cascade_math_depth(
 }
 
 /*
+ * Gives the share of the parent's size a change of math-depth makes: 0.71 a
+ * step, but where the parent's font has a MATH table, its shares for the
+ * first and second steps below depth zero (MathML Core).  A step up divides.
+ */
+static float
+cascade_math_scale(
+	struct css_engine *engine,
+	const struct css_style *parent,
+	int depth)
+{
+	struct css_zero_font key;
+	float script;
+	float second;
+	float scale;
+	int from;
+	int to;
+	int turned;
+	int steps;
+
+	/* No change, no scaling. */
+	if (depth == parent->math_depth)
+		return 1.0f;
+
+	/* The shallower of the two and the deeper, and which way the change goes. */
+	from = parent->math_depth;
+	to = depth;
+	turned = 0;
+	if (from > to) {
+		from = depth;
+		to = parent->math_depth;
+		turned = 1;
+	}
+	steps = to - from;
+
+	/* The shares of the parent's font (its child's family does not matter), when it has a MATH table. */
+	script = -1.0f;
+	second = -1.0f;
+	if (engine->zero_lookup != NULL && engine->work.current != NULL) {
+		cascade_zero_key(parent, CSS_FONT_MEASURE_SCRIPT, parent->font_size, &key);
+		script = cascade_measure(engine, &key, -1.0f);
+		key.measure = CSS_FONT_MEASURE_SCRIPT_SCRIPT;
+		second = cascade_measure(engine, &key, -1.0f);
+	}
+
+	/* The table's shares take the steps from depth zero (or above it) to one and two, the rest are 0.71 each. */
+	scale = 1.0f;
+	if (script > 0.0f && second > 0.0f) {
+		if (from <= 0 && to >= 2) {
+			scale = second;
+			steps -= 2;
+		} else if (from == 1) {
+			scale = second / script;
+			steps--;
+		} else if (from <= 0 && to == 1) {
+			scale = script;
+			steps--;
+		}
+	}
+	scale *= powf(0.71f, (float)steps);
+
+	/* A change up the depths divides. */
+	if (turned)
+		return 1.0f / scale;
+
+	/* Succeeded: the share. */
+	return scale;
+}
+
+/*
  * Computes the root's font size: its rem and rlh are those of the initial font, not the root's own size (which they would
  * otherwise compound with each time the root is computed again).
  */
@@ -38955,7 +39211,7 @@ const char *
 css_family_generic(
 	const struct vm_string *family)
 {
-	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui" };
+	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math" };
 	size_t index;
 
 	for (index = 0; index < sizeof(generics) / sizeof(generics[0]); index++) {
@@ -38986,6 +39242,7 @@ css_family_face(
 		{ "system-ui", CSS_FAMILY_SANS_SERIF },
 		{ "cursive", CSS_FAMILY_SANS_SERIF },
 		{ "fantasy", CSS_FAMILY_SANS_SERIF },
+		{ "math", CSS_FAMILY_MATH },
 		{ "arial", CSS_FAMILY_SANS_SERIF },
 		{ "helvetica", CSS_FAMILY_SANS_SERIF },
 		{ "arimo", CSS_FAMILY_SANS_SERIF },

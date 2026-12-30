@@ -129,7 +129,7 @@ fm_apps_for(
 	const char *path,
 	const struct fm_mime *mime,
 	mode_t mode,
-	struct fm_opener *openers,
+	struct ow_way *openers,
 	int capacity)
 {
 	/* No ways to open here. */

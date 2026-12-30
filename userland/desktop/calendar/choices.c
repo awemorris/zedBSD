@@ -79,6 +79,7 @@ static int choices_check_text(const char *text);
 static int choices_object(struct mj_value *parent, const char *key, struct mj_value **child);
 static int choices_apply(struct mj_value *tree, const char *key, const char *field, int type, const char *text);
 static int choices_move(struct mj_value *tree, const char *from, const char *to);
+static void choices_drop(struct mj_value *tree, const char *key);
 static struct mj_value *choices_detach(struct mj_value *object, const char *key);
 static int choices_store(struct cal_choices *choices, const char *key, const char *field, int type, const char *text);
 static int choices_keep_copy(const char *path);
@@ -398,6 +399,30 @@ cal_choices_rename(
 		return error;
 
 	/* Succeeded: the file holds the choice. */
+	return 0;
+}
+
+/*
+ * Drops what was chosen for a calendar that was removed, so that a later one
+ * of its name starts anew; "first" goes too when it names it.
+ */
+int
+cal_choices_forget(
+	struct cal_choices *choices,
+	const char *key)
+{
+	int error;
+
+	error = choices_check_text(key);
+	if (error != 0)
+		return error;
+
+	/* A change without a field and a name drops the calendar's object. */
+	error = choices_store(choices, key, NULL, MJ_LITERAL, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing of it is left in the file. */
 	return 0;
 }
 
@@ -798,7 +823,11 @@ choices_apply(
 			return error;
 	}
 
-	/* Without a field, the calendar's object moves to the name in text. */
+	/* Without a field, the calendar's object moves to the name in text, or goes. */
+	if (field == NULL && text == NULL) {
+		choices_drop(tree, key);
+		return 0;
+	}
 	if (field == NULL) {
 		error = choices_move(tree, key, text);
 		if (error != 0)
@@ -870,6 +899,33 @@ choices_move(
 
 	/* Succeeded: the choices are under the new name. */
 	return 0;
+}
+
+/* Removes a calendar's object, and "first" when it names it. */
+static void
+choices_drop(
+	struct mj_value *tree,
+	const char *key)
+{
+	struct mj_value *calendars;
+	struct mj_value *first;
+	struct mj_value *entry;
+	int order;
+
+	calendars = ol_json_object(tree, "calendars");
+	if (calendars != NULL) {
+		entry = choices_detach(calendars, key);
+		mj_free(entry);
+	}
+
+	first = mj_get(tree, "first");
+	if (first == NULL || first->type != MJ_STRING)
+		return;
+	order = strcmp(first->text, key);
+	if (order != 0)
+		return;
+	entry = choices_detach(tree, "first");
+	mj_free(entry);
 }
 
 /* Takes a member out of an object; the caller owns it, or gets NULL. */

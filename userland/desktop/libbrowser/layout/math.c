@@ -12,22 +12,23 @@
  * one whose content is text is laid out as lines, and a token element (mi,
  * mn, mo, ms, mtext) of one line is then as tall as its text's ink.  Every
  * child is measured at its content's width (a formula never folds) and
- * placed by its baseline.
+ * placed by its baseline, an operator of a row with room around it
+ * (math-operator.c).
  *
- * The lengths are of the element's own font, whose MATH table is not read:
- * the rule's thickness r is the font's underline thickness, the x-height x
- * the font's, and the axis, which fraction bars are on, x / 2 above the
- * baseline.  A fraction bar leaves r of room (3r in display style); without
- * a bar the numerator and the denominator are at least 3r apart (7r).  A
- * superscript is raised by at least x and a subscript lowered to keep
- * them clear of the base; the two are kept 0.2em apart, and 0.2em follows
- * them.  A root leaves 1.25r of room under its rule (r + x/4 in display
- * style) and has its sign 0.68em wide in front; a root's index stands on
- * the sign at 60% of the content's height.  A cell of a matrix (mtd) is a
- * row, put in a wider cell where its text-align says.
+ * The lengths are the constants of the MATH table of the element's own font
+ * (math_constant names them), a root's sign being 0.68em wide.  A font
+ * without one gets these, with x the x-height and r the underline
+ * thickness: the axis, which fraction bars are on, x / 2 above the baseline;
+ * a fraction bar r of room (3r in display style), without a bar the
+ * numerator and the denominator 3r apart (7r); a superscript raised by at
+ * least x and a subscript lowered to keep them clear of the base, the two
+ * 0.2em apart and 0.2em after them; 1.25r of room under a root's rule
+ * (r + x/4 in display style), its index at 60% of the content's height.
+ * A cell of a matrix (mtd) is a row, put in a wider cell where its
+ * text-align says.
  */
 
-#include "layout/layout.h"
+#include "layout/math.h"
 
 #include <errno.h>
 #include <math.h>
@@ -40,23 +41,6 @@
 /* The longest length an attribute is read as, in characters. */
 #define MATH_LENGTH_TEXT	32
 
-/* What a box of a MathML element is laid out as. */
-enum math_kind {
-	/* Not a box of a MathML element that is laid out here. */
-	MATH_NONE,
-	/* A token element, whose content is text (laid out as lines). */
-	MATH_TOKEN,
-	/* Its children side by side on one baseline. */
-	MATH_ROW,
-	MATH_FRACTION,
-	MATH_SUB,
-	MATH_SUP,
-	MATH_SUBSUP,
-	MATH_SQRT,
-	MATH_ROOT,
-	MATH_SPACE
-};
-
 /*
  * One MathML element and how it is laid out: children is the count of boxes
  * the layout takes (-1: any), and with another count the element is a row.
@@ -66,6 +50,42 @@ struct math_name {
 	const char *name;
 	int kind;
 	int children;
+};
+
+/* The constants of a MATH table (MathConstants) the layout places by, at their places in a math_measure. */
+enum math_constant {
+	MATH_AXIS_HEIGHT = 1,
+	MATH_SUBSCRIPT_SHIFT_DOWN = 4,
+	MATH_SUBSCRIPT_TOP_MAX = 5,
+	MATH_SUBSCRIPT_BASELINE_DROP_MIN = 6,
+	MATH_SUPERSCRIPT_SHIFT_UP = 7,
+	MATH_SUPERSCRIPT_SHIFT_UP_CRAMPED = 8,
+	MATH_SUPERSCRIPT_BOTTOM_MIN = 9,
+	MATH_SUPERSCRIPT_BASELINE_DROP_MAX = 10,
+	MATH_SUB_SUPERSCRIPT_GAP_MIN = 11,
+	MATH_SUPERSCRIPT_BOTTOM_MAX_WITH_SUBSCRIPT = 12,
+	MATH_SPACE_AFTER_SCRIPT = 13,
+	MATH_STACK_TOP_SHIFT_UP = 18,
+	MATH_STACK_TOP_DISPLAY_SHIFT_UP = 19,
+	MATH_STACK_BOTTOM_SHIFT_DOWN = 20,
+	MATH_STACK_BOTTOM_DISPLAY_SHIFT_DOWN = 21,
+	MATH_STACK_GAP_MIN = 22,
+	MATH_STACK_DISPLAY_GAP_MIN = 23,
+	MATH_NUMERATOR_SHIFT_UP = 28,
+	MATH_NUMERATOR_DISPLAY_SHIFT_UP = 29,
+	MATH_DENOMINATOR_SHIFT_DOWN = 30,
+	MATH_DENOMINATOR_DISPLAY_SHIFT_DOWN = 31,
+	MATH_NUMERATOR_GAP_MIN = 32,
+	MATH_NUMERATOR_DISPLAY_GAP_MIN = 33,
+	MATH_FRACTION_RULE_THICKNESS = 34,
+	MATH_DENOMINATOR_GAP_MIN = 35,
+	MATH_DENOMINATOR_DISPLAY_GAP_MIN = 36,
+	MATH_RADICAL_GAP = 45,
+	MATH_RADICAL_DISPLAY_GAP = 46,
+	MATH_RADICAL_RULE_THICKNESS = 47,
+	MATH_RADICAL_EXTRA_ASCENDER = 48,
+	MATH_RADICAL_KERN_BEFORE_DEGREE = 49,
+	MATH_RADICAL_KERN_AFTER_DEGREE = 50
 };
 
 /* One child laid out: its margin box's width, and how far it reaches above and below its baseline. */
@@ -81,16 +101,6 @@ struct math_extent {
 	layout_unit width;
 	layout_unit above;
 	layout_unit below;
-};
-
-/* The lengths of an element's own font that the layout places by. */
-struct math_measure {
-	layout_unit em;
-	layout_unit x_height;
-	/* The height above the baseline that fraction bars are centered on. */
-	layout_unit axis;
-	/* The thickness of a fraction's bar or a root's line without MATH tables. */
-	layout_unit rule;
 };
 
 /* The MathML elements whose layout is not a row's, and the token elements; the table is read and never written. */
@@ -109,11 +119,9 @@ static const struct math_name math_names[] = {
 	{ "mspace", MATH_SPACE, 0 }
 };
 
-static int math_kind(const struct layout_box *box);
-static void math_measure_font(const struct layout_tree *tree, const struct css_style *style, struct math_measure *measure);
+static void math_measure_without_table(const struct layout_tree *tree, const struct text_font *font, struct math_measure *measure);
 static layout_unit math_held(int64_t length);
 static layout_unit math_larger(layout_unit first, layout_unit second);
-static layout_unit math_length(const struct layout_box *box, const struct math_measure *measure, const char *name, layout_unit fallback);
 static int math_take(struct layout_tree *tree, struct layout_box *child, const struct math_measure *measure, struct math_part *part);
 static void math_place(const struct math_part *part, layout_unit x, layout_unit baseline);
 static int math_row(struct layout_tree *tree, struct layout_box *box, const struct math_measure *measure, struct math_extent *extent);
@@ -142,7 +150,7 @@ layout_math_wanted(
 		return 0;
 
 	/* A token element is laid out as its lines, even when it has none. */
-	kind = math_kind(box);
+	kind = layout_math_kind(box);
 	if (kind == MATH_NONE || kind == MATH_TOKEN)
 		return 0;
 
@@ -173,8 +181,8 @@ layout_math(
 	int error;
 
 	/* The font's lengths, and no bar or sign left by an earlier layout. */
-	kind = math_kind(box);
-	math_measure_font(tree, box->style, &measure);
+	kind = layout_math_kind(box);
+	layout_math_measure_font(tree, box->style, &measure);
 	memset(&extent, 0, sizeof(extent));
 	memset(box->math_line, 0, sizeof(box->math_line));
 	box->math_surd = 0;
@@ -244,7 +252,7 @@ layout_math_token(
 	int error;
 
 	/* Only a token element of one line. */
-	kind = math_kind(box);
+	kind = layout_math_kind(box);
 	if (kind != MATH_TOKEN || box->line_count != 1U)
 		return 0;
 
@@ -294,9 +302,29 @@ layout_math_token(
 	return 0;
 }
 
+/* Gives the element of a box that may be a formula's (a block of a MathML element, display: math or a cell), else NULL. */
+const struct dom_element *
+layout_math_element(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* The cheap tests first: every box of every page is asked.  A table cell may be a matrix's. */
+	if (!box->style->math && box->style->display != CSS_DISPLAY_TABLE_CELL)
+		return NULL;
+	if (box->node == NULL || !box->node_element || box->kind != LAYOUT_BLOCK || box->pseudo != 0)
+		return NULL;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_MATHML || element->local_name == NULL)
+		return NULL;
+
+	/* A MathML element. */
+	return element;
+}
+
 /* Tells what a box is laid out as: MATH_NONE unless it is a block box of display: math of a MathML element, or an mtd's cell. */
-static int
-math_kind(
+int
+layout_math_kind(
 	const struct layout_box *box)
 {
 	const struct dom_element *element;
@@ -305,13 +333,9 @@ math_kind(
 	int count;
 	int same;
 
-	/* The cheap tests first: every box of every page is asked.  A table cell may be a matrix's. */
-	if (!box->style->math && box->style->display != CSS_DISPLAY_TABLE_CELL)
-		return MATH_NONE;
-	if (box->node == NULL || !box->node_element || box->kind != LAYOUT_BLOCK || box->pseudo != 0)
-		return MATH_NONE;
-	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_MATHML || element->local_name == NULL)
+	/* Only a box of a MathML element. */
+	element = layout_math_element(box);
+	if (element == NULL)
 		return MATH_NONE;
 
 	/* The only cell that is a formula's is mtd, a row. */
@@ -346,15 +370,17 @@ math_kind(
 	return math_names[index].kind;
 }
 
-/* Takes the lengths of the font a style draws with. */
-static void
-math_measure_font(
+/* Takes the lengths of the font a style draws with: its MATH table's constants, or stand-ins made of its other measures. */
+void
+layout_math_measure_font(
 	const struct layout_tree *tree,
 	const struct css_style *style,
 	struct math_measure *measure)
 {
 	struct text_font font;
+	struct text_math math;
 	float pixels;
+	int index;
 	int error;
 
 	layout_font_of(tree, style, &font);
@@ -365,37 +391,18 @@ math_measure_font(
 	error = text_font_x_height(tree->text, &font, &pixels);
 	if (error == 0)
 		measure->x_height = math_held(layout_from_px(pixels));
-	measure->axis = measure->x_height / 2;
 
-	/* The underline's thickness, or a twentieth of the size. */
-	measure->rule = measure->em / 20;
-	error = text_font_underline(tree->text, &font, &pixels);
-	if (error == 0)
-		measure->rule = math_held(layout_from_px(pixels));
-}
+	/* A font without a MATH table gets stand-ins. */
+	error = text_font_math(tree->text, &font, &math);
+	if (error != 0) {
+		math_measure_without_table(tree, &font, measure);
+		return;
+	}
 
-/* Holds a length the layout computed within the range that sums of two of them still fit in. */
-static layout_unit
-math_held(
-	int64_t length)
-{
-	/* Past the longest, either way, is the longest. */
-	if (length > LAYOUT_PEN_MAX)
-		return LAYOUT_PEN_MAX;
-	if (length < -(int64_t)LAYOUT_PEN_MAX)
-		return -LAYOUT_PEN_MAX;
-
-	/* The length as computed. */
-	return (layout_unit)length;
-}
-
-/* Gives the larger of two lengths. */
-static layout_unit
-math_larger(
-	layout_unit first,
-	layout_unit second)
-{
-	return first > second ? first : second;
+	/* The table's values in the units of the layout, and the raise of a root's index. */
+	for (index = 0; index < TEXT_MATH_VALUES; index++)
+		measure->constant[index] = math_held(layout_from_px(math.value[index]));
+	measure->raise = math.raise;
 }
 
 /*
@@ -403,8 +410,8 @@ math_larger(
  * ex, pt, pc, in, cm, mm or % (of the fallback), or a bare 0.  With no such
  * attribute, or one that is not a length, the fallback is given.
  */
-static layout_unit
-math_length(
+layout_unit
+layout_math_length(
 	const struct layout_box *box,
 	const struct math_measure *measure,
 	const char *name,
@@ -494,6 +501,87 @@ math_length(
 	return fallback;
 }
 
+/* Gives the constants of a font without a MATH table, made of its x-height, underline thickness and size. */
+static void
+math_measure_without_table(
+	const struct layout_tree *tree,
+	const struct text_font *font,
+	struct math_measure *measure)
+{
+	layout_unit *constant;
+	layout_unit em;
+	layout_unit x;
+	layout_unit rule;
+	float pixels;
+	int error;
+
+	/* The rule: the underline's thickness, or a twentieth of the size. */
+	em = measure->em;
+	x = measure->x_height;
+	rule = em / 20;
+	error = text_font_underline(tree->text, font, &pixels);
+	if (error == 0)
+		rule = math_held(layout_from_px(pixels));
+
+	/* Those not named below are zero: a numerator, a denominator and the parts without a bar have no least shift. */
+	constant = measure->constant;
+	memset(constant, 0, sizeof(measure->constant));
+	measure->raise = 0.6f;
+	constant[MATH_AXIS_HEIGHT] = x / 2;
+
+	/* The scripts. */
+	constant[MATH_SUBSCRIPT_TOP_MAX] = math_held((int64_t)x * 4 / 5);
+	constant[MATH_SUBSCRIPT_BASELINE_DROP_MIN] = x / 2;
+	constant[MATH_SUPERSCRIPT_SHIFT_UP] = x;
+	constant[MATH_SUPERSCRIPT_SHIFT_UP_CRAMPED] = x;
+	constant[MATH_SUPERSCRIPT_BOTTOM_MIN] = x / 4;
+	constant[MATH_SUPERSCRIPT_BASELINE_DROP_MAX] = x / 2;
+	constant[MATH_SUB_SUPERSCRIPT_GAP_MIN] = em / 5;
+	constant[MATH_SUPERSCRIPT_BOTTOM_MAX_WITH_SUBSCRIPT] = math_held((int64_t)x * 4 / 5);
+	constant[MATH_SPACE_AFTER_SCRIPT] = em / 5;
+
+	/* The fractions, with and without a bar. */
+	constant[MATH_STACK_GAP_MIN] = math_held((int64_t)rule * 3);
+	constant[MATH_STACK_DISPLAY_GAP_MIN] = math_held((int64_t)rule * 7);
+	constant[MATH_NUMERATOR_GAP_MIN] = rule;
+	constant[MATH_NUMERATOR_DISPLAY_GAP_MIN] = math_held((int64_t)rule * 3);
+	constant[MATH_FRACTION_RULE_THICKNESS] = rule;
+	constant[MATH_DENOMINATOR_GAP_MIN] = rule;
+	constant[MATH_DENOMINATOR_DISPLAY_GAP_MIN] = math_held((int64_t)rule * 3);
+
+	/* The roots: the index 5/18em in, the sign 10/18em before its end. */
+	constant[MATH_RADICAL_GAP] = math_held((int64_t)rule * 5 / 4);
+	constant[MATH_RADICAL_DISPLAY_GAP] = math_held((int64_t)rule + x / 4);
+	constant[MATH_RADICAL_RULE_THICKNESS] = rule;
+	constant[MATH_RADICAL_EXTRA_ASCENDER] = rule;
+	constant[MATH_RADICAL_KERN_BEFORE_DEGREE] = math_held((int64_t)em * 5 / 18);
+	constant[MATH_RADICAL_KERN_AFTER_DEGREE] = math_held(-((int64_t)em * 5 / 9));
+}
+
+/* Holds a length the layout computed within the range that sums of two of them still fit in. */
+static layout_unit
+math_held(
+	int64_t length)
+{
+	/* Past the longest, either way, is the longest. */
+	if (length > LAYOUT_PEN_MAX)
+		return LAYOUT_PEN_MAX;
+	if (length < -(int64_t)LAYOUT_PEN_MAX)
+		return -LAYOUT_PEN_MAX;
+
+	/* The length as computed. */
+	return (layout_unit)length;
+}
+
+/* Gives the larger of two lengths. */
+static layout_unit
+math_larger(
+	layout_unit first,
+	layout_unit second)
+{
+	return first > second ? first : second;
+}
+
 /*
  * Lays out a child at its content's width, and finds its margin box's width
  * and how far it reaches above and below its baseline: its first baseline, or
@@ -529,7 +617,7 @@ math_take(
 	/* Where its baseline is below its top. */
 	found = layout_inner_baselines(child, &first, &last);
 	if (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE) {
-		part->above = math_held((int64_t)height / 2 + measure->axis);
+		part->above = math_held((int64_t)height / 2 + measure->constant[MATH_AXIS_HEIGHT]);
 	} else if ((found & 1U) != 0U) {
 		part->above = math_held((int64_t)top + first);
 	} else {
@@ -554,8 +642,9 @@ math_place(
 }
 
 /*
- * Places a box's children side by side on one baseline.  A child out of the
- * flow takes no room, and its static position is where it stood.
+ * Places a box's children side by side on one baseline, an operator with its
+ * room before and after it.  A child out of the flow takes no room, and its
+ * static position is where it stood.
  */
 static int
 math_row(
@@ -564,10 +653,31 @@ math_row(
 	const struct math_measure *measure,
 	struct math_extent *extent)
 {
+	const struct dom_element *element;
+	struct math_operator operator;
 	struct layout_box *child;
+	struct layout_box *core;
 	struct math_part part;
+	int leading;
+	int spaced;
+	int whole;
+	int found;
 	int error;
 
+	/*
+	 * A row that is itself an operator leaves the room to the row around
+	 * it; math, mtd and msqrt are never one and always give it.
+	 */
+	element = (const struct dom_element *)box->node;
+	whole = vm_string_equal_ascii(element->local_name, "math") || vm_string_equal_ascii(element->local_name, "mtd") ||
+	    vm_string_equal_ascii(element->local_name, "msqrt");
+	spaced = 1;
+	if (!whole) {
+		core = layout_math_core(box);
+		spaced = core == NULL;
+	}
+
+	leading = 1;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
 			child->x = extent->width;
@@ -575,11 +685,20 @@ math_row(
 			continue;
 		}
 
+		/* The child, and the room around it when it is an operator. */
 		error = math_take(tree, child, measure, &part);
 		if (error != 0)
 			return error;
+		found = 0;
+		if (spaced)
+			found = layout_math_operator(tree, child, leading, &operator);
+		leading = 0;
+		if (found)
+			extent->width = math_held((int64_t)extent->width + operator.before);
 		math_place(&part, extent->width, 0);
 		extent->width = math_held((int64_t)extent->width + part.width);
+		if (found)
+			extent->width = math_held((int64_t)extent->width + operator.after);
 		extent->above = math_larger(extent->above, part.above);
 		extent->below = math_larger(extent->below, part.below);
 	}
@@ -590,7 +709,7 @@ math_row(
 
 /*
  * Measures the two or three children of a fraction, a script or a root
- * (math_kind has counted them); a child out of the flow has its static
+ * (layout_math_kind has counted them); a child out of the flow has its static
  * position at the content's start.
  */
 static int
@@ -634,9 +753,9 @@ math_space(
 	layout_unit depth;
 
 	/* Each is zero when it is absent, unreadable or negative. */
-	width = math_length(box, measure, "width", 0);
-	height = math_length(box, measure, "height", 0);
-	depth = math_length(box, measure, "depth", 0);
+	width = layout_math_length(box, measure, "width", 0);
+	height = layout_math_length(box, measure, "height", 0);
+	depth = layout_math_length(box, measure, "depth", 0);
 	extent->width = math_larger(0, width);
 	extent->above = math_larger(0, height);
 	extent->below = math_larger(0, depth);
@@ -654,7 +773,9 @@ math_fraction(
 	struct math_extent *extent)
 {
 	struct math_part parts[2];
+	const layout_unit *constant;
 	layout_unit thickness;
+	layout_unit axis;
 	layout_unit gap;
 	layout_unit short_of;
 	layout_unit up;
@@ -666,7 +787,9 @@ math_fraction(
 	error = math_parts(tree, box, measure, parts);
 	if (error != 0)
 		return error;
-	thickness = math_larger(0, math_length(box, measure, "linethickness", measure->rule));
+	constant = measure->constant;
+	axis = constant[MATH_AXIS_HEIGHT];
+	thickness = math_larger(0, layout_math_length(box, measure, "linethickness", constant[MATH_FRACTION_RULE_THICKNESS]));
 	display = box->style->math_style == CSS_MATH_STYLE_NORMAL;
 	extent->width = math_larger(parts[0].width, parts[1].width);
 
@@ -675,24 +798,27 @@ math_fraction(
 	down = 0;
 	line_top = 0;
 	if (thickness > 0) {
-		/* A bar on the axis, with room above and below it. */
-		gap = math_held(display ? (int64_t)measure->rule * 3 : measure->rule);
-		up = math_held((int64_t)measure->axis + thickness / 2 + gap + parts[0].below);
-		down = math_held((int64_t)parts[1].above + gap + thickness / 2 - measure->axis);
-		up = math_larger(up, 0);
-		down = math_larger(down, 0);
-		line_top = math_held(-(int64_t)measure->axis - thickness / 2);
+		/* A bar on the axis, with room above and below it, the two at least their shifts from the baseline. */
+		gap = constant[display ? MATH_NUMERATOR_DISPLAY_GAP_MIN : MATH_NUMERATOR_GAP_MIN];
+		up = math_held((int64_t)axis + thickness / 2 + gap + parts[0].below);
+		up = math_larger(up, constant[display ? MATH_NUMERATOR_DISPLAY_SHIFT_UP : MATH_NUMERATOR_SHIFT_UP]);
+		gap = constant[display ? MATH_DENOMINATOR_DISPLAY_GAP_MIN : MATH_DENOMINATOR_GAP_MIN];
+		down = math_held((int64_t)parts[1].above + gap + thickness / 2 - axis);
+		down = math_larger(down, constant[display ? MATH_DENOMINATOR_DISPLAY_SHIFT_DOWN : MATH_DENOMINATOR_SHIFT_DOWN]);
+		line_top = math_held(-(int64_t)axis - thickness / 2);
 		box->math_line[0] = 0;
 		box->math_line[1] = line_top;
 		box->math_line[2] = extent->width;
 		box->math_line[3] = thickness;
 	} else {
-		/* No bar: the two move apart evenly until they are far enough from each other. */
-		gap = math_held((int64_t)measure->rule * (display ? 7 : 3));
-		short_of = math_held((int64_t)gap + parts[0].below + parts[1].above);
+		/* No bar: the two move by their shifts, then apart evenly until they are far enough from each other. */
+		up = constant[display ? MATH_STACK_TOP_DISPLAY_SHIFT_UP : MATH_STACK_TOP_SHIFT_UP];
+		down = constant[display ? MATH_STACK_BOTTOM_DISPLAY_SHIFT_DOWN : MATH_STACK_BOTTOM_SHIFT_DOWN];
+		gap = constant[display ? MATH_STACK_DISPLAY_GAP_MIN : MATH_STACK_GAP_MIN];
+		short_of = math_held((int64_t)gap - ((int64_t)up - parts[0].below) - ((int64_t)down - parts[1].above));
 		if (short_of > 0) {
-			up = short_of / 2;
-			down = short_of - short_of / 2;
+			up = math_held((int64_t)up + short_of / 2);
+			down = math_held((int64_t)down + short_of - short_of / 2);
 		}
 	}
 	math_place(&parts[0], (extent->width - parts[0].width) / 2, -up);
@@ -721,8 +847,10 @@ math_scripts(
 	struct math_extent *extent)
 {
 	struct math_part parts[3];
+	const layout_unit *constant;
 	const struct math_part *under;
 	const struct math_part *over;
+	layout_unit shift;
 	layout_unit up;
 	layout_unit down;
 	layout_unit short_of;
@@ -733,6 +861,7 @@ math_scripts(
 	error = math_parts(tree, box, measure, parts);
 	if (error != 0)
 		return error;
+	constant = measure->constant;
 
 	/* msubsup's children are the base, the subscript and the superscript. */
 	under = NULL;
@@ -746,25 +875,29 @@ math_scripts(
 		over = &parts[2];
 	}
 
-	/* A subscript goes down to clear the base's bottom and keep its top low. */
+	/* A subscript goes down by its shift at least, clear of the base's bottom and keeping its top low. */
 	down = 0;
 	if (under != NULL) {
-		down = math_larger(math_held((int64_t)parts[0].below + measure->x_height / 2),
-		    math_held((int64_t)under->above - (int64_t)measure->x_height * 4 / 5));
+		down = math_larger(math_held((int64_t)parts[0].below + constant[MATH_SUBSCRIPT_BASELINE_DROP_MIN]),
+		    math_held((int64_t)under->above - constant[MATH_SUBSCRIPT_TOP_MAX]));
+		down = math_larger(down, constant[MATH_SUBSCRIPT_SHIFT_DOWN]);
 	}
 
-	/* A superscript goes up by the x-height at least, clear of the base's top and keeping its bottom high. */
+	/* A superscript goes up by its shift at least (a smaller one when cramped), clear of the base's top and keeping its bottom high. */
 	up = 0;
 	if (over != NULL) {
-		up = math_larger(measure->x_height, math_held((int64_t)parts[0].above - measure->x_height / 2));
-		up = math_larger(up, math_held((int64_t)over->below + measure->x_height / 4));
+		shift = constant[MATH_SUPERSCRIPT_SHIFT_UP];
+		if (box->style->math_shift == CSS_MATH_STYLE_COMPACT)
+			shift = constant[MATH_SUPERSCRIPT_SHIFT_UP_CRAMPED];
+		up = math_larger(shift, math_held((int64_t)parts[0].above - constant[MATH_SUPERSCRIPT_BASELINE_DROP_MAX]));
+		up = math_larger(up, math_held((int64_t)over->below + constant[MATH_SUPERSCRIPT_BOTTOM_MIN]));
 	}
 
-	/* The two are kept apart: the superscript rises first, as far as its bottom comes 0.8x up, then the subscript sinks. */
+	/* The two are kept apart: the superscript rises first, as far as its bottom comes to its limit, then the subscript sinks. */
 	if (under != NULL && over != NULL) {
-		short_of = math_held((int64_t)measure->em / 5 - ((int64_t)up - over->below) + ((int64_t)under->above - down));
+		short_of = math_held((int64_t)constant[MATH_SUB_SUPERSCRIPT_GAP_MIN] - ((int64_t)up - over->below) + ((int64_t)under->above - down));
 		if (short_of > 0) {
-			raise = math_held((int64_t)measure->x_height * 4 / 5 - ((int64_t)up - over->below));
+			raise = math_held((int64_t)constant[MATH_SUPERSCRIPT_BOTTOM_MAX_WITH_SUBSCRIPT] - ((int64_t)up - over->below));
 			raise = math_larger(raise, 0);
 			if (raise > short_of)
 				raise = short_of;
@@ -788,7 +921,7 @@ math_scripts(
 		extent->above = math_larger(extent->above, math_held((int64_t)up + over->above));
 		wide = math_larger(wide, over->width);
 	}
-	extent->width = math_held((int64_t)parts[0].width + wide + measure->em / 5);
+	extent->width = math_held((int64_t)parts[0].width + wide + constant[MATH_SPACE_AFTER_SCRIPT]);
 
 	/* Succeeded: the scripts are placed. */
 	return 0;
@@ -807,7 +940,9 @@ math_root(
 	struct math_extent *extent)
 {
 	struct math_part parts[2];
+	const layout_unit *constant;
 	struct layout_box *child;
+	layout_unit rule;
 	layout_unit gap;
 	layout_unit surd;
 	layout_unit start;
@@ -833,27 +968,27 @@ math_root(
 			return error;
 	}
 
-	/* The room under the line, and the sign's width. */
+	/* The room under the line, the line, and the sign's width. */
+	constant = measure->constant;
 	display = box->style->math_style == CSS_MATH_STYLE_NORMAL;
-	if (display) {
-		gap = math_held((int64_t)measure->rule + measure->x_height / 4);
-	} else {
-		gap = math_held((int64_t)measure->rule * 5 / 4);
-	}
+	gap = constant[display ? MATH_RADICAL_DISPLAY_GAP : MATH_RADICAL_GAP];
+	rule = constant[MATH_RADICAL_RULE_THICKNESS];
 	surd = math_held((int64_t)measure->em * 17 / 25);
 
 	/*
-	 * The index starts 5/18em in, the sign 10/18em before the index's end
-	 * (never left of the box's start), and the index's bottom is 60% of the
-	 * content's height, room and line above the content's bottom.
+	 * The index starts after the kern before it, the sign the kern after it
+	 * (a negative one) past the index's end (never left of the box's start),
+	 * and the index's bottom is at its share of the content's height, room
+	 * and line above the content's bottom.
 	 */
 	start = 0;
 	index_up = 0;
 	if (kind == MATH_ROOT) {
-		index_start = math_held((int64_t)measure->em * 5 / 18);
-		room = math_held((int64_t)extent->above + extent->below + gap + measure->rule);
-		index_up = math_held((int64_t)room * 3 / 5 - extent->below + parts[1].below);
-		start = math_larger(0, math_held((int64_t)index_start + parts[1].width - (int64_t)measure->em * 5 / 9));
+		index_start = math_larger(0, constant[MATH_RADICAL_KERN_BEFORE_DEGREE]);
+		room = math_held((int64_t)extent->above + extent->below + gap + rule);
+		index_up = math_held((int64_t)((double)room * measure->raise) - extent->below + parts[1].below);
+		start = math_larger(0, math_held((int64_t)constant[MATH_RADICAL_KERN_BEFORE_DEGREE] + parts[1].width +
+		    constant[MATH_RADICAL_KERN_AFTER_DEGREE]));
 		math_place(&parts[1], index_start, -index_up);
 	}
 
@@ -867,11 +1002,11 @@ math_root(
 	/* The line over the content, the sign's place, and the extent with them. */
 	box->math_surd = surd;
 	box->math_line[0] = math_held((int64_t)start + surd);
-	box->math_line[1] = math_held(-(int64_t)extent->above - gap - measure->rule);
+	box->math_line[1] = math_held(-(int64_t)extent->above - gap - rule);
 	box->math_line[2] = extent->width;
-	box->math_line[3] = measure->rule;
+	box->math_line[3] = rule;
 	extent->width = math_held((int64_t)extent->width + start + surd);
-	extent->above = math_held((int64_t)extent->above + gap + 2 * (int64_t)measure->rule);
+	extent->above = math_held((int64_t)extent->above + gap + rule + constant[MATH_RADICAL_EXTRA_ASCENDER]);
 	if (kind == MATH_ROOT)
 		extent->above = math_larger(extent->above, math_held((int64_t)index_up + parts[1].above));
 

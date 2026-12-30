@@ -535,3 +535,40 @@ msg	The installation has finished	安装已完成
 msg	SATA/IDE	SATA/IDE
 # userland/desktop/installer/screens.c:2376
 msg	USB or removable	USB 或可移动设备
+# userland/desktop/installer/screens.c:2383
+msg	(4096-byte sectors)	（4096 字节扇区）
+# What the disk holds after a failure (screens.c screen_state_words).
+msg	The partition table was written.	分区表已写入。
+msg	The partition table was written; the running system uses it after a restart.	分区表已写入；正在运行的系统将在重新启动后使用它。
+msg	The partitions were formatted.	分区已格式化。
+msg	The swap file of the new system is still in use; a restart frees it.	新系统的交换文件仍在使用；重新启动后会释放。
+msg	The new system's partition is still mounted; a restart frees it.	新系统的分区仍处于挂载状态；重新启动后会释放。
+msg	The EFI system partition is still mounted; a restart frees it.	EFI 系统分区仍处于挂载状态；重新启动后会释放。
+# Why a change of the partitions failed (the helper's texts, flow.c kl_tr(text)).
+msg	the change does not hold together	更改内容不一致
+msg	another disk than the session's	不是当前操作的磁盘
+msg	the disk changed	磁盘内容已发生变化
+msg	the table cannot be read again	无法重新读取分区表
+msg	not a GPT disk	不是 GPT 磁盘
+msg	the partition is not there	该分区不存在
+msg	the table was not changed	分区表未更改
+msg	the table was written; the kernel uses it after a restart	分区表已写入；重新启动后生效
+msg	the table has no room for another entry	分区表没有空间再添加分区
+msg	the disk has an ESP	磁盘已有 EFI 系统分区
+msg	the disk has no ESP; one is made with the partition	磁盘没有 EFI 系统分区；将随该分区一起创建
+msg	the sectors are not free	该位置并非空闲
+msg	no slot or GUID for the partition	无法为分区分配编号或 GUID
+msg	the new partitions could not be prepared	无法准备新分区
+# Why an installation failed (the helper's texts, most of them the system's words for an error, screens.c kl_tr(app->fail_text)).
+msg	out of memory	内存不足
+msg	installing the packages took too long	安装软件包耗时过长
+msg	Operation canceled	操作已取消
+msg	Input/output error	读写磁盘失败（输入/输出错误）
+msg	No space left on device	磁盘空间不足
+msg	Cannot allocate memory	内存不足
+msg	Device or resource busy	设备或资源正忙
+msg	Read-only file system	只读文件系统
+msg	Permission denied	权限不足
+msg	No such file or directory	找不到文件或文件夹
+msg	No such device	找不到设备
+msg	Invalid argument	参数无效
