@@ -6,9 +6,8 @@
  */
 
 /*
- * The shapes of Notes' drawing tools (ws216-p003, plan/ws216/phase001/
- * phase.md sections 2 and 3): the pen, the highlighter, the brush, the
- * pencil, the watercolour and the fill.
+ * The shapes of Notes' drawing tools: the pen, the highlighter, the brush,
+ * the pencil, the watercolour and the fill.
  *
  * A stroke's ink is a list of shapes, each a polygon the screen and the PDF
  * fill alike.  The pen's and the highlighter's come from the pressure as
@@ -33,7 +32,7 @@
 #include <string.h>
 
 /*
- * The brush (section 3.1): the pressure's least share, the speed's window
+ * The brush: the pressure's least share, the speed's window
  * on either side of a sample (milliseconds), the speed that thins it most
  * gently (points a millisecond), the speed term's top, slope and least,
  * the taper's least share, and the entry's and the exit's lengths (in
@@ -52,7 +51,7 @@
 #define SHAPE_BRUSH_EXIT_SHARE		0.3
 
 /*
- * The pencil (section 3.2): its width factor's base, span and exponent of
+ * The pencil: its width factor's base, span and exponent of
  * the pressure, the darkness step's exponent of the pressure, the length
  * a new step must last to be taken (points), and the opacity of step 0 and
  * the span up to the last step.
@@ -66,7 +65,7 @@
 #define SHAPE_PENCIL_ALPHA_SPAN		0.70f
 
 /*
- * The watercolour (section 3.3): the core's base and span of the pressure,
+ * The watercolour: the core's base and span of the pressure,
  * the two edges' sizes over the core, the edges' wobble, and the opacity
  * of the core and of each edge.
  */
@@ -88,7 +87,7 @@
 #define SHAPE_STYLE_RADIUS_MIN		0.05
 
 /*
- * The grain (section 3.2): the texels between the lattice points of the
+ * The grain: the texels between the lattice points of the
  * coarse and the fine noise, and the share of the fine one in 1/3.
  */
 #define SHAPE_GRAIN_COARSE_STEP		4U
@@ -130,7 +129,7 @@ unsigned
 notes_tool_constants(
 	unsigned tool)
 {
-	/* The tools of ws216 have constants; the pen and the highlighter have none. */
+	/* The brush, the pencil and the watercolour have constants; the pen and the highlighter have none. */
 	switch (tool) {
 	case NOTES_TOOL_BRUSH:
 	case NOTES_TOOL_PENCIL:
@@ -245,8 +244,8 @@ notes_stroke_baked(
 /*
  * Tells how far from its path a stroke's ink reaches, in points: half its
  * width for the pen and the highlighter, half its width times its largest
- * factor for the brush and the pencil, times its outer edge's largest for
- * the watercolour (plan/ws216/phase003/phase.md section 6).
+ * factor for the brush and the pencil, times its outer edge's largest for the
+ * watercolour.
  *
  * The eraser touches and cuts at this reach beyond its circle, so the
  * round end of a piece never reaches into the circle.  A stroke not baked
@@ -319,7 +318,7 @@ notes_shape_make(
 		return 0;
 	}
 
-	/* Any tool not of ws216 is drawn as a pen (as Notes always did). */
+	/* Any other tool is drawn as a pen (as Notes always did). */
 	columns = notes_tool_columns(stroke->tool);
 	if (columns == 0U) {
 		error = make_pen(stroke);
@@ -628,7 +627,7 @@ make_pencil(
 	/* The ranges' list goes, their polygons are the shapes'. */
 	pdf_outline_ranges_free(ranges, range_count);
 
-	/* Succeeded: the first range is the outline (ws216-p004: the screen draws the shapes). */
+	/* Succeeded: the first range is the outline (the screen draws the shapes). */
 	stroke->outline = stroke->shapes[0].polygon;
 	stroke->outline_count = stroke->shapes[0].corner_count;
 	return 0;
@@ -880,7 +879,7 @@ compute_values(
 }
 
 /*
- * Computes the brush's width factors (section 3.1): the pressure, times a
+ * Computes the brush's width factors: the pressure, times a
  * speed term that thins a fast stroke, times a taper at the entry and the
  * exit.
  */
@@ -968,7 +967,7 @@ compute_brush(
 }
 
 /*
- * Computes the pencil's width factors and darkness steps (section 3.2):
+ * Computes the pencil's width factors and darkness steps:
  * a step of the pressure is taken only when it lasts the hold's length,
  * so that a wavering pressure does not cut the stroke into crumbs.
  */
@@ -1027,7 +1026,7 @@ compute_pencil(
 }
 
 /*
- * Computes the watercolour's factors (section 3.3): its core follows the
+ * Computes the watercolour's factors: its core follows the
  * pressure gently, and its two edges are wider by a wobble along the path.
  */
 static void

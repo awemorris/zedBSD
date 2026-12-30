@@ -6,18 +6,17 @@
  */
 
 /*
- * The touch screen of Notes (ws081-p013): the fingers scroll and zoom the
- * page with libkeiland's gestures and scroll (kl_scroll, ws090-p015), the
- * toolbar takes their taps, and a palm is told from a finger by the pen
- * (touch.h).
+ * The touch screen of Notes: the fingers scroll and zoom the page with
+ * libkeiland's gestures and scroll (kl_scroll), the toolbar takes their taps,
+ * and a palm is told from a finger by the pen (touch.h).
  *
- * The page's place is a function of the zoom and the scroll: on an axis
- * where the zoomed page (with its margin) fits the room it is centred as
- * the whole page is, otherwise the scroll moves it.  At the zoom of 1 the
- * place is the whole page's (notes_view_layout).  While writing with a
- * finger is on (ws081-p015), the first finger on the page is not given to
- * the gestures: its events wait for the main loop as a line's.  The lines
- * starting with "NOTES TOUCH" are what the tests read.
+ * The page's place is a function of the zoom and the scroll: on an axis where
+ * the zoomed page (with its margin) fits the room it is centred as the whole
+ * page is, otherwise the scroll moves it.  At the zoom of 1 the place is the
+ * whole page's (notes_view_layout).  While writing with a finger is on, the
+ * first finger on the page is not given to the gestures: its events wait for
+ * the main loop as a line's.  The lines starting with "NOTES TOUCH" are what
+ * the tests read.
  */
 
 #include "touch.h"
@@ -144,11 +143,11 @@ notes_touch_layout(
 }
 
 /*
- * Holds the page's picture to a number of pixels, which the device could
- * hold where it could not hold a larger one (BUG-296: i915's allocations
- * are at most 16 MiB): the zoom is lowered to the most that keeps the
- * whole page's picture within them (never below the whole page), and the
- * page is placed again.  A limit is only ever lowered.
+ * Holds the page's picture to a number of pixels, which the device could hold
+ * where it could not hold a larger one (i915's allocations are at most 16
+ * MiB): the zoom is lowered to the most that keeps the whole page's picture
+ * within them (never below the whole page), and the page is placed again.  A
+ * limit is only ever lowered.
  */
 void
 notes_touch_picture_limit(
@@ -712,8 +711,9 @@ touch_gestures(
 		switch (gesture.kind) {
 		case KL_GESTURE_TAP:
 			/*
-			 * A tap waits for the main loop: on the toolbar it presses its
-			 * button, on the page it ends an open text box (ws177-p012).
+			 * A tap waits for the main loop: on the toolbar it
+			 * presses its button, on the page it ends an open
+			 * text box.
 			 */
 			if (touch->tap_count < NOTES_TOUCH_TAPS) {
 				touch->tap_x[touch->tap_count] = (float)gesture.x;
@@ -919,7 +919,7 @@ touch_zoom_max(
 	longest *= touch->fit_scale;
 	area = (double)touch->page_width * (double)touch->fit_scale * (double)touch->page_height * (double)touch->fit_scale;
 
-	/* The picture's side, the zoom's own limit, and the picture's pixels as the device told them (BUG-296). */
+	/* The picture's side, the zoom's own limit, and the picture's pixels as the device told them. */
 	zoom = NOTES_TOUCH_ZOOM_MAX;
 	if (longest > 0.0f && NOTES_TOUCH_PICTURE_MAX / longest < zoom)
 		zoom = NOTES_TOUCH_PICTURE_MAX / longest;

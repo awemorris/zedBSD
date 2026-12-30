@@ -6,18 +6,16 @@
  */
 
 /*
- * The pen of Notes (ws079-p003): a pen tablet's tools as libkeiland's
- * window gives them (WS131 p018, the tablet protocol in libkeiland's
- * tablet.c), turned into Notes' input events (window.c's queue): a
- * contact starting is NOTES_INPUT_DOWN, a move in contact
- * NOTES_INPUT_MOTION, a lift NOTES_INPUT_UP; a move over the window
- * without contact is NOTES_INPUT_HOVER and leaving the window
+ * The pen of Notes: a pen tablet's tools as libkeiland's window gives them
+ * (the tablet protocol in libkeiland's tablet.c), turned into Notes' input
+ * events (window.c's queue): a contact starting is NOTES_INPUT_DOWN, a move
+ * in contact NOTES_INPUT_MOTION, a lift NOTES_INPUT_UP; a move over the
+ * window without contact is NOTES_INPUT_HOVER and leaving the window
  * NOTES_INPUT_LEAVE, which Notes uses to show where the pen is (the
  * compositor's cursor is hidden while a tool is over the window).  The
  * pressure comes as 0..1 (a tool without it draws with the pointer's); the
  * tilt in degrees.  The eraser end is NOTES_SOURCE_ERASER, and so is the
- * pen's tip while its first barrel button is held (design-input-notes.md
- * D5).
+ * pen's tip while its first barrel button is held.
  *
  * Without the compositor's tablet protocol the pen comes as the pointer
  * (window.c), with the pointer's fixed pressure.
