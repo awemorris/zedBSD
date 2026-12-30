@@ -198,12 +198,12 @@ layout_gpt_marked(
  * Judges a failed diskpart run.  A table that changed under it may hold a
  * part of the write, which is not the same as a disk that had changed before
  * anything was written (ESTALE): it is EIO, and partly is set.  Only a run
- * that left the table as it was is tried again.
+ * that left the table as it was, on the disk the request names, is tried
+ * again.
  */
 int
 layout_diskpart_failed(
 	int load_error,
-	int strict,
 	int changed,
 	unsigned tries_left,
 	int *partly)
@@ -222,7 +222,7 @@ layout_diskpart_failed(
 	}
 
 	/* The same table on a disk the request does not name any more. */
-	if (load_error == ESTALE && strict)
+	if (load_error == ESTALE)
 		return ESTALE;
 
 	/* Nothing was written, and no run is left. */

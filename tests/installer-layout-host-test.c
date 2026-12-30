@@ -1862,19 +1862,17 @@ test_diskpart_failed(void)
 	int partly;
 
 	/* Unchanged, with runs left and with none. */
-	test_check(layout_diskpart_failed(0, 1, 0, 2U, &partly) == 0 && partly == 0, "an unchanged table is tried again");
-	test_check(layout_diskpart_failed(0, 1, 0, 0U, &partly) == EIO && partly == 0, "until no run is left");
+	test_check(layout_diskpart_failed(0, 0, 2U, &partly) == 0 && partly == 0, "an unchanged table is tried again");
+	test_check(layout_diskpart_failed(0, 0, 0U, &partly) == EIO && partly == 0, "until no run is left");
 
-	/* Changed: strict or not, whether the disk reads as stale or not. */
-	test_check(layout_diskpart_failed(ESTALE, 1, 1, 2U, &partly) == EIO && partly == 1, "a changed table under strict is partly written");
-	test_check(layout_diskpart_failed(ESTALE, 0, 1, 2U, &partly) == EIO && partly == 1, "and without strict");
-	test_check(layout_diskpart_failed(0, 0, 1, 2U, &partly) == EIO && partly == 1, "and on a disk that reads as before");
+	/* Changed: whether the disk reads as stale or not. */
+	test_check(layout_diskpart_failed(ESTALE, 1, 2U, &partly) == EIO && partly == 1, "a changed table is partly written");
+	test_check(layout_diskpart_failed(0, 1, 2U, &partly) == EIO && partly == 1, "and on a disk that reads as before");
 
 	/* Stale by another field, the table unchanged. */
-	test_check(layout_diskpart_failed(ESTALE, 1, 0, 2U, &partly) == ESTALE && partly == 0, "an unchanged table on another disk is stale");
-	test_check(layout_diskpart_failed(ESTALE, 0, 0, 2U, &partly) == 0 && partly == 0, "which is accepted without strict");
+	test_check(layout_diskpart_failed(ESTALE, 0, 2U, &partly) == ESTALE && partly == 0, "an unchanged table on another disk is stale");
 
 	/* A disk that could not be looked at. */
-	test_check(layout_diskpart_failed(ENODEV, 1, 1, 2U, &partly) == ENODEV && partly == 0, "a disk that is gone");
-	test_check(layout_diskpart_failed(EBUSY, 0, 0, 2U, &partly) == EBUSY && partly == 0, "a disk in use");
+	test_check(layout_diskpart_failed(ENODEV, 1, 2U, &partly) == ENODEV && partly == 0, "a disk that is gone");
+	test_check(layout_diskpart_failed(EBUSY, 0, 2U, &partly) == EBUSY && partly == 0, "a disk in use");
 }

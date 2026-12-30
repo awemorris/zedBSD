@@ -184,7 +184,7 @@ static int session_kernel_matches(const struct probe_scan *scan, const struct pr
 static int session_clear_ends(const struct kern_block_info *info);
 static int session_clear_partition(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_format(const struct plan_tuple *tuple, const char *program, const char *kind);
-static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int strict, int *reload_failed, int *partly);
+static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int *reload_failed, int *partly);
 static int session_root_capacity(uint32_t sector_bytes, uint64_t bytes, uint64_t *inodes);
 static int session_open_directory(int base, const char *path, int create, int *fd);
 static int session_write_new(int directory, const char *leaf, const uint8_t *data, size_t length, mode_t mode);
@@ -1216,18 +1216,16 @@ session_format(
  * the phrase made from the disk as the kernel describes it now (ERASE for
  * init, WRITE for a batch).  Returns 0 with reload_failed set when the
  * table was written but the kernel could not use it (exit 3), EIO when
- * diskpart failed, or another errno value.  With strict, the disk's table
- * has to be the one the request quotes at every try (ESTALE before diskpart
- * has run); without it a table the request no longer quotes is accepted, as
- * after an edit.  partly is set, with EIO, when the table changed after
- * diskpart had been run and it did not succeed.
+ * diskpart failed, or another errno value.  The disk and its table have to
+ * be the ones the request quotes at every try (ESTALE before diskpart has
+ * run).  partly is set, with EIO, when the table changed after diskpart had
+ * been run and it did not succeed.
  */
 static int
 session_diskpart(
 	const struct plan_disk *disk,
 	char *const operation[],
 	unsigned count,
-	int strict,
 	int *reload_failed,
 	int *partly)
 {
@@ -1276,10 +1274,6 @@ session_diskpart(
 		if (error != 0)
 			return error;
 		error = session_disk_load(disk, &found);
-		if (error == ESTALE && !strict) {
-			/* A disk whose table the request does not quote again: it is the one by its name and size. */
-			error = 0;
-		}
 
 		/*
 		 * A table that changed after a run which failed may hold a part of
@@ -1309,13 +1303,8 @@ session_diskpart(
 		if (initialize)
 			word = "ERASE";
 		snprintf(answer, sizeof(answer), "%s %s:%u\n", word, found.device->info.name, found.device->info.device);
-		differs = strcmp(found.device->info.name, disk->name);
-		if (found.device->info.sector_size != disk->sector_bytes || found.device->info.sector_count != disk->sectors)
-			differs = 1;
 		memcpy(before, found.digest, sizeof(before));
 		session_disk_free(&found);
-		if (differs != 0)
-			return ESTALE;
 
 		/* diskpart, and how it ended. */
 		error = session_run(argument, answer, NULL, 0, 0, &status);
@@ -1340,7 +1329,7 @@ session_diskpart(
 		session_disk_free(&found);
 
 		/* A run that wrote nothing is tried again a second later. */
-		error = layout_diskpart_failed(error, strict, changed, SESSION_TRIES - tries - 1U, partly);
+		error = layout_diskpart_failed(error, changed, SESSION_TRIES - tries - 1U, partly);
 		if (error != 0)
 			return error;
 		(void)nanosleep(&pause, NULL);
@@ -1936,7 +1925,7 @@ session_install_table(
 	}
 
 	/* The write. */
-	error = session_diskpart(&installation->request->disk, operation, words, 0, &reload_failed, &partly);
+	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
 	if (error != 0)
@@ -1961,7 +1950,7 @@ session_install_table(
 /*
  * Writes the table of a free range in one batch -- each partition to delete
  * deleted only as the request names it, then the ESP, the swap partition and
- * the root added -- on the table the request quotes and no other; then the
+ * the root added; then the
  * table is read again and has to be the planned one before anything is
  * formatted.
  */
@@ -2033,8 +2022,8 @@ session_install_free_table(
 		operation[words++] = (char *)name[i];
 	}
 
-	/* The write, only on the table the request quotes. */
-	error = session_diskpart(&installation->request->disk, operation, words, 1, &reload_failed, &partly);
+	/* The write. */
+	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
 	if (error != 0)
