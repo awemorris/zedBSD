@@ -507,7 +507,7 @@ test_empty_and_unread(void)
 	static const struct ol_queue_ops ops = { how_repeat, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 	static const char newer[] = "{\"v\":2,\"id\":\"N\"}";
 	char path[512];
-	char directory[512];
+	char directory[256];
 	char object[OL_DB_KEY_MAX + 1U];
 	char stream[CE_STREAM_ROOM];
 	char key[64];
@@ -685,16 +685,18 @@ start_daemon(
 {
 	char socket_path[512];
 	char base[128];
+	char host[64];
 	pid_t pid;
 
 	(void)snprintf(socket_path, sizeof(socket_path), "%s/acct.sock", home);
 	(void)snprintf(base, sizeof(base), "https://127.0.0.1:%u/v1.0", server_port);
+	(void)snprintf(host, sizeof(host), "127.0.0.1:%u", server_port);
 	pid = fork();
 	if (pid == 0) {
 		(void)setenv("HOME", home, 1);
 		(void)setenv("KL_ACCOUNTD_SOCKET", socket_path, 1);
 		(void)setenv("CALENDARSYNC_BASE", base, 1);
-		(void)setenv("CALENDARSYNC_HOST", "127.0.0.1", 1);
+		(void)setenv("CALENDARSYNC_HOST", host, 1);
 		(void)setenv("CALENDARSYNC_CA", ca_path, 1);
 		(void)unsetenv("WAYLAND_DISPLAY");
 		execl(daemon_path, daemon_path, (char *)NULL);
@@ -810,7 +812,7 @@ watch_open(
 static void
 test_daemon_list(void)
 {
-	char home[512];
+	char home[256];
 	char path[512];
 	struct ol_db *db;
 	struct ce_calendar *calendars;
@@ -883,7 +885,7 @@ test_daemon_pages(void)
 		"{\"rules\":[{\"path\":\"/me/calendars\",\"from\":2,\"count\":null,\"do\":{\"next_link\":\"https://wrong.example/v1.0/me/calendars\"}}]}",
 		"{\"rules\":[{\"path\":\"/me/calendars\",\"from\":1,\"count\":null,\"do\":{\"bad_json\":true}}]}"
 	};
-	char home[512];
+	char home[256];
 	char path[512];
 	char *calendars;
 	char *before;
@@ -944,7 +946,7 @@ test_daemon_pages(void)
 static void
 test_daemon_accounts(void)
 {
-	char home[512];
+	char home[256];
 	struct ol_watch *watch;
 	pid_t accountd;
 	pid_t daemon;
@@ -981,7 +983,7 @@ test_daemon_accounts(void)
 static void
 test_daemon_change(void)
 {
-	char home[512];
+	char home[256];
 	char directory[512];
 	char object[OL_DB_KEY_MAX + 1U];
 	char stream[CE_STREAM_ROOM];
