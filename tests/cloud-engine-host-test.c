@@ -2698,10 +2698,10 @@ test_group11_forked_killed(const char *base)
 		"fork_after_step2",
 		"fork_after_step3",
 		"fork_after_step4_add",
-		"fork_after_step4_discard",
+		"fork_after_step6_discard",
 		"fork_after_step5_store",
 		"fork_after_step5_tree",
-		"fork_before_step6"
+		"fork_before_done"
 	};
 	int ti;
 	int fcnt;
@@ -2878,7 +2878,7 @@ test_group11_forked_killed(const char *base)
 				env_bypass_debounce_and_send(&env);
 			} else {
 				/* Mode 2: step4_discard fails, then new save joins waiting follower! */
-				(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step4_discard_fail");
+				(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step6_fail");
 				g_eng_fail_err = ENOSPC;
 				env_bypass_debounce_and_send(&env);
 				env_modify_and_finish(&env, fid, "v_s2", NULL, "R1", "rs.txt", "save-join-follow", 16U, 130);
@@ -2959,7 +2959,7 @@ test_group11_forked_killed(const char *base)
 			CHECK(cl_model_update_file(&model, fid, "ak-rem", 6U, 105) == 0);
 
 			/* The discard of the first follower fails; a kept-back creation waits. */
-			(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step4_discard_fail");
+			(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step6_fail");
 			g_eng_fail_err = ENOSPC;
 			if (gone != 0) {
 				memset(&flt, 0, sizeof(flt));
@@ -3845,7 +3845,7 @@ two_send(
 	struct two_machine *m)
 {
 	static const char *const stops[4] = {
-		"fork_step2_fail", "fork_step3_fail", "fork_step4_discard_fail", "fork_step5_fail"
+		"fork_step2_fail", "fork_step3_fail", "fork_step6_fail", "fork_step5_fail"
 	};
 
 	two_faults(w, m);
