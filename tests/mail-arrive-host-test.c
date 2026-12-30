@@ -102,6 +102,7 @@ static int ctrl_http(const char *method, const char *path, const char *body, cha
 static void server_change(const char *json);
 static void server_plan(const char *json);
 static void server_reset(void);
+static int64_t server_requests(const char *part);
 static void server_message(const char *folder, const char *id, int age, const char *more);
 static void server_new(const char *folder, const char *id);
 static char *mailbox_data(unsigned inbox);
@@ -115,11 +116,19 @@ static int wait_phase(struct world *world, const char *phase, int timeout_ms);
 static size_t db_count(const struct world *world, const char *prefix);
 static int wait_count(const struct world *world, const char *folder_id, size_t count, int timeout_ms);
 static void send_sync(struct world *world);
+static void send_front(struct world *world, const char *folder_id);
 static void notes_read(const struct world *world);
 static size_t notes_of(const struct world *world, const char *kind);
 static int wait_notes(const struct world *world, const char *kind, size_t count, int timeout_ms);
 static int note_is(const struct world *world, const char *kind, const char *one, const char *two, const char *three, const char *four);
+static void message_key(const char *folder_id, const char *id, char *key, size_t room);
+static void world_stop(struct world *world);
+static void run_and_count(struct world *world, size_t inbox, size_t told, size_t arrived);
+static void put_change(const struct world *world, struct ol_change *change);
 static void test_first_and_new(void);
+static void test_numbers(void);
+static void test_quiet_ones(void);
+static void test_waiting_and_stopped(void);
 
 int
 main(
@@ -143,6 +152,9 @@ main(
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 
 	test_first_and_new();
+	test_numbers();
+	test_quiet_ones();
+	test_waiting_and_stopped();
 
 	if (test_failures != 0) {
 		printf("mail-arrive: FAIL (%d)\n", test_failures);
@@ -181,6 +193,163 @@ test_first_and_new(void)
 
 	world_end(&world);
 	printf("A1 done\n");
+}
+
+/* Three new messages are told one by one; four or more in one line, with their number. */
+static void
+test_numbers(void)
+{
+	struct world world;
+	char id[16];
+	char *data;
+	unsigned at;
+
+	data = mailbox_data(2U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 2U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+
+	/* Three, which came while the resident was stopped. */
+	world_stop(&world);
+	for (at = 0U; at < 3U; at++) {
+		(void)snprintf(id, sizeof(id), "THREE%u", at);
+		server_new("F-INBOX", id);
+	}
+	run_and_count(&world, 5U, 3U, 3U);
+	CHECK(note_is(&world, "N", "mailer", "New mail from " SENDER, SUBJECT " THREE1", ""));
+
+	/* Four: one line, and no arrival is told of them. */
+	world_stop(&world);
+	for (at = 0U; at < 4U; at++) {
+		(void)snprintf(id, sizeof(id), "FOUR%u", at);
+		server_new("F-INBOX", id);
+	}
+	run_and_count(&world, 9U, 4U, 3U);
+	CHECK(note_is(&world, "N", "mailer", "4 new messages", ADDRESS, ""));
+
+	/* Eighty: one line with the number, more than are kept. */
+	world_stop(&world);
+	for (at = 0U; at < 80U; at++) {
+		(void)snprintf(id, sizeof(id), "MANY%02u", at);
+		server_new("F-INBOX", id);
+	}
+	run_and_count(&world, 89U, 5U, 3U);
+	CHECK(note_is(&world, "N", "mailer", "80 new messages", ADDRESS, ""));
+
+	world_end(&world);
+	printf("A2 done\n");
+}
+
+/*
+ * Nothing is told of a message read already, an old one, one of another
+ * folder, a draft, a change of one there, or a reading from the start.
+ */
+static void
+test_quiet_ones(void)
+{
+	struct world world;
+	char *data;
+
+	data = mailbox_data(3U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 3U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+
+	server_message("F-INBOX", "IN-READ", 0, ",\"read\":true");
+	server_message("F-INBOX", "IN-OLD", 7200, "");
+	server_message("F-INBOX", "IN-DRAFT", 0, ",\"draft\":true");
+	server_new("F-SENT", "SENT-NEW");
+	server_change("{\"op\":\"msg_patch\",\"id\":\"IN0001\",\"subject\":\"" SUBJECT " changed\"}");
+	send_front(&world, "F-SENT");
+	send_sync(&world);
+	CHECK(wait_count(&world, "F-INBOX", 6U, 10000));
+	CHECK(wait_count(&world, "F-SENT", 1U, 10000));
+	sleep_ms(700);
+	CHECK(notes_of(&world, "N") == 0U);
+	CHECK(notes_of(&world, "A") == 0U);
+
+	/* The mark is too old: everything is read again, and a new message in it is not told. */
+	server_reset();
+	server_change("{\"op\":\"expire_marks\"}");
+	server_new("F-INBOX", "IN-WHOLE");
+	send_sync(&world);
+	CHECK(wait_count(&world, "F-INBOX", 7U, 10000));
+	sleep_ms(700);
+	CHECK(server_requests("/F-INBOX/messages/delta") >= 2);
+	CHECK(notes_of(&world, "N") == 0U);
+
+	/* The one after it is told, as before. */
+	server_new("F-INBOX", "IN-AFTER");
+	send_sync(&world);
+	CHECK(wait_notes(&world, "N", 1U, 5000));
+	CHECK(note_is(&world, "N", "mailer", "New mail from " SENDER, SUBJECT " IN-AFTER", ""));
+
+	world_end(&world);
+	printf("A3 done\n");
+}
+
+/*
+ * A message the window has asked to take out of the inbox while the round
+ * that brings it goes on is not told; after a stop, only what came within an
+ * hour is.
+ */
+static void
+test_waiting_and_stopped(void)
+{
+	struct world world;
+	struct ol_change change;
+	char key[MB_KEY_ROOM];
+	char inbox[MB_STREAM_ROOM];
+	char trash[MB_STREAM_ROOM];
+	char *data;
+	int64_t end;
+
+	data = mailbox_data(2U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 2U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+
+	/* The delta of the inbox comes late, and the writes are not taken. */
+	world_stop(&world);
+	server_new("F-INBOX", "IN-DEL");
+	server_new("F-INBOX", "IN-OK");
+	server_reset();
+	server_plan("{\"rules\":["
+		"{\"when\":{\"path\":\".*/F-INBOX/messages/delta\",\"count\":1},\"do\":{\"delay_ms\":1500}},"
+		"{\"when\":{\"method\":\"POST|PATCH|DELETE\",\"path\":\".*/messages/.*\",\"count\":null},\"do\":{\"status\":503}}]}");
+	world_daemon(&world);
+	end = mono_ms() + 10000;
+	while (server_requests("/F-INBOX/messages/delta") < 1 && mono_ms() < end)
+		sleep_ms(10);
+	CHECK(mb_stream("F-INBOX", inbox) == 0);
+	CHECK(mb_stream("F-TRASH", trash) == 0);
+	message_key("F-INBOX", "IN-DEL", key, sizeof(key));
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_change_move(key, inbox, trash, &change) == 0);
+	put_change(&world, &change);
+	CHECK(wait_count(&world, "F-INBOX", 4U, 10000));
+	CHECK(wait_notes(&world, "N", 1U, 5000));
+	sleep_ms(700);
+	CHECK(notes_of(&world, "N") == 1U);
+	CHECK(note_is(&world, "N", "mailer", "New mail from " SENDER, SUBJECT " IN-OK", ""));
+	CHECK(db_count(&world, "q/") == 1U);
+	server_plan("{\"rules\":[]}");
+
+	/* Stopped while two came, one five minutes ago and one two hours ago. */
+	world_stop(&world);
+	server_message("F-INBOX", "IN-FIVE", 300, "");
+	server_message("F-INBOX", "IN-TWO", 7200, "");
+	world_daemon(&world);
+	CHECK(wait_notes(&world, "N", 2U, 10000));
+	sleep_ms(700);
+	CHECK(notes_of(&world, "N") == 2U);
+	CHECK(note_is(&world, "N", "mailer", "New mail from " SENDER, SUBJECT " IN-FIVE", ""));
+
+	world_end(&world);
+	printf("A4 done\n");
 }
 
 static void
@@ -345,6 +514,38 @@ static void
 server_reset(void)
 {
 	CHECK(ctrl_http("POST", "/reset", "{}", NULL) == 0);
+}
+
+/* The requests the service has had whose "METHOD path" holds part. */
+static int64_t
+server_requests(
+	const char *part)
+{
+	struct mj_value *root;
+	struct mj_value *counts;
+	struct mj_value *entry;
+	char *body;
+	int64_t total;
+
+	body = NULL;
+	root = NULL;
+	total = 0;
+	if (ctrl_http("GET", "/stats", NULL, &body) != 0 || body == NULL)
+		return -1;
+	if (ol_json_parse(body, strlen(body), &root) != 0) {
+		free(body);
+		return -1;
+	}
+	free(body);
+	counts = ol_json_object(root, "counts");
+	if (counts != NULL) {
+		for (entry = counts->child; entry != NULL; entry = entry->next) {
+			if (entry->key != NULL && strstr(entry->key, part) != NULL && entry->text != NULL)
+				total += strtoll(entry->text, NULL, 10);
+		}
+	}
+	mj_free(root);
+	return total;
 }
 
 /* A new unread message of the fake, age seconds old; more: further members, each after a comma. */
@@ -646,6 +847,21 @@ send_sync(
 	(void)ol_watch_send(world->watch, 0U, OL_OP_SYNC, "{\"account\":\"" ID_A "\"}", &request);
 }
 
+/* Tells the daemon a window looks at the folder. */
+static void
+send_front(
+	struct world *world,
+	const char *folder_id)
+{
+	char stream[MB_STREAM_ROOM];
+	char json[96];
+	uint32_t request;
+
+	CHECK(mb_stream(folder_id, stream) == 0);
+	(void)snprintf(json, sizeof(json), "{\"account\":\"" ID_A "\",\"stream\":\"%s\"}", stream);
+	(void)ol_watch_send(world->watch, 0U, OL_OP_FRONT, json, &request);
+}
+
 /* Reads the notes of the world as they are now. */
 static void
 notes_read(
@@ -728,4 +944,59 @@ note_is(
 			return 1;
 	}
 	return 0;
+}
+
+/* The key of a message of a folder. */
+static void
+message_key(
+	const char *folder_id,
+	const char *id,
+	char *key,
+	size_t room)
+{
+	char stream[MB_STREAM_ROOM];
+
+	CHECK(mb_stream(folder_id, stream) == 0);
+	CHECK(room >= MB_KEY_ROOM);
+	CHECK(mb_key(stream, id, key) == 0);
+}
+
+/* Stops the resident, which ends by itself. */
+static void
+world_stop(
+	struct world *world)
+{
+	CHECK(world_stop_daemon(world, SIGTERM) >= 0);
+}
+
+/* Starts the resident again and waits for the inbox and for so many notifications and arrivals in all. */
+static void
+run_and_count(
+	struct world *world,
+	size_t inbox,
+	size_t told,
+	size_t arrived)
+{
+	world_daemon(world);
+	CHECK(wait_count(world, "F-INBOX", inbox, 20000));
+	CHECK(wait_notes(world, "N", told, 10000));
+	CHECK(wait_notes(world, "A", arrived, 5000));
+	sleep_ms(700);
+	CHECK(notes_of(world, "N") == told);
+	CHECK(notes_of(world, "A") == arrived);
+}
+
+/* Puts a change into the account's incoming/, as the window does. */
+static void
+put_change(
+	const struct world *world,
+	struct ol_change *change)
+{
+	char directory[600];
+	char uuid[37];
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world->home);
+	uuid[0] = '\0';
+	CHECK(ol_incoming_put(directory, change, -1, uuid) == 0);
+	ol_change_clear(change);
 }
