@@ -84,9 +84,80 @@ static size_t words_record_length;
 static int words_look_english;
 static int words_look_buttons;
 
-/* The words Mail may draw in English in every language: names of products and keys. */
+/*
+ * The words Mail may draw in English in every language: names of products
+ * and keys, and the name the form shows for an example.
+ */
 static const char *const words_names[] = {
-	"Microsoft 365", "Outlook.com", "Google", "Gmail", "Apple Account", "iCloud Mail", "Cc", "OK"
+	"Microsoft 365", "Outlook.com", "Google", "Gmail", "Apple Account", "iCloud Mail", "Cc", "OK", "Alex Example"
+};
+
+/* The dates the tests write, newest first: today, yesterday, this week, this year and last year. */
+static const time_t words_dates[] = {
+	(time_t)1797411900,	/* Wednesday 16 December 2026 09:05 */
+	(time_t)1797359400,	/* Tuesday 15 December 2026 18:30 */
+	(time_t)1797062400,	/* Saturday 12 December 2026 08:00 */
+	(time_t)1772460420,	/* Monday 2 March 2026 14:07 */
+	(time_t)1759708740	/* Sunday 5 October 2025 23:59 */
+};
+
+/* Those dates in each language: the short one and the long one. */
+static const struct {
+	const char *language;
+	const char *short_text[5];
+	const char *long_text[5];
+} words_written[] = {
+	{ "en",
+	  { "09:05", "Yesterday", "Sat", "Mon 2 Mar", "5 Oct 2025" },
+	  { "Wednesday, 16 December 2026 at 09:05", "Tuesday, 15 December 2026 at 18:30", "Saturday, 12 December 2026 at 08:00",
+	    "Monday, 2 March 2026 at 14:07", "Sunday, 5 October 2025 at 23:59" } },
+	{ "ja",
+	  { "09:05", "昨日", "土", "3月2日 (月)", "2025年10月5日" },
+	  { "2026年12月16日 水曜日 09:05", "2026年12月15日 火曜日 18:30", "2026年12月12日 土曜日 08:00",
+	    "2026年3月2日 月曜日 14:07", "2025年10月5日 日曜日 23:59" } },
+	{ "de",
+	  { "09:05", "Gestern", "Sa", "Mo, 2. Mär", "5. Okt 2025" },
+	  { "Mittwoch, 16. Dezember 2026 um 09:05", "Dienstag, 15. Dezember 2026 um 18:30", "Samstag, 12. Dezember 2026 um 08:00",
+	    "Montag, 2. März 2026 um 14:07", "Sonntag, 5. Oktober 2025 um 23:59" } },
+	{ "es",
+	  { "09:05", "Ayer", "sáb", "lun, 2 mar", "5 oct 2025" },
+	  { "miércoles, 16 de diciembre de 2026, 09:05", "martes, 15 de diciembre de 2026, 18:30", "sábado, 12 de diciembre de 2026, 08:00",
+	    "lunes, 2 de marzo de 2026, 14:07", "domingo, 5 de octubre de 2025, 23:59" } },
+	{ "fr",
+	  { "09:05", "Hier", "sam", "lun 2 mars", "5 oct. 2025" },
+	  { "mercredi 16 décembre 2026 à 09:05", "mardi 15 décembre 2026 à 18:30", "samedi 12 décembre 2026 à 08:00",
+	    "lundi 2 mars 2026 à 14:07", "dimanche 5 octobre 2025 à 23:59" } },
+	{ "zh",
+	  { "09:05", "昨天", "周六", "3月2日 周一", "2025年10月5日" },
+	  { "2026年12月16日 星期三 09:05", "2026年12月15日 星期二 18:30", "2026年12月12日 星期六 08:00",
+	    "2026年3月2日 星期一 14:07", "2025年10月5日 星期日 23:59" } }
+};
+
+/* What failed, and why, in Japanese. */
+static const struct {
+	enum ml_failed_what what;
+	int error;
+	const char *said;
+	const char *words;
+} words_failures[] = {
+	{ ML_FAILED_LOST, ECONNREFUSED, "", "mail.example.jp との接続が切れました: サーバーが接続を拒否しました" },
+	{ ML_FAILED_ADD, ENOSPC, "Mail has as many accounts as it can keep", "mail.example.jp を追加できません: アカウントの数が上限です" },
+	{ ML_FAILED_SIGN_IN, EACCES, "", "mail.example.jp にサインインできません: サーバーがユーザー名かパスワードを拒否しました" },
+	{ ML_FAILED_MARK, EPIPE, "", "mail.example.jp でメールを開封済みにできません: サーバーが接続を閉じました" },
+	{ ML_FAILED_MOVE, ECONNRESET, "", "mail.example.jp でメールを移動できません: サーバーが接続を閉じました" },
+	{ ML_FAILED_DELETE, ETIMEDOUT, "", "mail.example.jp でメールを削除できません: サーバーから時間内に応答がありません" },
+	{ ML_FAILED_FOLDERS, EPROTONOSUPPORT, "", "mail.example.jp のフォルダを読めません: TLS を準備できません" },
+	{ ML_FAILED_SEND, EINVAL, "the receivers are not written right", "mail.example.jp から送信できません: 宛先の書き方が正しくありません" },
+	{ ML_FAILED_GET, ENOENT, "", "mail.example.jp からメールを受信できません: サーバーが見つかりません" },
+	{ ML_FAILED_GET_LARGE, ENETUNREACH, "", "mail.example.jp から大きなメールを受信できません: ネットワークからサーバーに届きません" },
+	{ ML_FAILED_GET, EHOSTUNREACH, "", "mail.example.jp からメールを受信できません: ネットワークからサーバーに届きません" },
+	{ ML_FAILED_GET, ML_ERROR_NO_TLS, "", "mail.example.jp からメールを受信できません: サーバーが TLS に対応していないため、パスワードを送りませんでした" },
+	{ ML_FAILED_GET, EIO, "", "mail.example.jp からメールを受信できません: 失敗しました（5）" },
+	{ ML_FAILED_SIGN_IN, ML_ERROR_UNTRUSTED, "self signed certificate", "mail.example.jp にサインインできません: 証明書を信頼できません（self signed certificate）" },
+	{ ML_FAILED_SIGN_IN, EACCES, "NO [AUTHENTICATIONFAILED] Invalid credentials", "mail.example.jp にサインインできません: NO [AUTHENTICATIONFAILED] Invalid credentials" },
+	{ ML_FAILED_UNREAD, EIO, "", "保存したパスワードを読めませんでした。もう一度試します。" },
+	{ ML_FAILED_MISSING, ENOENT, "", "パスワードが保存されていません。「アカウントを編集」で入力してください。" },
+	{ ML_FAILED_NOTHING, 0, "", "The words of the thread." }
 };
 
 static void words_note(const char *string, size_t length);
@@ -108,6 +179,8 @@ static void words_outbox(struct ml_window *mailer);
 static void words_online(struct ml_window *mailer);
 static void words_test_japanese(void);
 static void words_test_names(void);
+static void words_test_dates(void);
+static void words_test_failed(void);
 static void words_test_back(void);
 static void words_test_german(void);
 
@@ -144,7 +217,9 @@ main(
 	/* Each group. */
 	words_test_japanese();
 	words_test_names();
+	words_test_dates();
 	words_test_back();
+	words_test_failed();
 	words_test_german();
 	ml_store_release();
 	kl_text_close(&test_font);
@@ -767,6 +842,90 @@ words_test_names(void)
 	check("folder name kept", words_drew("Archive"));
 	check("subject kept", words_drew("Sent"));
 	harness_release(&mailer);
+	words_language("en");
+}
+
+/* The dates of a message, written again in each language. */
+static void
+words_test_dates(void)
+{
+	const struct ml_message *messages;
+	struct ml_message message;
+	size_t language;
+	size_t count;
+	size_t at;
+	int differs;
+
+	/* A message of each date. */
+	words_hand_store();
+	ml_store_release();
+	for (at = 0; at < sizeof(words_dates) / sizeof(words_dates[0]); at++) {
+		memset(&message, 0, sizeof(message));
+		message.folder = ML_INBOX;
+		message.uid = (uint32_t)at + 1U;
+		message.date = words_dates[at];
+		message.from_name = "田中";
+		message.from_address = "tanaka@example.jp";
+		message.to = "";
+		message.cc = "";
+		message.subject = "予定の件";
+		message.date_short = "";
+		message.date_long = "";
+		message.body = "";
+		(void)ml_store_insert(&message);
+	}
+
+	/* Each language writes them all. */
+	for (language = 0; language < sizeof(words_written) / sizeof(words_written[0]); language++) {
+		words_language(words_written[language].language);
+		messages = ml_messages(&count);
+		check("dates kept", count == sizeof(words_dates) / sizeof(words_dates[0]));
+		for (at = 0; at < count; at++) {
+			differs = strcmp(messages[at].date_short, words_written[language].short_text[at]);
+			if (differs != 0)
+				printf("  %s: short \"%s\", not \"%s\"\n", words_written[language].language, messages[at].date_short, words_written[language].short_text[at]);
+			check("short date", differs == 0);
+			differs = strcmp(messages[at].date_long, words_written[language].long_text[at]);
+			if (differs != 0)
+				printf("  %s: long \"%s\", not \"%s\"\n", words_written[language].language, messages[at].date_long, words_written[language].long_text[at]);
+			check("long date", differs == 0);
+		}
+	}
+	words_language("en");
+}
+
+/* What failed with a server, in English as the thread says it and in Japanese. */
+static void
+words_test_failed(void)
+{
+	struct ml_result result;
+	char words[512];
+	size_t at;
+	int differs;
+
+	/* In English, the sentence the thread would write. */
+	words_language("en");
+	memset(&result, 0, sizeof(result));
+	(void)snprintf(result.host, sizeof(result.host), "mail.example.jp");
+	result.what = ML_FAILED_SIGN_IN;
+	result.error = ECONNREFUSED;
+	ml_failed_words(&result, words, sizeof(words));
+	differs = strcmp(words, "Cannot sign in to mail.example.jp: the server refused the connection.");
+	check("failed in English", differs == 0);
+
+	/* In Japanese, each thing that fails and each reason. */
+	words_language("ja");
+	for (at = 0; at < sizeof(words_failures) / sizeof(words_failures[0]); at++) {
+		result.what = words_failures[at].what;
+		result.error = words_failures[at].error;
+		(void)snprintf(result.said, sizeof(result.said), "%s", words_failures[at].said);
+		(void)snprintf(result.text, sizeof(result.text), "The words of the thread.");
+		ml_failed_words(&result, words, sizeof(words));
+		differs = strcmp(words, words_failures[at].words);
+		if (differs != 0)
+			printf("  failure %zu: \"%s\"\n", at, words);
+		check("failed in Japanese", differs == 0);
+	}
 	words_language("en");
 }
 
