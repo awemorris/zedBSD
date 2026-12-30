@@ -21,6 +21,7 @@
 #include "userland/desktop/calendarsync/google.h"
 
 #include "userland/desktop/calendar/account-read.h"
+#include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/calendar/core/item.h"
 #include "userland/desktop/calendar/core/record.h"
@@ -111,6 +112,7 @@
 /* One account's worker, as the daemon would give it to the code. */
 struct ol_worker {
 	struct ol_db *db;
+	struct ol_queue *queue;
 	struct ol_session *session;
 	struct ol_http *http;
 	struct ol_cancel *cancel;
@@ -172,6 +174,9 @@ static void test_list(void);
 static void test_events(void);
 static void test_resume(void);
 static void test_changes(void);
+static unsigned waiting_how(void *context, const struct ol_change *change);
+static void series_edit(struct ol_worker *worker, const char *title);
+static void test_waiting(void);
 static void test_order(void);
 static void test_expired(void);
 static void test_answers(void);
@@ -225,6 +230,7 @@ main(
 	test_events();
 	test_resume();
 	test_changes();
+	test_waiting();
 	test_order();
 	test_expired();
 	test_answers();
@@ -246,6 +252,13 @@ ol_worker_db(
 	struct ol_worker *worker)
 {
 	return worker->db;
+}
+
+struct ol_queue *
+ol_worker_queue(
+	struct ol_worker *worker)
+{
+	return worker->queue;
 }
 
 struct ol_session *
@@ -499,6 +512,7 @@ worker_open(
 	const char *name)
 {
 	struct ol_session_options options;
+	struct ol_queue_ops operations;
 	char path[600];
 	unsigned damaged;
 
@@ -510,6 +524,9 @@ worker_open(
 	(void)snprintf(path, sizeof(path), "%s/data.db", worker->home);
 	damaged = 0U;
 	CHECK(ol_db_open(path, OL_DB_WRITE, &worker->db, &damaged) == 0);
+	memset(&operations, 0, sizeof(operations));
+	operations.how = waiting_how;
+	CHECK(ol_queue_open(worker->db, worker->home, 0U, &operations, NULL, &worker->queue) == 0);
 	CHECK(ol_cancel_new(&worker->cancel) == 0);
 	CHECK(ol_http_open(ca_path, &worker->http) == 0);
 	memset(&options, 0, sizeof(options));
@@ -527,6 +544,7 @@ worker_close(
 	ol_session_close(worker->session);
 	ol_http_close(worker->http);
 	ol_cancel_free(worker->cancel);
+	ol_queue_close(worker->queue);
 	ol_db_close(worker->db);
 }
 
@@ -1125,6 +1143,91 @@ test_changes(void)
 		ce_item_free(item);
 		worker_close(&worker);
 	}
+}
+
+/* Tells the queue that sending again is harmless; nothing is sent. */
+static unsigned
+waiting_how(
+	void *context,
+	const struct ol_change *change)
+{
+	(void)context;
+	(void)change;
+	return OL_HOW_REPEAT;
+}
+
+/* Puts a new title of the weekly series into the queue, refused as a conflict. */
+static void
+series_edit(
+	struct ol_worker *worker,
+	const char *title)
+{
+	struct ol_change change;
+	char stream[CE_STREAM_ROOM];
+	char object[OL_DB_KEY_MAX + 1U];
+	char patch[256];
+	uint64_t seq;
+
+	(void)ce_stream_of(MAIN_ID, stream);
+	CHECK(ol_key(object, sizeof(object), stream, "w1") == 0);
+	(void)snprintf(patch, sizeof(patch), "{\"v\":1,\"set\":{\"title\":\"%s\"},\"was\":{\"title\":\"Delta\"},\"tell\":0}", title);
+	memset(&change, 0, sizeof(change));
+	(void)snprintf(change.uuid, sizeof(change.uuid), "%s", "11111111-2222-4333-8444-555555555555");
+	change.object = strdup(object);
+	change.op = CE_OP_CHANGE;
+	CHECK(ol_json_parse(patch, strlen(patch), &change.patch) == 0);
+	CHECK(ol_queue_add(worker->queue, &change, &seq) == 0);
+	ol_change_clear(&change);
+	CHECK(ol_queue_hold(worker->queue, "conflict") == 0);
+}
+
+/*
+ * A series removed while a change waits for it: its removed turn stays, so
+ * that the series made anew leaves it out, and its changed turn goes, also
+ * when the service calls that one cancelled now.
+ */
+static void
+test_waiting(void)
+{
+	struct ol_worker worker;
+	struct ol_card card;
+	struct ca_reader *reader;
+	struct ca_view *view;
+	struct ce_item *item;
+	const struct ce_group *mine;
+
+	printf("== test_waiting\n");
+	load(MAIN_CALENDAR "," HOLIDAY_CALENDAR, BASE_MAIN, E_HOLIDAY, "");
+	worker_open(&worker, "waiting");
+	sync_all(&worker);
+	series_edit(&worker, "Delta mine");
+	change("{\"op\":\"event_remove\",\"calendar\":\"" MAIN_ID "\",\"id\":\"w1\"}");
+	change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":" E_CANCELLED("w1_20270118T150000Z", "2027-01-18") "}");
+	change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":" E_CANCELLED("w1_20270125T150000Z", "2027-01-25") "}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	CHECK(item_read(&worker, MAIN_ID, "w1_20270118T150000Z") == NULL);
+	item = item_read(&worker, MAIN_ID, "w1_20270125T150000Z");
+	CHECK(item != NULL && item->kind == CE_ITEM_GONE && strcmp(item->event->original, "20270125T100000") == 0);
+	ce_item_free(item);
+
+	/* Calendar offers the series as the user meant it, without the removed turn. */
+	memset(&card, 0, sizeof(card));
+	(void)snprintf(card.id, sizeof(card.id), "%s", ID_G);
+	card.service = KL_ONLINE_SERVICE_GOOGLE;
+	reader = NULL;
+	view = NULL;
+	CHECK(ca_reader_open(worker.home, &card, &reader) == 0);
+	CHECK(ca_reader_read(reader, &view) == 0);
+	CHECK(view != NULL && view->refused_count == 1U && view->refused[0].gone == 1);
+	mine = NULL;
+	if (view != NULL && view->refused_count == 1U)
+		mine = view->refused[0].mine;
+	CHECK(mine != NULL && strcmp(mine->master->title, "Delta mine") == 0);
+	CHECK(mine != NULL && mine->change_count == 0U);
+	CHECK(mine != NULL && mine->gone_count == 1U && strcmp(mine->gone[0], "20270125T100000") == 0);
+	ca_view_free(view);
+	ca_reader_close(reader);
+	worker_close(&worker);
 }
 
 /* A turn told on an earlier page than its master, and one told later, with the master in the table. */

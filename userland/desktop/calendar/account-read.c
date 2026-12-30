@@ -69,6 +69,8 @@ struct reader_build {
 	size_t *rooms;				/* of each calendar's events */
 	struct reader_change *changes;		/* sorted */
 	const struct ol_change **lay;		/* one key's changes, in queue order */
+	const struct reader_item *turns;	/* of the series being added, when its master is not there */
+	size_t turn_count;
 	size_t refused_room;
 };
 
@@ -814,14 +816,22 @@ reader_group(
 	size_t at;
 	int error;
 
-	/* Without its master a series waits for the next page. */
+	/* Finds the master. */
 	head = NULL;
 	for (at = 0; at < count && head == NULL; at++) {
 		if (run[at].item->kind == CE_ITEM_ONE || run[at].item->kind == CE_ITEM_SERIES)
 			head = run[at].item;
 	}
-	if (head == NULL)
-		return 0;
+
+	/* Without it a series waits for the next page, or the service removed it and changes wait. */
+	if (head == NULL) {
+		build->turns = run;
+		build->turn_count = count;
+		error = reader_event(build, calendar, run[0].group, NULL, NULL);
+		build->turns = NULL;
+		build->turn_count = 0U;
+		return error;
+	}
 
 	items = calloc(count, sizeof(*items));
 	if (items == NULL)
@@ -1205,10 +1215,12 @@ reader_gone(
 	struct ce_group **last,
 	int *gone)
 {
-	const struct ce_item *given;
+	const struct ce_item **items;
 	struct ce_item *item;
 	void *value;
 	size_t length;
+	size_t count;
+	size_t at;
 	int removed;
 	int made;
 	int error;
@@ -1242,8 +1254,21 @@ reader_gone(
 		return ENOMEM;
 	if (error != 0)
 		return 0;
-	given = item;
-	error = ce_items_group(&given, 1U, last);
+
+	/* The turns removed from it are items of their own; a changed one comes back as the series has it. */
+	items = calloc(build->turn_count + 1U, sizeof(*items));
+	if (items == NULL) {
+		ce_item_free(item);
+		return ENOMEM;
+	}
+	items[0] = item;
+	count = 1U;
+	for (at = 0U; at < build->turn_count; at++) {
+		if (build->turns[at].item->kind == CE_ITEM_GONE)
+			items[count++] = build->turns[at].item;
+	}
+	error = ce_items_group(items, count, last);
+	free(items);
 	ce_item_free(item);
 	if (error == ENOMEM)
 		return ENOMEM;
