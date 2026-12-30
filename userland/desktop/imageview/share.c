@@ -567,6 +567,7 @@ share_copy(
 	int in;
 	int out;
 	int regular;
+	int synced;
 	int closed;
 	int error;
 
@@ -588,8 +589,17 @@ share_copy(
 		return error;
 	}
 
-	/* The bytes, then both files closed (a failed close of the copy loses its last bytes). */
+	/* The bytes. */
 	error = share_copy_bytes(in, out);
+
+	/* On the disk before the source may be removed, so that a loss of power leaves no empty copy. */
+	if (error == 0) {
+		synced = fsync(out);
+		if (synced != 0)
+			error = errno;
+	}
+
+	/* Both files closed (a failed close of the copy loses its last bytes). */
 	close(in);
 	closed = close(out);
 	if (closed != 0 && error == 0)
