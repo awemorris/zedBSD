@@ -8834,6 +8834,10 @@ computed_list_type(
 	if (style->list_style == CSS_LIST_STRING)
 		return computed_write_url_quoted(style->list_style_text, out);
 
+	/* The name of a counter style this engine has not, as written. */
+	if (style->list_style == CSS_LIST_NAMED)
+		return vm_string_append_units(style->list_style_text, out);
+
 	/* A keyword of its own. */
 	if (style->list_style < CSS_LIST_NUMBERED)
 		return computed_name(computed_list_styles, 7, style->list_style, out);
