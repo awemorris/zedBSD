@@ -12231,9 +12231,12 @@ page_paint_patch_walk(
 	seen[0] = NULL;
 	box = tree->root;
 	while (box != NULL) {
-		/* A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see. */
+		/*
+		 * A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see.
+		 * An inline box cut around blocks with a part after them is not counted: that part, past the box, has boxes of the child too.
+		 */
 		node = box->node;
-		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL &&
+		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL && box->split_tail == NULL &&
 		    node->parent == box->parent->node && (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
 			left[depth]--;
 			seen[depth] = node;
