@@ -2221,6 +2221,8 @@ Up and Down act on a sheet's parent; a dialog with a parent stays where it is. C
 
 A window in a half remembers where it was and how large before its first half: Shift+Alt+Up twice, or dragging its title, gives that back. From one half Super with the other arrow goes straight to the other; the same arrow again goes on to the display beside, to its far half, when there is one. A window whose smallest size is wider than half the screen reaches past the middle, one with a largest size keeps to the outer edge, and a window of a fixed size or larger than the whole work area stays where it is. Arranging, resizing by the frame or carrying a window to another display ends the half; full screen and back keeps it, and a change of the screen's size places it in the new half.
 
+Dragging a window by its title to the left or right side of the screen (within 8 pixels, below the bar) shows a pale frame where it would go, and letting go there puts it in that half; Shift+Alt+Up twice brings back the place and size from before the drag. Only the outer sides count: where another display continues, the window goes over to it. The bar still maximizes, and a window that can be in no half is simply put down.
+
 ## Screenshots
 
 **Shift+Super+S** takes a picture of the whole screen. The compositor does it

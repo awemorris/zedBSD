@@ -17,5 +17,5 @@ desktop=$root/userland/desktop
 	-I"$root" -I"$desktop/wayland" \
 	-o "$out/wayland-half-host-test" \
 	"$root/tests/wayland-half-host-test.c" \
-	"$desktop/wayland/half.c" "$desktop/wayland/arrange.c"
+	"$desktop/wayland/half.c" "$desktop/wayland/arrange.c" "$desktop/wayland/plane.c"
 timeout 60 "$out/wayland-half-host-test"
