@@ -14,7 +14,15 @@
  *
  * The bands are coded by the caller's thread and, when there are more bands
  * than one, by threads made at the open that live until the close, at most one
- * fewer than the bands.
+ * fewer than the bands.  A picture expected to leave the threads little to take
+ * from the caller (by what the picture before wrote in each band) is coded by
+ * the caller alone, one band after the other, as waking them would cost more
+ * than they save; its bytes are the same.
+ *
+ * A picture may first be loaded (h264enc_bands_load), which tells how much of
+ * it changed before anything of it is coded, and then coded
+ * (h264enc_bands_encode, loaded).  Or it is coded at once, each macroblock
+ * loaded as it is coded.
  */
 
 #ifndef LIBMEDIA_H264ENC_BAND_H
@@ -34,12 +42,21 @@
 int h264enc_bands_open(struct h264sw_enc *enc, const struct media_encoder_config *config);
 
 /*
+ * Takes picture into the planes kept of it and sets each macroblock's
+ * enc->mb_state and each band's count of those that changed.  picture is only
+ * read, and not after the return.
+ */
+void h264enc_bands_load(struct h264sw_enc *enc, const struct media_encoder_picture *picture);
+
+/*
  * Codes picture into enc->au_buf and au_len: the slices of the bands in
  * order, of an IDR picture when is_idr, with the quantizer and the numbers in
- * enc.  picture is only read, and not after the return.  Returns 0, or ENOBUFS
- * when the slice of a band does not fit its buffers.
+ * enc.  loaded says h264enc_bands_load took the picture already, and then
+ * picture is not read.  Each band counts the macroblocks it wrote.  picture is
+ * only read, and not after the return.  Returns 0, or ENOBUFS when the slice of
+ * a band does not fit its buffers.
  */
-int h264enc_bands_encode(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr);
+int h264enc_bands_encode(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr, int loaded);
 
 /* Ends the threads, and frees the buffers of the bands and of the access unit. */
 void h264enc_bands_close(struct h264sw_enc *enc);

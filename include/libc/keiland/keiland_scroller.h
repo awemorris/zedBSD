@@ -26,14 +26,16 @@ extern "C" {
  * moves it with the finger; past a bound the content resists (rubber
  * band).  A press while it glides catches it (stops it, and the press should
  * not activate what is under it); a throw within 400 ms of a catch, the same
- * way within 30 degrees, adds the caught speed.  The position is a pure
- * function of the time while it glides, so frames may come unevenly.
+ * way within 30 degrees, adds the caught speed (a finger on the screen adds
+ * of a slow one only a part).  The position is a pure function of the time
+ * while it glides, so frames may come unevenly.
  *
- * A finger on the screen (kl_scroller_press, _drag, _release): let go fast
- * enough, it glides on and slows down by dv/dt = -v/tau - mu sign(v) (tau
- * 0.45 s, mu 300 px/s^2), which stops at a finite time; past a bound it
- * springs back (critically damped, 16/s).  The rubber band's stiffness is
- * 0.55.
+ * A finger on the screen (kl_scroller_press, _drag, _release): let go at
+ * KL_SCROLLER_FLING_MIN or faster (at most 20000 px/s), it glides on, losing
+ * 0.002 of its speed each millisecond, worked out in steps of 1/60 s, and
+ * ends when the speed is 10 px/s.  Past a bound it springs back
+ * (d0 + (v0 + 10 d0) t) e^(-10 t) of the distance that shows.  The rubber
+ * band's stiffness is 0.55.
  *
  * A touch pad's two fingers (kl_scroller_axis, _axis_stop; KL_VERSION 140)
  * have a throw of their own, as macOS's: the content goes on with a momentum
@@ -48,8 +50,8 @@ extern "C" {
  */
 struct kl_scroller;
 
-/* The slowest fling (px/s): a release slower than this only settles. */
-#define KL_SCROLLER_FLING_MIN	300.0
+/* The slowest fling (logical px/s): a release slower than this only settles (300 before KL_VERSION 141). */
+#define KL_SCROLLER_FLING_MIN	100.0
 
 /* The slowest throw of a touch pad's fingers (logical px/s, KL_VERSION 140). */
 #define KL_SCROLLER_PAD_FLING_MIN	14.0

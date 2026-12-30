@@ -53,10 +53,17 @@ void *wasm_test_realloc(void *pointer, size_t size);
 #define calloc(n, sz) wasm_test_calloc((n), (sz))
 #define realloc(p, sz) wasm_test_realloc((p), (sz))
 WRAP
+cat >"$out/retarget.h" <<'RETARGET'
+extern int wasm_test_retarget;
+#define COMPILE_RETARGET wasm_test_retarget
+RETARGET
 wasm_objects=
-for source in module reader instruction validate compile; do
+for source in module reader instruction validate compile table; do
+	extra=
+	# The test turns the writing of results into locals off and on.
+	[ "$source" = compile ] && extra="-include $out/retarget.h"
 	# shellcheck disable=SC2086
-	"$cc" $cflags $includes -include "$out/alloc-wrap.h" -c "$directory/wasm/$source.c" -o "$out/$source.o" || {
+	"$cc" $cflags $includes -include "$out/alloc-wrap.h" $extra -c "$directory/wasm/$source.c" -o "$out/$source.o" || {
 		echo "$name: FAIL (build $source.c)"
 		exit 1
 	}
