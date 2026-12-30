@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds and runs tests/music-tags-host-test.c: Music's reading of MP3 tags
-# (tags.c, tags-id3.c) and its collection (library.c), under ASan and UBSan,
-# on files that ffmpeg tags and on tags the test builds.
+# Builds and runs tests/music-tags-host-test.c: Music's reading of MP3 and
+# FLAC tags (tags.c, tags-id3.c, tags-flac.c) and its collection (library.c),
+# under ASan and UBSan, on files that ffmpeg tags and on tags the test builds.
 #
 #   sh tests/music-tags-host-test.sh [OUTDIR]
 #
@@ -37,12 +37,23 @@ tagged v24.mp3 4 cover.jpg
 ffmpeg -v error -y -f lavfi -i "$tone" -c:a libmp3lame -b:a 128k -map_metadata -1 -id3v2_version 0 -write_id3v1 0 \
     "$work/plain.mp3" || exit 2
 
+# flactagged NAME COVER
+flactagged() {
+	ffmpeg -v error -y -f lavfi -i "$tone" -i "$work/$2" -map 0:a -map 1:v -c:a flac -c:v copy -disposition:v attached_pic \
+	    -metadata TITLE="日本語の題 é 𠮷" -metadata ARTIST="歌手 é" -metadata ALBUMARTIST="Ensemble" \
+	    -metadata ALBUM="アルバム" -metadata TRACKNUMBER="3/12" -metadata:s:v comment="Cover (front)" "$work/$1" || exit 2
+}
+
+flactagged tagged.flac cover.png
+flactagged jpeg.flac cover.jpg
+ffmpeg -v error -y -f lavfi -i "$tone" -c:a flac -map_metadata -1 "$work/plain.flac" || exit 2
+
 cd "$ROOT" || exit 2
 U=userland/desktop
 timeout 300 "$CC" -std=gnu17 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation \
 	-fsanitize=address,undefined -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	-I"$OUT/inc" -I. -I$U/music -I$U/libmedia \
-	tests/$name.c $U/music/library.c $U/music/tags.c $U/music/tags-id3.c \
+	tests/$name.c $U/music/library.c $U/music/tags.c $U/music/tags-id3.c $U/music/tags-flac.c \
 	$U/mediafile/*.c $U/libmedia/mp3/mp3-header.c $U/libmedia/flac/flac-header.c $U/libmedia/media-os-posix.c -lpthread -lm -o "$OUT/$name" || { echo "$name: FAIL (build)"; exit 2; }
 
 timeout 600 "$OUT/$name" "$work"
