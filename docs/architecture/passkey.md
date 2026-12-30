@@ -29,7 +29,7 @@ these registrations; it does not add its own screen for registering one.
 | Choose what a key asks: PIN and touch, touch only, or neither to unlock | Settings → Security Keys → **Sign in with a security key** |
 | Turn the password, the PIN and the security key on or off for the login and lock screens | Settings → Users → **Sign-in Methods** |
 | Log in or unlock with the PIN or a key | The login screen and the lock screen |
-| Run a command as another user with a key instead of the password | [`sudo --passkey`](../../userland/base/sudo/sudo.1) in a terminal |
+| Run a command as another user with the PIN or a key instead of the password | [`sudo --passkey`](../../userland/base/sudo/sudo.1) in a terminal |
 | Register or sign in at a web site with a key | The Browser App; the compositor shows the dialog |
 | Look at a key, set its PIN, list or delete the credentials it keeps | [`fidoctl`](../../userland/base/fidoctl/fidoctl.1) in a terminal |
 
@@ -48,7 +48,7 @@ these registrations; it does not add its own screen for registering one.
 | The login screen and the lock screen are different requests (`login` and `unlock`), and `sessiond` chooses which. An unlock is always of the session's own user. On an NFC reader, being there is the touch: a card already lying on the reader can answer a login with nobody doing anything (`sudo`'s request, `auth-fido2 NAME sudo`, takes only a card that arrives after the reader was empty). With that said, a login always asks for a touch; an unlock may go without one only if the account chose so, and the compositor sends `UNLOCK` only after the lock screen's swipe (`sessiond` does not see pointer or touch input). | The compositor of a session runs as its user, so it must not be able to name another account. |
 | The login and lock screens always accept the password or a security key: the methods cannot be only the PIN. | The methods can never shut an account out of the screens. |
 | Changing the PIN, the registered keys, how a key signs in or the sign-in methods asks for the account's password. A key reset asks for it too; setting or changing only the key's own PIN does not. | A reset erases the key and this machine's records of it. The key's PIN is checked by the key itself. |
-| The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. `sudo --passkey` uses a key only when the methods have the security key, and takes the password whenever the key does not sign in. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
+| The account's sign-in methods never turn the password off outside the login and lock screens: the console login, `su`, `sudo`, `passwd` and SSH take it whatever the methods are. `sudo --passkey` uses the PIN or a key only when the methods have it, and takes the password whenever neither signs in. | The PIN and the key are conveniences for the person at the machine, and the password is the way back in when they are lost. |
 | An application never gets a key's PIN. The compositor shows its own dialog. | A program cannot cover that dialog or type into it. |
 | The relying party of account sign-in is `zedbsd.login`. | It cannot collide with a web site's. |
 
@@ -65,9 +65,9 @@ First decide what the program wants to prove, and to whom.
 | Be a new base program that speaks CTAP to a key for some other purpose | The source files of [`libpasskey`](#libpasskey) | Its own CTAP code |
 
 The console login, `su`, `sudo` and SSH are checks of the first row too.
-`sudo` asks `passkey` for a security key of the account when it is given
-`--passkey` ([Security](security.md#sudo)). Otherwise, and the other programs
-always, they check the password against `/etc/shadow` themselves (SSH also has
+`sudo` asks `passkey` for the PIN or a security key of the account when it is
+given `--passkey` ([Security](security.md#sudo)). Otherwise, and the other
+programs always, they check the password against `/etc/shadow` themselves (SSH also has
 its own public keys), and take no PIN and no security key of the account. That
 is what these programs do now, not a limit of `passkey`.
 
@@ -186,8 +186,8 @@ login and lock screens        Settings                    application, web page
 `fidoctl` opens the same nodes itself. Besides `sessiond`, the Remote Desktop
 server (`rdpd`) and the setup of an RDP user in `sessiond` check a password
 with `passkey`, so the account's sign-in methods apply to them too.
-`sudo --passkey` also runs `passkey`, with `enrolled` and then
-`auth-fido2 NAME sudo`, for the account that ran it.
+`sudo --passkey` also runs `passkey`, with `enrolled` and then `auth` with
+the PIN or `auth-fido2 NAME sudo`, for the account that ran it.
 
 | Program | Runs as | Opens | Trusts |
 | --- | --- | --- | --- |
@@ -197,7 +197,7 @@ with `passkey`, so the account's sign-in methods apply to them too.
 | [`passkey-fido2`](../../userland/base/passkey-fido2/passkey-fido2.8) | root | `/etc/passkey`, the key and card nodes | Not the helper's bytes until they are checked against the record |
 | Device helper | `_passkey` (user ID 79) | Nothing by name; it is given the nodes and two pipes | Nothing from the device |
 | [`fidoctl`](../../userland/base/fidoctl/fidoctl.1) | The invoking user | The key nodes that user may open | |
-| [`sudo --passkey`](../../userland/base/sudo/sudo.1) | root (set-user-ID) | The controlling terminal, for the key's PIN | `passkey`'s answer about its own caller's account |
+| [`sudo --passkey`](../../userland/base/sudo/sudo.1) | root (set-user-ID) | The controlling terminal, for the account's and the key's PIN | `passkey`'s answer about its own caller's account |
 | `account-admin` | root (set-user-ID) | `/etc/passkey`, to give a new account the PIN typed in Settings and to remove an account's lines | |
 
 ## libpasskey
@@ -371,10 +371,10 @@ account that Settings adds and the removal of an account's lines. The format is 
   default configurations of x86_64, the Raspberry Pi 4 and 5 and the VisionFive 2
   name it.
 - The console login, `su`, `passwd` and SSH take no PIN and no security key of
-  an account now. `sudo` takes a security key only with `--passkey`, and never
-  the account's PIN.
-- `sudo --passkey` over SSH asks the keys of the machine it runs on, not a key
-  at the side of the person who logged in.
+  an account now. `sudo` takes the PIN or a security key only with
+  `--passkey`.
+- `sudo --passkey` over SSH asks the PIN and the keys of the machine it runs on,
+  not a key at the side of the person who logged in.
 - SSH with a key held on a security key, and unlocking an encrypted home with a
   key (PRF), do not exist now.
 - The application dialog does not use NFC readers. It is not offered on the login

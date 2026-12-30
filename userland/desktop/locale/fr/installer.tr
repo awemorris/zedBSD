@@ -169,77 +169,77 @@ msg	Stale file handle	Référence périmée (le disque a changé)
 msg	Operation not supported	Opération non prise en charge
 # userland/desktop/locale/installer.keys:93
 msg	File exists	Le fichier existe déjà
-# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1197
+# userland/desktop/installer/flow.c:164, userland/desktop/installer/flow.c:179, userland/desktop/installer/flow.c:1202
 msg	The installer's helper did not answer.	L'assistant d'installation n'a pas répondu.
-# userland/desktop/installer/flow.c:191
+# userland/desktop/installer/flow.c:195
 msg	The installer's helper ended.	L'assistant d'installation s'est terminé.
-# userland/desktop/installer/flow.c:216, userland/desktop/installer/flow.c:241, userland/desktop/installer/screens.c:852
+# userland/desktop/installer/flow.c:220, userland/desktop/installer/flow.c:245, userland/desktop/installer/screens.c:852
 msg	Looking at the disks...	Analyse des disques...
-# userland/desktop/installer/flow.c:218
+# userland/desktop/installer/flow.c:222
 msg	The disks could not be read.	Impossible de lire les disques.
-# userland/desktop/installer/flow.c:220
+# userland/desktop/installer/flow.c:224
 msg	The installer works only on a computer started with UEFI.	L'installateur ne fonctionne que sur un ordinateur démarré en UEFI.
-# userland/desktop/installer/flow.c:224, userland/desktop/installer/screens.c:911
+# userland/desktop/installer/flow.c:228, userland/desktop/installer/screens.c:911
 msg	Looking for the releases...	Recherche des versions...
-# userland/desktop/installer/flow.c:226
-msg	The releases could not be read.	Impossible de lire les versions.
-# userland/desktop/installer/flow.c:228
-msg	No release can be installed.	Aucune version ne peut être installée.
 # userland/desktop/installer/flow.c:230
-msg	Choose a release.	Choisissez une version.
+msg	The releases could not be read.	Impossible de lire les versions.
 # userland/desktop/installer/flow.c:232
-msg	Downloading the system...	Téléchargement du système...
+msg	No release can be installed.	Aucune version ne peut être installée.
+# userland/desktop/installer/flow.c:234
+msg	Choose a release.	Choisissez une version.
 # userland/desktop/installer/flow.c:236
+msg	Downloading the system...	Téléchargement du système...
+# userland/desktop/installer/flow.c:240
 msg	Choose a disk.	Choisissez un disque.
-# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:522
+# userland/desktop/installer/flow.c:249, userland/desktop/installer/flow.c:526
 msg	The disk is gone.	Le disque a disparu.
-# userland/desktop/installer/flow.c:247
+# userland/desktop/installer/flow.c:251
 msg	Choose how to use the disk.	Choisissez comment utiliser le disque.
-# userland/desktop/installer/flow.c:266
+# userland/desktop/installer/flow.c:270
 msg	The system's partition is too small for what is chosen.	La partition système est trop petite pour les éléments sélectionnés.
-# userland/desktop/installer/flow.c:269
+# userland/desktop/installer/flow.c:273
 msg	Agree to the firmware's licences, or leave the firmware out.	Acceptez les licences du micrologiciel ou excluez-le.
-# userland/desktop/installer/flow.c:278
+# userland/desktop/installer/flow.c:282
 msg	Agree that everything on the disk is erased.	Acceptez que tout sur le disque soit effacé.
-# userland/desktop/installer/flow.c:287
-msg	Agree that the partitions listed are deleted.	Acceptez la suppression des partitions indiquées.
 # userland/desktop/installer/flow.c:291
+msg	Agree that the partitions listed are deleted.	Acceptez la suppression des partitions indiquées.
+# userland/desktop/installer/flow.c:295
 msg	Waiting for the installer's helper...	En attente de l'assistant d'installation...
-# userland/desktop/installer/flow.c:539
+# userland/desktop/installer/flow.c:543
 msg	The disk's partition table has no room for three more partitions. Delete a partition.	La table de partitions n'a pas de place pour trois partitions de plus. Supprimez une partition.
-# userland/desktop/installer/flow.c:546
+# userland/desktop/installer/flow.c:550
 msg	Choose a free space.	Choisissez un espace libre.
-# userland/desktop/installer/flow.c:553
+# userland/desktop/installer/flow.c:557
 msg	Enter a size, such as 100 GiB.	Saisissez une taille, par exemple 100 GiB.
-# userland/desktop/installer/flow.c:560
+# userland/desktop/installer/flow.c:564
 msg	The size does not fit in the free space chosen.	La taille dépasse l'espace libre choisi.
-# userland/desktop/installer/flow.c:568
+# userland/desktop/installer/flow.c:572
 msg	At least {1} is needed. Choose a larger size, or delete a partition.	Il faut au moins {1}. Choisissez une taille plus grande ou supprimez une partition.
-# userland/desktop/installer/flow.c:906
+# userland/desktop/installer/flow.c:911
 msg	The computer could not be restarted.	L'ordinateur n'a pas pu être redémarré.
-# userland/desktop/installer/flow.c:938
+# userland/desktop/installer/flow.c:943
 msg	The user name starts with a small letter; then small letters, digits, - and _.	Le nom d'utilisateur commence par une minuscule, suivie de minuscules, chiffres, - et _.
-# userland/desktop/installer/flow.c:945
+# userland/desktop/installer/flow.c:950
 msg	That user name is the system's own.	Ce nom d'utilisateur est réservé au système.
-# userland/desktop/installer/flow.c:952
+# userland/desktop/installer/flow.c:957
 msg	The full name cannot hold a colon or control characters.	Le nom complet ne peut pas contenir de deux-points ni de caractères de contrôle.
-# userland/desktop/installer/flow.c:959
+# userland/desktop/installer/flow.c:964
 msg	Type a password for the user.	Saisissez un mot de passe pour l'utilisateur.
-# userland/desktop/installer/flow.c:966
+# userland/desktop/installer/flow.c:971
 msg	The user's two passwords differ.	Les deux mots de passe de l'utilisateur diffèrent.
-# userland/desktop/installer/flow.c:973
-msg	Type a password for root.	Saisissez un mot de passe pour root.
-# userland/desktop/installer/flow.c:980
-msg	Root's two passwords differ.	Les deux mots de passe de root diffèrent.
-# userland/desktop/installer/flow.c:987
+# userland/desktop/installer/flow.c:978
+msg	The PIN is four to six digits.	Le PIN comporte de quatre à six chiffres.
+# userland/desktop/installer/flow.c:985
+msg	The two PINs differ.	Les deux PIN diffèrent.
+# userland/desktop/installer/flow.c:992
 msg	The computer's name takes small letters, digits and -, up to 63.	Le nom de l'ordinateur accepte minuscules, chiffres et -, jusqu'à 63 caractères.
-# userland/desktop/installer/flow.c:1011, userland/desktop/installer/flow.c:1035, userland/desktop/installer/flow.c:1121
+# userland/desktop/installer/flow.c:1016, userland/desktop/installer/flow.c:1040, userland/desktop/installer/flow.c:1126
 msg	The installer's helper could not be started.	L'assistant d'installation n'a pas pu démarrer.
-# userland/desktop/installer/flow.c:1210
+# userland/desktop/installer/flow.c:1215
 msg	The downloaded system's list of what it holds cannot be read.	La liste du contenu du système téléchargé est illisible.
-# userland/desktop/installer/flow.c:1754, userland/desktop/installer/screens.c:2101
+# userland/desktop/installer/flow.c:1779, userland/desktop/installer/screens.c:2101
 msg	Deleted:	Supprimée :
-# userland/desktop/installer/flow.c:1759
+# userland/desktop/installer/flow.c:1784
 msg	Three partitions were made in the free space.	Trois partitions ont été créées dans l'espace libre.
 # userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:790
 msg	Installer	Installateur
@@ -420,11 +420,11 @@ msg	Password again	Confirmer le mot de passe
 # userland/desktop/installer/screens.c:1860, userland/desktop/installer/screens.c:1862
 msg	The same again	Le même à nouveau
 # userland/desktop/installer/screens.c:1861
-msg	Root's password	Mot de passe de root
+msg	PIN	PIN
 # userland/desktop/installer/screens.c:1861
-msg	The administrator's password	Mot de passe de l'administrateur
+msg	Four to six digits	Quatre à six chiffres
 # userland/desktop/installer/screens.c:1862
-msg	Root's password again	Confirmer le mot de passe root
+msg	PIN again	PIN (confirmation)
 # userland/desktop/installer/screens.c:1863, userland/desktop/installer/screens.c:2020
 msg	Computer's name	Nom de l'ordinateur
 # userland/desktop/installer/screens.c:1866
@@ -492,7 +492,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2350
 msg	Start the installed system	Démarrer le système installé
 # userland/desktop/installer/screens.c:2353
-msg	Log in as {1} with the password you chose.	Connectez-vous en tant que {1} avec le mot de passe choisi.
+msg	Log in as {1} with the PIN or the password you chose.	Connectez-vous en tant que {1} avec le PIN ou le mot de passe choisi.
 # userland/desktop/installer/screens.c:2357
 msg	Remove the drive this system started from	Retirez le support sur lequel ce système a démarré
 # userland/desktop/installer/screens.c:2358
@@ -522,7 +522,7 @@ msg	What to install	Éléments à installer
 # userland/desktop/installer/screens.c:2409
 msg	The base system, the desktop, the firmware and packages	Système de base, bureau, micrologiciel et paquets
 # userland/desktop/installer/screens.c:2413
-msg	The user, the passwords and the computer's name	L'utilisateur, les mots de passe et le nom de l'ordinateur
+msg	The user, the password, the PIN and the computer's name	L'utilisateur, le mot de passe, le PIN et le nom de l'ordinateur
 # userland/desktop/installer/screens.c:2416
 msg	Confirm	Confirmer
 # userland/desktop/installer/screens.c:2417

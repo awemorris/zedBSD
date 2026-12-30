@@ -17,7 +17,7 @@
 # The revision is a full commit SHA of the repository.  While it is empty
 # no package consults the mirror and each one fetches from its upstream
 # alone, as before the repository existed.
-override ZEDBSD_FIRMWARE_REPOSITORY_REVISION := a974cbd3295b7832aa70ccbd5245f9d3b8e52c83
+override ZEDBSD_FIRMWARE_REPOSITORY_REVISION := 4992fa7943b3661b8cea6d44da853032a766d8da
 override ZEDBSD_FIRMWARE_REPOSITORY_BASE_URL := https://raw.githubusercontent.com/awemorris/zedBSD-firmware
 
 ifneq ($(ZEDBSD_FIRMWARE_REPOSITORY_REVISION),)
