@@ -2536,10 +2536,10 @@ editor_row(
 	int width;
 
 	clicked = kl_button(ui, style, id, rect, "", KL_BUTTON_QUIET);
-	cal_label_draw(style, rect->x + 4, rect->y + 21, label, 13U, 0, style->theme->text_secondary);
-	width = kl_text_width(style->text, label, strlen(label), 13U, 0) + 16;
-	if (width < 72)
-		width = 72;
+	cal_label_draw(style, rect->x + 10, rect->y + 21, label, 13U, 0, style->theme->text_secondary);
+	width = kl_text_width(style->text, label, strlen(label), 13U, 0) + 22;
+	if (width < 78)
+		width = 78;
 	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + width, rect->y + 21, value, 13U, 0, rect->width - width - 20, style->theme->text);
 	if (ui != NULL)
 		(void)kl_text_draw(style->text, style->canvas, rect->x + rect->width - 14, rect->y + 21, "\xe2\x80\xba", strlen("\xe2\x80\xba"), 15U, 0, style->theme->text_secondary);

@@ -57,8 +57,8 @@ static const char *const test_sha_1600_opaque = "17aee5760bd2c2494db4bd79c3f0a97
 static const char *const test_sha_1600_glass = "f07c6a35e00ce77a6a8f3fcaf17bacc9783ddc72c89f2fc25a00e82c13b39064";
 static const char *const test_sha_1019_opaque = "9ff7702a198c600b066e26577a9f499fc619bf54136f99d3a9c7483c9af7ec88";
 static const char *const test_sha_1019_glass = "10435b8ba3f0291381212f66a247810dd70b1ef4b65100e928fa9ee9a47314a6";
-static const char *const test_sha_1019_opaque_editor = "8ab074c3ed4097c4cd00ad40364742644b3a4e2313c8125f825f1fda0632fec4";
-static const char *const test_sha_1019_glass_editor = "3fb08f54b02cd809f8a7f3a3cc6cf8405a8bd6c84c7c1e542198343c9187f453";
+static const char *const test_sha_1019_opaque_editor = "29bee55c066f422d7b737c47dd61e430d7593fb6c52184a0a9a2b22d586e0bab";
+static const char *const test_sha_1019_glass_editor = "5db62c41e464ec3ad71628d694415ab55bd09277ef55e2aaca809568e299831b";
 static const char *const test_sha_759_opaque = "f75319974cd683b40f106fff05798724695b1cb784e54fe72b5792559aa072a8";
 static const char *const test_sha_759_glass = "098e733f423bb184edd244b13200008a8cd75cebc800c2da3fa8bc28ef067eca";
 
