@@ -31,6 +31,7 @@ void kwl_record_toggle(struct kwl_server *server, const char *why);
 void kwl_record_stop(struct kwl_server *server, const char *why);
 int kwl_record_active(void);
 int kwl_record_busy(void);
+int kwl_record_wants_frames(void);
 void kwl_record_draw(struct kwl_server *server, struct kwl_list *command, VkImage source, VkImageLayout layout);
 void kwl_record_frame_done(struct kwl_server *server, unsigned grab, int failed);
 void kwl_record_tick(struct kwl_server *server, uint64_t now);

@@ -697,7 +697,8 @@ session_pointer(
 		rdp_app_session_send_mouse(w->session, flags, x, y);
 		return;
 	}
-	if (event->kind == KL_WINDOW_AXIS) {
+	/* An axis of no distance (a touch pad's fingers resting on it) is no wheel notch. */
+	if (event->kind == KL_WINDOW_AXIS && (event->dx != 0.0 || event->dy != 0.0)) {
 		flags = RDP_PTR_FLAG_WHEEL;
 		if (event->dy > 0.0)
 			flags |= (uint16_t)(120U & 0x01FFU);

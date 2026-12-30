@@ -90,6 +90,7 @@ static void check_loops(void);
 static void check_disconnect(void);
 static void check_errors(void);
 static void check_constant(void);
+static void check_muted_source(void);
 static void check_memory(void);
 static void check_many(void);
 static void check_threads(void);
@@ -145,6 +146,7 @@ main(
 		check_disconnect();
 		check_errors();
 		check_constant();
+		check_muted_source();
 		check_memory();
 		check_many();
 	}
@@ -1065,6 +1067,77 @@ check_constant(
 	(void)webaudio_source_stop(source, 0.0);
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "14: stopped, silent");
+	webaudio_graph_destroy(graph);
+}
+
+/* Row 17: a source on a cycle without a delay is silent but keeps its time. */
+static void
+check_muted_source(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *a;
+	struct webaudio_node *b;
+	struct webaudio_node *ended;
+	float out[2][WEBAUDIO_QUANTUM];
+	int silent;
+	int waiting;
+	uint32_t quantum;
+
+	/* source -> a -> b -> a, and b back into the source's parameter. */
+	graph = graph_new(2);
+	source = node_new(graph, &webaudio_kind_constant);
+	a = gain_new(graph, 1.0f);
+	b = gain_new(graph, 1.0f);
+	source->tag = 7;
+	(void)webaudio_connect(source, 0, a, 0);
+	(void)webaudio_connect(a, 0, b, 0);
+	(void)webaudio_connect(b, 0, a, 0);
+	(void)webaudio_param_connect(b, 0, webaudio_node_param(source, 0));
+	(void)webaudio_connect(b, 0, webaudio_graph_destination(graph), 0);
+	(void)webaudio_source_start(source, 0.0);
+	(void)webaudio_source_stop(source, 0.01);
+
+	/* The stop at frame 480 falls in the fourth quantum. */
+	silent = 1;
+	waiting = 0;
+	for (quantum = 0; quantum < 3; quantum++) {
+		render(graph, out);
+		if (!all_are(out[0], 0.0f) || !all_are(out[1], 0.0f))
+			silent = 0;
+		waiting += webaudio_graph_has_ended(graph);
+	}
+	check(source->muted && silent && waiting == 0, "17: a source on a cycle is silent and sounds until its stop");
+	render(graph, out);
+	waiting = webaudio_graph_has_ended(graph);
+	ended = webaudio_graph_ended(graph);
+	check(waiting == 1 && ended == source && ended->tag == 7 && all_are(out[0], 0.0f), "17: it ends at its stop, and is told of");
+	waiting = webaudio_graph_has_ended(graph);
+	check(waiting == 0 && webaudio_graph_ended(graph) == NULL, "17: once");
+
+	webaudio_graph_destroy(graph);
+
+	/* The same loop with nothing holding it: it goes when the source ends. */
+	graph = graph_new(2);
+	source = node_new(graph, &webaudio_kind_constant);
+	a = gain_new(graph, 1.0f);
+	b = gain_new(graph, 1.0f);
+	(void)webaudio_connect(source, 0, a, 0);
+	(void)webaudio_connect(a, 0, b, 0);
+	(void)webaudio_connect(b, 0, a, 0);
+	(void)webaudio_param_connect(b, 0, webaudio_node_param(source, 0));
+	(void)webaudio_source_start(source, 0.0);
+	(void)webaudio_source_stop(source, 0.01);
+	webaudio_node_release(source);
+	webaudio_node_release(a);
+	webaudio_node_release(b);
+	for (quantum = 0; quantum < 3; quantum++)
+		render(graph, out);
+	check(webaudio_graph_count(graph) == 4, "17: a running source on a loop is kept");
+	render(graph, out);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 1, "17: and the loop goes when it has ended");
 	webaudio_graph_destroy(graph);
 }
 

@@ -64,6 +64,16 @@ int js_typed_buffer_from(struct vm_realm *realm, const unsigned char *bytes, siz
  * an error with the bytes still the caller's.
  */
 int js_typed_buffer_adopt(struct vm_realm *realm, unsigned char *bytes, size_t length, vm_value *result);
+/*
+ * Makes an ArrayBuffer of the realm over bytes that stay their owner's.
+ * done(context) is called once, when the buffer's cell goes, and may run
+ * inside a collection: it takes no heap.  A detach does not call it.  The
+ * heap is not told of the bytes: the owner tells it.  Returns 0 with
+ * *result, or an error, after which done is never called.
+ */
+int js_typed_buffer_lend(struct vm_realm *realm, unsigned char *bytes, size_t length, void (*done)(void *context), void *context, vm_value *result);
+/* A Float32Array over the whole of an ArrayBuffer whose length is a multiple of 4. */
+int js_typed_floats_over(struct vm_realm *realm, vm_value buffer, vm_value *result);
 /* The same bytes as a Uint8Array over a new ArrayBuffer of the realm, with the same results. */
 int js_typed_uint8_from(struct vm_realm *realm, const unsigned char *bytes, size_t length, vm_value *result);
 int js_typed_random_fill(vm_value value);

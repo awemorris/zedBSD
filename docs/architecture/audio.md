@@ -371,7 +371,10 @@ each written by one side only and placed on a cache line of its own:
   what has been heard, for latency and lip-sync; for a capture or monitor
   stream, the position `audiod` has written to and the time of that position,
   set each period before `write_position` (a capture's is when the sound came
-  in, a monitor's when the sample there is heard, which may lie ahead). A
+  in, a monitor's when the sample there is heard, which may lie ahead). What
+  is heard is reckoned from the output the streams play to (the call's while
+  one flows): the kernel device's ring, or, with a kernel device or without
+  one, a daemon's sink's ring and the latency the daemon tells. A
   reader takes sample p to be at
   `played_time_ns + (p - played_position) / rate`; after a rest or a dropped
   period the times jump;

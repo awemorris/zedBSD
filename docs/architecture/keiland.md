@@ -308,7 +308,7 @@ glass belongs to the glass, and does not move.
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
 Vulkan. Its API is public and stable. `KL_VERSION`, in
-`<keiland/keiland_version.h>`, is 139 now. It goes up by one with each change
+`<keiland/keiland_version.h>`, is 140 now. It goes up by one with each change
 that adds to the API, and the comment above it says what each version added.
 `kl_version()` reports the version of the library actually loaded, so a
 program can detect an older library.
@@ -342,6 +342,51 @@ know which:
 How a system call is carried out differs per operating system (for example
 how Wi-Fi is controlled on zedBSD, Linux and FreeBSD). That difference stays
 below libkeiland; the call's meaning does not change.
+
+### Scrolling: a finger on the screen and on a touch pad
+
+Every program's scrolling comes to libkeiland's scroller (`kl_scroller_*`, and
+`kl_scroll_*` over it), which keeps the position and does what happens after
+the fingers lift: the inertia, the pull past an end and the return. The
+compositor sends the moves of a touch pad's two fingers as Wayland axis events
+with the source `finger`, and any acceleration of those moves is the
+compositor's work, done before libkeiland sees them, because only the
+compositor knows the pad's millimetres. The inertia is the program's side's,
+because only it knows the ends of its content and the times of its frames; a
+compositor that made a momentum of its own would double the one of a program
+that has its own, and could not rebound at an end.
+
+The two kinds of finger move differently:
+
+| | A finger on the screen | A touch pad's two fingers |
+| --- | --- | --- |
+| Speed at the lift | The caller's (the gesture's) | The mean of the last 40 ms of moves; none when the fingers rested 40 ms |
+| Throw | From 100 px/s, at most 20000 px/s | From 14 px/s, at most 20000 px/s, started up to 20 ms back, at the last move |
+| Slowing | 0.998 of the speed kept each millisecond, ending at 10 px/s | The momentum below |
+| A throw that catches a glide (within 400 ms and 30 degrees) | Adds `min(c, 0.000816 c^1.967)` of the caught speed `c` | Adds all of `c` |
+| Rubber band `L c d / (c d + L)` | `c` = 0.55 | `c` = 0.26 |
+| Past an end | `(d0 + (v0 + 10 d0) t) e^(-10 t)` of the distance that shows; a glide hands on at most 5000 px/s | `(d0 + 0.31 v0 t) e^(-12.5 t)` of the distance that shows |
+
+Both inertias are worked out in steps of 1/60 s, a line between the steps, so
+the same time gives the same place however the frames fall.
+
+The touch pad's momentum (`scroll-pad.c`) works on the speed of the fingers
+on the pad, not on the screen's: the speed thrown is turned back into the
+fingers' through the gain curve, the fingers' speed keeps 0.975 of itself
+every 8 ms (less below 15.9 mm/s, and it ends at 1.9 mm/s), and each step of
+1/60 s keeps what its parts of 8 ms keep, its way on the screen the gain of the
+speed at their middle. So it falls fastest where it is fast
+and ends short, as on macOS. The gain curve and the decay come from Apple's
+published scroll acceleration tables and published source; the rebound's
+values are those of Chromium's macOS overscroll. The position is a function of
+the time alone, so frames may come unevenly. A move of no distance
+(`kl_scroller_axis` with 0, 0) presses the scroller too, so it stops content
+that glides. An inner scroller of a page that snaps to its rest is left where
+the fingers held it, without the momentum made up at the lift.
+
+Positions are logical pixels unless a program says how much of its positions
+one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
+`KL_VERSION` 140): every speed and distance above is then measured with it.
 
 ### The text of a field
 

@@ -87,7 +87,7 @@ build_variant() {
 		OBJECTS="$OBJECTS $obj"
 	done
 	for src in \
-		"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/translate.c" \
+		"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/scroll-pad.c" "$L/translate.c" \
 		"$L/settings-cache.c" "$L/settings-app.c" \
 		"$U/settings-keys/settings-keys.c" \
 		"$U/picture/color-glyph.c" \

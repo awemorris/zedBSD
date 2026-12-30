@@ -151,6 +151,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wasm/reader.c \
 	$(LIBBROWSER_DIR)/wasm/instruction.c \
 	$(LIBBROWSER_DIR)/wasm/validate.c \
+	$(LIBBROWSER_DIR)/wasm/compile.c \
 	$(LIBBROWSER_DIR)/wasm/types.c \
 	$(LIBBROWSER_DIR)/wgsl/lexer.c \
 	$(LIBBROWSER_DIR)/wgsl/number.c \
@@ -168,6 +169,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
+	$(LIBBROWSER_DIR)/webaudio/context.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \

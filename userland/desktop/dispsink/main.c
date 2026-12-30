@@ -639,7 +639,8 @@ handle_rdp_window_event(
 				btn_flag |= RDP_PTR_FLAG_DOWN;
 			rdp_app_session_send_mouse(session, btn_flag, px, py);
 		}
-	} else if (ev->kind == KL_WINDOW_AXIS) {
+	} else if (ev->kind == KL_WINDOW_AXIS && (ev->dx != 0.0 || ev->dy != 0.0)) {
+		/* An axis of no distance (a touch pad's fingers resting on it) is no wheel notch. */
 		flags = RDP_PTR_FLAG_WHEEL;
 		if (ev->dy > 0.0) {
 			flags |= (uint16_t)(120U & 0x01FFU);

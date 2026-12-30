@@ -91,7 +91,7 @@
 #define WHEEL_STEP			15
 
 static int create_device(struct kwl_object *seat, enum kwl_kind kind, const unsigned char *bytes, size_t size);
-static void seat_axis(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_units, int32_t horizontal_units, uint32_t source);
+static void seat_axis(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed, uint32_t source);
 static void deliver(struct kwl_client *client, uint32_t id, uint32_t opcode, const void *payload, size_t size);
 static void pointer_enter(struct kwl_object *pointer, struct kwl_object *surface, uint32_t serial);
 static void keyboard_enter(struct kwl_object *keyboard, struct kwl_object *surface, uint32_t serial);
@@ -886,16 +886,16 @@ kwl_seat_axis(
 	int32_t vertical,
 	int32_t horizontal)
 {
-	/* The notches, and their units, from a wheel. */
-	seat_axis(server, time, vertical, horizontal, vertical * WHEEL_STEP, horizontal * WHEEL_STEP, AXIS_SOURCE_WHEEL);
+	/* The notches, and their distance in 24.8 fixed point, from a wheel. */
+	seat_axis(server, time, vertical, horizontal, vertical * WHEEL_STEP * 256, horizontal * WHEEL_STEP * 256, AXIS_SOURCE_WHEEL);
 }
 
 /*
  * Reports two fingers' scrolling on a touch pad to the focused client, in
- * the wheel's units (BUG-218): the client hears them as the fingers move,
- * a unit at a time, with the finger as their source, and the end of the
- * scrolling as axis_stop (kwl_seat_axis_stop).  The whole notches are the
- * desktop's own uses' (App Home's pages, the volume, the tabs).
+ * logical pixels in 24.8 fixed point: the client hears them as the fingers
+ * move, with the finger as their source, and the end of the scrolling as
+ * axis_stop (kwl_seat_axis_stop).  The whole notches are the desktop's own
+ * uses' (App Home's pages, the volume, the tabs).
  */
 void
 kwl_seat_axis_finger(
@@ -903,11 +903,61 @@ kwl_seat_axis_finger(
 	uint32_t time,
 	int32_t vertical,
 	int32_t horizontal,
-	int32_t vertical_units,
-	int32_t horizontal_units)
+	int32_t vertical_fixed,
+	int32_t horizontal_fixed)
 {
-	/* The notches for the desktop, the units for the client. */
-	seat_axis(server, time, vertical, horizontal, vertical_units, horizontal_units, AXIS_SOURCE_FINGER);
+	/* The notches for the desktop, the distance for the client. */
+	seat_axis(server, time, vertical, horizontal, vertical_fixed, horizontal_fixed, AXIS_SOURCE_FINGER);
+}
+
+/*
+ * Tells the client under the pointer that two fingers have come to the
+ * touch pad (wl_pointer.axis of nothing on both axes, from the finger,
+ * version 5 pointers): content that glides there stops.  The desktop's own
+ * uses of the wheel hear nothing of it.
+ */
+void
+kwl_seat_axis_rest(
+	struct kwl_server *server,
+	uint32_t time)
+{
+	struct kwl_object *object;
+	struct kwl_object *target;
+	uint32_t words[3];
+	uint32_t word;
+
+	/* A drag and drop takes no scrolling. */
+	if (server->dnd_active)
+		return;
+
+	/* The surface the pointer is on; without one nobody glides there. */
+	target = server->pointer_surface;
+	if (target == NULL)
+		return;
+
+	/* Each version 5 pointer hears the source and no distance on both axes, then the frame's end. */
+	for (object = target->client->objects; object != NULL; object = object->next) {
+		/* Only live pointer objects of version 5 or later. */
+		if (object->kind != KWL_POINTER || object->dead)
+			continue;
+		if (object->version < POINTER_FRAME_VERSION)
+			continue;
+
+		/* The finger is the source. */
+		word = AXIS_SOURCE_FINGER;
+		deliver(object->client, object->id, POINTER_AXIS_SOURCE, &word, sizeof(word));
+
+		/* No distance on each axis. */
+		words[0] = time;
+		words[1] = AXIS_VERTICAL;
+		words[2] = 0;
+		deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
+		words[1] = AXIS_HORIZONTAL;
+		deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
+	}
+
+	/* The group of events ends. */
+	kwl_seat_frame(server);
 }
 
 /*
@@ -957,8 +1007,8 @@ kwl_seat_axis_stop(
 
 /*
  * Scrolls: the desktop's own uses of the wheel first (by whole notches),
- * then the surface under the pointer (by units, with their source; a
- * wheel's notches as discrete steps too).
+ * then the surface under the pointer (by distance in 24.8 fixed point, with
+ * its source; a wheel's notches as discrete steps too).
  */
 static void
 seat_axis(
@@ -966,8 +1016,8 @@ seat_axis(
 	uint32_t time,
 	int32_t vertical,
 	int32_t horizontal,
-	int32_t vertical_units,
-	int32_t horizontal_units,
+	int32_t vertical_fixed,
+	int32_t horizontal_fixed,
 	uint32_t source)
 {
 	struct kwl_object *object;
@@ -977,10 +1027,10 @@ seat_axis(
 	int taken;
 	int held;
 
-	/* The wheel while the Windows key is down: no tap of its own (ws142-p002). */
+	/* The wheel while the Windows key is down: no tap of its own. */
 	kwl_super_tap_cancel(&server->super_tap);
 
-	/* The wheel turned up on the lock screen may open it (ws187-p002); a touch pad's fingers are counted by input.c. */
+	/* The wheel turned up on the lock screen may open it; a touch pad's fingers are counted by input.c. */
 	server->lock_input_ms = kwl_milliseconds();
 	if (server->locked) {
 		/* Counts the notches of a wheel; a touch pad's fingers are not notches. */
@@ -1003,7 +1053,7 @@ seat_axis(
 	if (taken)
 		return;
 
-	/* The volume's icon (and its open popup) takes the wheel (volume.c, ws100-p004). */
+	/* The volume's icon (and its open popup) takes the wheel (volume.c). */
 	taken = kwl_volume_axis(server, vertical, horizontal);
 	if (taken)
 		return;
@@ -1033,7 +1083,7 @@ seat_axis(
 		}
 
 		/* Vertical scrolling: a wheel's discrete count first, then the value. */
-		if (vertical_units != 0) {
+		if (vertical_fixed != 0) {
 			/* The discrete count must precede its axis value in the same frame. */
 			if (source == AXIS_SOURCE_WHEEL && vertical != 0 && object->version >= POINTER_FRAME_VERSION) {
 				words[0] = AXIS_VERTICAL;
@@ -1044,12 +1094,12 @@ seat_axis(
 			/* The value is the scroll distance in surface units as 24.8 fixed point. */
 			words[0] = time;
 			words[1] = AXIS_VERTICAL;
-			words[2] = (uint32_t)(vertical_units * 256);
+			words[2] = (uint32_t)vertical_fixed;
 			deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
 		}
 
 		/* Horizontal scrolling follows the same pattern on the other axis. */
-		if (horizontal_units != 0) {
+		if (horizontal_fixed != 0) {
 			/* The discrete count must precede its axis value in the same frame. */
 			if (source == AXIS_SOURCE_WHEEL && horizontal != 0 && object->version >= POINTER_FRAME_VERSION) {
 				words[0] = AXIS_HORIZONTAL;
@@ -1060,7 +1110,7 @@ seat_axis(
 			/* The value is the scroll distance in surface units as 24.8 fixed point. */
 			words[0] = time;
 			words[1] = AXIS_HORIZONTAL;
-			words[2] = (uint32_t)(horizontal_units * 256);
+			words[2] = (uint32_t)horizontal_fixed;
 			deliver(object->client, object->id, POINTER_AXIS, words, sizeof(words));
 		}
 	}
@@ -1310,6 +1360,10 @@ kwl_seat_key(
 			kwl_screenshot_trigger(server);
 			return;
 		}
+
+		/* A press that goes on keeps its release (one taken before may have gone to the lock screen). */
+		if (key == SEAT_KEY_S && state != 0U)
+			screenshot_key_eaten = 0;
 	}
 
 	/* Shift+Super+R starts a screen recording, and pressed again stops it (record.c); the press and its release are taken. */
@@ -1327,6 +1381,10 @@ kwl_seat_key(
 			kwl_record_toggle(server, "key");
 			return;
 		}
+
+		/* As for S: a press that goes on keeps its release. */
+		if (key == SEAT_KEY_R && state != 0U)
+			record_key_eaten = 0;
 	}
 
 	/* The light keys move the built-in panel's light (displays-shell.c, ws113-p005). */
