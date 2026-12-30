@@ -103,6 +103,18 @@ struct mu_album {
 #define MU_ACTION_REPEAT_OFF	9U
 #define MU_ACTION_REPEAT_ALL	10U
 #define MU_ACTION_REPEAT_ONE	11U
+#define MU_ACTION_PLAY_CHOSEN	12U	/* the context menu's Play: the song chosen, or the first shown */
+#define MU_ACTION_SHOW_ALBUM	13U	/* the chosen song's album shown */
+#define MU_ACTION_SHOW_FILE	14U	/* the chosen song's file shown in Files */
+
+/* What a right press was on (mu_view_context). */
+#define MU_CONTEXT_NONE		0U
+#define MU_CONTEXT_SONG		1U
+#define MU_CONTEXT_ALBUM	2U
+#define MU_CONTEXT_BAR		3U
+
+/* How many places a frame keeps for a right press (the rows seen, and the bar). */
+#define MU_SPOTS_MAX		256U
 
 /* What repeats: nothing, the whole queue, or the song. */
 #define MU_REPEAT_OFF		0U
@@ -120,6 +132,16 @@ struct mu_request {
 	unsigned action;
 	long song;
 	double seconds;
+};
+
+/*
+ * A place of the last frame a right press can be on: its kind (MU_CONTEXT_*),
+ * its song or album (-1 for All Songs), and where, in the view's units.
+ */
+struct mu_spot {
+	unsigned kind;
+	long index;
+	struct kl_rect rect;
 };
 
 /* The player's state as the view shows it. */
@@ -203,6 +225,10 @@ struct mu_view {
 	size_t shown_room;
 	int cover_told;
 
+	/* The places of the last frame a right press can be on, made anew by each frame. */
+	struct mu_spot spots[MU_SPOTS_MAX];
+	size_t spot_count;
+
 	/* Whether a click changed what this frame drew already (the search field, the row chosen before): the next one is drawn at once. */
 	int again;
 
@@ -258,6 +284,12 @@ size_t mu_view_shown(struct mu_view *view, size_t **indices);
 void mu_view_draw(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
 size_t mu_view_panels(const struct mu_view *view, int width, int height, struct kl_glass_panel *panels, size_t capacity);
 int mu_view_take_request(struct mu_view *view, struct mu_request *request);
+
+/*
+ * Takes a right press at a place (units) of the last frame: chooses the song
+ * or shows the album under it.  Returns what it was on (MU_CONTEXT_*).
+ */
+unsigned mu_view_context(struct mu_view *view, double x, double y, uint64_t now_us);
 void mu_view_notice(struct mu_view *view, const char *message, uint64_t now_us);
 
 /* The log for the tests (main.c, and the host tests' own). */
