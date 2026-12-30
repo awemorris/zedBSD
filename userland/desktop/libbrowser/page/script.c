@@ -5472,6 +5472,7 @@ page_run_script_element(
 	const char *name;
 	char *owned;
 	char *integrity;
+	int present;
 	int runs;
 	int module;
 	int importmap;
@@ -5485,8 +5486,15 @@ page_run_script_element(
 	int src_rooted;
 	int error;
 
-	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
+	/* The microtasks of what the parser put in run first; a callback may take the script out. */
 	page = context;
+	error = bind_script_checkpoint(cover, page->window, script, &present);
+	if (error != 0)
+		return error;
+	if (!present)
+		return 0;
+
+	/* An empty script or one of another type is given up by the parser: a later change can prepare it. */
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
 	importmap = page_script_importmap(script);

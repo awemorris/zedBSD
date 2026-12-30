@@ -2208,6 +2208,45 @@ bind_checkpoint_covered(
 }
 
 /*
+ * Runs the microtask checkpoint that comes before a script the parser reached: the observers hear of what the parser
+ * put in, and their callbacks may take the script out.  *present is 0 when the script is no longer in the window's
+ * document; it is then one a later insertion may run.
+ */
+int
+bind_script_checkpoint(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_element *script,
+	int *present)
+{
+	struct vm_cell *script_root;
+	int connected;
+	int status;
+
+	/* The script is held while the callbacks run, which may take it out of the tree. */
+	*present = 0;
+	script_root = &script->node.cell;
+	status = vm_heap_add_root(window->realm->heap, &script_root);
+	if (status != 0)
+		return status;
+	status = bind_checkpoint_covered(cover, window);
+	vm_heap_remove_root(window->realm->heap, &script_root);
+	if (status != 0)
+		return status;
+
+	/* One taken out is given up as the parser gives up a script, so that putting it back can run it. */
+	connected = script->node.document == window->document && dom_is_connected(&script->node);
+	if (!connected) {
+		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		return 0;
+	}
+
+	/* Succeeded: the script is still where the parser put it. */
+	*present = 1;
+	return 0;
+}
+
+/*
  * Runs a microtask checkpoint as bind_checkpoint_covered does, without the
  * host's frame work: for a checkpoint in the middle of the parser's token,
  * where no other script or parse may begin.
