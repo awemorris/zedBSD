@@ -16,7 +16,7 @@
  * the track (see media_decoder_send).
  */
 
-#include "h264sw-backend.h"
+#include "userland/desktop/libmedia/h264/h264sw-backend.h"
 #include "media-private.h"
 
 #include <errno.h>
@@ -798,7 +798,7 @@ media_decoder_gpu_status(
 	decoder->ops->gpu_info(decoder->state, hold, gpu);
 }
 
-#include "picture.h"
+#include "userland/desktop/libmedia/video/picture.h"
 
 _Static_assert(sizeof(struct gpu_image_descriptor) <= MEDIA_GPU_DESCRIPTION_MAX, "a kernel image description fits media_gpu_description");
 

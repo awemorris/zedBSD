@@ -33,9 +33,9 @@
 #include "frame-raw.h"
 #include "copy-out.h"
 
-#include "../../desktop/libmedia/h265-stream.h"
-#include "../../desktop/libmedia/h265-dpb.h"
-#include "../../desktop/libmedia/h265-std.h"
+#include "../../desktop/libmedia/h265/h265-stream.h"
+#include "../../desktop/libmedia/h265/h265-dpb.h"
+#include "../../desktop/libmedia/h265/h265-std.h"
 
 #include <errno.h>
 #include <stdint.h>

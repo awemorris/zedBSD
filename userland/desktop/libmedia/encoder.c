@@ -17,10 +17,10 @@
  * configuration to libmedia's software encoders.
  */
 
-#include "h265sw-ps.h"
+#include "userland/desktop/libmedia/h265/h265sw-ps.h"
 #include "media-private.h"
-#include "vcodec-bitreader.h"
-#include "vcodec-nal.h"
+#include "userland/desktop/libmedia/video/vcodec-bitreader.h"
+#include "userland/desktop/libmedia/video/vcodec-nal.h"
 
 #include <errno.h>
 #include <stdlib.h>
