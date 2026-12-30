@@ -61,6 +61,10 @@
 #define CAL_ID_EDIT_OPTION	50U
 #define CAL_ID_EDIT_WEEKDAY	60U
 #define CAL_ID_EDIT_ENDS	70U
+#define CAL_ID_EDIT_ANSWER	80U	/* and the next two: going, maybe, not going */
+#define CAL_ID_EDIT_ANSWER_ONE	83U
+#define CAL_ID_EDIT_ANSWER_ALL	84U
+#define CAL_ID_EDIT_PEOPLE	85U
 #define CAL_ID_EDIT_ACCOUNT	0x100U	/* and on, one for each account's calendar */
 
 /*
@@ -102,6 +106,14 @@ int editor_take_wish(struct cal_view *view, struct cal_wish **wish);
 void editor_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);
 int editor_take_link(struct cal_view *view, char *link, size_t room);
 int editor_wrap(const struct kl_style *style, int x, int y, int width, int bottom, const char *text, uint32_t size, kl_color color);
+void editor_reveal(struct cal_view *view, struct kl_ui *ui, uint32_t id, const struct kl_rect *rect, int top, uint64_t now_us);
+void editor_meeting_pressed(struct cal_view *view, struct kl_ui *ui, uint32_t id, uint64_t now_us);
+
+/* The meeting's part of the editor (meeting-draw.c). */
+int meeting_shown(const struct cal_view *view);
+int meeting_answerable(const struct cal_view *view);
+int meeting_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, uint64_t now_us);
+int meeting_page(const struct cal_view *view, const struct kl_style *style, const struct kl_rect *area, int y);
 
 /* What the editor asks of the view (view.c). */
 void cal_view_notice(struct cal_view *view, const char *message, uint64_t now_us);

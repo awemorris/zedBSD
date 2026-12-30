@@ -56,6 +56,7 @@
 #define CAL_PAGE_ALERT		2
 #define CAL_PAGE_REPEAT		3
 #define CAL_PAGE_ASK		4
+#define CAL_PAGE_PEOPLE		5
 
 /* What may be done with a local or a new event: all the editor does. */
 #define CAL_MAY_ALL		(CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM)
@@ -108,7 +109,7 @@ static void editor_from_minutes(long long minutes, struct cal_date *date, int *m
 static void editor_follow_start(struct cal_view *view, struct kl_ui *ui);
 static void editor_shift_end(struct cal_view *view);
 static void editor_page(struct cal_view *view, struct kl_ui *ui, int page);
-static void editor_reveal(struct cal_view *view, struct kl_ui *ui, uint32_t id, const struct kl_rect *rect, int top, uint64_t now_us);
+static void editor_answer_send(struct cal_view *view, unsigned answer, unsigned reach, uint64_t now_us);
 static void editor_memo(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static int editor_main(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, int bottom, uint64_t now_us);
 static int editor_when_rows(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, uint64_t now_us);
@@ -135,6 +136,7 @@ static void editor_answer(struct cal_view *view, struct kl_ui *ui, uint32_t pres
 static void editor_agree_nothing(struct cal_view *view);
 static unsigned editor_parted_turns(const struct cal_view *view, const struct ce_edit *edit);
 static const char *editor_link(const struct cal_view *view);
+static int editor_under(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, int meeting, const char *link, uint64_t now_us);
 static int editor_web_rows(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, uint64_t now_us);
 static long editor_resolve(struct cal_view *view, uint64_t now_us);
 static void editor_save(struct cal_view *view, struct kl_ui *ui, unsigned reach, uint64_t now_us);
@@ -426,6 +428,19 @@ editor_wish_done(
 	view->again = 1;
 	removal = view->edit_wish_kind == CAL_WISH_REMOVE;
 
+	/* An answer put shows on the event, which stays open. */
+	if (view->edit_wish_kind == CAL_WISH_ANSWER) {
+		if (error != 0) {
+			editor_refused(view, error, now_us);
+			return;
+		}
+		view->edit_values->answer = view->edit_answer;
+		if (view->edit_reach != CE_REACH_ONE)
+			view->edit_group->master->answer = view->edit_answer;
+		cal_view_notice(view, kl_tr("Your answer will be sent."), now_us);
+		return;
+	}
+
 	/* A series parted with only its new part put is shown twice, and closes. */
 	if (half != 0) {
 		view->editing = 0;
@@ -483,8 +498,63 @@ editor_take_link(
 }
 
 /*
- * Draws a text in lines cut at a space where one is, from the baseline y
- * while above bottom; returns the next line's baseline.
+ * Scrolls the editor to a widget that has just taken the keyboard.
+ */
+void
+editor_reveal(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	uint32_t id,
+	const struct kl_rect *rect,
+	int top,
+	uint64_t now_us)
+{
+	struct kl_rect content;
+
+	if (view->edit_shown == id || !kl_ui_has_focus(ui, id, 0U))
+		return;
+	view->edit_shown = id;
+	content = *rect;
+	content.x = 0;
+	content.y = rect->y - top;
+	kl_scroll_reveal(&view->edit_scroll, &content, now_us);
+	view->again = 1;
+}
+
+/*
+ * Takes a press in the meeting's part: the page of all the people, or an
+ * answer.  A series asks for which turns first; the answer the event has is
+ * not sent again.
+ */
+void
+editor_meeting_pressed(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	uint32_t id,
+	uint64_t now_us)
+{
+	unsigned answer;
+	int series;
+
+	if (id == CAL_ID_EDIT_PEOPLE) {
+		editor_page(view, ui, CAL_PAGE_PEOPLE);
+		return;
+	}
+	answer = CE_ANSWER_YES + (unsigned)(id - CAL_ID_EDIT_ANSWER);
+	if (view->edit_waits || answer == view->edit_values->answer)
+		return;
+	series = editor_series(view);
+	if (series) {
+		view->edit_answer = answer;
+		editor_ask(view, ui, CAL_ASK_ANSWER);
+		return;
+	}
+	editor_answer_send(view, answer, CE_REACH_ALL, now_us);
+}
+
+/*
+ * Draws a text in lines cut at a space or before an ideograph where one is,
+ * from the baseline y while above bottom; returns the next line's baseline.
  */
 int
 editor_wrap(
@@ -663,6 +733,10 @@ editor_draw(
 	case CAL_PAGE_ASK:
 		end = editor_ask_page(view, ui, style, area, top, now_us);
 		break;
+	case CAL_PAGE_PEOPLE:
+		end = editor_header(view, ui, style, area, top, kl_tr("People"));
+		end = meeting_page(view, style, area, end);
+		break;
 	default:
 		end = editor_main(view, ui, style, area, top, bottom, now_us);
 		break;
@@ -753,6 +827,8 @@ editor_reset(
 	editor_agree_nothing(view);
 	view->edit_notes_touched = 0;
 	view->edit_link_asked = 0;
+	view->edit_answer = CE_ANSWER_NONE;
+	view->edit_meeting_room = 0;
 	view->edit_changed = 0;
 	view->edit_text_changed = 0;
 	view->edit_text_rest = 0U;
@@ -1283,28 +1359,6 @@ editor_page(
 	kl_ui_clear_focus(ui);
 }
 
-/* Scrolls to a widget that has just taken the keyboard. */
-static void
-editor_reveal(
-	struct cal_view *view,
-	struct kl_ui *ui,
-	uint32_t id,
-	const struct kl_rect *rect,
-	int top,
-	uint64_t now_us)
-{
-	struct kl_rect content;
-
-	if (view->edit_shown == id || !kl_ui_has_focus(ui, id, 0U))
-		return;
-	view->edit_shown = id;
-	content = *rect;
-	content.x = 0;
-	content.y = rect->y - top;
-	kl_scroll_reveal(&view->edit_scroll, &content, now_us);
-	view->again = 1;
-}
-
 /* Draws a memo kept on a day: its words, Delete and Cancel. */
 static void
 editor_memo(
@@ -1371,6 +1425,9 @@ editor_main(
 	int rich;
 	int cut;
 	int web;
+	int meeting;
+	int people;
+	int answerable;
 	int x;
 	int y;
 
@@ -1390,8 +1447,9 @@ editor_main(
 		y += 22;
 	}
 
-	/* An account's event that can only be looked at says why. */
-	if (view->edit_foreign && view->edit_may == 0U) {
+	/* An account's event that can only be looked at, and not answered either, says why. */
+	answerable = meeting_answerable(view);
+	if (view->edit_foreign && view->edit_may == 0U && !answerable) {
 		words = view->edit_can_write ? kl_tr("This event can only be looked at.") : kl_tr("This calendar can only be looked at.");
 		(void)kl_text_draw_fit(style->text, style->canvas, x, y + 14, words, 12U, 0, area->width - 8, style->theme->text_secondary);
 		y += 22;
@@ -1473,11 +1531,13 @@ editor_main(
 		y += 18;
 	}
 
-	/* The details, in the room left above the buttons and the event's web page. */
+	/* The details, in the room left above the buttons, the meeting's part and the event's web page. */
 	link = editor_link(view);
 	web = link != NULL ? CAL_EDIT_WEB_ROOM : 0;
+	meeting = meeting_shown(view);
+	people = meeting ? view->edit_meeting_room : 0;
 	field.y = y;
-	field.height = bottom - y - 6 - web;
+	field.height = bottom - y - 6 - web - people;
 	if (field.height < CAL_EDIT_DETAILS)
 		field.height = CAL_EDIT_DETAILS;
 
@@ -1486,9 +1546,7 @@ editor_main(
 	if ((view->edit_may & CE_CAN_NOTES) == 0U || cut) {
 		editor_paragraph(style, &field, view->edit_text.text);
 		y = field.y + field.height + 6;
-		if (link != NULL)
-			y = editor_web_rows(view, ui, style, area, y, top, now_us);
-		return y;
+		return editor_under(view, ui, style, area, y, top, meeting, link, now_us);
 	}
 	changes = kl_text_area(ui, style, CAL_ID_EDIT_TEXT, &field, &view->edit_text, kl_tr("Details"));
 	if ((changes & KL_FIELD_CHANGED) != 0U) {
@@ -1504,8 +1562,40 @@ editor_main(
 
 	/* Where the content ends. */
 	y = field.y + field.height + 6;
+	return editor_under(view, ui, style, area, y, top, meeting, link, now_us);
+}
+
+/*
+ * Draws what comes under the details: the meeting's part and the event's web
+ * page.  The room the meeting takes is kept for the next frame's details.
+ * Returns where the content ends.
+ */
+static int
+editor_under(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int top,
+	int meeting,
+	const char *link,
+	uint64_t now_us)
+{
+	int end;
+
+	if (meeting) {
+		end = meeting_draw(view, ui, style, area, y, top, now_us);
+		if (end - y != view->edit_meeting_room) {
+			view->edit_meeting_room = end - y;
+			view->again = 1;
+		}
+		y = end;
+	}
 	if (link != NULL)
 		y = editor_web_rows(view, ui, style, area, y, top, now_us);
+
+	/* Succeeded: the content ends here. */
 	return y;
 }
 
@@ -2471,6 +2561,12 @@ editor_answer(
 		}
 		editor_save(view, ui, view->edit_reach, now_us);
 		break;
+	case CAL_ID_EDIT_ANSWER_ONE:
+		editor_answer_send(view, view->edit_answer, CE_REACH_ONE, now_us);
+		break;
+	case CAL_ID_EDIT_ANSWER_ALL:
+		editor_answer_send(view, view->edit_answer, CE_REACH_ALL, now_us);
+		break;
 	case CAL_ID_EDIT_TELL:
 	case CAL_ID_EDIT_QUIET:
 		view->edit_agreed |= CAL_AGREED_TELL;
@@ -2481,6 +2577,33 @@ editor_answer(
 		(void)editor_escape(view);
 		break;
 	}
+}
+
+/*
+ * Makes the wish of an answer to the turn opened or to the whole series, and
+ * waits for the feed; the editor stays open with the event's fields as they are.
+ */
+static void
+editor_answer_send(
+	struct cal_view *view,
+	unsigned answer,
+	unsigned reach,
+	uint64_t now_us)
+{
+	struct cal_wish *wish;
+
+	wish = editor_wish_of(view, CAL_WISH_ANSWER, reach);
+	if (wish == NULL) {
+		editor_refused(view, ENOMEM, now_us);
+		return;
+	}
+	wish->answer = answer;
+	if (reach != CE_REACH_ONE)
+		wish->name[0] = '\0';
+	view->edit_answer = answer;
+	view->edit_reach = reach;
+	editor_wait(view, wish, &view->edit.date);
+	cal_log("EVENT wish kind=%u reach=%u answer=%u", CAL_WISH_ANSWER, reach, answer);
 }
 
 /* Forgets what was agreed to, so that it is asked again. */

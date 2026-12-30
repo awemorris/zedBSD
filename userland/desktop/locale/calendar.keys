@@ -77,3 +77,7 @@ msg	Shown as
 msg	Formatted details
 msg	Items of other apps
 msg	, 
+# The answers to an invitation (meeting-draw.c).
+msg	Going
+msg	Maybe
+msg	Not Going

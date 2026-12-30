@@ -57,6 +57,9 @@
 /* The series of an account with two later turns changed. */
 #define TEST_ACCOUNT_CHANGED	TEST_ACCOUNT_SERIES "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:acc1\r\nRECURRENCE-ID;TZID=Asia/Tokyo:20261015T100000\r\nDTSTART;TZID=Asia/Tokyo:20261015T130000\r\nDTEND;TZID=Asia/Tokyo:20261015T140000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:acc1\r\nRECURRENCE-ID;TZID=Asia/Tokyo:20261022T100000\r\nDTSTART;TZID=Asia/Tokyo:20261022T100000\r\nDTEND;TZID=Asia/Tokyo:20261022T110000\r\nSUMMARY:Renamed\r\n"
 
+/* One meeting of an account, not repeating. */
+#define TEST_ACCOUNT_ONCE	"DTSTART;TZID=Asia/Tokyo:20261008T100000\r\nDTEND;TZID=Asia/Tokyo:20261008T110000\r\nSUMMARY:Review\r\nLOCATION:Room\r\n"
+
 /* The turn the guest of one turn is asked to. */
 #define TEST_GUEST_TURN		"20261015T100000"
 
@@ -132,6 +135,10 @@ static void test_account_waiting(void);
 static void test_account_asks(void);
 static void test_account_lost(void);
 static void test_account_body(void);
+static void test_account_answer(void);
+static void test_account_people(void);
+static void test_picture_in(const char *language, const char *name);
+static struct ce_group *test_invitation(const char *body, unsigned others);
 static struct ce_group *test_account_meeting(int meeting);
 static struct ce_group *test_account_group(const char *body);
 static void test_account_show(struct ce_group *group, int day, unsigned can, int can_write, int alarm_before);
@@ -928,6 +935,8 @@ test_case_account(
 	test_account_asks();
 	test_account_lost();
 	test_account_body();
+	test_account_answer();
+	test_account_people();
 }
 
 /* An account's event opens with its fields, and a change or none becomes a wish or none. */
@@ -1561,6 +1570,199 @@ test_account_meeting(
 		test_person(master, "Bob", "bob@example.com", 0, 0);
 		master->answer = CE_ANSWER_HOST;
 		master->can = CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM;
+	}
+
+	return group;
+}
+
+/* An invitation is answered with one press; a series asks for which turns first. */
+static void
+test_account_answer(
+	void)
+{
+	static const uint32_t reaches[2] = { CAL_ID_EDIT_ANSWER_ONE, CAL_ID_EDIT_ANSWER_ALL };
+	struct ce_group *group;
+	struct cal_wish *wish;
+	struct kl_rect rect;
+	struct kl_rect text;
+	char name[32];
+	int height;
+	int found;
+	int good;
+	int at;
+
+	/* A single meeting: one wish, the editor stays, and the answer shows. */
+	group = test_invitation(TEST_ACCOUNT_ONCE, 2U);
+	test_account_show(group, 8, CE_CAN_ANSWER | CE_CAN_ALARM | CE_CAN_DELETE, 1, 1);
+	found = test_find(CAL_ID_EDIT_ANSWER, &rect);
+	found = found && test_find(CAL_ID_EDIT_ANSWER + 1U, &rect);
+	found = found && test_find(CAL_ID_EDIT_ANSWER + 2U, &rect);
+	test_expect("answer-buttons", found);
+	test_picture("answer");
+	test_picture_in("ja", "answer-ja");
+	test_picture_in("de", "answer-de");
+	test_press(CAL_ID_EDIT_ANSWER);
+	wish = test_account_wish();
+	test_expect("answer-wish", wish != NULL && wish->kind == CAL_WISH_ANSWER && wish->answer == CE_ANSWER_YES && wish->name[0] == '\0' && wish->key != NULL);
+	cal_wish_free(wish);
+	found = test_find(CAL_ID_EDIT_ANSWER + 2U, &rect);
+	test_expect("answer-waits", !found && test_view.edit_waits && test_view.editing);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	test_expect("answer-done", test_view.editing && !test_view.edit_waits && test_view.edit_values->answer == CE_ANSWER_YES && strcmp(test_view.notice, "Your answer will be sent.") == 0);
+	test_picture("answer-done");
+	test_press(CAL_ID_EDIT_ANSWER);
+	wish = test_account_wish();
+	test_expect("answer-same", wish == NULL && !test_view.edit_waits);
+	cal_wish_free(wish);
+	test_press(CAL_ID_EDIT_ANSWER + 1U);
+	wish = test_account_wish();
+	test_expect("answer-again", wish != NULL && wish->answer == CE_ANSWER_MAYBE);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, ESTALE, 0, test_now);
+	test_frame();
+	test_expect("answer-stale", test_view.editing && test_view.edit_values->answer == CE_ANSWER_YES && strcmp(test_view.notice, "This event was changed elsewhere. Open it again.") == 0);
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+
+	/* A series: the turns first, then the wish; an edit not saved stays. */
+	for (at = 0; at < 2; at++) {
+		group = test_invitation(TEST_ACCOUNT_SERIES, 2U);
+		test_account_show(group, 8, CE_CAN_ANSWER | CE_CAN_CHANGE, 1, 1);
+		kl_field_set(&test_view.edit_title, "Unsaved");
+		test_frame();
+		test_press(CAL_ID_EDIT_ANSWER + 2U);
+		wish = test_account_wish();
+		test_expect("answer-asks", wish == NULL && test_view.edit_confirm == CAL_ASK_ANSWER);
+		cal_wish_free(wish);
+		if (at == 0) {
+			test_picture("answer-ask");
+			test_picture_in("ja", "answer-ask-ja");
+		}
+		test_press(reaches[at]);
+		wish = test_account_wish();
+		good = wish != NULL && wish->kind == CAL_WISH_ANSWER && wish->answer == CE_ANSWER_NO;
+		if (at == 0)
+			good = good && wish->reach == CE_REACH_ONE && strcmp(wish->name, "20261008T100000") == 0;
+		else
+			good = good && wish->reach == CE_REACH_ALL && wish->name[0] == '\0';
+		(void)snprintf(name, sizeof(name), "answer-reach-%d", at);
+		test_expect(name, good);
+		cal_wish_free(wish);
+		cal_view_wish_done(&test_view, 0, 0, test_now);
+		test_frame();
+		(void)snprintf(name, sizeof(name), "answer-kept-%d", at);
+		test_expect(name, test_view.editing && strcmp(test_view.edit_title.text, "Unsaved") == 0 && test_view.edit_values->answer == CE_ANSWER_NO);
+		test_view.editing = 0;
+		test_frame();
+		ce_group_free(group);
+	}
+
+	/* A calendar only read shows the people but no buttons. */
+	group = test_invitation(TEST_ACCOUNT_ONCE, 2U);
+	test_account_show(group, 8, CE_CAN_ANSWER, 0, 1);
+	found = test_find(CAL_ID_EDIT_ANSWER, &rect);
+	test_expect("answer-read-only", !found && test_view.edit_meeting_room != 0);
+	test_picture("answer-read-only");
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+
+	/* One's own meeting takes no answer. */
+	group = test_account_meeting(TEST_MEETING_HOST);
+	test_account_show(group, 8, group->master->can | CE_CAN_ANSWER, 1, 1);
+	found = test_find(CAL_ID_EDIT_ANSWER, &rect);
+	test_expect("answer-mine", !found && test_view.edit_meeting_room != 0);
+	test_picture("answer-mine");
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+
+	/* An event with no one else keeps the details as tall as a local one's. */
+	test_new_store("alone");
+	test_put("Work", "a", "SUMMARY:Alone\r\nDTSTART:20261008T100000\r\nDTEND:20261008T110000\r\n");
+	test_open_turn(2026, 10, 8);
+	found = test_find(CAL_ID_EDIT_TEXT, &text);
+	height = text.height;
+	test_view.editing = 0;
+	test_frame();
+	group = test_account_group(TEST_ACCOUNT_ONCE);
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	found = found && test_find(CAL_ID_EDIT_TEXT, &text);
+	test_expect("alone-height", found && text.height == height && test_view.edit_meeting_room == 0);
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+}
+
+/* Many invited: six are named, and the rest are on their own page with those the service keeps. */
+static void
+test_account_people(
+	void)
+{
+	struct ce_group *group;
+	struct kl_rect rect;
+	int found;
+
+	group = test_invitation(TEST_ACCOUNT_ONCE, 9U);
+	group->master->people_all = (unsigned)group->master->person_count + 3U;
+	test_account_show(group, 8, CE_CAN_ANSWER, 1, 1);
+	test_picture("people");
+	test_picture_in("ja", "people-ja");
+	test_picture_in("de", "people-de");
+	found = test_find(CAL_ID_EDIT_PEOPLE, &rect);
+	test_expect("people-more", found);
+	test_press(CAL_ID_EDIT_PEOPLE);
+	found = test_find(CAL_ID_EDIT_BACK, &rect);
+	test_expect("people-page", found);
+	test_picture("people-all");
+	test_picture_in("ja", "people-all-ja");
+	test_press(CAL_ID_EDIT_BACK);
+	found = test_find(CAL_ID_EDIT_PEOPLE, &rect);
+	test_expect("people-back", found && test_view.editing);
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+}
+
+/* Writes a picture of the frame in a language, and goes back to English. */
+static void
+test_picture_in(
+	const char *language,
+	const char *name)
+{
+	int error;
+
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", language);
+	test_expect(name, error == 0);
+	test_frame();
+	test_picture(name);
+	kl_tr_close();
+	test_frame();
+}
+
+/* An account's event of a body, the user invited by Sato with others of each answer. */
+static struct ce_group *
+test_invitation(
+	const char *body,
+	unsigned others)
+{
+	static const char *const names[9] = { "Tanaka", "Suzuki", "Ito", "Kato", "Watanabe", "Yamamoto", "Nakamura", "Kobayashi", "Yoshida" };
+	static const unsigned answers[4] = { CE_ANSWER_YES, CE_ANSWER_MAYBE, CE_ANSWER_NO, CE_ANSWER_NONE };
+	struct ce_group *group;
+	struct ce_event *master;
+	char mail[64];
+	unsigned i;
+
+	group = test_account_group(body);
+	master = group->master;
+	test_person(master, "Sato", "sato@example.com", 0, 1);
+	test_person(master, "Me", "me@example.com", 1, 0);
+	for (i = 0U; i < others && i < 9U; i++) {
+		(void)snprintf(mail, sizeof(mail), "p%u@example.com", i);
+		test_person(master, names[i], mail, 0, 0);
+		master->people[master->person_count - 1U].answer = answers[i % 4U];
 	}
 
 	return group;

@@ -47,6 +47,7 @@ static void ask_add(char *text, size_t room, size_t *used, const char *piece);
 static uint32_t ask_reach_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
 static uint32_t ask_lost_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
 static uint32_t ask_tell_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
+static uint32_t ask_answer_page(struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
 static void ask_sentence(const struct cal_tell *tell, char *line, size_t room);
 static uint32_t ask_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, struct kl_rect *button, const char *label, uint32_t flags);
 static const char *ask_repeats_words(unsigned frequency);
@@ -186,9 +187,9 @@ cal_ask_page(
 	uint32_t pressed;
 	int y;
 
-	/* The heading: of the event for who is told, of the series else. */
+	/* The heading: of the event for who is told and an answer, of the series else. */
 	y = top + 22;
-	if (view->edit_confirm == CAL_ASK_TELL)
+	if (view->edit_confirm == CAL_ASK_TELL || view->edit_confirm == CAL_ASK_ANSWER)
 		heading = view->edit.title;
 	else if (view->edit_confirm == CAL_ASK_DELETE)
 		heading = kl_tr("Delete a repeating event");
@@ -200,6 +201,8 @@ cal_ask_page(
 	/* The question and its buttons. */
 	if (view->edit_confirm == CAL_ASK_TELL)
 		pressed = ask_tell_page(view, ui, style, area, y, end);
+	else if (view->edit_confirm == CAL_ASK_ANSWER)
+		pressed = ask_answer_page(ui, style, area, y, end);
 	else if (view->edit_confirm == CAL_ASK_LOST)
 		pressed = ask_lost_page(view, ui, style, area, y, end);
 	else
@@ -452,6 +455,42 @@ ask_lost_page(
 	button.width = area->width - 8;
 	button.height = ASK_BUTTON;
 	pressed = ask_button(ui, style, CAL_ID_EDIT_CONTINUE, &button, kl_tr("Continue"), KL_BUTTON_PRIMARY);
+	clicked = ask_button(ui, style, CAL_ID_EDIT_KEEP, &button, kl_tr("Cancel"), 0U);
+	if (clicked != 0U)
+		pressed = clicked;
+	*end = button.y;
+
+	return pressed;
+}
+
+/* Asks for which turns of a series an answer is; returns the button pressed. */
+static uint32_t
+ask_answer_page(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int *end)
+{
+	struct kl_rect button;
+	uint32_t pressed;
+	uint32_t clicked;
+	int x;
+
+	/* The question. */
+	x = area->x + 4;
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, kl_tr("Answer for"), 13U, 0, area->width - 8, style->theme->text);
+	y += 16;
+
+	/* This turn, every turn, or back. */
+	button.x = x;
+	button.y = y;
+	button.width = area->width - 8;
+	button.height = ASK_BUTTON;
+	pressed = ask_button(ui, style, CAL_ID_EDIT_ANSWER_ONE, &button, kl_tr("This Event Only"), KL_BUTTON_PRIMARY);
+	clicked = ask_button(ui, style, CAL_ID_EDIT_ANSWER_ALL, &button, kl_tr("All Events"), 0U);
+	if (clicked != 0U)
+		pressed = clicked;
 	clicked = ask_button(ui, style, CAL_ID_EDIT_KEEP, &button, kl_tr("Cancel"), 0U);
 	if (clicked != 0U)
 		pressed = clicked;

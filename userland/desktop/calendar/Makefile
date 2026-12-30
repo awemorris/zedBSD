@@ -20,6 +20,7 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/editor.c \
 	userland/desktop/calendar/ask.c \
 	userland/desktop/calendar/meeting.c \
+	userland/desktop/calendar/meeting-draw.c \
 	userland/desktop/calendar/store.c \
 	userland/desktop/calendar/model.c \
 	userland/desktop/calendar/feed.c \
