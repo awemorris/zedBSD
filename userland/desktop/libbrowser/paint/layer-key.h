@@ -37,7 +37,7 @@
  * which changes from frame to frame.  turned is nonzero for a group the page
  * turns, whose color functions at the end of its filters are drawn into its
  * picture (otherwise they are applied as the picture is composed, and the key
- * leaves them out).  baked_fade is nonzero when the opacity of a <filter>'s
+ * leaves them out).  baked_fade is nonzero when the opacity of a group's
  * pixels is drawn into the picture (the CPU's) rather than put on as it is
  * composed, so that the key holds it.  budget (or NULL) says which url()
  * programs the frame left out.
@@ -55,6 +55,9 @@ struct layer_key_input {
 	int baked_fade;
 	const struct paint_budget *budget;
 };
+
+/* Tells whether an item draws only above or below a picture tall pixels high whose top is top (layer-key.c). */
+int layer_item_away(const struct paint_item *item, layout_unit top, float tall);
 
 /* The key of the group in list that starts at start and ends at end (layer-key.c). */
 uint64_t layer_key(const struct paint_list *list, size_t start, size_t end, const struct layer_key_input *input, int *text);
