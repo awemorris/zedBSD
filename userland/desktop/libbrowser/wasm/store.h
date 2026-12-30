@@ -43,6 +43,7 @@ struct wasm_memory_block {
 struct wasm_memory {
 	struct vm_native native;
 	struct wasm_memory_block *block;
+	vm_value buffer;		/* the ArrayBuffer over the block scripts were given, or VM_VALUE_EMPTY */
 	uint32_t maximum;		/* what was declared, WASM_NONE for none */
 	size_t told;			/* bytes outside the heap it told the collector of */
 };
@@ -66,6 +67,7 @@ struct wasm_variable {
 
 int wasm_memory_new(struct vm_heap *heap, struct wasm_limits limits, vm_value *result);
 int64_t wasm_memory_grow(struct vm_heap *heap, struct wasm_memory *memory, uint32_t pages);
+void wasm_memory_block_keep(struct wasm_memory_block *block);
 void wasm_memory_block_release(struct wasm_memory_block *block);
 
 int wasm_table_new(struct vm_heap *heap, uint8_t type, struct wasm_limits limits, vm_value first, vm_value *result);
