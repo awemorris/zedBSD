@@ -887,3 +887,20 @@ t(w('abcdefghij')); t(w('klmnop')); t(w('q')); $('late').style.minWidth = '90px'
 = 10
 = 90
 = 10
+@@ frames-in-order-of-coming http
+<object id=o data=o.html></object><iframe id=a></iframe><iframe id=b src=o.html></iframe>
+<script>function names() { var list = []; for (var i = 0; i < frames.length; i++) list.push(frames[i].frameElement.id); return list.join(' '); }
+onload = function () {
+	t(names()); var c = document.createElement('iframe'); c.id = 'c'; document.body.prepend(c); t(names());
+	document.body.append($('a')); t(names()); $('b').remove(); t(names(), frames.length);
+	var box = document.createElement('div'); box.innerHTML = '<iframe id=d></iframe><iframe id=e></iframe>'; document.body.prepend(box); t(names());
+	t(frames[0] === $('o').contentWindow, frames[1] === c.contentWindow, frames[5] === undefined);
+}</script>
+%% o.html
+x
+= a b o
+= a b o c
+= b o c a
+= o c a 3
+= o c a d e
+= true true true
