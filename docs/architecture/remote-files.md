@@ -331,9 +331,21 @@ the framework takes a name from the list of its folder.
   connection.  Closing the server frees the files still open.
 - Space is that of the share: its size, and what this account may still use.
 
-`tests/remote-smb-host-test.sh` checks it against the fake server, under the
-several ways a server can sign, encrypt, limit and cut, and against a Samba of
-its own where there is one.
+**The list of a host's shares** (`smb-browse.c`, the backend's `browse`, for a
+registration that names no share) connects the share `IPC$`, opens the pipe
+`srvsvc`, binds the interface and calls NetrShareEnum at level 1, the bytes
+made and read by the codec of `libsmbclient` (`smb-rpc.h`,
+[smb-client.md](smb-client.md)).  The answer is collected whole, and the pipe
+and `IPC$` are let go of, before the first share is told; only disk shares
+that are not hidden are told, in the server's order, with their comments.  A
+share connected after its caller gave up is let go of when the answer comes.
+A server that refuses the pipe or the list gives that errno, `EACCES` as a
+rule.
+
+`tests/remote-smb-host-test.sh` checks the table against the fake server, under
+the several ways a server can sign, encrypt, limit and cut, and against a Samba
+of its own where there is one; `tests/remote-smb-browse-host-test.sh` checks
+the list of shares against the fake server.
 
 ## Names
 
