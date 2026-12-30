@@ -93,7 +93,8 @@ struct h264enc_band {
  * The planes are of whole macroblocks.  The bands (h264enc-band.h) share the
  * planes and the counts, each its own rows of them.  qp is the picture's
  * quantizer, its slices': the configured one, or under CBR or VBR (rate_on)
- * the one rate chooses for each picture.
+ * the one rate chooses for each picture.  again_qp is the quantizer of the
+ * unchanged macroblocks a picture writes again.
  */
 struct h264sw_enc {
 	uint32_t width;
@@ -104,6 +105,7 @@ struct h264sw_enc {
 	uint32_t stride_c;
 	unsigned input;		/* the MEDIA_ENCODER_INPUT_* of the pictures */
 	uint32_t qp;
+	uint32_t again_qp;
 	int rate_on;		/* 1 for CBR and VBR */
 	struct h264enc_rate rate;
 	uint32_t key_interval;

@@ -17,6 +17,14 @@
  * which the macroblocks that changed are expected to fit the budget, from a
  * running guess of what a macroblock takes.
  *
+ * A picture that does not fit the rate even at the coarsest quantizer is coded
+ * all the same: for a recording to a file a passing overrun is better than a
+ * dropped picture.  What such pictures owe is kept only up to one second of
+ * bitrate and the rest is forgotten, so the quality comes back soon after them.
+ * A key picture soon after such pictures has little budget and is coded coarse,
+ * so a stream that repeats its key pictures goes coarse there for up to about a
+ * second before it comes back.
+ *
  * Nothing here reads a clock or calls the math library: the same pictures at
  * the same times give the same quantizers.
  */
@@ -32,7 +40,8 @@
 
 /*
  * The quantizer a macroblock is brought to once it stops changing: one written
- * at a coarser one is written again when there are bits to spare.
+ * at a coarser one is written again when there are bits to spare, and finer
+ * than this only in a picture that writes all of them.
  */
 #define H264ENC_RATE_QP_STILL		26U
 
@@ -40,7 +49,8 @@
  * The state of one stream's control.  bitrate is the average asked for and
  * max_bitrate the highest rate (CBR: the same), in bits a second.  debt is how
  * many bits the stream is over what bitrate allowed up to the last picture
- * (negative: under), and last_us that picture's time.  scale is the running
+ * (negative: under), bound at each picture by what a quiet time may save and by
+ * one second of bitrate, and last_us that picture's time.  scale is the running
  * guess of a changed macroblock's bits at quantizer 26.  qp is the last
  * picture's quantizer, 0 before the first.
  */

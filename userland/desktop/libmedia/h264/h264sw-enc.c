@@ -516,6 +516,14 @@ share_again(
 	if (spare > coarse)
 		spare = coarse;
 
+	/*
+	 * They are written finer than quantizer 26 only when this picture writes
+	 * every one: while some have to wait, the bits go to more of them.
+	 */
+	enc->again_qp = enc->qp;
+	if (enc->again_qp > H264ENC_RATE_QP_STILL || spare < coarse)
+		enc->again_qp = H264ENC_RATE_QP_STILL;
+
 	/* Each band's part of them, counted from the first band on so that the parts add up to all. */
 	before = 0U;
 	upto = 0U;

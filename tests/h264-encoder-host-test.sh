@@ -41,6 +41,9 @@ echo "streams: $(wc -c < "$out/streams.h264") bytes, sha256 $hash"
 # The bit rate control alone.
 timeout 600 "$out/test" --rate || { echo "$name: FAIL (rate)"; exit 1; }
 
+# A pattern the rates do not hold, stopped: the picture is soon clear again.
+timeout 900 "$out/test" --recover 4 || { echo "$name: FAIL (recover)"; exit 1; }
+
 # The threads of the bands: a picture for one band, the caller's threads, opens and closes.
 timeout 600 "$out/test" --threads || { echo "$name: FAIL (threads)"; exit 1; }
 

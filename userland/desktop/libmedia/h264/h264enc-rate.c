@@ -124,6 +124,11 @@ h264enc_rate_picture(
 	if (rate->debt < least)
 		rate->debt = least;
 
+	/* What is owed is kept only up to one second of the average. */
+	most = (int64_t)rate->bitrate;
+	if (rate->debt > most)
+		rate->debt = most;
+
 	/* The budget: the window less the debt, within the floor and the peak. */
 	room = (int64_t)(rate->bitrate / H264ENC_RATE_WINDOW) - rate->debt;
 	least = (int64_t)(rate->bitrate / H264ENC_RATE_FLOOR);

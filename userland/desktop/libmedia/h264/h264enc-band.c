@@ -489,9 +489,7 @@ band_encode(
 	/* The unchanged macroblocks this picture writes again, and the quantizer they are written at. */
 	if (loaded != 0 && is_idr == 0 && band->quota > 0U)
 		band_pick_again(enc, band);
-	again_qp = enc->qp;
-	if (again_qp > H264ENC_RATE_QP_STILL)
-		again_qp = H264ENC_RATE_QP_STILL;
+	again_qp = enc->again_qp;
 
 	/* The macroblocks the band's share of the bits is for. */
 	expected = band->changed;

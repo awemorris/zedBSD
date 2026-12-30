@@ -30,6 +30,7 @@
  *	h264-encoder-host-test --rate
  *	h264-encoder-host-test --rated DIRECTORY THREADS
  *	h264-encoder-host-test --rated-check DIRECTORY
+ *	h264-encoder-host-test --recover THREADS
  *
  * The first writes, for scenes of pictures that hardly change, the stream
  * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
@@ -65,6 +66,12 @@
  * quantizer 26 or finer, and prints the bits and the quantizer of each
  * second.  --rated-check compares the picture the page stopped at as ffmpeg
  * decoded it (still.dec.yuv) with the one sent.
+ *
+ * --recover codes, at the same rates, ten seconds of a moving pattern over the
+ * whole picture, which takes more than the rates hold at the coarsest
+ * quantizer, then the pattern stopped, and checks that the pattern did take
+ * more and that within a second and a half of the stop every macroblock is
+ * written at quantizer 26 or finer.
  */
 
 #include "userland/desktop/libmedia/h264/h264enc-mb.h"
@@ -177,6 +184,13 @@
 /* The least PSNR of the stopped page's luma. */
 #define TEST_RATED_PSNR		38.0
 
+/*
+ * The pictures of the moving pattern the rates do not hold, ten seconds, and
+ * those after it stops by which every macroblock is fine, a second and a half.
+ */
+#define TEST_RECOVER_PATTERN	300U
+#define TEST_RECOVER_STILL	45U
+
 /* The opens and closes. */
 #define TEST_OPENS		200U
 
@@ -205,7 +219,9 @@ static int test_bands_check(const char *directory);
 static int test_threads(void);
 static int test_rate(void);
 static void test_level(uint32_t width, uint32_t height, uint32_t rate, unsigned level, unsigned expected);
+static void *test_rated_open(unsigned threads);
 static int test_rated(const char *directory, unsigned threads);
+static int test_recover(unsigned threads);
 static int test_rated_check(const char *directory);
 static void test_window(uint8_t *luma, uint8_t *chroma, unsigned scroll, unsigned right);
 static void test_rated_picture(uint8_t *luma, uint8_t *chroma, unsigned frame);
@@ -301,6 +317,15 @@ main(
 		order = strcmp(argv[1], "--rate");
 		if (order == 0) {
 			status = test_rate();
+			return status;
+		}
+	}
+
+	/* The pattern the rates do not hold, and the stop after it. */
+	if (argc == 3) {
+		order = strcmp(argv[1], "--recover");
+		if (order == 0) {
+			status = test_recover((unsigned)atoi(argv[2]));
 			return status;
 		}
 	}
@@ -1607,6 +1632,7 @@ test_rate(
 	qp = h264enc_rate_picture(&rate, 60033333, 3600U, 3600U, 0, &budget);
 	test_value("floor budget", (long long)budget, 20000);
 	test_value("coarsest quantizer", qp, 51);
+	test_value("debt at most a second", (long long)rate.debt, 4000000);
 
 	/* Half the rates take effect at the next picture: after a quiet time, half of B is 1000000 and M / 4 1000000. */
 	h264enc_rate_set(&rate, 2000000U, 4000000U);
@@ -1762,6 +1788,145 @@ test_rated_picture(
 	test_window(luma, chroma, frame * 8U, TEST_RATED_NARROW);
 }
 
+/*
+ * Opens the back end's encoder of the streams under VBR, with threads threads:
+ * the rated size and rates, BT.709 in limited range.
+ */
+static void *
+test_rated_open(
+	unsigned threads)
+{
+	struct media_encoder_config config;
+	void *state;
+	int error;
+
+	/* The stream. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = TEST_RATED_WIDTH;
+	config.height = TEST_RATED_HEIGHT;
+	config.rate_num = 30U;
+	config.rate_den = 1U;
+	config.rate_control = MEDIA_ENCODER_RATE_VBR;
+	config.bitrate = TEST_RATED_BITRATE;
+	config.max_bitrate = TEST_RATED_PEAK;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.colour_description = 1;
+	config.primaries = 1U;
+	config.transfer = 1U;
+	config.matrix = 1U;
+	config.thread_count = threads;
+	error = media_h264sw_encoder_ops.open(&config, &state);
+	if (error != 0) {
+		printf("rated: open error %d\n", error);
+		exit(2);
+	}
+
+	/* Succeeded: the encoder. */
+	return state;
+}
+
+/*
+ * Encodes ten seconds of a moving pattern over the whole picture, which takes
+ * more than the rates hold, then the pattern stopped where it was, and checks
+ * that every macroblock is soon written at quantizer 26 or finer.
+ */
+static int
+test_recover(
+	unsigned threads)
+{
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	const struct h264sw_enc *encoder;
+	uint8_t *luma;
+	uint8_t *chroma;
+	void *state;
+	size_t index;
+	size_t macroblocks;
+	uint64_t bits;
+	int64_t time_us;
+	uint32_t coarse;
+	unsigned settled;
+	unsigned still;
+	unsigned frame;
+	int error;
+
+	/* The pictures and the encoder. */
+	luma = malloc((size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT);
+	chroma = malloc((size_t)TEST_RATED_WIDTH * TEST_RATED_HEIGHT / 2U);
+	if (luma == NULL || chroma == NULL)
+		exit(2);
+	state = test_rated_open(threads);
+	encoder = state;
+	macroblocks = (size_t)encoder->mb_w * encoder->mb_h;
+
+	/* The moving pattern, then its last picture again and again. */
+	bits = 0U;
+	settled = 0U;
+	time_us = 0;
+	for (frame = 0U; frame < TEST_RECOVER_PATTERN + TEST_RECOVER_STILL; frame++) {
+		time_us += TEST_RATED_PERIOD;
+		if (frame < TEST_RECOVER_PATTERN)
+			test_picture(luma, chroma, TEST_RATED_WIDTH, TEST_RATED_HEIGHT, TEST_PATTERN, frame);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.plane[1] = chroma;
+		picture.stride[0] = TEST_RATED_WIDTH;
+		picture.stride[1] = TEST_RATED_WIDTH;
+		error = media_h264sw_encoder_ops.send(state, &picture, time_us, 0U);
+		if (error == 0)
+			error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+		if (error != 0) {
+			printf("recover picture %u: error %d\n", frame, error);
+			test_failures++;
+			break;
+		}
+		if (frame < TEST_RECOVER_PATTERN) {
+			bits += (uint64_t)packet.size * 8U;
+			continue;
+		}
+
+		/* How many macroblocks are still coarse. */
+		coarse = 0U;
+		for (index = 0U; index < macroblocks; index++) {
+			if (encoder->coded_qp[index] > TEST_RATED_FINE)
+				coarse++;
+		}
+		still = frame - TEST_RECOVER_PATTERN + 1U;
+		if (coarse == 0U && settled == 0U)
+			settled = still;
+		if (still % 5U == 0U || still == 1U)
+			printf("recover still picture %u: quantizer %u, %u coarse macroblocks, %zu bytes\n", still, encoder->qp,
+			       coarse, packet.size);
+	}
+
+	/* The pattern must have taken more than the ten seconds' limit, or the check says nothing. */
+	printf("recover: the pattern took %llu bits in ten seconds, every macroblock fine from still picture %u\n",
+	       (unsigned long long)bits, settled);
+	if (bits <= (uint64_t)TEST_RATED_BITRATE * 11U) {
+		printf("recover: the pattern fits the rates\n");
+		test_failures++;
+	}
+	if (settled == 0U) {
+		printf("recover: macroblocks coarser than %u after %u pictures\n", TEST_RATED_FINE, TEST_RECOVER_STILL);
+		test_failures++;
+	}
+
+	/* The encoder and the pictures go. */
+	media_h264sw_encoder_ops.close(state);
+	free(luma);
+	free(chroma);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: the quality came back. */
+	return 0;
+}
+
 /* Encodes the pictures under VBR into rated.h264 and checks their bits and quantizers. */
 static int
 test_rated(
@@ -1771,7 +1936,6 @@ test_rated(
 	static size_t bytes[TEST_RATED_FRAMES];
 	static int64_t times[TEST_RATED_FRAMES];
 	static uint32_t quantizers[TEST_RATED_FRAMES];
-	struct media_encoder_config config;
 	struct media_encoder_picture picture;
 	struct media_encoded packet;
 	const struct h264sw_enc *encoder;
@@ -1804,27 +1968,8 @@ test_rated(
 		exit(2);
 	}
 
-	/* The back end's encoder, so that its quantizers can be read; BT.709 in limited range. */
-	memset(&config, 0, sizeof(config));
-	config.codec = MEDIA_CODEC_H264;
-	config.width = TEST_RATED_WIDTH;
-	config.height = TEST_RATED_HEIGHT;
-	config.rate_num = 30U;
-	config.rate_den = 1U;
-	config.rate_control = MEDIA_ENCODER_RATE_VBR;
-	config.bitrate = TEST_RATED_BITRATE;
-	config.max_bitrate = TEST_RATED_PEAK;
-	config.input = MEDIA_ENCODER_INPUT_NV12;
-	config.colour_description = 1;
-	config.primaries = 1U;
-	config.transfer = 1U;
-	config.matrix = 1U;
-	config.thread_count = threads;
-	error = media_h264sw_encoder_ops.open(&config, &state);
-	if (error != 0) {
-		printf("rated: open error %d\n", error);
-		exit(2);
-	}
+	/* The back end's encoder, so that its quantizers can be read. */
+	state = test_rated_open(threads);
 	encoder = state;
 	error = media_h264sw_encoder_ops.parameter_sets(state, &sets, &size);
 	if (error != 0) {
