@@ -74,6 +74,7 @@ static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
+static int box_font_unkerned(const struct css_style *style);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -2445,6 +2446,39 @@ box_font_memo_holds(
 	return 1;
 }
 
+/* Tells whether a style sets its text without kerning: font-feature-settings names 'kern' as off, or font-kerning is none and it does not name it. */
+static int
+box_font_unkerned(
+	const struct css_style *style)
+{
+	static const char name[] = "\"kern\"";
+	const struct vm_string *settings;
+	size_t at;
+	size_t index;
+
+	/* The last setting of the feature counts; its value is after a space (none: 1). */
+	settings = style->font_feature_settings;
+	at = 0;
+	if (settings != NULL)
+		at = settings->length;
+	while (at > 0) {
+		at--;
+		for (index = 0; index < sizeof(name) - 1U; index++) {
+			if (at + index >= settings->length || vm_string_at(settings, at + index) != (uint16_t)name[index])
+				break;
+		}
+		if (index < sizeof(name) - 1U)
+			continue;
+		index += at;
+		if (index + 1U >= settings->length || vm_string_at(settings, index) != ' ')
+			return 0;
+		return vm_string_at(settings, index + 1U) == '0';
+	}
+
+	/* The property's word. */
+	return style->font_kerning == CSS_FONT_KERNING_NONE;
+}
+
 /*
  * Picks the font a style draws text with.
  */
@@ -2469,6 +2503,7 @@ layout_font_of(
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
 	font->slant = style->font_italic;
+	font->no_kern = box_font_unkerned(style);
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)

@@ -6178,7 +6178,7 @@ list_fit_prefix(
 				cluster = list_pen_clamp(fragment->width);
 				continue;
 			}
-			error = text_glyph(walk->text, &fragment->font, shaped.code_point, 0, &glyph);
+			error = text_shaped_glyph(&shape, &shaped, &glyph);
 			if (error != 0)
 				return error;
 			advance = layout_glyph_advance(walk->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
@@ -7608,7 +7608,7 @@ list_fragment(
 		}
 
 		/* Measures the glyph. */
-		error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
+		error = text_shaped_glyph(&shape, &shaped, &glyph);
 		if (error != 0) {
 			walk->error = error;
 			return;
@@ -13304,7 +13304,7 @@ list_text_run(
 			pen = layout_pen_advance(pen, letter);
 
 		/* Measures the glyph for this code point or ligature. */
-		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
+		error = text_shaped_glyph(&shape, &shaped, &glyph);
 		if (error != 0) {
 			walk->error = error;
 			return;
@@ -14111,7 +14111,7 @@ list_caption_width(
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
-		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
+		error = text_shaped_glyph(&shape, &shaped, &glyph);
 		if (error != 0) {
 			walk->error = error;
 			return pen;

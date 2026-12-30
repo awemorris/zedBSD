@@ -104,6 +104,7 @@ canvas_state_reset(
 	state->baseline = CANVAS_BASELINE_ALPHABETIC;
 	state->direction = CANVAS_DIRECTION_INHERIT;
 	state->text_rendering = CANVAS_TEXT_RENDERING_AUTO;
+	state->font_kerning = CANVAS_FONT_KERNING_AUTO;
 }
 
 /*

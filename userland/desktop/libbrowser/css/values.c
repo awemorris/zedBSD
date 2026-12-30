@@ -10914,8 +10914,10 @@ values_single(
 				return EINVAL;
 			if (css_ident_equal(&tokens[0], "auto"))
 				value->keyword = 0;
-			else if (css_ident_equal(&tokens[0], "normal") || css_ident_equal(&tokens[0], "none"))
-				value->keyword = 1;
+			else if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = CSS_FONT_KERNING_NORMAL;
+			else if (css_ident_equal(&tokens[0], "none"))
+				value->keyword = CSS_FONT_KERNING_NONE;
 			else
 				return EINVAL;
 			return 0;
