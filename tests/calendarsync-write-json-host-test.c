@@ -517,7 +517,10 @@ test_rules(void)
 	mj_free(set);
 }
 
-/* Days added or removed are not sent. */
+/*
+ * Added days are not sent; removed days are not in the body, and their turns
+ * are removed afterwards.
+ */
 static void
 test_refusals(void)
 {
@@ -532,6 +535,7 @@ test_refusals(void)
 	const char *word;
 	char stream[CE_STREAM_ROOM];
 	int at;
+	int error;
 
 	spec_init(&spec);
 	spec.rule = "FREQ=DAILY";
@@ -547,8 +551,12 @@ test_refusals(void)
 		CHECK(mj_attach(value, keys[at], list) == 0);
 		body = NULL;
 		word = NULL;
-		CHECK(cg_create_body(value, "u", &body, &word) == ENOTSUP);
-		CHECK(body == NULL && word != NULL && strcmp(word, "rule") == 0);
+		error = cg_create_body(value, "u", &body, &word);
+		if (at == 0)
+			CHECK(error == ENOTSUP && body == NULL && word != NULL && strcmp(word, "rule") == 0);
+		else
+			CHECK(error == 0 && body != NULL && mj_get(body, "gone") == NULL);
+		mj_free(body);
 		ce_changes_clear(&changes);
 	}
 }
