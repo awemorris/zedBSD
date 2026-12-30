@@ -83,6 +83,10 @@ struct ph_thumb {
  * lists and of the grid, the photo chosen in the grid (-1 for none), and
  * the grid's columns as last drawn (for Up and Down).
  *
+ * The photos selected (pick.c): a flag for each photo of the library, as
+ * many as the thumbnails, and how many are set; where a range starts (-1
+ * for none), and whether a tap picks instead of showing a photo whole.
+ *
  * The photo shown whole (-1 for the grid), its picture and the turns it
  * was made with (none until the window gives it; failed when it cannot be
  * made), the slideshow and when it goes on.
@@ -109,6 +113,21 @@ struct ph_view {
 	int columns;
 	int reveal;
 
+	unsigned char *picked;
+	size_t picked_count;
+	size_t picked_logged;
+	long anchor;
+	int picking;
+
+	/* The modifiers held (main.c tracks them), and the ones at the last press of a button. */
+	unsigned modifiers;
+	unsigned press_modifiers;
+
+	/* A finger's long press the next frame's grid takes (the photo under it). */
+	int long_pressed;
+	double long_x;
+	double long_y;
+
 	long open;
 	struct kl_image picture;
 	int picture_turns;
@@ -127,8 +146,13 @@ struct ph_view {
 	long card_photo;
 	struct kl_field album_name;
 
-	/* Captures the requested deletion identity before a refreshed model changes indices. */
-	char removing[PH_ID_SIZE];
+	/*
+	 * The identities a deletion was asked for (allocated; removing_count of
+	 * them, 0 for none), taken before a reread changes the photos' indices.
+	 * main.c takes them over.
+	 */
+	char (*removing)[PH_ID_SIZE];
+	size_t removing_count;
 	int save;
 	int refresh;
 	unsigned import;
@@ -176,9 +200,9 @@ struct ph_view {
  * What a reread of the library keeps of the view, by ids (the photos'
  * indices change with the library): the list and its album, the photos
  * shown whole, chosen, on the album card and armed for a drag (empty for
- * none), the picture shown whole with the turns it was made with and
- * whether it failed, the slideshow and when it goes on, and the grid's
- * place.
+ * none), the photos selected (allocated; ph_view_restore frees them), the
+ * picture shown whole with the turns it was made with and whether it
+ * failed, the slideshow and when it goes on, and the grid's place.
  */
 struct ph_view_keep {
 	int list;
@@ -187,6 +211,9 @@ struct ph_view_keep {
 	char chosen[PH_ID_SIZE];
 	char card[PH_ID_SIZE];
 	char drag[PH_ID_SIZE];
+	char (*picked)[PH_ID_SIZE];
+	size_t picked_count;
+	int picking;
 	struct kl_image picture;
 	int picture_turns;
 	int picture_failed;
@@ -223,6 +250,13 @@ void ph_worker_drop_thumbs(void);
 int ph_worker_take(struct ph_result *result);
 int ph_worker_busy(void);
 
+/* The photos selected (pick.c); the list shown is given as indices into the library's photos. */
+void ph_pick_only(struct ph_view *view, long photo);
+void ph_pick_toggle(struct ph_view *view, long photo);
+void ph_pick_range(struct ph_view *view, const size_t *indices, size_t count, long photo);
+void ph_pick_all(struct ph_view *view, const size_t *indices, size_t count);
+void ph_pick_none(struct ph_view *view);
+
 /* The view (view.c). */
 int ph_view_init(struct ph_view *view);
 void ph_view_release(struct ph_view *view);
@@ -230,6 +264,9 @@ int ph_view_reset(struct ph_view *view);
 void ph_view_remember(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_restore(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_action(struct ph_view *view, unsigned action, uint64_t now_us);
+void ph_view_modifiers(struct ph_view *view, unsigned modifiers);
+void ph_view_long_press(struct ph_view *view, double x, double y);
+size_t ph_view_picked(const struct ph_view *view, size_t *indices, size_t capacity);
 void ph_view_key(struct ph_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 void ph_view_result(struct ph_view *view, struct ph_result *result);
 void ph_view_open(struct ph_view *view, long photo, uint64_t now_us);

@@ -357,6 +357,8 @@ v3.  Each may be repeated after an answer was lost.
   content as a revision.
 - **Removal is `trashed: true`.**  No request deletes a file for good.
 - A refusal for missing permission is shown as `read_only`; a full quota waits.
+  A change waiting for room, on either service, is not blocked, but the list of
+  what could not be sent shows it as failed (`full`, with `retry`).
 
 ## What can be lost
 
@@ -413,6 +415,46 @@ only here: a queued change, a write not finished, a file kept after a crash or
 a conflict, or a mount that is still in use answers `EBUSY`.
 
 ## The daemon's commands
+
+The kind's operations of the control socket, from `256` (`control.c`).  They
+are answered on the daemon's main thread and never wait for the network: what
+takes long goes to the account's sending thread or to the transfers.
+
+| Op | Request | Answer |
+| --- | --- | --- |
+| `256` FILES | `{"section":"failed"\|"moving"\|"recent","after":key}` | `{"files":[…],"total","more"}`, at most 32 rows |
+| `257` MARKS | `{"path":folder}` | `{"moving":[names],"failed":[names]}` of the folder's children, at most 512 each |
+| `258` MOUNTS | `{}` | `{"mounts":[{"account","service","path"}]}` |
+| `259` TRASH | `{"paths":[…]}`, at most 64 | `{"done":[…],"refused":[{"path","error"}]}` |
+| `262` DOWNLOAD | `{"path"}` | `0` once the fetching has begun |
+| `263` FREE | `{"path"}` | `{"count"}` of local copies let go |
+| `264` AGAIN | `{"account","key"}`, no key for every row that can | `0` |
+
+A row of FILES has `account`, `key`, `name`, `place` (the folder from the top,
+`""` for the top), `folder` (that folder's path under the mount, left out when
+it is not shown), `word`, `detail`, `trying`, `can`, `size`, `old` (the time of
+the service's version, `0` for none), `dir`, `up`, `count`, `holding`,
+`behind`, and for the recent ones `kind` (`up`, `down`, `removed`,
+`restored`) and `time`.
+
+| `key` | Row | `word` | `can` |
+| --- | --- | --- | --- |
+| `q:<seq>` | a blocked change, or one waiting for room at a full service | the change's (`full` when waiting for room) | `retry` |
+| `q:<seq>`, no object | bytes whose record was lost; `name` is empty | `damaged`, `unreadable` | none |
+| `w:<file>` | a write that could not be finished, one open more than 10 minutes, or bytes left without a record | `disk`, `source`, `busy` | `retry` when closed |
+| `f:<node>` | a download that failed three times in a row | why | `retry` |
+
+Changes come first, newest first, then the writes, then the downloads; `after`
+is a place in that order, so a row gone meanwhile loses nothing.  What is
+inside a folder the service would not make is one row of the folder, `count`
+saying how many.  A change waiting more than 30 seconds behind another names
+the first one in `behind`.  A row that is gone answers `ENOENT`, an open write
+`EBUSY`, a row without an object `EINVAL`.
+
+TRASH answers `EINVAL` for the top and paths outside the mounts, `EPERM` for
+documents, shortcuts and read-only things, `ENOTEMPTY` when something inside is
+only on this computer and `EBUSY` while a program writes it.  FREE lets go only
+copies the service has, with nothing waiting, written or open.
 
 Control commands expose sync status, marks, mounts, trash, rename, local move,
 download, free, retry, and discard operations over the daemon's command channel.
@@ -505,3 +547,9 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   and removing, writing while the service is away and restarting, twenty kills
   while writing, a refused mount, a pause and a taken mount point, removing an
   account, and two accounts.
+- `tests/cloud-control-host-test.{c,sh}`: the daemon's commands with the same
+  daemon and stand-ins (`tests/cloud-daemon-driver.{c,h}`): every kind of
+  failed row and its retry, pages while rows go, a folder that cannot be made,
+  marks, the service's trash and its refusals, downloading and freeing, every
+  operation within 200 ms during a 100 MB upload, and operations while the
+  account and the daemon end.

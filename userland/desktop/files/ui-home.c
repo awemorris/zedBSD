@@ -186,6 +186,8 @@ fm_home_gather(
 		snprintf(board->cards[board->card_count].path, sizeof(board->cards[0].path), "%s", path);
 		snprintf(board->cards[board->card_count].label, sizeof(board->cards[0].label), "%s", home_folders[index].label);
 		board->cards[board->card_count].count = fm_dir_count(path, app->show_hidden);
+		board->cards[board->card_count].modified = status.st_mtime;
+		board->cards[board->card_count].counted = app->wall;
 		board->card_count++;
 	}
 
@@ -899,6 +901,38 @@ home_hero(
 
 	/* The mark and the system's name at the upper right. */
 	home_hero_brand(app, canvas, x, y, width);
+}
+
+/*
+ * Tells whether a folder of the dashboard's cards changed since its items
+ * were counted: its time moved, or was the very moment of the count, when a
+ * later change may have the same time.
+ */
+int
+fm_home_stale(
+	const struct fm_app *app)
+{
+	const struct fm_home_card *card;
+	struct stat status;
+	int index;
+	int error;
+
+	/* Each card's folder. */
+	for (index = 0; index < app->dashboard.card_count; index++) {
+		card = &app->dashboard.cards[index];
+		error = stat(card->path, &status);
+		if (error != 0)
+			return 1;
+		if (status.st_mtime != card->modified)
+			return 1;
+
+		/* A count of that moment is made once more when the moment has passed. */
+		if (card->counted <= card->modified + 1 && app->wall > card->modified + 1)
+			return 1;
+	}
+
+	/* Every count is still right. */
+	return 0;
 }
 
 /*

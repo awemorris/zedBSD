@@ -572,6 +572,20 @@ struct layout_marker_content {
 	int spaced;			/* A space follows the picture. */
 };
 
+/*
+ * The glyph a stretched or large operator, or a root's sign, is drawn with
+ * (math.c, in the tree's arena): the font and shape, its place from the left
+ * of the content box and the height of its bottom below the content box's
+ * top, and its width.
+ */
+struct layout_math_glyph {
+	struct text_font font;
+	struct text_math_shape shape;
+	layout_unit x;
+	layout_unit bottom;
+	layout_unit width;
+};
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -868,6 +882,16 @@ struct layout_box {
 	layout_unit math_baseline;
 	layout_unit math_surd;
 	layout_unit math_line[4];
+
+	/*
+	 * The glyph drawn in place of the box's text or of a root's polygon (NULL: none); the height above and depth below the
+	 * baseline a row gives a stretchy operator, and whether it has; and whether the box is its formula's first in the flow
+	 * (which its operator's form reads).
+	 */
+	struct layout_math_glyph *math_glyph;
+	layout_unit math_target[2];
+	unsigned char math_stretched;
+	unsigned char math_leading;
 
 	/* Final horizontal Grid tracks in CSS pixels, owned by this layout tree's arena. */
 	double *grid_used_columns;

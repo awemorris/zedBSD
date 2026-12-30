@@ -90,6 +90,9 @@
 /* The largest font size a text item's glyphs are drawn at (the rasterizer draws none larger). */
 #define LIST_TEXT_PIXELS_MAX	1024.0f
 
+/* The most parts of a stretched operator's glyph drawn: taller ones end past any window. */
+#define LIST_MATH_PARTS		512
+
 /* The corners of a root's sign, and the lines through each row of pixels its coverage is sampled on. */
 #define LIST_SURD_POINTS	9
 #define LIST_SURD_LINES		4
@@ -776,6 +779,7 @@ static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_column_rules(struct list_walk *walk, const struct layout_box *box);
 static void list_math(struct list_walk *walk, const struct layout_box *box);
+static void list_math_glyph(struct list_walk *walk, const struct layout_box *box);
 static void list_surd(struct list_walk *walk, const struct layout_box *box, layout_unit left, layout_unit line_top, layout_unit bottom);
 static size_t list_surd_crossings(float points[LIST_SURD_POINTS][2], float height, float *crossings);
 static float list_surd_cover(float crossings[LIST_SURD_LINES][LIST_SURD_POINTS], const size_t *counts, int column);
@@ -4462,8 +4466,11 @@ list_box_own(
 	if (own && box->style->column_rule_style != CSS_BORDER_NONE && box->style->column_rule_style != CSS_BORDER_HIDDEN)
 		list_column_rules(walk, box);
 
-	/* A formula's fraction bar, or a root's line and sign (math.c keeps a line of no height when there is none). */
-	if (own && box->style->math && box->math_line[3] > 0)
+	/*
+	 * A formula's fraction bar, a root's line and sign, or a stretched operator's glyph (math.c keeps a line of no
+	 * height and no glyph when there is none).
+	 */
+	if (own && box->style->math && (box->math_line[3] > 0 || box->math_glyph != NULL))
 		list_math(walk, box);
 
 	/* The theme draws the progress bar. */
@@ -5439,6 +5446,69 @@ list_column_rules(
 	}
 }
 
+/*
+ * Draws the glyph of a stretched operator or of a root's sign, the parts of
+ * an assembly one over the other from the bottom up.
+ */
+static void
+list_math_glyph(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_math_glyph *sign;
+	const struct text_math_part *part;
+	struct paint_glyph *drawn;
+	struct paint_item item;
+	struct text_glyph glyph;
+	float bottom;
+	int repeats;
+	int drawn_parts;
+	int index;
+	int again;
+	int error;
+
+	/* What every part shares: the font, the element's color and the place from the left. */
+	sign = box->math_glyph;
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_TEXT;
+	item.font = sign->font;
+	item.color = box->style->color;
+	item.width = sign->width;
+	item.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + sign->x;
+	bottom = layout_to_px(box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + sign->bottom);
+
+	/* Each part with the bottom of its ink on the bottom of its place; no more of them than the limit. */
+	drawn_parts = 0;
+	for (index = 0; index < sign->shape.count; index++) {
+		part = &sign->shape.part[index];
+		repeats = part->extender ? sign->shape.repeat : 1;
+		for (again = 0; again < repeats && drawn_parts < LIST_MATH_PARTS; again++) {
+			error = text_glyph(walk->text, &sign->font, part->glyph, 0, &glyph);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			drawn = wb_arena_alloc(&walk->list->arena, sizeof(*drawn));
+			if (drawn == NULL) {
+				walk->error = ENOMEM;
+				return;
+			}
+			memset(drawn, 0, sizeof(*drawn));
+			drawn->code_point = part->glyph;
+			item.glyphs = drawn;
+			item.glyph_count = 1;
+			item.y = layout_from_px(bottom) - (layout_unit)(glyph.height - glyph.top) * LAYOUT_UNIT;
+			error = list_push_text(walk, &item);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			bottom -= part->length - sign->shape.overlap;
+			drawn_parts++;
+		}
+	}
+}
+
 /* Adds the line of a fraction or of a root, and the root's sign, in the box's text color. */
 static void
 list_math(
@@ -5459,7 +5529,14 @@ list_math(
 	line_bottom = list_snap_pixel(top + box->math_line[1] + box->math_line[3] + LAYOUT_UNIT / 2, 0);
 	if (line_bottom <= line_top)
 		line_bottom = line_top + LAYOUT_UNIT;
-	list_rect(walk, left + box->math_line[0], line_top, box->math_line[2], line_bottom - line_top, box->style->color);
+	if (box->math_line[3] > 0)
+		list_rect(walk, left + box->math_line[0], line_top, box->math_line[2], line_bottom - line_top, box->style->color);
+
+	/* A sign drawn with a glyph: a stretched operator's or a root's. */
+	if (box->math_glyph != NULL) {
+		list_math_glyph(walk, box);
+		return;
+	}
 
 	/* A root's sign ends where its line starts, and reaches from the line to the content's bottom. */
 	if (box->math_surd != 0)
@@ -8287,6 +8364,10 @@ list_fragment(
 	item.glyphs = glyphs;
 	item.glyph_count = count;
 	opacity = list_inline_opacity(walk, fragment->box);
+
+	/* A stretched operator's text takes its place without showing: its box draws the glyph. */
+	if (fragment->box->parent != NULL && fragment->box->parent->math_glyph != NULL)
+		hidden = 1;
 
 	/* The backgrounds cut to text that reach it go under its shadow. */
 	if (walk->fills != NULL && !hidden)

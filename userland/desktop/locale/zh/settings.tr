@@ -1866,6 +1866,9 @@ msg	Image Viewer	图像查看器
 msg	Video Player	视频播放器
 msg	Music	音乐
 msg	Text Editor	文本编辑器
+msg	Quick Look	快速查看
+msg	Terminal (less)	终端 (less)
+msg	Terminal (ed)	终端 (ed)
 msg	Open files with	打开文件使用的应用
 msg	Use the System's Defaults	恢复系统默认设置
 msg	The change could not be saved.	无法存储更改。

@@ -58,12 +58,27 @@
 /* The key Q, which quits with Ctrl. */
 #define PH_KEY_Q		16U
 
+/* The longest list of files (their URIs) a drag of several photos carries. */
+#define PH_DRAG_LIST_MAX	65536U
+
 /* The longest side of a photo handed to another program as a picture (ws189-p003). */
 #define PH_DRAG_SIDE		2048
 
 /* The application's id, which the file chooser's window takes too, and the thumbnails' folder under the cache folder. */
 #define PH_APPLICATION		"photos"
 #define PH_CACHE		"keiland/photos"
+
+/* The Ctrl and Shift keys (their codes), each a bit of the keys held. */
+#define PH_KEY_LEFTCTRL		29U
+#define PH_KEY_RIGHTCTRL	97U
+#define PH_KEY_LEFTSHIFT	42U
+#define PH_KEY_RIGHTSHIFT	54U
+#define PH_HELD_LEFTCTRL	1U
+#define PH_HELD_RIGHTCTRL	2U
+#define PH_HELD_LEFTSHIFT	4U
+#define PH_HELD_RIGHTSHIFT	8U
+#define PH_HELD_CTRL		(PH_HELD_LEFTCTRL | PH_HELD_RIGHTCTRL)
+#define PH_HELD_SHIFT		(PH_HELD_LEFTSHIFT | PH_HELD_RIGHTSHIFT)
 
 /* The program that shows a photo's file in its folder. */
 #define PH_FILES		KEILAND_BINDIR "/files"
@@ -100,19 +115,21 @@ struct ph_window {
 	/*
 	 * The marks' update under way (0: none, ws157-p014) and the photos
 	 * and albums it carries, marked changed again when it fails; and the
-	 * identity a deletion waits on it for.
+	 * identities a deletion waits on it for.
 	 */
 	uint32_t marks_request;
 	char (*marks_photos)[PH_ID_SIZE];
 	size_t marks_photo_count;
 	char (*marks_albums)[PH_ID_SIZE];
 	size_t marks_album_count;
-	char remove_after[PH_ID_SIZE];
+	char (*remove_after)[PH_ID_SIZE];
+	size_t remove_after_count;
 
 	/* Coalesces media notifications while a background import or refresh is running. */
 	int media_again;
-	/* A confirmation retains its identity independently of library refreshes. */
-	char removing[PH_ID_SIZE];
+	/* A confirmation retains its identities independently of library refreshes. */
+	char (*removing)[PH_ID_SIZE];
+	size_t removing_count;
 	struct kl_file_chooser *chooser;
 	unsigned chooser_for;
 	int answered;
@@ -132,6 +149,9 @@ struct ph_window {
 	 */
 	int lit_changed;
 	unsigned buttons_held;
+
+	/* The Ctrl and Shift keys held (PH_HELD_*), which a click of a press takes. */
+	unsigned held;
 
 	/*
 	 * The files dropped on the window that the media worker has not taken
@@ -178,12 +198,15 @@ static void ph_chooser_done(void *data, struct kl_file_chooser *chooser, unsigne
 static void ph_chosen(struct ph_window *photos);
 static void ph_cache_folder(char *folder, size_t size);
 static int ph_loop(struct ph_window *photos, unsigned timeout);
+static void ph_held(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_input(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_drag(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_drop(struct ph_window *photos, const char *list, size_t length);
 static void ph_drops_next(struct ph_window *photos);
 static void ph_drops_forget(struct ph_window *photos);
 static void ph_drag_start(struct ph_window *photos, long photo);
+static void ph_drag_many(struct ph_window *photos, long photo, size_t picked);
+static void ph_drag_icon(const struct ph_window *photos, long photo, struct kl_drag_icon *icon);
 static int ph_drag_picture(struct ph_window *photos, long photo, unsigned char **png, size_t *size);
 static int ph_uri(const char *path, char *uri, size_t size);
 static void ph_results(struct ph_window *photos);
@@ -194,7 +217,8 @@ static void ph_marks_forget(struct ph_window *photos);
 static void ph_marks_taken(struct ph_window *photos);
 static void ph_marks_answer(struct ph_window *photos, int error);
 static void ph_marks_finish(struct ph_window *photos);
-static void ph_remove_start(struct ph_window *photos, const char *id, uint64_t now_us);
+static void ph_remove_start(struct ph_window *photos, const char (*ids)[PH_ID_SIZE], size_t count, uint64_t now_us);
+static void ph_removal_forget(struct ph_window *photos);
 static int ph_resize(struct ph_window *photos);
 static double ph_units(unsigned scale, double pixels);
 static int ph_pixel(int units, unsigned scale);
@@ -350,6 +374,9 @@ main(
 
 	/* Commit edits deferred during import (waiting for an update under way) before releasing the UI-owned library. */
 	ph_marks_finish(&photos);
+
+	ph_removal_forget(&photos);
+	free(photos.remove_after);
 
 	/* Thumbnail jobs no longer refer to the library after this join. */
 	ph_worker_stop();
@@ -840,10 +867,13 @@ ph_loop(
 			return 0;
 		}
 
-		/* Preserves the chosen identity before a completed refresh replaces the view. */
-		if (photos->view.removing[0] != '\0') {
-			memcpy(photos->removing, photos->view.removing, PH_ID_SIZE);
-			photos->view.removing[0] = '\0';
+		/* Takes over the chosen identities before a completed refresh replaces the view. */
+		if (photos->view.removing_count != 0U) {
+			ph_removal_forget(photos);
+			photos->removing = photos->view.removing;
+			photos->removing_count = photos->view.removing_count;
+			photos->view.removing = NULL;
+			photos->view.removing_count = 0U;
 			photos->dirty = 1;
 		}
 
@@ -885,7 +915,7 @@ ph_loop(
 				/* A pending confirmation cannot be retargeted by menu actions. */
 				if (event.input.code == PH_ACTION_SHOW)
 					ph_show_file(photos);
-				else if (photos->removing[0] == '\0' || event.input.code == PH_ACTION_QUIT)
+				else if (photos->removing_count == 0U || event.input.code == PH_ACTION_QUIT)
 					ph_view_action(&photos->view, event.input.code, kl_clock_us());
 				photos->dirty = 1;
 			} else {
@@ -957,6 +987,66 @@ ph_loop(
 }
 
 /*
+ * Follows the Ctrl and Shift keys held and gives them to the view; a press
+ * of a button keeps them for its click (which comes with a later frame,
+ * after the keys may be up).
+ */
+static void
+ph_held(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	unsigned modifiers;
+	unsigned bit;
+
+	/* The keys of their own; other keys say what is held with them. */
+	bit = 0U;
+	if (event->kind == KL_WINDOW_KEY) {
+		if (event->code == PH_KEY_LEFTCTRL)
+			bit = PH_HELD_LEFTCTRL;
+		else if (event->code == PH_KEY_RIGHTCTRL)
+			bit = PH_HELD_RIGHTCTRL;
+		else if (event->code == PH_KEY_LEFTSHIFT)
+			bit = PH_HELD_LEFTSHIFT;
+		else if (event->code == PH_KEY_RIGHTSHIFT)
+			bit = PH_HELD_RIGHTSHIFT;
+
+		if (bit != 0U) {
+			if (event->pressed)
+				photos->held |= bit;
+			else
+				photos->held &= ~bit;
+		} else {
+			/* A key held before the window had the keys, or a release it missed. */
+			if ((event->modifiers & KL_MOD_CTRL) == 0U)
+				photos->held &= ~PH_HELD_CTRL;
+			else if ((photos->held & PH_HELD_CTRL) == 0U)
+				photos->held |= PH_HELD_LEFTCTRL;
+
+			if ((event->modifiers & KL_MOD_SHIFT) == 0U)
+				photos->held &= ~PH_HELD_SHIFT;
+			else if ((photos->held & PH_HELD_SHIFT) == 0U)
+				photos->held |= PH_HELD_LEFTSHIFT;
+		}
+	}
+
+	/* The window losing the keys no longer sees them go up. */
+	if (event->kind == KL_WINDOW_FOCUS && !event->pressed)
+		photos->held = 0U;
+
+	/* The view's. */
+	modifiers = 0U;
+	if ((photos->held & PH_HELD_CTRL) != 0U)
+		modifiers |= KL_MOD_CTRL;
+	if ((photos->held & PH_HELD_SHIFT) != 0U)
+		modifiers |= KL_MOD_SHIFT;
+	ph_view_modifiers(&photos->view, modifiers);
+
+	if (event->kind == KL_WINDOW_BUTTON && event->pressed)
+		photos->view.press_modifiers = modifiers | (event->modifiers & (KL_MOD_CTRL | KL_MOD_SHIFT));
+}
+
+/*
  * Gives one input of the window to the view's widgets, or takes it as the
  * window's: Ctrl+Q, a new size, the close.
  */
@@ -968,6 +1058,8 @@ ph_input(
 	unsigned pane_flags;
 	long photo;
 	int taken;
+
+	ph_held(photos, event);
 
 	/* Ctrl+Q quits. */
 	if (event->kind == KL_WINDOW_KEY && event->pressed && (event->modifiers & KL_MOD_CTRL) != 0U && event->code == PH_KEY_Q) {
@@ -985,8 +1077,8 @@ ph_input(
 	/* Lets go of pane dragging while a full photo, album card, or delete confirmation owns input. */
 	if (photos->view.open >= 0 ||
 	    photos->view.adding ||
-	    photos->removing[0] != '\0' ||
-	    photos->view.removing[0] != '\0') {
+	    photos->removing_count != 0U ||
+	    photos->view.removing_count != 0U) {
 		pane_flags = pn_let_go(&photos->view.panes, photos->ui);
 	} else {
 		pane_flags = pn_input(&photos->view.panes, photos->ui, event, photos->scale);
@@ -1090,7 +1182,7 @@ ph_drag(
 		photos->drop_own = event->pressed;
 	refused = 0;
 	if (photos->drop_own || photos->chooser != NULL ||
-	    photos->removing[0] != '\0' || photos->view.removing[0] != '\0')
+	    photos->removing_count != 0U || photos->view.removing_count != 0U)
 		refused = 1;
 
 	/* Each of the drag and drop inputs. */
@@ -1260,11 +1352,10 @@ ph_drag_start(
 	struct kl_drag_data data[2];
 	struct kl_drag_icon icon;
 	struct ph_photo *list;
-	struct ph_thumb *thumb;
-	const struct kl_image *picture;
 	unsigned char *png;
 	char uri[PH_PATH_MAX * 3 + 16];
 	size_t count;
+	size_t picked;
 	size_t uri_length;
 	size_t png_size;
 	int error;
@@ -1273,6 +1364,17 @@ ph_drag_start(
 	list = ph_photos(&count);
 	if (photo < 0 || (size_t)photo >= count)
 		return;
+
+	/* A drag from a photo not selected selects it alone; from one of several selected it takes them all. */
+	if (photos->view.open < 0 && (size_t)photo < photos->view.thumb_count) {
+		if (photos->view.picked[photo] == 0)
+			ph_pick_only(&photos->view, photo);
+		picked = ph_view_picked(&photos->view, NULL, 0U);
+		if (picked > 1U) {
+			ph_drag_many(photos, photo, picked);
+			return;
+		}
+	}
 
 	/* Its file as a URI with its line's end. */
 	error = ph_uri(list[photo].path, uri, sizeof(uri));
@@ -1292,23 +1394,7 @@ ph_drag_start(
 	data[1].data = NULL;
 	data[1].length = 0;
 
-	/* Its thumbnail under the pointer (the photo shown whole, else the grid's thumbnail), held at its middle. */
-	picture = NULL;
-	if (photo == photos->view.open && photos->view.picture.pixels != NULL)
-		picture = &photos->view.picture;
-	thumb = NULL;
-	if ((size_t)photo < photos->view.thumb_count)
-		thumb = &photos->view.thumbs[photo];
-	if (picture == NULL && thumb != NULL && thumb->state == PH_THUMB_READY)
-		picture = &thumb->image;
-	memset(&icon, 0, sizeof(icon));
-	if (picture != NULL && picture->stride == (size_t)picture->width) {
-		icon.pixels = picture->pixels;
-		icon.width = picture->width;
-		icon.height = picture->height;
-		icon.hot_x = picture->width / 2;
-		icon.hot_y = picture->height / 2;
-	}
+	ph_drag_icon(photos, photo, &icon);
 
 	/* The drag, from the press, as a copy; the press is the drag's now. */
 	if (icon.pixels != NULL) {
@@ -1337,6 +1423,118 @@ ph_drag_start(
 
 	/* Succeeded or not, the drag goes on (a picture not made leaves the file alone). */
 	ph_log("DND picture photo=%ld bytes=%lu errno=%d", photo, (unsigned long)png_size, error);
+}
+
+/*
+ * Starts a drag of the photos selected (picked of them), from one of them:
+ * their files as a list of URIs, the dragged one's picture under the
+ * pointer.  A list longer than the most a drag carries is not started.
+ */
+static void
+ph_drag_many(
+	struct ph_window *photos,
+	long photo,
+	size_t picked)
+{
+	struct kl_drag_data data;
+	struct kl_drag_icon icon;
+	struct ph_photo *list;
+	size_t *indices;
+	char *uris;
+	char uri[PH_PATH_MAX * 3 + 16];
+	size_t count;
+	size_t index;
+	size_t length;
+	size_t used;
+	int error;
+
+	/* The press is the drag's now, started or not (a release must not select the one photo). */
+	(void)kl_ui_pointer_cancel(photos->ui);
+
+	list = ph_photos(&count);
+	indices = malloc(picked * sizeof(indices[0]));
+	uris = malloc(PH_DRAG_LIST_MAX + 1U);
+	if (indices == NULL || uris == NULL) {
+		free(indices);
+		free(uris);
+		ph_log("DND failed count=%lu errno=%d", (unsigned long)picked, ENOMEM);
+		return;
+	}
+
+	/* Each file's line, in the list's order. */
+	picked = ph_view_picked(&photos->view, indices, picked);
+	used = 0U;
+	for (index = 0; index < picked; index++) {
+		error = ph_uri(list[indices[index]].path, uri, sizeof(uri));
+		if (error != 0) {
+			ph_log("DND failed photo=%lu errno=%d", (unsigned long)indices[index], error);
+			break;
+		}
+
+		length = strlen(uri);
+		if (length > PH_DRAG_LIST_MAX - used) {
+			ph_view_notice(&photos->view, "Too many photos to drag.", kl_clock_us());
+			break;
+		}
+
+		memcpy(uris + used, uri, length + 1U);
+		used += length;
+	}
+
+	free(indices);
+	if (index < picked) {
+		free(uris);
+		return;
+	}
+
+	/* The drag, from the press, as a copy. */
+	data.type = "text/uri-list";
+	data.data = uris;
+	data.length = used;
+	ph_drag_icon(photos, photo, &icon);
+	if (icon.pixels != NULL)
+		error = kl_window_start_drag_icon(photos->window, &data, 1U, KL_DND_COPY, kl_window_press_serial(photos->window), &icon);
+	else
+		error = kl_window_start_drag(photos->window, &data, 1U, KL_DND_COPY, kl_window_press_serial(photos->window));
+	free(uris);
+
+	if (error != 0) {
+		ph_log("DND failed count=%lu errno=%d", (unsigned long)picked, error);
+		return;
+	}
+
+	/* The log line the tests read. */
+	ph_log("DND start count=%lu", (unsigned long)picked);
+}
+
+/* A photo's picture under the pointer: the one shown whole, else the grid's thumbnail, held at its middle. */
+static void
+ph_drag_icon(
+	const struct ph_window *photos,
+	long photo,
+	struct kl_drag_icon *icon)
+{
+	const struct kl_image *picture;
+	const struct ph_thumb *thumb;
+
+	picture = NULL;
+	if (photo == photos->view.open && photos->view.picture.pixels != NULL)
+		picture = &photos->view.picture;
+	thumb = NULL;
+	if ((size_t)photo < photos->view.thumb_count)
+		thumb = &photos->view.thumbs[photo];
+	if (picture == NULL && thumb != NULL && thumb->state == PH_THUMB_READY)
+		picture = &thumb->image;
+
+	memset(icon, 0, sizeof(*icon));
+	if (picture == NULL || picture->stride != (size_t)picture->width)
+		return;
+
+	icon->pixels = picture->pixels;
+	icon->width = picture->width;
+	icon->height = picture->height;
+	icon->hot_x = picture->width / 2;
+	icon->hot_y = picture->height / 2;
 }
 
 /*
@@ -1692,8 +1890,6 @@ ph_marks_answer(
 	struct ph_window *photos,
 	int error)
 {
-	char id[PH_ID_SIZE];
-
 	/* No update under way any more. */
 	photos->marks_request = 0U;
 	photos->dirty = 1;
@@ -1702,7 +1898,9 @@ ph_marks_answer(
 	if (error != 0) {
 		ph_marks_forget(photos);
 		photos->marks_failed = 1;
-		photos->remove_after[0] = '\0';
+		free(photos->remove_after);
+		photos->remove_after = NULL;
+		photos->remove_after_count = 0U;
 		ph_view_notice(&photos->view, "The media changes could not be saved.", kl_clock_us());
 		return;
 	}
@@ -1714,10 +1912,11 @@ ph_marks_answer(
 	photos->marks_failed = 0;
 
 	/* A deletion that waited for it. */
-	if (photos->remove_after[0] != '\0') {
-		memcpy(id, photos->remove_after, PH_ID_SIZE);
-		photos->remove_after[0] = '\0';
-		ph_remove_start(photos, id, kl_clock_us());
+	if (photos->remove_after_count != 0U) {
+		ph_remove_start(photos, (const char (*)[PH_ID_SIZE])photos->remove_after, photos->remove_after_count, kl_clock_us());
+		free(photos->remove_after);
+		photos->remove_after = NULL;
+		photos->remove_after_count = 0U;
 	}
 
 	/* A refresh that waited for it. */
@@ -1966,7 +2165,7 @@ ph_draw(
 		if (!taken)
 			break;
 		if (event.kind == KL_EVENT_KEY) {
-			if (photos->removing[0] == '\0') {
+			if (photos->removing_count == 0U) {
 				if (photos->view.open < 0 && !photos->view.adding) {
 					pane_flags = pn_key(&photos->view.panes, photos->ui, &event, now_us);
 					if ((pane_flags & PN_WHOLE) != 0U)
@@ -1978,6 +2177,15 @@ ph_draw(
 				}
 				ph_view_key(&photos->view, event.code, event.modifiers, now_us);
 			}
+			photos->dirty = 1;
+		}
+
+		/* A finger's long press on a photo of the grid starts picking (not under a confirmation or the album card). */
+		if (event.kind == KL_EVENT_LONG_PRESS &&
+		    photos->removing_count == 0U &&
+		    photos->view.open < 0 &&
+		    !photos->view.adding) {
+			ph_view_long_press(&photos->view, event.x, event.y);
 			photos->dirty = 1;
 		}
 	}
@@ -2026,12 +2234,16 @@ ph_draw_view(
 	size_t album;
 	long open;
 	long chosen;
+	size_t picked;
+	int picking;
 	int list;
 	int adding;
 
 	/* What the view shows before it draws. */
 	open = photos->view.open;
 	chosen = photos->view.chosen;
+	picked = photos->view.picked_count;
+	picking = photos->view.picking;
 	list = photos->view.list;
 	album = photos->view.album;
 	adding = photos->view.adding;
@@ -2040,16 +2252,16 @@ ph_draw_view(
 	kl_ui_begin(photos->ui, now_us);
 	ph_view_draw(&photos->view, photos->ui, &photos->style, (int)photos->logical_width, (int)photos->logical_height, now_us);
 	if (open != photos->view.open || chosen != photos->view.chosen || list != photos->view.list || album != photos->view.album ||
-	    adding != photos->view.adding)
+	    adding != photos->view.adding || picked != photos->view.picked_count || picking != photos->view.picking)
 		photos->dirty = 1;
 
 	/* The dialog consumes input after the view, using the common modal widget. */
-	if (photos->removing[0] != '\0')
+	if (photos->removing_count != 0U)
 		ph_delete_dialog(photos, now_us);
 	photos->moving = kl_ui_end(photos->ui, now_us);
 }
 
-/* Confirms one selected identity before admitting a background deletion job. */
+/* Confirms the selected identities before admitting a background deletion job. */
 static void
 ph_delete_dialog(
 	struct ph_window *photos,
@@ -2057,6 +2269,9 @@ ph_delete_dialog(
 {
 	static const char *const labels[] = {"Delete", "Cancel"};
 	struct kl_rect area;
+	const char *title;
+	const char *text;
+	char heading[48];
 	int answer;
 
 	/* The confirmation covers both the managed file and its library entry. */
@@ -2064,13 +2279,20 @@ ph_delete_dialog(
 	area.y = 0;
 	area.width = (int)photos->logical_width;
 	area.height = (int)photos->logical_height;
-	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, "Delete media?", "Permanently delete this item from the library? The original import source is kept.", labels, 2);
+	title = "Delete media?";
+	text = "Permanently delete this item from the library? The original import source is kept.";
+	if (photos->removing_count > 1U) {
+		(void)snprintf(heading, sizeof(heading), "Delete %lu items?", (unsigned long)photos->removing_count);
+		title = heading;
+		text = "Permanently delete these items from the library? The original import sources are kept.";
+	}
+	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, title, text, labels, 2);
 	if (answer < 0)
 		return;
 
 	/* Cancel leaves the database and the pending worker untouched. */
 	if (answer != 0) {
-		photos->removing[0] = '\0';
+		ph_removal_forget(photos);
 		photos->dirty = 1;
 		return;
 	}
@@ -2078,37 +2300,51 @@ ph_delete_dialog(
 	/* Preserve local metadata changes before the worker requests the latest database: an update under way is waited for. */
 	ph_marks(photos);
 	if (photos->marks_request != 0U) {
-		memcpy(photos->remove_after, photos->removing, PH_ID_SIZE);
-		photos->removing[0] = '\0';
+		free(photos->remove_after);
+		photos->remove_after = photos->removing;
+		photos->remove_after_count = photos->removing_count;
+		photos->removing = NULL;
+		photos->removing_count = 0U;
 		photos->dirty = 1;
 		return;
 	}
 
 	/* The deletion, unless the marks could not be saved. */
 	if (photos->marks_failed) {
-		photos->removing[0] = '\0';
+		ph_removal_forget(photos);
 		photos->dirty = 1;
 		ph_view_notice(&photos->view, "The media deletion could not be started.", now_us);
 		return;
 	}
 
 	/* The deletion now. */
-	ph_remove_start(photos, photos->removing, now_us);
-	photos->removing[0] = '\0';
+	ph_remove_start(photos, (const char (*)[PH_ID_SIZE])photos->removing, photos->removing_count, now_us);
+	ph_removal_forget(photos);
 	photos->dirty = 1;
 }
 
-/* Starts the worker's deletion of one identity and says so. */
+/* Frees the identities a confirmation holds. */
+static void
+ph_removal_forget(
+	struct ph_window *photos)
+{
+	free(photos->removing);
+	photos->removing = NULL;
+	photos->removing_count = 0U;
+}
+
+/* Starts the worker's deletion of the identities (it keeps its own copy) and says so. */
 static void
 ph_remove_start(
 	struct ph_window *photos,
-	const char *id,
+	const char (*ids)[PH_ID_SIZE],
+	size_t count,
 	uint64_t now_us)
 {
 	int error;
 
 	/* The worker's job. */
-	error = ph_media_worker_remove(id);
+	error = ph_media_worker_remove(ids, count);
 	if (error == EBUSY) {
 		ph_view_notice(&photos->view, "A media operation is already running. Try again when it finishes.", now_us);
 		return;

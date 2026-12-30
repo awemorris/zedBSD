@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds calendarsync with the addresses of tests/calendarsync-services.c and
 # tests/calendarsync-daemon-host-test.c, and runs the test against
-# accountd-fake and tests/online-fake/{server.py,graph_calendar.py}, then
+# accountd-fake and tests/online-fake/{server.py,graph_calendar.py,gcal.py}, then
 # checks that no token, address, name or id reached a log.
 #
 #   sh tests/calendarsync-daemon-host-test.sh OUTDIR
@@ -90,6 +90,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" "$CORE/change.c" "$CORE/compare.c" "$CORE/join.c" \
+	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
 	$CALENDAR_CORE $ONLINE_CORE \
@@ -117,18 +118,23 @@ online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key"
 	"$RUN/port" "$RUN/ctrl" "graph_calendar" "$RUN/data.json" "$RUN/server.log"
 PORT=$(online_fake_wait_file "$RUN/port")
 CTRL=$(online_fake_wait_file "$RUN/ctrl")
+online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key" \
+	"$RUN/google.port" "$RUN/google.ctrl" "gcal" "$RUN/data.json" "$RUN/server-google.log"
+GOOGLE_PORT=$(online_fake_wait_file "$RUN/google.port")
+GOOGLE_CTRL=$(online_fake_wait_file "$RUN/google.ctrl")
 
 failures=0
 if ! timeout 300 "$OUT/calendarsync-daemon-host-test" \
-	"$OUT/calendarsync" "$OUT/accountd-fake" "$HOMES" "$PORT" "$CTRL" "$RUN/certs/ca.pem" > "$OUT/run.log" 2>&1; then
+	"$OUT/calendarsync" "$OUT/accountd-fake" "$HOMES" "$PORT" "$CTRL" "$RUN/certs/ca.pem" \
+	"$GOOGLE_PORT" "$GOOGLE_CTRL" > "$OUT/run.log" 2>&1; then
 	failures=$((failures + 1))
 fi
 cat "$OUT/run.log"
 
 # The daemon's messages are in run.log; the fake server records the path of
 # each request, which holds calendar ids.
-if grep -q -E 'token-[abc]|example\.com|AAMk|Holidays|Team plans' "$OUT/run.log" ||
-   grep -q -E 'token-[abc]|example\.com|Holidays|Team plans' "$RUN/server.log"; then
+if grep -q -E 'token-[abcd]|example\.com|AAMk|Holidays|Team plans' "$OUT/run.log" ||
+   grep -q -E 'token-[abcd]|example\.com|Holidays|Team plans' "$RUN/server.log" "$RUN/server-google.log"; then
 	echo "a log holds a token, an address, a name or an id"
 	failures=$((failures + 1))
 fi

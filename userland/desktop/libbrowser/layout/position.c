@@ -2807,6 +2807,10 @@ position_measured_width(
 	if (wanted)
 		return box->grid_content;
 
+	/* An operator drawn with a glyph of its size is as wide as the glyph. */
+	if (box->style->math && box->math_glyph != NULL)
+		return box->grid_content;
+
 	/* A physical horizontal flex main axis is as wide as its items before they flexed. */
 	if ((box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
 	    ((box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE) !=
