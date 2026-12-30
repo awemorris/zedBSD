@@ -162,10 +162,10 @@ the last one, in this order, and takes each folder once:
 
 | What | When |
 | --- | --- |
-| the list of folders | first after the start; 30 minutes after the last one; 5 minutes after it while the window is at the front; in the round after a folder turned out to be gone |
+| the list of folders | first after the start; 30 minutes after the last one; 5 minutes after it while the window is at the front; in the round after a folder turned out to be gone; after a read, a move or a removal, 60 seconds after the last one or later |
 | the folders at the front | every round, first (when more than three folders are at the front, only the inbox is taken as such) |
 | the inbox | every round |
-| drafts, sent, archive, trash and junk | 30 minutes after their last round |
+| drafts, sent, archive, trash and junk | 30 minutes after their last round (Sent also in the round after a message was sent) |
 | a folder that was at the front within seven days | 30 minutes after its last round |
 | every other folder | not taken; the list of folders tells its unread count |
 
@@ -177,7 +177,36 @@ the last one, in this order, and takes each folder once:
 | one folder's answer cannot be read, or its mark has to wait | the others go on; the round ends with the first such error |
 | the service cannot be reached or asks to wait, the sign-in is gone, there is no room, or the round is cancelled | the round ends there with that outcome, and the loop sets the state and the next time |
 | an account of a service `mailsync` does not know | that account is broken; the others work |
-| a change in `incoming/` | refused; it stays, blocked |
+| a change in `incoming/` | sent by the queue (below); a service without the request refuses it, and it stays, blocked |
+
+## Sending changes
+
+The resident sends the changes of an account through `libonline`'s queue,
+one message's changes in their order (`mailsync/change.[ch]`).  A service only
+makes one request at a time (`struct mail_remote`): it marks read, moves,
+removes for good, and tells which folder a message is in.  A service without
+these requests refuses every change, which is kept.
+
+| Case | Read | Move | Remove (for good, from the trash) |
+| --- | --- | --- | --- |
+| done | the flag goes onto the item where it is now | the body and the mark `k/moved` are moved over, and the item of the new folder comes with the end of the change | the item goes |
+| the service has no such message | done (the item goes) | done (the item goes) | done |
+| moved to another folder elsewhere | sent by its id; the flag goes onto the table's item | moved where asked (the later wins) | **not removed unless it is in the trash**; the change is dropped and the item is written where the message is |
+| the answer was cut | sent again | asked where it is: there, done; still where it was, moved again; in another folder or nowhere, done | sent again (gone: done) |
+| a conflict (409, 412) | sent again | sent again | sent again |
+| refused | kept with the word (the window shows the message as it was) | likewise | likewise |
+
+| Case | What happens |
+| --- | --- |
+| a change made before an earlier move (its `object` is the old key) | `k/moved` is followed to the message's key now |
+| a message was sent | the Sent folder is read again in the next round |
+| a read, move or removal was made | the list of folders (their unread counts) is read again, but not sooner than 60 seconds after the last time |
+| an account was removed and added again (changes kept with the word `returned`) | reads, moves and removals are dropped; sends are left for the user, except one already accepted, which only goes on to its copy |
+
+A moved message gets its body under the new key before the old one goes: the
+files are linked to the new names, the mark and the body's state are committed
+together, and only then are the old names removed.  Stopping anywhere loses
+neither the message nor its body.
 
 ## Sending
 
