@@ -81,6 +81,11 @@ static int use_next(int texture, uint16_t before, uint16_t use, uint16_t *after)
 static int barrier_push(struct wb_vector *barriers, void *resource, const struct webgpu_range *range, uint16_t before, uint16_t after);
 static int item_barriers(const struct scope_item *item, struct webgpu_track *track, struct wb_vector *barriers);
 static void item_apply(const struct scope_item *item, struct webgpu_track *track);
+static void barriers_cut(struct wb_vector *barriers, size_t count);
+static int barriers_same(const struct webgpu_barrier *one, const struct webgpu_barrier *other);
+static int barriers_join_levels(struct wb_vector *barriers, size_t group_start, size_t level_start);
+static void barriers_join_aspects(struct wb_vector *barriers, size_t first_start, size_t second_start);
+static void track_join(struct webgpu_track *track);
 
 /*
  * Makes an empty scope.
@@ -268,6 +273,10 @@ webgpu_track_init(
 	struct webgpu_track *track,
 	const struct webgpu_shape *shape)
 {
+	assert(shape->levels > 0);
+	assert(shape->layers > 0);
+	assert(shape->aspects == 1U || shape->aspects == 2U);
+
 	/* Every part is unused. */
 	track->shape = *shape;
 	track->whole = WEBGPU_USE_NONE;
@@ -318,8 +327,7 @@ webgpu_scope_enter(
 		error = item_barriers(item, track, barriers);
 		if (error != 0) {
 			/* Takes back the barriers of this call. */
-			while (barriers->count > start)
-				wb_vector_pop(barriers);
+			barriers_cut(barriers, start);
 			return error;
 		}
 	}
@@ -751,6 +759,10 @@ barrier_push(
 /*
  * Lists one resource's barriers and makes the parts its track needs; the
  * track's uses stay as they are.
+ *
+ * Neighbouring layers with the same change share a barrier, then
+ * neighbouring levels with the same layers and changes, then the two aspects
+ * when their barriers are alike.
  */
 static int
 item_barriers(
@@ -759,6 +771,10 @@ item_barriers(
 	struct wb_vector *barriers)
 {
 	struct webgpu_range range;
+	struct webgpu_barrier *last;
+	size_t aspect_start[2];
+	size_t group_start;
+	size_t level_start;
 	uint32_t aspect;
 	uint32_t level;
 	uint32_t layer;
@@ -767,6 +783,7 @@ item_barriers(
 	uint16_t use;
 	size_t part;
 	int needed;
+	int joined;
 	int error;
 
 	assert(track->shape.levels == item->shape.levels);
@@ -802,9 +819,13 @@ item_barriers(
 			return error;
 	}
 
-	/* Lists a barrier for each part that needs one. */
+	/* Lists each aspect's barriers, level by level. */
 	for (aspect = 0; aspect < item->shape.aspects; aspect++) {
+		aspect_start[aspect] = barriers->count;
+		group_start = barriers->count;
 		for (level = 0; level < item->shape.levels; level++) {
+			/* One run of layers with the same change becomes one barrier. */
+			level_start = barriers->count;
 			for (layer = 0; layer < item->shape.layers; layer++) {
 				part = part_index(&item->shape, aspect, level, layer);
 				use = item->whole;
@@ -818,7 +839,16 @@ item_barriers(
 				if (needed == 0)
 					continue;
 
-				/* One part. */
+				/* Extends the run that ends just before this layer. */
+				if (barriers->count > level_start) {
+					last = wb_vector_at(barriers, barriers->count - 1U);
+					if (last->range.base_layer + last->range.layers == layer && last->before == before && last->after == after) {
+						last->range.layers++;
+						continue;
+					}
+				}
+
+				/* Starts a new run. */
 				range.base_level = level;
 				range.levels = 1U;
 				range.base_layer = layer;
@@ -828,8 +858,17 @@ item_barriers(
 				if (error != 0)
 					return error;
 			}
+
+			/* A level with the same runs as the levels before it extends them. */
+			joined = barriers_join_levels(barriers, group_start, level_start);
+			if (joined == 0)
+				group_start = level_start;
 		}
 	}
+
+	/* Two aspects with the same boxes share them. */
+	if (item->shape.aspects == 2U)
+		barriers_join_aspects(barriers, aspect_start[0], aspect_start[1]);
 
 	/* Succeeded: the barriers of this resource are listed. */
 	return 0;
@@ -873,4 +912,139 @@ item_apply(
 			}
 		}
 	}
+
+	/* A track whose parts all match keeps one set again. */
+	track_join(track);
+}
+
+/* Drops the barriers after the first count. */
+static void
+barriers_cut(
+	struct wb_vector *barriers,
+	size_t count)
+{
+	/* Pops from the end. */
+	while (barriers->count > count)
+		wb_vector_pop(barriers);
+}
+
+/* Reports whether two barriers cover the same layers of the same resource and make the same change. */
+static int
+barriers_same(
+	const struct webgpu_barrier *one,
+	const struct webgpu_barrier *other)
+{
+	/* The layers and the change; the callers compare the levels and aspects they need. */
+	if (one->range.base_layer != other->range.base_layer)
+		return 0;
+	if (one->range.layers != other->range.layers)
+		return 0;
+	if (one->before != other->before)
+		return 0;
+	if (one->after != other->after)
+		return 0;
+
+	return 1;
+}
+
+/*
+ * Extends the barriers from group_start up to level_start by one level when
+ * the barriers from level_start on are the same runs, and drops those.
+ */
+static int
+barriers_join_levels(
+	struct wb_vector *barriers,
+	size_t group_start,
+	size_t level_start)
+{
+	struct webgpu_barrier *group;
+	const struct webgpu_barrier *next;
+	size_t count;
+	size_t index;
+	int same;
+
+	/* There must be a group just before, with as many runs. */
+	count = barriers->count - level_start;
+	if (count == 0 || level_start - group_start != count)
+		return 0;
+
+	/* Each run must match. */
+	for (index = 0; index < count; index++) {
+		group = wb_vector_at(barriers, group_start + index);
+		next = wb_vector_at(barriers, level_start + index);
+		same = barriers_same(group, next);
+		if (same == 0)
+			return 0;
+	}
+
+	/* Grows the group and drops the level's own barriers. */
+	for (index = 0; index < count; index++) {
+		group = wb_vector_at(barriers, group_start + index);
+		group->range.levels++;
+	}
+	barriers_cut(barriers, level_start);
+
+	/* Succeeded: the group covers the level. */
+	return 1;
+}
+
+/*
+ * Gives the first aspect's barriers both aspects when the second aspect's,
+ * from second_start on, are the same boxes, and drops those.
+ */
+static void
+barriers_join_aspects(
+	struct wb_vector *barriers,
+	size_t first_start,
+	size_t second_start)
+{
+	struct webgpu_barrier *first;
+	const struct webgpu_barrier *second;
+	size_t count;
+	size_t index;
+	int same;
+
+	/* The two lists must be as long. */
+	count = barriers->count - second_start;
+	if (second_start - first_start != count)
+		return;
+
+	/* Each box must match. */
+	for (index = 0; index < count; index++) {
+		first = wb_vector_at(barriers, first_start + index);
+		second = wb_vector_at(barriers, second_start + index);
+		if (first->range.base_level != second->range.base_level || first->range.levels != second->range.levels)
+			return;
+		same = barriers_same(first, second);
+		if (same == 0)
+			return;
+	}
+
+	/* Names both aspects in the first list and drops the second. */
+	for (index = 0; index < count; index++) {
+		first = wb_vector_at(barriers, first_start + index);
+		first->range.aspects |= 2U;
+	}
+	barriers_cut(barriers, second_start);
+}
+
+/* Keeps one set of uses for a track whose parts all have the same. */
+static void
+track_join(
+	struct webgpu_track *track)
+{
+	size_t count;
+	size_t index;
+
+	/* Looks for a part that differs from the first. */
+	count = (size_t)track->shape.aspects * track->shape.levels * track->shape.layers;
+	for (index = 1U; index < count; index++) {
+		if (track->parts[index] != track->parts[0])
+			return;
+	}
+
+	/* The parts are no longer needed. */
+	track->whole = track->parts[0];
+	free(track->parts);
+	track->parts = NULL;
 }
