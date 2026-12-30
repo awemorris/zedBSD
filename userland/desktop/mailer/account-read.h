@@ -33,6 +33,7 @@
 #define MR_REFUSED		2U	/* a change of it was refused; it is as the service has it */
 #define MR_DRAFT		8U	/* a draft on this computer: its key is "d/<uuid>" */
 #define MR_SENDING		16U	/* a message still to be sent: its key is "s/<uuid>"; with MR_REFUSED, not sent unless the user says so */
+#define MR_MOVING		32U	/* a draft made of a message of the Outbox, not yet to be opened */
 
 /* The stream of the drafts of an account that has no folder of them (not a folder's 16 hex digits). */
 #define MR_LOCAL_DRAFTS		"drafts-here"
@@ -90,6 +91,7 @@ struct mr_view {
 	struct mr_send *sends;		/* to be sent, in the Outbox's order */
 	size_t send_count;
 	struct mb_draft *drafts;	/* on this computer, the newest saved first */
+	unsigned char *draft_moving;	/* one for each of drafts: 1 while the message it was made of is still being taken out of the Outbox */
 	size_t draft_count;
 	char (*going)[37];		/* drafts that were sent: they are to be removed */
 	size_t going_count;
@@ -112,6 +114,7 @@ int mr_reader_read(struct mr_reader *reader, const char *stream, struct mr_view 
 int mr_reader_body(struct mr_reader *reader, const char *key, struct mr_body *body);			/* follows a message that was moved */
 int mr_reader_send_body(struct mr_reader *reader, const char *uuid, struct mr_body *body);		/* a message still to be sent, of the last view; ENOENT: it is gone */
 int mr_reader_draft_state(struct mr_reader *reader, struct mb_draft *draft, unsigned *state);		/* MB_DRAFT_*; marks it unsure when it may have been sent */
+int mr_send_raw(const char *directory, const char *uuid, const char *payload, char **raw, size_t *length);	/* a message still to be sent, as it is sent; the caller's; ENOENT: nowhere */
 void mr_reader_close(struct mr_reader *reader);
 void mr_view_free(struct mr_view *view);
 void mr_body_clear(struct mr_body *body);

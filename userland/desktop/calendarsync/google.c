@@ -74,8 +74,8 @@ static const struct cs_service gc_row = {
 	gc_remove,
 	gc_others,
 	NULL,
-	NULL,
-	NULL,
+	gc_answer,
+	gc_cancelled,
 	1
 };
 

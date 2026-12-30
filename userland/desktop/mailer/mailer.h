@@ -172,6 +172,7 @@ struct ml_shown {
 #define ML_ACTION_SEND_DISCARD	31U	/* discarded, the user having said so */
 #define ML_ACTION_SEND_DETAILS	32U	/* the service's words about it are shown */
 #define ML_ACTION_SEND_COPY	33U	/* the words shown are copied */
+#define ML_ACTION_SEND_TO_DRAFT	34U	/* moved into Drafts, to be written further */
 
 /* The services whose mail the resident keeps, bits (1 << KL_ONLINE_SERVICE_*): the page of a new account offers these. */
 #define ML_ONLINE_SERVICES	((1U << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL) | (1U << KL_ONLINE_SERVICE_GOOGLE))
@@ -251,6 +252,13 @@ struct ml_kept {
 	unsigned long serial;
 	struct ml_kept *next;
 };
+
+/*
+ * A draft of a message this Mail wrote (restore.c): 0 with its files' bytes in
+ * *files (the caller's; NULL for none), EINVAL for a message of another form,
+ * EMSGSIZE for one too large, or an errno value.
+ */
+int ml_draft_from_raw(const char *raw, size_t length, struct mb_draft *draft, struct ml_kept_file **files);
 
 /*
  * What the page of a new account knows of the system's online accounts

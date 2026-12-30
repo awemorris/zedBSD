@@ -26,15 +26,28 @@
 # each reading of that event one is applied, as somebody else's change.  The
 # change ops "event_patch" {"calendar","id","patch"} and "event_erase"
 # {"calendar","id"} change and forget an event.  get_data also gives each
-# write (op, id, sendUpdates, body, status), the mails sent and the events.
+# write (op, id, sendUpdates, body, status), the mails sent, the events and
+# "lines", the turns of January to March 2027 as "title|MM-DDTHH:MM" of UTC.
+#
+# The turns of a series are those its rule gives on the clock of its zone
+# (DAILY and WEEKLY, with INTERVAL, BYDAY, COUNT, UNTIL, EXDATE and RDATE),
+# named "<series id>_<original start in UTC>" or "_<day>".  "instances" lists
+# them, by originalStart when asked, with the removed ones when showDeleted is
+# true; GET, PATCH and DELETE of a turn's id work on the turn, which becomes
+# an exception at its first change.  The events list with iCalUID gives the
+# series and its exceptions.  A PATCH with attendeesOmitted changes only the
+# rows it names (an address nobody has is refused); without it the list of
+# the people is replaced.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import datetime
 import json
 import threading
 import urllib.parse
+import zoneinfo
 
 JSON_HEADERS = {"Content-Type": "application/json; charset=utf-8"}
+WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 UTC = datetime.timezone.utc
 PREFIX = "/calendar/v3/"
 
@@ -76,6 +89,131 @@ def instant(node):
 
 def is_single(event):
     return "recurrence" not in event and "recurringEventId" not in event
+
+
+def zone_of(event):
+    """The zone a series repeats in."""
+    return zoneinfo.ZoneInfo(event.get("start", {}).get("timeZone") or "UTC")
+
+
+def rule_parts(line):
+    return dict(part.split("=", 1) for part in line.split(":", 1)[1].split(";") if "=" in part)
+
+
+def clock_of(text, zone):
+    """A date, or the instant of a time of a repetition line."""
+    if "T" not in text:
+        return datetime.datetime.strptime(text, "%Y%m%d").date()
+    if text.endswith("Z"):
+        return datetime.datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    return datetime.datetime.strptime(text, "%Y%m%dT%H%M%S").replace(tzinfo=zone).astimezone(UTC)
+
+
+def listed_days(master, name, zone):
+    """The days of the EXDATE or RDATE lines of a series."""
+    found = []
+    for line in master.get("recurrence", []):
+        if not line.startswith(name):
+            continue
+        head, values = line.split(":", 1)
+        line_zone = zone
+        for part in head.split(";")[1:]:
+            if part.startswith("TZID="):
+                line_zone = zoneinfo.ZoneInfo(part[5:])
+        found.extend(clock_of(value, line_zone) for value in values.split(","))
+    return found
+
+
+def rule_dates(parts, first):
+    """The days a rule gives from the first one, without its end."""
+    interval = int(parts.get("INTERVAL", "1"))
+    if parts.get("FREQ") == "DAILY":
+        day = first
+        while True:
+            yield day
+            day += datetime.timedelta(days=interval)
+    wanted = sorted(WEEKDAYS.index(d) for d in parts.get("BYDAY", WEEKDAYS[first.weekday()]).split(","))
+    week = first - datetime.timedelta(days=first.weekday())
+    while True:
+        for weekday in wanted:
+            day = week + datetime.timedelta(days=weekday)
+            if day >= first:
+                yield day
+        week += datetime.timedelta(weeks=interval)
+
+
+def occurrences(master):
+    """The original starts of a series: dates, or instants of UTC."""
+    start = master.get("start", {})
+    all_day = "date" in start
+    zone = zone_of(master)
+    if all_day:
+        first = datetime.date.fromisoformat(start["date"])
+        wall = None
+    else:
+        local = instant(start).astimezone(zone)
+        first = local.date()
+        wall = local.time()
+
+    def at(day):
+        if all_day:
+            return day
+        return datetime.datetime.combine(day, wall, zone).astimezone(UTC)
+
+    found = []
+    for line in master.get("recurrence", []):
+        if not line.startswith("RRULE"):
+            continue
+        parts = rule_parts(line)
+        count = int(parts.get("COUNT", "400"))
+        until = clock_of(parts["UNTIL"], zone) if "UNTIL" in parts else None
+        for day in rule_dates(parts, first):
+            when = at(day)
+            if count <= 0 or len(found) >= 400:
+                break
+            if until is not None:
+                if all_day and when > until:
+                    break
+                if not all_day and when > (until if isinstance(until, datetime.datetime) else
+                                           datetime.datetime.combine(until, datetime.time(23, 59, 59), zone)):
+                    break
+            found.append(when)
+            count -= 1
+    found.extend(listed_days(master, "RDATE", zone))
+    gone = set(listed_days(master, "EXDATE", zone))
+    return sorted(set(when for when in found if when not in gone))
+
+
+def suffix_of(when):
+    if isinstance(when, datetime.datetime):
+        return when.strftime("%Y%m%dT%H%M%SZ")
+    return when.strftime("%Y%m%d")
+
+
+def moment_node(when, zone):
+    if isinstance(when, datetime.datetime):
+        return {"dateTime": when.astimezone(zone).isoformat(), "timeZone": str(zone)}
+    return {"date": when.isoformat()}
+
+
+def turn_of(master, when):
+    """The turn of a series that starts at when, before any change of it."""
+    zone = zone_of(master)
+    turn = json.loads(json.dumps(master))
+    turn.pop("recurrence", None)
+    turn["id"] = master["id"] + "_" + suffix_of(when)
+    turn["recurringEventId"] = master["id"]
+    turn["originalStartTime"] = moment_node(when, zone)
+    turn["start"] = moment_node(when, zone)
+    if isinstance(when, datetime.datetime):
+        length = instant(master["end"]) - instant(master["start"])
+        turn["end"] = moment_node(when + length, zone)
+    else:
+        length = datetime.date.fromisoformat(master["end"]["date"]) - datetime.date.fromisoformat(master["start"]["date"])
+        turn["end"] = moment_node(when + length, zone)
+    if "etag" in master:
+        turn["etag"] = '"' + master["etag"].strip('"') + "-" + suffix_of(when) + '"'
+    return turn
 
 
 def ended_before(event, least):
@@ -187,7 +325,7 @@ class GoogleStore:
 
     def remove(self, calendar_id, event_id):
         events = self.events.get(calendar_id, {})
-        old = events.get(event_id)
+        old = self.lookup(calendar_id, event_id)
         if old is None:
             return
         gone = {"id": event_id, "status": "cancelled"}
@@ -201,9 +339,10 @@ class GoogleStore:
         self.note(calendar_id, event_id)
 
     def patch_stored(self, calendar_id, event_id, patch):
-        event = self.events.get(calendar_id, {}).get(event_id)
+        event = self.lookup(calendar_id, event_id)
         if event is None:
             return
+        self.events[calendar_id][event_id] = event
         merge(event, patch)
         self.tag(event)
         self.note(calendar_id, event_id)
@@ -219,8 +358,46 @@ class GoogleStore:
         if others:
             self.mails.append(len(others))
 
+    def lookup(self, calendar_id, event_id):
+        """An event, or a turn of a series that no change has made an exception of."""
+        events = self.events.get(calendar_id, {})
+        event = events.get(event_id)
+        if event is not None or "_" not in event_id:
+            return event
+        series_id, suffix = event_id.rsplit("_", 1)
+        master = events.get(series_id)
+        if master is None or "recurrence" not in master or master.get("status") == "cancelled":
+            return None
+        for when in occurrences(master):
+            if suffix_of(when) == suffix:
+                return turn_of(master, when)
+        return None
+
+    def lines(self):
+        """The turns of January to March 2027, each with its title and start."""
+        low = datetime.datetime(2027, 1, 1, tzinfo=UTC)
+        high = datetime.datetime(2027, 4, 1, tzinfo=UTC)
+        shown = []
+        for events in self.events.values():
+            for event_id, event in events.items():
+                if event.get("status") == "cancelled" or "recurringEventId" in event:
+                    continue
+                if "recurrence" not in event:
+                    shown.append(event)
+                    continue
+                for when in occurrences(event):
+                    turn = events.get(event_id + "_" + suffix_of(when)) or turn_of(event, when)
+                    if turn.get("status") != "cancelled":
+                        shown.append(turn)
+        found = []
+        for event in shown:
+            start = instant(event.get("start"))
+            if start is not None and low <= start < high:
+                found.append(f"{event.get('summary', '')}|{start.astimezone(UTC):%m-%dT%H:%M}")
+        return found
+
     def get_event(self, calendar_id, event_id):
-        event = self.events.get(calendar_id, {}).get(event_id)
+        event = self.lookup(calendar_id, event_id)
         if event is None:
             return google_error(404, "notFound")
         answer = reply(200, event)
@@ -262,7 +439,7 @@ class GoogleStore:
         return reply(200, event)
 
     def patch(self, calendar_id, event_id, updates, match, body):
-        event = self.events.get(calendar_id, {}).get(event_id)
+        event = self.lookup(calendar_id, event_id)
         if event is None:
             return google_error(404, "notFound")
         if updates is None:
@@ -271,10 +448,19 @@ class GoogleStore:
             return google_error(412, "conditionNotMet")
         organizer = event.get("organizer", {})
         if organizer and not organizer.get("self") and not event.get("guestsCanModify"):
-            if any(key not in ("attendees", "reminders") for key in body):
+            if any(key not in ("attendees", "attendeesOmitted", "reminders") for key in body):
                 return google_error(403, "forbiddenForNonOrganizer")
         made = json.loads(json.dumps(event))
-        merge(made, body)
+        answered = body.get("attendeesOmitted", False)
+        if answered:
+            for row in body.get("attendees", []):
+                named = [a for a in made.get("attendees", []) if a.get("email") == row.get("email")]
+                if not named:
+                    return google_error(400, "invalid")
+                named[0].update(row)
+            merge(made, {k: v for k, v in body.items() if k not in ("attendees", "attendeesOmitted")})
+        else:
+            merge(made, body)
         for side in ("start", "end"):
             node = made.get(side, {})
             if ("date" in node) == ("dateTime" in node):
@@ -292,11 +478,15 @@ class GoogleStore:
             for other in [k for k, v in events.items()
                           if v.get("recurringEventId") == event_id and v.get("status") == "cancelled"]:
                 del events[other]
-        self.mail(made, updates)
+        if answered:
+            if updates == "all" and not organizer.get("self"):
+                self.mails.append(1)
+        else:
+            self.mail(made, updates)
         return reply(200, made)
 
     def delete(self, calendar_id, event_id, updates, match):
-        event = self.events.get(calendar_id, {}).get(event_id)
+        event = self.lookup(calendar_id, event_id)
         if event is None:
             return google_error(404, "notFound")
         if updates is None:
@@ -334,6 +524,32 @@ class GoogleStore:
             return answer
         return None
 
+    def instances(self, calendar_id, series_id, query):
+        master = self.events.get(calendar_id, {}).get(series_id)
+        if master is None:
+            return google_error(404, "notFound")
+        if master.get("status") == "cancelled":
+            return google_error(410, "deleted")
+        wanted = query.get("originalStart")
+        if wanted is not None:
+            if "T" in wanted:
+                wanted = datetime.datetime.fromisoformat(wanted.replace("Z", "+00:00"))
+            else:
+                wanted = datetime.date.fromisoformat(wanted)
+        items = []
+        for when in occurrences(master) if "recurrence" in master else []:
+            turn = self.lookup(calendar_id, series_id + "_" + suffix_of(when))
+            if wanted is not None and wanted != when:
+                continue
+            if turn.get("status") == "cancelled" and query.get("showDeleted") != "true":
+                continue
+            items.append(turn)
+        return reply(200, {"kind": "calendar#events", "items": items[:int(query.get("maxResults", "250"))]})
+
+    def uid_of(self, calendar_id, event):
+        master = self.events[calendar_id].get(event.get("recurringEventId", ""))
+        return event.get("iCalUID", master.get("iCalUID") if master else None)
+
     def calendar_list(self, query):
         token = query.get("pageToken")
         start = int(token.rstrip("=").split(".")[1]) if token else 0
@@ -370,7 +586,7 @@ class GoogleStore:
             return google_error(400, "invalid")
         sync = query.get("syncToken")
         least_text = query.get("timeMin")
-        if sync is not None and least_text is not None:
+        if sync is not None and (least_text is not None or "iCalUID" in query):
             return google_error(400, "invalid")
         if calendar_id not in self.events:
             return google_error(404, "notFound")
@@ -382,7 +598,8 @@ class GoogleStore:
             snapshot = self.snapshots[int(parts[2])]
             start = int(parts[3])
             number = int(parts[2])
-            if snapshot["calendar"] != calendar_id or snapshot["sync"] != sync or snapshot["least"] != least_text:
+            if snapshot["calendar"] != calendar_id or snapshot["sync"] != sync or snapshot["least"] != least_text \
+                    or snapshot["uid"] != query.get("iCalUID"):
                 return google_error(400, "invalid")
         else:
             if sync is not None:
@@ -396,9 +613,11 @@ class GoogleStore:
                 if least_text is not None:
                     least = datetime.datetime.fromisoformat(least_text.replace("Z", "+00:00"))
                 items = self.first_items(calendar_id, least)
+            if "iCalUID" in query:
+                items = [e for e in items if self.uid_of(calendar_id, e) == query["iCalUID"]]
             self.snapshot_count += 1
             number = self.snapshot_count
-            snapshot = {"calendar": calendar_id, "sync": sync, "least": least_text,
+            snapshot = {"calendar": calendar_id, "sync": sync, "least": least_text, "uid": query.get("iCalUID"),
                         "items": [json.loads(json.dumps(e)) for e in items],
                         "token": self.sync_token(self.sequence, least)}
             self.snapshots[number] = snapshot
@@ -425,9 +644,13 @@ class GoogleStore:
         parts = path[len(PREFIX):].split("/")
         query = {k: v[0] for k, v in request["query"].items()}
         events = len(parts) in (3, 4) and parts[0] == "calendars" and parts[2] == "events"
+        turns = len(parts) == 5 and parts[0] == "calendars" and parts[2] == "events" and parts[4] == "instances"
         with self.lock:
             if request["method"] != "GET":
                 return self.write(request, parts, query) if events else None
+            if turns:
+                self.requests.append({"kind": "instances"})
+                return self.instances(urllib.parse.unquote(parts[1]), urllib.parse.unquote(parts[3]), query)
             if events and len(parts) == 4:
                 self.requests.append({"kind": "event"})
                 return self.get_event(urllib.parse.unquote(parts[1]), urllib.parse.unquote(parts[3]))
@@ -466,4 +689,5 @@ def get_stats():
 def get_data():
     with store.lock:
         return {"requests": list(store.requests), "writes": list(store.writes),
-                "mails": list(store.mails), "events": json.loads(json.dumps(store.events))}
+                "mails": list(store.mails), "events": json.loads(json.dumps(store.events)),
+                "lines": store.lines()}
