@@ -812,8 +812,11 @@ struct terminal_window {
 	 * next older match, -1 to the next newer, 0 none).  The main loop
 	 * answers with the match it found (search_found; its line, its first
 	 * column and how many cells it covers), which the drawing marks.
+	 * search_kept is set while the bar shows the text of the search before,
+	 * selected: what is typed takes its place.
 	 */
 	int search_open;
+	int search_kept;
 	char search_query[TERMINAL_SEARCH_BYTES];
 	size_t search_length;
 	int search_edited;
