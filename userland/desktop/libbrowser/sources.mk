@@ -235,6 +235,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/style-trees.c \
 	$(LIBBROWSER_DIR)/bind/cssom.c \
 	$(LIBBROWSER_DIR)/bind/environment.c \
+	$(LIBBROWSER_DIR)/bind/interaction.c \
 	$(LIBBROWSER_DIR)/bind/mutation.c \
 	$(LIBBROWSER_DIR)/bind/prelude.c \
 	$(LIBBROWSER_DIR)/bind/port.c \

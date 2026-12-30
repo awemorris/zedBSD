@@ -1,0 +1,13 @@
+TT begin
+TT E keydown id=1 c=1 t=body
+TT F keydown id=1 c=1 t=body
+TT E keypress id=1 c=1 t=body
+TT E keyup id=1 c=1 t=body
+TT E pointerover id=0 c=1 t=d
+TT E mouseover id=0 c=1 t=d
+TT E pointerdown id=2 c=1 t=d
+TT E mousedown id=0 c=1 t=d
+TT E pointerup id=2 c=1 t=d
+TT E mouseup id=0 c=1 t=d
+TT E click id=2 c=1 t=d
+TT interactions 2 first keydown

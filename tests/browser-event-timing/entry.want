@@ -1,0 +1,43 @@
+TT plain e:pointerdown e:keydown e:keypress
+TT d16 e:pointerdown e:mouseup e:keydown e:keypress
+TT d0 e:pointerdown e:mouseup e:keydown e:keypress
+TT dneg e:pointerdown e:mouseup e:keydown e:keypress
+TT d400 
+TT dstr e:pointerdown e:mouseup e:keydown e:keypress
+TT list e:pointerdown f:pointerdown e:keydown e:keypress
+TT first f:pointerdown
+TT two f:pointerdown
+TT gone 
+TT again e:pointerdown e:keydown e:keypress
+TT buf e:pointerdown e:keydown e:keypress
+TT buf16 e:pointerdown e:keydown e:keypress
+TT bufl 
+TT buff f:pointerdown
+TT types event,first-input
+TT type event first-input pointerdown pointerdown false true true true [object PerformanceEventTiming]
+TT time true true true true true true true true
+TT same true,true,true,true,true,true,true
+TT json name,entryType,startTime,duration,interactionId,processingStart,processingEnd,cancelable number
+TT json2 first-input true 0
+TT proto cancelable,constructor,interactionId,processingEnd,processingStart,target,toJSON
+TT desc processingStart function get processingStart  true true
+TT desc target function get target  true true
+TT desc interactionId function get interactionId  true true
+TT brand TypeError
+TT brand2 TypeError
+TT new TypeError
+TT toJSON on mark TypeError
+TT lists 0 0 1 1 0 1 true
+TT threshold nan TypeError
+TT threshold inf TypeError
+TT threshold word TypeError
+TT threshold nul 
+TT threshold undef 
+TT threshold obj TypeError
+TT threshold list TypeError
+TT threshold mark TypeError
+TT order buffered,durationThreshold,entryTypes,type
+TT target true true
+TT removed  
+TT back true
+TT adopted true

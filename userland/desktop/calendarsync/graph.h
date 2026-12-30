@@ -18,6 +18,18 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/session.h"
 
+/*
+ * The address of one event with every member that is read, the removed turns of
+ * a series with them; for cg_url.  Without $select the service leaves the
+ * removed turns out.
+ */
+#define CG_EVENT_ADDRESS	"%s/me/events/%s?$select=" \
+	"id,type,seriesMasterId,originalStart,originalStartTimeZone,originalEndTimeZone," \
+	"start,end,isAllDay,isCancelled,iCalUId,attendees,organizer,isOrganizer," \
+	"responseStatus,isOnlineMeeting,onlineMeeting,body,subject,location,webLink," \
+	"isReminderOn,reminderMinutesBeforeStart,showAs,hasAttachments,categories," \
+	"sensitivity,recurrence,cancelledOccurrences"
+
 /* The last word on a reply's classification (struct ol_call). */
 typedef unsigned cg_classify_fn(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
 

@@ -142,6 +142,7 @@ static int input_window_focus_event(struct page *page, struct dom_document *docu
 static int input_focus_dropped(struct page *page);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
+static int input_focus_fragment(struct page *page, void *context, struct dom_element *element);
 static int input_focusable_kind(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
 static struct dom_node *input_next_including(const struct dom_node *node, const struct dom_node *root);
@@ -2192,6 +2193,44 @@ page_compose_session(
 }
 
 /*
+ * Moves the focus to where a fragment navigation of the document that has
+ * the focus went: to the element when it can be focused; else no element
+ * has the focus, and the next Tab starts from the element.
+ */
+static int
+input_focus_fragment(
+	struct page *page,
+	void *context,
+	struct dom_element *element)
+{
+	long order;
+	int focusable;
+	int connected;
+	int error;
+
+	/* A document that has not the focus takes it from no other. */
+	if (input_focus_document(page) != element->node.document)
+		return 0;
+
+	/* An element that can be focused. */
+	focusable = input_focusable(page, element, &order);
+	if (focusable && !input_made_summary_only(page, element))
+		return page_focus_host(context, element, BIND_FOCUS_SCRIPT | BIND_FOCUS_KEEP_SCROLL);
+
+	/* Another only marks the place, unless a listener moved the focus or took the element away. */
+	error = input_set_focus(page, NULL, 0);
+	if (error != 0)
+		return error;
+	connected = dom_is_connected(&element->node);
+	if (page->focused != NULL || !connected || input_focus_document(page) != element->node.document)
+		return 0;
+	page->tab_from = &element->node;
+	page->tab_from_prev = NULL;
+	page->tab_from_gap = 0;
+	return 0;
+}
+
+/*
  * Does what an element's focus() or blur() asks (bind_host.focus): blur()
  * takes the focus from the element when it has it; focus() moves it to an
  * element of the document that can be focused and is drawn (the page is
@@ -2242,6 +2281,10 @@ page_focus_host(
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
+
+	/* Where a fragment navigation went. */
+	if (how == BIND_FOCUS_FRAGMENT)
+		return input_focus_fragment(page, context, element);
 
 	/* A window's focus(): its document, drawn or not. */
 	if (how == BIND_FOCUS_WINDOW)
@@ -3763,6 +3806,9 @@ input_paint_ring(
 	struct layout_rect rect;
 	struct dom_element *element;
 	const struct layout_box *box;
+	const struct layout_box *walk;
+	float shown;
+	uint32_t color;
 	layout_unit gap;
 	size_t first;
 	uint32_t pin;
@@ -3789,6 +3835,15 @@ input_paint_ring(
 	if (box != NULL && box->node == &element->node && box->style->outline_style_declared)
 		return 0;
 
+	/* The ring is as see-through as the element: a control made invisible over what stands for it shows none. */
+	shown = 1.0f;
+	for (walk = box; walk != NULL; walk = walk->parent)
+		shown *= walk->style->opacity;
+	color = (uint32_t)((float)(INPUT_RING_COLOR >> 24) * shown + 0.5f);
+	if (color == 0)
+		return 0;
+	color = color << 24 | (INPUT_RING_COLOR & 0xffffffU);
+
 	/* Cut as the element is by the clipping boxes around it (not by its own, which the ring is outside of). */
 	error = paint_around_begin(list, tree, box, 0, &around);
 	if (error != 0)
@@ -3804,7 +3859,7 @@ input_paint_ring(
 		rect.width + 2 * gap,
 		rect.height + 2 * gap,
 		INPUT_RING_WIDTH * LAYOUT_UNIT,
-		INPUT_RING_COLOR);
+		color);
 	if (error != 0)
 		return error;
 

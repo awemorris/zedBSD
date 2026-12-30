@@ -234,6 +234,7 @@ static void font_defaults_make(void *argument);
 static const char *font_default_name(int path);
 static unsigned font_script_find(struct text_system *system, enum truetype_script script, uint32_t code_point, int *face_index);
 static void font_script_open(struct text_system *system, enum truetype_script script);
+static void font_own_open(struct text_system *system, int face);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static struct text_look font_look(const struct text_font *font);
 static size_t font_hash(const struct text_system *system, uint64_t key, struct text_look look);
@@ -3940,8 +3941,17 @@ font_find(
 
 	/* A glyph by its number (a ligature's) is the font's own face's. */
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
-		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
+		if (font->face < 0 || font->face >= TEXT_FACES)
 			return 0;
+
+		/* The number may have been found in another system of the same fonts, before this one needed the face. */
+		if (font->face < TEXT_FACE_WEB)
+			font_own_open(system, font->face);
+		if (!system->faces[font->face].open) {
+			/* A font file that is not there: the sans face's missing glyph. */
+			*face_index = TEXT_FACE_SANS;
+			return 0;
+		}
 		*bold = font_face_bold(system, font);
 		*used = font_face_entry(system, font);
 		return code_point - TEXT_GLYPH_NUMBERED;
@@ -5961,6 +5971,23 @@ font_script_open(
 	error = font_open_face(&system->faces[face], path, 1);
 	if (error != 0)
 		portable_atomic_store(&system->faces[face].open, 0, PORTABLE_RELEASE);
+}
+
+/* Opens one of the system's own faces when it opens the first time it is needed and was not needed yet. */
+static void
+font_own_open(
+	struct text_system *system,
+	int face)
+{
+	/* The fallbacks and the emoji font, or a script's font; the sans and monospace faces are open from the start. */
+	if (face == TEXT_FACE_FALLBACK)
+		font_fallback_open(system);
+	else if (face == TEXT_FACE_FALLBACK_JA)
+		font_fallback_ja_open(system);
+	else if (face == TEXT_FACE_EMOJI)
+		font_emoji_open(system);
+	else if (face >= TEXT_FACE_SCRIPT)
+		font_script_open(system, (enum truetype_script)(face - TEXT_FACE_SCRIPT + 1));
 }
 
 /* Names the file of a default font by its path's number (TEXT_FACE_* below TEXT_FACE_WEB, or TEXT_PATH_*). */

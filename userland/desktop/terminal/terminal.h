@@ -299,6 +299,24 @@ struct terminal_cell {
 typedef char terminal_cell_size_check[sizeof(struct terminal_cell) == 16U ? 1 : -1];
 
 /*
+ * What the main screen has to itself while a program has the alternate one:
+ * its cells (as many as the grid has, row after row), its cursor, the place
+ * ESC 7 saved and the colours of new characters.
+ */
+struct terminal_aside {
+	struct terminal_cell cells[TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS];
+	unsigned cursor_column;
+	unsigned cursor_row;
+	unsigned saved_column;
+	unsigned saved_row;
+	int wrap_pending;
+	uint32_t foreground;
+	uint32_t background;
+	int inverse;
+	int bold;
+};
+
+/*
  * The character grid and the state of the byte stream that fills it.
  *
  * One lives for the terminal's whole run; a resize keeps the row of the
@@ -328,8 +346,13 @@ struct terminal_screen {
 	/* Whether the cursor is shown (DECTCEM, CSI ? 25 h / l). */
 	int cursor_visible;
 
-	/* Whether a program has the alternate screen (CSI ? 1049 h / l), whose rows are never kept in the scrollback by a resize. */
+	/*
+	 * Whether a program has the alternate screen (CSI ? 1049, ? 47, ? 1047),
+	 * whose rows are never kept in the scrollback, and, while it does, the
+	 * main screen that it left: it comes back when the program leaves.
+	 */
 	int alternate;
+	struct terminal_aside aside;
 
 	/*
 	 * The keys' modes the program set: the cursor keys send ESC O, not

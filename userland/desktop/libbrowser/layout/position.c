@@ -1813,10 +1813,6 @@ position_row_width(
 		position_edges_restore(item, &edges);
 		if (error != 0)
 			break;
-
-		/* An item laid out for its measurement is no longer as the container's layout left it. */
-		if (!item->reuse_recorded)
-			box->reuse_recorded = 0;
 		sum += least;
 		items++;
 	}
@@ -2200,6 +2196,7 @@ position_composed_width(
 	layout_unit *width)
 {
 	struct layout_box *child;
+	struct position_edges edges;
 	layout_unit height;
 	layout_unit widest;
 	layout_unit inner;
@@ -2218,6 +2215,7 @@ position_composed_width(
 			continue;
 
 		/* Its content, held within its limits, with its frame and its margins. */
+		position_edges_save(child, &edges);
 		error = layout_narrowest(tree, child, &inner);
 		if (error != 0)
 			break;
@@ -2226,6 +2224,9 @@ position_composed_width(
 		inner = position_sum(inner, position_fixed_frame(child));
 		inner = position_sum(inner, position_side_margin(box, child, CSS_LEFT));
 		inner = position_sum(inner, position_side_margin(box, child, CSS_RIGHT));
+
+		/* The box may keep the layout it has: the child's edges are those of that layout, not of a room of nothing. */
+		position_edges_restore(child, &edges);
 		if (inner > widest)
 			widest = inner;
 	}
@@ -4302,6 +4303,8 @@ position_fits(
 	const struct layout_box *box,
 	const struct position_block *containing)
 {
+	layout_unit x;
+	layout_unit y;
 	layout_unit left;
 	layout_unit top;
 	layout_unit right;
@@ -4314,11 +4317,13 @@ position_fits(
 	if (box->area_overflow)
 		return 0;
 
-	/* The margin box against the block. */
-	left = box->x - box->margin[CSS_LEFT];
-	top = box->y - box->margin[CSS_TOP];
-	right = box->x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
-	bottom = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
+	/* The margin box against the block, where the layout placed it: a transform (of an entry animation, say) does not count. */
+	x = box->x - box->transform_dx;
+	y = box->y - box->transform_dy;
+	left = x - box->margin[CSS_LEFT];
+	top = y - box->margin[CSS_TOP];
+	right = x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
+	bottom = y + position_outer_height(box) + box->margin[CSS_BOTTOM];
 	return left >= box->imcb[0] && top >= box->imcb[2] && right <= box->imcb[1] && bottom <= box->imcb[3];
 }
 

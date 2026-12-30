@@ -24,6 +24,9 @@
  * those turns then wait in the queue as changes of their own, each with a mark
  * made from the creation's, so that adding them twice adds one.
  *
+ * A removed turn leaves the table as a record of a removed turn, which the
+ * next round replaces with the master's removed turns.
+ *
  * The new half of a series parted at a turn also leaves out the turns the
  * service removed from the old one.  They are asked for before anything is
  * made, and only a turn that the old series has and the service says is gone
@@ -110,6 +113,8 @@ static int queue_compare(const struct cs_service *service, const struct ce_item 
 static void queue_shown(struct ce_item *item, struct mj_value *patch);
 static void queue_settle_there(const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
 static void queue_settle_gone(const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
+static void queue_settle_removal(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
+static void queue_settle_removed(struct ol_worker *worker, const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
 static int queue_meant(struct mj_value *patch, const struct ce_item *item, int *meant);
 static int queue_start_value(struct mj_value *start, struct mj_value **value);
 static int queue_tell(struct mj_value *patch);
@@ -1474,7 +1479,7 @@ queue_delete(
 		return;
 	}
 	if (there.item == NULL) {
-		queue_settle_gone(&there, settle, outcome);
+		queue_settle_removal(worker, change, &there, settle, outcome);
 		cs_there_clear(&there);
 		ol_worker_wake(worker, NULL);
 		return;
@@ -1501,7 +1506,7 @@ queue_delete(
 		if (outcome->kind == OL_MISSING)
 			queue_end(outcome, OL_DONE);
 		if (outcome->kind == OL_DONE)
-			queue_settle_gone(&there, settle, outcome);
+			queue_settle_removal(worker, change, &there, settle, outcome);
 	}
 	cs_there_clear(&there);
 	if (outcome->kind == OL_DONE)
@@ -1620,6 +1625,96 @@ queue_settle_gone(
 	free(settle->key);
 	settle->key = key;
 	settle->gone = 1;
+	queue_end(outcome, OL_DONE);
+}
+
+/* The end of a removal the service took: of one turn, or of the whole object. */
+static void
+queue_settle_removal(
+	struct ol_worker *worker,
+	const struct ol_change *change,
+	const struct cs_there *there,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	if (change->op == CE_OP_DELETE_ONE)
+		queue_settle_removed(worker, there, settle, outcome);
+	else
+		queue_settle_gone(there, settle, outcome);
+}
+
+/*
+ * One turn of a series removed: its record, from the table or else from the
+ * service, becomes that of a removed turn, so that the series goes on naming
+ * it until a round reads the master again.  A turn with no key, or no record
+ * that names its series, leaves the table as any removed object does.
+ */
+static void
+queue_settle_removed(
+	struct ol_worker *worker,
+	const struct cs_there *there,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	const struct ce_item *turn;
+	struct ce_item removed;
+	struct ce_item *kept;
+	struct ol_db *db;
+	void *value;
+	char *text;
+	char *key;
+	size_t length;
+	int gone;
+	int error;
+
+	/* The record the table has of the turn, else the one the service gave. */
+	kept = NULL;
+	turn = there->item;
+	if (there->key != NULL) {
+		db = ol_worker_db(worker);
+		value = NULL;
+		length = 0U;
+		gone = 0;
+		error = ol_item_get(db, there->key, &value, &length, &gone);
+		if (error == 0)
+			error = ce_item_read(value, length, &kept);
+		free(value);
+		if (error == ENOMEM) {
+			queue_fail(outcome, error);
+			return;
+		}
+		if (kept != NULL)
+			turn = kept;
+	}
+	if (there->key == NULL || turn == NULL || turn->series == NULL || turn->event->original[0] == '\0') {
+		ce_item_free(kept);
+		queue_settle_gone(there, settle, outcome);
+		return;
+	}
+
+	/* The same record, said to be removed. */
+	removed = *turn;
+	removed.kind = CE_ITEM_GONE;
+	text = NULL;
+	length = 0U;
+	error = ce_item_write(&removed, &text, &length);
+	ce_item_free(kept);
+	if (error != 0) {
+		queue_fail(outcome, error);
+		return;
+	}
+	key = strdup(there->key);
+	if (key == NULL) {
+		free(text);
+		queue_fail(outcome, ENOMEM);
+		return;
+	}
+	free(settle->key);
+	free(settle->value);
+	settle->key = key;
+	settle->value = text;
+	settle->length = length;
+	settle->gone = 0;
 	queue_end(outcome, OL_DONE);
 }
 

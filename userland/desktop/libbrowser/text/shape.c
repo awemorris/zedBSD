@@ -468,7 +468,8 @@ text_mark_of(
 /*
  * Gives a mark its half-width form where the marks beside it let it close up: an opening one after an opening, middle
  * or closing mark or an opening quotation mark, and a closing one before a closing or middle mark or a closing
- * quotation mark, both drawn by the same face.
+ * quotation mark, both drawn by the same face.  A line may ask for the half-width form of the opening mark it starts
+ * with and of the closing mark it ends with, whatever is beside them.
  */
 static void
 shape_trim(
@@ -482,20 +483,31 @@ shape_trim(
 	unsigned alternates;
 	int face;
 	int other;
+	int forced;
 
 	/* Only an opening or a closing mark closes up. */
 	kind = text_mark_of(walk->system, walk->font, shaped->character, &face);
-	if (kind == TEXT_MARK_OPEN) {
+	if (kind != TEXT_MARK_OPEN && kind != TEXT_MARK_CLOSE)
+		return;
+
+	/* What the line asks of its first and last marks holds whatever is beside them. */
+	forced = 0;
+	if (kind == TEXT_MARK_OPEN && walk->beside.head == TEXT_HEAD_HALF && shaped->offset == walk->start)
+		forced = 1;
+	if (kind == TEXT_MARK_CLOSE && walk->beside.tail != 0U && shaped->offset + shaped->units == walk->end)
+		forced = 1;
+
+	/* Else the mark beside it must let it close up. */
+	other = face;
+	if (!forced && kind == TEXT_MARK_OPEN) {
 		beside = shape_mark_before(walk, shaped, &other);
 		if (beside != TEXT_MARK_OPEN && beside != TEXT_MARK_QUOTE_OPEN &&
 		    beside != TEXT_MARK_MIDDLE && beside != TEXT_MARK_CLOSE)
 			return;
-	} else if (kind == TEXT_MARK_CLOSE) {
+	} else if (!forced) {
 		beside = shape_mark_after(walk, shaped, &other);
 		if (beside != TEXT_MARK_CLOSE && beside != TEXT_MARK_MIDDLE && beside != TEXT_MARK_QUOTE_CLOSE)
 			return;
-	} else {
-		return;
 	}
 	if (other != face || glyph->face != face)
 		return;

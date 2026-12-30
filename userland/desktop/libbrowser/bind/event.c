@@ -21,6 +21,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/surface.h"
 #include "base/os-time.h"
 
 #include <errno.h>
@@ -66,7 +67,8 @@ static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
 static void event_window_mark(struct bind_window *window, int activates, int touches);
 static void event_window_press(struct bind_window *window, int button);
-static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
+static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int counted, int *canceled);
+static int event_plain_input(const struct bind_event *event);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
 static int event_popover_activate(struct dom_element *invoker);
@@ -818,12 +820,18 @@ bind_dispatch_covered(
 	void *unit;
 	double client_x;
 	double client_y;
+	int counted;
+	int plain;
 	int status;
 
-	/* performance.eventCounts counts what the browser fires. */
+	/* performance.eventCounts counts what the browser fires (an input only when it is an InputEvent). */
 	event = bind_event_of(event_value);
-	if (event != NULL && event->trusted)
-		bind_performance_count_event(window, event->type);
+	counted = -1;
+	if (event != NULL && event->trusted) {
+		plain = event_plain_input(event);
+		if (!plain)
+			counted = bind_performance_count_event(window, event->type);
+	}
 
 	/* The button a click activates, chosen before the listeners run and kept through them, and where the click is. */
 	heap = window->realm->heap;
@@ -840,7 +848,7 @@ bind_dispatch_covered(
 
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = event_dispatch_run(cover, window, target, event_value, canceled);
+	status = event_dispatch_run(cover, window, target, event_value, counted, canceled);
 	if (status == 0 && invoker != NULL && !*canceled && invoker->tag == DOM_TAG_INPUT && dom_input_type(invoker) == DOM_INPUT_IMAGE)
 		status = event_image_clicked(invoker, client_x, client_y);
 	if (status == 0 && invoker != NULL && !*canceled)
@@ -855,6 +863,35 @@ bind_dispatch_covered(
 
 	/* Succeeded: the event is dispatched. */
 	return 0;
+}
+
+/*
+ * Tells whether an event is an input that is not an InputEvent (a checkbox's, a range's, a select's or a file
+ * chooser's): Event Timing and performance.eventCounts measure only the InputEvents of that name, as Chromium does.
+ */
+static int
+event_plain_input(
+	const struct bind_event *event)
+{
+	const struct surface_interface *interface;
+	int named;
+	int differs;
+
+	/* Another type is not one. */
+	named = vm_string_equal_ascii(event->type, "input");
+	if (!named)
+		return 0;
+
+	/* An event of no interface of the surface table is a plain Event (or one of the engine's own), not an InputEvent. */
+	if (event->surface_interface == 0U)
+		return 1;
+	interface = bind_surface_entry(event->surface_interface - 1U);
+	if (interface == NULL)
+		return 1;
+	differs = strcmp(interface->name, "InputEvent");
+
+	/* Succeeded: whether its interface is another one. */
+	return differs != 0;
 }
 
 /* Tells whether the item of a path is a target of the event: the first, or one whose target differs from the one below it (a host). */
@@ -877,9 +914,15 @@ event_dispatch_run(
 	struct bind_window *window,
 	vm_value target,
 	vm_value event_value,
+	int counted,
 	int *canceled)
 {
 	struct bind_event *event;
+	double processing_start;
+	uint64_t interaction;
+	uint64_t released_interaction;
+	uint32_t held;
+	uint32_t released;
 	vm_value path;
 	vm_value targets;
 	vm_value relateds;
@@ -978,6 +1021,20 @@ event_dispatch_run(
 		vm_heap_barrier(window->realm->heap, &event->cell, vm_object_of(path));
 	}
 
+	/*
+	 * Event Timing: the interaction of a counted event is decided before its listeners run (which may decide a held
+	 * pointerdown's), then when they start.
+	 */
+	processing_start = 0.0;
+	interaction = 0U;
+	held = 0U;
+	if (status == 0 && counted >= 0) {
+		interaction = bind_interaction_event(window, counted, event, &held, &released, &released_interaction);
+		if (released != 0U)
+			bind_performance_event_released(window, released, released_interaction);
+		processing_start = bind_window_current_time(window);
+	}
+
 	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
 	if (status == 0 && !empty)
@@ -1039,6 +1096,10 @@ event_dispatch_run(
 			event->related = VM_VALUE_NULL;
 		}
 	}
+
+	/* A counted event waits for the next rendering update to become an entry. */
+	if (status == 0 && counted >= 0)
+		bind_performance_event_dispatched(window, counted, event, processing_start, interaction, held);
 
 	/* Every path/event root is removed after dispatch state is reset, including failures. */
 	for (root_index = 0; root_index < 6U; root_index++)
@@ -1571,7 +1632,7 @@ bind_event_skip(
 		return 0;
 
 	/* It counts as fired. */
-	bind_performance_count_event(window, name);
+	(void)bind_performance_count_event(window, name);
 	return 1;
 }
 

@@ -15,6 +15,7 @@
  * puts each account together, and this file gives the loop the kind's table.
  */
 
+#include "userland/desktop/cloudsync/control.h"
 #include "userland/desktop/cloudsync/run.h"
 
 #include "userland/desktop/cloudsync/gdrive.h"
@@ -23,7 +24,6 @@
 
 #include <errno.h>
 
-#define CLOUD_OP_MOUNTS		(OL_OP_KIND_BASE + 2U)	/* where the accounts are mounted */
 #define CLOUD_PARALLEL		5U
 #define CLOUD_FRONT_MS		30000
 #define CLOUD_BACK_MS		300000
@@ -77,7 +77,7 @@ cloud_budget(
 	return 0U;
 }
 
-/* Answers where the accounts are mounted, on the main thread and at once. */
+/* Answers the kind's operations on the main thread and at once: where the accounts are mounted, and the rest (control.c). */
 static int
 cloud_urgent(
 	struct ol_worker *worker,
@@ -88,10 +88,11 @@ cloud_urgent(
 	struct mj_value *made;
 	int error;
 
-	(void)worker;
-	(void)json;
-	if (op != CLOUD_OP_MOUNTS)
-		return ENOTSUP;
+	/* The rows, the marks and what the windows ask for. */
+	if (op != CL_OP_MOUNTS) {
+		error = cl_control(worker, op, json, answer);
+		return error;
+	}
 	made = mj_new(MJ_OBJECT);
 	if (made == NULL)
 		return ENOMEM;

@@ -730,7 +730,7 @@ msg	Up for	稼働時間
 # userland/desktop/settings/page-about.c:127
 msg	Software	ソフトウェア
 # userland/desktop/settings/page-about.c:131
-msg	Show Welcome again	ようこそをもう一度見る
+msg	Show Welcome again	「ようこそ」をもう一度見る
 # userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:685
 msg	Licenses	ライセンス
 # userland/desktop/settings/page-bluetooth.c:111
@@ -1375,7 +1375,7 @@ msg	Server {1}	サーバー {1}
 # userland/desktop/settings/page-network.c:1049
 msg	Network Activity	ネットワーク通信量
 # userland/desktop/settings/page-network.c:1049
-msg	The graph shows every interface's traffic since this window opened.	このウインドウを開いてからの全インターフェイスの通信量です。
+msg	The graph shows every interface's traffic since this window opened.	グラフは、このウインドウを開いてからの全インターフェイスの通信量です。
 # userland/desktop/settings/page-network.c:1054, userland/desktop/settings/page-network.c:1054
 msg	Download	受信
 # userland/desktop/settings/page-network.c:1058, userland/desktop/settings/page-network.c:1058
@@ -1866,6 +1866,9 @@ msg	Image Viewer	画像ビューア
 msg	Video Player	ビデオプレーヤー
 msg	Music	ミュージック
 msg	Text Editor	テキストエディタ
+msg	Quick Look	クイックルック
+msg	Terminal (less)	ターミナル (less)
+msg	Terminal (ed)	ターミナル (ed)
 msg	Open files with	ファイルを開くアプリ
 msg	Use the System's Defaults	システムの設定に戻す
 msg	The change could not be saved.	変更を保存できませんでした。

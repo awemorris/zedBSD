@@ -1287,7 +1287,7 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units >= limit)
 		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
@@ -1312,9 +1312,9 @@ layout_from_units(
 	/* Neither a NaN nor what does not fit is cast. */
 	if (units != units)
 		return 0;
-	if (units >= LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT)
+	if (units >= (float)LAYOUT_LENGTH_MAX)
 		return LAYOUT_LENGTH_MAX;
-	if (units <= -LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT)
+	if (units <= -(float)LAYOUT_LENGTH_MAX)
 		return -LAYOUT_LENGTH_MAX;
 
 	/* The whole units. */
@@ -1328,7 +1328,7 @@ float
 layout_to_px(
 	layout_unit value)
 {
-	/* An endless length is told as the pixels it begins at. */
+	/* An endless length is told as the pixels that stand for one. */
 	if (value == LAYOUT_LENGTH_MAX)
 		return LAYOUT_ENDLESS_PX;
 	if (value == -LAYOUT_LENGTH_MAX)
@@ -1354,16 +1354,16 @@ layout_percent(
 
 	/* Takes the share in units, truncated, while it fits. */
 	units = (float)whole * percent / 100.0f;
-	limit = (float)INT32_MAX;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units != units || units >= limit || units <= -limit)
 		return layout_from_px(layout_to_px(whole) * percent / 100.0f + offset);
 
 	/* Adds the rounded pixels without overflowing. */
 	sum = (int64_t)(layout_unit)units + (int64_t)layout_from_px(offset);
-	if (sum > INT32_MAX)
-		return INT32_MAX;
-	if (sum < -INT32_MAX)
-		return -INT32_MAX;
+	if (sum > LAYOUT_LENGTH_MAX)
+		return LAYOUT_LENGTH_MAX;
+	if (sum < -LAYOUT_LENGTH_MAX)
+		return -LAYOUT_LENGTH_MAX;
 	return (layout_unit)sum;
 }
 
