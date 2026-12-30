@@ -21,6 +21,7 @@
 #include "css/css.h"
 #include "js/builtin.h"
 #include "net/net.h"
+#include "base/collate.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
 #include "base/os-time.h"
@@ -163,6 +164,8 @@ static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, con
 static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_collate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_collate_setting(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, unsigned maximum, unsigned *setting);
 static int prelude_zone_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_run_data(struct vm_realm *realm, const struct prelude_piece *pieces, size_t count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2193,6 +2196,100 @@ prelude_intl_data(
 		return 0;
 
 	return prelude_run_data(realm, entry->pieces, entry->count, result);
+}
+
+/*
+ * collate(a, b, strength, caseFirst, language, flags): the order of two
+ * strings as -1, 0 or 1 (base/collate.h; flags bit 0 is numeric, bit 1
+ * ignorePunctuation).
+ */
+static int
+prelude_collate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_collate_options options;
+	struct wb_units left;
+	struct wb_units right;
+	vm_value left_value;
+	vm_value right_value;
+	unsigned strength;
+	unsigned case_first;
+	unsigned language;
+	unsigned flags;
+	int order;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+
+	/* The settings, which the prelude made. */
+	status = prelude_collate_setting(realm, args, count, 2, WB_COLLATE_VARIANT, &strength);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 3, WB_COLLATE_CASE_LOWER, &case_first);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 4, WB_COLLATE_GERMAN_SEARCH, &language);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 5, 3U, &flags);
+	if (status != 0)
+		return status;
+	options.strength = (enum wb_collate_strength)strength;
+	options.case_first = (enum wb_collate_case)case_first;
+	options.language = (enum wb_collate_language)language;
+	options.numeric = (int)(flags & 1U);
+	options.ignore_punctuation = (int)((flags >> 1) & 1U);
+
+	/* The units of both strings (the prelude converted the values already), copied out of the heap. */
+	left_value = js_argument(args, count, 0);
+	right_value = js_argument(args, count, 1);
+	if (!vm_value_is_string(left_value) || !vm_value_is_string(right_value))
+		return 0;
+	wb_units_init(&left);
+	wb_units_init(&right);
+	status = vm_text_append_units(vm_text_of(left_value), &left);
+	if (status == 0)
+		status = vm_text_append_units(vm_text_of(right_value), &right);
+
+	/* Their order. */
+	order = 0;
+	if (status == 0)
+		status = wb_collate(left.data, left.length, right.data, right.length, &options, &order);
+	wb_units_release(&left);
+	wb_units_release(&right);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: -1, 0 or 1. */
+	*result = vm_value_int32(order);
+	return 0;
+}
+
+/* Reads one of collate's settings, a whole number up to maximum (anything else is 0). */
+static int
+prelude_collate_setting(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	unsigned maximum,
+	unsigned *setting)
+{
+	double number;
+	int status;
+
+	/* The number the prelude passed. */
+	status = vm_to_number(realm, js_argument(args, count, index), &number);
+	if (status != 0)
+		return status;
+
+	/* Within its range. */
+	*setting = 0;
+	if (number >= 0.0 && number <= (double)maximum)
+		*setting = (unsigned)number;
+	return 0;
 }
 
 /* zoneData(): the table of the named time zones as a new object. */
@@ -15839,6 +15936,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "intlData", 1, prelude_intl_data, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "intlData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "collate", 6, prelude_collate, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "collate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "zoneData", 0, prelude_zone_data, NULL, &function);
 	if (status == 0)

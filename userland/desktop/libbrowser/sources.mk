@@ -36,6 +36,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
 	$(LIBBROWSER_DIR)/base/unicode-normalize.c \
 	$(LIBBROWSER_DIR)/base/unicode-normalize-table.c \
+	$(LIBBROWSER_DIR)/base/collate.c \
+	$(LIBBROWSER_DIR)/base/collate-table.c \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \

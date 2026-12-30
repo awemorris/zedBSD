@@ -15,10 +15,12 @@
  * the argument as a string.  Strings are
  * worked on as UTF-16 code units; the case mappings come from the
  * generated Unicode tables (base/unicode.c), with the final sigma rule, and
- * normalize's four forms from base/unicode-normalize.c.
+ * normalize's four forms from base/unicode-normalize.c and localeCompare's
+ * order from base/collate.c.
  */
 
 #include "js/builtin.h"
+#include "base/collate.h"
 #include "base/unicode.h"
 #include "base/unicode-normalize.h"
 
@@ -908,7 +910,11 @@ string_last_index_of(
 	return 0;
 }
 
-/* String.prototype.localeCompare(that): by code units (locales come with Intl). */
+/*
+ * String.prototype.localeCompare(that): in the common order of the
+ * collation (base/collate.h).  A page's locales and options are given by the
+ * method the prelude puts in its place.
+ */
 static int
 string_locale_compare(
 	struct vm_realm *realm,
@@ -917,12 +923,17 @@ string_locale_compare(
 	unsigned count,
 	vm_value *result)
 {
+	struct wb_collate_options options;
+	struct wb_units left;
+	struct wb_units right;
 	vm_value string;
 	vm_value that;
+	size_t mark;
 	int order;
 	int status;
 
 	/* Keeps both strings in slots across the argument conversion. */
+	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &string);
 	vm_pin_local(realm->heap, &that);
 
@@ -931,16 +942,32 @@ string_locale_compare(
 	if (status == 0)
 		status = string_argument(realm, args, count, 0, &that);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
-	/* The order as -1, 0 or 1. */
-	order = vm_text_compare(vm_text_of(string), vm_text_of(that));
-	if (order < 0)
-		order = -1;
-	if (order > 0)
-		order = 1;
+	/* Their units, copied out of the heap. */
+	wb_units_init(&left);
+	wb_units_init(&right);
+	status = vm_text_append_units(vm_text_of(string), &left);
+	if (status == 0)
+		status = vm_text_append_units(vm_text_of(that), &right);
+
+	/* Their order, every difference counting, with no language of its own. */
+	options.strength = WB_COLLATE_VARIANT;
+	options.case_first = WB_COLLATE_CASE_NONE;
+	options.language = WB_COLLATE_ROOT;
+	options.numeric = 0;
+	options.ignore_punctuation = 0;
+	order = 0;
+	if (status == 0)
+		status = wb_collate(left.data, left.length, right.data, right.length, &options, &order);
+	wb_units_release(&left);
+	wb_units_release(&right);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: -1, 0 or 1. */
 	*result = vm_value_int32(order);
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* String.prototype.normalize(form): the string in the form NFC (the default), NFD, NFKC or NFKD. */
