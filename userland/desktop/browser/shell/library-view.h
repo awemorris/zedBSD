@@ -6,18 +6,23 @@
  */
 
 /*
- * What the window of the browser's history shows (library-view.c): a search
- * field with "Clear History..." beside it, and below them the pages visited,
- * under a heading for each day, or the card that asks which time to clear.
- * It draws one frame into a canvas and says what the person chose.  It knows no
- * window, no thread and no file, so that a host test draws it into pictures.
+ * What the library's window shows (library-view.c, library-side.c): on the
+ * left a panel that chooses the history, the bookmarks or one of their
+ * folders, and on the right a search field with what is chosen below it: the
+ * pages visited under a heading for each day (with "Clear History..." beside
+ * the search, and the card that asks which time to clear), or what a folder
+ * of bookmarks holds.  It draws one frame into a canvas and says what the
+ * person chose.  It knows no window, no thread and no file, so that a host test
+ * draws it into pictures.
  */
 
 #ifndef KEILAND_BROWSER_SHELL_LIBRARY_VIEW_H
 #define KEILAND_BROWSER_SHELL_LIBRARY_VIEW_H
 
+#include "shell/bookmark.h"
 #include "shell/history.h"
 #include "shell/library-rows.h"
+#include "userland/desktop/panes/panes.h"
 
 #include <keiland/keiland.h>
 
@@ -31,12 +36,23 @@
 #define LIBRARY_MENU_REMOVE		4U
 #define LIBRARY_MENU_REMOVE_SITE	5U
 
+/* The most glass panels the window lists. */
+#define LIBRARY_PANELS			2U
+
+/* The first of the left panel's widgets' numbers (library-side.c), and of the gap's (panes). */
+#define LIBRARY_ID_SIDE			20U
+#define LIBRARY_ID_SIDE_SCROLL		21U
+#define LIBRARY_ID_PANES		30U
+
 /* The most rows the rows' menu has. */
 #define LIBRARY_MENU_ROWS		6U
 
 /* The room of a host, and of the menu's words that name one. */
 #define LIBRARY_HOST_MAX	512U
 #define LIBRARY_LABEL_MAX	640U
+
+/* Where the view is when it shows the history; the root of the bookmarks is 0, a folder its id. */
+#define LIBRARY_PLACE_HISTORY	(-1)
 
 /* How far back the card clears. */
 enum library_span {
@@ -95,6 +111,26 @@ struct library_view {
 	int menu_wanted;		/* a menu was asked at a point, for the next frame */
 	int menu_x;
 	int menu_y;
+
+	/* The bookmarks, the program's (NULL while not read), and why they could not be read, or 0. */
+	const struct bookmark_list *bookmarks;
+	int bookmarks_error;
+
+	/* LIBRARY_PLACE_HISTORY, or the folder shown, and the items of it shown (indices into the bookmarks). */
+	int place;
+	size_t *shown;
+	size_t shown_count;
+
+	/* The folders in the order of the left panel, with their depth (the root's children 1). */
+	size_t *folders;
+	uint8_t *folder_depths;
+	size_t folder_count;
+
+	uint32_t chosen_id;		/* the bookmark selected at the last frame, or 0 */
+	uint64_t frame_us;		/* the time of the last frame */
+	struct pn_panes panes;		/* the left panel's width */
+	struct kl_scroll side_scroll;
+	int compact;			/* the window is too narrow for the left panel */
 };
 
 /* Sets up a view with no visits, the keyboard going to the search.  Returns 0 or an errno value. */
@@ -109,6 +145,19 @@ void library_view_release(struct library_view *view);
  * the scroll and the selected page are kept.
  */
 void library_view_take(struct library_view *view, struct history_list *visits, int error, int64_t now_ms);
+
+/*
+ * Takes the bookmarks (the caller's, which the view does not change; NULL
+ * while they are not read), showing the root when the folder shown is gone.
+ * The caller sets bookmarks_error first.
+ */
+void library_view_bookmarks(struct library_view *view, const struct bookmark_list *bookmarks);
+
+/* Shows the history (LIBRARY_PLACE_HISTORY), the root (0) or a folder of bookmarks, with no words searched. */
+void library_view_go(struct library_view *view, int place);
+
+/* The URL of the page of a row, or NULL (a heading, a folder or no row). */
+const char *library_view_row_url(const struct library_view *view, long row);
 
 /*
  * Draws one frame of the window (its own kl_ui frame) and says in *act what
@@ -151,8 +200,15 @@ size_t library_view_site(const struct library_view *view, const char **host);
 
 /*
  * Lists the window's glass panels for a window of width by height units, in
- * units.  Returns how many were written.
+ * units.  Returns how many were written (LIBRARY_PANELS at most).
  */
-size_t library_view_panels(int width, int height, struct kl_glass_panel *panels, size_t capacity);
+size_t library_view_panels(const struct library_view *view, int width, int height, struct kl_glass_panel *panels, size_t capacity);
+
+/*
+ * The left panel (library-side.c), for library-view.c: builds the folders'
+ * order when the bookmarks change, returning 0 or ENOMEM, and draws the panel.
+ */
+int library_side_build(struct library_view *view);
+void library_side_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel);
 
 #endif

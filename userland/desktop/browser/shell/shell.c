@@ -347,6 +347,9 @@ struct shell_state {
 	struct shell_files files;
 	struct shell_clipboard clipboard;
 	struct shell_prompt prompt;
+
+	/* The bookmarking of the page in front (bookmark-add.c), whose card is the prompt's. */
+	struct shell_bookmarking bookmarking;
 	int drag_armed;
 	int drag_press_x;
 	int drag_press_y;
@@ -489,6 +492,10 @@ struct shell_program {
 	/* The library's window while it is open, and the browser window that asked for it last (NULL when that one is gone). */
 	struct shell_library_window *library_window;
 	struct shell_state *library_from;
+	/* The bookmarks as last read or changed, whether they were read, and why the last read failed, or 0. */
+	struct bookmark_list bookmarks;
+	int bookmarks_read;
+	int bookmarks_error;
 };
 
 /*
@@ -582,8 +589,11 @@ static void shell_loop(struct shell_program *program);
 static void shell_window_after(struct shell_state *state);
 static void shell_library_start(struct shell_program *program);
 static void shell_library_asked(void *context, struct browser_view *view, int what);
-static void shell_library_show(struct shell_program *program, struct shell_state *from);
+static void shell_bookmark_front(struct shell_state *state);
+static void shell_library_show(struct shell_program *program, struct shell_state *from, int bookmarks);
 static void shell_library_round(struct shell_program *program);
+static void shell_library_bookmarks_take(struct shell_program *program, struct shell_library_answer *answer);
+static void shell_library_bookmarks_give(struct shell_program *program);
 static void shell_library_quit(struct shell_program *program);
 static struct shell_state *shell_library_target(struct shell_program *program);
 static void shell_library_page(struct shell_program *program, const struct library_act *act);
@@ -793,6 +803,11 @@ shell_window_create(
 	program->next_id++;
 	state->stats_due = -1;
 	state->touch_due = -1;
+	state->bookmarking.bookmarks = &program->bookmarks;
+	state->bookmarking.library = program->library;
+	state->bookmarking.prompt = &state->prompt;
+	state->bookmarking.render = &state->render;
+	state->bookmarking.ticket = state->id + 1U;
 
 	/* A popup window is as large as its page asked, within bounds. */
 	if (open != NULL && open->popup)
@@ -2852,11 +2867,18 @@ shell_library_start(
 
 	/* The thread's library, which wakes the loop when it has answers. */
 	error = shell_library_open(&program->library, directory, shell_wake, program);
-	if (error != 0)
+	if (error != 0) {
 		fprintf(stderr, "browser: cannot keep the history: %s\n", wb_os_error_text(error));
+		return;
+	}
+
+	/* The bookmarks are read at once, without the first window waiting for them. */
+	error = shell_library_bookmarks(program->library);
+	if (error != 0)
+		program->bookmarks_error = error;
 }
 
-/* The view's callback: the person asks for the history or the bookmarks with a key. */
+/* The view's callback: the person asks for the history or the bookmarks, or to bookmark the page, with a key. */
 static void
 shell_library_asked(
 	void *context,
@@ -2865,18 +2887,45 @@ shell_library_asked(
 {
 	struct shell_tab *tab;
 
-	/* Only the history has a window here. */
+	/* The library's window shows the history or the bookmarks, or the page in front is bookmarked. */
 	UNUSED_PARAMETER(view);
 	tab = context;
+	if (what == BROWSER_LIBRARY_ADD)
+		shell_bookmark_front(tab->window);
 	if (what == BROWSER_LIBRARY_HISTORY)
-		shell_library_show(tab->window->program, tab->window);
+		shell_library_show(tab->window->program, tab->window, 0);
+	if (what == BROWSER_LIBRARY_BOOKMARKS)
+		shell_library_show(tab->window->program, tab->window, 1);
 }
 
-/* Opens the library's window for a browser window, or brings the open one to the front and reads again. */
+/* Bookmarks the page the window shows (a page that says why it could not be opened is none). */
+static void
+shell_bookmark_front(
+	struct shell_state *state)
+{
+	struct shell_tab *tab;
+	const char *url;
+	const char *title;
+	uint64_t now_ms;
+	int failed;
+
+	/* The page shown now, not one still loading. */
+	tab = state->tab;
+	url = NULL;
+	failed = shell_failure_shown(tab);
+	if (!failed)
+		url = browser_view_url(tab->view);
+	title = browser_view_title(tab->view);
+	now_ms = shell_clock();
+	shell_bookmark_add(&state->bookmarking, url, title, now_ms);
+}
+
+/* Opens the library's window on the history or the bookmarks for a browser window, or brings the open one to the front and reads again. */
 static void
 shell_library_show(
 	struct shell_program *program,
-	struct shell_state *from)
+	struct shell_state *from,
+	int bookmarks)
 {
 	unsigned present;
 	int error;
@@ -2886,6 +2935,7 @@ shell_library_show(
 
 	/* One window: the open one comes to the front. */
 	if (program->library_window != NULL) {
+		shell_library_window_place(program->library_window, bookmarks);
 		shell_library_window_reload(program->library_window);
 		shell_raise(program, from->window.kui, shell_library_window_kui(program->library_window));
 		printf("ZBROWSER LIBRARY shown\n");
@@ -2903,6 +2953,10 @@ shell_library_show(
 		fflush(stdout);
 		return;
 	}
+
+	/* The bookmarks as they are now, and the place asked for. */
+	shell_library_bookmarks_give(program);
+	shell_library_window_place(program->library_window, bookmarks);
 	printf("ZBROWSER LIBRARY shown\n");
 	fflush(stdout);
 }
@@ -2913,19 +2967,34 @@ shell_library_round(
 	struct shell_program *program)
 {
 	struct shell_library_answer answer;
+	struct shell_state *asker;
 	struct library_act act;
+	uint64_t now_ms;
 	int taken;
 	int quit;
 	int closed;
 
-	/* The answers go to the window; without one they are done with. */
+	/* The bookmarks are kept here; the history goes to the window, and without one is done with. */
 	for (;;) {
 		taken = shell_library_take(program->library, &answer);
 		if (!taken)
 			break;
-		if (program->library_window != NULL)
+		if (answer.kind == SHELL_LIBRARY_BOOKMARKS) {
+			shell_library_bookmarks_take(program, &answer);
+
+			/* The window that asked for the change says it, while it is still there. */
+			asker = NULL;
+			if (answer.ticket != 0U)
+				asker = shell_find_number(program, answer.ticket - 1U);
+			if (asker != NULL) {
+				now_ms = shell_clock();
+				shell_bookmark_added(&asker->bookmarking, answer.error, answer.made, now_ms);
+			}
+		} else if (program->library_window != NULL) {
 			shell_library_window_answer(program->library_window, &answer);
+		}
 		history_release(&answer.list);
+		bookmark_release(&answer.bookmarks);
 	}
 	if (program->library_window == NULL)
 		return;
@@ -2947,6 +3016,47 @@ shell_library_round(
 	}
 	if (act.kind != LIBRARY_ACT_NONE)
 		shell_library_page(program, &act);
+}
+
+/* Takes the bookmarks of a read or a change in place of the old ones; a failed one leaves them as they were. */
+static void
+shell_library_bookmarks_take(
+	struct shell_program *program,
+	struct shell_library_answer *answer)
+{
+	/* The new list is the program's; a change that failed leaves the error of the read as it was. */
+	if (answer->error == 0) {
+		bookmark_release(&program->bookmarks);
+		program->bookmarks = answer->bookmarks;
+		memset(&answer->bookmarks, 0, sizeof(answer->bookmarks));
+		program->bookmarks_read = 1;
+		program->bookmarks_error = 0;
+	} else if (!answer->changed) {
+		program->bookmarks_error = answer->error;
+	}
+	printf("ZBROWSER LIBRARY bookmarks count=%zu error=%d\n", program->bookmarks.count, answer->error);
+	fflush(stdout);
+
+	/* The open window shows them. */
+	shell_library_bookmarks_give(program);
+}
+
+/* Gives the library's window the bookmarks, or none while they are not read. */
+static void
+shell_library_bookmarks_give(
+	struct shell_program *program)
+{
+	const struct bookmark_list *bookmarks;
+
+	/* Nothing to give them to. */
+	if (program->library_window == NULL)
+		return;
+
+	/* A list not read yet is none. */
+	bookmarks = NULL;
+	if (program->bookmarks_read)
+		bookmarks = &program->bookmarks;
+	shell_library_window_bookmarks(program->library_window, bookmarks, program->bookmarks_error);
 }
 
 /* Ends the program from the library's window, asking first in a browser window when downloads still go. */
@@ -3135,6 +3245,10 @@ shell_visit_note(
 			new_url = 1;
 	}
 
+	/* The card about a page bookmarked goes as the page in front moves on. */
+	if (new_url && tab == tab->window->tab)
+		shell_prompt_bookmark_dismiss(&tab->window->prompt, &tab->window->render);
+
 	/* The same page: only a title that came later. */
 	if (!new_entry && !new_url) {
 		shell_visit_title(tab, url);
@@ -3256,6 +3370,7 @@ shell_program_release(
 	/* The history, which writes what waits; its thread wakes the application until then. */
 	shell_library_close(program->library);
 	program->library = NULL;
+	bookmark_release(&program->bookmarks);
 
 	/* The application, once nothing posts to it. */
 	shell_app_close(program->app);
@@ -5224,7 +5339,13 @@ shell_menu_input(
 		}
 		break;
 	case SHELL_MENU_HISTORY:
-		shell_library_show(state->program, state);
+		shell_library_show(state->program, state, 0);
+		break;
+	case SHELL_MENU_BOOKMARK_ADD:
+		shell_bookmark_front(state);
+		break;
+	case SHELL_MENU_BOOKMARKS:
+		shell_library_show(state->program, state, 1);
 		break;
 	case SHELL_MENU_COPY:
 	case SHELL_MENU_CONTEXT_COPY:

@@ -222,7 +222,7 @@ page_snap_release(
 
 	/* It settles there, starting with the fingers' velocity. */
 	snap_remember(page, &port, &element->node, next_x * zoom, next_y * zoom);
-	page_scroll_motion_to(page, element, next_x, next_y, PAGE_MOTION_SETTLE, 0.0);
+	page_scroll_motion_to(page, &element->node, next_x, next_y, PAGE_MOTION_SETTLE, 0.0);
 	page_scroll_motion_velocity(page, element, vx / zoom, vy / zoom);
 
 	/* Succeeded: it moves. */
@@ -708,7 +708,7 @@ snap_move(
 		return 0;
 	snap_of_box(box, &port);
 	snap_remember(page, &port, &element->node, next_x * zoom, next_y * zoom);
-	page_scroll_motion_to(page, element, next_x, next_y, kind, input_at);
+	page_scroll_motion_to(page, &element->node, next_x, next_y, kind, input_at);
 
 	/* Succeeded: it moves. */
 	return 1;
@@ -805,6 +805,7 @@ snap_settle_viewport(
 	struct page_snap_record *record;
 	struct layout_snap_scroller port;
 	struct layout_snap_answer answer;
+	const struct page_scroll_motion *motion;
 	const struct layout_box *root;
 	double x;
 	double y;
@@ -819,6 +820,13 @@ snap_settle_viewport(
 		return 0;
 	own = document == page->document;
 	if (own && page->scroll_gesture != 0U && page->scroll_latch == NULL)
+		return 0;
+
+	/* The page's own scroll that moves by itself is left to it, as an element's is. */
+	motion = NULL;
+	if (own)
+		motion = page_scroll_motion_find(page, &document->node);
+	if (motion != NULL)
 		return 0;
 
 	/* Where it is, within the range. */
