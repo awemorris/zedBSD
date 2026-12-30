@@ -388,6 +388,10 @@ layout_control_measure(
 		box->natural_height = height;
 		box->control_baseline = baseline;
 		box->has_baseline = 1;
+
+		/* A broken image button given both its sizes is a box that clips its label: its bottom stands on the line. */
+		if (image_button != 0 && box->style->width.unit != CSS_UNIT_AUTO && box->style->height.unit != CSS_UNIT_AUTO)
+			box->has_baseline = 0;
 		return 0;
 	}
 

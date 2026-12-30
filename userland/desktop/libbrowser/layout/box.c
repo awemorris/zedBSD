@@ -4196,9 +4196,10 @@ box_build_element(
 					own->aspect_auto = 0;
 				}
 			}
-			if (own->overflow_x == CSS_OVERFLOW_VISIBLE)
+			/* The clip a picture has from the default style gives way too: a clipped box would stand on its text. */
+			if (own->overflow_x == CSS_OVERFLOW_VISIBLE || own->overflow_x == CSS_OVERFLOW_CLIP)
 				own->overflow_x = CSS_OVERFLOW_HIDDEN;
-			if (own->overflow_y == CSS_OVERFLOW_VISIBLE)
+			if (own->overflow_y == CSS_OVERFLOW_VISIBLE || own->overflow_y == CSS_OVERFLOW_CLIP)
 				own->overflow_y = CSS_OVERFLOW_HIDDEN;
 		} else if (!inline_broken) {
 			/* Non-inline broken images keep dimensions and clip overflow without altering inline-block baselines. */
