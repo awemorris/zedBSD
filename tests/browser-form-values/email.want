@@ -1,0 +1,13 @@
+TT email = "a@b.c"
+TT two without multiple = "a@b.c , d@e.f"
+TT multiple comes = "a@b.c,d@e.f"
+TT a list = "a@b.c,d@e.f,g@h.i,,"
+TT multiple goes = "a@b.c,d@e.f,g@h.i,,"
+TT other spaces = "x"
+TT not these spaces = " x　"
+TT the attribute = "q@r.s , t@u.v"
+TT the attribute with multiple = "q@r.s,t@u.v| q@r.s , t@u.v "
+TT url = "http://a/b"
+TT url dirty = "http://a/b"
+TT url clean = "x y|\n x y "
+TT only spaces = true

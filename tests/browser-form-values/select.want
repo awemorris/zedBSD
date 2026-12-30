@@ -1,0 +1,8 @@
+TT input select = "0,in,0,5"
+TT textarea select = "0,ta,0,10"
+TT shorter text = "3,5"
+TT longer again = "3,5"
+TT no children for a time = "0,0"
+TT the same text = "1,2"
+TT clone = "0,0"
+TT clone of textarea = "a\nb 0,0"

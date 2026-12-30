@@ -11927,7 +11927,10 @@ list_control_shown(
 			hint = 1;
 			*color = list_placeholder_color(box);
 			for (index = 0; index < placeholder->length && error == 0; index++) {
+				/* A one-line field leaves the line breaks out. */
 				unit = vm_string_at(placeholder, index);
+				if (unit == 0x0aU || unit == 0x0dU)
+					continue;
 				error = wb_units_append(&value, &unit, 1);
 			}
 		}

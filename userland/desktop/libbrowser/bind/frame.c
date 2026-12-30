@@ -669,6 +669,7 @@ bind_frames_attach(
 	window->document->children_parsed = bind_mutation_parsed;
 	window->document->slot_changed = bind_mutation_slot_changed;
 	window->document->select_chosen = frame_select_chosen;
+	window->document->color_sanitize = bind_color_sanitize;
 
 	/* The document its templates' contents are of, if made before, takes the hooks as well. */
 	dom_document_hooks_follow(window->document);
@@ -721,6 +722,7 @@ bind_frames_release(
 	window->document->style_elem_governed = 0;
 	window->document->slot_changed = NULL;
 	window->document->select_chosen = NULL;
+	window->document->color_sanitize = NULL;
 	dom_document_hooks_follow(window->document);
 
 	/* Succeeded: subsequent DOM removal cannot call the released primary host. */

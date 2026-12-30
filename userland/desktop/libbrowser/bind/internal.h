@@ -1446,6 +1446,8 @@ int bind_details_queue_toggle(struct bind_window *window, struct dom_element *el
 #define BIND_TEXT_SET_RANGE_TEXT	7
 #define BIND_TEXT_SELECT		8
 int bind_text_selection(struct vm_realm *realm, vm_value receiver, int textarea, int op, const vm_value *args, unsigned count, vm_value *result);
+/* Writes a value as a color field keeps it (#rrggbb, or #000000 for text that is no color). */
+int bind_color_sanitize(struct wb_units *units);
 extern const struct bind_interface bind_window_interface;
 extern const struct bind_interface bind_event_interface;
 extern const struct bind_interface bind_submit_event_interface;
