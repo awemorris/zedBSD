@@ -9,7 +9,7 @@ belongs.
 ## Purpose
 
 A user registers a server and a place on it; the place appears as
-`~/Remote/<name>` and every program uses it as it uses any folder.  One
+`~/Servers/<name>` and every program uses it as it uses any folder.  One
 registration is one server, one place, one mount and one process.  Writes are
 kept on the local disk until the server has them; nothing a program wrote is
 lost because a connection ended.
@@ -186,8 +186,8 @@ link: a target is a path on the server, not on this machine.
 
 ## The mount
 
-One server is mounted read-only with userfs on `~/Remote/<name>` (`mount.c`).
-`~/Remote` is a directory of the user's own with mode 0700, never a link; the
+One server is mounted read-only with userfs on `~/Servers/<name>` (`mount.c`).
+`~/Servers` is a directory of the user's own with mode 0700, never a link; the
 mount's directory is empty with mode 0500, and one with anything in it is left
 alone (`EEXIST`).  A directory the daemon used before is taken over, also with
 the mount an earlier daemon left.  The source of the mount is

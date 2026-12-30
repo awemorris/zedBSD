@@ -100,7 +100,7 @@ static const struct userfs_operations mount_operations = {
 };
 
 /*
- * Makes the directory a server is mounted on: <home>/Remote/<name>.
+ * Makes the directory a server is mounted on: <home>/Servers/<name>.
  */
 int
 rf_mount_place_make(

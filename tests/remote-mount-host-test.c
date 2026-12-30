@@ -1210,7 +1210,7 @@ test_place(
 
 	error = rf_mount_place_make(home, "NAS", 0, path, sizeof(path));
 	expect_number("made", error, 0);
-	(void)snprintf(again, sizeof(again), "%s/Remote/NAS", home);
+	(void)snprintf(again, sizeof(again), "%s/Servers/NAS", home);
 	expect("in Remote", strcmp(path, again) == 0);
 	expect("a directory of 0500", stat(path, &status) == 0 && S_ISDIR(status.st_mode) && (status.st_mode & 0777) == 0500);
 	error = rf_mount_place_make(home, "NAS", 0, path, sizeof(path));
@@ -1235,7 +1235,7 @@ test_place(
 	error = rf_mount_place_make(home, "..", 0, path, sizeof(path));
 	expect_number("not ..", error, EINVAL);
 
-	(void)snprintf(below, sizeof(below), "%s/Remote/file", home);
+	(void)snprintf(below, sizeof(below), "%s/Servers/file", home);
 	file = fopen(below, "w");
 	expect("a file in Remote", file != NULL);
 	if (file != NULL)
@@ -1246,7 +1246,7 @@ test_place(
 	/* A Remote that is a link is not used. */
 	(void)snprintf(home, sizeof(home), "%s/linked", scratch);
 	expect("linked home", mkdir(home, 0700) == 0);
-	(void)snprintf(below, sizeof(below), "%s/Remote", home);
+	(void)snprintf(below, sizeof(below), "%s/Servers", home);
 	expect("symlink", symlink(scratch, below) == 0);
 	error = rf_mount_place_make(home, "NAS", 0, path, sizeof(path));
 	expect_number("a linked Remote", error, EEXIST);

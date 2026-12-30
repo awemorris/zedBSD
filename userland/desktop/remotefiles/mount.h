@@ -17,9 +17,9 @@
 
 #include "userland/desktop/remotefiles/server.h"
 
-#define RF_MOUNT_FOLDER		"Remote"	/* in the home directory; the only place that names it */
+#define RF_MOUNT_FOLDER		"Servers"	/* in the home directory; the only place that names it */
 
-/* ~/Remote/<name>, made when it is missing.  0; EEXIST: something is there; or an errno.  kept: a mount an earlier daemon left is taken over. */
+/* ~/Servers/<name>, made when it is missing.  0; EEXIST: something is there; or an errno.  kept: a mount an earlier daemon left is taken over. */
 int rf_mount_place_make(const char *home, const char *name, int kept, char *path, size_t size);
 int rf_mount_place_remove(const char *path);		/* only an empty directory */
 
