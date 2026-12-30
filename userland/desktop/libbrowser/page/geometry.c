@@ -983,7 +983,7 @@ geometry_edges_map(
 
 	/* One that nothing maps stays as it is. */
 	while (box != NULL && box != end && !layout_paint_map(box, &map))
-		box = layout_above(box);
+		box = layout_map_above(box);
 	if (box == NULL || box == end)
 		return;
 
@@ -6865,7 +6865,7 @@ geometry_map_points(
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
-	for (up = box; up != NULL && up != end; up = layout_above(up)) {
+	for (up = box; up != NULL && up != end; up = layout_map_above(up)) {
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;

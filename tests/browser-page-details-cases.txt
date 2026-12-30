@@ -479,3 +479,49 @@ s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,
 = stretch 30x0 200x30 0x0 0x30
 = 20 30x20 20x30 40x20 20x30
 = foo 30x0 0x30 0x0 0x30
+@@ preserve-3d-rects
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateX(-20deg) rotateY(30deg)}.c>div{position:absolute;inset:0}</style>
+<div class=p><div class=c><div id=a style="transform:translateZ(50px)"></div><div id=b style="transform:rotateY(90deg) translateZ(50px)"></div><div id=c style="transform:rotateX(90deg) translateZ(50px)"></div><div id=d></div></div></div>
+<script>['a', 'b', 'c', 'd'].forEach(function (x) { t(x, box(x)); })</script>
+= a 59,37,94,120
+= b 96,15,56,118
+= c 12,15,141,38
+= d 34,25,89,111
+@@ preserve-3d-cube
+<style>.p{perspective:300px;width:160px;height:110px;margin:30px}.c{width:160px;height:110px;position:relative;transform-style:preserve-3d;transform:rotateX(-25deg) rotateY(35deg)}.c{pointer-events:none}.c>i{position:absolute;left:30px;top:5px;width:100px;height:100px;pointer-events:auto}</style>
+<div class=p><div class=c><i id=f style="transform:translateZ(50px)">front</i><i id=r style="transform:rotateY(90deg) translateZ(50px)">right</i><i id=u style="transform:rotateX(90deg) translateZ(50px)">top</i></div></div>
+<script>['f', 'r', 'u'].forEach(function (x) { t(x, box(x)); });
+function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t('hit', at(100, 80), at(170, 90), at(110, 30), at(90, 120), at(160, 60), at(140, 40), at(90, 40), at(60, 60))</script>
+= f 93,40,95,132
+= r 120,19,68,114
+= u 38,19,150,43
+= hit f f u div f u u div
+@@ preserve-3d-nested
+<style>.p{perspective:500px;width:120px;height:120px;margin:40px}.a,.b{width:120px;height:120px;position:relative;transform-style:preserve-3d}.a{transform:rotateY(30deg)}.b{transform:rotateX(20deg) translateZ(20px)}.c{position:absolute;left:20px;top:20px;width:80px;height:80px;transform:rotateY(40deg) translateZ(40px)}</style>
+<div class=p><div class=a id=a><div class=b id=b><div class=c id=c></div></div></div></div>
+<script>['a', 'b', 'c'].forEach(function (x) { t(x, box(x)); })</script>
+= a 45,36,104,128
+= b 44,33,128,124
+= c 128,29,40,101
+@@ preserve-3d-flat
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px;float:left}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(40deg)}.c>div{position:absolute;inset:0;transform:translateZ(50px) rotateY(60deg)}</style>
+<div class=p><div class=c style="opacity:.9"><div id=o></div></div></div><div class=p><div class=c style="overflow:hidden"><div id=v></div></div></div><div class=p><div class=c style="filter:blur(1px)"><div id=f></div></div></div><div class=p><div class=c style="clip-path:inset(-200px)"><div id=k></div></div></div><div class=p><div class=c><div id=n></div></div></div>
+<script>['o', 'v', 'f', 'k', 'n'].forEach(function (x) { t(x, box(x)); })</script>
+= o 60,29,38,103
+= v 220,29,38,103
+= f 380,29,38,103
+= k 540,29,38,103
+= n 743,21,25,117
+@@ preserve-3d-order
+<style>body{margin:0}.c{position:relative;width:200px;height:200px;transform-style:preserve-3d;margin:20px}.c>div{position:absolute;width:100px;height:100px}</style>
+<div class=c><div id=near style="left:0;top:0;transform:translateZ(10px)">n</div><div id=far style="left:50px;top:0;transform:translateZ(-10px)">f</div><div id=same style="left:100px;top:0;transform:translateZ(0px)">s</div><div id=z1 style="left:0;top:120px;transform:translateZ(0px);z-index:1">z1</div><div id=z0 style="left:50px;top:120px;transform:translateZ(0px)">z0</div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t(at(80, 40), at(130, 40), at(80, 160))</script>
+= near same z1
+@@ preserve-3d-backface
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(35deg)}.c>div{position:absolute;inset:0;backface-visibility:hidden}</style>
+<div class=p><div class=c id=c><div id=a style="transform:translateZ(50px)"></div><div id=b style="transform:rotateY(90deg) translateZ(50px)"></div><div id=l style="transform:rotateY(-90deg) translateZ(50px)"></div><div id=k style="transform:rotateY(180deg) translateZ(50px)"></div></div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t(at(80, 80), at(30, 80), at(130, 80), at(150, 80), at(48, 80))</script>
+= a l a a l

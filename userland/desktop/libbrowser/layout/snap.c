@@ -956,7 +956,7 @@ snap_area_measure(
 	bounds[1] = box->y;
 	bounds[2] = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	bounds[3] = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	for (up = box; up != NULL && (port->viewport || up != port->container); up = layout_above(up)) {
+	for (up = box; up != NULL && (port->viewport || up != port->container); up = layout_map_above(up)) {
 		mapped = layout_paint_map(up, &map);
 		if (mapped)
 			layout_map_bounds(&map, bounds);
