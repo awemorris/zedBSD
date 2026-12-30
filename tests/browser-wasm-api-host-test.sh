@@ -1,11 +1,12 @@
 #!/bin/sh
 # Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and the
 # other api-*.c) on the Linux host: without BROWSER_WASM it is not there; with
-# BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js and
-# api-instance.js pass in "browser --js", and tests/browser-wasm/api-page.html
+# BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js,
+# api-instance.js and api-async.js pass in "browser --js", and tests/browser-wasm/api-page.html
 # passes in a window, a Worker and a frame, served on 127.0.0.1.  When
 # WPT_JSAPI names the directory wasm/jsapi of the web platform tests, the
-# pages of Module, Instance, validate and the error classes are run too and
+# pages of Module, Instance, validate, compile, instantiate and the error
+# classes are run too and
 # must pass as many tests as they are known to pass.  Last, scripts make and
 # let go of modules of 1 MiB and of instances whose imports hold their exports,
 # where several times as many must not take much more memory.  The environment's VM_GC_MOVE and VM_GC_BODIES
@@ -64,6 +65,15 @@ script() {
 # One group for each thing decided of the object, the Instance and the conversions.
 script api-module.js 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
 script api-instance.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 i32 i64 f32 f64 ext func reentry trap recursion
+script api-async.js 10 11 12 13 14 15 16 17 18 19
+
+# The one rejection api-async.js leaves to no handler is told once.
+uncaught=$(grep -c '^Uncaught (in promise)' "$work/api-async.log")
+if [ "$uncaught" -eq 1 ]; then
+	echo "ok: api-async.js uncaught once"
+else
+	fail "api-async.js uncaught ($uncaught times)"
+fi
 
 # The page, served on 127.0.0.1 so that its Worker starts.
 cat >"$work/run.py" <<'PY'
@@ -109,31 +119,42 @@ page() {
 env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 3 $?
 BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 11 $?
+page shown 14 $?
 
 # The web platform tests, each page made into one script of testharness.js, the
-# scripts its META lines name, the page and the lines that report.
+# scripts its META lines name, the page and the lines that report.  wpt_run
+# leaves the script's log in $log.
+wpt_run() {
+	source=$WPT_JSAPI/$1.any.js
+	[ -f "$source" ] || source=$WPT_JSAPI/$1.js
+	script=$work/wpt-$(echo "$1" | tr / -).js
+	log=${script%.js}.log
+	printf 'var self = globalThis;\n' >"$script"
+	cat "$wpt/resources/testharness.js" >>"$script"
+	sed -n 's/^\/\/ META: script=//p' "$source" | while read -r path; do
+		case $path in
+		/*) cat "$wpt$path" >>"$script" ;;
+		*) cat "$(dirname "$source")/$path" >>"$script" ;;
+		esac
+	done
+	cat "$source" "$root/tests/browser-wasm/wpt-tail.js" >>"$script"
+	BROWSER_WASM=1 timeout 900 "$browser" --js "$script" >"$log" 2>&1
+}
+
 if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	wpt=$(cd "$WPT_JSAPI/../.." && pwd)
+
+	# The pages that must pass as many tests as they are known to pass.
 	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
 	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
 	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
-	    instance/constructor:19:29 instance/constructor-caching:1:1 prototypes:2:5; do
+	    instance/constructor:19:29 instance/constructor-caching:1:1 prototypes:2:5 \
+	    constructor/compile:9:9 constructor/multi-value:3:3 constructor/instantiate:37:57; do
 		page_name=${entry%%:*}
 		count=${entry#*:}
 		total=${count#*:}
 		count=${count%:*}
-		source=$WPT_JSAPI/$page_name.any.js
-		[ -f "$source" ] || source=$WPT_JSAPI/$page_name.js
-		script=$work/wpt-$(echo "$page_name" | tr / -).js
-		log=${script%.js}.log
-		printf 'var self = globalThis;\n' >"$script"
-		cat "$wpt/resources/testharness.js" >>"$script"
-		sed -n 's/^\/\/ META: script=//p' "$source" | while read -r path; do
-			cat "$wpt$path" >>"$script"
-		done
-		cat "$source" "$root/tests/browser-wasm/wpt-tail.js" >>"$script"
-		BROWSER_WASM=1 timeout 900 "$browser" --js "$script" >"$log" 2>&1
+		wpt_run "$page_name"
 		passes=$(grep -c '^PASS ' "$log")
 		fails=$(grep -c '^FAIL ' "$log")
 		if [ "$passes" -eq "$count" ] && [ "$fails" -eq $((total - count)) ] && grep -q "^DONE $total " "$log"; then
@@ -141,6 +162,24 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 		else
 			fail "wpt $page_name ($passes passed, $fails failed; $count of $total expected)"
 			grep -v '^PASS ' "$log" | head -10
+		fi
+	done
+
+	# The pages that wait for the Memory, Table and Global classes: they must
+	# pass at least as many tests as they do without them.  A page that stops
+	# at its first use of one of those classes reports none.
+	for entry in instance/constructor-bad-imports:0 constructor/instantiate-bad-imports:0 interface:0 \
+	    memory/constructor:16 memory/grow:0 memory/buffer:0 memory/toString:0 \
+	    table/constructor:20 table/get-set:0 table/grow:0 table/length:0 table/toString:0 \
+	    global/constructor:13 global/toString:0 global/value-get-set:0 global/valueOf:0; do
+		page_name=${entry%%:*}
+		count=${entry#*:}
+		wpt_run "$page_name"
+		passes=$(grep -c '^PASS ' "$log")
+		if [ "$passes" -ge "$count" ]; then
+			echo "ok: wpt $page_name ($passes passed, at least $count)"
+		else
+			fail "wpt $page_name ($passes passed, at least $count expected)"
 		fi
 	done
 else
