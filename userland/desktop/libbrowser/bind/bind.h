@@ -1233,6 +1233,10 @@ struct bind_host {
 	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
 	int (*link_changed)(void *context, struct dom_element *element);
 	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
+	/*
+	 * What the host does after a checkpoint.  The pieces of work it begins may get covers (vm/gc.h), so cells nothing has are
+	 * freed in it: a function that calls a script puts each cell it uses afterwards in a root or a pin itself.
+	 */
 	int (*checkpoint)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
