@@ -1,0 +1,11 @@
+# The pages of browser-page-details-host-test.sh: "@@ name", the page's HTML, then the lines it logs, each after "= ".
+#
+@@ flex-wrap-minimum
+<style>.w{display:flex;flex-wrap:wrap}.w>*{height:10px}i{display:block;height:10px;width:60px}</style>
+<div class=w style="width:100px"><div id=a style="flex:0 1 10px"><i></i></div><div id=b style="flex:1 1 0"><i></i></div></div>
+<div class=w style="width:200px"><div style="flex:1"><i></i></div><div style="flex:1"><i></i></div><div id=e style="flex:1"><i></i></div><div id=f style="flex:1"><i></i></div></div>
+<div class=w style="width:100px"><div style="flex:1;min-width:0"><i></i></div><div id=h style="flex:1;overflow:hidden"><i></i></div></div>
+<script>t(box('a'), box('b')); t(box('e').split(',')[1], box('f')); t(box('h'))</script>
+= 0,0,60,10 0,10,100,10
+= 20 0,30,200,10
+= 50,40,50,10
