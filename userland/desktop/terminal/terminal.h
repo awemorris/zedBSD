@@ -301,8 +301,8 @@ typedef char terminal_cell_size_check[sizeof(struct terminal_cell) == 16U ? 1 : 
 /*
  * The character grid and the state of the byte stream that fills it.
  *
- * One lives for the terminal's whole run; a resize keeps the cells that
- * still fit.
+ * One lives for the terminal's whole run; a resize keeps the row of the
+ * cursor, the rows above it going to the scrollback.
  */
 struct terminal_screen {
 	/* The grid's size in cells and its cells, row after row. */
@@ -327,6 +327,9 @@ struct terminal_screen {
 
 	/* Whether the cursor is shown (DECTCEM, CSI ? 25 h / l). */
 	int cursor_visible;
+
+	/* Whether a program has the alternate screen (CSI ? 1049 h / l), whose rows are never kept in the scrollback by a resize. */
+	int alternate;
 
 	/*
 	 * The keys' modes the program set: the cursor keys send ESC O, not
