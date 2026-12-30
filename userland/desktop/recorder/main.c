@@ -728,7 +728,7 @@ recorder_done(
 	memset(&message, 0, sizeof(message));
 	record_header_set(&message.header, RECORD_DONE, sizeof(message.done) + length + 1U);
 	message.done.error = result->error;
-	message.done.flags = record_sound_flags(&recorder->sound);
+	message.done.flags = record_sound_flags(&recorder->sound) | result->flags;
 	message.done.duration_us = result->duration_us;
 	message.done.bytes = result->bytes;
 	memcpy(message.bytes + sizeof(message.done), result->path, length + 1U);

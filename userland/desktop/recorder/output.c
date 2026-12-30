@@ -13,10 +13,12 @@
  * it in fragments, so a program or a machine that dies leaves a file that
  * plays; the thread syncs it every ten seconds.  When a write fails, the file
  * is cut at the writer's last whole fragment, and a file without a picture is
- * removed.
+ * removed.  No file is made on a disk that is nearly full.  A file moved or
+ * removed while it was written is written to the end and reported so.
  */
 
 #include "userland/desktop/recorder/output.h"
+#include "userland/desktop/recorder/record-wire.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -31,6 +33,7 @@
 #define OUTPUT_SYNC_SECONDS	10
 #define OUTPUT_LAST_US		33333
 
+static int output_room(const char *directory);
 static int output_create(struct record_output *output, const struct tm *local);
 static int output_name(struct record_output *output, const struct tm *local, unsigned number);
 static int output_write_at(void *context, uint64_t offset, const void *data, size_t size);
@@ -39,6 +42,7 @@ static int output_thread_start(struct record_output *output);
 static void output_thread_stop(struct record_output *output);
 static void *output_thread(void *argument);
 static void output_keep(struct record_output *output, struct record_result *result);
+static uint32_t output_name_flags(struct record_output *output);
 static void output_remove(struct record_output *output);
 
 /*
@@ -73,6 +77,11 @@ record_output_open(
 	made = mkdir(output->directory, 0755);
 	if (made != 0 && errno != EEXIST)
 		return errno;
+
+	/* A disk nearly full takes no recording. */
+	error = output_room(output->directory);
+	if (error != 0)
+		return error;
 
 	/* The name is made of the local time of the start. */
 	converted = localtime_r(&now, &local);
@@ -244,9 +253,9 @@ record_output_progress(
 	progress->duration_us = output->last_us;
 	progress->pictures = output->pictures;
 
-	/* The room left on the file's disk, 0 when it cannot be told. */
-	progress->disk_free = 0U;
-	status = statvfs(output->directory, &disk);
+	/* The room left on the file's disk, asked of the file itself so that a moved one still tells; unknown otherwise. */
+	progress->disk_free = UINT64_MAX;
+	status = fstatvfs(output->descriptor, &disk);
 	if (status == 0)
 		progress->disk_free = (uint64_t)disk.f_bavail * (uint64_t)disk.f_frsize;
 }
@@ -320,6 +329,34 @@ record_output_finish(
 	result->error = reason;
 	result->duration_us = end;
 	output_keep(output, result);
+}
+
+/* Refuses a directory whose disk has less room than a recording needs to start; a disk that cannot be asked is taken. */
+static int
+output_room(
+	const char *directory)
+{
+	struct statvfs disk;
+	uint64_t room;
+	int descriptor;
+	int status;
+
+	/* The directory is opened so that the disk is the one the file goes to. */
+	descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (descriptor < 0)
+		return errno;
+
+	/* What an unprivileged program may still write there. */
+	status = fstatvfs(descriptor, &disk);
+	(void)close(descriptor);
+	if (status != 0)
+		return 0;
+	room = (uint64_t)disk.f_bavail * (uint64_t)disk.f_frsize;
+	if (room < RECORD_DISK_STOP_BYTES)
+		return ENOSPC;
+
+	/* Succeeded: there is room. */
+	return 0;
 }
 
 /* Makes the file under the first name not taken. */
@@ -555,13 +592,44 @@ output_keep(
 	if (status == 0)
 		(void)fsync(output->descriptor);
 
-	/* The file is kept under its name. */
+	/* The file is kept under its name, unless it is no longer there under it. */
 	result->bytes = size;
-	(void)snprintf(result->path, sizeof(result->path), "%s", output->path);
+	result->flags = output_name_flags(output);
+	if (result->flags == 0U)
+		(void)snprintf(result->path, sizeof(result->path), "%s", output->path);
 	media_writer_close(output->writer);
 	output->writer = NULL;
 	(void)close(output->descriptor);
 	output->descriptor = -1;
+}
+
+/* Tells whether the file was removed (no name is left) or moved (its name is no longer this file) while it was written. */
+static uint32_t
+output_name_flags(
+	struct record_output *output)
+{
+	struct stat held;
+	struct stat named;
+	int status;
+
+	/* A file the system cannot tell about is taken to be where it was. */
+	status = fstat(output->descriptor, &held);
+	if (status != 0)
+		return 0U;
+
+	/* No name is left of it. */
+	if (held.st_nlink == 0)
+		return RECORD_DONE_DELETED;
+
+	/* The name leads nowhere or to another file. */
+	status = stat(output->path, &named);
+	if (status != 0)
+		return RECORD_DONE_MOVED;
+	if (named.st_dev != held.st_dev || named.st_ino != held.st_ino)
+		return RECORD_DONE_MOVED;
+
+	/* Succeeded: it is where it was made. */
+	return 0U;
 }
 
 /* Removes the file, unless its name is another file's by now, and closes it. */

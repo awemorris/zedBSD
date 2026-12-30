@@ -10,7 +10,10 @@
  * messages, the quantizer rule and the size rule, then the program itself
  * driven as the compositor drives it, with pictures in its shared slots.
  *
- *   keiland-recorder-host-test RECORDER WORKDIR
+ *   keiland-recorder-host-test RECORDER WORKDIR FULL-RECORDER
+ *
+ * FULL-RECORDER is the recorder built with a disk that is nearly full
+ * (tests/keiland-recorder-host-full.h).
  *
  * Each scenario has a home of its own under WORKDIR, where its recording is
  * left.  Every recording kept is checked with ffprobe (the pictures, their
@@ -87,6 +90,7 @@ struct probe {
 static unsigned checks;
 static unsigned failures;
 static const char *recorder_path;
+static const char *full_path;
 static const char *work;
 
 static void check(int passed, const char *name, int line);
@@ -101,6 +105,9 @@ static void test_empty(void);
 static void test_names(void);
 static void test_full(void);
 static void test_killed(void);
+static void test_moved(void);
+static void test_removed(void);
+static void test_disk_full(void);
 static void test_broken(void);
 static void test_environment(void);
 static void home_make(const char *name, char *home, size_t size);
@@ -333,10 +340,11 @@ main(
 	char **argv)
 {
 	/* The recorder under test and the folder of the homes. */
-	if (argc != 3)
+	if (argc != 4)
 		return 2;
 	recorder_path = argv[1];
 	work = argv[2];
+	full_path = argv[3];
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -354,6 +362,9 @@ main(
 	test_names();
 	test_full();
 	test_killed();
+	test_moved();
+	test_removed();
+	test_disk_full();
 	test_broken();
 	test_environment();
 
@@ -726,6 +737,109 @@ test_killed(void)
 	probe_file(path, &probe);
 	CHECK(probe.count >= 120, "two fragments play");
 	CHECK(decodes_cleanly(path), "decodes");
+	run_end(&run);
+}
+
+/* A file moved while it is written is written to its end, and DONE says so without a path. */
+static void
+test_moved(void)
+{
+	struct run run;
+	struct probe probe;
+	char home[1024];
+	char path[1024];
+	char moved[1100];
+	int64_t until;
+	int index;
+	int status;
+
+	printf("moved: the file renamed while recorded\n");
+	home_make("moved", home, sizeof(home));
+	status = run_open(&run, home, RLIM_INFINITY);
+	CHECK(status == 0, "started");
+	run_start(&run, 640, 360);
+	CHECK(run_ready(&run), "ready");
+	for (index = 0; index < 5; index++)
+		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+	CHECK(videos_count(home, path, sizeof(path)) == 1, "one file");
+	(void)snprintf(moved, sizeof(moved), "%s/elsewhere.mp4", home);
+	status = rename(path, moved);
+	CHECK(status == 0, "renamed");
+
+	/* The recording goes on, and its disk is still told of. */
+	for (index = 5; index < 10; index++)
+		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+	until = now_ms() + WAIT_MS;
+	while (run.statuses == 0U && now_ms() < until)
+		(void)run_pump(&run, 100);
+	CHECK(run.statuses != 0U && run.status.disk_free > 0U && run.status.disk_free != UINT64_MAX, "STATUS tells the disk of the moved file");
+	CHECK(run_all_free(&run), "all slots back");
+	run_stop(&run, 10 * STEP_US);
+	status = run_wait(&run);
+	CHECK(status == 0, "exit 0");
+	CHECK(run.finished && run.done.error == 0, "DONE no error");
+	CHECK(run.done.flags == RECORD_DONE_MOVED && run.path[0] == '\0' && run.done.bytes > 0U, "DONE moved, no path");
+	probe_file(moved, &probe);
+	CHECK(probe.count == 10, "10 pictures in the moved file");
+	CHECK(decodes_cleanly(moved), "decodes");
+	run_end(&run);
+}
+
+/* A file removed while it is written: the recording goes on, and DONE says so without a path. */
+static void
+test_removed(void)
+{
+	struct run run;
+	char home[1024];
+	char path[1024];
+	int index;
+	int status;
+
+	printf("removed: the file removed while recorded\n");
+	home_make("removed", home, sizeof(home));
+	status = run_open(&run, home, RLIM_INFINITY);
+	CHECK(status == 0, "started");
+	run_start(&run, 640, 360);
+	CHECK(run_ready(&run), "ready");
+	for (index = 0; index < 5; index++)
+		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+	CHECK(videos_count(home, path, sizeof(path)) == 1, "one file");
+	status = unlink(path);
+	CHECK(status == 0, "removed by the person");
+	for (index = 5; index < 10; index++)
+		(void)run_picture(&run, (int64_t)index * STEP_US, PAINT_BOX);
+	CHECK(run_all_free(&run), "all slots back");
+	run_stop(&run, 10 * STEP_US);
+	status = run_wait(&run);
+	CHECK(status == 0, "exit 0");
+	CHECK(run.finished && run.done.error == 0, "DONE no error");
+	CHECK(run.done.flags == RECORD_DONE_DELETED && run.path[0] == '\0', "DONE removed, no path");
+	CHECK(videos_count(home, path, sizeof(path)) == 0, "no file");
+	run_end(&run);
+}
+
+/* A disk with less than 300 MB free: no file is made and DONE is ENOSPC. */
+static void
+test_disk_full(void)
+{
+	const char *usual;
+	struct run run;
+	char home[1024];
+	char path[1024];
+	int status;
+
+	printf("disk full: less than 300 MB free at the start\n");
+	home_make("disk-full", home, sizeof(home));
+	usual = recorder_path;
+	recorder_path = full_path;
+	status = run_open(&run, home, RLIM_INFINITY);
+	recorder_path = usual;
+	CHECK(status == 0, "started");
+	run_start(&run, 640, 360);
+	status = run_wait(&run);
+	CHECK(status == 1, "exit 1");
+	CHECK(run.finished && run.done.error == ENOSPC && run.path[0] == '\0' && !run.readied, "DONE ENOSPC before READY, no path");
+	CHECK(videos_count(home, path, sizeof(path)) == 0, "no file");
 	run_end(&run);
 }
 

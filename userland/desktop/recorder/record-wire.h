@@ -65,9 +65,19 @@
 #define RECORD_SYSTEM_SOUND	0x2U
 #define RECORD_MICROPHONE	0x4U
 
-/* The bits of record_done.flags: the system's sound, or the microphone, was asked for and is missing from all or part of the file. */
+/*
+ * The bits of record_done.flags: the system's sound, or the microphone, was
+ * asked for and is missing from all or part of the file; the file was moved or
+ * renamed, or removed, while it was written (the path of DONE is then empty).
+ */
 #define RECORD_DONE_SYSTEM_PARTIAL	0x1U
 #define RECORD_DONE_MICROPHONE_PARTIAL	0x2U
+#define RECORD_DONE_MOVED		0x4U
+#define RECORD_DONE_DELETED		0x8U
+
+/* The free room of the file's disk below which the person is warned, and below which no recording starts or goes on. */
+#define RECORD_DISK_LOW_BYTES	1000000000ULL
+#define RECORD_DISK_STOP_BYTES	300000000ULL
 
 /* The kinds of record_slot.kind: memory of the encoder's GPU, or shared memory the CPU reads. */
 #define RECORD_SLOT_GPU		1U
@@ -145,7 +155,7 @@ struct record_free {
 	uint32_t reserved;
 };
 
-/* The recording so far: the file's bytes, its pictures' length, the pictures, the quantizer (0: the encoder's own) and the disk's free bytes. */
+/* The recording so far: the file's bytes, its pictures' length, the pictures, the quantizer (0: the encoder's own) and the disk's free bytes (UINT64_MAX: unknown). */
 struct record_status {
 	struct record_header header;
 	uint64_t bytes;
@@ -156,9 +166,10 @@ struct record_status {
 };
 
 /*
- * The end: 0 or an errno value, what of the sound asked for is missing
- * (RECORD_DONE_*), and the file's length in time and bytes.  The file's path,
- * NUL-terminated, follows the structure (empty: no file was kept).
+ * The end: 0 or an errno value, what of the sound asked for is missing and
+ * what became of the file's name (RECORD_DONE_*), and the file's length in
+ * time and bytes.  The file's path, NUL-terminated, follows the structure
+ * (empty: no file was kept, or it was moved or removed).
  */
 struct record_done {
 	struct record_header header;
