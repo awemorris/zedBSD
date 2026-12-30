@@ -65,6 +65,7 @@ struct box_static_walk {
 };
 
 static void layout_measure_font(struct text_system *text, uint32_t scope, const struct css_zero_font *font, struct text_font *picked);
+static int box_clips_table_whole(const struct layout_box *box);
 static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
@@ -2107,6 +2108,22 @@ layout_padding_radii(
 }
 
 /*
+ * Tells whether a box is a table that has captions, which stand outside its borders, or whose borders are collapsed into
+ * its cells' ones: neither has a padding box to clip to, and other browsers clip both to the border box of the whole.
+ */
+static int
+box_clips_table_whole(
+	const struct layout_box *box)
+{
+	/* Only a table. */
+	if (box->style->display != CSS_DISPLAY_TABLE && box->style->display != CSS_DISPLAY_INLINE_TABLE)
+		return 0;
+
+	/* Collapsed borders, or captions. */
+	return box->style->border_collapse || box->table_caption_top != 0 || box->table_caption_bottom != 0;
+}
+
+/*
  * Finds what a box that clips its overflow leaves of its content: its padding box, or the box overflow-clip-margin says
  * grown by its length when overflow is clip on both axes, or no axis scrolls under paint containment (a box that scrolls
  * clips to its padding box, and one that clips one axis alone does, as in other browsers).  The corners are round only
@@ -2145,6 +2162,15 @@ layout_clip_area(
 	area->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y))
 		area->rounded = layout_padding_radii(box, area->radius);
+
+	/* A table whose borders are not around all it holds keeps the whole of its box, captions and collapsed borders too. */
+	if (!area->rounded && box_clips_table_whole(box)) {
+		area->x = box->x;
+		area->y = box->y;
+		area->width += box->border[CSS_LEFT] + box->border[CSS_RIGHT];
+		area->height += box->border[CSS_TOP] + box->border[CSS_BOTTOM];
+		return axes;
+	}
 
 	/* Most boxes have no margin to their clip. */
 	style = box->style;
