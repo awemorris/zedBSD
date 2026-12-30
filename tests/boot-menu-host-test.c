@@ -69,7 +69,8 @@
 /* The text of the screen that saves, under its title, for each state of zedbsd.cfg. */
 #define SAVE_SUB_GOOD "Written to zedbsd.cfg on the EFI partition. The file there now is kept as zedbsd.bak."
 #define SAVE_SUB_ABSENT "Written to zedbsd.cfg on the EFI partition."
-#define SAVE_SUB_REPLACED "Written to zedbsd.cfg on the EFI partition. The file there now cannot be used and is replaced."
+#define SAVE_SUB_REJECTED "Written to zedbsd.cfg on the EFI partition. The file there now cannot be used and is kept as zedbsd.bad."
+#define SAVE_SUB_UNREADABLE "Written to zedbsd.cfg on the EFI partition. The file there now cannot be read."
 #define SAVE_WARNING "If the system does not come up with the new settings, the next start uses the old ones."
 
 /* The refusals of a line changed by hand. */
@@ -2206,8 +2207,8 @@ test_save(void)
 	} cases[] = {
 		{ ZBL_BOOT_FILE_GOOD, SAVE_SUB_GOOD },
 		{ ZBL_BOOT_FILE_ABSENT, SAVE_SUB_ABSENT },
-		{ ZBL_BOOT_FILE_REJECTED, SAVE_SUB_REPLACED },
-		{ ZBL_BOOT_FILE_UNREADABLE, SAVE_SUB_REPLACED },
+		{ ZBL_BOOT_FILE_REJECTED, SAVE_SUB_REJECTED },
+		{ ZBL_BOOT_FILE_UNREADABLE, SAVE_SUB_UNREADABLE },
 	};
 	const struct zbl_config *result;
 	struct zbl_menu_page page;
