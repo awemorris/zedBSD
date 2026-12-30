@@ -209,7 +209,7 @@ test_grammar(void)
 	unsigned i;
 	int error;
 
-	/* The design's example: 200 GiB of free space, one partition deleted. */
+	/* A worked example: 200 GiB of free space, one partition deleted. */
 	error = test_read("free 629147648 419430400 536870912 17179869184 delete 1 "
 			  "7:1048578048:943718400:" TEST_UUID, &request, &consumed);
 	test_check(error == 0, "the free request reads");
@@ -351,7 +351,7 @@ test_plan_check(
 	return error;
 }
 
-/* Checks the refusals of rows 1 to 4: the range, the sizes, the deletes. */
+/* Checks the refusals of the request alone: the range, the sizes, the deletes. */
 static void
 test_plan_checks(
 	uint32_t sector_bytes)
@@ -368,7 +368,7 @@ test_plan_checks(
 	error = test_plan_check(&disk, &plan);
 	test_check(error == 0, "the plan passes");
 
-	/* Row 1: off the grid, into the first or the last MiB, empty. */
+	/* The range: off the grid, into the first or the last MiB, empty. */
 	test_plan_fill(sector_bytes, &disk, &plan);
 	plan.free.start += 1U;
 	test_check(test_plan_check(&disk, &plan) == EINVAL, "a start off the grid");
@@ -385,7 +385,7 @@ test_plan_checks(
 	plan.free.sectors = 0U;
 	test_check(test_plan_check(&disk, &plan) == EINVAL, "an empty range");
 
-	/* Row 2: the sizes. */
+	/* The sizes. */
 	test_plan_fill(sector_bytes, &disk, &plan);
 	plan.free_esp_bytes -= PLAN_ALIGN_BYTES;
 	test_check(test_plan_check(&disk, &plan) == EINVAL, "an ESP under 512 MiB");
@@ -399,7 +399,7 @@ test_plan_checks(
 	plan.free_swap_bytes += 4096U;
 	test_check(test_plan_check(&disk, &plan) == EINVAL, "a swap of no whole MiB");
 
-	/* Row 3: the ESP, the swap and 1 MiB have to fit. */
+	/* The ESP, the swap and 1 MiB have to fit. */
 	test_plan_fill(sector_bytes, &disk, &plan);
 	swap = plan.free_swap_bytes;
 	plan.free.sectors = (plan.free_esp_bytes + swap) / sector_bytes;
@@ -411,7 +411,7 @@ test_plan_checks(
 	plan.free_swap_bytes = 1ULL << 63;
 	test_check(test_plan_check(&disk, &plan) == EINVAL, "sizes whose sum wraps");
 
-	/* Row 4: the deletes. */
+	/* The deletes. */
 	test_plan_fill(sector_bytes, &disk, &plan);
 	plan.delete_count = PLAN_DELETES_MAX + 1U;
 	test_check(test_plan_check(&disk, &plan) == EINVAL, "seventeen deletes");
@@ -996,7 +996,7 @@ test_images(
 	test_disk_close(&disk);
 }
 
-/* Checks the refusals of rows 1 to 9 on real tables, each leaving the disk as it was. */
+/* Checks every refusal on real tables, each leaving the disk as it was. */
 static void
 test_image_refusals(
 	uint32_t sector_bytes)
@@ -1016,50 +1016,50 @@ test_image_refusals(
 	int started;
 	int error;
 
-	/* Rows 1 to 4 are the request's: refused before the table is looked at. */
+	/* The request's own faults: refused before the table is looked at. */
 	error = test_disk_windows(&disk, sector_bytes);
 	test_check(error == 0, "the Windows disk is made");
 	grid = PLAN_ALIGN_BYTES / sector_bytes;
 	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
 	plan.free.start += 1U;
-	test_refused(&disk, &request_disk, &plan, EINVAL, "row 1: a range off the grid");
+	test_refused(&disk, &request_disk, &plan, EINVAL, "a range off the grid is refused");
 	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
 	plan.free_swap_bytes = 0U;
-	test_refused(&disk, &request_disk, &plan, EINVAL, "row 2: no swap");
+	test_refused(&disk, &request_disk, &plan, EINVAL, "a request without swap is refused");
 	test_fill_plan(&disk, TEST_FREE_MIB, 16896U, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, EINVAL, "row 3: no room for a root");
+	test_refused(&disk, &request_disk, &plan, EINVAL, "a range with no room for a root is refused");
 	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
 	test_delete(&disk, &plan, &test_windows[3]);
 	test_delete(&disk, &plan, &test_windows[3]);
-	test_refused(&disk, &request_disk, &plan, EINVAL, "row 4: the same delete twice");
+	test_refused(&disk, &request_disk, &plan, EINVAL, "the same delete twice is refused");
 
-	/* Row 5: a delete that names another range or PARTUUID than the table's. */
+	/* A delete that names another range or PARTUUID than the table's. */
 	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
 	test_delete(&disk, &plan, &test_windows[3]);
 	plan.deleted[0].start += grid;
-	test_refused(&disk, &request_disk, &plan, ESTALE, "row 5: another start");
+	test_refused(&disk, &request_disk, &plan, ESTALE, "a delete with another start is stale");
 	plan.deleted[0].start -= grid;
 	plan.deleted[0].sectors -= grid;
-	test_refused(&disk, &request_disk, &plan, ESTALE, "row 5: another size");
+	test_refused(&disk, &request_disk, &plan, ESTALE, "a delete with another size is stale");
 	plan.deleted[0].sectors += grid;
 	strcpy(plan.deleted[0].partuuid, TEST_UUID);
-	test_refused(&disk, &request_disk, &plan, ESTALE, "row 5: another PARTUUID");
+	test_refused(&disk, &request_disk, &plan, ESTALE, "a delete with another PARTUUID is stale");
 
-	/* Row 8: a range that takes a partition not deleted. */
+	/* A range that takes a partition not deleted. */
 	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB + 8192U, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: the range takes a kept partition");
+	test_refused(&disk, &request_disk, &plan, EEXIST, "the range takes a kept partition");
 	test_fill_plan(&disk, TEST_FREE_MIB - 1U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: the range starts in a kept partition");
+	test_refused(&disk, &request_disk, &plan, EEXIST, "the range starts in a kept partition");
 
-	/* Row 6: a degraded GPT, its backup header spoiled. */
+	/* A degraded GPT, its backup header spoiled. */
 	memset(mbr, 0, sizeof(mbr));
 	error = test_write_at(&disk.fd, (disk.sectors - 1U) * sector_bytes, mbr, sector_bytes);
 	test_check(error == 0, "the backup header is spoiled");
 	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "row 6: a degraded table");
+	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "a degraded table is refused");
 	test_disk_close(&disk);
 
-	/* Row 9: a range outside the sectors an empty table uses, its limits moved in memory. */
+	/* A range outside the sectors an empty table uses, its limits moved in memory. */
 	error = test_disk_open(&disk, sector_bytes);
 	test_check(error == 0, "an empty disk is made");
 	error = test_disk_table(&disk, NULL, 0U);
@@ -1071,19 +1071,19 @@ test_image_refusals(
 	table.copy[table.selected].last = (TEST_FREE_MIB + 100U) * grid;
 	test_layout_uuids(&layout);
 	error = layout_free_make(&table, &request_disk, &plan, &layout);
-	test_check(error == EINVAL, "row 9: past the last usable sector");
+	test_check(error == EINVAL, "a range past the last usable sector");
 	dp_free(&table);
 	error = test_load(&disk, &table);
 	test_check(error == 0, "the table loads");
 	table.copy[table.selected].first = TEST_FREE_MIB * grid + 1U;
 	error = layout_free_make(&table, &request_disk, &plan, &layout);
-	test_check(error == EINVAL, "row 9: before the first usable sector");
+	test_check(error == EINVAL, "a range before the first usable sector");
 	dp_free(&table);
 	after = test_digest(&disk, 0);
 	test_check(before == after, "the refusals change no byte");
 	test_disk_close(&disk);
 
-	/* Row 6: an MBR, with one partition of type 7. */
+	/* An MBR, with one partition of type 7. */
 	error = test_disk_open(&disk, sector_bytes);
 	test_check(error == 0, "an empty disk is made");
 	memset(mbr, 0, sizeof(mbr));
@@ -1095,10 +1095,10 @@ test_image_refusals(
 	error = test_write_at(&disk.fd, 0U, mbr, sector_bytes);
 	test_check(error == 0, "an MBR is written");
 	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "row 6: an MBR");
+	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "an MBR is refused");
 	test_disk_close(&disk);
 
-	/* Row 7: fourteen partitions leave no room for three more; seventeen are more than a table may have. */
+	/* Fourteen partitions leave no room for three more; seventeen are more than a table may have. */
 	for (i = 0; i < 17U; i++) {
 		many[i].slot = i + 1U;
 		many[i].start_mib = 1U + i * 2U;
@@ -1112,16 +1112,16 @@ test_image_refusals(
 	error = test_disk_table(&disk, many, 14U);
 	test_check(error == 0, "fourteen partitions are written");
 	test_fill_plan(&disk, 1000U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, ENOSPC, "row 7: fourteen kept partitions");
+	test_refused(&disk, &request_disk, &plan, ENOSPC, "fourteen kept partitions leave no room");
 	test_delete(&disk, &plan, &many[13]);
 	error = test_make(&disk, &request_disk, &plan, &layout);
 	test_check(error == 0 && layout.kept_count == 13U, "thirteen kept partitions fit");
 	error = test_disk_table(&disk, many, 17U);
 	test_check(error == 0, "seventeen partitions are written");
 	test_fill_plan(&disk, 1000U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, ENOSPC, "row 7: seventeen partitions");
+	test_refused(&disk, &request_disk, &plan, ENOSPC, "seventeen partitions leave no room");
 
-	/* Row 8 to the sector: a partition that ends or begins one sector inside the range. */
+	/* Overlap to the sector: a partition that ends or begins one sector inside the range. */
 	edge.slot = 1U;
 	edge.start_mib = 999U;
 	edge.mib = 1U;
@@ -1140,7 +1140,7 @@ test_image_refusals(
 	test_check(error == 0, "it is one sector into the range");
 	dp_free(&table);
 	test_fill_plan(&disk, 1000U, TEST_FREE_SIZE_MIB, &request_disk, &plan);
-	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: one sector at the start");
+	test_refused(&disk, &request_disk, &plan, EEXIST, "one sector shared at the start");
 	error = test_load(&disk, &table);
 	test_check(error == 0, "the table loads");
 	error = dp_delete(&table, 1U);
@@ -1150,7 +1150,7 @@ test_image_refusals(
 		error = dp_write(&table, &started);
 	test_check(error == 0, "it begins at the range's last sector");
 	dp_free(&table);
-	test_refused(&disk, &request_disk, &plan, EEXIST, "row 8: one sector at the end");
+	test_refused(&disk, &request_disk, &plan, EEXIST, "one sector shared at the end");
 	test_disk_close(&disk);
 }
 
@@ -1199,7 +1199,7 @@ test_slots(
 	}
 }
 
-/* Checks the design's example: 32 GiB from 1 MiB, of which 512 MiB of ESP and 16 GiB of swap. */
+/* Checks a worked example: 32 GiB from 1 MiB, of which 512 MiB of ESP and 16 GiB of swap. */
 static void
 test_example(
 	uint32_t sector_bytes)
@@ -1226,7 +1226,7 @@ test_example(
 	error = test_make(&disk, &request_disk, &plan, &layout);
 	test_check(error == 0, "the example is planned");
 
-	/* The sectors the design gives, and the same in 4096 byte sectors. */
+	/* The sectors worked out by hand, in 512 and in 4096 byte sectors. */
 	if (sector_bytes == 512U) {
 		test_check(layout.esp.start == 2048U && layout.esp.sectors == 1048576U, "the ESP's sectors");
 		test_check(layout.swap.start == 1050624U && layout.swap.sectors == 33554432U, "the swap's sectors");
