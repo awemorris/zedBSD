@@ -24,12 +24,15 @@
  *
  * The HDMI mode is the one display.mode=WxH[@R] names -- looked up in the
  * sink's EDID, then in the CEA modes every HDMI sink takes, then computed
- * with the CVT reduced-blanking formula -- or, without it, the preferred
+ * with the CVT reduced-blanking formula -- or, without it, the default of
+ * the connector's listed modes (output-modes.c), else the preferred
  * detailed timing of the EDID, or CEA format 4 (1280x720) when no EDID was
- * read.  The choice is made once and does not follow a later hotplug.
+ * read.  The choice is made once and does not follow a later hotplug; a
+ * present on the second output changes its mode afterwards.
  */
 
 #include "output.h"
+#include "output-modes.h"
 #include "dp-ext-kern.h"
 #include "hpd.h"
 #include "edp-device.h"
@@ -39,6 +42,7 @@
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 
 #include <uapi/errno.h>
 
@@ -181,6 +185,7 @@ static const struct i915_display_mode i915_output_cea_modes[] = {
 static int i915_output_hdmi(struct i915_display *display, const char **reason);
 static int i915_output_hdmi_mode(struct i915_display *display, unsigned connector, struct i915_display_output *output, const char **reason);
 static void i915_output_panel_connector(struct i915_display *display, struct i915_display_output *output);
+static void i915_output_listed_default(struct i915_display *display, unsigned connector, struct i915_display_mode *mode, const char **source);
 static int i915_output_dp_ext(struct i915_display *display, unsigned connector, int port, struct i915_display_output *output, const char **reason);
 static void i915_output_hdmi_wait(struct i915_display *display, const char *name);
 static void i915_output_dp_tc_wait(struct i915_display *display, const char *name);
@@ -1242,6 +1247,10 @@ i915_output_hdmi_mode(
 		return error;
 	}
 
+	/* Without display.mode=, the default of the connector's listed modes. */
+	if (want_width == 0U)
+		i915_output_listed_default(display, connector, &mode, &output->mode_source);
+
 	/* Refuses a clock above the sink's TMDS limit (340 MHz without SCDC, up to 600 MHz with SCDC). */
 	{
 		uint32_t max_khz;
@@ -1689,6 +1698,10 @@ i915_output_dp_ext(
 		return error;
 	}
 
+	/* Without display.mode=, the default of the connector's listed modes. */
+	if (want_width == 0U)
+		i915_output_listed_default(display, connector, &mode, &output->mode_source);
+
 	/* The port's link limits (lowered by a failed link training until the next long hot plug pulse). */
 	error = drv_i915_dp_ext_link_limits(display, port, &max_rate, &max_lanes);
 	if (error != 0) {
@@ -1731,6 +1744,35 @@ i915_output_dp_ext(
 	output->port = port;
 	output->pipe = I915_OUTPUT_OTHER_PIPE;
 	return 0;
+}
+
+/*
+ * Takes the default of the connector's listed modes over the picked mode,
+ * whose size and depth it keeps; a connector without a list keeps the pick.
+ */
+static void
+i915_output_listed_default(
+	struct i915_display *display,
+	unsigned connector,
+	struct i915_display_mode *mode,
+	const char **source)
+{
+	struct gpu_mode_list *list;
+	int error;
+
+	/* The list (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return;
+
+	/* The default of a connector that has one. */
+	error = drv_i915_output_modes(display, connector, list);
+	if (error == 0) {
+		drv_i915_output_mode_from_timing(&list->modes[0], mode);
+		*source = "EDID";
+	}
+
+	kern_free(list);
 }
 
 /* Names the panel's connector in output when the hotplug path has one (the first eDP connector). */

@@ -14,7 +14,7 @@
  * DVI mode.  The firmware's output on another interface is not lit by this
  * driver: the display is left as the firmware left it.  display= no longer
  * chooses.  display.mode=WxH[@R] picks the HDMI mode; without it the
- * sink's EDID picks its preferred mode.
+ * sink's EDID picks the default of the connector's modes (output-modes.c).
  */
 
 #ifndef DRIVERS_GPU_I915_DISPLAY_OUTPUT_H
