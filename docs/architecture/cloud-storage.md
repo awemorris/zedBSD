@@ -176,14 +176,18 @@ Conflicts are resolved automatically without blocking for user prompts:
 - **Deterministic splitting (`engine_fork`)**: Under `cl_account_lock`,
   `engine_uuid` derives a deterministic UUID via two FNV-1a passes over the
   change's `(uuid, touched)` pair, hard-links the payload and `fsync`s
-  `payload/`, queues the forked `CL_MAKE`, migrates every subsequent queued
-  change for that object in `seq` order using `engine_uuid` before discarding
-  the original queue entry, moves cached copies, active `k/w` writes, open
-  tree node numbers, and mount handles via `cl_store_forked`,
-  `cl_tree_forked`, and `hooks.moved`, and settles the superseded change.  Because
-  `touched` advances whenever a new save coalesces onto a change, retries after
-  a crash or `ENOSPC` never deduplicate away newer edits, while identical
-  retries remain idempotent.
+  `payload/`, queues the forked `CL_MAKE`, copies every subsequent queued
+  change for that object in `seq` order under a UUID derived from its own and
+  the copy's, moves cached copies and active `k/w` writes via
+  `cl_store_forked`, and discards the original queue entries only once the copy
+  holds them all.  It then moves open tree node numbers and mount handles via
+  `cl_tree_forked` and `hooks.moved`, and settles the superseded change.
+  Because `touched` advances whenever a new save coalesces onto a change,
+  retries after a crash or `ENOSPC` never deduplicate away newer edits, while
+  identical retries remain idempotent.  A retry goes on with the copy the
+  stopped fork made, unless the user has worked on that copy meanwhile; what is
+  still on the object then goes to another copy, whose UUID is derived from the
+  first one's.
 - **Conflict naming**: Sibling names use `name (競合 <host> YYYY-MM-DD HH.MM).ext`
   with `<host>` truncated at the first `.` and sanitized via `cl_name_suggest`.
   Existing trailing `(競合 ...)` qualifiers are replaced rather than nested, and

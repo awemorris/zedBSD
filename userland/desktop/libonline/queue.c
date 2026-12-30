@@ -1812,6 +1812,34 @@ ol_queue_counts(
 }
 
 /*
+ * Tells whether a change with this uuid was added before, so that adding it
+ * again does nothing.  A table that cannot be read tells 0.
+ */
+int
+ol_queue_knows(
+	struct ol_queue *queue,
+	const char *uuid)
+{
+	char state[64];
+	char to[37];
+	int64_t when;
+	int found;
+	int error;
+
+	if (queue == NULL || uuid == NULL)
+		return 0;
+
+	/* The record under u/ stays after the change itself has gone. */
+	found = 0;
+	error = queue_read_u_record(queue->db, uuid, state, sizeof(state), to, &when, &found);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: found tells whether the record is there. */
+	return found;
+}
+
+/*
  * Returns the highest sequence number ever assigned (persisted in n/last).
  */
 uint64_t
