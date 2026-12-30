@@ -174,6 +174,7 @@ static void test_cli_many(void);
 static void test_cli_room(void);
 static void test_cli_equals_screens(void);
 static void test_list_once(void);
+static void test_others(void);
 
 int
 main(void)
@@ -210,10 +211,93 @@ main(void)
 	test_cli_room();
 	test_cli_equals_screens();
 	test_list_once();
+	test_others();
 	test_random();
 	printf("%d checks, %d failed\n", checks, failures);
 	printf("%s\n", failures == 0 ? "PASS" : "FAIL");
 	return failures == 0 ? 0 : 1;
+}
+
+/* The other systems of the firmware: their row, their screen and what Enter asks. */
+static void
+test_others(void)
+{
+	static struct zbl_menu_other others[ZBL_MENU_OTHER_MAX];
+	const struct zbl_menu_other *chosen;
+	unsigned index;
+
+	others[0].number = 3;
+	strcpy(others[0].name, "Windows Boot Manager");
+	others[0].kind = "";
+	others[1].number = 1;
+	strcpy(others[1].name, "UEFI: SanDisk Ultra, Partition 1");
+	others[1].kind = "USB disk";
+	others[2].number = 7;
+	strcpy(others[2].name, "Onboard NIC (IPV4)");
+	others[2].kind = "network";
+
+	machine_reset(PARTITION_CFG);
+	add_example();
+	machine.others = others;
+	machine.other_count = 3;
+	start();
+	expect(zbl_menu_other_chosen(&menu) == NULL, "nothing chosen yet");
+	expect_text("main with others", screen(),
+		    "# zedBSD\n"
+		    "sub: Choose what to do. Nothing here changes the disk unless you save it.\n"
+		    ">  Start zedBSD  [NVMe disk]\n"
+		    "   Choose what to start  [kernel, system, options]\n"
+		    "   Recovery  [repair without the installed system]\n"
+		    "   Command line\n"
+		    "  -\n"
+		    "   Start another system  [restarts the machine]\n"
+		    "   Firmware settings\n"
+		    "   Restart\n"
+		    "   Turn off\n"
+		    "note: zedBSD starts in 60 seconds unless a key is pressed.\n");
+	expect(choose("Start another system") == ZBL_MENU_DRAW, "to the others, reading no disk");
+	expect_text("others", screen(),
+		    "# Start another system\n"
+		    "sub: The machine restarts and starts the one you choose, this time only.\n"
+		    ">  Windows Boot Manager\n"
+		    "   UEFI: SanDisk Ultra, Partition 1  [USB disk]\n"
+		    "   Onboard NIC (IPV4)  [network]\n");
+	expect(press(ZBL_MENU_KEY_DOWN) == ZBL_MENU_DRAW, "down");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_START_OTHER, "Enter asks to start it at once");
+	chosen = zbl_menu_other_chosen(&menu);
+	expect(chosen == &others[1] && chosen->number == 1, "the second entry");
+
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "back to main");
+	expect(strcmp(selected_name(), "Start another system") == 0, "the same row stays selected");
+
+	/* A refusal is shown on the screen of the entries. */
+	expect(choose("Start another system") == ZBL_MENU_DRAW, "again");
+	zbl_menu_refuse(&menu, "No.");
+	expect_text("refused", screen(),
+		    "# Start another system\n"
+		    "sub: The machine restarts and starts the one you choose, this time only.\n"
+		    ">  Windows Boot Manager\n"
+		    "   UEFI: SanDisk Ultra, Partition 1  [USB disk]\n"
+		    "   Onboard NIC (IPV4)  [network]\n"
+		    "warning: No.\n");
+
+	/* More than are kept: one line after the last, which cannot be taken. */
+	for (index = 0; index < ZBL_MENU_OTHER_MAX; index++) {
+		others[index].number = (uint16_t)index;
+		snprintf(others[index].name, sizeof(others[index].name), "OS %u", index);
+		others[index].kind = "";
+	}
+	machine_reset(PARTITION_CFG);
+	machine.others = others;
+	machine.other_count = ZBL_MENU_OTHER_MAX;
+	machine.others_cut = 1;
+	start();
+	choose("Start another system");
+	press(ZBL_MENU_KEY_END);
+	expect(strcmp(selected_name(), "OS 31") == 0, "the last entry is the last row to take");
+	expect(strstr(screen(), "  = Only the first 32 are shown.\n") != NULL, "the line that says some are left out");
+	press(ZBL_MENU_KEY_DOWN);
+	expect(strcmp(selected_name(), "OS 0") == 0, "down from the last goes to the first");
 }
 
 /* Counts one check and reports a failure. */
