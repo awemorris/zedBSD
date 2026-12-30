@@ -256,7 +256,7 @@ static const struct cal_cell *view_target(const struct cal_view *view, double x,
 static void view_target_mark(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
 static int view_month_top(const struct cal_view *view, int index, int cell_height);
 static int view_month_rows(const struct cal_view *view, int index, struct cal_date *first);
-static int view_cell_height(const struct kl_rect *grid);
+static int view_cell_height(const struct kl_rect *grid, int noted);
 static int view_in_clip(const struct kl_canvas *canvas, const struct kl_rect *rect);
 static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl_rect *cell, const struct cal_date *date, struct view_entry *found);
 static void view_centred(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, kl_color color);
@@ -1803,7 +1803,7 @@ view_grid(
 	int i;
 
 	/* The cells' size, and the months' height. */
-	cell_height = view_cell_height(area);
+	cell_height = view_cell_height(area, view->range_note[0] != '\0');
 	column = (area->width - 2 * CAL_GRID_PAD) / 7;
 	content = view_month_top(view, CAL_MONTHS, cell_height) + CAL_GRID_PAD;
 	kl_scroll_set_size(&view->scroll, (double)area->width, (double)content, (double)area->width, (double)area->height);
@@ -3687,16 +3687,25 @@ view_month_rows(
 
 /*
  * Reports a cell's height: six weeks and a heading fill the months' band,
- * not under CAL_CELL_MIN.
+ * not under CAL_CELL_MIN.  A line under the days' names (noted) takes its
+ * height from the band but not from the cells, so that the months do not
+ * jump when it comes and goes.
  */
 static int
 view_cell_height(
-	const struct kl_rect *grid)
+	const struct kl_rect *grid,
+	int noted)
 {
 	int height;
+	int band;
+
+	/* The band as without the line. */
+	band = grid->height;
+	if (noted)
+		band += CAL_NOTE;
 
 	/* A sixth of the band below a heading. */
-	height = (grid->height - CAL_HEADING) / 6;
+	height = (band - CAL_HEADING) / 6;
 	if (height < CAL_CELL_MIN)
 		height = CAL_CELL_MIN;
 

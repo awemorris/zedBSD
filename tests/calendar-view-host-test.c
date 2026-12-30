@@ -1453,10 +1453,11 @@ test_sidebar(
 		return;
 	memcpy(short_mark, pixels, (size_t)TEST_WIDTH * TEST_HEIGHT * sizeof(short_mark[0]));
 	row = view.cells[0].rect.y;
+	width = view.cells[0].rect.height;
 	cal_view_range_note(&view, "Office: events before October 2026 are not kept here.");
 	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
 	(void)test_save(&view, style->canvas, prefix, "sidebar-note", 0);
-	test_expect("sidebar-note-moves", view.cells[0].rect.y != row);
+	test_expect("sidebar-note-moves", view.cells[0].rect.y == row + 22 && view.cells[0].rect.height == width);
 	cal_view_range_note(&view, "");
 	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
 	same = memcmp(short_mark, pixels, (size_t)TEST_WIDTH * TEST_HEIGHT * sizeof(short_mark[0]));
