@@ -173,6 +173,53 @@ onload = async function () {
 		is(group + ' post port', thrownBy(function () { pipe.port1.postMessage(held, [spare]); }), postRefused('MessagePort'));
 		is(group + ' post kept', spare.byteLength, 8);
 
+		// A class of a frame's that has not read its WebAssembly gives the prototype the frame's object has when it is
+		// read: each kind of object in a frame of its own.
+		var freshFrame = function () {
+			var fresh = document.createElement('iframe');
+			document.body.appendChild(fresh);
+			return fresh.contentWindow;
+		};
+		var bareOf = function (of) {
+			var made = new of.Function();
+			made.prototype = null;
+			return made;
+		};
+		var made = {
+			Module: [WebAssembly.Module, [answering]],
+			Instance: [WebAssembly.Instance, [new WebAssembly.Module(answering)]],
+			Memory: [WebAssembly.Memory, [{ initial: 1 }]],
+			Table: [WebAssembly.Table, [{ element: 'anyfunc', initial: 1 }]],
+			Global: [WebAssembly.Global, [{ value: 'i32' }]],
+			CompileError: [WebAssembly.CompileError, ['said']]
+		};
+		Object.keys(made).forEach(function (name) {
+			var fresh = freshFrame();
+			var object = Reflect.construct(made[name][0], made[name][1], bareOf(fresh));
+			is(group + ' realm-lazy ' + name, Object.getPrototypeOf(object), fresh.WebAssembly[name].prototype);
+		});
+
+		// A frame whose WebAssembly was removed, made a getter or replaced before any read: the getter is not run, and
+		// the prototype is one of the frame's all the same.
+		var gone = {
+			deleted: function (of) { delete of.WebAssembly; },
+			getter: function (of) {
+				Object.defineProperty(of, 'WebAssembly', { configurable: true, get: function () { getterRuns++; return {}; } });
+			},
+			replaced: function (of) { of.WebAssembly = 5; }
+		};
+		var getterRuns = 0;
+		Object.keys(gone).forEach(function (how) {
+			var fresh = freshFrame();
+			var bare = bareOf(fresh);
+			gone[how](fresh);
+			var memory = Reflect.construct(WebAssembly.Memory, [{ initial: 1 }], bare);
+			var prototype = Object.getPrototypeOf(memory);
+			is(group + ' realm-gone ' + how, prototype !== WebAssembly.Memory.prototype && Object.getPrototypeOf(prototype) === fresh.Object.prototype, true);
+			is(group + ' realm-gone ' + how + ' names', String(memory), '[object WebAssembly.Memory]');
+		});
+		is(group + ' realm-gone runs no getter', getterRuns, 0);
+
 		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
 	}
 	console.log('WASMAPI DONE');
