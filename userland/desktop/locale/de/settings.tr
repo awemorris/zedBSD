@@ -16,9 +16,7 @@ msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	Drahtlosgeräte koppeln und verbinden.
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	Sicher mit anderen Netzwerken verbinden.
 # userland/desktop/locale/settings.keys:13
 msg	Network	Netzwerk
 # userland/desktop/locale/settings.keys:14
@@ -1772,7 +1770,6 @@ msg	Not known	Unbekannt
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Keine Treffer für „{1}“.
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	Kommt in einer späteren Version
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	Kein persönlicher Ordner zum Analysieren vorhanden.
 # userland/desktop/settings/storage.c:61
