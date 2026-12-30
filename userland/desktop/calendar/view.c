@@ -326,9 +326,19 @@ cal_view_init(
 		return error;
 	}
 
+	/* The page of the changes that could not be made. */
+	error = cal_sheet_init(&view->sheet);
+	if (error != 0) {
+		kl_scroll_release(&view->side_scroll);
+		kl_scroll_release(&view->edit_scroll);
+		kl_scroll_release(&view->scroll);
+		return error;
+	}
+
 	/* The mesh the 3D things are made in. */
 	view->mesh = malloc(sizeof(view->mesh[0]));
 	if (view->mesh == NULL) {
+		cal_sheet_release(&view->sheet);
 		kl_scroll_release(&view->side_scroll);
 		kl_scroll_release(&view->edit_scroll);
 		kl_scroll_release(&view->scroll);
@@ -400,6 +410,7 @@ cal_view_release(
 	kl_scroll_release(&view->scroll);
 	kl_scroll_release(&view->edit_scroll);
 	kl_scroll_release(&view->side_scroll);
+	cal_sheet_release(&view->sheet);
 
 	/* The accounts of the sidebar. */
 	free(view->accounts);
@@ -505,8 +516,10 @@ cal_view_key(
 	int days;
 	int index;
 
-	/* Esc on one of the editor's pages goes back to the event. */
+	/* Esc on one of the editor's pages goes back to the event; on the page of changes, back or out. */
 	if (key == KL_KEY_ESC && view->editing && editor_escape(view))
+		return;
+	if (key == KL_KEY_ESC && cal_sheet_escape(view))
 		return;
 
 	/* The keys with a modifier are the menu's. */
@@ -581,6 +594,7 @@ cal_view_draw(
 	unsigned hidden;
 	long edit_index;
 	int editing;
+	int sheet;
 	int mode;
 	int same;
 
@@ -662,11 +676,14 @@ cal_view_draw(
 		pn_handle(&view->panes, ui, style, CAL_PANE_PANEL, &between);
 	}
 
-	/* An event being edited with no room for the panel: the editor over the months. */
+	/* An event being edited with no room for the panel: the editor over the months; else the page of changes. */
 	if (view->editing && layout.panel.width == 0)
 		editor_over(view, ui, style, &layout.main, now_us);
 	else
 		view->edit_card.width = 0;
+	sheet = cal_sheet_shown(view, now_us);
+	if (sheet && layout.panel.width == 0)
+		cal_sheet_over(view, ui, style, &layout.main, now_us);
 
 	/* A kind of event being dragged, over everything. */
 	view_ghost(view, ui, style);
@@ -1543,8 +1560,6 @@ view_account_heading(
 	const struct cal_account *account;
 	struct kl_rect mark;
 	const char *words;
-	char sentence[256];
-	char number[16];
 	unsigned hit;
 	size_t length;
 	int width;
@@ -1564,12 +1579,8 @@ view_account_heading(
 		hit = view_side_hit(ui, region, CAL_ID_ACCOUNT, (uint32_t)index, &mark);
 		if ((hit & KL_HIT_CLICKED) != 0U && account->mark == CAL_ACCOUNT_TROUBLE)
 			view->ask = CAL_ACTION_ACCOUNTS;
-		if ((hit & KL_HIT_CLICKED) != 0U && account->mark == CAL_ACCOUNT_REFUSED) {
-			words = kl_trn("{1} change could not be made.", "{1} changes could not be made.", account->refused);
-			(void)snprintf(number, sizeof(number), "%u", account->refused);
-			(void)kl_tr_format(sentence, sizeof(sentence), words, number, (char *)NULL);
-			cal_view_notice(view, sentence, now_us);
-		}
+		if ((hit & KL_HIT_CLICKED) != 0U && account->mark == CAL_ACCOUNT_REFUSED)
+			cal_view_troubles_show(view, account->id, now_us);
 		if ((hit & KL_HIT_HOT) != 0U)
 			kl_canvas_round(style->canvas, (float)mark.x, (float)mark.y + 3.0f, (float)mark.width, (float)mark.width, 8.0f, style->theme->hover);
 		view_centred(style, mark.x + mark.width / 2, y + 21, "!", 14U, 1, style->theme->danger);
@@ -2293,8 +2304,11 @@ view_panel(
 {
 	struct kl_rect day;
 	struct kl_rect editor;
+	struct kl_rect rest;
 	int memo_height;
 	int bottom;
+	int band;
+	int shown;
 	int top;
 
 	/* An event being edited: the editor in the whole panel. */
@@ -2308,7 +2322,24 @@ view_panel(
 		return;
 	}
 
-	/* Otherwise the kinds of event to drag. */
+	/* The page of changes that could not be made takes it too. */
+	shown = cal_sheet_shown(view, now_us);
+	if (shown) {
+		editor.x = area->x + 14;
+		editor.y = area->y + 14;
+		editor.width = area->width - 28;
+		editor.height = area->height - 28;
+		cal_sheet_draw(view, ui, style, &editor, now_us);
+		memset(&view->day_card, 0, sizeof(view->day_card));
+		return;
+	}
+
+	/* Otherwise the band of those changes, and under it the kinds of event to drag. */
+	band = cal_sheet_band(view, ui, style, area);
+	rest = *area;
+	rest.y += band;
+	rest.height -= band;
+	area = &rest;
 	bottom = view_kind_cards(view, ui, style, area, now_us);
 
 	/*
