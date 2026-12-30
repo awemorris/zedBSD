@@ -499,6 +499,7 @@ test_write_at(
 	size_t room;
 	uint8_t *grown;
 	size_t taken;
+	size_t kept;
 	int fail;
 
 	/* A writer must not write after a failure. */
@@ -514,7 +515,10 @@ test_write_at(
 		memset(call, 0, sizeof(*call));
 		call->offset = offset;
 		call->size = size;
-		memcpy(call->first, data, size < 8U ? size : 8U);
+		kept = size;
+		if (kept > sizeof(call->first))
+			kept = sizeof(call->first);
+		memcpy(call->first, data, kept);
 	}
 
 	/* A failing write leaves half its bytes, but for the 16 bytes inside one sector. */
@@ -736,6 +740,7 @@ test_compare(
 	unsigned counts[2];
 	unsigned limits[2];
 	unsigned tracks;
+	unsigned want_tracks;
 	int64_t difference;
 	int status;
 
@@ -753,7 +758,10 @@ test_compare(
 
 	/* The tracks. */
 	tracks = media_file_track_count(file);
-	test_check(tracks == (units != 0U ? 2U : 1U), "tracks", tracks, units != 0U ? 2 : 1);
+	want_tracks = 1;
+	if (units != 0U)
+		want_tracks = 2;
+	test_check(tracks == want_tracks, "tracks", tracks, want_tracks);
 	if (whole && tracks != 0U) {
 		track = media_file_track(file, 0);
 		test_check(track->codec == MEDIA_CODEC_H264 && track->width == TEST_WIDTH && track->height == TEST_HEIGHT,
@@ -877,6 +885,7 @@ test_command(
 	char path[1024];
 	struct stat information;
 	FILE *pipe_file;
+	long long errors;
 	size_t length;
 	int status;
 
@@ -893,8 +902,11 @@ test_command(
 
 	/* Nothing on the error output. */
 	snprintf(path, sizeof(path), "%s/errors.txt", folder);
+	errors = -1;
 	status = stat(path, &information);
-	test_check(status == 0 && information.st_size == 0, command, status == 0 ? (long long)information.st_size : -1, 0);
+	if (status == 0)
+		errors = (long long)information.st_size;
+	test_check(errors == 0, command, errors, 0);
 }
 
 /* ffprobe reads a file without a warning, with every sample, in BT.709; ffmpeg decodes it without an error. */
@@ -1082,6 +1094,7 @@ test_large_write(
 	ssize_t written;
 	int descriptor;
 	int compared;
+	int status;
 
 	/* Each block with a byte of its own is written. */
 	descriptor = *(int *)context;
@@ -1101,9 +1114,13 @@ test_large_write(
 	}
 
 	/* The file reaches the write's end. */
-	if (fstat(descriptor, &information) != 0)
+	status = fstat(descriptor, &information);
+	if (status != 0)
 		return errno;
-	if ((uint64_t)information.st_size < offset + size && ftruncate(descriptor, (off_t)(offset + size)) != 0)
+	if ((uint64_t)information.st_size >= offset + size)
+		return 0;
+	status = ftruncate(descriptor, (off_t)(offset + size));
+	if (status != 0)
 		return errno;
 	return 0;
 }
