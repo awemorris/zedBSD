@@ -351,6 +351,12 @@ rf_children_disconnect(
 		return ENOTCONN;
 	}
 
+	/* One that is ending is not asked again, nor started again. */
+	if (slot->use == CHILD_SERVE && slot->stopping != 0 && slot->awaiting == CHILD_NO_ANSWER) {
+		slot->again = 0;
+		return ENOTCONN;
+	}
+
 	/* One disconnection at a time, but "now" may take the place of an "ask" that waits. */
 	now = strcmp(how, "now");
 	taking_over = 0;
@@ -1117,6 +1123,8 @@ children_message(
 	size_t length)
 {
 	struct mj_value *body;
+	const char *word;
+	int different;
 	uint64_t token;
 	uint64_t number;
 	char id[RF_SERVER_ID_SIZE];
@@ -1156,6 +1164,22 @@ children_message(
 		if (slot->awaiting != CHILD_NO_ANSWER) {
 			token = slot->token;
 			slot->awaiting = CHILD_NO_ANSWER;
+
+			/*
+			 * A serving child that says nothing is open is ending: what is asked
+			 * of it from here on waits for it to be gone.
+			 */
+			word = ol_json_text(body, "error");
+			different = word != NULL ? strcmp(word, "") : 1;
+			if (slot->use == CHILD_SERVE && different == 0 && number == 0U) {
+				slot->stopping = 1;
+				slot->again = 0;
+				memset(&slot->view, 0, sizeof(slot->view));
+				(void)snprintf(slot->view.phase, sizeof(slot->view.phase), "off");
+				children_tell_gone(children, id, 0U);
+				children_tell_changed(children, id);
+			}
+
 			if (children->calls.result != NULL)
 				children->calls.result(children->calls.context, id, token, body);
 		}
