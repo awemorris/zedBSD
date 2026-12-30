@@ -24,6 +24,7 @@ struct ca_calendar;
 struct ca_event;
 struct ca_refused;
 struct cal_calendar;
+struct cal_date;
 struct cal_days;
 struct cal_part;
 struct cal_wish;
@@ -70,7 +71,13 @@ void cf_front(struct cf_feed *feed, int front);
 void cf_look(struct cf_feed *feed);					/* read again now: something was put into incoming/ */
 void cf_sync(struct cf_feed *feed);					/* ask the daemon to ask the services */
 int cf_put(struct cf_feed *feed, struct cal_wish *wish);		/* takes the wish; EBUSY: the one before is not answered yet */
-int cf_put_done(struct cf_feed *feed, int *error, int *half);		/* 1: the answer, once, after its snapshot was taken; half: only the first of two changes was put */
+/*
+ * 1: the answer, once, after its snapshot was taken.  half: only the first of
+ * two changes was put.  A copy's: lacks, what it lacks (CE_COPY_* and
+ * CAL_COPY_*; EAGAIN: to be agreed to), and span, the first and last day a
+ * series kept by its turns holds (two); either may be NULL.
+ */
+int cf_put_done(struct cf_feed *feed, int *error, int *half, unsigned *lacks, struct cal_date *span);
 int cf_settle(struct cf_feed *feed, const char *account, uint64_t seq, unsigned how, int tell);	/* EBUSY: the one before is not done */
 int cf_settle_done(struct cf_feed *feed, int *error, int *half);		/* 1: the answer, once, after its snapshot was taken; half: a new change was put but the old one not discarded */
 int cf_take(struct cf_feed *feed, struct cf_snapshot **snapshot);	/* 1: a newer one, the caller's */

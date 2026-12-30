@@ -315,6 +315,7 @@ static const struct values_name values_names[] = {
 	{ "text-wrap", SHORT_TEXT_WRAP },
 	{ "text-wrap-mode", CSS_PROP_TEXT_WRAP_MODE },
 	{ "text-wrap-style", CSS_PROP_TEXT_WRAP_STYLE },
+	{ "text-spacing-trim", CSS_PROP_TEXT_SPACING_TRIM },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
@@ -1652,6 +1653,15 @@ static const struct values_keyword values_text_wrap_style[] = {
 	{ "balance", CSS_TEXT_WRAP_STYLE_BALANCE },
 	{ "stable", CSS_TEXT_WRAP_STYLE_STABLE },
 	{ "pretty", CSS_TEXT_WRAP_STYLE_PRETTY },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-spacing-trim. */
+static const struct values_keyword values_text_spacing_trim[] = {
+	{ "normal", CSS_TEXT_SPACING_TRIM_NORMAL },
+	{ "space-all", CSS_TEXT_SPACING_TRIM_SPACE_ALL },
+	{ "space-first", CSS_TEXT_SPACING_TRIM_SPACE_FIRST },
+	{ "trim-start", CSS_TEXT_SPACING_TRIM_TRIM_START },
 	{ NULL, 0 }
 };
 
@@ -12299,6 +12309,9 @@ values_single(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		table = values_text_wrap_style;
+		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		table = values_text_spacing_trim;
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;

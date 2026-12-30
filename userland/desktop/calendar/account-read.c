@@ -282,6 +282,61 @@ ca_reader_change(
 }
 
 /*
+ * Gives the service's own iCalendar of the item of a key, as it is kept: the
+ * caller's; NULL when the item has none or is not there.  Returns 0 or an
+ * errno value.
+ */
+int
+ca_reader_raw(
+	struct ca_reader *reader,
+	const char *key,
+	char **raw)
+{
+	struct ce_item *item;
+	char *resolved;
+	void *value;
+	size_t length;
+	int gone;
+	int error;
+
+	/* Gives the caller nothing on every failure. */
+	if (raw == NULL)
+		return EINVAL;
+	*raw = NULL;
+	if (reader == NULL || key == NULL)
+		return EINVAL;
+
+	/* The item under the name it has now. */
+	error = ol_db_refresh(reader->db, NULL);
+	if (error != 0)
+		return error;
+	resolved = ol_queue_resolve_object(reader->db, key);
+	if (resolved == NULL)
+		return ENOMEM;
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	error = ol_item_get(reader->db, resolved, &value, &length, &gone);
+	free(resolved);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	item = NULL;
+	error = ce_item_read(value, length, &item);
+	free(value);
+	if (error != 0)
+		return error;
+	*raw = item->raw;
+	item->raw = NULL;
+	ce_item_free(item);
+
+	/* Succeeded: raw holds what there is. */
+	return 0;
+}
+
+/*
  * Closes the reader; views it made stay the caller's.
  */
 void

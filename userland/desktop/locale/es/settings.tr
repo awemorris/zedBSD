@@ -1852,3 +1852,22 @@ msg	The device refused the connection.	El dispositivo rechazó la conexión.
 msg	This computer cannot connect to this kind of device.	Este equipo no puede conectarse a este tipo de dispositivo.
 msg	The device did not answer. Check that it is on and nearby.	El dispositivo no respondió. Compruebe que esté encendido y cerca.
 msg	The device could not be connected.	No se pudo conectar el dispositivo.
+# The Default Apps page (page-apps.c, pages.c).
+msg	Default Apps	Apps predeterminadas
+msg	Choose which app opens each kind of file.	Elija qué app abre cada tipo de archivo.
+ctx	file kind	Documents (PDF)	Documentos (PDF)
+ctx	file kind	Pictures	Imágenes
+ctx	file kind	Videos	Vídeos
+ctx	file kind	Music	Música
+ctx	file kind	Web Pages	Páginas web
+ctx	file kind	Text	Texto
+msg	PDF Viewer	Visor de PDF
+msg	Image Viewer	Visor de imágenes
+msg	Video Player	Visor de vídeo
+msg	Music	Música
+msg	Text Editor	Editor de texto
+msg	Open files with	Abrir archivos con
+msg	Use the System's Defaults	Usar los valores del sistema
+msg	The change could not be saved.	No se pudo guardar el cambio.
+msg	No app on this computer opens these	Ninguna app de este equipo abre estos archivos
+msg	Some kinds open with another app	Algunos tipos se abren con otra app

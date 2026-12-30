@@ -84,6 +84,8 @@ struct cal_trouble {
 	int asks_tell;		/* CAL_TELL_* of using this computer's */
 	int quiet;		/* that can be done without telling */
 	size_t people;		/* the others it tells */
+	int keeps;		/* what the user meant is known, so a copy can be kept */
+	int series;		/* and it repeats */
 	size_t row_count;
 	struct cal_trouble_row rows[CAL_TROUBLE_ROWS];
 };

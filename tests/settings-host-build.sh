@@ -85,6 +85,8 @@ for file in $src/*.c; do
 	compile se "$se_flags" "$file"
 done
 
+compile ow "$base ${EXTRA_CFLAGS:-}" userland/desktop/open-with/open-with.c
+
 host_flags="-O1 -g -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -D_GNU_SOURCE -I$out/include -I$src -I$kl -I."
 compile host "$host_flags" tests/settings-host-render.c tests/settings-host-stubs.c
 for stub in "$@"; do

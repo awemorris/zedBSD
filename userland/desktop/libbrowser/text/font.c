@@ -533,6 +533,7 @@ text_select_font(
 	font->no_kern = TEXT_KERN_ALL;
 	font->alternates = 0U;
 	font->line = TEXT_LINE_ACROSS;
+	font->trims = 0;
 	font->font_adjust_metric = TEXT_FONT_ADJUST_NONE;
 	font->font_adjust = 0.0f;
 

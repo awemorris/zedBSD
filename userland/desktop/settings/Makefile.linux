@@ -37,6 +37,8 @@ KEILAND_LINUX_SETTINGS_SOURCES := \
 	userland/desktop/settings/dialog.c \
 	userland/desktop/settings/page-power.c \
 	userland/desktop/settings/page-notifications.c \
+	userland/desktop/settings/page-apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/settings/page-network.c \
 	userland/desktop/settings/page-wired.c \
 	userland/desktop/settings/wired.c \

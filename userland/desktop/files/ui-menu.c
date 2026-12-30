@@ -414,7 +414,7 @@ menu_always(
 	int item,
 	int opener)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;

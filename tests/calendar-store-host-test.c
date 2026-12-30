@@ -1099,6 +1099,32 @@ test_calendars(void)
 	CHECK(chmod(test_path("Locked"), 0700) == 0);
 }
 
+/* Copies a file under the case's root to another name, byte for byte. */
+static void
+test_copy(
+	const char *from,
+	const char *to)
+{
+	static char bytes[TEST_FILE_MAX];
+	size_t length;
+	size_t written;
+	FILE *file;
+
+	file = fopen(test_path(from), "r");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	length = fread(bytes, 1U, sizeof(bytes), file);
+	CHECK(fclose(file) == 0);
+	file = fopen(test_path(to), "w");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	written = fwrite(bytes, 1U, length, file);
+	CHECK(written == length);
+	CHECK(fclose(file) == 0);
+}
+
 /* The last content of what is deleted stays with the files as they were, and nothing kept there is written over. */
 static void
 test_removed(void)
@@ -1142,6 +1168,14 @@ test_removed(void)
 	CHECK(test_holds(".original/Voyage/one.ics.removed-2", second));
 	CHECK(test_open() == 0U);
 	CHECK(cal_store_make("Voyage", &list) == 0);
+	CHECK(test_open() == 0U);
+
+	/* A file copied back into the folder, under a name ending in .ics, shows again as it was last. */
+	test_copy(".original/Voyage/one.ics.removed", "Voyage/back.ics");
+	CHECK(test_open() == 1U);
+	index = test_find("Ferry home");
+	CHECK(index >= 0);
+	CHECK(cal_store_delete(index) == 0);
 	CHECK(test_open() == 0U);
 
 	/* One event of a file of two, never changed: the file is copied first. */

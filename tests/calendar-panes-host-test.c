@@ -550,11 +550,15 @@ int
 cf_put_done(
 	struct cf_feed *feed,
 	int *error,
-	int *half)
+	int *half,
+	unsigned *lacks,
+	struct cal_date *span)
 {
 	UNUSED_PARAMETER(feed);
 	UNUSED_PARAMETER(error);
 	UNUSED_PARAMETER(half);
+	UNUSED_PARAMETER(lacks);
+	UNUSED_PARAMETER(span);
 	return 0;
 }
 
@@ -731,6 +735,16 @@ cal_choices_rename(
 	UNUSED_PARAMETER(choices);
 	UNUSED_PARAMETER(from);
 	UNUSED_PARAMETER(to);
+	return 0;
+}
+
+int
+cal_choices_forget(
+	struct cal_choices *choices,
+	const char *key)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
 	return 0;
 }
 

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /*
@@ -221,6 +222,12 @@ se_ui_event(
 	case SE_EVENT_FOCUS:
 		/* The chosen page's row is drawn in the accent only while the window has the focus. */
 		ui_focus(app, event->focused);
+
+		/* Default Apps reads its choices again, which Files may have changed. */
+		if (event->focused && app->page == SE_PAGE_APPS) {
+			app->apps.loaded = 0;
+			app->dirty = 1;
+		}
 		break;
 	case SE_EVENT_ACTION:
 		se_ui_action(app, event->action);
@@ -292,6 +299,7 @@ se_ui_tick(
 	uint64_t now)
 {
 	uint64_t minute;
+	time_t wall;
 
 	/* A touch pad's scrolling that flies on moves. */
 	ui_kinetic_step(app, now);
@@ -301,6 +309,14 @@ se_ui_tick(
 
 	/* The Cloud page's words that a request failed, gone after their time. */
 	se_cloud_tick(app, now);
+
+	/* A new minute of the day, or a clock that was set: Date & Time shows it. */
+	wall = time(NULL) / 60;
+	if (wall != app->wall_minute) {
+		app->wall_minute = wall;
+		if (app->page == SE_PAGE_DATE_TIME)
+			app->dirty = 1;
+	}
 
 	/* The minute now, and the time for whatever is drawn. */
 	minute = now / 60000U;
@@ -317,7 +333,7 @@ se_ui_tick(
 /*
  * Reports how long the main loop may sleep for the interface's time, in
  * milliseconds: until the next minute while About shows the time since
- * the machine started, until the Cloud page's words that a request failed
+ * the machine started or Date & Time the time of day, until the Cloud page's words that a request failed
  * go, else -1 (nothing of the interface is due).
  */
 int
@@ -326,7 +342,14 @@ se_ui_wait(
 	uint64_t now)
 {
 	uint64_t into_minute;
+	time_t second;
 	int cloud;
+
+	/* The rest of the day's minute, when Date & Time is drawn again. */
+	if (app->page == SE_PAGE_DATE_TIME) {
+		second = time(NULL) % 60;
+		return (int)(60 - second) * 1000;
+	}
 
 	/* Only About shows the time; the Cloud page has words that go. */
 	if (app->page != SE_PAGE_ABOUT) {
@@ -374,6 +397,9 @@ se_ui_go(
 	 */
 	app->logged_count = -1;
 	app->dirty = 1;
+
+	/* Default Apps reads its choices again when it is entered. */
+	app->apps.loaded = 0;
 
 	/* The keyboard's ring belongs to the page's controls: it goes with them. */
 	app->key_shown = 0;
@@ -2007,6 +2033,7 @@ ui_back(
 	app->page = app->history[app->history_index];
 	app->page_scroll = 0;
 	app->reveal = 1;
+	app->apps.loaded = 0;
 	app->dirty = 1;
 	se_log("PAGE %s back", se_pages[app->page].word);
 }
@@ -2030,6 +2057,7 @@ ui_forward(
 	app->page = app->history[app->history_index];
 	app->page_scroll = 0;
 	app->reveal = 1;
+	app->apps.loaded = 0;
 	app->dirty = 1;
 	se_log("PAGE %s forward", se_pages[app->page].word);
 }
