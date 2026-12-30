@@ -51,7 +51,7 @@ done
 timeout 300 "$cc" -std=c11 -O1 -g -Wall -Wextra -Werror -D_GNU_SOURCE \
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I"$out/include" -I"$root" -o "$out/smb-client-host-test" \
-	"$root/tests/smb-client-host-test.c" $objects -lpthread
+	"$root/tests/smb-client-host-test.c" "$root/tests/smb-client-link.c" $objects -lpthread
 
 status=0
 timeout 170 "$out/smb-client-host-test" "$root/tests/smb-server-fake.py" "$out/run" || status=$?

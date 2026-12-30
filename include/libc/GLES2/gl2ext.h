@@ -4209,6 +4209,17 @@ GL_APICALL void GL_APIENTRY glEndTilingQCOM (GLbitfield preserveMask);
 #define GL_SHADER_BINARY_VIV              0x8FC4
 #endif /* GL_VIV_shader_binary */
 
+#ifndef GL_ZEDBSD_web_shader
+#define GL_ZEDBSD_web_shader 1
+/* The GLSL extensions a web page enabled, for its shaders. */
+#define GL_WEB_SHADER_STANDARD_DERIVATIVES_BIT_ZEDBSD 0x00000001
+typedef void (GL_APIENTRYP PFNGLCOMPILEWEBSHADERZEDBSDPROC) (GLuint shader, GLuint version, GLbitfield extensions);
+#ifdef GL_GLEXT_PROTOTYPES
+/* Compiles a shader as glCompileShader does, but as one of a web page: only what WebGL of the version (1 or 2) lets it have. */
+GL_APICALL void GL_APIENTRY glCompileWebShaderZEDBSD (GLuint shader, GLuint version, GLbitfield extensions);
+#endif
+#endif /* GL_ZEDBSD_web_shader */
+
 #ifdef __cplusplus
 }
 #endif

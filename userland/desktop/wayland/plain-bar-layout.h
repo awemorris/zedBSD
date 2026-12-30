@@ -102,6 +102,9 @@ struct kwl_plain_bar_inputs {
 	/* The clock text's width; 0 or less means there is no text and no clock pill. */
 	int32_t clock_text_width;
 
+	/* The width of the screen recording's mark (its dot and time); 0 or less means it does not show. */
+	int32_t record;
+
 	/* How many slots the recording mark takes: 0, 1 or 2 (a larger number counts as 2). */
 	unsigned recording;
 
@@ -161,6 +164,7 @@ struct kwl_plain_bar_layout {
 	int32_t status_width;
 
 	/* The left edge of each status icon; a part that is not shown still has a place (where it would be), which is 0 while the status pill is not shown. */
+	int32_t record_x;
 	int32_t recording_x;
 	int32_t ime_x;
 	int32_t media_x;
@@ -244,7 +248,8 @@ enum kwl_plain_route {
  *      is clock_pill_x when the clock is shown, and
  *      width - KWL_PLAIN_EDGE + KWL_PLAIN_PILL_GAP when not (so the status
  *      pill then ends at width - KWL_PLAIN_EDGE).
- *   2. The status pill: the slots are KWL_PLAIN_SLOT for each of network,
+ *   2. The status pill: the slots are record (the screen recording's mark's
+ *      width, when above 0), KWL_PLAIN_SLOT for each of network,
  *      volume, ime, media, online and bluetooth, KWL_PLAIN_SLOT for each slot
  *      of the recording mark (recording, at most 2), and for the battery
  *      KWL_PLAIN_SLOT plus KWL_PLAIN_PLUGGED while plugged in.  With no slot,
@@ -252,7 +257,8 @@ enum kwl_plain_route {
  *      2 * KWL_PLAIN_STATUS_PAD and status_x is the right end of rule 1
  *      minus KWL_PLAIN_PILL_GAP minus status_width.
  *   3. The icons, in the glass bar's order and offsets: from
- *      place = status_x + KWL_PLAIN_STATUS_PAD, recording_x is place + 7 (the
+ *      place = status_x + KWL_PLAIN_STATUS_PAD, record_x is place (record,
+ *      when above 0, then advances place), recording_x is place + 7 (the
  *      recording mark then advances place by KWL_PLAIN_SLOT for each of its
  *      slots), ime_x is place + 4 (ime then advances place by
  *      KWL_PLAIN_SLOT), media_x is place + 7 (media
