@@ -425,7 +425,7 @@ test_followed(
 	return 1;
 }
 
-/* Creation: rows 1 to 3 and the limits of the pages. */
+/* Creation of memories, where the address space runs short, and memories of no page. */
 static void
 test_memory_making(
 	void)
@@ -441,52 +441,52 @@ test_memory_making(
 	limits.minimum = 1U;
 	limits.maximum = 3U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
-	check(status == 0, "row 1", "a memory of 1 to 3 pages is made");
+	check(status == 0, "create", "a memory of 1 to 3 pages is made");
 	memory = wasm_memory_of(test_slots[0]);
-	check(memory != NULL, "row 1", "the value is a memory");
+	check(memory != NULL, "create", "the value is a memory");
 	if (memory == NULL)
 		return;
-	check(memory->block->raw.size == TEST_PAGE, "row 1", "its size is one page");
-	check(memory->block->pages == 1U && memory->block->most == 3U, "row 1", "one page now, three at most");
-	check(memory->maximum == 3U, "row 1", "the declared maximum is kept");
-	check(memory->block->raw.bytes != NULL && memory->block->reserved == 3U * TEST_PAGE, "row 1", "three pages are reserved");
+	check(memory->block->raw.size == TEST_PAGE, "create", "its size is one page");
+	check(memory->block->pages == 1U && memory->block->most == 3U, "create", "one page now, three at most");
+	check(memory->maximum == 3U, "create", "the declared maximum is kept");
+	check(memory->block->raw.bytes != NULL && memory->block->reserved == 3U * TEST_PAGE, "create", "three pages are reserved");
 	zero = 1;
 	for (index = 0; index < TEST_PAGE; index++) {
 		if (memory->block->raw.bytes[index] != 0U)
 			zero = 0;
 	}
-	check(zero, "row 1", "the bytes are zero");
+	check(zero, "create", "the bytes are zero");
 
 	/* No maximum, and one above what is allowed: both are reserved up to 32768 pages. */
 	limits.minimum = 0U;
 	limits.maximum = WASM_NONE;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL, "row 1", "a memory without a maximum is made");
+	check(status == 0 && memory != NULL, "create", "a memory without a maximum is made");
 	if (memory != NULL) {
-		check(memory->block->most == 32768U, "row 1", "it may grow to 32768 pages");
-		check(memory->block->reserved == (size_t)32768U * TEST_PAGE, "row 1", "which are reserved");
-		check(memory->block->raw.size == 0U, "row 3", "and has no bytes yet");
+		check(memory->block->most == 32768U, "create", "it may grow to 32768 pages");
+		check(memory->block->reserved == (size_t)32768U * TEST_PAGE, "create", "which are reserved");
+		check(memory->block->raw.size == 0U, "empty", "and has no bytes yet");
 	}
 	limits.maximum = 40000U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL && memory->block->most == 32768U, "row 1", "a larger maximum is cut to 32768 pages");
+	check(status == 0 && memory != NULL && memory->block->most == 32768U, "create", "a larger maximum is cut to 32768 pages");
 
 	/* A start above 32768 pages asks for nothing. */
 	calls = test_reserve_calls;
 	limits.minimum = 32769U;
 	limits.maximum = WASM_NONE;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
-	check(status == ENOMEM, "row 1", "a start above 32768 pages is refused");
-	check(test_reserve_calls == calls, "row 1", "without a reservation");
-	check(test_slots[0] == VM_VALUE_UNDEFINED, "row 14", "and without a value");
+	check(status == ENOMEM, "create", "a start above 32768 pages is refused");
+	check(test_reserve_calls == calls, "create", "without a reservation");
+	check(test_slots[0] == VM_VALUE_UNDEFINED, "failure", "and without a value");
 
 	/* A maximum below the start is no memory. */
 	limits.minimum = 4U;
 	limits.maximum = 3U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
-	check(status == EINVAL, "row 1", "a maximum below the start is refused");
+	check(status == EINVAL, "create", "a maximum below the start is refused");
 
 	/* The address space runs short: halves until it is small enough (64 pages under a limit of 100). */
 	test_reserve_limit = 100U * TEST_PAGE;
@@ -494,27 +494,27 @@ test_memory_making(
 	limits.maximum = WASM_NONE;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL, "row 2", "a memory is made where only a little space is left");
+	check(status == 0 && memory != NULL, "reserve", "a memory is made where only a little space is left");
 	if (memory != NULL)
-		check(memory->block->most == 64U, "row 2", "which halves from 32768 pages to 64");
+		check(memory->block->most == 64U, "reserve", "which halves from 32768 pages to 64");
 
 	/* The halving stops at the start. */
 	test_reserve_limit = 40U * TEST_PAGE;
 	limits.minimum = 40U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL && memory->block->most == 40U, "row 2", "the start is reserved where halving passes it");
+	check(status == 0 && memory != NULL && memory->block->most == 40U, "reserve", "the start is reserved where halving passes it");
 
 	/* Not even the start: 32768 halves to 8 and then the start of 5 are tried (14 attempts). */
 	test_reserve_limit = 0U;
 	limits.minimum = 5U;
 	calls = test_reserve_calls;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
-	check(status == ENOMEM, "row 2", "no space for the start is ENOMEM");
-	check(test_reserve_calls - calls == 14UL, "row 2", "after 14 attempts");
+	check(status == ENOMEM, "reserve", "no space for the start is ENOMEM");
+	check(test_reserve_calls - calls == 14UL, "reserve", "after 14 attempts");
 	limits.minimum = 0U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
-	check(status == ENOMEM, "row 2", "a memory of no page asks for at least one");
+	check(status == ENOMEM, "reserve", "a memory of no page asks for at least one");
 	test_reserve_limit = SIZE_MAX;
 
 	/* Nothing to hold and nothing to grow to: nothing is reserved. */
@@ -523,25 +523,25 @@ test_memory_making(
 	limits.maximum = 0U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL, "row 3", "a memory of 0 pages is made");
-	check(test_reserve_calls == calls, "row 3", "without a reservation");
+	check(status == 0 && memory != NULL, "empty", "a memory of 0 pages is made");
+	check(test_reserve_calls == calls, "empty", "without a reservation");
 	if (memory != NULL) {
-		check(memory->block->raw.bytes == NULL && memory->block->raw.size == 0U, "row 3", "it has no bytes");
-		check(wasm_memory_grow(test_heap, memory, 0U) == 0, "row 4", "growing by 0 reports 0 pages");
-		check(wasm_memory_grow(test_heap, memory, 1U) == -1, "row 4", "it cannot grow");
+		check(memory->block->raw.bytes == NULL && memory->block->raw.size == 0U, "empty", "it has no bytes");
+		check(wasm_memory_grow(test_heap, memory, 0U) == 0, "grow", "growing by 0 reports 0 pages");
+		check(wasm_memory_grow(test_heap, memory, 1U) == -1, "grow", "it cannot grow");
 	}
 
 	/* A memory of no page that may have one. */
 	limits.maximum = 1U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL && wasm_memory_grow(test_heap, memory, 1U) == 0, "row 3", "0 pages grow to 1");
+	check(status == 0 && memory != NULL && wasm_memory_grow(test_heap, memory, 1U) == 0, "empty", "0 pages grow to 1");
 	if (memory != NULL)
-		check(memory->block->raw.size == TEST_PAGE, "row 3", "of 65536 bytes");
+		check(memory->block->raw.size == TEST_PAGE, "empty", "of 65536 bytes");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 }
 
-/* Growing: rows 4 to 7. */
+/* Growing, what the collector is told of, and the users of a block. */
 static void
 test_memory_growing(
 	void)
@@ -562,49 +562,49 @@ test_memory_growing(
 	limits.maximum = 3U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL, "row 4", "the memory is made");
+	check(status == 0 && memory != NULL, "grow", "the memory is made");
 	if (memory == NULL)
 		return;
 	seen = &memory->block->raw;
 	base = seen->bytes;
 	base[10] = 0x5aU;
-	check(wasm_memory_grow(test_heap, memory, 2U) == 1, "row 4", "grow(2) reports 1");
-	check(seen->size == 196608U, "row 5", "the size is 196608, which what points at the block sees");
-	check(seen->bytes == base, "row 5", "the address stays");
-	check(base[10] == 0x5aU, "row 5", "what was written stays");
+	check(wasm_memory_grow(test_heap, memory, 2U) == 1, "grow", "grow(2) reports 1");
+	check(seen->size == 196608U, "grown", "the size is 196608, which what points at the block sees");
+	check(seen->bytes == base, "grown", "the address stays");
+	check(base[10] == 0x5aU, "grown", "what was written stays");
 	zero = 1;
 	for (index = TEST_PAGE; index < 3U * TEST_PAGE; index++) {
 		if (base[index] != 0U)
 			zero = 0;
 	}
-	check(zero, "row 5", "the new bytes are zero");
+	check(zero, "grown", "the new bytes are zero");
 	base[3U * TEST_PAGE - 1U] = 1U;
-	check(wasm_memory_grow(test_heap, memory, 1U) == -1, "row 4", "grow(1) past the maximum reports -1");
-	check(seen->size == 196608U, "row 4", "and changes nothing");
-	check(wasm_memory_grow(test_heap, memory, 0U) == 3, "row 4", "grow(0) reports 3 pages");
-	check(wasm_memory_grow(test_heap, memory, UINT32_MAX) == -1, "row 4", "a huge count is refused");
+	check(wasm_memory_grow(test_heap, memory, 1U) == -1, "grow", "grow(1) past the maximum reports -1");
+	check(seen->size == 196608U, "grow", "and changes nothing");
+	check(wasm_memory_grow(test_heap, memory, 0U) == 3, "grow", "grow(0) reports 3 pages");
+	check(wasm_memory_grow(test_heap, memory, UINT32_MAX) == -1, "grow", "a huge count is refused");
 
 	/* A commit that is refused changes nothing, and a later one works. */
 	status = wasm_memory_new(test_heap, limits, &test_slots[1]);
 	memory = wasm_memory_of(test_slots[1]);
-	check(status == 0 && memory != NULL, "row 4", "a second memory");
+	check(status == 0 && memory != NULL, "grow", "a second memory");
 	if (memory == NULL)
 		return;
 	external = test_heap->space.external_used;
 	test_requests = 0UL;
 	test_fail_at = 1UL;
-	check(wasm_memory_grow(test_heap, memory, 1U) == -1, "row 4", "a refused commit reports -1");
+	check(wasm_memory_grow(test_heap, memory, 1U) == -1, "grow", "a refused commit reports -1");
 	test_fail_at = 0UL;
-	check(memory->block->raw.size == TEST_PAGE && memory->block->pages == 1U, "row 4", "and changes nothing");
-	check(test_heap->space.external_used == external, "row 6", "nor what the collector was told");
-	check(wasm_memory_grow(test_heap, memory, 1U) == 1, "row 4", "the next one succeeds");
+	check(memory->block->raw.size == TEST_PAGE && memory->block->pages == 1U, "grow", "and changes nothing");
+	check(test_heap->space.external_used == external, "pressure", "nor what the collector was told");
+	check(wasm_memory_grow(test_heap, memory, 1U) == 1, "grow", "the next one succeeds");
 
 	/* No page beyond 32768, whatever the maximum. */
 	limits.minimum = 1U;
 	limits.maximum = WASM_NONE;
 	status = wasm_memory_new(test_heap, limits, &test_slots[2]);
 	memory = wasm_memory_of(test_slots[2]);
-	check(status == 0 && memory != NULL && wasm_memory_grow(test_heap, memory, 32768U) == -1, "row 4", "32769 pages are refused");
+	check(status == 0 && memory != NULL && wasm_memory_grow(test_heap, memory, 32768U) == -1, "grow", "32769 pages are refused");
 
 	/* The collector is told of the committed bytes, and forgets them when the last user goes. */
 	test_slots[0] = VM_VALUE_UNDEFINED;
@@ -615,30 +615,30 @@ test_memory_growing(
 	limits.minimum = 2U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && test_heap->space.external_used == external + 2U * TEST_PAGE, "row 6", "two pages are told of");
+	check(status == 0 && test_heap->space.external_used == external + 2U * TEST_PAGE, "pressure", "two pages are told of");
 	if (memory != NULL)
 		(void)wasm_memory_grow(test_heap, memory, 1U);
-	check(test_heap->space.external_used == external + 3U * TEST_PAGE, "row 6", "grow adds its page");
+	check(test_heap->space.external_used == external + 3U * TEST_PAGE, "pressure", "grow adds its page");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_collect();
-	check(test_heap->space.external_used == external, "row 6", "a dead memory is told of no more");
+	check(test_heap->space.external_used == external, "pressure", "a dead memory is told of no more");
 
 	/* A block that something else uses stays when the body dies. */
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	memory = wasm_memory_of(test_slots[0]);
-	check(status == 0 && memory != NULL, "row 7", "a memory to share");
+	check(status == 0 && memory != NULL, "release", "a memory to share");
 	if (memory == NULL)
 		return;
 	block = memory->block;
-	check(block->uses == 1U, "row 7", "one user at first");
+	check(block->uses == 1U, "release", "one user at first");
 	block->uses++;
 	releases = test_releases;
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_collect();
-	check(test_releases == releases && block->uses == 1U, "row 7", "the block stays while it has a user");
-	check(block->raw.bytes[0] == 0U, "row 7", "and its bytes are there");
+	check(test_releases == releases && block->uses == 1U, "release", "the block stays while it has a user");
+	check(block->raw.bytes[0] == 0U, "release", "and its bytes are there");
 	wasm_memory_block_release(block);
-	check(test_releases == releases + 1UL, "row 7", "the last user gives the addresses back");
+	check(test_releases == releases + 1UL, "release", "the last user gives the addresses back");
 	wasm_memory_block_release(NULL);
 }
 
@@ -666,29 +666,29 @@ test_memory_life(
 	most = 0UL;
 	for (index = 0; index < TEST_LIVES; index++) {
 		status = wasm_memory_new(test_heap, limits, &test_slots[0]);
-		check(status == 0, "row 6", "a memory in the loop");
+		check(status == 0, "pressure", "a memory in the loop");
 		test_slots[0] = VM_VALUE_UNDEFINED;
 		vm_pin_round_end(test_heap);
 		if (test_live() - baseline > most)
 			most = test_live() - baseline;
 	}
 	printf("memories waiting to be collected, at most: %lu of %u\n", most, TEST_LIVES);
-	check(most < TEST_LIVES_WAITING, "row 6", "the pressure of their bytes has them collected");
+	check(most < TEST_LIVES_WAITING, "pressure", "the pressure of their bytes has them collected");
 
 	/* And with a collection after each. */
 	for (index = 0; index < TEST_LIVES; index++) {
 		status = wasm_memory_new(test_heap, limits, &test_slots[0]);
-		check(status == 0, "row 7", "a memory in the second loop");
+		check(status == 0, "release", "a memory in the second loop");
 		test_slots[0] = VM_VALUE_UNDEFINED;
 		test_collect();
 	}
 	test_collect();
-	check(test_live() == baseline, "row 7", "every memory gave its addresses back");
+	check(test_live() == baseline, "release", "every memory gave its addresses back");
 	after = test_map_lines();
-	check(after <= lines + 8UL, "row 7", "the mappings do not add up");
+	check(after <= lines + 8UL, "release", "the mappings do not add up");
 }
 
-/* Creation of tables: rows 8 and 1 of the limits. */
+/* Creation of tables and their limits. */
 static void
 test_table_making(
 	void)
@@ -704,51 +704,51 @@ test_table_making(
 	limits.maximum = WASM_NONE;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[0]);
 	table = wasm_table_of(test_slots[0]);
-	check(status == 0 && table != NULL, "row 8", "a table of 3 nulls is made");
+	check(status == 0 && table != NULL, "table", "a table of 3 nulls is made");
 	if (table != NULL) {
-		check(table->raw.count == 3U && table->type == WASM_TYPE_FUNCREF && table->maximum == WASM_NONE, "row 8", "its shape");
+		check(table->raw.count == 3U && table->type == WASM_TYPE_FUNCREF && table->maximum == WASM_NONE, "table", "its shape");
 		all = 1;
 		for (index = 0; index < table->raw.count; index++) {
 			if (table->raw.items[index] != VM_VALUE_NULL)
 				all = 0;
 		}
-		check(all, "row 8", "every item is null");
+		check(all, "table", "every item is null");
 	}
 
 	/* A table of one given value. */
 	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, vm_value_int32(7), &test_slots[1]);
 	table = wasm_table_of(test_slots[1]);
-	check(status == 0 && table != NULL, "row 8", "a table of a value is made");
+	check(status == 0 && table != NULL, "table", "a table of a value is made");
 	if (table != NULL)
-		check(table->raw.items[0] == vm_value_int32(7) && table->raw.items[2] == vm_value_int32(7), "row 8", "every item is it");
+		check(table->raw.items[0] == vm_value_int32(7) && table->raw.items[2] == vm_value_int32(7), "table", "every item is it");
 
 	/* The most items, and one more. */
 	limits.minimum = 10000000U;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[2]);
-	check(status == 0, "row 8", "10000000 items are allowed");
+	check(status == 0, "table", "10000000 items are allowed");
 	limits.minimum = 10000001U;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[2]);
-	check(status == ENOMEM, "row 8", "10000001 are not");
+	check(status == ENOMEM, "table", "10000001 are not");
 
 	/* No items at all. */
 	limits.minimum = 0U;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[2]);
 	table = wasm_table_of(test_slots[2]);
-	check(status == 0 && table != NULL && table->raw.count == 0U, "row 8", "an empty table");
+	check(status == 0 && table != NULL && table->raw.count == 0U, "table", "an empty table");
 
 	/* A type that is no reference, and a maximum below the start. */
 	limits.minimum = 2U;
 	status = wasm_table_new(test_heap, WASM_TYPE_I32, limits, VM_VALUE_NULL, &test_slots[2]);
-	check(status == EINVAL, "row 8", "a table holds references only");
+	check(status == EINVAL, "table", "a table holds references only");
 	limits.maximum = 1U;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[2]);
-	check(status == EINVAL, "row 8", "a maximum below the start is refused");
+	check(status == EINVAL, "table", "a maximum below the start is refused");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_slots[1] = VM_VALUE_UNDEFINED;
 	test_slots[2] = VM_VALUE_UNDEFINED;
 }
 
-/* Reading, writing, filling, copying and growing tables: row 9. */
+/* Reading, writing, filling, copying and growing tables. */
 static void
 test_table_writing(
 	void)
@@ -767,100 +767,100 @@ test_table_writing(
 	limits.maximum = WASM_NONE;
 	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, VM_VALUE_NULL, &test_slots[0]);
 	table = wasm_table_of(test_slots[0]);
-	check(status == 0 && table != NULL, "row 9", "a table of 8");
+	check(status == 0 && table != NULL, "items", "a table of 8");
 	if (table == NULL)
 		return;
 	for (index = 0; index < 8U; index++)
 		(void)wasm_table_set(test_heap, table, index, vm_value_int32((int32_t)index));
 	got = VM_VALUE_UNDEFINED;
-	check(wasm_table_get(table, 7U, &got) == 0 && got == vm_value_int32(7), "row 9", "get reads");
-	check(wasm_table_get(table, 8U, &got) == ERANGE, "row 9", "get past the end");
-	check(wasm_table_set(test_heap, table, 8U, VM_VALUE_NULL) == ERANGE, "row 9", "set past the end");
-	check(wasm_table_set(test_heap, table, UINT32_MAX, VM_VALUE_NULL) == ERANGE, "row 9", "set far past the end");
+	check(wasm_table_get(table, 7U, &got) == 0 && got == vm_value_int32(7), "items", "get reads");
+	check(wasm_table_get(table, 8U, &got) == ERANGE, "items", "get past the end");
+	check(wasm_table_set(test_heap, table, 8U, VM_VALUE_NULL) == ERANGE, "items", "set past the end");
+	check(wasm_table_set(test_heap, table, UINT32_MAX, VM_VALUE_NULL) == ERANGE, "items", "set far past the end");
 
 	/* A copy to the right over itself gives 0 1 0 1 2 3 4 5. */
-	check(wasm_table_copy(test_heap, table, 2U, table, 0U, 6U) == 0, "row 9", "an overlapping copy upward");
+	check(wasm_table_copy(test_heap, table, 2U, table, 0U, 6U) == 0, "items", "an overlapping copy upward");
 	all = table->raw.items[0] == vm_value_int32(0) && table->raw.items[1] == vm_value_int32(1) &&
 	    table->raw.items[2] == vm_value_int32(0) && table->raw.items[3] == vm_value_int32(1) &&
 	    table->raw.items[4] == vm_value_int32(2) && table->raw.items[5] == vm_value_int32(3) &&
 	    table->raw.items[6] == vm_value_int32(4) && table->raw.items[7] == vm_value_int32(5);
-	check(all, "row 9", "reads the source before it writes");
+	check(all, "items", "reads the source before it writes");
 
 	/* And to the left: from 2, six items to 0, gives 0 1 2 3 4 5 4 5. */
-	check(wasm_table_copy(test_heap, table, 0U, table, 2U, 6U) == 0, "row 9", "an overlapping copy downward");
+	check(wasm_table_copy(test_heap, table, 0U, table, 2U, 6U) == 0, "items", "an overlapping copy downward");
 	all = table->raw.items[0] == vm_value_int32(0) && table->raw.items[1] == vm_value_int32(1) &&
 	    table->raw.items[2] == vm_value_int32(2) && table->raw.items[5] == vm_value_int32(5) &&
 	    table->raw.items[6] == vm_value_int32(4) && table->raw.items[7] == vm_value_int32(5);
-	check(all, "row 9", "keeps the order");
+	check(all, "items", "keeps the order");
 
 	/* Ranges outside either table write nothing. */
-	check(wasm_table_copy(test_heap, table, 7U, table, 0U, 2U) == ERANGE, "row 9", "a destination past the end");
-	check(table->raw.items[7] == vm_value_int32(5), "row 9", "is not written");
-	check(wasm_table_copy(test_heap, table, 0U, table, 7U, 2U) == ERANGE, "row 9", "a source past the end");
-	check(table->raw.items[0] == vm_value_int32(0), "row 9", "writes nothing");
-	check(wasm_table_copy(test_heap, table, UINT32_MAX, table, 0U, 2U) == ERANGE, "row 9", "an index that would wrap");
-	check(wasm_table_copy(test_heap, table, 8U, table, 8U, 0U) == 0, "row 9", "no items at the end");
-	check(wasm_table_copy(test_heap, table, 9U, table, 0U, 0U) == ERANGE, "row 9", "no items past the end");
+	check(wasm_table_copy(test_heap, table, 7U, table, 0U, 2U) == ERANGE, "items", "a destination past the end");
+	check(table->raw.items[7] == vm_value_int32(5), "items", "is not written");
+	check(wasm_table_copy(test_heap, table, 0U, table, 7U, 2U) == ERANGE, "items", "a source past the end");
+	check(table->raw.items[0] == vm_value_int32(0), "items", "writes nothing");
+	check(wasm_table_copy(test_heap, table, UINT32_MAX, table, 0U, 2U) == ERANGE, "items", "an index that would wrap");
+	check(wasm_table_copy(test_heap, table, 8U, table, 8U, 0U) == 0, "items", "no items at the end");
+	check(wasm_table_copy(test_heap, table, 9U, table, 0U, 0U) == ERANGE, "items", "no items past the end");
 
 	/* Between two tables. */
 	limits.minimum = 4U;
 	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, VM_VALUE_NULL, &test_slots[1]);
 	other = wasm_table_of(test_slots[1]);
-	check(status == 0 && other != NULL, "row 9", "a second table");
+	check(status == 0 && other != NULL, "items", "a second table");
 	if (other != NULL) {
-		check(wasm_table_copy(test_heap, other, 1U, table, 3U, 3U) == 0, "row 9", "a copy between tables");
+		check(wasm_table_copy(test_heap, other, 1U, table, 3U, 3U) == 0, "items", "a copy between tables");
 		check(other->raw.items[0] == VM_VALUE_NULL && other->raw.items[1] == vm_value_int32(3) &&
-		    other->raw.items[3] == vm_value_int32(5), "row 9", "puts them in place");
-		check(wasm_table_copy(test_heap, other, 2U, table, 0U, 3U) == ERANGE, "row 9", "the second table's end is checked");
+		    other->raw.items[3] == vm_value_int32(5), "items", "puts them in place");
+		check(wasm_table_copy(test_heap, other, 2U, table, 0U, 3U) == ERANGE, "items", "the second table's end is checked");
 	}
 
 	/* Fill: two items from 1; past the end writes nothing. */
-	check(wasm_table_fill(test_heap, table, 1U, 2U, vm_value_int32(9)) == 0, "row 9", "fill");
+	check(wasm_table_fill(test_heap, table, 1U, 2U, vm_value_int32(9)) == 0, "items", "fill");
 	check(table->raw.items[0] == vm_value_int32(0) && table->raw.items[1] == vm_value_int32(9) &&
-	    table->raw.items[2] == vm_value_int32(9) && table->raw.items[3] == vm_value_int32(3), "row 9", "fills just those");
-	check(wasm_table_fill(test_heap, table, 7U, 2U, vm_value_int32(9)) == ERANGE, "row 9", "fill past the end");
-	check(table->raw.items[7] == vm_value_int32(5), "row 9", "writes nothing");
-	check(wasm_table_fill(test_heap, table, 8U, 0U, VM_VALUE_NULL) == 0, "row 9", "an empty fill at the end");
-	check(wasm_table_fill(test_heap, table, 9U, 0U, VM_VALUE_NULL) == ERANGE, "row 9", "an empty fill past the end");
+	    table->raw.items[2] == vm_value_int32(9) && table->raw.items[3] == vm_value_int32(3), "items", "fills just those");
+	check(wasm_table_fill(test_heap, table, 7U, 2U, vm_value_int32(9)) == ERANGE, "items", "fill past the end");
+	check(table->raw.items[7] == vm_value_int32(5), "items", "writes nothing");
+	check(wasm_table_fill(test_heap, table, 8U, 0U, VM_VALUE_NULL) == 0, "items", "an empty fill at the end");
+	check(wasm_table_fill(test_heap, table, 9U, 0U, VM_VALUE_NULL) == ERANGE, "items", "an empty fill past the end");
 
 	/* The copy of a segment's values into a table. */
 	values[0] = vm_value_int32(100);
 	values[1] = vm_value_int32(101);
 	values[2] = vm_value_int32(102);
-	check(wasm_table_init(test_heap, table, 5U, values, 3U) == 0, "row 9", "init");
-	check(table->raw.items[5] == vm_value_int32(100) && table->raw.items[7] == vm_value_int32(102), "row 9", "copies the values");
-	check(wasm_table_init(test_heap, table, 6U, values, 3U) == ERANGE, "row 9", "init past the end");
-	check(table->raw.items[6] == vm_value_int32(101), "row 9", "writes nothing");
-	check(wasm_table_init(test_heap, table, 8U, NULL, 0U) == 0, "row 9", "an empty init at the end");
+	check(wasm_table_init(test_heap, table, 5U, values, 3U) == 0, "items", "init");
+	check(table->raw.items[5] == vm_value_int32(100) && table->raw.items[7] == vm_value_int32(102), "items", "copies the values");
+	check(wasm_table_init(test_heap, table, 6U, values, 3U) == ERANGE, "items", "init past the end");
+	check(table->raw.items[6] == vm_value_int32(101), "items", "writes nothing");
+	check(wasm_table_init(test_heap, table, 8U, NULL, 0U) == 0, "items", "an empty init at the end");
 
 	/* Grow: 2 items of at most 5. */
 	limits.minimum = 2U;
 	limits.maximum = 5U;
 	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, VM_VALUE_NULL, &test_slots[2]);
 	other = wasm_table_of(test_slots[2]);
-	check(status == 0 && other != NULL, "row 9", "a table to grow");
+	check(status == 0 && other != NULL, "items", "a table to grow");
 	if (other != NULL) {
-		check(wasm_table_grow(test_heap, other, 2U, vm_value_int32(4)) == 2, "row 9", "grow(2) reports 2");
+		check(wasm_table_grow(test_heap, other, 2U, vm_value_int32(4)) == 2, "items", "grow(2) reports 2");
 		check(other->raw.count == 4U && other->raw.items[1] == VM_VALUE_NULL && other->raw.items[2] == vm_value_int32(4) &&
-		    other->raw.items[3] == vm_value_int32(4), "row 9", "with the value in the new items");
-		check(wasm_table_grow(test_heap, other, 2U, VM_VALUE_NULL) == -1, "row 9", "past the maximum is -1");
-		check(other->raw.count == 4U, "row 9", "and changes nothing");
-		check(wasm_table_grow(test_heap, other, 1U, VM_VALUE_NULL) == 4, "row 9", "to the maximum");
-		check(wasm_table_grow(test_heap, other, 0U, VM_VALUE_NULL) == 5, "row 9", "grow(0) reports the count");
-		check(wasm_table_grow(test_heap, other, UINT32_MAX, VM_VALUE_NULL) == -1, "row 9", "a huge count is refused");
+		    other->raw.items[3] == vm_value_int32(4), "items", "with the value in the new items");
+		check(wasm_table_grow(test_heap, other, 2U, VM_VALUE_NULL) == -1, "items", "past the maximum is -1");
+		check(other->raw.count == 4U, "items", "and changes nothing");
+		check(wasm_table_grow(test_heap, other, 1U, VM_VALUE_NULL) == 4, "items", "to the maximum");
+		check(wasm_table_grow(test_heap, other, 0U, VM_VALUE_NULL) == 5, "items", "grow(0) reports the count");
+		check(wasm_table_grow(test_heap, other, UINT32_MAX, VM_VALUE_NULL) == -1, "items", "a huge count is refused");
 	}
 	limits.minimum = 1U;
 	limits.maximum = WASM_NONE;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[2]);
 	other = wasm_table_of(test_slots[2]);
-	check(status == 0 && other != NULL && wasm_table_grow(test_heap, other, 10000000U, VM_VALUE_NULL) == -1, "row 9",
+	check(status == 0 && other != NULL && wasm_table_grow(test_heap, other, 10000000U, VM_VALUE_NULL) == -1, "items",
 	    "past 10000000 items is -1");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_slots[1] = VM_VALUE_UNDEFINED;
 	test_slots[2] = VM_VALUE_UNDEFINED;
 }
 
-/* The collector sees the items of a table that is not young, however they were written: row 10. */
+/* The collector sees the items of a table that is not young, however they were written. */
 static void
 test_table_collecting(
 	void)
@@ -879,9 +879,9 @@ test_table_collecting(
 	limits.minimum = 4U;
 	limits.maximum = WASM_NONE;
 	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, VM_VALUE_NULL, &test_slots[0]);
-	check(status == 0, "row 10", "a table");
+	check(status == 0, "collect", "a table");
 	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, VM_VALUE_NULL, &test_slots[1]);
-	check(status == 0, "row 10", "another table");
+	check(status == 0, "collect", "another table");
 	test_collect();
 	table = wasm_table_of(test_slots[0]);
 	other = wasm_table_of(test_slots[1]);
@@ -916,18 +916,18 @@ test_table_collecting(
 		}
 
 		/* The write worked, and no value of the object stays outside the table. */
-		check(status == 0, "row 10", "the object is written");
+		check(status == 0, "collect", "the object is written");
 		object = VM_VALUE_UNDEFINED;
 		values[0] = VM_VALUE_UNDEFINED;
 
 		/* A copy of the young cells, then a full collection. */
 		vm_heap_minor_collect(test_heap);
 		if (way == 4U)
-			check(test_followed(&weak, table->raw.items[table->raw.count - 1U], before), "row 10", "a grown item is followed");
+			check(test_followed(&weak, table->raw.items[table->raw.count - 1U], before), "collect", "a grown item is followed");
 		else
-			check(test_followed(&weak, table->raw.items[0], before), "row 10", "an item is followed");
+			check(test_followed(&weak, table->raw.items[0], before), "collect", "an item is followed");
 		test_collect();
-		check(weak.value != VM_VALUE_EMPTY, "row 10", "a full collection keeps it too");
+		check(weak.value != VM_VALUE_EMPTY, "collect", "a full collection keeps it too");
 		vm_weak_remove(test_heap, &weak);
 		(void)wasm_table_set(test_heap, table, 0U, VM_VALUE_NULL);
 	}
@@ -939,14 +939,14 @@ test_table_collecting(
 	object = VM_VALUE_UNDEFINED;
 	table = wasm_table_of(test_slots[2]);
 	vm_heap_minor_collect(test_heap);
-	check(status == 0 && table != NULL && test_followed(&weak, table->raw.items[3], before), "row 10", "the first values are followed");
+	check(status == 0 && table != NULL && test_followed(&weak, table->raw.items[3], before), "collect", "the first values are followed");
 	vm_weak_remove(test_heap, &weak);
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_slots[1] = VM_VALUE_UNDEFINED;
 	test_slots[2] = VM_VALUE_UNDEFINED;
 }
 
-/* Globals: row 11. */
+/* Globals. */
 static void
 test_variables(
 	void)
@@ -961,15 +961,15 @@ test_variables(
 	/* A mutable number. */
 	status = wasm_variable_new(test_heap, WASM_TYPE_I64, 1U, 0x123456789abcdef0ULL, VM_VALUE_NULL, &test_slots[0]);
 	variable = wasm_variable_of(test_slots[0]);
-	check(status == 0 && variable != NULL, "row 11", "a global is made");
+	check(status == 0 && variable != NULL, "global", "a global is made");
 	if (variable == NULL)
 		return;
-	check(variable->type == WASM_TYPE_I64 && variable->changes == 1U && variable->bits == 0x123456789abcdef0ULL, "row 11",
+	check(variable->type == WASM_TYPE_I64 && variable->changes == 1U && variable->bits == 0x123456789abcdef0ULL, "global",
 	    "its type, whether it changes, and its bits");
 	bits = &variable->bits;
 	test_collect();
 	variable = wasm_variable_of(test_slots[0]);
-	check(variable != NULL && &variable->bits == bits, "row 11", "the place of its bits stays");
+	check(variable != NULL && &variable->bits == bits, "global", "the place of its bits stays");
 
 	/* A reference that is young. */
 	test_young_object(&weak, &object);
@@ -978,12 +978,12 @@ test_variables(
 	object = VM_VALUE_UNDEFINED;
 	variable = wasm_variable_of(test_slots[1]);
 	vm_heap_minor_collect(test_heap);
-	check(status == 0 && variable != NULL && test_followed(&weak, variable->reference, before), "row 11", "a reference is followed");
+	check(status == 0 && variable != NULL && test_followed(&weak, variable->reference, before), "global", "a reference is followed");
 	vm_weak_remove(test_heap, &weak);
 
 	/* A type that is none. */
 	status = wasm_variable_new(test_heap, 0x11U, 0U, 0U, VM_VALUE_NULL, &test_slots[2]);
-	check(status == EINVAL, "row 11", "an unknown type is refused");
+	check(status == EINVAL, "global", "an unknown type is refused");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_slots[1] = VM_VALUE_UNDEFINED;
 }
@@ -1023,7 +1023,7 @@ test_bodies_of(
 	test_slots[3] = VM_VALUE_UNDEFINED;
 }
 
-/* Every request of the three files failed once, and the heap's own for a body: row 14. */
+/* Every request of the three files failed once, and the heap's own for a body. */
 static void
 test_failing(
 	void)
@@ -1062,11 +1062,11 @@ test_failing(
 			test_collect();
 			continue;
 		}
-		check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "row 14", "a memory that fails is ENOMEM");
-		check(test_live() == live && test_allocations == allocations, "row 14", "and leaves nothing");
-		check(test_heap->space.external_used == external, "row 14", "and tells of nothing");
+		check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "failure", "a memory that fails is ENOMEM");
+		check(test_live() == live && test_allocations == allocations, "failure", "and leaves nothing");
+		check(test_heap->space.external_used == external, "failure", "and tells of nothing");
 	}
-	check(at > 3UL, "row 14", "the requests of a memory were failed one by one");
+	check(at > 3UL, "failure", "the requests of a memory were failed one by one");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_collect();
 
@@ -1074,8 +1074,8 @@ test_failing(
 	test_heap->space.modes.fail = test_heap->space.allocations + 1U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[0]);
 	test_heap->space.modes.fail = 0U;
-	check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "row 14", "no body is ENOMEM");
-	check(test_live() == live && test_allocations == allocations, "row 14", "and the block goes");
+	check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "failure", "no body is ENOMEM");
+	check(test_live() == live && test_allocations == allocations, "failure", "and the block goes");
 
 	/* A table and its items. */
 	limits.minimum = 100U;
@@ -1087,33 +1087,33 @@ test_failing(
 		test_fail_at = 0UL;
 		if (test_requests < at)
 			break;
-		check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "row 14", "a table that fails is ENOMEM");
-		check(test_allocations == allocations, "row 14", "and leaves nothing");
+		check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "failure", "a table that fails is ENOMEM");
+		check(test_allocations == allocations, "failure", "and leaves nothing");
 	}
-	check(at == 2UL, "row 14", "a table asks for its items");
+	check(at == 2UL, "failure", "a table asks for its items");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_collect();
 	allocations = test_allocations;
 	test_heap->space.modes.fail = test_heap->space.allocations + 1U;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[0]);
 	test_heap->space.modes.fail = 0U;
-	check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "row 14", "no body for a table is ENOMEM");
-	check(test_allocations == allocations, "row 14", "and the items go");
+	check(status == ENOMEM && test_slots[0] == VM_VALUE_UNDEFINED, "failure", "no body for a table is ENOMEM");
+	check(test_allocations == allocations, "failure", "and the items go");
 
 	/* Growing a table past its room. */
 	limits.minimum = 2U;
 	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[0]);
 	table = wasm_table_of(test_slots[0]);
-	check(status == 0 && table != NULL, "row 14", "a table to grow");
+	check(status == 0 && table != NULL, "failure", "a table to grow");
 	if (table != NULL) {
 		items = table->raw.items;
 		test_requests = 0UL;
 		test_fail_at = 1UL;
 		grown = wasm_table_grow(test_heap, table, 100U, VM_VALUE_NULL);
 		test_fail_at = 0UL;
-		check(grown == -1, "row 14", "a refused growth of the items is -1");
-		check(table->raw.count == 2U && table->room == 2U && table->raw.items == items, "row 14", "and changes nothing");
-		check(wasm_table_grow(test_heap, table, 100U, VM_VALUE_NULL) == 2, "row 14", "the next one succeeds");
+		check(grown == -1, "failure", "a refused growth of the items is -1");
+		check(table->raw.count == 2U && table->room == 2U && table->raw.items == items, "failure", "and changes nothing");
+		check(wasm_table_grow(test_heap, table, 100U, VM_VALUE_NULL) == 2, "failure", "the next one succeeds");
 	}
 
 	/* A memory that cannot commit more. */
@@ -1121,26 +1121,26 @@ test_failing(
 	limits.maximum = 8U;
 	status = wasm_memory_new(test_heap, limits, &test_slots[1]);
 	memory = wasm_memory_of(test_slots[1]);
-	check(status == 0 && memory != NULL, "row 14", "a memory to grow");
+	check(status == 0 && memory != NULL, "failure", "a memory to grow");
 	if (memory != NULL) {
 		test_requests = 0UL;
 		test_fail_at = 1UL;
 		grown = wasm_memory_grow(test_heap, memory, 2U);
 		test_fail_at = 0UL;
-		check(grown == -1 && memory->block->pages == 1U, "row 14", "a refused commit is -1 and changes nothing");
+		check(grown == -1 && memory->block->pages == 1U, "failure", "a refused commit is -1 and changes nothing");
 	}
 
 	/* The body of a global. */
 	test_heap->space.modes.fail = test_heap->space.allocations + 1U;
 	status = wasm_variable_new(test_heap, WASM_TYPE_I32, 0U, 0U, VM_VALUE_NULL, &test_slots[2]);
 	test_heap->space.modes.fail = 0U;
-	check(status == ENOMEM && test_slots[2] == VM_VALUE_UNDEFINED, "row 14", "no body for a global is ENOMEM");
+	check(status == ENOMEM && test_slots[2] == VM_VALUE_UNDEFINED, "failure", "no body for a global is ENOMEM");
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_slots[1] = VM_VALUE_UNDEFINED;
 	test_collect();
 }
 
-/* A failed request leaves the numbers as they were, also while the table of them is made and grows: rows 12 and 14. */
+/* A failed request leaves the numbers as they were, also while the table of them is made and grows. */
 static void
 test_numbering_failing(
 	void)
@@ -1162,9 +1162,9 @@ test_numbering_failing(
 		test_fail_at = 0UL;
 		if (test_requests < at)
 			break;
-		check(status == ENOMEM && number == 0U, "row 14", "a type that cannot be kept is ENOMEM");
+		check(status == ENOMEM && number == 0U, "failure", "a type that cannot be kept is ENOMEM");
 	}
-	check(at == 3UL && status == 0 && number == 1U, "row 12", "the first type is number 1");
+	check(at == 3UL && status == 0 && number == 1U, "number", "the first type is number 1");
 
 	/* Past the first size of the table, with the first request of each one failed. */
 	first = number;
@@ -1177,7 +1177,7 @@ test_numbering_failing(
 		if (status == ENOMEM)
 			status = wasm_type_number(bytes, 3U, 2U, &number);
 		if (status != 0 || number != first + index) {
-			check(0, "row 12", "types are numbered one after another");
+			check(0, "number", "types are numbered one after another");
 			break;
 		}
 	}
@@ -1187,22 +1187,22 @@ test_numbering_failing(
 		test_type_bytes(index, 5U, bytes);
 		status = wasm_type_number(bytes, 3U, 2U, &again);
 		if (status != 0 || again != first + index) {
-			check(0, "row 12", "a type keeps its number");
+			check(0, "number", "a type keeps its number");
 			break;
 		}
 	}
 
 	/* The same values as parameters or as results are other types; no values are a type too. */
 	bytes[0] = 0x7fU;
-	check(wasm_type_number(bytes, 1U, 0U, &number) == 0, "row 12", "(i32) -> ()");
-	check(wasm_type_number(bytes, 0U, 1U, &again) == 0, "row 12", "() -> (i32)");
-	check(number != again, "row 12", "differ");
+	check(wasm_type_number(bytes, 1U, 0U, &number) == 0, "number", "(i32) -> ()");
+	check(wasm_type_number(bytes, 0U, 1U, &again) == 0, "number", "() -> (i32)");
+	check(number != again, "number", "differ");
 	check(wasm_type_number(NULL, 0U, 0U, &number) == 0 && wasm_type_number(NULL, 0U, 0U, &again) == 0 && number == again &&
-	    number != 0U, "row 12", "() -> () has one number");
-	check(wasm_type_number(bytes, 1001U, 0U, &number) == EINVAL, "row 12", "more parameters than a module may have are refused");
+	    number != 0U, "number", "() -> () has one number");
+	check(wasm_type_number(bytes, 1001U, 0U, &number) == EINVAL, "number", "more parameters than a module may have are refused");
 }
 
-/* Four threads ask for the same 10000 types in other orders: row 12. */
+/* Four threads ask for the same 10000 types in other orders. */
 static void
 test_numbering(
 	void)
@@ -1221,7 +1221,7 @@ test_numbering(
 	for (thread = 0; thread < TEST_THREADS; thread++) {
 		arguments[thread] = steps[thread] | (thread << 16);
 		status = pthread_create(&threads[thread], NULL, test_number_thread, &arguments[thread]);
-		check(status == 0, "row 12", "a thread starts");
+		check(status == 0, "number", "a thread starts");
 	}
 	for (thread = 0; thread < TEST_THREADS; thread++)
 		(void)pthread_join(threads[thread], NULL);
@@ -1237,7 +1237,7 @@ test_numbering(
 		if (test_numbers[0][index] > highest)
 			highest = test_numbers[0][index];
 	}
-	check(same, "row 12", "every thread is told the same numbers");
+	check(same, "number", "every thread is told the same numbers");
 	seen = calloc((size_t)highest + 1U, 1U);
 	if (seen == NULL)
 		exit(2);
@@ -1248,7 +1248,7 @@ test_numbering(
 		seen[test_numbers[0][index]] = 1U;
 	}
 	free(seen);
-	check(same, "row 12", "and no two types share one");
+	check(same, "number", "and no two types share one");
 }
 
 /* One thread's walk of the types; its argument is the step, and the thread's number above it. */
@@ -1281,7 +1281,7 @@ test_number_thread(
 	return NULL;
 }
 
-/* At most 1000000 kinds of types: row 13. */
+/* At most 1000000 kinds of types. */
 static void
 test_numbering_full(
 	void)
@@ -1302,11 +1302,11 @@ test_numbering_full(
 			break;
 		last = number;
 	}
-	check(status == ENOMEM, "row 13", "the type past the limit is ENOMEM");
-	check(last == 1000000U, "row 13", "the last number is 1000000");
+	check(status == ENOMEM, "full", "the type past the limit is ENOMEM");
+	check(last == 1000000U, "full", "the last number is 1000000");
 
 	/* What has a number keeps it. */
 	test_type_bytes(0U, 8U, bytes);
 	status = wasm_type_number(bytes, 8U, 0U, &number);
-	check(status == 0 && number != 0U && number <= 1000000U, "row 13", "an old type is still found");
+	check(status == 0 && number != 0U && number <= 1000000U, "full", "an old type is still found");
 }
