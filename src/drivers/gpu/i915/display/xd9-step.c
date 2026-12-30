@@ -112,5 +112,5 @@ drv_i915_xd9_step_report(void)
 	step = drv_i915_xd9_step();
 
 	/* Succeeded: the line. */
-	kern_logf("i915: xd9-display: using %s\n", drv_i915_xd9_step_name(step));
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-display: using %s\n", drv_i915_xd9_step_name(step));
 }

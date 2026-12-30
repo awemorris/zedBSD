@@ -366,11 +366,11 @@ drv_i915_xd_io_log_records(
 
 		/* A step names itself, a timeout and a write name the register. */
 		if (entry->kind == I915_XD_IO_RECORD_STEP) {
-			kern_logf("i915: xd: step %s\n", entry->step);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: step %s\n", entry->step);
 		} else if (entry->kind == I915_XD_IO_RECORD_TIMEOUT) {
-			kern_logf("i915: xd: timeout 0x%06x last 0x%08x\n", entry->offset, entry->value);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: timeout 0x%06x last 0x%08x\n", entry->offset, entry->value);
 		} else {
-			kern_logf("i915: xd: write 0x%06x 0x%08x\n", entry->offset, entry->value);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: write 0x%06x 0x%08x\n", entry->offset, entry->value);
 		}
 	}
 }
@@ -506,11 +506,11 @@ i915_xd_io_record(
 
 	/* A step names itself; a write and a timeout name the register. */
 	if (kind == I915_XD_IO_RECORD_STEP) {
-		kern_logf("i915: xd: step %s\n", step);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: step %s\n", step);
 	} else if (kind == I915_XD_IO_RECORD_TIMEOUT) {
-		kern_logf("i915: xd: timeout 0x%06x last 0x%08x\n", offset, value);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: timeout 0x%06x last 0x%08x\n", offset, value);
 	} else {
-		kern_logf("i915: xd: write 0x%06x 0x%08x\n", offset, value);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd: write 0x%06x 0x%08x\n", offset, value);
 	}
 }
 

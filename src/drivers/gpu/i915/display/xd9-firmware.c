@@ -129,7 +129,7 @@ drv_i915_xd9_vbt_read(
 	if (error != 0)
 		return error;
 
-	kern_logf("i915: xd9-vbt: ver=%u pps(100us)=%u/%u/%u/%u/%u edp_rate=%u lanes=%u swing=%u pre=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-vbt: ver=%u pps(100us)=%u/%u/%u/%u/%u edp_rate=%u lanes=%u swing=%u pre=%u\n",
 	    vbt.version,
 	    (unsigned)panel_out->t1_t3,
 	    (unsigned)panel_out->t8,
@@ -170,7 +170,7 @@ drv_i915_xd9_pps_log(
 	div = drv_i915_xd_io_read(&io, I915_XD_PP_DIVISOR(0U));
 	drv_i915_xd_pps_read_delays_spt(&io, 0U, &delays);
 
-	kern_logf("i915: xd9-pps: st=0x%08x ctl=0x%08x on=0x%08x off=0x%08x div=0x%08x delays(100us)=%u/%u/%u/%u/%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-pps: st=0x%08x ctl=0x%08x on=0x%08x off=0x%08x div=0x%08x delays(100us)=%u/%u/%u/%u/%u\n",
 	    st, ctl, on, off, div,
 	    delays.power_up, delays.backlight_on, delays.backlight_off,
 	    delays.power_down, delays.power_cycle);

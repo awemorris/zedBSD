@@ -788,7 +788,7 @@ i915_bios_report(
 		port_letter = '-';
 		if (encoder->port >= 0)
 			port_letter = (char)('A' + encoder->port);
-		kern_logf("i915: VBT child[%u]: port=%c dvo_port=%u type=0x%04x aux_ch=%d ddc_pin=%d dp=%d edp=%d hdmi=%d typec=%d tbt=%d max_lanes=%d max_rate=%d hpd_invert=%d lane_reversal=%d\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: VBT child[%u]: port=%c dvo_port=%u type=0x%04x aux_ch=%d ddc_pin=%d dp=%d edp=%d hdmi=%d typec=%d tbt=%d max_lanes=%d max_rate=%d hpd_invert=%d lane_reversal=%d\n",
 		    i,
 		    port_letter,
 		    encoder->dvo_port,
