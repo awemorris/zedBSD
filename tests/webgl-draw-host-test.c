@@ -50,6 +50,10 @@ static unsigned gles_draws;
 /* The checks that failed. */
 static unsigned failures;
 
+/* The objects the case made, whose holds end with its page as a garbage-collected wrapper's would. */
+static struct webgl_object *made[256];
+static unsigned made_count;
+
 /* A position and the colour of the vertex or instance. */
 static const char *const tint_vertex =
 	"attribute vec2 position;\n"
@@ -95,6 +99,7 @@ static const char *const integer_fragment =
 static const float triangle[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
 
 static void check(int passed, const char *name);
+static struct webgl_object *keep(struct webgl_object *object);
 static int page_open(struct gpu_share *share, unsigned version, int stencil, struct page *page);
 static void page_close(struct page *page);
 static struct webgl_object *shader_make(struct webgl_context *context, GLenum type, const char *source);
@@ -285,6 +290,23 @@ check(
 	printf("FAIL: %s\n", name);
 }
 
+/* Holds an object until its page closes. */
+static struct webgl_object *
+keep(
+	struct webgl_object *object)
+{
+	/* The list has room for every object of one page. */
+	if (made_count == sizeof(made) / sizeof(made[0])) {
+		check(0, "room for the objects of a page");
+		return object;
+	}
+	made[made_count] = object;
+	made_count++;
+
+	/* Succeeded: the object, kept. */
+	return object;
+}
+
 /* A session and a context of the version, begun.  0 or an errno value. */
 static int
 page_open(
@@ -328,6 +350,12 @@ static void
 page_close(
 	struct page *page)
 {
+	unsigned index;
+
+	/* The objects first, then the context they are of. */
+	for (index = 0U; index < made_count; index++)
+		webgl_object_drop(made[index]);
+	made_count = 0U;
 	webgl_context_destroy(page->context);
 	webgl_session_close(page->session);
 }
@@ -341,7 +369,7 @@ shader_make(
 {
 	struct webgl_object *shader;
 
-	shader = webgl_create_shader(context, type);
+	shader = keep(webgl_create_shader(context, type));
 	webgl_shader_source(context, shader, source, strlen(source));
 	webgl_compile_shader(context, shader);
 
@@ -366,7 +394,7 @@ program_make(
 	/* The shaders and the program. */
 	vertex = shader_make(context, GL_VERTEX_SHADER, vertex_source);
 	fragment = shader_make(context, GL_FRAGMENT_SHADER, fragment_source);
-	program = webgl_create_program(context);
+	program = keep(webgl_create_program(context));
 	webgl_attach_shader(context, program, vertex);
 	webgl_attach_shader(context, program, fragment);
 
@@ -412,7 +440,7 @@ array_make(
 	struct webgl_object *buffer;
 
 	/* The buffer of the bytes (zeros when there are none given). */
-	buffer = webgl_create_buffer(context);
+	buffer = keep(webgl_create_buffer(context));
 	webgl_bind_buffer(context, GL_ARRAY_BUFFER, buffer);
 	if (data == NULL)
 		webgl_buffer_data_size(context, GL_ARRAY_BUFFER, (int64_t)bytes, GL_STATIC_DRAW);
@@ -436,7 +464,7 @@ elements_make(
 {
 	struct webgl_object *buffer;
 
-	buffer = webgl_create_buffer(context);
+	buffer = keep(webgl_create_buffer(context));
 	webgl_bind_buffer(context, GL_ELEMENT_ARRAY_BUFFER, buffer);
 	webgl_buffer_data(context, GL_ELEMENT_ARRAY_BUFFER, data, bytes, GL_STATIC_DRAW);
 
@@ -1127,7 +1155,6 @@ test_replace(
 	static const char *const places[] = { "position", "shift", NULL };
 	struct webgl_object *positions;
 	struct webgl_object *elements;
-	struct webgl_object *others;
 	struct webgl_object *program;
 	struct webgl_object *matrix;
 	struct page page;
@@ -1171,12 +1198,11 @@ test_replace(
 	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
 	check(refused(&page, GL_INVALID_OPERATION), "the element buffer deleted");
 	elements = elements_make(page.context, shorts, sizeof(shorts));
-	others = elements_make(page.context, past, sizeof(past));
+	(void)elements_make(page.context, past, sizeof(past));
 	begin(&page);
 	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
 	check(refused(&page, GL_INVALID_OPERATION), "another element buffer bound");
 	webgl_bind_buffer(page.context, GL_ELEMENT_ARRAY_BUFFER, elements);
-	webgl_object_drop(others);
 	begin(&page);
 	webgl_draw_elements(page.context, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
 	check(drew_green(&page), "the element buffer back");
