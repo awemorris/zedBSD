@@ -1569,7 +1569,9 @@ drv_gpu_spirv_lower_split(
 						pointer,
 						variable,
 						second,
-						components);
+						components,
+						opcode,
+						offset);
 	if (error != 0)
 		return error;
 
