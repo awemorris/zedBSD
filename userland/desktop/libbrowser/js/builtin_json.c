@@ -92,6 +92,9 @@ struct json_property_roots {
 
 static int json_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int json_stringify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int json_raw(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int json_is_raw(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int json_raw_inner(struct json_parser *parser, const vm_value *args, unsigned count, vm_value *result);
 static int json_fail(struct json_parser *parser, const char *message);
 static int json_fail_token(struct json_parser *parser);
 static int json_append_units(const struct vm_text *text, uint32_t first, uint32_t end, struct wb_units *out);
@@ -118,6 +121,7 @@ static int json_space(struct json_writer *writer, vm_value space);
 
 static void json_trace_values(struct vm_heap *heap, void *context);
 static int json_property_inner(struct json_property_roots *roots, int *written);
+static int json_raw_write(struct json_writer *writer, vm_value raw);
 static int json_property_list_inner(struct json_property_roots *roots);
 
 static int json_parse_inner(struct json_parser *parser, const vm_value *args, unsigned count, vm_value *result);
@@ -159,6 +163,16 @@ js_builtin_install_json(
 
 	/* Adds serialization to the same published JSON object. */
 	error = js_builtin_method(realm, vm_object_of(json), "stringify", 3, json_stringify);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* A text that stringify writes as it stands, and the test for one. */
+	error = js_builtin_method(realm, vm_object_of(json), "rawJSON", 1, json_raw);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Tells an object that rawJSON made from any other value. */
+	error = js_builtin_method(realm, vm_object_of(json), "isRawJSON", 1, json_is_raw);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
@@ -336,6 +350,191 @@ json_parse_inner(
 
 	/* Succeeded: the final revived root is available. */
 	return vm_pin_return(parser->realm->heap, mark, 0);
+}
+
+/* Appends the rawJSON property of an object that rawJSON made to the output. */
+static int
+json_raw_write(
+	struct json_writer *writer,
+	vm_value raw)
+{
+	struct vm_property property;
+	vm_value key;
+	size_t mark;
+	int found;
+	int status;
+
+	/* Keeps the object in a slot while its key is made. */
+	mark = vm_pin_enter(writer->realm->heap);
+	vm_pin_argument(writer->realm->heap, &raw);
+	key = vm_key_from_ascii(writer->realm->heap, "rawJSON");
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(writer->realm->heap, mark, ENOMEM);
+
+	/* The object is frozen, so its own property is the text that was checked. */
+	found = vm_object_get_own_ordinary(vm_object_of(raw), key, &property);
+	if (!found)
+		return vm_pin_return(writer->realm->heap, mark, EINVAL);
+	status = vm_string_append_units((struct vm_string *)vm_value_as_cell(*property.value), &writer->out);
+	if (status != 0)
+		return vm_pin_return(writer->realm->heap, mark, status);
+
+	/* Succeeded: the text is in the output. */
+	return vm_pin_return(writer->realm->heap, mark, 0);
+}
+
+/*
+ * JSON.rawJSON(text): an object that JSON.stringify writes as the text
+ * itself.
+ */
+static int
+json_raw(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct json_parser parser;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The parser's state is pinned before the argument becomes a string. */
+	memset(&parser, 0, sizeof(parser));
+	vm_pin_local(realm->heap, &parser.root_value);
+	vm_pin_local(realm->heap, &parser.text);
+	parser.realm = realm;
+
+	/* Checks the text and makes the object. */
+	status = json_raw_inner(&parser, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object holds the checked text. */
+	return 0;
+}
+
+/* Reads the text of rawJSON and makes its frozen object. */
+static int
+json_raw_inner(
+	struct json_parser *parser,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_realm *realm;
+	const struct vm_text *text;
+	struct vm_string *string;
+	struct vm_object *object;
+	vm_value argument;
+	vm_value made;
+	vm_value key;
+	uint32_t length;
+	uint16_t first;
+	uint16_t last;
+	size_t mark;
+	int done;
+	int status;
+
+	/* The text as a string, kept in its pinned slot. */
+	realm = parser->realm;
+	argument = js_argument(args, count, 0);
+	status = vm_to_string(realm, argument, &string);
+	if (status != 0)
+		return status;
+	parser->text = vm_value_cell(string);
+
+	/* Neither end may be white space, and an empty text is no value. */
+	text = vm_text_of(parser->text);
+	length = (uint32_t)vm_text_length(text);
+	first = json_peek(parser);
+	if (first == 0x09U ||
+	    first == 0x0AU ||
+	    first == 0x0DU ||
+	    first == 0x20U) {
+		status = json_fail_token(parser);
+		return status;
+	}
+	last = 0;
+	if (length != 0U)
+		last = vm_text_at(text, length - 1U);
+	if (length == 0U ||
+	    last == 0x09U ||
+	    last == 0x0AU ||
+	    last == 0x0DU ||
+	    last == 0x20U) {
+		status = vm_throw_error(realm, VM_ERROR_SYNTAX, "Invalid value for JSON.rawJSON");
+		return status;
+	}
+
+	/* Only a primitive's text is allowed. */
+	if (first == '{' || first == '[') {
+		status = json_fail_token(parser);
+		return status;
+	}
+
+	/* One value and nothing after it. */
+	status = json_value(parser, &parser->root_value);
+	if (status != 0)
+		return status;
+	if (parser->position < vm_text_length(vm_text_of(parser->text))) {
+		status = json_fail(parser, "Unexpected non-whitespace character after JSON");
+		return status;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	vm_pin_local(realm->heap, &key);
+
+	/* An object with no prototype and one property, rawJSON, holding the text. */
+	object = vm_object_create(realm->heap, NULL);
+	if (object == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	made = vm_value_cell(object);
+	key = vm_key_from_ascii(realm->heap, "rawJSON");
+	if (key == VM_VALUE_EMPTY)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	status = vm_object_define(realm->heap, vm_object_of(made), key, parser->text, VM_PROPERTY_ENUMERABLE);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The mark that stringify reads, and the object frozen. */
+	vm_object_now(vm_object_of(made))->kind = VM_KIND_RAW_JSON;
+	status = vm_object_prevent_extensions(vm_object_of(made), &done);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the object is complete. */
+	*result = made;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* JSON.isRawJSON(value). */
+static int
+json_is_raw(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+	int is_object;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* An object that rawJSON made carries its kind. */
+	value = js_argument(args, count, 0);
+	*result = VM_VALUE_FALSE;
+	is_object = vm_value_is_object(value);
+	if (is_object && vm_object_of(value)->kind == VM_KIND_RAW_JSON)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is a boolean. */
+	return 0;
 }
 
 /* JSON.stringify(value, replacer, space). */
@@ -1656,6 +1855,18 @@ json_property_inner(
 		status = vm_call(realm, writer->replacer, roots->holder, call_args, 2, &roots->value);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* The text of a rawJSON object is written as it stands. */
+	is_object = vm_value_is_object(roots->value);
+	if (is_object && vm_object_of(roots->value)->kind == VM_KIND_RAW_JSON) {
+		status = json_raw_write(writer, roots->value);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+
+		/* Succeeded: the value has its complete JSON text. */
+		*written = 1;
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
 	/* A wrapper stands for its primitive. */
