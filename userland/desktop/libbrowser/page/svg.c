@@ -262,6 +262,8 @@ struct svg_style {
 	enum svg_baseline align;
 	/* visibility is hidden (or collapse): its own paints are not drawn, though its children's may be. */
 	int invisible;
+	/* pointer-events is none: a hit test passes through its own paints. */
+	int untouched;
 	/* The id of the paint server (a gradient) the fill and the stroke name with a url(); empty for a plain paint. */
 	char fill_ref[SVG_REF_MAX];
 	char stroke_ref[SVG_REF_MAX];
@@ -1477,6 +1479,7 @@ svg_style_start(
 	style->baseline = SVG_BASELINE_AUTO;
 	style->align = SVG_BASELINE_AUTO;
 	style->invisible = 0;
+	style->untouched = 0;
 	style->fill_ref[0] = '\0';
 	style->stroke_ref[0] = '\0';
 	style->marker_start[0] = '\0';
@@ -2550,7 +2553,7 @@ svg_draw_image(
 		covered = 0;
 		if (error == 0)
 			covered = svg_shape_covers(&shape, canvas->run->hit_x, canvas->run->hit_y, SVG_NONZERO);
-		if (covered)
+		if (covered && !style->untouched)
 			canvas->run->hit = canvas->run->use_count > 0 ? canvas->run->uses[0] : element;
 		free(shape.points);
 		return error;
@@ -2736,6 +2739,10 @@ svg_paint_shape(
 
 	/* A hidden element paints nothing, and so is not hit. */
 	if (style->invisible)
+		return 0;
+
+	/* What opts out of the pointer is not hit either (it still gives a clip path its shape, and has a place). */
+	if (style->untouched && canvas->run->hit_mode && canvas->run->find == NULL && canvas->run->clip_count <= canvas->run->mask_count)
 		return 0;
 
 	/* A hit test finds a paint that is not none however faint it is drawn: the opacities do not count. */
@@ -9233,6 +9240,7 @@ svg_css_apply(
 		style->font_weight = computed->font_weight;
 	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
 	style->invisible = computed->visibility != 0;
+	style->untouched = computed->pointer_events != 0;
 	/* The lengths of its shape: svg_geometry holds the first seven in order, and the width and height follow them. */
 	memcpy(style->geometry, computed->svg_geometry, sizeof(computed->svg_geometry));
 	style->geometry[SVG_GEOMETRY_WIDTH] = computed->width;

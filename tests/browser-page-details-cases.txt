@@ -60,3 +60,7 @@ o.observe(document, {subtree: true, childList: true}); document.title = 'b'; t(d
 = TITLE 1 1
 = TITLE 0 1
 = TITLE 1 0
+@@ svg-pointer-none
+<svg width=300 height=100 style="display:block"><rect id=b width=300 height=50 /><rect width=50 height=50 pointer-events=none /><g style="pointer-events:none"><circle cx=80 cy=20 r=10 /><rect id=u x=100 width=20 height=20 pointer-events=auto /></g><text x=150 y=20 style="pointer-events:none">abc</text><text id=w x=200 y=20>abc</text><g clip-path="url(#c)"><rect id=z y=60 width=50 height=20 /></g><clipPath id=c pointer-events=none><rect y=60 width=50 height=20 /></clipPath></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(80, 20), h(110, 10), h(160, 15), h(210, 15), h(10, 70))</script>
+= b b u b w z
