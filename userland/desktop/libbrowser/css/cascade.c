@@ -2124,6 +2124,7 @@ static float cascade_font_size(struct css_engine *engine, const struct css_value
 static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
 static float cascade_font_size_limit(float size, float zoom);
 static void cascade_math_depth(struct css_style *style, const struct css_style *parent, const struct css_value *value);
+static float cascade_math_scale(struct css_engine *engine, const struct css_style *parent, int depth);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static struct css_length *cascade_text_target_length(struct css_style *style, int group);
 static float cascade_relative_weight(float parent, int bolder);
@@ -8913,6 +8914,7 @@ cascade_compute(
 		style->ruby_overhang = parent->ruby_overhang;
 		style->math_style = parent->math_style;
 		style->math_depth = parent->math_depth;
+		style->math_shift = parent->math_shift;
 		style->text_emphasis_mark = parent->text_emphasis_mark;
 		style->text_emphasis_open = parent->text_emphasis_open;
 		style->text_emphasis_text = parent->text_emphasis_text;
@@ -27096,6 +27098,7 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_OVERHANG ||
 		    property == CSS_PROP_MATH_STYLE ||
 		    property == CSS_PROP_MATH_DEPTH ||
+		    property == CSS_PROP_MATH_SHIFT ||
 		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
 		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
 		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
@@ -27523,9 +27526,9 @@ cascade_apply(
 		else
 			style->font_size = cascade_root_font_size(engine, value);
 
-		/* font-size: math also scales the parent's size down by each step the math-depth went up (MathML Core's 0.71). */
+		/* font-size: math also scales the parent's size by the change of math-depth. */
 		if (parent != NULL && value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_MATH)
-			style->font_size *= powf(0.71f, (float)(style->math_depth - parent->math_depth));
+			style->font_size *= cascade_math_scale(engine, parent, style->math_depth);
 		style->font_size = cascade_font_size_limit(style->font_size, style->zoom_eff);
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
@@ -27975,6 +27978,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_MATH_DEPTH:
 		cascade_math_depth(style, parent, value);
+		break;
+	case CSS_PROP_MATH_SHIFT:
+		style->math_shift = value->keyword;
 		break;
 	case CSS_PROP_TEXT_EMPHASIS_STYLE:
 		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
@@ -29433,6 +29439,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_MATH_DEPTH:
 		style->math_depth = parent->math_depth;
+		break;
+	case CSS_PROP_MATH_SHIFT:
+		style->math_shift = parent->math_shift;
 		break;
 	case CSS_PROP_TEXT_EMPHASIS_STYLE:
 		style->text_emphasis_mark = parent->text_emphasis_mark;
@@ -38691,6 +38700,75 @@ cascade_math_depth(
 }
 
 /*
+ * Gives the share of the parent's size a change of math-depth makes: 0.71 a
+ * step, but where the parent's font has a MATH table, its shares for the
+ * first and second steps below depth zero (MathML Core).  A step up divides.
+ */
+static float
+cascade_math_scale(
+	struct css_engine *engine,
+	const struct css_style *parent,
+	int depth)
+{
+	struct css_zero_font key;
+	float script;
+	float second;
+	float scale;
+	int from;
+	int to;
+	int turned;
+	int steps;
+
+	/* No change, no scaling. */
+	if (depth == parent->math_depth)
+		return 1.0f;
+
+	/* The shallower of the two and the deeper, and which way the change goes. */
+	from = parent->math_depth;
+	to = depth;
+	turned = 0;
+	if (from > to) {
+		from = depth;
+		to = parent->math_depth;
+		turned = 1;
+	}
+	steps = to - from;
+
+	/* The shares of the parent's font (its child's family does not matter), when it has a MATH table. */
+	script = -1.0f;
+	second = -1.0f;
+	if (engine->zero_lookup != NULL && engine->work.current != NULL) {
+		cascade_zero_key(parent, CSS_FONT_MEASURE_SCRIPT, parent->font_size, &key);
+		script = cascade_measure(engine, &key, -1.0f);
+		key.measure = CSS_FONT_MEASURE_SCRIPT_SCRIPT;
+		second = cascade_measure(engine, &key, -1.0f);
+	}
+
+	/* The table's shares take the steps from depth zero (or above it) to one and two, the rest are 0.71 each. */
+	scale = 1.0f;
+	if (script > 0.0f && second > 0.0f) {
+		if (from <= 0 && to >= 2) {
+			scale = second;
+			steps -= 2;
+		} else if (from == 1) {
+			scale = second / script;
+			steps--;
+		} else if (from <= 0 && to == 1) {
+			scale = script;
+			steps--;
+		}
+	}
+	scale *= powf(0.71f, (float)steps);
+
+	/* A change up the depths divides. */
+	if (turned)
+		return 1.0f / scale;
+
+	/* Succeeded: the share. */
+	return scale;
+}
+
+/*
  * Computes the root's font size: its rem and rlh are those of the initial font, not the root's own size (which they would
  * otherwise compound with each time the root is computed again).
  */
@@ -38958,7 +39036,7 @@ const char *
 css_family_generic(
 	const struct vm_string *family)
 {
-	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui" };
+	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math" };
 	size_t index;
 
 	for (index = 0; index < sizeof(generics) / sizeof(generics[0]); index++) {
@@ -38989,6 +39067,7 @@ css_family_face(
 		{ "system-ui", CSS_FAMILY_SANS_SERIF },
 		{ "cursive", CSS_FAMILY_SANS_SERIF },
 		{ "fantasy", CSS_FAMILY_SANS_SERIF },
+		{ "math", CSS_FAMILY_MATH },
 		{ "arial", CSS_FAMILY_SANS_SERIF },
 		{ "helvetica", CSS_FAMILY_SANS_SERIF },
 		{ "arimo", CSS_FAMILY_SANS_SERIF },

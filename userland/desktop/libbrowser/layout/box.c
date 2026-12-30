@@ -2733,6 +2733,8 @@ layout_measure_font(
 	if (font->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(text, monospace, font->size, font->weight, picked);
+	if (font->generic_family == CSS_FAMILY_MATH)
+		text_select_math(text, picked);
 
 	/* A language that chooses the forms of the kanji chooses them here too. */
 	if (font->language != CSS_LANGUAGE_DEFAULT)
@@ -2796,6 +2798,7 @@ layout_font_measure(
 	struct text_font picked;
 	struct text_metrics metrics;
 	struct text_glyph glyph;
+	struct text_math math;
 	float height;
 	int error;
 
@@ -2828,6 +2831,18 @@ layout_font_measure(
 	case CSS_FONT_MEASURE_ASPECT:
 		/* The ratio of the face that gives the font's measures. */
 		return text_face_aspect(text, picked.face, font->font_adjust_metric);
+	case CSS_FONT_MEASURE_SCRIPT:
+		/* The face's MATH table's share for scripts. */
+		error = text_font_math(text, &picked, &math);
+		if (error == 0)
+			return math.script;
+		break;
+	case CSS_FONT_MEASURE_SCRIPT_SCRIPT:
+		/* And the one for scripts of scripts. */
+		error = text_font_math(text, &picked, &math);
+		if (error == 0)
+			return math.script_script;
+		break;
 	case CSS_FONT_MEASURE_IDEOGRAPH:
 		/* The advance of the ideograph, from the face that has it. */
 		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
@@ -2986,6 +3001,8 @@ layout_font_of(
 	if (style->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
+	if (style->generic_family == CSS_FAMILY_MATH)
+		text_select_math(tree->text, font);
 	layout_font_language(style, font);
 	font->slant = style->font_italic;
 	layout_font_features(style, font);
@@ -9142,6 +9159,7 @@ box_anonymous_style(
 	style->ruby_overhang = parent->ruby_overhang;
 	style->math_style = parent->math_style;
 	style->math_depth = parent->math_depth;
+	style->math_shift = parent->math_shift;
 	style->text_emphasis_mark = parent->text_emphasis_mark;
 	style->text_emphasis_open = parent->text_emphasis_open;
 	style->text_emphasis_text = parent->text_emphasis_text;
