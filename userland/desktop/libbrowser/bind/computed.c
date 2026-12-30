@@ -499,6 +499,7 @@ static int computed_calc_terms(const struct css_calc_kept *calc, int first_index
 static void computed_calc_gather(const struct css_calc_kept *calc, int index, double *percent, double *px, int *functions);
 static int computed_calc_nested(const struct css_calc_kept *calc, int index, int *first, int alone, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
+static int computed_list_type(const struct css_style *style, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
 static int computed_write_quoted_unit(uint16_t unit, struct wb_units *out);
 static int computed_write_cross_fade(const struct vm_string *url, struct wb_units *out);
@@ -5860,7 +5861,7 @@ computed_write_keyword(
 
 		break;
 	case COMPUTED_LIST_STYLE_TYPE:
-		error = computed_name(computed_list_styles, 7, style->list_style, out);
+		error = computed_list_type(style, out);
 		break;
 	case COMPUTED_LIST_STYLE_IMAGE:
 		/* An image-set(), a gradient, the URL in quotes, or none. */
@@ -8460,6 +8461,24 @@ computed_gradient_stop(
 	}
 	error = computed_pixels(stop->position, out);
 	return error;
+}
+
+/* Writes a list-style-type: a string in quotes, the name of a counter style that numbers the items, or a keyword. */
+static int
+computed_list_type(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	/* The string. */
+	if (style->list_style == CSS_LIST_STRING)
+		return computed_write_url_quoted(style->list_style_text, out);
+
+	/* A keyword of its own. */
+	if (style->list_style < CSS_LIST_NUMBERED)
+		return computed_name(computed_list_styles, 7, style->list_style, out);
+
+	/* The name of the counter style. */
+	return computed_ascii(css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].name, out);
 }
 
 /* Writes a string in double quotes with CSSOM escaping for quotes, backslashes, and control characters. */

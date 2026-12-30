@@ -2058,6 +2058,7 @@ static int values_display_words(const struct css_token *tokens, size_t count, st
 static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
 static int values_flex_basis(const struct css_token *token, struct css_value *value);
+static int values_list_type(struct css_parse *parse, const struct css_token *token, struct css_value *value);
 static int values_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_families(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static size_t values_components(const struct css_token *tokens, size_t count, size_t *starts, size_t *lengths, size_t max);
@@ -11938,6 +11939,10 @@ values_single(
 		table = values_decoration_skip_inks;
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
+		/* A string, or a counter style that numbers the items; the other keywords are in the table. */
+		error = values_list_type(parse, &tokens[0], value);
+		if (error != EINVAL)
+			return error;
 		table = values_list_style;
 		break;
 	case CSS_PROP_LIST_STYLE_POSITION:
@@ -12796,6 +12801,41 @@ values_cursor_image(
 	}
 	images->count++;
 	return 0;
+}
+
+/* Reads a list-style-type that is a string, or a counter style that numbers the items (EINVAL for any other word). */
+static int
+values_list_type(
+	struct css_parse *parse,
+	const struct css_token *token,
+	struct css_value *value)
+{
+	size_t index;
+	int style;
+	int same;
+
+	/* A string is the marker itself. */
+	value->kind = CSS_VALUE_KEYWORD;
+	if (token->type == CSS_TOKEN_STRING) {
+		value->keyword = CSS_LIST_STRING;
+		value->ident = css_atom_from_units(parse->heap, token->text, token->length);
+		return value->ident == NULL ? ENOMEM : 0;
+	}
+
+	/* The counter styles but for decimal, the bullets and none, which are list styles of their own. */
+	for (index = 0; css_counter_style_names[index].name != NULL; index++) {
+		style = css_counter_style_names[index].style;
+		if (style == CSS_COUNTER_STYLE_DECIMAL || (style >= CSS_COUNTER_STYLE_DISC && style <= CSS_COUNTER_STYLE_NONE))
+			continue;
+		same = css_ident_equal(token, css_counter_style_names[index].name);
+		if (same) {
+			value->keyword = CSS_LIST_NUMBERED + (int)index;
+			return 0;
+		}
+	}
+
+	/* Not one of them. */
+	return EINVAL;
 }
 
 /*
@@ -19905,12 +19945,8 @@ values_pair(
 }
 
 /* The counter styles content knows by name (the ones that need no @counter-style rule). */
-struct values_counter_style_name {
-	const char *name;
-	int style;
-};
 
-static const struct values_counter_style_name values_counter_styles[] = {
+const struct css_counter_style_name css_counter_style_names[] = {
 	{"decimal", CSS_COUNTER_STYLE_DECIMAL},
 	{"decimal-leading-zero", CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO},
 	{"lower-roman", CSS_COUNTER_STYLE_LOWER_ROMAN},
@@ -19925,7 +19961,16 @@ static const struct values_counter_style_name values_counter_styles[] = {
 	{"square", CSS_COUNTER_STYLE_SQUARE},
 	{"disclosure-open", CSS_COUNTER_STYLE_DISCLOSURE_OPEN},
 	{"disclosure-closed", CSS_COUNTER_STYLE_DISCLOSURE_CLOSED},
-	{"none", CSS_COUNTER_STYLE_NONE}
+	{"none", CSS_COUNTER_STYLE_NONE},
+	{"cjk-decimal", CSS_COUNTER_STYLE_CJK_DECIMAL},
+	{"cjk-ideographic", CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC},
+	{"trad-chinese-informal", CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC},
+	{"japanese-informal", CSS_COUNTER_STYLE_JAPANESE_INFORMAL},
+	{"hiragana", CSS_COUNTER_STYLE_HIRAGANA},
+	{"hiragana-iroha", CSS_COUNTER_STYLE_HIRAGANA_IROHA},
+	{"katakana", CSS_COUNTER_STYLE_KATAKANA},
+	{"katakana-iroha", CSS_COUNTER_STYLE_KATAKANA_IROHA},
+	{NULL, 0}
 };
 
 /*
@@ -20138,17 +20183,17 @@ values_content_counter(
 		index = values_skip_space(tokens, end, index + 1U);
 		if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
 			return EINVAL;
-		for (entry = 0; entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0]); entry++) {
-			if (css_ident_equal(&tokens[index], values_counter_styles[entry].name)) {
-				item->counter_style = values_counter_styles[entry].style;
+		for (entry = 0; css_counter_style_names[entry].name != NULL; entry++) {
+			if (css_ident_equal(&tokens[index], css_counter_style_names[entry].name)) {
+				item->counter_style = css_counter_style_names[entry].style;
 				break;
 			}
 		}
 
 		/* decimal is the style left out; a style known is kept by its own name, another as written (it is drawn as decimal). */
-		if (entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0])) {
+		if (css_counter_style_names[entry].name != NULL) {
 			if (entry != 0)
-				item->style_name = css_atom_from_ascii(parse->heap, values_counter_styles[entry].name);
+				item->style_name = css_atom_from_ascii(parse->heap, css_counter_style_names[entry].name);
 		} else {
 			item->style_name = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
 		}

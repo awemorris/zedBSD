@@ -1432,7 +1432,7 @@ static const struct cascade_hint_keyword cascade_ul_type[] = {
 	{ NULL, NULL }
 };
 
-/* An <ol>'s legacy type attribute (only decimal is supported here). */
+/* An <ol>'s legacy type attribute (cascade_hint_list_letter has the letters). */
 static const struct cascade_hint_keyword cascade_ol_type[] = {
 	{ "1", "list-style-type:decimal;" },
 	{ NULL, NULL }
@@ -1550,6 +1550,7 @@ static void cascade_hints_take(struct css_engine *engine);
 static const struct vm_string *cascade_html_attribute(const struct dom_element *element, const char *name);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
+static int cascade_hint_list_letter(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
 static int cascade_name_atoms(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
 static void cascade_filter_sync(struct css_engine *engine, struct dom_element *element);
@@ -8413,6 +8414,7 @@ cascade_compute(
 		style->visibility = parent->visibility;
 		style->visibility_collapse = parent->visibility_collapse;
 		style->list_style = parent->list_style;
+		style->list_style_text = parent->list_style_text;
 		style->list_style_inside = parent->list_style_inside;
 		style->list_style_image = parent->list_style_image;
 		style->list_style_gradient = parent->list_style_gradient;
@@ -11614,9 +11616,9 @@ cascade_presentational(
 		if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_UL))
 			error = cascade_hint_keywords(&units, value, cascade_ul_type);
 		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OL))
-			error = cascade_hint_keywords(&units, value, cascade_ol_type);
+			error = cascade_hint_list_letter(&units, value, cascade_ol_type);
 		else if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI))
-			error = cascade_hint_keywords(&units, value, cascade_li_type);
+			error = cascade_hint_list_letter(&units, value, cascade_li_type);
 	}
 
 	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor, stop and overflow attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
@@ -13650,6 +13652,31 @@ cascade_hint_keywords(
 
 	/* An unknown value contributes no declaration. */
 	return 0;
+}
+
+/* Maps the type of an <ol> or an <li>: the letters by their case, and the other keywords. */
+static int
+cascade_hint_list_letter(
+	struct wb_units *units,
+	const struct vm_string *value,
+	const struct cascade_hint_keyword *keywords)
+{
+	uint16_t letter;
+
+	/* One letter names the alphabet or the Roman numerals, in its case. */
+	letter = value->length == 1U ? vm_string_at(value, 0) : 0U;
+	switch (letter) {
+	case 'a':
+		return cascade_hint_ascii(units, "list-style-type:lower-alpha;");
+	case 'A':
+		return cascade_hint_ascii(units, "list-style-type:upper-alpha;");
+	case 'i':
+		return cascade_hint_ascii(units, "list-style-type:lower-roman;");
+	case 'I':
+		return cascade_hint_ascii(units, "list-style-type:upper-roman;");
+	default:
+		return cascade_hint_keywords(units, value, keywords);
+	}
 }
 
 /*
@@ -26464,6 +26491,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
 		style->list_style = value->keyword;
+		style->list_style_text = value->ident;
 		break;
 	case CSS_PROP_LIST_STYLE_POSITION:
 		style->list_style_inside = value->keyword;
@@ -27859,6 +27887,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
 		style->list_style = parent->list_style;
+		style->list_style_text = parent->list_style_text;
 		break;
 	case CSS_PROP_LIST_STYLE_POSITION:
 		style->list_style_inside = parent->list_style_inside;

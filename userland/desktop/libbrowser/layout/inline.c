@@ -5026,7 +5026,8 @@ inline_finish_pieces(
 			free(reach);
 			return error;
 		}
-		marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
+		if (!box->marker_tight)
+			marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
 
 		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
 		fragment->x = -inline_pen_add(fragment->width, marker_gap);
