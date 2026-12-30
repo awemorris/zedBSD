@@ -15,6 +15,7 @@
  */
 
 #include "userland/desktop/libonline/control.h"
+#include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/mediastorage/json.h"
 
@@ -42,7 +43,13 @@
 
 #define ACCOUNT_LINE	ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n"
 
+#define GOOGLE_LINE	ID_A "\t3\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n"
+
 #define MOVED		"Files Moved from OneDrive"
+
+/* The refusal of the new content, and of any change, of the service's first file. */
+#define RULE_KEEP_F1	"{\"method\":\"POST\",\"path\":\"/items/F1/\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}"
+#define RULE_FIX(id)	"{\"method\":\"(PATCH|DELETE)\",\"path\":\"/items/" id "$\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}"
 
 #define RULE_DENY(path)	"{\"method\":\"POST\",\"path\":\"" path "\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}"
 
@@ -60,6 +67,13 @@ struct save {
 	int delay;			/* ms before it */
 	const char *name;
 	const char *text;
+};
+
+/* A row moved from another thread, through a watch of its own. */
+struct press {
+	struct stage stage;
+	const char *key;
+	int error;
 };
 
 static int wanted(const char *only, const char *name);
@@ -98,6 +112,21 @@ static void test_killed(void);
 static void test_drop(void);
 static void test_folder(void);
 static void test_rename(void);
+static void test_download(void);
+static void test_unreadable(void);
+static void test_nothing(void);
+static void test_google(void);
+static void test_changing(void);
+static void test_sending(void);
+static void test_name_there(void);
+static void test_full_killed(void);
+static void test_drop_killed(void);
+static void test_service_file(void);
+static void test_words(void);
+static void *save_each(void *argument);
+static void *press_move(void *argument);
+static int cut_copy(const char *path, char *name, size_t room);
+static void break_change(const struct stage *stage, uint64_t seq);
 
 /*
  * Runs every scenario, or one when CLOUD_RUN_ONLY names it; with --daemon it
@@ -153,6 +182,28 @@ main(
 		test_folder();
 	if (wanted(only, "rename"))
 		test_rename();
+	if (wanted(only, "download"))
+		test_download();
+	if (wanted(only, "unreadable"))
+		test_unreadable();
+	if (wanted(only, "nothing"))
+		test_nothing();
+	if (wanted(only, "google"))
+		test_google();
+	if (wanted(only, "changing"))
+		test_changing();
+	if (wanted(only, "sending"))
+		test_sending();
+	if (wanted(only, "name-there"))
+		test_name_there();
+	if (wanted(only, "full-killed"))
+		test_full_killed();
+	if (wanted(only, "drop-killed"))
+		test_drop_killed();
+	if (wanted(only, "service-file"))
+		test_service_file();
+	if (wanted(only, "words"))
+		test_words();
 
 	if (failures != 0) {
 		printf("cloud-local-test: FAIL (%d)\n", failures);
@@ -1141,4 +1192,565 @@ test_rename(void)
 	expect_cat(&stage.child, stage.place.mount, "zq-again.txt", "refused");
 	key_of(&stage, "failed", "zq-again.txt", key, sizeof(key));
 	finish(&stage);
+}
+
+/* A download that failed: nothing of ours to move or give up. */
+static void
+test_download(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	char path[600];
+	char request[700];
+	char key[64];
+
+	printf("== test_download\n");
+	begin(&stage);
+	plan("{\"method\":\"GET\",\"path\":\"^/dl/F2$\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}");
+	(void)snprintf(path, sizeof(path), "%s/zq-b.txt", stage.place.mount);
+	(void)snprintf(request, sizeof(request), "{\"path\":\"%s\"}", path);
+	CHECK(control(stage.watch, OP_DOWNLOAD, request, NULL) == 0);
+	answer = wait_files(&stage, "failed", 1);
+	row = row_named(answer, "zq-b.txt");
+	CHECK(row != NULL && !can(row, "rename") && !can(row, "move") && !can(row, "discard"));
+	(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
+	mj_free(answer);
+	CHECK(key[0] == 'f');
+	CHECK(act(&stage, OP_MOVE, key, NULL, NULL) == EINVAL);
+	CHECK(act(&stage, OP_DROP, key, NULL, NULL) == EINVAL);
+	moved_path(&stage, "", path, sizeof(path));
+	CHECK(entries(path) == 0);
+	finish(&stage);
+}
+
+/*
+ * A change whose record cannot be read any more is only given up; its bytes are
+ * a row of their own, which moves.  The others are as they were.
+ */
+static void
+test_unreadable(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	char path[600];
+	char key[64];
+	char bytes[64];
+	char name[96];
+	int differs;
+	int at;
+
+	printf("== test_unreadable\n");
+	begin(&stage);
+	plan(RULE_DENY("zq-u"));
+	write_file(&stage, "zq-u1.txt", "cannot be read");
+	write_file(&stage, "zq-u2.txt", "can be read");
+	mj_free(wait_files(&stage, "failed", 2));
+	key_of(&stage, "failed", "zq-u1.txt", key, sizeof(key));
+	CHECK(key[0] == 'q');
+	ol_watch_close(stage.watch);
+	stop_daemon(&stage.child);
+	break_change(&stage, strtoull(key + 2, NULL, 10));
+	start_daemon(&stage.child, &stage.place, NULL);
+	stage.watch = open_watch(&stage.place);
+	wait_mounted(&stage.child, stage.place.mount);
+
+	/* The record has no name and nothing to move, its bytes have no name. */
+	answer = wait_files(&stage, "failed", 3);
+	key[0] = '\0';
+	bytes[0] = '\0';
+	for (at = 0; at < 3; at++) {
+		row = row_at(answer, at);
+		differs = strcmp(text_of(row, "word"), "unreadable");
+		if (differs == 0) {
+			CHECK(strcmp(text_of(row, "name"), "") == 0);
+			CHECK(!can(row, "move") && can(row, "discard") && !can(row, "rename"));
+			(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
+		}
+		differs = strcmp(text_of(row, "word"), "damaged");
+		if (differs == 0) {
+			CHECK(can(row, "move") && can(row, "discard") && !can(row, "rename"));
+			(void)snprintf(bytes, sizeof(bytes), "%s", text_of(row, "key"));
+		}
+	}
+	mj_free(answer);
+	CHECK(move_row(&stage, key) == EINVAL);
+	CHECK(drop_row(&stage, key) == 0);
+	mj_free(wait_files(&stage, "failed", 2));
+	CHECK(move_row(&stage, bytes) == 0);
+	mj_free(wait_files(&stage, "failed", 1));
+	(void)snprintf(name, sizeof(name), "Unnamed File %s", bytes[0] != '\0' ? bytes + 2 : "");
+	moved_path(&stage, name, path, sizeof(path));
+	CHECK(holds(path, "cannot be read"));
+	key_of(&stage, "failed", "zq-u2.txt", key, sizeof(key));
+	CHECK(move_row(&stage, key) == 0);
+	moved_path(&stage, "zq-u2.txt", path, sizeof(path));
+	CHECK(holds(path, "can be read"));
+	finish(&stage);
+}
+
+/* A new name and a deletion the service refuses: no bytes to move, and given up they show what the service has. */
+static void
+test_nothing(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	char path[600];
+	char renamed[64];
+	char deleted[64];
+	int at;
+
+	printf("== test_nothing\n");
+	begin(&stage);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	plan(RULE_FIX("F1") "," RULE_FIX("F2"));
+	CHECK(command(&stage.child, NULL, 0U, "rename\t%s\tzq-a.txt\tzq-other.txt", stage.place.mount) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "rm\t%s\tzq-b.txt", stage.place.mount) == 0);
+	answer = wait_files(&stage, "failed", 2);
+	for (at = 0; at < 2; at++) {
+		row = row_at(answer, at);
+		CHECK(!can(row, "move") && can(row, "discard"));
+		if (strcmp(text_of(row, "name"), "zq-other.txt") == 0)
+			(void)snprintf(renamed, sizeof(renamed), "%s", text_of(row, "key"));
+		else
+			(void)snprintf(deleted, sizeof(deleted), "%s", text_of(row, "key"));
+	}
+	mj_free(answer);
+	CHECK(move_row(&stage, renamed) == EINVAL);
+	CHECK(move_row(&stage, deleted) == EINVAL);
+	moved_path(&stage, "", path, sizeof(path));
+	CHECK(entries(path) == 0);
+	mj_free(wait_files(&stage, "failed", 2));
+
+	/* Given up: the old name, and the file again. */
+	CHECK(drop_row(&stage, renamed) == 0);
+	CHECK(drop_row(&stage, deleted) == 0);
+	mj_free(wait_files(&stage, "failed", 0));
+	expect_cat(&stage.child, stage.place.mount, "zq-a.txt", "alpha");
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	CHECK(command(&stage.child, NULL, 0U, "cat\t%s\tzq-other.txt", stage.place.mount) == ENOENT);
+	finish(&stage);
+}
+
+/* The other service: its own folder, and the same moves and drops. */
+static void
+test_google(void)
+{
+	struct stage stage;
+	char path[600];
+	char key[64];
+
+	printf("== test_google\n");
+	seed_google();
+	make_place(&stage.place, "Google Drive", GOOGLE_LINE);
+	start(&stage);
+	expect_cat(&stage.child, stage.place.mount, "zq-a.txt", "alpha");
+	ctrl_post(google_ctrl, "/plan", "{\"rules\":[{\"method\":\"(POST|PUT|PATCH)\",\"path\":\"/upload/\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"insufficientFilePermissions\",\"error_shape\":\"google\"}}]}");
+	write_file(&stage, "zq-g1.txt", "to the home");
+	write_file(&stage, "zq-a.txt", "given up");
+	mj_free(wait_files(&stage, "failed", 2));
+	key_of(&stage, "failed", "zq-g1.txt", key, sizeof(key));
+	CHECK(move_row(&stage, key) == 0);
+	(void)snprintf(path, sizeof(path), "%s/Documents/Files Moved from Google Drive/zq-g1.txt", stage.place.home);
+	CHECK(holds(path, "to the home"));
+	key_of(&stage, "failed", "zq-a.txt", key, sizeof(key));
+	CHECK(drop_row(&stage, key) == 0);
+	mj_free(wait_files(&stage, "failed", 0));
+	expect_cat(&stage.child, stage.place.mount, "zq-a.txt", "alpha");
+	CHECK(command(&stage.child, NULL, 0U, "cat\t%s\tzq-g1.txt", stage.place.mount) == ENOENT);
+	finish(&stage);
+	ctrl_post(google_ctrl, "/plan", "{\"rules\":[]}");
+}
+
+/*
+ * The content changes under each of a move's tries: it gives up, nothing of it
+ * is left in the home and the row stays with the last save.
+ */
+static void
+test_changing(void)
+{
+	struct stage stage;
+	struct save save;
+	pthread_t thread;
+	int64_t started;
+	char path[600];
+	char key[64];
+
+	printf("== test_changing\n");
+	begin(&stage);
+	plan(RULE_DENY("zq-c"));
+	write_file(&stage, "zq-ch.txt", "save 0");
+	key_of(&stage, "failed", "zq-ch.txt", key, sizeof(key));
+	CHECK(command(&stage.child, NULL, 0U, "pause\t%s\tlocal_copied\t3", stage.place.mount) == 0);
+	save.stage = &stage;
+	save.delay = 0;
+	save.name = "zq-ch.txt";
+	save.text = NULL;
+	CHECK(pthread_create(&thread, NULL, save_each, &save) == 0);
+	started = mono_ms();
+	CHECK(act(&stage, OP_MOVE, key, NULL, NULL) == EBUSY);
+	CHECK(mono_ms() - started >= 5000);
+	CHECK(pthread_join(thread, NULL) == 0);
+	moved_path(&stage, "", path, sizeof(path));
+	CHECK(entries(path) == 0);
+	expect_cat(&stage.child, stage.place.mount, "zq-ch.txt", "save 3");
+
+	/* At rest it moves. */
+	key_of(&stage, "failed", "zq-ch.txt", key, sizeof(key));
+	CHECK(move_row(&stage, key) == 0);
+	moved_path(&stage, "zq-ch.txt", path, sizeof(path));
+	CHECK(holds(path, "save 3"));
+	finish(&stage);
+}
+
+/* A change that is being sent is not given up: refused, and the copy stays in the home. */
+static void
+test_sending(void)
+{
+	struct stage stage;
+	char path[600];
+	char key[64];
+
+	printf("== test_sending\n");
+	begin(&stage);
+	plan("{\"method\":\"PUT\",\"path\":\"^/upload\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\",\"delay_ms\":6000}},"
+	     "{\"method\":\"POST\",\"path\":\"zq-s\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\",\"delay_ms\":6000}}");
+	write_file(&stage, "zq-s.txt", "on its way");
+	key_of(&stage, "moving", "zq-s.txt", key, sizeof(key));
+	CHECK(key[0] == 'q');
+	sleep_ms(1500);
+	CHECK(act(&stage, OP_DROP, key, NULL, NULL) == EBUSY);
+	CHECK(act(&stage, OP_MOVE, key, NULL, NULL) == EBUSY);
+	expect_cat(&stage.child, stage.place.mount, "zq-s.txt", "on its way");
+	moved_path(&stage, "zq-s.txt", path, sizeof(path));
+	CHECK(holds(path, "on its way"));
+
+	/* Refused by the service, it moves: the copy there is the one. */
+	key_of(&stage, "failed", "zq-s.txt", key, sizeof(key));
+	CHECK(move_row(&stage, key) == 0);
+	CHECK(holds(path, "on its way"));
+	moved_path(&stage, "", path, sizeof(path));
+	CHECK(entries(path) == 1);
+	finish(&stage);
+}
+
+/* A file of the user's at the same name is left, and one row pressed twice at once is one copy. */
+static void
+test_name_there(void)
+{
+	struct stage stage;
+	struct press press;
+	pthread_t thread;
+	char path[600];
+	char key[64];
+	int error;
+
+	printf("== test_name_there\n");
+	begin(&stage);
+	plan(RULE_DENY("zq-t"));
+	write_file(&stage, "zq-t.txt", "the cloud's");
+	key_of(&stage, "failed", "zq-t.txt", key, sizeof(key));
+	(void)snprintf(path, sizeof(path), "%s/Documents", stage.place.home);
+	CHECK(mkdir(path, 0700) == 0);
+	moved_path(&stage, "", path, sizeof(path));
+	CHECK(mkdir(path, 0700) == 0);
+	moved_path(&stage, "zq-t.txt", path, sizeof(path));
+	write_text(path, "the user's");
+
+	/* Twice at once: one of the two moves it. */
+	CHECK(command(&stage.child, NULL, 0U, "pause\t%s\tlocal_copied", stage.place.mount) == 0);
+	press.stage = stage;
+	press.stage.watch = open_watch(&stage.place);
+	press.key = key;
+	press.error = -1;
+	CHECK(pthread_create(&thread, NULL, press_move, &press) == 0);
+	error = act(&stage, OP_MOVE, key, NULL, NULL);
+	CHECK(pthread_join(thread, NULL) == 0);
+	ol_watch_close(press.stage.watch);
+	CHECK((error == 0 && press.error == ENOENT) || (error == ENOENT && press.error == 0));
+	CHECK(holds(path, "the user's"));
+	moved_path(&stage, "zq-t (2).txt", path, sizeof(path));
+	CHECK(holds(path, "the cloud's"));
+	moved_path(&stage, "", path, sizeof(path));
+	CHECK(entries(path) == 2);
+	finish(&stage);
+}
+
+/* Killed with a full disk, when the home has a second name of the store's file: still one content, whole. */
+static void
+test_full_killed(void)
+{
+	static const char *const tags[] = { "local_placed", "local_discard", "local_discarded" };
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	char path[600];
+	char directory[600];
+	char payload[600];
+	char key[64];
+	size_t at;
+
+	printf("== test_full_killed\n");
+	for (at = 0; at < 3U; at++) {
+		printf("   %s\n", tags[at]);
+		begin(&stage);
+		plan(RULE_DENY("zq-l"));
+		write_file(&stage, "zq-l.txt", "linked");
+		key_of(&stage, "failed", "zq-l.txt", key, sizeof(key));
+		CHECK(command(&stage.child, NULL, 0U, "full\t%s\t1", stage.place.mount) == 0);
+		CHECK(command(&stage.child, NULL, 0U, "stop\t%s\t%s", stage.place.mount, tags[at]) == 0);
+		CHECK(act(&stage, OP_MOVE, key, NULL, NULL) != 0);
+		moved_path(&stage, "", directory, sizeof(directory));
+		CHECK(dir_holds(directory, "linked"));
+		restart(&stage);
+		CHECK(dir_holds(directory, "linked"));
+
+		/* Asked again when the row is still there; the store's names go with it. */
+		answer = files(&stage, "failed");
+		row = row_named(answer, "zq-l.txt");
+		if (row != NULL) {
+			(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
+			CHECK(move_row(&stage, key) == 0);
+		}
+		CHECK(row != NULL || at == 2U);
+		mj_free(answer);
+		mj_free(wait_files(&stage, "failed", 0));
+		moved_path(&stage, "zq-l.txt", path, sizeof(path));
+		account_path(&stage, "payload", payload, sizeof(payload));
+		CHECK(entries(payload) == 0);
+		CHECK(dir_holds(directory, "linked"));
+		CHECK(entries(directory) == 1);
+
+		/* The user's change of it stays the user's. */
+		write_text(path, "changed at home");
+		CHECK(command(&stage.child, NULL, 0U, "cat\t%s\tzq-l.txt", stage.place.mount) == ENOENT);
+		finish(&stage);
+	}
+}
+
+/* Killed in the middle of a drop: the row is there to be given up again, or is gone, and the service's file is as it was. */
+static void
+test_drop_killed(void)
+{
+	static const char *const tags[] = { "local_discard", "local_discarded" };
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	char path[600];
+	char key[64];
+	size_t at;
+
+	printf("== test_drop_killed\n");
+	for (at = 0; at < 2U; at++) {
+		printf("   %s\n", tags[at]);
+		begin(&stage);
+		plan(RULE_KEEP_F1);
+		write_file(&stage, "zq-a.txt", "given up");
+		key_of(&stage, "failed", "zq-a.txt", key, sizeof(key));
+		CHECK(command(&stage.child, NULL, 0U, "stop\t%s\t%s", stage.place.mount, tags[at]) == 0);
+		CHECK(act(&stage, OP_DROP, key, NULL, NULL) != 0);
+		restart(&stage);
+		answer = files(&stage, "failed");
+		row = row_named(answer, "zq-a.txt");
+		CHECK((row != NULL) == (at == 0U));
+		if (row != NULL) {
+			(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
+			expect_cat(&stage.child, stage.place.mount, "zq-a.txt", "given up");
+			CHECK(drop_row(&stage, key) == 0);
+		}
+		mj_free(answer);
+		mj_free(wait_files(&stage, "failed", 0));
+		mj_free(wait_files(&stage, "moving", 0));
+		expect_cat(&stage.child, stage.place.mount, "zq-a.txt", "alpha");
+		moved_path(&stage, "", path, sizeof(path));
+		CHECK(entries(path) == 0);
+		finish(&stage);
+	}
+}
+
+/*
+ * Files the service has, put into a folder it refuses.  With the folder moved
+ * away they are where the service has them; only new content goes to the home.
+ */
+static void
+test_service_file(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	struct mj_value *reply;
+	char path[600];
+	char key[64];
+
+	printf("== test_service_file\n");
+	begin(&stage);
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	plan(RULE_DENY("/children$") ",{\"method\":\"POST\",\"path\":\"/items/F2/\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}");
+	CHECK(command(&stage.child, NULL, 0U, "mkdir\t%s\tzq-p", stage.place.mount) == 0);
+	mj_free(wait_files(&stage, "failed", 1));
+	write_file(&stage, "zq-b.txt", "beta changed");
+	CHECK(command(&stage.child, NULL, 0U, "rename\t%s\tzq-a.txt\tzq-p/zq-a.txt", stage.place.mount) == 0);
+	CHECK(command(&stage.child, NULL, 0U, "rename\t%s\tzq-b.txt\tzq-p/zq-b.txt", stage.place.mount) == 0);
+	write_file(&stage, "zq-p/zq-new.txt", "new");
+	sleep_ms(3000);
+	answer = wait_files(&stage, "failed", 1);
+	row = row_named(answer, "zq-p");
+	(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
+	mj_free(answer);
+	CHECK(act(&stage, OP_MOVE, key, NULL, &reply) == 0);
+	CHECK(number_of(reply, "count") == 2);
+	mj_free(reply);
+	moved_path(&stage, "zq-p", path, sizeof(path));
+	CHECK(entries(path) == 2);
+	moved_path(&stage, "zq-p/zq-new.txt", path, sizeof(path));
+	CHECK(holds(path, "new"));
+	moved_path(&stage, "zq-p/zq-b.txt", path, sizeof(path));
+	CHECK(holds(path, "beta changed"));
+	mj_free(wait_files(&stage, "failed", 0));
+	mj_free(wait_files(&stage, "moving", 0));
+	expect_cat(&stage.child, stage.place.mount, "zq-a.txt", "alpha");
+	expect_cat(&stage.child, stage.place.mount, "zq-b.txt", "beta");
+	CHECK(command(&stage.child, NULL, 0U, "cat\t%s\tzq-p/zq-a.txt", stage.place.mount) == ENOENT);
+	finish(&stage);
+}
+
+/* The other two words a new name answers: a path too long, and a name the service has though it does not show it. */
+static void
+test_words(void)
+{
+	struct stage stage;
+	struct mj_value *answer;
+	struct mj_value *row;
+	char key[64];
+
+	printf("== test_words\n");
+	begin(&stage);
+	plan("{\"method\":\"POST\",\"path\":\"zq-long\",\"count\":null,\"do\":{\"status\":400,\"reason\":\"long\"}},"
+	     "{\"method\":\"POST\",\"path\":\"zq-taken\",\"count\":null,\"do\":{\"status\":409,\"reason\":\"nameAlreadyExists\"}}");
+	write_file(&stage, "zq-long.txt", "too long");
+	write_file(&stage, "zq-taken.txt", "twice");
+	answer = wait_files(&stage, "failed", 2);
+	row = row_named(answer, "zq-long.txt");
+	CHECK(strcmp(text_of(row, "word"), "long") == 0 && can(row, "rename"));
+	row = row_named(answer, "zq-taken.txt");
+	CHECK(strcmp(text_of(row, "word"), "conflict") == 0 && can(row, "rename"));
+	mj_free(answer);
+	key_of(&stage, "failed", "zq-long.txt", key, sizeof(key));
+	CHECK(act(&stage, OP_RENAME, key, "zq-short.txt", NULL) == 0);
+	key_of(&stage, "failed", "zq-taken.txt", key, sizeof(key));
+	CHECK(act(&stage, OP_RENAME, key, "zq-free.txt", NULL) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-short.txt", 8, 40000) == 1);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-free.txt", 5, 40000) == 1);
+	mj_free(wait_files(&stage, "failed", 0));
+	finish(&stage);
+}
+
+/* Saves "save 1", "save 2", "save 3", each while another copy of the file waits to be read back. */
+static void *
+save_each(
+	void *argument)
+{
+	const struct save *save;
+	char directory[600];
+	char text[32];
+	char name[256];
+	char last[256];
+	int64_t deadline;
+	int found;
+	int differs;
+	int number;
+
+	save = argument;
+	moved_path(save->stage, "", directory, sizeof(directory));
+	last[0] = '\0';
+	for (number = 1; number <= 3; number++) {
+		deadline = mono_ms() + 20000;
+		for (;;) {
+			found = cut_copy(directory, name, sizeof(name));
+			differs = strcmp(name, last);
+			if ((found != 0 && differs != 0) || mono_ms() >= deadline)
+				break;
+			sleep_ms(5);
+		}
+		(void)snprintf(last, sizeof(last), "%s", name);
+		(void)snprintf(text, sizeof(text), "save %d", number);
+		write_file(save->stage, save->name, text);
+	}
+	return NULL;
+}
+
+/* The name of a copy under way in a directory; 0 when there is none. */
+static int
+cut_copy(
+	const char *path,
+	char *name,
+	size_t room)
+{
+	struct dirent *entry;
+	DIR *directory;
+	int found;
+	int differs;
+
+	name[0] = '\0';
+	directory = opendir(path);
+	if (directory == NULL)
+		return 0;
+	found = 0;
+	for (entry = readdir(directory); entry != NULL && found == 0; entry = readdir(directory)) {
+		differs = strncmp(entry->d_name, ".kl-move-", 9U);
+		if (differs != 0)
+			continue;
+		(void)snprintf(name, room, "%s", entry->d_name);
+		found = 1;
+	}
+	(void)closedir(directory);
+	return found;
+}
+
+/* MOVE_LOCAL of a row, once. */
+static void *
+press_move(
+	void *argument)
+{
+	struct press *press;
+
+	press = argument;
+	press->error = act(&press->stage, OP_MOVE, press->key, NULL, NULL);
+	return NULL;
+}
+
+/* Spoils the record of a change in the table, while no daemon has it. */
+static void
+break_change(
+	const struct stage *stage,
+	uint64_t seq)
+{
+	struct ol_db *db;
+	struct ol_batch *batch;
+	char path[600];
+	char name[64];
+	void *value;
+	size_t length;
+	unsigned damaged;
+
+	account_path(stage, "data.db", path, sizeof(path));
+	db = NULL;
+	damaged = 0U;
+	CHECK(ol_db_open(path, OL_DB_WRITE, &db, &damaged) == 0);
+	if (db == NULL)
+		return;
+
+	(void)snprintf(name, sizeof(name), "q/%020llu", (unsigned long long)seq);
+	value = NULL;
+	length = 0U;
+	CHECK(ol_db_get(db, name, &value, &length) == 0);
+	free(value);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	CHECK(ol_batch_put(batch, name, "not a record", 12U) == 0);
+	CHECK(ol_db_commit(db, batch) == 0);
+	ol_batch_free(batch);
+	ol_db_close(db);
 }

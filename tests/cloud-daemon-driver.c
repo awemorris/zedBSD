@@ -59,7 +59,8 @@ static int disk_low;		/* "low": the store sees no free space */
 static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
 static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
 static char stop_tag[64];	/* "stop": the daemon is killed where the store, the mount or local.c says this; with hook_lock */
-static char pause_tag[64];	/* "pause": it waits 2 s there, once */
+static char pause_tag[64];	/* "pause": it waits 2 s there, once or as often as said */
+static int pause_left;		/* how often still; with hook_lock */
 
 static void *script_thread(void *argument);
 static void script_line(char *line);
@@ -808,8 +809,11 @@ cl_store_test_stop_hook(
 	(void)pthread_mutex_lock(&hook_lock);
 	stop = strcmp(tag, stop_tag) == 0;
 	pause = strcmp(tag, pause_tag) == 0;
-	if (pause != 0)
-		pause_tag[0] = '\0';
+	if (pause != 0) {
+		pause_left--;
+		if (pause_left <= 0)
+			pause_tag[0] = '\0';
+	}
 	(void)pthread_mutex_unlock(&hook_lock);
 	if (stop != 0)
 		(void)raise(SIGKILL);
@@ -922,6 +926,8 @@ script_line(
 		error = fake_unlink(session, fields[2]);
 	} else if (error == 0 && strcmp(fields[0], "mkdir") == 0) {
 		error = fake_mkdir(session, fields[2]);
+	} else if (error == 0 && strcmp(fields[0], "rename") == 0) {
+		error = fields[3] != NULL ? fake_rename(session, fields[2], fields[3], 0U, NULL) : EINVAL;
 	} else if (error == 0 && strcmp(fields[0], "list") == 0) {
 		entries = NULL;
 		count = 0U;
@@ -956,6 +962,8 @@ script_line(
 	} else if (error == 0 && (strcmp(fields[0], "stop") == 0 || strcmp(fields[0], "pause") == 0)) {
 		(void)pthread_mutex_lock(&hook_lock);
 		(void)snprintf(fields[0][0] == 's' ? stop_tag : pause_tag, sizeof(stop_tag), "%s", fields[2] != NULL ? fields[2] : "");
+		if (fields[0][0] == 'p')
+			pause_left = fields[3] != NULL ? atoi(fields[3]) : 1;
 		(void)pthread_mutex_unlock(&hook_lock);
 	} else if (error == 0 && strcmp(fields[0], "space") == 0) {
 		fake_space(session, &space);

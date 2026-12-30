@@ -92,7 +92,11 @@ struct local_item {
 	int directory;			/* a folder the service has not: made in the home */
 	int made;			/* this move gave that name */
 	int linked;			/* that name is a second one of the store's file */
-	int discarded;			/* some of its changes or its write are gone */
+	int discarded;			/* the change or the write that held its content is gone */
+	uint64_t placed_inode;		/* what was put there: only that is ever taken back */
+	int64_t placed_seconds;
+	int64_t placed_nanoseconds;
+	uint64_t placed_size;
 };
 
 /* Everything one request is about. */
@@ -1071,7 +1075,13 @@ local_copy_item(
 	result = lstat(path, &there);
 	if (result == 0 && there.st_ino == status.st_ino && there.st_dev == status.st_dev)
 		item->linked = 1;
-	item->made = made;
+	if (result == 0) {
+		item->placed_inode = (uint64_t)there.st_ino;
+		item->placed_seconds = (int64_t)there.st_mtim.tv_sec;
+		item->placed_nanoseconds = (int64_t)there.st_mtim.tv_nsec;
+		item->placed_size = (uint64_t)there.st_size;
+	}
+	item->made = result == 0 ? made : 0;
 	item->placed = strdup(path);
 	if (item->placed == NULL)
 		return ENOMEM;
@@ -1203,6 +1213,11 @@ local_link(
 		error = local_digest(descriptor, size, NULL, -1, sha256);
 	if (error != 0)
 		return error;
+
+	/* A write not finished may have bytes that are not on the disk yet. */
+	result = fsync(descriptor);
+	if (result != 0)
+		return errno;
 	error = EEXIST;
 	for (number = 1U; error == EEXIST && number <= LOCAL_NAMES; number++) {
 		error = local_name_path(folder, name, number, path, room);
@@ -1253,7 +1268,7 @@ local_name_path(
 	return 0;
 }
 
-/* 1 when a regular file holds exactly these bytes. */
+/* 1 when a regular file holds exactly these bytes, and has them on the disk. */
 static int
 local_same_file(
 	const char *path,
@@ -1278,8 +1293,9 @@ local_same_file(
 		return 0;
 	}
 	error = local_digest(descriptor, size, NULL, -1, found);
+	result = fsync(descriptor);
 	(void)close(descriptor);
-	if (error != 0)
+	if (error != 0 || result != 0)
 		return 0;
 	differs = strcmp(found, sha256);
 	return differs == 0;
@@ -1349,15 +1365,17 @@ local_digest(
 	return error;
 }
 
-/* Makes a directory and those above it that are not there. */
+/* Makes a directory and those above it that are not there, each on the disk in the one above it. */
 static int
 local_folders(
 	const char *path)
 {
 	char made[PATH_MAX];
 	char *slash;
+	char *last;
 	size_t length;
 	int status;
+	int error;
 
 	length = strlen(path);
 	if (path[0] != '/' || length >= sizeof(made))
@@ -1369,6 +1387,14 @@ local_folders(
 		status = mkdir(made, 0700);
 		if (status != 0 && errno != EEXIST)
 			return errno;
+		if (status == 0) {
+			last = strrchr(made, '/');
+			*last = '\0';
+			error = local_sync_folder(last == made ? "/" : made);
+			*last = '/';
+			if (error != 0)
+				return error;
+		}
 		if (slash == NULL)
 			break;
 		*slash = '/';
@@ -1401,7 +1427,8 @@ local_sync_folder(
 /*
  * Takes back names this move gave: every one when nothing was given up (the
  * content changed or is being written); else only second names whose store
- * file still has its own, so that the bytes stay somewhere.
+ * file still has its own and its record, so that the bytes stay somewhere.  A
+ * file the user changed or replaced there meanwhile is left.
  */
 static void
 local_unput(
@@ -1416,19 +1443,29 @@ local_unput(
 
 	for (at = 0; at < set->count; at++) {
 		item = &set->items[at];
-		if (item->made == 0 || item->placed == NULL)
+		if (item->made == 0 || item->placed == NULL || item->discarded != 0)
 			continue;
-		if (every != 0) {
-			(void)unlink(item->placed);
+		result = lstat(item->placed, &placed);
+		if (result != 0)
 			continue;
+
+		/* A second name of the store's file, which still has the bytes. */
+		if (item->linked != 0) {
+			result = lstat(item->source, &source);
+			if (result == 0 && source.st_ino == placed.st_ino && source.st_dev == placed.st_dev) {
+				(void)unlink(item->placed);
+				continue;
+			}
 		}
-		if (item->linked == 0 || item->source == NULL)
+		if (every == 0)
 			continue;
-		result = lstat(item->source, &source);
-		if (result == 0)
-			result = lstat(item->placed, &placed);
-		if (result == 0 && source.st_ino == placed.st_ino)
-			(void)unlink(item->placed);
+
+		/* What this move put there, as it was put. */
+		if ((uint64_t)placed.st_ino != item->placed_inode || (uint64_t)placed.st_size != item->placed_size)
+			continue;
+		if ((int64_t)placed.st_mtim.tv_sec != item->placed_seconds || (int64_t)placed.st_mtim.tv_nsec != item->placed_nanoseconds)
+			continue;
+		(void)unlink(item->placed);
 	}
 }
 
@@ -1486,7 +1523,7 @@ local_discard_item(
 		return error;
 	for (at = changes.count; error == 0 && at > 0U; at--) {
 		error = ol_queue_discard(run->queue, changes.seqs[at - 1U]);
-		if (error == 0)
+		if (error == 0 && item->marks.write == 0U)
 			item->discarded = 1;
 		if (error == ENOENT)
 			error = 0;
