@@ -2335,7 +2335,7 @@ prelude_navigator_base(
 	return 0;
 }
 
-/* scrollToFragment(fragment): scrolls to the element the fragment names; whether one was found. */
+/* scrollToFragment(fragment, mark): scrolls to the element the fragment names, or with mark only makes it the document's target; whether one was found. */
 static int
 prelude_scroll_fragment(
 	struct vm_realm *realm,
@@ -2348,6 +2348,7 @@ prelude_scroll_fragment(
 	struct wb_buffer fragment;
 	int present;
 	int found;
+	int mark;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -2362,9 +2363,14 @@ prelude_scroll_fragment(
 		return status;
 	}
 
-	/* The target, revealed and scrolled to. */
+	/* The target alone, or the target revealed and scrolled to. */
+	mark = 0;
+	if (count > 1U)
+		mark = vm_to_boolean(args[1]);
 	found = 0;
-	if (window->document != NULL)
+	if (window->document != NULL && mark)
+		status = bind_mark_fragment(window, &fragment, &found);
+	else if (window->document != NULL)
 		status = bind_scroll_to_fragment(window, &fragment, 0, &found);
 	wb_buffer_release(&fragment);
 	if (status != 0)

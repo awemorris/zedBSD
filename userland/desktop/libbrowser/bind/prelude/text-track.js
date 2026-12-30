@@ -15,6 +15,8 @@
   var numberedStates = new SAFE_WEAK_MAP();
   // Where the cues of an element stand: whether playing or a seek has begun them, and the time of the last look (null after a seek).
   var cueMarches = new SAFE_WEAK_MAP();
+  // The captions of a video: whether a task to pass them on waits, and the list the host was last given.
+  var captionQueued = new SAFE_WEAK_MAP(), captionGiven = new SAFE_WEAK_MAP();
   var cueSequence = 0, cueLook = 0;
   var SAFE_WEAK_REF = WeakRef, WEAK_REF_DEREF = UNCURRY(WeakRef.prototype.deref);
   var ARRAY_INDEX_OF = UNCURRY(Array.prototype.indexOf), ARRAY_SPLICE = UNCURRY(Array.prototype.splice), ARRAY_SORT = UNCURRY(Array.prototype.sort),
@@ -203,6 +205,9 @@
     } else if (type === 'seeked' || type === 'play') {
       cueMarchOf(element).started = true;
       marchCues(element, false);
+    } else if (type === 'loadedmetadata') {
+      // A play asked before the media was read starts the cues once it is.
+      marchCues(element, false);
     } else if (type === 'seeking') {
       cueMarchOf(element).last = null;
     } else if (type === 'emptied') {
@@ -216,6 +221,7 @@
         t.active = nodeArray();
         numberedSync(t.activeList, t.active, 0);
       }
+      captionsQueue(element);
     }
   }
   function cueEventOrder(a, b) {
@@ -289,6 +295,7 @@
       }
     }
     march.last = now;
+    captionsQueue(element);
     if (changed.length !== 0) {
       ARRAY_SORT(events, cueEventOrder);
       trackTask(function () {
@@ -422,6 +429,59 @@
   mediaMethod(VTTCue.prototype, 'getCueAsHTML', function getCueAsHTML() { return cueFragment(trackStateOf(this, cueStates).text); });
   // A member that changes what an active cue shows.
   function cueShownChanged(c) {
+    var element;
+    if (!c.active || c.track === null) return;
+    element = WEAK_MAP_GET(trackStates, c.track).element;
+    element = element === null ? undefined : WEAK_REF_DEREF(element);
+    if (element !== undefined) captionsQueue(element);
+  }
+  // Passes a video's captions to the host in a task of their own, once for all the changes before it.
+  function captionsQueue(element) {
+    if (WEAK_MAP_GET(captionQueued, element) === true) return;
+    WEAK_MAP_SET(captionQueued, element, true);
+    trackTask(function () {
+      WEAK_MAP_SET(captionQueued, element, false);
+      captionsGive(element);
+    });
+  }
+  // The words of a cue's text, without its tags.
+  function captionWords(source) {
+    var marks = cueParse(source), words = '', i;
+    for (i = 0; i < marks.length; i++) {
+      if (marks[i].kind === 'text') words += marks[i].text;
+    }
+    return words;
+  }
+  // The captions are the active cues of the showing subtitles and captions tracks, in the order of the tracks and of their cues.  The list
+  // is flat, six values a cue: words, line or null, snapToLines, position or null, size and the alignment (0 center, 1 left, 2 right).
+  function captionsGive(element) {
+    var items = elementTrackItems(element), list = nodeArray(), given, t, c, align, i, k;
+    for (i = 0; items !== null && i < items.length; i++) {
+      t = WEAK_MAP_GET(trackStates, items[i]);
+      if (t.mode !== 'showing' || (t.kind !== 'subtitles' && t.kind !== 'captions')) continue;
+      for (k = 0; k < t.active.length; k++) {
+        c = WEAK_MAP_GET(cueStates, t.active[k]);
+        align = c.align === 'center' ? 0 : c.align === 'start' || c.align === 'left' ? 1 : 2;
+        list[list.length] = captionWords(c.text);
+        list[list.length] = c.line === 'auto' ? null : c.line;
+        list[list.length] = c.snap ? 1 : 0;
+        list[list.length] = c.position === 'auto' ? null : c.position;
+        list[list.length] = c.size;
+        list[list.length] = align;
+      }
+    }
+    given = WEAK_MAP_GET(captionGiven, element);
+    if (given === undefined ? list.length === 0 : captionSame(given, list)) return;
+    WEAK_MAP_SET(captionGiven, element, list);
+    native.mediaCaptions(element, list);
+  }
+  function captionSame(a, b) {
+    var i;
+    if (a.length !== b.length) return false;
+    for (i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
   }
   tag(TextTrack, 'TextTrack');
   tag(TextTrackList, 'TextTrackList');

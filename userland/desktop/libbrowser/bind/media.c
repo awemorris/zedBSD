@@ -33,6 +33,14 @@
 /* How many numbers mediaState gives (struct bind_media's, in its order). */
 #define MEDIA_STATE_COUNT	18
 
+/* The most cues a video shows at once and code units of one cue's words that are passed to the host, and the values of one cue in mediaCaptions's list. */
+#define MEDIA_CAPTIONS		32U
+#define MEDIA_CAPTION_UNITS	4096U
+#define MEDIA_CAPTION_VALUES	6U
+
+/* The furthest a cue's line number goes either way. */
+#define MEDIA_CAPTION_LINES	1000000.0
+
 /*
  * The largest picture and frame rate decodingInfo calls smooth: what the
  * software decoder keeps up with on the smallest memory profile with no
@@ -58,6 +66,9 @@ static int media_native_current_src(struct vm_realm *realm, vm_value this_value,
 static int media_native_error_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_native_set_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_native_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_captions(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_caption_read(struct vm_realm *realm, vm_value *list, uint32_t first, struct bind_caption *caption, struct wb_units *words, vm_value *value);
+static int media_caption_number(struct vm_realm *realm, vm_value *list, uint32_t index, double low, double high, double *number, int *none, vm_value *value);
 static int media_native_decoding(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_can_play_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -98,8 +109,8 @@ const struct bind_interface bind_html_audio_element_interface = {
 
 /*
  * Adds the media natives (mediaState, mediaCall, mediaRanges,
- * mediaCurrentSrc, mediaErrorMessage, setMediaHook, mediaType, mediaDecoding) to the
- * object the prelude is given.  Returns 0, or the error of making one.
+ * mediaCurrentSrc, mediaErrorMessage, setMediaHook, mediaType, mediaDecoding,
+ * mediaCaptions) to the object the prelude is given.  Returns 0, or the error of making one.
  */
 int
 bind_media_natives(
@@ -160,6 +171,12 @@ bind_media_natives(
 		status = js_builtin_function(realm, "mediaDecoding", 6, media_native_decoding, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaDecoding", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* mediaCaptions(element, list): the cues a video shows now. */
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaCaptions", 2, media_native_captions, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaCaptions", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* Gives the slots back. */
 	vm_pin_leave(realm->heap, mark);
@@ -585,6 +602,189 @@ media_native_error_message(
 
 	/* The host's text 1. */
 	return media_native_text(realm, args, count, 1, result);
+}
+
+/*
+ * mediaCaptions(element, list): passes the cues a video shows now to the host.
+ * The list is flat, MEDIA_CAPTION_VALUES a cue: words, line or null,
+ * snapToLines, position or null, size and alignment.  Cues and words past the
+ * most that are passed are left out.
+ */
+static int
+media_native_captions(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_caption captions[MEDIA_CAPTIONS];
+	size_t offsets[MEDIA_CAPTIONS];
+	struct wb_units words;
+	struct bind_window *window;
+	struct dom_element *element;
+	struct vm_string *atom;
+	vm_value list;
+	vm_value value;
+	uint32_t length;
+	uint32_t cues;
+	uint32_t index;
+	size_t mark;
+	int error;
+	int is_object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The element and the list. */
+	*result = VM_VALUE_UNDEFINED;
+	status = media_element_argument(realm, args, count, &element);
+	if (status != 0)
+		return status;
+	list = js_argument(args, count, 1);
+	is_object = vm_value_is_object(list);
+	if (!is_object)
+		return bind_throw_illegal(realm);
+
+	/* A window without captions does nothing. */
+	window = bind_window_of(realm);
+	if (window->host.media_captions == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &list);
+	value = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &value);
+	wb_units_init(&words);
+
+	/* How many cues. */
+	length = 0;
+	cues = 0;
+	atom = vm_atom_from_ascii(realm->heap, "length");
+	if (atom == NULL) {
+		status = ENOMEM;
+		goto out;
+	}
+	status = vm_get(realm, list, vm_value_cell(atom), &value);
+	if (status != 0)
+		goto out;
+	status = vm_to_uint32(realm, value, &length);
+	if (status != 0)
+		goto out;
+	cues = length / MEDIA_CAPTION_VALUES;
+	if (cues > MEDIA_CAPTIONS)
+		cues = MEDIA_CAPTIONS;
+
+	/* Each cue; its words are put after those of the ones before. */
+	for (index = 0; index < cues; index++) {
+		offsets[index] = words.length;
+		status = media_caption_read(realm, &list, index * MEDIA_CAPTION_VALUES, &captions[index], &words, &value);
+		if (status != 0)
+			goto out;
+	}
+
+	/* The words stand where the buffer ended up. */
+	for (index = 0; index < cues; index++)
+		captions[index].units = words.data + offsets[index];
+	error = window->host.media_captions(window->host.context, element, captions, cues);
+	if (error != 0)
+		status = error;
+
+out:
+	wb_units_release(&words);
+
+	/* Succeeded or not: the slots go back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Reads one cue of mediaCaptions's list, from its first value, appending its words. */
+static int
+media_caption_read(
+	struct vm_realm *realm,
+	vm_value *list,
+	uint32_t first,
+	struct bind_caption *caption,
+	struct wb_units *words,
+	vm_value *value)
+{
+	struct vm_string *string;
+	double number;
+	size_t before;
+	int none;
+	int status;
+
+	/* The words, as many code units as are passed. */
+	before = words->length;
+	status = vm_get(realm, *list, vm_value_int32((int32_t)first), value);
+	if (status != 0)
+		return status;
+	status = vm_to_string(realm, *value, &string);
+	if (status != 0)
+		return status;
+	status = vm_string_append_units(string, words);
+	if (status != 0)
+		return status;
+	if (words->length - before > MEDIA_CAPTION_UNITS)
+		words->length = before + MEDIA_CAPTION_UNITS;
+	caption->length = words->length - before;
+
+	/* The line (null is auto), snapToLines, the position (null is auto), the size and the alignment. */
+	status = media_caption_number(realm, list, first + 1U, -MEDIA_CAPTION_LINES, MEDIA_CAPTION_LINES, &caption->line, &caption->line_auto, value);
+	if (status != 0)
+		return status;
+	status = media_caption_number(realm, list, first + 2U, 0.0, 1.0, &number, &none, value);
+	if (status != 0)
+		return status;
+	caption->snap = number != 0.0;
+	status = media_caption_number(realm, list, first + 3U, 0.0, 100.0, &caption->position, &caption->position_auto, value);
+	if (status != 0)
+		return status;
+	status = media_caption_number(realm, list, first + 4U, 0.0, 100.0, &caption->size, &none, value);
+	if (status != 0)
+		return status;
+	status = media_caption_number(realm, list, first + 5U, 0.0, 2.0, &number, &none, value);
+	if (status != 0)
+		return status;
+	caption->align = (int)number;
+
+	/* Succeeded: the cue is read. */
+	return 0;
+}
+
+/* Reads one number of mediaCaptions's list into a range; null and what is no number are none (the number is 0). */
+static int
+media_caption_number(
+	struct vm_realm *realm,
+	vm_value *list,
+	uint32_t index,
+	double low,
+	double high,
+	double *number,
+	int *none,
+	vm_value *value)
+{
+	double read;
+	int status;
+
+	/* The value. */
+	*number = 0.0;
+	*none = 1;
+	status = vm_get(realm, *list, vm_value_int32((int32_t)index), value);
+	if (status != 0)
+		return status;
+	if (*value == VM_VALUE_NULL)
+		return 0;
+	status = vm_to_number(realm, *value, &read);
+	if (status != 0)
+		return status;
+	if (isnan(read))
+		return 0;
+
+	/* Succeeded: the number, within its range. */
+	*none = 0;
+	*number = fmin(fmax(read, low), high);
+	return 0;
 }
 
 /* setMediaHook(function): the function bind_media_notify calls (what, element, text). */

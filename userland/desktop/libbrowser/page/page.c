@@ -222,6 +222,7 @@ struct page_tree_lookups {
 	layout_clip_cover clip_cover;
 	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
+	layout_caption_lookup caption_lookup;
 };
 
 struct page_paint_args {
@@ -4695,6 +4696,7 @@ page_layout_work(
 	page->layout.clip_cover = page_svg_clip_cover;
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
+	page->layout.caption_lookup = page_media_captions;
 	page_layout_count(page);
 	if (error != 0)
 		return error;
@@ -4779,6 +4781,7 @@ page_layout_work(
 		page->layout.clip_cover = page_svg_clip_cover;
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
+		page->layout.caption_lookup = page_media_captions;
 		page_layout_count(page);
 		if (error != 0)
 			return error;
@@ -5623,6 +5626,7 @@ page_layout_whole(
 	whole->clip_cover = page_svg_clip_cover;
 	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
+	whole->caption_lookup = page_media_captions;
 
 	/* Succeeded: the tree and its engine are the caller's. */
 	*made = fresh;
@@ -5983,6 +5987,7 @@ page_tree_lookups_plain(
 	kept->clip_cover = tree->clip_cover;
 	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
+	kept->caption_lookup = tree->caption_lookup;
 	tree->image_variant = NULL;
 	tree->image_pending = NULL;
 	tree->frame_paint = NULL;
@@ -5991,6 +5996,7 @@ page_tree_lookups_plain(
 	tree->clip_cover = page_svg_clip_cover;
 	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
+	tree->caption_lookup = NULL;
 }
 
 /* Gives a tree back what page_tree_lookups_plain set aside. */
@@ -6007,6 +6013,7 @@ page_tree_lookups_restore(
 	tree->clip_cover = kept->clip_cover;
 	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
+	tree->caption_lookup = kept->caption_lookup;
 }
 
 /* Counts the bits set. */
@@ -6259,7 +6266,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	86U
+#define PAGE_TRANSITION_ALL	105U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -6394,7 +6401,10 @@ page_transition_cache_of(
 		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
 		"flood-color", "flood-opacity", "lighting-color", "column-count", "flex-grow", "flex-shrink", "flex-basis", "order", "orphans",
 		"widows", "shape-margin", "clip", "backdrop-filter", "column-width", "display", "float", "clear", "position", "overflow-x",
-		"overflow-y", "overlay"
+		"overflow-y", "overlay", "text-underline-offset", "text-decoration-thickness", "stroke-dashoffset", "tab-size", "font-stretch",
+		"aspect-ratio", "border-spacing", "column-rule-width", "vertical-align", "caret-color", "accent-color", "-webkit-text-fill-color",
+		"-webkit-text-stroke-color", "column-rule-color", "offset-path", "offset-distance", "offset-rotate", "offset-anchor",
+		"offset-position"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -6580,7 +6590,9 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "background", "background-color background-image background-repeat background-attachment background-position-x "
 	    "background-position-y background-size background-origin background-clip" },
 	{ "background-position", "background-position-x background-position-y" },
-	{ "font", "font-style font-weight font-size line-height font-family" },
+	{ "font", "font-style font-weight font-size line-height font-family font-stretch" },
+	{ "offset", "offset-position offset-path offset-distance offset-rotate offset-anchor" },
+	{ "column-rule", "column-rule-width column-rule-style column-rule-color" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
 	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
 	{ "text-wrap", "text-wrap-mode text-wrap-style" },

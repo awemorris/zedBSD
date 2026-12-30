@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds and runs tests/mail-graph-host-test.c against Mail's Microsoft Graph
 # adapter (mailsync/graph.c, graph-read.c, graph-fetch.c, graph-json.c,
-# mailbox.c, waiting.c), libonline, accountd-fake, and
+# graph-write.c, mailbox.c, waiting.c), libonline, accountd-fake, and
 # tests/online-fake/{server.py,graph_mail.py}.
 #
 #   sh tests/mail-graph-host-test.sh OUTDIR
@@ -48,6 +48,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/a
 	"$MAIL/graph.c" \
 	"$MAIL/graph-read.c" \
 	"$MAIL/graph-fetch.c" \
+	"$MAIL/graph-write.c" \
 	"$MAIL/graph-json.c" \
 	"$MAIL/mailbox.c" \
 	"$MAIL/waiting.c" \

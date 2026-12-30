@@ -206,6 +206,8 @@ static const char *const list_broken_rows[16] = {
 
 /* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill, mark, disabled variants, and a list's rows. */
 struct list_control_colors {
+	uint32_t button_frame;
+	uint32_t button_disabled;
 	uint32_t frame;
 	uint32_t field;
 	uint32_t checked;
@@ -219,6 +221,19 @@ struct list_control_colors {
 	uint32_t row_active;
 	uint32_t row_active_text;
 };
+
+/* The strokes of a checked checkbox's tick, and of a select's arrow, in shares of the square they are drawn in (list_strokes). */
+static const float list_tick[2][4][2] = {
+	{ { 0.2566f, 0.4434f }, { 0.3934f, 0.5802f }, { 0.4066f, 0.8198f }, { 0.1434f, 0.5566f } },
+	{ { 0.3934f, 0.5802f }, { 0.7375f, 0.1500f }, { 0.8625f, 0.2500f }, { 0.4066f, 0.8198f } }
+};
+static const float list_select_mark[2][4][2] = {
+	{ { 0.12f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.01f, 0.38f } },
+	{ { 0.88f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.99f, 0.38f } }
+};
+
+/* How round the corners of the theme's buttons and fields are, in its pixels. */
+#define LIST_CONTROL_RADIUS	2
 
 /* The colors of a file input's button: its ground, its frame and its label. */
 struct list_file_colors {
@@ -235,11 +250,11 @@ static const struct list_file_colors list_file_palette[2][2] = {
 
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
-	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
+	0xff767676U, 0x4dc6c6c6U, 0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
 	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
-	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
+	0xff6b6b6bU, 0x4d656565U, 0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
 	0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
 
@@ -284,12 +299,45 @@ struct list_part {
 	int clipped;
 };
 
+/*
+ * A video's captions: the most cues placed and lines of one cue, the most code
+ * units one line holds, the letters' size as a share of the video's height,
+ * a line's box, and the colors of a line's ground and words.
+ */
+#define LIST_CAPTIONS		32U
+#define LIST_CAPTION_LINES	16U
+#define LIST_CAPTION_UNITS	512U
+#define LIST_CAPTION_FONT	0.05f
+/*
+ * A caption line's box, as a share of the letters' size: the line height of the
+ * sans-serif other browsers on Linux draw captions with, so that a cue's line
+ * number stands for the same place as in them (the system's font has a lower
+ * line height).
+ */
+#define LIST_CAPTION_BOX	(10.0f / 9.0f)
+#define LIST_CAPTION_GROUND	0xcc000000U
+#define LIST_CAPTION_COLOR	0xffffffffU
+
+/* One line of a caption: the code units of the cue it shows and how wide they are. */
+struct list_caption_line {
+	size_t start;
+	size_t end;
+	layout_unit width;
+};
+
+/* The place a caption's cue took, from the video's top left, which the cues after it keep out of. */
+struct list_caption_place {
+	layout_unit left;
+	layout_unit right;
+	layout_unit top;
+	layout_unit bottom;
+};
+
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
 
-/* A select's arrow: how far its left is from the content box's right, its rows and its widest row, in pixels. */
+/* A select's arrow: how far its left is from the content box's right, and the side of the square it is drawn in, in pixels. */
 #define LIST_ARROW_RIGHT	14
-#define LIST_ARROW_ROWS		5
 #define LIST_ARROW_WIDTH	9
 
 /* An open select picker's frame, ground and scroll thumb. */
@@ -749,12 +797,23 @@ static void list_image(struct list_walk *walk, const struct layout_box *box, lay
 static void list_pdf(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
-static void list_image_shown(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_image_shown(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_captions(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit image_top, layout_unit image_height);
+static int list_caption_top(const struct layout_caption *caption, size_t count, layout_unit step, layout_unit room, double *top);
+static size_t list_caption_wrap(struct list_walk *walk, const struct text_font *font, const struct layout_caption *caption, layout_unit most, struct list_caption_line *lines);
+static size_t list_caption_fit(struct list_walk *walk, const struct text_font *font, const struct layout_caption *caption, size_t start, size_t end, layout_unit most);
+static int list_caption_breaks(const uint16_t *units, size_t at);
+static size_t list_caption_trim(const uint16_t *units, size_t start, size_t end);
+static layout_unit list_caption_width(struct list_walk *walk, const struct text_font *font, const struct layout_caption *caption, size_t start, size_t end);
 static void list_image_overlay(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int pixel, int pixels);
 static void list_control(struct list_walk *walk, const struct layout_box *box);
-static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_check_round(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
+static void list_strokes(struct list_walk *walk, const float strokes[][4][2], int count, layout_unit x, layout_unit y, layout_unit side, uint32_t color);
+static void list_native_frame(struct list_walk *walk, const struct layout_box *box);
+static layout_unit list_control_pixel(const struct layout_box *box);
+static void list_color_swatch(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content);
 static void list_range_ticks(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
     const struct layout_range *range, layout_unit left, layout_unit top);
 static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
@@ -4162,6 +4221,7 @@ list_box_own(
 	int visible;
 	int own;
 	int themed;
+	int framed;
 	int before;
 	int clips;
 	size_t clip_at;
@@ -4180,6 +4240,15 @@ list_box_own(
 	    box->node_element &&
 	    ((const struct dom_element *)box->node)->tag == DOM_TAG_PROGRESS)
 		themed = 1;
+
+	/* A <button> with the theme's look has the theme's frame and ground in place of its own. */
+	framed = 0;
+	if (box->style->native_look &&
+	    box->node_element &&
+	    ((const struct dom_element *)box->node)->tag == DOM_TAG_BUTTON) {
+		themed = 1;
+		framed = 1;
+	}
 
 	/* A form control standing as a block draws itself from its state. */
 	if (own && box->control != DOM_CONTROL_NONE) {
@@ -4220,6 +4289,10 @@ list_box_own(
 		walk->fill_owner = NULL;
 	}
 
+	/* The theme's frame of a button, with its ground. */
+	if (own && framed)
+		list_native_frame(walk, paint_box);
+
 	/* The inset shadows go over the background, under the borders. */
 	if (own)
 		list_inset_shadows(walk, paint_box, 0);
@@ -4241,7 +4314,7 @@ list_box_own(
 		list_column_rules(walk, box);
 
 	/* The theme draws the progress bar. */
-	if (own && themed)
+	if (own && themed && !framed)
 		list_progress(walk, box);
 
 	/* The old or new image of a view transition name. */
@@ -10274,10 +10347,10 @@ paint_frame_items(
  * frame, then its text, and it records where it drew its text and where
  * the caret goes in the control's state for the page.
  *
- * A control keeps the look the user agent's sheet gives it -- all four
- * borders inset or outset -- is drawn the way Chromium's controls look: a
- * one pixel frame in the border's color around the background.  One the
- * page styled otherwise is drawn from its style like any box.
+ * A control that keeps the theme's look (css_style.native_look: the page
+ * gives it no background and no border) has the theme's frame and ground,
+ * list_native_frame.  One the page styled is drawn from its style like any
+ * box.
  */
 static void
 list_control(
@@ -10291,7 +10364,6 @@ list_control(
 	struct paint_item clip;
 	layout_unit width;
 	layout_unit height;
-	layout_unit pixel;
 	layout_unit left;
 	layout_unit right;
 	layout_unit top;
@@ -10342,9 +10414,12 @@ list_control(
 		return;
 	}
 
-	/* The background color under the border box, rounded as its corners are. */
+	/* The theme's frame and ground, or the style's: the background color under the border box, rounded as its corners are. */
 	rounded = list_border_shape(box, &shape);
-	if ((box->style->background_color >> 24) != 0) {
+	native = box->style->native_look;
+	if (native) {
+		list_native_frame(walk, box);
+	} else if ((box->style->background_color >> 24) != 0) {
 		if (rounded) {
 			list_round_fill(walk, &shape, box->style->background_color);
 		} else {
@@ -10366,19 +10441,11 @@ list_control(
 	/* Inset box shadows go over the background and under the borders and text. */
 	list_inset_shadows(walk, box, 0);
 
-	/* The platform's one pixel frame, or the style's borders. */
-	native = list_control_native(box);
-	if (rounded && !native) {
+	/* The style's borders go over them, unless the theme drew its frame. */
+	if (!native && rounded)
 		list_round_borders(walk, box, &shape);
-	} else if (native) {
-		pixel = LAYOUT_UNIT;
-		list_rect(walk, box->x, box->y, width, pixel, box->style->border_color[CSS_TOP]);
-		list_rect(walk, box->x, box->y + height - pixel, width, pixel, box->style->border_color[CSS_BOTTOM]);
-		list_rect(walk, box->x, box->y + pixel, pixel, height - 2 * pixel, box->style->border_color[CSS_LEFT]);
-		list_rect(walk, box->x + width - pixel, box->y + pixel, pixel, height - 2 * pixel, box->style->border_color[CSS_RIGHT]);
-	} else {
+	else if (!native)
 		list_borders(walk, box);
-	}
 
 	/* A slider without the theme still has its thumb, but only the track its rules give it. */
 	if (box->control == DOM_CONTROL_RANGE) {
@@ -10412,30 +10479,13 @@ list_control(
 		list_unclip(walk);
 }
 
-/* Tells whether a control keeps the user agent's look: all four borders inset (a field) or outset (a button). */
-static int
-list_control_native(
-	const struct layout_box *box)
-{
-	int side;
-	int style;
-
-	/* Every side must be inset or outset. */
-	for (side = 0; side < 4; side++) {
-		style = box->style->border_style[side];
-		if (style != CSS_BORDER_INSET && style != CSS_BORDER_OUTSET)
-			return 0;
-	}
-
-	/* The user agent's look. */
-	return 1;
-}
-
 /*
  * Draws a checkbox or a radio button in the middle of its border box, as
- * large as the shorter side: a white square with a gray frame, filled with
- * blue and marked in white when checked or indeterminate (a horizontal bar
- * that overrides checked on checkboxes), and muted gray when disabled.
+ * large as the shorter side: a checkbox as a white square with a gray frame
+ * and its corners a little round, filled with blue and marked with a white
+ * tick when checked, or with a white bar when indeterminate (which overrides
+ * checked); a radio button as a white circle with a gray frame, the frame
+ * blue and a blue dot inside when checked; muted gray when disabled.
  */
 static void
 list_check(
@@ -10452,7 +10502,7 @@ list_check(
 	uint32_t field;
 	layout_unit pixel;
 	layout_unit side;
-	layout_unit mark;
+	layout_unit radius;
 	layout_unit bar_width;
 	layout_unit bar_height;
 	layout_unit x;
@@ -10500,16 +10550,26 @@ list_check(
 	x = box->x + (width - side) / 2;
 	y = box->y + (height - side) / 2;
 
-	/* The frame and the inside: gray around field, or filled when checked or indeterminate. */
-	pixel = LAYOUT_UNIT;
-	if (filled) {
-		list_rect(walk, x, y, side, side, fill);
-	} else {
-		list_rect(walk, x, y, side, side, frame);
-		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, field);
+	/* A radio button: its frame's circle, the inside's, and the dot of a checked one. */
+	pixel = list_control_pixel(box);
+	if (box->control == DOM_CONTROL_RADIO) {
+		list_check_round(walk, x, y, side, side, side / 2, checked ? fill : frame);
+		list_check_round(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, side / 2 - pixel, field);
+		if (checked)
+			list_check_round(walk, x + side / 5, y + side / 5, side - 2 * (side / 5), side - 2 * (side / 5), side / 2 - side / 5, fill);
+		return;
 	}
 
-	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a centered square. */
+	/* A checkbox's frame and inside: gray around field, or filled when checked or indeterminate. */
+	radius = 2 * pixel;
+	if (filled) {
+		list_check_round(walk, x, y, side, side, radius, fill);
+	} else {
+		list_check_round(walk, x, y, side, side, radius, frame);
+		list_check_round(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, radius - pixel, field);
+	}
+
+	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a tick. */
 	if (indeterminate) {
 		bar_width = (side * 3) / 5;
 		bar_height = side / 6;
@@ -10517,11 +10577,207 @@ list_check(
 			bar_height = 2 * pixel;
 		if (bar_height < pixel)
 			bar_height = pixel;
-		list_rect(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, colors->mark);
+		list_check_round(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, bar_height / 4, colors->mark);
 	} else if (checked) {
-		mark = side / 3;
-		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
+		list_strokes(walk, list_tick, 2, x, y, side, colors->mark);
 	}
+}
+
+/* Fills a rectangle of a checkbox or a radio button, its four corners round by one radius. */
+static void
+list_check_round(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height,
+	layout_unit radius,
+	uint32_t color)
+{
+	struct list_shape shape;
+	int corner;
+
+	/* The shape, which nothing is drawn of when it is empty. */
+	shape.x = x;
+	shape.y = y;
+	shape.width = width;
+	shape.height = height;
+	for (corner = 0; corner < 4; corner++) {
+		shape.radius[corner][0] = radius;
+		shape.radius[corner][1] = radius;
+	}
+	list_round_fill(walk, &shape, color);
+}
+
+/*
+ * Draws straight strokes in a square, each given by its four corners in
+ * order around it (in shares of the side): a row of pixels at a time between
+ * the edges that cross the row's middle, whose ends cover the pixels they
+ * cross in part, which smooths the slopes.
+ */
+static void
+list_strokes(
+	struct list_walk *walk,
+	const float strokes[][4][2],
+	int count,
+	layout_unit x,
+	layout_unit y,
+	layout_unit side,
+	uint32_t color)
+{
+	const float *from;
+	const float *to;
+	float middle;
+	float cross;
+	float left;
+	float right;
+	layout_unit row;
+	int stroke;
+	int corner;
+
+	/* Each stroke's part of each row. */
+	for (row = 0; row < side; row += LAYOUT_UNIT) {
+		middle = (float)(row + LAYOUT_UNIT / 2) / (float)side;
+		for (stroke = 0; stroke < count; stroke++) {
+			left = 1.0f;
+			right = 0.0f;
+			for (corner = 0; corner < 4; corner++) {
+				from = strokes[stroke][corner];
+				to = strokes[stroke][(corner + 1) % 4];
+				if ((from[1] <= middle) == (to[1] <= middle))
+					continue;
+				cross = from[0] + (to[0] - from[0]) * (middle - from[1]) / (to[1] - from[1]);
+				left = fminf(left, cross);
+				right = fmaxf(right, cross);
+			}
+
+			/* A stroke the row misses has no width, and draws nothing. */
+			list_rect(walk, x + (layout_unit)lroundf(left * (float)side), y + row,
+			    (layout_unit)lroundf((right - left) * (float)side), LAYOUT_UNIT, color);
+		}
+	}
+}
+
+/*
+ * Draws the frame and the ground the theme gives a button, a field, a select
+ * or a color input that the page gives no background and no border: a line of
+ * one pixel with its corners a little round, whatever the widths of its
+ * borders are.
+ */
+static void
+list_native_frame(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+	struct list_shape shape;
+	const struct list_control_colors *colors;
+	uint32_t sides[4];
+	layout_unit widths[4];
+	uint32_t frame;
+	uint32_t ground;
+	layout_unit pixel;
+	int corner;
+	int disabled;
+	int button;
+	int input_type;
+
+	/* A button's frame is the theme's gray while it is enabled (its border's own color is the text's), and its ground the theme's while it is not. */
+	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
+	element = (const struct dom_element *)box->node;
+	disabled = dom_element_disabled(element);
+	frame = box->style->border_color[CSS_TOP];
+	ground = box->style->background_color;
+	button = 0;
+	if (box->style->border_style[CSS_TOP] == CSS_BORDER_OUTSET)
+		button = 1;
+
+	/* A color input is a button too; the type attribute of another element says nothing. */
+	if (element->tag == DOM_TAG_INPUT) {
+		input_type = dom_input_type(element);
+		if (input_type == DOM_INPUT_COLOR)
+			button = 1;
+	}
+
+	/* The theme's colors take the place of the style's for a button. */
+	if (button && !disabled)
+		frame = colors->button_frame;
+	if (button && disabled)
+		ground = colors->button_disabled;
+
+	/* The ground, then the frame over its edge (a disabled button of the dark scheme shows none). */
+	pixel = list_control_pixel(box);
+	(void)list_border_shape(box, &shape);
+	for (corner = 0; corner < 4; corner++) {
+		shape.radius[corner][0] = LIST_CONTROL_RADIUS * pixel;
+		shape.radius[corner][1] = LIST_CONTROL_RADIUS * pixel;
+		sides[corner] = frame;
+		widths[corner] = pixel;
+	}
+	list_round_fill(walk, &shape, ground);
+	if (!button || !disabled || !box->style->scheme_dark)
+		list_round_ring(walk, &shape, widths, sides);
+}
+
+/* The width of a line the theme draws: a pixel, or as many whole ones as the page's zoom makes of it. */
+static layout_unit
+list_control_pixel(
+	const struct layout_box *box)
+{
+	float zoom;
+
+	zoom = floorf(box->style->zoom_eff);
+	if (zoom < 1.0f)
+		zoom = 1.0f;
+
+	/* Succeeded: the width in layout units. */
+	return (layout_unit)zoom * LAYOUT_UNIT;
+}
+
+/* Draws a color input's swatch, the color it holds in a thin frame, inside its content box. */
+static void
+list_color_swatch(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	struct dom_element *element,
+	const struct list_area *content)
+{
+	struct wb_units value;
+	uint32_t color;
+	uint32_t frame;
+	layout_unit pixel;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Its value, which is # and six digits always. */
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		walk->error = error;
+		return;
+	}
+	color = 0U;
+	for (index = 1; index < value.length && index < 7U; index++) {
+		unit = value.data[index];
+		color = color * 16U + (uint32_t)(unit <= '9' ? unit - '0' : (unit | 0x20) - 'a' + 10);
+	}
+	wb_units_release(&value);
+
+	/* The frame, then the color inside it. */
+	pixel = list_control_pixel(box);
+	frame = box->style->scheme_dark ? 0xff858585U : 0xff777777U;
+	x = content->x + 2 * pixel;
+	y = content->y + 4 * pixel;
+	width = content->width - 4 * pixel;
+	height = content->height - 8 * pixel;
+	list_rect(walk, x, y, width, height, frame);
+	list_rect(walk, x + pixel, y + pixel, width - 2 * pixel, height - 2 * pixel, 0xff000000U | (color & 0xffffffU));
 }
 
 /*
@@ -11320,6 +11576,15 @@ list_control_text(
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		list_textarea(walk, box, element, &content, &font, line, ascent);
 		return;
+	}
+
+	/* A color input shows its color, and no text. */
+	if (box->control == DOM_CONTROL_TEXT) {
+		input_type = dom_input_type(element);
+		if (input_type == DOM_INPUT_COLOR) {
+			list_color_swatch(walk, box, element, &content);
+			return;
+		}
 	}
 
 	/* So does a select's chosen option and its arrow. */
@@ -12341,8 +12606,6 @@ list_select(
 	layout_unit end;
 	layout_unit arrow_x;
 	layout_unit arrow_y;
-	layout_unit row;
-	int step;
 	int rtl;
 	int error;
 
@@ -12401,19 +12664,10 @@ list_select(
 	if (box->style->appearance == CSS_APPEARANCE_NONE)
 		return;
 
-	/* The arrow: rows a pixel tall, each two pixels narrower, from a row nine pixels wide. */
-	row = LAYOUT_UNIT;
+	/* The arrow: two strokes that point down, in the middle of the height. */
 	arrow_x = content->x + content->width - LIST_ARROW_RIGHT * LAYOUT_UNIT;
-	arrow_y = content->y + (content->height - LIST_ARROW_ROWS * row) / 2;
-	for (step = 0; step < LIST_ARROW_ROWS; step++) {
-		list_rect(
-			walk,
-			arrow_x + (layout_unit)step * row,
-			arrow_y + (layout_unit)step * row,
-			(layout_unit)(LIST_ARROW_WIDTH - 2 * step) * row,
-			row,
-			box->style->color);
-	}
+	arrow_y = content->y + (content->height - LIST_ARROW_WIDTH * LAYOUT_UNIT) / 2;
+	list_strokes(walk, list_select_mark, 2, arrow_x, arrow_y, LIST_ARROW_WIDTH * LAYOUT_UNIT, box->style->color);
 }
 
 /*
@@ -13387,11 +13641,17 @@ list_image_fit(
 	const struct css_length *position;
 	int fit;
 
+	/* The content box. */
+	area.x = x;
+	area.y = y;
+	area.width = box->width;
+	area.height = box->height;
+
 	/* Without a picture, or with fill (the default), the image is stretched over the content box. */
 	fit = box->style->object_fit;
 	if (box->image == NULL || fit == CSS_OBJECT_FIT_FILL || box->width <= 0 || box->height <= 0 ||
 	    box->image->width <= 0 || box->image->height <= 0) {
-		list_image_shown(walk, box, x, y, box->width, box->height);
+		list_image_shown(walk, box, &area, x, y, box->width, box->height);
 		return;
 	}
 
@@ -13399,7 +13659,7 @@ list_image_fit(
 	image_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
 	image_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
 	if (image_width <= 0 || image_height <= 0) {
-		list_image_shown(walk, box, x, y, box->width, box->height);
+		list_image_shown(walk, box, &area, x, y, box->width, box->height);
 		return;
 	}
 	scale = (float)box->width / (float)image_width;
@@ -13424,32 +13684,443 @@ list_image_fit(
 	top = list_background_offset(&position[1], box->height - height);
 
 	/* What reaches beyond the content box is clipped. */
-	area.x = x;
-	area.y = y;
-	area.width = box->width;
-	area.height = box->height;
 	if (!clipped && (width > box->width || height > box->height || left < 0 || top < 0 ||
 	    left + width > box->width || top + height > box->height)) {
 		list_clip_rect(walk, &area);
-		list_image_shown(walk, box, x + left, y + top, width, height);
+		list_image_shown(walk, box, &area, x + left, y + top, width, height);
 		list_unclip(walk);
 		return;
 	}
-	list_image_shown(walk, box, x + left, y + top, width, height);
+	list_image_shown(walk, box, &area, x + left, y + top, width, height);
 }
 
-/* Adds a replaced box's image stretched over a rectangle, and what is drawn over its picture. */
+/*
+ * Adds a replaced box's image stretched over a rectangle, and what is drawn
+ * over its picture: a video's captions over its content box, and its controls
+ * over them.
+ */
 static void
 list_image_shown(
 	struct list_walk *walk,
 	const struct layout_box *box,
+	const struct list_area *content,
 	layout_unit x,
 	layout_unit y,
 	layout_unit width,
 	layout_unit height)
 {
 	list_image_item(walk, box, box->image, x, y, width, height);
+	list_captions(walk, box, content, y, height);
 	list_image_overlay(walk, box, x, y, width, height);
+}
+
+/*
+ * Adds a video's captions over its content box: each cue's lines where its
+ * settings put it, moved a line at a time out of the way of the cues before
+ * it, and each line on a ground as wide as its words.  image_top and
+ * image_height are where the picture stands, at whose bottom the controls'
+ * bar is.
+ */
+static void
+list_captions(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct list_area *content,
+	layout_unit image_top,
+	layout_unit image_height)
+{
+	const struct dom_element *element;
+	const struct layout_caption *captions;
+	const struct layout_caption *caption;
+	struct list_caption_line lines[LIST_CAPTION_LINES];
+	struct list_caption_place placed[LIST_CAPTIONS];
+	struct list_caption_place place;
+	struct text_font font;
+	struct text_metrics metrics;
+	layout_unit bottom;
+	layout_unit limit;
+	layout_unit room;
+	layout_unit ground;
+	layout_unit step;
+	layout_unit above;
+	layout_unit cue_width;
+	layout_unit cue_height;
+	layout_unit cue_left;
+	layout_unit line_width;
+	layout_unit line_x;
+	layout_unit line_y;
+	double position;
+	double size;
+	double left;
+	double most;
+	double top;
+	float font_px;
+	size_t count;
+	size_t placed_count;
+	size_t line_count;
+	size_t index;
+	size_t line;
+	size_t other;
+	int direction;
+	int reserved;
+	int hit;
+	int error;
+
+	/* Only a <video> of the document has captions. */
+	if (walk->error != 0 || walk->text == NULL || walk->source == NULL || walk->source->caption_lookup == NULL)
+		return;
+	if (content->width <= 0 || content->height <= 0 || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_VIDEO)
+		return;
+	count = walk->source->caption_lookup(walk->source->image_context, element, &captions, &reserved);
+	if (count == 0)
+		return;
+	if (count > LIST_CAPTIONS)
+		count = LIST_CAPTIONS;
+
+	/* The room above the controls' bar. */
+	bottom = content->y + content->height;
+	if (reserved > 0 && box->image != NULL && box->image->height > 0) {
+		limit = image_top + image_height - list_overlay_at(0, image_height, reserved, box->image->height);
+		if (limit < bottom)
+			bottom = limit;
+	}
+	room = bottom - content->y;
+
+	/* The font, a share of the video's height; a line's ground is as tall as its box, and a line stands a pixel below the one above. */
+	font_px = layout_to_px(content->height) * LIST_CAPTION_FONT;
+	text_select_font(walk->text, 0, font_px, 400, &font);
+	error = text_font_metrics(walk->text, &font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	ground = (layout_unit)floorf(font_px * LIST_CAPTION_BOX + 0.5f) * LAYOUT_UNIT;
+	if (ground <= 0)
+		return;
+	step = ground + LAYOUT_UNIT;
+
+	/* The font's letters stand in the middle of the box. */
+	above = (ground - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) / 2 + (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	above = list_snap_pixel(above + LAYOUT_UNIT / 2, 0);
+
+	/* The captions keep inside the video. */
+	list_clip_rect(walk, content);
+	placed_count = 0;
+	for (index = 0; index < count; index++) {
+		caption = &captions[index];
+
+		/* The cue's width, narrowed so that it stays in the video, and its left edge (percent). */
+		size = caption->size;
+		if (caption->align == 1) {
+			position = caption->position_auto ? 0.0 : caption->position;
+			most = 100.0 - position;
+		} else if (caption->align == 2) {
+			position = caption->position_auto ? 100.0 : caption->position;
+			most = position;
+		} else {
+			position = caption->position_auto ? 50.0 : caption->position;
+			most = 2.0 * fmin(position, 100.0 - position);
+		}
+		size = fmin(size, most);
+		left = position;
+		if (caption->align == 2)
+			left = position - size;
+		else if (caption->align == 0)
+			left = position - size / 2.0;
+		cue_width = (layout_unit)((double)content->width * size / 100.0);
+		cue_left = (layout_unit)((double)content->width * left / 100.0);
+
+		/* Its lines, and where the settings put them. */
+		line_count = list_caption_wrap(walk, &font, caption, cue_width, lines);
+		if (line_count == 0)
+			continue;
+		cue_height = (layout_unit)line_count * step - LAYOUT_UNIT;
+		if (cue_height > room)
+			continue;
+		direction = list_caption_top(caption, line_count, step, room, &top);
+
+		/* A cue over one placed before moves on a line at a time, and is not shown when there is no room. */
+		place.left = cue_left;
+		place.right = cue_left + cue_width;
+		place.top = (layout_unit)fmin(fmax(top, 0.0), (double)(room - cue_height));
+		hit = 1;
+		while (hit) {
+			place.bottom = place.top + cue_height;
+			hit = 0;
+			for (other = 0; other < placed_count; other++) {
+				if (place.left < placed[other].right && place.right > placed[other].left &&
+				    place.top < placed[other].bottom && place.bottom > placed[other].top)
+					hit = 1;
+			}
+			if (!hit)
+				break;
+			place.top += direction * step;
+			if (place.top < 0 || place.top + cue_height > room)
+				break;
+		}
+		if (hit)
+			continue;
+		placed[placed_count] = place;
+		placed_count++;
+
+		/* Each line's ground and words, on whole pixels, placed in the cue's width as it is aligned. */
+		for (line = 0; line < line_count; line++) {
+			line_width = (lines[line].width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+			if (line_width <= 0)
+				continue;
+			line_x = content->x + cue_left;
+			if (caption->align == 2)
+				line_x += cue_width - line_width;
+			else if (caption->align == 0)
+				line_x += (cue_width - line_width) / 2;
+			line_y = content->y + place.top + (layout_unit)line * step;
+			line_x = list_snap_pixel(line_x + LAYOUT_UNIT / 2, 0);
+			line_y = list_snap_pixel(line_y + LAYOUT_UNIT / 2, 0);
+			list_rect(walk, line_x, line_y, line_width, ground, LIST_CAPTION_GROUND);
+			list_text_run(walk, &font, LIST_CAPTION_COLOR, caption->units, caption->length, lines[line].start, lines[line].end,
+			    line_x, line_y + above, 0);
+		}
+	}
+	list_unclip(walk);
+}
+
+/*
+ * Gives in *top where a cue of count lines goes, from the video's top, in
+ * layout units (not yet kept inside the video), and returns which way it moves
+ * out of the way of another: 1 down, -1 up.  Snapped to lines, a line number
+ * counts lines from the top or, when negative, from the bottom, where the
+ * cue's last line stands there (auto is -1); otherwise it is where the cue's
+ * top stands, in percent of the video's height (auto is the bottom).
+ */
+static int
+list_caption_top(
+	const struct layout_caption *caption,
+	size_t count,
+	layout_unit step,
+	layout_unit room,
+	double *top)
+{
+	double line;
+
+	/* A share of the height. */
+	if (!caption->snap) {
+		*top = (double)room - (double)count * (double)step;
+		if (!caption->line_auto)
+			*top = (double)room * caption->line / 100.0;
+		return 1;
+	}
+
+	/* A line number. */
+	line = -1.0;
+	if (!caption->line_auto)
+		line = floor(caption->line + 0.5);
+	if (line >= 0.0) {
+		*top = line * (double)step;
+		return 1;
+	}
+
+	/* Succeeded: counted from the bottom. */
+	*top = (double)room + line * (double)step - (double)(count - 1U) * (double)step;
+	return -1;
+}
+
+/*
+ * Breaks a cue's words into lines no wider than most: at its line feeds, then
+ * at the places a line may break, then between characters where a word is
+ * wider than the line.  Spaces at a line's ends are left out.  Returns the
+ * count of lines, at most LIST_CAPTION_LINES.
+ */
+static size_t
+list_caption_wrap(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct layout_caption *caption,
+	layout_unit most,
+	struct list_caption_line *lines)
+{
+	size_t length;
+	size_t count;
+	size_t at;
+	size_t end;
+	size_t start;
+	size_t next;
+	int space;
+
+	/* Line feeds at the end make no lines. */
+	length = caption->length;
+	while (length > 0 && caption->units[length - 1U] == '\n')
+		length--;
+
+	/* Each paragraph's lines. */
+	count = 0;
+	at = 0;
+	while (at < length && count < LIST_CAPTION_LINES) {
+		for (end = at; end < length && caption->units[end] != '\n'; end++)
+			continue;
+		start = at;
+		do {
+			while (start < end) {
+				space = text_is_space(caption->units[start]);
+				if (!space)
+					break;
+				start++;
+			}
+			next = list_caption_fit(walk, font, caption, start, end, most);
+			lines[count].start = start;
+			lines[count].end = list_caption_trim(caption->units, start, next);
+			lines[count].width = list_caption_width(walk, font, caption, start, lines[count].end);
+			count++;
+			start = next;
+		} while (start < end && count < LIST_CAPTION_LINES);
+		at = end + 1U;
+	}
+
+	/* Succeeded: the lines are filled. */
+	return count;
+}
+
+/*
+ * Tells where a line that starts at start of a paragraph ending at end stops:
+ * the last place it may break that keeps it no wider than most, or else the
+ * last character that fits (at least one).
+ */
+static size_t
+list_caption_fit(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct layout_caption *caption,
+	size_t start,
+	size_t end,
+	layout_unit most)
+{
+	size_t best;
+	size_t at;
+	size_t trimmed;
+	layout_unit width;
+	int breaks;
+
+	/* The places the line may break, until it is too wide. */
+	best = start;
+	for (at = start + 1U; at <= end && at - start <= LIST_CAPTION_UNITS; at++) {
+		if (at < end) {
+			breaks = list_caption_breaks(caption->units, at);
+			if (!breaks)
+				continue;
+		}
+		trimmed = list_caption_trim(caption->units, start, at);
+		width = list_caption_width(walk, font, caption, start, trimmed);
+		if (width > most)
+			break;
+		best = at;
+	}
+	if (best > start || start >= end)
+		return best;
+
+	/* A word wider than the line breaks between its characters, a surrogate pair kept together. */
+	for (at = start + 1U; at <= end && at - start <= LIST_CAPTION_UNITS; at++) {
+		if (at < end && caption->units[at] >= 0xdc00U && caption->units[at] < 0xe000U)
+			continue;
+		width = list_caption_width(walk, font, caption, start, at);
+		if (width > most && best > start)
+			break;
+		best = at;
+		if (width > most)
+			break;
+	}
+
+	/* Succeeded: the line takes at least one character. */
+	return best;
+}
+
+/* Tells whether a line may break before a code unit of a text (never inside a surrogate pair). */
+static int
+list_caption_breaks(
+	const uint16_t *units,
+	size_t at)
+{
+	uint32_t before;
+	uint32_t after;
+	int space;
+
+	/* Before or after a space. */
+	space = text_is_space(units[at - 1U]) || text_is_space(units[at]);
+	if (space)
+		return 1;
+
+	/* The code points on both sides. */
+	before = units[at - 1U];
+	after = units[at];
+	if (after >= 0xdc00U && after < 0xe000U && before >= 0xd800U && before < 0xdc00U)
+		return 0;
+	if (before >= 0xdc00U && before < 0xe000U && at >= 2U && units[at - 2U] >= 0xd800U && units[at - 2U] < 0xdc00U)
+		before = 0x10000U + (((uint32_t)units[at - 2U] - 0xd800U) << 10) + (before - 0xdc00U);
+	if (after >= 0xd800U && after < 0xdc00U)
+		after = 0x10000U + ((after - 0xd800U) << 10) + ((uint32_t)units[at + 1U] - 0xdc00U);
+
+	/* Succeeded: as the line breaking rules say. */
+	return text_break_between(before, after, 0);
+}
+
+/* Gives a line's end without the spaces before it. */
+static size_t
+list_caption_trim(
+	const uint16_t *units,
+	size_t start,
+	size_t end)
+{
+	int space;
+
+	/* Back over the spaces. */
+	while (end > start) {
+		space = text_is_space(units[end - 1U]);
+		if (!space)
+			break;
+		end--;
+	}
+
+	/* Succeeded: the end. */
+	return end;
+}
+
+/* Tells how wide a range of a cue's words is as list_text_run draws it. */
+static layout_unit
+list_caption_width(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct layout_caption *caption,
+	size_t start,
+	size_t end)
+{
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	struct text_glyph glyph;
+	layout_unit pen;
+	int more;
+	int error;
+
+	/* Nothing for no words. */
+	if (walk->error != 0 || end <= start)
+		return 0;
+
+	/* Each glyph's advance. */
+	pen = 0;
+	text_shape_begin(&shape, walk->text, font, caption->units, caption->length, start, end, layout_shape_joins(0, 0));
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
+		if (error != 0) {
+			walk->error = error;
+			return pen;
+		}
+		pen = layout_pen_advance(pen, (layout_unit)glyph.advance_units);
+	}
+
+	/* Succeeded: the width. */
+	return pen;
 }
 
 /*
@@ -14649,6 +15320,17 @@ list_background_size(
 	float scale_height;
 	int width_auto;
 	int height_auto;
+	int no_ratio;
+
+	/* A vector picture with a side of zero of its own has no tile. */
+	if (!gradient &&
+	    image->vector &&
+	    image->has_natural &&
+	    (image->natural_width == 0 || image->natural_height == 0)) {
+		*width = 0;
+		*height = 0;
+		return;
+	}
 
 	/* The image's own size (its resolution and the zoom change what a CSS pixel of it is). */
 	scale = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
@@ -14700,13 +15382,15 @@ list_background_size(
 		*height = (layout_unit)(natural_height * scale + 0.5f);
 		return;
 	}
-	if (width_auto && height_auto && image->vector && image->no_ratio) {
-		*width = area->width;
-		*height = area->height;
-		return;
-	}
 	*width = (layout_unit)natural_width;
 	*height = (layout_unit)natural_height;
+
+	/* A vector picture with no ratio takes from the area each side it has none of its own for. */
+	no_ratio = image->vector && image->no_ratio;
+	if (no_ratio && (image->missing_sides & IMG_NO_WIDTH) != 0)
+		*width = area->width;
+	if (no_ratio && (image->missing_sides & IMG_NO_HEIGHT) != 0)
+		*height = area->height;
 	if (!width_auto)
 		*width = list_background_length(&sizes[0], area->width);
 	if (!height_auto)
@@ -14718,19 +15402,11 @@ list_background_size(
 	if (*height < 0)
 		*height = 0;
 
-	/* An auto side follows the other through the ratio (or takes the area's side when there is none). */
-	if (width_auto && !height_auto) {
-		if (image->vector && image->no_ratio)
-			*width = area->width;
-		else
-			*width = (layout_unit)((float)*height * natural_width / natural_height);
-	}
-	if (height_auto && !width_auto) {
-		if (image->vector && image->no_ratio)
-			*height = area->height;
-		else
-			*height = (layout_unit)((float)*width * natural_height / natural_width);
-	}
+	/* An auto side follows the other through the ratio, when there is one. */
+	if (width_auto && !height_auto && !no_ratio)
+		*width = (layout_unit)((float)*height * natural_width / natural_height);
+	if (height_auto && !width_auto && !no_ratio)
+		*height = (layout_unit)((float)*width * natural_height / natural_width);
 }
 
 /* Resolves a length of the background against a length of its area (a percentage of it, or pixels). */

@@ -27,10 +27,11 @@
 #define GT_BASE		0
 #define GT_LIMIT	1
 
-/* The tracks that take what is left after the limits: all the affected ones, or the ones with an intrinsic or a max-content maximum. */
+/* The tracks that take what is left after the limits: all the affected ones, the ones with an intrinsic or a max-content maximum, or all but a fit-content() that has reached its argument. */
 #define GT_BEYOND_ALL		0
 #define GT_BEYOND_INTRINSIC	1
 #define GT_BEYOND_MAX_CONTENT	2
+#define GT_BEYOND_FIT		3
 
 /*
  * The sizing in progress: the tracks' base sizes and growth limits, the
@@ -388,8 +389,8 @@ gt_size_of(
 	if (target == GT_BASE)
 		return state->base[track];
 
-	/* A growth limit that is infinite, or that may grow without bound this round, counts as the base size. */
-	if (state->limit[track] >= GT_INFINITE || state->growable[track])
+	/* A growth limit that is infinite counts as the base size. */
+	if (state->limit[track] >= GT_INFINITE)
 		return state->base[track];
 	return state->limit[track];
 }
@@ -526,11 +527,11 @@ gt_spread(
 		if (target == GT_BASE) {
 			if (state->limit[index] < GT_INFINITE)
 				state->room[index] = state->limit[index] - state->base[index];
-		} else if (track->maximum == GRID_TRACK_FIT_CONTENT) {
-			state->room[index] = track->maximum_length - gt_size_of(state, index, target);
 		} else if (state->limit[index] < GT_INFINITE && !state->growable[index]) {
 			/* A growth limit already finite does not take space before the infinite ones do. */
 			state->room[index] = 0;
+		} else if (track->maximum == GRID_TRACK_FIT_CONTENT) {
+			state->room[index] = track->maximum_length - gt_size_of(state, index, target);
 		}
 		if (state->room[index] < 0)
 			state->room[index] = 0;
@@ -555,13 +556,17 @@ gt_spread(
 				    (track->maximum == GRID_TRACK_FIT_CONTENT &&
 				    state->base[index] + state->grow[index] < track->maximum_length))
 					state->active[index] = 1;
+			} else if (beyond == GT_BEYOND_FIT) {
+				if (track->maximum != GRID_TRACK_FIT_CONTENT ||
+				    gt_size_of(state, index, target) + state->grow[index] < track->maximum_length)
+					state->active[index] = 1;
 			} else {
 				state->active[index] = 1;
 			}
 			if (state->active[index])
 				count++;
 		}
-		if (count == 0) {
+		if (count == 0 && beyond != GT_BEYOND_FIT) {
 			for (index = first; index < first + span; index++) {
 				state->active[index] = state->affected[index];
 				if (state->active[index])
@@ -593,7 +598,7 @@ gt_apply(
 				state->base[index] += state->planned[index];
 			} else {
 				/* A limit that was infinite becomes finite and may grow further in the next step. */
-				if (state->limit[index] >= GT_INFINITE || state->growable[index]) {
+				if (state->limit[index] >= GT_INFINITE) {
 					state->limit[index] = state->base[index] + state->planned[index];
 					if (state->limit[index] >= GT_INFINITE)
 						state->limit[index] = GT_INFINITE - 1;
@@ -822,6 +827,8 @@ gt_pass(
 	if (step == 4 || step == 5) {
 		target = GT_LIMIT;
 		beyond = GT_BEYOND_ALL;
+		if (step == 5)
+			beyond = GT_BEYOND_FIT;
 	}
 
 	/* Each item's increases, the greatest taken for each track. */
