@@ -34,6 +34,9 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+/* Where the installed system has sudo, as the index's setid records name it; without it root takes the user's password. */
+#define INST_SUDO		"/usr/bin/sudo"
+
 /* The helper, the index and the licences of the system it downloaded, and klsudo. */
 #define INST_HELPER		KEILAND_LIBEXECDIR "/installer-helper"
 #ifndef INST_INDEX
@@ -269,6 +272,7 @@ struct inst_license {
 /*
  * The index of what can be installed (/opt/installer/index), read once at
  * the start, and the units the items chosen install with what they need.
+ * sudo_unit names the unit sudo is in, and is empty when none has it.
  */
 struct inst_catalog {
 	int read;
@@ -279,6 +283,7 @@ struct inst_catalog {
 	unsigned item_count;
 	struct inst_license license[INST_LICENSES_MAX];
 	unsigned license_count;
+	char sudo_unit[INST_NAME_MAX];
 	int closure[INST_UNITS_MAX];
 	uint64_t chosen_bytes;
 	uint64_t chosen_entries;

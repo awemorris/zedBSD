@@ -238,7 +238,8 @@ Rules the screens apply (the helper checks them again, section 4.3):
   installed system's root has no usable password, so the system is administered
   with `sudo`. A system configured without `sudo` needs another means of
   administration, and the installer then gives root the user's password (4.4).
-  The Confirm screen says how the user signs in and that root is locked.
+  The Confirm screen says how the user signs in, and whether root is locked or
+  has the user's password (by whether a `setid` record of the index names sudo).
 
 Text is translated through the `installer` domain and follows the desktop's
 language.
