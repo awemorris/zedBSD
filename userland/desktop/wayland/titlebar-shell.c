@@ -419,6 +419,7 @@ static unsigned shell_field_held(struct kwl_object *surface, const struct kwl_ti
 static unsigned shell_crumb_boxed(struct kwl_object *surface, uint32_t id);
 static void shell_draw_crumb_box(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, unsigned docked, const struct kwl_titlebar_control *control, int32_t x, int32_t y, int32_t width, int32_t size, const float *ink, float fade, unsigned recording);
 static int32_t shell_crumb_least(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_control *control);
+static int32_t shell_narrow_search(struct shell_item *items, unsigned count, unsigned compact_search, int32_t lacking);
 static int32_t shell_item_width(struct kwl_server *server, const struct kwl_titlebar_control *control, int32_t size, unsigned compact_search);
 static unsigned shell_side(const struct kwl_titlebar_control *control);
 static int32_t shell_crumb_full(struct kwl_server *server, const struct kwl_titlebar_control *control);
@@ -1920,9 +1921,11 @@ shell_layout(
 		    as_field == 0U)
 			victim = crumb;
 
-		/* Only the primary controls are left: they stay, whatever the room. */
-		if (victim == SHELL_ITEMS)
+		/* Only the primary controls are left: they stay, and a search field open among them takes the room there is. */
+		if (victim == SHELL_ITEMS) {
+			needed -= shell_narrow_search(items, count, *compact_search, needed - available);
 			break;
+		}
 
 		/* The victim's whole unit gives way. */
 		unit = items[victim].unit;
@@ -1946,6 +1949,38 @@ shell_layout(
 
 	/* Succeeded: the items. */
 	return count;
+}
+
+/*
+ * Narrows the open search field of a layout by the room it lacks, down to
+ * SEARCH_LEAST, so that it does not cover the controls beside it.  Returns
+ * how much narrower the field became (0 when the search is a button).
+ */
+static int32_t
+shell_narrow_search(
+	struct shell_item *items,
+	unsigned count,
+	unsigned compact_search,
+	int32_t lacking)
+{
+	unsigned index;
+
+	/* A button does not get narrower. */
+	if (compact_search != 0U)
+		return 0;
+
+	/* The field gives what is lacking, no more than it has over its least. */
+	for (index = 0; index < count; index++) {
+		if (items[index].shown == 0U || items[index].control->role != KWL_CONTROL_SEARCH)
+			continue;
+		if (lacking > items[index].width - SEARCH_LEAST)
+			lacking = items[index].width - SEARCH_LEAST;
+		items[index].width -= lacking;
+		return lacking;
+	}
+
+	/* No search field shown. */
+	return 0;
 }
 
 /* Measures a control that is not a breadcrumb: a button's square, a segment's face, a field, a label. */
