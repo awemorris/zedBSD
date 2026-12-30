@@ -111,6 +111,9 @@
 /* The most items of a faded group that are looked at for covering one another (each against the ones before it). */
 #define LIST_FADE_BOXES		64
 
+/* The color of the dots of a resize grip. */
+#define LIST_GRIP_COLOR	0xff666666U
+
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
@@ -903,6 +906,7 @@ static layout_unit list_caption_width(struct list_walk *walk, const struct text_
 static void list_image_overlay(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int pixel, int pixels);
 static void list_control(struct list_walk *walk, const struct layout_box *box);
+static void list_grip(struct list_walk *walk, const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_check_round(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
 static void list_strokes(struct list_walk *walk, const float strokes[][4][2], int count, layout_unit x, layout_unit y, layout_unit side, uint32_t color);
@@ -4495,6 +4499,10 @@ list_box_own(
 	/* The lines between its columns. */
 	if (own && box->style->column_rule_style != CSS_BORDER_NONE && box->style->column_rule_style != CSS_BORDER_HIDDEN)
 		list_column_rules(walk, box);
+
+	/* The grip of a box that can be resized, at its corner. */
+	if (own)
+		list_grip(walk, box);
 
 	/*
 	 * A formula's fraction bar, a root's line and sign, or a stretched operator's glyph (math.c keeps a line of no
@@ -11234,6 +11242,51 @@ list_control(
 	list_control_text(walk, box);
 	if (clipped)
 		list_unclip(walk);
+
+	/* The grip of a textarea that can be resized, over its corner. */
+	list_grip(walk, box);
+}
+
+/*
+ * Draws the resize grip of a box, if it has one: two slanted lines of dots of
+ * one CSS pixel in the corner of the padding box, as Chromium does.
+ */
+static void
+list_grip(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	/* The dots, each a column and a row counted from 1 at the corner: the long line, then the short one. */
+	static const unsigned char dots[10][2] = {
+		{ 3, 9 }, { 4, 8 }, { 5, 7 }, { 6, 6 }, { 7, 5 }, { 8, 4 }, { 9, 3 },
+		{ 3, 5 }, { 4, 4 }, { 5, 3 }
+	};
+	layout_unit x;
+	layout_unit y;
+	layout_unit size;
+	layout_unit dot;
+	layout_unit left;
+	layout_unit top;
+	int index;
+	int axes;
+	int rtl;
+
+	/* A box without a grip draws nothing. */
+	axes = layout_grip(box, &x, &y, &size);
+	if (axes == 0)
+		return;
+
+	/* A dot is one CSS pixel at the box's zoom; the columns count from the right edge, or from the left when the grip is there. */
+	dot = layout_from_px(box->style->zoom_eff);
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	for (index = 0; index < 10; index++) {
+		if (rtl)
+			left = box->x + x + (dots[index][0] - 1) * dot;
+		else
+			left = box->x + x + size - dots[index][0] * dot;
+		top = box->y + y + size - dots[index][1] * dot;
+		list_rect(walk, left, top, dot, dot, LIST_GRIP_COLOR);
+	}
 }
 
 /*
