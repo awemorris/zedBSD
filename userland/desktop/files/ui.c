@@ -331,6 +331,7 @@ fm_ui_tick(
 	uint64_t before;
 	uint64_t after;
 	int made;
+	int stale;
 	int error;
 
 	/* The time now, which the lists' dates and the messages are measured by. */
@@ -376,8 +377,20 @@ fm_ui_tick(
 		return;
 	tab->checked_at = now;
 
-	/* Only a folder is watched. */
+	/* The Today page counts its folders' items again when one of them changed. */
 	visit = &tab->history[tab->history_index];
+	if (visit->location.kind == FM_LOCATION_TODAY) {
+		stale = fm_home_stale(app);
+		if (stale != 0) {
+			fm_home_gather(app);
+			app->dirty = 1;
+		}
+
+		/* It has no items of its own. */
+		return;
+	}
+
+	/* Otherwise only a folder is watched. */
 	if (visit->location.kind != FM_LOCATION_FOLDER)
 		return;
 
@@ -848,8 +861,9 @@ fm_ui_wait(
 /*
  * Reports how long the main loop may sleep before fm_ui_tick has timed
  * work, in milliseconds: the message shown runs out, or the folder shown
- * is checked for changes (every two seconds).  Returns -1 when neither is
- * due (only input and the file manager's work wake the loop).
+ * (or the folders on the Today page) is checked for changes, every two
+ * seconds.  Returns -1 when neither is due (only input and the file
+ * manager's work wake the loop).
  */
 int
 fm_ui_due(
@@ -877,10 +891,11 @@ fm_ui_due(
 			earliest = check;
 	}
 
-	/* The folder shown, checked two seconds after the last check. */
+	/* The folder shown, or Today's folders, checked two seconds after the last check. */
 	tab = fm_ui_tab(app);
 	visit = &tab->history[tab->history_index];
-	if (visit->location.kind == FM_LOCATION_FOLDER) {
+	if (visit->location.kind == FM_LOCATION_FOLDER ||
+	    visit->location.kind == FM_LOCATION_TODAY) {
 		check = tab->checked_at + 2000U;
 		if (check < earliest)
 			earliest = check;
