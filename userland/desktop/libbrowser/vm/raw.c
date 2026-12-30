@@ -16,6 +16,7 @@
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
 #include "vm/raw.h"
+#include "vm/raw-float.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -126,6 +127,10 @@ static __inline uint32_t raw_count_leading(uint64_t value, uint32_t width);
 static __inline uint32_t raw_count_trailing(uint64_t value, uint32_t width);
 static int raw_divide32(uint32_t operation, uint32_t left, uint32_t right, uint64_t *result);
 static int raw_divide64(uint32_t operation, uint64_t left, uint64_t right, uint64_t *result);
+static int raw_convert(uint32_t operation, uint64_t value, uint64_t *result);
+static int raw_make(struct interpreter *run, struct vm_raw_instance *instance, uint32_t index);
+static int raw_find_indirect(struct interpreter *run, struct vm_raw_instance *instance, uint32_t pc, const struct vm_raw_table *table,
+    uint32_t index, uint32_t type, uint64_t shape, vm_value *callee);
 static __inline int raw_little_endian(void);
 static __inline uint16_t raw_load_16(const unsigned char *place);
 static __inline uint32_t raw_load_32(const unsigned char *place);
@@ -145,7 +150,8 @@ static int raw_check_register(const struct vm_code *code, char kind, uint32_t nu
 static int raw_check_target(const struct vm_code *code, uint32_t offset, const uint8_t *starts, uint32_t difference);
 static int raw_check_range(uint32_t first, uint32_t count, uint32_t low, uint32_t high);
 static int raw_check_special(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t offset, const uint8_t *starts);
-static int raw_check_call(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t first, uint32_t numbers, uint32_t references, uint32_t reference_first, uint32_t function);
+static int raw_check_call(const struct vm_code *code, uint32_t first, uint32_t numbers, uint32_t references, uint32_t reference_first);
+static int raw_check_table_call(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t index_register, uint32_t table);
 
 /*
  * Makes a function of an instance whose code is a stub of a function type.
@@ -385,6 +391,10 @@ vm_raw_run(
 	uint64_t right64;
 	uint64_t value;
 	uint64_t quotient;
+	uint64_t source;
+	uint64_t length;
+	const struct vm_raw_table *table;
+	uint32_t type;
 	int reason;
 	int status;
 
@@ -504,7 +514,37 @@ vm_raw_run(
 				if (status != 0)
 					return status;
 				break;
+			case VM_RAW_CALL_INDIRECT:
+				/* Through a table: the index from a number register, the type and the table; numbers only. */
+				run->pc = pc;
+				index = (uint32_t)registers[words[pc + 2U] & 0xFFFFU];
+				type = words[pc + 3U];
+				table = instance->tables[words[pc + 4U]];
+				shape = words[pc + 1U];
+				status = raw_find_indirect(run, instance, pc, table, index, type, shape, &callee);
+				if (status != 0)
+					return status;
+				status = vm_raw_push(run, callee, run->base + 1U, pc, &registers[a], NULL);
+				if (status != 0)
+					return status;
+				break;
+			case VM_RAW_CALL_INDIRECT_WIDE:
+				/* The same, with a run of references too, whose first register shares the index's word. */
+				run->pc = pc;
+				second = words[pc + 3U];
+				index = (uint32_t)registers[second >> 16];
+				type = words[pc + 4U];
+				table = instance->tables[words[pc + 5U]];
+				shape = (uint64_t)words[pc + 1U] | ((uint64_t)words[pc + 2U] << 32);
+				status = raw_find_indirect(run, instance, pc, table, index, type, shape, &callee);
+				if (status != 0)
+					return status;
+				status = vm_raw_push(run, callee, run->base + 1U, pc, &registers[a], &registers[second & 0xFFFFU]);
+				if (status != 0)
+					return status;
+				break;
 			case VM_RAW_MOVE:
+			case VM_RAW_REF_MOVE:
 				registers[a] = registers[words[pc + 1U] & 0xFFFFU];
 				pc += 2U;
 				continue;
@@ -518,6 +558,7 @@ vm_raw_run(
 				pc += 3U;
 				continue;
 			case VM_RAW_SELECT:
+			case VM_RAW_REF_SELECT:
 				/* The first when the condition's i32 is not zero. */
 				second = words[pc + 1U];
 				left32 = (uint32_t)registers[words[pc + 2U] & 0xFFFFU];
@@ -642,6 +683,151 @@ vm_raw_run(
 				/* In pages. */
 				registers[a] = (uint32_t)(memory_bytes / VM_RAW_PAGE_BYTES);
 				pc += 1U;
+				continue;
+			case VM_RAW_MEMORY_COPY:
+				/* Both runs wholly in the memory, or nothing is written; they may overlap. */
+				second = words[pc + 1U];
+				address = (uint32_t)registers[a];
+				source = (uint32_t)registers[second & 0xFFFFU];
+				length = (uint32_t)registers[second >> 16];
+				if (address + length > memory_bytes || source + length > memory_bytes) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_MEMORY);
+					return status;
+				}
+				if (length != 0U)
+					memmove(memory + address, memory + source, (size_t)length);
+				pc += 2U;
+				continue;
+			case VM_RAW_MEMORY_FILL:
+				/* The byte is the low one of the second register's. */
+				second = words[pc + 1U];
+				address = (uint32_t)registers[a];
+				value = registers[second & 0xFFFFU];
+				length = (uint32_t)registers[second >> 16];
+				if (address + length > memory_bytes) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_MEMORY);
+					return status;
+				}
+				if (length != 0U)
+					memset(memory + address, (int)(value & 0xFFU), (size_t)length);
+				pc += 2U;
+				continue;
+			case VM_RAW_REF_NULL:
+				registers[a] = VM_VALUE_NULL;
+				pc += 1U;
+				continue;
+			case VM_RAW_REF_IS_NULL:
+				/* Only null: undefined is a value of JavaScript's, not the null reference. */
+				value = registers[words[pc + 1U] & 0xFFFFU];
+				registers[a] = 0;
+				if (value == VM_VALUE_NULL)
+					registers[a] = 1;
+				pc += 2U;
+				continue;
+			case VM_RAW_REF_FUNC:
+				/* The function of the number, which the host makes if it is not there; making it may grow the memory. */
+				index = words[pc + 1U];
+				run->pc = pc;
+				status = raw_make(run, instance, index);
+				if (status != 0)
+					return status;
+				registers[a] = instance->functions[index];
+				memory = instance->memory->bytes;
+				memory_bytes = instance->memory->size;
+				pc += 2U;
+				continue;
+			case VM_RAW_TABLE_GET:
+				/* The item at the index, which is in the table. */
+				second = words[pc + 1U];
+				table = instance->tables[words[pc + 2U]];
+				index = (uint32_t)registers[second & 0xFFFFU];
+				if (index >= table->count) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_TABLE);
+					return status;
+				}
+				registers[second >> 16] = table->items[index];
+				pc += 3U;
+				continue;
+			case VM_RAW_TABLE_SIZE:
+				table = instance->tables[words[pc + 1U]];
+				registers[a] = table->count;
+				pc += 2U;
+				continue;
+			RAW_UNARY(VM_RAW_F32_ABS, raw_f32_abs((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_NEG, raw_f32_neg((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_CEIL, raw_f32_ceil((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_FLOOR, raw_f32_floor((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_TRUNC, raw_f32_trunc((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_NEAREST, raw_f32_nearest((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_SQRT, raw_f32_sqrt((uint32_t)value));
+			RAW_I32_BINARY(VM_RAW_F32_ADD, raw_f32_add(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_SUB, raw_f32_sub(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_MUL, raw_f32_mul(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_DIV, raw_f32_div(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_MIN, raw_f32_min(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_MAX, raw_f32_max(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_COPYSIGN, raw_f32_copysign(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_EQ, raw_f32_eq(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_NE, raw_f32_ne(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_LT, raw_f32_lt(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_GT, raw_f32_gt(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_LE, raw_f32_le(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_GE, raw_f32_ge(left32, right32));
+			RAW_UNARY(VM_RAW_F64_ABS, raw_f64_abs(value));
+			RAW_UNARY(VM_RAW_F64_NEG, raw_f64_neg(value));
+			RAW_UNARY(VM_RAW_F64_CEIL, raw_f64_ceil(value));
+			RAW_UNARY(VM_RAW_F64_FLOOR, raw_f64_floor(value));
+			RAW_UNARY(VM_RAW_F64_TRUNC, raw_f64_trunc(value));
+			RAW_UNARY(VM_RAW_F64_NEAREST, raw_f64_nearest(value));
+			RAW_UNARY(VM_RAW_F64_SQRT, raw_f64_sqrt(value));
+			RAW_I64_BINARY(VM_RAW_F64_ADD, raw_f64_add(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_SUB, raw_f64_sub(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_MUL, raw_f64_mul(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_DIV, raw_f64_div(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_MIN, raw_f64_min(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_MAX, raw_f64_max(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_COPYSIGN, raw_f64_copysign(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_EQ, raw_f64_eq(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_NE, raw_f64_ne(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_LT, raw_f64_lt(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_GT, raw_f64_gt(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_LE, raw_f64_le(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_GE, raw_f64_ge(left64, right64));
+			case VM_RAW_I32_TRUNC_F32_S:
+			case VM_RAW_I32_TRUNC_F32_U:
+			case VM_RAW_I32_TRUNC_F64_S:
+			case VM_RAW_I32_TRUNC_F64_U:
+			case VM_RAW_I64_TRUNC_F32_S:
+			case VM_RAW_I64_TRUNC_F32_U:
+			case VM_RAW_I64_TRUNC_F64_S:
+			case VM_RAW_I64_TRUNC_F64_U:
+			case VM_RAW_I32_TRUNC_SAT_F32_S:
+			case VM_RAW_I32_TRUNC_SAT_F32_U:
+			case VM_RAW_I32_TRUNC_SAT_F64_S:
+			case VM_RAW_I32_TRUNC_SAT_F64_U:
+			case VM_RAW_I64_TRUNC_SAT_F32_S:
+			case VM_RAW_I64_TRUNC_SAT_F32_U:
+			case VM_RAW_I64_TRUNC_SAT_F64_S:
+			case VM_RAW_I64_TRUNC_SAT_F64_U:
+			case VM_RAW_F32_CONVERT_I32_S:
+			case VM_RAW_F32_CONVERT_I32_U:
+			case VM_RAW_F32_CONVERT_I64_S:
+			case VM_RAW_F32_CONVERT_I64_U:
+			case VM_RAW_F32_DEMOTE_F64:
+			case VM_RAW_F64_CONVERT_I32_S:
+			case VM_RAW_F64_CONVERT_I32_U:
+			case VM_RAW_F64_CONVERT_I64_S:
+			case VM_RAW_F64_CONVERT_I64_U:
+			case VM_RAW_F64_PROMOTE_F32:
+				/* A conversion, of which a truncation that does not saturate may trap. */
+				value = registers[words[pc + 1U] & 0xFFFFU];
+				status = raw_convert(word & 0xFFFFU, value, &quotient);
+				if (status != 0) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_CONVERSION);
+					return status;
+				}
+				registers[a] = quotient;
+				pc += 2U;
 				continue;
 			default:
 				/* An instruction of the host's (the check lets no other in), after which the memory is read again. */
@@ -812,9 +998,12 @@ raw_divide32(
 	uint32_t right,
 	uint64_t *result)
 {
-	/* Nothing divides by zero. */
-	if (right == 0U)
+	/* Nothing divides by zero, and a remainder by zero has a reason of its own. */
+	if (right == 0U) {
+		if (operation == VM_RAW_I32_REM_S || operation == VM_RAW_I32_REM_U)
+			return VM_RAW_TRAP_REMAINDER;
 		return VM_RAW_TRAP_DIVIDE;
+	}
 
 	/* The division of the operation; the most negative number by -1 does not fit, and its remainder is zero. */
 	switch (operation) {
@@ -848,9 +1037,12 @@ raw_divide64(
 	uint64_t right,
 	uint64_t *result)
 {
-	/* Nothing divides by zero. */
-	if (right == 0U)
+	/* Nothing divides by zero, and a remainder by zero has a reason of its own. */
+	if (right == 0U) {
+		if (operation == VM_RAW_I64_REM_S || operation == VM_RAW_I64_REM_U)
+			return VM_RAW_TRAP_REMAINDER;
 		return VM_RAW_TRAP_DIVIDE;
+	}
 
 	/* The division of the operation; the most negative number by -1 does not fit, and its remainder is zero. */
 	switch (operation) {
@@ -874,6 +1066,118 @@ raw_divide64(
 
 	/* Succeeded: the result is set. */
 	return -1;
+}
+
+/* A conversion of the operation: 0 with the result, or -1 for a truncation whose number does not fit. */
+static int
+raw_convert(
+	uint32_t operation,
+	uint64_t value,
+	uint64_t *result)
+{
+	uint32_t narrow;
+	uint32_t word;
+	int status;
+
+	/* The i32 and f32 operands are the low 32 bits; an i32 result stays zero-extended. */
+	narrow = (uint32_t)value;
+	word = 0;
+	status = 0;
+	switch (operation) {
+	case VM_RAW_I32_TRUNC_F32_S:
+		status = raw_f32_to_i32(narrow, 1, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_F32_U:
+		status = raw_f32_to_i32(narrow, 0, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_F64_S:
+		status = raw_f64_to_i32(value, 1, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_F64_U:
+		status = raw_f64_to_i32(value, 0, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I64_TRUNC_F32_S:
+		status = raw_f32_to_i64(narrow, 1, 0, result);
+		break;
+	case VM_RAW_I64_TRUNC_F32_U:
+		status = raw_f32_to_i64(narrow, 0, 0, result);
+		break;
+	case VM_RAW_I64_TRUNC_F64_S:
+		status = raw_f64_to_i64(value, 1, 0, result);
+		break;
+	case VM_RAW_I64_TRUNC_F64_U:
+		status = raw_f64_to_i64(value, 0, 0, result);
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F32_S:
+		status = raw_f32_to_i32(narrow, 1, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F32_U:
+		status = raw_f32_to_i32(narrow, 0, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F64_S:
+		status = raw_f64_to_i32(value, 1, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F64_U:
+		status = raw_f64_to_i32(value, 0, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F32_S:
+		status = raw_f32_to_i64(narrow, 1, 1, result);
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F32_U:
+		status = raw_f32_to_i64(narrow, 0, 1, result);
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F64_S:
+		status = raw_f64_to_i64(value, 1, 1, result);
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F64_U:
+		status = raw_f64_to_i64(value, 0, 1, result);
+		break;
+	case VM_RAW_F32_CONVERT_I32_S:
+		*result = raw_i32_to_f32(narrow, 1);
+		break;
+	case VM_RAW_F32_CONVERT_I32_U:
+		*result = raw_i32_to_f32(narrow, 0);
+		break;
+	case VM_RAW_F32_CONVERT_I64_S:
+		*result = raw_i64_to_f32(value, 1);
+		break;
+	case VM_RAW_F32_CONVERT_I64_U:
+		*result = raw_i64_to_f32(value, 0);
+		break;
+	case VM_RAW_F32_DEMOTE_F64:
+		*result = raw_f64_demote(value);
+		break;
+	case VM_RAW_F64_CONVERT_I32_S:
+		*result = raw_i32_to_f64(narrow, 1);
+		break;
+	case VM_RAW_F64_CONVERT_I32_U:
+		*result = raw_i32_to_f64(narrow, 0);
+		break;
+	case VM_RAW_F64_CONVERT_I64_S:
+		*result = raw_i64_to_f64(value, 1);
+		break;
+	case VM_RAW_F64_CONVERT_I64_U:
+		*result = raw_i64_to_f64(value, 0);
+		break;
+	default:
+		*result = raw_f32_promote(narrow);
+		break;
+	}
+
+	/* A truncation that does not fit trapped. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the result is set. */
+	return 0;
 }
 
 /* Whether this machine keeps the low byte first (the compiler folds it). */
@@ -1047,13 +1351,9 @@ raw_ready(
 	int status;
 
 	/* The host makes a function that is not there yet. */
-	if (instance->functions[index] == VM_VALUE_EMPTY) {
-		status = instance->host->function(run->realm, instance, index);
-		if (status != 0)
-			return status;
-		if (instance->functions[index] == VM_VALUE_EMPTY)
-			return EINVAL;
-	}
+	status = raw_make(run, instance, index);
+	if (status != 0)
+		return status;
 
 	/* A stub is compiled by its first call, through the slot of the table, which the collector knows. */
 	code = vm_function_fixed_part(instance->functions[index])->code;
@@ -1070,6 +1370,88 @@ raw_ready(
 		return EINVAL;
 
 	/* Succeeded: the function to run. */
+	return 0;
+}
+
+/* Has the host fill functions[index] when it is empty. */
+static int
+raw_make(
+	struct interpreter *run,
+	struct vm_raw_instance *instance,
+	uint32_t index)
+{
+	int status;
+
+	/* Most functions are there already. */
+	if (instance->functions[index] != VM_VALUE_EMPTY)
+		return 0;
+
+	/* The host makes it, and must leave one there. */
+	status = instance->host->function(run->realm, instance, index);
+	if (status != 0)
+		return status;
+	if (instance->functions[index] == VM_VALUE_EMPTY)
+		return EINVAL;
+
+	/* Succeeded: the function is there. */
+	return 0;
+}
+
+/*
+ * The function a call through a table runs: the index must be in the table,
+ * the item a function of the type the call names, and a stub is compiled
+ * first and read again from the table (a collection moves it).  The trap's
+ * status, the host's, or EINVAL for a function of the type and of another
+ * shape (the translator's fault).
+ */
+static int
+raw_find_indirect(
+	struct interpreter *run,
+	struct vm_raw_instance *instance,
+	uint32_t pc,
+	const struct vm_raw_table *table,
+	uint32_t index,
+	uint32_t type,
+	uint64_t shape,
+	vm_value *callee)
+{
+	const struct vm_code *code;
+	vm_value item;
+	int status;
+
+	/* The three faults the call traps on, in this order. */
+	if (index >= table->count) {
+		status = raw_trap(run, instance, pc, VM_RAW_TRAP_TABLE);
+		return status;
+	}
+	item = table->items[index];
+	if (item == VM_VALUE_NULL) {
+		status = raw_trap(run, instance, pc, VM_RAW_TRAP_NULL);
+		return status;
+	}
+	code = vm_function_fixed_part(item)->code;
+	if (code->raw_type != type) {
+		status = raw_trap(run, instance, pc, VM_RAW_TRAP_SIGNATURE);
+		return status;
+	}
+
+	/* A stub of the type is compiled through the table's slot, which the collector knows. */
+	if (code->raw_shape != shape && (code->flags & VM_CODE_LAZY) != 0U) {
+		status = instance->host->ready(run->realm, &table->items[index]);
+		if (status != 0)
+			return status;
+		item = table->items[index];
+		if (item == VM_VALUE_NULL)
+			return EINVAL;
+		code = vm_function_fixed_part(item)->code;
+		if (code->raw_type != type)
+			return EINVAL;
+	}
+	if (code->raw_shape != shape)
+		return EINVAL;
+
+	/* Succeeded: the function to run. */
+	*callee = item;
 	return 0;
 }
 
@@ -1131,7 +1513,7 @@ raw_return(
 	for (index = 0; index < number_results; index++)
 		target[index] = numbers[index];
 
-	/* Only a CALL_WIDE has references, from the register in its fourth word. */
+	/* Only a wide call has references, from the register in the low half of its fourth word. */
 	if (reference_results != 0U) {
 		first = words[3] & 0xFFFFU;
 		target = &realm->stack[run->base + FRAME_HEADER + first];
@@ -1431,16 +1813,35 @@ raw_check_special(
 		}
 		break;
 	case VM_RAW_CALL:
-		/* Numbers only. */
-		error = raw_check_call(code, instance, first, code->words[offset + 1U], 0U, 0U, code->words[offset + 2U]);
+		/* Numbers only, then the function's number. */
+		error = raw_check_call(code, first, code->words[offset + 1U], 0U, 0U);
+		if (error == 0 && code->words[offset + 2U] >= instance->function_count)
+			error = EINVAL;
 		break;
 	case VM_RAW_CALL_WIDE:
 		/* The references' first register is the fourth word's low half. */
 		second = code->words[offset + 3U];
 		if ((second >> 16) != 0U)
 			return EINVAL;
-		error = raw_check_call(code, instance, first, code->words[offset + 1U], code->words[offset + 2U], second & 0xFFFFU,
-		    code->words[offset + 4U]);
+		error = raw_check_call(code, first, code->words[offset + 1U], code->words[offset + 2U], second & 0xFFFFU);
+		if (error == 0 && code->words[offset + 4U] >= instance->function_count)
+			error = EINVAL;
+		break;
+	case VM_RAW_CALL_INDIRECT:
+		/* The index's register is the third word's low half; the type is any number, which the call compares. */
+		second = code->words[offset + 2U];
+		if ((second >> 16) != 0U)
+			return EINVAL;
+		error = raw_check_call(code, first, code->words[offset + 1U], 0U, 0U);
+		if (error == 0)
+			error = raw_check_table_call(code, instance, second & 0xFFFFU, code->words[offset + 4U]);
+		break;
+	case VM_RAW_CALL_INDIRECT_WIDE:
+		/* The fourth word has the references' first register and the index's. */
+		second = code->words[offset + 3U];
+		error = raw_check_call(code, first, code->words[offset + 1U], code->words[offset + 2U], second & 0xFFFFU);
+		if (error == 0)
+			error = raw_check_table_call(code, instance, second >> 16, code->words[offset + 5U]);
 		break;
 	case VM_RAW_CALL_HOST:
 		/* The unit's own arguments and results, in registers of both kinds that hold the larger. */
@@ -1466,20 +1867,17 @@ raw_check_special(
 }
 
 /*
- * Checks a call: the arguments and results of each kind are registers of that
- * kind, as many as the larger of the two, and the function is one of the
- * instance's.  numbers and references are the words of the two counts
- * (arguments, then results).
+ * Checks a call's two runs: the arguments and results of each kind are
+ * registers of that kind, as many as the larger of the two.  numbers and
+ * references are the words of the two counts (arguments, then results).
  */
 static int
 raw_check_call(
 	const struct vm_code *code,
-	const struct vm_raw_instance *instance,
 	uint32_t first,
 	uint32_t numbers,
 	uint32_t references,
-	uint32_t reference_first,
-	uint32_t function)
+	uint32_t reference_first)
 {
 	uint32_t arguments;
 	uint32_t results;
@@ -1510,10 +1908,24 @@ raw_check_call(
 	if (error != 0)
 		return error;
 
-	/* The function. */
-	if (function >= instance->function_count)
+	/* Succeeded: the runs are whole. */
+	return 0;
+}
+
+/* Checks a call through a table: the index is in a number register and the table is the instance's. */
+static int
+raw_check_table_call(
+	const struct vm_code *code,
+	const struct vm_raw_instance *instance,
+	uint32_t index_register,
+	uint32_t table)
+{
+	/* The index is a number the collector does not read. */
+	if (index_register >= code->raw_numbers)
+		return EINVAL;
+	if (table >= instance->table_count)
 		return EINVAL;
 
-	/* Succeeded: the call is whole. */
+	/* Succeeded: the call's table and index are good. */
 	return 0;
 }
