@@ -73,6 +73,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/generator.c \
 	$(LIBBROWSER_DIR)/vm/async_iter.c \
 	$(LIBBROWSER_DIR)/vm/interpreter.c \
+	$(LIBBROWSER_DIR)/vm/raw.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
@@ -145,7 +146,9 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
 	$(LIBBROWSER_DIR)/js/tool.c \
 	$(LIBBROWSER_DIR)/wasm/module.c \
-	$(LIBBROWSER_DIR)/wasm/reader.c
+	$(LIBBROWSER_DIR)/wasm/reader.c \
+	$(LIBBROWSER_DIR)/wasm/instruction.c \
+	$(LIBBROWSER_DIR)/wasm/validate.c
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \

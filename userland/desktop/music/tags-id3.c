@@ -124,6 +124,62 @@ mu_tags_id3(
 	return 0;
 }
 
+/*
+ * Copies a UTF-8 value into a text field not yet filled, a damaged character
+ * replaced by U+FFFD.
+ */
+void
+mu_tags_utf8(
+	const unsigned char *value,
+	size_t size,
+	char *field)
+{
+	unsigned char text[ID3_TEXT_ROOM];
+	size_t length;
+
+	/* The value checked, then fitted to the field. */
+	if (field[0] != '\0')
+		return;
+	length = id3_decode(ID3_UTF8, value, size, text, sizeof(text));
+	mu_tags_text(text, length, field);
+}
+
+/*
+ * Keeps a picture as the album's cover: the first JPEG or PNG of a kept size,
+ * which a front cover replaces when it is not one.
+ */
+void
+mu_tags_picture(
+	const unsigned char *data,
+	size_t size,
+	int front,
+	int *front_taken,
+	struct mu_tags *tags)
+{
+	unsigned char *copy;
+	int image;
+
+	/* A JPEG or PNG of a kept size. */
+	if (size > MU_COVER_MAX)
+		return;
+	image = id3_picture_bytes(data, size);
+	if (!image)
+		return;
+
+	/* Kept unless one is already, except that the front cover wins over another. */
+	if (tags->cover != NULL && (*front_taken || !front))
+		return;
+	tags->has_cover = 1;
+	copy = malloc(size);
+	if (copy == NULL)
+		return;
+	memcpy(copy, data, size);
+	free(tags->cover);
+	tags->cover = copy;
+	tags->cover_size = size;
+	*front_taken = front;
+}
+
 /* Reads the ID3v2 tag at the start, when there is one; 0 or ENOMEM. */
 static int
 id3_read_v2(
@@ -390,11 +446,7 @@ id3_frame(
 		id3_picture(tag, data, size, tags);
 }
 
-/*
- * Takes an APIC frame's picture: the text encoding, the media type, the
- * picture's type, a description and the bytes.  The first JPEG or PNG is
- * kept, and a front cover replaces one of another type.
- */
+/* Takes an APIC frame's picture: the text encoding, the media type, the picture's type, a description and the bytes. */
 static void
 id3_picture(
 	struct id3_tag *tag,
@@ -403,12 +455,9 @@ id3_picture(
 	struct mu_tags *tags)
 {
 	const unsigned char *end;
-	unsigned char *copy;
 	unsigned encoding;
 	unsigned type;
 	size_t at;
-	size_t length;
-	int image;
 
 	/* The encoding and the media type, ended by a NUL. */
 	if (size < 2U)
@@ -428,26 +477,8 @@ id3_picture(
 	if (at >= size)
 		return;
 
-	/* A JPEG or PNG of a kept size. */
-	length = size - at;
-	if (length > MU_COVER_MAX)
-		return;
-	image = id3_picture_bytes(data + at, length);
-	if (!image)
-		return;
-
-	/* Kept unless one is already, except that the front cover wins over another. */
-	if (tags->cover != NULL && (tag->front || type != ID3_FRONT_COVER))
-		return;
-	tags->has_cover = 1;
-	copy = malloc(length);
-	if (copy == NULL)
-		return;
-	memcpy(copy, data + at, length);
-	free(tags->cover);
-	tags->cover = copy;
-	tags->cover_size = length;
-	tag->front = type == ID3_FRONT_COVER;
+	/* The bytes after them. */
+	mu_tags_picture(data + at, size - at, type == ID3_FRONT_COVER, &tag->front, tags);
 }
 
 /* Tells whether bytes start as a JPEG or a PNG does. */

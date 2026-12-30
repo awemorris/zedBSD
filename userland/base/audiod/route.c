@@ -502,6 +502,23 @@ audiod_route_capture_allowed(
 	return allowed;
 }
 
+/*
+ * Tells whether a client may record what the streams play (a monitor
+ * stream): who may choose routes, the seat's user, root and the daemon.
+ */
+int
+audiod_route_monitor_allowed(
+	const struct audiod_client *client)
+{
+	int allowed;
+
+	/* Who may choose routes. */
+	allowed = route_may_choose(client);
+
+	/* Succeeded or not. */
+	return allowed;
+}
+
 /* Tells whether there is an output at all (WELCOME's device, every version). */
 int
 audiod_route_output_exists(

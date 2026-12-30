@@ -1,0 +1,617 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+# SPDX-License-Identifier: Zlib
+"""The files of the fake SMB server: names, handles and the commands that
+work on them, over the directory of a share."""
+
+import errno
+import os
+import stat
+import struct
+
+from smb_fake_wire import from_utf16, need, payload_slice, STATUS, utf16
+
+# The FileId that stands for the handle of the request before, in a compound.
+PREVIOUS = b"\xff" * 16
+
+# Where each request body names a handle.
+FID_OFFSETS = {"CLOSE": 8, "FLUSH": 8, "IOCTL": 8, "QUERY_DIRECTORY": 8, "READ": 16, "WRITE": 16,
+               "SET_INFO": 16, "QUERY_INFO": 24}
+
+# The characters a name may not have on the server, written in the private use
+# area as Services for Macintosh does; a space or a dot that ends a part too.
+LOCAL_TO_WIRE = {code: 0xF000 + code for code in range(1, 32)}
+LOCAL_TO_WIRE.update({ord(character): 0xF020 + index for index, character in enumerate('"*:<>?\\|')})
+WIRE_TO_LOCAL = {wire: local for local, wire in LOCAL_TO_WIRE.items()}
+
+FILETIME_OF_1970 = 116444736000000000
+
+ATTRIBUTE_READONLY = 0x01
+ATTRIBUTE_DIRECTORY = 0x10
+ATTRIBUTE_ARCHIVE = 0x20
+ATTRIBUTE_REPARSE = 0x400
+TAG_SYMLINK = 0xA000000C
+
+# The rights of DesiredAccess.
+READ_DATA = 0x0001
+WRITE_DATA = 0x0002
+APPEND_DATA = 0x0004
+WRITE_EA = 0x0010
+WRITE_ATTRIBUTES = 0x0100
+DELETE = 0x00010000
+MAXIMUM_ALLOWED = 0x02000000
+GENERIC_ALL = 0x10000000
+GENERIC_WRITE = 0x40000000
+GENERIC_READ = 0x80000000
+CHANGING = WRITE_DATA | APPEND_DATA | WRITE_EA | WRITE_ATTRIBUTES | DELETE
+
+OPTION_DIRECTORY = 0x00000001
+OPTION_NON_DIRECTORY = 0x00000040
+OPTION_REPARSE_POINT = 0x00200000
+
+
+class Refused(Exception):
+    """A request that is answered with an error status."""
+
+    def __init__(self, status):
+        Exception.__init__(self, status)
+        self.status = STATUS[status] if isinstance(status, str) else status
+
+
+def status_of(error):
+    """The status for what the operating system refused."""
+    names = {errno.ENOENT: "OBJECT_NAME_NOT_FOUND", errno.EEXIST: "OBJECT_NAME_COLLISION",
+             errno.EISDIR: "FILE_IS_A_DIRECTORY", errno.ENOTDIR: "NOT_A_DIRECTORY",
+             errno.ENOTEMPTY: "DIRECTORY_NOT_EMPTY", errno.EACCES: "ACCESS_DENIED",
+             errno.EPERM: "ACCESS_DENIED", errno.ENOSPC: "DISK_FULL"}
+    if error.errno in names:
+        return STATUS[names[error.errno]]
+    return 0xC0000185
+
+
+# ---------------------------------------------------------------- names
+
+def local_part(part):
+    """One part of a path as the client sent it, as the name on the disk."""
+    local = part.translate(WIRE_TO_LOCAL)
+    if part.endswith("\uf028"):
+        local = local[:-1] + " "
+    elif part.endswith("\uf029"):
+        local = local[:-1] + "."
+    return local
+
+
+def wire_part(local):
+    """A name on the disk as it is written to the client."""
+    if local in (".", ".."):
+        return local
+    wire = local.translate(LOCAL_TO_WIRE)
+    if wire.endswith(" "):
+        wire = wire[:-1] + "\uf028"
+    elif wire.endswith("."):
+        wire = wire[:-1] + "\uf029"
+    return wire
+
+
+def parse_path(name):
+    """The local parts of a path relative to the top of a share."""
+    if not name:
+        return []
+    parts = []
+    for part in name.split("\\"):
+        local = local_part(part)
+        if local in ("", ".", "..") or "/" in local or "\0" in local:
+            raise Refused("OBJECT_NAME_INVALID")
+        parts.append(local)
+    return parts
+
+
+def encode_name(local):
+    return local.encode("utf-8", "surrogatepass")
+
+
+def decode_name(raw):
+    """A name of the disk as text, or None when it is not WTF-8."""
+    try:
+        text = raw.decode("utf-8", "surrogatepass")
+    except UnicodeDecodeError:
+        return None
+    again = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    if encode_name(again) != raw:
+        return None
+    return text
+
+
+def printable(text):
+    return "".join(c if c.isprintable() else "\\u%04x" % ord(c) for c in text)
+
+
+def filetime(nanoseconds):
+    return nanoseconds // 100 + FILETIME_OF_1970
+
+
+# ---------------------------------------------------------------- handles
+
+class Node:
+    """What a path names: its attributes, times, sizes and number."""
+
+    def __init__(self, attributes, tag, created, accessed, written, allocation, size, number):
+        self.attributes = attributes
+        self.tag = tag
+        self.created = created
+        self.accessed = accessed
+        self.written = written
+        self.changed = created
+        self.allocation = allocation
+        self.size = size
+        self.number = number
+
+    def times(self):
+        return (self.created, self.accessed, self.written, self.changed)
+
+    @property
+    def directory(self):
+        return bool(self.attributes & ATTRIBUTE_DIRECTORY)
+
+
+class Handle:
+    """One open file or folder of a session."""
+
+    def __init__(self, file_id, tree, share, parts, access):
+        self.file_id = file_id
+        self.tree = tree
+        self.share = share
+        self.parts = parts
+        self.access = access
+        self.directory = False
+        self.virtual = False
+        self.fd = None
+        self.delete_pending = False
+        self.names = None
+        self.position = 0
+
+    @property
+    def number(self):
+        return struct.unpack_from("<Q", self.file_id, 0)[0]
+
+
+class FileCommands:
+    """The commands on files of one connection."""
+
+    # -------------------------------------------------------- paths
+
+    def is_virtual(self, parts):
+        return bool(parts) and parts[0] in self.options.many
+
+    def full_path(self, share, parts):
+        root = os.fsencode(self.options.shares[share])
+        return os.path.join(root, *[encode_name(part) for part in parts]) if parts else root
+
+    def resolve(self, share, parts):
+        """The path on the disk and its lstat (None when only the last part is absent);
+        no symbolic link is followed on the way."""
+        path = os.fsencode(self.options.shares[share])
+        if not parts:
+            return path, os.stat(path)
+        for index, part in enumerate(parts):
+            path = os.path.join(path, encode_name(part))
+            last = index == len(parts) - 1
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                if last:
+                    return path, None
+                raise Refused("OBJECT_PATH_NOT_FOUND")
+            if not last:
+                if stat.S_ISLNK(info.st_mode):
+                    raise Refused("STOPPED_ON_SYMLINK")
+                if not stat.S_ISDIR(info.st_mode):
+                    raise Refused("NOT_A_DIRECTORY")
+        return path, info
+
+    def node_of(self, info, parts):
+        """The Node of a real file, with the reparse point the arguments ask for."""
+        attributes = ATTRIBUTE_DIRECTORY if stat.S_ISDIR(info.st_mode) else ATTRIBUTE_ARCHIVE
+        tag = 0
+        if stat.S_ISLNK(info.st_mode):
+            attributes |= ATTRIBUTE_REPARSE
+            tag = TAG_SYMLINK
+        if not info.st_mode & 0o222:
+            attributes |= ATTRIBUTE_READONLY
+        asked = self.options.reparse.get("/".join(parts))
+        if asked is not None:
+            attributes |= ATTRIBUTE_REPARSE
+            tag = asked
+        size = 0 if stat.S_ISDIR(info.st_mode) else info.st_size
+        return Node(attributes, tag, filetime(info.st_ctime_ns), filetime(info.st_atime_ns),
+                    filetime(info.st_mtime_ns), info.st_blocks * 512, size, info.st_ino)
+
+    def virtual_node(self, parts):
+        """The Node of the folder of --many or one of its files, or None."""
+        count = self.options.many[parts[0]]
+        now = self.server.started
+        base = 0xF000000000000000
+        if len(parts) == 1:
+            return Node(ATTRIBUTE_DIRECTORY, 0, now, now, now, 0, 0, base)
+        name = parts[1]
+        if (len(parts) != 2 or len(name) != 7 or name[0] != "f" or not name[1:].isascii() or not name[1:].isdigit()
+                or int(name[1:]) >= count):
+            return None
+        return Node(ATTRIBUTE_ARCHIVE, 0, now, now, now, 0, 0, base + 1 + int(name[1:]))
+
+    def node_at(self, share, parts):
+        """The Node a path names now, or None."""
+        if self.is_virtual(parts):
+            return self.virtual_node(parts)
+        try:
+            _, info = self.resolve(share, parts)
+        except (Refused, OSError):
+            return None
+        return None if info is None else self.node_of(info, parts)
+
+    def handle_node(self, handle):
+        node = self.node_at(handle.share, handle.parts)
+        if node is None:
+            raise Refused("OBJECT_NAME_NOT_FOUND")
+        return node
+
+    # -------------------------------------------------------- handles
+
+    def find_handle(self, request, session):
+        offset = FID_OFFSETS[request.name]
+        file_id = request.body[offset:offset + 16]
+        if request.related and file_id == PREVIOUS:
+            file_id = self.chain.file_id
+            if file_id is None:
+                raise Refused("INVALID_PARAMETER")
+        handle = session.handles.get(file_id)
+        if handle is None:
+            need(file_id in self.server.issued, "unknown FileId")
+            raise Refused("FILE_CLOSED")
+        if handle.tree != request.header.tree:
+            raise Refused("FILE_CLOSED")
+        if self.chain is not None:
+            self.chain.file_id = file_id
+        return handle
+
+    def release_handle(self, session, handle):
+        """Closes a handle, and removes what it marked."""
+        del session.handles[handle.file_id]
+        if handle.fd is not None:
+            os.close(handle.fd)
+            handle.fd = None
+        if handle.delete_pending:
+            path = self.full_path(handle.share, handle.parts)
+            try:
+                if handle.directory:
+                    os.rmdir(path)
+                else:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+    def release_handles(self, session, tree=None):
+        for handle in list(session.handles.values()):
+            if tree is None or handle.tree == tree:
+                self.release_handle(session, handle)
+
+    # -------------------------------------------------------- CREATE, CLOSE
+
+    def do_CREATE(self, request, session):
+        body = request.body
+        access = struct.unpack_from("<I", body, 24)[0]
+        disposition, options = struct.unpack_from("<II", body, 36)
+        offset, size = struct.unpack_from("<HH", body, 44)
+        name = from_utf16(payload_slice(request.message, offset, size, 120, "CREATE name"), "CREATE name")
+        share = session.trees[request.header.tree].share
+        if share.upper() == "IPC$":
+            raise Refused("OBJECT_NAME_NOT_FOUND")
+        parts = parse_path(name)
+        if disposition not in (1, 2, 3):
+            raise Refused("NOT_SUPPORTED")
+        if options & OPTION_DIRECTORY and options & OPTION_NON_DIRECTORY:
+            raise Refused("INVALID_PARAMETER")
+        if access & (GENERIC_ALL | MAXIMUM_ALLOWED):
+            access |= 0x001F01FF
+        if access & GENERIC_WRITE:
+            access |= WRITE_DATA | APPEND_DATA | WRITE_EA | WRITE_ATTRIBUTES
+        if access & GENERIC_READ:
+            access |= READ_DATA
+
+        number = len(self.server.issued) + 1
+        file_id = struct.pack("<Q", number) + self.server.random_bytes(8)
+        handle = Handle(file_id, request.header.tree, share, parts, access)
+        if self.is_virtual(parts):
+            action, node = self.open_virtual(handle, disposition, options)
+        else:
+            action, node = self.open_real(handle, disposition, options)
+
+        self.server.issued.add(file_id)
+        session.handles[file_id] = handle
+        if self.chain is not None:
+            self.chain.file_id = file_id
+        self.log("open %d %d %s" % (self.number, handle.number, printable("/".join([share] + parts))))
+        reply = struct.pack("<HBBIQQQQQQII16sII", 89, 0, 0, action, *node.times(), node.allocation, node.size,
+                            node.attributes, 0, file_id, 0, 0)
+        return STATUS["SUCCESS"], reply
+
+    def open_virtual(self, handle, disposition, options):
+        if handle.access & CHANGING:
+            raise Refused("ACCESS_DENIED")
+        node = self.virtual_node(handle.parts)
+        if node is None:
+            if disposition != 1:
+                raise Refused("ACCESS_DENIED")
+            raise Refused("OBJECT_NAME_NOT_FOUND")
+        if disposition == 2:
+            raise Refused("OBJECT_NAME_COLLISION")
+        self.check_kind(node.directory, options)
+        handle.virtual = True
+        handle.directory = node.directory
+        return 1, node
+
+    def check_kind(self, directory, options):
+        if directory and options & OPTION_NON_DIRECTORY:
+            raise Refused("FILE_IS_A_DIRECTORY")
+        if not directory and options & OPTION_DIRECTORY:
+            raise Refused("NOT_A_DIRECTORY")
+
+    def open_real(self, handle, disposition, options):
+        path, info = self.resolve(handle.share, handle.parts)
+        writing = handle.access & (WRITE_DATA | APPEND_DATA)
+        action = 1
+        if info is None:
+            if disposition == 1:
+                raise Refused("OBJECT_NAME_NOT_FOUND")
+            action = 2
+            if options & OPTION_DIRECTORY:
+                os.mkdir(path, 0o755)
+            else:
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+            info = os.lstat(path)
+        elif disposition == 2:
+            raise Refused("OBJECT_NAME_COLLISION")
+        link = stat.S_ISLNK(info.st_mode)
+        if link and not options & OPTION_REPARSE_POINT:
+            raise Refused("STOPPED_ON_SYMLINK")
+        directory = stat.S_ISDIR(info.st_mode)
+        self.check_kind(directory, options)
+        if stat.S_ISREG(info.st_mode):
+            if writing and action == 1 and not info.st_mode & 0o222:
+                raise Refused("ACCESS_DENIED")
+            handle.fd = os.open(path, (os.O_RDWR if writing else os.O_RDONLY) | os.O_NOFOLLOW)
+        elif not directory and not link:
+            raise Refused("ACCESS_DENIED")
+        handle.directory = directory
+        return action, self.node_of(info, handle.parts)
+
+    def do_CLOSE(self, request, session):
+        flags = struct.unpack_from("<H", request.body, 2)[0] & 1
+        handle = self.find_handle(request, session)
+        node = self.node_at(handle.share, handle.parts) if flags else None
+        self.release_handle(session, handle)
+        self.log("close %d %d" % (self.number, handle.number))
+        if node is None:
+            return STATUS["SUCCESS"], struct.pack("<HHIQQQQQQI", 60, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        reply = struct.pack("<HHIQQQQQQI", 60, flags, 0, *node.times(), node.allocation, node.size, node.attributes)
+        return STATUS["SUCCESS"], reply
+
+    # -------------------------------------------------------- FLUSH, READ, WRITE
+
+    def do_FLUSH(self, request, session):
+        handle = self.find_handle(request, session)
+        if handle.fd is not None:
+            os.fsync(handle.fd)
+        return STATUS["SUCCESS"], struct.pack("<HH", 4, 0)
+
+    def do_READ(self, request, session):
+        length, offset = struct.unpack_from("<IQ", request.body, 4)
+        minimum = struct.unpack_from("<I", request.body, 32)[0]
+        handle = self.find_handle(request, session)
+        if handle.directory:
+            raise Refused("INVALID_DEVICE_REQUEST")
+        if not handle.access & READ_DATA or (handle.fd is None and not handle.virtual):
+            raise Refused("ACCESS_DENIED")
+        if length > self.options.max_io or offset >= 1 << 63:
+            raise Refused("INVALID_PARAMETER")
+        data = b"" if handle.virtual else os.pread(handle.fd, length, offset)
+        if length and (not data or len(data) < minimum):
+            raise Refused("END_OF_FILE")
+        if self.server.faults.hit("short-read", "READ", self.log, self.number):
+            data = data[:length // 2]
+        if self.server.faults.hit("long-read", "READ", self.log, self.number):
+            data = os.pread(handle.fd, length + 1, offset).ljust(length + 1, b"\x00")
+        reply = struct.pack("<HBBIII", 17, 80, 0, len(data), 0, 0) + (data or b"\x00")
+        return STATUS["SUCCESS"], reply
+
+    def do_WRITE(self, request, session):
+        start = struct.unpack_from("<H", request.body, 2)[0]
+        length, offset = struct.unpack_from("<IQ", request.body, 4)
+        data = payload_slice(request.message, start, length, 112, "WRITE data")
+        handle = self.find_handle(request, session)
+        if not handle.access & (WRITE_DATA | APPEND_DATA):
+            raise Refused("ACCESS_DENIED")
+        if handle.fd is None:
+            raise Refused("INVALID_DEVICE_REQUEST")
+        if length > self.options.max_io or offset >= (1 << 63) - length:
+            raise Refused("INVALID_PARAMETER")
+        done = 0
+        while done < len(data):
+            done += os.pwrite(handle.fd, data[done:], offset + done)
+        if self.server.faults.hit("long-write", "WRITE", self.log, self.number):
+            done += 1
+        return STATUS["SUCCESS"], struct.pack("<HHIIHH", 17, 0, done, 0, 0, 0)
+
+    # -------------------------------------------------------- SET_INFO
+
+    def do_SET_INFO(self, request, session):
+        info_type, info_class, length, start = struct.unpack_from("<BBIH", request.body, 2)
+        data = payload_slice(request.message, start, length, 96, "SET_INFO data")
+        handle = self.find_handle(request, session)
+        needed = {4: (WRITE_ATTRIBUTES, 36), 10: (DELETE, 24), 13: (DELETE, 1), 20: (WRITE_DATA, 8)}
+        if info_type != 1 or info_class not in needed:
+            raise Refused("INVALID_INFO_CLASS")
+        right, minimum = needed[info_class]
+        if not handle.access & right or handle.virtual:
+            raise Refused("ACCESS_DENIED")
+        if len(data) < minimum:
+            raise Refused("INVALID_PARAMETER")
+        if info_class == 4:
+            self.set_basic(handle, data)
+        elif info_class == 10:
+            self.rename(handle, data)
+        elif info_class == 13:
+            self.set_disposition(handle, data[0])
+        else:
+            if handle.fd is None:
+                raise Refused("INVALID_PARAMETER")
+            os.ftruncate(handle.fd, struct.unpack_from("<Q", data, 0)[0])
+        return STATUS["SUCCESS"], struct.pack("<H", 2)
+
+    def set_basic(self, handle, data):
+        _, accessed, written, _, attributes = struct.unpack_from("<QQQQI", data, 0)
+        path = self.full_path(handle.share, handle.parts)
+        info = os.lstat(path)
+        times = [info.st_atime_ns, info.st_mtime_ns]
+        for index, value in enumerate((accessed, written)):
+            if value not in (0, (1 << 64) - 1):
+                times[index] = (value - FILETIME_OF_1970) * 100
+        if times != [info.st_atime_ns, info.st_mtime_ns]:
+            os.utime(path, ns=tuple(times), follow_symlinks=False)
+        if attributes and not stat.S_ISLNK(info.st_mode):
+            mode = stat.S_IMODE(info.st_mode)
+            os.chmod(path, mode & ~0o222 if attributes & ATTRIBUTE_READONLY else mode | 0o200)
+
+    def rename(self, handle, data):
+        replace = data[0]
+        root, size = struct.unpack_from("<QI", data, 8)
+        if root or not size or 20 + size > len(data):
+            raise Refused("INVALID_PARAMETER")
+        parts = parse_path(from_utf16(data[20:20 + size], "rename target"))
+        if not handle.parts or not parts or self.is_virtual(parts):
+            raise Refused("ACCESS_DENIED")
+        target, present = self.resolve(handle.share, parts)
+        source = self.full_path(handle.share, handle.parts)
+        if present is not None and target != source:
+            if not replace:
+                raise Refused("OBJECT_NAME_COLLISION")
+            if stat.S_ISDIR(present.st_mode):
+                raise Refused("ACCESS_DENIED")
+        os.rename(source, target)
+        handle.parts = parts
+
+    def set_disposition(self, handle, mark):
+        if mark:
+            node = self.handle_node(handle)
+            if node.attributes & ATTRIBUTE_READONLY or not handle.parts:
+                raise Refused("CANNOT_DELETE")
+            if handle.directory and os.listdir(self.full_path(handle.share, handle.parts)):
+                raise Refused("DIRECTORY_NOT_EMPTY")
+        handle.delete_pending = bool(mark)
+
+    # -------------------------------------------------------- QUERY_INFO
+
+    def do_QUERY_INFO(self, request, session):
+        info_type, info_class, length = struct.unpack_from("<BBI", request.body, 2)
+        handle = self.find_handle(request, session)
+        status = STATUS["SUCCESS"]
+        if info_type == 1 and info_class == 18:
+            if length < 100:
+                raise Refused("INVALID_PARAMETER")
+            data = self.all_information(handle)
+            if len(data) > length:
+                data = data[:length]
+                status = STATUS["BUFFER_OVERFLOW"]
+        elif info_type == 1 and info_class == 35:
+            node = self.handle_node(handle)
+            data = struct.pack("<II", node.attributes, node.tag)
+        elif info_type == 2 and info_class == 7:
+            data = self.full_size(handle)
+        else:
+            raise Refused("INVALID_INFO_CLASS")
+        if len(data) > length:
+            raise Refused("INVALID_PARAMETER")
+        return status, struct.pack("<HHI", 9, 72, len(data)) + data
+
+    def all_information(self, handle):
+        node = self.handle_node(handle)
+        name = utf16("\\" + "\\".join(wire_part(part) for part in handle.parts))
+        return struct.pack("<QQQQI4xQQIBB2xQIIQIII", *node.times(), node.attributes, node.allocation, node.size,
+                           1, handle.delete_pending, node.directory, node.number, 0, handle.access, 0, 0, 0,
+                           len(name)) + name
+
+    def full_size(self, handle):
+        space = os.statvfs(self.options.shares[handle.share])
+        unit = space.f_frsize
+        sectors, size = (unit // 512, 512) if unit >= 512 else (1, unit)
+        return struct.pack("<QQQII", space.f_blocks, space.f_bavail, space.f_bfree, sectors, size)
+
+    # -------------------------------------------------------- QUERY_DIRECTORY
+
+    def do_QUERY_DIRECTORY(self, request, session):
+        info_class, flags = struct.unpack_from("<BB", request.body, 2)
+        start, size, length = struct.unpack_from("<HHI", request.body, 24)
+        pattern = from_utf16(payload_slice(request.message, start, size, 96, "pattern"), "pattern")
+        handle = self.find_handle(request, session)
+        if not handle.directory:
+            raise Refused("INVALID_PARAMETER")
+        if info_class != 0x25:
+            raise Refused("INVALID_INFO_CLASS")
+        if not handle.access & READ_DATA:
+            raise Refused("ACCESS_DENIED")
+        if pattern != "*":
+            raise Refused("NOT_SUPPORTED")
+        if handle.names is None or flags & 0x11:
+            handle.names = self.list_names(handle)
+            handle.position = 0
+
+        entries = []
+        used = 0
+        while handle.position < len(handle.names):
+            entry = self.entry_of(handle, handle.names[handle.position])
+            if entry is None:
+                handle.position += 1
+                continue
+            if used + len(entry) > length:
+                break
+            entries.append(entry)
+            used += (len(entry) + 7) // 8 * 8
+            handle.position += 1
+            if flags & 0x02:
+                break
+        if not entries:
+            raise Refused("BUFFER_OVERFLOW" if handle.position < len(handle.names) else "NO_MORE_FILES")
+
+        data = b""
+        for index, entry in enumerate(entries):
+            if index + 1 < len(entries):
+                entry += bytes((-len(entry)) % 8)
+                entry = struct.pack("<I", len(entry)) + entry[4:]
+            data += entry
+        if self.server.faults.hit("bad-entry", "QUERY_DIRECTORY", self.log, self.number):
+            data = struct.pack("<I", 4) + data[4:]
+        return STATUS["SUCCESS"], struct.pack("<HHI", 9, 72, len(data)) + data
+
+    def list_names(self, handle):
+        if handle.virtual:
+            return [".", ".."] + ["f%06d" % number for number in range(self.options.many[handle.parts[0]])]
+        names = [decode_name(raw) for raw in os.listdir(self.full_path(handle.share, handle.parts))]
+        names = [name for name in names if name is not None]
+        if not handle.parts:
+            names = [name for name in names if name not in self.options.many] + list(self.options.many)
+        return [".", ".."] + sorted(names)
+
+    def entry_of(self, handle, name):
+        """One FileIdBothDirectoryInformation entry with NextEntryOffset 0, or None
+        when the name is no longer there."""
+        parts = handle.parts
+        if name == "..":
+            parts = parts[:-1]
+        elif name != ".":
+            parts = parts + [name]
+        node = self.node_at(handle.share, parts)
+        if node is None:
+            return None
+        wire = utf16(wire_part(name))
+        return struct.pack("<IIQQQQQQIIIBB24sHQ", 0, 0, *node.times(), node.size, node.allocation, node.attributes,
+                           len(wire), node.tag, 0, 0, bytes(24), 0, node.number) + wire

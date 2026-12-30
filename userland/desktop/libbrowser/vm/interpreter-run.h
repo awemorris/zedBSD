@@ -125,6 +125,10 @@ _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATE
  *
  * While the run is being entered they hold the function, its this and its
  * new.target, until the frame does, or what a resumption brings.
+ *
+ * A run that C entered in WebAssembly (vm_raw_call) has where its entry
+ * frame's results go, raw numbers, and how many there are (NULL and zero for
+ * a run of JavaScript).
  */
 #define INTERPRETER_SLOTS	3U
 struct interpreter {
@@ -139,6 +143,8 @@ struct interpreter {
 	int suspended;
 	struct interpreter *outer;
 	struct interpreter *heap_outer;
+	uint64_t *raw_results;
+	uint32_t raw_result_count;
 };
 
 /* The values of a run are one run of slots, which one pin stands for. */
