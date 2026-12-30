@@ -492,6 +492,24 @@ test_bookmarks(void)
 	if (got)
 		bookmark_release(&answer.bookmarks);
 
+	/* A program that has not read the bookmarks adds to what the file holds, not to an empty list. */
+	shell_library_close(library);
+	library = NULL;
+	{
+		char directory[600];
+
+		snprintf(directory, sizeof(directory), "%s/bookmarks", root);
+		error = shell_library_open(&library, directory, wake, NULL);
+		check(error == 0, "15 the library opens again");
+	}
+	change.parent = BOOKMARK_ROOT;
+	change.title = "Unread";
+	check(shell_library_change(library, &change) == 0, "15 an addition before any read");
+	got = wait_answer(library, &answer);
+	check(got && answer.error == 0 && answer.bookmarks.count == 3U, "15 the others are kept");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+
 	/* An answer nobody takes is freed by the close, and a change still waiting is made. */
 	change.parent = BOOKMARK_ROOT;
 	change.title = "Last";
@@ -499,7 +517,7 @@ test_bookmarks(void)
 	check(shell_library_change(library, &change) == 0, "15 a last change");
 	shell_library_close(library);
 	error = bookmark_store_load(folder, &list);
-	check(error == 0 && list.count == 3U, "15 the last change is in the file");
+	check(error == 0 && list.count == 4U, "15 the last change is in the file");
 	bookmark_release(&list);
 
 	/* No library reads and changes nothing. */

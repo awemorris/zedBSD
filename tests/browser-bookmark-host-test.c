@@ -16,6 +16,7 @@
 #include "shell/bookmark.h"
 #include "shell/library-file.h"
 
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -64,6 +65,8 @@ static void test_writers(void);
 static void test_bar(void);
 static void test_all_or_none(void);
 static void test_crash(void);
+static void test_unreadable(void);
+static void test_full_disk(void);
 
 /* Records one check's outcome and says it. */
 static void
@@ -841,6 +844,123 @@ test_crash(void)
 	check(whole, "after each kill the file is whole and nothing is lost");
 }
 
+/* A file that is there but cannot be read is not written over, and no change gives an empty list in its place. */
+static void
+test_unreadable(void)
+{
+	struct bookmark_list list;
+	struct bookmark_change change;
+	char folder[640];
+	char path[700];
+	char inside[720];
+	struct stat information;
+	uid_t user;
+	int error;
+	int status;
+	FILE *file;
+
+	/* A folder where the file should be fails at the read, as a broken disk would. */
+	in_root(folder, sizeof(folder), "unreadable");
+	(void)library_folder_make(folder);
+	snprintf(path, sizeof(path), "%s/bookmarks", folder);
+	if (mkdir(path, 0700) != 0)
+		exit(1);
+	snprintf(inside, sizeof(inside), "%s/kept", path);
+	file = fopen(inside, "wb");
+	if (file == NULL)
+		exit(1);
+	fclose(file);
+	error = bookmark_store_load(folder, &list);
+	check(error != 0 && list.count == 0U, "14 a file that cannot be read is an error, not an empty tree");
+	change_add(&change, 0U, 0U, "https://b.test/", "b");
+	error = bookmark_store_change(folder, &change, 1U, &list);
+	check(error != 0 && list.count == 0U, "14 nothing is added");
+	change.kind = BOOKMARK_REMOVE;
+	change.id = 1U;
+	error = bookmark_store_change(folder, &change, 1U, &list);
+	check(error != 0 && list.count == 0U, "14 nothing is removed");
+	status = stat(inside, &information);
+	check(status == 0 && S_ISREG(information.st_mode), "14 what was there stays");
+
+	/* A file without the right to read it, which the super user has anyway. */
+	in_root(folder, sizeof(folder), "forbidden");
+	write_raw(folder, "bookmarks", "keiland-bookmarks 1 1 0 0 2\nB\t1\t0\t5\thttps://a.test/\ta\n");
+	snprintf(path, sizeof(path), "%s/bookmarks", folder);
+	if (chmod(path, 0) != 0)
+		exit(1);
+	user = geteuid();
+	change_add(&change, 0U, 0U, "https://b.test/", "b");
+	error = bookmark_store_change(folder, &change, 1U, &list);
+	if (user != 0)
+		check(error == EACCES && list.count == 0U, "14 a file not to be read is not changed");
+	bookmark_release(&list);
+	if (chmod(path, 0600) != 0)
+		exit(1);
+	if (user != 0)
+		check(raw_is(folder, "bookmarks", "keiland-bookmarks 1 1 0 0 2\nB\t1\t0\t5\thttps://a.test/\ta\n"), "14 and is as it was");
+
+	/* A file too large to read is left alone. */
+	in_root(folder, sizeof(folder), "large");
+	write_raw(folder, "bookmarks", "keiland-bookmarks 1 1 0 0 2\n");
+	snprintf(path, sizeof(path), "%s/bookmarks", folder);
+	if (truncate(path, (off_t)257 * 1024 * 1024) != 0)
+		exit(1);
+	change_add(&change, 0U, 0U, "https://b.test/", "b");
+	error = bookmark_store_change(folder, &change, 1U, &list);
+	status = stat(path, &information);
+	check(error == EFBIG && list.count == 0U && status == 0 && information.st_size == (off_t)257 * 1024 * 1024, "14 a file too large is not written over");
+}
+
+/* A write cut short, as on a full disk, leaves the old file whole. */
+static void
+test_full_disk(void)
+{
+	struct bookmark_list list;
+	struct bookmark_change change;
+	struct rlimit limit;
+	char folder[640];
+	char url[64];
+	char *before;
+	size_t length;
+	pid_t child;
+	int status;
+	int error;
+	int i;
+
+	/* Some bookmarks to lose. */
+	in_root(folder, sizeof(folder), "full");
+	for (i = 0; i < 20; i++) {
+		snprintf(url, sizeof(url), "https://full.test/%d", i);
+		change_add(&change, 0U, 0U, url, "n");
+		if (bookmark_store_change(folder, &change, 1U, &list) != 0)
+			exit(1);
+		bookmark_release(&list);
+	}
+	before = read_raw(folder, "bookmarks", &length);
+
+	/* In a process that cannot write a file as long as the new one. */
+	fflush(stdout);
+	child = fork();
+	if (child < 0)
+		exit(1);
+	if (child == 0) {
+		(void)signal(SIGXFSZ, SIG_IGN);
+		limit.rlim_cur = (rlim_t)(length / 2U);
+		limit.rlim_max = (rlim_t)(length / 2U);
+		if (setrlimit(RLIMIT_FSIZE, &limit) != 0)
+			_exit(2);
+		change_add(&change, 0U, 0U, "https://more.test/", "more");
+		error = bookmark_store_change(folder, &change, 1U, &list);
+		if (error != EFBIG || list.count != 0U)
+			_exit(1);
+		_exit(0);
+	}
+	(void)waitpid(child, &status, 0);
+	check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "15 a write cut short fails");
+	check(before != NULL && raw_is(folder, "bookmarks", before), "15 and the old file is whole");
+	free(before);
+}
+
 /* Runs the tests in an empty folder given. */
 int
 main(
@@ -873,6 +993,8 @@ main(
 	test_bar();
 	test_all_or_none();
 	test_crash();
+	test_unreadable();
+	test_full_disk();
 
 	if (failures != 0) {
 		printf("browser-bookmark-host-test: FAIL (%d)\n", failures);
