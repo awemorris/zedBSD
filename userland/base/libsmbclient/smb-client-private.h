@@ -76,6 +76,10 @@ struct smb_group {
 	uint8_t parts;
 	uint8_t done;
 	uint32_t tree;
+	int opened;			/* a CREATE of it succeeded and no CLOSE of it has: handle is open at the server */
+	struct smb_handle handle;
+	int cancelled;			/* a CANCEL was sent */
+	int abandoned;			/* its answer is not given out */
 	struct smb_client_reply reply;	/* filled part by part; status is of the first part that failed */
 };
 
@@ -151,6 +155,10 @@ struct smb_client {
 	struct smb_pending pending[SMB_CLIENT_REQUESTS];
 	struct smb_group groups[SMB_CLIENT_REQUESTS];
 
+	/* The handles nobody waits for any more, to be closed when a credit is free. */
+	unsigned closing_count;
+	struct smb_handle closing[SMB_CLIENT_REQUESTS];
+
 	/* The one answer that waits for smb_client_next. */
 	int reported;
 	struct smb_client_reply report;
@@ -195,6 +203,9 @@ void smb_engine_fail(struct smb_client *client, int error, enum smb_failure_reas
 /* The connected tree with that id, or NULL. */
 struct smb_tree *smb_engine_tree(struct smb_client *client, uint32_t id);
 
+/* Writes one CANCEL for a request on its way.  It takes no message id and no credit, and has no answer.  Returns 0 or ENOMEM (ENOTCONN when nothing more can be encrypted, which ends the connection). */
+int smb_engine_cancel(struct smb_client *client, const struct smb_pending *pending);
+
 /* smb-session.c */
 
 /* Queues NEGOTIATE.  Returns 0 or ENOMEM. */
@@ -208,5 +219,41 @@ int smb_session_answer(struct smb_client *client, struct smb_group *group, const
 
 /* What is left to do after an answer was taken: sends the check of the negotiation when it is wanted and a credit is free. */
 void smb_session_poll(struct smb_client *client);
+
+/* smb-file.c */
+
+/*
+ * Takes one answer of a request on files into its reply.  *status is that of
+ * the message; what counts as a success (the end of a file, an answer cut to
+ * the room asked for) becomes 0.  Returns 0, or EPROTO when a success does
+ * not have the form of one.
+ */
+int smb_file_answer(struct smb_client *client, struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size, uint32_t *status);
+
+/* Puts an open handle on the list of those the engine closes itself. */
+void smb_file_drop(struct smb_client *client, const struct smb_handle *handle);
+
+/* Sends the CLOSEs of that list, as far as there are credits. */
+void smb_file_poll(struct smb_client *client);
+
+/* The parts of a request on files, for the compounds.  Each writes one body; file_id NULL is "the handle of the message before". */
+#define SMB_CREATE_HEAD		56U
+#define SMB_SET_HEAD		32U
+#define SMB_CLOSE_BODY		24U
+void smb_file_create_head(uint8_t *head, uint32_t access, uint32_t attributes, uint32_t disposition, uint32_t options, size_t name_size);
+void smb_file_set_head(uint8_t *head, uint8_t type, uint8_t class_, size_t data_size, const uint8_t *file_id);
+void smb_file_close_body(uint8_t *body, const uint8_t *file_id);
+
+/* The path as it goes on the wire, allocated, at least 2 bytes long (zeros for ""); *size is that of the name.  Returns 0, EINVAL, ENAMETOOLONG or ENOMEM. */
+int smb_file_name(const char *path, uint8_t **name, size_t *size);
+
+/* The 40 bytes of FileBasicInformation for a change; what it does not set is 0, which leaves it. */
+void smb_file_basic(uint8_t *data, const struct smb_change *change);
+
+/* Whether a change can be sent.  Returns 0 or EINVAL. */
+int smb_file_change_check(const struct smb_change *change);
+
+/* What a name is, from its attributes and, when tagged is set, its reparse tag. */
+enum smb_kind smb_file_kind(uint32_t attributes, int tagged, uint32_t tag);
 
 #endif

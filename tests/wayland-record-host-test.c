@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,6 +99,7 @@ static char told_title[128];
 static char told_body[512];
 static char told_command[512];
 static unsigned told;
+static uint32_t told_id;
 
 /* The damage asked, the loop asked to come back, and the timer's time. */
 static unsigned damaged;
@@ -124,6 +126,7 @@ static unsigned drawable_answer = 1U;
 static unsigned in_flight_answer;
 static unsigned waiting_answer;
 static int error_answer;
+static unsigned replaced_answer;
 static int release_answer;
 static unsigned sends_waiting;
 static uint32_t send_slot[32];
@@ -160,6 +163,12 @@ static void check_faults(void);
 static void check_last_pictures(void);
 static void check_waiting(void);
 static void check_probe(void);
+static void check_saved_words(void);
+static void check_elapsed(void);
+static void check_own_sound(void);
+static void check_slow(void);
+static void done_with(int error, uint32_t flags, int64_t duration_us, const char *path);
+static void slow_second(void);
 static void probe_deliver(int error);
 static void send_free(uint32_t index);
 static int picture_before_stop(void);
@@ -198,6 +207,10 @@ main(void)
 	check_last_pictures();
 	check_waiting();
 	check_probe();
+	check_saved_words();
+	check_elapsed();
+	check_own_sound();
+	check_slow();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -267,6 +280,7 @@ reset(void)
 	in_flight_answer = 0U;
 	waiting_answer = 0U;
 	error_answer = 0;
+	replaced_answer = 0U;
 	release_answer = 0;
 	sends_waiting = 0U;
 	sound_reachable = 1U;
@@ -950,8 +964,9 @@ check_endings(void)
 	recorder_done(ENOSPC, "/home/someone/Videos/full.mp4");
 	recorder_close();
 	expect(kwl_record_child_ended(server, last_pid, 0) == 1, "collected");
-	expect(!kwl_record_busy() && strcmp(told_title, "Recording saved") == 0 && strcmp(told_body, "The disk is full.") == 0,
-	    "DONE before the end counts, with its reason");
+	expect(!kwl_record_busy() && strcmp(told_title, "The recording stopped") == 0 &&
+	    strcmp(told_body, "The disk is full.\nThe first 00:02 was saved.") == 0,
+	    "DONE before the end counts, with its reason and length");
 
 	/* A message of another version. */
 	reset();
@@ -1560,6 +1575,257 @@ picture_before_stop(void)
 	return 1;
 }
 
+/* DONE with the sound's flags and a length. */
+static void
+done_with(
+	int error,
+	uint32_t flags,
+	int64_t duration_us,
+	const char *path)
+{
+	union record_message message;
+	size_t length;
+
+	length = strlen(path) + 1U;
+	memset(&message, 0, sizeof(message));
+	record_header_set(&message.header, RECORD_DONE, sizeof(message.done) + length);
+	message.done.error = error;
+	message.done.flags = flags;
+	message.done.bytes = 1000U;
+	message.done.duration_us = duration_us;
+	memcpy(&message.bytes[sizeof(message.done)], path, length);
+	recorder_send(&message, -1);
+}
+
+/* The notification of a kept file: what sound it lacks, or why and how much was saved. */
+static void
+check_saved_words(void)
+{
+	/* Both sounds partly missing: two lines after the path. */
+	reset();
+	start_on();
+	done_with(0, RECORD_DONE_SYSTEM_PARTIAL | RECORD_DONE_MICROPHONE_PARTIAL, 2000000, "/home/someone/Videos/a.mp4");
+	recorder_close();
+	tick();
+	expect(strcmp(told_title, "Recording saved") == 0 &&
+	    strcmp(told_body, "~/Videos/a.mp4\nThe sound of this device is missing or incomplete.\nThe microphone is missing or incomplete.") == 0,
+	    "both missing sounds are said");
+	expect(strstr(told_command, "videoplayer '/home/someone/Videos/a.mp4'") != NULL, "a click plays it");
+	expect(kwl_record_notice(told_id) && !kwl_record_notice(told_id + 50U) && !kwl_record_notice(0U),
+	    "its notification is the recording's own");
+
+	/* The microphone alone. */
+	reset();
+	start_on();
+	done_with(0, RECORD_DONE_MICROPHONE_PARTIAL, 2000000, "/home/someone/Videos/a.mp4");
+	recorder_close();
+	tick();
+	expect(strcmp(told_body, "~/Videos/a.mp4\nThe microphone is missing or incomplete.") == 0, "the microphone alone");
+
+	/* Cut short after 2 minutes 14 seconds, and after an hour more. */
+	reset();
+	start_on();
+	done_with(ENOSPC, 0U, 134900000, "/home/someone/Videos/b.mp4");
+	recorder_close();
+	tick();
+	expect(strcmp(told_title, "The recording stopped") == 0 &&
+	    strcmp(told_body, "The disk is full.\nThe first 02:14 was saved.") == 0 &&
+	    strstr(told_command, "videoplayer") != NULL,
+	    "a cut recording says why and its length, and plays");
+	reset();
+	start_on();
+	done_with(EROFS, RECORD_DONE_SYSTEM_PARTIAL, 3734000000LL, "/home/someone/Videos/c.mp4");
+	recorder_close();
+	tick();
+	expect(strcmp(told_body, "The disk is read-only.\nThe first 1:02:14 was saved.") == 0, "hours from an hour");
+}
+
+/* The mark's time: from the first picture, stopping at the stop. */
+static void
+check_elapsed(void)
+{
+	uint64_t milliseconds;
+	int saving;
+
+	reset();
+	(void)begin(0U, 0U, 0U);
+	spawn_deliver(0);
+	tick();
+	expect(!kwl_record_elapsed(clock_ms, &milliseconds, &saving), "no mark while counting");
+	recorder_slots_ready(TEST_WIDTH);
+	tick();
+	clock_ms += 3000U;
+	tick();
+	expect(kwl_record_elapsed(clock_ms, &milliseconds, &saving) && milliseconds == 0U && !saving, "on, before a picture: 0");
+
+	/* The first picture starts the time. */
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	clock_ms += 134000U;
+	expect(kwl_record_elapsed(clock_ms, &milliseconds, &saving) && milliseconds == 134000U && !saving, "134 s from the first picture");
+
+	/* It stops at the stop. */
+	kwl_record_stop(server, "test");
+	tick();
+	clock_ms += 5000U;
+	expect(kwl_record_elapsed(clock_ms, &milliseconds, &saving) && milliseconds == 134000U && saving, "held while saved");
+	recorder_done(0, "/home/someone/Videos/d.mp4");
+	recorder_close();
+	tick();
+	expect(!kwl_record_elapsed(clock_ms, &milliseconds, &saving), "no mark after the end");
+
+	/* A count given up shows nothing while it ends. */
+	reset();
+	(void)begin(0U, 0U, 0U);
+	spawn_deliver(0);
+	tick();
+	kwl_record_cancel(server, "test");
+	tick();
+	expect(!kwl_record_elapsed(clock_ms, &milliseconds, &saving), "no mark for a count given up");
+	recorder_done(ENODATA, "");
+	recorder_close();
+	tick();
+}
+
+/* The recorder's own recording of the sound, counted from the START to a second after the end. */
+static void
+check_own_sound(void)
+{
+	uint64_t until;
+	uint64_t ended;
+
+	/* With the sound: from the START, before READY, until a second after DONE. */
+	reset();
+	clock_ms += 2000U;
+	(void)begin(1U, 0U, 0U);
+	expect(kwl_record_own_monitors(clock_ms, &until) == 1U && until == 0U, "counted from the START");
+	spawn_deliver(0);
+	tick();
+	recorder_slots_ready(TEST_WIDTH);
+	tick();
+	clock_ms += 3000U;
+	tick();
+	kwl_record_stop(server, "test");
+	tick();
+	expect(kwl_record_own_monitors(clock_ms, &until) == 1U, "counted while saved");
+	recorder_done(0, "/home/someone/Videos/e.mp4");
+	tick();
+	ended = clock_ms;
+	expect(kwl_record_own_monitors(ended, &until) == 1U && until == ended + 1000U, "a second more after DONE");
+	recorder_close();
+	tick();
+	expect(kwl_record_own_monitors(ended + 999U, &until) == 1U && kwl_record_own_monitors(ended + 1000U, &until) == 0U,
+	    "then none");
+
+	/* Without the system's sound, or without a sound service: never. */
+	reset();
+	clock_ms += 2000U;
+	(void)begin(0U, 1U, 0U);
+	expect(kwl_record_own_monitors(clock_ms, &until) == 0U, "the microphone alone is not counted");
+	spawn_deliver(EIO);
+	reset();
+	clock_ms += 2000U;
+	sound_reachable = 0U;
+	(void)begin(1U, 1U, 0U);
+	expect(kwl_record_own_monitors(clock_ms, &until) == 0U, "no sound service, nothing counted");
+	spawn_deliver(EIO);
+
+	/* A start that fails gives it back at once. */
+	reset();
+	clock_ms += 2000U;
+	spawn_refused = EAGAIN;
+	(void)begin(1U, 0U, 0U);
+	expect(!kwl_record_busy() && kwl_record_own_monitors(clock_ms, &until) == 0U, "a refused spawn counts none");
+	reset();
+	clock_ms += 2000U;
+	(void)begin(1U, 0U, 0U);
+	spawn_deliver(EIO);
+	expect(!kwl_record_busy() && kwl_record_own_monitors(clock_ms, &until) == 0U, "a failed start counts none");
+
+	/* A count given up: until a second after its DONE. */
+	reset();
+	clock_ms += 2000U;
+	(void)begin(1U, 0U, 0U);
+	spawn_deliver(0);
+	tick();
+	kwl_record_cancel(server, "test");
+	tick();
+	recorder_done(ENODATA, "");
+	recorder_close();
+	tick();
+	expect(kwl_record_own_monitors(clock_ms, &until) == 1U && kwl_record_own_monitors(clock_ms + 1000U, &until) == 0U,
+	    "a given-up count gives it back");
+
+	/* A recorder collected without DONE. */
+	reset();
+	clock_ms += 2000U;
+	(void)begin(1U, 0U, 0U);
+	spawn_deliver(0);
+	tick();
+	(void)kwl_record_child_ended(server, last_pid, 256);
+	expect(!kwl_record_busy() && kwl_record_own_monitors(clock_ms, &until) == 1U && until == clock_ms + 1000U &&
+	    kwl_record_own_monitors(clock_ms + 1000U, &until) == 0U, "a dead recorder gives it back");
+	clock_ms += 2000U;
+}
+
+/* One second in which a picture was due and no grab took it. */
+static void
+slow_second(void)
+{
+	draw_answer = 0U;
+	(void)usleep(40000);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	clock_ms += 1000U;
+	tick();
+}
+
+/* Five bad seconds in a row are told once. */
+static void
+check_slow(void)
+{
+	unsigned index;
+
+	reset();
+	start_on();
+	for (index = 0U; index < 4U; index++)
+		slow_second();
+	expect(told == 0U, "four bad seconds say nothing");
+
+	/* Two pictures kept and one missed (asked thrice in the same moment) is a good second. */
+	draw_answer = 1U;
+	(void)usleep(40000);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	(void)usleep(40000);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	(void)usleep(40000);
+	draw_answer = 0U;
+	for (index = 0U; index < 3U; index++)
+		kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	clock_ms += 1000U;
+	tick();
+	for (index = 0U; index < 4U; index++)
+		slow_second();
+	expect(told == 0U, "the row starts again after a good second");
+
+	/* The fifth: a picture pushed out before a slot came. */
+	draw_answer = 1U;
+	(void)usleep(40000);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	replaced_answer = 1U;
+	clock_ms += 1000U;
+	tick();
+	expect(told == 1U && strcmp(told_title, "The recording is not smooth") == 0 &&
+	    strcmp(told_body, "This device cannot keep up with the screen.") == 0 && kwl_record_notice(told_id),
+	    "five bad seconds are told");
+	for (index = 0U; index < 7U; index++)
+		slow_second();
+	expect(told == 1U, "once a recording");
+	kwl_record_stop(server, "test");
+	tick();
+	recorder_done(0, "/home/someone/Videos/f.mp4");
+	recorder_close();
+	tick();
+}
+
 /* The pictures, played by counters. */
 int
 kwl_record_pictures_open(
@@ -1678,6 +1944,18 @@ kwl_record_pictures_in_flight(
 }
 
 unsigned
+kwl_record_pictures_replaced(
+	struct kwl_record_pictures *pictures)
+{
+	unsigned replaced;
+
+	(void)pictures;
+	replaced = replaced_answer;
+	replaced_answer = 0U;
+	return replaced;
+}
+
+unsigned
 kwl_record_pictures_waiting(
 	const struct kwl_record_pictures *pictures)
 {
@@ -1784,7 +2062,8 @@ kwl_notify_system_post(
 	(void)snprintf(told_body, sizeof(told_body), "%s", body);
 	(void)snprintf(told_command, sizeof(told_command), "%s", command != NULL ? command : "");
 	told++;
-	return 1U;
+	told_id = 100U + told;
+	return told_id;
 }
 
 uint32_t
@@ -1911,6 +2190,26 @@ kl_tr(
 	const char *english)
 {
 	return english;
+}
+
+int
+kl_tr_format(
+	char *out,
+	size_t size,
+	const char *pattern,
+	...)
+{
+	va_list arguments;
+	const char *first;
+	const char *place;
+
+	va_start(arguments, pattern);
+	first = va_arg(arguments, const char *);
+	va_end(arguments);
+	place = strstr(pattern, "{1}");
+	if (place == NULL)
+		return snprintf(out, size, "%s", pattern);
+	return snprintf(out, size, "%.*s%s%s", (int)(place - pattern), pattern, first, place + 3);
 }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL

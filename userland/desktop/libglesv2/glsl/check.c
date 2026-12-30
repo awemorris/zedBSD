@@ -120,12 +120,13 @@ static void check_variable(struct glsl_shader *shader, struct glsl_node *type_no
 static unsigned check_where(struct glsl_shader *shader, struct glsl_node *type_node, const struct glsl_type *type, int global, unsigned line);
 static void check_struct_io(struct glsl_shader *shader, const struct glsl_node *type_node, const struct glsl_type *type, unsigned storage, unsigned line);
 static void check_float_precision(struct glsl_shader *shader, unsigned precision, const struct glsl_type *type, unsigned line);
+static unsigned check_default_precision(const struct glsl_shader *shader, const struct glsl_type *type);
 static void check_initializer(struct glsl_shader *shader, struct glsl_symbol *symbol, struct glsl_node *variable, int global);
 static void check_function(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static struct glsl_function *check_prototype(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_symbol *check_parameter(struct glsl_shader *shader, struct glsl_node *parameter);
 static int check_same_parameters(const struct glsl_function *function, struct glsl_symbol **parameters, unsigned count);
-static void check_early_return(struct glsl_function *function);
+static void check_early_return(struct glsl_shader *shader, struct glsl_function *function);
 static void check_statement(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_if(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_block(struct glsl_shader *shader, struct glsl_node *node, int new_scope, struct check_breakables *breakables);
@@ -210,11 +211,14 @@ glsl_check(
 		return;
 	}
 
-	/* The global scope with the built-ins; OpenGL ES fragment shaders have no default float precision. */
+	/* The global scope with the built-ins; OpenGL ES fragment shaders have no default float precision, and a mediump int. */
 	check_push_scope(shader);
 	shader->scope->float_precision = GLSL_PRECISION_HIGH;
-	if (shader->es && shader->stage == GLSL_STAGE_FRAGMENT)
+	shader->scope->int_precision = GLSL_PRECISION_HIGH;
+	if (shader->es && shader->stage == GLSL_STAGE_FRAGMENT) {
 		shader->scope->float_precision = GLSL_PRECISION_NONE;
+		shader->scope->int_precision = GLSL_PRECISION_MEDIUM;
+	}
 	glsl_builtin_variables(shader);
 
 	/* Each external declaration in order. */
@@ -330,8 +334,10 @@ check_push_scope(
 	/* The scope. */
 	scope = glsl_alloc(&shader->arena, sizeof(*scope));
 	scope->parent = shader->scope;
-	if (scope->parent != NULL)
+	if (scope->parent != NULL) {
 		scope->float_precision = scope->parent->float_precision;
+		scope->int_precision = scope->parent->int_precision;
+	}
 	shader->scope = scope;
 }
 
@@ -499,6 +505,10 @@ check_precision(
 	/* Float's default in this scope. */
 	if (type->kind == GLSL_KIND_SCALAR && type->base == GLSL_BASE_FLOAT)
 		shader->scope->float_precision = node->precision;
+
+	/* Int's default in this scope. */
+	if (type->kind == GLSL_KIND_SCALAR && type->base == GLSL_BASE_INT)
+		shader->scope->int_precision = node->precision;
 }
 
 /*
@@ -2005,6 +2015,10 @@ check_variable(
 	symbol->interpolation = type_node->interpolation;
 	symbol->precision = type_node->precision;
 	symbol->centroid = type_node->centroid;
+
+	/* A web page's uniforms are compared by their precision, so one without a qualifier takes its scope's default. */
+	if (shader->webgl != 0U && symbol->precision == GLSL_PRECISION_NONE)
+		symbol->precision = check_default_precision(shader, type);
 	symbol->invariant = type_node->invariant;
 	symbol->patch = type_node->patch;
 	symbol->where = where;
@@ -2319,6 +2333,35 @@ check_float_precision(
 	glsl_error(shader, line, "no precision specified for float (add 'precision mediump float;')");
 }
 
+/*
+ * Returns the default precision of the scope for a type (an array's
+ * element): float's or int's, none for a bool, a sampler or a struct.
+ */
+static unsigned
+check_default_precision(
+	const struct glsl_shader *shader,
+	const struct glsl_type *type)
+{
+	/* An array's element. */
+	while (type->kind == GLSL_KIND_ARRAY)
+		type = type->element;
+
+	/* Only scalars, vectors and matrices of numbers have one. */
+	if (type->kind != GLSL_KIND_SCALAR && type->kind != GLSL_KIND_VECTOR && type->kind != GLSL_KIND_MATRIX)
+		return GLSL_PRECISION_NONE;
+
+	/* The floats' default. */
+	if (type->base == GLSL_BASE_FLOAT)
+		return shader->scope->float_precision;
+
+	/* The integers' default. */
+	if (type->base == GLSL_BASE_INT || type->base == GLSL_BASE_UINT)
+		return shader->scope->int_precision;
+
+	/* A bool has none. */
+	return GLSL_PRECISION_NONE;
+}
+
 /* Checks a variable's initializer against its qualifiers and type. */
 static void
 check_initializer(
@@ -2442,8 +2485,12 @@ check_function(
 	shader->current = NULL;
 	check_pop_scope(shader);
 
+	/* WebGL holds a 1.00 body's loops and subscripts to OpenGL ES 2's least. */
+	if (shader->webgl != 0U && shader->version == GLSL_VERSION_ES100)
+		glsl_limits_function(shader, function);
+
 	/* Whether it returns other than at its end. */
-	check_early_return(function);
+	check_early_return(shader, function);
 }
 
 /* Checks a function's return type and parameters, and finds or adds its overload. */
@@ -2636,42 +2683,58 @@ check_same_parameters(
 /* Marks a function whose body returns anywhere but as its last statement. */
 static void
 check_early_return(
+	struct glsl_shader *shader,
 	struct glsl_function *function)
 {
 	struct glsl_node *statement;
-	struct glsl_node *stack[256];
+	struct glsl_node *first[64];
+	struct glsl_node **stack;
+	struct glsl_node **grown;
 	struct glsl_node *node;
+	unsigned capacity;
 	unsigned depth;
 	unsigned index;
 
-	/* Every node below the body, but the body's last statement itself. */
+	/* The statements still to read, in a stack that grows: none may be left out. */
+	stack = first;
+	capacity = 64U;
 	depth = 0U;
-	for (statement = function->body->child[0]; statement != NULL; statement = statement->next) {
-		if (statement->kind == GLSL_N_RETURN && statement->next == NULL)
-			continue;
-		if (depth < 256U) {
-			stack[depth] = statement;
-			depth++;
-		}
-	}
 
-	/* A return anywhere among them. */
-	while (depth > 0U) {
-		depth--;
-		node = stack[depth];
-		if (node->kind == GLSL_N_RETURN) {
-			function->early_return = 1U;
-			return;
-		}
-
-		/* The statements below it (expressions hold none). */
+	/* Every node below the body, but the body's last statement itself. */
+	node = function->body;
+	for (;;) {
+		/* The statements below the node (expressions hold none). */
 		for (index = 0U; index < 4U; index++) {
 			for (statement = node->child[index]; statement != NULL; statement = statement->next) {
-				if (statement->kind < GLSL_N_BLOCK || depth >= 256U)
+				if (statement->kind < GLSL_N_BLOCK)
 					continue;
+				if (node == function->body && statement->kind == GLSL_N_RETURN && statement->next == NULL)
+					continue;
+
+				/* A larger stack in the arena; the arena does not return on failure. */
+				if (depth == capacity) {
+					grown = glsl_alloc(&shader->arena, (size_t)capacity * 2U * sizeof(*grown));
+					memcpy(grown, stack, depth * sizeof(*grown));
+					stack = grown;
+					capacity *= 2U;
+				}
+
+				/* The statement to read. */
 				stack[depth] = statement;
 				depth++;
 			}
+		}
+
+		/* The next statement, until none is left. */
+		if (depth == 0U)
+			return;
+		depth--;
+		node = stack[depth];
+
+		/* A return anywhere among them. */
+		if (node->kind == GLSL_N_RETURN) {
+			function->early_return = 1U;
+			return;
 		}
 	}
 }

@@ -89,6 +89,8 @@ struct pictures_slot {
  * error is the first failure of a conversion, after which no more are made.
  * stalled is the lane thread's: a conversion's fence did not signal in time,
  * so the device may still use the command buffer and what it names.
+ * replaced counts the pictures a newer one pushed out while they waited for
+ * a slot, since it was last asked.
  * send and context are what the taking of the lane's results calls.
  */
 struct kwl_record_pictures {
@@ -106,6 +108,7 @@ struct kwl_record_pictures {
 	void *context;
 	int error;
 	int stalled;
+	unsigned replaced;
 };
 
 static VkFormat pictures_view_format(VkFormat format);
@@ -382,8 +385,10 @@ kwl_record_pictures_drawn(
 
 	/* The newest picture waiting replaces an older one. */
 	for (index = 0U; index < KWL_RECORD_GRABS; index++) {
-		if (pictures->grabs[index].state == PICTURES_GRAB_READY)
+		if (pictures->grabs[index].state == PICTURES_GRAB_READY) {
 			pictures->grabs[index].state = PICTURES_GRAB_FREE;
+			pictures->replaced++;
+		}
 	}
 	drawn->state = PICTURES_GRAB_READY;
 	drawn->time_ns = time_ns;
@@ -514,6 +519,22 @@ kwl_record_pictures_waiting(
 			count++;
 	}
 	return count;
+}
+
+/*
+ * Gives how many pictures a newer one pushed out while they waited for a
+ * slot, since the last call.
+ */
+unsigned
+kwl_record_pictures_replaced(
+	struct kwl_record_pictures *pictures)
+{
+	unsigned replaced;
+
+	/* The count, then from none again. */
+	replaced = pictures->replaced;
+	pictures->replaced = 0U;
+	return replaced;
 }
 
 /* Gives the errno value of the first conversion that failed, or 0. */

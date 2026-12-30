@@ -186,6 +186,7 @@ webgl_context_present(
 		return error;
 
 	/* The copy's objects and the image, then the picture into it. */
+	webgl_state_layer_begin(context);
 	error = present_program(context);
 	if (error == 0 && target->shared == NULL)
 		error = present_image_make(context, target);
@@ -195,7 +196,7 @@ webgl_context_present(
 	}
 
 	/* The page's state again, whether the copy was made or not. */
-	webgl_state_restore(context);
+	webgl_state_layer_end(context);
 	if (error != 0)
 		return error;
 

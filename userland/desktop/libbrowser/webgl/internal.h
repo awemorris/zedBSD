@@ -71,6 +71,50 @@ struct webgl_drawbuffer {
 	GLuint resolve;
 };
 
+/* The most texture units and vertex attributes a page is told of. */
+#define WEBGL_UNITS		16
+
+/*
+ * What a page has bound, all NULL until the calls that bind are made.  Each
+ * binding holds its object.
+ */
+struct webgl_bindings {
+	struct webgl_object *array_buffer;
+	struct webgl_object *element_array_buffer;
+	struct webgl_object *program;
+	struct webgl_object *framebuffer;
+	struct webgl_object *renderbuffer;
+	struct webgl_object *texture_2d[WEBGL_UNITS];
+	struct webgl_object *texture_cube[WEBGL_UNITS];
+};
+
+/*
+ * The limits of the device, asked of OpenGL ES once when the context is made
+ * and answered from here afterwards.
+ */
+struct webgl_limits {
+	GLint texture_size;
+	GLint cube_map_size;
+	GLint renderbuffer_size;
+	GLint viewport[2];
+	GLint vertex_attributes;
+	GLint vertex_uniform_vectors;
+	GLint fragment_uniform_vectors;
+	GLint varying_vectors;
+	GLint texture_units;
+	GLint combined_units;
+	GLint vertex_units;
+	GLint subpixel_bits;
+	GLfloat line_width_range[2];
+	GLfloat point_size_range[2];
+};
+
+/* The GL name of an object that went, to be deleted when its context is next used. */
+struct webgl_dead {
+	enum webgl_kind kind;
+	GLuint name;
+};
+
 /*
  * What the page set of OpenGL ES's state, kept so that the layer's own
  * drawing can be undone without asking OpenGL ES.  The two places of a pair
@@ -87,6 +131,7 @@ struct webgl_state {
 	int sample_coverage;
 	int scissor_test;
 	int stencil_test;
+	int rasterizer_discard;
 
 	/* The rectangles. */
 	GLint viewport[4];
@@ -132,6 +177,17 @@ struct webgl_state {
 
 	/* The texture unit that bindings go to. */
 	GLenum active_texture;
+
+	/* The hints. */
+	GLenum generate_mipmap_hint;
+	GLenum fragment_derivative_hint;
+
+	/* How pixels are read and written; the last three are the layer's own, which OpenGL ES has not. */
+	GLint pack_alignment;
+	GLint unpack_alignment;
+	int unpack_flip_y;
+	int unpack_premultiply_alpha;
+	GLenum unpack_colorspace_conversion;
 };
 
 /*
@@ -180,6 +236,25 @@ struct webgl_context {
 	pthread_mutex_t lock;
 	pthread_cond_t freed;
 
+	/* What the page has bound, and the limits of the device. */
+	struct webgl_bindings bindings;
+	struct webgl_limits limits;
+
+	/* The errors not yet asked for (one bit a kind), the reports made, and whether the loss was told. */
+	unsigned errors;
+	unsigned reports;
+	int lost_told;
+
+	/* Whom a refused call is told to, if anyone. */
+	webgl_report *report;
+	void *report_owner;
+
+	/* The objects the page made and not yet let go, and the GL names of those that went. */
+	struct webgl_object *objects;
+	struct webgl_dead *dead;
+	size_t dead_count;
+	size_t dead_capacity;
+
 	/* The copy's program, vertex array and buffer, made at the first picture. */
 	GLuint program;
 	GLuint vertex_array;
@@ -213,6 +288,35 @@ void webgl_state_init(struct webgl_context *context);
 
 /* Puts every GL state that the layer's own drawing changes back to what the page set (state.c). */
 void webgl_state_restore(struct webgl_context *context);
+
+/*
+ * Around the layer's own calls of OpenGL ES (state.c): begin keeps the errors
+ * the page's calls recorded and lets nothing discard the layer's drawing;
+ * end puts the page's state back and reads away the layer's own errors.
+ */
+void webgl_state_layer_begin(struct webgl_context *context);
+void webgl_state_layer_end(struct webgl_context *context);
+
+/* The place that says whether a capability of the page's is on, or NULL when there is no such one (state.c). */
+int *webgl_state_capability(struct webgl_context *context, GLenum capability);
+
+/* Remembers an error of a WebGL call and reports it (error.c). */
+void webgl_error(struct webgl_context *context, const char *function, GLenum error, const char *message);
+
+/* Moves the errors OpenGL ES recorded for the page's calls into the context's (error.c). */
+void webgl_error_gather(struct webgl_context *context);
+
+/* Makes an object of a kind (bytes: the size of the structure that starts with it) with one hold, for a GL name.  NULL without memory. */
+struct webgl_object *webgl_object_make(struct webgl_context *context, enum webgl_kind kind, size_t bytes, GLuint name);
+
+/* Whether a call may use the object: of the kind, this context's and not deleted.  Else reports INVALID_OPERATION. */
+int webgl_object_check(struct webgl_context *context, const struct webgl_object *object, enum webgl_kind kind, const char *function);
+
+/* Lets the GL names of the objects that went while the context was not in use go; webgl_context_begin calls it. */
+void webgl_object_collect(struct webgl_context *context);
+
+/* Lets the bindings go and cuts every object loose from a context that ends. */
+void webgl_object_forget(struct webgl_context *context);
 
 /* Makes the context current and its drawing buffer ready to use: cleared if a present left that to do.  0, or EIO when lost. */
 int webgl_context_begin(struct webgl_context *context);

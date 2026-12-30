@@ -49,6 +49,10 @@ OPTION_DIRECTORY = 0x00000001
 OPTION_NON_DIRECTORY = 0x00000040
 OPTION_REPARSE_POINT = 0x00200000
 
+# The one pipe of IPC$: what is written into a transaction comes out again.
+PIPE_NAME = "echo"
+ATTRIBUTE_NORMAL = 0x80
+
 
 class Refused(Exception):
     """A request that is answered with an error status."""
@@ -165,6 +169,9 @@ class Handle:
         self.access = access
         self.directory = False
         self.virtual = False
+        self.pipe = False
+        # What a pipe holds for the next reads.
+        self.rest = b""
         self.fd = None
         self.delete_pending = False
         self.names = None
@@ -305,7 +312,8 @@ class FileCommands:
         name = from_utf16(payload_slice(request.message, offset, size, 120, "CREATE name"), "CREATE name")
         share = session.trees[request.header.tree].share
         if share.upper() == "IPC$":
-            raise Refused("OBJECT_NAME_NOT_FOUND")
+            if name != PIPE_NAME or options & OPTION_DIRECTORY:
+                raise Refused("OBJECT_NAME_NOT_FOUND")
         parts = parse_path(name)
         if disposition not in (1, 2, 3):
             raise Refused("NOT_SUPPORTED")
@@ -321,7 +329,10 @@ class FileCommands:
         number = len(self.server.issued) + 1
         file_id = struct.pack("<Q", number) + self.server.random_bytes(8)
         handle = Handle(file_id, request.header.tree, share, parts, access)
-        if self.is_virtual(parts):
+        if share.upper() == "IPC$":
+            handle.pipe = True
+            action, node = 1, Node(ATTRIBUTE_NORMAL, 0, 0, 0, 0, 0, 0, 0)
+        elif self.is_virtual(parts):
             action, node = self.open_virtual(handle, disposition, options)
         else:
             action, node = self.open_real(handle, disposition, options)
@@ -388,7 +399,7 @@ class FileCommands:
     def do_CLOSE(self, request, session):
         flags = struct.unpack_from("<H", request.body, 2)[0] & 1
         handle = self.find_handle(request, session)
-        node = self.node_at(handle.share, handle.parts) if flags else None
+        node = self.node_at(handle.share, handle.parts) if flags and not handle.pipe else None
         self.release_handle(session, handle)
         self.log("close %d %d" % (self.number, handle.number))
         if node is None:
@@ -408,6 +419,8 @@ class FileCommands:
         length, offset = struct.unpack_from("<IQ", request.body, 4)
         minimum = struct.unpack_from("<I", request.body, 32)[0]
         handle = self.find_handle(request, session)
+        if handle.pipe:
+            return self.pipe_answer(handle, length, "READ")
         if handle.directory:
             raise Refused("INVALID_DEVICE_REQUEST")
         if not handle.access & READ_DATA or (handle.fd is None and not handle.virtual):
@@ -441,6 +454,31 @@ class FileCommands:
         if self.server.faults.hit("long-write", "WRITE", self.log, self.number):
             done += 1
         return STATUS["SUCCESS"], struct.pack("<HHIIHH", 17, 0, done, 0, 0, 0)
+
+    # -------------------------------------------------------- pipes
+
+    def pipe_answer(self, handle, length, command):
+        """Takes up to length bytes of what the pipe holds, as a READ or an IOCTL answers."""
+        if command == "READ" and not handle.rest:
+            raise Refused("END_OF_FILE")
+        data, handle.rest = handle.rest[:length], handle.rest[length:]
+        status = STATUS["BUFFER_OVERFLOW"] if handle.rest else STATUS["SUCCESS"]
+        if command == "READ":
+            return status, struct.pack("<HBBIII", 17, 80, 0, len(data), 0, 0) + (data or b"\x00")
+        head = struct.pack("<HHI", 49, 0, 0x0011C017) + handle.file_id
+        head += struct.pack("<IIIIII", 112, 0, 112, len(data), 0, 0)
+        return status, head + data
+
+    def transceive(self, request, session):
+        """FSCTL_PIPE_TRANSCEIVE: the input goes into the pipe and comes out again."""
+        offset, size = struct.unpack_from("<II", request.body, 24)
+        limit = struct.unpack_from("<I", request.body, 44)[0]
+        data = payload_slice(request.message, offset, size, 120, "IOCTL input")
+        handle = self.find_handle(request, session)
+        if not handle.pipe:
+            raise Refused("INVALID_DEVICE_REQUEST")
+        handle.rest = bytes(data)
+        return self.pipe_answer(handle, limit, "IOCTL")
 
     # -------------------------------------------------------- SET_INFO
 

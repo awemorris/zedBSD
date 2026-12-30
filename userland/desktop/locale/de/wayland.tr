@@ -293,7 +293,7 @@ msg	Disconnect	Trennen
 msg	Connect	Verbinden
 # userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
 msg	Sync is not running	Synchronisation läuft nicht
-# userland/desktop/wayland/cloud-bar.c:998, userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+# userland/desktop/wayland/cloud-bar.c:998
 msg	Start	Starten
 # userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
 msg	Moved to "{1}"	Nach „{1}“ verschoben
@@ -653,7 +653,7 @@ msg	No notifications	Keine Benachrichtigungen
 msg	Clear all notifications	Alle Benachrichtigungen löschen
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	System
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4877
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4884
 msg	Window	Fenster
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} reagiert nicht
@@ -697,10 +697,12 @@ msg	Power Saving	Energiesparen
 msg	Balanced	Ausgeglichen
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	Leistung
-# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:1032
+# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:1031, userland/desktop/wayland/record.c:1177
 msg	This display cannot be captured.	Dieser Bildschirm kann nicht aufgenommen werden.
-# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:1167
+# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:1038, userland/desktop/wayland/record.c:1312
 msg	Screen recording is not available on this device yet.	Die Bildschirmaufnahme ist auf diesem Gerät noch nicht verfügbar.
+# userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+ctx	record	Start	Starten
 # userland/desktop/wayland/record-panel.c:543
 msg	Full resolution ({1} × {2})	Volle Auflösung ({1} × {2})
 # userland/desktop/wayland/record-panel.c:644
@@ -709,21 +711,33 @@ msg	Record the Screen	Bildschirm aufnehmen
 msg	System sound	Systemton
 # userland/desktop/wayland/record-panel.c:653
 msg	Microphone	Mikrofon
-# userland/desktop/wayland/record.c:717, userland/desktop/wayland/record.c:1488, userland/desktop/wayland/record.c:1578
+# userland/desktop/wayland/record.c:846, userland/desktop/wayland/record.c:1635, userland/desktop/wayland/record.c:1728
 msg	The recording stopped.	Die Aufnahme wurde abgebrochen.
-# userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:946
+# userland/desktop/wayland/record.c:1031, userland/desktop/wayland/record.c:1038, userland/desktop/wayland/record.c:1075
 msg	Recording not started	Aufnahme nicht gestartet
-# userland/desktop/wayland/record.c:1759, userland/desktop/wayland/record.c:1777
+# userland/desktop/wayland/record.c:1916, userland/desktop/wayland/record.c:1934
 msg	Recording not saved	Aufnahme nicht gespeichert
-# userland/desktop/wayland/record.c:1817
+# userland/desktop/wayland/record.c:1974
 msg	Recording saved	Aufnahme gespeichert
-# userland/desktop/wayland/record.c:1839
+# userland/desktop/wayland/record.c:1976
+msg	The recording stopped	Die Aufnahme wurde abgebrochen
+# userland/desktop/wayland/record.c:1981
+msg	The first {1} was saved.	Die ersten {1} wurden gespeichert.
+# userland/desktop/wayland/record.c:1988
+msg	The sound of this device is missing or incomplete.	Der Ton dieses Geräts fehlt oder ist unvollständig.
+# userland/desktop/wayland/record.c:1992
+msg	The microphone is missing or incomplete.	Der Mikrofonton fehlt oder ist unvollständig.
+# userland/desktop/wayland/record.c:2089
+msg	The recording is not smooth	Die Aufnahme ist nicht flüssig
+# userland/desktop/wayland/record.c:2089
+msg	This device cannot keep up with the screen.	Dieses Gerät kann mit dem Bildschirm nicht mithalten.
+# userland/desktop/wayland/record.c:2101
 msg	Nothing was recorded.	Es wurde nichts aufgenommen.
-# userland/desktop/wayland/record.c:1842, userland/desktop/wayland/screenshot.c:622
+# userland/desktop/wayland/record.c:2104, userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	Der Datenträger ist voll.
-# userland/desktop/wayland/record.c:1844, userland/desktop/wayland/screenshot.c:625
+# userland/desktop/wayland/record.c:2106, userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	Der Datenträger ist schreibgeschützt.
-# userland/desktop/wayland/record.c:1846, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+# userland/desktop/wayland/record.c:2108, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
 msg	There is not enough memory.	Zu wenig Speicher.
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1} Kopie in {2}.
@@ -737,13 +751,13 @@ msg	The Pictures folder cannot be written to.	Der Ordner „Bilder“ ist nicht 
 msg	Could not write the file ({1}).	Datei konnte nicht geschrieben werden ({1}).
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	Der Bildschirm konnte nicht gelesen werden.
-# userland/desktop/wayland/shell.c:4881
+# userland/desktop/wayland/shell.c:4888
 msg	Administrator: {1}	Administrator: {1}
-# userland/desktop/wayland/shell.c:4887
+# userland/desktop/wayland/shell.c:4894
 msg	{1} (not responding)	{1} (reagiert nicht)
-# userland/desktop/wayland/shell.c:9369
+# userland/desktop/wayland/shell.c:9377
 msg	No other windows	Keine weiteren Fenster
-# userland/desktop/wayland/shell.c:9376
+# userland/desktop/wayland/shell.c:9384
 msg	Swipe left or right to choose · Swipe down to open	Nach links oder rechts wischen zum Auswählen · Nach unten zum Öffnen
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	Dieser Computer kann nicht in den Ruhezustand wechseln.

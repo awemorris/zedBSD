@@ -57,6 +57,7 @@ kwl_plain_bar_layout(
 	out->status_shown = 0;
 	out->status_x = 0;
 	out->status_width = 0;
+	out->record_x = 0;
 	out->recording_x = 0;
 	out->ime_x = 0;
 	out->media_x = 0;
@@ -369,6 +370,7 @@ plain_layout_status(
 	int64_t right,
 	struct kwl_plain_bar_layout *out)
 {
+	int64_t record;
 	int64_t recording;
 	int64_t ime;
 	int64_t media;
@@ -381,6 +383,11 @@ plain_layout_status(
 	int64_t status_width;
 	int64_t status_x;
 	int64_t place;
+
+	/* Reads the screen recording's mark's width, none when it does not show. */
+	record = in->record;
+	if (record < 0)
+		record = 0;
 
 	/* Reads how many slots the recording mark takes, no more than it can show. */
 	recording = in->recording;
@@ -397,7 +404,7 @@ plain_layout_status(
 	battery = plain_flag(in->battery);
 
 	/* Counts the room the icons take: a slot each, the battery's wider while plugged in. */
-	slots = KWL_PLAIN_SLOT * (network + volume + recording + ime + media + online + bluetooth);
+	slots = record + KWL_PLAIN_SLOT * (network + volume + recording + ime + media + online + bluetooth);
 	if (battery != 0) {
 		slots += KWL_PLAIN_SLOT;
 		if (in->plugged != 0U)
@@ -423,6 +430,8 @@ plain_layout_status(
 
 	/* Places the icons from the left of the pill, in the glass bar's order; one that is not shown takes no room. */
 	place = status_x + KWL_PLAIN_STATUS_PAD;
+	out->record_x = plain_to_int32(place);
+	place += record;
 	out->recording_x = plain_to_int32(place + PLAIN_ICON_OFFSET);
 	place += KWL_PLAIN_SLOT * recording;
 	out->ime_x = plain_to_int32(place + PLAIN_IME_OFFSET);

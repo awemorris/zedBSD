@@ -420,8 +420,16 @@
 #define GLES_IMAGE_UNITS	8U
 #define GLES_IMAGE_FIRST_BINDING 64U
 
-/* The longest name of an attribute or a uniform, with its terminator. */
-#define GLES_NAME		64U
+/*
+ * The longest name of an attribute or a uniform, with its terminator: 256
+ * characters (the longest a web page's WebGL 1.0 shader may give) and the
+ * NUL, with room to spare for the "[0]" an array's name is reported with,
+ * rounded up to a multiple of 8.
+ */
+#define GLES_NAME		264U
+
+/* The most names glBindAttribLocation records for one program. */
+#define GLES_BOUND_NAMES	1024U
 
 /* The size of one piece of the per-frame stream memory. */
 #define GLES_STREAM_CHUNK	(4U * 1024U * 1024U)
@@ -789,6 +797,13 @@ struct gles_attach_view {
 #define GLES_COLOR_ATTACHMENTS	4U
 #define GLES_DRAW_BUFFERS	4U
 
+/* The kinds of program a masked clear draws with: float, signed and unsigned integer colours, and the stencil. */
+#define GLES_CLEAR_FLOAT	0U
+#define GLES_CLEAR_INT		1U
+#define GLES_CLEAR_UINT		2U
+#define GLES_CLEAR_STENCIL	3U
+#define GLES_CLEAR_KINDS	4U
+
 /*
  * A renderbuffer: an image a framebuffer object draws into and nothing
  * samples, of the format its storage was given (format.c's table: a
@@ -1012,6 +1027,14 @@ struct gles_shader {
 };
 
 /*
+ * One attribute location glBindAttribLocation gave, for the next link.
+ */
+struct gles_bound {
+	char name[GLES_NAME];
+	GLuint location;
+};
+
+/*
  * One active attribute of a linked program.
  */
 struct gles_attribute {
@@ -1029,10 +1052,11 @@ struct gles_attribute {
  * the application writes it into a buffer).
  */
 struct gles_uniform {
-	/* The GL name (arrays without "[0]"), its GL type and how many elements it has. */
+	/* The GL name (arrays without "[0]"), its GL type, how many elements it has, and whether it is an array (also one of one element). */
 	char name[GLES_NAME];
 	GLenum type;
 	GLint size;
+	int array;
 
 	/* 0 float, 1 int, 2 unsigned, 3 bool, 4 double (8 bytes a component); the components of a column, and the columns (1 unless a matrix). */
 	unsigned base;
@@ -1226,10 +1250,10 @@ struct gles_program {
 	struct gles_shader *tess_control;
 	struct gles_shader *tess_evaluation;
 
-	/* The locations glBindAttribLocation gave, by name, for the next link. */
-	char bound_names[GLES_ATTRIBS][GLES_NAME];
-	GLuint bound_locations[GLES_ATTRIBS];
+	/* The locations glBindAttribLocation gave, by name, for the next link: an allocated list that grows. */
+	struct gles_bound *bound;
 	unsigned bound_count;
+	unsigned bound_capacity;
 
 	/* Whether the last link succeeded, and its log. */
 	int linked;
@@ -1690,6 +1714,9 @@ struct gles_raster {
 	/* The samples a fragment may cover (desktop GL's GL_SAMPLE_MASK: its value; every sample otherwise). */
 	uint32_t sample_mask;
 
+	/* GL_SAMPLE_ALPHA_TO_COVERAGE: the fragment's alpha thins the samples it covers. */
+	uint32_t alpha_to_coverage;
+
 	/* A patch list's vertices a patch (desktop GL 4.0's tessellation; 0 for another topology). */
 	uint32_t patch_vertices;
 
@@ -2144,6 +2171,14 @@ struct gles_state {
 
 	/* What a blit resolves a multisampled depth and stencil buffer with (framebuffer.c), made at the first such blit. */
 	struct gles_depth_resolve *depth_resolve;
+
+	/*
+	 * The library's own programs a clear draws with when a mask keeps
+	 * some channels or stencil bits (draw.c), by GLES_CLEAR_* and colour
+	 * attachment (GLES_CLEAR_STENCIL uses the first), each made at its
+	 * first use and freed with the context.
+	 */
+	struct gles_program *clear_programs[GLES_CLEAR_KINDS][GLES_COLOR_ATTACHMENTS];
 };
 
 /*
@@ -2331,6 +2366,7 @@ int gles_query_timestamp(struct zegl_context *context, struct gles_state *state,
 
 /* program.c: shaders and programs. */
 void gles_program_release(struct gles_state *state, struct gles_program *program);
+struct gles_program *gles_program_internal(struct gles_state *state, const char *vertex_source, const char *fragment_source);
 struct gles_program *gles_program_named(struct zegl_context *context, GLuint name);
 struct gles_program *gles_program_current(struct zegl_context *context, struct gles_state *state);
 struct gles_program *gles_pipeline_program(struct zegl_context *context, struct gles_state *state, struct gles_pipeline_object *pipeline);
@@ -2388,10 +2424,10 @@ struct gles_spirv {
 	/* The stage: 0 vertex, 4 fragment, 5 compute (SPIR-V's execution models). */
 	uint32_t model;
 
-	/* The inputs and outputs by location (built-ins left out). */
-	struct gles_spirv_variable inputs[GLES_ATTRIBS * 2U];
+	/* The inputs and outputs by location (built-ins left out), GLES_ATTRIBS * 2 of each allocated. */
+	struct gles_spirv_variable *inputs;
 	unsigned input_count;
-	struct gles_spirv_variable outputs[GLES_ATTRIBS * 2U];
+	struct gles_spirv_variable *outputs;
 	unsigned output_count;
 
 	/* The default uniform block's leaves and samplers, its binding and size (0 when none). */
@@ -2405,11 +2441,11 @@ struct gles_spirv {
 	/*
 	 * The bindings of the uniform blocks other than the default one
 	 * (GLSL's named blocks), their descriptors (an array of blocks' length,
-	 * else 1), and their blocks' type names.
+	 * else 1), and their blocks' type names (GLES_NAMED_BLOCKS allocated).
 	 */
 	uint32_t named_bindings[GLES_NAMED_BLOCKS];
 	uint32_t named_counts[GLES_NAMED_BLOCKS];
-	char named_names[GLES_NAMED_BLOCKS][GLES_NAME];
+	char (*named_names)[GLES_NAME];
 	unsigned named_count;
 };
 

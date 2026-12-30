@@ -528,6 +528,37 @@ def test_cancel(checks, root):
         run.end()
 
 
+def transceive(run, tree, file_id, data, limit, expect="SUCCESS"):
+    """One FSCTL_PIPE_TRANSCEIVE; returns the output."""
+    body = struct.pack("<HHI", 57, 0, 0x0011C017) + file_id
+    body += struct.pack("<IIIIIIII", 120, len(data), 0, 0, 0, limit, 1, 0) + data
+    charge = max(0, max(len(data), limit) - 1) // 65536 + 1
+    _, reply, message = run.client.call("IOCTL", body, tree, STATUS[expect], charge=charge)
+    if expect not in ("SUCCESS", "BUFFER_OVERFLOW"):
+        return None
+    offset, size = struct.unpack_from("<II", reply, 32)
+    return message[offset:offset + size]
+
+
+def test_pipe(checks, root):
+    run = Run(checks, root, "pipe")
+    client = run.client
+    pipes = client.tree_connect("IPC$")
+    handle = client.create(pipes, "echo", ACCESS_READ | ACCESS_WRITE, 1, 0)
+    run.check("echoed", transceive(run, pipes, handle["id"], b"0123456789", 100) == b"0123456789")
+    head = transceive(run, pipes, handle["id"], b"0123456789", 4, expect="BUFFER_OVERFLOW")
+    _, reply, message = client.call("READ", client.read_body(handle["id"], 0, 100), pipes)
+    start, size = struct.unpack_from("<BxI", reply, 2)
+    run.check("cut and the rest read", head == b"0123" and message[start:start + size] == b"456789")
+    client.close_handle(pipes, handle["id"])
+    run.make("file", b"abc")
+    file = run.opened("file", ACCESS_READ | ACCESS_WRITE)
+    transceive(run, run.tree, file["id"], b"x", 10, expect="INVALID_DEVICE_REQUEST")
+    run.check("no transaction on a file", True)
+    client.close_handle(run.tree, file["id"])
+    run.end()
+
+
 def test_file_faults(checks, root):
     """The faults on files, seen on the client's side; returns the ones tried."""
     run = Run(checks, root, "short-read", server={"faults": ["short-read"]})
@@ -566,6 +597,6 @@ def test_files(checks, root):
     """All the groups of file checks, each in folders of its own under root."""
     root = tempfile.mkdtemp(prefix="files-", dir=root)
     for group in (test_content, test_refusals, test_changes, test_handles, test_names, test_listing,
-                  test_compounds, test_cancel, test_file_faults):
+                  test_compounds, test_pipe, test_cancel, test_file_faults):
         guarded(checks, group.__name__, group, checks, root)
     return {"short-read", "split-compound", "bad-entry", "long-read", "long-write", "stall", "chain-error"}
