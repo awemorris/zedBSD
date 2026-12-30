@@ -4190,6 +4190,9 @@ view_scroll_choose(
 		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
 			page_scroll_motion_stop(view->page, scroller);
 			snaps = page_snap_range(view->page, scroller, &state);
+		} else if (scroller == NULL && !held) {
+			/* The gesture takes the page's own scroll, which may move by itself. */
+			page_scroll_motion_stop(view->page, &view->page->document->node);
 		}
 	}
 
