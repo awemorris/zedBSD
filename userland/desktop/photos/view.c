@@ -35,8 +35,12 @@
  *
  * The albums are the database's (an album links photos by
  * their ids); Photo > Add to Album... shows a card over the view with the
- * albums and a field for a new one.  An import (the grid's Import button,
- * File > Import...) is asked of the window, which shows the file chooser.
+ * albums and a field for a new one.  The Album menu makes an empty album,
+ * renames or deletes the one shown (a right click on an album in the lists
+ * shows it and offers both) and takes the photos selected out of it; a
+ * deletion or a removal keeps the photos in the library.  An import (the
+ * grid's Import button, File > Import...) is asked of the window, which
+ * shows the file chooser.
  */
 
 #include "app.h"
@@ -217,6 +221,13 @@ static void view_keep(struct ph_view *view);
 static void view_drop_thumbs(struct ph_view *view);
 static void view_card(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
 static void view_add_to(struct ph_view *view, size_t album, uint64_t now_us);
+static void view_show_list(struct ph_view *view, int list, size_t album, uint64_t now_us);
+static void view_card_open(struct ph_view *view, int kind);
+static void view_card_close(struct ph_view *view, struct kl_ui *ui);
+static void view_card_name(struct ph_view *view, struct kl_ui *ui, uint64_t now_us);
+static void view_remove_from_album(struct ph_view *view, size_t album, uint64_t now_us);
+static int view_shown_album(struct ph_view *view, size_t *album, uint64_t now_us);
+static int view_album_of(const char *id, size_t *album);
 static void view_drag_arm(struct ph_view *view, struct kl_ui *ui, long photo);
 static void view_pick_mark(const struct kl_style *style, float cx, float cy);
 static size_t view_picked_of(const struct ph_view *view, const size_t *indices, size_t count);
@@ -390,9 +401,11 @@ ph_view_remember(
 	/* The photos selected, by their ids. */
 	view_note_picked(view, keep);
 
-	/* The photo of the album card and the one armed for a drag, while they are. */
-	if (view->adding)
+	/* The photo of the album card, or the card that makes or renames, and the photo armed for a drag. */
+	if (view->adding && view->card_kind == PH_CARD_ADD)
 		view_note_id(view->card_photo, keep->card);
+	else if (view->adding)
+		keep->naming = 1;
 	if (view->drag_armed)
 		view_note_id(view->drag_photo, keep->drag);
 
@@ -473,6 +486,11 @@ ph_view_restore(
 		view->adding = 1;
 	}
 
+	/* The card that makes an album stays; the one that renames closes when its album is gone. */
+	if (keep->naming &&
+	    (view->card_kind == PH_CARD_NEW || view_album_of(view->card_album, &album)))
+		view->adding = 1;
+
 	/* The drag armed on its photo, disarmed when the photo is gone. */
 	photo = view_found(keep->drag);
 	view->drag_armed = 0;
@@ -498,7 +516,10 @@ ph_view_action(
 	unsigned action,
 	uint64_t now_us)
 {
+	struct ph_album *albums;
 	size_t count;
+	size_t album;
+	int shown;
 
 	/* Each action. */
 	switch (action) {
@@ -551,16 +572,51 @@ ph_view_action(
 		view->import = action;
 		ph_log("REQUEST import=%u", action);
 		break;
+	case PH_ACTION_ALBUM_NEW:
+		view_card_open(view, PH_CARD_NEW);
+		ph_log("CARD new");
+		break;
+	case PH_ACTION_ALBUM_RENAME:
+		shown = view_shown_album(view, &album, now_us);
+		if (!shown)
+			break;
+		albums = ph_albums(&count);
+		view_card_open(view, PH_CARD_RENAME);
+		memcpy(view->card_album, albums[album].id, PH_ID_SIZE);
+
+		/* The name it has, all of it selected, so that typing replaces it. */
+		kl_field_set(&view->album_name, albums[album].name);
+		view->album_name.anchor = 0U;
+		ph_log("CARD rename");
+		break;
+	case PH_ACTION_ALBUM_DELETE:
+		shown = view_shown_album(view, &album, now_us);
+		if (!shown)
+			break;
+		albums = ph_albums(&count);
+		view->adding = 0;
+		view->slideshow = 0;
+		memcpy(view->delete_album, albums[album].id, PH_ID_SIZE);
+		ph_log("ALBUM delete ask");
+		break;
+	case PH_ACTION_ALBUM_REMOVE:
+		shown = view_shown_album(view, &album, now_us);
+		if (shown)
+			view_remove_from_album(view, album, now_us);
+		break;
 	case PH_ACTION_ALBUM:
 		/* The card keeps the photo shown whole; in the grid it adds the photos selected. */
 		count = view_targets(view, view_target_indices, VIEW_LIST_MAX);
 		view->adding = count != 0U;
+		view->card_kind = PH_CARD_ADD;
+		view->card_focus = 0;
 		view->card_photo = view_target(view);
 		if (view->adding &&
 		    view->open < 0 &&
 		    (view->card_photo < 0 || view->picked[view->card_photo] == 0))
 			view->card_photo = (long)view_target_indices[0];
 		kl_field_set(&view->album_name, "");
+		kl_field_set_limit(&view->album_name, PH_NAME_MAX - 1U);
 		if (view->adding)
 			ph_log("CARD album photo=%ld count=%lu", view->card_photo, (unsigned long)count);
 		break;
@@ -1063,6 +1119,96 @@ ph_view_drag_check(
 	return view->drag_photo;
 }
 
+/*
+ * A right click at a place of the window: on an album in the lists, shows
+ * that album and returns 1, so that its menu can be offered; 0 elsewhere.
+ */
+int
+ph_view_album_context(
+	struct ph_view *view,
+	double x,
+	double y,
+	uint64_t now_us)
+{
+	const struct kl_rect *area;
+	size_t count;
+	int offset;
+	int row;
+
+	/* Not while a photo is shown whole or the album card shows. */
+	if (view->open >= 0 || view->adding)
+		return 0;
+
+	/* In the lists. */
+	area = &view->lists_area;
+	if (x < (double)(area->x + 8) || x >= (double)(area->x + area->width - 8))
+		return 0;
+	if (y < (double)area->y || y >= (double)(area->y + area->height))
+		return 0;
+
+	/* Under the two lists and the albums' label, on a row and not between two (as view_sidebar places them). */
+	offset = (int)y - (area->y - (int)view->lists_scroll.y + 2 * VIEW_ROW + VIEW_ALBUM_LABEL);
+	if (offset < 0)
+		return 0;
+	row = offset / VIEW_ALBUM_ROW;
+	if (offset % VIEW_ALBUM_ROW >= VIEW_ALBUM_ROW - 4)
+		return 0;
+	(void)ph_albums(&count);
+	if ((size_t)row >= count)
+		return 0;
+
+	/* Succeeded: the album is shown. */
+	view_choose(view, PH_LIST_ALBUM, (size_t)row, now_us);
+	return 1;
+}
+
+/*
+ * Carries out the answer to the deletion asked about: the album goes (its
+ * photos stay in the library) and the Timeline shows, or nothing when it
+ * was not confirmed or the album is gone already.
+ */
+void
+ph_view_album_delete_answer(
+	struct ph_view *view,
+	int confirmed,
+	uint64_t now_us)
+{
+	struct ph_album *albums;
+	char id[PH_ID_SIZE];
+	size_t count;
+	size_t album;
+	size_t photos;
+	int found;
+	int error;
+
+	/* The question is answered. */
+	memcpy(id, view->delete_album, sizeof(id));
+	view->delete_album[0] = '\0';
+	if (!confirmed)
+		return;
+
+	/* The album asked about, by its id. */
+	found = view_album_of(id, &album);
+	if (!found)
+		return;
+	albums = ph_albums(&count);
+	photos = albums[album].count;
+
+	/* Deleted, to be saved. */
+	error = ph_album_delete(album);
+	if (error != 0) {
+		ph_log("ALBUM delete error=%d", error);
+		ph_view_notice(view, "The album could not be deleted.", now_us);
+		return;
+	}
+	ph_log("ALBUM delete photos=%lu", (unsigned long)photos);
+	view->save = 1;
+
+	/* The Timeline, from a photo shown whole too. */
+	view_back(view);
+	view_show_list(view, PH_LIST_TIMELINE, 0U, now_us);
+}
+
 /* Returns the card gap and corner radius for the current opaque or glass look. */
 static const struct pn_look *
 view_look(
@@ -1466,6 +1612,18 @@ view_choose(
 		return;
 
 	/* Another, from the top, nothing chosen or selected. */
+	view_show_list(view, list, album, now_us);
+}
+
+/* Shows a list from its top with nothing chosen, also the one already shown. */
+static void
+view_show_list(
+	struct ph_view *view,
+	int list,
+	size_t album,
+	uint64_t now_us)
+{
+	/* The list, from the top, nothing chosen or selected. */
 	view->list = list;
 	view->album = album;
 	view->chosen = -1;
@@ -1518,6 +1676,7 @@ view_sidebar(
 	list.y = area->y + VIEW_TITLE;
 	list.width = area->width - 1;
 	list.height = area->height - VIEW_TITLE;
+	view->lists_area = list;
 	height = 2 * VIEW_ROW + VIEW_ALBUM_LABEL + (int)albums * VIEW_ALBUM_ROW + 8;
 	kl_scroll_set_size(&view->lists_scroll, (double)list.width, (double)height, (double)list.width, (double)list.height);
 	kl_ui_scroll_region(ui, VIEW_ID_LISTS, &list, &view->lists_scroll);
@@ -2646,9 +2805,10 @@ view_drop_thumbs(
 }
 
 /*
- * Draws the card of Add to Album over the view: the albums (a click adds
- * the photo to one), a field for a new album's name with New Album (or
- * Enter), and Cancel.
+ * Draws the album card: for adding, the albums (a click adds the photos to
+ * one) and a field for a new album's name with New Album; for a new album
+ * or a new name, the field alone with Create or Rename.  Enter does the
+ * same as the button, Esc and Cancel close the card.
  */
 static void
 view_card(
@@ -2665,22 +2825,21 @@ view_card(
 	struct kl_rect row;
 	char label[PH_NAME_MAX + 32];
 	char heading[64];
-	char shown_id[PH_ID_SIZE];
+	const char *button;
+	const char *placeholder;
 	size_t targets;
 	size_t count;
 	size_t shown;
 	size_t index;
-	size_t album;
 	unsigned changes;
 	int clicked;
-	int error;
-	int same;
-	char room[TYPED_LOG_ROOM];
-	const char *said;
+	int submit;
 
-	/* The view dimmed, the card in its middle. */
+	/* The view dimmed, the card in its middle; only adding lists the albums. */
 	albums = ph_albums(&count);
-	shown = count;
+	shown = 0U;
+	if (view->card_kind == PH_CARD_ADD)
+		shown = count;
 	if (shown > VIEW_CARD_ALBUMS)
 		shown = VIEW_CARD_ALBUMS;
 	whole.x = 0;
@@ -2700,6 +2859,16 @@ view_card(
 	(void)snprintf(heading, sizeof(heading), "Add to Album");
 	if (targets > 1U)
 		(void)snprintf(heading, sizeof(heading), "Add %lu Photos to Album", (unsigned long)targets);
+	button = "New Album";
+	placeholder = "New album name";
+	if (view->card_kind == PH_CARD_NEW) {
+		(void)snprintf(heading, sizeof(heading), "New Album");
+		button = "Create";
+	} else if (view->card_kind == PH_CARD_RENAME) {
+		(void)snprintf(heading, sizeof(heading), "Rename Album");
+		button = "Rename";
+		placeholder = "Album name";
+	}
 	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, heading, strlen(heading), VIEW_TEXT_HEADING, 1, style->theme->text);
 
 	/* Each album (the first ones), a click adds the photo to it. */
@@ -2716,35 +2885,30 @@ view_card(
 		}
 	}
 
-	/* A new album's name, and New Album (Enter does the same). */
+	/* The name, and the card's button (Enter does the same, Esc closes). */
 	row.x = card.x + 16;
 	row.y = card.y + 56 + (int)shown * VIEW_CARD_ROW;
 	row.width = card.width - 32 - 120;
 	row.height = 30;
-	changes = kl_field(ui, style, VIEW_ID_CARD_NAME, &row, &view->album_name, "New album name");
+	changes = kl_field(ui, style, VIEW_ID_CARD_NAME, &row, &view->album_name, placeholder);
+	if (view->card_focus) {
+		kl_ui_set_focus(ui, VIEW_ID_CARD_NAME, 0U);
+		view->card_focus = 0;
+	}
 	row.x += row.width + 8;
 	row.width = 112;
-	clicked = kl_button(ui, style, VIEW_ID_CARD_NEW, &row, "New Album", KL_BUTTON_PRIMARY);
-	if ((clicked || (changes & KL_FIELD_SUBMITTED) != 0U) && view->album_name.length > 0U) {
-		/* The album shown keeps its place in the list (the albums are sorted again). */
-		shown_id[0] = '\0';
-		if (view->list == PH_LIST_ALBUM && view->album < count)
-			(void)snprintf(shown_id, sizeof(shown_id), "%s", albums[view->album].id);
-		error = ph_album_create(view->album_name.text, &album);
-		albums = ph_albums(&count);
-		for (index = 0; index < count && shown_id[0] != '\0'; index++) {
-			same = strcmp(albums[index].id, shown_id);
-			if (same == 0)
-				view->album = index;
-		}
+	clicked = kl_button(ui, style, VIEW_ID_CARD_NEW, &row, button, KL_BUTTON_PRIMARY);
+	if ((changes & KL_FIELD_CANCELLED) != 0U) {
+		view_card_close(view, ui);
+		return;
+	}
 
-		/* The album shown kept, and the photo added to the new one. */
-		said = typed_log_text(room, view->album_name.text);
-		ph_log("ALBUM create name=%s error=%d", said, error);
-		if (error == 0)
-			view_add_to(view, album, now_us);
-		else
-			ph_view_notice(view, "That name cannot be an album's.", now_us);
+	/* An empty field of the adding card does nothing; the others say why the name will not do. */
+	submit = clicked || (changes & KL_FIELD_SUBMITTED) != 0U;
+	if (view->card_kind == PH_CARD_ADD && view->album_name.length == 0U)
+		submit = 0;
+	if (submit) {
+		view_card_name(view, ui, now_us);
 		return;
 	}
 
@@ -2755,7 +2919,110 @@ view_card(
 	row.height = 28;
 	clicked = kl_button(ui, style, VIEW_ID_CARD_CANCEL, &row, "Cancel", 0U);
 	if (clicked)
-		view->adding = 0;
+		view_card_close(view, ui);
+}
+
+/* Opens the card that makes or renames an album, its field empty and to take the keyboard. */
+static void
+view_card_open(
+	struct ph_view *view,
+	int kind)
+{
+	view->adding = 1;
+	view->card_kind = kind;
+	view->card_photo = -1;
+	view->card_focus = 1;
+	view->slideshow = 0;
+	kl_field_set(&view->album_name, "");
+	kl_field_set_limit(&view->album_name, PH_NAME_MAX - 1U);
+}
+
+/* Closes the album card and gives the keyboard back to the view. */
+static void
+view_card_close(
+	struct ph_view *view,
+	struct kl_ui *ui)
+{
+	view->adding = 0;
+	kl_ui_clear_focus(ui);
+}
+
+/*
+ * Takes the name typed in the card: makes a new album of it (and adds the
+ * photos to it, or shows it), or renames the album of the card.  A name an
+ * album cannot have leaves the card.
+ */
+static void
+view_card_name(
+	struct ph_view *view,
+	struct kl_ui *ui,
+	uint64_t now_us)
+{
+	struct ph_album *albums;
+	char shown_id[PH_ID_SIZE];
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+	size_t count;
+	size_t album;
+	size_t made;
+	int found;
+	int error;
+
+	/* The album shown keeps its place in the list (the albums are sorted again). */
+	albums = ph_albums(&count);
+	shown_id[0] = '\0';
+	if (view->list == PH_LIST_ALBUM && view->album < count)
+		(void)snprintf(shown_id, sizeof(shown_id), "%s", albums[view->album].id);
+
+	/* The album of the card renamed, or a new one made. */
+	made = 0U;
+	if (view->card_kind == PH_CARD_RENAME) {
+		found = view_album_of(view->card_album, &album);
+		if (!found) {
+			view_card_close(view, ui);
+			return;
+		}
+		error = ph_album_rename(album, view->album_name.text);
+		ph_log("ALBUM rename error=%d", error);
+	} else {
+		error = ph_album_create(view->album_name.text, &made);
+		said = typed_log_text(room, view->album_name.text);
+		ph_log("ALBUM create name=%s error=%d", said, error);
+	}
+
+	/* The album shown, at its index now. */
+	found = view_album_of(shown_id, &album);
+	if (found)
+		view->album = album;
+
+	/* A name that will not do leaves the card to be put right. */
+	if (error == EINVAL || error == ENAMETOOLONG) {
+		ph_view_notice(view, "That name cannot be an album's.", now_us);
+		return;
+	}
+	if (error != 0) {
+		ph_view_notice(view, "The album could not be changed.", now_us);
+		return;
+	}
+
+	/* A new name only needs saving. */
+	if (view->card_kind == PH_CARD_RENAME) {
+		view_card_close(view, ui);
+		view->save = 1;
+		return;
+	}
+
+	/* The photos added to the new album. */
+	if (view->card_kind == PH_CARD_ADD) {
+		view_add_to(view, made, now_us);
+		return;
+	}
+
+	/* The empty album saved, and shown (from a photo shown whole, the grid). */
+	view_card_close(view, ui);
+	view->save = 1;
+	view_back(view);
+	view_show_list(view, PH_LIST_ALBUM, made, now_us);
 }
 
 /* Adds the photos to an album (the one shown whole, else the ones selected), the card closed and the database to be written. */
@@ -2824,6 +3091,120 @@ view_add_to(
 	else
 		(void)snprintf(words, sizeof(words), "Added %lu photos to %s", (unsigned long)added, albums[album].name);
 	ph_view_notice(view, words, now_us);
+}
+
+/*
+ * Takes the photos selected (the one shown whole) out of the album shown;
+ * they stay in the library.
+ */
+static void
+view_remove_from_album(
+	struct ph_view *view,
+	size_t album,
+	uint64_t now_us)
+{
+	struct ph_photo *photos;
+	struct ph_album *albums;
+	char words[PH_NAME_MAX + 64];
+	size_t count;
+	size_t album_count;
+	size_t targets;
+	size_t removed;
+	size_t index;
+	size_t photo;
+	int error;
+	int failed;
+
+	/* The photos. */
+	targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+	photos = ph_photos(&count);
+	if (targets == 0U) {
+		ph_view_notice(view, "Select photos to remove from the album.", now_us);
+		return;
+	}
+
+	/* Out of the album, each that is in it. */
+	removed = 0U;
+	failed = 0;
+	for (index = 0U; index < targets; index++) {
+		photo = view_target_indices[index];
+		if (photo >= count)
+			continue;
+		error = ph_album_drop(album, photos[photo].id);
+		if (error == 0)
+			removed++;
+		else if (error != ENOENT)
+			failed = error;
+	}
+	ph_log("ALBUM drop photos=%lu", (unsigned long)removed);
+	if (failed != 0)
+		ph_view_notice(view, "Some photos could not be removed from the album.", now_us);
+	if (removed == 0U)
+		return;
+
+	/* The grid without them, nothing selected, and the album to be saved. */
+	view->adding = 0;
+	view->save = 1;
+	view_back(view);
+	view->chosen = -1;
+	ph_pick_none(view);
+	view_log_picked(view);
+	view->grid_valid = 0;
+	view->anchor_valid = 0;
+
+	/* Said. */
+	albums = ph_albums(&album_count);
+	(void)snprintf(words, sizeof(words), "Removed %lu photos from %s", (unsigned long)removed, albums[album].name);
+	if (removed == 1U)
+		(void)snprintf(words, sizeof(words), "Removed 1 photo from %s", albums[album].name);
+	if (failed == 0)
+		ph_view_notice(view, words, now_us);
+}
+
+/* The album shown (its index), or says that one is to be chosen first. */
+static int
+view_shown_album(
+	struct ph_view *view,
+	size_t *album,
+	uint64_t now_us)
+{
+	size_t count;
+
+	/* An album's list. */
+	(void)ph_albums(&count);
+	if (view->list != PH_LIST_ALBUM || view->album >= count) {
+		ph_view_notice(view, "Choose an album first.", now_us);
+		return 0;
+	}
+
+	/* Succeeded: the album. */
+	*album = view->album;
+	return 1;
+}
+
+/* Finds an album by its id: whether it is there, and its index. */
+static int
+view_album_of(
+	const char *id,
+	size_t *album)
+{
+	const struct ph_album *albums;
+	size_t count;
+	size_t index;
+	int same;
+
+	/* Each album. */
+	albums = ph_albums(&count);
+	for (index = 0U; index < count; index++) {
+		same = strcmp(albums[index].id, id);
+		if (same == 0) {
+			*album = index;
+			return 1;
+		}
+	}
+
+	/* Not there. */
+	return 0;
 }
 
 /* Notes a press held on a photo: where the pointer was when it was first seen held (a drag starts from there). */

@@ -9,7 +9,8 @@
  * Photos' window (photos.h, app.h): a libkeiland application
  * with one window that shows the view (view.c), its menu (File: Import
  * Photo..., Import Folder..., Refresh, Quit; Photo: Favorite, Rotate Left,
- * Rotate Right, Add to Album..., Slideshow, Back to Photos), and the
+ * Rotate Right, Add to Album..., Slideshow, Back to Photos; Album: New
+ * Album..., Rename Album..., Delete Album..., Remove from Album), and the
  * view's input.  The photos are the library's in ~/Pictures/Media (its
  * database, db.c); an import (import.c) takes a photo, or the folder of a
  * photo, chosen in libkeiland's file chooser, or the path given with
@@ -209,7 +210,18 @@ static const struct kl_menu_entry ph_menu[] = {
 	{ 13U, 6U, KL_MENU_ITEM_NORMAL, "Delete...", PH_ACTION_DELETE, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 15U, 6U, KL_MENU_ITEM_NORMAL, "Zoom In", PH_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, KL_MENU_CTRL, '+' },
 	{ 16U, 6U, KL_MENU_ITEM_NORMAL, "Zoom Out", PH_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, KL_MENU_CTRL, '-' },
-	{ 17U, 6U, KL_MENU_ITEM_NORMAL, "Fit to Window", PH_ACTION_FIT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, '0' }
+	{ 17U, 6U, KL_MENU_ITEM_NORMAL, "Fit to Window", PH_ACTION_FIT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, '0' },
+	{ 18U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Album", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 19U, 18U, KL_MENU_ITEM_NORMAL, "New Album...", PH_ACTION_ALBUM_NEW, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 20U, 18U, KL_MENU_ITEM_NORMAL, "Rename Album...", PH_ACTION_ALBUM_RENAME, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 21U, 18U, KL_MENU_ITEM_NORMAL, "Delete Album...", PH_ACTION_ALBUM_DELETE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 22U, 18U, KL_MENU_ITEM_NORMAL, "Remove from Album", PH_ACTION_ALBUM_REMOVE, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The menu of a right click on an album in the lists. */
+static const struct kl_menu_entry ph_album_menu[] = {
+	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Rename Album...", PH_ACTION_ALBUM_RENAME, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 2U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Delete Album...", PH_ACTION_ALBUM_DELETE, KL_MENU_ROLE_NONE, 0U, 0U }
 };
 
 int main(int argc, char **argv);
@@ -219,6 +231,9 @@ static void ph_media_results(struct ph_window *photos);
 static void ph_import_path(struct ph_window *photos, const char *source, int notice);
 static void ph_import_pictures(struct ph_window *photos);
 static void ph_delete_dialog(struct ph_window *photos, uint64_t now_us);
+static void ph_album_dialog(struct ph_window *photos, uint64_t now_us);
+static int ph_album_context(struct ph_window *photos, const struct kl_window_event *event);
+static int ph_confirming(const struct ph_window *photos);
 static void ph_refresh(struct ph_window *photos);
 static void ph_show_file(struct ph_window *photos);
 static void ph_choose(struct ph_window *photos, unsigned purpose);
@@ -954,7 +969,7 @@ ph_loop(
 				/* A pending confirmation cannot be retargeted by menu actions. */
 				if (event.input.code == PH_ACTION_SHOW)
 					ph_show_file(photos);
-				else if (photos->removing_count == 0U || event.input.code == PH_ACTION_QUIT)
+				else if (!ph_confirming(photos) || event.input.code == PH_ACTION_QUIT)
 					ph_view_action(&photos->view, event.input.code, kl_clock_us());
 				photos->dirty = 1;
 			} else {
@@ -1113,8 +1128,7 @@ ph_touch(
 		return 0;
 	if (photos->view.open < 0 ||
 	    photos->view.adding ||
-	    photos->removing_count != 0U ||
-	    photos->view.removing_count != 0U) {
+	    ph_confirming(photos)) {
 		if (photos->fingers != 0U)
 			kl_gesture_cancel(photos->gesture);
 		photos->fingers = 0U;
@@ -1278,11 +1292,15 @@ ph_input(
 		return;
 	}
 
+	/* A right click on an album in the lists shows it and offers its menu. */
+	taken = ph_album_context(photos, event);
+	if (taken)
+		return;
+
 	/* Lets go of pane dragging while a full photo, album card, or delete confirmation owns input. */
 	if (photos->view.open >= 0 ||
 	    photos->view.adding ||
-	    photos->removing_count != 0U ||
-	    photos->view.removing_count != 0U) {
+	    ph_confirming(photos)) {
 		pane_flags = pn_let_go(&photos->view.panes, photos->ui);
 	} else {
 		pane_flags = pn_input(&photos->view.panes, photos->ui, event, photos->scale);
@@ -1391,8 +1409,7 @@ ph_drag(
 	if (event->kind == KL_WINDOW_DROP_ENTER)
 		photos->drop_own = event->pressed;
 	refused = 0;
-	if (photos->drop_own || photos->chooser != NULL ||
-	    photos->removing_count != 0U || photos->view.removing_count != 0U)
+	if (photos->drop_own || photos->chooser != NULL || ph_confirming(photos))
 		refused = 1;
 
 	/* Each of the drag and drop inputs. */
@@ -1977,7 +1994,8 @@ ph_marks(
 /*
  * Keeps the identities of the photos and albums changed (the update
  * carries them) and clears their marks: edits made while it is under way
- * mark them again.  Returns 0 or ENOMEM.
+ * mark them again.  The removals the update carries are marked as sent.
+ * Returns 0 or ENOMEM.
  */
 static int
 ph_marks_record(
@@ -2022,11 +2040,14 @@ ph_marks_record(
 		albums[index].changed = 0;
 	}
 
+	/* The albums deleted and the photos taken out, all of them in the update. */
+	ph_unlinked_sending();
+
 	/* Succeeded: recorded. */
 	return 0;
 }
 
-/* Marks again what an update carried (it failed, or was not sent), and forgets it. */
+/* Marks again what an update carried (it failed, or was not sent), and forgets the record. */
 static void
 ph_marks_forget(
 	struct ph_window *photos)
@@ -2058,6 +2079,9 @@ ph_marks_forget(
 				albums[index].changed = 1;
 		}
 	}
+
+	/* The removals it carried are to be sent again. */
+	ph_unlinked_failed();
 
 	/* The record goes. */
 	free(photos->marks_photos);
@@ -2115,7 +2139,8 @@ ph_marks_answer(
 		return;
 	}
 
-	/* Saved: the record goes (without marking anything again). */
+	/* Saved: the removals sent are done, and the record goes (without marking anything again). */
+	ph_unlinked_saved();
 	photos->marks_photo_count = 0U;
 	photos->marks_album_count = 0U;
 	ph_marks_forget(photos);
@@ -2405,7 +2430,7 @@ ph_draw(
 			continue;
 		}
 		if (event.kind == KL_EVENT_KEY) {
-			if (photos->removing_count == 0U) {
+			if (!ph_confirming(photos)) {
 				if (photos->view.open < 0 && !photos->view.adding) {
 					pane_flags = pn_key(&photos->view.panes, photos->ui, &event, now_us);
 					if ((pane_flags & PN_WHOLE) != 0U)
@@ -2422,7 +2447,7 @@ ph_draw(
 
 		/* A finger's long press on a photo of the grid starts picking (not under a confirmation or the album card). */
 		if (event.kind == KL_EVENT_LONG_PRESS &&
-		    photos->removing_count == 0U &&
+		    !ph_confirming(photos) &&
 		    photos->view.open < 0 &&
 		    !photos->view.adding) {
 			ph_view_long_press(&photos->view, event.x, event.y);
@@ -2432,7 +2457,7 @@ ph_draw(
 
 	/* Up zooms in, down out (the Image Viewer's way). */
 	if (wheel_dy != 0.0 &&
-	    photos->removing_count == 0U &&
+	    !ph_confirming(photos) &&
 	    !photos->view.adding) {
 		ph_view_zoom(&photos->view, pow(PH_WHEEL_ZOOM, -wheel_dy / PH_WHEEL_STEP), wheel_x, wheel_y);
 		photos->dirty = 1;
@@ -2516,6 +2541,8 @@ ph_draw_view(
 	/* The dialog consumes input after the view, using the common modal widget. */
 	if (photos->removing_count != 0U)
 		ph_delete_dialog(photos, now_us);
+	else if (photos->view.delete_album[0] != '\0')
+		ph_album_dialog(photos, now_us);
 	photos->moving = kl_ui_end(photos->ui, now_us);
 }
 
@@ -2579,6 +2606,87 @@ ph_delete_dialog(
 	ph_remove_start(photos, (const char (*)[PH_ID_SIZE])photos->removing, photos->removing_count, now_us);
 	ph_removal_forget(photos);
 	photos->dirty = 1;
+}
+
+/* Confirms the deletion of an album; its photos stay. */
+static void
+ph_album_dialog(
+	struct ph_window *photos,
+	uint64_t now_us)
+{
+	static const char *const labels[] = {"Delete", "Cancel"};
+	const struct ph_album *albums;
+	struct kl_rect area;
+	char title[PH_NAME_MAX + 32];
+	size_t count;
+	size_t index;
+	int answer;
+	int same;
+
+	/* The album asked about, by its id; one gone meanwhile has nothing to ask. */
+	albums = ph_albums(&count);
+	for (index = 0U; index < count; index++) {
+		same = strcmp(albums[index].id, photos->view.delete_album);
+		if (same == 0)
+			break;
+	}
+	if (index == count) {
+		photos->view.delete_album[0] = '\0';
+		photos->dirty = 1;
+		return;
+	}
+
+	/* The question over the whole window. */
+	area.x = 0;
+	area.y = 0;
+	area.width = (int)photos->logical_width;
+	area.height = (int)photos->logical_height;
+	(void)snprintf(title, sizeof(title), "Delete the album \"%s\"?", albums[index].name);
+	answer = kl_dialog(photos->ui, &photos->style, 101U, &area, title, "The photos stay in the library.", labels, 2);
+	if (answer < 0)
+		return;
+
+	/* Delete, or Cancel. */
+	ph_view_album_delete_answer(&photos->view, answer == 0, now_us);
+	photos->dirty = 1;
+}
+
+/*
+ * A right button's press on an album in the lists: shows it and offers its
+ * menu.  Returns whether it was taken.
+ */
+static int
+ph_album_context(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	int album;
+	int error;
+
+	/* A right press, with no confirmation up. */
+	if (event->kind != KL_WINDOW_BUTTON || event->code != KL_BUTTON_RIGHT || !event->pressed || ph_confirming(photos))
+		return 0;
+
+	/* On an album. */
+	album = ph_view_album_context(&photos->view, ph_units(photos->scale, event->x), ph_units(photos->scale, event->y), kl_clock_us());
+	if (!album)
+		return 0;
+
+	/* The compositor shows the menu at the press; without the System Menu nothing opens. */
+	error = kl_window_popup_menu(photos->window, ph_album_menu, sizeof(ph_album_menu) / sizeof(ph_album_menu[0]), (int)event->x, (int)event->y);
+	ph_log("MENU album error=%d", error);
+	photos->dirty = 1;
+
+	/* Succeeded: the press is the menu's. */
+	return 1;
+}
+
+/* Whether a confirmation of a deletion (of photos or of an album) is up or about to be. */
+static int
+ph_confirming(
+	const struct ph_window *photos)
+{
+	return photos->removing_count != 0U || photos->view.removing_count != 0U || photos->view.delete_album[0] != '\0';
 }
 
 /* Frees the identities a confirmation holds. */
