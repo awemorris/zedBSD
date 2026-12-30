@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds userland/tests/vkcompute for this host and runs its checks on
 # lavapipe, to show that the checks themselves are right.  The compute
-# oracle and the graphics checks must pass, and under -n every one of them
-# must fail.  Nothing is removed.  Last line: vkcompute-host-test: PASS or
+# oracle, the graphics checks and the texture checks must pass, and under -n
+# every one of them must fail.  Nothing is removed.  Last line: vkcompute-host-test: PASS or
 # FAIL; without lavapipe or the Vulkan headers it prints NOT RUN and exits
 # with 77.
 #   sh tests/vkcompute-host-test.sh [OUTDIR]
@@ -52,8 +52,10 @@ check() {
 
 check compute 0 'oracle PASS, \([0-9][0-9]*\)/\1 within limits, 0 beyond limits$' -a -f
 check graphics 0 'graphics PASS, \([0-9][0-9]*\)/\1$' -g -f
+check textures 0 'textures PASS, 15/15$' -x
 check compute-negative 1 'oracle FAIL, 0/[1-9][0-9]* within limits, 0 beyond limits$' -a -f -n
 check graphics-negative 1 'graphics FAIL, 0/[1-9][0-9]*$' -g -f -n
+check textures-negative 1 'textures FAIL, 0/15$' -x -n
 
 if [ "$failures" -ne 0 ]; then
 	echo "vkcompute-host-test: FAIL"
