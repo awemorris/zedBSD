@@ -1819,6 +1819,7 @@ It matches the words' keys with a Knuth-Morris-Pratt table, a few milliseconds a
 A changed page is read again after a rest of at least 250 ms (20 times what the last reading took), and the old count stands until the new one is done; a page shown anew is searched for the same words.
 PDF documents, frames of other agents, text fields' values and skipped content are not searched.
 The places are painted through the highlight table (`page/highlight.c`, over the custom highlights and a `::selection` rule), pale yellow, and the one marked orange, in black; scripts see neither.
+A selection over a place (one a script or the person makes while the search goes on) is highlighted around it: the place keeps its own color (`page/editing.c`).
 The first place from what is shown is marked (after a change of words, the first from the place marked) and brought into view, centered when out of view; a changed page keeps the mark on the same text without scrolling.
 `browser_view_find_next` moves the mark round the ends; `browser_view_find_select` ends the search and selects the marked place.
 
