@@ -142,6 +142,9 @@ static const char *test_font_path;
 static const char *test_fallback_path;
 static const char *test_picture_path;
 static char launched[64];
+static char launched_next[64];
+static char launched_last[64];
+static int launch_error;
 
 /* The window's last frame shown. */
 static const uint32_t *shown_pixels;
@@ -205,6 +208,11 @@ static void test_window(void (*scenario)(void));
 static void window_online(void);
 static void window_none(void);
 static void window_written(void);
+static void window_service(void);
+static void window_second(void);
+static void window_stays(void);
+static void window_two_accounts(const char *name, struct test_account *first, char *mail, size_t room);
+static void window_second_arrive(struct test_account *second);
 static void window_open(void);
 static void window_close(void);
 static void *window_run(void *argument);
@@ -279,6 +287,9 @@ main(
 	test_window(window_online);
 	test_window(window_none);
 	test_window(window_written);
+	test_window(window_service);
+	test_window(window_second);
+	test_window(window_stays);
 
 	/* Reports the failures. */
 	if (failures != 0) {
@@ -1584,6 +1595,9 @@ window_written(
 	window_for(600);
 	window_look();
 	CHECK(window_has("Add an Account"));
+	window_click("Other (IMAP)", 5);
+	window_for(300);
+	window_look();
 	window_click("Your name", 150);
 	window_for(200);
 	memset(&input, 0, sizeof(input));
@@ -1606,6 +1620,193 @@ window_written(
 	window_close();
 	receiver_stop();
 	test_account_close(&a);
+}
+
+/*
+ * No account at all: a service's row starts Settings on that service, and
+ * the account that comes then takes the page's place with its inbox.
+ */
+static void
+window_service(
+	void)
+{
+	struct test_account a;
+	char mail[PATH_MAX];
+
+	test_home("w5", mail, sizeof(mail));
+	receiver_start(mail);
+	window_open();
+	window_for(600);
+	window_look();
+	CHECK(window_has("Choose the mail you use."));
+	CHECK(!window_has("Cancel"));
+	CHECK(window_has("The others sign in on the Cloud page of Settings. The account then appears here."));
+
+	window_click("Outlook.com", 5);
+	window_for(300);
+	CHECK(strcmp(launched, "cloud") == 0);
+	CHECK(strcmp(launched_next, "add") == 0);
+	CHECK(strcmp(launched_last, "microsoft-personal") == 0);
+	window_look();
+	CHECK(window_has("Finish signing in in Settings. The account appears here by itself."));
+	window_picture("add-asked");
+
+	test_account_make(&a, mail, "acct-e", 1);
+	test_put(&a, a.inbox, "Later", 1000);
+	receiver_status_account("acct-e");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_for(2000);
+	window_look();
+	CHECK(!window_has("Choose the mail you use."));
+	CHECK(window_has("Later"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&a);
+}
+
+/* Starts the window on one account of the resident with one message. */
+static void
+window_two_accounts(
+	const char *name,
+	struct test_account *first,
+	char *mail,
+	size_t room)
+{
+	test_home(name, mail, room);
+	test_account_make(first, mail, "acct-f", 1);
+	test_put(first, first->inbox, "Alpha", 1000);
+	receiver_start(mail);
+	receiver_status_account("acct-f");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	CHECK(window_has("Alpha"));
+}
+
+/* The second account comes, with a message of its own. */
+static void
+window_second_arrive(
+	struct test_account *second)
+{
+	test_put(second, second->inbox, "Beta", 2000);
+	receiver_status_account("acct-g");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_for(2000);
+	window_look();
+}
+
+/*
+ * With an account there: new mail of it leaves the page of a new account as
+ * it is, and the second account that comes takes the page's place.
+ */
+static void
+window_second(
+	void)
+{
+	struct test_account first;
+	struct test_account second;
+	char mail[PATH_MAX];
+
+	window_two_accounts("w6", &first, mail, sizeof(mail));
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	CHECK(window_has("Choose the mail you use."));
+	CHECK(window_has("Cancel"));
+
+	test_put(&first, first.inbox, "Newer", 1500);
+	receiver_notify("acct-f");
+	window_for(800);
+	window_look();
+	CHECK(window_has("Choose the mail you use."));
+
+	test_account_make(&second, mail, "acct-g", 1);
+	window_second_arrive(&second);
+	CHECK(!window_has("Choose the mail you use."));
+	CHECK(window_has("Beta"));
+	CHECK(!window_has("Newer"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&first);
+	test_account_close(&second);
+}
+
+/*
+ * A second account that comes while a form is written or a message is read
+ * moves nothing; Edit Account of an account of the resident starts Settings;
+ * Settings that does not start is said, and the page's last line stays.
+ */
+static void
+window_stays(
+	void)
+{
+	struct test_account first;
+	struct test_account second;
+	struct kl_window_event input;
+	char mail[PATH_MAX];
+
+	window_two_accounts("w7", &first, mail, sizeof(mail));
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	window_click("Other (IMAP)", 5);
+	window_for(300);
+	window_look();
+	window_click("Your name", 150);
+	window_for(200);
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_TEXT_COMMIT;
+	(void)snprintf(input.text, sizeof(input.text), "%s", "Alex");
+	window_input(&input);
+	window_for(300);
+	test_account_make(&second, mail, "acct-g", 1);
+	window_second_arrive(&second);
+	CHECK(window_has("Add an Account"));
+	CHECK(window_has("IMAP server"));
+	CHECK(window_has("Alex"));
+
+	/* A message read: the form closed with Cancel's Back to the list, then Cancel. */
+	window_click("Back", 5);
+	window_for(300);
+	window_look();
+	window_click("Cancel", 5);
+	window_for(300);
+	window_look();
+	window_click("Alpha", 5);
+	window_for(300);
+	window_look();
+	CHECK(!window_has("Choose the mail you use."));
+
+	/* Edit Account of an account of the resident is Settings' page. */
+	launched[0] = '\0';
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_ACTION;
+	input.code = ML_ACTION_EDIT_ACCOUNT;
+	window_input(&input);
+	window_for(300);
+	CHECK(strcmp(launched, "cloud") == 0);
+	CHECK(launched_next[0] == '\0');
+
+	/* Settings that does not start. */
+	window_click("Add Account", 5);
+	window_for(300);
+	window_look();
+	launch_error = 5;
+	window_click("Outlook.com", 5);
+	window_for(300);
+	window_look();
+	CHECK(window_has("Settings could not be opened."));
+	CHECK(window_has("The others sign in on the Cloud page of Settings. The account then appears here."));
+	CHECK(!window_has("Finish signing in in Settings. The account appears here by itself."));
+	launch_error = 0;
+
+	window_close();
+	receiver_stop();
+	test_account_close(&first);
+	test_account_close(&second);
 }
 
 /* Starts the window and waits until it first waits. */
@@ -2038,7 +2239,14 @@ kl_launch(
 {
 	(void)app;
 	(void)snprintf(launched, sizeof(launched), "%s", options->argv[1]);
-	return 0;
+	launched_next[0] = '\0';
+	launched_last[0] = '\0';
+	if (options->argv[2] != NULL) {
+		(void)snprintf(launched_next, sizeof(launched_next), "%s", options->argv[2]);
+		if (options->argv[3] != NULL)
+			(void)snprintf(launched_last, sizeof(launched_last), "%s", options->argv[3]);
+	}
+	return launch_error;
 }
 
 uint64_t

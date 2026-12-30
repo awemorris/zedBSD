@@ -202,6 +202,14 @@ struct ml_window {
 	 */
 	uint64_t look_until;
 	int form_for_none;
+
+	/*
+	 * While the page of a new account shows: the id of the account the
+	 * resident listed that it did not list before ("" for none), shown once
+	 * it was read; and whether the resident has listed its accounts yet.
+	 */
+	char arrived[33];
+	int listed_known;
 };
 
 /* The window's menu. */
@@ -210,7 +218,6 @@ static const struct kl_menu_entry ml_menu[] = {
 	{ 2U, 1U, KL_MENU_ITEM_NORMAL, "New Message", ML_ACTION_NEW, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'n' },
 	{ 3U, 1U, KL_MENU_ITEM_NORMAL, "Get Mail", ML_ACTION_GET, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 14U, 1U, KL_MENU_ITEM_NORMAL, "Add Account", ML_ACTION_ADD_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ 16U, 1U, KL_MENU_ITEM_NORMAL, "Add Online Account", ML_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 15U, 1U, KL_MENU_ITEM_NORMAL, "Edit Account", ML_ACTION_EDIT_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 4U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 5U, 1U, KL_MENU_ITEM_NORMAL, "Quit Mail", ML_ACTION_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
@@ -228,6 +235,8 @@ int main(int argc, char **argv);
 static int ml_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout);
 static int ml_loop(struct ml_window *mailer, unsigned timeout);
 static void ml_action(struct ml_window *mailer, unsigned action);
+static int ml_settings_open(struct ml_window *mailer, const char *word);
+static void ml_add_service(struct ml_window *mailer, unsigned service);
 static void ml_input(struct ml_window *mailer, const struct kl_window_event *event);
 static int ml_resize(struct ml_window *mailer);
 static double ml_units(unsigned scale, double pixels);
@@ -282,6 +291,8 @@ static int ml_feed_ready(void *context);
 static void ml_feed_news(struct ml_window *mailer);
 static void ml_list_news(struct ml_window *mailer, char (*ids)[33], size_t count);
 static void ml_shown_news(struct ml_window *mailer, struct ml_shown *shown);
+static void ml_arrived_find(struct ml_window *mailer, char (*ids)[33], size_t count);
+static void ml_arrived_show(struct ml_window *mailer);
 static void ml_body_news(struct ml_window *mailer, const char *key, struct mr_body *body);
 static void ml_body_show(struct ml_window *mailer, const char *key);
 static void ml_body_wanted(struct ml_window *mailer, const struct ml_request *request);
@@ -684,33 +695,92 @@ ml_loop(
 	}
 }
 
-/* Carries out an action of the menu: Add Online Account starts Settings on the accounts' page, every other is the view's. */
+/* Carries out an action of the menu: Edit Account of an account of the resident and the online accounts open Settings, every other is the view's. */
 static void
 ml_action(
 	struct ml_window *mailer,
 	unsigned action)
 {
-	struct kl_launch_options options;
-	const char *arguments[3];
-	int error;
-
-	/* The view's own. */
-	if (action != ML_ACTION_ONLINE_ACCOUNT) {
-		ml_view_action(&mailer->view, action, kl_clock_us());
+	/* An account of the resident is changed in Settings. */
+	if (action == ML_ACTION_ONLINE_ACCOUNT ||
+	    (action == ML_ACTION_EDIT_ACCOUNT && mailer->view.online[0] != '\0')) {
+		(void)ml_settings_open(mailer, NULL);
 		return;
 	}
 
-	/* Settings, on the page of the accounts. */
+	/* The view's own. */
+	ml_view_action(&mailer->view, action, kl_clock_us());
+}
+
+/*
+ * Starts Settings on the page of the online accounts, adding the service of a
+ * word there when one is given; returns 0, or the launch's error (which the
+ * window tells).
+ */
+static int
+ml_settings_open(
+	struct ml_window *mailer,
+	const char *word)
+{
+	struct kl_launch_options options;
+	const char *arguments[5];
+	int error;
+
+	/* The page of the accounts, and the service to add there. */
 	arguments[0] = KEILAND_BINDIR "/settings";
 	arguments[1] = "cloud";
 	arguments[2] = NULL;
+	arguments[3] = NULL;
+	arguments[4] = NULL;
+	if (word != NULL) {
+		arguments[2] = "add";
+		arguments[3] = word;
+	}
 	memset(&options, 0, sizeof(options));
 	options.argv = arguments;
 	options.from = mailer->window;
 	error = kl_launch(mailer->app, &options);
-	ml_log("SETTINGS cloud error=%d", error);
-	if (error != 0)
+	ml_log("SETTINGS cloud add=%d error=%d", word != NULL, error);
+	if (error != 0) {
 		ml_view_notice(&mailer->view, "Settings could not be opened.", kl_clock_us());
+		return error;
+	}
+
+	/* Succeeded: Settings was started. */
+	return 0;
+}
+
+/* Starts Settings to add an account of a service, and says on the page that it did. */
+static void
+ml_add_service(
+	struct ml_window *mailer,
+	unsigned service)
+{
+	const char *word;
+	int error;
+
+	/* The word Settings takes for the service. */
+	switch (service) {
+	case KL_ONLINE_SERVICE_MICROSOFT_WORK:
+		word = "microsoft-work";
+		break;
+	case KL_ONLINE_SERVICE_MICROSOFT_PERSONAL:
+		word = "microsoft-personal";
+		break;
+	case KL_ONLINE_SERVICE_GOOGLE:
+		word = "google";
+		break;
+	case KL_ONLINE_SERVICE_APPLE:
+		word = "apple";
+		break;
+	default:
+		return;
+	}
+
+	/* Settings, on that service. */
+	error = ml_settings_open(mailer, word);
+	if (error == 0)
+		mailer->view.asked = 1;
 }
 
 /*
@@ -1151,8 +1221,11 @@ ml_servers_start(
 		(void)ml_store_add_account(&accounts[index]);
 	explicit_bzero(accounts, sizeof(accounts));
 	ml_log("ACCOUNTS count=%zu", count);
-	if (count == 0U)
+	if (count == 0U) {
 		mailer->view.adding = 1;
+		mailer->view.choosing = 1;
+		mailer->view.choice = -1;
+	}
 
 	/* The desktop's settings: whether the browser may fill in sign-in codes, and its changes. */
 	mailer->settings = kl_settings_open(kl_app_display(mailer->app), NULL);
@@ -1349,12 +1422,19 @@ ml_list_news(
 	char (*ids)[33],
 	size_t count)
 {
+	/* An account that was not listed before, while the page of a new account shows. */
+	ml_arrived_find(mailer, ids, count);
+
 	/* The list kept, and the accounts not in it gone. */
 	free(mailer->listed);
 	mailer->listed = ids;
 	mailer->listed_count = count;
+	mailer->listed_known = 1;
 	ml_online_keep((const char (*)[33])mailer->listed, mailer->listed_count);
 	ml_log("ONLINE accounts=%zu", count);
+
+	/* The new one is there already: the page gives way to it. */
+	ml_arrived_show(mailer);
 
 	/* None: the form, when there is none by hand either. */
 	if (count != 0U)
@@ -1409,6 +1489,9 @@ ml_shown_news(
 			ml_body_show(mailer, key);
 	}
 
+	/* The account that came while the page of a new account showed. */
+	ml_arrived_show(mailer);
+
 	/* The first of the resident's: a form that was there for none goes. */
 	mailer->view.looking = 0;
 	if (mailer->form_for_none) {
@@ -1417,6 +1500,74 @@ ml_shown_news(
 		if (differs)
 			mailer->view.adding = 0;
 	}
+}
+
+/* Keeps the id of an account the resident lists that it did not list before, while the page of a new account shows. */
+static void
+ml_arrived_find(
+	struct ml_window *mailer,
+	char (*ids)[33],
+	size_t count)
+{
+	size_t index;
+	size_t before;
+	int differs;
+
+	/* The first list tells no account as new, and only the page asks. */
+	if (!mailer->listed_known || !mailer->view.adding || !mailer->view.choosing)
+		return;
+
+	/* The first id the list before has not. */
+	for (index = 0; index < count; index++) {
+		for (before = 0; before < mailer->listed_count; before++) {
+			differs = strcmp(mailer->listed[before], ids[index]);
+			if (differs == 0)
+				break;
+		}
+		if (before == mailer->listed_count) {
+			(void)snprintf(mailer->arrived, sizeof(mailer->arrived), "%s", ids[index]);
+			return;
+		}
+	}
+}
+
+/* Shows the new account's inbox in place of the page, once it was read. */
+static void
+ml_arrived_show(
+	struct ml_window *mailer)
+{
+	const struct ml_shown *account;
+	size_t count;
+	size_t index;
+	int differs;
+
+	/* No new account waits. */
+	if (mailer->arrived[0] == '\0')
+		return;
+
+	/* Still to be read. */
+	count = ml_online_count();
+	differs = 1;
+	for (index = 0; index < count; index++) {
+		account = ml_online(index);
+		differs = strcmp(account->id, mailer->arrived);
+		if (differs == 0)
+			break;
+	}
+	if (differs != 0)
+		return;
+
+	/* The page gives way to its inbox, unless the user left it since. */
+	if (mailer->view.adding && mailer->view.choosing) {
+		ml_view_place(&mailer->view, mailer->arrived, "");
+		mailer->view.adding = 0;
+		mailer->view.choosing = 0;
+		mailer->view.opened = 0;
+		mailer->form_for_none = 0;
+		mailer->dirty = 1;
+		ml_log("ONLINE added account shown");
+	}
+	mailer->arrived[0] = '\0';
 }
 
 /* Takes the body of a message; only the one chosen gets it. */
@@ -1736,8 +1887,12 @@ ml_form_if_none(
 	if (hand_count != 0U || online_count != 0U)
 		return;
 
-	/* The form, which closes when one of the resident's comes. */
-	mailer->view.adding = 1;
+	/* The page of a new account, unless one is being added already; it closes when one of the resident's comes. */
+	if (!mailer->view.adding) {
+		mailer->view.adding = 1;
+		mailer->view.choosing = 1;
+		mailer->view.choice = -1;
+	}
 	mailer->form_for_none = 1;
 }
 
@@ -2081,6 +2236,12 @@ ml_requests(
 		/* The answer about a certificate. */
 		if (request.action == ML_ACTION_TRUST) {
 			ml_trust(mailer, (int)request.message);
+			continue;
+		}
+
+		/* A service chosen on the page of a new account is added in Settings. */
+		if (request.action == ML_ACTION_ADD_SERVICE) {
+			ml_add_service(mailer, (unsigned)request.message);
 			continue;
 		}
 
