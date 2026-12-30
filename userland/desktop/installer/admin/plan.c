@@ -45,6 +45,7 @@ static int plan_read_tuple(struct plan_reader *reader, struct plan_tuple *tuple)
 static int plan_read_extent(struct plan_reader *reader, struct plan_extent *extent);
 static int plan_read_edit(struct plan_reader *reader, struct plan_request *request);
 static int plan_read_layout(struct plan_reader *reader, struct install_plan *plan);
+static int plan_read_free(struct plan_reader *reader, struct install_plan *plan);
 static int plan_read_units(struct plan_reader *reader, struct install_plan *plan);
 static int plan_read_people(struct plan_reader *reader, struct install_plan *plan);
 static int plan_read_install(struct plan_reader *reader, struct plan_request *request);
@@ -56,6 +57,7 @@ static int plan_overlap(uint64_t start, uint64_t sectors, uint64_t other_start, 
 static int plan_tuple_check(const struct plan_disk *disk, const struct plan_tuple *tuple);
 static int plan_whole_check(const struct plan_disk *disk, const struct install_plan *plan);
 static int plan_chosen_check(const struct plan_disk *disk, const struct install_plan *plan);
+static int plan_free_check(const struct plan_disk *disk, const struct install_plan *plan);
 static int plan_append(char *text, size_t capacity, size_t *used, const char *line, const char *value);
 
 /*
@@ -140,8 +142,9 @@ plan_request_read(
 /*
  * Checks an installation's plan again, as the helper must: the disk's
  * geometry, a whole-disk layout that fits, chosen partitions on the
- * disk that do not overlap, at least one unit and none twice, and the
- * typed fields by their rules.  Returns 0 or EINVAL.  Whether the
+ * disk that do not overlap, a free range that holds the three partitions
+ * and deletes each partition once, at least one unit and none twice, and
+ * the typed fields by their rules.  Returns 0 or EINVAL.  Whether the
  * partitions are still the disk's, the units the index's and the user
  * one the system may have are the session's to check.
  */
@@ -171,6 +174,8 @@ plan_install_check(
 		error = plan_whole_check(disk, plan);
 	else if (plan->layout == PLAN_CHOSEN)
 		error = plan_chosen_check(disk, plan);
+	else if (plan->layout == PLAN_FREE)
+		error = plan_free_check(disk, plan);
 	else
 		error = EINVAL;
 	if (error != 0)
@@ -961,7 +966,7 @@ plan_read_edit(
 	return 0;
 }
 
-/* Reads LAYOUT: "whole ESP-BYTES SWAP-BYTES" or "chosen esp T root T swap T|none". */
+/* Reads LAYOUT: "whole ESP-BYTES SWAP-BYTES", "chosen esp T root T swap T|none" or "free ...". */
 static int
 plan_read_layout(
 	struct plan_reader *reader,
@@ -971,6 +976,7 @@ plan_read_layout(
 	struct plan_reader saved;
 	int whole_diff;
 	int chosen_diff;
+	int free_diff;
 	int error;
 
 	/* Which layout. */
@@ -981,6 +987,7 @@ plan_read_layout(
 	/* The whole disk: the sizes of the ESP and of the swap partition. */
 	whole_diff = strcmp(kind, "whole");
 	chosen_diff = strcmp(kind, "chosen");
+	free_diff = strcmp(kind, "free");
 	if (whole_diff == 0) {
 		plan->layout = PLAN_WHOLE;
 		error = plan_number(reader, &plan->whole_esp_bytes);
@@ -997,7 +1004,17 @@ plan_read_layout(
 		return 0;
 	}
 
-	/* Anything but the two layouts. */
+	/* A free range: its sectors, the sizes and the partitions to delete. */
+	if (free_diff == 0) {
+		error = plan_read_free(reader, plan);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the free range's layout is read. */
+		return 0;
+	}
+
+	/* Anything but the three layouts. */
 	if (chosen_diff != 0)
 		return EINVAL;
 
@@ -1035,6 +1052,55 @@ plan_read_layout(
 	error = plan_read_tuple(reader, &plan->swap);
 	if (error != 0)
 		return error;
+	plan->has_swap_partition = 1;
+
+	/* Succeeded: the layout is read. */
+	return 0;
+}
+
+/* Reads the rest of a "free" layout: START COUNT ESP-BYTES SWAP-BYTES delete N TUPLE{N}. */
+static int
+plan_read_free(
+	struct plan_reader *reader,
+	struct install_plan *plan)
+{
+	uint64_t count;
+	unsigned i;
+	int error;
+
+	/* The range the partitions go in. */
+	plan->layout = PLAN_FREE;
+	error = plan_read_extent(reader, &plan->free);
+	if (error != 0)
+		return error;
+
+	/* The sizes of the ESP and of the swap partition. */
+	error = plan_number(reader, &plan->free_esp_bytes);
+	if (error != 0)
+		return error;
+	error = plan_number(reader, &plan->free_swap_bytes);
+	if (error != 0)
+		return error;
+
+	/* The word and the count of the partitions to delete. */
+	error = plan_word(reader, "delete");
+	if (error != 0)
+		return error;
+	error = plan_number(reader, &count);
+	if (error != 0)
+		return error;
+	if (count > PLAN_DELETES_MAX)
+		return EINVAL;
+
+	/* Each partition to delete. */
+	for (i = 0; i < (unsigned)count; i++) {
+		error = plan_read_tuple(reader, &plan->deleted[i]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Keeps the number read; a free range always gets a swap partition. */
+	plan->delete_count = (unsigned)count;
 	plan->has_swap_partition = 1;
 
 	/* Succeeded: the layout is read. */
@@ -1414,6 +1480,72 @@ plan_chosen_check(
 		return EINVAL;
 
 	/* Succeeded: the partitions may be used. */
+	return 0;
+}
+
+/*
+ * Checks a free-range layout: the range on the disk and on the 1 MiB grid,
+ * an ESP of at least 512 MiB and a swap partition, both whole MiB, leaving
+ * the root at least 1 MiB of the range, and partitions to delete on the
+ * disk, none named twice.  Whether the range is clear of the partitions
+ * that stay is the session's to check, against the table.
+ */
+static int
+plan_free_check(
+	const struct plan_disk *disk,
+	const struct install_plan *plan)
+{
+	uint64_t range_bytes;
+	unsigned i;
+	unsigned j;
+	int same;
+	int error;
+
+	/* The range: not empty, on the grid, clear of the disk's ends. */
+	error = plan_extent_aligned(disk, &plan->free);
+	if (error != 0)
+		return error;
+
+	/* An ESP not smaller than a new one is made, and a swap partition. */
+	if (plan->free_esp_bytes < PLAN_ESP_MIN_BYTES || plan->free_swap_bytes == 0U)
+		return EINVAL;
+
+	/* Both sizes whole MiB. */
+	if (plan->free_esp_bytes % PLAN_ALIGN_BYTES != 0U || plan->free_swap_bytes % PLAN_ALIGN_BYTES != 0U)
+		return EINVAL;
+
+	/* The range in bytes, which the disk's size bounds. */
+	if (disk->sectors > UINT64_MAX / disk->sector_bytes)
+		return EINVAL;
+	range_bytes = plan->free.sectors * disk->sector_bytes;
+
+	/* The ESP, the swap partition and 1 MiB of root at least, subtracted so that no sum wraps. */
+	if (plan->free_esp_bytes > range_bytes)
+		return EINVAL;
+	if (plan->free_swap_bytes > range_bytes - plan->free_esp_bytes)
+		return EINVAL;
+	if (range_bytes - plan->free_esp_bytes - plan->free_swap_bytes < PLAN_ALIGN_BYTES)
+		return EINVAL;
+
+	/* At most a table's worth of partitions to delete. */
+	if (plan->delete_count > PLAN_DELETES_MAX)
+		return EINVAL;
+
+	/* Each on the disk, and none named twice. */
+	for (i = 0; i < plan->delete_count; i++) {
+		error = plan_tuple_check(disk, &plan->deleted[i]);
+		if (error != 0)
+			return error;
+
+		/* Compares with the ones before it. */
+		for (j = 0; j < i; j++) {
+			same = plan_tuple_same(&plan->deleted[i], &plan->deleted[j]);
+			if (same)
+				return EINVAL;
+		}
+	}
+
+	/* Succeeded: the layout holds together. */
 	return 0;
 }
 
