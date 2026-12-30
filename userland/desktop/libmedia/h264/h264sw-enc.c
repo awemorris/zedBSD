@@ -11,7 +11,7 @@
  */
 
 #include "h264enc-bits.h"
-#include "h264sw-cavlc.h"
+#include "h264enc-residual.h"
 #include "userland/desktop/libmedia/media-private.h"
 
 #include <errno.h>
@@ -75,11 +75,6 @@ static void enc_close(void *state);
 static int build_parameter_sets(struct h264sw_enc *enc);
 static void copy_picture_planes(struct h264sw_enc *enc, const struct media_encoder_picture *pic, unsigned fmt);
 static int encode_frame(struct h264sw_enc *enc, int is_idr);
-static void encode_cavlc_block(struct h264enc_bits *bw, const int16_t *coeffs, unsigned max_coeffs, int nc, uint8_t *out_nz);
-static void fwd_4x4(const int16_t *in, int16_t *out);
-static void inv_4x4(const int16_t *in, int16_t *out);
-static void quant_4x4(int16_t *blk, uint32_t qp, int is_intra, int skip_dc);
-static void dequant_4x4(int16_t *blk, uint32_t qp, int skip_dc);
 static uint8_t clip_u8(int32_t v);
 
 /* Software H.264 encoder operations table. */
@@ -97,71 +92,6 @@ const struct media_encoder_ops media_h264sw_encoder_ops = {
 	enc_parameter_sets,
 	enc_stats,
 	enc_close
-};
-
-/*
- * Zigzag scan order for 4x4 blocks.
- *
- * Values referenced: ITU-T H.264 (08/2021) 8.5.6, the zig-zag scan.
- */
-static const uint8_t zigzag4[16] = {
-	0U, 1U, 4U, 8U,
-	5U, 2U, 3U, 6U,
-	9U, 12U, 13U, 10U,
-	7U, 11U, 14U, 15U
-};
-
-/*
- * Forward quantization scaling factors (mod 6) for H.264 4x4, by qp % 6 and
- * the position class of pos_class.
- *
- * The standard gives only the decoder's side, so these are computed from it:
- * a coefficient that is quantized with factor / 2^(15 + qp / 6) and scaled
- * back with dequant_v * 2^(qp / 6) must come out of the inverse transform,
- * which divides by 2^6, as it went into the forward transform.  A forward
- * basis row times its inverse row is 4 for the rows 0 and 2 and 5 for the
- * rows 1 and 3, so a position's gain is g = 16 (class 0), 25 (class 1) or
- * 20 (class 2), and the factor is 2^21 / (g * dequant_v), rounded to the
- * nearest integer.
- *
- * Procedure referenced: ITU-T H.264 (08/2021) 8.5.12, the scaling and the
- * inverse transform of residual 4x4 blocks.
- */
-static const uint16_t quant_mf[6][3] = {
-	{ 13107U, 5243U, 8066U },
-	{ 11916U, 4660U, 7490U },
-	{ 10082U, 4194U, 6554U },
-	{  9362U, 3647U, 5825U },
-	{  8192U, 3355U, 5243U },
-	{  7282U, 2893U, 4559U }
-};
-
-/*
- * Inverse quantization scaling factors (mod 6) for H.264 4x4.
- *
- * Values referenced: ITU-T H.264 (08/2021) 8.5.9, the matrix of the
- * normAdjust4x4 function.
- */
-static const uint16_t dequant_v[6][3] = {
-	{ 10U, 16U, 13U },
-	{ 11U, 18U, 14U },
-	{ 13U, 20U, 16U },
-	{ 14U, 23U, 18U },
-	{ 16U, 25U, 20U },
-	{ 18U, 29U, 23U }
-};
-
-/*
- * Position class (0: even row and column, 1: odd row and column, 2: other) in
- * a 4x4 block, which picks the column of the two tables above.
- *
- * Values referenced: ITU-T H.264 (08/2021) 8.5.9, normAdjust4x4.
- */
-static const uint8_t pos_class[16] = {
-	0U, 2U, 0U, 2U,
-	2U, 1U, 2U, 1U,
-	0U, 2U, 0U, 2U,
-	2U, 1U, 2U, 1U
 };
 
 /* Reports h264sw-enc capabilities for H.264 queries. */
@@ -267,6 +197,7 @@ enc_open(
 		enc_close(enc);
 		return ENOMEM;
 	}
+	h264enc_residual_init();
 	if (build_parameter_sets(enc) != 0) {
 		enc_close(enc);
 		return EINVAL;
@@ -656,128 +587,6 @@ compute_chroma_nc(
 }
 
 static void
-hadamard_4x4(
-	const int16_t *in,
-	int16_t *out)
-{
-	int32_t t[16];
-	int i;
-	for (i = 0; i < 4; i++) {
-		int32_t s0;
-		int32_t s1;
-		int32_t d0;
-		int32_t d1;
-		s0 = (int32_t)in[i * 4 + 0] + (int32_t)in[i * 4 + 3];
-		s1 = (int32_t)in[i * 4 + 1] + (int32_t)in[i * 4 + 2];
-		d0 = (int32_t)in[i * 4 + 0] - (int32_t)in[i * 4 + 3];
-		d1 = (int32_t)in[i * 4 + 1] - (int32_t)in[i * 4 + 2];
-		t[i * 4 + 0] = s0 + s1;
-		t[i * 4 + 1] = d0 + d1;
-		t[i * 4 + 2] = s0 - s1;
-		t[i * 4 + 3] = d0 - d1;
-	}
-	for (i = 0; i < 4; i++) {
-		int32_t s0;
-		int32_t s1;
-		int32_t d0;
-		int32_t d1;
-		s0 = t[0 * 4 + i] + t[3 * 4 + i];
-		s1 = t[1 * 4 + i] + t[2 * 4 + i];
-		d0 = t[0 * 4 + i] - t[3 * 4 + i];
-		d1 = t[1 * 4 + i] - t[2 * 4 + i];
-		out[0 * 4 + i] = (int16_t)((s0 + s1) >> 1);
-		out[1 * 4 + i] = (int16_t)((d0 + d1) >> 1);
-		out[2 * 4 + i] = (int16_t)((s0 - s1) >> 1);
-		out[3 * 4 + i] = (int16_t)((d0 - d1) >> 1);
-	}
-}
-
-static void
-inv_hadamard_4x4(
-	const int16_t *in,
-	int16_t *out)
-{
-	int32_t t[16];
-	int i;
-	for (i = 0; i < 4; i++) {
-		int32_t s0;
-		int32_t s1;
-		int32_t d0;
-		int32_t d1;
-		s0 = (int32_t)in[i * 4 + 0] + (int32_t)in[i * 4 + 2];
-		s1 = (int32_t)in[i * 4 + 0] - (int32_t)in[i * 4 + 2];
-		d0 = (int32_t)in[i * 4 + 1] + (int32_t)in[i * 4 + 3];
-		d1 = (int32_t)in[i * 4 + 1] - (int32_t)in[i * 4 + 3];
-		t[i * 4 + 0] = s0 + d0;
-		t[i * 4 + 1] = s1 + d1;
-		t[i * 4 + 2] = s1 - d1;
-		t[i * 4 + 3] = s0 - d0;
-	}
-	for (i = 0; i < 4; i++) {
-		int32_t s0;
-		int32_t s1;
-		int32_t d0;
-		int32_t d1;
-		s0 = t[0 * 4 + i] + t[2 * 4 + i];
-		s1 = t[0 * 4 + i] - t[2 * 4 + i];
-		d0 = t[1 * 4 + i] + t[3 * 4 + i];
-		d1 = t[1 * 4 + i] - t[3 * 4 + i];
-		out[0 * 4 + i] = (int16_t)(s0 + d0);
-		out[1 * 4 + i] = (int16_t)(s1 + d1);
-		out[2 * 4 + i] = (int16_t)(s1 - d1);
-		out[3 * 4 + i] = (int16_t)(s0 - d0);
-	}
-}
-
-static void
-quant_dc_blk(
-	int16_t *blk,
-	unsigned count,
-	uint32_t qp)
-{
-	uint32_t qbits;
-	uint32_t qp6;
-	uint32_t f;
-	unsigned i;
-	qbits = 16U + qp / 6U;
-	qp6 = qp % 6U;
-	f = (1U << qbits) / 3U;
-	for (i = 0U; i < count; i++) {
-		int32_t v;
-		int32_t mag;
-		v = (int32_t)blk[i];
-		mag = v < 0 ? -v : v;
-		mag = (int32_t)(((uint32_t)mag * quant_mf[qp6][0] + f) >> qbits);
-		blk[i] = (int16_t)(v < 0 ? -mag : mag);
-	}
-}
-
-static void
-dequant_dc_blk(
-	int16_t *blk,
-	unsigned count,
-	uint32_t qp,
-	int is_chroma)
-{
-	uint32_t shift;
-	uint32_t qp6;
-	uint32_t base_shift;
-	unsigned i;
-	shift = qp / 6U;
-	qp6 = qp % 6U;
-	base_shift = is_chroma != 0 ? 1U : 2U;
-	for (i = 0U; i < count; i++) {
-		int32_t val;
-		val = (int32_t)blk[i] * (int32_t)dequant_v[qp6][0];
-		if (shift >= base_shift)
-			val = val * (int32_t)(1U << (shift - base_shift));
-		else
-			val = (val + (int32_t)(1U << (base_shift - shift - 1U))) >> (base_shift - shift);
-		blk[i] = (int16_t)val;
-	}
-}
-
-static void
 encode_chroma_mb(
 	struct h264sw_enc *enc,
 	struct h264enc_bits *bw,
@@ -880,20 +689,20 @@ encode_chroma_mb(
 							  (int16_t)pred[p][(by * 4U + y) * 8U + bx * 4U + x];
 				}
 			}
-			fwd_4x4(res, ac[p][blk]);
+			h264enc_forward(res, ac[p][blk]);
 			dc[blk] = ac[p][blk][0];
 		}
 		dc_h[0] = (int16_t)(dc[0] + dc[1] + dc[2] + dc[3]);
 		dc_h[1] = (int16_t)(dc[0] - dc[1] + dc[2] - dc[3]);
 		dc_h[2] = (int16_t)(dc[0] + dc[1] - dc[2] - dc[3]);
 		dc_h[3] = (int16_t)(dc[0] - dc[1] - dc[2] + dc[3]);
-		quant_dc_blk(dc_h, 4U, enc->qp);
-		encode_cavlc_block(bw, dc_h, 4U, -1, &nz);
+		h264enc_quantize_dc(dc_h, 4U, enc->qp);
+		h264enc_block(bw, dc_h, 4U, -1, &nz);
 		dc_inv[p][0] = (int16_t)(dc_h[0] + dc_h[1] + dc_h[2] + dc_h[3]);
 		dc_inv[p][1] = (int16_t)(dc_h[0] - dc_h[1] + dc_h[2] - dc_h[3]);
 		dc_inv[p][2] = (int16_t)(dc_h[0] + dc_h[1] - dc_h[2] - dc_h[3]);
 		dc_inv[p][3] = (int16_t)(dc_h[0] - dc_h[1] - dc_h[2] + dc_h[3]);
-		dequant_dc_blk(dc_inv[p], 4U, enc->qp, 1);
+		h264enc_dequantize_dc(dc_inv[p], 4U, enc->qp, 1);
 	}
 	for (p = 0U; p < 2U; p++) {
 		for (blk = 0U; blk < 4U; blk++) {
@@ -903,13 +712,13 @@ encode_chroma_mb(
 			int16_t recon[16];
 			bx = blk & 1U;
 			by = blk >> 1;
-			quant_4x4(ac[p][blk], enc->qp, is_idr, 1);
+			(void)h264enc_quantize(ac[p][blk], enc->qp, is_idr, 1);
 			nc = compute_chroma_nc(enc, nz_c[p], mbx, mby, bx, by);
-			encode_cavlc_block(bw, ac[p][blk], 15U, nc, &nz);
+			h264enc_block(bw, ac[p][blk], 15U, nc, &nz);
 			nz_c[p][mb_idx * 4U + blk] = nz;
-			dequant_4x4(ac[p][blk], enc->qp, 1);
+			h264enc_dequantize(ac[p][blk], enc->qp, 1);
 			ac[p][blk][0] = dc_inv[p][blk];
-			inv_4x4(ac[p][blk], recon);
+			h264enc_inverse(ac[p][blk], recon);
 			for (y = 0U; y < 4U; y++) {
 				size_t off;
 				off = (size_t)(mby * 8U + by * 4U + y) * enc->stride_c + mbx * 8U + bx * 4U;
@@ -1066,27 +875,27 @@ encode_frame(
 									(int16_t)dc_sum;
 							}
 						}
-						fwd_4x4(res, ac_y[blk]);
+						h264enc_forward(res, ac_y[blk]);
 						dc_blk[by * 4U + bx] = ac_y[blk][0];
 					}
-					hadamard_4x4(dc_blk, dc_tr);
-					quant_dc_blk(dc_tr, 16U, enc->qp);
+					h264enc_hadamard(dc_blk, dc_tr);
+					h264enc_quantize_dc(dc_tr, 16U, enc->qp);
 					nc = compute_luma_nc(enc, mbx, mby, 0U, 0U);
-					encode_cavlc_block(&bw, dc_tr, 16U, nc, &nz);
-					inv_hadamard_4x4(dc_tr, dc_inv);
-					dequant_dc_blk(dc_inv, 16U, enc->qp, 0);
+					h264enc_block(&bw, dc_tr, 16U, nc, &nz);
+					h264enc_hadamard_inverse(dc_tr, dc_inv);
+					h264enc_dequantize_dc(dc_inv, 16U, enc->qp, 0);
 					for (blk = 0U; blk < 16U; blk++) {
 						uint32_t by;
 						uint32_t bx;
 						by = ((blk >> 3) * 2U) + ((blk >> 1) & 1U);
 						bx = (((blk >> 2) & 1U) * 2U) + (blk & 1U);
-						quant_4x4(ac_y[blk], enc->qp, 1, 1);
+						(void)h264enc_quantize(ac_y[blk], enc->qp, 1, 1);
 						nc = compute_luma_nc(enc, mbx, mby, bx, by);
-						encode_cavlc_block(&bw, ac_y[blk], 15U, nc, &nz);
+						h264enc_block(&bw, ac_y[blk], 15U, nc, &nz);
 						enc->nz_y[mb_idx * 16U + blk] = nz;
-						dequant_4x4(ac_y[blk], enc->qp, 1);
+						h264enc_dequantize(ac_y[blk], enc->qp, 1);
 						ac_y[blk][0] = dc_inv[by * 4U + bx];
-						inv_4x4(ac_y[blk], recon);
+						h264enc_inverse(ac_y[blk], recon);
 						for (y = 0U; y < 4U; y++) {
 							size_t off;
 							off = (size_t)(mby * 16U + by * 4U + y) * enc->stride_y +
@@ -1122,13 +931,13 @@ encode_frame(
 								(int16_t)enc->ref_y[off + x];
 						}
 					}
-					fwd_4x4(res, coeff);
-					quant_4x4(coeff, enc->qp, 0, 0);
+					h264enc_forward(res, coeff);
+					(void)h264enc_quantize(coeff, enc->qp, 0, 0);
 					nc = compute_luma_nc(enc, mbx, mby, bx, by);
-					encode_cavlc_block(&bw, coeff, 16U, nc, &nz);
+					h264enc_block(&bw, coeff, 16U, nc, &nz);
 					enc->nz_y[mb_idx * 16U + blk] = nz;
-					dequant_4x4(coeff, enc->qp, 0);
-					inv_4x4(coeff, recon);
+					h264enc_dequantize(coeff, enc->qp, 0);
+					h264enc_inverse(coeff, recon);
 					for (y = 0U; y < 4U; y++) {
 						size_t off;
 						off = (size_t)(mby * 16U + by * 4U + y) * enc->stride_y +
@@ -1157,314 +966,6 @@ encode_frame(
 		return ENOBUFS;
 	enc->au_len = out_sz;
 	return 0;
-}
-
-/* Encodes a 4x4, 15-coeff AC, or 2x2 chroma DC block using H.264 CAVLC. */
-static void
-encode_cavlc_block(
-	struct h264enc_bits *bw,
-	const int16_t *coeffs,
-	unsigned max_coeffs,
-	int nc,
-	uint8_t *out_nz)
-{
-	int16_t scan[16];
-	unsigned i;
-	unsigned total_coeff;
-	unsigned trailing_ones;
-	int last_nz;
-	unsigned start_idx;
-	uint32_t t1_signs;
-	int suffix_len;
-	unsigned zeros_left;
-	unsigned run_before;
-	unsigned target_val;
-	unsigned idx;
-	unsigned rem_coeff;
-
-	start_idx = max_coeffs == 15U ? 1U : 0U;
-	total_coeff = 0U;
-	last_nz = -1;
-	for (i = 0U; i < max_coeffs; i++) {
-		scan[i] = max_coeffs == 4U ? coeffs[i] : coeffs[zigzag4[i + start_idx]];
-		if (scan[i] != 0) {
-			total_coeff++;
-			last_nz = (int)i;
-		}
-	}
-	*out_nz = (uint8_t)total_coeff;
-	trailing_ones = 0U;
-	t1_signs = 0U;
-	if (total_coeff > 0U) {
-		for (i = (unsigned)last_nz; (int)i >= 0 && trailing_ones < 3U; i--) {
-			if (scan[i] == 0)
-				continue;
-			if (scan[i] == 1 || scan[i] == -1) {
-				t1_signs = (t1_signs << 1) | (scan[i] < 0 ? 1U : 0U);
-				trailing_ones++;
-			} else {
-				break;
-			}
-		}
-	}
-
-	/* Emits coeff_token from ITU-T H.264 Table 9-5. */
-	target_val = (total_coeff << 2) | trailing_ones;
-	if (nc < 0) {
-		for (idx = 0U; idx < H264SW_COEFF_TOKEN_CHROMA_DC_CODES; idx++) {
-			if (h264sw_cavlc_coeff_token_chroma_dc[idx].value == target_val) {
-				h264enc_bits_put(bw,
-					    h264sw_cavlc_coeff_token_chroma_dc[idx].code,
-					    h264sw_cavlc_coeff_token_chroma_dc[idx].length);
-				break;
-			}
-		}
-	} else {
-		unsigned col;
-		if (nc < 2)
-			col = 0U;
-		else if (nc < 4)
-			col = 1U;
-		else if (nc < 8)
-			col = 2U;
-		else
-			col = 3U;
-		for (idx = 0U; idx < H264SW_COEFF_TOKEN_CODES; idx++) {
-			if (h264sw_cavlc_coeff_token[col][idx].value == target_val) {
-				h264enc_bits_put(bw,
-					    h264sw_cavlc_coeff_token[col][idx].code,
-					    h264sw_cavlc_coeff_token[col][idx].length);
-				break;
-			}
-		}
-	}
-	if (total_coeff == 0U)
-		return;
-	if (trailing_ones > 0U)
-		h264enc_bits_put(bw, t1_signs, trailing_ones);
-
-	/* Encodes remaining non-zero levels in reverse scan order. */
-	suffix_len = (total_coeff > 10U && trailing_ones < 3U) ? 1 : 0;
-	{
-		unsigned skipped_t1;
-		skipped_t1 = 0U;
-		for (i = (unsigned)last_nz; (int)i >= 0; i--) {
-			int32_t lv;
-			int32_t abs_lv;
-			uint32_t lv_code;
-			uint32_t prefix;
-			uint32_t suffix;
-			if (scan[i] == 0)
-				continue;
-			if (skipped_t1 < trailing_ones) {
-				skipped_t1++;
-				continue;
-			}
-			lv = scan[i];
-			abs_lv = lv < 0 ? -lv : lv;
-			lv_code = lv > 0 ? (uint32_t)(lv * 2 - 2) :
-					   (uint32_t)(-lv * 2 - 1);
-			if (skipped_t1 == trailing_ones && trailing_ones < 3U)
-				lv_code -= 2U;
-			skipped_t1 = 4U;
-			if (suffix_len == 0) {
-				if (lv_code < 14U) {
-					h264enc_bits_put(bw, 0U, lv_code);
-					h264enc_bits_put(bw, 1U, 1U);
-				} else if (lv_code < 30U) {
-					h264enc_bits_put(bw, 0U, 14U);
-					h264enc_bits_put(bw, 1U, 1U);
-					h264enc_bits_put(bw, lv_code - 14U, 4U);
-				} else {
-					uint32_t rem;
-					unsigned p;
-					rem = lv_code - 30U;
-					p = 15U;
-					while (rem >= (1U << (p - 3U))) {
-						rem -= (1U << (p - 3U));
-						p++;
-					}
-					h264enc_bits_put(bw, 0U, p);
-					h264enc_bits_put(bw, 1U, 1U);
-					h264enc_bits_put(bw, rem, p - 3U);
-				}
-			} else {
-				uint32_t esc_thresh;
-				esc_thresh = 15U << (unsigned)suffix_len;
-				if (lv_code < esc_thresh) {
-					prefix = lv_code >> (unsigned)suffix_len;
-					suffix = lv_code & ((1U << (unsigned)suffix_len) - 1U);
-					h264enc_bits_put(bw, 0U, prefix);
-					h264enc_bits_put(bw, 1U, 1U);
-					h264enc_bits_put(bw, suffix, (unsigned)suffix_len);
-				} else {
-					uint32_t rem;
-					unsigned p;
-					rem = lv_code - esc_thresh;
-					p = 15U;
-					while (rem >= (1U << (p - 3U))) {
-						rem -= (1U << (p - 3U));
-						p++;
-					}
-					h264enc_bits_put(bw, 0U, p);
-					h264enc_bits_put(bw, 1U, 1U);
-					h264enc_bits_put(bw, rem, p - 3U);
-				}
-			}
-			if (suffix_len == 0)
-				suffix_len = 1;
-			if (abs_lv > (3 << (suffix_len - 1)) && suffix_len < 6)
-				suffix_len++;
-		}
-	}
-
-	/* Encodes total_zeros and run_before when total_coeff < max_coeffs. */
-	if (total_coeff < max_coeffs) {
-		zeros_left = (unsigned)(last_nz + 1) - total_coeff;
-		if (nc < 0) {
-			const struct h264sw_vlc_code *c;
-			c = &h264sw_cavlc_total_zeros_chroma_dc[total_coeff - 1U][zeros_left];
-			h264enc_bits_put(bw, c->code, c->length);
-		} else {
-			const struct h264sw_vlc_code *c;
-			c = &h264sw_cavlc_total_zeros[total_coeff - 1U][zeros_left];
-			h264enc_bits_put(bw, c->code, c->length);
-		}
-		rem_coeff = total_coeff;
-		for (i = (unsigned)last_nz; (int)i >= 0 && zeros_left > 0U && rem_coeff > 1U; i--) {
-			const struct h264sw_vlc_code *c;
-			unsigned row;
-			if (scan[i] == 0)
-				continue;
-			run_before = 0U;
-			while ((int)(i - 1U - run_before) >= 0 &&
-			       scan[i - 1U - run_before] == 0) {
-				run_before++;
-			}
-			row = zeros_left >= 7U ? 6U : zeros_left - 1U;
-			c = &h264sw_cavlc_run_before[row][run_before];
-			h264enc_bits_put(bw, c->code, c->length);
-			zeros_left -= run_before;
-			rem_coeff--;
-		}
-	}
-}
-
-/* Forward 4x4 integer H.264 transform. */
-static void
-fwd_4x4(
-	const int16_t *in,
-	int16_t *out)
-{
-	int32_t t[16];
-	int i;
-	for (i = 0; i < 4; i++) {
-		int32_t s0;
-		int32_t s1;
-		int32_t d0;
-		int32_t d1;
-		s0 = (int32_t)in[i * 4 + 0] + (int32_t)in[i * 4 + 3];
-		s1 = (int32_t)in[i * 4 + 1] + (int32_t)in[i * 4 + 2];
-		d0 = (int32_t)in[i * 4 + 0] - (int32_t)in[i * 4 + 3];
-		d1 = (int32_t)in[i * 4 + 1] - (int32_t)in[i * 4 + 2];
-		t[i * 4 + 0] = s0 + s1;
-		t[i * 4 + 1] = (d0 * 2) + d1;
-		t[i * 4 + 2] = s0 - s1;
-		t[i * 4 + 3] = d0 - (d1 * 2);
-	}
-	for (i = 0; i < 4; i++) {
-		int32_t s0;
-		int32_t s1;
-		int32_t d0;
-		int32_t d1;
-		s0 = t[0 * 4 + i] + t[3 * 4 + i];
-		s1 = t[1 * 4 + i] + t[2 * 4 + i];
-		d0 = t[0 * 4 + i] - t[3 * 4 + i];
-		d1 = t[1 * 4 + i] - t[2 * 4 + i];
-		out[0 * 4 + i] = (int16_t)(s0 + s1);
-		out[1 * 4 + i] = (int16_t)((d0 * 2) + d1);
-		out[2 * 4 + i] = (int16_t)(s0 - s1);
-		out[3 * 4 + i] = (int16_t)(d0 - (d1 * 2));
-	}
-}
-
-/* Inverse 4x4 integer H.264 transform. */
-static void
-inv_4x4(
-	const int16_t *in,
-	int16_t *out)
-{
-	int32_t t[16];
-	int i;
-	for (i = 0; i < 4; i++) {
-		int32_t e0;
-		int32_t e1;
-		int32_t e2;
-		int32_t e3;
-		e0 = (int32_t)in[i * 4 + 0] + (int32_t)in[i * 4 + 2];
-		e1 = (int32_t)in[i * 4 + 0] - (int32_t)in[i * 4 + 2];
-		e2 = ((int32_t)in[i * 4 + 1] >> 1) - (int32_t)in[i * 4 + 3];
-		e3 = (int32_t)in[i * 4 + 1] + ((int32_t)in[i * 4 + 3] >> 1);
-		t[i * 4 + 0] = e0 + e3;
-		t[i * 4 + 1] = e1 + e2;
-		t[i * 4 + 2] = e1 - e2;
-		t[i * 4 + 3] = e0 - e3;
-	}
-	for (i = 0; i < 4; i++) {
-		int32_t e0;
-		int32_t e1;
-		int32_t e2;
-		int32_t e3;
-		e0 = t[0 * 4 + i] + t[2 * 4 + i];
-		e1 = t[0 * 4 + i] - t[2 * 4 + i];
-		e2 = (t[1 * 4 + i] >> 1) - t[3 * 4 + i];
-		e3 = t[1 * 4 + i] + (t[3 * 4 + i] >> 1);
-		out[0 * 4 + i] = (int16_t)((e0 + e3 + 32) >> 6);
-		out[1 * 4 + i] = (int16_t)((e1 + e2 + 32) >> 6);
-		out[2 * 4 + i] = (int16_t)((e1 - e2 + 32) >> 6);
-		out[3 * 4 + i] = (int16_t)((e0 - e3 + 32) >> 6);
-	}
-}
-
-/* Quantizes a 4x4 transformed block. */
-static void
-quant_4x4(
-	int16_t *blk,
-	uint32_t qp,
-	int is_intra,
-	int skip_dc)
-{
-	uint32_t qbits;
-	uint32_t qp6;
-	uint32_t f;
-	int i;
-	qbits = 15U + qp / 6U;
-	qp6 = qp % 6U;
-	f = (1U << qbits) / (is_intra != 0 ? 3U : 6U);
-	for (i = skip_dc != 0 ? 1 : 0; i < 16; i++) {
-		int32_t v;
-		int32_t mag;
-		v = (int32_t)blk[i];
-		mag = v < 0 ? -v : v;
-		mag = (int32_t)(((uint32_t)mag * quant_mf[qp6][pos_class[i]] + f) >> qbits);
-		blk[i] = (int16_t)(v < 0 ? -mag : mag);
-	}
-}
-
-/* Dequantizes a 4x4 block. */
-static void
-dequant_4x4(
-	int16_t *blk,
-	uint32_t qp,
-	int skip_dc)
-{
-	uint32_t shift;
-	uint32_t qp6;
-	int i;
-	shift = qp / 6U;
-	qp6 = qp % 6U;
-	for (i = skip_dc != 0 ? 1 : 0; i < 16; i++)
-		blk[i] = (int16_t)(((int32_t)blk[i] * (int32_t)dequant_v[qp6][pos_class[i]]) * (int32_t)(1U << shift));
 }
 
 /* Clips an integer sample to [0, 255]. */
