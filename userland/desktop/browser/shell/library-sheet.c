@@ -9,8 +9,10 @@
  * The sheets of the library's window (see library-view.h), which stand in the
  * right panel in place of the search and the list: the card that asks how far
  * back to clear the history, the sheet that edits a bookmark's name and address
- * or a folder's name, and the one that names a new folder.  What is not drawn
- * takes no input, so that the rows wait behind a sheet unused.
+ * or a folder's name, the one that names a new folder and the one that moves an
+ * item to a folder.  What is not drawn takes no input, so that the rows wait
+ * behind a sheet unused.  The question before a folder with bookmarks in it
+ * goes is a dialog over the window (kl_dialog), the rows drawn behind it.
  *
  * The address is read as the URL's field is (location.c), except that words for
  * a search are no address; one left as it was is kept as it is.  "Save" is
@@ -23,6 +25,7 @@
 #include "shell/location.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +43,14 @@
 #define SHEET_AREA_HEIGHT	76
 #define SHEET_LABEL_HEIGHT	20
 
+/* The sheet that moves: how far one depth moves right, the room at a row's ends and the icon's size. */
+#define SHEET_INDENT		16
+#define SHEET_ROW_PAD		8
+#define SHEET_ICON_SIZE		16
+
+/* The room of the question before a folder goes. */
+#define SHEET_QUESTION_MAX	640U
+
 static void sheet_open(struct library_view *view, int sheet);
 static void sheet_edit_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
 static int sheet_label(const struct kl_style *style, const char *words, int x, int y, int width);
@@ -48,6 +59,11 @@ static void sheet_one_line(struct kl_text_area *area);
 static int sheet_ready(struct library_view *view, struct bookmark_change *change);
 static int sheet_url(struct library_view *view, const struct bookmark *item, const char **url);
 static int sheet_blank(const char *words);
+static void sheet_move_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
+static void sheet_move_row(const struct library_view *view, const struct kl_style *style, long row, const struct kl_rect *rect, kl_color ink, int selected);
+static uint32_t sheet_folder_of_row(const struct library_view *view, long row);
+static int sheet_movable(const struct library_view *view, uint32_t folder);
+static void sheet_ask(struct library_view *view, const struct bookmark_change *change, struct library_act *act);
 static void sheet_clear_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
 static int sheet_body(const struct kl_style *style, const char *body, int x, int y, int width);
 static void sheet_clear(struct library_view *view, struct library_act *act);
@@ -70,6 +86,8 @@ library_sheet_draw(
 	/* The sheets of the bookmarks. */
 	if (view->sheet == LIBRARY_SHEET_EDIT || view->sheet == LIBRARY_SHEET_FOLDER)
 		sheet_edit_draw(view, ui, style, panel, act);
+	if (view->sheet == LIBRARY_SHEET_MOVE)
+		sheet_move_draw(view, ui, style, panel, act);
 }
 
 /*
@@ -117,25 +135,116 @@ library_sheet_edit(
 }
 
 /*
- * Shows the sheet that names a new folder in the folder shown, the name it
- * starts with selected to be typed over.
+ * Shows the sheet that names a new folder in a folder, the name it starts with
+ * selected to be typed over.
  */
 void
 library_sheet_folder(
-	struct library_view *view)
+	struct library_view *view,
+	uint32_t parent)
 {
-	/* Only among the bookmarks. */
-	if (view->place == LIBRARY_PLACE_HISTORY)
-		return;
-
 	/* The sheet with its name selected. */
 	sheet_open(view, LIBRARY_SHEET_FOLDER);
-	view->target = (uint32_t)view->place;
+	view->target = parent;
 	view->target_folder = 1;
 	kl_field_set(&view->name, kl_tr("New Folder"));
 	view->name.anchor = 0U;
 	view->name.caret = view->name.length;
 	view->focus_wanted = LIBRARY_ID_NAME;
+}
+
+/*
+ * Shows the sheet that moves the item of an id, the folder it is in chosen.
+ */
+void
+library_sheet_move(
+	struct library_view *view,
+	uint32_t id)
+{
+	const struct bookmark *item;
+	size_t index;
+
+	/* One that is there. */
+	if (view->bookmarks == NULL)
+		return;
+	item = bookmark_find(view->bookmarks, id);
+	if (item == NULL)
+		return;
+
+	/* The sheet with the folders. */
+	sheet_open(view, LIBRARY_SHEET_MOVE);
+	view->target = id;
+	view->target_folder = 0;
+	if (item->url == NULL)
+		view->target_folder = 1;
+	view->move_list.selected = 0;
+	for (index = 0U; index < view->folder_count; index++) {
+		if (view->bookmarks->items[view->folders[index]].id == item->parent)
+			view->move_list.selected = (long)index + 1L;
+	}
+	kl_scroll_move_to(&view->move_list.scroll, 0.0, 0.0, 0, view->frame_us);
+	view->focus_wanted = LIBRARY_ID_MOVE_LIST;
+}
+
+/*
+ * Asks before the folder of an id goes with all that is in it.
+ */
+void
+library_sheet_delete(
+	struct library_view *view,
+	uint32_t id)
+{
+	sheet_open(view, LIBRARY_SHEET_DELETE);
+	view->target = id;
+	view->target_folder = 1;
+}
+
+/*
+ * Draws the question over the window, and asks for the removal on "Delete".
+ */
+void
+library_sheet_dialog(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	struct library_act *act)
+{
+	struct bookmark_change change;
+	const struct bookmark *folder;
+	const char *labels[2];
+	char title[SHEET_QUESTION_MAX];
+	int failed;
+	int chosen;
+
+	/* Only while it asks. */
+	if (view->sheet != LIBRARY_SHEET_DELETE || view->bookmarks == NULL)
+		return;
+	folder = bookmark_find(view->bookmarks, view->target);
+	if (folder == NULL)
+		return;
+
+	/* The question, naming the folder. */
+	failed = kl_tr_format(title, sizeof(title), kl_tr("Delete \"{1}\"?"), folder->title, (const char *)NULL);
+	if (failed != 0)
+		(void)snprintf(title, sizeof(title), "Delete \"%s\"?", folder->title);
+	labels[0] = kl_tr("Delete");
+	labels[1] = kl_tr("Cancel");
+	chosen = kl_dialog(ui, style, LIBRARY_ID_DIALOG, area, title, kl_tr("The bookmarks in this folder are deleted too."), labels, 2);
+	if (chosen < 0)
+		return;
+
+	/* The question goes either way. */
+	library_sheet_close(view);
+	if (chosen != 0 || view->changing)
+		return;
+
+	/* The removal, the row at its place chosen after it. */
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_REMOVE;
+	change.id = view->target;
+	sheet_ask(view, &change, act);
+	view->sheet_sent = 0;
 }
 
 /*
@@ -271,12 +380,8 @@ sheet_edit_draw(
 	/* The change, one at a time. */
 	if (!save || !ready)
 		return;
-	act->kind = LIBRARY_ACT_CHANGE;
-	act->change = change;
-	view->changing = 1;
-	view->sheet_sent = 1;
-	view->message[0] = '\0';
-	view->redraw = 1;
+	view->removed_row = -1;
+	sheet_ask(view, &change, act);
 }
 
 /* Writes a field's label and gives where the field goes. */
@@ -626,4 +731,219 @@ sheet_clear(
 	act->erase.url = NULL;
 	act->erase.host = NULL;
 	library_view_erasing(view, view->list.selected);
+}
+
+/* Draws the sheet that moves an item: the folders, the item's own and those in it faded, "Move" and "Cancel". */
+static void
+sheet_move_draw(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *panel,
+	struct library_act *act)
+{
+	const struct bookmark *item;
+	struct bookmark_change change;
+	struct kl_rect list;
+	struct kl_rect row;
+	struct kl_rect button;
+	kl_color ink;
+	uint32_t folder;
+	unsigned changes;
+	unsigned row_changes;
+	unsigned flags;
+	size_t count;
+	size_t first;
+	size_t last;
+	size_t index;
+	int inner;
+	int movable;
+	int selected;
+	int move;
+	int cancel;
+	int pressed;
+	int x;
+	int y;
+
+	/* The item moved, while it is there. */
+	if (view->bookmarks == NULL)
+		return;
+	item = bookmark_find(view->bookmarks, view->target);
+	if (item == NULL)
+		return;
+
+	/* The title, and the item's name under it. */
+	x = panel->x + LIBRARY_PADDING;
+	y = panel->y + LIBRARY_PADDING;
+	inner = panel->width - 2 * LIBRARY_PADDING;
+	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_CARD, y, style->theme->control_height),
+	    kl_tr("Move To..."), SHEET_TEXT_CARD, 1, inner, style->theme->text);
+	y += style->theme->control_height;
+	y = sheet_label(style, item->title, x, y, inner);
+
+	/* The root and the folders, over the buttons. */
+	list.x = x;
+	list.y = y;
+	list.width = inner;
+	if (list.width > SHEET_FIELD_MAX)
+		list.width = SHEET_FIELD_MAX;
+	list.height = panel->y + panel->height - LIBRARY_PADDING - style->theme->control_height - SHEET_CARD_GAP - y;
+	if (list.height < style->theme->row_height)
+		list.height = style->theme->row_height;
+	count = view->folder_count + 1U;
+	move = 0;
+	changes = kl_list_begin(ui, style, LIBRARY_ID_MOVE_LIST, &list, &view->move_list, count, &first, &last);
+	if ((changes & KL_LIST_ACTIVATED) != 0U)
+		move = 1;
+	for (index = first; index < last; index++) {
+		row_changes = kl_list_row(ui, style, LIBRARY_ID_MOVE_LIST, &list, &view->move_list, index, &row, &ink);
+		if ((row_changes & KL_LIST_ACTIVATED) != 0U)
+			move = 1;
+		selected = 0;
+		if ((long)index == view->move_list.selected)
+			selected = 1;
+		sheet_move_row(view, style, (long)index, &row, ink, selected);
+	}
+	kl_list_end(ui, style, &list, &view->move_list);
+
+	/* The folder chosen, if the item can go there. */
+	movable = 0;
+	folder = BOOKMARK_ROOT;
+	if (view->move_list.selected >= 0 && (size_t)view->move_list.selected < count) {
+		folder = sheet_folder_of_row(view, view->move_list.selected);
+		movable = sheet_movable(view, folder);
+	}
+
+	/* "Move", faded without such a folder or while a change waits, and "Cancel" beside it. */
+	flags = KL_BUTTON_PRIMARY;
+	if (!movable || view->changing)
+		flags |= KL_BUTTON_DISABLED;
+	button.x = x;
+	button.y = list.y + list.height + SHEET_CARD_GAP;
+	button.width = kl_button_width(style, kl_tr("Move"));
+	button.height = style->theme->control_height;
+	pressed = kl_button(ui, style, LIBRARY_ID_MOVE, &button, kl_tr("Move"), flags);
+	if (pressed)
+		move = 1;
+	button.x += button.width + LIBRARY_GAP;
+	button.width = kl_button_width(style, kl_tr("Cancel"));
+	flags = 0U;
+	if (view->sheet_sent)
+		flags = KL_BUTTON_DISABLED;
+	cancel = kl_button(ui, style, LIBRARY_ID_CANCEL, &button, kl_tr("Cancel"), flags);
+	if (cancel && !view->sheet_sent) {
+		library_sheet_close(view);
+		return;
+	}
+
+	/* Why the last change failed, beside them. */
+	if (view->message[0] != '\0') {
+		x = button.x + button.width + LIBRARY_GAP;
+		(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_BODY, button.y, button.height),
+		    view->message, SHEET_TEXT_BODY, 0, panel->x + panel->width - LIBRARY_PADDING - x, style->theme->danger);
+	}
+
+	/* The move, to the end of the folder; the row at its place is chosen if it left the folder shown. */
+	if (!move || !movable || view->changing)
+		return;
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_MOVE;
+	change.id = view->target;
+	change.parent = folder;
+	view->removed_row = -1;
+	if (folder != (uint32_t)view->place)
+		view->removed_row = view->list.selected;
+	sheet_ask(view, &change, act);
+}
+
+/* Draws one folder of the sheet that moves, faded when the item cannot go there. */
+static void
+sheet_move_row(
+	const struct library_view *view,
+	const struct kl_style *style,
+	long row,
+	const struct kl_rect *rect,
+	kl_color ink,
+	int selected)
+{
+	const char *title;
+	kl_color color;
+	float top;
+	uint32_t folder;
+	int movable;
+	int depth;
+	int x;
+
+	/* The root is at the left, each folder in it one step right. */
+	title = kl_tr("Bookmarks");
+	depth = 0;
+	if (row > 0) {
+		title = view->bookmarks->items[view->folders[row - 1]].title;
+		depth = view->folder_depths[row - 1];
+	}
+	folder = sheet_folder_of_row(view, row);
+	movable = sheet_movable(view, folder);
+	color = ink;
+	if (!movable && !selected)
+		color = style->theme->text_faint;
+
+	/* A deep folder stays at least half as wide as the list. */
+	x = depth * SHEET_INDENT;
+	if (x > rect->width / 2)
+		x = rect->width / 2;
+	x += rect->x + SHEET_ROW_PAD;
+	top = (float)rect->y + (float)(rect->height - SHEET_ICON_SIZE) * 0.5f;
+	kl_icon_draw(style->canvas, KL_ICON_FOLDER_LINE, (float)x, top, (float)SHEET_ICON_SIZE, color);
+	x += SHEET_ICON_SIZE + SHEET_ROW_PAD;
+	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_BODY, rect->y, rect->height), title, SHEET_TEXT_BODY, 0,
+	    rect->x + rect->width - SHEET_ROW_PAD - x, color);
+}
+
+/* Gives the folder of a row of the sheet that moves. */
+static uint32_t
+sheet_folder_of_row(
+	const struct library_view *view,
+	long row)
+{
+	if (row <= 0)
+		return BOOKMARK_ROOT;
+
+	return view->bookmarks->items[view->folders[row - 1]].id;
+}
+
+/* Tells whether the item moved can go into a folder: not into itself or into what is in it. */
+static int
+sheet_movable(
+	const struct library_view *view,
+	uint32_t folder)
+{
+	const struct bookmark *item;
+	unsigned depth;
+
+	/* Up from the folder to the root, the item not on the way. */
+	for (depth = 0U; folder != BOOKMARK_ROOT && depth <= BOOKMARK_DEEPEST; depth++) {
+		if (folder == view->target)
+			return 0;
+		item = bookmark_find(view->bookmarks, folder);
+		if (item == NULL)
+			return 0;
+		folder = item->parent;
+	}
+
+	return 1;
+}
+
+/* Gives a sheet's change to the frame's act; the sheet waits for its answer. */
+static void
+sheet_ask(
+	struct library_view *view,
+	const struct bookmark_change *change,
+	struct library_act *act)
+{
+	act->kind = LIBRARY_ACT_CHANGE;
+	act->change = *change;
+	view->changing = 1;
+	view->sheet_sent = 1;
+	view->message[0] = '\0';
+	view->redraw = 1;
 }

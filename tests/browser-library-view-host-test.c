@@ -41,6 +41,7 @@
 #define KEY_O		24U
 #define KEY_BACKSPACE_CODE	14U
 #define KEY_F2_CODE	60U
+#define KEY_UP_CODE	103U
 
 /* A point in the right panel of a window 900 wide, past the left panel. */
 #define MAIN_X		420
@@ -129,6 +130,12 @@ static void sheet_key(uint32_t id, uint32_t key, unsigned modifiers);
 static void select_row(int row);
 static void test_edit(void);
 static void test_new_folder(void);
+static int side_y(int row);
+static uint32_t id_of_folder(const char *title);
+static void apply_answer(void);
+static void test_delete(void);
+static void test_move(void);
+static void test_side_menu(void);
 static void write_picture(const char *name, int pixel_width, int pixel_height);
 
 /* The appearance the test says the desktop has. */
@@ -1095,7 +1102,7 @@ test_bookmarks(void)
 	press(KEY_ENTER_CODE, KL_MOD_CTRL);
 	check(chosen.kind == LIBRARY_ACT_OPEN_BEHIND && strcmp(chosen_url, "https://tracker.example/") == 0, "b6 Control with Enter opens behind");
 	press(KEY_DELETE_CODE, 0U);
-	check(chosen.kind == LIBRARY_ACT_NONE, "b6 Delete removes no bookmark");
+	check(chosen.kind == LIBRARY_ACT_CHANGE && chosen.change.kind == BOOKMARK_REMOVE, "b6 Delete asks to remove the bookmark");
 
 	/* The search finds pages of every folder and folders by name. */
 	marks_start();
@@ -1319,8 +1326,10 @@ test_edit(void)
 	library_view_context(&view, MAIN_X, row_y(2));
 	frames();
 	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
-	check(chosen.kind == LIBRARY_ACT_MENU && count == 5U && strcmp(rows[0].label, "Open") == 0 && strcmp(rows[2].label, "Copy Link") == 0 &&
-	    rows[3].type == KL_MENU_ITEM_SEPARATOR && strcmp(rows[4].label, "Edit...") == 0 && rows[4].action == LIBRARY_MENU_EDIT, "e13 a bookmark's menu");
+	check(chosen.kind == LIBRARY_ACT_MENU && count == 7U && strcmp(rows[0].label, "Open") == 0 && strcmp(rows[2].label, "Copy Link") == 0 &&
+	    rows[3].type == KL_MENU_ITEM_SEPARATOR && strcmp(rows[4].label, "Edit...") == 0 && rows[4].action == LIBRARY_MENU_EDIT &&
+	    strcmp(rows[5].label, "Move To...") == 0 && rows[5].action == LIBRARY_MENU_MOVE && strcmp(rows[6].label, "Delete") == 0 &&
+	    rows[6].action == LIBRARY_MENU_DELETE, "e13 a bookmark's menu");
 	library_view_menu(&view, LIBRARY_MENU_EDIT, &act);
 	frames();
 	check(view.sheet == LIBRARY_SHEET_EDIT && strcmp(view.name.text, "Cats site") == 0, "e1 Edit... opens the sheet");
@@ -1412,6 +1421,282 @@ test_new_folder(void)
 	check(view.sheet == LIBRARY_SHEET_NONE && find("The bookmark is no longer there.") != NULL, "e10 a folder gone takes its sheet away");
 }
 
+/* The middle of a row of the left panel. */
+static int
+side_y(
+	int row)
+{
+	return 16 + style.theme->row_height * row + style.theme->row_height / 2;
+}
+
+/* The id of the folder of a title. */
+static uint32_t
+id_of_folder(
+	const char *title)
+{
+	size_t index;
+
+	for (index = 0U; index < marks.count; index++) {
+		if (marks.items[index].url == NULL && strcmp(marks.items[index].title, title) == 0)
+			return marks.items[index].id;
+	}
+	assert(0);
+	return 0U;
+}
+
+/* Makes the change asked, gives the view the new bookmarks and answers it. */
+static void
+apply_answer(void)
+{
+	struct bookmark_change change;
+
+	change = chosen.change;
+	assert(bookmark_apply(&marks, &change) == 0);
+	library_view_bookmarks(&view, &marks);
+	library_view_answer(&view, 0, 0U);
+	frames();
+}
+
+/* Delete: a bookmark and an empty folder at once, a folder with something in it after a question. */
+static void
+test_delete(void)
+{
+	struct library_act act;
+	struct library_act removal;
+	uint32_t tracker;
+	uint32_t empty;
+
+	/* A bookmark in a folder goes at once, the next row chosen. */
+	marks_start();
+	click(MAIN_X, row_y(0));
+	click_again(MAIN_X, row_y(0));
+	select_row(0);
+	changes_asked = 0U;
+	press(KEY_DELETE_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_DELETE && find("Delete \"Docs\"?") != NULL && find("The bookmarks in this folder are deleted too.") != NULL,
+	    "e5 the question names the folder");
+	check(changes_asked == 0U, "e5 nothing is removed before the answer");
+	write_picture("delete-question", width, height);
+	press(KEY_ESC_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_NONE && changes_asked == 0U, "e5 Esc keeps it");
+	press(KEY_DELETE_CODE, 0U);
+	click_words("Cancel");
+	check(view.sheet == LIBRARY_SHEET_NONE && changes_asked == 0U, "e5 Cancel keeps it");
+	press(KEY_DELETE_CODE, 0U);
+	click_words("Delete");
+	check(view.sheet == LIBRARY_SHEET_NONE && changes_asked == 1U && chosen.change.kind == BOOKMARK_REMOVE && chosen.change.id == id_of_folder("Docs"),
+	    "e5 Delete removes the folder");
+	removal = chosen;
+	press(KEY_DELETE_CODE, 0U);
+	check(changes_asked == 1U, "e5 nothing more while it waits");
+	tracker = bookmark_of_url(&marks, "https://tracker.example/")->id;
+	chosen = removal;
+	apply_answer();
+	check(view.list.selected == 0 && view.chosen_id == tracker && view.shown_count == 1U, "e12 the next row is chosen");
+
+	/* A bookmark goes at once; after the last row, the new last one. */
+	press(KEY_DELETE_CODE, 0U);
+	check(changes_asked == 2U && chosen.change.id == tracker && view.sheet == LIBRARY_SHEET_NONE, "e5 a bookmark goes without a question");
+	apply_answer();
+	check(view.shown_count == 0U && view.list.selected == -1, "e12 none left, none chosen");
+
+	/* An empty folder goes at once; a failure is said. */
+	marks_start();
+	empty = id_of_folder("Empty");
+	select_row(1);
+	changes_asked = 0U;
+	press(KEY_DELETE_CODE, 0U);
+	check(changes_asked == 1U && chosen.change.id == empty && view.sheet == LIBRARY_SHEET_NONE, "e5 an empty folder goes without a question");
+	library_view_answer(&view, EIO, 0U);
+	frames();
+	check(find("The bookmark could not be saved.") != NULL && view.list.selected == 1, "e11 a failed removal is said");
+
+	/* The row's menu, and the results of a search. */
+	marks_start();
+	library_view_context(&view, MAIN_X, row_y(2));
+	frames();
+	changes_asked = 0U;
+	library_view_menu(&view, LIBRARY_MENU_DELETE, &act);
+	frames();
+	check(changes_asked == 1U && chosen.change.kind == BOOKMARK_REMOVE, "e13 the menu's Delete");
+	library_view_answer(&view, ENOENT, 0U);
+	frames();
+	check(find("The bookmark is no longer there.") != NULL, "e10 one already gone is said");
+	marks_start();
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_M, 0U);
+	press(KEY_A, 0U);
+	press(KEY_N, 0U);
+	select_row(0);
+	changes_asked = 0U;
+	press(KEY_DELETE_CODE, 0U);
+	check(changes_asked == 1U && chosen.change.id == bookmark_of_url(&marks, "https://docs.example/manual")->id, "e9 Delete among the results");
+}
+
+/* "Move To..." and Alt with the arrows. */
+static void
+test_move(void)
+{
+	struct library_act act;
+	const struct drawn *words;
+	uint32_t work;
+	uint32_t empty;
+	uint32_t cats;
+
+	/* A folder cannot go into itself or what is in it. */
+	marks_start();
+	work = id_of_folder("Work");
+	empty = id_of_folder("Empty");
+	cats = bookmark_of_url(&marks, "https://cats.example/")->id;
+	select_row(0);
+	library_view_context(&view, MAIN_X, row_y(0));
+	frames();
+	library_view_menu(&view, LIBRARY_MENU_MOVE, &act);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_MOVE && view.target == work && find_main("Bookmarks") != NULL && find_main("Docs") != NULL && find_main("Empty") != NULL,
+	    "e6 the sheet lists the folders");
+	check(view.move_list.selected == 0, "e6 the folder it is in is chosen");
+	write_picture("move-sheet", width, height);
+	changes_asked = 0U;
+	view.move_list.selected = 1;
+	frames();
+	press(KEY_ENTER_CODE, 0U);
+	view.move_list.selected = 2;
+	frames();
+	press(KEY_ENTER_CODE, 0U);
+	click_words("Move");
+	check(changes_asked == 0U && view.sheet == LIBRARY_SHEET_MOVE, "e6 not into itself or a folder of it");
+	words = find_main("Empty");
+	if (words != NULL)
+		click(words->x + 4, words->baseline - 4);
+	check(view.move_list.selected == 3, "e6 a folder is chosen");
+	click_words("Move");
+	check(changes_asked == 1U && chosen.change.kind == BOOKMARK_MOVE && chosen.change.id == work && chosen.change.parent == empty && chosen.change.before == 0U,
+	    "e6 Move moves it there");
+	apply_answer();
+	check(view.sheet == LIBRARY_SHEET_NONE && view.list.selected == 0 && view.chosen_id == empty, "e6 the sheet goes, the row at its place chosen");
+
+	/* A bookmark from a folder to the root. */
+	marks_start();
+	click(MAIN_X, row_y(0));
+	click_again(MAIN_X, row_y(0));
+	select_row(1);
+	library_view_context(&view, MAIN_X, row_y(1));
+	frames();
+	library_view_menu(&view, LIBRARY_MENU_MOVE, &act);
+	frames();
+	check(view.move_list.selected == 1, "e6 its folder chosen at first");
+	view.move_list.selected = 0;
+	frames();
+	changes_asked = 0U;
+	press(KEY_ENTER_CODE, 0U);
+	check(changes_asked == 1U && chosen.change.parent == BOOKMARK_ROOT, "e6 to the root by Enter");
+	library_view_answer(&view, EIO, 0U);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_MOVE && find("The bookmark could not be saved.") != NULL, "e11 a failed move keeps the sheet");
+	press(KEY_ESC_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_NONE, "e0 Esc leaves it");
+
+	/* Alt with Down and Up: one step among the folder's items, nothing at the ends. */
+	marks_start();
+	select_row(0);
+	changes_asked = 0U;
+	press(KEY_UP_CODE, KL_MOD_ALT);
+	check(changes_asked == 0U, "e7 the first item moves no further up");
+	press(KEY_DOWN_CODE, KL_MOD_ALT);
+	check(changes_asked == 1U && chosen.change.kind == BOOKMARK_MOVE && chosen.change.id == work && chosen.change.parent == BOOKMARK_ROOT && chosen.change.before == cats,
+	    "e7 Alt+Down goes before the one after the next");
+	apply_answer();
+	check(view.list.selected == 1 && view.chosen_id == work, "e12 it stays chosen");
+	press(KEY_DOWN_CODE, KL_MOD_ALT);
+	check(changes_asked == 2U && chosen.change.before == 0U, "e7 to the last place");
+	apply_answer();
+	press(KEY_DOWN_CODE, KL_MOD_ALT);
+	check(changes_asked == 2U, "e7 the last moves no further down");
+	press(KEY_UP_CODE, KL_MOD_ALT);
+	check(changes_asked == 3U && chosen.change.before == cats, "e7 Alt+Up goes before the one above");
+	apply_answer();
+	check(view.list.selected == 1, "e7 and it is there");
+
+	/* Not among the results of a search. */
+	marks_start();
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_D, 0U);
+	press(KEY_O, 0U);
+	press(KEY_C, 0U);
+	select_row(0);
+	changes_asked = 0U;
+	press(KEY_DOWN_CODE, KL_MOD_ALT);
+	check(changes_asked == 0U, "e9 Alt with the arrows does nothing among results");
+}
+
+/* The menu of a folder of the left panel. */
+static void
+test_side_menu(void)
+{
+	struct kl_menu_entry rows[LIBRARY_MENU_ROWS];
+	struct library_act act;
+	uint32_t work;
+	uint32_t empty;
+	size_t count;
+
+	/* "Work": rename, delete (asking), a new folder in it. */
+	marks_start();
+	work = id_of_folder("Work");
+	empty = id_of_folder("Empty");
+	memset(&chosen, 0, sizeof(chosen));
+	library_view_context(&view, 60, side_y(2));
+	frames();
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(chosen.kind == LIBRARY_ACT_MENU && count == 3U && strcmp(rows[0].label, "Rename...") == 0 && strcmp(rows[1].label, "Delete") == 0 &&
+	    strcmp(rows[2].label, "New Folder") == 0, "e8 a folder's menu");
+	library_view_menu(&view, LIBRARY_MENU_FOLDER_RENAME, &act);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_EDIT && view.target == work && find("Rename Folder") != NULL, "e8 Rename... opens the sheet");
+	press(KEY_ESC_CODE, 0U);
+	library_view_context(&view, 60, side_y(2));
+	frames();
+	changes_asked = 0U;
+	library_view_menu(&view, LIBRARY_MENU_FOLDER_DELETE, &act);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_DELETE && find("Delete \"Work\"?") != NULL && changes_asked == 0U, "e8 Delete of a folder with bookmarks asks");
+	click_words("Delete");
+	check(changes_asked == 1U && chosen.change.id == work, "e8 and removes it");
+	apply_answer();
+
+	/* A new folder in "Empty"; the root's menu only makes one. */
+	marks_start();
+	empty = id_of_folder("Empty");
+	library_view_context(&view, 60, side_y(4));
+	frames();
+	library_view_menu(&view, LIBRARY_MENU_FOLDER_NEW, &act);
+	frames();
+	changes_asked = 0U;
+	press(KEY_ENTER_CODE, 0U);
+	check(changes_asked == 1U && chosen.change.kind == BOOKMARK_ADD && chosen.change.parent == empty, "e8 New Folder in the folder");
+	apply_answer();
+	memset(&chosen, 0, sizeof(chosen));
+	library_view_context(&view, 60, side_y(1));
+	frames();
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(chosen.kind == LIBRARY_ACT_MENU && count == 1U && strcmp(rows[0].label, "New Folder") == 0, "e8 the root's menu");
+
+	/* "History" has none, and a long press asks for a folder's. */
+	memset(&chosen, 0, sizeof(chosen));
+	library_view_context(&view, 60, side_y(0));
+	frames();
+	check(chosen.kind == LIBRARY_ACT_NONE, "e8 History has no menu");
+	memset(&chosen, 0, sizeof(chosen));
+	now_us += 1000000U;
+	(void)kl_ui_touch_down(ui, 1, now_us, now_us, 60, side_y(2));
+	frames();
+	now_us += 700000U;
+	frames();
+	(void)kl_ui_touch_up(ui, 1, now_us, now_us);
+	frames();
+	check(chosen.kind == LIBRARY_ACT_MENU && view.menu_side && view.place == (int)BOOKMARK_ROOT, "e8 a long press asks too, and goes nowhere");
+}
+
 /* Writes the canvas's pixels as a PPM picture. */
 static void
 write_picture(
@@ -1467,6 +1752,9 @@ main(
 		test_bookmarks();
 		test_edit();
 		test_new_folder();
+		test_delete();
+		test_move();
+		test_side_menu();
 		test_japanese();
 	}
 
