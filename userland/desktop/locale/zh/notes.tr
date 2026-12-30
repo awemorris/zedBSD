@@ -38,6 +38,9 @@ msg	Select	选择
 msg	Text	文本
 msg	View	视图
 msg	Full Screen	全屏
+msg	Zoom In	放大
+msg	Zoom Out	缩小
+msg	Whole Page	整页
 msg	No Recent Notes	没有最近使用的笔记
 # The toolbar's words (ui.c), short to fit the card.
 ctx	toolbar	Pen	笔

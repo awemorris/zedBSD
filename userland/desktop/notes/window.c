@@ -19,8 +19,9 @@
  * kl_window_accept_tablet) and feed the same queue (tablet.c) with the pen's
  * own pressure and tilt; a pen without the tablet protocol arrives as the
  * pointer.  A press of the right button asks for a context menu at its place
- * (main.c opens it).  Keys are queued as pressed (Notes turns the window's
- * repeat off).
+ * (main.c opens it).  A wheel's and a touch pad's scrolling queue for the
+ * page's zoom and scroll (touch.c).  Keys are queued as pressed (Notes turns
+ * the window's repeat off).
  * The menus' choices come as KL_WINDOW_ACTION inputs (menu.c).  The touch
  * screen's events queue for touch.c.  The compositor decorates the window
  * (its title bar).
@@ -47,6 +48,7 @@
 static void window_take(struct notes_window *window);
 static void window_event(struct notes_window *window, const struct kl_window_event *event);
 static void window_button(struct notes_window *window, const struct kl_window_event *event);
+static void window_axis(struct notes_window *window, const struct kl_window_event *event);
 static void window_key(struct notes_window *window, const struct kl_window_event *event);
 static void window_pointer_event(struct notes_window *window, unsigned kind, const struct kl_window_event *event);
 static void window_touch_push(struct notes_window *window, unsigned type, const struct kl_window_event *event);
@@ -367,6 +369,10 @@ window_event(
 	case KL_WINDOW_BUTTON:
 		window_button(window, event);
 		break;
+	case KL_WINDOW_AXIS:
+	case KL_WINDOW_AXIS_STOP:
+		window_axis(window, event);
+		break;
 	case KL_WINDOW_KEY:
 		window_key(window, event);
 		break;
@@ -468,6 +474,24 @@ window_button(
 		window->pointer_down = 0;
 		window_pointer_event(window, NOTES_INPUT_UP, event);
 	}
+}
+
+/* Queues a wheel's or a touch pad's input for the main loop; a full queue drops it, but a stop takes the last place. */
+static void
+window_axis(
+	struct notes_window *window,
+	const struct kl_window_event *event)
+{
+	/* Room for it. */
+	if (window->axis_count < NOTES_AXES) {
+		window->axes[window->axis_count] = *event;
+		window->axis_count++;
+		return;
+	}
+
+	/* The fingers' lift is kept, so that a page they held is let go. */
+	if (event->kind == KL_WINDOW_AXIS_STOP)
+		window->axes[NOTES_AXES - 1U] = *event;
 }
 
 /* Queues a pressed key with the modifiers held; releases and a held key's repeats do nothing. */
