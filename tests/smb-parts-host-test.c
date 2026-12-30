@@ -46,10 +46,11 @@ static uint64_t random_state = 0x9e3779b97f4a7c15ULL;
 /* The path of the vector file. */
 static const char *vector_file;
 
-/* One name on the wire, kept to find two names that turn into the same one. */
+/* One name on the wire and the name it came from, kept to find two names that turn into the same units. */
 struct wire_name {
 	size_t size;
 	uint8_t bytes[16];
+	char name[16];
 };
 
 static void check(int condition, const char *what, unsigned long detail);
@@ -194,7 +195,15 @@ test_header_vector(
 
 	smb_header_write(written, &header);
 	check(memcmp(written + 48, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) == 0, name, 2);
+
+	/*
+	 * The signature is the signer's.  The four reserved bytes before the tree
+	 * id are written as zeros; the recorded Windows messages carry a process
+	 * id there.
+	 */
 	memcpy(written + 48, message + 48, 16);
+	if ((header.flags & SMB_HEADER_ASYNC) == 0)
+		memcpy(written + 32, message + 32, 4);
 	check(memcmp(written, message, SMB_HEADER_SIZE) == 0, name, 3);
 }
 
@@ -569,15 +578,18 @@ test_names_every_unit(void)
 			names[total].size = size;
 			memset(names[total].bytes, 0, sizeof(names[total].bytes));
 			memcpy(names[total].bytes, out, size);
+			memset(names[total].name, 0, sizeof(names[total].name));
+			memcpy(names[total].name, path, strlen((const char *)path));
 			total++;
 		}
 	}
 
-	/* No two names turn into the same units. */
+	/* Two places can build the same name; two different names never turn into the same units. */
 	qsort(names, total, sizeof(names[0]), compare_wire_name);
 	for (i = 1; i < total; i++) {
 		order = compare_wire_name(&names[i - 1], &names[i]);
-		check(order != 0, "two names, one wire name", (unsigned long)i);
+		if (order == 0)
+			check(strcmp(names[i - 1].name, names[i].name) == 0, "two names, one wire name", (unsigned long)i);
 	}
 }
 
