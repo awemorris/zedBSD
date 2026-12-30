@@ -698,9 +698,9 @@ target_file_replace(
  * the user's password hashed anew and checked to differ from the base
  * unit's, root's password locked, /etc/passkey replaced by the user's PIN
  * when the system has one, the home renamed with the user, and
- * /etc/keiland/autologin set when the desktop is installed.  Returns 0 or an errno value (EEXIST for a name
- * another account or group has, ENOENT for an automatic login without
- * the desktop).
+ * /etc/keiland/autologin set when the desktop is installed.  Returns 0 or
+ * an errno value (EEXIST for a name another account or group has, ENOENT
+ * for an automatic login without the desktop).
  */
 int
 target_accounts(
@@ -773,6 +773,8 @@ target_accounts(
 	error = target_passkey(root, plan);
 	if (error != 0)
 		goto done;
+
+	/* The group, then the passwd that names the user. */
 	error = target_file_replace(root, TARGET_GROUP, group.output, group.written);
 	if (error != 0)
 		goto done;

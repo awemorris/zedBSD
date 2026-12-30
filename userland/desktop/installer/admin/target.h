@@ -10,10 +10,10 @@
  * are unpacked: the base unit's default user (uid 1000) replaced by the
  * plan's, the user's password set, root's password locked, /etc/passkey
  * holding the user's PIN alone, the automatic login, the hostname and sshd
- * kept from root logins.  The edits of
- * the files' texts touch no file, so the host tests run them alone; the
- * rest open each path one component at a time under the root, never
- * through a symbolic link, and replace a file by a rename.
+ * kept from root logins.  The edits of the files' texts touch no file, so
+ * the host tests run them alone; the rest open each path one component at a
+ * time under the root, never through a symbolic link, and replace a file by
+ * a rename.
  */
 
 #ifndef USERLAND_DESKTOP_INSTALLER_ADMIN_TARGET_H
