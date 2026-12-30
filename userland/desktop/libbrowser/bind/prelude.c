@@ -347,6 +347,8 @@ static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_v
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -11695,6 +11697,159 @@ cleanup:
 }
 
 /*
+ * paletteRule(prelude, body): parses an @font-palette-values rule into [name, families' text, base-palette's text,
+ * [entry, color's text, ...]], or returns null when the rule is invalid.
+ */
+static int
+prelude_palette_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct css_palette_rule rule;
+	struct wb_arena arena;
+	struct wb_units prelude;
+	struct wb_units body;
+	struct wb_units text;
+	struct vm_string *string;
+	vm_value array;
+	vm_value colors;
+	vm_value item;
+	uint16_t unit;
+	char number[16];
+	size_t mark;
+	size_t index;
+	size_t at;
+	size_t end;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	wb_units_init(&prelude);
+	wb_units_init(&body);
+	wb_units_init(&text);
+	wb_arena_init(&arena, 1024U);
+
+	/* The two texts, read by the engine's grammar. */
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &prelude);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &body);
+	valid = 0;
+	if (status == 0)
+		status = css_palette_rule_parse(realm->heap, &arena, prelude.data, prelude.length, body.data, body.length, &rule, &valid);
+	if (status != 0 || !valid)
+		goto released;
+
+	/* Builds the answer with what it is made of rooted. */
+	mark = vm_pin_enter(realm->heap);
+	array = VM_VALUE_UNDEFINED;
+	colors = VM_VALUE_UNDEFINED;
+	item = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &colors);
+	vm_pin_local(realm->heap, &item);
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	colors = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (colors == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(3), colors, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto unpinned;
+
+	/* The name, the families and the base palette. */
+	for (at = 0; at < rule.name->length && status == 0; at++) {
+		unit = vm_string_at(rule.name, at);
+		status = wb_units_append(&text, &unit, 1U);
+	}
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 0U, text.data, text.length);
+	text.length = 0;
+	for (index = 0; index < rule.family_count && status == 0; index++) {
+		if (index != 0)
+			status = wb_utf8_to_units((const unsigned char *)", ", 2U, &text);
+		if (status == 0)
+			status = css_palette_family_write(rule.families[index], &text);
+	}
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 1U, text.data, text.length);
+	text.length = 0;
+	number[0] = '\0';
+	if (rule.base == CSS_FONT_PALETTE_LIGHT)
+		snprintf(number, sizeof(number), "light");
+	else if (rule.base == CSS_FONT_PALETTE_DARK)
+		snprintf(number, sizeof(number), "dark");
+	else if (rule.base == CSS_FONT_PALETTE_NAMED)
+		snprintf(number, sizeof(number), "%u", (unsigned)rule.base_index);
+	if (status == 0)
+		status = wb_utf8_to_units((const unsigned char *)number, strlen(number), &text);
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 2U, text.data, text.length);
+
+	/* The colours: each entry's number, then its colour as the body writes it. */
+	for (index = 0; index < rule.color_count && status == 0; index++) {
+		status = vm_object_define(realm->heap, vm_object_of(colors), vm_value_int32((int32_t)(index * 2U)),
+		    vm_value_int32((int32_t)rule.colors[index].entry), VM_PROPERTY_DEFAULT);
+		end = rule.colors[index].end;
+		if (end > body.length)
+			end = body.length;
+		if (status == 0)
+			status = prelude_palette_put(realm, &colors, &item, (uint32_t)(index * 2U + 1U), body.data + rule.colors[index].start, end - rule.colors[index].start);
+	}
+	if (status == 0)
+		*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+unpinned:
+	status = vm_pin_return(realm->heap, mark, status);
+
+released:
+	wb_arena_release(&arena);
+	wb_units_release(&prelude);
+	wb_units_release(&body);
+	wb_units_release(&text);
+
+	/* Succeeded, or the error of the reading. */
+	return status;
+}
+
+/* Puts a string of units at an index of an array the caller has pinned, through item, which it has pinned too. */
+static int
+prelude_palette_put(
+	struct vm_realm *realm,
+	vm_value *array,
+	vm_value *item,
+	uint32_t index,
+	const uint16_t *units,
+	size_t length)
+{
+	struct vm_string *string;
+	int status;
+
+	string = vm_string_from_units(realm->heap, units, length);
+	if (string == NULL)
+		return ENOMEM;
+	*item = vm_value_cell(&string->cell);
+	status = vm_object_define(realm->heap, vm_object_of(*array), vm_value_int32((int32_t)index), *item, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the string is in the array. */
+	return 0;
+}
+
+/*
  * registerProperty(name, syntax, inherits, initial): registers a custom property for the window's cascade (initial undefined:
  * none); false when the registration is not valid (an initial value its syntax does not take, or one that is not
  * computationally independent).  The caller has checked the rest, and that the name is not registered yet.
@@ -15942,6 +16097,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "propertyRule", 2, prelude_property_rule, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "propertyRule", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "paletteRule", 2, prelude_palette_rule, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "paletteRule", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
