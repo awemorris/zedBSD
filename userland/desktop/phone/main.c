@@ -229,6 +229,9 @@ struct ph_window {
 	uint32_t mark_request;
 	time_t stale_check_at;
 	time_t stale_sync_at;
+
+	/* The one Phone of the user, which later starts hand their number to (NULL when this one runs on its own). */
+	struct kl_instance *instance;
 };
 
 /* The window's menu. */
@@ -246,6 +249,8 @@ int main(int argc, char **argv);
 static int ph_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout, const char **peer);
 static int ph_loop(struct ph_window *phone, unsigned timeout);
 static void ph_input(struct ph_window *phone, const struct kl_window_event *event);
+static void ph_handed_over(struct ph_window *phone);
+static void ph_show_number(struct ph_window *phone, const char *number);
 static int ph_resize(struct ph_window *phone);
 static double ph_units(unsigned scale, double pixels);
 static int ph_pixel(int units, unsigned scale);
@@ -310,13 +315,14 @@ main(
 	struct kl_window_options window_options;
 	struct kl_app_options app_options;
 	static struct ph_window phone;
+	char request[KL_INSTANCE_REQUEST_MAX];
 	const char *peer;
 	unsigned capabilities;
 	unsigned timeout;
 	unsigned width;
 	unsigned height;
-	long contact;
 	int status;
+	int length;
 	int error;
 
 	/* The command line. */
@@ -324,6 +330,23 @@ main(
 	if (status != 0) {
 		fprintf(stderr, "usage: phone [--width=N] [--height=N] [--timeout-s=N] [--peer NUMBER]\n");
 		return 2;
+	}
+
+	/* One Phone, since two would each keep their own copy of the conversations: a later start hands its number to the one that runs and ends. */
+	request[0] = '\0';
+	if (peer != NULL) {
+		length = snprintf(request, sizeof(request), "%s", peer);
+		if (length < 0 || (size_t)length >= sizeof(request))
+			request[0] = '\0';
+	}
+
+	/* Without the socket this one runs on its own. */
+	error = kl_instance_open("phone", request, &phone.instance);
+	if (error != 0) {
+		ph_log("INSTANCE alone errno=%d", error);
+	} else if (phone.instance == NULL) {
+		ph_log("DONE reason=handed-over");
+		return 0;
 	}
 
 	/* The fonts; without them the view shows no words. */
@@ -341,12 +364,8 @@ main(
 	pn_keep_load(&phone.view.panes, "phone");
 
 	/* A number asked (a notification's click, ws197-p004 section 7): its conversation shown. */
-	if (peer != NULL) {
-		contact = ph_store_conversation(peer, NULL, 1);
-		if (contact >= 0)
-			ph_view_select(&phone.view, contact);
-		ph_log("PEER found=%d", contact >= 0);
-	}
+	if (peer != NULL)
+		ph_show_number(&phone, peer);
 
 	/* The application. */
 	memset(&app_options, 0, sizeof(app_options));
@@ -402,6 +421,13 @@ main(
 	phone.style.glass = 0;
 	phone.view.glass = 0;
 
+	/* The later starts' numbers come as the application's events. */
+	if (phone.instance != NULL) {
+		error = kl_instance_bind(phone.instance, phone.app);
+		if (error != 0)
+			ph_log("INSTANCE bind errno=%d", error);
+	}
+
 	/* The compositor's phone, and its messages of the paired phone heard (ws197-p004b). */
 	phone.system = kl_app_system(phone.app);
 	if (phone.system != NULL) {
@@ -433,6 +459,7 @@ main(
 	if (phone.canvas_made)
 		kl_canvas_release(&phone.canvas);
 	free(phone.pixels);
+	kl_instance_close(phone.instance);
 	kl_app_close(phone.app);
 	ph_view_release(&phone.view);
 	kl_text_close(&phone.text);
@@ -575,6 +602,12 @@ ph_loop(
 			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again (ws089-p017). */
 			if (event.kind == KL_APP_THEME) {
 				phone->dirty = 1;
+				continue;
+			}
+
+			/* A later start handed over its number. */
+			if (event.kind == KL_APP_INSTANCE) {
+				ph_handed_over(phone);
 				continue;
 			}
 
@@ -803,6 +836,47 @@ ph_input(
 	default:
 		break;
 	}
+}
+
+/* Takes what later starts handed over: the conversation of the number asked, and the window to the front. */
+static void
+ph_handed_over(
+	struct ph_window *phone)
+{
+	char request[KL_INSTANCE_REQUEST_MAX];
+	char token[KL_ACTIVATION_TOKEN_MAX];
+	int taken;
+
+	/* Each start that handed over. */
+	for (;;) {
+		taken = kl_instance_take(phone->instance, request, sizeof(request), token, sizeof(token));
+		if (taken == 0)
+			break;
+
+		/* Its number, when it named one (a start without a number only brings the window). */
+		if (request[0] != '\0')
+			ph_show_number(phone, request);
+
+		/* The window to the front, when the start had a token (the compositor decides). */
+		if (token[0] != '\0')
+			(void)kl_activate(kl_window_display(phone->window), kl_window_surface(phone->window), token);
+		phone->dirty = 1;
+	}
+}
+
+/* Shows the conversation of a number, made when there is none. */
+static void
+ph_show_number(
+	struct ph_window *phone,
+	const char *number)
+{
+	long contact;
+
+	/* The number's conversation. */
+	contact = ph_store_conversation(number, NULL, 1);
+	if (contact >= 0)
+		ph_view_select(&phone->view, contact);
+	ph_log("PEER found=%d", contact >= 0);
 }
 
 /*
