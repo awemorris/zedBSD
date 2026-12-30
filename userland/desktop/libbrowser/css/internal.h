@@ -1330,6 +1330,12 @@ struct css_layer_use {
  * nested in), the URLs its @import rules name (atoms, in order) and their
  * media lists, its rule index and the arena all of them live in.
  */
+/* An @font-palette-values rule of a sheet, and the @media it is nested in (NULL: none). */
+struct css_sheet_palette {
+	struct css_palette_rule rule;
+	const struct css_media *media;
+};
+
 /* A @position-try rule: its name (an atom) and its declarations (in the sheet's arena). */
 struct css_try_rule {
 	struct vm_string *name;
@@ -1572,6 +1578,9 @@ struct css_sheet {
 	size_t *import_layer_uses;
 	struct css_font_face *font_faces;
 	size_t font_face_count;
+	/* The sheet's @font-palette-values rules, in the order written. */
+	struct css_sheet_palette *palettes;
+	size_t palette_count;
 	struct css_try_rule *try_rules;
 	size_t try_rule_count;
 	struct css_keyframes_rule *keyframes;

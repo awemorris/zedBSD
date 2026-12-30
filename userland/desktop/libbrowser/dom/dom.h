@@ -688,6 +688,9 @@ struct dom_element {
 	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
 	 */
 	uint32_t image_ungoverned;
+	/* The picture an <img> showed last (compared with the page's pictures before it is read) and its density: it stays while a new source is on its way. */
+	const void *image_shown;
+	float image_shown_density;
 	/*
 	 * A form's number once the parser gave it a control that is not its descendant, and that number in the control (0:
 	 * none).  The form is looked for in the control's tree by it, so that neither keeps the other alive.
@@ -1002,6 +1005,18 @@ enum dom_custom_parse {
 	DOM_CUSTOM_PARSE_CONNECT
 };
 
+/*
+ * What a scroller held in place at the end of a layout: the scroller (the container's element, or the document for a
+ * frame's viewport), the element held (only compared, never read: it may be gone), its top in the content in layout units,
+ * and what of the styles would make a move the page's own.
+ */
+struct dom_scroll_anchor {
+	const struct dom_node *scroller;
+	const struct dom_node *node;
+	int32_t top;
+	uint64_t path;
+};
+
 struct dom_document {
 	struct dom_node node;
 	/* A child browsing context stays alive while any node reaches its Document. */
@@ -1011,6 +1026,9 @@ struct dom_document {
 	/* How far a frame's document is scrolled, in its CSS pixels (the page's own document scrolls with the page). */
 	double scroll_x;
 	double scroll_y;
+	/* The anchors of the scrolled containers of the last layout, and of a frame's viewport (malloc; layout/scroll-anchor.c). */
+	struct dom_scroll_anchor *scroll_anchors;
+	size_t scroll_anchor_count;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
 	 * Whether a modal dialog or a fullscreen element took a place in the top layer of this document since a look

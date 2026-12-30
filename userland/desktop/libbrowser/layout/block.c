@@ -1984,9 +1984,11 @@ layout_owns_context(
 	if ((layout_containment(box) & 6U) != 0)
 		return 1;
 
-	/* A box that clips its overflow. */
+	/* A box that clips its overflow and can be scrolled (overflow: clip makes no formatting context). */
 	clips = layout_clips(box);
-	if (clips)
+	if (clips &&
+	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
 		return 1;
 
 	/* The displays that make a formatting context (an inline block, a flow-root, and the table cells laid out as blocks in this pass). */

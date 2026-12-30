@@ -474,7 +474,7 @@ bind_image_rendered_dimension(
 	    window->detached ||
 	    window->host.node_box == NULL)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 
@@ -504,7 +504,7 @@ bind_image_rendered_dimension(
 	    element->node.document == document &&
 	    document->view == window) {
 		/* Revalidate connection after callbacks that may remove the queried image. */
-		connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+		connected = dom_is_connected(&element->node);
 		if (connected) {
 			/* Image IDL dimensions exclude actual used borders and padding on each axis. */
 			same = strcmp(name, "width");

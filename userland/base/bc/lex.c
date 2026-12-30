@@ -7,8 +7,9 @@
 
 /*
  * The tokens of bc (POSIX XCU bc): numbers of the digits 0-9 and A-F,
- * names that start with a lower case letter, the operators, comments, and
- * a backslash before a newline, which is read as nothing.
+ * names that start with a lower case letter, strings, the operators,
+ * comments, and a backslash before a newline, which is read as nothing but
+ * inside a string.
  */
 
 #include "userland/base/bc/lex.h"
@@ -26,7 +27,16 @@ static const struct {
 	{ "obase", BC_TOKEN_OBASE },
 	{ "length", BC_TOKEN_LENGTH },
 	{ "sqrt", BC_TOKEN_SQRT },
-	{ "quit", BC_TOKEN_QUIT }
+	{ "quit", BC_TOKEN_QUIT },
+	{ "if", BC_TOKEN_IF },
+	{ "else", BC_TOKEN_ELSE },
+	{ "while", BC_TOKEN_WHILE },
+	{ "for", BC_TOKEN_FOR },
+	{ "break", BC_TOKEN_BREAK },
+	{ "continue", BC_TOKEN_CONTINUE },
+	{ "define", BC_TOKEN_DEFINE },
+	{ "return", BC_TOKEN_RETURN },
+	{ "auto", BC_TOKEN_AUTO }
 };
 
 static int read_character(struct bc_lexer *lexer);
@@ -36,6 +46,7 @@ static void read_token(struct bc_lexer *lexer);
 static int skip_comment(struct bc_lexer *lexer);
 static void read_number(struct bc_lexer *lexer, int character);
 static void read_name(struct bc_lexer *lexer, int character);
+static void read_string(struct bc_lexer *lexer);
 static void read_operator(struct bc_lexer *lexer, int character);
 static int follows(struct bc_lexer *lexer, int wanted);
 static int is_digit(int character);
@@ -224,11 +235,13 @@ read_token(
 		return;
 	}
 
-	/* A number, a name, or else an operator. */
+	/* A number, a name, a string, or else an operator. */
 	if (is_digit(character) || character == '.')
 		read_number(lexer, character);
 	else if (character >= 'a' && character <= 'z')
 		read_name(lexer, character);
+	else if (character == '"')
+		read_string(lexer);
 	else
 		read_operator(lexer, character);
 }
@@ -329,6 +342,42 @@ read_name(
 	lexer->kind = BC_TOKEN_NAME;
 }
 
+/* Reads a string after its opening quote: every character to the next quote. */
+static void
+read_string(
+	struct bc_lexer *lexer)
+{
+	int character;
+	int status;
+
+	/* The characters as they are, backslashes and newlines too. */
+	for (;;) {
+		character = getc(lexer->stream);
+		if (character == '"')
+			break;
+		if (character == EOF) {
+			lexer->kind = BC_TOKEN_ERROR;
+			return;
+		}
+		if (character == '\n')
+			lexer->line++;
+		status = collect(lexer, character);
+		if (status != 0) {
+			lexer->kind = BC_TOKEN_ERROR;
+			return;
+		}
+	}
+
+	/* An empty one needs its text as well. */
+	status = collect(lexer, '\0');
+	if (status != 0) {
+		lexer->kind = BC_TOKEN_ERROR;
+		return;
+	}
+	lexer->length--;
+	lexer->kind = BC_TOKEN_STRING;
+}
+
 /* Reads an operator or a punctuation mark. */
 static void
 read_operator(
@@ -348,6 +397,21 @@ read_operator(
 		return;
 	case ')':
 		lexer->kind = BC_TOKEN_RIGHT;
+		return;
+	case '{':
+		lexer->kind = BC_TOKEN_LEFT_BRACE;
+		return;
+	case '}':
+		lexer->kind = BC_TOKEN_RIGHT_BRACE;
+		return;
+	case '[':
+		lexer->kind = BC_TOKEN_LEFT_BRACKET;
+		return;
+	case ']':
+		lexer->kind = BC_TOKEN_RIGHT_BRACKET;
+		return;
+	case ',':
+		lexer->kind = BC_TOKEN_COMMA;
 		return;
 	case '+':
 		followed = follows(lexer, '+');

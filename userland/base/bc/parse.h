@@ -22,5 +22,6 @@
  */
 int bc_parse_line(struct bc_lexer *lexer, struct bc_node **tree);
 void bc_node_free(struct bc_node *node);
+void bc_function_free(struct bc_function *function);
 
 #endif
