@@ -9624,7 +9624,7 @@ inline_textarea_lines(
 	int rows;
 	uint16_t ch;
 
-	/* Reads the rows attribute (default 2) to recover one line's height from natural_height (a textarea sized by its content keeps it). */
+	/* Reads the rows attribute (default 2) to recover one line's height from natural_height. */
 	rows = 2;
 	if (box->node != NULL && box->node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)box->node;
@@ -9645,6 +9645,8 @@ inline_textarea_lines(
 		}
 	}
 	*line_height = rows > 0 ? box->natural_height / (layout_unit)rows : 0;
+
+	/* A textarea sized by its content has its line's height, whatever rows says. */
 	if (box->field_line != 0)
 		*line_height = box->field_line;
 
