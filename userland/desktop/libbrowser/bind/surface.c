@@ -29,6 +29,7 @@
 
 #include "bind/internal.h"
 #include "bind/surface.h"
+#include "bind/webgl.h"
 #include "base/thread.h"
 
 #include <errno.h>
@@ -1301,7 +1302,7 @@ surface_order_install(
 	return 0;
 }
 
-/* Whether a name of the table is kept off the global object for now: an interface of Web Audio that is not shown. */
+/* Whether a name of the table is kept off the global object for now: an interface of WebGL or of Web Audio that is not shown. */
 static int
 surface_hidden(
 	const struct surface_interface *entry)
@@ -1310,6 +1311,15 @@ surface_hidden(
 	size_t index;
 	int audio;
 	int differs;
+	int shown;
+
+	/* The names of WebGL wait for the environment variable (bind/webgl.c). */
+	differs = strncmp(entry->name, "WebGL", 5);
+	if (differs == 0) {
+		shown = bind_webgl_shown();
+		if (!shown)
+			return 1;
+	}
 
 	/* An interface of the group "web-audio", or one of its names that no member of the group gives yet. */
 	audio = 0;
