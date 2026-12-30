@@ -120,6 +120,7 @@ struct local_changes {
 	int directory;			/* a folder to be made */
 };
 
+static int local_move(struct cl_run_view *run, const char *key, char *path, size_t room, unsigned *count);
 static int local_key(const char *key, char *section, uint64_t *number);
 static int local_gather(struct cl_run_view *run, char section, uint64_t number, const char *root, const char *unnamed, struct local_set *set);
 static int local_gather_lost(struct cl_run_view *run, const struct ol_change *change, const char *root, const char *unnamed, struct local_set *set);
@@ -184,12 +185,81 @@ cl_local_put(
 /*
  * Moves a row's content into "<service> moved files" in the home, in the shape
  * of its folders from the top, and then gives up its changes.  path gets that
- * folder, count the files moved.  EBUSY while a program writes one, or when
- * the content keeps changing.  Takes the account's lock; not on the main
- * thread.
+ * folder, count the files moved.  EBUSY while a program writes one, when the
+ * content keeps changing, or while the account is being taken away.  Takes the
+ * account's lock; not on the main thread.
  */
 int
 cl_local_move(
+	struct cl_run_view *run,
+	const char *key,
+	char *path,
+	size_t room,
+	unsigned *count)
+{
+	int error;
+
+	if (run == NULL || key == NULL || path == NULL || count == NULL)
+		return EINVAL;
+	*count = 0U;
+
+	/* The account is not taken away under the move, nor moved from while it is. */
+	error = cl_run_move_begin(run);
+	if (error != 0)
+		return error;
+	error = local_move(run, key, path, room, count);
+	cl_run_move_end(run);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: moved. */
+	return 0;
+}
+
+/*
+ * The newest content of one object, as a move would take it: the write not
+ * finished, else the last payload, and where it goes from the top.  EBUSY
+ * while a program writes it.  Called with the account locked.
+ */
+int
+cl_local_content(
+	struct cl_run_view *run,
+	const char *object,
+	struct cl_local_content *content)
+{
+	struct local_set set;
+	const struct local_item *item;
+	int error;
+
+	if (run == NULL || object == NULL || content == NULL)
+		return EINVAL;
+	memset(content, 0, sizeof(*content));
+	memset(&set, 0, sizeof(set));
+	error = local_add(run, object, "", &set);
+	if (error != 0) {
+		local_set_free(&set);
+		return error;
+	}
+
+	/* The one item found, its strings copied out. */
+	item = &set.items[0];
+	if (item->source != NULL)
+		(void)snprintf(content->source, sizeof(content->source), "%s", item->source);
+	if (item->sha256 != NULL)
+		(void)snprintf(content->sha256, sizeof(content->sha256), "%s", item->sha256);
+	(void)snprintf(content->folder, sizeof(content->folder), "%s", item->folder);
+	(void)snprintf(content->name, sizeof(content->name), "%s", item->name);
+	content->modified = item->modified;
+	content->directory = item->directory;
+	local_set_free(&set);
+
+	/* Succeeded: found. */
+	return 0;
+}
+
+/* The move itself (cl_local_move). */
+static int
+local_move(
 	struct cl_run_view *run,
 	const char *key,
 	char *path,
@@ -209,9 +279,6 @@ cl_local_move(
 	int same;
 	int error;
 
-	if (run == NULL || key == NULL || path == NULL || count == NULL)
-		return EINVAL;
-	*count = 0U;
 	error = local_key(key, &section, &number);
 	if (error != 0)
 		return error;

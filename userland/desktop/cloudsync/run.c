@@ -23,6 +23,12 @@
  * more wakes the daemon's thread to try again.  run_lock guards the list of
  * runs and nothing else; it is innermost, and nothing is called while it is
  * held.  A run's rescue_lock is outside the account's and the store's locks.
+ *
+ * While an account is being taken away it stays mounted, but held: no writing
+ * request is taken, the senders and the keeper do nothing, the fetches are
+ * closed and no file is moved into the home on the control's behalf.  The
+ * account's thread stops and resumes it; a run's gate keeps the serving
+ * threads from a request while that is changed.
  */
 
 #include "userland/desktop/cloudsync/run.h"
@@ -193,6 +199,19 @@ struct cl_run {
 	int64_t woke;
 	int wake_pending;
 
+	/* A request is answered, or a sender works, only while nothing is being stopped. */
+	pthread_mutex_t gate_lock;
+	pthread_cond_t gate_idle;		/* a request or a sender's work ended, or the gate opened */
+	unsigned serving_now;			/* requests being answered; guarded by gate_lock */
+	unsigned sending_now;			/* senders in a job or a step; guarded by gate_lock */
+	int gate_closed;			/* guarded by gate_lock: no request is taken */
+	int quiet;				/* guarded by gate_lock: the senders and the keeper do nothing */
+
+	/* The account being taken away. */
+	int leaving;				/* guarded by run_lock: the writing is stopped */
+	int unfetched;				/* guarded by run_lock: the fetches are closed */
+	unsigned moving;			/* guarded by run_lock: files being moved into the home */
+
 	/* The control's: calls of cl_run_each under way, and work for the sender. */
 	unsigned users;				/* guarded by run_lock */
 	struct run_work jobs[CL_RUN_JOBS];	/* guarded by run_lock */
@@ -211,6 +230,20 @@ static pthread_mutex_t words_lock = PTHREAD_MUTEX_INITIALIZER;	/* the catalogs a
 static char boot_value[RUN_BOOT_BYTES + 1U];	/* guarded by place_lock; "" until read */
 
 static struct cl_run *run_find(struct ol_worker *worker);
+static int run_new(struct ol_worker *worker, struct cl_run **run);
+static void run_free(struct cl_run *run);
+static int run_open_account(struct cl_run *run);
+static int run_open_store(struct cl_run *run);
+static int run_open_unmounted(struct ol_worker *worker, struct cl_run **run);
+static void run_close_unmounted(struct cl_run *run);
+static const char *run_service_name(const struct cl_run *run);
+static void run_gate_close(struct cl_run *run);
+static void run_gate_open(struct cl_run *run);
+static void run_gate_enter(struct cl_run *run);
+static void run_gate_leave(struct cl_run *run);
+static int run_quiet(struct cl_run *run);
+static int run_send_enter(struct cl_run *run);
+static int run_send_leave(struct cl_run *run);
 static void run_view(struct cl_run *run, struct cl_run_view *view);
 static void run_jobs(struct cl_run *run, struct cl_line *line);
 static void run_drop_jobs(struct cl_run *run);
@@ -226,7 +259,6 @@ static int run_start_threads(struct cl_run *run);
 static void run_disassemble(struct cl_run *run);
 static int run_root_known(struct ol_db *db, int *known);
 static int run_root_ask(struct cl_run *run, struct ol_outcome *outcome);
-static int run_commit_text(struct ol_db *db, const char *key, const char *text);
 static int run_place(struct cl_run *run);
 static int run_place_locked(struct cl_run *run);
 static void run_place_reason(struct cl_run *run, int error);
@@ -265,8 +297,6 @@ static int run_send_wake(struct cl_run *run);
 static void *run_serve(void *argument);
 static void run_pause(const struct cl_run *run, int milliseconds);
 static void run_space(struct cl_run *run);
-static int run_forget_table(struct ol_db *db);
-static int run_forget_files(const char *directory, const char *name);
 static int run_forget_mount(struct ol_db *db, char path[PATH_MAX]);
 static unsigned run_ops_how(void *context, const struct ol_change *change);
 static void run_ops_send(void *context, struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
@@ -434,50 +464,6 @@ cl_run_end(
 }
 
 /*
- * Says whether the account's directory may be removed: 0 only when nothing of
- * the user's is only here and no program uses the mount, else EBUSY.
- */
-int
-cl_run_forget(
-	struct ol_worker *worker)
-{
-	struct ol_db *db;
-	const char *directory;
-	char path[PATH_MAX];
-	int error;
-
-	db = ol_worker_db(worker);
-	directory = ol_worker_directory(worker);
-	if (db == NULL || directory == NULL)
-		return EBUSY;
-
-	/* A change not sent yet, or a write not finished. */
-	error = run_forget_table(db);
-	if (error != 0)
-		return error;
-
-	/* Bytes a program wrote, or bytes to send. */
-	error = run_forget_files(directory, "edit");
-	if (error != 0)
-		return error;
-	error = run_forget_files(directory, "payload");
-	if (error != 0)
-		return error;
-
-	/* A mount some program still uses. */
-	error = run_forget_mount(db, path);
-	if (error != 0)
-		return error;
-
-	/* The empty directory of the mount goes with the account. */
-	if (path[0] != '\0')
-		(void)rmdir(path);
-
-	/* Succeeded: nothing would be lost. */
-	return 0;
-}
-
-/*
  * Calls each for every mounted account, holding each one against its end.
  */
 int
@@ -634,7 +620,7 @@ cl_run_local_names(
 	written = snprintf(folder, folder_room, "%s/Documents/%s", home, name);
 	if (written < 0 || (size_t)written >= folder_room)
 		return ENAMETOOLONG;
-	error = run_commit_text(ol_worker_db(run->worker), RUN_MOVED_KEY, folder);
+	error = cl_run_commit_text(ol_worker_db(run->worker), RUN_MOVED_KEY, folder);
 	if (error != 0)
 		return error;
 
@@ -735,6 +721,305 @@ cl_run_mounts(
 	return 0;
 }
 
+/*
+ * Stops the account's writing before it is taken away: no new write starts,
+ * no request is half done, and no file is being moved into the home.  view
+ * gets the mounted account, or is left zeroed when the account is not mounted
+ * (there is nothing to stop then).  EBUSY while files are being moved.
+ */
+int
+cl_run_hold_begin(
+	struct ol_worker *worker,
+	struct cl_run_view *view)
+{
+	struct cl_run *run;
+	int moving;
+
+	memset(view, 0, sizeof(*view));
+	run = run_find(worker);
+	if (run == NULL || run->assembled == 0)
+		return 0;
+
+	/* A move under way ends first; none starts after this. */
+	moving = 0;
+	(void)pthread_mutex_lock(&run_lock);
+	if (run->moving > 0U)
+		moving = 1;
+	else
+		run->leaving = 1;
+	(void)pthread_mutex_unlock(&run_lock);
+	if (moving != 0)
+		return EBUSY;
+
+	/* No request is under way when the writing stops. */
+	run_gate_close(run);
+	cl_mount_hold(run->mount, 1);
+
+	/* A command of the control's that looked before the stop ends first. */
+	cl_account_lock(run->account);
+	cl_account_unlock(run->account);
+	run_gate_open(run);
+	run_view(run, view);
+
+	/* Succeeded: nothing writes any more. */
+	return 0;
+}
+
+/*
+ * After cl_run_hold_begin: stops the senders, the keeper and the fetches, so
+ * that nothing reaches the service or the mount's files any more.  What is on
+ * this computer is still read.
+ */
+void
+cl_run_hold_quiet(
+	struct ol_worker *worker)
+{
+	struct cl_run *run;
+	int at;
+
+	run = run_find(worker);
+	if (run == NULL || run->assembled == 0)
+		return;
+
+	/* The senders end what they do and take nothing more. */
+	(void)pthread_mutex_lock(&run->gate_lock);
+	run->quiet = 1;
+	(void)pthread_mutex_unlock(&run->gate_lock);
+	for (at = 0; at < RUN_SENDERS; at++)
+		ol_cancel_set(run->senders[at].line.cancel);
+	cl_account_wake_senders(run->account);
+	(void)pthread_mutex_lock(&run->gate_lock);
+	while (run->sending_now > 0U)
+		(void)pthread_cond_wait(&run->gate_idle, &run->gate_lock);
+	(void)pthread_mutex_unlock(&run->gate_lock);
+
+	/* A rescue of the keeper's under way ends; none starts while quiet. */
+	(void)pthread_mutex_lock(&run->rescue_lock);
+	(void)pthread_mutex_unlock(&run->rescue_lock);
+	if (run->unfetched != 0)
+		return;
+
+	/* The control's calls end, and later ones get no fetches. */
+	(void)pthread_mutex_lock(&run_lock);
+	run->unfetched = 1;
+	while (run->users > 0U)
+		(void)pthread_cond_wait(&run_idle, &run_lock);
+	(void)pthread_mutex_unlock(&run_lock);
+
+	/* The fetches close while no request is answered. */
+	run_gate_close(run);
+	cl_fetch_close(run->fetch);
+	run->fetch = NULL;
+	run_gate_open(run);
+}
+
+/*
+ * Lets a held account go on as before.  Nothing happens to one that is not
+ * held.
+ */
+void
+cl_run_hold_end(
+	struct ol_worker *worker)
+{
+	struct cl_fetch_options options;
+	struct cl_run *run;
+	int at;
+	int error;
+
+	run = run_find(worker);
+	if (run == NULL || run->assembled == 0 || run->leaving == 0)
+		return;
+
+	/* The fetches and the writing come back while no request is answered. */
+	error = 0;
+	run_gate_close(run);
+	if (run->unfetched != 0) {
+		for (at = 0; at < RUN_FETCH_LINES; at++)
+			ol_cancel_reset(run->fetch_lines[at].cancel);
+		memset(&options, 0, sizeof(options));
+		options.mount = run->mount;
+		memcpy(options.lines, run->fetch_lines, sizeof(options.lines));
+		error = cl_fetch_open(&options, &run->fetch);
+		if (error == 0)
+			cl_mount_serving(run->mount, run->session, run->fetch);
+	}
+	cl_mount_hold(run->mount, 0);
+	(void)pthread_mutex_lock(&run_lock);
+	run->unfetched = 0;
+	run->leaving = 0;
+	(void)pthread_mutex_unlock(&run_lock);
+	run_gate_open(run);
+
+	/* The senders go on. */
+	for (at = 0; at < RUN_SENDERS; at++)
+		ol_cancel_reset(run->senders[at].line.cancel);
+	(void)pthread_mutex_lock(&run->gate_lock);
+	run->quiet = 0;
+	(void)pthread_mutex_unlock(&run->gate_lock);
+	cl_account_wake_senders(run->account);
+	if (error == 0)
+		return;
+
+	/* Without the fetches the account is put together again. */
+	portable_atomic_store(&run->gone, 1, PORTABLE_RELEASE);
+	(void)pthread_mutex_lock(&run_lock);
+	run->ready = 0;
+	(void)pthread_mutex_unlock(&run_lock);
+	ol_worker_wake(run->worker, NULL);
+}
+
+/*
+ * Before files are moved into the home for the control: EBUSY while the
+ * account is being taken away.  Each success is ended by cl_run_move_end.
+ */
+int
+cl_run_move_begin(
+	struct cl_run_view *view)
+{
+	struct cl_run *run;
+	int leaving;
+
+	run = view->run;
+	(void)pthread_mutex_lock(&run_lock);
+	leaving = run->leaving;
+	if (leaving == 0)
+		run->moving++;
+	(void)pthread_mutex_unlock(&run_lock);
+	if (leaving != 0)
+		return EBUSY;
+
+	/* Succeeded: the account stays until the move ends. */
+	return 0;
+}
+
+/* Ends a move cl_run_move_begin allowed. */
+void
+cl_run_move_end(
+	struct cl_run_view *view)
+{
+	struct cl_run *run;
+
+	run = view->run;
+	(void)pthread_mutex_lock(&run_lock);
+	run->moving--;
+	(void)pthread_mutex_unlock(&run_lock);
+}
+
+/*
+ * The account for counting, keeping and forgetting what is only on this
+ * computer: the mounted one, else its table and store opened for this call
+ * alone, with no network and no mount (EBUSY while a program still uses a
+ * mount left behind).  Ended by cl_run_leave_close.  On the account's thread.
+ */
+int
+cl_run_leave_open(
+	struct ol_worker *worker,
+	struct cl_run_view *view,
+	int *mounted)
+{
+	struct cl_run *run;
+	int error;
+
+	memset(view, 0, sizeof(*view));
+	*mounted = 0;
+	run = run_find(worker);
+	if (run != NULL && run->assembled != 0) {
+		run_view(run, view);
+		*mounted = 1;
+		return 0;
+	}
+	error = run_open_unmounted(worker, &run);
+	if (error != 0)
+		return error;
+	run_view(run, view);
+
+	/* Succeeded: opened for this call. */
+	return 0;
+}
+
+/* Closes what cl_run_leave_open opened. */
+void
+cl_run_leave_close(
+	struct cl_run_view *view,
+	int mounted)
+{
+	if (mounted == 0 && view->run != NULL)
+		run_close_unmounted(view->run);
+}
+
+/* Removes the empty directory a mount was at, once no program uses it. */
+void
+cl_run_leave_remove_place(
+	struct ol_worker *worker)
+{
+	char path[PATH_MAX];
+	int error;
+
+	error = run_forget_mount(ol_worker_db(worker), path);
+	if (error == 0 && path[0] != '\0')
+		(void)rmdir(path);
+}
+
+/* "<service> Not Synced <date>", the folder kept files go into, in the screen's language. */
+void
+cl_run_kept_name(
+	struct cl_run_view *view,
+	const char *date,
+	char *name,
+	size_t room)
+{
+	const char *service;
+
+	service = run_service_name(view->run);
+	(void)pthread_mutex_lock(&words_lock);
+	(void)kl_tr_open("cloudsync", run_language_locked());
+	(void)kl_tr_format(name, room, kl_tr("{1} Not Synced {2}"), service, date, (const char *)NULL);
+	kl_tr_close();
+	(void)pthread_mutex_unlock(&words_lock);
+}
+
+/* The name of a file whose own name was lost, in the screen's language. */
+void
+cl_run_unnamed_name(
+	uint64_t number,
+	char *name,
+	size_t room)
+{
+	char digits[24];
+
+	(void)snprintf(digits, sizeof(digits), "%llu", (unsigned long long)number);
+	(void)pthread_mutex_lock(&words_lock);
+	(void)kl_tr_open("cloudsync", run_language_locked());
+	(void)kl_tr_format(name, room, kl_tr("Unnamed File {1}"), digits, (const char *)NULL);
+	kl_tr_close();
+	(void)pthread_mutex_unlock(&words_lock);
+}
+
+/* Commits one text value into a table. */
+int
+cl_run_commit_text(
+	struct ol_db *db,
+	const char *key,
+	const char *text)
+{
+	struct ol_batch *batch;
+	int error;
+
+	batch = NULL;
+	error = ol_batch_new(&batch);
+	if (error != 0)
+		return error;
+	error = ol_batch_put(batch, key, text, strlen(text));
+	if (error == 0)
+		error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is on the disk. */
+	return 0;
+}
+
 /* Returns the run of a worker, or NULL; only its own thread uses it for long. */
 static struct cl_run *
 run_find(
@@ -776,20 +1061,18 @@ run_published(
 	return account;
 }
 
-/* Makes a run with its service and lines, and puts it into the list. */
+/* A run of the worker's account with its locks, not in the list. */
 static int
-run_open(
+run_new(
 	struct ol_worker *worker,
 	struct cl_run **run)
 {
 	const struct ol_account *account;
 	struct cl_run *made;
-	int at;
 	int error;
 
-	/* A session is what every call of the service goes through. */
 	account = ol_worker_account(worker);
-	if (account == NULL || ol_worker_session(worker) == NULL)
+	if (account == NULL)
 		return EPROTONOSUPPORT;
 	made = calloc(1U, sizeof(*made));
 	if (made == NULL)
@@ -802,6 +1085,8 @@ run_open(
 	made->stop_pipe[1] = -1;
 	made->retry_pipe[0] = -1;
 	made->retry_pipe[1] = -1;
+
+	/* The locks, each undone when a later one fails. */
 	error = pthread_mutex_init(&made->rescue_lock, NULL);
 	if (error != 0) {
 		free(made);
@@ -813,6 +1098,59 @@ run_open(
 		free(made);
 		return error;
 	}
+	error = pthread_mutex_init(&made->gate_lock, NULL);
+	if (error != 0) {
+		(void)pthread_mutex_destroy(&made->wake_lock);
+		(void)pthread_mutex_destroy(&made->rescue_lock);
+		free(made);
+		return error;
+	}
+	error = pthread_cond_init(&made->gate_idle, NULL);
+	if (error != 0) {
+		(void)pthread_mutex_destroy(&made->gate_lock);
+		(void)pthread_mutex_destroy(&made->wake_lock);
+		(void)pthread_mutex_destroy(&made->rescue_lock);
+		free(made);
+		return error;
+	}
+	*run = made;
+
+	/* Succeeded: empty. */
+	return 0;
+}
+
+/* Frees a run whose account is closed: its service and its locks. */
+static void
+run_free(
+	struct cl_run *run)
+{
+	if (run->onedrive != NULL)
+		cl_onedrive_close(run->onedrive);
+	if (run->gdrive != NULL)
+		cl_gdrive_close(run->gdrive);
+	(void)pthread_cond_destroy(&run->gate_idle);
+	(void)pthread_mutex_destroy(&run->gate_lock);
+	(void)pthread_mutex_destroy(&run->wake_lock);
+	(void)pthread_mutex_destroy(&run->rescue_lock);
+	free(run);
+}
+
+/* Makes a run with its service and lines, and puts it into the list. */
+static int
+run_open(
+	struct ol_worker *worker,
+	struct cl_run **run)
+{
+	struct cl_run *made;
+	int at;
+	int error;
+
+	/* A session is what every call of the service goes through. */
+	if (ol_worker_session(worker) == NULL)
+		return EPROTONOSUPPORT;
+	error = run_new(worker, &made);
+	if (error != 0)
+		return error;
 
 	/* The service and the lines; the daemon's thread keeps its own connection. */
 	error = run_open_service(made);
@@ -948,13 +1286,7 @@ run_close(
 		run_close_line(&run->fetch_lines[at]);
 	for (at = 0; at < RUN_SENDERS; at++)
 		run_close_line(&run->senders[at].line);
-	if (run->onedrive != NULL)
-		cl_onedrive_close(run->onedrive);
-	if (run->gdrive != NULL)
-		cl_gdrive_close(run->gdrive);
-	(void)pthread_mutex_destroy(&run->wake_lock);
-	(void)pthread_mutex_destroy(&run->rescue_lock);
-	free(run);
+	run_free(run);
 }
 
 /* Mounts the account, or leaves nothing of it. */
@@ -981,29 +1313,12 @@ static int
 run_assemble_parts(
 	struct cl_run *run)
 {
-	struct cl_account_options account_options;
-	struct cl_store_options store_options;
 	struct userfs_options session_options;
 	struct cl_fetch_options fetch_options;
-	struct ol_db *db;
-	const char *directory;
 	int error;
 
-	db = ol_worker_db(run->worker);
-	directory = ol_worker_directory(run->worker);
-
-	/* The account and the mount's state; the mount sets the account's hooks. */
-	memset(&account_options, 0, sizeof(account_options));
-	account_options.db = db;
-	account_options.directory = directory;
-	account_options.remote = run->remote;
-	account_options.remote_ctx = run->remote_ctx;
-	account_options.words.text = run_word;
-	account_options.words.is_conflict = run_is_conflict_word;
-	error = cl_account_open(&account_options, &run->account);
-	if (error != 0)
-		return error;
-	error = cl_mount_new(run->account, &run->mount);
+	/* The account and the mount's state. */
+	error = run_open_account(run);
 	if (error != 0)
 		return error;
 
@@ -1030,23 +1345,7 @@ run_assemble_parts(
 		return error;
 
 	/* The store, and what a daemon before left in it. */
-	error = run_rescue_folder(run, run->rescue, sizeof(run->rescue));
-	if (error != 0)
-		return error;
-	(void)pthread_mutex_lock(&place_lock);
-	(void)snprintf(run->boot, sizeof(run->boot), "%s", run_boot_locked());
-	(void)pthread_mutex_unlock(&place_lock);
-	memset(&store_options, 0, sizeof(store_options));
-	store_options.db = db;
-	store_options.directory = directory;
-	store_options.rescue = run->rescue;
-	store_options.boot = run->boot;
-	store_options.damaged = run->damaged;
-	cl_mount_store_options(run->account, &store_options);
-	error = cl_store_open(&store_options, &run->store);
-	if (error != 0)
-		return error;
-	error = cl_store_recover(run->store, cl_mount_restored, run->mount);
+	error = run_open_store(run);
 	if (error != 0)
 		return error;
 	run_damage_done(run);
@@ -1215,7 +1514,242 @@ run_disassemble(
 	for (at = 0; at < RUN_SENDERS; at++)
 		ol_cancel_reset(run->senders[at].line.cancel);
 	portable_atomic_store(&run->stopping, 0, PORTABLE_RELEASE);
+	run->quiet = 0;
+	(void)pthread_mutex_lock(&run_lock);
+	run->leaving = 0;
+	run->unfetched = 0;
+	(void)pthread_mutex_unlock(&run_lock);
 	run->assembled = 0;
+}
+
+/* The account and the mount's state; the mount sets the account's hooks. */
+static int
+run_open_account(
+	struct cl_run *run)
+{
+	struct cl_account_options options;
+	int error;
+
+	memset(&options, 0, sizeof(options));
+	options.db = ol_worker_db(run->worker);
+	options.directory = ol_worker_directory(run->worker);
+	options.remote = run->remote;
+	options.remote_ctx = run->remote_ctx;
+	options.words.text = run_word;
+	options.words.is_conflict = run_is_conflict_word;
+	error = cl_account_open(&options, &run->account);
+	if (error != 0)
+		return error;
+	error = cl_mount_new(run->account, &run->mount);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: opened. */
+	return 0;
+}
+
+/* The store, and what a daemon before left in it. */
+static int
+run_open_store(
+	struct cl_run *run)
+{
+	struct cl_store_options options;
+	int error;
+
+	error = run_rescue_folder(run, run->rescue, sizeof(run->rescue));
+	if (error != 0)
+		return error;
+	(void)pthread_mutex_lock(&place_lock);
+	(void)snprintf(run->boot, sizeof(run->boot), "%s", run_boot_locked());
+	(void)pthread_mutex_unlock(&place_lock);
+	memset(&options, 0, sizeof(options));
+	options.db = ol_worker_db(run->worker);
+	options.directory = ol_worker_directory(run->worker);
+	options.rescue = run->rescue;
+	options.boot = run->boot;
+	options.damaged = run->damaged;
+	cl_mount_store_options(run->account, &options);
+	error = cl_store_open(&options, &run->store);
+	if (error != 0)
+		return error;
+	error = cl_store_recover(run->store, cl_mount_restored, run->mount);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every file of it is known. */
+	return 0;
+}
+
+/*
+ * The account's table and store without a mount, the writing stopped: for an
+ * account that is not mounted.  EBUSY while a program still uses its mount.
+ */
+static int
+run_open_unmounted(
+	struct ol_worker *worker,
+	struct cl_run **run)
+{
+	struct cl_run *made;
+	struct ol_db *db;
+	struct ol_queue *queue;
+	const char *directory;
+	char path[PATH_MAX];
+	int error;
+
+	db = ol_worker_db(worker);
+	directory = ol_worker_directory(worker);
+	queue = ol_worker_queue(worker);
+	if (db == NULL || directory == NULL || queue == NULL)
+		return EIO;
+	error = run_forget_mount(db, path);
+	if (error != 0)
+		return error;
+	error = run_new(worker, &made);
+	if (error != 0)
+		return error;
+
+	/* The parts up to the store; nothing of them reaches the service. */
+	error = run_open_service(made);
+	if (error == 0)
+		error = run_damaged(made);
+	if (error == 0)
+		error = run_open_account(made);
+	if (error == 0) {
+		cl_mount_hold(made->mount, 1);
+		error = run_open_store(made);
+	}
+	if (error == 0)
+		error = cl_account_attach(made->account, queue, made->store);
+	if (error != 0) {
+		run_close_unmounted(made);
+		return error;
+	}
+	*run = made;
+
+	/* Succeeded: opened. */
+	return 0;
+}
+
+/* Closes what run_open_unmounted opened. */
+static void
+run_close_unmounted(
+	struct cl_run *run)
+{
+	if (run->mount != NULL)
+		cl_mount_free(run->mount);
+	if (run->account != NULL)
+		cl_account_close(run->account);
+	if (run->store != NULL)
+		cl_store_close(run->store);
+	run_free(run);
+}
+
+/* The service's name as the user knows it. */
+static const char *
+run_service_name(
+	const struct cl_run *run)
+{
+	const char *service;
+
+	service = "OneDrive";
+	if (run->service == KL_ONLINE_SERVICE_GOOGLE)
+		service = "Google Drive";
+
+	return service;
+}
+
+/* Keeps the serving threads from a new request, and waits for those under way. */
+static void
+run_gate_close(
+	struct cl_run *run)
+{
+	(void)pthread_mutex_lock(&run->gate_lock);
+	run->gate_closed = 1;
+	while (run->serving_now > 0U)
+		(void)pthread_cond_wait(&run->gate_idle, &run->gate_lock);
+	(void)pthread_mutex_unlock(&run->gate_lock);
+}
+
+/* Lets requests be taken again. */
+static void
+run_gate_open(
+	struct cl_run *run)
+{
+	(void)pthread_mutex_lock(&run->gate_lock);
+	run->gate_closed = 0;
+	(void)pthread_cond_broadcast(&run->gate_idle);
+	(void)pthread_mutex_unlock(&run->gate_lock);
+}
+
+/* A serving thread about to take a request. */
+static void
+run_gate_enter(
+	struct cl_run *run)
+{
+	(void)pthread_mutex_lock(&run->gate_lock);
+	while (run->gate_closed != 0)
+		(void)pthread_cond_wait(&run->gate_idle, &run->gate_lock);
+	run->serving_now++;
+	(void)pthread_mutex_unlock(&run->gate_lock);
+}
+
+/* A serving thread's request is over. */
+static void
+run_gate_leave(
+	struct cl_run *run)
+{
+	(void)pthread_mutex_lock(&run->gate_lock);
+	run->serving_now--;
+	(void)pthread_cond_broadcast(&run->gate_idle);
+	(void)pthread_mutex_unlock(&run->gate_lock);
+}
+
+/* 1 while the account's threads are to do nothing. */
+static int
+run_quiet(
+	struct cl_run *run)
+{
+	int quiet;
+
+	(void)pthread_mutex_lock(&run->gate_lock);
+	quiet = run->quiet;
+	(void)pthread_mutex_unlock(&run->gate_lock);
+
+	return quiet;
+}
+
+/* A sender about to work: 0 while it is to do nothing. */
+static int
+run_send_enter(
+	struct cl_run *run)
+{
+	int allowed;
+
+	allowed = 0;
+	(void)pthread_mutex_lock(&run->gate_lock);
+	if (run->quiet == 0) {
+		run->sending_now++;
+		allowed = 1;
+	}
+	(void)pthread_mutex_unlock(&run->gate_lock);
+
+	return allowed;
+}
+
+/* A sender's work is over; says whether it is to do nothing now. */
+static int
+run_send_leave(
+	struct cl_run *run)
+{
+	int quiet;
+
+	(void)pthread_mutex_lock(&run->gate_lock);
+	run->sending_now--;
+	quiet = run->quiet;
+	(void)pthread_cond_broadcast(&run->gate_idle);
+	(void)pthread_mutex_unlock(&run->gate_lock);
+
+	return quiet;
 }
 
 /* Says whether the table holds the id of the service's top. */
@@ -1263,38 +1797,13 @@ run_root_ask(
 		outcome->kind = OL_BROKEN;
 		return 0;
 	}
-	error = run_commit_text(ol_worker_db(run->worker), "k/root", id);
+	error = cl_run_commit_text(ol_worker_db(run->worker), "k/root", id);
 	if (error != 0) {
 		outcome->kind = OL_FAILED;
 		return error;
 	}
 
 	/* Succeeded: the top is kept. */
-	return 0;
-}
-
-/* Commits one text value. */
-static int
-run_commit_text(
-	struct ol_db *db,
-	const char *key,
-	const char *text)
-{
-	struct ol_batch *batch;
-	int error;
-
-	batch = NULL;
-	error = ol_batch_new(&batch);
-	if (error != 0)
-		return error;
-	error = ol_batch_put(batch, key, text, strlen(text));
-	if (error == 0)
-		error = ol_db_commit(db, batch);
-	ol_batch_free(batch);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the value is on the disk. */
 	return 0;
 }
 
@@ -1501,7 +2010,7 @@ run_place_fresh(
 	}
 	if (number > RUN_PLACES)
 		return EEXIST;
-	error = run_commit_text(ol_worker_db(run->worker), "k/mount", path);
+	error = cl_run_commit_text(ol_worker_db(run->worker), "k/mount", path);
 	if (error != 0)
 		return error;
 
@@ -1898,8 +2407,13 @@ static void
 run_rescue_strays(
 	struct cl_run *run)
 {
+	int quiet;
+
+	/* Not while the account is being taken away: its files stay as counted. */
 	(void)pthread_mutex_lock(&run->rescue_lock);
-	run_rescue_locked(run);
+	quiet = run_quiet(run);
+	if (quiet == 0)
+		run_rescue_locked(run);
 	(void)pthread_mutex_unlock(&run->rescue_lock);
 }
 
@@ -1940,7 +2454,7 @@ run_rescue_locked(
 			return;
 		}
 	}
-	error = run_commit_text(ol_worker_db(run->worker), RUN_RESCUE_KEY, run->rescue);
+	error = cl_run_commit_text(ol_worker_db(run->worker), RUN_RESCUE_KEY, run->rescue);
 	if (error != 0) {
 		free(files);
 		return;
@@ -2045,7 +2559,7 @@ run_damaged(
 		run->damaged = 1U;
 		return 0;
 	}
-	error = run_commit_text(db, RUN_DAMAGED_KEY, "1");
+	error = cl_run_commit_text(db, RUN_DAMAGED_KEY, "1");
 	if (error != 0)
 		return error;
 
@@ -2195,6 +2709,8 @@ run_send(
 	int64_t wait;
 	int stopping;
 	int paused;
+	int allowed;
+	int quiet;
 	int again;
 	int pending;
 	int error;
@@ -2208,21 +2724,40 @@ run_send(
 		if (stopping != 0)
 			break;
 
+		/* Nothing while the account is being taken away. */
+		allowed = run_send_enter(run);
+		if (allowed == 0) {
+			run_pause(run, RUN_SEND_PAUSED_MS);
+			continue;
+		}
+
 		/* The count of wakes is read before the jobs, so that one added now wakes the wait. */
 		generation = cl_account_send_gen(run->account);
 		run_jobs(run, &sender->line);
+		(void)run_send_leave(run);
 		paused = ol_worker_paused(run->worker);
 		if (paused != 0) {
 			run_pause(run, RUN_SEND_PAUSED_MS);
 			continue;
 		}
 
-		/* One run of the queue. */
+		/* The gathering window of new changes passes while a stop need not wait for it. */
+		error = cl_account_wait_sender(run->account, 0ULL, 0LL);
+		if (error == ECANCELED)
+			break;
+		allowed = run_send_enter(run);
+		if (allowed == 0)
+			continue;
+
+		/* One run of the queue; a cancel of the stop is not the end. */
 		next_time = 0;
 		again = 0;
 		error = cl_engine_sender_step(run->account, &sender->line, &next_time, &again);
-		if (error == ECANCELED)
+		quiet = run_send_leave(run);
+		if (error == ECANCELED && quiet == 0)
 			break;
+		if (error == ECANCELED)
+			continue;
 		if (error != 0) {
 			run_pause(run, RUN_SEND_ERROR_MS);
 			continue;
@@ -2270,6 +2805,7 @@ run_keep(
 	int64_t grown_due;
 	int64_t now;
 	int stopping;
+	int quiet;
 	int grown;
 
 	run = argument;
@@ -2288,6 +2824,11 @@ run_keep(
 		stopping = portable_atomic_load(&run->stopping, PORTABLE_ACQUIRE);
 		if (stopping != 0)
 			break;
+
+		/* While the account is being taken away, the progress shown is the copy's. */
+		quiet = run_quiet(run);
+		if (quiet != 0)
+			continue;
 		run_progress(run, &batch);
 
 		/* Old copies no program uses, when the disk is short; written and waiting stay. */
@@ -2561,7 +3102,9 @@ run_serve(
 			continue;
 
 		/* One request; another thread may have taken it. */
+		run_gate_enter(run);
 		error = userfs_session_serve(run->session);
+		run_gate_leave(run);
 		if (error == 0 || error == EAGAIN || error == EINTR)
 			continue;
 		if (error == ENODEV) {
@@ -2633,54 +3176,6 @@ run_space(
 	space.nodes_free = RUN_SPACE_NODES;
 	(void)userfs_space(run->session, &space);
 	run->space_told = 1;
-}
-
-/* Refuses while a change waits to be sent or a write is not finished. */
-static int
-run_forget_table(
-	struct ol_db *db)
-{
-	char key[OL_DB_KEY_MAX + 1U];
-	int error;
-
-	error = ol_db_next(db, "q/", NULL, key, sizeof(key));
-	if (error != ENOENT)
-		return EBUSY;
-	error = ol_db_next(db, "k/w/", NULL, key, sizeof(key));
-	if (error != ENOENT)
-		return EBUSY;
-
-	/* Succeeded: nothing waits. */
-	return 0;
-}
-
-/* Refuses while the directory <account>/name holds anything, or cannot be read. */
-static int
-run_forget_files(
-	const char *directory,
-	const char *name)
-{
-	char path[PATH_MAX];
-	struct stat status;
-	int written;
-	int result;
-	int empty;
-	int error;
-
-	written = snprintf(path, sizeof(path), "%s/%s", directory, name);
-	if (written < 0 || (size_t)written >= sizeof(path))
-		return EBUSY;
-	result = lstat(path, &status);
-	if (result != 0 && errno == ENOENT)
-		return 0;
-	if (result != 0)
-		return EBUSY;
-	error = run_directory_empty(path, &empty);
-	if (error != 0 || empty == 0)
-		return EBUSY;
-
-	/* Succeeded: it is empty. */
-	return 0;
 }
 
 /*
@@ -2901,7 +3396,11 @@ run_view(
 {
 	view->account = run->account;
 	view->mount = run->mount;
+	(void)pthread_mutex_lock(&run_lock);
 	view->fetch = run->fetch;
+	if (run->unfetched != 0)
+		view->fetch = NULL;
+	(void)pthread_mutex_unlock(&run_lock);
 	view->store = run->store;
 	view->queue = ol_worker_queue(run->worker);
 	view->id = run->id;

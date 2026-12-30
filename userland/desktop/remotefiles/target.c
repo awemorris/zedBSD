@@ -189,6 +189,7 @@ rf_place_target(
 	target->domain = place->domain;
 	target->place = place->place;
 	target->folder = place->folder;
+	target->guest = 0;
 
 	/* The key file is not part of a URL. */
 	target->key_file = key_file;

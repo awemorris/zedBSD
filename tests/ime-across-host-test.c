@@ -330,6 +330,15 @@ static const struct written_case honorific_cases[] = {
 };
 
 /*
+ * The cases of a phrase of the dictionary, a particle between two words: it
+ * holds against the same words the table writes much more cheaply (2816 here).
+ */
+static const struct written_case phrase_cases[] = {
+	{ "Q1 a phrase alone", "isuwokiru", "椅子を着る", NULL, NULL },
+	{ "Q2 a phrase conjugated", "isuwokita", "椅子を着た", NULL, NULL }
+};
+
+/*
  * The cases of a word listed for the forms of する alone (てんきs /転記;サ変/):
  * it is written before those forms and nowhere else, and only under a
  * headword that ends with s.
@@ -512,6 +521,7 @@ main(
 
 	/* The honorific words, and readings as long as the engine takes them. */
 	case_written(honorific_cases, sizeof(honorific_cases) / sizeof(honorific_cases[0]), "honorific");
+	case_written(phrase_cases, sizeof(phrase_cases) / sizeof(phrase_cases[0]), "phrase");
 	case_written(suru_cases, sizeof(suru_cases) / sizeof(suru_cases[0]), "suru");
 	case_honorific_long("", "a", JA_UNITS_MAX - 1U, "o");
 	case_honorific_long("o", "a", JA_HEADWORD_MAX, "kudasai");

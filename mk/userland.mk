@@ -206,6 +206,7 @@ $(BUILD)/packages/notes/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/l
 $(BUILD)/packages/photos/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/mediastorage/.stamp $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/music/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libgif/.stamp
 $(BUILD)/packages/videoplayer/.stamp: $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp
+$(BUILD)/packages/recorder/.stamp: $(BUILD)/packages/libmedia/.stamp
 $(BUILD)/packages/libstrato/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libwebp/.stamp
 $(BUILD)/packages/libplayfield/.stamp: $(BUILD)/packages/libstrato/.stamp
 $(BUILD)/packages/playfield/.stamp:    $(BUILD)/packages/libplayfield/.stamp $(BUILD)/packages/libstrato/.stamp

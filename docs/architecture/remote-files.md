@@ -544,7 +544,52 @@ environment carries a password.
   child waits for the lock itself.
 - At most 4 tests run at once.  A test's child belongs to no registration.
 - A removed registration whose child runs is disconnected first, then forgotten.
+- One disconnection waits at a time (a second is refused with `EALREADY`), but a
+  "now" takes the place of an "ask", which is answered `canceled`.  A child told
+  to disconnect now that has not ended after 10 seconds is killed.
 - A result that a child did not send is made up for it: success when it was told
-  to disconnect now and ended with 0, else `lost`.
+  to disconnect now and ended with 0, else `lost`.  Every request gets one (a
+  disconnection of a test only cancels it; the test's result answers that).
+- A forgetting that cannot start or does not finish is told as a result with its
+  own token.  At its next start the parent clears the folders of ids that the
+  list no longer has, unless the list cannot be read, a child still holds the
+  folder, or `<id>/edit/` holds anything (changes not sent): that one is kept and
+  told of.
 
 `tests/remote-daemon-host-test.sh` checks both with children of its own.
+
+## The child
+
+A child (`child.c`) is `remotefilesd` started by the parent with its socket as
+descriptor 3; START says what it is for.
+
+- **Serving** one registration: it makes
+  `~/.local/share/keiland/remote/<id>/` (the id must be 16 hexadecimal digits),
+  takes `pid.lock` there, waiting up to 70 seconds for a child before it to let
+  go, writes its pid into it, removes what is left in `lists/`, connects
+  (`rf_server_open`) and, at the first connection, mounts on `~/Servers/<name>`,
+  taking over what an earlier child left.  A mount that cannot be made leaves the
+  phase failed (`occupied`, `many` or `mount`) until a retry.  STATE is sent only
+  when something changed; the space is asked after the mount and every 60
+  seconds.
+- **A question** is first answered from the account's secret store (a password
+  or a passphrase, once for each try).  Else QUESTION goes to the parent: with
+  `answered` false when nobody answers (the try ends and the phase is
+  `question`), else the child waits up to 5 minutes and sends QUESTION_GONE when
+  nothing came.  The kinds are `password`, `passphrase`, `new-key` and
+  `certificate`.  A secret the user let be kept is saved once the connection
+  stands, and every copy is wiped then, at a failure and at the end.
+- **Ending** (DISCONNECT, SIGTERM, the mount unmounted, or the parent gone for
+  60 seconds): a waiting question is given up, the mount is closed, the server
+  closed and the empty directory removed; a watchdog ends the process after 8
+  seconds (status 76).  DISCONNECT "ask" answers with the number of open files
+  when there are any, and stays.
+- **A test** signs in, looks at the top and tells the word of what happened
+  (`""` for success, `canceled` when nobody answered or it was given up); it
+  keeps no secret.
+- **Forgetting** removes `<id>/` following no link and leaving anything on
+  another file system, and erases the saved password; without a user in the
+  registration the label of the local account is erased.
+
+`tests/remote-child-host-test.sh` checks it over the wire and with the parent's
+children.

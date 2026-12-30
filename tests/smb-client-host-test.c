@@ -7,10 +7,11 @@
 
 /*
  * The host test of the SMB client's connection: NEGOTIATE to a ready
- * session and ECHO, against tests/smb-server-fake.py over a socket of
- * 127.0.0.1, with every dialect, way to sign, cipher and way to log in, and
- * with a server that misbehaves.  Every way the connection ends must leave
- * no password hash, key or random byte of the login in the client.
+ * session, ECHO, trees, the check of the negotiation and LOGOFF, against
+ * tests/smb-server-fake.py over a socket of 127.0.0.1, with every dialect,
+ * way to sign, cipher and way to log in, and with a server that misbehaves.
+ * Every way the connection ends must leave no password hash, key or random
+ * byte of the login in the client.
  *
  *   smb-client-host-test SERVER.py DIRECTORY
  *
@@ -45,6 +46,9 @@
 
 /* How long one request, and the end of the server, may take. */
 #define WAIT_SECONDS		10
+
+/* The status of a share that is not there (MS-ERREF). */
+#define STATUS_BAD_NETWORK_NAME	0xc00000ccU
 
 /* Any reply, for link_run; a ready session has id 0. */
 #define ANY_ID			0xffffffffU
@@ -144,6 +148,19 @@ static void test_refusals(void);
 static void test_bad_server(void);
 static void test_flow(void);
 static void test_replay(void);
+static int tree_ask(struct link *link, const char *share, struct smb_client_reply *reply);
+static int tree_end_ask(struct link *link, uint32_t tree, struct smb_client_reply *reply);
+static unsigned log_count(const struct server *server, const char *word);
+static void test_tree_life(const char *name, const char *const *server_options, const struct smb_client_options *options);
+static void test_trees(void);
+static void test_tree_limits(void);
+static void test_tree_encryption(void);
+static void expect_validate(const char *name, const char *const *server_options, const struct smb_client_options *options,
+    unsigned checked);
+static void expect_tree_end(const char *name, const char *const *server_options, const struct smb_client_options *options,
+    int error, enum smb_failure_reason reason, uint32_t status);
+static void test_validate(void);
+static void test_bad_trees(void);
 static int random_fixed(void *context_bytes, uint8_t *bytes, size_t size);
 static int random_fails(void *context_bytes, uint8_t *bytes, size_t size);
 static void replay_record(struct record *records, size_t count);
@@ -192,6 +209,11 @@ main(
 	test_bad_server();
 	test_flow();
 	test_replay();
+	test_trees();
+	test_tree_limits();
+	test_tree_encryption();
+	test_validate();
+	test_bad_trees();
 
 	/* Tells how it went. */
 	printf("smb-client: %lu checks, %lu failures, %u servers\n", checks, failures, servers);
@@ -1370,6 +1392,615 @@ test_refusals(void)
 	    SMB_STATUS_NOT_SUPPORTED);
 	expect_end("negotiate ends", negotiate_ended, &options, ENOTCONN, SMB_FAILURE_ENDED, 0xc0000008U);
 	expect_end("negotiate refused", negotiate_odd, &options, EPROTO, SMB_FAILURE_PROTOCOL, SMB_STATUS_ACCESS_DENIED);
+}
+
+/* Asks for a tree and waits for its answer.  Returns 0 or the errno. */
+static int
+tree_ask(
+	struct link *link,
+	const char *share,
+	struct smb_client_reply *reply)
+{
+	uint32_t id;
+	int error;
+
+	/* Queues it. */
+	error = smb_client_tree(link->client, share, &id);
+	if (error != 0)
+		return error;
+
+	/* Its answer. */
+	error = link_run(link, id, reply);
+	if (error == 0)
+		check(reply->type == SMB_REPLY_TREE, "a TREE reply");
+
+	/* Succeeded. */
+	return error;
+}
+
+/* Leaves a tree and waits for the answer.  Returns 0 or the errno. */
+static int
+tree_end_ask(
+	struct link *link,
+	uint32_t tree,
+	struct smb_client_reply *reply)
+{
+	uint32_t id;
+	int error;
+
+	/* Queues it. */
+	error = smb_client_tree_end(link->client, tree, &id);
+	if (error != 0)
+		return error;
+
+	/* Its answer. */
+	error = link_run(link, id, reply);
+	if (error == 0)
+		check(reply->type == SMB_REPLY_TREE_END, "a TREE_END reply");
+
+	/* Succeeded. */
+	return error;
+}
+
+/* How many lines of the log start with the word. */
+static unsigned
+log_count(
+	const struct server *server,
+	const char *word)
+{
+	char *log;
+	const char *at;
+	unsigned count;
+	size_t length;
+
+	/* The starts of the lines. */
+	log = log_read(server);
+	length = strlen(word);
+	count = 0U;
+	at = log;
+	while (at != NULL && *at != '\0') {
+		if (strncmp(at, word, length) == 0)
+			count++;
+		at = strchr(at, '\n');
+		if (at != NULL)
+			at++;
+	}
+
+	/* The log is done with. */
+	free(log);
+
+	/* Succeeded. */
+	return count;
+}
+
+/* The trees of one session from its first to LOGOFF. */
+static void
+test_tree_life(
+	const char *name,
+	const char *const *server_options,
+	const struct smb_client_options *options)
+{
+	struct server server;
+	struct link link;
+	struct smb_client_reply reply;
+	struct smb_client_failure failure;
+	uint32_t first;
+	uint32_t second;
+	uint32_t id;
+	uint32_t other;
+	int error;
+
+	/* Logs in. */
+	(void)snprintf(context, sizeof(context), "trees %s", name);
+	server_start(&server, server_options);
+	error = link_open(&link, &server, options);
+	check(error == 0, "open");
+	if (error == 0) {
+		error = link_run(&link, 0U, &reply);
+		check(error == 0 && reply.type == SMB_REPLY_READY, "ready");
+	}
+
+	/* Nothing to do without a session. */
+	if (error != 0) {
+		link_close(&link);
+		server_stop(&server);
+		return;
+	}
+
+	/* A disk share. */
+	error = tree_ask(&link, "data", &reply);
+	check(error == 0 && reply.status == 0U && reply.error == 0, "the first tree");
+	first = reply.tree;
+	check(first != 0U && (reply.tree_flags & SMB_TREE_DISK) != 0U && (reply.tree_flags & SMB_TREE_PIPE) == 0U,
+	    "a disk");
+	check(reply.maximal_access == 0x001f01ffU, "the access");
+
+	/* The same share again is another tree; IPC$ is a pipe; a share that is not there is refused. */
+	error = tree_ask(&link, "data", &reply);
+	check(error == 0 && reply.status == 0U, "the second tree");
+	second = reply.tree;
+	check(second != 0U && second != first, "another id");
+	error = tree_ask(&link, "IPC$", &reply);
+	check(error == 0 && reply.status == 0U && (reply.tree_flags & SMB_TREE_PIPE) != 0U &&
+	    (reply.tree_flags & SMB_TREE_DISK) == 0U, "the pipe");
+	error = tree_ask(&link, "nothing", &reply);
+	check(error == 0 && reply.status == STATUS_BAD_NETWORK_NAME && reply.error == 0 && reply.tree == 0U,
+	    "no such share");
+
+	/* Leaves the first one; it takes nothing after that. */
+	error = tree_end_ask(&link, first, &reply);
+	check(error == 0 && reply.status == 0U, "the first tree is left");
+	check(smb_client_tree_end(link.client, first, &id) == EINVAL, "left only once");
+	check(smb_client_tree_end(link.client, 12345U, &id) == EINVAL, "an unknown tree");
+	(void)run_echoes(&link, 5U);
+
+	/* While a tree is being left, it cannot be left again. */
+	check(smb_client_tree_end(link.client, second, &id) == 0, "leaving the second");
+	check(smb_client_tree_end(link.client, second, &other) == EINVAL, "already being left");
+	error = link_run(&link, id, &reply);
+	check(error == 0 && reply.type == SMB_REPLY_TREE_END && reply.status == 0U, "left");
+
+	/* LOGOFF: after it nothing is taken, its answer is given, then the session ends. */
+	error = smb_client_logoff(link.client, &id);
+	check(error == 0, "logoff");
+	check(smb_client_echo(link.client, &other) == EAGAIN, "no ECHO after it");
+	check(smb_client_tree(link.client, "data", &other) == EAGAIN, "no tree after it");
+	check(smb_client_logoff(link.client, &other) == EAGAIN, "no second logoff");
+	error = link_run(&link, id, &reply);
+	check(error == 0 && reply.type == SMB_REPLY_LOGOFF && reply.status == 0U, "the answer of LOGOFF");
+	error = smb_client_next(link.client, &reply);
+	check(error == ENOTCONN, "then the end");
+	smb_client_failure(link.client, &failure);
+	check(failure.reason == SMB_FAILURE_ENDED && failure.status == 0U, "ended by LOGOFF");
+	secrets_gone(link.client);
+	after_end(&link, ENOTCONN);
+
+	/* Done with this server. */
+	link_close(&link);
+	server_stop(&server);
+}
+
+/* Trees with every family of dialect, way to sign and way to encrypt. */
+static void
+test_trees(void)
+{
+	static const struct {
+		const char *name;
+		const char *server_options[6];
+		uint16_t dialect_min;
+		uint16_t dialect_max;
+		unsigned flags;
+	} cases[8] = {
+		{ "2.1", { NULL }, SMB_DIALECT_210, SMB_DIALECT_210, 0U },
+		{ "3.0", { NULL }, SMB_DIALECT_300, SMB_DIALECT_300, 0U },
+		{ "3.0.2 sealed", { "--encrypt-session", NULL }, SMB_DIALECT_302, SMB_DIALECT_302, 0U },
+		{ "3.1.1 gmac", { "--signing", "gmac", NULL }, SMB_DIALECT_210, SMB_DIALECT_311, 0U },
+		{ "3.1.1 hmac", { "--signing", "hmac", NULL }, SMB_DIALECT_210, SMB_DIALECT_311, 0U },
+		{ "3.1.1 128-gcm sealed", { "--cipher", "128-gcm", "--encrypt-session", NULL }, SMB_DIALECT_210,
+		    SMB_DIALECT_311, 0U },
+		{ "3.1.1 256-ccm client encrypts", { "--cipher", "256-ccm", NULL }, SMB_DIALECT_210, SMB_DIALECT_311,
+		    SMB_CLIENT_ENCRYPT },
+		{ "3.0 one credit", { "--credits", "1", NULL }, SMB_DIALECT_210, SMB_DIALECT_300, 0U }
+	};
+	struct smb_client_options options;
+	unsigned index;
+
+	/* Each from the first tree to LOGOFF. */
+	for (index = 0U; index < 8U; index++) {
+		options_default(&options);
+		options.dialect_min = cases[index].dialect_min;
+		options.dialect_max = cases[index].dialect_max;
+		options.flags = cases[index].flags;
+		test_tree_life(cases[index].name, cases[index].server_options, &options);
+	}
+}
+
+/* The arguments of the trees, and the table's room. */
+static void
+test_tree_limits(void)
+{
+	char name[260];
+	struct server server;
+	struct link link;
+	struct smb_client_options options;
+	struct smb_client_reply reply;
+	uint32_t ids[SMB_ENGINE_TREES + 1U];
+	uint32_t trees[SMB_ENGINE_TREES];
+	uint32_t id;
+	unsigned index;
+	int error;
+
+	/* Before READY nothing is taken. */
+	options_default(&options);
+	(void)snprintf(context, sizeof(context), "tree arguments");
+	server_start(&server, NULL);
+	error = link_open(&link, &server, &options);
+	check(error == 0, "open");
+	check(smb_client_tree(link.client, "data", &id) == EAGAIN, "not before READY");
+	check(smb_client_tree_end(link.client, 1U, &id) == EAGAIN, "no tree before READY");
+	error = link_run(&link, 0U, &reply);
+	check(error == 0, "ready");
+
+	/* What a share's name may not be. */
+	check(smb_client_tree(link.client, NULL, &id) == EINVAL, "no name");
+	check(smb_client_tree(link.client, "data", NULL) == EINVAL, "no id");
+	check(smb_client_tree(link.client, "", &id) == EINVAL, "an empty name");
+	check(smb_client_tree(link.client, "a/b", &id) == EINVAL, "a slash");
+	check(smb_client_tree(link.client, "a\\b", &id) == EINVAL, "a backslash");
+	check(smb_client_tree(link.client, "\xff", &id) == EINVAL, "not UTF-8");
+	memset(name, 'n', 256U);
+	name[256] = '\0';
+	check(smb_client_tree(link.client, name, &id) == EINVAL, "256 bytes");
+	name[255] = '\0';
+	error = tree_ask(&link, name, &reply);
+	check(error == 0 && reply.status == STATUS_BAD_NETWORK_NAME, "255 bytes are sent");
+
+	/* With 3.1.1 many go at once, and only as many as the table holds. */
+	for (index = 0U; index <= SMB_ENGINE_TREES; index++) {
+		error = smb_client_tree(link.client, "data", &ids[index]);
+		if (error != 0)
+			break;
+	}
+
+	/* The table's places are all taken by those on their way. */
+	check(index == SMB_ENGINE_TREES && error == ENOMEM, "32 at once and no more");
+	for (index = 0U; index < SMB_ENGINE_TREES; index++) {
+		error = link_run(&link, ids[index], &reply);
+		check(error == 0 && reply.status == 0U, "a tree of the 32");
+		trees[index] = reply.tree;
+	}
+
+	/* Full until one is left and answered. */
+	check(smb_client_tree(link.client, "data", &id) == ENOMEM, "no room for one more");
+	check(smb_client_tree_end(link.client, trees[0], &id) == 0, "leaves one");
+	check(smb_client_tree(link.client, "data", &ids[0]) == ENOMEM, "its place is taken until the answer");
+	error = link_run(&link, id, &reply);
+	check(error == 0 && reply.type == SMB_REPLY_TREE_END, "left");
+	error = tree_ask(&link, "data", &reply);
+	check(error == 0 && reply.status == 0U, "one more after that");
+	link_close(&link);
+	server_stop(&server);
+
+	/* Before the negotiation is checked, one tree goes at a time. */
+	options.dialect_max = SMB_DIALECT_300;
+	(void)snprintf(context, sizeof(context), "one tree while unchecked");
+	server_start(&server, NULL);
+	error = link_open(&link, &server, &options);
+	check(error == 0, "open");
+	error = link_run(&link, 0U, &reply);
+	check(error == 0, "ready");
+	error = smb_client_tree(link.client, "data", &ids[0]);
+	check(error == 0, "the first tree");
+	check(smb_client_tree(link.client, "data", &id) == EAGAIN, "not a second one yet");
+
+	/* Takes the answer of the tree until the check is on its way. */
+	link_flush(&link);
+	while (link.client->validate != SMB_VALIDATE_SENT) {
+		error = smb_client_next(link.client, &reply);
+		if (error != EAGAIN)
+			break;
+		if (link.client->validate == SMB_VALIDATE_SENT)
+			break;
+		if (link.have == 0U) {
+			error = link_read(&link);
+			if (error != 0)
+				break;
+		}
+
+		link_feed(&link);
+	}
+
+	check(link.client->validate == SMB_VALIDATE_SENT, "the check is on its way");
+	check(smb_client_tree(link.client, "data", &id) == EAGAIN, "no tree during the check");
+	error = link_run(&link, ids[0], &reply);
+	check(error == 0 && reply.type == SMB_REPLY_TREE && reply.status == 0U, "the tree after the check");
+	error = tree_ask(&link, "data", &reply);
+	check(error == 0 && reply.status == 0U, "a second one then");
+	check(log_count(&server, "request 1 IOCTL ") == 1U, "checked once");
+	link_close(&link);
+	server_stop(&server);
+
+	/* A tree id the server gives that is already there ends the connection. */
+	options.dialect_max = SMB_DIALECT_311;
+	(void)snprintf(context, sizeof(context), "a tree id twice");
+	server_start(&server, NULL);
+	error = link_open(&link, &server, &options);
+	check(error == 0, "open");
+	error = link_run(&link, 0U, &reply);
+	check(error == 0, "ready");
+	link.client->trees[5].used = 1;
+	link.client->trees[5].id = 1U;
+	error = tree_ask(&link, "data", &reply);
+	check(error == EPROTO, "the end");
+	secrets_gone(link.client);
+	link_close(&link);
+	server_stop(&server);
+}
+
+/* A share that asks for encryption. */
+static void
+test_tree_encryption(void)
+{
+	static const char *const share[] = { "--encrypt-share", NULL };
+	static const char *const share_no_cipher[] = { "--encrypt-share", "--cipher", "none", NULL };
+	static const char *const share_guest[] = { "--encrypt-share", "--guest", NULL };
+	static const char *const *const cannot[2] = { share_no_cipher, share_guest };
+	struct server server;
+	struct link link;
+	struct smb_client_options options;
+	struct smb_client_reply reply;
+	char line[256];
+	unsigned index;
+	uint32_t id;
+	int found;
+	int error;
+
+	/* 3.0 also sends its check inside the tree. */
+	for (index = 0U; index < 2U; index++) {
+		options_default(&options);
+		if (index != 0U)
+			options.dialect_max = SMB_DIALECT_300;
+		(void)snprintf(context, sizeof(context), "encrypted share %u", index);
+		server_start(&server, share);
+		error = link_open(&link, &server, &options);
+		check(error == 0, "open");
+		error = link_run(&link, 0U, &reply);
+		check(error == 0, "ready");
+		error = tree_ask(&link, "data", &reply);
+		check(error == 0 && reply.status == 0U && (reply.tree_flags & SMB_TREE_ENCRYPTED) != 0U, "the tree");
+
+		/* Only what follows the tree is encrypted. */
+		(void)run_echoes(&link, 3U);
+		error = tree_end_ask(&link, reply.tree, &reply);
+		check(error == 0 && reply.status == 0U, "left");
+		found = log_last(&server, "request 1 TREE_CONNECT ", line, sizeof(line));
+		check(found && strstr(line, "sealed=0") != NULL, "TREE_CONNECT in the clear");
+		found = log_last(&server, "request 1 ECHO ", line, sizeof(line));
+		check(found && strstr(line, "sealed=0") != NULL, "ECHO of no tree in the clear");
+		found = log_last(&server, "request 1 TREE_DISCONNECT ", line, sizeof(line));
+		check(found && strstr(line, "sealed=1") != NULL, "TREE_DISCONNECT encrypted");
+		if (index != 0U) {
+			found = log_last(&server, "request 1 IOCTL ", line, sizeof(line));
+			check(found && strstr(line, "sealed=1") != NULL, "the check encrypted");
+		}
+
+		/* Done with this server. */
+		link_close(&link);
+		server_stop(&server);
+	}
+
+	/* Without a cipher or a key the share is refused and not kept. */
+	for (index = 0U; index < 2U; index++) {
+		options_default(&options);
+		if (index != 0U) {
+			options.user = "somebody";
+			options.flags = SMB_CLIENT_GUEST;
+		}
+
+		(void)snprintf(context, sizeof(context), "encrypted share without a way %u", index);
+		server_start(&server, cannot[index]);
+		error = link_open(&link, &server, &options);
+		check(error == 0, "open");
+		error = link_run(&link, 0U, &reply);
+		check(error == 0, "ready");
+		error = tree_ask(&link, "data", &reply);
+		check(error == 0 && reply.status == SMB_STATUS_ACCESS_DENIED && reply.tree == 0U, "refused");
+		check(smb_client_tree_end(link.client, 1U, &id) == EINVAL, "not kept");
+		(void)run_echoes(&link, 3U);
+		link_close(&link);
+		server_stop(&server);
+	}
+}
+
+/* A session whose first tree is checked, or not, as the dialects ask. */
+static void
+expect_validate(
+	const char *name,
+	const char *const *server_options,
+	const struct smb_client_options *options,
+	unsigned checked)
+{
+	struct server server;
+	struct link link;
+	struct smb_client_reply reply;
+	int error;
+
+	/* Two trees: the check comes once, before the first is reported. */
+	(void)snprintf(context, sizeof(context), "validate %s", name);
+	server_start(&server, server_options);
+	error = link_open(&link, &server, options);
+	check(error == 0, "open");
+	if (error == 0) {
+		error = link_run(&link, 0U, &reply);
+		check(error == 0, "ready");
+		error = tree_ask(&link, "data", &reply);
+		check(error == 0 && reply.status == 0U && reply.error == 0, "the tree");
+		check(log_count(&server, "request 1 IOCTL ") == checked, "checked before the report");
+		check(link.client->validate == SMB_VALIDATE_NONE || link.client->validate == SMB_VALIDATE_NEEDED,
+		    "nothing left to check");
+		error = tree_ask(&link, "data", &reply);
+		check(error == 0 && reply.status == 0U, "the second tree");
+		check(log_count(&server, "request 1 IOCTL ") == checked, "checked once");
+	}
+
+	/* Done with this server. */
+	link_close(&link);
+	server_stop(&server);
+}
+
+/* The first tree ends the connection as given. */
+static void
+expect_tree_end(
+	const char *name,
+	const char *const *server_options,
+	const struct smb_client_options *options,
+	int error,
+	enum smb_failure_reason reason,
+	uint32_t status)
+{
+	struct server server;
+	struct link link;
+	struct smb_client_reply reply;
+	struct smb_client_failure failure;
+	int result;
+
+	/* Logs in, then asks for a tree. */
+	(void)snprintf(context, sizeof(context), "%s", name);
+	server_start(&server, server_options);
+	result = link_open(&link, &server, options);
+	check(result == 0, "open");
+	if (result == 0) {
+		result = link_run(&link, 0U, &reply);
+		check(result == 0, "ready");
+		result = tree_ask(&link, "data", &reply);
+		check(result == error, "the errno of the end");
+		smb_client_failure(link.client, &failure);
+		check(failure.reason == reason, "the reason of the end");
+		if (status != 0U)
+			check(failure.status == status, "the status of the end");
+		secrets_gone(link.client);
+		after_end(&link, error);
+	}
+
+	/* Done with this server. */
+	link_close(&link);
+	server_stop(&server);
+}
+
+/* The check of the negotiation: when it is done, what it accepts and what it refuses. */
+static void
+test_validate(void)
+{
+	static const char *const old_dialect[] = { "--dialect", "210", NULL };
+	static const char *const guest[] = { "--guest", NULL };
+	static const char *const unknown[] = { "--validate-status", "c0000010", NULL };
+	static const char *const not_implemented[] = { "--validate-status", "c0000128", NULL };
+	static const char *const not_supported[] = { "--validate-status", "c00000bb", NULL };
+	static const char *const denied[] = { "--validate-status", "c0000022", NULL };
+	static const char *const mismatch[] = { "--fault", "validate-mismatch", NULL };
+	static const char *const downgraded[] = { "--fault", "downgrade-210", NULL };
+	struct smb_client_options options;
+
+	/* 3.0, 3.0.2, and 2.1 when 3.x was offered. */
+	options_default(&options);
+	options.dialect_max = SMB_DIALECT_300;
+	expect_validate("3.0", NULL, &options, 1U);
+	options.dialect_max = SMB_DIALECT_302;
+	expect_validate("3.0.2", NULL, &options, 1U);
+	options.dialect_max = SMB_DIALECT_311;
+	expect_validate("2.1 offered with 3.x", old_dialect, &options, 1U);
+
+	/* 3.1.1 protects itself, a guest signs nothing, and 2.1 alone offers no 3.x. */
+	expect_validate("3.1.1", NULL, &options, 0U);
+	options.dialect_max = SMB_DIALECT_210;
+	expect_validate("2.1 alone", NULL, &options, 0U);
+	options_default(&options);
+	options.dialect_max = SMB_DIALECT_300;
+	options.user = "somebody";
+	options.flags = SMB_CLIENT_GUEST;
+	expect_validate("guest", guest, &options, 0U);
+
+	/* A server that does not know the check is believed; one that refuses it is not. */
+	options_default(&options);
+	options.dialect_max = SMB_DIALECT_300;
+	expect_validate("invalid device request", unknown, &options, 1U);
+	expect_validate("not implemented", not_implemented, &options, 1U);
+	expect_validate("not supported", not_supported, &options, 1U);
+	expect_tree_end("validate refused", denied, &options, EPROTO, SMB_FAILURE_DOWNGRADE, SMB_STATUS_ACCESS_DENIED);
+
+	/* An answer that differs from the NEGOTIATE. */
+	expect_tree_end("validate mismatch", mismatch, &options, EPROTO, SMB_FAILURE_DOWNGRADE, 0U);
+	options.dialect_max = SMB_DIALECT_311;
+	expect_tree_end("downgraded to 2.1", downgraded, &options, EPROTO, SMB_FAILURE_DOWNGRADE, 0U);
+}
+
+/* A server that misbehaves at a tree, and the ways it may answer one late. */
+static void
+test_bad_trees(void)
+{
+	static const char *const faults[] = {
+		"bad-signature@TREE_CONNECT", "unsigned@TREE_CONNECT", "bad-signature@IOCTL", "unsigned@IOCTL"
+	};
+	static const char *const expired[] = { "--fault", "expire@TREE_CONNECT", NULL };
+	static const char *const short_tree[] = { "--fault", "short-body@TREE_CONNECT", NULL };
+	static const char *const pending_tree[] = { "--fault", "pending@TREE_CONNECT", NULL };
+	static const char *const pending_tree_sealed[] = { "--encrypt-session", "--fault", "pending@TREE_CONNECT", NULL };
+	static const char *const pending_check[] = { "--fault", "pending@IOCTL", NULL };
+	static const char *const encrypt_flag[] = { "--guest", "--fault", "encrypt-flag", NULL };
+	static const char *const bad_mic[] = { "--fault", "bad-mic", NULL };
+	static const char *const plain_pending[] = { "--fault", "plain-pending", NULL };
+	static const char *const *const late[3] = { pending_tree, pending_tree_sealed, pending_check };
+	const char *server_options[4];
+	struct server server;
+	struct link link;
+	struct smb_client_options options;
+	struct smb_client_reply reply;
+	unsigned index;
+	int error;
+
+	/* Signatures that are wrong or missing, at a tree and at its check. */
+	for (index = 0U; index < 4U; index++) {
+		options_default(&options);
+		if (index >= 2U)
+			options.dialect_max = SMB_DIALECT_300;
+		server_options[0] = "--fault";
+		server_options[1] = faults[index];
+		server_options[2] = NULL;
+		expect_tree_end(faults[index], server_options, &options, EPROTO, SMB_FAILURE_SIGNATURE, 0U);
+	}
+
+	/* A session that expired before the tree. */
+	options_default(&options);
+	expect_tree_end("expired tree", expired, &options, ENOTCONN, SMB_FAILURE_ENDED,
+	    SMB_STATUS_NETWORK_SESSION_EXPIRED);
+
+	/* An answer too short for a tree fails only that request. */
+	(void)snprintf(context, sizeof(context), "short tree");
+	server_start(&server, short_tree);
+	error = link_open(&link, &server, &options);
+	check(error == 0, "open");
+	error = link_run(&link, 0U, &reply);
+	check(error == 0, "ready");
+	error = tree_ask(&link, "data", &reply);
+	check(error == 0 && reply.status == 0U && reply.error == EPROTO && reply.tree == 0U, "that request only");
+	error = tree_ask(&link, "data", &reply);
+	check(error == 0 && reply.error == 0 && reply.tree != 0U, "the next one works");
+	link_close(&link);
+	server_stop(&server);
+
+	/* Interim answers: a late TREE_CONNECT names no tree, a late check completes. */
+	for (index = 0U; index < 3U; index++) {
+		options_default(&options);
+		if (index == 2U)
+			options.dialect_max = SMB_DIALECT_300;
+		(void)snprintf(context, sizeof(context), "late tree %u", index);
+		server_start(&server, late[index]);
+		error = link_open(&link, &server, &options);
+		check(error == 0, "open");
+		error = link_run(&link, 0U, &reply);
+		check(error == 0, "ready");
+		error = tree_ask(&link, "data", &reply);
+		/* A late answer of a tree names no tree; a late answer of the check does no harm. */
+		if (index < 2U) {
+			check(error == 0 && reply.status == 0U && reply.error == EPROTO && reply.tree == 0U,
+			    "that request only");
+			error = tree_ask(&link, "data", &reply);
+		}
+
+		check(error == 0 && reply.status == 0U && reply.error == 0 && reply.tree != 0U, "the tree arrives");
+		(void)run_echoes(&link, 3U);
+		link_close(&link);
+		server_stop(&server);
+	}
+
+	/* A guest session flagged for encryption, a wrong mechListMIC, and an interim answer with no ASYNC. */
+	options_default(&options);
+	options.user = "somebody";
+	options.flags = SMB_CLIENT_GUEST;
+	expect_end("encrypt flag without keys", encrypt_flag, &options, EPROTONOSUPPORT, SMB_FAILURE_ENCRYPTION, 0U);
+	options_default(&options);
+	expect_end("wrong mechListMIC", bad_mic, &options, EPROTO, SMB_FAILURE_SIGNATURE, 0U);
+	expect_echo_end("interim without ASYNC", plain_pending, &options, EPROTO, SMB_FAILURE_PROTOCOL, 0U);
 }
 
 /* A server that misbehaves at the login, or answers an ECHO badly. */
