@@ -2,7 +2,7 @@
 .SH NAME
 settings \- settings of the desktop
 .SH SYNOPSIS
-\fBsettings\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-fallback\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-welcome\fR] [\fIpage\fR [\fBfiles\fR]]
+\fBsettings\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-fallback\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-welcome\fR] [\fIpage\fR [\fBfiles\fR | \fBadd\fR \fIservice\fR]]
 .SH DESCRIPTION
 \fBsettings\fR is the application where the settings of the desktop and of the computer are changed. It opens on Home, an overview, or on \fIpage\fR. The pages are in groups: Connectivity (Wi\-Fi, Ethernet, Bluetooth, VPN, Network), Personalization (Appearance, Wallpaper, Notifications, Sound, Display, Languages), Devices (Storage, Power, Keyboard, Mouse, Touchpad, Printers, Sharing, Remote Desktop) and System (Date & Time, Users, Security Keys, Updates, About). A search finds a page by its words. Changes that need the administrator are asked for in a dialog of the compositor (see \fBklsudo\fR).
 .PP
@@ -31,6 +31,8 @@ Close the window after this many seconds, as if it were closed. It is for tests.
 The page to open: \fBhome\fR, \fBwifi\fR, \fBethernet\fR, \fBbluetooth\fR, \fBnetwork\fR, \fBappearance\fR, \fBwallpaper\fR, \fBnotifications\fR, \fBsound\fR, \fBdisplay\fR, \fBlanguages\fR, \fBstorage\fR, \fBpower\fR, \fBkeyboard\fR, \fBmouse\fR, \fBtouchpad\fR, \fBprinters\fR, \fBsharing\fR, \fBremote\-desktop\fR, \fBdate\-time\fR, \fBusers\fR, \fBcloud\fR, \fBsecurity\-keys\fR and \fBabout\fR (\fBvpn\fR and \fBupdates\fR are listed, and say that they come in a later version of the system).
 .PP
 After \fBcloud\fR, the operand \fBfiles\fR opens the list of the files that could not be synced, with what can be done about each.
+.PP
+After \fBcloud\fR, the operands \fBadd\fR \fIservice\fR open the popup that adds an account of the service: \fBmicrosoft\-work\fR, \fBmicrosoft\-personal\fR, \fBgoogle\fR or \fBapple\fR. The popup opens once the list of the accounts is in. It does not open when the system cannot add the service, or while another popup is open.
 .SH EXIT STATUS
 .TP
 0
@@ -53,6 +55,13 @@ Open the files that could not be synced:
 .RS
 .EX
 settings cloud files
+.EE
+.RE
+.PP
+Add an Outlook.com account:
+.RS
+.EX
+settings cloud add microsoft\-personal
 .EE
 .RE
 .SH SEE ALSO
