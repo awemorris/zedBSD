@@ -70,7 +70,8 @@ static int target_write_all(int fd, const char *text, size_t length);
 static int target_edit_file(int root, const char *path, int (*change)(struct target_edit *, const void *), const void *argument);
 static int target_change_hostname(struct target_edit *edit, const void *argument);
 static int target_change_sshd(struct target_edit *edit, const void *argument);
-static int target_shadow_passwords(const struct install_plan *plan, const char *old_name, struct target_edit *edit, char *spare, size_t spare_capacity);
+static int target_sudo(int root, int *present);
+static int target_shadow_passwords(const struct install_plan *plan, const char *old_name, int lock_root, struct target_edit *edit, char *spare, size_t spare_capacity);
 static int target_passkey(int root, const struct install_plan *plan);
 static int target_home_rename(int root, const char *old_name, const char *name);
 static int target_autologin(int root, const struct install_plan *plan);
@@ -696,7 +697,8 @@ target_file_replace(
  * Makes the plan's user the installed system's: /etc/passwd, /etc/shadow
  * and /etc/group edited together (all three made before any is written),
  * the user's password hashed anew and checked to differ from the base
- * unit's, root's password locked, /etc/passkey replaced by the user's PIN
+ * unit's, root's password locked (the user's when there is no
+ * sudo), /etc/passkey replaced by the user's PIN
  * when the system has one, the home renamed with the user, and
  * /etc/keiland/autologin set when the desktop is installed.  Returns 0 or
  * an errno value (EEXIST for a name another account or group has, ENOENT
@@ -714,6 +716,7 @@ target_accounts(
 	char *buffer[7];
 	size_t length;
 	unsigned i;
+	int lock_root;
 	int error;
 
 	/* The buffers: each file's text and its edit, and one spare for the shadow's two passes. */
@@ -752,7 +755,12 @@ target_accounts(
 	if (error != 0)
 		goto done;
 
-	/* The shadow: the user renamed and hashed anew, root's password locked. */
+	/* Root's password is locked only when the user can administer with sudo. */
+	error = target_sudo(root, &lock_root);
+	if (error != 0)
+		goto done;
+
+	/* The shadow: the user renamed and hashed anew, root's password locked or the user's. */
 	error = target_file_read(root, TARGET_SHADOW, buffer[4], TARGET_FILE_MAX, &length);
 	if (error != 0)
 		goto done;
@@ -760,7 +768,7 @@ target_accounts(
 	shadow.length = length;
 	shadow.output = buffer[5];
 	shadow.capacity = TARGET_FILE_MAX + TARGET_EDIT_SLACK;
-	error = target_shadow_passwords(plan, old_name, &shadow, buffer[6], TARGET_FILE_MAX + TARGET_EDIT_SLACK);
+	error = target_shadow_passwords(plan, old_name, lock_root, &shadow, buffer[6], TARGET_FILE_MAX + TARGET_EDIT_SLACK);
 	if (error != 0)
 		goto done;
 
@@ -1336,22 +1344,64 @@ target_change_sshd(
 }
 
 /*
+ * Tells whether the installed system has sudo.  Returns 0 or an errno value;
+ * a system without the program or its directory is not an error.
+ */
+static int
+target_sudo(
+	int root,
+	int *present)
+{
+	char leaf[TARGET_COMPONENT_MAX];
+	struct stat status;
+	int directory;
+	int missing;
+	int error;
+
+	*present = 0;
+
+	/* The program's directory. */
+	error = target_open_parent(root, TARGET_SUDO, &directory, leaf, sizeof(leaf));
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* The program. */
+	error = 0;
+	missing = fstatat(directory, leaf, &status, AT_SYMLINK_NOFOLLOW);
+	if (missing != 0)
+		error = errno;
+	close(directory);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the system has it. */
+	*present = 1;
+	return 0;
+}
+
+/*
  * Makes the shadow's new text: the default user renamed to the plan's,
  * its hash made from the plan's password and checked to differ from the
- * hash the base unit had, and root's hash "*", which no password matches.
- * The edit's output holds the result; the spare buffer holds the text
- * between the passes.
+ * hash the base unit had, and root's hash "*", which no password matches,
+ * or without lock_root the user's.  The edit's output holds the result; the
+ * spare buffer holds the text between the passes.
  */
 static int
 target_shadow_passwords(
 	const struct install_plan *plan,
 	const char *old_name,
+	int lock_root,
 	struct target_edit *edit,
 	char *spare,
 	size_t spare_capacity)
 {
 	char old_user_hash[ACCOUNT_HASH_MAX];
 	char hash[ACCOUNT_HASH_MAX];
+	const char *root_hash;
 	struct target_edit renamed;
 	size_t written;
 	long day;
@@ -1385,8 +1435,11 @@ target_shadow_passwords(
 	if (error != 0)
 		return error;
 
-	/* Root's password locked, back into the spare buffer and then the output. */
-	error = account_shadow_replace(edit->output, written, "root", "*", day, spare, spare_capacity, &written);
+	/* Root's password locked, or the user's own, back into the spare buffer and then the output. */
+	root_hash = hash;
+	if (lock_root)
+		root_hash = "*";
+	error = account_shadow_replace(edit->output, written, "root", root_hash, day, spare, spare_capacity, &written);
 	if (error != 0)
 		return error;
 	if (written > edit->capacity)
