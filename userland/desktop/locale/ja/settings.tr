@@ -8,7 +8,7 @@ msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	無線のネットワークに接続し、電波を入れたり切ったりします。
 # userland/desktop/locale/settings.keys:7
-msg	Ethernet	LAN
+msg	Ethernet	イーサネット
 # userland/desktop/locale/settings.keys:8
 msg	Wired connections and their addresses.	有線の接続とそのアドレス。
 # userland/desktop/locale/settings.keys:9, userland/desktop/settings/page-bluetooth.c:110, userland/desktop/settings/page-bluetooth.c:453
@@ -1363,7 +1363,7 @@ msg	Wired network connection.	有線ネットワーク接続。
 # userland/desktop/settings/page-network.c:945
 msg	No wired interface.	有線インターフェイスがありません。
 # userland/desktop/settings/page-network.c:974, userland/desktop/settings/page-network.c:1157
-msg	Ethernet ({1})	Ethernet ({1})
+msg	Ethernet ({1})	イーサネット ({1})
 # userland/desktop/settings/page-network.c:1011
 msg	DNS	DNS
 # userland/desktop/settings/page-network.c:1011
@@ -1817,7 +1817,7 @@ msg	Not connected to a network. You can add accounts later in Settings.	ネッ�
 # userland/desktop/settings/welcome.c:878
 msg	Try the key again, or press Next and connect later in Settings.	キーをもう一度試すか、「次へ」を押してあとで設定から接続してください。
 # userland/desktop/settings/welcome.c:887
-msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > LAN」または「Wi-Fi」から接続できます。
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > イーサネット」または「Wi-Fi」から接続できます。
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
 # userland/desktop/settings/wired.c:252

@@ -111,6 +111,8 @@ static int flex_line_minimums(struct layout_tree *tree, struct layout_box *box, 
 static layout_unit flex_line_used(const struct flex_item *items, size_t count, layout_unit gap);
 static int flex_minimum_idle(const struct flex_item *item, int row, layout_unit available);
 static int flex_given_size(const struct flex_item *item, int row, layout_unit available, layout_unit *given);
+static int flex_across(const struct layout_box *box, const struct layout_box *child);
+static int flex_across_height(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit room, layout_unit *height);
 static int flex_auto_minimum(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
 static int flex_content_height(struct layout_tree *tree, struct layout_box *box, struct layout_box *child, layout_unit *height);
 static int flex_column_shrinks(const struct layout_box *box, const struct layout_box *child);
@@ -2839,7 +2841,8 @@ layout_flex_item_width(
 	    own->display != CSS_DISPLAY_INLINE_TABLE;
 	if (orthogonal) {
 		child->grid_orthogonal = 1;
-		child->grid_room = own->height.unit == CSS_UNIT_PX ? layout_from_px(own->height.value) : -1;
+		child->grid_room = own->height.unit == CSS_UNIT_PX ? layout_from_px(own->height.value) :
+		    tree->containing_height_definite && !css_length_relative(&own->height) ? tree->containing_height : -1;
 	}
 
 	/* The width the item's ratio gives from its height, or the content's (its percentages indefinite). */
@@ -2887,6 +2890,7 @@ flex_base_size(
 	int scrolls;
 	int given;
 	int sideways;
+	int across;
 	int error;
 	const struct img_bitmap *shown;
 
@@ -3009,6 +3013,22 @@ flex_base_size(
 	if (item->base < 0 && !(cyclic && row && css_length_relative(&own->width)))
 		item->base = picture;
 
+	/*
+	 * The lines of an item across a column run down it: its content's height is theirs without a break, broken at every
+	 * opportunity for min-content, and in the room of the column for fit-content.
+	 */
+	across = flex_across(box, child);
+	if (item->base < 0 && across && !row && (basis != &own->height || !css_length_relative(basis))) {
+		resolved = LAYOUT_ROOM_UNBOUNDED;
+		if (basis->unit == CSS_UNIT_MIN_CONTENT)
+			resolved = 0;
+		else if (basis->unit == CSS_UNIT_FIT_CONTENT && available >= 0)
+			resolved = available;
+		error = flex_across_height(tree, box, child, resolved, &item->base);
+		if (error != 0)
+			return error;
+	}
+
 	/* An intrinsic keyword basis of a row: the narrowest, the widest or the fit-content width of the item's content. */
 	if (item->base < 0 && row && !child->replaced &&
 	    (basis->unit == CSS_UNIT_MIN_CONTENT || basis->unit == CSS_UNIT_MAX_CONTENT || basis->unit == CSS_UNIT_FIT_CONTENT) &&
@@ -3121,7 +3141,7 @@ flex_base_size(
 	scrolls = layout_item_scrolls(child, row);
 	if (row && own->min_width.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
-	if (!row && own->aspect_ratio <= 0.0f && (own->writing_mode == box->style->writing_mode || child->turned) &&
+	if (!row && own->aspect_ratio <= 0.0f && (own->writing_mode == box->style->writing_mode || child->turned || across) &&
 	    own->min_height.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 
@@ -4639,6 +4659,8 @@ flex_auto_minimum(
 	began = layout_profile_start(profile);
 	if (row)
 		error = flex_min_content(tree, box, child, &least);
+	else if (flex_across(box, child))
+		error = flex_across_height(tree, box, child, 0, &least);
 	else
 		error = flex_content_height(tree, box, child, &least);
 	layout_profile_add(profile, LAYOUT_PROFILE_M2, began);
@@ -4671,6 +4693,43 @@ flex_auto_minimum(
 
 	/* Succeeded: the item's minimum is known. */
 	return 0;
+}
+
+/* Tells whether an item's lines run across the ones of its container (one turned with a vertical container is in its coordinates already). */
+static int
+flex_across(
+	const struct layout_box *box,
+	const struct layout_box *child)
+{
+	/* A vertical item of a horizontal container; a picture has its own size. */
+	return !child->replaced && !child->turned && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+}
+
+/* Measures the content height of a column's item whose lines run down the column, with some room for them. */
+static int
+flex_across_height(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct layout_box *child,
+	layout_unit room,
+	layout_unit *height)
+{
+	layout_unit saved_height;
+	int saved_definite;
+	int error;
+
+	/* The room takes the place of the column's height. */
+	saved_height = tree->containing_height;
+	saved_definite = tree->containing_height_definite;
+	tree->containing_height = room;
+	tree->containing_height_definite = 1;
+	error = flex_content_height(tree, box, child, height);
+	tree->containing_height = saved_height;
+	tree->containing_height_definite = saved_definite;
+
+	/* Succeeded or failed: the column's height is its own again. */
+	return error;
 }
 
 /* Tells whether a column's item is as wide as its content where its height is measured, rather than as the container. */

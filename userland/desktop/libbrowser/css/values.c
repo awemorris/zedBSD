@@ -315,6 +315,7 @@ static const struct values_name values_names[] = {
 	{ "text-wrap", SHORT_TEXT_WRAP },
 	{ "text-wrap-mode", CSS_PROP_TEXT_WRAP_MODE },
 	{ "text-wrap-style", CSS_PROP_TEXT_WRAP_STYLE },
+	{ "text-spacing-trim", CSS_PROP_TEXT_SPACING_TRIM },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
@@ -1655,6 +1656,15 @@ static const struct values_keyword values_text_wrap_style[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of text-spacing-trim. */
+static const struct values_keyword values_text_spacing_trim[] = {
+	{ "normal", CSS_TEXT_SPACING_TRIM_NORMAL },
+	{ "space-all", CSS_TEXT_SPACING_TRIM_SPACE_ALL },
+	{ "space-first", CSS_TEXT_SPACING_TRIM_SPACE_FIRST },
+	{ "trim-start", CSS_TEXT_SPACING_TRIM_TRIM_START },
+	{ NULL, 0 }
+};
+
 /* The keywords of text-decoration-style. */
 static const struct values_keyword values_decoration_styles[] = {
 	{ "solid", CSS_DECORATION_SOLID },
@@ -2139,6 +2149,7 @@ static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
 static int values_flex_basis(const struct css_token *token, struct css_value *value);
 static int values_list_type(struct css_parse *parse, const struct css_token *token, struct css_value *value);
+static int values_content_is_reserved(const struct css_token *token);
 static int values_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_families(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static size_t values_components(const struct css_token *tokens, size_t count, size_t *starts, size_t *lengths, size_t max);
@@ -8424,7 +8435,8 @@ static const char *const values_case_counter_styles[] = {
 	"disclosure-open", "disclosure-closed", "cjk-earthly-branch", "cjk-heavenly-stem", "cjk-ideographic",
 	"japanese-informal", "japanese-formal", "korean-hangul-formal", "korean-hanja-informal",
 	"korean-hanja-formal", "simp-chinese-informal", "simp-chinese-formal", "trad-chinese-informal",
-	"trad-chinese-formal", "ethiopic-numeric", "none", NULL
+	"trad-chinese-formal", "ethiopic-numeric", "hangul", "hangul-consonant", "ethiopic-halehame", "ethiopic-halehame-am",
+	"ethiopic-halehame-ti-er", "ethiopic-halehame-ti-et", "none", NULL
 };
 /* The transform functions other browsers write with an upper-case axis. */
 static const char *const values_case_axis_functions[] = {
@@ -12298,6 +12310,9 @@ values_single(
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		table = values_text_wrap_style;
 		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		table = values_text_spacing_trim;
+		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;
 		break;
@@ -13261,16 +13276,28 @@ values_list_type(
 		}
 	}
 
-	/* Not one of them. */
-	return EINVAL;
+	/*
+	 * Another name is a counter style this engine has not (one of an @counter-style rule, or no style at all): it is kept
+	 * and the items are numbered in decimals.  The keywords of the other list styles are read by the table.
+	 */
+	if (token->type != CSS_TOKEN_IDENT || values_content_is_reserved(token))
+		return EINVAL;
+	for (index = 0; values_list_style[index].name != NULL; index++) {
+		same = css_ident_equal(token, values_list_style[index].name);
+		if (same)
+			return EINVAL;
+	}
+	value->keyword = CSS_LIST_NAMED;
+	value->ident = css_atom_from_units(parse->heap, token->text, token->length);
+	return value->ident == NULL ? ENOMEM : 0;
 }
 
 /*
  * Parses the list-style shorthand: a position, an image and a type, in any
  * order; a longhand left out takes its initial value, and none stands for
  * whichever of the image and the type is not otherwise given (both, when
- * neither is).  A type this engine does not draw (a counter style's name, a
- * string, symbols()) leaves the type as it was.
+ * neither is).  A type this engine does not draw (symbols()) leaves the type
+ * as it was.
  */
 static int
 values_list_style_shorthand(
@@ -20983,6 +21010,27 @@ const struct css_counter_style_name css_counter_style_names[] = {
 	{"cjk-ideographic", CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC},
 	{"trad-chinese-informal", CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC},
 	{"japanese-informal", CSS_COUNTER_STYLE_JAPANESE_INFORMAL},
+	{"japanese-formal", CSS_COUNTER_STYLE_JAPANESE_FORMAL},
+	{"simp-chinese-informal", CSS_COUNTER_STYLE_SIMP_CHINESE_INFORMAL},
+	{"simp-chinese-formal", CSS_COUNTER_STYLE_SIMP_CHINESE_FORMAL},
+	{"trad-chinese-formal", CSS_COUNTER_STYLE_TRAD_CHINESE_FORMAL},
+	{"korean-hangul-formal", CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL},
+	{"korean-hanja-informal", CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL},
+	{"korean-hanja-formal", CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL},
+	{"cjk-earthly-branch", CSS_COUNTER_STYLE_CJK_EARTHLY_BRANCH},
+	{"cjk-heavenly-stem", CSS_COUNTER_STYLE_CJK_HEAVENLY_STEM},
+	{"hebrew", CSS_COUNTER_STYLE_HEBREW},
+	{"armenian", CSS_COUNTER_STYLE_ARMENIAN},
+	{"upper-armenian", CSS_COUNTER_STYLE_ARMENIAN},
+	{"lower-armenian", CSS_COUNTER_STYLE_LOWER_ARMENIAN},
+	{"georgian", CSS_COUNTER_STYLE_GEORGIAN},
+	{"hangul", CSS_COUNTER_STYLE_HANGUL},
+	{"hangul-consonant", CSS_COUNTER_STYLE_HANGUL_CONSONANT},
+	{"ethiopic-numeric", CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC},
+	{"ethiopic-halehame", CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME},
+	{"ethiopic-halehame-am", CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM},
+	{"ethiopic-halehame-ti-er", CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER},
+	{"ethiopic-halehame-ti-et", CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET},
 	{"hiragana", CSS_COUNTER_STYLE_HIRAGANA},
 	{"hiragana-iroha", CSS_COUNTER_STYLE_HIRAGANA_IROHA},
 	{"katakana", CSS_COUNTER_STYLE_KATAKANA},

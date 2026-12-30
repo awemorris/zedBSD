@@ -41,10 +41,12 @@
 #define LAYOUT_SIDEWAYS_LR	3
 
 /*
- * The longest length a style's pixels or percentage give (8388608 px): the sum of a few of them (a box's place, its size and the frame
- * around it) still fits a layout_unit.
+ * The pixels past which a length is taken as endless, and the layout units an endless one has: much fewer than a layout_unit holds, so
+ * that the sum of a few of them (a box's place, its size and the frame around it) still fits, and a number no length in pixels
+ * comes to, so that it is told again as those pixels (layout_to_px).
  */
-#define LAYOUT_LENGTH_MAX	((layout_unit)1 << 29)
+#define LAYOUT_ENDLESS_PX	33554428.0f
+#define LAYOUT_LENGTH_MAX	(((layout_unit)1 << 29) - 1)
 
 /* The deepest box nesting laid out (deeper boxes are dropped). */
 #define LAYOUT_DEPTH_MAX	256
@@ -171,6 +173,8 @@ struct layout_fragment {
 	 * text is width + hang wide, past the right, or past the left in a right-to-left run).
 	 */
 	layout_unit hang;
+	/* What stands beside the fragment's text in other boxes' text, and whether it heads its line (struct text_beside). */
+	struct text_beside beside;
 };
 
 /*
@@ -386,7 +390,7 @@ struct layout_memo_entry {
 };
 
 /* The most layouts of an item a record keeps. */
-#define LAYOUT_MEMO_ENTRIES	12
+#define LAYOUT_MEMO_ENTRIES	16
 
 /*
  * What a flex container or a grid remembers of the layouts of one of its items (flex.c), so that measuring the item
@@ -538,6 +542,9 @@ struct layout_svg_fo {
  */
 #define LAYOUT_KEPT_WIDTHS	4
 
+/* The room of lines that run down a column or a row whose height is not fixed: more than any line needs. */
+#define LAYOUT_ROOM_UNBOUNDED	((layout_unit)1 << 23)
+
 /*
  * A max-content width a box was measured to have, with a hash of what it was
  * measured under: the box's own sizes and the containing block's height,
@@ -562,6 +569,20 @@ struct layout_marker_content {
 	struct vm_string *url;		/* The picture, or NULL: a style's URL atom, which the heap's atom table keeps and never moves. */
 	float density;			/* The picture's resolution. */
 	int spaced;			/* A space follows the picture. */
+};
+
+/*
+ * The glyph a stretched or large operator, or a root's sign, is drawn with
+ * (math.c, in the tree's arena): the font and shape, its place from the left
+ * of the content box and the height of its bottom below the content box's
+ * top, and its width.
+ */
+struct layout_math_glyph {
+	struct text_font font;
+	struct text_math_shape shape;
+	layout_unit x;
+	layout_unit bottom;
+	layout_unit width;
 };
 
 struct layout_box {
@@ -860,6 +881,16 @@ struct layout_box {
 	layout_unit math_baseline;
 	layout_unit math_surd;
 	layout_unit math_line[4];
+
+	/*
+	 * The glyph drawn in place of the box's text or of a root's polygon (NULL: none); the height above and depth below the
+	 * baseline a row gives a stretchy operator, and whether it has; and whether the box is its formula's first in the flow
+	 * (which its operator's form reads).
+	 */
+	struct layout_math_glyph *math_glyph;
+	layout_unit math_target[2];
+	unsigned char math_stretched;
+	unsigned char math_leading;
 
 	/* Final horizontal Grid tracks in CSS pixels, owned by this layout tree's arena. */
 	double *grid_used_columns;
@@ -2580,7 +2611,7 @@ size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_
 void layout_fragment_part(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t start, size_t end, layout_unit *from, layout_unit *to);
 int layout_line_above_reach(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, const struct layout_rect *rect, layout_unit *reach);
 layout_unit layout_from_px(float px);
-/* A number of layout units a calculation in floats gave: no number is 0, and one past the longest length is that. */
+/* A number of layout units a calculation in floats gave: no number is 0, and one past what a length can be is an endless one. */
 layout_unit layout_from_units(float units);
 float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);

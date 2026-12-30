@@ -195,6 +195,7 @@ struct cal_window {
 
 	/* The reading of the online accounts (NULL without it), the snapshot of them the model shows, and what their daemon last said. */
 	struct cf_feed *feed;
+	unsigned put_kind;		/* the kind of the wish the feed has */
 	struct cf_snapshot *feed_shown;
 	struct ol_status status;
 
@@ -1848,6 +1849,7 @@ cal_feed_start(
 		cal_log("FEED thread=refused errno=%d", error);
 		return;
 	}
+	calendar->view.copying.offered = 1;
 	cal_feed_days(calendar);
 }
 
@@ -1865,6 +1867,8 @@ cal_feed_take(
 	struct cal_window *calendar)
 {
 	struct cf_snapshot *snapshot;
+	struct cal_date span[2];
+	unsigned lacks;
 	int changed;
 	int taken;
 	int done;
@@ -1893,9 +1897,12 @@ cal_feed_take(
 	}
 
 	/* The answer to what the editor did, once what it shows is joined. */
-	done = cf_put_done(calendar->feed, &error, &half);
+	done = cf_put_done(calendar->feed, &error, &half, &lacks, span);
 	if (done) {
-		cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
+		if (calendar->put_kind == CAL_WISH_COPY)
+			cal_view_copied(&calendar->view, error, lacks, span, kl_clock_us());
+		else
+			cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
 		cal_dirty(calendar, "wish");
 		cal_log("EVENT answered error=%d half=%d", error, half);
 	}
@@ -2195,6 +2202,10 @@ cal_choices_one(
 	case CAL_CHOICE_QUIET:
 		error = cal_choices_set_quiet(calendar->choices, choice->key, choice->shown);
 		break;
+	case CAL_CHOICE_GONE:
+		/* A folder of its name later starts anew. */
+		error = cal_choices_forget(calendar->choices, choice->key);
+		break;
 	case CAL_CHOICE_NAME:
 		/* The choices follow the new name. */
 		error = cal_choices_rename(calendar->choices, choice->was, choice->key);
@@ -2270,6 +2281,7 @@ cal_editor_asked(
 	char *text;
 	uint64_t seq;
 	unsigned how;
+	unsigned kind;
 	size_t item;
 	int tell;
 	int asked;
@@ -2301,12 +2313,18 @@ cal_editor_asked(
 	asked = cal_view_take_wish(&calendar->view, &wish);
 	if (!asked)
 		return;
+	kind = wish->kind;
 	error = cf_put(calendar->feed, wish);
-	if (error == 0)
+	if (error == 0) {
+		calendar->put_kind = kind;
 		return;
+	}
 
-	/* The feed did not take it: the editor hears so at once. */
-	cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
+	/* The feed did not take it: the editor or the copy hears so at once. */
+	if (kind == CAL_WISH_COPY)
+		cal_view_copied(&calendar->view, error, 0U, NULL, kl_clock_us());
+	else
+		cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
 	cal_dirty(calendar, "wish");
 	cal_log("EVENT wish errno=%d", error);
 }

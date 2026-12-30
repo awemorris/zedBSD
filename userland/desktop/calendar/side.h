@@ -47,4 +47,15 @@ int cal_side_key(struct cal_view *view, uint32_t key);
  */
 void cal_side_context(struct cal_view *view, double x, double y);
 
+/*
+ * Readies a calendar of this computer just made: shown, its alerts told and
+ * its own color.
+ */
+void cal_side_made(struct cal_view *view, unsigned list);
+
+/*
+ * Clears what was chosen for a calendar of this computer whose folder is gone.
+ */
+void cal_side_gone(struct cal_view *view, unsigned list);
+
 #endif

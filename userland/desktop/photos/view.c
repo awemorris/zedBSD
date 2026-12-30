@@ -1711,11 +1711,11 @@ view_grid(
 		view->grid_valid = 0;
 		view->anchor_valid = 0;
 		view->long_pressed = 0;
-		empty = "Import photos with Import (a folder) or File > Import Photo...";
+		empty = "No photos yet. Drop photos or folders here, or press Import to choose a folder.";
 		if (view->list == PH_LIST_FAVORITES)
-			empty = "Mark a photo a favorite (F) to see it here.";
+			empty = "No favorites yet. Select a photo and press F to add it.";
 		else if (view->list == PH_LIST_ALBUM)
-			empty = "This album has no photos.";
+			empty = "No photos in this album yet. Select a photo in Timeline and press A to add it.";
 		(void)kl_text_draw(style->text, style->canvas, area->x + VIEW_MARGIN, area->y + VIEW_HEADER + 40, empty, strlen(empty), VIEW_TEXT_NAME, 0,
 		    style->theme->text_faint);
 
