@@ -149,6 +149,10 @@ struct rf_change {
 	uint64_t server_size;		/* the size of the server's file; CHANGE_UNKNOWN */
 	struct change_unit *units;
 	uint64_t unit_count;
+	uint64_t asks;			/* one more at each fsync that has to wait */
+	uint64_t cursor;		/* the units before it the server has, as of cursor_epoch and cursor_asks */
+	uint64_t cursor_epoch;
+	uint64_t cursor_asks;
 	int settled;			/* rf_changes_halt or close has seen it */
 };
 
@@ -881,6 +885,7 @@ rf_changes_sync(
 	}
 
 	if (answered == 0) {
+		change->asks++;
 		waiter->deadline_ms = change_now_ms() + changes->options.sync_ms;
 		for (last = &change->waiters; *last != NULL; last = &(*last)->next)
 			continue;
@@ -1520,6 +1525,7 @@ static void
 change_forget(
 	struct rf_change *change)
 {
+	change->cursor = 0;
 	if (change->units != NULL)
 		memset(change->units, 0, (size_t)change->unit_count * sizeof(*change->units));
 }
@@ -2065,6 +2071,7 @@ change_units(
 	struct rf_change *change,
 	uint64_t size)
 {
+	struct rf_changes *changes;
 	struct change_unit batch[CHANGE_BATCH];
 	uint8_t *place;
 	uint64_t total;
@@ -2076,12 +2083,36 @@ change_units(
 	unsigned count;
 	int compared;
 	int same;
+	int stop;
 	int error;
 
+	changes = sender->changes;
 	total = change_units_of(size);
+
+	/* The bytes compared already count until a release or an fsync asks for what is there now. */
+	(void)pthread_mutex_lock(&changes->lock);
+
+	if (change->cursor_epoch != change->epoch || change->cursor_asks != change->asks) {
+		change->cursor = 0;
+		change->cursor_epoch = change->epoch;
+		change->cursor_asks = change->asks;
+	}
+
+	(void)pthread_mutex_unlock(&changes->lock);
+
 	first = 0;
 	count = 0;
-	for (unit = 0; unit < total; unit++) {
+	for (unit = change->cursor; unit < total; unit++) {
+		/* A long comparing stops for a halt and for who wants the change. */
+		(void)pthread_mutex_lock(&changes->lock);
+
+		stop = changes->halting != 0 || change->wanted != 0;
+
+		(void)pthread_mutex_unlock(&changes->lock);
+
+		if (stop != 0)
+			return CHANGE_YIELD;
+
 		length = RF_UNIT;
 		if (size - unit * RF_UNIT < RF_UNIT)
 			length = (size_t)(size - unit * RF_UNIT);
@@ -2114,6 +2145,7 @@ change_units(
 				return error;
 			count = 0;
 		}
+		change->cursor = count != 0 ? first : unit + 1U;
 		if (got < length)
 			break;
 	}
@@ -2573,6 +2605,7 @@ change_done(
 
 	change->interval_ms = 0;
 	change->eio_tries = 0;
+	change->cursor = 0;
 	final = closed != 0 && change->modifiers == 0 && change->epoch == epoch && change->closed_epoch == epoch;
 	for (link = &change->waiters; *link != NULL;) {
 		waiter = *link;

@@ -18,7 +18,8 @@
  * such point and checks that the new bytes are on the server, or are whole in
  * the directory of the changes with the change waiting or blocked.
  *
- * fsync is wrapped (--wrap) for the failures of the disk.
+ * fsync is wrapped (--wrap) for the failures of the disk, and pread to make
+ * the comparing of a long file slow.
  *
  *   remote-change-host-test DIR [--small]
  *
@@ -151,8 +152,15 @@ static int fault_errno;
 static unsigned fault_skip;
 static unsigned fault_hits;
 
+/* The reads of one unit while slow_reads: each takes 2 ms and is counted. */
+static pthread_mutex_t read_lock = PTHREAD_MUTEX_INITIALIZER;
+static int slow_reads;
+static unsigned unit_reads;
+
 int __real_fsync(int descriptor);
 int __wrap_fsync(int descriptor);
+ssize_t __real_pread(int descriptor, void *bytes, size_t size, off_t offset);
+ssize_t __wrap_pread(int descriptor, void *bytes, size_t size, off_t offset);
 
 static void check(int condition, const char *text, int line);
 static void fault_arm(int directories, unsigned skip, int persist, int error);
@@ -240,6 +248,9 @@ static void test_other_after_failure(void);
 static void test_single_failures(void);
 static void test_closed_unsure(void);
 static void test_fsync_at_the_end(void);
+static void slow_compare(struct world *world, struct content *content);
+static unsigned reads_so_far(void);
+static void test_long_compare(void);
 
 int
 main(
@@ -287,6 +298,7 @@ main(
 	test_single_failures();
 	test_closed_unsure();
 	test_fsync_at_the_end();
+	test_long_compare();
 	test_sweep();
 
 	printf("remote-change-host-test: %d failures\n", test_failures);
@@ -326,6 +338,28 @@ __wrap_fsync(
 		return -1;
 	}
 	return __real_fsync(descriptor);
+}
+
+/* Reads through the slowing. */
+ssize_t
+__wrap_pread(
+	int descriptor,
+	void *bytes,
+	size_t size,
+	off_t offset)
+{
+	int slow;
+
+	slow = 0;
+	(void)pthread_mutex_lock(&read_lock);
+	if (slow_reads != 0 && size == UNIT) {
+		slow = 1;
+		unit_reads++;
+	}
+	(void)pthread_mutex_unlock(&read_lock);
+	if (slow != 0)
+		pause_ms(2);
+	return __real_pread(descriptor, bytes, size, offset);
 }
 
 static void
@@ -2788,6 +2822,95 @@ test_fsync_at_the_end(void)
 	content_close(&content);
 	world_close(&world);
 	printf("fsync while the end is told: answered at once\n");
+}
+
+/* Releases a change of 1024 units, whose comparing then takes over 2 s. */
+static void
+slow_compare(
+	struct world *world,
+	struct content *content)
+{
+	unsigned char *zeros;
+	unsigned char byte;
+	size_t size;
+
+	size = (size_t)1024U * UNIT;
+	zeros = calloc(1, size);
+	if (zeros == NULL)
+		exit(2);
+	CHECK(rf_fake_put(world->host, "big", zeros, size, 0644, 1000000) == 0);
+	free(zeros);
+	content_open(world, "big", content);
+	content_begin(world, content);
+	byte = 9;
+	CHECK(pwrite(content->descriptor, &byte, 1, (off_t)(size - 1U)) == 1);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	(void)pthread_mutex_lock(&read_lock);
+	slow_reads = 1;
+	unit_reads = 0;
+	(void)pthread_mutex_unlock(&read_lock);
+	content_release(world, content, RF_CHANGE_CHANGED, 2000);
+	while (reads_so_far() < 20U)
+		pause_ms(2);
+}
+
+static unsigned
+reads_so_far(void)
+{
+	unsigned count;
+
+	(void)pthread_mutex_lock(&read_lock);
+	count = unit_reads;
+	(void)pthread_mutex_unlock(&read_lock);
+	return count;
+}
+
+/* While a long file is compared, a halt and a truncating open are not kept waiting, and the comparing goes on from where it was. */
+static void
+test_long_compare(void)
+{
+	struct world world;
+	struct content content;
+	struct rf_change *newer;
+	struct rf_version version;
+	int descriptor;
+	int64_t began;
+	int which;
+	int round;
+
+	memset(&version, 0, sizeof(version));
+	for (which = 0; which < 3; which++) {
+		world_open(&world, 2, 20);
+		slow_compare(&world, &content);
+		if (which == 0) {
+			began = now_ms();
+			rf_changes_halt(world.changes);
+			CHECK(now_ms() - began < 1000);
+		} else if (which == 1) {
+			began = now_ms();
+			CHECK(rf_changes_begin_empty(world.changes, NODE, "big", &version, &newer, &descriptor) == 0);
+			CHECK(now_ms() - began < 1000);
+			rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
+			(void)close(descriptor);
+			CHECK(wait_ended(&world, 2, LONG_MS));
+		} else {
+			/* Six interruptions, after which the units already compared are not read again. */
+			for (round = 0; round < 6; round++) {
+				pause_ms(250);
+				CHECK(rf_changes_begin_empty(world.changes, NODE, "big", &version, &newer, &descriptor) == 0);
+				rf_changes_leave(world.changes, newer, RF_CHANGE_UNUSED, NULL, NULL);
+				(void)close(descriptor);
+			}
+			CHECK(wait_ended(&world, 7, LONG_MS));
+			CHECK(reads_so_far() <= 1024U + 32U);
+		}
+		(void)pthread_mutex_lock(&read_lock);
+		slow_reads = 0;
+		(void)pthread_mutex_unlock(&read_lock);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("long comparing: a halt and a truncating open within a second, not from the head again\n");
 }
 
 /* A release while a refused write is under way: the bytes are still made CLOSED, and tried once more. */
