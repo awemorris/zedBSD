@@ -141,6 +141,7 @@ static void test_has(const char *name, const char *expected);
 static void test_absent(const char *name, const char *unexpected);
 static void test_narrow(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix);
 static int test_save(struct cal_view *view, const struct kl_canvas *canvas, const char *prefix, const char *name, int glass);
+static void test_page_ink(const struct cal_view *view, const char *name);
 
 /*
  * Draws and drives the view and checks what it logged.
@@ -1052,6 +1053,7 @@ test_accounts(
 	test_frame(&view, ui, style);
 	test_frame(&view, ui, style);
 	(void)test_save(&view, style->canvas, prefix, "account-month-dark", 0);
+	test_page_ink(&view, "desk-calendar-dark");
 
 	/* At 125 %: the months and the week, dark and light. */
 	pixels = malloc((size_t)TEST_SCALED_WIDTH * TEST_SCALED_HEIGHT * sizeof(pixels[0]));
@@ -1778,6 +1780,44 @@ test_double(
 		test_now += 200000U;
 		test_frame(view, ui, style);
 	}
+}
+
+/*
+ * Checks that the number and the words under it are dark on the small desk
+ * calendar's white paper, whatever the appearance.
+ */
+static void
+test_page_ink(
+	const struct cal_view *view,
+	const char *name)
+{
+	const struct kl_image *image;
+	unsigned darkest[2];
+	unsigned green;
+	int x;
+	int y;
+	int part;
+
+	/* The darkest pixel of the number, and of the day of the week below it. */
+	image = &view->pages[SC_TEXTURE_PAGE];
+	darkest[0] = 255U;
+	darkest[1] = 255U;
+	for (y = 90; y < 250; y++) {
+		part = 0;
+		if (y > 210)
+			part = 1;
+		for (x = 0; x < image->width; x++) {
+			green = (image->pixels[(size_t)y * image->stride + (size_t)x] >> 8) & 0xffU;
+			if (green < darkest[part])
+				darkest[part] = green;
+		}
+	}
+	if (darkest[0] > 90U || darkest[1] > 130U) {
+		printf("FAIL %s number=%u words=%u\n", name, darkest[0], darkest[1]);
+		test_failures++;
+		return;
+	}
+	printf("PASS %s\n", name);
 }
 
 /*
