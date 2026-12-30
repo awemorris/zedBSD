@@ -193,7 +193,7 @@ with `passkey`, so the account's sign-in methods apply to them too.
 | --- | --- | --- | --- |
 | Compositor | `_greeter` on the login screen, the user in a session | In a session, the user's key nodes | Checks an application's request before showing it |
 | [`sessiond`](../../userland/desktop/sessiond) | root | The counts of wrong PINs; gives the nodes to the session's user | The login screen for which account logs in; in a session the account is always the session's user |
-| [`passkey`](../../userland/base/passkey/passkey.8) | root (real user ID 0) | `/etc/passkey`, `/etc/shadow` | Its caller, for which account is meant |
+| [`passkey`](../../userland/base/passkey/passkey.8) | root (real user ID 0) | `/etc/passkey`, `/etc/shadow`, `/var/db/passkey` | Its caller, for which account is meant |
 | [`passkey-fido2`](../../userland/base/passkey-fido2/passkey-fido2.8) | root | `/etc/passkey`, the key and card nodes | Not the helper's bytes until they are checked against the record |
 | Device helper | `_passkey` (user ID 79) | Nothing by name; it is given the nodes and two pipes | Nothing from the device |
 | [`fidoctl`](../../userland/base/fidoctl/fidoctl.1) | The invoking user | The key nodes that user may open | |
