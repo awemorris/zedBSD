@@ -14520,6 +14520,17 @@ list_background_size(
 	float scale_height;
 	int width_auto;
 	int height_auto;
+	int no_ratio;
+
+	/* A vector picture with a side of zero of its own has no tile. */
+	if (!gradient &&
+	    image->vector &&
+	    image->has_natural &&
+	    (image->natural_width == 0 || image->natural_height == 0)) {
+		*width = 0;
+		*height = 0;
+		return;
+	}
 
 	/* The image's own size (its resolution and the zoom change what a CSS pixel of it is). */
 	scale = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
@@ -14571,13 +14582,15 @@ list_background_size(
 		*height = (layout_unit)(natural_height * scale + 0.5f);
 		return;
 	}
-	if (width_auto && height_auto && image->vector && image->no_ratio) {
-		*width = area->width;
-		*height = area->height;
-		return;
-	}
 	*width = (layout_unit)natural_width;
 	*height = (layout_unit)natural_height;
+
+	/* A vector picture with no ratio takes from the area each side it has none of its own for. */
+	no_ratio = image->vector && image->no_ratio;
+	if (no_ratio && (image->missing_sides & IMG_NO_WIDTH) != 0)
+		*width = area->width;
+	if (no_ratio && (image->missing_sides & IMG_NO_HEIGHT) != 0)
+		*height = area->height;
 	if (!width_auto)
 		*width = list_background_length(&sizes[0], area->width);
 	if (!height_auto)
@@ -14589,19 +14602,11 @@ list_background_size(
 	if (*height < 0)
 		*height = 0;
 
-	/* An auto side follows the other through the ratio (or takes the area's side when there is none). */
-	if (width_auto && !height_auto) {
-		if (image->vector && image->no_ratio)
-			*width = area->width;
-		else
-			*width = (layout_unit)((float)*height * natural_width / natural_height);
-	}
-	if (height_auto && !width_auto) {
-		if (image->vector && image->no_ratio)
-			*height = area->height;
-		else
-			*height = (layout_unit)((float)*width * natural_height / natural_width);
-	}
+	/* An auto side follows the other through the ratio, when there is one. */
+	if (width_auto && !height_auto && !no_ratio)
+		*width = (layout_unit)((float)*height * natural_width / natural_height);
+	if (height_auto && !width_auto && !no_ratio)
+		*height = (layout_unit)((float)*width * natural_height / natural_width);
 }
 
 /* Resolves a length of the background against a length of its area (a percentage of it, or pixels). */
