@@ -1450,6 +1450,9 @@ main(
 		return 1;
 	}
 
+	/* Each line is out before a sanitizer's report at the end of the run. */
+	(void)setvbuf(stdout, 0, _IONBF, 0);
+
 	write_kernel_bytes(kernel_one, 1);
 	write_kernel_bytes(kernel_two, 2);
 	image_a = read_image(argv[1], &image_a_bytes);
