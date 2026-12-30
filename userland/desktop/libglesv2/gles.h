@@ -420,8 +420,16 @@
 #define GLES_IMAGE_UNITS	8U
 #define GLES_IMAGE_FIRST_BINDING 64U
 
-/* The longest name of an attribute or a uniform, with its terminator. */
-#define GLES_NAME		64U
+/*
+ * The longest name of an attribute or a uniform, with its terminator: 256
+ * characters (the longest a web page's WebGL 1.0 shader may give) and the
+ * NUL, with room to spare for the "[0]" an array's name is reported with,
+ * rounded up to a multiple of 8.
+ */
+#define GLES_NAME		264U
+
+/* The most names glBindAttribLocation records for one program. */
+#define GLES_BOUND_NAMES	1024U
 
 /* The size of one piece of the per-frame stream memory. */
 #define GLES_STREAM_CHUNK	(4U * 1024U * 1024U)
@@ -1012,6 +1020,14 @@ struct gles_shader {
 };
 
 /*
+ * One attribute location glBindAttribLocation gave, for the next link.
+ */
+struct gles_bound {
+	char name[GLES_NAME];
+	GLuint location;
+};
+
+/*
  * One active attribute of a linked program.
  */
 struct gles_attribute {
@@ -1029,10 +1045,11 @@ struct gles_attribute {
  * the application writes it into a buffer).
  */
 struct gles_uniform {
-	/* The GL name (arrays without "[0]"), its GL type and how many elements it has. */
+	/* The GL name (arrays without "[0]"), its GL type, how many elements it has, and whether it is an array (also one of one element). */
 	char name[GLES_NAME];
 	GLenum type;
 	GLint size;
+	int array;
 
 	/* 0 float, 1 int, 2 unsigned, 3 bool, 4 double (8 bytes a component); the components of a column, and the columns (1 unless a matrix). */
 	unsigned base;
@@ -1226,10 +1243,10 @@ struct gles_program {
 	struct gles_shader *tess_control;
 	struct gles_shader *tess_evaluation;
 
-	/* The locations glBindAttribLocation gave, by name, for the next link. */
-	char bound_names[GLES_ATTRIBS][GLES_NAME];
-	GLuint bound_locations[GLES_ATTRIBS];
+	/* The locations glBindAttribLocation gave, by name, for the next link: an allocated list that grows. */
+	struct gles_bound *bound;
 	unsigned bound_count;
+	unsigned bound_capacity;
 
 	/* Whether the last link succeeded, and its log. */
 	int linked;
@@ -2388,10 +2405,10 @@ struct gles_spirv {
 	/* The stage: 0 vertex, 4 fragment, 5 compute (SPIR-V's execution models). */
 	uint32_t model;
 
-	/* The inputs and outputs by location (built-ins left out). */
-	struct gles_spirv_variable inputs[GLES_ATTRIBS * 2U];
+	/* The inputs and outputs by location (built-ins left out), GLES_ATTRIBS * 2 of each allocated. */
+	struct gles_spirv_variable *inputs;
 	unsigned input_count;
-	struct gles_spirv_variable outputs[GLES_ATTRIBS * 2U];
+	struct gles_spirv_variable *outputs;
 	unsigned output_count;
 
 	/* The default uniform block's leaves and samplers, its binding and size (0 when none). */
@@ -2405,11 +2422,11 @@ struct gles_spirv {
 	/*
 	 * The bindings of the uniform blocks other than the default one
 	 * (GLSL's named blocks), their descriptors (an array of blocks' length,
-	 * else 1), and their blocks' type names.
+	 * else 1), and their blocks' type names (GLES_NAMED_BLOCKS allocated).
 	 */
 	uint32_t named_bindings[GLES_NAMED_BLOCKS];
 	uint32_t named_counts[GLES_NAMED_BLOCKS];
-	char named_names[GLES_NAMED_BLOCKS][GLES_NAME];
+	char (*named_names)[GLES_NAME];
 	unsigned named_count;
 };
 
