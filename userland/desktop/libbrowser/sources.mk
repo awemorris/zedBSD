@@ -150,7 +150,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wasm/module.c \
 	$(LIBBROWSER_DIR)/wasm/reader.c \
 	$(LIBBROWSER_DIR)/wasm/instruction.c \
-	$(LIBBROWSER_DIR)/wasm/validate.c
+	$(LIBBROWSER_DIR)/wasm/validate.c \
+	$(LIBBROWSER_DIR)/wgsl/lexer.c \
+	$(LIBBROWSER_DIR)/wgsl/number.c \
+	$(LIBBROWSER_DIR)/wgsl/template.c
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
