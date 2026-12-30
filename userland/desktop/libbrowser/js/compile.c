@@ -4439,11 +4439,19 @@ compile_parameters(
 			continue;
 		}
 
+		/* A default cannot read its own name or a later one; a pattern's names are bound one by one. */
+		fc->pending_parameter = parameter->next;
+		if (parameter->kind == JS_NODE_ASSIGNMENT_PATTERN && parameter->first->kind == JS_NODE_IDENTIFIER)
+			fc->pending_parameter = parameter;
+
 		/* A default or a pattern takes its argument. */
 		if (parameter->kind != JS_NODE_IDENTIFIER)
 			js_bind_pattern(fc, parameter, index, JS_BIND_VAR);
 		index++;
 	}
+
+	/* The body reads every parameter. */
+	fc->pending_parameter = NULL;
 }
 
 /* Compiles a class declaration: the class, then its name's binding takes it. */
