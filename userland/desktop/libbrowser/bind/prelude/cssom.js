@@ -31,6 +31,8 @@
     var ARR_PUSH = UNCURRY(Array.prototype.push), STRING_FROM_CODE_POINT = String.fromCodePoint;
     var ARR_JOIN = UNCURRY(Array.prototype.join);
     var ARR_SPLICE = UNCURRY(Array.prototype.splice);
+    var ARR_VALUES = Array.prototype.values;
+    var OBJECT_FREEZE = Object.freeze;
     var RE_EXEC = UNCURRY(RegExp.prototype.exec);
     var RE_TEST = UNCURRY(RegExp.prototype.test);
     var CSS_DECL_PROTO = g.CSSStyleDeclaration ? g.CSSStyleDeclaration.prototype : null;
@@ -687,6 +689,34 @@
     }
 
     // --- Rule objects
+    // rule when it is a rule object of kind, for the members that only those have.
+    function ruleOfKind(rule, kind) {
+      if (!rule || typeof rule !== 'object' || rule._kind !== kind) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return rule;
+    }
+    // A page selector as CSSOM writes it (empty, or a page name followed by the pseudo-classes :first, :left, :right and :blank);
+    // null when the text is none.
+    function pageSelector(text) {
+      var t = trim(text), i = 0, end, name = '', out = '', word;
+      if (t === '') return '';
+      if (t[0] !== ':') {
+        end = scanIdentEnd(t, 0);
+        if (end < 0) return null;
+        name = STR_SLICE(t, 0, end);
+        if (STR_LOWER(unescapeCss(name)) === 'auto') return null;
+        i = end;
+      }
+      while (i < t.length) {
+        if (t[i] !== ':') return null;
+        end = scanIdentEnd(t, i + 1);
+        if (end < 0) return null;
+        word = STR_LOWER(STR_SLICE(t, i + 1, end));
+        if (word !== 'first' && word !== 'left' && word !== 'right' && word !== 'blank') return null;
+        out += ':' + word;
+        i = end;
+      }
+      return name + out;
+    }
     var TYPES = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, keyframe: 8, namespace: 10, 'counter-style': 11, supports: 12, 'font-feature-values': 14 };
     function throwIllegal(k) { if (k !== RK) throw new TypeError('Illegal constructor'); }
     class CSSRule {
@@ -701,23 +731,43 @@
         return this._sheet || null;
       }
     }
-    ['STYLE_RULE:1', 'CHARSET_RULE:2', 'IMPORT_RULE:3', 'MEDIA_RULE:4', 'FONT_FACE_RULE:5', 'PAGE_RULE:6', 'KEYFRAMES_RULE:7', 'KEYFRAME_RULE:8',
-      'NAMESPACE_RULE:10', 'COUNTER_STYLE_RULE:11', 'SUPPORTS_RULE:12', 'FONT_FEATURE_VALUES_RULE:14'].forEach(function (p) {
+    ['STYLE_RULE:1', 'CHARSET_RULE:2', 'IMPORT_RULE:3', 'MEDIA_RULE:4', 'FONT_FACE_RULE:5', 'PAGE_RULE:6', 'MARGIN_RULE:9', 'NAMESPACE_RULE:10',
+      'KEYFRAMES_RULE:7', 'KEYFRAME_RULE:8', 'COUNTER_STYLE_RULE:11', 'FONT_FEATURE_VALUES_RULE:14', 'SUPPORTS_RULE:12'].forEach(function (p) {
       var kv = p.split(':');
       OBJECT_DEFINE_PROPERTY(CSSRule, kv[0], { value: +kv[1], enumerable: true });
       OBJECT_DEFINE_PROPERTY(CSSRule.prototype, kv[0], { value: +kv[1], enumerable: true });
     });
     tag(CSSRule, 'CSSRule');
 
+    // What each list made below lists, for the members of CSSRuleList.prototype.
+    var listData = new SAFE_WEAK_MAP();
+    var LIST_PROTO = g.CSSRuleList ? g.CSSRuleList.prototype : null;
+    if (LIST_PROTO) {
+      var nativeListLength = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(LIST_PROTO, 'length');
+      OBJECT_DEFINE_PROPERTY(LIST_PROTO, 'item', { __proto__: null, value: ({ item(index) {
+        var data = WEAK_MAP_GET(listData, this), i;
+        if (!data) throw new SAFE_TYPE_ERROR('Illegal invocation');
+        if (arguments.length < 1)
+          throw new SAFE_TYPE_ERROR("Failed to execute 'item' on 'CSSRuleList': 1 argument required, but only 0 present.");
+        i = index >>> 0;
+        return i < data.size() ? data.at(i) : null;
+      } }).item, writable: true, enumerable: true, configurable: true });
+      OBJECT_DEFINE_PROPERTY(LIST_PROTO, 'length', { __proto__: null, get: function () {
+        var data = WEAK_MAP_GET(listData, this);
+        if (data) return data.size();
+        if (!nativeListLength || !nativeListLength.get) throw new SAFE_TYPE_ERROR('Illegal invocation');
+        return REFLECT_APPLY(nativeListLength.get, this, []);
+      }, enumerable: true, configurable: true });
+    }
+
     // The rules inside a rule or a sheet, as a live list: size() is the number of rules now, at(i) the rule at an index.
     function makeList(size, at) {
-      var target = OBJECT_CREATE(g.CSSRuleList ? g.CSSRuleList.prototype : Object.prototype);
+      var target = OBJECT_CREATE(LIST_PROTO || Object.prototype), list;
       function isIndex(k) { return typeof k === 'string' && /^(0|[1-9][0-9]*)$/.test(k); }
-      return new SAFE_PROXY(target, {
+      list = new SAFE_PROXY(target, {
         __proto__: null,
         get: function (t, k, r) {
           if (k === 'length') return size();
-          if (k === 'item') return function item(i) { i = i >>> 0; return i < size() ? at(i) : null; };
           if (isIndex(k)) return +k < size() ? at(+k) : undefined;
           return REFLECT_GET(t, k, r);
         },
@@ -733,6 +783,8 @@
         },
         set: function (t, k, v, r) { return isIndex(k) ? false : REFLECT_SET(t, k, v, r); }
       });
+      WEAK_MAP_SET(listData, list, { __proto__: null, size: size, at: at });
+      return list;
     }
     // The list of an array of rule objects (a rule's own).
     function arrayList(rule) {
@@ -949,6 +1001,17 @@
       }
       get containerName() { var q = containerQueries(this._prelude) || []; return q.length === 1 ? q[0][0] : ''; }
       get containerQuery() { var q = containerQueries(this._prelude) || []; return q.length === 1 ? q[0][1] : ''; }
+      // The same frozen list while the prelude is the same.
+      get conditions() {
+        var rule = ruleOfKind(this, 'container'), queries, list, i;
+        if (rule._conditionsFor === rule._prelude) return rule._conditions;
+        queries = containerQueries(rule._prelude) || [];
+        list = [];
+        for (i = 0; i < queries.length; i++) ARR_PUSH(list, { name: queries[i][0], query: queries[i][1] });
+        hidden(rule, '_conditions', OBJECT_FREEZE(list));
+        hidden(rule, '_conditionsFor', rule._prelude);
+        return rule._conditions;
+      }
     }
     tag(CSSContainerRule, 'CSSContainerRule');
     class CSSScopeRule extends CSSGroupingRule {
@@ -991,7 +1054,14 @@
     tag(CSSCounterStyleRule, 'CSSCounterStyleRule');
     class CSSPageRule extends CSSGroupingRule {
       get selectorText() { return this._prelude; }
+      set selectorText(v) {
+        var rule = ruleOfKind(this, 'page'), next = pageSelector(SAFE_STRING(v)), old = rule._prelude;
+        if (next === null) return;
+        rule._prelude = next;
+        if (!rule._commit()) rule._prelude = old;
+      }
       get style() { return descsOf(this); }
+      set style(v) { ruleOfKind(this, 'page'); this.style.cssText = SAFE_STRING(v); }
     }
     delete CSSPageRule.prototype.constructor;
     OBJECT_DEFINE_PROPERTY(CSSPageRule.prototype, 'constructor', { __proto__: null, value: CSSPageRule, writable: true, enumerable: false, configurable: true });
@@ -1036,17 +1106,116 @@
       get supportsText() { return importParts(this._prelude).supports; }
     }
     tag(CSSImportRule, 'CSSImportRule');
-    class CSSKeyframesRule extends CSSRule {
-      get name() { return this._prelude; }
-      get cssRules() {
-        if (!this._list) hidden(this, '_list', arrayList(this));
-        return this._list;
-      }
+    // The list of keyframe offsets (from, to or a percentage from 0% to 100%, separated by commas) as percentages joined by ", ";
+    // null when one of them is no offset.
+    function keyList(text) {
+      var rest = withoutComments(text), out = '', pos = 0, comma, item, low, n;
+      do {
+        comma = STRING_INDEX_OF(rest, ',', pos);
+        item = trim(comma < 0 ? STR_SLICE(rest, pos) : STR_SLICE(rest, pos, comma));
+        pos = comma + 1;
+        low = STR_LOWER(item);
+        if (low === 'from') n = 0;
+        else if (low === 'to') n = 100;
+        else {
+          if (!RE_TEST(/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%$/, low)) return null;
+          n = +STR_SLICE(item, 0, -1);
+          if (!(n >= 0 && n <= 100)) return null;
+        }
+        out += (out === '' ? '' : ', ') + SAFE_STRING(n) + '%';
+      } while (comma >= 0);
+      return out;
     }
+    // The name of an @keyframes prelude, an identifier or a string, without its escapes.
+    function keyframesName(prelude) {
+      var t = trim(withoutComments(prelude));
+      if (parseQuotedOnly(t) !== null) t = parseQuotedOnly(t);
+      return unescapeCss(t);
+    }
+    // The keyframes are also the rule's own indexed members, set again whenever their number changes.
+    function syncIndexes(rule) {
+      var i, old = rule._indexed || 0;
+      for (i = 0; i < old; i++) REFLECT_DELETE_PROPERTY(rule, SAFE_STRING(i));
+      for (i = 0; i < rule._children.length; i++) {
+        OBJECT_DEFINE_PROPERTY(rule, SAFE_STRING(i), { __proto__: null, value: rule._children[i], writable: false, enumerable: true, configurable: true });
+      }
+      hidden(rule, '_indexed', rule._children.length);
+    }
+    function keyframesOf(rule) {
+      if (!rule || typeof rule !== 'object' || (rule._kind !== 'keyframes' && rule._kind !== '-webkit-keyframes'))
+        throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return rule;
+    }
+    // The index of the last keyframe whose offsets are the ones key lists, in the same order; -1 when there is none.
+    function findKeyframe(rule, key) {
+      var list = keyList(key), i;
+      if (list === null) return -1;
+      for (i = rule._children.length - 1; i >= 0; i--) if (rule._children[i]._prelude === list) return i;
+      return -1;
+    }
+    function keyArgument(name, count) {
+      if (count < 1)
+        throw new SAFE_TYPE_ERROR("Failed to execute '" + name + "' on 'CSSKeyframesRule': 1 argument required, but only 0 present.");
+    }
+    class CSSKeyframesRule extends CSSRule {
+      get name() { return keyframesOf(this)._prelude; }
+      set name(v) {
+        var rule = keyframesOf(this), old = rule._prelude;
+        rule._prelude = SAFE_STRING(v);
+        if (!rule._commit()) rule._prelude = old;
+      }
+      get cssRules() {
+        var rule = keyframesOf(this);
+        if (!rule._list) hidden(rule, '_list', arrayList(rule));
+        return rule._list;
+      }
+      appendRule(text) {
+        var rule = keyframesOf(this), r, j, end;
+        keyArgument('appendRule', arguments.length);
+        text = trim(SAFE_STRING(text));
+        r = parseRule(text);
+        j = scanTo(text, 0, '{;}');
+        if (r.at !== null || r.body === null || j < 0 || text[j] !== '{') return;
+        end = matchBlock(text, j);
+        if (end < text.length && trim(withoutComments(STR_SLICE(text, end + 1))) !== '') return;
+        if (keyList(r.prelude) === null) return;
+        ARR_PUSH(rule._children, makeKeyframe(text, rule._sheet, rule));
+        syncIndexes(rule);
+        rule._commit();
+      }
+      deleteRule(select) {
+        var rule = keyframesOf(this), i;
+        keyArgument('deleteRule', arguments.length);
+        i = findKeyframe(rule, SAFE_STRING(select));
+        if (i < 0) return;
+        hidden(rule._children[i], '_gone', true);
+        ARR_SPLICE(rule._children, i, 1);
+        syncIndexes(rule);
+        rule._commit();
+      }
+      findRule(select) {
+        var rule = keyframesOf(this), i;
+        keyArgument('findRule', arguments.length);
+        i = findKeyframe(rule, SAFE_STRING(select));
+        return i < 0 ? null : rule._children[i];
+      }
+      get length() { return keyframesOf(this)._children.length; }
+    }
+    OBJECT_DEFINE_PROPERTY(CSSKeyframesRule.prototype, Symbol.iterator, { __proto__: null, value: ARR_VALUES, writable: true, configurable: true });
     tag(CSSKeyframesRule, 'CSSKeyframesRule');
     class CSSKeyframeRule extends CSSRule {
-      get keyText() { return this._prelude; }
+      get keyText() { return ruleOfKind(this, 'keyframe')._prelude; }
+      set keyText(v) {
+        var rule = ruleOfKind(this, 'keyframe'), text = SAFE_STRING(v), next = keyList(text), old = rule._prelude;
+        if (next === null) {
+          throw new SAFE_DOM_EXCEPTION("Failed to set the 'keyText' property on 'CSSKeyframeRule': The key '" + text +
+            "' is invalid and cannot be parsed", 'SyntaxError');
+        }
+        rule._prelude = next;
+        if (!rule._commit()) rule._prelude = old;
+      }
       get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
+      set style(v) { ruleOfKind(this, 'keyframe'); this.style.cssText = SAFE_STRING(v); }
     }
     tag(CSSKeyframeRule, 'CSSKeyframeRule');
     class CSSViewTransitionRule extends CSSRule { }
@@ -1172,6 +1341,7 @@
     class CSSPositionTryRule extends CSSRule {
       get name() { return this._prelude; }
       get style() { return this._tryDecls; }
+      set style(v) { ruleOfKind(this, 'position-try')._tryDecls.cssText = SAFE_STRING(v); }
     }
     tag(CSSPositionTryRule, 'CSSPositionTryRule');
 
@@ -1833,9 +2003,16 @@
         hidden(rule, '_tryDecls', d);
         if (r.body !== null) d._fill(parseItems(r.body, true).filter(function (x) { return x.decls !== undefined; }).map(function (x) { return x.decls; }).join(';'));
       } else if (C === CSSKeyframesRule) {
+        hidden(rule, '_prelude', keyframesName(r.prelude));
         hidden(rule, '_children', []);
         items = r.body === null ? [] : parseItems(r.body, false);
-        for (i = 0; i < items.length; i++) if (items[i].rule) rule._children.push(makeKeyframe(items[i].rule, sheet, rule));
+        for (i = 0; i < items.length; i++) {
+          // A keyframe whose list of offsets is invalid is no rule.
+          if (!items[i].rule) continue;
+          child = makeKeyframe(items[i].rule, sheet, rule);
+          if (child !== null) ARR_PUSH(rule._children, child);
+        }
+        syncIndexes(rule);
       } else if (C === CSSNamespaceRule || C === CSSImportRule || C === CSSLayerStatementRule || C === CSSViewTransitionRule || C === CSSRule) {
         // Kept as written.
       } else if (C === CSSFontFaceRule) {
@@ -1867,13 +2044,14 @@
       return rawText(list.filter(function (d) { return !d[2]; }));
     }
     function makeKeyframe(src, sheet, parent) {
-      var r = parseRule(src), rule = newRule(CSSKeyframeRule);
+      var r = parseRule(src), rule = newRule(CSSKeyframeRule), offsets = keyList(r.prelude);
+      if (offsets === null) return null;
       hidden(rule, '_kind', 'keyframe');
       hidden(rule, '_sheet', sheet);
       hidden(rule, '_parent', parent);
       hidden(rule, '_commit', commit);
       hidden(rule, '_text', serialize);
-      hidden(rule, '_prelude', r.prelude.split(',').map(trim).join(', '));
+      hidden(rule, '_prelude', offsets);
       scratchStyle(rule, r.body === null ? '' : keyframeText(r.body));
       return rule;
     }
@@ -1922,6 +2100,8 @@
             if (queries !== '') head += ' ' + (closedMedia(queries) || 'not all');
           } else if (kind === 'scope') {
             head += (rule._scope[0] !== null ? ' (' + rule._scope[0] + ')' : '') + (rule._scope[1] !== null ? ' to (' + rule._scope[1] + ')' : '');
+          } else if (kind === 'keyframes' || kind === '-webkit-keyframes') {
+            head += ' ' + serializeCssIdent(rule._prelude);
           } else if (rule._prelude !== '') {
             head += ' ' + rule._prelude;
           }
@@ -1930,7 +2110,8 @@
             ct = rule._children[i].cssText;
             if (ct !== '') inner += '  ' + ct + '\n';
           }
-          return head + ' {\n' + inner + '}';
+          // An @keyframes rule has a space before its line break.
+          return head + (kind === 'keyframes' || kind === '-webkit-keyframes' ? ' { \n' : ' {\n') + inner + '}';
         case 'import': return importText(importParts(rule._prelude), rule.media.mediaText);
         default:
           if (MARGIN_AT[kind]) return '@' + kind + ' { ' + (declsText(rule) !== '' ? declsText(rule) + ' ' : '') + '}';

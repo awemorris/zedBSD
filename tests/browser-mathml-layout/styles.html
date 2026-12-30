@@ -1,0 +1,39 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: N; src: url(../../userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf); }
+math:not(.own) { font-family: N; }
+body { font: italic bold 100px serif; line-height: 3; text-indent: 9px; letter-spacing: 2px; }</style>
+<body><script>
+document.fonts.load('100px N').then(() => {
+// The computed values the user agent's sheet gives.
+const P = ['display', 'font-size', 'math-style', 'math-depth'];
+const show = (name, e, props) => { const s = getComputedStyle(e); console.log('TT ' + name + ': ' + (props || P).map((p) => s.getPropertyValue(p)).join(' | ')); };
+const make = (html) => { const d = document.createElement('div'); d.innerHTML = html; document.body.append(d); return d; };
+const each = (html) => { const d = make(html); for (const e of d.querySelectorAll('*')) show(e.localName, e); };
+each('<math><semantics><mrow><mi>x</mi><mo>+</mo><mn>1</mn><mtext>t</mtext><ms>s</ms><mspace></mspace></mrow><annotation encoding="application/x-tex">x</annotation><annotation-xml>y</annotation-xml></semantics></math>');
+each('<math display="block"><mfrac><mfrac><mi>x</mi><mi>y</mi></mfrac><mi>y</mi></mfrac></math>');
+each('<math><mfrac><mfrac><mi>x</mi><mi>y</mi></mfrac><mi>y</mi></mfrac></math>');
+each('<math><msup><mi>x</mi><msub><mi>y</mi><mi>z</mi></msub></msup><msubsup><mi>x</mi><mi>y</mi><mi>z</mi></msubsup><mroot><mi>x</mi><mi>y</mi></mroot><msqrt><mi>x</mi></msqrt></math>');
+each('<math><mstyle displaystyle="true"><mfrac><mi>x</mi><mi>y</mi></mfrac></mstyle><mstyle displaystyle="false"><mi>x</mi></mstyle></math>');
+each('<math display="BLOCK"><mi>x</mi></math>');
+each('<math><maction><mi>x</mi><mi>y</mi></maction><mphantom><mi>x</mi></mphantom></math>');
+const m = make('<math class="own"><merror><mi>x</mi></merror><mfrac><mi>x</mi><mi>y</mi></mfrac><mphantom></mphantom><mtable><mtr><mtd></mtd></mtr></mtable></math>');
+show('math font', m.firstChild, ['font-family', 'font-style', 'font-weight', 'line-height', 'text-indent', 'letter-spacing', 'direction']);
+show('merror', m.querySelector('merror'), ['border-top-width', 'border-top-style', 'border-top-color', 'background-color']);
+show('mfrac', m.querySelector('mfrac'), ['padding-left', 'padding-right', 'padding-top']);
+show('mphantom', m.querySelector('mphantom'), ['visibility']);
+for (const n of ['mtable', 'mtr', 'mtd']) show(n, m.querySelector(n), ['display', 'text-align']);
+// The properties themselves.
+const p = document.createElement('p');
+document.body.append(p);
+for (const [k, v] of [['display', 'math'], ['display', 'block math'], ['display', 'inline math'], ['display', 'math inline'], ['display', 'math math'], ['math-style', 'compact'], ['math-style', 'x'],
+    ['math-depth', 'auto-add'], ['math-depth', 'add(2)'], ['math-depth', 'add(-1)'], ['math-depth', '3'], ['math-depth', '-3'], ['math-depth', '1.5'], ['math-depth', 'add(1.5)'], ['math-depth', 'add()'], ['font-size', 'math']]) {
+  p.style.cssText = '';
+  p.style.setProperty(k, v);
+  console.log('TT ' + k + ': ' + v + ' -> ' + p.style.getPropertyValue(k) + ' / ' + getComputedStyle(p).getPropertyValue(k) + ' ' + CSS.supports(k, v));
+}
+const q = make('<b style="font-family:N;math-style:compact;math-depth:2"><u><s style="font-size:math;math-depth:auto-add"></s></u></b>');
+for (const e of q.querySelectorAll('*')) show('inherited ' + e.localName, e, ['math-style', 'math-depth', 'font-size']);
+});
+</script>

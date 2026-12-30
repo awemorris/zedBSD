@@ -313,6 +313,7 @@ static int prelude_media_query_array(struct vm_realm *realm, const struct wb_uni
 static int prelude_container_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_cookie_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_svg_string_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_cookie_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -355,6 +356,8 @@ static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, con
 static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_easing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ease(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8627,6 +8630,28 @@ prelude_set_cookie_hook(
 	return 0;
 }
 
+/* setSvgStringHook(function): the function that gives an SVG element's href as an SVGAnimatedString. */
+static int
+prelude_set_svg_string_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setSvgStringHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->svg_string_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
 /* cookieWatch(on): starts or stops watching the cookies for this window; watching begins after the changes there are now. */
 static int
 prelude_cookie_watch(
@@ -11647,6 +11672,70 @@ prelude_script_animation(
 		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, rate, number[7] == 2.0 ? 2 : 1);
 	wb_buffer_release(&easing);
 	free(units);
+	return status;
+}
+
+/* easing(text): the computed text of an easing a script wrote (linear() with every point's position), or null when it is none. */
+static int
+prelude_easing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct wb_buffer text;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_string(value))
+		return 0;
+
+	/* The units are copied before anything is made on the heap. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	if (status == 0)
+		status = css_timing_canonical(units.data, units.length, &text);
+	if (status == 0)
+		status = bind_string(realm, wb_buffer_string(&text), result);
+	if (status == EINVAL)
+		status = 0;
+	wb_units_release(&units);
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* ease(text, x): the value of an easing's computed text at a progress. */
+static int
+prelude_ease(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer text;
+	double progress;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_number(realm, js_argument(args, count, 1), &progress);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&text);
+	status = prelude_utf8_argument(args, count, 0, &text, &present);
+	if (status == 0 && present)
+		progress = (double)css_timing_ease((float)progress, wb_buffer_string(&text));
+	if (status == 0)
+		*result = vm_value_number(progress);
+	wb_buffer_release(&text);
 	return status;
 }
 
@@ -16233,6 +16322,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "easing", 1, prelude_easing, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "easing", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ease", 2, prelude_ease, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ease", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionStyle", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -16587,6 +16684,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setCookieHook", 1, prelude_set_cookie_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCookieHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setSvgStringHook", 1, prelude_set_svg_string_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setSvgStringHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cookieWatch", 1, prelude_cookie_watch, NULL, &function);
 	if (status == 0)

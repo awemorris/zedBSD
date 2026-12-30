@@ -217,6 +217,75 @@ $('c0').style.transform = 'rotateY(180deg)'; t(at(0)); $('c0').style.transform =
 @@ preserve-3d-contains
 <div style="transform-style:preserve-3d;margin:20px;height:5px;width:50px"><div id=c style="position:fixed;top:0;left:0">x</div></div><div style="transform-style:flat;margin:20px;height:5px"><div id=d style="position:fixed;top:0;left:0">x</div></div><div style="backface-visibility:hidden;margin:20px;height:5px"><div id=e style="position:fixed;top:0;left:0">x</div></div><script>t(['c','d','e'].map(function(i){var r=$(i).getBoundingClientRect();return r.x+','+r.y}).join(' '))</script>
 = 20,20 0,0 0,0
+@@ easing-linear-parse
+<p id=a>x<script>["linear(0, 1)","linear(0, 0.5 20%, 1)","linear(0,.25 25% 75%,1)","linear(0 50%, 1 20%, 2)","linear(0, 0.2, 0.4, 1)","linear(50% 0.5, 1)","linear(-0.5, 1.5)","linear(calc(1/2), 1 calc(10% + 20%), 2)","LINEAR(0, 1)","linear(0 -20%, 1 120%)","linear(0,0.1 10% 5%,1)","linear(0.00012345,1)","linear(0 0%, 0 0%, 1)",
+"linear()","linear(0)","linear(0 0%)","linear(0, 1,)","linear(0 10% 20% 30%, 1)","linear(0 10px, 1)","linear(0 1)","linear(,0,1)","linear(0 0, 1)"].forEach(function (e) { var s = $('a').style; s.transition = s.animation = ''; s.transitionTimingFunction = e; var x = s.transitionTimingFunction; s.animation = 'k 1s ' + e + ' 2s'; s.transition = 'width 1s ' + e + ', height 2s ease-in';
+t(e + ' => ' + x + '; ' + css('a', 'animation-timing-function') + '; ' + css('a', 'transition-timing-function') + '; ' + CSS.supports('animation-timing-function', e)) })</script>
+= linear(0, 1) => linear(0 0%, 1 100%); linear(0 0%, 1 100%); linear(0 0%, 1 100%), ease-in; true
+= linear(0, 0.5 20%, 1) => linear(0 0%, 0.5 20%, 1 100%); linear(0 0%, 0.5 20%, 1 100%); linear(0 0%, 0.5 20%, 1 100%), ease-in; true
+= linear(0,.25 25% 75%,1) => linear(0 0%, 0.25 25%, 0.25 75%, 1 100%); linear(0 0%, 0.25 25%, 0.25 75%, 1 100%); linear(0 0%, 0.25 25%, 0.25 75%, 1 100%), ease-in; true
+= linear(0 50%, 1 20%, 2) => linear(0 50%, 1 50%, 2 100%); linear(0 50%, 1 50%, 2 100%); linear(0 50%, 1 50%, 2 100%), ease-in; true
+= linear(0, 0.2, 0.4, 1) => linear(0 0%, 0.2 33.3333%, 0.4 66.6667%, 1 100%); linear(0 0%, 0.2 33.3333%, 0.4 66.6667%, 1 100%); linear(0 0%, 0.2 33.3333%, 0.4 66.6667%, 1 100%), ease-in; true
+= linear(50% 0.5, 1) => linear(0.5 50%, 1 100%); linear(0.5 50%, 1 100%); linear(0.5 50%, 1 100%), ease-in; true
+= linear(-0.5, 1.5) => linear(-0.5 0%, 1.5 100%); linear(-0.5 0%, 1.5 100%); linear(-0.5 0%, 1.5 100%), ease-in; true
+= linear(calc(1/2), 1 calc(10% + 20%), 2) => linear(0.5 0%, 1 30%, 2 100%); linear(0.5 0%, 1 30%, 2 100%); linear(0.5 0%, 1 30%, 2 100%), ease-in; true
+= LINEAR(0, 1) => linear(0 0%, 1 100%); linear(0 0%, 1 100%); linear(0 0%, 1 100%), ease-in; true
+= linear(0 -20%, 1 120%) => linear(0 -20%, 1 120%); linear(0 -20%, 1 120%); linear(0 -20%, 1 120%), ease-in; true
+= linear(0,0.1 10% 5%,1) => linear(0 0%, 0.1 10%, 0.1 10%, 1 100%); linear(0 0%, 0.1 10%, 0.1 10%, 1 100%); linear(0 0%, 0.1 10%, 0.1 10%, 1 100%), ease-in; true
+= linear(0.00012345,1) => linear(0.00012345 0%, 1 100%); linear(0.00012345 0%, 1 100%); linear(0.00012345 0%, 1 100%), ease-in; true
+= linear(0 0%, 0 0%, 1) => linear(0 0%, 0 0%, 1 100%); linear(0 0%, 0 0%, 1 100%); linear(0 0%, 0 0%, 1 100%), ease-in; true
+= linear() => ; ease; ease; false
+= linear(0) => ; ease; ease; false
+= linear(0 0%) => ; ease; ease; false
+= linear(0, 1,) => ; ease; ease; false
+= linear(0 10% 20% 30%, 1) => ; ease; ease; false
+= linear(0 10px, 1) => ; ease; ease; false
+= linear(0 1) => ; ease; ease; false
+= linear(,0,1) => ; ease; ease; false
+= linear(0 0, 1) => ; ease; ease; false
+@@ easing-linear-animate
+<p id=a style="width:0">x<script>function v(e, k) { t(e, k ? 'frame' : 'effect', [0, 10, 25, 50, 75, 90, 100].map(function (p) { return why(function () { var a = $('a').animate(k ? [{ width: '0px', easing: e }, { width: '1000px' }] : { width: ['0px', '1000px'] }, { duration: 1000, fill: 'both', easing: k ? 'linear' : e }); a.pause(); a.currentTime = p * 10; var w = css('a', 'width'); a.cancel(); return w }) }).join(' ')) }
+["linear(0,0.8 50%,1)","linear(0,.25 25% 75%,1)","linear(0 50%, 1 20%, 2)","linear(0 10%, 1 90%)","linear(0, 0.2, 0.4, 1)","linear(0.5, 1)","linear(0, 1 50%, 0 50%, 1)","linear(0)","linear()","linear(0 1)"].forEach(function (e) { v(e, 0); v(e, 1) });
+var a = $('a').animate({ width: ['0px', '1px'] }, { duration: 1000, easing: 'linear(0, .5 20%, 1)' }); t(a.effect.getTiming().easing); t(a.effect.getComputedTiming().easing); a.effect.updateTiming({ easing: 'linear(0,1)' }); t(a.effect.getTiming().easing);
+a = $('a').animate([{ width: '0px', easing: 'linear(0, .5 20%, 1)' }, { width: '1px' }], 10); t(a.effect.getKeyframes()[0].easing); t(why(function () { new KeyframeEffect($('a'), [{ width: '0px', easing: 'linear(0 1)' }], 10); return 'ok' }))</script>
+= linear(0,0.8 50%,1) effect 0px 160px 400px 800px 900px 960px 1000px
+= linear(0,0.8 50%,1) frame 0px 160px 400px 800px 900px 960px 1000px
+= linear(0,.25 25% 75%,1) effect 0px 100px 250px 250px 250px 700px 1000px
+= linear(0,.25 25% 75%,1) frame 0px 100px 250px 250px 250px 700px 1000px
+= linear(0 50%, 1 20%, 2) effect 1000px 1000px 1000px 1000px 1500px 1800px 2000px
+= linear(0 50%, 1 20%, 2) frame 1000px 1000px 1000px 1000px 1500px 1800px 2000px
+= linear(0 10%, 1 90%) effect 0px 0px 187.5px 500px 812.5px 1000px 1125px
+= linear(0 10%, 1 90%) frame 0px 0px 187.5px 500px 812.5px 1000px 1125px
+= linear(0, 0.2, 0.4, 1) effect 0px 60px 150px 300px 550px 820px 1000px
+= linear(0, 0.2, 0.4, 1) frame 0px 60px 150px 300px 550px 820px 1000px
+= linear(0.5, 1) effect 500px 550px 625px 750px 875px 950px 1000px
+= linear(0.5, 1) frame 500px 550px 625px 750px 875px 950px 1000px
+= linear(0, 1 50%, 0 50%, 1) effect 0px 200px 500px 0px 500px 800px 1000px
+= linear(0, 1 50%, 0 50%, 1) frame 0px 200px 500px 0px 500px 800px 1000px
+= linear(0) effect TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0) frame TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear() effect TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear() frame TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0 1) effect TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0 1) frame TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+= linear(0 0%, 0.5 20%, 1 100%)
+= linear(0 0%, 0.5 20%, 1 100%)
+= linear(0 0%, 1 100%)
+= linear(0 0%, 0.5 20%, 1 100%)
+= TypeError
+@@ easing-linear-css http
+<style>@keyframes k{from{width:0;animation-timing-function:linear(0,0.8 50%,1)}to{width:1000px}}@keyframes m{from{width:0}to{width:1000px}}#a{animation:k 1s paused -.25s both}#b{animation:m 1s linear(0,0.8 50%,1) paused -.25s both}#c{transition:height 1s linear(0,0.8 50%,1);height:0}#d{transition:margin-left 1s linear(0,1.2 50%,1);margin-left:0}</style><p id=a>x<p id=b>x<p id=c>x<p id=d>x<script>t(css('a', 'width'), css('b', 'width'));
+onload = function () { requestAnimationFrame(function () { $('c').offsetWidth; $('c').style.height = '1000px'; $('d').style.marginLeft = '1000px'; var l = document.getAnimations().filter(function (a) { return a.transitionProperty });
+l.forEach(function (a) { a.pause(); a.currentTime = a.transitionProperty == 'height' ? 250 : 500 }); t(css('c', 'height'), css('d', 'margin-left')); l.forEach(function (a) { t(a.transitionProperty, a.effect.getTiming().easing) }) }) }</script>
+= 400px 400px
+= 400px 1200px
+= height linear(0 0%, 0.8 50%, 1 100%)
+= margin-left linear(0 0%, 1.2 50%, 1 100%)
+@@ easing-linear-long
+<p id=a>x<script>var pts = []; for (var i = 0; i <= 120; i++) pts.push((i / 120 * i / 120).toFixed(4)); var e = 'linear(' + pts.join(', ') + ')'; $('a').style.transition = 'width 1s ' + e; var c = css('a', 'transition-timing-function'); t(c.length, c.slice(0, 60), c.slice(-40));
+$('a').style.cssText = 'width:0'; var a = $('a').animate({ width: ['0px', '1000px'] }, { duration: 1000, easing: e }); a.pause(); a.currentTime = 750; t(css('a', 'width'))</script>
+= 1868 linear(0 0%, 0.0001 0.833333%, 0.0003 1.66667%, 0.0006 2.5%, .9669 98.3333%, 0.9834 99.1667%, 1 100%)
+= 562.5px
 @@ waapi-rate-state
 <div id=a style="width:10px;height:10px"></div><script>
 function E(f){try{return f()}catch(e){return e.name}}
@@ -396,6 +465,18 @@ var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({wid
 <script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
 = n f b s v b
 = all fill visiblepainted auto
+@@ keyframes-past-ends
+<div id=a style="width:0;height:5px"></div><script>
+function at(frames, easing, time, prop) { var a = $('a').animate(frames, { duration: 1000, fill: 'both', easing: easing }); a.pause(); a.currentTime = time; var v = css('a', prop); a.cancel(); return v }
+var over = 'cubic-bezier(0.3,1.8,0.7,1.8)', under = 'cubic-bezier(0.3,-0.8,0.7,-0.8)';
+t(at({ width: ['0px', '1000px'] }, over, 500, 'width'), at({ marginLeft: ['0px', '1000px'] }, under, 500, 'margin-left'), at({ width: ['100px', '1000px'] }, under, 500, 'width'));
+t(at({ opacity: [0, 0.8] }, over, 500, 'opacity'), at({ color: ['rgb(0, 0, 0)', 'rgb(200, 0, 0)'] }, over, 500, 'color'));
+t(at([{ offset: 0, marginLeft: '10px', easing: 'ease' }, { offset: 0, marginLeft: '20px' }, { marginLeft: '1000px' }], under, 500, 'margin-left'), at([{ marginLeft: '0px' }, { offset: 1, marginLeft: '500px', easing: 'ease' }, { offset: 1, marginLeft: '700px' }], over, 500, 'margin-left'));
+t(at([{ width: '0px', easing: 'steps(2, jump-both)' }, { width: '900px' }], 'linear', 1000, 'width'), at([{ width: '0px', easing: 'steps(2, jump-none)' }, { width: '900px' }], 'linear', 1000, 'width'))</script>
+= 1475px -475px 0px
+= 1 rgb(255, 0, 0)
+= 10px 700px
+= 900px 900px
 @@ perspective-rects
 <style>.p{perspective:600px;width:150px;height:90px;margin:20px 0 0 40px}.p>div{width:150px;height:90px}</style>
 <div class=p><div id=a style="transform:rotateY(50deg)"></div></div>
@@ -479,6 +560,70 @@ s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,
 = stretch 30x0 200x30 0x0 0x30
 = 20 30x20 20x30 40x20 20x30
 = foo 30x0 0x30 0x0 0x30
+@@ preserve-3d-rects
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateX(-20deg) rotateY(30deg)}.c>div{position:absolute;inset:0}</style>
+<div class=p><div class=c><div id=a style="transform:translateZ(50px)"></div><div id=b style="transform:rotateY(90deg) translateZ(50px)"></div><div id=c style="transform:rotateX(90deg) translateZ(50px)"></div><div id=d></div></div></div>
+<script>['a', 'b', 'c', 'd'].forEach(function (x) { t(x, box(x)); })</script>
+= a 59,37,94,120
+= b 96,15,56,118
+= c 12,15,141,38
+= d 34,25,89,111
+@@ preserve-3d-cube
+<style>.p{perspective:300px;width:160px;height:110px;margin:30px}.c{width:160px;height:110px;position:relative;transform-style:preserve-3d;transform:rotateX(-25deg) rotateY(35deg)}.c{pointer-events:none}.c>i{position:absolute;left:30px;top:5px;width:100px;height:100px;pointer-events:auto}</style>
+<div class=p><div class=c><i id=f style="transform:translateZ(50px)">front</i><i id=r style="transform:rotateY(90deg) translateZ(50px)">right</i><i id=u style="transform:rotateX(90deg) translateZ(50px)">top</i></div></div>
+<script>['f', 'r', 'u'].forEach(function (x) { t(x, box(x)); });
+function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t('hit', at(100, 80), at(170, 90), at(110, 30), at(90, 120), at(160, 60), at(140, 40), at(90, 40), at(60, 60))</script>
+= f 93,40,95,132
+= r 120,19,68,114
+= u 38,19,150,43
+= hit f f u div f u u div
+@@ preserve-3d-nested
+<style>.p{perspective:500px;width:120px;height:120px;margin:40px}.a,.b{width:120px;height:120px;position:relative;transform-style:preserve-3d}.a{transform:rotateY(30deg)}.b{transform:rotateX(20deg) translateZ(20px)}.c{position:absolute;left:20px;top:20px;width:80px;height:80px;transform:rotateY(40deg) translateZ(40px)}</style>
+<div class=p><div class=a id=a><div class=b id=b><div class=c id=c></div></div></div></div>
+<script>['a', 'b', 'c'].forEach(function (x) { t(x, box(x)); })</script>
+= a 45,36,104,128
+= b 44,33,128,124
+= c 128,29,40,101
+@@ preserve-3d-flat
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px;float:left}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(40deg)}.c>div{position:absolute;inset:0;transform:translateZ(50px) rotateY(60deg)}</style>
+<div class=p><div class=c style="opacity:.9"><div id=o></div></div></div><div class=p><div class=c style="overflow:hidden"><div id=v></div></div></div><div class=p><div class=c style="filter:blur(1px)"><div id=f></div></div></div><div class=p><div class=c style="clip-path:inset(-200px)"><div id=k></div></div></div><div class=p><div class=c><div id=n></div></div></div>
+<script>['o', 'v', 'f', 'k', 'n'].forEach(function (x) { t(x, box(x)); })</script>
+= o 60,29,38,103
+= v 220,29,38,103
+= f 380,29,38,103
+= k 540,29,38,103
+= n 743,21,25,117
+@@ preserve-3d-order
+<style>body{margin:0}.c{position:relative;width:200px;height:200px;transform-style:preserve-3d;margin:20px}.c>div{position:absolute;width:100px;height:100px}</style>
+<div class=c><div id=near style="left:0;top:0;transform:translateZ(10px)">n</div><div id=far style="left:50px;top:0;transform:translateZ(-10px)">f</div><div id=same style="left:100px;top:0;transform:translateZ(0px)">s</div><div id=z1 style="left:0;top:120px;transform:translateZ(0px);z-index:1">z1</div><div id=z0 style="left:50px;top:120px;transform:translateZ(0px)">z0</div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t(at(80, 40), at(130, 40), at(80, 160))</script>
+= near same z1
+@@ preserve-3d-backface
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(35deg)}.c>div{position:absolute;inset:0;backface-visibility:hidden}</style>
+<div class=p><div class=c id=c><div id=a style="transform:translateZ(50px)"></div><div id=b style="transform:rotateY(90deg) translateZ(50px)"></div><div id=l style="transform:rotateY(-90deg) translateZ(50px)"></div><div id=k style="transform:rotateY(180deg) translateZ(50px)"></div></div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
+t(at(80, 80), at(30, 80), at(130, 80), at(150, 80), at(48, 80))</script>
+= a l a a l
+@@ preserve-3d-changed
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(10deg);pointer-events:none}.c>div{position:absolute;inset:0;backface-visibility:hidden;pointer-events:auto}</style>
+<div class=p><div class=c id=c><div id=a style="transform:translateZ(1px)"></div><div id=b style="transform:rotateY(180deg)"></div></div></div>
+<script>function at() { var e = document.elementFromPoint(80, 80); return e && e.id || (e && e.localName) || '-'; }
+t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(), box('a'), box('b')); $('a').style.transform = 'rotateY(180deg) translateZ(40px)'; t(at(), box('a'))</script>
+= a 30,29,99,102 30,29,99,101
+= b 32,29,98,101 31,29,99,101
+= a 21,26,105,109
+@@ preserve-3d-moved
+<style>.c{width:100px;height:100px;position:relative;margin:40px;transform-style:preserve-3d;transform:translate(30px,10px) rotateY(30deg)}.c>div{position:absolute;inset:0;transform:translate(10px,20px) translateZ(40px)}</style>
+<div class=c id=c><div id=a></div></div>
+<script>t(box('c'), box('a'))</script>
+= 77,50,87,100 105,70,87,100
+@@ preserve-3d-inline-img
+<style>.c{width:200px;height:100px;margin:40px;transform-style:preserve-3d;transform:rotateY(40deg)}canvas{width:60px;height:60px;transform:translateZ(60px);vertical-align:top;background:#000}</style>
+<div class=c>x <canvas id=a width=60 height=60></canvas> y</div>
+<script>t(box('a'))</script>
+= 117,40,46,60
 @@ very-long-radius
 <style>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=a><p style="border-radius:calc(infinity*1px)"></div><div id=b><p style="border-radius:1e9px 1e8px"></div><div id=c><p style="border-radius:0 1e9px 0 0"></div><script>function at(i,x,y){var r=$(i).getBoundingClientRect(),e=document.elementFromPoint(r.x+x,r.y+y);return e?e.localName+(e.parentNode.id||e.id||''):'-'}['a','b','c'].forEach(function(i){t(i,at(i,2,2),at(i,50,2),at(i,98,2),at(i,98,38),at(i,2,20))})</script>
 = a diva pa diva diva pa

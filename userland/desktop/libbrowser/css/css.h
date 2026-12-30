@@ -583,6 +583,19 @@ enum css_display {
 #define CSS_DISPLAY_LEGACY_BOX 0x800
 
 /*
+ * The flag a parsed display value carries with block or inline-block when
+ * its inner type is math (the layout of MathML); the cascade gives the flow
+ * display and keeps the flag as math.
+ */
+#define CSS_DISPLAY_MATH 0x8000
+
+/* The values of math-style: whether the parts of a formula are set in full (normal) or small (compact). */
+enum css_math_style {
+	CSS_MATH_STYLE_NORMAL,
+	CSS_MATH_STYLE_COMPACT
+};
+
+/*
  * The flags a parsed display value carries with table-row-group when it is
  * table-header-group or table-footer-group; the cascade gives the rest as
  * the display and sets the style's table_group.
@@ -2220,6 +2233,8 @@ struct css_style {
 	int table_group;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
+	/* Whether the inner display is math (CSS_DISPLAY_MATH), which only a MathML element keeps. */
+	int math;
 	int position;
 	int float_side;
 	int clear;
@@ -2646,6 +2661,8 @@ struct css_style {
 	uint16_t font_non_shorthand;
 	/* font-kerning (css_font_kerning). */
 	uint8_t font_kerning;
+	/* Whether font-variant-east-asian asks for proportional-width. */
+	uint8_t font_east_asian_proportional;
 	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;
@@ -2700,6 +2717,9 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
+	/* math-style (css_math_style) and math-depth (both inherited). */
+	int math_style;
+	int math_depth;
 	/*
 	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
 	 * the open one, the string drawn when the mark is one, the color (or
@@ -3746,6 +3766,18 @@ int css_motion_style_mix(int channel, const struct css_style *a, const struct cs
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
+/* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
+struct css_timing;
+/* The timing function of a computed text (one item); NULL when there is no memory for a new one or the text is none (it then runs linearly). */
+const struct css_timing *css_timing_of(const char *text, size_t length);
+/* The same of an item of a list a style keeps (string NULL: ease); index counts from 0 and repeats past the list's end. */
+const struct css_timing *css_timing_item(const struct vm_string *string, size_t index);
+/* The computed text of a timing function (NULL: "linear"). */
+const char *css_timing_text(const struct css_timing *timing);
+/* Its value at a progress (NULL: the progress itself). */
+float css_timing_apply(const struct css_timing *timing, float progress);
+/* Reads an easing as a script writes it into its computed text; EINVAL when it is none, or ENOMEM. */
+int css_timing_canonical(const uint16_t *units, size_t length, struct wb_buffer *out);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
