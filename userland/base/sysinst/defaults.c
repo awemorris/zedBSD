@@ -24,6 +24,7 @@
  */
 
 #include "pkg.h"
+#include "report.h"
 #include "sysinst.h"
 
 #include <errno.h>
@@ -61,9 +62,9 @@ static int defaults_write_done(int root_fd, const struct defaults_names *handled
 /*
  * Installs the default packages that the system lacks.
  *
- * With dry_run the ones that would be installed are only listed, a line each
- * ("PLAN default NAME").  installed is set to the number of packages installed
- * (or listed).  A failure is told with a WARN line that names the packages and
+ * With dry_run the ones that would be installed are only listed, a line each of
+ * the plan.  installed is set to the number of packages installed
+ * (or listed).  A failure is told with a warning that names the packages and
  * the command that installs them, and is logged.  Returns 0 when every default
  * package is handled (or there is no list), and 1 when a package could not be
  * installed or the repository could not be read.
@@ -148,7 +149,7 @@ su_defaults_run(
 		for (i = 0;
 		     i < wanted;
 		     i++)
-			printf("PLAN default %s\n", candidate[i]);
+			report_plan_default(candidate[i]);
 		*installed = wanted;
 		free(list);
 		free(done);
@@ -208,7 +209,7 @@ su_defaults_run(
 
 	/* Tells the packages that could not be installed. */
 	if (failed[0] != '\0') {
-		printf("WARN default packages not installed: %s (run sysinst install %s)\n", failed, failed);
+		report_warning("default packages not installed: %s (run sysinst install %s)", failed, failed);
 		syslog(LOG_WARNING, "sysinst: default packages not installed: %s", failed);
 		status = 1;
 	}

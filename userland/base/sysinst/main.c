@@ -9,6 +9,7 @@
  * sysinst: system upgrade and package management CLI for zedBSD.
  */
 
+#include "report.h"
 #include "sysinst.h"
 
 #include <errno.h>
@@ -108,8 +109,8 @@ su_cmd_kernel(const char *sub)
 /*
  * What the options before a command said.
  *
- * -r and -c come before the command and are read once; a command that works
- * only on the running system refuses them.
+ * -r, -c and -m come before the command and are read once; a command that works
+ * only on the running system refuses -r and -c.
  */
 struct su_options {
 	/* The root given with -r, or NULL. */
@@ -117,6 +118,9 @@ struct su_options {
 
 	/* The settings file given with -c, or NULL. */
 	const char *settings;
+
+	/* Set by -m: the lines that other programs read are written. */
+	int machine;
 };
 
 static int su_read_options(int argc, char **argv, struct su_options *options, int *first);
@@ -142,12 +146,15 @@ main(int argc, char **argv)
 	int first;
 	int error;
 
-	/* Reads -r and -c, which come before the command. */
+	/* Reads -r, -c and -m, which come before the command. */
 	error = su_read_options(argc, argv, &options, &first);
 	if (error != 0) {
 		sysinst_usage();
 		return SU_EXIT_USAGE;
 	}
+
+	/* The form of what is written is chosen before anything is. */
+	report_set_machine(options.machine);
 
 	/* A command is required. */
 	if (first >= argc) {
@@ -189,8 +196,8 @@ main(int argc, char **argv)
 
 /*
  * Reads the options that come before the command: -r ROOT and -c CONF, apart
- * or joined to their values, up to a "--" or the first word that is not an
- * option.  first is the index of the command.  Returns EINVAL for another
+ * or joined to their values, and -m, up to a "--" or the first word that is not
+ * an option.  first is the index of the command.  Returns EINVAL for another
  * option or an option without its value.
  */
 static int
@@ -205,6 +212,7 @@ su_read_options(
 	/* Nothing was given yet. */
 	options->root = NULL;
 	options->settings = NULL;
+	options->machine = 0;
 
 	/* Each argument that starts with a dash. */
 	i = 1;
@@ -212,6 +220,11 @@ su_read_options(
 		if (strcmp(argv[i], "--") == 0) {
 			i++;
 			break;
+		}
+		if (strcmp(argv[i], "-m") == 0) {
+			options->machine = 1;
+			i++;
+			continue;
 		}
 		if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "-c") == 0) {
 			if (i + 1 >= argc)
@@ -523,6 +536,10 @@ su_main_upgrade(
  * -a upgrades the packages too, and -e says that a step after the root file
  * system failed.  It answers 2 when it cannot take the lock over, so that the
  * program that started it goes on by itself.
+ *
+ * It writes the lines for a program unless the program that started it says, in
+ * the environment, that it writes sentences: an older sysinst says nothing,
+ * and another program may be reading the output.
  */
 static int
 su_main_after(
@@ -530,8 +547,11 @@ su_main_after(
 	int argc,
 	char **argv)
 {
+	const char *environment;
 	int packages;
 	int failed;
+	int difference;
+	int machine;
 	int lock_fd;
 	int status;
 	int error;
@@ -549,6 +569,16 @@ su_main_after(
 			return SU_EXIT_USAGE;
 		}
 	}
+
+	/* The form the program that started this one writes in. */
+	machine = 1;
+	environment = getenv(REPORT_ENVIRONMENT);
+	if (environment != NULL) {
+		difference = strcmp(environment, REPORT_ENVIRONMENT_PERSON);
+		if (difference == 0)
+			machine = 0;
+	}
+	report_set_machine(machine);
 
 	/* The running system alone. */
 	if (su_refuse_options(argv[0], options) != 0 || su_refuse_environment(argv[0]) != 0)

@@ -34,6 +34,7 @@
  */
 
 #include "pkg.h"
+#include "report.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -243,9 +244,8 @@ cleanup:
  * A package the repository does not have (one installed from a file, say)
  * is left alone, and so is one made for another ABI, with a warning.  A
  * package comes after the packages it needs that are updated too.  With
- * dry_run the packages that would be updated are only listed, a line each
- * ("PLAN package NAME-VERSION"); changed is the number of packages updated (or
- * listed).
+ * dry_run the packages that would be updated are only listed, a line each of
+ * the plan; changed is the number of packages updated (or listed).
  */
 int
 upgrade_all(
@@ -257,6 +257,8 @@ upgrade_all(
 	struct pkg_names names;
 	struct update_plan plan;
 	const struct pkg_index_entry *entry;
+	struct pkg_meta meta;
+	const char *old;
 	char version[PKG_VERSION_MAX];
 	enum update_state state;
 	unsigned system_base_abi;
@@ -320,15 +322,24 @@ upgrade_all(
 
 	/* Nothing to do is a success. */
 	if (plan.count == 0U) {
-		printf("every installed package is up to date\n");
+		report_packages_current();
 		error = 0;
 		goto cleanup;
 	}
 
 	/* Lists the plan, or downloads and installs it. */
 	if (dry_run) {
-		for (i = 0; i < plan.count; i++)
-			printf("PLAN package %s-%s\n", plan.step[i].entry->name, plan.step[i].entry->version);
+		for (i = 0; i < plan.count; i++) {
+			/* A person is also told the version a replaced package has now. */
+			old = NULL;
+			if (!report_is_machine() && plan.step[i].replace) {
+				old = "unknown";
+				error = db_load_meta(conf, plan.step[i].entry->name, &meta);
+				if (error == 0)
+					old = meta.version;
+			}
+			report_plan_package(plan.step[i].entry->name, old, plan.step[i].entry->version, plan.step[i].entry->size);
+		}
 		*changed = (unsigned)plan.count;
 		error = 0;
 		goto cleanup;
