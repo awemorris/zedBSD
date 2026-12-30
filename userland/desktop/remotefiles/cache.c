@@ -115,7 +115,6 @@ static size_t cache_bucket(const char *path);
 static struct cache_entry *cache_find_idle(struct rf_cache *cache, const char *path, uint64_t but);
 static struct cache_entry *cache_find_number(struct rf_cache *cache, const char *path, uint64_t number);
 static uint64_t cache_number(struct rf_cache *cache);
-static int cache_name_free(const char *name);
 static void cache_insert(struct rf_cache *cache, struct cache_entry *entry);
 static void cache_remove(struct rf_cache *cache, struct cache_entry *entry);
 static void cache_detach(struct rf_cache *cache, struct cache_entry *entry, struct cache_entry **doomed);
@@ -613,6 +612,28 @@ rf_cache_flush(
 }
 
 /*
+ * Tells whether a name is free: 0 when nothing has it, EEXIST when something
+ * does, else why that cannot be told.
+ */
+int
+rf_cache_name_free(
+	const char *name)
+{
+	struct stat status;
+	int looked;
+
+	/* Looks at the name itself, not at what a link leads to. */
+	looked = lstat(name, &status);
+	if (looked == 0)
+		return EEXIST;
+	if (errno != ENOENT)
+		return errno;
+
+	/* Succeeded: the name is free. */
+	return 0;
+}
+
+/*
  * Moves the file of a copy in use, all of it there, out of the cache under
  * another name; the copy stays the caller's, of no file from then on.
  */
@@ -632,7 +653,7 @@ rf_cache_lend(
 		return EINVAL;
 
 	/* A name that is taken is never written over. */
-	error = cache_name_free(to);
+	error = rf_cache_name_free(to);
 	if (error != 0)
 		return error;
 
@@ -748,9 +769,9 @@ rf_cache_put(
 		whole.number = cache_number(cache);
 		rf_cache_file(cache->directory, whole.number, "", name);
 		rf_cache_file(cache->directory, whole.number, ".map", map);
-		error = cache_name_free(name);
+		error = rf_cache_name_free(name);
 		if (error == 0)
-			error = cache_name_free(map);
+			error = rf_cache_name_free(map);
 		if (error != EEXIST)
 			break;
 	}
@@ -1368,25 +1389,6 @@ cache_number(
 
 	/* Reports the number, which nobody else in this run gets. */
 	return number;
-}
-
-/* 0 when nothing has the name, EEXIST when something does, else why it cannot be told. */
-static int
-cache_name_free(
-	const char *name)
-{
-	struct stat status;
-	int looked;
-
-	/* Looks at the name itself, not at what a link leads to. */
-	looked = lstat(name, &status);
-	if (looked == 0)
-		return EEXIST;
-	if (errno != ENOENT)
-		return errno;
-
-	/* Succeeded: the name is free. */
-	return 0;
 }
 
 /* Puts an entry into the index, as the most recently used.  Called with the lock held. */

@@ -43,6 +43,7 @@ int rf_cache_map_write(const char *directory, const char *boot, const struct rf_
 int rf_cache_map_read(const char *directory, uint64_t number, struct rf_cache_record *record, struct rf_units *units);		/* 0 or an errno; units may be NULL */
 int rf_cache_hex(char digit);									/* -1: not a digit */
 int rf_cache_flush(struct rf_cache *cache);							/* the directory's names are on the disk; 0 or an errno */
+int rf_cache_name_free(const char *name);							/* 0, EEXIST or an errno */
 
 /* The lines of the records, which edit.c writes and reads the same way. */
 size_t rf_cache_version_print(const struct rf_version *version, char *out, size_t size);		/* the bytes written; size is large enough */
