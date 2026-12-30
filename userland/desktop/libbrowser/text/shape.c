@@ -244,13 +244,23 @@ text_kern_before(
 {
 	struct text_face *face;
 	float size;
+	int orientation;
 	int error;
 
 	/* Only a glyph of an open face whose file has kerning; the letters set from the right are left alone. */
-	if (font->no_kern || glyph->index == 0 || glyph->face < 0 || glyph->face >= TEXT_FACES)
+	if (font->no_kern == TEXT_KERN_NONE || glyph->index == 0 || glyph->face < 0 || glyph->face >= TEXT_FACES)
 		return 0;
 	if (next >= 0x0590U && next < 0x0900U)
 		return 0;
+
+	/* Of vertical text only the characters that are turned are kerned. */
+	if (font->no_kern == TEXT_KERN_TURNED) {
+		orientation = text_orientation(next);
+		if (orientation != TEXT_ORIENTATION_R)
+			return 0;
+	}
+
+	/* The kerning of the face's file. */
 	face = &system->faces[glyph->face];
 	if (!text_face_open(system, glyph->face) || face->bytes == NULL)
 		return 0;

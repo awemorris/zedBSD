@@ -2590,6 +2590,7 @@ inline_cut_text(
 	layout_unit space_width;
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
+	const struct css_style *physical;
 	size_t ligature_end;
 	int more;
 	int inside;
@@ -2600,6 +2601,10 @@ inline_cut_text(
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
+	physical = cutter->block->physical_style;
+	if (font.no_kern == TEXT_KERN_ALL && physical != NULL && physical->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    physical->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		font.no_kern = TEXT_KERN_TURNED;
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
 	preserve = css_white_space_preserves(box->style->white_space);

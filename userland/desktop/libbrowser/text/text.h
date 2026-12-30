@@ -389,10 +389,17 @@ struct text_chain {
  * letter (the extra spacing after each grapheme cluster of a form control's
  * text, in 1/64 pixels; 0 for page text, ignored by shaping and the glyph
  * cache), and whether its glyphs lean (an italic or oblique style), which
- * those of a face declared as italic do not do again, and whether its pairs of
- * glyphs are not kerned (no_kern), and whether its full-width glyphs are set
- * in the room their ink needs (palt, the font feature).
+ * those of a face declared as italic do not do again, and which of its pairs of
+ * glyphs are not kerned (no_kern): none of them (TEXT_KERN_ALL), all, or those
+ * whose second character stands upright in a vertical line, whose kerning
+ * across the line says nothing of the room along it.  And whether its
+ * full-width glyphs are set in the room their ink needs (palt, the font
+ * feature).
  */
+#define TEXT_KERN_ALL		0
+#define TEXT_KERN_NONE		1
+#define TEXT_KERN_TURNED	2
+
 struct text_font {
 	int face;
 	int composite;

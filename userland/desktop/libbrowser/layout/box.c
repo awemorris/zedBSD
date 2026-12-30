@@ -2514,11 +2514,11 @@ layout_font_features(
 
 	/* What the style names goes before font-kerning. */
 	kern = box_font_feature(style, "\"kern\"");
-	font->no_kern = 0;
+	font->no_kern = TEXT_KERN_ALL;
 	if (kern == 0)
-		font->no_kern = 1;
+		font->no_kern = TEXT_KERN_NONE;
 	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
-		font->no_kern = 1;
+		font->no_kern = TEXT_KERN_NONE;
 
 	/* The proportional alternates are of horizontal text. */
 	palt = box_font_feature(style, "\"palt\"");
