@@ -1,0 +1,22 @@
+<!DOCTYPE html><meta charset=utf-8>
+<style>#o{font-palette:dark}#o2{font-palette:--P}</style>
+<div id=o><span id=i>x</span></div><div id=o2><span id=i2 style="font-palette:initial">x</span><span id=i3 style="font-palette:unset">x</span></div><div id=t></div>
+<script>
+function T(n,v){console.log('TT '+n+' '+v)}
+var t=document.getElementById('t'),cs=e=>getComputedStyle(document.getElementById(e)).fontPalette;
+for(var v of ['normal','light','dark','--pitchfork','--','--A','LIGHT','--{','--\\{','--1a','none','auto','default','foo','"--a"','light dark','--a --b','1','','inherit','initial','unset','revert','var(--x)']){
+ t.style.cssText='';t.style.fontPalette=v;T('set '+v,JSON.stringify(t.style.fontPalette)+' '+cs('t')+' '+CSS.supports('font-palette',v))}
+T('inherit',cs('i')+' '+cs('i2')+' '+cs('i3'));
+t.style.cssText='font-palette: dark; font: 12px serif';T('font after',t.style.fontPalette+'|'+cs('t'));
+t.style.cssText='font: 12px serif; font-palette: dark';T('font before',t.style.fontPalette+'|'+t.style.font+'|'+cs('t')+'|'+getComputedStyle(t).font.slice(0,5));
+t.style.cssText='font: 12px serif; font-palette: normal';T('font normal',t.style.font);
+t.style.cssText='font-palette: dark !important; font: 12px serif';T('important',t.style.fontPalette+'|'+cs('t'));
+t.style.cssText='font-palette: dark;font:inherit';T('font inherit',t.style.fontPalette+'|'+cs('t'));
+t.style.cssText='--x: light; font-palette: var(--x)';T('var',cs('t'));
+t.style.cssText='--x: 3; font-palette: var(--x)';T('var bad',cs('t'));
+t.style.cssText='font: caption; font-palette:dark';T('caption',cs('t'));
+T('listed',Array.from(getComputedStyle(t)).includes('font-palette'));
+T('in',('fontPalette' in t.style)+' '+('font-palette' in t.style));
+var c=getComputedStyle(t);t.style.cssText='transition: font-palette 1s;font-palette:light';c.fontPalette;t.style.fontPalette='dark';T('transition',c.fontPalette);
+t.style.cssText='all: initial';T('all',cs('t'));
+</script>
