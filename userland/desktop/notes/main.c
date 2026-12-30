@@ -564,6 +564,7 @@ static void app_action(struct notes_app *app, uint32_t action);
 static void app_key(struct notes_app *app, const struct notes_key *key);
 static void app_input(struct notes_app *app, const struct notes_input *input);
 static void app_context(struct notes_app *app);
+static int app_context_choose(struct notes_app *app, float page_x, float page_y);
 static void app_touch(struct notes_app *app);
 static void app_finger(struct notes_app *app);
 static void app_abort_contact(struct notes_app *app);
@@ -2234,16 +2235,21 @@ app_input(
 }
 
 /*
- * Opens the context menu the right button asked for: the open text box's, or
- * the page's.  Nothing opens over the toolbar, while the strip of drawing
- * tools is open, or while a contact is under way.
+ * Opens the context menu the right button asked for: the open text box's; with
+ * the Select tool, that of what is pressed (chosen first) or the page's; with
+ * any other tool the page's, and nothing is drawn.  Nothing opens over the
+ * toolbar, while the strip of drawing tools is open, or while a contact is
+ * under way.
  */
 static void
 app_context(
 	struct notes_app *app)
 {
 	struct notes_ui_state state;
+	float page_x;
+	float page_y;
 	unsigned which;
+	int chosen;
 
 	/* Only when a press asked since the last look. */
 	if (!app->window.context_asked)
@@ -2258,15 +2264,89 @@ app_context(
 	if (app->window.context_y < (float)NOTES_TOOLBAR_HEIGHT)
 		return;
 
-	/* The open box's menu (the box stays open), or the page's. */
+	/* The open box's menu (the box stays open); with the Select tool, that of what is pressed; else the page's. */
 	which = NOTES_CONTEXT_PAGE;
-	if (app->box.open)
+	if (app->box.open) {
 		which = NOTES_CONTEXT_BOX;
+	} else if (app->tool == NOTES_ACTION_SELECT) {
+		page_x = (app->window.context_x - app->view.x) / app->view.scale;
+		page_y = (app->window.context_y - app->view.y) / app->view.scale;
+		chosen = app_context_choose(app, page_x, page_y);
+		if (chosen)
+			which = NOTES_CONTEXT_CHOSEN;
+	}
 
 	/* The items' states are sent before the menu opens, not with the next frame. */
 	app_state(app, &state);
 	notes_menu_refresh(&app->window, &state);
 	notes_menu_context(&app->window, which, (int)app->window.context_x, (int)app->window.context_y);
+}
+
+/*
+ * Chooses what a right press on a point of the page chose with the Select
+ * tool: the choice stays when the point is on it, else the stroke or the
+ * object there is chosen alone, else nothing.  No drag starts.  Returns 1 when
+ * something is chosen.
+ */
+static int
+app_context_choose(
+	struct notes_app *app,
+	float page_x,
+	float page_y)
+{
+	struct pdf_page_editor *editor;
+	float box[4];
+	size_t index;
+	uint32_t id;
+	unsigned status;
+	int inside;
+	int on_stroke;
+	int editable;
+	int error;
+
+	/* Inside the chosen strokes' frame the choice stays. */
+	inside = app_strokes_box(app, box);
+	if (inside && page_x >= box[0] && page_x <= box[2] && page_y >= box[1] && page_y <= box[3])
+		return 1;
+
+	/* The stroke seen there, and the page's editor when its objects can be chosen. */
+	on_stroke = app_stroke_at(app, page_x, page_y, &id);
+	editable = 0;
+	error = notes_page_editor(&app->document, app->page, &editor);
+	if (error == 0) {
+		status = pdf_page_editor_status(editor);
+		if ((status & PDF_EDIT_PAGE_READ_ONLY) == 0U)
+			editable = 1;
+	}
+
+	/*
+	 * The object there, unless a stroke lies over it on a page drawn over
+	 * another PDF, where the stroke is taken first as by the left button.
+	 * The object already chosen stays as it is.
+	 */
+	if (editable && (!on_stroke || app->document.pages[app->page]->origin == NOTES_ORIGIN_NEW)) {
+		error = pdf_page_editor_hit(editor, (double)page_x, (double)page_y, &index);
+		if (error == 0) {
+			if (index != app->selected)
+				app_select(app, index, 1);
+			return 1;
+		}
+	}
+
+	/* The stroke there, alone. */
+	if (on_stroke) {
+		app_deselect(app);
+		error = app_choose_stroke(app, id);
+		if (error != 0)
+			return 0;
+		printf("NOTES STROKES select page=%lu count=1\n", (unsigned long)app->page);
+		fflush(stdout);
+		return 1;
+	}
+
+	/* Nothing there: the choice goes. */
+	app_deselect(app);
+	return 0;
 }
 
 /*
