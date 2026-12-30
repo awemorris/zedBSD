@@ -129,6 +129,15 @@ mutate M15 'if (rollback != 0 &&
 # whatever sector is cached.
 mutate M16 '	     filesystem->sector_cache_dirty &&
 	     filesystem->sector_cache_lba == lba))' '	     filesystem->sector_cache_dirty))'
+# M17: a rename over a file leaves the old name on the chain it moves.
+mutate M17 'emptying = old_lba == new_lba || (source[11] & 0x10U) == 0;' 'emptying = 0; if (old_lba == new_lba) copy_bytes(emptied, source, 32U);'
+# M18: the emptied old name may reach the disk after the replaced record.
+mutate M18 'old_offset, emptied);
+			if (result == 0)
+				result = fat_disk_sync(filesystem);' 'old_offset, emptied);'
+# M19: an old name whose file could not be given back leaves the volume on.
+mutate M19 '	if (error != 0 && (!filesystem->sector_cache_dirty || filesystem->sector_cache_lba != lba))
+		filesystem->read_only = 1;' '	(void)error;'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
