@@ -873,6 +873,7 @@ static void list_replaced_vertical(struct list_walk *walk, const struct layout_f
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_pdf(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static int list_image_overflows(const struct layout_box *box);
 static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
 static void list_image_shown(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_captions(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit image_top, layout_unit image_height);
@@ -5448,7 +5449,8 @@ list_column_rules(
 
 /*
  * Draws the glyph of a stretched operator or of a root's sign, the parts of
- * an assembly one over the other from the bottom up.
+ * an assembly one over the other from the bottom up, or across one after the
+ * other on the baseline.
  */
 static void
 list_math_glyph(
@@ -5461,6 +5463,7 @@ list_math_glyph(
 	struct paint_item item;
 	struct text_glyph glyph;
 	float bottom;
+	float left;
 	int repeats;
 	int drawn_parts;
 	int index;
@@ -5477,7 +5480,11 @@ list_math_glyph(
 	item.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + sign->x;
 	bottom = layout_to_px(box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + sign->bottom);
 
-	/* Each part with the bottom of its ink on the bottom of its place; no more of them than the limit. */
+	/*
+	 * Each part with the bottom (across, the left) of its ink on that of its
+	 * place; no more of them than the limit.
+	 */
+	left = layout_to_px(item.x);
 	drawn_parts = 0;
 	for (index = 0; index < sign->shape.count; index++) {
 		part = &sign->shape.part[index];
@@ -5497,13 +5504,19 @@ list_math_glyph(
 			drawn->code_point = part->glyph;
 			item.glyphs = drawn;
 			item.glyph_count = 1;
-			item.y = layout_from_px(bottom) - (layout_unit)(glyph.height - glyph.top) * LAYOUT_UNIT;
+			if (sign->across) {
+				item.x = layout_from_px(left) - (layout_unit)glyph.left * LAYOUT_UNIT;
+				item.y = layout_from_px(bottom);
+				left += part->length - sign->shape.overlap;
+			} else {
+				item.y = layout_from_px(bottom) - (layout_unit)(glyph.height - glyph.top) * LAYOUT_UNIT;
+				bottom -= part->length - sign->shape.overlap;
+			}
 			error = list_push_text(walk, &item);
 			if (error != 0) {
 				walk->error = error;
 				return;
 			}
-			bottom -= part->length - sign->shape.overlap;
 			drawn_parts++;
 		}
 	}
@@ -14502,6 +14515,33 @@ list_broken_image(
 }
 
 /*
+ * Tells whether the picture of an HTML element may be seen outside its content box: its overflow is visible, or it is
+ * clip with a margin or a box of its own.  An <svg>'s drawing is cut as it is drawn.
+ */
+static int
+list_image_overflows(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	const struct dom_element *element;
+
+	/* Only an HTML element's own picture. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* Both axes are visible, or both clip. */
+	style = box->style;
+	if (style->overflow_x != style->overflow_y)
+		return 0;
+	if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
+		return layout_clip_axes(box) == 0U;
+	return style->overflow_x == CSS_OVERFLOW_CLIP && (style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_CONTENT_BOX);
+}
+
+/*
  * Adds a replaced box's image over its content box, whose top left is at a
  * point, cut to the content box's rounded corners when it has any.
  */
@@ -14512,12 +14552,27 @@ list_image(
 	layout_unit x,
 	layout_unit y)
 {
+	struct layout_box placed;
 	int clipped;
 
 	/* A broken replaced box paints its fallback frame and icon inside its content box. */
 	if (box->image == NULL && box->broken != 0) {
 		clipped = list_clip_content(walk, box, x, y);
 		list_broken_image(walk, box, x, y);
+		if (clipped)
+			list_unclip(walk);
+		return;
+	}
+
+	/* An element's image is cut as its overflow says when that is not to the content box. */
+	if (box->image != NULL && list_image_overflows(box)) {
+		placed = *box;
+		placed.x = x - box->padding[CSS_LEFT] - box->border[CSS_LEFT];
+		placed.y = y - box->padding[CSS_TOP] - box->border[CSS_TOP];
+		clipped = box->style->overflow_x == CSS_OVERFLOW_CLIP;
+		if (clipped)
+			list_clip(walk, &placed);
+		list_image_fit(walk, box, x, y, 1);
 		if (clipped)
 			list_unclip(walk);
 		return;

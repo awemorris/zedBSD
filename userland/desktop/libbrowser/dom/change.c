@@ -2252,7 +2252,10 @@ change_count_step(
 		(*count)--;
 }
 
-/* Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document, including shadow trees. */
+/*
+ * Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document,
+ * including shadow trees, and marks when the elements with a remembered size left it.
+ */
 static void
 change_leave_top_layer(
 	struct dom_node *root,
@@ -2271,6 +2274,8 @@ change_leave_top_layer(
 			element->fullscreen = 0;
 			element->scroll_x = 0.0;
 			element->scroll_y = 0.0;
+			if (element->auto_sized != 0U)
+				element->auto_left = node->document->remember_count + 1U;
 			if (element->control != NULL)
 				element->control->scroll_x = 0;
 			if (element->shadow_root != NULL && depth < 64U)

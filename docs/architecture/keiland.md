@@ -1341,10 +1341,34 @@ the font's size variants that is tall enough, else an assembly of the parts
 style and root signs are chosen the same way. The text keeps its place
 without showing, and the box paints the glyph (`list_math_glyph`).
 
+The things under and over a base (`munder`, `mover`, `munderover`) and the
+scripts around one (`mmultiscripts`) are placed by `layout/math-scripts.c`.
+The gaps and shifts of limits come from one of three groups of the MATH
+table's constants: a large operator's (upper and lower limit), a horizontal
+stretchy operator's (stretch stack), or else a bar's (overbar and underbar),
+where `accent` puts the thing over at the accent height and `accentunder`
+leaves no room under.  A movable limit of compact style is placed as a
+script instead.
+
+An `mo` of one character that stretches horizontally is made as wide as the
+widest of the parts that do not stretch, and an operator at the base of an
+outer such element is stretched by that one.  Its glyph is the size variant
+nearest the target, else an assembly from left to right; a font without one
+for `^`, `~`, a macron or a low line is given the combining mark of the same
+shape.  The box is as wide as what is drawn.
+
 A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
 `scriptlevel` are presentational hints (`color`, `background-color`,
 `font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
 length, a percentage or a math function and none of `font-size`'s keywords.
+
+## libbrowser: content that is skipped, and size containment
+
+`content-visibility` lets a box skip its content, and size containment gives it the size of `contain-intrinsic-size` in
+place of its content's. The page remembers the size of the content box, as inline and block sizes, at each rendering update
+for every box with `content-visibility: auto` or an `auto` in `contain-intrinsic-size` whose content is laid out, and a box
+whose content is skipped has that size again. It is forgotten when a box is made without `auto` on the axis, and when the
+element has been out of the document for a rendering update.
 
 ## libbrowser: a picture, a sound or a video opened by itself
 
@@ -1916,6 +1940,32 @@ times as wide as the base's cells is not drawn. Such slots take at most a
 quarter of the atlas; after that the base is shown alone. The table of drawn
 characters is looked up before any font, and the entries that only share
 another slot are limited to the same number, so the table keeps empty places.
+
+A program that draws the whole window takes the alternate screen (`?1049`,
+`?47`, `?1047`, as on xterm). The main screen's cells, cursor, saved place,
+pending wrap and colours are set aside while it has it, and come back when it
+leaves (`?47` and `?1047` bring back the cells and the saved place only). The
+alternate screen starts empty each time and its rows never go to the
+scrollback. A change of the window's size treats the main screen set aside as
+if it were shown, so its rows go to the scrollback and come back the same way.
+
+Each row, on the screen and in the scrollback, carries a mark saying whether it
+goes on in the next one: the text ran past its right edge (`FULL`), or a wide
+character did not fit in its last cell, which is then no text (`SHORT`). A line
+break, an erase reaching the right edge, or the next row's text being erased or
+moved away ends the mark. When the window's width changes, the rows that go on
+are joined and laid out again in the new width, the trailing blanks left out
+(their colour fills the rest of the last row), and the cursor, the view and the
+selection stay on their characters; a copy joins them into one line. The
+scrollback keeps its lines at the grid's width, so it holds 240,000 cells, at
+most 8000 lines, and narrowing the window loses no text to the lines' padding.
+
+The alternate screen is not laid out again, only cut or widened. Nor is the
+long line under the cursor while a shell's line editor is at work (bracketed
+paste on, main screen): the editor counts on the number of rows it wrote, and
+moves up that many to write the line again; laying them out first would leave
+the old head of the line on the screen, or erase the output above it. That line
+is cut or widened row by row for the shell to redraw, the others are laid out.
 
 ## Touch input, on-screen keyboard and input method
 

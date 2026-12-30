@@ -446,12 +446,20 @@ class CalendarStore:
             return None
         return event, day
 
+    def selected(self, req, element):
+        """The members of an element that $select names; id and tag always."""
+        names = req["query"].get("$select", [""])[0]
+        if not names:
+            return element
+        kept = names.split(",") + ["id", "@odata.etag"]
+        return {key: value for key, value in element.items() if key in kept}
+
     def one_event(self, req, wanted):
         self.answer_shows(wanted)
         turn = self.turn_of(wanted)
         if turn:
             event, day = turn
-            out = reply(200, self.turn_element(event, day, True))
+            out = reply(200, self.selected(req, self.turn_element(event, day, True)))
         else:
             event, day = self.events.get(wanted), None
             if event is None:
@@ -464,8 +472,8 @@ class CalendarStore:
                 element["exceptionOccurrences"] = [self.turn_element(event, d)
                                                    for d in sorted(event.get("changes", {}))
                                                    if d not in event.get("cancelled", [])]
-                return reply(200, element)
-            out = reply(200, element)
+                return reply(200, self.selected(req, element))
+            out = reply(200, self.selected(req, element))
         meddle = self.meddle
         if meddle and meddle["id"] == wanted and meddle.get("times", 1) != 0:
             meddle["times"] = meddle.get("times", 1) - 1

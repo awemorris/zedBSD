@@ -234,6 +234,7 @@ static void font_defaults_make(void *argument);
 static const char *font_default_name(int path);
 static unsigned font_script_find(struct text_system *system, enum truetype_script script, uint32_t code_point, int *face_index);
 static void font_script_open(struct text_system *system, enum truetype_script script);
+static void font_own_open(struct text_system *system, int face);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static struct text_look font_look(const struct text_font *font);
 static size_t font_hash(const struct text_system *system, uint64_t key, struct text_look look);
@@ -2830,9 +2831,10 @@ text_font_math(
 }
 
 /*
- * Finds the glyph of a character stretched upwards to at least target pixels
- * from the MATH table's MathVariants (target 0 asks for the smallest): the
- * first size variant as tall, else an assembly of parts, else the largest
+ * Finds the glyph of a character stretched upwards to at least target pixels,
+ * or across to about target pixels, from the MATH table's MathVariants (target
+ * 0 asks for the smallest): the first size variant as large (across, the one
+ * before it when that is nearer), else an assembly of parts, else the largest
  * variant.  The bytes may be a page's web font, so every offset and count is
  * checked.  Returns ENOENT when the face has no table or no construction for
  * the character.
@@ -2842,6 +2844,7 @@ text_math_stretch(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
+	int across,
 	float target,
 	struct text_math_shape *shape)
 {
@@ -2859,7 +2862,9 @@ text_math_stretch(
 	unsigned count;
 	unsigned overlap;
 	unsigned index;
+	unsigned growing;
 	float scale;
+	float shorter;
 	int covered;
 
 	/* The head table and the MATH table of the face's file. */
@@ -2872,18 +2877,23 @@ text_math_stretch(
 	if (head == NULL || table == NULL)
 		return ENOENT;
 
-	/* MathVariants, and the character's construction by its place in the coverage of those that grow upwards. */
+	/* MathVariants, and the character's construction by its place in the coverage of those that grow that way. */
 	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
 	variants = font_math_u16(table, length, 8U);
 	if (units_per_em == 0U || variants == 0U)
 		return ENOENT;
-	coverage = font_math_u16(table, length, variants + 2U);
+	coverage = font_math_u16(table, length, variants + (across ? 4U : 2U));
+	growing = font_math_u16(table, length, variants + (across ? 8U : 6U));
 	glyph = truetype_glyph_index(face->face, code_point);
 	if (coverage == 0U || glyph == 0U)
 		return ENOENT;
 	covered = font_math_covered(table, length, variants + coverage, glyph, &place);
-	if (!covered || place >= font_math_u16(table, length, variants + 6U))
+	if (!covered || place >= growing)
 		return ENOENT;
+
+	/* The constructions of those that grow across follow those that grow upwards. */
+	if (across)
+		place += font_math_u16(table, length, variants + 6U);
 	construction = font_math_u16(table, length, variants + 10U + 2U * (size_t)place);
 	if (construction == 0U)
 		return ENOENT;
@@ -2897,11 +2907,20 @@ text_math_stretch(
 	shape->part[0].glyph = TEXT_GLYPH_NUMBERED + glyph;
 	count = font_math_u16(table, length, construction + 2U);
 	for (index = 0; index < count; index++) {
+		shorter = shape->size;
 		shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U + 4U * (size_t)index);
 		shape->part[0].length = (float)font_math_u16(table, length, construction + 6U + 4U * (size_t)index) * scale;
 		shape->size = shape->part[0].length;
-		if (shape->size >= target)
-			return 0;
+		if (shape->size < target)
+			continue;
+
+		/* Across, the nearer of the two sizes around the target. */
+		if (across && index > 0U && target - shorter < shape->size - target) {
+			shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U * (size_t)index);
+			shape->part[0].length = shorter;
+			shape->size = shorter;
+		}
+		return 0;
 	}
 
 	/* None is as tall: parts put together, when the font has them. */
@@ -3922,8 +3941,17 @@ font_find(
 
 	/* A glyph by its number (a ligature's) is the font's own face's. */
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
-		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
+		if (font->face < 0 || font->face >= TEXT_FACES)
 			return 0;
+
+		/* The number may have been found in another system of the same fonts, before this one needed the face. */
+		if (font->face < TEXT_FACE_WEB)
+			font_own_open(system, font->face);
+		if (!system->faces[font->face].open) {
+			/* A font file that is not there: the sans face's missing glyph. */
+			*face_index = TEXT_FACE_SANS;
+			return 0;
+		}
 		*bold = font_face_bold(system, font);
 		*used = font_face_entry(system, font);
 		return code_point - TEXT_GLYPH_NUMBERED;
@@ -5943,6 +5971,23 @@ font_script_open(
 	error = font_open_face(&system->faces[face], path, 1);
 	if (error != 0)
 		portable_atomic_store(&system->faces[face].open, 0, PORTABLE_RELEASE);
+}
+
+/* Opens one of the system's own faces when it opens the first time it is needed and was not needed yet. */
+static void
+font_own_open(
+	struct text_system *system,
+	int face)
+{
+	/* The fallbacks and the emoji font, or a script's font; the sans and monospace faces are open from the start. */
+	if (face == TEXT_FACE_FALLBACK)
+		font_fallback_open(system);
+	else if (face == TEXT_FACE_FALLBACK_JA)
+		font_fallback_ja_open(system);
+	else if (face == TEXT_FACE_EMOJI)
+		font_emoji_open(system);
+	else if (face >= TEXT_FACE_SCRIPT)
+		font_script_open(system, (enum truetype_script)(face - TEXT_FACE_SCRIPT + 1));
 }
 
 /* Names the file of a default font by its path's number (TEXT_FACE_* below TEXT_FACE_WEB, or TEXT_PATH_*). */

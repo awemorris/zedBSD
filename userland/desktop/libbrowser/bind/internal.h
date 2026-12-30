@@ -20,6 +20,7 @@
 #define KEILAND_BROWSER_BIND_INTERNAL_H
 
 #include "bind/bind.h"
+#include "bind/interaction.h"
 
 /* The parent of an interface that has none. */
 #define BIND_NO_PARENT (-1)
@@ -831,6 +832,8 @@ struct bind_window {
 	struct vm_cell *performance_timeline;
 	/* performance.eventCounts: how many trusted events of each listed type the window dispatched (bind/environment.c; NULL until the first). */
 	uint32_t *event_counts;
+	/* Which of the window's events come of one press of a pointer or a key (bind/interaction.c). */
+	struct bind_interactions interactions;
 	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
 	struct vm_cell *structured_clone;
 	/* Built-in functions and accessors captured before page scripts run for structuredClone and message serialization; NULL when not made; traced. */
@@ -2332,8 +2335,13 @@ int bind_performance_timing_json(struct vm_realm *realm, vm_value this_value, co
 
 /* performance.eventCounts (environment.c): counts a trusted event of a listed type, and the members of EventCounts. */
 int bind_performance_count_event(struct bind_window *window, const struct vm_string *type);
-/* The listeners of a counted event (type: its number) have run: the event waits for the next rendering update to become an entry. */
-void bind_performance_event_dispatched(struct bind_window *window, int type, const struct bind_event *event, double processing_start);
+/*
+ * The listeners of a counted event (type: its number) have run: the event waits for the next rendering update to become
+ * an entry.  held is a pointerdown's serial while its interaction is not known (bind/interaction.c), 0 otherwise.
+ */
+void bind_performance_event_dispatched(struct bind_window *window, int type, const struct bind_event *event, double processing_start, uint64_t interaction, uint32_t held);
+/* The interaction of the pointerdown held under a serial is known (0 for none): its entry can be made. */
+void bind_performance_event_released(struct bind_window *window, uint32_t serial, uint64_t interaction);
 /* A rendering update of the window ended: the events that waited for it become entries, for those who want them. */
 void bind_performance_event_presented(struct bind_window *window);
 /* The getters of PerformanceEventTiming (the interface table's native). */
@@ -2460,6 +2468,7 @@ int bind_legacy_name_visible(struct vm_heap *heap, struct vm_object *object, vm_
 extern const struct vm_native_operations bind_form_native;
 extern const struct vm_native_operations bind_select_native;
 extern const struct vm_native_operations bind_document_named_native;
+int bind_document_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Nodes (node.c). */

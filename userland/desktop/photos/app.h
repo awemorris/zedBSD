@@ -6,16 +6,14 @@
  */
 
 /*
- * Photos' window, view and pictures (ws157-p003; photos.h is the
- * library's).
+ * Photos' window, view and pictures (photos.h is the library's).
  *
  * The view (view.c) knows nothing of the window or the thread: it shows
  * the thumbnails and the picture the window gives it, lists the photos it
  * wants pictures of, and sets flags for what the window does for it
  * (saving the marks, reading the library again).  The thread (thumbs.c)
- * has keiland-preview make the files' pictures in its sandbox (decode.c,
- * ws157-p015), one job at a time, the photo shown whole before the
- * thumbnails.
+ * has keiland-preview make the files' pictures in its sandbox (decode.c),
+ * one job at a time, the photo shown whole before the thumbnails.
  */
 
 #ifndef PHOTOS_APP_H
@@ -56,12 +54,15 @@
 
 #define PH_ACTION_DELETE 14U
 #define PH_ACTION_SHOW		16U	/* the photo's file shown in Files */
+#define PH_ACTION_ZOOM_IN	17U	/* the photo shown whole, about the middle of the window */
+#define PH_ACTION_ZOOM_OUT	18U
+#define PH_ACTION_FIT		19U
 
 /* What the view has of a photo's thumbnail. */
 #define PH_THUMB_NONE		0
 #define PH_THUMB_READY		1
 #define PH_THUMB_FAILED		2
-/* A video: no picture is decoded, its icon and the play mark are drawn (ws157-p012). */
+/* A video: no picture is decoded, its icon and the play mark are drawn. */
 #define PH_THUMB_VIDEO		3
 
 /*
@@ -128,6 +129,32 @@ struct ph_view {
 	double long_x;
 	double long_y;
 
+	/*
+	 * The zoom of the photo shown whole (zoom.c): how many times the
+	 * fitted size (1 for fitted), and the place of the picture at the
+	 * middle of its area, as shares of the picture (0.5, 0.5 for its
+	 * middle).  The fitted size and the area of the last frame (logical
+	 * units), and what of the zoom was said last.
+	 */
+	double zoom;
+	double middle_x;
+	double middle_y;
+	double fit_width;
+	double fit_height;
+	double area_x;
+	double area_y;
+	double area_width;
+	double area_height;
+	double logged_zoom;
+	double logged_x;
+	double logged_y;
+
+	/* The main button is held (main.c), and a press on a zoomed picture drags it, from this place. */
+	int button_held;
+	int panning;
+	double pan_x;
+	double pan_y;
+
 	long open;
 	struct kl_image picture;
 	int picture_turns;
@@ -163,7 +190,7 @@ struct ph_view {
 	int quit;
 
 	/*
-	 * A drag of a photo out of the window (ws189-p003): a press held on a
+	 * A drag of a photo out of the window: a press held on a
 	 * cell or on the photo shown whole arms it (the photo, where the
 	 * pointer was, and the frame that saw the press held); far enough
 	 * away it becomes the compositor's drag (main.c).
@@ -236,7 +263,7 @@ struct ph_result {
 	struct kl_image image;
 };
 
-/* The pictures of the files, made by keiland-preview in its sandbox (photos/decode.c, ws157-p015). */
+/* The pictures of the files, made by keiland-preview in its sandbox (photos/decode.c). */
 struct preview_picture;
 int ph_preview(const char *path, int side, int cover, struct kl_image *image);
 void ph_preview_adopt(struct preview_picture *picture, struct kl_image *image);
@@ -256,6 +283,12 @@ void ph_pick_toggle(struct ph_view *view, long photo);
 void ph_pick_range(struct ph_view *view, const size_t *indices, size_t count, long photo);
 void ph_pick_all(struct ph_view *view, const size_t *indices, size_t count);
 void ph_pick_none(struct ph_view *view);
+
+/* The zoom of the photo shown whole (zoom.c); places are logical units of the window. */
+void ph_view_zoom(struct ph_view *view, double factor, double x, double y);
+void ph_view_pan(struct ph_view *view, double dx, double dy);
+void ph_view_fit(struct ph_view *view);
+void ph_view_place(struct ph_view *view, double *left, double *top, double *width, double *height);
 
 /* The view (view.c). */
 int ph_view_init(struct ph_view *view);

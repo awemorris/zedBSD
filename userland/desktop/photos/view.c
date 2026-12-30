@@ -6,7 +6,7 @@
  */
 
 /*
- * Photos' view (ws157-p003; app.h): at the left the lists -- Timeline
+ * Photos' view (app.h): at the left the lists -- Timeline
  * (every photo), Favorites, and each album with its first photo -- and at
  * the right the photos of the list chosen, a grid of square thumbnails
  * under a heading for each month, the newest first.  A click chooses a
@@ -14,6 +14,13 @@
  * where Left and Right go to the photos beside it in the list, Escape goes
  * back, and buttons mark it a favourite, turn it, or play the list as a
  * slideshow.
+ *
+ * The photo shown whole is zoomed (zoom.c) with the keys + and -, the wheel
+ * and the menu, up to 8 times its fitted size, and a double click or tap
+ * zooms twice about its place; 0 or a second double click fits it again,
+ * and so does another photo or a turn.  Zoomed, it takes the window's
+ * width and a drag moves it (fitted, a drag takes the photo out of the
+ * window).  Two fingers pinch it, and one drags it while zoomed (main.c).
  *
  * Several photos are selected (pick.c) with Ctrl+click, Shift+click,
  * Shift+arrows and Ctrl+A; a click in the empty part of the grid takes the
@@ -26,7 +33,7 @@
  * window gives the pictures the thread made (ph_view_result).  At most
  * PH_THUMBS_KEPT thumbnails are kept: the ones drawn longest ago go.
  *
- * ws157-p005: the albums are the database's (an album links photos by
+ * The albums are the database's (an album links photos by
  * their ids); Photo > Add to Album... shows a card over the view with the
  * albums and a field for a new one.  An import (the grid's Import button,
  * File > Import...) is asked of the window, which shows the file chooser.
@@ -81,6 +88,13 @@
 #define VIEW_KEY_R		19U
 #define VIEW_KEY_F5		63U
 
+/* The keys of the zoom (with or without Ctrl): 0 fits, - and = (the + key) zoom out and in; each step's factor. */
+#define VIEW_KEY_0		11U
+#define VIEW_KEY_MINUS		12U
+#define VIEW_KEY_PLUS		13U
+#define VIEW_ZOOM_STEP		1.25
+#define VIEW_DOUBLE_ZOOM	2.0
+
 /* The widgets' ids. */
 #define VIEW_ID_LISTS		1U
 #define VIEW_ID_LIST		2U
@@ -105,7 +119,7 @@
 #define VIEW_ID_CARD_CANCEL	17U
 #define VIEW_ID_PANES		0xfd00U
 
-/* How far a press held on a photo moves before the photo is dragged out of the window (pixels, ws189-p003). */
+/* How far a press held on a photo moves before the photo is dragged out of the window (pixels). */
 #define VIEW_DRAG_DISTANCE	8
 
 /* The card of Add to Album: its width, a row's height, and the most albums it lists. */
@@ -172,6 +186,8 @@ static void view_layout(const struct ph_view *view, int width, int height, struc
 static size_t view_shown(const struct ph_view *view, size_t **indices);
 static long view_target(const struct ph_view *view);
 static void view_ask_delete(struct ph_view *view, uint64_t now_us);
+static void view_zoom_step(struct ph_view *view, double factor);
+static void view_log_zoom(struct ph_view *view);
 static size_t view_targets(const struct ph_view *view, size_t *indices, size_t capacity);
 static void view_favorite(struct ph_view *view, uint64_t now_us);
 static void view_turn(struct ph_view *view, int step, uint64_t now_us);
@@ -227,6 +243,10 @@ ph_view_init(
 	view->chosen = -1;
 	view->anchor = -1;
 	view->open = -1;
+	ph_view_fit(view);
+	view->logged_zoom = view->zoom;
+	view->logged_x = view->middle_x;
+	view->logged_y = view->middle_y;
 
 	/* The lists' scroll, down only. */
 	error = kl_scroll_init(&view->lists_scroll, KL_SCROLL_Y);
@@ -485,6 +505,15 @@ ph_view_action(
 	case PH_ACTION_DELETE:
 		view_ask_delete(view, now_us);
 		break;
+	case PH_ACTION_ZOOM_IN:
+		view_zoom_step(view, VIEW_ZOOM_STEP);
+		break;
+	case PH_ACTION_ZOOM_OUT:
+		view_zoom_step(view, 1.0 / VIEW_ZOOM_STEP);
+		break;
+	case PH_ACTION_FIT:
+		ph_view_fit(view);
+		break;
 	case PH_ACTION_QUIT:
 		view->quit = 1;
 		break;
@@ -594,6 +623,20 @@ ph_view_key(
 			ph_pick_all(view, indices, count);
 			view_log_picked(view);
 		}
+		return;
+	}
+
+	/* The zoom's keys, shown whole, with or without Ctrl (and Shift, which types +). */
+	if (view->open >= 0 &&
+	    !view->adding &&
+	    (modifiers & (KL_MOD_ALT | KL_MOD_SUPER)) == 0U &&
+	    (key == VIEW_KEY_0 || key == VIEW_KEY_MINUS || key == VIEW_KEY_PLUS)) {
+		if (key == VIEW_KEY_PLUS)
+			ph_view_action(view, PH_ACTION_ZOOM_IN, now_us);
+		else if (key == VIEW_KEY_MINUS)
+			ph_view_action(view, PH_ACTION_ZOOM_OUT, now_us);
+		else
+			ph_view_action(view, PH_ACTION_FIT, now_us);
 		return;
 	}
 
@@ -803,7 +846,8 @@ ph_view_open(
 	if (photo < 0 || (size_t)photo >= count)
 		return;
 
-	/* Its picture comes from the thread. */
+	/* Its picture comes from the thread, fitted. */
+	ph_view_fit(view);
 	kl_image_release(&view->picture);
 	view->picture_failed = 0;
 	view->open = photo;
@@ -992,7 +1036,7 @@ ph_view_notice(
 
 /*
  * Tells whether the pointer moved far enough from a press held on a photo
- * for the photo to be dragged out of the window (ws189-p003): the photo,
+ * for the photo to be dragged out of the window: the photo,
  * once (the press is spent), or -1.
  */
 long
@@ -1267,7 +1311,9 @@ view_turn(
 			}
 		}
 
-		/* Its picture when it is shown whole. */
+		/* The one shown whole is fitted again, and its picture turned. */
+		if ((long)photo == view->open)
+			ph_view_fit(view);
 		if ((long)photo == view->open && view->picture.pixels != NULL) {
 			view_turn_image(&view->picture, step);
 			view->picture_turns = photos[photo].turns;
@@ -1381,7 +1427,8 @@ view_slideshow(
 	if (view->open < 0)
 		return;
 
-	/* Each photo for a while. */
+	/* Each photo for a while, fitted (a zoom stops the slideshow). */
+	ph_view_fit(view);
 	view->slideshow = 1;
 	view->slide_at = now_us + PH_SLIDE_US;
 	ph_log("SLIDESHOW on=1 photo=%ld", view->open);
@@ -1398,6 +1445,7 @@ view_back(
 	ph_log("BACK photo=%ld", view->open);
 	ph_pick_only(view, view->open);
 	view_log_picked(view);
+	ph_view_fit(view);
 	view->open = -1;
 	view->slideshow = 0;
 	view->reveal = 1;
@@ -2226,6 +2274,13 @@ view_whole(
 	int clicked;
 	int right;
 	int place;
+	double zoomed_left;
+	double zoomed_top;
+	double zoomed_width;
+	double zoomed_height;
+	double pointer_x;
+	double pointer_y;
+	int percent;
 
 	/* The ground. */
 	whole.x = 0;
@@ -2249,9 +2304,15 @@ view_whole(
 			image = &thumb->image;
 	}
 
-	/* Fitted to the space between the bars. */
+	/* Fitted to the space between the bars; zoomed, the window's width is taken too (zoom.c). */
 	area_width = width - 2 * (VIEW_SIDE_BUTTON * 2 + 24);
 	area_height = height - VIEW_TOP - VIEW_BOTTOM;
+	view->area_x = 0.0;
+	view->area_y = (double)VIEW_TOP;
+	view->area_width = (double)width;
+	view->area_height = (double)area_height;
+	view->fit_width = 0.0;
+	view->fit_height = 0.0;
 	if (image != NULL && area_width > 0 && area_height > 0) {
 		across = (double)area_width / (double)image->width;
 		down = (double)area_height / (double)image->height;
@@ -2262,23 +2323,75 @@ view_whole(
 			scale = 1.0;
 		draw_width = (int)((double)image->width * scale);
 		draw_height = (int)((double)image->height * scale);
-		kl_canvas_image(style->canvas, image, (float)((width - draw_width) / 2), (float)(VIEW_TOP + (area_height - draw_height) / 2), (float)draw_width,
-		    (float)draw_height, 0.0f, 1.0f);
 
-		/*
-		 * A press held on the picture may become a drag of the photo out of
-		 * the window (ws189-p003).  The picture draws the same with the
-		 * pointer on it, so the pointer coming and going draws nothing
-		 * again (a whole picture scaled again for each pass between it and
-		 * a button was slow on the Pi 4, 2026-10-12).
-		 */
+		/* A picture that cannot be shown is not zoomed. */
+		if (!view->picture_failed) {
+			view->fit_width = (double)draw_width;
+			view->fit_height = (double)draw_height;
+		}
+
+		/* The part of the picture drawn, for its input: fitted, or zoomed and cut to the area. */
 		picture_rect.x = (width - draw_width) / 2;
 		picture_rect.y = VIEW_TOP + (area_height - draw_height) / 2;
 		picture_rect.width = draw_width;
 		picture_rect.height = draw_height;
+		if (view->zoom > 1.0 && view->fit_width > 0.0) {
+			/* The slideshow stops at a zoom. */
+			if (view->slideshow) {
+				view->slideshow = 0;
+				ph_log("SLIDESHOW on=0");
+			}
+
+			ph_view_place(view, &zoomed_left, &zoomed_top, &zoomed_width, &zoomed_height);
+			picture_rect.x = 0;
+			picture_rect.y = VIEW_TOP;
+			picture_rect.width = width;
+			picture_rect.height = area_height;
+			kl_canvas_clip_push(style->canvas, &picture_rect);
+			kl_canvas_image(style->canvas, image, (float)zoomed_left, (float)zoomed_top, (float)zoomed_width, (float)zoomed_height, 0.0f, 1.0f);
+			kl_canvas_clip_pop(style->canvas);
+			if (zoomed_width < (double)width) {
+				picture_rect.x = (int)zoomed_left;
+				picture_rect.width = (int)zoomed_width;
+			}
+			if (zoomed_height < (double)area_height) {
+				picture_rect.y = (int)zoomed_top;
+				picture_rect.height = (int)zoomed_height;
+			}
+		} else {
+			kl_canvas_image(style->canvas, image, (float)picture_rect.x, (float)picture_rect.y, (float)draw_width, (float)draw_height, 0.0f, 1.0f);
+		}
+
+		/*
+		 * A press held on the picture may become a drag of the photo out of
+		 * the window.  The picture draws the same with the
+		 * pointer on it, so the pointer coming and going draws nothing
+		 * again (a whole picture scaled again for each pass between it and
+		 * a button was slow on the Pi 4).
+		 */
 		hit = kl_ui_hit_still(ui, VIEW_ID_PICTURE, (uint32_t)photo, &picture_rect);
-		if ((hit & KL_HIT_ACTIVE) != 0U)
+		if ((hit & KL_HIT_ACTIVE) != 0U && view->zoom <= 1.0)
 			view_drag_arm(view, ui, photo);
+
+		/* A zoomed picture is dragged about instead (main.c follows the pointer). */
+		if ((hit & KL_HIT_ACTIVE) != 0U && view->zoom > 1.0 && view->button_held) {
+			view->drag_armed = 0;
+			if (!view->panning) {
+				view->panning = 1;
+				kl_ui_pointer(ui, &view->pan_x, &view->pan_y);
+			}
+		} else {
+			view->panning = 0;
+		}
+
+		/* A double click or tap: twice the size about that place, or back to fitted. */
+		if ((hit & KL_HIT_DOUBLE) != 0U) {
+			kl_ui_pointer(ui, &pointer_x, &pointer_y);
+			if (view->zoom > 1.0)
+				ph_view_fit(view);
+			else
+				ph_view_zoom(view, VIEW_DOUBLE_ZOOM, pointer_x, pointer_y);
+		}
 	} else if (view->picture_failed) {
 		(void)kl_text_draw(style->text, style->canvas, width / 2 - 120, height / 2, "This photo cannot be shown.", strlen("This photo cannot be shown."),
 		    VIEW_TEXT_NAME, 0, VIEW_COLOR_PALE);
@@ -2374,6 +2487,12 @@ view_whole(
 		(void)snprintf(where, sizeof(where), "%d of %lu", place, (unsigned long)shown);
 	else
 		(void)snprintf(where, sizeof(where), "%s", photos[photo].name);
+
+	/* The zoom beside it, in times the fitted size. */
+	percent = (int)(view->zoom * 100.0 + 0.5);
+	if (view->zoom > 1.0)
+		(void)snprintf(where + strlen(where), sizeof(where) - strlen(where), "  %d%%", percent);
+	view_log_zoom(view);
 	draw_width = kl_text_width(style->text, where, strlen(where), VIEW_TEXT_SMALL, 0);
 	(void)kl_text_draw(style->text, style->canvas, (width - draw_width) / 2, height - 14, where, strlen(where), VIEW_TEXT_SMALL, 0, VIEW_COLOR_PALE);
 }
@@ -2808,6 +2927,31 @@ view_long_take(
 		ph_pick_toggle(view, (long)photo);
 	view->picking = 1;
 	view_log_picked(view);
+}
+
+/* Zooms about the middle of the window (the keys and the menu). */
+static void
+view_zoom_step(
+	struct ph_view *view,
+	double factor)
+{
+	ph_view_zoom(view, factor, view->area_x + view->area_width / 2.0, view->area_y + view->area_height / 2.0);
+}
+
+/* Says the zoom and the place in view, once it changed and was drawn. */
+static void
+view_log_zoom(
+	struct ph_view *view)
+{
+	if (view->zoom == view->logged_zoom &&
+	    view->middle_x == view->logged_x &&
+	    view->middle_y == view->logged_y)
+		return;
+
+	view->logged_zoom = view->zoom;
+	view->logged_x = view->middle_x;
+	view->logged_y = view->middle_y;
+	ph_log("ZOOM zoom=%.3f x=%.3f y=%.3f", view->zoom, view->middle_x, view->middle_y);
 }
 
 /* How many of the photos listed are selected. */

@@ -98,6 +98,7 @@ cl_account_open(
 	account->remote_ctx = options->remote_ctx;
 	account->hooks = options->hooks;
 	account->now_wall = options->now_wall != NULL ? options->now_wall : account_default_wall_now;
+	account->words = options->words;
 	account->now_mono = options->now_mono != NULL ? options->now_mono : account_default_mono_now;
 
 	if (options->directory != NULL) {
@@ -641,6 +642,53 @@ cl_account_clear_fetch_fail(
 			return;
 		}
 	}
+}
+
+/*
+ * Gives a word the names of copies are made with, in the screen's language.
+ */
+void
+cl_account_word(
+	const struct cl_account *account,
+	enum cl_word which,
+	char *out,
+	size_t room)
+{
+	const char *english;
+
+	if (account != NULL && account->words.text != NULL) {
+		account->words.text(account->words.context, which, out, room);
+		return;
+	}
+
+	english = "Conflict";
+	if (which == CL_WORD_RESTORED)
+		english = "Restored";
+	(void)snprintf(out, room, "%s", english);
+}
+
+/*
+ * Says whether a word is the conflict's: in English, in the Japanese that
+ * names were made with before the words followed the language, or in any
+ * language the words are known in.
+ */
+int
+cl_account_is_conflict_word(
+	const struct cl_account *account,
+	const char *word,
+	size_t length)
+{
+	static const char *const fixed[] = { "Conflict", "\xe7\xab\xb6\xe5\x90\x88" };
+	size_t i;
+
+	for (i = 0U; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+		if (strlen(fixed[i]) == length && memcmp(fixed[i], word, length) == 0)
+			return 1;
+	}
+
+	if (account == NULL || account->words.is_conflict == NULL)
+		return 0;
+	return account->words.is_conflict(account->words.context, word, length);
 }
 
 /*

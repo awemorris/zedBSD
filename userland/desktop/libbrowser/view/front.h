@@ -339,6 +339,7 @@ void view_scroll_deadline(const struct browser_view *view, int *timeout);
 int view_settle_state(struct browser_view *view, double budget, int *done, int *wait);
 int view_rendering_checkpoint(struct browser_view *view);
 int view_front_yield_wanted(const struct browser_view *view);
+int view_front_turn_left(const struct browser_view *view, int64_t elapsed);
 /* Runs a scroll the program placed from base (pixels): the page's scroll moves by the difference, from where the page is now (its scripts may have moved it since). */
 int view_place_scroll(struct browser_view *view, double y, double base);
 

@@ -75,6 +75,7 @@ static const struct math_carrier math_carriers[] = {
 };
 
 static struct layout_box *operator_core(struct layout_box *box, int *space_like, int depth);
+static struct layout_box *operator_carried(struct layout_box *box, int *space_like, int depth);
 static struct layout_box *operator_first(struct layout_box *box, int children);
 static int operator_named(const struct dom_element *element, const char *name);
 static int operator_form(const struct layout_box *box, int leading);
@@ -190,12 +191,57 @@ layout_math_operator(
 	return 1;
 }
 
+/* Tells whether a box's element has an attribute of the value true. */
+int
+layout_math_true(
+	const struct layout_box *box,
+	const char *name)
+{
+	const struct dom_element *element;
+	const struct vm_string *value;
+	int named;
+
+	element = layout_math_element(box);
+	if (element == NULL)
+		return 0;
+	value = dom_attribute_ascii(element, name);
+	if (value == NULL)
+		return 0;
+	named = operator_word(value, "true");
+	return named;
+}
+
 /*
- * Finds the mo a box is about and whether the box is space-like, in one walk
- * of the box's content.
+ * Finds the mo a box is about and whether the box is space-like, once for a
+ * box: what they are follows from its content, and a formula's boxes are
+ * built again when it changes.
  */
 static struct layout_box *
 operator_core(
+	struct layout_box *box,
+	int *space_like,
+	int depth)
+{
+	struct layout_box *core;
+
+	if (box->math_core_kept) {
+		*space_like = box->math_space_like;
+		return box->math_core;
+	}
+	core = operator_carried(box, space_like, depth);
+
+	/* One found too deep to be walked through is not kept. */
+	if (depth <= LAYOUT_DEPTH_MAX) {
+		box->math_core = core;
+		box->math_space_like = (unsigned char)*space_like;
+		box->math_core_kept = 1;
+	}
+	return core;
+}
+
+/* Finds what operator_core keeps, by one walk of the box's content. */
+static struct layout_box *
+operator_carried(
 	struct layout_box *box,
 	int *space_like,
 	int depth)
