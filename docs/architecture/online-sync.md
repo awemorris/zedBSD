@@ -533,7 +533,9 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   tables reset all streams and clear `ol_db_damage_done` only after `begin`
   returns `0`, `n/begin` preserves `ol_worker_damaged` across missing-`n/last`
   restarts, `OLDB0002` (`ENOTSUP`) leaves files untouched with `broken`/`newer`,
-  and runtime `EIO` triggers `end` -> reopen -> `begin`.
+  and runtime `EIO` triggers `end` -> reopen -> `begin`.  A kind says why its
+  `begin` or `round` is about to fail with `ol_worker_reason` (a word of
+  `words.c`), which the status then carries with `broken` until the next `begin`.
 - **Pause persistence and isolation**: `PAUSE`/`RESUME` persist atomically
   via `control.json` (`temp -> fsync -> rename`), stopping automatic `round`
   and `ol_queue_run` while still collecting `incoming/` via `TAKE` and

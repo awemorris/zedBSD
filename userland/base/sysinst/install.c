@@ -33,6 +33,7 @@
  */
 
 #include "pkg.h"
+#include "report.h"
 
 #include "../../desktop/installer/admin/index.h"
 #include "../../desktop/installer/admin/unpack.h"
@@ -162,6 +163,7 @@ install_package_as(
 {
 	struct install_state state;
 	struct pkg_meta old;
+	const char *replaced;
 	int installed;
 	int difference;
 	int error;
@@ -218,7 +220,7 @@ install_package_as(
 			goto cleanup;
 		difference = strcmp(old.version, state.meta.version);
 		if (difference == 0) {
-			printf("%s-%s is already installed\n", state.meta.name, state.meta.version);
+			report_package_present(state.meta.name, state.meta.version);
 			goto cleanup;
 		}
 		pkg_error("%s-%s is installed; use update to change its version", state.meta.name, old.version);
@@ -235,6 +237,12 @@ install_package_as(
 	error = install_check_conflicts(&state);
 	if (error != 0)
 		goto cleanup;
+
+	/* Tells that the package is being put in place, over the version it replaces. */
+	replaced = NULL;
+	if (request->replace)
+		replaced = state.old_meta.version;
+	report_package_begin(state.meta.name, replaced, state.meta.version);
 
 	/* Unpacks the package into the work directory. */
 	error = install_extract(&state);
@@ -261,10 +269,7 @@ install_package_as(
 		install_remove_stale(&state);
 
 	/* Says what was installed. */
-	if (request->replace)
-		printf("updated %s %s -> %s\n", state.meta.name, state.old_meta.version, state.meta.version);
-	else
-		printf("installed %s-%s\n", state.meta.name, state.meta.version);
+	report_package_done(state.meta.name, replaced, state.meta.version);
 
 cleanup:
 	/* A failure puts back what the install changed. */

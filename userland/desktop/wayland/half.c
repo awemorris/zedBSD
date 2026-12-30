@@ -180,3 +180,49 @@ kwl_half_frame(
 	/* Succeeded: the window goes there. */
 	return 1;
 }
+
+/*
+ * Tells which half the window dragged on the output in `slot` would go to
+ * with the pointer at (x, y): a side of that output below its bar, where no
+ * other output continues.  KWL_HALF_NONE anywhere else.
+ */
+unsigned
+kwl_half_edge(
+	const struct kwl_plane_rect *outputs,
+	unsigned count,
+	unsigned slot,
+	int32_t bar,
+	int32_t x,
+	int32_t y)
+{
+	const struct kwl_plane_rect *output;
+	int32_t right;
+	int beyond;
+
+	/* An output shown. */
+	if (slot >= count || outputs[slot].width == 0U || outputs[slot].height == 0U)
+		return KWL_HALF_NONE;
+	output = &outputs[slot];
+
+	/* Below its bar, and not below its bottom. */
+	if (y < output->y + bar || y >= output->y + (int32_t)output->height)
+		return KWL_HALF_NONE;
+
+	/* At the left side, with no output past it at that height. */
+	if (x < output->x + KWL_HALF_EDGE) {
+		beyond = kwl_plane_at(outputs, count, output->x - 1, y);
+		if (beyond < 0)
+			return KWL_HALF_LEFT;
+	}
+
+	/* The same at the right side. */
+	right = output->x + (int32_t)output->width;
+	if (x >= right - KWL_HALF_EDGE) {
+		beyond = kwl_plane_at(outputs, count, right, y);
+		if (beyond < 0)
+			return KWL_HALF_RIGHT;
+	}
+
+	/* Succeeded: the pointer asks no half. */
+	return KWL_HALF_NONE;
+}

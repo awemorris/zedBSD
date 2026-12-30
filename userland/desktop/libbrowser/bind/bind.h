@@ -1214,6 +1214,8 @@ struct bind_host {
 	int (*scroll_rest)(void *context, struct dom_node *target);
 	/* Takes a script's scroll of an element to a place (the element's pixels): a smooth one moves there by itself and returns 1; otherwise one under way stops and 0 leaves the scroll to be made at once (may be NULL). */
 	int (*scroll_script)(void *context, struct dom_element *scroller, double x, double y, int smooth);
+	/* Takes a script's smooth scroll of the page's document to a place (CSS pixels): returns 1 when it moves there by itself, 0 when scroll_to is to put it there at once (may be NULL). */
+	int (*scroll_smooth)(void *context, double x, double y);
 	/* Brings the scroll that moves by itself to where it is at the time now; returns whether it goes on (may be NULL). */
 	int (*scroll_motion)(void *context, double now);
 	/* The animation frames of a round of timers ran their callbacks: the rendering update after the last of them happens (may be NULL). */
@@ -1836,7 +1838,7 @@ struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);
 /* A document's viewport (the document node) or an element was scrolled; user: by the user (its scrollend waits until the scrolls settle), 2 for a scroller that snaps, which comes to rest then (bind_host.scroll_rest), 3 for a step of a scroll that moves by itself (its last step, not 3, brings the scrollend). 0 or ENOMEM. */
 int bind_note_scroll(struct dom_node *target, int user);
-/* An element's scroll that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
+/* A scroll of an element or of a document that moves by itself starts: a rendering update takes its steps, and its last one brings the scrollend. */
 void bind_scroll_motion_begin(struct dom_node *target);
 /* The page moved a document's or an element's scroll itself (to keep what it shows in place or within its range): as a script's scroll, but one of the user's under way goes on. 0 or ENOMEM. */
 int bind_note_scroll_kept(struct dom_node *target);
@@ -1858,6 +1860,10 @@ int bind_intersection_frame_note(struct bind_window *window, unsigned which);
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 /* Brings the caret (the focus end of the window's selection) into view, moving to the nearest edge; nothing selected moves nothing. */
 void bind_scroll_caret_into_view(struct bind_window *window);
+/* Brings a place in a document's text into view as focus() does an element: centered where it is out of view, to the nearer edge where it is partly in it. */
+void bind_scroll_place_into_view(struct bind_window *window, struct dom_node *node, uint32_t offset);
+/* Makes the window's selection run from one point to another. */
+int bind_selection_span(struct bind_window *window, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 /* Tells the window, and the frames nested in its document, whether the program's window is fullscreen (timer.c). */
 void bind_window_set_window_fullscreen(struct bind_window *window, int fullscreen);

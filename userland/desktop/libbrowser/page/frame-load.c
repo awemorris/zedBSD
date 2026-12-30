@@ -14,6 +14,7 @@
  * are in.  Nothing waits on the page's thread.
  */
 
+#include "page/find.h"
 #include "page/page.h"
 #include "base/encoding.h"
 #include "bind/internal.h"
@@ -545,7 +546,11 @@ frame_threads_walk(
 
 		/* Ends the frame of another agent the iframe shows. */
 		if (element != NULL && !resume && element->frame_remote != NULL && page->frame_calls->remote_close != NULL) {
-			/* A frame of another agent is not kept: the iframe loads its source again when the page is shown again. */
+			/*
+			 * A frame of another agent is not kept: the iframe loads its source again when the page is shown again,
+			 * which is no step of the page's history.
+			 */
+			bind_session_abandon(element);
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;
@@ -7600,13 +7605,15 @@ frame_highlight_styles(
 	int found;
 	int status;
 
-	/* A frame without highlights and selection takes no engine. */
+	/* A frame without highlights, selection and places find found takes no engine. */
 	*engine = NULL;
 	if (window == NULL)
 		return NULL;
 	found = bind_highlights_at(window, 0, &given);
 	if (found == 0)
 		found = page_highlights_selection(page, window, &range);
+	if (found == 0)
+		found = page_find_marked(page, window->document);
 	if (found == 0)
 		return NULL;
 

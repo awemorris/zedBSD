@@ -333,6 +333,14 @@ msg	Update the system to continue. Nothing was erased.	システムを更新す�
 msg	A folder cannot be created in this location.	この場所にフォルダを作れません。
 # userland/desktop/locale/settings.keys:187
 msg	Check Settings.	「設定」で確かめてください。
+# userland/desktop/libonline/words.c
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud がフォルダではなくリンクかファイルのため、クラウドのファイルを表示できません。
+# userland/desktop/libonline/words.c
+msg	Rename it or move it to another folder.	名前を変えるか、別のフォルダに移動してください。
+# userland/desktop/libonline/words.c
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	~/Cloud フォルダを作成または変更できないため、クラウドのファイルを表示できません。
+# userland/desktop/libonline/words.c
+msg	Check the permissions of the home folder and of ~/Cloud.	ホームフォルダと ~/Cloud のアクセス権を確認してください。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
 # userland/desktop/locale/settings.keys:190

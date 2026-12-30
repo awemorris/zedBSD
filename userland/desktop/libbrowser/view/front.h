@@ -176,6 +176,7 @@ struct view_snapshot {
 	char *title;
 	size_t history_index;
 	size_t history_count;
+	uint64_t visits;
 	/* How far the history reaches from the entry shown. */
 	struct view_reach reach;
 	/* Whether a reload of the page shown would ask the program to send a POST again. */
@@ -246,6 +247,10 @@ int view_front_key(struct browser_view *view, const char *key, const char *code,
 int view_front_focus(struct browser_view *view, int focused);
 int view_front_text_mode(struct browser_view *view, unsigned mode);
 int view_front_focus_field(struct browser_view *view, const char *autocomplete);
+int view_front_find(struct browser_view *view, const char *text, unsigned flags);
+int view_front_find_end(struct browser_view *view);
+int view_front_find_next(struct browser_view *view, int backward);
+int view_front_find_select(struct browser_view *view);
 int view_front_compose(struct browser_view *view, const char *preedit, int begin, int end);
 int view_front_commit_text(struct browser_view *view, int checked, uint64_t session, const char *text, uint32_t delete_before, uint32_t delete_after);
 int view_front_request_image(struct browser_view *view, float x, float y);

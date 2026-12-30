@@ -15,7 +15,8 @@
  * for everything waiting inside it.
  *
  * Nothing here waits for the network: what takes long goes to the account's
- * sending thread (cl_run_job) or to the fetch threads.
+ * sending thread (cl_run_job), to the fetch threads, or, for moving files
+ * into the home (local.c), to the account's thread.
  */
 
 #include "userland/desktop/cloudsync/control.h"
@@ -24,8 +25,10 @@
 #include "userland/desktop/cloudsync/engine.h"
 #include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/item.h"
+#include "userland/desktop/cloudsync/local.h"
 #include "userland/desktop/cloudsync/mount.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
+#include "userland/desktop/cloudsync/names.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/run.h"
 #include "userland/desktop/cloudsync/store.h"
@@ -128,6 +131,9 @@ struct control_row {
 	uint64_t count;
 	uint64_t holding;
 	int retry;
+	int rename;			/* another name may be given to it */
+	int move;			/* its content may be moved into the home */
+	int discard;			/* it may be given up */
 	int trying;
 	int dir;
 	int up;
@@ -182,6 +188,18 @@ struct control_again {
 	int found;
 };
 
+/* A request of one row (RENAME, DROP, MOVE_LOCAL), for one account. */
+struct control_row_request {
+	const char *account;
+	const char *key;
+	const char *name;		/* RENAME's */
+	const char *word;		/* RENAME: why the name is not taken */
+	char path[PATH_MAX];		/* MOVE_LOCAL: the folder moved to */
+	unsigned count;			/* MOVE_LOCAL: the files moved */
+	int error;
+	int found;
+};
+
 /* A download asked for, until it has come or given up. */
 struct control_fetch {
 	char account[33];
@@ -217,6 +235,18 @@ static int control_fill(struct cl_run_view *view, const struct control_state *st
 static int control_fill_change(struct cl_run_view *view, const struct control_state *state, const struct control_change *copied, struct control_row *row);
 static int control_fill_behind(struct cl_run_view *view, const struct control_state *state, const struct control_change *copied, struct control_row *row);
 static int control_fill_write(struct cl_run_view *view, const struct control_write *write, struct control_row *row);
+static int control_name_word(const char *word);
+static int control_write_open(struct cl_run_view *view, const char *object, int *open);
+static int control_request_read(struct mj_value *json, struct control_row_request *request);
+static int control_rename(struct mj_value *json, struct mj_value **answer);
+static int control_rename_each(void *context, struct cl_run_view *view);
+static int control_rename_one(struct cl_run_view *view, const char *key, const char *name);
+static int control_row_object(struct cl_run_view *view, const char *key, char *object, size_t room);
+static int control_retry_blocked(struct cl_run_view *view, const char *object);
+static int control_drop(struct mj_value *json);
+static int control_drop_each(void *context, struct cl_run_view *view);
+static int control_move(struct mj_value *json, struct mj_value **answer);
+static int control_move_each(void *context, struct cl_run_view *view);
 static int control_fill_fetch(struct cl_run_view *view, size_t index, struct control_row *row);
 static int control_fill_place(struct cl_run_view *view, const char *parent, const char *name, struct control_row *row);
 static int control_service(struct cl_account *account, const char *object, int64_t *modified, char **parent, char **name);
@@ -294,6 +324,16 @@ cl_control(
 	case CL_OP_FREE:
 		error = control_free(json, answer);
 		return error;
+	case CL_OP_RENAME:
+		error = control_rename(json, answer);
+		if (error != 0 || *answer != NULL)
+			return error;
+		break;
+	case CL_OP_DROP:
+		error = control_drop(json);
+		if (error != 0)
+			return error;
+		break;
 	case CL_OP_AGAIN:
 		error = control_again(json);
 		if (error != 0)
@@ -316,6 +356,27 @@ cl_control(
 
 	/* Succeeded: done. */
 	return 0;
+}
+
+/*
+ * Answers MOVE_LOCAL on the account's thread: {"account","key"} ->
+ * {"error":0,"path":the folder moved to,"count":the files moved}.
+ */
+int
+cl_control_command(
+	unsigned op,
+	struct mj_value *json,
+	struct mj_value **answer)
+{
+	int error;
+
+	if (answer == NULL)
+		return EINVAL;
+	*answer = NULL;
+	if (op != CL_OP_MOVE_LOCAL)
+		return ENOTSUP;
+	error = control_move(json, answer);
+	return error;
 }
 
 /* FILES: {"section":"failed"|"moving"|"recent","after":key}. */
@@ -827,6 +888,12 @@ control_row_json(
 	/* What may be done, and the detail as the change keeps it. */
 	if (error == 0 && row->retry != 0)
 		error = control_array_add(can, "retry");
+	if (error == 0 && row->rename != 0)
+		error = control_array_add(can, "rename");
+	if (error == 0 && row->move != 0)
+		error = control_array_add(can, "move");
+	if (error == 0 && row->discard != 0)
+		error = control_array_add(can, "discard");
 	if (error == 0 && row->detail != NULL) {
 		detail = NULL;
 		(void)ol_json_parse(row->detail, strlen(row->detail), &detail);
@@ -889,6 +956,7 @@ control_gather_changes(
 	struct cl_edit edit;
 	struct control_change *grown;
 	struct control_change *made;
+	char object[CL_ID_MAX + 1U];
 	char *text;
 	size_t length;
 	size_t room;
@@ -925,10 +993,17 @@ control_gather_changes(
 		made->waits = cl_order_waits(view->account->order, change.seq);
 		if (made->waits == UINT64_MAX)
 			made->waits = 0U;
-		made->object = strdup(change.object != NULL ? change.object : "");
-		if (made->object == NULL) {
+
+		/* The queue names a thing of the service by its item's key: the tree's and the store's id is kept. */
+		error = cl_account_decode_item_key(change.object != NULL ? change.object : "", object, sizeof(object));
+		if (error == 0) {
+			made->object = strdup(object);
+			if (made->object == NULL)
+				error = ENOMEM;
+		}
+		if (error != 0) {
 			ol_change_clear(&change);
-			return ENOMEM;
+			return error;
 		}
 		state->change_count++;
 
@@ -1285,6 +1360,7 @@ control_fill_change(
 	size_t at;
 	int lost;
 	int full;
+	int open;
 	int seen_there;
 	int error;
 
@@ -1315,11 +1391,22 @@ control_fill_change(
 		row->word = strdup(change.error[0] != '\0' ? change.error : "damaged");
 		row->name = strdup("");
 		row->place = strdup("");
+		row->move = change.payload != NULL && change.payload[0] != '\0';
+		row->discard = 1;
 		ol_change_clear(&change);
 		if (row->word == NULL || row->name == NULL || row->place == NULL)
 			return ENOMEM;
 		return 0;
 	}
+
+	/* Its content may be moved, and all of it given up unless it is being written. */
+	row->move = copied->op == CL_MAKE || copied->op == CL_CONTENT;
+	error = control_write_open(view, copied->object, &open);
+	if (error != 0) {
+		ol_change_clear(&change);
+		return error;
+	}
+	row->discard = open == 0;
 
 	/* Why it waits, when it does. */
 	full = control_full(change.state, change.error);
@@ -1330,6 +1417,7 @@ control_fill_change(
 		word = ol_word_find(change.error);
 		row->trying = full != 0 || (word->flags & OL_WORD_AUTO) != 0U;
 		row->retry = 1;
+		row->rename = control_name_word(change.error);
 	}
 
 	/* The name shown, else what the change says, else the service's. */
@@ -1350,10 +1438,10 @@ control_fill_change(
 	}
 	service_parent = NULL;
 	service_name = NULL;
-	error = control_service(view->account, change.object, &row->old, &service_parent, &service_name);
+	error = control_service(view->account, copied->object, &row->old, &service_parent, &service_name);
 	memset(&seen, 0, sizeof(seen));
 	if (error == 0)
-		error = cl_tree_get(view->account->tree, change.object, &seen);
+		error = cl_tree_get(view->account->tree, copied->object, &seen);
 	if (error != 0 && error != ENOENT) {
 		free(service_parent);
 		free(service_name);
@@ -1454,10 +1542,16 @@ control_fill_write(
 		row->name = strdup("");
 		row->place = strdup("");
 		row->retry = 1;
+		row->move = 1;
+		row->discard = 1;
 		if (row->word == NULL || row->name == NULL || row->place == NULL)
 			return ENOMEM;
 		return 0;
 	}
+
+	/* A write no program writes any more may be moved or given up. */
+	row->move = write->open == 0;
+	row->discard = write->open == 0;
 
 	/* Why it is not finished, when it is not. */
 	failed = control_write_failed(write);
@@ -1498,6 +1592,48 @@ control_fill_write(
 	free(service_parent);
 	free(service_name);
 	return error;
+}
+
+/* 1 for a word a new name may answer. */
+static int
+control_name_word(
+	const char *word)
+{
+	int differs;
+
+	differs = strcmp(word, "name");
+	if (differs == 0)
+		return 1;
+	differs = strcmp(word, "long");
+	if (differs == 0)
+		return 1;
+	differs = strcmp(word, "conflict");
+	return differs == 0;
+}
+
+/* Whether a program writes an object now.  The account is locked. */
+static int
+control_write_open(
+	struct cl_run_view *view,
+	const char *object,
+	int *open)
+{
+	struct cl_write write;
+	int failure;
+	int error;
+
+	*open = 0;
+	memset(&write, 0, sizeof(write));
+	error = cl_store_write_of(view->store, object, &write);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+	cl_mount_write_state(view->mount, write.file, open, &failure);
+	cl_write_clear(&write);
+
+	/* Succeeded: known. */
+	return 0;
 }
 
 /* A file that could not be downloaded. */
@@ -2930,6 +3066,290 @@ control_rescue_job(
 	(void)line;
 	if (view != NULL)
 		cl_run_rescue(view);
+}
+
+/* The account and key of a request of one row, both needed. */
+static int
+control_request_read(
+	struct mj_value *json,
+	struct control_row_request *request)
+{
+	memset(request, 0, sizeof(*request));
+	request->account = ol_json_text(json, "account");
+	request->key = ol_json_text(json, "key");
+	if (request->account == NULL || request->key == NULL)
+		return EINVAL;
+
+	/* Succeeded: asked for. */
+	return 0;
+}
+
+/*
+ * RENAME: {"account","key","name"}.  *answer is set only to refuse a name the
+ * service does not take, with its word.
+ */
+static int
+control_rename(
+	struct mj_value *json,
+	struct mj_value **answer)
+{
+	struct control_row_request request;
+	struct mj_value *made;
+	int error;
+
+	error = control_request_read(json, &request);
+	if (error != 0)
+		return error;
+	request.name = ol_json_text(json, "name");
+	if (request.name == NULL)
+		return EINVAL;
+	(void)cl_run_each(control_rename_each, &request);
+	if (request.found == 0)
+		return ENOENT;
+	if (request.word == NULL)
+		return request.error;
+
+	/* {"error","word"}: the name is not taken. */
+	made = mj_new(MJ_OBJECT);
+	if (made == NULL)
+		return ENOMEM;
+	error = ol_json_set_integer(made, "error", EINVAL);
+	if (error == 0)
+		error = ol_json_set_text(made, "word", request.word);
+	if (error != 0) {
+		mj_free(made);
+		return error;
+	}
+	*answer = made;
+
+	/* Succeeded: refused. */
+	return 0;
+}
+
+/* The rename, when it is this account's. */
+static int
+control_rename_each(
+	void *context,
+	struct cl_run_view *view)
+{
+	struct control_row_request *request;
+	int differs;
+
+	request = context;
+	differs = strcmp(request->account, view->id);
+	if (differs != 0)
+		return 0;
+	request->found = 1;
+	request->word = cl_name_refused(view->account->remote->names, request->name);
+	if (request->word == NULL)
+		request->error = control_rename_one(view, request->key, request->name);
+	return 1;
+}
+
+/*
+ * Gives a row's object another name where it is, as a rename in the folder
+ * does, and sends what was stuck again from the start.  EEXIST when the name is
+ * in use.
+ */
+static int
+control_rename_one(
+	struct cl_run_view *view,
+	const char *key,
+	const char *name)
+{
+	struct cl_seen seen;
+	char object[CL_ID_MAX + 1U];
+	char parent[CL_ID_MAX + 1U];
+	uint64_t replaced;
+	int error;
+
+	cl_account_lock(view->account);
+	error = cl_account_sync_locked(view->account);
+	if (error == 0)
+		error = control_row_object(view, key, object, sizeof(object));
+	memset(&seen, 0, sizeof(seen));
+	if (error == 0)
+		error = cl_tree_get(view->account->tree, object, &seen);
+	if (error == 0) {
+		(void)snprintf(parent, sizeof(parent), "%s", seen.parent);
+		error = cl_mount_rename(view->mount, object, parent, name, 1, &replaced);
+	}
+	if (error == 0)
+		error = control_retry_blocked(view, object);
+	if (error == 0)
+		error = cl_account_sync_locked(view->account);
+	cl_account_unlock(view->account);
+	if (error == 0)
+		cl_account_wake_senders(view->account);
+	return error;
+}
+
+/* The object of a "q:" or "w:" key; EINVAL for a record lost or a download.  The account is locked. */
+static int
+control_row_object(
+	struct cl_run_view *view,
+	const char *key,
+	char *object,
+	size_t room)
+{
+	struct control_after row;
+	struct ol_change change;
+	struct cl_write write;
+	int error;
+
+	memset(&row, 0, sizeof(row));
+	error = control_after_read(key, &row);
+	if (error != 0)
+		return error;
+	if (key[0] != 'q' && key[0] != 'w')
+		return EINVAL;
+	if (row.number == 0U)
+		return ENOENT;
+	if (row.section == CONTROL_W) {
+		memset(&write, 0, sizeof(write));
+		error = cl_store_write(view->store, row.number, &write);
+		if (error != 0)
+			return error;
+		(void)snprintf(object, room, "%s", write.object);
+		cl_write_clear(&write);
+		return 0;
+	}
+	memset(&change, 0, sizeof(change));
+	error = ol_queue_next(view->queue, NULL, row.number - 1U, &change);
+	if (error == 0 && change.seq != row.number)
+		error = ENOENT;
+	if (error == 0 && (change.object == NULL || change.object[0] == '\0'))
+		error = EINVAL;
+	if (error == 0)
+		error = cl_account_decode_item_key(change.object, object, room);
+	ol_change_clear(&change);
+	return error;
+}
+
+/* Every blocked change of an object waits again, from the start.  The account is locked. */
+static int
+control_retry_blocked(
+	struct cl_run_view *view,
+	const char *object)
+{
+	struct ol_change change;
+	char queued[OL_DB_KEY_MAX + 1U];
+	uint64_t after;
+	unsigned state;
+	int error;
+
+	error = cl_account_encode_object(object, queued, sizeof(queued));
+	if (error != 0)
+		return error;
+	after = 0U;
+	for (;;) {
+		memset(&change, 0, sizeof(change));
+		error = ol_queue_next(view->queue, queued, after, &change);
+		if (error == ENOENT)
+			break;
+		if (error != 0)
+			return error;
+		after = change.seq;
+		state = change.state;
+		ol_change_clear(&change);
+		if (state != OL_CHANGE_BLOCKED)
+			continue;
+		error = ol_queue_retry(view->queue, after, 0);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: all waiting. */
+	return 0;
+}
+
+/* DROP: {"account","key"}. */
+static int
+control_drop(
+	struct mj_value *json)
+{
+	struct control_row_request request;
+	int error;
+
+	error = control_request_read(json, &request);
+	if (error != 0)
+		return error;
+	(void)cl_run_each(control_drop_each, &request);
+	if (request.found == 0)
+		return ENOENT;
+	return request.error;
+}
+
+/* The drop, when it is this account's. */
+static int
+control_drop_each(
+	void *context,
+	struct cl_run_view *view)
+{
+	struct control_row_request *request;
+	int differs;
+
+	request = context;
+	differs = strcmp(request->account, view->id);
+	if (differs != 0)
+		return 0;
+	request->found = 1;
+	request->error = cl_local_drop(view, request->key);
+	return 1;
+}
+
+/* MOVE_LOCAL: {"account","key"} -> {"error":0,"path","count"}. */
+static int
+control_move(
+	struct mj_value *json,
+	struct mj_value **answer)
+{
+	struct control_row_request request;
+	struct mj_value *made;
+	int error;
+
+	error = control_request_read(json, &request);
+	if (error != 0)
+		return error;
+	(void)cl_run_each(control_move_each, &request);
+	if (request.found == 0)
+		return ENOENT;
+	if (request.error != 0)
+		return request.error;
+	made = mj_new(MJ_OBJECT);
+	if (made == NULL)
+		return ENOMEM;
+	error = ol_json_set_integer(made, "error", 0);
+	if (error == 0)
+		error = ol_json_set_text(made, "path", request.path);
+	if (error == 0)
+		error = ol_json_set_integer(made, "count", (int64_t)request.count);
+	if (error != 0) {
+		mj_free(made);
+		return error;
+	}
+	*answer = made;
+
+	/* Succeeded: moved. */
+	return 0;
+}
+
+/* The move, when it is this account's. */
+static int
+control_move_each(
+	void *context,
+	struct cl_run_view *view)
+{
+	struct control_row_request *request;
+	int differs;
+
+	request = context;
+	differs = strcmp(request->account, view->id);
+	if (differs != 0)
+		return 0;
+	request->found = 1;
+	request->error = cl_local_move(view, request->key, request->path, sizeof(request->path), &request->count);
+	return 1;
 }
 
 /* The request's "path" when it is a whole one, else NULL. */

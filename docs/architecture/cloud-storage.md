@@ -407,6 +407,14 @@ mount fails like any other mount that cannot be made: what is there is left, and
 nothing is mounted directly in the home.  A kept name outside `~/Cloud` is not
 used.
 
+`run_place_reason` tells libonline why there is no place (`ol_worker_reason`),
+and the status carries the word with the phase `broken`: `cloud_folder`
+(`~/Cloud` is a link or a file), `cloud_access` (it cannot be made or written),
+`disk` (no room) or `mount` (anything else).  Settings and the bar's list say
+the word's sentence (`userland/desktop/libonline/words.c`).  libonline begins the
+account again every five minutes, so it mounts by itself once the folder can be
+used.  The files window has no row for an account that is not mounted.
+
 Each account has a thread that watches the table, three that send the queue
 (the changes wait while the account is paused), one that keeps the account and
 four that serve the mount; the daemon's own thread for the account runs the
@@ -443,11 +451,73 @@ account and the store.  An account is not forgotten while anything of it is
 only here: a queued change, a write not finished, a file kept after a crash or
 a conflict, or a mount that is still in use answers `EBUSY`.
 
+## Moving to this computer, giving up and renaming
+
+What cannot be sent is dealt with from its row (`local.c`, and
+`control_rename_one` in `control.c`).  The queue names a thing of the service by
+its item's key and the tree and the store name it by its id
+(`cl_account_encode_object`, `cl_account_decode_item_key`); a key of a row (`q:`
+or `w:`) is turned into the id first.
+
+**Moving** (`cl_local_move`) puts the newest content of the row, a write not
+finished or else the last change's bytes, into
+`~/Documents/Files Moved from <service>` in the shape of its folders, and then
+gives the changes up.  The folder's name is in the screen's language (domain
+`cloudsync`) and kept in the table (`k/moved`).  A folder the service has not
+stands for everything waiting inside it.  A thing the service has that was moved
+into such a folder goes back to where the service has it; only its new content
+is put in the home.  Bytes whose record was lost are called `Unnamed File <n>`,
+`n` being the row's number.
+
+The order keeps every content in at least one place:
+
+1. Under the account's lock the content is found and marked (the changes' count
+   and last number, the write, the file's inode, size and time).
+2. Without the lock it is copied to a hidden file in the folder, synced, read
+   back against its hash, and given a name that is free (`name (2)` and on);
+   nothing there is ever replaced.  A file there with the same bytes is taken as
+   this one, so that a move cut short and asked for again leaves one copy.  Each
+   folder made is synced into the one above it.
+3. With `choosing` held and then the account's lock, everything is found again.
+   When the marks differ, the copy is taken back and the move starts over, three
+   times; then it answers `EBUSY`.
+4. When they are the same the changes are discarded from the last to the first,
+   and the write last.
+
+`choosing` is held over the third and fourth steps because an OPEN that empties
+a file does so before it takes the account's lock: without it a program's save
+that is just beginning would be given up with the old content.  An OPEN that no
+program used leaves an emptied file; it is settled first
+(`cl_mount_settle_unused`), and is never what is moved.
+
+Only what this move put in the home is ever taken back: the same file with the
+size and time it was given.  One the user changed or replaced meanwhile stays,
+and so does every copy once the giving up has begun, also when that fails half
+way (a change being sent answers `EBUSY`): there may then be a copy too many,
+never one too few.
+
+With no room for a copy the store's file is given a second name in the home
+instead, after it was synced, and the store's own names all go: the payload's
+and the write's with their records, and the kept copy's with `cl_store_forget`,
+so that nothing the store does later reaches the user's file.  Killed between
+the two, the file has both names; asked again, the move finds its own bytes
+there and finishes.
+
+**Giving up** (`cl_local_drop`) does the fourth step alone, for a row of any
+kind but a download, and the service's version shows again.  It is on the
+daemon's main thread and waits at most half a second for `choosing`.
+
+**Renaming** is offered for the words `name`, `long` and `conflict`.  It is an
+ordinary rename in the mount (`cl_mount_rename`, never over another file), after
+which the blocked changes of the object wait again.
+
 ## The daemon's commands
 
 The kind's operations of the control socket, from `256` (`control.c`).  They
 are answered on the daemon's main thread and never wait for the network: what
 takes long goes to one of the account's sending threads or to the transfers.
+Only MOVE_LOCAL, which copies files, is done by the account's own thread, so its
+answer waits while that thread waits for the service.
 
 | Op | Request | Answer |
 | --- | --- | --- |
@@ -455,9 +525,12 @@ takes long goes to one of the account's sending threads or to the transfers.
 | `257` MARKS | `{"path":folder}` | `{"moving":[names],"failed":[names]}` of the folder's children, at most 512 each |
 | `258` MOUNTS | `{}` | `{"mounts":[{"account","service","path"}]}` |
 | `259` TRASH | `{"paths":[…]}`, at most 64 | `{"done":[…],"refused":[{"path","error"}]}` |
+| `260` RENAME | `{"account","key","name"}` | `0`, `EEXIST` when the name is in use, or `EINVAL` with `{"word"}` for a name the service does not take |
+| `261` MOVE_LOCAL | `{"account","key"}` | `{"path","count"}`: the folder in the home and how many files went there |
 | `262` DOWNLOAD | `{"path"}` | `0` once the fetching has begun |
 | `263` FREE | `{"path"}` | `{"count"}` of local copies let go |
 | `264` AGAIN | `{"account","key"}`, no key for every row that can | `0` |
+| `265` DROP | `{"account","key"}` | `0` |
 
 A row of FILES has `account`, `key`, `name`, `place` (the folder from the top,
 `""` for the top), `folder` (that folder's path under the mount, left out when
@@ -468,9 +541,9 @@ the service's version, `0` for none), `dir`, `up`, `count`, `holding`,
 
 | `key` | Row | `word` | `can` |
 | --- | --- | --- | --- |
-| `q:<seq>` | a blocked change, or one waiting for room at a full service | the change's (`full` when waiting for room) | `retry` |
-| `q:<seq>`, no object | bytes whose record was lost; `name` is empty | `damaged`, `unreadable` | none |
-| `w:<file>` | a write that could not be finished, one open more than 10 minutes, or bytes left without a record | `disk`, `source`, `busy` | `retry` when closed |
+| `q:<seq>` | a blocked change, or one waiting for room at a full service | the change's (`full` when waiting for room) | `retry`; `rename` for `name`, `long` and `conflict`; `move` when it has bytes or makes a folder; `discard` unless it is being written |
+| `q:<seq>`, no object | bytes whose record was lost, or a record that cannot be read; `name` is empty | `damaged`, `unreadable` | `move` when it has bytes, `discard` |
+| `w:<file>` | a write that could not be finished, one open more than 10 minutes, or bytes left without a record | `disk`, `source`, `busy` | `retry`, `move` and `discard` when closed |
 | `f:<node>` | a download that failed three times in a row | why | `retry` |
 
 Changes come first, newest first, then the writes, then the downloads; `after`
@@ -582,3 +655,9 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   marks, the service's trash and its refusals, downloading and freeing, every
   operation within 200 ms during a 100 MB upload, and operations while the
   account and the daemon end.
+- `tests/cloud-local-host-test.{c,sh}`: files moved to the home, given up and
+  renamed, with the same daemon and stand-ins: every kind of row of both
+  services, saves before, during and in the middle of a move, bytes and records
+  that were lost, a full disk, a kill at each step of a move and of a giving up,
+  a file of the user's at the same name or changed meanwhile, a change being
+  sent, folders with files of the service in them, and names.

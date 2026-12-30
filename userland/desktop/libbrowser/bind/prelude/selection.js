@@ -335,12 +335,14 @@
       return s;
     });
     // What the engine asks of the window's selection: put the caret at a point (0, a null node empties it), give its text
-    // (1), select with the pointer (2, selection-pointer.js), or hear that an element gets the focus (3).
+    // (1), select with the pointer (2, selection-pointer.js), hear that an element gets the focus (3), or select from one
+    // point to another (4: the start, its offset, the end, its offset).
     native.setSelectionHook(function (what, node, off, hit, how) {
       var s = selectionOf(g.document);
       if (!s) return '';
       if (what === 0) { collapse(s, node, off); return ''; }
       if (what === 3) { focused(node); return ''; }
+      if (what === 4) { REFLECT_APPLY(BASE_AND_EXTENT, s, [node, off, hit, how]); return ''; }
       if (what === 2) return SELECTION.pointer ? SELECTION.pointer(node, off, hit, how) : 1;
       return rendered(live(state(s)));
     });

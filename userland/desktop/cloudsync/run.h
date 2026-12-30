@@ -17,6 +17,9 @@
 
 #include "userland/desktop/libonline/daemon.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 struct cl_account;
 struct cl_fetch;
 struct cl_line;
@@ -65,5 +68,12 @@ int cl_run_job(struct cl_run_view *view, void (*job)(void *context, struct cl_ru
 
 /* Copies the files left without a record into the rescue folder; on the sending thread (a job's). */
 void cl_run_rescue(struct cl_run_view *view);
+
+/*
+ * Where this account's files not synced are moved to in the home, and the name
+ * of one (number) whose own name was lost, in the screen's language.  The
+ * folder is kept in the table, so that another language later uses it again.
+ */
+int cl_run_local_names(struct cl_run_view *view, uint64_t number, char *folder, size_t folder_room, char *unnamed, size_t unnamed_room);
 
 #endif

@@ -197,7 +197,10 @@ static const struct layout_tree *geometry_unskipped_tree(struct page *page, cons
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
-static int geometry_scroll_within(const struct page *page);
+static int geometry_scroll_bound(struct page *page, double *x, double *y);
+static void geometry_scroll_followers(struct page *page, int laid_out);
+static void geometry_scroll_kept(struct page *page);
+static int geometry_scroll_within(const struct page *page, double x, double y);
 static void geometry_scroll_keep(struct page *page);
 static void geometry_auto_tell(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
@@ -2278,10 +2281,12 @@ page_auto_hold(
 	const struct page_anchor *anchor)
 {
 	const struct layout_box *box;
+	struct page_scroll_motion *motion;
 	double low_x;
 	double high_x;
 	double low_y;
 	double high_y;
+	double by;
 	double y;
 	uint64_t path;
 	int moved;
@@ -2308,10 +2313,18 @@ page_auto_hold(
 
 	/* A scroll the person has under way goes on by as much more. */
 	page->scroll_held += y - page->scroll_y;
+
+	/* A scroll that moves by itself goes from and to places moved by as much (CSS pixels). */
+	motion = page_scroll_motion_find(page, &page->document->node);
+	if (motion != NULL) {
+		by = (y - page->scroll_y) / geometry_page_zoom(page);
+		motion->from_y += by;
+		motion->to_y += by;
+	}
 	moved = y != page->scroll_y;
 	geometry_scroll_place(page, page->scroll_x, y, 1);
 	if (moved)
-		(void)bind_note_scroll_kept(&page->document->node);
+		geometry_scroll_kept(page);
 }
 
 /*
@@ -2330,7 +2343,7 @@ page_scroll_snapped(
 	/* The scroll to the URL's fragment is told from another one by where it left the page. */
 	page->fragment_y += y - page->scroll_y;
 	geometry_scroll_place(page, x, y, 1);
-	(void)bind_note_scroll_kept(&page->document->node);
+	geometry_scroll_kept(page);
 }
 
 /*
@@ -2438,22 +2451,24 @@ page_scroll_settle(
 }
 
 /*
- * Tells whether the page's scroll is surely within the range of its layout
- * (page_scroll_limits), without the walk of every box that finds the range:
- * the origin always is, and a document that scrolls down scrolls at least to
- * the end of its own height.
+ * Tells whether a place of the page's scroll is surely within the range of its
+ * layout (page_scroll_limits), without the walk of every box that finds the
+ * range: the origin always is, and a document that scrolls down scrolls at
+ * least to the end of its own height.
  */
 static int
 geometry_scroll_within(
-	const struct page *page)
+	const struct page *page,
+	double x,
+	double y)
 {
 	const struct layout_box *root;
 	double room;
 
 	/* A scroll along the lines is measured. */
-	if (page->scroll_x != 0.0)
+	if (x != 0.0)
 		return 0;
-	if (page->scroll_y == 0.0)
+	if (y == 0.0)
 		return 1;
 
 	/* Down the blocks of a horizontal root that is no flex container (which may start at the end). */
@@ -2464,7 +2479,7 @@ geometry_scroll_within(
 
 	/* Within the document's height, when it is a number at all. */
 	room = layout_to_px(page->layout.document_height) - page->viewport_height;
-	return page->scroll_y > 0.0 && page->scroll_y <= room;
+	return y > 0.0 && y <= room;
 }
 
 /*
@@ -2482,9 +2497,11 @@ geometry_scroll_keep(
 	double high_y;
 	double x;
 	double y;
+	int within;
 
 	/* A scroll within the document's own height is in the range, whatever else reaches past it: nothing is measured. */
-	if (geometry_scroll_within(page))
+	within = geometry_scroll_within(page, page->scroll_x, page->scroll_y);
+	if (within)
 		return;
 
 	/* The range of the layout, and the scroll held within it. */
@@ -2499,7 +2516,7 @@ geometry_scroll_keep(
 	/* The scroll to the URL's fragment is told from another one by where it left the page. */
 	page->fragment_y += y - page->scroll_y;
 	geometry_scroll_place(page, x, y, 1);
-	(void)bind_note_scroll_kept(&page->document->node);
+	geometry_scroll_kept(page);
 }
 
 /* Puts the page's scroll at a place (device pixels) for the view to take, with the boxes that stay with the viewport. */
@@ -2524,6 +2541,85 @@ geometry_scroll_place(
 	page->scroll_x = x;
 	page->scroll_y = y;
 	page->scroll_requested = 1;
+}
+
+/*
+ * Holds a place (device pixels) of the page's scroll within what its layout,
+ * brought up to date, scrolls over; returns whether it is laid out (a page
+ * that is not has no range: the origin).
+ */
+static int
+geometry_scroll_bound(
+	struct page *page,
+	double *x,
+	double *y)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	int laid_out;
+
+	/* The document's size less the view's is the furthest to go on each axis. */
+	low_x = 0.0;
+	high_x = 0.0;
+	low_y = 0.0;
+	high_y = 0.0;
+	laid_out = geometry_layout(page);
+	if (laid_out)
+		page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+
+	/* The place, within the limits (a number that is not one is the origin). */
+	page_scroll_clamp(x, low_x, high_x);
+	page_scroll_clamp(y, low_y, high_y);
+
+	/* Succeeded: whether there was a layout to measure. */
+	return laid_out;
+}
+
+/* Has what follows the page's scroll placed again after it moved. */
+static void
+geometry_scroll_followers(
+	struct page *page,
+	int laid_out)
+{
+	size_t index;
+
+	/* An open select picker is placed again. */
+	if (page->picker.owner != NULL)
+		page->focus_generation++;
+
+	/* A box an anchor places in the viewport chooses its position by what the viewport shows: the page is laid out again. */
+	if (!laid_out)
+		return;
+	for (index = 0; index < page->layout.sticky_count; index++) {
+		if (page->layout.sticky[index]->style->position == CSS_POSITION_FIXED && page->layout.sticky[index]->anchored) {
+			dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
+			break;
+		}
+	}
+}
+
+/*
+ * Notes that the layout moved the page's scroll: a part of the scroll that
+ * moves by itself while one is under way (its last step brings the one
+ * scrollend), else a scroll the page made itself.
+ */
+static void
+geometry_scroll_kept(
+	struct page *page)
+{
+	const struct page_scroll_motion *motion;
+
+	/* One under way goes on. */
+	motion = page_scroll_motion_find(page, &page->document->node);
+	if (motion != NULL) {
+		(void)bind_note_scroll(&page->document->node, 3);
+		return;
+	}
+
+	/* One of its own, or a part of the person's scroll that has not settled. */
+	(void)bind_note_scroll_kept(&page->document->node);
 }
 
 /*
@@ -2764,6 +2860,48 @@ page_layout_current(
 	struct page *page)
 {
 	return geometry_layout_whole(page);
+}
+
+/*
+ * Lends a reader the layout of a document of the page's agent: the page's
+ * own, or a frame's (laid out when it is not).  NULL (nothing lent) when the
+ * document has none.  Every lend, also one that gave NULL, is returned with
+ * page_tree_return.
+ */
+const struct layout_tree *
+page_tree_lend(
+	struct page *page,
+	struct dom_document *document,
+	struct page_tree_lease *lease)
+{
+	struct geometry_child_lease lent;
+	struct layout_finder find;
+	const struct layout_tree *tree;
+	double zoom;
+
+	/* The same lend the carets and texts of a document are measured with. */
+	tree = geometry_text_tree(page, document, &lent, &find, &zoom);
+	lease->record = lent.record;
+
+	/* Succeeded: the tree, or NULL. */
+	return tree;
+}
+
+/*
+ * Returns a layout page_tree_lend lent.
+ */
+void
+page_tree_return(
+	struct page *page,
+	struct page_tree_lease *lease)
+{
+	struct geometry_child_lease lent;
+
+	/* A page's own layout has no record to let go. */
+	lent.tree = NULL;
+	lent.record = lease->record;
+	geometry_child_return(page, &lent);
+	lease->record = NULL;
 }
 
 /* Finds a node's first box in the page's layout as it is, through its index; NULL when it has none. */
@@ -3770,55 +3908,117 @@ page_scroll_to(
 	double y)
 {
 	struct page *page;
-	double low_x;
-	double high_x;
-	double low_y;
-	double high_y;
-	size_t index;
+	struct page_scroll_motion *motion;
 	int laid_out;
 	int moved;
 
-	/* The place is in CSS pixels; the view scrolls in device pixels. */
+	/* A scroll made at once takes the page from one that moves by itself. */
 	page = context;
+	motion = page_scroll_motion_find(page, &page->document->node);
+	if (motion != NULL) {
+		motion->scroller = NULL;
+		(void)bind_note_scroll(&page->document->node, 0);
+	}
+
+	/* The place is in CSS pixels; the view scrolls in device pixels. */
 	x *= geometry_page_zoom(page);
 	y *= geometry_page_zoom(page);
-
-	/* The document's size less the view's is the furthest to go on each axis. */
-	low_x = 0.0;
-	high_x = 0.0;
-	low_y = 0.0;
-	high_y = 0.0;
-	laid_out = geometry_layout(page);
-	if (laid_out)
-		page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
-
-	/* The place, within the limits (a number that is not one is the origin). */
-	page_scroll_clamp(&x, low_x, high_x);
-	page_scroll_clamp(&y, low_y, high_y);
+	laid_out = geometry_scroll_bound(page, &x, &y);
 
 	/* The page is there now, and the scroll event is due when it moved. */
 	moved = x != page->scroll_x || y != page->scroll_y;
 	geometry_scroll_place(page, x, y, laid_out);
 	if (moved) {
 		(void)bind_note_scroll(&page->document->node, 0);
-
-		/* An open select picker is placed again. */
-		if (page->picker.owner != NULL)
-			page->focus_generation++;
-	}
-
-	/* A box an anchor places in the viewport chooses its position by what the viewport shows: the page is laid out again. */
-	if (moved && laid_out) {
-		for (index = 0; index < page->layout.sticky_count; index++) {
-			if (page->layout.sticky[index]->style->position == CSS_POSITION_FIXED && page->layout.sticky[index]->anchored) {
-				dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
-				break;
-			}
-		}
+		geometry_scroll_followers(page, laid_out);
 	}
 
 	/* Succeeded: the view will consume the bounded scroll request. */
 	return;
+}
+
+/*
+ * Holds a place (CSS pixels) of the page's scroll within what the document
+ * scrolls over, as page_scroll_to would put it there.
+ */
+void
+page_scroll_bound(
+	struct page *page,
+	double *x,
+	double *y)
+{
+	double across;
+	double down;
+	double zoom;
+
+	/* In device pixels, within the limits, and back. */
+	zoom = geometry_page_zoom(page);
+	across = *x * zoom;
+	down = *y * zoom;
+	(void)geometry_scroll_bound(page, &across, &down);
+	*x = across / zoom;
+	*y = down / zoom;
+}
+
+/*
+ * Puts the page's scroll at a step (CSS pixels) of one that moves by itself,
+ * in whole device pixels on the way and on the view's units at its end (last).
+ * The range is that of the layout as it is: none is made here, and the next
+ * one holds the scroll within its own.
+ */
+void
+page_scroll_motion_place(
+	struct page *page,
+	double x,
+	double y,
+	int last)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	int within;
+	int current;
+	int needed;
+	int moved;
+
+	/* The view counts in layout units, and a place on the way in whole pixels so that the view keeps it as it is. */
+	x *= geometry_page_zoom(page);
+	y *= geometry_page_zoom(page);
+	if (last) {
+		x = layout_to_px(layout_from_px((float)x));
+		y = layout_to_px(layout_from_px((float)y));
+	} else {
+		x = rint(x);
+		y = rint(y);
+	}
+
+	/* Within the range of the layout there is. */
+	if (page->laid_out) {
+		within = geometry_scroll_within(page, x, y);
+		if (!within) {
+			page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+			page_scroll_clamp(&x, low_x, high_x);
+			page_scroll_clamp(&y, low_y, high_y);
+		}
+	}
+
+	/* The page is there now; the boxes of a layout that is current move with it. */
+	moved = x != page->scroll_x || y != page->scroll_y;
+	if (moved) {
+		current = 0;
+		if (page->laid_out) {
+			needed = page_needs_layout(page);
+			if (!needed)
+				current = 1;
+		}
+		geometry_scroll_place(page, x, y, current);
+		geometry_scroll_followers(page, current);
+	}
+
+	/* A step on the way has its scroll event, the last one the scrollend too. */
+	if (moved || last)
+		(void)bind_note_scroll(&page->document->node, last ? 0 : 3);
 }
 
 /*

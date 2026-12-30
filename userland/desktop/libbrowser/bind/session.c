@@ -268,6 +268,31 @@ bind_session_drop_pending(
 }
 
 /*
+ * The frame of another agent an element shows ends while the element stays
+ * (its page is put away for the history): that is no navigation, so the
+ * document that goes may hand nothing over any more, and a navigation it
+ * left for is not carried out.  The document that loads there next is the
+ * frame's first one again, which adds no step to the page's history.
+ */
+void
+bind_session_abandon(
+	struct dom_element *element)
+{
+	struct bind_session *session;
+
+	/* A frame without a history has nothing to give up. */
+	session = element->frame_session;
+	if (session == NULL)
+		return;
+
+	/* The document, on its own thread, may still be hearing pagehide: from here on it is no longer the history's. */
+	wb_mutex_lock(&session->lock);
+	session->live_doc = 0;
+	session_drop_pending(session);
+	wb_mutex_unlock(&session->lock);
+}
+
+/*
  * A navigation of the frame that another window asked for (replace: its location's replace()), or a load from the
  * element's source (0): the frame's document that leaves without handing its history over leaves for that kind.
  */

@@ -16,6 +16,7 @@
  * of fetching them again.
  */
 
+#include "page/find.h"
 #include "page/page.h"
 #include "base/encoding.h"
 #include "base/os-file.h"
@@ -946,6 +947,9 @@ page_trace(
 		page_trace_boxes(heap, page->trace_pending, page->layout.root, 0U);
 	if (page->previous_laid_out)
 		page_trace_boxes(heap, page->trace_pending, page->previous_layout.root, 0U);
+
+	/* The documents and nodes of the search in the page. */
+	page_find_trace(heap, page);
 }
 
 /*
@@ -998,6 +1002,9 @@ page_destroy(
 
 	/* A drag's files being read would tell a page that is gone. */
 	page_drag_forget(page);
+
+	/* The search in the page and its copy of the text go with it. */
+	page_find_release(page);
 
 	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
@@ -3655,14 +3662,29 @@ page_set_scroll(
 	double y,
 	int user)
 {
+	struct page_scroll_motion *motion;
 	int moved;
+	int noted;
 
 	/* The two distances. */
 	moved = x != page->scroll_x || y != page->scroll_y;
 	page->scroll_x = x;
 	page->scroll_y = y;
 	if (moved) {
-		(void)bind_note_scroll(&page->document->node, user);
+		/*
+		 * A person takes the page from a scroll that moves by itself, which stops where the person put it; the view's
+		 * own keeping of the scroll within its range is a step of that scroll, whose last one brings the scrollend.
+		 */
+		noted = user;
+		motion = page_scroll_motion_find(page, &page->document->node);
+		if (motion != NULL) {
+			if (user != 0) {
+				motion->scroller = NULL;
+			} else {
+				noted = 3;
+			}
+		}
+		(void)bind_note_scroll(&page->document->node, noted);
 
 		/* An open select picker and a validation bubble are placed again. */
 		if (page->picker.owner != NULL || page->bubble.owner != NULL)
