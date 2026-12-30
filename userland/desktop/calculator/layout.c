@@ -13,6 +13,10 @@
  * the keys would grow too tall and less when they would grow too short.  The
  * keys share their card evenly, the leftover units spread among them.
  *
+ * The Scientific keys stand in five more columns left of the digits while the
+ * card is wide enough; else the card shows the digits or the functions, one
+ * group at a time.
+ *
  * The history, when wished for, stands either in a pane at the right, the two
  * cards narrowed to the rest, or in the place of the keys' card, which then
  * holds no key.
@@ -26,9 +30,17 @@
 #define LAYOUT_ROWS		5
 #define LAYOUT_COLUMNS		4
 
-/* The margin inside the keys' card and the space between keys. */
+/* The columns of the function keys, and of both groups side by side. */
+#define LAYOUT_FUNCTION_COLUMNS	5
+#define LAYOUT_WIDE_COLUMNS	(LAYOUT_FUNCTION_COLUMNS + LAYOUT_COLUMNS)
+
+/* The narrowest card of the keys that holds both groups. */
+#define LAYOUT_WIDE_CARD	580
+
+/* The margin inside the keys' card, the space between keys and the wider one between the groups. */
 #define LAYOUT_PADDING		8
 #define LAYOUT_KEY_GAP		6
+#define LAYOUT_GROUP_GAP	14
 
 /* The upper card's share of the height in hundredths, and its bounds. */
 #define LAYOUT_DISPLAY_SHARE	34
@@ -54,16 +66,41 @@ static const enum calc_key layout_basic[LAYOUT_ROWS][LAYOUT_COLUMNS] = {
 	{CALC_KEY_0, CALC_KEY_POINT, CALC_KEY_DELETE, CALC_KEY_EQUALS}
 };
 
+/*
+ * The function keys, row by row.  A narrow window shows Digits in place of
+ * the last.  It never changes.
+ */
+static const enum calc_key layout_functions[LAYOUT_ROWS][LAYOUT_FUNCTION_COLUMNS] = {
+	{CALC_KEY_INVERSE, CALC_KEY_UNIT, CALC_KEY_PI, CALC_KEY_EULER, CALC_KEY_FACTORIAL},
+	{CALC_KEY_SIN, CALC_KEY_COS, CALC_KEY_TAN, CALC_KEY_LN, CALC_KEY_LOG},
+	{CALC_KEY_SINH, CALC_KEY_COSH, CALC_KEY_TANH, CALC_KEY_LOG2, CALC_KEY_EXP},
+	{CALC_KEY_SQUARE, CALC_KEY_CUBE, CALC_KEY_POWER, CALC_KEY_RECIPROCAL, CALC_KEY_ABSOLUTE},
+	{CALC_KEY_SQUARE_ROOT, CALC_KEY_CUBE_ROOT, CALC_KEY_ROOT, CALC_KEY_TEN, CALC_KEY_EXPONENT}
+};
+
+/*
+ * A narrow window's first row of the digits, with the key that shows the
+ * functions.  It never changes.
+ */
+static const enum calc_key layout_folded_top[LAYOUT_FUNCTION_COLUMNS] = {
+	CALC_KEY_FUNCTIONS, CALC_KEY_CLEAR, CALC_KEY_PARENTHESIS, CALC_KEY_PERCENT, CALC_KEY_DIVIDE
+};
+
 static void layout_history_pane(struct calc_layout *layout, int width, int height, int gap, int history_width);
 static int layout_display_height(int height, int gap);
 static int layout_at_least_one(int value);
-static void layout_keys(struct calc_layout *layout);
+static void layout_keys(struct calc_layout *layout, const struct calc_layout_wish *wish);
+static void layout_wide(struct calc_layout *layout);
+static void layout_folded_functions(struct calc_layout *layout);
+static void layout_digits(struct calc_layout *layout, int folded);
+static void layout_place(struct calc_layout *layout, enum calc_key key, int row, int column, int columns, int width, int shift);
 
 /*
  * Lays a window of width by height units out, its cards gap apart.
  *
- * The wish says where the history stands, if anywhere; NULL means nowhere.
- * A history over the keys takes their card's place, so no key is laid out.
+ * The wish says where the history stands, if anywhere, and which keys are
+ * wanted; NULL means no history and the Basic keys.  A history over the keys
+ * takes their card's place, so no key is laid out.
  */
 void
 calc_layout_make(
@@ -104,7 +141,7 @@ calc_layout_make(
 		layout->history = layout->keypad;
 		return;
 	}
-	layout_keys(layout);
+	layout_keys(layout, wish);
 }
 
 /*
@@ -189,45 +226,137 @@ layout_at_least_one(
 	return value;
 }
 
-/* Places the keys, sharing the card's width and height among them. */
+/* Places the keys the wish asks for on their card. */
 static void
 layout_keys(
+	struct calc_layout *layout,
+	const struct calc_layout_wish *wish)
+{
+	/* The Basic keys alone. */
+	if (wish == NULL || wish->scientific == 0) {
+		layout_digits(layout, 0);
+		return;
+	}
+
+	/* Both groups side by side where they fit, else one of them. */
+	if (layout->keypad.width >= LAYOUT_WIDE_CARD) {
+		layout_wide(layout);
+		return;
+	}
+	layout->folded = 1;
+	if (wish->functions != 0)
+		layout_folded_functions(layout);
+	else
+		layout_digits(layout, 1);
+}
+
+/* Places the function keys and the digits side by side, row by row. */
+static void
+layout_wide(
 	struct calc_layout *layout)
 {
-	struct calc_key_place *place;
-	int inner_width;
-	int inner_height;
-	int left;
-	int top;
-	int right;
-	int bottom;
+	int width;
+	int shift;
 	int row;
 	int column;
 
-	/* The room inside the card's margins. */
-	inner_width = layout->keypad.width - 2 * LAYOUT_PADDING;
-	if (inner_width < 0)
-		inner_width = 0;
-	inner_height = layout->keypad.height - 2 * LAYOUT_PADDING;
-	if (inner_height < 0)
-		inner_height = 0;
-
-	/* Each key starts at its share and ends a gap before the next one's. */
+	/* The nine columns share the card less the wider gap between the groups. */
+	shift = LAYOUT_GROUP_GAP - LAYOUT_KEY_GAP;
+	width = layout->keypad.width - 2 * LAYOUT_PADDING - shift;
 	for (row = 0; row < LAYOUT_ROWS; row++) {
-		top = layout->keypad.y + LAYOUT_PADDING + row * (inner_height + LAYOUT_KEY_GAP) / LAYOUT_ROWS;
-		bottom = layout->keypad.y + LAYOUT_PADDING + (row + 1) * (inner_height + LAYOUT_KEY_GAP) / LAYOUT_ROWS;
-		for (column = 0; column < LAYOUT_COLUMNS; column++) {
-			left = layout->keypad.x + LAYOUT_PADDING + column * (inner_width + LAYOUT_KEY_GAP) / LAYOUT_COLUMNS;
-			right = layout->keypad.x + LAYOUT_PADDING + (column + 1) * (inner_width + LAYOUT_KEY_GAP) / LAYOUT_COLUMNS;
-			place = &layout->keys[layout->key_count];
-			place->key = layout_basic[row][column];
-			place->row = row;
-			place->column = column;
-			place->rect.x = left;
-			place->rect.y = top;
-			place->rect.width = layout_at_least_one(right - LAYOUT_KEY_GAP - left);
-			place->rect.height = layout_at_least_one(bottom - LAYOUT_KEY_GAP - top);
-			layout->key_count++;
+		for (column = 0; column < LAYOUT_FUNCTION_COLUMNS; column++)
+			layout_place(layout, layout_functions[row][column], row, column, LAYOUT_WIDE_COLUMNS, width, 0);
+		for (column = 0; column < LAYOUT_COLUMNS; column++)
+			layout_place(layout, layout_basic[row][column], row, LAYOUT_FUNCTION_COLUMNS + column, LAYOUT_WIDE_COLUMNS,
+			    width, shift);
+	}
+}
+
+/* Places a narrow window's function keys, the last one the way back to the digits. */
+static void
+layout_folded_functions(
+	struct calc_layout *layout)
+{
+	enum calc_key key;
+	int width;
+	int row;
+	int column;
+
+	width = layout->keypad.width - 2 * LAYOUT_PADDING;
+	for (row = 0; row < LAYOUT_ROWS; row++) {
+		for (column = 0; column < LAYOUT_FUNCTION_COLUMNS; column++) {
+			key = layout_functions[row][column];
+			if (key == CALC_KEY_EXPONENT)
+				key = CALC_KEY_DIGITS;
+			layout_place(layout, key, row, column, LAYOUT_FUNCTION_COLUMNS, width, 0);
 		}
 	}
+}
+
+/* Places the digits' keys; folded, the first row has the key of the functions too. */
+static void
+layout_digits(
+	struct calc_layout *layout,
+	int folded)
+{
+	int width;
+	int row;
+	int column;
+
+	width = layout->keypad.width - 2 * LAYOUT_PADDING;
+	row = 0;
+	if (folded != 0) {
+		for (column = 0; column < LAYOUT_FUNCTION_COLUMNS; column++)
+			layout_place(layout, layout_folded_top[column], 0, column, LAYOUT_FUNCTION_COLUMNS, width, 0);
+		row = 1;
+	}
+
+	for (; row < LAYOUT_ROWS; row++) {
+		for (column = 0; column < LAYOUT_COLUMNS; column++)
+			layout_place(layout, layout_basic[row][column], row, column, LAYOUT_COLUMNS, width, 0);
+	}
+}
+
+/*
+ * Places one key in a row of so many columns sharing width, moved right by
+ * shift.  Each key starts at its share and ends a gap before the next one's.
+ */
+static void
+layout_place(
+	struct calc_layout *layout,
+	enum calc_key key,
+	int row,
+	int column,
+	int columns,
+	int width,
+	int shift)
+{
+	struct calc_key_place *place;
+	int height;
+	int left;
+	int right;
+	int top;
+	int bottom;
+
+	/* The room inside the card's margins. */
+	if (width < 0)
+		width = 0;
+	height = layout->keypad.height - 2 * LAYOUT_PADDING;
+	if (height < 0)
+		height = 0;
+
+	left = layout->keypad.x + LAYOUT_PADDING + shift + column * (width + LAYOUT_KEY_GAP) / columns;
+	right = layout->keypad.x + LAYOUT_PADDING + shift + (column + 1) * (width + LAYOUT_KEY_GAP) / columns;
+	top = layout->keypad.y + LAYOUT_PADDING + row * (height + LAYOUT_KEY_GAP) / LAYOUT_ROWS;
+	bottom = layout->keypad.y + LAYOUT_PADDING + (row + 1) * (height + LAYOUT_KEY_GAP) / LAYOUT_ROWS;
+
+	place = &layout->keys[layout->key_count];
+	place->key = key;
+	place->row = row;
+	place->column = column;
+	place->rect.x = left;
+	place->rect.y = top;
+	place->rect.width = layout_at_least_one(right - LAYOUT_KEY_GAP - left);
+	place->rect.height = layout_at_least_one(bottom - LAYOUT_KEY_GAP - top);
+	layout->key_count++;
 }

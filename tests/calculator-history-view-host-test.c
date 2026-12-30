@@ -505,7 +505,7 @@ test_add(
 	calc_engine_init(&test_engine);
 	for (i = 0; keys[i] != '\0'; i++) {
 		one[0] = keys[i];
-		calc_input_text(&test_engine, one);
+		calc_input_text(&test_engine, one, 0);
 	}
 	test_expect(test_engine.answered != 0, "calculated");
 	calc_history_add(&test_history, when, test_engine.unit, &test_engine.expression, &test_engine.answer);

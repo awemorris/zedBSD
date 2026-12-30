@@ -1004,7 +1004,7 @@ window_press_key(
 
 	if (key == CALC_KEY_NONE)
 		return;
-	did = calc_input_key(&w->engine, key);
+	did = calc_input_key(&w->engine, key, 0);
 	if (did == CALC_DID_ANSWER)
 		window_remember(w);
 }
@@ -1522,7 +1522,7 @@ window_type(
 {
 	enum calc_did did;
 
-	did = calc_input_text(&w->engine, text);
+	did = calc_input_text(&w->engine, text, 0);
 	if (did == CALC_DID_ANSWER)
 		window_remember(w);
 }

@@ -53,7 +53,7 @@ compile "$strict -Wno-long-long" tests/calculator-window-host-test.c $calc/menu.
 compile "$strict -Wno-long-long" $calc/view.c $calc/view-keys.c $calc/history-view.c $calc/history.c \
 	$calc/view-text.c $calc/view-lines.c \
 	$calc/number.c $calc/number-root.c $calc/function.c $calc/angle.c $calc/hyperbolic.c \
-	$calc/expression.c $calc/evaluate.c $calc/format.c $calc/paste.c $calc/engine.c \
+	$calc/expression.c $calc/evaluate.c $calc/format.c $calc/paste.c $calc/engine.c $calc/names.c \
 	$calc/layout.c $calc/keypad.c $calc/input.c
 compile "$loose" $ui/canvas.c $ui/drop-look.c $ui/text.c $ui/icons.c $ui/icons-line.c $ui/theme.c \
 	$ui/input.c $ui/scroll.c $ui/scroll-bar.c $ui/text-touch.c $ui/text-bar.c $ui/text-select.c \

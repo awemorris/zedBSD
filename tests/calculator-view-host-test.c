@@ -754,7 +754,7 @@ test_type(
 			continue;
 		}
 		one[0] = keys[i];
-		calc_input_text(&test_engine, one);
+		calc_input_text(&test_engine, one, 0);
 	}
 }
 
