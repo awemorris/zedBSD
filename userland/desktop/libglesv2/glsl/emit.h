@@ -391,7 +391,8 @@ struct emit_value {
 
 /*
  * Where an lvalue (or a variable read through a path) is: a variable, an
- * access chain into it, and a swizzle of the vector at the end.
+ * access chain into it, a swizzle of the vector at the end, and a
+ * component of that swizzle picked at run time.
  */
 struct emit_path {
 	/*
@@ -413,6 +414,15 @@ struct emit_path {
 	unsigned swizzle[4];
 	unsigned swizzle_count;
 	const struct glsl_type *vector;
+
+	/*
+	 * A computed subscript of the swizzle (v.zyx[i]): its id, brought
+	 * inside the swizzle, 0 for none.  It ends the path.
+	 */
+	uint32_t picked;
+
+	/* A sampler of an array at a computed subscript: how many the array has, 0 otherwise. */
+	unsigned samplers;
 };
 
 /* The layouts of emit_path.block. */
@@ -521,9 +531,6 @@ struct emit_state {
 
 	/* The expressions and statements being emitted one inside another. */
 	unsigned depth;
-
-	/* Set when a path stopped for needing more indices than a chain has. */
-	unsigned deep_path;
 
 	/* Whether the shader writes gl_FragDepth. */
 	unsigned depth_written;
