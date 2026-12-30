@@ -179,6 +179,11 @@ enc_open(
 	/* No macroblock is written yet. */
 	memset(enc->coded_qp, 255, mb_count);
 
+	/* One band holds the whole picture. */
+	enc->bands[0].first_row = 0U;
+	enc->bands[0].rows = enc->mb_h;
+	enc->band_count = 1U;
+
 	h264enc_residual_init();
 	h264enc_mb_tables(enc);
 	if (build_parameter_sets(enc, config) != 0) {
@@ -483,7 +488,7 @@ encode_frame(
 	const struct media_encoder_picture *picture,
 	int is_idr)
 {
-	struct h264enc_bits bw;
+	struct h264enc_band *band;
 	struct h264enc_mb mb;
 	uint32_t mbx;
 	uint32_t mby;
@@ -494,8 +499,9 @@ encode_frame(
 	int skipped;
 
 	/* The slice header; a key picture starts with no coded values. */
-	h264enc_bits_init(&bw, enc->rbsp, H264ENC_BUF_CAP);
-	write_slice_header(enc, &bw, is_idr);
+	band = &enc->bands[0];
+	h264enc_bits_init(&band->bits, enc->rbsp, H264ENC_BUF_CAP);
+	write_slice_header(enc, &band->bits, is_idr);
 	if (is_idr != 0) {
 		memset(enc->nz_y, 0, (size_t)enc->mb_w * enc->mb_h * 16U);
 		memset(enc->nz_u, 0, (size_t)enc->mb_w * enc->mb_h * 4U);
@@ -520,7 +526,7 @@ encode_frame(
 			}
 
 			/* The levels; a P picture also skips a macroblock that the transform leaves nothing of. */
-			h264enc_mb_transform(enc, mbx, mby, is_idr, &mb);
+			h264enc_mb_transform(enc, band, mbx, mby, is_idr, &mb);
 			if (is_idr == 0 && mb.cbp == 0U) {
 				h264enc_mb_skip(enc, mbx, mby);
 				skip_run++;
@@ -528,7 +534,7 @@ encode_frame(
 			}
 
 			/* Their syntax and what a decoder makes of them. */
-			h264enc_mb_write(enc, &bw, mbx, mby, is_idr, &mb, skip_run);
+			h264enc_mb_write(enc, band, mbx, mby, is_idr, &mb, skip_run);
 			h264enc_mb_rebuild(enc, mbx, mby, is_idr, &mb);
 			skip_run = 0U;
 		}
@@ -536,16 +542,16 @@ encode_frame(
 
 	/* The skips at the end of a P slice, and the end of the slice. */
 	if (is_idr == 0 && skip_run > 0U)
-		h264enc_bits_ue(&bw, skip_run);
-	h264enc_bits_end(&bw);
-	if (bw.overflow != 0)
+		h264enc_bits_ue(&band->bits, skip_run);
+	h264enc_bits_end(&band->bits);
+	if (band->bits.overflow != 0)
 		return ENOBUFS;
 
 	/* The slice as a NAL unit: an IDR picture's, or one of a P picture. */
 	nal_hdr = 0x41U;
 	if (is_idr != 0)
 		nal_hdr = 0x65U;
-	out_sz = h264enc_nal(enc->rbsp, bw.size, nal_hdr, enc->au_buf, H264ENC_BUF_CAP);
+	out_sz = h264enc_nal(enc->rbsp, band->bits.size, nal_hdr, enc->au_buf, H264ENC_BUF_CAP);
 	if (out_sz == 0U)
 		return ENOBUFS;
 	enc->au_len = out_sz;
