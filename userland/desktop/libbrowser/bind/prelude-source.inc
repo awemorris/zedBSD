@@ -27874,7 +27874,8 @@ static const char prelude_source_94[] =
 	"      VIDEO_LOCAL_NAME = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'localName').get);\n"
 	"  // The video a member is called on (a TypeError for anything else).\n"
 	"  function videoReceiver(value) {\n"
-	"    var video = false;\n"
+	"    var video = false;\n";
+static const char prelude_source_95[] =
 	"    try { video = VIDEO_LOCAL_NAME(value) === 'video' && native.mediaState(value) !== undefined; } catch (e) { }\n"
 	"    if (!video) throw new TypeError('Illegal invocation');\n"
 	"    return value;\n"
@@ -27888,8 +27889,7 @@ static const char prelude_source_94[] =
 	"    return frames;\n"
 	"  }\n"
 	"  // A video whose callbacks are all gone waits no more.\n"
-	"  function videoFramesSettle(element, frames) {\n";
-static const char prelude_source_95[] =
+	"  function videoFramesSettle(element, frames) {\n"
 	"    if (frames.list.length !== 0 || !SET_HAS(videoFramesWaiting, element)) return;\n"
 	"    SET_DELETE(videoFramesWaiting, element);\n"
 	"    native.mediaCall(element, MEDIA_FRAMES, 0);\n"
@@ -27935,8 +27935,7 @@ static const char prelude_source_95[] =
 	"    return n;\n"
 	"  }\n"
 	"  function mediaResolve(element, name) {\n"
-	"    var value = element.getAttribute(name);\n";
-static const char prelude_source_95[] =
+	"    var value = element.getAttribute(name);\n"
 	"    if (value === null) return '';\n"
 	"    try { return new mediaURL(value, document.baseURI).href; } catch (e) { return value; }\n"
 	"  }\n"
@@ -28148,7 +28147,8 @@ static const char prelude_source_95[] =
 	"      if (at < 0) continue;\n"
 	"      name = parts[i].slice(0, at).trim().toLowerCase();\n"
 	"      if (name !== 'codecs') continue;\n"
-	"      value = parts[i].slice(at + 1).trim();\n"
+	"      value = parts[i].slice(at + 1).trim();\n";
+static const char prelude_source_96[] =
 	"      if (value.charAt(0) === '\"') value = value.slice(1, value.lastIndexOf('\"') > 0 ? value.lastIndexOf('\"') : value.length).replace(/\\\\(.)/g, '$1');\n"
 	"      items = value.split(',');\n"
 	"      count = 0;\n"
@@ -28162,8 +28162,7 @@ static const char prelude_source_95[] =
 	"    if (!match || majors.indexOf(match[1].toLowerCase()) < 0 || mediaCapCodecs(text) !== 1) {\n"
 	"      throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': The \" + what + \" configuration dictionary has an invalid contentType.\");\n"
 	"    }\n"
-	"  }\n";
-static const char prelude_source_96[] =
+	"  }\n"
 	"  function mediaCapDictionary(value, what) {\n"
 	"    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {\n"
 	"      throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': The \" + what + \" configuration dictionary is not an object.\");\n"
@@ -28235,8 +28234,7 @@ static const char prelude_source_96[] =
 	"  }\n"
 	"  tag(MediaCapabilities, 'MediaCapabilities');\n"
 	"  def(g, 'MediaCapabilities', MediaCapabilities);\n"
-	"  (function () {\n";
-static const char prelude_source_96[] =
+	"  (function () {\n"
 	"    var capabilities = new MediaCapabilities(mediaCapabilitiesToken);\n"
 	"    var N = g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator);\n"
 	"    OBJECT_DEFINE_PROPERTY(N, 'mediaCapabilities', { get: Object.getOwnPropertyDescriptor({ get mediaCapabilities() { NAVIGATOR_CHECK(this); return capabilities; } }, 'mediaCapabilities').get, enumerable: true, configurable: true });\n"
@@ -28445,7 +28443,8 @@ static const char prelude_source_96[] =
 	"    }\n"
 	"    get length() { return trackStateOf(this, numberedStates).items.length; }\n"
 	"    getCueById(id) {\n"
-	"      var items = trackStateOf(this, numberedStates).items, i, wanted;\n"
+	"      var items = trackStateOf(this, numberedStates).items, i, wanted;\n";
+static const char prelude_source_97[] =
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'getCueById' on 'TextTrackCueList': 1 argument required, but only 0 present.\");\n"
 	"      wanted = `${id}`;\n"
 	"      if (wanted === '') return null;\n"
@@ -28463,8 +28462,7 @@ static const char prelude_source_96[] =
 	"    }\n"
 	"    get length() { return trackStateOf(this, numberedStates).items.length; }\n"
 	"    getTrackById(id) {\n"
-	"      var items = trackStateOf(this, numberedStates).items, i, wanted;\n";
-static const char prelude_source_97[] =
+	"      var items = trackStateOf(this, numberedStates).items, i, wanted;\n"
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(\"Failed to execute 'getTrackById' on 'TextTrackList': 1 argument required, but only 0 present.\");\n"
 	"      wanted = `${id}`;\n"
 	"      for (i = 0; i < items.length; i++) {\n"
@@ -28554,8 +28552,7 @@ static const char prelude_source_97[] =
 	"    if (!c.active) return;\n"
 	"    c.active = false;\n"
 	"    at = ARRAY_INDEX_OF(t.active, cue);\n"
-	"    if (at >= 0) {\n";
-static const char prelude_source_97[] =
+	"    if (at >= 0) {\n"
 	"      ARRAY_SPLICE(t.active, at, 1);\n"
 	"      numberedSync(t.activeList, t.active, at);\n"
 	"    }\n"
@@ -28811,7 +28808,8 @@ static const char prelude_source_97[] =
 	"      throw new SAFE_DOM_EXCEPTION(\"Failed to set the '\" + name + \"' property on 'VTTCue': The value provided (\" + n + ') is outside the range [0, 100].', 'IndexSizeError');\n"
 	"    }\n"
 	"    return n;\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_source_98[] =
 	"  // A number or 'auto' (the union's order: a number is a number, everything else is the keyword or refused).\n"
 	"  function vttAuto(name, value) {\n"
 	"    var text;\n"
@@ -28826,8 +28824,7 @@ static const char prelude_source_97[] =
 	"  vttMember('position', 'position', function (value) {\n"
 	"    var made = vttAuto('position', value);\n"
 	"    return made === 'auto' ? made : vttPercent('position', made);\n"
-	"  });\n";
-static const char prelude_source_98[] =
+	"  });\n"
 	"  vttMember('size', 'size', function (value) { return vttPercent('size', vttFinite('size', value)); });\n"
 	"  vttMember('align', 'align', vttEnum(['start', 'center', 'end', 'left', 'right']));\n"
 	"  vttMember('text', 'text', function (value) { return `${value}`; });\n"
@@ -28913,8 +28910,7 @@ static const char prelude_source_98[] =
 	"    var items = WEAK_MAP_GET(numberedStates, list).items, t = WEAK_MAP_GET(trackStates, track);\n"
 	"    ARRAY_SPLICE(items, at, 0, track);\n"
 	"    numberedSync(list, items, at);\n"
-	"    t.list = list;\n";
-static const char prelude_source_98[] =
+	"    t.list = list;\n"
 	"    trackTask(function () { EVENT_TARGET_DISPATCH(list, new EVENT_INTERFACES.TrackEvent('addtrack', { __proto__: null, track: track })); });\n"
 	"  }\n"
 	"  (function () {\n"
@@ -29170,7 +29166,8 @@ static const char prelude_source_98[] =
 	"    trackChanged(t);\n"
 	"    EVENT_TARGET_DISPATCH(t.source, new mediaEvent('load'));\n"
 	"  }\n"
-	"  (function () {\n"
+	"  (function () {\n";
+static const char prelude_source_99[] =
 	"    var C = g.HTMLTrackElement, P = C.prototype, names = ['NONE', 'LOADING', 'LOADED', 'ERROR'], i;\n"
 	"    // The element of a member's receiver (a TypeError for anything else).\n"
 	"    function receiver(value) {\n"
@@ -29185,8 +29182,7 @@ static const char prelude_source_98[] =
 	"        function (value) { TRACK_SET(receiver(this), name, `${value}`); });\n"
 	"    }\n"
 	"    for (i = 0; i < names.length; i++) {\n"
-	"      OBJECT_DEFINE_PROPERTY(C, names[i], { __proto__: null, value: i, writable: false, enumerable: true, configurable: false });\n";
-static const char prelude_source_99[] =
+	"      OBJECT_DEFINE_PROPERTY(C, names[i], { __proto__: null, value: i, writable: false, enumerable: true, configurable: false });\n"
 	"      OBJECT_DEFINE_PROPERTY(P, names[i], { __proto__: null, value: i, writable: false, enumerable: true, configurable: false });\n"
 	"    }\n"
 	"    mediaAccessor(P, 'kind',\n"
@@ -29273,8 +29269,7 @@ static const char prelude_source_99[] =
 	"    function cueTag() {\n"
 	"      var name = '', classes = nodeArray(), annotation = '', word = '', seconds;\n"
 	"      if (source[at] === '/') {\n"
-	"        at++;\n";
-static const char prelude_source_99[] =
+	"        at++;\n"
 	"        while (at < length && source[at] !== '>') name += source[at++];\n"
 	"        at++;\n"
 	"        marks[marks.length] = { kind: 'close', name: name };\n"
@@ -29474,7 +29469,8 @@ static const char prelude_source_99[] =
 	"        flags = native.mseAppend(ms._id, this._id, data, this._offset, this._windowStart, this._windowEnd);\n"
 	"      } catch (e) {\n"
 	"        held = mediaHeld;\n"
-	"        mediaHeld = null;\n"
+	"        mediaHeld = null;\n";
+static const char prelude_source_100[] =
 	"        for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
 	"        throw e;\n"
 	"      }\n"
@@ -29494,8 +29490,7 @@ static const char prelude_source_99[] =
 	"          EVENT_TARGET_DISPATCH(self, new mediaEvent('error'));\n"
 	"        });\n"
 	"        mediaPost(function () {\n"
-	"          if (operation.cancelled) return;\n";
-static const char prelude_source_100[] =
+	"          if (operation.cancelled) return;\n"
 	"          EVENT_TARGET_DISPATCH(self, new mediaEvent('updateend'));\n"
 	"        });\n"
 	"        mseEndSteps(ms, 2);\n"
@@ -29579,8 +29574,7 @@ static const char prelude_source_100[] =
 	"      var ms = this._parent, text;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': 1 argument required, but only 0 present.\");\n"
 	"      text = String(type);\n"
-	"      if (text === '') throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.\");\n";
-static const char prelude_source_100[] =
+	"      if (text === '') throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.\");\n"
 	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      if (this._updating) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.\", 'InvalidStateError');\n"
 	"      if (native.mediaType(text, 1) !== 2) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided ('\" + text + \"') is unsupported.\", 'NotSupportedError');\n"
@@ -29781,7 +29775,8 @@ static const char prelude_source_100[] =
 	"      c = s.charCodeAt(i);\n"
 	"      if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length && (d = s.charCodeAt(i + 1)) >= 0xdc00 && d < 0xe000) {\n"
 	"        c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);\n"
-	"        i++;\n"
+	"        i++;\n";
+static const char prelude_source_101[] =
 	"      } else if (c >= 0xd800 && c < 0xe000) {\n"
 	"        c = 0xfffd;\n"
 	"      }\n"
@@ -29797,8 +29792,7 @@ static const char prelude_source_100[] =
 	"  function waBase64url(bytes) {\n"
 	"    var out = '', i, a, b, c;\n"
 	"    for (i = 0; i < bytes.length; i += 3) {\n"
-	"      a = bytes[i]; b = i + 1 < bytes.length ? bytes[i + 1] : 0; c = i + 2 < bytes.length ? bytes[i + 2] : 0;\n";
-static const char prelude_source_101[] =
+	"      a = bytes[i]; b = i + 1 < bytes.length ? bytes[i + 1] : 0; c = i + 2 < bytes.length ? bytes[i + 2] : 0;\n"
 	"      out += waAlphabet.charAt(a >> 2) + waAlphabet.charAt(((a & 3) << 4) | (b >> 4));\n"
 	"      if (i + 1 < bytes.length) out += waAlphabet.charAt(((b & 15) << 2) | (c >> 6));\n"
 	"      if (i + 2 < bytes.length) out += waAlphabet.charAt(c & 63);\n"
@@ -29882,8 +29876,7 @@ static const char prelude_source_101[] =
 	"\n"
 	"  // The records.\n"
 	"  function waItem(out, tag, bytes) {\n"
-	"    var n = bytes.length, i;\n";
-static const char prelude_source_101[] =
+	"    var n = bytes.length, i;\n"
 	"    out.push(tag, (n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);\n"
 	"    for (i = 0; i < n; i++) out.push(bytes[i]);\n"
 	"  }\n"
@@ -30098,7 +30091,8 @@ static const char prelude_source_101[] =
 	"          clientDataJSON: waBase64url(new Uint8Array(r.clientDataJSON)) };\n"
 	"        if (r.getPublicKey() !== null) response.publicKey = waBase64url(new Uint8Array(r.getPublicKey()));\n"
 	"        response.publicKeyAlgorithm = r.getPublicKeyAlgorithm();\n"
-	"        response.transports = r.getTransports();\n"
+	"        response.transports = r.getTransports();\n";
+static const char prelude_source_102[] =
 	"      } else {\n"
 	"        response = { authenticatorData: waBase64url(new Uint8Array(r.authenticatorData)), clientDataJSON: waBase64url(new Uint8Array(r.clientDataJSON)),\n"
 	"          signature: waBase64url(new Uint8Array(r.signature)) };\n"
@@ -30112,8 +30106,7 @@ static const char prelude_source_101[] =
 	"      json.response = response;\n"
 	"      json.type = this.type;\n"
 	"      return json;\n"
-	"    }\n";
-static const char prelude_source_102[] =
+	"    }\n"
 	"    static isUserVerifyingPlatformAuthenticatorAvailable() { return PROMISE_RESOLVE(false); }\n"
 	"    static isConditionalMediationAvailable() { return PROMISE_RESOLVE(false); }\n"
 	"    static getClientCapabilities() {\n"
@@ -30177,8 +30170,7 @@ static const char prelude_source_102[] =
 	"\n"
 	"  // Runs one request: the options' record, then the answer.\n"
 	"  function waRun(create, pk, signal, extras) {\n"
-	"    return new SAFE_PROMISE(function (resolve, reject) {\n";
-static const char prelude_source_102[] =
+	"    return new SAFE_PROMISE(function (resolve, reject) {\n"
 	"      var record = [], begun, items, request = { id: 0, timer: null, signal: signal, cleanup: null }, clientData, finished = false;\n"
 	"      if (signal && signal.aborted) { reject(signal.reason); return; }\n"
 	"      if (waCurrent !== null) { reject(waError('OperationError', 'A request is already pending.')); return; }\n"
