@@ -11536,7 +11536,7 @@ cascade_svg_default(
 	wb_units_init(&units);
 	error = 0;
 	if (clips)
-		error = cascade_hint_ascii(&units, "overflow:hidden;");
+		error = cascade_hint_ascii(&units, "overflow:hidden;overflow-clip-margin:content-box;");
 	if (error == 0 && !outermost)
 		error = cascade_hint_ascii(&units, "transform-origin:0 0;");
 	if (error == 0)

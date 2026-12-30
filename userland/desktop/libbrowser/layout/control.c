@@ -180,7 +180,9 @@ layout_control_measure(
 	int dated;
 	layout_unit line;
 	layout_unit length;
+	const struct css_length *given;
 	layout_unit thickness;
+	layout_unit used;
 	layout_unit ascent;
 	layout_unit average;
 	layout_unit extra;
@@ -223,7 +225,15 @@ layout_control_measure(
 	if (box->control == DOM_CONTROL_RANGE) {
 		/* Its parts laid out before the slider has a breadth of its own. */
 		length = layout_from_px((float)CONTROL_RANGE_LENGTH * box->style->zoom_eff);
-		range_measure(box, length, -1, 0.0, &range);
+
+		/* A length its style gives in pixels is what a track's aspect-ratio makes the thickness from. */
+		given = &box->style->width;
+		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+			given = &box->style->height;
+		used = length;
+		if (given->unit == CSS_UNIT_PX)
+			used = layout_from_px(given->value);
+		range_measure(box, used, -1, 0.0, &range);
 		thickness = range_across(&range.track, range.vertical, 1) + range_tick_room(box);
 
 		/* The length goes along its axis and the thickness across it. */
@@ -1248,6 +1258,13 @@ range_measure(
 
 	/* The track is as thick as that and its own edges, unless its style says otherwise. */
 	side += track->border[top_side] + track->padding[top_side] + track->padding[bottom_side] + track->border[bottom_side];
+
+	/* Its aspect-ratio makes it thicker from its length, but not thinner than what it holds. */
+	if (track->style != NULL && track->style->aspect_ratio > 0.0f) {
+		outer = range_ratio_size(track, !range->vertical, track->style->aspect_ratio);
+		if (outer > side)
+			side = outer;
+	}
 	(void)range_part_size(track, !range->vertical, breadth, side, 1);
 
 	/* The track's place along the slider: its margin at the end the slider starts from. */

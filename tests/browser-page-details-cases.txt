@@ -255,3 +255,33 @@ var id=performance.getEntriesByName('m')[0].navigationId;t(id===performance.getE
 t(why(function(){PerformanceEntry.prototype.navigationId}));</script>
 = true true name,entryType,startTime,duration,navigationId
 = TypeError
+@@ replaced-overflow-clips
+<style>.v{overflow:visible}.r{border-radius:50%}img,video,canvas{width:60px;height:40px;object-fit:cover}</style><img id=a src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><rect width='100' height='100' fill='red'/></svg>"><video id=v></video><canvas id=c width=10 height=10></canvas><iframe id=f></iframe><embed id=e><object id=o></object><br><svg id=s width=10 height=10></svg><img class=v id=w><audio id=u></audio><iframe id=g style="overflow:hidden"></iframe><svg id=y style="overflow:visible"></svg><picture id=p></picture>
+<script>'avcfeoswugyp'.split('').forEach(function(x){t(x,css(x,'overflow'),css(x,'overflow-x'),css(x,'overflow-clip-margin'))})</script>
+= a clip clip content-box
+= v clip clip content-box
+= c clip clip content-box
+= f clip clip content-box
+= e clip clip content-box
+= o clip clip content-box
+= s hidden hidden content-box
+= w visible visible content-box
+= u visible visible 0px
+= g clip clip content-box
+= y visible visible content-box
+= p visible visible 0px
+@@ slider-track-aspect-ratio
+<style>input{-webkit-appearance:none;margin:0;display:block}.a::-webkit-slider-runnable-track{aspect-ratio:2}#b::-webkit-slider-runnable-track{height:10px}#c::-webkit-slider-runnable-track{max-height:30px}#d::-webkit-slider-runnable-track{min-height:90px}#e::-webkit-slider-runnable-track{padding:5px 10px;box-sizing:border-box}#f{width:60px}#g::-webkit-slider-runnable-track{padding:5px 10px}#h::-webkit-slider-runnable-track{margin:0 20px}#i{height:30px}#j{writing-mode:vertical-lr}#k::-webkit-slider-runnable-track{aspect-ratio:auto 4}#l::-webkit-slider-thumb{-webkit-appearance:none;height:80px;width:5px}</style>
+<script>'abcdefghijkl'.split('').forEach(function(x){document.write('<input type=range class=a id='+x+'>')});'abcdefghijkl'.split('').forEach(function(x){t(x,box(x))})</script>
+= a 0,0,129,65
+= b 0,65,129,10
+= c 0,75,129,30
+= d 0,105,129,90
+= e 0,195,129,65
+= f 0,259,60,30
+= g 0,289,129,65
+= h 0,354,129,45
+= i 0,398,129,30
+= j 0,428,258,129
+= k 0,557,129,32
+= l 0,589,129,80
