@@ -38,6 +38,9 @@ int zbl_uefi_partitions_list(const struct zbl_uefi_partitions *partitions, struc
 /* Names the kind of disk a partition's device path goes through. */
 const char *zbl_uefi_disk_name(const EFI_DEVICE_PATH_PROTOCOL *path, size_t size);
 
+/* Names the bus a device path says its disk is on, or returns NULL when it says none. */
+const char *zbl_uefi_disk_kind(const EFI_DEVICE_PATH_PROTOCOL *path, size_t size);
+
 /* Writes the PARTUUID of a GPT partition's signature, as rootpart=PARTUUID= takes it. */
 void zbl_uefi_partuuid_text(const uint8_t signature[16], char text[ZBL_UEFI_PARTUUID_SIZE]);
 

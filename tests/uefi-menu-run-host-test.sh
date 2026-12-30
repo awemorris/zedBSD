@@ -26,7 +26,7 @@ $CC $FLAGS "$ROOT/tests/uefi-menu-run-host-test.c" \
     "$LOADER/zedbsd-config.c" "$LOADER/root-config.c" \
     "$LOADER/boot-settings.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
     "$LOADER/menu-keys.c" "$LOADER/menu-wait.c" "$LOADER/screen.c" \
-    "$LOADER/partitions.c" "$LOADER/menu-run.c" \
+    "$LOADER/partitions.c" "$LOADER/boot-entries.c" "$LOADER/menu-run.c" \
     "$COMMON/canvas.c" "$COMMON/menu-font.c" "$COMMON/menu-font-data.c" "$COMMON/boot-menu-hint.c" \
     "$COMMON/boot-choice.c" "$COMMON/boot-config-edit.c" "$COMMON/boot-list.c" \
     "$COMMON/logo-path.c" "$COMMON/boot-override.c" "$COMMON/memory-map.c" "$COMMON/ufs-read.c" \

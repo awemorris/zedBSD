@@ -8,7 +8,8 @@
 /*
  * The unsent changes on the disk (edit.h).  A change is the file
  * "<number>" of 16 hexadecimal digits, its bytes, and the record
- * "<number>.edit", a text of one field a line that ends in "end".  A record is
+ * "<number>.edit", a text of one field a line that ends in "end", with the
+ * checksum of every byte above it on the line before the end.  A record is
  * written as "<number>.edit.new", flushed and renamed over the old one, and
  * the directory is flushed, so that the record on the disk is whole and is the
  * old one or the new one.
@@ -85,6 +86,7 @@ static int edits_name_compare(const void *a, const void *b);
 static int edits_settle(struct rf_edits *edits, uint64_t number, unsigned kinds, struct rf_edit ***tail);
 static int edits_read(struct rf_edits *edits, uint64_t number, struct edits_entry **entry);
 static int edits_parse(const char *text, size_t length, uint64_t number, struct edits_entry *entry);
+static uint64_t edits_sum(const char *text, size_t length);
 static int edits_write(struct rf_edits *edits, const struct rf_edit *edit);
 static void edits_discard(struct rf_edits *edits, uint64_t number);
 static int edits_number(struct rf_edits *edits, uint64_t *number);
@@ -873,13 +875,17 @@ edits_parse(
 	size_t after_lengths[3];
 	const char *cursor;
 	const char *end;
+	const char *summed;
+	const char *checksum;
 	uint64_t format;
 	uint64_t stated;
+	uint64_t sum;
 	uint64_t truncated;
 	uint64_t sending;
 	unsigned index;
 	unsigned phase;
 	size_t word;
+	size_t checksum_length;
 	int compared;
 	int digit;
 	int good;
@@ -905,10 +911,25 @@ edits_parse(
 		if (good == 0)
 			return 0;
 	}
+
+	/* The checksum of every byte above its line, and then the end. */
+	summed = cursor;
+	good = rf_cache_line(&cursor, end, "sum", &checksum, &checksum_length);
+	if (good == 0 || checksum_length != 16U)
+		return 0;
 	if (end - cursor != 4)
 		return 0;
 	compared = memcmp(cursor, "end\n", 4);
 	if (compared != 0)
+		return 0;
+	sum = 0;
+	for (index = 0; index < 16U; index++) {
+		digit = rf_cache_hex(checksum[index]);
+		if (digit < 0)
+			return 0;
+		sum = (sum << 4) | (uint64_t)digit;
+	}
+	if (sum != edits_sum(text, (size_t)(summed - text)))
 		return 0;
 
 	/* The format, and the number of the files the record lies beside. */
@@ -973,6 +994,26 @@ edits_parse(
 	return 1;
 }
 
+/* The checksum of a record's bytes: FNV-1a of 64 bits, which catches a byte changed on the disk. */
+static uint64_t
+edits_sum(
+	const char *text,
+	size_t length)
+{
+	uint64_t sum;
+	size_t index;
+
+	/* Folds in one byte after another. */
+	sum = UINT64_C(0xcbf29ce484222325);
+	for (index = 0; index < length; index++) {
+		sum ^= (unsigned char)text[index];
+		sum *= UINT64_C(0x100000001b3);
+	}
+
+	/* Succeeded: the checksum. */
+	return sum;
+}
+
 /* Replaces the record of a change, whole or not at all, and flushes its name. */
 static int
 edits_write(
@@ -1031,12 +1072,14 @@ edits_write(
 	length += (size_t)snprintf(text + length, EDITS_RECORD_MOST - length,
 				   "local-modified %lld.%09ld\n"
 				   "local-changed %lld.%09ld\n"
-				   "path %s\n"
-				   "end\n",
+				   "path %s\n",
 				   (long long)edit->modified.tv_sec, (long)edit->modified.tv_nsec,
 				   (long long)edit->changed.tv_sec, (long)edit->changed.tv_nsec,
 				   path);
 	free(path);
+	length += (size_t)snprintf(text + length, EDITS_RECORD_MOST - length,
+				   "sum %016llx\nend\n",
+				   (unsigned long long)edits_sum(text, length));
 
 	/* Writes the new record beside the old one. */
 	rf_cache_file(edits->directory, edit->number, ".edit", name);

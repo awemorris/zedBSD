@@ -70,6 +70,7 @@
 #include "view/stats.h"
 #include "page/page.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -6750,9 +6751,10 @@ remote_round_page(
 			error = page_images_checkpoint(remote->own);
 		(void)error;
 
-		/* The media's engines: their states and the pictures due; and the news of the audio contexts. */
+		/* The media's engines: their states and the pictures due; the news of the audio contexts; and the WebGL contexts let go. */
 		page_media_process(remote->own);
 		bind_web_audio_process(remote->own);
+		bind_webgl_process(remote->own);
 	}
 
 	/* What a layout or a scroll brought under the mouse hears of it. */

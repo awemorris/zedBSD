@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  WebGL: what the canvases cleared show on a white page.  The test reads the
+  picture's pixels at the places below.  The canvas at (0, 60) is drawn in
+  one frame and resized in a later one, which leaves it transparent.  Prints
+  WEBGL PASS / WEBGL FAIL, and WEBGL DONE.
+-->
+<html><head><style>
+body { margin: 0; background: #fff; }
+canvas { position: absolute; }
+</style></head><body>
+<canvas id="red" width="40" height="40" style="left:0;top:0"></canvas>
+<canvas id="opaque" width="40" height="40" style="left:50px;top:0"></canvas>
+<canvas id="half" width="40" height="40" style="left:100px;top:0"></canvas>
+<canvas id="straight" width="40" height="40" style="left:150px;top:0"></canvas>
+<canvas id="resized" width="40" height="40" style="left:0;top:60px"></canvas>
+<canvas id="scaled" width="4" height="4" style="left:50px;top:60px;width:40px;height:40px"></canvas>
+<canvas id="attribute" width="40" height="40" style="left:100px;top:60px"></canvas>
+<canvas id="later" width="40" height="40" style="left:150px;top:60px"></canvas>
+<script>
+function fill(id, options, color) {
+  var gl = document.getElementById(id).getContext('webgl', options);
+  if (gl === null) {
+    console.log('WEBGL FAIL paint ' + id + ' no context');
+    return null;
+  }
+  gl.clearColor(color[0], color[1], color[2], color[3]);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  return gl;
+}
+
+fill('red', {}, [1, 0, 0, 1]);
+fill('opaque', { alpha: false }, [0, 1, 0, 0]);
+fill('half', {}, [0, 0, 0.5, 0.5]);
+fill('straight', { premultipliedAlpha: false }, [0, 0, 1, 0.5]);
+var resized = fill('resized', {}, [1, 0, 0, 1]);
+fill('scaled', {}, [0, 0, 1, 1]);
+var attribute = fill('attribute', {}, [1, 0, 0, 1]);
+var later = fill('later', {}, [1, 0, 0, 1]);
+
+requestAnimationFrame(function () {
+  requestAnimationFrame(function () {
+    var c = document.getElementById('resized');
+    c.width = 40;
+    var a = document.getElementById('attribute');
+    a.setAttribute('height', '20');
+    attribute.clearColor(0, 1, 0, 1);
+    attribute.clear(attribute.COLOR_BUFFER_BIT);
+    later.clearColor(0, 0, 1, 1);
+    later.clear(later.COLOR_BUFFER_BIT);
+    if (resized !== null && later !== null) console.log('WEBGL PASS paint drawn');
+    console.log('WEBGL DONE');
+  });
+});
+</script>
+</body></html>
