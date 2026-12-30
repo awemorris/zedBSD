@@ -123,7 +123,9 @@ main(
 
 	/* Lines that could not be written fail the run too. */
 	error = fflush(stdout);
-	if (error != 0 || ferror(stdout) != 0) {
+	if (error == 0)
+		error = ferror(stdout);
+	if (error != 0) {
 		one = UNZIP_FAILED;
 		if (errno == ENOSPC)
 			one = UNZIP_DISK_FULL;
@@ -209,9 +211,12 @@ parse_arguments(
 	int skip;
 	int keep;
 	int error;
+	int wrong;
+	int status;
 
 	/* Each option in turn. */
 	modes = 0;
+	wrong = 0;
 	skip = 0;
 	keep = 0;
 	for (;;) {
@@ -257,15 +262,22 @@ parse_arguments(
 			run->directory = optarg;
 			break;
 		default:
-			return usage();
+			wrong = 1;
+			break;
 		}
 	}
 
 	/* One mode, one answer to names already there, and an archive. */
-	if (modes > 1 || (skip != 0 && keep != 0))
-		return usage();
+	if (modes > 1)
+		wrong = 1;
+	if (skip != 0 && keep != 0)
+		wrong = 1;
 	if (optind >= argc)
-		return usage();
+		wrong = 1;
+	if (wrong != 0) {
+		status = usage();
+		return status;
+	}
 	if (run->directory == NULL)
 		run->directory = ".";
 	run->path = argv[optind];

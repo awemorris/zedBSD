@@ -196,7 +196,8 @@ unzip_name_clean(
 	path[used] = '\0';
 
 	/* Only a directory's name may stand for the destination itself. */
-	if (used == 0 && name[strlen(name) - 1U] != '/') {
+	length = strlen(name);
+	if (used == 0 && name[length - 1U] != '/') {
 		free(path);
 		return -1;
 	}
