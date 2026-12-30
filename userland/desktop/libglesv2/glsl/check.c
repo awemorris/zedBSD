@@ -126,7 +126,7 @@ static void check_function(struct glsl_shader *shader, struct glsl_node *node, s
 static struct glsl_function *check_prototype(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_symbol *check_parameter(struct glsl_shader *shader, struct glsl_node *parameter);
 static int check_same_parameters(const struct glsl_function *function, struct glsl_symbol **parameters, unsigned count);
-static void check_early_return(struct glsl_function *function);
+static void check_early_return(struct glsl_shader *shader, struct glsl_function *function);
 static void check_statement(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_if(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_block(struct glsl_shader *shader, struct glsl_node *node, int new_scope, struct check_breakables *breakables);
@@ -2490,7 +2490,7 @@ check_function(
 		glsl_limits_function(shader, function);
 
 	/* Whether it returns other than at its end. */
-	check_early_return(function);
+	check_early_return(shader, function);
 }
 
 /* Checks a function's return type and parameters, and finds or adds its overload. */
@@ -2683,42 +2683,58 @@ check_same_parameters(
 /* Marks a function whose body returns anywhere but as its last statement. */
 static void
 check_early_return(
+	struct glsl_shader *shader,
 	struct glsl_function *function)
 {
 	struct glsl_node *statement;
-	struct glsl_node *stack[256];
+	struct glsl_node *first[64];
+	struct glsl_node **stack;
+	struct glsl_node **grown;
 	struct glsl_node *node;
+	unsigned capacity;
 	unsigned depth;
 	unsigned index;
 
-	/* Every node below the body, but the body's last statement itself. */
+	/* The statements still to read, in a stack that grows: none may be left out. */
+	stack = first;
+	capacity = 64U;
 	depth = 0U;
-	for (statement = function->body->child[0]; statement != NULL; statement = statement->next) {
-		if (statement->kind == GLSL_N_RETURN && statement->next == NULL)
-			continue;
-		if (depth < 256U) {
-			stack[depth] = statement;
-			depth++;
-		}
-	}
 
-	/* A return anywhere among them. */
-	while (depth > 0U) {
-		depth--;
-		node = stack[depth];
-		if (node->kind == GLSL_N_RETURN) {
-			function->early_return = 1U;
-			return;
-		}
-
-		/* The statements below it (expressions hold none). */
+	/* Every node below the body, but the body's last statement itself. */
+	node = function->body;
+	for (;;) {
+		/* The statements below the node (expressions hold none). */
 		for (index = 0U; index < 4U; index++) {
 			for (statement = node->child[index]; statement != NULL; statement = statement->next) {
-				if (statement->kind < GLSL_N_BLOCK || depth >= 256U)
+				if (statement->kind < GLSL_N_BLOCK)
 					continue;
+				if (node == function->body && statement->kind == GLSL_N_RETURN && statement->next == NULL)
+					continue;
+
+				/* A larger stack in the arena; the arena does not return on failure. */
+				if (depth == capacity) {
+					grown = glsl_alloc(&shader->arena, (size_t)capacity * 2U * sizeof(*grown));
+					memcpy(grown, stack, depth * sizeof(*grown));
+					stack = grown;
+					capacity *= 2U;
+				}
+
+				/* The statement to read. */
 				stack[depth] = statement;
 				depth++;
 			}
+		}
+
+		/* The next statement, until none is left. */
+		if (depth == 0U)
+			return;
+		depth--;
+		node = stack[depth];
+
+		/* A return anywhere among them. */
+		if (node->kind == GLSL_N_RETURN) {
+			function->early_return = 1U;
+			return;
 		}
 	}
 }

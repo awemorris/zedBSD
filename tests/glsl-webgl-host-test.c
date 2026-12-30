@@ -119,6 +119,7 @@ webgl_front_end(
 /* The SPIR-V instructions the checks read. */
 #define OP_EXT_INST			12U
 #define OP_CONSTANT			43U
+#define OP_LOOP_MERGE			246U
 #define OP_ACCESS_CHAIN			65U
 #define OP_VECTOR_EXTRACT_DYNAMIC	77U
 #define OP_I_ADD			128U
@@ -201,6 +202,7 @@ static void test_indices(void);
 static void test_long_chains(void);
 static void expect_program(const char *name, unsigned vertex_webgl, const char *vertex, unsigned fragment_webgl, const char *fragment, const struct glsl_binding *bindings, unsigned binding_count, const char *message);
 static void test_program_rules(void);
+static void test_early_returns(void);
 
 int
 main(
@@ -228,6 +230,7 @@ main(
 	test_indices();
 	test_long_chains();
 	test_program_rules();
+	test_early_returns();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -1841,6 +1844,61 @@ test_program_rules(
 	expect_program("versions: webgl1 and webgl2", 1U, one_used, 2U, fragment, NULL, 0U, "of the same version");
 	expect_program("versions: webgl1 and none", 1U, one_used, 0U, fragment, NULL, 0U, "of the same version");
 	expect_program("versions: none and webgl2", 0U, one_used, 2U, fragment, NULL, 0U, "of the same version");
+}
+
+/*
+ * A return far down a long function, after more statements than a small
+ * table holds, is still an early one.  The emitter runs a function that
+ * returns early inside a loop that runs once, and the source has no other
+ * loop, so the module has one OpLoopMerge.
+ */
+static void
+test_early_returns(
+	void)
+{
+	static const char *head = FRAGMENT_HEADER "uniform float u;\nfloat f(float x) {\n";
+	static const char *tail = "}\nvoid main() { gl_FragColor = vec4(f(u)); }\n";
+	static const struct {
+		const char *name;
+		const char *before;
+		const char *after;
+	} cases[] = {
+		{ "a return after 300 statements", "", "if (x > 0.5) return 1.0;\nreturn x;\n" },
+		{ "a return in a block after 300 statements", "{\n", "if (x > 0.5) { return 1.0; }\n}\nreturn x;\n" },
+		{ "a return before 300 statements", "if (x > 0.5) return 1.0;\n", "return x;\n" },
+	};
+	static const char *vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	char label[128];
+	unsigned merges;
+	size_t index;
+	int linked;
+
+	/* Each form, between 300 additions. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		append(&source, head);
+		append(&source, cases[index].before);
+		append_times(&source, "x += 1.0;\n", 300U);
+		append(&source, cases[index].after);
+		append(&source, tail);
+		memset(&check, 0, sizeof(check));
+		check.name = cases[index].name;
+		check.webgl = 1U;
+		check.vertex = vertex;
+		check.fragment = source.text;
+		linked = link_case(&check, &program);
+		if (linked) {
+			merges = instructions(program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT], OP_LOOP_MERGE);
+			snprintf(label, sizeof(label), "early return: %s (%u loops)", cases[index].name, merges);
+			report(label, merges == 1U, NULL);
+			write_module(cases[index].name, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
+			glsl_program_free(&program);
+		}
+		free(source.text);
+	}
 }
 
 #endif
