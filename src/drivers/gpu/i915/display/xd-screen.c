@@ -258,23 +258,105 @@ drv_i915_xd_screen_plan_link(
 }
 
 /*
- * Computes the check part of a plan whose link is found: the display
- * buffer's slices for the pipes that run, the plane's watermarks and its
- * share of the buffer, the pixel and data rates, the CD clock the mode
- * needs (half the pixel rate, on Tiger Lake the pixel rate itself, and
- * the memory read bandwidth's), the step that gives it and its voltage
- * level with the port's own need.  The mode is refused when its
- * watermarks do not fit, when it needs another CD clock or more than the
- * highest, another voltage level, or more bandwidth than the allowed QGV
- * point.  Returns the refusal, also kept in plan->refused.
+ * Computes the CD clock one pipe needs: half its pixel rate (on Tiger Lake
+ * the pixel rate itself) or the memory read bandwidth's need, the larger,
+ * then the table's step that gives it, its VCO and the voltage level with
+ * the port's own need.  Returns I915_XD_PLAN_OK, or I915_XD_PLAN_CDCLK with
+ * step_khz 0 when no step gives it.
  *
  * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_cdclk.c
  * (intel_crtc_compute_min_cdclk, intel_pixel_rate_to_cdclk,
- * intel_planes_min_cdclk, bxt_calc_cdclk, bxt_modeset_calc_cdclk,
- * intel_cdclk_changed), skl_universal_plane.c (icl_plane_min_cdclk),
- * intel_bw.c (intel_bw_crtc_data_rate, intel_bw_crtc_min_cdclk,
- * intel_bw_check_qgv_points), skl_watermark.c (skl_compute_ddb,
- * skl_compute_wm).
+ * intel_planes_min_cdclk, bxt_calc_cdclk, bxt_modeset_calc_cdclk),
+ * skl_universal_plane.c (icl_plane_min_cdclk), intel_bw.c
+ * (intel_bw_crtc_data_rate, intel_bw_crtc_min_cdclk).
+ */
+unsigned
+drv_i915_xd_screen_clock_need(
+	const struct i915_xd_platform *platform,
+	const struct i915_xd_cdclk *now,
+	uint32_t max_khz,
+	uint32_t pixel_khz,
+	unsigned cpp,
+	uint32_t rate_khz,
+	struct i915_xd_clock_need *need)
+{
+	uint32_t data_kbps;
+	uint32_t min_khz;
+	uint32_t clamp;
+	uint32_t step_khz;
+	uint32_t vco_khz;
+	uint8_t level;
+
+	/* The record starts empty, so a need no step gives keeps no step. */
+	kern_memset(need, 0, sizeof(*need));
+	data_kbps = pixel_khz * cpp;
+
+	/*
+	 * The pipe needs one CD clock for two pixels; a platform that can
+	 * underrun at half the pixel rate needs the pixel rate itself, but
+	 * no more than the highest step.
+	 */
+	min_khz = i915_xd_screen_round_up(pixel_khz, 2U);
+	if ((platform->wa & I915_XD_WA_CDCLK_PIXEL_RATE) != 0U) {
+		clamp = pixel_khz;
+		if (clamp > max_khz)
+			clamp = max_khz;
+		if (clamp > min_khz)
+			min_khz = clamp;
+	}
+
+	/* The CD clock the pipe needs. */
+	need->crtc_khz = min_khz;
+
+	/* The memory read bandwidth's need, from display 12 on. */
+	if (platform->display_ver >= 12U)
+		need->bandwidth_khz = i915_xd_screen_round_up((uint64_t)data_kbps * I915_XD_SCREEN_BW_CDCLK_MUL, I915_XD_SCREEN_BW_CDCLK_DIV);
+	if (need->bandwidth_khz > min_khz)
+		min_khz = need->bandwidth_khz;
+	need->min_khz = min_khz;
+
+	/* No step above the highest. */
+	if (min_khz > max_khz)
+		return I915_XD_PLAN_CDCLK;
+
+	/* The step that gives it and its VCO. */
+	step_khz = drv_i915_xd_cdclk_lowest(platform, now->ref_khz, min_khz);
+	vco_khz = 0U;
+	if (step_khz != 0U)
+		vco_khz = drv_i915_xd_cdclk_vco(platform, now, step_khz);
+	if (vco_khz == 0U)
+		return I915_XD_PLAN_CDCLK;
+
+	/* The chosen step and its VCO. */
+	need->step_khz = step_khz;
+	need->vco_khz = vco_khz;
+
+	/* Its voltage level with the port's need. */
+	if (rate_khz > I915_XD_SCREEN_HIGH_PORT_KHZ)
+		need->port_level = I915_XD_SCREEN_HIGH_PORT_LEVEL;
+	level = drv_i915_xd_cdclk_voltage(platform, step_khz);
+	if (level < need->port_level)
+		level = need->port_level;
+	need->level = level;
+
+	/* Succeeded: a step gives the need. */
+	return I915_XD_PLAN_OK;
+}
+
+/*
+ * Computes the check part of a plan whose link is found: the display
+ * buffer's slices for the pipes that run, the plane's watermarks and its
+ * share of the buffer, the pixel and data rates, the CD clock the mode
+ * needs (drv_i915_xd_screen_clock_need), raised to the step and level
+ * another pipe needs (the input's floor), or the running ones when they are
+ * enough and the input says so.  The mode is refused when its watermarks do
+ * not fit, when it needs another CD clock or more than the highest, another
+ * voltage level, or more bandwidth than the allowed QGV point.  Returns the
+ * refusal, also kept in plan->refused.
+ *
+ * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/display/intel_cdclk.c
+ * (intel_cdclk_changed), intel_bw.c (intel_bw_check_qgv_points),
+ * skl_watermark.c (skl_compute_ddb, skl_compute_wm).
  */
 unsigned
 drv_i915_xd_screen_plan_check(
@@ -282,10 +364,9 @@ drv_i915_xd_screen_plan_check(
 	struct i915_xd_plan *plan)
 {
 	const struct i915_xd_platform *platform;
+	struct i915_xd_clock_need need;
 	uint32_t data_kbps;
-	uint32_t need;
-	uint32_t clamp;
-	uint32_t vco_khz;
+	unsigned refused;
 	uint8_t level;
 	int error;
 
@@ -311,59 +392,42 @@ drv_i915_xd_screen_plan_check(
 		return plan->refused;
 	}
 
-	/*
-	 * The pipe needs one CD clock for two pixels; a platform that can
-	 * underrun at half the pixel rate needs the pixel rate itself, but
-	 * no more than the highest step.
-	 */
-	need = i915_xd_screen_round_up(plan->pixel_khz, 2U);
-	if ((platform->wa & I915_XD_WA_CDCLK_PIXEL_RATE) != 0U) {
-		clamp = plan->pixel_khz;
-		if (clamp > input->cdclk_max_khz)
-			clamp = input->cdclk_max_khz;
-		if (clamp > need)
-			need = clamp;
-	}
-
-	/* The CD clock the pipe needs. */
-	plan->crtc_min_cdclk_khz = need;
-
-	/* The memory read bandwidth's need, from display 12 on. */
-	plan->bw_min_cdclk_khz = 0U;
-	if (platform->display_ver >= 12U)
-		plan->bw_min_cdclk_khz = i915_xd_screen_round_up((uint64_t)data_kbps * I915_XD_SCREEN_BW_CDCLK_MUL, I915_XD_SCREEN_BW_CDCLK_DIV);
-	if (plan->bw_min_cdclk_khz > need)
-		need = plan->bw_min_cdclk_khz;
-	plan->min_cdclk_khz = need;
-
-	/* No step above the highest. */
-	if (need > input->cdclk_max_khz) {
+	/* The CD clock the pipe needs, with its VCO and voltage level. */
+	refused = drv_i915_xd_screen_clock_need(platform, &input->cdclk, input->cdclk_max_khz, plan->pixel_khz, input->cpp, plan->rate_khz, &need);
+	plan->crtc_min_cdclk_khz = need.crtc_khz;
+	plan->bw_min_cdclk_khz = need.bandwidth_khz;
+	plan->min_cdclk_khz = need.min_khz;
+	plan->cdclk_khz = need.step_khz;
+	plan->vco_khz = need.vco_khz;
+	plan->min_voltage = need.port_level;
+	plan->voltage = need.level;
+	if (refused != I915_XD_PLAN_OK) {
 		plan->refused = I915_XD_PLAN_CDCLK;
 		return plan->refused;
 	}
 
-	/* The step that gives it and its VCO. */
-	plan->cdclk_khz = drv_i915_xd_cdclk_lowest(platform, input->cdclk.ref_khz, need);
-	vco_khz = 0U;
-	if (plan->cdclk_khz != 0U)
-		vco_khz = drv_i915_xd_cdclk_vco(platform, &input->cdclk, plan->cdclk_khz);
-	if (vco_khz == 0U) {
-		plan->cdclk_khz = 0U;
-		plan->refused = I915_XD_PLAN_CDCLK;
-		return plan->refused;
+	/* Another pipe that needs a higher step raises this one's: the step, its VCO and the higher level of the two. */
+	if (input->clock_floor_khz > plan->cdclk_khz) {
+		plan->cdclk_khz = input->clock_floor_khz;
+		plan->vco_khz = drv_i915_xd_cdclk_vco(platform, &input->cdclk, input->clock_floor_khz);
+		level = drv_i915_xd_cdclk_voltage(platform, input->clock_floor_khz);
+		if (level > plan->voltage)
+			plan->voltage = level;
 	}
 
-	/* The VCO of the chosen step. */
-	plan->vco_khz = vco_khz;
+	/* The other pipe's port may need a higher level on its own. */
+	if (input->clock_floor_level > plan->voltage)
+		plan->voltage = input->clock_floor_level;
 
-	/* Its voltage level with the port's need. */
-	plan->min_voltage = 0U;
-	if (plan->rate_khz > I915_XD_SCREEN_HIGH_PORT_KHZ)
-		plan->min_voltage = I915_XD_SCREEN_HIGH_PORT_LEVEL;
-	level = drv_i915_xd_cdclk_voltage(platform, plan->cdclk_khz);
-	if (level < plan->min_voltage)
-		level = plan->min_voltage;
-	plan->voltage = level;
+	/* A running CD clock and level that are enough are taken as they are, when the caller says so. */
+	if (input->clock_at_least != 0 &&
+	    input->cdclk.vco_khz != 0U &&
+	    input->cdclk.cdclk_khz >= plan->cdclk_khz &&
+	    input->cdclk.voltage >= plan->voltage) {
+		plan->cdclk_khz = input->cdclk.cdclk_khz;
+		plan->vco_khz = input->cdclk.vco_khz;
+		plan->voltage = input->cdclk.voltage;
+	}
 
 	/* The CD clock is not changed by a mode set: it must be the one running. */
 	if (plan->cdclk_khz != input->cdclk.cdclk_khz || plan->vco_khz != input->cdclk.vco_khz) {

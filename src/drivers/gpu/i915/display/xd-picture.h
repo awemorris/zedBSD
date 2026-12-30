@@ -93,9 +93,12 @@
  * watermark latencies, the display buffer's size and slices and the
  * slices on now, the CD clock and its limit, the memory bandwidth
  * allowed, the DMC programs loaded, and whether the VBT overrides the
- * PLLs' AFC startup.  The mode and the link (rate, lanes, depth, M/N) the
- * output's plan chose, the reference clock and a combo PLL's words, and
- * the framebuffer the screen shows first.
+ * PLLs' AFC startup.  The CD clock (kHz, 0: none) and voltage level another
+ * pipe needs, which the screen's plan takes at least, and whether a running
+ * CD clock and level that are enough are taken as they are.  The mode and
+ * the link (rate, lanes, depth, M/N) the output's plan chose, the reference
+ * clock and a combo PLL's words, and the framebuffer the screen shows
+ * first.
  */
 struct i915_xd_picture_config {
 	unsigned kind;
@@ -128,6 +131,9 @@ struct i915_xd_picture_config {
 	int mbus_joined_now;
 	struct i915_xd_cdclk cdclk;
 	uint32_t cdclk_max_khz;
+	uint32_t clock_floor_khz;
+	uint8_t clock_floor_level;
+	int clock_at_least;
 	uint32_t qgv_mbps;
 	uint32_t dmc_programs;
 	int afc_override;
