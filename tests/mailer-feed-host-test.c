@@ -1727,15 +1727,28 @@ window_word(
 	return NULL;
 }
 
-/* Whether a word was drawn. */
+/* Whether a text was drawn, at once or as two lines one after the other. */
 static int
 window_has(
 	const char *text)
 {
 	const struct test_word *word;
+	size_t index;
+	size_t length;
 
 	word = window_word(text);
-	return word != NULL;
+	if (word != NULL)
+		return 1;
+
+	/* A long status is wrapped: its first line, then the rest. */
+	for (index = 0; index + 1U < word_count; index++) {
+		length = strlen(words[index].text);
+		if (length != 0U &&
+		    strncmp(words[index].text, text, length) == 0 &&
+		    strcmp(words[index + 1U].text, text + length) == 0)
+			return 1;
+	}
+	return 0;
 }
 
 /* Clicks where a word was drawn, dx to the right of its start. */
