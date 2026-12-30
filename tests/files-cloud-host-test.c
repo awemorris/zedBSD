@@ -1553,6 +1553,11 @@ int kl_recent_list(struct kl_recent_item *it, size_t c, size_t *n) { UNUSED_PARA
 int kl_recent_add(const char *p, const char *a) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(a); return 0; }
 int kl_recent_keep(int *k) { if (k != NULL) *k = 1; return 0; }
 int kl_recent_clear(void) { return 0; }
+int kl_process_start(struct kl_app *a, const struct kl_process_options *o, struct kl_process **p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(o); *p = NULL; return ENOENT; }
+int kl_process_read_line(struct kl_process *p, unsigned s, char *l, size_t z) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(s); UNUSED_PARAMETER(l); UNUSED_PARAMETER(z); return 0; }
+unsigned kl_process_exit(const struct kl_process *p, int *c) { UNUSED_PARAMETER(p); if (c != NULL) *c = 0; return KL_PROCESS_EXITED; }
+int kl_process_kill(struct kl_process *p, unsigned h) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(h); return 0; }
+void kl_process_close(struct kl_process *p) { UNUSED_PARAMETER(p); }
 unsigned kl_appearance_get(const struct kl_appearance *a) { UNUSED_PARAMETER(a); return KL_APPEARANCE_LIGHT; }
 int
 kl_launch(

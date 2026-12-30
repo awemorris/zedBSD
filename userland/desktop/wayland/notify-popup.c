@@ -59,6 +59,9 @@
 #define POPUP_ICON		36
 #define POPUP_CLOSE		24
 
+/* From one line of the body to the next. */
+#define POPUP_LINE		20
+
 /* The parts of a board a press lands on. */
 #define POPUP_PART_NONE		0U
 #define POPUP_PART_BODY		1U
@@ -592,6 +595,7 @@ kwl_notify_draw_card(
 	int32_t text_left;
 	int32_t text_width;
 	int32_t app_width;
+	int32_t text_top;
 	size_t at;
 
 	/* The inks, as opaque as the card. */
@@ -616,13 +620,21 @@ kwl_notify_draw_card(
 		return;
 	}
 
+	/* The text in the middle of the height: a body of one line, or none, leaves half of the lines it does not fill above it. */
+	at = popup_line_break(server, item, text_width);
+	text_top = top;
+	if (at == 0U)
+		text_top += POPUP_LINE / 2;
+	if (item->body[0] == '\0')
+		text_top += POPUP_LINE / 2;
+
 	/* The application's name (its window's ID when it gave none), faint, then the title on the same line. */
 	app = item->app;
 	if (app[0] == '\0')
 		app = kwl_notify_app_id(server, item->client);
 	app_width = 0;
 	if (app[0] != '\0') {
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 22, app, text_width / 3, faint);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 22, app, text_width / 3, faint);
 		app_width = glass_text_width(server, SIZE_BAR, app);
 		if (app_width > text_width / 3)
 			app_width = text_width / 3;
@@ -630,16 +642,15 @@ kwl_notify_draw_card(
 	}
 
 	/* The title after it. */
-	glass_draw_text(server, command, SIZE_TITLE, text_left + app_width, top + 22, item->title, text_width - app_width, ink);
+	glass_draw_text(server, command, SIZE_TITLE, text_left + app_width, text_top + 22, item->title, text_width - app_width, ink);
 
 	/* The body on two lines, the second cut short with an ellipsis. */
-	at = popup_line_break(server, item, text_width);
 	if (at == 0U) {
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 44, item->body, text_width, ink);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44, item->body, text_width, ink);
 	} else {
 		(void)snprintf(first, sizeof(first), "%.*s", (int)at, item->body);
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 44, first, text_width, ink);
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 64, item->body + at, text_width, ink);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44, first, text_width, ink);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44 + POPUP_LINE, item->body + at, text_width, ink);
 	}
 
 	/* The close sign at the top right. */

@@ -13,7 +13,8 @@
  * the file's type, the lists and the built-in table), after the ways of a
  * program, which runs first.  A command that starts with "@terminal " runs
  * the rest in a new terminal window, "@quicklook" shows the file in Quick
- * Look, and "@weblink" opens the address of a .url file in the Browser.
+ * Look, "@weblink" opens the address of a .url file in the Browser, and
+ * "@extract" extracts an archive into a folder beside it (extract.c).
  */
 
 #include "files.h"
@@ -27,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -35,6 +37,7 @@
 #define APPS_BROWSER		KEILAND_BINDIR "/browser"
 #define APPS_QUICKLOOK_WORD	"@quicklook"
 #define APPS_WEBLINK_WORD	"@weblink"
+#define APPS_EXTRACT_WORD	"@extract"
 
 /* Maximum .url file read size (64 KiB) and maximum extracted URL length. */
 #define APPS_URL_FILE_MAX	65536U
@@ -77,6 +80,14 @@
 static struct kl_app *apps_app;
 static struct kl_window *apps_window;
 
+/* The endings of the archives Files extracts, a longer one before the ones it ends with. */
+static const char *const apps_archive_endings[] = {
+	".tar.gz",
+	".tgz",
+	".zip",
+	".tar"
+};
+
 static int apps_is_program(const struct fm_mime *mime, mode_t mode);
 static int apps_opens_windows(const char *path);
 static int apps_elf_needs_window(int descriptor);
@@ -111,6 +122,9 @@ fm_apps_for(
 	int count;
 	int index;
 	int error;
+	int archive;
+	int extract;
+	int kept;
 
 	/*
 	 * A program runs first: one that opens windows of its own directly
@@ -136,6 +150,20 @@ fm_apps_for(
 	for (index = 0; index < offered; index++)
 		ow_add(openers, capacity, &count, offers[index].name, offers[index].command);
 
+	/* Extracting is only for an archive by its name: a document whose contents are a zip is not one. */
+	archive = fm_extract_is_archive(path);
+	if (archive == 0) {
+		kept = 0;
+		for (index = 0; index < count; index++) {
+			extract = fm_apps_is_extract(&openers[index]);
+			if (extract != 0)
+				continue;
+			openers[kept] = openers[index];
+			kept++;
+		}
+		count = kept;
+	}
+
 	/* Reports how many ways there are. */
 	return count;
 }
@@ -157,6 +185,88 @@ fm_apps_is_quicklook(
 
 	/* It is Quick Look. */
 	return 1;
+}
+
+/*
+ * Tells whether an opener extracts an archive, which the file manager does
+ * itself.
+ */
+int
+fm_apps_is_extract(
+	const struct ow_way *opener)
+{
+	int match;
+
+	/* The command is the extract word alone. */
+	match = strcmp(opener->command, APPS_EXTRACT_WORD);
+	if (match != 0)
+		return 0;
+
+	/* It extracts. */
+	return 1;
+}
+
+/*
+ * Gives the length of an archive's ending of a name or path that Files can
+ * extract, or 0 when it has none.
+ */
+size_t
+fm_extract_suffix(
+	const char *name)
+{
+	size_t length;
+	size_t ending;
+	size_t index;
+	int differs;
+
+	/* The first ending, the longer ones first, that the name ends with. */
+	length = strlen(name);
+	for (index = 0; index < sizeof(apps_archive_endings) / sizeof(apps_archive_endings[0]); index++) {
+		ending = strlen(apps_archive_endings[index]);
+		if (length < ending)
+			continue;
+		differs = strcasecmp(name + length - ending, apps_archive_endings[index]);
+		if (differs == 0)
+			return ending;
+	}
+
+	/* No archive's ending. */
+	return 0U;
+}
+
+/*
+ * Tells whether a path is an archive Files extracts: a regular file (or a
+ * link to one) whose name has an archive's ending.
+ */
+int
+fm_extract_is_archive(
+	const char *path)
+{
+	struct stat status;
+	size_t suffix;
+	int error;
+
+	/* The name first, which needs no reading. */
+	suffix = fm_extract_suffix(path);
+	if (suffix == 0U)
+		return 0;
+
+	/* Only a file of bytes. */
+	error = stat(path, &status);
+	if (error != 0 || !S_ISREG(status.st_mode))
+		return 0;
+
+	/* Succeeded: an archive. */
+	return 1;
+}
+
+/* Gives the application the programs are started from (NULL before fm_apps_attach). */
+struct kl_app *
+fm_apps_application(
+	void)
+{
+	/* The application attached. */
+	return apps_app;
 }
 
 /*

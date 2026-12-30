@@ -101,6 +101,7 @@ main(
 	kind.battery_ms = MAIN_BATTERY_MS;
 	kind.urgent = window_urgent;
 	kind.tick = machine_tick;
+	kind.program = "mailer";
 
 	status = ol_daemon_main(&kind, argc, argv);
 

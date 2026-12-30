@@ -843,6 +843,9 @@ struct fm_peek {
 /* How many ways a file is offered (open-with.h: a way's name and command). */
 #define FM_OPENERS		OW_WAYS
 
+/* The most archives waiting to be extracted. */
+#define FM_EXTRACT_QUEUE	32
+
 /* How many extended attributes the information lists, and the longest name it keeps of one. */
 #define FM_INFO_ATTRIBUTES	12
 #define FM_INFO_ATTRIBUTE_NAME	96
@@ -1002,6 +1005,7 @@ enum fm_action {
 	FM_ACTION_CLOUD_FREE,
 	FM_ACTION_CLOUD_DETAILS,
 	FM_ACTION_SET_WALLPAPER,
+	FM_ACTION_EXTRACT,
 	FM_ACTION_COLUMN_FIRST = 100,
 	FM_ACTION_OPEN_WITH_FIRST = 200,
 	FM_ACTION_ALWAYS_WITH_FIRST = 400,
@@ -1106,6 +1110,7 @@ struct fm_menu_state {
 	int opener_count;
 	char openers[FM_OPENERS][OW_NAME];
 	int user_default;
+	int extractable;	/* everything selected is an archive Files can extract */
 };
 
 /*
@@ -1205,6 +1210,23 @@ struct fm_cloud;
  * One lives for the whole run.  The tabs are allocated (each holds its
  * history) and freed with the app.
  */
+/*
+ * The extraction of archives (extract.c): one child process extracts one
+ * archive into the folder made for it, and the other archives wait their
+ * turn.
+ */
+struct fm_extract {
+	char *waiting[FM_EXTRACT_QUEUE];	/* the archives still to extract, oldest first */
+	int waiting_count;
+	struct kl_process *process;		/* the program at work, NULL when none is */
+	char archive[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];		/* the folder made for it */
+	unsigned long lines;			/* the items the program named so far */
+	unsigned long errors;			/* its lines of errors so far */
+	uint64_t drawn_at;			/* when the progress was last drawn */
+	int stopping;				/* the user gave it up */
+};
+
 struct fm_app {
 	/*
 	 * The fonts, the window's size in units, the time of the input being
@@ -1467,6 +1489,9 @@ struct fm_app {
 	int show_tasks;
 	uint64_t task_drawn_at;
 
+	/* The archives being extracted (extract.c). */
+	struct fm_extract extract;
+
 	/* The undo and redo histories. */
 	struct fm_undo undo;
 
@@ -1648,6 +1673,7 @@ enum fm_dialog {
 #define FM_BUTTON_MERGE		20
 #define FM_BUTTON_CLEAR_RECENTS	21
 #define FM_BUTTON_CLOUD_DOWNLOAD 22
+#define FM_BUTTON_EXTRACT_CANCEL 23
 #define FM_BUTTON_TASK_CANCEL	100
 #define FM_BUTTON_OPENER	180
 
@@ -1844,6 +1870,7 @@ void fm_action_clear_recents(struct fm_app *app);
 void fm_action_confirm(struct fm_app *app, int confirmed);
 void fm_action_put_back(struct fm_app *app);
 void fm_action_new_folder(struct fm_app *app);
+void fm_action_extracted(struct fm_app *app, const char *folder);
 void fm_action_rename_begin(struct fm_app *app);
 void fm_action_rename_end(struct fm_app *app, int commit);
 void fm_action_undo(struct fm_app *app, int redo);
@@ -1930,6 +1957,19 @@ int fm_apps_set_default(const char *type, const struct ow_way *opener);
 int fm_apps_clear_default(const char *type);
 int fm_apps_has_default(const char *type);
 void fm_apps_attach(struct kl_app *app, struct kl_window *window);
+struct kl_app *fm_apps_application(void);
+int fm_apps_is_extract(const struct ow_way *opener);
+size_t fm_extract_suffix(const char *name);
+int fm_extract_is_archive(const char *path);
+
+/* Extracting archives (extract.c). */
+int fm_extract_name(const char *path, char *name, size_t size);
+int fm_extract_command(const char *path, const char *folder, const char *argv[8]);
+void fm_extract_add(struct fm_app *app, const char *path);
+int fm_extract_tick(struct fm_app *app);
+void fm_extract_cancel(struct fm_app *app);
+void fm_extract_close(struct fm_app *app);
+int fm_extract_text(const struct fm_app *app, char *text, size_t size);
 int fm_apps_launch(const struct ow_way *opener, const char *path);
 int fm_apps_spawn(char *const arguments[]);
 int fm_apps_parse_url(const char *data, size_t size, char *out, size_t out_size);

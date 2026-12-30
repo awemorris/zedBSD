@@ -22,7 +22,8 @@
  * COMMAND is run by the shell with %f standing for the file's path, quoted
  * for the shell (the path is added at the end when there is no %f).  A
  * command that starts with "@terminal " runs the rest in a new terminal
- * window; "@quicklook" shows the file in Quick Look.  Lines starting with
+ * window; "@quicklook" shows the file in Quick Look, and "@extract" has
+ * Files extract an archive into a folder beside it.  Lines starting with
  * '#' are comments.
  *
  * The lists are read each time they are asked for, so an edit takes effect
@@ -88,11 +89,14 @@ struct ow_builtin {
  * installed: a PDF in PDF Viewer, a PNG, JPEG or
  * GIF picture in Image Viewer (which reads no other kind; the others stay
  * with Quick Look), a video in Video Player, an m4a song in
- * Music, an HTML page in
+ * Music, an archive is extracted by Files (only one by its name), an HTML
+ * page in
  * the Browser, and text in Text Editor.
  * Anything the others do not fit is shown by less in a terminal.
  */
 static const struct ow_builtin ow_builtins[] = {
+	{ "application/zip", "Extract", "@extract", "unzip" },
+	{ "application/x-tar,application/gzip", "Extract", "@extract", "tar" },
 	{ "application/pdf", "PDF Viewer", KEILAND_BINDIR "/pdfviewer %f", "pdfviewer" },
 	{ OW_IMAGE_TYPES, "Image Viewer", KEILAND_BINDIR "/imageview %f", "imageview" },
 	{ "image/" "*", "Quick Look", "@quicklook", NULL },

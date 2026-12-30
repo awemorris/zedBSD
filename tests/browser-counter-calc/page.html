@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: w; src: url(web.ttf) }
+body { font: 20px/24px w; --n: 100 }
+span { counter-increment: c calc(var(--n) * 2) }
+span::before { content: counter(c) }
+</style>
+<div id=d></div>
+<p style="counter-reset: c calc(10 - 9)"><span id=s></span></p>
+<script>
+const say = (...a) => console.log('TT ' + a.join(' '));
+for (const v of ['a calc(1 + 1)', 'a calc(2.5)', 'a calc(-2.5) b', 'a max(3, 4) b min(1, 2)', 'a calc(1px)', 'a calc(1) 2', 'calc(1)', 'a 1.5', 'a calc(1e30)']) {
+	d.style.counterReset = '';
+	d.style.counterReset = v;
+	say(v, CSS.supports('counter-reset', v), getComputedStyle(d).counterReset);
+}
+document.fonts.load('20px w').then(() => say('width', s.offsetWidth));
+</script>

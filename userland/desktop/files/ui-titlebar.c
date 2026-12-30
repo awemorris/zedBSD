@@ -86,6 +86,9 @@ fm_ui_titlebar_state(
 			state->progress = 1000;
 		else if (total != 0U)
 			state->progress = (int)(done * 1000U / total);
+	} else if (app->extract.process != NULL) {
+		/* An extraction tells no total. */
+		state->progress = (int)KL_PROGRESS_UNKNOWN;
 	}
 
 	/* The text control the window last asked the keyboard for. */
