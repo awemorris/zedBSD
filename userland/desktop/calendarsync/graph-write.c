@@ -395,7 +395,7 @@ cg_created(
 		free(found);
 		return;
 	}
-	url = cg_url(base, "%s/me/events/%s", found, outcome);
+	url = cg_url(base, CG_EVENT_ADDRESS, found, outcome);
 	free(found);
 	if (url == NULL)
 		return;
@@ -483,7 +483,7 @@ cg_fetch(
 		cg_end(outcome, OL_REFUSED, "unreadable");
 		return;
 	}
-	url = cg_url(base, "%s/me/events/%s", wanted, outcome);
+	url = cg_url(base, CG_EVENT_ADDRESS, wanted, outcome);
 	if (url == NULL) {
 		ce_item_free(record);
 		return;
@@ -618,7 +618,7 @@ cg_change(
 		cg_end(outcome, OL_DONE, "");
 		return;
 	}
-	url = cg_url(base, "%s/me/events/%s", id, outcome);
+	url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
 	if (url == NULL) {
 		mj_free(body);
 		return;
@@ -762,7 +762,7 @@ cg_answer(
 		mj_free(body);
 		return;
 	}
-	read_url = cg_url(base, "%s/me/events/%s", id, outcome);
+	read_url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
 	if (read_url == NULL) {
 		mj_free(body);
 		free(url);
@@ -1087,7 +1087,7 @@ cg_series(
 		cg_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
-	url = cg_url(base, "%s/me/events/%s", wanted, outcome);
+	url = cg_url(base, CG_EVENT_ADDRESS, wanted, outcome);
 	ce_item_free(record);
 	if (url == NULL)
 		return;

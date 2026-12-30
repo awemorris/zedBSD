@@ -770,13 +770,13 @@ master_fetch(
 			outcome_end(outcome, OL_FAILED, error);
 		return;
 	}
-	length = strlen(build->stream->base) + strlen(encoded) + 32U;
+	length = strlen(build->stream->base) + strlen(encoded) + sizeof(CG_EVENT_ADDRESS);
 	url = malloc(length);
 	if (url == NULL) {
 		outcome_end(outcome, OL_FAILED, ENOMEM);
 		return;
 	}
-	(void)snprintf(url, length, "%s/me/events/%s", build->stream->base, encoded);
+	(void)snprintf(url, length, CG_EVENT_ADDRESS, build->stream->base, encoded);
 
 	/* One request; a master the service no longer has leaves with its turns. */
 	root = NULL;
