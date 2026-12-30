@@ -293,7 +293,9 @@ static int frame_load_picture(struct frame_load *load, struct bind_window *windo
 static int frame_load_media(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
 static int frame_load_inline(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
-static int frame_load_events(struct bind_window *window);
+static int frame_load_tell_state(struct page *page, struct bind_window *window, const char *state);
+static int frame_load_tell_content_loaded(struct page *page, struct bind_window *window);
+static int frame_load_events(struct page *page, struct bind_window *window);
 static int frame_load_end(struct frame_load *load, struct bind_window *window);
 static void frame_shape_update(struct page *page, struct bind_window *window);
 static int frame_shape_same(const struct img_bitmap *first, const struct img_bitmap *second);
@@ -6187,18 +6189,68 @@ frame_load_script_empty(
 	return 1;
 }
 
+/*
+ * Moves a child document's readiness and tells its scripts, as a piece of the
+ * host's work of its own, so that what a listener lets go is freed while it
+ * runs (under a script the piece gets no cover).  The caller keeps the
+ * window's realm in a root.
+ */
+static int
+frame_load_tell_state(
+	struct page *page,
+	struct bind_window *window,
+	const char *state)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The state, and readystatechange when it is a new one. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_window_update_ready_state_covered(cover, window, state);
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the scripts were told. */
+	return 0;
+}
+
+/*
+ * Fires a child document's DOMContentLoaded as frame_load_tell_state tells a
+ * state.  The caller keeps the window's realm in a root.
+ */
+static int
+frame_load_tell_content_loaded(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The dispatch, after which nothing here uses a cell. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_dom_content_loaded_covered(cover, window);
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the listeners ran. */
+	return 0;
+}
+
 /* Dispatches a parsed child document's DOMContentLoaded. */
 static int
 frame_load_events(
+	struct page *page,
 	struct bind_window *window)
 {
 	int error;
 
 	/* Document readiness becomes interactive only after actual supported parsing. */
-	error = bind_window_update_ready_state(window, "interactive");
+	error = frame_load_tell_state(page, window, "interactive");
 	if (error != 0)
 		return error;
-	error = bind_fire_dom_content_loaded(window);
+	error = frame_load_tell_content_loaded(page, window);
 	if (error != 0)
 		return error;
 
@@ -6220,6 +6272,9 @@ frame_load_tell_element(
 {
 	struct bind_window *shown;
 	struct bind_window *written;
+	struct vm_heap *heap;
+	struct vm_cell *roots[2];
+	struct vm_cover cover;
 	unsigned opens;
 	int canceled;
 	int error;
@@ -6230,22 +6285,48 @@ frame_load_tell_element(
 	if (shown != NULL)
 		opens = shown->stream_opens;
 
-	/* The event runs the listeners. */
-	error = bind_fire_event(owner, &element->node, "load", 0, &canceled);
+	/*
+	 * The owner's realm and the shown document's stay while the listeners run,
+	 * which may take either away; a realm freed there could give its address
+	 * to the next one, which would pass for the document shown before.
+	 */
+	heap = owner->realm->heap;
+	roots[0] = &owner->realm->cell;
+	roots[1] = NULL;
+	if (shown != NULL)
+		roots[1] = &shown->realm->cell;
+	error = vm_heap_add_root(heap, &roots[0]);
 	if (error != 0)
 		return error;
+	error = vm_heap_add_root(heap, &roots[1]);
+	if (error != 0) {
+		vm_heap_remove_root(heap, &roots[0]);
+		return error;
+	}
+
+	/* The event runs the listeners. */
+	cover = vm_cover_task_begin(heap);
+	error = bind_fire_event_covered(cover, owner, &element->node, "load", 0, &canceled);
+	vm_cover_task_end(heap, cover);
 
 	/* The document the frame has now, when it is the one asked about. */
-	written = bind_frame_child(&element->node);
-	if (written == NULL || (shown != NULL && written != shown))
-		return 0;
-
-	/* A stream a listener opened ends quietly; one closed before has no load left to bring either. */
-	if (written->stream_opens != opens) {
-		frame_load_stream_quiet(written, opens);
-	} else if (!written->stream_quiet) {
-		written->stream_ended = 0;
+	written = NULL;
+	if (error == 0)
+		written = bind_frame_child(&element->node);
+	if (written != NULL && (shown == NULL || written == shown)) {
+		/* A stream a listener opened ends quietly; one closed before has no load left to bring either. */
+		if (written->stream_opens != opens) {
+			frame_load_stream_quiet(written, opens);
+		} else if (!written->stream_quiet) {
+			written->stream_ended = 0;
+		}
 	}
+
+	/* The two documents were compared; their realms may go. */
+	vm_heap_remove_root(heap, &roots[1]);
+	vm_heap_remove_root(heap, &roots[0]);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the element heard its load. */
 	return 0;
@@ -6321,7 +6402,7 @@ frame_load_end(
 		if (load->step == FRAME_STEP_PARSE) {
 			load->step = FRAME_STEP_END;
 			if (!load->in_place && window->stream_opens == load->opens)
-				error = bind_window_update_ready_state(window, "interactive");
+				error = frame_load_tell_state(load->page, window, "interactive");
 			if (error == 0)
 				error = page_sheets_frame_start(load->page, window->document);
 			if (error == 0)
@@ -6348,9 +6429,9 @@ frame_load_end(
 		/* A written document was complete at its close, and only its event is left. */
 		load->told = 1;
 		if (load->stream)
-			error = bind_fire_dom_content_loaded(window);
+			error = frame_load_tell_content_loaded(load->page, window);
 		else
-			error = frame_load_events(window);
+			error = frame_load_events(load->page, window);
 		if (error != 0)
 			break;
 		load->opens = opens;
@@ -6430,6 +6511,7 @@ frame_load_finish(
 {
 	struct bind_window *parent;
 	struct bind_window *child;
+	struct vm_cover cover;
 	unsigned opens;
 	int current;
 	int present;
@@ -6460,11 +6542,13 @@ frame_load_finish(
 		return 0;
 
 	/* A callback may have removed or superseded the native attempt before Window completion. */
-	error = bind_window_update_ready_state(window, "complete");
+	error = frame_load_tell_state(load->page, window, "complete");
 	if (error != 0)
 		return error;
 	opens = window->stream_opens;
-	error = bind_fire_window_load(window);
+	cover = vm_cover_task_begin(load->page->heap);
+	error = bind_fire_window_load_covered(cover, window);
+	vm_cover_task_end(load->page->heap, cover);
 	if (error != 0)
 		return error;
 	bind_window_set_load_ended(window);
@@ -6506,6 +6590,7 @@ frame_load_pageshow(
 	struct bind_window *window)
 {
 	struct vm_cell *root;
+	struct vm_cover cover;
 	int error;
 
 	/* Its realm stays while the listeners run, which may take the frame away. */
@@ -6516,7 +6601,9 @@ frame_load_pageshow(
 
 	/* The listeners run while the window says it is in its first pageshow. */
 	window->in_pageshow = 1;
-	error = bind_fire_page_transition(window, "pageshow", 0);
+	cover = vm_cover_task_begin(load->page->heap);
+	error = bind_fire_page_transition_covered(cover, window, "pageshow", 0);
+	vm_cover_task_end(load->page->heap, cover);
 	window->in_pageshow = 0;
 	vm_heap_remove_root(load->page->heap, &root);
 	if (error != 0)
@@ -6576,7 +6663,7 @@ frame_load_end_left(
 
 	/* Its loading is over, without a load. */
 	bind_window_set_load_ended(window);
-	error = bind_window_update_ready_state(window, "complete");
+	error = frame_load_tell_state(page, window, "complete");
 	vm_heap_remove_root(page->heap, &root);
 	if (error != 0)
 		return error;
@@ -6690,12 +6777,23 @@ frame_load_finish_held(
 	struct bind_window *window;
 	struct bind_window *left;
 	struct vm_realm *realm;
+	struct vm_cell *root;
 	void *element_runner;
 	size_t index;
 	int progress;
 	int current;
 	int waiting;
 	int error;
+
+	/*
+	 * Keeps the realm of the document in hand while its events run, which may
+	 * take its frame away: they are told with covers, under which a realm
+	 * nothing has is freed at once.
+	 */
+	root = NULL;
+	error = vm_heap_add_root(page->heap, &root);
+	if (error != 0)
+		return error;
 
 	/* A finished document can free the one above it, so the pass repeats while it makes progress. */
 	do {
@@ -6706,6 +6804,9 @@ frame_load_finish_held(
 			if (load == NULL || load->step == FRAME_STEP_NONE)
 				continue;
 
+			/* The document before this one is no longer in hand. */
+			root = NULL;
+
 			/* A document still in its frame waits while a frame of its own is loading. */
 			window = NULL;
 			current = frame_load_current(load);
@@ -6714,6 +6815,8 @@ frame_load_finish_held(
 				if (realm != NULL)
 					window = realm->host;
 				if (window != NULL && !window->detached) {
+					root = &window->realm->cell;
+
 					/* A document written and closed while its load waited ends again. */
 					if (load->step == FRAME_STEP_LOAD && frame_load_rewritten(load, window))
 						load->step = FRAME_STEP_END;
@@ -6736,7 +6839,7 @@ frame_load_finish_held(
 						}
 						error = frame_load_end(load, window);
 						if (error != 0)
-							return error;
+							goto out;
 						if (load->step == FRAME_STEP_PARSE || load->step == FRAME_STEP_END)
 							continue;
 
@@ -6756,7 +6859,7 @@ frame_load_finish_held(
 						    !page_sheets_frame_pending(page, window->document)) {
 							error = page_sheets_frame_fire(page, window);
 							if (error != 0)
-								return error;
+								goto out;
 						}
 						continue;
 					}
@@ -6794,9 +6897,15 @@ frame_load_finish_held(
 			if (left != NULL && error == 0)
 				error = frame_load_end_left(page, left);
 			if (error != 0)
-				return error;
+				goto out;
 		}
 	} while (progress);
+
+out:
+	/* No document is in hand any more. */
+	vm_heap_remove_root(page->heap, &root);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: every document whose frames are done has completed. */
 	return 0;
