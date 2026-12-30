@@ -22,6 +22,7 @@
 
 #include "session.h"
 
+#include "layout.h"
 #include "payload.h"
 #include "pkgcache.h"
 #include "probe.h"
@@ -86,11 +87,6 @@
 #define SESSION_CFG_NEW		"zedbsd.new"
 #define SESSION_NEW_SUFFIX	".new"
 
-/* The names of the partitions an installation makes. */
-#define SESSION_ESP_NAME	"EFI System"
-#define SESSION_ROOT_NAME	"zedBSD installed root"
-#define SESSION_SWAP_NAME	"zedBSD installed swap"
-
 /* The bytes cleared at both ends of a partition before it is formatted. */
 #define SESSION_CLEAR_BYTES	(1024U * 1024U)
 
@@ -146,7 +142,7 @@
 #define SESSION_STEPS		11U
 
 /* The most arguments a program is run with, and the longest output read from one. */
-#define SESSION_ARGUMENTS_MAX	32U
+#define SESSION_ARGUMENTS_MAX	128U
 #define SESSION_CAPTURE_MAX	512U
 
 /* The longest path the session makes of a device or a file. */
@@ -173,6 +169,7 @@ struct session_installation {
 	unsigned swap_slot;
 	int has_swap_partition;
 	int new_esp;
+	struct layout_free free_layout;
 	char disk_uuid[PLAN_GUID_TEXT + 1U];
 	unsigned order[INDEX_UNITS_MAX];
 	unsigned order_count;
@@ -213,7 +210,7 @@ static int session_partition_ready(const struct plan_tuple *tuple, struct kern_b
 static int session_kernel_matches(const struct probe_scan *scan, const struct probe_device *disk, const struct dp_table *table);
 static int session_clear_ends(const struct kern_block_info *info);
 static int session_format(const struct plan_tuple *tuple, const char *program, const char *kind);
-static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int *reload_failed);
+static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int strict, int *reload_failed);
 static int session_edit_delete(struct admin_session *session, const struct plan_request *request, struct session_disk *found);
 static int session_edit_create(struct admin_session *session, const struct plan_request *request, struct session_disk *found);
 static int session_memory_bytes(uint64_t *bytes);
@@ -225,9 +222,11 @@ static int session_esp_look(struct session_installation *installation, const str
 static int session_install_check(struct session_installation *installation);
 static int session_install_whole_layout(struct session_installation *installation);
 static int session_install_chosen_layout(struct session_installation *installation, const struct session_disk *found);
+static int session_install_free_layout(struct session_installation *installation, struct session_disk *found);
 static int session_install_size(struct session_installation *installation);
 static int session_install_claim(struct session_installation *installation);
 static int session_install_table(struct session_installation *installation);
+static int session_install_free_table(struct session_installation *installation);
 static int session_install_format(struct session_installation *installation);
 static int session_install_mount(struct session_installation *installation);
 static int session_install_unpack(struct session_installation *installation);
@@ -1347,13 +1346,17 @@ session_format(
  * the phrase made from the disk as the kernel describes it now (ERASE for
  * init, WRITE for a batch).  Returns 0 with reload_failed set when the
  * table was written but the kernel could not use it (exit 3), EIO when
- * diskpart failed, or another errno value.
+ * diskpart failed, or another errno value.  With strict, the disk's table
+ * has to be the one the request quotes at every try (ESTALE otherwise,
+ * without running diskpart again); without it a table the request no longer
+ * quotes is accepted, as after an edit.
  */
 static int
 session_diskpart(
 	const struct plan_disk *disk,
 	char *const operation[],
 	unsigned count,
+	int strict,
 	int *reload_failed)
 {
 	struct session_disk found;
@@ -1399,7 +1402,7 @@ session_diskpart(
 		if (error != 0)
 			return error;
 		error = session_disk_load(disk, &found);
-		if (error == ESTALE) {
+		if (error == ESTALE && !strict) {
 			/* A disk whose table the request does not quote again: it is the one by its name and size. */
 			error = 0;
 		}
@@ -1439,7 +1442,7 @@ session_diskpart(
 
 		/* A failure that wrote nothing, tried again a second later. */
 		error = session_disk_load(disk, &found);
-		if (error != 0 && error != ESTALE) {
+		if (error != 0 && (error != ESTALE || strict)) {
 			session_disk_free(&found);
 			return error;
 		}
@@ -1487,7 +1490,7 @@ session_edit_delete(
 	operation[0] = "batch";
 	operation[1] = "delete";
 	operation[2] = slot;
-	error = session_diskpart(&request->disk, operation, 3, &reload_failed);
+	error = session_diskpart(&request->disk, operation, 3, 0, &reload_failed);
 	if (error != 0) {
 		session_fail(session, "edit", error, "the table was not changed");
 		return error;
@@ -1633,7 +1636,7 @@ session_edit_create(
 	operation[count++] = KERN_GPT_TYPE_ZEDBSD_UNASSIGNED;
 	operation[count++] = part.partuuid;
 	operation[count++] = "";
-	error = session_diskpart(&request->disk, operation, count, &reload_failed);
+	error = session_diskpart(&request->disk, operation, count, 0, &reload_failed);
 	if (error != 0) {
 		session_fail(session, "edit", error, "the table was not changed");
 		return error;
@@ -1666,7 +1669,7 @@ session_edit_create(
 		/* Deletes the partition itself, after the ESP's entry. */
 		operation[count++] = "delete";
 		operation[count++] = part_slot;
-		undone = session_diskpart(&request->disk, operation, count, &reload_failed);
+		undone = session_diskpart(&request->disk, operation, count, 0, &reload_failed);
 		if (undone != 0 || reload_failed)
 			session_say(session, "STATE created-not-deleted\n");
 		session_fail(session, "edit", error, "the new partitions could not be prepared");
@@ -2114,11 +2117,13 @@ session_install_check(
 		return error;
 	}
 
-	/* The partitions: laid out anew, or the chosen ones found in the table. */
+	/* The partitions: laid out anew, the chosen ones found in the table, or new ones in the free range. */
 	if (request->install.layout == PLAN_WHOLE)
 		error = session_install_whole_layout(installation);
-	else
+	else if (request->install.layout == PLAN_CHOSEN)
 		error = session_install_chosen_layout(installation, &found);
+	else
+		error = session_install_free_layout(installation, &found);
 	session_disk_free(&found);
 	if (error != 0)
 		return error;
@@ -2266,6 +2271,53 @@ session_install_chosen_layout(
 }
 
 /*
+ * Plans the three partitions of a free range on the table the final page
+ * showed, each with a new PARTUUID: what stays, what is deleted and where
+ * the new ones go are checked before anything is written (layout.c).  The
+ * table in memory is changed by the rehearsal and is dropped afterwards.
+ */
+static int
+session_install_free_layout(
+	struct session_installation *installation,
+	struct session_disk *found)
+{
+	struct layout_free *layout;
+	int error;
+
+	/* A disk without a table that can be read has no free range to use. */
+	if (!found->loaded)
+		return EOPNOTSUPP;
+
+	/* The new GUIDs of the three partitions. */
+	layout = &installation->free_layout;
+	error = session_random_guid(layout->esp.partuuid);
+	if (error == 0)
+		error = session_random_guid(layout->swap.partuuid);
+	if (error == 0)
+		error = session_random_guid(layout->root.partuuid);
+	if (error != 0)
+		return error;
+
+	/* The partitions and the slots, rehearsed on the table. */
+	error = layout_free_make(&found->table, &installation->request->disk, &installation->request->install, layout);
+	if (error != 0)
+		return error;
+
+	/* What the steps after this one format and mount. */
+	installation->esp = layout->esp;
+	installation->swap = layout->swap;
+	installation->root = layout->root;
+	installation->esp_slot = layout->esp_slot;
+	installation->swap_slot = layout->swap_slot;
+	installation->root_slot = layout->root_slot;
+	installation->new_esp = 1;
+	installation->has_swap_partition = 1;
+
+	/* Succeeded: the layout is planned. */
+	return 0;
+}
+
+/*
  * Checks the root's size: what is installed and a tenth more,
  * the swap file, 1 GiB, and the allowance of the default packages; the inodes for the entries and a fifth more.
  */
@@ -2353,9 +2405,10 @@ session_install_claim(
 }
 
 /*
- * Step 3: the table: a new GPT for the whole disk, or the
+ * Step 3: the table, in one write: a new GPT for the whole disk, or the
  * chosen root and swap partition marked with their types, names and new
- * PARTUUIDs and no attributes, in one write.
+ * PARTUUIDs and no attributes, or, for a free range, the ESP, the swap
+ * partition and the root added and the partitions the request names deleted.
  */
 static int
 session_install_table(
@@ -2374,6 +2427,16 @@ session_install_table(
 	int reload_failed;
 	int canceled;
 	int error;
+
+	/* A free range writes its own batch and checks the table afterwards. */
+	if (installation->request->install.layout == PLAN_FREE) {
+		error = session_install_free_table(installation);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the planned table is written. */
+		return 0;
+	}
 
 	/* The partitions the table step writes, in their slots' order. */
 	parts = 0;
@@ -2428,7 +2491,7 @@ session_install_table(
 	}
 
 	/* The write. */
-	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed);
+	error = session_diskpart(&installation->request->disk, operation, words, 0, &reload_failed);
 	if (error != 0)
 		return error;
 	if (reload_failed) {
@@ -2445,6 +2508,117 @@ session_install_table(
 		return ECANCELED;
 
 	/* Succeeded: the kernel uses the new table. */
+	return 0;
+}
+
+/*
+ * Writes the table of a free range in one batch -- each partition to delete
+ * deleted only as the request names it, then the ESP, the swap partition and
+ * the root added -- on the table the request quotes and no other; then the
+ * table is read again and has to be the planned one before anything is
+ * formatted.
+ */
+static int
+session_install_free_table(
+	struct session_installation *installation)
+{
+	struct install_plan *plan;
+	struct layout_free *layout;
+	struct session_disk found;
+	const struct plan_tuple *part[LAYOUT_NEW];
+	const char *type[LAYOUT_NEW];
+	const char *name[LAYOUT_NEW];
+	unsigned slot[LAYOUT_NEW];
+	char delete_text[PLAN_DELETES_MAX][3][24];
+	char add_text[LAYOUT_NEW][3][24];
+	char *operation[SESSION_ARGUMENTS_MAX];
+	unsigned words;
+	unsigned i;
+	int reload_failed;
+	int planned;
+	int canceled;
+	int error;
+
+	/* What the check step planned. */
+	plan = &installation->request->install;
+	layout = &installation->free_layout;
+
+	/* The batch, the deletes first. */
+	words = 0;
+	operation[words++] = "batch";
+	for (i = 0; i < plan->delete_count; i++) {
+		snprintf(delete_text[i][0], sizeof(delete_text[i][0]), "%u", layout->delete_slot[i]);
+		snprintf(delete_text[i][1], sizeof(delete_text[i][1]), "%llu", (unsigned long long)plan->deleted[i].start);
+		snprintf(delete_text[i][2], sizeof(delete_text[i][2]), "%llu", (unsigned long long)plan->deleted[i].sectors);
+		operation[words++] = "delete-exact";
+		operation[words++] = delete_text[i][0];
+		operation[words++] = delete_text[i][1];
+		operation[words++] = delete_text[i][2];
+		operation[words++] = plan->deleted[i].partuuid;
+	}
+
+	/* The three partitions to add. */
+	part[0] = &layout->esp;
+	type[0] = KERN_GPT_TYPE_EFI_SYSTEM;
+	name[0] = SESSION_ESP_NAME;
+	slot[0] = layout->esp_slot;
+	part[1] = &layout->swap;
+	type[1] = KERN_GPT_TYPE_ZEDBSD_SWAP;
+	name[1] = SESSION_SWAP_NAME;
+	slot[1] = layout->swap_slot;
+	part[2] = &layout->root;
+	type[2] = KERN_GPT_TYPE_ZEDBSD_UFS;
+	name[2] = SESSION_ROOT_NAME;
+	slot[2] = layout->root_slot;
+
+	/* Each as an add. */
+	for (i = 0; i < LAYOUT_NEW; i++) {
+		snprintf(add_text[i][0], sizeof(add_text[i][0]), "%u", slot[i]);
+		snprintf(add_text[i][1], sizeof(add_text[i][1]), "%llu", (unsigned long long)part[i]->start);
+		snprintf(add_text[i][2], sizeof(add_text[i][2]), "%llu", (unsigned long long)part[i]->sectors);
+		operation[words++] = "add";
+		operation[words++] = add_text[i][0];
+		operation[words++] = add_text[i][1];
+		operation[words++] = add_text[i][2];
+		operation[words++] = (char *)type[i];
+		operation[words++] = (char *)part[i]->partuuid;
+		operation[words++] = (char *)name[i];
+	}
+
+	/* The write, only on the table the request quotes. */
+	error = session_diskpart(&installation->request->disk, operation, words, 1, &reload_failed);
+	if (error != 0)
+		return error;
+
+	/* Reports a table the kernel could not use until a restart. */
+	if (reload_failed) {
+		session_say(installation->session, "STATE table written, reload-failed\n");
+		return EBUSY;
+	}
+
+	/* The table read again, whose digest the write changed. */
+	error = session_disk_load(&installation->request->disk, &found);
+	planned = EIO;
+	if (found.loaded)
+		planned = layout_free_check(&found.table, layout);
+	session_disk_free(&found);
+
+	/* Refuses to format anything on a table other than the planned one. */
+	if (planned != 0) {
+		syslog(LOG_NOTICE, "the written table is not the planned one (reading %d, check %d)", error, planned);
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "the partition table is not the planned one");
+		return EIO;
+	}
+
+	/* Tells the installer the table is written. */
+	session_say(installation->session, "STATE table written\n");
+
+	/* Cancelled: taken at the end of the step. */
+	canceled = session_look_for_cancel(installation->session);
+	if (canceled)
+		return ECANCELED;
+
+	/* Succeeded: the kernel uses the planned table. */
 	return 0;
 }
 
