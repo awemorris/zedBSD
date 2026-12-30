@@ -23,15 +23,19 @@ CC=${CC:-cc}
 FLAGS="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -O1"
 SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
 DIR=$ROOT/userland/desktop/remotefiles
-SOURCES="$ROOT/tests/remote-parts-host-test.c $DIR/call.c $DIR/names.c $DIR/target.c"
+SOURCES="$ROOT/tests/remote-parts-host-test.c $DIR/call.c $DIR/names.c $DIR/target.c $DIR/node.c"
 
 # shellcheck disable=SC2086
 "$CC" $FLAGS $SANITIZE -I"$ROOT" $SOURCES -o "$OUT/remote-parts-host-test"
 
 # shellcheck disable=SC2086
+"$CC" -std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O2 -I"$ROOT" $SOURCES -o "$OUT/remote-parts-time-test"
+
+# shellcheck disable=SC2086
 
 failed=0
 timeout 300 "$OUT/remote-parts-host-test" || failed=$((failed + 1))
+timeout 120 "$OUT/remote-parts-time-test" time || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
 	echo "remote-parts: FAIL ($failed)"
