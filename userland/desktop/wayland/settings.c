@@ -687,6 +687,14 @@ settings_apply(
 		return;
 	}
 
+	/* The touch pads' scrolling's speed. */
+	differs = strcmp(name, "touchpad.scroll-speed");
+	if (differs == 0) {
+		settings_apply_number(server, name, &server->touchpad_scroll_speed);
+		kwl_input_touchpads_changed(server);
+		return;
+	}
+
 	/* The touch pads' scrolling's direction. */
 	differs = strcmp(name, "touchpad.natural");
 	if (differs == 0) {
