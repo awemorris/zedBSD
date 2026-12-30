@@ -409,7 +409,7 @@ heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; e
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra $heap_flags \
     -I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
     tests/browser-media-document-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
-    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
+    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
     -Wl,-rpath-link,"$build/lib" -lm -ldl -lpthread -o "$work/test" 2>"$work/link.log" ||
 	{ echo "$name: FAIL (build, see $work/link.log)"; exit 1; }
 timeout 300 "$work/test" "$port" "$work" > "$work/c.out" 2>&1
