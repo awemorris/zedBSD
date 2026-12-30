@@ -1648,12 +1648,33 @@ layout_paint_map(
 	return 1;
 }
 
-/* Tells whether a map only scales along the axes, by factors that are not negative. */
+/*
+ * Tells whether a box's map is painted by scaling its items one by one: it
+ * scales along the axes, by factors that are not negative.  The glyphs of a
+ * text have one size for both axes, so a box with something inside takes that
+ * way only with about the same factor on both; the others are painted as a
+ * turned box is, as a picture that is mapped.
+ */
 int
 layout_paint_map_plain(
+	const struct layout_box *box,
 	const struct layout_paint_map *map)
 {
-	return fabsf(map->b) < 1e-5f && fabsf(map->c) < 1e-5f && map->a >= 0.0f && map->d >= 0.0f;
+	float larger;
+
+	/* A turn, a skew or a mirror. */
+	if (fabsf(map->b) >= 1e-5f || fabsf(map->c) >= 1e-5f)
+		return 0;
+	if (map->a < 0.0f || map->d < 0.0f)
+		return 0;
+
+	/* Two factors, over something that may be text. */
+	larger = fmaxf(map->a, map->d);
+	if (box->first_child != NULL && fabsf(map->a - map->d) > 0.01f * larger)
+		return 0;
+
+	/* Succeeded: a plain scale. */
+	return 1;
 }
 
 /*
@@ -1671,7 +1692,7 @@ layout_paint_scale(
 {
 	struct layout_paint_map map;
 
-	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(&map))
+	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(box, &map))
 		return 0;
 	*scale_x = map.a;
 	*scale_y = map.d;

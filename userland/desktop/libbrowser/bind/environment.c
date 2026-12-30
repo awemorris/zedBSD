@@ -1849,6 +1849,13 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/* A shown popover whose popover attribute now says another kind, or is gone, is hidden. */
+	if (ns == DOM_NS_NONE && element->popover_open != 0 && vm_string_equal_ascii(name, "popover")) {
+		status = bind_popover_changed(element);
+		if (status != 0)
+			return status;
+	}
+
 	/* Succeeded: all matching ordinary attribute registrations own their records. */
 	return 0;
 }

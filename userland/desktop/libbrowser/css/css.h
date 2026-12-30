@@ -40,7 +40,7 @@
 struct svg_filter_program;
 
 /* The most filter functions a style keeps (the ones after are dropped). */
-#define CSS_FILTERS 8
+#define CSS_FILTERS 16
 
 /* The kinds of filter function. */
 enum css_filter_kind {

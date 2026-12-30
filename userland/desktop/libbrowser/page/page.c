@@ -877,7 +877,8 @@ page_trace(
 				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
 		}
 	}
-	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->scroll_motions[index].scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
