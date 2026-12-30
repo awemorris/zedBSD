@@ -1313,6 +1313,9 @@ feed_calendar(
 	feed_copy(calendar->heading, sizeof(calendar->heading), card->address);
 	calendar->shown = source->info.selected;
 	calendar->can_write = source->info.can_write;
+	calendar->events = (unsigned)source->count;
+	feed_copy(calendar->from, sizeof(calendar->from), source->info.from);
+	feed_copy(calendar->to, sizeof(calendar->to), source->info.to);
 
 	/* Microsoft keeps reminders only before the start. */
 	calendar->alarm_before = card->service == KL_ONLINE_SERVICE_MICROSOFT_WORK || card->service == KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;

@@ -975,6 +975,26 @@ cal_store_copy_source(
 }
 
 /*
+ * Reports whether another calendar of one's own may be made: a folder past
+ * the calendars' numbers would not be shown.
+ */
+int
+cal_store_room(void)
+{
+	size_t others;
+	int error;
+
+	if (store_root[0] == '\0')
+		return 0;
+	others = 0;
+	error = store_name_taken("", NULL, &others);
+	if (error != 0 && error != EEXIST)
+		return 0;
+
+	return others < STORE_OTHERS_MAX;
+}
+
+/*
  * Removes the folder of one of this computer's calendars when nothing is in
  * it; one that holds anything stays, and is read again.  Returns 0, EPERM for
  * the four, ENOENT, ENOTEMPTY or an errno value.
