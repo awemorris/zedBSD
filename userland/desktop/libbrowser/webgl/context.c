@@ -25,6 +25,8 @@ static int context_egl_make(struct webgl_context *context);
 static int context_check_sharing(const struct webgl_context *context);
 static int context_extension_listed(const char *extensions, const char *name);
 static void context_attributes_give(struct webgl_context *context, const struct webgl_attributes *wanted);
+static void context_limits_ask(struct webgl_context *context);
+static GLint context_limit_most(GLint limit, GLint most);
 
 /*
  * Makes a context of WebGL 1 or 2.
@@ -82,6 +84,7 @@ webgl_context_create(
 
 	/* What it is given of what was asked, and a drawing buffer for it. */
 	context_attributes_give(made, wanted);
+	context_limits_ask(made);
 	error = webgl_drawbuffer_make(made, width, height, &made->drawbuffer);
 	if (error != 0) {
 		webgl_context_destroy(made);
@@ -130,6 +133,9 @@ webgl_context_destroy(
 		webgl_present_release(context);
 		webgl_drawbuffer_release(&context->drawbuffer);
 	}
+
+	/* The page's objects live on without the context. */
+	webgl_object_forget(context);
 
 	/* The OpenGL ES context, which frees what is left of it. */
 	if (context->egl != EGL_NO_CONTEXT) {
@@ -192,9 +198,10 @@ webgl_context_resize(
 		return error;
 
 	/* The new buffer before the old one goes. */
+	webgl_state_layer_begin(context);
 	error = webgl_drawbuffer_make(context, width, height, &made);
 	if (error != 0) {
-		webgl_state_restore(context);
+		webgl_state_layer_end(context);
 		return error;
 	}
 
@@ -204,7 +211,7 @@ webgl_context_resize(
 	context->drawbuffer = made;
 	context->drawn = 0;
 	context->clear_due = 0;
-	webgl_state_restore(context);
+	webgl_state_layer_end(context);
 
 	/* Succeeded: the new size. */
 	return 0;
@@ -230,11 +237,15 @@ webgl_context_begin(
 	if (error != 0)
 		return error;
 
+	/* The names of the objects that went since the last use. */
+	webgl_object_collect(context);
+
 	/* The clear a present left to do. */
 	if (context->clear_due) {
+		webgl_state_layer_begin(context);
 		webgl_drawbuffer_clear(context, &context->drawbuffer);
 		context->clear_due = 0;
-		webgl_state_restore(context);
+		webgl_state_layer_end(context);
 	}
 
 	/* Succeeded: ready to draw. */
@@ -402,4 +413,55 @@ context_attributes_give(
 		context->attributes.premultiplied_alpha = 1;
 	if (wanted->preserve_drawing_buffer != 0)
 		context->attributes.preserve_drawing_buffer = 1;
+}
+
+/* Asks OpenGL ES for the limits once, holding the units and the attributes to what a page is told of. */
+static void
+context_limits_ask(
+	struct webgl_context *context)
+{
+	struct webgl_limits *limits;
+
+	limits = &context->limits;
+	memset(limits, 0, sizeof(*limits));
+
+	/* The sizes. */
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limits->texture_size);
+	glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &limits->cube_map_size);
+	glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &limits->renderbuffer_size);
+	glGetIntegerv(GL_MAX_VIEWPORT_DIMS, limits->viewport);
+
+	/* What a program may use. */
+	glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &limits->vertex_attributes);
+	glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &limits->vertex_uniform_vectors);
+	glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &limits->fragment_uniform_vectors);
+	glGetIntegerv(GL_MAX_VARYING_VECTORS, &limits->varying_vectors);
+	glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &limits->texture_units);
+	glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &limits->combined_units);
+	glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &limits->vertex_units);
+
+	/* The rasterizer. */
+	glGetIntegerv(GL_SUBPIXEL_BITS, &limits->subpixel_bits);
+	glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, limits->line_width_range);
+	glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, limits->point_size_range);
+
+	/* The bindings have a fixed number of places. */
+	limits->vertex_attributes = context_limit_most(limits->vertex_attributes, WEBGL_UNITS);
+	limits->texture_units = context_limit_most(limits->texture_units, WEBGL_UNITS);
+	limits->combined_units = context_limit_most(limits->combined_units, WEBGL_UNITS);
+	limits->vertex_units = context_limit_most(limits->vertex_units, WEBGL_UNITS);
+}
+
+/* A limit of at most a number. */
+static GLint
+context_limit_most(
+	GLint limit,
+	GLint most)
+{
+	/* Held to it. */
+	if (limit > most)
+		return most;
+
+	/* Succeeded: it is within. */
+	return limit;
 }
