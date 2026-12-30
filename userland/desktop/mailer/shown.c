@@ -8,8 +8,8 @@
 /*
  * Turns what Mail reads of one account the resident keeps (account-read.h)
  * into the form the window shows: the account's name, its folders in the
- * order of the sidebar and the messages of one folder with the words of
- * their rows.
+ * order of the sidebar (the Outbox first while anything is to be sent) and
+ * the messages of one folder with the words of their rows.
  *
  * Nothing here touches the window or the store, so it may run on any
  * thread; what it makes holds no part of the view it was made from.
@@ -44,6 +44,10 @@ static int shown_drafts_folder(const struct mr_view *view);
 static int shown_draft(const struct mb_draft *draft, time_t now, struct ml_message *message);
 static int shown_preview(const char *body, char **preview);
 static int shown_message(const struct mr_line *line, time_t now, struct ml_message *message);
+static int shown_outbox(const struct mr_view *view, time_t now, struct ml_shown *shown);
+static int shown_send(const struct mr_send *send, time_t now, struct ml_message *message);
+static const char *shown_send_status(const struct mr_send *send);
+static int shown_sends_copy(const struct mr_view *view, struct ml_shown *shown);
 static int shown_people(const struct mb_person *people, size_t count, int64_t more, char **text);
 static int shown_copy(const char *text, char **copy);
 
@@ -90,6 +94,8 @@ ml_shown_make(
 	if (error == 0)
 		error = shown_copy(view->card.address, &made->address);
 	if (error == 0)
+		error = shown_sends_copy(view, made);
+	if (error == 0)
 		error = shown_places(view, made);
 	if (error == 0)
 		error = shown_messages(view, now, made);
@@ -124,7 +130,15 @@ ml_shown_free(
 	for (index = 0; index < shown->message_count; index++)
 		ml_message_free(&shown->messages[index]);
 
+	/* The messages still to be sent. */
+	for (index = 0; index < shown->send_count; index++) {
+		free(shown->sends[index].detail);
+		free(shown->sends[index].to);
+		free(shown->sends[index].subject);
+	}
+
 	/* The arrays and the account's words. */
+	free(shown->sends);
 	free(shown->places);
 	free(shown->messages);
 	free(shown->name);
@@ -180,8 +194,8 @@ shown_name(
 }
 
 /*
- * Lists the folders: those that play a part first, in the order of enum
- * mb_role (an account with drafts on this computer but no folder of them has
+ * Lists the folders: the Outbox while anything is to be sent, then those that
+ * play a part, in the order of enum mb_role (an account with drafts on this computer but no folder of them has
  * "Drafts" after them), then the others as a tree, each after the one it is
  * in; a folder the tree does not reach (too deep, or in a ring) comes at the
  * end, at the top.
@@ -203,17 +217,29 @@ shown_places(
 
 	/* Room for every folder, and for the drafts' one. */
 	count = view->folder_count;
-	if (count == 0U && view->draft_count == 0U)
+	if (count == 0U && view->draft_count == 0U && view->send_count == 0U)
 		return 0;
-	shown->places = calloc(count + 1U, sizeof(shown->places[0]));
+	shown->places = calloc(count + 2U, sizeof(shown->places[0]));
 	if (shown->places == NULL)
 		return ENOMEM;
 	placed = calloc(count + 1U, 1U);
 	if (placed == NULL)
 		return ENOMEM;
 
-	/* The folders that play a part, by their part. */
+	/* The Outbox, with how many are to be sent. */
 	error = 0;
+	if (view->send_count != 0U) {
+		place = &shown->places[shown->place_count];
+		error = shown_copy("Outbox", &place->name);
+		if (error == 0) {
+			(void)snprintf(place->stream, sizeof(place->stream), "%s", MR_OUTBOX);
+			place->role = ML_ROLE_OUTBOX;
+			place->unread = (long)view->send_count;
+			shown->place_count++;
+		}
+	}
+
+	/* The folders that play a part, by their part. */
 	for (role = MB_ROLE_INBOX; role <= MB_ROLE_JUNK; role++) {
 		for (index = 0; index < count && error == 0; index++) {
 			folder = &view->folders[index];
@@ -382,7 +408,15 @@ shown_messages(
 	size_t count;
 	size_t index;
 	int in_drafts;
+	int differs;
 	int error;
+
+	/* The Outbox shows the messages still to be sent. */
+	differs = strcmp(view->stream, MR_OUTBOX);
+	if (differs == 0) {
+		error = shown_outbox(view, now, shown);
+		return error;
+	}
 
 	/* The drafts on this computer stand in the folder of drafts. */
 	drafts = 0U;
@@ -633,6 +667,163 @@ shown_message(
 		return error;
 
 	/* Succeeded: the message is whole. */
+	return 0;
+}
+
+/* Makes the rows of the Outbox. */
+static int
+shown_outbox(
+	const struct mr_view *view,
+	time_t now,
+	struct ml_shown *shown)
+{
+	size_t index;
+	int error;
+
+	/* Room for every message. */
+	if (view->send_count == 0U)
+		return 0;
+	shown->messages = calloc(view->send_count, sizeof(shown->messages[0]));
+	if (shown->messages == NULL)
+		return ENOMEM;
+
+	/* Each one; a half made one is counted so that it is freed with the rest. */
+	for (index = 0; index < view->send_count; index++) {
+		shown->message_count = index + 1U;
+		error = shown_send(&view->sends[index], now, &shown->messages[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every row. */
+	return 0;
+}
+
+/* Makes the words of a message to send: to whom it goes, its subject and how it stands. */
+static int
+shown_send(
+	const struct mr_send *send,
+	time_t now,
+	struct ml_message *message)
+{
+	char key[MB_KEY_ROOM];
+	char sender[ML_TEXT_MAX];
+	const char *subject;
+	const char *status;
+	char date_short[32];
+	char date_long[96];
+	int error;
+
+	/* To whom it goes, and its subject. */
+	(void)snprintf(sender, sizeof(sender), "(No recipient)");
+	if (send->to[0] != '\0')
+		(void)snprintf(sender, sizeof(sender), "To: %s", send->to);
+	subject = "(No subject)";
+	if (send->subject[0] != '\0')
+		subject = send->subject;
+	(void)snprintf(key, sizeof(key), "s/%s", send->uuid);
+	status = shown_send_status(send);
+
+	/* It is of no account by hand and of none of their folders. */
+	message->account = -1;
+	message->folder = ML_FOLDERS;
+	message->date = (time_t)send->added;
+	message->color = ml_message_color(send->to);
+	message->marks = MR_SENDING;
+	if (send->state == MR_SEND_BLOCKED)
+		message->marks |= MR_REFUSED;
+	message->body_state = MB_BODY_NOT_ASKED;
+	ml_message_dates(message->date, now, date_short, sizeof(date_short), date_long, sizeof(date_long));
+
+	/* Each of its words; its text comes with its body. */
+	error = shown_copy(key, &message->key);
+	if (error == 0)
+		error = shown_copy(sender, &message->from_name);
+	if (error == 0)
+		error = shown_copy("", &message->from_address);
+	if (error == 0)
+		error = shown_copy(send->to, &message->to);
+	if (error == 0)
+		error = shown_copy("", &message->cc);
+	if (error == 0)
+		error = shown_copy(subject, &message->subject);
+	if (error == 0)
+		error = shown_copy(date_short, &message->date_short);
+	if (error == 0)
+		error = shown_copy(date_long, &message->date_long);
+	if (error == 0)
+		error = shown_copy(status, &message->preview);
+	if (error == 0)
+		error = shown_copy("", &message->body);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the row is whole. */
+	return 0;
+}
+
+/* Says in a row's words why a message is not sent, or what happens with it. */
+static const char *
+shown_send_status(
+	const struct mr_send *send)
+{
+	const char *reason;
+	const char *next;
+
+	/* One that waits for the user says why. */
+	ml_send_reason(send, &reason, &next);
+	if (send->state == MR_SEND_BLOCKED)
+		return reason;
+
+	/* One being looked for, one that could not be sent yet, one being sent. */
+	if (send->state == MR_SEND_CHECKS)
+		return "Checking whether it was sent...";
+	if (send->word[0] != '\0')
+		return reason;
+	if (send->state == MR_SEND_AT_WORK)
+		return "Sending...";
+
+	/* One that waits its turn. */
+	return "Waiting to be sent";
+}
+
+/* Copies the messages to send, which the window acts on. */
+static int
+shown_sends_copy(
+	const struct mr_view *view,
+	struct ml_shown *shown)
+{
+	const struct mr_send *from;
+	struct mr_send *to;
+	size_t index;
+	int error;
+
+	/* Room for every one. */
+	if (view->send_count == 0U)
+		return 0;
+	shown->sends = calloc(view->send_count, sizeof(shown->sends[0]));
+	if (shown->sends == NULL)
+		return ENOMEM;
+
+	/* Each one, its words copied; a half made one is counted so that it is freed with the rest. */
+	for (index = 0; index < view->send_count; index++) {
+		from = &view->sends[index];
+		to = &shown->sends[index];
+		*to = *from;
+		to->detail = NULL;
+		to->to = NULL;
+		to->subject = NULL;
+		shown->send_count = index + 1U;
+		error = shown_copy(from->to, &to->to);
+		if (error == 0)
+			error = shown_copy(from->subject, &to->subject);
+		if (error == 0 && from->detail != NULL)
+			error = shown_copy(from->detail, &to->detail);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every one. */
 	return 0;
 }
 

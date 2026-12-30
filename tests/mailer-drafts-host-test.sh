@@ -56,7 +56,7 @@ TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 
 # include/libc is searched last: only <sha2.h> is found there.
 compile ml "$STRICT $TIMES" "$U/mailer/feed.c"
-compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/store.c" \
+compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/outbox.c" "$U/mailer/store.c" \
 	"$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c" \
 	"$U/mailsync/mailbox.c" "$U/mailsync/waiting.c" "$U/mailsync/local.c" "$U/mailsync/stage.c" \
 	"$U/mailer/writing.c"

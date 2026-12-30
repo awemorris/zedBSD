@@ -39,6 +39,7 @@
 #include <stdint.h>
 
 struct mr_body;
+struct mr_send;
 struct mr_view;
 
 /* The longest path of a file, with its NUL. */
@@ -120,8 +121,13 @@ struct ml_shown {
 	struct ml_message *messages;
 	size_t message_count;
 	size_t refused;		/* changes the service refused */
-	size_t unsent;		/* messages the service refused to send */
+	size_t unsent;		/* messages that are not sent unless the user says so */
+	struct mr_send *sends;	/* to be sent, in the Outbox's order */
+	size_t send_count;
 };
+
+/* The part a place plays when it is the Outbox, after those of enum mb_role. */
+#define ML_ROLE_OUTBOX		7U
 
 /* The code of the event the thread posts when results wait (kl_app_post). */
 #define ML_POST_RESULTS		1U
@@ -399,6 +405,7 @@ void ml_message_free(struct ml_message *message);		/* its strings */
 /* What the window shows of the resident's accounts (shown.c, store.c). */
 int ml_shown_make(const struct mr_view *view, time_t now, struct ml_shown **shown);	/* on any thread; nothing of view is kept */
 void ml_shown_free(struct ml_shown *shown);
+void ml_send_reason(const struct mr_send *send, const char **reason, const char **next);	/* why it was not sent, and what can be done */
 size_t ml_online_count(void);
 const struct ml_shown *ml_online(size_t index);
 int ml_online_put(struct ml_shown *shown);				/* takes it; in place of the one of the same id, else at the end */
