@@ -466,6 +466,7 @@ heads_sync_parked(
 		    compose->resolution_display == head->display)
 			continue;
 
+		/* One still shown beside the desktop stays. */
 		if (listed >= 0 &&
 		    !head->lost &&
 		    !off &&
