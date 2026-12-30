@@ -285,6 +285,10 @@ struct fm_entry {
 	int child_count;
 	int selected;
 	int cut;
+
+	/* Whether the figures were asked for (fm_dir_status), and the item's place in the reading they come from. */
+	int known;
+	size_t place;
 };
 
 /*
@@ -475,6 +479,9 @@ struct fm_tab {
 	int listed;
 	int open_listed;
 	uint64_t reading_since;
+
+	/* Whether the names are shown while the reading still asks for the figures. */
+	int named;
 };
 
 /*
@@ -1972,6 +1979,15 @@ int fm_dir_status(struct fm_entry *entry);
 
 /* Starts reading a folder away from the window's thread (read.c); NULL when memory runs out. */
 struct fm_work *fm_read_start(struct fm_work_pool *pool, const char *path, int hidden);
+
+/* Moves the names of a reading still under way into an empty listing, once; reports 1 when there were some to take. */
+int fm_read_names(struct fm_work *work, struct fm_listing *listing);
+
+/* Puts the figures that came since into a listing made by fm_read_names; returns how many items changed. */
+size_t fm_read_figures(struct fm_work *work, struct fm_listing *listing);
+
+/* Tells whether an errno value means that a server did not answer. */
+int fm_dir_unanswered(int error);
 
 /* Moves what a finished reading read into an empty listing. */
 void fm_read_take(struct fm_work *work, struct fm_listing *listing);

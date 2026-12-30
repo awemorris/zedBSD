@@ -49,6 +49,7 @@ struct change_name {
 	unsigned bits;
 };
 
+static int change_create(const char *stream, const struct ce_event *event, const char *rule, const struct ce_group *series, const char *from, struct ce_changes *changes);
 static int change_target_check(const struct ce_target *target, unsigned reach);
 static int change_stream_valid(const char *stream);
 static int change_series(const struct ce_group *group);
@@ -102,13 +103,31 @@ ce_change_create(
 	const char *from,
 	struct ce_changes *changes)
 {
-	struct change_side side;
-	struct mj_value *patch;
-	struct mj_value *value;
-	char object[CHANGE_OBJECT_ROOM];
-	char uuid[CHANGE_UUID_ROOM];
-	int valid;
-	int order;
+	int error;
+
+	/* The event alone, with no days of a series. */
+	error = change_create(stream, event, rule, NULL, from, changes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: one change waits to create the event. */
+	return 0;
+}
+
+/*
+ * Makes the change that creates a whole series anew in a calendar.
+ *
+ * The master and the first rule are made as a new event is, with the added and
+ * removed days of the series.  The turns changed on their own are left out.
+ */
+int
+ce_change_create_series(
+	const char *stream,
+	const struct ce_group *group,
+	const char *from,
+	struct ce_changes *changes)
+{
+	const char *rule;
 	int error;
 
 	/* Empties the output before anything else. */
@@ -116,62 +135,19 @@ ce_change_create(
 		return EINVAL;
 	memset(changes, 0, sizeof(*changes));
 
-	/* Refuses a missing or odd argument. */
-	if (stream == NULL || event == NULL)
+	/* Refuses a series that is missing its master. */
+	if (group == NULL || group->master == NULL)
 		return EINVAL;
-	valid = change_stream_valid(stream);
-	if (valid == 0 || stream[CHANGE_STREAM] != '\0')
-		return EINVAL;
-	if (from != NULL) {
-		order = strcmp(from, "copy");
-		if (order != 0)
-			return EINVAL;
-	}
 
-	/* The new object is named after the change. */
-	error = change_uuid(uuid);
-	if (error != 0)
-		return error;
-	snprintf(object, sizeof(object), "i/%s/new-%s", stream, uuid);
-
-	/* The event's six values, with the one rule it was given. */
-	side.event = event;
-	side.rules = &rule;
-	side.rule_count = 0;
-	if (rule != NULL && rule[0] != '\0')
-		side.rule_count = 1;
-	error = change_event_value(&side, &value);
+	/* Only the first rule is kept. */
+	rule = NULL;
+	if (group->rule_count != 0)
+		rule = group->rule_text[0];
+	error = change_create(stream, group->master, rule, group, from, changes);
 	if (error != 0)
 		return error;
 
-	/* The patch says which calendar it goes into. */
-	error = change_patch_new(&patch);
-	if (error != 0) {
-		mj_free(value);
-		return error;
-	}
-	error = ol_json_set_text(patch, "stream", stream);
-	if (error != 0) {
-		mj_free(value);
-		mj_free(patch);
-		return error;
-	}
-	error = change_attach(patch, "event", value);
-	if (error == 0 && from != NULL)
-		error = ol_json_set_text(patch, "from", from);
-	if (error != 0) {
-		mj_free(patch);
-		return error;
-	}
-
-	/* Stores it; the store takes the patch. */
-	error = change_put(changes, uuid, object, CE_OP_CREATE, patch, NULL, NULL);
-	if (error != 0) {
-		ce_changes_clear(changes);
-		return error;
-	}
-
-	/* Succeeded: one change waits to create the event. */
+	/* Succeeded: one change waits to create the series. */
 	return 0;
 }
 
@@ -529,6 +505,98 @@ ce_changes_clear(
 		ol_change_clear(&changes->change[at]);
 	changes->count = 0;
 	changes->lost = 0;
+}
+
+/* Makes the creation of an event, with the days of its series when one is given. */
+static int
+change_create(
+	const char *stream,
+	const struct ce_event *event,
+	const char *rule,
+	const struct ce_group *series,
+	const char *from,
+	struct ce_changes *changes)
+{
+	struct change_side side;
+	struct mj_value *patch;
+	struct mj_value *value;
+	char object[CHANGE_OBJECT_ROOM];
+	char uuid[CHANGE_UUID_ROOM];
+	int valid;
+	int order;
+	int error;
+
+	/* Empties the output before anything else. */
+	if (changes == NULL)
+		return EINVAL;
+	memset(changes, 0, sizeof(*changes));
+
+	/* Refuses a missing or odd argument. */
+	if (stream == NULL || event == NULL)
+		return EINVAL;
+	valid = change_stream_valid(stream);
+	if (valid == 0 || stream[CHANGE_STREAM] != '\0')
+		return EINVAL;
+	if (from != NULL) {
+		order = strcmp(from, "copy");
+		if (order != 0)
+			return EINVAL;
+	}
+
+	/* The new object is named after the change. */
+	error = change_uuid(uuid);
+	if (error != 0)
+		return error;
+	snprintf(object, sizeof(object), "i/%s/new-%s", stream, uuid);
+
+	/* The event's six values, with the one rule it was given. */
+	side.event = event;
+	side.rules = &rule;
+	side.rule_count = 0;
+	if (rule != NULL && rule[0] != '\0')
+		side.rule_count = 1;
+	error = change_event_value(&side, &value);
+	if (error != 0)
+		return error;
+
+	/* A series with a rule keeps its added and removed days. */
+	if (series != NULL && side.rule_count != 0) {
+		error = change_days_value(series, value);
+		if (error != 0) {
+			mj_free(value);
+			return error;
+		}
+	}
+
+	/* The patch says which calendar it goes into. */
+	error = change_patch_new(&patch);
+	if (error != 0) {
+		mj_free(value);
+		return error;
+	}
+	error = ol_json_set_text(patch, "stream", stream);
+	if (error != 0) {
+		mj_free(value);
+		mj_free(patch);
+		return error;
+	}
+	error = change_attach(patch, "event", value);
+	if (error == 0 && from != NULL)
+		error = ol_json_set_text(patch, "from", from);
+	if (error != 0) {
+		mj_free(patch);
+		return error;
+	}
+
+	/* Stores it; the store takes the patch. */
+	error = change_put(changes, uuid, object, CE_OP_CREATE, patch, NULL, NULL);
+	if (error != 0) {
+		ce_changes_clear(changes);
+		return error;
+	}
+
+	/* Succeeded: one change waits to create the event. */
+	return 0;
 }
 
 /* Refuses a target that cannot be named, or a reach that is none of the three. */

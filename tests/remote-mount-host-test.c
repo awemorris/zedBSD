@@ -348,6 +348,7 @@ rig_open(
 {
 	struct rf_mount_options mount;
 	char lists[512];
+	char cache[512];
 	int error;
 
 	rigs_made++;
@@ -355,6 +356,7 @@ rig_open(
 	(void)snprintf(lists, sizeof(lists), "%s/lists%u", scratch, rigs_made);
 	if (mkdir(rig->directory, 0700) != 0 || mkdir(lists, 0700) != 0)
 		return errno;
+	(void)snprintf(cache, sizeof(cache), "%s/cache%u", scratch, rigs_made);
 
 	error = rf_server_open(options, &rig->server);
 	if (error != 0)
@@ -369,6 +371,8 @@ rig_open(
 	mount.host = rig->host;
 	mount.directory = rig->directory;
 	mount.lists = lists;
+	mount.cache = cache;
+	mount.boot = "0123456789abcdef0123456789abcdef";
 	mount.wait_seconds = 15;
 	mount.gone = note_gone;
 	error = rf_mount_open(&mount, &rig->mount);
