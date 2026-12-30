@@ -214,6 +214,7 @@ static const char remote_source_head[] =
 	"      if (brand(t) !== BUFFER) throw new B.DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
 	"      if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
 	"      if (native.detached(t)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"      if (native.held(t)) throw new B.TypeError(pre + 'ArrayBuffer at index ' + i + ' is not detachable and could not be transferred.');\n"
 	"    }\n"
 	"    // A view without frames of its own threads cannot carry a port to another agent, so a kept message that transfers only\n"
 	"    // ports is checked here and then goes as it is (the receiver sees what the sender changes afterwards).\n"
@@ -1832,6 +1833,7 @@ bind_remote_ready(
 		{ "parent", 0, remote_parent },
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
+		{ "held", 1, bind_clone_buffer_held },
 		{ "tapeBytes", 1, remote_tape_bytes },
 		{ "blocked", 0, remote_blocked },
 		{ "brand", 1, bind_clone_brand },
