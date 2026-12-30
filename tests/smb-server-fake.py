@@ -22,6 +22,7 @@ Macintosh uses for the characters a server name may not have; symbolic links
 are shown as reparse points and never followed.  --many NAME=N shows at the
 top of every share a read only folder NAME of N empty files f000000 up.
 --reparse PATH=TAGHEX shows PATH (with "/") of every share as a reparse point.
+--deny-share NAME refuses a TREE_CONNECT to a share of --share with access denied.
 The pipe "srvsvc" of IPC$ answers the bind of its interface and NetrShareEnum
 at level 1.  It lists the shares of --share, IPC$, and those of --share-info
 NAME=TYPEHEX[:COMMENT] (without ":" the comment is a null pointer), which may
@@ -85,6 +86,7 @@ def parse_arguments(arguments):
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--vectors", default=os.path.join(HERE, "data", "smb-vectors.txt"))
     parser.add_argument("--share", action="append", default=[], metavar="NAME=DIRECTORY")
+    parser.add_argument("--deny-share", action="append", default=[], metavar="NAME")
     parser.add_argument("--user", action="append", default=[], metavar="NAME:PASSWORD")
     parser.add_argument("--log")
     parser.add_argument("--guest", action="store_true")
@@ -124,6 +126,7 @@ def parse_arguments(arguments):
         options.shares[name] = os.path.abspath(directory)
     if not options.shares:
         parser.error("at least one --share is needed")
+    options.denied = set(values.deny_share)
     for text in values.user:
         name, separator, password = text.partition(":")
         if not separator or not name:

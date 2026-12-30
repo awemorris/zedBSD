@@ -98,6 +98,8 @@ class Options:
 
     def __init__(self):
         self.shares = {}
+        # The shares a TREE_CONNECT is refused for.
+        self.denied = set()
         self.users = {}
         self.log = None
         self.guest = False
@@ -981,6 +983,8 @@ class Connection(FileCommands):
             share = next((n for n in self.options.shares if n.upper() == share.upper()), None)
             if share is None:
                 return STATUS["BAD_NETWORK_NAME"], error_body()
+            if share in self.options.denied:
+                return STATUS["ACCESS_DENIED"], error_body()
             kind, encrypted = 1, self.options.encrypt_share
         self.tree_count += 1
         self.new_tree = self.tree_count
