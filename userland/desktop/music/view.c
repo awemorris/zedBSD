@@ -1116,10 +1116,16 @@ view_bar(
 		view_request(view, MU_ACTION_SEEK, view->playing, view->slider);
 	}
 
-	/* The times either side. */
-	view_time(view->slider, elapsed, sizeof(elapsed));
-	remaining[0] = '-';
-	view_time(view->length - view->slider, remaining + 1, sizeof(remaining) - 1U);
+	/* The times either side; there are none while nothing plays. */
+	(void)snprintf(elapsed, sizeof(elapsed), "--:--");
+	(void)snprintf(remaining, sizeof(remaining), "--:--");
+	if (view->playing >= 0) {
+		view_time(view->slider, elapsed, sizeof(elapsed));
+		remaining[0] = '-';
+		view_time(view->length - view->slider, remaining + 1, sizeof(remaining) - 1U);
+	}
+
+	/* Written before and after the position. */
 	words = kl_text_width(style->text, elapsed, strlen(elapsed), VIEW_TEXT_SMALL, 0);
 	(void)kl_text_draw(style->text, style->canvas, track.x - 10 - words, track.y + 15, elapsed, strlen(elapsed), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 	(void)kl_text_draw(style->text, style->canvas, track.x + track.width + 10, track.y + 15, remaining, strlen(remaining), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
