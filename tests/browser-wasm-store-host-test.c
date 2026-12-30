@@ -93,6 +93,7 @@ static void test_memory_buffer(void);
 static void test_table_making(void);
 static void test_table_writing(void);
 static void test_table_collecting(void);
+static void test_table_external(void);
 static void test_variables(void);
 static void test_bodies_of(void);
 static void test_failing(void);
@@ -142,6 +143,7 @@ main(
 	test_table_making();
 	test_table_writing();
 	test_table_collecting();
+	test_table_external();
 	test_variables();
 	test_bodies_of();
 	test_failing();
@@ -1082,6 +1084,75 @@ test_table_collecting(
 	test_slots[0] = VM_VALUE_UNDEFINED;
 	test_slots[1] = VM_VALUE_UNDEFINED;
 	test_slots[2] = VM_VALUE_UNDEFINED;
+}
+
+/*
+ * The collector is told of the 8 bytes each item of a table's room takes: at
+ * the making, at each growth that needs more room (twice the room, or what is
+ * asked, never past the maximum), and taken back when the table dies.
+ */
+static void
+test_table_external(
+	void)
+{
+	struct wasm_table *table;
+	struct wasm_limits limits;
+	size_t external;
+	int status;
+
+	/* The bodies of earlier cases go first. */
+	test_slots[0] = VM_VALUE_UNDEFINED;
+	test_slots[1] = VM_VALUE_UNDEFINED;
+	test_slots[2] = VM_VALUE_UNDEFINED;
+	test_collect();
+	external = test_heap->space.external_used;
+
+	/* Four items take 32 bytes; a table of none takes nothing. */
+	limits.minimum = 4U;
+	limits.maximum = WASM_NONE;
+	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, VM_VALUE_NULL, &test_slots[0]);
+	table = wasm_table_of(test_slots[0]);
+	check(status == 0 && table != NULL, "external", "a table of 4");
+	if (table == NULL)
+		return;
+	check(test_heap->space.external_used == external + 32U, "external", "4 items are told of");
+	limits.minimum = 0U;
+	status = wasm_table_new(test_heap, WASM_TYPE_EXTERNREF, limits, VM_VALUE_NULL, &test_slots[1]);
+	check(status == 0 && test_heap->space.external_used == external + 32U, "external", "none are not");
+
+	/* A growth past the room doubles it; one within the room tells nothing. */
+	check(wasm_table_grow(test_heap, table, 1U, VM_VALUE_NULL) == 4, "external", "grow(1) past the room");
+	check(test_heap->space.external_used == external + 64U, "external", "8 items of room are told of");
+	check(wasm_table_grow(test_heap, table, 2U, VM_VALUE_NULL) == 5, "external", "grow(2) within the room");
+	check(test_heap->space.external_used == external + 64U, "external", "and tells nothing");
+
+	/* A growth whose memory is refused tells nothing. */
+	test_requests = 0UL;
+	test_fail_at = 1UL;
+	check(wasm_table_grow(test_heap, table, 100U, VM_VALUE_NULL) == -1, "external", "a refused grow");
+	test_fail_at = 0UL;
+	check(test_heap->space.external_used == external + 64U, "external", "tells nothing either");
+
+	/* A growth past twice the room takes what is asked: 107 items. */
+	check(wasm_table_grow(test_heap, table, 100U, VM_VALUE_NULL) == 7, "external", "grow(100)");
+	check(test_heap->space.external_used == external + 856U, "external", "107 items of room are told of");
+
+	/* The maximum caps the room: 2 items of at most 3 have room for 3. */
+	limits.minimum = 2U;
+	limits.maximum = 3U;
+	status = wasm_table_new(test_heap, WASM_TYPE_FUNCREF, limits, VM_VALUE_NULL, &test_slots[2]);
+	table = wasm_table_of(test_slots[2]);
+	check(status == 0 && table != NULL, "external", "a table of 2 of at most 3");
+	if (table != NULL)
+		check(wasm_table_grow(test_heap, table, 1U, VM_VALUE_NULL) == 2, "external", "grow(1) to the maximum");
+	check(test_heap->space.external_used == external + 856U + 24U, "external", "3 items of room, not 4");
+
+	/* Dead tables are told of no more. */
+	test_slots[0] = VM_VALUE_UNDEFINED;
+	test_slots[1] = VM_VALUE_UNDEFINED;
+	test_slots[2] = VM_VALUE_UNDEFINED;
+	test_collect();
+	check(test_heap->space.external_used == external, "external", "the dead tables give it back");
 }
 
 /* Globals. */

@@ -48,7 +48,7 @@ The amd64 image layout is chosen with `ZEDBSD_VARIANT`:
 
 - `native` (the default): UEFI only.  A GPT disk with an EFI System
   Partition that carries only `/EFI/BOOT/BOOTX64.EFI`, a FAT32 partition
-  labelled `ZEDBSD` with the kernel, `zedbsd.cfg` and the logo, a UFS root
+  labelled `ZEDBSD` with the kernel and `zedbsd.cfg`, a UFS root
   partition and a swap partition.
 - `uefi`: UEFI only.  A GPT disk with the EFI System Partition and one
   payload FAT carrying the kernel, `zedbsd.cfg` and the root, data and swap

@@ -54,6 +54,7 @@ struct wasm_table {
 	uint8_t type;
 	uint32_t maximum;		/* WASM_NONE for none */
 	uint32_t room;
+	size_t told;			/* bytes outside the heap it told the collector of */
 };
 
 /* A global variable: 64 bits of a number, or one reference. */

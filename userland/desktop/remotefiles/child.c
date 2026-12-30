@@ -76,8 +76,12 @@
 /* How long a test of a connection may take, the time of its questions aside. */
 #define CHILD_TEST_MS		180000LL
 
-/* How long a mount an earlier child left is waited for. */
-#define CHILD_MOUNT_SECONDS	15U
+/*
+ * How long one try of the mount waits for the mount an earlier child left, and
+ * how long until the next try while programs keep files of it open.
+ */
+#define CHILD_MOUNT_SECONDS	1U
+#define CHILD_MOUNT_AGAIN_MS	2000LL
 
 /* How long ending may take before the process is ended anyway, in seconds. */
 #define CHILD_WATCHDOG_SECONDS	8U
@@ -152,6 +156,7 @@ struct child_state {
 	int lock_descriptor;		/* pid.lock, -1 without one */
 	int wake[2];			/* the pipe that wakes the main thread */
 	int64_t next_space_ms;
+	int64_t mount_again_ms;		/* the mount is not tried before this, while an earlier one is in use */
 	pthread_t space_thread;
 	int space_running;
 	pthread_t test_thread;
@@ -912,6 +917,10 @@ child_turn(
 			return;
 	}
 
+	/* The user's retry tries the mount at once. */
+	if (remount != 0)
+		state->mount_again_ms = 0;
+
 	/* The network changed, or the user said so. */
 	if (remount != 0 && failed != 0) {
 		(void)pthread_mutex_lock(&state->lock);
@@ -925,17 +934,26 @@ child_turn(
 	if (retry != 0 && state->server != NULL)
 		rf_server_retry(state->server);
 
-	/* The first connection makes the mount. */
+	/* The first connection makes the mount; one an earlier child's open files keep is tried again later. */
 	if (state->server != NULL && state->mount == NULL && phase == RF_PHASE_CONNECTED && failed == 0) {
-		child_make_mount(state);
-		*wake_ms = now_ms;
-		return;
+		if (now_ms >= state->mount_again_ms) {
+			child_make_mount(state);
+			*wake_ms = now_ms;
+			return;
+		}
+
+		if (state->mount_again_ms < *wake_ms)
+			*wake_ms = state->mount_again_ms;
 	}
 
 	child_watch_space(state, now_ms, wake_ms);
 }
 
-/* Makes ~/Servers/<name> and mounts the server on it; a failure leaves the phase failed until a retry. */
+/*
+ * Makes ~/Servers/<name> and mounts the server on it.  While an earlier mount
+ * there is in use the child stays connecting and tries again; another failure
+ * leaves the phase failed until a retry.
+ */
 static void
 child_make_mount(
 	struct child_state *state)
@@ -978,12 +996,21 @@ child_make_mount(
 		options.gone = child_gone;
 		options.context = state;
 		error = rf_mount_open(&options, &mount);
+
+		/* The earlier mount keeps the directory while its files are open; it is left as it is. */
+		if (error == EBUSY) {
+			state->mount_again_ms = child_now_ms() + CHILD_MOUNT_AGAIN_MS / RF_TIME_DIV;
+			state->place[0] = '\0';
+			return;
+		}
+
 		if (error != 0)
 			(void)rf_mount_place_remove(state->place);
 	}
 
 	if (error == 0) {
 		state->mount = mount;
+		state->mount_again_ms = 0;
 		state->next_space_ms = 0;
 		return;
 	}

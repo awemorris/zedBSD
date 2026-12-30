@@ -162,7 +162,12 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/parse-statement.c \
 	$(LIBBROWSER_DIR)/wgsl/predeclared.c \
 	$(LIBBROWSER_DIR)/wgsl/symbols.c \
-	$(LIBBROWSER_DIR)/wgsl/names.c
+	$(LIBBROWSER_DIR)/wgsl/names.c \
+	$(LIBBROWSER_DIR)/wgsl/type.c \
+	$(LIBBROWSER_DIR)/wgsl/layout.c \
+	$(LIBBROWSER_DIR)/wgsl/declare.c \
+	$(LIBBROWSER_DIR)/wgsl/type-name.c \
+	$(LIBBROWSER_DIR)/wgsl/constant.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
@@ -176,6 +181,8 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/api-function.c \
 	$(LIBBROWSER_DIR)/wasm/api-instance.c \
 	$(LIBBROWSER_DIR)/wasm/api-memory.c \
+	$(LIBBROWSER_DIR)/wasm/api-table.c \
+	$(LIBBROWSER_DIR)/wasm/api-global.c \
 	$(LIBBROWSER_DIR)/wasm/api-async.c
 endif
 

@@ -22,8 +22,8 @@ no progress text (a failure is still shown).
 through the transition's quiet entry, which draws none either, so the logo
 stays until the kernel takes the screen.  Both stay in the parameter record;
 the kernel reads `kmsg=`, and `logo=` only to know that a quiet boot has a
-logo to turn its ring of dots over.  The images put
-`mk/tools/make-boot-splash.py`'s logo on the ESP as `/logo.ppm`.
+logo to turn its ring of dots over.  The images name no logo; a person adds
+`logo=` with a picture of their own.
 
 A one-time configuration changes the next boot only.  When the volume that
 holds `zedbsd.cfg` also holds `/zedonce.cfg` (a short 8.3 name, so every FAT
