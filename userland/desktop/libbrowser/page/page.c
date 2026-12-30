@@ -5554,6 +5554,7 @@ page_engine_fresh(
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		css_engine_set_zero_lookup(page->css, page_zero_width, page);
 		css_engine_set_element_url_resolver(page->css, page_style_url, page);
+		css_engine_set_base_url_resolver(page->css, page_style_base_url, page);
 		css_engine_set_motions(page->css, page->motions);
 
 		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
@@ -13504,6 +13505,7 @@ page_gather_styles(
 	css_engine_set_marks(page->css, 1);
 	css_engine_set_previous(page->css, page->retired_css);
 	css_engine_set_element_url_resolver(page->css, page_style_url, page);
+	css_engine_set_base_url_resolver(page->css, page_style_base_url, page);
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {

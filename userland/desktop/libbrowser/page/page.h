@@ -2856,6 +2856,7 @@ int page_resolve_file(const char *base, const char *href, struct wb_buffer *out)
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_document_base(struct page *page, const char **base);
 int page_style_url(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
+int page_style_base_url(void *context, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
 int page_base_note(struct page *page);
 const char *page_base_of(struct page *page, const struct dom_element *element);
 void page_base_release(struct page *page);
