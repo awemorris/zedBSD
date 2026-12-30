@@ -86,7 +86,7 @@ static int draw_patch_mode(const struct gles_program *program, GLenum mode);
 static void draw_base_vertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instances, GLint basevertex);
 static void draw_program(GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices, GLsizei instances, int flat);
 static int draw_topology(GLenum mode, uint32_t *topology, int *strip);
-static int draw_vertices(struct gles_state *state, uint32_t vertices, uint32_t instances, struct gles_vertex_layout *layout, VkBuffer *buffers, VkDeviceSize *offsets);
+static GLenum draw_vertices(struct gles_state *state, uint32_t vertices, uint32_t instances, struct gles_vertex_layout *layout, VkBuffer *buffers, VkDeviceSize *offsets);
 static int draw_current(struct gles_state *state, const struct gles_attrib *attrib, GLenum attribute_type, VkBuffer *buffer, VkDeviceSize *offset, uint32_t *format);
 static int draw_spread(struct gles_state *state, const struct gles_attrib *attrib, unsigned base, const unsigned char *source, size_t stride, uint32_t elements, uint32_t repeat, int fetchable, VkBuffer *buffer, VkDeviceSize *offset, uint32_t *format, uint32_t *element_size);
 static int draw_signed(GLenum type);
@@ -1796,6 +1796,7 @@ draw_program(
 	int shaded;
 	int counted;
 	int status;
+	GLenum refusal;
 
 	/* A context with its state, a linked program and a window surface. */
 	context = gles_context();
@@ -1924,17 +1925,22 @@ draw_program(
 	}
 
 	/* The vertices (and instances) each attribute reads. */
-	status = draw_vertices(state, largest + 1U, (uint32_t)instances, &layout, buffers, offsets);
-	if (status != 0) {
-		gles_report("the vertices", status);
-		gles_error(context, GL_OUT_OF_MEMORY);
+	refusal = draw_vertices(state, largest + 1U, (uint32_t)instances, &layout, buffers, offsets);
+	if (refusal != GL_NO_ERROR) {
+		/* Only a lack of memory is reported: a draw out of range is the application's, and would fill the log. */
+		if (refusal == GL_OUT_OF_MEMORY)
+			gles_report("the vertices", (int)refusal);
+		free(list);
+		gles_error(context, refusal);
 		return;
 	}
 
 	/* The buffer ranges the named uniform blocks read. */
 	status = gles_draw_blocks(context, state, blocks);
-	if (status != 0)
+	if (status != 0) {
+		free(list);
 		return;
+	}
 
 	/* The memory objects' images the program samples, taken before the pass. */
 	status = draw_acquire_textures(context, state);
@@ -1945,8 +1951,10 @@ draw_program(
 
 	/* The frame, open and in the target's pass (the surface's or the framebuffer object's). */
 	status = gles_target_open(context, state, NULL, &target);
-	if (status != 0)
+	if (status != 0) {
+		free(list);
 		return;
+	}
 
 	/* The pipeline's state: a dual-source blend (desktop GL 3.3) writes one draw buffer at most. */
 	draw_raster(state, &target, topology, &raster);
@@ -1969,6 +1977,7 @@ draw_program(
 	/* The pipeline for the state, and the descriptors. */
 	pipeline = draw_pipeline(state, &target, &raster, &layout);
 	if (pipeline == VK_NULL_HANDLE) {
+		free(list);
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return;
 	}
@@ -2005,6 +2014,7 @@ draw_program(
 	/* The descriptors. */
 	set = gles_draw_descriptors(state, &target, blocks, capture_buffer, NULL, NULL, &dynamic_offset);
 	if (set == VK_NULL_HANDLE) {
+		free(list);
 		gles_report("the descriptors", -1);
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return;
@@ -2129,8 +2139,16 @@ draw_indices(
 	/* Where they are: an offset into the element buffer, or a pointer. */
 	bytes = indices;
 	if (state->element_buffer != NULL) {
+		/* One the application has mapped is not drawn from. */
+		if (state->element_buffer->map_active) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+
+		/* The indices lie inside the buffer; the room left is taken away, so that no sum can wrap. */
 		offset = (size_t)(uintptr_t)indices;
-		if (offset + (size_t)count * size > state->element_buffer->size) {
+		if (offset > state->element_buffer->size ||
+		    (uint64_t)count * size > (uint64_t)(state->element_buffer->size - offset)) {
 			gles_error(context, GL_INVALID_OPERATION);
 			return -1;
 		}
@@ -2176,6 +2194,13 @@ draw_indices(
 		/* The largest. */
 		if (read[index] > *largest)
 			*largest = read[index];
+	}
+
+	/* An index of every bit names a vertex past what 32 bits count (restarts, left out above, name none). */
+	if (*largest == UINT32_MAX) {
+		free(read);
+		gles_error(context, GL_INVALID_OPERATION);
+		return -1;
 	}
 
 	/* Succeeded: the indices. */
@@ -2460,9 +2485,12 @@ draw_topology(
  * reads them, and describes the layout: a buffer object's device copy as
  * it is, client arrays copied into the stream, unfetchable formats and
  * divisors above 1 spread into the stream element by element, and a
- * disabled array's current value as one vertex with stride 0.
+ * disabled array's current value as one vertex with stride 0.  Returns
+ * GL_NO_ERROR, or the error the draw records: GL_INVALID_OPERATION for a
+ * buffer that is mapped or too short and for an array with no source,
+ * GL_OUT_OF_MEMORY.
  */
-static int
+static GLenum
 draw_vertices(
 	struct gles_state *state,
 	uint32_t vertices,
@@ -2478,8 +2506,10 @@ draw_vertices(
 	VkFormat format;
 	size_t bytes;
 	size_t stride;
-	size_t needed;
+	size_t start;
+	uint64_t needed;
 	uint32_t elements;
+	uint32_t spread;
 	uint32_t repeat;
 	uint32_t element_size;
 	uint32_t index;
@@ -2509,7 +2539,7 @@ draw_vertices(
 
 			/* The link keeps every location inside the generic attributes; anything else is not drawn. */
 			if (location >= GLES_ATTRIBS || count >= GLES_ATTRIBS)
-				return -1;
+				return GL_INVALID_OPERATION;
 
 			/* The location, and the attribute's type (a matrix's column reads floats, as the matrix does). */
 			layout->locations[count] = location;
@@ -2527,7 +2557,7 @@ draw_vertices(
 		if (!attrib->enabled) {
 			status = draw_current(state, attrib, types[index], &buffers[index], &offsets[index], &layout->formats[index]);
 			if (status != 0)
-				return -1;
+				return GL_OUT_OF_MEMORY;
 			layout->strides[index] = 0U;
 			continue;
 		}
@@ -2566,22 +2596,28 @@ draw_vertices(
 		repeat = 1U;
 		if (attrib->divisor != 0U) {
 			layout->rates[index] = VK_VERTEX_INPUT_RATE_INSTANCE;
-			elements = (instances + attrib->divisor - 1U) / attrib->divisor;
+			elements = (instances - 1U) / attrib->divisor + 1U;
 			if (attrib->divisor > 1U)
 				repeat = attrib->divisor;
 		}
 
-		/* The bytes those elements span. */
-		needed = (size_t)(elements - 1U) * stride + bytes;
+		/* The bytes those elements span, in 64 bits so that no product wraps. */
+		needed = (uint64_t)(elements - 1U) * (uint64_t)stride + (uint64_t)bytes;
 
 		/* A buffer object the device can fetch from as it is. */
 		if (attrib->buffer != NULL) {
-			if ((size_t)(uintptr_t)attrib->pointer + needed > attrib->buffer->size)
-				return -1;
+			/* One the application has mapped is not drawn from. */
+			if (attrib->buffer->map_active)
+				return GL_INVALID_OPERATION;
+
+			/* The elements lie inside the buffer; the room left is taken away, so that no sum can wrap. */
+			start = (size_t)(uintptr_t)attrib->pointer;
+			if (start > attrib->buffer->size || needed > (uint64_t)(attrib->buffer->size - start))
+				return GL_INVALID_OPERATION;
 			if (fetchable && repeat == 1U) {
 				status = gles_buffer_sync(state, attrib->buffer);
 				if (status != 0)
-					return -1;
+					return GL_OUT_OF_MEMORY;
 				attrib->buffer->used = state->frame;
 				buffers[index] = attrib->buffer->buffer;
 				offsets[index] = (VkDeviceSize)(uintptr_t)attrib->pointer;
@@ -2591,35 +2627,46 @@ draw_vertices(
 			}
 		}
 
+		/* The application's memory holds no more than a size_t counts. */
+		if (needed > (uint64_t)SIZE_MAX)
+			return GL_OUT_OF_MEMORY;
+
 		/* The bytes: in the buffer object, or the application's memory. */
 		source = attrib->pointer;
 		if (attrib->buffer != NULL)
 			source = attrib->buffer->data + (size_t)(uintptr_t)attrib->pointer;
 		if (source == NULL)
-			return -1;
+			return GL_INVALID_OPERATION;
 
 		/* Fetchable and one element per vertex or instance: copied as they are. */
 		if (fetchable && repeat == 1U) {
-			target = gles_stream(state, needed, 16U, &buffers[index], &offsets[index]);
+			target = gles_stream(state, (size_t)needed, 16U, &buffers[index], &offsets[index]);
 			if (target == NULL)
-				return -1;
-			memcpy(target, source, needed);
+				return GL_OUT_OF_MEMORY;
+			memcpy(target, source, (size_t)needed);
 			layout->formats[index] = (uint32_t)format;
 			layout->strides[index] = (uint32_t)stride;
 			continue;
 		}
 
+		/* With a divisor one element an instance is spread, whatever the divisor; a size_t holds their bytes. */
+		spread = elements;
+		if (attrib->divisor != 0U)
+			spread = instances;
+		if ((uint64_t)spread * 16U > (uint64_t)SIZE_MAX)
+			return GL_OUT_OF_MEMORY;
+
 		/* Otherwise spread into the stream element by element (converted when the device cannot fetch them). */
-		status = draw_spread(state, attrib, base, source, stride, elements * repeat, repeat, fetchable, &buffers[index],
+		status = draw_spread(state, attrib, base, source, stride, spread, repeat, fetchable, &buffers[index],
 				     &offsets[index], &layout->formats[index], &element_size);
 		if (status != 0)
-			return -1;
+			return GL_OUT_OF_MEMORY;
 		layout->strides[index] = element_size;
 	}
 
 	/* Succeeded: every attribute has its vertices. */
 	layout->count = count;
-	return 0;
+	return GL_NO_ERROR;
 }
 
 /*
@@ -3741,6 +3788,12 @@ gles_draw_blocks(
 		range = &state->uniform_ranges[block->buffer_binding];
 		buffer = range->buffer;
 		if (buffer == NULL) {
+			gles_error(context, GL_INVALID_OPERATION);
+			return -1;
+		}
+
+		/* One the application has mapped is not read. */
+		if (buffer->map_active) {
 			gles_error(context, GL_INVALID_OPERATION);
 			return -1;
 		}
