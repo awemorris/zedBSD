@@ -345,8 +345,9 @@ te_app_set_scale(
 	first_row = app->scroll_y / (double)app->row_height;
 	first_column = app->scroll_x / (double)app->cell;
 
-	/* The text's size in the new pixels, and its cell and rows. */
+	/* The text's size in the new pixels, and its cell and rows; the view's speeds and distances are the screen's logical pixels. */
 	app->scale = scale;
+	(void)kl_scroll_set_scale(&app->scroll, (double)scale / (double)KL_SCALE_BASE);
 	app->pixels = (unsigned)te_app_px(app, (int)app->size);
 	app_measure(app);
 
@@ -1503,6 +1504,9 @@ app_wheel(
 	struct te_app *app,
 	const struct te_event *event)
 {
+	int resting;
+	int gliding;
+
 	/* A dialog keeps the view still. */
 	if (app->dialog != TE_DIALOG_NONE)
 		return;
@@ -1518,6 +1522,12 @@ app_wheel(
 
 	/* A touch pad's fingers move the view with them, and it flies on when they lift (libkeiland's scroller). */
 	if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
+		/* Fingers that have not moved only stop a view that glides (a wheel's glide, or a flight after a lift). */
+		resting = event->axis_dx == 0.0 && event->axis_dy == 0.0;
+		gliding = app->scroll.gliding || (app->scroll.touched && app->scroll.released);
+		if (resting && !gliding)
+			return;
+
 		kl_scroll_axis(&app->scroll, event->axis_dx, event->axis_dy, KL_AXIS_SOURCE_FINGER, event->axis_us);
 		app->dirty = 1;
 		return;
