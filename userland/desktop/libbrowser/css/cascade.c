@@ -20087,8 +20087,12 @@ cascade_pseudo_class(
 		/* The document element above a fullscreen element (the user agent's own). */
 		return element->fullscreen == 2;
 	case CSS_PSEUDO_OPEN:
-		/* A details or dialog element with its open attribute (no picker of a select or an input is shown as open). */
-		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG))
+		/* A select or an input whose picker the page shows, and a details or dialog element with its open attribute. */
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		if (element->tag == DOM_TAG_SELECT || element->tag == DOM_TAG_INPUT)
+			return element->picker_open;
+		if (element->tag != DOM_TAG_DETAILS && element->tag != DOM_TAG_DIALOG)
 			return 0;
 		return dom_attribute_ascii(element, "open") != NULL;
 	case CSS_PSEUDO_DEFAULT:
@@ -38596,6 +38600,10 @@ cascade_state_scope(
 	unsigned *scope)
 {
 	uint64_t pseudos;
+
+	/* A picker that opened or closed changes :open alone. */
+	if (element->picker_told)
+		return cascade_pseudos_scope(engine, element, (uint64_t)1 << CSS_PSEUDO_OPEN, features, scope);
 
 	/* The states of any element, then those of a control and of an option. */
 	pseudos = ((uint64_t)1 << CSS_PSEUDO_DEFINED) | ((uint64_t)1 << CSS_PSEUDO_POPOVER_OPEN) | ((uint64_t)1 << CSS_PSEUDO_MODAL) |

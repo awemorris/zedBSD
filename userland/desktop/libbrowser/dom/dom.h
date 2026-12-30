@@ -663,6 +663,9 @@ struct dom_element {
 	 * clears it.  :user-valid and :user-invalid read it.
 	 */
 	int user_validity;
+	/* The page shows the element's picker (a select's list, an input's calendar), which :open reads; picker_told while that alone changes. */
+	int picker_open;
+	int picker_told;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
 	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
