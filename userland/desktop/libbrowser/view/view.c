@@ -1956,6 +1956,17 @@ browser_view_load_progress(
 	return -1;
 }
 
+/*
+ * Reports the number of the entry of the history the view came to.
+ */
+uint64_t
+browser_view_visit(
+	const struct browser_view *view)
+{
+	(void)view;
+	return 0U;
+}
+
 /* Stops the page being fetched, if any (the load callback hears BROWSER_LOAD_STOPPED). */
 void
 browser_view_stop(
