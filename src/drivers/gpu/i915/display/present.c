@@ -4432,14 +4432,17 @@ i915_present_head_mode(
 	if (error != 0)
 		return EINVAL;
 
-	/* A lit or kept head goes dark and gives its buffers back (the resident output stays lit). */
-	if (head->up || head->dormant) {
-		kern_memset(&item, 0, sizeof(item));
-		item.head = 1;
-		error = drv_i915_worker_sync_display(device, I915_WORKER_SYNC_RELEASE, &item);
-		if (error != 0 || head->broken || head->up || head->dormant)
-			return ENXIO;
-	}
+	/*
+	 * A lit or kept head goes dark and gives its buffers back (the resident
+	 * output stays lit).  The worker is asked even when nothing is lit: it
+	 * relights a kept head at a window's start, which must not be under way
+	 * when the output changes.
+	 */
+	kern_memset(&item, 0, sizeof(item));
+	item.head = 1;
+	error = drv_i915_worker_sync_display(device, I915_WORKER_SYNC_RELEASE, &item);
+	if (error != 0 || head->broken || head->up || head->dormant)
+		return ENXIO;
 
 	/* The head's output in the new mode, which the next frame lights. */
 	*previous = head->output;
