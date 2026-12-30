@@ -206,6 +206,8 @@ static const char *const list_broken_rows[16] = {
 
 /* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill, mark, disabled variants, and a list's rows. */
 struct list_control_colors {
+	uint32_t button_frame;
+	uint32_t button_disabled;
 	uint32_t frame;
 	uint32_t field;
 	uint32_t checked;
@@ -219,6 +221,19 @@ struct list_control_colors {
 	uint32_t row_active;
 	uint32_t row_active_text;
 };
+
+/* The strokes of a checked checkbox's tick, and of a select's arrow, in shares of the square they are drawn in (list_strokes). */
+static const float list_tick[2][4][2] = {
+	{ { 0.2566f, 0.4434f }, { 0.3934f, 0.5802f }, { 0.4066f, 0.8198f }, { 0.1434f, 0.5566f } },
+	{ { 0.3934f, 0.5802f }, { 0.7375f, 0.1500f }, { 0.8625f, 0.2500f }, { 0.4066f, 0.8198f } }
+};
+static const float list_select_mark[2][4][2] = {
+	{ { 0.12f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.01f, 0.38f } },
+	{ { 0.88f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.99f, 0.38f } }
+};
+
+/* How round the corners of the theme's buttons and fields are, in its pixels. */
+#define LIST_CONTROL_RADIUS	2
 
 /* The colors of a file input's button: its ground, its frame and its label. */
 struct list_file_colors {
@@ -235,11 +250,11 @@ static const struct list_file_colors list_file_palette[2][2] = {
 
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
-	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
+	0xff767676U, 0x4dc6c6c6U, 0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
 	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
-	0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
+	0xff6b6b6bU, 0x4d656565U, 0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
 	0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
 };
 
@@ -287,9 +302,8 @@ struct list_part {
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
 
-/* A select's arrow: how far its left is from the content box's right, its rows and its widest row, in pixels. */
+/* A select's arrow: how far its left is from the content box's right, and the side of the square it is drawn in, in pixels. */
 #define LIST_ARROW_RIGHT	14
-#define LIST_ARROW_ROWS		5
 #define LIST_ARROW_WIDTH	9
 
 /* An open select picker's frame, ground and scroll thumb. */
@@ -753,8 +767,12 @@ static void list_image_shown(struct list_walk *walk, const struct layout_box *bo
 static void list_image_overlay(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int pixel, int pixels);
 static void list_control(struct list_walk *walk, const struct layout_box *box);
-static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static void list_check_round(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
+static void list_strokes(struct list_walk *walk, const float strokes[][4][2], int count, layout_unit x, layout_unit y, layout_unit side, uint32_t color);
+static void list_native_frame(struct list_walk *walk, const struct layout_box *box);
+static layout_unit list_control_pixel(const struct layout_box *box);
+static void list_color_swatch(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content);
 static void list_range_ticks(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
     const struct layout_range *range, layout_unit left, layout_unit top);
 static void list_range(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
@@ -4162,6 +4180,7 @@ list_box_own(
 	int visible;
 	int own;
 	int themed;
+	int framed;
 	int before;
 	int clips;
 	size_t clip_at;
@@ -4180,6 +4199,15 @@ list_box_own(
 	    box->node_element &&
 	    ((const struct dom_element *)box->node)->tag == DOM_TAG_PROGRESS)
 		themed = 1;
+
+	/* A <button> with the theme's look has the theme's frame and ground in place of its own. */
+	framed = 0;
+	if (box->style->native_look &&
+	    box->node_element &&
+	    ((const struct dom_element *)box->node)->tag == DOM_TAG_BUTTON) {
+		themed = 1;
+		framed = 1;
+	}
 
 	/* A form control standing as a block draws itself from its state. */
 	if (own && box->control != DOM_CONTROL_NONE) {
@@ -4220,6 +4248,10 @@ list_box_own(
 		walk->fill_owner = NULL;
 	}
 
+	/* The theme's frame of a button, with its ground. */
+	if (own && framed)
+		list_native_frame(walk, paint_box);
+
 	/* The inset shadows go over the background, under the borders. */
 	if (own)
 		list_inset_shadows(walk, paint_box, 0);
@@ -4241,7 +4273,7 @@ list_box_own(
 		list_column_rules(walk, box);
 
 	/* The theme draws the progress bar. */
-	if (own && themed)
+	if (own && themed && !framed)
 		list_progress(walk, box);
 
 	/* The old or new image of a view transition name. */
@@ -10274,10 +10306,10 @@ paint_frame_items(
  * frame, then its text, and it records where it drew its text and where
  * the caret goes in the control's state for the page.
  *
- * A control keeps the look the user agent's sheet gives it -- all four
- * borders inset or outset -- is drawn the way Chromium's controls look: a
- * one pixel frame in the border's color around the background.  One the
- * page styled otherwise is drawn from its style like any box.
+ * A control that keeps the theme's look (css_style.native_look: the page
+ * gives it no background and no border) has the theme's frame and ground,
+ * list_native_frame.  One the page styled is drawn from its style like any
+ * box.
  */
 static void
 list_control(
@@ -10291,7 +10323,6 @@ list_control(
 	struct paint_item clip;
 	layout_unit width;
 	layout_unit height;
-	layout_unit pixel;
 	layout_unit left;
 	layout_unit right;
 	layout_unit top;
@@ -10342,9 +10373,12 @@ list_control(
 		return;
 	}
 
-	/* The background color under the border box, rounded as its corners are. */
+	/* The theme's frame and ground, or the style's: the background color under the border box, rounded as its corners are. */
 	rounded = list_border_shape(box, &shape);
-	if ((box->style->background_color >> 24) != 0) {
+	native = box->style->native_look;
+	if (native) {
+		list_native_frame(walk, box);
+	} else if ((box->style->background_color >> 24) != 0) {
 		if (rounded) {
 			list_round_fill(walk, &shape, box->style->background_color);
 		} else {
@@ -10366,19 +10400,11 @@ list_control(
 	/* Inset box shadows go over the background and under the borders and text. */
 	list_inset_shadows(walk, box, 0);
 
-	/* The platform's one pixel frame, or the style's borders. */
-	native = list_control_native(box);
-	if (rounded && !native) {
+	/* The style's borders go over them, unless the theme drew its frame. */
+	if (!native && rounded)
 		list_round_borders(walk, box, &shape);
-	} else if (native) {
-		pixel = LAYOUT_UNIT;
-		list_rect(walk, box->x, box->y, width, pixel, box->style->border_color[CSS_TOP]);
-		list_rect(walk, box->x, box->y + height - pixel, width, pixel, box->style->border_color[CSS_BOTTOM]);
-		list_rect(walk, box->x, box->y + pixel, pixel, height - 2 * pixel, box->style->border_color[CSS_LEFT]);
-		list_rect(walk, box->x + width - pixel, box->y + pixel, pixel, height - 2 * pixel, box->style->border_color[CSS_RIGHT]);
-	} else {
+	else if (!native)
 		list_borders(walk, box);
-	}
 
 	/* A slider without the theme still has its thumb, but only the track its rules give it. */
 	if (box->control == DOM_CONTROL_RANGE) {
@@ -10412,30 +10438,13 @@ list_control(
 		list_unclip(walk);
 }
 
-/* Tells whether a control keeps the user agent's look: all four borders inset (a field) or outset (a button). */
-static int
-list_control_native(
-	const struct layout_box *box)
-{
-	int side;
-	int style;
-
-	/* Every side must be inset or outset. */
-	for (side = 0; side < 4; side++) {
-		style = box->style->border_style[side];
-		if (style != CSS_BORDER_INSET && style != CSS_BORDER_OUTSET)
-			return 0;
-	}
-
-	/* The user agent's look. */
-	return 1;
-}
-
 /*
  * Draws a checkbox or a radio button in the middle of its border box, as
- * large as the shorter side: a white square with a gray frame, filled with
- * blue and marked in white when checked or indeterminate (a horizontal bar
- * that overrides checked on checkboxes), and muted gray when disabled.
+ * large as the shorter side: a checkbox as a white square with a gray frame
+ * and its corners a little round, filled with blue and marked with a white
+ * tick when checked, or with a white bar when indeterminate (which overrides
+ * checked); a radio button as a white circle with a gray frame, the frame
+ * blue and a blue dot inside when checked; muted gray when disabled.
  */
 static void
 list_check(
@@ -10452,7 +10461,7 @@ list_check(
 	uint32_t field;
 	layout_unit pixel;
 	layout_unit side;
-	layout_unit mark;
+	layout_unit radius;
 	layout_unit bar_width;
 	layout_unit bar_height;
 	layout_unit x;
@@ -10500,16 +10509,26 @@ list_check(
 	x = box->x + (width - side) / 2;
 	y = box->y + (height - side) / 2;
 
-	/* The frame and the inside: gray around field, or filled when checked or indeterminate. */
-	pixel = LAYOUT_UNIT;
-	if (filled) {
-		list_rect(walk, x, y, side, side, fill);
-	} else {
-		list_rect(walk, x, y, side, side, frame);
-		list_rect(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, field);
+	/* A radio button: its frame's circle, the inside's, and the dot of a checked one. */
+	pixel = list_control_pixel(box);
+	if (box->control == DOM_CONTROL_RADIO) {
+		list_check_round(walk, x, y, side, side, side / 2, checked ? fill : frame);
+		list_check_round(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, side / 2 - pixel, field);
+		if (checked)
+			list_check_round(walk, x + side / 5, y + side / 5, side - 2 * (side / 5), side - 2 * (side / 5), side / 2 - side / 5, fill);
+		return;
 	}
 
-	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a centered square. */
+	/* A checkbox's frame and inside: gray around field, or filled when checked or indeterminate. */
+	radius = 2 * pixel;
+	if (filled) {
+		list_check_round(walk, x, y, side, side, radius, fill);
+	} else {
+		list_check_round(walk, x, y, side, side, radius, frame);
+		list_check_round(walk, x + pixel, y + pixel, side - 2 * pixel, side - 2 * pixel, radius - pixel, field);
+	}
+
+	/* Indeterminate draws a horizontal bar (overriding checked); checked draws a tick. */
 	if (indeterminate) {
 		bar_width = (side * 3) / 5;
 		bar_height = side / 6;
@@ -10517,11 +10536,207 @@ list_check(
 			bar_height = 2 * pixel;
 		if (bar_height < pixel)
 			bar_height = pixel;
-		list_rect(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, colors->mark);
+		list_check_round(walk, x + (side - bar_width) / 2, y + (side - bar_height) / 2, bar_width, bar_height, bar_height / 4, colors->mark);
 	} else if (checked) {
-		mark = side / 3;
-		list_rect(walk, x + (side - mark) / 2, y + (side - mark) / 2, mark, mark, colors->mark);
+		list_strokes(walk, list_tick, 2, x, y, side, colors->mark);
 	}
+}
+
+/* Fills a rectangle of a checkbox or a radio button, its four corners round by one radius. */
+static void
+list_check_round(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height,
+	layout_unit radius,
+	uint32_t color)
+{
+	struct list_shape shape;
+	int corner;
+
+	/* The shape, which nothing is drawn of when it is empty. */
+	shape.x = x;
+	shape.y = y;
+	shape.width = width;
+	shape.height = height;
+	for (corner = 0; corner < 4; corner++) {
+		shape.radius[corner][0] = radius;
+		shape.radius[corner][1] = radius;
+	}
+	list_round_fill(walk, &shape, color);
+}
+
+/*
+ * Draws straight strokes in a square, each given by its four corners in
+ * order around it (in shares of the side): a row of pixels at a time between
+ * the edges that cross the row's middle, whose ends cover the pixels they
+ * cross in part, which smooths the slopes.
+ */
+static void
+list_strokes(
+	struct list_walk *walk,
+	const float strokes[][4][2],
+	int count,
+	layout_unit x,
+	layout_unit y,
+	layout_unit side,
+	uint32_t color)
+{
+	const float *from;
+	const float *to;
+	float middle;
+	float cross;
+	float left;
+	float right;
+	layout_unit row;
+	int stroke;
+	int corner;
+
+	/* Each stroke's part of each row. */
+	for (row = 0; row < side; row += LAYOUT_UNIT) {
+		middle = (float)(row + LAYOUT_UNIT / 2) / (float)side;
+		for (stroke = 0; stroke < count; stroke++) {
+			left = 1.0f;
+			right = 0.0f;
+			for (corner = 0; corner < 4; corner++) {
+				from = strokes[stroke][corner];
+				to = strokes[stroke][(corner + 1) % 4];
+				if ((from[1] <= middle) == (to[1] <= middle))
+					continue;
+				cross = from[0] + (to[0] - from[0]) * (middle - from[1]) / (to[1] - from[1]);
+				left = fminf(left, cross);
+				right = fmaxf(right, cross);
+			}
+
+			/* A stroke the row misses has no width, and draws nothing. */
+			list_rect(walk, x + (layout_unit)lroundf(left * (float)side), y + row,
+			    (layout_unit)lroundf((right - left) * (float)side), LAYOUT_UNIT, color);
+		}
+	}
+}
+
+/*
+ * Draws the frame and the ground the theme gives a button, a field, a select
+ * or a color input that the page gives no background and no border: a line of
+ * one pixel with its corners a little round, whatever the widths of its
+ * borders are.
+ */
+static void
+list_native_frame(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+	struct list_shape shape;
+	const struct list_control_colors *colors;
+	uint32_t sides[4];
+	layout_unit widths[4];
+	uint32_t frame;
+	uint32_t ground;
+	layout_unit pixel;
+	int corner;
+	int disabled;
+	int button;
+	int input_type;
+
+	/* A button's frame is the theme's gray while it is enabled (its border's own color is the text's), and its ground the theme's while it is not. */
+	colors = box->style->scheme_dark ? &list_control_dark : &list_control_light;
+	element = (const struct dom_element *)box->node;
+	disabled = dom_element_disabled(element);
+	frame = box->style->border_color[CSS_TOP];
+	ground = box->style->background_color;
+	button = 0;
+	if (box->style->border_style[CSS_TOP] == CSS_BORDER_OUTSET)
+		button = 1;
+
+	/* A color input is a button too; the type attribute of another element says nothing. */
+	if (element->tag == DOM_TAG_INPUT) {
+		input_type = dom_input_type(element);
+		if (input_type == DOM_INPUT_COLOR)
+			button = 1;
+	}
+
+	/* The theme's colors take the place of the style's for a button. */
+	if (button && !disabled)
+		frame = colors->button_frame;
+	if (button && disabled)
+		ground = colors->button_disabled;
+
+	/* The ground, then the frame over its edge (a disabled button of the dark scheme shows none). */
+	pixel = list_control_pixel(box);
+	(void)list_border_shape(box, &shape);
+	for (corner = 0; corner < 4; corner++) {
+		shape.radius[corner][0] = LIST_CONTROL_RADIUS * pixel;
+		shape.radius[corner][1] = LIST_CONTROL_RADIUS * pixel;
+		sides[corner] = frame;
+		widths[corner] = pixel;
+	}
+	list_round_fill(walk, &shape, ground);
+	if (!button || !disabled || !box->style->scheme_dark)
+		list_round_ring(walk, &shape, widths, sides);
+}
+
+/* The width of a line the theme draws: a pixel, or as many whole ones as the page's zoom makes of it. */
+static layout_unit
+list_control_pixel(
+	const struct layout_box *box)
+{
+	float zoom;
+
+	zoom = floorf(box->style->zoom_eff);
+	if (zoom < 1.0f)
+		zoom = 1.0f;
+
+	/* Succeeded: the width in layout units. */
+	return (layout_unit)zoom * LAYOUT_UNIT;
+}
+
+/* Draws a color input's swatch, the color it holds in a thin frame, inside its content box. */
+static void
+list_color_swatch(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	struct dom_element *element,
+	const struct list_area *content)
+{
+	struct wb_units value;
+	uint32_t color;
+	uint32_t frame;
+	layout_unit pixel;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* Its value, which is # and six digits always. */
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		walk->error = error;
+		return;
+	}
+	color = 0U;
+	for (index = 1; index < value.length && index < 7U; index++) {
+		unit = value.data[index];
+		color = color * 16U + (uint32_t)(unit <= '9' ? unit - '0' : (unit | 0x20) - 'a' + 10);
+	}
+	wb_units_release(&value);
+
+	/* The frame, then the color inside it. */
+	pixel = list_control_pixel(box);
+	frame = box->style->scheme_dark ? 0xff858585U : 0xff777777U;
+	x = content->x + 2 * pixel;
+	y = content->y + 4 * pixel;
+	width = content->width - 4 * pixel;
+	height = content->height - 8 * pixel;
+	list_rect(walk, x, y, width, height, frame);
+	list_rect(walk, x + pixel, y + pixel, width - 2 * pixel, height - 2 * pixel, 0xff000000U | (color & 0xffffffU));
 }
 
 /*
@@ -11320,6 +11535,15 @@ list_control_text(
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		list_textarea(walk, box, element, &content, &font, line, ascent);
 		return;
+	}
+
+	/* A color input shows its color, and no text. */
+	if (box->control == DOM_CONTROL_TEXT) {
+		input_type = dom_input_type(element);
+		if (input_type == DOM_INPUT_COLOR) {
+			list_color_swatch(walk, box, element, &content);
+			return;
+		}
 	}
 
 	/* So does a select's chosen option and its arrow. */
@@ -12341,8 +12565,6 @@ list_select(
 	layout_unit end;
 	layout_unit arrow_x;
 	layout_unit arrow_y;
-	layout_unit row;
-	int step;
 	int rtl;
 	int error;
 
@@ -12401,19 +12623,10 @@ list_select(
 	if (box->style->appearance == CSS_APPEARANCE_NONE)
 		return;
 
-	/* The arrow: rows a pixel tall, each two pixels narrower, from a row nine pixels wide. */
-	row = LAYOUT_UNIT;
+	/* The arrow: two strokes that point down, in the middle of the height. */
 	arrow_x = content->x + content->width - LIST_ARROW_RIGHT * LAYOUT_UNIT;
-	arrow_y = content->y + (content->height - LIST_ARROW_ROWS * row) / 2;
-	for (step = 0; step < LIST_ARROW_ROWS; step++) {
-		list_rect(
-			walk,
-			arrow_x + (layout_unit)step * row,
-			arrow_y + (layout_unit)step * row,
-			(layout_unit)(LIST_ARROW_WIDTH - 2 * step) * row,
-			row,
-			box->style->color);
-	}
+	arrow_y = content->y + (content->height - LIST_ARROW_WIDTH * LAYOUT_UNIT) / 2;
+	list_strokes(walk, list_select_mark, 2, arrow_x, arrow_y, LIST_ARROW_WIDTH * LAYOUT_UNIT, box->style->color);
 }
 
 /*
