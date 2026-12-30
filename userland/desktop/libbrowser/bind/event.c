@@ -44,6 +44,10 @@
 #define EVENT_INVOKE_CAPTURE	0x1U
 #define EVENT_INVOKE_BUBBLE	0x2U
 
+/* The DOM's numbers of a mouse's Back and Forward buttons. */
+#define EVENT_BUTTON_BACK	3
+#define EVENT_BUTTON_FORWARD	4
+
 /*
  * An event type, and the legacy type whose listeners its trusted event runs
  * on a target that has none of its own.
@@ -60,6 +64,8 @@ static void listeners_finalize_native(struct vm_heap *heap, struct vm_native *na
 #else
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
+static void event_window_mark(struct bind_window *window, int activates, int touches);
+static void event_window_press(struct bind_window *window, int button);
 static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
@@ -1703,21 +1709,87 @@ void
 bind_window_activate(
 	struct bind_window *window)
 {
+	/* The activation, and the history's touch with it. */
+	event_window_mark(window, 1, 1);
+}
+
+/* Records the activation alone: a press that does not count as the user touching the document. */
+void
+bind_window_activate_untouched(
+	struct bind_window *window)
+{
+	/* The activation only. */
+	event_window_mark(window, 1, 0);
+}
+
+/*
+ * Records that the user touched a window's document: it and each ancestor of this agent have now been touched.
+ */
+void
+bind_window_history_touch(
+	struct bind_window *window)
+{
+	/* The touch only. */
+	event_window_mark(window, 0, 1);
+}
+
+/* Tells whether the user touched the window's document or a frame in it. */
+int
+bind_window_history_touched(
+	const struct bind_window *window)
+{
+	/* What bind_window_history_touch recorded. */
+	return window->history_touched;
+}
+
+/* Tells whether a mouse button's press is the user touching the document: the Back and Forward buttons are not. */
+int
+bind_button_touches_history(
+	int button)
+{
+	/* The program's history takes those two itself. */
+	return button != EVENT_BUTTON_BACK && button != EVENT_BUTTON_FORWARD;
+}
+
+/* Records a mouse button's press on a window: an activation, and the history's touch but for the history's own buttons. */
+static void
+event_window_press(
+	struct bind_window *window,
+	int button)
+{
+	int touches;
+
+	/* The history's own buttons leave the document untouched. */
+	touches = bind_button_touches_history(button);
+	event_window_mark(window, 1, touches);
+}
+
+/* Marks a window, then each ancestor of it this agent holds, with a user's activation (activates) and with the history's touch (touches). */
+static void
+event_window_mark(
+	struct bind_window *window,
+	int activates,
+	int touches)
+{
 	struct bind_window *parent;
 	uint64_t now;
 	int depth;
 
 	/* The window, then its ancestors as far as this agent holds them. */
 	now = wb_os_monotonic_ns();
-	window->activated = 1;
-	window->activation_ns = now;
-	for (depth = 0; depth < 64 && window->parent_global != NULL; depth++) {
+	for (depth = 0; depth <= 64; depth++) {
+		if (activates) {
+			window->activated = 1;
+			window->activation_ns = now;
+		}
+		if (touches)
+			window->history_touched = 1;
+		if (window->parent_global == NULL)
+			break;
 		if (bind_window_of_global(window->realm, vm_value_cell(window->parent_global), &parent) != 0)
 			break;
 		if (parent == NULL || parent == window)
 			break;
-		parent->activated = 1;
-		parent->activation_ns = now;
 		window = parent;
 	}
 }
@@ -1785,7 +1857,7 @@ bind_fire_mouse_event_covered(
 
 	/* A press is the user's activation. */
 	if (strcmp(type, "mousedown") == 0)
-		bind_window_activate(window);
+		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire_covered(cover, window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, mouse, VM_VALUE_NULL, canceled);
@@ -1849,7 +1921,7 @@ bind_fire_mouse_event_ex_covered(
 
 	/* A press is the user's activation. */
 	if (strcmp(type, "mousedown") == 0)
-		bind_window_activate(window);
+		event_window_press(window, mouse->button);
 
 	/* A MouseEvent at the pointer's place. */
 	status = event_fire_covered(cover, window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);

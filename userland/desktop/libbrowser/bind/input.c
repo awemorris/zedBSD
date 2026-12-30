@@ -250,6 +250,37 @@ const struct bind_interface bind_wheel_event_interface = {
 };
 
 /*
+ * Tells whether a key's press is the user touching a document for the history: Escape, a modifier alone, a key with
+ * Alt or Meta and the keys of Back and Forward are not.
+ */
+int
+bind_key_touches_history(
+	const char *key,
+	unsigned modifiers)
+{
+	/* The keys no user's touch of a document is taken from. */
+	static const char *const untouching[] = {
+		"Escape", "Shift", "Control", "Alt", "Meta", "AltGraph", "BrowserBack", "BrowserForward", NULL
+	};
+	size_t index;
+	int differs;
+
+	/* A shortcut (those of Back and Forward among them) is not one either. */
+	if ((modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* Each name that does not count. */
+	for (index = 0; untouching[index] != NULL; index++) {
+		differs = strcmp(key, untouching[index]);
+		if (differs == 0)
+			return 0;
+	}
+
+	/* Succeeded: the press touches the document. */
+	return 1;
+}
+
+/*
  * Fires a trusted key event (keydown, keyup or keypress; it bubbles, is composed and
  * can be canceled) at a node.
  */
@@ -281,11 +312,20 @@ bind_fire_key_event_covered(
 	vm_value kept_realm;
 	int differs;
 	size_t mark;
+	int touches;
 	int status;
 
-	/* A key's press is the user's activation, the one that leaves fullscreen or a dialog aside. */
-	if (strcmp(type, "keydown") == 0 && strcmp(key->key, "Escape") != 0)
-		bind_window_activate(window);
+	/*
+	 * A key's press is the user's activation, the one that leaves fullscreen or a dialog aside; a modifier alone or a
+	 * shortcut is no touch of the document for the history.
+	 */
+	if (strcmp(type, "keydown") == 0 && strcmp(key->key, "Escape") != 0) {
+		touches = bind_key_touches_history(key->key, key->modifiers);
+		if (touches)
+			bind_window_activate(window);
+		else
+			bind_window_activate_untouched(window);
+	}
 
 	/* Keeps in slots what is read after a call that may collect. */
 	heap = window->realm->heap;

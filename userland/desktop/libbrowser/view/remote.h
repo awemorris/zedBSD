@@ -313,6 +313,8 @@ void view_focus_left(struct browser_view *view, const struct page *page, int bac
  * PAGE_SCROLL_NONE, by a wheel's distance in pixels.
  */
 void view_scroll_around(struct browser_view *view, struct dom_element *element, int step, double delta_x, double delta_y);
+/* The user's press or key went to a frame of another agent: the page shown is touched with it (the page's own thread). */
+void view_history_touch(struct browser_view *view);
 
 /* What a frame of another agent answered for the program's scroll gesture, on the page's own thread (view.c): whether something in it moves. */
 void view_scroll_answered(struct browser_view *view, uint32_t gesture, int moves);
