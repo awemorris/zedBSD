@@ -93,4 +93,28 @@ int report_on_terminal(void);
 /* "fetching NAME-VERSION" for a program; a person is told by the progress. */
 void report_package_fetch(const char *name, const char *version);
 
+/* A package that is installed already, and one that has no newer version. */
+void report_package_present(const char *name, const char *version);
+void report_package_current(const char *name, const char *version);
+
+/* The start and the end of putting one package in place; old is the version it replaces, or NULL. */
+void report_package_begin(const char *name, const char *old, const char *version);
+void report_package_done(const char *name, const char *old, const char *version);
+void report_package_removed(const char *name, const char *version);
+
+/*
+ * A row of "list": the version installed, what is available ("-" the newest is
+ * installed, "?" not known, else the newer version), and a comment, in which a
+ * tab or a line end is written as a blank.  On a person's terminal the rows are
+ * a table with a head, and end tells what they come to; anywhere else a row is
+ * the four fields with a tab between, and end writes nothing.
+ */
+void report_row(const char *name, const char *version, const char *available, const char *comment);
+void report_rows_end(void);
+
+/* What "update" found, and what "clean" removed. */
+void report_found_releases(unsigned count);
+void report_found_packages(unsigned long count);
+void report_cleaned(unsigned count);
+
 #endif

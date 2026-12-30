@@ -67,6 +67,11 @@ static void terminal_show(const char *text);
 static void check_progress_machine(void);
 static void check_progress_pipe(void);
 static void check_progress_terminal(void);
+static void check_packages_machine(void);
+static void check_packages_person(void);
+static void check_rows_pipe(void);
+static void check_rows_terminal(void);
+static void rows_of_the_example(void);
 
 int
 main(
@@ -86,6 +91,7 @@ main(
 	check_messages_machine();
 	check_plan_machine();
 	check_progress_machine();
+	check_packages_machine();
 
 	/* The sentences for a person. */
 	report_set_machine(0);
@@ -93,8 +99,11 @@ main(
 	check_messages_person();
 	check_plan_person();
 	check_progress_pipe();
+	check_packages_person();
+	check_rows_pipe();
 	terminal_open();
 	check_progress_terminal();
+	check_rows_terminal();
 
 	/* The sizes. */
 	check_size(0, "0 bytes");
@@ -675,4 +684,165 @@ check_progress_terminal(
 	terminal_start();
 	report_package_fetch("a", "1.0");
 	terminal_check("package fetch", "");
+}
+
+/* The package commands, update, clean and list, as a program reads them. */
+static void
+check_packages_machine(
+	void)
+{
+	/* The lines of the package commands. */
+	capture_start();
+	report_package_present("a", "1.0");
+	report_package_current("a", "1.0");
+	report_package_begin("a", NULL, "1.0");
+	report_package_begin("a", "1.0", "1.1");
+	report_package_done("a", NULL, "1.0");
+	report_package_done("a", "1.0", "1.1");
+	report_package_removed("a", "1.1");
+	capture_check("machine packages",
+		      "a-1.0 is already installed\na-1.0 is up to date\ninstalled a-1.0\nupdated a 1.0 -> 1.1\nremoved a-1.1\n", "");
+
+	/* What update found and what clean removed; one is written as many are. */
+	capture_start();
+	report_found_releases(1);
+	report_found_packages(1);
+	report_cleaned(0);
+	report_cleaned(3);
+	capture_check("machine counts", "releases: 1 for this machine\nindex: 1 packages\nremoved 0 files\nremoved 3 files\n", "");
+
+	/* A row of list is its four fields, a tab or line end in the comment a blank, and the end says nothing. */
+	capture_start();
+	report_row("kernel", "r2701-uat-21", "r2701-uat-22", "zedBSD kernel");
+	report_row("a", "1.0", "-", "two\tfields\nand a line");
+	report_rows_end();
+	capture_check("machine rows", "kernel\tr2701-uat-21\tr2701-uat-22\tzedBSD kernel\na\t1.0\t-\ttwo fields and a line\n", "");
+}
+
+/* The package commands, update and clean, as a person reads them. */
+static void
+check_packages_person(
+	void)
+{
+	/* The sentences of the package commands. */
+	capture_start();
+	report_package_present("a", "1.0");
+	report_package_current("a", "1.0");
+	report_package_begin("libbase", NULL, "2.0");
+	report_package_done("libbase", NULL, "2.0");
+	report_package_begin("chromium", "156.0.1", "156.0.2");
+	report_package_done("chromium", "156.0.1", "156.0.2");
+	report_package_removed("mozc", "2.30");
+	capture_check("person packages",
+		      "a 1.0 is already installed.\na 1.0 is up to date.\nInstalling libbase 2.0...\nInstalled libbase 2.0.\n"
+		      "Updating chromium 156.0.1 -> 156.0.2...\nUpdated chromium 156.0.1 -> 156.0.2.\nRemoved mozc 2.30.\n",
+		      "");
+
+	/* One, and more than one. */
+	capture_start();
+	report_found_releases(1);
+	report_found_releases(2);
+	report_found_packages(1);
+	report_found_packages(250);
+	report_cleaned(0);
+	report_cleaned(1);
+	report_cleaned(3);
+	capture_check("person counts",
+		      "Found 1 release for this machine.\nFound 2 releases for this machine.\n"
+		      "Found 1 package in the repository.\nFound 250 packages in the repository.\n"
+		      "There was nothing to remove.\nRemoved 1 downloaded file.\nRemoved 3 downloaded files.\n",
+		      "");
+}
+
+/* The rows of list when what is written is not a terminal. */
+static void
+check_rows_pipe(
+	void)
+{
+	/* The same lines a program reads, and no end. */
+	capture_start();
+	report_row("kernel", "r2701-uat-21", "r2701-uat-22", "zedBSD kernel");
+	report_row("mozc", "2.30", "?", "Japanese input method");
+	report_rows_end();
+	capture_check("person rows in a pipe", "kernel\tr2701-uat-21\tr2701-uat-22\tzedBSD kernel\nmozc\t2.30\t?\tJapanese input method\n", "");
+}
+
+/* The four rows of the description's example. */
+static void
+rows_of_the_example(
+	void)
+{
+	/* Two with a newer version, one newest, one not known. */
+	report_row("kernel", "r2701-uat-21", "r2701-uat-22", "zedBSD kernel");
+	report_row("rootfs", "r2701-uat-22", "-", "zedBSD root file system");
+	report_row("chromium", "156.0.1", "156.0.2", "Web browser");
+	report_row("mozc", "2.30", "?", "Japanese input method");
+}
+
+/* The table of list on a terminal. */
+static void
+check_rows_terminal(
+	void)
+{
+	/* 80 columns: the comment is cut to the width. */
+	terminal_width(80);
+	terminal_start();
+	rows_of_the_example();
+	report_rows_end();
+	terminal_check("list at 80",
+		       "NAME                 INSTALLED         AVAILABLE         COMMENT\n"
+		       "kernel               r2701-uat-21      r2701-uat-22      zedBSD kernel\n"
+		       "rootfs               r2701-uat-22      up to date        zedBSD root file syste\n"
+		       "chromium             156.0.1           156.0.2           Web browser\n"
+		       "mozc                 2.30              not known         Japanese input method\n"
+		       "2 updates are available (sysinst upgrade).\n"
+		       "Some are not known; sysinst list -u asks the repositories.\n");
+
+	/* 60 columns have no room for the comment's column, head and all. */
+	terminal_width(60);
+	terminal_start();
+	rows_of_the_example();
+	report_rows_end();
+	terminal_check("list at 60",
+		       "NAME                 INSTALLED         AVAILABLE\n"
+		       "kernel               r2701-uat-21      r2701-uat-22\n"
+		       "rootfs               r2701-uat-22      up to date\n"
+		       "chromium             156.0.1           156.0.2\n"
+		       "mozc                 2.30              not known\n"
+		       "2 updates are available (sysinst upgrade).\n"
+		       "Some are not known; sysinst list -u asks the repositories.\n");
+
+	/* The narrowest width with a comment (10 bytes), and the one below it; a single update. */
+	terminal_width(68);
+	terminal_start();
+	report_row("chromium", "156.0.1", "156.0.2", "Web browser");
+	report_rows_end();
+	terminal_check("list at 68",
+		       "NAME                 INSTALLED         AVAILABLE         COMMENT\n"
+		       "chromium             156.0.1           156.0.2           Web browse\n"
+		       "1 update is available (sysinst upgrade).\n");
+	terminal_width(67);
+	terminal_start();
+	report_row("chromium", "156.0.1", "-", "Web browser");
+	report_rows_end();
+	terminal_check("list at 67",
+		       "NAME                 INSTALLED         AVAILABLE\n"
+		       "chromium             156.0.1           up to date\n"
+		       "Everything is up to date.\n");
+
+	/* A comment of characters of three bytes is not cut inside one: 11 bytes of room hold three. */
+	terminal_width(69);
+	terminal_start();
+	report_row("a", "1.0", "?", "\343\201\202\343\201\202\343\201\202\343\201\202\343\201\202\343\201\202");
+	report_rows_end();
+	terminal_check("list cut in UTF-8",
+		       "NAME                 INSTALLED         AVAILABLE         COMMENT\n"
+		       "a                    1.0               not known         \343\201\202\343\201\202\343\201\202\n"
+		       "Some are not known; sysinst list -u asks the repositories.\n");
+
+	/* No row, no head and no end. */
+	terminal_width(80);
+	terminal_start();
+	report_rows_end();
+	terminal_check("list of nothing", "");
 }

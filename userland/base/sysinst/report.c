@@ -33,6 +33,14 @@
 #define REPORT_WIDTH_DEFAULT	80
 #define REPORT_PERIOD_MS	200
 
+/*
+ * The bytes of a row of the table of "list" before its comment (the name and
+ * the two versions, each with the blank after it), and the shortest comment
+ * that is worth its column.
+ */
+#define REPORT_ROW_FIXED	57
+#define REPORT_COMMENT_MIN	10
+
 /* The words of one step: the one a program reads, the sentence a person reads. */
 struct report_step_text {
 	const char *word;
@@ -62,6 +70,17 @@ static uint64_t report_progress_done;
 static size_t report_progress_length;
 static uint64_t report_progress_time;
 
+/*
+ * The table of "list" on a terminal: the rows written, those with a newer
+ * version and those whose newer version is not known, and the bytes a comment
+ * may take (0 when there is no column for it).  The first row sets the width
+ * and writes the head; report_rows_end() ends the table.
+ */
+static unsigned report_rows;
+static unsigned report_rows_newer;
+static unsigned report_rows_unknown;
+static size_t report_rows_comment;
+
 /* The texts of the steps, in the order of enum report_step. */
 static const struct report_step_text report_step_texts[] = {
 	{ "update", "Checking for updates..." },
@@ -78,6 +97,9 @@ static void report_size_text(uint64_t size, char *text, size_t capacity);
 static void report_plan_head(void);
 static void report_progress_draw(void);
 static uint64_t report_milliseconds(void);
+static int report_width(void);
+static void report_field(const char *text, size_t length);
+static void report_rows_head(void);
 
 /*
  * Chooses the form of what is written: the lines for a program (machine set),
@@ -538,6 +560,242 @@ report_package_fetch(
 }
 
 /*
+ * Writes that a package is installed already.
+ */
+void
+report_package_present(
+	const char *name,
+	const char *version)
+{
+	/* The package stays as it is. */
+	if (report_machine)
+		printf("%s-%s is already installed\n", name, version);
+	else
+		printf("%s %s is already installed.\n", name, version);
+	fflush(stdout);
+}
+
+/*
+ * Writes that a package has no newer version.
+ */
+void
+report_package_current(
+	const char *name,
+	const char *version)
+{
+	/* Nothing is to be done. */
+	if (report_machine)
+		printf("%s-%s is up to date\n", name, version);
+	else
+		printf("%s %s is up to date.\n", name, version);
+	fflush(stdout);
+}
+
+/*
+ * Writes that a package is being put in place, as the version it becomes.
+ */
+void
+report_package_begin(
+	const char *name,
+	const char *old,
+	const char *version)
+{
+	/* A program is told only when the package is in place. */
+	if (report_machine)
+		return;
+	if (old == NULL)
+		printf("Installing %s %s...\n", name, version);
+	else
+		printf("Updating %s %s -> %s...\n", name, old, version);
+	fflush(stdout);
+}
+
+/*
+ * Writes that a package is in place.
+ */
+void
+report_package_done(
+	const char *name,
+	const char *old,
+	const char *version)
+{
+	/* A new package, or one that replaced another version. */
+	if (report_machine) {
+		if (old == NULL)
+			printf("installed %s-%s\n", name, version);
+		else
+			printf("updated %s %s -> %s\n", name, old, version);
+	} else {
+		if (old == NULL)
+			printf("Installed %s %s.\n", name, version);
+		else
+			printf("Updated %s %s -> %s.\n", name, old, version);
+	}
+	fflush(stdout);
+}
+
+/*
+ * Writes that a package was removed.
+ */
+void
+report_package_removed(
+	const char *name,
+	const char *version)
+{
+	/* The version is "?" when the record could not be read. */
+	if (report_machine)
+		printf("removed %s-%s\n", name, version);
+	else
+		printf("Removed %s %s.\n", name, version);
+	fflush(stdout);
+}
+
+/*
+ * Writes one row of "list".
+ */
+void
+report_row(
+	const char *name,
+	const char *version,
+	const char *available,
+	const char *comment)
+{
+	const char *shown;
+	size_t length;
+	int terminal;
+	int current;
+	int unknown;
+
+	/* Anywhere but a person's terminal a row is its four fields, the comment whole. */
+	terminal = report_on_terminal();
+	if (!terminal) {
+		printf("%s\t%s\t%s\t", name, version, available);
+		report_field(comment, strlen(comment));
+		putchar('\n');
+		fflush(stdout);
+		return;
+	}
+
+	/* The head comes before the first row. */
+	if (report_rows == 0U)
+		report_rows_head();
+
+	/* What is available is told in words, and counted for the end of the table. */
+	current = strcmp(available, "-");
+	unknown = strcmp(available, "?");
+	shown = available;
+	report_rows++;
+	if (current == 0) {
+		shown = "up to date";
+	} else if (unknown == 0) {
+		shown = "not known";
+		report_rows_unknown++;
+	} else {
+		report_rows_newer++;
+	}
+
+	/* Without a comment column the row ends at what is available. */
+	if (report_rows_comment == 0U) {
+		printf("%-20s %-17s %s\n", name, version, shown);
+		fflush(stdout);
+		return;
+	}
+
+	/* As much of the comment as the width holds, not cut inside a character of UTF-8. */
+	length = strlen(comment);
+	if (length > report_rows_comment) {
+		length = report_rows_comment;
+		while (length > 0U && ((unsigned char)comment[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+	printf("%-20s %-17s %-17s ", name, version, shown);
+	report_field(comment, length);
+	putchar('\n');
+	fflush(stdout);
+}
+
+/*
+ * Ends the rows of "list": on a terminal, what they come to.
+ */
+void
+report_rows_end(
+	void)
+{
+	/* A table with no row, and rows that are not a table, say nothing. */
+	if (report_rows == 0U)
+		return;
+
+	/* The updates, then what could not be told. */
+	if (report_rows_newer == 1U)
+		printf("1 update is available (sysinst upgrade).\n");
+	else if (report_rows_newer > 1U)
+		printf("%u updates are available (sysinst upgrade).\n", report_rows_newer);
+	if (report_rows_unknown > 0U)
+		printf("Some are not known; sysinst list -u asks the repositories.\n");
+	if (report_rows_newer == 0U && report_rows_unknown == 0U)
+		printf("Everything is up to date.\n");
+	fflush(stdout);
+
+	/* The next table starts anew. */
+	report_rows = 0;
+	report_rows_newer = 0;
+	report_rows_unknown = 0;
+}
+
+/*
+ * Writes how many releases "update" found for this machine.
+ */
+void
+report_found_releases(
+	unsigned count)
+{
+	/* One release, or more. */
+	if (report_machine)
+		printf("releases: %u for this machine\n", count);
+	else if (count == 1U)
+		printf("Found 1 release for this machine.\n");
+	else
+		printf("Found %u releases for this machine.\n", count);
+	fflush(stdout);
+}
+
+/*
+ * Writes how many packages the repository has.
+ */
+void
+report_found_packages(
+	unsigned long count)
+{
+	/* One package, or more. */
+	if (report_machine)
+		printf("index: %lu packages\n", count);
+	else if (count == 1UL)
+		printf("Found 1 package in the repository.\n");
+	else
+		printf("Found %lu packages in the repository.\n", count);
+	fflush(stdout);
+}
+
+/*
+ * Writes how many downloaded files "clean" removed.
+ */
+void
+report_cleaned(
+	unsigned count)
+{
+	/* A person is told when there was nothing. */
+	if (report_machine)
+		printf("removed %u files\n", count);
+	else if (count == 0U)
+		printf("There was nothing to remove.\n");
+	else if (count == 1U)
+		printf("Removed 1 downloaded file.\n");
+	else
+		printf("Removed %u downloaded files.\n", count);
+	fflush(stdout);
+}
+
+/*
  * Writes a size in bytes, or in KB, MB or GB of 1000 with one decimal, as the
  * desktop writes sizes.
  */
@@ -581,7 +839,6 @@ static void
 report_progress_draw(
 	void)
 {
-	struct winsize size;
 	char done_text[REPORT_SIZE_MAX];
 	char total_text[REPORT_SIZE_MAX];
 	char line[REPORT_LINE_MAX];
@@ -590,13 +847,9 @@ report_progress_draw(
 	size_t covered;
 	unsigned percent;
 	int width;
-	int error;
 
 	/* The width is read each time, so that a window made narrower is followed. */
-	width = REPORT_WIDTH_DEFAULT;
-	error = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
-	if (error == 0 && size.ws_col != 0)
-		width = size.ws_col;
+	width = report_width();
 
 	/* The last column is left free, as writing it wraps on some terminals. */
 	limit = (size_t)width - 1U;
@@ -650,4 +903,58 @@ report_milliseconds(
 
 	/* Succeeded: the time in milliseconds. */
 	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+}
+
+/* Reads the width of the terminal, or gives 80 when it does not tell. */
+static int
+report_width(
+	void)
+{
+	struct winsize size;
+	int error;
+
+	/* A terminal that fails to answer, or answers nothing. */
+	error = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+	if (error != 0 || size.ws_col == 0)
+		return REPORT_WIDTH_DEFAULT;
+
+	/* Succeeded: the columns of the terminal. */
+	return size.ws_col;
+}
+
+/* Writes the first bytes of a text, each tab or line end among them as a blank, so that a row keeps its fields. */
+static void
+report_field(
+	const char *text,
+	size_t length)
+{
+	size_t i;
+
+	/* Each byte. */
+	for (i = 0; i < length; i++) {
+		if (text[i] == '\t' || text[i] == '\n' || text[i] == '\r')
+			putchar(' ');
+		else
+			putchar(text[i]);
+	}
+}
+
+/* Writes the head of the table of "list", and chooses whether it has a column for the comments. */
+static void
+report_rows_head(
+	void)
+{
+	int room;
+
+	/* The last column of the terminal is left free. */
+	room = report_width() - 1 - REPORT_ROW_FIXED;
+	report_rows_comment = 0;
+	if (room >= REPORT_COMMENT_MIN)
+		report_rows_comment = (size_t)room;
+
+	/* The head, with the column or without it. */
+	if (report_rows_comment == 0U)
+		printf("%-20s %-17s %s\n", "NAME", "INSTALLED", "AVAILABLE");
+	else
+		printf("%-20s %-17s %-17s %s\n", "NAME", "INSTALLED", "AVAILABLE", "COMMENT");
 }
