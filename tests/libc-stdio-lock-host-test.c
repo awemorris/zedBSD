@@ -20,6 +20,7 @@
 #include "uapi/syscall.h"
 
 #define KERNEL_EIO 5
+#define KERNEL_EILSEQ 61
 #define KERNEL_ESPIPE 49
 #define LIBRARY_IONBF 2
 #define TERMINAL_FD 5
@@ -363,6 +364,29 @@ test_fgetwc(void)
 	finish_race(stream, thread);
 }
 
+/* Verifies fgetwc marks the stream when the input ends inside a character. */
+static void
+test_fgetwc_cut(void)
+{
+	static const int steps[] = { 0xc3, STEP_END };
+	struct __stdio_file *stream;
+	wint_t result;
+
+	/* One thread reads alone here, so the race hooks stay off. */
+	case_name = "fgetwc-cut";
+	terminal_steps = steps;
+	terminal_count = 2;
+	terminal_next = 0;
+	stream = zed_fdopen(TERMINAL_FD, "r");
+	check(zed_setvbuf(stream, NULL, LIBRARY_IONBF, 0), 0, "setvbuf");
+
+	result = zed_fgetwc(stream);
+	check(result == WEOF ? 1 : 0, 1, "WEOF on a character cut by the end");
+	check(*zed___libc_errno_location(), KERNEL_EILSEQ, "EILSEQ on a cut character");
+	check(zed_ferror(stream) != 0 ? 1 : 0, 1, "error indicator on a cut character");
+	zed_fclose(stream);
+}
+
 /* Verifies fgetws rejects a cut line when another thread reads EOF concurrently. */
 static void
 test_fgetws(void)
@@ -386,6 +410,7 @@ main(void)
 	test_getdelim();
 	test_fgetln();
 	test_fgetwc();
+	test_fgetwc_cut();
 	test_fgetws();
 
 	printf("%d checks, %d failed\n", total, failed);

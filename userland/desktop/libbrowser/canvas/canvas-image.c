@@ -46,20 +46,15 @@ struct canvas_samples {
 	int smooth;
 };
 
-/* What a pixel of a transformed drawing needs to find its color in the picture. */
+/*
+ * What a pixel of a transformed drawing needs to find its color in the
+ * picture: the held sampling and the first pixel of its part, and, where the
+ * area is averaged, the footprint of a pixel.
+ */
 struct canvas_image_shade {
-	const struct canvas_samples *samples;
-	struct vec_matrix inverse;
-	double sx;
-	double sy;
-	double dx;
-	double dy;
-	double scale_x;
-	double scale_y;
-	double left;
-	double top;
-	double right;
-	double bottom;
+	struct canvas_sampling sampling;
+	const uint32_t *pixels;
+	size_t stride;
 	double foot_x;
 	double foot_y;
 	int use_area;
@@ -85,6 +80,7 @@ static int canvas_samples_prepare(const struct canvas_surface *surface, const st
 static uint32_t canvas_image_shade_pixel(void *context, int x, int y);
 static int canvas_image_places(const struct canvas_surface *surface, const struct img_bitmap *source, const struct canvas_placement *place);
 static void canvas_image_put_area(struct canvas_surface *surface, const struct canvas_samples *samples, const struct canvas_placement *place, double low_x, double high_x, double low_y, double high_y);
+static struct canvas_fill *canvas_image_fill(const struct canvas_surface *surface, const struct img_bitmap *source, const struct img_bitmap *active_source, const struct canvas_sampling *sampling);
 
 /*
  * Draws the rectangle (sx, sy, sw, sh) of a picture into the rectangle
@@ -198,6 +194,7 @@ canvas_image_put(
 	double top;
 	double bottom;
 	struct canvas_image_shade shade;
+	struct canvas_fill *fill;
 	double outer[4];
 	int first_row;
 	int last_row;
@@ -238,12 +235,20 @@ canvas_image_put(
 		dh = -dh;
 	}
 
-	/* A move of the drawing is made first; a turn or a stretch, or a clip of another shape than a box of pixels, is another way of drawing. */
+	/*
+	 * A move and a stretch of the drawing are made first, and leave a picture
+	 * placed on the canvas's axes; a turn or a mirroring, or a clip of another
+	 * shape than a box of pixels, is another way of drawing.
+	 */
 	clearing = surface->apart != NULL && surface->apart->composite == CANVAS_COMPOSITE_CLEAR;
-	general = !canvas_is_axis_aligned(&surface->state) || surface->state.matrix.a != 1.0f || surface->state.matrix.d != 1.0f || clearing;
+	general = !canvas_is_axis_aligned(&surface->state) || !(surface->state.matrix.a > 0.0f) || !(surface->state.matrix.d > 0.0f) || clearing;
 	if (!general) {
-		dx += (double)surface->state.matrix.e;
-		dy += (double)surface->state.matrix.f;
+		dx = dx * (double)surface->state.matrix.a + (double)surface->state.matrix.e;
+		dy = dy * (double)surface->state.matrix.d + (double)surface->state.matrix.f;
+		dw *= (double)surface->state.matrix.a;
+		dh *= (double)surface->state.matrix.d;
+		if (!isfinite(dx) || !isfinite(dy) || !isfinite(dw) || !isfinite(dh) || dw == 0.0 || dh == 0.0)
+			return;
 	}
 
 	/* How a point of the source maps to the destination: d = origin + (s - source origin) * scale. */
@@ -333,23 +338,33 @@ canvas_image_put(
 
 	/* A transformed or shape-clipped drawing: the destination is a shape, whose pixels find their colors by the inverse transform. */
 	if (general) {
-		error = canvas_matrix_invert_single(&shade.inverse, &surface->state.matrix, 1.0);
+		memset(&shade, 0, sizeof(shade));
+		error = canvas_matrix_invert_single(&shade.sampling.inverse, &surface->state.matrix, 1.0);
 		if (error != 0)
 			return;
 		error = canvas_samples_prepare(surface, active_source, source_low_x, source_high_x, source_low_y, source_high_y, &samples, &copy);
 		if (error != 0)
 			return;
-		shade.samples = &samples;
-		shade.sx = sx;
-		shade.sy = sy;
-		shade.dx = dx;
-		shade.dy = dy;
-		shade.scale_x = scale_x;
-		shade.scale_y = scale_y;
-		shade.left = left;
-		shade.top = top;
-		shade.right = right;
-		shade.bottom = bottom;
+		shade.sampling.part[0] = samples.left;
+		shade.sampling.part[1] = samples.top;
+		shade.sampling.part[2] = samples.right;
+		shade.sampling.part[3] = samples.bottom;
+		shade.sampling.repeat_x = 0;
+		shade.sampling.repeat_y = 0;
+		shade.sampling.smooth = samples.smooth;
+		shade.sampling.held = 1;
+		shade.sampling.limits[0] = left;
+		shade.sampling.limits[1] = top;
+		shade.sampling.limits[2] = right;
+		shade.sampling.limits[3] = bottom;
+		shade.sampling.sx = sx;
+		shade.sampling.sy = sy;
+		shade.sampling.dx = dx;
+		shade.sampling.dy = dy;
+		shade.sampling.scale_x = scale_x;
+		shade.sampling.scale_y = scale_y;
+		shade.pixels = samples.pixels;
+		shade.stride = samples.stride;
 		shade.foot_x = ratio_x;
 		shade.foot_y = ratio_y;
 		shade.use_area = use_area;
@@ -359,10 +374,15 @@ canvas_image_put(
 		outer[3] = bottom;
 		/* Under clear the picture's place is what is taken, whatever its pixels. */
 		if (canvas_rects_coverage(surface, outer, NULL)) {
-			if (clearing)
-				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0xff000000U, NULL, NULL, &surface->cover, note);
-			else
-				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0, canvas_image_shade_pixel, &shade, &surface->cover, note);
+			if (clearing) {
+				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0xff000000U, NULL, NULL, &surface->cover, NULL, note);
+			} else {
+				fill = NULL;
+				if (use_area == 0)
+					fill = canvas_image_fill(surface, source, active_source, &shade.sampling);
+				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0, canvas_image_shade_pixel, &shade, &surface->cover, fill, note);
+				canvas_fill_release(fill);
+			}
 		}
 		free(copy);
 		return;
@@ -474,10 +494,48 @@ canvas_image_put(
 }
 
 /*
+ * Makes the fill a record keeps for a picture drawn turned, mirrored or in a
+ * clip of another shape: its pixels (of its smaller copy, by the same hold)
+ * and how the canvas's pixels find their colors in them.  NULL where the
+ * record may not point at the picture, or memory runs out.
+ */
+static struct canvas_fill *
+canvas_image_fill(
+	const struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	const struct img_bitmap *active_source,
+	const struct canvas_sampling *sampling)
+{
+	struct canvas_fill *fill;
+	struct img_bitmap picture;
+	int fits;
+	int near;
+
+	/* Only where the page keeps fills, and not in a layer drawn apart. */
+	if (surface->apart != NULL || surface->spares == NULL || !surface->spares->fills)
+		return NULL;
+
+	/* A part of the picture that the record may point at, read at points a GPU reaches. */
+	fits = canvas_picture_fits(surface, source, sampling->part);
+	if (!fits)
+		return NULL;
+	near = canvas_sampling_near(surface, sampling);
+	if (!near)
+		return NULL;
+
+	/* Succeeded: the fill of the picture's pixels, or NULL (drawn then). */
+	picture = *source;
+	picture.pixels = active_source->pixels;
+	picture.width = active_source->width;
+	picture.height = active_source->height;
+	fill = canvas_fill_create_picture(&picture, source->width, source->height, sampling, surface->state.global_alpha);
+	return fill;
+}
+
+/*
  * Tells whether a record may point at a picture drawImage placed rather than
- * keep a copy of the pixels: a drawing not apart, a picture whose hold keeps
- * its pixels as they are (every drawer of pixels another holds draws into
- * others), not the canvas's own, and a part of it that fits.
+ * keep a copy of the pixels: a drawing not apart, and a part of the picture
+ * it may point at (canvas_picture_fits).
  */
 static int
 canvas_image_places(
@@ -485,27 +543,119 @@ canvas_image_places(
 	const struct img_bitmap *source,
 	const struct canvas_placement *place)
 {
-	size_t bytes;
-	int width;
-	int height;
+	int fits;
 
 	/* A record, with what the GPU draws from it allowed. */
 	if (surface->log == NULL || surface->apart != NULL || surface->spares == NULL || !surface->spares->fills)
 		return 0;
 
+	/* A part of the picture that the record may point at. */
+	fits = canvas_picture_fits(surface, source, place->source);
+	return fits;
+}
+
+/*
+ * Tells whether a record may point at a part (left, top, right, bottom) of a
+ * picture: pixels a hold keeps as they are (every drawer of pixels another
+ * holds draws into others), another picture than the canvas's, and a part no
+ * larger than the GPU's store takes, nor than the canvas.
+ */
+int
+canvas_picture_fits(
+	const struct canvas_surface *surface,
+	const struct img_bitmap *picture,
+	const int part[4])
+{
+	size_t bytes;
+	int width;
+	int height;
+
 	/* Pixels a hold keeps, which are another picture than the canvas's. */
-	if (source->hold == NULL || source->serial == 0U || source->pixels == surface->bitmap.pixels)
+	if (picture->hold == NULL || picture->serial == 0U || picture->pixels == surface->bitmap.pixels)
 		return 0;
 
 	/* A part no larger than the store takes, nor than the canvas. */
-	width = place->source[2] - place->source[0];
-	height = place->source[3] - place->source[1];
+	width = part[2] - part[0];
+	height = part[3] - part[1];
 	if (width > CANVAS_PLACED_SIDE_MAX || height > CANVAS_PLACED_SIDE_MAX)
 		return 0;
 	bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
 	if (bytes > CANVAS_PLACED_BYTES_MAX || bytes > (size_t)surface->width * (size_t)surface->height * sizeof(uint32_t))
 		return 0;
+
+	/* Succeeded: the record may point at it. */
 	return 1;
+}
+
+/*
+ * Gives the point of the picture a held sampling reads for the pixel (x, y):
+ * the pixel's centre in the user's space, kept on the drawing's rectangle.
+ */
+void
+canvas_sampling_held_point(
+	const struct canvas_sampling *sampling,
+	int x,
+	int y,
+	double *u,
+	double *v)
+{
+	struct vec_point center;
+	struct vec_point point;
+	double ux;
+	double uy;
+
+	/* The pixel's centre in the user's space, kept on the rectangle. */
+	center.x = (float)x + 0.5f;
+	center.y = (float)y + 0.5f;
+	point = vec_matrix_apply(&sampling->inverse, center);
+	ux = (double)point.x;
+	uy = (double)point.y;
+	if (ux < sampling->limits[0])
+		ux = sampling->limits[0];
+	if (ux > sampling->limits[2])
+		ux = sampling->limits[2];
+	if (uy < sampling->limits[1])
+		uy = sampling->limits[1];
+	if (uy > sampling->limits[3])
+		uy = sampling->limits[3];
+
+	/* The picture's point there. */
+	*u = sampling->sx + (ux - sampling->dx) / sampling->scale_x;
+	*v = sampling->sy + (uy - sampling->dy) / sampling->scale_y;
+}
+
+/*
+ * Gives the color a held sampling paints the pixel (x, y) with (0xAARRGGBB,
+ * straight alpha): the picture at its point, blended or the nearest pixel, the
+ * part's edge pixels standing for what lies beyond.  pixels points at the
+ * part's first pixel, its rows stride apart.
+ */
+uint32_t
+canvas_sampling_held(
+	const struct canvas_sampling *sampling,
+	const uint32_t *pixels,
+	size_t stride,
+	int x,
+	int y)
+{
+	struct canvas_samples samples;
+	double u;
+	double v;
+	uint32_t color;
+
+	/* The part as drawImage samples it. */
+	samples.pixels = pixels;
+	samples.stride = stride;
+	samples.left = sampling->part[0];
+	samples.top = sampling->part[1];
+	samples.right = sampling->part[2];
+	samples.bottom = sampling->part[3];
+	samples.smooth = sampling->smooth;
+
+	/* Succeeded: the color at the pixel's point. */
+	canvas_sampling_held_point(sampling, x, y, &u, &v);
+	color = canvas_sample(&samples, u, v);
+	return color;
 }
 
 /*
@@ -1029,9 +1179,10 @@ canvas_samples_prepare(
 }
 
 /*
- * Gives the color of the picture for a pixel of the canvas: the point of
- * the pixel's center, held inside the destination rectangle, mapped back
- * through the inverse transform and the rectangle to the source.
+ * Gives the color of one device pixel of a transformed drawing: the pixel's
+ * center taken back into the user's space, kept on the rectangle and read in
+ * the picture; a smooth drawing keeps the picture's edge pixels on a pixel
+ * the rectangle covers only in part.
  */
 static uint32_t
 canvas_image_shade_pixel(
@@ -1040,43 +1191,30 @@ canvas_image_shade_pixel(
 	int y)
 {
 	const struct canvas_image_shade *shade;
-	struct vec_point point;
-	struct vec_point center;
-	double ux;
-	double uy;
+	const int *part;
 	double sample_u;
 	double sample_v;
+	uint32_t color;
 
-	/* The pixel's center in the user's space, kept on the rectangle. */
+	/* Blended or nearest, at the pixel's point. */
 	shade = context;
-	center.x = (float)x + 0.5f;
-	center.y = (float)y + 0.5f;
-	point = vec_matrix_apply(&shade->inverse, center);
-	ux = (double)point.x;
-	uy = (double)point.y;
-	if (ux < shade->left)
-		ux = shade->left;
-	if (ux > shade->right)
-		ux = shade->right;
-	if (uy < shade->top)
-		uy = shade->top;
-	if (uy > shade->bottom)
-		uy = shade->bottom;
-
-	/* The picture's color there, averaged over the footprint when area sampling is active. */
-	sample_u = shade->sx + (ux - shade->dx) / shade->scale_x;
-	sample_v = shade->sy + (uy - shade->dy) / shade->scale_y;
-	if (shade->use_area != 0) {
-		return img_sample_area(shade->samples->pixels,
-				       shade->samples->stride,
-				       0,
-				       0,
-				       shade->samples->right - shade->samples->left,
-				       shade->samples->bottom - shade->samples->top,
-				       sample_u - shade->foot_x * 0.5 - (double)shade->samples->left,
-				       sample_u + shade->foot_x * 0.5 - (double)shade->samples->left,
-				       sample_v - shade->foot_y * 0.5 - (double)shade->samples->top,
-				       sample_v + shade->foot_y * 0.5 - (double)shade->samples->top);
+	if (shade->use_area == 0) {
+		color = canvas_sampling_held(&shade->sampling, shade->pixels, shade->stride, x, y);
+		return color;
 	}
-	return canvas_sample(shade->samples, sample_u, sample_v);
+
+	/* Averaged over the footprint when area sampling is active. */
+	canvas_sampling_held_point(&shade->sampling, x, y, &sample_u, &sample_v);
+	part = shade->sampling.part;
+	color = img_sample_area(shade->pixels,
+				shade->stride,
+				0,
+				0,
+				part[2] - part[0],
+				part[3] - part[1],
+				sample_u - shade->foot_x * 0.5 - (double)part[0],
+				sample_u + shade->foot_x * 0.5 - (double)part[0],
+				sample_v - shade->foot_y * 0.5 - (double)part[1],
+				sample_v + shade->foot_y * 0.5 - (double)part[1]);
+	return color;
 }

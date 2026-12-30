@@ -249,6 +249,8 @@ static void main_opened(void);
 static void main_recent_refresh(void);
 static void main_recent_follow(void);
 static void main_replace_panel(uint64_t now_us, const struct kl_style *style, const struct kl_rect *area);
+static void main_float_panel(const struct kl_style *style, const struct kl_rect *panel);
+static void main_panel_place(const struct kl_rect *area, int height, struct kl_rect *panel);
 static void main_find_panel(uint64_t now_us, const struct kl_style *style, const struct kl_rect *area);
 static void main_panel_find_text(char *text, size_t size);
 static void main_host(struct te_app *app);
@@ -1147,6 +1149,69 @@ main_recent_refresh(void)
 	te_menu_recent(&main_menu, &main_app);
 }
 
+/* Draws the ground of a panel over the text: solid, as the text under it would show through a glass one. */
+static void
+main_float_panel(
+	const struct kl_style *style,
+	const struct kl_rect *panel)
+{
+	struct kl_style solid;
+
+	/* The window's look without its glass. */
+	solid = *style;
+	solid.glass = 0;
+	kl_panel(&solid, panel, 0);
+}
+
+/*
+ * Places the Find or the Replace panel in the middle of the card, narrower
+ * in a narrow window: near the top, or near the bottom when it would cover
+ * the caret, which is at the place found.  It stays where it is until it
+ * covers the caret and the other place would not, so that its buttons keep
+ * still under the pointer.
+ */
+static void
+main_panel_place(
+	const struct kl_rect *area,
+	int height,
+	struct kl_rect *panel)
+{
+	static int low;
+	struct te_rect pixels;
+	struct kl_rect caret;
+	int places[2];
+	int covers[2];
+	int index;
+
+	/* Its size, and the middle of the card. */
+	panel->width = MAIN_REPLACE_WIDTH;
+	if (panel->width > area->width - 32)
+		panel->width = area->width - 32;
+	panel->height = height;
+	panel->x = area->x + (area->width - panel->width) / 2;
+
+	/* The two places, and whether each would cover the caret's row. */
+	te_app_caret_rect(&main_app, &pixels);
+	main_units_rect(&pixels, &caret);
+	places[0] = area->y + MAIN_REPLACE_TOP;
+	places[1] = area->y + area->height - MAIN_REPLACE_TOP - height;
+	for (index = 0; index < 2; index++) {
+		covers[index] = 0;
+		if (caret.y < places[index] + height && caret.y + caret.height > places[index])
+			covers[index] = 1;
+	}
+
+	/* A card with no room for a lower place keeps the panel at its top. */
+	if (places[1] <= places[0]) {
+		low = 0;
+	} else if (covers[low] != 0 && covers[1 - low] == 0) {
+		low = 1 - low;
+	}
+
+	/* The place kept. */
+	panel->y = places[low];
+}
+
 /*
  * Draws Edit > Replace's panel over the card and carries out what was done
  * with it (ws128-p003): the text to find and its replacement, Replace (or
@@ -1169,7 +1234,6 @@ main_replace_panel(
 	int replace_one;
 	int replace_all;
 	int done;
-	int width;
 	int top;
 	int taken;
 	char room[TYPED_LOG_ROOM];
@@ -1194,18 +1258,12 @@ main_replace_panel(
 		te_log("REPLACE open find=%s", said);
 	}
 
-	/* The panel near the card's top, in its middle, narrower in a narrow window. */
-	width = MAIN_REPLACE_WIDTH;
-	if (width > area->width - 32)
-		width = area->width - 32;
-	panel.x = area->x + (area->width - width) / 2;
-	panel.y = area->y + MAIN_REPLACE_TOP;
-	panel.width = width;
-	panel.height = MAIN_REPLACE_HEIGHT;
+	/* The panel, where it does not cover the place found. */
+	main_panel_place(area, MAIN_REPLACE_HEIGHT, &panel);
 
 	/* The frame of input of its own: the panel, the two fields and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
-	kl_panel(style, &panel, 0);
+	main_float_panel(style, &panel);
 	top = kl_card(style, &panel, "Replace", "The next place found is selected; Replace All can be undone at once.");
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
@@ -1285,7 +1343,6 @@ main_find_panel(
 	int next;
 	int previous;
 	int done;
-	int width;
 	int top;
 	int taken;
 	char room[TYPED_LOG_ROOM];
@@ -1303,18 +1360,12 @@ main_find_panel(
 		te_log("FIND open find=%s", said);
 	}
 
-	/* The panel near the card's top, in its middle, narrower in a narrow window. */
-	width = MAIN_REPLACE_WIDTH;
-	if (width > area->width - 32)
-		width = area->width - 32;
-	panel.x = area->x + (area->width - width) / 2;
-	panel.y = area->y + MAIN_REPLACE_TOP;
-	panel.width = width;
-	panel.height = MAIN_FIND_HEIGHT;
+	/* The panel, where it does not cover the place found. */
+	main_panel_place(area, MAIN_FIND_HEIGHT, &panel);
 
 	/* The frame of input of its own: the panel, the field and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
-	kl_panel(style, &panel, 0);
+	main_float_panel(style, &panel);
 	top = kl_card(style, &panel, "Find", "The place found is selected as you type; Next and Previous go on.");
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;

@@ -783,6 +783,8 @@ http_fetch_lines(
 	}
 	if (send != NULL && send->worker)
 		destination = "worker";
+	if (send != NULL && send->track)
+		destination = "track";
 	if (send != NULL && send->mode != 0) {
 		switch (send->mode) {
 		case NET_MODE_CORS:

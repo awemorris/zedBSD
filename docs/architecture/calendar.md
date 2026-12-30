@@ -602,6 +602,240 @@ is done (`CE_DONE`).  The other members of a change are not looked at.
 
 Host test: `tests/calendar-compare-host-test.sh`.
 
+### The daemon
+
+`calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
+compositor starts it.  It is built on libonline's common daemon, with one row
+per service: Microsoft Graph for accounts of a company or a school and for
+personal ones.  An account of another service shows as broken.  Every calendar
+is only looked at so far, so Calendar puts no change for it; of the changes the
+daemon takes, new events, and changes and removals of an event or a whole
+series, are sent (below); a change of one turn and an answer are refused and
+stay blocked.
+
+Rounds come every 60 seconds while the account is in front, every 15 minutes
+behind, and every 30 minutes on battery.  The list of calendars is read at the
+start, an hour after the last time, five minutes after it while in front, and
+on the round after a calendar was found missing.  A shown calendar's events
+are read every round, a hidden one's at the start and once a day.
+
+A list is taken only whole: a page that fails, is not a list or points at
+another server changes nothing.  Only the first 200 calendars are kept.  The
+records are written only when they change.
+
+A calendar a list leaves out is not removed at once, because a service in
+trouble can give an empty or a short list for a while.  It is removed, with
+its events, only when at least two lists in a row were without it and ten
+minutes have passed since the first of them; a list that has it again starts
+the count over, and the count is kept in the record across restarts.  An event
+with a change that still waits stays, and then so does the calendar, to be
+looked at only.
+
+Host test: `tests/calendarsync-daemon-host-test.sh`.
+
+### What Microsoft Graph gives
+
+`calendarsync/graph-event.c` reads one element of Graph's events or calendars
+into the records above.  It uses no network and no table.
+
+| `type` | `kind` | Read |
+| --- | --- | --- |
+| `singleInstance`, or none with no `seriesMasterId` | `one` | Everything |
+| `seriesMaster` | `series` | Everything, the rule in `rules` and `turns` 1; a rule no line says gives no line and `partly` 1 |
+| `occurrence` | `turn` | The id, the entity tag, `series`, `original`, the times, `can`, the answer and the people; the texts are the series' |
+| `exception`, or another with `seriesMasterId` | `change` | Everything, `series` and `original` |
+| `isCancelled` with `seriesMasterId` | `gone` | The id, the entity tag, `series` and `original` |
+
+An element with `@removed` has nothing to read.  A cancelled `one` or `series`
+is read as usual and can only be deleted.
+
+Times arrive as clocks of UTC.  A time in a zone known here, told by
+`originalStartTimeZone` (or `originalEndTimeZone`), is the clock of that zone
+under its IANA name; in a zone nobody knows it is the clock of UTC under the
+name as it came, with the moment, and the event is not moved.  `original` is
+`originalStart` on the clock of the series.
+
+| What may be done | When |
+| --- | --- |
+| `change`, `when`, `notes`, `delete`, `alarm` | The account organizes the event, or nobody else is in it |
+| `answer`, `alarm`, `delete` | The account is invited |
+| Without `notes` | An online meeting, or the body did not come |
+| Without `when` | A zone nobody knows (of the series too), or a rule no line says |
+
+`tells` holds `change`, `delete` and `alarm` whenever anyone but the account is
+in the event.  The calendar's own right to write (`can_write`) is not put into
+`can`: the reader looks at both.
+
+A list of more than 200 people keeps the account and the organizer among the
+first 200, and `people_count` tells how many there are.
+
+Host test: `tests/calendarsync-graph-event-host-test.sh`.
+
+The events of a calendar (`calendarsync/graph-read.c`) are its calendar view
+from the first of this month a year ago to the end of the day before the first
+of this month two years ahead, in UTC.  The view is asked as a delta, the
+main calendar at `me/calendarView/delta` and another at its own address; the
+pages' links are kept as the marks and followed as they are.  The scope of the
+marks is `v1;<from>;<to>`, so a new month reads every calendar again, and the
+events shown before stay until the new reading is whole.  A mark the service
+no longer takes does the same.  The record's `from`, `to` and `month` say what
+is held, written when a reading ends.
+
+The delta gives a turn of a series with its times only, and may not give the
+series itself.  The master of a turn is asked for (`me/events/<id>`) unless
+this reading of the calendar has already seen it, and goes into the same page
+as the turn, so no turn is ever kept without its series; a master the service
+does not have takes its turns with it.  A request that fails fails the whole
+page, which is asked for again.  A page too large to take is asked for again
+with 25 and then 5 items.
+
+The service documents no delta for a calendar other than the main one.  A
+calendar whose first delta request is refused (400, 404, 405 or 501) is read
+whole from its calendar view instead, its `mode` becomes `poll`, and it is read
+again every 30 minutes; what a reading does not give is removed at its end.
+
+A round that has read events for 30 seconds stops after the page at hand and
+asks for another round, which starts with the calendar not finished.
+
+Host test: `tests/calendarsync-graph-host-test.sh`.
+
+### Sending to Microsoft Graph
+
+#### New events
+
+A new event (`CREATE`) goes to `POST /me/calendars/{id}/events` with the
+change's uuid as its `transactionId`.  The service keeps one event of two
+requests with the same mark, for a time it does not say.
+
+| Calendar's field | What is sent |
+| --- | --- |
+| `title` | `subject` |
+| `place` | `location`, its `displayName` only |
+| `notes` | `body`, as `text` |
+| `when` | `start`, `end` and `isAllDay`, always together. The clock is the event's zone's, the zone its Windows name, else its own. A day runs from midnight to the next one, in the system's zone, else `UTC`. A time on the reader's own clock is the system's zone's; a moment in a zone nobody knows is told on `UTC`, and without a known moment the change is refused. |
+| `alarms` | `[]`: `isReminderOn` false. Else `isReminderOn` true and `reminderMinutesBeforeStart`, the minutes closest before the start. Only reminders after the start: refused. `"default"`: neither. |
+| `rules` | `recurrence` of the one `RRULE` line; none: left out of a new event, `null` when a rule is taken away. A line no pattern of the service says, or more than one, is refused. |
+
+Added days (`dates`) are refused, as are an event copied from one with other
+people or online (`of`), a calendar gone or not writable,
+and a refusal of the service (`ErrorAccessDenied` is told as read only).  A
+refused change stays blocked with its reason; nothing was sent.
+
+The event the service answers is written to the table at once.  A series is
+written with its turns counted from the rule, and the calendar is read again
+for its turns.
+
+A new series whose turns were removed (`gone`, a series parted at a turn) is
+created with its rule alone.  Before the creation is done, the removal of each
+of those turns is added to the queue (`DELETE_ONE`, `tell` 0), with a mark made
+from the creation's and the turn's name, so that a creation sent again adds
+each once.  Stopping in between leaves turns the user removed, never loses
+one.
+
+A request whose answer did not come is sent again with the same mark for an
+hour after the first time.  After that the service may have forgotten the mark,
+so the event is looked for first, by the mark among the events of the calendar
+around its start.  Found, the change is done; not found, nothing is sent: it is
+looked for again every five minutes, and after a while the change says that it
+is not known whether it arrived.  A 409 for a mark is looked up the same way;
+not found, the same request goes again, and after five times the change waits
+as a conflict.
+
+| Where the sending stops | What happens next |
+| --- | --- |
+| Before the request (the daemon ends, the power goes) | The change waits and is sent at the next start. |
+| After the request, before its answer is written | The change is unsure and is sent again with the same mark: one event. |
+| The answer is cut, or a 5xx | The same, a few seconds later. |
+| 401, 429, 503 | The account waits and the same change is sent after. |
+| Unsure for more than an hour | Looked for first; never sent blindly. |
+
+#### Changes and removals
+
+A changed (`CHANGE`) or removed (`DELETE`) event is read with
+`GET /me/events/{id}` just before anything is sent, and compared field by field
+(`core/compare.h`).  The new values are first read the way the service tells
+them back: a rule's end as the last day it allows, one reminder only, and no
+`"default"` reminders.  Without this, a change that did arrive would look like
+somebody else's after its answer was lost.
+
+| What the service holds | What happens |
+| --- | --- |
+| Every field has its new value | Nothing is sent; the change is done. |
+| Every field to send still has the old value | `PATCH` of those fields only, with `If-Match` of the version read. |
+| A field has another value | The change waits as `conflict`; nothing is sent. |
+| The event is gone | A change waits as `conflict` and the record is marked gone at the next round; a removal is done. |
+| `412` | Read and compared again; sent again at most five times, then `conflict`. |
+
+`If-Match` is not documented for events, so the event is always read first: a
+service that ignores the header only loses a change of the same field made
+between the reading and the sending.
+
+A change of the times or the rule of a series sends `start`, `end`, `isAllDay`
+and `recurrence` together, `range.startDate` the new first day, and the series
+is written with its turns counted from the rule until the service's turns come.
+Cutting a series short ("this and later") sends `recurrence` only: the
+`pattern` is the one read, byte for byte, and only the `range` is new.  The
+notes of an online meeting are refused.
+
+A removal is sent only when the event still has the title and the start it had
+when it was asked for; another title or start is a `conflict`.
+
+A change the user was not asked about (`tell` 0) is not sent when anybody else
+is in any part of the event: the event, its attendees and organizer, and for a
+series the turns changed on their own (`$expand=exceptionOccurrences`).  What
+cannot be told counts as somebody else.
+
+| Where a change stops | What happens next |
+| --- | --- |
+| Before the request | The change waits and is sent at the next start. |
+| After the request, before its answer is written, or a cut answer | Read again: with the new values there, done without sending; else sent. |
+| A `5xx`, `401`, `429`, `503` | Sent again after a wait, after reading again. |
+| A series cut short: after the new series, before the cut | The later turns show twice, none is lost; the cut follows at the next start. |
+| The new series is refused | The cut is never sent. |
+| A removal: after the request | Read again: gone, done. |
+
+#### One turn of a series
+
+A change (`CHANGE_ONE`) or removal (`DELETE_ONE`) of one turn names it by the
+clock its start had (`original`), while the service gives every turn an id of
+its own.  The id is looked for in this order:
+
+1. The table's record of a changed or spread turn of the series with that name:
+   `GET /me/events/{id}`, used when its `originalStart` gives the name.
+2. `GET /me/events/{series}/instances` for 40 days either side of the original
+   start (366 for a yearly or unknown rule), all pages.  The service lists a
+   turn by where it is now, so the span is wide enough for a moved one.
+3. The master with `cancelledOccurrences` and the `exceptionOccurrences`: a
+   changed turn of the name is read by its id; the name's day among the
+   cancelled ones (`OID.<id>.<date>`, the series' clock), or a master that is
+   gone, says the turn is removed.
+
+A turn is matched by the name its `originalStart` gives on the series' clock,
+the same way the table names it, never by where it starts now.  Two turns of
+one name, or more than twenty pages, are not a match.
+
+| | Found | Removed, or no series | Not found |
+| --- | --- | --- | --- |
+| `CHANGE_ONE` | compared and `PATCH`ed as a whole event is | `conflict`; its record goes | `refused`, detail `TurnNotFound` |
+| `DELETE_ONE` | `DELETE` | done; its record goes | `refused`, detail `TurnNotFound` |
+
+A turn that cannot be found is never taken as removed: that would leave it at
+the service while it is gone here.  A change with `tell` 0 is not sent when
+anybody else is in that turn; guests of other turns do not count.  A turn moved
+over the one before or after it is refused by the service
+(`ErrorOccurrenceCrossingBoundary`, told as `crossing`).
+
+| Where a change of a turn stops | What happens next |
+| --- | --- |
+| During the search | Searched again after a wait. |
+| After the change or removal, before its answer is written | Found again: the new values there, or removed, done without sending. |
+| Between the removals added after a creation | The creation is done again and adds the rest; none twice. |
+
+Host tests: `tests/calendarsync-write-json-host-test.sh`,
+`tests/calendarsync-write-host-test.sh`,
+`tests/calendarsync-change-host-test.sh`,
+`tests/calendarsync-turn-host-test.sh`.
+
 ## Languages
 
 Every text on the screen and in notifications comes from the `calendar`

@@ -188,15 +188,15 @@ msg	and an EFI system partition of 512 MiB	と 512 MiB の EFI システムパ�
 # userland/desktop/installer/flow.c:936
 msg	The computer could not be restarted.	コンピュータを再起動できませんでした。
 # userland/desktop/installer/flow.c:968
-msg	The user name starts with a small letter; then small letters, digits, - and _.	ユーザ名は英小文字で始め、英小文字・数字・-・_ を使います。
+msg	The user name starts with a small letter; then small letters, digits, - and _.	ユーザー名は英小文字で始め、英小文字・数字・-・_ を使います。
 # userland/desktop/installer/flow.c:975
-msg	That user name is the system's own.	そのユーザ名はシステムが使っています。
+msg	That user name is the system's own.	そのユーザー名はシステムが使っています。
 # userland/desktop/installer/flow.c:982
 msg	The full name cannot hold a colon or control characters.	フルネームにはコロンや制御文字を使えません。
 # userland/desktop/installer/flow.c:989
-msg	Type a password for the user.	ユーザのパスワードを入力してください。
+msg	Type a password for the user.	ユーザーのパスワードを入力してください。
 # userland/desktop/installer/flow.c:996
-msg	The user's two passwords differ.	ユーザのパスワードが一致しません。
+msg	The user's two passwords differ.	ユーザーのパスワードが一致しません。
 # userland/desktop/installer/flow.c:1003
 msg	Type a password for root.	root のパスワードを入力してください。
 # userland/desktop/installer/flow.c:1010
@@ -382,7 +382,7 @@ msg	Next page	次のページ
 # userland/desktop/installer/screens.c:1749
 msg	Back to the items	項目に戻る
 # userland/desktop/installer/screens.c:1815
-msg	User name	ユーザ名
+msg	User name	ユーザー名
 # userland/desktop/installer/screens.c:1815
 msg	small letters, such as alice	英小文字（例: alice）
 # userland/desktop/installer/screens.c:1816
@@ -392,7 +392,7 @@ msg	Optional	省略可
 # userland/desktop/installer/screens.c:1817
 msg	Password	パスワード
 # userland/desktop/installer/screens.c:1817
-msg	The user's password	ユーザのパスワード
+msg	The user's password	ユーザーのパスワード
 # userland/desktop/installer/screens.c:1818
 msg	Password again	パスワード（確認）
 # userland/desktop/installer/screens.c:1818, userland/desktop/installer/screens.c:1820
@@ -408,7 +408,7 @@ msg	Computer's name	コンピュータ名
 # userland/desktop/installer/screens.c:1824
 msg	Log in automatically	自動でログイン
 # userland/desktop/installer/screens.c:1838
-msg	The user is an administrator of the installed system (the wheel group).	このユーザはインストールしたシステムの管理者（wheel グループ）になります。
+msg	The user is an administrator of the installed system (the wheel group).	このユーザーはインストールしたシステムの管理者（wheel グループ）になります。
 # userland/desktop/installer/screens.c:1914
 msg	Disk	ディスク
 # userland/desktop/installer/screens.c:1920
@@ -432,7 +432,7 @@ msg	Loader	ローダ
 # userland/desktop/installer/screens.c:2004
 msg	logs in automatically	自動でログイン
 # userland/desktop/installer/screens.c:2009, userland/desktop/installer/screens.c:2310
-msg	User	ユーザ
+msg	User	ユーザー
 # userland/desktop/installer/screens.c:2015
 msg	Everything on the disk is erased.	ディスクの内容はすべて消えます。
 # userland/desktop/installer/screens.c:2026
@@ -510,7 +510,7 @@ msg	What to install	インストールする項目
 # userland/desktop/installer/screens.c:2307
 msg	The base system, the desktop, the firmware and packages	基本システム・デスクトップ・ファームウェア・パッケージ
 # userland/desktop/installer/screens.c:2311
-msg	The user, the passwords and the computer's name	ユーザ・パスワード・コンピュータ名
+msg	The user, the passwords and the computer's name	ユーザー・パスワード・コンピュータ名
 # userland/desktop/installer/screens.c:2314
 msg	Confirm	最終確認
 # userland/desktop/installer/screens.c:2315

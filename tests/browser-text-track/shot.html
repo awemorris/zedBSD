@@ -1,0 +1,15 @@
+<!DOCTYPE html><meta charset="utf-8"><title>shot</title><style>body{margin:0;background:#fff}video{display:block;width:640px;height:360px;background:#00f}</style><script src="lib.js"></script><video id="v" muted></video>
+<!--
+  zedBSD
+  Copyright (C) 2026 Awe Morris
+  SPDX-License-Identifier: Zlib
+-->
+<script>
+var q = location.search.slice(1), k = v.addTextTrack('subtitles'); if (q !== 'track') k.mode = 'showing';
+if (q === 'hidden') { q = 'base'; k.mode = 'hidden'; }
+var sets = { base: [['one line']], two: [['first'], ['second']], lines: [['two\nlines']], wrap: [['a long caption that does not fit into the width of the video and so is broken into lines here']], start: [['start', { align: 'start' }]], end: [['end', { align: 'end' }]], line0: [['top', { line: 0 }]], line2: [['third', { line: 2 }]], neg: [['above', { line: -2 }]], pct: [['fifty', { line: 50, snapToLines: false }]], pos: [['left', { position: 10, align: 'start', size: 40 }]], japanese: [['日本語の字幕です']], over: [['one', { line: 0 }], ['two', { line: 0 }]] };
+if (q === 'track') { var e = document.createElement('track'); e.default = true; e.src = 'shot.vtt'; v.append(e); q = 'none'; }
+sets.none = [];
+sets[q].forEach(function (s) { var c = new VTTCue(0, 30, s[0]); for (var n in s[1]) c[n] = s[1][n]; k.addCue(c); });
+v.src = silence(30); v.play();
+</script>

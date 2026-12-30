@@ -116,6 +116,7 @@
 #include "internal.h"
 #include "display.h"
 #include "output.h"
+#include "output-modes.h"
 #include "present.h"
 #include "present-direct.h"
 #include "resident.h"
@@ -144,6 +145,7 @@
 #include <drivers/kapi/boot.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
 #include <drivers/kapi/platform.h>
 #include <drivers/kapi/pmem.h>
@@ -247,6 +249,10 @@ static int i915_present_blit_build(void *ctx, uint64_t dst_va, uint32_t width, u
 static int i915_present_blit_prepare(void *session, void *object, const struct gpu_display_present *request, struct i915_present_blit *blit);
 static int i915_present_shared(struct i915_device *device, void *session, void *object, struct gpu_display_present *request, int head, struct i915_present_direct_request *direct);
 static int i915_present_head(struct i915_device *device, void *session, void *object, struct gpu_display_present *request);
+static int i915_present_head_mode(struct i915_device *device, struct i915_display_head *head, const struct gpu_display_present *request, struct i915_display_output *previous, int *changed);
+static int i915_present_same_mode(uint32_t width, uint32_t height, uint32_t refresh, const struct gpu_display_present *request);
+static int i915_present_retime_locked(struct i915_device *device, const struct gpu_display_present *request);
+static int i915_present_output_failed(struct i915_device *device);
 static int i915_present_head_wait(struct i915_device *device, void *session, struct gpu_display_wait *request);
 static int i915_present_window_retry(struct i915_display *display, int error, int *spared);
 static int i915_present_unplug_take(struct i915_display *display);
@@ -476,9 +482,10 @@ drv_i915_present_cut(
  * A shared blob is scanned out where it lies when the plane can, else
  * copied by the GPU; ordinary storage is copied by the CPU.  Returns
  * 0 with the completed sequence in the request, EINVAL for a session that
- * does not hold the lease or a frame larger than the panel, ESTALE for
- * another generation, ENXIO when the panel is unknown, or the presentation's
- * error.
+ * does not hold the lease, a frame larger than the panel or, on an external
+ * resident output with a list of modes, of a mode not in the list, ESTALE
+ * for another generation, ENXIO when the panel is unknown, or the
+ * presentation's error.  A frame of another listed mode changes the mode.
  */
 int
 drv_i915_present_display_present(
@@ -504,6 +511,7 @@ drv_i915_present_display_present(
 	uint64_t start;
 	uint64_t waited;
 	uint64_t wait_ns;
+	unsigned long irq;
 	int connected;
 	int owns_head;
 	int must_wait;
@@ -553,7 +561,23 @@ drv_i915_present_display_present(
 		return ENXIO;
 	}
 
-	/* The frame must fit the panel. */
+	/*
+	 * An update that never latched keeps every image the output borrowed;
+	 * the lease's later presentations are refused until it ends.
+	 */
+	if (i915_present_flip_stuck(display)) {
+		mutex_unlock(&rd->mutex);
+		return EBUSY;
+	}
+
+	/* A frame of another listed mode of an external display changes the output's mode. */
+	error = i915_present_retime_locked(owner_device, request);
+	if (error != 0) {
+		mutex_unlock(&rd->mutex);
+		return error;
+	}
+
+	/* The frame must fit the panel, or the output's mode just taken. */
 	error = drv_i915_display_panel(display, &width, &height, &refresh);
 	if (error == 0) {
 		if (request->width > width || request->height > height)
@@ -563,15 +587,6 @@ drv_i915_present_display_present(
 	if (error != 0) {
 		mutex_unlock(&rd->mutex);
 		return error;
-	}
-
-	/*
-	 * An update that never latched keeps every image the output borrowed;
-	 * the lease's later presentations are refused until it ends.
-	 */
-	if (i915_present_flip_stuck(display)) {
-		mutex_unlock(&rd->mutex);
-		return EBUSY;
 	}
 
 	/* FIFO: the flip the previous presentation armed latches before this frame takes the buffer it leaves. */
@@ -637,6 +652,15 @@ drv_i915_present_display_present(
 	 * now when its flip latched already, else at that flip's vblank.
 	 */
 	if (error == 0) {
+		/* A new mode that shows a frame stays. */
+		if (display->retimed) {
+			irq = spin_lock_irqsave(&owner_device->irq_lock);
+
+			display->retimed = 0;
+
+			spin_unlock_irqrestore(&owner_device->irq_lock, irq);
+		}
+
 		rd->active = 1;
 		rd->sequence++;
 		rd->lease_frames++;
@@ -1598,7 +1622,7 @@ drv_i915_present_window_ready(
 	if (display->window.display_failed)
 		return 0;
 
-	/* A moved output that failed fails the rest of its lease; the next lease tries again. */
+	/* A moved output or a new mode that failed fails the rest of its lease; the next lease tries again. */
 	if (display->window.lease_failed)
 		return 0;
 
@@ -1607,7 +1631,7 @@ drv_i915_present_window_ready(
 }
 
 /*
- * Reports whether the current lease's moved output failed:
+ * Reports whether the current lease's moved output or new mode failed:
  * its presentations fail until the next claim, as for an output that is
  * gone.
  */
@@ -1631,7 +1655,7 @@ drv_i915_present_lease_failed(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	/* Succeeded: whether the lease's moved output failed. */
+	/* Succeeded: whether the lease's output failed. */
 	return failed;
 }
 
@@ -1717,22 +1741,36 @@ drv_i915_present_window(
 	 */
 	after_resume = display->window.after_resume;
 	display->window.after_resume = 0;
-	if (error != 0 && after_resume && display->output.kind != I915_OUTPUT_KIND_PANEL) {
+	if (error != 0 && after_resume && !display->retimed && display->output.kind != I915_OUTPUT_KIND_PANEL) {
 		kern_logf("i915: resident display: the %s display did not come back after the sleep (%d); trying the built-in panel\n", drv_i915_display_output_name(display), error);
 		drv_i915_display_output_panel(display, &display->output);
 		moved = drv_i915_display_output_moved(display);
 		error = drv_i915_resident_run(display, display->rctx.lcd, i915_present_window_serve, display);
 	}
 
+	/* An unplug ends a change of mode: the output that went decides what comes back. */
+	if (unplugged) {
+		irq = spin_lock_irqsave(&device->irq_lock);
+
+		display->retimed = 0;
+
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+	}
+
 	/*
-	 * A moved output that failed, or whose display was unplugged,
+	 * A new mode that did not come up is given up for the mode before it,
+	 * and the rest of the lease fails; the display stays usable.  A moved
+	 * output that failed, or whose display was unplugged,
 	 * gives the firmware's output back, and the rest of its
 	 * lease fails.  The firmware's own output whose display was unplugged
 	 * is given up: the driver lights nothing in its place,
 	 * the rest of the lease fails, and Keiland claims the next display.
 	 */
 	lost = 0;
-	if ((error != 0 || unplugged) && moved) {
+	if (error != 0 && !unplugged && display->retimed) {
+		drv_i915_display_output_retime_back(device);
+		spared = 1;
+	} else if ((error != 0 || unplugged) && moved) {
 		drv_i915_display_output_fail_back(device);
 	} else if (unplugged) {
 		drv_i915_display_output_lost(device);
@@ -3889,6 +3927,7 @@ i915_present_console_facts(
 {
 	const struct i915_xd_firmware *firmware;
 	struct kern_boot_framebuffer boot;
+	int mode_moved;
 	int error;
 
 	firmware = &display->xd.firmware;
@@ -3904,8 +3943,11 @@ i915_present_console_facts(
 	facts->fb_pages = firmware->fb_pages;
 	facts->driver_first_page = firmware->driver_first_page;
 
-	/* Whether the output is the firmware's, and the size the plane shows. */
+	/* Whether the output is the firmware's, in the firmware's mode, and the size the plane shows. */
 	facts->output_moved = drv_i915_display_output_moved(display);
+	mode_moved = drv_i915_display_output_mode_moved(display);
+	if (mode_moved)
+		facts->output_moved = 1;
 	facts->width = display->resident_buf[0].width;
 	facts->height = display->resident_buf[0].height;
 
@@ -4244,9 +4286,12 @@ i915_present_head(
 	struct i915_display_head *head;
 	struct i915_gem_object *storage;
 	struct i915_worker_present item;
+	struct i915_display_output previous;
 	struct i915_hpd_output found;
 	const uint8_t *pixels;
 	void *resident_owner;
+	unsigned long irq;
+	int changed;
 	int error;
 
 	display = device->display;
@@ -4296,6 +4341,13 @@ i915_present_head(
 		return ENXIO;
 	}
 
+	/* A frame of another listed mode changes the head's mode first. */
+	error = i915_present_head_mode(device, head, request, &previous, &changed);
+	if (error != 0) {
+		mutex_unlock(&head->mutex);
+		return error;
+	}
+
 	/* The frame must fit the head's mode. */
 	if (request->width > (uint32_t)head->output.mode.hdisplay ||
 	    request->height > (uint32_t)head->output.mode.vdisplay) {
@@ -4331,6 +4383,15 @@ i915_present_head(
 	if (error == EIO || error == ETIMEDOUT)
 		error = ENXIO;
 
+	/* A head that did not light in the new mode goes back to the one it had. */
+	if (error != 0 && changed && !head->up) {
+		irq = spin_lock_irqsave(&device->irq_lock);
+
+		head->output = previous;
+
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+	}
+
 	/* A completed presentation: the sequence advances; the first frame is named. */
 	if (error == 0) {
 		head->sequence++;
@@ -4347,6 +4408,273 @@ i915_present_head(
 		return error;
 
 	/* Succeeded: the frame is on the second output. */
+	return 0;
+}
+
+/*
+ * Gives the head the mode a present asks for.  The head keeps its mode when
+ * the frame has its size and rate (or names no rate), or when its connector
+ * has no list of modes.  Otherwise the listed mode of the size and rate is
+ * planned, a lit or kept head is stopped, and the head's output takes the
+ * new mode: previous is the output left and changed nonzero.  The caller
+ * holds the head's mutex.  0, EINVAL for a mode that is not listed, ENOMEM,
+ * or ENXIO when the head could not be stopped.
+ */
+static int
+i915_present_head_mode(
+	struct i915_device *device,
+	struct i915_display_head *head,
+	const struct gpu_display_present *request,
+	struct i915_display_output *previous,
+	int *changed)
+{
+	struct i915_display *display;
+	struct i915_display_output next;
+	struct i915_worker_present item;
+	struct gpu_mode_list *list;
+	unsigned long irq;
+	uint32_t width;
+	uint32_t height;
+	uint32_t refresh;
+	uint32_t index;
+	int same;
+	int error;
+
+	display = device->display;
+	*changed = 0;
+
+	/* The present mode's size and rate keep the head as it is. */
+	error = drv_i915_head_mode(display, head->connector, &width, &height, &refresh);
+	if (error == 0) {
+		same = i915_present_same_mode(width, height, refresh, request);
+		if (same)
+			return 0;
+	}
+
+	/* A connector without a list keeps its one mode (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	error = drv_i915_output_modes(display, head->connector, list);
+	if (error != 0) {
+		kern_free(list);
+		return 0;
+	}
+
+	/* The listed mode, its link and PLL planned before anything is stopped. */
+	error = gpu_modes_find(list, request->width, request->height, request->refresh_millihz, &index);
+	if (error == 0)
+		error = drv_i915_output_retimed(display, &head->output, &list->modes[index], &next);
+	kern_free(list);
+	if (error != 0)
+		return EINVAL;
+
+	/*
+	 * A lit or kept head goes dark and gives its buffers back (the resident
+	 * output stays lit).  The worker is asked even when nothing is lit: it
+	 * relights a kept head at a window's start, which must not be under way
+	 * when the output changes.
+	 */
+	kern_memset(&item, 0, sizeof(item));
+	item.head = 1;
+	error = drv_i915_worker_sync_display(device, I915_WORKER_SYNC_RELEASE, &item);
+	if (error != 0 || head->broken || head->up || head->dormant)
+		return ENXIO;
+
+	/* The head's output in the new mode, which the next frame lights. */
+	*previous = head->output;
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	head->output = next;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	kern_logf("i915: display head: connector %u is re-timed to %ux%u, %d kHz\n",
+	    head->connector,
+	    (unsigned)next.mode.hdisplay,
+	    (unsigned)next.mode.vdisplay,
+	    next.mode.clock_khz);
+
+	/* Succeeded: the head is in the new mode. */
+	*changed = 1;
+	return 0;
+}
+
+/* Tells whether a present's frame is of an output's mode: its size, and its rate or none named. */
+static int
+i915_present_same_mode(
+	uint32_t width,
+	uint32_t height,
+	uint32_t refresh,
+	const struct gpu_display_present *request)
+{
+	int same;
+
+	/* The size. */
+	if (request->width != width || request->height != height)
+		return 0;
+
+	/* The rate, when the present names one. */
+	if (request->refresh_millihz == 0U)
+		return 1;
+	same = gpu_display_timing_same_rate(refresh, request->refresh_millihz);
+
+	/* Succeeded: whether the rates are one. */
+	return same;
+}
+
+/*
+ * Gives an external resident output the mode a present asks for.  The
+ * output keeps its mode when the frame has its size and rate (or names no
+ * rate), or when it has no list of modes.  Otherwise the listed mode of the
+ * size and rate is planned, the output is stopped (a hold of the last
+ * picture included) and takes the new mode, which the frame lights; the
+ * window gives the mode before back when it does not come up.  The caller
+ * holds the lease mutex.  0, EINVAL for a mode that is not listed, ENOMEM,
+ * EBUSY when the output did not stop, ENXIO for a lease whose output failed,
+ * EIO once the display failed, or the release's error.
+ */
+static int
+i915_present_retime_locked(
+	struct i915_device *device,
+	const struct gpu_display_present *request)
+{
+	struct i915_display *display;
+	struct i915_resident_display *rd;
+	const struct i915_display_output *output;
+	struct i915_display_output next;
+	struct gpu_mode_list *list;
+	unsigned long irq;
+	uint32_t width;
+	uint32_t height;
+	uint32_t refresh;
+	uint32_t index;
+	int holding;
+	int same;
+	int error;
+
+	display = device->display;
+	rd = &display->rd;
+	output = &display->output;
+
+	/* Only an external display on a connector of the hotplug path has other modes. */
+	if (output->none || !output->has_connector)
+		return 0;
+	if (output->kind != I915_OUTPUT_KIND_HDMI && output->kind != I915_OUTPUT_KIND_DP_EXT)
+		return 0;
+
+	/* The present mode's size and rate keep the output as it is. */
+	error = drv_i915_display_panel(display, &width, &height, &refresh);
+	if (error == 0) {
+		same = i915_present_same_mode(width, height, refresh, request);
+		if (same)
+			return 0;
+	}
+
+	/* An output without a list keeps its one mode (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	error = drv_i915_output_modes(display, output->connector, list);
+	if (error != 0) {
+		kern_free(list);
+		return 0;
+	}
+
+	/* The listed mode, its link and PLL planned before anything is stopped. */
+	error = gpu_modes_find(list, request->width, request->height, request->refresh_millihz, &index);
+	if (error == 0)
+		error = drv_i915_output_retimed(display, output, &list->modes[index], &next);
+	kern_free(list);
+	if (error != 0)
+		return EINVAL;
+
+	/* A lease whose output failed keeps the mode: the next claim lights it. */
+	error = i915_present_output_failed(device);
+	if (error != 0)
+		return error;
+
+	/* The lease's overlay picture leaves the planes before the output holds its last picture. */
+	if (rd->active)
+		drv_i915_overlay_lease_end(device);
+
+	/*
+	 * The lit output takes the hold of a release, unless one is on already,
+	 * and the cut below ends it.  The order stays: the release returns once
+	 * the worker holds, so the cut sees the hold.
+	 */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	holding = display->window.holding;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	error = 0;
+	if (!holding)
+		error = drv_i915_present_release(device);
+	rd->active = 0;
+	if (error != 0)
+		return error;
+
+	/* The output stops; the lease mutex keeps the window's end from taking the output back. */
+	error = drv_i915_present_cut(device);
+	if (error != 0)
+		return EBUSY;
+
+	/* The stop, or an unplug it took, may have failed the output. */
+	error = i915_present_output_failed(device);
+	if (error != 0)
+		return error;
+
+	/* The output in the new mode; the one before it stays to come back until a frame shows. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	if (!display->retimed)
+		display->retime_from = display->output;
+	display->retimed = 1;
+	display->output = next;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	kern_logf("i915: resident display: connector %u is re-timed to %ux%u, %d kHz\n",
+	    next.connector,
+	    (unsigned)next.mode.hdisplay,
+	    (unsigned)next.mode.vdisplay,
+	    next.mode.clock_khz);
+
+	/* Succeeded: the next frame lights the new mode. */
+	return 0;
+}
+
+/* Tells whether the resident output can be lit for the lease: 0, ENXIO or EIO. */
+static int
+i915_present_output_failed(
+	struct i915_device *device)
+{
+	struct i915_display *display;
+	unsigned long irq;
+	int lease_failed;
+	int display_failed;
+
+	display = device->display;
+
+	/* The worker's marks, under the lock it writes them with. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	lease_failed = display->window.lease_failed;
+	display_failed = display->window.display_failed;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* A moved output or a new mode of this lease failed. */
+	if (lease_failed)
+		return ENXIO;
+
+	/* The firmware's output did not come up. */
+	if (display_failed)
+		return EIO;
+
+	/* Succeeded: the output may be lit. */
 	return 0;
 }
 

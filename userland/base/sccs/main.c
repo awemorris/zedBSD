@@ -794,8 +794,10 @@ what_main(
 	int i_index_for;
 	size_t p_index_for;
 	int failed;
+	int found;
 
 	failed = 0;
+	found = 0;
 
 	/* Validates the command-line arguments. */
 	if (argc < 2)
@@ -810,12 +812,16 @@ what_main(
 			continue;
 		}
 
+		/* Names the file the strings below come from. */
+		printf("%s:\n", argv[i_index_for]);
+
 		/* Process each remaining element. */
 		for (p_index_for = 0; p_index_for + 4 <= size; p_index_for++) {
 			/* Handles the memcmp condition. */
 			if (memcmp(data + p_index_for, "@(#)", 4))
 				continue;
 			p_index_for += 4;
+			found = 1;
 			fputs("\t", stdout);
 
 			/* Process each remaining element. */
@@ -826,6 +832,10 @@ what_main(
 		}
 		free(data);
 	}
+
+	/* Without one string the answer is no. */
+	if (!found)
+		failed = 1;
 
 	/* Writes the strings out, reporting output that could not be written. */
 	failed = command_finish_output(failed);

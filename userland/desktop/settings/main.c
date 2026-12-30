@@ -75,6 +75,8 @@ struct main_options {
 	unsigned page;
 	unsigned page_given;
 	unsigned files;
+	unsigned add;
+	char add_request[64];
 	int welcome;
 	unsigned width;
 	unsigned height;
@@ -192,7 +194,7 @@ main(
 	/* The command line. */
 	status = main_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE [files]]\n");
+		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE [files | add SERVICE]]\n");
 		return 2;
 	}
 
@@ -202,6 +204,8 @@ main(
 		page_word = se_pages[options.page].word;
 	if (options.files)
 		page_word = MAIN_CLOUD_FILES;
+	if (options.add != 0U)
+		page_word = options.add_request;
 	if (options.welcome)
 		page_word = "welcome";
 	error = kl_instance_open("settings", page_word, &main_instance);
@@ -272,11 +276,16 @@ main(
 	if (options.files)
 		se_cloud_files_show(&main_app);
 
+	/* The popup that adds an account, asked for on the command line: it opens once the list is in. */
+	if (options.add != 0U)
+		se_cloud_add_show(&main_app, options.add);
+
 	/* The desktop's system (the network and the sound follow it), and the desktop's settings. */
 	se_system_open(&main_app, main_window.display);
 	se_machine_open(&main_app);
 	se_network_open(&main_app);
 	se_look_open(&main_app, main_window.display);
+	kl_window_set_title(main_window.kui, kl_tr("Settings"));
 	se_sound_open(&main_app);
 
 	/* The desktop's appearance: the colours of the one told now, and a frame again when it changes (light under a compositor without it). */
@@ -358,6 +367,7 @@ main_parse(
 	const char *value;
 	int status;
 	int index;
+	int length;
 
 	/* The defaults. */
 	memset(options, 0, sizeof(*options));
@@ -432,6 +442,19 @@ main_parse(
 		status = strcmp(argv[index], "files");
 		if (status == 0 && options->page_given != 0 && options->page == SE_PAGE_CLOUD) {
 			options->files = 1;
+			continue;
+		}
+
+		/* The popup of the Cloud page that adds an account of a service ("cloud add SERVICE"). */
+		status = strcmp(argv[index], "add");
+		if (status == 0 && options->page_given != 0 && options->page == SE_PAGE_CLOUD && index + 1 < argc) {
+			length = snprintf(options->add_request, sizeof(options->add_request), "cloud add %s", argv[index + 1]);
+			if (length < 0 || (size_t)length >= sizeof(options->add_request))
+				return -1;
+			options->add = se_cloud_add_word(options->add_request);
+			if (options->add == 0U)
+				return -1;
+			index++;
 			continue;
 		}
 
@@ -1117,6 +1140,7 @@ main_handed_over(void)
 	char request[KL_INSTANCE_REQUEST_MAX];
 	char token[KL_ACTIVATION_TOKEN_MAX];
 	const struct se_page *page;
+	unsigned adding;
 	int activated;
 	int welcome;
 	int files;
@@ -1144,6 +1168,13 @@ main_handed_over(void)
 		if (files == 0) {
 			se_ui_go(&main_app, SE_PAGE_CLOUD);
 			se_cloud_files_show(&main_app);
+			known = 1;
+		}
+
+		/* The popup that adds an account asked of the one that runs. */
+		adding = se_cloud_add_word(request);
+		if (adding != 0U) {
+			se_cloud_add_show(&main_app, adding);
 			known = 1;
 		}
 

@@ -515,9 +515,9 @@ int kl_system_take_mail_event(struct kl_system *system, struct kl_mail_event *ev
  * KL_VERSION 65: whether the user lets this reader hear the arrivals now,
  * told after its listen is taken and whenever the setting changes (each a
  * KL_SYSTEM_CHANGED_MAIL): 1 allowed, 0 not, -1 not told yet.  Since then
- * only the mail program (its windows' app_id "mailer") is heard by
- * kl_system_mail_arrived; another program's is refused (EINVAL as the
- * request's result).
+ * only the mail program is heard by kl_system_mail_arrived: the mail daemon
+ * the compositor started, or a program whose windows have the app_id
+ * "mailer"; another program's is refused (EINVAL as the request's result).
  */
 int kl_system_mail_allowed(const struct kl_system *system);
 

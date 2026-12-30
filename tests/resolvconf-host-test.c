@@ -41,6 +41,7 @@ static void check(const char *name, int cond, int line);
 static void packet_start(struct packet *p);
 static void packet_option(struct packet *p, uint8_t code, const void *value, size_t size);
 static void packet_end(struct packet *p);
+static void test_option_overload(void);
 static int parse_packet(struct packet *p, struct dhcp_lease *lease);
 static size_t encode_names(const char *list, uint8_t *out);
 static int merge_text(const char *current, const struct resolvconf_part *before, unsigned before_count, const struct resolvconf_part *after, enum resolvconf_place place, const char *head, const char *default_head, char *out, size_t cap, struct resolvconf_result *result);
@@ -50,12 +51,53 @@ static void test_dhcp_truncation_and_pointers(void);
 static void test_dhcp_control_chars(void);
 static void test_resolvconf_merge(void);
 
+/* Tests options that the server moved into the file and sname fields (option 52). */
+static void
+test_option_overload(void)
+{
+	static const uint8_t both = 3;
+	static const uint8_t file_only = 1;
+	static const uint8_t mask[4] = {255, 255, 255, 0};
+	static const uint8_t router[4] = {192, 0, 2, 1};
+	static const uint8_t server[4] = {192, 0, 2, 53};
+	struct dhcp_lease lease;
+	struct packet p;
+
+	/* The file field holds the router, and the server name's field a name server. */
+	packet_start(&p);
+	packet_option(&p, 52, &both, 1);
+	packet_option(&p, 1, mask, sizeof(mask));
+	packet_end(&p);
+	p.bytes[108] = 3;
+	p.bytes[109] = 4;
+	memcpy(p.bytes + 110, router, sizeof(router));
+	p.bytes[114] = 255;
+	p.bytes[44] = 6;
+	p.bytes[45] = 4;
+	memcpy(p.bytes + 46, server, sizeof(server));
+	p.bytes[50] = 255;
+	CHECK(parse_packet(&p, &lease) == 0);
+	CHECK(memcmp(&lease.netmask, mask, sizeof(mask)) == 0);
+	CHECK(lease.router_count == 1 && memcmp(&lease.routers[0], router, sizeof(router)) == 0);
+	CHECK(lease.dns_count == 1 && memcmp(&lease.dns_servers[0], server, sizeof(server)) == 0);
+
+	/* The server name's field is a name when only the file field is lent. */
+	memcpy(p.bytes + 240 + 3 + 2, &file_only, 1);
+	CHECK(parse_packet(&p, &lease) == 0);
+	CHECK(lease.router_count == 1 && lease.dns_count == 0);
+
+	/* An option that runs past the lent field refuses the message. */
+	p.bytes[109] = 200;
+	CHECK(parse_packet(&p, &lease) != 0);
+}
+
 int
 main(void)
 {
 	test_dhcp_options();
 	test_dhcp_truncation_and_pointers();
 	test_dhcp_control_chars();
+	test_option_overload();
 	test_resolvconf_merge();
 
 	printf("resolvconf-host-test: %u checks, %u failures\n", checks, failures);

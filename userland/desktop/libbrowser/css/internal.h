@@ -351,6 +351,7 @@ enum css_property {
 	CSS_PROP_BACKGROUND_REPEAT,
 	CSS_PROP_BACKGROUND_ATTACHMENT,
 	CSS_PROP_BACKGROUND_CLIP,
+	CSS_PROP_BACKGROUND_ORIGIN,
 	CSS_PROP_BACKGROUND_POSITION_X,
 	CSS_PROP_BACKGROUND_POSITION_Y,
 	CSS_PROP_BACKGROUND_SIZE_WIDTH,
@@ -659,6 +660,13 @@ enum css_property {
 	CSS_PROP_SCROLL_SNAP_TYPE,
 	CSS_PROP_SCROLL_SNAP_ALIGN,
 	CSS_PROP_SCROLL_SNAP_STOP,
+	/* overscroll-behavior's axes (the flow-relative ones become physical in the cascade), and scrollbar-width and -gutter. */
+	CSS_PROP_OVERSCROLL_X,
+	CSS_PROP_OVERSCROLL_Y,
+	CSS_PROP_OVERSCROLL_INLINE,
+	CSS_PROP_OVERSCROLL_BLOCK,
+	CSS_PROP_SCROLLBAR_WIDTH,
+	CSS_PROP_SCROLLBAR_GUTTER,
 	/* overlay: UA-controlled top-layer participation (none or auto). */
 	CSS_PROP_OVERLAY,
 	/* perspective-origin: horizontal and vertical 2D origin. */
@@ -1659,6 +1667,7 @@ struct css_query {
 /* The user agent's style sheet (ua.c). */
 extern const char css_user_agent_sheet[];
 extern const char css_user_agent_any_sheet[];
+extern const char css_user_agent_quirks_sheet[];
 
 /* The tokenizer (tokenizer.c). */
 int css_tokenize(struct wb_arena *arena, const uint16_t *units, size_t length, struct css_token **tokens, size_t *count);
@@ -1925,5 +1934,9 @@ void css_atom_concurrent_end(struct vm_heap *heap);
 /* Takes the lock of the atoms when an engine is shared, around a call that may make atoms or strings in the heap (a URL resolver); returns what css_atom_leave is given. */
 int css_atom_enter(void);
 void css_atom_leave(int locked);
+
+/* The lengths of two basic shapes mixed, and a shape's length added to another's (css/cascade.c, for css/shape-mix.c). */
+int css_length_add_plain(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
+int css_length_mix_plain(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
 
 #endif

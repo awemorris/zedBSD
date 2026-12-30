@@ -567,6 +567,7 @@ static void shell_authenticate(void *context, struct browser_view *view, const s
 static void shell_choose_file(void *context, struct browser_view *view, const struct browser_file_request *request);
 static int shell_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void shell_clipboard_asked(void *context, int error);
+static int shell_resubmit(void *context, struct browser_view *view, uint64_t id);
 static void shell_touch_round(struct shell_state *state);
 static int shell_wheel(struct shell_state *state, const struct shell_event *event, uint32_t modifiers);
 static void shell_wheel_hand(struct shell_state *state);
@@ -867,6 +868,7 @@ shell_tab_create(
 	callbacks.open_window = shell_open_window;
 	callbacks.fullscreen = shell_fullscreen;
 	callbacks.clipboard = shell_clipboard;
+	callbacks.resubmit = shell_resubmit;
 	callbacks.focus_left = shell_focus_left;
 	callbacks.drag_start = shell_drag_started;
 	callbacks.drag_answer = shell_drag_answered;
@@ -4665,6 +4667,7 @@ shell_surface_fallback(
 	shell_keys_abort(&state->keys, NULL);
 	shell_files_abort(&state->files, NULL);
 	shell_prompt_dismiss(&state->prompt, &state->render);
+	shell_prompt_resubmit_dismiss(&state->prompt, &state->render, NULL, 0);
 	shell_clipboard_fail(&state->clipboard, state->window.kui);
 	shell_held_forget(state, SHELL_FORGET_ALL);
 
@@ -4919,6 +4922,7 @@ shell_release(
 	/* The reads of the clipboard, whose pastes are let go while the window is there; the view hears no more of them but the answer of a card that goes here. */
 	state->window.clipboard = NULL;
 	shell_prompt_dismiss(&state->prompt, &state->render);
+	shell_prompt_resubmit_dismiss(&state->prompt, &state->render, NULL, 0);
 	shell_clipboard_close(&state->clipboard, state->window.kui);
 
 	/* The drawing thread, stopped before what it draws with goes, the row of tabs and the question it drew. */
@@ -5349,6 +5353,45 @@ shell_clipboard(
 	}
 
 	/* Succeeded: the request is answered, or will be. */
+	return 0;
+}
+
+/*
+ * A reload of a page in front would send a form's POST again (or, id 0, a
+ * question of it is over): the card asks and answers the view.  A page behind
+ * is not asked for: nothing is sent, and its console says why.
+ */
+static int
+shell_resubmit(
+	void *context,
+	struct browser_view *view,
+	uint64_t id)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	int front;
+	int error;
+
+	/* The question taken back: its card goes, with no answer. */
+	tab = context;
+	state = tab->window;
+	if (id == 0) {
+		shell_prompt_resubmit_dismiss(&state->prompt, &state->render, view, 1);
+		return 0;
+	}
+
+	/* Only the page in front is asked about. */
+	front = shell_tab_shown(tab);
+	if (!front)
+		return EPERM;
+
+	/* Nothing stays held on the page, and the card asks. */
+	shell_page_release(state);
+	error = shell_prompt_resubmit(&state->prompt, view, &state->render, id, shell_clock());
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the card answers. */
 	return 0;
 }
 

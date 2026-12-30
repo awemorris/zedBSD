@@ -290,6 +290,8 @@ struct page_image {
 	layout_unit note_top;
 	layout_unit note_bottom;
 	int note_pinned;
+	/* Whether a list made while it waited for its pixels has it in a mask, whose other layers the list left out. */
+	int mask_waits;
 	/*
 	 * Whether its fetch was sent in the background (before the page knew where it is) and has not been urged since (images_urge),
 	 * and, while it is, where its <img> elements stand (images_urge_places: the nearest of their tiers).
@@ -490,6 +492,7 @@ static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
 static int images_take_decoded(struct page *page, int wait);
 static int images_take_job(struct page *page, struct page_image *image);
+static void images_pixels_moved(struct page *page, struct page_image *image);
 static void images_wait_pixels(struct page *page, struct page_image *image);
 static void images_keep_body(struct page_image *image, struct images_job *job);
 static int images_trim_compare(const void *left, const void *right);
@@ -7268,7 +7271,7 @@ page_images_lazy_check(
 	page_publish_waiting(page);
 }
 
-/* Finds the table's image an <img> element shows, or NULL. */
+/* Finds the table's image an <img>, or an <image> of an svg, shows, or NULL. */
 static struct page_image *
 images_of_element(
 	struct page *page,
@@ -7277,24 +7280,31 @@ images_of_element(
 	struct wb_buffer location;
 	struct page_image *image;
 	float density;
+	int mode;
 	int found;
 	int error;
 
 	/* The source's location, and what the table has for it. */
 	wb_buffer_init(&location);
-	error = images_select(page, element, NULL, NULL, &location, &density, &found, NULL);
+	if (element->ns == DOM_NS_SVG) {
+		mode = page_cors_mode(element);
+		error = images_svg_location(page, element, &location, &found);
+	} else {
+		mode = images_mode(element);
+		error = images_select(page, element, NULL, NULL, &location, &density, &found, NULL);
+	}
 	if (error != 0 || !found) {
 		wb_buffer_release(&location);
 		return NULL;
 	}
-	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
+	image = images_find(page, wb_buffer_string(&location), mode, images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
 	wb_buffer_release(&location);
 	return image;
 }
 
 /*
- * Gives a canvas the picture of an <img> to draw (bind_host.element_bitmap;
- * its context is the page), starting the load of its source when it has
+ * Gives a canvas the picture of an <img>, or of an <image> of an svg, to draw
+ * (bind_host.element_bitmap; its context is the page), starting the load of its source when it has
  * not started.  NULL when the image is not loaded yet or has no source;
  * *flags says when it failed to load (BIND_PICTURE_BROKEN) and when it is
  * of another origin (BIND_PICTURE_TAINTED).
@@ -7316,8 +7326,8 @@ page_element_bitmap(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);
 
-	/* Only an <img> of a document the page shows has a picture here. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+	/* Only an <img> or an <image> of a document the page shows has a picture here. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(&element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
 		return NULL;
 	error = page_image_host(page, element, 0, &state);
 	if (error != 0)
@@ -8036,7 +8046,7 @@ images_take_job(
 			/* No pixels will come: a scene renewed of the list stops waiting for them. */
 			image->undecodable = 1;
 			image->bitmap.waiting = 0;
-			page->images_pixels_generation++;
+			images_pixels_moved(page, image);
 			return 0;
 		}
 		image->failed = 1;
@@ -8051,7 +8061,7 @@ images_take_job(
 	images_keep_body(image, job);
 	images_job_free(job);
 	if (same) {
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		images_svg_pixels(page, image);
 		return 0;
 	}
@@ -8299,14 +8309,14 @@ images_release(
 		free(bytes);
 		image->undecodable = 1;
 		image->bitmap.waiting = 0;
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		return;
 	}
 	free(bytes);
 	same = decoded.width == image->bitmap.width && decoded.height == image->bitmap.height;
 	image->bitmap = decoded;
 	if (same) {
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		images_svg_pixels(page, image);
 		return;
 	}
@@ -8975,6 +8985,25 @@ images_svg_note_list(
 }
 
 /*
+ * Counts the pixels that came to a picture (or that will not come) for the lists that show it.  A list that left out the
+ * other layers of a mask while the picture waited is painted again whole.  So is the page for a style's picture that no
+ * list of its own was seen to have: the list of a frame, whose items are not looked at, may have it in a mask.
+ */
+static void
+images_pixels_moved(
+	struct page *page,
+	struct page_image *image)
+{
+	/* The lists and scenes made before take the pixels. */
+	page->images_pixels_generation++;
+
+	/* One with a mask that waited for them lacks the mask's other layers. */
+	if (image->mask_waits || (image->unwatched_use && image->noted == 0U))
+		page->paint_pixels_dropped = 1;
+	image->mask_waits = 0;
+}
+
+/*
  * Notes where the pictures the display list shows stand (its items that name an image, by the bitmap they point at: the extent of the items, and whether
  * one is fixed), and puts the pictures in their tiers.  The items of frames are not looked at (their pictures are not known).
  */
@@ -9047,6 +9076,8 @@ page_images_note_list(
 		image = slot->image;
 		if (image == NULL)
 			continue;
+		if (item->masking != 0 && item->image->waiting)
+			image->mask_waits = 1;
 		if (image->noted != page->images_note) {
 			image->noted = page->images_note;
 			image->note_top = item->y;

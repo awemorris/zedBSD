@@ -40,12 +40,12 @@ updates_read_version(
 {
 	struct se_updates *u;
 
-	/* Copies the release tag held by the application, or "unknown" when empty or not arrived yet. */
+	/* Copies the release tag held by the application, or "Unknown" when empty or not arrived yet. */
 	u = &app->updates;
 	if (app->install.release[0] != '\0')
 		(void)snprintf(u->current, sizeof(u->current), "%s", app->install.release);
 	else
-		(void)snprintf(u->current, sizeof(u->current), "%s", "unknown");
+		(void)snprintf(u->current, sizeof(u->current), "%s", kl_tr("Unknown"));
 }
 
 static void

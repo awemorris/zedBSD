@@ -143,8 +143,9 @@ se_appearance_draw(
 	card += LOOK_SOLID_HEIGHT + LOOK_GAP;
 
 	/* The card of the windows: a title, a line, the slider with its value, and the frosted glass's switch (BUG-214). */
-	height = 150 + LOOK_FROSTED_HEIGHT;
+	height = 158 + LOOK_FROSTED_HEIGHT;
 	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Windows"), kl_tr("How much of the desktop shows through the windows."));
+	y += 8;
 	kl_text_metrics(app->text, LOOK_TEXT_TITLE, &line);
 	(void)kl_text_draw_fit(app->text, canvas, x + LOOK_PAD + 2, y + line.ascent, kl_tr("Window opacity"), LOOK_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 
@@ -540,7 +541,7 @@ look_tile(
 	/* The name under it; the default says so. */
 	(void)snprintf(name, sizeof(name), "%s", wallpaper->name);
 	if (index == 0U && app->look.has_default != 0)
-		(void)snprintf(name, sizeof(name), "%s (default)", wallpaper->name);
+		(void)kl_tr_format(name, sizeof(name), kl_tr("{1} (default)"), wallpaper->name, (const char *)NULL);
 	(void)kl_text_draw_fit(app->text, canvas, x + 2, y + height + 20, name, LOOK_TEXT_SMALL, chosen, width - 4, SE_COLOR_TEXT);
 
 	/* A click chooses it. */

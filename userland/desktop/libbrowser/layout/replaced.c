@@ -101,6 +101,7 @@ layout_replaced_size(
 	float view_inverse;
 	int view_shaped;
 	int view_kept;
+	int canvas;
 	int64_t canvas_width;
 	int64_t canvas_height;
 	layout_unit limit;
@@ -132,8 +133,13 @@ layout_replaced_size(
 		natural_height = layout_from_px((float)REPLACED_AUDIO_HEIGHT * box->style->zoom_eff);
 	}
 
-	/* A <canvas>'s natural size is its width and height attributes' (300 by 150 when absent), and gives the ratio. */
-	if (box->image == NULL && layout_replaced_is_canvas(box)) {
+	/*
+	 * A <canvas>'s natural size is its width and height attributes' (300 by
+	 * 150 when absent), and gives the ratio, also when it shows a picture of
+	 * another size over them (a bitmaprenderer's).
+	 */
+	canvas = layout_replaced_is_canvas(box);
+	if (canvas && (box->image == NULL || box->image->has_natural)) {
 		pages = replaced_canvas_size(box, &canvas_width, &canvas_height);
 		if (pages) {
 			/* A box of a document's pages is too large for float's 24 bits: it is zoomed in double, and held within the limit. */
@@ -1108,10 +1114,16 @@ layout_replaced_ratio(
 	int64_t canvas_width;
 	int64_t canvas_height;
 	const struct img_bitmap *picture;
+	int canvas;
 	int sideways;
 
-	/* A picture's own size (a width attribute sizes it by itself). */
+	/* A canvas showing a picture at another size than its own (a bitmaprenderer's) has the canvas's ratio. */
 	picture = layout_replaced_picture(box);
+	canvas = layout_replaced_is_canvas(box);
+	if (canvas && picture != NULL && picture->has_natural)
+		picture = NULL;
+
+	/* A picture's own size (a width attribute sizes it by itself). */
 	if (picture != NULL && picture->width > 0 && picture->height > 0) {
 		width = 0;
 		if (replaced_attribute(box, "width", &width) || picture->no_ratio)
@@ -1124,7 +1136,7 @@ layout_replaced_ratio(
 	}
 
 	/* A canvas's natural size. */
-	if (picture == NULL && layout_replaced_is_canvas(box)) {
+	if (picture == NULL && canvas) {
 		(void)replaced_canvas_size(box, &canvas_width, &canvas_height);
 		if (canvas_width <= 0 || canvas_height <= 0)
 			return 0;

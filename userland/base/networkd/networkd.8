@@ -75,7 +75,10 @@ which is created with mode 0660 and the group
 The daemon checks the credentials of the peer of every connection.
 Members of the
 .B network
-group may ask for wired and Wi-Fi changes as well as the superuser.
+group may read the state, change Wi-Fi and configure the address of a wired
+interface
+.RB ( "net lan set" ).
+Every other wired change is for the superuser alone.
 .SH SIGNALS
 .TP
 .B SIGTERM, SIGINT

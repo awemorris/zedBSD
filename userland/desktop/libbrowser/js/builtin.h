@@ -43,6 +43,12 @@ int js_builtin_install_generator(struct vm_realm *realm);
 int js_builtin_install_symbol(struct vm_realm *realm);
 int js_builtin_install_bigint(struct vm_realm *realm);
 int js_builtin_install_typed(struct vm_realm *realm);
+/* Installs Uint8Array's base64 and hex conversions on its constructor and prototype (builtin_base64.c). */
+int js_builtin_install_base64(struct vm_realm *realm, vm_value constructor, vm_value prototype);
+/* Throws a TypeError unless a value is a Uint8Array (not a Uint8ClampedArray; detached or not). */
+int js_typed_uint8_check(struct vm_realm *realm, vm_value value);
+/* Finds a Uint8Array's bytes and length, and returns 1; 0 when it is detached or out of bounds. */
+int js_typed_uint8_bytes(vm_value value, unsigned char **bytes, size_t *length);
 int js_typed_bytes(vm_value value, unsigned char **bytes, size_t *length);
 /*
  * Makes a new ArrayBuffer of the realm holding a copy of length bytes

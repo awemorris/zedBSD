@@ -15,7 +15,8 @@
  * the store, store.c) at the start, when the window comes to the front and
  * once a minute.  The events of online accounts are read by the feed's
  * thread (feed.c) from the tables their daemon writes, and shown with the
- * others.  While the program runs, the alarms of the events
+ * others; which calendars show, and in which color, is kept in the user's
+ * choices (choices.c).  While the program runs, the alarms of the events
  * (core/alarm.c) are told as notifications, each once across programs; a
  * click on one opens its day.  One copy runs: a later start hands over the
  * day it was asked to show.  Ctrl+Q quits.  What happens is logged on
@@ -25,10 +26,14 @@
  */
 
 #include "calendar.h"
+#include "account-read.h"
+#include "choices.h"
 #include "editor.h"
 #include "event-text.h"
 #include "feed.h"
+#include "labels.h"
 #include "model.h"
+#include "wish.h"
 #include "words.h"
 
 #include "userland/desktop/libonline/control.h"
@@ -77,6 +82,9 @@
 #define CAL_REMIND_MAX		256U
 #define CAL_REMIND_S		60
 #define CAL_POSTED_MAX		8U
+
+/* The room of an event's web page; a longer one is not opened. */
+#define CAL_LINK_ROOM		4096U
 
 /*
  * A notification posted that can be clicked: the request's number until the
@@ -177,9 +185,21 @@ struct cal_window {
 	char root[1024];
 	uint64_t scanned_us;
 
-	/* The reading of the online accounts (NULL without it), and the snapshot of them the model shows. */
+	/* The reading of the online accounts (NULL without it), the snapshot of them the model shows, and what their daemon last said. */
 	struct cf_feed *feed;
 	struct cf_snapshot *feed_shown;
+	struct ol_status status;
+
+	/* The user's choices for the calendars (NULL without them), and whether a choice that could not be kept was told. */
+	struct cal_choices *choices;
+	int choices_failed;
+
+	/* What the line under the days' names was last made for: the months' scroll, the view and the window's size; 1 in note_again after the calendars changed. */
+	double note_scroll;
+	int note_mode;
+	uint32_t note_width;
+	uint32_t note_height;
+	int note_again;
 
 	int day_first;
 	int drop_taken;
@@ -189,6 +209,7 @@ struct cal_window {
 static const struct kl_menu_entry cal_menu[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 9U, 1U, KL_MENU_ITEM_NORMAL, "Add Online Account", CAL_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 11U, 1U, KL_MENU_ITEM_NORMAL, "Sync Now", CAL_ACTION_SYNC, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 10U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 2U, 1U, KL_MENU_ITEM_NORMAL, "Quit Calendar", CAL_ACTION_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
 	{ 3U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -231,6 +252,18 @@ static void cal_feed_start(struct cal_window *calendar);
 static void cal_feed_ready(void *context);
 static void cal_feed_take(struct cal_window *calendar);
 static void cal_feed_days(struct cal_window *calendar);
+static void cal_accounts_show(struct cal_window *calendar);
+static unsigned cal_account_mark(const struct cal_window *calendar, const struct cf_account *account);
+static void cal_choices_start(struct cal_window *calendar);
+static void cal_choices_local(struct cal_window *calendar);
+static void cal_choices_accounts(struct cal_window *calendar);
+static void cal_choices_keep(struct cal_window *calendar);
+static void cal_view_asked(struct cal_window *calendar);
+static void cal_editor_asked(struct cal_window *calendar);
+static void cal_event_open(struct cal_window *calendar, size_t item);
+static void cal_web_open(struct cal_window *calendar, const char *link);
+static void cal_range_note(struct cal_window *calendar);
+static void cal_month_words(int year, int month, char *out, size_t size);
 static void cal_remind(struct cal_window *calendar);
 static int cal_ring_take(void *context, long item, const struct ce_ring *ring);
 static void cal_ring_notify(struct cal_window *calendar, const struct ce_say *say, const char *locked);
@@ -301,6 +334,9 @@ main(
 		(void)cal_date_read(show, &shown);
 		cal_view_show(&calendar.view, &shown, kl_clock_us());
 	}
+
+	/* The calendars the user hid. */
+	cal_choices_start(&calendar);
 
 	/* The motion, reduced when asked, and any saved pane widths. */
 	calendar.view.reduce_motion = reduce_motion;
@@ -402,6 +438,7 @@ main(
 	free(calendar.pixels);
 	cf_close(calendar.feed);
 	cf_snapshot_free(calendar.feed_shown);
+	cal_choices_close(calendar.choices);
 	cal_model_close();
 	kl_instance_close(calendar.instance);
 	kl_app_close(calendar.app);
@@ -562,6 +599,7 @@ cal_loop(
 	uint64_t started;
 	uint64_t now;
 	unsigned pane_flags;
+	unsigned cursor;
 	int animating;
 	int status;
 	int taken;
@@ -678,6 +716,10 @@ cal_loop(
 		pane_flags = pn_tick(&calendar->view.panes, calendar->ui, now);
 		cal_pane_redraw(calendar, pane_flags);
 
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&calendar->view.panes);
+		(void)kl_window_set_cursor(calendar->window, cursor);
+
 		/* Something of the view moving by itself (a page turning, a cell sinking, a drag): a frame at its pace; a notice waiting to go is no motion. */
 		animating = cal_view_animating(&calendar->view);
 		if (animating)
@@ -687,12 +729,18 @@ cal_loop(
 		cal_draw(calendar, now);
 		cal_pane_flush(calendar, now, 0);
 
+		/* What the view was asked in the frame: choices to keep, Settings to open, an account's event to open or change; and the line for the month now in view. */
+		cal_choices_keep(calendar);
+		cal_view_asked(calendar);
+		cal_editor_asked(calendar);
+		cal_range_note(calendar);
+
 		/* The days the accounts' events are wanted for, as the view now shows them. */
 		cal_feed_days(calendar);
 	}
 }
 
-/* Carries out an action of the menu: Add Online Account starts Settings on the accounts' page, every other is the view's. */
+/* Carries out an action of the menu or the view: Add Online Account starts Settings on the accounts' page, Sync Now asks the daemon, every other is the view's. */
 static void
 cal_action(
 	struct cal_window *calendar,
@@ -702,8 +750,15 @@ cal_action(
 	const char *arguments[3];
 	int error;
 
+	/* The services asked now. */
+	if (action == CAL_ACTION_SYNC) {
+		cf_sync(calendar->feed);
+		cal_log("SYNC asked");
+		return;
+	}
+
 	/* The view's own. */
-	if (action != CAL_ACTION_ONLINE_ACCOUNT) {
+	if (action != CAL_ACTION_ONLINE_ACCOUNT && action != CAL_ACTION_ACCOUNTS) {
 		cal_view_action(&calendar->view, action, kl_clock_us());
 		return;
 	}
@@ -735,6 +790,7 @@ cal_input(
 	double tx;
 	double ty;
 	int on_cell;
+	int changed;
 	int redraw;
 	int taken;
 
@@ -929,10 +985,16 @@ cal_input(
 	case KL_WINDOW_FOCUS:
 		cf_front(calendar->feed, event->pressed);
 
-		/* The window came to the front: another program may have changed the files. */
+		/* The window came to the front: another program may have changed the files or the choices. */
 		if (event->pressed) {
 			calendar->scanned_us = kl_clock_us();
 			cal_model_rescan();
+			changed = cal_choices_refresh(calendar->choices);
+			if (changed == 1) {
+				cal_choices_local(calendar);
+				cal_choices_accounts(calendar);
+				cal_dirty(calendar, "choices");
+			}
 		}
 		break;
 	default:
@@ -1743,24 +1805,490 @@ cal_feed_ready(
 	(void)kl_app_post(context, CAL_POST_FEED, NULL);
 }
 
-/* Shows the newest snapshot of the accounts. */
+/* Shows the newest snapshot of the accounts, and what their daemon says now. */
 static void
 cal_feed_take(
 	struct cal_window *calendar)
 {
 	struct cf_snapshot *snapshot;
+	int changed;
 	int taken;
+	int done;
+	int error;
+	int half;
 
+	changed = cf_status(calendar->feed, &calendar->status);
 	taken = cf_take(calendar->feed, &snapshot);
-	if (!taken)
+
+	/* The model shows the new part, as the user chose it, before the old snapshot goes. */
+	if (taken) {
+		cal_model_join(snapshot->part);
+		snapshot->part = NULL;
+		cf_snapshot_free(calendar->feed_shown);
+		calendar->feed_shown = snapshot;
+		cal_choices_accounts(calendar);
+	}
+
+	/* The answer to what the editor did, once what it shows is joined. */
+	done = cf_put_done(calendar->feed, &error, &half);
+	if (done) {
+		cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
+		cal_dirty(calendar, "wish");
+		cal_log("EVENT answered error=%d half=%d", error, half);
+	}
+
+	/* The sidebar's accounts follow either. */
+	if (!taken && !changed)
+		return;
+	cal_accounts_show(calendar);
+	cal_dirty(calendar, "accounts");
+}
+
+/* Gives the view the accounts of the snapshot, with their marks. */
+static void
+cal_accounts_show(
+	struct cal_window *calendar)
+{
+	const struct cf_snapshot *snapshot;
+	const struct cf_account *from;
+	struct cal_account *accounts;
+	size_t at;
+	int error;
+
+	snapshot = calendar->feed_shown;
+	if (snapshot == NULL)
 		return;
 
-	/* The model shows the new part before the old snapshot goes. */
-	cal_model_join(snapshot->part);
-	snapshot->part = NULL;
-	cf_snapshot_free(calendar->feed_shown);
-	calendar->feed_shown = snapshot;
-	cal_dirty(calendar, "accounts");
+	/* One of the view's for each. */
+	accounts = NULL;
+	if (snapshot->account_count != 0U) {
+		accounts = calloc(snapshot->account_count, sizeof(accounts[0]));
+		if (accounts == NULL) {
+			cal_log("ACCOUNTS errno=%d", ENOMEM);
+			return;
+		}
+	}
+	for (at = 0; at < snapshot->account_count; at++) {
+		from = &snapshot->accounts[at];
+		(void)snprintf(accounts[at].id, sizeof(accounts[at].id), "%s", from->id);
+		(void)snprintf(accounts[at].address, sizeof(accounts[at].address), "%s", from->address);
+		accounts[at].mark = cal_account_mark(calendar, from);
+		accounts[at].refused = from->refused;
+		accounts[at].first = CAL_LISTS + from->first;
+		accounts[at].count = from->count;
+	}
+
+	/* The view keeps a copy. */
+	error = cal_view_accounts(&calendar->view, accounts, snapshot->account_count);
+	if (error != 0)
+		cal_log("ACCOUNTS errno=%d", error);
+	free(accounts);
+}
+
+/*
+ * Chooses the mark beside an account's heading: something for the user to do
+ * first, then changes not made, then what the daemon is doing with it (none
+ * without a daemon).
+ */
+static unsigned
+cal_account_mark(
+	const struct cal_window *calendar,
+	const struct cf_account *account)
+{
+	const char *phase;
+	size_t at;
+	int order;
+
+	/* The daemon's phase of this account, "" without one. */
+	phase = "";
+	if (calendar->status.running) {
+		for (at = 0; at < calendar->status.count; at++) {
+			order = strcmp(calendar->status.accounts[at].id, account->id);
+			if (order != 0)
+				continue;
+			phase = calendar->status.accounts[at].phase;
+			break;
+		}
+	}
+
+	/* The phases the user has to act on. */
+	order = strcmp(phase, "sign_in");
+	if (order != 0)
+		order = strcmp(phase, "denied");
+	if (order != 0)
+		order = strcmp(phase, "broken");
+	if (order == 0)
+		return CAL_ACCOUNT_TROUBLE;
+
+	/* Changes that could not be made. */
+	if (account->refused != 0U)
+		return CAL_ACCOUNT_REFUSED;
+
+	/* The rest of the phases. */
+	order = strcmp(phase, "missing");
+	if (order == 0)
+		return CAL_ACCOUNT_MISSING;
+	order = strcmp(phase, "offline");
+	if (order == 0)
+		return CAL_ACCOUNT_OFFLINE;
+	order = strcmp(phase, "syncing");
+	if (order == 0)
+		return CAL_ACCOUNT_SYNCING;
+
+	/* Succeeded: nothing to say. */
+	return CAL_ACCOUNT_CALM;
+}
+
+/* Reads the user's choices and hides this computer's calendars they hide; without them every calendar is as the service or Calendar has it. */
+static void
+cal_choices_start(
+	struct cal_window *calendar)
+{
+	int error;
+
+	error = cal_choices_open(NULL, &calendar->choices);
+	if (error != 0) {
+		calendar->choices = NULL;
+		cal_log("CHOICES errno=%d", error);
+		return;
+	}
+	cal_choices_local(calendar);
+}
+
+/* Hides this computer's calendars the user's choices hide, and shows the others. */
+static void
+cal_choices_local(
+	struct cal_window *calendar)
+{
+	char key[96];
+	int shown;
+	int list;
+
+	calendar->note_again = 1;
+	if (calendar->choices == NULL)
+		return;
+
+	/* Each, shown unless hidden. */
+	for (list = 0; list < CAL_LISTS; list++) {
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((enum cal_list)list));
+		shown = cal_choices_shown(calendar->choices, key, 1);
+		cal_view_hide(&calendar->view, (enum cal_list)list, !shown);
+	}
+}
+
+/* Shows and colors the calendars of the accounts' snapshot shown, as the service selects them unless the user chose. */
+static void
+cal_choices_accounts(
+	struct cal_window *calendar)
+{
+	const struct cal_calendar *source;
+	uint32_t rgb;
+	kl_color color;
+	size_t at;
+	int chosen;
+	int shown;
+
+	calendar->note_again = 1;
+	if (calendar->choices == NULL || calendar->feed_shown == NULL)
+		return;
+	for (at = 0; at < calendar->feed_shown->calendar_count; at++) {
+		source = &calendar->feed_shown->calendars[at];
+		shown = cal_choices_shown(calendar->choices, source->key, source->shown);
+		cal_model_show(source->key, shown);
+		color = source->color;
+		chosen = cal_choices_color(calendar->choices, source->key, &rgb);
+		if (chosen == 1)
+			color = KL_RGB(rgb);
+		cal_model_color(source->key, color);
+	}
+}
+
+/* Keeps the choices made in the view; an account's calendar turned on is asked of the service, for what it has not kept while hidden. */
+static void
+cal_choices_keep(
+	struct cal_window *calendar)
+{
+	struct cal_choice choice;
+	int taken;
+	int local;
+	int error;
+
+	/* Each choice the view took since the last time. */
+	for (;;) {
+		taken = cal_view_take_choice(&calendar->view, &choice);
+		if (!taken)
+			return;
+		calendar->note_again = 1;
+		local = strncmp(choice.key, "local/", 6U);
+		if (local != 0 && choice.shown)
+			cf_sync(calendar->feed);
+		if (calendar->choices == NULL)
+			continue;
+
+		/* Kept in the file; a failure is told once. */
+		error = cal_choices_show(calendar->choices, choice.key, choice.shown);
+		if (error == 0)
+			continue;
+		cal_log("CHOICES write errno=%d", error);
+		if (calendar->choices_failed)
+			continue;
+		calendar->choices_failed = 1;
+		cal_view_notice(&calendar->view, kl_tr("The choice could not be saved."), kl_clock_us());
+		cal_dirty(calendar, "choices");
+	}
+}
+
+/* Does what the view asked of the window in its frame. */
+static void
+cal_view_asked(
+	struct cal_window *calendar)
+{
+	unsigned action;
+
+	action = calendar->view.ask;
+	if (action == 0U)
+		return;
+	calendar->view.ask = 0U;
+	cal_action(calendar, action);
+	cal_dirty(calendar, "action");
+}
+
+/* Opens an account's event pressed in the frame or its web page, and hands the editor's wish to the feed. */
+static void
+cal_editor_asked(
+	struct cal_window *calendar)
+{
+	struct cal_wish *wish;
+	char link[CAL_LINK_ROOM];
+	size_t item;
+	int asked;
+	int error;
+
+	asked = cal_view_take_open(&calendar->view, &item);
+	if (asked)
+		cal_event_open(calendar, item);
+	asked = cal_view_take_link(&calendar->view, link, sizeof(link));
+	if (asked)
+		cal_web_open(calendar, link);
+
+	asked = cal_view_take_wish(&calendar->view, &wish);
+	if (!asked)
+		return;
+	error = cf_put(calendar->feed, wish);
+	if (error == 0)
+		return;
+
+	/* The feed did not take it: the editor hears so at once. */
+	cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
+	cal_dirty(calendar, "wish");
+	cal_log("EVENT wish errno=%d", error);
+}
+
+/* Opens an event's web page in the browser; its address is not logged. */
+static void
+cal_web_open(
+	struct cal_window *calendar,
+	const char *link)
+{
+	struct kl_launch_options options;
+	const char *arguments[3];
+	int error;
+
+	arguments[0] = KEILAND_BINDIR "/browser";
+	arguments[1] = link;
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	options.from = calendar->window;
+	error = kl_launch(calendar->app, &options);
+	cal_log("WEB open error=%d", error);
+	if (error != 0)
+		cal_view_notice(&calendar->view, kl_tr("The browser could not be opened."), kl_clock_us());
+}
+
+/* Opens the editor on an event of the accounts' snapshot, with the calendar that holds it. */
+static void
+cal_event_open(
+	struct cal_window *calendar,
+	size_t item)
+{
+	const struct cf_snapshot *snapshot;
+	const struct ca_calendar *source;
+	const struct ca_event *event;
+	const struct ca_event *first;
+	struct cal_opened opened;
+	size_t at;
+
+	snapshot = calendar->feed_shown;
+	if (snapshot == NULL || item >= snapshot->event_count)
+		return;
+	event = snapshot->events[item];
+
+	/* The calendar whose events hold it. */
+	for (at = 0; at < snapshot->calendar_count; at++) {
+		source = snapshot->sources[at];
+		first = source->events;
+		if (event >= first && event < first + source->count)
+			break;
+	}
+	if (at == snapshot->calendar_count)
+		return;
+
+	memset(&opened, 0, sizeof(opened));
+	opened.group = event->group;
+	opened.key = event->key;
+	opened.etag = event->etag;
+	opened.calendar = snapshot->calendars[at].key;
+	opened.calendar_name = snapshot->calendars[at].name;
+	opened.can_write = snapshot->calendars[at].can_write;
+	opened.alarm_before = snapshot->calendars[at].alarm_before;
+	cal_view_open(&calendar->view, &opened, kl_clock_us());
+	cal_dirty(calendar, "editor");
+}
+
+/*
+ * Says under the days' names, over the months, that calendars shown keep no
+ * events in the month in view (the one most of the days drawn are of).
+ */
+static void
+cal_range_note(
+	struct cal_window *calendar)
+{
+	const struct cal_calendar *calendars;
+	const struct cf_snapshot *snapshot;
+	const struct ce_calendar *info;
+	const struct cal_view *view;
+	char note[256];
+	char words[64];
+	const char *name;
+	size_t calendar_count;
+	size_t before;
+	size_t after;
+	size_t at;
+	size_t i;
+	int months[CAL_MONTHS];
+	int limit_before;
+	int limit_after;
+	int month;
+	int viewed;
+	int most;
+	int limit;
+
+	/* Only when something it depends on changed: a line that moves the months must not feed on itself. */
+	view = &calendar->view;
+	if (!calendar->note_again &&
+	    calendar->note_scroll == view->scroll.y &&
+	    calendar->note_mode == view->mode &&
+	    calendar->note_width == calendar->logical_width &&
+	    calendar->note_height == calendar->logical_height)
+		return;
+	calendar->note_again = 0;
+	calendar->note_scroll = view->scroll.y;
+	calendar->note_mode = view->mode;
+	calendar->note_width = calendar->logical_width;
+	calendar->note_height = calendar->logical_height;
+
+	/* The days drawn of each month of the scroll. */
+	memset(months, 0, sizeof(months));
+	for (i = 0; view->mode == CAL_MODE_MONTH && i < view->cell_count; i++) {
+		if (!view->cells[i].inside)
+			continue;
+		month = cal_month_index(&view->first_month, &view->cells[i].date);
+		if (month >= 0 && month < CAL_MONTHS)
+			months[month]++;
+	}
+
+	/* The month in view, the earlier of two with as many days; counted as years * 12 + months. */
+	viewed = -1;
+	most = 0;
+	for (month = 0; month < CAL_MONTHS; month++) {
+		if (months[month] <= most)
+			continue;
+		most = months[month];
+		viewed = view->first_month.year * 12 + view->first_month.month - 1 + month;
+	}
+
+	/* The calendars shown that keep nothing that month, and the narrowest limit of each side. */
+	before = 0;
+	after = 0;
+	limit_before = 0;
+	limit_after = 0;
+	name = "";
+	snapshot = calendar->feed_shown;
+	calendars = cal_picture_calendars(cal_model_take(), &calendar_count);
+	for (at = 0; viewed >= 0 && snapshot != NULL && calendars != NULL && at < snapshot->calendar_count; at++) {
+		if (CAL_LISTS + at >= calendar_count || !calendars[CAL_LISTS + at].shown)
+			continue;
+		info = &snapshot->sources[at]->info;
+
+		/* Nothing kept before the first day held. */
+		limit = 0;
+		if (info->from[0] != '\0') {
+			limit = atoi(info->from) / 100;
+			limit = limit / 100 * 12 + limit % 100 - 1;
+		}
+		if (info->from[0] != '\0' && viewed < limit) {
+			before++;
+			name = calendars[CAL_LISTS + at].name;
+			if (limit > limit_before)
+				limit_before = limit;
+			continue;
+		}
+
+		/* Nothing kept after the last. */
+		if (info->to[0] == '\0')
+			continue;
+		limit = atoi(info->to) / 100;
+		limit = limit / 100 * 12 + limit % 100 - 1;
+		if (viewed <= limit)
+			continue;
+		after++;
+		if (before == 0U)
+			name = calendars[CAL_LISTS + at].name;
+		if (limit_after == 0 || limit < limit_after)
+			limit_after = limit;
+	}
+
+	/* The words, the months before the first. */
+	note[0] = '\0';
+	if (before != 0U) {
+		cal_month_words(limit_before / 12, limit_before % 12 + 1, words, sizeof(words));
+		if (before == 1U)
+			(void)kl_tr_format(note, sizeof(note), kl_tr("{1}: events before {2} are not kept here."), name, words, (char *)NULL);
+		else
+			(void)kl_tr_format(note, sizeof(note), kl_tr("Some calendars keep no events before {1} here."), words, (char *)NULL);
+	} else if (after != 0U) {
+		cal_month_words(limit_after / 12, limit_after % 12 + 1, words, sizeof(words));
+		if (after == 1U)
+			(void)kl_tr_format(note, sizeof(note), kl_tr("{1}: events after {2} are not kept here."), name, words, (char *)NULL);
+		else
+			(void)kl_tr_format(note, sizeof(note), kl_tr("Some calendars keep no events after {1} here."), words, (char *)NULL);
+	}
+
+	/* The view draws it, or takes it away. */
+	cal_view_range_note(&calendar->view, note);
+	if (calendar->view.again) {
+		calendar->view.again = 0;
+		cal_dirty(calendar, "note");
+	}
+}
+
+/* Writes a month and its year as the months' headings name them, in the order the language takes. */
+static void
+cal_month_words(
+	int year,
+	int month,
+	char *out,
+	size_t size)
+{
+	const char *name;
+	char number[24];
+	char words[32];
+
+	(void)snprintf(number, sizeof(number), "%d", year);
+	(void)kl_tr_format(words, sizeof(words), kl_trc("year", "{1}"), number, (char *)NULL);
+	name = cal_month_label(month);
+	(void)kl_tr_format(out, size, kl_trc("month heading", "{1} {2}"), name, words, (char *)NULL);
 }
 
 /* Tells the feed the days shown. */

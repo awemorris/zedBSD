@@ -404,12 +404,12 @@ layout_table(
 	return 0;
 }
 
-/* Tells whether a table takes the fixed layout: table-layout: fixed and a width of its own. */
+/* Tells whether a table takes the fixed layout: table-layout: fixed and a width of its own (not one its container's layout put in its style). */
 int
 layout_table_fixed(
 	const struct layout_box *box)
 {
-	return box->style->table_layout == CSS_TABLE_LAYOUT_FIXED &&
+	return box->style->table_layout == CSS_TABLE_LAYOUT_FIXED && !box->table_auto &&
 	    (box->style->width.unit == CSS_UNIT_PX || css_length_relative(&box->style->width));
 }
 

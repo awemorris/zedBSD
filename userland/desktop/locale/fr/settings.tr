@@ -1,6 +1,6 @@
 # The settings domain's texts in fr (mk/tools/tr.py update).
 # userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:605
-msg	Settings	Réglages
+msg	Settings	Paramètres
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Modifier l'apparence et le fonctionnement de {1}.
 # userland/desktop/locale/settings.keys:5, userland/desktop/settings/page-network.c:176, userland/desktop/settings/page-network.c:424
@@ -112,11 +112,11 @@ msg	The keys type as they are; no input method.	Les touches saisissent directeme
 # userland/desktop/locale/settings.keys:61
 msg	Choose the size of text	Choisissez la taille du texte
 # userland/desktop/locale/settings.keys:62
-msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	Choisissez l'échelle confortable à lire. Elle s'applique immédiatement ; Réglages > Affichage permet de la changer plus tard.
+msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.	Choisissez l'échelle confortable à lire. Elle s'applique immédiatement ; Paramètres > Affichage permet de la changer plus tard.
 # userland/desktop/locale/settings.keys:63
 msg	Connect to a network	Se connecter à un réseau
 # userland/desktop/locale/settings.keys:64
-msg	Join Wi-Fi now, or later in Settings.	Rejoignez le Wi-Fi maintenant, ou plus tard dans Réglages.
+msg	Join Wi-Fi now, or later in Settings.	Rejoignez le Wi-Fi maintenant, ou plus tard dans Paramètres.
 # userland/desktop/locale/settings.keys:65
 msg	Your network	Votre réseau
 # userland/desktop/locale/settings.keys:66
@@ -136,7 +136,7 @@ msg	The time for everyone on this computer.	L'heure pour tous ceux qui utilisent
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	Ajoutez vos comptes
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Utilisez ici votre courrier, vos agendas et vos fichiers. Vous pourrez aussi ajouter des comptes plus tard, sous « Cloud » dans Réglages.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Utilisez ici votre courrier, vos agendas et vos fichiers. Vous pourrez aussi ajouter des comptes plus tard, sous « Cloud » dans Paramètres.
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	Raccourcis utiles
 # userland/desktop/locale/settings.keys:76
@@ -144,7 +144,7 @@ msg	{1} is quick to use from the keyboard.	{1} est rapide à utiliser au clavier
 # userland/desktop/locale/settings.keys:77
 msg	You are all set	Tout est prêt
 # userland/desktop/locale/settings.keys:78
-msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Commencer à utiliser {1} ouvre Fichiers sur Aujourd'hui. L'écran d'accueil reste accessible dans Réglages > À propos.
+msg	Start using {1} opens Files at Today. The Welcome is in Settings > About whenever you want it again.	Commencer à utiliser {1} ouvre Fichiers sur Aujourd'hui. L'écran d'accueil reste accessible dans Paramètres > À propos.
 # userland/desktop/locale/settings.keys:79
 msg	Open App Home (tap the key)	Ouvrir App Home (appuyez sur la touche)
 # userland/desktop/locale/settings.keys:80
@@ -336,7 +336,7 @@ msg	Update the system to continue. Nothing was erased.	Mettez le système à jou
 # userland/desktop/locale/settings.keys:186
 msg	A folder cannot be created in this location.	Impossible de créer un dossier à cet emplacement.
 # userland/desktop/locale/settings.keys:187
-msg	Check Settings.	Vérifiez dans Réglages.
+msg	Check Settings.	Vérifiez dans Paramètres.
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	Il y a trop de fichiers ; seuls certains sont affichés.
 # userland/desktop/locale/settings.keys:190
@@ -460,7 +460,7 @@ msg	Next	Suivant
 # userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	Choisissez ce que cet ordinateur utilisera. Seules les autorisations correspondantes sont demandées.
 # userland/desktop/settings/cloud-dialog.c:607
-msg	You are done in the browser. Close this page and go back to Settings.	C’est terminé dans le navigateur. Fermez cette page et revenez aux Réglages.
+msg	You are done in the browser. Close this page and go back to Settings.	C’est terminé dans le navigateur. Fermez cette page et revenez aux Paramètres.
 # userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
 msg	Sign in with the browser	Connectez-vous dans le navigateur
 # userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:658, userland/desktop/settings/dialog.c:1049
@@ -1177,6 +1177,17 @@ msg	Volume	Volume
 msg	Output volume	Volume de sortie
 # userland/desktop/settings/page-input.c:297
 msg	Muted	Muet
+msg	{1} (default)	{1} (par défaut)
+msg	Opaque windows	Fenêtres opaques
+msg	{1} available	{1} disponibles
+msg	No sound service	Aucun service audio
+msg	Sound service running	Service audio actif
+msg	Speed	Vitesse
+msg	Repeat {1} a second after {2} ms	{1} par seconde après {2} ms
+msg	Unavailable	Indisponible
+msg	No Wi-Fi radio	Aucun appareil Wi-Fi
+msg	Searching	Recherche
+msg	On, not connected	Activé, non connecté
 # userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
 msg	Quiet	Faible
 # userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
@@ -1489,6 +1500,7 @@ msg	Remote Desktop	Bureau à distance
 msg	Other computers may connect to this desktop with RDP.	D'autres ordinateurs peuvent se connecter à ce bureau en RDP.
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	Bureau à distance (RDP)
+msg	Connect to this computer over RDP.	Se connecter à cet ordinateur par RDP.
 # userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	Activé, il démarre aussi avec l'ordinateur.
 # userland/desktop/settings/page-remote-desktop.c:85
@@ -1786,7 +1798,7 @@ msg	The installer could not be started. Open it from App Home.	Impossible de lan
 # userland/desktop/settings/welcome.c:621
 msg	Welcome to {1}, {2}	Bienvenue dans {1}, {2}
 # userland/desktop/settings/welcome.c:628
-msg	Let's set up a few things. You can change each of them later in Settings.	Configurons quelques éléments. Vous pourrez les modifier plus tard dans Réglages.
+msg	Let's set up a few things. You can change each of them later in Settings.	Configurons quelques éléments. Vous pourrez les modifier plus tard dans Paramètres.
 # userland/desktop/settings/welcome.c:664
 msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} fonctionne depuis son image d'installation. Vous pouvez l'installer sur le disque maintenant, ou plus tard depuis App Home.
 # userland/desktop/settings/welcome.c:669
@@ -1794,11 +1806,11 @@ msg	Install to this PC	Installer sur ce PC
 # userland/desktop/settings/welcome.c:698
 msg	There is no scale to choose now. Press Next to go on.	Aucune échelle à choisir maintenant. Appuyez sur Suivant pour continuer.
 # userland/desktop/settings/welcome.c:728
-msg	Not connected to a network. You can add accounts later in Settings.	Aucune connexion réseau. Vous pourrez ajouter des comptes plus tard dans Réglages.
+msg	Not connected to a network. You can add accounts later in Settings.	Aucune connexion réseau. Vous pourrez ajouter des comptes plus tard dans Paramètres.
 # userland/desktop/settings/welcome.c:878
-msg	Try the key again, or press Next and connect later in Settings.	Réessayez la clé, ou appuyez sur Suivant pour vous connecter plus tard dans Réglages.
+msg	Try the key again, or press Next and connect later in Settings.	Réessayez la clé, ou appuyez sur Suivant pour vous connecter plus tard dans Paramètres.
 # userland/desktop/settings/welcome.c:887
-msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Aucune connexion Wi-Fi ni filaire détectée. Appuyez sur Suivant ; Réglages > Ethernet ou Wi-Fi permet de vous connecter plus tard.
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Aucune connexion Wi-Fi ni filaire détectée. Appuyez sur Suivant ; Paramètres > Ethernet ou Wi-Fi permet de vous connecter plus tard.
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	L'écran d'accueil n'a pas pu être marqué comme terminé ; il réapparaîtra à la prochaine connexion. Appuyez à nouveau pour continuer.
 # userland/desktop/settings/wired.c:252
@@ -1811,3 +1823,26 @@ msg	This desktop cannot change the wired settings.	Ce bureau ne peut pas modifie
 msg	Another network change is under way. Try again in a moment.	Une autre modification réseau est en cours. Réessayez dans un instant.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Les paramètres n'ont pas pu être appliqués.
+msg	This page is coming in a later version of {1}.	Cette page arrivera dans une prochaine version de {1}.
+msg	{1} d {2} h {3} min	{1} j {2} h {3} min
+msg	{1} h {2} min	{1} h {2} min
+msg	{1} min	{1} min
+msg	{1} GB ({2} GB free)	{1} Go ({2} Go libres)
+msg	The PIN and the security keys you sign in with.	Le code PIN et les clés de sécurité avec lesquels vous vous connectez.
+msg	The device is paired.	L'appareil est jumelé.
+msg	The phone is paired.	Le téléphone est jumelé.
+msg	The device is removed.	L'appareil a été supprimé.
+msg	The device is connected.	L'appareil est connecté.
+msg	The device is disconnected.	L'appareil est déconnecté.
+msg	Bluetooth is busy. Try again in a moment.	Le Bluetooth est occupé. Réessayez dans un instant.
+msg	The device did not answer.	L'appareil n'a pas répondu.
+msg	The pairing was refused.	Le jumelage a été refusé.
+msg	Bluetooth is off or not available.	Le Bluetooth est désactivé ou indisponible.
+msg	This account may not change Bluetooth.	Ce compte ne peut pas modifier le Bluetooth.
+msg	The device did not take the pairing. Try again, and confirm on both.	L'appareil n'a pas accepté le jumelage. Réessayez et confirmez sur les deux.
+msg	The device did not answer in time.	L'appareil n'a pas répondu à temps.
+msg	That device is not known.	Cet appareil n'est pas connu.
+msg	The device refused the connection.	L'appareil a refusé la connexion.
+msg	This computer cannot connect to this kind of device.	Cet ordinateur ne peut pas se connecter à ce type d'appareil.
+msg	The device did not answer. Check that it is on and nearby.	L'appareil n'a pas répondu. Vérifiez qu'il est allumé et à proximité.
+msg	The device could not be connected.	Impossible de connecter l'appareil.

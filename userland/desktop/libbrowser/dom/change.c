@@ -78,6 +78,7 @@
  */
 static uint64_t change_sheets_stamps;
 
+static void change_textarea_selection(struct dom_node *node, enum dom_change_kind kind);
 static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static void change_record(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static void change_record_sheets(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, struct dom_node *anchor, int connected);
@@ -350,6 +351,42 @@ change_note(
 	change_watch_count(node, kind, attribute, marked);
 }
 
+/*
+ * Keeps the selection of a textarea whose value is still its text within it,
+ * after a change of its children or their characters.  Allocates nothing.
+ */
+static void
+change_textarea_selection(
+	struct dom_node *node,
+	enum dom_change_kind kind)
+{
+	struct dom_element *element;
+	struct dom_control *control;
+	struct dom_node *changed;
+	int textarea;
+	size_t length;
+
+	/* The element whose text changed. */
+	changed = NULL;
+	if (kind == DOM_CHANGE_CHILDREN)
+		changed = node;
+	else if (kind == DOM_CHANGE_TEXT)
+		changed = node->parent;
+	if (changed == NULL)
+		return;
+	textarea = dom_element_is(changed, DOM_NS_HTML, DOM_TAG_TEXTAREA);
+	if (!textarea)
+		return;
+
+	/* A clean value with a selection past its new end comes back to the end, and stays there when the text grows again. */
+	element = (struct dom_element *)changed;
+	control = element->control;
+	if (control == NULL || control->dirty || (control->caret == 0 && control->anchor == 0))
+		return;
+	length = dom_textarea_text_length(element);
+	dom_control_clamp(control, length);
+}
+
 /* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
 static void
 change_record(
@@ -370,6 +407,9 @@ change_record(
 	unsigned affected;
 	int connected;
 	int boxless;
+
+	/* A textarea that nobody wrote in takes its selection along as its text gets shorter. */
+	change_textarea_selection(node, kind);
 
 	/* Whether a control is valid, or a custom element is defined, is a state as any other to the selectors, but no box is made of it. */
 	boxless = kind == DOM_CHANGE_VALIDITY || kind == DOM_CHANGE_DEFINED;

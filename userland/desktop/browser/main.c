@@ -92,8 +92,8 @@
  *
  * --steps=S[;S...] (--run) carries out each step in turn, after the --key,
  * the page settling after each: click:X,Y; down:X,Y[,B] and up:X,Y[,B] (B is
- * l, m, r, b or f, the left button unless named); move:X,Y; wheel:X,Y,DY;
- * gesture:X,Y,DY (a scroll gesture that begins and ends there, its answer
+ * l, m, r, b or f, the left button unless named); move:X,Y; wheel:X,Y,DY[,DX]
+ * (DX turns across); gesture:X,Y,DY (a scroll gesture that begins and ends there, its answer
  * written as "ZRUN scroll-target N kind=page|inner|held"); touch:C,X,Y,K (the
  * finger C, K is down, move, up or cancel; a down's answer is written as
  * "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a word of --key).
@@ -941,11 +941,21 @@ main_step(
 			return 0;
 		(void)browser_view_pointer_button(page->view, (float)values[0], (float)values[1], button, step[0] == 'd', 0U);
 	} else if (strncmp(step, "wheel:", 6U) == 0) {
-		if (!main_step_numbers(&at, values, 3U) || *at != '\0')
+		if (!main_step_numbers(&at, values, 3U))
+			goto bad;
+
+		/* The distance across follows the one down when it is named. */
+		values[3] = 0.0;
+		if (*at == ',') {
+			at++;
+			if (!main_step_numbers(&at, values + 3, 1U))
+				goto bad;
+		}
+		if (*at != '\0')
 			goto bad;
 		if (page == NULL)
 			return 0;
-		(void)browser_view_wheel(page->view, (float)values[0], (float)values[1], 0.0f, (float)values[2], 0U);
+		(void)browser_view_wheel(page->view, (float)values[0], (float)values[1], (float)values[3], (float)values[2], 0U);
 	} else if (strncmp(step, "gesture:", 8U) == 0) {
 		if (!main_step_numbers(&at, values, 3U) || *at != '\0')
 			goto bad;

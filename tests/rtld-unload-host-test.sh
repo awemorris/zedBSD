@@ -316,6 +316,10 @@ label="a reference to a global library"
 both "open open closed 61" speEPS "O$D/libp.so" "o$D/libe.so" c0 g1
 label="a reference to a global library, both closed"
 both "open open closed closed " speEPS "O$D/libp.so" "o$D/libe.so" c0 c1 list
+
+# One object has one handle, which is closed once for each opening.
+label="an object opened twice has one handle"
+both "open open open same other closed 61 closed not-closed" speEPS "O$D/libp.so" "o$D/libp.so" "o$D/libe.so" q01 q02 c0 f1 c1 c0
 label="a library kept by a reference stays in the global scope"
 both "open open closed 61" speEPS "O$D/libp.so" "o$D/libe.so" c0 d
 label="a library kept by a reference is opened again"
@@ -403,6 +407,12 @@ label="a needed library whose file has gone"
 both "open done open f1b done" 1fbBF1 "o$D/libf.so" hide "o$D/libb.so" list show
 label="another file put at the name of a needed library"
 both "open done open f1b done" 1fbBF1 "o$D/libf.so" swap "o$D/libb.so" list unswap
+
+# A thread-local variable asked for by name is the calling thread's copy, with
+# and without a use by the library before.
+label="dlsym() of a thread-local variable"
+both "open 80 80" 88 "o$D/lib8.so" f0 g0
+both "open 80 80" 88 "o$D/lib8.so" g0 f0
 
 # RTLD_NOLOAD finds a loaded library under every path that leads to its file.
 # The relative paths are taken from the directory of the libraries.

@@ -1177,6 +1177,17 @@ msg	Volume	Lautstärke
 msg	Output volume	Ausgabelautstärke
 # userland/desktop/settings/page-input.c:297
 msg	Muted	Stumm
+msg	{1} (default)	{1} (Standard)
+msg	Opaque windows	Undurchsichtige Fenster
+msg	{1} available	{1} verfügbar
+msg	No sound service	Kein Audiodienst
+msg	Sound service running	Audiodienst läuft
+msg	Speed	Geschwindigkeit
+msg	Repeat {1} a second after {2} ms	{1}-mal pro Sekunde nach {2} ms
+msg	Unavailable	Nicht verfügbar
+msg	No Wi-Fi radio	Kein Wi-Fi-Gerät
+msg	Searching	Suche läuft
+msg	On, not connected	Ein, nicht verbunden
 # userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
 msg	Quiet	Leise
 # userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
@@ -1489,6 +1500,7 @@ msg	Remote Desktop	Remote-Desktop
 msg	Other computers may connect to this desktop with RDP.	Andere Computer können sich per RDP mit diesem Desktop verbinden.
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	Remote-Desktop (RDP)
+msg	Connect to this computer over RDP.	Mit RDP auf diesen Computer zugreifen.
 # userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	Aktiviert startet es auch mit dem Computer.
 # userland/desktop/settings/page-remote-desktop.c:85
@@ -1811,3 +1823,26 @@ msg	This desktop cannot change the wired settings.	Dieser Desktop kann die Kabel
 msg	Another network change is under way. Try again in a moment.	Eine andere Netzwerkänderung läuft bereits. Versuchen Sie es gleich erneut.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Die Einstellungen konnten nicht angewendet werden.
+msg	This page is coming in a later version of {1}.	Diese Seite kommt in einer späteren Version von {1}.
+msg	{1} d {2} h {3} min	{1} Tg. {2} Std. {3} Min.
+msg	{1} h {2} min	{1} Std. {2} Min.
+msg	{1} min	{1} Min.
+msg	{1} GB ({2} GB free)	{1} GB ({2} GB frei)
+msg	The PIN and the security keys you sign in with.	Die PIN und die Sicherheitsschlüssel, mit denen Sie sich anmelden.
+msg	The device is paired.	Das Gerät ist gekoppelt.
+msg	The phone is paired.	Das Telefon ist gekoppelt.
+msg	The device is removed.	Das Gerät wurde entfernt.
+msg	The device is connected.	Das Gerät ist verbunden.
+msg	The device is disconnected.	Das Gerät ist getrennt.
+msg	Bluetooth is busy. Try again in a moment.	Bluetooth ist beschäftigt. Versuchen Sie es gleich noch einmal.
+msg	The device did not answer.	Das Gerät hat nicht geantwortet.
+msg	The pairing was refused.	Die Kopplung wurde abgelehnt.
+msg	Bluetooth is off or not available.	Bluetooth ist aus oder nicht verfügbar.
+msg	This account may not change Bluetooth.	Dieses Konto darf Bluetooth nicht ändern.
+msg	The device did not take the pairing. Try again, and confirm on both.	Das Gerät hat die Kopplung nicht angenommen. Versuchen Sie es erneut und bestätigen Sie auf beiden Geräten.
+msg	The device did not answer in time.	Das Gerät hat nicht rechtzeitig geantwortet.
+msg	That device is not known.	Dieses Gerät ist nicht bekannt.
+msg	The device refused the connection.	Das Gerät hat die Verbindung abgelehnt.
+msg	This computer cannot connect to this kind of device.	Dieser Computer kann sich nicht mit dieser Art von Gerät verbinden.
+msg	The device did not answer. Check that it is on and nearby.	Das Gerät hat nicht geantwortet. Prüfen Sie, ob es eingeschaltet und in der Nähe ist.
+msg	The device could not be connected.	Das Gerät konnte nicht verbunden werden.

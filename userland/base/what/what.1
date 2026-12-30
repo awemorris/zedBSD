@@ -4,14 +4,14 @@ what \- show identification strings in files
 .SH SYNOPSIS
 \fBwhat\fR \fIfile\fR...
 .SH DESCRIPTION
-The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBwhat\fR: it searches each \fIfile\fR for the string \fB@(#)\fR and writes what follows it, up to a newline, a \fB"\fR, a \fB>\fR or a null byte, on a line that starts with a tab. Each \fIfile\fR is read as a whole; it need not be an SCCS file, and it may be a program.
+The programs \fBadmin\fR, \fBget\fR, \fBdelta\fR, \fBprs\fR, \fBval\fR, \fBwhat\fR, \fBsact\fR, \fBunget\fR, \fBrmdel\fR and \fBsccs\fR are one program; it does the work that the name it was started under chooses. This page is for \fBwhat\fR: it writes the name of each \fIfile\fR with a colon after it, searches the file for the string \fB@(#)\fR and writes what follows it, up to a newline, a \fB"\fR, a \fB>\fR or a null byte, on a line that starts with a tab. Each \fIfile\fR is read as a whole; it need not be an SCCS file, and it may be a program.
 .SH EXIT STATUS
 .TP
 0
-Success.
+At least one string was found, and every file was read.
 .TP
 1
-At least one file could not be read, or the output could not be written.
+No string was found, at least one file could not be read, or the output could not be written.
 .TP
 2
 No file was named.

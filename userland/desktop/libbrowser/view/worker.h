@@ -47,6 +47,15 @@ void view_workers_end(struct view_workers *workers);
 void view_workers_join(struct view_workers *workers);
 
 /*
+ * Tells whether every worker of a page (top: the number of its window) rests,
+ * and puts them away when they all do.
+ */
+int view_workers_rest(struct view_workers *workers, uint64_t top);
+
+/* Lets the workers of a page shown again go on, their clocks from where they stopped. */
+void view_workers_thaw(struct view_workers *workers, uint64_t top);
+
+/*
  * The registry's side (the frames' lock held): a message port end was cut
  * (cut), a message for an end at home in a worker's window (port: ENOENT for
  * no such worker, ENOBUFS for a full inbox when bounded), and whether a

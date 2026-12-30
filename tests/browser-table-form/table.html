@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>body { margin: 0; font: 16px/20px monospace; } table { border-spacing: 2px; margin-bottom: 4px; } td { padding: 1px; }</style>
+<body>
+<table id="plain"><tr><td>cell</td><td><button type="button">go</button></td></tr></table>
+<table id="parsed"><form id="f" action="go"><tr><td>cell</td><td><button id="b">go</button></td></tr></form></table>
+<table id="made"><tbody id="body"><tr id="row"><td>cell</td><td><button type="button">go</button></td></tr></tbody></table>
+<script>
+function say(name, value) { console.log("TT " + name + ": " + value); }
+const $ = id => document.getElementById(id);
+const box = id => { const r = $(id).getBoundingClientRect(); return r.height; };
+const topOf = id => $(id).getBoundingClientRect().top;
+say("display", getComputedStyle($("f")).display + " " + $("f").getBoundingClientRect().height);
+say("parsed table", box("parsed") === box("plain") && topOf("parsed") === topOf("plain") + box("plain") + 4);
+// The forms a script puts in each part of a table take no place either.
+for (const [name, parent] of [["table", $("made")], ["tbody", $("body")], ["tr", $("row")]]) {
+	const form = document.createElement("form");
+	form.innerHTML = "<button>inside</button>";
+	parent.append(form);
+	say("made in " + name, getComputedStyle(form).display + " " + (box("made") === box("plain")));
+}
+// The button of a form that is not shown still submits it: the parser's in the cell, and a script's inside the form.
+let got = null;
+addEventListener("submit", e => { e.preventDefault(); got = e.target.id + " " + e.submitter.textContent; });
+$("b").click();
+say("submit", got);
+const inside = $("row").querySelector("form");
+inside.id = "s";
+inside.firstChild.click();
+say("submit from inside", got);
+</script>

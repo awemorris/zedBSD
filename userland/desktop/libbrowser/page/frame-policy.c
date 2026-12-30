@@ -955,6 +955,70 @@ page_policy_install(
 }
 
 /*
+ * Gives a worker's window what the headers of its script's response say of it:
+ * the Content-Security-Policies and the referrer policy.  A response's other
+ * headers belong to documents and are not read.  self is the response's URL.
+ * Returns 0, or ENOMEM.
+ */
+int
+page_policy_install_worker(
+	struct bind_window *window,
+	const char *headers,
+	size_t headers_length,
+	const char *self)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	size_t name_length;
+	size_t value_length;
+	int report_only;
+	int referrer;
+	int found;
+	int same;
+	int more;
+	int error;
+
+	/* Goes header by header; the last referrer policy that names one wins. */
+	referrer = 0;
+	cursor = headers;
+	end = headers + headers_length;
+	for (;;) {
+		more = policy_header_next(&cursor, end, &name, &name_length, &value, &value_length);
+		if (!more)
+			break;
+
+		/* The referrer policy. */
+		same = policy_equal(name, name_length, "referrer-policy");
+		if (same) {
+			found = net_referrer_policy_parse(value, value_length, NET_REFERRER_PARSE_LIST);
+			if (found != 0)
+				referrer = found;
+			continue;
+		}
+
+		/* A policy that reports only, or one that is enforced; other headers are passed over. */
+		report_only = policy_equal(name, name_length, "content-security-policy-report-only");
+		same = policy_equal(name, name_length, "content-security-policy");
+		if (!report_only && !same)
+			continue;
+
+		/* The window takes the policies of the value. */
+		error = bind_csp_add(window, value, value_length, report_only, 0, self);
+		if (error != 0)
+			return error;
+	}
+
+	/* The referrer policy the headers gave. */
+	if (referrer != 0)
+		bind_window_set_referrer_policy(window, referrer);
+
+	/* Succeeded: the worker's window is under the policies of its response. */
+	return 0;
+}
+
+/*
  * Gives a scan of a document the Content-Security-Policies its response's headers enforce, before the page that will
  * check them is made, and what 'self' stands for in a <meta> one.
  *

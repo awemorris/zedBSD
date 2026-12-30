@@ -12,6 +12,8 @@ msg	VPN
 msg	Connect securely to other networks.
 msg	Network
 msg	Manage connections and internet settings.
+msg	Remote Desktop
+msg	Connect to this computer over RDP.
 msg	Appearance
 msg	The look of windows and the desktop.
 msg	Wallpaper
@@ -245,3 +247,24 @@ msg	This computer is out of storage.
 msg	This name is already used.
 msg	The request failed.
 msg	Files that could not be synced
+# The Security Keys page's summary (pages.c se_pages).
+msg	The PIN and the security keys you sign in with.
+# What a pairing, a removal or a connection came to (page-bluetooth.c).
+msg	The device is paired.
+msg	The phone is paired.
+msg	The device is removed.
+msg	The device is connected.
+msg	The device is disconnected.
+msg	Bluetooth is busy. Try again in a moment.
+msg	The device did not answer.
+msg	The pairing was refused.
+msg	Bluetooth is off or not available.
+msg	This account may not change Bluetooth.
+msg	The device did not take the pairing. Try again, and confirm on both.
+msg	The device did not answer in time.
+msg	Bluetooth cannot do that here yet.
+msg	That device is not known.
+msg	The device refused the connection.
+msg	This computer cannot connect to this kind of device.
+msg	The device did not answer. Check that it is on and nearby.
+msg	The device could not be connected.

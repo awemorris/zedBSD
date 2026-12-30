@@ -47,6 +47,7 @@ build() {
 		"$ROOT/tests/calendar-feed-host-test.c" \
 		"$CALENDAR/feed.c" \
 		"$CALENDAR/account-read.c" \
+		"$CALENDAR/wish.c" \
 		"$CALENDAR/model.c" \
 		"$CALENDAR/store.c" \
 		"$CALENDAR/date.c" \
@@ -86,6 +87,7 @@ build() {
 		"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 		"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix.o" \
 		"$ROOT/src/libc/openbsd-sha2.c" \
+		-Wl,--wrap=ol_incoming_put \
 		-pthread -o "$OUT/$program" -lssl -lcrypto
 }
 

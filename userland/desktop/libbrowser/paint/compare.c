@@ -236,6 +236,10 @@ compare_font(
 		return "font.pixels";
 	else if (first->font.bold != second->font.bold)
 		return "font.bold";
+	else if (first->font.slant != second->font.slant)
+		return "font.slant";
+	else if (first->font.font_adjust_metric != second->font.font_adjust_metric || first->font.font_adjust != second->font.font_adjust)
+		return "font.adjust";
 	else if (first->font.japanese != second->font.japanese)
 		return "font.japanese";
 	else if (first->font.stroke != second->font.stroke)

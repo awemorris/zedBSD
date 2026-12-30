@@ -18,6 +18,12 @@
  * behind by the same boot is whole, and is copied over its source; one left
  * behind by a machine that stopped may be half written, and is put beside its
  * source under a name of its own.
+ *
+ * A second file, "numbers", keeps the node numbers the daemon gave, so that
+ * the next daemon of the same boot gives the same numbers to the same paths.
+ * Its first line is the value of the boot and the first number; each line
+ * after it is the index, type and path of a node, the last line of an index
+ * counting.  It is not made durable: a machine that stopped has another boot.
  */
 
 #ifndef USERFS_SAMPLE_JOURNAL_H
@@ -50,6 +56,13 @@ struct journal_record {
 
 struct journal;				/* an open record; made by journal_open */
 
+/* One line of the table of node numbers. */
+struct journal_number {
+	uint64_t index;			/* of the node; its number follows from it */
+	uint32_t type;			/* S_IFREG or S_IFDIR; 0 when the node is gone */
+	char *path;			/* relative to the source's top; "" when it is gone */
+};
+
 /* Every int function returns 0 or an errno. */
 int journal_boot(const char *path, char boot[JOURNAL_BOOT_LENGTH + 1U]);
 int journal_open(const char *cache_directory, struct journal **result);
@@ -63,5 +76,16 @@ int journal_copy(int source, const char *cache_path, const char *like, const str
     char *temporary, size_t room);
 int journal_replace(int source, const char *temporary, const char *path);
 int journal_recover(struct journal *journal, int source, const char *cache_directory, const char *boot);
+
+/*
+ * Opens the table of the cache directory for appending.  When the table is of
+ * this boot and whole, *first becomes the one it was made with, and its lines
+ * are given in their order; else it is made anew with *first.  A table that
+ * cannot be kept gives *descriptor -1 and the errno.
+ */
+int journal_numbers_open(const char *cache_directory, const char *boot, uint64_t *first,
+    struct journal_number **lines, size_t *count, int *descriptor);
+int journal_number_append(int descriptor, const struct journal_number *line);
+void journal_numbers_free(struct journal_number *lines, size_t count);
 
 #endif

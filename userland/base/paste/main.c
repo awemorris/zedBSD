@@ -67,6 +67,9 @@ main(
 {
 	struct delimiters delimiters;
 	FILE **streams;
+	char dash[] = "-";
+	char *standard_input;
+	char **names;
 	int serial;
 	int first;
 	int count;
@@ -74,14 +77,20 @@ main(
 	int compare;
 	int status;
 
+	/* The name that stands for the standard input. */
+	standard_input = dash;
+
 	/* Sets the locale so -d splits multibyte delimiters by character. */
 	(void)setlocale(LC_ALL, "");
 
-	/* The options; at least one file. */
+	/* The options; without a file the standard input is read. */
 	first = read_options(argc, argv, &serial, &delimiters);
+	names = argv + first;
 	count = argc - first;
-	if (count < 1)
-		usage();
+	if (count < 1) {
+		names = &standard_input;
+		count = 1;
+	}
 
 	/* The files; - is standard input. */
 	streams = calloc((size_t)count, sizeof(*streams));
@@ -92,20 +101,19 @@ main(
 
 	/* Each file; - is standard input. */
 	for (index = 0; index < count; index++) {
-		compare = strcmp(argv[first + index], "-");
+		compare = strcmp(names[index], "-");
 		streams[index] = stdin;
 		if (compare != 0)
-			streams[index] = fopen(argv[first + index], "r");
+			streams[index] = fopen(names[index], "r");
 		if (streams[index] == NULL) {
-			fprintf(stderr, "paste: %s: %s\n", argv[first + index],
-				strerror(errno));
+			fprintf(stderr, "paste: %s: %s\n", names[index], strerror(errno));
 			return 1;
 		}
 	}
 
 	/* Side by side. */
 	if (!serial) {
-		status = paste_parallel(streams, argv + first, count, &delimiters);
+		status = paste_parallel(streams, names, count, &delimiters);
 		status = command_finish_output(status);
 		return status;
 	}
@@ -113,7 +121,7 @@ main(
 	/* One file after another. */
 	status = 0;
 	for (index = 0; index < count; index++) {
-		compare = paste_serial(streams[index], argv[first + index],
+		compare = paste_serial(streams[index], names[index],
 				       &delimiters);
 		if (compare != 0)
 			status = 1;
@@ -460,6 +468,6 @@ usage(
 	void)
 {
 	/* The form. */
-	fprintf(stderr, "usage: paste [-s] [-d list] file...\n");
+	fprintf(stderr, "usage: paste [-s] [-d list] [file...]\n");
 	exit(1);
 }

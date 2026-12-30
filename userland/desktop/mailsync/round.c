@@ -9,7 +9,8 @@
  * One round of mailsync for one account: the list of folders when it is old,
  * then the folders in the order of need, the front ones first.  A round that
  * runs long stops after the page it has and asks for the next round at once;
- * the account's changes go out between rounds.
+ * the account's changes go out between rounds (change.c), and the folders
+ * they touched are read again in the next one.
  *
  * An account's struct mail_account is touched by its own thread alone; only
  * the list that finds it by worker is shared.
@@ -20,6 +21,7 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/libonline/tls.h"
+#include "userland/desktop/mailsync/fetch.h"
 #include "userland/desktop/mailsync/mailbox.h"
 
 #include <errno.h>
@@ -35,6 +37,11 @@
 #endif
 #ifndef MAIL_ROUND_FRONT_FOLDERS_MS
 #define MAIL_ROUND_FRONT_FOLDERS_MS	(5LL * 60LL * 1000LL)
+#endif
+
+/* A change made the folders' counts old: listed again, but no sooner than this. */
+#ifndef MAIL_ROUND_TOUCHED_FOLDERS_MS
+#define MAIL_ROUND_TOUCHED_FOLDERS_MS	(60LL * 1000LL)
 #endif
 
 /* How often the folders of a part, and those looked at lately, are read. */
@@ -67,10 +74,14 @@ struct round_followed {
 /* What is kept of one account from mail_begin to mail_end. */
 struct mail_account {
 	struct mail_account *next;
-	const struct ol_worker *worker;
+	struct ol_worker *worker;
 	const struct mail_remote *remote;
 	void *state;			/* what the service's open made */
+	struct mail_fetch *fetch;	/* its thread of bodies and searches */
+	struct mail_change change;	/* the changes' (change.c) */
 	int64_t folders_ms;		/* when the folders were listed; 0: list them */
+	int folders_touched;		/* a change was made: the counts are old */
+	int woken;			/* a round was asked for what changes touched */
 	struct round_followed *followed;
 	size_t followed_count;
 	size_t followed_room;
@@ -103,6 +114,8 @@ static const enum mb_role round_roles[] = {
 };
 
 static void round_run(struct ol_worker *worker, struct mail_account *account, struct ol_outcome *outcome, int *failure, int *wake);
+static void round_line(struct mail_account *account, struct mail_line *line);
+static void mail_account_touched(void *context, const char *stream);
 static int round_folders_due(struct ol_worker *worker, const struct mail_account *account, int64_t now_ms);
 static int round_order_make(struct ol_worker *worker, struct mail_account *account, const struct mb_folder *folders, size_t count, int64_t now_ms, struct round_order *order);
 static void round_order_add(struct round_order *order, size_t at);
@@ -157,6 +170,19 @@ mail_begin(
 		return error;
 	}
 
+	/* What its changes work with. */
+	held->change.remote = remote;
+	held->change.touched = mail_account_touched;
+	held->change.context = held;
+
+	/* Its bodies and searches have a thread of their own. */
+	error = mail_fetch_open(worker, remote, held->state, &held->fetch);
+	if (error != 0) {
+		remote->close(held->state);
+		free(held);
+		return error;
+	}
+
 	(void)pthread_mutex_lock(&round_lock);
 
 	held->next = round_accounts;
@@ -199,6 +225,9 @@ mail_round(
 	wake = 0;
 	round_run(worker, account, outcome, &failure, &wake);
 
+	/* What the window asked and could not be served may be tried again. */
+	mail_fetch_round_done(account->fetch, outcome->kind);
+
 	/* How much mail there is now, and another round at once when this one stopped short. */
 	db = ol_worker_db(worker);
 	items = ol_db_count(db, "i/");
@@ -236,6 +265,8 @@ mail_end(
 	if (account == NULL)
 		return;
 
+	/* No ask reaches it now; its thread ends before the adapter and the session go. */
+	mail_fetch_close(account->fetch);
 	account->remote->close(account->state);
 	free(account->followed);
 	free(account);
@@ -284,6 +315,127 @@ mail_account_state(
 	return account->state;
 }
 
+/*
+ * What the changes of the account work with, its line filled from the worker
+ * as it is now: the store may have been opened again since the last time.
+ */
+struct mail_change *
+mail_account_change(
+	struct mail_account *account)
+{
+	round_line(account, &account->change.line);
+
+	/* Succeeded: the account's own. */
+	return &account->change;
+}
+
+/*
+ * The account's thread of bodies and searches.
+ */
+struct mail_fetch *
+mail_account_fetch(
+	const struct mail_account *account)
+{
+	/* Set at begin and kept until end. */
+	return account->fetch;
+}
+
+/*
+ * Queues the body of a message for the worker's account.
+ *
+ * The list's lock is held across the call, so that the account's end does not
+ * close what is being asked.
+ */
+int
+mail_ask_body(
+	const struct ol_worker *worker,
+	const char *key)
+{
+	struct mail_account *account;
+	int error;
+
+	error = EAGAIN;
+	(void)pthread_mutex_lock(&round_lock);
+
+	for (account = round_accounts; account != NULL; account = account->next) {
+		if (account->worker == worker && account->fetch != NULL)
+			error = mail_fetch_body(account->fetch, key);
+	}
+
+	(void)pthread_mutex_unlock(&round_lock);
+	return error;
+}
+
+/*
+ * Queues a search for the worker's account; serial names its results.
+ */
+int
+mail_ask_search(
+	const struct ol_worker *worker,
+	const char *text,
+	int64_t *serial)
+{
+	struct mail_account *account;
+	int error;
+
+	error = EAGAIN;
+	(void)pthread_mutex_lock(&round_lock);
+
+	for (account = round_accounts; account != NULL; account = account->next) {
+		if (account->worker == worker && account->fetch != NULL)
+			error = mail_fetch_search(account->fetch, text, serial);
+	}
+
+	(void)pthread_mutex_unlock(&round_lock);
+	return error;
+}
+
+/* Fills what this thread speaks to the service with. */
+static void
+round_line(
+	struct mail_account *account,
+	struct mail_line *line)
+{
+	memset(line, 0, sizeof(*line));
+	line->session = ol_worker_session(account->worker);
+	line->http = ol_worker_http(account->worker);
+	line->cancel = ol_worker_cancel(account->worker);
+	line->db = ol_worker_db(account->worker);
+	line->directory = ol_worker_directory(account->worker);
+	line->state = account->state;
+}
+
+/*
+ * A change was made: the folder of stream is read again in the next round, or
+ * with "" the list of folders.  That round follows the changes anyway; a wake
+ * covers the case that it does not.
+ */
+static void
+mail_account_touched(
+	void *context,
+	const char *stream)
+{
+	struct mail_account *account;
+	int error;
+
+	account = context;
+
+	/* Marks what is old. */
+	if (stream[0] == '\0') {
+		account->folders_touched = 1;
+	} else {
+		error = round_followed_set(account, stream, 0);
+		if (error != 0)
+			return;
+	}
+
+	/* One wake until the round starts. */
+	if (account->woken != 0)
+		return;
+	account->woken = 1;
+	ol_worker_wake(account->worker, NULL);
+}
+
 /* Lists the folders when due and reads the mail of each in turn. */
 static void
 round_run(
@@ -313,15 +465,18 @@ round_run(
 	int error;
 
 	/* What this thread speaks to the service with. */
-	memset(&line, 0, sizeof(line));
-	line.session = ol_worker_session(worker);
-	line.http = ol_worker_http(worker);
-	line.cancel = ol_worker_cancel(worker);
-	line.db = ol_worker_db(worker);
-	line.directory = ol_worker_directory(worker);
-	line.state = account->state;
+	round_line(account, &line);
 	queue = ol_worker_queue(worker);
 	started_ms = ol_clock_ms();
+	account->woken = 0;
+
+	/* What came back with an account that had been removed. */
+	error = mail_change_tidy(line.db, queue);
+	if (error != 0) {
+		outcome->kind = OL_FAILED;
+		*failure = error;
+		return;
+	}
 
 	/* The list of folders, when it is old or a folder was gone. */
 	due = round_folders_due(worker, account, started_ms);
@@ -330,6 +485,7 @@ round_run(
 		if (outcome->kind != OL_DONE)
 			return;
 		account->folders_ms = ol_clock_ms();
+		account->folders_touched = 0;
 	}
 
 	/* The folders as the table has them, in the order they are needed. */
@@ -464,6 +620,8 @@ round_folders_due(
 		return 1;
 	front = ol_worker_front(worker, NULL);
 	if (front != 0 && age >= MAIL_ROUND_FRONT_FOLDERS_MS)
+		return 1;
+	if (account->folders_touched != 0 && age >= MAIL_ROUND_TOUCHED_FOLDERS_MS)
 		return 1;
 
 	/* Succeeded: the list is new enough. */

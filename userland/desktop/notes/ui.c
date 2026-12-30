@@ -69,10 +69,25 @@
 #define UI_SHADOW_DROP		4.0f
 #define UI_SHADOW_ALPHA		52U
 
-/* The buttons' height and top, and the gap between groups, in pixels. */
+/* The buttons' height and top. */
 #define UI_BUTTON_HEIGHT	36
 #define UI_BUTTON_TOP		(UI_CARD_TOP + (UI_CARD_HEIGHT - UI_BUTTON_HEIGHT) / 2)
-#define UI_GAP			14
+
+/*
+ * How the card of a struct notes_ui *ui fits its window, each step on top of
+ * the one before: with its full room, its buttons closer together, without
+ * Save, and without the new page button (the File menu has both) and the
+ * Text tool's switch of writing with a finger, which text does not use.
+ */
+#define UI_TIGHT_NONE		0
+#define UI_TIGHT_CLOSE		1
+#define UI_TIGHT_NO_SAVE	2
+#define UI_TIGHT_NO_PAGE	3
+
+/* The gap between groups, the room at each side of a label, and the step from one dot to the next, in pixels. */
+#define UI_GAP			(ui->tight == UI_TIGHT_NONE ? 14 : 8)
+#define UI_LABEL_PAD		(ui->tight == UI_TIGHT_NONE ? 12 : 7)
+#define UI_STEP			(ui->tight == UI_TIGHT_NONE ? UI_BUTTON_HEIGHT + 2 : 32)
 
 /* The strip of drawing tools (ws216-p006): its top (2 pixels under the toolbar's band), height and the room inside its ends, in pixels. */
 #define UI_STRIP_TOP		((int32_t)NOTES_TOOLBAR_HEIGHT + 2)
@@ -247,9 +262,19 @@ notes_ui_draw(
 	if (pixels == NULL)
 		return;
 
-	/* Measures the card's content by laying it out without drawing. */
+	/*
+	 * Measures the card's content by laying it out without drawing: with
+	 * its full room, or as close as the window's width needs.
+	 */
 	ui->drawing = 0;
-	content_width = ui_layout(ui, 0, state);
+	for (ui->tight = UI_TIGHT_NONE; ; ui->tight++) {
+		ui->button_count = 0;
+		content_width = ui_layout(ui, 0, state);
+		if (content_width + 2 * UI_CARD_PADDING + 16 <= (int32_t)width)
+			break;
+		if (ui->tight == UI_TIGHT_NO_PAGE)
+			break;
+	}
 
 	/* The card, centred, or from the left edge when the window is narrower. */
 	card_width = content_width + 2 * UI_CARD_PADDING;
@@ -519,6 +544,7 @@ ui_layout(
 	unsigned kind;
 	unsigned index;
 	float radius;
+	float radius_pill;
 	float cx;
 	float cy;
 
@@ -539,13 +565,15 @@ ui_layout(
 	ui_separator(ui, x + (UI_GAP + slack) / 2 - 1);
 	x += UI_GAP + slack;
 
-	/* Writing with a finger, on a pale blue pill in blue while it is on (ws081-p015). */
+	/* Writing with a finger, on a pale blue pill in blue while it is on; the Text tool gives up its room in a narrow window. */
 	chosen = NOTES_ACTION_NONE;
 	if (state->finger_write)
 		chosen = NOTES_ACTION_FINGER;
-	x = ui_label_button(ui, x, "Finger", NOTES_ACTION_FINGER, chosen, 1);
-	ui_separator(ui, x + UI_GAP / 2 - 1);
-	x += UI_GAP;
+	if (ui->tight < UI_TIGHT_NO_PAGE || state->tool != NOTES_ACTION_TEXT) {
+		x = ui_label_button(ui, x, "Finger", NOTES_ACTION_FINGER, chosen, 1);
+		ui_separator(ui, x + UI_GAP / 2 - 1);
+		x += UI_GAP;
+	}
 
 	/*
 	 * With the Select tool and a line of text chosen (ws175-p008): its
@@ -598,13 +626,14 @@ ui_layout(
 
 	/* Each colour, a dot; the chosen one has a blue ring. */
 	for (index = 0; index < NOTES_COLORS; index++) {
-		cx = (float)x + (float)UI_BUTTON_HEIGHT / 2.0f;
+		cx = (float)x + (float)(UI_STEP - 2) / 2.0f;
 		cy = (float)UI_BUTTON_TOP + (float)UI_BUTTON_HEIGHT / 2.0f;
 		if (index == state->color)
 			ui_ring(ui, cx, cy, 15.0f, 2.0f, UI_ACCENT);
+		ui_dot(ui, cx, cy, 11.5f, UI_TEXT_DISABLED, 110U);
 		ui_dot(ui, cx, cy, 10.5f, colors[index] >> 8, 255U);
-		ui_add_button(ui, x, UI_BUTTON_TOP, UI_BUTTON_HEIGHT, UI_BUTTON_HEIGHT, NOTES_ACTION_COLOR + index);
-		x += UI_BUTTON_HEIGHT + 2;
+		ui_add_button(ui, x, UI_BUTTON_TOP, UI_STEP - 2, UI_BUTTON_HEIGHT, NOTES_ACTION_COLOR + index);
+		x += UI_STEP;
 	}
 
 	/* A separator before the next group. */
@@ -620,28 +649,28 @@ ui_layout(
 	 * its buttons stay put from one drawing tool to another (review-1 C-4).
 	 */
 	if (kind == NOTES_TOOL_FILL) {
-		x += (int32_t)NOTES_WIDTHS * (UI_BUTTON_HEIGHT + 2) + UI_GAP;
+		x += (int32_t)NOTES_WIDTHS * UI_STEP + UI_GAP;
 		return ui_layout_rest(ui, x, left, state);
 	}
 
 	/* The widths, each a dot of its size; the chosen one on a pale blue pill, in blue. */
 	for (index = 0; index < NOTES_WIDTHS; index++) {
-		cx = (float)x + (float)UI_BUTTON_HEIGHT / 2.0f;
+		cx = (float)x + (float)(UI_STEP - 2) / 2.0f;
 		cy = (float)UI_BUTTON_TOP + (float)UI_BUTTON_HEIGHT / 2.0f;
 		radius = ui_width_radius(kind, index);
 
 		/* The chosen width stands out in the desktop's blue. */
 		if (index == state->width) {
-			ui_rounded(ui, (float)x, (float)UI_BUTTON_TOP, (float)UI_BUTTON_HEIGHT, (float)UI_BUTTON_HEIGHT,
-				   (float)UI_BUTTON_HEIGHT / 2.0f, UI_ACCENT, UI_ACCENT_TINT_ALPHA);
+			radius_pill = (float)(UI_STEP - 2) / 2.0f;
+			ui_rounded(ui, (float)x, cy - radius_pill, 2.0f * radius_pill, 2.0f * radius_pill, radius_pill, UI_ACCENT, UI_ACCENT_TINT_ALPHA);
 			ui_dot(ui, cx, cy, radius, UI_ACCENT, 255U);
 		} else {
 			ui_dot(ui, cx, cy, radius, UI_TEXT, 255U);
 		}
 
 		/* The width's button. */
-		ui_add_button(ui, x, UI_BUTTON_TOP, UI_BUTTON_HEIGHT, UI_BUTTON_HEIGHT, NOTES_ACTION_WIDTH + index);
-		x += UI_BUTTON_HEIGHT + 2;
+		ui_add_button(ui, x, UI_BUTTON_TOP, UI_STEP - 2, UI_BUTTON_HEIGHT, NOTES_ACTION_WIDTH + index);
+		x += UI_STEP;
 	}
 
 	/* A separator before the next group. */
@@ -690,12 +719,15 @@ ui_layout_rest(
 	ui_text(ui, x + 4, UI_BUTTON_TOP, page_text, UI_TEXT_SECONDARY);
 	x += text_width + 8;
 	x = ui_label_button(ui, x, ">", NOTES_ACTION_NEXT_PAGE, NOTES_ACTION_NONE, later);
-	x = ui_label_button(ui, x, "+ Page", NOTES_ACTION_NEW_PAGE, NOTES_ACTION_NONE, 1);
-	ui_separator(ui, x + UI_GAP / 2 - 1);
-	x += UI_GAP;
+	if (ui->tight < UI_TIGHT_NO_PAGE)
+		x = ui_label_button(ui, x, "+ Page", NOTES_ACTION_NEW_PAGE, NOTES_ACTION_NONE, 1);
 
-	/* Save; the last button leaves no gap after it. */
-	x = ui_label_button(ui, x, "Save", NOTES_ACTION_SAVE, NOTES_ACTION_NONE, 1);
+	/* Save, while there is room; the last button leaves no gap after it. */
+	if (ui->tight < UI_TIGHT_NO_SAVE) {
+		ui_separator(ui, x + UI_GAP / 2 - 1);
+		x += UI_GAP;
+		x = ui_label_button(ui, x, "Save", NOTES_ACTION_SAVE, NOTES_ACTION_NONE, 1);
+	}
 
 	/* Reports the width the buttons took. */
 	return x - 2 - left;
@@ -1119,7 +1151,7 @@ ui_label_button_at(
 	uint32_t rgb;
 
 	/* The label's width with room on both sides (a fixed width without the font). */
-	width = ui_text_width(ui, label) + 24;
+	width = ui_text_width(ui, label) + 2 * UI_LABEL_PAD;
 	if (!ui->text_ready)
 		width = 44;
 
@@ -1134,7 +1166,7 @@ ui_label_button_at(
 	/* A button that cannot be used is pale. */
 	if (!enabled)
 		rgb = UI_TEXT_DISABLED;
-	ui_text(ui, x + 12, y, label, rgb);
+	ui_text(ui, x + UI_LABEL_PAD, y, label, rgb);
 
 	/* A pale button does nothing, so it is not added. */
 	if (enabled)
@@ -1201,7 +1233,7 @@ ui_eraser_button(
 	label = "Eraser";
 	if (state->erase_parts)
 		label = "Part Eraser";
-	width = ui_text_width(ui, label) + 24;
+	width = ui_text_width(ui, label) + 2 * UI_LABEL_PAD;
 	if (!ui->text_ready)
 		width = 44;
 
@@ -1214,7 +1246,7 @@ ui_eraser_button(
 	}
 
 	/* The label, where the other tools have theirs. */
-	ui_text(ui, x + 12, UI_BUTTON_TOP, label, rgb);
+	ui_text(ui, x + UI_LABEL_PAD, UI_BUTTON_TOP, label, rgb);
 	ui_add_button(ui, x, UI_BUTTON_TOP, width, UI_BUTTON_HEIGHT, NOTES_ACTION_ERASER);
 
 	/* Reports where the next button would go. */
@@ -1246,7 +1278,7 @@ ui_draw_button(
 		if (width > widest)
 			widest = width;
 	}
-	width = widest + 24 + UI_MARK_ROOM;
+	width = widest + 2 * UI_LABEL_PAD + UI_MARK_ROOM;
 	if (!ui->text_ready)
 		width = 44 + UI_MARK_ROOM;
 
@@ -1260,7 +1292,7 @@ ui_draw_button(
 	}
 
 	/* The label, where the other tools have theirs, the mark that the button opens the strip at its end, and the button. */
-	ui_text(ui, x + 12, UI_BUTTON_TOP, label, rgb);
+	ui_text(ui, x + UI_LABEL_PAD, UI_BUTTON_TOP, label, rgb);
 	ui_down_mark(ui, (float)(x + width - 14), (float)UI_BUTTON_TOP + (float)UI_BUTTON_HEIGHT / 2.0f, rgb);
 	ui_add_button(ui, x, UI_BUTTON_TOP, width, UI_BUTTON_HEIGHT, NOTES_ACTION_DRAW);
 	ui->draw_x = x;
@@ -1291,7 +1323,7 @@ ui_strip(
 		if (!ui->text_ready)
 			width += 44 + 2;
 		else
-			width += ui_text_width(ui, ui_draw_label(ui_draw_actions[index])) + 24 + 2;
+			width += ui_text_width(ui, ui_draw_label(ui_draw_actions[index])) + 2 * UI_LABEL_PAD + 2;
 	}
 
 	/* Its place: under the drawing tool button, in the window. */
@@ -1419,6 +1451,10 @@ ui_eraser_slack(
 
 	/* Without the font every button is as wide, and so is the eraser's in either mode. */
 	if (!ui->text_ready)
+		return 0;
+
+	/* A card that must fit a narrow window keeps no room. */
+	if (ui->tight >= UI_TIGHT_CLOSE)
 		return 0;
 
 	/* "Part Eraser" is the longer label; while it shows there is no room left. */

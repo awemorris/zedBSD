@@ -66,6 +66,9 @@
 /* What media_picture and media_drain report when the ring of pictures is full and a picture is held back. */
 #define MEDIA_FULL		2
 
+/* How far apart two times of the file are the same time (seconds): what rounding to microseconds makes. */
+#define MEDIA_SAME_SECONDS	0.0005
+
 /*
  * A video packet read ahead of its decoding: a copy of the container's
  * packet whose bytes the queue owns, or the end of the video track (which
@@ -86,7 +89,9 @@ struct media_queued {
  * seek), the converted sound, and the video waiting for room in the ring
  * of pictures: the packets read ahead (a ring, in the file's order, with
  * their bytes in all), the picture decoded that did not fit, and whether
- * the end of the video track is queued.
+ * the end of the video track is queued.  passed is the last picture passed
+ * over after a seek: the time sought is in it unless the next picture begins
+ * there.
  *
  * The deblocking filter (media_deblock_follow): deblock is the filter
  * chosen (MEDIA_DEBLOCK_*), late_since the clock's time when the pictures
@@ -112,6 +117,8 @@ struct media_reader {
 	size_t queue_bytes;
 	struct app_frame *held;
 	double held_time;
+	struct app_frame *passed;
+	double passed_time;
 	int video_ended;
 	unsigned deblock;
 	double late_since;
@@ -129,6 +136,7 @@ static int media_feed(struct media_reader *reader, struct app_decoder *decoder, 
 static int media_drain(struct media_reader *reader, struct app_decoder *decoder);
 static int media_picture(struct media_reader *reader, struct app_frame *picture, double time);
 static int media_place(struct media_reader *reader);
+static int media_place_passed(struct media_reader *reader);
 static void media_deblock_follow(struct media_reader *reader, double time);
 static void media_deblock_choose(struct media_reader *reader, unsigned deblock, double clock);
 static int media_video_pump(struct media_reader *reader);
@@ -552,6 +560,12 @@ media_run(
 					continue;
 				}
 
+				/* A time sought in the last picture shows that picture. */
+				if (reader->passed != NULL) {
+					(void)media_place_passed(reader);
+					continue;
+				}
+
 				/* The sound decoder gives the sound it still holds. */
 				status = 0;
 				if (reader->sound != NULL)
@@ -815,11 +829,23 @@ media_picture(
 {
 	int status;
 
-	/* A picture before the time sought is passed over. */
+	/* A picture before the time sought is passed over, the last of them kept. */
 	if (time < reader->skip_before) {
-		app_frame_free(&picture);
+		app_frame_free(&reader->passed);
+		reader->passed = picture;
+		reader->passed_time = time;
 		return 0;
 	}
+
+	/* The time sought is in the picture before this one, unless this one begins there. */
+	if (reader->passed != NULL && time > reader->skip_before + MEDIA_SAME_SECONDS) {
+		status = media_place_passed(reader);
+		if (status != 0) {
+			app_frame_free(&picture);
+			return status;
+		}
+	}
+	app_frame_free(&reader->passed);
 
 	/* The filter follows whether the picture came in time. */
 	media_deblock_follow(reader, time);
@@ -835,6 +861,32 @@ media_picture(
 
 	/* Succeeded: the picture is the ring's. */
 	return 0;
+}
+
+/*
+ * Puts the last picture passed over after a seek into the ring, which the
+ * seek emptied.  Returns 0, or 1 when a seek or the end came.
+ */
+static int
+media_place_passed(
+	struct media_reader *reader)
+{
+	int status;
+
+	/* The reader holds it until it is in the ring. */
+	reader->held = reader->passed;
+	reader->held_time = reader->passed_time;
+	reader->passed = NULL;
+
+	/* Into the ring; without room it is not worth the wait. */
+	status = media_place(reader);
+	if (status == MEDIA_FULL) {
+		app_frame_free(&reader->held);
+		return 0;
+	}
+
+	/* Reports whether a seek or the end came. */
+	return status;
 }
 
 /*
@@ -1130,8 +1182,9 @@ media_video_reset(
 	reader->queue_first = 0U;
 	reader->queue_bytes = 0U;
 
-	/* The picture held back, and the end of the track, which is read again. */
+	/* The pictures held back and passed over, and the end of the track, which is read again. */
 	app_frame_free(&reader->held);
+	app_frame_free(&reader->passed);
 	reader->video_ended = 0;
 }
 

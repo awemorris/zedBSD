@@ -32,6 +32,9 @@ returns.
 loads the shared object named by
 .I path
 and returns a handle for it.
+An object that has a handle already gives the same handle again, which is
+closed once for each
+.BR dlopen .
 If
 .I path
 is
@@ -177,6 +180,8 @@ The loader takes the caller from the return address: a function that ends in
 may be compiled to jump to
 .BR dlsym ,
 and the search is then made for the object that called that function.
+For a thread-local variable the address is that of the calling thread's copy,
+which is gone when the thread ends.
 A symbol whose value is
 .B NULL
 is told from a failure by checking

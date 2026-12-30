@@ -486,7 +486,7 @@ sleep_wait_wake(
 	counter_start = 0U;
 	counted = hal_rtc_read_counter(&counter_start, &frequency);
 	rtc_start = 0U;
-	dated = hal_rtc_read_epoch_time(&rtc_start);
+	dated = kern_clock_read_rtc(&rtc_start);
 
 	/* Each entry: the notes cleared, ENTER, the CPUs told, and the coordinator asleep until a CPU is back. */
 	spurious = 0U;
@@ -535,7 +535,7 @@ sleep_wait_wake(
 	if (counted)
 		counted = hal_rtc_read_counter(&counter_end, &frequency);
 	if (dated)
-		dated = hal_rtc_read_epoch_time(&rtc_end);
+		dated = kern_clock_read_rtc(&rtc_end);
 	if (counted && dated && frequency != 0U) {
 		counter_seconds = (counter_end - counter_start) / frequency;
 		rtc_seconds = rtc_end - rtc_start;

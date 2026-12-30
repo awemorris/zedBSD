@@ -601,6 +601,8 @@ struct page_modules {
 	unsigned busy;
 	/* Whether the modules the graph is loading now come from a script that a policy's nonce or its 'strict-dynamic' let in (the modules they import are then let in too). */
 	int loading_trusted;
+	/* Whether the graph is loading a worker's own module script, whose imports are asked of the maker's worker-src. */
+	int loading_worker;
 	/* The modules fetched ahead for the graph that is about to run (struct page_module_ahead *), and the runs under way that use them. */
 	struct wb_vector ahead;
 	unsigned ahead_users;
@@ -2061,8 +2063,8 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
 /*
- * Whether a PDF is shown in the viewer here: the build lets it in
- * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
+ * Whether a PDF is shown in the viewer here: a helper can be started.  Found
+ * out once.
  */
 int page_pdf_available(void);
 
@@ -2181,6 +2183,8 @@ int page_url_trustworthy(const struct net_url *url);
 int page_http_date(const char *text, size_t length, int64_t *seconds);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
 int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
+/* The same for the response of a worker's script: its Content-Security-Policies and its Referrer-Policy. */
+int page_policy_install_worker(struct bind_window *window, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
 void page_sandbox_add(struct page *page, unsigned flags);
 
@@ -2730,6 +2734,7 @@ int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
 int page_editing_press_ends(struct page *page, int x, int y);
 struct dom_element *page_editing_host_of_node(const struct dom_node *node);
+int page_selection_allows(const struct css_style *style, const struct dom_node *node);
 int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
 int page_editing_paste(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
@@ -2816,6 +2821,7 @@ int page_drag_press(struct page *page, const struct page_pointer *pointer, int *
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 /* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
 void page_highlights_refresh(struct page *page);
+int page_highlights_selection(struct page *page, struct bind_window *window, struct bind_highlight_range *range);
 void page_highlights_make(struct page *page, struct css_engine *engine, struct layout_tree *tree, struct bind_window *window);
 void page_highlights_release(struct layout_tree *tree);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);
@@ -2871,9 +2877,11 @@ int page_load_worker(struct page *page, const char *url, const struct bind_origi
  * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
  * *loaded says whether it and all it imports came and linked: when not,
  * nothing ran, and the console was told why.  An exception of a script is
- * reported as any other.  Returns 0, ENOMEM or VM_TERMINATED.
+ * reported as any other.  headers (NULL: none) are the header lines of the
+ * script's response, whose policies the script runs under.  Returns 0, ENOMEM
+ * or VM_TERMINATED.
  */
-int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, int *loaded);
+int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, const char *headers, int *loaded);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
@@ -3082,6 +3090,11 @@ struct page_scroll_state {
 	double high_y;
 	double width;
 	double height;
+
+	/* page_scroll_find gave none because a scroller on the way keeps the scroll to itself (overscroll-behavior): nothing around it is to move. */
+	int kept;
+	/* The one that keeps it (an element, or a frame's document), when kept is set. */
+	struct dom_node *keeper;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
@@ -3101,9 +3114,10 @@ void page_scroll_snapped(struct page *page, double x, double y);
 void page_scroll_motion_to(struct page *page, struct dom_element *element, double x, double y, int kind, double input_at);
 void page_scroll_motion_velocity(struct page *page, double vx, double vy);
 int page_scroll_motion_script(void *context, struct dom_element *scroller, double x, double y, int smooth);
-int page_scroll_motion_step(void *context, double now);
+int page_scroll_motion_step(struct page *page, double now);
 int page_scroll_motion_input(struct page *page, struct dom_node *node, double delta_x, double delta_y, int gesture);
 void page_scroll_motion_stop(struct page *page, struct dom_node *node);
+int page_motion_step(void *context, double now);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
@@ -3112,7 +3126,8 @@ int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_
  * What a key scrolls by: a line, a page of the scroller, or to an end.  page_scroll_key_step names a key's (PAGE_SCROLL_NONE
  * for a key that scrolls nothing), page_scroll_step_distance how far it goes in a scroller that shows a size (an end is
  * further than any range, which holds it), and page_scroll_step scrolls the innermost scroller around a node, or around what
- * has the keys (node NULL), that can move so: 1 when one moved, 0 when none can and the page's own scroll is next.
+ * has the keys (node NULL), that can move so: 1 when one moved or a scroller keeps the scroll to itself
+ * (overscroll-behavior), 0 when none can and the page's own scroll is next.  page_scroll_chain_by answers the same way.
  */
 #define PAGE_SCROLL_NONE	0
 #define PAGE_SCROLL_LINE_UP	1
@@ -3130,6 +3145,7 @@ int page_scroll_step(struct page *page, struct dom_node *node, int step);
 
 /* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moves; apply 0 only tells), and kept inside the document as it is laid out now. */
 int page_scroll_own(struct page *page, int apply, double delta_x, double delta_y);
+int page_scroll_root_kept(struct page *page, double delta_x, double delta_y);
 void page_scroll_keep(struct page *page);
 void page_scroll_settle(struct page *page, const struct layout_tree *tree);
 void page_frame_scrolls_note(struct page *page);
@@ -3214,6 +3230,7 @@ void page_press_mark_free(struct page *page, struct page_press_mark *mark);
 /* What the clipboard does in a text control (form.c). */
 int page_control_selection(struct dom_element *element, struct wb_units *units, int *kept);
 int page_control_select_all(struct page *page, struct dom_element *element);
+int page_list_select_all(struct page *page, int *handled);
 int page_control_cut(struct page *page, struct dom_element *element, int script);
 int page_control_delete(struct page *page, struct dom_element *element, int forward, int *done);
 int page_control_insert_text(struct page *page, struct dom_element *element, const struct wb_units *text, int *done);
@@ -3551,10 +3568,12 @@ struct media_status;
 void page_media_init(struct page *page);
 void page_media_release(struct page *page);
 int page_load_media(struct page *page);
+int page_media_inserted(struct page *page, struct dom_node *node);
 const struct img_bitmap *page_media_bitmap(const struct page *page, const struct dom_element *element);
 /* The poster attribute of a <video> that shows it now (NULL: it shows its media or has none). */
 const struct vm_string *page_media_poster(const struct page *page, const struct dom_element *element);
 size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
+size_t page_media_captions(void *context, const struct dom_element *element, const struct layout_caption **captions, int *reserved);
 const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);
 /* Records a fetch the page's own document made in its window's resource timeline (network.c). */
@@ -3594,6 +3613,8 @@ void page_media_note_list(struct page *page);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
 int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
 int page_media_text(void *context, struct dom_element *element, int which, struct wb_buffer *text);
+/* The window's call for the cues a video shows (bind_host.media_captions). */
+int page_media_captions_host(void *context, struct dom_element *element, const struct bind_caption *captions, size_t count);
 /* The MediaSource stores of the page's media elements (bind_host.mse; media-mse.c). */
 extern const struct bind_mse_calls page_mse_calls;
 /* The cookies of an http or https fetch go to and come from a jar (page_cookies; NULL for none). */

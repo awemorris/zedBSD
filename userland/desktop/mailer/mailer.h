@@ -32,6 +32,7 @@
 #include "sync.h"
 
 #include <keiland/keiland.h>
+#include "userland/desktop/mailsync/draft.h"
 #include "userland/desktop/panes/panes.h"
 
 #include <stddef.h>
@@ -87,7 +88,7 @@ struct ml_message {
 };
 
 /* What the user may do with an account of the resident (bits). */
-#define ML_ALLOW_CHANGE		1U	/* mark read, move, delete */
+#define ML_ALLOW_CHANGE		1U	/* mark read, move, delete (the service can move: MB_CAN_MOVE) */
 #define ML_ALLOW_SEND		2U
 
 /* The most accounts of the resident shown. */
@@ -112,15 +113,23 @@ struct ml_shown {
 	char *name;		/* "Microsoft 365", "Outlook.com", ... */
 	char *address;
 	unsigned allowed;	/* ML_ALLOW_* */
+	unsigned can;		/* MB_CAN_* */
 	struct ml_place *places;
 	size_t place_count;
 	char stream[17];	/* whose messages these are */
 	struct ml_message *messages;
 	size_t message_count;
+	size_t refused;		/* changes the service refused */
 };
 
 /* The code of the event the thread posts when results wait (kl_app_post). */
 #define ML_POST_RESULTS		1U
+
+/* The code of the event the feed of the resident's accounts posts when news waits (kl_app_post). */
+#define ML_POST_FEED		2U
+
+/* The code of the event posted when the online accounts have an answer (kl_app_post). */
+#define ML_POST_OFFERS		3U
 
 /* The actions of the menu, the keys and the buttons. */
 #define ML_ACTION_NEW		1U
@@ -143,11 +152,27 @@ struct ml_shown {
 #define ML_ACTION_TRUST		18U	/* the answer about a certificate (the request's message: 1 trusted, 0 not) */
 #define ML_ACTION_PLACE		19U	/* another folder of an account of the resident is shown */
 #define ML_ACTION_BODY		20U	/* the body of the message is wanted */
+#define ML_ACTION_ONLINE_STATUS	21U	/* the status line of an account of the resident was pressed */
+#define ML_ACTION_REMOVE_MESSAGE	22U	/* a message of the trash of the resident deleted for good, confirmed */
+#define ML_ACTION_DROP_REFUSED	23U	/* the refused changes of the account shown discarded, confirmed */
+#define ML_ACTION_DRAFT		24U	/* a draft of the resident's account, clicked, is to be written again */
+#define ML_ACTION_ASK_DELETE_DRAFT	25U	/* Delete Draft: asks first */
+#define ML_ACTION_DELETE_DRAFT	26U	/* the draft being written taken away, confirmed */
+#define ML_ACTION_ADD_SERVICE	27U	/* the request's message is the service (KL_ONLINE_SERVICE_*) to add in Settings */
+
+/* The services whose mail the resident keeps, bits (1 << KL_ONLINE_SERVICE_*): the page of a new account offers these. */
+#define ML_ONLINE_SERVICES	((1U << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL) | (1U << KL_ONLINE_SERVICE_GOOGLE))
 
 /* The questions the view asks over the window (ws177-p015). */
 #define ML_QUESTION_NONE	0U
 #define ML_QUESTION_TRUST	1U	/* whether to trust a server's certificate that does not verify */
 #define ML_QUESTION_REMOVE	2U	/* whether to remove the account edited */
+#define ML_QUESTION_REMOVE_MESSAGE	3U	/* whether to delete a message of the resident for good */
+#define ML_QUESTION_REFUSED	4U	/* that changes of an account could not be made */
+#define ML_QUESTION_DELETE_DRAFT	5U	/* whether to delete the draft being written */
+
+/* Over a draft that may have been sent already. */
+#define ML_UNSURE_TEXT		"It is not known whether this was sent. If it is sent again, it may arrive twice."
 
 /* The longest message body quoted in a reply, with its NUL. */
 #define ML_BODY_MAX		8192U
@@ -158,14 +183,64 @@ struct ml_shown {
 /*
  * Something the view asks of the servers (ML_ACTION_SEND, _GET, _ARCHIVE,
  * _DELETE, _SIGN_IN, _SEEN, _CODES, _REMOVE_ACCOUNT, _TRUST, _PLACE,
- * _BODY), for the
- * window to carry out: the action and the message it is about (-1 for
- * none; an account's index or an answer for the last two).
+ * _BODY, _REMOVE_MESSAGE, _DROP_REFUSED, _ADD_SERVICE), for the window to
+ * carry out: the action and the message it is about (-1 for none; an
+ * account's index or an answer for _REMOVE_ACCOUNT and _TRUST, the service
+ * for _ADD_SERVICE).
+ *
+ * One about an account of the resident also names it (online, empty by
+ * hand), the folder shown when it was asked, and the message by its key
+ * (empty for none): its index may name another message by the time it is
+ * carried out.
  */
 struct ml_request {
 	unsigned action;
 	long message;
+	char online[33];
+	char stream[17];
+	char key[481];		/* MB_KEY_ROOM */
 };
+
+/* One file of a draft to be kept. */
+struct ml_kept_file {
+	unsigned number;		/* of the draft's file */
+	unsigned char *bytes;		/* owned; NULL: given before */
+	size_t length;
+};
+
+/*
+ * What is being written, to be kept: the draft of the account id and the
+ * bytes of its files not yet given, or the draft to be taken away (remove).
+ * last: the window let go of it, so every file has its bytes.  stored: the
+ * draft was on the disk when this was made.  serial counts what one writing
+ * gave; tried: given once more after it could not be kept.
+ */
+struct ml_kept {
+	char id[33];
+	struct mb_draft draft;
+	struct ml_kept_file *files;	/* one for each of draft.files */
+	int remove;
+	int last;
+	int stored;
+	int tried;
+	unsigned long serial;
+	struct ml_kept *next;
+};
+
+/*
+ * What the page of a new account knows of the system's online accounts
+ * (offers.c): whether an answer came, the services the system can add, and
+ * for each service the address of an account signed in whose mail is off
+ * ("" for none).  Until the first answer known is 0.
+ */
+struct ml_offers {
+	int known;
+	unsigned services;			/* bits (1 << KL_ONLINE_SERVICE_*) */
+	char off[KL_ONLINE_SERVICE_APPLE + 1U][ML_TEXT_MAX];
+};
+
+/* The connection to the online accounts the page's rows come from (offers.c). */
+struct ml_offers_link;
 
 /*
  * The view's state.
@@ -185,13 +260,26 @@ struct ml_request {
  * fields and its body (libkeiland's text area, ws090-p022), and the ID of
  * the message it answers (empty for a new one).
  *
+ * One written for an account of the resident is kept as a draft (writing.c):
+ * writing.id names the account ("" for one by hand), writing.draft the
+ * draft's name and files (its texts are the fields'), given the files whose
+ * bytes were handed on (bit i: attachments[i]), mark what it looked like when
+ * last handed on, changed_us the first change since (0: none), serial how
+ * often it was handed on and done the last known to be on the disk, stored
+ * whether it is on the disk, gone whether its account is.  kept holds what
+ * waits to be taken (ml_view_take_kept), the oldest first.
+ *
  * An account being added or edited: whether its form shows, the account
  * edited (-1 for a new one), its fields, and whether the browser may fill
  * in sign-in codes from Mail (the desktop's setting, as the window last
- * read it).
+ * read it).  While a new one is added, choosing shows the page of the
+ * services instead of the form; choice is the row the keyboard is on (-1:
+ * none), unfocus asks the next frame to take the focus from the widgets,
+ * and asked says that Settings was opened from the page.
  *
  * The question asked over the window (ML_QUESTION_*), its title and its
- * words.
+ * words, and for one about an account of the resident the account, the
+ * folder and the message (by its key) it was asked about.
  *
  * The requests queued for the window, the status under Get Mail (when
  * mail was last got, or what failed), the notice shown at the bottom until
@@ -226,6 +314,19 @@ struct ml_view {
 	struct kl_text_area body;
 	char reply_id[ML_TEXT_MAX];
 
+	struct {
+		char id[33];
+		struct mb_draft draft;
+		unsigned given;
+		uint64_t mark;
+		uint64_t changed_us;
+		unsigned long serial;
+		unsigned long done;
+		int stored;
+		int gone;
+	} writing;
+	struct ml_kept *kept;
+
 	/*
 	 * The files attached to the message being written (ws189-p004): each
 	 * with its bytes (the view's, freed when they go), how many, their
@@ -241,7 +342,14 @@ struct ml_view {
 	struct kl_rect attach_row;
 
 	int adding;
+	int looking;		/* the resident's accounts are not yet known: no form for there being none */
 	int editing;
+	int choosing;		/* while adding: the services are shown, not the form */
+	int choice;		/* the row the keyboard is on; -1: none */
+	int unfocus;		/* the keyboard moved the choice: the widgets let go of the focus */
+	int asked;		/* Settings was opened from the page: its last line says so */
+	struct ml_offers offers;	/* what the page knows of the system's online accounts */
+	unsigned offered_rows;	/* the rows the page last offered, a bit each; a change drops the choice */
 	struct kl_field setup_name;
 	struct kl_field setup_address;
 	struct kl_field setup_password;
@@ -252,6 +360,9 @@ struct ml_view {
 	unsigned question;
 	char question_title[ML_TEXT_MAX];
 	char question_body[ML_TEXT_MAX * 2U];
+	char question_online[33];
+	char question_stream[17];
+	char question_key[481];	/* MB_KEY_ROOM */
 
 	struct ml_request requests[ML_REQUESTS_MAX];
 	size_t request_count;
@@ -292,6 +403,8 @@ void ml_online_keep(const char (*ids)[33], size_t count);		/* the others go; the
 void ml_online_choose(const char *id, const char *stream);		/* ml_messages gives that folder's; id "": the accounts by hand */
 long ml_online_find(const char *key);					/* the index of a message among those given; -1 */
 int ml_online_body(const char *key, const struct mr_body *body);	/* ENOENT: it is not among them */
+int ml_online_hide(const char *key);					/* out of the side chosen; ENOENT */
+void ml_online_unread(const char *stream, long step);			/* a folder of the account chosen; never below 0 */
 
 /* The accounts on the disk (account.c, secret.c). */
 int ml_config_folder(char *folder, size_t size);
@@ -320,6 +433,36 @@ int ml_view_attach(struct ml_view *view, const char *name, const char *type, con
 void ml_view_attach_remove(struct ml_view *view, size_t index);
 void ml_view_attach_clear(struct ml_view *view);
 void ml_view_place(struct ml_view *view, const char *id, const char *stream);	/* shows a folder of the resident */
+void ml_view_ask_service(struct ml_view *view, unsigned service);		/* queues ML_ACTION_ADD_SERVICE */
+int ml_view_services_shown(const struct ml_view *view);			/* 1: the page of a new account shows */
+
+/* The page of a new account (services.c); cancel: there is an account to go back to. */
+void ml_services_draw(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int cancel, uint64_t now_us);
+int ml_services_key(struct ml_view *view, uint32_t key, int cancel, uint64_t now_us);	/* 1: taken */
+int ml_services_has(const struct ml_view *view, unsigned service);		/* 1: the page has a row for it */
+
+/*
+ * The system's online accounts, as far as the page of a new account needs
+ * them (offers.c).  open: connects and asks for the list; ML_POST_OFFERS is
+ * posted when an answer waits (ENOTSUP: this system has no online accounts).
+ * take: 1 when offers changed.  close: before kl_app_close.
+ */
+int ml_offers_open(struct kl_app *app, struct ml_offers_link **link);
+int ml_offers_take(struct ml_offers_link *link, struct ml_offers *offers);
+void ml_offers_close(struct ml_offers_link *link);
+
+/* The message being written, kept as a draft (writing.c). */
+void ml_view_writing_start(struct ml_view *view, const char *key);		/* key: the message answered, or NULL */
+int ml_view_writing_leave(struct ml_view *view);				/* ends the writing; 1: a draft of it stands */
+int ml_view_writing_due(struct ml_view *view, uint64_t now_us, int now);	/* 2 s after the first change, or now (the whole of it); 1: one made */
+int ml_view_writing_wait(const struct ml_view *view, uint64_t now_us);		/* ms until it is due; -1 */
+void ml_view_writing_delete(struct ml_view *view);
+void ml_view_write_draft(struct ml_view *view, const char *id, struct mb_draft *draft, struct ml_attachment *files);	/* takes both; files: one for each of draft->files */
+int ml_view_writing_restore(struct ml_view *view, struct ml_kept *kept, uint64_t now_us);	/* 1: taken back */
+void ml_view_writing_failed(struct ml_view *view, uint64_t now_us);
+struct ml_kept *ml_view_take_kept(struct ml_view *view);			/* NULL: nothing to keep */
+void ml_view_return_kept(struct ml_view *view, struct ml_kept *kept);
+void ml_kept_free(struct ml_kept *kept);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ml_log(const char *format, ...);

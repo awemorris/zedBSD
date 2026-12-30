@@ -1,6 +1,22 @@
 # The wayland domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	锁定屏幕
+msg	Files	文件
+msg	Browser	浏览器
+msg	Mail	邮件
+msg	Calendar	日历
+msg	Phone	电话
+msg	Notes	笔记
+msg	Photos	照片
+msg	Music	音乐
+msg	Text Editor	文本编辑器
+msg	Remote Desktop	远程桌面
+msg	Terminal	终端
+msg	Image Viewer	图像查看器
+msg	Video Player	视频播放器
+msg	PDF Viewer	PDF 查看器
+msg	Installer	安装程序
+msg	System Monitor	系统监视器
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	注销
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068
@@ -240,9 +256,9 @@ msg	Bluetooth is off	蓝牙已关闭
 # userland/desktop/wayland/bluetooth-bar.c:832
 msg	Starting...	正在启动...
 # userland/desktop/wayland/bluetooth-bar.c:834
-msg	The adapter's firmware is missing	缺少适配器固件
+msg	Adapter firmware is missing	缺少适配器固件
 # userland/desktop/wayland/bluetooth-bar.c:836
-msg	This adapter is not supported	不支持此适配器
+msg	Adapter not supported	不支持此适配器
 # userland/desktop/wayland/bluetooth-bar.c:838
 msg	Bluetooth is not available	蓝牙不可用
 # userland/desktop/wayland/bluetooth-bar.c:945
@@ -552,15 +568,15 @@ msg	Key for {1}	{1} 的密钥
 # userland/desktop/wayland/network.c:1280
 msg	Enter: join   Esc: cancel	Enter：加入   Esc：取消
 # userland/desktop/wayland/network.c:1296
-msg	Starting the network service...	正在启动网络服务...
+msg	Starting the service...	正在启动网络服务...
 # userland/desktop/wayland/network.c:1302
-msg	Network service not available	网络服务不可用
+msg	Service not available	网络服务不可用
 # userland/desktop/wayland/network.c:1309
 msg	No Wi-Fi hardware	无 Wi-Fi 硬件
 # userland/desktop/wayland/network.c:1312
 msg	Wi-Fi is off	Wi-Fi 已关闭
 # userland/desktop/wayland/network.c:1315
-msg	Searching for a known network	正在搜索已知网络
+msg	Looking for a network...	正在搜索已知网络
 # userland/desktop/wayland/network.c:1321
 msg	Connected to {1}	已连接到 {1}
 # userland/desktop/wayland/network.c:1427, userland/desktop/wayland/network.c:2319

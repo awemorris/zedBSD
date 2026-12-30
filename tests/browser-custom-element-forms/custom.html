@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<body>
+<script>
+function say(name, value) { console.log("TT " + name + ": " + value); }
+const log = [];
+class C extends HTMLElement {
+	static formAssociated = true;
+	constructor() { super(); this.i = this.attachInternals(); }
+	formAssociatedCallback(f) { log.push(this.id + "=" + (f && f.id)); }
+	formResetCallback() { log.push(this.id + " reset"); }
+	formDisabledCallback(d) { log.push(this.id + " disabled " + d); }
+	get form() { return this.i.form; }
+}
+const take = () => log.splice(0).join(" ");
+customElements.define("c-early", C);
+</script>
+<form id="f1"><c-early id="e1" name="n"></c-early><c-late id="l1" name="n"></c-late></form>
+<table><form id="f2"><tr><td><c-early id="e2"></c-early><c-late id="l2"></c-late></td></tr></form></table>
+<form id="f3"><fieldset id="s1"><c-early id="e3" name="x"></c-early><fieldset id="s2"><c-late id="l3" name="x"></c-late><input id="i3"></fieldset></fieldset></form>
+<script>
+const $ = id => document.getElementById(id), ids = c => [...c].map(e => e.id).join(",");
+say("parsed", take());
+say("elements", [ids($("f1").elements), ids($("f2").elements), ids($("f3").elements)].join(" | "));
+say("fieldset", ids($("s1").elements) + " | " + ids($("s2").elements));
+class L extends C {}
+customElements.define("c-late", L);
+say("upgraded", take());
+say("elements after", [ids($("f1").elements), ids($("f2").elements), ids($("f3").elements)].join(" | "));
+say("fieldset after", ids($("s1").elements) + " | " + ids($("s2").elements));
+const named = $("f1").elements.namedItem("n");
+say("named", named.constructor.name + " " + (named.length === undefined ? named.id : ids(named)));
+$("l1").setAttribute("name", "m");
+say("named after a change", [$("f1").elements.namedItem("n"), $("f1").elements.namedItem("m")].map(e => e && e.id).join(" "));
+(async () => {
+	const b = document.createElement("button");
+	b.type = "reset"; b.id = "b";
+	$("f1").append(b);
+	take();
+	$("f1").reset();
+	say("reset()", take());
+	await null;
+	say("after a microtask", take());
+	b.click();
+	say("click", take());
+	await null;
+	say("click, after a microtask", take());
+	$("s1").disabled = true;
+	say("disabled", take());
+	await null;
+	say("disabled, after a microtask", take());
+	$("e1").setAttribute("form", "f3");
+	say("form set", take() + " | " + ids($("f1").elements));
+	$("e1").remove();
+	say("removed", take());
+	say("done", 1);
+})();
+</script>

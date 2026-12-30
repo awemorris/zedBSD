@@ -65,6 +65,9 @@
 /* The mark's size on the hero card. */
 #define HOME_HERO_MARK		56
 
+/* The word beside the mark: slate, as the picture under it is light in either appearance. */
+#define HOME_HERO_WORD		KL_RGB(0x2e3a4c)
+
 /* How many recent folders the file manager keeps. */
 #define HOME_FOLDERS_KEPT	12
 
@@ -574,9 +577,9 @@ home_hero_brand(
 	if (left < x + width / 2)
 		return;
 
-	/* The mark, then the word in slate beside its lower part. */
+	/* The mark, then the word beside its lower part, slate in either appearance as the picture stays light. */
 	fm_mark_draw(canvas, left, y + 18, (unsigned)HOME_HERO_MARK, 1.0f);
-	(void)kl_text_draw(app->text, canvas, left + HOME_HERO_MARK + 6, y + 18 + HOME_HERO_MARK - 10, ZEDBSD_OS_NAME, strlen(ZEDBSD_OS_NAME), 30U, 0, FM_COLOR_TITLE);
+	(void)kl_text_draw(app->text, canvas, left + HOME_HERO_MARK + 6, y + 18 + HOME_HERO_MARK - 10, ZEDBSD_OS_NAME, strlen(ZEDBSD_OS_NAME), 30U, 0, HOME_HERO_WORD);
 }
 
 /*

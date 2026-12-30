@@ -686,6 +686,14 @@ kl_launch(struct kl_app *app, const struct kl_launch_options *options)
 	return 0;
 }
 
+/* The title of the window, which is not drawn here. */
+HOST_WEAK void
+kl_window_set_title(struct kl_window *window, const char *title)
+{
+	(void)window;
+	(void)title;
+}
+
 HOST_WEAK void
 kl_window_copy(struct kl_window *window, const char *text, size_t length)
 {

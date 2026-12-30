@@ -103,6 +103,22 @@ static int list_assign(struct mg_list *list, const struct mg_roles *roles);
 static int folders_forget_gone(struct ol_db *db, const struct mb_folder *folders, size_t count);
 static int table_update(struct mail_line *line, const struct mg_list *list, const struct mg_roles *roles, int fresh);
 
+/*
+ * The head of every request (MG_PREFER), and with it what a body is.  A single
+ * request without it would mix in ids of another form.
+ */
+static const struct ol_header graph_headers_plain[] = {
+	{ "Prefer", MG_PREFER }
+};
+static const struct ol_header graph_headers_json[] = {
+	{ "Prefer", MG_PREFER },
+	{ "Content-Type", "application/json" }
+};
+static const struct ol_header graph_headers_mime[] = {
+	{ "Prefer", MG_PREFER },
+	{ "Content-Type", "text/plain" }
+};
+
 static const struct mail_remote mg_table = {
 	"graph",
 	graph_open,
@@ -111,7 +127,12 @@ static const struct mail_remote mg_table = {
 	"90d50;v1",
 	mg_page,
 	mg_body,
-	mg_search
+	mg_search,
+	mg_read,
+	mg_move,
+	mg_remove,
+	mg_where,
+	&mg_sender
 };
 
 /*
@@ -183,8 +204,7 @@ mg_url(
 }
 
 /*
- * Starts a call: a GET with the one header every request of Graph has.  A
- * single request without it would mix in ids of another form.
+ * Starts a call: a GET with the one head every request of Graph has.
  */
 void
 mg_call_begin(
@@ -193,17 +213,41 @@ mg_call_begin(
 	const char *url,
 	unsigned flags)
 {
-	static const struct ol_header header = { "Prefer", MG_PREFER };
-
 	memset(call, 0, sizeof(*call));
 	ol_request_init(&call->request);
 	call->request.method = "GET";
 	call->request.url = url;
-	call->request.headers = &header;
+	call->request.headers = graph_headers_plain;
 	call->request.header_count = 1U;
 	call->request.cancel = line->cancel;
 	call->flags = flags;
 	call->cost = 1U;
+}
+
+/*
+ * Makes a call one that writes.  The session does not make it a second time: a
+ * cut answer is OL_UNKNOWN.  body NULL sends none.
+ */
+void
+mg_call_write(
+	struct ol_call *call,
+	const char *method,
+	unsigned type,
+	const void *body,
+	size_t length)
+{
+	call->request.method = method;
+	call->request.body = body;
+	call->request.body_length = length;
+	call->flags |= OL_CALL_WRITE;
+
+	/* Without a body the head stays as it is. */
+	if (body == NULL)
+		return;
+	call->request.headers = graph_headers_json;
+	if (type == MG_BODY_MIME)
+		call->request.headers = graph_headers_mime;
+	call->request.header_count = 2U;
 }
 
 /*

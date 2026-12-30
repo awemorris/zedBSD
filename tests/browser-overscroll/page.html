@@ -1,0 +1,31 @@
+<!DOCTYPE html><meta charset=utf-8>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0; width: 3000px; height: 3000px; }
+.in, iframe { position: absolute; width: 180px; height: 140px; overflow: auto; border: 0; }
+.big { width: 400px; height: 400px; }
+</style><body><script>
+// Scrollers and frames straight in the page: whether the page moves once they are at their end.
+const at = [];
+function put(i, e) { e.style.left = i % 4 * 220 + 'px'; e.style.top = (i >> 2) * 180 + 'px'; document.body.append(e); }
+[['auto', ''], ['contain', 'contain'], ['contain y', 'auto contain'], ['contain x', 'contain auto']].forEach(([name, value], i) => {
+  const e = document.createElement('div');
+  e.className = 'in'; e.tabIndex = 0; e.style.overscrollBehavior = value; e.innerHTML = '<div class=big></div>';
+  put(i, e); e.scrollTop = 1000; at.push([name, () => e.scrollTop - 260, () => e.scrollTop = 260]);
+});
+[['frame auto', '', ''], ['frame html', 'html{overscroll-behavior:contain}', ''], ['frame body', 'body{overscroll-behavior:contain}', ''], ['frame short', 'html{overscroll-behavior:contain}', 'short']].forEach(([name, css, short], i) => {
+  const e = document.createElement('iframe');
+  e.srcdoc = `<!DOCTYPE html><style>body{margin:0}div{width:${short ? 50 : 400}px;height:${short ? 50 : 400}px}${css}</style><div></div>`;
+  put(i + 4, e);
+  e.onload = () => { e.contentWindow.scrollTo(0, 1000); at.push([name, () => e.contentWindow.scrollY - (short ? 0 : 260), () => e.contentWindow.scrollTo(0, 260)]); };
+});
+addEventListener('keydown', e => {
+  if (e.key === 'q') {
+    console.log('TT page = ' + scrollX + ',' + scrollY + ' ' + at.slice().sort((a, b) => a[0] < b[0] ? -1 : 1).map(a => a[0] + ' ' + a[1]()).join(', '));
+    scrollTo(0, 0); for (const a of at) a[2]();
+  }
+  if ('1234'.includes(e.key)) document.querySelectorAll('.in')[e.key - 1].focus({ preventScroll: true });
+});
+</script>

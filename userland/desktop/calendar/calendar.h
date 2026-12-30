@@ -25,6 +25,7 @@
 
 #include "date.h"
 #include "scene.h"
+#include "ask.h"
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
@@ -78,6 +79,19 @@ struct cal_item {
 #define CAL_ACTION_NEXT		3U
 #define CAL_ACTION_MOTION	4U
 #define CAL_ACTION_QUIT		5U
+#define CAL_ACTION_SYNC		6U
+#define CAL_ACTION_ACCOUNTS	7U	/* the view asks for Settings */
+
+/* The mark beside an account's heading. */
+#define CAL_ACCOUNT_CALM	0U
+#define CAL_ACCOUNT_SYNCING	1U
+#define CAL_ACCOUNT_OFFLINE	2U
+#define CAL_ACCOUNT_MISSING	3U
+#define CAL_ACCOUNT_REFUSED	4U	/* changes that could not be made */
+#define CAL_ACCOUNT_TROUBLE	5U	/* the user has to do something in Settings */
+
+/* The most choices of the view the window has not taken yet. */
+#define CAL_CHOICES_MAX		8U
 
 /* What a drag of the memo is (a kind of event's is its index). */
 #define CAL_DRAG_MEMO		4
@@ -121,6 +135,22 @@ struct cal_cell {
 struct cal_drag_source {
 	struct kl_rect rect;
 	int kind;
+};
+
+/* An account as the sidebar shows it; its calendars are count of cal_picture_calendars' from first on. */
+struct cal_account {
+	char id[33];
+	char address[321];
+	unsigned mark;
+	unsigned refused;
+	size_t first;
+	size_t count;
+};
+
+/* Something chosen in the view for the window to keep: a calendar shown or hidden. */
+struct cal_choice {
+	char key[96];
+	int shown;
 };
 
 /*
@@ -172,6 +202,12 @@ struct cal_drag_source {
  * still with the pages it has now (drawn again as it is), its mesh, the icons of
  * the kinds of event, and the pictures of the two pages with their days
  * and the accent they were drawn in (ws179-p002).
+ *
+ * The accounts' calendars of the sidebar (copied; the calendars are the
+ * picture's), the choices the window has not taken yet (the oldest first),
+ * what the window is to do for the view (a CAL_ACTION_*, 0 for nothing),
+ * the scroll of the sidebar under its places, and the line under the days'
+ * names ("" for none).
  */
 /* How an event repeats, as the editor offers it (KEEP: a rule the editor cannot show, left as it is). */
 #define CAL_REPEAT_KEEP			(-1)
@@ -192,6 +228,11 @@ struct cal_drag_source {
 #define CAL_ASK_SAVE			1
 #define CAL_ASK_DELETE			2
 #define CAL_ASK_LOST			3
+#define CAL_ASK_TELL			4
+
+/* The questions already agreed to (edit_agreed). */
+#define CAL_AGREED_LOST			1U	/* what does not carry over to a new repeat */
+#define CAL_AGREED_TELL			2U	/* who is told */
 
 /* No alert, and alerts the editor cannot show, left as they are (minutes before the start otherwise). */
 #define CAL_ALARM_NONE			(-2147483647 - 1)
@@ -265,6 +306,46 @@ struct cal_view {
 	 */
 	int64_t edit_number;
 	struct ce_group *edit_group;
+	int edit_foreign;		/* an account's event: no item of the store's */
+
+	/*
+	 * The account's calendar it is in or goes to ("<account>/<stream>", ""
+	 * a local one) and its name, the key of an account's event, what may be
+	 * done with it (CE_CAN_*), whether its calendar can be written and
+	 * whether an alert may only be before the start.
+	 */
+	char edit_calendar[96];
+	char edit_calendar_name[128];
+	char *edit_key;
+	char *edit_etag;
+	unsigned edit_may;
+	int edit_can_write;
+	int edit_alarm_before;
+
+	/* The wish for the feed not taken yet, and what the answer waited for is of. */
+	struct cal_wish *edit_wish;
+	int edit_waits;
+	unsigned edit_wish_kind;
+	struct cal_date edit_wish_date;
+
+	/*
+	 * What the user agreed to before an account's event is changed: the
+	 * questions answered, whether others are to be told, and the question
+	 * asked now.  Back to the fields, they are asked again.
+	 */
+	unsigned edit_agreed;
+	int edit_tell;
+	struct cal_tell edit_question;
+
+	/* The formatted details were touched, and the web page of the event was asked for. */
+	int edit_notes_touched;
+	int edit_link_asked;
+
+	/* The account's turn pressed in the months, for the window to open. */
+	int open_asked;
+	size_t open_item;
+	char open_name[20];
+	unsigned open_marks;
 
 	/*
 	 * The editor's other fields: the end's day, the place, a repeat's
@@ -347,6 +428,14 @@ struct cal_view {
 	/* The resizable side panes (panel on the right, calendars on the left). */
 	struct pn_panes panes;
 
+	struct cal_account *accounts;
+	size_t account_count;
+	struct cal_choice choices[CAL_CHOICES_MAX];
+	size_t choice_count;
+	unsigned ask;
+	struct kl_scroll side_scroll;
+	char range_note[256];
+
 	struct r3_target target;
 	struct kl_image picture;
 	struct kl_image under;
@@ -400,6 +489,9 @@ int cal_store_set_memo(const char *text);
 const char *cal_list_name(enum cal_list list);
 kl_color cal_list_color(enum cal_list list);
 
+struct cal_opened;
+struct cal_wish;
+
 /* The view (view.c). */
 int cal_view_init(struct cal_view *view, const struct cal_date *today, uint64_t now_us);
 void cal_view_release(struct cal_view *view);
@@ -421,6 +513,15 @@ unsigned cal_view_text_over(struct cal_view *view, double x, double y);
 void cal_view_text_leave(struct cal_view *view);
 int cal_view_text_drop(struct cal_view *view, const char *text, size_t length, const struct cal_date *today, int day_first, uint64_t now_us);
 void cal_view_text_failed(struct cal_view *view, uint64_t now_us);
+int cal_view_accounts(struct cal_view *view, const struct cal_account *accounts, size_t count);	/* copied; ENOMEM */
+void cal_view_hide(struct cal_view *view, enum cal_list list, int hidden);			/* a local calendar, as kept */
+int cal_view_take_choice(struct cal_view *view, struct cal_choice *choice);			/* 1: one taken */
+void cal_view_range_note(struct cal_view *view, const char *note);				/* the line under the heading; "": none */
+int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account's turn was pressed, its number in the snapshot */
+void cal_view_open(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);	/* opens the editor on the turn pressed */
+int cal_view_take_wish(struct cal_view *view, struct cal_wish **wish);			/* 1: one to hand to the feed, the caller's */
+void cal_view_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);	/* the feed's answer to it */
+int cal_view_take_link(struct cal_view *view, char *link, size_t room);			/* 1: a web page for the browser to open */
 
 /* The log for the tests (main.c, and the host tests' own). */
 void cal_log(const char *format, ...);

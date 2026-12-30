@@ -22,11 +22,12 @@
 
 /* A tile's narrowest width (tiles widen to fill a row), its height and the space between two, and the texts' sizes. */
 #define HOME_TILE_WIDTH		200
-#define HOME_TILE_HEIGHT	92
+#define HOME_TILE_HEIGHT	106
 #define HOME_TILE_GAP		14
 #define HOME_TEXT_GROUP		13U
 #define HOME_TEXT_NAME		15U
 #define HOME_TEXT_SUMMARY	12U
+#define HOME_SUMMARY_LINE	15
 
 /* The space above a group's title, and between the title and its tiles. */
 #define HOME_GROUP_GAP		22
@@ -135,6 +136,8 @@ home_tile(
 	kl_color ground;
 	kl_color glyph;
 	kl_color summary;
+	size_t first;
+	int room;
 	int live;
 	int dot;
 	int left;
@@ -183,8 +186,18 @@ home_tile(
 		left += 14;
 	}
 
-	/* The line itself, after the dot. */
-	(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, tile.width - 12 - (left - x), summary);
+	/* The line itself, after the dot; what does not fit goes on to a second line. */
+	room = tile.width - 12 - (left - x);
+	first = kl_text_break(app->text, line, HOME_TEXT_SUMMARY, 0, room);
+	if (first == 0U || line[first] == '\0') {
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, room, summary);
+	} else {
+		(void)kl_text_draw(app->text, canvas, left, y + 80, line, first, HOME_TEXT_SUMMARY, 0, summary);
+		line += first;
+		while (*line == ' ')
+			line++;
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80 + HOME_SUMMARY_LINE, line, HOME_TEXT_SUMMARY, 0, room, summary);
+	}
 
 	/* A click opens the page. */
 	se_ui_hit(app, &tile, SE_HIT_TILE, (int)page->id);
@@ -207,6 +220,8 @@ home_state(
 	const struct kl_network_state *state;
 	const char *address;
 	char free_text[32];
+	char rate[12];
+	char delay[12];
 	int running;
 	int available;
 	int live;
@@ -223,10 +238,10 @@ home_state(
 	case SE_PAGE_ETHERNET:
 		/* The wired interface in use, or none. */
 		if (state->reachable != 0 && state->wired[0] != '\0') {
-			(void)snprintf(text, size, "Connected \xc2\xb7 %s", state->wired);
+			(void)snprintf(text, size, "%s \xc2\xb7 %s", kl_tr("Connected"), state->wired);
 			*dot = 1;
 		} else {
-			(void)snprintf(text, size, "%s", "Not connected");
+			(void)snprintf(text, size, "%s", kl_tr("Not connected"));
 			*dot = -1;
 		}
 
@@ -238,13 +253,13 @@ home_state(
 		if (state->reachable != 0 &&
 		    state->connected != 0 &&
 		    address != NULL) {
-			(void)snprintf(text, size, "Online \xc2\xb7 %s", address);
+			(void)snprintf(text, size, "%s \xc2\xb7 %s", kl_tr("Online"), address);
 			*dot = 1;
 		} else if (state->reachable != 0 && state->connected != 0) {
-			(void)snprintf(text, size, "Online \xc2\xb7 %s", state->interface);
+			(void)snprintf(text, size, "%s \xc2\xb7 %s", kl_tr("Online"), state->interface);
 			*dot = 1;
 		} else {
-			(void)snprintf(text, size, "%s", "Offline");
+			(void)snprintf(text, size, "%s", kl_tr("Offline"));
 			*dot = -1;
 		}
 
@@ -253,9 +268,9 @@ home_state(
 	case SE_PAGE_APPEARANCE:
 		/* The windows' opacity. */
 		if (app->look.opacity >= 100) {
-			(void)snprintf(text, size, "%s", "Opaque windows");
+			(void)snprintf(text, size, "%s", kl_tr("Opaque windows"));
 		} else {
-			(void)snprintf(text, size, "Window opacity %d%%", app->look.opacity);
+			(void)snprintf(text, size, "%s %d%%", kl_tr("Window opacity"), app->look.opacity);
 		}
 
 		/* The state is in the text. */
@@ -275,7 +290,7 @@ home_state(
 		if (app->look.volume_count == 0U)
 			return 0;
 		se_bytes_text(app->look.volumes[0].available, free_text, sizeof(free_text));
-		(void)snprintf(text, size, "%s available", free_text);
+		(void)kl_tr_format(text, size, kl_tr("{1} available"), free_text, (const char *)NULL);
 		return 1;
 	case SE_PAGE_SOUND:
 		/*
@@ -285,17 +300,17 @@ home_state(
 		running = se_sound_running(app);
 		available = se_sound_available(app);
 		if (!app->sound.live) {
-			(void)snprintf(text, size, "%s", "Not available on this desktop");
+			(void)snprintf(text, size, "%s", kl_tr("Not available on this desktop"));
 		} else if (running == 0) {
-			(void)snprintf(text, size, "%s", "No sound service");
+			(void)snprintf(text, size, "%s", kl_tr("No sound service"));
 		} else if (app->sound.state.reachable != 0 && app->sound.state.device == 0) {
-			(void)snprintf(text, size, "%s", "Running, no sound output");
+			(void)snprintf(text, size, "%s", kl_tr("Running, no sound output"));
 		} else if (available != 0 && app->sound.muted != 0) {
-			(void)snprintf(text, size, "%s", "Muted");
+			(void)snprintf(text, size, "%s", kl_tr("Muted"));
 		} else if (available != 0) {
-			(void)snprintf(text, size, "Volume %d%%", app->sound.value);
+			(void)snprintf(text, size, "%s %d%%", kl_tr("Volume"), app->sound.value);
 		} else {
-			(void)snprintf(text, size, "%s", "Sound service running");
+			(void)snprintf(text, size, "%s", kl_tr("Sound service running"));
 		}
 
 		/* The state is in the text. */
@@ -303,9 +318,9 @@ home_state(
 	case SE_PAGE_MOUSE:
 		/* A mouse's speed, and natural scrolling when on. */
 		if (app->look.mouse_natural != 0) {
-			(void)snprintf(text, size, "Speed %d%% \xc2\xb7 natural scrolling", app->look.mouse_speed);
+			(void)snprintf(text, size, "%s %d%% \xc2\xb7 %s", kl_tr("Speed"), app->look.mouse_speed, kl_tr("Natural scrolling"));
 		} else {
-			(void)snprintf(text, size, "Speed %d%%", app->look.mouse_speed);
+			(void)snprintf(text, size, "%s %d%%", kl_tr("Speed"), app->look.mouse_speed);
 		}
 
 		/* The state is in the text. */
@@ -313,16 +328,18 @@ home_state(
 	case SE_PAGE_TOUCHPAD:
 		/* The touch pads' speed, and natural scrolling when on (ws089-p024). */
 		if (app->look.touchpad_natural != 0) {
-			(void)snprintf(text, size, "Speed %d%% \xc2\xb7 natural scrolling", app->look.touchpad_speed);
+			(void)snprintf(text, size, "%s %d%% \xc2\xb7 %s", kl_tr("Speed"), app->look.touchpad_speed, kl_tr("Natural scrolling"));
 		} else {
-			(void)snprintf(text, size, "Speed %d%%", app->look.touchpad_speed);
+			(void)snprintf(text, size, "%s %d%%", kl_tr("Speed"), app->look.touchpad_speed);
 		}
 
 		/* The state is in the text. */
 		return 1;
 	case SE_PAGE_KEYBOARD:
 		/* The repeat. */
-		(void)snprintf(text, size, "Repeat %d a second after %d ms", app->look.repeat_rate, app->look.repeat_delay);
+		(void)snprintf(rate, sizeof(rate), "%d", app->look.repeat_rate);
+		(void)snprintf(delay, sizeof(delay), "%d", app->look.repeat_delay);
+		(void)kl_tr_format(text, size, kl_tr("Repeat {1} a second after {2} ms"), rate, delay, (const char *)NULL);
 		return 1;
 	case SE_PAGE_ABOUT:
 		/* The name of the system and the machine, when known. */
@@ -348,33 +365,33 @@ home_wifi_state(
 {
 	/* The daemon out of reach. */
 	if (state->reachable == 0) {
-		(void)snprintf(text, size, "%s", "Unavailable");
+		(void)snprintf(text, size, "%s", kl_tr("Unavailable"));
 		return 1;
 	}
 
 	/* Each state of the radio. */
 	switch (state->wifi) {
 	case KL_WIFI_ABSENT:
-		(void)snprintf(text, size, "%s", "No Wi-Fi radio");
+		(void)snprintf(text, size, "%s", kl_tr("No Wi-Fi radio"));
 		break;
 	case KL_WIFI_OFF:
-		(void)snprintf(text, size, "%s", "Off");
+		(void)snprintf(text, size, "%s", kl_tr("Off"));
 		*dot = -1;
 		break;
 	case KL_WIFI_SEARCHING:
-		(void)snprintf(text, size, "%s", "Searching");
+		(void)snprintf(text, size, "%s", kl_tr("Searching"));
 		*dot = -1;
 		break;
 	case KL_WIFI_CONNECTING:
-		(void)snprintf(text, size, "Joining %s", state->ssid);
+		(void)kl_tr_format(text, size, kl_tr("Connecting to {1}..."), state->ssid, (const char *)NULL);
 		*dot = -1;
 		break;
 	case KL_WIFI_CONNECTED:
-		(void)snprintf(text, size, "Connected \xc2\xb7 %s", state->ssid);
+		(void)snprintf(text, size, "%s \xc2\xb7 %s", kl_tr("Connected"), state->ssid);
 		*dot = 1;
 		break;
 	default:
-		(void)snprintf(text, size, "%s", "On, not connected");
+		(void)snprintf(text, size, "%s", kl_tr("On, not connected"));
 		*dot = -1;
 		break;
 	}

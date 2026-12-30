@@ -1,8 +1,11 @@
 #!/bin/sh
 # Builds Mail's resident (mailsync) for the host and runs
 # tests/mail-daemon-host-test.c against it, accountd-fake and
-# tests/online-fake/{server.py,graph_mail.py}.  The daemon's intervals are
-# 120 times shorter; two further builds shorten the intervals of a round.
+# tests/online-fake/{server.py,graph_mail.py}, and a second server of
+# tests/online-fake/gmail.py for the Google account.  One case runs the feed of
+# Mail's window beside it.  The daemon's intervals are
+# 120 times shorter; two further builds shorten the intervals of a round.  The
+# bodies' part is built with a small cap, a short retry and its test stops.
 #
 #   sh tests/mail-daemon-host-test.sh OUTDIR
 #
@@ -119,21 +122,38 @@ build_one answer "$KEILAND/online-account/answer.c"
 build_one secret "$KEILAND/online-account/secret.c"
 build_one protocol "$ROOT/userland/desktop/accountd/protocol.c"
 build_one sha2 "$ROOT/src/libc/openbsd-sha2.c"
-for unit in mailbox waiting graph graph-read graph-fetch graph-json main; do
+for unit in mailbox waiting send change graph graph-read graph-fetch graph-write graph-send graph-attach graph-json \
+	gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write main; do
 	build_one "$unit" "$MAIL/$unit.c"
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
+for unit in draft local; do
+	build_one "$unit" "$MAIL/$unit.c"
+done
+build_one mail-keep "$MAIL/keep.c"
+build_one compose "$ROOT/userland/desktop/mailer/compose.c"
 build_one stubs "$OUT/daemon-stubs.c"
+build_one fetch "$MAIL/fetch.c" -DMAIL_FETCH_TEST_HOOKS -DMAIL_FETCH_RETRY_MS=2000 \
+	-DMAIL_FETCH_BODY_CAP=1048576ULL -DMAIL_FETCH_BODY_LOW=921600ULL
+
+# The window's part that reads what the resident keeps, with short times.
+MAILER="$ROOT/userland/desktop/mailer"
+build_one feed "$MAILER/feed.c" -DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=200 -DML_FEED_ABSENT_MS=800
+for unit in account-read shown store mime jis code parts; do
+	build_one "$unit" "$MAILER/$unit.c"
+done
+build_one pending "$ONLINE/pending.c"
 
 # The three programs differ in the intervals of a round.
 build_one round "$MAIL/round.c"
-build_one round-short "$MAIL/round.c" -DMAIL_ROUND_ROLES_MS=1500
+build_one round-short "$MAIL/round.c" -DMAIL_ROUND_ROLES_MS=1500 -DMAIL_ROUND_TOUCHED_FOLDERS_MS=500
 build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 
 SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
-	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting graph graph-read \
-	graph-fetch graph-json main services stubs; do
+	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send change graph graph-read \
+	graph-fetch graph-write graph-send graph-attach graph-json gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write \
+	mime jis code parts main services stubs fetch draft local mail-keep compose; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done
 # shellcheck disable=SC2086
@@ -147,6 +167,8 @@ done
 	"$ROOT/tests/mail-daemon-host-test.c" \
 	"$OUT/obj/control.o" "$OUT/obj/db.o" "$OUT/obj/json.o" "$OUT/obj/words.o" "$OUT/obj/stall.o" "$OUT/obj/detail.o" \
 	"$OUT/obj/sync-core.o" "$OUT/obj/queue.o" "$OUT/obj/mjson.o" "$OUT/obj/mailbox.o" "$OUT/obj/waiting.o" "$OUT/obj/sha2.o" \
+	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" \
+	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" \
 	-o "$OUT/mail-daemon-host-test" -lcrypto
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")
@@ -161,17 +183,23 @@ online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key"
 SVC_PORT=$(online_fake_wait_file "$RUN/svc.port")
 CTRL_PORT=$(online_fake_wait_file "$RUN/svc.ctrl")
 
+printf '{"labels":[]}\n' > "$RUN/gmail.json"
+online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key" \
+	"$RUN/gmail.port" "$RUN/gmail.ctrl" "gmail" "$RUN/gmail.json" "$RUN/gmail.log"
+GMAIL_PORT=$(online_fake_wait_file "$RUN/gmail.port")
+GMAIL_CTRL=$(online_fake_wait_file "$RUN/gmail.ctrl")
+
 failures=0
 if ! timeout 600 "$OUT/mail-daemon-host-test" \
 	"$OUT/mailsync" "$OUT/mailsync-short" "$OUT/mailsync-cut" "$OUT/accountd-fake" "$HOMES" \
-	"$SVC_PORT" "$CTRL_PORT" "$RUN/certs/ca.pem" "$RUN/daemon.log" > "$OUT/run.log" 2>&1; then
+	"$SVC_PORT" "$CTRL_PORT" "$RUN/certs/ca.pem" "$RUN/daemon.log" "$GMAIL_PORT" "$GMAIL_CTRL" > "$OUT/run.log" 2>&1; then
 	failures=$((failures + 1))
 fi
 cat "$OUT/run.log"
 
 # No subject, address, token or folder name may be in any log.
 if grep -q -E 'SECRET_SUBJECT_91|SECRET_FOLDER_92|secret93@example\.com|MB_TOK_SECRET' \
-	"$OUT/run.log" "$RUN/server.log" "$RUN/daemon.log"; then
+	"$OUT/run.log" "$RUN/server.log" "$RUN/gmail.log" "$RUN/daemon.log"; then
 	echo "log confidentiality check failed"
 	failures=$((failures + 1))
 fi

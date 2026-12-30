@@ -46,19 +46,26 @@
 
 /*
  * Baseline SHA-256 checksums of rendered 0xAARRGGBB framebuffers produced by
- * Calendar's unmodified view (today 2026-12-29, empty store, light theme,
+ * Calendar's view without pane changes (today 2026-12-29, empty store, light theme,
  * Mahora-Regular / Mahora-Bold / JetBrainsMono / DroidSansFallbackFull).
  */
-static const char *const test_sha_1280_opaque = "fb67095badfdb3a256a9eb73f8d2a3c7d3dbee1a91343ec09dd3219fed2e530a";
-static const char *const test_sha_1280_glass = "42131cbe1b3be5a60e4e5004697695d0f7faa1a497bce36ca8d27b98fc73f5d3";
-static const char *const test_sha_1600_opaque = "c15e40f7c4a2a68c4f5f941ca9659f350d89b5ce7cccb2e5841e376582a56d73";
-static const char *const test_sha_1600_glass = "26f3578e95dc1c245c1de2535b3db3598900a27636276e944efbf6741948cb60";
-static const char *const test_sha_1019_opaque = "f7f4969fa75932df8051cf2be97349d51ec6d969f3eb9ee7d811ea5f46019cde";
-static const char *const test_sha_1019_glass = "71918e61bcc941311bc904352e912a9652133bfaed5b4b213e15319074696502";
-static const char *const test_sha_1019_opaque_editor = "d8e6511831e9ac7489f79133aeb04848aa4bc4e592ee5a2d8536010df35db99d";
-static const char *const test_sha_1019_glass_editor = "377dec6ae7f694710e760ae054368bb95f996a7513cfa4073be3f429a5f396d7";
-static const char *const test_sha_759_opaque = "854890d14e60ee63501b48b6ecce2f2ea1d14df767932427cf10aa46a895b1f9";
-static const char *const test_sha_759_glass = "e0d6f2e4d0b40be9e22d0ed80abc94673d1cc6581fda2fbbc2d84b01d6b10e6e";
+static const char *const test_sha_1280_opaque = "c939bccd4906797f5dfedddb15bcc59f6bce187f1d5f860c8341ff74ad8a7524";
+static const char *const test_sha_1280_glass = "7cffde6c2c741413db5af2656d3ef2972d10170a794141b729a8a26641311956";
+static const char *const test_sha_1600_opaque = "382d9bb55f6aaf6163239bc5ee7db98752cb0053ac4643407e8e8fb243e43a16";
+static const char *const test_sha_1600_glass = "2a371c329973eebb96a795295cbc53437315725fba4817d3abefd98b0a1c3e77";
+static const char *const test_sha_1019_opaque = "131901168501fce08347d22d2ee4a42b96f97d1854d72ea690810b53bb813cf4";
+static const char *const test_sha_1019_glass = "d34893732922575fbeb8f2988de5caa6a69983759dd829b6a0a8e44ac3ef4ce1";
+static const char *const test_sha_1019_opaque_editor = "db6d3a2286d7c165d7ff34f7a579b85db37d68d4daa79de6003b7fe764dccb48";
+static const char *const test_sha_1019_glass_editor = "5fdbcc8b46118c59e955644954cf93ca904fe8a22be1fb84d3a97275973dbf68";
+static const char *const test_sha_759_opaque = "f75319974cd683b40f106fff05798724695b1cb784e54fe72b5792559aa072a8";
+static const char *const test_sha_759_glass = "098e733f423bb184edd244b13200008a8cd75cebc800c2da3fa8bc28ef067eca";
+
+/* The pointer shape last passed to kl_window_set_cursor, or TEST_NO_CURSOR before any. */
+#define TEST_NO_CURSOR	99U
+static unsigned stub_cursor = TEST_NO_CURSOR;
+
+/* Rounds of cal_loop left before the stub dispatch ends the loop. */
+static unsigned stub_rounds_left;
 
 /* Virtual clock, window size, glass state, and present counters for the stub window. */
 static uint64_t stub_now_us = 1000000000ULL;
@@ -145,6 +152,8 @@ static void test_editor_during_drag(void);
 static void test_card_and_gap_drags(void);
 static void test_guide_mode_whole_draws(void);
 static void test_keyboard_tab_and_keep(void);
+static void test_run_round(struct cal_window *cal);
+static void test_pointer_shape(void);
 
 /*
  * Runs all Calendar resizable-pane checks on the host.
@@ -188,6 +197,7 @@ main(
 	test_card_and_gap_drags();
 	test_guide_mode_whole_draws();
 	test_keyboard_tab_and_keep();
+	test_pointer_shape();
 
 	/* Releases shared font resources and any open store. */
 	cal_store_close();
@@ -230,6 +240,30 @@ kl_clock_us(
 }
 
 /*
+ * Stub for cf_days: the test reads no account.
+ */
+void
+cf_days(
+	struct cf_feed *feed,
+	const struct cal_days *days)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(days);
+}
+
+/*
+ * Stub for cf_front: the test reads no account.
+ */
+void
+cf_front(
+	struct cf_feed *feed,
+	int front)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(front);
+}
+
+/*
  * Stub for kl_app_open when linking main.c on the host.
  */
 struct kl_app *
@@ -263,7 +297,62 @@ kl_app_dispatch(
 	UNUSED_PARAMETER(app);
 	UNUSED_PARAMETER(timeout_ms);
 
+	/* Ends the loop once the rounds the test asked for have run. */
+	if (stub_rounds_left == 0U)
+		return 1;
+	stub_rounds_left--;
+
 	/* Never blocks in host tests. */
+	return 0;
+}
+
+/*
+ * Stub for kl_system_dispatch: the host takes no notifications.
+ */
+int
+kl_system_dispatch(
+	struct kl_system *system,
+	unsigned *changed)
+{
+	UNUSED_PARAMETER(system);
+
+	/* Nothing changed. */
+	if (changed != NULL)
+		*changed = 0U;
+
+	/* Succeeded: nothing was read. */
+	return 0;
+}
+
+/*
+ * Stub for kl_system_take_notify_event: the host has no notification events.
+ */
+int
+kl_system_take_notify_event(
+	struct kl_system *system,
+	struct kl_notify_event *event)
+{
+	UNUSED_PARAMETER(system);
+	UNUSED_PARAMETER(event);
+
+	/* Reports an empty queue. */
+	return 0;
+}
+
+/*
+ * Stub for kl_window_set_cursor: remembers what the loop passed.
+ */
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	UNUSED_PARAMETER(window);
+
+	/* Records the shape for the checks. */
+	stub_cursor = cursor;
+
+	/* Succeeded: the shape is taken. */
 	return 0;
 }
 
@@ -360,6 +449,170 @@ kl_app_post(
 	UNUSED_PARAMETER(app);
 	UNUSED_PARAMETER(code);
 	UNUSED_PARAMETER(data);
+	return 0;
+}
+
+/*
+ * Stubs for what main.c reaches that this test does not exercise: opening
+ * Settings, the reading of the online accounts (no directory, so no feed),
+ * and the user's choices (none kept).
+ */
+int
+kl_launch(
+	struct kl_app *app,
+	const struct kl_launch_options *options)
+{
+	UNUSED_PARAMETER(app);
+	UNUSED_PARAMETER(options);
+	return ENOSYS;
+}
+
+int
+ol_kind_directory(
+	const char *kind,
+	char *path,
+	size_t room)
+{
+	UNUSED_PARAMETER(kind);
+	if (room != 0U)
+		path[0] = '\0';
+	return ENOENT;
+}
+
+int
+cf_open(
+	const char *directory,
+	void (*ready)(void *context),
+	void *context,
+	struct cf_feed **feed)
+{
+	UNUSED_PARAMETER(directory);
+	UNUSED_PARAMETER(ready);
+	UNUSED_PARAMETER(context);
+	*feed = NULL;
+	return ENOENT;
+}
+
+void
+cf_close(
+	struct cf_feed *feed)
+{
+	UNUSED_PARAMETER(feed);
+}
+
+void
+cf_sync(
+	struct cf_feed *feed)
+{
+	UNUSED_PARAMETER(feed);
+}
+
+int
+cf_take(
+	struct cf_feed *feed,
+	struct cf_snapshot **snapshot)
+{
+	UNUSED_PARAMETER(feed);
+	*snapshot = NULL;
+	return 0;
+}
+
+int
+cf_status(
+	struct cf_feed *feed,
+	struct ol_status *status)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(status);
+	return 0;
+}
+
+void
+cf_snapshot_free(
+	struct cf_snapshot *snapshot)
+{
+	UNUSED_PARAMETER(snapshot);
+}
+
+int
+cf_put(
+	struct cf_feed *feed,
+	struct cal_wish *wish)
+{
+	UNUSED_PARAMETER(feed);
+	cal_wish_free(wish);
+	return ENOENT;
+}
+
+int
+cf_put_done(
+	struct cf_feed *feed,
+	int *error,
+	int *half)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(error);
+	UNUSED_PARAMETER(half);
+	return 0;
+}
+
+int
+cal_choices_open(
+	const char *path,
+	struct cal_choices **choices)
+{
+	UNUSED_PARAMETER(path);
+	*choices = NULL;
+	return ENOENT;
+}
+
+void
+cal_choices_close(
+	struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
+}
+
+int
+cal_choices_shown(
+	const struct cal_choices *choices,
+	const char *key,
+	int otherwise)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	return otherwise;
+}
+
+int
+cal_choices_color(
+	const struct cal_choices *choices,
+	const char *key,
+	uint32_t *color)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(color);
+	return 0;
+}
+
+int
+cal_choices_show(
+	struct cal_choices *choices,
+	const char *key,
+	int shown)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(shown);
+	return 0;
+}
+
+int
+cal_choices_refresh(
+	struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
 	return 0;
 }
 
@@ -2342,5 +2595,53 @@ test_keyboard_tab_and_keep(
 	test_expect("keep-loaded-left-252", pn_width(&cal.view.panes, CAL_PANE_CALENDARS) == 252);
 	test_expect("keep-loaded-right-340", pn_width(&cal.view.panes, CAL_PANE_PANEL) == 340);
 
+	test_window_release(&cal);
+}
+
+/* Runs one round of cal_loop, so that the loop itself passes the pointer's shape. */
+static void
+test_run_round(
+	struct cal_window *cal)
+{
+	/* The dispatch lets one round run, and then ends the loop. */
+	stub_rounds_left = 1U;
+	stub_cursor = TEST_NO_CURSOR;
+	stub_now_us += 16000ULL;
+	(void)cal_loop(cal, 0U);
+}
+
+/* Checks that the loop passes the shape of the gap under the pointer. */
+static void
+test_pointer_shape(void)
+{
+	struct cal_window cal;
+	double panel_x;
+	double list_x;
+	double y;
+	int error;
+
+	/* A glass window wide enough for the calendars' list and the panel. */
+	test_open_fresh_store();
+	error = test_window_init(&cal, 1280U, TEST_HEIGHT, 1);
+	test_expect("pointer-shape-init", error == 0);
+	if (error != 0)
+		return;
+	test_window_settle(&cal);
+	panel_x = (double)(cal.view.panes.panes[CAL_PANE_PANEL].between.x + 4);
+	list_x = (double)(cal.view.panes.panes[CAL_PANE_CALENDARS].between.x + 4);
+	y = (double)TEST_HEIGHT / 2.0;
+
+	/* Each gap asks for the left and right arrows. */
+	test_send_motion(&cal, panel_x, y);
+	test_run_round(&cal);
+	test_expect("pointer-over-panel-gap", stub_cursor == KL_CURSOR_RESIZE_WIDTH);
+	test_send_motion(&cal, list_x, y);
+	test_run_round(&cal);
+	test_expect("pointer-over-list-gap", stub_cursor == KL_CURSOR_RESIZE_WIDTH);
+
+	/* Away from the gaps the shape is the arrow. */
+	test_send_motion(&cal, (list_x + panel_x) / 2.0, y);
+	test_run_round(&cal);
+	test_expect("pointer-over-month", stub_cursor == KL_CURSOR_ARROW);
 	test_window_release(&cal);
 }

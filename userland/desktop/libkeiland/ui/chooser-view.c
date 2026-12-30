@@ -39,7 +39,7 @@
 #define VIEW_FILTER_WIDTH	136
 
 /* The narrowest the name may be before the filter gives it its room (Save), and the room of its label. */
-#define VIEW_NAME_MIN		110
+#define VIEW_NAME_MIN		200
 #define VIEW_NAME_LABEL		48
 
 /* A place's height in the sidebar. */

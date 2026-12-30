@@ -168,6 +168,8 @@ struct net_send {
 	int keep_kind;
 	/* Whether it fetches a dedicated worker's script (Sec-Fetch-Dest: worker). */
 	int worker;
+	/* Whether it fetches a <track>'s file (Sec-Fetch-Dest: track). */
+	int track;
 };
 
 /* The modes of a request (net_send). */

@@ -1,0 +1,8 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:0/0 monospace}.c{display:grid;width:200px;height:200px;position:relative}u{display:inline-block}</style><div id=r></div><script src=lib.js></script><script>
+
+function T(name,cm,prop,rtl,items,kind){var al=prop=='align',ax=(V(cm)?!al:al)?'y':'x';
+ r.innerHTML='<div class=c style="writing-mode:'+CM[cm]+(al?';grid:200px/auto-flow 60px':';grid:auto-flow 60px/200px')+';justify-items:start;align-items:start'+(rtl?';direction:rtl':'')+'">'+items.map(function(i){return ihtml(i,function(){return prop+'-self:'+kind}).replace('writing-mode','direction:ltr;writing-mode')}).join('')+'</div>';
+ var c=r.firstChild.getBoundingClientRect(),got=[].map.call(r.firstChild.children,function(e){var q=e.getBoundingClientRect();return ax=='x'?q.left-c.left:q.top-c.top});
+ say([name,cm,prop,rtl?'rtl':'ltr',kind].join(' ')+' = '+got)}
+for(var cm of ['h','rl','lr','rt'])for(var prop of ['align','justify'])for(var rtl of [false,true])for(var k of ['baseline','last baseline'])for(var s in S){if(cm!='h'&&prop=='justify'&&rtl)continue;if(s=='sr sr'&&(cm=='rl'||cm=='rt')&&prop=='align')continue;if(s=='sl sl'&&cm=='lr'&&prop=='align')continue;T(s,cm,prop,rtl,S[s],k)}
+</script>

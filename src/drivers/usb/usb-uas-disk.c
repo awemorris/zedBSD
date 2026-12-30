@@ -30,6 +30,9 @@
 #define UAS_CONTROL_POLL_MS 1000U
 #define UAS_CONTROL_STOP_MS 20000U
 
+/* How many times a partition table that cannot be read is tried. */
+#define UAS_TABLE_TRIES 3U
+
 /*
  * How long a command may take.  Those of a disk that is being attached, and
  * all that are no media access, get the short limit; the reads, writes and
@@ -69,7 +72,8 @@ struct uas_disk {
 	int reset_probe;
 	int removable;
 	int media_pending;
-	int partitions_pending;
+	/* How many more times the reading of the partition table may fail; 0 when it is done. */
+	unsigned partitions_pending;
 	int media_recovery_attempted;
 	struct thread *control_worker;
 	volatile unsigned control_ready;
@@ -685,6 +689,7 @@ uas_submit(struct disk *disk, struct bio *bio)
 	 */
 	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0) {
 		alone = uas_write_failed_alone(&sense);
+		named = 0;
 
 		/* A block named outside the write tells of another one. */
 		if (alone) {
@@ -704,6 +709,18 @@ uas_submit(struct disk *disk, struct bio *bio)
 				  sense.asc,
 				  sense.ascq);
 		} else {
+			/* A sense that names a block elsewhere tells of a bridge that reports wrongly. */
+			if (sense.key != 0) {
+				kern_logf("usb-uas: %s: a write failed (lba=%llu blocks=%u sense=%02x/%02x/%02x block=%lld)\n",
+					  disk->d_name,
+					  (unsigned long long)lba,
+					  (unsigned)count,
+					  sense.key,
+					  sense.asc,
+					  sense.ascq,
+					  named ? (long long)block : -1LL);
+			}
+
 			owner->flush_error = error;
 			uas_log_refusal(disk, error);
 		}
@@ -775,7 +792,7 @@ uas_publish_media(struct uas_disk *owner, const struct uas_media *media)
 	owner->flush_error = 0;
 	owner->retired = 0;
 	owner->media_pending = 0;
-	owner->partitions_pending = 1;
+	owner->partitions_pending = UAS_TABLE_TRIES;
 	owner->media_recovery_attempted = 0;
 	owner->disk = disk;
 	kern_logf("usb-uas: %s blocks=%llu block-size=%u policy=%u %s\n",
@@ -878,6 +895,14 @@ done:
 		disk_close(owner->disk);
 		if (error == 0 || error == EINVAL || error == EOPNOTSUPP)
 			owner->partitions_pending = 0;
+
+		/* A disk in use or a lack of memory passes; another failure is the medium's, and is not tried for ever. */
+		if (owner->partitions_pending != 0 && error != EBUSY && error != ENOMEM) {
+			owner->partitions_pending--;
+			if (owner->partitions_pending == 0)
+				kern_logf("usb-uas: %s: the partition table could not be read (%d)\n", owner->disk->d_name, error);
+		}
+
 		/* A whole-disk filesystem remains usable without a partition table. */
 		if (error == EINVAL || error == EOPNOTSUPP)
 			error = 0;

@@ -301,10 +301,11 @@ glass belongs to the glass, and does not move.
 
 [libkeiland](../../include/libc/keiland/keiland.h) is the one interface an
 application uses to reach anything Keiland offers beyond standard Wayland and
-Vulkan. Its API is public and stable. `KL_VERSION` (126 at the time of
-writing, in `<keiland/keiland_version.h>`) increases when calls are added, and
-`kl_version()` reports the version of the library actually loaded, so a program can detect an older
-library.
+Vulkan. Its API is public and stable. `KL_VERSION`, in
+`<keiland/keiland_version.h>`, is 139 now. It goes up by one with each change
+that adds to the API, and the comment above it says what each version added.
+`kl_version()` reports the version of the library actually loaded, so a
+program can detect an older library.
 
 The API covers the UI and also settings of the whole system. Its families
 include:
@@ -1315,11 +1316,14 @@ element that would ask for it again.
 
 ## libbrowser: PDF documents
 
-A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
-is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
-`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
-is fixed markup, with nothing of the PDF, its name or its title in it, and it
-has an origin of its own, so the page around it cannot read what it shows.
+A PDF is shown in a viewer where its reader, `keiland-pdf`, can be started
+(`page_pdf_available`); elsewhere, such as on a system that cannot narrow a
+process's rights, it is a file the browser cannot show, and
+`navigator.pdfViewerEnabled` is false. The same viewer serves a PDF opened as
+a page and one in an `iframe`, `object` or `embed` (`page/page.h`,
+`pdf/pdf-view.c`). The viewer's document is fixed markup, with nothing of the
+PDF, its name or its title in it, and it has an origin of its own, so the page
+around it cannot read what it shows.
 
 Each document has one client, one thread and one reader process, `keiland-pdf`
 (`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
@@ -1478,7 +1482,7 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
-With `BROWSER_CANVAS_FILLS=on` (off otherwise), a record keeps a gradient's
+Unless `BROWSER_CANVAS_FILLS=off`, a record keeps a gradient's
 fill as what it paints from: a run of quads with the gradient's geometry, the
 global alpha and the ramp of its stops (2048 premultiplied colors, made once
 for a gradient and shared by equal ones). The CPU colors such a run pixel by
@@ -1488,16 +1492,26 @@ bottom of the pictures' place, one row per ramp a frame draws, and finds each
 pixel's place on the gradient as `paint/vector/vec-gradient.c` does. A
 gradient the shader's single precision would paint otherwise (numbers over a
 million, or a radial one whose point of radius 0 falls on a pixel's centre)
-is drawn apart. Where a linear or conic gradient of opaque colors fills the
-whole canvas, the canvas is first filled with black, which starts a record
-there; the gradient covers it.
+is drawn apart. Where a linear or conic gradient of opaque colors, or an opaque
+pattern repeating both ways, fills the whole canvas, the canvas is first filled
+with black, which starts a record there; the fill covers it.
+
+A pattern is recorded the same way: its fill holds the picture's pixels and how
+a canvas pixel maps into them, with the directions that repeat, the smoothing
+and the global alpha, and `createPattern` holds the source's pixels in place of
+a copy, so that patterns made of one picture share it. The CPU samples such a
+run as drawing directly does; the GPU keeps the picture in the place `drawImage`
+keeps its parts, and `canvas-texture.frag` reads the four nearest texels, wraps
+and blends them. A picture too large for that place, or larger than the canvas,
+and numbers beyond 65536 at the canvas's corners (where single precision would
+read other texels) are drawn apart.
 
 With the same setting, `drawImage` of a picture that keeps its pixels by a hold
 (an image, a video's frame, an ImageBitmap or a canvas) is recorded as a run
 that holds those pixels and the placement: the part of the picture read, the
 rectangle drawn into and the map between them. Nothing draws into pixels
 another holds, so they stay as they were. This applies where the transform only
-moves, the clip is a box of pixels, the compositing draws on the canvas
+moves and stretches, the clip is a box of pixels, the compositing draws on the canvas
 itself, the downscale needs no area averaging, and the part is at most 2048 on
 a side, 4 MiB and the canvas's own bytes. The CPU samples such a run as
 drawing directly does. The GPU keeps each part, told apart by the picture's
@@ -1511,16 +1525,55 @@ A record holds at most 1024 different parts, 8 MiB of them and 64 MiB of the
 pictures they are of. A part counts nothing against what a frame sends, as the
 GPU keeps it.
 
+A picture drawn turned, skewed or mirrored, or in a clip of another shape, is
+recorded as a fill of its pixels, as a pattern is: the map from a canvas pixel
+into the user's space, the rectangle the point is kept on and the map from
+there into the picture, whose part's edge pixels stand for what lies beyond.
+The CPU samples it as drawing directly does, and `canvas-texture.frag` as it
+samples a pattern, so the picture's pixels stay where the GPU keeps them from
+frame to frame. A downscale that needs area averaging is still drawn into
+pixels.
+
 A drawing under a `globalCompositeOperation` other than source-over, or with a
-shadow or a `filter`, is made into a picture of its own and laid on the
-canvas's pixels (`canvas/canvas-mode.c`), so a record is settled into pixels
-before it. With a shadow or a filter the picture's window is wider than the
+shadow or a `filter`, is made into a picture of its own
+(`canvas/canvas-mode.c`). Where the mode changes pixels only where the shape
+is (source-over with a shadow or a filter, source-atop, destination-over,
+destination-out, lighter and xor), a record that keeps fills takes the picture
+as a run of that mode, with the clip's coverage in its alpha: the CPU lays it
+by the mode's formula, the GPU by a fixed blend (pipelines made when first
+drawn). Under a clip that covers pixels in part, the shadow and the shape are
+two runs rather than one, and lighter, whose sum saturates, is drawn into
+pixels; so are destination-out and xor on an opaque canvas, whose alpha must
+stay 1, and the other modes. With a shadow or a filter the picture's window is wider than the
 canvas: it reaches what the filter spreads, or casts a shadow, onto the pixels
 the clip leaves. The filter runs the functions the page's own `filter` runs
 (`paint/blend.h`) over the picture with its paint's alpha, before the global
 alpha. The shadow is the filtered picture's alpha blurred and moved, in the
 shadow's color (`canvas/canvas-shadow.c`), laid by the same mode before the
 drawing itself.
+
+A canvas with a `bitmaprenderer` context (`bind/canvas-renderer.c`) holds the
+picture of the last ImageBitmap given to it without copying its pixels, and the
+page shows that picture stretched over the size the canvas's width and height
+give. drawImage and createPattern take the picture at its own size, while the
+canvas read whole (createImageBitmap, toDataURL, toBlob, convertToBlob) is the
+attributes' size.
+
+A canvas whose drawing went to an OffscreenCanvas
+(`transferControlToOffscreen`, `bind/canvas-placeholder.c`) holds no pixels of
+its own: drawing on the OffscreenCanvas only notes it in its window. The next
+rendering update, after the animation frame callbacks, holds the picture's
+pixels once more, gives them to the canvas element and writes its width and
+height attributes to the picture's size, and the canvas keeps that picture
+until another comes.
+
+An OffscreenCanvas transferred to another agent carries a hidden message port
+with it (`bind/prelude/messaging.js`), over which the update sends each
+picture to the canvas element's agent. That end puts the picture on the canvas
+and answers at its next frame, and the OffscreenCanvas's end sends the next
+only after the answer, so pictures never pile up and the last one always
+comes. Where ports cannot cross, a message of one heap hands the placeholder
+over to the OffscreenCanvas it makes.
 
 ## libbrowser: drawing the page on the GPU
 
@@ -1635,6 +1688,16 @@ only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
 
+## libbrowser: Back and Forward
+
+The program's Back and Forward (`browser_view_go` by one step, the buttons,
+Alt with an arrow and a mouse's two side buttons) stop at each history entry of
+a document only once the user has pressed a mouse button or a key in it or in a
+frame of it, or lifted a finger; an untouched document is left as a whole, and a
+page that a script sent on to a new step without such a touch is passed over, so
+that a redirect or entries a page added by itself do not catch the user.
+`history.back()` and `history.go()` pass over nothing.
+
 ## The Browser App's tabs and the views behind
 
 A window of the Browser App holds up to 32 pages in tabs, each with its own
@@ -1690,7 +1753,8 @@ its own. It and its owner (a window of the page's thread, of an iframe's thread
 or of another worker) talk over a hidden pair of message ports of the view's
 registry (`view/ports.c`); the owner's end stays with the `Worker` object, the
 other is at home in the worker's window. Workers are made only by a view of its
-own threads, and the `Worker` interface is shown only with `BROWSER_WORKER=1`.
+own threads, and the `Worker` interface is shown unless `BROWSER_WORKER=0`
+hides it.
 
 Two locks guard them: the frames' registry lock (the list, each worker's state,
 the registry) and each worker's own (its inbox and what other threads ask of
@@ -1705,6 +1769,29 @@ thread. Its `close()` ends it the same way once the task is done.
 A view has at most 64 workers at once. A worker's heap has a limit of its own
 (512 MiB). `BROWSER_WORKER_LOG=1` says on standard error when each worker
 starts and ends.
+
+The workers of a page that is put away for Back and Forward are put away with
+it when all of them rest (their scripts have run, and they wait for no request,
+no script and no stream of events) and there are at most 16: they stand still,
+with their timers, their clocks and the messages sent to them, until the page
+is shown again, and they do not count among the 64. A page whose workers are
+busy, or more than that, is not put away: it unloads, its workers end with it
+and it is loaded again when gone back to. The workers are put away before the
+page hears `pagehide`, so what its handlers send them waits for the page to be
+shown; a worker those handlers make is put away only if it is at rest by the
+time they return, and otherwise the page is not kept.
+
+A Content-Security-Policy governs a worker as Chromium's does. Its making is
+asked of the owner's `worker-src`, or else `child-src`, `script-src` and
+`default-src` (a list with `'strict-dynamic'` lets any be made); a refused one
+ends with an `error` event, and the owner is told of a violation of
+`worker-src`. A `blob:` or `data:` script runs under its maker's policies, a
+script from a server only under those of its response's headers (with its
+`Referrer-Policy`). Inside it, `importScripts` and `import()` are judged by the
+worker's `script-src` (`'strict-dynamic'` trusts them), `eval` as in a page,
+`fetch` by `connect-src` and a nested worker by the worker's `worker-src`.
+A module worker's static imports are judged by its maker's `worker-src`, and
+the worker's own policies come in once they are loaded, before it evaluates.
 
 The root script of a module worker (`type: 'module'`) is fetched by its owner,
 as a classic one's is, and what it imports by the worker's own thread, through
@@ -1724,7 +1811,7 @@ of the bytes and the type in one table under the frames' lock
 there (`url_get`), and a URL goes when it is revoked or its window goes. The
 table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
 that a URL works only in the window that made it, and the console says so. A
-page without workers (or without `BROWSER_WORKER=1`) copies nothing.
+page without workers (or with `BROWSER_WORKER=0`) copies nothing.
 
 ## Terminal: the grid of characters
 
@@ -1858,6 +1945,9 @@ default, or moving a focused gap with the keyboard.
   press. Double-click and double-tap (within 400 ms, moving less than 4 units)
   reset to default; Escape and touch cancel restore the pre-drag width; focus
   loss or a competing overlay finishes at the current width (`pn_let_go`).
+  The pointer takes the left and right arrows over a band and keeps them while
+  the mouse drags, and the plain arrow otherwise: each application passes what
+  `pn_cursor` reports to `kl_window_set_cursor` once a round of its loop.
   Each visible gap registers a zero-width-clipped quiet button in `kl_ui` to
   join Tab order and draws a 2-unit `accent` focus ring around the bar; Left
   and Right move the seam by 8 units (40 with Shift, widening a right-hand pane
@@ -1918,8 +2008,12 @@ bluetooth, sound, battery, input method, virtual desktops). They are driven by
 the same compositor and reached by applications such as Settings through
 libkeiland. While a user session is active, the compositor also supervises the
 per-kind online synchronization daemons (`mailsync`, `calendarsync`,
-`cloudsync`) when enabled by accounts, background settings, or held local state,
-and surfaces Cloud Storage sync progress, pauses, and error alerts in the
+`cloudsync`) when enabled by accounts, background settings, or held local state.
+`mailsync` is started on a connection the compositor makes itself
+(`WAYLAND_SOCKET`), so its news of new mail (`kl_system_mail_arrived`) is
+believed by that connection and not by an `app_id` it could claim; a daemon that
+loses the connection and does not end within 10 seconds is stopped. The
+compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
 
 **Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the

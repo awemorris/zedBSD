@@ -268,6 +268,7 @@ about_uptime(
 	char *text,
 	size_t size)
 {
+	char part[3][24];
 	unsigned long minutes;
 	unsigned long hours;
 	unsigned long days;
@@ -280,12 +281,15 @@ about_uptime(
 	hours %= 24UL;
 
 	/* The largest units that matter. */
+	(void)snprintf(part[0], sizeof(part[0]), "%lu", days);
+	(void)snprintf(part[1], sizeof(part[1]), "%lu", hours);
+	(void)snprintf(part[2], sizeof(part[2]), "%lu", minutes);
 	if (days > 0UL) {
-		(void)snprintf(text, size, "%lu d %lu h %lu min", days, hours, minutes);
+		(void)kl_tr_format(text, size, kl_tr("{1} d {2} h {3} min"), part[0], part[1], part[2], (const char *)NULL);
 	} else if (hours > 0UL) {
-		(void)snprintf(text, size, "%lu h %lu min", hours, minutes);
+		(void)kl_tr_format(text, size, kl_tr("{1} h {2} min"), part[1], part[2], (const char *)NULL);
 	} else {
-		(void)snprintf(text, size, "%lu min", minutes);
+		(void)kl_tr_format(text, size, kl_tr("{1} min"), part[2], (const char *)NULL);
 	}
 }
 
@@ -332,17 +336,20 @@ about_memory(
 	char *text,
 	size_t size)
 {
+	char whole[32];
+	char left[32];
 	double gib;
 	double free_gib;
 
 	/* In GB (binary), the total whole when it is large. */
 	gib = (double)total / (1024.0 * 1024.0 * 1024.0);
 	free_gib = (double)free_bytes / (1024.0 * 1024.0 * 1024.0);
-	if (gib >= 10.0) {
-		(void)snprintf(text, size, "%.0f GB (%.1f GB free)", gib, free_gib);
-		return;
-	}
+	if (gib >= 10.0)
+		(void)snprintf(whole, sizeof(whole), "%.0f", gib);
+	else
+		(void)snprintf(whole, sizeof(whole), "%.1f", gib);
+	(void)snprintf(left, sizeof(left), "%.1f", free_gib);
 
-	/* Smaller, with a tenth. */
-	(void)snprintf(text, size, "%.1f GB (%.1f GB free)", gib, free_gib);
+	/* The whole, and what is free of it. */
+	(void)kl_tr_format(text, size, kl_tr("{1} GB ({2} GB free)"), whole, left, (const char *)NULL);
 }

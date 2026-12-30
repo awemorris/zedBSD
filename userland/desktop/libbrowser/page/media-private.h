@@ -195,6 +195,13 @@ struct page_media {
 	struct media_fetch fetches[MEDIA_RANGE_REQUESTS];
 	struct page *page;
 
+	/* The <track> children the element had when its script side was last told of them. */
+	unsigned tracks;
+
+	/* The cues the video's captions show (NULL for none), one allocation with their words after them, and their count. */
+	struct layout_caption *captions;
+	size_t caption_count;
+
 	/* The cell that keeps the element (a root of the page's heap), NULL once the record let the element go. */
 	struct media_keep *keep;
 	/* The bytes outside the heap that the heap was told of for the record (media_told_follow). */
@@ -251,6 +258,17 @@ struct page_media {
 	int readying;			/* the ready state is being moved (set_ready is under way) */
 	uint64_t quality_decoded;	/* the pictures decoded by the engines closed since the load */
 	uint64_t quality_dropped;	/* the pictures those engines dropped unseen */
+
+	/*
+	 * requestVideoFrameCallback: whether a script waits for new pictures, the number (since the load) of the latest one
+	 * told or passed over, its time in the media, when the page saw it (ms, the window's clock), and the pictures the
+	 * engines closed since the load took.
+	 */
+	int frames_wanted;
+	uint64_t frame_told;
+	double frame_time;
+	double frame_seen;
+	uint64_t frames_before;
 
 	/* While the page is not seen: when to look again for the next picture let go, in milliseconds; 0 when not known. */
 	int let_go_wait;
@@ -328,6 +346,7 @@ int media_attribute(struct page *page, const struct dom_element *element, const 
 struct bind_window *media_window(const struct page_media *media);
 int media_resolve(struct page_media *media, const char *href, struct wb_buffer *location);
 int media_fetch_start(struct page_media *media, const char *location);
+void media_blob_start(struct page_media *media, const char *location);
 /* Whether the media-src of the element's window refuses a source (reached: where a redirect came to, or NULL); tells of it. */
 int media_policy_refused(struct page_media *media, const char *location, const char *reached);
 void media_engine_stop(struct page_media *media);

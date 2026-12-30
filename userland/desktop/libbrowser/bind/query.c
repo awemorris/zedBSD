@@ -788,8 +788,10 @@ query_prepare(
 	struct css_query *parsed_owned;
 	struct wb_units units;
 	struct wb_buffer message;
+	const char *interface;
 	uint32_t flags;
 	unsigned states;
+	int quirks;
 	int cached;
 	int status;
 
@@ -822,15 +824,16 @@ query_prepare(
 	text = (struct vm_string *)text_root;
 	cached = 0;
 	*owned = 0;
+	quirks = root->document != NULL && root->document->quirks == DOM_QUIRKS;
 	if (*engine != NULL && text->length <= QUERY_CACHE_MAX_LENGTH) {
 		flags = query_context_flags(root);
-		status = css_engine_query_parse(*engine, text, flags, query, &cached);
+		status = css_engine_query_parse(*engine, text, flags, quirks, query, &cached);
 	} else {
 		wb_units_init(&units);
 		status = vm_string_append_units(text, &units);
 		if (status == 0) {
 			parsed_owned = NULL;
-			status = css_query_parse(realm->heap, units.data, units.length, &parsed_owned);
+			status = css_query_parse_quirks(realm->heap, units.data, units.length, quirks, &parsed_owned);
 			*query = parsed_owned;
 			*owned = 1;
 		}
@@ -840,12 +843,22 @@ query_prepare(
 	/* Formats and throws SyntaxError on invalid selectors (reloads text after any GC). */
 	text = (struct vm_string *)text_root;
 	if (status == EINVAL) {
+		interface = "Element";
+		if (root->type == DOM_DOCUMENT)
+			interface = "Document";
+		if (root->type == DOM_DOCUMENT_FRAGMENT)
+			interface = "DocumentFragment";
 		wb_buffer_init(&message);
-		status = wb_buffer_printf(&message, "Failed to execute '%s': '", method);
-		if (status == 0)
-			status = vm_string_to_utf8(text, &message);
-		if (status == 0)
-			status = wb_buffer_append_string(&message, "' is not a valid selector.");
+		status = wb_buffer_printf(&message, "Failed to execute '%s' on '%s': ", method, interface);
+		if (status == 0 && text->length == 0)
+			status = wb_buffer_append_string(&message, "The provided selector is empty.");
+		if (status == 0 && text->length != 0) {
+			status = wb_buffer_append_string(&message, "'");
+			if (status == 0)
+				status = vm_string_to_utf8(text, &message);
+			if (status == 0)
+				status = wb_buffer_append_string(&message, "' is not a valid selector.");
+		}
 		if (status != 0) {
 			wb_buffer_release(&message);
 			vm_heap_remove_root(realm->heap, &text_root);

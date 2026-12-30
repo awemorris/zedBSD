@@ -983,7 +983,6 @@ flex_pack_box(
 	copy.grid_used_rows = NULL;
 	copy.subgrid_columns = NULL;
 	copy.subgrid_rows = NULL;
-	copy.subgrid_baselines = NULL;
 
 	/*
 	 * Multicolumn continuation boxes and their cloned styles are re-allocated from the arena on each layout:
@@ -5511,7 +5510,7 @@ flex_relay_cross_item(
 	 * width it is given, which is otherwise not the width it came out as).  When verifying it is laid out all
 	 * the same and compared.
 	 */
-	same = stretched && !tree->vertical_seen && (layout_containment(child) & 1U) == 0U && child->style->aspect_ratio <= 0.0f &&
+	same = stretched && !tree->vertical_seen && (tree->document == NULL || tree->document->quirks != DOM_QUIRKS) && (layout_containment(child) & 1U) == 0U && child->style->aspect_ratio <= 0.0f &&
 	    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
 	    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
 	    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->current &&

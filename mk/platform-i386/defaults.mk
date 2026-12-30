@@ -276,6 +276,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	accountd \
 	browser \
 	calendar \
+	calendarsync \
 	files \
 	imageview \
 	ime \

@@ -1846,6 +1846,8 @@ session_navigate(
 		if (status == 0)
 			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
 			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, policies, NULL);
+		if (status == 0 && window->navigator_activation)
+			window->top_navigation_scripted = 0;
 		wb_buffer_release(&referrer);
 		started = status == 0;
 	}
@@ -1857,7 +1859,10 @@ session_navigate(
 	return 0;
 }
 
-/* handoverPending(): whether the frame's document left for a navigation not carried out yet; handoverClear() drops it. */
+/*
+ * handoverPending(): whether the frame's document has no step left to record: it left for a navigation not carried out yet
+ * (handoverClear() drops it), or it goes with its frame.
+ */
 static int
 session_pending_native(
 	struct vm_realm *realm,
@@ -1875,8 +1880,8 @@ session_pending_native(
 	UNUSED_PARAMETER(count);
 	window = bind_window_of(realm);
 	session = session_of(window);
-	pending = 0;
-	if (session != NULL) {
+	pending = window->going;
+	if (session != NULL && !pending) {
 		wb_mutex_lock(&session->lock);
 		pending = session->pending != SESSION_NONE;
 		wb_mutex_unlock(&session->lock);

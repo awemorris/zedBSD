@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<body>
+<table id="t1"><form id="f1"><tr><td><input name="a" value="1"><select name="s"><option>x</select><textarea name="b">2</textarea><button name="go">g</button><img name="pic"><output name="o">3</output><fieldset name="fs"></fieldset></td></tr></form></table>
+<div id="d2"><form id="f2"><div><input name="in"></form><input name="late"></div><input name="out"></div>
+<form id="f3"><input name="in3"><input name="other" form="f1"></form>
+<table><form id="f4"><tr><td><template><input name="tt"></template><input name="q" form="none"></td></tr></form></table>
+<table id="t5"><form id="f5"><tr><td><input id="i5" name="i5" value="v" required></td><td><label id="l5">x<input id="j5" type="checkbox" name="j5" checked></label><button id="b5" name="b5" value="z">go</button><button id="r5" type="reset">r</button></td></tr></form></table>
+<script>
+function say(name, value) { console.log("TT " + name + ": " + value); }
+const $ = id => document.getElementById(id), names = f => [...f.elements].map(e => e.name).join(",");
+const own = e => e.form ? e.form.id : null;
+say("table", names($("f1")) + " | " + $("f1").length);
+say("owners", [...$("t1").querySelectorAll("[name]")].map(e => e.name + ":" + (e.form === undefined ? "-" : own(e))).join(" "));
+say("form's names", ["a", "s", "pic", "b"].map(n => $("f1")[n] ? $("f1")[n].name : null).join(","));
+say("closed early", names($("f2")) + " | late " + own($("d2").querySelector("[name=late]")) + " | out " + own($("d2").querySelector("[name=out]")));
+say("attribute", names($("f3")) + " | " + own(document.querySelector("[name=other]")));
+say("template", names($("f4")) + " | " + own(document.querySelector("template").content.firstChild) + " | " + own(document.querySelector("[name=q]")));
+say("entries", [...new FormData($("f5"))].map(e => e.join("=")).join("&") + " | " + [...new FormData($("f5"), $("b5"))].map(e => e.join("=")).join("&"));
+$("i5").value = "typed"; $("j5").checked = false;
+$("f5").reset();
+say("reset", $("i5").value + " " + $("j5").checked);
+$("i5").value = "";
+say("validity", $("f5").checkValidity() + " " + $("f5").matches(":invalid"));
+$("i5").value = "w";
+let got = null;
+$("f5").addEventListener("submit", e => { e.preventDefault(); got = e.submitter && e.submitter.id; });
+$("b5").click();
+say("click", got);
+$("i5").value = "";
+got = null; $("b5").click();
+say("click, invalid", got);
+$("i5").value = "again"; $("r5").click();
+say("reset button", $("i5").value);
+const i5 = $("i5"), cell = i5.parentNode;
+i5.remove();
+say("removed", own(i5) + " " + names($("f5")));
+cell.append(i5);
+say("put back", own(i5) + " " + names($("f5")));
+const j5 = $("j5");
+$("l5").insertBefore(j5, $("l5").firstChild);
+say("moved", own(j5));
+const b5 = $("b5");
+b5.setAttribute("form", "f3");
+say("form set", own(b5));
+b5.removeAttribute("form");
+say("form unset", own(b5));
+const row = $("r5").parentNode.parentNode;
+$("f5").after(row);
+say("row moved", own($("r5")));
+const t1 = $("t1"), a = t1.querySelector("[name=a]"), s = t1.querySelector("[name=s]");
+const copy = t1.cloneNode(true);
+document.body.append(copy);
+say("clone", own(copy.querySelector("[name=a]")));
+t1.remove();
+say("whole table out", own(a) + " " + names(a.form || document.createElement("form")));
+document.body.append(t1);
+say("whole table in", own(a));
+const d = document.createElement("div");
+d.innerHTML = "<table><form id=g><tr><td><input name=x></td></tr></form></table>";
+say("innerHTML", own(d.querySelector("input")) + " " + d.querySelector("form").length);
+document.body.append(d);
+say("innerHTML in", own(d.querySelector("input")));
+d.innerHTML = "<table><form id=k><tr><td><input name=x></td></tr></form></table>";
+say("innerHTML in the document", own(d.querySelector("input")) + " " + d.querySelector("form").length);
+document.write("<table><form id=w><tr><td><input name=y></td></tr></form></table>");
+say("written", names($("w")));
+for (const n of ["w"]) {
+	const f = $(n);
+	say("parts of " + n, [f.elements.namedItem(f.elements[0].name) === f.elements[0], f[0] === f.elements[0], f.elements[0].labels && f.elements[0].labels.length].join(" "));
+}
+say("done", 1);
+</script>

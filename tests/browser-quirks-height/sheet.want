@@ -1,0 +1,17 @@
+TT t 13px | 400 | normal | rgb(0, 0, 0) | start | normal | normal | monospace | 3px | 4px | border-box | 0px | normal
+TT td 13px | start | rgb(0, 0, 0)
+TT i1 border-box
+TT i2 border-box
+TT i3 content-box
+TT i4 border-box
+TT ta border-box
+TT se border-box
+TT bt border-box
+TT f 0px | 0px | 16px | 0px
+TT il 0px | 3px | 0px | 0px
+TT ir 0px | 0px | 0px | 3px
+TT u 16px | 0px | 16px | 0px
+TT u2 16px | 0px | 16px | 0px
+TT p 16px | 0px | 16px | 0px
+TT hr 8px | 0px | 8px | 0px
+TT done

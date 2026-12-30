@@ -44,7 +44,7 @@ static const struct kl_theme theme_light = {
 	KL_RGBA(0xffffff, 120),	/* sidebar */
 	KA_LIGHT_TEXT,			/* text */
 	KA_LIGHT_TEXT_SECONDARY,	/* text_secondary */
-	KL_RGB(0xa3abb8),		/* text_faint */
+	KL_RGB(0x657080),		/* text_faint */
 	KL_RGB(0x46526a),		/* icon */
 	KL_RGB(0x2f7cf6),		/* accent */
 	KL_RGBA(0x2f7cf6, 40),		/* selection */
@@ -98,7 +98,7 @@ static const struct kl_theme theme_dark = {
 	KL_RGBA(0x1f232b, 120),	/* sidebar */
 	KA_DARK_TEXT,			/* text */
 	KA_DARK_TEXT_SECONDARY,		/* text_secondary */
-	KL_RGB(0x747e8c),		/* text_faint */
+	KL_RGB(0x929cab),		/* text_faint */
 	KL_RGB(0xc1c9d6),		/* icon */
 	KL_RGB(0x2f7cf6),		/* accent */
 	KL_RGBA(0x2f7cf6, 70),		/* selection */
