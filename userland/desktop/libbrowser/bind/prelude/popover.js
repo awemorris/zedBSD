@@ -63,6 +63,7 @@
     var INPUT_FORM_GET = INPUT_FORM_DESC && INPUT_FORM_DESC.get ? UNCURRY(INPUT_FORM_DESC.get) : null;
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
     var CLOSE_OF = new SAFE_WEAK_MAP();   // the close watcher of an auto or hint popover shown
+    var FOCUS_BEFORE = new SAFE_WEAK_MAP();   // what had the focus when the first auto or hint popover was shown
     var pressedPopover = null;            // what the pointerdown under way was on, for light dismiss
     var TARGET_ELEM = new SAFE_WEAK_MAP(), COMMAND_ELEM = new SAFE_WEAK_MAP();
     var NODE_CONNECTED = UNCURRY(Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get);
@@ -71,13 +72,19 @@
     function need(element) {
       if (kind(element) === null) throw new SAFE_DOM_EXCEPTION('The element has no popover attribute.', 'NotSupportedError');
     }
-    function close(element, source) {
+    // Closes a popover shown; with refocus, the focus in it goes back to what had it before (a press outside leaves it).
+    function close(element, source, refocus) {
+      var before, now;
       if (!open(element)) return;
       EVENT_TARGET_DISPATCH(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'open', newState: 'closed', source: source || null }));
       if (!open(element)) return;
+      before = WEAK_MAP_GET(FOCUS_BEFORE, element);
+      WEAK_MAP_DELETE(FOCUS_BEFORE, element);
+      now = native.focused();
       unwatch(element);
       native.setPopover(element, false);
       unlist(element);
+      if (refocus && before && now && within(element, now)) native.focus(before, 257);
       toggled(element, 'open', 'closed', source || null);
     }
     function unlist(element) {
@@ -153,7 +160,7 @@
       unlist(null);
       for (index = listed.length - 1; index >= 0 && !stop(listed[index]); index--)
         if (wanted(listed[index])) closing[closing.length] = listed[index];
-      for (index = 0; index < closing.length; index++) close(closing[index], null);
+      for (index = 0; index < closing.length; index++) close(closing[index], null, false);
     }
     closePopovers = function (element) { closeAbove(function (popover) { return within(popover, element); }, function () { return true; }); };
     // The test of the popovers that stay when element is shown from source: those that either of them is in.
@@ -161,7 +168,7 @@
       return function (popover) { return within(popover, element) || (source && within(popover, source)); };
     }
     function showWithSource(element, source) {
-      var type = kind(element);
+      var type = kind(element), before = null;
       need(element);
       if (open(element)) return;
       if (!element.isConnected) throw new SAFE_DOM_EXCEPTION('The element is not connected.', 'InvalidStateError');
@@ -171,9 +178,10 @@
       if (type === 'hint') closeAbove(around(element, source), function (popover) { return kind(popover) === 'hint'; });
       // The listeners of those events may have opened it, or taken it away.
       if (open(element) || !element.isConnected || kind(element) !== type) return;
-      native.setPopover(element, true);
       unwatch(element);
       unlist(element);
+      if (type !== 'manual' && !listed.length) before = native.focused();
+      native.setPopover(element, true);
       if (type !== 'manual') {
         listed[listed.length] = element;
         closePopoverCount = listed.length;
@@ -181,6 +189,7 @@
       }
       toggled(element, 'closed', 'open', source || null);
       native.focus(element, 5);
+      if (before) WEAK_MAP_SET(FOCUS_BEFORE, element, before);
     }
     function hideWithSource(element, source) {
       need(element);
@@ -188,7 +197,7 @@
       // The auto popovers shown after it, and the hints in it, close first.
       if (kind(element) === 'auto' && ARRAY_INDEX_OF(listed, element) >= 0)
         closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); });
-      close(element, source || null);
+      close(element, source || null, true);
     }
     // The element an invoker's attribute (popovertarget, commandfor) names: the one a property set, or the one of that id.
     function associated(invoker, name, map) {

@@ -34,3 +34,14 @@ t(why(function () { localStorage.removeItem(); }), why(function () { localStorag
 = TypeError: Failed to execute 'setItem' on 'Storage': 2 arguments required, but only 1 present.
 = TypeError: Failed to execute 'getItem' on 'Storage': 1 argument required, but only 0 present.
 = TypeError TypeError 1
+@@ popover-focus-back
+<button id=b>x</button><button id=o>o</button><div popover id=p><button id=q autofocus>x</button><div popover id=n><button id=m autofocus>y</button></div></div>
+<script>function a() { t(document.activeElement.id); }
+$('b').focus(); $('p').showPopover(); a(); $('p').hidePopover(); a();
+$('p').showPopover(); $('n').showPopover(); a(); $('p').hidePopover(); a();
+$('p').showPopover(); $('o').focus(); $('p').hidePopover(); a()</script>
+= q
+= b
+= m
+= b
+= o
