@@ -101,6 +101,7 @@ static char store_country[STORE_COUNTRY_MAX] = PH_COUNTRY_DEFAULT;
 static int store_load_contacts(void);
 static int store_load_contact(const char *id);
 static int store_load_conversations(void);
+static int store_folder_has_items(const char *folder_name);
 static int store_load_items(long contact, const char *folder);
 static void store_sort_items(long contact);
 static int store_item_later(const struct ph_item *left, const struct ph_item *right);
@@ -1440,7 +1441,8 @@ store_load_contact(
 /*
  * Reads the numbers' conversations (ws197-p004b): each folder of messages
  * that is no contact's, named for a number's key, is read as the contact's
- * of that number, or else as a conversation of its own.
+ * of that number, or else as a conversation of its own.  A number's folder
+ * without a message makes no row.
  */
 static int
 store_load_conversations(
@@ -1454,6 +1456,7 @@ store_load_conversations(
 	long contact;
 	char *name;
 	DIR *folder;
+	int with_items;
 	int decoded;
 	int failed;
 	int same;
@@ -1486,6 +1489,13 @@ store_load_conversations(
 		/* Read already. */
 		if (same == 0)
 			continue;
+
+		/* A number's folder left without a message (its messages moved away, or none ever came) is no conversation. */
+		if (entry->d_name[0] == 'n' || entry->d_name[0] == 'a') {
+			with_items = store_folder_has_items(entry->d_name);
+			if (!with_items)
+				continue;
+		}
 
 		/* The contact of that number, or a conversation of its own named by the number. */
 		contact = ph_store_conversation(key, NULL, 0);
@@ -1545,6 +1555,38 @@ store_load_conversations(
 
 	/* Succeeded: every conversation is read. */
 	return 0;
+}
+
+/* Tells whether a folder of messages holds a message's file. */
+static int
+store_folder_has_items(
+	const char *folder_name)
+{
+	char path[STORE_PATH_MAX];
+	struct dirent *entry;
+	DIR *folder;
+	int named;
+
+	/* The folder (none that cannot be read holds nothing). */
+	(void)snprintf(path, sizeof(path), "%s/messages/%s", store_root, folder_name);
+	folder = opendir(path);
+	if (folder == NULL)
+		return 0;
+
+	/* The first .txt file is enough. */
+	named = 0;
+	while (!named) {
+		entry = readdir(folder);
+		if (entry == NULL)
+			break;
+		named = store_is_named(entry->d_name, ".txt");
+	}
+
+	/* The folder is done with. */
+	closedir(folder);
+
+	/* Reports whether there was one. */
+	return named;
 }
 
 /* Reads a contact's items of a folder (its own, or a number's read as its), oldest first. */
