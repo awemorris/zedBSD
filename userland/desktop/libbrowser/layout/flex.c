@@ -4635,7 +4635,7 @@ flex_auto_minimum(
 	child = item->box;
 
 	/* Size containment gives a zero content-based minimum size, ignoring contain-intrinsic-size. */
-	if (!child->replaced && (layout_containment(child) & 1U) != 0)
+	if ((!child->replaced || child->control == DOM_CONTROL_NONE) && (layout_containment(child) & 1U) != 0)
 		return 0;
 
 	/* A row line without a definite size does not flex (a column's minimums always hold). */

@@ -2652,7 +2652,8 @@ page_auto_remember(
 		if (layout_box_skips(box) || box->physical_style != NULL || !(box->style->zoom_eff > 0.0f))
 			continue;
 		element = (struct dom_element *)box->node;
-		sizes[0] = layout_to_px(box->width) / box->style->zoom_eff;
+		/* A list's scroll bar is no part of the size it is remembered with. */
+		sizes[0] = layout_to_px(box->width - layout_control_bar(box)) / box->style->zoom_eff;
 		sizes[1] = layout_to_px(box->height) / box->style->zoom_eff;
 		vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		for (axis = 0; axis < 2; axis++) {

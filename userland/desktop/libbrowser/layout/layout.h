@@ -2068,11 +2068,20 @@ layout_image_density(
 	return box->image_density > 0 ? box->image_density : 1.0f;
 }
 
-/* The picture a replaced box is sized by: its image, or what the SVG document it shows tells of its size, or NULL. */
+/*
+ * The picture a replaced box is sized by: its image, or what the SVG document it shows tells of its size, or NULL (also
+ * under size containment, where the size and the ratio are not the picture's).
+ */
 static inline const struct img_bitmap *
 layout_replaced_picture(
 	const struct layout_box *box)
 {
+	unsigned contained;
+
+	/* One under size containment, of either axis, is sized by no picture. */
+	contained = layout_containment(box) & 17U;
+	if (contained != 0U)
+		return NULL;
 	return box->image != NULL ? box->image : box->shape;
 }
 
@@ -2627,15 +2636,16 @@ layout_unit layout_percent(layout_unit whole, float percent, float offset);
 layout_unit layout_length_percent(layout_unit whole, const struct css_length *length);
 
 /*
- * The size of the content box that size containment gives a box in place of its content's: contain-intrinsic-width or
- * -height (axis 0 or 1) when it is a length, else 0; a box whose content is skipped has its last remembered size instead,
- * where auto asks for it.
+ * Finds the size of the content box that contain-intrinsic-width or -height (axis 0 or 1) gives a box under size
+ * containment in place of its content's: a box whose content is skipped has its last remembered size where auto asks for
+ * it, else the property's length.  Returns 1 with the size, or 0 where they give none.
  * https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override
  */
-static inline layout_unit
-layout_contained_size(
+static inline int
+layout_contained_given(
 	const struct layout_box *box,
-	int axis)
+	int axis,
+	layout_unit *size)
 {
 	const struct dom_element *element;
 	int logical;
@@ -2645,12 +2655,40 @@ layout_contained_size(
 		/* The sizes are kept as inline and block ones: a box laid out in logical coordinates (physical_style) asks for those. */
 		logical = box->physical_style == NULL && box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? 1 - axis : axis;
 		element = (const struct dom_element *)box->node;
-		if ((element->auto_sized & (1U << logical)) != 0U)
-			return layout_from_px(element->auto_size[logical] * box->style->zoom_eff);
+		if ((element->auto_sized & (1U << logical)) != 0U) {
+			*size = layout_from_px(element->auto_size[logical] * box->style->zoom_eff);
+			return 1;
+		}
 	}
+
+	/* The property's length, if it has one. */
 	if (box->style->contain_intrinsic[axis].unit != CSS_UNIT_PX)
 		return 0;
-	return layout_from_px(box->style->contain_intrinsic[axis].value);
+
+	/* Succeeded: that length. */
+	*size = layout_from_px(box->style->contain_intrinsic[axis].value);
+	return 1;
+}
+
+/*
+ * The size of the content box that size containment gives a box along an axis (0 the width, 1 the height): what
+ * layout_contained_given finds, else 0.
+ */
+static inline layout_unit
+layout_contained_size(
+	const struct layout_box *box,
+	int axis)
+{
+	layout_unit size;
+	int given;
+
+	/* Nothing in place of the content is no size. */
+	given = layout_contained_given(box, axis, &size);
+	if (!given)
+		return 0;
+
+	/* Succeeded: what was given. */
+	return size;
 }
 
 /* The text text-transform changes (text-transform.c). */
@@ -2793,6 +2831,8 @@ struct layout_list_bar {
 /* Finds the scroll bar of a list box scrolled to a place (in the layout's units). */
 void layout_list_bar(const struct layout_box *box, layout_unit scrolled, struct layout_list_bar *bar);
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+void layout_control_contain(struct layout_box *box);
+layout_unit layout_control_bar(const struct layout_box *box);
 int layout_control_field_text(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, int *hinted);
 int layout_control_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
 int layout_control_fit(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);

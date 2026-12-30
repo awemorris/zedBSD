@@ -1,0 +1,131 @@
+TT button [] ownxown
+TT button [contain: size] 0x0
+TT button [contain: inline-size] 0xown
+TT button [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT button [contain: size; contain-intrinsic-width: 100px] 100x0
+TT button [contain: size; contain-intrinsic-height: 70px] 0x70
+TT button [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT button [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT button [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT button input [] ownxown
+TT button input [contain: size] 0x0
+TT button input [contain: inline-size] 0xown
+TT button input [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT button input [contain: size; contain-intrinsic-width: 100px] 100x0
+TT button input [contain: size; contain-intrinsic-height: 70px] 0x70
+TT button input [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT button input [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT button input [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT text [] ownxown
+TT text [contain: size] ownxown
+TT text [contain: inline-size] ownxown
+TT text [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT text [contain: size; contain-intrinsic-width: 100px] 100xown
+TT text [contain: size; contain-intrinsic-height: 70px] ownx70
+TT text [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT text [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT text [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT textarea [] ownxown
+TT textarea [contain: size] ownxown
+TT textarea [contain: inline-size] ownxown
+TT textarea [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT textarea [contain: size; contain-intrinsic-width: 100px] 100xown
+TT textarea [contain: size; contain-intrinsic-height: 70px] ownx70
+TT textarea [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT textarea [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT textarea [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT checkbox [] ownxown
+TT checkbox [contain: size] ownxown
+TT checkbox [contain: inline-size] ownxown
+TT checkbox [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT checkbox [contain: size; contain-intrinsic-width: 100px] 100xown
+TT checkbox [contain: size; contain-intrinsic-height: 70px] ownx70
+TT checkbox [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT checkbox [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT checkbox [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 100x70
+TT range [] ownxown
+TT range [contain: size] ownx0
+TT range [contain: inline-size] ownxown
+TT range [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT range [contain: size; contain-intrinsic-width: 100px] 100x0
+TT range [contain: size; contain-intrinsic-height: 70px] ownx70
+TT range [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT range [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT range [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT select [] ownxown
+TT select [contain: size] 20xown
+TT select [contain: inline-size] ownxown
+TT select [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT select [contain: size; contain-intrinsic-width: 100px] 100xown
+TT select [contain: size; contain-intrinsic-height: 70px] 20x70
+TT select [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT select [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT select [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT list [] ownxown
+TT list [contain: inline-size] 15xown
+TT list [contain: size; contain-intrinsic-size: 100px 70px] 115x70
+TT list [contain: size; contain-intrinsic-height: 70px] 15x70
+TT list [contain: inline-size; contain-intrinsic-size: 100px 70px] 115xown
+TT list [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 115x70
+TT list [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 125x80
+TT list 2 [] ownxown
+TT list 2 [contain: inline-size] 15xown
+TT list 2 [contain: size; contain-intrinsic-size: 100px 70px] 115x70
+TT list 2 [contain: size; contain-intrinsic-height: 70px] 15x70
+TT list 2 [contain: inline-size; contain-intrinsic-size: 100px 70px] 115xown
+TT list 2 [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 115x70
+TT list 2 [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 125x80
+TT empty select [] ownxown
+TT empty select [contain: size] ownxown
+TT empty select [contain: inline-size] ownxown
+TT empty select [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT empty select [contain: size; contain-intrinsic-width: 100px] 100xown
+TT empty select [contain: size; contain-intrinsic-height: 70px] ownx70
+TT empty select [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT empty select [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT empty select [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT fieldset [] ownxown
+TT fieldset [contain: size] ownx0
+TT fieldset [contain: inline-size] ownxown
+TT fieldset [contain: size; contain-intrinsic-size: 100px 70px] ownx70
+TT fieldset [contain: size; contain-intrinsic-width: 100px] ownx0
+TT fieldset [contain: size; contain-intrinsic-height: 70px] ownx70
+TT fieldset [contain: inline-size; contain-intrinsic-size: 100px 70px] ownxown
+TT fieldset [content-visibility: hidden; contain-intrinsic-size: 100px 70px] ownx70
+TT fieldset [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] ownx80
+TT progress [] ownxown
+TT progress [contain: size] ownxown
+TT progress [contain: inline-size] ownxown
+TT progress [contain: size; contain-intrinsic-size: 100px 70px] ownxown
+TT progress [contain: size; contain-intrinsic-width: 100px] ownxown
+TT progress [contain: size; contain-intrinsic-height: 70px] ownxown
+TT progress [contain: inline-size; contain-intrinsic-size: 100px 70px] ownxown
+TT progress [content-visibility: hidden; contain-intrinsic-size: 100px 70px] ownxown
+TT progress [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] ownxown
+TT file [] ownxown
+TT file [contain: size] ownx0
+TT file [contain: inline-size] ownxown
+TT file [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT file [contain: size; contain-intrinsic-width: 100px] 100x0
+TT file [contain: size; contain-intrinsic-height: 70px] ownx70
+TT file [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT file [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT file [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT date [] ownxown
+TT date [contain: size] 0x0
+TT date [contain: inline-size] 0xown
+TT date [contain: size; contain-intrinsic-size: 100px 70px] 100x70
+TT date [contain: size; contain-intrinsic-width: 100px] 100x0
+TT date [contain: size; contain-intrinsic-height: 70px] 0x70
+TT date [contain: inline-size; contain-intrinsic-size: 100px 70px] 100xown
+TT date [content-visibility: hidden; contain-intrinsic-size: 100px 70px] 100x70
+TT date [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] 110x80
+TT color [] ownxown
+TT color [contain: size] ownxown
+TT color [contain: inline-size] ownxown
+TT color [contain: size; contain-intrinsic-size: 100px 70px] ownxown
+TT color [contain: size; contain-intrinsic-width: 100px] ownxown
+TT color [contain: size; contain-intrinsic-height: 70px] ownxown
+TT color [contain: inline-size; contain-intrinsic-size: 100px 70px] ownxown
+TT color [content-visibility: hidden; contain-intrinsic-size: 100px 70px] ownxown
+TT color [contain: size; contain-intrinsic-size: auto 100px auto 70px; padding: 5px] ownxown

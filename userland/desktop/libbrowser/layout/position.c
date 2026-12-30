@@ -2745,6 +2745,7 @@ position_measured_width(
 	int floats_only;
 	int own_context;
 	int columns;
+	int given;
 	int wanted;
 	int verifying;
 	const struct img_bitmap *picture;
@@ -2765,8 +2766,9 @@ position_measured_width(
 	/* Size containment (or inline-size containment) gives the box the intrinsic width contain-intrinsic-width says, not its content's. */
 	columns = layout_multicol_wanted(box);
 	if (!box->replaced && (layout_containment(box) & 17U) != 0) {
-		width = layout_contained_size(box, 0);
-		if (columns)
+		width = 0;
+		given = layout_contained_given(box, 0, &width);
+		if (columns && !given)
 			width = position_multicol_width(box, narrow, width, 0);
 		return width;
 	}
