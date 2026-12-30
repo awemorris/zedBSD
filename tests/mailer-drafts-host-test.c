@@ -914,6 +914,7 @@ window_save(
 	mb_drafts_free(list, count);
 	window_erase();
 	window_for(2600);
+	window_look();
 	CHECK(window_has("Attach..."));
 	CHECK(!window_has("Delete Draft"));
 	count = drafts_of(&a, &list);
