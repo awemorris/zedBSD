@@ -1389,8 +1389,11 @@ line_build(
 	size = zbl_config_strip_menu(menu->made.text, menu->made.size, menu->scratch.text);
 	text = menu->scratch.text;
 
-	/* Joins the lines, leaving out the endings and empty lines. */
-	/* A blank takes the place of each ending, so the line is never longer than the text. */
+	/*
+	 * Joins the lines, leaving out the endings and empty lines.  A blank
+	 * takes the place of each ending, so the line is never longer than the
+	 * text and the NUL after its last byte fits.
+	 */
 	at = 0U;
 	pending = 0;
 	for (index = 0U; index < size && at + 1U < sizeof(menu->line); index++) {
