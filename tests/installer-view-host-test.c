@@ -26,6 +26,7 @@
 #include <keiland/keiland_text.h>
 #include <keiland/keiland_theme.h>
 #include <keiland/keiland_tr.h>
+#include <keiland/keiland_ui.h>
 
 #include <errno.h>
 #include <stdarg.h>
@@ -334,7 +335,7 @@ test_pin(void)
 	test_start();
 	test_probe_disk("gpt", 5, 1);
 	test_choose_disk();
-	test_to_confirm(0);
+	test_to_confirm(1);
 	inst_show(&test_app, INST_S7A);
 	test_frame();
 	test_report("s7a-user");
@@ -412,7 +413,7 @@ test_pin_typing(void)
 	test_expect(test_app.pin_again.length == 0U, "s7b: the second typing starts empty");
 	test_frame();
 	test_report("s7b-pin-again");
-	test_expect_words("s7b-pin-again", "Type it once more.");
+	test_expect_label("s7b-pin-again", "Type it once more.");
 	test_expect_words("s7b-pin-again", "The same digits again");
 
 	/* A second typing that differs: back to the first, both empty. */
@@ -421,7 +422,7 @@ test_pin_typing(void)
 	test_expect(test_app.pin.length == 0U && test_app.pin_again.length == 0U, "s7b: both are empty after a difference");
 	test_frame();
 	test_report("s7b-pin-differ");
-	test_expect_words("s7b-pin-differ", "The two do not match. Choose again.");
+	test_expect_label("s7b-pin-differ", "The two do not match. Choose again.");
 }
 
 /* S7b typed with the keys on the screen, with real presses, and with the computer's keyboard. */
@@ -576,7 +577,7 @@ test_bad_pin(
 	test_expect(test_app.pin.length == 0U, "s7b: a bad shape empties the field");
 	test_frame();
 	test_report("s7b-pin-shape");
-	test_expect_words("s7b-pin-shape", "Use four to six digits.");
+	test_expect_label("s7b-pin-shape", "Use four to six digits.");
 }
 
 /* Puts digits in the field of the typing S7b is on, and ends it. */
@@ -599,28 +600,21 @@ test_press(
 	const char *name)
 {
 	const struct inst_logged *control;
-	struct kl_window_event event;
+	double x;
+	double y;
 
 	control = test_control(name);
 	if (control == NULL) {
 		test_expect(0, name);
 		return;
 	}
-	memset(&event, 0, sizeof(event));
-	event.kind = KL_WINDOW_MOTION;
-	event.x = (double)(control->rect.x + control->rect.width / 2) * (double)test_scale / 96.0;
-	event.y = (double)(control->rect.y + control->rect.height / 2) * (double)test_scale / 96.0;
-	(void)kl_ui_window_input(test_app.ui, &event);
+	x = (double)(control->rect.x + control->rect.width / 2);
+	y = (double)(control->rect.y + control->rect.height / 2);
+	(void)kl_ui_pointer_motion(test_app.ui, x, y);
 	test_frame();
-	event.kind = KL_WINDOW_BUTTON;
-	event.code = KL_BUTTON_LEFT;
-	event.pressed = 1;
-	event.arrival_us = test_now;
-	(void)kl_ui_window_input(test_app.ui, &event);
+	(void)kl_ui_pointer_button(test_app.ui, 1, test_now);
 	test_frame();
-	event.pressed = 0;
-	event.arrival_us = test_now;
-	(void)kl_ui_window_input(test_app.ui, &event);
+	(void)kl_ui_pointer_button(test_app.ui, 0, test_now);
 	test_frame();
 }
 
@@ -629,13 +623,7 @@ static void
 test_key(
 	uint32_t code)
 {
-	struct kl_window_event event;
-
-	memset(&event, 0, sizeof(event));
-	event.kind = KL_WINDOW_KEY;
-	event.code = code;
-	event.pressed = 1;
-	(void)kl_ui_window_input(test_app.ui, &event);
+	(void)kl_ui_key(test_app.ui, code, 1, 0U);
 	test_frame();
 }
 
