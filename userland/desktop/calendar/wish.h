@@ -18,11 +18,22 @@
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/calendar/model.h"
 
+#include <stdint.h>
+
 /* What the user did with an account's event. */
 #define CAL_WISH_CREATE	1U
 #define CAL_WISH_EDIT	2U
 #define CAL_WISH_REMOVE	3U
 #define CAL_WISH_ANSWER	4U
+#define CAL_WISH_COPY	5U
+
+/*
+ * What a copy lacks beside core/copy.h's CE_COPY_*: lines nothing carries to
+ * where it goes, and turns changed on their own that a new event of an
+ * account does not take.
+ */
+#define CAL_COPY_OTHER		0x100U
+#define CAL_COPY_CHANGES	0x200U
 
 /* One operation of the editor, for the feed to turn into changes. */
 struct cal_wish {
@@ -38,6 +49,14 @@ struct cal_wish {
 	char name[20];		/* of the turn */
 	int tell;		/* the user agreed that others are told */
 	unsigned answer;	/* CE_ANSWER_YES, _MAYBE or _NO (an answer's) */
+
+	/* A copy's: what is read, and where it goes (folder, else calendar). */
+	char source[CAL_KEY_ROOM];	/* "<account>/<stream>" of an account's event; "": group is this computer's */
+	uint64_t seq;		/* of a refused change of that account; 0: the event of key */
+	char *raw;		/* of this computer's event: its file's text; NULL: none */
+	char folder[1024];	/* a folder of this computer; "": calendar is an account's */
+	int agreed;		/* what the copy lacks, as the user was shown it */
+	unsigned lacks;		/* what is known to be lacking before the copy is made */
 };
 
 struct cal_wish *cal_wish_new(void);		/* empty; NULL without memory */

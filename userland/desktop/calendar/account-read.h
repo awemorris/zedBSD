@@ -72,6 +72,7 @@ int ca_reader_open(const char *directory, const struct ol_card *card, struct ca_
 int ca_reader_read(struct ca_reader *reader, struct ca_view **view);	/* the caller's; NULL: nothing changed since the last one */
 int ca_reader_key(struct ca_reader *reader, const char *key, char *now, size_t room);	/* the key as it is now, the same one if unchanged; ERANGE, ENOMEM */
 const struct ol_change *ca_reader_change(const struct ca_reader *reader, uint64_t seq);	/* a waiting change of the last view; NULL: none */
+int ca_reader_raw(struct ca_reader *reader, const char *key, char **raw);	/* the service's own iCalendar of an item, the caller's; NULL and 0: none */
 void ca_reader_close(struct ca_reader *reader);
 void ca_view_free(struct ca_view *view);
 
