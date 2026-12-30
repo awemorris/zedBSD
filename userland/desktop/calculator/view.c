@@ -114,6 +114,8 @@ calc_view_init(
 	error = kl_scroll_init(&view->scroll, KL_SCROLL_Y);
 	if (error != 0)
 		return error;
+
+	/* The history's view; the lines' scroll is let go if it fails. */
 	error = calc_history_view_init(&view->history_view);
 	if (error != 0) {
 		kl_scroll_release(&view->scroll);
@@ -221,6 +223,7 @@ calc_view_draw(
 	if (view->confirming != 0)
 		view->answer = calc_history_view_confirm(ui, style, &view->area);
 
+	/* The frame ends; what still moves asks for another. */
 	moving = kl_ui_end(ui, now_us);
 	if (moving != 0)
 		view->moving = 1;
@@ -252,8 +255,11 @@ calc_view_wait(
 {
 	uint64_t left;
 
+	/* Without a message nothing changes by itself. */
 	if (view->message == NULL)
 		return -1;
+
+	/* A message whose time is up is taken down at once. */
 	if (now_us >= view->message_until_us)
 		return 0;
 
@@ -306,6 +312,7 @@ view_ground(
 	struct kl_rect pixels;
 	struct kl_rect all;
 
+	/* On glass, nothing is drawn under the cards. */
 	if (style->glass != 0) {
 		kl_canvas_clear(style->canvas);
 		return;
@@ -343,6 +350,8 @@ view_place(
 		frame->line_height = VIEW_LINE_ANSWERED;
 		bottom_height = VIEW_BOTTOM_TALL;
 	}
+
+	/* A failure's words need the taller line. */
 	if (engine->failure != CALC_OK)
 		bottom_height = VIEW_BOTTOM_TALL;
 
@@ -359,11 +368,17 @@ view_place(
 	lines = (end - card->y) / frame->line_height;
 	if (lines < 1)
 		lines = 1;
+
+	/* No more lines than are shown. */
 	if (lines > VIEW_LINES_SHOWN)
 		lines = VIEW_LINES_SHOWN;
+
+	/* The lines' height, cut to the room on the card. */
 	height = lines * frame->line_height;
 	if (end - height < card->y)
 		height = end - card->y;
+
+	/* A card with no room shows none. */
 	if (height < 0)
 		height = 0;
 
@@ -390,6 +405,7 @@ view_scroll_lines(
 	int caret;
 	int moving;
 
+	/* The content is as tall as its lines. */
 	content = view->line_count * frame->line_height;
 	kl_scroll_set_size(&view->scroll, (double)frame->expression.width, (double)content,
 	    (double)frame->expression.width, (double)frame->expression.height);
@@ -398,6 +414,8 @@ view_scroll_lines(
 	caret = engine->expression.caret;
 	if (engine->answered != 0)
 		caret = -1;
+
+	/* A moved caret or a changed count brings the caret's line into sight. */
 	if (caret != view->shown_caret || engine->expression.count != view->shown_count) {
 		view->shown_caret = caret;
 		view->shown_count = engine->expression.count;
@@ -407,6 +425,8 @@ view_scroll_lines(
 		line.height = frame->line_height;
 		kl_scroll_reveal(&view->scroll, &line, now_us);
 	}
+
+	/* The scroll goes on while it has somewhere to go. */
 	moving = kl_scroll_step(&view->scroll, now_us);
 	if (moving != 0)
 		view->moving = 1;
@@ -435,6 +455,7 @@ view_input(
 	/* The answer's place, for a long press to name it. */
 	(void)kl_ui_hit_still(ui, CALC_ID_ANSWER, 0U, &frame->answer);
 
+	/* A press released on the expression moves the caret. */
 	if ((state & KL_HIT_CLICKED) != 0U)
 		view_press(view, ui, engine, frame);
 }
@@ -463,6 +484,8 @@ view_press(
 	line = 0;
 	if (y > (double)frame->origin)
 		line = (int)((y - (double)frame->origin) / (double)frame->line_height);
+
+	/* Not past the last line. */
 	if (line > view->line_count - 1)
 		line = view->line_count - 1;
 
@@ -475,12 +498,15 @@ view_press(
 		distance = x - (double)edge;
 		if (distance < 0.0)
 			distance = -distance;
+
+		/* The nearer edge is kept. */
 		if (nearest < 0.0 || distance < nearest) {
 			nearest = distance;
 			caret = i;
 		}
 	}
 
+	/* The view changed where the caret moved. */
 	moved = calc_engine_set_caret(engine, caret);
 	if (moved != 0)
 		view->changed = 1;
@@ -511,6 +537,8 @@ view_draw_expression(
 	color = style->theme->text;
 	if (engine->answered != 0)
 		color = style->theme->text_secondary;
+
+	/* The lines in sight, clipped to their viewport. */
 	count = engine->expression.count;
 	caret_line = calc_view_caret_line(view, &engine->expression);
 	bottom = frame->expression.y + frame->expression.height;
@@ -532,6 +560,8 @@ view_draw_expression(
 				shown += strlen(view->locale->group);
 				length -= strlen(view->locale->group);
 			}
+
+			/* Draws the item and moves past it. */
 			(void)calc_view_text_draw(style, x, baseline, shown, length, frame->pixels, 0, color);
 			x += calc_view_item_width(frame, view->lines[line], i);
 		}
@@ -544,12 +574,18 @@ view_draw_expression(
 		}
 
 		/* The caret, while the window has the keyboard and no answer shows. */
-		if (line != caret_line || view->active == 0 || engine->answered != 0)
+		if (line != caret_line ||
+		    view->active == 0 ||
+		    engine->answered != 0)
 			continue;
+
+		/* The caret stands at its item's edge. */
 		x = calc_view_boundary_x(view, frame, count, line, engine->expression.caret);
 		kl_canvas_round(style->canvas, (float)(x - VIEW_CARET_WIDTH / 2), (float)(top + frame->line_height / 10),
 		    (float)VIEW_CARET_WIDTH, (float)(frame->line_height * 8 / 10), 0.0f, style->theme->accent);
 	}
+
+	/* The clip ends with the lines. */
 	kl_canvas_clip_pop(style->canvas);
 }
 
@@ -565,20 +601,27 @@ view_draw_answer(
 	const char *words;
 	unsigned pixels;
 
+	/* An answer, in the largest of its sizes it fits. */
 	if (engine->answered != 0) {
 		pixels = view_fit(view, style, &engine->answer, view_answer_sizes, 3, 1, frame->room, text, sizeof(text));
 		view_draw_right(style, frame, text, pixels, 1, style->theme->text);
 		return;
 	}
+
+	/* Else why "=" gave none. */
 	if (engine->failure != CALC_OK) {
 		words = view_failure_words(engine->failure);
 		view_draw_right(style, frame, kl_tr(words), VIEW_TEXT_ERROR, 0, style->theme->bad);
 		return;
 	}
+
+	/* An empty expression shows a zero. */
 	if (engine->expression.count == 0) {
 		view_draw_right(style, frame, "0", VIEW_TEXT_LIVE, 0, style->theme->text_faint);
 		return;
 	}
+
+	/* Else the answer so far, where there is one. */
 	if (engine->has_live != 0) {
 		pixels = view_fit(view, style, &engine->live, view_live_sizes, 1, 0, frame->room, text, sizeof(text));
 		view_draw_right(style, frame, text, pixels, 0, style->theme->text_secondary);
@@ -617,10 +660,16 @@ view_fit(
 			if (width <= room)
 				return sizes[i];
 		}
+
+		/* With one digit left there is nothing shorter. */
 		if (form == CALC_FORM_SCIENTIFIC && digits == 1)
 			break;
+
+		/* Each later round has a digit less. */
 		if (form == CALC_FORM_SCIENTIFIC)
 			digits--;
+
+		/* After the first round, a power of ten. */
 		form = CALC_FORM_SCIENTIFIC;
 	}
 
@@ -642,6 +691,7 @@ view_draw_right(
 	int width;
 	int baseline;
 
+	/* The text ends at the margin, so its width places it. */
 	length = strlen(text);
 	width = calc_view_text_width(style, text, length, pixels, bold);
 	baseline = kl_text_center(pixels, frame->answer.y, frame->answer.height);
@@ -684,6 +734,8 @@ view_draw_unit(
 	words = "deg";
 	if (engine->unit == NUMBER_RADIANS)
 		words = "rad";
+
+	/* At the card's lower left. */
 	card = &view->layout.display;
 	(void)kl_text_draw(style->text, style->canvas, card->x + VIEW_SIDE, card->y + card->height - VIEW_UNIT_RISE,
 	    words, strlen(words), VIEW_TEXT_UNIT, 0, style->theme->text_secondary);
@@ -698,8 +750,11 @@ view_draw_message(
 {
 	const struct kl_rect *card;
 
+	/* Without a message nothing is drawn. */
 	if (view->message == NULL)
 		return;
+
+	/* A message past its time goes. */
 	if (now_us >= view->message_until_us) {
 		view->message = NULL;
 		return;
@@ -718,8 +773,11 @@ view_draw_history(
 	const struct kl_style *style,
 	uint64_t now_us)
 {
+	/* Only with a history to show and a place for it. */
 	if (view->history == NULL || view->layout.history.width <= 0)
 		return;
+
+	/* The card, the history on it, and whether that still moves. */
 	kl_panel(style, &view->layout.history, 0);
 	view->choice = calc_history_view_draw(&view->history_view, ui, style, &view->layout.history, view->history,
 	    view->locale, view->wish.history_over, view->now, now_us);
@@ -737,8 +795,11 @@ view_draw_edge(
 	struct kl_rect between;
 	const struct kl_rect *card;
 
+	/* Only a window with a pane has an edge to draw. */
 	if (view->panes == NULL)
 		return;
+
+	/* The edge is the gap left of the pane. */
 	if (view->layout.history.width > 0 && view->wish.history_over == 0) {
 		card = &view->layout.display;
 		between.x = card->x + card->width;
@@ -747,5 +808,7 @@ view_draw_edge(
 		between.height = view->layout.history.height;
 		pn_handle(view->panes, ui, style, 0U, &between);
 	}
+
+	/* What the pane draws over the frame goes last. */
 	pn_over(view->panes, style);
 }

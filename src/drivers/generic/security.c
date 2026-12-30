@@ -17,8 +17,10 @@
  * spinlock, so that the information never waits for a command.  A record
  * lives as long as the system: a chip is never taken away.
  *
- * SECURITY_TRANSMIT and the stops for the sleep and the shutdown are not
- * implemented yet.
+ * The bytes of a command and its response pass through buffers of the node
+ * that are wiped before they are freed.  The stops for the sleep and the
+ * shutdown say what a program sees first, so that no new command begins and
+ * the one under way gives up, and only then wait for the mutex.
  */
 
 #include <drivers/generic/security.h>
@@ -29,12 +31,16 @@
 #include "drivers/kapi/klog.h"
 #include "drivers/kapi/kmem.h"
 #include "drivers/kapi/lock.h"
+#include "drivers/kapi/thread.h"
 #include "drivers/kapi/uaccess.h"
 #include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The device numbers of the class: one major, the minor is N. */
-#define SECURITY_DEVICE_BASE	0x001c0000U
+#define SECURITY_DEVICE_BASE	0x001d0000U
+
+/* The size of a command's or a response's header: no command or room for a response is smaller. */
+#define SECURITY_HEADER_SIZE	10U
 
 /* How long a claim gives a stuck chip to come back, in milliseconds. */
 #define SECURITY_RECOVER_MS	2000U
@@ -42,8 +48,8 @@
 /* One published chip. */
 struct drv_security {
 	/*
-	 * Guards claim, claiming, generation, condition, suspended and down.
-	 * Never held while an operation of the driver runs.
+	 * Guards claim, claiming, claim_generation, generation, condition,
+	 * suspended and down.  Never held while an operation of the driver runs.
 	 */
 	struct spinlock lock;
 
@@ -57,6 +63,9 @@ struct drv_security {
 
 	/* Grows whenever the chip lost its loaded keys and sessions; it begins at 1. */
 	uint32_t generation;
+
+	/* The generation the claim was given; a command of another one is stale. */
+	uint32_t claim_generation;
 
 	/* The chip's own condition: READY, STUCK or FAILED. */
 	uint32_t condition;
@@ -85,6 +94,17 @@ static int security_claim_take(struct drv_security *security, struct file *file)
 static int security_claim_prepare(struct drv_security *security);
 static void security_claim_settle(struct drv_security *security, struct file *file, int error);
 static int security_release(struct drv_security *security, struct file *file);
+static int security_transmit_request(struct drv_security *security, struct file *file, uintptr_t argument);
+static int security_transmit_read(struct drv_security *security, uintptr_t argument, struct security_transmit *request, size_t *capacity);
+static int security_transmit_run(struct drv_security *security, struct file *file, const struct security_transmit *request, const uint8_t *command, uint8_t *response, size_t capacity, size_t *response_size);
+static int security_transmit_admit(struct drv_security *security, struct file *file, uint32_t generation);
+static int security_transmit_reply(uintptr_t argument, struct security_transmit *request, const uint8_t *response, size_t response_size);
+static struct drv_security *security_chip_at(unsigned number);
+static void security_suspend_chip(struct drv_security *security);
+static void security_resume_chip(struct drv_security *security);
+static void security_shutdown_chip(struct drv_security *security);
+static int security_stop_wait(struct drv_security *security, uint64_t deadline);
+static void security_leave_stuck(struct drv_security *security);
 static int security_claimed_by(struct drv_security *security, struct file *file);
 static uint32_t security_visible_state(const struct drv_security *security);
 static uint32_t security_state(struct drv_security *security);
@@ -253,7 +273,15 @@ drv_security_condition(
 void
 drv_security_suspend_all(void)
 {
-	/* Not implemented yet. */
+	struct drv_security *security;
+	unsigned number;
+
+	/* One chip after the other, in the order of their numbers. */
+	for (number = 0U; number < DRV_SECURITY_MAX; number++) {
+		security = security_chip_at(number);
+		if (security != NULL)
+			security_suspend_chip(security);
+	}
 }
 
 /*
@@ -262,7 +290,15 @@ drv_security_suspend_all(void)
 void
 drv_security_resume_all(void)
 {
-	/* Not implemented yet. */
+	struct drv_security *security;
+	unsigned number;
+
+	/* One chip after the other; one that did not sleep is left alone. */
+	for (number = 0U; number < DRV_SECURITY_MAX; number++) {
+		security = security_chip_at(number);
+		if (security != NULL)
+			security_resume_chip(security);
+	}
 }
 
 /*
@@ -271,7 +307,15 @@ drv_security_resume_all(void)
 void
 drv_security_shutdown_all(void)
 {
-	/* Not implemented yet. */
+	struct drv_security *security;
+	unsigned number;
+
+	/* One chip after the other, in the order of their numbers. */
+	for (number = 0U; number < DRV_SECURITY_MAX; number++) {
+		security = security_chip_at(number);
+		if (security != NULL)
+			security_shutdown_chip(security);
+	}
 }
 
 /* Closes an open: the claim it holds, if any, ends as by SECURITY_RELEASE. */
@@ -320,8 +364,7 @@ security_ioctl(
 		error = security_release(security, file);
 		break;
 	case SECURITY_TRANSMIT:
-		/* Not implemented yet. */
-		error = ENOSYS;
+		error = security_transmit_request(security, file, argument);
 		break;
 	default:
 		/* Anything else is not a chip's request. */
@@ -418,7 +461,7 @@ security_claim_request(
 	/* The generation this claim's commands carry. */
 	irq = spin_lock_irqsave(&security->lock);
 
-	request.generation = security->generation;
+	request.generation = security->claim_generation;
 
 	spin_unlock_irqrestore(&security->lock, irq);
 
@@ -533,8 +576,10 @@ security_claim_settle(
 	irq = spin_lock_irqsave(&security->lock);
 
 	security->claiming = NULL;
-	if (error == 0)
+	if (error == 0) {
 		security->claim = file;
+		security->claim_generation = security->generation;
+	}
 
 	spin_unlock_irqrestore(&security->lock, irq);
 }
@@ -582,6 +627,239 @@ security_release(
 	mutex_unlock(&security->ops_lock);
 
 	/* Succeeded: the open holds nothing. */
+	return 0;
+}
+
+/*
+ * Sends one command of the holder and gives its response back.  The chip is
+ * not touched until everything the caller gave is checked.
+ */
+static int
+security_transmit_request(
+	struct drv_security *security,
+	struct file *file,
+	uintptr_t argument)
+{
+	struct security_transmit request;
+	uint8_t *command;
+	uint8_t *response;
+	size_t capacity;
+	size_t response_size;
+	int claimed;
+	int error;
+
+	/* Only the holder sends, and without waiting for a command of another. */
+	claimed = security_claimed_by(security, file);
+	if (!claimed)
+		return EPERM;
+
+	/* Reads the request and sizes the response's buffer. */
+	capacity = 0U;
+	error = security_transmit_read(security, argument, &request, &capacity);
+	if (error != 0)
+		return error;
+
+	/* The command and the response have buffers of their own. */
+	command = kern_malloc(request.command_size);
+	if (command == NULL)
+		return ENOMEM;
+
+	response = kern_calloc(1U, capacity);
+	if (response == NULL) {
+		kern_free(command);
+		return ENOMEM;
+	}
+
+	/* Takes the command, has the chip carry it out and gives the answer out. */
+	response_size = 0U;
+	error = copyin((uintptr_t)request.command, command, request.command_size);
+	if (error == 0)
+		error = security_transmit_run(security, file, &request, command, response, capacity, &response_size);
+	if (error == 0)
+		error = security_transmit_reply(argument, &request, response, response_size);
+
+	/* Neither of them stays in freed memory. */
+	(void)kern_memset_explicit(command, 0, request.command_size);
+	(void)kern_memset_explicit(response, 0, capacity);
+	kern_free(command);
+	kern_free(response);
+
+	/* Reports why there is no response. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the response. */
+	return 0;
+}
+
+/*
+ * Copies in a transmit request and checks its sizes and reserved words.
+ * *capacity gets the room the chip may fill: the caller's, but never more
+ * than the chip answers.
+ */
+static int
+security_transmit_read(
+	struct drv_security *security,
+	uintptr_t argument,
+	struct security_transmit *request,
+	size_t *capacity)
+{
+	size_t room;
+	int error;
+
+	/* The request. */
+	error = copyin(argument, request, sizeof(*request));
+	if (error != 0)
+		return error;
+
+	/* Its reserved words are zero. */
+	if (request->reserved[0] != 0U ||
+	    request->reserved[1] != 0U ||
+	    request->reserved[2] != 0U)
+		return EINVAL;
+
+	/* A command holds a header and is no longer than the chip takes. */
+	if (request->command_size < SECURITY_HEADER_SIZE)
+		return EINVAL;
+	if (request->command_size > security->info.max_command)
+		return EINVAL;
+
+	/* The room for the response holds a header. */
+	room = request->response_capacity;
+	if (room > security->info.max_response)
+		room = security->info.max_response;
+	if (room < SECURITY_HEADER_SIZE)
+		return EINVAL;
+
+	/* A pointer that does not fit this kernel's addresses is no user memory. */
+	if ((uint64_t)(uintptr_t)request->command != request->command)
+		return EFAULT;
+	if ((uint64_t)(uintptr_t)request->response != request->response)
+		return EFAULT;
+
+	/* Succeeded: the request can be carried out. */
+	*capacity = room;
+	return 0;
+}
+
+/*
+ * Has the chip carry out one command under the operations' mutex, after
+ * looking again at the claim, the state and the generation: all may have
+ * changed while the mutex was waited for.
+ */
+static int
+security_transmit_run(
+	struct drv_security *security,
+	struct file *file,
+	const struct security_transmit *request,
+	const uint8_t *command,
+	uint8_t *response,
+	size_t capacity,
+	size_t *response_size)
+{
+	uint32_t wait_ms;
+	uint64_t deadline;
+	int error;
+
+	/* The driver sees one call at a time. */
+	mutex_lock(&security->ops_lock);
+
+	/* The chip gets the command only when it may, and the driver allows it. */
+	error = security_transmit_admit(security, file, request->generation);
+	if (error == 0)
+		error = security->ops->check(security->context, command, request->command_size);
+
+	/* The caller's wait, the default one or the longest there is. */
+	if (error == 0) {
+		wait_ms = request->timeout_ms;
+		if (wait_ms == 0U)
+			wait_ms = SECURITY_TRANSMIT_DEFAULT_MS;
+		if (wait_ms > SECURITY_TRANSMIT_MAX_MS)
+			wait_ms = SECURITY_TRANSMIT_MAX_MS;
+
+		deadline = clock_ticks() + kern_ms_to_ticks(wait_ms);
+		error = security->ops->transmit(security->context,
+		    command,
+		    request->command_size,
+		    response,
+		    capacity,
+		    response_size,
+		    deadline);
+	}
+
+	mutex_unlock(&security->ops_lock);
+
+	/* Reports why the command has no response. */
+	if (error != 0)
+		return error;
+
+	/* A response larger than its room would be a fault of the driver. */
+	if (*response_size > capacity)
+		return EIO;
+
+	/* Succeeded: the response is in the buffer. */
+	return 0;
+}
+
+/* Tells whether this open's command of the given generation may go to the chip. */
+static int
+security_transmit_admit(
+	struct drv_security *security,
+	struct file *file,
+	uint32_t generation)
+{
+	unsigned long irq;
+	uint32_t state;
+	int error;
+
+	/* The claim, the state and the generation are looked at together. */
+	irq = spin_lock_irqsave(&security->lock);
+
+	state = security_visible_state(security);
+	if (security->claim != file) {
+		error = EPERM;
+	} else if (state == SECURITY_STATE_STUCK) {
+		error = EIO;
+	} else {
+		error = security_state_refusal(state);
+		if (error == 0 &&
+		    (generation != security->claim_generation ||
+		     security->generation != security->claim_generation))
+			error = ESTALE;
+	}
+
+	spin_unlock_irqrestore(&security->lock, irq);
+
+	/* Reports why nothing is sent. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the command may be sent. */
+	return 0;
+}
+
+/* Gives the response and its size to the caller. */
+static int
+security_transmit_reply(
+	uintptr_t argument,
+	struct security_transmit *request,
+	const uint8_t *response,
+	size_t response_size)
+{
+	int error;
+
+	/* The response's bytes. */
+	error = copyout(response, (uintptr_t)request->response, response_size);
+	if (error != 0)
+		return error;
+
+	/* How many there are. */
+	request->response_size = (uint32_t)response_size;
+	error = copyout(request, argument, sizeof(*request));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has all of it. */
 	return 0;
 }
 
@@ -719,4 +997,196 @@ security_slot_release(
 	security_chips[security->number] = NULL;
 
 	spin_unlock_irqrestore(&security_registry_lock, irq);
+}
+
+/* The chip holding a number, NULL for a free one. */
+static struct drv_security *
+security_chip_at(
+	unsigned number)
+{
+	struct drv_security *security;
+	unsigned long irq;
+
+	/* Reads it under the registry's lock. */
+	irq = spin_lock_irqsave(&security_registry_lock);
+
+	security = security_chips[number];
+
+	spin_unlock_irqrestore(&security_registry_lock, irq);
+
+	/* Succeeded: the chip, which lives as long as the system. */
+	return security;
+}
+
+/*
+ * Stops one chip for the sleep: SUSPENDED first, then the command under way
+ * has DRV_SECURITY_STOP_MS to give up, then the chip saves its state.
+ */
+static void
+security_suspend_chip(
+	struct drv_security *security)
+{
+	unsigned long irq;
+	uint64_t begun;
+	int taken;
+	int error;
+
+	/* No new command begins, and the one under way sees the sleep. */
+	begun = clock_ticks();
+	irq = spin_lock_irqsave(&security->lock);
+
+	security->suspended = 1U;
+
+	spin_unlock_irqrestore(&security->lock, irq);
+
+	/* A chip that does not stop is left alone and the sleep goes on. */
+	taken = security_stop_wait(security, begun + kern_ms_to_ticks(DRV_SECURITY_STOP_MS));
+	if (!taken) {
+		security_leave_stuck(security);
+		return;
+	}
+
+	/* The rest of the whole time is the driver's. */
+	error = security->ops->suspend(security->context, begun + kern_ms_to_ticks(DRV_SECURITY_SUSPEND_MS));
+
+	mutex_unlock(&security->ops_lock);
+
+	/* A chip that fails never holds up the sleep. */
+	if (error != 0)
+		kern_logf("security: security%u: not stopped for the sleep (error %d)\n", security->number, error);
+}
+
+/*
+ * Starts one chip after the sleep and ends SUSPENDED.  A chip that cannot be
+ * started is STUCK, and its state counts as lost.
+ */
+static void
+security_resume_chip(
+	struct drv_security *security)
+{
+	unsigned long irq;
+	uint64_t deadline;
+	unsigned suspended;
+	int lost;
+	int taken;
+	int error;
+
+	/* A node that did not sleep is left as it is. */
+	irq = spin_lock_irqsave(&security->lock);
+
+	suspended = security->suspended;
+
+	spin_unlock_irqrestore(&security->lock, irq);
+
+	if (!suspended)
+		return;
+
+	/* The driver starts the chip, once no command holds it any more. */
+	deadline = clock_ticks() + kern_ms_to_ticks(DRV_SECURITY_RESUME_MS);
+	lost = 0;
+	error = ETIMEDOUT;
+	taken = security_stop_wait(security, deadline);
+	if (taken)
+		error = security->ops->resume(security->context, &lost, deadline);
+
+	/*
+	 * The condition and the generation change before SUSPENDED ends.  A
+	 * chip that was STUCK and answered is READY; a failure stays.
+	 */
+	irq = spin_lock_irqsave(&security->lock);
+
+	if (error != 0) {
+		if (security->condition != SECURITY_STATE_FAILED)
+			security->condition = SECURITY_STATE_STUCK;
+		security->generation++;
+	} else {
+		if (security->condition == SECURITY_STATE_STUCK)
+			security->condition = SECURITY_STATE_READY;
+		if (lost)
+			security->generation++;
+	}
+	security->suspended = 0U;
+
+	spin_unlock_irqrestore(&security->lock, irq);
+
+	/* The mutex goes back only when this thread took it. */
+	if (taken)
+		mutex_unlock(&security->ops_lock);
+
+	/* A chip that fails never holds up the wake. */
+	if (error != 0)
+		kern_logf("security: security%u: not started after the sleep (error %d)\n", security->number, error);
+}
+
+/*
+ * Stops one chip for the shutdown: DOWN first, then the command under way has
+ * DRV_SECURITY_STOP_MS to give up, then the chip is told.
+ */
+static void
+security_shutdown_chip(
+	struct drv_security *security)
+{
+	unsigned long irq;
+	uint64_t begun;
+	int taken;
+
+	/* No new command begins, and the one under way sees the shutdown. */
+	begun = clock_ticks();
+	irq = spin_lock_irqsave(&security->lock);
+
+	security->down = 1U;
+
+	spin_unlock_irqrestore(&security->lock, irq);
+
+	/* A chip that does not stop is told nothing and the shutdown goes on. */
+	taken = security_stop_wait(security, begun + kern_ms_to_ticks(DRV_SECURITY_STOP_MS));
+	if (!taken) {
+		security_leave_stuck(security);
+		return;
+	}
+
+	/* What is left of the whole time is the driver's. */
+	security->ops->shutdown(security->context, begun + kern_ms_to_ticks(DRV_SECURITY_SHUTDOWN_MS));
+
+	mutex_unlock(&security->ops_lock);
+}
+
+/*
+ * Takes the operations' mutex for a stop, looking once a tick until the
+ * deadline.  Tells whether it was taken.
+ */
+static int
+security_stop_wait(
+	struct drv_security *security,
+	uint64_t deadline)
+{
+	uint64_t now;
+	int taken;
+
+	/* The command that holds it sees the stop and lets go. */
+	for (;;) {
+		taken = mutex_trylock(&security->ops_lock);
+		if (taken)
+			break;
+
+		now = clock_ticks();
+		if (now >= deadline)
+			break;
+
+		kern_thread_sleep_until(now + 1U);
+	}
+
+	/* Reports whether the mutex is this thread's. */
+	return taken;
+}
+
+/* Records that a chip did not give up its command in time. */
+static void
+security_leave_stuck(
+	struct drv_security *security)
+{
+	/* The next claim after a wake tries to free it. */
+	drv_security_condition(security, SECURITY_STATE_STUCK);
+
+	kern_logf("security: security%u: a command did not stop; the chip is left as it is\n", security->number);
 }

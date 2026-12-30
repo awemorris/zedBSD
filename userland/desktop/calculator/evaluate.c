@@ -95,6 +95,7 @@ calc_evaluate(
 	if (evaluator.position != expression->count)
 		stop_unfinished(&evaluator);
 
+	/* The answer is given only when nothing failed. */
 	if (evaluator.status == CALC_OK)
 		*answer = result.value;
 
@@ -120,6 +121,8 @@ read_expression(
 		kind = next_kind(evaluator);
 		if (kind != CALC_ADD && kind != CALC_SUBTRACT)
 			break;
+
+		/* Passes the sign and reads the term after it. */
 		evaluator->position++;
 		read_term(evaluator, &right);
 		if (evaluator->status != CALC_OK)
@@ -133,10 +136,13 @@ read_expression(
 				continue;
 		}
 
+		/* Adds or takes away the term. */
 		if (kind == CALC_ADD)
 			status = number_add(&operand->value, &operand->value, &right.value);
 		else
 			status = number_subtract(&operand->value, &operand->value, &right.value);
+
+		/* Records a failure; the sum is neither a percentage nor the constant e. */
 		note_status(evaluator, status);
 		operand->percent = 0;
 		operand->euler = 0;
@@ -167,6 +173,8 @@ read_term(
 			starts = starts_operand(kind);
 			if (starts == 0)
 				break;
+
+			/* A times sign left out: the factor is a power of its own. */
 			kind = CALC_MULTIPLY;
 			read_power(evaluator, &right);
 		}
@@ -177,10 +185,13 @@ read_term(
 		if (evaluator->status != CALC_OK)
 			continue;
 
+		/* Multiplies or divides by the factor. */
 		if (kind == CALC_MULTIPLY)
 			status = number_multiply(&operand->value, &operand->value, &right.value);
 		else
 			status = number_divide(&operand->value, &operand->value, &right.value);
+
+		/* Records a failure of the arithmetic. */
 		note_status(evaluator, status);
 	}
 }
@@ -202,16 +213,24 @@ read_unary(
 		kind = next_kind(evaluator);
 		if (kind != CALC_ADD && kind != CALC_SUBTRACT)
 			break;
+
+		/* Each minus sign flips the sign. */
 		if (kind == CALC_SUBTRACT)
 			minus = !minus;
+
+		/* Passes the sign. */
 		signs++;
 		evaluator->position++;
 	}
 
+	/* Reads what the signs stand before. */
 	read_power(evaluator, operand);
 
+	/* A signed e is no longer the constant alone. */
 	if (signs > 0)
 		operand->euler = 0;
+
+	/* Turns the value round for an odd number of minus signs. */
 	if (minus != 0 && evaluator->status == CALC_OK)
 		number_negate(&operand->value);
 }
@@ -237,6 +256,8 @@ read_power(
 	evaluator->depth++;
 	if (evaluator->depth > EVALUATE_DEPTH_MAX)
 		stop_unfinished(evaluator);
+
+	/* Reads the right side. */
 	read_unary(evaluator, &right);
 	evaluator->depth--;
 
@@ -248,9 +269,12 @@ read_power(
 			status = number_exp(&operand->value, &right.value);
 		else
 			status = number_power(&operand->value, &operand->value, &right.value);
+
+		/* Records a failure of the arithmetic. */
 		note_status(evaluator, status);
 	}
 
+	/* The result is neither a percentage nor the constant e. */
 	operand->percent = 0;
 	operand->euler = 0;
 }
@@ -271,16 +295,23 @@ read_postfix(
 	/* Each mark works on what stands before it. */
 	for (;;) {
 		kind = next_kind(evaluator);
-		if (kind != CALC_PERCENT && kind != CALC_FACTORIAL && kind != CALC_SQUARE)
+		if (kind != CALC_PERCENT &&
+		    kind != CALC_FACTORIAL &&
+		    kind != CALC_SQUARE)
 			break;
+
+		/* Passes the mark; only a last "%" makes the value a percentage. */
 		evaluator->position++;
 		operand->percent = 0;
 		operand->euler = 0;
 		if (kind == CALC_PERCENT)
 			operand->percent = 1;
+
+		/* Nothing is worked out after a failure. */
 		if (evaluator->status != CALC_OK)
 			continue;
 
+		/* Works out the mark. */
 		if (kind == CALC_PERCENT) {
 			number_from_integer(&hundred, 100L);
 			status = number_divide(&operand->value, &operand->value, &hundred);
@@ -289,6 +320,8 @@ read_postfix(
 		} else {
 			status = number_multiply(&operand->value, &operand->value, &operand->value);
 		}
+
+		/* Records a failure of the arithmetic. */
 		note_status(evaluator, status);
 	}
 }
@@ -319,12 +352,14 @@ read_atom(
 		evaluator->position++;
 		if (evaluator->status == CALC_OK)
 			number_pi(&operand->value);
+
 		break;
 	case CALC_EULER:
 		evaluator->position++;
 		operand->euler = 1;
 		if (evaluator->status == CALC_OK)
 			number_euler(&operand->value);
+
 		break;
 	case CALC_VALUE:
 		item = &evaluator->expression->items[evaluator->position];
@@ -335,10 +370,14 @@ read_atom(
 		opens = 0;
 		if (kind >= 0)
 			opens = calc_kind_opens((enum calc_kind)kind);
+
+		/* Without an operand here the expression is not finished. */
 		if (opens == 0) {
 			stop_unfinished(evaluator);
 			break;
 		}
+
+		/* Reads the group. */
 		read_group(evaluator, operand, (enum calc_kind)kind);
 		break;
 	}
@@ -356,7 +395,7 @@ read_number(
 	size_t length;
 	int kind;
 	int last;
-	char c;
+	char written;
 
 	/* Copies the run of the number's items in the form number_from_text reads. */
 	expression = evaluator->expression;
@@ -365,18 +404,20 @@ read_number(
 	while (evaluator->position < expression->count) {
 		kind = expression->items[evaluator->position].kind;
 		if (kind == CALC_DIGIT)
-			c = (char)('0' + expression->items[evaluator->position].detail);
+			written = (char)('0' + expression->items[evaluator->position].detail);
 		else if (kind == CALC_POINT)
-			c = '.';
+			written = '.';
 		else if (kind == CALC_EXPONENT)
-			c = 'E';
+			written = 'E';
 		else if (kind == CALC_ADD && last == CALC_EXPONENT)
-			c = '+';
+			written = '+';
 		else if (kind == CALC_SUBTRACT && last == CALC_EXPONENT)
-			c = '-';
+			written = '-';
 		else
 			break;
-		text[length] = c;
+
+		/* Keeps the character. */
+		text[length] = written;
 		length++;
 		last = kind;
 		evaluator->position++;
@@ -389,6 +430,7 @@ read_number(
 		return;
 	}
 
+	/* A number too large is a failure of the arithmetic. */
 	note_status(evaluator, status);
 }
 
@@ -406,6 +448,8 @@ read_group(
 	evaluator->depth++;
 	if (evaluator->depth > EVALUATE_DEPTH_MAX)
 		stop_unfinished(evaluator);
+
+	/* Reads what it holds. */
 	read_expression(evaluator, operand);
 	evaluator->depth--;
 
@@ -416,6 +460,7 @@ read_group(
 	else if (next >= 0)
 		stop_unfinished(evaluator);
 
+	/* Applies the function of the group. */
 	if (evaluator->status == CALC_OK)
 		apply_function(evaluator, operand, kind);
 
@@ -499,6 +544,7 @@ apply_function(
 		break;
 	}
 
+	/* Records a failure of the function. */
 	note_status(evaluator, status);
 }
 
@@ -523,9 +569,14 @@ starts_operand(
 	int opens;
 
 	/* Numbers, constants and values. */
-	if (kind == CALC_DIGIT || kind == CALC_POINT || kind == CALC_VALUE ||
-	    kind == CALC_PI || kind == CALC_EULER)
+	if (kind == CALC_DIGIT ||
+	    kind == CALC_POINT ||
+	    kind == CALC_VALUE ||
+	    kind == CALC_PI ||
+	    kind == CALC_EULER)
 		return 1;
+
+	/* The end starts none. */
 	if (kind < 0)
 		return 0;
 
@@ -548,6 +599,7 @@ note_status(
 	if (evaluator->status != CALC_OK)
 		return;
 
+	/* Each failure of a number has its status. */
 	switch (status) {
 	case NUMBER_OK:
 		break;

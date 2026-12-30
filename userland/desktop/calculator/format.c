@@ -113,14 +113,21 @@ calc_locale_of(
 	/* A name shorter than two letters is no language known here. */
 	if (language[0] == '\0' || language[1] == '\0')
 		return &format_english;
+
+	/* Refuses a third character that carries the name on. */
 	second = language[1];
 	after = language[2];
-	if (after != '\0' && after != '-' && after != '_')
+	if (after != '\0' &&
+	    after != '-' &&
+	    after != '_')
 		return &format_english;
 
 	/* German and Spanish write the point as a comma, French also groups with a narrow space. */
-	if ((language[0] == 'd' && second == 'e') || (language[0] == 'e' && second == 's'))
+	if ((language[0] == 'd' && second == 'e') ||
+	    (language[0] == 'e' && second == 's'))
 		return &format_german;
+
+	/* French writes a comma and groups with a space. */
 	if (language[0] == 'f' && second == 'r')
 		return &format_french;
 
@@ -171,8 +178,12 @@ calc_format_answer(
 	exponential = 0;
 	if (shown.exponent >= FORMAT_EXPONENT_HIGH || shown.exponent < FORMAT_EXPONENT_LOW)
 		exponential = 1;
+
+	/* The scientific form takes one whatever the size. */
 	if (form == CALC_FORM_SCIENTIFIC)
 		exponential = 1;
+
+	/* Writes it with its power of ten. */
 	if (exponential != 0) {
 		used = format_exponential(text, used, &shown, locale->point, form);
 		return used;
@@ -182,6 +193,8 @@ calc_format_answer(
 	group = locale->group;
 	if (form == CALC_FORM_COPY)
 		group = "";
+
+	/* Writes it without one. */
 	used = format_fixed(text, used, &shown, locale->point, group);
 
 	/* Succeeded: reports the length. */
@@ -248,16 +261,22 @@ calc_format_copy(
 			continue;
 		}
 
+		/* Keeps two places apart where the items alone would read otherwise. */
 		kind = expression->items[i].kind;
 		if (previous == CALC_EULER && (kind == CALC_DIGIT || kind == CALC_POINT))
 			used = format_put(text, used, " ");
+
+		/* Two squares side by side need a space. */
 		if (previous == CALC_SQUARE && kind == CALC_SQUARE)
 			used = format_put(text, used, " ");
+
+		/* Writes the item as the clipboard takes it. */
 		length = format_item_at(expression, i, &plain, CALC_FORM_COPY, text + used, size - used);
 		used += length;
 		previous = kind;
 	}
 
+	/* Ends the text. */
 	text[used] = '\0';
 
 	/* Succeeded: reports the length. */
@@ -288,6 +307,7 @@ format_put(
 {
 	size_t length;
 
+	/* Copies the piece with its terminator. */
 	length = strlen(piece);
 	memcpy(text + used, piece, length + 1);
 
@@ -328,6 +348,8 @@ format_fixed(
 		used = format_put(text, used, point);
 		for (i = -1; i > number->exponent; i--)
 			used = format_put(text, used, "0");
+
+		/* The digits follow the zeros. */
 		for (i = 0; i < number->count; i++)
 			used = format_put_digit(text, used, number->digit[i]);
 
@@ -340,9 +362,13 @@ format_fixed(
 	for (i = 0; i < integers; i++) {
 		if (i > 0 && (integers - i) % 3 == 0)
 			used = format_put(text, used, group);
+
+		/* A place past the last digit is zero. */
 		digit = 0U;
 		if (i < number->count)
 			digit = number->digit[i];
+
+		/* Writes the digit of this place. */
 		used = format_put_digit(text, used, digit);
 	}
 
@@ -483,9 +509,12 @@ format_item_at(
 		used = 0;
 		if (binary != 0)
 			used = format_put(text, used, " ");
+
+		/* Writes the sign, with a space after it when it stands between operands. */
 		used = format_put(text, used, shown);
 		if (binary != 0)
 			used = format_put(text, used, " ");
+
 		break;
 	default:
 		shown = calc_kind_shown((enum calc_kind)item->kind);
@@ -517,6 +546,8 @@ format_digit_item(
 	start = index;
 	while (start > 0 && items[start - 1].kind == CALC_DIGIT)
 		start--;
+
+	/* The run ends before the next item that is no digit. */
 	end = index;
 	while (end + 1 < expression->count && items[end + 1].kind == CALC_DIGIT)
 		end++;
@@ -527,15 +558,23 @@ format_digit_item(
 		kind = items[start - 1].kind;
 		if (kind == CALC_POINT || kind == CALC_EXPONENT)
 			grouped = 0;
-		if ((kind == CALC_ADD || kind == CALC_SUBTRACT) && start > 1 && items[start - 2].kind == CALC_EXPONENT)
+
+		/* Nor one after the sign of an exponent. */
+		if ((kind == CALC_ADD || kind == CALC_SUBTRACT) &&
+		    start > 1 &&
+		    items[start - 2].kind == CALC_EXPONENT)
 			grouped = 0;
 	}
 
 	/* A mark stands where the digits from here on make whole groups. */
 	used = 0;
 	text[0] = '\0';
-	if (grouped != 0 && index > start && (end - index + 1) % 3 == 0)
+	if (grouped != 0 &&
+	    index > start &&
+	    (end - index + 1) % 3 == 0)
 		used = format_put(text, used, locale->group);
+
+	/* Writes the digit itself. */
 	used = format_put_digit(text, used, items[index].detail);
 
 	/* Succeeded: reports the length. */
@@ -567,15 +606,24 @@ format_value_item(
 		next = -1;
 		if (index + 1 < expression->count)
 			next = expression->items[index + 1].kind;
-		if (index != 0 || next == CALC_POWER || next == CALC_ROOT ||
-		    next == CALC_SQUARE || next == CALC_FACTORIAL || next == CALC_PERCENT)
+
+		/* A sign or an operation that binds tighter would take the minus away from it. */
+		if (index != 0 ||
+		    next == CALC_POWER ||
+		    next == CALC_ROOT ||
+		    next == CALC_SQUARE ||
+		    next == CALC_FACTORIAL ||
+		    next == CALC_PERCENT)
 			parentheses = 1;
 	}
 
+	/* Starts with an empty text. */
 	used = 0;
 	text[0] = '\0';
 	if (parentheses != 0)
 		used = format_put(text, used, "(");
+
+	/* Writes the number. */
 	used = format_put(text, used, number);
 	if (parentheses != 0)
 		used = format_put(text, used, ")");
@@ -602,6 +650,8 @@ format_is_binary(
 	/* A plus or minus does after an operand. */
 	if (index == 0)
 		return 0;
+
+	/* The item before must end an operand. */
 	left = (enum calc_kind)expression->items[index - 1].kind;
 	ends = calc_kind_ends(left);
 	if (ends == 0)
