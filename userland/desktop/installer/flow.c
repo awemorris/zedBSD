@@ -39,8 +39,8 @@
 
 /* The words of the screens, for the log and the tests. */
 static const char *const flow_screen_words[INST_SCREENS] = {
-	"s1-welcome", "s1a-release", "s2-disk", "s3-handling", "s4-free", "s7-items", "s7a-user", "s8-confirm", "s9-progress",
-	"s10-failed", "s11-done"
+	"s1-welcome", "s1a-release", "s2-disk", "s3-handling", "s4-free", "s7-items", "s7a-user", "s7b-pin", "s7c-password",
+	"s8-confirm", "s9-progress", "s10-failed", "s11-done"
 };
 
 static void flow_probe(struct inst_app *app);
@@ -71,6 +71,9 @@ static void flow_size_tenths(uint64_t tenths, char *text, size_t size);
 static void flow_forget_choices(struct inst_app *app);
 static void flow_forget_gone(struct inst_app *app, const struct inst_disk *disk);
 static void flow_forget_passwords(struct inst_app *app);
+static void flow_forget_pin(struct inst_app *app);
+static void flow_pin_start(struct inst_app *app, enum inst_pin_note note);
+static int flow_password_refusal(const struct inst_app *app, const char **reason);
 static int flow_name_valid(const char *name);
 static int flow_text_valid(const char *text, size_t most, int colon);
 static int flow_hostname_valid(const char *name);
@@ -105,10 +108,7 @@ inst_flow_start(
 	kl_field_set_limit(&app->hostname, FLOW_HOSTNAME_MAX);
 	app->password.secret = 1;
 	app->password_again.secret = 1;
-	app->pin.secret = 1;
-	app->pin_again.secret = 1;
-	kl_field_set_limit(&app->pin, FLOW_PIN_MAX);
-	kl_field_set_limit(&app->pin_again, FLOW_PIN_MAX);
+	flow_forget_pin(app);
 
 	/* The first screen, and the disks asked for. */
 	inst_show(app, INST_S1);
@@ -277,6 +277,14 @@ inst_next_refusal(
 		if (refused)
 			return reason;
 		return NULL;
+	case INST_S7B:
+		/* The keys end a typing of the PIN; Next stays faded, with no words. */
+		return "";
+	case INST_S7C:
+		refused = flow_password_refusal(app, &reason);
+		if (refused)
+			return reason;
+		return NULL;
 	case INST_S8:
 		if (app->whole == 1 && !app->erase_agreed)
 			return kl_tr("Agree that everything on the disk is erased.");
@@ -356,6 +364,10 @@ inst_next(
 		inst_show(app, INST_S7A);
 		break;
 	case INST_S7A:
+		flow_pin_start(app, INST_PIN_QUIET);
+		inst_show(app, INST_S7B);
+		break;
+	case INST_S7C:
 		inst_show(app, INST_S8);
 		break;
 	case INST_S8:
@@ -399,8 +411,21 @@ inst_back(
 	case INST_S7A:
 		inst_show(app, INST_S7);
 		break;
-	case INST_S8:
+	case INST_S7B:
+		/* From the second typing to the first; from the first to the user. */
+		if (app->pin_second) {
+			flow_pin_start(app, INST_PIN_QUIET);
+			app->dirty = 1;
+			break;
+		}
 		inst_show(app, INST_S7A);
+		break;
+	case INST_S7C:
+		flow_pin_start(app, INST_PIN_QUIET);
+		inst_show(app, INST_S7B);
+		break;
+	case INST_S8:
+		inst_show(app, INST_S7C);
 		break;
 	default:
 		break;
@@ -934,7 +959,6 @@ inst_user_refusal(
 	const struct inst_app *app,
 	const char **reason)
 {
-	int same;
 	int valid;
 
 	/* The login name. */
@@ -958,6 +982,63 @@ inst_user_refusal(
 		return 1;
 	}
 
+	/* The hostname. */
+	valid = flow_hostname_valid(app->hostname.text);
+	if (!valid) {
+		*reason = kl_tr("The computer's name takes small letters, digits and -, up to 63.");
+		return 1;
+	}
+
+	/* The answers may be installed. */
+	*reason = NULL;
+	return 0;
+}
+
+/*
+ * Takes a typing of the PIN on S7b.  The first must be four to six digits
+ * and is then typed again; the second must match it, and the password's page
+ * follows.  A typing that is refused starts again from the first.
+ */
+void
+inst_pin_submit(
+	struct inst_app *app)
+{
+	int valid;
+	int same;
+
+	/* The first typing: its shape, then the second one asked for. */
+	app->dirty = 1;
+	if (!app->pin_second) {
+		valid = passkey_is_pin(app->pin.text);
+		if (!valid) {
+			flow_pin_start(app, INST_PIN_SHAPE);
+			return;
+		}
+		app->pin_second = 1;
+		app->pin_note = INST_PIN_AGAIN;
+		app->pin_focus = 1;
+		return;
+	}
+
+	/* The second typing: the same digits, or both are chosen again. */
+	same = strcmp(app->pin.text, app->pin_again.text);
+	if (same != 0) {
+		flow_pin_start(app, INST_PIN_DIFFER);
+		return;
+	}
+	app->pin_note = INST_PIN_QUIET;
+	inst_show(app, INST_S7C);
+}
+
+/* Reports whether the password typed twice on S7c is refused (1, with the reason) or may be installed (0). */
+static int
+flow_password_refusal(
+	const struct inst_app *app,
+	const char **reason)
+{
+	int same;
+	int valid;
+
 	/* The user's password, set and typed twice alike. */
 	valid = flow_text_valid(app->password.text, FLOW_PASSWORD_MAX, 1);
 	if (app->password.length == 0U || !valid) {
@@ -972,28 +1053,7 @@ inst_user_refusal(
 		return 1;
 	}
 
-	/* The PIN, four to six digits. */
-	valid = passkey_is_pin(app->pin.text);
-	if (!valid) {
-		*reason = kl_tr("The PIN is four to six digits.");
-		return 1;
-	}
-
-	/* The two entries of the PIN. */
-	same = strcmp(app->pin.text, app->pin_again.text);
-	if (same != 0) {
-		*reason = kl_tr("The two PINs differ.");
-		return 1;
-	}
-
-	/* The hostname. */
-	valid = flow_hostname_valid(app->hostname.text);
-	if (!valid) {
-		*reason = kl_tr("The computer's name takes small letters, digits and -, up to 63.");
-		return 1;
-	}
-
-	/* The answers may be installed. */
+	/* The password may be installed. */
 	*reason = NULL;
 	return 0;
 }
@@ -1982,14 +2042,41 @@ flow_forget_passwords(
 	/* Each field's text, wiped. */
 	memset(&app->password, 0, sizeof(app->password));
 	memset(&app->password_again, 0, sizeof(app->password_again));
-	memset(&app->pin, 0, sizeof(app->pin));
-	memset(&app->pin_again, 0, sizeof(app->pin_again));
 	app->password.secret = 1;
 	app->password_again.secret = 1;
+	flow_forget_pin(app);
+}
+
+/*
+ * Wipes the two typings of the PIN.  Their fields show dots and are plain,
+ * so that neither an input method nor the keyboard on the screen comes up.
+ */
+static void
+flow_forget_pin(
+	struct inst_app *app)
+{
+	/* Each field's text, wiped. */
+	memset(&app->pin, 0, sizeof(app->pin));
+	memset(&app->pin_again, 0, sizeof(app->pin_again));
 	app->pin.secret = 1;
 	app->pin_again.secret = 1;
+	app->pin.plain = 1;
+	app->pin_again.plain = 1;
 	kl_field_set_limit(&app->pin, FLOW_PIN_MAX);
 	kl_field_set_limit(&app->pin_again, FLOW_PIN_MAX);
+}
+
+/* Starts S7b from the first typing, both fields empty, saying what the note says. */
+static void
+flow_pin_start(
+	struct inst_app *app,
+	enum inst_pin_note note)
+{
+	/* The typings are forgotten, and the field is given the keyboard. */
+	flow_forget_pin(app);
+	app->pin_second = 0;
+	app->pin_note = note;
+	app->pin_focus = 1;
 }
 
 /* Reports whether a login name follows account-admin's rule (not root). */
