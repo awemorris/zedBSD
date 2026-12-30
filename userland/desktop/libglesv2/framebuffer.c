@@ -3983,8 +3983,6 @@ framebuffer_resolve_depth(
 	struct framebuffer_side *side,
 	VkImageAspectFlags aspects)
 {
-	/* Whether a device that cannot resolve has been reported (once a process). */
-	static int reported;
 	struct gles_depth_resolve *resolve;
 	struct framebuffer_resolver *resolver;
 	struct gles_garbage garbage;
@@ -4025,9 +4023,7 @@ framebuffer_resolve_depth(
 	if (resolve != NULL)
 		resolver = framebuffer_resolver(state, resolve, side->vk, side->aspects);
 	if (resolver == NULL) {
-		if (!reported)
-			gles_report("a blit that resolves a multisampled depth or stencil buffer the device does not sample", -1);
-		reported = 1;
+		gles_report("a blit that resolves a multisampled depth or stencil buffer the device does not sample", -1);
 		gles_error(context, GL_INVALID_OPERATION);
 		return -1;
 	}

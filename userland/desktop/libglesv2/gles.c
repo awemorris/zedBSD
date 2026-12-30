@@ -21,6 +21,7 @@
 
 #include "include/kern/os-name.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,9 +56,16 @@ static const char *const gles_extension_names[] = {
 /* The fixed-function layer, NULL without one (libGL sets it before its first context). */
 const struct gles_fixed_hooks *gles_fixed;
 
-/* The failures already reported (by the text naming them), so each is said once. */
+/*
+ * The failures already reported (by the text naming them), so each is said
+ * once; gles_reported_lock guards it, for the contexts of several threads
+ * report into it.
+ */
 static const char *gles_reported[16];
+static pthread_mutex_t gles_reported_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static int gles_report_first(const char *what);
+static void gles_timing_read(void);
 static void gles_frame_done(struct zegl_context *context, int finished);
 static void gles_frame_closing(struct zegl_context *context);
 static void gles_release(struct zegl_context *context);
@@ -257,29 +265,26 @@ gles_report(
 	const char *what,
 	int code)
 {
-	unsigned index;
+	int first;
 
 	/* Each kind once. */
-	for (index = 0U; index < sizeof(gles_reported) / sizeof(gles_reported[0]); index++) {
-		if (gles_reported[index] == what)
-			return;
-		if (gles_reported[index] == NULL)
-			break;
-	}
+	(void)pthread_mutex_lock(&gles_reported_lock);
 
-	/* Remembered while there is room. */
-	if (index < sizeof(gles_reported) / sizeof(gles_reported[0]))
-		gles_reported[index] = what;
+	first = gles_report_first(what);
+
+	(void)pthread_mutex_unlock(&gles_reported_lock);
 
 	/* The line. */
-	fprintf(stderr, "GLES: %s failed (%d)\n", what, code);
+	if (first)
+		fprintf(stderr, "GLES: %s failed (%d)\n", what, code);
 }
 
 /*
- * Whether the calls of a compute run are timed (ZEDBSD_GLES_COMPUTE_TRACE=2,
- * ws101-p016): -1 until the environment is read.
+ * Whether the calls of a compute run are timed (ZEDBSD_GLES_COMPUTE_TRACE=2),
+ * read once (gles_timing_once) and never changed after.
  */
-static int gles_timing = -1;
+static pthread_once_t gles_timing_once = PTHREAD_ONCE_INIT;
+static int gles_timing;
 
 /*
  * Starts timing a step: the time in microseconds when steps are timed,
@@ -288,20 +293,10 @@ static int gles_timing = -1;
 uint64_t
 gles_time_begin(void)
 {
-	const char *setting;
 	struct timespec now;
-	int level;
 
-	/* The environment, read once: level 2 or more times the steps. */
-	if (gles_timing < 0) {
-		setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
-		level = 0;
-		if (setting != NULL)
-			level = atoi(setting);
-		gles_timing = 0;
-		if (level >= 2)
-			gles_timing = 1;
-	}
+	/* The environment, read once. */
+	(void)pthread_once(&gles_timing_once, gles_timing_read);
 
 	/* Nothing timed. */
 	if (!gles_timing)
@@ -1863,22 +1858,30 @@ glFlush(void)
 }
 
 /*
- * Waits for the recorded commands: nothing becomes visible before
- * eglSwapBuffers or glReadPixels, which wait themselves.
+ * Submits the commands being recorded and waits for them and for the frames
+ * still running, so that another user of the images drawn into sees them.
  */
 GL_APICALL void GL_APIENTRY
 glFinish(void)
 {
 	struct zegl_context *context;
 	struct gles_state *state;
+	struct zegl_surface *surface;
 
 	/* Without a context or its state nothing was submitted. */
 	context = zegl_current_context();
 	if (context == NULL || context->gles.state == NULL)
 		return;
-
-	/* The frames a window presented may still run (ws068-p009): they are waited for. */
 	state = context->gles.state;
+
+	/* The frame being recorded is submitted and waited for, with the frames before it. */
+	surface = context->draw;
+	if (surface != NULL && surface->frame_open) {
+		(void)gles_frame_wait(context, state, state->frame);
+		return;
+	}
+
+	/* Nothing is recorded: the frames a window presented may still run. */
 	(void)gles_frame_retire(context, state);
 }
 
@@ -3676,4 +3679,43 @@ gles_floats(
 		return 0U;
 	count = gles_fixed->get(context, pname, values);
 	return count;
+}
+
+/* Remembers a reported failure while there is room, with gles_reported_lock held; 0 when it was reported already. */
+static int
+gles_report_first(
+	const char *what)
+{
+	unsigned index;
+
+	/* The kind among the reported ones. */
+	for (index = 0U; index < sizeof(gles_reported) / sizeof(gles_reported[0]); index++) {
+		if (gles_reported[index] == what)
+			return 0;
+		if (gles_reported[index] == NULL)
+			break;
+	}
+
+	/* Remembered while there is room. */
+	if (index < sizeof(gles_reported) / sizeof(gles_reported[0]))
+		gles_reported[index] = what;
+
+	/* Succeeded: the first report of it. */
+	return 1;
+}
+
+/* Reads whether the steps of a compute run are timed from the environment (once): level 2 or more. */
+static void
+gles_timing_read(void)
+{
+	const char *setting;
+	int level;
+
+	/* The level asked for. */
+	setting = getenv("ZEDBSD_GLES_COMPUTE_TRACE");
+	level = 0;
+	if (setting != NULL)
+		level = atoi(setting);
+	if (level >= 2)
+		gles_timing = 1;
 }

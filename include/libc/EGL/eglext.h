@@ -1523,6 +1523,12 @@ EGLAPI struct wl_buffer *EGLAPIENTRY eglCreateWaylandBufferFromImageWL (EGLDispl
 #endif
 #endif /* EGL_WL_create_wayland_buffer_from_image */
 
+#ifndef EGL_ZEDBSD_display_key
+#define EGL_ZEDBSD_display_key 1
+/* A surfaceless display of its own for each key: its Vulkan instance and device are shared with no other key's. */
+#define EGL_DISPLAY_KEY_ZEDBSD		0x3FF1
+#endif /* EGL_ZEDBSD_display_key */
+
 #ifdef __cplusplus
 }
 #endif

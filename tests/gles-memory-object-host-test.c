@@ -11,17 +11,25 @@
  * runs on the host's Vulkan (lavapipe) and prints one line a case.
  */
 
+#define EGL_EGLEXT_PROTOTYPES	1
+#define GL_GLEXT_PROTOTYPES	1
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* The side of the framebuffer object the triangle is drawn into. */
 #define SIDE	16
+
+/* The threads that draw at once, and how often each draws and reads back. */
+#define THREADS	8
+#define ROUNDS	200
 
 /*
  * One surfaceless display with its 1x1 pbuffer and context, current on
@@ -43,6 +51,16 @@ struct scene {
 	GLint position;
 	GLuint texture;
 	GLuint framebuffer;
+};
+
+/*
+ * One thread of the threads' case: the key of its display, the number of its
+ * draws that read back right.
+ */
+struct worker {
+	pthread_t thread;
+	EGLAttrib key;
+	int good;
 };
 
 /* The vertex shader: the position as it is. */
@@ -67,6 +85,11 @@ static int scene_open(struct scene *scene);
 static void scene_close(struct scene *scene);
 static int scene_draws(struct scene *scene, const float colour[4]);
 static void test_triangle(EGLint version);
+static EGLDisplay display_of_key(EGLAttrib key);
+static void test_keys(void);
+static void test_threads(void);
+static void *worker_run(void *argument);
+static void test_finish(void);
 
 /*
  * Runs every case and reports whether all passed.
@@ -77,6 +100,15 @@ main(void)
 	/* A triangle drawn and read back by an ES 2 and an ES 3 context. */
 	test_triangle(2);
 	test_triangle(3);
+
+	/* Keys give displays of their own, and unknown attributes none. */
+	test_keys();
+
+	/* Threads of different keys draw at once. */
+	test_threads();
+
+	/* glFinish submits what is recorded. */
+	test_finish();
 
 	/* A case that failed fails the run. */
 	if (failures != 0)
@@ -153,7 +185,7 @@ session_open(
 	return 0;
 }
 
-/* Releases a session's context and surface (the display lives for the process). */
+/* Releases a session's context and surface and its display's device (the display lives for the process). */
 static void
 session_close(
 	struct session *session)
@@ -164,6 +196,9 @@ session_close(
 		(void)eglDestroyContext(session->display, session->context);
 	if (session->surface != EGL_NO_SURFACE)
 		(void)eglDestroySurface(session->display, session->surface);
+
+	/* The device goes, so the validation layer sees what was left of it. */
+	(void)eglTerminate(session->display);
 }
 
 /* Compiles one shader of the scene.  Returns the shader, or 0. */
@@ -322,4 +357,188 @@ test_triangle(
 	scene_close(&scene);
 	session_close(&session);
 	check(label, drawn);
+}
+
+/* Returns the surfaceless display of a key. */
+static EGLDisplay
+display_of_key(
+	EGLAttrib key)
+{
+	EGLAttrib attributes[3];
+	EGLDisplay display;
+
+	/* The key as the one attribute. */
+	attributes[0] = EGL_DISPLAY_KEY_ZEDBSD;
+	attributes[1] = key;
+	attributes[2] = EGL_NONE;
+	display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, attributes);
+
+	/* Succeeded: the display, or EGL_NO_DISPLAY. */
+	return display;
+}
+
+/* Keys 1, 2 and 1 give two displays and the first again; key 0 is the one without attributes. */
+static void
+test_keys(void)
+{
+	static const EGLAttrib unknown[] = { EGL_WIDTH, 1, EGL_NONE };
+	static const EGLint unknown_ext[] = { EGL_WIDTH, 1, EGL_NONE };
+	const char *extensions;
+	EGLDisplay first;
+	EGLDisplay second;
+	EGLDisplay again;
+	EGLDisplay none;
+	EGLDisplay zero;
+	EGLDisplay refused;
+	EGLint error;
+	int listed;
+
+	/* The client extension. */
+	extensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+	listed = 0;
+	if (extensions != NULL && strstr(extensions, "EGL_ZEDBSD_display_key") != NULL)
+		listed = 1;
+	check("keys: the client extension is listed", listed);
+
+	/* One display a key. */
+	first = display_of_key(1);
+	second = display_of_key(2);
+	again = display_of_key(1);
+	check("keys: 1 and 2 are different displays", first != EGL_NO_DISPLAY && second != EGL_NO_DISPLAY && first != second);
+	check("keys: 1 twice is the same display", first == again);
+
+	/* Key 0 is the display without attributes. */
+	none = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+	zero = display_of_key(0);
+	check("keys: 0 is the display without a key", none != EGL_NO_DISPLAY && none == zero && none != first);
+
+	/* An unknown attribute is refused, in both spellings. */
+	refused = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, unknown);
+	error = eglGetError();
+	check("keys: an unknown attribute is EGL_BAD_ATTRIBUTE", refused == EGL_NO_DISPLAY && error == EGL_BAD_ATTRIBUTE);
+	refused = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, unknown_ext);
+	error = eglGetError();
+	check("keys: an unknown attribute of the EXT spelling is EGL_BAD_ATTRIBUTE",
+	      refused == EGL_NO_DISPLAY && error == EGL_BAD_ATTRIBUTE);
+}
+
+/* Eight threads with displays of their own draw and read back at once; every pixel has the thread's colour. */
+static void
+test_threads(void)
+{
+	struct worker workers[THREADS];
+	unsigned index;
+	int started;
+	int good;
+
+	/* The threads. */
+	started = 0;
+	for (index = 0U; index < THREADS; index++) {
+		memset(&workers[index], 0, sizeof(workers[index]));
+		workers[index].key = (EGLAttrib)(index + 10U);
+		if (pthread_create(&workers[index].thread, NULL, worker_run, &workers[index]) != 0)
+			break;
+		started++;
+	}
+
+	/* All of them done, and every draw right. */
+	good = 1;
+	for (index = 0U; index < (unsigned)started; index++) {
+		(void)pthread_join(workers[index].thread, NULL);
+		if (workers[index].good != ROUNDS)
+			good = 0;
+	}
+	check("threads: 8 displays draw 200 times at once", started == THREADS && good);
+}
+
+/* One thread of the threads' case: its own display, context and scene, drawn and read ROUNDS times. */
+static void *
+worker_run(
+	void *argument)
+{
+	struct worker *worker;
+	struct session session;
+	struct scene scene;
+	EGLAttrib attributes[3];
+	float colour[4];
+	int status;
+	int round;
+	int drawn;
+
+	/* The session of the thread's key. */
+	worker = argument;
+	attributes[0] = EGL_DISPLAY_KEY_ZEDBSD;
+	attributes[1] = worker->key;
+	attributes[2] = EGL_NONE;
+	status = session_open(&session, attributes, 2);
+	if (status != 0)
+		return NULL;
+	status = scene_open(&scene);
+	if (status != 0) {
+		session_close(&session);
+		return NULL;
+	}
+
+	/* A colour that says which thread and which round drew it. */
+	for (round = 0; round < ROUNDS; round++) {
+		colour[0] = (float)(worker->key % 16) / 15.0f;
+		colour[1] = (float)(round % 16) / 15.0f;
+		colour[2] = 1.0f - colour[0];
+		colour[3] = 1.0f;
+		drawn = scene_draws(&scene, colour);
+		if (drawn)
+			worker->good++;
+	}
+
+	/* Succeeded: the count is the answer. */
+	scene_close(&scene);
+	session_close(&session);
+	return NULL;
+}
+
+/* A fence made before a draw is signalled after glFinish: the recorded commands were submitted and done. */
+static void
+test_finish(void)
+{
+	static const float red[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+	struct session session;
+	struct scene scene;
+	GLsync fence;
+	GLint before;
+	GLint after;
+	GLsizei length;
+	int status;
+
+	/* An ES 3 session. */
+	status = session_open(&session, NULL, 3);
+	if (status != 0) {
+		check("finish: a session", 0);
+		return;
+	}
+	status = scene_open(&scene);
+	if (status != 0) {
+		session_close(&session);
+		check("finish: a session", 0);
+		return;
+	}
+
+	/* A frame with commands recorded and not submitted. */
+	glBindFramebuffer(GL_FRAMEBUFFER, scene.framebuffer);
+	glViewport(0, 0, SIDE, SIDE);
+	glClearColor(red[0], red[1], red[2], red[3]);
+	glClear(GL_COLOR_BUFFER_BIT);
+	fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	before = 0;
+	glGetSynciv(fence, GL_SYNC_STATUS, 1, &length, &before);
+
+	/* glFinish submits them and waits. */
+	glFinish();
+	after = 0;
+	glGetSynciv(fence, GL_SYNC_STATUS, 1, &length, &after);
+	check("finish: the recorded commands are submitted and done", before == GL_UNSIGNALED && after == GL_SIGNALED);
+
+	/* The scene is released. */
+	glDeleteSync(fence);
+	scene_close(&scene);
+	session_close(&session);
 }

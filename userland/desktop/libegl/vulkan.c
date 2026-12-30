@@ -33,6 +33,7 @@
 
 #include "include/kern/os-name.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,11 +53,17 @@ static EGLint vulkan_submit(struct zegl_surface *surface, int present);
 static void vulkan_slot_use(struct zegl_surface *surface, unsigned slot);
 static uint32_t vulkan_memory_type(struct zegl_display *display, uint32_t bits, VkMemoryPropertyFlags flags);
 static VkResult vulkan_report(const char *what, VkResult result);
+static int vulkan_report_first(const char *what);
 static int vulkan_volume_and_array(VkPhysicalDevice physical);
 static int vulkan_es31(VkPhysicalDevice physical, const VkQueueFamilyProperties *family, const VkPhysicalDeviceFeatures *features, int volume_and_array);
 
-/* The Vulkan calls whose failure was reported (each once). */
+/*
+ * The Vulkan calls whose failure was reported (each once), for the life of
+ * the process; vulkan_reported_lock guards it, for the displays of several
+ * threads report into it.
+ */
 static const char *vulkan_reported[16];
+static pthread_mutex_t vulkan_reported_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * Makes a display's Vulkan instance and device.  Returns EGL_SUCCESS, or
@@ -1631,23 +1638,45 @@ vulkan_report(
 	const char *what,
 	VkResult result)
 {
-	unsigned index;
+	int first;
 
 	/* Success says nothing. */
 	if (result == VK_SUCCESS)
 		return result;
 
 	/* Each call once. */
+	(void)pthread_mutex_lock(&vulkan_reported_lock);
+
+	first = vulkan_report_first(what);
+
+	(void)pthread_mutex_unlock(&vulkan_reported_lock);
+
+	if (first)
+		fprintf(stderr, "EGL: %s failed (%d)\n", what, (int)result);
+
+	/* Succeeded: the call's own result, for the caller to act on. */
+	return result;
+}
+
+/* Remembers a reported call while there is room, with vulkan_reported_lock held; 0 when it was reported already. */
+static int
+vulkan_report_first(
+	const char *what)
+{
+	unsigned index;
+
+	/* The call among the reported ones. */
 	for (index = 0U; index < sizeof(vulkan_reported) / sizeof(vulkan_reported[0]); index++) {
 		if (vulkan_reported[index] == what)
-			return result;
+			return 0;
 		if (vulkan_reported[index] == NULL)
 			break;
 	}
 
-	/* Remembered while there is room, and written. */
+	/* Remembered while there is room. */
 	if (index < sizeof(vulkan_reported) / sizeof(vulkan_reported[0]))
 		vulkan_reported[index] = what;
-	fprintf(stderr, "EGL: %s failed (%d)\n", what, (int)result);
-	return result;
+
+	/* Succeeded: the first report of it. */
+	return 1;
 }

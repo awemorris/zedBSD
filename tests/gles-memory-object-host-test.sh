@@ -39,9 +39,18 @@ if [ -f /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json ]; th
 else
 	echo "$name: no validation layer on this host"
 fi
+# A sanitizer cannot run a library the Vulkan loader of Linux's build opens with RTLD_DEEPBIND.
+if [ -n "$sanitize" ]; then
+	KEILAND_VULKAN_NO_DEEPBIND=1
+	export KEILAND_VULKAN_NO_DEEPBIND
+fi
 status=0
-timeout 600 "$out/test" > "$out/test.log" 2>&1 || status=1
+timeout 900 "$out/test" > "$out/test.log" 2>&1 || status=1
 cat "$out/test.log"
+if grep -qE 'ERROR: AddressSanitizer|WARNING: ThreadSanitizer|runtime error:' "$out/test.log"; then
+	echo "$name: a sanitizer reported a problem"
+	status=1
+fi
 if grep -qE 'Validation (Error|Warning)|VUID-|UNASSIGNED-' "$out/test.log"; then
 	echo "$name: the validation layer reported a problem"
 	status=1

@@ -88,6 +88,9 @@ struct zegl_display {
 	int platform;
 	void *native;
 
+	/* The key of a surfaceless display (EGL_DISPLAY_KEY_ZEDBSD), 0 for the one without a key and for the others. */
+	EGLAttrib key;
+
 	/* Nonzero between eglInitialize and eglTerminate. */
 	int initialized;
 
