@@ -685,6 +685,11 @@ struct dom_element {
 	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
 	 */
 	uint32_t image_ungoverned;
+	/*
+	 * A form's number once the parser gave it a control that is not its descendant, and that number in the control (0:
+	 * none).  The form is looked for in the control's tree by it, so that neither keeps the other alive.
+	 */
+	uint32_t parser_form;
 	/* An <img> with loading=lazy that came into view once (or was told to load): it no longer waits for it. */
 	int image_lazy_released;
 	/* The document generation just after the element was last made to choose its picture again by a change around it (a picture's source or its own going in), so that one change does it once. */
@@ -1088,6 +1093,8 @@ struct dom_document {
 	 */
 	uint32_t shape_generation;
 	uint32_t listed_generation;
+	/* The last number the parser gave a form of the document (0: it gave none). */
+	uint32_t parser_forms;
 	/*
 	 * While keep_removed is set (dom_keep_removed), the subtrees taken out of the document's trees that a layout
 	 * made before may hold (taken out of the document, or out of a subtree kept), oldest first: the document keeps
@@ -1683,6 +1690,10 @@ int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, co
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+/* Makes a form the owner of a control the parser put elsewhere (form.c). */
+void dom_form_parser_owns(struct dom_element *form, struct dom_element *control);
+/* Ends what the parser said of the controls under root whose form is not under it too. */
+void dom_form_parser_leaves(struct dom_node *root);
 struct dom_element *dom_form_reported_owner(const struct dom_element *element);
 struct dom_element *dom_label_control(const struct dom_element *label);
 int dom_form_labelable(const struct dom_element *element);
