@@ -37,11 +37,10 @@
 #include <string.h>
 #include <time.h>
 
-/* The window's size at 100 % and its title. */
+/* The window's size at 100 %. */
 #define WINDOW_WIDTH		360U
 #define WINDOW_WIDTH_SCIENTIFIC	720U
 #define WINDOW_HEIGHT		540U
-#define WINDOW_TITLE		"Calculator"
 
 /* The wait between moving frames, and until a finger's press is a long one. */
 #define WINDOW_MOVING_MS	10
@@ -247,7 +246,7 @@ calc_window_open(
 	/* The window, drawn at the compositor's scale and paced by it. */
 	memset(&options, 0, sizeof(options));
 	options.application = "calculator";
-	options.title = WINDOW_TITLE;
+	options.title = kl_tr("Calculator");
 	options.width = WINDOW_WIDTH;
 	if (w->scientific != 0)
 		options.width = WINDOW_WIDTH_SCIENTIFIC;
@@ -556,9 +555,10 @@ calc_window_mark(
 	if (words == 0)
 		return;
 
-	/* The point and the group mark of the language, and its menus. */
+	/* The point and the group mark of the language, its title and its menus. */
 	language = kl_tr_language();
 	w->view.locale = calc_locale_of(language);
+	kl_window_set_title(w->window, kl_tr("Calculator"));
 	error = calc_menu_send(w->window);
 	if (error != 0)
 		fprintf(stderr, "calculator: the menu could not be made: %s\n", strerror(error));

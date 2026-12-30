@@ -1,0 +1,73 @@
+# The calculator domain's texts in fr (mk/tools/tr.py update).
+# userland/desktop/locale/calculator.keys:3
+msg	File	Fichier
+# userland/desktop/locale/calculator.keys:4
+msg	Quit Calculator	Quitter Calculatrice
+# userland/desktop/locale/calculator.keys:5
+msg	Edit	Modifier
+# userland/desktop/locale/calculator.keys:6
+msg	Undo	Annuler
+# userland/desktop/locale/calculator.keys:7
+msg	Redo	Rétablir
+# userland/desktop/locale/calculator.keys:8
+msg	Copy	Copier
+# userland/desktop/locale/calculator.keys:9
+msg	Copy Expression	Copier le calcul
+# userland/desktop/locale/calculator.keys:10
+msg	Paste	Coller
+# userland/desktop/locale/calculator.keys:11, userland/desktop/calculator/history-view.c:212, userland/desktop/calculator/history-view.c:353
+msg	Clear	Effacer
+# userland/desktop/locale/calculator.keys:12
+msg	View	Présentation
+# userland/desktop/locale/calculator.keys:13, userland/desktop/calculator/menu.c:244
+msg	Basic	Standard
+# userland/desktop/locale/calculator.keys:14, userland/desktop/calculator/menu.c:250
+msg	Scientific	Scientifique
+# userland/desktop/locale/calculator.keys:15
+msg	Degrees	Degrés
+# userland/desktop/locale/calculator.keys:16
+msg	Radians	Radians
+# userland/desktop/locale/calculator.keys:17, userland/desktop/calculator/history-view.c:333, userland/desktop/calculator/menu.c:255
+msg	History	Historique
+# userland/desktop/locale/calculator.keys:18
+msg	Show History	Afficher l’historique
+# userland/desktop/locale/calculator.keys:19
+msg	Clear History...	Effacer l’historique...
+# userland/desktop/locale/calculator.keys:20
+msg	Keep History When Closed	Conserver l’historique à la fermeture
+# userland/desktop/locale/calculator.keys:21
+msg	Insert	Insérer
+# userland/desktop/locale/calculator.keys:22
+msg	Delete	Supprimer
+# userland/desktop/locale/calculator.keys:24
+msg	Today	Aujourd'hui
+# userland/desktop/locale/calculator.keys:25
+msg	Yesterday	Hier
+# userland/desktop/locale/calculator.keys:26
+msg	Earlier	Plus tôt
+# userland/desktop/locale/calculator.keys:28
+msg	Cannot divide by zero	Division par zéro impossible
+# userland/desktop/locale/calculator.keys:29
+msg	Not a real number	Pas un nombre réel
+# userland/desktop/locale/calculator.keys:30
+msg	Too large	Trop grand
+# userland/desktop/locale/calculator.keys:31
+msg	Unfinished	Incomplet
+# userland/desktop/locale/calculator.keys:32
+msg	Not defined	Non défini
+# userland/desktop/locale/calculator.keys:34
+msg	Nothing to paste	Rien à coller
+# userland/desktop/locale/calculator.keys:35
+msg	Not a calculation	Ce n’est pas un calcul
+# userland/desktop/locale/calculator.keys:36
+msg	The history could not be saved	Impossible d’enregistrer l’historique
+# userland/desktop/calculator/history-view.c:213
+msg	Cancel	Annuler
+# userland/desktop/calculator/history-view.c:214
+msg	Clear the history?	Effacer l’historique ?
+# userland/desktop/calculator/history-view.c:215
+msg	Every calculation in it is removed.	Tous les calculs qu’il contient seront supprimés.
+# userland/desktop/calculator/history-view.c:380
+msg	No calculations yet	Aucun calcul pour le moment
+# userland/desktop/calculator/window.c:249, userland/desktop/calculator/window.c:561
+msg	Calculator	Calculatrice

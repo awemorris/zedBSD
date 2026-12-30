@@ -22,6 +22,7 @@
 #include <keiland/keiland_appearance.h>
 #include <keiland/keiland_text.h>
 #include <keiland/keiland_theme.h>
+#include <keiland/keiland_tr.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,6 +99,8 @@ static void test_raised(void);
 static void test_marks(void);
 static int test_right_of(int index);
 static void test_languages(void);
+static void test_translations(void);
+static void test_words_inside(const char *words, const char *language);
 static void test_breaks(void);
 static void test_break_check(const char *what);
 static void test_caret_in_sight(void);
@@ -145,6 +148,7 @@ main(
 	test_raised();
 	test_marks();
 	test_languages();
+	test_translations();
 	test_breaks();
 	test_caret_in_sight();
 	test_press();
@@ -460,6 +464,81 @@ test_languages(void)
 		if (drawn != NULL)
 			test_expect(drawn->x >= display->x && drawn->x + drawn->width <= display->x + display->width - 16,
 			    "language inside");
+	}
+}
+
+/* In each language, why there is no answer and what the window says fit a narrow window. */
+static void
+test_translations(void)
+{
+	static const char *const languages[] = {"ja", "de", "es", "fr", "zh"};
+	static const struct {
+		const char *keys;
+		const char *words;
+		const char *name;
+	} failures[] = {
+		{"1/0=", "Cannot divide by zero", "divide"},
+		{"1+=", "Unfinished", "unfinished"}
+	};
+	static const char *const messages[] = {"Nothing to paste", "Not a calculation", "The history could not be saved"};
+	char name[128];
+	size_t language;
+	size_t i;
+	int error;
+
+	for (language = 0; language < sizeof(languages) / sizeof(languages[0]); language++) {
+		error = kl_tr_open_directory("userland/desktop/locale", "calculator", languages[language]);
+		test_expect(error == 0, "the catalog opens");
+		for (i = 0; i < sizeof(failures) / sizeof(failures[0]); i++) {
+			test_start(320, 480, 96U);
+			test_view.locale = calc_locale_of(languages[language]);
+			test_type(failures[i].keys);
+			test_settle();
+			test_words_inside(kl_tr(failures[i].words), languages[language]);
+			sprintf(name, "tr-%s-%s", languages[language], failures[i].name);
+			test_write(name);
+		}
+
+		for (i = 0; i < sizeof(messages) / sizeof(messages[0]); i++) {
+			test_start(320, 480, 96U);
+			test_view.locale = calc_locale_of(languages[language]);
+			test_type("12+3");
+			calc_view_message(&test_view, messages[i], test_now);
+			test_frame();
+			test_words_inside(kl_tr(messages[i]), languages[language]);
+			sprintf(name, "tr-%s-message-%u", languages[language], (unsigned)i);
+			test_write(name);
+		}
+	}
+
+	kl_tr_close();
+}
+
+/* The words are drawn, whole, inside the window. */
+static void
+test_words_inside(
+	const char *words,
+	const char *language)
+{
+	int found;
+	int order;
+	int i;
+
+	found = 0;
+	for (i = 0; i < test_drawn_count; i++) {
+		order = strcmp(test_drawn[i].text, words);
+		if (order != 0)
+			continue;
+		found = 1;
+		if (test_drawn[i].x < 0 || test_drawn[i].x + test_drawn[i].width > test_width) {
+			printf("%s: \"%s\" from %d, %d wide\n", language, words, test_drawn[i].x, test_drawn[i].width);
+			test_expect(0, "words inside the window");
+		}
+	}
+
+	if (found == 0) {
+		printf("%s: \"%s\" not drawn\n", language, words);
+		test_expect(0, "words drawn");
 	}
 }
 

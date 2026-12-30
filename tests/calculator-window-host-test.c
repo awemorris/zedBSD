@@ -238,6 +238,13 @@ kl_ui_window_input(struct kl_ui *ui, const struct kl_window_event *event)
 	return 0;
 }
 
+void
+kl_window_set_title(struct kl_window *window, const char *title)
+{
+	(void)window;
+	(void)title;
+}
+
 int
 kl_window_set_controls(struct kl_window *window, const struct kl_control_entry *entries, size_t count)
 {
