@@ -794,7 +794,7 @@ ph_input(
 
 		/* The right button on a message opens its menu. */
 		if (event->code == KL_BUTTON_RIGHT && event->pressed)
-			ph_context_menu(phone, event->x, event->y);
+			ph_context_menu(phone, ph_units(phone->scale, event->x), ph_units(phone->scale, event->y));
 		break;
 	case KL_WINDOW_AXIS:
 	case KL_WINDOW_AXIS_STOP:
@@ -1083,6 +1083,12 @@ ph_draw(
 		taken = kl_ui_take(phone->ui, &event);
 		if (!taken)
 			break;
+
+		/* A finger's long press on a message opens its menu, as the right button does. */
+		if (event.kind == KL_EVENT_LONG_PRESS) {
+			ph_context_menu(phone, event.x, event.y);
+			continue;
+		}
 
 		/* A key is the pane divider's when focused, otherwise the view's. */
 		if (event.kind == KL_EVENT_KEY) {
@@ -1798,7 +1804,7 @@ ph_open_link(
 	ph_log("BROWSER error=%d", error);
 }
 
-/* Opens the context menu of the message under a right press (a place in pixels). */
+/* Opens the context menu of the message under a right press or a finger's long press (a place in the view's units). */
 static void
 ph_context_menu(
 	struct ph_window *phone,
@@ -1813,9 +1819,13 @@ ph_context_menu(
 	int error;
 
 	/* Only a message has a menu. */
-	found = ph_view_context(&phone->view, ph_units(phone->scale, x), ph_units(phone->scale, y));
+	found = ph_view_context(&phone->view, x, y);
 	if (!found)
 		return;
+
+	/* The place in the window's pixels, as the menu wants it. */
+	x = x * (double)phone->scale / (double)KL_SCALE_BASE;
+	y = y * (double)phone->scale / (double)KL_SCALE_BASE;
 
 	/* Copy Link only on a link. */
 	count = 1U;

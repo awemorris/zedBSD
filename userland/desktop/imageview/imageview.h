@@ -9,8 +9,8 @@
  * Image Viewer: the parts that know neither Wayland nor Vulkan.
  *
  * An image (image.c) is decoded once into premultiplied 0xAARRGGBB words
- * on the CPU (transparent parts laid over a checkerboard, so that every
- * texel is opaque), with levels of halves for showing it small, and the
+ * on the CPU (transparent parts are laid over a checkerboard only as it is
+ * shown, so that every texel is opaque), with levels of halves for showing it small, and the
  * composed frames of an animated GIF.  The presenter (present.c) keeps the
  * levels in textures and draws the image as one quad where the view
  * (view.c) places it: its scale, where it is scrolled to and its quarter
@@ -402,6 +402,7 @@ struct iv_place {
 /* The images (image.c). */
 int iv_image_load(struct iv_image *image, const char *path, int max_dimension);
 void iv_image_free(struct iv_image *image);
+uint32_t iv_image_shown(uint32_t pixel, int x, int y);
 int iv_image_orientation(const unsigned char *data, size_t size);
 int iv_image_is_name(const char *name);
 

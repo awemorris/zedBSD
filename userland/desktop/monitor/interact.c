@@ -52,6 +52,9 @@
 #define CARD_WIDTH		0.72f
 #define CARD_HEIGHT		0.64f
 
+/* The share of a small window, across and down, a card takes. */
+#define CARD_COMPACT		0.92f
+
 /* A swipe: this fast (px/s) or this far (px), and at least twice as much sideways as up or down. */
 #define SWIPE_SPEED		400.0f
 #define SWIPE_DISTANCE		120.0f
@@ -280,9 +283,9 @@ sm_plate_name(
 }
 
 /*
- * Gives the card's box at a stage of its coming out (eased, 0 to 1): from its
- * plate's place to the middle of the window, 72% of its width and 64% of its
- * height.  No card gives an empty box.
+ * Gives the card's box at a stage of its coming out (eased, 0 to 1): from
+ * its plate's place to the middle of the window, 72% of its width and 64%
+ * of its height, most of a small window.  No card gives an empty box.
  */
 void
 sm_card_box(
@@ -301,6 +304,10 @@ sm_card_box(
 	/* The card's place when it is out. */
 	target.width = app->layout.width * CARD_WIDTH;
 	target.height = app->layout.height * CARD_HEIGHT;
+	if (app->layout.compact) {
+		target.width = app->layout.width * CARD_COMPACT;
+		target.height = app->layout.height * CARD_COMPACT;
+	}
 	target.x = (app->layout.width - target.width) * 0.5f;
 	target.y = (app->layout.height - target.height) * 0.5f;
 
@@ -960,6 +967,7 @@ key_tab(
 	struct sm_app *app,
 	int backwards)
 {
+	const struct sm_box *box;
 	unsigned count;
 	unsigned index;
 
@@ -970,16 +978,19 @@ key_tab(
 			break;
 	}
 
-	/* The next, from none the first; or the one before, from none the last. */
-	if (!backwards) {
-		index++;
-		if (index >= count)
-			index = 0;
-	} else {
-		if (index == 0U || index >= count)
-			index = count;
-		index--;
-	}
+	/* The next, from none the first; or the one before, from none the last; past the plates a small window does not show. */
+	do {
+		if (!backwards) {
+			index++;
+			if (index >= count)
+				index = 0;
+		} else {
+			if (index == 0U || index >= count)
+				index = count;
+			index--;
+		}
+		box = &app->layout.plates[keyboard_order[index]];
+	} while (box->width <= 0.0f);
 
 	/* The plate drawn with the keyboard's edge; the tests read the line. */
 	app->focus.keyboard = (int)keyboard_order[index];
