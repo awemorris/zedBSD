@@ -450,8 +450,10 @@ user ID with the account it asked about. The reasons are fixed words:
 `bad-request`, `busy` and `internal`; for a key also `bad-key-pin`,
 `key-locked`, `key-replug`, `no-pin`, `pin-required`, `pin-policy`, `pin-set`
 and `not-allowed`, and for `key-owner` `none` and `many-owners`. `pin-off` is
-sessiond's own answer while it has turned the PIN off. The exit status is 0
-for `ok`, 1 for `fail` and 2 for an internal error. sessiond tells a passkey
+passkey's answer while the account's PIN is off after wrong PINs in a row
+([Failure counts and delays](#failure-counts-and-delays)); sessiond gives it
+too, without starting passkey, while its own count has turned the PIN off. The
+exit status is 0 for `ok`, 1 for `fail` and 2 for an internal error. sessiond tells a passkey
 that ends without an answer as `internal` (it logs how it ended), and refuses
 at once with `internal`, without counting an attempt, when `/usr/sbin/passkey`
 is not there; `timeout` is only an attempt sessiond stopped. Every image with
@@ -489,6 +491,19 @@ or remove its PIN or a key. Because the wrong PINs are kept in their file, a
 restart, which anyone at the login screen can cause, gives no new PIN
 attempts. A security key counts its own wrong PINs and locks
 itself after eight.
+
+passkey counts the wrong PINs too, so that the limit of five holds for every
+root program that sends it a PIN, not only sessiond. Its count is one file for
+each account, `/var/db/passkey/UID` (root's alone, mode 0600 in a directory of
+mode 0700), a digit and a line end. passkey counts a try and flushes it to the
+disk before it looks at the PIN, and holds the file's lock until the check is
+done: a try cut short counts as wrong, and tries made at once get no more than
+five between them. At five every PIN is answered `pin-off`, the hash not being
+computed. passkey's count starts again after a right PIN, an `auth` with the
+password or a security key, `auth-fido2`, `enroll-pin`, `remove-pin`,
+`enroll-fido2` or `remove-fido2`. A count that cannot be read, written or made
+sense of also answers `pin-off`; the password and the keys still sign in, and
+they repair a damaged file. sessiond keeps its own count beside passkey's.
 
 ### /etc/passkey
 
