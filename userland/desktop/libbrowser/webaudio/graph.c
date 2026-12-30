@@ -411,6 +411,33 @@ webaudio_graph_has_ended(
 }
 
 /*
+ * Tells whether any node of a graph runs.
+ */
+int
+webaudio_graph_active(
+	struct webaudio_graph *graph)
+{
+	struct webaudio_node *node;
+	int active;
+
+	/* Looks for a running node, with the graph held still. */
+	wb_mutex_lock(&graph->lock);
+
+	active = 0;
+	for (node = graph->first; node != NULL; node = node->next) {
+		if (node->running) {
+			active = 1;
+			break;
+		}
+	}
+
+	wb_mutex_unlock(&graph->lock);
+
+	/* Reports whether something sounds. */
+	return active;
+}
+
+/*
  * Makes a node of a kind, held by the caller until webaudio_node_release.
  */
 int

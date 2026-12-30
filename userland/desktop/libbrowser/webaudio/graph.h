@@ -68,6 +68,9 @@ uint32_t webaudio_graph_count(struct webaudio_graph *graph);
 /* Whether a source ended that webaudio_graph_ended would give. */
 int webaudio_graph_has_ended(struct webaudio_graph *graph);
 
+/* Whether any node runs: a source that was started and has not ended, or a node that still sounds on. */
+int webaudio_graph_active(struct webaudio_graph *graph);
+
 /* Makes a node, held by the caller until webaudio_node_release. */
 int webaudio_node_create(struct webaudio_graph *graph, const struct webaudio_kind *kind, struct webaudio_node **node);
 void webaudio_node_release(struct webaudio_node *node);

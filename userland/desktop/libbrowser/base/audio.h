@@ -170,6 +170,13 @@ void wb_audio_source_close(struct wb_audio_source *source);
 size_t wb_audio_source_write(struct wb_audio_source *source, const int16_t *frames, size_t count);
 
 /*
+ * Reports how many of the frames written to a source the mixer has not
+ * taken yet (the source's hold puts the taken and unheard ones back).
+ * Called by the source's writer.
+ */
+size_t wb_audio_source_waiting(struct wb_audio_source *source);
+
+/*
  * Reports how many of the frames written to a source since it was opened
  * or last flushed have been heard.  The value never goes back but to 0 at
  * a flush, never passes what was written, and stands still while the
