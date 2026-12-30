@@ -1,0 +1,48 @@
+# Terminal's texts in zh (domain terminal).
+# The menus (menu.c's table).
+msg	Shell	Shell
+msg	New Window	新建窗口
+msg	New Tab	新建标签页
+msg	Open SFTP	打开 SFTP
+msg	Open File in vi...	在 vi 中打开文件...
+msg	Settings...	设置...
+msg	Close Tab	关闭标签页
+msg	Close Window	关闭窗口
+msg	Edit	编辑
+msg	Copy	复制
+msg	Paste	粘贴
+msg	Select All	全选
+msg	Find...	查找...
+msg	Find Next	查找下一个
+msg	Find Previous	查找上一个
+msg	View	视图
+msg	Zoom In	放大
+msg	Zoom Out	缩小
+msg	Normal Size	实际大小
+msg	Text Size	文字大小
+msg	Small	小
+msg	Medium	中
+msg	Large	大
+msg	Huge	特大
+msg	Theme	主题
+msg	Dark	深色
+msg	Light	浅色
+msg	High Contrast	高对比度
+msg	Full Screen	全屏
+msg	Treat Ambiguous-Width Characters as Wide	将宽度不明确的字符显示为全角
+msg	Hide keyboard for X11 tabs	X11 标签页中隐藏键盘
+msg	Session	会话
+msg	Send Interrupt	发送中断
+msg	Send End of File	发送文件结束符
+msg	Disable Input Method	停用输入法
+msg	Forget Remembered Passphrases	忘记已记住的密码短语
+msg	Clear Screen	清屏
+msg	Reset Terminal	重置终端
+msg	Help	帮助
+msg	About Terminal	关于终端
+# The window's title (main.c gives it, window.c and run.c translate it).
+msg	Terminal	终端
+# The bars over the grid's last row (render-build.c); %s is what was typed.
+msg	Find: %s	查找：%s
+msg	   not found	   未找到
+msg	A program is still running. Enter: close anyway   Esc: cancel	仍有程序在运行。Enter：仍要关闭   Esc：取消

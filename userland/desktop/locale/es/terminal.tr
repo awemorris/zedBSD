@@ -1,0 +1,48 @@
+# Terminal's texts in es (domain terminal).
+# The menus (menu.c's table).
+msg	Shell	Shell
+msg	New Window	Ventana nueva
+msg	New Tab	Pestaña nueva
+msg	Open SFTP	Abrir SFTP
+msg	Open File in vi...	Abrir archivo en vi...
+msg	Settings...	Ajustes...
+msg	Close Tab	Cerrar pestaña
+msg	Close Window	Cerrar ventana
+msg	Edit	Editar
+msg	Copy	Copiar
+msg	Paste	Pegar
+msg	Select All	Seleccionar todo
+msg	Find...	Buscar...
+msg	Find Next	Buscar siguiente
+msg	Find Previous	Buscar anterior
+msg	View	Ver
+msg	Zoom In	Acercar
+msg	Zoom Out	Alejar
+msg	Normal Size	Tamaño normal
+msg	Text Size	Tamaño del texto
+msg	Small	Pequeña
+msg	Medium	Media
+msg	Large	Grande
+msg	Huge	Enorme
+msg	Theme	Tema
+msg	Dark	Oscuro
+msg	Light	Claro
+msg	High Contrast	Alto contraste
+msg	Full Screen	Pantalla completa
+msg	Treat Ambiguous-Width Characters as Wide	Mostrar anchos los caracteres de ancho ambiguo
+msg	Hide keyboard for X11 tabs	Ocultar el teclado en pestañas X11
+msg	Session	Sesión
+msg	Send Interrupt	Enviar interrupción
+msg	Send End of File	Enviar fin de archivo
+msg	Disable Input Method	Desactivar el método de entrada
+msg	Forget Remembered Passphrases	Olvidar las frases de contraseña guardadas
+msg	Clear Screen	Borrar pantalla
+msg	Reset Terminal	Restablecer el terminal
+msg	Help	Ayuda
+msg	About Terminal	Acerca de Terminal
+# The window's title (main.c gives it, window.c and run.c translate it).
+msg	Terminal	Terminal
+# The bars over the grid's last row (render-build.c); %s is what was typed.
+msg	Find: %s	Buscar: %s
+msg	   not found	   no encontrado
+msg	A program is still running. Enter: close anyway   Esc: cancel	Un programa sigue en ejecución. Intro: cerrar igualmente   Esc: cancelar
