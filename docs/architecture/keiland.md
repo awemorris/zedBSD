@@ -1713,7 +1713,10 @@ no script and no stream of events) and there are at most 16: they stand still,
 with their timers, their clocks and the messages sent to them, until the page
 is shown again, and they do not count among the 64. A page whose workers are
 busy, or more than that, is not put away: it unloads, its workers end with it
-and it is loaded again when gone back to.
+and it is loaded again when gone back to. The workers are put away before the
+page hears `pagehide`, so what its handlers send them waits for the page to be
+shown; a worker those handlers make is put away only if it is at rest by the
+time they return, and otherwise the page is not kept.
 
 A Content-Security-Policy governs a worker as Chromium's does. Its making is
 asked of the owner's `worker-src`, or else `child-src`, `script-src` and
