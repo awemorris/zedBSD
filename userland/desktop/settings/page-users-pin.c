@@ -8,7 +8,7 @@
 /*
  * The Security Keys page's Software Security Key (before it the Users page's
  * PIN card): the PIN of four to six digits that logs in and unlocks on this
- * machine's screen, a key with no device.  A new account has the PIN 0000.
+ * machine's screen, a key with no device.
  *
  * The card says whether a PIN is set, as the desktop tells it
  * (kl_system_account_enrolled: the session manager keeps the PIN, in
