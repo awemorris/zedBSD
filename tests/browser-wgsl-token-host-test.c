@@ -717,7 +717,8 @@ check_templates(void)
 	check_kinds("row 14: a>>=b", "a>>=b", "ID >>= ID");
 	check_kinds("row 14: a<<b", "a<<b", "ID << ID");
 	check_kinds("row 14: a<<b>c", "a<<b>c", "ID << ID > ID");
-	check_kinds("row 14: blanks keep signs apart", "a< <b> >c> =d< =e", "ID < < ID > > ID > = ID < = ID");
+	check_kinds("row 14: blanks keep signs apart", "1< <b> >c> =d< =e", "INT < < ID > > ID > = ID < = ID");
+	check_kinds("row 14: a < not against the one before it may begin a list", "a< <b>", "ID TSTART < ID TEND");
 	check_kinds("row 14: 1<<2", "1<<2", "INT << INT");
 	check_kinds("row 14: a lone > and <", "> <", "> <");
 }
@@ -1062,8 +1063,8 @@ check_places(void)
 
 	check_place("place: the LF of CR LF is still on the first line", "a\r\nb", 2U, 1U, 1U, 3U, 2U, 1U);
 	check_place("place: LF CR is two breaks", "a\n\rb", 3U, 1U, 3U, 1U, 3U, 1U);
-	check_place("place: after CR LF, U+2028 and a surrogate pair", mixed, 14U, 1U, 3U, 4U, 11U, 1U);
-	check_place("place: the pair itself", mixed, 10U, 4U, 3U, 2U, 9U, 2U);
+	check_place("place: after CR LF, U+2028 and a surrogate pair", mixed, 14U, 1U, 3U, 4U, 10U, 1U);
+	check_place("place: the pair itself", mixed, 10U, 4U, 3U, 2U, 8U, 2U);
 	check_place("place: a two-byte letter is one unit", "\xc3\xa9x", 2U, 1U, 1U, 2U, 1U, 1U);
 	check_place("place: a length past the end is cut", "ab", 1U, 10U, 1U, 2U, 1U, 1U);
 }

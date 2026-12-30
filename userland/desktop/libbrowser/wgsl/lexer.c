@@ -239,6 +239,10 @@ wgsl_token_name(
 
 /*
  * Tells where a run of bytes of a source is, as a page counts places.
+ *
+ * offset and bytes are in bytes of the UTF-8 source; the line, the column,
+ * the offset and the length of *place count UTF-16 units.  CR LF is one line
+ * break.  A run past the end of the source is cut at the end.
  */
 void
 wgsl_place_of(
@@ -248,16 +252,52 @@ wgsl_place_of(
 	uint32_t bytes,
 	struct wgsl_place *place)
 {
-	UNUSED_PARAMETER(source);
-	UNUSED_PARAMETER(length);
-	UNUSED_PARAMETER(offset);
-	UNUSED_PARAMETER(bytes);
+	const unsigned char *text;
+	uint32_t code_point;
+	uint32_t units;
+	size_t position;
+	size_t end;
+	size_t size;
+	int line_break;
 
-	/* No place yet. */
-	place->line = 0U;
-	place->column = 0U;
+	place->line = 1U;
+	place->column = 1U;
 	place->offset = 0U;
 	place->length = 0U;
+
+	/* Counts the lines, the columns and the units before the run. */
+	text = (const unsigned char *)source;
+	position = 0;
+	while (position < offset && position < length) {
+		size = wb_utf8_decode(text + position, length - position, &code_point);
+		units = 1U;
+		if (code_point >= 0x10000U)
+			units = 2U;
+		place->offset += units;
+
+		/* The CR of a CR LF leaves the breaking to the LF. */
+		line_break = lexer_is_line_break(code_point);
+		if (code_point == '\r' && position + 1U < length && text[position + 1U] == '\n')
+			line_break = 0;
+		if (line_break != 0) {
+			place->line++;
+			place->column = 1U;
+		} else {
+			place->column += units;
+		}
+		position += size;
+	}
+
+	/* Counts the units of the run itself. */
+	end = (size_t)offset + bytes;
+	while (position < end && position < length) {
+		size = wb_utf8_decode(text + position, length - position, &code_point);
+		units = 1U;
+		if (code_point >= 0x10000U)
+			units = 2U;
+		place->length += units;
+		position += size;
+	}
 }
 
 /*
