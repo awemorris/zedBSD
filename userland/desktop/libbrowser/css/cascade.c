@@ -21718,11 +21718,11 @@ cascade_form_mark(
 				continue;
 			control = dom_control_kind(x);
 			if (control == DOM_CONTROL_SUBMIT) {
-				/* A button that came in has its form; one that went out had it by its parent, or by a form attribute that is not known now. */
+				/* A button that came in has its form; one that went out had it by its parent, or by a form attribute or the parser, which is not known now. */
 				previous_form = NULL;
 				if (inserted)
 					previous_form = dom_form_owner(x);
-				else if (dom_attribute_ascii(x, "form") != NULL)
+				else if (dom_attribute_ascii(x, "form") != NULL || x->node.document->parser_forms != 0U)
 					any = 1;
 				else
 					previous_form = form;
@@ -22071,8 +22071,8 @@ cascade_validity_mark(
 					continue;
 				relevant = 1;
 
-				/* A control that names its form went in there, or left one that is not known now. */
-				if (dom_attribute_ascii(x, "form") != NULL) {
+				/* A control that names its form, or had one from the parser, went in there or left one that is not known now. */
+				if (dom_attribute_ascii(x, "form") != NULL || x->node.document->parser_forms != 0U) {
 					if (!inserted) {
 						any = 1;
 					} else {

@@ -357,6 +357,7 @@ body_start_tag(
 
 		/* Inserts the img element without leaving it on the open stack. */
 		tb_insert_node(p, &element->node, NULL, 0);
+		tb_form_owns(p, element);
 		p->frameset_ok = 0;
 		tb_image_inserted(p, element);
 		return;
