@@ -414,8 +414,12 @@ check_reserved_name(
 
 	/* The gl_ prefix is the implementation's. */
 	differs = strncmp(name, "gl_", 3U);
-	if (differs != 0)
+	if (differs != 0) {
+		/* A web page's shader may not take WebGL's prefixes either. */
+		if (shader->webgl != 0U)
+			glsl_webgl_name(shader, name, line);
 		return 0;
+	}
 
 	/* Such a name is refused. */
 	glsl_error(shader, line, "names starting with 'gl_' are reserved ('%s')", name);
@@ -1434,8 +1438,18 @@ check_uniform_block(
 		return;
 	}
 
+	/* A web page's shader may not take WebGL's prefixes for the block's name. */
+	if (shader->webgl != 0U)
+		glsl_webgl_name(shader, node->name, node->line);
+
 	/* The struct, and an array of blocks when the instance name has a size (each element a block of its own). */
 	type = check_block_type(shader, node, GLSL_STORAGE_UNIFORM);
+
+	/* Nor for an instanced block's members (the others are declared as names of their own below). */
+	if (shader->webgl != 0U && instance != NULL) {
+		for (index = 0U; index < type->field_count; index++)
+			glsl_webgl_name(shader, type->fields[index].name, node->line);
+	}
 	if (instance != NULL && (instance->flags & GLSL_NODE_ARRAY) != 0U) {
 		if ((instance->flags & GLSL_NODE_UNSIZED) != 0U) {
 			glsl_error(shader, node->line, "an array of uniform blocks needs a size");
@@ -1748,6 +1762,10 @@ check_struct(
 				glsl_error(shader, variable->line, "samplers in structs are not supported");
 			if (variable->child[1] != NULL)
 				glsl_error(shader, variable->line, "struct members cannot have initializers");
+
+			/* A web page's shader may not take WebGL's prefixes. */
+			if (shader->webgl != 0U)
+				glsl_webgl_name(shader, variable->name, variable->line);
 
 			/* The name must be new in the struct. */
 			for (other = 0U; other < index; other++) {

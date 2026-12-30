@@ -1004,6 +1004,12 @@ struct glsl_shader {
 	/* The optional device features the shader may use (GLSL_FEATURE_*). */
 	unsigned features;
 
+	/* The WebGL version of a web page's shader (1 or 2), 0 for any other. */
+	unsigned webgl;
+
+	/* The GLSL_WEBGL_* extensions the page enabled. */
+	unsigned webgl_extensions;
+
 	/* The info log and the errors reported so far. */
 	struct glsl_text log;
 	unsigned errors;
@@ -1162,6 +1168,13 @@ void glsl_fatal(struct glsl_shader *shader, unsigned line, const char *format, .
 /* lex.c: the tokens of a source. */
 unsigned glsl_lex(struct glsl_shader *shader, const char *source, size_t length, unsigned first_line, struct glsl_token **tokens);
 int glsl_token_is(const struct glsl_token *token, const char *text);
+
+/* webgl.c: the rules a web page's shader keeps beyond the language's. */
+void glsl_webgl_source(struct glsl_shader *shader, const char *source);
+int glsl_webgl_version(struct glsl_shader *shader, unsigned version, unsigned es, unsigned line);
+int glsl_webgl_extension(struct glsl_shader *shader, const struct glsl_token *name, int enabled);
+void glsl_webgl_name(struct glsl_shader *shader, const char *name, unsigned line);
+void glsl_webgl_name_length(struct glsl_shader *shader, const struct glsl_token *token);
 
 /* preprocess.c: the preprocessed tokens of a source. */
 void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned default_version);
