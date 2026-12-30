@@ -481,15 +481,18 @@ content_same(
 	enum content first,
 	enum content second)
 {
+	enum zbl_boot_file_state state;
+
 	/* Only two valid files are ever compared. */
-	if (state_of_content(first) != GOOD)
-		return 0;
-	if (state_of_content(second) != GOOD)
+	state = state_of_content(first);
+	if (state != GOOD)
 		return 0;
 
 	/* What a cut write left is like nothing else. */
 	if (first == CONTENT_TORN_GOOD)
 		return 0;
+
+	/* The valid contents are told apart by their names in the model. */
 	if (first != second)
 		return 0;
 
@@ -510,13 +513,13 @@ model_files(
 	files->trial = state_of_content(model->trial);
 
 	/* The mark: a cut write can leave one that parses and names nothing. */
-	files->mark = ABSENT;
-	if (model->mark == MARK_TORN)
+	if (model->mark == MARK_NONE) {
+		files->mark = ABSENT;
+	} else if (model->mark == MARK_TORN) {
 		files->mark = REJECTED;
-	if (model->mark == MARK_TORN_GOOD)
+	} else {
 		files->mark = GOOD;
-	if (model->mark == MARK_NEW)
-		files->mark = GOOD;
+	}
 
 	/* The three comparisons, each only between files that are both valid. */
 	if (model->mark == MARK_NEW && model->trial == CONTENT_NEW)
@@ -533,22 +536,25 @@ model_chosen(
 {
 	struct zbl_boot_files files;
 	struct zbl_boot_choice choice;
+	enum content chosen;
 
 	/* Asks the loader's question about the volume. */
 	model_files(model, &files);
 	zbl_boot_choose(&files, &choice);
 	*source = choice.source;
 
-	/* Returns what the chosen file holds. */
-	if (choice.source == ZBL_BOOT_SOURCE_TRIAL)
-		return model->trial;
-	if (choice.source == ZBL_BOOT_SOURCE_ZEDBSD)
-		return model->zedbsd;
-	if (choice.source == ZBL_BOOT_SOURCE_BACKUP)
-		return model->backup;
+	/* Looks up what the chosen file holds; with no choice it is nothing. */
+	chosen = CONTENT_NONE;
+	if (choice.source == ZBL_BOOT_SOURCE_TRIAL) {
+		chosen = model->trial;
+	} else if (choice.source == ZBL_BOOT_SOURCE_ZEDBSD) {
+		chosen = model->zedbsd;
+	} else if (choice.source == ZBL_BOOT_SOURCE_BACKUP) {
+		chosen = model->backup;
+	}
 
-	/* Nothing was chosen. */
-	return CONTENT_NONE;
+	/* Returns the content the loader would boot. */
+	return chosen;
 }
 
 /* Carries out one whole step on the model; 0 for an answer that is no step. */
@@ -710,6 +716,7 @@ run_confirm(
 	unsigned steps;
 	int applied;
 
+	/* Takes one step at a time until the boot has nothing left to do. */
 	for (steps = 0U; steps <= STEPS_MAX; steps++) {
 		/* Asks for the next step of a boot that reached the login. */
 		model_files(&model, &files);
