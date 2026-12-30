@@ -267,6 +267,7 @@ static const struct motion_field motion_fields[] = {
 	{ "box-shadow", "", MOTION_FIELD_BOX_SHADOWS, 0 },
 	{ "text-shadow", "", MOTION_FIELD_TEXT_SHADOWS, 0 },
 	{ "filter", "", MOTION_FIELD_FILTERS, 0 },
+	{ "backdrop-filter", "", MOTION_FIELD_FILTERS, 1 },
 	{ "column-count", "columns", MOTION_FIELD_COLUMN_COUNT, 0 },
 	{ "clip", "", MOTION_FIELD_CLIP, 0 },
 	{ "column-width", "columns", MOTION_FIELD_COLUMN_WIDTH, 0 },
@@ -1381,10 +1382,17 @@ motion_get(
 				value->item_size = sizeof(struct css_shadow);
 				break;
 			case MOTION_FIELD_FILTERS:
-				value->items = style->filters;
-				value->item_count = style->filters != NULL ? motion_count(style->filter_count, CSS_FILTERS) : 0;
+				/* filter (side 0) or backdrop-filter (side 1). */
+				if (field->side == 0) {
+					value->items = style->filters;
+					value->item_count = style->filters != NULL ? motion_count(style->filter_count, CSS_FILTERS) : 0;
+					value->item_current = style->current_filters;
+				} else {
+					value->items = style->backdrop_filters;
+					value->item_count = style->backdrop_filters != NULL ? motion_count(style->backdrop_filter_count, CSS_FILTERS) : 0;
+					value->item_current = style->current_backdrops;
+				}
 				value->item_size = sizeof(struct css_filter);
-				value->item_current = style->current_filters;
 				break;
 			case MOTION_FIELD_COLUMN_COUNT:
 				/* auto (0) does not move (a keyword). */
@@ -1948,9 +1956,15 @@ motion_put(
 				error = intern != NULL ? css_intern_filters(intern, value->items, value->item_count, &filters) : 0;
 				if (error != 0)
 					return error;
-				style->filters = value->item_count > 0 ? filters : NULL;
-				style->filter_count = value->item_count;
-				style->current_filters = value->item_current;
+				if (field->side == 0) {
+					style->filters = value->item_count > 0 ? filters : NULL;
+					style->filter_count = value->item_count;
+					style->current_filters = value->item_current;
+				} else {
+					style->backdrop_filters = value->item_count > 0 ? filters : NULL;
+					style->backdrop_filter_count = value->item_count;
+					style->current_backdrops = value->item_current;
+				}
 				break;
 			case MOTION_FIELD_COLUMN_COUNT:
 				style->multicol_count = value->keyword ? 0 : (int)value->number;
