@@ -93,11 +93,12 @@ drv_xe_gt_program_attributes(
 		}
 	}
 
-	kern_logf("xe: %s GT: %u page attributes, %u object control states and %u L3 controls programmed\n",
-	    gt->name,
-	    ip->pat_count,
-	    ip->mocs_count,
-	    ip->mocs_l3_table != NULL ? ip->mocs_l3_count : 0U);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: %s GT: %u page attributes, %u object control states and %u L3 controls programmed\n",
+			gt->name,
+			ip->pat_count,
+			ip->mocs_count,
+			ip->mocs_l3_table != NULL ? ip->mocs_l3_count : 0U);
 
 	/* Succeeded: the GT's memory attributes are the driver's. */
 	return 0;

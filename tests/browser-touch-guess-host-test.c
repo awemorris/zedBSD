@@ -26,6 +26,7 @@
  *    tests/browser-touch-guess-host-test.c \
  *    userland/desktop/browser/shell/touch.c \
  *    userland/desktop/libkeiland/scroll.c \
+ *    userland/desktop/libkeiland/scroll-pad.c \
  *    userland/desktop/libkeiland/gesture.c \
  *    userland/desktop/libkeiland/motion.c -lm -o <out> && <out>
  */
@@ -391,7 +392,8 @@ test_finger_lift_before_guess(void)
 	CHECK(env.touch.target == SHELL_TOUCH_TARGET_ASKING && env.touch.lifted, "the lifted drag was not kept");
 	CHECK(env.ended == 0U, "the view was told the gesture ended");
 	shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
-	for (index = 0; index < 120; index++)
+	/* The fling of 1250 px/s goes on for about 2.4 s; 200 rounds are 3.2 s. */
+	for (index = 0; index < 200; index++)
 		round_once(&env);
 	CHECK(printed(&env, "lifted"), "no lifted release");
 	CHECK(env.inner > 40.0, "the inner scroller got only %.1f", env.inner);

@@ -499,11 +499,10 @@ buffer_process(
 
 	stopping = webaudio_source_window(&source->source, quantum, &first, &last);
 
-	/* No samples: silent, and done once it has begun. */
+	/* No samples: silent, and done at once, whatever its start and stop. */
 	if (source->buffer == NULL || source->buffer->length == 0) {
 		source_silence(node);
-		if (first < WEBAUDIO_QUANTUM || stopping)
-			webaudio_source_finish(&source->source);
+		webaudio_source_finish(&source->source);
 		return;
 	}
 

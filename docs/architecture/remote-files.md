@@ -50,6 +50,9 @@ The rules of the port:
 - Questions to the user (a password, a new host key) are asked only during
   `open`, through `struct rf_asker`.
 - `close_file` lets go of the file whatever it answers.
+- `close` lets go of the connection and of every file still open on it: the
+  framework does not close a file of a connection that ended, and uses none
+  after `close`.
 
 ### Errno
 
@@ -271,6 +274,13 @@ is empty, `.`, `..` or has a `/` is left out.
   `EINVAL`.
 - Replacing a name is `posix-rename@openssh.com`; without it a rename that must
   replace is `EOPNOTSUPP`.
+- A rename that must not replace looks at the target first (`LSTAT`): a name
+  that is there is `EEXIST`, and a target that cannot be looked at is that
+  errno; in both cases no `RENAME` is sent, since a server that replaces would
+  destroy what the name holds.  Version 3 has no request that does both in one
+  step, so a name another client makes between the look and the `RENAME` can
+  still be replaced by such a server.  On a server that folds case, a rename
+  that changes only the case of a name finds the name there and is `EEXIST`.
 
 `tests/remote-sftp-host-test.sh` checks it against servers on the loopback,
 among them one that answers badly, one whose extensions are refused and, where

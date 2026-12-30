@@ -129,6 +129,7 @@ static int graph_self_edge(const struct graph_record *record);
 static int graph_mix(struct webaudio_node *node);
 static uint32_t graph_input_channels(const struct webaudio_node *node, const struct webaudio_input *input);
 static void graph_mute(struct webaudio_node *node);
+static void graph_run_unheard(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void gain_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 
 /* The gain's one parameter, the factor. */
@@ -307,8 +308,10 @@ webaudio_graph_render(
 		node = graph->order[index];
 		record = &graph->records[node->mark];
 
-		/* A node on a cycle without a delay is silent. */
+		/* A node on a cycle without a delay is silent; a source there still keeps its time. */
 		if (node->muted) {
+			if (node->running)
+				graph_run_unheard(node, &quantum);
 			graph_mute(node);
 			continue;
 		}
@@ -383,6 +386,28 @@ webaudio_graph_count(
 
 	/* Reports the nodes. */
 	return count;
+}
+
+/*
+ * Tells whether a source ended that webaudio_graph_ended would give.
+ */
+int
+webaudio_graph_has_ended(
+	struct webaudio_graph *graph)
+{
+	int ended;
+
+	/* Looks at the list the computation adds to. */
+	wb_mutex_lock(&graph->lock);
+
+	ended = 0;
+	if (graph->ended_first != NULL)
+		ended = 1;
+
+	wb_mutex_unlock(&graph->lock);
+
+	/* Reports whether a source waits to be told of. */
+	return ended;
 }
 
 /*
@@ -1749,6 +1774,22 @@ graph_mute(
 			continue;
 		webaudio_bus_silence(bus);
 	}
+}
+
+/* Computes a running source of a muted cycle with nothing coming in, so that its start, stop and end go on. */
+static void
+graph_run_unheard(
+	struct webaudio_node *node,
+	const struct webaudio_quantum *quantum)
+{
+	uint32_t index;
+
+	/* Its inputs and parameters' inputs hear nothing. */
+	for (index = 0; index < graph_input_count(node); index++)
+		webaudio_bus_silence(&graph_input_at(node, index)->bus);
+
+	/* The kind moves its state on; its outputs are silenced after. */
+	node->kind->process(node, quantum);
 }
 
 /* Gives the input times the gain. */

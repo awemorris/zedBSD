@@ -6,7 +6,7 @@
 LIBKEILAND_SOURCES := userland/desktop/libkeiland/version.c userland/desktop/libkeiland/menu.c \
 	userland/desktop/libkeiland/recent.c userland/desktop/libkeiland/titlebar.c \
 	userland/desktop/libkeiland/glass.c userland/desktop/libkeiland/instance.c userland/desktop/libkeiland/appearance.c \
-	userland/desktop/libkeiland/motion.c userland/desktop/libkeiland/scroll.c \
+	userland/desktop/libkeiland/motion.c userland/desktop/libkeiland/scroll.c userland/desktop/libkeiland/scroll-pad.c \
 	userland/desktop/libkeiland/gesture.c \
 	userland/desktop/libkeiland/desktop.c \
 	userland/desktop/libkeiland/keyboard-inset.c userland/desktop/libkeiland/input-mode.c \

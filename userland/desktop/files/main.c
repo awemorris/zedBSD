@@ -166,6 +166,9 @@ static int main_mounts_wanted = 1;
 static uint32_t main_mounts_request;
 static uint32_t main_mounts_serial;
 
+/* Whether the mounts have been told once, by an answer or a refusal: until then every path is taken as a server's (mounts.h). */
+static int main_mounts_told;
+
 /* The serial of the file systems last taken for Today's space left. */
 static uint32_t main_home_free_serial;
 
@@ -258,6 +261,8 @@ static void main_home_free_ask(void);
 static void main_home_free_take(void);
 static void main_mounts_ask(void);
 static void main_mounts_take(void);
+static void main_mounts_show(void);
+static void main_mounts_refused(void);
 static void main_devices_ask(unsigned request);
 static void main_devices_result(uint32_t request, int error);
 static void main_cloud_wake(void *context);
@@ -1856,6 +1861,7 @@ main_devices_open(
 	main_system = kl_system_open(main_window.display);
 	if (main_system == NULL) {
 		fm_log("DEVICES none errno=%d", errno);
+		main_mounts_refused();
 		return;
 	}
 
@@ -1918,6 +1924,8 @@ main_devices_poll(
 		if (request == main_mounts_request && request != 0U) {
 			main_mounts_request = 0U;
 			fm_log("MOUNTS result errno=%d", error);
+			if (error != 0)
+				main_mounts_refused();
 			continue;
 		}
 		main_devices_result(request, error);
@@ -2032,6 +2040,7 @@ main_mounts_ask(
 	error = kl_system_machine_query(main_system, KL_MACHINE_MOUNTS, &request);
 	if (error != 0) {
 		fm_log("MOUNTS query errno=%d", error);
+		main_mounts_refused();
 		return;
 	}
 	main_mounts_request = request;
@@ -2039,8 +2048,8 @@ main_mounts_ask(
 
 /*
  * Puts the desktop's mounts in place when an answer brought new ones: the
- * sidebar is made again, and a Trash shown is read again (a volume's Trash
- * may have come or gone).
+ * sidebar is made again (and, the first time, a Today or Recents shown), and
+ * a Trash shown is read again (a volume's Trash may have come or gone).
  */
 static void
 main_mounts_take(
@@ -2058,11 +2067,10 @@ main_mounts_take(
 		return;
 	main_mounts_serial = serial;
 
-	/* The mounts, and the sidebar with them. */
+	/* The mounts, and what rests on them. */
 	count = kl_system_machine_mounts(main_system, list, KL_MACHINE_MOUNTS_MAX);
 	fm_mounts_set(list, count);
-	fm_places_init(&main_app.places, main_app.home);
-	main_app.dirty = 1;
+	main_mounts_show();
 	fm_log("MOUNTS count=%u", (unsigned)count);
 
 	/* The Trash shown, read again. */
@@ -2070,6 +2078,54 @@ main_mounts_take(
 	location = &tab->history[tab->history_index].location;
 	if (location->kind == FM_LOCATION_TRASH)
 		fm_ui_reload(&main_app, tab);
+}
+
+/*
+ * Makes again what rests on the mounts: the sidebar and, the first time they
+ * are told, a Today or Recents shown, which was made without asking about
+ * anything.
+ */
+static void
+main_mounts_show(
+	void)
+{
+	const struct fm_location *location;
+	struct fm_tab *tab;
+
+	/* The sidebar, with the mounts as they are now. */
+	fm_places_init(&main_app.places, main_app.home);
+	main_app.dirty = 1;
+
+	/* Only the first time are the pages made before it gathered again. */
+	if (main_mounts_told != 0)
+		return;
+	main_mounts_told = 1;
+
+	/* Today or Recents, when one is shown. */
+	tab = fm_ui_tab(&main_app);
+	location = &tab->history[tab->history_index].location;
+	if (location->kind == FM_LOCATION_TODAY) {
+		fm_home_gather(&main_app);
+	} else if (location->kind == FM_LOCATION_RECENTS) {
+		fm_ui_reload(&main_app, tab);
+	}
+
+	/* Succeeded: what is shown rests on the mounts told. */
+	return;
+}
+
+/* Takes a desktop that cannot tell the mounts, never told before, as having none served elsewhere, so that paths are checked. */
+static void
+main_mounts_refused(
+	void)
+{
+	/* Mounts told before stay. */
+	if (main_mounts_told != 0)
+		return;
+
+	/* No mount is known. */
+	fm_mounts_set(NULL, 0U);
+	main_mounts_show();
 }
 
 /* Gives the file manager the desktop's list of devices. */

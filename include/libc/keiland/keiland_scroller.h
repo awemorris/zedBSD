@@ -24,22 +24,37 @@ extern "C" {
  *
  * A scroller holds a position on up to two axes within bounds.  A drag
  * moves it with the finger; past a bound the content resists (rubber
- * band).  Let go fast enough, it glides on and slows down by
- * dv/dt = -v/tau - mu sign(v) (tau 0.45 s, mu 300 px/s^2), which stops at a
- * finite time; past a bound it springs back (critically damped, 16/s).  A
- * press while it glides catches it (stops it, and the press should not
- * activate what is under it); a fling within 400 ms of a catch, the same
- * way within 30 degrees, adds the caught speed.  The position is a pure
- * function of the time while it glides, so frames may come unevenly.
+ * band).  A press while it glides catches it (stops it, and the press should
+ * not activate what is under it); a throw within 400 ms of a catch, the same
+ * way within 30 degrees, adds the caught speed (a finger on the screen adds
+ * of a slow one only a part).  The position is a pure function of the time
+ * while it glides, so frames may come unevenly.
+ *
+ * A finger on the screen (kl_scroller_press, _drag, _release): let go at
+ * KL_SCROLLER_FLING_MIN or faster (at most 20000 px/s), it glides on, losing
+ * 0.002 of its speed each millisecond, worked out in steps of 1/60 s, and
+ * ends when the speed is 10 px/s.  Past a bound it springs back
+ * (d0 + (v0 + 10 d0) t) e^(-10 t) of the distance that shows.  The rubber
+ * band's stiffness is 0.55.
+ *
+ * A touch pad's two fingers (kl_scroller_axis, _axis_stop; KL_VERSION 140)
+ * have a throw of their own, as macOS's: the content goes on with a momentum
+ * that slows fastest while it is fast and ends soon, the rubber band's
+ * stiffness is 0.26, and past a bound it comes back as
+ * (d0 + 0.31 v0 t) e^(-12.5 t).
  *
  * Positions are logical pixels of content offset (a larger position shows
- * content further right or down); a finger moving down by d moves the
- * position up by d.  Times are CLOCK_MONOTONIC microseconds.
+ * content further right or down), unless kl_scroller_set_scale says
+ * otherwise; a finger moving down by d moves the position up by d.  Times are
+ * CLOCK_MONOTONIC microseconds.
  */
 struct kl_scroller;
 
-/* The slowest fling (px/s): a release slower than this only settles. */
-#define KL_SCROLLER_FLING_MIN	300.0
+/* The slowest fling (logical px/s): a release slower than this only settles (300 before KL_VERSION 141). */
+#define KL_SCROLLER_FLING_MIN	100.0
+
+/* The slowest throw of a touch pad's fingers (logical px/s, KL_VERSION 140). */
+#define KL_SCROLLER_PAD_FLING_MIN	14.0
 
 /*
  * Creates a scroller at position 0 with bounds 0..0 on both axes (it
@@ -63,6 +78,14 @@ int kl_scroller_set_bounds(struct kl_scroller *scroller, double minimum_x, doubl
 
 /* Moves the position at once (clamped to the bounds), stopping any motion. */
 void kl_scroller_set_position(struct kl_scroller *scroller, double x, double y);
+
+/*
+ * Says how much of the position one logical pixel is (KL_VERSION 140): 1 until
+ * it is set; a program whose positions are the window's pixels gives
+ * kl_window_scale over KL_SCALE_BASE.  A motion under way keeps its old one.
+ * Refuses a value not above zero with EINVAL.
+ */
+int kl_scroller_set_scale(struct kl_scroller *scroller, double scale);
 
 /*
  * A finger touches: starts a drag from the current position.  Returns 1
@@ -99,9 +122,8 @@ int kl_scroller_axis(struct kl_scroller *scroller, double dx, double dy, uint64_
 /*
  * The touch pad's fingers lift (the axis stop at event_us): the content
  * flies on from now_us at their velocity (none when they rested before
- * lifting) with the same deceleration as a finger's fling, or settles.
- * Gives the velocity (px/s, a wheel's way; either may be NULL) and returns
- * 1 for a fling.
+ * lifting) with a touch pad's momentum, or settles.  Gives the velocity
+ * (px/s, a wheel's way; either may be NULL) and returns 1 for a fling.
  */
 int kl_scroller_axis_stop(struct kl_scroller *scroller, uint64_t event_us, uint64_t now_us, double *vx, double *vy);
 

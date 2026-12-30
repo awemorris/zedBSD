@@ -1382,6 +1382,19 @@ kl_settings_reset(
 	return 0;
 }
 
+/*
+ * Runs the watches of what changed; no compositor sends the host anything.
+ */
+int
+kl_settings_dispatch(
+	struct kl_settings *settings)
+{
+	settings_cache_notify(&settings->cache);
+
+	/* Succeeded: every change was told. */
+	return 0;
+}
+
 /* Records one check outcome and prints failing check names. */
 static void
 test_expect(

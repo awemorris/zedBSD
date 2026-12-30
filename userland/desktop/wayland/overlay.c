@@ -849,7 +849,7 @@ overlay_global_blocked(
 	if (!open)
 		open = kwl_screenshot_waiting();
 	if (!open)
-		open = kwl_record_active();
+		open = kwl_record_wants_frames();
 	if (open)
 		return KWL_OVERLAY_WHY_CAPTURE;
 

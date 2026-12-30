@@ -30,14 +30,14 @@
 #define SNAP_FLICK	50.0
 
 /*
- * The glide that fingers lifting at a velocity start, as the program's scroller coasts (libkeiland's): the velocity
- * decays over SNAP_GLIDE_TAU seconds and a friction (pixels a second squared) on it; below SNAP_GLIDE_MIN there is
- * none, and none is faster than SNAP_GLIDE_MAX (pixels a second).
+ * The glide that fingers lifting at a velocity start, as the program's scroller coasts (libkeiland's): the way of a
+ * whole glide is SNAP_GLIDE_TAU seconds times the speed it loses, down to SNAP_GLIDE_END (pixels a second) where it
+ * ends; below SNAP_GLIDE_MIN there is none, and none is faster than SNAP_GLIDE_MAX (pixels a second).
  */
-#define SNAP_GLIDE_TAU		0.45
-#define SNAP_GLIDE_FRICTION	300.0
-#define SNAP_GLIDE_MIN		300.0
-#define SNAP_GLIDE_MAX		8000.0
+#define SNAP_GLIDE_TAU		0.4995
+#define SNAP_GLIDE_END		10.0
+#define SNAP_GLIDE_MIN		100.0
+#define SNAP_GLIDE_MAX		20000.0
 
 static const struct layout_box *snap_scroller_box(struct page *page, const struct dom_node *node);
 static void snap_of_box(const struct layout_box *box, struct layout_snap_scroller *scroller);
@@ -667,16 +667,16 @@ snap_glide(
 	double velocity,
 	double speed)
 {
-	double friction;
+	double lost;
 	double distance;
 
 	/* An axis with no velocity does not move. */
 	if (velocity == 0.0)
 		return 0.0;
 
-	/* The velocity decays over tau and by the friction until it stops. */
-	friction = SNAP_GLIDE_FRICTION * fabs(velocity) / speed;
-	distance = SNAP_GLIDE_TAU * (fabs(velocity) - friction * SNAP_GLIDE_TAU * log(1.0 + fabs(velocity) / (friction * SNAP_GLIDE_TAU)));
+	/* It loses its speed but its share of the speed the glide ends at. */
+	lost = fabs(velocity) - SNAP_GLIDE_END * fabs(velocity) / speed;
+	distance = SNAP_GLIDE_TAU * lost;
 
 	/* Succeeded: the way of the velocity. */
 	return velocity > 0.0 ? distance : -distance;

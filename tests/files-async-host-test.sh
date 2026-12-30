@@ -53,7 +53,7 @@ compile pn "$STRICT" \
 compile test "$FILES_FLAGS -Wdeclaration-after-statement" \
 	tests/files-async-host-test.c
 compile fm "$FILES_FLAGS" \
-	"$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" \
+	"$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 	"$F/work.c" "$F/read.c" "$F/mime.c" "$F/places.c" "$F/cloud-none.c" \
 	"$F/devices.c" "$F/mounts.c" "$F/actions.c" "$F/undo.c" "$F/task.c" \
 	"$F/trash.c" "$F/clip.c" "$F/ui-input.c" "$F/ui-list.c" \
@@ -71,7 +71,7 @@ compile ui "$UI_FLAGS" \
 	"$K/text-bar.c" "$K/text-select.c" "$K/ui.c" "$K/widgets.c" \
 	"$K/field.c" "$K/text-area.c" "$K/list.c" "$K/cards.c" "$K/views.c"
 compile kl "$UI_FLAGS" \
-	"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/translate.c" \
+	"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/scroll-pad.c" "$L/translate.c" \
 	"$L/settings-cache.c" "$L/settings-app.c" \
 	"$U/settings-keys/settings-keys.c" \
 	"$U/picture/color-glyph.c" \
@@ -80,7 +80,7 @@ compile kl "$UI_FLAGS" \
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
 timeout 120 "$CC" $SAN -pthread \
-	-Wl,--wrap=opendir,--wrap=stat,--wrap=lstat,--wrap=kl_text_draw,--wrap=kl_text_draw_fit \
+	-Wl,--wrap=opendir,--wrap=stat,--wrap=lstat,--wrap=open,--wrap=kl_text_draw,--wrap=kl_text_draw_fit \
 	-o "$OUT/files-async-host-test" $OBJECTS -lm || exit 2
 
 work_dir=$(mktemp -d "$OUT/run.XXXXXX") || exit 2

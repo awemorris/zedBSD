@@ -26,6 +26,7 @@ struct rf_sftp_place {
 	struct rf_abilities abilities;
 	uint32_t read_size;		/* of one READ and one WRITE request */
 	uint32_t write_size;
+	struct rf_file *files;		/* open now; the link's lock guards it */
 };
 
 /*
