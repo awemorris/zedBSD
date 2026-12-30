@@ -81,6 +81,9 @@ struct webaudio_node {
 	uint32_t mark;			/* the walk's state */
 	int muted;			/* on a cycle without a delay */
 	struct webaudio_param *params;	/* param_count of the kind's */
+	int finished;			/* a source that ran out in the quantum being computed */
+	int listed;			/* on the graph's list of ended sources */
+	struct webaudio_node *ended_previous, *ended_next;	/* that list */
 };
 
 /* Makes room for a bus of that many channels; 0 or ENOMEM. */
@@ -94,5 +97,12 @@ void webaudio_graph_lock(struct webaudio_graph *graph);
 void webaudio_graph_unlock(struct webaudio_graph *graph);
 double webaudio_graph_rate(const struct webaudio_graph *graph);
 uint64_t webaudio_graph_position(const struct webaudio_graph *graph);
+
+/* Finds the first frame whose time is a time or later (a frame past all times is UINT64_MAX). */
+uint64_t webaudio_frame_of(double time, double rate);
+
+/* For the sources: keeps and computes a started source, and ends one during its process.  With the lock held. */
+void webaudio_graph_start(struct webaudio_node *node);
+void webaudio_graph_finish(struct webaudio_node *node);
 
 #endif

@@ -11,6 +11,7 @@
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
 #include "webaudio/param.h"
+#include "webaudio/source.h"
 #include "base/thread.h"
 #include "userland/tests/browser-threads/threads-posix.h"
 
@@ -1011,13 +1012,13 @@ check_inputs(
 
 	graph = graph_new(48000.0);
 	signal = node_new(graph, &webaudio_kind_constant);
-	webaudio_node_run(signal, 1);
+	(void)webaudio_source_start(signal, 0.0);
 	gain = node_new(graph, &webaudio_kind_gain);
 	param = webaudio_node_param(gain, 0);
 	(void)webaudio_connect(signal, 0, gain, 0);
 	(void)webaudio_connect(gain, 0, webaudio_graph_destination(graph), 0);
 	source = node_new(graph, &webaudio_kind_constant);
-	webaudio_node_run(source, 1);
+	(void)webaudio_source_start(source, 0.0);
 	offset = webaudio_node_param(source, 0);
 	(void)webaudio_param_write(offset, 0.5f);
 	error = webaudio_param_connect(source, 0, param);
@@ -1057,7 +1058,7 @@ check_inputs(
 	webaudio_node_release(gain);
 	render(graph, out, 1);
 	check(webaudio_graph_count(graph) == 6, "14: a node fed only at a parameter stays");
-	webaudio_node_run(signal, 0);
+	(void)webaudio_source_stop(signal, 0.0);
 	webaudio_node_release(signal);
 	render(graph, out, 1);
 	check(webaudio_graph_count(graph) == 4, "14: and goes with its source");
@@ -1093,7 +1094,7 @@ check_range(
 
 	(void)webaudio_param_write(param, 9.0f);
 	source = node_new(graph, &webaudio_kind_constant);
-	webaudio_node_run(source, 1);
+	(void)webaudio_source_start(source, 0.0);
 	(void)webaudio_param_write(webaudio_node_param(source, 0), 5.0f);
 	(void)webaudio_param_connect(source, 0, param);
 	render(graph, out, 1);

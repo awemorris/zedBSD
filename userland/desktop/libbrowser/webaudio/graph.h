@@ -73,7 +73,5 @@ int webaudio_node_set_channels(struct webaudio_node *node, uint32_t count, enum 
 int webaudio_connect(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input);
 int webaudio_disconnect(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input);
 
-/* Until sources have start and stop times: a constant source's switch. */
-void webaudio_node_run(struct webaudio_node *node, int running);
 
 #endif

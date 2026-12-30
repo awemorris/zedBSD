@@ -152,7 +152,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
+	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
+	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \

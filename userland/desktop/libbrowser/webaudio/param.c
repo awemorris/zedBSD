@@ -27,9 +27,6 @@
 /* The changes a schedule has room for at first. */
 #define PARAM_ROOM_FIRST	8U
 
-/* A frame number past this is taken as never (650 years at 48000 frames a second). */
-#define PARAM_FRAME_NEVER	1.0e15
-
 /* The formulas a run of frames may follow. */
 enum param_shape {
 	PARAM_CONSTANT,
@@ -63,7 +60,6 @@ static void param_insert(struct webaudio_param *param, uint32_t index, const str
 static void param_truncate(struct webaudio_param *param, uint32_t count);
 static int param_is_ramp(enum webaudio_event_type type);
 static uint32_t param_passed(const struct webaudio_param *param, double time);
-static uint64_t param_frame(double time, double rate);
 static double param_curve_value(const struct webaudio_event *event, double time);
 static double param_target_value(const struct webaudio_event *event, double start, double time);
 static double param_before(const struct webaudio_param *param, uint32_t index);
@@ -644,7 +640,7 @@ param_add_locked(
 			replaced++;
 		} else {
 			before = &param->events[prior - 1U];
-			frame = param_frame(before->time, rate);
+			frame = webaudio_frame_of(before->time, rate);
 			if (before->type == WEBAUDIO_EVENT_TARGET && frame < position) {
 				/* A target under way: the ramp starts from where it is now. */
 				*before = start;
@@ -786,35 +782,6 @@ param_passed(
 
 	/* Reports the count. */
 	return low;
-}
-
-/* Finds the first frame whose time is a time or later. */
-static uint64_t
-param_frame(
-	double time,
-	double rate)
-{
-	uint64_t frame;
-	double scaled;
-
-	/* Every frame is at or after a time of 0 or less. */
-	if (time <= 0.0)
-		return 0;
-
-	/* A time too far to count is never reached. */
-	scaled = time * rate;
-	if (scaled >= PARAM_FRAME_NEVER)
-		return UINT64_MAX;
-
-	/* The product may round either way: the comparison of times decides. */
-	frame = (uint64_t)ceil(scaled);
-	while (frame > 0 && (double)(frame - 1U) / rate >= time)
-		frame--;
-	while ((double)frame / rate < time)
-		frame++;
-
-	/* Reports the frame. */
-	return frame;
 }
 
 /* The value of a curve at a time: straight lines between its points. */
@@ -1112,7 +1079,7 @@ param_schedule(
 		/* The run ends where another formula takes over, or with the quantum. */
 		run = frames - offset;
 		if (isfinite(segment.until)) {
-			until = param_frame(segment.until, quantum->rate);
+			until = webaudio_frame_of(segment.until, quantum->rate);
 			if (until > frame && until - frame < run)
 				run = (uint32_t)(until - frame);
 		}

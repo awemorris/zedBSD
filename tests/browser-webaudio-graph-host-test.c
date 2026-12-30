@@ -12,6 +12,7 @@
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
 #include "webaudio/param.h"
+#include "webaudio/source.h"
 #include "base/thread.h"
 #include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
@@ -67,6 +68,7 @@ static void emit_process(struct webaudio_node *node, const struct webaudio_quant
 static struct webaudio_graph *graph_new(uint32_t channels);
 static struct webaudio_node *node_new(struct webaudio_graph *graph, const struct webaudio_kind *kind);
 static void set_value(struct webaudio_node *node, float value);
+static double seconds_ahead(struct webaudio_graph *graph, uint32_t quanta);
 static struct webaudio_node *constant_new(struct webaudio_graph *graph, float value);
 static struct webaudio_node *gain_new(struct webaudio_graph *graph, float value);
 static struct webaudio_node *emit_new(struct webaudio_graph *graph, uint32_t channels);
@@ -360,6 +362,18 @@ set_value(
 	}
 }
 
+/* The time so many quanta from now. */
+static double
+seconds_ahead(
+	struct webaudio_graph *graph,
+	uint32_t quanta)
+{
+	uint64_t frame;
+
+	frame = webaudio_graph_frame(graph) + (uint64_t)quanta * WEBAUDIO_QUANTUM;
+	return (double)frame / RATE;
+}
+
 /* A running constant source of one value. */
 static struct webaudio_node *
 constant_new(
@@ -370,7 +384,7 @@ constant_new(
 
 	node = node_new(graph, &webaudio_kind_constant);
 	set_value(node, value);
-	webaudio_node_run(node, 1);
+	(void)webaudio_source_start(node, 0.0);
 	return node;
 }
 
@@ -850,13 +864,14 @@ check_lifetime(
 	first = node_new(graph, &probe_kind);
 	source = constant_new(graph, 1.0f);
 	(void)webaudio_connect(source, 0, first, 0);
+	(void)webaudio_source_stop(source, seconds_ahead(graph, 2));
 	webaudio_node_release(first);
 	webaudio_node_release(source);
 	probe_closed = 0;
 	probe_processed = 0;
 	render(graph, out);
 	check(probe_closed == 0 && probe_processed == 0, "11: a running source is kept (nothing hears its node)");
-	webaudio_node_run(source, 0);
+	render(graph, out);
 	check(probe_closed == 1, "11: and goes with its node when it stops");
 
 	/* Releasing the destination does nothing. */
@@ -899,6 +914,7 @@ check_loops(
 	(void)webaudio_connect(gain, 0, delay, 0);
 	(void)webaudio_connect(delay, 0, gain, 0);
 	(void)webaudio_connect(delay, 0, webaudio_graph_destination(graph), 0);
+	(void)webaudio_source_stop(source, seconds_ahead(graph, 3));
 	webaudio_node_release(source);
 	webaudio_node_release(gain);
 	webaudio_node_release(delay);
@@ -906,7 +922,7 @@ check_loops(
 	render(graph, out);
 	check(webaudio_graph_count(graph) == 4, "loop: kept while its source runs");
 	check(out[0][0] > 0.0f, "loop: and heard");
-	webaudio_node_run(source, 0);
+	render(graph, out);
 	render(graph, out);
 	check(webaudio_graph_count(graph) == 1 && all_are(out[0], 0.0f), "loop: gone once the source stops");
 
@@ -1043,10 +1059,10 @@ check_constant(
 	(void)webaudio_connect(source, 0, webaudio_graph_destination(graph), 0);
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "14: not started, silent");
-	webaudio_node_run(source, 1);
+	(void)webaudio_source_start(source, 0.0);
 	render(graph, out);
 	check(all_are(out[0], 1.0f), "14: started, its default value 1");
-	webaudio_node_run(source, 0);
+	(void)webaudio_source_stop(source, 0.0);
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "14: stopped, silent");
 	webaudio_graph_destroy(graph);
@@ -1152,8 +1168,8 @@ check_many(
 	/* Releasing the whole chain takes it down from the source, without recursion. */
 	for (index = 0; index < MANY; index++)
 		webaudio_node_release(nodes[index]);
+	(void)webaudio_source_stop(source, 0.0);
 	webaudio_node_release(source);
-	webaudio_node_run(source, 0);
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "many: the released chain goes with its source");
 
@@ -1232,8 +1248,8 @@ check_threads(
 			(void)webaudio_disconnect(gain, WEBAUDIO_ALL, NULL, WEBAUDIO_ALL);
 		(void)webaudio_graph_frame(work.graph);
 		webaudio_node_release(gain);
+		(void)webaudio_source_stop(source, 0.0);
 		webaudio_node_release(source);
-		webaudio_node_run(source, 0);
 	}
 	check(failed == 0, "16: 10000 rounds of changes while computing");
 
