@@ -26,7 +26,7 @@ mkdir -p "$OUT/shim/uapi"
 printf '#include <sys/ioctl.h>\n' > "$OUT/shim/uapi/ioctl.h"
 printf '#include "%s/include/uapi/userfs.h"\n' "$ROOT" > "$OUT/shim/uapi/userfs.h"
 
-FLAGS="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -O1 -DRF_TIME_DIV=50LL -pthread"
+FLAGS="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -O1 -DRF_TIME_DIV=50LL -DRF_KILL_MS=5000LL -pthread"
 FLAGS="$FLAGS -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim -Wl,--wrap=rf_mount_busy,--wrap=userfs_session_close"
 DIR=$ROOT/userland/desktop/remotefiles
 SOURCES="$ROOT/tests/remote-child-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/cloud-kernel-fake.c

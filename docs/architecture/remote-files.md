@@ -516,8 +516,16 @@ environment carries a password.
   child waits for the lock itself.
 - At most 4 tests run at once.  A test's child belongs to no registration.
 - A removed registration whose child runs is disconnected first, then forgotten.
+- One disconnection waits at a time (a second is refused with `EALREADY`), but a
+  "now" takes the place of an "ask", which is answered `canceled`.  A child told
+  to disconnect now that has not ended after 10 seconds is killed.
 - A result that a child did not send is made up for it: success when it was told
-  to disconnect now and ended with 0, else `lost`.
+  to disconnect now and ended with 0, else `lost`.  Every request gets one.
+- A forgetting that cannot start or does not finish is told as a result with its
+  own token.  At its next start the parent clears the folders of ids that the
+  list no longer has, unless the list cannot be read, a child still holds the
+  folder, or `<id>/edit/` holds anything (changes not sent): that one is kept and
+  told of.
 
 `tests/remote-daemon-host-test.sh` checks both with children of its own.
 

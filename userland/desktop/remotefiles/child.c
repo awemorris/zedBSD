@@ -207,9 +207,9 @@ static void *child_watchdog_main(void *argument);
 static int child_test(struct child_state *state);
 static void *child_test_main(void *argument);
 static int child_forget(struct child_state *state);
-static void child_remove_folder(struct child_state *state);
+static int child_remove_folder(struct child_state *state);
 static int child_remove_at(int above, const char *name, dev_t device, unsigned depth);
-static void child_forget_password(struct child_state *state);
+static int child_forget_password(struct child_state *state);
 static void child_wait(struct child_state *state, int64_t timeout_ms);
 static void child_read_signals(struct child_state *state);
 static void child_message(struct child_state *state, unsigned op, const char *json, size_t length);
@@ -1182,23 +1182,30 @@ child_test_main(
 	return NULL;
 }
 
-/* Clears away what a removed registration left.  The value is the exit status. */
+/* Clears away what a removed registration left.  The value is the exit status: 1 when something is left. */
 static int
 child_forget(
 	struct child_state *state)
 {
-	/* The directory of the registration, and its saved password. */
-	if (state->forget_folder != 0)
-		child_remove_folder(state);
-	if (state->forget_secret != 0)
-		child_forget_password(state);
+	int folder_error;
+	int secret_error;
 
-	/* Succeeded: what could be cleared is. */
+	/* The directory of the registration, and its saved password. */
+	folder_error = 0;
+	secret_error = 0;
+	if (state->forget_folder != 0)
+		folder_error = child_remove_folder(state);
+	if (state->forget_secret != 0)
+		secret_error = child_forget_password(state);
+	if (folder_error != 0 || secret_error != 0)
+		return 1;
+
+	/* Succeeded: nothing is left. */
 	return 0;
 }
 
-/* Removes ~/.local/share/keiland/remote/<id>/ and all in it, following no link. */
-static void
+/* Removes ~/.local/share/keiland/remote/<id>/ and all in it, following no link.  0 or an errno. */
+static int
 child_remove_folder(
 	struct child_state *state)
 {
@@ -1207,20 +1214,26 @@ child_remove_folder(
 	int above;
 	int written;
 	int result;
+	int error;
 
 	/* The parent's directory, which holds every registration's. */
 	written = snprintf(path, sizeof(path), "%s/.local/share/keiland/remote", state->home);
 	if (written < 0 || (size_t)written >= sizeof(path))
-		return;
+		return ENAMETOOLONG;
 	above = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (above < 0)
-		return;
+		return errno == ENOENT ? 0 : errno;
 
 	/* Only what is on the same file system as it goes. */
 	result = fstat(above, &status);
-	if (result == 0)
-		(void)child_remove_at(above, state->entry.id, status.st_dev, 0U);
+	if (result != 0)
+		error = errno;
+	else
+		error = child_remove_at(above, state->entry.id, status.st_dev, 0U);
 	(void)close(above);
+
+	/* What stopped it, or 0. */
+	return error;
 }
 
 /* Removes name in the directory above, and all below it; a link goes itself.  0 or an errno. */
@@ -1284,8 +1297,8 @@ child_remove_at(
 	return result != 0 ? errno : 0;
 }
 
-/* Erases the saved password of the registration. */
-static void
+/* Erases the saved password of the registration.  0, also without one or without a store, or an errno. */
+static int
 child_forget_password(
 	struct child_state *state)
 {
@@ -1304,8 +1317,14 @@ child_forget_password(
 
 	/* A label that cannot be made was never saved under. */
 	error = rf_registration_label(&state->entry, RF_ASK_PASSWORD, subject, label, sizeof(label));
-	if (error == 0)
-		(void)kl_secret_erase(label);
+	if (error != 0)
+		return 0;
+	error = kl_secret_erase(label);
+	if (error == ENOENT || error == ENOTSUP)
+		return 0;
+
+	/* What the store answered. */
+	return error;
 }
 
 /* Waits for the wire, a signal or a wake-up, at most timeout_ms, and takes what came. */
