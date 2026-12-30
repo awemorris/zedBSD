@@ -127,7 +127,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
-	"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
+	"$SYNC/alarms.c" "$SYNC/trouble.c" "$ROOT/userland/desktop/calendar/date.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
 	"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
 	$CALENDAR_CORE $ONLINE_CORE \
 	"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
