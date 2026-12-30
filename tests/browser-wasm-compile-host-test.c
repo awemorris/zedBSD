@@ -1,0 +1,972 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Checks the translation of WebAssembly's functions into code units of raw
+ * numbers (libbrowser/wasm/compile.c): modules built by hand are read,
+ * validated, translated and run, their answers compared with ones worked out
+ * by hand, every unit checked against its instance, the time of the
+ * translation measured at two sizes, each of its allocations made to fail,
+ * and, when WASM_SPEC_CASES names a file of modules taken from the
+ * specification's tests, every function of each of them translated.
+ */
+
+#include "vm/vm.h"
+#include "vm/bytecode.h"
+#include "vm/raw.h"
+#include "js/js.h"
+#include "js/builtin.h"
+#include "base/base.h"
+#include "wasm/module.h"
+#include "wasm/validate.h"
+#include "wasm/compile.h"
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#if !VM_HEAP_NEW
+#error "this test is for the heap of vm/cell.h"
+#endif
+
+/* The most functions, types and globals of a module of this test. */
+#define TEST_FUNCTIONS		32U
+#define TEST_TYPES		64U
+#define TEST_GLOBALS		8U
+
+/* The most programs, each with a pinned slot for its instance. */
+#define TEST_PROGRAMS		256U
+
+/* The pages of the memory of an instance, and the most it may grow to. */
+#define TEST_PAGES_MAX		4U
+
+/* The most arguments or results of a call from C. */
+#define TEST_VALUES		16U
+
+/* The most seconds the whole program may take before the alarm ends it. */
+#define TEST_SECONDS		800
+
+/* A growing run of bytes. */
+struct blob {
+	uint8_t *data;
+	size_t size;
+	size_t room;
+};
+
+/* A module being written: the contents of its sections and what the test must know of them. */
+struct text {
+	struct blob types;
+	struct blob functions;
+	struct blob code;
+	struct blob globals;
+	struct blob module;
+	uint32_t type_count;
+	uint32_t function_count;
+	uint32_t global_count;
+	uint32_t memory_pages;
+	char type_keys[TEST_TYPES][64];
+	uint64_t global_values[TEST_GLOBALS];
+};
+
+/* An instance of this test: the loop's part, then what it reaches. */
+struct test_instance {
+	struct vm_raw_instance raw;
+	vm_value functions[TEST_FUNCTIONS];
+	uint64_t *globals[TEST_GLOBALS];
+	uint64_t values[TEST_GLOBALS];
+};
+
+/* A module and the one instance of it. */
+struct program {
+	struct wasm_module *module;
+	struct test_instance *instance;
+	vm_value *slot;
+	uint32_t type_ids[TEST_TYPES];
+};
+
+static struct vm_heap *test_heap;
+static struct vm_realm *test_realm;
+static unsigned test_checks;
+static unsigned test_failures;
+
+/* The instances' slots, and the slots of the values passed and received. */
+static vm_value test_slots[TEST_PROGRAMS];
+static vm_value test_stub;
+static vm_value test_entry;
+static vm_value test_arguments[TEST_VALUES];
+static vm_value test_results[TEST_VALUES];
+
+/* The programs, which the host finds its module by. */
+static struct program test_programs[TEST_PROGRAMS];
+static unsigned test_program_count;
+
+/* The memory every instance shows. */
+static struct vm_raw_memory test_memory_object;
+static unsigned char test_memory[TEST_PAGES_MAX * VM_RAW_PAGE_BYTES];
+
+/* The last trap's reason, and the allocation that is to fail next (0 for none). */
+static int test_last_trap;
+static long test_countdown;
+
+void *wasm_test_malloc(size_t size);
+void *wasm_test_calloc(size_t count, size_t size);
+void *wasm_test_realloc(void *pointer, size_t size);
+
+static void check(const char *label, int condition);
+static void blob_byte(struct blob *blob, uint8_t byte);
+static void blob_bytes(struct blob *blob, const uint8_t *bytes, size_t size);
+static void blob_unsigned(struct blob *blob, uint64_t value);
+static void blob_signed(struct blob *blob, int64_t value);
+static void blob_section(struct blob *blob, unsigned id, uint32_t count, const struct blob *contents);
+static uint8_t type_byte(char letter);
+static void text_begin(struct text *text);
+static void text_free(struct text *text);
+static uint32_t text_type(struct text *text, const char *parameters, const char *results);
+static uint32_t text_function(struct text *text, const char *parameters, const char *results, const char *locals, const uint8_t *body, size_t size);
+static void text_global(struct text *text, char letter, unsigned changes, int64_t value);
+static void text_finish(struct text *text);
+static struct wasm_module *text_module(struct text *text, const char *label);
+static int test_trap(struct vm_realm *realm, enum vm_raw_trap reason);
+static int test_function(struct vm_realm *realm, struct vm_raw_instance *instance, uint32_t index);
+static int test_ready(struct vm_realm *realm, const vm_value *function);
+static int test_operation(struct vm_realm *realm, struct vm_raw_instance *instance, const struct vm_code *code, const uint32_t *words, uint64_t *registers);
+static void test_visit(struct vm_visitor *visitor, struct vm_cell *cell);
+static struct program *program_new(struct text *text, const char *label);
+static struct program *program_of(const struct vm_raw_instance *instance);
+static int program_run(struct program *program, uint32_t function, const uint64_t *arguments, uint64_t *results);
+static void expect(const char *label, struct program *program, uint32_t function, const uint64_t *arguments, const uint64_t *expected, uint32_t count);
+static void expect_one(const char *label, struct program *program, uint32_t function, uint64_t first, uint64_t second, uint64_t expected);
+static uint32_t unit_length(const struct wasm_module *module, uint32_t function, int *status);
+static int unit_check(const struct wasm_module *module, uint32_t function, int *translated);
+static void check_units(const char *label, const struct program *program);
+static void test_add(void);
+static void test_globals(void);
+
+/* The host of this test's instances. */
+static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
+
+/* The class of an instance's body: it traces the functions. */
+static const struct vm_native_class test_class = {
+	{ "wasm-compile-test-instance", test_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+
+/* A function of a module from the bytes of its body. */
+#define FUNCTION(text, parameters, results, locals, ...) \
+	do { \
+		static const uint8_t body[] = {__VA_ARGS__}; \
+		text_function(text, parameters, results, locals, body, sizeof(body)); \
+	} while (0)
+
+/*
+ * Makes a heap and a realm, then runs every group of cases.
+ */
+int
+main(
+	void)
+{
+	unsigned index;
+	int status;
+
+	/* A line at a time, so that what was said stays when the alarm ends the program. */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	alarm(TEST_SECONDS);
+
+	/* The heap and the realm, with the builtins the errors need. */
+	status = vm_heap_create(&test_heap, 0);
+	if (status != 0)
+		return 2;
+	vm_heap_set_stack_base(test_heap, __builtin_frame_address(0));
+	status = vm_realm_create(test_heap, &test_realm);
+	if (status != 0)
+		return 2;
+	status = js_install_builtins(test_realm);
+	if (status != 0)
+		return 2;
+
+	/* The memory every instance shows, and the slots. */
+	test_memory_object.bytes = test_memory;
+	test_memory_object.size = VM_RAW_PAGE_BYTES;
+	test_stub = VM_VALUE_NULL;
+	test_entry = VM_VALUE_NULL;
+	status = vm_pin_global(test_heap, &test_stub);
+	if (status == 0)
+		status = vm_pin_global(test_heap, &test_entry);
+	for (index = 0U; status == 0 && index < TEST_PROGRAMS; index++)
+		status = vm_pin_global(test_heap, &test_slots[index]);
+	for (index = 0U; status == 0 && index < TEST_VALUES; index++) {
+		test_arguments[index] = VM_VALUE_NULL;
+		test_results[index] = VM_VALUE_NULL;
+		status = vm_pin_global(test_heap, &test_arguments[index]);
+		if (status == 0)
+			status = vm_pin_global(test_heap, &test_results[index]);
+	}
+	if (status != 0)
+		return 2;
+
+	/* The groups of cases. */
+	test_add();
+	test_globals();
+
+	/* Everything the programs, the realm and the heap hold. */
+	for (index = 0U; index < test_program_count; index++)
+		wasm_module_free(test_programs[index].module);
+	vm_realm_destroy(test_realm);
+	vm_heap_destroy(test_heap);
+
+	printf("%u checks, %u failures\n", test_checks, test_failures);
+	if (test_failures != 0U)
+		return 1;
+
+	/* Succeeded: every case passed. */
+	return 0;
+}
+
+/* The test's allocator: fails the allocation the countdown reaches. */
+void *
+wasm_test_malloc(
+	size_t size)
+{
+	if (test_countdown > 0 && --test_countdown == 0)
+		return NULL;
+
+	return malloc(size);
+}
+
+/* The test's calloc, as wasm_test_malloc. */
+void *
+wasm_test_calloc(
+	size_t count,
+	size_t size)
+{
+	if (test_countdown > 0 && --test_countdown == 0)
+		return NULL;
+
+	return calloc(count, size);
+}
+
+/* The test's realloc, as wasm_test_malloc. */
+void *
+wasm_test_realloc(
+	void *pointer,
+	size_t size)
+{
+	if (test_countdown > 0 && --test_countdown == 0)
+		return NULL;
+
+	return realloc(pointer, size);
+}
+
+/* Counts one check and says which failed. */
+static void
+check(
+	const char *label,
+	int condition)
+{
+	test_checks++;
+	if (condition != 0) {
+		printf("ok %s\n", label);
+		return;
+	}
+
+	test_failures++;
+	printf("FAIL %s\n", label);
+}
+
+/* Appends one byte. */
+static void
+blob_byte(
+	struct blob *blob,
+	uint8_t byte)
+{
+	size_t room;
+
+	if (blob->size == blob->room) {
+		room = blob->room * 2U + 256U;
+		blob->data = realloc(blob->data, room);
+		if (blob->data == NULL)
+			exit(2);
+		blob->room = room;
+	}
+
+	blob->data[blob->size++] = byte;
+}
+
+/* Appends a run of bytes. */
+static void
+blob_bytes(
+	struct blob *blob,
+	const uint8_t *bytes,
+	size_t size)
+{
+	size_t index;
+
+	for (index = 0U; index < size; index++)
+		blob_byte(blob, bytes[index]);
+}
+
+/* Appends an unsigned LEB128 number. */
+static void
+blob_unsigned(
+	struct blob *blob,
+	uint64_t value)
+{
+	while (value >= 0x80U) {
+		blob_byte(blob, (uint8_t)(value | 0x80U));
+		value >>= 7;
+	}
+
+	blob_byte(blob, (uint8_t)value);
+}
+
+/* Appends a signed LEB128 number. */
+static void
+blob_signed(
+	struct blob *blob,
+	int64_t value)
+{
+	uint8_t byte;
+
+	for (;;) {
+		byte = (uint8_t)((uint64_t)value & 0x7fU);
+		value >>= 7;
+		if ((value == 0 && (byte & 0x40U) == 0U) || (value == -1 && (byte & 0x40U) != 0U)) {
+			blob_byte(blob, byte);
+			return;
+		}
+
+		blob_byte(blob, (uint8_t)(byte | 0x80U));
+	}
+}
+
+/* Appends a section: its number, its size, the count of its entries and the entries. */
+static void
+blob_section(
+	struct blob *blob,
+	unsigned id,
+	uint32_t count,
+	const struct blob *contents)
+{
+	struct blob counted;
+
+	memset(&counted, 0, sizeof(counted));
+	blob_unsigned(&counted, count);
+	blob_bytes(&counted, contents->data, contents->size);
+	blob_byte(blob, (uint8_t)id);
+	blob_unsigned(blob, counted.size);
+	blob_bytes(blob, counted.data, counted.size);
+	free(counted.data);
+}
+
+/* The byte of a value type by its letter. */
+static uint8_t
+type_byte(
+	char letter)
+{
+	switch (letter) {
+	case 'i':
+		return WASM_TYPE_I32;
+	case 'I':
+		return WASM_TYPE_I64;
+	case 'f':
+		return WASM_TYPE_F32;
+	case 'F':
+		return WASM_TYPE_F64;
+	case 'r':
+		return WASM_TYPE_FUNCREF;
+	default:
+		break;
+	}
+
+	return WASM_TYPE_EXTERNREF;
+}
+
+/* Starts a module with no sections. */
+static void
+text_begin(
+	struct text *text)
+{
+	memset(text, 0, sizeof(*text));
+}
+
+/* Frees what a module being written holds. */
+static void
+text_free(
+	struct text *text)
+{
+	free(text->types.data);
+	free(text->functions.data);
+	free(text->code.data);
+	free(text->globals.data);
+	free(text->module.data);
+	text_begin(text);
+}
+
+/* Finds or adds a function type, and says its number. */
+static uint32_t
+text_type(
+	struct text *text,
+	const char *parameters,
+	const char *results)
+{
+	char key[64];
+	uint32_t index;
+	size_t at;
+
+	snprintf(key, sizeof(key), "%s>%s", parameters, results);
+	for (index = 0U; index < text->type_count; index++) {
+		if (strcmp(text->type_keys[index], key) == 0)
+			return index;
+	}
+
+	if (text->type_count >= TEST_TYPES)
+		exit(2);
+	strcpy(text->type_keys[text->type_count], key);
+	blob_byte(&text->types, 0x60U);
+	blob_unsigned(&text->types, strlen(parameters));
+	for (at = 0U; at < strlen(parameters); at++)
+		blob_byte(&text->types, type_byte(parameters[at]));
+	blob_unsigned(&text->types, strlen(results));
+	for (at = 0U; at < strlen(results); at++)
+		blob_byte(&text->types, type_byte(results[at]));
+	return text->type_count++;
+}
+
+/* Adds a function of the given type, with one local for each letter of locals, and says its number. */
+static uint32_t
+text_function(
+	struct text *text,
+	const char *parameters,
+	const char *results,
+	const char *locals,
+	const uint8_t *body,
+	size_t size)
+{
+	struct blob entry;
+	uint32_t type;
+	size_t at;
+
+	type = text_type(text, parameters, results);
+	blob_unsigned(&text->functions, type);
+	memset(&entry, 0, sizeof(entry));
+	blob_unsigned(&entry, strlen(locals));
+	for (at = 0U; at < strlen(locals); at++) {
+		blob_unsigned(&entry, 1U);
+		blob_byte(&entry, type_byte(locals[at]));
+	}
+
+	blob_bytes(&entry, body, size);
+	blob_unsigned(&text->code, entry.size);
+	blob_bytes(&text->code, entry.data, entry.size);
+	free(entry.data);
+	return text->function_count++;
+}
+
+/* Adds a global of a number type with its first value. */
+static void
+text_global(
+	struct text *text,
+	char letter,
+	unsigned changes,
+	int64_t value)
+{
+	if (text->global_count >= TEST_GLOBALS)
+		exit(2);
+	blob_byte(&text->globals, type_byte(letter));
+	blob_byte(&text->globals, (uint8_t)changes);
+	if (letter == 'I') {
+		blob_byte(&text->globals, WASM_OP_I64_CONST);
+	} else {
+		blob_byte(&text->globals, WASM_OP_I32_CONST);
+	}
+
+	blob_signed(&text->globals, value);
+	blob_byte(&text->globals, WASM_OP_END);
+	text->global_values[text->global_count] = (uint64_t)value;
+	text->global_count++;
+}
+
+/* Puts the module together from its sections. */
+static void
+text_finish(
+	struct text *text)
+{
+	static const uint8_t header[] = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+	struct blob memory;
+
+	text->module.size = 0U;
+	blob_bytes(&text->module, header, sizeof(header));
+	blob_section(&text->module, 1U, text->type_count, &text->types);
+	blob_section(&text->module, 3U, text->function_count, &text->functions);
+	if (text->memory_pages != 0U) {
+		memset(&memory, 0, sizeof(memory));
+		blob_byte(&memory, 0x00U);
+		blob_unsigned(&memory, text->memory_pages);
+		blob_section(&text->module, 5U, 1U, &memory);
+		free(memory.data);
+	}
+
+	if (text->global_count != 0U)
+		blob_section(&text->module, 6U, text->global_count, &text->globals);
+	blob_section(&text->module, 10U, text->function_count, &text->code);
+}
+
+/* Reads and validates the module written; NULL, having said so, when it is refused. */
+static struct wasm_module *
+text_module(
+	struct text *text,
+	const char *label)
+{
+	struct wasm_module *module;
+	struct wasm_error error;
+	int status;
+
+	text_finish(text);
+	module = NULL;
+	status = wasm_module_read(text->module.data, text->module.size, &module, &error);
+	if (status != 0) {
+		printf("  %s: not read: %s @%u\n", label, error.text, (unsigned)error.offset);
+		check(label, 0);
+		return NULL;
+	}
+
+	status = wasm_module_check(module, &error);
+	if (status != 0) {
+		printf("  %s: not valid: %s @%u\n", label, error.text, (unsigned)error.offset);
+		check(label, 0);
+		wasm_module_free(module);
+		return NULL;
+	}
+
+	return module;
+}
+
+/* The host's trap: notes the reason and throws a TypeError. */
+static int
+test_trap(
+	struct vm_realm *realm,
+	enum vm_raw_trap reason)
+{
+	int status;
+
+	test_last_trap = (int)reason;
+	status = vm_throw_type_error(realm, "trap");
+	return status;
+}
+
+/* Fills an empty entry with a stub of the function's type. */
+static int
+test_function(
+	struct vm_realm *realm,
+	struct vm_raw_instance *instance,
+	uint32_t index)
+{
+	struct program *program;
+	uint32_t type;
+	int status;
+
+	program = program_of(instance);
+	type = program->module->functions[index].type;
+	status = vm_raw_function_new(realm, program->slot, program->type_ids[type], index, &test_stub);
+	if (status != 0)
+		return status;
+	vm_native_write(test_heap, &instance->native, &instance->functions[index], test_stub);
+	return 0;
+}
+
+/* Compiles the stub of a function. */
+static int
+test_ready(
+	struct vm_realm *realm,
+	const vm_value *function)
+{
+	const struct vm_code *stub;
+	struct vm_function *made;
+	struct program *program;
+	struct vm_code model;
+	uint32_t bad;
+	int status;
+
+	UNUSED_PARAMETER(realm);
+
+	stub = vm_function_fixed_part(*function)->code;
+	made = vm_function_of(*function);
+	program = program_of((struct vm_raw_instance *)(void *)vm_value_as_cell(made->data));
+	status = wasm_function_compile(program->module, stub->lazy_state, program->type_ids, &model);
+	if (status != 0) {
+		printf("  function %u is not translated: %d\n", (unsigned)stub->lazy_state, status);
+		return status;
+	}
+
+	bad = 0U;
+	status = vm_raw_function_fill(test_heap, *function, &model, &bad);
+	if (status != 0)
+		printf("  function %u is refused at word %u: %d\n", (unsigned)stub->lazy_state, (unsigned)bad, status);
+	wasm_compiled_free(&model);
+	return status;
+}
+
+/* The host's instructions: MEMORY_GROW only. */
+static int
+test_operation(
+	struct vm_realm *realm,
+	struct vm_raw_instance *instance,
+	const struct vm_code *code,
+	const uint32_t *words,
+	uint64_t *registers)
+{
+	uint64_t pages;
+	uint64_t grown;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(code);
+
+	if ((words[0] & 0xFFFFU) != VM_RAW_MEMORY_GROW)
+		return EINVAL;
+
+	pages = instance->memory->size / VM_RAW_PAGE_BYTES;
+	grown = pages + (uint32_t)registers[words[1] & 0xFFFFU];
+	if (grown > TEST_PAGES_MAX) {
+		registers[words[0] >> 16] = 0xFFFFFFFFU;
+		return 0;
+	}
+
+	instance->memory->size = grown * VM_RAW_PAGE_BYTES;
+	registers[words[0] >> 16] = pages;
+	return 0;
+}
+
+/* Traces the functions of an instance's body. */
+static void
+test_visit(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct test_instance *instance;
+
+	instance = (struct test_instance *)(void *)cell;
+	vm_visit_values(visitor, instance->functions, TEST_FUNCTIONS);
+}
+
+/* Finds the program of an instance. */
+static struct program *
+program_of(
+	const struct vm_raw_instance *instance)
+{
+	unsigned index;
+
+	for (index = 0U; index < test_program_count; index++) {
+		if (&test_programs[index].instance->raw == instance)
+			return &test_programs[index];
+	}
+
+	exit(2);
+}
+
+/* Makes the program of a module written, with one instance of it. */
+static struct program *
+program_new(
+	struct text *text,
+	const char *label)
+{
+	struct program *program;
+	struct wasm_module *module;
+	struct vm_native *native;
+	struct test_instance *instance;
+	uint32_t index;
+
+	module = text_module(text, label);
+	if (module == NULL)
+		return NULL;
+	if (test_program_count >= TEST_PROGRAMS || module->function_count > TEST_FUNCTIONS || module->global_count > TEST_GLOBALS)
+		exit(2);
+
+	program = &test_programs[test_program_count];
+	program->module = module;
+	program->slot = &test_slots[test_program_count];
+	for (index = 0U; index < module->type_count; index++)
+		program->type_ids[index] = index;
+
+	native = vm_native_new(test_heap, &test_class, sizeof(struct test_instance));
+	if (native == NULL)
+		exit(2);
+	instance = (struct test_instance *)(void *)native;
+	*program->slot = vm_value_cell(native);
+	program->instance = instance;
+	instance->raw.host = &test_host;
+	instance->raw.memory = &test_memory_object;
+	instance->raw.functions = instance->functions;
+	instance->raw.function_count = module->function_count;
+	instance->raw.globals = instance->globals;
+	instance->raw.global_count = module->global_count;
+	for (index = 0U; index < TEST_GLOBALS; index++) {
+		instance->values[index] = text->global_values[index];
+		instance->globals[index] = &instance->values[index];
+	}
+
+	test_program_count++;
+	return program;
+}
+
+/* Calls a function of a program from C; the references are in test_arguments and test_results. */
+static int
+program_run(
+	struct program *program,
+	uint32_t function,
+	const uint64_t *arguments,
+	uint64_t *results)
+{
+	struct vm_raw_values taken;
+	struct vm_raw_values given;
+	uint64_t shape;
+	uint32_t task;
+	int status;
+
+	if (program->instance->functions[function] == VM_VALUE_EMPTY) {
+		status = test_function(test_realm, &program->instance->raw, function);
+		if (status != 0)
+			return status;
+	}
+
+	test_entry = program->instance->functions[function];
+	shape = wasm_signature_shape(program->module, program->module->functions[function].type);
+	taken.numbers = (uint64_t *)arguments;
+	taken.references = test_arguments;
+	given.numbers = results;
+	given.references = test_results;
+	task = vm_heap_task_begin(test_heap);
+	(void)task;
+	status = vm_raw_call(test_realm, test_entry, shape, taken, given);
+	vm_heap_task_end(test_heap);
+	if (status == VM_THROWN)
+		test_realm->exception = VM_VALUE_UNDEFINED;
+	return status;
+}
+
+/* Runs a function and compares count number results. */
+static void
+expect(
+	const char *label,
+	struct program *program,
+	uint32_t function,
+	const uint64_t *arguments,
+	const uint64_t *expected,
+	uint32_t count)
+{
+	uint64_t results[TEST_VALUES];
+	uint32_t index;
+	int status;
+	int same;
+
+	memset(results, 0xa5, sizeof(results));
+	status = program_run(program, function, arguments, results);
+	same = 1;
+	for (index = 0U; index < count; index++) {
+		if (results[index] != expected[index])
+			same = 0;
+	}
+
+	if (status != 0 || same == 0) {
+		printf("  status %d, first result %llu\n", status, (unsigned long long)results[0]);
+		same = 0;
+	}
+
+	check(label, same);
+}
+
+/* Runs a function of up to two number parameters and one result. */
+static void
+expect_one(
+	const char *label,
+	struct program *program,
+	uint32_t function,
+	uint64_t first,
+	uint64_t second,
+	uint64_t expected)
+{
+	uint64_t arguments[2];
+
+	if (program == NULL)
+		return;
+
+	arguments[0] = first;
+	arguments[1] = second;
+	expect(label, program, function, arguments, &expected, 1U);
+}
+
+/* The number of instructions of a translated function; status gets the translator's answer. */
+static uint32_t
+unit_length(
+	const struct wasm_module *module,
+	uint32_t function,
+	int *status)
+{
+	static uint32_t type_ids[TEST_TYPES];
+	struct vm_code model;
+	uint32_t offset;
+	uint32_t operation;
+	uint32_t length;
+	uint32_t count;
+
+	*status = wasm_function_compile(module, function, type_ids, &model);
+	if (*status != 0)
+		return 0U;
+
+	count = 0U;
+	for (offset = 0U; offset < model.word_count; offset += length) {
+		operation = model.words[offset] & 0xFFFFU;
+		length = vm_raw_ops[operation].words;
+		if (operation == VM_RAW_BR_TABLE)
+			length = model.words[offset + 1U] + 3U;
+		count++;
+	}
+
+	wasm_compiled_free(&model);
+	return count;
+}
+
+/*
+ * Translates a function and checks the unit against an instance that has the
+ * module's counts; 0 when the answer is one the translator may give and a
+ * unit passes, with translated set when a unit was made.
+ */
+static int
+unit_check(
+	const struct wasm_module *module,
+	uint32_t function,
+	int *translated)
+{
+	static uint64_t value;
+	struct vm_raw_instance instance;
+	uint64_t **globals;
+	uint32_t *type_ids;
+	struct vm_code model;
+	uint32_t index;
+	uint32_t bad;
+	int status;
+	int answer;
+
+	*translated = 0;
+	type_ids = calloc((size_t)module->type_count + 1U, sizeof(*type_ids));
+	globals = calloc((size_t)module->global_count + 1U, sizeof(*globals));
+	if (type_ids == NULL || globals == NULL)
+		exit(2);
+	for (index = 0U; index < module->global_count; index++) {
+		if (module->globals[index].type != WASM_TYPE_FUNCREF && module->globals[index].type != WASM_TYPE_EXTERNREF)
+			globals[index] = &value;
+	}
+
+	memset(&instance, 0, sizeof(instance));
+	instance.globals = globals;
+	instance.global_count = module->global_count;
+	instance.function_count = module->function_count;
+	instance.table_count = module->table_count;
+	instance.element_count = module->element_count;
+	instance.data_count = module->data_count;
+
+	answer = wasm_function_compile(module, function, type_ids, &model);
+	status = 0;
+	if (answer == 0) {
+		*translated = 1;
+		bad = 0U;
+		status = vm_raw_check(&model, &instance, &bad);
+		if (status != 0)
+			printf("  function %u: refused at word %u of %u\n", (unsigned)function, (unsigned)bad, (unsigned)model.word_count);
+		wasm_compiled_free(&model);
+	} else if (answer != ENOTSUP && answer != E2BIG) {
+		printf("  function %u: translator answered %d\n", (unsigned)function, answer);
+		status = answer;
+	}
+
+	free(type_ids);
+	free(globals);
+	return status;
+}
+
+/* Translates every function of a program and checks each unit against its instance's counts. */
+static void
+check_units(
+	const char *label,
+	const struct program *program)
+{
+	uint32_t function;
+	int translated;
+	int status;
+	int passed;
+
+	if (program == NULL)
+		return;
+
+	passed = 1;
+	for (function = 0U; function < program->module->function_count; function++) {
+		status = unit_check(program->module, function, &translated);
+		if (status != 0 || translated == 0)
+			passed = 0;
+	}
+
+	check(label, passed);
+}
+
+/* The first example: two locals added need two instructions, and no copy. */
+static void
+test_add(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint32_t count;
+	int status;
+
+	text_begin(&text);
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_ADD, WASM_OP_END);
+	program = program_new(&text, "add");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("add: every unit passes the check", program);
+	expect_one("add: 2 + 3", program, 0U, 2U, 3U, 5U);
+	expect_one("add: wraps at 32 bits", program, 0U, 0xffffffffU, 2U, 1U);
+	count = unit_length(program->module, 0U, &status);
+	check("add: two instructions", status == 0 && count == 2U);
+}
+
+/* A global of each number type read and written. */
+static void
+test_globals(
+	void)
+{
+	static struct text text;
+	struct program *program;
+
+	text_begin(&text);
+	text_global(&text, 'i', 1U, 7);
+	text_global(&text, 'I', 1U, -3);
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_GLOBAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_ADD, WASM_OP_GLOBAL_SET, 0,
+		 WASM_OP_GLOBAL_GET, 0, WASM_OP_END);
+	FUNCTION(&text, "", "I", "",
+		 WASM_OP_GLOBAL_GET, 1, WASM_OP_I64_CONST, 1, WASM_OP_I64_ADD, WASM_OP_GLOBAL_SET, 1,
+		 WASM_OP_GLOBAL_GET, 1, WASM_OP_END);
+	program = program_new(&text, "globals");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("globals: every unit passes the check", program);
+	expect_one("globals: i32 adds into the global", program, 0U, 5U, 0U, 12U);
+	expect_one("globals: the value stays for the next call", program, 0U, 1U, 0U, 13U);
+	expect_one("globals: i64", program, 1U, 0U, 0U, (uint64_t)-2);
+}
