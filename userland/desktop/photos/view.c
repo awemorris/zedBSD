@@ -90,6 +90,7 @@
 #define VIEW_ID_NEXT		12U
 #define VIEW_ID_IMPORT		13U
 #define VIEW_ID_PICTURE		14U
+#define VIEW_ID_PICTURES	18U
 #define VIEW_ID_CARD_ALBUM	1000U
 #define VIEW_ID_CARD_NAME	15U
 #define VIEW_ID_CARD_NEW	16U
@@ -483,6 +484,7 @@ ph_view_action(
 		break;
 	case PH_ACTION_IMPORT:
 	case PH_ACTION_IMPORT_FOLDER:
+	case PH_ACTION_IMPORT_PICTURES:
 		view->import = action;
 		ph_log("REQUEST import=%u", action);
 		break;
@@ -1460,6 +1462,20 @@ view_grid(
 			empty = "This album has no photos.";
 		(void)kl_text_draw(style->text, style->canvas, area->x + VIEW_MARGIN, area->y + VIEW_HEADER + 40, empty, strlen(empty), VIEW_TEXT_NAME, 0,
 		    style->theme->text_faint);
+
+		/* An empty library offers the folder most people keep their pictures in, with one press. */
+		if (view->list != PH_LIST_FAVORITES && view->list != PH_LIST_ALBUM) {
+			button.x = area->x + VIEW_MARGIN;
+			button.y = area->y + VIEW_HEADER + 58;
+			button.width = kl_button_width(style, "Import My Pictures Folder");
+			clicked = kl_button(ui, style, VIEW_ID_PICTURES, &button, "Import My Pictures Folder", 0U);
+			if (clicked) {
+				kl_ui_clear_focus(ui);
+				ph_view_action(view, PH_ACTION_IMPORT_PICTURES, now_us);
+			}
+		}
+
+		/* No grid. */
 		return;
 	}
 

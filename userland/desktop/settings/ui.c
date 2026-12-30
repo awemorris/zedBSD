@@ -960,7 +960,7 @@ ui_draw_page(
 	} else if (app->search.active != 0) {
 		bottom = se_search_draw(app, canvas, x, panel->y + UI_PAGE_TOP - app->page_scroll, width);
 	} else {
-		/* The Cloud page is headed by a longer name than the list's. */
+		/* The accounts' page tells its header itself: its files view has another. */
 		header = page;
 		top = panel->y + UI_PAGE_TOP - app->page_scroll;
 		if (app->page == SE_PAGE_CLOUD) {

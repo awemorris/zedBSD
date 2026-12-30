@@ -464,7 +464,6 @@ static const struct content_name content_names[] = {
 
 static int read_contents(struct pdf_document *document, struct pdf_object *page, unsigned char **content, size_t *size, unsigned *flags);
 static int append_stream(struct pdf_document *document, struct pdf_object *stream, unsigned char **content, size_t *size, unsigned *flags);
-static void base_matrix(const struct pdf_page_box *box, double matrix[6]);
 static void run_content(struct content_run *run, const unsigned char *data, size_t size, struct pdf_object *resources);
 static int read_operand(struct content_run *run, struct pdf_lexer *lexer, const struct pdf_token *token, size_t token_start);
 static enum content_operator operator_code(const struct pdf_token *token);
@@ -696,6 +695,52 @@ pdf_scan_free(
 }
 
 /*
+ * Makes the matrix from the page's user space to its shown space: the crop
+ * box's top left at the origin, y downward, the page's rotation applied.
+ */
+void
+pdf_page_base_matrix(
+	const struct pdf_page_box *box,
+	double matrix[6])
+{
+	/* Chooses the matrix by the rotation (clockwise, as shown). */
+	switch (box->rotation) {
+	case 90:
+		matrix[0] = 0.0;
+		matrix[1] = 1.0;
+		matrix[2] = 1.0;
+		matrix[3] = 0.0;
+		matrix[4] = -box->crop_bottom;
+		matrix[5] = -box->crop_left;
+		break;
+	case 180:
+		matrix[0] = -1.0;
+		matrix[1] = 0.0;
+		matrix[2] = 0.0;
+		matrix[3] = 1.0;
+		matrix[4] = box->crop_right;
+		matrix[5] = -box->crop_bottom;
+		break;
+	case 270:
+		matrix[0] = 0.0;
+		matrix[1] = -1.0;
+		matrix[2] = -1.0;
+		matrix[3] = 0.0;
+		matrix[4] = box->crop_top;
+		matrix[5] = box->crop_right;
+		break;
+	default:
+		matrix[0] = 1.0;
+		matrix[1] = 0.0;
+		matrix[2] = 0.0;
+		matrix[3] = -1.0;
+		matrix[4] = -box->crop_left;
+		matrix[5] = box->crop_top;
+		break;
+	}
+}
+
+/*
  * Interprets a page into a display list, with a scan or without one, its
  * own content and resources or the ones given; kept (when not NULL) gets
  * the decoded content instead of its being freed, and read_flags the flags
@@ -753,7 +798,7 @@ page_run(
 	run->document = document;
 	run->builder = builder;
 	run->scan = scan;
-	base_matrix(&box, run->stack[0].ctm);
+	pdf_page_base_matrix(&box, run->stack[0].ctm);
 	memcpy(run->pattern_base, run->stack[0].ctm, sizeof(run->pattern_base));
 	if (scan != NULL)
 		memcpy(scan->base, run->stack[0].ctm, sizeof(scan->base));
@@ -931,52 +976,6 @@ append_stream(
 
 	/* Succeeded: the stream's bytes are appended. */
 	return 0;
-}
-
-/*
- * Makes the matrix from the page's user space to its shown space: the crop
- * box's top left at the origin, y downward, the page's rotation applied.
- */
-static void
-base_matrix(
-	const struct pdf_page_box *box,
-	double matrix[6])
-{
-	/* Chooses the matrix by the rotation (clockwise, as shown). */
-	switch (box->rotation) {
-	case 90:
-		matrix[0] = 0.0;
-		matrix[1] = 1.0;
-		matrix[2] = 1.0;
-		matrix[3] = 0.0;
-		matrix[4] = -box->crop_bottom;
-		matrix[5] = -box->crop_left;
-		break;
-	case 180:
-		matrix[0] = -1.0;
-		matrix[1] = 0.0;
-		matrix[2] = 0.0;
-		matrix[3] = 1.0;
-		matrix[4] = box->crop_right;
-		matrix[5] = -box->crop_bottom;
-		break;
-	case 270:
-		matrix[0] = 0.0;
-		matrix[1] = -1.0;
-		matrix[2] = -1.0;
-		matrix[3] = 0.0;
-		matrix[4] = box->crop_top;
-		matrix[5] = box->crop_right;
-		break;
-	default:
-		matrix[0] = 1.0;
-		matrix[1] = 0.0;
-		matrix[2] = 0.0;
-		matrix[3] = -1.0;
-		matrix[4] = -box->crop_left;
-		matrix[5] = box->crop_top;
-		break;
-	}
 }
 
 /*

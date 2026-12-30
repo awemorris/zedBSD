@@ -136,3 +136,4 @@ msg	Keep Both	Beide behalten
 msg	Skip	Überspringen
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	Aus der Cloud laden…
+msg	There is no app to open "{1}".	Es gibt keine App zum Öffnen von „{1}“.

@@ -1,0 +1,793 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The evaluation of bc's trees.  A chain of operators, which the parse
+ * hangs to the left, is walked without recursion.  A line of output is
+ * broken with a backslash after 68 characters, as bc of other systems
+ * breaks it.
+ */
+
+#include "userland/base/bc/run.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The characters of an output line before the backslash that breaks it. */
+#define OUTPUT_COLUMNS	68U
+
+/* The bases ibase and obase may take. */
+#define RUN_IBASE_MAXIMUM	16
+#define RUN_OBASE_MAXIMUM	100
+
+static int run_statement(struct bc_machine *machine, const struct bc_node *statement);
+static int evaluate(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int evaluate_chain(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int apply(struct bc_machine *machine, const struct bc_node *node, enum bc_node_kind operation, struct bc_decimal *result, const struct bc_decimal *right);
+static int compare_values(struct bc_machine *machine, const struct bc_node *node, enum bc_node_kind operation, struct bc_decimal *result, const struct bc_decimal *right);
+static int evaluate_assignment(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int evaluate_adjust(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int evaluate_call_of(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int read_variable(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int write_variable(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *value);
+static int set_special(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *value);
+static struct bc_variable *find_variable(struct bc_machine *machine, const char *name, int create);
+static int print_value(struct bc_machine *machine, const struct bc_node *node, const struct bc_decimal *value);
+static void print_text(struct bc_machine *machine, const char *text);
+static void report(struct bc_machine *machine, const struct bc_node *node, const char *message);
+static void report_errno(struct bc_machine *machine, const struct bc_node *node);
+static int is_binary(enum bc_node_kind kind);
+static int is_relation(enum bc_node_kind kind);
+
+/*
+ * Starts a program: no variables, scale 0 and base 10.
+ */
+void
+bc_machine_init(
+	struct bc_machine *machine)
+{
+	/* The defaults of bc. */
+	memset(machine, 0, sizeof(*machine));
+	machine->ibase = 10;
+	machine->obase = 10;
+}
+
+/*
+ * Frees the variables of a program.
+ */
+void
+bc_machine_free(
+	struct bc_machine *machine)
+{
+	size_t index;
+
+	/* Each variable and the table. */
+	for (index = 0; index < machine->count; index++) {
+		free(machine->variables[index].name);
+		bc_decimal_free(&machine->variables[index].value);
+	}
+	free(machine->variables);
+	machine->variables = NULL;
+	machine->count = 0;
+	machine->capacity = 0;
+}
+
+/*
+ * Runs the statements of a line in order.
+ */
+int
+bc_run(
+	struct bc_machine *machine,
+	const struct bc_node *tree)
+{
+	const struct bc_node *statement;
+	int status;
+
+	/* Each statement, until one quits or fails. */
+	for (statement = tree; statement != NULL; statement = statement->next) {
+		if (statement->kind == BC_QUIT)
+			return 1;
+		status = run_statement(machine, statement);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Succeeded: the line ran. */
+	return 0;
+}
+
+/* Runs one statement: its value, written when the statement writes. */
+static int
+run_statement(
+	struct bc_machine *machine,
+	const struct bc_node *statement)
+{
+	struct bc_decimal value;
+	int status;
+
+	/* The value of the expression under it. */
+	bc_decimal_init(&value);
+	status = evaluate(machine, statement->left, &value);
+	if (status == 0 && statement->kind == BC_PRINT)
+		status = print_value(machine, statement, &value);
+	bc_decimal_free(&value);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Evaluates a node into result, which is zero with nothing held. */
+static int
+evaluate(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *result)
+{
+	int binary;
+	int status;
+
+	/* A chain of binary operators is walked in a loop. */
+	binary = is_binary(node->kind);
+	if (binary) {
+		status = evaluate_chain(machine, node, result);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* The other nodes. */
+	switch (node->kind) {
+	case BC_NUMBER:
+		status = bc_decimal_parse(result, node->text, strlen(node->text), machine->ibase);
+		if (status != 0)
+			report_errno(machine, node);
+		break;
+	case BC_VARIABLE:
+	case BC_SCALE:
+	case BC_IBASE:
+	case BC_OBASE:
+		status = read_variable(machine, node, result);
+		break;
+	case BC_NEGATE:
+		status = evaluate(machine, node->left, result);
+		if (status != 0)
+			return -1;
+		status = bc_decimal_negate(result, result);
+		if (status != 0)
+			report_errno(machine, node);
+		break;
+	case BC_ASSIGN:
+		status = evaluate_assignment(machine, node, result);
+		break;
+	case BC_PRE_ADJUST:
+	case BC_POST_ADJUST:
+		status = evaluate_adjust(machine, node, result);
+		break;
+	case BC_LENGTH:
+	case BC_SCALE_OF:
+	case BC_SQRT:
+		status = evaluate_call_of(machine, node, result);
+		break;
+	default:
+		report(machine, node, "internal error");
+		status = -1;
+		break;
+	}
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/*
+ * Evaluates the chain of binary operators down the left side of a node: the
+ * leftmost operand first, then each operator above it with its right one.
+ */
+static int
+evaluate_chain(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *result)
+{
+	const struct bc_node **chain;
+	const struct bc_node *walk;
+	struct bc_decimal right;
+	size_t length;
+	size_t index;
+	int binary;
+	int status;
+
+	/* How long the chain is. */
+	length = 0;
+	walk = node;
+	binary = is_binary(walk->kind);
+	while (binary) {
+		length++;
+		walk = walk->left;
+		binary = is_binary(walk->kind);
+	}
+
+	/* Its operators from the top. */
+	chain = malloc(length * sizeof(*chain));
+	if (chain == NULL) {
+		report(machine, node, "out of memory");
+		return -1;
+	}
+	walk = node;
+	for (index = 0; index < length; index++) {
+		chain[index] = walk;
+		walk = walk->left;
+	}
+
+	/* The leftmost operand, then each operator from the lowest. */
+	status = evaluate(machine, walk, result);
+	bc_decimal_init(&right);
+	for (index = length; status == 0 && index != 0; index--) {
+		status = evaluate(machine, chain[index - 1U]->right, &right);
+		if (status == 0)
+			status = apply(machine, chain[index - 1U], chain[index - 1U]->kind, result, &right);
+		bc_decimal_free(&right);
+	}
+	free(chain);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/* Replaces result with result operation right. */
+static int
+apply(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	enum bc_node_kind operation,
+	struct bc_decimal *result,
+	const struct bc_decimal *right)
+{
+	int relation;
+	int status;
+
+	/* A relation is 1 or 0. */
+	relation = is_relation(operation);
+	if (relation) {
+		status = compare_values(machine, node, operation, result, right);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* The arithmetic, at the scale now in force. */
+	status = -1;
+	errno = 0;
+	switch (operation) {
+	case BC_ADD:
+		status = bc_decimal_add(result, result, right);
+		break;
+	case BC_SUBTRACT:
+		status = bc_decimal_subtract(result, result, right);
+		break;
+	case BC_MULTIPLY:
+		status = bc_decimal_multiply(result, result, right, machine->scale);
+		break;
+	case BC_DIVIDE:
+		status = bc_decimal_divide(result, result, right, machine->scale);
+		break;
+	case BC_REMAINDER:
+		status = bc_decimal_remainder(result, result, right, machine->scale);
+		break;
+	case BC_POWER:
+		status = bc_decimal_power(result, result, right, machine->scale);
+		break;
+	default:
+		errno = EINVAL;
+		break;
+	}
+
+	/* The domain of these operations excludes only a zero divisor. */
+	if (status != 0) {
+		if (errno == EDOM)
+			report(machine, node, "divide by zero");
+		else
+			report_errno(machine, node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Replaces result with 1 when result relation right holds, and else 0. */
+static int
+compare_values(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	enum bc_node_kind operation,
+	struct bc_decimal *result,
+	const struct bc_decimal *right)
+{
+	int order;
+	int holds;
+	int status;
+
+	/* The order of the two. */
+	status = bc_decimal_compare(result, right, &order);
+	if (status != 0) {
+		report_errno(machine, node);
+		return -1;
+	}
+
+	/* Whether the relation holds of it. */
+	holds = 0;
+	switch (operation) {
+	case BC_LESS:
+		holds = order < 0;
+		break;
+	case BC_LESS_EQUAL:
+		holds = order <= 0;
+		break;
+	case BC_GREATER:
+		holds = order > 0;
+		break;
+	case BC_GREATER_EQUAL:
+		holds = order >= 0;
+		break;
+	case BC_EQUAL:
+		holds = order == 0;
+		break;
+	case BC_NOT_EQUAL:
+		holds = order != 0;
+		break;
+	default:
+		break;
+	}
+	status = bc_decimal_from_long(result, holds);
+	if (status != 0) {
+		report_errno(machine, node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * = and op=: the value stored is the value of the assignment.  op= takes the
+ * value the variable has before the right side is evaluated, as bc of other
+ * systems does.
+ */
+static int
+evaluate_assignment(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *result)
+{
+	struct bc_decimal value;
+	int status;
+
+	/* op= starts from the value the variable has. */
+	if (node->operation != BC_ASSIGN) {
+		status = read_variable(machine, node->left, result);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The value on the right. */
+	bc_decimal_init(&value);
+	status = evaluate(machine, node->right, &value);
+	if (status != 0) {
+		bc_decimal_free(&value);
+		return -1;
+	}
+
+	/* The operation on the two, or the value on the right alone. */
+	if (node->operation != BC_ASSIGN) {
+		status = apply(machine, node, node->operation, result, &value);
+	} else {
+		status = bc_decimal_copy(result, &value);
+		if (status != 0)
+			report_errno(machine, node);
+	}
+	bc_decimal_free(&value);
+	if (status != 0)
+		return -1;
+
+	/* The variable takes it, within its range for scale, ibase and obase. */
+	status = write_variable(machine, node->left, result);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* ++ and --: the variable changes by one; a postfix one gives the old value. */
+static int
+evaluate_adjust(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *result)
+{
+	struct bc_decimal one;
+	struct bc_decimal changed;
+	int status;
+
+	/* The value it has, and one more or less. */
+	bc_decimal_init(&one);
+	bc_decimal_init(&changed);
+	status = read_variable(machine, node->left, result);
+	if (status != 0)
+		goto done;
+	status = bc_decimal_from_long(&one, 1);
+	if (status == 0)
+		status = bc_decimal_copy(&changed, result);
+	if (status != 0) {
+		report_errno(machine, node);
+		goto done;
+	}
+	status = apply(machine, node, node->operation, &changed, &one);
+	if (status != 0)
+		goto done;
+	status = write_variable(machine, node->left, &changed);
+	if (status != 0)
+		goto done;
+
+	/* A prefix one gives the new value. */
+	if (node->kind == BC_PRE_ADJUST) {
+		status = bc_decimal_copy(result, &changed);
+		if (status != 0)
+			report_errno(machine, node);
+	}
+
+done:
+	bc_decimal_free(&one);
+	bc_decimal_free(&changed);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* length(), scale() and sqrt(). */
+static int
+evaluate_call_of(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *result)
+{
+	struct bc_decimal argument;
+	size_t length;
+	int status;
+
+	/* The argument. */
+	bc_decimal_init(&argument);
+	status = evaluate(machine, node->left, &argument);
+	if (status != 0) {
+		bc_decimal_free(&argument);
+		return -1;
+	}
+
+	/* The function of it. */
+	errno = 0;
+	if (node->kind == BC_LENGTH) {
+		length = 0;
+		status = bc_decimal_length(&argument, &length);
+		if (status == 0)
+			status = bc_decimal_from_long(result, (long)length);
+	} else if (node->kind == BC_SCALE_OF) {
+		status = bc_decimal_from_long(result, (long)argument.scale);
+	} else {
+		status = bc_decimal_sqrt(result, &argument, machine->scale);
+	}
+	bc_decimal_free(&argument);
+
+	/* Only the square root has a domain. */
+	if (status != 0) {
+		if (errno == EDOM)
+			report(machine, node, "square root of a negative number");
+		else
+			report_errno(machine, node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* The value of a variable; one never assigned is zero. */
+static int
+read_variable(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *result)
+{
+	struct bc_variable *variable;
+	int status;
+
+	/* The variables with a meaning, then the named ones. */
+	if (node->kind == BC_SCALE) {
+		status = bc_decimal_from_long(result, (long)machine->scale);
+	} else if (node->kind == BC_IBASE) {
+		status = bc_decimal_from_long(result, (long)machine->ibase);
+	} else if (node->kind == BC_OBASE) {
+		status = bc_decimal_from_long(result, (long)machine->obase);
+	} else {
+		variable = find_variable(machine, node->text, 0);
+		if (variable == NULL)
+			return 0;
+		status = bc_decimal_copy(result, &variable->value);
+	}
+	if (status != 0) {
+		report_errno(machine, node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Gives a variable a value, which comes back as what it took. */
+static int
+write_variable(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *value)
+{
+	struct bc_variable *variable;
+	int status;
+
+	/* scale, ibase and obase keep within their ranges. */
+	if (node->kind != BC_VARIABLE) {
+		status = set_special(machine, node, value);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A named variable takes the value as it is. */
+	variable = find_variable(machine, node->text, 1);
+	if (variable == NULL) {
+		report(machine, node, "out of memory");
+		return -1;
+	}
+	status = bc_decimal_copy(&variable->value, value);
+	if (status != 0) {
+		report_errno(machine, node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Sets scale (0 to INT_MAX), ibase (2 to 16) or obase (2 to 100), from the
+ * integer part of the value; one out of range is reported and takes the
+ * nearest end.
+ */
+static int
+set_special(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct bc_decimal *value)
+{
+	const char *name;
+	long wanted;
+	long lowest;
+	long highest;
+	long taken;
+	int status;
+
+	/* The name and the range. */
+	name = "scale";
+	lowest = 0;
+	highest = INT_MAX;
+	if (node->kind == BC_IBASE) {
+		name = "ibase";
+		lowest = 2;
+		highest = RUN_IBASE_MAXIMUM;
+	} else if (node->kind == BC_OBASE) {
+		name = "obase";
+		lowest = 2;
+		highest = RUN_OBASE_MAXIMUM;
+	}
+
+	/* The integer part; one too large for a long goes past the end it is beyond. */
+	wanted = 0;
+	errno = 0;
+	status = bc_decimal_to_long(value, &wanted);
+	if (status != 0) {
+		if (errno != ERANGE) {
+			report_errno(machine, node);
+			return -1;
+		}
+		wanted = LONG_MAX;
+		if (value->value.sign < 0)
+			wanted = LONG_MIN;
+	}
+
+	/* Out of range takes the nearest end. */
+	taken = wanted;
+	if (taken < lowest)
+		taken = lowest;
+	if (taken > highest)
+		taken = highest;
+	if (taken != wanted) {
+		fflush(stdout);
+		fprintf(stderr, "bc: %s:%u: %s out of range, set to %ld\n", machine->source, node->line, name, taken);
+	}
+
+	/* The variable takes it, and so does the value. */
+	if (node->kind == BC_SCALE)
+		machine->scale = (size_t)taken;
+	else if (node->kind == BC_IBASE)
+		machine->ibase = (unsigned)taken;
+	else
+		machine->obase = (unsigned)taken;
+	status = bc_decimal_from_long(value, taken);
+	if (status != 0) {
+		report_errno(machine, node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Finds a variable by name, making it when asked; NULL when there is none. */
+static struct bc_variable *
+find_variable(
+	struct bc_machine *machine,
+	const char *name,
+	int create)
+{
+	struct bc_variable *variables;
+	struct bc_variable *variable;
+	size_t capacity;
+	size_t index;
+	char *copy;
+	int compare;
+
+	/* The one of that name. */
+	for (index = 0; index < machine->count; index++) {
+		compare = strcmp(machine->variables[index].name, name);
+		if (compare == 0)
+			return &machine->variables[index];
+	}
+	if (!create)
+		return NULL;
+
+	/* Room for one more. */
+	if (machine->count == machine->capacity) {
+		capacity = machine->capacity * 2U + 16U;
+		variables = realloc(machine->variables, capacity * sizeof(*variables));
+		if (variables == NULL)
+			return NULL;
+		machine->variables = variables;
+		machine->capacity = capacity;
+	}
+	copy = strdup(name);
+	if (copy == NULL)
+		return NULL;
+
+	/* Succeeded: a new one, zero. */
+	variable = &machine->variables[machine->count];
+	variable->name = copy;
+	bc_decimal_init(&variable->value);
+	machine->count++;
+	return variable;
+}
+
+/* Writes a value and the newline after it. */
+static int
+print_value(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	const struct bc_decimal *value)
+{
+	char *text;
+
+	/* In obase. */
+	text = bc_decimal_format(value, machine->obase);
+	if (text == NULL) {
+		report_errno(machine, node);
+		return -1;
+	}
+	print_text(machine, text);
+	free(text);
+	putchar('\n');
+	machine->column = 0;
+
+	/* Out before the next line is read. */
+	fflush(stdout);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Writes text, breaking a line that would go past its columns. */
+static void
+print_text(
+	struct bc_machine *machine,
+	const char *text)
+{
+	size_t index;
+
+	/* Each character, a backslash and newline before one past the end. */
+	for (index = 0; text[index] != '\0'; index++) {
+		if (machine->column >= OUTPUT_COLUMNS) {
+			fputs("\\\n", stdout);
+			machine->column = 0;
+		}
+		putchar((unsigned char)text[index]);
+		machine->column++;
+	}
+}
+
+/* Reports why a statement failed, with the line it is on. */
+static void
+report(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	const char *message)
+{
+	/* What was written comes out before the message. */
+	fflush(stdout);
+	fprintf(stderr, "bc: %s:%u: %s\n", machine->source, node->line, message);
+	machine->failed = 1;
+}
+
+/* Reports the failure of a calculation from its errno. */
+static void
+report_errno(
+	struct bc_machine *machine,
+	const struct bc_node *node)
+{
+	const char *message;
+
+	/* What the errno of the decimal functions means. */
+	message = "invalid number";
+	if (errno == ENOMEM)
+		message = "out of memory";
+	else if (errno == ERANGE || errno == EOVERFLOW)
+		message = "number too large";
+	report(machine, node, message);
+}
+
+/* Returns whether a node is an operator between two operands. */
+static int
+is_binary(
+	enum bc_node_kind kind)
+{
+	int relation;
+
+	/* The arithmetic and the relations. */
+	if (kind >= BC_ADD && kind <= BC_POWER)
+		return 1;
+	relation = is_relation(kind);
+	if (relation)
+		return 1;
+	return 0;
+}
+
+/* Returns whether a node is a relation. */
+static int
+is_relation(
+	enum bc_node_kind kind)
+{
+	/* The six relations. */
+	if (kind >= BC_LESS && kind <= BC_NOT_EQUAL)
+		return 1;
+	return 0;
+}

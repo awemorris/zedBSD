@@ -1,0 +1,87 @@
+TT begin
+TT inline setProperty color null/object | --x: 1; font-family: serif;
+TT inline setProperty --x null/object | color: red; font-family: serif;
+TT inline setProperty font-family null/object | color: red; --x: 1;
+TT inline setProperty margin null/object | color: red; --x: 1; font-family: serif;
+TT inline setProperty color undefined/undefined | color: red; --x: 1; font-family: serif;
+TT inline setProperty --x undefined/undefined | color: red; --x: undefined; font-family: serif;
+TT inline setProperty font-family undefined/undefined | color: red; --x: 1; font-family: undefined;
+TT inline setProperty margin undefined/undefined | color: red; --x: 1; font-family: serif;
+TT inline setProperty color /string | --x: 1; font-family: serif;
+TT inline setProperty --x /string | color: red; font-family: serif;
+TT inline setProperty font-family /string | color: red; --x: 1;
+TT inline setProperty margin /string | color: red; --x: 1; font-family: serif;
+TT inline setProperty color null/string | color: red; --x: 1; font-family: serif;
+TT inline setProperty --x null/string | color: red; --x: null; font-family: serif;
+TT inline setProperty font-family null/string | color: red; --x: 1; font-family: null;
+TT inline setProperty margin null/string | color: red; --x: 1; font-family: serif;
+TT inline setProperty color 0/number | color: red; --x: 1; font-family: serif;
+TT inline setProperty --x 0/number | color: red; --x: 0; font-family: serif;
+TT inline setProperty font-family 0/number | color: red; --x: 1; font-family: serif;
+TT inline setProperty margin 0/number | color: red; --x: 1; font-family: serif; margin: 0px;
+TT inline priority null/object | color: blue; --x: 1; font-family: serif;
+TT inline priority undefined/undefined | color: blue; --x: 1; font-family: serif;
+TT inline priority /string | color: blue; --x: 1; font-family: serif;
+TT inline priority IMPORTANT/string | color: blue !important; --x: 1; font-family: serif;
+TT inline priority null/string | color: red; --x: 1; font-family: serif;
+TT inline priority !important/string | color: red; --x: 1; font-family: serif;
+TT inline set color | --x: 1; font-family: serif;
+TT inline set fontFamily | color: red; --x: 1;
+TT inline set font-family | color: red; --x: 1;
+TT inline set margin | color: red; --x: 1; font-family: serif;
+TT inline set cssFloat | color: red; --x: 1; font-family: serif;
+TT inline set webkitFilter | color: red; --x: 1; font-family: serif;
+TT inline set cssText | 
+TT inline undefined | 
+TT rule setProperty color null/object | --x: 1; font-family: serif;
+TT rule setProperty --x null/object | color: red; font-family: serif;
+TT rule setProperty font-family null/object | color: red; --x: 1;
+TT rule setProperty margin null/object | color: red; --x: 1; font-family: serif;
+TT rule setProperty color undefined/undefined | color: red; --x: 1; font-family: serif;
+TT rule setProperty --x undefined/undefined | color: red; --x: undefined; font-family: serif;
+TT rule setProperty font-family undefined/undefined | color: red; --x: 1; font-family: undefined;
+TT rule setProperty margin undefined/undefined | color: red; --x: 1; font-family: serif;
+TT rule setProperty color /string | --x: 1; font-family: serif;
+TT rule setProperty --x /string | color: red; font-family: serif;
+TT rule setProperty font-family /string | color: red; --x: 1;
+TT rule setProperty margin /string | color: red; --x: 1; font-family: serif;
+TT rule setProperty color null/string | color: red; --x: 1; font-family: serif;
+TT rule setProperty --x null/string | color: red; --x: null; font-family: serif;
+TT rule setProperty font-family null/string | color: red; --x: 1; font-family: null;
+TT rule setProperty margin null/string | color: red; --x: 1; font-family: serif;
+TT rule setProperty color 0/number | color: red; --x: 1; font-family: serif;
+TT rule setProperty --x 0/number | color: red; --x: 0; font-family: serif;
+TT rule setProperty font-family 0/number | color: red; --x: 1; font-family: serif;
+TT rule setProperty margin 0/number | color: red; --x: 1; font-family: serif; margin: 0px;
+TT rule priority null/object | color: blue; --x: 1; font-family: serif;
+TT rule priority undefined/undefined | color: blue; --x: 1; font-family: serif;
+TT rule priority /string | color: blue; --x: 1; font-family: serif;
+TT rule priority IMPORTANT/string | color: blue !important; --x: 1; font-family: serif;
+TT rule priority null/string | color: red; --x: 1; font-family: serif;
+TT rule priority !important/string | color: red; --x: 1; font-family: serif;
+TT rule set color | --x: 1; font-family: serif;
+TT rule set fontFamily | color: red; --x: 1;
+TT rule set font-family | color: red; --x: 1;
+TT rule set margin | color: red; --x: 1; font-family: serif;
+TT rule set cssFloat | color: red; --x: 1; font-family: serif;
+TT rule set webkitFilter | color: red; --x: 1; font-family: serif;
+TT rule set cssText | 
+TT rule undefined | 
+TT mediaText []
+TT innerHTML []
+TT textContent []
+TT innerText []
+TT text input value []
+TT textarea value []
+TT nodeValue []
+TT data []
+TT td bgColor []
+TT body text []
+TT img border []
+TT iframe marginWidth []
+TT table cellPadding []
+TT td height [null]
+TT font color []
+TT title [null]
+TT replaceData nullbc
+TT end

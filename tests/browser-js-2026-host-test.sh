@@ -276,6 +276,9 @@ await T('fa str',()=>Array.fromAsync('ab'));
 await T('fa this',()=>Array.fromAsync([1],function(v,i){return [this.k,v,i]},{k:9}));
 await T('fa rej',()=>Array.fromAsync([Promise.reject(new RangeError('r'))]));
 await T('fa rejclose',async()=>{let r=[];try{await Array.fromAsync({*[Symbol.iterator](){try{yield Promise.reject(1)}finally{r.push('fin')}}})}catch(e){r.push(e)}return r});
+await T('await rejclose',async()=>{let r=[];try{for await(const v of{[Symbol.iterator](){return{next(){return{value:Promise.reject(2),done:false}},return(){r.push('ret');return{}}}}})r.push(v)}catch(e){r.push(e)}return r});
+await T('await getter',async()=>{let r=[];try{for await(const v of{[Symbol.iterator](){return{next(){return{get value(){throw 3},done:false}},return(){r.push('ret');return{}}}}})r.push(v)}catch(e){r.push(e)}return r});
+await T('await rejgen',async()=>{let r=[];try{for await(const v of{*[Symbol.iterator](){try{yield Promise.reject(4)}finally{r.push('fin')}}})r.push(v)}catch(e){r.push(e)}return r});
 await T('fa ctorlike',()=>Array.fromAsync.call(function(n){this.n=n},{length:1,0:5}));
 await T('fa sync throw',()=>{let p;try{p=Array.fromAsync({get [Symbol.asyncIterator](){throw new RangeError('g')}})}catch(e){return 'sync'}return p});
 P('DONE',1);
@@ -295,6 +298,9 @@ JS fa str = ["a","b"]
 JS fa this = [[9,1,0]]
 JS fa rej = THROW RangeError
 JS fa rejclose = ["fin",1]
+JS await rejclose = ["ret",2]
+JS await getter = [3]
+JS await rejgen = ["fin",4]
 JS fa ctorlike = {"0":5,"n":1,"length":1}
 JS fa sync throw = THROW RangeError
 JS DONE = 1
