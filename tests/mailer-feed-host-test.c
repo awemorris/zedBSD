@@ -18,6 +18,12 @@
  *
  * The test works in the current directory; HOME is a directory under it,
  * named through /proc/self/cwd so that the socket's path stays short.
+ *
+ * The whole window (main.c with the view, the store and libkeiland's widgets)
+ * is also run, on a thread of its own with a fake application: the window
+ * runs only while the test lets it, so that what it drew and holds is read
+ * while it waits.  The words and icons it draws are noted, and clicked where
+ * they were drawn.
  */
 
 #include "userland/desktop/mailer/feed.h"
@@ -32,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -82,6 +89,8 @@ struct test_receiver {
 	struct ol_status_account accounts[4];
 	size_t account_count;
 
+	int status_dirty;
+
 	/* What was asked, and a key whose first request is answered EAGAIN. */
 	struct test_request asked[TEST_ASKED_MAX];
 	size_t asked_count;
@@ -114,6 +123,47 @@ static pthread_mutex_t ready_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned ready_calls;
 
 static struct test_receiver receiver;
+
+/* The words noted of the frames drawn since the last look. */
+struct test_word {
+	char text[160];
+	int x;
+	int baseline;
+};
+
+#define TEST_WORDS_MAX		2048U
+#define TEST_EVENTS_MAX		128U
+
+static struct test_word words[TEST_WORDS_MAX];
+static size_t word_count;
+
+/* The fonts of the window, and what the last launch asked for. */
+static const char *test_font_path;
+static const char *test_fallback_path;
+static const char *test_picture_path;
+static char launched[64];
+
+/* The window's last frame shown. */
+static const uint32_t *shown_pixels;
+
+/*
+ * The window's turn: it runs while the time is before turn_until, then waits
+ * in kl_app_dispatch (turn_parked); the events given to it, and whether it
+ * closed.
+ */
+static pthread_mutex_t turn_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t turn_changed = PTHREAD_COND_INITIALIZER;
+static struct kl_app_event turn_events[TEST_EVENTS_MAX];
+static size_t turn_event_count;
+static long long turn_until;
+static int turn_parked;
+static int turn_done;
+static pthread_t window_thread;
+
+/* What the fake application and window are. */
+static int fake_app;
+static int fake_window;
+static int fake_sync;
 
 static void test_check(int ok, int line, const char *text);
 static int test_ready(void *context);
@@ -151,6 +201,33 @@ static void test_accounts(void);
 static void test_front(void);
 static void test_body(void);
 static void test_queue(void);
+static void test_window(void (*scenario)(void));
+static void window_online(void);
+static void window_none(void);
+static void window_written(void);
+static void window_open(void);
+static void window_close(void);
+static void *window_run(void *argument);
+static void window_give(const struct kl_app_event *event);
+static void window_for(long milliseconds);
+static void window_input(const struct kl_window_event *input);
+static void window_look(void);
+static const struct test_word *window_word(const char *text);
+static int window_has(const char *text);
+static void window_click(const char *text, int dx);
+static void window_status(const char *error, const char *phase, long long last, long long total, long long done);
+static int window_body_there(const char *key);
+static void note_word(const char *string, size_t length, int x, int baseline);
+static void window_picture(const char *name);
+
+int mailer_main(int argc, char **argv);
+int __real_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
+int __real_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+int __real_kl_text_open(struct kl_text *text, const char *regular, const char *fallback);
+int __wrap_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
+int __wrap_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+int __wrap_kl_text_open(struct kl_text *text, const char *regular, const char *fallback);
+unsigned kl_appearance_get(const struct kl_appearance *appearance);
 
 /*
  * libonline's sync calls these of its session and TLS parts, which need
@@ -179,26 +256,29 @@ ol_cancel_is_set(
 	return 0;
 }
 
-/* The window's log, which main.c has and this test does not link. */
-void
-ml_log(
-	const char *format,
-	...)
-{
-	(void)format;
-}
-
 /* Runs every part and tells how many checks failed. */
 int
 main(
-	void)
+	int argc,
+	char **argv)
 {
+	if (argc != 4) {
+		printf("mailer-feed: FAIL (usage)\n");
+		return 2;
+	}
+	test_font_path = argv[1];
+	test_fallback_path = argv[2];
+	test_picture_path = argv[3];
+
 	test_start();
 	test_tables();
 	test_accounts();
 	test_front();
 	test_body();
 	test_queue();
+	test_window(window_online);
+	test_window(window_none);
+	test_window(window_written);
 
 	/* Reports the failures. */
 	if (failures != 0) {
@@ -559,6 +639,9 @@ receiver_thread(
 			ol_control_server_notify_store(receiver.server, receiver.notify[index], serial);
 		}
 		receiver.notify_count = 0;
+		if (receiver.status_dirty)
+			ol_control_server_notify_status(receiver.server);
+		receiver.status_dirty = 0;
 		status = NULL;
 		error = ol_status_to_json("mail", receiver.accounts, receiver.account_count, &status, &status_length);
 		CHECK(error == 0);
@@ -880,7 +963,7 @@ open_feed(
 }
 
 /*
- * E1: two accounts on the disk.  The list comes first, then the first
+ * Two accounts on the disk.  The list comes first, then the first
  * account's inbox, then the other's folders alone; the same without a
  * resident, after which its absence is told once.
  */
@@ -939,7 +1022,7 @@ test_start(
 }
 
 /*
- * E2: a changed table that is told comes within a second, only that
+ * A changed table that is told comes within a second, only that
  * account's; one that is not told comes at the recheck.
  */
 static void
@@ -988,7 +1071,7 @@ test_tables(
 }
 
 /*
- * E3: an account added without a table shows its name, then its folders
+ * An account added without a table shows its name, then its folders
  * once the table is made; an account removed leaves the list.
  */
 static void
@@ -1042,7 +1125,7 @@ test_accounts(
 }
 
 /*
- * E4: a folder shown is read and, while the window is in front, named to the
+ * A folder shown is read and, while the window is in front, named to the
  * resident every so often; not after it leaves the front.  Get Mail asks for
  * every account.
  */
@@ -1101,7 +1184,7 @@ test_front(
 }
 
 /*
- * E5: a body that is there comes at once, one that is not is asked for once
+ * A body that is there comes at once, one that is not is asked for once
  * and comes when written; a failed one says why and is asked again when the
  * window asks again; an abandoned one never comes.
  */
@@ -1212,7 +1295,7 @@ test_body(
 }
 
 /*
- * E6: while the window takes nothing, a table changing fifty times a second
+ * While the window takes nothing, a table changing fifty times a second
  * leaves one form of the account in the queue; closing is quick.
  */
 static void
@@ -1268,4 +1351,1161 @@ test_queue(
 
 	receiver_stop();
 	test_account_close(&a);
+}
+
+/*
+ * Runs one scenario of the whole window in a process of its own, since
+ * the window keeps its state for the life of its process.
+ */
+static void
+test_window(
+	void (*scenario)(void))
+{
+	pid_t child;
+	pid_t waited;
+	int status;
+
+	(void)fflush(stdout);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		failures = 0;
+		scenario();
+		exit(failures != 0);
+	}
+
+	status = 0;
+	waited = waitpid(child, &status, 0);
+	CHECK(waited == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/*
+ * No account by hand and one of the resident's: no form; a message chosen
+ * stays chosen with its body over an update; and the status line says each
+ * state of the resident.
+ */
+static void
+window_online(
+	void)
+{
+	struct test_account a;
+	struct kl_window_event input;
+	const struct test_word *word;
+	struct ol_change change;
+	char mail[PATH_MAX];
+	char key[MB_KEY_ROOM];
+	char second[MB_KEY_ROOM];
+	char part[80];
+	char uuid[37];
+	char updated[64];
+	struct tm parts;
+	time_t last;
+	int asked;
+	unsigned taken;
+	int error;
+
+	test_home("w1", mail, sizeof(mail));
+	test_account_make(&a, mail, "acct-a", 1);
+	test_put(&a, a.inbox, "First", 1000);
+	test_put(&a, a.inbox, "Second", 2000);
+	test_key(a.inbox, "First", key);
+	test_key(a.inbox, "Second", second);
+	receiver_start(mail);
+	receiver_status_account("acct-a");
+	last = 1700000000;
+	(void)localtime_r(&last, &parts);
+	(void)snprintf(updated, sizeof(updated), "Updated %02d:%02d", parts.tm_hour, parts.tm_min);
+	window_status("", "idle", last, -1, 0);
+	window_open();
+
+	/* The resident's inbox, with no form, and when it was brought up to date. */
+	window_for(1500);
+	window_look();
+	CHECK(!window_has("Add an Account"));
+	CHECK(window_has("Second"));
+	CHECK(window_has("First"));
+	CHECK(window_has("Microsoft 365"));
+	CHECK(window_has(updated));
+
+	/* In front: the folder named to the resident.  Get Mail asks for every account. */
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_FOCUS;
+	input.pressed = 1;
+	window_input(&input);
+	window_for(300);
+	(void)snprintf(part, sizeof(part), "{\"stream\":\"%s\"}", a.inbox);
+	asked = wait_asked(OL_OP_FRONT, part, 1U, 500);
+	CHECK(asked);
+	window_look();
+	window_click("Get Mail", 5);
+	window_for(300);
+	asked = wait_asked(OL_OP_SYNC, "{}", 1U, 500);
+	CHECK(asked);
+
+	/* A message chosen: its body asked for, and shown when it comes. */
+	window_look();
+	window_click("First", 5);
+	window_for(500);
+	(void)snprintf(part, sizeof(part), "\"key\":\"%s\"", key);
+	asked = wait_asked(MB_ASK_BODY, part, 1U, 500);
+	CHECK(asked);
+	window_look();
+	CHECK(window_has("Getting the message..."));
+	test_body_put(&a, key, MB_BODY_THERE, "", "Hello First");
+	receiver_notify("acct-a");
+	window_for(800);
+	window_look();
+	CHECK(window_has("Hello First"));
+	CHECK(window_body_there(key));
+
+	/* New mail: it appears, and the chosen message stays chosen with its body. */
+	test_put(&a, a.inbox, "Third", 3000);
+	receiver_notify("acct-a");
+	window_for(1000);
+	window_look();
+	CHECK(window_has("Third"));
+	CHECK(window_has("Hello First"));
+	CHECK(window_body_there(key));
+	CHECK(!window_has("No message selected"));
+
+	/* Each word of the status line. */
+	window_status("offline", "offline", last, -1, 0);
+	window_for(600);
+	window_look();
+	CHECK(window_has("Offline"));
+	window_status("sign_in", "sign_in", last, -1, 0);
+	window_for(600);
+	window_look();
+	CHECK(window_has("You need to sign in again."));
+	window_click("You need to sign in again.", 5);
+	window_for(300);
+	CHECK(strcmp(launched, "cloud") == 0);
+	window_status("denied", "denied", last, -1, 0);
+	window_for(600);
+	window_look();
+	CHECK(window_has("This cannot be used with this account."));
+	window_picture("denied");
+	window_status("service", "waiting", last, -1, 0);
+	window_for(600);
+	window_look();
+	CHECK(window_has("The service is having trouble."));
+	window_status("", "syncing", 0, 5000, 1204);
+	window_for(600);
+	window_look();
+	CHECK(window_has("Getting mail: 1,204 of 5,000"));
+	window_picture("progress");
+	window_status("", "syncing", 0, -1, 0);
+	window_for(600);
+	window_look();
+	CHECK(window_has("Getting mail..."));
+
+	/* A change the service refused. */
+	error = mb_change_move(second, a.inbox, a.sent, &change);
+	CHECK(error == 0);
+	uuid[0] = '\0';
+	change.added = 1000;
+	error = ol_incoming_put(a.path, &change, -1, uuid);
+	CHECK(error == 0);
+	ol_change_clear(&change);
+	taken = 0U;
+	error = ol_queue_take(a.queue, &taken);
+	CHECK(error == 0);
+	error = ol_queue_hold(a.queue, "account");
+	CHECK(error == 0);
+	window_status("", "idle", last, -1, 0);
+	receiver_notify("acct-a");
+	window_for(800);
+	window_look();
+	CHECK(window_has("1 change could not be made"));
+
+	/* The resident gone for a while. */
+	receiver_stop();
+	window_for(1800);
+	window_look();
+	CHECK(window_has("Mail is not being updated right now."));
+	CHECK(window_has("Hello First"));
+	word = window_word("Hello First");
+	CHECK(word != NULL);
+	window_picture("away");
+
+	window_close();
+	test_account_close(&a);
+}
+
+/*
+ * No account at all: the form once the resident's list says none, and it
+ * goes when an account of the resident comes.
+ */
+static void
+window_none(
+	void)
+{
+	struct test_account a;
+	char mail[PATH_MAX];
+
+	test_home("w2", mail, sizeof(mail));
+	receiver_start(mail);
+	window_open();
+	window_for(600);
+	window_look();
+	CHECK(window_has("Add an Account"));
+
+	test_account_make(&a, mail, "acct-b", 1);
+	test_put(&a, a.inbox, "Later", 1000);
+	receiver_status_account("acct-b");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_for(2000);
+	window_look();
+	CHECK(!window_has("Add an Account"));
+	CHECK(window_has("Later"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&a);
+}
+
+/*
+ * A form something was written in stays when an account of the resident
+ * comes.
+ */
+static void
+window_written(
+	void)
+{
+	struct test_account a;
+	struct kl_window_event input;
+	char mail[PATH_MAX];
+
+	test_home("w3", mail, sizeof(mail));
+	receiver_start(mail);
+	window_open();
+	window_for(600);
+	window_look();
+	CHECK(window_has("Add an Account"));
+	window_click("Your name", 150);
+	window_for(200);
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_TEXT_COMMIT;
+	(void)snprintf(input.text, sizeof(input.text), "%s", "Alex");
+	window_input(&input);
+	window_for(300);
+	window_look();
+	CHECK(window_has("Alex"));
+
+	test_account_make(&a, mail, "acct-c", 1);
+	receiver_status_account("acct-c");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_for(2000);
+	window_look();
+	CHECK(window_has("Add an Account"));
+	CHECK(window_has("Alex"));
+	CHECK(window_has("Microsoft 365"));
+
+	window_close();
+	receiver_stop();
+	test_account_close(&a);
+}
+
+/* Starts the window and waits until it first waits. */
+static void
+window_open(
+	void)
+{
+	int error;
+
+	turn_until = 0;
+	turn_parked = 0;
+	turn_done = 0;
+	error = pthread_create(&window_thread, NULL, window_run, NULL);
+	CHECK(error == 0);
+	window_for(100);
+}
+
+/* Closes the window and waits for it. */
+static void
+window_close(
+	void)
+{
+	struct kl_window_event input;
+
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_CLOSE;
+	window_input(&input);
+	window_for(1000);
+	CHECK(turn_done);
+	if (turn_done)
+		(void)pthread_join(window_thread, NULL);
+}
+
+/* The window's thread: the whole program. */
+static void *
+window_run(
+	void *argument)
+{
+	static char name[] = "mailer";
+	char *arguments[2];
+	int status;
+
+	(void)argument;
+	arguments[0] = name;
+	arguments[1] = NULL;
+	status = mailer_main(1, arguments);
+	CHECK(status == 0);
+
+	(void)pthread_mutex_lock(&turn_lock);
+	turn_done = 1;
+	(void)pthread_cond_broadcast(&turn_changed);
+	(void)pthread_mutex_unlock(&turn_lock);
+	return NULL;
+}
+
+/* Queues an event for the window. */
+static void
+window_give(
+	const struct kl_app_event *event)
+{
+	(void)pthread_mutex_lock(&turn_lock);
+	if (turn_event_count < TEST_EVENTS_MAX)
+		turn_events[turn_event_count++] = *event;
+	(void)pthread_mutex_unlock(&turn_lock);
+}
+
+/* Lets the window run for a while and waits until it waits again. */
+static void
+window_for(
+	long milliseconds)
+{
+	(void)pthread_mutex_lock(&turn_lock);
+	turn_until = test_now() + milliseconds;
+	turn_parked = 0;
+	(void)pthread_cond_broadcast(&turn_changed);
+	while (!turn_parked && !turn_done)
+		(void)pthread_cond_wait(&turn_changed, &turn_lock);
+	(void)pthread_mutex_unlock(&turn_lock);
+}
+
+/* Gives the window an input. */
+static void
+window_input(
+	const struct kl_window_event *input)
+{
+	struct kl_app_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_APP_WINDOW;
+	event.window = (struct kl_window *)(void *)&fake_window;
+	event.input = *input;
+	window_give(&event);
+}
+
+/* Draws the window whole and notes what it drew. */
+static void
+window_look(
+	void)
+{
+	struct kl_app_event event;
+
+	word_count = 0;
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_APP_THEME;
+	window_give(&event);
+	window_for(100);
+}
+
+/* The first word drawn that is text, or NULL. */
+static const struct test_word *
+window_word(
+	const char *text)
+{
+	size_t index;
+
+	for (index = 0; index < word_count; index++) {
+		if (strcmp(words[index].text, text) == 0)
+			return &words[index];
+	}
+	return NULL;
+}
+
+/* Whether a word was drawn. */
+static int
+window_has(
+	const char *text)
+{
+	const struct test_word *word;
+
+	word = window_word(text);
+	return word != NULL;
+}
+
+/* Clicks where a word was drawn, dx to the right of its start. */
+static void
+window_click(
+	const char *text,
+	int dx)
+{
+	const struct test_word *word;
+	struct kl_window_event input;
+
+	word = window_word(text);
+	CHECK(word != NULL);
+	if (word == NULL)
+		return;
+
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_MOTION;
+	input.x = word->x + dx;
+	input.y = word->baseline - 5;
+	window_input(&input);
+	input.kind = KL_WINDOW_BUTTON;
+	input.code = KL_BUTTON_LEFT;
+	input.pressed = 1;
+	input.arrival_us = (uint64_t)test_now() * 1000U;
+	window_input(&input);
+	input.pressed = 0;
+	input.arrival_us += 1000U;
+	window_input(&input);
+}
+
+/* Has the receiver say the first account is so. */
+static void
+window_status(
+	const char *error,
+	const char *phase,
+	long long last,
+	long long total,
+	long long done)
+{
+	struct ol_status_account *account;
+
+	(void)pthread_mutex_lock(&receiver.lock);
+	account = &receiver.accounts[0];
+	if (receiver.account_count != 0U) {
+		(void)snprintf(account->error, sizeof(account->error), "%s", error);
+		(void)snprintf(account->phase, sizeof(account->phase), "%s", phase);
+		account->last = last;
+		account->total = total;
+		account->done = done;
+		receiver.status_dirty = 1;
+	}
+	(void)pthread_mutex_unlock(&receiver.lock);
+}
+
+/* Whether the message of a key in the window's list has its body. */
+static int
+window_body_there(
+	const char *key)
+{
+	const struct ml_message *messages;
+	size_t count;
+	size_t index;
+
+	messages = ml_messages(&count);
+	for (index = 0; index < count; index++) {
+		if (messages[index].key != NULL && strcmp(messages[index].key, key) == 0)
+			return messages[index].body_state == MB_BODY_THERE;
+	}
+	return 0;
+}
+
+/* Writes the last frame shown as a picture, for the eye. */
+static void
+window_picture(
+	const char *name)
+{
+	char path[PATH_MAX];
+	unsigned char rgb[3];
+	uint32_t pixel;
+	FILE *file;
+	size_t index;
+	int closed;
+
+	if (shown_pixels == NULL)
+		return;
+	(void)snprintf(path, sizeof(path), "%s/%s.ppm", test_picture_path, name);
+	file = fopen(path, "wb");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	fprintf(file, "P6\n1180 740\n255\n");
+	for (index = 0; index < 1180U * 740U; index++) {
+		pixel = shown_pixels[index];
+		rgb[0] = (unsigned char)(pixel >> 16);
+		rgb[1] = (unsigned char)(pixel >> 8);
+		rgb[2] = (unsigned char)pixel;
+		(void)fwrite(rgb, 1U, 3U, file);
+	}
+	closed = fclose(file);
+	CHECK(closed == 0);
+}
+
+/* Notes one word drawn. */
+static void
+note_word(
+	const char *string,
+	size_t length,
+	int x,
+	int baseline)
+{
+	struct test_word *word;
+
+	if (word_count >= TEST_WORDS_MAX)
+		return;
+	word = &words[word_count++];
+	(void)snprintf(word->text, sizeof(word->text), "%.*s", (int)length, string);
+	word->x = x;
+	word->baseline = baseline;
+}
+
+/* The words drawn are noted, then drawn. */
+int
+__wrap_kl_text_draw(
+	struct kl_text *text,
+	struct kl_canvas *canvas,
+	int x,
+	int baseline,
+	const char *string,
+	size_t length,
+	unsigned pixels,
+	int bold,
+	kl_color color)
+{
+	note_word(string, length, x, baseline);
+	return __real_kl_text_draw(text, canvas, x, baseline, string, length, pixels, bold, color);
+}
+
+int
+__wrap_kl_text_draw_fit(
+	struct kl_text *text,
+	struct kl_canvas *canvas,
+	int x,
+	int baseline,
+	const char *string,
+	unsigned pixels,
+	int bold,
+	int width,
+	kl_color color)
+{
+	note_word(string, strlen(string), x, baseline);
+	return __real_kl_text_draw_fit(text, canvas, x, baseline, string, pixels, bold, width, color);
+}
+
+/* The window opens the test's fonts. */
+int
+__wrap_kl_text_open(
+	struct kl_text *text,
+	const char *regular,
+	const char *fallback)
+{
+	(void)regular;
+	(void)fallback;
+	return __real_kl_text_open(text, test_font_path, test_fallback_path);
+}
+
+/* The fake application and window. */
+struct kl_app *
+kl_app_open(
+	const struct kl_app_options *options)
+{
+	(void)options;
+	return (struct kl_app *)(void *)&fake_app;
+}
+
+void
+kl_app_close(
+	struct kl_app *app)
+{
+	(void)app;
+}
+
+struct wl_display *
+kl_app_display(
+	const struct kl_app *app)
+{
+	(void)app;
+	return NULL;
+}
+
+struct kl_window *
+kl_app_window_create(
+	struct kl_app *app,
+	const struct kl_window_options *options)
+{
+	(void)app;
+	(void)options;
+	return (struct kl_window *)(void *)&fake_window;
+}
+
+struct kl_system *
+kl_app_system(
+	struct kl_app *app)
+{
+	(void)app;
+	return NULL;
+}
+
+int
+kl_app_notify(
+	struct kl_app *app,
+	const char *title,
+	const char *body)
+{
+	(void)app;
+	(void)title;
+	(void)body;
+	return 0;
+}
+
+int
+kl_app_dispatch(
+	struct kl_app *app,
+	int timeout_ms)
+{
+	int empty;
+
+	(void)app;
+	(void)pthread_mutex_lock(&turn_lock);
+	while (test_now() >= turn_until) {
+		turn_parked = 1;
+		(void)pthread_cond_broadcast(&turn_changed);
+		(void)pthread_cond_wait(&turn_changed, &turn_lock);
+	}
+	empty = turn_event_count == 0U;
+	(void)pthread_mutex_unlock(&turn_lock);
+
+	if (empty) {
+		if (timeout_ms < 0 || timeout_ms > 10)
+			timeout_ms = 10;
+		test_sleep(timeout_ms);
+	}
+	return 0;
+}
+
+int
+kl_app_take(
+	struct kl_app *app,
+	struct kl_app_event *event)
+{
+	int taken;
+
+	(void)app;
+	(void)pthread_mutex_lock(&turn_lock);
+	taken = turn_event_count != 0U;
+	if (taken) {
+		*event = turn_events[0];
+		turn_event_count--;
+		memmove(turn_events, turn_events + 1, turn_event_count * sizeof(turn_events[0]));
+	}
+	(void)pthread_mutex_unlock(&turn_lock);
+	return taken;
+}
+
+int
+kl_app_post(
+	struct kl_app *app,
+	uint32_t code,
+	void *data)
+{
+	struct kl_app_event event;
+
+	(void)app;
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_APP_POST;
+	event.code = code;
+	event.data = data;
+	window_give(&event);
+	return 0;
+}
+
+int
+kl_launch(
+	struct kl_app *app,
+	const struct kl_launch_options *options)
+{
+	(void)app;
+	(void)snprintf(launched, sizeof(launched), "%s", options->argv[1]);
+	return 0;
+}
+
+uint64_t
+kl_clock_us(
+	void)
+{
+	struct timespec now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000000U + (uint64_t)now.tv_nsec / 1000U;
+}
+
+int
+kl_window_follow_scale(
+	struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+unsigned
+kl_window_scale(
+	const struct kl_window *window)
+{
+	(void)window;
+	return KL_SCALE_BASE;
+}
+
+int
+kl_window_set_pacing(
+	struct kl_window *window,
+	unsigned flags,
+	unsigned max_fps)
+{
+	(void)window;
+	(void)flags;
+	(void)max_fps;
+	return 0;
+}
+
+int
+kl_window_accept_drops(
+	struct kl_window *window,
+	unsigned types)
+{
+	(void)window;
+	(void)types;
+	return 0;
+}
+
+int
+kl_window_set_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count)
+{
+	(void)window;
+	(void)entries;
+	(void)count;
+	return 0;
+}
+
+int
+kl_window_frame_wait(
+	const struct kl_window *window,
+	uint64_t now_us)
+{
+	(void)window;
+	(void)now_us;
+	return 0;
+}
+
+int
+kl_window_present_parts(
+	struct kl_window *window,
+	const uint32_t *pixels,
+	size_t stride,
+	const struct kl_rect *parts,
+	unsigned count)
+{
+	(void)window;
+	shown_pixels = pixels;
+	(void)stride;
+	(void)parts;
+	(void)count;
+	return 0;
+}
+
+int
+kl_window_present_resize(
+	struct kl_window *window,
+	uint32_t *width,
+	uint32_t *height)
+{
+	(void)window;
+	*width = 1180U;
+	*height = 740U;
+	return 0;
+}
+
+int
+kl_window_see_through(
+	const struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+int
+kl_window_set_glass(
+	struct kl_window *window,
+	const struct kl_glass_panel *panels,
+	size_t count)
+{
+	(void)window;
+	(void)panels;
+	(void)count;
+	return 0;
+}
+
+struct xdg_toplevel *
+kl_window_toplevel(
+	const struct kl_window *window)
+{
+	(void)window;
+	return NULL;
+}
+
+void
+kl_window_answer_drop(
+	struct kl_window *window,
+	unsigned actions,
+	unsigned preferred)
+{
+	(void)window;
+	(void)actions;
+	(void)preferred;
+}
+
+void
+kl_window_finish_drop(
+	struct kl_window *window,
+	unsigned action)
+{
+	(void)window;
+	(void)action;
+}
+
+int
+kl_window_receive_drop(
+	struct kl_window *window,
+	char **data,
+	size_t *length,
+	unsigned *type)
+{
+	(void)window;
+	(void)data;
+	(void)length;
+	(void)type;
+	return ENOENT;
+}
+
+/* The theme follows the desktop's appearance: light here. */
+unsigned
+kl_appearance_get(
+	const struct kl_appearance *appearance)
+{
+	(void)appearance;
+	return KL_APPEARANCE_LIGHT;
+}
+
+void
+kl_ui_window_text(
+	struct kl_ui *ui,
+	struct kl_window *window)
+{
+	(void)ui;
+	(void)window;
+}
+
+struct kl_settings *
+kl_settings_open(
+	struct wl_display *display,
+	const char *app)
+{
+	(void)display;
+	(void)app;
+	return NULL;
+}
+
+void
+kl_settings_close(
+	struct kl_settings *settings)
+{
+	(void)settings;
+}
+
+int
+kl_settings_dispatch(
+	struct kl_settings *settings)
+{
+	(void)settings;
+	return 0;
+}
+
+int
+kl_settings_get_int(
+	const struct kl_settings *settings,
+	const char *key,
+	int fallback)
+{
+	(void)settings;
+	(void)key;
+	return fallback;
+}
+
+int
+kl_settings_set_int(
+	struct kl_settings *settings,
+	const char *key,
+	int value,
+	uint32_t *request)
+{
+	(void)settings;
+	(void)key;
+	(void)value;
+	(void)request;
+	return 0;
+}
+
+int
+kl_settings_reset(
+	struct kl_settings *settings,
+	const char *key,
+	uint32_t *request)
+{
+	(void)settings;
+	(void)key;
+	(void)request;
+	return 0;
+}
+
+int
+kl_settings_watch(
+	struct kl_settings *settings,
+	const char *prefix,
+	kl_settings_watch_fn fn,
+	void *data,
+	unsigned *watch)
+{
+	(void)settings;
+	(void)prefix;
+	(void)fn;
+	(void)data;
+	(void)watch;
+	return 0;
+}
+
+struct kl_file_chooser *
+kl_file_chooser_open(
+	struct wl_display *display,
+	struct xdg_toplevel *parent,
+	const struct kl_file_chooser_options *options,
+	const struct kl_file_chooser_listener *listener,
+	void *data)
+{
+	(void)display;
+	(void)parent;
+	(void)options;
+	(void)listener;
+	(void)data;
+	return NULL;
+}
+
+void
+kl_file_chooser_destroy(
+	struct kl_file_chooser *chooser)
+{
+	(void)chooser;
+}
+
+size_t
+kl_file_chooser_count(
+	const struct kl_file_chooser *chooser)
+{
+	(void)chooser;
+	return 0;
+}
+
+const char *
+kl_file_chooser_path(
+	const struct kl_file_chooser *chooser,
+	size_t index)
+{
+	(void)chooser;
+	(void)index;
+	return "";
+}
+
+int
+kl_system_dispatch(
+	struct kl_system *system,
+	unsigned *changed)
+{
+	(void)system;
+	(void)changed;
+	return 0;
+}
+
+int
+kl_system_mail_arrived(
+	struct kl_system *system,
+	const struct kl_mail_arrival *arrival,
+	uint32_t *request)
+{
+	(void)system;
+	(void)arrival;
+	(void)request;
+	return 0;
+}
+
+/* The thread of the accounts by hand, of which the window has none here. */
+int
+ml_sync_start(
+	const struct ml_account_config *accounts,
+	size_t count,
+	int (*ready)(void *context),
+	void *context,
+	struct ml_sync **made)
+{
+	(void)accounts;
+	(void)count;
+	(void)ready;
+	(void)context;
+	*made = (struct ml_sync *)(void *)&fake_sync;
+	return 0;
+}
+
+void
+ml_sync_stop(
+	struct ml_sync *sync)
+{
+	(void)sync;
+}
+
+int
+ml_sync_queue(
+	struct ml_sync *sync,
+	const struct ml_job *job)
+{
+	(void)sync;
+	(void)job;
+	return 0;
+}
+
+int
+ml_sync_take(
+	struct ml_sync *sync,
+	struct ml_result *result)
+{
+	(void)sync;
+	(void)result;
+	return 0;
+}
+
+void
+ml_sync_release(
+	struct ml_result *result)
+{
+	(void)result;
+}
+
+/* The accounts by hand on the disk: none. */
+int
+ml_config_folder(
+	char *folder,
+	size_t size)
+{
+	(void)snprintf(folder, size, "%s", "none");
+	return 0;
+}
+
+int
+ml_accounts_load(
+	const char *folder,
+	struct ml_account_config *accounts,
+	size_t capacity,
+	size_t *count)
+{
+	(void)folder;
+	(void)accounts;
+	(void)capacity;
+	*count = 0;
+	return 0;
+}
+
+int
+ml_accounts_passwords(
+	const char *folder,
+	struct ml_account_config *accounts,
+	size_t count)
+{
+	(void)folder;
+	(void)accounts;
+	(void)count;
+	return 0;
+}
+
+int
+ml_accounts_save_settings(
+	const char *folder,
+	const struct ml_account_config *accounts,
+	size_t count)
+{
+	(void)folder;
+	(void)accounts;
+	(void)count;
+	return 0;
+}
+
+int
+ml_accounts_save_passwords(
+	const char *folder,
+	const struct ml_account_config *accounts,
+	size_t count)
+{
+	(void)folder;
+	(void)accounts;
+	(void)count;
+	return 0;
+}
+
+int
+ml_secret_save(
+	const char *folder,
+	const char *address,
+	const char *password)
+{
+	(void)folder;
+	(void)address;
+	(void)password;
+	return 0;
+}
+
+int
+ml_server_parse(
+	const char *text,
+	unsigned fallback_port,
+	struct ml_server *server)
+{
+	(void)text;
+	(void)fallback_port;
+	(void)server;
+	return EINVAL;
+}
+
+/* A message is not written here. */
+int
+ml_compose_with(
+	const struct ml_account_config *account,
+	const char *to,
+	const char *cc,
+	const char *subject,
+	const char *body,
+	const char *reply_to_id,
+	const struct ml_attachment *attachments,
+	size_t count,
+	time_t now,
+	char **raw,
+	size_t *length)
+{
+	(void)account;
+	(void)to;
+	(void)cc;
+	(void)subject;
+	(void)body;
+	(void)reply_to_id;
+	(void)attachments;
+	(void)count;
+	(void)now;
+	(void)raw;
+	(void)length;
+	return EINVAL;
 }

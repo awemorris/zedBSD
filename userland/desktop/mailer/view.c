@@ -102,6 +102,7 @@
 #define ML_ID_ATTACH		28U
 #define ML_ID_PLACE		29U
 #define ML_ID_RETRY		30U
+#define ML_ID_STATUS		31U
 #define ML_ID_ATTACH_REMOVE	100U
 #define ML_ID_PANE		200U
 
@@ -184,7 +185,7 @@ static void view_setup(struct ml_view *view, struct kl_ui *ui, const struct kl_s
 static void view_request(struct ml_view *view, unsigned action, long message);
 static const char *view_action_name(unsigned action);
 static int view_newer(const struct ml_message *messages, size_t a, size_t b);
-static int view_no_account(void);
+static int view_no_account(const struct ml_view *view);
 static const struct ml_shown *view_account(const struct ml_view *view);
 static const struct ml_place *view_place_of(const struct ml_shown *account, const char *stream);
 static const char *view_inbox(const struct ml_shown *account);
@@ -555,7 +556,7 @@ ml_view_draw(
 	look = view_look(view);
 	normal[0] = ML_VIEW_SIDEBAR;
 	normal[1] = ML_VIEW_LIST;
-	no_account = view_no_account();
+	no_account = view_no_account(view);
 	if (view->narrow) {
 		shown = 0U;
 	} else if (view->adding || no_account) {
@@ -732,7 +733,7 @@ view_layout(
 	view_layout_panes(view, width, height, layout);
 
 	/* The form, when there is no account or one is being added. */
-	no_account = view_no_account();
+	no_account = view_no_account(view);
 	if (!view->adding && !no_account)
 		return;
 
@@ -837,6 +838,7 @@ view_sidebar(
 	size_t online_count;
 	size_t unread;
 	size_t a;
+	unsigned hit;
 	int clicked;
 	int current;
 	int width;
@@ -942,6 +944,17 @@ view_sidebar(
 	if (clicked)
 		ml_view_action(view, ML_ACTION_GET, now_us);
 	(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, view->status, 11U, 0, area->width - 32, style->theme->text_faint);
+
+	/* The line of an account of the resident can be pressed: a sign-in it asks for is done from there. */
+	if (view->online[0] != '\0') {
+		button.x = area->x + 8;
+		button.y = area->y + area->height - 30;
+		button.width = area->width - 16;
+		button.height = 22;
+		hit = kl_ui_hit(ui, ML_ID_STATUS, 0U, &button);
+		if ((hit & KL_HIT_CLICKED) != 0U)
+			view_request(view, ML_ACTION_ONLINE_STATUS, -1);
+	}
 }
 
 /*
@@ -1078,7 +1091,7 @@ view_list(
 	/* The clip goes, the bar shows while the list moves, and a word for an empty list. */
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->list_scroll, style->canvas, &list, style->theme, now_us);
-	if (shown == 0U) {
+	if (shown == 0U && !view->looking) {
 		empty = "No messages";
 		if (waiting)
 			empty = "Getting mail...";
@@ -2013,7 +2026,7 @@ view_setup(
 	clicked = kl_button(ui, style, ML_ID_SIGN_IN, &button, done, KL_BUTTON_PRIMARY);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_SIGN_IN, now_us);
-	no_account = view_no_account();
+	no_account = view_no_account(view);
 	if (!no_account) {
 		button.x -= button.width + 8;
 		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, "Cancel", 0U);
@@ -2248,10 +2261,15 @@ view_setup_clear(
 
 /* Tells whether there is no account at all, by hand or of the resident. */
 static int
-view_no_account(void)
+view_no_account(
+	const struct ml_view *view)
 {
 	size_t hand_count;
 	size_t online_count;
+
+	/* Not said while the resident's accounts are not yet known. */
+	if (view->looking)
+		return 0;
 
 	/* Either kind. */
 	(void)ml_accounts(&hand_count);
