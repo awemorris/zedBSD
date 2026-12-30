@@ -21,6 +21,7 @@
 #include "css/css.h"
 #include "js/builtin.h"
 #include "net/net.h"
+#include "text/segment.h"
 #include "base/collate.h"
 #include "base/encoding.h"
 #include "base/os-error.h"
@@ -107,6 +108,9 @@ struct prelude_open_features {
 /* The most rectangles one textRects lists. */
 #define PRELUDE_RECTS_MAX	1048576U
 
+/* The most boundaries segmentEnds gives at once. */
+#define PRELUDE_SEGMENTS_MAX	1024U
+
 /* What the editing hook is asked (the prelude's editing.js holds the same numbers). */
 #define PRELUDE_EDITING_TARGET		0
 #define PRELUDE_EDITING_APPLY		1
@@ -166,6 +170,7 @@ static int prelude_language(struct vm_realm *realm, vm_value this_value, const v
 static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_collate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_collate_setting(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, unsigned maximum, unsigned *setting);
+static int prelude_segment_ends(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_zone_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_run_data(struct vm_realm *realm, const struct prelude_piece *pieces, size_t count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -313,6 +318,7 @@ static int prelude_media_query_array(struct vm_realm *realm, const struct wb_uni
 static int prelude_container_queries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_media_query_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_cookie_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_svg_string_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_cookie_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_viewport_exact(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_viewport_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -355,6 +361,8 @@ static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, con
 static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_easing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ease(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2264,6 +2272,88 @@ prelude_collate(
 
 	/* Succeeded: -1, 0 or 1. */
 	*result = vm_value_int32(order);
+	return 0;
+}
+
+/*
+ * segmentEnds(string, offset, kind, limit): the ends of the segments of a
+ * string from the boundary at offset on, at most limit of them, each as
+ * end * 2 + 1 for a word of letters, digits or ideographs and end * 2
+ * otherwise (text/segment.h; kind 0 is grapheme, 1 word, 2 sentence).
+ */
+static int
+prelude_segment_ends(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_text *text;
+	const uint16_t *units;
+	struct wb_units copy;
+	vm_value string;
+	vm_value ends[PRELUDE_SEGMENTS_MAX];
+	size_t length;
+	size_t offset;
+	double offset_number;
+	double limit_number;
+	unsigned kind;
+	unsigned found;
+	int word_like;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The arguments, which the prelude made. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &offset_number);
+	if (status == 0)
+		status = prelude_collate_setting(realm, args, count, 2, TEXT_SEGMENT_SENTENCE, &kind);
+	if (status == 0)
+		status = vm_to_number(realm, js_argument(args, count, 3), &limit_number);
+	if (status != 0)
+		return status;
+	string = js_argument(args, count, 0);
+	if (!vm_value_is_string(string) || !(offset_number >= 0) || !(limit_number >= 0))
+		return EINVAL;
+	if (limit_number > PRELUDE_SEGMENTS_MAX)
+		limit_number = PRELUDE_SEGMENTS_MAX;
+
+	/* The units of the string: its own when it has them, else a copy.  Nothing collects until the array is made. */
+	text = vm_text_of(string);
+	length = vm_text_length(text);
+	wb_units_init(&copy);
+	if (vm_text_wide(text)) {
+		units = vm_text_units(text);
+	} else {
+		status = vm_text_append_units(text, &copy);
+		if (status != 0) {
+			wb_units_release(&copy);
+			return status;
+		}
+		units = copy.data;
+	}
+
+	/* The boundaries one after another. */
+	offset = 0;
+	if (offset_number < (double)length)
+		offset = (size_t)offset_number;
+	else
+		offset = length;
+	found = 0;
+	while (offset < length && found < (unsigned)limit_number) {
+		offset = text_segment_end(units, length, offset, (enum text_segment_kind)kind, &word_like);
+		ends[found] = vm_value_number((double)offset * 2.0 + (double)word_like);
+		found++;
+	}
+	wb_units_release(&copy);
+
+	/* The array of them, numbers, which are no cells. */
+	status = js_builtin_array(realm, ends, found, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the boundaries. */
 	return 0;
 }
 
@@ -8627,6 +8717,28 @@ prelude_set_cookie_hook(
 	return 0;
 }
 
+/* setSvgStringHook(function): the function that gives an SVG element's href as an SVGAnimatedString. */
+static int
+prelude_set_svg_string_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setSvgStringHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->svg_string_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
 /* cookieWatch(on): starts or stops watching the cookies for this window; watching begins after the changes there are now. */
 static int
 prelude_cookie_watch(
@@ -11647,6 +11759,70 @@ prelude_script_animation(
 		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, rate, number[7] == 2.0 ? 2 : 1);
 	wb_buffer_release(&easing);
 	free(units);
+	return status;
+}
+
+/* easing(text): the computed text of an easing a script wrote (linear() with every point's position), or null when it is none. */
+static int
+prelude_easing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct wb_buffer text;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_string(value))
+		return 0;
+
+	/* The units are copied before anything is made on the heap. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	if (status == 0)
+		status = css_timing_canonical(units.data, units.length, &text);
+	if (status == 0)
+		status = bind_string(realm, wb_buffer_string(&text), result);
+	if (status == EINVAL)
+		status = 0;
+	wb_units_release(&units);
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* ease(text, x): the value of an easing's computed text at a progress. */
+static int
+prelude_ease(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer text;
+	double progress;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_number(realm, js_argument(args, count, 1), &progress);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&text);
+	status = prelude_utf8_argument(args, count, 0, &text, &present);
+	if (status == 0 && present)
+		progress = (double)css_timing_ease((float)progress, wb_buffer_string(&text));
+	if (status == 0)
+		*result = vm_value_number(progress);
+	wb_buffer_release(&text);
 	return status;
 }
 
@@ -15941,6 +16117,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "collate", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "segmentEnds", 4, prelude_segment_ends, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "segmentEnds", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "zoneData", 0, prelude_zone_data, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "zoneData", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -16232,6 +16412,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "scriptAnimation", 13, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "easing", 1, prelude_easing, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "easing", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ease", 2, prelude_ease, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ease", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)
@@ -16587,6 +16775,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setCookieHook", 1, prelude_set_cookie_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCookieHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setSvgStringHook", 1, prelude_set_svg_string_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setSvgStringHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cookieWatch", 1, prelude_cookie_watch, NULL, &function);
 	if (status == 0)

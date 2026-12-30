@@ -1308,6 +1308,24 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: MathML
+
+A MathML formula is laid out by `userland/desktop/libbrowser/layout/math.c`
+(MathML Core). `display: math` is not a display of its own: it is `block` or
+`inline-block` with a flag (`CSS_DISPLAY_MATH`), so code that does not know
+MathML treats the box as a block. `math.c` places the children of rows,
+fractions, scripts, roots, spaces and matrix cells (`mtd`) by their
+baselines; a token element of one line is as tall as its text's ink. The
+lengths come from the MATH table of the element's font (`text_font_math`);
+a font without one gets stand-ins made of its x-height and underline
+thickness, as the comment at the top of `math.c` says. `font-family: math`,
+which the user agent's sheet gives `math`, is the system's Noto Sans Math
+(`text_select_math`), whose table also sizes scripts for `font-size: math`;
+`mi` writes a single letter in mathematical italic (`text-transform:
+math-auto`). The display list paints the bar or line in the text color after the box's own
+background and border (`list_math` in `paint/list.c`), at least one pixel
+thick, and the root's sign as a polygon filled by runs of pixels.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
@@ -2012,6 +2030,15 @@ default, or moving a focused gap with the keyboard.
   glass gap width and card corner radius in a `struct pn_look` table and builds
   its `KL_GLASS_CARD` panels with `pn_glass`, so a future unified layout with
   zero gaps only changes the look table and `pn_glass`.
+
+### The bottom edge
+
+A swipe up from the bottom 20 pixels of the desktop opens App Home. The strip
+is a finger's: a touch that starts there is the swipe's, also over a window.
+The mouse has the launcher for App Home, so its press in the strip goes to the
+window under it (the frame that resizes it, or the body), and starts the swipe
+only where no window is. Over a fullscreen window the same strip takes the
+window back to a window, for a finger and the mouse alike.
 
 ## Titlebar and system bar
 

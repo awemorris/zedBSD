@@ -44,6 +44,9 @@
 #define PH_VIEW_TITLE		96
 #define PH_VIEW_ROW		68
 
+/* The F key (evdev), for Ctrl+F. */
+#define PH_VIEW_KEY_F		33U
+
 /*
  * The cards on glass: the margin round them (0, using the window edges and
  * the titlebar's gap).
@@ -414,7 +417,8 @@ ph_view_action(
 
 /*
  * Takes a key no widget took: Up and Down move through the contacts, Enter
- * opens the one chosen and Esc goes back to the list in a narrow window.
+ * opens the one chosen and Esc goes back to the list in a narrow window,
+ * and Ctrl+F goes to the search field.
  */
 void
 ph_view_key(
@@ -424,9 +428,17 @@ ph_view_key(
 	uint64_t now_us)
 {
 	size_t indices[PH_VIEW_CONTACTS_MAX];
+	struct kl_rect row;
 	size_t count;
 	size_t at;
 	size_t i;
+
+	/* Ctrl+F: the search field. */
+	if (key == PH_VIEW_KEY_F && (modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) == KL_MOD_CTRL) {
+		view->search_focus = 1;
+		view->opened = 0;
+		return;
+	}
 
 	/* The keys with a modifier are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -475,6 +487,13 @@ ph_view_key(
 	else if (key == KL_KEY_DOWN && at + 1U < count)
 		at++;
 	ph_view_select(view, (long)indices[at]);
+
+	/* The list scrolls until its row is shown. */
+	row.x = 0;
+	row.y = (int)at * PH_VIEW_ROW;
+	row.width = 1;
+	row.height = PH_VIEW_ROW;
+	kl_scroll_reveal(&view->contacts_scroll, &row, now_us);
 }
 
 /*
@@ -985,6 +1004,7 @@ view_sidebar(
 	struct kl_rect edge;
 	struct kl_rect row;
 	struct kl_rect button;
+	const char *nothing;
 	unsigned hit;
 	unsigned changes;
 	size_t shown;
@@ -1015,14 +1035,28 @@ view_sidebar(
 	if (clicked)
 		ph_view_action(view, PH_ACTION_ADD, now_us);
 
+	/* Asked for with Ctrl+F: it takes the keyboard, and what is typed takes the place of its words. */
+	if (view->search_focus) {
+		view->search_focus = 0;
+		view->search.anchor = 0;
+		view->search.caret = view->search.length;
+		kl_ui_set_focus(ui, PH_ID_SEARCH, 0U);
+	}
+
 	/* The search field; what it holds filters the list. */
 	field.x = area->x + 16;
 	field.y = area->y + 52;
 	field.width = area->width - 32;
 	field.height = 32;
 	changes = kl_field(ui, style, PH_ID_SEARCH, &field, &view->search, "Search");
-	if ((changes & KL_FIELD_CHANGED) != 0U)
+	if ((changes & KL_FIELD_CANCELLED) != 0U)
+		kl_field_set(&view->search, "");
+	if ((changes & (KL_FIELD_CHANGED | KL_FIELD_CANCELLED)) != 0U)
 		kl_scroll_move_to(&view->contacts_scroll, 0.0, 0.0, 0, now_us);
+
+	/* Enter or Escape, which ends the search, leaves the field: Up and Down move through the contacts again. */
+	if ((changes & (KL_FIELD_SUBMITTED | KL_FIELD_CANCELLED)) != 0U)
+		kl_ui_clear_focus(ui);
 
 	/* The list's viewport, which scrolls. */
 	contacts = ph_contacts(&total);
@@ -1076,9 +1110,12 @@ view_sidebar(
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->contacts_scroll, style->canvas, &list, style->theme, now_us);
 
-	/* Nothing matched. */
+	/* Nothing matched, or nobody is there yet. */
+	nothing = "No contacts match.";
+	if (view->search.length == 0U)
+		nothing = "No contacts yet.";
 	if (shown == 0U)
-		view_centred(style, area->x + area->width / 2, list.y + 40, "No contacts match.", PH_VIEW_TEXT_BODY, 0, style->theme->text_faint);
+		view_centred(style, area->x + area->width / 2, list.y + 40, nothing, PH_VIEW_TEXT_BODY, 0, style->theme->text_faint);
 }
 
 /*

@@ -1,0 +1,45 @@
+TT fraction | math 100 normal none | mfrac 100 normal none | mn 60 normal none | mn 60 compact none
+TT scripts | math 100 normal none | msub 100 normal none | mn 100 normal none | mn 60 compact none | msup 100 normal none | mn 100 normal none | mn 60 normal none | msubsup 100 normal none | mn 100 normal none | mn 60 compact none | mn 60 normal none
+TT nested | math 100 normal none | msup 100 normal none | mn 100 normal none | msup 60 normal none | mn 60 normal none | msup 50 normal none | mn 50 normal none | msup 35.5 normal none | mn 35.5 normal none | mn 25.21 normal none
+TT roots | math 100 normal none | msqrt 100 compact none | mn 100 compact none | mroot 100 compact none | mn 100 compact none | mn 50 compact none
+TT limits | math 100 normal none | munder 100 normal none | mn 100 normal none | mn 60 normal none | mover 100 normal none | mn 100 normal none | mn 60 normal none | munderover 100 normal none | mn 100 normal none | mn 60 normal none | mn 60 normal none
+TT multi | math 100 normal none | mmultiscripts 100 normal none | mn 100 normal none | mn 60 compact none | mn 60 normal none | mn 60 compact none | mn 60 normal none
+TT letters | math 100 normal none | mi 100 normal math-auto | mi 100 normal math-auto | mi 100 normal none | mi 100 normal none | mi 100 normal math-auto | mn 100 normal none | mo 100 normal none | mtext 100 normal none
+TT depth 0 to 0 | 100
+TT depth 0 to 1 | 60
+TT depth 0 to 2 | 50
+TT depth 0 to 3 | 35.5
+TT depth 0 to 5 | 17.9
+TT depth 1 to 2 | 83.33
+TT depth 1 to 3 | 59.17
+TT depth 2 to 3 | 71
+TT depth 2 to 4 | 50.41
+TT depth 1 to 0 | 166.67
+TT depth 2 to 0 | 200
+TT depth 2 to 1 | 120
+TT depth 3 to 1 | 169.01
+TT depth -1 to 0 | 71
+TT depth -1 to 1 | 42.6
+TT depth -1 to 2 | 35.5
+TT depth -2 to 4 | 12.71
+TT depth 2 to -1 | 281.69
+TT depth 0 to -1 | 140.85
+TT parent without a table 0 to 1 | 71
+TT parent without a table 0 to 2 | 50.41
+TT parent without a table 2 to 0 | 198.37
+TT child without a table | 50
+TT inherits | compact
+TT math-shift compact | compact | compact
+TT math-shift normal | normal | normal
+TT math-shift COMPACT | compact | compact
+TT math-shift none |  | compact
+TT math-shift inherit | inherit | compact
+TT math-shift initial | initial | normal
+TT text-transform math-auto | math-auto | math-auto
+TT text-transform MATH-AUTO | math-auto | math-auto
+TT text-transform math-auto uppercase |  | none
+TT text-transform capitalize math-auto |  | none
+TT font-family math | math | math
+TT font-family M, math | M, math | M, math
+TT font-family "math" | "math" | "math"
+TT supports | true | false | true

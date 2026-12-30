@@ -1,0 +1,44 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: N; src: url(../../userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf); }
+body { margin: 0; font: 100px N; width: 600px; }
+math { font-family: N; }
+div { white-space: nowrap; }
+i { display: inline-block; width: 0; height: 0; }
+</style>
+<body><script>
+// A token element is as tall as the ink of its line of text; its text keeps its line box.  The font's size goes down with the depth.
+const f = (x) => Math.round(x);
+function t(name, html) {
+  const d = document.createElement('div');
+  d.innerHTML = '<i></i><math>' + html + '</math>';
+  document.body.append(d);
+  const base = d.firstChild.getBoundingClientRect().bottom;
+  const R = (e) => { const r = e.getBoundingClientRect(); return e.localName + ' ' + f(r.y - base) + ' h' + f(r.height); };
+  let text = '';
+  const g = document.createRange(), w = document.createTreeWalker(d.lastChild, 4);
+  while (w.nextNode()) { g.selectNodeContents(w.currentNode); const r = g.getBoundingClientRect(); text += ' ' + f(r.y - base) + ' h' + f(r.height); }
+  console.log('TT ' + name + ' | ' + [d.lastChild, ...d.lastChild.querySelectorAll('*')].map(R).join(' | ') + ' | text' + text);
+}
+const n = (x) => '<mi mathvariant="normal">' + x + '</mi>';
+document.fonts.load('100px N').then(() => {
+  t('digit', '<mn>1</mn>');
+  t('digits', '<mn>12</mn>');
+  t('x', n('x'));
+  t('g', n('g'));
+  t('words', '<mtext>a g</mtext>');
+  t('sin', '<mtext>sin</mtext>');
+  t('no text', '<mi></mi>');
+  t('no ink', '<mtext>&nbsp;</mtext>');
+  t('two lines', '<mtext>a<br>b</mtext>');
+  t('line height', '<mi mathvariant="normal" style="line-height:200px">x</mi>');
+  t('padding', '<mi mathvariant="normal" style="padding:5px">x</mi>');
+  t('row', '<mrow>' + n('x') + '<mn>1</mn>' + n('g') + '</mrow>');
+  t('sup', '<msup>' + n('x') + '<mn>2</mn></msup>');
+  t('sub', '<msub>' + n('x') + '<mn>2</mn></msub>');
+  t('sub and sup', '<msubsup>' + n('x') + '<mn>2</mn><mn>2</mn></msubsup>');
+  t('fraction', '<mfrac><mn>1</mn><mn>2</mn></mfrac>');
+  t('display style', '<mstyle displaystyle="true"><mfrac><mn>1</mn><mn>2</mn></mfrac></mstyle>');
+});
+</script>

@@ -231,6 +231,8 @@ struct cascade_sheet {
 	int any_namespace;
 	/* Whether a user agent's sheet styles the elements of a document in quirks mode alone. */
 	int quirks_alone;
+	/* Whether a user agent's sheet styles the MathML elements alone. */
+	int math_alone;
 };
 
 /*
@@ -242,6 +244,23 @@ struct cascade_held {
 	size_t uses;
 	/* The bytes counted against the engine while no place of its list is the sheet (css_engine_arena_bytes). */
 	uint64_t idle_bytes;
+};
+
+/* Which end of a keyframe interval a keyframe offered is kept for. */
+#define CASCADE_INTERVAL_FROM	1
+#define CASCADE_INTERVAL_TO	2
+
+/*
+ * The interval of keyframes a progress falls in, as they are offered: the progress, the keyframes at its ends (NULL: the
+ * underlying value) and their offsets, and whether two keyframes stand at an end the progress is past.
+ */
+struct cascade_interval {
+	float progress;
+	float from_offset;
+	float to_offset;
+	const struct css_keyframe *from;
+	const struct css_keyframe *to;
+	int repeated;
 };
 
 /*
@@ -713,6 +732,9 @@ struct cascade_work {
 	int pseudo_seen;
 	/* Set while a declaration takes a value of the parent's by an explicit inherit (css_engine_compute_pseudo clears it first and reads it). */
 	int pseudo_took;
+	/* Whether that style asked for a query container, and how far it looked (css_engine_compute_pseudo). */
+	int pseudo_contained;
+	uint32_t pseudo_reach;
 	/* While an element is styled: the sum over the selectors of its pseudo-elements that match it (css_style.pseudo_rules). */
 	uint32_t pseudo_rules_seen;
 	/* The part of that sum of ::selection selectors (css_style.selection_rules). */
@@ -1285,6 +1307,10 @@ struct cascade_cached {
 	 * computed (css_engine_compute_pseudo); CASCADE_PSEUDO_UNKNOWN's are set until each is computed of the kept style.
 	 */
 	int pseudo_takes;
+	/* The same as contained and what follows it, of the styles of its pseudo-elements, which may be asked of the element itself too. */
+	int pseudo_contained;
+	uint32_t pseudo_reach;
+	uint64_t pseudo_key;
 	/* The element's styles were invalidated: the kept style is the one to compare the new one with. */
 	int stale;
 	/* It was invalidated only because animations or transitions moved (its own, or those of what it inherits from). */
@@ -1740,7 +1766,9 @@ static int cascade_container_size(struct css_engine *engine, const struct cascad
 static int cascade_container_holds(struct css_engine *engine, const struct css_container *conditions);
 static int cascade_container_layer_holds(struct css_engine *engine, const struct css_container *layer);
 static float cascade_container_measure(void *context, int measure, int root);
-static uint64_t cascade_container_key(struct css_engine *engine, struct dom_element *element, uint32_t reach, css_container_lookup lookup, void *context);
+static void cascade_pseudo_contain(struct css_engine *engine, struct cascade_cached *cached, struct dom_element *element);
+static void cascade_pseudo_retire(struct css_engine *engine, struct cascade_cached *cached);
+static uint64_t cascade_container_key(struct css_engine *engine, struct dom_node *node, uint32_t reach, css_container_lookup lookup, void *context);
 static uint64_t cascade_container_mix(uint64_t hash, uint64_t value);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
@@ -2026,6 +2054,10 @@ static int cascade_offset_path_mix(struct css_intern *intern, struct css_calc_ho
 static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
 static int cascade_keyframe_slot_cmp(const void *left, const void *right);
 static int cascade_keyframe_timing_equal(const struct vm_string *a, const struct vm_string *b);
+static float cascade_animation_ease(const struct css_animation *animation, const struct css_keyframe *frame, float share);
+static void cascade_interval_start(struct cascade_interval *interval, float progress);
+static int cascade_interval_offer(struct cascade_interval *interval, const struct css_keyframe *frame);
+static float cascade_interval_share(const struct css_animation *animation, const struct cascade_interval *interval);
 static void cascade_keyframe_meta(const struct css_keyframe *frame, const struct css_animation *animation, const struct vm_string **timing_out, int *composite_out);
 static const struct css_keyframes_rule *cascade_keyframes_rule(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 static int cascade_keyframes_written_later(const struct css_keyframes_rule *rule, size_t place, const struct css_declaration *declaration);
@@ -2091,6 +2123,8 @@ static const struct css_content *cascade_keep_content(struct css_engine *engine,
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
 static float cascade_font_size_limit(float size, float zoom);
+static void cascade_math_depth(struct css_style *style, const struct css_style *parent, const struct css_value *value);
+static float cascade_math_scale(struct css_engine *engine, const struct css_style *parent, int depth);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static struct css_length *cascade_text_target_length(struct css_style *style, int group);
 static float cascade_relative_weight(float parent, int bolder);
@@ -2580,6 +2614,18 @@ css_engine_create(
 		return error;
 	}
 	((struct cascade_sheet *)wb_vector_at(&created->sheets, created->sheets.count - 1U))->quirks_alone = 1;
+
+	/* And the one of the MathML elements. */
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)css_user_agent_math_sheet, strlen(css_user_agent_math_sheet), &units);
+	if (error == 0)
+		error = css_engine_add_sheet_origin(created, units.data, units.length, CSS_ORIGIN_USER_AGENT);
+	wb_units_release(&units);
+	if (error != 0) {
+		css_engine_destroy(created);
+		return error;
+	}
+	((struct cascade_sheet *)wb_vector_at(&created->sheets, created->sheets.count - 1U))->math_alone = 1;
 
 	/* Succeeded: the engine is ready for the author's sheets. */
 	*engine = created;
@@ -4928,11 +4974,22 @@ css_engine_containers_retire(
 	retired = 0;
 	for (index = 0; index < engine->style_capacity; index++) {
 		kept = &engine->style_table[index];
-		if (kept->element == NULL || !kept->contained || kept->stale)
+		if (kept->element == NULL)
+			continue;
+
+		/* A pseudo-element's style is computed again as its element's box is made again. */
+		if (kept->pseudo_contained) {
+			key = cascade_container_key(engine, &kept->element->node, kept->pseudo_reach, lookup, context);
+			if (key != kept->pseudo_key) {
+				cascade_pseudo_retire(engine, kept);
+				retired++;
+			}
+		}
+		if (!kept->contained || kept->stale)
 			continue;
 
 		/* The containers it looked at, as they are now: the style stays when they are as it was made with them. */
-		key = cascade_container_key(engine, kept->element, kept->contained_reach, lookup, context);
+		key = cascade_container_key(engine, dom_flat_parent(&kept->element->node), kept->contained_reach, lookup, context);
 		if (key == kept->contained_key)
 			continue;
 		cascade_style_retire(engine, kept->element, 0, 0);
@@ -5408,7 +5465,7 @@ cascade_run(
 
 	/* The containers it looked at, as they were, which tell when the style is to be computed again. */
 	if (record->contained)
-		record->contained_key = cascade_container_key(engine, element, record->contained_reach, engine->container_lookup, engine->container_context);
+		record->contained_key = cascade_container_key(engine, dom_flat_parent(&element->node), record->contained_reach, engine->container_lookup, engine->container_context);
 
 	/* Reports the cascade's own result. */
 	return error;
@@ -6098,6 +6155,10 @@ css_style_display(
 	else if (style->ruby == CSS_RUBY_TEXT)
 		display |= CSS_DISPLAY_RUBY_TEXT;
 
+	/* The layout of MathML. */
+	if (style->math)
+		display |= CSS_DISPLAY_MATH;
+
 	/* The display as parsed. */
 	return display;
 }
@@ -6112,7 +6173,7 @@ css_style_display_set(
 {
 	/* The display without the flags. */
 	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_ITEM | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX |
-	    CSS_DISPLAY_HEADER_GROUP | CSS_DISPLAY_FOOTER_GROUP);
+	    CSS_DISPLAY_MATH | CSS_DISPLAY_HEADER_GROUP | CSS_DISPLAY_FOOTER_GROUP);
 
 	/* Which group of a table's rows it is. */
 	style->table_group = CSS_TABLE_GROUP_BODY;
@@ -6142,6 +6203,11 @@ css_style_display_set(
 		style->ruby = CSS_RUBY_CONTAINER;
 	else if ((display & CSS_DISPLAY_RUBY_TEXT) != 0)
 		style->ruby = CSS_RUBY_TEXT;
+
+	/* Whether its inner type is math. */
+	style->math = 0;
+	if ((display & CSS_DISPLAY_MATH) != 0)
+		style->math = 1;
 }
 
 /* Sets where the engine's own cascades add their times (NULL: none). */
@@ -7613,6 +7679,8 @@ css_engine_compute_pseudo(
 
 	/* The pseudo-element's rules, and its paint color (it inherits its owner's, even if visited). */
 	engine->work.pseudo_took = 0;
+	engine->work.pseudo_contained = 0;
+	engine->work.pseudo_reach = 0U;
 	error = cascade_compute_painted(engine, element, element_style, style, pseudo);
 	if (error != 0)
 		return error;
@@ -7625,6 +7693,10 @@ css_engine_compute_pseudo(
 		else
 			cached->pseudo_takes &= ~(1 << pseudo);
 	}
+
+	/* The query containers it asked for are looked at again when they change. */
+	if (engine->work.pseudo_contained)
+		cascade_pseudo_contain(engine, cached, element);
 
 	/*
 	 * A ::before's, an ::after's or a ::backdrop's running transitions show their values now in place of the cascade's.  One that
@@ -8801,6 +8873,7 @@ cascade_compute(
 		style->font_stretch = parent->font_stretch;
 		style->font_non_shorthand = parent->font_non_shorthand;
 		style->font_kerning = parent->font_kerning;
+		style->font_east_asian_proportional = parent->font_east_asian_proportional;
 		style->font_feature_settings = parent->font_feature_settings;
 		style->font_variation_settings = parent->font_variation_settings;
 		style->font_adjust_metric = parent->font_adjust_metric;
@@ -8839,6 +8912,9 @@ cascade_compute(
 		style->ruby_position = parent->ruby_position;
 		style->ruby_align = parent->ruby_align;
 		style->ruby_overhang = parent->ruby_overhang;
+		style->math_style = parent->math_style;
+		style->math_depth = parent->math_depth;
+		style->math_shift = parent->math_shift;
 		style->text_emphasis_mark = parent->text_emphasis_mark;
 		style->text_emphasis_open = parent->text_emphasis_open;
 		style->text_emphasis_text = parent->text_emphasis_text;
@@ -9037,10 +9113,13 @@ cascade_compute(
 	 */
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property != CSS_PROP_WRITING_MODE &&
-		    matches[index].declaration->property != CSS_PROP_DIRECTION)
+		    matches[index].declaration->property != CSS_PROP_DIRECTION &&
+		    matches[index].declaration->property != CSS_PROP_MATH_DEPTH)
 			continue;
+
+		/* math-depth takes a revert to the MathML sheet's rule, and its auto-add is no revert. */
 		applied = &matches[index];
-		if (applied->declaration->value.keyword != 1)
+		if (applied->declaration->value.keyword != 1 || applied->declaration->property == CSS_PROP_MATH_DEPTH)
 			applied = cascade_reverted(style, matches, index);
 		cascade_apply(engine, style, parent, applied->declaration);
 	}
@@ -9460,6 +9539,13 @@ cascade_compute(
 		style->writing_sideways = parent->writing_sideways;
 		if (parent->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 			style->direction = parent->direction;
+	}
+
+	/* On an element that is not MathML's, and on a pseudo-element, display: math is the flow layout. */
+	if (style->math && (pseudo != CSS_PSEUDO_ELEMENT_NONE || element->ns != DOM_NS_MATHML)) {
+		style->math = 0;
+		if (style->display == CSS_DISPLAY_INLINE_BLOCK)
+			style->display = CSS_DISPLAY_INLINE;
 	}
 
 	/* An inline box whose writing mode differs from its parent's is an inline block. */
@@ -11178,8 +11264,13 @@ cascade_collect_entry(
 	if (!holds)
 		return 0;
 
-	/* The user agent's sheet is the HTML Standard's, whose rules are in the HTML namespace: an SVG or MathML element is not styled by it. */
-	if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML && !entry->any_namespace)
+	/*
+	 * The user agent's sheet is the HTML Standard's, whose rules are in the HTML namespace: an SVG or MathML element
+	 * is not styled by it.  MathML has a sheet of its own, which styles no other element.
+	 */
+	if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML && !entry->any_namespace && !entry->math_alone)
+		return 0;
+	if (entry->math_alone && element->ns != DOM_NS_MATHML)
 		return 0;
 	if (entry->quirks_alone && (element->node.document == NULL || element->node.document->quirks != DOM_QUIRKS))
 		return 0;
@@ -19520,6 +19611,8 @@ cascade_container_seek(
 		passed = UINT32_MAX;
 	if (engine->work.record != NULL && passed > engine->work.record->contained_reach)
 		engine->work.record->contained_reach = passed;
+	if (passed > engine->work.pseudo_reach)
+		engine->work.pseudo_reach = passed;
 
 	/* Reports the container, or none. */
 	return found;
@@ -19566,6 +19659,53 @@ cascade_container_named(
 	return 0;
 }
 
+/*
+ * Keeps with an element's kept style how far a pseudo-element of it looked for
+ * query containers and what they are now (css_engine_containers_retire); what
+ * another pseudo-element of it was made with stays when that has changed since.
+ */
+static void
+cascade_pseudo_contain(
+	struct css_engine *engine,
+	struct cascade_cached *cached,
+	struct dom_element *element)
+{
+	uint64_t key;
+
+	/* An element with no style kept has nothing to keep it with. */
+	if (cached == NULL || cached->element != element) {
+		engine->container_unkept = 1;
+		return;
+	}
+
+	/* What another one was made with. */
+	if (cached->pseudo_contained) {
+		key = cascade_container_key(engine, &element->node, cached->pseudo_reach, engine->container_lookup, engine->container_context);
+		if (key != cached->pseudo_key)
+			return;
+	}
+
+	/* The furthest of them. */
+	if (engine->work.pseudo_reach > cached->pseudo_reach)
+		cached->pseudo_reach = engine->work.pseudo_reach;
+	cached->pseudo_key = cascade_container_key(engine, &element->node, cached->pseudo_reach, engine->container_lookup, engine->container_context);
+	cached->pseudo_contained = 1;
+}
+
+/* Has the box of a kept element made again with the styles of its pseudo-elements, whose query containers changed. */
+static void
+cascade_pseudo_retire(
+	struct css_engine *engine,
+	struct cascade_cached *cached)
+{
+	cached->pseudo_contained = 0;
+	cached->pseudo_reach = 0U;
+	if (engine->changed != NULL)
+		engine->changed(engine->changed_context, cached->element);
+	else
+		engine->container_unkept = 1;
+}
+
 /* Notes that the style depends on a query container, one found or none. */
 static void
 cascade_container_note(
@@ -19573,18 +19713,15 @@ cascade_container_note(
 	int found)
 {
 	/*
-	 * A cascade with no record (a pseudo-element's) is not the element's own kept style, which css_engine_containers_retire
-	 * cannot reach.  One with none still depends on the ancestors, as one may become a container.
+	 * The questions of a pseudo-element's cascade, which has no record, are kept with its element (css_engine_compute_pseudo);
+	 * those of any other cascade with none (css_engine_compute_copy) are not.
+	 * One with none found still depends on the ancestors, as one may become a container.
 	 */
-	if (found) {
+	if (found || engine->work.record != NULL)
 		engine->container_lookups++;
-		if (engine->work.record == NULL)
-			engine->container_unkept = 1;
-		return;
-	}
-	if (engine->work.record != NULL)
-		engine->container_lookups++;
-	else
+	if (engine->work.record == NULL && engine->work.pseudo_styled != CSS_PSEUDO_ELEMENT_NONE)
+		engine->work.pseudo_contained = 1;
+	else if (engine->work.record == NULL)
 		engine->container_unkept = 1;
 }
 
@@ -19873,13 +20010,12 @@ cascade_container_measure(
 static uint64_t
 cascade_container_key(
 	struct css_engine *engine,
-	struct dom_element *element,
+	struct dom_node *node,
 	uint32_t reach,
 	css_container_lookup lookup,
 	void *context)
 {
 	const struct cascade_cached *cached;
-	struct dom_node *node;
 	uint64_t hash;
 	uint32_t passed;
 	uint32_t width_bits;
@@ -19899,7 +20035,7 @@ cascade_container_key(
 	/* The FNV-1a offset. */
 	hash = 0xcbf29ce484222325ULL;
 	passed = 0U;
-	for (node = dom_flat_parent(&element->node); node != NULL && node->type == DOM_ELEMENT && passed < reach; node = dom_flat_parent(node)) {
+	for (; node != NULL && node->type == DOM_ELEMENT && passed < reach; node = dom_flat_parent(node)) {
 		passed++;
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL)
@@ -22654,7 +22790,7 @@ cascade_features(
 		entry = wb_vector_at(&engine->sheets, numbers != NULL ? numbers[sheet] : sheet);
 		part = entry->sheet->features;
 
-		/* The user agent's own counting is told apart (it is of the children of a details element only). */
+		/* The user agent's own counting is told apart (it is of the children of a details element and of the MathML elements only). */
 		if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && (part & CASCADE_FEATURE_STRUCTURE) != 0U)
 			part = (part & ~CASCADE_FEATURE_STRUCTURE) | CASCADE_FEATURE_UA_STRUCTURE;
 		features |= part;
@@ -22836,7 +22972,7 @@ cascade_change_scope(
 	size_t index;
 	size_t length;
 	int counting;
-	int details;
+	int ua_counted;
 	int quiet;
 
 	/* A state of the user's doings is told by the selectors that name it, apart from the rest. */
@@ -22878,8 +23014,15 @@ cascade_change_scope(
 		    dom_attribute_ascii(element, "disabled") != NULL && (child == NULL || dom_element_is(child, DOM_NS_HTML, DOM_TAG_LEGEND)))
 			return CSS_RESTYLE_SUBTREE;
 
-		details = (features & CASCADE_FEATURE_UA_STRUCTURE) != 0U && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS;
-		counting = (features & CASCADE_FEATURE_STRUCTURE) != 0U || details;
+		/* The user agent's sheets count the children of a details element and of the MathML elements. */
+		ua_counted = 0;
+		if ((features & CASCADE_FEATURE_UA_STRUCTURE) != 0U) {
+			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS)
+				ua_counted = 1;
+			else if (element->ns == DOM_NS_MATHML)
+				ua_counted = 1;
+		}
+		counting = (features & CASCADE_FEATURE_STRUCTURE) != 0U || ua_counted;
 		if (!counting && (kind != DOM_CHANGE_CHILDREN || (features & CASCADE_FEATURE_SIBLING) == 0U))
 			return CSS_RESTYLE_NONE;
 
@@ -22894,7 +23037,7 @@ cascade_change_scope(
 		}
 
 		/* A child whose place is known reaches only the siblings around that place (when none of them counts from the end by a number). */
-		if (!details && ((features & CASCADE_FEATURE_NTH_LAST) == 0U || (element->node.flags & DOM_NODE_PLACE_FROM_END) == 0U) &&
+		if (!ua_counted && ((features & CASCADE_FEATURE_NTH_LAST) == 0U || (element->node.flags & DOM_NODE_PLACE_FROM_END) == 0U) &&
 		    cascade_children_mark(element, child, features) == 0)
 			return CSS_RESTYLE_NONE;
 
@@ -25084,6 +25227,9 @@ cascade_style_keep(
 	slot->contained = contained;
 	slot->contained_reach = contained_reach;
 	slot->contained_key = contained_key;
+	slot->pseudo_contained = 0;
+	slot->pseudo_reach = 0U;
+	slot->pseudo_key = 0U;
 	slot->takes = takes;
 	slot->pseudo_takes = CASCADE_PSEUDO_UNKNOWN;
 	slot->stale = 0;
@@ -26950,6 +27096,9 @@ cascade_apply(
 		    property == CSS_PROP_RUBY_POSITION ||
 		    property == CSS_PROP_RUBY_ALIGN ||
 		    property == CSS_PROP_RUBY_OVERHANG ||
+		    property == CSS_PROP_MATH_STYLE ||
+		    property == CSS_PROP_MATH_DEPTH ||
+		    property == CSS_PROP_MATH_SHIFT ||
 		    property == CSS_PROP_TEXT_EMPHASIS_STYLE ||
 		    property == CSS_PROP_TEXT_EMPHASIS_COLOR ||
 		    property == CSS_PROP_TEXT_EMPHASIS_POSITION ||
@@ -26989,6 +27138,7 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_INHERIT && property == CSS_PROP_CONTENT) {
 			style->content_kind = CSS_CONTENT_NONE;
 			style->content = NULL;
+			style->content_none = 0;
 			return;
 		}
 
@@ -27375,6 +27525,10 @@ cascade_apply(
 			style->font_size = cascade_font_size(engine, value, parent_size);
 		else
 			style->font_size = cascade_root_font_size(engine, value);
+
+		/* font-size: math also scales the parent's size by the change of math-depth. */
+		if (parent != NULL && value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_MATH)
+			style->font_size *= cascade_math_scale(engine, parent, style->math_depth);
 		style->font_size = cascade_font_size_limit(style->font_size, style->zoom_eff);
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
@@ -27429,6 +27583,11 @@ cascade_apply(
 			style->font_variation_settings = value->ident;
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
 			cascade_font_adjust(engine, style, value);
+		else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian_proportional = 0;
+			if ((value->keyword & 2) != 0)
+				style->font_east_asian_proportional = 1;
+		}
 		break;
 	}
 	case CSS_PROP_FONT_FAMILY:
@@ -27813,6 +27972,15 @@ cascade_apply(
 		break;
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = value->keyword;
+		break;
+	case CSS_PROP_MATH_STYLE:
+		style->math_style = value->keyword;
+		break;
+	case CSS_PROP_MATH_DEPTH:
+		cascade_math_depth(style, parent, value);
+		break;
+	case CSS_PROP_MATH_SHIFT:
+		style->math_shift = value->keyword;
 		break;
 	case CSS_PROP_TEXT_EMPHASIS_STYLE:
 		style->text_emphasis_mark = value->keyword & ~CSS_EMPHASIS_VALUE_OPEN;
@@ -28307,9 +28475,10 @@ cascade_apply(
 		/* The alignment is set. */
 		break;
 	case CSS_PROP_CONTENT:
-		/* A list of items, or none (normal and none). */
+		/* A list of items, or none (normal and none, which are told apart for a ::marker). */
 		style->content_kind = CSS_CONTENT_NONE;
 		style->content = NULL;
+		style->content_none = value->kind == CSS_VALUE_KEYWORD && value->keyword == 1;
 		if (value->kind == CSS_VALUE_CONTENT) {
 			/* Kept in the engine's arena: the declaration's own arena may end with this cascade. */
 			style->content = cascade_keep_content(engine, value->content, style->font_size);
@@ -28420,6 +28589,7 @@ cascade_inherit(
 		style->display_item = parent->display_item;
 		style->table_group = parent->table_group;
 		style->ruby = parent->ruby;
+		style->math = parent->math;
 		/* A parent that clamps shows flow-root, so only a -webkit-box that does not passes on. */
 		style->legacy_box = CSS_LEGACY_BOX_NONE;
 		if (parent->legacy_box == CSS_LEGACY_BOX_PLAIN)
@@ -28460,6 +28630,7 @@ cascade_inherit(
 	case CSS_PROP_CONTENT:
 		style->content_kind = parent->content_kind;
 		style->content = parent->content;
+		style->content_none = parent->content_none;
 		break;
 	case CSS_PROP_QUOTES:
 		style->quotes = parent->quotes;
@@ -28984,6 +29155,8 @@ cascade_inherit(
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST) {
 			style->font_adjust_metric = parent->font_adjust_metric;
 			style->font_adjust = parent->font_adjust;
+		} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian_proportional = parent->font_east_asian_proportional;
 		}
 
 		break;
@@ -29260,6 +29433,15 @@ cascade_inherit(
 		break;
 	case CSS_PROP_RUBY_OVERHANG:
 		style->ruby_overhang = parent->ruby_overhang;
+		break;
+	case CSS_PROP_MATH_STYLE:
+		style->math_style = parent->math_style;
+		break;
+	case CSS_PROP_MATH_DEPTH:
+		style->math_depth = parent->math_depth;
+		break;
+	case CSS_PROP_MATH_SHIFT:
+		style->math_shift = parent->math_shift;
 		break;
 	case CSS_PROP_TEXT_EMPHASIS_STYLE:
 		style->text_emphasis_mark = parent->text_emphasis_mark;
@@ -30105,6 +30287,86 @@ cascade_animation_timed(
 	return 1;
 }
 
+/* Begins the search for the interval of a progress: until keyframes are offered, the underlying value stands at both ends. */
+static void
+cascade_interval_start(
+	struct cascade_interval *interval,
+	float progress)
+{
+	interval->progress = progress;
+	interval->from_offset = 0.0f;
+	interval->to_offset = 1.0f;
+	interval->from = NULL;
+	interval->to = NULL;
+	interval->repeated = 0;
+}
+
+/*
+ * Offers a keyframe that sets the property, in the rule's order; returns which
+ * end of the interval its value is to be kept for (CASCADE_INTERVAL_FROM or
+ * _TO, or 0 for neither).
+ *
+ * The interval begins at the last keyframe at or before the progress that is
+ * before 1 (below 0, at 0) and ends at the next one, so that past either end
+ * the nearest interval goes on (Web Animations).  Of two keyframes at 0 a
+ * progress below it takes the first's value, and of two at 1 a progress from 1
+ * takes the last's.
+ */
+static int
+cascade_interval_offer(
+	struct cascade_interval *interval,
+	const struct css_keyframe *frame)
+{
+	float offset;
+	float at;
+
+	offset = frame->offset;
+	at = interval->progress > 0.0f ? interval->progress : 0.0f;
+
+	/* It can begin the interval. */
+	if (offset < 1.0f && offset <= at) {
+		if (interval->progress < 0.0f && interval->from != NULL && interval->from != frame) {
+			interval->repeated = 1;
+			return 0;
+		}
+		if (interval->from != NULL && offset < interval->from_offset)
+			return 0;
+		interval->from = frame;
+		interval->from_offset = offset;
+		return CASCADE_INTERVAL_FROM;
+	}
+
+	/* Or end it: the first after the progress, and from 1 on the last at 1. */
+	if (interval->to != NULL && interval->to != frame) {
+		if (interval->progress < 1.0f && offset >= interval->to_offset)
+			return 0;
+		if (interval->progress >= 1.0f)
+			interval->repeated = 1;
+	}
+	interval->to = frame;
+	interval->to_offset = offset;
+	return CASCADE_INTERVAL_TO;
+}
+
+/*
+ * The share of the interval passed, eased: below 0 or past 1 when the progress
+ * is past an end.  Where two keyframes stand at that end it is one value alone.
+ */
+static float
+cascade_interval_share(
+	const struct css_animation *animation,
+	const struct cascade_interval *interval)
+{
+	float share;
+
+	if (interval->repeated)
+		return interval->progress < 0.0f ? 0.0f : 1.0f;
+	share = 0.0f;
+	if (interval->to_offset > interval->from_offset)
+		share = (interval->progress - interval->from_offset) / (interval->to_offset - interval->from_offset);
+	return cascade_animation_ease(animation, interval->from, share);
+}
+
 /*
  * Applies the timing function of the keyframe an interval of an animation starts from to the share of the interval passed: the
  * keyframe's own animation-timing-function, else the animation's (which a missing keyframe at an end has).
@@ -30117,9 +30379,7 @@ cascade_animation_ease(
 {
 	const struct css_declaration *declaration;
 	const struct vm_string *timing;
-	char text[96];
 	size_t index;
-	size_t length;
 
 	timing = animation->timing;
 	for (index = 0; frame != NULL && index < frame->declaration_count; index++) {
@@ -30130,11 +30390,7 @@ cascade_animation_ease(
 	/* A script's animation (it has no name) eases linearly between keyframes that do not say otherwise; one of the style's eases. */
 	if (timing == NULL)
 		return animation->name == NULL ? share : css_timing_ease(share, NULL);
-	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
-	for (index = 0; index < length; index++)
-		text[index] = (char)vm_string_at(timing, index);
-	text[length] = '\0';
-	return css_timing_ease(share, text);
+	return css_timing_apply(css_timing_item(timing, 0), share);
 }
 
 /* How a keyframe's values composite onto the value under them: its animation-composition, else the animation's (0 replace, 1 add, 2 accumulate). */
@@ -30170,13 +30426,11 @@ cascade_animation_opacity(
 	struct css_style *scratch,
 	float progress)
 {
+	struct cascade_interval interval;
+	int ends;
 	const struct css_keyframe *frame;
-	const struct css_keyframe *from_frame;
-	const struct css_keyframe *to_frame;
 	float from;
 	float to;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	size_t declaration;
@@ -30185,10 +30439,7 @@ cascade_animation_opacity(
 	given = 0;
 	from = style->opacity;
 	to = style->opacity;
-	from_offset = 0.0f;
-	to_offset = 1.0f;
-	from_frame = NULL;
-	to_frame = NULL;
+	cascade_interval_start(&interval, progress);
 
 	/* The interval begins at the last keyframe before the progress and ends at the first after it; a keyframe's later value wins. */
 	for (index = 0; index < rule->frame_count; index++) {
@@ -30205,20 +30456,14 @@ cascade_animation_opacity(
 			}
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
-			if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
-				from_offset = frame->offset;
-				from_frame = frame;
+			ends = cascade_interval_offer(&interval, frame);
+			if ((ends & CASCADE_INTERVAL_FROM) != 0)
 				from = scratch->opacity;
-			}
-			if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset || frame == to_frame)) {
-				to_offset = frame->offset;
-				to_frame = frame;
+			if ((ends & CASCADE_INTERVAL_TO) != 0)
 				to = scratch->opacity;
-			}
 		}
 	}
-	share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-	share = cascade_animation_ease(animation, from_frame, share);
+	share = cascade_interval_share(animation, &interval);
 	style->opacity = from + (to - from) * share;
 	if (style->opacity < 0.0f)
 		style->opacity = 0.0f;
@@ -30415,16 +30660,13 @@ cascade_animation_motion(
 	struct css_style *from;
 	struct css_style *to;
 	struct css_style *ref;
+	struct cascade_interval interval;
+	int ends;
 	const struct css_keyframe *frame;
-	const struct css_keyframe *from_frame;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	int at_start;
 	int at_end;
-	int found_from;
-	int found_to;
 	int have_ref;
 	int sets;
 	int moved;
@@ -30460,11 +30702,7 @@ cascade_animation_motion(
 	}
 	*from = *style;
 	*to = *style;
-	from_offset = 0.0f;
-	to_offset = 1.0f;
-	found_from = 0;
-	found_to = 0;
-	from_frame = NULL;
+	cascade_interval_start(&interval, progress);
 	moved = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
@@ -30482,26 +30720,21 @@ cascade_animation_motion(
 		}
 		if (!apply)
 			continue;
-		if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
-			from_offset = frame->offset;
-			found_from = 1;
-			from_frame = frame;
+		ends = cascade_interval_offer(&interval, frame);
+		if ((ends & CASCADE_INTERVAL_FROM) != 0)
 			*from = *scratch;
-		}
-		if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
-			to_offset = frame->offset;
-			found_to = 1;
+		if ((ends & CASCADE_INTERVAL_TO) != 0)
 			*to = *scratch;
-		}
 	}
 	*moves = moved;
 	if (apply) {
-		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		if (share < 0.0f)
-			share = 0.0f;
-		if (share > 1.0f)
-			share = 1.0f;
-		share = cascade_animation_ease(animation, from_frame, share);
+		share = cascade_interval_share(animation, &interval);
+
+		/* A share of one end is that keyframe's value alone, in its own units. */
+		if (share == 1.0f)
+			*from = *to;
+		if (share == 0.0f)
+			*to = *from;
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
@@ -33032,13 +33265,12 @@ cascade_animation_others(
 	struct css_mask_more mask_under;
 	struct css_mask_more from_mask;
 	struct css_mask_more to_mask;
+	struct cascade_interval interval;
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
 	const struct css_keyframe *chosen;
 	const struct css_shape *shape;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	size_t at;
@@ -33065,29 +33297,19 @@ cascade_animation_others(
 			seen[group / 8] |= (unsigned char)(1U << (group % 8));
 
 			/* The nearest keyframes before and after the progress that set it. */
-			from_frame = NULL;
-			to_frame = NULL;
-			from_offset = 0.0f;
-			to_offset = 1.0f;
+			cascade_interval_start(&interval, progress);
 			for (at = 0; at < rule->frame_count; at++) {
 				frame = &rule->frames[at];
-				if (!cascade_animation_group_frame(engine, NULL, parent, frame, group, 0))
-					continue;
-				if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					from_frame = frame;
-				}
-				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					to_frame = frame;
-				}
+				if (cascade_animation_group_frame(engine, NULL, parent, frame, group, 0))
+					(void)cascade_interval_offer(&interval, frame);
 			}
+			share = cascade_interval_share(animation, &interval);
+			from_frame = interval.from;
+			to_frame = interval.to;
 
-			/* An interval of no width, at the end, is the last keyframe's value alone, in its own units. */
-			if (from_frame != NULL && to_offset <= from_offset)
-				to_frame = from_frame;
-			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-			share = cascade_animation_ease(animation, from_frame, share);
+			/* At the end, the last keyframe's value alone, in its own units. */
+			if (progress >= 1.0f && share == 1.0f && to_frame != NULL)
+				from_frame = to_frame;
 			work[0] = *style;
 			work[1] = *style;
 
@@ -33252,16 +33474,15 @@ cascade_animation_one(
 	int clocks,
 	float *at)
 {
+	struct cascade_interval interval;
+	int ends;
 	const struct css_keyframe *frame;
-	const struct css_keyframe *from_frame;
 	struct css_style *scratch;
 	const struct css_filter *own;
 	const struct css_filter *filter_items;
 	struct css_filter from[CSS_FILTERS];
 	struct css_filter to[CSS_FILTERS];
 	struct css_filter mixed[CSS_FILTERS];
-	float from_offset;
-	float to_offset;
 	float progress;
 	float share;
 	size_t index;
@@ -33270,8 +33491,6 @@ cascade_animation_one(
 	int to_count;
 	int property;
 	int pass;
-	int found_from;
-	int found_to;
 	int count;
 	const struct css_track *from_tracks;
 	const struct css_track *to_tracks;
@@ -33317,11 +33536,7 @@ cascade_animation_one(
 	for (pass = 0; pass < 2; pass++) {
 		property = pass == 0 ? CSS_PROP_BACKDROP_FILTER : CSS_PROP_FILTER;
 		own = pass == 0 ? style->backdrop_filters : style->filters;
-		from_offset = 0.0f;
-		to_offset = 1.0f;
-		found_from = 0;
-		found_to = 0;
-		from_frame = NULL;
+		cascade_interval_start(&interval, progress);
 		from_count = pass == 0 ? style->backdrop_filter_count : style->filter_count;
 		to_count = from_count;
 		cascade_filters_copy(from, own, from_count);
@@ -33335,26 +33550,21 @@ cascade_animation_one(
 					continue;
 				*scratch = *style;
 				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
-				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					found_from = 1;
-					from_frame = frame;
+				ends = cascade_interval_offer(&interval, frame);
+				if ((ends & CASCADE_INTERVAL_FROM) != 0) {
 					from_count = pass == 0 ? scratch->backdrop_filter_count : scratch->filter_count;
 					cascade_filters_copy(from, pass == 0 ? scratch->backdrop_filters : scratch->filters, from_count);
 				}
-				if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					found_to = 1;
+				if ((ends & CASCADE_INTERVAL_TO) != 0) {
 					to_count = pass == 0 ? scratch->backdrop_filter_count : scratch->filter_count;
 					cascade_filters_copy(to, pass == 0 ? scratch->backdrop_filters : scratch->filters, to_count);
 				}
 			}
 		}
-		if (!found_from && !found_to)
+		if (interval.from == NULL && interval.to == NULL)
 			continue;
 		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
-		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		share = cascade_animation_ease(animation, from_frame, share);
+		share = cascade_interval_share(animation, &interval);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)
@@ -33379,11 +33589,7 @@ cascade_animation_one(
 		property = pass == 0 ? CSS_PROP_GRID_TEMPLATE_COLUMNS : CSS_PROP_GRID_TEMPLATE_ROWS;
 		own_tracks = pass == 0 ? style->columns : style->rows;
 		own_count = pass == 0 ? style->column_count : style->row_count;
-		from_offset = 0.0f;
-		to_offset = 1.0f;
-		found_from = 0;
-		found_to = 0;
-		from_frame = NULL;
+		cascade_interval_start(&interval, progress);
 		from_tracks = own_tracks;
 		to_tracks = own_tracks;
 		from_tracks_count = own_count;
@@ -33397,26 +33603,21 @@ cascade_animation_one(
 					continue;
 				*scratch = *style;
 				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
-				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					found_from = 1;
-					from_frame = frame;
+				ends = cascade_interval_offer(&interval, frame);
+				if ((ends & CASCADE_INTERVAL_FROM) != 0) {
 					from_tracks = pass == 0 ? scratch->columns : scratch->rows;
 					from_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
 				}
-				if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					found_to = 1;
+				if ((ends & CASCADE_INTERVAL_TO) != 0) {
 					to_tracks = pass == 0 ? scratch->columns : scratch->rows;
 					to_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
 				}
 			}
 		}
-		if (!found_from && !found_to)
+		if (interval.from == NULL && interval.to == NULL)
 			continue;
 		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
-		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		share = cascade_animation_ease(animation, from_frame, share);
+		share = cascade_interval_share(animation, &interval);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)
@@ -33754,6 +33955,7 @@ cascade_animation_customs(
 	const struct css_animation *animation,
 	float progress)
 {
+	struct cascade_interval interval;
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
@@ -33763,8 +33965,6 @@ cascade_animation_customs(
 	const struct css_declaration *to_decl;
 	const struct css_declaration *shown;
 	const struct css_property_rule *registered;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	size_t at;
@@ -33800,25 +34000,19 @@ cascade_animation_customs(
 				continue;
 
 			/* The nearest keyframes before and after the progress that set it. */
-			from_frame = NULL;
-			to_frame = NULL;
-			from_offset = 0.0f;
-			to_offset = 1.0f;
+			cascade_interval_start(&interval, progress);
 			for (before = 0; before < rule->frame_count; before++) {
 				frame = &rule->frames[before];
-				if (cascade_keyframe_custom(frame, declaration->custom_name) == NULL)
-					continue;
-				if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					from_frame = frame;
-				}
-				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					to_frame = frame;
-				}
+				if (cascade_keyframe_custom(frame, declaration->custom_name) != NULL)
+					(void)cascade_interval_offer(&interval, frame);
 			}
-			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-			share = cascade_animation_ease(animation, from_frame, share);
+			share = cascade_interval_share(animation, &interval);
+			from_frame = interval.from;
+			to_frame = interval.to;
+
+			/* At the end, the last keyframe's value alone, as it wrote it. */
+			if (progress >= 1.0f && share == 1.0f && to_frame != NULL)
+				from_frame = to_frame;
 
 			/* The place of its value: the one an animation before this one gave, else a new one. */
 			for (slot = 0; slot < engine->work.anim_custom_count; slot++) {
@@ -38414,6 +38608,10 @@ cascade_font_size(
 	struct css_length length;
 	float size;
 
+	/* math is the parent's size (the change of math-depth scales it apart; with no parent it is the default size). */
+	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_MATH)
+		return parent_size * engine->work.zoom_rel;
+
 	/* em and percentages measure the parent's size. */
 	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PERCENT)
 		return parent_size * value->number / 100.0f * engine->work.zoom_rel;
@@ -38457,6 +38655,117 @@ cascade_font_size_limit(
 	if (size > CASCADE_FONT_SIZE_MAX * zoom)
 		return CASCADE_FONT_SIZE_MAX * zoom;
 	return size;
+}
+
+/*
+ * Sets math-depth: an integer as written; add() of the parent's depth; and
+ * auto-add, one deeper than a compact parent and as deep as any other.
+ * A root's parent depth is zero.
+ */
+static void
+cascade_math_depth(
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_value *value)
+{
+	int parent_depth;
+	int parent_style;
+	int depth;
+
+	/* What the parent has. */
+	parent_depth = 0;
+	parent_style = CSS_MATH_STYLE_NORMAL;
+	if (parent != NULL) {
+		parent_depth = parent->math_depth;
+		parent_style = parent->math_style;
+	}
+
+	/* A bare integer, an addition, or auto-add. */
+	if (value->kind == CSS_VALUE_NUMBER) {
+		depth = (int)value->number;
+	} else if (value->keyword == CSS_MATH_DEPTH_ADD) {
+		depth = parent_depth + (int)value->number;
+	} else {
+		depth = parent_depth;
+		if (parent_style == CSS_MATH_STYLE_COMPACT)
+			depth++;
+	}
+
+	/* Additions that pile up stay within the depths kept. */
+	if (depth > CSS_MATH_DEPTH_LIMIT)
+		depth = CSS_MATH_DEPTH_LIMIT;
+	if (depth < -CSS_MATH_DEPTH_LIMIT)
+		depth = -CSS_MATH_DEPTH_LIMIT;
+	style->math_depth = depth;
+}
+
+/*
+ * Gives the share of the parent's size a change of math-depth makes: 0.71 a
+ * step, but where the parent's font has a MATH table, its shares for the
+ * first and second steps below depth zero (MathML Core).  A step up divides.
+ */
+static float
+cascade_math_scale(
+	struct css_engine *engine,
+	const struct css_style *parent,
+	int depth)
+{
+	struct css_zero_font key;
+	float script;
+	float second;
+	float scale;
+	int from;
+	int to;
+	int turned;
+	int steps;
+
+	/* No change, no scaling. */
+	if (depth == parent->math_depth)
+		return 1.0f;
+
+	/* The shallower of the two and the deeper, and which way the change goes. */
+	from = parent->math_depth;
+	to = depth;
+	turned = 0;
+	if (from > to) {
+		from = depth;
+		to = parent->math_depth;
+		turned = 1;
+	}
+	steps = to - from;
+
+	/* The shares of the parent's font (its child's family does not matter), when it has a MATH table. */
+	script = -1.0f;
+	second = -1.0f;
+	if (engine->zero_lookup != NULL && engine->work.current != NULL) {
+		cascade_zero_key(parent, CSS_FONT_MEASURE_SCRIPT, parent->font_size, &key);
+		script = cascade_measure(engine, &key, -1.0f);
+		key.measure = CSS_FONT_MEASURE_SCRIPT_SCRIPT;
+		second = cascade_measure(engine, &key, -1.0f);
+	}
+
+	/* The table's shares take the steps from depth zero (or above it) to one and two, the rest are 0.71 each. */
+	scale = 1.0f;
+	if (script > 0.0f && second > 0.0f) {
+		if (from <= 0 && to >= 2) {
+			scale = second;
+			steps -= 2;
+		} else if (from == 1) {
+			scale = second / script;
+			steps--;
+		} else if (from <= 0 && to == 1) {
+			scale = script;
+			steps--;
+		}
+	}
+	scale *= powf(0.71f, (float)steps);
+
+	/* A change up the depths divides. */
+	if (turned)
+		return 1.0f / scale;
+
+	/* Succeeded: the share. */
+	return scale;
 }
 
 /*
@@ -38539,9 +38848,9 @@ cascade_font_size_keyword(
 		return 8;
 	}
 
-	/* An em or percentage (including smaller/larger) scales a keyword-based parent. */
+	/* An em, a percentage (including smaller/larger) or math scales a keyword-based parent. */
 	if (value->kind == CSS_VALUE_LENGTH &&
-	    (value->unit == CSS_DUNIT_EM || value->unit == CSS_DUNIT_PERCENT)) {
+	    (value->unit == CSS_DUNIT_EM || value->unit == CSS_DUNIT_PERCENT || value->unit == CSS_DUNIT_FONT_MATH)) {
 		if (parent_keyword != 0)
 			return 9;
 		return 0;
@@ -38727,7 +39036,7 @@ const char *
 css_family_generic(
 	const struct vm_string *family)
 {
-	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui" };
+	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "math" };
 	size_t index;
 
 	for (index = 0; index < sizeof(generics) / sizeof(generics[0]); index++) {
@@ -38758,6 +39067,7 @@ css_family_face(
 		{ "system-ui", CSS_FAMILY_SANS_SERIF },
 		{ "cursive", CSS_FAMILY_SANS_SERIF },
 		{ "fantasy", CSS_FAMILY_SANS_SERIF },
+		{ "math", CSS_FAMILY_MATH },
 		{ "arial", CSS_FAMILY_SANS_SERIF },
 		{ "helvetica", CSS_FAMILY_SANS_SERIF },
 		{ "arimo", CSS_FAMILY_SANS_SERIF },
@@ -39244,14 +39554,16 @@ cascade_retire_contained(
 	/* Looks at each kept style that depends on a container (a stale one is computed again anyway). */
 	for (index = 0; index < engine->style_capacity; index++) {
 		kept = &engine->style_table[index];
-		if (kept->element == NULL || !kept->contained || kept->stale)
+		if (kept->element == NULL || (!kept->contained && !kept->pseudo_contained))
 			continue;
 
-		/* Climbs from its element to the one given. */
-		node = dom_flat_parent(&kept->element->node);
+		/* Climbs from its element to the one given, which a pseudo-element of its own may ask too. */
+		node = &kept->element->node;
 		while (node != NULL && node != &element->node)
 			node = dom_flat_parent(node);
-		if (node != NULL)
+		if (node != NULL && kept->pseudo_contained)
+			cascade_pseudo_retire(engine, kept);
+		if (node != NULL && node != &kept->element->node && kept->contained && !kept->stale)
 			cascade_style_retire(engine, kept->element, 0, 0);
 	}
 }
