@@ -1664,11 +1664,6 @@ struct se_look {
 	int ui_language;
 	int dark;
 	int accent;
-	/*
-	 * The accent swatch that has the keyboard, plus one: 0
-	 * while none has it, as the page starts; Tab gives it the chosen one's.
-	 */
-	int accent_focus;
 	int frosted;
 	/* The look chosen for the next sign-in: 0 glass, 1 solid. */
 	int solid;
@@ -2293,7 +2288,6 @@ int se_appearance_draw(struct se_app *app, struct kl_canvas *canvas, int x, int 
 int se_wallpaper_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_storage_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_look_press(struct se_app *app, int index);
-int se_look_key(struct se_app *app, const struct se_event *event);
 void se_look_drag(struct se_app *app, int index, int x, unsigned phase);
 
 /* The input and sound pages (page-input.c). */

@@ -111,6 +111,28 @@ KEYS control=4
 key=power.lock value=1
 END
 
+# The Appearance page: the dark switch (2), the eight accent swatches (90 to 97), the look (4) and opacity (1) controls; opacity 85 to 100 starts at 100.
+run appearance appearance \
+	key=15 key=15 key=15 key=57 \
+	key=15 key=15 key=15 key=15 key=15 key=15 key=15 key=15 key=105 key=105 key=106
+check appearance <<'END'
+KEYS control=2
+KEYS control=90
+KEYS control=91
+key=appearance.accent value=1
+KEYS control=92
+KEYS control=93
+KEYS control=94
+KEYS control=95
+KEYS control=96
+KEYS control=97
+KEYS control=4
+KEYS control=1
+key=window.opacity value=99
+key=window.opacity value=98
+key=window.opacity value=99
+END
+
 # Home has no control of its own: Tab does nothing.
 run home home key=15 key=57 key=106
 check home </dev/null

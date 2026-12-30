@@ -378,10 +378,7 @@ se_ui_go(
 	/* The keyboard's ring belongs to the page's controls: it goes with them. */
 	app->key_shown = 0;
 
-	/* No swatch keeps the keyboard across pages. */
-	app->look.accent_focus = 0;
-
-	/* Nor a control of the Cloud page, which shows its accounts again. */
+	/* No control of the Cloud page keeps the keyboard: it shows its accounts again. */
 	app->cloud.focus = 0;
 	se_cloud_files_leave(app);
 
