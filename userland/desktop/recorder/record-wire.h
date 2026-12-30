@@ -58,6 +58,10 @@
 #define RECORD_SYSTEM_SOUND	0x2U
 #define RECORD_MICROPHONE	0x4U
 
+/* The bits of record_done.flags: the system's sound, or the microphone, was asked for and is missing from all or part of the file. */
+#define RECORD_DONE_SYSTEM_PARTIAL	0x1U
+#define RECORD_DONE_MICROPHONE_PARTIAL	0x2U
+
 /* The kinds of record_slot.kind: memory of the encoder's GPU, or shared memory the CPU reads. */
 #define RECORD_SLOT_GPU		1U
 #define RECORD_SLOT_SHARED	2U
@@ -145,14 +149,14 @@ struct record_status {
 };
 
 /*
- * The end: 0 or an errno value, and the file's length in time and bytes.  The
- * file's path, NUL-terminated, follows the structure (empty: no file was
- * kept).
+ * The end: 0 or an errno value, what of the sound asked for is missing
+ * (RECORD_DONE_*), and the file's length in time and bytes.  The file's path,
+ * NUL-terminated, follows the structure (empty: no file was kept).
  */
 struct record_done {
 	struct record_header header;
 	int32_t error;
-	int32_t reserved;
+	uint32_t flags;
 	int64_t duration_us;
 	uint64_t bytes;
 };

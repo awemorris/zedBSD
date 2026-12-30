@@ -354,6 +354,7 @@ static void xe_compile_blocks(struct xe_compile_state *state);
 static void xe_compile_prologue(struct xe_compile_state *state);
 static void xe_compile_terminate(struct xe_compile_state *state);
 static void xe_compile_describe(const struct xe_compile_state *state, struct xe_shader_binary *binary);
+static void xe_compile_describe_samplers(const struct xe_compile_state *state, struct xe_shader_binary *binary);
 static void xe_compile_compute_interface(struct xe_compile_state *state);
 static void xe_compile_compute_prologue(struct xe_compile_state *state);
 static void xe_compile_load_system(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
@@ -3027,6 +3028,9 @@ xe_compile_describe(
 		binary->blocks[block].pulled = state->block_pulled[block];
 	}
 
+	/* The sampled images, which a kernel of any stage may read. */
+	xe_compile_describe_samplers(state, binary);
+
 	/* A compute shader has a workgroup; a vertex or fragment shader its interface. */
 	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_describe_compute(state, binary);
@@ -3034,6 +3038,29 @@ xe_compile_describe(
 		xe_compile_describe_geometry(state, binary);
 	} else {
 		xe_compile_describe_graphics(state, binary);
+	}
+}
+
+/* Records the sampled images a kernel reads, in the order it numbers them. */
+static void
+xe_compile_describe_samplers(
+	const struct xe_compile_state *state,
+	struct xe_shader_binary *binary)
+{
+	const struct drv_gpu_shader_ir_uniform *uniform;
+	uint32_t index;
+
+	/* The sampled images in the order the kernel numbers them. */
+	for (index = 0U; index < state->ir->uniform_count; index++) {
+		uniform = &state->ir->uniforms[index];
+		if (uniform->kind != DRV_GPU_IR_UNIFORM_SAMPLED_IMAGE)
+			continue;
+		if (binary->sampler_count >= XE_SHADER_MAX_SAMPLERS)
+			break;
+		binary->sampler_set[binary->sampler_count] = uniform->set;
+		binary->sampler_binding[binary->sampler_count] = uniform->binding;
+		binary->sampler_element[binary->sampler_count] = uniform->element;
+		binary->sampler_count++;
 	}
 }
 

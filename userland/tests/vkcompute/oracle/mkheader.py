@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Compiles the oracle's compute shaders (oracle/*.comp) and the graphics checks' shaders (graphics/*.vert, *.geom, *.frag)
-# to SPIR-V and writes them as C arrays into userland/tests/vkcompute/oracle-shaders.h and graphics-shaders.h, so
-# the build needs no shader compiler.  The SPIR-V is
+# and the texture checks' shaders (textures/*.comp, *.frag) to SPIR-V and writes them as C arrays into
+# userland/tests/vkcompute/oracle-shaders.h, graphics-shaders.h and texture-shaders.h, so the build needs no shader
+# compiler.  The SPIR-V is
 # validated with spirv-val first.  Run it again after changing a shader:
 #
 #   python3 -I userland/tests/vkcompute/oracle/mkheader.py
@@ -15,6 +16,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT = os.path.join(os.path.dirname(HERE), "oracle-shaders.h")
 GRAPHICS_OUTPUT = os.path.join(os.path.dirname(HERE), "graphics-shaders.h")
+TEXTURE_OUTPUT = os.path.join(os.path.dirname(HERE), "texture-shaders.h")
 GLSLC = ["glslc", "--target-env=vulkan1.0"]
 
 
@@ -78,6 +80,11 @@ def main():
                       if name.endswith(".vert") or name.endswith(".frag") or name.endswith(".geom"))
     write_header(GRAPHICS_OUTPUT, "VKCOMPUTE_GRAPHICS_SHADERS_H", "The graphics checks' shaders", graphics,
                  "vkcompute_graphics_")
+    textures_dir = os.path.join(os.path.dirname(HERE), "textures")
+    textures = sorted("textures/" + name for name in os.listdir(textures_dir)
+                      if name.endswith(".comp") or name.endswith(".frag"))
+    write_header(TEXTURE_OUTPUT, "VKCOMPUTE_TEXTURE_SHADERS_H", "The texture checks' shaders", textures,
+                 "vkcompute_texture_")
     return 0
 
 

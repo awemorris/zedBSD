@@ -120,6 +120,7 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "mailer.pane.folders", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "mailer.pane.messages", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "browser.pane.library", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
+	{ "calculator.angle", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 1, 0, 0U },
 	{ "calendar.pane.calendars", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "calendar.pane.panel", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "music.pane.albums", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },

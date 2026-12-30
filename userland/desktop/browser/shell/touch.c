@@ -52,6 +52,7 @@ static void touch_use_target(struct shell_touch *touch);
 static void touch_leave_inner(struct shell_touch *touch);
 static int touch_snapping(const struct shell_touch *touch);
 static void touch_release_inner(struct shell_touch *touch, uint64_t now, double vx, double vy);
+static int touch_pad_throw(struct shell_touch *touch, uint64_t stop_us, uint64_t now, double *vx, double *vy);
 static int touch_tick_fingers(struct shell_touch *touch, uint64_t now);
 static void touch_wheel_run(struct shell_touch *touch, uint64_t now);
 static int touch_wheel_open(const struct shell_touch *touch);
@@ -1450,7 +1451,7 @@ touch_pad_stop(
 	}
 
 	/* The scroller throws the page the fingers held (the view takes an inner scroller that snaps to its rest instead). */
-	flung = kl_scroller_axis_stop(touch->scroller, time, event->arrival, &vx, &vy);
+	flung = touch_pad_throw(touch, time, event->arrival, &vx, &vy);
 	if (touch_snapping(touch)) {
 		touch_release_inner(touch, event->arrival, vx, vy);
 		return;
@@ -1459,6 +1460,43 @@ touch_pad_stop(
 		printf("ZBROWSER KINETIC fling source=finger vy=%.0f\n", vy);
 		fflush(stdout);
 	}
+}
+
+/*
+ * Throws the scroller as the touch pad's fingers lift at stop_us, giving the
+ * velocity; returns 1 when it flies.  A snapping inner scroller stays where
+ * the fingers left it, for the view brings it to rest: its place is read
+ * before the throw, whose momentum counts from the fingers' last move.
+ */
+static int
+touch_pad_throw(
+	struct shell_touch *touch,
+	uint64_t stop_us,
+	uint64_t now,
+	double *vx,
+	double *vy)
+{
+	double x;
+	double y;
+	int snapping;
+	int flung;
+
+	/* Where the fingers hold a snapping scroller. */
+	x = 0.0;
+	y = 0.0;
+	snapping = touch_snapping(touch);
+	if (snapping)
+		(void)kl_scroller_step(touch->scroller, now, &x, &y);
+
+	/* The lift. */
+	flung = kl_scroller_axis_stop(touch->scroller, stop_us, now, vx, vy);
+
+	/* A snapping one is put back there, at rest. */
+	if (snapping)
+		kl_scroller_set_position(touch->scroller, x, y);
+
+	/* Succeeded: whether it flies. */
+	return flung;
 }
 
 /* Keeps a touch pad's move made while the view is asked, with its time (a full list adds it to the last). */
@@ -1514,7 +1552,7 @@ touch_pad_carry(
 	touch_pad_answered(touch);
 	touch_pad_replay(touch, now);
 	touch->pad_down = 0;
-	flung = kl_scroller_axis_stop(touch->scroller, touch->pad_stop_us, now, &vx, &vy);
+	flung = touch_pad_throw(touch, touch->pad_stop_us, now, &vx, &vy);
 	printf("ZBROWSER TOUCH pad-carry vy=%.0f\n", vy);
 	if (touch_snapping(touch)) {
 		touch_release_inner(touch, now, vx, vy);

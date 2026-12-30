@@ -1,0 +1,13 @@
+#version 450
+// Writes another pattern into the image a draw has just read.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 2, rgba8) uniform writeonly image2D img;
+void main()
+{
+	uvec2 p = gl_GlobalInvocationID.xy;
+	uint r = (255u - p.x * 16u) & 255u;
+	uint g = (p.x * 3u + p.y * 5u + 200u) & 255u;
+	uint b = (p.y * 16u + 9u) & 255u;
+	imageStore(img, ivec2(p), vec4(float(r), float(g), float(b), 128.0) / 255.0);
+}

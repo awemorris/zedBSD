@@ -839,6 +839,15 @@ kwl_screenshot_waiting(
 	return 0;
 }
 
+/* Nothing is being recorded. */
+int
+kwl_record_active(
+	void)
+{
+	/* Not shown. */
+	return 0;
+}
+
 /* Nothing covers the video. */
 int
 kwl_system_dialog_showing(

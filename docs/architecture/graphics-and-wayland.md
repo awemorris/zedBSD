@@ -542,6 +542,15 @@ one the desktop continues on.
   get it and takes the first GPU unless the variable is set by hand. Unset,
   the instance lists every GPU node as before.
 
+### 7.1 Two displays on one GPU
+
+The compositor shows the desktop on one display, the *output*, and every other display is a *head* (`userland/desktop/wayland/heads.c`). The i915 driver lights a head only beside the built-in panel: with the output on an external display it refuses the panel as a head (`src/drivers/gpu/i915/display/head.c`).
+
+- Whenever the built-in panel is shown, the output is on the panel and the external display is a head. This holds for the mirror and the extended mode.
+- When a choice shows the panel while the output is external, the compositor moves the output to the panel first and opens the heads afterwards.
+- A display that was refused is left alone until the next hotplug, or until the user changes the mode or turns a display on or off.
+- When the panel cannot take the output, the desktop returns to the external display; when a head cannot be lit, the desktop stays on the panel.
+
 ---
 
 ## 8. CPU-Cached Memory on the Raspberry Pi 5

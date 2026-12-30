@@ -39,6 +39,8 @@
  *   -l        lists the shaders and exits
  *   -n        negative control: one expected word of each shader is made
  *             wrong on purpose, so that every shader that runs must FAIL
+ *   -f        runs a shader that needs more storage buffers than the
+ *             device reports (see below)
  *
  * Each shader prints one line, then each stage its totals and the run its
  * verdict:
@@ -66,15 +68,31 @@
  * and the exit status 0 only when every selected shader within the limits
  * passed.
  *
+ * With -f the number of storage buffers is not compared with the reported
+ * one, so that a driver that takes more than it says can be checked (the
+ * other limits still hold).  A shader that ran past the reported number
+ * counts like any other, and its line ends with what it exceeded:
+ *
+ *   vkcompute: s1-buffers-8: PASS, 4608/4608 words (beyond maxPerStageDescriptorStorageBuffers 4)
+ *
  * Run with -g first, it is the graphics checks instead (graphics.inc): draws
  * whose shaders use what OpenGL asks of a driver's shader compiler beyond
  * compute -- large uniform blocks, sampling with gather, the fragment
  * shader's depth and sample mask, a vertex shader's atomics -- each
- * compared pixel by pixel with C:
+ * compared pixel by pixel with C.  Here -f also leaves out the reported
+ * total of storage buffers and colour targets of a fragment shader:
  *
- *   vkcompute -g [-n] [NAME]...
+ *   vkcompute -g [-n] [-f] [NAME]...
  *   vkcompute: g-gather: PASS, 4096/4096 words
  *   vkcompute: <device>: graphics PASS, 6/6
+ *
+ * Run with -x first, it is the texture checks (textures.inc): compute
+ * shaders that sample and fetch images, each word they read compared with
+ * C, and draws and dispatches that pass an image between them:
+ *
+ *   vkcompute -x [-n] [NAME]...
+ *   vkcompute: x-fetch: PASS, 400/400 words
+ *   vkcompute: <device>: textures PASS, 15/15
  */
 
 #include <vulkan/vulkan.h>
@@ -104,7 +122,7 @@
 #define VKCOMPUTE_WAIT_NS	5000000000ULL
 
 /* The most storage buffers, descriptor sets, dispatches and push-constant words an oracle shader uses. */
-#define ORACLE_MAX_BUFFERS	4U
+#define ORACLE_MAX_BUFFERS	16U
 #define ORACLE_MAX_SETS		2U
 #define ORACLE_MAX_PASSES	3U
 #define ORACLE_MAX_PUSH_WORDS	4U
@@ -117,6 +135,12 @@
 
 /* The most invocations an atomic shader returns old values to. */
 #define ORACLE_MAX_INVOCATIONS	1024U
+
+/* The factor of the chain the many-buffer shaders fold their inputs with. */
+#define ORACLE_CHAIN_FACTOR	31U
+
+/* The words of each buffer the atomics of s3-buffers-atomic add to. */
+#define ORACLE_ATOMIC_WORDS	4U
 
 /* The highest stage. */
 #define ORACLE_STAGES		3U
@@ -132,7 +156,7 @@
 #define ORACLE_REASON_BYTES	128U
 
 /* The usage line printed for a bad option. */
-#define ORACLE_USAGE		"usage: vkcompute [-a] [-s 1|2|3]... [-t NAME]... [-l] [-n] | -g [-n] [NAME]...\n"
+#define ORACLE_USAGE		"usage: vkcompute [-a] [-s 1|2|3]... [-t NAME]... [-l] [-n] [-f] | -g [-n] [-f] [NAME]... | -x [-n] [NAME]...\n"
 
 /* Marks an argument a function must take but does not read. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -156,6 +180,7 @@ enum oracle_option {
 	ORACLE_OPTION_TEST,
 	ORACLE_OPTION_LIST,
 	ORACLE_OPTION_NEGATIVE,
+	ORACLE_OPTION_FORCE,
 	ORACLE_OPTION_UNKNOWN
 };
 
@@ -285,6 +310,9 @@ struct oracle_selection {
 	uint32_t name_count;
 	int list;
 	int corrupt;
+
+	/* Nonzero with -f: a shader with more storage buffers than the device reports runs all the same. */
+	int force;
 };
 
 /* The fill and check functions the shader table names (declared before it, as ANSI C needs). */
@@ -296,6 +324,7 @@ static void oracle_fill_float_convert(const struct oracle_test *test, uint32_t *
 static void oracle_fill_float_div(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_chain(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_zero(const struct oracle_test *test, uint32_t *const *words);
+static void oracle_fill_zero_all(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_buffer_minmax(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_buffer_bits(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_check_copy(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
@@ -329,6 +358,10 @@ static void oracle_check_buffer_compswap(struct oracle_check *check, const struc
 static void oracle_check_shared_add(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
 static void oracle_check_shared_minmax(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
 static void oracle_check_shared_xchg(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_many_buffers(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_lengths(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_dispatches_8(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_buffers_atomic(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
 
 /*
  * The oracle's shaders, in the order they run.
@@ -440,6 +473,38 @@ static const struct oracle_test oracle_tests[] = {
 		oracle_fill_inputs, oracle_check_sets
 	},
 	{
+		"s1-buffers-8", 1, vkcompute_oracle_s1_buffers_8, sizeof(vkcompute_oracle_s1_buffers_8),
+		{ 64, 1, 1 }, 0, { 64, 1, 1 },
+		8, {
+			{ 0, 0, 4096 }, { 0, 1, 4096 }, { 0, 2, 4096 }, { 0, 3, 4096 },
+			{ 0, 4, 4096 }, { 0, 5, 4096 }, { 0, 6, 4096 }, { 0, 7, 4096 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_inputs, oracle_check_many_buffers
+	},
+	{
+		"s1-buffers-16", 1, vkcompute_oracle_s1_buffers_16, sizeof(vkcompute_oracle_s1_buffers_16),
+		{ 64, 1, 1 }, 0, { 64, 1, 1 },
+		16, {
+			{ 0, 0, 4096 }, { 0, 1, 4096 }, { 0, 2, 4096 }, { 0, 3, 4096 },
+			{ 0, 4, 4096 }, { 0, 5, 4096 }, { 0, 6, 4096 }, { 0, 7, 4096 },
+			{ 0, 8, 4096 }, { 0, 9, 4096 }, { 0, 10, 4096 }, { 0, 11, 4096 },
+			{ 0, 12, 4096 }, { 0, 13, 4096 }, { 0, 14, 4096 }, { 0, 15, 4096 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_inputs, oracle_check_many_buffers
+	},
+	{
+		"s1-lengths", 1, vkcompute_oracle_s1_lengths, sizeof(vkcompute_oracle_s1_lengths),
+		{ 1, 1, 1 }, 0, { 1, 1, 1 },
+		8, {
+			{ 0, 0, 1024 }, { 0, 1, 1088 }, { 0, 2, 1152 }, { 0, 3, 1216 },
+			{ 0, 4, 1280 }, { 0, 5, 1344 }, { 0, 6, 1408 }, { 0, 7, 1472 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_none, oracle_check_lengths
+	},
+	{
 		"s1-size-1", 1, vkcompute_oracle_s1_size_1, sizeof(vkcompute_oracle_s1_size_1),
 		{ 1, 1, 1 }, 0, { 128, 1, 1 },
 		1, { { 0, 0, 128 } },
@@ -473,6 +538,16 @@ static const struct oracle_test oracle_tests[] = {
 		1, { { 0, 0, 4096 } },
 		2, 3, { { { 0, 3 } }, { { 1024, 5 } }, { { 2048, 7 } } },
 		oracle_fill_none, oracle_check_dispatches
+	},
+	{
+		"s1-dispatches-8", 1, vkcompute_oracle_s1_dispatches_8, sizeof(vkcompute_oracle_s1_dispatches_8),
+		{ 64, 1, 1 }, 0, { 16, 1, 1 },
+		8, {
+			{ 0, 0, 1024 }, { 0, 1, 1024 }, { 0, 2, 1024 }, { 0, 3, 1024 },
+			{ 1, 0, 1024 }, { 1, 1, 1024 }, { 1, 2, 1024 }, { 1, 3, 4096 }
+		},
+		2, 3, { { { 0, 3 } }, { { 1024, 5 } }, { { 2048, 7 } } },
+		oracle_fill_inputs, oracle_check_dispatches_8
 	},
 	{
 		"s1-chain", 1, vkcompute_oracle_s1_chain, sizeof(vkcompute_oracle_s1_chain),
@@ -587,6 +662,16 @@ static const struct oracle_test oracle_tests[] = {
 		oracle_fill_zero, oracle_check_buffer_compswap
 	},
 	{
+		"s3-buffers-atomic", 3, vkcompute_oracle_s3_buffers_atomic, sizeof(vkcompute_oracle_s3_buffers_atomic),
+		{ 64, 1, 1 }, 0, { 1, 1, 1 },
+		8, {
+			{ 0, 0, 4 }, { 0, 1, 4 }, { 0, 2, 4 }, { 0, 3, 4 },
+			{ 0, 4, 4 }, { 0, 5, 4 }, { 0, 6, 4 }, { 0, 7, 4 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_zero_all, oracle_check_buffers_atomic
+	},
+	{
 		"s3-shared-add", 3, vkcompute_oracle_s3_shared_add, sizeof(vkcompute_oracle_s3_shared_add),
 		{ 128, 1, 1 }, 20, { 8, 1, 1 },
 		2, { { 0, 0, 1024 }, { 0, 1, 40 } },
@@ -623,14 +708,15 @@ static int vkcompute_fill_test(void);
 static int oracle_main(int argc, char **argv);
 #ifndef VKCOMPUTE_NO_GRAPHICS
 static int gfx_main(int argc, char **argv);
+static int tex_main(int argc, char **argv);
 #endif
 static int oracle_parse(int argc, char **argv, struct oracle_selection *selection);
 static enum oracle_option oracle_option_kind(const char *option);
 static int oracle_test_named(const char *name);
 static int oracle_selected(const struct oracle_test *test, const struct oracle_selection *selection);
 static void oracle_list(void);
-static int oracle_limit_refusal(const VkPhysicalDeviceLimits *limits, const struct oracle_test *test, char *reason);
-static enum oracle_outcome oracle_run_test(struct vkcompute *run, const struct oracle_test *test, int corrupt, int *lost);
+static int oracle_limit_refusal(const VkPhysicalDeviceLimits *limits, const struct oracle_test *test, int force, char *reason);
+static enum oracle_outcome oracle_run_test(struct vkcompute *run, const struct oracle_test *test, int corrupt, const char *exceeded, int *lost);
 static VkResult oracle_create_buffers(struct vkcompute *run, const struct oracle_test *test, struct oracle_objects *objects);
 static VkResult oracle_create_pipeline(struct vkcompute *run, const struct oracle_test *test, struct oracle_objects *objects);
 static VkResult oracle_bind_buffers(struct vkcompute *run, const struct oracle_test *test, struct oracle_objects *objects);
@@ -677,6 +763,12 @@ main(
 	/* Runs the graphics checks when the first option asks for them. */
 	if (strcmp(argv[1], "-g") == 0) {
 		status = gfx_main(argc, argv);
+		return status;
+	}
+
+	/* Runs the texture checks when the first option asks for them. */
+	if (strcmp(argv[1], "-x") == 0) {
+		status = tex_main(argc, argv);
 		return status;
 	}
 #endif
@@ -1188,6 +1280,8 @@ oracle_main(
 	struct oracle_tally tallies[ORACLE_STAGES + 1];
 	VkPhysicalDeviceProperties properties;
 	char refusal[ORACLE_REASON_BYTES];
+	char exceeded[ORACLE_REASON_BYTES];
+	const char *note;
 	const struct oracle_test *test;
 	enum oracle_outcome outcome;
 	struct oracle_tally *tally;
@@ -1249,7 +1343,7 @@ oracle_main(
 		selected++;
 
 		/* Leaves out a shader that needs more than the device reports; it does not count against the device. */
-		beyond = oracle_limit_refusal(&properties.limits, test, refusal);
+		beyond = oracle_limit_refusal(&properties.limits, test, selection.force, refusal);
 		if (beyond != 0) {
 			printf("vkcompute: %s: BEYOND LIMITS, %s\n", test->name, refusal);
 			tally->beyond_limits++;
@@ -1264,8 +1358,17 @@ oracle_main(
 			continue;
 		}
 
+		/* Names the limit a shader that -f let through exceeds, for the end of its line. */
+		note = NULL;
+		if (test->buffer_count > properties.limits.maxPerStageDescriptorStorageBuffers) {
+			sprintf(exceeded,
+				" (beyond maxPerStageDescriptorStorageBuffers %u)",
+				properties.limits.maxPerStageDescriptorStorageBuffers);
+			note = exceeded;
+		}
+
 		/* Runs the shader, which prints its own line. */
-		outcome = oracle_run_test(&run, test, selection.corrupt, &lost);
+		outcome = oracle_run_test(&run, test, selection.corrupt, note, &lost);
 
 		/* Counts the outcome in its stage. */
 		switch (outcome) {
@@ -1386,6 +1489,9 @@ oracle_parse(
 		case ORACLE_OPTION_NEGATIVE:
 			selection->corrupt = 1;
 			break;
+		case ORACLE_OPTION_FORCE:
+			selection->force = 1;
+			break;
 		default:
 			printf(ORACLE_USAGE);
 			return 1;
@@ -1435,6 +1541,11 @@ oracle_option_kind(
 	different = strcmp(option, "-n");
 	if (different == 0)
 		return ORACLE_OPTION_NEGATIVE;
+
+	/* -f runs what exceeds the reported storage buffers. */
+	different = strcmp(option, "-f");
+	if (different == 0)
+		return ORACLE_OPTION_FORCE;
 
 	/* Anything else is not an option. */
 	return ORACLE_OPTION_UNKNOWN;
@@ -1515,11 +1626,13 @@ oracle_list(
  * Writes the first limit it exceeds into reason (at least
  * ORACLE_REASON_BYTES long), as the limit's name, the reported value and
  * what the shader needs, and returns 1; returns 0 when the shader fits.
+ * With force set the storage buffer limit is not looked at.
  */
 static int
 oracle_limit_refusal(
 	const VkPhysicalDeviceLimits *limits,
 	const struct oracle_test *test,
+	int force,
 	char *reason)
 {
 	static const char axis_names[3] = { 'x', 'y', 'z' };
@@ -1562,8 +1675,8 @@ oracle_limit_refusal(
 		return 1;
 	}
 
-	/* Refuses more storage buffers than one stage may see. */
-	if (test->buffer_count > limits->maxPerStageDescriptorStorageBuffers) {
+	/* Refuses more storage buffers than one stage may see, unless -f asks to try all the same. */
+	if (force == 0 && test->buffer_count > limits->maxPerStageDescriptorStorageBuffers) {
 		sprintf(reason,
 			"maxPerStageDescriptorStorageBuffers %u < %u",
 			limits->maxPerStageDescriptorStorageBuffers,
@@ -1595,17 +1708,24 @@ oracle_limit_refusal(
 	return 0;
 }
 
-/* Runs one oracle shader, prints its line and returns its outcome; sets *lost when the device stops answering. */
+/* Runs one oracle shader, prints its line (ending with exceeded, when not NULL) and returns its outcome; sets *lost when the device stops answering. */
 static enum oracle_outcome
 oracle_run_test(
 	struct vkcompute *run,
 	const struct oracle_test *test,
 	int corrupt,
+	const char *exceeded,
 	int *lost)
 {
 	struct oracle_objects objects;
 	struct oracle_check check;
+	const char *note;
 	VkResult status;
+
+	/* Ends each line with what -f let through, if anything. */
+	note = "";
+	if (exceeded != NULL)
+		note = exceeded;
 
 	/* Starts with no objects, so the teardown can run from any point. */
 	memset(&objects, 0, sizeof(objects));
@@ -1613,7 +1733,7 @@ oracle_run_test(
 	/* Creates the buffers and fills them; a failure here is the driver's, not the shader's. */
 	status = oracle_create_buffers(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -1621,7 +1741,7 @@ oracle_run_test(
 	/* Creates the pipeline; a driver that refuses it does not support the shader. */
 	status = oracle_create_pipeline(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: UNSUPPORTED, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: UNSUPPORTED, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_UNSUPPORTED;
 	}
@@ -1631,7 +1751,7 @@ oracle_run_test(
 	if (status == VK_SUCCESS)
 		status = oracle_record(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -1639,14 +1759,14 @@ oracle_run_test(
 	/* Submits and waits; a lost or hung device stops the run with its objects left in place. */
 	status = oracle_submit(run, &objects);
 	if (status == VK_TIMEOUT || status == VK_ERROR_DEVICE_LOST) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		*lost = 1;
 		return ORACLE_FAIL;
 	}
 
 	/* Reports any other failed submit. */
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -1659,19 +1779,20 @@ oracle_run_test(
 
 	/* Reports the first mismatch of a shader that left wrong words. */
 	if (check.bad != 0) {
-		printf("vkcompute: %s: FAIL, %u/%u words (buffer %u word %u: 0x%08x, expected 0x%08x)\n",
+		printf("vkcompute: %s: FAIL, %u/%u words (buffer %u word %u: 0x%08x, expected 0x%08x)%s\n",
 		       test->name,
 		       check.compared - check.bad,
 		       check.compared,
 		       check.first_buffer,
 		       check.first_index,
 		       check.first_got,
-		       check.first_expected);
+		       check.first_expected,
+		       note);
 		return ORACLE_FAIL;
 	}
 
 	/* Succeeded: every decided word matched. */
-	printf("vkcompute: %s: PASS, %u/%u words\n", test->name, check.compared, check.compared);
+	printf("vkcompute: %s: PASS, %u/%u words%s\n", test->name, check.compared, check.compared, note);
 	return ORACLE_PASS;
 }
 
@@ -2554,6 +2675,22 @@ oracle_fill_zero(
 	/* Writes zero over the declared words. */
 	for (index = 0; index < test->buffers[0].words; index++)
 		words[0][index] = 0;
+}
+
+/* Clears every buffer, for the atomics that start all of their counters from zero. */
+static void
+oracle_fill_zero_all(
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t buffer;
+	uint32_t index;
+
+	/* Writes zero over the declared words of each buffer. */
+	for (buffer = 0; buffer < test->buffer_count; buffer++) {
+		for (index = 0; index < test->buffers[buffer].words; index++)
+			words[buffer][index] = 0;
+	}
 }
 
 /* Fills the inputs of s3-buffer-minmax and starts each minimum high and each maximum low. */
@@ -3666,7 +3803,120 @@ oracle_check_shared_xchg(
 	}
 }
 
+/* Checks s1-buffers-8 and -16: the last buffer holds the chain of all the others, each in its place. */
+static void
+oracle_check_many_buffers(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t output;
+	uint32_t buffer;
+	uint32_t index;
+	uint32_t expected;
+
+	/* Folds the inputs in their order, so that two of them swapped changes the word. */
+	output = test->buffer_count - 1;
+	for (index = 0; index < test->buffers[output].words; index++) {
+		expected = oracle_input(0, index);
+		for (buffer = 1; buffer < output; buffer++)
+			expected = expected * ORACLE_CHAIN_FACTOR + oracle_input(buffer, index);
+		oracle_expect(check, output, index, words[output][index], expected);
+	}
+}
+
+/* Checks s1-lengths: each buffer's length, margin included, in its own first word and in the last buffer. */
+static void
+oracle_check_lengths(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t output;
+	uint32_t buffer;
+	uint32_t length;
+
+	/* Compares the length the shader saw of each buffer with the range that was bound. */
+	output = test->buffer_count - 1;
+	for (buffer = 0; buffer < test->buffer_count; buffer++) {
+		length = test->buffers[buffer].words + ORACLE_MARGIN_WORDS;
+		oracle_expect(check, output, buffer, words[output][buffer], length);
+
+		/* The other buffers hold their own length in word 0 and nothing else. */
+		if (buffer != output) {
+			oracle_expect(check, buffer, 0, words[buffer][0], length);
+			oracle_expect_untouched(check, words, buffer, 1, test->buffers[buffer].words);
+		}
+	}
+
+	/* The last buffer holds the eight lengths and nothing else. */
+	oracle_expect_untouched(check, words, output, test->buffer_count, test->buffers[output].words);
+}
+
+/* Checks s1-dispatches-8: each dispatch's range holds the chain of the seven inputs, scaled and offset by its push constants. */
+static void
+oracle_check_dispatches_8(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t output;
+	uint32_t invocations;
+	uint32_t pass;
+	uint32_t index;
+	uint32_t buffer;
+	uint32_t base;
+	uint32_t multiplier;
+	uint32_t chain;
+	uint32_t end;
+
+	/* Computes each dispatch's range from its push constants. */
+	output = test->buffer_count - 1;
+	invocations = test->groups[0] * test->local[0];
+	end = 0;
+	for (pass = 0; pass < test->pass_count; pass++) {
+		base = test->passes[pass].push[0];
+		multiplier = test->passes[pass].push[1];
+		for (index = 0; index < invocations; index++) {
+			chain = oracle_input(0, index);
+			for (buffer = 1; buffer < output; buffer++)
+				chain = chain * ORACLE_CHAIN_FACTOR + oracle_input(buffer, index);
+			oracle_expect(check, output, base + index, words[output][base + index], chain * multiplier + base);
+		}
+		end = base + invocations;
+	}
+
+	/* The words after the last range were never written. */
+	oracle_expect_untouched(check, words, output, end, test->buffers[output].words);
+}
+
+/* Checks s3-buffers-atomic: in each buffer, each of the four words holds the sum its invocations added to it. */
+static void
+oracle_check_buffers_atomic(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t invocations;
+	uint32_t buffer;
+	uint32_t word;
+	uint32_t index;
+	uint32_t sum;
+
+	/* Adds up what every invocation of word's residue gave to this buffer, whose value grows with the buffer. */
+	invocations = test->groups[0] * test->local[0];
+	for (buffer = 0; buffer < test->buffer_count; buffer++) {
+		for (word = 0; word < ORACLE_ATOMIC_WORDS; word++) {
+			sum = 0;
+			for (index = word; index < invocations; index += ORACLE_ATOMIC_WORDS)
+				sum = sum + (buffer + 1) * (index + 1);
+			oracle_expect(check, buffer, word, words[buffer][word], sum);
+		}
+	}
+}
+
 /* The graphics checks (-g); a host that answers only the compute calls defines VKCOMPUTE_NO_GRAPHICS. */
 #ifndef VKCOMPUTE_NO_GRAPHICS
 #include "graphics.inc"
+#include "textures.inc"
 #endif

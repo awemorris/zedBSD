@@ -1612,38 +1612,61 @@ frame_is_shown(
 	return element->child_context != NULL;
 }
 
+/* Compares two frame elements (pointers to them) by the order their frames came in. */
+static int
+frame_compare(
+	const void *one,
+	const void *other)
+{
+	const struct dom_element *first;
+	const struct dom_element *second;
+
+	/* No two of a document have the same place. */
+	first = *(struct dom_element *const *)one;
+	second = *(struct dom_element *const *)other;
+	if (first->frame_order < second->frame_order)
+		return -1;
+	return first->frame_order > second->frame_order;
+}
+
 /*
- * The index-th iframe of a window's document, in tree order (NULL: none).  One refused a browsing context is counted
- * too, as a frame whose window is null, so that the others keep their numbers whenever it is refused.
+ * Lists the frame elements of a window's document (struct dom_element *) in the order their frames came, as
+ * window.frames has them.  One refused a browsing context is listed too, as a frame whose window is null, so that the
+ * others keep their numbers whenever it is refused.  An object or embed takes its place the first time it is found
+ * to show a document.  The caller releases the list, whatever this returns.
  */
-static struct dom_element *
-frame_nth(
+static int
+frame_list(
 	struct bind_window *window,
-	unsigned index,
-	unsigned *count)
+	struct wb_vector *list)
 {
 	struct dom_element *element;
 	struct dom_node *walk;
-	unsigned seen;
+	int error;
 
 	/* A window gone has no frames. */
-	seen = 0;
-	if (window->detached || window->document == NULL) {
-		if (count != NULL)
-			*count = 0;
-		return NULL;
-	}
+	wb_vector_init(list, sizeof(element));
+	if (window->detached || window->document == NULL)
+		return 0;
+
+	/* The elements, in tree order. */
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
 		if (!frame_is_shown(walk))
 			continue;
 		element = (struct dom_element *)walk;
-		if (seen == index && count == NULL)
-			return element;
-		seen++;
+		if (element->frame_order == 0)
+			element->frame_order = ++window->document->frame_orders;
+		error = wb_vector_push(list, &element);
+		if (error != 0)
+			return error;
 	}
-	if (count != NULL)
-		*count = seen;
-	return NULL;
+
+	/* In the order they came. */
+	if (list->count > 1U)
+		qsort(wb_vector_at(list, 0), list->count, sizeof(element), frame_compare);
+
+	/* Succeeded: the frames are listed. */
+	return 0;
 }
 
 /* Counts the frames of a window's document (its window.length as another window reads it). */
@@ -1651,9 +1674,13 @@ unsigned
 bind_window_frame_count(
 	struct bind_window *window)
 {
+	struct wb_vector list;
 	unsigned count;
 
-	(void)frame_nth(window, 0, &count);
+	/* As many as could be listed. */
+	(void)frame_list(window, &list);
+	count = (unsigned)list.count;
+	wb_vector_release(&list);
 	return count;
 }
 
@@ -1667,22 +1694,16 @@ bind_window_frame_each(
 	int (*visit)(struct dom_element *element, void *argument),
 	void *argument)
 {
-	struct dom_element *element;
-	struct dom_node *walk;
+	struct wb_vector list;
+	size_t index;
 	int status;
 
-	/* A window gone has no frames. */
-	if (window->detached || window->document == NULL)
-		return 0;
-	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
-		if (!frame_is_shown(walk))
-			continue;
-		element = (struct dom_element *)walk;
-		status = visit(element, argument);
-		if (status != 0)
-			return status;
-	}
-	return 0;
+	/* The frames, until the function ends the look. */
+	status = frame_list(window, &list);
+	for (index = 0; status == 0 && index < list.count; index++)
+		status = visit(*(struct dom_element **)wb_vector_at(&list, index), argument);
+	wb_vector_release(&list);
+	return status;
 }
 
 /* What bind_window_find_number looks for, and finds. */
@@ -1772,7 +1793,21 @@ bind_window_frame_at(
 	unsigned index,
 	vm_value *result)
 {
-	return bind_window_frame_view(realm, viewer, window, frame_nth(window, index, NULL), result);
+	struct dom_element *element;
+	struct wb_vector list;
+	int status;
+
+	/* The element at the place, or none. */
+	element = NULL;
+	status = frame_list(window, &list);
+	if (status == 0 && index < list.count)
+		element = *(struct dom_element **)wb_vector_at(&list, index);
+	wb_vector_release(&list);
+	if (status != 0)
+		return status;
+
+	/* What the viewer sees of its frame. */
+	return bind_window_frame_view(realm, viewer, window, element, result);
 }
 
 /*
@@ -2652,8 +2687,9 @@ frame_drop_context(
 	struct bind_window *window;
 	struct bind_window *owner;
 
-	/* A context shown again is a new one: no window names it by the old number. */
+	/* A context shown again is a new one: no window names it by the old number, and it comes after the others. */
 	element->frame_number = 0;
+	element->frame_order = 0;
 
 	/* Only published child contexts participate in synchronous retirement. */
 	if (element->child_context == NULL)

@@ -28,6 +28,7 @@
 #include "rdp-headless.h"
 #include "bridge.h"
 #include "netdisp.h"
+#include "record.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -120,6 +121,7 @@ static void compose_completed(struct kwl_server *server, const struct kwl_render
 static void compose_frame_presented(struct kwl_server *server, const struct kwl_render_outcome *outcome, uint64_t number, uint64_t drawing);
 static int compose_opening_refused(struct kwl_server *server, VkResult result, enum kwl_output_next next);
 static int compose_may_draw(struct kwl_server *server);
+static int compose_keeps_scene(struct kwl_server *server);
 static VkResult compose_op_acquire_output(void *context, uint64_t timeout_ns, uint32_t *image, uint64_t *cycles, uint64_t *at_us);
 static VkResult compose_op_acquire_head(void *context, unsigned slot, uint32_t *image);
 static void compose_op_run(void *context, const struct kwl_render_job *job, struct kwl_render_outcome *outcome);
@@ -828,6 +830,9 @@ kwl_compose_output_let_go(
 {
 	struct kwl_compose *compose;
 
+	/* A screen recording of this output ends (record.c). */
+	kwl_record_output_changed(server);
+
 	/* The images held of the swapchains about to go. */
 	compose = server->compose;
 	kwl_overlay_output_closed(server);
@@ -1025,6 +1030,9 @@ kwl_compose_draw(
 		compose->drawing_open = 0U;
 		compose->turn.frame = 0U;
 		compose->scene.valid = 0U;
+		if (compose->recorded != 0U)
+			kwl_record_frame_done(server, compose->recorded, 1);
+		compose->recorded = 0U;
 		printf("KWL VULKAN_ERROR operation=record result=%d\n", (int)result);
 		kwl_heads_frame_skipped(server);
 
@@ -1044,6 +1052,8 @@ kwl_compose_draw(
 	slot->layers_generation = compose->frame_layers_generation;
 	slot->scene_written = compose->scene.written;
 	compose->scene.written = 0U;
+	slot->recorded = compose->recorded;
+	compose->recorded = 0U;
 	slot->copies = 0U;
 	if (compose->list.copy_count != 0U)
 		slot->copies = 1U;
@@ -5173,6 +5183,7 @@ compose_record(
 	/* A fresh list for the frame's drawing, which compose_replay records; no rectangle is drawn apart yet. */
 	command = &compose->list;
 	kwl_compose_list_begin(compose);
+	compose->recorded = 0U;
 	compose->clip_count = 0U;
 	compose->clip_scissor_valid = 0U;
 
@@ -5187,7 +5198,7 @@ compose_record(
 	 * closes is drawn whole.
 	 */
 	capture = 0U;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
+	if (compose_keeps_scene(server))
 		capture = 1U;
 	if (!capture)
 		compose->scene.valid = 0U;
@@ -5427,6 +5438,9 @@ compose_record(
 	/* A test image's capture copies the finished image (shot.c; nothing elsewhere). */
 	kwl_shot_record(server, command, compose->output.images[image]);
 	kwl_screenshot_record(server, command, compose->output.images[image]);
+
+	/* The screen recording's copy of the finished picture, at its logical size and angle (record.c; nothing otherwise). */
+	kwl_record_draw(server, command, target, kwl_compose_target_layout(compose));
 
 	/* The heads' pictures: the desktop copied (mirror, from the turn image when it turns), or the wallpaper (extended). */
 	kwl_heads_record(server, command, target, kwl_compose_target_layout(compose));
@@ -6172,6 +6186,7 @@ kwl_compose_submit_quiet(
 	slot->overlay_buffer = NULL;
 	slot->layers_generation = compose->frame_layers_generation;
 	slot->scene_written = 0U;
+	slot->recorded = 0U;
 	slot->copies = 0U;
 	if (compose->list.copy_count != 0U)
 		slot->copies = 1U;
@@ -6295,7 +6310,7 @@ compose_may_draw(
 	}
 	if (compose->turn.image != VK_NULL_HANDLE)
 		return 0;
-	if (compose->scene.buffer != VK_NULL_HANDLE && !compose->cursor_plane.shown && !kwl_bridge_cursor_takes(server))
+	if (compose_keeps_scene(server))
 		return 0;
 
 	/* No test's screen capture waiting for a frame. */
@@ -6304,6 +6319,35 @@ compose_may_draw(
 		return 0;
 
 	/* Succeeded: the next frame may follow the one in flight. */
+	return 1;
+}
+
+/*
+ * Tells whether the frames keep the cursor-free scene: there is a place for
+ * it and the cursor is drawn into the frames.  A screen recording draws the
+ * cursor into them too, but keeps no scene: keeping it would copy the whole
+ * image, add a second pass and keep one frame in flight at a time.
+ */
+static int
+compose_keeps_scene(
+	struct kwl_server *server)
+{
+	struct kwl_compose *compose;
+	int recording;
+	int cursor;
+
+	/* A place for it, and a cursor that is drawn into the frames. */
+	compose = server->compose;
+	if (compose->scene.buffer == VK_NULL_HANDLE || compose->cursor_plane.shown)
+		return 0;
+	cursor = kwl_bridge_cursor_takes(server);
+	if (cursor)
+		return 0;
+
+	/* Not while the screen is recorded (record.c). */
+	recording = kwl_record_active();
+	if (recording)
+		return 0;
 	return 1;
 }
 
@@ -6773,6 +6817,9 @@ compose_completed(
 	/* A drawing that could not be recorded, submitted or waited for ends the compositor. */
 	if (outcome->result != VK_SUCCESS) {
 		compose->scene.valid = 0U;
+		if (slot->recorded != 0U)
+			kwl_record_frame_done(server, slot->recorded, 1);
+		slot->recorded = 0U;
 		if (compose->in_flight > 0U)
 			compose->in_flight--;
 		slot->bake = 0U;
@@ -6814,6 +6861,11 @@ compose_completed(
 	if (slot->scene_written)
 		compose->scene.valid = 1U;
 	slot->scene_written = 0U;
+
+	/* The screen recording's copy in this frame is whole. */
+	if (slot->recorded != 0U)
+		kwl_record_frame_done(server, slot->recorded, 0);
+	slot->recorded = 0U;
 
 	/* The slot is free for the next frame. */
 	if (compose->in_flight > 0U)

@@ -237,7 +237,7 @@ static int box_table_fix(struct layout_tree *tree, struct layout_box *box);
 static int box_table_children(struct layout_tree *tree, struct layout_box *box);
 static int box_wrap_tables(struct layout_tree *tree, struct layout_box *box);
 static int box_table_column(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent);
-static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_length *width, const struct css_length *group, int span);
+static int box_table_column_add(struct layout_tree *tree, struct layout_box *table, const struct css_style *style, const struct css_length *group, int span);
 static int box_is_table_part(const struct layout_box *box);
 static struct layout_box *box_anonymous_of(struct layout_tree *tree, const struct layout_box *parent, int display);
 static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
@@ -9744,7 +9744,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
+		return box_table_column_add(tree, parent, style, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -9756,12 +9756,12 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span", 1, LAYOUT_TABLE_SPAN_MAX));
+		error = box_table_column_add(tree, parent, own, &style->width, layout_table_span((struct dom_element *)child, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
+		error = box_table_column_add(tree, parent, style, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	return error;
 }
 
@@ -9770,7 +9770,7 @@ static int
 box_table_column_add(
 	struct layout_tree *tree,
 	struct layout_box *table,
-	const struct css_length *width,
+	const struct css_style *style,
 	const struct css_length *group,
 	int span)
 {
@@ -9795,7 +9795,14 @@ box_table_column_add(
 		columns->items = items;
 		columns->room = columns->room == 0 ? 4U : columns->room * 2U;
 	}
-	columns->items[columns->count].width = *width;
+	columns->items[columns->count].width = style->width;
+
+	/* Only a min-width in pixels counts: a percentage has nothing to be a share of. */
+	columns->items[columns->count].least = 0;
+	if (style->min_width.unit == CSS_UNIT_PX)
+		columns->items[columns->count].least = layout_from_px(style->min_width.value);
+
+	/* The width of the group around it. */
 	memset(&columns->items[columns->count].group, 0, sizeof(columns->items[columns->count].group));
 	columns->items[columns->count].group.unit = CSS_UNIT_AUTO;
 	if (group != NULL)

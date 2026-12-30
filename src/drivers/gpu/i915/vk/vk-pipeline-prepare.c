@@ -924,8 +924,8 @@ i915_pipeline_stage_name(
 /*
  * Reports whether a compute kernel fits the dispatch: the kernel an
  * instruction window, its push constants what a command buffer carries, its
- * cross-thread data the push data room of a slot, and its workgroup the
- * threads one group may have.
+ * cross-thread data the push data room of a slot, its textures one binding
+ * table, and its workgroup the threads one group may have.
  */
 static int
 i915_pipeline_compute_fits(
@@ -943,6 +943,10 @@ i915_pipeline_compute_fits(
 
 	/* The cross-thread data takes no more room than one stage's push data. */
 	if (binary->cross_thread_regs * 32U > I915_GFX_PUSH_DATA_BYTES)
+		return 0;
+
+	/* The kernel's textures must fit its binding table. */
+	if (binary->sampler_count > I915_GFX_MAX_TEXTURES)
 		return 0;
 
 	/* The compiler refused larger groups; one past the device's limit is inconsistent. */
