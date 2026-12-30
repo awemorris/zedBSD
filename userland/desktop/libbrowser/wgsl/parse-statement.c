@@ -148,6 +148,7 @@ statement_block(
 			break;
 		}
 
+		/* Anything else is a statement. */
 		status = statement_one(parser, &one);
 		if (status != 0)
 			return status;
@@ -217,6 +218,7 @@ statement_break_if(
 	if (status != 0)
 		return status;
 
+	/* The node covers the keywords and the condition. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_BREAK_IF;
 	node.token = keyword;
@@ -388,6 +390,7 @@ statement_return(
 			return status;
 	}
 
+	/* The node covers the keyword and the value. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_RETURN;
 	node.token = keyword;
@@ -633,6 +636,7 @@ statement_change(
 			return status;
 	}
 
+	/* The node is named by the sign. */
 	node.detail = (uint16_t)sign;
 	node.token = token;
 	node.b = value;
@@ -670,6 +674,7 @@ statement_if(
 			return status;
 		wgsl_parse_append(parser, &branches, one);
 
+		/* An "else" after the block goes on with the chain. */
 		kind = wgsl_parse_peek(parser);
 		if (kind != WGSL_TOKEN_ELSE)
 			break;
@@ -687,6 +692,7 @@ statement_if(
 		break;
 	}
 
+	/* The if holds its branches as one list. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_IF;
 	node.token = keyword;
@@ -724,6 +730,7 @@ statement_branch(
 	if (status != 0)
 		return status;
 
+	/* The branch holds the condition and the block. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_BRANCH;
 	node.token = keyword;
@@ -754,6 +761,7 @@ statement_else(
 	if (status != 0)
 		return status;
 
+	/* A branch without a condition. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_BRANCH;
 	node.token = start;
@@ -812,6 +820,7 @@ statement_switch(
 		if (kind != WGSL_TOKEN_CASE && kind != WGSL_TOKEN_DEFAULT)
 			break;
 
+		/* Reads one clause and adds it. */
 		status = statement_case(parser, &values, &one);
 		if (status != 0)
 			return status;
@@ -836,6 +845,7 @@ statement_switch(
 	if (status != 0)
 		return status;
 
+	/* The body is a block whose list is the cases. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_SWITCH;
 	node.token = keyword;
@@ -899,6 +909,7 @@ statement_case(
 	if (status != 0)
 		return status;
 
+	/* The clause holds its values and its block. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_CASE;
 	node.token = keyword;
@@ -931,6 +942,7 @@ statement_selector(
 		return status;
 	}
 
+	/* A "default" is a value of its own. */
 	kind = wgsl_parse_peek(parser);
 	if (kind == WGSL_TOKEN_DEFAULT) {
 		memset(&node, 0, sizeof(node));
@@ -980,6 +992,7 @@ statement_loop(
 	if (status != 0)
 		return status;
 
+	/* The loop holds its two blocks. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_LOOP;
 	node.token = keyword;
@@ -1061,6 +1074,7 @@ statement_for(
 	if (status != 0)
 		return status;
 
+	/* The for holds its three parts and its block. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_FOR;
 	node.token = keyword;
@@ -1102,6 +1116,7 @@ statement_while(
 	if (status != 0)
 		return status;
 
+	/* The while holds its condition and its block. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_WHILE;
 	node.token = keyword;
@@ -1126,6 +1141,7 @@ statement_make(
 {
 	int status;
 
+	/* The node ends at the token just passed. */
 	node->last = parser->position - 1U;
 	status = wgsl_parse_node(parser, node, made);
 	if (status != 0)

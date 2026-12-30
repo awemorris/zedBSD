@@ -121,6 +121,7 @@ wgsl_parse_module(
 			continue;
 		}
 
+		/* A declaration says whether a ';' follows it. */
 		ends = 0;
 		status = module_declaration(parser, &one, &ends);
 		if (status != 0)
@@ -252,6 +253,7 @@ wgsl_parse_attributes(
 		if (kind != WGSL_TOKEN_AT)
 			break;
 
+		/* Reads one attribute and adds it. */
 		status = module_attribute(parser, &seen, &one);
 		if (status != 0)
 			return status;
@@ -278,6 +280,7 @@ wgsl_parse_attribute_misplaced(
 	char text[WGSL_ERROR_TEXT];
 	int status;
 
+	/* The text names what stands after the attributes. */
 	kind = wgsl_parse_peek(parser);
 	name = wgsl_token_name(kind);
 	snprintf(text, sizeof(text), "an attribute cannot stand before %s", name);
@@ -298,6 +301,7 @@ wgsl_parse_refuse(
 {
 	const struct wgsl_token *found;
 
+	/* The error covers the token. */
 	found = &parser->tokens[token];
 	wgsl_error_set(parser->error, found->offset, found->length, text);
 	return EINVAL;
@@ -323,6 +327,7 @@ wgsl_parse_const_assert(
 	if (status != 0)
 		return status;
 
+	/* The node covers the keyword and the condition. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_CONST_ASSERT;
 	node.token = start;
@@ -772,6 +777,7 @@ module_struct(
 			return status;
 		wgsl_parse_append(parser, &members, member);
 
+		/* Without a comma the list ends here. */
 		kind = wgsl_parse_peek(parser);
 		if (kind != WGSL_TOKEN_COMMA)
 			break;
@@ -840,6 +846,7 @@ module_function(
 			return status;
 		wgsl_parse_append(parser, &parameters, parameter);
 
+		/* Without a comma the list ends here. */
 		kind = wgsl_parse_peek(parser);
 		if (kind != WGSL_TOKEN_COMMA)
 			break;
@@ -864,6 +871,7 @@ module_function(
 	if (status != 0)
 		return status;
 
+	/* The function covers its attributes and its body. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_FUNCTION;
 	node.token = name;
@@ -911,6 +919,7 @@ module_typed_name(
 	if (status != 0)
 		return status;
 
+	/* The node covers its attributes and its type. */
 	memset(&node, 0, sizeof(node));
 	node.kind = (uint16_t)kind;
 	node.token = name;
@@ -950,6 +959,7 @@ module_result(
 	if (status != 0)
 		return status;
 
+	/* The result covers its attributes and its type. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_RESULT;
 	node.token = name;
@@ -1057,6 +1067,7 @@ module_attribute_name(
 		if (order != 0)
 			continue;
 
+		/* Passes the name found. */
 		*attribute = (enum wgsl_attribute)index;
 		wgsl_parse_advance(parser);
 		return 0;
@@ -1079,6 +1090,7 @@ module_attribute_arguments(
 	enum wgsl_token_kind next;
 	int status;
 
+	/* Nothing is read yet. */
 	memset(arguments, 0, sizeof(*arguments));
 
 	/* An attribute without arguments has no parentheses at all. */
@@ -1141,11 +1153,13 @@ module_attribute_words(
 		if (kind == WGSL_TOKEN_PARENTHESIS_RIGHT)
 			break;
 
+		/* Reads one name and adds it. */
 		status = wgsl_parse_word(parser, &word);
 		if (status != 0)
 			return status;
 		wgsl_parse_append(parser, words, word);
 
+		/* Without a comma the list ends here. */
 		kind = wgsl_parse_peek(parser);
 		if (kind != WGSL_TOKEN_COMMA)
 			break;
