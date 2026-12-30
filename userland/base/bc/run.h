@@ -48,6 +48,7 @@ struct bc_machine {
 	struct bc_decimal returned;
 	unsigned depth;		/* of calls */
 	unsigned nesting;	/* of statements and expressions, over all calls */
+	int library;		/* the functions defined now are the library's */
 	size_t scale;
 	unsigned ibase;
 	unsigned obase;

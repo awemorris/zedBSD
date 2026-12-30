@@ -16,9 +16,7 @@ msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	Jumeler et connecter des appareils sans fil.
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	Se connecter en toute sécurité à d'autres réseaux.
 # userland/desktop/locale/settings.keys:13
 msg	Network	Réseau
 # userland/desktop/locale/settings.keys:14
@@ -1772,7 +1770,6 @@ msg	Not known	Inconnu
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Aucun résultat pour "{1}".
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	Disponible dans une version ultérieure
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	Aucun dossier personnel à analyser.
 # userland/desktop/settings/storage.c:61
@@ -1821,7 +1818,6 @@ msg	This desktop cannot change the wired settings.	Ce bureau ne peut pas modifie
 msg	Another network change is under way. Try again in a moment.	Une autre modification réseau est en cours. Réessayez dans un instant.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Les paramètres n'ont pas pu être appliqués.
-msg	This page is coming in a later version of {1}.	Cette page arrivera dans une prochaine version de {1}.
 msg	{1} d {2} h {3} min	{1} j {2} h {3} min
 msg	{1} h {2} min	{1} h {2} min
 msg	{1} min	{1} min

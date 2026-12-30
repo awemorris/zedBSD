@@ -2871,6 +2871,12 @@ typedef int (*css_url_resolver)(void *context, const struct vm_string *url, stru
 typedef int (*css_element_url_resolver)(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
 
 /*
+ * The same against a base URL (an atom): the URLs a var() value ends with
+ * belong to where the declaration that used var() was written.
+ */
+typedef int (*css_base_url_resolver)(void *context, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
+
+/*
  * Finds a query container's content box size in pixels: the
  * page answers from its last layout; 0 when the container was not laid
  * out there, which the engine counts (css_engine_container_missed).
@@ -3036,7 +3042,8 @@ size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
 /* Where an @import's at-keyword is in the text the sheet was parsed from. */
 size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
-int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
+/* Resolves the URLs the sheet names; base (an atom, or NULL) is kept by the declarations whose values are known only per element. */
+int css_sheet_resolve_urls(struct css_sheet *sheet, struct vm_string *base, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
@@ -3317,6 +3324,8 @@ void css_engine_set_screen(struct css_engine *engine, float width, float height)
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
+/* Sets how the URLs a var() value ends with are made absolute by the base of the declaration that used var(). */
+void css_engine_set_base_url_resolver(struct css_engine *engine, css_base_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 /* The node of a tree a style remembers (animation_tree), when it is among the trees whose rules reach the element; NULL otherwise. */
 struct dom_node *css_element_tree(struct dom_element *element, const void *tree);

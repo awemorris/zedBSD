@@ -26,6 +26,7 @@
 #include "date.h"
 #include "scene.h"
 #include "ask.h"
+#include "sheet.h"
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
@@ -229,6 +230,7 @@ struct cal_choice {
 #define CAL_ASK_DELETE			2
 #define CAL_ASK_LOST			3
 #define CAL_ASK_TELL			4
+#define CAL_ASK_ANSWER			5
 
 /* The questions already agreed to (edit_agreed). */
 #define CAL_AGREED_LOST			1U	/* what does not carry over to a new repeat */
@@ -400,6 +402,10 @@ struct cal_view {
 	unsigned edit_lost_changed;
 	unsigned edit_lost_gone;
 
+	/* The answer chosen or sent, and the room the meeting's part took when last drawn. */
+	unsigned edit_answer;
+	int edit_meeting_room;
+
 	int text_over;
 	double text_x;
 	double text_y;
@@ -433,6 +439,10 @@ struct cal_view {
 	struct cal_choice choices[CAL_CHOICES_MAX];
 	size_t choice_count;
 	unsigned ask;
+
+	/* The changes that could not be made (sheet.c). */
+	struct cal_sheet sheet;
+
 	struct kl_scroll side_scroll;
 	char range_note[256];
 

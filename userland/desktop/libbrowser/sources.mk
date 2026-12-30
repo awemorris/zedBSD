@@ -443,6 +443,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/motion.c \
 	$(LIBBROWSER_DIR)/layout/position.c \
 	$(LIBBROWSER_DIR)/layout/scroll.c \
+	$(LIBBROWSER_DIR)/layout/scroll-anchor.c \
 	$(LIBBROWSER_DIR)/layout/snap.c \
 	$(LIBBROWSER_DIR)/layout/sticky.c \
 	$(LIBBROWSER_DIR)/layout/pin.c \

@@ -47,7 +47,7 @@ static void ask_add(char *text, size_t room, size_t *used, const char *piece);
 static uint32_t ask_reach_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
 static uint32_t ask_lost_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
 static uint32_t ask_tell_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
-static void ask_sentence(const struct cal_tell *tell, char *line, size_t room);
+static uint32_t ask_answer_page(struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
 static uint32_t ask_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, struct kl_rect *button, const char *label, uint32_t flags);
 static const char *ask_repeats_words(unsigned frequency);
 
@@ -121,6 +121,31 @@ cal_tell_of(
 }
 
 /*
+ * Writes the sentence of who is told; others counted by none are "other
+ * people".
+ */
+void
+cal_tell_sentence(
+	const struct cal_tell *tell,
+	char *line,
+	size_t room)
+{
+	char number[24];
+
+	(void)snprintf(number, sizeof(number), "%zu", tell->people);
+	if (tell->what == CAL_TELL_ALARM)
+		(void)snprintf(line, room, "%s", kl_tr("The people invited may be told about this change."));
+	else if (tell->what == CAL_TELL_DECLINE)
+		(void)snprintf(line, room, "%s", kl_tr("The organizer may be told that you will not attend."));
+	else if (tell->people == 0U)
+		(void)snprintf(line, room, "%s", kl_tr("Other people will be told."));
+	else if (tell->what == CAL_TELL_CANCEL)
+		(void)kl_tr_format(line, room, kl_trn("{1} person will be told that this event is canceled.", "{1} people will be told that this event is canceled.", (unsigned long)tell->people), number, NULL);
+	else
+		(void)kl_tr_format(line, room, kl_trn("{1} person will be told about this change.", "{1} people will be told about this change.", (unsigned long)tell->people), number, NULL);
+}
+
+/*
  * Writes the words of the CE_MORE_* marks, with the list's separator, cut
  * at a word with an ellipsis when the room is too small.
  */
@@ -186,9 +211,9 @@ cal_ask_page(
 	uint32_t pressed;
 	int y;
 
-	/* The heading: of the event for who is told, of the series else. */
+	/* The heading: of the event for who is told and an answer, of the series else. */
 	y = top + 22;
-	if (view->edit_confirm == CAL_ASK_TELL)
+	if (view->edit_confirm == CAL_ASK_TELL || view->edit_confirm == CAL_ASK_ANSWER)
 		heading = view->edit.title;
 	else if (view->edit_confirm == CAL_ASK_DELETE)
 		heading = kl_tr("Delete a repeating event");
@@ -200,6 +225,8 @@ cal_ask_page(
 	/* The question and its buttons. */
 	if (view->edit_confirm == CAL_ASK_TELL)
 		pressed = ask_tell_page(view, ui, style, area, y, end);
+	else if (view->edit_confirm == CAL_ASK_ANSWER)
+		pressed = ask_answer_page(ui, style, area, y, end);
 	else if (view->edit_confirm == CAL_ASK_LOST)
 		pressed = ask_lost_page(view, ui, style, area, y, end);
 	else
@@ -460,6 +487,42 @@ ask_lost_page(
 	return pressed;
 }
 
+/* Asks for which turns of a series an answer is; returns the button pressed. */
+static uint32_t
+ask_answer_page(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int *end)
+{
+	struct kl_rect button;
+	uint32_t pressed;
+	uint32_t clicked;
+	int x;
+
+	/* The question. */
+	x = area->x + 4;
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, kl_tr("Answer for"), 13U, 0, area->width - 8, style->theme->text);
+	y += 16;
+
+	/* This turn, every turn, or back. */
+	button.x = x;
+	button.y = y;
+	button.width = area->width - 8;
+	button.height = ASK_BUTTON;
+	pressed = ask_button(ui, style, CAL_ID_EDIT_ANSWER_ONE, &button, kl_tr("This Event Only"), KL_BUTTON_PRIMARY);
+	clicked = ask_button(ui, style, CAL_ID_EDIT_ANSWER_ALL, &button, kl_tr("All Events"), 0U);
+	if (clicked != 0U)
+		pressed = clicked;
+	clicked = ask_button(ui, style, CAL_ID_EDIT_KEEP, &button, kl_tr("Cancel"), 0U);
+	if (clicked != 0U)
+		pressed = clicked;
+	*end = button.y;
+
+	return pressed;
+}
+
 /* Who is told, and the ways to go on. */
 static uint32_t
 ask_tell_page(
@@ -480,7 +543,7 @@ ask_tell_page(
 	/* The question. */
 	x = area->x + 4;
 	tell = &view->edit_question;
-	ask_sentence(tell, line, sizeof(line));
+	cal_tell_sentence(tell, line, sizeof(line));
 	y = editor_wrap(style, x, y, area->width - 8, y + 8 * 18, line, 13U, style->theme->text) + 2;
 
 	/* To go on: the change, or the removal with others told or not. */
@@ -505,28 +568,6 @@ ask_tell_page(
 	*end = button.y;
 
 	return pressed;
-}
-
-/* The sentence of who is told; others counted by none are "other people". */
-static void
-ask_sentence(
-	const struct cal_tell *tell,
-	char *line,
-	size_t room)
-{
-	char number[24];
-
-	(void)snprintf(number, sizeof(number), "%zu", tell->people);
-	if (tell->what == CAL_TELL_ALARM)
-		(void)snprintf(line, room, "%s", kl_tr("The people invited may be told about this change."));
-	else if (tell->what == CAL_TELL_DECLINE)
-		(void)snprintf(line, room, "%s", kl_tr("The organizer may be told that you will not attend."));
-	else if (tell->people == 0U)
-		(void)snprintf(line, room, "%s", kl_tr("Other people will be told."));
-	else if (tell->what == CAL_TELL_CANCEL)
-		(void)kl_tr_format(line, room, kl_trn("{1} person will be told that this event is canceled.", "{1} people will be told that this event is canceled.", (unsigned long)tell->people), number, NULL);
-	else
-		(void)kl_tr_format(line, room, kl_trn("{1} person will be told about this change.", "{1} people will be told about this change.", (unsigned long)tell->people), number, NULL);
 }
 
 /* Draws one button of the page and moves to the next place; its id when pressed, else 0. */

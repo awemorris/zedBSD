@@ -8,8 +8,6 @@ msg	Ethernet
 msg	Wired connections and their addresses.
 msg	Bluetooth
 msg	Pair and connect wireless devices.
-msg	VPN
-msg	Connect securely to other networks.
 msg	Network
 msg	Manage connections and internet settings.
 msg	Remote Desktop

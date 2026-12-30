@@ -85,6 +85,7 @@ struct bc_function {
 	size_t parameter_count;
 	size_t local_count;
 	struct bc_node *body;
+	int library;			/* of bc -l: its numbers are base 10 */
 	struct bc_function *next;
 };
 

@@ -628,6 +628,14 @@ bind_get_elements_by_tag_name(
 	if (status != 0)
 		return status;
 
+	/* The argument is required. */
+	if (count == 0) {
+		status = vm_throw_type_error(realm, root->type == DOM_ELEMENT ?
+		    "Failed to execute 'getElementsByTagName' on 'Element': 1 argument required, but only 0 present." :
+		    "Failed to execute 'getElementsByTagName' on 'Document': 1 argument required, but only 0 present.");
+		return status;
+	}
+
 	/* Retain the query strings across the collection allocation. */
 	roots[0] = NULL;
 	if (realm->managed)
@@ -831,6 +839,14 @@ bind_get_elements_by_class_name(
 	status = bind_this_node(realm, this_value, &root);
 	if (status != 0)
 		return status;
+
+	/* The argument is required. */
+	if (count == 0) {
+		status = vm_throw_type_error(realm, root->type == DOM_ELEMENT ?
+		    "Failed to execute 'getElementsByClassName' on 'Element': 1 argument required, but only 0 present." :
+		    "Failed to execute 'getElementsByClassName' on 'Document': 1 argument required, but only 0 present.");
+		return status;
+	}
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);

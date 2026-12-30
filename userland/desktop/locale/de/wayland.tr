@@ -745,3 +745,6 @@ msg	No sound output	Keine Audioausgabe
 msg	Sound Settings...	Toneinstellungen...
 # userland/desktop/wayland/volume.c:1668
 msg	Output	Ausgabe
+# userland/desktop/wayland/notify-system.c
+msg	{1} is not responding	{1} reagiert nicht
+msg	Click here to force it to quit. Unsaved work in it is lost.	Klicken Sie hier, um das Beenden zu erzwingen. Nicht gespeicherte Änderungen gehen verloren.
