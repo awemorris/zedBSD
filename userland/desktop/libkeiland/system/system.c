@@ -26,6 +26,7 @@
 #include "system-protocol.h"
 #include "userland/desktop/libkeiland/process.h"
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
+#include "userland/desktop/libkeiland/ui/window.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -389,6 +390,7 @@ static void system_account_added(void *data, struct wl_proxy *proxy, uint32_t re
 static void system_account_sign_in(void *data, struct wl_proxy *proxy, uint32_t pin, uint32_t secure, uint32_t password);
 static int system_key_ops(struct kl_system *system);
 static int system_methods_offered(struct kl_system *system);
+static int system_sign_in_offered(struct kl_system *system);
 static int system_key_secret_valid(const char *secret);
 static void system_result(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t applied, uint32_t saved);
 static void system_sharing_state(void *data, struct wl_proxy *proxy, uint32_t available, uint32_t enabled, uint32_t running, uint32_t port, uint32_t allowed, const char *fingerprint);
@@ -758,6 +760,10 @@ kl_system_capabilities(
 	/* The sign-in methods, offered with the PIN to a manager bound at version 26 (WS200). */
 	if ((bits & KL_SYSTEM_HAS_PIN) != 0U && system->manager_version >= KL_SYSTEM_SINCE_METHODS)
 		bits |= KL_SYSTEM_HAS_METHODS;
+
+	/* The sign-in's PIN, offered with the account to a manager bound at version 42 where the compositor has it. */
+	if (system->account != NULL && (system->view.capabilities & KL_SYSTEM_CAPABILITY_SIGN_IN) != 0U && system->manager_version >= KL_SYSTEM_SINCE_SIGN_IN)
+		bits |= KL_SYSTEM_HAS_SIGN_IN;
 
 	/* The monitor, offered to a manager bound at version 2 (WS134 p012). */
 	if ((system->view.capabilities & KL_SYSTEM_CAPABILITY_MONITOR) != 0U && system->manager_version >= 2U)
@@ -4246,6 +4252,24 @@ system_methods_offered(
 	return 1;
 }
 
+/* Tells whether a change of the sign-in's PIN can be asked. */
+static int
+system_sign_in_offered(
+	struct kl_system *system)
+{
+	unsigned offered;
+
+	/* No account, or a lost compositor. */
+	if (system == NULL || system->account == NULL || system->lost)
+		return 0;
+
+	/* Offered. */
+	offered = kl_system_capabilities(system);
+	if ((offered & KL_SYSTEM_HAS_SIGN_IN) == 0U)
+		return 0;
+	return 1;
+}
+
 /*
  * Asks what the security keys there are (ws199-p001).
  */
@@ -4515,7 +4539,7 @@ kl_system_account_set_methods(
 
 /*
  * Copies the state of the user's PIN, whether the computer can hold a
- * Secure PIN, and whether the user has a password.  Not offered yet.
+ * Secure PIN, and whether the user has a password, as last told.
  */
 int
 kl_system_account_pin_state(
@@ -4524,17 +4548,48 @@ kl_system_account_pin_state(
 	int *secure,
 	int *password)
 {
+	unsigned offered;
+
 	/* A place for each answer. */
 	if (system == NULL || state == NULL || secure == NULL || password == NULL)
 		return EINVAL;
 
-	/* Not offered. */
-	return ENOTSUP;
+	/* A desktop that signs in with a PIN of its own. */
+	offered = kl_system_capabilities(system);
+	if ((offered & KL_SYSTEM_HAS_SIGN_IN) == 0U)
+		return ENOTSUP;
+
+	/* Told before each enrolled; nothing is known until the first. */
+	if (!system->view.sign_in_known)
+		return EAGAIN;
+
+	/* The PIN's state; one the library does not know is no PIN. */
+	switch (system->view.sign_in_pin) {
+	case KL_SYSTEM_PIN_SET:
+		*state = KL_ACCOUNT_PIN_SET;
+		break;
+	case KL_SYSTEM_PIN_SECURE:
+		*state = KL_ACCOUNT_PIN_SECURE;
+		break;
+	case KL_SYSTEM_PIN_AGAIN:
+		*state = KL_ACCOUNT_PIN_AGAIN;
+		break;
+	default:
+		*state = KL_ACCOUNT_PIN_NONE;
+		break;
+	}
+
+	/* What the computer and the user have. */
+	*secure = (int)system->view.sign_in_secure;
+	*password = (int)system->view.sign_in_password;
+
+	/* Succeeded: the state as told. */
+	return 0;
 }
 
 /*
  * Asks for a change of the PIN the user signs in with, which the system
- * confirms and carries out in a dialog of its own.  Not offered yet.
+ * confirms and carries out in a dialog of its own.
  */
 int
 kl_system_account_change(
@@ -4543,16 +4598,48 @@ kl_system_account_change(
 	uint32_t what,
 	uint32_t *request)
 {
-	(void)request;
+	uint32_t change;
+	uint32_t number;
+	int offered;
 
-	/* A window, and one of the changes. */
+	/* A system and a window. */
 	if (system == NULL || window == NULL)
 		return EINVAL;
-	if (what < KL_ACCOUNT_CHANGE_SET_PIN || what > KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN)
+
+	/* One of the changes, as the protocol names it. */
+	switch (what) {
+	case KL_ACCOUNT_CHANGE_SET_PIN:
+		change = KL_SYSTEM_CHANGE_SET_PIN;
+		break;
+	case KL_ACCOUNT_CHANGE_SET_SECURE_PIN:
+		change = KL_SYSTEM_CHANGE_SET_SECURE_PIN;
+		break;
+	case KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN:
+		change = KL_SYSTEM_CHANGE_RENEW_SECURE_PIN;
+		break;
+	default:
+		return EINVAL;
+	}
+
+	/* A window of the system's connection, with its surface. */
+	if (window->display != system->display || window->surface == NULL)
 		return EINVAL;
 
-	/* Not offered. */
-	return ENOTSUP;
+	/* A compositor that takes the change, still there. */
+	offered = system_sign_in_offered(system);
+	if (!offered)
+		return ENOTSUP;
+
+	/* A refusal of an earlier request is not this one's. */
+	system->view.refused_request = 0U;
+	system->view.refused_reason[0] = '\0';
+
+	/* Sent with the application's next flush; no secret goes with it. */
+	number = system_number(system, request);
+	wl_proxy_marshal(system->account, KL_SYSTEM_ACCOUNT_CHANGE, number, window->surface, change);
+
+	/* Succeeded: the answer comes as a result. */
+	return 0;
 }
 
 /* Gives how many of this machine's registrations the last reset removed. */
@@ -5501,7 +5588,7 @@ system_account_added(
 		(void)snprintf(system->view.key_added_name, sizeof(system->view.key_added_name), "%s", name);
 }
 
-/* Hears what the user signs in with, told before each enrolled.  Not kept yet. */
+/* Keeps what the user signs in with, told before each enrolled. */
 static void
 system_account_sign_in(
 	void *data,
@@ -5510,11 +5597,16 @@ system_account_sign_in(
 	uint32_t secure,
 	uint32_t password)
 {
-	UNUSED_PARAMETER(data);
+	struct kl_system *system;
+
 	UNUSED_PARAMETER(proxy);
-	UNUSED_PARAMETER(pin);
-	UNUSED_PARAMETER(secure);
-	UNUSED_PARAMETER(password);
+
+	/* Known now (enrolled, which follows, says it changed). */
+	system = data;
+	system->view.sign_in_known = 1U;
+	system->view.sign_in_pin = pin;
+	system->view.sign_in_secure = secure != 0U;
+	system->view.sign_in_password = password != 0U;
 }
 
 /* Keeps an answered request of any object. */
