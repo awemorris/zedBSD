@@ -28,6 +28,7 @@
 
 #include <pdf.h>
 
+struct kl_canvas;
 struct kl_text;
 
 /* The window's size when it opens. */
@@ -143,7 +144,8 @@ enum pv_action {
 	PV_ACTION_SELECT_ALL,
 	PV_ACTION_GO_TO_PAGE,
 	PV_ACTION_ROTATE_RIGHT,
-	PV_ACTION_ROTATE_LEFT
+	PV_ACTION_ROTATE_LEFT,
+	PV_ACTION_CONTENTS
 };
 
 /*
@@ -224,6 +226,8 @@ struct pv_document {
 	uint64_t clock;
 	unsigned flags;
 	unsigned turns;
+	struct pdf_document_outline *outline;	/* the table of contents (NULL: none) */
+	unsigned char *outline_open;		/* for each row, whether its children are shown */
 };
 
 /*
@@ -391,6 +395,8 @@ struct pv_app {
 	int want_print_now;
 	char ask_title[256];
 	char ask_body[256];
+	int contents;			/* the sidebar shows the table of contents */
+	double contents_scroll;
 
 	/*
 	 * Drag and drop out of the window (ws189-p003): a press in the
@@ -539,6 +545,17 @@ void pv_password_layout(const struct pv_app *app, int *x, int *y, int *width, in
 #define PV_THUMBNAIL_SLOT	186
 #define PV_THUMBNAIL_TOP	10
 
+/*
+ * The table of contents in the sidebar (contents.c): the height of the
+ * switch above its columns, a row's height, the indent of each depth and the
+ * depth past which it stops, and the width of a row's triangle.
+ */
+#define PV_CONTENTS_SWITCH	36
+#define PV_CONTENTS_ROW		28
+#define PV_CONTENTS_INDENT	14
+#define PV_CONTENTS_DEPTH	6U
+#define PV_CONTENTS_ARROW	18
+
 /* The password card's size, and its buttons' size and inset from its corner. */
 #define PV_PASSWORD_WIDTH	420
 #define PV_PASSWORD_HEIGHT	214
@@ -562,5 +579,20 @@ void pv_canvas_stretch(struct pv_canvas *canvas, int x, int y, int width, int he
 /* The log (view.c). */
 void pv_log(const char *format, ...);
 uint64_t pv_clock(void);
+
+/* The table of contents in the sidebar (contents.c). */
+int pv_contents_shown(const struct pv_app *app);
+int pv_contents_switch_height(const struct pv_app *app);
+int pv_contents_height(const struct pv_app *app);
+void pv_contents_clamp(struct pv_app *app);
+int pv_contents_row_at(const struct pv_app *app, int y, size_t *row, int *arrow, int x);
+void pv_contents_choose(struct pv_app *app, size_t row, int arrow);
+size_t pv_contents_current(const struct pv_app *app);
+int pv_contents_visible(const struct pv_app *app, size_t row);
+void pv_contents_draw(struct pv_app *app, struct pv_canvas *canvas, struct kl_canvas *kl);
+
+/* The frame's words (draw.c), which the table of contents writes too. */
+int pv_draw_text_width(struct pv_app *app, const char *text, unsigned pixels);
+void pv_draw_text(struct pv_app *app, struct kl_canvas *kl, int x, int baseline, const char *text, unsigned pixels, uint32_t color);
 
 #endif
