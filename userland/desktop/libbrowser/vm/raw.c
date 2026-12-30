@@ -301,13 +301,13 @@ vm_raw_run(
 				/* Taken when the i32 is not zero, or for BR_UNLESS when it is. */
 				target = pc + 2U;
 				left32 = (uint32_t)registers[a];
-				if ((left32 != 0U) == ((word & 0xFFFFU) == VM_RAW_BR_IF)) {
+				if ((left32 != 0U && (word & 0xFFFFU) == VM_RAW_BR_IF) ||
+				    (left32 == 0U && (word & 0xFFFFU) == VM_RAW_BR_UNLESS))
 					target = pc + words[pc + 1U];
-					if (target <= pc) {
-						status = raw_look(run, agent, pc);
-						if (status != 0)
-							return status;
-					}
+				if (target <= pc) {
+					status = raw_look(run, agent, pc);
+					if (status != 0)
+						return status;
 				}
 				pc = target;
 				continue;

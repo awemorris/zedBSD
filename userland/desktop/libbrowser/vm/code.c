@@ -662,6 +662,41 @@ vm_code_dump(
 }
 
 /*
+ * Writes a code unit and the units inside it (depth first, each once) as
+ * text, for the tests that compare what a compile made with what a lazy
+ * compile made: each unit's name, counts and flags, its source range, its
+ * instructions, its constants (a code unit by its number in this
+ * listing, never by address), its handlers and its source positions.
+ */
+int
+vm_code_dump_full(
+	const struct vm_code *code,
+	struct wb_buffer *out)
+{
+	const struct vm_code **list;
+	uint32_t count;
+	uint32_t capacity;
+	uint32_t index;
+	int error;
+
+	/* The units in the order they are written. */
+	list = NULL;
+	count = 0;
+	capacity = 0;
+	error = dump_collect(code, &list, &count, &capacity);
+
+	/* Each one. */
+	for (index = 0; error == 0 && index < count; index++)
+		error = dump_unit(list[index], index, list, count, out);
+	free(list);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the units are written. */
+	return 0;
+}
+
+/*
  * Writes the instructions of a unit of WebAssembly's, one a line: each
  * one's offset, its operation's name and its words.
  */
@@ -738,41 +773,6 @@ dump_raw_words(
 		return error;
 
 	/* Succeeded: the words are written. */
-	return 0;
-}
-
-/*
- * Writes a code unit and the units inside it (depth first, each once) as
- * text, for the tests that compare what a compile made with what a lazy
- * compile made: each unit's name, counts and flags, its source range, its
- * instructions, its constants (a code unit by its number in this
- * listing, never by address), its handlers and its source positions.
- */
-int
-vm_code_dump_full(
-	const struct vm_code *code,
-	struct wb_buffer *out)
-{
-	const struct vm_code **list;
-	uint32_t count;
-	uint32_t capacity;
-	uint32_t index;
-	int error;
-
-	/* The units in the order they are written. */
-	list = NULL;
-	count = 0;
-	capacity = 0;
-	error = dump_collect(code, &list, &count, &capacity);
-
-	/* Each one. */
-	for (index = 0; error == 0 && index < count; index++)
-		error = dump_unit(list[index], index, list, count, out);
-	free(list);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the units are written. */
 	return 0;
 }
 
