@@ -578,6 +578,7 @@ ph_loop(
 	int changed;
 	int status;
 	int taken;
+	int moved;
 	int wait;
 
 	/* The first frame. */
@@ -638,6 +639,11 @@ ph_loop(
 		/* The phone's events, and what the view asked. */
 		ph_phone_round(phone);
 		ph_requests(phone);
+
+		/* A conversation with a new item goes to the top, once no request holds a row's number. */
+		moved = ph_view_sort(&phone->view);
+		if (moved)
+			phone->dirty = 1;
 
 		/* The previews keiland-preview has made meanwhile (ws157-p015). */
 		changed = ph_view_media_follow();

@@ -661,6 +661,32 @@ check_unkept(
 	ph_store_close();
 }
 
+/* The latest first, the chosen row followed. */
+static void
+check_order(
+	void)
+{
+	long first;
+	long second;
+	long selected;
+
+	start("order");
+	check(ph_store_add_contact("Ivan", "090-1000-0001", &first) == 0, "a contact");
+	add_text(first, 1000, "old");
+	check(ph_store_add_contact("Judy", "090-1000-0002", &second) == 0, "another");
+	add_text(second, 2000, "newer");
+	selected = 0;
+	ph_store_sort(&selected);
+	check(row_named("Judy") == 0 && selected == 1, "the latest first, the chosen one followed");
+	add_text(row_named("Ivan"), 3000, "newest");
+	ph_store_sort(&selected);
+	check(row_named("Ivan") == 0 && selected == 0, "a new message moves its row first, the choice with it");
+	selected = -1;
+	ph_store_sort(&selected);
+	check(selected == -1, "no choice stays none");
+	ph_store_close();
+}
+
 /* Runs every case. */
 int
 main(
@@ -681,6 +707,7 @@ main(
 	check_failures();
 	check_other_lines();
 	check_unkept();
+	check_order();
 
 	printf("phone-store: %d checks\n", checks);
 	if (failures != 0) {

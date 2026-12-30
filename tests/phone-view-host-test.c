@@ -7,8 +7,9 @@
 
 /*
  * A host test of Phone's view: editing a contact, the question before
- * removing one and starting a conversation from a number typed into the
- * search, driven with keys as the window drives it.
+ * removing one, starting a conversation from a number typed into the
+ * search, driven with keys as the window drives it, and the order of the
+ * list as messages come.
  *
  *   test FOLDER FONT FALLBACK
  */
@@ -390,6 +391,37 @@ check_dial(
 	(void)requested(PH_ACTION_READ, NULL);
 }
 
+/* A new message puts its conversation first; the row shown stays the same one. */
+static void
+check_order(
+	void)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t item;
+	long alice;
+	long at;
+	int moved;
+
+	/* The latest first from the store's opening: Bob, Alice, then the conversations without a new message. */
+	at = row_named("Alice");
+	show(row_named("070-7777-8888"));
+	check(ph_store_add_item(at, PH_TEXT, PH_SMS, 0, 9000, PH_STATE_READ, "new", NULL, &item) == 0, "a message comes");
+	moved = ph_view_sort(&view);
+	contacts = ph_contacts(&count);
+	alice = row_named("Alice");
+	check(alice == 0, "its conversation is first");
+	check(view.selected >= 0 && strcmp(contacts[view.selected].name, "070-7777-8888") == 0, "the row shown is the same conversation");
+	check(moved == 0, "the row shown, below the two first, stays where it is");
+
+	/* The row shown is the one that moves. */
+	show(row_named("070-7777-8888"));
+	check(ph_store_add_item(view.selected, PH_TEXT, PH_SMS, 1, 9500, PH_STATE_SENT, "sent", NULL, &item) == 0, "a message is sent");
+	moved = ph_view_sort(&view);
+	check(moved == 1 && view.selected == 0, "the row shown goes first with it");
+	check(ph_view_sort(&view) == 0, "a sorted list does not move");
+}
+
 /* Runs the checks. */
 int
 main(
@@ -444,6 +476,7 @@ main(
 	check_conversation();
 	check_waiting();
 	check_dial();
+	check_order();
 
 	ph_view_release(&view);
 	kl_ui_destroy(ui);

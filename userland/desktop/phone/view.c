@@ -888,6 +888,34 @@ ph_view_action_state(
 }
 
 /*
+ * Puts the latest conversation first.  The row shown stays the same
+ * conversation, and the list stays where it is scrolled.  Returns 1 when
+ * that row moved.
+ */
+int
+ph_view_sort(
+	struct ph_view *view)
+{
+	long selected;
+
+	/* The store's order, the chosen row followed. */
+	selected = view->selected;
+	ph_store_sort(&selected);
+	if (selected == view->selected)
+		return 0;
+
+	/* The timeline's place belongs to the conversation, not to its row. */
+	if (view->timeline_contact == view->selected)
+		view->timeline_contact = selected;
+	else
+		view->timeline_valid = 0;
+	view->selected = selected;
+
+	/* Succeeded: it moved. */
+	return 1;
+}
+
+/*
  * Moves what waits for a contact (its unsent words and files) to its new ID.
  */
 void

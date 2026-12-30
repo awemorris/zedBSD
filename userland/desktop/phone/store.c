@@ -244,6 +244,33 @@ ph_store_close(
 }
 
 /*
+ * Sorts the contacts, the latest first; *selected follows its contact.
+ */
+void
+ph_store_sort(
+	long *selected)
+{
+	const char *id;
+	size_t index;
+
+	/* The chosen contact's ID, which moves with it. */
+	id = NULL;
+	if (*selected >= 0 && (size_t)*selected < store_contact_count)
+		id = store_contacts[*selected].id;
+
+	/* The order of the list. */
+	store_sort_contacts();
+	if (id == NULL)
+		return;
+
+	/* Where the chosen one is now. */
+	for (index = 0U; index < store_contact_count; index++) {
+		if (store_contacts[index].id == id)
+			*selected = (long)index;
+	}
+}
+
+/*
  * Reports the contacts and how many there are.
  */
 const struct ph_contact *

@@ -347,6 +347,8 @@ int ph_preview(const char *path, int side, int cover, struct kl_image *image);
 void ph_preview_adopt(struct preview_picture *picture, struct kl_image *image);
 
 int ph_store_open(const char *root);
+/* Sorts the contacts, the latest first; *selected follows its contact. */
+void ph_store_sort(long *selected);
 void ph_store_close(void);
 int ph_store_add_contact(const char *name, const char *number, long *index);
 /* Changes a contact's name and number, its file written again; EINVAL without a number, EEXIST when another conversation has the number, or an errno value (nothing changed). */
@@ -406,6 +408,8 @@ int ph_view_media_follow(void);
 int ph_view_media_busy(void);
 int ph_view_take_request(struct ph_view *view, struct ph_request *request);
 void ph_view_notice(struct ph_view *view, const char *message, uint64_t now_us);
+/* Puts the latest conversation first, the row shown staying the same conversation; 1 when it moved. */
+int ph_view_sort(struct ph_view *view);
 /* How the menu shows an action (KL_ACTION_* bits) for the contact shown. */
 unsigned ph_view_action_state(const struct ph_view *view, unsigned action);
 /* Moves what waits for a contact (its unsent words and files) to its new ID. */
