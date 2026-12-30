@@ -13,6 +13,7 @@
  * each sample through a curve (shaper.c), the analyser, which keeps the
  * latest sound to measure (analyser.c), and the panner, which places a
  * sound in space around the graph's listener (panner.c).
+ * Also the dynamics compressor, which turns loud sound down (compressor.c).
  */
 
 #ifndef KEILAND_BROWSER_WEBAUDIO_EFFECT_H
@@ -102,5 +103,10 @@ void webaudio_analyser_wave_bytes(struct webaudio_node *node, unsigned char *val
 /* The spectrum of the latest sound in decibels, or as bytes; 0, ENOMEM or EINVAL. */
 int webaudio_analyser_spectrum(struct webaudio_node *node, float *values, uint32_t count);
 int webaudio_analyser_spectrum_bytes(struct webaudio_node *node, unsigned char *values, uint32_t count);
+
+extern const struct webaudio_kind webaudio_kind_compressor;	/* parameters: threshold, knee, ratio, attack, release */
+
+/* How much a compressor turned the sound down at the end of the last quantum, in decibels: 0 or less. */
+float webaudio_compressor_reduction(struct webaudio_node *node);
 
 #endif
