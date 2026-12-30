@@ -91,6 +91,10 @@ lexeme	97	4	0	壁
 lexeme	98	4	0	大和
 lexeme	99	4	0	山
 lexeme	100	5	0	=
+lexeme	101	4	0	端
+lexeme	102	4	0	橋
+lexeme	103	4	0	箸
+lexeme	104	6	0	持つ
 pair	ふく	16	1600
 pair	ふく	20	1280
 pair	を	17	160
@@ -176,6 +180,10 @@ pair	かべ	97	2784
 pair	やまと	98	1280
 pair	やま	99	1280
 pair	と	100	1280
+pair	はし	101	1280
+pair	はし	102	1440
+pair	はし	103	1600
+pair	もつ	104	1280
 connect	default	1600
 connect	0	4	160
 connect	0	6	160
@@ -196,3 +204,4 @@ across	29	17	18	320
 across	29	17	24	320
 across	29	17	26	320
 across	29	17	27	1600
+across	103	17	104	1120

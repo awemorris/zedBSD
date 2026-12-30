@@ -10,12 +10,12 @@
  * register the command goes into and the response comes out of, and a status
  * register with the count of bytes the chip takes at a time.
  *
- * Every wait looks at a register until its bits are there or its time has
- * passed (tpm_pause() between two looks).  A send or a receive that fails
- * gives the locality back itself; the caller's idle() after it does no harm,
- * since a locality that is not active writes nothing.
- *
- * Cancelling a command is not implemented yet.
+ * Every wait looks at a register until its bits are there (tpm_pause()
+ * between two looks).  It ends with ETIMEDOUT when its own time or the
+ * command's deadline has passed, or when tpm_interrupted() says to give the
+ * command up.  A send or a receive that fails gives the locality back itself;
+ * the caller's idle() after it does no harm, since a locality that is not
+ * active writes nothing.
  *
  * Procedure referenced: PC Client Platform TPM Profile for TPM 2.0, version
  * 1.06, sections 6.5.2.1, 6.5.2.2, 6.5.2.4 and 6.5.2.5.
@@ -55,9 +55,6 @@
 #define TIS_INTERFACE_TYPE_MASK		0x0000000fU
 #define TIS_INTERFACE_TYPE_FIFO		0x00000000U
 #define TIS_INTERFACE_TYPE_FIFO_OLD	0x0000000fU
-
-/* Marks a parameter an operation does not use. */
-#define UNUSED_PARAMETER(parameter)	((void)(parameter))
 
 static int tpm_tis_request(struct tpm_chip *chip);
 static int tpm_tis_send(struct tpm_chip *chip, const uint8_t *command, size_t size);
@@ -222,16 +219,18 @@ tpm_tis_receive(
 }
 
 /*
- * Asks the chip to give the command up.
+ * Asks the chip to give the command up.  The chip ends it with a response, or
+ * not; done() shows which.
  */
 static int
 tpm_tis_cancel(
 	struct tpm_chip *chip)
 {
-	UNUSED_PARAMETER(chip);
+	/* Writes commandCancel, which the chip takes while it carries a command out. */
+	kern_mmio_write32(chip->registers + TIS_STATUS, TIS_STATUS_COMMAND_CANCEL);
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	/* Succeeded: the chip was asked. */
+	return 0;
 }
 
 /*
@@ -249,7 +248,8 @@ tpm_tis_idle(
 }
 
 /*
- * Waits until the bits wanted of ACCESS are all set, for timeout_ms at most.
+ * Waits until the bits wanted of ACCESS are all set, for timeout_ms at most
+ * and no longer than the command's deadline.
  */
 static int
 tpm_tis_wait_access(
@@ -261,18 +261,26 @@ tpm_tis_wait_access(
 	uint64_t deadline;
 	uint64_t now;
 	uint8_t access;
+	int ended;
 
-	/* Looks until the bits are there or the time has passed; the time is read before the last look. */
+	/* The wait ends with its own time or with the command's, whichever comes first. */
 	started = clock_ticks();
 	deadline = started + kern_ms_to_ticks(timeout_ms);
+	if (chip->deadline < deadline)
+		deadline = chip->deadline;
+
+	/* Looks until the bits are there or the time has passed; the time is read before the last look. */
 	for (;;) {
 		now = clock_ticks();
 		access = kern_mmio_read8(chip->registers + TIS_ACCESS);
 		if ((access & wanted) == wanted)
 			break;
 
-		/* Past the deadline, so at least timeout_ms has passed. */
+		/* Past the end of the wait, or the command is to be given up. */
 		if (now > deadline)
+			return ETIMEDOUT;
+		ended = tpm_interrupted(chip);
+		if (ended != 0)
 			return ETIMEDOUT;
 
 		tpm_pause(started);
@@ -284,8 +292,8 @@ tpm_tis_wait_access(
 
 /*
  * Waits until the bits wanted of STATUS are all set, and with need_burst
- * until the burst count is not 0 too, for timeout_ms at most, and gives the
- * status that had them.
+ * until the burst count is not 0 too, for timeout_ms at most and no longer
+ * than the command's deadline, and gives the status that had them.
  */
 static int
 tpm_tis_wait_status(
@@ -300,10 +308,15 @@ tpm_tis_wait_status(
 	uint64_t now;
 	uint32_t seen;
 	uint32_t count;
+	int ended;
 
-	/* Looks until the bits are there or the time has passed; the time is read before the last look. */
+	/* The wait ends with its own time or with the command's, whichever comes first. */
 	started = clock_ticks();
 	deadline = started + kern_ms_to_ticks(timeout_ms);
+	if (chip->deadline < deadline)
+		deadline = chip->deadline;
+
+	/* Looks until the bits are there or the time has passed; the time is read before the last look. */
 	for (;;) {
 		now = clock_ticks();
 		seen = kern_mmio_read32(chip->registers + TIS_STATUS);
@@ -313,8 +326,11 @@ tpm_tis_wait_status(
 				break;
 		}
 
-		/* Past the deadline, so at least timeout_ms has passed. */
+		/* Past the end of the wait, or the command is to be given up. */
 		if (now > deadline)
+			return ETIMEDOUT;
+		ended = tpm_interrupted(chip);
+		if (ended != 0)
 			return ETIMEDOUT;
 
 		tpm_pause(started);

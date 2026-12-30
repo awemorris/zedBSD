@@ -20,5 +20,6 @@ export TMPDIR
 	tests/installer-free-space-host-test.c \
 	userland/desktop/installer/disk.c \
 	userland/desktop/installer/screens.c \
-	userland/desktop/libkeiland/translate.c
+	userland/desktop/libkeiland/translate.c \
+	userland/base/passkey/request.c
 "$OUT/installer-free-space-host-test"

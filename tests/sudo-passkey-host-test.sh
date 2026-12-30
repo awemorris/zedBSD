@@ -68,7 +68,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -DFAKE_DIR="\"$o
 objects=
 for source in userland/base/sudo/passkey userland/base/sudo/passkey-reply userland/base/sudo/authenticate \
     userland/base/sudo/record userland/base/common/account userland/base/login/verify \
-    userland/base/passkey-fido2/tap src/libc/readpassphrase; do
+    userland/base/passkey-fido2/tap userland/base/passkey/request src/libc/readpassphrase; do
 	object=$out/$(echo "$source" | tr / -).o
 	hooks=
 	[ "$source" = userland/base/sudo/passkey ] && hooks="-include $out/include/passkey-hooks.h"
