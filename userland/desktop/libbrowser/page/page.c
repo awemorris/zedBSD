@@ -256,6 +256,7 @@ static void page_pdf_point(struct page *page, const struct dom_document *documen
 static void page_pdf_copy_take(struct page *page);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
+static int page_boxes_animated(const struct layout_box *box, int depth);
 static const char *page_styles_again(struct page *page, unsigned *asks);
 static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
@@ -11686,8 +11687,10 @@ int
 page_update_styles(
 	struct page *page)
 {
+	const struct layout_tree *stands;
 	const char *why;
 	unsigned asks;
+	int animates;
 	int synced;
 	int pending;
 	int sheets_changed;
@@ -11772,10 +11775,16 @@ page_update_styles(
 
 	/*
 	 * An @keyframes that came or went starts and ends animations of styles that come out the same (a pseudo-element's
-	 * among them), which only a layout finds.
+	 * among them), which only a layout finds.  One that no style has an animation for reaches nothing.
 	 */
-	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U)
-		dom_changes_mark_layout(&page->document->node);
+	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U) {
+		stands = page->laid_out ? &page->layout : &page->previous_layout;
+		animates = css_engine_keeps_animated(page->css) || (!page->laid_out && !page->previous_laid_out);
+		if (!animates)
+			animates = page_boxes_animated(stands->root, 0);
+		if (animates)
+			dom_changes_mark_layout(&page->document->node);
+	}
 	page->styled_generation = page_generation(page);
 	if (!synced)
 		return 0;
@@ -11786,6 +11795,28 @@ page_update_styles(
 	/* The new style elements tell their scripts, once everything is brought up (a handler may change the document). */
 	error = page_sheets_fire_links(page);
 	return error;
+}
+
+/* Tells whether a box of a list of siblings, or one below them, has a style that names an animation (too deep a tree says yes). */
+static int
+page_boxes_animated(
+	const struct layout_box *box,
+	int depth)
+{
+	int animates;
+
+	if (box != NULL && depth > LAYOUT_DEPTH_MAX)
+		return 1;
+	for (; box != NULL; box = box->next) {
+		animates = box->style != NULL && css_style_animates(box->style);
+		if (!animates)
+			animates = page_boxes_animated(box->first_child, depth + 1);
+		if (animates)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
 }
 
 /*

@@ -5199,6 +5199,27 @@ css_engine_kept_styles(
 	return engine->style_count;
 }
 
+/* Tells whether a style the engine keeps for an element, stale or not, names an animation (css.h). */
+int
+css_engine_keeps_animated(
+	const struct css_engine *engine)
+{
+	size_t index;
+	int animates;
+
+	/* Looks at each kept style. */
+	for (index = 0; index < engine->style_capacity; index++) {
+		if (engine->style_table[index].element == NULL)
+			continue;
+		animates = css_style_animates(engine->style_table[index].style);
+		if (animates)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
+}
+
 /* Tells how many of the styles the engine keeps are of elements that are not connected to a document (removed, and not yet dropped). */
 uint64_t
 css_engine_detached_styles(
