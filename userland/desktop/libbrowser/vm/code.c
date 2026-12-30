@@ -19,6 +19,7 @@
 
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "vm/raw.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -57,6 +58,8 @@ static uint32_t code_cache_index(uint32_t offset, uint32_t multiplier, uint32_t 
 static int dump_collect(const struct vm_code *code, const struct vm_code ***list, uint32_t *count, uint32_t *capacity);
 static int dump_unit(const struct vm_code *code, uint32_t number, const struct vm_code **list, uint32_t count, struct wb_buffer *out);
 static int dump_text(const struct vm_string *string, struct wb_buffer *out);
+static int dump_raw(const struct vm_code *code, struct wb_buffer *out);
+static int dump_raw_words(const struct vm_code *code, uint32_t offset, uint32_t length, struct wb_buffer *out);
 static int dump_find(const struct vm_code **list, uint32_t count, const struct vm_code *code, uint32_t *number);
 
 /*
@@ -317,6 +320,8 @@ code_create(
 	made->source = model->source;
 	made->source_start = model->source_start;
 	made->source_end = model->source_end;
+	made->raw_reference_first = model->raw_reference_first;
+	made->raw_reference_count = model->raw_reference_count;
 
 	/* The words. */
 	array = model->words;
@@ -524,6 +529,8 @@ vm_code_fill(
 	stub->register_count = model->register_count;
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
+	stub->raw_reference_first = model->raw_reference_first;
+	stub->raw_reference_count = model->raw_reference_count;
 	stub->flags = model->flags & ~(VM_CODE_LAZY | VM_CODE_SHARED);
 	if (raw)
 		stub->flags |= VM_CODE_RAW;
@@ -616,8 +623,14 @@ vm_code_dump(
 	error = wb_buffer_printf(out, "code registers=%u parameters=%u constants=%u handlers=%u flags=%u\n",
 	    code->register_count, code->parameter_count, code->constant_count, code->handler_count, code->flags);
 
-	/* Each instruction: its offset, name and operands. */
+	/* A unit of WebAssembly's has operations of its own. */
 	offset = 0;
+	if (error == 0 && (code->flags & VM_CODE_WASM) != 0U) {
+		error = dump_raw(code, out);
+		offset = code->word_count;
+	}
+
+	/* Each instruction: its offset, name and operands. */
 	while (error == 0 && offset < code->word_count) {
 		info = &vm_opcodes[code->words[offset]];
 		error = wb_buffer_printf(out, "%5u %s", offset, info->name);
@@ -680,6 +693,86 @@ vm_code_dump_full(
 		return error;
 
 	/* Succeeded: the units are written. */
+	return 0;
+}
+
+/*
+ * Writes the instructions of a unit of WebAssembly's, one a line: each
+ * one's offset, its operation's name and its words.
+ */
+static int
+dump_raw(
+	const struct vm_code *code,
+	struct wb_buffer *out)
+{
+	uint32_t offset;
+	uint32_t length;
+	uint32_t operation;
+	int error;
+
+	/* Each instruction, whose length the operation or its second word says. */
+	offset = 0;
+	error = 0;
+	while (error == 0 && offset < code->word_count) {
+		operation = code->words[offset] & 0xFFFFU;
+		length = vm_raw_ops[operation].words;
+		if (operation == VM_RAW_BR_TABLE)
+			length = code->words[offset + 1U] + 3U;
+		else if (operation == VM_RAW_COLD)
+			length = code->words[offset + 1U];
+		error = wb_buffer_printf(out, "%5u %s", offset, vm_raw_ops[operation].name);
+		if (error == 0)
+			error = dump_raw_words(code, offset, length, out);
+		if (error == 0)
+			error = wb_buffer_append_string(out, "\n");
+		offset += length;
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the instructions are written. */
+	return 0;
+}
+
+/* Writes the register of the first word and then the further words of an instruction: a register pair apart, a target by its offset. */
+static int
+dump_raw_words(
+	const struct vm_code *code,
+	uint32_t offset,
+	uint32_t length,
+	struct wb_buffer *out)
+{
+	const char *token;
+	uint32_t index;
+	uint32_t word;
+	int error;
+
+	/* The first word's register. */
+	error = wb_buffer_printf(out, " a=%u", code->words[offset] >> 16);
+
+	/* Each further word, by the operands of its operation (those with a check of their own print as numbers). */
+	token = vm_raw_ops[code->words[offset] & 0xFFFFU].operands;
+	for (index = 1; error == 0 && index < length; index++) {
+		word = code->words[offset + index];
+		while (*token != '\0' && *token != ' ')
+			token++;
+		if (*token == ' ')
+			token++;
+		if (*token == 'J')
+			error = wb_buffer_printf(out, " @%u", offset + word);
+		else if (*token == 'r' || *token == 'd' || *token == '-')
+			error = wb_buffer_printf(out, " r%u r%u", word & 0xFFFFU, word >> 16);
+		else
+			error = wb_buffer_printf(out, " %u", word);
+	}
+
+	/* Reports a buffer that could not grow. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the words are written. */
 	return 0;
 }
 
@@ -945,8 +1038,17 @@ code_check(
 	int falls;
 	int error;
 
-	/* A unit with no instruction, or with fewer registers than parameters, is refused. */
+	/* A unit of WebAssembly's has instructions of its own, which vm/raw.c checks. */
 	*raw = 0;
+	if ((code->flags & VM_CODE_WASM) != 0U) {
+		*raw = 1;
+		error = vm_raw_check(code, bad_offset);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* A unit with no instruction, or with fewer registers than parameters, is refused. */
 	if (code->word_count == 0 || code->register_count < code->parameter_count)
 		return EINVAL;
 
