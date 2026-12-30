@@ -1830,6 +1830,7 @@ static int cascade_name_may_match(struct css_engine *engine, const struct dom_el
 static int cascade_has_user_may(struct css_engine *engine, const struct dom_element *element, const struct css_selector *selectors, size_t count, const struct css_compound *outer, unsigned states);
 static int cascade_has_mark_subtree(struct css_engine *engine, const struct css_has_entry *entry, struct dom_node *root, unsigned bits, size_t *budget);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
+static int cascade_has_dir_changes(const struct css_engine *engine, int kind, const struct vm_string *attribute);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
 static void cascade_children_changed(struct dom_node *element, unsigned *marks);
@@ -11667,6 +11668,8 @@ cascade_directionality(
 		if (state == CASCADE_DIR_LTR || state == CASCADE_DIR_RTL)
 			break;
 		if (state == CASCADE_DIR_AUTO) {
+			/* The text decides from now on, also for one asked of before it is styled (or that never is). */
+			cascade_auto_note(engine);
 			state = cascade_auto_direction(element);
 			break;
 		}
@@ -25124,6 +25127,22 @@ cascade_has_mark(
 	return 0;
 }
 
+/* Tells whether a change (as cascade_has_invalidate is given it) can change the direction :dir() reads of the element or of one it is in or holds. */
+static int
+cascade_has_dir_changes(
+	const struct css_engine *engine,
+	int kind,
+	const struct vm_string *attribute)
+{
+	/* The dir of an element, and the type and the value of an input. */
+	if (kind == DOM_CHANGE_ATTRIBUTE)
+		return attribute == NULL || vm_string_equal_ascii(attribute, "dir") || vm_string_equal_ascii(attribute, "type") ||
+		    vm_string_equal_ascii(attribute, "value");
+
+	/* The rest only where an element has an auto direction. */
+	return engine->auto_directions && (kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_STATE);
+}
+
 /*
  * Marks the elements the :has() of the engine's sheets are asked of, that a
  * change of the document can make match or stop matching, for a new style
@@ -25273,6 +25292,10 @@ cascade_has_invalidate(
 			hit[index] = 1;
 			break;
 		}
+
+		/* A :dir() is decided by dir, and under an auto one by the text and by the value of a control. */
+		if ((entry->flags & CSS_HAS_DIR) != 0U && !hit[index])
+			hit[index] = (unsigned char)cascade_has_dir_changes(engine, kind, attribute);
 	}
 
 	/* A subtree that came in or went out: the :has() that mention a name in it. */
