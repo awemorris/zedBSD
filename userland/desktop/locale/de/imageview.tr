@@ -41,6 +41,7 @@ msg	{1} — Image Viewer	{1} — Bildbetrachter
 msg	The file chooser could not be shown.	Die Dateiauswahl konnte nicht angezeigt werden.
 msg	Moved to the Trash	In den Papierkorb gelegt
 msg	The image could not be moved to the Trash.	Das Bild konnte nicht in den Papierkorb gelegt werden.
+msg	Already in the Trash	Bereits im Papierkorb
 msg	The application could not be started.	Das Programm konnte nicht gestartet werden.
 msg	There is another file with that name.	Es gibt eine andere Datei mit diesem Namen.
 msg	The image is no longer in the Trash.	Das Bild ist nicht mehr im Papierkorb.

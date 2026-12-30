@@ -580,6 +580,30 @@ kl_window_copy(
 }
 
 /*
+ * Stub window title: the test shows none.
+ */
+void
+kl_window_set_title(
+	struct kl_window *window,
+	const char *title)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(title);
+}
+
+/*
+ * Stub language: no desktop tells one, so Mail is in English.
+ */
+const char *
+kl_app_language(
+	const struct kl_app *app)
+{
+	UNUSED_PARAMETER(app);
+
+	return "en";
+}
+
+/*
  * Stub cursor shape: remembers what the loop passed.
  */
 int
@@ -1176,6 +1200,9 @@ ml_server_parse(
 	return EINVAL;
 }
 
+/* A test that takes this file for its window and stubs has a main of its own. */
+#ifndef MAILER_PANES_NO_MAIN
+
 /*
  * Runs all host tests for Mail's resizable side panes.
  */
@@ -1233,6 +1260,8 @@ main(
 	printf("mailer-panes-host-test: PASS\n");
 	return 0;
 }
+
+#endif
 
 /* Records one test assertion result and prints diagnostics on failure. */
 static void

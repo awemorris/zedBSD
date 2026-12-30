@@ -77,6 +77,7 @@
 #define MENU_ABOUT		50U
 #define MENU_BOOKMARK_ADD	60U
 #define MENU_BOOKMARK_SHOW	61U
+#define MENU_BOOKMARK_BAR	62U
 
 /* The most rows the menu over the page has: a link's three and the five of the edits. */
 #define MENU_CONTEXT_ROWS	8U
@@ -110,6 +111,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_BOOKMARKS, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Bookmarks", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_BOOKMARK_ADD, MENU_BOOKMARKS, KL_MENU_ITEM_NORMAL, "Add This Page", SHELL_MENU_ACTION + SHELL_MENU_BOOKMARK_ADD, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_BOOKMARK_SHOW, MENU_BOOKMARKS, KL_MENU_ITEM_NORMAL, "Show Bookmarks", SHELL_MENU_ACTION + SHELL_MENU_BOOKMARKS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_BOOKMARK_BAR, MENU_BOOKMARKS, KL_MENU_ITEM_CHECKBOX, "Show Bookmarks Bar", SHELL_MENU_ACTION + SHELL_MENU_BOOKMARKS_BAR, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_HELP, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Help", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ABOUT, MENU_HELP, KL_MENU_ITEM_NORMAL, "About " SHELL_MENU_NAME, SHELL_MENU_ACTION + SHELL_MENU_ABOUT, KL_MENU_ROLE_ABOUT, 0U, 0U }
 };
@@ -170,26 +172,29 @@ shell_menu_open(
 	if (error != 0)
 		return error;
 
-	/* The window's choices come here from now on, and the state it shows is told. */
+	/* The window's choices come here from now on, and the state it shows is told (the bar's check after the bookmarks are read). */
 	menu->kui = window->kui;
 	window->menu = menu;
-	shell_menu_refresh(menu, fullscreen);
+	shell_menu_refresh(menu, fullscreen, 0);
 
 	/* Succeeded: the menu is the compositor's to show. */
 	return 0;
 }
 
 /*
- * Tells the menu whether the window is fullscreen (the Full Screen item's
- * check), when that differs from what was told last.
+ * Tells the menu whether the window is fullscreen and whether the bar of
+ * bookmarks shows (their items' checks), when that differs from what was
+ * told last.
  */
 void
 shell_menu_refresh(
 	struct shell_menu *menu,
-	int fullscreen)
+	int fullscreen,
+	int bar)
 {
 	unsigned state;
 	int checked;
+	int shown;
 	int error;
 
 	/* Without a menu nothing is told. */
@@ -200,10 +205,13 @@ shell_menu_refresh(
 	checked = 0;
 	if (fullscreen)
 		checked = 1;
-	if (menu->sent && checked == menu->fullscreen)
+	shown = 0;
+	if (bar)
+		shown = 1;
+	if (menu->sent && checked == menu->fullscreen && shown == menu->bar)
 		return;
 
-	/* The item's check. */
+	/* The Full Screen item's check. */
 	state = 0U;
 	if (checked)
 		state = KL_ACTION_CHECKED;
@@ -213,9 +221,55 @@ shell_menu_refresh(
 		fflush(stdout);
 	}
 
+	/* The check of the bar of bookmarks. */
+	state = 0U;
+	if (shown)
+		state = KL_ACTION_CHECKED;
+	error = kl_window_set_action_state(menu->kui, SHELL_MENU_ACTION + SHELL_MENU_BOOKMARKS_BAR, state);
+	if (error != 0 && error != ENOTSUP) {
+		printf("ZBROWSER ERROR menu-state error=%d\n", error);
+		fflush(stdout);
+	}
+
 	/* Told. */
 	menu->sent = 1;
 	menu->fullscreen = checked;
+	menu->bar = shown;
+}
+
+/*
+ * Shows a menu of the bar of bookmarks at a point of the window, for the
+ * window's last press; an empty folder's row is greyed.
+ *
+ * Returns 0, or an errno value (ENOTSUP without the window's menu or without
+ * context menus), after which no menu is shown.
+ */
+int
+shell_menu_bar(
+	struct shell_menu *menu,
+	const struct kl_menu_entry *rows,
+	size_t count,
+	int x,
+	int y)
+{
+	int error;
+
+	/* Without the window's menu nothing chosen would come back. */
+	if (menu->kui == NULL)
+		return ENOTSUP;
+
+	/* The row of an empty folder chooses nothing. */
+	error = kl_window_set_action_state(menu->kui, SHELL_BAR_ACTION, KL_ACTION_DISABLED);
+	if (error != 0)
+		return error;
+
+	/* The rows, at the point. */
+	error = kl_window_popup_menu(menu->kui, rows, count, x, y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the menu is the compositor's to show. */
+	return 0;
 }
 
 /*

@@ -218,6 +218,8 @@ struct bind_box {
 	double scroll_margin[4];
 	double scroll_padding[4];
 	unsigned char snap_align[2];
+	/* Whether scroll-behavior is smooth: a scroll that names no behavior moves by itself. */
+	unsigned char scroll_smooth;
 	/* Whether the margins and paddings resolve to the style's values: the box is a row a control draws for an element of no box of its own. */
 	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
@@ -2125,6 +2127,8 @@ int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *
  */
 int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
+/* Writes one property of an element's inline style (window: its document's), as its style.setProperty(name, value) does, with no script run. */
+int bind_element_style_put(struct bind_window *window, struct dom_element *element, const char *name, const char *value);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
 int bind_script_checkpoint(struct vm_cover cover, struct bind_window *window, struct dom_element *script, int *present);
 int bind_microtasks_covered(struct vm_cover cover, struct bind_window *window);

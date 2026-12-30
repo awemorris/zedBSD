@@ -19,6 +19,8 @@ KEILAND_LINUX_FILES_SOURCES := \
 	userland/desktop/files/ui-tabs.c \
 	userland/desktop/files/ui-grid.c \
 	userland/desktop/files/dir.c \
+	userland/desktop/files/work.c \
+	userland/desktop/files/read.c \
 	userland/desktop/files/mime.c \
 	userland/desktop/files/places.c \
 	userland/desktop/files/cloud-none.c \
@@ -67,4 +69,4 @@ KEILAND_LINUX_FILES_SOURCES := \
 	userland/desktop/preview/client.c \
 	userland/desktop/preview/linux/spawn.c
 
-$(eval $(call KEILAND_LINUX_PROGRAM,files,bin,$(KEILAND_LINUX_FILES_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libvulkan.so.1 libkeiland-compat.a,-lm))
+$(eval $(call KEILAND_LINUX_PROGRAM,files,bin,$(KEILAND_LINUX_FILES_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libvulkan.so.1 libkeiland-compat.a,-lm -lpthread))

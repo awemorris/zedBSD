@@ -92,7 +92,7 @@
 #define ML_SETTINGS_SAVE_FAILED_TEXT	"The change could not be saved. Mail will go back to the settings before it when it is opened again."
 
 /* Notice shown when an account could not be removed for the settings file; the reason follows. */
-#define ML_REMOVE_FAILED_TEXT		"The account could not be removed. (%s)"
+#define ML_REMOVE_FAILED_TEXT		"The account could not be removed. ({1})"
 
 /* Notice shown when removing an account failed to erase its saved password. */
 #define ML_PASSWORD_ERASE_FAILED_TEXT	"The account is removed, but its saved password could not be erased."
@@ -129,7 +129,7 @@ struct ml_window {
 	 * the line last knew them, and whether a change of those is still to be
 	 * told (until the work says something new).
 	 */
-	char status[ML_TEXT_MAX];
+	char status[512];
 	unsigned status_unread;
 	unsigned status_missing;
 	int status_told;
@@ -274,6 +274,9 @@ static const struct kl_menu_entry ml_menu[] = {
 
 int main(int argc, char **argv);
 static int ml_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout);
+static void ml_menu_set(struct ml_window *mailer);
+static void ml_language(struct ml_window *mailer, const char *language);
+static void ml_failed_reason(int error, const char *said, char *reason, size_t size);
 static int ml_loop(struct ml_window *mailer, unsigned timeout);
 static void ml_action(struct ml_window *mailer, unsigned action);
 static int ml_settings_open(struct ml_window *mailer, const char *word);
@@ -303,7 +306,7 @@ static int ml_any_password_ready(void);
 static void ml_status_set(struct ml_window *mailer, const char *text);
 static void ml_status_show(struct ml_window *mailer);
 static void ml_password_text(char *text, size_t size, unsigned set, int first, int unread);
-static void ml_status_time(struct ml_window *mailer, const char *what);
+static void ml_status_time(struct ml_window *mailer);
 static void ml_codes_changed(void *data, const char *key, const char *value, unsigned flags);
 static void ml_sync_begin(struct ml_window *mailer);
 static int ml_sync_ready(void *context);
@@ -417,9 +420,14 @@ main(
 		return 1;
 	}
 
+	/* The words of the desktop's language. */
+	error = kl_tr_open("mailer", kl_app_language(mailer.app));
+	if (error != 0)
+		ml_log("LANGUAGE error=%d", error);
+
 	/* Its window. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Mail";
+	window_options.title = kl_tr("Mail");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -475,7 +483,7 @@ main(
 		ml_log("DND none errno=%d", error);
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
-	(void)kl_window_set_menu(mailer.window, ml_menu, sizeof(ml_menu) / sizeof(ml_menu[0]));
+	ml_menu_set(&mailer);
 	mailer.style.text = &mailer.text;
 	mailer.style.theme = kl_theme_default();
 	mailer.style.glass = 0;
@@ -604,6 +612,46 @@ ml_parse(
 	return 0;
 }
 
+/* Gives the window its menu, with the words of the language. */
+static void
+ml_menu_set(
+	struct ml_window *mailer)
+{
+	struct kl_menu_entry entries[sizeof(ml_menu) / sizeof(ml_menu[0])];
+	size_t index;
+	size_t count;
+
+	/* The entries, their words translated. */
+	memcpy(entries, ml_menu, sizeof(entries));
+	count = sizeof(entries) / sizeof(entries[0]);
+	for (index = 0; index < count; index++) {
+		if (entries[index].label[0] != '\0')
+			entries[index].label = kl_tr(ml_menu[index].label);
+	}
+	(void)kl_window_set_menu(mailer->window, entries, count);
+}
+
+/* Writes the window's words again in the language the desktop changed to. */
+static void
+ml_language(
+	struct ml_window *mailer,
+	const char *language)
+{
+	int error;
+
+	/* The catalogs of the language; without them the words are English. */
+	error = kl_tr_open("mailer", language);
+	if (error != 0)
+		ml_log("LANGUAGE error=%d", error);
+
+	/* The title, the menu, the dates and the status line; the rest is drawn again. */
+	kl_window_set_title(mailer->window, kl_tr("Mail"));
+	ml_menu_set(mailer);
+	ml_store_words(time(NULL));
+	ml_status_show(mailer);
+	mailer->dirty = 1;
+}
+
 /*
  * Runs the window until it closes, Quit or the timeout; nonzero when
  * something failed.
@@ -651,6 +699,12 @@ ml_loop(
 			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again (ws089-p017). */
 			if (event.kind == KL_APP_THEME) {
 				mailer->dirty = 1;
+				continue;
+			}
+
+			/* The desktop's language changed: the words are written again in it. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				ml_language(mailer, event.language);
 				continue;
 			}
 
@@ -1370,7 +1424,8 @@ ml_sync_begin(
 	struct ml_window *mailer)
 {
 	const struct ml_account_config *accounts;
-	char words[ML_TEXT_MAX];
+	char words[512];
+	char number[16];
 	size_t count;
 	int unread;
 	int ready;
@@ -1381,7 +1436,8 @@ ml_sync_begin(
 	error = ml_sync_start(accounts, count, ml_sync_ready, mailer->app, &mailer->sync);
 	if (error != 0) {
 		ml_log("SYNC failed error=%d", error);
-		(void)snprintf(words, sizeof(words), "Mail cannot reach the servers (%d).", error);
+		(void)snprintf(number, sizeof(number), "%d", error);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Mail cannot reach the servers ({1})."), number, (const char *)NULL);
 		ml_status_set(mailer, words);
 		mailer->sync = NULL;
 		return;
@@ -1738,7 +1794,7 @@ ml_online_send(
 {
 	struct ml_letter *letter;
 	const char *address;
-	char notice[ML_TEXT_MAX];
+	char notice[512];
 	uint64_t now;
 	int error;
 
@@ -2004,7 +2060,8 @@ ml_check_conclude(
 	const struct mr_send *send;
 	struct tm parts;
 	time_t now;
-	char note[80];
+	char note[512];
+	char clock[16];
 	int differs;
 
 	/* Gone: the service had it. */
@@ -2021,7 +2078,8 @@ ml_check_conclude(
 		now = time(NULL);
 		memset(&parts, 0, sizeof(parts));
 		(void)localtime_r(&now, &parts);
-		(void)snprintf(note, sizeof(note), "Not found in Sent yet. Checked at %02d:%02d.", parts.tm_hour, parts.tm_min);
+		(void)snprintf(clock, sizeof(clock), "%02d:%02d", parts.tm_hour, parts.tm_min);
+		(void)kl_tr_format(note, sizeof(note), kl_tr("Not found in Sent yet. Checked at {1}."), clock, (const char *)NULL);
 		ml_check_end(mailer, note);
 		return;
 	}
@@ -2640,7 +2698,9 @@ ml_ask_refused(
 	struct ml_window *mailer)
 {
 	const struct ml_shown *shown;
+	const char *pattern;
 	char title[ML_TEXT_MAX];
+	char number[32];
 
 	/* Refused changes of the account shown. */
 	shown = ml_online_of(mailer->view.online);
@@ -2648,9 +2708,9 @@ ml_ask_refused(
 		return;
 
 	/* Their number, and that the mail shows as the server has it. */
-	(void)snprintf(title, sizeof(title), "%zu changes could not be made", shown->refused);
-	if (shown->refused == 1U)
-		(void)snprintf(title, sizeof(title), "1 change could not be made");
+	(void)snprintf(number, sizeof(number), "%zu", shown->refused);
+	pattern = kl_trn("{1} change could not be made", "{1} changes could not be made", (unsigned long)shown->refused);
+	(void)kl_tr_format(title, sizeof(title), pattern, number, (const char *)NULL);
 	ml_view_ask(&mailer->view, ML_QUESTION_REFUSED, title, "The mail is shown as the server has it.");
 }
 
@@ -2768,6 +2828,8 @@ ml_online_status(
 	const struct ol_status_account *account;
 	const struct ml_shown *shown;
 	const struct ol_word *word;
+	const char *pattern;
+	char number[32];
 	struct tm parts;
 	time_t last;
 	size_t count;
@@ -2781,7 +2843,7 @@ ml_online_status(
 	if (!mailer->said_known)
 		return;
 	if (!mailer->said.running) {
-		(void)snprintf(words, size, "Mail is not being updated right now.");
+		(void)snprintf(words, size, "%s", kl_tr("Mail is not being updated right now."));
 		return;
 	}
 	account = ml_online_account(mailer);
@@ -2792,11 +2854,11 @@ ml_online_status(
 	if (account->error[0] != '\0') {
 		differs = strcmp(account->error, "offline");
 		if (differs == 0) {
-			(void)snprintf(words, size, "Offline");
+			(void)snprintf(words, size, "%s", kl_tr("Offline"));
 			return;
 		}
 		word = ol_word_find(account->error);
-		(void)snprintf(words, size, "%s", word->reason);
+		(void)snprintf(words, size, "%s", kl_tr(word->reason));
 		return;
 	}
 
@@ -2819,20 +2881,16 @@ ml_online_status(
 			unsent = shown->unsent;
 		}
 	}
-	if (unsent == 1U) {
-		(void)snprintf(words, size, "1 message could not be sent");
-		return;
-	}
 	if (unsent != 0U) {
-		(void)snprintf(words, size, "%zu messages could not be sent", unsent);
-		return;
-	}
-	if (refused == 1U) {
-		(void)snprintf(words, size, "1 change could not be made");
+		(void)snprintf(number, sizeof(number), "%zu", unsent);
+		pattern = kl_trn("{1} message could not be sent", "{1} messages could not be sent", (unsigned long)unsent);
+		(void)kl_tr_format(words, size, pattern, number, (const char *)NULL);
 		return;
 	}
 	if (refused != 0U) {
-		(void)snprintf(words, size, "%zu changes could not be made", refused);
+		(void)snprintf(number, sizeof(number), "%zu", refused);
+		pattern = kl_trn("{1} change could not be made", "{1} changes could not be made", (unsigned long)refused);
+		(void)kl_tr_format(words, size, pattern, number, (const char *)NULL);
 		return;
 	}
 
@@ -2841,7 +2899,8 @@ ml_online_status(
 		return;
 	last = (time_t)account->last;
 	(void)localtime_r(&last, &parts);
-	(void)snprintf(words, size, "Updated %02d:%02d", parts.tm_hour, parts.tm_min);
+	(void)snprintf(number, sizeof(number), "%02d:%02d", parts.tm_hour, parts.tm_min);
+	(void)kl_tr_format(words, size, kl_tr("Updated {1}"), number, (const char *)NULL);
 }
 
 /* "Getting mail: 1,204 of 5,000", or without the numbers when the whole is not known. */
@@ -2855,13 +2914,13 @@ ml_online_progress(
 	char total[32];
 
 	if (account->total <= 0) {
-		(void)snprintf(words, size, "Getting mail...");
+		(void)snprintf(words, size, "%s", kl_tr("Getting mail..."));
 		return;
 	}
 
 	ml_thousands(account->done, done, sizeof(done));
 	ml_thousands(account->total, total, sizeof(total));
-	(void)snprintf(words, size, "Getting mail: %s of %s", done, total);
+	(void)kl_tr_format(words, size, kl_tr("Getting mail: {1} of {2}"), done, total, (const char *)NULL);
 }
 
 /* A number with a comma between each three digits. */
@@ -2899,6 +2958,7 @@ ml_results(
 	struct ml_account_config config;
 	struct ml_result result;
 	const char *notice;
+	char words[512];
 	unsigned unread;
 	unsigned missing;
 	unsigned lacking;
@@ -2919,7 +2979,7 @@ ml_results(
 			break;
 		case ML_RESULT_REFRESHED:
 			ml_log("REFRESHED account=%d", result.account);
-			ml_status_time(mailer, "Updated");
+			ml_status_time(mailer);
 			break;
 		case ML_RESULT_SENT:
 			ml_log("SENT account=%d", result.account);
@@ -2965,9 +3025,10 @@ ml_results(
 			lacking = 0U;
 			if (result.account >= 0 && (unsigned)result.account < ML_ACCOUNTS_MAX)
 				lacking = ((unread | missing) >> result.account) & 1U;
+			ml_failed_words(&result, words, sizeof(words));
 			if (result.smtp || lacking == 0U)
-				ml_status_set(mailer, result.text);
-			ml_view_notice(&mailer->view, result.text, kl_clock_us());
+				ml_status_set(mailer, words);
+			ml_view_notice(&mailer->view, words, kl_clock_us());
 			if (result.error == ML_ERROR_UNTRUSTED)
 				ml_ask_trust(mailer, &result);
 			break;
@@ -2992,7 +3053,7 @@ ml_result_message(
 	struct kl_mail_arrival arrival;
 	struct kl_system *system;
 	const struct ml_account_config *accounts;
-	char title[ML_TEXT_MAX + 16U];
+	char title[ML_TEXT_MAX + 64U];
 	size_t count;
 	long found;
 	int error;
@@ -3017,7 +3078,7 @@ ml_result_message(
 		return;
 
 	/* A notification. */
-	(void)snprintf(title, sizeof(title), "New mail from %s", result->parsed.from_name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("New mail from {1}"), result->parsed.from_name, (const char *)NULL);
 	(void)kl_app_notify(mailer->app, title, result->parsed.subject);
 
 	/* Its sign-in code to the compositor, for the readers the user allows. */
@@ -3617,7 +3678,7 @@ ml_remove_account(
 {
 	struct ml_account_config kept[ML_ACCOUNTS_MAX];
 	char address[ML_TEXT_MAX];
-	char words[ML_TEXT_MAX];
+	char words[512];
 	const struct ml_account_config *accounts;
 	const char *reason;
 	size_t count;
@@ -3646,7 +3707,7 @@ ml_remove_account(
 		explicit_bzero(kept, sizeof(kept));
 		ml_log("ACCOUNTS save-failed error=%d", error);
 		reason = strerror(error);
-		(void)snprintf(words, sizeof(words), ML_REMOVE_FAILED_TEXT, reason);
+		(void)kl_tr_format(words, sizeof(words), kl_tr(ML_REMOVE_FAILED_TEXT), kl_tr(reason), (const char *)NULL);
 		ml_view_notice(&mailer->view, words, kl_clock_us());
 		return;
 	}
@@ -3701,8 +3762,13 @@ ml_ask_trust(
 	const struct ml_result *result)
 {
 	char grouped[ML_PIN_MAX + ML_PIN_MAX / 2U];
-	char body[ML_TEXT_MAX * 2U];
-	char title[ML_TEXT_MAX + 32U];
+	char body[1536];
+	char title[512];
+	char words[512];
+	char why[512];
+	char host[204];
+	const char *language;
+	int limit;
 	size_t index;
 	size_t at;
 	int same;
@@ -3738,10 +3804,19 @@ ml_ask_trust(
 	grouped[at] = '\0';
 
 	/* The question. */
-	(void)snprintf(title, sizeof(title), "Trust the certificate of %.200s?", result->host);
-	(void)snprintf(body, sizeof(body),
-	    "Mail cannot verify it: %.200s Trust it only for a server you know, such as your own. SHA-256 %s",
-	    result->text, grouped);
+	(void)snprintf(host, sizeof(host), "%.200s", result->host);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Trust the certificate of {1}?"), host, (const char *)NULL);
+
+	/* Why; in English its first 200 bytes, in another language (not cut within a letter) all of it. */
+	ml_failed_words(result, words, sizeof(words));
+	language = kl_tr_language();
+	limit = (int)sizeof(why) - 1;
+	if (strcmp(language, "en") == 0)
+		limit = 200;
+	(void)snprintf(why, sizeof(why), "%.*s", limit, words);
+	(void)kl_tr_format(body, sizeof(body),
+	    kl_tr("Mail cannot verify it: {1} Trust it only for a server you know, such as your own. SHA-256 {2}"),
+	    why, grouped, (const char *)NULL);
 	ml_view_ask(&mailer->view, ML_QUESTION_TRUST, title, body);
 }
 
@@ -3762,7 +3837,8 @@ ml_trust(
 	struct ml_job job;
 	const char *notice;
 	const char *again;
-	char words[ML_TEXT_MAX];
+	const char *between;
+	char words[512];
 	size_t count;
 	int error;
 
@@ -3816,9 +3892,12 @@ ml_trust(
 	/* What could not be kept; a message that could not be sent is sent again by the user. */
 	if (notice != NULL) {
 		again = "";
-		if (mailer->trust_smtp)
-			again = "Send the message again. ";
-		(void)snprintf(words, sizeof(words), "%s%s", again, notice);
+		between = "";
+		if (mailer->trust_smtp) {
+			again = kl_tr("Send the message again.");
+			between = " ";
+		}
+		(void)snprintf(words, sizeof(words), "%s%s%s", again, between, kl_tr(notice));
 		ml_view_notice(&mailer->view, words, kl_clock_us());
 	} else if (mailer->trust_smtp) {
 		ml_view_notice(&mailer->view, "The certificate is trusted. Send the message again.", kl_clock_us());
@@ -4060,7 +4139,7 @@ ml_status_set(
 	(void)snprintf(mailer->status, sizeof(mailer->status), "%s", text);
 	mailer->status_told = 0;
 
-	/* The form's line takes them as they are. */
+	/* The form's line takes them as they are (drawn in the window's language). */
 	if (mailer->view.adding) {
 		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", text);
 		return;
@@ -4079,7 +4158,7 @@ static void
 ml_status_show(
 	struct ml_window *mailer)
 {
-	char words[ML_TEXT_MAX];
+	char words[512];
 	unsigned unread;
 	unsigned missing;
 	unsigned bit;
@@ -4125,7 +4204,7 @@ ml_status_show(
 	} else if (mailer->status_told) {
 		ml_password_text(words, sizeof(words), missing, -1, 0);
 	} else {
-		(void)snprintf(words, sizeof(words), "%s", mailer->status);
+		(void)snprintf(words, sizeof(words), "%s", kl_tr(mailer->status));
 	}
 
 	/* Draws again only when the line changes. */
@@ -4150,6 +4229,9 @@ ml_password_text(
 {
 	const struct ml_account_config *accounts;
 	const char *address;
+	const char *pattern;
+	char name[152];
+	char number[16];
 	size_t count;
 	unsigned more;
 	int index;
@@ -4168,32 +4250,36 @@ ml_password_text(
 	/* The address leads, for the line is narrow and its end is cut. */
 	accounts = ml_accounts(&count);
 	address = accounts[first].address;
-	if (unread && more == 0U) {
-		(void)snprintf(text, size, "%.150s: the saved password could not be read. Mail will try again.", address);
-	} else if (unread) {
-		(void)snprintf(text, size, "%.150s and %u more: the saved passwords could not be read. Mail will try again.",
-		    address, more);
-	} else if (more == 0U) {
-		(void)snprintf(text, size, "%.150s: no saved password. Enter it in Edit Account.", address);
+	(void)snprintf(name, sizeof(name), "%.150s", address);
+	(void)snprintf(number, sizeof(number), "%u", more);
+	if (more == 0U) {
+		pattern = kl_tr("{1}: no saved password. Enter it in Edit Account.");
+		if (unread)
+			pattern = kl_tr("{1}: the saved password could not be read. Mail will try again.");
+		(void)kl_tr_format(text, size, pattern, name, (const char *)NULL);
 	} else {
-		(void)snprintf(text, size, "%.150s and %u more: no saved passwords. Enter them in Edit Account.", address, more);
+		pattern = kl_tr("{1} and {2} more: no saved passwords. Enter them in Edit Account.");
+		if (unread)
+			pattern = kl_tr("{1} and {2} more: the saved passwords could not be read. Mail will try again.");
+		(void)kl_tr_format(text, size, pattern, name, number, (const char *)NULL);
 	}
 }
 
-/* Sets the status to a word and the time now ("Updated 09:41"). */
+/* Sets the status to "Updated" and the time now ("Updated 09:41"). */
 static void
 ml_status_time(
-	struct ml_window *mailer,
-	const char *what)
+	struct ml_window *mailer)
 {
 	char words[ML_TEXT_MAX];
+	char clock[16];
 	struct tm parts;
 	time_t now;
 
 	/* The local time. */
 	now = time(NULL);
 	(void)localtime_r(&now, &parts);
-	(void)snprintf(words, sizeof(words), "%s %02d:%02d", what, parts.tm_hour, parts.tm_min);
+	(void)snprintf(clock, sizeof(clock), "%02d:%02d", parts.tm_hour, parts.tm_min);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("Updated {1}"), clock, (const char *)NULL);
 	ml_status_set(mailer, words);
 }
 
@@ -4231,7 +4317,7 @@ ml_attach_choose(
 	/* One file or more to open. */
 	memset(&options, 0, sizeof(options));
 	options.mode = KL_FILE_CHOOSER_OPEN | KL_FILE_CHOOSER_MULTIPLE;
-	options.title = "Attach Files";
+	options.title = kl_tr("Attach Files");
 	options.application = "mailer";
 	options.font = ML_FONT;
 	mailer->chooser = kl_file_chooser_open(kl_app_display(mailer->app), kl_window_toplevel(mailer->window), &options, &listener, mailer);
@@ -4742,4 +4828,141 @@ ml_panes_save(
 	error = pn_keep_save(&mailer->view.panes, "mailer", now_us, all);
 	if (error != 0)
 		ml_log("PANES save-failed error=%d", error);
+}
+
+/*
+ * Writes what failed with a server in the window's language, from what the
+ * thread said: what could not be done, on which server, and why.  In
+ * English these are the result's own words.
+ */
+void
+ml_failed_words(
+	const struct ml_result *result,
+	char *words,
+	size_t size)
+{
+	const char *pattern;
+	char reason[ML_TEXT_MAX];
+	char host[84];
+
+	/* The sentence of what failed; the password ones need no server. */
+	switch (result->what) {
+	case ML_FAILED_LOST:
+		pattern = kl_tr("Lost the connection to {1}: {2}.");
+		break;
+	case ML_FAILED_ADD:
+		pattern = kl_tr("Cannot add {1}: {2}.");
+		break;
+	case ML_FAILED_SIGN_IN:
+		pattern = kl_tr("Cannot sign in to {1}: {2}.");
+		break;
+	case ML_FAILED_MARK:
+		pattern = kl_tr("Cannot mark the message read on {1}: {2}.");
+		break;
+	case ML_FAILED_MOVE:
+		pattern = kl_tr("Cannot move the message on {1}: {2}.");
+		break;
+	case ML_FAILED_DELETE:
+		pattern = kl_tr("Cannot delete the message on {1}: {2}.");
+		break;
+	case ML_FAILED_FOLDERS:
+		pattern = kl_tr("Cannot read the folders on {1}: {2}.");
+		break;
+	case ML_FAILED_SEND:
+		pattern = kl_tr("Cannot send through {1}: {2}.");
+		break;
+	case ML_FAILED_GET:
+		pattern = kl_tr("Cannot get mail from {1}: {2}.");
+		break;
+	case ML_FAILED_GET_LARGE:
+		pattern = kl_tr("Cannot get a large message from {1}: {2}.");
+		break;
+	case ML_FAILED_UNREAD:
+		(void)snprintf(words, size, "%s", kl_tr("The saved passwords could not be read. Mail will try again."));
+		return;
+	case ML_FAILED_MISSING:
+		(void)snprintf(words, size, "%s", kl_tr("The account has no saved password. Enter it in Edit Account."));
+		return;
+	case ML_FAILED_NOTHING:
+	default:
+		(void)snprintf(words, size, "%s", result->text);
+		return;
+	}
+
+	/* The server and why, put into it. */
+	ml_failed_reason(result->error, result->said, reason, sizeof(reason));
+	(void)snprintf(host, sizeof(host), "%.80s", result->host);
+	(void)kl_tr_format(words, size, pattern, host, reason, (const char *)NULL);
+}
+
+/*
+ * Says why something failed, as the thread does in English: the server's or
+ * the TLS library's words when there are any (ours of them translated), else
+ * the failure's meaning.
+ */
+static void
+ml_failed_reason(
+	int error,
+	const char *said,
+	char *reason,
+	size_t size)
+{
+	const char *meaning;
+	const char *translated;
+	char cut[124];
+	char number[16];
+	int differs;
+
+	/* An untrusted certificate, with the TLS library's words. */
+	if (error == ML_ERROR_UNTRUSTED) {
+		(void)snprintf(cut, sizeof(cut), "%.120s", said);
+		(void)kl_tr_format(reason, size, kl_tr("its certificate is not trusted ({1})"), cut, (const char *)NULL);
+		return;
+	}
+
+	/* The words said: a server's stay as they are. */
+	if (said[0] != '\0') {
+		translated = kl_tr(said);
+		differs = strcmp(translated, said);
+		if (differs == 0)
+			(void)snprintf(reason, size, "%.150s", said);
+		else
+			(void)snprintf(reason, size, "%s", translated);
+		return;
+	}
+
+	/* The meaning of the failure. */
+	switch (error) {
+	case ML_ERROR_NO_TLS:
+		meaning = kl_tr("the server does not offer TLS, so the password is not sent");
+		break;
+	case ENOENT:
+		meaning = kl_tr("the server's name was not found");
+		break;
+	case ETIMEDOUT:
+		meaning = kl_tr("the server did not answer in time");
+		break;
+	case ECONNREFUSED:
+		meaning = kl_tr("the server refused the connection");
+		break;
+	case ENETUNREACH:
+	case EHOSTUNREACH:
+		meaning = kl_tr("the network cannot reach the server");
+		break;
+	case EPIPE:
+	case ECONNRESET:
+		meaning = kl_tr("the server closed the connection");
+		break;
+	case EPROTONOSUPPORT:
+		meaning = kl_tr("TLS cannot be set up");
+		break;
+	case EACCES:
+		meaning = kl_tr("the server refused the user name or the password");
+		break;
+	default:
+		(void)snprintf(number, sizeof(number), "%d", error);
+		(void)kl_tr_format(reason, size, kl_tr("it failed ({1})"), number, (const char *)NULL);
+		return;
+	}
+	(void)snprintf(reason, size, "%s", meaning);
 }

@@ -77,6 +77,9 @@
 #define ML_VIEW_LINES_MAX	400
 #define ML_VIEW_NOTICE_US	4000000U
 
+/* The size a chip writes a notice in, for cutting it to the window. */
+#define ML_VIEW_TEXT_NOTICE	13U
+
 /* The widgets' ids. */
 #define ML_ID_NEW		1U
 #define ML_ID_FOLDER		2U
@@ -188,6 +191,10 @@ static void view_layout(const struct ml_view *view, int width, int height, struc
 static void view_layout_panes(const struct ml_view *view, int width, int height, struct view_layout *layout);
 static void view_sidebar(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static size_t view_status_wrap(const struct kl_style *style, const char *status, int width);
+static const char *view_folder_words(unsigned role, const char *name);
+static const char *view_subject(const struct ml_message *message);
+static const char *view_receivers(const struct ml_message *message, char *text, size_t size);
+static int view_button_width(const struct kl_style *style, const char *english, int least);
 static void view_list(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_row(struct ml_view *view, const struct kl_style *style, size_t index, const struct kl_rect *row, int chosen);
 static void view_reader(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
@@ -671,6 +678,7 @@ ml_view_draw(
 	struct kl_rect bottom;
 	struct kl_rect between;
 	const struct pn_look *look;
+	char notice[512];
 	int normal[2];
 	int no_account;
 	unsigned shown;
@@ -788,9 +796,11 @@ ml_view_draw(
 			kl_canvas_fill(style->canvas, &bottom, style->theme->separator);
 	}
 
-	/* The notice over the bottom of the window while it shows. */
-	if (view->notice[0] != '\0' && now_us < view->notice_until)
-		kl_chip(style, width / 2, height - 24, view->notice);
+	/* The notice over the bottom of the window while it shows, cut when the window is narrower than it. */
+	if (view->notice[0] != '\0' && now_us < view->notice_until) {
+		(void)kl_text_fit(style->text, view->notice, ML_VIEW_TEXT_NOTICE, 0, width - 60, notice, sizeof(notice));
+		kl_chip(style, width / 2, height - 24, notice);
+	}
 
 	/* Draws active pane hover bars, focus rings, and drag lines over the frame. */
 	pn_over(&view->panes, style);
@@ -986,6 +996,8 @@ view_sidebar(
 	uint64_t now_us)
 {
 	const struct ml_account_config *accounts;
+	const char *words;
+	const char *status;
 	struct kl_rect viewport;
 	struct kl_rect button;
 	struct kl_rect row;
@@ -1005,17 +1017,19 @@ view_sidebar(
 	int y;
 
 	/* The title, and New Message under it. */
-	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, "Mail", strlen("Mail"), 22U, 1, style->theme->text);
+	words = kl_tr("Mail");
+	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, words, strlen(words), 22U, 1, style->theme->text);
 	button.x = area->x + 14;
 	button.y = area->y + 54;
 	button.width = area->width - 28;
 	button.height = 34;
-	clicked = kl_button(ui, style, ML_ID_NEW, &button, "New Message", KL_BUTTON_PRIMARY);
+	clicked = kl_button(ui, style, ML_ID_NEW, &button, kl_tr("New Message"), KL_BUTTON_PRIMARY);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_NEW, now_us);
 
 	/* A status too long for one line takes two, and what is above it moves up. */
-	wrap = view_status_wrap(style, view->status, area->width - 32);
+	status = kl_tr(view->status);
+	wrap = view_status_wrap(style, status, area->width - 32);
 	extra = 0;
 	if (wrap != 0U)
 		extra = ML_VIEW_STATUS_LINE;
@@ -1057,7 +1071,8 @@ view_sidebar(
 			/* A row not wholly in the viewport is neither drawn nor pressed (Add Account is under it). */
 			if (row.y < viewport.y || row.y + row.height > viewport.y + viewport.height)
 				continue;
-			clicked = kl_sidebar_item(ui, style, ML_ID_FOLDER, (uint32_t)(a * ML_FOLDERS + (size_t)folder), &row, view_folder_icons[folder], ml_folder_name((enum ml_folder)folder), current);
+			words = view_folder_words(MB_ROLE_INBOX + (unsigned)folder, ml_folder_name((enum ml_folder)folder));
+			clicked = kl_sidebar_item(ui, style, ML_ID_FOLDER, (uint32_t)(a * ML_FOLDERS + (size_t)folder), &row, view_folder_icons[folder], words, current);
 
 			/* The count of unread messages at the right. */
 			unread = ml_store_unread((int)a, (enum ml_folder)folder);
@@ -1098,20 +1113,20 @@ view_sidebar(
 	button.y = area->y + area->height - 104 - extra;
 	button.width = area->width - 28;
 	button.height = 32;
-	clicked = kl_button(ui, style, ML_ID_ADD, &button, "Add Account", 0U);
+	clicked = kl_button(ui, style, ML_ID_ADD, &button, kl_tr("Add Account"), 0U);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_ADD_ACCOUNT, now_us);
 
 	/* Get Mail at the bottom, and when it last did (or what failed). */
 	button.y = area->y + area->height - 64 - extra;
-	clicked = kl_button(ui, style, ML_ID_GET, &button, "Get Mail", 0U);
+	clicked = kl_button(ui, style, ML_ID_GET, &button, kl_tr("Get Mail"), 0U);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_GET, now_us);
 	if (wrap == 0U) {
-		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, view->status, ML_VIEW_TEXT_STATUS, 0, area->width - 32, style->theme->text_faint);
+		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, status, ML_VIEW_TEXT_STATUS, 0, area->width - 32, style->theme->text_faint);
 	} else {
-		(void)kl_text_draw(style->text, style->canvas, area->x + 16, area->y + area->height - 16 - extra, view->status, wrap, ML_VIEW_TEXT_STATUS, 0, style->theme->text_faint);
-		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, view->status + wrap, ML_VIEW_TEXT_STATUS, 0, area->width - 32, style->theme->text_faint);
+		(void)kl_text_draw(style->text, style->canvas, area->x + 16, area->y + area->height - 16 - extra, status, wrap, ML_VIEW_TEXT_STATUS, 0, style->theme->text_faint);
+		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, status + wrap, ML_VIEW_TEXT_STATUS, 0, area->width - 32, style->theme->text_faint);
 	}
 
 	/* The line of an account of the resident can be pressed: a sign-in it asks for is done from there. */
@@ -1155,6 +1170,77 @@ view_status_wrap(
 	return first;
 }
 
+/* The words of a folder: a part's in the window's language, a folder of the user's as it is named. */
+static const char *
+view_folder_words(
+	unsigned role,
+	const char *name)
+{
+	/* A folder of no part is the user's. */
+	if (role == MB_ROLE_NONE)
+		return name;
+
+	/* The folder, told apart from the action of the same word. */
+	if (role == MB_ROLE_ARCHIVE)
+		return kl_trc("folder", "Archive");
+	return kl_tr(name);
+}
+
+/* A message's subject: the words Mail put for none, in the window's language. */
+static const char *
+view_subject(
+	const struct ml_message *message)
+{
+	int differs;
+
+	/* A subject written stays as it is. */
+	differs = strcmp(message->subject, "(No subject)");
+	if (differs != 0)
+		return message->subject;
+	return kl_tr("(No subject)");
+}
+
+/* To whom a message not at the service yet goes, or that it goes to no one yet. */
+static const char *
+view_receivers(
+	const struct ml_message *message,
+	char *text,
+	size_t size)
+{
+	/* A message with no receiver written. */
+	if (message->to == NULL || message->to[0] == '\0')
+		return kl_tr("(No recipient)");
+
+	/* The receivers. */
+	(void)kl_tr_format(text, size, kl_tr("To: {1}"), message->to, (const char *)NULL);
+	return text;
+}
+
+/*
+ * How wide a button is: as asked, wider when its words in another language
+ * need it.
+ */
+static int
+view_button_width(
+	const struct kl_style *style,
+	const char *english,
+	int least)
+{
+	const char *label;
+	int width;
+
+	/* In English the button keeps its width. */
+	label = kl_tr(english);
+	if (label == english)
+		return least;
+
+	/* Succeeded: the wider of the two. */
+	width = kl_button_width(style, label);
+	if (width < least)
+		width = least;
+	return width;
+}
+
 /*
  * Draws the list: the folder's name and counts, the search field, and a
  * row for each message the search lets through.
@@ -1171,12 +1257,17 @@ view_list(
 	const struct ml_shown *online;
 	const struct ml_place *place;
 	const char *empty;
+	const char *words;
+	const char *pattern;
 	struct kl_rect field;
 	struct kl_rect list;
 	struct kl_rect row;
 	struct kl_rect button;
 	char title[96];
-	char counts[160];
+	char counts[512];
+	char total[96];
+	char number[32];
+	char unread_number[32];
 	unsigned changes;
 	unsigned hit;
 	size_t account_count;
@@ -1196,36 +1287,43 @@ view_list(
 	place = view_place_of(online, view->stream);
 	waiting = view_waiting(view);
 	if (view->online[0] == '\0') {
-		(void)snprintf(title, sizeof(title), "%s", ml_folder_name(view->folder));
+		words = view_folder_words(MB_ROLE_INBOX + (unsigned)view->folder, ml_folder_name(view->folder));
+		(void)snprintf(title, sizeof(title), "%s", words);
 		(void)kl_text_draw(style->text, style->canvas, left, area->y + 36, title, strlen(title), ML_VIEW_TEXT_TITLE, 1, style->theme->text);
 	} else {
-		(void)snprintf(title, sizeof(title), "%s", "Mail");
+		words = kl_tr("Mail");
 		if (place != NULL)
-			(void)snprintf(title, sizeof(title), "%s", place->name);
+			words = view_folder_words(place->role, place->name);
+		(void)snprintf(title, sizeof(title), "%s", words);
 
 		/* A folder's name may be long: cut before New Message in a narrow window. */
 		room = area->width - 36;
 		if (view->narrow)
-			room -= 130;
+			room -= view_button_width(style, "New Message", 120) + 10;
 		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 36, title, ML_VIEW_TEXT_TITLE, 1, room, style->theme->text);
 	}
 
 	/* The counts beside the account; only the account while the folder's mail is on its way. */
 	shown = view_shown(view);
 	counts[0] = '\0';
+	(void)snprintf(number, sizeof(number), "%zu", shown);
+	pattern = kl_trn("{1} messages", "{1} messages", (unsigned long)shown);
+	(void)kl_tr_format(total, sizeof(total), pattern, number, (const char *)NULL);
 	if (view->online[0] == '\0' && (size_t)view->account < account_count) {
 		unread = ml_store_unread(view->account, view->folder);
-		(void)snprintf(counts, sizeof(counts), "%s \xc2\xb7 %zu messages, %zu unread", accounts[view->account].name, shown, unread);
+		(void)snprintf(unread_number, sizeof(unread_number), "%zu", unread);
+		(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2}, {3} unread"), accounts[view->account].name, total, unread_number, (const char *)NULL);
 	} else if (online != NULL && waiting) {
 		(void)snprintf(counts, sizeof(counts), "%s", online->name);
 	} else if (online != NULL) {
 		unread = 0;
 		if (place != NULL && place->unread > 0)
 			unread = (size_t)place->unread;
-		(void)snprintf(counts, sizeof(counts), "%s \xc2\xb7 %zu messages, %zu unread", online->name, shown, unread);
+		(void)snprintf(unread_number, sizeof(unread_number), "%zu", unread);
+		(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2}, {3} unread"), online->name, total, unread_number, (const char *)NULL);
 		differs = strcmp(view->stream, MR_OUTBOX);
 		if (differs == 0)
-			(void)snprintf(counts, sizeof(counts), "%s \xc2\xb7 %zu to send", online->name, shown);
+			(void)kl_tr_format(counts, sizeof(counts), kl_tr("{1} \xc2\xb7 {2} to send"), online->name, number, (const char *)NULL);
 	}
 
 	/* Under the folder's name. */
@@ -1233,11 +1331,11 @@ view_list(
 
 	/* In a narrow window, New Message at the right of the title. */
 	if (view->narrow) {
-		button.width = 120;
+		button.width = view_button_width(style, "New Message", 120);
 		button.height = 30;
 		button.x = area->x + area->width - 16 - button.width;
 		button.y = area->y + 16;
-		chosen = kl_button(ui, style, ML_ID_NEW, &button, "New Message", KL_BUTTON_PRIMARY);
+		chosen = kl_button(ui, style, ML_ID_NEW, &button, kl_tr("New Message"), KL_BUTTON_PRIMARY);
 		if (chosen)
 			ml_view_action(view, ML_ACTION_NEW, now_us);
 	}
@@ -1247,7 +1345,7 @@ view_list(
 	field.y = area->y + 66;
 	field.width = area->width - 28;
 	field.height = 30;
-	changes = kl_field(ui, style, ML_ID_SEARCH, &field, &view->search, "Search mail");
+	changes = kl_field(ui, style, ML_ID_SEARCH, &field, &view->search, kl_tr("Search mail"));
 	if ((changes & KL_FIELD_CHANGED) != 0U)
 		kl_scroll_move_to(&view->list_scroll, 0.0, 0.0, 0, now_us);
 
@@ -1294,9 +1392,9 @@ view_list(
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->list_scroll, style->canvas, &list, style->theme, now_us);
 	if (shown == 0U && !view->looking) {
-		empty = "No messages";
+		empty = kl_tr("No messages");
 		if (waiting)
-			empty = "Getting mail...";
+			empty = kl_tr("Getting mail...");
 		left = kl_text_width(style->text, empty, strlen(empty), ML_VIEW_TEXT_BODY, 0);
 		(void)kl_text_draw(style->text, style->canvas, area->x + (area->width - left) / 2, list.y + 48, empty, strlen(empty), ML_VIEW_TEXT_BODY, 0, style->theme->text_faint);
 	}
@@ -1319,7 +1417,7 @@ view_row(
 	const char *sender;
 	const char *words;
 	char receivers[ML_TEXT_MAX];
-	char line[160];
+	char line[512];
 	kl_color color;
 	size_t count;
 	size_t i;
@@ -1341,11 +1439,16 @@ view_row(
 	if (unread)
 		kl_canvas_circle(style->canvas, (float)row->x + 10.0f, (float)row->y + 20.0f, 4.0f, style->theme->accent);
 
-	/* In the resident's Sent and Drafts, to whom it went stands where the sender does. */
+	/*
+	 * In the resident's Sent and Drafts, and in the Outbox, to whom it went
+	 * stands where the sender does.
+	 */
 	sender = message->from_name;
 	outgoing = view_outgoing(view);
-	if (outgoing && (message->marks & MR_DRAFT) == 0U) {
-		(void)snprintf(receivers, sizeof(receivers), "To: %s", message->to);
+	if ((message->marks & (MR_DRAFT | MR_SENDING)) != 0U) {
+		sender = view_receivers(message, receivers, sizeof(receivers));
+	} else if (outgoing) {
+		(void)kl_tr_format(receivers, sizeof(receivers), kl_tr("To: {1}"), message->to, (const char *)NULL);
 		sender = receivers;
 	}
 
@@ -1356,7 +1459,8 @@ view_row(
 	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 24, sender, ML_VIEW_TEXT_NAME, unread, row->width - 40 - date_width, style->theme->text);
 
 	/* The subject. */
-	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 44, message->subject, ML_VIEW_TEXT_SMALL + 1U, unread, row->width - 56, style->theme->text);
+	words = view_subject(message);
+	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 44, words, ML_VIEW_TEXT_SMALL + 1U, unread, row->width - 56, style->theme->text);
 
 	/* A paper clip at the right of it when the message has a file (q826-i02: a file's icon at this size looked like a missing glyph). */
 	if ((message->flags & ML_ATTACHMENT) != 0U)
@@ -1366,6 +1470,10 @@ view_row(
 	words = message->body;
 	if (message->preview != NULL)
 		words = message->preview;
+
+	/* Where a message stands with the Outbox is Mail's own words. */
+	if ((message->marks & (MR_SENDING | MR_MOVING)) != 0U)
+		words = kl_tr(words);
 	(void)snprintf(line, sizeof(line), "%s", words);
 	for (i = 0; line[i] != '\0'; i++) {
 		/* A line break. */
@@ -1399,7 +1507,8 @@ view_reader(
 	const char *words;
 	struct kl_rect button;
 	struct kl_rect body;
-	char line[160];
+	char line[512];
+	char receivers[ML_TEXT_MAX];
 	enum kl_icon icon;
 	const char *hint;
 	unsigned action;
@@ -1425,8 +1534,9 @@ view_reader(
 		view->reader_message = -1;
 		view->reader_width = 0;
 		view->reader_height = 0;
-		x = kl_text_width(style->text, "No message selected", strlen("No message selected"), 16U, 1);
-		(void)kl_text_draw(style->text, style->canvas, area->x + (area->width - x) / 2, area->y + area->height / 2, "No message selected", strlen("No message selected"), 16U, 1, style->theme->text_secondary);
+		words = kl_tr("No message selected");
+		x = kl_text_width(style->text, words, strlen(words), 16U, 1);
+		(void)kl_text_draw(style->text, style->canvas, area->x + (area->width - x) / 2, area->y + area->height / 2, words, strlen(words), 16U, 1, style->theme->text_secondary);
 		return;
 	}
 
@@ -1448,26 +1558,33 @@ view_reader(
 	/* A message of the Outbox has its own buttons, under why it was not sent. */
 	send = view_send_of(view, message);
 
-	/* Reply, Reply All and Forward, left to right, when the account may send. */
+	/* What may be done with it: replies when the account may send, Archive and Delete when it may change. */
 	can_send = 0;
-	if (send == NULL)
+	can_change = 0;
+	if (send == NULL) {
 		can_send = view_allowed(view, ML_ALLOW_SEND);
+		can_change = view_allowed(view, ML_ALLOW_CHANGE);
+	}
+
+	/* Reply, Reply All and Forward, left to right. */
 	for (i = 0; can_send && i < 3; i++) {
 		/* One tool. */
+		words = kl_tr(view_tools[i]);
 		button.x = x;
 		button.y = area->y + 12;
-		button.width = kl_button_width(style, view_tools[i]);
+		button.width = kl_button_width(style, words);
 		button.height = 32;
-		clicked = kl_button(ui, style, ML_ID_TOOL + (uint32_t)i, &button, view_tools[i], 0U);
+
+		/* One whose longer words would run into the icons is left to the menu. */
+		if (can_change && words != view_tools[i] && button.x + button.width > area->x + area->width - 16 - 84)
+			break;
+		clicked = kl_button(ui, style, ML_ID_TOOL + (uint32_t)i, &button, words, 0U);
 		if (clicked)
 			ml_view_action(view, view_tool_actions[i], now_us);
 		x += button.width + 8;
 	}
 
-	/* Archive and Delete, as icons, when the account's messages may be changed. */
-	can_change = 0;
-	if (send == NULL)
-		can_change = view_allowed(view, ML_ALLOW_CHANGE);
+	/* Archive and Delete, as icons. */
 	for (i = 0; can_change && i < 2; i++) {
 		/* One the account or the folder shown does not offer is not there. */
 		action = ML_ACTION_DELETE;
@@ -1551,16 +1668,16 @@ view_reader(
 
 	/* The subject. */
 	y = body.y + 40 - (int)view->reader_scroll.y + top;
-	(void)kl_text_draw_fit(style->text, style->canvas, x, y, message->subject, ML_VIEW_TEXT_TITLE, 1, area->width - 2 * ML_VIEW_PAD, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, view_subject(message), ML_VIEW_TEXT_TITLE, 1, area->width - 2 * ML_VIEW_PAD, style->theme->text);
 
 	/* The sender: the picture, the name and address, to whom, and the date at the right. */
 	view_avatar(style, message->from_name, message->color, x + 20, y + 44, 20);
 	if (send == NULL)
 		(void)snprintf(line, sizeof(line), "%s  <%s>", message->from_name, message->from_address);
 	else
-		(void)snprintf(line, sizeof(line), "%s", message->from_name);
+		(void)snprintf(line, sizeof(line), "%s", view_receivers(message, receivers, sizeof(receivers)));
 	(void)kl_text_draw_fit(style->text, style->canvas, x + 52, y + 40, line, ML_VIEW_TEXT_NAME, 1, area->width - 2 * ML_VIEW_PAD - 60, style->theme->text);
-	(void)snprintf(line, sizeof(line), "To: %s \xc2\xb7 %s", message->to, message->date_long);
+	(void)kl_tr_format(line, sizeof(line), kl_tr("To: {1} \xc2\xb7 {2}"), message->to, message->date_long, (const char *)NULL);
 	if (send != NULL)
 		(void)snprintf(line, sizeof(line), "%s", message->date_long);
 	(void)kl_text_draw_fit(style->text, style->canvas, x + 52, y + 60, line, ML_VIEW_TEXT_SMALL, 0, area->width - 2 * ML_VIEW_PAD - 60, style->theme->text_secondary);
@@ -1571,10 +1688,10 @@ view_reader(
 	if (code) {
 		kl_canvas_round(style->canvas, (float)x, (float)y - 22.0f, (float)(area->width - 2 * ML_VIEW_PAD), 60.0f, 12.0f, ML_COLOR_CODE);
 		(void)kl_text_draw(style->text, style->canvas, x + 16, y + 17, message->code, strlen(message->code), 24U, 1, style->theme->accent);
-		(void)kl_text_draw_fit(style->text, style->canvas, x + 140, y + 4, "Sign-in code found in this message", ML_VIEW_TEXT_SMALL, 1, area->width - 2 * ML_VIEW_PAD - 156, style->theme->text);
-		hint = "Allow Browser to fill it in under Add Account.";
+		(void)kl_text_draw_fit(style->text, style->canvas, x + 140, y + 4, kl_tr("Sign-in code found in this message"), ML_VIEW_TEXT_SMALL, 1, area->width - 2 * ML_VIEW_PAD - 156, style->theme->text);
+		hint = kl_tr("Allow Browser to fill it in under Add Account.");
 		if (view->codes_allowed)
-			hint = "Browser can fill it in for you.";
+			hint = kl_tr("Browser can fill it in for you.");
 		(void)kl_text_draw_fit(style->text, style->canvas, x + 140, y + 22, hint, 11U, 0, area->width - 2 * ML_VIEW_PAD - 156, style->theme->text_secondary);
 		y += 76;
 	}
@@ -1617,6 +1734,9 @@ view_compose(
 	struct kl_rect field;
 	struct kl_rect body;
 	struct kl_rect row;
+	const char *words;
+	int column;
+	int measured;
 	int clicked;
 	unsigned flags;
 	int remove;
@@ -1628,37 +1748,39 @@ view_compose(
 
 	/* The title, Cancel and Send. */
 	x = area->x + ML_VIEW_PAD;
-	button.width = 80;
+	button.width = view_button_width(style, "Send", 80);
 	button.height = 32;
 	button.x = area->x + area->width - 16 - button.width;
 	button.y = area->y + 12;
 	flags = KL_BUTTON_PRIMARY;
 	if (view->writing.sending)
 		flags |= KL_BUTTON_DISABLED;
-	clicked = kl_button(ui, style, ML_ID_SEND, &button, "Send", flags);
+	clicked = kl_button(ui, style, ML_ID_SEND, &button, kl_tr("Send"), flags);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_SEND, now_us);
 
 	/* Cancel before it. */
+	button.width = view_button_width(style, "Cancel", 80);
 	button.x -= button.width + 8;
-	clicked = kl_button(ui, style, ML_ID_CANCEL, &button, "Cancel", 0U);
+	clicked = kl_button(ui, style, ML_ID_CANCEL, &button, kl_tr("Cancel"), 0U);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_CANCEL, now_us);
 
 	/* The title, and Delete Draft after it once the draft is on the disk; without room for both, the button alone. */
-	title = kl_text_width(style->text, "New Message", strlen("New Message"), ML_VIEW_TEXT_TITLE, 1);
+	words = kl_tr("New Message");
+	title = kl_text_width(style->text, words, strlen(words), ML_VIEW_TEXT_TITLE, 1);
 	remove = view->writing.id[0] != '\0' && view->writing.stored && !view->writing.gone && !view->writing.sending;
 	wide = button.x - x;
 	if (remove)
-		wide -= kl_button_width(style, "Delete Draft") + 16;
+		wide -= kl_button_width(style, kl_tr("Delete Draft")) + 16;
 	if (title + 8 <= wide)
-		(void)kl_text_draw(style->text, style->canvas, x, area->y + 36, "New Message", strlen("New Message"), ML_VIEW_TEXT_TITLE, 1, style->theme->text);
+		(void)kl_text_draw(style->text, style->canvas, x, area->y + 36, words, strlen(words), ML_VIEW_TEXT_TITLE, 1, style->theme->text);
 	else
 		title = -16;
 	if (remove) {
-		button.width = kl_button_width(style, "Delete Draft");
+		button.width = kl_button_width(style, kl_tr("Delete Draft"));
 		button.x = x + title + 16;
-		clicked = kl_button(ui, style, ML_ID_DELETE_DRAFT, &button, "Delete Draft", 0U);
+		clicked = kl_button(ui, style, ML_ID_DELETE_DRAFT, &button, kl_tr("Delete Draft"), 0U);
 		if (clicked)
 			ml_view_action(view, ML_ACTION_ASK_DELETE_DRAFT, now_us);
 	}
@@ -1669,17 +1791,27 @@ view_compose(
 	/* The warning of a draft that may have been sent. */
 	y = area->y + ML_VIEW_BAR + 10;
 	if (view->writing.id[0] != '\0' && view->writing.draft.unsure)
-		y += view_words(style, ML_UNSURE_TEXT, x, y, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_SMALL, style->theme->text_secondary, 1) + 4;
+		y += view_words(style, kl_tr(ML_UNSURE_TEXT), x, y, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_SMALL, style->theme->text_secondary, 1) + 4;
 
 	/* The fields, a label each. */
 	fields[0] = &view->to;
 	fields[1] = &view->cc;
 	fields[2] = &view->subject;
+
+	/* The labels' column is as wide as the longest label. */
+	column = 70;
 	for (i = 0; i < 3; i++) {
-		(void)kl_text_draw(style->text, style->canvas, x, y + 21, labels[i], strlen(labels[i]), ML_VIEW_TEXT_BODY - 1U, 0, style->theme->text_secondary);
-		field.x = x + 70;
+		words = kl_tr(labels[i]);
+		measured = kl_text_width(style->text, words, strlen(words), ML_VIEW_TEXT_BODY - 1U, 0) + 14;
+		if (measured > column)
+			column = measured;
+	}
+	for (i = 0; i < 3; i++) {
+		words = kl_tr(labels[i]);
+		(void)kl_text_draw(style->text, style->canvas, x, y + 21, words, strlen(words), ML_VIEW_TEXT_BODY - 1U, 0, style->theme->text_secondary);
+		field.x = x + column;
 		field.y = y;
-		field.width = area->width - 2 * ML_VIEW_PAD - 70;
+		field.width = area->width - 2 * ML_VIEW_PAD - column;
 		field.height = 32;
 		(void)kl_field(ui, style, ML_ID_TO + (uint32_t)i, &field, fields[i], NULL);
 		y += 40;
@@ -1691,7 +1823,7 @@ view_compose(
 	body.y = y + 12;
 	body.width = area->width - 16;
 	body.height = area->y + area->height - body.y - 36;
-	(void)kl_text_area(ui, style, ML_ID_BODY, &body, &view->body, "Write your message here.");
+	(void)kl_text_area(ui, style, ML_ID_BODY, &body, &view->body, kl_tr("Write your message here."));
 
 	/* The files attached, under the words (ws189-p004). */
 	row.x = area->x + 8;
@@ -1733,8 +1865,8 @@ view_attachments(
 	button.x = row->x + 4;
 	button.y = row->y + 2;
 	button.height = row->height - 4;
-	button.width = kl_button_width(style, "Attach...");
-	clicked = kl_button(ui, style, ML_ID_ATTACH, &button, "Attach...", 0U);
+	button.width = kl_button_width(style, kl_tr("Attach..."));
+	clicked = kl_button(ui, style, ML_ID_ATTACH, &button, kl_tr("Attach..."), 0U);
 	if (clicked) {
 		view->attach_asked = 1;
 		ml_log("ATTACH asked");
@@ -2128,6 +2260,7 @@ view_reply(
 	const struct ml_message *messages;
 	const struct ml_message *message;
 	char text[ML_BODY_MAX];
+	char wrote[512];
 	size_t count;
 	const char *kind;
 	const char *prefix;
@@ -2177,7 +2310,8 @@ view_reply(
 	kl_field_set(&view->subject, text);
 
 	/* The words: an empty line, then the message quoted under who wrote it when. */
-	(void)snprintf(text, sizeof(text), "\n\nOn %s, %s wrote:\n\n%s", message->date_long, message->from_name, message->body);
+	(void)kl_tr_format(wrote, sizeof(wrote), kl_tr("On {1}, {2} wrote:"), message->date_long, message->from_name, (const char *)NULL);
+	(void)snprintf(text, sizeof(text), "\n\n%s\n\n%s", wrote, message->body);
 	kl_text_area_set(&view->body, text);
 
 	/* The caret on the empty line at the top, where the reply is written. */
@@ -2449,6 +2583,10 @@ view_setup(
 	const char *title;
 	const char *done;
 	const char *line;
+	const char *words;
+	int column;
+	int measured;
+	int done_left;
 	int clicked;
 	int width;
 	int on;
@@ -2463,6 +2601,7 @@ view_setup(
 		title = "Edit Account";
 		done = "Save";
 	}
+	words = kl_tr(title);
 
 	/* The title and what the form is for. */
 	width = area->width - 2 * ML_VIEW_PAD;
@@ -2470,8 +2609,8 @@ view_setup(
 		width = 560;
 	x = area->x + (area->width - width) / 2;
 	y = area->y + 60;
-	(void)kl_text_draw(style->text, style->canvas, x, y, title, strlen(title), 22U, 1, style->theme->text);
-	line = view_setup_hint(view);
+	(void)kl_text_draw(style->text, style->canvas, x, y, words, strlen(words), 22U, 1, style->theme->text);
+	line = kl_tr(view_setup_hint(view));
 	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 26, line, ML_VIEW_TEXT_SMALL, 0, width, style->theme->text_secondary);
 	y += 52;
 
@@ -2481,11 +2620,23 @@ view_setup(
 	fields[2] = &view->setup_password;
 	fields[3] = &view->setup_imap;
 	fields[4] = &view->setup_smtp;
+
+	/* The labels' column is as wide as the longest label, within half the form. */
+	column = 120;
 	for (i = 0; i < 5; i++) {
-		(void)kl_text_draw(style->text, style->canvas, x, y + 21, labels[i], strlen(labels[i]), ML_VIEW_TEXT_BODY - 1U, 0, style->theme->text_secondary);
-		field.x = x + 120;
+		words = kl_tr(labels[i]);
+		measured = kl_text_width(style->text, words, strlen(words), ML_VIEW_TEXT_BODY - 1U, 0) + 14;
+		if (measured > column)
+			column = measured;
+	}
+	if (column > width / 2)
+		column = width / 2;
+	for (i = 0; i < 5; i++) {
+		words = kl_tr(labels[i]);
+		(void)kl_text_draw(style->text, style->canvas, x, y + 21, words, strlen(words), ML_VIEW_TEXT_BODY - 1U, 0, style->theme->text_secondary);
+		field.x = x + column;
 		field.y = y;
-		field.width = width - 120;
+		field.width = width - column;
 		field.height = 32;
 		(void)kl_field(ui, style, ML_ID_SETUP + (uint32_t)i, &field, fields[i], hints[i]);
 		y += 42;
@@ -2493,17 +2644,19 @@ view_setup(
 
 	/* Sign In, with Cancel for an account edited, or Back to the services for a new one. */
 	y += 8;
-	button.width = 110;
+	button.width = view_button_width(style, done, 110);
 	button.height = 34;
 	button.x = x + width - button.width;
 	button.y = y;
-	clicked = kl_button(ui, style, ML_ID_SIGN_IN, &button, done, KL_BUTTON_PRIMARY);
+	done_left = button.x;
+	clicked = kl_button(ui, style, ML_ID_SIGN_IN, &button, kl_tr(done), KL_BUTTON_PRIMARY);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_SIGN_IN, now_us);
 	no_account = view_no_account(view);
 	if (view->editing >= 0 && !no_account) {
-		button.x -= button.width + 8;
-		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, "Cancel", 0U);
+		button.width = view_button_width(style, "Cancel", 110);
+		button.x = done_left - button.width - 8;
+		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, kl_tr("Cancel"), 0U);
 		if (clicked)
 			ml_view_action(view, ML_ACTION_CANCEL, now_us);
 	}
@@ -2511,7 +2664,8 @@ view_setup(
 	/* A new account's form goes back to the services, keeping what was written. */
 	if (view->editing < 0) {
 		button.x = x;
-		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, "Back", 0U);
+		button.width = view_button_width(style, "Back", 110);
+		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, kl_tr("Back"), 0U);
 		if (clicked) {
 			view->choosing = 1;
 			view->choice = -1;
@@ -2521,20 +2675,21 @@ view_setup(
 	/* An account edited can be removed, at the left (asked first). */
 	if (view->editing >= 0) {
 		button.x = x;
-		button.width = 150;
-		clicked = kl_button(ui, style, ML_ID_REMOVE, &button, "Remove Account", KL_BUTTON_DANGER);
+		button.width = view_button_width(style, "Remove Account", 150);
+		clicked = kl_button(ui, style, ML_ID_REMOVE, &button, kl_tr("Remove Account"), KL_BUTTON_DANGER);
 		if (clicked)
 			ml_view_action(view, ML_ACTION_ASK_REMOVE, now_us);
 		y += 44;
 	}
 
 	/* What the last try said. */
-	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 22, view->status, ML_VIEW_TEXT_SMALL, 0, width - 240, style->theme->text_secondary);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 22, kl_tr(view->status), ML_VIEW_TEXT_SMALL, 0, width - 240, style->theme->text_secondary);
 	y += 70;
 
 	/* The browser and the sign-in codes (the desktop's setting). */
-	(void)kl_text_draw(style->text, style->canvas, x, y + 4, "Sign-in codes", strlen("Sign-in codes"), ML_VIEW_TEXT_NAME, 1, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 24, "Let Browser fill in sign-in codes from the mail that comes in.", ML_VIEW_TEXT_SMALL, 0, width - 70, style->theme->text_secondary);
+	words = kl_tr("Sign-in codes");
+	(void)kl_text_draw(style->text, style->canvas, x, y + 4, words, strlen(words), ML_VIEW_TEXT_NAME, 1, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 24, kl_tr("Let Browser fill in sign-in codes from the mail that comes in."), ML_VIEW_TEXT_SMALL, 0, width - 70, style->theme->text_secondary);
 	on = view->codes_allowed;
 	clicked = kl_switch(ui, style, ML_ID_CODES, x + width - 52, y - 4, &on, 0U);
 	if (clicked) {
@@ -2594,8 +2749,8 @@ ml_view_ask(
 	/* The question and its words. */
 	view->question = question;
 	view->question_deliberate = 0;
-	(void)snprintf(view->question_title, sizeof(view->question_title), "%s", title);
-	(void)snprintf(view->question_body, sizeof(view->question_body), "%s", body);
+	(void)snprintf(view->question_title, sizeof(view->question_title), "%s", kl_tr(title));
+	(void)snprintf(view->question_body, sizeof(view->question_body), "%s", kl_tr(body));
 
 	/* And the side it was asked on; a message's key is the caller's. */
 	(void)snprintf(view->question_online, sizeof(view->question_online), "%s", view->online);
@@ -2628,9 +2783,11 @@ ml_view_question(
 	static const char *const discard_labels[] = { "Discard", "Cancel" };
 	const struct mr_send *send;
 	const char *const *labels;
+	const char *words[2];
 	const struct ml_message *messages;
 	size_t count;
 	int label_count;
+	int i;
 	int differs;
 	struct kl_rect area;
 	unsigned question;
@@ -2668,7 +2825,9 @@ ml_view_question(
 	area.y = 0;
 	area.width = width;
 	area.height = height;
-	answer = kl_dialog(ui, style, ML_ID_DIALOG, &area, view->question_title, view->question_body, labels, label_count);
+	for (i = 0; i < label_count; i++)
+		words[i] = kl_tr(labels[i]);
+	answer = kl_dialog(ui, style, ML_ID_DIALOG, &area, view->question_title, view->question_body, words, label_count);
 	if (answer < 0)
 		return;
 
@@ -2738,8 +2897,8 @@ ml_view_notice(
 	const char *message,
 	uint64_t now_us)
 {
-	/* The words and until when. */
-	(void)snprintf(view->notice, sizeof(view->notice), "%s", message);
+	/* The words, in the window's language, and until when. */
+	(void)snprintf(view->notice, sizeof(view->notice), "%s", kl_tr(message));
 	view->notice_until = now_us + ML_VIEW_NOTICE_US;
 }
 
@@ -3301,6 +3460,7 @@ view_online_places(
 {
 	const struct ml_shown *account;
 	const struct ml_place *place;
+	const char *words;
 	enum kl_icon icon;
 	uint64_t fold;
 	long unread;
@@ -3336,7 +3496,7 @@ view_online_places(
 	/* Each folder, the fold's row standing before those of no part. */
 	for (at = 0; at < account->place_count; at++) {
 		if (at == others) {
-			clicked = view_place_row(ui, style, area, viewport, (uint32_t)(index * ML_VIEW_PLACE_ROWS + account->place_count), y, 0U, KL_ICON_DISCLOSURE, "Other Folders", unread, 0);
+			clicked = view_place_row(ui, style, area, viewport, (uint32_t)(index * ML_VIEW_PLACE_ROWS + account->place_count), y, 0U, KL_ICON_DISCLOSURE, kl_tr("Other Folders"), unread, 0);
 			y += 32;
 			if (clicked) {
 				view->unfolded ^= fold;
@@ -3363,7 +3523,8 @@ view_online_places(
 			differs = strcmp(view->stream, place->stream);
 		if (differs == 0)
 			current = 1;
-		clicked = view_place_row(ui, style, area, viewport, (uint32_t)(index * ML_VIEW_PLACE_ROWS + at), y, place->depth, icon, place->name, place->unread, current);
+		words = view_folder_words(place->role, place->name);
+		clicked = view_place_row(ui, style, area, viewport, (uint32_t)(index * ML_VIEW_PLACE_ROWS + at), y, place->depth, icon, words, place->unread, current);
 		y += 32;
 
 		/* Clicked: the folder shown. */
@@ -3455,7 +3616,7 @@ view_pending_body(
 	/* A line under the preview. */
 	y += 24;
 	if (message->body_state != MB_BODY_FAILED) {
-		(void)kl_text_draw_fit(style->text, style->canvas, x, y, "Getting the message...", ML_VIEW_TEXT_BODY, 0, width, style->theme->text_secondary);
+		(void)kl_text_draw_fit(style->text, style->canvas, x, y, kl_tr("Getting the message..."), ML_VIEW_TEXT_BODY, 0, width, style->theme->text_secondary);
 		return;
 	}
 
@@ -3464,17 +3625,17 @@ view_pending_body(
 	if (message->body_reason != NULL)
 		reason = message->body_reason;
 	word = ol_word_find(reason);
-	(void)kl_text_draw_fit(style->text, style->canvas, x, y, word->reason, ML_VIEW_TEXT_BODY, 0, width, style->theme->text_secondary);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, kl_tr(word->reason), ML_VIEW_TEXT_BODY, 0, width, style->theme->text_secondary);
 
 	/* Try Again, pressed only while it is wholly in view. */
 	button.x = x;
 	button.y = y + 14;
-	button.width = kl_button_width(style, "Try Again");
+	button.width = kl_button_width(style, kl_tr("Try Again"));
 	button.height = 32;
 	input = ui;
 	if (button.y < body->y || button.y + button.height > body->y + body->height)
 		input = NULL;
-	clicked = kl_button(input, style, ML_ID_RETRY, &button, "Try Again", 0U);
+	clicked = kl_button(input, style, ML_ID_RETRY, &button, kl_tr("Try Again"), 0U);
 	if (clicked)
 		view_request(view, ML_ACTION_BODY, view->selected);
 }
@@ -3569,6 +3730,7 @@ view_send_top(
 	struct view_send_button buttons[VIEW_SEND_BUTTONS];
 	const char *reason;
 	const char *next;
+	const char *label;
 	struct kl_ui *input;
 	struct kl_rect button;
 	size_t count;
@@ -3581,15 +3743,17 @@ view_send_top(
 	/* That nothing is being done now. */
 	height = 0;
 	if (view->resident_away)
-		height += view_words(style, "Mail is not being updated right now.", x, y, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw) + 4;
+		height += view_words(style, kl_tr("Mail is not being updated right now."), x, y, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw) + 4;
 
 	/* Why it waits for the user, or where it is. */
 	ml_send_reason(send, &reason, &next);
+	reason = kl_tr(reason);
+	next = kl_tr(next);
 	if (send->state == MR_SEND_BLOCKED) {
 		height += view_words(style, reason, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->danger, draw);
 		height += view_words(style, next, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw);
 	} else {
-		height += view_words(style, message->preview, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text, draw);
+		height += view_words(style, kl_tr(message->preview), x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text, draw);
 		if (send->state == MR_SEND_WAITS && send->word[0] != '\0')
 			height += view_words(style, next, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw);
 	}
@@ -3597,14 +3761,15 @@ view_send_top(
 	/* What Check Sent Mail found of it. */
 	differs = strcmp(view->checked_uuid, send->uuid);
 	if (differs == 0 && view->checked[0] != '\0')
-		height += view_words(style, view->checked, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw);
+		height += view_words(style, kl_tr(view->checked), x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw);
 	height += 10;
 
 	/* The buttons, left to right, a new row when one does not fit. */
 	count = view_send_buttons(view, send, buttons);
 	left = x;
 	for (at = 0U; at < count; at++) {
-		button.width = kl_button_width(style, buttons[at].label);
+		label = kl_tr(buttons[at].label);
+		button.width = kl_button_width(style, label);
 		if (button.width > width)
 			button.width = width;
 		button.height = 32;
@@ -3620,7 +3785,7 @@ view_send_top(
 
 		/* Words where a button was. */
 		if (buttons[at].action == 0U) {
-			(void)kl_text_draw_fit(style->text, style->canvas, button.x, button.y + 21, buttons[at].label, ML_VIEW_TEXT_BODY, 0, button.width, style->theme->text_secondary);
+			(void)kl_text_draw_fit(style->text, style->canvas, button.x, button.y + 21, label, ML_VIEW_TEXT_BODY, 0, button.width, style->theme->text_secondary);
 			continue;
 		}
 
@@ -3628,7 +3793,7 @@ view_send_top(
 		input = ui;
 		if (button.y < body->y || button.y + button.height > body->y + body->height)
 			input = NULL;
-		clicked = kl_button(input, style, buttons[at].id, &button, buttons[at].label, buttons[at].flags);
+		clicked = kl_button(input, style, buttons[at].id, &button, label, buttons[at].flags);
 		if (clicked)
 			view_send_press(view, send, buttons[at].action);
 	}
@@ -3802,6 +3967,7 @@ view_details(
 	struct kl_rect card;
 	struct kl_rect button;
 	struct kl_rect words;
+	const char *words_title;
 	int text_width;
 	int text_height;
 	int clicked;
@@ -3822,7 +3988,8 @@ view_details(
 	card.y = (height - card.height) / 2;
 	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, style->theme->panel);
 	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 1.0f, style->theme->panel_edge);
-	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, "Details", strlen("Details"), 16U, 1, style->theme->text);
+	words_title = kl_tr("Details");
+	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, words_title, strlen(words_title), 16U, 1, style->theme->text);
 
 	/* The words, cut to the card. */
 	words.x = card.x + 20;
@@ -3834,16 +4001,16 @@ view_details(
 	kl_canvas_clip_pop(style->canvas);
 
 	/* Close at the right, Copy before it. */
-	button.width = kl_button_width(style, "Close");
+	button.width = kl_button_width(style, kl_tr("Close"));
 	button.height = 32;
 	button.x = card.x + card.width - 20 - button.width;
 	button.y = card.y + card.height - 16 - button.height;
-	clicked = kl_button(ui, style, ML_ID_DETAILS_CLOSE, &button, "Close", KL_BUTTON_PRIMARY);
+	clicked = kl_button(ui, style, ML_ID_DETAILS_CLOSE, &button, kl_tr("Close"), KL_BUTTON_PRIMARY);
 	if (clicked)
 		view->question = ML_QUESTION_NONE;
-	button.x -= kl_button_width(style, "Copy") + 8;
-	button.width = kl_button_width(style, "Copy");
-	clicked = kl_button(ui, style, ML_ID_DETAILS_COPY, &button, "Copy", 0U);
+	button.x -= kl_button_width(style, kl_tr("Copy")) + 8;
+	button.width = kl_button_width(style, kl_tr("Copy"));
+	clicked = kl_button(ui, style, ML_ID_DETAILS_COPY, &button, kl_tr("Copy"), 0U);
 	if (clicked)
 		view_send_request(view, ML_ACTION_SEND_COPY, view->question_key);
 }

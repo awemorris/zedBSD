@@ -146,6 +146,13 @@ static struct terminal_display *run_display;
  */
 static struct terminal_touch run_touch;
 
+/* A long press's finger is still where it held, and the place and cell it held. */
+static int run_hold_still;
+static int32_t run_hold_x;
+static int32_t run_hold_y;
+static unsigned run_hold_column;
+static unsigned long run_hold_line;
+
 /* In how many milliseconds the fingers want the next round (-1: none). */
 static int run_touch_due = -1;
 
@@ -446,6 +453,7 @@ static void run_pointer_press(const struct terminal_pointer_event *event);
 static void run_primary_paste(void);
 static void run_pointer_motion(const struct terminal_pointer_event *event);
 static void run_pointer_release(const struct terminal_pointer_event *event);
+static void run_pointer_let_go(const struct terminal_pointer_event *event);
 static void run_tap_expire(uint64_t now);
 static void run_range_clear(void);
 static void run_select_word(unsigned column, unsigned long line);
@@ -2840,6 +2848,8 @@ run_pointer(void)
 			run_pointer_press(event);
 		else if (event->kind == TERMINAL_POINTER_MOTION)
 			run_pointer_motion(event);
+		else if (event->kind == TERMINAL_POINTER_LET_GO)
+			run_pointer_let_go(event);
 		else
 			run_pointer_release(event);
 	}
@@ -3299,6 +3309,27 @@ run_pointer_release(
 		run_selected_log("drag");
 }
 
+/*
+ * The held button is given up without its release's click: a selection
+ * being made ends where it is, and a press waiting to drag the range leaves
+ * the range as it is.
+ */
+static void
+run_pointer_let_go(
+	const struct terminal_pointer_event *event)
+{
+	/* A press waiting on the range: nothing is dragged and nothing cleared. */
+	if (run_drag_armed) {
+		run_drag_armed = 0;
+		run_tap_second = 0;
+		return;
+	}
+
+	/* A selection being made ends as its release ends it. */
+	if (run_selecting)
+		run_pointer_release(event);
+}
+
 /* Clears the range a tap on it left waiting, once no tap-and-drag came in time. */
 static void
 run_tap_expire(
@@ -3516,7 +3547,8 @@ run_view_log(
  * pointer's presses, releases and motions they made for run_pointer.  A
  * long press's hold is a press held on the selection (which a
  * drag then takes out), elsewhere a double click held (the word under the
- * finger, grown by words).
+ * finger, grown by words); a finger lifted from a hold without having moved
+ * opens the context menu.
  */
 static void
 run_touch_round(void)
@@ -3533,12 +3565,17 @@ run_touch_round(void)
 	int moved;
 	int taken;
 	int inside;
+	int cancelled;
 
-	/* The screen's view, and the fingers' events. */
+	/* The screen's view, and the fingers' events (whether one is a cancel: what it ends opens no menu). */
 	terminal_touch_layout(&run_touch, run_screen, run_font.cell_height, run_screen->history_count,
 			      run_screen->rows * run_font.cell_height, run_screen->view, run_screen->view_offset);
-	for (index = 0U; index < run_window.touch_count; index++)
+	cancelled = 0;
+	for (index = 0U; index < run_window.touch_count; index++) {
+		if (run_window.touches[index].type == TERMINAL_TOUCH_CANCEL)
+			cancelled = 1;
 		terminal_touch_event(&run_touch, &run_window.touches[index]);
+	}
 	run_window.touch_count = 0U;
 
 	/* Time moves on for them; a new view is shown. */
@@ -3569,9 +3606,41 @@ run_touch_round(void)
 				kind_count = 3U;
 			}
 
+			/* A lift that has not moved from here opens the context menu. */
+			run_hold_still = 1;
+			run_hold_x = made.x;
+			run_hold_y = made.y;
+			run_hold_column = column;
+			run_hold_line = line;
+
 			/* Records which held selection supplied the pointer press. */
 			printf("ZTERM TOUCH hold on-selection=%d\n", inside);
 			fflush(stdout);
+		}
+
+		/* A tap's press is no hold: its release is its own. */
+		if (made.kind == TERMINAL_TOUCH_PRESS)
+			run_hold_still = 0;
+
+		/* A finger that left the held cell, or went far enough to drag, is not still. */
+		run_cell(made.x, made.y, &column, &line);
+		if (column != run_hold_column ||
+		    line != run_hold_line ||
+		    made.x - run_hold_x >= RUN_DRAG_DISTANCE ||
+		    run_hold_x - made.x >= RUN_DRAG_DISTANCE ||
+		    made.y - run_hold_y >= RUN_DRAG_DISTANCE ||
+		    run_hold_y - made.y >= RUN_DRAG_DISTANCE)
+			run_hold_still = 0;
+
+		/*
+		 * The still finger's lift opens the context menu, and what is
+		 * selected stays (a cancelled finger opens none).
+		 */
+		if (made.kind == TERMINAL_TOUCH_RELEASE && run_hold_still) {
+			run_hold_still = 0;
+			kinds[0] = TERMINAL_POINTER_LET_GO;
+			if (!cancelled)
+				terminal_menu_context(&run_window, made.x, made.y);
 		}
 
 		/* Each, queued (a full queue drops it). */

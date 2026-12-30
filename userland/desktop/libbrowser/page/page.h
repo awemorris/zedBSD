@@ -1785,6 +1785,15 @@ struct page {
 	/* The list box whose scroll bar's thumb the main button holds (a root of the heap; NULL: none), and where on the thumb it was taken. */
 	struct dom_element *bar_pressed;
 	layout_unit bar_offset;
+	/*
+	 * The element whose resize grip the main button holds (a root of the heap; NULL: none), where the button went down
+	 * (in the document), and the element's width and height then, as its style gives them, in CSS pixels.
+	 */
+	struct dom_element *grip_pressed;
+	int grip_x;
+	int grip_y;
+	double grip_width;
+	double grip_height;
 	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list, or of a date input (page/picker.c). */
@@ -2656,6 +2665,13 @@ int page_list_box_scroll(struct page *page);
 void page_list_bar_press(struct page *page, const struct page_pointer *pointer);
 void page_list_bar_drag(struct page *page, const struct page_pointer *pointer);
 void page_list_bar_release(struct page *page);
+/*
+ * The resize grip of an element (grip.c): the main button's press on it (taken: the press is the grip's), the drag that
+ * resizes the element, and the release.
+ */
+int page_grip_press(struct page *page, const struct page_pointer *pointer, int *taken);
+int page_grip_drag(struct page *page, const struct page_pointer *pointer, int *taken);
+void page_grip_release(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
@@ -3173,6 +3189,7 @@ void page_scroll_motion_to(struct page *page, struct dom_node *node, double x, d
 int page_scroll_motion_document(void *context, double x, double y);
 void page_scroll_bound(struct page *page, double *x, double *y);
 void page_scroll_motion_place(struct page *page, double x, double y, int last);
+double page_scroll_goal_y(struct page *page);	/* where the page's own scroll goes (device pixels): its place, or the end of the scroll under way */
 struct page_scroll_motion *page_scroll_motion_find(struct page *page, const struct dom_node *node);
 void page_scroll_motion_velocity(struct page *page, const struct dom_element *element, double vx, double vy);
 int page_scroll_motion_script(void *context, struct dom_element *scroller, double x, double y, int smooth);

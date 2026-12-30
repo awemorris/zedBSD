@@ -2307,6 +2307,9 @@ int layout_clips(const struct layout_box *box);
 #define LAYOUT_CLIP_X	0x1U
 #define LAYOUT_CLIP_Y	0x2U
 unsigned layout_clip_axes(const struct layout_box *box);
+/* The sides a box's resize grip changes (layout_grip). */
+#define LAYOUT_GRIP_WIDTH	0x1
+#define LAYOUT_GRIP_HEIGHT	0x2
 /* What a box that clips its overflow leaves of its content: a rectangle (with round corners when rounded), on the axes it clips. */
 struct layout_clip_area {
 	layout_unit x;
@@ -2629,6 +2632,8 @@ int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit 
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);
 int layout_inline_split(const struct layout_box *box);
+int layout_cell_blank(const struct layout_box *box);
+int layout_grip(const struct layout_box *box, layout_unit *x, layout_unit *y, layout_unit *size);
 size_t layout_inline_line_rects(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, size_t *line, size_t *item, struct layout_rect *rects, size_t max);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);

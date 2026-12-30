@@ -8295,6 +8295,28 @@ box_stacking_key(
 }
 
 /*
+ * Tells whether a table cell holds nothing: no box and no text but white
+ * space that collapses (what empty-cells: hide leaves unpainted).
+ */
+int
+layout_cell_blank(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	int whitespace;
+
+	/* Any box, or any character that is kept, is something in the cell. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		whitespace = box_is_whitespace(child);
+		if (!whitespace)
+			return 0;
+	}
+
+	/* The cell is empty. */
+	return 1;
+}
+
+/*
  * Gives a box the values of what is painted of it that a style of its
  * element has (box_patch_colors), and the style's transform when it is a new
  * one (layout_box_paint_patchable said the box can take it): the box and
@@ -9776,6 +9798,8 @@ box_anonymous_style(
 	style->white_space = parent->white_space;
 	style->text_wrap_style = parent->text_wrap_style;
 	style->text_spacing_trim = parent->text_spacing_trim;
+	memcpy(&style->hints[CSS_HINT_TEXT_RENDERING], &parent->hints[CSS_HINT_TEXT_RENDERING], CSS_HINT_COUNT - CSS_HINT_TEXT_RENDERING);
+	style->text_size_adjust = parent->text_size_adjust;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->line_break = parent->line_break;

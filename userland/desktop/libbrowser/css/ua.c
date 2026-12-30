@@ -177,7 +177,7 @@ const char css_user_agent_sheet[] =
 	"option { font-weight: normal; display: block; padding-inline: 2px; padding-block: 0 1px; white-space: nowrap;"
 	" min-block-size: 1.2em; }\n"
 	"textarea { font-family: monospace; padding: 2px; border: 1px solid light-dark(#767676, #858585); background-color: Field;"
-	" white-space: pre-wrap; overflow-wrap: break-word; overflow: auto; cursor: text; }\n"
+	" white-space: pre-wrap; overflow-wrap: break-word; overflow: auto; cursor: text; resize: auto; }\n"
 	"input:disabled, textarea:disabled { cursor: default; color: light-dark(rgb(84, 84, 84), rgb(170, 170, 170));"
 	" background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3)); border-color: rgba(118, 118, 118, 0.3); }\n"
 	"input[type=checkbox]:disabled, input[type=radio]:disabled, input[type=range]:disabled, input[type=file]:disabled,"

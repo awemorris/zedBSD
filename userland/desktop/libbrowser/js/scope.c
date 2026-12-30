@@ -47,6 +47,10 @@
 /* The slots a set of names starts with (a power of two). */
 #define SCOPE_NAMES_MIN		16U
 
+/* The marks of a binding in a direct eval's record: a with statement's object (or an eval's vars), a late parameter. */
+#define SCOPE_RECORD_WITH	0x1U
+#define SCOPE_RECORD_LATE	0x2U
+
 /* The name arguments, as the tree's texts are written (a constant for the life of the program). */
 static const uint16_t scope_arguments_name[SCOPE_ARGUMENTS_LENGTH] = {
 	'a', 'r', 'g', 'u', 'm', 'e', 'n', 't', 's'
@@ -91,6 +95,7 @@ static int scope_reference(struct js_compiler *compiler, struct js_scope *scope,
 static int scope_has_own_arguments(const struct js_function_info *info);
 static void scope_arrow_this(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_arrow_home(struct js_compiler *compiler, struct js_scope *scope);
+static void scope_arrow_super(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_meta_property(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static void scope_visit_class(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
@@ -107,6 +112,7 @@ static void scope_visit_for(struct js_compiler *compiler, struct js_scope *scope
 static void scope_visit_switch(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static int scope_is_lexical(const struct js_node *node);
 static void scope_visit_parameters(struct js_compiler *compiler, struct js_function_info *info);
+static void scope_mark_late(struct js_function_info *info);
 static void scope_redeclared(struct js_compiler *compiler, const struct js_node *target);
 static void scope_check_vars(struct js_compiler *compiler, const struct js_scope *block, struct js_node *list);
 static void scope_check_var_target(struct js_compiler *compiler, const struct js_scope *block, struct js_node *target);
@@ -126,6 +132,18 @@ static uint32_t scope_record_units(const struct js_function_compiler *fc, const 
  */
 const uint16_t js_this_name[JS_THIS_NAME_LENGTH] = {
 	'#', 't', 'h', 'i', 's', '.', 'v', 'a', 'l', 'u', 'e'
+};
+
+/*
+ * The hidden bindings of a derived class's constructor that the super(...)
+ * calls of its arrow functions read: "#super.callee" and "#super.fields".
+ * Constants for the life of the program.
+ */
+const uint16_t js_super_callee_name[JS_SUPER_CALLEE_NAME_LENGTH] = {
+	'#', 's', 'u', 'p', 'e', 'r', '.', 'c', 'a', 'l', 'l', 'e', 'e'
+};
+const uint16_t js_super_fields_name[JS_SUPER_FIELDS_NAME_LENGTH] = {
+	'#', 's', 'u', 'p', 'e', 'r', '.', 'f', 'i', 'e', 'l', 'd', 's'
 };
 
 /*
@@ -294,6 +312,33 @@ js_scope_parameter_pending(
 }
 
 /*
+ * Tells whether a name's binding is a late parameter of a function around
+ * the running one, kept in an environment: code here may read it before the
+ * parameter has its value, which the running function's own code cannot.
+ */
+int
+js_scope_binding_late(
+	const struct js_function_compiler *fc,
+	const struct js_binding *binding,
+	const uint16_t *name,
+	size_t length)
+{
+	struct js_binding *own;
+
+	/* Only a late parameter in an environment has no value for a while. */
+	if (!binding->late || !binding->in_env)
+		return 0;
+
+	/* The running function's own code reads its parameters while they are bound, or after. */
+	own = scope_find(fc->info->scope, name, length);
+	if (own == binding)
+		return 0;
+
+	/* Succeeded: another function's late parameter. */
+	return 1;
+}
+
+/*
  * Resolves a name like js_scope_resolve, except that the block, catch and
  * other scopes of the running function that have an environment are not
  * looked in (their hops still count): it finds the var a block's function
@@ -441,6 +486,7 @@ scope_function(
 		js_compile_out_of_memory(compiler);
 	info->node = node;
 	info->program = program;
+	compiler->functions_seen++;
 	if (parent != NULL)
 		info->parent = parent->function;
 	if ((node->flags & JS_FLAG_STRICT) != 0U)
@@ -1263,6 +1309,10 @@ scope_visit(
 		/* A direct eval sees every name around it; then the callee and arguments as any call's. */
 		if (js_is_direct_eval(node))
 			scope_direct_eval(compiler, scope, node);
+
+		/* An arrow function's super(...) needs what the constructor around it keeps. */
+		if (node->first != NULL && node->first->kind == JS_NODE_SUPER)
+			scope_arrow_super(compiler, scope);
 		break;
 	case JS_NODE_BINARY:
 	case JS_NODE_LOGICAL:
@@ -1807,15 +1857,48 @@ scope_visit_parameters(
 	struct js_function_info *info)
 {
 	struct js_node *parameter;
+	uint32_t functions;
+	uint32_t evals;
 
 	/* A list of plain names. */
 	if (info->simple_parameters)
 		return;
 
 	/* Each parameter that is not a plain name. */
+	functions = compiler->functions_seen;
+	evals = compiler->evals_seen;
 	for (parameter = info->node->first; parameter != NULL; parameter = parameter->next) {
 		if (parameter->kind != JS_NODE_IDENTIFIER)
 			scope_visit(compiler, info->scope, parameter);
+	}
+
+	/* A function or a direct eval in them may read a parameter before it has its value. */
+	if (compiler->functions_seen != functions || compiler->evals_seen != evals)
+		scope_mark_late(info);
+}
+
+/* Marks the bindings of a function's parameters' names late. */
+static void
+scope_mark_late(
+	struct js_function_info *info)
+{
+	const struct js_node *parameter;
+	const struct js_node *target;
+	struct js_binding *binding;
+	int found;
+
+	/* Each binding of the function's scope that one of the parameters names (a rest's names are its target's). */
+	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
+		for (parameter = info->node->first; parameter != NULL; parameter = parameter->next) {
+			target = parameter;
+			if (parameter->kind == JS_NODE_REST)
+				target = parameter->first;
+			found = scope_target_has_name(target, binding->name, binding->length);
+			if (found) {
+				binding->late = 1;
+				break;
+			}
+		}
 	}
 }
 
@@ -2391,6 +2474,39 @@ scope_arrow_home(
 }
 
 /*
+ * Gives an arrow function what super(...) needs of the constructor around it:
+ * that constructor keeps its function, its instance fields' function, its
+ * new.target and its this in hidden bindings, which the arrow's call
+ * captures.
+ */
+static void
+scope_arrow_super(
+	struct js_compiler *compiler,
+	struct js_scope *scope)
+{
+	struct js_function_info *owner;
+
+	/* A constructor's own super(...) needs nothing. */
+	owner = scope->function;
+	if (owner->program || (owner->node->flags & JS_FLAG_ARROW) == 0U)
+		return;
+
+	/* The constructor: the nearest function around it that is not an arrow function. */
+	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
+		owner = owner->parent;
+
+	/* Its hidden bindings, which the arrow's call captures. */
+	scope_declare(compiler, owner->scope, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH, JS_BINDING_SUPER_CALLEE);
+	scope_reference(compiler, scope, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH);
+	scope_declare(compiler, owner->scope, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH, JS_BINDING_SUPER_FIELDS);
+	scope_reference(compiler, scope, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH);
+	scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
+	scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
+	scope_declare(compiler, owner->scope, js_this_name, JS_THIS_NAME_LENGTH, JS_BINDING_THIS);
+	scope_reference(compiler, scope, js_this_name, JS_THIS_NAME_LENGTH);
+}
+
+/*
  * Gives an arrow function the this of the function around it: that
  * function keeps its this in a hidden binding, which the arrow captures
  * (an ordinary function's own this needs nothing).
@@ -2577,6 +2693,7 @@ scope_direct_eval(
 	uint16_t flags;
 
 	/* The function and the functions around it have an eval in them (none of them is compiled later). */
+	compiler->evals_seen++;
 	for (function = scope->function; function != NULL; function = function->parent)
 		function->contains_eval = 1;
 
@@ -2700,8 +2817,8 @@ scope_eval_conflicts(
  * units NULL, only counts its units): the VM_EVAL_RECORD flags, then from
  * the innermost scope out, each function's mark and flags before its
  * scopes, and each scope's mark, kind, environment flag and bindings in
- * environments (kind, whether it is the scope's with or eval var binding,
- * slot in two units, name length and name).
+ * environments (kind, the SCOPE_RECORD_ marks, slot in two units, name
+ * length and name).
  */
 static uint32_t
 scope_record_units(
@@ -2715,6 +2832,7 @@ scope_record_units(
 	uint32_t count;
 	uint32_t at;
 	uint16_t flags;
+	uint16_t marks;
 
 #define SCOPE_RECORD_PUT(unit) do { if (units != NULL) units[at] = (uint16_t)(unit); at++; } while (0)
 
@@ -2774,7 +2892,12 @@ scope_record_units(
 			if (binding->length > 0xffffU)
 				js_compile_fail(fc->compiler, fc->info->node, "Identifier too long for a direct eval");
 			SCOPE_RECORD_PUT(binding->kind);
-			SCOPE_RECORD_PUT(binding == scope->with);
+			marks = 0;
+			if (binding == scope->with)
+				marks |= SCOPE_RECORD_WITH;
+			if (binding->late)
+				marks |= SCOPE_RECORD_LATE;
+			SCOPE_RECORD_PUT(marks);
 			SCOPE_RECORD_PUT(binding->location & 0xffffU);
 			SCOPE_RECORD_PUT(binding->location >> 16);
 			SCOPE_RECORD_PUT(binding->length);
@@ -2847,8 +2970,8 @@ scope_outer(
 	uint32_t unit;
 	uint16_t mark;
 	uint16_t flags;
+	uint16_t marks;
 	int kind;
-	int is_with;
 
 	/* Each mark in turn (the first unit is the call's flags). */
 	innermost = NULL;
@@ -2898,7 +3021,7 @@ scope_outer(
 		count = scope_record_unit(compiler, record, &at);
 		for (index = 0; index < count; index++) {
 			kind = scope_record_unit(compiler, record, &at);
-			is_with = scope_record_unit(compiler, record, &at) != 0U;
+			marks = scope_record_unit(compiler, record, &at);
 			location = scope_record_unit(compiler, record, &at);
 			location |= (uint32_t)scope_record_unit(compiler, record, &at) << 16;
 			length = scope_record_unit(compiler, record, &at);
@@ -2913,7 +3036,8 @@ scope_outer(
 			binding->captured = 1;
 			binding->in_env = 1;
 			binding->location = location;
-			if (is_with) {
+			binding->late = (marks & SCOPE_RECORD_LATE) != 0U;
+			if ((marks & SCOPE_RECORD_WITH) != 0U) {
 				scope->with = binding;
 				compiler->has_with = 1;
 			}
@@ -3045,6 +3169,7 @@ scope_restored_find(
 			binding->name = record->names + entry->name_offset;
 			binding->length = entry->name_length;
 			binding->kind = entry->kind;
+			binding->late = entry->late;
 			binding->captured = 1;
 			binding->in_env = 1;
 			binding->location = entry->location;
@@ -3161,6 +3286,7 @@ scope_record_make(
 		entry->name_length = (uint32_t)binding->length;
 		entry->location = binding->location;
 		entry->kind = (uint16_t)binding->kind;
+		entry->late = (uint16_t)binding->late;
 		if (binding->length != 0U)
 			memcpy(record->names + offset, binding->name, binding->length * sizeof(uint16_t));
 		offset += (uint32_t)binding->length;

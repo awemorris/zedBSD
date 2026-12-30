@@ -161,6 +161,8 @@ struct js_module {
 	int rooted;
 	int evaluated;
 	int eval_status;
+	/* Whether the module's body awaits at its top level: it then runs as an async function, whose promise is its end. */
+	int awaits;
 };
 
 static void module_visit(struct vm_visitor *visitor, void *context);
@@ -171,6 +173,7 @@ static int module_exported_names(const struct js_module *module, struct module_n
 static int module_names_add(struct module_names *names, const uint16_t *name, size_t length);
 static int module_name_compare(const void *left, const void *right);
 static int module_namespace_env(struct js_module *module, struct vm_env **env);
+static int module_run(struct vm_cover cover, struct js_module *module, vm_value *completion);
 static int module_throw_unresolved(struct js_module *module, const struct js_module_import *import, const uint16_t *name, size_t length, int kind);
 static void module_namespace_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int module_namespace_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -223,6 +226,8 @@ static void compile_prepare(struct js_function_compiler *fc);
 static void compile_place_binding(struct js_function_compiler *fc, struct js_scope *scope, struct js_binding *binding, uint32_t *env_count);
 static void compile_prologue(struct js_function_compiler *fc, uint32_t env_count);
 static void compile_import_meta(struct js_function_compiler *fc, struct js_binding *binding);
+static void compile_super_binding(struct js_function_compiler *fc, struct js_binding *binding);
+static void compile_empty_binding(struct js_function_compiler *fc, const struct js_binding *binding);
 static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_compiler *compiler, const struct js_function_info *info);
@@ -1131,6 +1136,10 @@ js_module_create(
 		started = wb_stats_now_us();
 		status = compile_program(realm, &program, &function, created, NULL, error);
 		wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+
+		/* The parser marks a program that awaits at its top level. */
+		if ((program.root->flags & JS_FLAG_ASYNC) != 0U)
+			created->awaits = 1;
 		js_program_release(&program);
 	}
 
@@ -1158,6 +1167,50 @@ js_module_create(
 
 	/* The instance is ready for one evaluation. */
 	*module = created;
+	return 0;
+}
+
+/* Runs a module's body once; *completion, a slot the caller pinned, takes what the call gave (a promise for a module that awaits). */
+static int
+module_run(
+	struct vm_cover cover,
+	struct js_module *module,
+	vm_value *completion)
+{
+	struct vm_heap *heap;
+	vm_value callee;
+	size_t mark;
+	size_t index;
+	int status;
+
+	/* A second call cannot repeat a module's side effects. */
+	if (module->evaluated)
+		return module->eval_status;
+	for (index = 0; index < module->import_count; index++) {
+		if (!module->imports[index].linked)
+			return EAGAIN;
+	}
+
+	/* The declarations of a module linked outside the graph are made now. */
+	status = js_module_instantiate(module);
+	if (status != 0)
+		return status;
+	module->evaluated = 1;
+
+	/* The run of its body. */
+	heap = module->realm->heap;
+	mark = vm_pin_enter(heap);
+	callee = module->function;
+	vm_pin_argument(heap, &callee);
+	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, completion);
+	vm_pin_leave(heap, mark);
+	module->eval_status = status;
+
+	/* Reports how the call ended; an async body ends it well and settles its promise later. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the body ran, or started. */
 	return 0;
 }
 
@@ -1247,44 +1300,68 @@ js_module_evaluate(
 	return status;
 }
 
-/* Evaluates a module as js_module_evaluate does, for C code that has a cover (vm/gc.h). */
+/*
+ * Evaluates a module as js_module_evaluate does, for C code that has a cover
+ * (vm/gc.h).  A module that awaits at its top level only starts here:
+ * js_module_start_covered gives the promise of its end.
+ */
 int
 js_module_evaluate_covered(
 	struct vm_cover cover,
 	struct js_module *module)
 {
 	struct vm_heap *heap;
-	vm_value callee;
 	vm_value completion;
 	size_t mark;
-	size_t index;
 	int status;
-
-	/* A second call cannot repeat a module's side effects. */
-	if (module->evaluated)
-		return module->eval_status;
-	for (index = 0; index < module->import_count; index++) {
-		if (!module->imports[index].linked)
-			return EAGAIN;
-	}
-	status = js_module_instantiate(module);
-	if (status != 0)
-		return status;
-	module->evaluated = 1;
 
 	/* The run of its body, whose completion nobody reads. */
 	heap = module->realm->heap;
 	mark = vm_pin_enter(heap);
-	callee = module->function;
-	vm_pin_argument(heap, &callee);
 	vm_pin_local(heap, &completion);
-	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, &completion);
-	vm_pin_leave(heap, mark);
-	module->eval_status = status;
-	return status;
+	status = module_run(cover, module, &completion);
+	return vm_pin_return(heap, mark, status);
 }
 
-/* Gives the namespace object of an evaluated module, the same object each time, whose properties read its exports live. */
+/* Whether a module's own body awaits at its top level (its body then runs as an async function). */
+int
+js_module_awaits(
+	const struct js_module *module)
+{
+	/* Recorded when the module was parsed. */
+	return module->awaits;
+}
+
+/*
+ * Runs the body of a module that awaits: *promise is the promise of its end,
+ * which the caller has pinned and must add a reaction to.  A throw of the
+ * body settles that promise; only a failure to start it is returned.  The
+ * module must not have run yet.
+ */
+int
+js_module_start_covered(
+	struct vm_cover cover,
+	struct js_module *module,
+	vm_value *promise)
+{
+	int status;
+
+	*promise = VM_VALUE_UNDEFINED;
+
+	/* Only a module whose body awaits, and only once, has a promise to give. */
+	if (!module->awaits || module->evaluated)
+		return EINVAL;
+
+	/* The body returns its promise as soon as it first awaits, or ends. */
+	status = module_run(cover, module, promise);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the module has started. */
+	return 0;
+}
+
+/* Gives the namespace object of a linked module, the same object each time, whose properties read its exports live. */
 int
 js_module_namespace(
 	struct js_module *module,
@@ -1294,7 +1371,9 @@ js_module_namespace(
 	int status;
 
 	*object = VM_VALUE_UNDEFINED;
-	if (!module->evaluated || module->eval_status != 0)
+
+	/* A module that awaits has a namespace before its body has ended; its importer gives the failure of one that failed. */
+	if (!module->instantiated)
 		return EAGAIN;
 	status = module_namespace_env(module, &env);
 	if (status != 0)
@@ -2336,6 +2415,7 @@ js_compile_function(
 	} else {
 		result = js_temp(fc);
 		js_load_value(fc, result, VM_VALUE_UNDEFINED);
+		js_sync_this(fc);
 		js_emit1(fc, VM_OP_RETURN, result);
 	}
 
@@ -2559,6 +2639,7 @@ js_emit_return(
 	/* Without a finally block to pass, the return itself. */
 	handler = fc->finally;
 	if (handler == NULL) {
+		js_sync_this(fc);
 		js_emit1(fc, VM_OP_RETURN, value_register);
 		return;
 	}
@@ -2828,10 +2909,17 @@ compile_prologue(
 	if (info->has_env && !(fc->compiler->module_instance && info->program))
 		js_emit3(fc, VM_OP_NEW_ENV, fc->env_register, fc->env_register, env_count);
 
-	/* The hidden bindings of this, of the home object and of new.target, which the arrow functions inside and the code of a direct eval read, and of import.meta. */
+	/*
+	 * The hidden bindings of this, of the home object and of new.target, which the arrow functions inside and the code of a
+	 * direct eval read, of the function and the instance fields' function their super(...) calls need, and of import.meta.
+	 */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 		if (binding->kind == JS_BINDING_IMPORT_META) {
 			compile_import_meta(fc, binding);
+			continue;
+		}
+		if (binding->kind == JS_BINDING_SUPER_CALLEE || binding->kind == JS_BINDING_SUPER_FIELDS) {
+			compile_super_binding(fc, binding);
 			continue;
 		}
 		if (binding->kind != JS_BINDING_THIS && binding->kind != JS_BINDING_HOME && binding->kind != JS_BINDING_NEW_TARGET)
@@ -2856,10 +2944,14 @@ compile_prologue(
 		}
 	}
 
-	/* The captured parameters and arguments object move into the environment. */
+	/* The captured parameters and arguments object move into the environment; a late parameter's slot is empty until its turn. */
 	for (binding = info->scope->bindings; binding != NULL; binding = binding->next) {
 		if (!binding->in_env)
 			continue;
+		if (binding->late) {
+			compile_empty_binding(fc, binding);
+			continue;
+		}
 		if (binding->kind == JS_BINDING_PARAMETER)
 			js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, binding->parameter);
 		if (binding->kind == JS_BINDING_ARGUMENTS)
@@ -4475,10 +4567,12 @@ compile_parameters(
 	struct js_function_compiler *fc)
 {
 	struct js_function_info *info;
+	struct js_binding *binding;
 	struct js_node *parameter;
 	uint32_t mark;
 	uint32_t rest;
 	uint32_t index;
+	uint32_t hops;
 
 	/* A list of plain names needs nothing. */
 	info = fc->info;
@@ -4503,9 +4597,14 @@ compile_parameters(
 		if (parameter->kind == JS_NODE_ASSIGNMENT_PATTERN && parameter->first->kind == JS_NODE_IDENTIFIER)
 			fc->pending_parameter = parameter;
 
-		/* A default or a pattern takes its argument. */
-		if (parameter->kind != JS_NODE_IDENTIFIER)
+		/* A default or a pattern takes its argument; a late plain name takes its own now. */
+		if (parameter->kind != JS_NODE_IDENTIFIER) {
 			js_bind_pattern(fc, parameter, index, JS_BIND_VAR);
+		} else {
+			binding = js_scope_resolve(fc, parameter->text, parameter->text_length, &hops);
+			if (binding->late && binding->in_env)
+				js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, index);
+		}
 		index++;
 	}
 
@@ -4610,6 +4709,62 @@ compile_eval_vars(
 	}
 
 	/* The temporaries are free again. */
+	fc->temp_top = mark;
+}
+
+/*
+ * Keeps in a hidden binding of a derived class's constructor what the
+ * super(...) calls of its arrow functions need of it: the constructor
+ * itself, whose prototype is the parent, or its instance fields' function
+ * (undefined without fields).
+ */
+static void
+compile_super_binding(
+	struct js_function_compiler *fc,
+	struct js_binding *binding)
+{
+	struct js_function_info *info;
+	uint32_t mark;
+	uint32_t value;
+
+	/* The value. */
+	info = fc->info;
+	mark = fc->temp_top;
+	value = js_temp(fc);
+	if (binding->kind == JS_BINDING_SUPER_CALLEE)
+		js_emit1(fc, VM_OP_LOAD_CALLEE, value);
+	else if (info->field_init != NULL)
+		js_load_binding(fc, info->field_init_name, info->field_init_length, value);
+	else
+		js_load_value(fc, value, VM_VALUE_UNDEFINED);
+
+	/* Where the binding is: the environment, or a register of the frame. */
+	if (binding->in_env)
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, value);
+	else
+		js_emit2(fc, VM_OP_MOV, binding->location, value);
+
+	/* With the constructor itself, its hidden this starts as the empty value: not bound yet. */
+	if (binding->kind == JS_BINDING_SUPER_CALLEE) {
+		js_emit1(fc, VM_OP_LOAD_EMPTY, value);
+		js_store_binding_static(fc, info->node, js_this_name, JS_THIS_NAME_LENGTH, value);
+	}
+	fc->temp_top = mark;
+}
+
+/* Puts the empty value in a binding's slot of the environment: its value is not there yet. */
+static void
+compile_empty_binding(
+	struct js_function_compiler *fc,
+	const struct js_binding *binding)
+{
+	uint32_t mark;
+	uint32_t empty;
+
+	mark = fc->temp_top;
+	empty = js_temp(fc);
+	js_emit1(fc, VM_OP_LOAD_EMPTY, empty);
+	js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, 0, binding->location, empty);
 	fc->temp_top = mark;
 }
 

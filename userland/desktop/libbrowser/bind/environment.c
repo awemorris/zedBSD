@@ -343,7 +343,8 @@ struct environment_resize_observation {
  * reports a target when the size of the box it watches differs from
  * the last one reported.  The window lists it while something waits.
  *
- * It does not keep its targets, except while a rendering update serves it: each
+ * It does not keep its targets, except while a rendering update serves it and
+ * until each was reported once (its window keeps those): each
  * target keeps it, and a target the collector is about to free leaves it.  A
  * script's reference to its object, or entries that wait to be delivered, keep
  * it as well.
@@ -1299,6 +1300,7 @@ static int environment_outer_size(struct vm_realm *realm, vm_value this_value, c
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_base64_value(uint16_t unit);
+static int environment_layout_unreported(const struct environment_layout_observer *observer, size_t index);
 
 /*
  * Marks observer state retained by a window rather than by permanent roots.
@@ -1317,6 +1319,7 @@ bind_environment_trace(
 #endif
 	size_t index;
 	size_t target;
+	int unreported;
 
 	/* Observers with records or transient registrations to settle belong to the window until the checkpoint. */
 	bind_mutation_trace(heap, window);
@@ -1338,6 +1341,22 @@ bind_environment_trace(
 			vm_heap_add_weak(heap, pending[index - 1U], &environment_layout_weak_part);
 		}
 #endif
+
+		/* A target not reported yet is reported by the next update even when nothing else holds it: observing it promised that. */
+#if !VM_HEAP_NEW
+		targets = observer->targets.items;
+#endif
+		for (target = 0; target < observer->targets.count; target++) {
+			unreported = environment_layout_unreported(observer, target);
+			if (!unreported)
+				continue;
+#if VM_HEAP_NEW
+			target_cell = &environment_layout_target_node(observer, target)->cell;
+			vm_heap_visit(heap, &target_cell);
+#else
+			vm_heap_visit_value(heap, &targets[target]);
+#endif
+		}
 	}
 
 	/* The ones the running update serves keep their targets too: the update counts on each one's place. */
@@ -9453,6 +9472,32 @@ environment_layout_weak_update(
 	return;
 }
 #endif
+
+/* Tells whether the first report of an observer's target at an index is still to come. */
+static int
+environment_layout_unreported(
+	const struct environment_layout_observer *observer,
+	size_t index)
+{
+	const struct environment_intersection_state *states;
+	const struct environment_resize_observation *observations;
+
+	/* An IntersectionObserver has reached no threshold index before its first report. */
+	if (observer->type == 1) {
+		states = observer->previous.items;
+		if (states[index].level < 0)
+			return 1;
+		return 0;
+	}
+
+	/* A ResizeObserver has no size before its first report. */
+	observations = observer->observations.items;
+	if (observations[index].inline_size < 0.0)
+		return 1;
+
+	/* The target was reported. */
+	return 0;
+}
 
 /* Reports the element node of an observer's watched target at an index. */
 static struct dom_node *

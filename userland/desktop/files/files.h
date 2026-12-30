@@ -33,6 +33,10 @@
 #include <sys/types.h>
 #include <time.h>
 
+/* The pool of threads and its jobs (work.h). */
+struct fm_work;
+struct fm_work_pool;
+
 /* The longest path and name the file manager handles, with the terminating NUL. */
 #define FM_PATH_MAX		1024
 #define FM_NAME_MAX		256
@@ -1925,6 +1929,24 @@ int fm_dir_read_trash(struct fm_listing *listing);
 void fm_dir_size_text(uint64_t size, char *text, size_t length);
 void fm_dir_items_text(long count, char *text, size_t length);
 void fm_owner_text(uid_t uid, gid_t gid, char *text, size_t length);
+
+/* Reads the names and kinds of a folder's items, without asking for their sizes and times (fm_dir_status does). */
+int fm_dir_read_names(struct fm_listing *listing, const char *path, int hidden);
+
+/* Asks what one item is now: its size, times, owner and kind.  Returns 0 or an errno value, the item then unchanged but for its kind. */
+int fm_dir_status(struct fm_entry *entry);
+
+/* Starts reading a folder away from the window's thread (read.c); NULL when memory runs out. */
+struct fm_work *fm_read_start(struct fm_work_pool *pool, const char *path, int hidden);
+
+/* Moves what a finished reading read into an empty listing. */
+void fm_read_take(struct fm_work *work, struct fm_listing *listing);
+
+/* Starts looking whether a folder, or count of its items from first on, changed since the listing was read. */
+struct fm_work *fm_check_start(struct fm_work_pool *pool, const char *path, const struct fm_listing *listing, size_t first, size_t count);
+
+/* Puts what a finished check found into the listing and tells how many items changed; reports 1 when the folder is to be read again. */
+int fm_check_take(struct fm_work *work, struct fm_listing *listing, size_t *changed);
 
 /* The file types (mime.c). */
 const struct fm_mime *fm_mime_guess(const char *name, mode_t mode);

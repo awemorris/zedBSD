@@ -65,7 +65,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" "$CORE/change.c" "$CORE/compare.c" "$CORE/join.c" \
-	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-json.c" \
+	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-turn.c" "$SYNC/google-json.c" \
 	"$SYNC/caldav.c" "$SYNC/caldav-read.c" "$SYNC/caldav-item.c" "$SYNC/xml.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
@@ -200,13 +200,13 @@ check "off: it ends with 0" test "$status" -eq 0
 check "off: nothing is written or told" test ! -s "$home/desktop.log"
 
 # The setting is on and nothing is to come: it turns the setting off and ends.
-home_make empty
+home_make none
 daemon_start 1
-check "empty: the setting is turned off" told_within 600 "set 0"
-check "empty: the daemon ends" ended_within 200
+check "none: the setting is turned off" told_within 600 "set 0"
+check "none: the daemon ends" ended_within 200
 daemon_stop
-check "empty: it ends with 0" test "$status" -eq 0
-check "empty: only the one write" test "$(cat "$home/desktop.log")" = "set 0"
+check "none: it ends with 0" test "$status" -eq 0
+check "none: only the one write" test "$(cat "$home/desktop.log")" = "set 0"
 
 # An alarm a month ahead: it stays well past the time an idle daemon ends at.
 home_make far

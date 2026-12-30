@@ -453,6 +453,9 @@ test_table(void)
 	unsigned shortcuts;
 	unsigned shared;
 	unsigned zooms;
+	static const struct kl_menu_entry context_rows[] = {
+		{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "No bookmarks here", SHELL_BAR_ACTION, KL_MENU_ROLE_NONE, 0U, 0U }
+	};
 	unsigned bookmarks;
 	size_t i;
 	int error;
@@ -512,15 +515,30 @@ test_table(void)
 			bookmarks++;
 	}
 	test_check(bookmarks == 2U, "Add This Page and Show Bookmarks");
+	bookmarks = 0U;
+	for (i = 0; i < test_menu_count; i++) {
+		entry = &test_menu[i];
+		if (entry->action == 0x217U && strcmp(entry->label, "Show Bookmarks Bar") == 0 && entry->type == KL_MENU_ITEM_CHECKBOX &&
+		    entry->keysym == 0U)
+			bookmarks++;
+	}
+	test_check(bookmarks == 1U, "Show Bookmarks Bar, a check, with no shortcut");
 
-	/* The check of Full Screen: told once, then only when it changes. */
-	test_check(test_state_calls == 1U && test_state == 0U, "unchecked at opening");
-	shell_menu_refresh(&menu, 0);
-	test_check(test_state_calls == 1U, "the same state is not told again");
-	shell_menu_refresh(&menu, 1);
-	test_check(test_state_calls == 2U && test_state == KL_ACTION_CHECKED && test_state_action == 0x205U, "checked in full screen");
-	shell_menu_refresh(&menu, 0);
-	test_check(test_state_calls == 3U && test_state == 0U, "unchecked again");
+	/* The checks of Full Screen and of the bar: told once, then only when one changes. */
+	test_check(test_state_calls == 2U && test_states[5] == 0U && test_states[23] == 0U, "both unchecked at opening");
+	shell_menu_refresh(&menu, 0, 0);
+	test_check(test_state_calls == 2U, "the same state is not told again");
+	shell_menu_refresh(&menu, 1, 0);
+	test_check(test_state_calls == 4U && test_states[5] == KL_ACTION_CHECKED && test_states[23] == 0U, "checked in full screen");
+	shell_menu_refresh(&menu, 0, 1);
+	test_check(test_state_calls == 6U && test_states[5] == 0U && test_states[23] == KL_ACTION_CHECKED, "the bar checked, the screen not");
+	shell_menu_refresh(&menu, 0, 1);
+	test_check(test_state_calls == 6U, "not told again");
+
+	/* A menu of the bar: the empty folder's row greyed, the rows at the point. */
+	error = shell_menu_bar(&menu, context_rows, 1U, 40, 66);
+	test_check(error == 0 && test_state_action == SHELL_BAR_ACTION && test_state == KL_ACTION_DISABLED && test_popup_count == 1U &&
+	    test_popup_x == 40 && test_popup_y == 66, "the bar's menu at its point");
 
 	/* Closing takes the menu away. */
 	test_menu_calls = 0U;
@@ -590,6 +608,9 @@ test_without_menu(void)
 	struct shell_menu menu;
 	struct shell_titlebar titlebar;
 	struct shell_titlebar_event event;
+	static const struct kl_menu_entry context_rows[] = {
+		{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "No bookmarks here", SHELL_BAR_ACTION, KL_MENU_ROLE_NONE, 0U, 0U }
+	};
 	int taken;
 	int error;
 
@@ -603,7 +624,9 @@ test_without_menu(void)
 	test_menu_calls = 0U;
 	error = shell_menu_open(&menu, &window, 1);
 	test_check(error == ENOTSUP && window.menu == NULL, "no menu");
-	shell_menu_refresh(&menu, 0);
+	shell_menu_refresh(&menu, 0, 1);
+	error = shell_menu_bar(&menu, context_rows, 1U, 0, 0);
+	test_check(error == ENOTSUP, "no menu of the bar either");
 	shell_menu_close(&menu);
 	test_check(test_state_calls == 0U && test_menu_calls == 1U, "nothing more is told");
 

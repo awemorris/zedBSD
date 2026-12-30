@@ -83,6 +83,7 @@ int kl_system_dispatch(struct kl_system *system, unsigned *changed) { (void)syst
 void kl_system_network_get_state(const struct kl_system *system, struct kl_network_state *state) { (void)system; memset(state, 0, sizeof(*state)); state->connected = 1U; }
 void kl_system_power_get_state(const struct kl_system *system, struct kl_power_state *state) { (void)system; memset(state, 0, sizeof(*state)); state->source = KL_POWER_SOURCE_AC; state->percent = 100; }
 int kl_system_notify(struct kl_system *system, const struct kl_notification *notification, uint32_t *request) { (void)system; (void)notification; (void)request; return 0; }
+int kl_system_mail_arrived(struct kl_system *system, const struct kl_mail_arrival *arrival, uint32_t *request) { (void)system; (void)arrival; (void)request; return 0; }
 int kl_system_take_notify_event(struct kl_system *system, struct kl_notify_event *event) { (void)system; (void)event; return 0; }
 struct kl_settings *kl_settings_open(struct wl_display *display, const char *app) { (void)display; (void)app; return calloc(1U, sizeof(struct kl_settings)); }
 void kl_settings_close(struct kl_settings *settings) { free(settings); }
@@ -121,7 +122,7 @@ build_one secret "$KEILAND/online-account/secret.c"
 build_one protocol "$ROOT/userland/desktop/accountd/protocol.c"
 build_one sha2 "$ROOT/src/libc/openbsd-sha2.c"
 for unit in mailbox waiting send stage change graph graph-read graph-fetch graph-write graph-send graph-attach graph-json \
-	gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write main; do
+	gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write main arrive; do
 	build_one "$unit" "$MAIL/$unit.c"
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
@@ -145,6 +146,8 @@ done
 # belongs to the window and is left out by the link.
 build_one writing "$MAILER/writing.c" -ffunction-sections
 build_one pending "$ONLINE/pending.c"
+# The store writes its dates and file lines in the window's language.
+build_one translate "$KEILAND/translate.c"
 
 build_one round "$MAIL/round.c"
 
@@ -152,7 +155,7 @@ SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
 	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send stage change graph graph-read \
 	graph-fetch graph-write graph-send graph-attach graph-json gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write \
-	mime jis code parts main services stubs fetch draft local mail-keep compose keep-hooks; do
+	mime jis code parts main arrive services stubs fetch draft local mail-keep compose keep-hooks; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done
 # shellcheck disable=SC2086
@@ -165,7 +168,7 @@ done
 	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" "$OUT/obj/outbox.o" \
 	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" "$OUT/obj/restore.o" "$OUT/obj/parts.o" \
 	"$OUT/obj/writing.o" "$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" "$OUT/obj/send.o" "$OUT/obj/queue-run.o" "$OUT/obj/session.o" "$OUT/obj/tls.o" "$OUT/obj/http.o" "$OUT/obj/accounts.o" \
-	"$OUT/obj/online-account.o" "$OUT/obj/answer.o" "$OUT/obj/secret.o" "$OUT/obj/protocol.o" "$OUT/obj/connection.o" "$OUT/obj/platform.o" \
+	"$OUT/obj/online-account.o" "$OUT/obj/answer.o" "$OUT/obj/secret.o" "$OUT/obj/protocol.o" "$OUT/obj/connection.o" "$OUT/obj/platform.o" "$OUT/obj/translate.o" \
 	-Wl,--gc-sections -o "$OUT/mail-keep-host-test" -lssl -lcrypto
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")
