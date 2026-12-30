@@ -125,7 +125,7 @@ enum vm_opcode {
 	VM_OP_LOAD_EMPTY,	/* R dst: the empty value, a let or const binding before its declaration runs */
 	VM_OP_CHECK_INIT,	/* R value, C name: a ReferenceError when the value is still the empty value */
 	VM_OP_THROW_ERROR,	/* I kind (enum vm_error_kind), C message: throws a new error of the kind */
-	VM_OP_DEFINE_GLOBAL_LEXICAL,	/* C key, I const: a script's top-level let or const, before its declaration runs */
+	VM_OP_DEFINE_GLOBAL_LEXICAL,	/* C key, I mode (vm_global_declaration): a script's top-level let or const, before its declaration runs, or a check of a name */
 	VM_OP_INIT_GLOBAL_LEXICAL,	/* C key, R value: the declaration of a script's top-level let or const runs */
 	VM_OP_ITER_START,	/* R dst, R value: an iteration of the value (ws074-p079) */
 	VM_OP_ITER_NEXT,	/* R dst, R iteration: its next value, undefined once it has ended */
