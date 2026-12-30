@@ -195,6 +195,7 @@ main(void)
 		return 1;
 	}
 
+	/* Succeeded: every case held. */
 	printf("calculator-evaluate-host-test: PASS\n");
 	return 0;
 }
@@ -225,6 +226,7 @@ test_case_one(
 	char written[NUMBER_TEXT_ROOM];
 	const char *plain;
 	int taken;
+	int order;
 
 	/* Reads the expression. */
 	calc_expression_clear(&expression);
@@ -243,10 +245,14 @@ test_case_one(
 		return;
 	}
 
+	/* A failure leaves the answer given as it was. */
 	if (got != CALC_OK) {
 		number_to_text(&answer, written, sizeof(written));
-		if (strcmp(written, "1.2345e4") != 0)
+		order = strcmp(written, "1.2345e4");
+		if (order != 0)
 			test_fail("answer changed", text);
+
+		/* There is no value to compare. */
 		return;
 	}
 
@@ -256,7 +262,10 @@ test_case_one(
 	plain = written;
 	if (plain[0] == '~')
 		plain++;
-	if (strcmp(plain, value) != 0) {
+
+	/* Compared without that mark. */
+	order = strcmp(plain, value);
+	if (order != 0) {
 		printf("%s: %s, expected %s\n", text, written, value);
 		test_fail("value", text);
 	}
@@ -276,6 +285,8 @@ test_depth(void)
 		memcpy(text + used, "2^", 2);
 		used += 2;
 	}
+
+	/* The last 2 ends the tower. */
 	text[used] = '2';
 	text[used + 1] = '\0';
 	test_case_one(text, NUMBER_DEGREES, CALC_UNFINISHED, NULL);
@@ -286,6 +297,8 @@ test_depth(void)
 		memcpy(text + used, "1^", 2);
 		used += 2;
 	}
+
+	/* The last 1 ends this one. */
 	text[used] = '1';
 	text[used + 1] = '\0';
 	test_case_one(text, NUMBER_DEGREES, CALC_OK, "1e0");
@@ -296,6 +309,8 @@ test_depth(void)
 		text[used] = '(';
 		used++;
 	}
+
+	/* The one number inside them all. */
 	text[used] = '1';
 	text[used + 1] = '\0';
 	test_case_one(text, NUMBER_DEGREES, CALC_OK, "1e0");
@@ -320,12 +335,15 @@ test_random(void)
 			test_fail("random status", "out of range");
 			continue;
 		}
+
+		/* What was worked out has the shape of a number. */
 		if (status == CALC_OK) {
 			worked++;
 			test_shape(&answer, step);
 		}
 	}
 
+	/* Enough were worked out for the run to mean something. */
 	if (worked < TEST_RANDOM_OK_MIN) {
 		printf("random: %ld worked out\n", worked);
 		test_fail("random", "too few worked out");
@@ -362,6 +380,8 @@ test_random_expression(
 		calc_expression_insert(expression, CALC_DIGIT, 1U);
 		return;
 	}
+
+	/* The last item tells what may follow it. */
 	last = &expression->items[expression->count - 1];
 	ends = calc_kind_ends((enum calc_kind)last->kind);
 	if (ends == 0)
@@ -381,10 +401,14 @@ test_shape(
 	bad = 0;
 	if (number->count < 0 || number->count > NUMBER_DIGITS)
 		bad = 1;
+
+	/* Every digit is a digit, and zero past the count. */
 	for (i = 0; bad == 0 && i < NUMBER_WORK_DIGITS; i++) {
 		if (number->digit[i] > 9 || (i >= number->count && number->digit[i] != 0))
 			bad = 1;
 	}
+
+	/* Neither end of the digits is a zero. */
 	if (bad == 0 && number->count > 0) {
 		if (number->digit[0] == 0 || number->digit[number->count - 1] == 0)
 			bad = 1;
@@ -393,9 +417,12 @@ test_shape(
 	/* Zero has one form, and the exponent is in range. */
 	if (number->count == 0 && (number->exponent != 0 || number->negative != 0))
 		bad = 1;
+
+	/* The exponent is within its bounds. */
 	if (number->exponent > NUMBER_EXPONENT_MAX || number->exponent < -NUMBER_EXPONENT_MAX)
 		bad = 1;
 
+	/* Reports the malformed answer. */
 	if (bad != 0) {
 		printf("random step %ld: a malformed answer\n", step);
 		test_fail("shape", "random");
@@ -410,6 +437,7 @@ test_random_below(
 	/* A linear congruential step, keeping the upper bits. */
 	test_random_state = (test_random_state * 1103515245UL + 12345UL) & 0xffffffffUL;
 
+	/* Succeeded: a number under the limit. */
 	return (unsigned)((test_random_state >> 8) % limit);
 }
 

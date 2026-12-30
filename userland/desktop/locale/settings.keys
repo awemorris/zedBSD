@@ -293,10 +293,12 @@ msg	Terminal (ed)
 msg	User name
 msg	Full name
 msg	New password
+msg	New PIN
 msg	Your password
 msg	Lower-case letters and digits
 msg	The name shown
 msg	At least 8 characters
+msg	Four to six digits
 msg	To confirm the change
 msg	Only an administrator can change the users.
 msg	Your password is wrong.
@@ -304,6 +306,7 @@ msg	That user no longer exists.
 msg	That user name is already taken.
 msg	Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.
 msg	The new password is not accepted: use at least 8 characters.
+msg	The PIN is not accepted: use four to six digits.
 msg	The computer must keep at least one administrator.
 msg	You cannot do that to your own account here.
 msg	System accounts cannot be changed here.

@@ -167,7 +167,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/layout.c \
 	$(LIBBROWSER_DIR)/wgsl/declare.c \
 	$(LIBBROWSER_DIR)/wgsl/type-name.c \
-	$(LIBBROWSER_DIR)/wgsl/constant.c
+	$(LIBBROWSER_DIR)/wgsl/constant.c \
+	$(LIBBROWSER_DIR)/wgsl/value.c \
+	$(LIBBROWSER_DIR)/wgsl/scalar.c \
+	$(LIBBROWSER_DIR)/wgsl/half.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
@@ -204,6 +207,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/offline.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
+	$(LIBBROWSER_DIR)/webaudio/panner.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \

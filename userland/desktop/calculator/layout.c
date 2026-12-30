@@ -120,7 +120,11 @@ calc_layout_make(
 	over = 0;
 	if (wish != NULL)
 		over = wish->history_over;
-	if (wish != NULL && over == 0 && wish->history_width > 0) {
+
+	/* A history over the keys leaves the cards their width. */
+	if (wish != NULL &&
+	    over == 0 &&
+	    wish->history_width > 0) {
 		layout_history_pane(layout, width, height, gap, wish->history_width);
 		card_width = layout_at_least_one(layout->history.x - 2 * gap);
 	}
@@ -141,6 +145,8 @@ calc_layout_make(
 		layout->history = layout->keypad;
 		return;
 	}
+
+	/* The keys go on the lower card. */
 	layout_keys(layout, wish);
 }
 
@@ -161,8 +167,10 @@ calc_layout_key_at(
 	/* The keys do not overlap, so the first that holds the place is the one. */
 	for (i = 0; i < layout->key_count; i++) {
 		rect = &layout->keys[i].rect;
-		if (x >= rect->x && x < rect->x + rect->width &&
-		    y >= rect->y && y < rect->y + rect->height)
+		if (x >= rect->x &&
+		    x < rect->x + rect->width &&
+		    y >= rect->y &&
+		    y < rect->y + rect->height)
 			return i;
 	}
 
@@ -193,20 +201,30 @@ layout_display_height(
 {
 	int display;
 	int rest;
+	int tallest;
+	int shortest;
 
 	/* About a third of the window, within bounds. */
 	display = height * LAYOUT_DISPLAY_SHARE / 100;
 	if (display < LAYOUT_DISPLAY_MIN)
 		display = LAYOUT_DISPLAY_MIN;
+
+	/* Nor past the upper bound. */
 	if (display > LAYOUT_DISPLAY_MAX)
 		display = LAYOUT_DISPLAY_MAX;
 
 	/* The keys do not grow too tall, nor too short while this card can give. */
 	rest = height - 3 * gap;
-	if (rest - display > LAYOUT_KEYPAD_FOR(LAYOUT_KEY_TALLEST))
-		display = rest - LAYOUT_KEYPAD_FOR(LAYOUT_KEY_TALLEST);
-	if (rest - display < LAYOUT_KEYPAD_FOR(LAYOUT_KEY_SHORTEST))
-		display = rest - LAYOUT_KEYPAD_FOR(LAYOUT_KEY_SHORTEST);
+	tallest = LAYOUT_KEYPAD_FOR(LAYOUT_KEY_TALLEST);
+	shortest = LAYOUT_KEYPAD_FOR(LAYOUT_KEY_SHORTEST);
+	if (rest - display > tallest)
+		display = rest - tallest;
+
+	/* The keys' shortest comes after their tallest, so it wins. */
+	if (rest - display < shortest)
+		display = rest - shortest;
+
+	/* The upper card keeps room for its lines all the same. */
 	if (display < LAYOUT_DISPLAY_LEAST)
 		display = LAYOUT_DISPLAY_LEAST;
 
@@ -219,6 +237,7 @@ static int
 layout_at_least_one(
 	int value)
 {
+	/* A rectangle is at least one wide and one high. */
 	if (value < 1)
 		return 1;
 
@@ -243,6 +262,8 @@ layout_keys(
 		layout_wide(layout);
 		return;
 	}
+
+	/* A narrow card shows one group at a time. */
 	layout->folded = 1;
 	if (wish->functions != 0)
 		layout_folded_functions(layout);
@@ -264,11 +285,15 @@ layout_wide(
 	shift = LAYOUT_GROUP_GAP - LAYOUT_KEY_GAP;
 	width = layout->keypad.width - 2 * LAYOUT_PADDING - shift;
 	for (row = 0; row < LAYOUT_ROWS; row++) {
+		/* The function keys at the left. */
 		for (column = 0; column < LAYOUT_FUNCTION_COLUMNS; column++)
 			layout_place(layout, layout_functions[row][column], row, column, LAYOUT_WIDE_COLUMNS, width, 0);
-		for (column = 0; column < LAYOUT_COLUMNS; column++)
+
+		/* The digits at the right, past the wider gap. */
+		for (column = 0; column < LAYOUT_COLUMNS; column++) {
 			layout_place(layout, layout_basic[row][column], row, LAYOUT_FUNCTION_COLUMNS + column, LAYOUT_WIDE_COLUMNS,
 			    width, shift);
+		}
 	}
 }
 
@@ -282,12 +307,15 @@ layout_folded_functions(
 	int row;
 	int column;
 
+	/* The one group takes the whole card; its last key goes back. */
 	width = layout->keypad.width - 2 * LAYOUT_PADDING;
 	for (row = 0; row < LAYOUT_ROWS; row++) {
 		for (column = 0; column < LAYOUT_FUNCTION_COLUMNS; column++) {
 			key = layout_functions[row][column];
 			if (key == CALC_KEY_EXPONENT)
 				key = CALC_KEY_DIGITS;
+
+			/* Its place in the grid is the same either way. */
 			layout_place(layout, key, row, column, LAYOUT_FUNCTION_COLUMNS, width, 0);
 		}
 	}
@@ -303,14 +331,18 @@ layout_digits(
 	int row;
 	int column;
 
+	/* Folded, the first row is the row with the key of the functions. */
 	width = layout->keypad.width - 2 * LAYOUT_PADDING;
 	row = 0;
 	if (folded != 0) {
 		for (column = 0; column < LAYOUT_FUNCTION_COLUMNS; column++)
 			layout_place(layout, layout_folded_top[column], 0, column, LAYOUT_FUNCTION_COLUMNS, width, 0);
+
+		/* The digits start below that row. */
 		row = 1;
 	}
 
+	/* The rows of the digits below it, or all of them. */
 	for (; row < LAYOUT_ROWS; row++) {
 		for (column = 0; column < LAYOUT_COLUMNS; column++)
 			layout_place(layout, layout_basic[row][column], row, column, LAYOUT_COLUMNS, width, 0);
@@ -341,15 +373,19 @@ layout_place(
 	/* The room inside the card's margins. */
 	if (width < 0)
 		width = 0;
+
+	/* The height inside them. */
 	height = layout->keypad.height - 2 * LAYOUT_PADDING;
 	if (height < 0)
 		height = 0;
 
+	/* Each edge stands at its share of the room. */
 	left = layout->keypad.x + LAYOUT_PADDING + shift + column * (width + LAYOUT_KEY_GAP) / columns;
 	right = layout->keypad.x + LAYOUT_PADDING + shift + (column + 1) * (width + LAYOUT_KEY_GAP) / columns;
 	top = layout->keypad.y + LAYOUT_PADDING + row * (height + LAYOUT_KEY_GAP) / LAYOUT_ROWS;
 	bottom = layout->keypad.y + LAYOUT_PADDING + (row + 1) * (height + LAYOUT_KEY_GAP) / LAYOUT_ROWS;
 
+	/* Takes the next place of the list. */
 	place = &layout->keys[layout->key_count];
 	place->key = key;
 	place->row = row;

@@ -163,6 +163,7 @@ main(void)
 		return 1;
 	}
 
+	/* Succeeded: every case held. */
 	printf("calculator-engine-host-test: PASS\n");
 	return 0;
 }
@@ -186,6 +187,7 @@ test_keys(
 	char written[CALC_TEXT_ROOM + 2];
 	size_t i;
 	int result;
+	int order;
 
 	/* The keys one by one; the last one's return is compared. */
 	calc_engine_init(&test_engine);
@@ -193,19 +195,27 @@ test_keys(
 	for (i = 0; row->keys[i] != '\0'; i++) {
 		if (row->keys[i] == ' ')
 			continue;
+
+		/* Presses the key; the calculator holds together after each one. */
 		result = test_key(&test_engine, row->keys[i], row->paste);
 		test_invariants(-1L);
 	}
 
+	/* The expression written out and compared. */
 	test_written(written, &test_engine.expression);
-	if (strcmp(written, row->expression) != 0) {
+	order = strcmp(written, row->expression);
+	if (order != 0) {
 		printf("%s: \"%s\", expected \"%s\"\n", row->keys, written, row->expression);
 		test_fail("expression", row->keys);
 	}
+
+	/* The live answer, the answer and the failure. */
 	test_number("live", test_engine.has_live, &test_engine.live, row->live);
 	test_number("answer", test_engine.answered, &test_engine.answer, row->answer);
 	if (test_engine.failure != row->failure)
 		test_fail("failure", row->keys);
+
+	/* And what the last key returned. */
 	if (result != row->result) {
 		printf("%s: returned %d\n", row->keys, result);
 		test_fail("result", row->keys);
@@ -235,9 +245,13 @@ test_key(
 		result = calc_engine_press(engine, CALC_DIGIT, (unsigned)(key - '0'));
 		return result;
 	}
+
+	/* Else a letter that stands for one item. */
 	found = NULL;
 	if (key != '\0')
 		found = strchr(letters, key);
+
+	/* Its item, where the letter is one. */
 	if (found != NULL) {
 		result = calc_engine_press(engine, kinds[found - letters], 0U);
 		return result;
@@ -297,6 +311,7 @@ test_key(
 		break;
 	}
 
+	/* Succeeded: what the key returned. */
 	return result;
 }
 
@@ -309,6 +324,8 @@ test_recall(void)
 	const char *text;
 	int taken;
 	int result;
+	int order;
+	int redo;
 
 	/* The history's expression, its caret at the start. */
 	text = "sin(1)";
@@ -318,6 +335,8 @@ test_recall(void)
 		test_fail("read", text);
 		return;
 	}
+
+	/* The caret at the start, to see it go to the end. */
 	earlier.caret = 0;
 
 	/* It takes the place of the present one, in its unit, the caret at the end. */
@@ -325,21 +344,30 @@ test_recall(void)
 	test_key(&test_engine, '7', NULL);
 	calc_engine_recall(&test_engine, &earlier, NUMBER_RADIANS);
 	test_written(written, &test_engine.expression);
-	if (strcmp(written, "sin(1)") != 0 || test_engine.unit != NUMBER_RADIANS)
+	order = strcmp(written, "sin(1)");
+	if (order != 0 || test_engine.unit != NUMBER_RADIANS)
 		test_fail("recall", written);
+
+	/* Its answer so far is worked out in that unit. */
 	test_number("recall live", test_engine.has_live, &test_engine.live, "8.41470984807897e-1");
 
 	/* Undo brings the one before back. */
 	result = calc_engine_undo(&test_engine);
 	test_written(written, &test_engine.expression);
-	if (result != 1 || strcmp(written, "7") != 0)
+	order = strcmp(written, "7");
+	if (result != 1 || order != 0)
 		test_fail("recall undo", written);
-	if (calc_engine_can_redo(&test_engine) == 0 || calc_engine_can_undo(&test_engine) == 0)
+
+	/* Both ways are open again. */
+	redo = calc_engine_can_redo(&test_engine);
+	result = calc_engine_can_undo(&test_engine);
+	if (redo == 0 || result == 0)
 		test_fail("recall", "can");
 
 	/* A new key drops what could be made again. */
 	test_key(&test_engine, '8', NULL);
-	if (calc_engine_can_redo(&test_engine) != 0)
+	redo = calc_engine_can_redo(&test_engine);
+	if (redo != 0)
 		test_fail("recall", "redo left");
 }
 
@@ -349,16 +377,26 @@ test_undo_limit(void)
 {
 	int i;
 	int undone;
+	int result;
 
 	/* 100 digits, then as many undos as there are. */
 	calc_engine_init(&test_engine);
 	for (i = 0; i < 100; i++)
 		calc_engine_press(&test_engine, CALC_DIGIT, 1U);
+
+	/* As many undos as there are. */
 	undone = 0;
-	while (calc_engine_undo(&test_engine) != 0)
+	result = calc_engine_undo(&test_engine);
+	while (result != 0) {
 		undone++;
+		result = calc_engine_undo(&test_engine);
+	}
+
+	/* One fewer than the states that are kept. */
 	if (undone != CALC_UNDO_MAX - 1)
 		test_fail("undo limit", "count");
+
+	/* Each undo took one digit away. */
 	if (test_engine.expression.count != 100 - (CALC_UNDO_MAX - 1))
 		test_fail("undo limit", "expression");
 }
@@ -379,6 +417,8 @@ test_random(void)
 		test_invariants(step);
 		if (step % TEST_WALK_EVERY == 0)
 			test_walk(step);
+
+		/* The expression is kept short. */
 		if (test_engine.expression.count > 40)
 			calc_engine_clear(&test_engine);
 	}
@@ -397,8 +437,12 @@ test_invariants(
 	bad = 0;
 	if (test_engine.answered != 0 && test_engine.failure != CALC_OK)
 		bad = 1;
+
+	/* Nor an answer and one so far together. */
 	if (test_engine.answered != 0 && test_engine.has_live != 0)
 		bad = 1;
+
+	/* The caret stays inside the expression. */
 	if (test_engine.expression.caret < 0 || test_engine.expression.caret > test_engine.expression.count)
 		bad = 1;
 
@@ -413,6 +457,7 @@ test_invariants(
 			bad = 1;
 	}
 
+	/* Reports the step that broke a rule. */
 	if (bad != 0) {
 		printf("step %ld\n", step);
 		test_fail("invariant", "state");
@@ -427,15 +472,23 @@ test_walk(
 	struct calc_expression before;
 	int same;
 	int undone;
+	int result;
 	int i;
 
+	/* All the way back, then forward again. */
 	before = test_engine.expression;
 	undone = 0;
-	while (calc_engine_undo(&test_engine) != 0)
+	result = calc_engine_undo(&test_engine);
+	while (result != 0) {
 		undone++;
+		result = calc_engine_undo(&test_engine);
+	}
+
+	/* Each change made again. */
 	for (i = 0; i < undone; i++)
 		calc_engine_redo(&test_engine);
 
+	/* The same expression and caret as before. */
 	same = calc_expression_same(&before, &test_engine.expression);
 	if (same == 0 || before.caret != test_engine.expression.caret) {
 		printf("step %ld\n", step);
@@ -459,6 +512,8 @@ test_written(
 		strcpy(text, whole);
 		return;
 	}
+
+	/* The part before the caret is written first. */
 	head = *expression;
 	head.count = expression->caret;
 	length = calc_expression_write(&head, text, CALC_TEXT_ROOM);
@@ -477,6 +532,7 @@ test_number(
 	struct number shown;
 	char text[NUMBER_TEXT_ROOM];
 	const char *plain;
+	int order;
 
 	/* None expected, none there. */
 	if (expected == NULL) {
@@ -484,8 +540,12 @@ test_number(
 			number_to_text(number, text, sizeof(text));
 			test_fail(what, text);
 		}
+
+		/* Nothing more to compare. */
 		return;
 	}
+
+	/* The number that was expected is not there. */
 	if (has == 0) {
 		test_fail(what, expected);
 		return;
@@ -497,7 +557,10 @@ test_number(
 	plain = text;
 	if (plain[0] == '~')
 		plain++;
-	if (strcmp(plain, expected) != 0) {
+
+	/* Compared without that mark. */
+	order = strcmp(plain, expected);
+	if (order != 0) {
 		printf("%s: %s, expected %s\n", what, text, expected);
 		test_fail(what, expected);
 	}
@@ -511,6 +574,7 @@ test_random_below(
 	/* A linear congruential step, keeping the upper bits. */
 	test_random_state = (test_random_state * 1103515245UL + 12345UL) & 0xffffffffUL;
 
+	/* Succeeded: a number under the limit. */
 	return (unsigned)((test_random_state >> 8) % limit);
 }
 

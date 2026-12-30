@@ -130,7 +130,8 @@ static const char *const edit_reasons[] = {
 	"bad-value",
 	"id-taken",
 	"no-password",
-	"home-failed"
+	"home-failed",
+	"bad-pin"
 };
 
 static int edit_parse_settings(char **lines, size_t count, struct admin_request *request);
@@ -1231,10 +1232,10 @@ edit_parse_settings(
 		return ADMIN_BAD_REQUEST;
 	request->operation = (enum admin_operation)i;
 
-	/* Its arguments: four for an addition, one for the system language, two for the rest. */
+	/* Its arguments: five for an addition, one for the system language, two for the rest. */
 	arguments = 2U;
 	if (request->operation == ADMIN_ADD)
-		arguments = 4U;
+		arguments = 5U;
 	if (request->operation == ADMIN_SYSTEM_LANGUAGE)
 		arguments = 1U;
 	if (count != 2U + arguments)
@@ -1244,17 +1245,18 @@ edit_parse_settings(
 	/* Each operation's own. */
 	switch (request->operation) {
 	case ADMIN_ADD:
-		/* The display name, the new password, and admin or user. */
+		/* The display name, the new password, the new PIN, and admin or user. */
 		request->display = lines[3];
 		request->fresh = lines[4];
-		same = strcmp(lines[5], "admin");
+		request->pin = lines[5];
+		same = strcmp(lines[6], "admin");
 		if (same == 0) {
 			request->administrator = 1;
 			break;
 		}
 
 		/* Or a plain user. */
-		same = strcmp(lines[5], "user");
+		same = strcmp(lines[6], "user");
 		if (same != 0)
 			return ADMIN_BAD_REQUEST;
 		break;

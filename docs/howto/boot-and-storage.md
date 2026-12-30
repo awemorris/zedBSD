@@ -270,7 +270,9 @@ downloads, the screens and the helper `installer-helper` exactly.
    A disk whose partition table cannot be read is shown as **damaged**, with no
    partitions, although another system or data may still be on it. Only the
    whole disk can be used; the screen warns in red, and on **Confirm** you agree
-   to erase the disk and anything still on it.
+   to erase the disk and anything still on it. Before that, `diskpart repair
+   DISK` in a terminal shows whether the table can be repaired from one of its
+   two copies.
 7. With **Use free space on the disk**, the **Free space** screen lists the
    partitions and the free spaces in the disk's order:
    - Select a free space and give the size: **Use all**, **Use half**, or type
