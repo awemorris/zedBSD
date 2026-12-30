@@ -3321,7 +3321,7 @@ enum css_motion_kind {
 /* The channel of the opacity, which an animation gives apart from those channels. */
 #define CSS_MOTION_OPACITY_CHANNEL CSS_MOTION_CHANNELS
 /* The words of 64 bits of a set of channels: every channel the table moves has a bit of its own. */
-#define CSS_MOTION_MASK_WORDS 2
+#define CSS_MOTION_MASK_WORDS 3
 /* A set of channels (css_motion_channel's and the opacity's): a channel is the bit channel % 64 of the word channel / 64; all zero is empty. */
 struct css_motion_mask {
 	uint64_t word[CSS_MOTION_MASK_WORDS];
