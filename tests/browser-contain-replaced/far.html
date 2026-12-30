@@ -1,0 +1,8 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html>
+<title>Replaced elements with content-visibility auto</title>
+<body style="margin:0"><div style="height:9000px"></div>
+<img id=a style="content-visibility:auto;contain-intrinsic-size:auto 70px auto 40px" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='30'/%3E">
+<canvas id=b width=50 height=25 style="content-visibility:auto"></canvas><button id=c style="content-visibility:auto;padding:0;border:0"></button><iframe id=d style="content-visibility:auto;border:0"></iframe>
+<script>const f=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const s=(n)=>{for(const e of [a,b,c,d]){const r=e.getBoundingClientRect();console.log("TT",n,e.id,Math.round(r.width),Math.round(r.height))}};
+onload=async()=>{await f();s("far");scrollTo(0,9000);await f();await f();s("near");scrollTo(0,0);await f();await f();s("far again")}</script>
