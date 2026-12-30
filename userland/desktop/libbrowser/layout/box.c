@@ -174,6 +174,7 @@ static int box_own_shape(struct layout_tree *tree, const struct css_shape **shap
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, float optical, int default_face);
 static int box_font_feature(const struct css_style *style, const char *name);
+static unsigned box_font_caps(int caps);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -3091,6 +3092,29 @@ layout_font_variation(
 	layout_variation_settings(settings, &variation->settings);
 }
 
+/* Gives the characters a font-variant-caps value draws as small capitals (TEXT_CAPS_*). */
+static unsigned
+box_font_caps(
+	int caps)
+{
+	/* The letters, every character, or all but the letters upper case changes; titling capitals are the face's own. */
+	switch (caps) {
+	case CSS_FONT_CAPS_SMALL:
+	case CSS_FONT_CAPS_PETITE:
+		return TEXT_CAPS_LOWER;
+	case CSS_FONT_CAPS_ALL_SMALL:
+	case CSS_FONT_CAPS_ALL_PETITE:
+		return TEXT_CAPS_LOWER | TEXT_CAPS_OTHER;
+	case CSS_FONT_CAPS_UNICASE:
+		return TEXT_CAPS_OTHER;
+	default:
+		break;
+	}
+
+	/* Succeeded: none. */
+	return 0U;
+}
+
 /*
  * Reads what font-feature-settings says of a feature, whose tag is given in
  * its quotes: the first digit of its value, 1 when it has none, and -1 when
@@ -3151,6 +3175,9 @@ layout_font_features(
 		font->no_kern = TEXT_KERN_NONE;
 	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
 		font->no_kern = TEXT_KERN_NONE;
+
+	/* The characters font-variant-caps draws as small capitals. */
+	font->caps = box_font_caps(style->font_variant_caps);
 
 	/* The alternates the style's features ask for. */
 	font->alternates = 0U;
