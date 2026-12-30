@@ -24,6 +24,9 @@
 /* The most packets a file of the test has. */
 #define TEST_PACKETS		2000U
 
+/* The frames the reader starts before a seek's target. */
+#define TEST_PREROLL		32
+
 /* The most bytes a case of the damaged files may take, in seconds. */
 #define TEST_CASE_SECONDS	1.0
 
@@ -447,7 +450,7 @@ test_probe(
 	test_check(stream->count == count, "packet count", name, (long long)stream->count, (long long)count);
 }
 
-/* 100 seeks of the file: the first packet after is the one ten frames before the time's. */
+/* 100 seeks of the file: the first packet after is the one TEST_PREROLL frames before the time's. */
 static void
 test_seek_file(
 	const char *folder,
@@ -488,13 +491,15 @@ test_seek_file(
 			if (stream->packets[n].pts_us <= time_us)
 				at = (long)n;
 		}
-		low = at - 10;
+		low = at - TEST_PREROLL;
 		if (low < 0)
 			low = 0;
 		high = low;
-		/* A time past the end: the last ten frames, or (the count unknown) fewer. */
+		/* A time past the end: the last TEST_PREROLL frames, or (the count unknown) fewer. */
 		if (time_us >= stream->packets[stream->count - 1U].pts_us + frame_us) {
-			low = (long long)stream->count - 11;
+			low = (long long)stream->count - TEST_PREROLL - 1;
+			if (low < 0)
+				low = 0;
 			high = (long long)stream->count - 1;
 		}
 
@@ -558,7 +563,7 @@ test_seek_source(
 			if (stream->packets[n].pts_us <= time_us)
 				at = (long)n;
 		}
-		at -= 10;
+		at -= TEST_PREROLL;
 		if (at < 0)
 			at = 0;
 		error = media_file_read(file, &packet);
@@ -892,7 +897,7 @@ test_built(
 			error = media_file_read(file, &packet);
 			count++;
 		} while (error == 0 && count < 100U);
-		test_check(error == ENODATA && count <= 12U, "huge seek ends", "seek", count, 11);
+		test_check(error == ENODATA && count <= TEST_PREROLL + 2U, "huge seek ends", "seek", count, TEST_PREROLL + 1);
 		error = media_file_seek(file, INT64_MIN);
 		test_check(error == 0, "negative seek", "seek", error, 0);
 		error = media_file_read(file, &packet);

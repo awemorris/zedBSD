@@ -14,7 +14,7 @@
  * its counts give the length, and the LAME record's encoder delay and padding
  * make the first packet's time negative and the track end where the sound
  * did.  A damaged stretch is skipped to the next two frames in a row.  A seek
- * starts some frames before the time asked, for the decoder keeps data of the
+ * starts some frames before the time asked, for a frame's data may begin in the
  * frames before; a local file is walked frame by frame from the nearest mark,
  * and a source is jumped into where the record or the constant bit rate
  * tells.
@@ -35,8 +35,13 @@
 /* The samples the decoder itself delays the sound by (the filter bank and the transform's overlap). */
 #define MP3_DECODER_DELAY	529U
 
-/* The frames read before a seek's target, so that the decoder's kept data is filled. */
-#define MP3_PREROLL		10U
+/*
+ * The frames read before a seek's target, so that the decoder has the main data kept from the frames before.  A frame's
+ * main data may begin up to 255 bytes back at the low rates (511 at the MPEG-1 rates), and the smallest frame holds 9
+ * bytes of main data (8 kbit/s at 24000 Hz with a CRC), so 29 frames may be needed; one or two more settle the overlap
+ * of the transform and the synthesis filter.
+ */
+#define MP3_PREROLL		32U
 
 /* The frames between two places whose offsets are remembered. */
 #define MP3_MARK_FRAMES		256U
