@@ -249,7 +249,7 @@
 #define COMPILE_MAX_INPUTS	I915_SHADER_MAX_INPUTS
 
 /* The highest sampler index the sample descriptor can name. */
-#define COMPILE_MAX_SAMPLER	14U
+#define COMPILE_MAX_SAMPLER	15U
 
 /* The deepest nesting of loops the code generator follows. */
 #define COMPILE_MAX_LOOPS	16U
@@ -391,10 +391,16 @@
 #define COMPILE_GATHER_CHANNEL_SHIFT	16U
 
 /*
- * A pulled uniform block's address register holds the low and the high
- * word of the address, then the range's bytes (as a storage buffer's).
+ * A pulled uniform block's address holds the low and the high word of the
+ * address, then the range's bytes (as a storage buffer's).
  */
 #define COMPILE_BLOCK_RANGE_BYTE	8U
+
+/*
+ * The push data bytes of one block that is an address: the address's two
+ * words, the range's bytes and a zero word, two to a register.
+ */
+#define COMPILE_ADDRESS_BYTES		16U
 
 /*
  * A64 untyped surface read and write of one channel, SIMD8, stateless
@@ -6035,7 +6041,7 @@ i915_compile_fragment_payload(
  * below its first byte to the one above its last, and each storage
  * buffer's address.  When that is more than I915_SHADER_MAX_PUSH_BYTES,
  * the largest uniform blocks are pulled, one after another, until the rest
- * fits: a pulled block takes one register, its address and range, and the
+ * fits: a pulled block takes sixteen bytes, its address and range, and the
  * kernel reads its words from memory (i915_compile_load_block()).
  */
 static void
@@ -6068,14 +6074,14 @@ i915_compile_blocks(
 			return;
 		}
 
-		/* The block's range, widened to whole registers; a storage buffer's address takes one register. */
+		/* The block's range, widened to whole registers; a storage buffer's address takes sixteen bytes. */
 		first = uniform->offset & ~31U;
 		end = (uniform->offset + uniform->size + 31U) & ~31U;
 		state->block_address[state->block_count] = 0U;
 		state->block_pulled[state->block_count] = 0U;
 		if (uniform->kind == DRV_GPU_IR_UNIFORM_STORAGE) {
 			first = 0U;
-			end = 32U;
+			end = COMPILE_ADDRESS_BYTES;
 			state->block_address[state->block_count] = 1U;
 		}
 
@@ -6095,7 +6101,7 @@ i915_compile_blocks(
 		state->block_address[index] = 1U;
 		state->block_pulled[index] = 1U;
 		state->block_first_byte[index] = 0U;
-		state->block_bytes[index] = 32U;
+		state->block_bytes[index] = COMPILE_ADDRESS_BYTES;
 	}
 
 	/* Pulls the largest pushed uniform block while the push data would be too large. */
@@ -6131,11 +6137,11 @@ i915_compile_blocks(
 			return;
 		}
 
-		/* The block is read from memory: its register holds its address and range. */
+		/* The block is read from memory: its sixteen bytes hold its address and range. */
 		state->block_address[largest] = 1U;
 		state->block_pulled[largest] = 1U;
 		state->block_first_byte[largest] = 0U;
-		state->block_bytes[largest] = 32U;
+		state->block_bytes[largest] = COMPILE_ADDRESS_BYTES;
 	}
 
 	/* Places each block after what comes before it. */
@@ -6144,8 +6150,8 @@ i915_compile_blocks(
 		bytes += state->block_bytes[index];
 	}
 
-	/* The push data takes whole registers. */
-	state->push_regs = bytes / 32U;
+	/* The push data takes whole registers; an odd address leaves half of the last one. */
+	state->push_regs = (bytes + 31U) / 32U;
 }
 
 /*
