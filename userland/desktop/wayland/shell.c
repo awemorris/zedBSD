@@ -3412,7 +3412,8 @@ kwl_glass_committed(
 /*
  * Handles the compositor's shortcuts: Ctrl+Alt+Left and Right, and Alt+Shift+Left
  * and Right, switch to the desktop before and after, Super+Tab opens
- * Wiseview (and while it is open every key is Wiseview's).  Returns 1 when
+ * Wiseview (and while it is open every key is Wiseview's), and the window
+ * keys maximize, minimize and close (half-shell.c).  Returns 1 when
  * the key is the compositor's.
  */
 int
@@ -3501,6 +3502,11 @@ kwl_glass_key(
 		super = 1;
 	surface = sheet_owner(kwl_top_window(server));
 	taken = kwl_arrange_key_swap(server, surface, key, state, super);
+	if (taken)
+		return 1;
+
+	/* The window keys: maximize and restore, minimize and close (half-shell.c). */
+	taken = kwl_half_key(server, key, state);
 	if (taken)
 		return 1;
 
