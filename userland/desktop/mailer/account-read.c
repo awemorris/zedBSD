@@ -15,6 +15,10 @@
  * with it.  A change the service refused is not laid over, and a message the
  * service already moved is shown only under its new key.
  *
+ * The drafts in drafts/ are given with every view: the ones that are still
+ * the user's to write, and the names of those sent meanwhile, which the
+ * caller removes.
+ *
  * Nothing here writes the directory, uses the network or knows the window.
  */
 
@@ -38,10 +42,16 @@
 /* The word of a body whose file cannot be read as a message. */
 #define BODY_DAMAGED		"damaged"
 
+/* A draft as it was when the last view was made. */
+struct seen_draft {
+	char uuid[37];
+	int64_t saved;
+};
+
 /*
  * One reader of one account: the table it reads, and what its last view was
  * made of, so that an unchanged account is told apart from a changed one.
- * pending, stream and made are meaningful together.
+ * pending, stream, seen and made are meaningful together.
  */
 struct mr_reader {
 	char *directory;
@@ -49,6 +59,8 @@ struct mr_reader {
 	struct ol_db *db;
 	struct ol_pending pending;
 	char stream[MB_STREAM_ROOM];
+	struct seen_draft *seen;
+	size_t seen_count;
 	int made;
 };
 
@@ -68,6 +80,8 @@ struct reading {
 	int wanted;
 };
 
+static int drafts_same(const struct mr_reader *reader, const struct mb_draft *drafts, size_t count);
+static int drafts_take(struct mr_reader *reader, const struct ol_pending *pending, struct mr_view *view, struct mb_draft *drafts, size_t count);
 static int view_make(struct mr_reader *reader, const struct ol_pending *pending, const char *stream, struct mr_view **view);
 static int reading_fill(struct reading *reading, const struct ol_pending *pending);
 static int changes_index(struct reading *reading, const struct ol_pending *pending);
@@ -158,7 +172,10 @@ mr_reader_read(
 {
 	struct ol_pending pending;
 	struct mr_view *made;
+	struct mb_draft *drafts;
 	const char *wanted;
+	size_t draft_count;
+	size_t damaged;
 	size_t length;
 	int differs;
 	int same;
@@ -182,13 +199,25 @@ mr_reader_read(
 	if (error != 0)
 		return error;
 
+	/* The drafts on this computer; a drafts/ that cannot be read gives none. */
+	drafts = NULL;
+	draft_count = 0U;
+	error = mb_drafts_read(reader->directory, &drafts, &draft_count, &damaged);
+	if (error == ENOMEM) {
+		ol_pending_clear(&pending);
+		return error;
+	}
+
 	/* Nothing is made when nothing differs from the last view of this folder. */
 	same = 0;
 	if (reader->made != 0)
 		same = ol_pending_same(&reader->pending, &pending);
+	if (same != 0)
+		same = drafts_same(reader, drafts, draft_count);
 	if (same != 0) {
 		differs = strcmp(reader->stream, wanted);
 		if (differs == 0) {
+			mb_drafts_free(drafts, draft_count);
 			ol_pending_clear(&pending);
 			return 0;
 		}
@@ -197,6 +226,15 @@ mr_reader_read(
 	/* Makes the view of the folder. */
 	error = view_make(reader, &pending, wanted, &made);
 	if (error != 0) {
+		mb_drafts_free(drafts, draft_count);
+		ol_pending_clear(&pending);
+		return error;
+	}
+
+	/* Gives the view the drafts, which it takes, and remembers them. */
+	error = drafts_take(reader, &pending, made, drafts, draft_count);
+	if (error != 0) {
+		mr_view_free(made);
 		ol_pending_clear(&pending);
 		return error;
 	}
@@ -274,6 +312,38 @@ mr_reader_body(
 }
 
 /*
+ * Tells what a draft of the account is next to the changes that wait, and
+ * marks it unsure when it may have been sent already.
+ */
+int
+mr_reader_draft_state(
+	struct mr_reader *reader,
+	struct mb_draft *draft,
+	unsigned *state)
+{
+	struct ol_pending pending;
+	int unsure;
+	int error;
+
+	if (reader == NULL || draft == NULL || state == NULL)
+		return EINVAL;
+
+	/* The changes that wait now. */
+	error = ol_pending_read(reader->db, reader->directory, &pending);
+	if (error != 0)
+		return error;
+	error = mb_draft_state(reader->db, pending.changes, pending.count, draft, state, &unsure);
+	ol_pending_clear(&pending);
+	if (error != 0)
+		return error;
+	if (unsure != 0)
+		draft->unsure = 1;
+
+	/* Succeeded: the state is told. */
+	return 0;
+}
+
+/*
  * Closes a reader and releases what it remembers.
  */
 void
@@ -284,6 +354,7 @@ mr_reader_close(
 	if (reader == NULL)
 		return;
 
+	free(reader->seen);
 	ol_pending_clear(&reader->pending);
 	ol_db_close(reader->db);
 	free(reader->directory);
@@ -310,6 +381,8 @@ mr_view_free(
 	}
 
 	free(view->lines);
+	mb_drafts_free(view->drafts, view->draft_count);
+	free(view->going);
 	mb_folders_free(view->folders, view->folder_count);
 	free(view);
 }
@@ -327,6 +400,94 @@ mr_body_clear(
 
 	ml_mime_release(&body->parsed);
 	memset(body, 0, sizeof(*body));
+}
+
+/* Whether the drafts are those of the last view, saved at the same times. */
+static int
+drafts_same(
+	const struct mr_reader *reader,
+	const struct mb_draft *drafts,
+	size_t count)
+{
+	size_t index;
+	int differs;
+
+	if (count != reader->seen_count)
+		return 0;
+
+	for (index = 0U; index < count; index++) {
+		differs = strcmp(drafts[index].uuid, reader->seen[index].uuid);
+		if (differs != 0 || drafts[index].saved != reader->seen[index].saved)
+			return 0;
+	}
+
+	return 1;
+}
+
+/*
+ * Puts the drafts that are the user's into the view and names those that were
+ * sent; a draft taken back from a send that still waits shows nowhere.  Takes
+ * drafts, also when it fails.
+ */
+static int
+drafts_take(
+	struct mr_reader *reader,
+	const struct ol_pending *pending,
+	struct mr_view *view,
+	struct mb_draft *drafts,
+	size_t count)
+{
+	struct seen_draft *seen;
+	size_t index;
+	unsigned state;
+	int unsure;
+	int error;
+
+	/* What this view is made of, and room for both lists. */
+	seen = calloc(count + 1U, sizeof(*seen));
+	view->going = calloc(count + 1U, sizeof(view->going[0]));
+	if (seen == NULL || view->going == NULL) {
+		free(seen);
+		mb_drafts_free(drafts, count);
+		return ENOMEM;
+	}
+
+	/* Each draft's state; one that cannot be told is shown. */
+	for (index = 0U; index < count; index++) {
+		(void)snprintf(seen[index].uuid, sizeof(seen[index].uuid), "%s", drafts[index].uuid);
+		seen[index].saved = drafts[index].saved;
+		state = MB_DRAFT_MINE;
+		unsure = 0;
+		error = mb_draft_state(reader->db, pending->changes, pending->count, &drafts[index], &state, &unsure);
+		if (error != 0)
+			state = MB_DRAFT_MINE;
+		if (unsure != 0)
+			drafts[index].unsure = 1;
+
+		/* Sent: named for the caller to remove. */
+		if (state == MB_DRAFT_GOING) {
+			(void)snprintf(view->going[view->going_count], sizeof(view->going[0]), "%s", drafts[index].uuid);
+			view->going_count++;
+		}
+
+		/* The user's: it stays in the list, moved down over those left out. */
+		if (state == MB_DRAFT_MINE) {
+			drafts[view->draft_count] = drafts[index];
+			view->draft_count++;
+			if (view->draft_count != index + 1U)
+				mb_draft_init(&drafts[index]);
+			continue;
+		}
+		mb_draft_clear(&drafts[index]);
+	}
+	view->drafts = drafts;
+
+	free(reader->seen);
+	reader->seen = seen;
+	reader->seen_count = count;
+
+	/* Succeeded: the view has the drafts. */
+	return 0;
 }
 
 /* Makes a view of one folder from the table and the changes that wait. */

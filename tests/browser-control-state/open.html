@@ -1,0 +1,9 @@
+<!doctype html><style>body{margin:0}input,select,b{display:block;position:absolute;left:10px;width:200px;height:24px;margin:0} :open + p{will-change:transform}</style>
+<select id=s style=top:10px><option>one<option>two</select><p></p><input type=date id=d style=top:50px><p></p><input id=n list=l style=top:90px><p></p><datalist id=l><option>q<option>qq</datalist><b id=x style=top:300px>x</b>
+<script>var A=['s','d','n'].map(i=>document.getElementById(i));
+function g(){return A.map(e=>e.id+' '+e.matches(':open')+' '+getComputedStyle(e.nextElementSibling).willChange).join(', ')}
+var old='';function look(w){var t=g();if(t!=old){old=t;console.log('TT '+w+' '+t)}} look('start');
+setInterval(function(){look('now')},5);
+x.onclick=function(){s.showPicker();look('script s')}
+addEventListener('keyup',function(e){look('keyup')});
+</script>

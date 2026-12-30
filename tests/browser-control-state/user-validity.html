@@ -1,0 +1,13 @@
+<!doctype html><style>body{margin:0}input,select,textarea,b{display:block;position:absolute;left:10px;width:200px;height:24px;margin:0}
+:open + p{will-change:transform}</style>
+<input id=r required style=top:10px><input id=o style=top:50px><textarea id=t required style=top:90px></textarea><input id=v value=abc required style=top:130px>
+<select id=s style=top:170px><option>one<option>two</select><p id=ps></p><input type=date id=d style=top:210px><p id=pd></p><select id=m multiple style=top:250px;height:40px><option>one</select><p id=pm></p>
+<input id=n list=l style=top:310px><datalist id=l><option>q<option>qq</datalist><input type=color id=c style=top:340px><p id=pc></p>
+<b id=x style=top:400px>log</b>
+<script>let n=0;function u(e){return e.id+(e.matches(':user-invalid')?' invalid':e.matches(':user-valid')?' valid':' -')}
+function g(e){let p=e.nextElementSibling;return e.id+' '+e.matches(':open')+(p.localName=='p'?' '+getComputedStyle(p).willChange:'')}
+x.onmousedown=e=>{e.preventDefault();n++;console.log('TT '+n+' '+[r,o,t,v].map(u).join(', ')+' | '+[s,d,m,n1,c].map(g).join(', '))}
+const n1=document.getElementById('n');
+addEventListener('change',e=>console.log('TT change '+e.target.id+' '+u(e.target)));
+let old='';function look(){let t=[s,d,m,n1,c].map(g).join(', ');if(t!=old){old=t;console.log('TT open '+t)}requestAnimationFrame(look)}look();
+</script>

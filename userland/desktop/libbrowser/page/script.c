@@ -2139,7 +2139,7 @@ page_start_scripts(
 	host.snap_place = page_snap_place;
 	host.scroll_rest = page_snap_rest;
 	host.scroll_script = page_scroll_motion_script;
-	host.scroll_motion = page_scroll_motion_step;
+	host.scroll_motion = page_motion_step;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
@@ -6973,7 +6973,7 @@ script_prepare_external(
 	error = page_integrity_attribute(script, &entry->integrity);
 	if (error == 0)
 		error = vm_string_to_utf8(src, &href);
-	/* A source that names nothing is fetched from nowhere and fails at the next checkpoint. */
+	/* A source that names nothing is fetched from nowhere and fails in a later task. */
 	blank = error == 0 && page_url_blank(wb_buffer_string(&href));
 	if (blank) {
 		/* Nothing to resolve. */
@@ -7071,7 +7071,12 @@ script_prepare_external(
 		wb_buffer_release(&origin);
 		ahead = taken;
 	}
-	if (blank) {
+	if (blank && kind == PAGE_SCRIPT_ADDED) {
+		/* Its error event is a task of its own, after what the parser or the running script still has to run. */
+		entry->failed = 1;
+		entry->queued = 1;
+		page->scripts_queued++;
+	} else if (blank) {
 		entry->failed = 1;
 		entry->ready = 1;
 	} else if (taken != NULL && taken->pending) {
@@ -7617,7 +7622,7 @@ script_run_ready(
 	return error;
 }
 
-/* Promotes module scripts queued for a separate task and runs them. */
+/* Promotes the scripts queued for a separate task and runs them. */
 static int
 script_run_queued(
 	struct page *page)
@@ -7628,7 +7633,7 @@ script_run_queued(
 	int found;
 	int error;
 
-	/* Nothing to do when no module script waits for a task turn. */
+	/* Nothing to do when no script waits for a task turn. */
 	if (page->scripts_queued == 0)
 		return 0;
 
@@ -7654,7 +7659,7 @@ script_run_queued(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: queued module scripts ran. */
+	/* Succeeded: the queued scripts ran. */
 	return 0;
 }
 
