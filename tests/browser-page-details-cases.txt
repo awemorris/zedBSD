@@ -396,3 +396,7 @@ var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({wid
 <script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
 = n f b s v b
 = all fill visiblepainted auto
+@@ contents-element-animation-events
+<style>#a,#c,#d{display:contents}#a{animation:k .05s}#c{animation:k .05s,j .05s}#d>b{animation:j .05s}@keyframes k{from{color:red}to{color:blue}}@keyframes j{from{top:0}to{top:1px}}</style><div id=a>x<i>y</i>z<p>p</p>q</div><div id=c><div id=d><b id=e>x</b></div><u>k</u></div><script>var l=[];['animationstart','animationend'].forEach(function(n){document.addEventListener(n,function(e){l.push(n+':'+e.target.id+':'+e.animationName)})});onload=function(){t($('a').getAnimations().length,$('c').getAnimations().length);setTimeout(function(){l=l.filter(function(x){return x[9]==='s'});t(l.sort().join(' '))},120)}</script>
+= 1 2
+= animationstart:a:k animationstart:c:j animationstart:c:k animationstart:e:j

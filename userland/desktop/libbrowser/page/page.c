@@ -6410,6 +6410,43 @@ page_animations_svg(
 }
 
 /*
+ * Tells the prelude of the animations of the elements of display: contents above a node that has a box, the outermost first: they have no
+ * box of their own.  *found is set as the walk sets it for a box.
+ */
+static void
+page_animations_contents(
+	const struct page_motion_scope *scope,
+	struct dom_node *up,
+	int depth,
+	int *found)
+{
+	const struct css_style *kept;
+	struct dom_element *element;
+	uint32_t pass;
+	int animates;
+
+	/* Only an element of display: contents, up to the first that is not. */
+	if (depth > LAYOUT_DEPTH_MAX || up == NULL || up->type != DOM_ELEMENT)
+		return;
+	element = (struct dom_element *)up;
+	kept = css_engine_kept_style(scope->css, element);
+	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+		return;
+
+	/* The ones above it come first. */
+	page_animations_contents(scope, up->parent, depth + 1, found);
+
+	/* Its own animations, told once in a pass (the pass of the transitions that comes after this walk numbers it). */
+	pass = scope->window->transition_pass + 1U;
+	animates = css_style_animates(kept);
+	if (animates && element->animation_contents_pass != pass) {
+		element->animation_contents_pass = pass;
+		*found = 1;
+		page_animations_name(scope, element, kept);
+	}
+}
+
+/*
  * Tells the prelude which boxes, and elements inside an svg, have a running animation (page_animations_name).  *found is set when a box
  * of an element, or an element inside an svg, has an animation or a transition, or its element transition records.
  */
@@ -6421,11 +6458,18 @@ page_animations_walk(
 	int *found)
 {
 	const struct layout_box *child;
+	const struct dom_node *climbed;
 	struct dom_element *element;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
+	climbed = NULL;
 	for (child = box; child != NULL; child = child->next) {
+		/* The elements of display: contents above the first of the boxes that follow each other under one parent. */
+		if (child->node != NULL && !child->vt_tree && child->node->parent != climbed) {
+			climbed = child->node->parent;
+			page_animations_contents(scope, child->node->parent, 0, found);
+		}
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && (((const struct dom_element *)child->node)->transition_count != 0U ||
 		    (child->style != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL))))
 			*found = 1;
