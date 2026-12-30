@@ -32,6 +32,19 @@ msg	The disk is full.
 msg	The connection was lost.
 msg	The file could not be saved.
 msg	Show in Files
+# The months of the history's day headings (shell/library-view.c), drawn with kl_trc("month", month).
+ctx	month	Jan
+ctx	month	Feb
+ctx	month	Mar
+ctx	month	Apr
+ctx	month	May
+ctx	month	Jun
+ctx	month	Jul
+ctx	month	Aug
+ctx	month	Sep
+ctx	month	Oct
+ctx	month	Nov
+ctx	month	Dec
 # The bar that looks for words in the page (browser/shell/find.c, drawn with kl_tr):
 # what its empty field says.
 msg	Find in page

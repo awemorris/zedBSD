@@ -83,6 +83,12 @@ main(
 	check("pdf has two", count == 2);
 	check("pdf viewer first", count > 0 && offer_is(&ways[0], "PDF Viewer", path));
 
+	/* A WAVE song opens in Music. */
+	(void)snprintf(path, sizeof(path), "%s/bin/music %%f", argv[1]);
+	count = ow_offers("audio/wav", ways, OW_WAYS);
+	check("wav has two", count == 2);
+	check("music first", count > 0 && offer_is(&ways[0], "Music", path));
+
 	/* A short list keeps to its room. */
 	count = ow_offers("application/x-test", ways, 2);
 	check("capacity", count == 2);

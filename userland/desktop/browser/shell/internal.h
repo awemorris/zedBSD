@@ -967,8 +967,11 @@ struct shell_tab_row {
 /* The menu's item that shows the folder of the downloads. */
 #define SHELL_MENU_DOWNLOADS	18U
 
+/* The item that shows the history. */
+#define SHELL_MENU_HISTORY	19U
+
 /* The menu's item that looks for words in the page (find.c). */
-#define SHELL_MENU_FIND		19U
+#define SHELL_MENU_FIND		20U
 
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
@@ -1246,11 +1249,19 @@ struct shell_app_news {
 /* Finds the window of the shell that a libkeiland window belongs to (NULL when none does, for a window that is gone). */
 typedef struct shell_window *(*shell_window_find)(void *context, struct kl_window *kui);
 
+/* The dispatch's way to a window of the program's own that find does not know (the library's): it hears its input. */
+typedef void (*shell_window_other)(void *context, struct kl_window *window, const struct kl_window_event *event);
+
 /* The application and its windows (window.c). */
 int shell_app_open(struct kl_app **app, const char *display);
-int shell_app_dispatch(struct kl_app *app, int timeout, shell_window_find find, void *context, struct shell_latency *latency,
+int shell_app_dispatch(struct kl_app *app, int timeout, shell_window_find find, shell_window_other other, void *context, struct shell_latency *latency,
     struct shell_app_news *news);
 void shell_app_close(struct kl_app *app);
+
+/* Forgets the closed tabs a removal from the history takes (shell.c). */
+struct shell_program;
+struct history_erase;
+void shell_closed_forget(struct shell_program *program, const struct history_erase *erase);
 int shell_window_open(struct shell_window *window, struct kl_app *app, uint32_t width, uint32_t height, const char *title, unsigned present);
 int shell_window_pending(const struct shell_window *window);
 void shell_window_drop(struct shell_window *window);

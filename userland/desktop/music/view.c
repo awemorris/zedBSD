@@ -981,7 +981,7 @@ view_content(
 
 	/* No songs at all. */
 	if (total == 0U) {
-		words = kl_tr("Put m4a files in the Music folder to see them here.");
+		words = kl_tr("Put songs in the Music folder to see them here.");
 		(void)kl_text_draw(style->text, style->canvas, area->x + 28, area->y + VIEW_HEADER + 40, words, strlen(words), VIEW_TEXT_NAME, 0, style->theme->text_faint);
 		return;
 	}

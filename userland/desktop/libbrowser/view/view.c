@@ -453,6 +453,8 @@ struct browser_view {
 	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
+	/* How many times the view came to a new entry of its history (browser_view_visit). */
+	uint64_t visits;
 	layout_unit scroll_y;
 	/* How far the scroll moved with the content it shows, all its life (CSS pixels, browser_view_scroll_held). */
 	double scroll_held;
@@ -974,10 +976,12 @@ static void view_authenticator_cancel(void *context, struct bind_window *window,
 static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
 static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
 static void view_zoom_tell(struct browser_view *view, int step);
+static void view_library_tell(struct browser_view *view, int what);
 static int view_find_of_key(const char *key, uint32_t modifiers);
 static void view_find_ask(struct browser_view *view, int step);
 static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
+static int view_library_of_key(const char *key, uint32_t modifiers);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
 static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
@@ -1976,6 +1980,26 @@ browser_view_load_progress(
 
 	/* Nothing loads. */
 	return -1;
+}
+
+/*
+ * Reports the number of the entry of the history the view came to.
+ */
+uint64_t
+browser_view_visit(
+	const struct browser_view *view)
+{
+	int windowed;
+	const struct view_snapshot *shown;
+
+	/* A view of its own threads: the state it published. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		shown = view_front_snapshot(view);
+		return shown->visits;
+	}
+
+	return view->visits;
 }
 
 /* Stops the page being fetched, if any (the load callback hears BROWSER_LOAD_STOPPED). */
@@ -8392,6 +8416,7 @@ view_fill_snapshot(
 	/* The history, the load, the scroll and the document. */
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
+	snapshot->visits = view->visits;
 	view_history_reach(view, &snapshot->reach);
 	snapshot->resubmits = 0;
 	if (view->callbacks.resubmit != NULL && view->history_index < view->history_count && view->history_post[view->history_index].post != NULL)
@@ -9681,6 +9706,7 @@ view_show_page(
 		view->history_referrer[view->history_count] = referrer_copy;
 		view->history_index = view->history_count;
 		view->history_count++;
+		view->visits++;
 	} else if (step == VIEW_STEP_REPLACE) {
 		/* The replaced step takes the new location; the steps after it stay, and so does a page kept for another step. */
 		for (index = view->kept_count; index > 0; index--) {
@@ -9692,6 +9718,9 @@ view_show_page(
 		view->history[history_index] = history_copy;
 		view->history_referrer[history_index] = referrer_copy;
 		view->history_index = history_index;
+		/* A reload in its place is no new entry. */
+		if (!page->history_reloaded)
+			view->visits++;
 	} else {
 		/* Publishes the destination only after its page has replaced the old one, at the location it arrived at. */
 		free(view->history[history_index]);
@@ -15719,8 +15748,10 @@ view_history_take(
 		return 0;
 	view->history_entries[view->history_index] = bind_window_history_own(view->page->window);
 
-	/* A push ends the steps after this one. */
+	/* A push is a new entry and ends the steps after this one. */
 	pushed = bind_take_history_pushed(view->page->window);
+	if (pushed)
+		view->visits++;
 	if (!pushed || view->history_index + 1U >= view->history_count)
 		return 0;
 	view_history_truncate(view);
@@ -16358,12 +16389,18 @@ view_history_of_key(
 	uint32_t modifiers)
 {
 	int zoom;
+	int library;
 	int find;
 
 	/* Control with the plus, the minus or the zero asks for the page larger, smaller or at its own size. */
 	zoom = view_zoom_of_key(key, modifiers);
 	if (zoom != VIEW_HISTORY_NONE)
 		return zoom;
+
+	/* Control with H, D, and with Shift O or B, asks for the program's history and bookmarks. */
+	library = view_library_of_key(key, modifiers);
+	if (library != VIEW_HISTORY_NONE)
+		return library;
 
 	/* Control with F and G, and F3, ask for the search in the page. */
 	find = view_find_of_key(key, modifiers);
@@ -16418,6 +16455,14 @@ view_history_do(
 		view_zoom_tell(view, -1);
 	else if (action == VIEW_ZOOM_NONE)
 		view_zoom_tell(view, 0);
+	else if (action == VIEW_LIBRARY_HISTORY)
+		view_library_tell(view, BROWSER_LIBRARY_HISTORY);
+	else if (action == VIEW_LIBRARY_ADD)
+		view_library_tell(view, BROWSER_LIBRARY_ADD);
+	else if (action == VIEW_LIBRARY_BOOKMARKS)
+		view_library_tell(view, BROWSER_LIBRARY_BOOKMARKS);
+	else if (action == VIEW_LIBRARY_BAR)
+		view_library_tell(view, BROWSER_LIBRARY_BAR);
 	else if (action == VIEW_FIND_OPEN)
 		view_find_ask(view, 0);
 	else if (action == VIEW_FIND_NEXT)
@@ -16468,6 +16513,61 @@ view_zoom_tell(
 	/* The program lays the view out at its new scale, which it may do from inside the call. */
 	if (view->callbacks.zoom != NULL)
 		view->callbacks.zoom(view->callbacks.context, view, step);
+}
+
+/* The history or bookmarks a key asks for, with Control alone or with Shift (VIEW_HISTORY_NONE for every other key). */
+static int
+view_library_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	uint32_t held;
+	int same;
+
+	/* Only Control, alone or with Shift, and neither Alt nor Meta. */
+	held = modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT | BROWSER_MOD_ALT | BROWSER_MOD_META);
+
+	/* Control alone: H shows the history, D bookmarks the page. */
+	if (held == BROWSER_MOD_CTRL) {
+		same = strcmp(key, "h");
+		if (same != 0)
+			same = strcmp(key, "H");
+		if (same == 0)
+			return VIEW_LIBRARY_HISTORY;
+		same = strcmp(key, "d");
+		if (same != 0)
+			same = strcmp(key, "D");
+		if (same == 0)
+			return VIEW_LIBRARY_ADD;
+		return VIEW_HISTORY_NONE;
+	}
+
+	/* Control with Shift: O shows the bookmarks, B their bar; with Shift the key's name is a capital. */
+	if (held != (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT))
+		return VIEW_HISTORY_NONE;
+	same = strcmp(key, "O");
+	if (same != 0)
+		same = strcmp(key, "o");
+	if (same == 0)
+		return VIEW_LIBRARY_BOOKMARKS;
+	same = strcmp(key, "B");
+	if (same != 0)
+		same = strcmp(key, "b");
+	if (same == 0)
+		return VIEW_LIBRARY_BAR;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for its history or bookmarks; a program that keeps neither hears nothing. */
+static void
+view_library_tell(
+	struct browser_view *view,
+	int what)
+{
+	if (view->callbacks.library_ask != NULL)
+		view->callbacks.library_ask(view->callbacks.context, view, what);
 }
 
 /*

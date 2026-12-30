@@ -343,8 +343,9 @@ add_library(mikuscape_browser STATIC ${MIKUSCAPE_BROWSER_SOURCES})
 
 # The browser app's user interface, without the POSIX entry, with the one of the Windows program that protects its data.
 mikuscape_make_list(MIKUSCAPE_UI_SOURCES userland/desktop/browser/sources.mk KEILAND_BROWSER_SOURCES)
-list(REMOVE_ITEM MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_ROOT}/userland/desktop/browser/main-posix.c)
-list(APPEND MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_DIR}/protect.c)
+list(REMOVE_ITEM MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_ROOT}/userland/desktop/browser/main-posix.c
+  ${MIKUSCAPE_ROOT}/userland/desktop/browser/shell/library-file.c)
+list(APPEND MIKUSCAPE_UI_SOURCES ${MIKUSCAPE_DIR}/protect.c ${MIKUSCAPE_DIR}/library-file.c)
 add_library(mikuscape_ui STATIC ${MIKUSCAPE_UI_SOURCES})
 target_include_directories(mikuscape_ui PRIVATE ${MIKUSCAPE_ROOT}/userland/desktop/browser)
 target_compile_definitions(mikuscape_ui PRIVATE SHELL_APPLICATION_ID="Mikuscape")

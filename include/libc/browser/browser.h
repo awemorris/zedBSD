@@ -402,6 +402,12 @@ enum browser_dump {
 #define BROWSER_BUTTON_BACK		3
 #define BROWSER_BUTTON_FORWARD		4
 
+/* What the person asks of the program's history and bookmarks with a key (the library_ask callback). */
+#define BROWSER_LIBRARY_HISTORY		1	/* Ctrl+H: show the history */
+#define BROWSER_LIBRARY_ADD		2	/* Ctrl+D: bookmark the page */
+#define BROWSER_LIBRARY_BOOKMARKS	3	/* Ctrl+Shift+O: show the bookmarks */
+#define BROWSER_LIBRARY_BAR		4	/* Ctrl+Shift+B: show or hide the bar of bookmarks */
+
 /*
  * The fonts a view draws with: paths of TrueType files for the sans-serif
  * text, the monospace text and the characters the two lack, and the
@@ -934,16 +940,20 @@ struct browser_find {
  *   PDF's viewer took it.  The program lays the view out at another scale
  *   (browser_view_resize_scaled).  NULL: the keys do nothing, and the wheel
  *   scrolls the page.  (BROWSER_API_VERSION 22: the callbacks gained zoom.)
+ * - library_ask: the person asks for the program's history or bookmarks with
+ *   a key (what is a BROWSER_LIBRARY_ value), and the page's scripts did not
+ *   take the key.  NULL: the keys do nothing.  (BROWSER_API_VERSION 25: the
+ *   callbacks gained library_ask.)
  * - find_told: what the search browser_view_find asked for has found so
  *   far: once it is done, now and then while it goes on, and again when the
  *   page changed or another page came and that is not what was told last.
- *   (BROWSER_API_VERSION 25: the callbacks gained find_told.)
+ *   (BROWSER_API_VERSION 26: the callbacks gained find_told.)
  * - find_ask: the person asks to look for words in the page with Control
  *   and F (step 0), or for the next place (step 1: F3, Control and G) or
  *   the one before (step -1: those with Shift), and the page did not take
  *   the key.  The program shows a field for the words and calls
  *   browser_view_find and browser_view_find_next.  NULL: the keys do
- *   nothing.  (BROWSER_API_VERSION 25: the callbacks gained find_ask.)
+ *   nothing.  (BROWSER_API_VERSION 26: the callbacks gained find_ask.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -974,6 +984,7 @@ struct browser_callbacks {
 	int (*drag_start)(void *context, struct browser_view *view, const struct browser_drag *drag);
 	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
 	void (*zoom)(void *context, struct browser_view *view, int step);
+	void (*library_ask)(void *context, struct browser_view *view, int what);
 	void (*find_told)(void *context, struct browser_view *view, const struct browser_find *found);
 	void (*find_ask)(void *context, struct browser_view *view, int step);
 };
@@ -1508,6 +1519,15 @@ void browser_view_stop(struct browser_view *view);
  * (the page shown is the last one loaded).
  */
 int browser_view_load_progress(const struct browser_view *view);
+
+/*
+ * A number that changes each time the view comes to a new entry of its
+ * history: another page (one that replaced its entry too), a pushState or a
+ * fragment's.  Back and Forward, a reload and a replaceState leave it.  A
+ * program that keeps a history of visits compares it with the one it saw
+ * last.  0 before the first page.
+ */
+uint64_t browser_view_visit(const struct browser_view *view);
 
 /* The size in pixels. */
 int browser_view_resize(struct browser_view *view, unsigned width, unsigned height);

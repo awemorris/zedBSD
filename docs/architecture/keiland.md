@@ -1880,6 +1880,39 @@ a popup (or when that window is gone), a window of its own at the size asked
 of the program opens in a new tab of the window it is handed to, or in a window
 of its own when that window holds its 32 tabs or is closing.
 
+## The Browser App's library
+
+The Browser App records the pages visited and shows them in a window of its
+own, the Library (Ctrl+H or Go, History).  The key is one of the page's first:
+the view tells its program (`library_ask`) only when the page did not take it.
+
+The history is the file `library/history` of the application's data directory
+([shell/history.h](../../userland/desktop/browser/shell/history.h)): a header
+with a version, a generation and the time of the last pruning, then one line
+for each visit and each later title of it, with tabs between the fields.
+Appending adds lines; pruning (visits older than 90 days, and those beyond
+50000) and erasing write the file anew with the next generation and rename it
+over the old one.  A file of another version is left as it is.  The files of
+the folder are read and written under a `flock` of its own lock file, so that
+two instances of the program do not spoil each other; the folder is 0700 and
+the files 0600.  A system without files of this kind (Windows) answers
+`ENOTSUP` and keeps no history.
+
+A thread of its own ([shell/library.c](../../userland/desktop/browser/shell/library.c))
+does everything that waits for the disk, in the order asked, so that the
+window never waits.  Visits are written without an answer; a load answers with
+a list and wakes the program's loop, which takes it between two rounds.
+
+The Library's window is not a page: it is a `kl_ui` window of the same
+application and loop
+([shell/library-window.c](../../userland/desktop/browser/shell/library-window.c),
+drawn by [shell/library-view.c](../../userland/desktop/browser/shell/library-view.c)),
+so that no page can read the history, and it shows no page's content other than
+titles and addresses as plain text.  There is at most one; it lives only while
+a browser window does, and opens pages in the browser window that asked for it
+last.  It is read again when asked for again and when it gets the keyboard more
+than a second after its last reading; closing it frees what was read.
+
 The bar that looks for words in the page
 ([shell/find.c](../../userland/desktop/browser/shell/find.c)) is one for a
 window, with its words kept per tab. One part has the keyboard at a time: the

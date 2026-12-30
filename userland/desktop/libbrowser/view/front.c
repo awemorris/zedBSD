@@ -162,6 +162,7 @@ enum front_note_kind {
 	FRONT_NOTE_DRAG_START,
 	FRONT_NOTE_RESUBMIT,
 	FRONT_NOTE_ZOOM,
+	FRONT_NOTE_LIBRARY_ASK,
 	FRONT_NOTE_FIND,
 	FRONT_NOTE_FIND_ASK
 };
@@ -468,6 +469,7 @@ static int front_drag_start(void *context, struct browser_view *view, const stru
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
 static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void front_zoom(void *context, struct browser_view *view, int step);
+static void front_library_ask(void *context, struct browser_view *view, int what);
 static void front_find_told(void *context, struct browser_view *view, const struct browser_find *found);
 static void front_find_ask(void *context, struct browser_view *view, int step);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
@@ -545,6 +547,8 @@ view_front_create(
 		front->inner.resubmit = front_resubmit;
 	if (front->program.zoom != NULL)
 		front->inner.zoom = front_zoom;
+	if (front->program.library_ask != NULL)
+		front->inner.library_ask = front_library_ask;
 	if (front->program.find_told != NULL)
 		front->inner.find_told = front_find_told;
 	if (front->program.find_ask != NULL)
@@ -4696,6 +4700,8 @@ front_snapshot_same(
 	/* The numbers. */
 	if (left->history_index != right->history_index || left->history_count != right->history_count)
 		return 0;
+	if (left->visits != right->visits)
+		return 0;
 	order = memcmp(&left->reach, &right->reach, sizeof(left->reach));
 	if (order != 0)
 		return 0;
@@ -5292,6 +5298,24 @@ front_zoom(
 	(void)front_note(context, &note);
 }
 
+/* The person asked for the history or bookmarks (on the script thread): the program is told on its thread. */
+static void
+front_library_ask(
+	void *context,
+	struct browser_view *view,
+	int what)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the key then asks for nothing). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_LIBRARY_ASK;
+	note.state = what;
+	(void)front_note(context, &note);
+}
+
 /* A key asked for the search (on the script thread): the program is asked on its thread, each in its order. */
 static void
 front_find_ask(
@@ -5577,6 +5601,10 @@ front_tell(
 	case FRONT_NOTE_ZOOM:
 		if (calls->zoom != NULL)
 			calls->zoom(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_LIBRARY_ASK:
+		if (calls->library_ask != NULL)
+			calls->library_ask(calls->context, view, note->state);
 		break;
 	case FRONT_NOTE_FIND:
 		if (calls->find_told != NULL)
