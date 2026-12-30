@@ -307,13 +307,14 @@ struct shell_present {
 	VkFence video_fence[2];
 	int video_busy[2];
 
-	/* Whether the swapchain's images take copies (the question's card and the row of tabs, copied over the page). */
+	/* Whether the swapchain's images take copies (the question's card, the row of tabs and the bar, copied over the page). */
 	int copy;
 	/* Whether the swapchain's images can be copied out of (a backdrop-filter reads the page drawn so far). */
 	int copy_source;
-	/* The host memory the card and the row are copied from, each its own. */
+	/* The host memory the card, the row and the bar are copied from, each its own. */
 	struct shell_present_copy card;
 	struct shell_present_copy row;
+	struct shell_present_copy bar;
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;
@@ -358,7 +359,8 @@ struct shell_present {
 /*
  * A picture copied over the page's frame (the question about a page that
  * does not respond, prompt.c, in its middle; the card of the downloads, at
- * its top right; the row of tabs, tabs.c, along its top): 0xAARRGGBB words,
+ * its top right; the row of tabs, tabs.c, along its top; the bar at the top
+ * right below the row): 0xAARRGGBB words,
  * width by height, packed rows (width 0: none), and how many words the
  * memory holds.
  */
@@ -451,6 +453,10 @@ struct shell_cpu_frame {
  * - strip, strip_changed and drawn_strip: the row of tabs, the same way
  *   (shell_render_strip; width 0: none).  The page is drawn below its rows.
  *
+ * - bar, bar_changed and drawn_bar: a picture at the frame's right edge just
+ *   below the row of tabs (shell_render_bar; width 0: none), over the page
+ *   and under the card.
+ *
  * told is set (atomically) when the drawing thread woke the window's
  * thread and cleared by the window's thread before it reads the state, so
  * that a run of frames wakes it once.
@@ -523,6 +529,9 @@ struct shell_render {
 	struct shell_overlay strip;
 	int strip_changed;
 	struct shell_overlay drawn_strip;
+	struct shell_overlay bar;
+	int bar_changed;
+	struct shell_overlay drawn_bar;
 	int told;
 	struct shell_video *video;
 	int video_pending;
@@ -577,6 +586,51 @@ struct shell_notice {
 	unsigned scale;
 	uint32_t *pixels;
 	size_t pixel_count;
+};
+
+/*
+ * What a tab's search keeps while other tabs show (find.c): whether its bar
+ * is out, whether letters are compared as typed, the words, and what was
+ * told last of what they found.
+ */
+struct shell_find_page {
+	int open;
+	int match_case;
+	struct kl_field field;
+	struct browser_find found;
+	int told;
+};
+
+/*
+ * The bar that looks for words in the page (find.c), one for a window: page
+ * is the front tab's (NULL: none).  focused says the bar has the window's
+ * keyboard, stale that it is to be drawn again; words, steps and shut wait
+ * for the next round, which calls the view.
+ */
+struct shell_find {
+	struct kl_ui *ui;
+	struct shell_find_page *page;
+	int focused;
+	int shown;
+	int stale;
+	int moving;
+	int words;		/* the words or their comparing changed */
+	int steps;		/* the places to go on (below 0: back) */
+	int shut;		/* the bar is to close */
+	int font_told;
+	int composing;
+	int pointed;		/* the pointer is over the bar */
+	int pressed;		/* a button went down on the bar and is held */
+	int finger_down;
+	int32_t finger;
+	uint32_t held_key;	/* the key pressed last while the bar had the keyboard (0: none) */
+	uint32_t *pixels;
+	size_t pixel_count;
+	uint32_t window_width;
+	unsigned scale;
+	uint32_t top;
+	int pixel_width;
+	int pixel_height;
 };
 
 /*
@@ -915,6 +969,9 @@ struct shell_tab_row {
 
 /* The item that shows the history. */
 #define SHELL_MENU_HISTORY	19U
+
+/* The menu's item that looks for words in the page (find.c). */
+#define SHELL_MENU_FIND		20U
 
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
@@ -1351,7 +1408,7 @@ void shell_present_drop(struct shell_present *present, struct browser_view *view
 int shell_present_memory_error(VkResult result);
 VkResult shell_present_premultiply(struct shell_present *present, struct browser_view *view, int on);
 VkResult shell_present_frame(struct shell_present *present, struct browser_view *view, const struct shell_overlay *strip,
-    const struct shell_overlay *overlay, struct shell_video *video, uint64_t *serial);
+    const struct shell_overlay *bar, const struct shell_overlay *overlay, struct shell_video *video, uint64_t *serial);
 int shell_present_fence_take(struct shell_present *present);
 int shell_present_fence_signaled(struct shell_present *present, int index);
 int shell_present_fence_wait(struct shell_present *present, int index, uint64_t nanoseconds);
@@ -1374,6 +1431,7 @@ void shell_render_overlay_right(struct shell_render *render, const uint32_t *pix
 uint64_t shell_render_card_us(struct shell_render *render);
 void shell_render_place_overlay(const struct shell_overlay *overlay, uint32_t width, uint32_t height, struct kl_rect *place);
 void shell_render_strip(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
+void shell_render_bar(struct shell_render *render, const uint32_t *pixels, uint32_t width, uint32_t height);
 void shell_render_stop(struct shell_render *render, void (*pump)(void *context), void *context);
 void shell_render_close(struct shell_render *render);
 void shell_render_presented(struct shell_render *render, uint64_t copied_bytes);
@@ -1426,6 +1484,20 @@ enum shell_notice_change shell_notice_step(struct shell_notice_rule *rule, int p
 int shell_notice_round(struct shell_notice *notice, struct kl_text *text, struct browser_view *view, struct shell_render *render,
     int page, int card, int touch, uint32_t width, unsigned scale, uint64_t now_ms);
 void shell_notice_close(struct shell_notice *notice);
+
+/* The bar that looks for words in the page (find.c). */
+void shell_find_select(struct shell_find *find, struct shell_find_page *page);
+void shell_find_ask(struct shell_find *find, int step);
+void shell_find_told(struct shell_find *find, struct shell_find_page *page, const struct browser_find *found);
+void shell_find_redraw(struct shell_find *find);
+void shell_find_let_go(struct shell_find *find);
+int shell_find_at(const struct shell_find *find, int x, int y);
+int shell_find_input(struct shell_find *find, const struct shell_event *event, int held, uint64_t now_ms);
+int shell_find_touch(struct shell_find *find, const struct shell_touch_event *event, uint64_t now_ms);
+int shell_find_round(struct shell_find *find, struct browser_view *view, struct kl_text *text, struct shell_render *render,
+    uint32_t width, unsigned scale, uint32_t top, uint64_t now_ms);
+void shell_find_caret(struct shell_find *find, struct kl_window *window);
+void shell_find_close(struct shell_find *find);
 
 /* The row of a window's tabs (tabs.c). */
 void shell_tabs_init(struct shell_tab_row *row, struct kl_text *text);

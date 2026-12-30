@@ -144,6 +144,9 @@ convert_stream(
 	int saved_errno;
 	int failed;
 
+	/* Each file starts anew, so that its own byte order mark is read. */
+	(void)iconv(conversion, NULL, NULL, NULL, NULL);
+
 	/* Converts block by block; the start of a cut character stays at the front. */
 	kept = 0;
 	while ((count = fread(bytes + kept, 1, sizeof(bytes) - kept, stream)) > 0) {

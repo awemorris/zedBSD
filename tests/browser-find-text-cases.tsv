@@ -1,0 +1,54 @@
+# The text, the words, the flags (1: as typed), and the places found (UTF-16 units, "-" for none).
+# \uXXXX is a unit; \u0000 is where a block, a line break or a picture parts the text.
+Hello world	hello	0	0-5
+Hello world	hello	1	-
+Hello world	Hello	1	0-5
+a  \n b	a b	0	0-6
+a b	a  b	0	0-3
+a\u00a0b	a b	0	0-3
+ab\u0000cd	bc	0	-
+ab \u0000cd	b c	0	-
+foo\u0000 bar	 bar	0	-
+aaaa	aa	0	0-2 2-4
+aaa	aa	0	0-2
+soft\u00adhyphen	softhyphen	0	0-11
+a\u200bb	ab	0	0-3
+R\u00e9sum\u00e9	resume	0	0-6
+resume	r\u00e9sum\u00e9	0	0-6
+R\u00e9sum\u00e9	resume	1	-
+re\u0301sume\u0301	resume	0	0-8
+\uff21\uff22\uff11	ab1	0	0-3
+ab1	\uff21\uff22\uff11	0	0-3
+ab1	\uff21\uff22\uff11	1	-
+Stra\u00dfe	strasse	0	0-6
+strasse	stra\u00dfe	0	0-7
+\ufb01n	fin	0	0-2
+it\u2019s	it's	0	0-4
+\u03a3\u0391\u03a3	\u03c3\u03b1\u03c2	0	0-3
+\u0130stanbul	istanbul	0	0-8
+\u3042\u30a2	\u3042	0	0-1 1-2
+\u3042\u30a2	\u3042	1	0-1
+\u6771\u4eac\u90fd	\u4eac\u90fd	0	1-3
+\u6771\n\u4eac	\u6771\u4eac	0	0-3
+\u6771\n\u4eac	\u6771 \u4eac	0	-
+\u6771 \u4eac	\u6771\u4eac	0	-
+\u6771\u3000\u4eac	\u6771 \u4eac	0	0-3
+a\nb	ab	0	-
+\u304c	\u304b	0	-
+\u304b\u3099	\u304c	0	0-2
+\u304b\u3099	\u304b	0	-
+\uff76\uff9e\uff8a\uff9f	\u30ac\u30d1	0	0-4
+\uff76\uff9e	\u30ac	1	-
+\uff67	\u30a1	0	0-1
+\u3387	gb	0	0-1
+\u3310	\u30ae\u30ac	0	0-1
+\u304d\u3087\u3046	\u304d\u3088\u3046	0	-
+\u30b3\u30fc\u30d2\u30fc	\u3053\u30fc\u3072\u30fc	0	0-4
+\u30b3-\u30d2-	\u30b3\u30fc\u30d2\u30fc	0	-
+\u0451\u043b\u043a\u0430	\u0435\u043b\u043a\u0430	0	0-4
+\u043c\u043e\u0439	\u043c\u043e\u0438	0	-
+\ud83d\ude00 a	\ud83d\ude00	0	0-2
+\u2026	...	0	0-1
+ab	ab	0	0-2
+ab	abc	0	-
+\u0000\u0000	a	0	-

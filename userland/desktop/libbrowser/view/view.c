@@ -46,6 +46,8 @@
 #include "bind/internal.h"
 #include "canvas/canvas-log.h"
 #include "net/net.h"
+#include "page/find.h"
+#include "page/find-text.h"
 #include "page/page.h"
 #include "paint/canvas-gpu.h"
 #include "paint/gpu.h"
@@ -91,6 +93,12 @@
 
 /* The longest a timer is waited for at once, in milliseconds. */
 #define VIEW_WAIT_MAX		60000.0
+
+/* The most UTF-16 units of words browser_view_find takes. */
+#define VIEW_FIND_UNITS_MAX	1024U
+
+/* The most places find_next moves in one round. */
+#define VIEW_FIND_STEPS_MAX	1000
 
 /* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
 #define VIEW_OVER_REST_NS	100000000U
@@ -749,6 +757,13 @@ struct browser_view {
 	/* The distance the wheel has turned with Control held that is not a zoom step yet (on the thread that runs the page). */
 	double zoom_rest;
 	/*
+	 * What the search in the page looks for (browser_view_find), and the
+	 * page it last searched, compared only: a page shown anew is told of
+	 * again (on the thread that runs the page).
+	 */
+	struct page_find_ask find;
+	const struct page *find_page;
+	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
 	 * stats_lock guards.
@@ -962,6 +977,8 @@ static int view_menu_link(struct browser_view *view, const struct page_pointer *
 static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
 static void view_zoom_tell(struct browser_view *view, int step);
 static void view_library_tell(struct browser_view *view, int what);
+static int view_find_of_key(const char *key, uint32_t modifiers);
+static void view_find_ask(struct browser_view *view, int step);
 static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
 static int view_library_of_key(const char *key, uint32_t modifiers);
@@ -972,6 +989,8 @@ static int view_drag_start(void *context, struct page *page, const struct bind_c
 static void view_drag_forget(struct browser_view *view);
 static int view_offer_valid(const struct browser_drop *drop);
 static void view_drag_round(struct browser_view *view);
+static int view_find_words(const char *text, struct wb_units *units);
+static void view_find_round(struct browser_view *view);
 static int view_offer_types(struct browser_view *view, const struct browser_drop *drop);
 static int view_offer_forms(struct browser_view *view, const struct browser_drop *drop);
 static const struct browser_clipboard_item *view_offer_find(const struct browser_drop *drop, const char *type);
@@ -1401,6 +1420,9 @@ browser_view_destroy(
 	view_post_release(&view->pending_post);
 	free(view->pending_referrer);
 	free(view->pending_rules);
+
+	/* The words the search in the page looked for. */
+	wb_units_release(&view->find.words);
 
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
@@ -2401,6 +2423,15 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* The search in the page, which goes on while the view is seen; a page shown anew has its first round at once. */
+	if (!view->hidden) {
+		media = page_find_timeout(view->page, &view->find);
+		if (view->find.on && view->page != view->find_page)
+			media = 0;
+		if (media >= 0 && (timeout < 0 || media < timeout))
+			timeout = media;
+	}
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(view->scene);
 	if (media >= 0 && (timeout < 0 || media < timeout))
@@ -2715,6 +2746,11 @@ view_process_round(
 	 */
 	if (view->page->document->generation != view->title_generation)
 		view_update_title(view);
+	if (view->page == NULL)
+		return;
+
+	/* The search in the page goes on over the page as the scripts left it. */
+	view_find_round(view);
 	if (view->page == NULL)
 		return;
 
@@ -5354,6 +5390,144 @@ browser_view_focus_field(
 		return error;
 
 	/* Succeeded: the control has the focus. */
+	return 0;
+}
+
+/*
+ * Looks for words in the page shown, its shadow trees and the frames of its
+ * own agent: the search goes on in browser_view_process, and find_told tells
+ * what it finds.  Reports 0, EINVAL without text, E2BIG for too long words,
+ * or ENOMEM.
+ */
+int
+browser_view_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct wb_units words;
+	int windowed;
+	int error;
+
+	/* The words as units, checked before anything changes. */
+	error = view_find_words(text, &words);
+	if (error != 0)
+		return error;
+
+	/* A view of its own threads: the program's thread queues them. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		wb_units_release(&words);
+		error = view_front_find(view, text, flags);
+		return error;
+	}
+
+	/* The new words take the place of the old ones. */
+	wb_units_release(&view->find.words);
+	view->find.words = words;
+	view->find.flags = 0;
+	if ((flags & BROWSER_FIND_MATCH_CASE) != 0U)
+		view->find.flags = FIND_TEXT_AS_TYPED;
+	view->find.on = 1;
+	view->find.serial++;
+	view->find.steps = 0;
+	view->find.reveal = 1;
+	view->find_page = view->page;
+
+	/* Succeeded: the search goes on at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search of browser_view_find, when there is one.  Reports 0 or an
+ * errno value.
+ */
+int
+browser_view_find_end(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_end(view);
+		return error;
+	}
+
+	/* The pages let their copies go at the next round. */
+	view->find.on = 0;
+	view->find.serial++;
+
+	/* Succeeded: nothing more is looked for. */
+	return 0;
+}
+
+/*
+ * Marks the next place the search found, or the one before (backward
+ * nonzero), at the next round.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_next(view, backward);
+		return error;
+	}
+
+	/* Without a search nothing happens; many steps asked before a round are held to a number. */
+	if (!view->find.on)
+		return 0;
+	if (backward && view->find.steps > -VIEW_FIND_STEPS_MAX)
+		view->find.steps--;
+	else if (!backward && view->find.steps < VIEW_FIND_STEPS_MAX)
+		view->find.steps++;
+
+	/* Succeeded: the mark moves at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search, making the place marked the document's selection when
+ * there is one.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_select(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_select(view);
+		return error;
+	}
+
+	/* Without a search nothing happens. */
+	if (!view->find.on)
+		return 0;
+	error = 0;
+	if (view->page != NULL)
+		error = page_find_select(view->page);
+
+	/* The search ends, and the selection is shown. */
+	view->find.on = 0;
+	view->find.serial++;
+	view_changed(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is selected. */
 	return 0;
 }
 
@@ -13386,6 +13560,61 @@ view_drag_round(
 	view_changed(view);
 }
 
+/* Turns the words of browser_view_find into UTF-16 units, refusing no text and too many of them. */
+static int
+view_find_words(
+	const char *text,
+	struct wb_units *units)
+{
+	int error;
+
+	wb_units_init(units);
+	if (text == NULL)
+		return EINVAL;
+	error = wb_utf8_to_units((const unsigned char *)text, strlen(text), units);
+	if (error != 0) {
+		wb_units_release(units);
+		return error;
+	}
+	if (units->length > VIEW_FIND_UNITS_MAX) {
+		wb_units_release(units);
+		return E2BIG;
+	}
+
+	/* Succeeded: the units are the caller's. */
+	return 0;
+}
+
+/* Does a round of the search in the page and tells the program what it found; a view not seen is not searched. */
+static void
+view_find_round(
+	struct browser_view *view)
+{
+	struct browser_find found;
+	void *phase;
+	int told;
+
+	/* Nothing is looked for, and nothing of a search is left in the page. */
+	if (view->hidden || (!view->find.on && view->page->find == NULL))
+		return;
+
+	/* A page shown anew, also one the history kept, is searched anew and marked from what it shows, without moving it. */
+	if (view->find.on && view->page != view->find_page) {
+		page_find_release(view->page);
+		view->find.serial++;
+		view->find.steps = 0;
+		view->find.reveal = 0;
+		view->find_page = view->page;
+	}
+
+	/* The page's text is read and searched, as a unit of the page's own. */
+	phase = view_front_unit_begin(view, 1);
+	told = page_find_round(view->page, &view->find, &found);
+	view_front_unit_end(phase);
+	if (told && view->callbacks.find_told != NULL)
+		view->callbacks.find_told(view->callbacks.context, view, &found);
+}
+
 /* Tells whether the lists of a drag from outside are there, with their names. */
 static int
 view_offer_valid(
@@ -16153,7 +16382,7 @@ view_key_default(
 	return 0;
 }
 
-/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping and the zoom (VIEW_HISTORY_NONE for every other). */
+/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping, the zoom and the search (VIEW_HISTORY_NONE for every other). */
 int
 view_history_of_key(
 	const char *key,
@@ -16161,6 +16390,7 @@ view_history_of_key(
 {
 	int zoom;
 	int library;
+	int find;
 
 	/* Control with the plus, the minus or the zero asks for the page larger, smaller or at its own size. */
 	zoom = view_zoom_of_key(key, modifiers);
@@ -16171,6 +16401,11 @@ view_history_of_key(
 	library = view_library_of_key(key, modifiers);
 	if (library != VIEW_HISTORY_NONE)
 		return library;
+
+	/* Control with F and G, and F3, ask for the search in the page. */
+	find = view_find_of_key(key, modifiers);
+	if (find != VIEW_HISTORY_NONE)
+		return find;
 
 	/* The keys of the history alone, the arrows with Alt and R with Control. */
 	switch (view_key_named(key)) {
@@ -16228,6 +16463,12 @@ view_history_do(
 		view_library_tell(view, BROWSER_LIBRARY_BOOKMARKS);
 	else if (action == VIEW_LIBRARY_BAR)
 		view_library_tell(view, BROWSER_LIBRARY_BAR);
+	else if (action == VIEW_FIND_OPEN)
+		view_find_ask(view, 0);
+	else if (action == VIEW_FIND_NEXT)
+		view_find_ask(view, 1);
+	else if (action == VIEW_FIND_PREVIOUS)
+		view_find_ask(view, -1);
 }
 
 /* The zoom a key asks for with Control alone of Control, Alt and Meta (VIEW_HISTORY_NONE for no zoom key). */
@@ -16327,6 +16568,74 @@ view_library_tell(
 {
 	if (view->callbacks.library_ask != NULL)
 		view->callbacks.library_ask(view->callbacks.context, view, what);
+}
+
+/*
+ * The search a key asks for with neither Alt nor Meta: Control+F opens it,
+ * Control+G and F3 go to the next place, those with Shift to the one before
+ * (VIEW_HISTORY_NONE for no such key).
+ */
+static int
+view_find_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	int ctrl;
+	int shift;
+	int step;
+	int differs;
+
+	/* Alt and Meta make other keys of these. */
+	if ((modifiers & (BROWSER_MOD_ALT | BROWSER_MOD_META)) != 0U)
+		return VIEW_HISTORY_NONE;
+	ctrl = 0;
+	if ((modifiers & BROWSER_MOD_CTRL) != 0U)
+		ctrl = 1;
+	shift = 0;
+	if ((modifiers & BROWSER_MOD_SHIFT) != 0U)
+		shift = 1;
+
+	/* F3 alone, or Control with G, goes to another place. */
+	step = 0;
+	if (ctrl) {
+		differs = strcmp(key, "g");
+		if (differs != 0)
+			differs = strcmp(key, "G");
+		if (differs == 0)
+			step = 1;
+	} else {
+		differs = strcmp(key, "F3");
+		if (differs == 0)
+			step = 1;
+	}
+	if (step) {
+		if (shift)
+			return VIEW_FIND_PREVIOUS;
+		return VIEW_FIND_NEXT;
+	}
+
+	/* Control with F, without Shift. */
+	if (!ctrl || shift)
+		return VIEW_HISTORY_NONE;
+	differs = strcmp(key, "f");
+	if (differs != 0)
+		differs = strcmp(key, "F");
+	if (differs == 0)
+		return VIEW_FIND_OPEN;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for the search field (step 0), or the next place (1) or the one before (-1); a program that does not search hears nothing. */
+static void
+view_find_ask(
+	struct browser_view *view,
+	int step)
+{
+	/* The program searches with browser_view_find and browser_view_find_next, which it may call from inside. */
+	if (view->callbacks.find_ask != NULL)
+		view->callbacks.find_ask(view->callbacks.context, view, step);
 }
 
 /*

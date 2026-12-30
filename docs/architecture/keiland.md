@@ -1810,6 +1810,19 @@ only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
 
+## libbrowser: find in a page
+
+`browser_view_find` searches the page shown, its shadow trees and the frames of its own agent in three steps.
+It gathers the text once from the layout boxes (`page/find.c`), parted by a unit of 0 at each block, line break, control and picture, with the annotations of a ruby after the text around them; the copy stays readable when the layout goes, and the collector keeps its documents (and its nodes, once a tree changed) alive.
+It folds the text into keys (`page/find-text.c`, `find-fold-table.c`): letters of either case and width, accents and both kana are one, white space runs are one space, and what cannot be seen is left out.
+It matches the words' keys with a Knuth-Morris-Pratt table, a few milliseconds a round, and tells `find_told` the count.
+A changed page is read again after a rest of at least 250 ms (20 times what the last reading took), and the old count stands until the new one is done; a page shown anew is searched for the same words.
+PDF documents, frames of other agents, text fields' values and skipped content are not searched.
+The places are painted through the highlight table (`page/highlight.c`, over the custom highlights and a `::selection` rule), pale yellow, and the one marked orange, in black; scripts see neither.
+A selection over a place (one a script or the person makes while the search goes on) is highlighted around it: the place keeps its own color (`page/editing.c`).
+The first place from what is shown is marked (after a change of words, the first from the place marked) and brought into view, centered when out of view; a changed page keeps the mark on the same text without scrolling.
+`browser_view_find_next` moves the mark round the ends; `browser_view_find_select` ends the search and selects the marked place.
+
 ## libbrowser: Back and Forward
 
 The program's Back and Forward (`browser_view_go` by one step, the buttons,
@@ -1899,6 +1912,15 @@ titles and addresses as plain text.  There is at most one; it lives only while
 a browser window does, and opens pages in the browser window that asked for it
 last.  It is read again when asked for again and when it gets the keyboard more
 than a second after its last reading; closing it frees what was read.
+
+The bar that looks for words in the page
+([shell/find.c](../../userland/desktop/browser/shell/find.c)) is one for a
+window, with its words kept per tab. One part has the keyboard at a time: the
+page, the location's field or the bar, and the page hears of it through
+`browser_view_focus`. The input and the view's `find_ask` and `find_told`
+callbacks only remember what was asked; the round of the window's loop draws
+the bar over the frames and calls the view's find functions once for what
+happened since the last one.
 
 ## libbrowser: dedicated workers
 

@@ -45,6 +45,7 @@
  */
 
 #include "page/page.h"
+#include "page/find.h"
 #include "paint/paint.h"
 #include "text/text.h"
 #include "userland/desktop/artwork/compose.h"
@@ -145,7 +146,10 @@ static int editing_caret_next(const struct layout_tree *tree, const struct layou
 static int editing_same_line(const struct layout_rect *caret, const struct layout_rect *glyph);
 static void editing_clamp(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct layout_rect *rect);
 static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset, uint32_t ink);
-static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int underline);
+static int editing_paint_selection(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int *under);
+static int editing_mark_order(const void *first, const void *second);
+static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int underline, const struct wb_vector *covered);
+static int editing_paint_uncovered(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, const struct wb_vector *covered, int *drawn);
 static int editing_selection_styled(const struct layout_tree *tree, const struct dom_node *node);
 static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, int *drawn);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
@@ -1289,6 +1293,7 @@ page_paint_editing(
 	int marked;
 	int backward;
 	int found;
+	int under;
 	int error;
 
 	/* The window of the document, which keeps what this paint draws of its selection (nothing until it does). */
@@ -1306,7 +1311,7 @@ page_paint_editing(
 	if (page->editing.composing && !marked && !page->editing.bare) {
 		found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
 		if (found) {
-			error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 1);
+			error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 1, NULL);
 			if (error != 0)
 				return error;
 		}
@@ -1320,6 +1325,7 @@ page_paint_editing(
 	/* A caret, or a highlight. */
 	first = list->items.count;
 	error = 0;
+	under = 0;
 	if (marked) {
 		/* The chosen part shows by its ground; else the input method's cursor, if it shows. */
 		ink = tree->composition_ink;
@@ -1328,13 +1334,13 @@ page_paint_editing(
 	} else if (start == end && start_offset == end_offset) {
 		error = editing_paint_caret(page, list, tree, start, start_offset, 0);
 	} else {
-		error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 0);
+		error = editing_paint_selection(page, list, tree, document, start, start_offset, end, end_offset, &under);
 	}
 	if (error != 0)
 		return error;
 
-	/* What was drawn, when anything was (a kana input's caret over a character is drawn with the text). */
-	if (list->items.count != first || tree->selection_texts.count != 0 || (list->caret_blocked && start == end && start_offset == end_offset))
+	/* What was drawn, when anything was (a kana input's caret over a character is drawn with the text, a selection under a search's marks by them). */
+	if (list->items.count != first || tree->selection_texts.count != 0 || under || (list->caret_blocked && start == end && start_offset == end_offset))
 		bind_selection_drawn(window, start, start_offset, end, end_offset);
 
 	/* Succeeded: the selection is shown. */
@@ -2583,7 +2589,71 @@ editing_paint_caret(
 	return 0;
 }
 
-/* Highlights the text of a range from its start to its end point, or with underline draws a line under it. */
+/*
+ * Highlights the selected text of a range, leaving off what a search marks in
+ * the document: a mark keeps its own ground there.  *under says the search
+ * has marks in it.
+ */
+static int
+editing_paint_selection(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct dom_document *document,
+	struct dom_node *start,
+	uint32_t start_offset,
+	struct dom_node *end,
+	uint32_t end_offset,
+	int *under)
+{
+	struct wb_vector covered;
+	int error;
+
+	/* The marks, in the order their text nodes are looked up in. */
+	wb_vector_init(&covered, sizeof(struct page_find_mark));
+	error = page_find_marks(page, document, &covered);
+	if (error == 0 && covered.count > 1U)
+		qsort(covered.items, covered.count, covered.item_size, editing_mark_order);
+
+	/* The range around them. */
+	*under = covered.count != 0;
+	if (error == 0)
+		error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 0, &covered);
+	wb_vector_release(&covered);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is highlighted. */
+	return 0;
+}
+
+/* Orders two marks of a search by their text nodes' addresses, then by where they start. */
+static int
+editing_mark_order(
+	const void *first,
+	const void *second)
+{
+	const struct page_find_mark *left;
+	const struct page_find_mark *right;
+
+	left = first;
+	right = second;
+	if (left->node != right->node) {
+		if ((uintptr_t)left->node < (uintptr_t)right->node)
+			return -1;
+		return 1;
+	}
+	if (left->from != right->from) {
+		if (left->from < right->from)
+			return -1;
+		return 1;
+	}
+
+	/* Succeeded: they start together. */
+	return 0;
+}
+
+/* Highlights the text of a range from its start to its end point, or with underline draws a line under it; what covered holds is left off. */
 static int
 editing_paint_range(
 	struct page *page,
@@ -2593,7 +2663,8 @@ editing_paint_range(
 	uint32_t start_offset,
 	struct dom_node *end,
 	uint32_t end_offset,
-	int underline)
+	int underline,
+	const struct wb_vector *covered)
 {
 	struct dom_node *node;
 	struct dom_node *stop;
@@ -2639,7 +2710,7 @@ editing_paint_range(
 			to = ((const struct dom_character_data *)node)->data.length;
 			if (node == end)
 				to = end_offset;
-			error = editing_paint_text(page, list, tree, node, from, to, underline, &drawn);
+			error = editing_paint_uncovered(page, list, tree, node, from, to, underline, covered, &drawn);
 			if (error != 0)
 				return error;
 			if (drawn)
@@ -2652,6 +2723,81 @@ editing_paint_range(
 	}
 
 	/* Succeeded: the range is highlighted. */
+	return 0;
+}
+
+/*
+ * Highlights the parts of a text node from from to to that covered (marks of
+ * a search in editing_mark_order, or NULL) does not hold; *drawn says one of
+ * them was.
+ */
+static int
+editing_paint_uncovered(
+	struct page *page,
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	size_t from,
+	size_t to,
+	int underline,
+	const struct wb_vector *covered,
+	int *drawn)
+{
+	const struct page_find_mark *marks;
+	size_t count;
+	size_t low;
+	size_t high;
+	size_t middle;
+	size_t cut;
+	int piece;
+	int error;
+
+	/* The node's first mark. */
+	marks = NULL;
+	count = 0;
+	if (covered != NULL) {
+		marks = covered->items;
+		count = covered->count;
+	}
+	low = 0;
+	high = count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if ((uintptr_t)marks[middle].node < (uintptr_t)node)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* A node without one is highlighted as it is. */
+	if (low >= count || marks[low].node != node) {
+		error = editing_paint_text(page, list, tree, node, from, to, underline, drawn);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* The part before each of its marks, then the part after the last. */
+	*drawn = 0;
+	while (from < to) {
+		cut = to;
+		if (low < count && marks[low].node == node && marks[low].from < to)
+			cut = marks[low].from;
+		if (cut > from) {
+			error = editing_paint_text(page, list, tree, node, from, cut, underline, &piece);
+			if (error != 0)
+				return error;
+			if (piece)
+				*drawn = 1;
+		}
+		if (cut == to)
+			break;
+		if (marks[low].to > from)
+			from = marks[low].to;
+		low++;
+	}
+
+	/* Succeeded: the rest of the node is highlighted. */
 	return 0;
 }
 

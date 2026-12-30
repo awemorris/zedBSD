@@ -303,6 +303,9 @@ void view_remotes_presented(struct view_remotes *remotes);
 #define VIEW_ZOOM_IN 5
 #define VIEW_ZOOM_OUT 6
 #define VIEW_ZOOM_NONE 7
+#define VIEW_FIND_OPEN 8
+#define VIEW_FIND_NEXT 9
+#define VIEW_FIND_PREVIOUS 10
 #define VIEW_LIBRARY_HISTORY 11
 #define VIEW_LIBRARY_ADD 12
 #define VIEW_LIBRARY_BOOKMARKS 13

@@ -133,7 +133,11 @@ enum front_kind {
 	FRONT_DRAG_DROP,
 	FRONT_DRAG_END,
 	FRONT_FILES,
-	FRONT_RESUBMIT
+	FRONT_RESUBMIT,
+	FRONT_FIND,
+	FRONT_FIND_END,
+	FRONT_FIND_NEXT,
+	FRONT_FIND_SELECT
 };
 
 /* What a notification tells the program. */
@@ -158,7 +162,9 @@ enum front_note_kind {
 	FRONT_NOTE_DRAG_START,
 	FRONT_NOTE_RESUBMIT,
 	FRONT_NOTE_ZOOM,
-	FRONT_NOTE_LIBRARY_ASK
+	FRONT_NOTE_LIBRARY_ASK,
+	FRONT_NOTE_FIND,
+	FRONT_NOTE_FIND_ASK
 };
 
 /*
@@ -256,6 +262,8 @@ struct front_note {
 	float caret[4];
 	/* The number of a resubmit question (0: the one asked before no longer holds). */
 	uint64_t id;
+	/* What the search in the page has found. */
+	struct browser_find find;
 };
 
 /*
@@ -462,6 +470,8 @@ static void front_drag_answer(void *context, struct browser_view *view, unsigned
 static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void front_zoom(void *context, struct browser_view *view, int step);
 static void front_library_ask(void *context, struct browser_view *view, int what);
+static void front_find_told(void *context, struct browser_view *view, const struct browser_find *found);
+static void front_find_ask(void *context, struct browser_view *view, int step);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -539,6 +549,10 @@ view_front_create(
 		front->inner.zoom = front_zoom;
 	if (front->program.library_ask != NULL)
 		front->inner.library_ask = front_library_ask;
+	if (front->program.find_told != NULL)
+		front->inner.find_told = front_find_told;
+	if (front->program.find_ask != NULL)
+		front->inner.find_ask = front_find_ask;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -1487,6 +1501,90 @@ view_front_focus_field(
 		return error;
 
 	/* Succeeded: the focus is queued. */
+	return 0;
+}
+
+/* Queues the words of a search in the page (browser_view_find); find_told answers. */
+int
+view_front_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the words. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND;
+	item.number = (int)flags;
+	item.text = front_copy(text);
+	if (item.text == NULL)
+		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the search is queued. */
+	return 0;
+}
+
+/* Queues the end of the search in the page. */
+int
+view_front_find_end(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_END;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the end is queued. */
+	return 0;
+}
+
+/* Queues a move to the next place found, or the one before. */
+int
+view_front_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_NEXT;
+	item.number = backward;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is queued. */
+	return 0;
+}
+
+/* Queues the end of the search with the place marked selected. */
+int
+view_front_find_select(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_SELECT;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is queued. */
 	return 0;
 }
 
@@ -3197,6 +3295,18 @@ front_execute(
 		break;
 	case FRONT_TEXT_MODE:
 		error = browser_view_text_mode(view, (unsigned)item->number);
+		break;
+	case FRONT_FIND:
+		error = browser_view_find(view, item->text, (unsigned)item->number);
+		break;
+	case FRONT_FIND_END:
+		error = browser_view_find_end(view);
+		break;
+	case FRONT_FIND_NEXT:
+		error = browser_view_find_next(view, item->number);
+		break;
+	case FRONT_FIND_SELECT:
+		error = browser_view_find_select(view);
 		break;
 	case FRONT_FOCUS_FIELD:
 		/* The focus, and the answer with the field's caret. */
@@ -5206,6 +5316,42 @@ front_library_ask(
 	(void)front_note(context, &note);
 }
 
+/* A key asked for the search (on the script thread): the program is asked on its thread, each in its order. */
+static void
+front_find_ask(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The note: how far to go. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FIND_ASK;
+	note.state = step;
+	(void)front_note(context, &note);
+}
+
+/* The search in the page found something (on the script thread): the program is told on its thread, each in its order. */
+static void
+front_find_told(
+	void *context,
+	struct browser_view *view,
+	const struct browser_find *found)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the next report tells the program). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FIND;
+	note.find = *found;
+	(void)front_note(context, &note);
+}
+
 /* Gives the program's answer about the clipboard, queued in an entry, to the view (on the script thread). */
 static void
 front_clipboard_tell(
@@ -5459,6 +5605,14 @@ front_tell(
 	case FRONT_NOTE_LIBRARY_ASK:
 		if (calls->library_ask != NULL)
 			calls->library_ask(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_FIND:
+		if (calls->find_told != NULL)
+			calls->find_told(calls->context, view, &note->find);
+		break;
+	case FRONT_NOTE_FIND_ASK:
+		if (calls->find_ask != NULL)
+			calls->find_ask(calls->context, view, note->state);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {
