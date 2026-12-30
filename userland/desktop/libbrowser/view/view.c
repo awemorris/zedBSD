@@ -961,8 +961,10 @@ static void view_authenticator_cancel(void *context, struct bind_window *window,
 static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
 static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
 static void view_zoom_tell(struct browser_view *view, int step);
+static void view_library_tell(struct browser_view *view, int what);
 static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
+static int view_library_of_key(const char *key, uint32_t modifiers);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
 static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
@@ -16158,11 +16160,17 @@ view_history_of_key(
 	uint32_t modifiers)
 {
 	int zoom;
+	int library;
 
 	/* Control with the plus, the minus or the zero asks for the page larger, smaller or at its own size. */
 	zoom = view_zoom_of_key(key, modifiers);
 	if (zoom != VIEW_HISTORY_NONE)
 		return zoom;
+
+	/* Control with H, D, and with Shift O or B, asks for the program's history and bookmarks. */
+	library = view_library_of_key(key, modifiers);
+	if (library != VIEW_HISTORY_NONE)
+		return library;
 
 	/* The keys of the history alone, the arrows with Alt and R with Control. */
 	switch (view_key_named(key)) {
@@ -16212,6 +16220,14 @@ view_history_do(
 		view_zoom_tell(view, -1);
 	else if (action == VIEW_ZOOM_NONE)
 		view_zoom_tell(view, 0);
+	else if (action == VIEW_LIBRARY_HISTORY)
+		view_library_tell(view, BROWSER_LIBRARY_HISTORY);
+	else if (action == VIEW_LIBRARY_ADD)
+		view_library_tell(view, BROWSER_LIBRARY_ADD);
+	else if (action == VIEW_LIBRARY_BOOKMARKS)
+		view_library_tell(view, BROWSER_LIBRARY_BOOKMARKS);
+	else if (action == VIEW_LIBRARY_BAR)
+		view_library_tell(view, BROWSER_LIBRARY_BAR);
 }
 
 /* The zoom a key asks for with Control alone of Control, Alt and Meta (VIEW_HISTORY_NONE for no zoom key). */
@@ -16256,6 +16272,61 @@ view_zoom_tell(
 	/* The program lays the view out at its new scale, which it may do from inside the call. */
 	if (view->callbacks.zoom != NULL)
 		view->callbacks.zoom(view->callbacks.context, view, step);
+}
+
+/* The history or bookmarks a key asks for, with Control alone or with Shift (VIEW_HISTORY_NONE for every other key). */
+static int
+view_library_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	uint32_t held;
+	int same;
+
+	/* Only Control, alone or with Shift, and neither Alt nor Meta. */
+	held = modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT | BROWSER_MOD_ALT | BROWSER_MOD_META);
+
+	/* Control alone: H shows the history, D bookmarks the page. */
+	if (held == BROWSER_MOD_CTRL) {
+		same = strcmp(key, "h");
+		if (same != 0)
+			same = strcmp(key, "H");
+		if (same == 0)
+			return VIEW_LIBRARY_HISTORY;
+		same = strcmp(key, "d");
+		if (same != 0)
+			same = strcmp(key, "D");
+		if (same == 0)
+			return VIEW_LIBRARY_ADD;
+		return VIEW_HISTORY_NONE;
+	}
+
+	/* Control with Shift: O shows the bookmarks, B their bar; with Shift the key's name is a capital. */
+	if (held != (BROWSER_MOD_CTRL | BROWSER_MOD_SHIFT))
+		return VIEW_HISTORY_NONE;
+	same = strcmp(key, "O");
+	if (same != 0)
+		same = strcmp(key, "o");
+	if (same == 0)
+		return VIEW_LIBRARY_BOOKMARKS;
+	same = strcmp(key, "B");
+	if (same != 0)
+		same = strcmp(key, "b");
+	if (same == 0)
+		return VIEW_LIBRARY_BAR;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for its history or bookmarks; a program that keeps neither hears nothing. */
+static void
+view_library_tell(
+	struct browser_view *view,
+	int what)
+{
+	if (view->callbacks.library_ask != NULL)
+		view->callbacks.library_ask(view->callbacks.context, view, what);
 }
 
 /*
