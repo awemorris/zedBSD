@@ -6,8 +6,8 @@
 ;;
 ;; One file of two parts, read in this order:
 ;;
-;;   1. zedBSD's supplement (formerly SKK-JISYO.kei): about a thousand everyday
-;;      words written for zedBSD, with the annotations of
+;;   1. zedBSD's supplement (formerly SKK-JISYO.kei): about two thousand
+;;      everyday words written for zedBSD, with the annotations of
 ;;      how verbs and adjectives conjugate.
 ;;   2. REmacs's dictionary (formerly SKK-JISYO.X), from the line
 ;;      ";; ==== part: system ====" on.  Its copyright holder, Awe Morris,
@@ -25,7 +25,7 @@
 ;; Copyright (C) 2026 Awe Morris
 ;; SPDX-License-Identifier: Zlib
 ;;
-;; An original work written for zedBSD: about a thousand
+;; An original work written for zedBSD: about two thousand
 ;; everyday words that REmacs's SKK-JISYO.X lacks or orders for other texts,
 ;; pronouns, greetings, time and counters, family, basic nouns, loanwords of
 ;; daily life and of computing, and the basic verbs and adjectives.  No entry
