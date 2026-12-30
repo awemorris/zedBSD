@@ -19,7 +19,8 @@
  * "mix" links audiod's own parts with a fake /dev/dsp0 (the linker wraps
  * open, ioctl, mmap and munmap), so that what only a real device has is
  * reached: the volume audiod applies to it, the feedback sound, and the
- * time of a monitor's sound into the device and into a sink.  The other
+ * time of a monitor's sound into the device, into a sink (with a device
+ * and without one) and into the device over a call.  The other
  * modes speak the protocol: the versions, what older clients see, the
  * monitor's samples, rate, times and rest, the permission, the counts, and
  * a reader that does not read.
@@ -27,7 +28,10 @@
  * The expected values follow from the rules: a monitor holds the streams'
  * mix (a stream at half volume is half its samples) whatever the device's
  * volume is, one period at 48 kHz is 1024 frames, and a sample at position
- * p is heard at time + (p - position) / rate.
+ * p is heard at time + (p - position) / rate.  What a sink has in its ring
+ * once a period is written is what is heard before the period's end, so
+ * the last frame mixed is heard after that much and the sink's latency,
+ * and what is heard now lies that much behind what was read.
  *
  * Prints a line for each failed check and "audiod-monitor: all PASS" at the
  * end.
@@ -63,6 +67,16 @@
 #define FAKE_FRAGMENTS		8U
 #define FAKE_RING		(FAKE_FRAGMENT * FAKE_FRAGMENTS)
 
+/* The mix test's sink: its latency, and the periods played to it with a device and then without one. */
+#define SINK_LATENCY_US		200000U
+#define SINK_LATENCY_FRAMES	9600U
+#define SINK_TARGET		2048U
+#define SINK_PERIODS		24U
+#define SINK_PERIODS_NO_DEVICE	8U
+
+/* How far the played position may be from the sink's own ring (frames: the converter holds a few back). */
+#define SINK_SLACK		96.0
+
 int __real_open(const char *path, int flags, ...);
 void *__real_mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset);
 int __real_munmap(void *address, size_t length);
@@ -97,14 +111,20 @@ static int fake_fd = -1;
 static int fake_peer = -1;
 static unsigned char fake_ring[FAKE_RING];
 
-/* The media sink the daemon scenarios play to, and its connection. */
+/* The media sink the daemon scenarios play to, its connection, and when it last played and the part of a frame left over. */
 static struct link sink_link;
 static struct ring sink_ring;
+static double sink_time;
+static double sink_part;
+
+/* When the mix test's last period began to be mixed. */
+static double mix_started;
 
 static void check(int good, const char *what);
 static double now_seconds(void);
 static void sleep_seconds(double seconds);
 static void sleep_pumping(double seconds);
+static void sink_play(void);
 static void sink_open(void);
 static uint32_t link_open(struct link *link, uint32_t version, uint32_t hello_length);
 static void link_send(struct link *link, void *message, uint32_t length);
@@ -127,8 +147,13 @@ static int recording_is(struct link *link, uint32_t captures, uint32_t monitors)
 static void test_mix(void);
 static struct audiod_stream *mix_stream(struct audiod_client *client, uint32_t id, uint32_t direction);
 static void mix_expect(const struct audiod_stream *monitor, uint32_t first, const char *what);
+static void mix_period(void);
 static void mix_time(const struct audiod_stream *monitor, double wanted, const char *what);
 static void mix_sink(struct audiod_client *client, int far);
+static uint32_t mix_endpoint(struct audiod_client *client, int far, uint32_t kind, uint32_t endpoint_class, uint32_t group, const char *key, struct ring *ring);
+static void mix_sink_heard(struct audiod_stream *monitor, const struct audiod_stream *player, const struct ring *sink, const char *what);
+static void mix_sink_periods(struct audiod_stream *monitor, struct audiod_stream *player, uint32_t count, const char *what);
+static void mix_call(struct audiod_client *client, int far, const struct audiod_stream *monitor);
 static void test_versions(void);
 static void test_old_client(uint32_t version);
 static void test_create(void);
@@ -228,22 +253,47 @@ sleep_seconds(
 	nanosleep(&wait, NULL);
 }
 
-/* Waits, meanwhile taking all the sink was given, so that its delay stays small. */
+/* Waits, the sink playing what it was given meanwhile. */
 static void
 sleep_pumping(
 	double seconds)
 {
 	double end;
-	uint64_t written;
 
-	/* Every 5 ms until the time is up. */
+	/* In small steps until the time is up. */
 	end = now_seconds() + seconds;
 	while (now_seconds() < end) {
-		written = ring_written(&sink_ring);
-		audiod_position_store(&sink_ring.shm->read_position, &sink_ring.shm->read_sequence, written);
-		link_drain(&sink_link);
-		sleep_seconds(0.005);
+		sink_play();
+		sleep_seconds(0.0005);
 	}
+}
+
+/* Lets the sink play what its ring has for the time gone since the last call, at its own rate. */
+static void
+sink_play(
+	void)
+{
+	uint64_t written;
+	uint64_t taken;
+	uint64_t frames;
+	double now;
+
+	/* The whole frames of the time gone. */
+	now = now_seconds();
+	sink_part += (now - sink_time) * (double)TEST_RATE;
+	sink_time = now;
+	frames = (uint64_t)sink_part;
+	sink_part -= (double)frames;
+
+	/* As many of them as there are. */
+	written = ring_written(&sink_ring);
+	taken = ring_read(&sink_ring);
+	if (frames > written - taken)
+		frames = written - taken;
+	audiod_position_store(&sink_ring.shm->read_position, &sink_ring.shm->read_sequence, taken + frames);
+
+	/* What audiod says to the sink's daemon. */
+	link_drain(&sink_link);
 }
 
 /* Registers the media sink of the daemon scenarios and routes the media to it. */
@@ -916,6 +966,7 @@ test_mix(
 	double period;
 	int pair[2];
 	int error;
+	int dsp;
 
 	/* The fake device and its endpoints. */
 	error = audiod_device_open(&audiod_device);
@@ -954,7 +1005,7 @@ test_mix(
 	audiod_device.written = 4U * FAKE_FRAGMENT;
 	audiod_device.consumed = FAKE_FRAGMENT;
 	ahead = (double)((audiod_device.written + FAKE_FRAGMENT - audiod_device.consumed + audiod_device.lead_bytes) / 4U) / (double)TEST_RATE;
-	audiod_mix_period(&audiod_device, audiod_device.scratch);
+	mix_period();
 	differs = 0U;
 	for (index = 0U; index < audiod_device.fragment_bytes; index++) {
 		if (audiod_device.scratch[index] != 0U)
@@ -967,7 +1018,7 @@ test_mix(
 	/* Unmuted, with the feedback sound a quarter into it: the device gets it, the monitor does not. */
 	audiod_device_set_volume(&audiod_device, 100U, 100U, 0U);
 	audiod_device.feedback_next = audiod_device.feedback_length / 4U;
-	audiod_mix_period(&audiod_device, audiod_device.scratch);
+	mix_period();
 	samples = (int16_t *)(void *)audiod_device.scratch;
 	differs = 0U;
 	for (index = 0U; index < audiod_device.period_frames; index++) {
@@ -977,11 +1028,23 @@ test_mix(
 	check(differs != 0U, "mix: the device plays the feedback sound");
 	mix_expect(monitor, audiod_device.period_frames, "mix: the monitor without the feedback sound");
 
-	/* To a sink with 200 ms of latency: the time is the sink's delay and a period on. */
+	/* To a sink with 200 ms of latency: the first period goes in behind the sink's target of silence. */
 	mix_sink(&client, pair[1]);
-	audiod_mix_period(&audiod_device, audiod_device.scratch);
+	mix_period();
 	mix_expect(monitor, 2U * audiod_device.period_frames, "mix: the monitor of a sink");
-	mix_time(monitor, 0.2 + period, "mix: the time into a sink");
+	mix_time(monitor, 0.2 + (double)SINK_TARGET / (double)TEST_RATE + period, "mix: the time into a sink");
+	mix_sink_heard(monitor, player, &sink_ring, "mix: the first period into a sink");
+
+	/* Period after period, the sink playing at the same rate; then the same without a device. */
+	mix_sink_periods(monitor, player, SINK_PERIODS, "mix: a sink beside a device");
+	dsp = audiod_device.dsp;
+	audiod_device.dsp = -1;
+	audiod_device.timer_next_ns = audiod_now_ns();
+	mix_sink_periods(monitor, player, SINK_PERIODS_NO_DEVICE, "mix: a sink without a device");
+	audiod_device.dsp = dsp;
+
+	/* A call on the speaker, the media's route still the sink: the time is the device's. */
+	mix_call(&client, pair[1], monitor);
 	audiod_clients = NULL;
 }
 
@@ -1061,7 +1124,17 @@ mix_expect(
 	check(wrong == 0U, what);
 }
 
-/* Checks that the monitor's time is this much later than now, within 10 ms. */
+/* Mixes one period, noting when. */
+static void
+mix_period(
+	void)
+{
+	/* The time first: the first period into a sink makes its converter, which takes a while. */
+	mix_started = now_seconds();
+	audiod_mix_period(&audiod_device, audiod_device.scratch);
+}
+
+/* Checks that the monitor's time is this much later than the last period's mixing, within 10 ms. */
 static void
 mix_time(
 	const struct audiod_stream *monitor,
@@ -1070,51 +1143,26 @@ mix_time(
 {
 	double ahead;
 
-	/* The pair's time from now. */
-	ahead = (double)monitor->shm->played_time_ns / 1000000000.0 - now_seconds();
+	/* The pair's time from then. */
+	ahead = (double)monitor->shm->played_time_ns / 1000000000.0 - mix_started;
 	check(fabs(ahead - wanted) <= 0.01, what);
 }
 
-/* Registers a sink with 200 ms of latency as the daemon's and routes the media to it. */
+/* Registers a sink with 200 ms of latency as the daemon's, its ring sink_ring, and routes the media to it. */
 static void
 mix_sink(
 	struct audiod_client *client,
 	int far)
 {
-	struct audiod_endpoint_add add;
 	struct audiod_route_set route;
-	struct audiod_endpoint_added added;
-	uint8_t input[4096];
-	ssize_t got;
+	uint32_t id;
 	int handled;
 
-	/* The events of the periods before are taken first, so that the sink's answer comes next. */
-	do {
-		got = recv(far, input, sizeof(input), MSG_DONTWAIT);
-	} while (got > 0);
-
 	/* The sink. */
-	memset(&add, 0, sizeof(add));
-	add.header.type = AUDIOD_ENDPOINT_ADD;
-	add.header.length = sizeof(add);
-	add.header.serial = 1U;
-	add.kind = AUDIOD_KIND_SINK;
-	add.endpoint_class = AUDIOD_CLASS_HEADSET_MEDIA;
-	add.group = 1U;
-	add.format = AUDIOD_FORMAT_S16_LE;
-	add.channels = 2U;
-	add.rate = TEST_RATE;
-	add.buffer_frames = 8192U;
-	add.target_frames = 2048U;
-	add.state = AUDIOD_ENDPOINT_ACTIVE;
-	add.latency_us = 200000U;
-	snprintf(add.key, sizeof(add.key), "test:mix");
-	snprintf(add.name, sizeof(add.name), "mix");
-	handled = audiod_route_request(client, (const uint8_t *)&add, sizeof(add));
-	got = recv(far, input, sizeof(input), MSG_DONTWAIT);
-	check(handled && got >= (ssize_t)sizeof(added), "mix: a sink");
-	memcpy(&added, input, sizeof(added));
-	check(added.header.type == AUDIOD_ENDPOINT_ADDED, "mix: a sink added");
+	id = mix_endpoint(client, far, AUDIOD_KIND_SINK, AUDIOD_CLASS_HEADSET_MEDIA, 1U, "test:mix", &sink_ring);
+	check(sink_ring.shm != NULL, "mix: the sink's ring");
+	if (sink_ring.shm == NULL)
+		exit(1);
 
 	/* The media to it. */
 	memset(&route, 0, sizeof(route));
@@ -1122,9 +1170,187 @@ mix_sink(
 	route.header.length = sizeof(route);
 	route.header.serial = 2U;
 	route.route = AUDIOD_ROUTE_MEDIA;
-	route.output = added.id;
+	route.output = id;
 	handled = audiod_route_request(client, (const uint8_t *)&route, sizeof(route));
 	check(handled, "mix: routed");
+}
+
+/* Registers an active 48 kHz stereo endpoint of the daemon's and maps its ring; returns its id. */
+static uint32_t
+mix_endpoint(
+	struct audiod_client *client,
+	int far,
+	uint32_t kind,
+	uint32_t endpoint_class,
+	uint32_t group,
+	const char *key,
+	struct ring *ring)
+{
+	union {
+		struct cmsghdr header;
+		char space[CMSG_SPACE(sizeof(int))];
+	} control;
+	struct audiod_endpoint_add add;
+	struct audiod_endpoint_added added;
+	struct msghdr received;
+	struct iovec vector;
+	struct cmsghdr *cmsg;
+	uint8_t input[4096];
+	void *memory;
+	ssize_t got;
+	int handled;
+	int fd;
+
+	/* The events of the periods before are taken first, so that the endpoint's answer comes next. */
+	do {
+		got = recv(far, input, sizeof(input), MSG_DONTWAIT);
+	} while (got > 0);
+
+	/* The endpoint. */
+	memset(&add, 0, sizeof(add));
+	add.header.type = AUDIOD_ENDPOINT_ADD;
+	add.header.length = sizeof(add);
+	add.header.serial = 1U;
+	add.kind = kind;
+	add.endpoint_class = endpoint_class;
+	add.group = group;
+	add.format = AUDIOD_FORMAT_S16_LE;
+	add.channels = 2U;
+	add.rate = TEST_RATE;
+	add.buffer_frames = 8192U;
+	add.target_frames = SINK_TARGET;
+	add.state = AUDIOD_ENDPOINT_ACTIVE;
+	add.latency_us = SINK_LATENCY_US;
+	snprintf(add.key, sizeof(add.key), "%s", key);
+	snprintf(add.name, sizeof(add.name), "mix");
+	handled = audiod_route_request(client, (const uint8_t *)&add, sizeof(add));
+
+	/* Its answer, with the ring's descriptor. */
+	memset(&added, 0, sizeof(added));
+	memset(&received, 0, sizeof(received));
+	vector.iov_base = &added;
+	vector.iov_len = sizeof(added);
+	received.msg_iov = &vector;
+	received.msg_iovlen = 1;
+	received.msg_control = control.space;
+	received.msg_controllen = sizeof(control.space);
+	got = recvmsg(far, &received, MSG_DONTWAIT);
+	check(handled && got == (ssize_t)sizeof(added), "mix: an endpoint");
+	check(added.header.type == AUDIOD_ENDPOINT_ADDED, "mix: an endpoint added");
+	cmsg = NULL;
+	if (got > 0)
+		cmsg = CMSG_FIRSTHDR(&received);
+	if (cmsg == NULL || cmsg->cmsg_type != SCM_RIGHTS)
+		return 0U;
+
+	/* The ring. */
+	memcpy(&fd, CMSG_DATA(cmsg), sizeof(fd));
+	memory = mmap(NULL, added.shm_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	close(fd);
+	if (memory == MAP_FAILED)
+		return 0U;
+	ring->shm = memory;
+	ring->bytes = added.shm_bytes;
+
+	/* Succeeded. */
+	return added.id;
+}
+
+/*
+ * Checks the monitor's time and the player's played position after a period
+ * against what the sink's ring holds now, which is what is heard before
+ * the period's end.
+ */
+static void
+mix_sink_heard(
+	struct audiod_stream *monitor,
+	const struct audiod_stream *player,
+	const struct ring *sink,
+	const char *what)
+{
+	uint64_t fill;
+	uint64_t taken;
+	double behind;
+	double heard;
+	double ahead;
+	double off;
+
+	/* The last frame mixed is heard after the ring's fill and the latency. */
+	fill = ring_written(sink) - ring_read(sink);
+	behind = (double)fill + (double)SINK_LATENCY_FRAMES;
+	ahead = (double)monitor->shm->played_time_ns / 1000000000.0 - mix_started;
+	off = ahead - behind / (double)TEST_RATE;
+	check(fabs(off) <= 0.01, what);
+	if (fabs(off) > 0.01)
+		printf("  the monitor's time is off by %.1f ms\n", off * 1000.0);
+
+	/* What is heard now lies as far behind what was read, or nothing is heard yet. */
+	taken = audiod_position_load(&player->shm->read_position, &player->shm->read_sequence);
+	heard = (double)taken - behind;
+	if (heard < 0.0)
+		heard = 0.0;
+	off = (double)player->shm->played_position - heard;
+	check(fabs(off) <= SINK_SLACK, what);
+	if (fabs(off) > SINK_SLACK)
+		printf("  the played position is off by %.0f frames\n", off);
+
+	/* The monitor's reader takes the period. */
+	audiod_position_store(&monitor->shm->read_position, &monitor->shm->read_sequence, monitor->shm->write_position);
+}
+
+/* Mixes periods to the sink, which plays one between each, the player always having more. */
+static void
+mix_sink_periods(
+	struct audiod_stream *monitor,
+	struct audiod_stream *player,
+	uint32_t count,
+	const char *what)
+{
+	uint64_t taken;
+	uint32_t index;
+
+	/* Each period: played by the sink, written by the player, mixed. */
+	for (index = 0U; index < count; index++) {
+		taken = ring_read(&sink_ring) + audiod_device.period_frames;
+		audiod_position_store(&sink_ring.shm->read_position, &sink_ring.shm->read_sequence, taken);
+		player->shm->write_position += audiod_device.period_frames;
+		mix_period();
+		mix_sink_heard(monitor, player, &sink_ring, what);
+	}
+}
+
+/* Sets a call, on the speaker without a headset, and checks the monitor's time is the device's. */
+static void
+mix_call(
+	struct audiod_client *client,
+	int far,
+	const struct audiod_stream *monitor)
+{
+	struct audiod_call call;
+	struct ring sink;
+	struct ring source;
+	double ahead;
+	int handled;
+	int flows;
+
+	/* The far side's two endpoints and the call. */
+	(void)mix_endpoint(client, far, AUDIOD_KIND_SINK, AUDIOD_CLASS_PHONE_CALL, 2U, "test:far-sink", &sink);
+	(void)mix_endpoint(client, far, AUDIOD_KIND_SOURCE, AUDIOD_CLASS_PHONE_CALL, 2U, "test:far-source", &source);
+	memset(&call, 0, sizeof(call));
+	call.header.type = AUDIOD_CALL_SET;
+	call.header.length = sizeof(call);
+	call.header.serial = 3U;
+	call.far_group = 2U;
+	handled = audiod_route_request(client, (const uint8_t *)&call, sizeof(call));
+	flows = audiod_route_call_flows();
+	check(handled && flows, "mix: a call");
+
+	/* The period is heard after what waits in the device's ring. */
+	audiod_device.written = 4U * FAKE_FRAGMENT;
+	audiod_device.consumed = FAKE_FRAGMENT;
+	ahead = (double)((audiod_device.written + FAKE_FRAGMENT - audiod_device.consumed + audiod_device.lead_bytes) / 4U) / (double)TEST_RATE;
+	mix_period();
+	mix_time(monitor, ahead, "mix: the time into the device over a call");
 }
 
 /* Each HELLO is answered with the lower of its version and audiod's. */
@@ -1424,19 +1650,33 @@ test_times(
 	ring_fill_tone(&playback, 3U * TEST_RATE);
 	(void)stream_request(&recorder, AUDIOD_STREAM_START, 1U);
 	(void)stream_request(&player, AUDIOD_STREAM_START, 1U);
-	sleep_pumping(0.3);
+	sleep_pumping(0.5);
 
-	/* Following pairs: the time moves as the position does. */
+	/* The last frame recorded is heard after what the sink has in its ring (looked at between two periods, both written). */
+	ring_pair(&monitor, &last_position, &last_time_ns);
+	for (tries = 0U; tries < 200U; tries++) {
+		sleep_pumping(0.001);
+		ring_pair(&monitor, &position, &time_ns);
+		if (position != last_position)
+			break;
+	}
+	sleep_pumping(0.005);
+	ring_pair(&monitor, &position, &time_ns);
+	error_seconds = (double)time_ns / 1000000000.0 - now_seconds();
+	error_seconds -= (double)(ring_written(&sink_ring) - ring_read(&sink_ring)) / (double)TEST_RATE;
+	check(fabs(error_seconds) <= 0.01, "times: the time is the sink's");
+
+	/* Following pairs: the time moves as the position does (the sink's steps and audiod's waking are in it). */
 	ring_pair(&monitor, &last_position, &last_time_ns);
 	pairs = 0U;
 	wrong = 0U;
 	for (tries = 0U; tries < 500U && pairs < 20U; tries++) {
-		sleep_seconds(0.002);
+		sleep_pumping(0.002);
 		ring_pair(&monitor, &position, &time_ns);
 		if (position == last_position)
 			continue;
 		error_seconds = (double)(time_ns - last_time_ns) / 1000000000.0 - (double)(position - last_position) / (double)TEST_RATE;
-		if (fabs(error_seconds) > 0.001)
+		if (fabs(error_seconds) > 0.004)
 			wrong++;
 		last_position = position;
 		last_time_ns = time_ns;
@@ -1448,7 +1688,12 @@ test_times(
 	/* Playback stopped: after 5 s the device rests, whatever the monitor wants. */
 	error = stream_request(&player, AUDIOD_STREAM_STOP, 1U);
 	check(error == 0, "times: the player stops");
-	sleep_pumping(7.0);
+	for (tries = 0U; tries < 14U; tries++) {
+		/* What audiod says is taken meanwhile: it drops a client whose socket is full. */
+		sleep_pumping(0.5);
+		link_drain(&recorder);
+		link_drain(&player);
+	}
 	rest_position = ring_written(&monitor);
 	sleep_pumping(0.5);
 	still_position = ring_written(&monitor);
@@ -1460,7 +1705,7 @@ test_times(
 	check(error == 0, "times: the player starts again");
 	sleep_pumping(0.5);
 	ring_pair(&monitor, &position, &time_ns);
-	check(position > still_position, "times: recording again");
+	check(position >= still_position + 10U * TEST_PERIOD, "times: recording again");
 	heard = (double)time_ns / 1000000000.0 - (double)(position - still_position) / (double)TEST_RATE;
 	check(fabs(heard - start) <= 0.1, "times: the time after the rest");
 	ring_close(&monitor);
