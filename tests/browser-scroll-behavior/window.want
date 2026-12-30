@@ -16,4 +16,6 @@ TT both move together true true
 TT both are there 920 1580 1
 TT the event comes before the frame true
 TT the promise 700
+TT a focus in view goes on 3000 1
+TT a focus out of view takes it true true 1
 TT done

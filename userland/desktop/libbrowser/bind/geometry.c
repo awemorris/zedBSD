@@ -1952,6 +1952,10 @@ geometry_reveal_document(
 		axes |= 1U;
 	if (y != scroll_y)
 		axes |= 2U;
+
+	/* A box in view already moves nothing, and a scroll under way goes on. */
+	if (axes == 0U)
+		return;
 	(void)geometry_scroll_move(window, x, y, axes, 0, smooth);
 }
 
