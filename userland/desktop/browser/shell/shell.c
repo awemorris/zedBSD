@@ -6448,7 +6448,7 @@ shell_context_menu(
 		state->menu_link = strdup(link);
 }
 
-/* The page takes Ctrl+F, F3 or Ctrl+G no further (browser_view's find_ask): the front tab's find bar is asked for it. */
+/* The page left Ctrl+F, F3 or Ctrl+G to the program (browser_view's find_ask): the front tab's find bar is asked for. */
 static void
 shell_find_asked(
 	void *context,
