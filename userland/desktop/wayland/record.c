@@ -158,7 +158,9 @@ struct record_ending {
 };
 
 /*
- * The one recording at a time.  choice is what it was begun with; count_ms
+ * The one recording at a time.  choice is what it was begun with; width and
+ * height are the desktop's size then and source the rectangle of it that is
+ * taken (the whole of it, or the choice's area); count_ms
  * is when the count began, ready says READY came, quiet that the person gave
  * the count up, and shown is the number last drawn.  socket is -1 and child 0
  * when there is none;
@@ -203,6 +205,7 @@ static struct record_view {
 	struct kwl_record_pictures *pictures;
 	uint32_t width;
 	uint32_t height;
+	VkRect2D source;
 	unsigned rotation;
 	struct kwl_record_choice choice;
 	uint64_t count_ms;
@@ -272,6 +275,7 @@ static void record_probe_tick(struct kwl_server *server, uint64_t now);
 static int record_probe_collect(struct kwl_server *server, pid_t child, int status);
 static void record_start(struct kwl_server *server, const char *why);
 static void record_begin(struct kwl_server *server, const char *why);
+static int record_area_fits(const struct kwl_compose *compose, const VkRect2D *area);
 static void record_go_on(struct kwl_server *server);
 static void record_count_tick(struct kwl_server *server, uint64_t now);
 static uint64_t record_count_wake(uint64_t now);
@@ -524,6 +528,27 @@ kwl_record_phase(void)
 }
 
 /*
+ * Gives the rectangle of a recording of a part of the display, from its start
+ * until the last picture is taken: returns 1 with *area filled, else 0.
+ */
+int
+kwl_record_area(
+	VkRect2D *area)
+{
+	/* Only a recording of an area, and not one that ends. */
+	if (record_view.state != RECORD_STATE_WAITING &&
+	    record_view.state != RECORD_STATE_COUNTING &&
+	    record_view.state != RECORD_STATE_ON)
+		return 0;
+	if (record_view.choice.range != KWL_RECORD_AREA)
+		return 0;
+
+	/* Succeeded: the rectangle chosen. */
+	*area = record_view.choice.area;
+	return 1;
+}
+
+/*
  * Tells whether the bar's mark shows: while pictures are taken and while the
  * file of some is saved.  *milliseconds is the file's length so far (it stops
  * at the stop) and *saving is 1 while it is saved.
@@ -723,7 +748,7 @@ kwl_record_draw(
 
 	/* The copy, or owed until a grab is free. */
 	compose = server->compose;
-	grab = kwl_record_pictures_draw(record_view.pictures, command, source, layout, compose->target_width, compose->target_height);
+	grab = kwl_record_pictures_draw(record_view.pictures, command, source, layout, &record_view.source);
 	if (grab == 0U) {
 		record_view.owed = 1;
 		record_view.owed_ns = now;
@@ -1161,6 +1186,26 @@ record_start(
 	kwl_soon(server);
 }
 
+/* Tells whether a chosen rectangle lies inside the desktop's picture, with sides to record. */
+static int
+record_area_fits(
+	const struct kwl_compose *compose,
+	const VkRect2D *area)
+{
+	/* A place before the picture, or nothing to take. */
+	if (area->offset.x < 0 || area->offset.y < 0 || area->extent.width < 2U || area->extent.height < 2U)
+		return 0;
+
+	/* The far sides inside the picture. */
+	if ((uint32_t)area->offset.x + area->extent.width > compose->target_width)
+		return 0;
+	if ((uint32_t)area->offset.y + area->extent.height > compose->target_height)
+		return 0;
+
+	/* Succeeded: it can be taken. */
+	return 1;
+}
+
 /* Starts the recorder for the output as it is now, and sends it the START. */
 static void
 record_begin(
@@ -1173,9 +1218,19 @@ record_begin(
 	int pair[2];
 	int error;
 	int flags;
+	int inside;
+
+	/* An area chosen on a display of another size than now cannot be taken. */
+	compose = server->compose;
+	if (record_view.choice.range == KWL_RECORD_AREA) {
+		inside = record_area_fits(compose, &record_view.choice.area);
+		if (!inside) {
+			record_tell(server, kl_tr("Recording not started"), kl_tr("This display cannot be captured."));
+			return;
+		}
+	}
 
 	/* The compositor keeps one end of a pair, without waiting; the recorder gets the other. */
-	compose = server->compose;
 	error = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
 	if (error != 0) {
 		printf("KWL RECORD socketpair errno=%d\n", errno);
@@ -1204,6 +1259,12 @@ record_begin(
 	record_view.width = compose->target_width;
 	record_view.height = compose->target_height;
 	record_view.rotation = compose->rotation;
+	record_view.source.offset.x = 0;
+	record_view.source.offset.y = 0;
+	record_view.source.extent.width = compose->target_width;
+	record_view.source.extent.height = compose->target_height;
+	if (record_view.choice.range == KWL_RECORD_AREA)
+		record_view.source = record_view.choice.area;
 	record_view.deadline_ms = kwl_milliseconds() + RECORD_READY_MS;
 	record_view.stop_pending = 0;
 	record_view.gone = 0;
@@ -1234,11 +1295,11 @@ record_begin(
 	record_view.slow_told = 0;
 	record_reader_start(&record_view.reader);
 
-	/* What is asked: the desktop's picture, on this device. */
+	/* What is asked: the desktop's picture, or its chosen rectangle's, on this device. */
 	memset(&start, 0, sizeof(start));
 	record_header_set(&start.header, RECORD_START, sizeof(start.start));
-	start.start.width = compose->target_width;
-	start.start.height = compose->target_height;
+	start.start.width = record_view.source.extent.width;
+	start.start.height = record_view.source.extent.height;
 	start.start.longest = RECORD_LONGEST;
 	if (record_view.choice.full)
 		start.start.longest = 0U;
@@ -1268,6 +1329,9 @@ record_begin(
 	}
 
 	printf("KWL RECORD start why=%s width=%u height=%u\n", why, record_view.width, record_view.height);
+	if (record_view.choice.range == KWL_RECORD_AREA)
+		printf("KWL RECORD area x=%d y=%d width=%u height=%u\n", record_view.source.offset.x, record_view.source.offset.y,
+		    record_view.source.extent.width, record_view.source.extent.height);
 }
 
 /* Looks whether the output a waiting start needs is open; gives up after a while. */
@@ -1687,12 +1751,12 @@ record_ready_take(
 	unsigned index;
 	int error;
 
-	/* Even visible sides inside the desktop, coded sides multiples of 16 holding them, and every slot sent. */
+	/* Even visible sides inside what is taken, coded sides multiples of 16 holding them, and every slot sent. */
 	compose = server->compose;
 	if (compose == NULL ||
 	    ready->slots == 0U || ready->slots != record_view.slot_count ||
 	    ready->width < 2U || ready->height < 2U || (ready->width % 2U) != 0U || (ready->height % 2U) != 0U ||
-	    ready->width > record_view.width || ready->height > record_view.height ||
+	    ready->width > record_view.source.extent.width || ready->height > record_view.source.extent.height ||
 	    (ready->coded_width % 16U) != 0U || (ready->coded_height % 16U) != 0U ||
 	    ready->coded_width < ready->width || ready->coded_height < ready->height ||
 	    ready->coded_width - ready->width >= 16U || ready->coded_height - ready->height >= 16U) {

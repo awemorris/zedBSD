@@ -1,0 +1,178 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The WebAssembly object of a realm (wasm/api.h): whether a program shows it,
+ * the making of it at the first read of its name, and the errors its
+ * functions throw.
+ *
+ * Its names are built-ins of the script core, so a worker and the script tool
+ * have them as a window does.  The object and what it holds live as long as
+ * the realm, so they are made old, and the prototypes are kept among the
+ * realm's intrinsics.
+ */
+
+#include "vm/internal.h"
+#include "vm/core.h"
+#include "js/builtin.h"
+#include "wasm/api.h"
+#include "userland/desktop/portable.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/*
+ * Whether the environment asks for the object: -1 until it is first asked,
+ * then 0 or 1 for the life of the program.  Any thread may be the first to
+ * ask, so it is read and written through portable_atomic.
+ */
+static int api_wanted = -1;
+
+static int api_make_space(struct vm_realm *realm, vm_value *value);
+
+/*
+ * Tells whether the environment variable BROWSER_WASM is 1, which alone
+ * shows the WebAssembly object to scripts.  The environment is read at the
+ * first call.
+ */
+int
+wasm_api_wanted(
+	void)
+{
+	const char *text;
+	int wanted;
+	int differs;
+
+	/* Read once. */
+	wanted = portable_atomic_load(&api_wanted, PORTABLE_RELAXED);
+	if (wanted >= 0)
+		return wanted;
+
+	/* Only the value 1 asks for it. */
+	wanted = 0;
+	text = getenv("BROWSER_WASM");
+	if (text != NULL) {
+		/* Compares the value with the one that shows the object. */
+		differs = strcmp(text, "1");
+		if (differs == 0)
+			wanted = 1;
+	}
+
+	/* Keeps the answer. */
+	portable_atomic_store(&api_wanted, wanted, PORTABLE_RELAXED);
+
+	/* Reports whether the object is shown. */
+	return wanted;
+}
+
+/*
+ * Makes the WebAssembly object of a realm, for the first read of its name.
+ *
+ * Returns 0 with the object, or an errno value; EINVAL when the realm has
+ * made it already, which the value made at first read keeps from happening.
+ */
+int
+wasm_api_make(
+	struct vm_realm *realm,
+	vm_value *value)
+{
+	int status;
+
+	/* The object and its parts live as long as the realm, so they are made old. */
+	vm_heap_pretenure_begin(realm->heap);
+	status = api_make_space(realm, value);
+	vm_heap_pretenure_end(realm->heap);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object is the name's value. */
+	return 0;
+}
+
+/*
+ * Throws an error of a kind of the engine's with the message "<who>: <text>".
+ *
+ * Returns VM_THROWN, or ENOMEM when the message cannot be made; nothing is
+ * thrown then.
+ */
+int
+wasm_api_throw(
+	struct vm_realm *realm,
+	int kind,
+	const char *who,
+	const char *text)
+{
+	struct wb_buffer message;
+	int status;
+
+	/* The message of the two parts. */
+	wb_buffer_init(&message);
+	status = wb_buffer_printf(&message, "%s: %s", who, text);
+
+	/* The error, thrown with it. */
+	if (status == 0)
+		status = vm_throw_error(realm, kind, wb_buffer_string(&message));
+	wb_buffer_release(&message);
+
+	/* Reports the throw, or why there is none. */
+	return status;
+}
+
+/* Makes the namespace object with its tag, its error classes, Module and validate. */
+static int
+api_make_space(
+	struct vm_realm *realm,
+	vm_value *value)
+{
+	vm_value space;
+	struct vm_function *validate;
+	size_t mark;
+	int status;
+
+	/* A realm makes it once. */
+	if (realm->intrinsics[VM_INTRINSIC_WASM_MODULE_PROTOTYPE] != NULL)
+		return EINVAL;
+
+	/* Keeps the object in a slot while it is filled. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &space);
+
+	/* The object, a plain one. */
+	status = vm_object_new(realm->heap, realm->object_prototype, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Its Symbol.toStringTag. */
+	status = js_builtin_tag(realm, vm_object_of(space), "WebAssembly");
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* CompileError, LinkError and RuntimeError. */
+	status = js_builtin_install_wasm_errors(realm, vm_object_of(space));
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Module. */
+	status = wasm_api_install_module(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* validate, which scripts enumerate, unlike a built-in method. */
+	status = js_builtin_function(realm, "validate", 1, wasm_api_validate, NULL, &validate);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(space), "validate", vm_value_cell(validate), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The name's value. */
+	*value = space;
+
+	/* Succeeded: the object is whole. */
+	return vm_pin_return(realm->heap, mark, 0);
+}

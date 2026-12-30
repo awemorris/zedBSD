@@ -38,14 +38,15 @@
  * table is constant for the life of the program.
  */
 static const char *const error_names[] = {
-	"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"
+	"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError",
+	"CompileError", "LinkError", "RuntimeError"
 };
 
 static int error_create(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_header(struct vm_realm *realm, vm_value target, vm_value original, vm_value *result);
 static int error_throw_type_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int error_install_kind(struct vm_realm *realm, int kind, struct vm_function *base, struct vm_function **constructor);
+static int error_install_kind(struct vm_realm *realm, struct vm_object *holder, int kind, struct vm_function *base, struct vm_function **constructor);
 static int error_throw_type_error_make(struct vm_realm *realm);
 static int error_stack_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_stack_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -108,7 +109,7 @@ js_builtin_install_error(
 		realm->intrinsics[VM_INTRINSIC_ERROR_TO_STRING] = vm_object_of(*property.value);
 
 	/* Error itself (its data says the kind), and its prototype's name. */
-	error = error_install_kind(realm, VM_ERROR_PLAIN, NULL, &made);
+	error = error_install_kind(realm, realm->global, VM_ERROR_PLAIN, NULL, &made);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	base = vm_value_cell(made);
@@ -135,7 +136,7 @@ js_builtin_install_error(
 
 	/* The native errors, each a child of Error. */
 	for (kind = VM_ERROR_TYPE; kind <= VM_ERROR_URI; kind++) {
-		error = error_install_kind(realm, kind, vm_function_of(base), &constructor);
+		error = error_install_kind(realm, realm->global, kind, vm_function_of(base), &constructor);
 		if (error != 0)
 			return vm_pin_return(realm->heap, mark, error);
 	}
@@ -149,15 +150,56 @@ js_builtin_install_error(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
+/*
+ * Installs the errors of WebAssembly (CompileError, LinkError and
+ * RuntimeError) on holder, the WebAssembly object of the realm: each is made
+ * as a native error is, a child of Error, and its prototype is the realm's
+ * intrinsic of the kind.  holder is read after calls that may collect, so it
+ * is kept in a slot here.  0, or an errno value.
+ */
+int
+js_builtin_install_wasm_errors(
+	struct vm_realm *realm,
+	struct vm_object *holder)
+{
+	struct vm_function *constructor;
+	vm_value holder_value;
+	vm_value base;
+	size_t mark;
+	int kind;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	holder_value = vm_value_cell(holder);
+	vm_pin_argument(realm->heap, &holder_value);
+	vm_pin_local(realm->heap, &base);
+
+	/* Error itself, which every error inherits from. */
+	base = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ERROR]);
+
+	/* The three kinds, each on the holder. */
+	for (kind = VM_ERROR_WASM_COMPILE; kind <= VM_ERROR_WASM_RUNTIME; kind++) {
+		error = error_install_kind(realm, vm_object_of(holder_value), kind, vm_function_of(base), &constructor);
+		if (error != 0)
+			return vm_pin_return(realm->heap, mark, error);
+	}
+
+	/* Succeeded: the holder has the errors. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
 /* Makes one error kind's prototype (a child of Error.prototype for a native error) and constructor. */
 static int
 error_install_kind(
 	struct vm_realm *realm,
+	struct vm_object *holder,
 	int kind,
 	struct vm_function *base,
 	struct vm_function **made)
 {
 	struct vm_function *constructor;
+	vm_value holder_value;
 	vm_value prototype;
 	vm_value name;
 	vm_value empty;
@@ -169,6 +211,8 @@ error_install_kind(
 	mark = vm_pin_enter(realm->heap);
 	base_value = vm_value_cell(base);
 	vm_pin_argument(realm->heap, &base_value);
+	holder_value = vm_value_cell(holder);
+	vm_pin_argument(realm->heap, &holder_value);
 	vm_pin_local(realm->heap, &empty);
 	vm_pin_local(realm->heap, &name);
 	vm_pin_local(realm->heap, &prototype);
@@ -195,7 +239,7 @@ error_install_kind(
 		return vm_pin_return(realm->heap, mark, error);
 
 	/* The constructor (called or constructed alike), which knows its kind from its data. */
-	error = js_builtin_constructor(realm, error_names[kind], 1, error_create, error_create, vm_object_of(prototype), &constructor);
+	error = js_builtin_constructor_on(realm, vm_object_of(holder_value), error_names[kind], 1, error_create, error_create, vm_object_of(prototype), &constructor);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	constructor->data = vm_value_int32(kind);

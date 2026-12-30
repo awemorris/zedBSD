@@ -117,7 +117,7 @@ int wasm_instance_new(struct vm_realm *realm, struct wasm_shared_module *shared,
 /* The value of an export, by its place in the module's list; a function's is made now. */
 int wasm_instance_export(struct vm_realm *realm, const vm_value *instance, uint32_t index, vm_value *result);
 
-/* Throws the error of a kind, an Error of that name with the message: VM_THROWN, or ENOMEM (errors.c). */
+/* Throws the error of a kind (the realm's class, or else an Error of that name) with the message: VM_THROWN, or ENOMEM (errors.c). */
 int wasm_throw(struct vm_realm *realm, enum wasm_error_kind kind, const char *message);
 
 #endif

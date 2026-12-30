@@ -579,12 +579,10 @@ kwl_seat_motion_shell(
 		return 1;
 	}
 
-	/* The recording's panel, while open, has the pointer (record-panel.c). */
+	/* The recording's panel, while open, or the cover of its area has the pointer; it sets its own cursor (record-panel.c). */
 	taken = kwl_record_panel_motion(server);
-	if (taken) {
-		kwl_cursor_frame(server, 0U);
+	if (taken)
 		return 1;
-	}
 
 	/* A drag and drop has the pointer (data.c). */
 	if (server->dnd_active) {
@@ -1047,6 +1045,7 @@ seat_axis(
 	uint32_t word;
 	int taken;
 	int held;
+	int covers;
 
 	/* The wheel while the Windows key is down: no tap of its own. */
 	kwl_super_tap_cancel(&server->super_tap);
@@ -1063,6 +1062,11 @@ seat_axis(
 	/* The wheel goes nowhere while a system dialog holds the input (system-dialog.c). */
 	held = kwl_system_dialog_holds(server);
 	if (held)
+		return;
+
+	/* Nor under the cover of a recording's area (record-panel.c). */
+	covers = kwl_record_panel_covers();
+	if (covers)
 		return;
 
 	/* The wheel does nothing during a drag and drop. */

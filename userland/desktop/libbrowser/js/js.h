@@ -355,7 +355,8 @@ int js_json_parse_units(struct vm_realm *realm, const uint16_t *units, size_t le
 #define JS_BUILTIN_LAZY_SUPPRESSED_ERROR	1U
 #define JS_BUILTIN_LAZY_DISPOSABLE_STACK	2U
 #define JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK	3U
-#define JS_BUILTIN_LAZY_COUNT			4U
+#define JS_BUILTIN_LAZY_WEBASSEMBLY		4U
+#define JS_BUILTIN_LAZY_COUNT			5U
 int js_builtin_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 
 /* The attributes of a built-in method: writable and configurable, not enumerable. */
@@ -389,6 +390,7 @@ int js_builtin_value(struct vm_realm *realm, struct vm_object *object, const cha
 int js_builtin_accessor(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter);
 int js_builtin_accessor_flags(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter, uint32_t attributes);
 int js_builtin_constructor(struct vm_realm *realm, const char *name, unsigned length, vm_native native, vm_native construct, struct vm_object *prototype, struct vm_function **function);
+int js_builtin_constructor_on(struct vm_realm *realm, struct vm_object *holder, const char *name, unsigned length, vm_native native, vm_native construct, struct vm_object *prototype, struct vm_function **function);
 struct vm_function *js_builtin_callee(const struct vm_realm *realm);
 int js_builtin_string(struct vm_realm *realm, const char *text, vm_value *value);
 int js_builtin_array(struct vm_realm *realm, const vm_value *values, uint32_t count, vm_value *array);
