@@ -171,8 +171,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
+	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
+	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
