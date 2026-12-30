@@ -1547,7 +1547,8 @@
       if (f & SANDBOX_POPUPS) return popupRefused("the frame that asked is sandboxed without 'allow-popups'", u);
       if (native.canOpenWindow())
         return native.openWindow(u, name, false, extra.rel, extra.policy, null,
-            post ? post.body : undefined, post ? post.type : undefined) === true;
+            post ? post.body : undefined, post ? post.type : undefined,
+            OBJECT_HAS_OWN(extra, 'background') && extra.background === true) === true;
       // A program that opens no windows: in place of the top-level page (a user's click), as before.
       if (!user) return false;
       if (!topAllowed(true)) return popupRefused("this browser has no new window to give it, and the sandboxed frame may not put it in place of the top-level page, having neither 'allow-top-navigation' nor 'allow-top-navigation-by-user-activation'", u);
@@ -2421,7 +2422,7 @@
       if (!('origin' in g)) OBJECT_DEFINE_PROPERTY(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
     })();
     // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
-    native.setHyperlinkFollower(function (link, user) {
+    native.setHyperlinkFollower(function (link, user, apart) {
       var svg = link.namespaceURI === 'http://www.w3.org/2000/svg', href, target, u, download;
       href = link.getAttribute('href');
       if (href === null && svg) href = link.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
@@ -2431,6 +2432,14 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
+      // The person asked for the link in a window behind the page: whatever its target and download say, and only where the program opens
+      // windows (nothing is put in place of this page).
+      if (apart === true) {
+        if (/^javascript:/i.test(u) || !native.canOpenWindow()) return;
+        openNew('', u, true,
+            { rel: OPEN_GET_ATTRIBUTE(link, 'rel'), policy: svg ? null : OPEN_GET_ATTRIBUTE(link, 'referrerpolicy'), background: true });
+        return;
+      }
       download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });

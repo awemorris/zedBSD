@@ -63,6 +63,7 @@ def write(name, text):
 
 
 write("frame.html", '<a href="inner.html" style="top:0">frame link</a>')
+srcdoc = "<style>*{margin:0;padding:0}body{font:16px/20px monospace}</style><a href=inner.html>frame link</a>"
 write("page.html",
       '<a id=l1 href="one.html" style="top:0">one</a>'
       '<a id=l2 href="two.html" target=_blank style="top:40px">two</a>'
@@ -74,13 +75,13 @@ write("page.html",
       '<a id=l6 href="six.html" style="top:280px">canceled</a>'
       '<input id=cb type=checkbox style="top:320px;width:20px">'
       '<a id=file href="file:///etc/hostname" style="top:360px">local</a>'
-      '<iframe src="frame.html" style="top:400px;height:40px"></iframe>'
-      '<iframe src="frame.html" sandbox="allow-scripts allow-same-origin" style="top:440px;height:40px"></iframe>'
-      '<iframe src="http://127.0.0.1:%d/frame.html" style="top:480px;height:40px"></iframe>'
+      '<iframe srcdoc="' + srcdoc + '" style="top:400px;height:40px"></iframe>'
+      '<iframe srcdoc="' + srcdoc + '" sandbox="allow-scripts allow-same-origin" style="top:440px;height:40px"></iframe>'
+      '<iframe src="http://127.0.0.1:%d/frame.html" style="top:480px;height:40px"></iframe>' % frame_port +
       '<script>var l6=document.getElementById("l6");'
       'l6.addEventListener("click",function(e){e.preventDefault()});'
       'l6.addEventListener("auxclick",function(e){e.preventDefault()});'
       'addEventListener("keyup",function(kev){'
-      'if(kev.key.indexOf("eval:")===0)console.log("R "+eval(kev.key.substring(5)))},true);</script>' % frame_port)
+      'if(kev.key.indexOf("eval:")===0)console.log("R "+eval(kev.key.substring(5)))},true);</script>')
 sys.exit(subprocess.call([work + "/test", "http://127.0.0.1:%d/" % page_port, "http://127.0.0.1:%d/" % frame_port]))
 PY

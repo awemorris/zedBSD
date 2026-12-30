@@ -1300,6 +1300,7 @@ bind_window_request_open(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->popup = request->popup;
+	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
 	copy->referrer_policy = request->referrer_policy;
@@ -1645,11 +1646,12 @@ prelude_open_tokens(
 }
 
 /*
- * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType): asks the program for a new
+ * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType, background): asks the program for a new
  * top-level window that opens a URL (resolved already), named name ("" or _blank: none), for a link's or form's
  * request (script is false; rel is the link types, referrerPolicy the policy the element names) or window.open()
  * (script is true, with its features; only a window with no opener is opened, since the new window is not handed to
- * the page).  A body (a string or bytes, with its contentType) makes it a POST.  What the asking window's own
+ * the page).  A body (a string or bytes, with its contentType) makes it a POST.  background true asks for the window
+ * behind the page (the person's Control-click or middle click on a link).  What the asking window's own
  * state gives (its document's location and origin, the sandbox the new window is born in) is not the script's to
  * say.  A frame of another agent asks through its parent's agent.  Reports whether the request was made; a request
  * refused, or with no live user's activation, uses none up.
@@ -1776,6 +1778,7 @@ prelude_open_window(
 	request.url = (char *)wb_buffer_string(&location);
 	request.name = (char *)(blank ? "" : wb_buffer_string(&name));
 	request.noopener = noopener;
+	request.background = js_argument(args, count, 8) == VM_VALUE_TRUE;
 
 	/* What the features ask of the window: a link or a form, which has none, asks for no popup. */
 	if (script) {
@@ -15319,7 +15322,8 @@ prelude_integrity_matches(
  * Follows a hyperlink a script clicked (an a or area element, or SVG's a).
  *
  * The prelude's function navigates to the link's URL; an exception it throws
- * is reported like a listener's.
+ * is reported like a listener's.  user holds BIND_CLICK_USER for the person's
+ * click and BIND_CLICK_APART for a link wanted in a window behind the page.
  */
 int
 bind_follow_hyperlink(
@@ -15328,7 +15332,7 @@ bind_follow_hyperlink(
 	int user)
 {
 	struct vm_realm *realm;
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value returned;
 	size_t mark;
 	int status;
@@ -15342,17 +15346,19 @@ bind_follow_hyperlink(
 	mark = vm_pin_enter(window->realm->heap);
 	arguments[0] = VM_VALUE_UNDEFINED;
 	arguments[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	arguments[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The element's object. */
 	status = bind_wrap(window, &element->node, &arguments[0]);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
-	arguments[1] = vm_value_boolean(user);
+	arguments[1] = vm_value_boolean((user & BIND_CLICK_USER) != 0);
+	arguments[2] = vm_value_boolean((user & BIND_CLICK_APART) != 0);
 
 	/* The function navigates. */
-	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 	if (status == VM_THROWN) {
 		bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;

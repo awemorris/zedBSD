@@ -1740,6 +1740,8 @@ struct page {
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
+	/* Whether the click being carried out asks for its link in a window behind the page (Control held alone). */
+	int click_apart;
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
 	/* The elements around what the mouse, a tap or Space presses, which :active matches, and when a tap's end it (page->now; 0: not by itself). */
@@ -2703,6 +2705,7 @@ int page_activate_focused(struct page *page, int space, struct wb_buffer *href, 
 int page_space_press(struct page *page);
 int page_space_release(struct page *page);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
+int page_link_click_apart(struct page *page, const struct page_pointer *pointer);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);

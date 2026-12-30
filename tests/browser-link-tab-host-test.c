@@ -75,7 +75,7 @@ static void expect_stays(struct browser_view *view, const char *what);
 static void expect_opened(const char *what, int index, const char *path, const char *origin);
 static void expect_count(const char *what, int wanted);
 static int make(int threaded, int windows, void *stack_base, struct browser_view **out);
-static void cases(struct browser_view *view);
+static void cases(struct browser_view *view, int threaded);
 static void alone_cases(struct browser_view *view);
 
 /* Keeps what the page writes to its console, and counts the refusals. */
@@ -337,7 +337,8 @@ make(
 /* The cases of a view whose program opens windows. */
 static void
 cases(
-	struct browser_view *view)
+	struct browser_view *view,
+	int threaded)
 {
 	const uint32_t ctrl = BROWSER_MOD_CTRL;
 	const char *got;
@@ -425,14 +426,16 @@ cases(
 	check(popup_lines == 1, "sandboxed frame: one console line", popup_lines == 0 ? "none" : "more", "one");
 	expect_stays(view, "sandboxed frame");
 
-	/* A frame of another origin. */
-	start(view);
-	press(view, 10, 490, BROWSER_BUTTON_PRIMARY, ctrl);
-	press(view, 10, 490, BROWSER_BUTTON_MIDDLE, 0);
-	expect_count("other origin", 2);
-	expect_opened("other origin Control-click", 0, "inner.html", frame_origin);
-	expect_opened("other origin middle click", 1, "inner.html", frame_origin);
-	expect_stays(view, "other origin");
+	/* A frame of another origin, which only a view of its own threads gives an agent of its own (and loads over HTTP). */
+	if (threaded) {
+		start(view);
+		press(view, 10, 490, BROWSER_BUTTON_PRIMARY, ctrl);
+		press(view, 10, 490, BROWSER_BUTTON_MIDDLE, 0);
+		expect_count("other origin", 2);
+		expect_opened("other origin Control-click", 0, "inner.html", frame_origin);
+		expect_opened("other origin middle click", 1, "inner.html", frame_origin);
+		expect_stays(view, "other origin");
+	}
 
 	/* A plain click still navigates, and asks for no window. */
 	start(view);
@@ -485,7 +488,7 @@ main(
 				return 1;
 			}
 			if (windows)
-				cases(view);
+				cases(view, threaded);
 			else
 				alone_cases(view);
 			browser_view_destroy(view);
