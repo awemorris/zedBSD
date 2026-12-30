@@ -1524,6 +1524,15 @@ A record holds at most 1024 different parts, 8 MiB of them and 64 MiB of the
 pictures they are of. A part counts nothing against what a frame sends, as the
 GPU keeps it.
 
+A picture drawn turned, skewed or mirrored, or in a clip of another shape, is
+recorded as a fill of its pixels, as a pattern is: the map from a canvas pixel
+into the user's space, the rectangle the point is kept on and the map from
+there into the picture, whose part's edge pixels stand for what lies beyond.
+The CPU samples it as drawing directly does, and `canvas-texture.frag` as it
+samples a pattern, so the picture's pixels stay where the GPU keeps them from
+frame to frame. A downscale that needs area averaging is still drawn into
+pixels.
+
 A drawing under a `globalCompositeOperation` other than source-over, or with a
 shadow or a `filter`, is made into a picture of its own and laid on the
 canvas's pixels (`canvas/canvas-mode.c`), so a record is settled into pixels
