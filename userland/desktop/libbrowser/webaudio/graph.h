@@ -1,0 +1,77 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The graph of Web Audio: nodes, the connections between them and the
+ * computation of one quantum of sound.  It knows nothing of scripts or
+ * devices.  The computation may run on one thread while another makes,
+ * connects and releases nodes: every call takes the graph's one lock.
+ */
+
+#ifndef KEILAND_BROWSER_WEBAUDIO_GRAPH_H
+#define KEILAND_BROWSER_WEBAUDIO_GRAPH_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The frames of one quantum, the unit the graph computes. */
+#define WEBAUDIO_QUANTUM	128U
+
+/* The most channels a signal may have. */
+#define WEBAUDIO_CHANNELS_MAX	32U
+
+/* Every output, input or node, for webaudio_disconnect. */
+#define WEBAUDIO_ALL		UINT32_MAX
+
+/* How a node chooses the number of channels of its inputs. */
+enum webaudio_count_mode {
+	WEBAUDIO_COUNT_MAX,
+	WEBAUDIO_COUNT_CLAMPED_MAX,
+	WEBAUDIO_COUNT_EXPLICIT
+};
+
+/* How channels are mixed when the numbers of two signals differ. */
+enum webaudio_interpretation {
+	WEBAUDIO_SPEAKERS,
+	WEBAUDIO_DISCRETE
+};
+
+struct webaudio_graph;
+struct webaudio_node;
+struct webaudio_kind;		/* what a kind of node is and does (node.h) */
+
+/* A node that scales its input, and a source of one constant value. */
+extern const struct webaudio_kind webaudio_kind_gain;
+extern const struct webaudio_kind webaudio_kind_constant;
+
+/* Makes a graph with its destination, of channels channels, which counts as held. */
+int webaudio_graph_create(double rate, uint32_t channels, struct webaudio_graph **graph);
+
+/* Frees a graph and every node left in it, held or not: no node of it is used after. */
+void webaudio_graph_destroy(struct webaudio_graph *graph);
+
+struct webaudio_node *webaudio_graph_destination(struct webaudio_graph *graph);
+
+/* Computes the next quantum: channels arrays of WEBAUDIO_QUANTUM floats, the destination's.  One thread at a time. */
+void webaudio_graph_render(struct webaudio_graph *graph, float *const *output);
+
+/* The frames computed so far. */
+uint64_t webaudio_graph_frame(struct webaudio_graph *graph);
+
+/* Makes a node, held by the caller until webaudio_node_release. */
+int webaudio_node_create(struct webaudio_graph *graph, const struct webaudio_kind *kind, struct webaudio_node **node);
+void webaudio_node_release(struct webaudio_node *node);
+int webaudio_node_set_channels(struct webaudio_node *node, uint32_t count, enum webaudio_count_mode mode, enum webaudio_interpretation how);
+
+int webaudio_connect(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input);
+int webaudio_disconnect(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input);
+
+/* Until parameters have schedules: a gain's or a constant source's value, and a constant source's switch. */
+void webaudio_node_set_value(struct webaudio_node *node, float value);
+void webaudio_node_run(struct webaudio_node *node, int running);
+
+#endif

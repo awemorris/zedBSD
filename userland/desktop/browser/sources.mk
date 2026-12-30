@@ -37,6 +37,7 @@ KEILAND_BROWSER_SOURCES := $(KEILAND_BROWSER_DIR)/main.c \
 	$(KEILAND_BROWSER_DIR)/shell/bookmark.c \
 	$(KEILAND_BROWSER_DIR)/shell/bookmark-store.c \
 	$(KEILAND_BROWSER_DIR)/shell/bookmark-add.c \
+	$(KEILAND_BROWSER_DIR)/shell/bookmark-html.c \
 	$(KEILAND_BROWSER_DIR)/shell/bookmark-bar.c \
 	$(KEILAND_BROWSER_DIR)/shell/library.c \
 	$(KEILAND_BROWSER_DIR)/shell/library-rows.c \
