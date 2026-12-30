@@ -868,3 +868,22 @@ t(E(function(){class Q extends P{f=()=>this;static s=(()=>this)();}var q=new Q;r
 = 2
 = true,1,1
 = true,true
+@@ column-min-width
+<style>table{border-spacing:0}td{padding:0}.f{table-layout:fixed;width:400px}i{display:block;width:10px}</style>
+<table><col style="min-width:200px"><tr><td id=a><i></i></td><td id=b><i></i></td></tr></table>
+<table><col style="min-width:200px;width:50px"><tr><td id=c><i></i></td></tr></table>
+<table><col style="max-width:20px;width:200px"><tr><td id=d><i></i></td></tr></table>
+<table><colgroup style="min-width:200px"><col><col></colgroup><tr><td id=e><i></i></td><td id=f><i></i></td></tr></table>
+<table><colgroup style="min-width:200px" span=2></colgroup><tr><td id=g><i></i></td><td id=h><i></i></td></tr></table>
+<table style="width:400px"><col style="min-width:200px;width:30%"><tr><td id=i><i></i></td><td id=j><i></i></td></tr></table>
+<table class=f><col style="min-width:300px"><tr><td id=k>x</td><td id=l>x</td></tr></table>
+<table class=f><col style="min-width:300px;width:50px"><tr><td id=m>x</td><td id=n>x</td></tr></table>
+<table class=f><col style="min-width:300px;width:10%"><tr><td id=o>x</td><td id=p>x</td></tr></table>
+<table><col id=late><tr><td id=q><i></i></td></tr></table>
+<script>function w(names) { return names.split('').map(function (id) { return $(id).offsetWidth; }).join(' '); }
+t(w('abcdefghij')); t(w('klmnop')); t(w('q')); $('late').style.minWidth = '90px'; t(w('q')); $('late').style.minWidth = ''; t(w('q'));</script>
+= 200 10 200 200 10 10 200 200 200 200
+= 200 200 300 100 300 100
+= 10
+= 90
+= 10
