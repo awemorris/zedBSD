@@ -43,6 +43,9 @@
 #define VALUES_NEST_MAX		128U
 #define VALUES_MATH_NEST_MAX	100U
 
+/* The most arguments of a math function that is evaluated at once. */
+#define VALUES_FIXED_ARGUMENTS	32U
+
 /* The greatest angle in degrees, or percentage, css_parse_angle_component gives. */
 #define VALUES_ANGLE_MAX	33554432.0
 
@@ -2181,6 +2184,16 @@ static int values_declared_text(struct css_parse *parse, const struct css_token 
 static int values_token_utf8(const struct css_token *token, struct wb_buffer *out);
 static int values_subgrid(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list);
 #define VALUES_POSITION_PARTS 4
+/* A walk over a value's tokens for the lengths and percentages an element measures. */
+struct values_math_walk {
+	/* The next token, and the end of the math function being walked (0 outside one). */
+	size_t index;
+	size_t end;
+
+	/* The parentheses open in the function, and how many were when a sign() opened (0 outside one). */
+	size_t depth;
+	size_t sign;
+};
 /* A component of a position: one token, or a calculation with its arguments. */
 struct values_part {
 	const struct css_token *tokens;
@@ -2227,6 +2240,8 @@ static int values_columns(struct css_parse *parse, const struct css_token *token
 static int values_webkit_column_break(int property, int inside, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_calc(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_calc_arguments(struct wb_arena *arena, const struct css_token *tokens, size_t count, int operation, struct css_calc *calc);
+static int values_calc_arguments_fold(struct wb_arena *arena, int operation, struct css_calc_sum *sums, int *numbers, size_t *non_none);
+static int values_calc_abs_alone(const struct css_token *name, const struct css_token *tokens, size_t count);
 static int values_calc_sum(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_product(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
@@ -2274,6 +2289,7 @@ static int values_math_fold(struct css_parse *parse, const struct css_token *tok
 static int values_math_fold_impl(struct wb_arena *arena, const struct css_token *tokens, size_t count, int fold_all, const struct css_token **folded, size_t *folded_count);
 static size_t values_math_fold_span(const struct css_token *tokens, size_t count, int nested, int fold_all, struct css_token *out, size_t made);
 static int values_math_needs(const struct css_token *tokens, size_t count);
+static size_t values_math_relative(const struct css_token *tokens, size_t count, struct values_math_walk *walk, int *unit);
 static size_t values_math_term_end(const struct css_token *tokens, size_t limit, size_t index);
 static size_t values_math_put(const struct css_token *span, size_t used, const struct values_fixed *fixed, int nested, struct css_token *out, size_t made);
 static int values_angle(const struct css_token *token, float *degrees);
@@ -17837,7 +17853,40 @@ values_calc_operation(
 		return CSS_CALC_MOD;
 	if (css_ident_equal(token, "rem"))
 		return CSS_CALC_REM;
+	if (css_ident_equal(token, "hypot") || css_ident_equal(token, "abs"))
+		return CSS_CALC_HYPOT;
 	return -1;
+}
+
+/* Tells whether a math function of one argument is given no more: abs() (its argument has no comma outside parentheses). */
+static int
+values_calc_abs_alone(
+	const struct css_token *name,
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t depth;
+	int is_abs;
+
+	/* Only abs() takes one argument alone of the functions read this way. */
+	is_abs = css_ident_equal(name, "abs");
+	if (!is_abs)
+		return 1;
+
+	/* A comma of its own. */
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN && depth > 0U)
+			depth--;
+		else if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0U)
+			return 0;
+	}
+
+	/* Succeeded: one argument. */
+	return 1;
 }
 
 /* Reads a bare none argument for clamp(), advancing *index when matched. */
@@ -17861,7 +17910,7 @@ values_argument_none(
 }
 
 /*
- * Parses calc(), min(), max(), clamp(), round(), mod() or rem() (the whole value)
+ * Parses calc(), min(), max(), clamp(), round(), mod(), rem(), hypot() or abs() (the whole value)
  * into a calculation in the parse's arena: a length whose unit is CSS_DUNIT_CALC,
  * or for number properties a plain number.
  */
@@ -17899,6 +17948,8 @@ values_calc(
 	}
 
 	/* The arguments, as sums. */
+	if (!values_calc_abs_alone(&tokens[0], tokens + 1, count - 2U))
+		return EINVAL;
 	memset(&calc, 0, sizeof(calc));
 	error = values_calc_arguments(parse->arena, tokens + 1, count - 2U, operation, &calc);
 	if (error != 0)
@@ -17962,8 +18013,8 @@ values_calc(
 
 /*
  * Reads a calculation's arguments (the tokens inside its parentheses):
- * one sum for calc(), one to three separated by commas for min() and
- * max(), three for clamp() (with optional none bounds), and two for
+ * one sum for calc(), one or more separated by commas for min(), max()
+ * and hypot(), three for clamp() (with optional none bounds), and two for
  * mod(), rem() or round() (with an optional leading rounding strategy).
  * A calculation of plain numbers leaves count zero with the number in
  * the first sum's px.
@@ -18010,9 +18061,15 @@ values_calc_arguments(
 	numbers = 0;
 	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
-		/* Too many arguments spoil the calculation. */
-		if (made >= CSS_CALC_ARGUMENTS)
-			return EINVAL;
+		/* Past the arguments one calculation holds, those of min(), max() and hypot() become one of them; others are refused. */
+		if (made >= CSS_CALC_ARGUMENTS) {
+			if (operation != CSS_CALC_MIN && operation != CSS_CALC_MAX && operation != CSS_CALC_HYPOT)
+				return EINVAL;
+			error = values_calc_arguments_fold(arena, operation, calc->sums, &numbers, &non_none);
+			if (error != 0)
+				return error;
+			made = 1;
+		}
 
 		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
 		if (operation == CSS_CALC_CLAMP && (made == 0U || made == 2U) &&
@@ -18101,6 +18158,10 @@ values_calc_arguments(
 				    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
 					calc->sums[0].px = calc->sums[each].px;
 			}
+		} else if (operation == CSS_CALC_HYPOT) {
+			calc->sums[0].px = fabsf(calc->sums[0].px);
+			for (each = 1; each < made; each++)
+				calc->sums[0].px = hypotf(calc->sums[0].px, calc->sums[each].px);
 		} else if (operation == CSS_CALC_CLAMP) {
 			if (is_none[0] && is_none[2])
 				calc->sums[0].px = calc->sums[1].px;
@@ -18135,6 +18196,66 @@ values_calc_arguments(
 	}
 
 	/* Succeeded: the arguments are read. */
+	return 0;
+}
+
+/*
+ * Makes the arguments one calculation holds into one, so that min(), max()
+ * and hypot() go on: numbers into the number they give, lengths into a
+ * calculation of the same operation nested in the first.
+ */
+static int
+values_calc_arguments_fold(
+	struct wb_arena *arena,
+	int operation,
+	struct css_calc_sum *sums,
+	int *numbers,
+	size_t *non_none)
+{
+	struct css_calc *nested;
+	size_t index;
+	float result;
+	int any_nan;
+
+	/* Numbers and lengths cannot mix. */
+	if (*numbers != 0 && *numbers != (int)*non_none)
+		return EINVAL;
+
+	/* Numbers give one number. */
+	if (*numbers != 0) {
+		result = sums[0].px;
+		if (operation == CSS_CALC_HYPOT)
+			result = fabsf(result);
+		any_nan = isnan(sums[0].px);
+		for (index = 1; index < CSS_CALC_ARGUMENTS; index++) {
+			if (isnan(sums[index].px))
+				any_nan = 1;
+			if (operation == CSS_CALC_HYPOT)
+				result = hypotf(result, sums[index].px);
+			else if ((operation == CSS_CALC_MIN && sums[index].px < result) ||
+			    (operation == CSS_CALC_MAX && sums[index].px > result))
+				result = sums[index].px;
+		}
+		memset(&sums[0], 0, sizeof(sums[0]));
+		sums[0].px = any_nan ? NAN : result;
+		*numbers = 1;
+		*non_none = 1;
+		return 0;
+	}
+
+	/* Lengths go into a calculation nested in the first. */
+	nested = wb_arena_zalloc(arena, sizeof(*nested));
+	if (nested == NULL)
+		return ENOMEM;
+	nested->operation = operation;
+	nested->count = CSS_CALC_ARGUMENTS;
+	memcpy(nested->sums, sums, sizeof(nested->sums));
+	memset(&sums[0], 0, sizeof(sums[0]));
+	sums[0].nested = nested;
+	sums[0].nested_factor = 1.0f;
+	*non_none = 1;
+
+	/* Succeeded: one argument stands for those before. */
 	return 0;
 }
 
@@ -18359,7 +18480,7 @@ values_calc_value(
 		return 0;
 	}
 
-	/* A min(), max(), clamp(), round(), mod() or rem() inside the sum: its arguments, kept in the arena, times one. */
+	/* A min(), max(), clamp(), round(), mod(), rem(), hypot() or abs() inside the sum: its arguments, kept in the arena, times one. */
 	operation = values_calc_operation(token);
 	if (operation > CSS_CALC_SUM) {
 		used = values_function_length(tokens + *index, count - *index);
@@ -18372,6 +18493,8 @@ values_calc_value(
 			return ENOMEM;
 
 		/* Parses the complete child before publishing its arena pointer. */
+		if (!values_calc_abs_alone(token, tokens + *index + 1U, used - 2U))
+			return EINVAL;
 		error = values_calc_arguments(arena, tokens + *index + 1U, used - 2U, operation, nested);
 		if (error != 0)
 			return error;
@@ -18869,11 +18992,11 @@ values_fixed_arguments(
 	int operation,
 	struct values_fixed *out)
 {
-	struct values_fixed argument[CSS_CALC_ARGUMENTS];
+	struct values_fixed argument[VALUES_FIXED_ARGUMENTS];
 	size_t index;
 	size_t made;
 	size_t each;
-	int is_none[CSS_CALC_ARGUMENTS];
+	int is_none[VALUES_FIXED_ARGUMENTS];
 	int have_type;
 	int first_type;
 	double result;
@@ -18886,7 +19009,7 @@ values_fixed_arguments(
 	memset(is_none, 0, sizeof(is_none));
 	for (;;) {
 		/* Too many arguments spoil the calculation. */
-		if (made >= CSS_CALC_ARGUMENTS)
+		if (made >= VALUES_FIXED_ARGUMENTS)
 			return EINVAL;
 
 		/* clamp() allows bare none for its lower or upper bound, never for its preferred value. */
@@ -19283,7 +19406,7 @@ values_resolution_token(
 /* The math functions other than calc(), min(), max() and clamp(). */
 static const char *const values_math_names[] = {
 	"round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
-	"hypot", "log", "exp", NULL
+	"hypot", "log", "exp", "progress", NULL
 };
 
 /* Tells whether a token is the name of round(), mod(), sin() or another math function past calc()'s four. */
@@ -19477,7 +19600,7 @@ values_fixed_math_arguments(
 	/* The arguments, separated by commas. */
 	*made = 0;
 	for (;;) {
-		if (*made >= CSS_CALC_ARGUMENTS)
+		if (*made >= VALUES_FIXED_ARGUMENTS)
 			return EINVAL;
 		if (values_fixed_sum(tokens, end, &index, &argument[*made]) != 0)
 			return EINVAL;
@@ -19642,8 +19765,8 @@ values_fixed_exponential(
 }
 
 /*
- * Evaluates round(), mod(), rem(), abs(), sign(), the trigonometric functions, pow(), sqrt(), hypot(), log() or
- * exp() (from its name to its closing parenthesis).
+ * Evaluates round(), mod(), rem(), abs(), sign(), the trigonometric functions, pow(), sqrt(), hypot(), log(),
+ * exp() or progress() (from its name to its closing parenthesis).
  */
 static int
 values_fixed_math(
@@ -19651,7 +19774,7 @@ values_fixed_math(
 	size_t count,
 	struct values_fixed *out)
 {
-	struct values_fixed argument[CSS_CALC_ARGUMENTS];
+	struct values_fixed argument[VALUES_FIXED_ARGUMENTS];
 	const struct css_token *name;
 	size_t made;
 	int strategy;
@@ -19675,6 +19798,15 @@ values_fixed_math(
 		return values_fixed_modulo(name, argument, made, out);
 	if (css_ident_equal(name, "abs") || css_ident_equal(name, "sign") || css_ident_equal(name, "hypot"))
 		return values_fixed_magnitude(name, argument, made, out);
+
+	/* progress(): how far of the way from the second to the third the first is, three values of one type. */
+	if (css_ident_equal(name, "progress")) {
+		if (made != 3U || argument[1].type != argument[0].type || argument[2].type != argument[0].type)
+			return EINVAL;
+		out->type = VALUES_FIXED_NUMBER;
+		out->value = (argument[0].value - argument[1].value) / (argument[2].value - argument[1].value);
+		return 0;
+	}
 	if (css_ident_equal(name, "sin") || css_ident_equal(name, "cos") || css_ident_equal(name, "tan") ||
 	    css_ident_equal(name, "asin") || css_ident_equal(name, "acos") || css_ident_equal(name, "atan") ||
 	    css_ident_equal(name, "atan2"))
@@ -20086,6 +20218,150 @@ css_math_fold_constants(
 	*out = (struct css_token *)(uintptr_t)folded;
 
 	/* Succeeded: folded tokens are ready in *out. */
+	return 0;
+}
+
+/*
+ * Gives the next token of a value an element must measure before its math
+ * can be worked out: a relative length in a math function that needs its
+ * values, or a percentage in a sign() there.  Returns count after the last
+ * one; *unit is its CSS_DUNIT_*.
+ */
+static size_t
+values_math_relative(
+	const struct css_token *tokens,
+	size_t count,
+	struct values_math_walk *walk,
+	int *unit)
+{
+	const struct css_token *token;
+	double pixels;
+	size_t used;
+	size_t at;
+	int is_sign;
+	int needed;
+	int absolute;
+	int found;
+
+	/* Each token in turn. */
+	while (walk->index < count) {
+		at = walk->index;
+		token = &tokens[at];
+
+		/* Outside a function that needs its values, only the start of one is looked for. */
+		if (at >= walk->end) {
+			walk->end = 0U;
+			walk->index++;
+			if (!css_is_math_function(token))
+				continue;
+			used = values_function_length(token, count - at);
+			needed = values_math_needs(token, used);
+			if (!needed) {
+				walk->index = at + used;
+				continue;
+			}
+			walk->end = at + used;
+			walk->depth = 0U;
+			walk->sign = 0U;
+			walk->index = at;
+			continue;
+		}
+		walk->index++;
+
+		/* The parentheses, and where a sign() starts and ends. */
+		if (token->type == CSS_TOKEN_FUNCTION || token->type == CSS_TOKEN_OPEN_PAREN) {
+			walk->depth++;
+			is_sign = token->type == CSS_TOKEN_FUNCTION && css_ident_equal(token, "sign");
+			if (is_sign && walk->sign == 0U)
+				walk->sign = walk->depth;
+			continue;
+		}
+		if (token->type == CSS_TOKEN_CLOSE_PAREN) {
+			if (walk->sign == walk->depth)
+				walk->sign = 0U;
+			if (walk->depth > 0U)
+				walk->depth--;
+			continue;
+		}
+
+		/* A percentage sign() takes. */
+		if (token->type == CSS_TOKEN_PERCENTAGE && walk->sign != 0U) {
+			*unit = CSS_DUNIT_PERCENT;
+			return at;
+		}
+
+		/* A length that is not absolute. */
+		found = values_unit(token, unit);
+		if (!found)
+			continue;
+		absolute = values_fixed_length(token, &pixels);
+		if (!absolute)
+			return at;
+	}
+
+	/* No more. */
+	return count;
+}
+
+/* Tells whether css_math_measure() would replace a token. */
+int
+css_math_measurable(
+	const struct css_token *tokens,
+	size_t count)
+{
+	struct values_math_walk walk;
+	size_t at;
+	int unit;
+
+	/* The first one decides. */
+	memset(&walk, 0, sizeof(walk));
+	at = values_math_relative(tokens, count, &walk, &unit);
+	return at < count;
+}
+
+/* Copies tokens with the lengths and percentages an element measures as pixels (css/internal.h). */
+int
+css_math_measure(
+	struct wb_arena *arena,
+	const struct css_token *tokens,
+	size_t count,
+	css_math_measure_fn measure,
+	void *context,
+	const struct css_token **measured,
+	int *found)
+{
+	static const uint16_t px[] = { 'p', 'x' };
+	struct values_math_walk walk;
+	struct css_token *copy;
+	size_t at;
+	int unit;
+
+	/* Without one, the tokens stand as they are. */
+	*measured = tokens;
+	*found = 0;
+	memset(&walk, 0, sizeof(walk));
+	at = values_math_relative(tokens, count, &walk, &unit);
+	if (at >= count)
+		return 0;
+
+	/* A copy in the arena takes the pixels. */
+	copy = wb_arena_alloc(arena, count * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, tokens, count * sizeof(*copy));
+	while (at < count) {
+		copy[at].type = CSS_TOKEN_DIMENSION;
+		copy[at].number = measure(context, unit, tokens[at].number);
+		copy[at].integer = 0;
+		copy[at].synthesized = 1;
+		copy[at].text = px;
+		copy[at].length = 2;
+		at = values_math_relative(tokens, count, &walk, &unit);
+	}
+
+	/* Succeeded: the measured copy. */
+	*measured = copy;
+	*found = 1;
 	return 0;
 }
 
@@ -27974,6 +28250,10 @@ values_computed_pick(
 		if (calc->count != 2U)
 			return 0;
 		result = css_math_modulo(calc->operation == CSS_CALC_MOD, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_HYPOT) {
+		result = fabs(values[0]);
+		for (index = 1; index < calc->count; index++)
+			result = hypot(result, values[index]);
 	}
 	*px = result;
 	return 1;

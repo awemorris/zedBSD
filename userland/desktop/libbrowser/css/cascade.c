@@ -413,6 +413,12 @@ struct cascade_custom_slot {
 	uint32_t hash;
 };
 
+/* What measuring the relative lengths of a declaration's math needs: the engine and the style whose units they are. */
+struct cascade_measure {
+	struct css_engine *engine;
+	const struct css_style *style;
+};
+
 /* What resolving the URLs of a registered custom property's value needs: the engine's resolver and the declaration's base. */
 struct cascade_custom_base {
 	struct css_engine *engine;
@@ -1704,7 +1710,9 @@ static int cascade_write_number(struct wb_units *out, double value);
 static int cascade_write_token(struct wb_units *out, const struct css_token *token);
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
-static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, uint32_t parent_color, struct wb_vector *list, struct wb_arena *scratch);
+static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, uint32_t parent_color, int fonts_known, struct wb_vector *list, struct wb_arena *scratch);
+static double cascade_math_measure(void *context, int unit, double number);
+static int cascade_sets_font(int property);
 static float cascade_zoom_factor(struct css_engine *engine, const struct css_style *style, const struct css_style *parent, const struct cascade_match *matches, size_t count, int *has_pending);
 static void cascade_zoom_scale_inherited(struct css_style *style, float factor);
 static int cascade_svg_sides(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, struct wb_arena *scratch);
@@ -8918,7 +8926,7 @@ cascade_compute(
 	if (error == 0)
 		error = cascade_svg_sides(engine, style, matches, list.count, &scratch);
 	if (error == 0)
-		error = cascade_resolve_pending(engine, style, parent != NULL ? parent->color : 0xff000000U, &list, &scratch);
+		error = cascade_resolve_pending(engine, style, parent != NULL ? parent->color : 0xff000000U, 0, &list, &scratch);
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
 		engine->work.times->custom_ns += now - mark;
@@ -9121,6 +9129,24 @@ cascade_compute(
 		engine->root_zoom = style->zoom_eff;
 		cascade_zero_key(style, CSS_FONT_MEASURE_ZERO, 0.0f, &engine->root_font);
 		engine->root_font_known = 1;
+	}
+
+	/* The declarations whose math measures the font size wait no more; the line height may be among them. */
+	error = cascade_resolve_pending(engine, style, parent != NULL ? parent->color : 0xff000000U, 1, &list, &scratch);
+	if (error != 0) {
+		wb_vector_release(&list);
+		wb_arena_release(&scratch);
+		return error;
+	}
+	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
+		cascade_highlight_filter(engine, &list);
+	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
+		cascade_letter_filter(&list);
+	matches = list.items;
+	line_height = NULL;
+	for (index = 0; index < list.count; index++) {
+		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
+			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
 
 	/*
@@ -18133,83 +18159,48 @@ cascade_function_end(
 }
 
 /*
- * Evaluates a sign() of a calculation (-1, 0 or 1; the length inside measured as the element's style does) and
- * sibling-index() and sibling-count() in a declaration's tokens, and puts the numbers they make in their places, so
- * that the value parser sees plain calculations.  Reports EINVAL when an argument is not a calculation.
+ * Evaluates sibling-index() and sibling-count() in a declaration's tokens and puts the numbers they make in their
+ * places, so that the value parser sees plain calculations.  Reports EINVAL when one has an argument.
  */
 static int
 cascade_dynamic_math(
 	struct css_engine *engine,
-	const struct css_style *style,
-	struct css_parse *parse,
 	struct wb_vector *tokens)
 {
-	static const uint16_t calc_text[] = { 'c', 'a', 'l', 'c' };
-	struct css_declaration made_declaration[CASCADE_EXPANSION_MAX];
-	struct wb_vector inner;
 	struct css_token number;
 	struct css_token *items;
 	const struct dom_node *sibling;
-	struct css_length length;
 	size_t index;
 	size_t end;
-	size_t made;
 	double result;
-	int is_sign;
 	int is_index;
 	int is_count;
-	int error;
 
 	for (index = 0; index < tokens->count; index++) {
 		items = tokens->items;
 		if (items[index].type != CSS_TOKEN_FUNCTION)
 			continue;
-		is_sign = css_ident_equal(&items[index], "sign");
 		is_index = css_ident_equal(&items[index], "sibling-index");
 		is_count = css_ident_equal(&items[index], "sibling-count");
-		if (!is_sign && !is_index && !is_count)
+		if (!is_index && !is_count)
 			continue;
 		end = cascade_function_end(items, tokens->count, index);
 		if (end >= tokens->count)
 			return EINVAL;
+
+		/* The element's place among its siblings is not what a key tells: the style is its own. */
+		engine->work.share_taint |= CASCADE_SHARE_SIBLINGS;
+		if (end != index + 1U || engine->work.current == NULL)
+			return EINVAL;
 		result = 0.0;
-		if (is_index || is_count) {
-			/* The element's place among its siblings is not what a key tells: the style is its own. */
-			engine->work.share_taint |= CASCADE_SHARE_SIBLINGS;
-			if (end != index + 1U || engine->work.current == NULL)
-				return EINVAL;
-			result = 0.0;
-			if (engine->work.current->node.parent != NULL) {
-				for (sibling = engine->work.current->node.parent->first_child; sibling != NULL; sibling = sibling->next) {
-					if (sibling->type != DOM_ELEMENT)
-						continue;
-					result += 1.0;
-					if (is_index && sibling == &engine->work.current->node)
-						break;
-				}
+		if (engine->work.current->node.parent != NULL) {
+			for (sibling = engine->work.current->node.parent->first_child; sibling != NULL; sibling = sibling->next) {
+				if (sibling->type != DOM_ELEMENT)
+					continue;
+				result += 1.0;
+				if (is_index && sibling == &engine->work.current->node)
+					break;
 			}
-		} else {
-			/* calc(inner), parsed as a line-height (a number or a length). */
-			wb_vector_init(&inner, sizeof(struct css_token));
-			number = items[index];
-			number.text = calc_text;
-			number.length = 4;
-			error = wb_vector_push(&inner, &number);
-			for (made = index + 1U; error == 0 && made <= end; made++)
-				error = wb_vector_push(&inner, &items[made]);
-			made = 0;
-			if (error == 0)
-				error = css_parse_property(parse, CSS_PROP_STROKE_DASHOFFSET, inner.items, inner.count, made_declaration, &made);
-			wb_vector_release(&inner);
-			if (error != 0 || made == 0)
-				return EINVAL;
-			if (made_declaration[0].value.kind == CSS_VALUE_NUMBER) {
-				result = made_declaration[0].value.number;
-			} else {
-				length = cascade_length(engine, &made_declaration[0].value, style->font_size);
-				result = length.value + length.offset;
-			}
-			result = result > 0.0 ? 1.0 : result < 0.0 ? -1.0 : 0.0;
 		}
 
 		/* The number replaces the function. */
@@ -18222,6 +18213,57 @@ cascade_dynamic_math(
 		tokens->count -= end - index;
 	}
 	return 0;
+}
+
+/* Gives the pixels, before zoom, of a number of a unit as the element measures it now (css_math_measure_fn). */
+static double
+cascade_math_measure(
+	void *context,
+	int unit,
+	double number)
+{
+	const struct cascade_measure *against;
+	struct css_value value;
+	struct css_length length;
+	float zoom;
+
+	/* A percentage in a sign() is of the viewport's width. */
+	against = context;
+	if (unit == CSS_DUNIT_PERCENT)
+		return number * cascade_calc_percent_scale(against->engine, -1.0f);
+
+	/* A length of the unit, measured as a declared one, the zoom put back when the value is read. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_LENGTH;
+	value.unit = unit;
+	value.number = (float)number;
+	length = cascade_length(against->engine, &value, against->style->font_size);
+	zoom = against->style->zoom_eff > 0.0f ? against->style->zoom_eff : 1.0f;
+	return (double)(length.value / zoom);
+}
+
+/* Tells whether a property takes part in picking the font, whose relative lengths are measured in the parent's. */
+static int
+cascade_sets_font(
+	int property)
+{
+	int shorthand;
+
+	switch (property) {
+	case CSS_PROP_FONT_SIZE:
+	case CSS_PROP_FONT_FAMILY:
+	case CSS_PROP_FONT_WEIGHT:
+	case CSS_PROP_FONT_STYLE:
+	case CSS_PROP_FONT_SIZE_ADJUST:
+	case CSS_PROP_ZOOM:
+	case CSS_PROP_WRITING_MODE:
+	case CSS_PROP_DIRECTION:
+		return 1;
+	default:
+		break;
+	}
+	shorthand = css_property_is_font_shorthand(property);
+	return shorthand;
 }
 
 /*
@@ -18587,12 +18629,15 @@ cascade_svg_side_taken(
  * properties are substituted (in the scratch arena), in the same place of
  * the cascade; a value that cannot be substituted or parsed makes the
  * property unset.  parent_color is what currentcolor in color stands for.
+ * Until the element's font size is known (fonts_known 0), one whose math
+ * measures lengths in it waits on, unless it picks the font itself.
  */
 static int
 cascade_resolve_pending(
 	struct css_engine *engine,
 	const struct css_style *style,
 	uint32_t parent_color,
+	int fonts_known,
 	struct wb_vector *list,
 	struct wb_arena *scratch)
 {
@@ -18607,6 +18652,8 @@ cascade_resolve_pending(
 	struct wb_vector resolved;
 	struct cascade_subst_ctx ctx;
 	static const uint16_t unset_text[] = { 'u', 'n', 's', 'e', 't' };
+	struct cascade_measure against;
+	const struct css_token *measured;
 	size_t index;
 	size_t item;
 	size_t made;
@@ -18614,6 +18661,7 @@ cascade_resolve_pending(
 	uint32_t color;
 	int found;
 	int pending;
+	int measures;
 	int error;
 
 	/* Nothing to do without a pending declaration. */
@@ -18658,6 +18706,15 @@ cascade_resolve_pending(
 			error = EINVAL;
 		else
 			error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &ctx, &tokens);
+
+		/* Math that measures lengths in a font size not yet known keeps the declaration waiting, as it was. */
+		if (error == 0 && !fonts_known && !cascade_sets_font(matches[index].declaration->pending_property)) {
+			measures = css_math_measurable(tokens.items, tokens.count);
+			if (measures) {
+				error = wb_vector_push(&resolved, &matches[index]);
+				continue;
+			}
+		}
 		if (error == 0)
 			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
 
@@ -18683,13 +18740,19 @@ cascade_resolve_pending(
 			if (error == 0)
 				error = css_current_color_tokens(scratch, tokens.items, tokens.count, color, &found);
 		}
+		if (error == 0)
+			error = cascade_dynamic_math(engine, &tokens);
+
+		/* The relative lengths of its math are measured now, and the value parsed with them. */
+		measured = NULL;
 		if (error == 0) {
-			parse.quirks = 0;
-			error = cascade_dynamic_math(engine, style, &parse, &tokens);
+			against.engine = engine;
+			against.style = style;
+			error = css_math_measure(scratch, tokens.items, tokens.count, cascade_math_measure, &against, &measured, &measures);
 		}
 		if (error == 0) {
 			parse.quirks = matches[index].declaration->quirks;
-			error = css_parse_property(&parse, matches[index].declaration->pending_property, tokens.items, tokens.count, expanded, &made);
+			error = css_parse_property(&parse, matches[index].declaration->pending_property, measured, tokens.count, expanded, &made);
 		}
 		/* The color declarations of a color function that read currentcolor carry what they are worked out of. */
 		if (error == 0 && made > 0 && found && written != NULL)
@@ -18910,6 +18973,10 @@ cascade_calc(
 		least = (float)css_math_round(calc->round_strategy, values[0], values[1]);
 	} else if (calc->operation == CSS_CALC_MOD || calc->operation == CSS_CALC_REM) {
 		least = (float)css_math_modulo(calc->operation == CSS_CALC_MOD, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_HYPOT) {
+		least = fabsf(values[0]);
+		for (index = 1; index < calc->count; index++)
+			least = hypotf(least, values[index]);
 	} else if (calc->operation == CSS_CALC_CLAMP) {
 		least = values[1];
 
@@ -19120,6 +19187,8 @@ cascade_calc_keep(
 		kept.operation = CSS_CALC_KEPT_MOD;
 	if (calc->operation == CSS_CALC_REM)
 		kept.operation = CSS_CALC_KEPT_REM;
+	if (calc->operation == CSS_CALC_HYPOT)
+		kept.operation = CSS_CALC_KEPT_HYPOT;
 	kept.count = (int)calc->count;
 	kept.nonnegative = nonnegative;
 	if (calc->operation == CSS_CALC_ROUND)
@@ -33756,7 +33825,7 @@ cascade_keyframes_resolved(
 				break;
 		}
 		declarations = NULL;
-		if (at == rule->frames[index].declaration_count && cascade_resolve_pending(engine, style, style->color_target, &list, arena) == 0)
+		if (at == rule->frames[index].declaration_count && cascade_resolve_pending(engine, style, style->color_target, 1, &list, arena) == 0)
 			declarations = wb_arena_alloc(arena, list.count * sizeof(*declarations) + 1U);
 		if (declarations == NULL) {
 			wb_vector_release(&list);
