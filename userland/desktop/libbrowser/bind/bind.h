@@ -1091,6 +1091,13 @@ struct bind_host {
 	int (*pdf_viewer)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
+	/*
+	 * A link with the download attribute that may be saved, from window's document: url (resolved) and name (the
+	 * attribute, "" for none).  Returns 0 when it was taken, ENOTSUP when the page saves no files (NULL: it does not).
+	 */
+	int (*download)(void *context, struct bind_window *window, const char *url, const char *name);
+	/* Whether the page saves files at all (context is the page's; NULL: it does not). */
+	int (*saves_files)(void *context);
 	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */
 	int (*program_fullscreen)(void *context);
 	/* May copy no_generated_box proof even when the ordinary bounds query returns zero. */

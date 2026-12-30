@@ -26,9 +26,29 @@ msg	Send again	重新发送
 # userland/desktop/locale/browser.keys:18
 msg	Cancel	取消
 # userland/desktop/locale/browser.keys:20
-msg	Press Esc to leave full screen	按 Esc 键退出全屏
+msg	Downloads are still going	下载仍在进行
 # userland/desktop/locale/browser.keys:21
+msg	If you quit now, they will be stopped.	如果现在退出，下载将会停止。
+# userland/desktop/locale/browser.keys:22
+msg	Keep Browsing	继续浏览
+# userland/desktop/locale/browser.keys:23
+msg	Quit	退出
+# userland/desktop/locale/browser.keys:25
+msg	Press Esc to leave full screen	按 Esc 键退出全屏
+# userland/desktop/locale/browser.keys:26
 msg	Swipe up from the bottom edge to leave full screen	从屏幕底部边缘向上滑动即可退出全屏
+# userland/desktop/locale/browser.keys:29
+msg	{1} of {2}	{1} / {2}
+# userland/desktop/locale/browser.keys:30
+msg	Canceled	已取消
+# userland/desktop/locale/browser.keys:31
+msg	The disk is full.	磁盘已满。
+# userland/desktop/locale/browser.keys:32
+msg	The connection was lost.	连接已断开。
+# userland/desktop/locale/browser.keys:33
+msg	The file could not be saved.	无法保存文件。
+# userland/desktop/locale/browser.keys:34
+msg	Show in Files	在“文件”中显示
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	选择文件夹
 # userland/desktop/browser/shell/files.c:76

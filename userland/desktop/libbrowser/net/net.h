@@ -104,6 +104,8 @@ struct net_response {
 	int redirects;
 	int opener_policy_hops;
 	char reason[NET_TLS_REASON_MAX];
+	/* Set when the body ended before the last byte its length or its chunks tell of (kept for a document or media only). */
+	int cut;
 };
 
 /* What holds the document a request loads (struct net_send's frame), which Sec-Fetch-Dest names. */
@@ -681,6 +683,17 @@ void net_request_abort(struct net_request *request);
  */
 void net_request_keep(struct net_request *request);
 void net_request_move(struct net_request *request, struct net_loader_client *client);
+/*
+ * Gives a live request to another client of its loader, with other callbacks, from the thread of the client it is of (also
+ * from its own progress callback): what waits for the dispatch goes with it, and the new client's thread dispatches once
+ * after it is told of it.  EINVAL: it is not told of progress, or progress is NULL.  EALREADY: it has ended, and stays.
+ *
+ * stream 1: the body is given only by progress, with no size limit.  The loader drops what it decoded, and stops reading
+ * while too much waits to be taken; the end of a request whose head was handed over gives no body (ECONNABORTED for one
+ * cut short, EILSEQ for one that cannot be decoded) and keeps nothing in the cache.
+ */
+int net_request_give(struct net_request *request, struct net_loader_client *client, net_request_done done, net_request_progress progress, void *context, int stream);
+struct net_loader *net_request_loader(struct net_request *request);
 void net_loader_client_keep(struct net_loader_client *client);
 void net_loader_keep_only(struct net_loader *loader);
 void net_loader_set_notify(struct net_loader *loader, net_loader_notify notify, void *context);
