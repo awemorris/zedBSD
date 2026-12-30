@@ -480,6 +480,7 @@ vm_interpreter_trace_stack(
 	uint32_t base;
 	uint32_t size;
 	uint32_t index;
+	uint32_t first;
 	int is_cell;
 	int raw;
 
@@ -524,8 +525,12 @@ vm_interpreter_trace_stack(
 		vm_heap_visit_value(heap, &frame[FRAME_THIS]);
 		vm_heap_visit_value(heap, &frame[FRAME_NEW_TARGET]);
 
-		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier). */
-		if (raw) {
+		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier).  WebAssembly's have values in their reference registers only. */
+		if ((function->code->flags & VM_CODE_WASM) != 0U) {
+			first = FRAME_HEADER + function->code->raw_reference_first;
+			for (index = first; index < first + function->code->raw_reference_count; index++)
+				vm_heap_visit_value(heap, &frame[index]);
+		} else if (raw) {
 			for (index = FRAME_HEADER; index < size; index++)
 				vm_heap_mark_word(heap, (uintptr_t)frame[index]);
 		} else if (heap->verify != VM_GC_VERIFY_OFF) {

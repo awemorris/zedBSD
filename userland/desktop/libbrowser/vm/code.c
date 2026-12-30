@@ -320,6 +320,8 @@ code_create(
 	made->source = model->source;
 	made->source_start = model->source_start;
 	made->source_end = model->source_end;
+	made->raw_reference_first = model->raw_reference_first;
+	made->raw_reference_count = model->raw_reference_count;
 
 	/* The words. */
 	array = model->words;
@@ -527,6 +529,8 @@ vm_code_fill(
 	stub->register_count = model->register_count;
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
+	stub->raw_reference_first = model->raw_reference_first;
+	stub->raw_reference_count = model->raw_reference_count;
 	stub->flags = model->flags & ~(VM_CODE_LAZY | VM_CODE_SHARED);
 	if (raw)
 		stub->flags |= VM_CODE_RAW;

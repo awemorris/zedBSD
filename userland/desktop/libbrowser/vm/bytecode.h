@@ -375,6 +375,15 @@ struct vm_code {
 	uint32_t cache_multiplier;
 	/* The code's state of the just-in-time compilers (malloc'd, freed with the cell; NULL for none). */
 	struct vm_jit_code *jit;
+	/*
+	 * Of WebAssembly's code (VM_CODE_WASM): the raw_reference_count
+	 * registers from raw_reference_first always hold values, and the
+	 * collector looks at those and no others of the frame.  A reference is
+	 * always placed there; the other registers hold raw numbers, which are
+	 * no cell's.
+	 */
+	uint32_t raw_reference_first;
+	uint32_t raw_reference_count;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */

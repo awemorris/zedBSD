@@ -94,6 +94,10 @@ static vm_value test_lazy_value;
 static uint32_t test_words[TEST_WORDS];
 static uint32_t test_length;
 
+/* The reference registers of the unit being assembled. */
+static uint32_t test_reference_first;
+static uint32_t test_reference_count;
+
 /* The source positions of the unit being assembled, one an instruction, when asked for. */
 static struct vm_position test_positions[TEST_WORDS];
 static uint32_t test_position_count;
@@ -140,6 +144,8 @@ static void test_memory_case(void);
 static void test_host_calls(void);
 static void test_throwing(void);
 static void test_stopping(void);
+static void test_young_object(struct vm_weak *weak);
+static int test_object_keeps(const struct vm_weak *weak);
 static void test_collecting(void);
 static void test_values(void);
 static void test_mutations(void);
@@ -375,6 +381,8 @@ test_begin(
 {
 	test_length = 0;
 	test_position_count = 0;
+	test_reference_first = 0;
+	test_reference_count = 0;
 }
 
 /* The first word of an instruction. */
@@ -517,6 +525,8 @@ test_code(
 	model.flags = VM_CODE_WASM;
 	model.source_start = TEST_FUNCTIONS;
 	model.source_end = TEST_GLOBALS;
+	model.raw_reference_first = test_reference_first;
+	model.raw_reference_count = test_reference_count;
 	if (test_position_count != 0) {
 		model.positions = test_positions;
 		model.position_count = test_position_count;
@@ -653,6 +663,8 @@ test_refused(
 	model.flags = VM_CODE_WASM;
 	model.source_start = functions;
 	model.source_end = globals;
+	model.raw_reference_first = test_reference_first;
+	model.raw_reference_count = test_reference_count;
 	bad = 0xFFFFFFFFU;
 	error = vm_code_create(test_heap, &model, &code, &bad);
 	test_check(error == EINVAL, name, "the unit is refused with EINVAL");
@@ -717,6 +729,44 @@ test_checking(
 	test_call(0, 1, 1, 3U);
 	test_return(0, 1);
 	test_refused("check function", 1, 1, 3, 0, 0);
+
+	/* Reference registers past the frame, the second with a sum that would wrap. */
+	test_begin();
+	test_return(0, 1);
+	test_reference_first = 1;
+	test_reference_count = 2;
+	test_refused("check references past", 2, 1, 0, 0, 0);
+	test_begin();
+	test_return(0, 1);
+	test_reference_first = 0xFFFFFFFFU;
+	test_reference_count = 2;
+	test_refused("check references wrap", 2, 1, 0, 0, 0);
+
+	/* A number written into a reference register: by a constant, a load's value, ENTER and a call's result. */
+	test_begin();
+	test_two(VM_RAW_CONST32, 1, 1U);
+	test_return(0, 1);
+	test_reference_first = 1;
+	test_reference_count = 1;
+	test_refused("check reference constant", 3, 1, 0, 0, 0);
+	test_begin();
+	test_three(VM_RAW_I32_LOAD, 0, VM_RAW_WORD(0, 1), 0);
+	test_return(0, 1);
+	test_reference_first = 1;
+	test_reference_count = 1;
+	test_refused("check reference load", 3, 1, 0, 0, 0);
+	test_begin();
+	test_two(VM_RAW_ENTER, 0, 2U);
+	test_return(0, 1);
+	test_reference_first = 1;
+	test_reference_count = 2;
+	test_refused("check reference enter", 3, 1, 0, 0, 0);
+	test_begin();
+	test_call(0, 2, 2, 0);
+	test_return(0, 1);
+	test_reference_first = 1;
+	test_reference_count = 1;
+	test_refused("check reference result", 3, 1, 1, 0, 0);
 
 	/* A call's and a return's range past the frame. */
 	test_begin();
@@ -1737,70 +1787,146 @@ test_stopping(
 	test_check(status == 0 && results[0] == 24, "stop after", "4! is 24 after the stops");
 }
 
-/* Row 11: what a raw register refers to stays where it is through a collection. */
+/* Makes a young object held by nothing but the weak reference. */
 static void
-test_collecting(
-	void)
+test_young_object(
+	struct vm_weak *weak)
 {
 	static const char source[] = "({ tag: 42 })";
 	struct js_syntax_error error;
-	struct vm_weak kept;
-	struct vm_weak dropped;
 	uint16_t units[32];
-	uint64_t args[1];
-	uint64_t results[1];
 	vm_value made;
-	vm_value other;
-	vm_value key;
-	vm_value *function;
 	size_t length;
 	size_t index;
 	int status;
 
-	/* A function that collects and gives back its argument. */
-	test_begin();
-	test_cold_instruction(0, TEST_COLD_COLLECT);
-	test_return(0, 1);
-	function = test_make(1, 1);
-
-	/* Two young objects, held only by weak references and, for the first, by the argument. */
 	length = sizeof(source) - 1U;
 	for (index = 0; index < length; index++)
 		units[index] = (uint16_t)(unsigned char)source[index];
-	memset(&kept, 0, sizeof(kept));
-	memset(&dropped, 0, sizeof(dropped));
 	made = VM_VALUE_UNDEFINED;
 	status = js_run_script(test_realm, units, length, 0, &made, &error);
 	if (status != 0)
 		exit(2);
-	status = vm_weak_add(test_heap, &kept, made);
+	memset(weak, 0, sizeof(*weak));
+	status = vm_weak_add(test_heap, weak, made);
 	if (status != 0)
 		exit(2);
-	other = VM_VALUE_UNDEFINED;
-	status = js_run_script(test_realm, units, length, 0, &other, &error);
-	if (status != 0)
-		exit(2);
-	status = vm_weak_add(test_heap, &dropped, other);
-	if (status != 0)
-		exit(2);
+}
 
-	/* The first object goes in as raw bits, taken from where it is now. */
-	args[0] = kept.value;
-	made = VM_VALUE_UNDEFINED;
-	other = VM_VALUE_UNDEFINED;
-	status = test_run(*function, args, 1, results, 1);
-	test_check(status == 0 && results[0] == args[0], "gc", "the register gives back what it held");
-	test_check(kept.value == args[0], "gc", "the object a raw register held is where it was");
-	test_check(dropped.value == VM_VALUE_EMPTY, "gc", "the collection did run: the object nothing held is gone");
+/* Tells whether the object the weak reference holds still has its property. */
+static int
+test_object_keeps(
+	const struct vm_weak *weak)
+{
+	vm_value key;
+	int status;
 
-	/* The object is still the object. */
 	key = vm_key_from_ascii(test_heap, "o");
-	status = vm_put_global(test_realm, key, kept.value, 0);
+	status = vm_put_global(test_realm, key, weak->value, 0);
 	if (status != 0)
 		exit(2);
-	test_check(test_script_true("o.tag === 42"), "gc", "the object keeps its property");
+	return test_script_true("o.tag === 42");
+}
+
+/*
+ * Row 11: what a reference register holds stays alive through a collection,
+ * which moves it and follows it there; the other registers are not looked at,
+ * even when their bits are a cell's address.
+ */
+static void
+test_collecting(
+	void)
+{
+	struct vm_weak kept;
+	struct vm_weak dropped;
+	uint64_t args[3];
+	uint64_t results[4];
+	uint64_t held;
+	vm_value *function;
+	vm_value *inner;
+	vm_value *garbage;
+	vm_value *outer;
+	uint32_t index;
+	int status;
+
+	/* A function of two numbers and a reference, with a reference local, that collects and gives back all four. */
+	test_begin();
+	test_cold_instruction(0, TEST_COLD_COLLECT);
+	test_return(0, 4);
+	test_reference_first = 2;
+	test_reference_count = 2;
+	function = test_make(4, 3);
+
+	/* The reference is the object; the numbers are its old bits and an address inside it. */
+	test_young_object(&kept);
+	test_young_object(&dropped);
+	held = kept.value;
+	args[0] = held;
+	args[1] = held + 8U;
+	args[2] = held;
+	status = test_run(*function, args, 3, results, 4);
+	test_check(status == 0, "gc", "the function returns");
+	test_check(results[0] == held && results[1] == held + 8U, "gc", "a number that looks like a cell stays as it was");
+	test_check(kept.value != held, "gc", "the collection moved the object");
+	test_check(results[2] == kept.value, "gc", "the reference register followed the object");
+	test_check(results[3] == VM_VALUE_UNDEFINED, "gc", "a reference local begins undefined");
+	test_check(dropped.value == VM_VALUE_EMPTY, "gc", "the collection did run: the object nothing held is gone");
+	test_check(test_object_keeps(&kept), "gc", "the object keeps its property");
 	vm_weak_remove(test_heap, &kept);
 	vm_weak_remove(test_heap, &dropped);
+
+	/* A frame of WebAssembly's calls one with a reference parameter, which gets its value and follows it. */
+	test_begin();
+	test_cold_instruction(0, TEST_COLD_COLLECT);
+	test_return(0, 0);
+	test_reference_first = 0;
+	test_reference_count = 2;
+	inner = test_make(2, 1);
+	vm_native_write(test_heap, &test_instance->raw.native, &test_instance->functions[1], *inner);
+
+	/* A function that leaves cells' addresses on the stack where the next callee's frame goes. */
+	test_begin();
+	for (index = 0; index < 4U; index++)
+		test_three(VM_RAW_CONST64, index, 0x10U, 0x7F00U);
+	test_return(0, 0);
+	garbage = test_make(4, 0);
+	vm_native_write(test_heap, &test_instance->raw.native, &test_instance->functions[2], *garbage);
+
+	/* One whose registers are all reference locals, collecting on the garbage. */
+	test_begin();
+	test_cold_instruction(0, TEST_COLD_COLLECT);
+	test_return(0, 0);
+	test_reference_first = 0;
+	test_reference_count = 4;
+	function = test_make(4, 0);
+	vm_native_write(test_heap, &test_instance->raw.native, &test_instance->functions[3], *function);
+
+	/* The garbage, then the reference locals over it; then the call with a reference argument. */
+	test_begin();
+	test_call(1, 0, 0, 2U);
+	test_call(1, 0, 0, 3U);
+	test_call(0, 1, 0, 1U);
+	test_return(0, 1);
+	test_reference_first = 0;
+	test_reference_count = 1;
+	outer = test_make(5, 1);
+	test_young_object(&kept);
+	held = kept.value;
+	args[0] = held;
+	status = test_run(*outer, args, 1, results, 1);
+	test_check(status == 0, "gc", "the calls return, over cells' addresses left on the stack");
+	test_check(kept.value != held && results[0] == kept.value, "gc", "the caller's reference followed the object");
+	test_check(test_object_keeps(&kept), "gc", "the object a callee had keeps its property");
+	vm_weak_remove(test_heap, &kept);
+
+	/* A reference parameter cannot be given a number's register. */
+	test_begin();
+	test_two(VM_RAW_CONST32, 1, 7U);
+	test_call(1, 1, 0, 1U);
+	test_return(0, 0);
+	outer = test_make(2, 0);
+	status = test_run(*outer, args, 0, results, 0);
+	test_check(status == EINVAL, "gc", "a number is not passed for a reference");
 }
 
 /* Condition 3: each word of the good units changed is either taken or refused with EINVAL, and nothing breaks. */

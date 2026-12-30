@@ -128,6 +128,7 @@ static const struct vm_code *raw_code_of(vm_value function);
 static int raw_push(struct interpreter *run, vm_value callee, const uint64_t *args, uint32_t count, uint32_t return_pc, uint32_t result_register);
 static int raw_return(struct interpreter *run, const uint64_t *results, uint32_t count);
 static int raw_length(const struct vm_code *code, uint32_t offset, uint32_t *length);
+static int raw_in_references(const struct vm_code *code, uint32_t first, uint32_t count);
 static int raw_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
 static int raw_check_register(const struct vm_code *code, char kind, uint32_t number);
 static int raw_check_target(const struct vm_code *code, uint32_t offset, const uint8_t *starts, uint32_t difference);
@@ -156,6 +157,11 @@ vm_raw_check(
 	if (code->word_count == 0 || code->register_count < code->parameter_count)
 		return EINVAL;
 	if (code->register_count > VM_RAW_REGISTERS_MAX || code->parameter_count > VM_RAW_VALUES_MAX)
+		return EINVAL;
+
+	/* The reference registers are the frame's (compared so that no sum can wrap). */
+	if (code->raw_reference_count > code->register_count ||
+	    code->raw_reference_first > code->register_count - code->raw_reference_count)
 		return EINVAL;
 
 	/* The kinds of a JavaScript function do not apply, and the loop has no handlers yet. */
@@ -862,9 +868,12 @@ raw_code_of(
 /*
  * Pushes the frame of a function of WebAssembly's called from such a frame:
  * the header, the arguments in the first registers (this and new.target are
- * undefined, and the other registers are what the code writes before it
- * reads them).  A stack that does not fit, or commits no more, is a
- * RangeError.  It may collect once the frame is whole.
+ * undefined, the reference registers past the arguments begin undefined, and
+ * the other registers are what the code writes before it reads them).  A
+ * parameter in a reference register takes its argument from a reference
+ * register of the caller's, so the callee's holds a value.  A stack that does
+ * not fit, or commits no more, is a RangeError.  It may collect once the
+ * frame is whole.
  */
 static int
 raw_push(
@@ -883,6 +892,9 @@ raw_push(
 	uint32_t base;
 	uint32_t size;
 	uint32_t index;
+	uint32_t first;
+	uint32_t end;
+	int inside;
 	int status;
 
 	/* The call gives the callee as many arguments as it takes, and its instance has what it names. */
@@ -893,6 +905,15 @@ raw_push(
 	status = raw_instance_of(callee, code, &instance);
 	if (status != 0)
 		return status;
+
+	/* A reference parameter gets a value: its argument is a reference register of the caller's (which start where its results go). */
+	first = code->raw_reference_first;
+	end = first + code->raw_reference_count;
+	for (index = first; index < end && index < count; index++) {
+		inside = raw_in_references(run->code, result_register + index, 1U);
+		if (!inside)
+			return EINVAL;
+	}
 
 	/* A frame that does not fit is a stack overflow for the script. */
 	size = FRAME_HEADER + code->register_count;
@@ -915,6 +936,12 @@ raw_push(
 	interpreter_frame_header(frame, run->base + 1U, return_pc, callee, &result_register, 0, &undefined, &count, VM_VALUE_UNDEFINED);
 	for (index = 0; index < count; index++)
 		frame[FRAME_HEADER + index] = args[index];
+
+	/* The collector reads the reference registers that are not parameters. */
+	for (index = first; index < end; index++) {
+		if (index >= count)
+			frame[FRAME_HEADER + index] = VM_VALUE_UNDEFINED;
+	}
 
 	/* The run goes on at the callee's first instruction. */
 	run->base = base;
@@ -1033,6 +1060,23 @@ raw_length(
 	return 0;
 }
 
+/* Whether any of the count registers from first, which are the frame's, is a reference register. */
+static int
+raw_in_references(
+	const struct vm_code *code,
+	uint32_t first,
+	uint32_t count)
+{
+	/* Two ranges inside the frame overlap when each starts before the other ends. */
+	if (count == 0U || code->raw_reference_count == 0U)
+		return 0;
+	if (first >= code->raw_reference_first + code->raw_reference_count)
+		return 0;
+	if (code->raw_reference_first >= first + count)
+		return 0;
+	return 1;
+}
+
 /* Checks the operands of the instruction at offset. */
 static int
 raw_check_operands(
@@ -1109,6 +1153,8 @@ raw_check_register(
 	char kind,
 	uint32_t number)
 {
+	int inside;
+
 	/* The unused half is zero. */
 	if (kind == '-') {
 		if (number != 0U)
@@ -1119,6 +1165,13 @@ raw_check_register(
 	/* A register of the frame. */
 	if (number >= code->register_count)
 		return EINVAL;
+
+	/* No number goes into a reference register. */
+	if (kind == 'd') {
+		inside = raw_in_references(code, number, 1U);
+		if (inside)
+			return EINVAL;
+	}
 
 	/* Succeeded: the register is the frame's. */
 	return 0;
@@ -1156,6 +1209,7 @@ raw_check_special(
 	uint32_t arguments;
 	uint32_t results;
 	uint32_t index;
+	int inside;
 	int error;
 
 	/* The operation and the register of the first word. */
@@ -1169,6 +1223,11 @@ raw_check_special(
 		if ((uint64_t)first + count > code->register_count)
 			return EINVAL;
 		if (operation == VM_RAW_RETURN && count > VM_RAW_VALUES_MAX)
+			return EINVAL;
+
+		/* ENTER writes numbers, so none of them may be a reference register. */
+		inside = raw_in_references(code, first, count);
+		if (operation == VM_RAW_ENTER && inside)
 			return EINVAL;
 		break;
 	case VM_RAW_BR_TABLE:
@@ -1195,9 +1254,14 @@ raw_check_special(
 			return EINVAL;
 		if (code->words[offset + 2U] >= code->source_start || code->words[offset + 3U] != 0U)
 			return EINVAL;
+
+		/* The results are numbers. */
+		inside = raw_in_references(code, first, results);
+		if (inside)
+			return EINVAL;
 		break;
 	default:
-		/* COLD: the host's own words; only the first register can be checked here. */
+		/* COLD: the host's own words, which write only values into reference registers; only the first register can be checked here. */
 		if (first > code->register_count)
 			return EINVAL;
 		break;

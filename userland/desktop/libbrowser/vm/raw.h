@@ -21,6 +21,12 @@
  * the instance.  The host and the instance are the embedder's: this part
  * knows nothing of modules.
  *
+ * The collector looks at none of a frame's registers except its reference
+ * registers (struct vm_code's raw_reference_first and raw_reference_count),
+ * which always hold values: a reference is always placed there, and no
+ * instruction of numbers writes there.  A COLD instruction writes only values
+ * there, and a parameter there is given a value by the caller.
+ *
  * A code unit of raw numbers is checked when it is made, so the loop does not
  * look at a register number again.  The numbers of the functions and of the
  * globals it may name are not known from the unit alone: whoever makes one
@@ -132,7 +138,8 @@ int vm_raw_check(const struct vm_code *code, uint32_t *bad_offset);
 
 /*
  * Calls a function whose code is WebAssembly's.  args are count raw numbers
- * (the memory is the caller's and no cell), as many as its parameters;
+ * (the memory is the caller's and no cell), as many as its parameters, those
+ * of parameters in reference registers being values;
  * results receives as many as its code returns, result_count, and is written
  * only on success.  Returns 0, VM_THROWN, VM_TERMINATED or an errno value
  * (EINVAL for a function that is none, or for counts that are not its own).

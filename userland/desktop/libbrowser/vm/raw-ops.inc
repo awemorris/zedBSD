@@ -16,7 +16,7 @@
  * of the first word, and every other token is a whole word: two register
  * halves (the low one first) or one number.
  *
- *	d	a register the instruction writes
+ *	d	a register the instruction writes (never a reference register)
  *	r	a register the instruction reads
  *	-	an unused half or field, which is zero
  *	I	an immediate
