@@ -94,6 +94,7 @@
 #include "layout.h"
 #include "edge.h"
 #include "arrange.h"
+#include "half.h"
 #include "../artwork/theme-colors.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 
@@ -528,6 +529,7 @@ static int click_quick(struct kwl_server *server, struct kwl_object *surface, ui
 static int click_docked_third(struct kwl_server *server);
 static void window_resized(struct kwl_object *surface);
 static int window_waits_size(const struct kwl_object *surface);
+static void window_restore_half(struct kwl_object *surface);
 static void anim_begin(struct kwl_server *server, struct kwl_object *surface, unsigned kind, const struct shell_rect *from, const struct shell_rect *to, unsigned configure);
 static void anim_finish(struct kwl_server *server);
 static void window_lower(struct kwl_server *server, struct kwl_object *surface, const char *via);
@@ -3073,6 +3075,9 @@ kwl_glass_output_resized(
 		}
 	}
 
+	/* The windows in a half, in the halves of the new work area (half-shell.c). */
+	kwl_half_output_resized(server, KWL_PLANE_ANCHOR);
+
 	/* The anchor's arranged desktops, arranged again in its new work area (arrange-shell.c, ws177-p036). */
 	kwl_arrange_output_resized(server, KWL_PLANE_ANCHOR);
 
@@ -3297,6 +3302,7 @@ kwl_glass_place_body(
 	surface->window_height = (uint32_t)height;
 	surface->placed = 1;
 	surface->restore_default = 0U;
+	surface->half = KWL_HALF_NONE;
 	server->dirty = 1;
 
 	/* The client draws that size; until it does, its image is drawn at it. */
@@ -6804,6 +6810,9 @@ window_dock(
 	surface->restore_height = geometry_height;
 	body_rect(server, surface, &from);
 
+	/* A window in a half comes back to where it was before the half. */
+	window_restore_half(surface);
+
 	/* Docked: told the docked space, drawn there (a window of one size in its middle). */
 	surface->maximized = 1;
 	docked_rect(server, window_slot(surface), &to);
@@ -6925,6 +6934,27 @@ window_resized(
 
 	/* Succeeded: the window waits for its image of the new size. */
 	return;
+}
+
+/*
+ * Gives a window in a half the place and size it had before the half as the
+ * ones it comes back to, and forgets the half.
+ */
+static void
+window_restore_half(
+	struct kwl_object *surface)
+{
+	/* Only a window in a half. */
+	if (surface->half == KWL_HALF_NONE)
+		return;
+
+	/* The place and size it had before. */
+	surface->restore_default = 0U;
+	surface->restore_x = surface->half_x;
+	surface->restore_y = surface->half_y;
+	surface->restore_width = surface->half_width;
+	surface->restore_height = surface->half_height;
+	surface->half = KWL_HALF_NONE;
 }
 
 /* Tells whether a window docked or brought back still waits, for a while, for its client's image of the size it was sent. */
@@ -9931,6 +9961,9 @@ kwl_glass_unfullscreen_docks(
 		} else {
 			dock_restore_default(server, surface);
 		}
+
+		/* One in a half comes back to where it was before the half. */
+		window_restore_half(surface);
 	}
 
 	/* Docked: the space under the system bar, less what the on-screen keyboard's panel takes. */
@@ -11087,6 +11120,11 @@ glass_motion_take(
 	if (still)
 		return 1;
 
+	/* A window in a half takes its size back once dragged a little (half-shell.c). */
+	still = kwl_half_drag(server, surface);
+	if (still)
+		return 1;
+
 	/* The body follows the pointer; the title bar stays below the system bar (below the head's top on a head). */
 	measured = drag_measured(server);
 	if (measured)
@@ -11204,6 +11242,12 @@ display_move_key(
 	target = kwl_plane_neighbour(outputs, count, surface->output, direction);
 	if (target < 0) {
 		printf("KWL WINDOW output none surface=%u direction=%d why=key\n", surface->id, direction);
+		return 1;
+	}
+
+	/* A window in a half goes to the same half of the display beside. */
+	if (surface->half != KWL_HALF_NONE) {
+		(void)kwl_half_place(server, surface, surface->half, (unsigned)target, "move-key");
 		return 1;
 	}
 
