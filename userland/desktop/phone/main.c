@@ -2202,8 +2202,18 @@ ph_change_contact(
 	long other;
 	int error;
 
+	/* The contact the form was opened on, wherever its row is now. */
+	if (!phone->view.adding)
+		return;
+	index = ph_view_editing_row(&phone->view);
+	if (index < 0) {
+		phone->view.adding = 0;
+		phone->view.editing = 0;
+		ph_view_notice(&phone->view, "The contact is no longer there.", kl_clock_us());
+		return;
+	}
+
 	/* Kept. */
-	index = phone->view.selected;
 	error = ph_store_change_contact(index, phone->view.new_name.text, phone->view.new_number.text);
 	ph_log("CONTACT changed error=%d", error);
 	if (error == EINVAL) {

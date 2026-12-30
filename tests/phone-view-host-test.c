@@ -422,6 +422,35 @@ check_order(
 	check(ph_view_sort(&view) == 0, "a sorted list does not move");
 }
 
+/* The form stays on its contact while rows come, go and move. */
+static void
+check_edit_moving(
+	void)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t item;
+	long carol;
+	long at;
+
+	/* A contact without messages, then the form on Alice. */
+	check(ph_store_add_contact("Carol", "080-5555-0000", &carol) == 0, "another contact");
+	show(row_named("Alice"));
+	ph_view_action(&view, PH_ACTION_EDIT, now_us);
+	check(ph_view_editing_row(&view) == row_named("Alice"), "the form is Alice's");
+
+	/* A message moves a conversation up, and a row goes away. */
+	check(ph_store_add_item(row_named("Bob"), PH_TEXT, PH_SMS, 0, 9900, PH_STATE_READ, "up", NULL, &item) == 0, "a message comes");
+	(void)ph_view_sort(&view);
+	check(ph_store_remove_contact(row_named("Carol")) == 0, "a row goes away");
+	at = ph_view_editing_row(&view);
+	check(at == row_named("Alice"), "the form is still Alice's");
+	check(ph_store_change_contact(at, "Alice", "090-1111-2222") == 0, "saved on Alice");
+	contacts = ph_contacts(&count);
+	check(row_named("Bob") >= 0 && strcmp(contacts[row_named("Bob")].number, "080-3333-4444") == 0, "the others stay as they were");
+	ph_view_action(&view, PH_ACTION_CANCEL, now_us);
+}
+
 /* Runs the checks. */
 int
 main(
@@ -477,6 +506,7 @@ main(
 	check_waiting();
 	check_dial();
 	check_order();
+	check_edit_moving();
 
 	ph_view_release(&view);
 	kl_ui_destroy(ui);

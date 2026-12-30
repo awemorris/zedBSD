@@ -291,9 +291,11 @@ ph_view_release(
 	kl_scroll_release(&view->timeline_scroll);
 	kl_scroll_release(&view->contacts_scroll);
 
-	/* A question not answered goes. */
+	/* A question not answered goes, and a form not saved. */
 	free(view->delete_id);
 	view->delete_id = NULL;
+	free(view->editing_id);
+	view->editing_id = NULL;
 
 	/* The timeline's measured heights. */
 	free(view->item_heights);
@@ -404,6 +406,8 @@ ph_view_action(
 		/* The form of a new contact, in place of the timeline. */
 		view->adding = 1;
 		view->editing = 0;
+		free(view->editing_id);
+		view->editing_id = NULL;
 		view->adding_focus = 1;
 		view->opened = 1;
 		kl_field_set(&view->new_name, "");
@@ -863,6 +867,33 @@ ph_view_notice(
 }
 
 /*
+ * Reports the row of the contact the form changes, or -1 when it is no
+ * longer there.
+ */
+long
+ph_view_editing_row(
+	const struct ph_view *view)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t at;
+	int same;
+
+	/* The contact of the ID taken when the form opened, wherever it is now. */
+	if (view->editing_id == NULL)
+		return -1;
+	contacts = ph_contacts(&count);
+	for (at = 0U; at < count; at++) {
+		same = strcmp(contacts[at].id, view->editing_id);
+		if (same == 0 && !contacts[at].conversation)
+			return (long)at;
+	}
+
+	/* Gone. */
+	return -1;
+}
+
+/*
  * Reports how the menu shows an action for the contact shown: a contact
  * with a number can be edited, and only a contact (not a number's
  * conversation) removed.
@@ -1128,7 +1159,14 @@ view_edit_open(
 	if (shown == NULL || shown->number[0] == '\0')
 		return;
 
-	/* The form, changing the contact or making one. */
+	/* The form, changing the contact or making one; a change remembers whom, as the list may move. */
+	free(view->editing_id);
+	view->editing_id = NULL;
+	if (!shown->conversation) {
+		view->editing_id = strdup(shown->id);
+		if (view->editing_id == NULL)
+			return;
+	}
 	view->adding = 1;
 	view->editing = !shown->conversation;
 	view->adding_focus = 1;
