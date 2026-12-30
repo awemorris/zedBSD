@@ -62,8 +62,11 @@ ml_shown_make(
 	(void)snprintf(made->id, sizeof(made->id), "%s", view->card.id);
 	(void)snprintf(made->stream, sizeof(made->stream), "%s", view->stream);
 
-	/* Nothing can be changed or sent yet. */
+	/* What the service can do; where it can move messages they may be changed.  Nothing is sent yet. */
+	made->can = view->can;
 	made->allowed = 0U;
+	if ((view->can & MB_CAN_MOVE) != 0U)
+		made->allowed = ML_ALLOW_CHANGE;
 
 	/* Its words, its folders and its messages. */
 	error = shown_name(&view->card, &made->name);

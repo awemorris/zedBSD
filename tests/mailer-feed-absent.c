@@ -105,6 +105,39 @@ ml_feed_sync(
 }
 
 /*
+ * Takes a change of a message; there is no resident's mail to change.
+ */
+int
+ml_feed_change(
+	struct ml_feed *feed,
+	unsigned change,
+	const char *id,
+	const char *key,
+	const char *from,
+	const char *to)
+{
+	(void)feed;
+	(void)change;
+	(void)id;
+	(void)key;
+	(void)from;
+	(void)to;
+	return EINVAL;
+}
+
+/*
+ * Takes the refused changes to discard; there are none.
+ */
+void
+ml_feed_drop_refused(
+	struct ml_feed *feed,
+	const char *id)
+{
+	(void)feed;
+	(void)id;
+}
+
+/*
  * Has no news.
  */
 int

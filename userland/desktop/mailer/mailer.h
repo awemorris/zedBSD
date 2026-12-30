@@ -87,7 +87,7 @@ struct ml_message {
 };
 
 /* What the user may do with an account of the resident (bits). */
-#define ML_ALLOW_CHANGE		1U	/* mark read, move, delete */
+#define ML_ALLOW_CHANGE		1U	/* mark read, move, delete (the service can move: MB_CAN_MOVE) */
 #define ML_ALLOW_SEND		2U
 
 /* The most accounts of the resident shown. */
@@ -112,6 +112,7 @@ struct ml_shown {
 	char *name;		/* "Microsoft 365", "Outlook.com", ... */
 	char *address;
 	unsigned allowed;	/* ML_ALLOW_* */
+	unsigned can;		/* MB_CAN_* */
 	struct ml_place *places;
 	size_t place_count;
 	char stream[17];	/* whose messages these are */
@@ -148,11 +149,15 @@ struct ml_shown {
 #define ML_ACTION_PLACE		19U	/* another folder of an account of the resident is shown */
 #define ML_ACTION_BODY		20U	/* the body of the message is wanted */
 #define ML_ACTION_ONLINE_STATUS	21U	/* the status line of an account of the resident was pressed */
+#define ML_ACTION_REMOVE_MESSAGE	22U	/* a message of the trash of the resident deleted for good, confirmed */
+#define ML_ACTION_DROP_REFUSED	23U	/* the refused changes of the account shown discarded, confirmed */
 
 /* The questions the view asks over the window (ws177-p015). */
 #define ML_QUESTION_NONE	0U
 #define ML_QUESTION_TRUST	1U	/* whether to trust a server's certificate that does not verify */
 #define ML_QUESTION_REMOVE	2U	/* whether to remove the account edited */
+#define ML_QUESTION_REMOVE_MESSAGE	3U	/* whether to delete a message of the resident for good */
+#define ML_QUESTION_REFUSED	4U	/* that changes of an account could not be made */
 
 /* The longest message body quoted in a reply, with its NUL. */
 #define ML_BODY_MAX		8192U
@@ -163,13 +168,21 @@ struct ml_shown {
 /*
  * Something the view asks of the servers (ML_ACTION_SEND, _GET, _ARCHIVE,
  * _DELETE, _SIGN_IN, _SEEN, _CODES, _REMOVE_ACCOUNT, _TRUST, _PLACE,
- * _BODY), for the
- * window to carry out: the action and the message it is about (-1 for
- * none; an account's index or an answer for the last two).
+ * _BODY, _REMOVE_MESSAGE, _DROP_REFUSED), for the window to carry out: the
+ * action and the message it is about (-1 for none; an account's index or an
+ * answer for _REMOVE_ACCOUNT and _TRUST).
+ *
+ * One about an account of the resident also names it (online, empty by
+ * hand), the folder shown when it was asked, and the message by its key
+ * (empty for none): its index may name another message by the time it is
+ * carried out.
  */
 struct ml_request {
 	unsigned action;
 	long message;
+	char online[33];
+	char stream[17];
+	char key[481];		/* MB_KEY_ROOM */
 };
 
 /*
@@ -196,7 +209,8 @@ struct ml_request {
  * read it).
  *
  * The question asked over the window (ML_QUESTION_*), its title and its
- * words.
+ * words, and for one about an account of the resident the account, the
+ * folder and the message (by its key) it was asked about.
  *
  * The requests queued for the window, the status under Get Mail (when
  * mail was last got, or what failed), the notice shown at the bottom until
@@ -258,6 +272,9 @@ struct ml_view {
 	unsigned question;
 	char question_title[ML_TEXT_MAX];
 	char question_body[ML_TEXT_MAX * 2U];
+	char question_online[33];
+	char question_stream[17];
+	char question_key[481];	/* MB_KEY_ROOM */
 
 	struct ml_request requests[ML_REQUESTS_MAX];
 	size_t request_count;
@@ -298,6 +315,8 @@ void ml_online_keep(const char (*ids)[33], size_t count);		/* the others go; the
 void ml_online_choose(const char *id, const char *stream);		/* ml_messages gives that folder's; id "": the accounts by hand */
 long ml_online_find(const char *key);					/* the index of a message among those given; -1 */
 int ml_online_body(const char *key, const struct mr_body *body);	/* ENOENT: it is not among them */
+int ml_online_hide(const char *key);					/* out of the side chosen; ENOENT */
+void ml_online_unread(const char *stream, long step);			/* a folder of the account chosen; never below 0 */
 
 /* The accounts on the disk (account.c, secret.c). */
 int ml_config_folder(char *folder, size_t size);
