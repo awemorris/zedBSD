@@ -2,8 +2,9 @@
 # Checks that removing or moving a focused element (other parent, same parent,
 # remove, innerHTML, ancestor removal, shadow host move, contenteditable move,
 # iframe move, and input mid-IME composition move) resets focus to body and
-# clears :focus and :focus-within without dispatching blur/focusout events
-# (HTML Living Standard section 6.6.3; DOM Living Standard section 4.2.4).
+# clears :focus and :focus-within, with blur and focusout heard before the
+# element leaves.  The standard (HTML section 6.6.3) says no events; Chromium
+# fires them and pages rely on it, so the browser does as Chromium does.
 # Last line: browser-focus-remove-move-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-focus-remove-move-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -60,7 +61,7 @@ function runCase(label, setup, action) {
 		box2.matches(':focus-within'),
 		events.join(',')
 	].join('|');
-	check(label, got, 'BODY|false|false|false|');
+	check(label, got, 'BODY|false|false|false|inp:blur,inp:focusout,box1:focusout');
 }
 
 runCase('A_other_parent', null, function (inp, box1, box2) { box2.appendChild(inp); });
