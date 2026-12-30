@@ -466,6 +466,8 @@ struct environment_resize_sizes {
 	double border[2];
 	double device[2];
 	double rect[4];		/* padding-left, padding-top, content width, content height (physical) */
+	/* Whether the element is in skipped content (it is not observed then). */
+	int skipped;
 };
 
 static void environment_source_changed(struct dom_element *element, const struct vm_string *name);
@@ -11476,6 +11478,7 @@ environment_resize_measure(
 	found = 0;
 	if (window->host.node_box != NULL)
 		found = window->host.node_box(window->host.context, node, &box);
+	sizes->skipped = box.skipped;
 	if (!found || !box.block)
 		return;
 
@@ -11760,6 +11763,10 @@ environment_resize_gather(
 			observations[target].active = 0;
 			node = environment_layout_target_node(observer, target);
 			environment_resize_measure(window, node, &sizes);
+
+			/* One in skipped content is reported when that content is shown. */
+			if (sizes.skipped)
+				continue;
 			environment_resize_pair(&sizes, observations[target].box, &inline_size, &block_size);
 			if (inline_size == observations[target].inline_size && block_size == observations[target].block_size)
 				continue;

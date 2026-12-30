@@ -1385,6 +1385,10 @@ content gives it.
 An element with `content-visibility: auto` hears `contentvisibilityautostatechange` after a rendering update judged it
 otherwise than its last event told (the first judgement included), each in a task of its own.
 
+Skipped content is not painted, so `innerText` leaves it out, and a `ResizeObserver` reports an element in it only once it is
+shown. A selection that reaches into an element with `content-visibility: auto` has the page show it in the same task, so
+that its text is selected and copied.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
