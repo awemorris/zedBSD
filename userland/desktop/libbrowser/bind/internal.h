@@ -1685,7 +1685,8 @@ int bind_platform_brand(struct vm_heap *heap, vm_value target, const char *name)
 int bind_platform_brand_value(struct vm_heap *heap, vm_value target, vm_value name);
 int bind_clone_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-/* transferKind, transferCopy and transferDetach, for structuredClone and the message writer (environment.c). */
+/* held, transferKind, transferCopy and transferDetach, for structuredClone and the message writer (environment.c). */
+int bind_clone_buffer_held(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_transfer_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_transfer_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_transfer_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

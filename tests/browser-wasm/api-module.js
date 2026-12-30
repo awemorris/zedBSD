@@ -163,6 +163,24 @@ var full = module(
 	// A function of no result where one of i32 is declared.
 	var body = module(section(1, list([[0x60, 0, 1, 0x7f]])), section(3, list([[0]])), section(10, list([[2, 0, 0x0b]])));
 	throws(10, 'a function that does not check', function () { new W.Module(body); }, W.CompileError);
+	try {
+		new W.Module(body);
+	} catch (error) {
+		is(10, 'which function', error.message.indexOf('WebAssembly.Module(): Compiling function #0 failed: '), 0);
+	}
+	var second = module(section(1, list([[0x60, 0, 1, 0x7f]])), section(2, list([text('m').concat(text('f'), [0, 0])])),
+	    section(3, list([[0]])), section(10, list([[2, 0, 0x0b]])));
+	try {
+		new W.Module(second);
+	} catch (error) {
+		is(10, 'imports are counted', error.message.indexOf('WebAssembly.Module(): Compiling function #1 failed: '), 0);
+	}
+
+	// Fewer bytes than the header.
+	throws(10, 'no magic', function () { new W.Module(new Uint8Array([0, 97, 115])); }, W.CompileError,
+	    'WebAssembly.Module(): expected 4 bytes, fell off end @+0');
+	throws(10, 'no version', function () { new W.Module(new Uint8Array([0, 97, 115, 109, 1])); }, W.CompileError,
+	    'WebAssembly.Module(): expected 4 bytes, fell off end @+4');
 
 	throws(10, 'a table past the limit', function () { new W.Module(module(section(4, list([[0x70, 0].concat(leb(10000001))])))); }, W.CompileError);
 	try {

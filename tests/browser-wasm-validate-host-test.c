@@ -416,7 +416,7 @@ check_values(void)
 	status = read_and_check(&image, &error);
 	printf("  i64.eqz: \"%s\" @%u (body at %u)\n", error.text, (unsigned)error.offset, (unsigned)image.body_at);
 	check("row 2: i64.eqz of an i32: the message and the place", status == EINVAL &&
-	      strcmp(error.text, "i64.eqz[0] expected type i64, found local.get of type i32") == 0 &&
+	      strcmp(error.text, "Compiling function #0 failed: i64.eqz[0] expected type i64, found local.get of type i32") == 0 &&
 	      error.offset == image.body_at + 3U);
 
 	VALID("row 2: i32.add", "ii", "i", 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b);

@@ -14,6 +14,12 @@
  * instance that has the block sees the new pages.  It counts its users: the
  * address space goes back when the last one releases it.
  *
+ * A script is given the bytes as an ArrayBuffer over the block, which is a
+ * user of it of its own.  The body keeps that buffer until the memory grows;
+ * then it is detached and the next read of Memory.buffer makes another over
+ * the new size.  The address never moves, so a native function that took it
+ * before the detach can only reach bytes the block still has.
+ *
  * The collector is told of the committed bytes, so that they bring a
  * collection nearer.  A machine with 32-bit addresses reserves less to begin
  * with, and a memory there cannot grow past what it reserved.
@@ -21,19 +27,22 @@
 
 #include "wasm/store.h"
 #include "base/os-system.h"
+#include "js/builtin.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
 
+static void memory_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static void memory_finalize(struct vm_heap *heap, struct vm_native *native);
 static size_t memory_external(const struct vm_native *native);
 static int memory_reserve(struct wasm_memory_block *block, uint32_t minimum, uint32_t most);
 static void memory_tell(struct vm_heap *heap, struct wasm_memory *memory, size_t bytes);
+static void memory_forget_buffer(struct vm_heap *heap, struct wasm_memory *memory);
 
-/* A memory's body: no slot of the heap, and a finalize that gives up its block. */
+/* A memory's body: the slot of its ArrayBuffer, and a finalize that gives up its block. */
 static const struct vm_native_class memory_class = {
-	{ "wasm-memory", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
+	{ "wasm-memory", memory_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
 	NULL,
 	memory_finalize,
 	memory_external,
@@ -96,6 +105,7 @@ wasm_memory_new(
 	/* What the body knows, and what the collector is told of. */
 	memory = (struct wasm_memory *)(void *)native;
 	memory->block = block;
+	memory->buffer = VM_VALUE_EMPTY;
 	memory->maximum = limits.maximum;
 	memory_tell(heap, memory, (size_t)block->pages * WASM_PAGE_SIZE);
 
@@ -108,7 +118,8 @@ wasm_memory_new(
  * Grows a memory by pages pages, all zero.
  *
  * Returns the number of pages it had before, or -1 when it cannot have so
- * many or the system refuses to commit them; then nothing changes.
+ * many or the system refuses to commit them; then nothing changes.  A success
+ * detaches the ArrayBuffer of the memory, even one that grew by nothing.
  */
 int64_t
 wasm_memory_grow(
@@ -121,11 +132,13 @@ wasm_memory_grow(
 	size_t added;
 	int error;
 
-	/* Growing by nothing only reports the size. */
+	/* Growing by nothing changes no size, but the old buffer goes as after any growth. */
 	block = memory->block;
 	before = block->pages;
-	if (pages == 0U)
+	if (pages == 0U) {
+		memory_forget_buffer(heap, memory);
 		return (int64_t)before;
+	}
 
 	/* The sum is taken in 64 bits, for the count may be any. */
 	if ((uint64_t)before + (uint64_t)pages > (uint64_t)block->most)
@@ -142,8 +155,23 @@ wasm_memory_grow(
 	block->raw.size = (uint64_t)block->pages * WASM_PAGE_SIZE;
 	memory_tell(heap, memory, added);
 
+	/* The buffer of the old size goes; nothing collects from the commit to here. */
+	memory_forget_buffer(heap, memory);
+
 	/* Succeeded: the size before. */
 	return (int64_t)before;
+}
+
+/*
+ * Takes one more use of a block, which wasm_memory_block_release gives up.
+ * Any thread.
+ */
+void
+wasm_memory_block_keep(
+	struct wasm_memory_block *block)
+{
+	/* The caller has a use already, so the block is here to be counted. */
+	portable_atomic_fetch_add(&block->uses, 1U, PORTABLE_RELAXED);
 }
 
 /*
@@ -206,6 +234,19 @@ wasm_memory_of(
 
 	/* It is the body. */
 	return (struct wasm_memory *)(void *)cell;
+}
+
+/* Visits the ArrayBuffer of a memory's body. */
+static void
+memory_visit(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct wasm_memory *memory;
+
+	/* The one slot; a body that is all zero holds nothing there. */
+	memory = (struct wasm_memory *)(void *)cell;
+	vm_visit_value(visitor, &memory->buffer);
 }
 
 /* Gives up the block of a dead body, and takes back what the collector was told. */
@@ -324,4 +365,25 @@ memory_tell(
 	/* The body keeps them until it dies. */
 	memory->told += bytes;
 	vm_heap_external(heap, (ptrdiff_t)bytes);
+}
+
+/*
+ * Detaches the ArrayBuffer of a memory, if it gave one, and forgets it.  A
+ * detach of lent bytes neither allocates nor collects.
+ */
+static void
+memory_forget_buffer(
+	struct vm_heap *heap,
+	struct wasm_memory *memory)
+{
+	vm_value buffer;
+
+	/* No script has read the buffer since the last growth. */
+	if (memory->buffer == VM_VALUE_EMPTY)
+		return;
+
+	/* The views reach nothing from now on, and the next read makes a new buffer. */
+	buffer = vm_value_newest(memory->buffer);
+	js_typed_detach(heap, buffer);
+	memory->buffer = VM_VALUE_EMPTY;
 }

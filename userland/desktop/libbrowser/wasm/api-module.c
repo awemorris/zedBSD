@@ -53,7 +53,6 @@ static int api_argument_module(struct vm_realm *realm, const char *who, const vm
 static int api_describe(struct vm_realm *realm, const struct wasm_module *module, int imports, vm_value *result);
 static int api_describe_one(struct vm_realm *realm, const struct wasm_module *module, const vm_value *item, const struct wasm_span *from, const struct wasm_span *name, enum wasm_kind kind);
 static int api_put_text(struct vm_realm *realm, const vm_value *item, const char *key, const char *bytes, size_t length);
-static int api_add_function(struct vm_realm *realm, const vm_value *holder, const char *name, unsigned length, vm_native native);
 
 /* The class of a Module's body: it owns a use of the shared module, whose bytes it counts for the heap. */
 static const struct vm_native_class module_class = {
@@ -102,13 +101,13 @@ wasm_api_install_module(
 	made = vm_value_cell(constructor);
 
 	/* The static functions, in the order scripts see them. */
-	status = api_add_function(realm, &made, "imports", 1, module_imports);
+	status = wasm_api_add_function(realm, &made, "imports", 1, module_imports);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	status = api_add_function(realm, &made, "exports", 1, module_exports);
+	status = wasm_api_add_function(realm, &made, "exports", 1, module_exports);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	status = api_add_function(realm, &made, "customSections", 2, module_custom_sections);
+	status = wasm_api_add_function(realm, &made, "customSections", 2, module_custom_sections);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -748,28 +747,4 @@ api_put_text(
 
 	/* Reports the putting. */
 	return vm_pin_return(realm->heap, mark, status);
-}
-
-/* Puts an enumerable function of a name on an object, a slot the collector knows. */
-static int
-api_add_function(
-	struct vm_realm *realm,
-	const vm_value *holder,
-	const char *name,
-	unsigned length,
-	vm_native native)
-{
-	struct vm_function *function;
-	int status;
-
-	/* The function, then its property. */
-	status = js_builtin_function(realm, name, length, native, NULL, &function);
-	if (status != 0)
-		return status;
-	status = js_builtin_value(realm, vm_object_of(*holder), name, vm_value_cell(function), VM_PROPERTY_DEFAULT);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the object has the function. */
-	return 0;
 }
