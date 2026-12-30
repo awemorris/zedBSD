@@ -699,9 +699,13 @@ position_starts_space(
 	if (!preserves)
 		return 0;
 
-	/* Succeeded: whether no element above keeps its depth. */
+	/* Whether an element above keeps its depth, and so lists it. */
 	root = layout_map_root(box);
-	return root == box;
+	if (root != box)
+		return 0;
+
+	/* Succeeded: the context starts here. */
+	return 1;
 }
 
 /*

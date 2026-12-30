@@ -1624,13 +1624,17 @@ layout_map_root(
 {
 	const struct layout_box *root;
 	const struct layout_box *up;
+	int preserves;
 
 	/* Each element above that keeps the depth of its children; an inline box takes no transform. */
 	root = box;
 	for (up = layout_above(box); up != NULL && up->parent != NULL; up = layout_above(up)) {
 		if (!up->node_element)
 			continue;
-		if (up->kind == LAYOUT_INLINE || !css_style_preserves_3d(up->style))
+		if (up->kind == LAYOUT_INLINE)
+			break;
+		preserves = css_style_preserves_3d(up->style);
+		if (!preserves)
 			break;
 		root = up;
 	}
@@ -1658,9 +1662,13 @@ layout_box_in_3d(
 	if (!transformed)
 		return 0;
 
-	/* Succeeded: whether an element above keeps its depth. */
+	/* Whether an element above keeps its depth. */
 	root = layout_map_root(box);
-	return root != box;
+	if (root == box)
+		return 0;
+
+	/* Succeeded: the box is a plane of its own. */
+	return 1;
 }
 
 /*
@@ -1764,9 +1772,12 @@ static int
 box_transformed(
 	const struct layout_box *box)
 {
+	/* The properties' transforms, then a motion path's. */
 	if (box->style->transform_op_count != 0 || box->style->transform_own != 0)
 		return 1;
-	return box->motion != NULL && box->motion->set;
+	if (box->motion != NULL && box->motion->set)
+		return 1;
+	return 0;
 }
 
 /* The map of a box with a transform, through the chain from root down to it (root is the box: its own alone). */
@@ -7117,8 +7128,13 @@ box_transform_patchable(
 
 	/* In a 3D rendering context the maps of the planes and their order of depth go through the transform. */
 	in_3d = layout_box_in_3d(box);
-	preserves = css_style_preserves_3d(box->style) || css_style_preserves_3d(from);
-	if (in_3d || preserves)
+	if (in_3d)
+		return 0;
+	preserves = css_style_preserves_3d(box->style);
+	if (preserves)
+		return 0;
+	preserves = css_style_preserves_3d(from);
+	if (preserves)
 		return 0;
 
 	/* A box with something inside keeps whether its transform has a linear part, which decides how that is painted. */
