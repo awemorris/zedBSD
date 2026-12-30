@@ -88,6 +88,11 @@
 #define PASSKEY_WORD_ROOM		32U
 #define PASSKEY_REASON_ROOM		64U
 
+/* How a read of a secret at the terminal ended. */
+#define PASSKEY_ASK_TYPED		0
+#define PASSKEY_ASK_EMPTY		1
+#define PASSKEY_ASK_GIVEN_UP		2	/* the prompt was given up */
+
 /* How one run of passkey ended. */
 #define PASSKEY_RUN_ANSWERED		0	/* its answer is read to its end (maybe no answer at all) */
 #define PASSKEY_RUN_ENTER		1	/* Enter: the password instead */
@@ -121,7 +126,9 @@ static int passkey_pin_needed(int key_pin);
 static int passkey_terminal(void);
 static int passkey_fall_back(const char *reason);
 static void passkey_log(struct sudo_record *record, const char *word);
+static int passkey_by_key(const char *name, uid_t uid, struct sudo_record *record, int terminal, int key_pin, char *request);
 static int passkey_pin(const char *name, struct sudo_record *record, char *pin, size_t size, int *outcome);
+static int passkey_ask(const char *prompt, struct sudo_record *record, char *secret, size_t size);
 static int passkey_run(char *request, size_t length, int milliseconds, int terminal, struct passkey_answer *answer);
 static void passkey_child(int input, int output);
 static int passkey_end(pid_t child, int end_now, uint64_t deadline);
@@ -142,7 +149,6 @@ passkey_authenticate(
 	struct sudo_record *record)
 {
 	char request[PASSKEY_REQUEST_ROOM];
-	char pin[PASSKEY_PIN_ROOM];
 	char shown[PASSKEY_NAME_ROOM];
 	char word[PASSKEY_WORD_ROOM];
 	char reason[PASSKEY_NAME_ROOM + 64U];
@@ -152,7 +158,6 @@ passkey_authenticate(
 	int length;
 	int key_pin;
 	int enrolled;
-	int asked;
 	int run;
 	int executable;
 	int good;
@@ -221,6 +226,38 @@ passkey_authenticate(
 		return outcome;
 	}
 
+	/* The key. */
+	outcome = passkey_by_key(name, uid, record, terminal, key_pin, request);
+	(void)close(terminal);
+
+	/* Succeeded: what the key came to. */
+	return outcome;
+}
+
+/*
+ * Asks the security key: its PIN when the account asks for it, then the touch
+ * at the terminal.  The request is made in request, PASSKEY_REQUEST_ROOM
+ * bytes of the caller's.  Returns PASSKEY_SIGNED, PASSKEY_USE_PASSWORD or
+ * PASSKEY_GIVEN_UP.
+ */
+static int
+passkey_by_key(
+	const char *name,
+	uid_t uid,
+	struct sudo_record *record,
+	int terminal,
+	int key_pin,
+	char *request)
+{
+	char pin[PASSKEY_PIN_ROOM];
+	char word[PASSKEY_WORD_ROOM];
+	const char *said;
+	int outcome;
+	int length;
+	int asked;
+	int run;
+	int good;
+
 	/* The key's PIN, when the account asks for it. */
 	pin[0] = '\0';
 	asked = passkey_pin_needed(key_pin);
@@ -228,22 +265,19 @@ passkey_authenticate(
 		good = passkey_pin(name, record, pin, sizeof(pin), &outcome);
 		if (!good) {
 			explicit_bzero(pin, sizeof(pin));
-			(void)close(terminal);
 			return outcome;
 		}
 	}
 
 	/* The request that asks for the key; the PIN's copy is gone with it. */
-	length = snprintf(request, sizeof(request), "auth-fido2\n%s\nsudo\n%s\n", name, pin);
+	length = snprintf(request, PASSKEY_REQUEST_ROOM, "auth-fido2\n%s\nsudo\n%s\n", name, pin);
 	explicit_bzero(pin, sizeof(pin));
-	if (length < 0 || (size_t)length >= sizeof(request)) {
-		explicit_bzero(request, sizeof(request));
-		(void)close(terminal);
+	if (length < 0 || (size_t)length >= PASSKEY_REQUEST_ROOM) {
+		explicit_bzero(request, PASSKEY_REQUEST_ROOM);
 		outcome = passkey_fall_back("the security key could not be used");
 		return outcome;
 	}
 	run = passkey_run(request, (size_t)length, SUDO_PASSKEY_KEY_MS, terminal, &passkey_answer);
-	(void)close(terminal);
 	if (run == PASSKEY_RUN_SIGNAL)
 		return PASSKEY_GIVEN_UP;
 
@@ -365,32 +399,27 @@ passkey_pin(
 {
 	char shown[PASSKEY_NAME_ROOM];
 	char prompt[PASSKEY_PROMPT_ROOM];
-	const char *answer;
 	size_t length;
 	size_t index;
 	unsigned char byte;
+	int asked;
 	int bad;
 
 	/* The prompt names whose key is asked for. */
 	(void)text_escape(name, shown, sizeof(shown));
 	(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN of the security key for %s (empty for the password): ", shown);
-	answer = authenticate_ask(prompt, pin, size, RPP_ECHO_OFF | RPP_REQUIRE_TTY);
-
-	/* A prompt given up ends sudo, as the password's does. */
-	if (answer == NULL) {
-		record->refused = "no password given";
-		record_write(record);
-		record->refused = NULL;
+	asked = passkey_ask(prompt, record, pin, size);
+	if (asked == PASSKEY_ASK_GIVEN_UP) {
 		*outcome = PASSKEY_GIVEN_UP;
 		return 0;
 	}
 
 	/* An empty one asks for the password. */
-	length = strlen(pin);
-	if (length == 0U) {
+	if (asked == PASSKEY_ASK_EMPTY) {
 		*outcome = PASSKEY_USE_PASSWORD;
 		return 0;
 	}
+	length = strlen(pin);
 
 	/* Too short, too long or with a control character: not sent to the key. */
 	bad = 0;
@@ -410,6 +439,36 @@ passkey_pin(
 
 	/* Succeeded: a PIN to send. */
 	return 1;
+}
+
+/*
+ * Reads a secret at the terminal, echo off.  Returns PASSKEY_ASK_*; a prompt
+ * given up ends sudo, as the password's does, and is written to the log.
+ */
+static int
+passkey_ask(
+	const char *prompt,
+	struct sudo_record *record,
+	char *secret,
+	size_t size)
+{
+	const char *answer;
+
+	/* The read, the signals that end sudo ending it alone. */
+	answer = authenticate_ask(prompt, secret, size, RPP_ECHO_OFF | RPP_REQUIRE_TTY);
+	if (answer == NULL) {
+		record->refused = "no password given";
+		record_write(record);
+		record->refused = NULL;
+		return PASSKEY_ASK_GIVEN_UP;
+	}
+
+	/* Nothing typed. */
+	if (secret[0] == '\0')
+		return PASSKEY_ASK_EMPTY;
+
+	/* Succeeded: a secret. */
+	return PASSKEY_ASK_TYPED;
 }
 
 /*
