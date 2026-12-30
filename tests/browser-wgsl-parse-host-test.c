@@ -89,6 +89,7 @@ static const char every_construct[] =
 	"const j = a & b & c;\n"
 	"const k = a | b | c;\n"
 	"const l = a ^ b ^ c;\n"
+	"const m = a >> 2 < b;\n"
 	"const_assert a <= b;\n"
 	"const_assert(array<bool, 2>((a < b), c > d)[1]);\n";
 
