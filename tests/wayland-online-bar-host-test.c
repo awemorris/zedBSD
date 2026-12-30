@@ -103,6 +103,27 @@ void kwl_timer_wake_at(struct kwl_server *server, struct kwl_timer *timer, const
 	}
 }
 
+/* No daemon is started here: a connection cannot be lent. */
+struct kwl_client *kwl_client_lend(struct kwl_server *server, int descriptor)
+{
+	(void)server;
+	(void)close(descriptor);
+	errno = EMFILE;
+	return NULL;
+}
+
+/* So the start is never reached; it closes what it is given, as the real one. */
+int kwl_spawn_connected(struct kwl_server *server, const char *path, const char *argument, int descriptor, kwl_spawn_fn *then, void *context)
+{
+	(void)server;
+	(void)path;
+	(void)argument;
+	(void)then;
+	(void)context;
+	(void)close(descriptor);
+	return ENOTSUP;
+}
+
 int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context)
 {
 	(void)server;

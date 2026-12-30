@@ -640,9 +640,19 @@ kwl_network_panel_state(
 	if (network_view.state.reachable && network_view.state.wifi != KL_BACKEND_WIFI_ABSENT)
 		*usable = 1U;
 
-	/* The switch as the menu draws it, and the state's line. */
-	*on = network_switch_on();
-	network_state_text(&network_view.state, text, size);
+	/* The switch as the menu draws it; there is nothing on without a radio. */
+	*on = 0U;
+	if (*usable)
+		*on = network_switch_on();
+
+	/* A machine without a radio shows its cable's connection, and any other the Wi-Fi's state. */
+	if (network_view.state.reachable && !*usable && network_view.state.wired[0] != '\0') {
+		(void)kl_tr_format(text, size, kl_tr("Wired ({1}): connected"), network_view.state.wired, (const char *)NULL);
+	} else if (network_view.state.reachable && !*usable) {
+		(void)snprintf(text, size, "%s", kl_tr("Wired: not connected"));
+	} else {
+		network_state_text(&network_view.state, text, size);
+	}
 }
 
 /* Turns the Wi-Fi on or off from the status panel, as the menu's switch does. */
@@ -1293,13 +1303,13 @@ network_state_text(
 {
 	/* The daemon not heard from yet just after the start: it is starting (BUG-176). */
 	if (!state->reachable && !network_view.heard && !network_view.grace_over) {
-		(void)snprintf(text, size, "%s", kl_tr("Starting the network service..."));
+		(void)snprintf(text, size, "%s", kl_tr("Starting the service..."));
 		return;
 	}
 
 	/* The daemon cannot be reached. */
 	if (!state->reachable) {
-		(void)snprintf(text, size, "%s", kl_tr("Network service not available"));
+		(void)snprintf(text, size, "%s", kl_tr("Service not available"));
 		return;
 	}
 
@@ -1312,7 +1322,7 @@ network_state_text(
 		(void)snprintf(text, size, "%s", kl_tr("Wi-Fi is off"));
 		break;
 	case KL_BACKEND_WIFI_SEARCHING:
-		(void)snprintf(text, size, "%s", kl_tr("Searching for a known network"));
+		(void)snprintf(text, size, "%s", kl_tr("Looking for a network..."));
 		break;
 	case KL_BACKEND_WIFI_CONNECTING:
 		(void)kl_tr_format(text, size, kl_tr("Connecting to {1}..."), state->ssid, (const char *)NULL);
