@@ -75,7 +75,7 @@ for page in names:
 sys.exit(1 if failed else 0)
 PY
 
-if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-form-owner" owner; then
+if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-form-owner" owner restyle; then
 	echo "$name: PASS"
 	exit 0
 fi
