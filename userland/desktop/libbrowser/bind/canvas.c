@@ -365,6 +365,8 @@ static int canvas_context_make(struct vm_realm *realm, struct dom_element *eleme
 static int canvas_encode_quality(struct vm_realm *realm, vm_value value, int *quality);
 static int canvas_encode_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, double kind, int quality, vm_value *result);
 static int canvas_encode_picture(struct vm_realm *realm, struct canvas_context *context, int width, int height, double kind, int quality, vm_value *result);
+static int canvas_encode_renderer(struct vm_realm *realm, const struct canvas_renderer *renderer, int width, int height, double kind, int quality, const char *refusal, vm_value *result);
+static int canvas_encode_pixels(struct vm_realm *realm, const uint32_t *pixels, int width, int height, double kind, int quality, vm_value *result);
 static int canvas_offscreen_side(uint64_t size);
 static int canvas_context_style(struct vm_realm *realm, const struct canvas_context *context, struct css_style *style);
 static int canvas_computed_style(struct vm_realm *realm, struct dom_element *element, struct css_style *style);
@@ -3839,10 +3841,12 @@ canvas_draw_offscreen(
 	int *skip)
 {
 	struct canvas_context *from;
+	struct canvas_renderer *renderer;
 	const struct img_bitmap *picture;
 	char message[200];
 	size_t pictures;
 	int drawn;
+	int clean;
 	int status;
 
 	/* A canvas with no area, or one that was transferred, is no source. */
@@ -3853,9 +3857,18 @@ canvas_draw_offscreen(
 	}
 	if (offscreen->context == NULL)
 		return 0;
-	from = canvas_context_2d(offscreen->context);
-	if (from == NULL)
+
+	/* A bitmaprenderer's picture is drawn at its own size. */
+	renderer = bind_canvas_renderer_of(offscreen->context);
+	if (renderer != NULL) {
+		*bitmap = bind_canvas_renderer_picture(renderer, &clean);
+		if (!clean)
+			*flags |= BIND_PICTURE_TAINTED;
+		if (*bitmap != NULL)
+			*skip = 0;
 		return 0;
+	}
+	from = canvas_context_2d(offscreen->context);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
 
@@ -4607,6 +4620,7 @@ canvas_native_encode(
 	struct dom_node *node;
 	struct dom_element *element;
 	struct canvas_context *context;
+	struct canvas_renderer *renderer;
 	double kind;
 	int width;
 	int height;
@@ -4651,8 +4665,11 @@ canvas_native_encode(
 
 	/* A canvas whose attributes changed starts again first. */
 	context = NULL;
-	if (element->canvas_context != NULL)
+	renderer = NULL;
+	if (element->canvas_context != NULL) {
 		context = canvas_context_2d(element->canvas_context);
+		renderer = bind_canvas_renderer_of(element->canvas_context);
+	}
 	if (context != NULL) {
 		canvas_sync_size(context, 0, &note);
 		canvas_notify(realm, context, note);
@@ -4671,7 +4688,10 @@ canvas_native_encode(
 		return 0;
 
 	/* The picture. */
-	status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
+	if (renderer != NULL)
+		status = canvas_encode_renderer(realm, renderer, width, height, kind, quality, "Failed to execute 'toDataURL' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.", result);
+	else
+		status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
 	if (status != 0)
 		return status;
 	return 0;
@@ -4725,6 +4745,7 @@ canvas_encode_offscreen(
 	vm_value *result)
 {
 	struct canvas_context *context;
+	struct canvas_renderer *renderer;
 	int width;
 	int height;
 	int status;
@@ -4737,8 +4758,11 @@ canvas_encode_offscreen(
 
 	/* Another origin's picture may not leave the page. */
 	context = NULL;
-	if (offscreen->context != NULL)
+	renderer = NULL;
+	if (offscreen->context != NULL) {
 		context = canvas_context_2d(offscreen->context);
+		renderer = bind_canvas_renderer_of(offscreen->context);
+	}
 	if (context != NULL && !context->surface.origin_clean) {
 		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.");
 		return status;
@@ -4757,7 +4781,10 @@ canvas_encode_offscreen(
 	}
 
 	/* The picture. */
-	status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
+	if (renderer != NULL)
+		status = canvas_encode_renderer(realm, renderer, width, height, kind, quality, "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.", result);
+	else
+		status = canvas_encode_picture(realm, context, width, height, kind, quality, result);
 	if (status != 0)
 		return status;
 	return 0;
@@ -4779,9 +4806,6 @@ canvas_encode_picture(
 	int quality,
 	vm_value *result)
 {
-	struct wb_buffer picture;
-	struct wb_buffer text;
-	const char *prefix;
 	const uint32_t *pixels;
 	size_t bytes;
 	int status;
@@ -4797,6 +4821,74 @@ canvas_encode_picture(
 	}
 	if (context != NULL && context->surface.bitmap.pixels != NULL && context->surface.bitmap.width == width && context->surface.bitmap.height == height)
 		pixels = context->surface.bitmap.pixels;
+
+	/* The file of them. */
+	status = canvas_encode_pixels(realm, pixels, width, height, kind, quality, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/*
+ * Encodes a bitmaprenderer's canvas of width by height: its picture on a
+ * transparent one of that size.  A picture of another origin throws a
+ * SecurityError with the message given.
+ */
+static int
+canvas_encode_renderer(
+	struct vm_realm *realm,
+	const struct canvas_renderer *renderer,
+	int width,
+	int height,
+	double kind,
+	int quality,
+	const char *refusal,
+	vm_value *result)
+{
+	struct img_bitmap composed;
+	int origin_clean;
+	int status;
+
+	/* Another origin's picture may not leave the page. */
+	bind_canvas_renderer_picture(renderer, &origin_clean);
+	if (!origin_clean) {
+		status = bind_throw_dom(realm, "SecurityError", refusal);
+		return status;
+	}
+
+	/* The canvas's picture, and the file of it. */
+	status = bind_canvas_renderer_composed(renderer, width, height, &composed);
+	if (status != 0)
+		return status;
+	status = canvas_encode_pixels(realm, composed.pixels, width, height, kind, quality, result);
+	img_bitmap_release(&composed);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the file. */
+	return 0;
+}
+
+/*
+ * Encodes pixels of width by height (NULL for a transparent picture) as a PNG
+ * (quality -1) or a JPEG (0 to 100): a data: URL for kind 0, an ArrayBuffer
+ * for kind 1.
+ */
+static int
+canvas_encode_pixels(
+	struct vm_realm *realm,
+	const uint32_t *pixels,
+	int width,
+	int height,
+	double kind,
+	int quality,
+	vm_value *result)
+{
+	struct wb_buffer picture;
+	struct wb_buffer text;
+	const char *prefix;
+	int status;
+
 	/* The file in the format asked for. */
 	wb_buffer_init(&picture);
 	if (quality < 0) {
