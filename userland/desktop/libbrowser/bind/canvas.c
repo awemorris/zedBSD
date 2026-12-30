@@ -689,15 +689,24 @@ bind_canvas_bitmap(
 	const struct dom_element *element)
 {
 	const struct canvas_context *context;
+	struct canvas_renderer *renderer;
 	int width;
 	int height;
 
 	/* A canvas without a context has nothing drawn. */
 	if (element->canvas_context == NULL)
 		return NULL;
+
+	/* A bitmaprenderer's picture is stretched over the size the attributes give. */
+	renderer = bind_canvas_renderer_of(element->canvas_context);
+	if (renderer != NULL) {
+		width = canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH);
+		height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
+		if (width == 0 || height == 0)
+			return NULL;
+		return bind_canvas_renderer_shown(renderer, width, height);
+	}
 	context = canvas_context_2d(element->canvas_context);
-	if (context == NULL)
-		return NULL;
 
 	/* A context nobody drew on has no picture. */
 	if (!img_bitmap_drawn(&context->surface.bitmap))
@@ -2520,6 +2529,8 @@ canvas_native_reset(
 	struct dom_node *node;
 	struct dom_element *element;
 	struct canvas_context *context;
+	struct canvas_renderer *renderer;
+	struct bind_window *window;
 	int note;
 
 	UNUSED_PARAMETER(this_value);
@@ -2532,9 +2543,16 @@ canvas_native_reset(
 	element = (struct dom_element *)node;
 	if (element->canvas_context == NULL)
 		return 0;
-	context = canvas_context_2d(element->canvas_context);
-	if (context == NULL)
+
+	/* A bitmaprenderer keeps its picture; its box is laid out again at the new size. */
+	renderer = bind_canvas_renderer_of(element->canvas_context);
+	if (renderer != NULL) {
+		window = bind_window_of(realm);
+		if (window->host.canvas_changed != NULL)
+			window->host.canvas_changed(window->host.context, element, 1);
 		return 0;
+	}
+	context = canvas_context_2d(element->canvas_context);
 
 	/* Starts again at the size the attributes give. */
 	canvas_sync_size(context, 1, &note);
