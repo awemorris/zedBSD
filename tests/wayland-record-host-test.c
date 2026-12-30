@@ -11,8 +11,8 @@
  * socket, and the pictures (record-pictures.c) played by counters: the
  * start and its refusals, READY, the pictures and their times, the owed
  * and resent ones, secrets, the stop and DONE, every way a recording can
- * end and what the person is told.  The clock of the time limits is the
- * test's own.
+ * end and what the person is told; and the probe that says whether the
+ * machine can record.  The clock of the time limits is the test's own.
  */
 
 #include "record.h"
@@ -66,6 +66,12 @@ static int recorder_missing;
 static kwl_spawn_fn *spawn_then;
 static void *spawn_context;
 static unsigned spawns;
+
+/* The probe's spawn that waits to be told, and how many probes were asked. */
+static kwl_spawn_fn *probe_then;
+static void *probe_context;
+static unsigned probes;
+static int probe_refused;
 
 /* The last recorder's process ID; each spawn has its own, as processes do. */
 static pid_t last_pid = 4000;
@@ -141,6 +147,8 @@ static void check_outside(void);
 static void check_faults(void);
 static void check_last_pictures(void);
 static void check_waiting(void);
+static void check_probe(void);
+static void probe_deliver(int error);
 static void send_free(uint32_t index);
 static int picture_before_stop(void);
 
@@ -175,6 +183,7 @@ main(void)
 	check_faults();
 	check_last_pictures();
 	check_waiting();
+	check_probe();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -1235,6 +1244,89 @@ check_waiting(void)
 	expect(!kwl_record_busy() && told == 1U && strcmp(told_body, "This display cannot be captured.") == 0, "no output is refused");
 }
 
+/* The probe: asked once, answered by its exit status, tried again when it did not answer. */
+static void
+check_probe(void)
+{
+	/* Asked once; a status of 0 is yes. */
+	reset();
+	expect(kwl_record_available(server) == -1, "not known before a probe");
+	kwl_record_probe(server);
+	expect(probes == 1U && kwl_record_available(server) == -1, "one probe runs, without an answer");
+	kwl_record_probe(server);
+	expect(probes == 1U, "not started twice");
+	probe_deliver(0);
+	expect(kwl_record_child_ended(server, last_pid, 0) == 1, "its collection is claimed");
+	expect(kwl_record_available(server) == 1, "exit 0 is yes");
+	kwl_record_probe(server);
+	expect(probes == 1U, "a known answer is kept");
+
+	/* A lost GPU asks again; the unusable exit is no. */
+	kwl_record_gpu_gone(server);
+	expect(kwl_record_available(server) == -1, "a lost GPU forgets the answer");
+	kwl_record_probe(server);
+	probe_deliver(0);
+	expect(kwl_record_child_ended(server, last_pid, RECORD_PROBE_UNUSABLE << 8) == 1, "collected");
+	expect(kwl_record_available(server) == 0, "the unusable exit is no");
+	kwl_record_probe(server);
+	expect(probes == 2U, "and it is kept");
+
+	/* No answer in three seconds: killed, no until the next one. */
+	kwl_record_gpu_gone(server);
+	kwl_record_probe(server);
+	probe_deliver(0);
+	tick();
+	clock_ms += 2999U;
+	tick();
+	expect(kills == 0U && kwl_record_available(server) == -1, "the probe is waited for");
+	clock_ms += 1U;
+	tick();
+	expect(kills == 1U && killed_pid == last_pid, "a silent probe is killed");
+	expect(kwl_record_available(server) == 0, "and reads as no");
+	expect(kwl_record_child_ended(server, last_pid, 9) == 1, "the killed probe is claimed");
+	kwl_record_probe(server);
+	expect(probes == 4U && kwl_record_available(server) == -1, "the next open asks again");
+
+	/* One collected before its ID was told still answers. */
+	expect(kwl_record_child_ended(server, last_pid + 1, 0) == 0, "an unknown child is left to others");
+	probe_deliver(0);
+	expect(kwl_record_available(server) == 1, "the early collection answers");
+
+	/* A spawn that fails reads as no, and is tried again. */
+	kwl_record_gpu_gone(server);
+	probe_refused = EAGAIN;
+	kwl_record_probe(server);
+	expect(kwl_record_available(server) == 0, "a refused spawn reads as no");
+	probe_refused = 0;
+	kwl_record_probe(server);
+	expect(kwl_record_available(server) == -1, "and is asked again");
+	probe_deliver(ENOENT);
+	expect(kwl_record_available(server) == 0, "a failed start reads as no");
+
+	/* A system without the recorder is no, without a spawn. */
+	reset();
+	kwl_record_gpu_gone(server);
+	recorder_missing = 1;
+	probes = 0U;
+	kwl_record_probe(server);
+	expect(probes == 0U && kwl_record_available(server) == 0, "without the recorder the answer is no");
+}
+
+/* Tells the compositor how the probe's spawn went. */
+static void
+probe_deliver(
+	int error)
+{
+	kwl_spawn_fn *then;
+
+	then = probe_then;
+	probe_then = NULL;
+	expect(then != NULL, "a probe waits to be told");
+	last_pid++;
+	if (then != NULL)
+		then(server, last_pid, error, probe_context);
+}
+
 /* Sends FREE of a slot. */
 static void
 send_free(
@@ -1430,6 +1522,23 @@ kwl_spawn_lent(
 	spawns++;
 	spawn_then = then;
 	spawn_context = context;
+	return 0;
+}
+
+int
+kwl_spawn(
+	struct kwl_server *desktop,
+	const char *command,
+	kwl_spawn_fn *then,
+	void *context)
+{
+	(void)desktop;
+	expect(strstr(command, "RECORD_PROBE=1") != NULL && strstr(command, "keiland-recorder") != NULL, "the probe's command");
+	if (probe_refused != 0)
+		return probe_refused;
+	probes++;
+	probe_then = then;
+	probe_context = context;
 	return 0;
 }
 

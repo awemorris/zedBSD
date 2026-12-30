@@ -40,4 +40,13 @@ void kwl_record_gpu_gone(struct kwl_server *server);
 void kwl_record_output_changed(struct kwl_server *server);
 void kwl_record_finish(struct kwl_server *server);
 
+/*
+ * Whether this machine can record: 1, 0, or -1 while the probe has not
+ * answered.  kwl_record_probe starts the recorder as a probe when the answer
+ * is not known (once a session, and again after a probe that did not answer
+ * or a lost GPU).
+ */
+int kwl_record_available(struct kwl_server *server);
+void kwl_record_probe(struct kwl_server *server);
+
 #endif

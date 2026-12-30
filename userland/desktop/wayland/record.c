@@ -47,6 +47,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -77,6 +78,15 @@
 
 /* The longest a start waits for the output, in milliseconds. */
 #define RECORD_WAIT_MS		3000ULL
+
+/* The longest the probe is waited for, in milliseconds. */
+#define RECORD_PROBE_MS		3000ULL
+
+/* The probe: the recorder, asked whether this machine can record. */
+#define RECORD_PROBE_COMMAND	RECORD_PROBE_VARIABLE "=1; export " RECORD_PROBE_VARIABLE "; exec " RECORD_PROGRAM
+
+/* The collected children kept while the probe's ID is not known yet. */
+#define RECORD_PROBE_STRAYS	4U
 
 /* The messages that may wait for the socket; more means the recorder is stuck. */
 #define RECORD_QUEUE		16U
@@ -151,6 +161,32 @@ static struct record_view {
 	struct kwl_timer timer;
 } record_view;
 
+/*
+ * The session's question whether this machine can record.  answer is -1 while
+ * not known; expired is 1 when the last probe did not answer in time, which
+ * reads as 0 until the next one.  running is 1 from the start of a probe to
+ * its collection or its time limit; child is 0 until the start told its ID.
+ * The strays are children collected while the ID is not known yet, which may
+ * be the probe's.
+ */
+static struct record_probe {
+	int answer;
+	int expired;
+	int running;
+	unsigned generation;
+	pid_t child;
+	pid_t killed;
+	uint64_t deadline_ms;
+	pid_t strays[RECORD_PROBE_STRAYS];
+	int stray_status[RECORD_PROBE_STRAYS];
+	unsigned stray_next;
+	struct kwl_timer timer;
+} record_probe = { -1, 0, 0, 0U, 0, 0, 0U, { 0 }, { 0 }, 0U, { 0 } };
+
+static void record_probe_started(struct kwl_server *server, pid_t pid, int error, void *context);
+static void record_probe_answered(struct kwl_server *server, int status);
+static void record_probe_tick(struct kwl_server *server, uint64_t now);
+static int record_probe_collect(struct kwl_server *server, pid_t child, int status);
 static void record_start(struct kwl_server *server, const char *why);
 static void record_begin(struct kwl_server *server, const char *why);
 static void record_wait_tick(struct kwl_server *server, uint64_t now);
@@ -253,6 +289,57 @@ kwl_record_wants_frames(void)
 {
 	return record_view.state == RECORD_STATE_WAITING || record_view.state == RECORD_STATE_STARTING ||
 	    record_view.state == RECORD_STATE_ON;
+}
+
+/* Tells what the probe said: 1, 0, or -1 while it has not answered. */
+int
+kwl_record_available(
+	struct kwl_server *server)
+{
+	(void)server;
+
+	/* One that did not answer in time reads as no. */
+	if (record_probe.answer < 0 && record_probe.expired)
+		return 0;
+	return record_probe.answer;
+}
+
+/* Starts the probe unless the answer is known or one runs. */
+void
+kwl_record_probe(
+	struct kwl_server *server)
+{
+	int error;
+
+	/* A probe that expired is tried again. */
+	record_probe.expired = 0;
+	if (record_probe.answer >= 0 || record_probe.running)
+		return;
+
+	/* A system without the recorder. */
+	error = access(RECORD_PROGRAM, X_OK);
+	if (error != 0) {
+		record_probe.answer = 0;
+		return;
+	}
+
+	/* The recorder, asked and answering with its exit status. */
+	record_probe.generation++;
+	record_probe.running = 1;
+	record_probe.child = 0;
+	record_probe.stray_next = 0U;
+	memset(record_probe.strays, 0, sizeof(record_probe.strays));
+	record_probe.deadline_ms = kwl_milliseconds() + RECORD_PROBE_MS;
+	printf("KWL RECORD probe\n");
+	error = kwl_spawn(server, RECORD_PROBE_COMMAND, record_probe_started, (void *)(uintptr_t)record_probe.generation);
+	if (error != 0) {
+		printf("KWL RECORD probe spawn errno=%d\n", error);
+		record_probe.running = 0;
+		record_probe.expired = 1;
+		return;
+	}
+	if (record_probe.running)
+		kwl_timer_wake_at(server, &record_probe.timer, "record-probe", record_probe.deadline_ms);
 }
 
 /*
@@ -363,6 +450,9 @@ kwl_record_tick(
 	unsigned waiting;
 	int same;
 
+	/* The probe's time limit. */
+	record_probe_tick(server, now);
+
 	/* Without a recording there is nothing to do. */
 	if (record_view.state == RECORD_STATE_OFF)
 		return;
@@ -464,6 +554,13 @@ kwl_record_child_ended(
 	long child,
 	int status)
 {
+	int probed;
+
+	/* The probe's answer. */
+	probed = record_probe_collect(server, (pid_t)child, status);
+	if (probed)
+		return 1;
+
 	/* A recorder ended after its recording did. */
 	if (record_view.last_child != 0 && (pid_t)child == record_view.last_child) {
 		record_view.last_child = 0;
@@ -486,6 +583,12 @@ void
 kwl_record_gpu_gone(
 	struct kwl_server *server)
 {
+	/* The answer of the lost device is asked again. */
+	if (!record_probe.running) {
+		record_probe.answer = -1;
+		record_probe.expired = 0;
+	}
+
 	/* Without a recording there is nothing to let go; a waiting start holds nothing either. */
 	if (record_view.state == RECORD_STATE_OFF || record_view.state == RECORD_STATE_WAITING)
 		return;
@@ -547,6 +650,114 @@ kwl_record_finish(
 	record_flush(server);
 	if (record_view.state != RECORD_STATE_OFF)
 		record_end(server);
+}
+
+/* Hears the probe's start: its ID, or that it did not start. */
+static void
+record_probe_started(
+	struct kwl_server *server,
+	pid_t pid,
+	int error,
+	void *context)
+{
+	unsigned generation;
+	unsigned index;
+
+	/* One given up meanwhile is ended now and collected. */
+	generation = (unsigned)(uintptr_t)context;
+	if (generation != record_probe.generation || !record_probe.running) {
+		if (error == 0) {
+			record_probe.killed = pid;
+			(void)kill(pid, SIGKILL);
+		}
+		return;
+	}
+	if (error != 0) {
+		printf("KWL RECORD probe spawn errno=%d\n", error);
+		record_probe.running = 0;
+		record_probe.expired = 1;
+		kwl_timer_wake_at(server, &record_probe.timer, "record-probe", UINT64_MAX);
+		server->dirty = 1;
+		return;
+	}
+
+	/* Succeeded: its ID, which may have been collected already. */
+	record_probe.child = pid;
+	for (index = 0U; index < RECORD_PROBE_STRAYS; index++) {
+		if (record_probe.strays[index] == pid) {
+			record_probe_answered(server, record_probe.stray_status[index]);
+			return;
+		}
+	}
+}
+
+/* Keeps the answer of a probe that ended: 0 for a machine that can record. */
+static void
+record_probe_answered(
+	struct kwl_server *server,
+	int status)
+{
+	record_probe.answer = 0;
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		record_probe.answer = 1;
+	record_probe.running = 0;
+	record_probe.child = 0;
+	kwl_timer_wake_at(server, &record_probe.timer, "record-probe", UINT64_MAX);
+	printf("KWL RECORD probe answer=%d status=%d\n", record_probe.answer, status);
+	server->dirty = 1;
+}
+
+/* Kills a probe that did not answer in time; the next panel asks again. */
+static void
+record_probe_tick(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	if (!record_probe.running)
+		return;
+	if (now < record_probe.deadline_ms) {
+		kwl_timer_wake_at(server, &record_probe.timer, "record-probe", record_probe.deadline_ms);
+		return;
+	}
+	printf("KWL RECORD probe timeout\n");
+	if (record_probe.child != 0) {
+		record_probe.killed = record_probe.child;
+		(void)kill(record_probe.child, SIGKILL);
+		record_probe.child = 0;
+	}
+	record_probe.generation++;
+	record_probe.running = 0;
+	record_probe.expired = 1;
+	kwl_timer_wake_at(server, &record_probe.timer, "record-probe", UINT64_MAX);
+	server->dirty = 1;
+}
+
+/* Takes a collected child when it is the probe's: 1 then, else 0. */
+static int
+record_probe_collect(
+	struct kwl_server *server,
+	pid_t child,
+	int status)
+{
+	/* A probe killed for its time. */
+	if (record_probe.killed != 0 && child == record_probe.killed) {
+		record_probe.killed = 0;
+		return 1;
+	}
+
+	/* The running one, once its ID is known. */
+	if (record_probe.running && record_probe.child != 0 && child == record_probe.child) {
+		record_probe_answered(server, status);
+		return 1;
+	}
+
+	/* One collected before the ID is known may be it: kept, and left for the others to claim. */
+	if (record_probe.running && record_probe.child == 0) {
+		record_probe.strays[record_probe.stray_next] = child;
+		record_probe.stray_status[record_probe.stray_next] = status;
+		record_probe.stray_next = (record_probe.stray_next + 1U) % RECORD_PROBE_STRAYS;
+	}
+	return 0;
 }
 
 /*
