@@ -3721,6 +3721,28 @@ ml_view_writing_failed(
 	UNUSED_PARAMETER(now_us);
 }
 
+void
+ml_view_writing_sent(
+	struct ml_view *view)
+{
+	UNUSED_PARAMETER(view);
+}
+
+void
+ml_view_writing_unsent(
+	struct ml_view *view,
+	uint64_t now_us,
+	unsigned long serial,
+	int stored,
+	int local)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(now_us);
+	UNUSED_PARAMETER(serial);
+	UNUSED_PARAMETER(stored);
+	UNUSED_PARAMETER(local);
+}
+
 struct ml_kept *
 ml_view_take_kept(
 	struct ml_view *view)
