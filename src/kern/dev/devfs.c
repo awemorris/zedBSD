@@ -119,6 +119,7 @@ static DEVFS_HIGH int smartcard_name(const char *name);
 static DEVFS_HIGH int bluetooth_name(const char *name);
 static DEVFS_HIGH int serial_port_name(const char *name);
 static DEVFS_HIGH int camera_name(const char *name);
+static DEVFS_HIGH int security_name(const char *name);
 static DEVFS_HIGH int gpu_name(const char *name);
 static DEVFS_HIGH int backlight_name(const char *name);
 static DEVFS_HIGH ino_t cdev_directory(const char *name);
@@ -524,6 +525,26 @@ camera_name(
 	return 1;
 }
 
+/* Identifies the security chips' nodes, /dev/security<n>. */
+static DEVFS_HIGH int
+security_name(
+	const char *name)
+{
+	int comparison;
+
+	/* Security chip nodes are named security<n>. */
+	comparison = kern_strncmp(name, "security", 8);
+	if (comparison != 0)
+		return 0;
+
+	/* The number follows at once. */
+	if (name[8] < '0' || name[8] > '9')
+		return 0;
+
+	/* Succeeded: the name is a security chip's. */
+	return 1;
+}
+
 /* Identifies the GPU framework's nodes, /dev/gpu<n>. */
 static DEVFS_HIGH int
 gpu_name(
@@ -608,6 +629,7 @@ devfs_cdev_inode(
 	int bluetooth;
 	int bridge;
 	int camera;
+	int security;
 	int serial;
 	int gpu;
 	int thermal;
@@ -632,7 +654,8 @@ devfs_cdev_inode(
 	 * makes its HID devices on (the input bridge).
 	 * The Zynq's programmable logic is root's: whoever opens it rewrites
 	 * the hardware.  A camera is root's until sessiond gives it
-	 * to the seat's user: whoever opens it sees the room.  The ACPI
+	 * to the seat's user: whoever opens it sees the room.  A security
+	 * chip's node is root's: whoever holds it speaks to the chip.  The ACPI
 	 * namespace node is root's: a write evaluates any AML method, and
 	 * methods write the embedded controller and raise SMIs.  A test
 	 * kernel's thermal injection node is root's: a made-up sensor can
@@ -650,6 +673,7 @@ devfs_cdev_inode(
 	bluetooth = bluetooth_name(device->name);
 	bridge = bridge_name(device->name);
 	camera = camera_name(device->name);
+	security = security_name(device->name);
 	serial = serial_port_name(device->name);
 	gpu = gpu_name(device->name);
 
@@ -665,7 +689,7 @@ devfs_cdev_inode(
 		mode = 0640U;
 	else if (backlight)
 		mode = 0644U;
-	else if (raw || smartcard || bluetooth || bridge || camera)
+	else if (raw || smartcard || bluetooth || bridge || camera || security)
 		mode = 0600U;
 	else if (kern_strcmp(device->name, "input-inject") == 0)
 		mode = 0600U;

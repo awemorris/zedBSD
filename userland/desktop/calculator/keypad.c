@@ -58,6 +58,8 @@ calc_keypad_down(
 	key = keypad_key_under(layout, x, y);
 	if (key == CALC_KEY_NONE)
 		return 0;
+
+	/* And only while another contact can be followed. */
 	contact = keypad_take(keypad, id);
 	if (contact == NULL)
 		return 0;
@@ -93,12 +95,15 @@ calc_keypad_motion(
 	enum calc_key key;
 	int inside;
 
+	/* The key under the place, and what holds the contact. */
 	key = keypad_key_under(layout, x, y);
 	contact = keypad_find(keypad, id);
 	if (contact == NULL) {
 		/* Only the mouse shows where it is with nothing held. */
 		if (id != CALC_CONTACT_MOUSE || keypad->hover == key)
 			return 0;
+
+		/* The hover goes with the mouse. */
 		keypad->hover = key;
 
 		/* Succeeded: another key is under the mouse. */
@@ -109,8 +114,12 @@ calc_keypad_motion(
 	inside = 0;
 	if (key == contact->key)
 		inside = 1;
+
+	/* Nothing changes while it stays on the same side of the edge. */
 	if (inside == contact->inside)
 		return 0;
+
+	/* The side it is on now. */
 	contact->inside = inside;
 	if (inside != 0 && contact->repeat_at_us != 0)
 		contact->repeat_at_us = KEYPAD_REPEAT_REARM;
@@ -139,6 +148,8 @@ calc_keypad_up(
 	contact = keypad_find(keypad, id);
 	if (contact == NULL)
 		return CALC_KEY_NONE;
+
+	/* The keypad's own contact: the lift is taken. */
 	*took = 1;
 
 	/* The place of the lift decides; the mouse goes on hovering there. */
@@ -185,13 +196,18 @@ calc_keypad_repeat(
 		repeats = keypad_repeats(contact);
 		if (repeats == 0)
 			continue;
+
+		/* A repeat that came back over its key is timed from this look. */
 		if (contact->repeat_at_us == KEYPAD_REPEAT_REARM) {
 			contact->repeat_at_us = now_us + KEYPAD_REPEAT_EVERY_US;
 			continue;
 		}
+
+		/* Not yet due. */
 		if (now_us < contact->repeat_at_us)
 			continue;
 
+		/* The next one follows at the steady pace. */
 		contact->repeat_at_us = now_us + KEYPAD_REPEAT_EVERY_US;
 		contact->repeated = 1;
 
@@ -224,9 +240,13 @@ calc_keypad_wait(
 		repeats = keypad_repeats(contact);
 		if (repeats == 0)
 			continue;
+
+		/* A repeat still to be timed is looked at now. */
 		wait = 0;
 		if (contact->repeat_at_us != KEYPAD_REPEAT_REARM && contact->repeat_at_us > now_us)
 			wait = (int)((contact->repeat_at_us - now_us + 999U) / 1000U);
+
+		/* The soonest is kept. */
 		if (least < 0 || wait < least)
 			least = wait;
 	}
@@ -249,7 +269,9 @@ calc_keypad_pressed(
 	/* Any contact held over the key presses it. */
 	for (i = 0; i < CALC_CONTACTS_MAX; i++) {
 		contact = &keypad->contacts[i];
-		if (contact->used != 0 && contact->key == key && contact->inside != 0)
+		if (contact->used != 0 &&
+		    contact->key == key &&
+		    contact->inside != 0)
 			return 1;
 	}
 
@@ -295,12 +317,17 @@ calc_keypad_focus_move(
 		row = place->row + rows;
 		if (row < 0)
 			row = 0;
+
+		/* Kept inside the rows that there are. */
 		if (row > last)
 			row = last;
+
+		/* The key of that row under the middle of the one left. */
 		next = keypad_nearest(layout, row, 2 * place->rect.x + place->rect.width);
 		place = next;
 	}
 
+	/* The focus goes to the place reached. */
 	keypad->focus = place->key;
 }
 
@@ -312,6 +339,7 @@ keypad_find(
 {
 	int i;
 
+	/* Only a contact that holds a key counts. */
 	for (i = 0; i < CALC_CONTACTS_MAX; i++) {
 		if (keypad->contacts[i].used != 0 && keypad->contacts[i].id == id)
 			return &keypad->contacts[i];
@@ -348,6 +376,8 @@ keypad_take(
 			fingers++;
 		}
 	}
+
+	/* Past the most fingers, another is not followed. */
 	if (id != CALC_CONTACT_MOUSE && fingers >= KEYPAD_FINGERS_MAX)
 		return NULL;
 
@@ -364,6 +394,7 @@ keypad_key_under(
 {
 	int index;
 
+	/* The layout tells which key, if any, is there. */
 	index = calc_layout_key_at(layout, x, y);
 	if (index < 0)
 		return CALC_KEY_NONE;
@@ -380,6 +411,7 @@ keypad_place(
 {
 	int i;
 
+	/* Each key stands in the layout once. */
 	for (i = 0; i < layout->key_count; i++) {
 		if (layout->keys[i].key == key)
 			return &layout->keys[i];
@@ -406,6 +438,8 @@ keypad_row_end(
 		place = &layout->keys[i];
 		if (place->row != row)
 			continue;
+
+		/* The first of the row, then each one not past the column. */
 		if (found == NULL || place->column <= column)
 			found = place;
 	}
@@ -427,15 +461,20 @@ keypad_nearest(
 	int least;
 	int i;
 
+	/* The first key stands for a row with none. */
 	found = &layout->keys[0];
 	least = -1;
 	for (i = 0; i < layout->key_count; i++) {
 		place = &layout->keys[i];
 		if (place->row != row)
 			continue;
+
+		/* How far the key's middle is, on either side. */
 		distance = 2 * place->rect.x + place->rect.width - center;
 		if (distance < 0)
 			distance = -distance;
+
+		/* The nearer key is kept; of two as near, the first. */
 		if (least < 0 || distance < least) {
 			least = distance;
 			found = place;
@@ -451,7 +490,10 @@ static int
 keypad_repeats(
 	const struct calc_contact *contact)
 {
-	if (contact->used == 0 || contact->inside == 0 || contact->repeat_at_us == 0)
+	/* Only a timed contact that is over its key. */
+	if (contact->used == 0 ||
+	    contact->inside == 0 ||
+	    contact->repeat_at_us == 0)
 		return 0;
 
 	/* Succeeded: it repeats. */
