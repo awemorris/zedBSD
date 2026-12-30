@@ -184,6 +184,8 @@ static void test_boot(void);
 static void test_numbers(void);
 static void test_paths(void);
 static void test_basics(void);
+static void test_sync_failure(int error);
+static void test_two_of_one_path(void);
 static void test_threads(void);
 
 /*
@@ -227,6 +229,8 @@ main(
 	test_numbers();
 	test_paths();
 	test_basics();
+	test_sync_failure(EIO);
+	test_two_of_one_path();
 	test_threads();
 
 	/* The script reads the exit status. */
@@ -1780,6 +1784,67 @@ test_basics(void)
 	options.directory = path;
 	options.boot = BOOT_ONE;
 	CHECK(rf_edits_open(&options, &edits) == ENOTDIR);
+	world_close(&world);
+}
+
+/* A flush of the bytes that fails says so and changes nothing: the record stays OPEN and the bytes are kept. */
+static void
+test_sync_failure(
+	int error)
+{
+	struct world world;
+	struct rf_edit *edit;
+	struct rf_edit *left;
+	int result;
+
+	world_new(&world, "sync");
+	edit = edit_taken(&world, "a");
+	fault_arm(FAULT_FAIL, CALL_FSYNC, 1, error);
+	result = rf_edits_sync(world.edits, edit);
+	CHECK(fault_hit == 1 && result == error);
+	fault_disarm();
+	CHECK(record_says(world.edit, edit->number, "open"));
+	world_again(&world, BOOT_ONE);
+	left = rf_edits_left(world.edits);
+	CHECK(left != NULL && left->phase == RF_EDIT_OPEN && edit_has(&world, left, SIZE, SEED_A));
+	world_close(&world);
+}
+
+/*
+ * A file opened with truncation while its change is being sent has two changes:
+ * both are kept, the older first.  A truncating open that nobody used ends with
+ * NULL and leaves the older one as it was.
+ */
+static void
+test_two_of_one_path(void)
+{
+	struct world world;
+	struct rf_edit *older;
+	struct rf_edit *newer;
+	struct rf_edit *left;
+	struct rf_version seen;
+	int descriptor;
+
+	world_new(&world, "two");
+	older = edit_written(&world, "same");
+	older->sending = 1;
+	CHECK(rf_edits_save(world.edits, older) == 0);
+	seen = version_of(SIZE, 1000);
+	CHECK(rf_edits_make(world.edits, "same", &seen, &newer, &descriptor) == 0);
+	close(descriptor);
+	CHECK(newer->number > older->number);
+	world_again(&world, BOOT_ONE);
+	CHECK(left_count(world.edits) == 2U && unsent(&world) == 2U);
+	left = rf_edits_left(world.edits);
+	CHECK(left != NULL && left->sending == 1 && left->phase == RF_EDIT_CLOSED && edit_has(&world, left, SIZE, SEED_B));
+	CHECK(left != NULL && left->next != NULL && left->next->truncated == 1 && strcmp(left->next->path, "same") == 0);
+
+	/* Ending the unused truncating one keeps the older. */
+	if (left != NULL && left->next != NULL)
+		CHECK(rf_edits_end(world.edits, left->next, NULL) == 0);
+	world_again(&world, BOOT_ONE);
+	left = rf_edits_left(world.edits);
+	CHECK(left_count(world.edits) == 1U && left != NULL && edit_has(&world, left, SIZE, SEED_B));
 	world_close(&world);
 }
 

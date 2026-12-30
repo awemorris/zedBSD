@@ -255,6 +255,8 @@ rf_edits_take(
 	error = edits_entry_new(edits, copy->path, &copy->version, &made);
 	if (error != 0)
 		return error;
+
+	/* A number no file has, and the record of a change that programs may still make. */
 	error = edits_number(edits, &made->edit.number);
 	if (error != 0) {
 		edits_entry_free(made);
@@ -319,6 +321,8 @@ rf_edits_make(
 	error = edits_entry_new(edits, path, seen, &made);
 	if (error != 0)
 		return error;
+
+	/* A number no file has. */
 	error = edits_number(edits, &made->edit.number);
 	if (error != 0) {
 		edits_entry_free(made);
@@ -785,6 +789,8 @@ edits_read(
 	looked = lstat(name, &status);
 	if (looked != 0)
 		return errno;
+
+	/* Anything else under the name is not one. */
 	if (!S_ISREG(status.st_mode))
 		return EINVAL;
 

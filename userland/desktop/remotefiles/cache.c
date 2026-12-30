@@ -784,15 +784,16 @@ rf_cache_put(
 			error = ENOMEM;
 	}
 
-	/* The record is written first, so that the file is at from whenever this fails. */
-	if (error == 0)
-		error = rf_cache_map_write(cache->directory, cache->boot, &whole, now, synced);
+	/* The record is written first, so that the file is at from whenever this fails; a record with no bytes goes again. */
 	if (error == 0) {
-		renamed = rename(from, name);
-		if (renamed != 0) {
-			error = errno;
-			(void)unlink(map);
+		error = rf_cache_map_write(cache->directory, cache->boot, &whole, now, synced);
+		if (error == 0) {
+			renamed = rename(from, name);
+			if (renamed != 0)
+				error = errno;
 		}
+		if (error != 0)
+			(void)unlink(map);
 	}
 	rf_units_close(&whole.units);
 	if (error != 0) {
