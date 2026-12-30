@@ -1852,3 +1852,22 @@ msg	The device refused the connection.	设备拒绝了连接。
 msg	This computer cannot connect to this kind of device.	此计算机无法连接这类设备。
 msg	The device did not answer. Check that it is on and nearby.	设备没有响应。请确认设备已开启且在附近。
 msg	The device could not be connected.	无法连接设备。
+# The Default Apps page (page-apps.c, pages.c).
+msg	Default Apps	默认应用
+msg	Choose which app opens each kind of file.	选择打开各类文件的应用。
+ctx	file kind	Documents (PDF)	文稿（PDF）
+ctx	file kind	Pictures	照片
+ctx	file kind	Videos	视频
+ctx	file kind	Music	音乐
+ctx	file kind	Web Pages	网页
+ctx	file kind	Text	文本
+msg	PDF Viewer	PDF 查看器
+msg	Image Viewer	图像查看器
+msg	Video Player	视频播放器
+msg	Music	音乐
+msg	Text Editor	文本编辑器
+msg	Open files with	打开文件使用的应用
+msg	Use the System's Defaults	恢复系统默认设置
+msg	The change could not be saved.	无法存储更改。
+msg	No app on this computer opens these	此计算机上没有可打开这些文件的应用
+msg	Some kinds open with another app	部分类型使用其他应用打开
