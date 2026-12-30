@@ -117,6 +117,7 @@ static void test_missing(void);
 static void test_never(void);
 static void test_damaged(void);
 static void test_slow(void);
+static void test_busy(void);
 
 /*
  * Runs every scenario, or one when CLOUD_RUN_ONLY names it; with --daemon it
@@ -176,6 +177,8 @@ main(
 		test_damaged();
 	if (wanted(only, "slow"))
 		test_slow();
+	if (wanted(only, "busy"))
+		test_busy();
 
 	if (failures != 0) {
 		printf("cloud-leave-test: FAIL (%d)\n", failures);
@@ -1172,5 +1175,31 @@ test_slow(void)
 	kept_path(&stage, name, "zq-slow.txt", path, sizeof(path));
 	CHECK(holds(path, "slow one"));
 	CHECK(release(&stage) == 0);
+	finish(&stage);
+}
+
+/*
+ * A stop refused after longer than the daemon waits for one (a program holds a
+ * file open for writing): the account's work goes on with no release sent.
+ */
+static void
+test_busy(void)
+{
+	struct stage stage;
+	int64_t started;
+
+	printf("== test_busy\n");
+	begin(&stage);
+	write_file(&stage, "zq-w.txt", "");
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-w.txt", 0, 20000) == 1);
+	CHECK(run(&stage, "hold", "zq-w.txt", "write") == 0);
+	started = mono_ms();
+	CHECK(hold(&stage) == EBUSY);
+	CHECK(mono_ms() - started >= 500);
+
+	/* Only a round after the refusal can bring this. */
+	ctrl_post(graph_ctrl, "/change",
+		  "{\"op\":\"put\",\"id\":\"N1\",\"parent\":\"R1\",\"name\":\"zq-new.txt\",\"content\":\"fresh\"}");
+	expect_cat(&stage.child, stage.place.mount, "zq-new.txt", "fresh");
 	finish(&stage);
 }
