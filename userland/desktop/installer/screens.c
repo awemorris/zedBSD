@@ -335,8 +335,16 @@ screen_bar(
 		inst_next(app);
 	right -= next_width + 14;
 
-	/* The reason, in the middle's place. */
+	/* The reason, in the middle's place: on the buttons' line when it takes one, else in two lines around it. */
 	if (reason != NULL && reason[0] != '\0') {
+		width = kl_text_width(&app->text, reason, strlen(reason), SCREEN_TEXT_SMALL, 0);
+		if (width <= right - left) {
+			(void)kl_text_draw(&app->text, &app->canvas, left, kl_text_center(SCREEN_TEXT_SMALL, button_y, theme->control_height), reason,
+					   strlen(reason), SCREEN_TEXT_SMALL, 0, theme->text_secondary);
+			return;
+		}
+
+		/* Two lines. */
 		(void)screen_lines(app, left, y + 14, right - left, reason, SCREEN_TEXT_SMALL, 0, theme->text_secondary, 2);
 		return;
 	}
@@ -1546,8 +1554,10 @@ screen_packages_row(
 	theme = app->style.theme;
 	(void)kl_tr_format(label, sizeof(label), kl_tr("Default packages: {1}"), app->packages, (const char *)NULL);
 	inst_bytes_text(INST_PACKAGES_BYTES, size, sizeof(size));
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x, top + 18, label, SCREEN_TEXT, 1, width - 220, theme->text);
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, top + 18, size, SCREEN_TEXT_SMALL, 0, 150, theme->text_secondary);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x, kl_text_center(SCREEN_TEXT, top, SCREEN_ROW_SMALL), label, SCREEN_TEXT, 1, width - 220,
+			       theme->text);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, kl_text_center(SCREEN_TEXT_SMALL, top, SCREEN_ROW_SMALL), size, SCREEN_TEXT_SMALL,
+			       0, 150, theme->text_secondary);
 
 	/* The switch. */
 	rect.x = x + width - theme->switch_width - 4;
@@ -1634,9 +1644,10 @@ screen_item_row(
 		(void)snprintf(detail, sizeof(detail), "%s", size);
 
 	/* The label and the detail. */
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x + indent, top + 18, kl_tr(entry->label), SCREEN_TEXT, depth == 0, width - indent - 220,
-			       theme->text);
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, top + 18, detail, SCREEN_TEXT_SMALL, 0, 150, theme->text_secondary);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x + indent, kl_text_center(SCREEN_TEXT, top, SCREEN_ROW_SMALL), kl_tr(entry->label), SCREEN_TEXT,
+			       depth == 0, width - indent - 220, theme->text);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, kl_text_center(SCREEN_TEXT_SMALL, top, SCREEN_ROW_SMALL), detail, SCREEN_TEXT_SMALL,
+			       0, 150, theme->text_secondary);
 
 	/* The switch. */
 	on = entry->chosen || dependency;
@@ -2387,8 +2398,8 @@ screen_disk_line(
 	inst_bytes_text(disk_bytes, bytes, sizeof(bytes));
 	sectors = "";
 	if (disk->sector_bytes == 4096U)
-		sectors = "  (4096-byte sectors)";
-	(void)snprintf(text, size, "%s  %s  %s%s", disk->name, kind, bytes, sectors);
+		sectors = kl_tr("(4096-byte sectors)");
+	(void)snprintf(text, size, "%s  %s  %s  %s", disk->name, kind, bytes, sectors);
 }
 
 /* Writes a partition's line: its slot, its size, its type, its labels. */
