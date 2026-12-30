@@ -1478,7 +1478,7 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
-With `BROWSER_CANVAS_FILLS=on` (off otherwise), a record keeps a gradient's
+Unless `BROWSER_CANVAS_FILLS=off`, a record keeps a gradient's
 fill as what it paints from: a run of quads with the gradient's geometry, the
 global alpha and the ramp of its stops (2048 premultiplied colors, made once
 for a gradient and shared by equal ones). The CPU colors such a run pixel by
@@ -1497,7 +1497,7 @@ With the same setting, `drawImage` of a picture that keeps its pixels by a hold
 that holds those pixels and the placement: the part of the picture read, the
 rectangle drawn into and the map between them. Nothing draws into pixels
 another holds, so they stay as they were. This applies where the transform only
-moves, the clip is a box of pixels, the compositing draws on the canvas
+moves and stretches, the clip is a box of pixels, the compositing draws on the canvas
 itself, the downscale needs no area averaging, and the part is at most 2048 on
 a side, 4 MiB and the canvas's own bytes. The CPU samples such a run as
 drawing directly does. The GPU keeps each part, told apart by the picture's

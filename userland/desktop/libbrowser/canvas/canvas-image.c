@@ -238,12 +238,20 @@ canvas_image_put(
 		dh = -dh;
 	}
 
-	/* A move of the drawing is made first; a turn or a stretch, or a clip of another shape than a box of pixels, is another way of drawing. */
+	/*
+	 * A move and a stretch of the drawing are made first, and leave a picture
+	 * placed on the canvas's axes; a turn or a mirroring, or a clip of another
+	 * shape than a box of pixels, is another way of drawing.
+	 */
 	clearing = surface->apart != NULL && surface->apart->composite == CANVAS_COMPOSITE_CLEAR;
-	general = !canvas_is_axis_aligned(&surface->state) || surface->state.matrix.a != 1.0f || surface->state.matrix.d != 1.0f || clearing;
+	general = !canvas_is_axis_aligned(&surface->state) || !(surface->state.matrix.a > 0.0f) || !(surface->state.matrix.d > 0.0f) || clearing;
 	if (!general) {
-		dx += (double)surface->state.matrix.e;
-		dy += (double)surface->state.matrix.f;
+		dx = dx * (double)surface->state.matrix.a + (double)surface->state.matrix.e;
+		dy = dy * (double)surface->state.matrix.d + (double)surface->state.matrix.f;
+		dw *= (double)surface->state.matrix.a;
+		dh *= (double)surface->state.matrix.d;
+		if (!isfinite(dx) || !isfinite(dy) || !isfinite(dw) || !isfinite(dh) || dw == 0.0 || dh == 0.0)
+			return;
 	}
 
 	/* How a point of the source maps to the destination: d = origin + (s - source origin) * scale. */
