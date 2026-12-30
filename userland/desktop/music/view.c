@@ -73,6 +73,8 @@
 #define VIEW_ID_PLAY		8U
 #define VIEW_ID_NEXT		9U
 #define VIEW_ID_POSITION	10U
+#define VIEW_ID_SHUFFLE		11U
+#define VIEW_ID_REPEAT		12U
 #define VIEW_ID_PANES		0xfd00U
 
 /* The ground of an opaque window, and the cover of All Songs (yamabuki like the app's icon, the UAT of 2026-10-07). */
@@ -119,6 +121,8 @@ static unsigned view_round_button(struct mu_view *view, struct kl_ui *ui, const 
 static void view_glyph_play(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
 static void view_glyph_pause(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
 static void view_glyph_skip(struct kl_canvas *canvas, float cx, float cy, float size, int forward, kl_color color);
+static void view_glyph_shuffle(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
+static void view_glyph_repeat(const struct kl_style *style, float cx, float cy, float size, int one, kl_color color);
 static void view_cover(struct mu_view *view, const struct kl_style *style, long album, int x, int y, int side, float radius, uint64_t now_us);
 static void view_time(double seconds, char *text, size_t size);
 static size_t view_shown(struct mu_view *view, size_t **indices);
@@ -241,6 +245,11 @@ mu_view_action(
 		break;
 	case MU_ACTION_NEXT:
 	case MU_ACTION_PREVIOUS:
+	case MU_ACTION_SHUFFLE:
+	case MU_ACTION_REPEAT:
+	case MU_ACTION_REPEAT_OFF:
+	case MU_ACTION_REPEAT_ALL:
+	case MU_ACTION_REPEAT_ONE:
 		view_request(view, action, view->playing, 0.0);
 		break;
 	case MU_ACTION_QUIT:
@@ -441,6 +450,24 @@ mu_view_panels(
 	count = pn_glass(cards, 3U, look->radius, panels, capacity);
 
 	/* Reports the number of glass panels listed. */
+	return count;
+}
+
+/*
+ * Gives the songs shown (the album chosen, filtered by the search) in the
+ * view's own list: what a song played from the view is queued with.
+ */
+size_t
+mu_view_shown(
+	struct mu_view *view,
+	size_t **indices)
+{
+	size_t count;
+
+	/* The view's list. */
+	count = view_shown(view, indices);
+
+	/* Succeeded: the list is given. */
 	return count;
 }
 
@@ -964,6 +991,7 @@ view_bar(
 	double length;
 	unsigned presses;
 	unsigned press;
+	kl_color ink;
 	int changed;
 	int middle;
 	int width;
@@ -978,8 +1006,27 @@ view_bar(
 		kl_canvas_fill(style->canvas, &edge, style->theme->separator);
 	}
 
-	/* The three buttons in the middle, over the position; each press is a request, two in one frame as well. */
+	/* The buttons in the middle, over the position; each press is a request, two in one frame as well. */
 	middle = area->x + area->width / 2;
+
+	/* Shuffle left of them, in the accent colour when on. */
+	presses = view_round_button(view, ui, style, VIEW_ID_SHUFFLE, middle - 96, area->y + 28, 14, 0, now_us);
+	ink = style->theme->text_secondary;
+	if (view->shuffle)
+		ink = style->theme->accent;
+	view_glyph_shuffle(style->canvas, (float)(middle - 96), (float)area->y + 28.0f, 16.0f, ink);
+	for (press = 0U; press < presses; press++)
+		mu_view_action(view, MU_ACTION_SHUFFLE, now_us);
+
+	/* Repeat right of them: off, all, or one song (a 1 in the loop). */
+	presses = view_round_button(view, ui, style, VIEW_ID_REPEAT, middle + 96, area->y + 28, 14, 0, now_us);
+	ink = style->theme->text_secondary;
+	if (view->repeat != MU_REPEAT_OFF)
+		ink = style->theme->accent;
+	view_glyph_repeat(style, (float)(middle + 96), (float)area->y + 28.0f, 18.0f, view->repeat == MU_REPEAT_ONE, ink);
+	for (press = 0U; press < presses; press++)
+		mu_view_action(view, MU_ACTION_REPEAT, now_us);
+
 	presses = view_round_button(view, ui, style, VIEW_ID_PREVIOUS, middle - 52, area->y + 28, 16, 0, now_us);
 	view_glyph_skip(style->canvas, (float)(middle - 52), (float)area->y + 28.0f, 14.0f, 0, style->theme->text);
 	for (press = 0U; press < presses; press++)
@@ -1192,6 +1239,80 @@ view_glyph_skip(
 		kl_canvas_round(canvas, cx + half, cy - half, size * 0.12f, size, 1.0f, color);
 	else
 		kl_canvas_round(canvas, cx - half - size * 0.12f, cy - half, size * 0.12f, size, 1.0f, color);
+}
+
+/* Draws shuffle: two strokes crossing, each ending in an arrowhead, of a size centred on a point. */
+static void
+view_glyph_shuffle(
+	struct kl_canvas *canvas,
+	float cx,
+	float cy,
+	float size,
+	kl_color color)
+{
+	float points[6];
+	float half;
+	float quarter;
+	float tip;
+	float side;
+
+	half = size * 0.5f;
+	quarter = size * 0.25f;
+
+	/* The strokes, from the left to the heads. */
+	kl_canvas_line(canvas, cx - half, cy - quarter, cx - quarter * 0.6f, cy - quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx - quarter * 0.6f, cy - quarter, cx + quarter * 0.6f, cy + quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx + quarter * 0.6f, cy + quarter, cx + half - 3.0f, cy + quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx - half, cy + quarter, cx - quarter * 0.6f, cy + quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx - quarter * 0.6f, cy + quarter, cx + quarter * 0.6f, cy - quarter, 1.6f, color);
+	kl_canvas_line(canvas, cx + quarter * 0.6f, cy - quarter, cx + half - 3.0f, cy - quarter, 1.6f, color);
+
+	/* The heads at the right, above and below. */
+	tip = cx + half + 1.0f;
+	for (side = -1.0f; side <= 1.0f; side += 2.0f) {
+		points[0] = tip - 5.0f;
+		points[1] = cy + side * quarter - 3.5f;
+		points[2] = tip;
+		points[3] = cy + side * quarter;
+		points[4] = tip - 5.0f;
+		points[5] = cy + side * quarter + 3.5f;
+		kl_canvas_polygon(canvas, points, 3, color);
+	}
+}
+
+/* Draws repeat: a loop with an arrowhead, and a 1 in it for one song, of a size centred on a point. */
+static void
+view_glyph_repeat(
+	const struct kl_style *style,
+	float cx,
+	float cy,
+	float size,
+	int one,
+	kl_color color)
+{
+	float points[6];
+	float half;
+	float height;
+	int width;
+
+	half = size * 0.5f;
+	height = size * 0.72f;
+
+	/* The loop, and its head on the top stroke. */
+	kl_canvas_round_border(style->canvas, cx - half, cy - height * 0.5f, size, height, height * 0.45f, 1.6f, color);
+	points[0] = cx + 1.0f;
+	points[1] = cy - height * 0.5f - 3.5f;
+	points[2] = cx + 6.0f;
+	points[3] = cy - height * 0.5f + 0.8f;
+	points[4] = cx + 1.0f;
+	points[5] = cy - height * 0.5f + 5.0f;
+	kl_canvas_polygon(style->canvas, points, 3, color);
+
+	/* One song: the 1 in the middle. */
+	if (!one)
+		return;
+	width = kl_text_width(style->text, "1", 1U, VIEW_TEXT_SMALL - 2U, 1);
+	(void)kl_text_draw(style->text, style->canvas, (int)cx - width / 2, (int)cy + 4, "1", 1U, VIEW_TEXT_SMALL - 2U, 1, color);
 }
 
 /*
