@@ -27,7 +27,7 @@
 #define CONTAINER_AUDIO_MP4	2U	/* audio/mp4 */
 #define CONTAINER_AUDIO_M4A	3U	/* audio/x-m4a */
 #define CONTAINER_VIDEO_MKV	4U	/* video/x-matroska */
-#define CONTAINER_AUDIO_WAV	5U	/* audio/wav, audio/x-wav */
+#define CONTAINER_AUDIO_WAV	5U	/* audio/wav, audio/wave, audio/x-wav, audio/vnd.wave */
 
 /* What one codecs item is: the value media_classify_item reports. */
 #define ITEM_NO			0U	/* a codec that is not decoded */
@@ -559,6 +559,12 @@ media_container_of(
 		if (same != 0)
 			return CONTAINER_AUDIO_WAV;
 		same = media_equals_nocase(subtype, subtype_length, "x-wav");
+		if (same != 0)
+			return CONTAINER_AUDIO_WAV;
+		same = media_equals_nocase(subtype, subtype_length, "wave");
+		if (same != 0)
+			return CONTAINER_AUDIO_WAV;
+		same = media_equals_nocase(subtype, subtype_length, "vnd.wave");
 		if (same != 0)
 			return CONTAINER_AUDIO_WAV;
 	}
