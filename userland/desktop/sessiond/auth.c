@@ -326,6 +326,30 @@ sessiond_exchange_stop(
 	exchange->lines_have = 0U;
 }
 
+/*
+ * Gives when the account's person last signed in or unlocked the screen by
+ * typing a secret (monotonic milliseconds), or 0.  Not kept yet: never.
+ */
+long long
+sessiond_recent(
+	uid_t uid)
+{
+	(void)uid;
+
+	/* Never. */
+	return 0LL;
+}
+
+/*
+ * Forgets when the person last signed in or unlocked the screen.  Nothing
+ * is kept yet.
+ */
+void
+sessiond_recent_forget(
+	void)
+{
+}
+
 /* Gives the enum sessiond_command of a line's first word, or -1. */
 static int
 auth_command_find(

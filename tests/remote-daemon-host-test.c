@@ -87,6 +87,7 @@ static int count_log(const char *log, const char *needle);
 static int wait_log(const char *log, const char *needle, int count, int milliseconds);
 static pid_t log_pid(const char *log, const char *needle, int which);
 static int fake_child(const char *mode);
+static void child_shares(struct rf_wire *wire);
 static int child_end(struct rf_wire *wire, int status);
 static void child_question(struct rf_wire *wire, int number, int answered);
 static void child_phase(struct rf_wire *wire, const char *phase, const char *error);
@@ -606,6 +607,38 @@ child_lock(
 		perror("pid.lock");
 }
 
+/* A test's result with shared folders, among them ones that are not of the right shape. */
+static void
+child_shares(
+	struct rf_wire *wire)
+{
+	static const char *const names[] = { "Documents", "no note", "\xe5\x86\x99\xe7\x9c\x9f" };
+	static const char *const notes[] = { "Family papers", NULL, "" };
+	struct mj_value *body;
+	struct mj_value *array;
+	struct mj_value *item;
+	struct mj_value *stray;
+	size_t index;
+
+	body = mj_new(MJ_OBJECT);
+	ol_json_set_text(body, "error", "");
+	ol_json_set_text(body, "detail", "");
+	array = mj_new(MJ_ARRAY);
+	mj_attach(body, "shares", array);
+	stray = mj_new(MJ_STRING);
+	stray->text = strdup("not an object");
+	mj_append(array, stray);
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		item = mj_new(MJ_OBJECT);
+		mj_append(array, item);
+		ol_json_set_text(item, "name", names[index]);
+		if (notes[index] != NULL)
+			ol_json_set_text(item, "note", notes[index]);
+	}
+	ol_json_set_boolean(body, "more", 1);
+	child_send(wire, RF_WIRE_RESULT, body);
+}
+
 /* Ends the child's side; the sanitizer counts what is left open. */
 static int
 child_end(
@@ -696,7 +729,10 @@ fake_child(
 
 	waiting = 0;
 	if (strcmp(mode, "--try") == 0) {
-		if (strncmp(name_copy, "askt", 4) == 0) {
+		if (strncmp(name_copy, "shar", 4) == 0) {
+			child_shares(wire);
+			return child_end(wire, 0);
+		} else if (strncmp(name_copy, "askt", 4) == 0) {
 			waiting = 1;
 			child_question(wire, 1, 1);
 		} else if (strncmp(name_copy, "slow", 4) != 0) {
@@ -2002,6 +2038,13 @@ requests_tests(
 		expect_number("clean again", count_log(log, "scan found=0 left=0"), 2);
 		pause_ms(100);
 		expect_number("the client too", heap_scan(), 0);
+
+		/* A test that listed shared folders gives the well shaped ones on, and that there are more. */
+		answer = client_ask(&a, RF_OP_TEST, server_json("", "shar1", "host", 1));
+		expect("the first share", strstr(answer, "Family papers") != NULL && strstr(answer, "Documents") != NULL);
+		expect("the second share", strstr(answer, "\xe5\x86\x99\xe7\x9c\x9f") != NULL);
+		expect("the ones of another shape are left out", strstr(answer, "no note") == NULL && strstr(answer, "not an object") == NULL);
+		expect("more", strstr(answer, "\"more\": true") != NULL);
 
 		/* A test whose asker goes is ended. */
 		expect_number("send slow", ol_watch_send(b.watch, 0U, RF_OP_TEST, server_json("", "slow1", "host", 1), &request), 0);

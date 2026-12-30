@@ -181,6 +181,7 @@ struct system_account_listener {
 	void (*options)(void *data, struct wl_proxy *proxy, uint32_t key_pin, uint32_t key_touch);
 	void (*methods)(void *data, struct wl_proxy *proxy, uint32_t methods);
 	void (*added)(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t kind, const char *name);
+	void (*sign_in)(void *data, struct wl_proxy *proxy, uint32_t pin, uint32_t secure, uint32_t password);
 };
 
 /* The listener of kl_system_sharing_v1's events, in their order. */
@@ -385,6 +386,7 @@ static void system_account_keys_changed(void *data, struct wl_proxy *proxy);
 static void system_account_options(void *data, struct wl_proxy *proxy, uint32_t key_pin, uint32_t key_touch);
 static void system_account_methods(void *data, struct wl_proxy *proxy, uint32_t methods);
 static void system_account_added(void *data, struct wl_proxy *proxy, uint32_t request, uint32_t kind, const char *name);
+static void system_account_sign_in(void *data, struct wl_proxy *proxy, uint32_t pin, uint32_t secure, uint32_t password);
 static int system_key_ops(struct kl_system *system);
 static int system_methods_offered(struct kl_system *system);
 static int system_key_secret_valid(const char *secret);
@@ -455,7 +457,8 @@ static const struct system_account_listener system_account_listener = {
 	system_account_keys_changed,
 	system_account_options,
 	system_account_methods,
-	system_account_added
+	system_account_added,
+	system_account_sign_in
 };
 
 /* The sharing object's callbacks (ws089-p025). */
@@ -4510,7 +4513,49 @@ kl_system_account_set_methods(
 	return 0;
 }
 
-/* Gives how many of this machine's registrations the last reset removed (ws199-p001). */
+/*
+ * Copies the state of the user's PIN, whether the computer can hold a
+ * Secure PIN, and whether the user has a password.  Not offered yet.
+ */
+int
+kl_system_account_pin_state(
+	const struct kl_system *system,
+	unsigned *state,
+	int *secure,
+	int *password)
+{
+	/* A place for each answer. */
+	if (system == NULL || state == NULL || secure == NULL || password == NULL)
+		return EINVAL;
+
+	/* Not offered. */
+	return ENOTSUP;
+}
+
+/*
+ * Asks for a change of the PIN the user signs in with, which the system
+ * confirms and carries out in a dialog of its own.  Not offered yet.
+ */
+int
+kl_system_account_change(
+	struct kl_system *system,
+	struct kl_window *window,
+	uint32_t what,
+	uint32_t *request)
+{
+	(void)request;
+
+	/* A window, and one of the changes. */
+	if (system == NULL || window == NULL)
+		return EINVAL;
+	if (what < KL_ACCOUNT_CHANGE_SET_PIN || what > KL_ACCOUNT_CHANGE_RENEW_SECURE_PIN)
+		return EINVAL;
+
+	/* Not offered. */
+	return ENOTSUP;
+}
+
+/* Gives how many of this machine's registrations the last reset removed. */
 unsigned
 kl_system_account_key_removed(
 	const struct kl_system *system)
@@ -5454,6 +5499,22 @@ system_account_added(
 	system->view.key_added_name[0] = '\0';
 	if (name != NULL)
 		(void)snprintf(system->view.key_added_name, sizeof(system->view.key_added_name), "%s", name);
+}
+
+/* Hears what the user signs in with, told before each enrolled.  Not kept yet. */
+static void
+system_account_sign_in(
+	void *data,
+	struct wl_proxy *proxy,
+	uint32_t pin,
+	uint32_t secure,
+	uint32_t password)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(proxy);
+	UNUSED_PARAMETER(pin);
+	UNUSED_PARAMETER(secure);
+	UNUSED_PARAMETER(password);
 }
 
 /* Keeps an answered request of any object. */
