@@ -2766,6 +2766,48 @@ page_layout_current(
 	return geometry_layout_whole(page);
 }
 
+/*
+ * Lends a reader the layout of a document of the page's agent: the page's
+ * own, or a frame's (laid out when it is not).  NULL (nothing lent) when the
+ * document has none.  Every lend, also one that gave NULL, is returned with
+ * page_tree_return.
+ */
+const struct layout_tree *
+page_tree_lend(
+	struct page *page,
+	struct dom_document *document,
+	struct page_tree_lease *lease)
+{
+	struct geometry_child_lease lent;
+	struct layout_finder find;
+	const struct layout_tree *tree;
+	double zoom;
+
+	/* The same lend the carets and texts of a document are measured with. */
+	tree = geometry_text_tree(page, document, &lent, &find, &zoom);
+	lease->record = lent.record;
+
+	/* Succeeded: the tree, or NULL. */
+	return tree;
+}
+
+/*
+ * Returns a layout page_tree_lend lent.
+ */
+void
+page_tree_return(
+	struct page *page,
+	struct page_tree_lease *lease)
+{
+	struct geometry_child_lease lent;
+
+	/* A page's own layout has no record to let go. */
+	lent.tree = NULL;
+	lent.record = lease->record;
+	geometry_child_return(page, &lent);
+	lease->record = NULL;
+}
+
 /* Finds a node's first box in the page's layout as it is, through its index; NULL when it has none. */
 const struct layout_box *
 page_first_box(

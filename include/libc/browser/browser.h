@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		24
+#define BROWSER_API_VERSION		25
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -800,6 +800,21 @@ struct browser_drag {
 	int hot_y;
 };
 
+/* Compares the characters as they were typed (browser_view_find): without it, letters of either case, of either width, hiragana and katakana, and letters with and without accents are the same. */
+#define BROWSER_FIND_MATCH_CASE		0x01U
+
+/*
+ * What a search in the page has found: how many places, which of them is the
+ * one marked (from 1; 0: none), whether the whole page was looked at, and
+ * whether there are more places, or more text, than a search takes.
+ */
+struct browser_find {
+	unsigned count;
+	unsigned current;
+	int done;
+	int capped;
+};
+
 /*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
@@ -919,6 +934,10 @@ struct browser_drag {
  *   PDF's viewer took it.  The program lays the view out at another scale
  *   (browser_view_resize_scaled).  NULL: the keys do nothing, and the wheel
  *   scrolls the page.  (BROWSER_API_VERSION 22: the callbacks gained zoom.)
+ * - find_told: what the search browser_view_find asked for has found so
+ *   far: once it is done, now and then while it goes on, and again when the
+ *   page changed or another page came and that is not what was told last.
+ *   (BROWSER_API_VERSION 25: the callbacks gained find_told.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -949,6 +968,7 @@ struct browser_callbacks {
 	int (*drag_start)(void *context, struct browser_view *view, const struct browser_drag *drag);
 	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
 	void (*zoom)(void *context, struct browser_view *view, int step);
+	void (*find_told)(void *context, struct browser_view *view, const struct browser_find *found);
 };
 
 /*
@@ -1853,6 +1873,21 @@ int browser_view_text_target(struct browser_view *view, float caret[4]);
  * callbacks.
  */
 int browser_view_focus_field(struct browser_view *view, const char *autocomplete);
+
+/*
+ * Looks for words in the page shown, its shadow trees and the frames of its
+ * own agent: text is UTF-8, and flags the sum of BROWSER_FIND_*.  The search
+ * goes on in browser_view_process, a little at a time, and find_told tells
+ * what it finds; it follows the page as it changes and the pages that come
+ * after it, until browser_view_find_end.  Words of no length find nothing.
+ * Asking again looks for the new words instead.  Reports 0, EINVAL without
+ * text, E2BIG for more than 1024 UTF-16 units, or ENOMEM (the search before
+ * then goes on).
+ */
+int browser_view_find(struct browser_view *view, const char *text, unsigned flags);
+
+/* Ends the search of browser_view_find, when there is one.  Reports 0 or an errno value. */
+int browser_view_find_end(struct browser_view *view);
 
 /*
  * What an input method reads around the caret: when the focused

@@ -62,6 +62,7 @@ typedef void (*page_script_time)(void *context, const char *name, int known_inli
 
 struct page;
 struct page_download;
+struct page_find;
 
 /* Whose a text put on the clipboard is: the person's copy, the person's cut (whose answer takes the text out), a script's execCommand, or its writeText (whose answer settles a promise). */
 #define PAGE_CLIPBOARD_PERSON	0
@@ -1217,6 +1218,8 @@ struct page {
 	struct css_engine *css;
 	/* The transitions of the elements' transforms that run, which the engine is told of whenever it is made (kept for as long as the document). */
 	struct css_motions *motions;
+	/* The search in the page browser_view_find asked for (find.c; NULL when there is none). */
+	struct page_find *find;
 	/* The engine css took the place of, kept until a layout is made of css, for what the styles changed from (NULL for none). */
 	struct css_engine *retired_css;
 	struct text_system text;
@@ -3095,6 +3098,12 @@ void page_scroll_to(void *context, double x, double y);
 int page_scroll_restore(struct page *page, int last);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+/* The layout of a document of the page's agent, lent to a reader (geometry.c). */
+struct page_tree_lease {
+	struct page_child_tree *record;
+};
+const struct layout_tree *page_tree_lend(struct page *page, struct dom_document *document, struct page_tree_lease *lease);
+void page_tree_return(struct page *page, struct page_tree_lease *lease);
 int page_restyle_standing(struct page *page);
 int page_verify_size(struct page *page, const struct dom_node *node, layout_unit width, layout_unit height, unsigned axes);
 int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);

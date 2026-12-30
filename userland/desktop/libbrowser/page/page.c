@@ -16,6 +16,7 @@
  * of fetching them again.
  */
 
+#include "page/find.h"
 #include "page/page.h"
 #include "base/encoding.h"
 #include "base/os-file.h"
@@ -946,6 +947,9 @@ page_trace(
 		page_trace_boxes(heap, page->trace_pending, page->layout.root, 0U);
 	if (page->previous_laid_out)
 		page_trace_boxes(heap, page->trace_pending, page->previous_layout.root, 0U);
+
+	/* The documents and nodes of the search in the page. */
+	page_find_trace(heap, page);
 }
 
 /*
@@ -998,6 +1002,9 @@ page_destroy(
 
 	/* A drag's files being read would tell a page that is gone. */
 	page_drag_forget(page);
+
+	/* The search in the page and its copy of the text go with it. */
+	page_find_release(page);
 
 	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
