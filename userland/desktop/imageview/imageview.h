@@ -77,6 +77,8 @@ struct kl_text;
 #define IV_KEY_O		24U
 #define IV_KEY_ENTER		28U
 #define IV_KEY_F		33U
+#define IV_KEY_Z		44U
+#define IV_KEY_C		46U
 #define IV_KEY_SPACE		57U
 #define IV_KEY_KP_MINUS		74U
 #define IV_KEY_KP_PLUS		78U
@@ -153,7 +155,9 @@ enum iv_action {
 	IV_ACTION_ABOUT,
 	IV_ACTION_TRASH,
 	IV_ACTION_SLIDESHOW,
-	IV_ACTION_WALLPAPER
+	IV_ACTION_WALLPAPER,
+	IV_ACTION_UNDO,
+	IV_ACTION_COPY
 };
 
 /*
@@ -291,8 +295,9 @@ struct iv_animation {
  * want_trash asks the window to move the image shown to the trash, and
  * want_open_with (-1 for none) to open it in that application of Open
  * With; the window then tells the viewer (iv_app_removed) when the image
- * went.  want_wallpaper asks it to set the image shown as the
- * wallpaper (Settings does it).  A slideshow (slideshow) goes on to the next image
+ * went.  want_undo asks it to put the last image moved to the trash back,
+ * want_copy to put the image shown on the clipboard.  want_wallpaper asks
+ * it to set the image shown as the wallpaper (Settings does it).  A slideshow (slideshow) goes on to the next image
  * every IV_SLIDESHOW_MS, the next step due at slideshow_due; it made the
  * window fill the screen when slideshow_screen is set, and leaves it again
  * when it stops.
@@ -353,6 +358,8 @@ struct iv_app {
 	char chooser_folder[IV_PATH_MAX];
 	int want_close;
 	int want_trash;
+	int want_undo;
+	int want_copy;
 	int want_open_with;
 	int want_wallpaper;
 	int slideshow;
