@@ -195,7 +195,6 @@ notes_ui_open(
 	struct notes_ui *ui,
 	const char *font_path)
 {
-	struct kl_text_line metrics;
 	int error;
 
 	/* Nothing is open yet. */
@@ -206,13 +205,9 @@ notes_ui_open(
 	if (error != 0)
 		return error;
 
-	/* Measures the ascent at the labels' pixel size to place button baselines. */
-	kl_text_metrics(&ui->text, UI_FONT_PIXELS, &metrics);
-
 	/* Succeeded: labels can be drawn. */
 	ui->text_ready = 1;
 	ui->font_pixels = UI_FONT_PIXELS;
-	ui->ascent = metrics.ascent;
 	return 0;
 }
 
@@ -1172,8 +1167,8 @@ ui_text(
 		memset(line, 0, (size_t)draw_width * sizeof(uint32_t));
 	}
 
-	/* Draws the UTF-8 string into the scratch canvas with full alpha. */
-	baseline = UI_TEXT_PAD_Y + (UI_BUTTON_HEIGHT - (int)ui->font_pixels) / 2 + ui->ascent - 2;
+	/* Draws the UTF-8 string into the scratch canvas with full alpha, its capitals in the middle of the button. */
+	baseline = kl_text_center(ui->font_pixels, UI_TEXT_PAD_Y, UI_BUTTON_HEIGHT);
 	(void)kl_text_draw(&ui->text, &ui->text_canvas, UI_TEXT_PAD_X, baseline, text, length, ui->font_pixels, 0, 0xff000000U | (rgb & 0x00ffffffU));
 
 	/* Composites each non-empty glyph pixel onto the straight-alpha toolbar. */

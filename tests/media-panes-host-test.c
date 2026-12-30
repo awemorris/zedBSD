@@ -1508,10 +1508,10 @@ test_music_baseline(
 		int glass;
 		const char *sha256;
 	} cases[] = {
-		{ "music baseline 1040 opaque", 1040, 680, 0, "f09591dbf2197e8c9d71a65bbdeab8182c66e367fe380bd39c7ebc61365fa460" },
-		{ "music baseline 1040 glass", 1040, 680, 1, "e10e8b35a1a7a7d66c7815c52e00a9e6f967a3027a6809d1103c2db225128682" },
-		{ "music baseline 1400 opaque", 1400, 680, 0, "1b33e516d0f95d2437546fbd576745efc62f072607147342c114b9eb7416cc33" },
-		{ "music baseline 1400 glass", 1400, 680, 1, "d9bddeaf35914b5efe26df5e753b987f1634731db7b9fa53be9bec0353532675" }
+		{ "music baseline 1040 opaque", 1040, 680, 0, "88d11cd5fec9849f7ad9dd0949cb23349d176a80537fba364f3755e6838ead6a" },
+		{ "music baseline 1040 glass", 1040, 680, 1, "8e13ddb9b50efcf5d353177810414f9f97218c18efc31747976d5903b3b80a3d" },
+		{ "music baseline 1400 opaque", 1400, 680, 0, "43fa1c6e2a4912951dd787d5100a2b929f9a7086500156d8cab3ac2e64c0f139" },
+		{ "music baseline 1400 glass", 1400, 680, 1, "ae2f026c304c4d6a660476afe7af58a247aa6beec0d96033c92206e3aeabeacf" }
 	};
 	struct test_driver drv;
 	char hash[65];
