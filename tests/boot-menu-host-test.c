@@ -6,8 +6,8 @@
  */
 
 /*
- * Host test of the boot menu's state (bootloader/common/boot-menu.c and
- * boot-menu-config.c), linked with the configuration editor, the loader's two
+ * Host test of the boot menu's state (bootloader/common/boot-menu.c,
+ * boot-menu-config.c, boot-menu-edits.c and boot-menu-options.c), linked with the configuration editor, the loader's two
  * parsers and the list of kernels and images.
  *
  * Every screen is written out as a block of text and compared with a block
@@ -39,6 +39,7 @@
 /* The configuration an installed system has, and the lines it keeps. */
 #define ROOT_LINE "rootpart=PARTUUID=" ROOT_GUID "\n"
 #define SWAP_LINE "swap0=PARTUUID=" SWAP_GUID "\n"
+#define SWAP_LINE_JOINED "swap0=PARTUUID=" SWAP_GUID " "
 #define PARTITION_CFG "kernel=rootpart:/boot/vmunix\n" ROOT_LINE SWAP_LINE "login=graphical\n"
 
 /* The same after an image of version UAT-35 was chosen. */
@@ -63,6 +64,21 @@
 	"   Firmware settings\n" \
 	"   Restart\n" \
 	"   Turn off\n"
+
+/* The text of the screen that saves, under its title, for each state of zedbsd.cfg. */
+#define SAVE_SUB_GOOD "Written to zedbsd.cfg on the EFI partition. The file there now is kept as zedbsd.bak."
+#define SAVE_SUB_ABSENT "Written to zedbsd.cfg on the EFI partition."
+#define SAVE_SUB_REPLACED "Written to zedbsd.cfg on the EFI partition. The file there now cannot be used and is replaced."
+#define SAVE_WARNING "If the system does not come up with the new settings, the next start uses the old ones."
+
+/* The refusals of a line changed by hand. */
+#define REFUSE_FORM "Write each option as name=value."
+#define REFUSE_ROOM "There is no room for more options."
+#define REFUSE_IMAGE "Choose an image with System and Data."
+#define REFUSE_KERNEL "Choose the kernel of an image with Kernel."
+
+/* The head of the warning about lines left out of the saved text. */
+#define DROPPED_HEAD "Lines of zedbsd.cfg that cannot be used are left out: "
 
 /* The room a screen's text takes. */
 #define SCREEN_SIZE 131072
@@ -122,6 +138,27 @@ static void test_bounds(void);
 static uint32_t random_number(uint32_t bound);
 static void random_machine(unsigned which);
 static void test_random(void);
+static void expect_made(const char *what, const char *wanted);
+static void open_options(const char *saved);
+static const char *custom_detail(const char *name);
+static const char *row_detail_of(const char *name);
+static int row_checked(const char *name);
+static const char *page_warning(void);
+static void open_typing(void);
+static void erase_typed(void);
+static void type_and_enter(const char *text);
+static void test_options_screen(void);
+static void test_toggles(void);
+static void test_turning(void);
+static void test_typing(void);
+static void test_typing_refusals(void);
+static void test_order(void);
+static void test_option_counts(void);
+static void test_save(void);
+static void test_edits_before(void);
+static void test_broken(void);
+static void test_refusal_first(void);
+static void test_long_line(void);
 
 int
 main(void)
@@ -139,6 +176,18 @@ main(void)
 	test_seconds();
 	test_list_states();
 	test_bounds();
+	test_options_screen();
+	test_toggles();
+	test_turning();
+	test_typing();
+	test_typing_refusals();
+	test_order();
+	test_option_counts();
+	test_save();
+	test_edits_before();
+	test_broken();
+	test_refusal_first();
+	test_long_line();
 	test_random();
 	printf("%d checks, %d failed\n", checks, failures);
 	printf("%s\n", failures == 0 ? "PASS" : "FAIL");
@@ -307,9 +356,15 @@ screen(void)
 			APPEND("  = %s\n", row.name);
 			continue;
 		}
+		if (row.kind == ZBL_MENU_ROW_TYPED) {
+			APPEND("%c%c _%s_\n", index == page.selected ? '>' : ' ', row.off ? 'x' : ' ', row.name);
+			continue;
+		}
 		APPEND("%c%c %s%s", index == page.selected ? '>' : ' ', row.off ? 'x' : ' ', marks[row.mark], row.name);
 		if (row.detail[0] != '\0')
 			APPEND("  [%s]", row.detail);
+		if (row.turns)
+			APPEND(" <->");
 		APPEND("\n");
 	}
 	if (page.warning[0] != '\0')
@@ -320,6 +375,10 @@ screen(void)
 		APPEND("note: %s\n", page.note);
 	if (page.narrows)
 		APPEND("narrows\n");
+	if (page.space[0] != '\0')
+		APPEND("space: %s\n", page.space);
+	if (strcmp(page.enter, "choose") != 0)
+		APPEND("enter: %s\n", page.enter);
 #undef APPEND
 	return screen_text;
 }
@@ -519,11 +578,28 @@ test_mock_screens(void)
 	press(ZBL_MENU_KEY_ESCAPE);
 	choose("Choose what to start");
 	expect(choose("Options") == ZBL_MENU_DRAW, "options");
-	expect_text("options", screen(), "# Options\n");
+	expect_text("options", screen(),
+		    "# Options\n"
+		    "sub: Added to the ones zedbsd.cfg always has.\n"
+		    "  = Built in\n"
+		    ">  [ ] Show kernel messages  [kmsg=console]\n"
+		    "   [ ] Text login, no desktop  [login=console]\n"
+		    "   [ ] Stay on the error screen after a crash  [panic.action=halt]\n"
+		    "   [ ] Detailed messages from  [kmsg.debug=none] <->\n"
+		    "  = Other\n"
+		    "   Type options  [name=value name=value]\n"
+		    "line: kernel=rootpart:/boot/vmunix rootpart=PARTUUID=" ROOT_GUID " swap0=PARTUUID=" SWAP_GUID " login=graphical\n"
+		    "space: turn on or off\n");
 	press(ZBL_MENU_KEY_ESCAPE);
 	expect(strcmp(selected_name(), "Options") == 0, "Options stays selected");
 	expect(choose("Save and start") == ZBL_MENU_DRAW, "save screen");
-	expect_text("save", screen(), "# Save as the usual start?\n");
+	expect_text("save", screen(),
+		    "# Save as the usual start?\n"
+		    "sub: " SAVE_SUB_ABSENT "\n"
+		    ">  Save and start\n"
+		    "   Cancel\n"
+		    "warning: " SAVE_WARNING "\n"
+		    "line: kernel=rootpart:/boot/vmunix rootpart=PARTUUID=" ROOT_GUID " swap0=PARTUUID=" SWAP_GUID " login=graphical\n");
 
 	/* A notice stands in the warning's place on the main screen. */
 	machine_reset(PARTITION_CFG);
@@ -945,7 +1021,7 @@ test_nothing_saved(void)
 	unsigned broken;
 
 	for (broken = 0; broken < 2; broken++) {
-		machine_reset(broken ? "kernel=vmunix\n#comment\n" : NULL);
+		machine_reset(broken ? "#comment\n" : NULL);
 		add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
 		add_partition(5, (uint64_t)100 << 30, OTHER_GUID);
 		start();
@@ -1505,6 +1581,862 @@ test_bounds(void)
 	expect(row.name[0] == '\0' && row.detail[0] == '\0', "beyond the screen");
 }
 
+/* Compares the whole text the menu made. */
+static void
+expect_made(const char *what, const char *wanted)
+{
+	static char got[ZBL_KERN_CONFIG_FILE_MAX + 1];
+
+	memcpy(got, menu.made.text, menu.made.size);
+	got[menu.made.size] = '\0';
+	expect_text(what, got, wanted);
+}
+
+/* Starts over the example machine with a saved text and opens its options. */
+static void
+open_options(const char *saved)
+{
+	machine_reset(saved);
+	add_example();
+	start();
+	choose("Choose what to start");
+	choose("Options");
+}
+
+/* Gives the text at the right of a row of the shown screen. */
+static const char *
+row_detail_of(const char *name)
+{
+	static struct zbl_menu_row row;
+	struct zbl_menu_page page;
+	size_t index;
+
+	zbl_menu_page(&menu, &page);
+	for (index = 0; index < page.rows; index++) {
+		zbl_menu_row(&menu, index, &row);
+		if (strcmp(row.name, name) == 0)
+			return row.detail;
+	}
+	expect(0, name);
+	return "";
+}
+
+/* Reports whether a row of the shown screen has its box ticked. */
+static int
+row_checked(const char *name)
+{
+	struct zbl_menu_row row;
+	struct zbl_menu_page page;
+	size_t index;
+
+	zbl_menu_page(&menu, &page);
+	for (index = 0; index < page.rows; index++) {
+		zbl_menu_row(&menu, index, &row);
+		if (strcmp(row.name, name) == 0)
+			return row.mark == ZBL_MENU_MARK_CHECK_ON;
+	}
+	expect(0, name);
+	return 0;
+}
+
+/* Leaves a screen right under the choosing one and gives a row's right text there. */
+static const char *
+custom_detail(const char *name)
+{
+	static char detail[ZBL_MENU_ROW_DETAIL_SIZE];
+
+	press(ZBL_MENU_KEY_ESCAPE);
+	snprintf(detail, sizeof(detail), "%s", row_detail_of(name));
+	return detail;
+}
+
+/* Gives the warning of the shown screen. */
+static const char *
+page_warning(void)
+{
+	static struct zbl_menu_page page;
+
+	zbl_menu_page(&menu, &page);
+	return page.warning;
+}
+
+/* Opens the screen that types options, from the options. */
+static void
+open_typing(void)
+{
+	struct zbl_menu_page page;
+
+	choose("Type options");
+	zbl_menu_page(&menu, &page);
+	expect(strcmp(page.title, "Type options") == 0, "the screen that types");
+}
+
+/* Erases everything typed. */
+static void
+erase_typed(void)
+{
+	unsigned count;
+
+	for (count = 0; count < 300; count++)
+		press(ZBL_MENU_KEY_BACKSPACE);
+}
+
+/* Replaces what is typed by a text and presses Enter. */
+static void
+type_and_enter(const char *text)
+{
+	open_typing();
+	erase_typed();
+	type_text(text);
+	press(ZBL_MENU_KEY_ENTER);
+}
+
+/* The options screen: the built-in rows, those of zedbsd.cfg and the row that types. */
+static void
+test_options_screen(void)
+{
+	static char long_text[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	struct zbl_menu_page page;
+	struct zbl_menu_row row;
+	size_t used;
+	unsigned index;
+
+	/* The mock's example: two names zedbsd.cfg offers that the table knows. */
+	open_options(PARTITION_CFG "menu.option=i915.start=manual\nmenu.option=cpuperf=off\n");
+	expect_text("the mock's options", screen(),
+		    "# Options\n"
+		    "sub: Added to the ones zedbsd.cfg always has.\n"
+		    "  = Built in\n"
+		    ">  [ ] Show kernel messages  [kmsg=console]\n"
+		    "   [ ] Text login, no desktop  [login=console]\n"
+		    "   [ ] Stay on the error screen after a crash  [panic.action=halt]\n"
+		    "   [ ] Detailed messages from  [kmsg.debug=none] <->\n"
+		    "  = From zedbsd.cfg\n"
+		    "   [ ] Do not start the Intel GPU driver  [i915.start=manual]\n"
+		    "   [ ] Leave the CPU speed to the firmware  [cpuperf=off]\n"
+		    "  = Other\n"
+		    "   Type options  [name=value name=value]\n"
+		    "line: kernel=rootpart:/boot/vmunix rootpart=PARTUUID=" ROOT_GUID " " SWAP_LINE_JOINED "login=graphical\n"
+		    "space: turn on or off\n");
+
+	/* A name the table lacks, one that is built in, repeats and lines that are not name=value. */
+	open_options(PARTITION_CFG "menu.option=xe.native=off\nmenu.option=kmsg=console\nmenu.option=i915.start=manual\n"
+		     "menu.option=i915.start=manual\nmenu.option=login=multi\nmenu.option=novalue\nmenu.option=x=\n"
+		     "menu.option==y\nmenu.wait=3\n");
+	expect_text("the lines of zedbsd.cfg", screen(),
+		    "# Options\n"
+		    "sub: Added to the ones zedbsd.cfg always has.\n"
+		    "  = Built in\n"
+		    ">  [ ] Show kernel messages  [kmsg=console]\n"
+		    "   [ ] Text login, no desktop  [login=console]\n"
+		    "   [ ] Stay on the error screen after a crash  [panic.action=halt]\n"
+		    "   [ ] Detailed messages from  [kmsg.debug=none] <->\n"
+		    "  = From zedbsd.cfg\n"
+		    "   [ ] xe.native=off\n"
+		    "   [ ] Do not start the Intel GPU driver  [i915.start=manual]\n"
+		    "   [ ] login=multi\n"
+		    "  = Other\n"
+		    "   Type options  [name=value name=value]\n"
+		    "line: kernel=rootpart:/boot/vmunix rootpart=PARTUUID=" ROOT_GUID " " SWAP_LINE_JOINED "login=graphical\n"
+		    "space: turn on or off\n");
+
+	/* Sixty lines. */
+	used = (size_t)snprintf(long_text, sizeof(long_text), "%s", PARTITION_CFG);
+	for (index = 0; index < 60; index++)
+		used += (size_t)snprintf(long_text + used, sizeof(long_text) - used, "menu.option=a%02u=1\n", index);
+	open_options(long_text);
+	zbl_menu_page(&menu, &page);
+	expect(page.rows == 1 + 4 + 1 + 60 + 1 + 1, "sixty rows of zedbsd.cfg");
+	zbl_menu_row(&menu, 6, &row);
+	expect(strcmp(row.name, "a00=1") == 0 && row.detail[0] == '\0', "the first of them");
+	zbl_menu_row(&menu, 65, &row);
+	expect(strcmp(row.name, "a59=1") == 0, "the last of them");
+	press(ZBL_MENU_KEY_END);
+	expect(strcmp(selected_name(), "Type options") == 0, "the last row types");
+}
+
+/* Turning a built-in row on and off over a base that lacks the name, holds the same value or holds another one. */
+static void
+test_toggles(void)
+{
+	/* The name is absent. */
+	open_options(PARTITION_CFG);
+	expect(choose("Show kernel messages") == ZBL_MENU_DRAW, "on");
+	expect(row_checked("Show kernel messages"), "ticked");
+	expect_made("the line added", PARTITION_CFG "kmsg=console\n");
+	expect(choose("Show kernel messages") == ZBL_MENU_DRAW, "off");
+	expect(!row_checked("Show kernel messages"), "not ticked");
+	expect_made("back to the base", PARTITION_CFG);
+
+	/* The base holds the same value: the row starts ticked. */
+	open_options(PARTITION_CFG "kmsg=console\n");
+	expect(row_checked("Show kernel messages"), "ticked by the base");
+	choose("Show kernel messages");
+	expect_made("the line taken out", PARTITION_CFG);
+	expect(!row_checked("Show kernel messages"), "taken away");
+	choose("Show kernel messages");
+	expect_made("the line back", PARTITION_CFG "kmsg=console\n");
+	expect(strcmp(custom_detail("Options"), "none added") == 0, "nothing is changed");
+
+	/* The base holds another value. */
+	open_options(PARTITION_CFG);
+	choose("Text login, no desktop");
+	expect(row_checked("Text login, no desktop"), "text login");
+	expect_made("the value replaced", "kernel=rootpart:/boot/vmunix\n" ROOT_LINE SWAP_LINE "login=console\n");
+	choose("Text login, no desktop");
+	expect_made("the value back", PARTITION_CFG);
+
+	/* Space does what Enter does. */
+	open_options(PARTITION_CFG);
+	move_to("Stay on the error screen after a crash");
+	expect(type_char(' ', 0) == ZBL_MENU_DRAW, "space on");
+	expect_made("space turned it on", PARTITION_CFG "panic.action=halt\n");
+	expect(type_char(' ', ZBL_BOOT_OVERRIDE_KMSG) == ZBL_MENU_NONE, "ctrl space");
+	expect(type_char(' ', 0) == ZBL_MENU_DRAW, "space off");
+	expect_made("space turned it off", PARTITION_CFG);
+	expect(type_char('a', 0) == ZBL_MENU_NONE, "a letter on the options");
+
+	/* Rows that do not turn ignore the arrows. */
+	expect(press(ZBL_MENU_KEY_LEFT) == ZBL_MENU_NONE, "left");
+	expect(press(ZBL_MENU_KEY_RIGHT) == ZBL_MENU_NONE, "right");
+
+	/* A row of zedbsd.cfg is turned the same way, and Start once boots it. */
+	open_options(PARTITION_CFG "menu.option=cpuperf=off\n");
+	choose("Leave the CPU speed to the firmware");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect_config("a row of zedbsd.cfg", PARTITION_CFG "menu.option=cpuperf=off\ncpuperf=off\n");
+}
+
+/* The row of the detailed messages turns through the classes. */
+static void
+test_turning(void)
+{
+	static const char *const names[6] = { "i915", "xe", "nvrtx", "amdrdna", "gpu", "all" };
+	static const char odd[] = PARTITION_CFG "kmsg.debug=i915,boot\n";
+	char wanted[512];
+	char detail[64];
+	unsigned index;
+
+	open_options(PARTITION_CFG);
+	move_to("Detailed messages from");
+	for (index = 0; index < 6; index++) {
+		expect(press(ZBL_MENU_KEY_RIGHT) == ZBL_MENU_DRAW, "right");
+		snprintf(detail, sizeof(detail), "kmsg.debug=%s", names[index]);
+		expect_text("right shows", row_detail_of("Detailed messages from"), detail);
+		expect(row_checked("Detailed messages from"), "ticked");
+		snprintf(wanted, sizeof(wanted), "%skmsg.debug=%s\n", PARTITION_CFG, names[index]);
+		expect_made("right writes", wanted);
+	}
+	press(ZBL_MENU_KEY_RIGHT);
+	expect_text("right to none", row_detail_of("Detailed messages from"), "kmsg.debug=none");
+	expect(!row_checked("Detailed messages from"), "none is not ticked");
+	expect_made("right round", PARTITION_CFG);
+	for (index = 6; index > 0; index--) {
+		press(ZBL_MENU_KEY_LEFT);
+		snprintf(detail, sizeof(detail), "kmsg.debug=%s", names[index - 1]);
+		expect_text("left shows", row_detail_of("Detailed messages from"), detail);
+		snprintf(wanted, sizeof(wanted), "%skmsg.debug=%s\n", PARTITION_CFG, names[index - 1]);
+		expect_made("left writes", wanted);
+	}
+	press(ZBL_MENU_KEY_LEFT);
+	expect_made("left round", PARTITION_CFG);
+	press(ZBL_MENU_KEY_ENTER);
+	expect_made("enter turns right", PARTITION_CFG "kmsg.debug=i915\n");
+	type_char(' ', 0);
+	expect_made("space turns right", PARTITION_CFG "kmsg.debug=xe\n");
+
+	/* A value that is not of the list is shown; right goes to none, left to all. */
+	open_options(odd);
+	expect_text("a value of its own", row_detail_of("Detailed messages from"), "kmsg.debug=i915,boot");
+	move_to("Detailed messages from");
+	expect(row_checked("Detailed messages from"), "it is ticked");
+	press(ZBL_MENU_KEY_RIGHT);
+	expect_made("to none", PARTITION_CFG);
+	press(ZBL_MENU_KEY_RIGHT);
+	expect_made("then i915", PARTITION_CFG "kmsg.debug=i915\n");
+	open_options(odd);
+	move_to("Detailed messages from");
+	press(ZBL_MENU_KEY_LEFT);
+	expect_made("to all", PARTITION_CFG "kmsg.debug=all\n");
+
+	/* A base that names a class of the list is not changed by going there and back. */
+	open_options(PARTITION_CFG "kmsg.debug=xe\n");
+	move_to("Detailed messages from");
+	press(ZBL_MENU_KEY_RIGHT);
+	press(ZBL_MENU_KEY_LEFT);
+	expect_made("there and back", PARTITION_CFG "kmsg.debug=xe\n");
+	expect(strcmp(custom_detail("Options"), "none added") == 0, "no record stays");
+}
+
+/* Typing options: opening again, fewer, none, Escape, the rows already there and a long line. */
+static void
+test_typing(void)
+{
+	static char long_line[300];
+	static char wanted[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	struct zbl_menu_row row;
+	struct zbl_menu_page page;
+	unsigned index;
+
+	open_options(PARTITION_CFG);
+	choose("Type options");
+	expect_text("nothing typed", screen(),
+		    "# Type options\n"
+		    "sub: One or more of name=value, with a blank between them.\n"
+		    ">  __\n"
+		    "line: Example: xe.native=off display.mode=1920x1080\n"
+		    "enter: keep\n");
+	type_text("xe.native=off display.mode=1920x1080");
+	expect_text("typed", screen(),
+		    "# Type options\n"
+		    "sub: One or more of name=value, with a blank between them.\n"
+		    ">  _xe.native=off display.mode=1920x1080_\n"
+		    "line: Example: xe.native=off display.mode=1920x1080\n"
+		    "enter: keep\n");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_DRAW, "enter");
+	zbl_menu_page(&menu, &page);
+	expect(strcmp(page.title, "Options") == 0 && strcmp(selected_name(), "Type options") == 0, "back on the options");
+	expect_text("shown at the right", row_detail_of("Type options"), "xe.native=off display.mode=1920x1080");
+	expect_made("two typed", PARTITION_CFG "xe.native=off\ndisplay.mode=1920x1080\n");
+
+	/* Opened again it holds the same; then one is taken back. */
+	open_typing();
+	zbl_menu_row(&menu, 0, &row);
+	expect_text("the same text", row.name, "xe.native=off display.mode=1920x1080");
+	for (index = 0; index < strlen(" display.mode=1920x1080"); index++)
+		press(ZBL_MENU_KEY_BACKSPACE);
+	press(ZBL_MENU_KEY_ENTER);
+	expect_made("one typed", PARTITION_CFG "xe.native=off\n");
+
+	/* Escape throws away. */
+	open_typing();
+	type_text(" a=1");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "escape");
+	zbl_menu_page(&menu, &page);
+	expect(strcmp(page.title, "Options") == 0, "back without keeping");
+	expect_made("escape keeps nothing", PARTITION_CFG "xe.native=off\n");
+
+	/* Empty takes them all. */
+	type_and_enter("");
+	expect_made("none typed", PARTITION_CFG);
+	expect_text("nothing at the right", row_detail_of("Type options"), "name=value name=value");
+
+	/* A letter with Ctrl or Alt is not text. */
+	open_typing();
+	expect(type_char('x', ZBL_BOOT_OVERRIDE_KMSG) == ZBL_MENU_NONE, "ctrl letter");
+	expect(type_char('x', ZBL_BOOT_OVERRIDE_ALT) == ZBL_MENU_NONE, "alt letter");
+	expect(press(ZBL_MENU_KEY_BACKSPACE) == ZBL_MENU_NONE, "nothing to erase");
+	press(ZBL_MENU_KEY_ESCAPE);
+
+	/* The later of two of a name wins, extra blanks do not matter. */
+	type_and_enter("  a=1   a=2  ");
+	expect_made("the later", PARTITION_CFG "a=2\n");
+	expect_text("one left", row_detail_of("Type options"), "a=2");
+
+	/* A row of the options typed is ticked and leaves the typed text. */
+	type_and_enter("login=console kmsg.debug=xe");
+	expect(row_checked("Text login, no desktop"), "ticked by typing");
+	expect(row_checked("Detailed messages from"), "the class");
+	expect_text("its value", row_detail_of("Detailed messages from"), "kmsg.debug=xe");
+	expect_text("not on the typed side", row_detail_of("Type options"), "name=value name=value");
+
+	/* A value of its own for the classes stays on the typed side as well. */
+	open_options(PARTITION_CFG);
+	type_and_enter("kmsg.debug=i915,boot");
+	expect_text("shown by the row", row_detail_of("Detailed messages from"), "kmsg.debug=i915,boot");
+	expect_text("and kept as typed", row_detail_of("Type options"), "kmsg.debug=i915,boot");
+
+	/* At most 255 characters; a long line shows its end. */
+	open_options(PARTITION_CFG);
+	open_typing();
+	memset(long_line, 0, sizeof(long_line));
+	memcpy(long_line, "a=", 2);
+	memset(long_line + 2, 'b', 250);
+	memcpy(long_line + 252, "END", 3);
+	type_text(long_line);
+	type_text("zzz");
+	expect(menu.typed_length == 255, "255 characters");
+	zbl_menu_row(&menu, 0, &row);
+	expect(strlen(row.name) == ZBL_MENU_ROW_NAME_SIZE - 1, "the row is full");
+	expect(strncmp(row.name, "...", 3) == 0 && strcmp(row.name + strlen(row.name) - 3, "END") == 0, "the end is shown");
+	press(ZBL_MENU_KEY_ENTER);
+	snprintf(wanted, sizeof(wanted), "%s%s\n", PARTITION_CFG, long_line);
+	expect_made("a long line kept", wanted);
+}
+
+/* The refusals; nothing of the typed text is kept when one of its parts is refused. */
+static void
+test_typing_refusals(void)
+{
+	static const struct {
+		const char *typed;
+		const char *warning;
+	} cases[] = {
+		{ "abc", REFUSE_FORM },
+		{ "=x", REFUSE_FORM },
+		{ "x=", REFUSE_FORM },
+		{ "a=1 bad", REFUSE_FORM },
+		{ "a=\"b\"", "This option cannot be written: bad-value." },
+		{ "a#=1", "This option cannot be written: bad-name." },
+		{ "overlay-root=boot0:x.img", REFUSE_IMAGE },
+		{ "a=1 overlay-data=x.img", REFUSE_IMAGE },
+	};
+	static char long_text[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	struct zbl_menu_row row;
+	struct zbl_menu_page page;
+	size_t used;
+	unsigned index;
+	unsigned count;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		open_options(PARTITION_CFG);
+		open_typing();
+		type_text(cases[index].typed);
+		expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_DRAW, "refused");
+		zbl_menu_page(&menu, &page);
+		expect(strcmp(page.title, "Type options") == 0, "stays");
+		expect_text("the reason", page.warning, cases[index].warning);
+		expect_made("nothing added", PARTITION_CFG);
+		zbl_menu_row(&menu, 0, &row);
+		expect_text("the text stays", row.name, cases[index].typed);
+		press(ZBL_MENU_KEY_OTHER);
+		expect(page_warning()[0] == '\0', "gone with the next key");
+	}
+
+	/* The old ones stay when the new ones are refused. */
+	open_options(PARTITION_CFG);
+	type_and_enter("a=1 b=2");
+	open_typing();
+	erase_typed();
+	type_text("c=3 d");
+	press(ZBL_MENU_KEY_ENTER);
+	expect_made("the old ones stay", PARTITION_CFG "a=1\nb=2\n");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect_text("the old text", row_detail_of("Type options"), "a=1 b=2");
+
+	/* kernel= and rootpart= of an image are chosen with Kernel. */
+	open_options(IMAGE_CFG);
+	open_typing();
+	type_text("kernel=vmunix");
+	press(ZBL_MENU_KEY_ENTER);
+	expect_text("kernel of an image", page_warning(), REFUSE_KERNEL);
+	erase_typed();
+	type_text("rootpart=PARTUUID=" ROOT_GUID);
+	press(ZBL_MENU_KEY_ENTER);
+	expect_text("partition of an image", page_warning(), REFUSE_KERNEL);
+	expect_made("the image unchanged", IMAGE_CFG);
+
+	/* A value longer than a line, offered by zedbsd.cfg. */
+	used = (size_t)snprintf(long_text, sizeof(long_text), "%smenu.option=a=", PARTITION_CFG);
+	memset(long_text + used, 'x', 600);
+	used += 600;
+	snprintf(long_text + used, sizeof(long_text) - used, "\n");
+	open_options(long_text);
+	press(ZBL_MENU_KEY_END);
+	press(ZBL_MENU_KEY_UP);
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_DRAW, "refused");
+	expect_text("too long", page_warning(), "This option cannot be written: line-too-long.");
+
+	/* The room of the records: each is "aNN=" and forty x, so twenty-two fit in 1024 bytes. */
+	used = (size_t)snprintf(long_text, sizeof(long_text), "%s", PARTITION_CFG);
+	for (index = 0; index < 30; index++) {
+		used += (size_t)snprintf(long_text + used, sizeof(long_text) - used, "menu.option=a%02u=", index);
+		memset(long_text + used, 'x', 40);
+		used += 40;
+		used += (size_t)snprintf(long_text + used, sizeof(long_text) - used, "\n");
+	}
+	open_options(long_text);
+	move_to("Detailed messages from");
+	press(ZBL_MENU_KEY_DOWN);
+	for (count = 0; count < 23; count++) {
+		press(ZBL_MENU_KEY_ENTER);
+		if (count < 22) {
+			expect(page_warning()[0] == '\0', "fits");
+			press(ZBL_MENU_KEY_DOWN);
+		}
+	}
+	expect_text("no room", page_warning(), REFUSE_ROOM);
+	expect_text("twenty-two added", custom_detail("Options"), "22 added");
+}
+
+/* The order of ticking and typing, and choosing the kernel or system forgetting what was typed. */
+static void
+test_order(void)
+{
+	static const char fat[] = "kernel=vmunix\n" ROOT_LINE;
+
+	/* Ticked then typed, typed then ticked. */
+	open_options(PARTITION_CFG);
+	choose("Show kernel messages");
+	type_and_enter("a=1");
+	expect_made("tick then type", PARTITION_CFG "kmsg=console\na=1\n");
+	expect_text("only the typed", row_detail_of("Type options"), "a=1");
+	choose("Show kernel messages");
+	expect_made("tick taken back", PARTITION_CFG "a=1\n");
+	type_and_enter("a=1 login=multi");
+	choose("Text login, no desktop");
+	expect_made("typed then ticked", "kernel=rootpart:/boot/vmunix\n" ROOT_LINE SWAP_LINE "login=console\na=1\n");
+	expect_text("the typed one replaced", row_detail_of("Type options"), "a=1");
+
+	/* A typed kernel is forgotten by choosing a kernel. */
+	open_options(PARTITION_CFG);
+	type_and_enter("kernel=rootpart:/boot/a/vmunix");
+	expect_made("typed kernel", "kernel=rootpart:/boot/a/vmunix\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect_text("its name", row_detail_of("Kernel"), "vmunix");
+	open_list("Kernel");
+	choose("vmunix.old");
+	expect_text("none left", row_detail_of("Options"), "none added");
+	expect_made("the chosen kernel", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+
+	/* And by choosing a system. */
+	choose("Options");
+	type_and_enter("kernel=rootpart:/boot/a/vmunix");
+	press(ZBL_MENU_KEY_ESCAPE);
+	open_list("System");
+	choose("rootfs-UAT-35.img");
+	expect_made("an image drops the typed kernel", IMAGE_CFG);
+	expect_text("none added", row_detail_of("Options"), "none added");
+
+	/* Even the system already in place. */
+	open_options(PARTITION_CFG);
+	type_and_enter("kernel=rootpart:/boot/a/vmunix");
+	press(ZBL_MENU_KEY_ESCAPE);
+	open_list("System");
+	choose("zedBSD partition");
+	expect_made("the same system drops it too", PARTITION_CFG);
+
+	/* A typed rootpart= that is no partition of the disk. */
+	open_options(PARTITION_CFG);
+	type_and_enter("rootpart=PARTLABEL=zz");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect_text("another value", screen(),
+		    "# Choose what to start\n"
+		    "sub: Start once keeps the saved settings as they are.\n"
+		    "   Kernel  [vmunix]\n"
+		    "   System  [PARTLABEL=zz]\n"
+		    " x Data  [in the partition]\n"
+		    ">  Options  [1 added]\n"
+		    "  -\n"
+		    " x Start once\n"
+		    " x Save and start  [becomes the usual start]\n"
+		    "warning: These settings cannot be used: rootpart= is not PARTUUID=.\n"
+		    "line: kernel=rootpart:/boot/vmunix rootpart=PARTLABEL=zz " SWAP_LINE_JOINED "login=graphical\n");
+
+	/* A typed rootpart= that names another partition marks it on the list. */
+	machine_reset(fat);
+	add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
+	add_partition(5, (uint64_t)100 << 30, OTHER_GUID);
+	start();
+	choose("Choose what to start");
+	choose("Options");
+	type_and_enter("rootpart=PARTUUID=" OTHER_GUID);
+	expect_made("the other partition", "kernel=vmunix\nrootpart=PARTUUID=" OTHER_GUID "\n");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect_text("its name", row_detail_of("System"), "zedBSD partition 5");
+	open_list("System");
+	expect(strcmp(selected_name(), "zedBSD partition 5") == 0, "marked");
+	choose("zedBSD partition 2");
+	expect_made("chosen over the typed", fat);
+}
+
+/* The four forms of the count of changed lines. */
+static void
+test_option_counts(void)
+{
+	open_options(PARTITION_CFG "kmsg=console\n");
+	expect_text("none", custom_detail("Options"), "none added");
+	choose("Options");
+	type_and_enter("a=1 b=2");
+	expect_text("added", custom_detail("Options"), "2 added");
+	choose("Options");
+	choose("Show kernel messages");
+	expect_text("both", custom_detail("Options"), "2 added, 1 taken away");
+	choose("Options");
+	type_and_enter("");
+	expect_text("taken", custom_detail("Options"), "1 taken away");
+}
+
+/* The screen that saves, its lines under the title and what it asks of the loader. */
+static void
+test_save(void)
+{
+	static const struct {
+		enum zbl_boot_file_state usual;
+		const char *sub;
+	} cases[] = {
+		{ ZBL_BOOT_FILE_GOOD, SAVE_SUB_GOOD },
+		{ ZBL_BOOT_FILE_ABSENT, SAVE_SUB_ABSENT },
+		{ ZBL_BOOT_FILE_REJECTED, SAVE_SUB_REPLACED },
+		{ ZBL_BOOT_FILE_UNREADABLE, SAVE_SUB_REPLACED },
+	};
+	const struct zbl_config *result;
+	struct zbl_menu_page page;
+	static char got[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	unsigned index;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		machine_reset(PARTITION_CFG);
+		add_example();
+		machine.usual = cases[index].usual;
+		start();
+		choose("Choose what to start");
+		choose("Save and start");
+		zbl_menu_page(&menu, &page);
+		expect_text("under the title", page.sub, cases[index].sub);
+		expect_text("the warning", page.warning, SAVE_WARNING);
+		expect(page.console == 0, "not a command line");
+	}
+
+	/* The whole screen, then saving. */
+	open_options(PARTITION_CFG);
+	machine.usual = ZBL_BOOT_FILE_GOOD;
+	choose("Show kernel messages");
+	press(ZBL_MENU_KEY_ESCAPE);
+	choose("Save and start");
+	expect_text("the save screen", screen(),
+		    "# Save as the usual start?\n"
+		    "sub: " SAVE_SUB_GOOD "\n"
+		    ">  Save and start\n"
+		    "   Cancel\n"
+		    "warning: " SAVE_WARNING "\n"
+		    "line: kernel=rootpart:/boot/vmunix rootpart=PARTUUID=" ROOT_GUID " " SWAP_LINE_JOINED "login=graphical kmsg=console\n");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_SAVE_AND_BOOT, "save and boot");
+	result = zbl_menu_result(&menu);
+	expect(result == &menu.made, "the made text");
+	if (result != NULL) {
+		memcpy(got, result->text, result->size);
+		got[result->size] = '\0';
+		expect_text("saved text", got, PARTITION_CFG "kmsg=console\n");
+		expect(zbl_config_check(result->text, result->size, ZBL_CONFIG_FOR_SAVE, VOLUME_UUID, &workspace, &(struct zbl_config_report){0, 0, 0}), "it can be saved");
+	}
+
+	/* A refusal of the loader shows here until the next key. */
+	zbl_menu_refuse(&menu, "The settings could not be saved.");
+	expect_text("refused", page_warning(), "The settings could not be saved.");
+	press(ZBL_MENU_KEY_OTHER);
+	expect_text("back to the warning", page_warning(), SAVE_WARNING);
+
+	/* A machine that cannot save. */
+	machine.may_save = 0;
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_NONE, "off");
+	machine.may_save = 1;
+
+	/* Cancel goes back to the row. */
+	expect(choose("Cancel") == ZBL_MENU_DRAW, "cancel");
+	zbl_menu_page(&menu, &page);
+	expect(strcmp(page.title, "Choose what to start") == 0 && strcmp(selected_name(), "Save and start") == 0, "back on Save and start");
+}
+
+/* Taking the settings before forgets the lines changed by hand and the lines left out. */
+static void
+test_edits_before(void)
+{
+	static const char before_text[] = "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE;
+
+	open_options(PARTITION_CFG "#old\n");
+	expect(zbl_config_load(&before_config, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
+	machine.before = &before_config;
+	choose("Show kernel messages");
+	press(ZBL_MENU_KEY_ESCAPE);
+	press(ZBL_MENU_KEY_ESCAPE);
+	choose("Choose what to start");
+	expect(choose("Start with the settings before") == ZBL_MENU_DRAW, "taken");
+	expect_text("no count", row_detail_of("Options"), "none added");
+	expect_text("no warning of lines", page_warning(), "");
+	expect_made("the text before", before_text);
+	choose("Options");
+	expect(!row_checked("Show kernel messages"), "forgotten");
+	choose("Show kernel messages");
+	expect_made("a tick over the new base", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE "kmsg=console\n");
+}
+
+/* A saved text the loader would not boot keeps the lines that can be used. */
+static void
+test_broken(void)
+{
+	static const char one[] = "kernel=rootpart:/boot/vmunix\n" ROOT_LINE "#old\n" SWAP_LINE "login=graphical\n";
+	static const char three[] = "#a\nkernel=rootpart:/boot/vmunix\n#b\n" ROOT_LINE "#c\n" SWAP_LINE "login=graphical\n";
+	static const char ten[] = "#0\n#1\n#2\n#3\n#4\n#5\n#6\n#7\n#8\n#9\n" PARTITION_CFG;
+	static const char blank[] = "kernel=rootpart:/boot/vmunix\n" ROOT_LINE "login=graphical \n";
+	static const char twice[] = "kernel=rootpart:/boot/vmunix\nkernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\n";
+	static const char no_kernel[] = ROOT_LINE SWAP_LINE "login=graphical\n";
+	static const char garbage[] = "\x01\x02\x03\n\xff\xfe\n\x80\x81\n";
+	static const struct {
+		const char *saved;
+		const char *left;
+		const char *numbers;
+	} cases[] = {
+		{ one, PARTITION_CFG, "3." },
+		{ three, PARTITION_CFG, "1, 3, 5." },
+		{ ten, PARTITION_CFG, "1, 2, 3, 4, 5, 6, 7, 8 and more." },
+		{ blank, "kernel=rootpart:/boot/vmunix\n" ROOT_LINE, "3." },
+		{ twice, PARTITION_CFG, "2." },
+	};
+	static char long_text[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	static char wanted[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	char warning[ZBL_MENU_TEXT_SIZE];
+	struct zbl_menu_page page;
+	size_t used;
+	unsigned index;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		machine_reset(cases[index].saved);
+		add_example();
+		start();
+		expect(move_to("Start zedBSD") && press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_NONE, "Start zedBSD is off");
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "no countdown");
+		choose("Choose what to start");
+		snprintf(warning, sizeof(warning), "%s%s", DROPPED_HEAD, cases[index].numbers);
+		expect_text("left out", page_warning(), warning);
+		expect_made("what is left", cases[index].left);
+		choose("Save and start");
+		expect_text("on the save screen", page_warning(), warning);
+	}
+
+	/* The whole screen of one. */
+	machine_reset(one);
+	add_example();
+	start();
+	choose("Choose what to start");
+	expect_text("one line left out", screen(),
+		    "# Choose what to start\n"
+		    "sub: Start once keeps the saved settings as they are.\n"
+		    ">  Kernel  [vmunix]\n"
+		    "   System  [zedBSD partition]\n"
+		    " x Data  [in the partition]\n"
+		    "   Options  [none added]\n"
+		    "  -\n"
+		    "   Start once\n"
+		    "   Save and start  [becomes the usual start]\n"
+		    "warning: " DROPPED_HEAD "3.\n"
+		    "line: kernel=rootpart:/boot/vmunix rootpart=PARTUUID=" ROOT_GUID " " SWAP_LINE_JOINED "login=graphical\n");
+	open_list("Kernel");
+	choose("vmunix.old");
+	expect_made("edits work on what is left", "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+
+	/* A missing kernel= names no line; choosing a kernel cures it. */
+	machine_reset(no_kernel);
+	add_example();
+	start();
+	choose("Choose what to start");
+	expect_text("missing kernel", page_warning(), "These settings cannot be used: missing-kernel.");
+	expect_made("kept whole", no_kernel);
+	open_list("Kernel");
+	choose("vmunix");
+	expect_text("cured", page_warning(), "");
+	expect_made("with a kernel", ROOT_LINE SWAP_LINE "login=graphical\nkernel=rootpart:/boot/vmunix\n");
+
+	/* Bytes that mean nothing all go, and the first partition is chosen. */
+	machine_reset(garbage);
+	add_example();
+	start();
+	choose("Choose what to start");
+	expect_text("all left out", page_warning(), DROPPED_HEAD "1, 2, 3.");
+	expect_made("an empty text filled", "rootpart=PARTUUID=" ROOT_GUID "\nkernel=rootpart:/boot/vmunix\n");
+	open_list("Kernel");
+	choose("vmunix.old");
+	expect_made("a kernel chosen", "rootpart=PARTUUID=" ROOT_GUID "\nkernel=rootpart:/boot/vmunix.old\n");
+
+	/* A file of 4096 bytes: its last line is too long. */
+	used = (size_t)snprintf(long_text, sizeof(long_text), "%s", PARTITION_CFG);
+	memset(long_text + used, '#', ZBL_KERN_CONFIG_FILE_MAX - used);
+	long_text[ZBL_KERN_CONFIG_FILE_MAX] = '\0';
+	machine_reset(long_text);
+	add_example();
+	start();
+	choose("Choose what to start");
+	expect_text("the long line", page_warning(), DROPPED_HEAD "5.");
+	expect_made("without it", PARTITION_CFG);
+
+	/* Seventy lines beyond the four: lines 65 to 74 of the file go. */
+	used = (size_t)snprintf(long_text, sizeof(long_text), "%s", PARTITION_CFG);
+	for (index = 0; index < 70; index++)
+		used += (size_t)snprintf(long_text + used, sizeof(long_text) - used, "a%u=1\n", index);
+	machine_reset(long_text);
+	add_example();
+	start();
+	choose("Choose what to start");
+	expect_text("too many lines", page_warning(), DROPPED_HEAD "65, 66, 67, 68, 69, 70, 71, 72 and more.");
+	used = (size_t)snprintf(wanted, sizeof(wanted), "%s", PARTITION_CFG);
+	for (index = 0; index < 60; index++)
+		used += (size_t)snprintf(wanted + used, sizeof(wanted) - used, "a%u=1\n", index);
+	expect_made("sixty-four lines", wanted);
+
+	/* Two hundred bad lines: sixty-four go and the rest stays unusable. */
+	for (index = 0; index < 200; index++)
+		memcpy(long_text + index * 2, "#\n", 2);
+	long_text[400] = '\0';
+	machine_reset(long_text);
+	add_example();
+	start();
+	choose("Choose what to start");
+	expect_text("still unusable", page_warning(), "These settings cannot be written: too-many-lines.");
+	expect(menu.base.size == (200 - 64) * 2, "sixty-four were taken out");
+	expect_cannot_start("still unusable");
+
+	/* A saved text beyond the bound counts as none. */
+	machine_reset(PARTITION_CFG);
+	add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
+	saved_config.size = ZBL_KERN_CONFIG_FILE_MAX + 1;
+	expect(zbl_config_load(&before_config, PARTITION_CFG "a=1\n", strlen(PARTITION_CFG "a=1\n")) == ZBL_CONFIG_OK, "load");
+	before_config.size = ZBL_KERN_CONFIG_FILE_MAX + 1;
+	machine.before = &before_config;
+	start();
+	expect(move_to("Start zedBSD") && press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_NONE, "nothing to start");
+	choose("Choose what to start");
+	zbl_menu_page(&menu, &page);
+	expect(page.rows == 7 && page.warning[0] == '\0', "no row for the settings before and no warning");
+	expect_made("the first partition", "rootpart=PARTUUID=" ROOT_GUID "\nkernel=rootpart:/boot/vmunix\n");
+}
+
+/* A refusal stands before a warning that stops a save. */
+static void
+test_refusal_first(void)
+{
+	machine_reset(PARTITION_CFG "menu.option=a b\n");
+	start();
+	choose("Choose what to start");
+	zbl_menu_refuse(&menu, "The kernel could not be read.");
+	expect_text("the refusal first", page_warning(), "The kernel could not be read.");
+	press(ZBL_MENU_KEY_OTHER);
+	expect_text("then the warning", page_warning(), "These settings can be used once but not saved: invalid-character.");
+}
+
+/* The line of a file of 4096 bytes keeps its last byte; only the command line is one. */
+static void
+test_long_line(void)
+{
+	static char long_text[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	struct zbl_menu_page page;
+	size_t used;
+	unsigned index;
+
+	used = 0;
+	for (index = 0; index < 9; index++) {
+		used += (size_t)snprintf(long_text + used, sizeof(long_text) - used, "a%u=", index);
+		memset(long_text + used, 'x', 450);
+		used += 450;
+		long_text[used++] = '\n';
+	}
+	used += (size_t)snprintf(long_text + used, sizeof(long_text) - used, "b=");
+	memset(long_text + used, 'y', ZBL_KERN_CONFIG_FILE_MAX - 1 - used);
+	long_text[ZBL_KERN_CONFIG_FILE_MAX - 1] = 'Z';
+	long_text[ZBL_KERN_CONFIG_FILE_MAX] = '\0';
+	expect(strlen(long_text) == ZBL_KERN_CONFIG_FILE_MAX, "a text of 4096 bytes");
+	machine_reset(long_text);
+	start();
+	choose("Choose what to start");
+	zbl_menu_page(&menu, &page);
+	expect(strlen(page.line) == ZBL_KERN_CONFIG_FILE_MAX, "every byte of the line");
+	expect(page.line[ZBL_KERN_CONFIG_FILE_MAX - 1] == 'Z', "the last byte");
+	expect(page.console == 0, "not a command line");
+	press(ZBL_MENU_KEY_ESCAPE);
+	choose("Command line");
+	zbl_menu_page(&menu, &page);
+	expect(page.console == 1, "the command line");
+}
+
 /* A small generator, so that every run types the same keys. */
 static uint32_t
 random_number(uint32_t bound)
@@ -1534,10 +2466,17 @@ random_machine(unsigned which)
 	case 3:
 		machine_reset(broken_boot0);
 		break;
-	default:
+	case 4:
 		machine_reset("kernel=vmunix\nrootpart=PARTLABEL=zedBSD-root\nmenu.option=a b\n");
 		break;
+	case 5:
+		machine_reset(PARTITION_CFG "menu.option=cpuperf=off\nmenu.option=login=multi\nmenu.option=kernel=vmunix\n");
+		break;
+	default:
+		machine_reset("#x\n" PARTITION_CFG "kmsg=console\n");
+		break;
 	}
+	machine.usual = (enum zbl_boot_file_state)random_number(4);
 	add_example();
 	if (which != 2)
 		add_partition(5, (uint64_t)100 << 30, OTHER_GUID);
@@ -1547,11 +2486,11 @@ random_machine(unsigned which)
 	machine.before = &before_config;
 }
 
-/* Random keys and seconds; whatever boots passes the parsers and is the saved or the made text. */
+/* Random keys and seconds; what boots passes the parsers and is the saved or made text, and what is saved passes them for a save. */
 static void
 test_random(void)
 {
-	static const char letters[] = "vmunix-UAT345rootfsdatb";
+	static const char letters[] = "vmunix-UAT345rootfsdatb= = ";
 	struct zbl_config_report report;
 	const struct zbl_config *result;
 	struct zbl_menu_page page;
@@ -1561,6 +2500,7 @@ test_random(void)
 	uint32_t round;
 	unsigned boots = 0;
 	unsigned lists = 0;
+	unsigned saves = 0;
 	int good = 1;
 
 	random_state = RANDOM_SEED;
@@ -1568,7 +2508,7 @@ test_random(void)
 	start();
 	for (round = 0; round < RANDOM_KEYS; round++) {
 		if (random_number(3000) == 0) {
-			random_machine(random_number(5));
+			random_machine(random_number(7));
 			start();
 		}
 		key = random_number(24);
@@ -1601,6 +2541,14 @@ test_random(void)
 			else if (!zbl_config_check(result->text, result->size, ZBL_CONFIG_FOR_BOOT, VOLUME_UUID, &workspace, &report))
 				good = 0;
 		}
+		if (action == ZBL_MENU_SAVE_AND_BOOT) {
+			saves++;
+			result = zbl_menu_result(&menu);
+			if (result != &menu.made)
+				good = 0;
+			else if (!zbl_config_check(result->text, result->size, ZBL_CONFIG_FOR_SAVE, VOLUME_UUID, &workspace, &report))
+				good = 0;
+		}
 		if (action == ZBL_MENU_LEAVE)
 			start();
 
@@ -1624,4 +2572,5 @@ test_random(void)
 	expect(good, "random: every boot is sound");
 	expect(boots > 200, "random: boots happen");
 	expect(lists > 10, "random: lists happen");
+	expect(saves > 10, "random: saves happen");
 }
