@@ -578,7 +578,7 @@ in the chip that made it, and that chip counts the wrong tries.
 | --- | --- | --- |
 | `/usr/libexec/passkey-tpm` | [`userland/base/passkey-tpm`](../../userland/base/passkey-tpm) | Started by `passkey` with the same request, like `passkey-fido2`. Its root side makes a challenge and checks the signature with the account's public key; its helper runs as `_passkey` in an empty root, holds the open node, and speaks to the chip. |
 | `libsecurity` | [`userland/base/libsecurity`](../../userland/base/libsecurity) | Source files that `passkey-tpm` compiles in: the chip's messages, the two keys, the protected session. |
-| `/dev/securityN` | [The security chip's node](#the-security-chips-node-not-implemented-yet) | Carries the messages between the helper and the chip. |
+| `/dev/securityN` | [The security chip's node](#the-security-chips-node) | Carries the messages between the helper and the chip. |
 
 **The keys.** Nothing is stored in the chip. For each use it makes the same
 parent key again from its owner's seed, loads the account's signing key under
@@ -1137,10 +1137,12 @@ The boundary keeps a PDF that takes over the reader away from the user's files,
 cookies and network. It does not judge how that PDF itself looks, and it does
 not keep it from using processor time and memory up to the limits.
 
-## The security chip's node (not implemented yet)
+## The security chip's node
 
-**Not implemented yet.** `CONFIG_DRIVER_TPM` compiles the interfaces in; no
-driver looks for a chip and no node appears.
+`CONFIG_DRIVER_TPM` (x86_64 by default) finds the TPM 2.0 the firmware
+describes and publishes its node. Only a chip with the FIFO interface is
+attached; one with a command buffer interface is named in the log and left
+alone (**not implemented yet**).
 
 A TPM 2.0 is one character device, `/dev/securityN`, owned by root with mode
 0600 ([`<uapi/security.h>`](../../include/uapi/security.h)). The node carries
@@ -1172,7 +1174,7 @@ itself:
 | The class: node, claim, copies, times, state, the order at sleep and shutdown | [`include/drivers/generic/security.h`](../../include/drivers/generic/security.h), `src/drivers/generic/security.c` |
 | The TPM 2.0: the list of commands, the wait, the kernel's own commands | `src/drivers/tpm/tpm2.h`, `tpm2.c` |
 | Its two register interfaces, FIFO and command and response buffer | `src/drivers/tpm/tpm-tis.c`, `tpm-crb.c` |
-| Finding it in the ACPI tables | `src/drivers/tpm/tpm-acpi.c` |
+| Finding it in the ACPI tables: the `TPM2` table, the device `MSFT0101` with its `_STA` and `_CRS`, then the attachment | `src/drivers/tpm/tpm-acpi.c`, called by `src/kern/platform/pcat.c` once the namespace is loaded |
 
 ## Shared account core
 
