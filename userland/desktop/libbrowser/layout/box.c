@@ -50,6 +50,9 @@ _Static_assert(CSS_BACKGROUND_LAYERS <= 8, "a mask layer has a bit of a box's ma
 /* The farthest an overflow-clip-margin reaches, in pixels. */
 #define BOX_CLIP_MARGIN_MAX	1048576.0f
 
+/* The most boxes of one 3D rendering context's chain whose transforms are put together; those farther up count as flat. */
+#define BOX_CHAIN_MAX		32
+
 /*
  * Where the walk over a block's inline content has got to: the forced
  * breaks passed, the last box of the content walked so far, the last one
@@ -173,7 +176,15 @@ static void box_relative_insets(struct layout_box *box, const struct layout_box 
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_reference(const struct layout_box *box, layout_unit *offset_x, layout_unit *offset_y, layout_unit *width, layout_unit *height);
 static const struct layout_box *box_perspective(const struct layout_box *box);
-static int box_depth_map(const struct layout_box *box, const struct layout_box *viewer, struct layout_paint_map *out);
+static int box_depth_map(const struct layout_box *box, const struct layout_box *root, const struct layout_box *viewer, struct layout_paint_map *out);
+static int box_map(const struct layout_box *box, const struct layout_box *root, struct layout_paint_map *out);
+static int box_transformed(const struct layout_box *box);
+static void box_transform_origin(const struct layout_box *box, layout_unit *x, layout_unit *y);
+static void box_eye(const struct layout_box *viewer, layout_unit *x, layout_unit *y);
+static void box_chain_matrix(const struct layout_box *box, const struct layout_box *root, int seen, double *m, double *moved_x, double *moved_y);
+static void box_multiply3d(double *m, const double *right);
+static void box_translate3d(double *m, double x, double y);
+static int box_chain_facing(const struct layout_box *box, const struct layout_box *root);
 static void box_transform_offset(struct layout_box *box, layout_unit x, layout_unit y, layout_unit *dx, layout_unit *dy);
 static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
@@ -1382,14 +1393,14 @@ layout_is_positioned(
  * with its anchor, or turned away with its backface hidden.  A side is
  * turned away by its own transform and by those of the boxes above it that
  * keep the depth of their children (preserve-3d), up to the first one that
- * does not.
+ * does not: the whole chain's matrix says which side shows.
  * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
  */
 int
 layout_box_unseen(
 	const struct layout_box *box)
 {
-	const struct layout_box *up;
+	const struct layout_box *root;
 	int facing;
 
 	/* position-visibility hides it. */
@@ -1404,15 +1415,12 @@ layout_box_unseen(
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
 		return 0;
 
-	/* Its own turn, and the turns of the elements above that keep its depth (an anonymous box has no style of its own to say). */
-	facing = css_transform_facing(box->style);
-	for (up = box->parent; up != NULL; up = up->parent) {
-		if (!up->node_element)
-			continue;
-		if (!css_style_preserves_3d(up->style))
-			break;
-		facing *= css_transform_facing(up->style);
-	}
+	/* Its own turn, or the turn of the chain of the boxes that keep its depth. */
+	root = layout_map_root(box);
+	if (root == box)
+		facing = css_transform_facing(box->style);
+	else
+		facing = box_chain_facing(box, root);
 
 	/* A side turned away shows nothing. */
 	return facing < 0;
@@ -1607,23 +1615,182 @@ box_linear_part(
 }
 
 /*
+ * Finds the box a box's map leads to the parent's plane of: the box itself, or
+ * the topmost box of the preserve-3d elements it stands in (anonymous boxes
+ * have no style of their own to say, and the root element's box is not
+ * counted).
+ */
+const struct layout_box *
+layout_map_root(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	const struct layout_box *up;
+	int preserves;
+
+	/* Each element above that keeps the depth of its children; an inline box takes no transform. */
+	root = box;
+	for (up = layout_above(box); up != NULL && up->parent != NULL; up = layout_above(up)) {
+		if (!up->node_element)
+			continue;
+		if (up->kind == LAYOUT_INLINE)
+			break;
+		preserves = css_style_preserves_3d(up->style);
+		if (!preserves)
+			break;
+		root = up;
+	}
+
+	/* Succeeded: the box's chain starts there. */
+	return root;
+}
+
+/*
+ * Tells whether a box is a plane of its own in a 3D rendering context: a
+ * transformed block or replaced box inside an element that keeps the depth of
+ * its children.
+ */
+int
+layout_box_in_3d(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	int transformed;
+
+	/* Only a box that takes a transform. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+	transformed = box_transformed(box);
+	if (!transformed)
+		return 0;
+
+	/* Whether an element above keeps its depth. */
+	root = layout_map_root(box);
+	if (root == box)
+		return 0;
+
+	/* Succeeded: the box is a plane of its own. */
+	return 1;
+}
+
+/*
+ * Gives the box whose maps go on from a box: its parent, or for a plane of a 3D
+ * rendering context the box above the context, as the plane's own map carries
+ * it to that box's plane.
+ */
+struct layout_box *
+layout_map_above(
+	const struct layout_box *box)
+{
+	int in_3d;
+
+	/* A plane of its own goes on above its chain. */
+	in_3d = layout_box_in_3d(box);
+	if (in_3d)
+		return layout_above(layout_map_root(box));
+
+	/* Any other box by its parent. */
+	return layout_above(box);
+}
+
+/*
+ * How far the middle of a box's border box is toward the viewer (CSS pixels),
+ * in the space of its map's root.
+ */
+float
+layout_map_depth(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	double m[16];
+	double moved_x;
+	double moved_y;
+	double x;
+	double y;
+	layout_unit width;
+	layout_unit height;
+
+	/* The chain's matrix, and the middle before the moves the layout made of the chain. */
+	root = layout_map_root(box);
+	box_chain_matrix(box, root, 1, m, &moved_x, &moved_y);
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	x = (double)layout_to_px(box->x) + (double)layout_to_px(width) / 2.0 - moved_x;
+	y = (double)layout_to_px(box->y) + (double)layout_to_px(height) / 2.0 - moved_y;
+
+	/* The z row of the point on the plane z = 0. */
+	return (float)(m[2] * x + m[6] * y + m[14]);
+}
+
+/*
  * Reports the map the painting applies to what is painted for a box and
  * inside it (its transform about its transform-origin in the document, seen
  * through the perspective of its parent): a block or a replaced piece of a
- * line whose map is not the identity; 0 when the painting maps nothing.
+ * line whose map is not the identity; 0 when the painting maps nothing.  For a
+ * plane of a 3D rendering context the map is that of the whole chain, to the
+ * plane above the context (layout_map_above).
  */
 int
 layout_paint_map(
 	const struct layout_box *box,
 	struct layout_paint_map *out)
 {
-	const struct css_length *origin;
+	const struct layout_box *root;
+	int transformed;
+
+	/* Most boxes have no transform at all. */
+	transformed = box_transformed(box);
+	if (!transformed)
+		return 0;
+
+	/* Succeeded: the map through the box's chain. */
+	root = layout_map_root(box);
+	return box_map(box, root, out);
+}
+
+/*
+ * Reports the map of a box's own transform to its parent's plane, leaving out
+ * the chain of a 3D rendering context: what a box covers in its parent's
+ * scrolled area.
+ */
+int
+layout_paint_map_own(
+	const struct layout_box *box,
+	struct layout_paint_map *out)
+{
+	int transformed;
+
+	/* Most boxes have no transform at all. */
+	transformed = box_transformed(box);
+	if (!transformed)
+		return 0;
+
+	/* Succeeded: the box's own map. */
+	return box_map(box, box, out);
+}
+
+/* Tells whether a box has a transform: a function, an individual property or a motion path's. */
+static int
+box_transformed(
+	const struct layout_box *box)
+{
+	/* The properties' transforms, then a motion path's. */
+	if (box->style->transform_op_count != 0 || box->style->transform_own != 0)
+		return 1;
+	if (box->motion != NULL && box->motion->set)
+		return 1;
+	return 0;
+}
+
+/* The map of a box with a transform, through the chain from root down to it (root is the box: its own alone). */
+static int
+box_map(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	struct layout_paint_map *out)
+{
 	const struct layout_box *viewer;
 	struct css_matrix matrix;
-	layout_unit offset_x;
-	layout_unit offset_y;
-	layout_unit width;
-	layout_unit height;
 	int linear;
 	int divides;
 
@@ -1631,17 +1798,13 @@ layout_paint_map(
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
 		return 0;
 
-	/* Most boxes have no transform at all. */
-	if (box->style->transform_op_count == 0 && box->style->transform_own == 0 && (box->motion == NULL || !box->motion->set))
-		return 0;
-
-	/* What makes depth matter: the parent's perspective, or a division of the transform's own. */
+	/* What makes depth matter: a chain, the parent's perspective, or a division of the transform's own. */
 	viewer = box_perspective(box);
 	divides = css_transform_divides(box->style);
 
 	/* Without depth, only a linear part is painted. */
 	linear = 0;
-	if (viewer == NULL && !divides) {
+	if (root == box && viewer == NULL && !divides) {
 		linear = box_linear_part(box, box->style, &matrix);
 		if (!linear)
 			return 0;
@@ -1655,26 +1818,43 @@ layout_paint_map(
 		out->h = 0.0f;
 	}
 
-	/* The origin, from the reference box's top left. */
-	box_transform_reference(box, &offset_x, &offset_y, &width, &height);
-	origin = box->style->transform_origin;
-	out->origin_x = 0;
-	out->origin_y = 0;
-	if (origin[0].unit == CSS_UNIT_PX)
-		out->origin_x = layout_from_px(origin[0].value);
-	else if (css_length_relative(&origin[0]))
-		out->origin_x = layout_length_percent(width, &origin[0]);
-	if (origin[1].unit == CSS_UNIT_PX)
-		out->origin_y = layout_from_px(origin[1].value);
-	else if (css_length_relative(&origin[1]))
-		out->origin_y = layout_length_percent(height, &origin[1]);
-	out->origin_x += box->x + offset_x;
-	out->origin_y += box->y + offset_y;
+	/* The origin of the box's own transform, in the document. */
+	box_transform_origin(box, &out->origin_x, &out->origin_y);
 	if (linear)
 		return 1;
 
 	/* Succeeded: whether the map in depth, about that origin, is one. */
-	return box_depth_map(box, viewer, out);
+	return box_depth_map(box, root, viewer, out);
+}
+
+/* The point of the document a box's transform turns about: transform-origin in its reference box. */
+static void
+box_transform_origin(
+	const struct layout_box *box,
+	layout_unit *x,
+	layout_unit *y)
+{
+	const struct css_length *origin;
+	layout_unit offset_x;
+	layout_unit offset_y;
+	layout_unit width;
+	layout_unit height;
+
+	/* The origin, from the reference box's top left. */
+	box_transform_reference(box, &offset_x, &offset_y, &width, &height);
+	origin = box->style->transform_origin;
+	*x = 0;
+	*y = 0;
+	if (origin[0].unit == CSS_UNIT_PX)
+		*x = layout_from_px(origin[0].value);
+	else if (css_length_relative(&origin[0]))
+		*x = layout_length_percent(width, &origin[0]);
+	if (origin[1].unit == CSS_UNIT_PX)
+		*y = layout_from_px(origin[1].value);
+	else if (css_length_relative(&origin[1]))
+		*y = layout_length_percent(height, &origin[1]);
+	*x += box->x + offset_x;
+	*y += box->y + offset_y;
 }
 
 /*
@@ -1949,12 +2129,24 @@ layout_is_layered(
 	const struct layout_box *box)
 {
 	const struct layout_box *up;
+	int preserves;
+	int in_3d;
 
 	/*
 	 * Positioned boxes (an inline replaced box and a relatively or stickily positioned inline box too), and flex and grid
 	 * items with a z-index.
 	 */
 	if (layout_is_positioned(box) || box_positioned_inline(box) || layout_z_index_applies(box))
+		return 1;
+
+	/* An element that keeps the depth of its children, and the planes of the 3D rendering context it makes. */
+	if ((box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED) && box->parent != NULL && box->node_element) {
+		preserves = css_style_preserves_3d(box->style);
+		if (preserves)
+			return 1;
+	}
+	in_3d = layout_box_in_3d(box);
+	if (in_3d)
 		return 1;
 
 	/* Only a block, an inline replaced box or an inline box under the root that makes a stacking context is layered otherwise. */
@@ -2732,7 +2924,7 @@ layout_font_features(
 	struct text_font *font)
 {
 	int kern;
-	int palt;
+	int named;
 
 	/* font-size-adjust, whose metrics the style and the text count alike (css_font_adjust, text_font_adjust). */
 	font->font_adjust_metric = style->font_adjust_metric;
@@ -2746,11 +2938,30 @@ layout_font_features(
 	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
 		font->no_kern = TEXT_KERN_NONE;
 
-	/* The proportional alternates are of horizontal text. */
-	palt = box_font_feature(style, "\"palt\"");
-	font->palt = 0;
-	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-		font->palt = 1;
+	/* The alternates the style's features ask for. */
+	font->alternates = 0U;
+	font->line = TEXT_LINE_ACROSS;
+	named = box_font_feature(style, "\"palt\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_PALT;
+	named = box_font_feature(style, "\"halt\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_HALT;
+	named = box_font_feature(style, "\"vpal\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_VPAL;
+	named = box_font_feature(style, "\"vhal\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_VHAL;
+
+	/* The proportional forms too are asked for by font-variant-east-asian, which the feature named goes before. */
+	named = box_font_feature(style, "\"pwid\"");
+	if (named > 0 || (named < 0 && style->font_east_asian_proportional != 0))
+		font->alternates |= TEXT_ALTERNATE_PWID;
+
+	/* A box of a vertical mode not laid out as a logical one has none of them. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		font->alternates = 0U;
 }
 
 /*
@@ -2779,9 +2990,9 @@ layout_font_of(
 	font->slant = style->font_italic;
 	layout_font_features(style, font);
 
-	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
+	/* A vertical box, laid out as a horizontal one, has no alternates across the line (the text of one sets its own). */
 	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
-		font->palt = 0;
+		font->alternates = 0U;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)
@@ -7041,6 +7252,8 @@ box_transform_patchable(
 	int turned;
 	int before;
 	int moved_before;
+	int in_3d;
+	int preserves;
 
 	/* A box with an offset-path before or after requires a full layout pass. */
 	if (box->style->offset_path != NULL || from->offset_path != NULL)
@@ -7054,6 +7267,17 @@ box_transform_patchable(
 	if (box->pseudo == 0 && (box->node == NULL || !box->node_element))
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
+		return 0;
+
+	/* In a 3D rendering context the maps of the planes and their order of depth go through the transform. */
+	in_3d = layout_box_in_3d(box);
+	if (in_3d)
+		return 0;
+	preserves = css_style_preserves_3d(box->style);
+	if (preserves)
+		return 0;
+	preserves = css_style_preserves_3d(from);
+	if (preserves)
 		return 0;
 
 	/* A box with something inside keeps whether its transform has a linear part, which decides how that is painted. */
@@ -7444,7 +7668,7 @@ static int
 box_stacking_key(
 	const struct layout_box *box)
 {
-	return layout_makes_context(box) | (layout_paints_effect(box) << 1);
+	return layout_makes_context(box) | (layout_paints_effect(box) << 1) | (css_style_preserves_3d(box->style) << 2);
 }
 
 /*
@@ -9457,14 +9681,203 @@ box_perspective(
 	return up;
 }
 
+/* The point of the document a viewer sees from: its perspective-origin in its border box. */
+static void
+box_eye(
+	const struct layout_box *viewer,
+	layout_unit *x,
+	layout_unit *y)
+{
+	const struct css_length *origin;
+	layout_unit border_width;
+	layout_unit border_height;
+
+	/* The border box the percentages are of. */
+	border_width = viewer->border[CSS_LEFT] + viewer->padding[CSS_LEFT] + viewer->width + viewer->padding[CSS_RIGHT] + viewer->border[CSS_RIGHT];
+	border_height = viewer->border[CSS_TOP] + viewer->padding[CSS_TOP] + viewer->height + viewer->padding[CSS_BOTTOM] + viewer->border[CSS_BOTTOM];
+
+	/* The origin from its top left. */
+	origin = viewer->style->perspective_origin;
+	*x = viewer->x;
+	*y = viewer->y;
+	if (origin[0].unit == CSS_UNIT_PX)
+		*x += layout_from_px(origin[0].value);
+	else if (css_length_relative(&origin[0]))
+		*x += layout_length_percent(border_width, &origin[0]);
+	if (origin[1].unit == CSS_UNIT_PX)
+		*y += layout_from_px(origin[1].value);
+	else if (css_length_relative(&origin[1]))
+		*y += layout_length_percent(border_height, &origin[1]);
+}
+
 /*
- * Fills the map in depth of a box, about the origin already in out: its own transform in depth, seen through the perspective
- * of viewer (NULL: none), put on the plane of the box, and less the move the layout already made (its translation in the
- * plane).  Reports whether the map is not the identity.
+ * Puts into m the transforms of a box's chain from root down to it, each about
+ * its origin and (seen nonzero) through its parent's perspective, in the
+ * coordinates the layout would have without the moves of those transforms
+ * (pixels, column-major), and into moved_x and moved_y the sum of the moves.
+ */
+static void
+box_chain_matrix(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	int seen,
+	double *m,
+	double *moved_x,
+	double *moved_y)
+{
+	const struct layout_box *chain[BOX_CHAIN_MAX];
+	const struct layout_box *up;
+	const struct layout_box *viewer;
+	const struct css_matrix *offset;
+	struct css_matrix flat;
+	double own[16];
+	double perspective[16];
+	layout_unit offset_x;
+	layout_unit offset_y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit x;
+	layout_unit y;
+	double from_x;
+	double from_y;
+	double distance;
+	int transformed;
+	int count;
+	int index;
+
+	/* The box, then the elements above it up to the root of its chain; those farther than the most kept count as flat. */
+	count = 0;
+	chain[count++] = box;
+	for (up = box; up != root && count < BOX_CHAIN_MAX;) {
+		up = layout_above(up);
+		if (up == NULL)
+			break;
+		if (up->node_element)
+			chain[count++] = up;
+	}
+
+	/* The identity. */
+	for (index = 0; index < 16; index++)
+		m[index] = index % 5 == 0 ? 1.0 : 0.0;
+	*moved_x = 0.0;
+	*moved_y = 0.0;
+
+	/* From the root down, each on the right of what is above it. */
+	while (count > 0) {
+		up = chain[--count];
+
+		/* Its parent's perspective, seen from the perspective-origin, before its own move. */
+		viewer = NULL;
+		if (seen)
+			viewer = box_perspective(up);
+		if (viewer != NULL) {
+			box_eye(viewer, &x, &y);
+			from_x = (double)layout_to_px(x) - *moved_x;
+			from_y = (double)layout_to_px(y) - *moved_y;
+			distance = (double)viewer->style->perspective.value;
+			if (!(distance > 1.0))
+				distance = 1.0;
+			for (index = 0; index < 16; index++)
+				perspective[index] = index % 5 == 0 ? 1.0 : 0.0;
+			perspective[11] = -1.0 / distance;
+			box_translate3d(m, from_x, from_y);
+			box_multiply3d(m, perspective);
+			box_translate3d(m, -from_x, -from_y);
+		}
+
+		/* Its own transform about its origin, the layout's move of it taken off. */
+		transformed = box_transformed(up);
+		if (!transformed)
+			continue;
+		box_transform_reference(up, &offset_x, &offset_y, &width, &height);
+		offset = up->motion != NULL && up->motion->set ? &up->motion->matrix : NULL;
+		css_transform_own_matrix3d(up->style, layout_to_px(width), layout_to_px(height), offset, own);
+		css_transform_own_matrix_moved(up->style, layout_to_px(width), layout_to_px(height), offset, &flat);
+		*moved_x += (double)layout_to_px(layout_from_px(flat.e));
+		*moved_y += (double)layout_to_px(layout_from_px(flat.f));
+		box_transform_origin(up, &x, &y);
+		from_x = (double)layout_to_px(x) - *moved_x;
+		from_y = (double)layout_to_px(y) - *moved_y;
+		box_translate3d(m, from_x, from_y);
+		box_multiply3d(m, own);
+		box_translate3d(m, -from_x, -from_y);
+	}
+}
+
+/* Multiplies a column-major 4x4 matrix by another on its right. */
+static void
+box_multiply3d(
+	double *m,
+	const double *right)
+{
+	double product[16];
+	int column;
+	int row;
+
+	for (column = 0; column < 4; column++) {
+		for (row = 0; row < 4; row++) {
+			product[column * 4 + row] = m[row] * right[column * 4] + m[4 + row] * right[column * 4 + 1] +
+			    m[8 + row] * right[column * 4 + 2] + m[12 + row] * right[column * 4 + 3];
+		}
+	}
+	memcpy(m, product, sizeof(product));
+}
+
+/* Multiplies a column-major 4x4 matrix by a move in the plane on its right. */
+static void
+box_translate3d(
+	double *m,
+	double x,
+	double y)
+{
+	int row;
+
+	for (row = 0; row < 4; row++)
+		m[12 + row] += m[row] * x + m[4 + row] * y;
+}
+
+/*
+ * Which way the whole chain turns a box's front, as css_transform_facing does
+ * for one transform: 1 towards the viewer, -1 away, and 0 when it leaves no
+ * area.
+ */
+static int
+box_chain_facing(
+	const struct layout_box *box,
+	const struct layout_box *root)
+{
+	double m[16];
+	double moved_x;
+	double moved_y;
+	double plane;
+	double depth;
+
+	/* The matrix without the perspectives: the determinant in the plane and the one in depth. */
+	box_chain_matrix(box, root, 0, m, &moved_x, &moved_y);
+	plane = m[0] * m[5] - m[1] * m[4];
+	depth = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]);
+
+	/* A quarter turn shows its edge, and neither side. */
+	if (fabs(plane) < 1e-6 || depth == 0.0)
+		return 0;
+
+	/* The signs alike are the front. */
+	if ((plane > 0.0) == (depth > 0.0))
+		return 1;
+	return -1;
+}
+
+/*
+ * Fills the map in depth of a box, about the origin already in out: its own
+ * transform in depth, or that of its chain from root down to it, seen through
+ * the perspective of viewer (the box's parent's; NULL: none), put on the plane
+ * of the box, and less the moves the layout already made (the translations in
+ * the plane).  Reports whether the map is not the identity.
  */
 static int
 box_depth_map(
 	const struct layout_box *box,
+	const struct layout_box *root,
 	const struct layout_box *viewer,
 	struct layout_paint_map *out)
 {
@@ -9477,9 +9890,6 @@ box_depth_map(
 	layout_unit ref_height;
 	layout_unit eye_x;
 	layout_unit eye_y;
-	layout_unit border_width;
-	layout_unit border_height;
-	const struct css_length *origin;
 	double moved_x;
 	double moved_y;
 	double from_x;
@@ -9488,29 +9898,29 @@ box_depth_map(
 	double k;
 	int column;
 
-	/* The box's own transform in depth, and the translation in the plane the layout made of it (box_transform_offset). */
-	box_transform_reference(box, &offset_x, &offset_y, &ref_width, &ref_height);
-	offset = box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
-	css_transform_own_matrix3d(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, m);
-	css_transform_own_matrix_moved(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, &flat);
-	moved_x = (double)layout_to_px(layout_from_px(flat.e));
-	moved_y = (double)layout_to_px(layout_from_px(flat.f));
+	/* A chain: its matrix (the perspectives in it), taken about the box's origin before the moves. */
+	if (root != box) {
+		box_chain_matrix(box, root, 1, m, &moved_x, &moved_y);
+		from_x = (double)layout_to_px(out->origin_x) - moved_x;
+		from_y = (double)layout_to_px(out->origin_y) - moved_y;
+		box_translate3d(m, from_x, from_y);
+		for (column = 0; column < 4; column++) {
+			m[column * 4 + 0] -= from_x * m[column * 4 + 3];
+			m[column * 4 + 1] -= from_y * m[column * 4 + 3];
+		}
+	} else {
+		/* The box's own transform in depth, and the translation in the plane the layout made of it (box_transform_offset). */
+		box_transform_reference(box, &offset_x, &offset_y, &ref_width, &ref_height);
+		offset = box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+		css_transform_own_matrix3d(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, m);
+		css_transform_own_matrix_moved(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, &flat);
+		moved_x = (double)layout_to_px(layout_from_px(flat.e));
+		moved_y = (double)layout_to_px(layout_from_px(flat.f));
+	}
 
-	/* The parent's perspective, seen from its perspective-origin in its border box. */
-	if (viewer != NULL) {
-		border_width = viewer->border[CSS_LEFT] + viewer->padding[CSS_LEFT] + viewer->width + viewer->padding[CSS_RIGHT] + viewer->border[CSS_RIGHT];
-		border_height = viewer->border[CSS_TOP] + viewer->padding[CSS_TOP] + viewer->height + viewer->padding[CSS_BOTTOM] + viewer->border[CSS_BOTTOM];
-		origin = viewer->style->perspective_origin;
-		eye_x = viewer->x;
-		eye_y = viewer->y;
-		if (origin[0].unit == CSS_UNIT_PX)
-			eye_x += layout_from_px(origin[0].value);
-		else if (css_length_relative(&origin[0]))
-			eye_x += layout_length_percent(border_width, &origin[0]);
-		if (origin[1].unit == CSS_UNIT_PX)
-			eye_y += layout_from_px(origin[1].value);
-		else if (css_length_relative(&origin[1]))
-			eye_y += layout_length_percent(border_height, &origin[1]);
+	/* The parent's perspective, seen from its perspective-origin in its border box (the chain's matrix has it). */
+	if (root == box && viewer != NULL) {
+		box_eye(viewer, &eye_x, &eye_y);
 
 		/* The eye from the box's transform origin before its own move; a distance under 1px is taken as 1px. */
 		from_x = (double)layout_to_px(eye_x - out->origin_x) + moved_x;
@@ -9822,7 +10232,7 @@ box_piece_place(
 	piece->y += piece->margin[CSS_TOP];
 
 	/* Where the mapped corners lie across the line, past the line's own extent. */
-	mapped = layout_paint_map(piece, &map);
+	mapped = layout_paint_map_own(piece, &map);
 	if (mapped) {
 		low = 0;
 		high = 0;

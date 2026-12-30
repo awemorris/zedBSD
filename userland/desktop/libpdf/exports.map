@@ -88,6 +88,7 @@
 		pdf_page_links_close;
 		pdf_document_outline_open;
 		pdf_document_outline_close;
+		pdf_document_page_mode;
 	local:
 		*;
 };

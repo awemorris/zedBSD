@@ -149,6 +149,56 @@ pdf_document_outline_close(
 	free(outline);
 }
 
+/*
+ * Reports what a document asks to be shown beside its pages: its outline,
+ * its pages' thumbnails, or nothing.
+ *
+ * A missing document, a missing or broken PageMode, one that is not a name
+ * and one of another name all ask for nothing (PDF_PAGE_MODE_NONE).
+ */
+unsigned
+pdf_document_page_mode(
+	struct pdf_document *document)
+{
+	struct pdf_object *trailer;
+	struct pdf_object *catalog;
+	struct pdf_object *mode;
+	int same;
+	int error;
+
+	/* Without a document there is nothing to ask for. */
+	if (document == NULL)
+		return PDF_PAGE_MODE_NONE;
+
+	/* The catalog, read when the document was opened. */
+	pdf_reader_roots(document, &trailer, &catalog);
+	if (catalog == NULL)
+		return PDF_PAGE_MODE_NONE;
+
+	/* Its PageMode, through a reference; anything but a name asks for nothing. */
+	mode = NULL;
+	error = pdf_reader_resolve_key(document, catalog, "PageMode", &mode);
+	if (error != 0 || mode == NULL || mode->type != PDF_OBJECT_NAME)
+		return PDF_PAGE_MODE_NONE;
+
+	/* The outline. */
+	if (mode->length == 11U) {
+		same = memcmp(mode->bytes, "UseOutlines", 11U);
+		if (same == 0)
+			return PDF_PAGE_MODE_OUTLINE;
+	}
+
+	/* The thumbnails. */
+	if (mode->length == 9U) {
+		same = memcmp(mode->bytes, "UseThumbs", 9U);
+		if (same == 0)
+			return PDF_PAGE_MODE_THUMBNAILS;
+	}
+
+	/* Any other name, none included, asks for nothing. */
+	return PDF_PAGE_MODE_NONE;
+}
+
 /* Walks the tree: a row, its children, then its next sibling. */
 static int
 outline_walk(

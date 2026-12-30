@@ -137,3 +137,21 @@ msg	Skip	Omitir
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	Descargando de la nube...
 msg	There is no app to open "{1}".	No hay ninguna app para abrir «{1}».
+# userland/desktop/files/ui-list.c, the times of the lists
+msg	Today {1}	Hoy {1}
+msg	Yesterday {1}	Ayer {1}
+ctx	date and time	{1} {2} {3}	{2} {1} {3}
+ctx	date	{1} {2}, {3}	{2} {1} {3}
+# userland/desktop/locale/files.keys, the months of the lists' times
+ctx	month	Jan	ene
+ctx	month	Feb	feb
+ctx	month	Mar	mar
+ctx	month	Apr	abr
+ctx	month	May	mayo
+ctx	month	Jun	jun
+ctx	month	Jul	jul
+ctx	month	Aug	ago
+ctx	month	Sep	sep
+ctx	month	Oct	oct
+ctx	month	Nov	nov
+ctx	month	Dec	dic

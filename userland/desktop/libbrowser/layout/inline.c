@@ -2604,9 +2604,19 @@ inline_cut_text(
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
 	physical = cutter->block->physical_style;
-	if (font.no_kern == TEXT_KERN_ALL && physical != NULL && physical->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
-	    physical->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
-		font.no_kern = TEXT_KERN_TURNED;
+	if (physical != NULL && physical->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		/* A vertical line takes the alternates its style asks for, along the line for the characters that stand. */
+		layout_font_features(box->style, &font);
+		if (physical->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS) {
+			font.line = TEXT_LINE_MIXED;
+			if (box->style->text_orientation == CSS_TEXT_ORIENTATION_UPRIGHT)
+				font.line = TEXT_LINE_UPRIGHT;
+
+			/* Its turned characters alone are kerned. */
+			if (font.no_kern == TEXT_KERN_ALL)
+				font.no_kern = TEXT_KERN_TURNED;
+		}
+	}
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
 	preserve = css_white_space_preserves(box->style->white_space);
@@ -8861,8 +8871,8 @@ layout_glyph_advance(
 	if (!upright)
 		return (layout_unit)glyph->advance_units;
 
-	/* The em of the face that draws the glyph. */
-	return (layout_unit)(text_face_size(text, glyph->face, font) * 64.0f + 0.5f);
+	/* The em of the face that draws the glyph, and what its alternates add down the line. */
+	return (layout_unit)(text_face_size(text, glyph->face, font) * 64.0f + 0.5f) + (layout_unit)glyph->alternate_units;
 }
 
 /*
