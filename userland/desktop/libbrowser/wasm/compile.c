@@ -12,11 +12,12 @@
  * The body is read once, and the operand stack of the module's instructions is
  * kept as a list of where each value is now: in its own register, which
  * follows from its kind and its height, or still in a local, or a constant.
- * The last two need no instruction until the value is used.  The registers of
- * a frame are the number parameters, the number locals and the number stack,
- * then the reference parameters, locals and stack; a reference register is
- * written from zero and moved past the number registers at the end, when their
- * count is known.
+ * The last two need no instruction until the value is used; an instruction
+ * whose result goes into a local at once writes the local itself.  The
+ * registers of a frame are the number parameters, the number locals and the
+ * number stack, then the reference parameters, locals and stack; a reference
+ * register is written from zero and moved past the number registers at the
+ * end, when their count is known.
  *
  * The time and the memory are in proportion to the bytes of the body and the
  * words of the code, however deep the blocks and however high the stack.
@@ -229,8 +230,8 @@ static void compile_bulk(struct compile_state *state);
  * registers, shape and type are set, type_ids having the number of each
  * function type of the module in the process.  Returns 0; E2BIG for a
  * function that needs more registers or words than a code unit has; ENOMEM;
- * ENOTSUP for an instruction not translated; EINVAL for a body that was not
- * checked.  Nothing is left allocated on an error.
+ * EINVAL for a body that was not checked.  Nothing is left allocated on an
+ * error.
  */
 int
 wasm_function_compile(
@@ -1959,7 +1960,7 @@ compile_step(
 	}
 }
 
-/* The constants, the conversions that keep the bits, and the instructions of compile-ops.inc; the others are not translated. */
+/* The constants, the conversions that keep the bits, the memory's size and the instructions of compile-ops.inc. */
 static void
 compile_step_plain(
 	struct compile_state *state)
@@ -2018,7 +2019,8 @@ compile_step_plain(
 		compile_store(state, operation);
 		break;
 	default:
-		state->error = ENOTSUP;
+		/* A body that was checked has no other instruction. */
+		state->error = EINVAL;
 		break;
 	}
 }

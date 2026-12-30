@@ -31,8 +31,7 @@
  * the number of each function type of the module in the process.
  *
  * Returns 0; E2BIG for a function that needs more registers or words than a
- * code unit has; ENOMEM; ENOTSUP for an instruction not translated yet;
- * EINVAL for a body that was not checked.
+ * code unit has; ENOMEM; EINVAL for a body that was not checked.
  */
 int wasm_function_compile(const struct wasm_module *module, uint32_t function, const uint32_t *type_ids, struct vm_code *model);
 
