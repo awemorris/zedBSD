@@ -1310,6 +1310,10 @@ kwl_seat_key(
 			kwl_screenshot_trigger(server);
 			return;
 		}
+
+		/* A press that goes on keeps its release (one taken before may have gone to the lock screen). */
+		if (key == SEAT_KEY_S && state != 0U)
+			screenshot_key_eaten = 0;
 	}
 
 	/* Shift+Super+R starts a screen recording, and pressed again stops it (record.c); the press and its release are taken. */
@@ -1327,6 +1331,10 @@ kwl_seat_key(
 			kwl_record_toggle(server, "key");
 			return;
 		}
+
+		/* As for S: a press that goes on keeps its release. */
+		if (key == SEAT_KEY_R && state != 0U)
+			record_key_eaten = 0;
 	}
 
 	/* The light keys move the built-in panel's light (displays-shell.c, ws113-p005). */
