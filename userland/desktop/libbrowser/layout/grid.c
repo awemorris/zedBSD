@@ -292,11 +292,13 @@ grid_expand_repeats(
 		return ENOMEM;
 	measuring = tree->measuring;
 
-	/* The columns: a block-level grid fills its container; others need a width of their own. */
+	/* The columns: a block-level grid fills its container, and one out of the flow the room between two insets; others need a width of their own. */
 	available = -1;
 	definite = box->style->width.unit != CSS_UNIT_AUTO ||
 	    (box->style->display == CSS_DISPLAY_GRID && box->floating == CSS_FLOAT_NONE &&
-	    !box->out_of_flow);
+	    !box->out_of_flow) ||
+	    (box->out_of_flow && box->style->offset[CSS_LEFT].unit != CSS_UNIT_AUTO &&
+	    box->style->offset[CSS_RIGHT].unit != CSS_UNIT_AUTO);
 	if (definite && !measuring)
 		available = box->width;
 	definite_width = available >= 0;
