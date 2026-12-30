@@ -1355,6 +1355,10 @@ struct fm_app {
 	int press_index;
 	int pressing;
 
+	/* The card or row of the Today page the keyboard is on (FM_HIT_NONE for none). */
+	unsigned home_key_kind;
+	int home_key_index;
+
 	/* The last click, which a second one soon after on the same region makes a double click. */
 	uint64_t click_time;
 	unsigned click_kind;
@@ -1823,6 +1827,8 @@ void fm_home_draw(struct fm_app *app, struct kl_canvas *canvas, const struct kl_
 int fm_home_tick(struct fm_app *app);
 void fm_mark_draw(struct kl_canvas *canvas, int x, int y, unsigned units, float opacity);
 void fm_home_click(struct fm_app *app, unsigned kind, int index, int double_click);
+int fm_home_key(struct fm_app *app, const struct fm_event *event);
+void fm_home_key_clear(struct fm_app *app);
 
 /* The places that are not one folder and the search field (ui-search.c). */
 void fm_search_focus(struct fm_app *app);
