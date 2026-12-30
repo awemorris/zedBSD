@@ -121,6 +121,12 @@
 #define SHELL_KEY_C		46U
 #define SHELL_KEY_V		47U
 
+/* The keys of the library while the find bar has the keyboard. */
+#define SHELL_KEY_O		24U
+#define SHELL_KEY_D		32U
+#define SHELL_KEY_H		35U
+#define SHELL_KEY_B		48U
+
 /* How many keys held on the page are kept track of, and how many of the pointer's buttons the DOM numbers. */
 #define SHELL_HELD_KEYS		16U
 #define SHELL_DOM_BUTTONS	5
@@ -385,6 +391,15 @@ struct shell_state {
 	struct shell_downloads_card card;
 	struct shell_stats stats;
 	struct shell_tab_row row;
+	/* The bar of bookmarks under it (bookmark-bar.c), and the two drawn into one picture when both show. */
+	struct shell_bar bar;
+	uint32_t *strip;
+	size_t strip_count;
+	/* The bar's buttons held, whether the finger pressing the rows went down on the bar, and a menu of the bar asked for (folder 0: what the bar does not show). */
+	unsigned bar_buttons;
+	int finger_on_bar;
+	int bar_menu_asked;
+	uint32_t bar_menu_folder;
 	int switching;
 	struct shell_tab *switch_next;
 	int focused;
@@ -393,7 +408,9 @@ struct shell_state {
 	unsigned held_count;
 	unsigned held_buttons;
 	int composing;
+	/* The rows above the page (top), and those of the row of tabs among them (row_top), the rest the bar's. */
 	uint32_t top;
+	uint32_t row_top;
 	int row_copy;
 	int row_sent;
 	int row_said;
@@ -575,20 +592,32 @@ static unsigned shell_tab_index(const struct shell_state *state, const struct sh
 static struct shell_tab *shell_tab_at(const struct shell_state *state, unsigned index);
 static void shell_tab_label(struct shell_tab *tab, const char *title, const char *url);
 static void shell_row_sync(struct shell_state *state);
-static uint32_t shell_content_top(struct shell_state *state, uint32_t height);
+static uint32_t shell_content_top(struct shell_state *state, uint32_t height, uint32_t *row_top);
 static void shell_row_update(struct shell_state *state);
-static uint32_t shell_row_prepare(struct shell_state *state, uint32_t top);
+static uint32_t shell_row_prepare(struct shell_state *state, uint32_t row_top, uint32_t top);
+static int shell_rows_send(struct shell_state *state, uint32_t row_top, uint32_t top);
+static int shell_rows_at(const struct shell_state *state, int y);
+static int shell_bar_at(const struct shell_state *state, int y);
+static int shell_bar_button(struct shell_state *state, const struct shell_event *event);
+static void shell_bar_act(struct shell_state *state, int item, int behind);
+static void shell_bar_open(struct shell_state *state, const char *url, int behind);
+static void shell_bar_menu_ask(struct shell_state *state);
+static void shell_bar_toggle(struct shell_program *program);
+static int shell_open_behind(struct shell_program *program, struct shell_state *state, const char *url);
 static void shell_row_draw(struct shell_state *state);
 static int shell_row_at(const struct shell_state *state, int y);
 static int shell_row_button(struct shell_state *state, const struct shell_event *event);
 static int shell_row_motion(struct shell_state *state, const struct shell_event *event);
-static int shell_row_finger(struct shell_state *state, const struct shell_touch_event *input, int *action, unsigned *index);
+static int shell_row_finger(struct shell_state *state, const struct shell_touch_event *input, int *action, unsigned *index,
+    int *bar_item);
 static void shell_row_act(struct shell_state *state, int action, unsigned index);
 static void shell_frame_wake(void *context);
 static void shell_loop(struct shell_program *program);
 static void shell_window_after(struct shell_state *state);
 static void shell_library_start(struct shell_program *program);
 static void shell_library_asked(void *context, struct browser_view *view, int what);
+static void shell_library_do(struct shell_state *state, int what);
+static int shell_library_key(struct shell_state *state, const struct shell_event *event);
 static void shell_bookmark_front(struct shell_state *state);
 static void shell_library_show(struct shell_program *program, struct shell_state *from, int bookmarks);
 static void shell_library_round(struct shell_program *program);
@@ -884,6 +913,10 @@ shell_window_create(
 
 	/* Empty until a second tab comes. */
 	shell_tabs_init(&state->row, text);
+
+	/* The bar of bookmarks, showing the program's when it is on. */
+	shell_bar_init(&state->bar, text);
+	shell_bar_set(&state->bar, &state->program->bookmarks);
 
 	/* The line the tests wait for, and the titlebar's state (the page's own once one is shown; the view tells of a later one). */
 	if (state->id == 0U) {
@@ -1222,6 +1255,8 @@ shell_tab_open(
 	struct shell_tab *tab;
 	struct shell_tab *left;
 	struct shell_tab **link;
+	uint32_t top;
+	uint32_t row_top;
 	int behind;
 	int error;
 
@@ -1261,8 +1296,9 @@ shell_tab_open(
 	tab->next = left->next;
 	left->next = tab;
 
-	/* Laid out at the window's size below the row before its page is asked for. */
-	(void)browser_view_resize_scaled(tab->view, state->width, state->height - shell_content_top(state, state->height),
+	/* Laid out at the window's size below the rows above the page before its page is asked for. */
+	top = shell_content_top(state, state->height, &row_top);
+	(void)browser_view_resize_scaled(tab->view, state->width, state->height - top,
 	    shell_view_scale(state->window.scale, tab->zoom));
 
 	/* Its screen and colors before its page's first script runs. */
@@ -1740,8 +1776,8 @@ shell_page_release(
 
 /*
  * Forgets what is kept as held, telling no page: the keys, the page's
- * buttons, the row's (with its press and its hover), and the fingers'
- * places, on the row and the page (what: SHELL_FORGET_*).
+ * buttons, the row's and the bar's (with their presses and hovers), and the
+ * fingers' places, on them and the page (what: SHELL_FORGET_*).
  */
 static void
 shell_held_forget(
@@ -1759,9 +1795,12 @@ shell_held_forget(
 	/* The buttons held on the row, and the row under the pointer. */
 	if ((what & SHELL_FORGET_ROW_BUTTONS) != 0U) {
 		state->row_buttons = 0U;
+		state->bar_buttons = 0U;
 		state->pointer_on_row = 0;
 		shell_tabs_cancel(&state->row);
 		shell_tabs_leave(&state->row);
+		shell_bar_cancel(&state->bar);
+		shell_bar_leave(&state->bar);
 	}
 
 	/* The fingers on the row, and where each went down. */
@@ -1769,6 +1808,7 @@ shell_held_forget(
 		state->row_finger_count = 0U;
 		state->finger_count = 0U;
 		shell_tabs_cancel(&state->row);
+		shell_bar_cancel(&state->bar);
 	}
 }
 
@@ -1939,78 +1979,95 @@ shell_row_sync(
 }
 
 /*
- * Gives the rows of a frame of a height that the row of tabs takes above the
- * page: none with one tab, in a fullscreen window, where the row cannot be
- * drawn (no words for its names, or the GPU's images take no copies), or
- * where it would leave the page no row.
+ * Gives the rows of a frame of a height above the page: the row of tabs (with
+ * two tabs or more) and the bar of bookmarks (when it is on) below it, with the
+ * row's own in *row_top.  None in a fullscreen window, or where they cannot be
+ * drawn (no words for them, or the GPU's images take no copies); those that
+ * would leave the page no row go, the bar first.
  */
 static uint32_t
 shell_content_top(
 	struct shell_state *state,
-	uint32_t height)
+	uint32_t height,
+	uint32_t *row_top)
 {
-	uint32_t top;
+	uint32_t row;
+	uint32_t bar;
 	int fullscreen;
 
-	/* One tab needs no row, and a fullscreen window shows the page alone. */
-	if (state->tab_count < 2U || state->row.text == NULL)
+	/* Without words neither is drawn. */
+	*row_top = 0U;
+	if (state->row.text == NULL)
 		return 0U;
 
-	/* A fullscreen window, the page's or the user's. */
+	/* A fullscreen window, the page's or the user's, shows the page alone. */
 	fullscreen = kl_window_fullscreen(state->window.kui);
 	if (fullscreen)
 		return 0U;
 
-	/* Images that take no copies cannot have the row drawn into them: the tabs are switched by the keys, said once. */
+	/* One tab needs no row; the bar shows when the person turned it on. */
+	row = 0U;
+	if (state->tab_count >= 2U)
+		row = shell_tabs_height(state->window.scale);
+	bar = 0U;
+	if (state->program->bookmarks.bar)
+		bar = shell_bar_height(state->window.scale);
+	if (row == 0U && bar == 0U)
+		return 0U;
+
+	/* Images that take no copies cannot have them drawn into them: the tabs are switched by the keys, said once. */
 	if (!state->use_cpu && !state->row_copy) {
 		if (!state->row_said)
-			fprintf(stderr, "browser: the row of tabs is not drawn: the swapchain takes no copies (the tabs switch by the keys)\n");
+			fprintf(stderr, "browser: the rows above the page are not drawn: the swapchain takes no copies (the tabs switch by the keys)\n");
 
 		/* Said. */
 		state->row_said = 1;
 		return 0U;
 	}
 
-	/* The row's height at the window's scale, when the page keeps rows below it. */
-	top = shell_tabs_height(state->window.scale);
-	if (top >= height)
-		return 0U;
+	/* Only what leaves the page a row. */
+	if (row + bar >= height)
+		bar = 0U;
+	if (row >= height)
+		row = 0U;
 
-	/* Succeeded: the rows the row takes. */
-	return top;
+	/* Succeeded: the rows they take. */
+	*row_top = row;
+	return row + bar;
 }
 
-/* Lays the page out again when the rows the row takes changed, and draws the row when it did. */
+/* Lays the page out again when the rows above it changed, and draws them when they did. */
 static void
 shell_row_update(
 	struct shell_state *state)
 {
 	uint32_t top;
+	uint32_t row_top;
 	int status;
 
 	/* A window that was lost has no rows. */
 	if (state->window.closed)
 		return;
 
-	/* The same rows as the page was laid out below: the row alone, when it changed. */
-	top = shell_content_top(state, state->height);
-	if (top == state->top) {
+	/* The same rows as the page was laid out below: the rows alone, when they changed. */
+	top = shell_content_top(state, state->height, &row_top);
+	if (top == state->top && row_top == state->row_top) {
 		shell_row_draw(state);
 		return;
 	}
 
-	/* The page at its new size, with the row. */
+	/* The page at its new size, with the rows. */
 	status = shell_resize_view(state);
 	if (status != 0)
 		state->window.closed = 1;
 }
 
-/* Gives the drawing thread the row's picture as it is now, or none where no row shows. */
+/* Gives the drawing thread the picture of the rows as they are now, or none where none show. */
 static void
 shell_row_draw(
 	struct shell_state *state)
 {
-	/* No row: the drawing thread's picture of one goes, once. */
+	/* No rows: the drawing thread's picture of them goes, once. */
 	if (state->top == 0U) {
 		if (state->row_sent)
 			shell_render_strip(&state->render, NULL, 0U, 0U);
@@ -2020,49 +2077,127 @@ shell_row_draw(
 		return;
 	}
 
-	/* The row at the window's width and scale. */
-	(void)shell_row_prepare(state, state->top);
+	/* The rows at the window's width and scale. */
+	(void)shell_row_prepare(state, state->row_top, state->top);
 }
 
 /*
- * Draws the row at the window's width and scale for rows above the page
- * (none for 0), and gives the drawing thread its picture when it changed or
- * the thread has none.  Returns the rows to lay the page out below: top, or
- * the rows there were when there was no memory for the picture, so that the
- * page and the input go with what shows.
+ * Draws the rows above the page at the window's width and scale (none for
+ * top 0; the row of tabs takes row_top of them and the bar the rest), and
+ * gives the drawing thread their picture when it changed or the thread has
+ * none.  Returns the rows to lay the page out below: top, or the rows there
+ * were when there was no memory for a picture, so that the page and the input
+ * go with what shows.
  */
 static uint32_t
 shell_row_prepare(
 	struct shell_state *state,
+	uint32_t row_top,
 	uint32_t top)
 {
-	const uint32_t *pixels;
+	const uint32_t *row;
+	const uint32_t *bar;
+	int failed;
 
-	/* No row is drawn. */
-	if (top == 0U)
+	/* Nothing is drawn. */
+	if (top == 0U) {
+		state->row_top = 0U;
 		return 0U;
+	}
 
-	/* The row's size; a thread with none takes it anew. */
-	shell_tabs_resize(&state->row, state->width, state->window.scale);
-	if (!state->row_sent)
-		shell_tabs_redraw(&state->row);
+	/* Other rows than the ones shown: their picture is given anew. */
+	if (row_top != state->row_top || top != state->top)
+		state->row_sent = 0;
 
-	/* Unchanged, or no memory for it: the drawing thread keeps what it has. */
-	pixels = shell_tabs_draw(&state->row);
-	if (pixels == NULL) {
-		if (state->row.changed)
-			return state->top;
+	/* The sizes; a thread with no picture takes them anew. */
+	if (row_top != 0U) {
+		shell_tabs_resize(&state->row, state->width, state->window.scale);
+		if (!state->row_sent)
+			shell_tabs_redraw(&state->row);
+	}
+	if (top != row_top) {
+		shell_bar_resize(&state->bar, state->width, state->window.scale);
+		if (!state->row_sent)
+			shell_bar_redraw(&state->bar);
+	}
 
-		/* Nothing new to show: the rows asked for. */
+	/* What changed of them. */
+	row = NULL;
+	if (row_top != 0U)
+		row = shell_tabs_draw(&state->row);
+	bar = NULL;
+	if (top != row_top)
+		bar = shell_bar_draw(&state->bar);
+
+	/* No memory for one: the drawing thread keeps what it has, and both are given anew later. */
+	if ((row_top != 0U && row == NULL && state->row.changed) || (top != row_top && bar == NULL && state->bar.changed)) {
+		state->row_sent = 0;
+		return state->top;
+	}
+
+	/* Nothing new to show: the rows asked for. */
+	if (row == NULL && bar == NULL) {
+		state->row_top = row_top;
 		return top;
 	}
 
 	/* The new picture, told to the drawing thread. */
-	shell_render_strip(&state->render, pixels, state->row.width, state->row.height);
+	failed = shell_rows_send(state, row_top, top);
+	if (failed) {
+		state->row_sent = 0;
+		return state->top;
+	}
 	state->row_sent = 1;
+	state->row_top = row_top;
 
-	/* Succeeded: the row shows. */
+	/* Succeeded: the rows show. */
 	return top;
+}
+
+/* Gives the drawing thread the one picture of the rows: the row's, the bar's, or both one above the other.  Returns nonzero without memory. */
+static int
+shell_rows_send(
+	struct shell_state *state,
+	uint32_t row_top,
+	uint32_t top)
+{
+	uint32_t *grown;
+	size_t above;
+	size_t below;
+
+	/* The bar alone, or the row alone. */
+	if (row_top == 0U) {
+		shell_render_strip(&state->render, state->bar.pixels, state->bar.width, state->bar.height);
+		return 0;
+	}
+	if (top == row_top) {
+		shell_render_strip(&state->render, state->row.pixels, state->row.width, state->row.height);
+		return 0;
+	}
+
+	/* Room for both. */
+	above = (size_t)state->row.width * (size_t)state->row.height;
+	below = (size_t)state->bar.width * (size_t)state->bar.height;
+	if (above + below > state->strip_count) {
+		grown = realloc(state->strip, (above + below) * sizeof(uint32_t));
+		if (grown == NULL) {
+			printf("ZBROWSER ERROR rows-draw width=%u\n", (unsigned)state->width);
+			fflush(stdout);
+			return 1;
+		}
+
+		/* The larger picture is the window's now. */
+		state->strip = grown;
+		state->strip_count = above + below;
+	}
+
+	/* The row, then the bar below it. */
+	memcpy(state->strip, state->row.pixels, above * sizeof(uint32_t));
+	memcpy(state->strip + above, state->bar.pixels, below * sizeof(uint32_t));
+	shell_render_strip(&state->render, state->strip, state->row.width, state->row.height + state->bar.height);
+
+	/* Succeeded: both are told. */
+	return 0;
 }
 
 /* Whether a height of the window is on the row of tabs. */
@@ -2072,7 +2207,209 @@ shell_row_at(
 	int y)
 {
 	/* The row lies along the top, when it shows. */
+	return state->row_top != 0U && y < (int)state->row_top;
+}
+
+/* Whether a height of the window is on the rows above the page: the row of tabs or the bar. */
+static int
+shell_rows_at(
+	const struct shell_state *state,
+	int y)
+{
+	/* They lie along the top, when they show. */
 	return state->top != 0U && y < (int)state->top;
+}
+
+/* Whether a height of the window is on the bar of bookmarks. */
+static int
+shell_bar_at(
+	const struct shell_state *state,
+	int y)
+{
+	/* The bar lies below the row, when it shows. */
+	return state->top > state->row_top && y >= (int)state->row_top && y < (int)state->top;
+}
+
+/* Takes a button on the bar: a press there and the release of such a press.  Returns whether the bar took it. */
+static int
+shell_bar_button(
+	struct shell_state *state,
+	const struct shell_event *event)
+{
+	unsigned bit;
+	int number;
+	int item;
+	int behind;
+	int acting;
+	int on;
+
+	/* A button the DOM numbers; another is left to the page, which ignores it. */
+	number = shell_key_button(event->button);
+	if (number < 0 || number >= 32)
+		return 0;
+
+	/* Its bit among the buttons held on the bar; only the left and the middle choose. */
+	bit = 1U << number;
+	acting = event->button == SHELL_BUTTON_LEFT || event->button == SHELL_BUTTON_MIDDLE;
+
+	/* A press there, unless a button is held on the page or the row. */
+	if (event->pressed) {
+		on = shell_bar_at(state, event->y);
+		if (!on || state->held_buttons != 0U || state->row_buttons != 0U)
+			return 0;
+
+		/* The first button held presses. */
+		if (state->bar_buttons == 0U && acting)
+			shell_bar_press(&state->bar, event->x, event->y - (int)state->row_top);
+		state->bar_buttons |= bit;
+		return 1;
+	}
+
+	/* The release of such a press. */
+	if ((state->bar_buttons & bit) == 0U)
+		return 0;
+	state->bar_buttons &= ~bit;
+
+	/* What was pressed, when let go on it; the middle button or Ctrl opens behind. */
+	if (!acting)
+		return 1;
+	item = shell_bar_let_go(&state->bar, event->x, event->y - (int)state->row_top);
+	behind = event->button == SHELL_BUTTON_MIDDLE || (event->modifiers & SHELL_MOD_CTRL) != 0U;
+	if (item != -1)
+		shell_bar_act(state, item, behind);
+
+	/* Succeeded: the bar took it. */
+	return 1;
+}
+
+/* Carries out a choice on the bar: a bookmark opens, and a folder or the mark asks for its menu. */
+static void
+shell_bar_act(
+	struct shell_state *state,
+	int item,
+	int behind)
+{
+	const struct bookmark *found;
+
+	/* The mark's menu holds what the bar does not show. */
+	if (item == SHELL_BAR_MORE) {
+		state->bar_menu_asked = 1;
+		state->bar_menu_folder = BOOKMARK_ROOT;
+		return;
+	}
+
+	/* The item chosen, while it is still there. */
+	found = shell_bar_item(&state->bar, item);
+	if (found == NULL)
+		return;
+
+	/* A folder's menu, or the bookmark's page. */
+	if (found->url == NULL) {
+		state->bar_menu_asked = 1;
+		state->bar_menu_folder = found->id;
+		return;
+	}
+	shell_bar_open(state, found->url, behind);
+}
+
+/* Opens a bookmark's page: in the tab in front, or in a new tab behind. */
+static void
+shell_bar_open(
+	struct shell_state *state,
+	const char *url,
+	int behind)
+{
+	int error;
+
+	/* In the tab in front. */
+	error = 0;
+	if (behind)
+		error = shell_open_behind(state->program, state, url);
+	else
+		shell_follow(state, url);
+	printf("ZBROWSER BOOKMARKS open behind=%d error=%d\n", behind, error);
+	fflush(stdout);
+}
+
+/* Shows the menu of the bar asked for, below the item it was asked on. */
+static void
+shell_bar_menu_ask(
+	struct shell_state *state)
+{
+	const struct bookmark *found;
+	struct shell_bar_menu *rows;
+	uint32_t folder;
+	int item;
+	int place;
+	int x;
+	int y;
+	int error;
+
+	/* Nothing was asked for. */
+	if (!state->bar_menu_asked)
+		return;
+	state->bar_menu_asked = 0;
+
+	/* Only while the bar shows, with no card over the page. */
+	if (state->prompt.shown || state->top <= state->row_top)
+		return;
+
+	/* The folder's place on the bar (the mark's for what it does not show). */
+	folder = state->bar_menu_folder;
+	item = SHELL_BAR_MORE;
+	if (folder != BOOKMARK_ROOT) {
+		for (place = 0; place < (int)state->bar.fits; place++) {
+			found = shell_bar_item(&state->bar, place);
+			if (found != NULL && found->id == folder)
+				item = place;
+		}
+		found = bookmark_find(&state->program->bookmarks, folder);
+		if (found == NULL || found->url != NULL)
+			return;
+	}
+
+	/* Its rows. */
+	rows = malloc(sizeof(*rows));
+	if (rows == NULL) {
+		printf("ZBROWSER ERROR bar-menu error=%d\n", ENOMEM);
+		fflush(stdout);
+		return;
+	}
+	if (folder == BOOKMARK_ROOT)
+		shell_bar_menu_rest(rows, &state->program->bookmarks, state->bar.fits);
+	else
+		shell_bar_menu_folder(rows, &state->program->bookmarks, folder);
+
+	/* Below the item, at the bar's foot; the compositor keeps a copy of the rows. */
+	x = shell_bar_left(&state->bar, item);
+	y = (int)state->top;
+	error = shell_menu_bar(&state->menu, rows->rows, rows->count, x, y);
+	printf("ZBROWSER BOOKMARKS menu rows=%zu error=%d\n", rows->count, error);
+	fflush(stdout);
+	free(rows);
+}
+
+/* Asks for the bar of bookmarks to show in every window, or to show no more; the answer changes them. */
+static void
+shell_bar_toggle(
+	struct shell_program *program)
+{
+	struct bookmark_change change;
+	int error;
+
+	/* Without a data directory there are no bookmarks to keep it in. */
+	if (program->library == NULL)
+		return;
+
+	/* The other way from now. */
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_BAR;
+	change.bar = !program->bookmarks.bar;
+	error = shell_library_change(program->library, &change, 0U);
+	if (error != 0) {
+		printf("ZBROWSER ERROR bookmarks-bar error=%d\n", error);
+		fflush(stdout);
+	}
 }
 
 /* Takes a button on the row: a press there and the release of such a press.  Returns whether the row took it. */
@@ -2130,12 +2467,14 @@ shell_row_motion(
 	/* A button held on the page keeps the pointer the page's. */
 	on = 0;
 	if (state->held_buttons == 0U)
-		on = state->row_buttons != 0U || shell_row_at(state, event->y);
+		on = state->row_buttons != 0U || state->bar_buttons != 0U || shell_rows_at(state, event->y);
 
-	/* Back on the page: the row is not pointed at any more. */
+	/* Back on the page: neither the row nor the bar is pointed at any more. */
 	if (!on) {
-		if (state->pointer_on_row)
+		if (state->pointer_on_row) {
 			shell_tabs_leave(&state->row);
+			shell_bar_leave(&state->bar);
+		}
 
 		/* The move is the page's. */
 		state->pointer_on_row = 0;
@@ -2148,23 +2487,32 @@ shell_row_motion(
 		(void)browser_view_pointer_leave(state->tab->view);
 	}
 
-	/* The row lights what is under the pointer. */
-	shell_tabs_motion(&state->row, event->x, event->y);
+	/* The row lights what is under the pointer, or the bar does. */
+	on = state->row_buttons != 0U || (state->bar_buttons == 0U && shell_row_at(state, event->y));
+	if (on) {
+		shell_bar_leave(&state->bar);
+		shell_tabs_motion(&state->row, event->x, event->y);
+		return 1;
+	}
+	shell_tabs_leave(&state->row);
+	shell_bar_motion(&state->bar, event->x, event->y - (int)state->row_top);
 	return 1;
 }
 
 /*
- * Takes a finger that went down on the row, and a touch pad's scrolling with
- * the pointer there (which scrolls nothing): the first such finger presses
- * the row, and its lift does what it pressed, told in *action and *index for
- * the caller to carry out.  Returns whether the row took the input.
+ * Takes a finger that went down on the row or the bar, and a touch pad's
+ * scrolling with the pointer there (which scrolls nothing): the first such
+ * finger presses, and its lift does what it pressed, told in *action and
+ * *index (the row's) or *bar_item (the bar's) for the caller to carry out.
+ * Returns whether they took the input.
  */
 static int
 shell_row_finger(
 	struct shell_state *state,
 	const struct shell_touch_event *input,
 	int *action,
-	unsigned *index)
+	unsigned *index,
+	int *bar_item)
 {
 	unsigned place;
 	unsigned pressed_index;
@@ -2174,12 +2522,13 @@ shell_row_finger(
 	if (input->type == SHELL_TOUCH_CANCEL) {
 		state->row_finger_count = 0U;
 		shell_tabs_cancel(&state->row);
+		shell_bar_cancel(&state->bar);
 		return 0;
 	}
 
 	/* A touch pad's scrolling is where the pointer is. */
 	if (input->type == SHELL_TOUCH_PAD) {
-		on = shell_row_at(state, state->window.pointer_y);
+		on = shell_rows_at(state, state->window.pointer_y);
 		return on;
 	}
 
@@ -2191,7 +2540,7 @@ shell_row_finger(
 
 	/* A finger down on the row is the row's; the first of them presses. */
 	if (input->type == SHELL_TOUCH_DOWN) {
-		on = shell_row_at(state, (int)input->y);
+		on = shell_rows_at(state, (int)input->y);
 		if (!on || state->row_finger_count == SHELL_TOUCH_FINGERS)
 			return 0;
 
@@ -2201,7 +2550,11 @@ shell_row_finger(
 		if (state->row_finger_count == 1U) {
 			state->row_finger_x = (int)input->x;
 			state->row_finger_y = (int)input->y;
-			(void)shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 1, 0, &pressed_index);
+			state->finger_on_bar = shell_bar_at(state, state->row_finger_y);
+			if (state->finger_on_bar)
+				shell_bar_press(&state->bar, state->row_finger_x, state->row_finger_y - (int)state->row_top);
+			else
+				(void)shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 1, 0, &pressed_index);
 		}
 
 		/* Succeeded: the finger is the row's. */
@@ -2224,8 +2577,12 @@ shell_row_finger(
 	}
 
 	/* Its lift: the press's end, where it was last. */
-	if (place == 0U)
-		*action = shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 0, 0, index);
+	if (place == 0U) {
+		if (state->finger_on_bar)
+			*bar_item = shell_bar_let_go(&state->bar, state->row_finger_x, state->row_finger_y - (int)state->row_top);
+		else
+			*action = shell_tabs_button(&state->row, state->row_finger_x, state->row_finger_y, SHELL_BUTTON_LEFT, 0, 0, index);
+	}
 
 	/* The finger is gone from the row's. */
 	state->row_finger_count--;
@@ -2362,6 +2719,7 @@ shell_loop(
 				shell_downloads_card_redraw(&state->card, &program->downloads, shell_card_text(state), &state->render, shell_clock());
 				shell_find_redraw(&state->find);
 				shell_tabs_redraw(&state->row);
+				shell_bar_redraw(&state->bar);
 				shell_row_draw(state);
 			}
 			if (program->library_window != NULL)
@@ -2381,9 +2739,10 @@ shell_loop(
 				for (tab = state->tabs; tab != NULL; tab = tab->next)
 					shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 
-				/* The row with the words of the new language. */
+				/* The row and the bar with the words of the new language. */
 				shell_row_sync(state);
 				shell_tabs_redraw(&state->row);
+				shell_bar_redraw(&state->bar);
 				shell_row_draw(state);
 			}
 		}
@@ -2565,9 +2924,9 @@ shell_window_after(
 	if (state->window.closed)
 		return;
 
-	/* The menu's check of Full Screen follows the window. */
+	/* The menu's checks of Full Screen and of the bar follow the window and the bookmarks. */
 	fullscreen = kl_window_fullscreen(state->window.kui);
-	shell_menu_refresh(&state->menu, fullscreen);
+	shell_menu_refresh(&state->menu, fullscreen, state->program->bookmarks.bar);
 
 	/* The fingers: the scroll they move and the clicks they make (which may switch or close tabs). */
 	shell_touch_round(state);
@@ -2582,8 +2941,9 @@ shell_window_after(
 	for (tab = state->tabs; tab != NULL; tab = tab->next)
 		shell_visit_note(tab);
 
-	/* The menu over the page a view asked for in that. */
+	/* The menu over the page a view asked for in that, or the bar's. */
 	shell_menu_ask(state);
+	shell_bar_menu_ask(state);
 
 	/* The row as the tabs now stand. */
 	shell_row_sync(state);
@@ -2887,15 +3247,65 @@ shell_library_asked(
 {
 	struct shell_tab *tab;
 
-	/* The library's window shows the history or the bookmarks, or the page in front is bookmarked. */
+	/* What the key asked for, in the view's window. */
 	UNUSED_PARAMETER(view);
 	tab = context;
+	shell_library_do(tab->window, what);
+}
+
+/* Shows the history or the bookmarks, bookmarks the page in front, or shows or hides the bar (what: BROWSER_LIBRARY_*). */
+static void
+shell_library_do(
+	struct shell_state *state,
+	int what)
+{
+	/* Each to its doing. */
 	if (what == BROWSER_LIBRARY_ADD)
-		shell_bookmark_front(tab->window);
+		shell_bookmark_front(state);
 	if (what == BROWSER_LIBRARY_HISTORY)
-		shell_library_show(tab->window->program, tab->window, 0);
+		shell_library_show(state->program, state, 0);
 	if (what == BROWSER_LIBRARY_BOOKMARKS)
-		shell_library_show(tab->window->program, tab->window, 1);
+		shell_library_show(state->program, state, 1);
+	if (what == BROWSER_LIBRARY_BAR)
+		shell_bar_toggle(state->program);
+}
+
+/*
+ * Takes the library's keys while the find bar has the keyboard, so that they
+ * do there what they do on a page: Ctrl+H, Ctrl+D, Ctrl+Shift+O and
+ * Ctrl+Shift+B.  Returns whether the key is one of them.
+ */
+static int
+shell_library_key(
+	struct shell_state *state,
+	const struct shell_event *event)
+{
+	int shift;
+	int what;
+
+	/* Control, with neither Alt nor Meta. */
+	if ((event->modifiers & SHELL_MOD_CTRL) == 0U || (event->modifiers & (SHELL_MOD_ALT | SHELL_MOD_META)) != 0U)
+		return 0;
+	shift = (event->modifiers & SHELL_MOD_SHIFT) != 0U;
+
+	/* Which of them. */
+	if (event->key == SHELL_KEY_H && !shift)
+		what = BROWSER_LIBRARY_HISTORY;
+	else if (event->key == SHELL_KEY_D && !shift)
+		what = BROWSER_LIBRARY_ADD;
+	else if (event->key == SHELL_KEY_O && shift)
+		what = BROWSER_LIBRARY_BOOKMARKS;
+	else if (event->key == SHELL_KEY_B && shift)
+		what = BROWSER_LIBRARY_BAR;
+	else
+		return 0;
+
+	/* Done once for one press. */
+	if (event->pressed && !event->repeat)
+		shell_library_do(state, what);
+
+	/* Succeeded: the key is the shell's. */
+	return 1;
 }
 
 /* Bookmarks the page the window shows (a page that says why it could not be opened is none). */
@@ -3028,6 +3438,8 @@ shell_library_bookmarks_take(
 	struct shell_program *program,
 	struct shell_library_answer *answer)
 {
+	struct shell_state *state;
+
 	/* The new list is the program's; a change that failed leaves the error of the read as it was. */
 	if (answer->error == 0) {
 		bookmark_release(&program->bookmarks);
@@ -3043,6 +3455,14 @@ shell_library_bookmarks_take(
 
 	/* The open window shows them. */
 	shell_library_bookmarks_give(program);
+
+	/* Every window's bar shows them, and comes or goes with its setting. */
+	if (answer->error != 0)
+		return;
+	for (state = program->windows; state != NULL; state = state->next) {
+		shell_bar_set(&state->bar, &program->bookmarks);
+		shell_row_update(state);
+	}
 }
 
 /* Gives the library's window the bookmarks, or none while they are not read. */
@@ -3116,9 +3536,8 @@ shell_library_page(
 	const struct library_act *act)
 {
 	struct shell_state *state;
-	struct shell_open *open;
 	int behind;
-	int failed;
+	int error;
 
 	/* A window to open it in. */
 	state = shell_library_target(program);
@@ -3137,24 +3556,43 @@ shell_library_page(
 		return;
 	}
 
-	/* A new tab behind, carried out by the loop as a link's is. */
+	/* A new tab behind. */
+	error = shell_open_behind(program, state, act->url);
+	if (error != 0)
+		return;
+	printf("ZBROWSER LIBRARY open behind=1\n");
+	fflush(stdout);
+}
+
+/* Asks for a page in a new tab behind the one in front, carried out by the loop as a link's is.  Returns 0 or ENOMEM. */
+static int
+shell_open_behind(
+	struct shell_program *program,
+	struct shell_state *state,
+	const char *url)
+{
+	struct shell_open *open;
+	int failed;
+
+	/* The request, with a copy of the URL. */
 	failed = 0;
 	open = calloc(1U, sizeof(*open));
 	if (open != NULL)
-		open->url = shell_open_string(act->url, &failed);
+		open->url = shell_open_string(url, &failed);
 	if (open == NULL || open->url == NULL) {
 		shell_open_free(open);
 		printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(ENOMEM));
 		fflush(stdout);
-		return;
+		return ENOMEM;
 	}
 	open->typed = 1;
 	open->from_window = state;
 	open->from = state->tab;
 	open->background = 1;
 	shell_open_keep(program, open);
-	printf("ZBROWSER LIBRARY open behind=1\n");
-	fflush(stdout);
+
+	/* Succeeded: the loop makes the tab. */
+	return 0;
 }
 
 /* The dispatch's way to the library's window, which is not in the windows' list. */
@@ -4090,11 +4528,12 @@ shell_resize_view(
 	struct shell_state *state)
 {
 	uint32_t top;
+	uint32_t row_top;
 	int error;
 
-	/* The view at the frames' size less the row of tabs, its CSS pixel the window's scale of them. */
-	top = shell_content_top(state, state->height);
-	top = shell_row_prepare(state, top);
+	/* The view at the frames' size less the rows above it, its CSS pixel the window's scale of them. */
+	top = shell_content_top(state, state->height, &row_top);
+	top = shell_row_prepare(state, row_top, top);
 	error = browser_view_resize_scaled(state->tab->view, state->width, state->height - top,
 	    shell_view_scale(state->window.scale, state->tab->zoom));
 	if (error != 0) {
@@ -4485,6 +4924,8 @@ shell_input(
 	/* While the find bar has the keyboard the shell's shortcuts still come first. */
 	if (state->find.focused && event->type == SHELL_EVENT_KEY) {
 		taken = shell_shortcut(state, event);
+		if (!taken)
+			taken = shell_library_key(state, event);
 		if (taken) {
 			shell_find_follow(state);
 			return;
@@ -4493,7 +4934,7 @@ shell_input(
 
 	/* The find bar takes its keys and texts, and the pointer on it; a press elsewhere gives the keyboard back to the page. */
 	pointed = state->find.pointed;
-	held = state->held_buttons != 0U || state->row_buttons != 0U;
+	held = state->held_buttons != 0U || state->row_buttons != 0U || state->bar_buttons != 0U;
 	taken = shell_find_input(&state->find, event, held, shell_clock());
 	shell_find_follow(state);
 	if (taken) {
@@ -4501,6 +4942,7 @@ shell_input(
 		if (event->type == SHELL_EVENT_MOTION) {
 			state->pointer_on_row = 0;
 			shell_tabs_leave(&state->row);
+			shell_bar_leave(&state->bar);
 			if (!pointed && state->find.pointed)
 				(void)browser_view_pointer_leave(state->tab->view);
 		}
@@ -4523,8 +4965,10 @@ shell_input(
 	error = 0;
 	switch (event->type) {
 	case SHELL_EVENT_BUTTON:
-		/* A press on the row, and its release, are the row's. */
+		/* A press on the row or the bar, and its release, are theirs. */
 		taken = shell_row_button(state, event);
+		if (!taken)
+			taken = shell_bar_button(state, event);
 		if (!taken)
 			shell_button(state, &page);
 
@@ -4553,12 +4997,13 @@ shell_input(
 		break;
 	case SHELL_EVENT_LEAVE:
 		shell_tabs_leave(&state->row);
+		shell_bar_leave(&state->bar);
 		state->pointer_on_row = 0;
 		error = browser_view_pointer_leave(state->tab->view);
 		break;
 	case SHELL_EVENT_SCROLL:
-		/* A turn of the wheel over the row scrolls nothing. */
-		taken = shell_row_at(state, event->y);
+		/* A turn of the wheel over the row or the bar scrolls nothing. */
+		taken = shell_rows_at(state, event->y);
 		if (!taken)
 			error = shell_wheel(state, &page, modifiers);
 
@@ -4572,9 +5017,9 @@ shell_input(
 	case SHELL_EVENT_DRAG_LEAVE:
 	case SHELL_EVENT_DRAG_DROP:
 	case SHELL_EVENT_DRAG_DONE:
-		/* The page under the pointer is none on the row of tabs or under the question's card. */
+		/* The page under the pointer is none on the row of tabs, the bar or under the question's card. */
 		under = state->tab->view;
-		covered = shell_row_at(state, event->y);
+		covered = shell_rows_at(state, event->y);
 		if (!covered)
 			covered = shell_find_at(&state->find, event->x, event->y);
 		if (covered || state->prompt.shown)
@@ -5309,6 +5754,7 @@ shell_menu_input(
 	struct shell_state *state,
 	uint32_t item)
 {
+	const struct bookmark *found;
 	int fullscreen;
 	int asked;
 
@@ -5350,6 +5796,9 @@ shell_menu_input(
 		break;
 	case SHELL_MENU_BOOKMARKS:
 		shell_library_show(state->program, state, 1);
+		break;
+	case SHELL_MENU_BOOKMARKS_BAR:
+		shell_bar_toggle(state->program);
 		break;
 	case SHELL_MENU_COPY:
 	case SHELL_MENU_CONTEXT_COPY:
@@ -5395,6 +5844,12 @@ shell_menu_input(
 		shell_prompt_about(&state->prompt, &state->render, shell_clock());
 		break;
 	default:
+		/* A row of the bar's menus opens its bookmark, while it is still there. */
+		if (item <= SHELL_BAR_ACTION)
+			break;
+		found = bookmark_find(&state->program->bookmarks, item - SHELL_BAR_ACTION);
+		if (found != NULL && found->url != NULL)
+			shell_bar_open(state, found->url, 0);
 		break;
 	}
 }
@@ -6076,6 +6531,7 @@ shell_resize_live(
 {
 	struct shell_state *state;
 	uint32_t top;
+	uint32_t row_top;
 
 	/* The GPU's way draws at the new size (the CPU's takes its frames' later). */
 	state = data;
@@ -6085,9 +6541,9 @@ shell_resize_live(
 		state->height = height;
 	}
 
-	/* The view lays the page out at the size less the row, at the scale the window has now (a command queued for its thread). */
-	top = shell_content_top(state, height);
-	top = shell_row_prepare(state, top);
+	/* The view lays the page out at the size less the rows, at the scale the window has now (a command queued for its thread). */
+	top = shell_content_top(state, height, &row_top);
+	top = shell_row_prepare(state, row_top, top);
 	(void)browser_view_resize_scaled(state->tab->view, width, height - top, shell_view_scale(state->window.scale, state->tab->zoom));
 	state->top = top;
 
@@ -6201,6 +6657,8 @@ shell_release(
 	shell_render_stop(&state->render, shell_pump, state->program);
 	state->window.render = NULL;
 	shell_tabs_release(&state->row);
+	shell_bar_release(&state->bar);
+	free(state->strip);
 	shell_prompt_close(&state->prompt);
 	shell_notice_close(&state->notice);
 	shell_find_close(&state->find);
@@ -6725,6 +7183,7 @@ shell_touch_round(
 	const struct shell_touch_event *input;
 	struct shell_touch_event local;
 	int row_action;
+	int bar_item;
 	unsigned row_index;
 	double largest_x;
 	double largest_y;
@@ -6785,6 +7244,7 @@ shell_touch_round(
 	/* The fingers' events (a touch pad's scrolling over a page that does not scroll is the wheel's, which the page's own scripts use). */
 	modifiers = shell_key_modifiers(state->window.modifiers);
 	row_action = SHELL_TABS_ACTION_NONE;
+	bar_item = -1;
 	row_index = 0U;
 	for (index = 0; index < state->window.touch_count; index++) {
 		/* The card's fingers are the card's: the page sees none of them. */
@@ -6812,7 +7272,7 @@ shell_touch_round(
 			continue;
 
 		/* A finger that went down on the row of tabs is the row's until it lifts. */
-		taken = shell_row_finger(state, input, &row_action, &row_index);
+		taken = shell_row_finger(state, input, &row_action, &row_index, &bar_item);
 		if (taken)
 			continue;
 
@@ -6885,9 +7345,11 @@ shell_touch_round(
 		shell_touch_page(state, &made);
 	}
 
-	/* What the row's finger asked for, once the round's events are the page's (a switch of tabs takes the fingers from it). */
+	/* What the row's or the bar's finger asked for, once the round's events are the page's (a switch of tabs takes the fingers from it). */
 	if (row_action != SHELL_TABS_ACTION_NONE)
 		shell_row_act(state, row_action, row_index);
+	if (bar_item != -1)
+		shell_bar_act(state, bar_item, 0);
 }
 
 /* Gives the view one event the fingers made for the page: a finger's down, move, up or cancel, or a tap. */

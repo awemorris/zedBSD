@@ -50,7 +50,6 @@ struct expected {
 struct fixture {
 	struct expected kept[KEPT_MOST];
 	size_t kept_count;
-	char first_draft[37];		/* of the user's, the least uuid */
 	char plain_draft[37];
 	char file_draft[37];
 	char payload_of_normal[37];
@@ -826,8 +825,6 @@ fixture_put(
 	(void)snprintf(fixture->file_draft, sizeof(fixture->file_draft), "%s", draft.uuid);
 	expect_draft(fixture, &draft, fixture->small, SMALL_BYTES);
 	mb_draft_clear(&draft);
-	(void)snprintf(fixture->first_draft, sizeof(fixture->first_draft), "%s",
-		       strcmp(fixture->plain_draft, fixture->file_draft) < 0 ? fixture->plain_draft : fixture->file_draft);
 	draft_put(world, "Going draft", "sent from here\n", NULL, 0U, NULL, &going);
 
 	/* The changes, into the queue. */
@@ -1285,19 +1282,51 @@ answer_of(
 	return -1;
 }
 
-/* K6: a draft saved while keeping, or between keeping and removing, is never lost. */
+/* The draft keeping reads first or last: the least or the greatest uuid of drafts/. */
 static void
-test_changed_meanwhile(void)
+draft_at_end(
+	const struct world *world,
+	int last,
+	char uuid[37])
+{
+	const struct dirent *entry;
+	DIR *stream;
+	char path[900];
+	size_t length;
+	int order;
+
+	uuid[0] = '\0';
+	account_path(world, "/drafts", path, sizeof(path));
+	stream = opendir(path);
+	CHECK(stream != NULL);
+	while (stream != NULL && (entry = readdir(stream)) != NULL) {
+		length = strlen(entry->d_name);
+		if (length != 41U || strcmp(entry->d_name + 36, ".json") != 0)
+			continue;
+		order = strncmp(entry->d_name, uuid, 36U);
+		if (uuid[0] == '\0' || (last ? order > 0 : order < 0))
+			(void)snprintf(uuid, 37U, "%.36s", entry->d_name);
+	}
+	if (stream != NULL)
+		closedir(stream);
+	CHECK(uuid[0] != '\0');
+}
+
+/*
+ * K6: a draft saved while keeping, after it was read (the first) or before
+ * (the last), makes keeping ask again and leaves no folder.
+ */
+static void
+test_changed_while_kept(
+	int last)
 {
 	struct world world;
 	struct fixture fixture;
 	struct reply reply;
 	struct mb_draft draft;
-	struct mb_draft late;
 	char directory[800];
-	char path[900];
+	char uuid[37];
 	uint32_t request;
-	int64_t through;
 
 	keep_world(&world);
 	fixture_put(&world, &fixture);
@@ -1306,11 +1335,12 @@ test_changed_meanwhile(void)
 	(void)unsetenv("MAIL_KEEP_STOP");
 	account_path(&world, "", directory, sizeof(directory));
 	CHECK(hold(&world, USE_REMOVAL) == 0);
-	reply = unsent(&world, &through);
+	reply = unsent(&world, NULL);
 	free(reply.json);
 	CHECK(ol_watch_send(world.watch, 0U, OL_OP_KEEP, "{\"account\":\"" ID_A "\"}", &request) == 0);
 	CHECK(daemon_stopped(&world, 30000));
-	CHECK(mb_draft_read(directory, fixture.first_draft, &draft) == 0);
+	draft_at_end(&world, last, uuid);
+	CHECK(mb_draft_read(directory, uuid, &draft) == 0);
 	free(draft.subject);
 	draft.subject = strdup("changed while kept");
 	CHECK(mb_draft_store(directory, &draft) == 0);
@@ -1319,6 +1349,26 @@ test_changed_meanwhile(void)
 	CHECK(answer_of(&world, request) == EAGAIN);
 	CHECK(folders_count(&world, "Unsent ", NULL, 0U) == 0U);
 	CHECK(folders_count(&world, ".Unsent ", NULL, 0U) == 0U);
+	world_end(&world);
+	fixture_free(&fixture);
+	printf("K6 %s done\n", last ? "last" : "first");
+}
+
+/* K6: a draft saved between keeping and removing is never lost. */
+static void
+test_changed_meanwhile(void)
+{
+	struct world world;
+	struct fixture fixture;
+	struct reply reply;
+	struct mb_draft late;
+	char path[900];
+	int64_t through;
+
+	keep_world(&world);
+	fixture_put(&world, &fixture);
+	keep_daemon(&world);
+	CHECK(hold(&world, USE_REMOVAL) == 0);
 
 	/* Between KEEP and FORGET. */
 	reply = unsent(&world, &through);
@@ -1636,6 +1686,8 @@ main(
 	test_killed("draft", 0);
 	test_killed("before_finish", 0);
 	test_killed("after_finish", 0);
+	test_changed_while_kept(0);
+	test_changed_while_kept(1);
 	test_changed_meanwhile();
 	test_failures_kept();
 	test_attachments_left();

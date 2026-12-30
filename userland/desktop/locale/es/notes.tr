@@ -38,6 +38,9 @@ msg	Select	Seleccionar
 msg	Text	Texto
 msg	View	Ver
 msg	Full Screen	Pantalla completa
+msg	Zoom In	Acercar
+msg	Zoom Out	Alejar
+msg	Whole Page	Página completa
 msg	No Recent Notes	No hay notas recientes
 # The toolbar's words (ui.c), short to fit the card.
 ctx	toolbar	Pen	Pluma

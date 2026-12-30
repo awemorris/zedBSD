@@ -1,0 +1,32 @@
+<!DOCTYPE html><meta charset="utf-8"><style>.p>*{all:revert}</style><div id=p class=p><span id=c></span></div><textarea id=t></textarea><iframe id=f></iframe>
+<script>
+// For each property and value: whether CSS.supports takes it, how the inline style reads back, and the computed value of the element and of its child.
+const say = (...words) => console.log('TT ' + words.join(' | '));
+const cases = {
+	'resize': ['none', 'BOTH', 'horizontal', 'vertical', 'block', 'inline', 'auto', 'both both'],
+	'text-rendering': ['auto', 'optimizeSpeed', 'optimizelegibility', 'geometricPrecision', 'x'],
+	'print-color-adjust': ['economy', 'exact', 'x'],
+	'-webkit-print-color-adjust': ['exact'],
+	'color-adjust': ['exact'],
+	'-webkit-font-smoothing': ['auto', 'none', 'antialiased', 'subpixel-antialiased', 'x'],
+	'-moz-osx-font-smoothing': ['grayscale'],
+	'forced-color-adjust': ['auto', 'none', 'preserve-parent-color', 'x'],
+	'empty-cells': ['show', 'hide', 'x'],
+	'text-size-adjust': ['auto', 'none', '100%', '0%', '12.5%', '-5%', '80', 'calc(50% + 50%)'],
+	'-webkit-text-size-adjust': ['100%'],
+	'font-optical-sizing': ['auto', 'none', 'x'],
+	'mask-type': ['luminance', 'alpha', 'x'],
+};
+for (const [name, values] of Object.entries(cases)) {
+	for (const value of [...values, 'inherit', 'initial', 'unset']) {
+		p.style.cssText = '';
+		p.style.setProperty(name, value);
+		say(name, value, CSS.supports(name, value), p.style.cssText, getComputedStyle(p).getPropertyValue(name), getComputedStyle(c).getPropertyValue(name));
+	}
+}
+p.style.cssText = '';
+say('ua', getComputedStyle(t).resize, getComputedStyle(f).resize, getComputedStyle(t).textRendering);
+p.style.resize = 'both';
+p.style.textRendering = 'optimizeSpeed';
+say('names', p.style.cssText, p.style.webkitFontSmoothing, 'printColorAdjust' in p.style, 'webkitPrintColorAdjust' in p.style, 'webkitTextSizeAdjust' in p.style, 'emptyCells' in p.style);
+</script>

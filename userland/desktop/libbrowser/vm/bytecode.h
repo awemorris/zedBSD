@@ -148,6 +148,9 @@ enum vm_opcode {
 	VM_OP_SET_HOME,		/* R function, R home object: a method made outside a class body remembers its home object */
 	VM_OP_SUPER_CONSTRUCT,	/* R dst, R first argument, N argument count: super(...), which binds this */
 	VM_OP_SUPER_CONSTRUCT_ARRAY,	/* R dst, R arguments (an array): super(...) with a spread */
+	VM_OP_SUPER_CALL,	/* R dst, R constructor, R new.target, R arguments (an array): the construction of super(...) for the constructor around an arrow function; this is not bound */
+	VM_OP_CHECK_UNBOUND,	/* R value: a ReferenceError unless the value is the empty value (a this that super() is about to bind) */
+	VM_OP_BIND_THIS,	/* R value: the frame's this (the empty value: none yet) */
 	VM_OP_NEW_PRIVATE_NAME,	/* R dst, C description: a class's new private name */
 	VM_OP_PRIVATE_GET,	/* R dst, R object, R private name */
 	VM_OP_PRIVATE_SET,	/* R object, R private name, R value */

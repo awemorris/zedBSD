@@ -450,3 +450,40 @@ cache knows nothing of the mount or the network.
 The cache has one lock, not held while a file is read, written or deleted.
 Its functions wait for the disk, so the threads that receive the kernel's
 requests do not call them.  `tests/remote-cache-host-test.sh` checks it.
+
+## The list of servers
+
+The servers the user keeps are in `~/.config/keiland/remote-servers.json`
+(`servers.c`), `{"version":1,"servers":[...]}`, at most 32 of them.  Each has
+an `id` (16 hexadecimal digits, drawn at random when it is added), the `name`
+of its directory, the parts of its place (`scheme`, `host`, `port`, `user`,
+`domain`, `place` for the share, `folder`), a `key_file` of SSH and the three
+choices `automatic`, `remember` and `guest`.  A registration never holds a
+password; what a user enters is kept by the account's secret store.
+
+- The file is written whole to a new file beside it (mode 0600) that replaces
+  it only once it is on the disk; the directory is made with mode 0700 when it
+  is missing.  A field that is not known is passed over.
+- A file of another version, that is not JSON, that holds a registration that
+  breaks the rules or two with one id or name, or that has more than 32 of them,
+  leaves the list broken: none is used and nothing is written over the file.
+- The rules: a host; every text UTF-8 without control characters; the scheme
+  `sftp` or `smb`; a name that is one name of a directory, not hidden, at most
+  240 bytes; no share, domain or guest for SFTP; a key file named from the root.
+- A registration added without a name takes its host (SFTP) or its share (SMB,
+  the host when there is none); a taken one takes ` 2`, ` 3` and so on.  A name
+  the user wrote that another has, the case of ASCII letters aside, is refused.
+- The secret of a password is kept under `remotefiles sftp://<user>@<host>:<port>`
+  or `remotefiles smb://<domain>;<user>@<host>`, so registrations that reach the
+  same server as the same user share it, and that of a key file's passphrase
+  under `remotefiles key <file>`.
+
+## Between the parent and a child
+
+The parent and each child speak over a stream socket (`wire.c`).  A message is
+a header of 16 bytes, little-endian (the magic `0x31574652`, version 1, the
+operation, the length of the text up to 64 KiB and 0), and a JSON text.  A
+wrong header ends the wire.  An answer to a question carries a password, so
+every byte is wiped from the wire's buffers as soon as it is sent or taken.
+
+`tests/remote-servers-host-test.sh` checks both.

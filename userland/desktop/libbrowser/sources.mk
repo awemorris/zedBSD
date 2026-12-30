@@ -143,7 +143,9 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
 	$(LIBBROWSER_DIR)/js/builtin_collection.c \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
-	$(LIBBROWSER_DIR)/js/tool.c
+	$(LIBBROWSER_DIR)/js/tool.c \
+	$(LIBBROWSER_DIR)/wasm/module.c \
+	$(LIBBROWSER_DIR)/wasm/reader.c
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
@@ -336,6 +338,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
+	$(LIBBROWSER_DIR)/page/grip.c \
 	$(LIBBROWSER_DIR)/page/file.c \
 	$(LIBBROWSER_DIR)/page/download.c \
 	$(LIBBROWSER_DIR)/page/resource.c \

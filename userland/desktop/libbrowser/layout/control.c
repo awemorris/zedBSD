@@ -45,6 +45,9 @@
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
+/* The side of the square at a corner of a box that takes its resize grip, in pixels at its zoom, as in Chromium. */
+#define CONTROL_GRIP		15
+
 /*
  * The scroll bar of a list box, in pixels at its zoom, as in Chromium's
  * Linux theme: its width (scrollbar-width auto and thin), the room left
@@ -513,6 +516,71 @@ layout_control_bar(
 	if (box->control != DOM_CONTROL_SELECT || box->list_rows == NULL)
 		return 0;
 	return layout_from_px((float)control_list_bar_width(box->style) * box->style->zoom_eff);
+}
+
+/*
+ * Finds the resize grip of a box: which way it can be resized by it
+ * (LAYOUT_GRIP_WIDTH and LAYOUT_GRIP_HEIGHT; 0: it has none) and the grip's
+ * square in the box's own coordinates (from its border box's top left), at the
+ * end of the lines at the bottom of its padding box.  A grip is on a box whose
+ * resize is not none, that is not replaced, and that scrolls (a textarea
+ * always).
+ */
+int
+layout_grip(
+	const struct layout_box *box,
+	layout_unit *x,
+	layout_unit *y,
+	layout_unit *size)
+{
+	const struct css_style *style;
+	layout_unit width;
+	layout_unit height;
+	int resize;
+	int vertical;
+	int clips;
+	int axes;
+
+	/* A box of an element, not a line of text or an inline box. */
+	style = box->style;
+	resize = style->hints[CSS_HINT_RESIZE];
+	if (resize == CSS_RESIZE_NONE || box->node == NULL || !box->node_element)
+		return 0;
+	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK)
+		return 0;
+
+	/* A textarea has one; another box only when it is not replaced and scrolls (overflow hidden, scroll or auto). */
+	if (box->control != DOM_CONTROL_TEXTAREA) {
+		if (box->control != DOM_CONTROL_NONE || box->replaced)
+			return 0;
+		clips = layout_clips(box);
+		if (!clips)
+			return 0;
+		if ((style->overflow_x == CSS_OVERFLOW_VISIBLE || style->overflow_x == CSS_OVERFLOW_CLIP) &&
+		    (style->overflow_y == CSS_OVERFLOW_VISIBLE || style->overflow_y == CSS_OVERFLOW_CLIP))
+			return 0;
+	}
+
+	/* The sides it changes: inline and block are the sides of the writing mode. */
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	if (resize == CSS_RESIZE_HORIZONTAL || (resize == CSS_RESIZE_INLINE && !vertical) || (resize == CSS_RESIZE_BLOCK && vertical))
+		axes = LAYOUT_GRIP_WIDTH;
+	else if (resize == CSS_RESIZE_VERTICAL || (resize == CSS_RESIZE_INLINE && vertical) || (resize == CSS_RESIZE_BLOCK && !vertical))
+		axes = LAYOUT_GRIP_HEIGHT;
+	else
+		axes = LAYOUT_GRIP_WIDTH | LAYOUT_GRIP_HEIGHT;
+
+	/* The square inside the bottom corner of the padding box, on the left when the lines go from right to left. */
+	*size = layout_from_px((float)CONTROL_GRIP * style->zoom_eff);
+	width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+	*x = box->border[CSS_LEFT];
+	if (style->direction != CSS_DIRECTION_RTL)
+		*x += width - *size;
+	*y = box->border[CSS_TOP] + height - *size;
+
+	/* Succeeded: the sides the grip changes. */
+	return axes;
 }
 
 /*

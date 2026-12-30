@@ -942,6 +942,8 @@ vm_jit_bl_refused(
 	const struct vm_heap *heap,
 	const struct vm_code *code)
 {
+	uint32_t opcode;
+	uint32_t pc;
 	int supported;
 
 	/* The macro assembler writes for no machine. */
@@ -964,6 +966,15 @@ vm_jit_bl_refused(
 	/* Every register and constant is within an instruction's displacement. */
 	if (code->register_count > (uint32_t)(INT32_MAX / 8) || code->constant_count > (uint32_t)(INT32_MAX / 8))
 		return E2BIG;
+
+	/* A super(...) that binds the this of a constructor around an arrow function is left to the interpreter. */
+	for (pc = 0; pc < code->word_count; pc += 1U + vm_opcodes[opcode].operand_count) {
+		opcode = code->words[pc];
+		if (opcode >= VM_OPCODE_COUNT)
+			return ENOTSUP;
+		if (opcode == VM_OP_SUPER_CALL || opcode == VM_OP_CHECK_UNBOUND || opcode == VM_OP_BIND_THIS)
+			return ENOTSUP;
+	}
 
 	/* It may be compiled. */
 	return 0;

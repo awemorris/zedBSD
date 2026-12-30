@@ -613,6 +613,7 @@ account stays.  With nothing to keep there is no folder.
 
 Counting records in `k/drafts` what the drafts look like (`mb_drafts_mark`),
 taken before they are read.  Keeping checks the bytes it writes against it,
+then looks at the drafts once more when all is written,
 and `forget`, called when the removal is marked and again right before the
 account's copy goes, answers `EAGAIN` when the drafts differ or were never
 counted.  Nothing here changes or removes anything of the account.
