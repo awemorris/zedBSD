@@ -315,16 +315,18 @@ kwl_volume_keep(
 {
 	unsigned value;
 	unsigned muted;
+	int sound;
 	char text[16];
 
 	/* Without the settings (the login screen), or before audiod ever reported, there is nothing to keep. */
 	if (server->settings == NULL || !volume_view.restored)
 		return;
 
-	/* audiod's volume when it is reached, else the last one shown. */
+	/* audiod's volume when there is sound (without a device it says 0), else the last one shown. */
 	value = volume_view.value;
 	muted = volume_view.muted;
-	if (volume_view.state.reachable) {
+	sound = volume_sound();
+	if (sound) {
 		value = volume_view.state.left;
 		muted = volume_view.state.muted;
 	}
