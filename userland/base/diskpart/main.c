@@ -34,6 +34,7 @@ static void show_machine(const struct dp_table *, const struct kern_block_info *
 enum batch_kind {
 	BATCH_ADD,
 	BATCH_DELETE,
+	BATCH_DELETE_EXACT,
 	BATCH_SET
 };
 
@@ -84,6 +85,7 @@ static const char *type_name_of(const char *guid);
 static int batch_slot(const char *text, unsigned *slot);
 static int batch_parse(int argc, char **argv, struct batch_operation *operations, unsigned *operation_count);
 static int batch_apply(struct dp_table *table, const struct batch_operation *operations, unsigned operation_count);
+static int batch_delete_exact(struct dp_table *table, const struct batch_operation *operation);
 static int batch_confirm(const struct kern_block_info *info);
 static int batch_disk(int argc, char **argv);
 
@@ -150,6 +152,7 @@ static void help(void)
 	puts("       diskpart init DISK DISKUUID [START COUNT TYPE PARTUUID NAME]...");
 	puts("       diskpart batch DISK OPERATION...");
 	puts("OPERATION: add SLOT START COUNT TYPE PARTUUID NAME | delete SLOT |");
+	puts("           delete-exact SLOT START COUNT PARTUUID |");
 	puts("           set SLOT TYPE PARTUUID NAME ATTRIBUTES (GPT only, one write).");
 	puts("SLOT is one-based; START/COUNT are decimal logical sectors.");
 	puts("TYPE: GPT GUID (PARTUUID required), or hexadecimal primary-MBR type.");
@@ -593,6 +596,7 @@ batch_parse(
 	int error;
 	int is_add;
 	int is_delete;
+	int is_delete_exact;
 	int is_set;
 
 	/* Reads the operations that follow the disk's name, one at a time. */
@@ -609,6 +613,7 @@ batch_parse(
 		word = argv[index];
 		is_add = strcmp(word, "add");
 		is_delete = strcmp(word, "delete");
+		is_delete_exact = strcmp(word, "delete-exact");
 		is_set = strcmp(word, "set");
 		if (is_add == 0) {
 			/* Reads add SLOT START COUNT TYPE PARTUUID NAME. */
@@ -637,6 +642,22 @@ batch_parse(
 			if (error != 0)
 				return EINVAL;
 			index += 2;
+		} else if (is_delete_exact == 0) {
+			/* Reads delete-exact SLOT START COUNT PARTUUID. */
+			if (argc - index < 5)
+				return EINVAL;
+			operation->kind = BATCH_DELETE_EXACT;
+			error = batch_slot(argv[index + 1], &operation->slot);
+			if (error != 0)
+				return EINVAL;
+			error = decimal(argv[index + 2], &operation->start);
+			if (error != 0)
+				return EINVAL;
+			error = decimal(argv[index + 3], &operation->count);
+			if (error != 0)
+				return EINVAL;
+			operation->uuid = argv[index + 4];
+			index += 5;
 		} else if (is_set == 0) {
 			/* Reads set SLOT TYPE PARTUUID NAME ATTRIBUTES. */
 			if (argc - index < 6)
@@ -657,18 +678,23 @@ batch_parse(
 			return EINVAL;
 		}
 
-		/* Refuses a GUID that is not one, before the device is touched. */
-		if (operation->kind != BATCH_DELETE) {
+		/* Refuses a type that is not a GUID, before the device is touched. */
+		if (operation->kind == BATCH_ADD || operation->kind == BATCH_SET) {
 			error = dp_guid_parse(operation->type, guid);
 			if (error != 0)
 				return EINVAL;
+		}
+
+		/* Refuses a PARTUUID that is not a GUID, which every operation but delete names. */
+		if (operation->kind != BATCH_DELETE) {
 			error = dp_guid_parse(operation->uuid, guid);
 			if (error != 0)
 				return EINVAL;
 		}
 
-		/* Refuses an empty addition. */
-		if (operation->kind == BATCH_ADD && operation->count == 0)
+		/* Refuses an empty addition, and an exact delete of an empty range. */
+		if ((operation->kind == BATCH_ADD || operation->kind == BATCH_DELETE_EXACT) &&
+		    operation->count == 0)
 			return EINVAL;
 
 		/* Counts the operation as taken. */
@@ -717,6 +743,9 @@ batch_apply(
 		case BATCH_DELETE:
 			error = dp_delete(table, operation->slot);
 			break;
+		case BATCH_DELETE_EXACT:
+			error = batch_delete_exact(table, operation);
+			break;
 		case BATCH_SET:
 			error = dp_modify(table, operation->slot, operation->type,
 			    operation->uuid, operation->name, operation->attributes);
@@ -739,6 +768,51 @@ batch_apply(
 		return ENOSPC;
 
 	/* Succeeded: the proposed table holds every operation. */
+	return 0;
+}
+
+/*
+ * Deletes the entry of a slot only when it is still the partition the caller
+ * named: its first sector, its size and its PARTUUID, so a table that changed
+ * since it was looked at loses no other partition.  Returns 0, or ESTALE when
+ * no entry is in the slot or it differs.
+ */
+static int
+batch_delete_exact(
+	struct dp_table *table,
+	const struct batch_operation *operation)
+{
+	const struct dp_part *part;
+	unsigned index;
+	int differs;
+	int error;
+
+	/* Finds the entry the slot holds now. */
+	part = NULL;
+	for (index = 0; index < table->count; index++) {
+		if (table->parts[index].slot == operation->slot)
+			part = &table->parts[index];
+	}
+
+	/* Refuses a slot that holds nothing. */
+	if (part == NULL)
+		return ESTALE;
+
+	/* Refuses an entry whose range is not the named one. */
+	if (part->start != operation->start || part->count != operation->count)
+		return ESTALE;
+
+	/* Refuses an entry whose PARTUUID is another, the case of the digits apart. */
+	differs = strcasecmp(part->uuid, operation->uuid);
+	if (differs != 0)
+		return ESTALE;
+
+	/* Deletes the entry, which changes only the table in memory. */
+	error = dp_delete(table, operation->slot);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slot is free in the proposed table. */
 	return 0;
 }
 

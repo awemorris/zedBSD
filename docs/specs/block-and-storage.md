@@ -94,6 +94,7 @@ once after one confirmation:
 | --- | --- |
 | `add SLOT START COUNT TYPE PARTUUID NAME` | a new entry in an unused slot |
 | `delete SLOT` | the entry is cleared |
+| `delete-exact SLOT START COUNT PARTUUID` | the entry of SLOT is cleared only when its first sector, size and PARTUUID (in either case) are these; otherwise, or for an unused slot, the operation is refused |
 | `set SLOT TYPE PARTUUID NAME ATTRIBUTES` | replaces type, PARTUUID, name and attribute bits (decimal); the range is kept |
 
 All numbers and GUIDs are checked before the disk is opened. A refused
