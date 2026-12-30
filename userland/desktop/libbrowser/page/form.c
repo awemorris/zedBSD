@@ -98,6 +98,9 @@ enum form_edit {
 	FORM_EDIT_FINISH,
 	FORM_EDIT_UP,
 	FORM_EDIT_DOWN,
+	/* The moves of a textarea's caret by the lines it shows. */
+	FORM_EDIT_PAGE_UP,
+	FORM_EDIT_PAGE_DOWN,
 	FORM_EDIT_NEWLINE
 };
 
@@ -176,6 +179,8 @@ static const struct form_key form_keys[] = {
 	{ "ArrowRight", FORM_EDIT_RIGHT },
 	{ "ArrowUp", FORM_EDIT_UP },
 	{ "ArrowDown", FORM_EDIT_DOWN },
+	{ "PageUp", FORM_EDIT_PAGE_UP },
+	{ "PageDown", FORM_EDIT_PAGE_DOWN },
 	{ "Home", FORM_EDIT_HOME },
 	{ "End", FORM_EDIT_END },
 	{ "Enter", FORM_EDIT_NEWLINE },
@@ -193,6 +198,7 @@ static const char *const form_widget_types[] = {
 
 static struct dom_element *form_editable(struct page *page);
 static int form_row_hidden(struct page *page, const struct dom_element *element);
+static int form_move_page(struct page *page, struct dom_element *element, int edit, int extend);
 static int form_typing(const char *text);
 static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, const char *text, long rows, unsigned modifiers, int *handled);
 static int form_is_text(int kind);
@@ -1224,6 +1230,7 @@ page_edit_key(
 	int letter;
 	int redo;
 	int edit;
+	int kind;
 	int error;
 
 	/* Undo and redo are the window's, whatever has the focus. */
@@ -1288,6 +1295,11 @@ page_edit_key(
 		else if (strcmp(key, "ArrowDown") == 0)
 			edit = FORM_EDIT_DOWN;
 	}
+
+	/* Page Up and Down are a textarea's own; in a field they scroll the page. */
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXTAREA && (edit == FORM_EDIT_PAGE_UP || edit == FORM_EDIT_PAGE_DOWN))
+		edit = FORM_EDIT_NONE;
 	if (!typing && edit == FORM_EDIT_NONE)
 		return 0;
 
@@ -2644,6 +2656,15 @@ form_edit_key(
 		if ((modifiers & BIND_MOD_SHIFT) != 0U)
 			extend = 1;
 		error = form_move(page, element, edit, extend);
+		return error;
+	}
+
+	/* Page Up and Down, which move the caret and the text by the same lines. */
+	if (edit == FORM_EDIT_PAGE_UP || edit == FORM_EDIT_PAGE_DOWN) {
+		extend = 0;
+		if ((modifiers & BIND_MOD_SHIFT) != 0U)
+			extend = 1;
+		error = form_move_page(page, element, edit == FORM_EDIT_PAGE_DOWN ? FORM_EDIT_DOWN : FORM_EDIT_UP, extend);
 		return error;
 	}
 
@@ -4962,6 +4983,67 @@ form_move(
 		return error;
 
 	/* Succeeded: the caret has moved. */
+	return 0;
+}
+
+/*
+ * Moves a textarea's caret up or down by the lines that fill seven eighths of what it shows (at least one), and its text
+ * by as much, so that the caret stays where it is on the screen.
+ */
+static int
+form_move_page(
+	struct page *page,
+	struct dom_element *element,
+	int edit,
+	int extend)
+{
+	struct page_scroll_state state;
+	const struct layout_box *box;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit line;
+	layout_unit ascent;
+	double goal;
+	int moves;
+	int rows;
+	int placed;
+	int error;
+
+	/* The textarea's box; one that is not shown keeps its caret. */
+	placed = page_layout_current(page);
+	if (placed)
+		placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return 0;
+
+	/* The lines a page is, and where its text goes with them. */
+	error = layout_control_line(tree, box->style, &line, &ascent);
+	if (error != 0)
+		return error;
+	rows = 1;
+	if (line > 0)
+		rows = (int)((box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]) / 8 * 7 / line);
+	if (rows < 1)
+		rows = 1;
+	goal = (double)layout_to_px(line) * rows;
+	if (edit == FORM_EDIT_UP)
+		goal = -goal;
+	(void)page_user_scroll_range(tree, element, &state);
+	goal += state.y;
+
+	/* The caret goes a line at a time, and keeps its column. */
+	for (moves = 0; moves < rows; moves++) {
+		error = form_move(page, element, edit, extend);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text follows, from where the caret's moves have scrolled it. */
+	(void)page_scroll_move(page, &element->node, 0.0, goal - element->scroll_y * state.zoom, NULL);
 	return 0;
 }
 
