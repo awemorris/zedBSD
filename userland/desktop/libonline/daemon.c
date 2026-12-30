@@ -1543,24 +1543,11 @@ daemon_apply_pause_state(
 		(void)pthread_mutex_unlock(&d->state_lock);
 
 		if (old_paused == 0 && new_paused != 0) {
+			/* The calls of the account's work end; the session goes on for what the user opens. */
 			if (w->cancel != NULL)
 				ol_cancel_set(w->cancel);
-			if (w->session != NULL)
-				ol_session_stop(w->session);
 		} else if (old_paused != 0 && new_paused == 0) {
-			if (w->cancel != NULL) {
-				struct ol_cancel *fresh_c;
-
-				if (ol_cancel_new(&fresh_c) == 0) {
-					struct ol_cancel *old_c;
-
-					(void)pthread_mutex_lock(&w->lock);
-					old_c = w->cancel;
-					w->cancel = fresh_c;
-					(void)pthread_mutex_unlock(&w->lock);
-					ol_cancel_free(old_c);
-				}
-			}
+			ol_cancel_reset(w->cancel);
 			(void)pthread_mutex_lock(&w->lock);
 			w->next_round_mono = ol_clock_ms();
 			(void)pthread_cond_broadcast(&w->cond);
@@ -2305,7 +2292,10 @@ daemon_reconcile(
 					(void)daemon_start_worker_thread(w);
 				}
 			} else {
-				w->missing_since_mono = 0;
+				if (w->missing_since_mono > 0) {
+					w->missing_since_mono = 0;
+					ol_cancel_reset(w->cancel);
+				}
 				if (w->thread_running == 0 && w->restarting == 0) {
 					free(w->settings);
 					w->settings = ex->settings != NULL ? strdup(ex->settings) : NULL;
@@ -2401,19 +2391,7 @@ daemon_reconcile(
 					w->account = *ta;
 					if (w->missing_since_mono > 0) {
 						w->missing_since_mono = 0;
-						if (w->cancel != NULL) {
-							struct ol_cancel *fresh_c;
-
-							if (ol_cancel_new(&fresh_c) == 0) {
-								struct ol_cancel *old_c;
-
-								(void)pthread_mutex_lock(&w->lock);
-								old_c = w->cancel;
-								w->cancel = fresh_c;
-								(void)pthread_mutex_unlock(&w->lock);
-								ol_cancel_free(old_c);
-							}
-						}
+						ol_cancel_reset(w->cancel);
 					}
 					if (w->thread_running == 0) {
 						(void)daemon_start_worker_thread(w);
@@ -2489,8 +2467,6 @@ daemon_reconcile(
 				w->missing_since_mono = now_ms;
 				if (w->cancel != NULL)
 					ol_cancel_set(w->cancel);
-				if (w->session != NULL)
-					ol_session_stop(w->session);
 			} else if (now_ms - w->missing_since_mono >= daemon_scale_ms(DAEMON_MISSING_GRACE_MS, 50LL)) {
 				daemon_request_worker_stop(w);
 				daemon_join_worker_thread(w);
@@ -4155,11 +4131,7 @@ daemon_worker_thread(
 		/* Retries opening a broken or ENOTSUP database on the 5-minute schedule. */
 		if (do_reopen != 0) {
 			daemon_worker_close_handles(w);
-			if (w->cancel != NULL) {
-				ol_cancel_free(w->cancel);
-				w->cancel = NULL;
-				(void)ol_cancel_new(&w->cancel);
-			}
+			ol_cancel_reset(w->cancel);
 			open_err = daemon_worker_open_handles(w);
 			now_ms = ol_clock_ms();
 			if (open_err != 0) {
@@ -4386,24 +4358,15 @@ daemon_worker_thread(
 	return NULL;
 }
 
-/* Replaces a cancelled ol_cancel token on worker w with a fresh unset token. */
+/*
+ * Unsets worker w's cancel token for the work after a hold or a release.  The
+ * token stays: calls still running and the main thread hold its pointer.
+ */
 static void
 daemon_worker_refresh_cancel(
 	struct ol_worker *w)
 {
-	struct ol_cancel *fresh_c;
-	struct ol_cancel *old_c;
-
-	if (w->cancel != NULL && ol_cancel_is_set(w->cancel) == 0)
-		return;
-	fresh_c = NULL;
-	if (ol_cancel_new(&fresh_c) != 0)
-		return;
-	(void)pthread_mutex_lock(&w->lock);
-	old_c = w->cancel;
-	w->cancel = fresh_c;
-	(void)pthread_mutex_unlock(&w->lock);
-	ol_cancel_free(old_c);
+	ol_cancel_reset(w->cancel);
 }
 
 /* Counts core damaged items: unreadable/damaged queue entries plus incoming .bad files. */
@@ -5044,8 +5007,6 @@ daemon_check_hold_timeouts_and_disconnects(
 			w->hold_cancel_sent = 1;
 			if (w->cancel != NULL)
 				ol_cancel_set(w->cancel);
-			if (w->session != NULL)
-				ol_session_stop(w->session);
 		}
 		if (w->held != 0 && w->hold_client_id != 0 &&
 		    ol_control_server_has_client(d->control, w->hold_client_id) == 0) {
