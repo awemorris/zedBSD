@@ -51,6 +51,15 @@
 #define TEST_QUIET (CE_CAN_QUIET | CE_CAN_QUIET_ONE)
 #define TEST_OWN (CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM | TEST_QUIET)
 
+/* What an invitation allows, with no row of one's own. */
+#define TEST_INVITED (CE_CAN_ALARM | CE_CAN_DELETE | TEST_QUIET)
+
+/* What an invitation allows when the copy is locked: only one's own part. */
+#define TEST_LOCKED (CE_CAN_ALARM | TEST_QUIET)
+
+/* The room of a list of many people. */
+#define TEST_PEOPLE_ROOM (64U * 1024U)
+
 /* The turns a series lists. */
 struct test_turns {
 	char titles[8][32];
@@ -79,6 +88,21 @@ static void test_all_day_series(void);
 static void test_time(const char *start, const char *zone, const char *name, int day, int hour, int64_t instant);
 static void test_times(void);
 static void test_rules(void);
+static struct ce_item *test_with(const char *fields);
+static void test_people(void);
+static void test_many_people(void);
+static void test_may(const char *fields, unsigned can, unsigned tells);
+static void test_abilities(void);
+static void test_notes(const char *description, const char *notes, int rich);
+static void test_reminders(const char *fields, unsigned alarm_count, unsigned marks);
+static void test_link(const char *fields, const char *link);
+static void test_body_alarms_links(void);
+static int test_calendar_read(const char *json, struct ce_calendar *calendar);
+static void test_access(const char *role, int shown, int can_write);
+static void test_calendar(void);
+static void test_types(void);
+static void test_remove_member(struct mj_value *object, struct mj_value *member);
+static void test_nulls(void);
 
 /* The example of the description: a weekly meeting run by the account. */
 static const char test_meeting_json[] =
@@ -101,6 +125,13 @@ main(void)
 	test_all_day_series();
 	test_times();
 	test_rules();
+	test_people();
+	test_many_people();
+	test_abilities();
+	test_body_alarms_links();
+	test_calendar();
+	test_types();
+	test_nulls();
 
 	/* Tells how the run went. */
 	if (failures != 0) {
@@ -695,4 +726,622 @@ test_rules(
 	CHECK((partly & CE_PARTLY_STRANGE) != 0U);
 	ce_item_free(item);
 	ce_item_free(read);
+}
+
+/* Reads an event at ten in Tokyo on a day of January with further members. */
+static struct ce_item *
+test_with(
+	const char *fields)
+{
+	const char *separator;
+	char json[2048];
+	struct ce_item *item;
+
+	/* Further members follow a comma. */
+	separator = ",";
+	if (fields[0] == '\0')
+		separator = "";
+	snprintf(json, sizeof(json),
+		 "{\"id\":\"w\",\"start\":{\"dateTime\":\"2027-01-05T10:00:00+09:00\",\"timeZone\":\"Asia/Tokyo\"},"
+		 "\"end\":{\"dateTime\":\"2027-01-05T11:00:00+09:00\",\"timeZone\":\"Asia/Tokyo\"}%s%s}",
+		 separator, fields);
+	item = test_item(json, NULL, NULL);
+
+	/* Succeeded: the item. */
+	return item;
+}
+
+/* Who is in the event, who is put in front, and one's own answer. */
+static void
+test_people(
+	void)
+{
+	static const char *const boss = "\"organizer\":{\"email\":\"boss@example.com\",\"displayName\":\"Boss\"}";
+	static const char *const mine = "\"organizer\":{\"email\":\"me@example.com\",\"self\":true}";
+	char fields[1024];
+	struct ce_item *item;
+	struct ce_item *read;
+	struct ce_event *event;
+
+	/* Invited: the organizer is put in front of the attendees. */
+	snprintf(fields, sizeof(fields),
+		 "%s,\"attendees\":[{\"email\":\"me@example.com\",\"self\":true,\"responseStatus\":\"accepted\"},"
+		 "{\"email\":\"room@example.com\",\"displayName\":\"Room\",\"resource\":true,\"optional\":true,\"responseStatus\":\"declined\"},"
+		 "{\"email\":\"may@example.com\",\"optional\":true,\"responseStatus\":\"needsAction\"},{\"comment\":\"nobody\"}]",
+		 boss);
+	item = test_with(fields);
+	read = test_again(item);
+	event = read->event;
+	CHECK(event->person_count == 4 && event->people_all == 4);
+	if (event->person_count == 4) {
+		CHECK(test_text_same(event->people[0].name, "Boss"));
+		CHECK(event->people[0].host == 1 && event->people[0].self == 0);
+		CHECK(event->people[1].self == 1 && event->people[1].host == 0 && event->people[1].answer == CE_ANSWER_YES);
+		CHECK(event->people[2].part == CE_PART_ROOM && event->people[2].answer == CE_ANSWER_NO);
+		CHECK(event->people[3].part == CE_PART_MAY && event->people[3].answer == CE_ANSWER_NONE);
+	}
+	CHECK(event->answer == CE_ANSWER_YES);
+	CHECK(event->can == (TEST_INVITED | CE_CAN_ANSWER));
+	CHECK((event->marks & TEST_TELLS_ALL) == TEST_TELLS);
+	ce_item_free(item);
+	ce_item_free(read);
+
+	/* An invitation through a group: no row of one's own, so no answer. */
+	snprintf(fields, sizeof(fields), "%s,\"attendees\":[{\"email\":\"team@example.com\"}]", boss);
+	item = test_with(fields);
+	CHECK(item->event->person_count == 2);
+	CHECK(item->event->answer == CE_ANSWER_NONE);
+	CHECK(item->event->can == TEST_INVITED);
+	CHECK((item->event->marks & TEST_TELLS_ALL) == TEST_TELLS);
+	ce_item_free(item);
+
+	/* An organizer marked among the attendees is not put in front again. */
+	snprintf(fields, sizeof(fields),
+		 "%s,\"attendees\":[{\"email\":\"boss@example.com\",\"organizer\":true},{\"email\":\"me@example.com\",\"self\":true,\"responseStatus\":\"tentative\"}]",
+		 boss);
+	item = test_with(fields);
+	CHECK(item->event->person_count == 2);
+	CHECK(item->event->person_count == 2 && item->event->people[0].host == 1);
+	CHECK(item->event->answer == CE_ANSWER_MAYBE);
+	ce_item_free(item);
+
+	/* An empty list takes no organizer. */
+	snprintf(fields, sizeof(fields), "%s,\"attendees\":[]", boss);
+	item = test_with(fields);
+	CHECK(item->event->person_count == 0 && item->event->people_all == 0);
+	CHECK(item->event->answer == CE_ANSWER_NONE);
+	CHECK((item->event->marks & TEST_TELLS_ALL) == 0);
+	ce_item_free(item);
+
+	/* One's own event with only oneself takes no organizer either. */
+	snprintf(fields, sizeof(fields), "%s,\"attendees\":[{\"email\":\"me@example.com\",\"self\":true}]", mine);
+	item = test_with(fields);
+	CHECK(item->event->person_count == 1 && item->event->people_all == 1);
+	CHECK(item->event->answer == CE_ANSWER_NONE);
+	CHECK(item->event->can == TEST_OWN);
+	CHECK((item->event->marks & TEST_TELLS_ALL) == 0);
+	ce_item_free(item);
+
+	/* People the service left out are others, and add no number. */
+	snprintf(fields, sizeof(fields), "%s,\"attendees\":[{\"email\":\"me@example.com\",\"self\":true}],\"attendeesOmitted\":true", mine);
+	item = test_with(fields);
+	CHECK(item->event->person_count == 1 && item->event->people_all == 1);
+	CHECK(item->event->answer == CE_ANSWER_HOST);
+	CHECK(item->event->can == TEST_OWN);
+	CHECK((item->event->marks & TEST_TELLS_ALL) == TEST_TELLS);
+	ce_item_free(item);
+}
+
+/* 250 attendees with the account last; the organizer among them or not. */
+static void
+test_many_people(
+	void)
+{
+	char *attendees;
+	char *json;
+	size_t used;
+	size_t i;
+	struct ce_item *item;
+	struct ce_item *read;
+	struct ce_event *event;
+	unsigned listed;
+	unsigned last_self;
+	int self;
+	int host;
+
+	/* Room for the list and the element. */
+	attendees = malloc(TEST_PEOPLE_ROOM);
+	CHECK(attendees != NULL);
+	json = malloc(TEST_PEOPLE_ROOM + 1024U);
+	CHECK(json != NULL);
+	if (attendees == NULL || json == NULL) {
+		free(attendees);
+		free(json);
+		return;
+	}
+
+	/* First the organizer is put in front, then it is one of the list. */
+	for (listed = 0U; listed < 2U; listed++) {
+		used = (size_t)snprintf(attendees, TEST_PEOPLE_ROOM, "[");
+		for (i = 0; i < 249U - listed; i++)
+			used += (size_t)snprintf(attendees + used, TEST_PEOPLE_ROOM - used, "{\"email\":\"p%zu@example.com\"},", i);
+		if (listed != 0U)
+			used += (size_t)snprintf(attendees + used, TEST_PEOPLE_ROOM - used, "{\"email\":\"boss@example.com\",\"organizer\":true},");
+		(void)snprintf(attendees + used, TEST_PEOPLE_ROOM - used, "{\"email\":\"me@example.com\",\"self\":true}]");
+
+		snprintf(json, TEST_PEOPLE_ROOM + 1024U,
+			 "{\"id\":\"p\",\"start\":{\"date\":\"2027-02-02\"},\"end\":{\"date\":\"2027-02-03\"},"
+			 "\"organizer\":{\"email\":\"boss@example.com\"},\"attendees\":%s}",
+			 attendees);
+		item = test_item(json, NULL, NULL);
+		read = test_again(item);
+		event = item->event;
+		CHECK(event->person_count == 200);
+		CHECK(event->people_all == 250U + 1U - listed);
+		self = 0;
+		host = 0;
+		last_self = 0U;
+		for (i = 0; i < event->person_count; i++) {
+			self += event->people[i].self;
+			host += event->people[i].host;
+			if (event->people[i].self != 0)
+				last_self = (unsigned)i;
+		}
+		CHECK(self == 1);
+		CHECK(host == 1);
+		CHECK(last_self == 199U);
+		CHECK(read->event->people_all == event->people_all);
+		ce_item_free(item);
+		ce_item_free(read);
+	}
+
+	free(attendees);
+	free(json);
+}
+
+/* Reads an event with further members and checks what may be done. */
+static void
+test_may(
+	const char *fields,
+	unsigned can,
+	unsigned tells)
+{
+	struct ce_item *item;
+	struct ce_item *read;
+
+	/* The record read back says the same. */
+	item = test_with(fields);
+	read = test_again(item);
+	if (read->event->can != can)
+		printf("  can %#x for %s\n", read->event->can, fields);
+	CHECK(read->event->can == can);
+	CHECK((read->event->marks & TEST_TELLS_ALL) == tells);
+	ce_item_free(item);
+	ce_item_free(read);
+}
+
+/* The special types, and who may do what with a locked copy or not. */
+static void
+test_abilities(
+	void)
+{
+	static const char *const special[] = {
+		"birthday", "fromGmail", "focusTime", "outOfOffice", "workingLocation", "somethingNew"
+	};
+	static const char *const own =
+		"\"organizer\":{\"email\":\"me@example.com\",\"self\":true},"
+		"\"attendees\":[{\"email\":\"me@example.com\",\"self\":true,\"organizer\":true},{\"email\":\"a@example.com\"}]";
+	static const char *const invited =
+		"\"organizer\":{\"email\":\"boss@example.com\"},"
+		"\"attendees\":[{\"email\":\"boss@example.com\",\"organizer\":true},{\"email\":\"me@example.com\",\"self\":true}]";
+	static const char *const alone = "\"organizer\":{\"email\":\"boss@example.com\"}";
+	char fields[1024];
+	size_t i;
+
+	/* A special event is only looked at; others are still told. */
+	for (i = 0; i < sizeof(special) / sizeof(special[0]); i++) {
+		snprintf(fields, sizeof(fields), "%s,\"eventType\":\"%s\"", own, special[i]);
+		test_may(fields, 0U, TEST_TELLS);
+	}
+	snprintf(fields, sizeof(fields), "%s,\"eventType\":\"default\"", own);
+	test_may(fields, TEST_OWN, TEST_TELLS);
+
+	/* One's own, invited, invited with the right to change, and alone. */
+	test_may(own, TEST_OWN, TEST_TELLS);
+	test_may(invited, TEST_INVITED | CE_CAN_ANSWER, TEST_TELLS);
+	snprintf(fields, sizeof(fields), "%s,\"guestsCanModify\":true", invited);
+	test_may(fields, TEST_OWN | CE_CAN_ANSWER, TEST_TELLS);
+	test_may(alone, TEST_OWN, 0U);
+
+	/* The same, on a locked copy. */
+	snprintf(fields, sizeof(fields), "%s,\"locked\":true", own);
+	test_may(fields, TEST_LOCKED, TEST_TELLS);
+	snprintf(fields, sizeof(fields), "%s,\"locked\":true", invited);
+	test_may(fields, TEST_LOCKED | CE_CAN_ANSWER, TEST_TELLS);
+	snprintf(fields, sizeof(fields), "%s,\"guestsCanModify\":true,\"locked\":true", invited);
+	test_may(fields, TEST_LOCKED | CE_CAN_ANSWER, TEST_TELLS);
+	snprintf(fields, sizeof(fields), "%s,\"locked\":true", alone);
+	test_may(fields, TEST_LOCKED, 0U);
+}
+
+/* Reads a description. */
+static void
+test_notes(
+	const char *description,
+	const char *notes,
+	int rich)
+{
+	char fields[256];
+	struct ce_item *item;
+	struct ce_item *read;
+
+	snprintf(fields, sizeof(fields), "\"description\":\"%s\"", description);
+	item = test_with(fields);
+	read = test_again(item);
+	CHECK(test_text_same(read->event->notes, notes));
+	CHECK(((read->event->marks & CE_NOTES_RICH) != 0) == rich);
+	CHECK(((read->event->more & CE_MORE_RICH) != 0) == rich);
+	ce_item_free(item);
+	ce_item_free(read);
+}
+
+/* Reads reminders and checks the count of alarms and the marks of them. */
+static void
+test_reminders(
+	const char *fields,
+	unsigned alarm_count,
+	unsigned marks)
+{
+	struct ce_item *item;
+	struct ce_item *read;
+
+	item = test_with(fields);
+	read = test_again(item);
+	CHECK(read->event->alarm_count == alarm_count);
+	CHECK((read->event->marks & (CE_ALARM_DEFAULT | CE_ALARM_NONE)) == marks);
+	ce_item_free(item);
+	ce_item_free(read);
+}
+
+/* Reads the link. */
+static void
+test_link(
+	const char *fields,
+	const char *link)
+{
+	struct ce_item *item;
+
+	item = test_with(fields);
+	CHECK(test_text_same(item->event->link, link));
+	ce_item_free(item);
+}
+
+/* The body, the alarms, the link and what an event holds more of. */
+static void
+test_body_alarms_links(
+	void)
+{
+	char fields[1024];
+	size_t used;
+	struct ce_item *item;
+	struct ce_item *read;
+	int i;
+
+	/* A '<' with no '>' after it is text; a tag makes the body HTML. */
+	test_notes("a < b", "a < b", 0);
+	test_notes("a > b < c", "a > b < c", 0);
+	test_notes("<b>x</b>", "x", 1);
+	test_notes("a\\r\\nb", "a\nb", 0);
+
+	/* The calendar's own, twelve that pop up, the same twice, by mail only, and none told. */
+	test_reminders("\"reminders\":{\"useDefault\":true}", 0U, CE_ALARM_DEFAULT);
+	used = (size_t)snprintf(fields, sizeof(fields), "\"reminders\":{\"useDefault\":false,\"overrides\":[");
+	for (i = 1; i <= 12; i++)
+		used += (size_t)snprintf(fields + used, sizeof(fields) - used, "{\"method\":\"popup\",\"minutes\":%d},", i);
+	(void)snprintf(fields + used, sizeof(fields) - used, "{\"method\":\"popup\",\"minutes\":1}]}");
+	item = test_with(fields);
+	CHECK(item->event->alarm_count == 10);
+	CHECK(item->event->alarms[0] == 1 && item->event->alarms[9] == 10);
+	ce_item_free(item);
+	test_reminders("\"reminders\":{\"useDefault\":false,\"overrides\":[{\"method\":\"popup\",\"minutes\":5},{\"method\":\"popup\",\"minutes\":5}]}", 1U, 0U);
+	test_reminders("\"reminders\":{\"useDefault\":false,\"overrides\":[{\"method\":\"email\",\"minutes\":5}]}", 0U, CE_ALARM_NONE);
+	test_reminders("\"reminders\":{\"useDefault\":false}", 0U, CE_ALARM_NONE);
+	test_reminders("\"summary\":\"x\"", 0U, CE_ALARM_NONE);
+
+	/* The video entry, then the meeting's address, then the page; secure ones only. */
+	test_link("\"conferenceData\":{\"entryPoints\":[{\"entryPointType\":\"phone\",\"uri\":\"https://p\"},"
+		  "{\"entryPointType\":\"video\",\"uri\":\"https://meet/v\"}]},\"hangoutLink\":\"https://h\",\"htmlLink\":\"https://e\"",
+		  "https://meet/v");
+	test_link("\"conferenceData\":{\"entryPoints\":[{\"entryPointType\":\"video\",\"uri\":\"http://meet/v\"}]},"
+		  "\"hangoutLink\":\"https://h\",\"htmlLink\":\"https://e\"", "https://h");
+	test_link("\"hangoutLink\":\"http://h\",\"htmlLink\":\"https://e\"", "https://e");
+	test_link("\"htmlLink\":\"http://e\"", NULL);
+
+	/* What the event holds that the record does not. */
+	item = test_with("\"attachments\":[{\"title\":\"a\"}],\"conferenceData\":{},\"colorId\":\"4\",\"visibility\":\"confidential\","
+			 "\"transparency\":\"transparent\",\"extendedProperties\":{\"private\":{\"k\":\"v\"}},\"description\":\"<i>x</i>\"");
+	read = test_again(item);
+	CHECK(read->event->more == (CE_MORE_ATTACHMENTS | CE_MORE_ONLINE | CE_MORE_COLOR | CE_MORE_PRIVATE | CE_MORE_SHOW |
+				    CE_MORE_RICH | CE_MORE_OTHER));
+	CHECK((read->event->marks & CE_PRIVATE) != 0);
+	CHECK(read->event->show == CE_SHOW_FREE);
+	ce_item_free(item);
+	ce_item_free(read);
+	item = test_with("\"status\":\"tentative\",\"visibility\":\"private\",\"hangoutLink\":\"https://h\"");
+	CHECK(item->event->show == CE_SHOW_TENTATIVE);
+	CHECK(item->event->more == (CE_MORE_SHOW | CE_MORE_PRIVATE | CE_MORE_ONLINE));
+	ce_item_free(item);
+	item = test_with("\"visibility\":\"public\",\"transparency\":\"opaque\",\"attachments\":[]");
+	CHECK(item->event->show == CE_SHOW_BUSY && item->event->more == 0);
+	CHECK((item->event->marks & CE_PRIVATE) == 0);
+	ce_item_free(item);
+}
+
+/* Reads one entry of the calendar list. */
+static int
+test_calendar_read(
+	const char *json,
+	struct ce_calendar *calendar)
+{
+	struct mj_value *value;
+	int error;
+
+	value = NULL;
+	error = ol_json_parse(json, strlen(json), &value);
+	CHECK(error == 0);
+	error = gc_calendar_read(value, 3, calendar);
+	mj_free(value);
+
+	/* Reports what the reader said. */
+	return error;
+}
+
+/* Reads a calendar with one access role. */
+static void
+test_access(
+	const char *role,
+	int shown,
+	int can_write)
+{
+	char json[256];
+	struct ce_calendar calendar;
+	int error;
+
+	snprintf(json, sizeof(json), "{\"id\":\"c\",\"accessRole\":\"%s\"}", role);
+	error = test_calendar_read(json, &calendar);
+	if (shown != 0) {
+		CHECK(error == 0);
+		CHECK(calendar.can_write == can_write);
+	} else {
+		CHECK(error == ENOTSUP);
+		CHECK(calendar.id == NULL);
+	}
+	ce_calendar_clear(&calendar);
+}
+
+/* The fields of a calendar, who may write it, and what is not shown. */
+static void
+test_calendar(
+	void)
+{
+	static const char *const mine =
+		"{\"id\":\"me@example.com\",\"etag\":\"\\\"1\\\"\",\"summary\":\"Me\",\"summaryOverride\":\"Mine\",\"timeZone\":\"Asia/Tokyo\","
+		"\"backgroundColor\":\"#0088aA\",\"primary\":true,\"accessRole\":\"owner\",\"selected\":true,"
+		"\"defaultReminders\":[{\"method\":\"popup\",\"minutes\":10},{\"method\":\"email\",\"minutes\":30},{\"method\":\"popup\",\"minutes\":60}]}";
+	struct ce_calendar calendar;
+	struct ce_calendar read;
+	char stream[CE_STREAM_ROOM];
+	char *text;
+	size_t length;
+	int error;
+
+	error = test_calendar_read(mine, &calendar);
+	CHECK(error == 0);
+	error = ce_stream_of("me@example.com", stream);
+	CHECK(error == 0);
+	CHECK(test_text_same(calendar.stream, stream));
+	CHECK(test_text_same(calendar.id, "me@example.com"));
+	CHECK(test_text_same(calendar.name, "Mine"));
+	CHECK(test_text_same(calendar.zone, "Asia/Tokyo"));
+	CHECK(test_text_same(calendar.etag, "\"1\""));
+	CHECK(calendar.has_color == 1 && calendar.color == 0x0088AAU);
+	CHECK(calendar.first == 1 && calendar.can_write == 1 && calendar.selected == 1 && calendar.one_alarm == 0);
+	CHECK(calendar.alarm_count == 2 && calendar.alarms[0] == 10 && calendar.alarms[1] == 60);
+	CHECK(calendar.mode == CE_MODE_DELTA);
+	CHECK(calendar.order == 3);
+
+	/* The record of it reads back. */
+	text = NULL;
+	length = 0U;
+	error = ce_calendar_write(&calendar, &text, &length);
+	CHECK(error == 0);
+	if (error == 0) {
+		error = ce_calendar_read(text, length, &read);
+		CHECK(error == 0);
+		CHECK(test_text_same(read.name, "Mine"));
+		CHECK(read.alarm_count == 2 && read.one_alarm == 0);
+		ce_calendar_clear(&read);
+	}
+	free(text);
+	ce_calendar_clear(&calendar);
+
+	/* Who may write it, and who only sees busy times. */
+	test_access("owner", 1, 1);
+	test_access("writer", 1, 1);
+	test_access("writerWithoutPrivateAccess", 1, 1);
+	test_access("reader", 1, 0);
+	test_access("freeBusyReader", 0, 0);
+	test_access("none", 0, 0);
+
+	/* The name of the calendar itself, a hidden one, and a colour with no number sign. */
+	error = test_calendar_read("{\"id\":\"c\",\"summary\":\"Holidays\",\"selected\":true,\"hidden\":true,\"backgroundColor\":\"0088aa\"}",
+				   &calendar);
+	CHECK(error == 0);
+	CHECK(test_text_same(calendar.name, "Holidays"));
+	CHECK(calendar.selected == 0 && calendar.has_color == 0 && calendar.first == 0);
+	ce_calendar_clear(&calendar);
+
+	/* A removed one is not shown, and one with no id is refused. */
+	error = test_calendar_read("{\"id\":\"c\",\"deleted\":true,\"accessRole\":\"owner\"}", &calendar);
+	CHECK(error == ENOTSUP && calendar.id == NULL);
+	error = test_calendar_read("{\"summary\":\"c\"}", &calendar);
+	CHECK(error == EINVAL && calendar.id == NULL);
+}
+
+/* Fields of the wrong type: only times and ids refuse. */
+static void
+test_types(
+	void)
+{
+	static const char *const fields[] = {
+		"\"summary\":5", "\"location\":5", "\"description\":5", "\"attendees\":{}", "\"attendees\":[\"x\"]",
+		"\"attendees\":[{\"email\":5}]", "\"organizer\":\"x\"", "\"reminders\":\"x\"", "\"reminders\":{\"overrides\":{}}",
+		"\"reminders\":{\"overrides\":[{\"method\":\"popup\",\"minutes\":\"soon\"}]}", "\"attachments\":\"x\"",
+		"\"conferenceData\":5", "\"hangoutLink\":5", "\"htmlLink\":5", "\"colorId\":5", "\"visibility\":5",
+		"\"transparency\":5", "\"status\":5", "\"eventType\":5", "\"etag\":5", "\"iCalUID\":5", "\"recurringEventId\":5",
+		"\"recurrence\":\"x\"", "\"guestsCanModify\":\"x\"", "\"locked\":\"x\"", "\"extendedProperties\":5",
+		"\"attendeesOmitted\":\"x\""
+	};
+	static const char *const refused[] = {
+		"{\"start\":{\"date\":\"2027-02-02\"}}",
+		"{\"id\":null,\"start\":{\"date\":\"2027-02-02\"}}",
+		"{\"id\":\"\",\"start\":{\"date\":\"2027-02-02\"}}",
+		"{\"id\":5,\"start\":{\"date\":\"2027-02-02\"}}",
+		"{\"id\":\"r\"}",
+		"{\"id\":\"r\",\"start\":null}",
+		"{\"id\":\"r\",\"start\":\"x\"}",
+		"{\"id\":\"r\",\"start\":{}}",
+		"{\"id\":\"r\",\"start\":{\"date\":5}}",
+		"{\"id\":\"r\",\"start\":{\"date\":\"2027-02-30\"}}",
+		"{\"id\":\"r\",\"start\":{\"date\":\"2027-02-02T00:00:00Z\"}}",
+		"{\"id\":\"r\",\"start\":{\"dateTime\":5}}",
+		"{\"id\":\"r\",\"start\":{\"dateTime\":\"soon\"}}",
+		"{\"id\":\"r\",\"start\":{\"dateTime\":\"2027-02-30T01:00:00Z\"}}",
+		"{\"id\":\"r\",\"start\":{\"dateTime\":\"2027-02-02T01:00:00Z\",\"timeZone\":5}}",
+		"{\"id\":\"r\",\"start\":{\"dateTime\":\"2027-02-02T01:00:00Z\"},\"end\":5}",
+		"{\"id\":\"r\",\"start\":{\"dateTime\":\"2027-02-02T01:00:00Z\"},\"end\":{\"dateTime\":\"tomorrow\"}}",
+		"{\"id\":\"r\",\"start\":{\"date\":\"2027-02-02\"},\"end\":{\"dateTime\":\"2027-02-02T01:00:00Z\"}}",
+		"{\"id\":\"r\",\"recurringEventId\":\"m\",\"originalStartTime\":5,\"start\":{\"date\":\"2027-02-02\"}}"
+	};
+	char json[1024];
+	char *long_id;
+	size_t i;
+	struct ce_item *item;
+
+	/* A field of the wrong type is taken as missing. */
+	for (i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		item = test_with(fields[i]);
+		CHECK(item->kind == CE_ITEM_ONE);
+		CHECK(item->event->title == NULL);
+		ce_item_free(item);
+	}
+
+	/* A time or an id that cannot be read refuses the element. */
+	for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+		snprintf(json, sizeof(json), "%s", refused[i]);
+		test_refused(json, NULL);
+	}
+
+	/* An id of 2,049 bytes is refused. */
+	long_id = malloc(4096U);
+	CHECK(long_id != NULL);
+	if (long_id == NULL)
+		return;
+	strcpy(long_id, "{\"id\":\"");
+	memset(long_id + 7, 'a', 2049U);
+	strcpy(long_id + 7 + 2049, "\",\"start\":{\"date\":\"2027-02-02\"}}");
+	test_refused(long_id, NULL);
+	free(long_id);
+}
+
+/* Takes one member out of an object. */
+static void
+test_remove_member(
+	struct mj_value *object,
+	struct mj_value *member)
+{
+	struct mj_value *previous;
+	struct mj_value *at;
+
+	previous = NULL;
+	for (at = object->child; at != NULL && at != member; at = at->next)
+		previous = at;
+	if (previous == NULL) {
+		object->child = member->next;
+	} else {
+		previous->next = member->next;
+	}
+	if (object->tail == member)
+		object->tail = previous;
+	member->next = NULL;
+	mj_free(member);
+}
+
+/* Every member of the example made null or left out: only the id and the start refuse. */
+static void
+test_nulls(
+	void)
+{
+	struct gc_where where;
+	struct mj_value *value;
+	struct mj_value *member;
+	struct ce_item *item;
+	int count;
+	int which;
+	int mode;
+	int needed;
+	int same;
+	int i;
+	int error;
+
+	where.stream = TEST_STREAM;
+	where.zone = NULL;
+	where.series_start = NULL;
+
+	/* Counts the members of the example. */
+	value = NULL;
+	error = ol_json_parse(test_meeting_json, strlen(test_meeting_json), &value);
+	CHECK(error == 0);
+	count = 0;
+	for (member = value->child; member != NULL; member = member->next)
+		count++;
+	mj_free(value);
+
+	/* Takes each member out, then makes each null. */
+	for (mode = 0; mode < 2; mode++) {
+		for (which = 0; which < count; which++) {
+			value = NULL;
+			error = ol_json_parse(test_meeting_json, strlen(test_meeting_json), &value);
+			CHECK(error == 0);
+			member = value->child;
+			for (i = 0; i < which; i++)
+				member = member->next;
+			needed = 0;
+			same = strcmp(member->key, "id");
+			if (same == 0)
+				needed = 1;
+			same = strcmp(member->key, "start");
+			if (same == 0)
+				needed = 1;
+			if (mode == 0) {
+				test_remove_member(value, member);
+			} else {
+				member->type = MJ_LITERAL;
+				free(member->text);
+				member->text = strdup("null");
+				mj_free(member->child);
+				member->child = NULL;
+				member->tail = NULL;
+			}
+			item = NULL;
+			error = gc_event_read(value, &where, &item);
+			if (needed != 0) {
+				CHECK(error == EINVAL);
+			} else {
+				CHECK(error == 0);
+			}
+			ce_item_free(item);
+			mj_free(value);
+		}
+	}
 }
