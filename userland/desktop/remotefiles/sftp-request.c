@@ -65,6 +65,7 @@ rf_sftp_request(
 	struct rf_link *link;
 	uint8_t wanted;
 	int ended;
+	int state;
 	int error;
 
 	/* Nothing was told yet. */
@@ -74,6 +75,11 @@ rf_sftp_request(
 	ended = rf_call_ended(call);
 	if (ended != 0)
 		return ended;
+
+	/* A dead connection sends nothing, so that no change is left in doubt. */
+	state = rf_sftp_state(place->sftp);
+	if (state != 0)
+		return ENOTCONN;
 
 	/* Builds the paths the server is told before the lock is taken. */
 	path[0] = '\0';
@@ -199,6 +205,10 @@ rf_sftp_finish_file(
 		queued = 1;
 		rf_sftp_ask_queued(&closing->ask);
 	}
+
+	/* A file that was written and cannot be closed may not be whole on the server. */
+	if (queued == 0 && file->writing != 0)
+		call->unsure = 1;
 
 	/* What the server says of the file, when it says. */
 	if (attributes != NULL) {

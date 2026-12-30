@@ -11,7 +11,7 @@
  *
  * A folder is looked through sixteen levels deep (a folder met again
  * on the way down, through a link, is passed over) for .m4a, .mp4,
- * .mp3 and .wav files with sound; each file's tags (tags.c) give its song.  The
+ * .mp3, .wav and .flac files with sound; each file's tags (tags.c) give its song.  The
  * tags are kept in a cache file by the file's size and time, so that
  * a file not changed is not read again; the covers are not kept
  * there, but read from the file of the album's first song with one
@@ -147,7 +147,7 @@ static char library_cache_path[LIBRARY_PATH_MAX];
 static int library_cache_chosen;
 
 /* The endings of the names of a song's file, matched without regard to case. */
-static const char *const library_suffixes[] = { ".m4a", ".mp4", ".mp3", ".wav" };
+static const char *const library_suffixes[] = { ".m4a", ".mp4", ".mp3", ".wav", ".flac" };
 
 static int library_walk(const char *folder, int depth, const dev_t *devices, const ino_t *nodes);
 static int library_file(const char *path, const struct stat *status);

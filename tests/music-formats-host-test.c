@@ -534,12 +534,13 @@ check_end(
 	expect(status == ENODATA, what);
 }
 
-/* What the browser answers for the WAVE and MP3 media types. */
+/* What the browser answers for the WAVE, MP3 and FLAC media types. */
 static void
 check_types(void)
 {
 	static const char *const names[] = {"audio/wav", "audio/wave", "audio/x-wav", "audio/vnd.wave", "Audio/WAVE"};
 	static const char *const mpeg[] = {"audio/mpeg", "audio/mp3", "audio/x-mp3", "Audio/MPEG"};
+	static const char *const flac[] = {"audio/flac", "audio/x-flac", "Audio/FLAC"};
 	char type[128];
 	unsigned given;
 	unsigned kinds;
@@ -566,6 +567,20 @@ check_types(void)
 		expect(error == 0 && given == MEDIA_TYPE_NO, "no MP3 in Media Source");
 	}
 	check_type("video/mpeg", MEDIA_TYPE_NO);
+
+	/* FLAC: as MP3, its type names its codec. */
+	for (index = 0U; index < sizeof(flac) / sizeof(flac[0]); index++) {
+		check_type(flac[index], MEDIA_TYPE_PROBABLY);
+		(void)snprintf(type, sizeof(type), "%s; codecs=\"flac\"", flac[index]);
+		check_type(type, MEDIA_TYPE_PROBABLY);
+		(void)snprintf(type, sizeof(type), "%s; codecs=\"mp3\"", flac[index]);
+		check_type(type, MEDIA_TYPE_NO);
+		(void)snprintf(type, sizeof(type), "%s; codecs=\"1\"", flac[index]);
+		check_type(type, MEDIA_TYPE_NO);
+		error = wb_media_type_check(flac[index], strlen(flac[index]), MEDIA_TYPE_MSE, &given, &kinds);
+		expect(error == 0 && given == MEDIA_TYPE_NO, "no FLAC in Media Source");
+	}
+	check_type("video/flac", MEDIA_TYPE_NO);
 }
 
 /* One answer of canPlayType. */

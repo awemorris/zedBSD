@@ -393,8 +393,8 @@ int media_encoder_set_quantizer(struct media_encoder *encoder, unsigned qp);
 /*
  * Writes the codec data of a form (MEDIA_CODEC_DATA_*) into buffer and its
  * size into *length.  Returns 0; ENOBUFS when size is too small (*length
- * is the size needed); ENOTSUP for a form the codec has no such data in
- * (or AVCC, which is not made yet); EINVAL; MEDIA_PROBLEM_LOST.
+ * is the size needed); ENOTSUP for a form the codec has no such data in;
+ * EINVAL; MEDIA_PROBLEM_LOST.
  */
 int media_encoder_codec_data(const struct media_encoder *encoder, unsigned form, uint8_t *buffer, size_t size, size_t *length);
 

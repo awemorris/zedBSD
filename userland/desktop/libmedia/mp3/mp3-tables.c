@@ -11,37 +11,55 @@
  * scalefactor bands of each sampling rate, the scalefactor lengths, the low
  * rates' scalefactor partitions, the preemphasis table and the synthesis
  * window.  Values only.
- *
- * ISO/IEC 11172-3 Annex B, ISO/IEC 13818-3 2.4.3.2 and Annex B.
- * Intermediate transcription: ffmpeg-9.0.2/libavcodec/mpegaudiodec_common.c, mpegaudiodsp_data.c.
- * Archive SHA-256: 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
- * Source SHA-256: e6a415c3c47670217b49a97ca71adbbed4d98433d852e276539293465cb67151, b4c590d2bc880017cdda8c857f4340274449f4749c992f1d1cef785f9196d7a8
- * No implementation code or optimized decoding tables are copied.
  */
 
 #include "mp3-tables.h"
 
-/* Huffman table 1: 2 by 2, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 1: 2 by 2, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_1[4] = {
 	{ 1, 1 }, { 1, 3 },
 	{ 1, 2 }, { 0, 3 },
 };
 
-/* Huffman table 2: 3 by 3, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 2: 3 by 3, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_2[9] = {
 	{ 1, 1 }, { 2, 3 }, { 1, 6 },
 	{ 3, 3 }, { 1, 3 }, { 1, 5 },
 	{ 3, 5 }, { 2, 5 }, { 0, 6 },
 };
 
-/* Huffman table 3: 3 by 3, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 3: 3 by 3, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_3[9] = {
 	{ 3, 2 }, { 2, 2 }, { 1, 6 },
 	{ 1, 3 }, { 1, 2 }, { 1, 5 },
 	{ 3, 5 }, { 2, 5 }, { 0, 6 },
 };
 
-/* Huffman table 5: 4 by 4, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 5: 4 by 4, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_5[16] = {
 	{ 1, 1 }, { 2, 3 }, { 6, 6 }, { 5, 7 },
 	{ 3, 3 }, { 1, 3 }, { 4, 6 }, { 4, 7 },
@@ -49,7 +67,13 @@ static const struct mp3_code mp3_codes_5[16] = {
 	{ 6, 7 }, { 1, 6 }, { 1, 7 }, { 0, 8 },
 };
 
-/* Huffman table 6: 4 by 4, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 6: 4 by 4, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_6[16] = {
 	{ 7, 3 }, { 3, 3 }, { 5, 5 }, { 1, 7 },
 	{ 6, 3 }, { 2, 2 }, { 3, 4 }, { 2, 5 },
@@ -57,7 +81,13 @@ static const struct mp3_code mp3_codes_6[16] = {
 	{ 3, 6 }, { 3, 5 }, { 2, 6 }, { 0, 7 },
 };
 
-/* Huffman table 7: 6 by 6, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 7: 6 by 6, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_7[36] = {
 	{ 1, 1 }, { 2, 3 }, { 10, 6 }, { 19, 8 }, { 16, 8 }, { 10, 9 },
 	{ 3, 3 }, { 3, 4 }, { 7, 6 }, { 10, 7 }, { 5, 7 }, { 3, 8 },
@@ -67,7 +97,13 @@ static const struct mp3_code mp3_codes_7[36] = {
 	{ 6, 8 }, { 4, 8 }, { 5, 9 }, { 3, 10 }, { 2, 10 }, { 0, 10 },
 };
 
-/* Huffman table 8: 6 by 6, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 8: 6 by 6, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_8[36] = {
 	{ 3, 2 }, { 4, 3 }, { 6, 6 }, { 18, 8 }, { 12, 8 }, { 5, 9 },
 	{ 5, 3 }, { 1, 2 }, { 2, 4 }, { 16, 8 }, { 9, 8 }, { 3, 8 },
@@ -77,7 +113,13 @@ static const struct mp3_code mp3_codes_8[36] = {
 	{ 12, 9 }, { 4, 8 }, { 4, 9 }, { 1, 9 }, { 1, 11 }, { 0, 11 },
 };
 
-/* Huffman table 9: 6 by 6, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 9: 6 by 6, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_9[36] = {
 	{ 7, 3 }, { 5, 3 }, { 9, 5 }, { 14, 6 }, { 15, 8 }, { 7, 9 },
 	{ 6, 3 }, { 4, 3 }, { 5, 4 }, { 5, 5 }, { 6, 6 }, { 7, 8 },
@@ -87,7 +129,13 @@ static const struct mp3_code mp3_codes_9[36] = {
 	{ 14, 8 }, { 4, 7 }, { 6, 8 }, { 2, 8 }, { 6, 9 }, { 0, 9 },
 };
 
-/* Huffman table 10: 8 by 8, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 10: 8 by 8, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_10[64] = {
 	{ 1, 1 }, { 2, 3 }, { 10, 6 }, { 23, 8 }, { 35, 9 }, { 30, 9 }, { 12, 9 }, { 17, 10 },
 	{ 3, 3 }, { 3, 4 }, { 8, 6 }, { 12, 7 }, { 18, 8 }, { 21, 9 }, { 12, 8 }, { 7, 8 },
@@ -99,7 +147,13 @@ static const struct mp3_code mp3_codes_10[64] = {
 	{ 9, 9 }, { 8, 8 }, { 7, 9 }, { 8, 10 }, { 4, 10 }, { 4, 11 }, { 2, 11 }, { 0, 11 },
 };
 
-/* Huffman table 11: 8 by 8, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 11: 8 by 8, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_11[64] = {
 	{ 3, 2 }, { 4, 3 }, { 10, 5 }, { 24, 7 }, { 34, 8 }, { 33, 9 }, { 21, 8 }, { 15, 9 },
 	{ 5, 3 }, { 3, 3 }, { 4, 4 }, { 10, 6 }, { 32, 8 }, { 17, 8 }, { 11, 7 }, { 10, 8 },
@@ -111,7 +165,13 @@ static const struct mp3_code mp3_codes_11[64] = {
 	{ 11, 8 }, { 4, 7 }, { 6, 8 }, { 6, 9 }, { 6, 10 }, { 3, 10 }, { 2, 10 }, { 0, 10 },
 };
 
-/* Huffman table 12: 8 by 8, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 12: 8 by 8, the code and its bits for x (row) and y (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_12[64] = {
 	{ 9, 4 }, { 6, 3 }, { 16, 5 }, { 33, 7 }, { 41, 8 }, { 39, 9 }, { 38, 9 }, { 26, 9 },
 	{ 7, 3 }, { 5, 3 }, { 6, 4 }, { 9, 5 }, { 23, 7 }, { 16, 7 }, { 26, 8 }, { 11, 8 },
@@ -123,7 +183,14 @@ static const struct mp3_code mp3_codes_12[64] = {
 	{ 27, 9 }, { 12, 8 }, { 8, 8 }, { 12, 9 }, { 6, 9 }, { 3, 9 }, { 1, 9 }, { 0, 10 },
 };
 
-/* Huffman table 13: 16 by 16, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 13: 16 by 16, the code and its bits for x (row) and y
+ * (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_13[256] = {
 	{ 1, 1 }, { 5, 4 }, { 14, 6 }, { 21, 7 }, { 34, 8 }, { 51, 9 }, { 46, 9 }, { 71, 10 }, { 42, 9 }, { 52, 10 }, { 68, 11 }, { 52, 11 }, { 67, 12 }, { 44, 12 }, { 43, 13 }, { 19, 13 },
 	{ 3, 3 }, { 4, 4 }, { 12, 6 }, { 19, 7 }, { 31, 8 }, { 26, 8 }, { 44, 9 }, { 33, 9 }, { 31, 9 }, { 24, 9 }, { 32, 10 }, { 24, 10 }, { 31, 11 }, { 35, 12 }, { 22, 12 }, { 14, 12 },
@@ -143,7 +210,14 @@ static const struct mp3_code mp3_codes_13[256] = {
 	{ 16, 12 }, { 15, 12 }, { 17, 13 }, { 27, 14 }, { 25, 14 }, { 20, 14 }, { 29, 15 }, { 11, 14 }, { 17, 15 }, { 12, 15 }, { 16, 16 }, { 8, 16 }, { 1, 19 }, { 1, 18 }, { 0, 19 }, { 1, 16 },
 };
 
-/* Huffman table 15: 16 by 16, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 15: 16 by 16, the code and its bits for x (row) and y
+ * (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_15[256] = {
 	{ 7, 3 }, { 12, 4 }, { 18, 5 }, { 53, 7 }, { 47, 7 }, { 76, 8 }, { 124, 9 }, { 108, 9 }, { 89, 9 }, { 123, 10 }, { 108, 10 }, { 119, 11 }, { 107, 11 }, { 81, 11 }, { 122, 12 }, { 63, 13 },
 	{ 13, 4 }, { 5, 3 }, { 16, 5 }, { 27, 6 }, { 46, 7 }, { 36, 7 }, { 61, 8 }, { 51, 8 }, { 42, 8 }, { 70, 9 }, { 52, 9 }, { 83, 10 }, { 65, 10 }, { 41, 10 }, { 59, 11 }, { 36, 11 },
@@ -163,7 +237,14 @@ static const struct mp3_code mp3_codes_15[256] = {
 	{ 71, 12 }, { 37, 11 }, { 34, 11 }, { 30, 11 }, { 28, 11 }, { 20, 11 }, { 17, 11 }, { 26, 12 }, { 21, 12 }, { 16, 12 }, { 10, 12 }, { 6, 12 }, { 8, 13 }, { 6, 13 }, { 2, 13 }, { 0, 13 },
 };
 
-/* Huffman table 16: 16 by 16, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 16: 16 by 16, the code and its bits for x (row) and y
+ * (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_16[256] = {
 	{ 1, 1 }, { 5, 4 }, { 14, 6 }, { 44, 8 }, { 74, 9 }, { 63, 9 }, { 110, 10 }, { 93, 10 }, { 172, 11 }, { 149, 11 }, { 138, 11 }, { 242, 12 }, { 225, 12 }, { 195, 12 }, { 376, 13 }, { 17, 9 },
 	{ 3, 3 }, { 4, 4 }, { 12, 6 }, { 20, 7 }, { 35, 8 }, { 62, 9 }, { 53, 9 }, { 47, 9 }, { 83, 10 }, { 75, 10 }, { 68, 10 }, { 119, 11 }, { 201, 12 }, { 107, 11 }, { 207, 12 }, { 9, 8 },
@@ -183,7 +264,14 @@ static const struct mp3_code mp3_codes_16[256] = {
 	{ 12, 9 }, { 10, 8 }, { 7, 8 }, { 11, 9 }, { 10, 9 }, { 17, 10 }, { 11, 10 }, { 9, 10 }, { 13, 11 }, { 12, 11 }, { 10, 11 }, { 7, 11 }, { 5, 11 }, { 3, 11 }, { 1, 11 }, { 3, 8 },
 };
 
-/* Huffman table 24: 16 by 16, the code and its bits for x (row) and y (column). */
+/*
+ * Huffman table 24: 16 by 16, the code and its bits for x (row) and y
+ * (column).
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_huffsymbols, mpa_hufflens, mpa_huff_sizes_minus_one).
+ */
 static const struct mp3_code mp3_codes_24[256] = {
 	{ 15, 4 }, { 13, 4 }, { 46, 6 }, { 80, 7 }, { 146, 8 }, { 262, 9 }, { 248, 9 }, { 434, 10 }, { 426, 10 }, { 669, 11 }, { 653, 11 }, { 649, 11 }, { 621, 11 }, { 517, 11 }, { 1032, 12 }, { 88, 9 },
 	{ 14, 4 }, { 12, 4 }, { 21, 5 }, { 38, 6 }, { 71, 7 }, { 130, 8 }, { 122, 8 }, { 216, 9 }, { 209, 9 }, { 198, 9 }, { 327, 10 }, { 345, 10 }, { 319, 10 }, { 297, 10 }, { 279, 10 }, { 42, 8 },
@@ -232,7 +320,14 @@ const struct mp3_codebook mp3_codebooks[MP3_CODEBOOKS] = {
 	{ mp3_codes_24, 16 },
 };
 
-/* The Huffman table and the linbits each table_select names; table -1 is not allowed. */
+/*
+ * The Huffman table and the linbits each table_select names; table -1 is not
+ * allowed.
+ *
+ * ISO/IEC 11172-3 2.4.2.7 and Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (ff_mpa_huff_data).
+ */
 const struct mp3_select mp3_table_select[32] = {
 	{ 0, 0 }, { 1, 0 }, { 2, 0 }, { 3, 0 }, { -1, 0 }, { 5, 0 }, { 6, 0 }, { 7, 0 },
 	{ 8, 0 }, { 9, 0 }, { 10, 0 }, { 11, 0 }, { 12, 0 }, { 13, 0 }, { -1, 0 }, { 15, 0 },
@@ -240,7 +335,13 @@ const struct mp3_select mp3_table_select[32] = {
 	{ 24, 4 }, { 24, 5 }, { 24, 6 }, { 24, 7 }, { 24, 8 }, { 24, 9 }, { 24, 11 }, { 24, 13 },
 };
 
-/* The count1 tables A and B: the code and its bits for v w x y as four bits. */
+/*
+ * The count1 tables A and B: the code and its bits for v w x y as four bits.
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (mpa_quad_codes, mpa_quad_bits).
+ */
 const struct mp3_code mp3_quads[2][16] = {
 	{
 		{ 1, 1 }, { 5, 4 }, { 4, 4 }, { 5, 5 }, { 6, 4 }, { 5, 6 }, { 4, 5 }, { 4, 6 },
@@ -252,7 +353,14 @@ const struct mp3_code mp3_quads[2][16] = {
 	},
 };
 
-/* The ends of the long scalefactor bands in lines, by the rate's row. */
+/*
+ * The ends of the long scalefactor bands in lines, by the rate's row.
+ *
+ * ISO/IEC 11172-3 Annex B and ISO/IEC 13818-3 Annex B; the rows of 11025,
+ * 12000 and 8000 Hz are of the MPEG-2.5 extension, which neither has.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (ff_band_size_long, the widths summed here).
+ */
 const uint16_t mp3_band_long[9][23] = {
 	{ 0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576 },
 	{ 0, 4, 8, 12, 16, 20, 24, 30, 36, 42, 50, 60, 72, 88, 106, 128, 156, 190, 230, 276, 330, 384, 576 },
@@ -265,7 +373,15 @@ const uint16_t mp3_band_long[9][23] = {
 	{ 0, 12, 24, 36, 48, 60, 72, 88, 108, 132, 160, 192, 232, 280, 336, 400, 476, 566, 568, 570, 572, 574, 576 },
 };
 
-/* The ends of the short scalefactor bands in lines of one window, by the rate's row. */
+/*
+ * The ends of the short scalefactor bands in lines of one window, by the
+ * rate's row.
+ *
+ * ISO/IEC 11172-3 Annex B and ISO/IEC 13818-3 Annex B; the rows of 11025,
+ * 12000 and 8000 Hz are of the MPEG-2.5 extension, which neither has.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (ff_band_size_short, the widths summed here).
+ */
 const uint16_t mp3_band_short[9][14] = {
 	{ 0, 4, 8, 12, 16, 22, 30, 40, 52, 66, 84, 106, 136, 192 },
 	{ 0, 4, 8, 12, 16, 22, 28, 38, 50, 64, 80, 100, 126, 192 },
@@ -278,13 +394,26 @@ const uint16_t mp3_band_short[9][14] = {
 	{ 0, 8, 16, 24, 36, 52, 72, 96, 124, 160, 162, 164, 166, 192 },
 };
 
-/* The bits of the two scalefactor groups by scalefac_compress (MPEG-1). */
+/*
+ * The bits of the two scalefactor groups by scalefac_compress (MPEG-1).
+ *
+ * ISO/IEC 11172-3 2.4.2.7.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (ff_slen_table).
+ */
 const uint8_t mp3_slen[2][16] = {
 	{ 0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4 },
 	{ 0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3 },
 };
 
-/* The scalefactors in each of the four parts at the low rates: six kinds of channel, by long, short and mixed blocks. */
+/*
+ * The scalefactors in each of the four parts at the low rates: six kinds of
+ * channel, by long, short and mixed blocks.
+ *
+ * ISO/IEC 13818-3 2.4.3.2.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (ff_lsf_nsf_table).
+ */
 const uint8_t mp3_low_bands[6][3][4] = {
 	{ { 6, 5, 5, 5 }, { 9, 9, 9, 9 }, { 6, 9, 9, 9 } },
 	{ { 6, 5, 7, 3 }, { 9, 9, 12, 6 }, { 6, 9, 12, 6 } },
@@ -294,12 +423,24 @@ const uint8_t mp3_low_bands[6][3][4] = {
 	{ { 8, 8, 5, 0 }, { 15, 12, 9, 0 }, { 6, 18, 9, 0 } },
 };
 
-/* The preemphasis added to the long bands' scalefactors. */
+/*
+ * The preemphasis added to the long bands' scalefactors.
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodec_common.c
+ * (ff_mpa_pretab).
+ */
 const uint8_t mp3_pretab[22] = {
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0,
 };
 
-/* The synthesis window D, times 65536. */
+/*
+ * The synthesis window D, times 65536.
+ *
+ * ISO/IEC 11172-3 Annex B.
+ * Values referenced: ffmpeg-9.0.2 libavcodec/mpegaudiodsp_data.c
+ * (ff_mpa_enwindow, the first half; the rest follows from its symmetry).
+ */
 const int32_t mp3_window[512] = {
 	0, -1, -1, -1, -1, -1, -1, -2,
 	-2, -2, -2, -3, -3, -4, -4, -5,

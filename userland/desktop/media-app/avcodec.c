@@ -174,7 +174,8 @@ static const struct codec_name codec_names[] = {
 	{ MEDIA_CODEC_MP3, "mp3" },
 	{ MEDIA_CODEC_VORBIS, "vorbis" },
 	{ MEDIA_CODEC_THEORA, "theora" },
-	{ MEDIA_CODEC_MJPEG, "mjpeg" }
+	{ MEDIA_CODEC_MJPEG, "mjpeg" },
+	{ MEDIA_CODEC_FLAC, "flac" }
 };
 
 /*
@@ -329,9 +330,9 @@ addin_open(
 		return ENOMEM;
 	}
 
-	/* Vorbis and Theora read their three headers from the extradata, which the stream does not repeat. */
+	/* Vorbis and Theora read their headers, and FLAC its STREAMINFO, from the extradata, which the stream does not repeat. */
 	needs_extradata = 0;
-	if (track->codec == MEDIA_CODEC_VORBIS || track->codec == MEDIA_CODEC_THEORA)
+	if (track->codec == MEDIA_CODEC_VORBIS || track->codec == MEDIA_CODEC_THEORA || track->codec == MEDIA_CODEC_FLAC)
 		needs_extradata = 1;
 	if (needs_extradata && track->private_size != 0) {
 		status = addin_extradata(decoder, found, track);
@@ -917,7 +918,7 @@ codec_find_all(void)
 	if (status == 0)
 		status = codec_find(codec.swscale, "sws_freeContext", &codec.sws_freeContext);
 
-	/* The codec parameters that carry a decoder's extradata (Vorbis, Theora). */
+	/* The codec parameters that carry a decoder's extradata (Vorbis, Theora, FLAC). */
 	if (status == 0)
 		status = codec_find(codec.avcodec, "avcodec_parameters_alloc", &codec.avcodec_parameters_alloc);
 	if (status == 0)
