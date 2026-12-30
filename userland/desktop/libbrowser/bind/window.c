@@ -716,6 +716,7 @@ bind_window_detach(
 
 	/* Detached contexts no longer deliver tasks, jobs or observer callbacks. */
 	window->detached = 1;
+	window->planned_form = 0;
 	window->canvas_noted = NULL;
 	bind_frames_detach(window);
 
