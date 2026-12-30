@@ -73,6 +73,10 @@ static unsigned item_next;
 static struct terminal_screen screen;
 static unsigned width;
 
+/* The writes since the editor last asked for a key, and the most of them the line's keys took. */
+static unsigned writes;
+static unsigned writes_most;
+
 static int checks;
 static int failures;
 
@@ -184,6 +188,11 @@ test_read(
 
 	(void)descriptor;
 	(void)length;
+
+	/* What a key changed is on its way when the next is asked for. */
+	if (writes > writes_most)
+		writes_most = writes;
+	writes = 0U;
 	while (item_next < item_count) {
 		item = &items[item_next];
 		item_next++;
@@ -215,6 +224,7 @@ test_write(
 	size_t at;
 
 	(void)descriptor;
+	writes++;
 	bytes = data;
 	for (at = 0U; at < length; at++) {
 		if (bytes[at] == '\n')
@@ -327,6 +337,12 @@ edit(
 	line = readline(PROMPT);
 	CHECK(item_next == item_count);
 	CHECK(line != NULL && strcmp(line, returned) == 0);
+
+	/* Each key's change of the screen is one write, so that a terminal never shows half of it. */
+	CHECK(writes_most <= 1U);
+	CHECK(writes <= 1U);
+	writes_most = 0U;
+	writes = 0U;
 
 	/* The output after Enter starts on a row of its own. */
 	terminal_screen_write(&screen, (const unsigned char *)"after\r\n", 7U);
