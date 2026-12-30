@@ -805,6 +805,12 @@ struct dom_element {
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;
+	/*
+	 * A marquee's motion (DOM_MARQUEE_*), and its time in the page's milliseconds: when it began while it runs, how long
+	 * it had run while it is stopped.
+	 */
+	int marquee_state;
+	double marquee_time;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
 	/* The place the element took last in the top layer (a larger number is above), kept while a transition holds it there after it left. */
@@ -1123,6 +1129,8 @@ struct dom_document {
 	uint32_t images_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/* Set, and never cleared, once a marquee was made in the document or came into it: without it the page looks for none to move. */
+	int marquee_seen;
 	/*
 	 * What a document that shows a PDF file holds for it (pdf/pdf-view.c; the DOM knows nothing of that module):
 	 * its state and the function that lets it go (NULL: the document shows none).  pdf_release is called when the
@@ -1498,6 +1506,11 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* A node's count of children with bits that went past what it holds: the children are all looked at. */
 #define DOM_CHANGED_UNCOUNTED		0xFFFFU
+
+/* A marquee's motion (struct dom_element marquee_state): it begins with the next frame, runs, or was stopped by a script. */
+#define DOM_MARQUEE_WAITING	0
+#define DOM_MARQUEE_RUNNING	1
+#define DOM_MARQUEE_STOPPED	2
 
 /* How many changes a document records before it stops telling them apart and asks for a full style and layout. */
 #define DOM_CHANGE_LIMIT		10000U

@@ -2058,6 +2058,7 @@ geometry_measure(
 	double scroll_y;
 	double value;
 	unsigned axes;
+	int marquee;
 	int found;
 	int root;
 	int size;
@@ -2105,6 +2106,7 @@ geometry_measure(
 	geometry_scroll(window, &scroll_x, &scroll_y);
 
 	/* Chooses the measure. */
+	marquee = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_MARQUEE);
 	value = 0.0;
 	switch (part) {
 	case GEOMETRY_CLIENT_WIDTH:
@@ -2152,14 +2154,14 @@ geometry_measure(
 		if (root)
 			value = scroll_y;
 		else if (found && box.block && box.scrolls)
-			value = element->scroll_y;
+			value = marquee ? 0.0 : element->scroll_y;
 		break;
 	case GEOMETRY_SCROLL_LEFT:
-		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls. */
+		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls (not a marquee's motion). */
 		if (root)
 			value = scroll_x;
 		else if (found && box.block && box.scrolls)
-			value = element->scroll_x;
+			value = marquee ? 0.0 : element->scroll_x;
 		break;
 	case GEOMETRY_OFFSET_WIDTH:
 		/* The border box's width (an inline box's lines' together). */
