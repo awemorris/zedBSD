@@ -9,8 +9,9 @@
  * Tests Files' readings done away from the window's thread
  * (userland/desktop/files/read.c, with dir.c, work.c and mounts.c): a
  * folder read by a job is what fm_dir_read reads, the window's thread asks
- * no file system, a dropped reading stops at its next item, and a check
- * looks only at what it was asked to.
+ * no file system, the names are there to take before the items are asked, a
+ * dropped reading stops at its next item, and a check looks only at what it
+ * was asked to.
  *
  * stat, lstat, opendir and readdir are wrapped: they are counted, the
  * window's thread apart, a pool's lstat stops at a gate when a case says so,
@@ -92,6 +93,7 @@ static void *nothing(void *argument);
 static void case_same_as_direct(void);
 static void case_unreadable(void);
 static void case_no_kinds(void);
+static void case_partial(void);
 static void case_dropped(void);
 static void case_check(void);
 static void case_trash(void);
@@ -197,6 +199,7 @@ main(
 	case_same_as_direct();
 	case_unreadable();
 	case_no_kinds();
+	case_partial();
 	case_dropped();
 	case_check();
 	case_trash();
@@ -702,6 +705,91 @@ case_no_kinds(void)
 	entry = entry_of(&listing, "to-file");
 	check(entry != NULL && entry->link == 1 && entry->folder == 0, "a link is known by its name's kind");
 	fm_dir_free(&listing);
+}
+
+/* The names are taken once while the items are asked, and their figures after; a place is kept for each. */
+static void
+case_partial(void)
+{
+	struct fm_work_pool *pool;
+	struct fm_work *work;
+	struct fm_listing names;
+	struct fm_listing whole;
+	struct fm_entry missing;
+	char path[64];
+	size_t index;
+	size_t known;
+	size_t changed;
+	int taken;
+	int right;
+	int done;
+
+	/* Five files of different sizes. */
+	(void)mkdir("part", 0755);
+	for (index = 0U; index < 5U; index++) {
+		snprintf(path, sizeof(path), "part/p%u", (unsigned)index);
+		write_file(path, "xxxxx" + 4U - index);
+	}
+
+	/* The reading stands at its first item: the names are there, without figures. */
+	pool = fm_work_open();
+	gate_shut(1);
+	work = fm_read_start(pool, "part", 0);
+	check(gate_waits_for_a_thread() == 1, "the reading asks its first item");
+	memset(&names, 0, sizeof(names));
+	count_reset();
+	taken = fm_read_names(work, &names);
+	check(taken == 1 && names.count == 5U && names.error == 0, "the names are taken while the items are asked");
+	check(fm_read_figures(work, &names) == 0U, "no figures came yet");
+	check(count_window() == 0, "the window's thread asks no file system for the names");
+	known = 0U;
+	for (index = 0U; index < names.count; index++)
+		known += (size_t)names.entries[index].known;
+	check(known == 0U, "the names come without figures");
+
+	/* They are taken once. */
+	memset(&whole, 0, sizeof(whole));
+	taken = fm_read_names(work, &whole);
+	check(taken == 0 && whole.count == 0U, "the names are taken once");
+
+	/* The items answer: each name gets the figures of its own place. */
+	gate_shut(0);
+	done = fm_work_wait(work, LONG_MS);
+	check(done == 1, "the reading ends");
+	fm_dir_sort(&names, FM_SORT_NAME, 1);
+	changed = fm_read_figures(work, &names);
+	right = 0;
+	for (index = 0U; index < names.count; index++) {
+		if (names.entries[index].known != 0 &&
+		    names.entries[index].size == (uint64_t)(names.entries[index].name[1] - '0') + 1U)
+			right++;
+	}
+	check(changed == 5U && right == 5, "each figure goes to its own item");
+	check(fm_read_figures(work, &names) == 0U, "a figure comes once");
+	fm_read_take(work, &whole);
+	check(whole.count == 5U && whole.entries[0].known != 0, "the whole listing is still taken");
+	fm_work_drop(work);
+	fm_dir_free(&names);
+	fm_dir_free(&whole);
+
+	/* An empty folder and a missing one have no names to take ahead. */
+	work = fm_read_start(pool, "empty", 0);
+	(void)fm_work_wait(work, LONG_MS);
+	memset(&names, 0, sizeof(names));
+	check(fm_read_names(work, &names) == 0, "an empty folder shows nothing ahead");
+	fm_work_drop(work);
+	work = fm_read_start(pool, "missing", 0);
+	(void)fm_work_wait(work, LONG_MS);
+	check(fm_read_names(work, &names) == 0, "a folder that cannot be read shows nothing ahead");
+	fm_work_drop(work);
+	fm_work_close(pool);
+	check(threads_settle(base_threads) == 1, "the pool's threads end");
+
+	/* An item that cannot be asked has been asked all the same. */
+	memset(&missing, 0, sizeof(missing));
+	missing.name = "gone";
+	missing.path = "part/gone";
+	check(fm_dir_status(&missing) != 0 && missing.known == 1, "a failed status is an answer");
 }
 
 /* A reading dropped while it asks goes no further than the item it is at. */
