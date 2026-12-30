@@ -139,7 +139,7 @@ calc_view_layout(
 	if (style->glass != 0)
 		look = 1;
 	view->gap = view_looks[look].gap;
-	calc_layout_make(&view->layout, width, height, view->gap);
+	calc_layout_make(&view->layout, width, height, view->gap, &view->wish);
 }
 
 /*

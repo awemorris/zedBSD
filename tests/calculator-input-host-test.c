@@ -102,6 +102,7 @@ static void test_places(void);
 static void test_place_one(const struct test_window *window);
 static void test_sweep(void);
 static void test_sweep_one(int width, int height, int gap, int usable);
+static void test_history_places(void);
 static void test_touch(void);
 static void test_contacts(void);
 static void test_repeat(void);
@@ -126,6 +127,7 @@ main(void)
 	/* The places, the fingers and the characters. */
 	test_places();
 	test_sweep();
+	test_history_places();
 	test_touch();
 	test_contacts();
 	test_repeat();
@@ -164,7 +166,7 @@ test_place_one(
 	int least_height;
 	int i;
 
-	calc_layout_make(&layout, window->width, window->height, window->gap);
+	calc_layout_make(&layout, window->width, window->height, window->gap, 0);
 	if (memcmp(&layout.display, &window->display, sizeof(layout.display)) != 0 ||
 	    memcmp(&layout.keypad, &window->keypad, sizeof(layout.keypad)) != 0) {
 		printf("%dx%d: display %d,%d %dx%d keypad %d,%d %dx%d\n", window->width, window->height,
@@ -235,7 +237,7 @@ test_sweep_one(
 	int i;
 	int j;
 
-	calc_layout_make(&layout, width, height, gap);
+	calc_layout_make(&layout, width, height, gap, 0);
 	bad = 0;
 	if (layout.display.width < 1 || layout.display.height < 1 ||
 	    layout.keypad.width < 1 || layout.keypad.height < 1)
@@ -271,6 +273,50 @@ test_sweep_one(
 	}
 }
 
+/* Checks where the history stands: a pane at the right, or the keys' place. */
+static void
+test_history_places(void)
+{
+	struct calc_layout layout;
+	struct calc_layout_wish wish;
+	const struct kl_rect *rect;
+	int bad;
+	int i;
+
+	/* Nowhere: without a wish, or with an empty one, there is no history. */
+	calc_layout_make(&layout, 720, 540, 10, 0);
+	test_expect(layout.history.width == 0, "no history without a wish");
+	memset(&wish, 0, sizeof(wish));
+	calc_layout_make(&layout, 720, 540, 10, &wish);
+	test_expect(layout.history.width == 0 && layout.key_count == 20, "no history wished");
+	test_expect(layout.keypad.width == 700, "cards full width");
+
+	/* In a pane: at the right edge inside the margin, the cards at its left. */
+	wish.history_width = 260;
+	calc_layout_make(&layout, 720, 540, 10, &wish);
+	test_expect(layout.history.x == 450 && layout.history.y == 10, "pane place");
+	test_expect(layout.history.width == 260 && layout.history.height == 520, "pane size");
+	test_expect(layout.display.x == 10 && layout.display.width == 430, "display narrowed");
+	test_expect(layout.keypad.x == 10 && layout.keypad.width == 430, "keypad narrowed");
+	test_expect(layout.key_count == 20, "keys beside the pane");
+	bad = 0;
+	for (i = 0; i < layout.key_count; i++) {
+		rect = &layout.keys[i].rect;
+		if (rect->x + rect->width > 440 || test_overlap(rect, &layout.history) != 0)
+			bad = 1;
+	}
+	test_expect(bad == 0, "keys inside the narrowed card");
+
+	/* Over the keys: the keys' card holds the history and no key; the width is not used. */
+	wish.history_over = 1;
+	calc_layout_make(&layout, 360, 540, 10, &wish);
+	test_expect(layout.history.x == 10 && layout.history.y == 203, "over place");
+	test_expect(layout.history.width == 340 && layout.history.height == 327, "over size");
+	test_expect(layout.keypad.width == 340 && layout.display.height == 183, "display stays");
+	test_expect(layout.key_count == 0, "no key under the history");
+	test_expect(calc_layout_key_at(&layout, 180.0, 400.0) == -1, "no key at a place");
+}
+
 /* Presses, moves and lifts one finger and the mouse. */
 static void
 test_touch(void)
@@ -284,7 +330,7 @@ test_touch(void)
 	int took;
 	int changed;
 
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 
 	/* Pressed and lifted on the same key: it is entered at the lift. */
@@ -356,7 +402,7 @@ test_contacts(void)
 	double y;
 	int took;
 
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 
 	/* A second finger comes before the first leaves: both enter, in the lifts' order. */
@@ -400,7 +446,7 @@ test_repeat(void)
 	double y;
 	int took;
 
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 	test_center(&layout, CALC_KEY_DELETE, &x, &y);
 
@@ -471,7 +517,7 @@ test_focus(void)
 	size_t i;
 
 	/* The first move gives the first key; after it, moves stop at the edges. */
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 	for (i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
 		calc_keypad_focus_move(&keypad, &layout, moves[i].columns, moves[i].rows);

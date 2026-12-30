@@ -36,16 +36,23 @@ struct calc_key_place {
 	int column;
 };
 
+/* What the window is to show besides the calculator. */
+struct calc_layout_wish {
+	int history_width;	/* Of the pane beside the calculator, or 0. */
+	int history_over;	/* The history stands in the keypad's place. */
+};
+
 /* Where everything of the window stands, in units. */
 struct calc_layout {
 	struct kl_rect display;
 	struct kl_rect keypad;
+	struct kl_rect history;	/* Width 0 while there is none. */
 	struct calc_key_place keys[CALC_LAYOUT_KEYS];
 	int key_count;
 };
 
-/* Lays a window of width by height units out, its cards gap apart. */
-void calc_layout_make(struct calc_layout *layout, int width, int height, int gap);
+/* Lays a window of width by height units out, its cards gap apart; wish may be NULL. */
+void calc_layout_make(struct calc_layout *layout, int width, int height, int gap, const struct calc_layout_wish *wish);
 
 /* Finds the key a place is on (its index in keys), or -1. */
 int calc_layout_key_at(const struct calc_layout *layout, double x, double y);

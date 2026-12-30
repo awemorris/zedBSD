@@ -12,6 +12,10 @@
  * of the keys.  The upper card takes about a third of the height, more when
  * the keys would grow too tall and less when they would grow too short.  The
  * keys share their card evenly, the leftover units spread among them.
+ *
+ * The history, when wished for, stands either in a pane at the right, the two
+ * cards narrowed to the rest, or in the place of the keys' card, which then
+ * holds no key.
  */
 
 #include "layout.h"
@@ -50,26 +54,41 @@ static const enum calc_key layout_basic[LAYOUT_ROWS][LAYOUT_COLUMNS] = {
 	{CALC_KEY_0, CALC_KEY_POINT, CALC_KEY_DELETE, CALC_KEY_EQUALS}
 };
 
+static void layout_history_pane(struct calc_layout *layout, int width, int height, int gap, int history_width);
 static int layout_display_height(int height, int gap);
 static int layout_at_least_one(int value);
 static void layout_keys(struct calc_layout *layout);
 
 /*
  * Lays a window of width by height units out, its cards gap apart.
+ *
+ * The wish says where the history stands, if anywhere; NULL means nowhere.
+ * A history over the keys takes their card's place, so no key is laid out.
  */
 void
 calc_layout_make(
 	struct calc_layout *layout,
 	int width,
 	int height,
-	int gap)
+	int gap,
+	const struct calc_layout_wish *wish)
 {
 	int display;
 	int card_width;
+	int over;
 
-	/* The two cards, one above the other, gap from each other and the edges. */
+	/* The pane at the right, if any, narrows the cards at its left. */
 	memset(layout, 0, sizeof(*layout));
 	card_width = layout_at_least_one(width - 2 * gap);
+	over = 0;
+	if (wish != NULL)
+		over = wish->history_over;
+	if (wish != NULL && over == 0 && wish->history_width > 0) {
+		layout_history_pane(layout, width, height, gap, wish->history_width);
+		card_width = layout_at_least_one(layout->history.x - 2 * gap);
+	}
+
+	/* The two cards, one above the other, gap from each other and the edges. */
 	display = layout_display_height(height, gap);
 	layout->display.x = gap;
 	layout->display.y = gap;
@@ -80,7 +99,11 @@ calc_layout_make(
 	layout->keypad.width = card_width;
 	layout->keypad.height = layout_at_least_one(height - layout->keypad.y - gap);
 
-	/* The keys on the lower card. */
+	/* The history in the keys' place, or the keys on the lower card. */
+	if (over != 0) {
+		layout->history = layout->keypad;
+		return;
+	}
 	layout_keys(layout);
 }
 
@@ -108,6 +131,21 @@ calc_layout_key_at(
 
 	/* No key stands there. */
 	return -1;
+}
+
+/* Places the history's pane at the right edge, as tall as the window inside the margins. */
+static void
+layout_history_pane(
+	struct calc_layout *layout,
+	int width,
+	int height,
+	int gap,
+	int history_width)
+{
+	layout->history.x = width - gap - history_width;
+	layout->history.y = gap;
+	layout->history.width = history_width;
+	layout->history.height = layout_at_least_one(height - 2 * gap);
 }
 
 /* Gives the height of the upper card. */

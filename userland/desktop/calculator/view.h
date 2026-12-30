@@ -43,6 +43,7 @@ struct calc_view {
 	struct calc_keypad keypad;
 	const struct calc_locale *locale;
 	int gap;			/* Between the cards, by the look. */
+	struct calc_layout_wish wish;	/* What the window shows besides. */
 	int active;			/* The window has the keyboard. */
 	struct kl_scroll scroll;	/* The expression's lines. */
 	int lines[CALC_LINES_MAX + 1];	/* The first item of each line, and the count after the last. */
