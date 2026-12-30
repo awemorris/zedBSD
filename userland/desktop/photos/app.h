@@ -141,8 +141,13 @@ struct ph_view {
 	long card_photo;
 	struct kl_field album_name;
 
-	/* Captures the requested deletion identity before a refreshed model changes indices. */
-	char removing[PH_ID_SIZE];
+	/*
+	 * The identities a deletion was asked for (allocated; removing_count of
+	 * them, 0 for none), taken before a reread changes the photos' indices.
+	 * main.c takes them over.
+	 */
+	char (*removing)[PH_ID_SIZE];
+	size_t removing_count;
 	int save;
 	int refresh;
 	unsigned import;

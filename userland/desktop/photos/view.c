@@ -169,6 +169,7 @@ static int view_sidebar_default(int width);
 static void view_layout(const struct ph_view *view, int width, int height, struct view_layout *layout);
 static size_t view_shown(const struct ph_view *view, size_t **indices);
 static long view_target(const struct ph_view *view);
+static void view_ask_delete(struct ph_view *view, uint64_t now_us);
 static size_t view_targets(const struct ph_view *view, size_t *indices, size_t capacity);
 static void view_favorite(struct ph_view *view, uint64_t now_us);
 static void view_turn(struct ph_view *view, int step, uint64_t now_us);
@@ -271,6 +272,9 @@ ph_view_release(
 	free(view->picked);
 	view->picked = NULL;
 	view->picked_count = 0U;
+	free(view->removing);
+	view->removing = NULL;
+	view->removing_count = 0U;
 	kl_image_release(&view->picture);
 
 	/* The scrolls. */
@@ -471,24 +475,12 @@ ph_view_action(
 	unsigned action,
 	uint64_t now_us)
 {
-	struct ph_photo *photos;
 	size_t count;
-	long target;
 
 	/* Each action. */
 	switch (action) {
 	case PH_ACTION_DELETE:
-		/* The request carries a stable ID rather than a transient view index. */
-		target = view_target(view);
-		photos = ph_photos(&count);
-		if (target < 0 || (size_t)target >= count) {
-			ph_view_notice(view, "Select media to delete.", now_us);
-			break;
-		}
-
-		/* Stop the slideshow while the application asks for confirmation. */
-		view->slideshow = 0;
-		memcpy(view->removing, photos[target].id, PH_ID_SIZE);
+		view_ask_delete(view, now_us);
 		break;
 	case PH_ACTION_QUIT:
 		view->quit = 1;
@@ -579,7 +571,7 @@ ph_view_key(
 
 	/* Ctrl+A picks every photo of the list shown in the grid (A alone adds to an album). */
 	if (key == VIEW_KEY_A && (modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) == KL_MOD_CTRL) {
-		if (view->open < 0 && !view->adding && view->removing[0] == '\0') {
+		if (view->open < 0 && !view->adding && view->removing_count == 0U) {
 			count = view_shown(view, &indices);
 			ph_pick_all(view, indices, count);
 			view_log_picked(view);
@@ -1113,6 +1105,54 @@ view_targets(
 	}
 
 	return ph_view_picked(view, indices, capacity);
+}
+
+/*
+ * Asks the window to delete the photos (at most as many as one request of
+ * the media library takes): their identities are copied, so a reread of the
+ * library before the answer does not change what is deleted.
+ */
+static void
+view_ask_delete(
+	struct ph_view *view,
+	uint64_t now_us)
+{
+	struct ph_photo *photos;
+	char (*ids)[PH_ID_SIZE];
+	char words[64];
+	size_t count;
+	size_t targets;
+	size_t index;
+
+	/* The photos. */
+	targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+	photos = ph_photos(&count);
+	if (targets == 0U || view_target_indices[0] >= count) {
+		ph_view_notice(view, "Select media to delete.", now_us);
+		return;
+	}
+
+	if (targets > KL_SYSTEM_MEDIA_IDS_MAX) {
+		(void)snprintf(words, sizeof(words), "Up to %u items can be deleted at once.", (unsigned)KL_SYSTEM_MEDIA_IDS_MAX);
+		ph_view_notice(view, words, now_us);
+		return;
+	}
+
+	ids = malloc(targets * sizeof(ids[0]));
+	if (ids == NULL) {
+		ph_view_notice(view, "The media deletion could not be started.", now_us);
+		return;
+	}
+
+	for (index = 0; index < targets; index++)
+		memcpy(ids[index], photos[view_target_indices[index]].id, PH_ID_SIZE);
+
+	/* Stop the slideshow while the application asks for confirmation. */
+	view->slideshow = 0;
+	free(view->removing);
+	view->removing = ids;
+	view->removing_count = targets;
+	ph_log("DELETE ask count=%lu", (unsigned long)targets);
 }
 
 /* Marks the photos favourites; when all of them are already, takes the mark from them. */

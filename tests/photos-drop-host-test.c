@@ -402,11 +402,11 @@ check_drag(
 		reset();
 		memset(&event, 0, sizeof(event));
 		photos->chooser = NULL;
-		photos->removing[0] = '\0';
+		photos->removing_count = 0U;
 		if (turn == 1U)
 			photos->chooser = (struct kl_file_chooser *)&event;
 		if (turn == 2U)
-			photos->removing[0] = 'x';
+			photos->removing_count = 1U;
 
 		/* Entered (the first turn: the window's own), then dropped. */
 		event.kind = KL_WINDOW_DROP_ENTER;

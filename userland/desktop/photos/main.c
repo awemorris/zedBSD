@@ -112,19 +112,21 @@ struct ph_window {
 	/*
 	 * The marks' update under way (0: none, ws157-p014) and the photos
 	 * and albums it carries, marked changed again when it fails; and the
-	 * identity a deletion waits on it for.
+	 * identities a deletion waits on it for.
 	 */
 	uint32_t marks_request;
 	char (*marks_photos)[PH_ID_SIZE];
 	size_t marks_photo_count;
 	char (*marks_albums)[PH_ID_SIZE];
 	size_t marks_album_count;
-	char remove_after[PH_ID_SIZE];
+	char (*remove_after)[PH_ID_SIZE];
+	size_t remove_after_count;
 
 	/* Coalesces media notifications while a background import or refresh is running. */
 	int media_again;
-	/* A confirmation retains its identity independently of library refreshes. */
-	char removing[PH_ID_SIZE];
+	/* A confirmation retains its identities independently of library refreshes. */
+	char (*removing)[PH_ID_SIZE];
+	size_t removing_count;
 	struct kl_file_chooser *chooser;
 	unsigned chooser_for;
 	int answered;
@@ -210,7 +212,8 @@ static void ph_marks_forget(struct ph_window *photos);
 static void ph_marks_taken(struct ph_window *photos);
 static void ph_marks_answer(struct ph_window *photos, int error);
 static void ph_marks_finish(struct ph_window *photos);
-static void ph_remove_start(struct ph_window *photos, const char *id, uint64_t now_us);
+static void ph_remove_start(struct ph_window *photos, const char (*ids)[PH_ID_SIZE], size_t count, uint64_t now_us);
+static void ph_removal_forget(struct ph_window *photos);
 static int ph_resize(struct ph_window *photos);
 static double ph_units(unsigned scale, double pixels);
 static int ph_pixel(int units, unsigned scale);
@@ -366,6 +369,9 @@ main(
 
 	/* Commit edits deferred during import (waiting for an update under way) before releasing the UI-owned library. */
 	ph_marks_finish(&photos);
+
+	ph_removal_forget(&photos);
+	free(photos.remove_after);
 
 	/* Thumbnail jobs no longer refer to the library after this join. */
 	ph_worker_stop();
@@ -856,10 +862,13 @@ ph_loop(
 			return 0;
 		}
 
-		/* Preserves the chosen identity before a completed refresh replaces the view. */
-		if (photos->view.removing[0] != '\0') {
-			memcpy(photos->removing, photos->view.removing, PH_ID_SIZE);
-			photos->view.removing[0] = '\0';
+		/* Takes over the chosen identities before a completed refresh replaces the view. */
+		if (photos->view.removing_count != 0U) {
+			ph_removal_forget(photos);
+			photos->removing = photos->view.removing;
+			photos->removing_count = photos->view.removing_count;
+			photos->view.removing = NULL;
+			photos->view.removing_count = 0U;
 			photos->dirty = 1;
 		}
 
@@ -901,7 +910,7 @@ ph_loop(
 				/* A pending confirmation cannot be retargeted by menu actions. */
 				if (event.input.code == PH_ACTION_SHOW)
 					ph_show_file(photos);
-				else if (photos->removing[0] == '\0' || event.input.code == PH_ACTION_QUIT)
+				else if (photos->removing_count == 0U || event.input.code == PH_ACTION_QUIT)
 					ph_view_action(&photos->view, event.input.code, kl_clock_us());
 				photos->dirty = 1;
 			} else {
@@ -1063,8 +1072,8 @@ ph_input(
 	/* Lets go of pane dragging while a full photo, album card, or delete confirmation owns input. */
 	if (photos->view.open >= 0 ||
 	    photos->view.adding ||
-	    photos->removing[0] != '\0' ||
-	    photos->view.removing[0] != '\0') {
+	    photos->removing_count != 0U ||
+	    photos->view.removing_count != 0U) {
 		pane_flags = pn_let_go(&photos->view.panes, photos->ui);
 	} else {
 		pane_flags = pn_input(&photos->view.panes, photos->ui, event, photos->scale);
@@ -1168,7 +1177,7 @@ ph_drag(
 		photos->drop_own = event->pressed;
 	refused = 0;
 	if (photos->drop_own || photos->chooser != NULL ||
-	    photos->removing[0] != '\0' || photos->view.removing[0] != '\0')
+	    photos->removing_count != 0U || photos->view.removing_count != 0U)
 		refused = 1;
 
 	/* Each of the drag and drop inputs. */
@@ -1770,8 +1779,6 @@ ph_marks_answer(
 	struct ph_window *photos,
 	int error)
 {
-	char id[PH_ID_SIZE];
-
 	/* No update under way any more. */
 	photos->marks_request = 0U;
 	photos->dirty = 1;
@@ -1780,7 +1787,9 @@ ph_marks_answer(
 	if (error != 0) {
 		ph_marks_forget(photos);
 		photos->marks_failed = 1;
-		photos->remove_after[0] = '\0';
+		free(photos->remove_after);
+		photos->remove_after = NULL;
+		photos->remove_after_count = 0U;
 		ph_view_notice(&photos->view, "The media changes could not be saved.", kl_clock_us());
 		return;
 	}
@@ -1792,10 +1801,11 @@ ph_marks_answer(
 	photos->marks_failed = 0;
 
 	/* A deletion that waited for it. */
-	if (photos->remove_after[0] != '\0') {
-		memcpy(id, photos->remove_after, PH_ID_SIZE);
-		photos->remove_after[0] = '\0';
-		ph_remove_start(photos, id, kl_clock_us());
+	if (photos->remove_after_count != 0U) {
+		ph_remove_start(photos, (const char (*)[PH_ID_SIZE])photos->remove_after, photos->remove_after_count, kl_clock_us());
+		free(photos->remove_after);
+		photos->remove_after = NULL;
+		photos->remove_after_count = 0U;
 	}
 
 	/* A refresh that waited for it. */
@@ -2044,7 +2054,7 @@ ph_draw(
 		if (!taken)
 			break;
 		if (event.kind == KL_EVENT_KEY) {
-			if (photos->removing[0] == '\0') {
+			if (photos->removing_count == 0U) {
 				if (photos->view.open < 0 && !photos->view.adding) {
 					pane_flags = pn_key(&photos->view.panes, photos->ui, &event, now_us);
 					if ((pane_flags & PN_WHOLE) != 0U)
@@ -2122,12 +2132,12 @@ ph_draw_view(
 		photos->dirty = 1;
 
 	/* The dialog consumes input after the view, using the common modal widget. */
-	if (photos->removing[0] != '\0')
+	if (photos->removing_count != 0U)
 		ph_delete_dialog(photos, now_us);
 	photos->moving = kl_ui_end(photos->ui, now_us);
 }
 
-/* Confirms one selected identity before admitting a background deletion job. */
+/* Confirms the selected identities before admitting a background deletion job. */
 static void
 ph_delete_dialog(
 	struct ph_window *photos,
@@ -2135,6 +2145,9 @@ ph_delete_dialog(
 {
 	static const char *const labels[] = {"Delete", "Cancel"};
 	struct kl_rect area;
+	const char *title;
+	const char *text;
+	char heading[48];
 	int answer;
 
 	/* The confirmation covers both the managed file and its library entry. */
@@ -2142,13 +2155,20 @@ ph_delete_dialog(
 	area.y = 0;
 	area.width = (int)photos->logical_width;
 	area.height = (int)photos->logical_height;
-	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, "Delete media?", "Permanently delete this item from the library? The original import source is kept.", labels, 2);
+	title = "Delete media?";
+	text = "Permanently delete this item from the library? The original import source is kept.";
+	if (photos->removing_count > 1U) {
+		(void)snprintf(heading, sizeof(heading), "Delete %lu items?", (unsigned long)photos->removing_count);
+		title = heading;
+		text = "Permanently delete these items from the library? The original import sources are kept.";
+	}
+	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, title, text, labels, 2);
 	if (answer < 0)
 		return;
 
 	/* Cancel leaves the database and the pending worker untouched. */
 	if (answer != 0) {
-		photos->removing[0] = '\0';
+		ph_removal_forget(photos);
 		photos->dirty = 1;
 		return;
 	}
@@ -2156,37 +2176,51 @@ ph_delete_dialog(
 	/* Preserve local metadata changes before the worker requests the latest database: an update under way is waited for. */
 	ph_marks(photos);
 	if (photos->marks_request != 0U) {
-		memcpy(photos->remove_after, photos->removing, PH_ID_SIZE);
-		photos->removing[0] = '\0';
+		free(photos->remove_after);
+		photos->remove_after = photos->removing;
+		photos->remove_after_count = photos->removing_count;
+		photos->removing = NULL;
+		photos->removing_count = 0U;
 		photos->dirty = 1;
 		return;
 	}
 
 	/* The deletion, unless the marks could not be saved. */
 	if (photos->marks_failed) {
-		photos->removing[0] = '\0';
+		ph_removal_forget(photos);
 		photos->dirty = 1;
 		ph_view_notice(&photos->view, "The media deletion could not be started.", now_us);
 		return;
 	}
 
 	/* The deletion now. */
-	ph_remove_start(photos, photos->removing, now_us);
-	photos->removing[0] = '\0';
+	ph_remove_start(photos, (const char (*)[PH_ID_SIZE])photos->removing, photos->removing_count, now_us);
+	ph_removal_forget(photos);
 	photos->dirty = 1;
 }
 
-/* Starts the worker's deletion of one identity and says so. */
+/* Frees the identities a confirmation holds. */
+static void
+ph_removal_forget(
+	struct ph_window *photos)
+{
+	free(photos->removing);
+	photos->removing = NULL;
+	photos->removing_count = 0U;
+}
+
+/* Starts the worker's deletion of the identities (it keeps its own copy) and says so. */
 static void
 ph_remove_start(
 	struct ph_window *photos,
-	const char *id,
+	const char (*ids)[PH_ID_SIZE],
+	size_t count,
 	uint64_t now_us)
 {
 	int error;
 
 	/* The worker's job. */
-	error = ph_media_worker_remove(id);
+	error = ph_media_worker_remove(ids, count);
 	if (error == EBUSY) {
 		ph_view_notice(&photos->view, "A media operation is already running. Try again when it finishes.", now_us);
 		return;
