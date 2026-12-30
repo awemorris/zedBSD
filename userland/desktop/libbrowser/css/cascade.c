@@ -28386,7 +28386,8 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ALIGN_CONTENT:
 		style->align_content = parent->align_content;
-		style->flex_keywords = (style->flex_keywords & ~0x20022u) | (parent->flex_keywords & 0x20022u);
+		style->flex_keywords = (style->flex_keywords & ~(0x20022u | CSS_FLEX_CONTENT_STRETCH)) |
+		    (parent->flex_keywords & (0x20022u | CSS_FLEX_CONTENT_STRETCH));
 		break;
 	case CSS_PROP_ALIGN_SELF:
 		style->align_self = parent->align_self;
@@ -29359,6 +29360,8 @@ cascade_align(
 {
 	style->flex_keywords &= ~(bit | (bit << 4) | (bit << 16));
 	style->last_baselines &= ~bit;
+	if (field == &style->align_content)
+		style->flex_keywords &= ~CSS_FLEX_CONTENT_STRETCH;
 	if ((keyword & 0x1000) != 0) {
 		keyword &= ~0x1000;
 		style->flex_keywords |= bit << 4;
@@ -29379,6 +29382,8 @@ cascade_align(
 		style->flex_keywords |= bit;
 	}
 	*field = keyword;
+	if (field == &style->align_content && keyword == CSS_ALIGN_STRETCH)
+		style->flex_keywords |= CSS_FLEX_CONTENT_STRETCH;
 }
 
 /*
