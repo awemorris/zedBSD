@@ -2280,6 +2280,7 @@ void se_look_set_wallpaper(struct se_app *app, int index);
 int se_look_set(struct se_app *app, const char *key, const char *value);
 void se_look_scan(struct se_app *app);
 void se_look_choose_picture(struct se_app *app);
+void se_look_set_picture(struct se_app *app, const char *path);
 void se_look_volumes(struct se_app *app);
 void se_look_wallpaper_name(const struct se_app *app, char *name, size_t size);
 

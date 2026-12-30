@@ -27,8 +27,9 @@
  * A sign-in code that comes by mail is offered as a
  * notification, whose click types it into the page (mail.c).
  * The shell keeps its own shortcuts, which the page never sees: Ctrl+T
- * opens a tab, Ctrl+W closes the tab in front (the last one closes the
- * window), Ctrl+Tab and Ctrl+Shift+Tab show the next and the previous tab,
+ * opens a tab, Ctrl+Shift+T opens the one closed last again, Ctrl+W closes
+ * the tab in front (the last one closes the window), Ctrl+Tab and
+ * Ctrl+Shift+Tab show the next and the previous tab,
  * Ctrl+Q closes all windows, and Ctrl+L edits the location; the titlebar's
  * controls step through the history and reload.
  * The window has a menu (menu.c) whose items do the same as those keys
@@ -108,6 +109,9 @@
 #define SHELL_KEY_W		17U
 #define SHELL_KEY_L		38U
 
+/* How many of the tabs closed last can be opened again. */
+#define SHELL_CLOSED_MAX	16U
+
 /* The evdev codes of A, X, C and V, which the menus' edits give the page with Control. */
 #define SHELL_KEY_A		30U
 #define SHELL_KEY_X		45U
@@ -186,6 +190,9 @@ struct shell_state;
  * marks of its navigation the counters wrote (stats.c).  close_asked says
  * the tab is to be closed once no switch of tabs is under way.  typed is
  * what was typed into the location's field and left there, not opened.
+ * opener is the tab whose page asked for this one behind it (NULL for a tab
+ * opened otherwise, or once that one closed), which keeps its tabs in the
+ * order they were asked for.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -210,6 +217,7 @@ struct shell_tab {
 	struct shell_marks marks;
 	int close_asked;
 	struct shell_typed typed;
+	struct shell_tab *opener;
 };
 
 /*
@@ -372,7 +380,8 @@ struct shell_state {
  * view gave it, copied, with the window and the tab that asked (NULL when
  * they closed meanwhile) and, for the sessionStorage copied, that tab again
  * in source (NULL too when the page asked without an opener).  popup asks for
- * a window of its own, of width by height CSS pixels (0: not named).  A
+ * a window of its own, of width by height CSS pixels (0: not named), and
+ * background for a tab that stays behind the one that asked.  A
  * typed one (a later start's URL) is a location loaded as a tab's first page;
  * refused is the tabs of a window that could not take it (full, or going), for
  * the line said when no window of its own can be made either (0: none).
@@ -395,6 +404,7 @@ struct shell_open {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 	int typed;
 	unsigned refused;
 };
@@ -409,7 +419,8 @@ struct shell_open {
  * the windows' input.  building is the window being made, which the
  * dispatch already delivers to.  quitting says the program is to end.
  * page_numbers is the last number given to a page of any tab (the fingers
- * tell pages apart by it).
+ * tell pages apart by it).  closed are the locations of the tabs closed last
+ * (closed_count of them, the oldest first, allocated; kept in memory only).
  *
  * The view's wake runs on the view's threads (and the drawing threads'):
  * wake_app is the application it posts to (NULL until the first window is
@@ -432,6 +443,8 @@ struct shell_program {
 	struct shell_autopilot *autopilot;
 	struct shell_app_news news;
 	unsigned long page_numbers;
+	char *closed[SHELL_CLOSED_MAX];
+	unsigned closed_count;
 	struct kl_app *wake_app;
 	int wake_missed;
 	int quitting;
@@ -521,6 +534,8 @@ static void shell_timeout_min(int *timeout, int due);
 static void shell_pump(void *context);
 static void shell_open_free(struct shell_open *open);
 static void shell_open_keep(struct shell_program *program, struct shell_open *open);
+static void shell_closed_keep(struct shell_program *program, const struct shell_tab *tab);
+static void shell_closed_open(struct shell_state *state);
 static void shell_open_overflow(struct shell_state *state, const char *location);
 static void shell_open_rescue(struct shell_state *state);
 static char *shell_open_string(const char *string, int *failed);
@@ -949,6 +964,7 @@ shell_tab_destroy(
 	struct shell_state *state;
 	struct shell_open *open;
 	struct shell_tab **link;
+	struct shell_tab *other;
 
 	/* A drag taken from its page, or over it, is told of it no more; the views are compared before this one is gone. */
 	state = tab->window;
@@ -992,6 +1008,12 @@ shell_tab_destroy(
 			state->tab_count--;
 			break;
 		}
+	}
+
+	/* No tab counts it as the one that asked for it now. */
+	for (other = state->tabs; other != NULL; other = other->next) {
+		if (other->opener == tab)
+			other->opener = NULL;
 	}
 
 	/* The page it opened on, the page that said why that did not open, and the location shown last. */
@@ -1083,8 +1105,9 @@ shell_tab_load(
 
 /*
  * Opens a tab to the right of after (NULL: of the one in front) and shows
- * it: on a page's request or a typed location, or (open NULL) on the start
- * page.  Returns 0, ENOSPC when the window holds its most tabs already, or
+ * it, or (a request with background) keeps it behind, after the tabs after
+ * asked for behind it before: on a page's request or a typed location, or
+ * (open NULL) on the start page.  Returns 0, ENOSPC when the window holds its most tabs already, or
  * an error after saying why.
  */
 static int
@@ -1096,6 +1119,7 @@ shell_tab_open(
 	struct shell_tab *tab;
 	struct shell_tab *left;
 	struct shell_tab **link;
+	int behind;
 	int error;
 
 	/* A window holds so many tabs. */
@@ -1114,6 +1138,16 @@ shell_tab_open(
 	left = state->tab;
 	if (after != NULL)
 		left = after;
+
+	/* One asked for behind a page goes after those it asked for behind it before, in the order they were asked. */
+	behind = 0;
+	if (open != NULL && open->background && after != NULL)
+		behind = 1;
+	if (behind) {
+		while (left->next != NULL && left->next->opener == after)
+			left = left->next;
+		tab->opener = after;
+	}
 
 	/* Where the new one is linked now. */
 	for (link = &state->tabs; *link != tab; link = &(*link)->next)
@@ -1137,10 +1171,15 @@ shell_tab_open(
 		return error;
 	}
 
-	/* Shown. */
-	shell_tab_switch(state, tab);
+	/* One asked for behind the page is listed in the row and stays behind; another is shown. */
+	if (open != NULL && open->background) {
+		shell_row_sync(state);
+		shell_row_update(state);
+	} else {
+		shell_tab_switch(state, tab);
+	}
 
-	/* Succeeded: the window shows the new tab. */
+	/* Succeeded: the window holds the new tab. */
 	return 0;
 }
 
@@ -1233,6 +1272,9 @@ shell_tab_close(
 	shell_keys_drop(&state->keys, tab->view);
 	shell_files_drop(&state->files, tab->view);
 	shell_clipboard_drop(&state->clipboard, state->window.kui, tab->view);
+
+	/* Its location is kept, to open it again. */
+	shell_closed_keep(state->program, tab);
 
 	/* The tab with its view; the row without it, and the page over its rows when it was the last but one. */
 	shell_tab_destroy(tab);
@@ -2445,6 +2487,12 @@ shell_program_release(
 	}
 	program->opens_last = NULL;
 
+	/* The locations of the tabs closed last. */
+	while (program->closed_count != 0U) {
+		program->closed_count--;
+		free(program->closed[program->closed_count]);
+	}
+
 	/* The instance once its views are gone, which writes what is left to save. */
 	if (program->instance != NULL)
 		(void)browser_instance_destroy(program->instance);
@@ -2617,6 +2665,64 @@ shell_open_keep(
 
 	/* The next one goes after it. */
 	program->opens_last = open;
+}
+
+/* Keeps the location of a tab about to be closed after those closed before it; the oldest goes when there are too many. */
+static void
+shell_closed_keep(
+	struct shell_program *program,
+	const struct shell_tab *tab)
+{
+	const char *url;
+	char *copy;
+
+	/* A tab that shows no location yet leaves nothing to open again, nor does a lack of memory. */
+	url = shell_tab_location(tab);
+	if (url == NULL || url[0] == '\0')
+		return;
+	copy = strdup(url);
+	if (copy == NULL)
+		return;
+
+	/* The oldest makes room. */
+	if (program->closed_count == SHELL_CLOSED_MAX) {
+		free(program->closed[0]);
+		program->closed_count--;
+		memmove(program->closed, program->closed + 1, program->closed_count * sizeof(program->closed[0]));
+	}
+
+	/* The newest is the last. */
+	program->closed[program->closed_count] = copy;
+	program->closed_count++;
+}
+
+/* Opens the tab closed last again, on the location it showed, to the right of the one in front (nothing without one, or with a full window). */
+static void
+shell_closed_open(
+	struct shell_state *state)
+{
+	struct shell_program *program;
+	struct shell_open open;
+	int error;
+
+	/* None was closed, or a window holding its most tabs keeps it for later. */
+	program = state->program;
+	if (program->closed_count == 0U || state->tab_count >= SHELL_TABS_MAX)
+		return;
+
+	/* A new tab whose first page it is. */
+	program->closed_count--;
+	memset(&open, 0, sizeof(open));
+	open.url = program->closed[program->closed_count];
+	open.typed = 1;
+	error = shell_tab_open(state, &open, NULL);
+	free(open.url);
+
+	/* A failure is said. */
+	if (error != 0) {
+		printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(error));
+		fflush(stdout);
+	}
 }
 
 /*
@@ -2897,6 +3003,7 @@ shell_open_window(
 	open->popup = request->popup;
 	open->width = request->width;
 	open->height = request->height;
+	open->background = request->background;
 	if (!request->noopener)
 		open->source = tab;
 
@@ -3686,9 +3793,9 @@ shell_text_mode(
 
 /*
  * Carries out the shell's own shortcuts: Esc leaves a page's full screen,
- * Ctrl+T opens a tab, Ctrl+W closes the front tab (the last closes the
- * window), Ctrl+Tab and Ctrl+Shift+Tab show another tab, Ctrl+Q closes all
- * windows, and Ctrl+L edits the location.  Returns whether the key was one (its press and its release are
+ * Ctrl+T opens a tab, Ctrl+Shift+T the one closed last again, Ctrl+W closes
+ * the front tab (the last closes the window), Ctrl+Tab and Ctrl+Shift+Tab
+ * show another tab, Ctrl+Q closes all windows, and Ctrl+L edits the location.  Returns whether the key was one (its press and its release are
  * both the shell's).
  */
 static int
@@ -3728,6 +3835,15 @@ shell_shortcut(
 	if (event->key == SHELL_KEY_T && others == 0U) {
 		if (event->pressed && !event->repeat)
 			shell_tab_new(state);
+
+		/* Succeeded: the key is the shell's. */
+		return 1;
+	}
+
+	/* The key that opens the tab closed last again (Control and Shift). */
+	if (event->key == SHELL_KEY_T && others == SHELL_MOD_SHIFT) {
+		if (event->pressed && !event->repeat)
+			shell_closed_open(state);
 
 		/* Succeeded: the key is the shell's. */
 		return 1;
@@ -4111,6 +4227,12 @@ shell_menu_input(
 
 	/* Each item to what it does. */
 	switch (item) {
+	case SHELL_MENU_TAB_NEW:
+		shell_tab_new(state);
+		break;
+	case SHELL_MENU_TAB_REOPEN:
+		shell_closed_open(state);
+		break;
 	case SHELL_MENU_CLOSE:
 		shell_tab_close(state, state->tab);
 		break;

@@ -2,7 +2,7 @@
 .SH NAME
 settings \- settings of the desktop
 .SH SYNOPSIS
-\fBsettings\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-fallback\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-welcome\fR] [\fIpage\fR [\fBfiles\fR | \fBadd\fR \fIservice\fR]]
+\fBsettings\fR [\fB\-\-display=\fR\fIname\fR] [\fB\-\-font=\fR\fIpath\fR] [\fB\-\-fallback\-font=\fR\fIpath\fR] [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-welcome\fR] [\fIpage\fR [\fBfiles\fR | \fBadd\fR \fIservice\fR | \fBset\fR \fIfile\fR]]
 .SH DESCRIPTION
 \fBsettings\fR is the application where the settings of the desktop and of the computer are changed. It opens on Home, an overview, or on \fIpage\fR. The pages are in groups: Connectivity (Wi\-Fi, Ethernet, Bluetooth, Network), Personalization (Appearance, Wallpaper, Notifications, Sound, Display, Languages), Devices (Storage, Power, Keyboard, Mouse, Touchpad, Printers, Sharing, Remote Desktop) and System (Date & Time, Users, Security Keys, Updates, About). A search finds a page by its words. Changes that need the administrator are asked for in a dialog of the compositor (see \fBklsudo\fR).
 .PP
@@ -37,6 +37,8 @@ The page to open: \fBhome\fR, \fBwifi\fR, \fBethernet\fR, \fBbluetooth\fR, \fBne
 After \fBcloud\fR, the operand \fBfiles\fR opens the list of the files that could not be synced, with what can be done about each.
 .PP
 After \fBcloud\fR, the operands \fBadd\fR \fIservice\fR open the popup that adds an account of the service: \fBmicrosoft\-work\fR, \fBmicrosoft\-personal\fR, \fBgoogle\fR or \fBapple\fR. The popup opens once the list of the accounts is in. It does not open when the system cannot add the service, or while another popup is open.
+.PP
+After \fBwallpaper\fR, the operands \fBset\fR \fIfile\fR keep the picture of that whole path and set it as the wallpaper, as choosing it on the page does; Image Viewer and Files start Settings so. A Settings already running is handed the request when the path fits its line (241 bytes); else its page says the name is too long.
 .SH EXIT STATUS
 .TP
 0
@@ -52,6 +54,13 @@ Open the display settings:
 .RS
 .EX
 settings display
+.EE
+.RE
+.PP
+Set a picture as the wallpaper:
+.RS
+.EX
+settings wallpaper set /home/me/Pictures/beach.jpg
 .EE
 .RE
 .PP

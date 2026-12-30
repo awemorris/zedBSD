@@ -945,6 +945,9 @@ static void
 main_state(
 	struct iv_state *state)
 {
+	int png;
+	int jpeg;
+
 	/* A clean state, so that states compare by their bytes. */
 	memset(state, 0, sizeof(*state));
 
@@ -962,6 +965,14 @@ main_state(
 	    main_app.current != NULL &&
 	    main_app.current->error == 0)
 		state->can_show = 1;
+
+	/* A wallpaper is a PNG or a JPEG. */
+	if (state->can_show != 0) {
+		png = strcmp(main_app.current->format, "PNG");
+		jpeg = strcmp(main_app.current->format, "JPEG");
+		if (png == 0 || jpeg == 0)
+			state->wallpaper = 1;
+	}
 
 	/* Only an animated image plays. */
 	if (main_app.has_image &&
@@ -1047,6 +1058,17 @@ main_share(void)
 			} else {
 				iv_app_message(&main_app, "The image could not be moved to the Trash.", 3000U);
 			}
+		}
+	}
+
+	/* The image as the wallpaper, set by Settings, which shows how it went. */
+	if (main_app.want_wallpaper) {
+		main_app.want_wallpaper = 0;
+		if (main_app.has_image && main_app.current != NULL) {
+			error = iv_share_wallpaper(main_app.current->path);
+			iv_log("WALLPAPER path=%s errno=%d", main_app.current->path, error);
+			if (error != 0)
+				iv_app_message(&main_app, "The application could not be started.", 3000U);
 		}
 	}
 

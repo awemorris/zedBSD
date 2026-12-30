@@ -202,6 +202,7 @@ static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_ite
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
 static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
+static int software_group_works(const struct paint_item *group);
 static int software_group_single(const struct paint_list *list, size_t start, size_t end, uint32_t *color);
 static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
 static float software_mask_join(int composite, float layer, float under);
@@ -223,7 +224,8 @@ static void software_group_over(struct paint_bitmap *bitmap, int first_x, int fi
 static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count, int run, float origin_x, float origin_y);
 static int software_filter_program(float *pixels, float *alpha, int width, int height, const struct svg_filter_program *program, float origin_x, float origin_y);
 static int software_program_box(const struct svg_filter_program *program, int box[4]);
-static void software_filter_fade(const struct paint_item *group, float *alpha, size_t count);
+static void software_group_fade(const struct paint_item *group, float *alpha, size_t count);
+static int software_faded(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, struct paint_video_state *video, struct software_memo *memo);
 static void software_filter_outset(const struct css_filter *filters, int filter_count, int run, int *left, int *top, int *right, int *bottom);
 static float software_sigma(float length);
 static int software_blur_boxes(float sigma, int boxes[3][2]);
@@ -325,6 +327,7 @@ software_items(
 	layout_unit item_scroll;
 	size_t index;
 	size_t end;
+	int only;
 	int error;
 
 	/* The whole target is drawn into, or the part the caller needs (base). */
@@ -376,7 +379,11 @@ software_items(
 			end = software_group_end(list, index, last);
 			if (paint_group_shows_layer(list, index, end, video))
 				continue;
-			error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video, memo);
+			only = paint_group_only_fades(item);
+			if (only)
+				error = software_faded(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video, memo);
+			else
+				error = software_group(list, text, index, end, scroll, bitmap, paint_clips_top(&clips), video, memo);
 			if (error != 0)
 				return error;
 			index = end;
@@ -1131,21 +1138,19 @@ software_program_box(
 	return 1;
 }
 
-/* Applies the opacity of a group with a filter's program to its filtered pixels' alphas (its items are not faded). */
+/* Applies the opacity of a group to its filtered pixels' alphas (its items are not faded). */
 static void
-software_filter_fade(
+software_group_fade(
 	const struct paint_item *group,
 	float *alpha,
 	size_t count)
 {
 	float fade;
 	size_t index;
-	int programmed;
 
-	programmed = paint_filters_programmed(group->filters, group->filter_count);
-	if (!programmed)
+	if (!group->faded)
 		return;
-	fade = group->filter_fade;
+	fade = group->fade;
 	if (!(fade > 0.0f))
 		fade = 0.0f;
 	if (fade > 1.0f)
@@ -3276,7 +3281,7 @@ software_group_colors(
 		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count,
 		    place.run, layout_to_px(group->x + group->filter_x) - (float)source_x, layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y);
 		if (error == 0)
-			software_filter_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
+			software_group_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
 	}
 	if (error == 0 && group->masked && source_colors != NULL)
 		error = software_group_front(&fronts, text, &moved, &inner, source_width, source_height, source_colors);
@@ -3519,7 +3524,7 @@ software_group_turned(
 	error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count,
 	    place->run, layout_to_px(group->x + group->filter_x) - (float)source_x, layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y);
 	if (error == 0)
-		software_filter_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
+		software_group_fade(group, source_alpha, (size_t)source_width * (size_t)source_height);
 	if (error == 0 && group->masked)
 		error = software_group_front(&fronts, text, &still, &inner, source_width, source_height, source_colors);
 	if (error == 0 && group->masked)
@@ -3585,6 +3590,107 @@ software_group_turned(
 	free(source_alpha);
 	*colors = pixels;
 	*coverage = alpha;
+	return 0;
+}
+
+/*
+ * Draws a group that only fades what it holds: its items are drawn over the
+ * page as they are, and each pixel of the group's rectangle (cut to the clip)
+ * then goes back toward what it was by what the opacity leaves of it.
+ */
+static int
+software_faded(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	struct paint_bitmap *bitmap,
+	const struct paint_clip *clip,
+	struct paint_video_state *video,
+	struct software_memo *memo)
+{
+	const struct paint_item *group;
+	struct paint_clip inside;
+	layout_unit group_scroll;
+	uint32_t *kept;
+	uint32_t *pixel;
+	uint32_t before;
+	uint32_t after;
+	uint32_t mixed;
+	uint32_t weight;
+	uint32_t shift;
+	size_t count;
+	size_t at;
+	int width;
+	int height;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int y;
+	int error;
+
+	/* The whole pixels its rectangle touches, inside the clip and the target. */
+	group = wb_vector_at(&list->items, start);
+	group_scroll = paint_item_scroll(scroll, group);
+	inside = *clip;
+	inside.left = fmaxf(clip->left, floorf(layout_to_px(group->x)));
+	inside.top = fmaxf(clip->top, floorf(layout_to_px(group->y - group_scroll)));
+	inside.right = fminf(clip->right, ceilf(layout_to_px(group->x + group->width)));
+	inside.bottom = fminf(clip->bottom, ceilf(layout_to_px(group->y + group->height - group_scroll)));
+	inside.left = fmaxf(inside.left, 0.0f);
+	inside.top = fmaxf(inside.top, 0.0f);
+	inside.right = fminf(inside.right, (float)bitmap->width);
+	inside.bottom = fminf(inside.bottom, (float)bitmap->height);
+	if (inside.right <= inside.left || inside.bottom <= inside.top)
+		return 0;
+	left = (int)floorf(inside.left);
+	top = (int)floorf(inside.top);
+	right = (int)ceilf(inside.right);
+	bottom = (int)ceilf(inside.bottom);
+	width = right - left;
+	height = bottom - top;
+
+	/* What is there before. */
+	kept = malloc((size_t)width * (size_t)height * sizeof(*kept));
+	if (kept == NULL)
+		return ENOMEM;
+	for (y = 0; y < height; y++) {
+		pixel = bitmap->pixels + (size_t)(top + y) * (size_t)bitmap->width + (size_t)left;
+		memcpy(kept + (size_t)y * (size_t)width, pixel, (size_t)width * sizeof(*kept));
+	}
+
+	/* The items, drawn nowhere else. */
+	if (inside.pixel_left < left)
+		inside.pixel_left = left;
+	if (inside.pixel_top < top)
+		inside.pixel_top = top;
+	if (inside.pixel_right > right)
+		inside.pixel_right = right;
+	if (inside.pixel_bottom > bottom)
+		inside.pixel_bottom = bottom;
+	error = software_items(list, text, start + 1U, end, scroll, bitmap, video, memo, &inside);
+
+	/* Each channel of each pixel, between the two by the opacity (in 65536ths). */
+	weight = (uint32_t)(group->fade * 65536.0f + 0.5f);
+	count = (size_t)width * (size_t)height;
+	for (at = 0; error == 0 && at < count; at++) {
+		pixel = bitmap->pixels + ((size_t)top + at / (size_t)width) * (size_t)bitmap->width + (size_t)left + at % (size_t)width;
+		before = kept[at];
+		after = *pixel;
+		if (before == after)
+			continue;
+		mixed = 0;
+		for (shift = 0; shift < 32U; shift += 8U)
+			mixed |= ((((after >> shift) & 0xffU) * weight + ((before >> shift) & 0xffU) * (65536U - weight) + 32768U) >> 16) << shift;
+		*pixel = mixed;
+	}
+	free(kept);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the group is drawn faded. */
 	return 0;
 }
 
@@ -3985,11 +4091,65 @@ software_group_mix(
 }
 
 /*
- * Reports whether a group's mark changes what is drawn: whether it turns what it holds, or has a filter the CPU renderer
- * draws (a url without a program is not drawn).  A group that has none is only its items, drawn as they are by every renderer.
+ * Reports whether a group's mark changes what is drawn: whether it turns or fades what it holds, or has a filter the CPU
+ * renderer draws (a url without a program is not drawn).  A group that has none is only its items, drawn as they are by
+ * every renderer.
  */
 int
 paint_group_draws(
+	const struct paint_item *group)
+{
+	int works;
+
+	/* Its opacity, or anything else it does. */
+	works = software_group_works(group);
+	return works || (group->faded && group->fade < 1.0f);
+}
+
+/* Fades one item by an opacity: a group that draws, its picture; any other that draws, its color's alpha. */
+void
+paint_item_fade(
+	struct paint_item *item,
+	float opacity)
+{
+	uint32_t alpha;
+	int draws;
+
+	/* A group's own opacity, 1 when it has none yet. */
+	if (item->kind == PAINT_GROUP) {
+		draws = paint_group_draws(item);
+		if (!draws)
+			return;
+		item->fade = item->faded ? item->fade * opacity : opacity;
+		item->faded = 1;
+		return;
+	}
+
+	/* What has a color or an opacity of its own (clips, and a mask's items, keep theirs). */
+	if (item->masking || (item->kind != PAINT_RECT && item->kind != PAINT_TEXT && item->kind != PAINT_BACKDROP &&
+	    item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO))
+		return;
+	alpha = (uint32_t)((float)(item->color >> 24) * opacity + 0.5f);
+	if (alpha > 255U)
+		alpha = 255U;
+	item->color = (item->color & 0x00ffffffU) | (alpha << 24);
+}
+
+/* Reports whether an opacity is all a group does to what it holds. */
+int
+paint_group_only_fades(
+	const struct paint_item *group)
+{
+	int works;
+
+	/* It is faded, and does nothing else. */
+	works = software_group_works(group);
+	return group->faded && !works;
+}
+
+/* Tells whether a group does something else to what it holds than fading it. */
+static int
+software_group_works(
 	const struct paint_item *group)
 {
 	int index;

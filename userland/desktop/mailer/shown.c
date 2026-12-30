@@ -32,6 +32,7 @@
 /* The words of the folders that play a part, by enum mb_role (NONE has none). */
 static const char *const shown_roles[] = { "", "Inbox", "Sent", "Drafts", "Archive", "Trash", "Junk" };
 
+static int shown_sends(unsigned service);
 static int shown_name(const struct ol_card *card, char **name);
 static int shown_places(const struct mr_view *view, struct ml_shown *shown);
 static int shown_is_root(const struct mr_view *view, size_t index);
@@ -57,6 +58,7 @@ ml_shown_make(
 	struct ml_shown **shown)
 {
 	struct ml_shown *made;
+	int sends;
 	int error;
 
 	/* Nothing until everything is made. */
@@ -69,11 +71,19 @@ ml_shown_make(
 	(void)snprintf(made->id, sizeof(made->id), "%s", view->card.id);
 	(void)snprintf(made->stream, sizeof(made->stream), "%s", view->stream);
 
-	/* What the service can do; where it can move messages they may be changed.  Nothing is sent yet. */
+	/*
+	 * What the service can do; where it can move messages they may be
+	 * changed, and once the resident told what a service it sends for can
+	 * do, messages may be sent from it.
+	 */
 	made->can = view->can;
 	made->allowed = 0U;
 	if ((view->can & MB_CAN_MOVE) != 0U)
 		made->allowed = ML_ALLOW_CHANGE;
+	sends = shown_sends(view->card.service);
+	if (view->can != 0U && sends)
+		made->allowed |= ML_ALLOW_SEND;
+	made->unsent = view->unsent;
 
 	/* Its words, its folders and its messages. */
 	error = shown_name(&view->card, &made->name);
@@ -120,6 +130,20 @@ ml_shown_free(
 	free(shown->name);
 	free(shown->address);
 	free(shown);
+}
+
+/* Whether the resident sends for a service (mailsync's sender). */
+static int
+shown_sends(
+	unsigned service)
+{
+	if (service == KL_ONLINE_SERVICE_MICROSOFT_WORK || service == KL_ONLINE_SERVICE_MICROSOFT_PERSONAL)
+		return 1;
+	if (service == KL_ONLINE_SERVICE_GOOGLE)
+		return 1;
+
+	/* Its mail cannot be sent. */
+	return 0;
 }
 
 /* Gives the name an account is shown under: its service's, else its address. */

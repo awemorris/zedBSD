@@ -18,6 +18,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <grp.h>
 #include <pwd.h>
@@ -49,6 +50,10 @@
 /* How long a round of the checksum may take, in milliseconds. */
 #define INFO_CHECKSUM_BUDGET	10U
 
+/* The same for adding up a folder, and how often its running total is drawn. */
+#define INFO_SIZE_BUDGET	10U
+#define INFO_SIZE_DRAW		100U
+
 /*
  * One row of the card being drawn: its label (empty for a row that
  * continues the one before) and its value.
@@ -62,6 +67,9 @@ static int info_gather_several(struct fm_app *app);
 static int info_several_rows(struct fm_app *app, struct info_row *rows);
 static int info_rows(struct fm_app *app, struct info_row *rows);
 static void info_add(struct info_row *rows, int *count, const char *label, const char *value);
+static void info_count_folder(struct fm_app *app, const char *path);
+static void info_total_size(const struct fm_info *info, uint64_t bytes, uint64_t files, char *text, size_t size);
+static void info_size_notes(const struct fm_info *info, struct info_row *rows, int *count);
 static void info_date(time_t when, char *text, size_t size);
 static void info_bytes(uint64_t bytes, char *text, size_t size);
 static void info_person(struct fm_app *app, char *owner, size_t owner_size, char *group, size_t group_size);
@@ -118,6 +126,12 @@ fm_info_open(
 	/* What the card shows, over the window (Quick Look gives way). */
 	away = fm_cloud_path_away(app, path);
 	(void)fm_info_gather_path(&app->info, path, away == 0);
+
+	/* A folder's files are added up from the main loop (fm_info_tick). */
+	if (app->info.error == 0 && app->info.folder != 0)
+		info_count_folder(app, path);
+
+	/* The card shows on the next frame. */
 	app->info_open = 1;
 	app->quicklook = 0;
 	app->dirty = 1;
@@ -218,12 +232,13 @@ fm_info_draw(
 }
 
 /*
- * Moves the checksum on while the card is open.
+ * Moves the checksum and the adding up of folders on while the card is open.
  */
 void
 fm_info_tick(
 	struct fm_app *app)
 {
+	uint64_t now;
 	int moved;
 
 	/* Only an open card computes. */
@@ -234,6 +249,16 @@ fm_info_tick(
 	moved = fm_info_checksum_step(&app->info, INFO_CHECKSUM_BUDGET);
 	if (moved != 0)
 		app->dirty = 1;
+
+	/* A round of the adding up; a running total is drawn a few times a second. */
+	moved = fm_info_size_step(&app->info, INFO_SIZE_BUDGET);
+	if (moved == 0)
+		return;
+	now = fm_ops_clock();
+	if (app->info.size_state == FM_SIZE_RUNNING && now - app->info.size_shown_at < INFO_SIZE_DRAW)
+		return;
+	app->info.size_shown_at = now;
+	app->dirty = 1;
 }
 
 /*
@@ -467,6 +492,7 @@ info_gather_several(
 			continue;
 		if (entry->folder != 0) {
 			info->folders++;
+			info_count_folder(app, entry->path);
 		} else {
 			info->size += entry->size;
 		}
@@ -486,7 +512,8 @@ info_gather_several(
 /*
  * Writes the rows of a card that tells of more than one item: the folder
  * shown, their kind when they share one, how many are files and folders,
- * and the files' size together.  Reports how many rows there are.
+ * and their size together, what the folders hold included.  Reports how
+ * many rows there are.
  */
 static int
 info_several_rows(
@@ -515,13 +542,14 @@ info_several_rows(
 	snprintf(value, sizeof(value), "%d", info->folders);
 	info_add(rows, &count, "Folders", value);
 
-	/* The files' bytes; what the folders hold is not counted. */
-	info_bytes(info->size, value, sizeof(value));
+	/* The files' bytes, with what the folders hold added to them. */
 	if (info->folders == 0) {
-		info_add(rows, &count, "Size", value);
-	} else if (info->folders < info->several) {
-		info_add(rows, &count, "Size of files", value);
+		info_bytes(info->size, value, sizeof(value));
+	} else {
+		info_total_size(info, info->size + info->size_total, (uint64_t)(info->several - info->folders) + info->size_files, value, sizeof(value));
 	}
+	info_add(rows, &count, "Size", value);
+	info_size_notes(info, rows, &count);
 
 	/* Reports how many rows there are. */
 	return count;
@@ -566,15 +594,27 @@ info_rows(
 	info_add(rows, &count, "Kind", info->mime->kind);
 	info_add(rows, &count, "MIME type", info->mime->type);
 
-	/* Its size: a folder's items, a file's bytes. */
-	if (info->folder != 0) {
-		fm_dir_items_text(info->child_count, value, sizeof(value));
-	} else {
+	/*
+	 * Its size: a file's bytes; a folder's items, and what they hold when
+	 * that is added up (not through a link to a folder).
+	 */
+	if (info->folder == 0) {
 		info_bytes(info->size, value, sizeof(value));
+		info_add(rows, &count, "Size", value);
+	} else if (info->size_state == FM_SIZE_NONE && info->size_cloud == 0) {
+		fm_dir_items_text(info->child_count, value, sizeof(value));
+		info_add(rows, &count, "Size", value);
+	} else {
+		fm_dir_items_text(info->child_count, value, sizeof(value));
+		info_add(rows, &count, "Contains", value);
+		if (info->size_cloud != 0) {
+			info_add(rows, &count, "Size", "\xe2\x80\x94");
+		} else {
+			info_total_size(info, info->size_total, info->size_files, value, sizeof(value));
+			info_add(rows, &count, "Size", value);
+			info_size_notes(info, rows, &count);
+		}
 	}
-
-	/* The size's row. */
-	info_add(rows, &count, "Size", value);
 
 	/* Its times; the file system keeps no time of creation. */
 	info_add(rows, &count, "Created", "\xe2\x80\x94");
@@ -633,6 +673,87 @@ info_add(
 	rows[*count].label = label;
 	snprintf(rows[*count].value, sizeof(rows[*count].value), "%s", value);
 	(*count)++;
+}
+
+/*
+ * Has a folder's files added up, unless it is in cloud storage: reading it
+ * all would fetch it, taking time and the network.
+ */
+static void
+info_count_folder(
+	struct fm_app *app,
+	const char *path)
+{
+	int away;
+	int cloud;
+
+	/* A folder not on this computer, or inside a cloud folder, is left out. */
+	away = fm_cloud_path_away(app, path);
+	cloud = fm_mounts_is_cloud(path);
+	if (away != 0 || cloud != 0) {
+		app->info.size_cloud = 1;
+		return;
+	}
+
+	/* A link to a folder is refused there and counts for nothing. */
+	(void)fm_info_size_add(&app->info, path);
+}
+
+/*
+ * Writes the size of what was added up: the running total while it is
+ * counted, then the bytes and the number of files.
+ */
+static void
+info_total_size(
+	const struct fm_info *info,
+	uint64_t bytes,
+	uint64_t files,
+	char *text,
+	size_t size)
+{
+	char total[128];
+	const char *noun;
+
+	/* The walk could not be kept. */
+	if (info->size_state == FM_SIZE_FAILED) {
+		snprintf(text, size, "Can't calculate the size");
+		return;
+	}
+
+	/* Still counting: the total so far. */
+	if (info->size_state == FM_SIZE_RUNNING) {
+		fm_dir_size_text(bytes, total, sizeof(total));
+		snprintf(text, size, "Calculating\xe2\x80\xa6 %s", total);
+		return;
+	}
+
+	/* The bytes and the number of files. */
+	noun = "files";
+	if (files == 1U)
+		noun = "file";
+	info_bytes(bytes, total, sizeof(total));
+	snprintf(text, size, "%s, %llu %s", total, (unsigned long long)files, noun);
+}
+
+/*
+ * Says under the finished size what was left out of it, on lines of their
+ * own so that the card shows them whole.
+ */
+static void
+info_size_notes(
+	const struct fm_info *info,
+	struct info_row *rows,
+	int *count)
+{
+	/* Nothing is said while the total still grows. */
+	if (info->size_state == FM_SIZE_RUNNING || info->size_state == FM_SIZE_FAILED)
+		return;
+
+	/* Each thing left out. */
+	if (info->size_unread != 0)
+		info_add(rows, count, "", "Some folders could not be read");
+	if (info->size_cloud != 0)
+		info_add(rows, count, "", "Cloud folders not included");
 }
 
 /* Writes a time in full, in local time: "2026-09-27 16:20:05". */

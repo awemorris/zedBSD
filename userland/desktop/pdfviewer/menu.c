@@ -49,6 +49,7 @@
 /* The items of View. */
 #define MENU_THUMBNAILS		19U
 #define MENU_THUMBNAILS_LINE	29U
+#define MENU_CONTENTS		49U
 #define MENU_SCROLL		20U
 #define MENU_PAGES		21U
 #define MENU_VIEW_LINE		22U
@@ -95,6 +96,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_FIND_PREVIOUS, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Find Previous", PV_ACTION_FIND_PREVIOUS, KL_MENU_ROLE_NONE, KL_MENU_SHIFT, MENU_KEY_F3 },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_THUMBNAILS, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Page Thumbnails", PV_ACTION_THUMBNAILS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_CONTENTS, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Contents", PV_ACTION_CONTENTS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_THUMBNAILS_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_SCROLL, MENU_VIEW, KL_MENU_ITEM_RADIO, "Continuous Scroll", PV_ACTION_MODE_SCROLL, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_PAGES, MENU_VIEW, KL_MENU_ITEM_RADIO, "Single Page", PV_ACTION_MODE_PAGE, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -222,6 +224,7 @@ pv_menu_refresh(
 
 	/* The ones in force checked. */
 	menu_action_state(menu, PV_ACTION_THUMBNAILS, state->has_document, state->thumbnails);
+	menu_action_state(menu, PV_ACTION_CONTENTS, state->has_contents, state->contents);
 	menu_action_state(menu, PV_ACTION_MODE_SCROLL, 1, scrolling);
 	menu_action_state(menu, PV_ACTION_MODE_PAGE, 1, paging);
 	menu_action_state(menu, PV_ACTION_FIT_WIDTH, state->has_document, fitting_width);

@@ -3421,6 +3421,13 @@ view_pointer_button_run(
 		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
 		if (error != 0)
 			return error;
+
+		/* The middle button's click the page did not cancel opens the link under it in a window behind the page. */
+		if (!menu && button == BROWSER_BUTTON_MIDDLE && view->page != NULL) {
+			error = page_link_click_apart(view->page, &pointer);
+			if (error != 0)
+				return error;
+		}
 		view_changed(view);
 	}
 
@@ -14170,6 +14177,7 @@ view_script_open(
 	request.popup = asked.popup;
 	request.width = asked.width;
 	request.height = asked.height;
+	request.background = asked.background;
 	error = view->callbacks.open_window(view->callbacks.context, view, &request);
 	if (error != 0 && serial != 0)
 		wb_instance_blob_drop(view->instance, serial);

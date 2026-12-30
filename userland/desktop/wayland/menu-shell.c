@@ -295,7 +295,8 @@ kwl_menu_frame(
 
 /*
  * Tells how wide a window's title may be drawn when its menu shares the
- * room after it: two fifths of the room with a menu, all of it without.
+ * room after it: two fifths of the room with a menu, or what the menu
+ * leaves when that is more; all of it without a menu.
  */
 int32_t
 kwl_menu_title_limit(
@@ -303,13 +304,12 @@ kwl_menu_title_limit(
 	struct kwl_object *surface,
 	int32_t available)
 {
-	const struct kwl_menu_item *tops[1];
+	const struct kwl_menu_item *tops[SHELL_ROWS];
 	const struct kwl_menu_model *model;
 	struct kwl_object *place;
 	unsigned count;
-
-	/* The server is the one this file's state belongs to. */
-	(void)server;
+	unsigned index;
+	int32_t limit;
 
 	/* A window without a menu keeps the whole room for its title. */
 	model = kwl_menu_of_surface(surface, &place);
@@ -317,12 +317,21 @@ kwl_menu_title_limit(
 		return available;
 
 	/* A menu with no visible top-level item takes no room either. */
-	count = kwl_menu_children(model, KWL_MENU_ROOT, tops, 1U);
+	count = kwl_menu_children(model, KWL_MENU_ROOT, tops, SHELL_ROWS);
 	if (count == 0U)
 		return available;
 
-	/* Succeeded: the title's share. */
-	return available * 2 / 5;
+	/* What is left beside the whole menu (laid out by kwl_menu_draw_bar). */
+	limit = available - TITLE_GAP;
+	for (index = 0; index < count; index++) {
+		if (tops[index]->type != KWL_MENU_SEPARATOR)
+			limit -= glass_text_width(server, SIZE_BAR, tops[index]->label) + 2 * ITEM_PADDING + ITEM_GAP;
+	}
+
+	/* Succeeded: that, or the title's share when the menu needs more than the rest. */
+	if (limit < available * 2 / 5)
+		limit = available * 2 / 5;
+	return limit;
 }
 
 /*

@@ -1860,7 +1860,7 @@ int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);
 int vm_throw_not_defined(struct vm_realm *realm, vm_value key);
 int vm_throw_uninitialized(struct vm_realm *realm, vm_value key);
-int vm_throw_redeclared(struct vm_realm *realm, vm_value key);
+int vm_throw_redeclared(struct vm_realm *realm, vm_value key, int kind);
 int vm_throw_define_refused(struct vm_realm *realm, struct vm_object *object, vm_value key);
 int vm_throw_string_length(struct vm_realm *realm);
 int vm_string_room(struct vm_realm *realm, size_t length, size_t extra);
@@ -1893,6 +1893,20 @@ int vm_prevent_extensions(struct vm_realm *realm, struct vm_object *object, int 
 /* Array identity unwraps native Proxy targets and rejects revoked records. */
 int vm_is_array(struct vm_realm *realm, vm_value value, int *is_array);
 
+/*
+ * What VM_OP_DEFINE_GLOBAL_LEXICAL does with a name: a let or const of a
+ * script is declared, or a name is only checked, which a script does with
+ * all its names before it declares any (a name refused leaves none of them).
+ */
+enum vm_global_declaration {
+	VM_GLOBAL_DECLARE_LET,
+	VM_GLOBAL_DECLARE_CONST,
+	VM_GLOBAL_CHECK_LEXICAL,
+	VM_GLOBAL_CHECK_VAR,
+	VM_GLOBAL_CHECK_FUNCTION,
+	VM_GLOBAL_CHECK_EVAL_FUNCTION
+};
+
 int vm_has_property(struct vm_realm *realm, struct vm_object *object, vm_value key, int *found);
 int vm_in(struct vm_realm *realm, vm_value key, vm_value object, vm_value *result);
 int vm_instanceof(struct vm_realm *realm, vm_value value, vm_value constructor, vm_value *result);
@@ -1903,7 +1917,7 @@ int vm_put_global(struct vm_realm *realm, vm_value key, vm_value value, int stri
 int vm_define_global_var(struct vm_realm *realm, vm_value key);
 int vm_define_global_function(struct vm_realm *realm, vm_value key, vm_value function);
 int vm_delete_global(struct vm_realm *realm, vm_value key, vm_value *result);
-int vm_define_global_lexical(struct vm_realm *realm, vm_value key, int is_const);
+int vm_define_global_lexical(struct vm_realm *realm, vm_value key, uint32_t mode);
 
 /* Classes (class.c). */
 int vm_class_setup(struct vm_realm *realm, vm_value constructor, vm_value parent, vm_value *prototype);

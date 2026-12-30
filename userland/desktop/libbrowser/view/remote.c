@@ -340,6 +340,7 @@ struct remote_up {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 	/* Clipboard forms for a write queued to the view (NULL: none), and the shared deadline for a read. */
 	struct bind_clipboard_data *data;
 	int64_t due_us;
@@ -3886,6 +3887,7 @@ child_open(
 	up.target = BIND_REMOTE_TOP;
 	up.noopener = request->noopener;
 	up.popup = request->popup;
+	up.background = request->background;
 	up.width = request->width;
 	up.height = request->height;
 	up.sandbox = own.sandbox;
@@ -3962,6 +3964,7 @@ remote_deliver_open(
 	request.sandbox = up->sandbox;
 	request.noopener = up->noopener;
 	request.popup = up->popup;
+	request.background = up->background;
 	request.width = up->width;
 	request.height = up->height;
 	request.referrer_policy = up->referrer_policy;
@@ -7939,7 +7942,11 @@ remote_click(
 	page = remote->own;
 	remote_pointer_place(page, pointer);
 	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
-		(void)page_mouse_event(page, "auxclick", pointer, &canceled);
+		error = page_mouse_event(page, "auxclick", pointer, &canceled);
+
+		/* The middle button's click the frame did not cancel opens the link under it in a window behind the page. */
+		if (error == 0 && !canceled && pointer->button == BROWSER_BUTTON_MIDDLE)
+			(void)page_link_click_apart(page, pointer);
 		return;
 	}
 

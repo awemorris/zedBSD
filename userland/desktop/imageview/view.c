@@ -1038,6 +1038,11 @@ iv_app_action(
 		}
 
 		break;
+	case IV_ACTION_WALLPAPER:
+		/* The window has Settings set the image shown as the wallpaper. */
+		if (app->has_image && app->current != NULL)
+			app->want_wallpaper = 1;
+		break;
 	case IV_ACTION_NONE:
 		break;
 	}

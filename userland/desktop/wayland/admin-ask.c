@@ -120,6 +120,9 @@
 #define ADMIN_LINES		4U
 #define ADMIN_LINE_STEP		22
 
+/* The room for the asking window's title in the dialog's text, cut to fit. */
+#define ADMIN_WHO		64U
+
 /* The key codes whose presses the dialog keeps until their releases (the evdev codes up to KEY_MAX). */
 #define ADMIN_KEYS		768U
 
@@ -209,7 +212,7 @@ struct admin_view {
 	unsigned refit;
 	uint64_t settled_ms;
 
-	char who[KWL_TITLE_MAX];
+	char who[ADMIN_WHO];
 	int32_t wrap_width;
 	unsigned line_count;
 	size_t line_start[ADMIN_LINES];
@@ -911,7 +914,7 @@ kwl_admin_ask_draw(
 	const char *name;
 	struct glass_shape shape;
 	char line[KL_BACKEND_ADMIN_TEXT];
-	char asked[KWL_TITLE_MAX + 64U];
+	char asked[ADMIN_WHO + 64U];
 	int32_t card[4];
 	int32_t rect[4];
 	int32_t middle;

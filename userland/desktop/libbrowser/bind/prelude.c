@@ -1300,6 +1300,7 @@ bind_window_request_open(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->popup = request->popup;
+	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
 	copy->referrer_policy = request->referrer_policy;
@@ -1645,11 +1646,12 @@ prelude_open_tokens(
 }
 
 /*
- * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType): asks the program for a new
+ * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType, background): asks the program for a new
  * top-level window that opens a URL (resolved already), named name ("" or _blank: none), for a link's or form's
  * request (script is false; rel is the link types, referrerPolicy the policy the element names) or window.open()
  * (script is true, with its features; only a window with no opener is opened, since the new window is not handed to
- * the page).  A body (a string or bytes, with its contentType) makes it a POST.  What the asking window's own
+ * the page).  A body (a string or bytes, with its contentType) makes it a POST.  background true asks for the window
+ * behind the page (the person's Control-click or middle click on a link).  What the asking window's own
  * state gives (its document's location and origin, the sandbox the new window is born in) is not the script's to
  * say.  A frame of another agent asks through its parent's agent.  Reports whether the request was made; a request
  * refused, or with no live user's activation, uses none up.
@@ -1776,6 +1778,7 @@ prelude_open_window(
 	request.url = (char *)wb_buffer_string(&location);
 	request.name = (char *)(blank ? "" : wb_buffer_string(&name));
 	request.noopener = noopener;
+	request.background = js_argument(args, count, 8) == VM_VALUE_TRUE;
 
 	/* What the features ask of the window: a link or a form, which has none, asks for no popup. */
 	if (script) {
@@ -11456,11 +11459,11 @@ prelude_sheet_adopted_count(
 }
 
 /*
- * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state): sets what
+ * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state, rate): sets what
  * an animation a script gave an element (Element.animate) of a number shows: the block of an @keyframes rule, its timing
  * (milliseconds; iterations Infinity for an endless one; direction 0 to 3 as animation-direction's; fill 1 backwards, 2 forwards, 3
  * both; composite 0 replace, 1 add, 2 accumulate), the easing of its whole iteration and the time it is at (milliseconds), which
- * runs (state 1) or is held (2).  scriptAnimation(element, id) ends it.
+ * runs (state 1) at the playback rate (1 when not given) or is held (2).  scriptAnimation(element, id) ends it.
  */
 static int
 prelude_script_animation(
@@ -11478,6 +11481,7 @@ prelude_script_animation(
 	struct wb_buffer easing;
 	uint16_t *units;
 	double number[8];
+	double rate;
 	uint32_t id;
 	size_t unit_count;
 	size_t index;
@@ -11506,7 +11510,7 @@ prelude_script_animation(
 	if (status != 0)
 		return status;
 	if (count < 12U)
-		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 0);
+		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 1.0, 0);
 
 	/* The keyframes' units. */
 	status = vm_to_string(realm, args[2], &text);
@@ -11522,6 +11526,11 @@ prelude_script_animation(
 	/* The numbers of the timing: duration, delay, iterations, direction, fill, (easing), composite, current, state. */
 	for (at = 0; at < 8 && status == 0; at++)
 		status = vm_to_number(realm, args[at < 5 ? 3 + at : 4 + at], &number[at]);
+
+	/* The playback rate follows the state. */
+	rate = 1.0;
+	if (status == 0 && count >= 13U)
+		status = vm_to_number(realm, args[12], &rate);
 	if (status != 0) {
 		free(units);
 		return status;
@@ -11538,7 +11547,7 @@ prelude_script_animation(
 	status = prelude_utf8_argument(args, count, 8U, &easing, &present);
 	if (status == 0)
 		status = window->host.script_animation(window->host.context, element, id, units, unit_count, &timing,
-		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, number[7] == 2.0 ? 2 : 1);
+		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, rate, number[7] == 2.0 ? 2 : 1);
 	wb_buffer_release(&easing);
 	free(units);
 	return status;
@@ -13181,7 +13190,7 @@ bind_javascript_url_allowed(
  * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
  * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
  * When a framed window's script ends with a string and the same document still stands, the string replaces that
- * frame's document; top-level windows intentionally leave their document unchanged.
+ * frame's document; that of a top-level window is returned, for the caller to write in place of its document.
  */
 static int
 prelude_javascript_url_run(
@@ -13196,6 +13205,7 @@ prelude_javascript_url_run(
 	struct vm_cell *root;
 	struct wb_units source;
 	struct wb_units made;
+	struct vm_string *text;
 	int string;
 	int status;
 
@@ -13212,13 +13222,13 @@ prelude_javascript_url_run(
 	if (status != 0)
 		return status;
 
-	/* Runs the script; only a framed window captures a string return value (top-level keeps its document). */
+	/* Runs the script, and keeps the string it ends with when a document can be made of it. */
 	wb_units_init(&source);
 	wb_units_init(&made);
 	string = 0;
 	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
 	if (status == 0) {
-		if (window->frame != NULL && window->host.frame_made != NULL)
+		if (window->frame == NULL || window->host.frame_made != NULL)
 			status = bind_javascript_url_run(window, source.data, source.length, &made, &string);
 		else
 			status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
@@ -13234,6 +13244,12 @@ prelude_javascript_url_run(
 	    bind_frame_child(&window->frame->node) == window &&
 	    window->host.frame_made != NULL)
 		status = window->host.frame_made(window->host.context, window, made.data, made.length);
+	else if (status == 0 && string && !window->detached && window->frame == NULL && window->document == before_document) {
+		text = vm_string_from_units(realm->heap, made.data, made.length);
+		status = text == NULL ? ENOMEM : 0;
+		if (text != NULL)
+			*result = vm_value_cell(text);
+	}
 	wb_units_release(&made);
 	vm_heap_remove_root(realm->heap, &root);
 
@@ -15306,7 +15322,8 @@ prelude_integrity_matches(
  * Follows a hyperlink a script clicked (an a or area element, or SVG's a).
  *
  * The prelude's function navigates to the link's URL; an exception it throws
- * is reported like a listener's.
+ * is reported like a listener's.  user holds BIND_CLICK_USER for the person's
+ * click and BIND_CLICK_APART for a link wanted in a window behind the page.
  */
 int
 bind_follow_hyperlink(
@@ -15315,7 +15332,7 @@ bind_follow_hyperlink(
 	int user)
 {
 	struct vm_realm *realm;
-	vm_value arguments[2];
+	vm_value arguments[3];
 	vm_value returned;
 	size_t mark;
 	int status;
@@ -15329,17 +15346,19 @@ bind_follow_hyperlink(
 	mark = vm_pin_enter(window->realm->heap);
 	arguments[0] = VM_VALUE_UNDEFINED;
 	arguments[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 2U);
+	arguments[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The element's object. */
 	status = bind_wrap(window, &element->node, &arguments[0]);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
-	arguments[1] = vm_value_boolean(user);
+	arguments[1] = vm_value_boolean((user & BIND_CLICK_USER) != 0);
+	arguments[2] = vm_value_boolean((user & BIND_CLICK_APART) != 0);
 
 	/* The function navigates. */
-	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	status = vm_call(realm, vm_value_cell(window->follow_hyperlink), VM_VALUE_UNDEFINED, arguments, 3, &returned);
 	if (status == VM_THROWN) {
 		bind_report_exception(window, realm->exception);
 		realm->exception = VM_VALUE_UNDEFINED;
@@ -16109,7 +16128,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "scriptAnimation", 12, prelude_script_animation, NULL, &function);
+		status = js_builtin_function(realm, "scriptAnimation", 13, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)

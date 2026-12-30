@@ -22,6 +22,11 @@
  * change of it is still to be saved, so that what the user took away never
  * shows again in between.
  *
+ * A message to send (struct ml_letter) is taken in the same order
+ * (ml_feed_send): its draft is stored first, then its change is put into the
+ * account's incoming/, then the draft is taken away, so that at every point
+ * the message is in Drafts or on its way.
+ *
  * What is being written (struct ml_kept) is stored as a draft in the same
  * order (ml_feed_keep), and a draft is read back to be written again
  * (ml_feed_draft_open).  The draft of an account that is being removed goes
@@ -45,6 +50,7 @@
 #define ML_FEED_FAILED		5U	/* a change could not be saved: news.error, news.key */
 #define ML_FEED_DRAFT		7U	/* a draft was kept or not: news.error, key (its uuid), local, serial, kept */
 #define ML_FEED_DRAFT_OPENED	8U	/* a draft to be written again: news.id, key, draft, files; or news.error */
+#define ML_FEED_SENT		9U	/* a message was sent or not: news.error, id, key (its draft's uuid), local, serial, kept */
 
 /* What the user does with a message (ml_feed_change). */
 #define ML_CHANGE_SEEN		1U	/* marked read */
@@ -55,12 +61,25 @@ struct ml_attachment;
 struct ml_kept;
 struct ml_shown;
 
+/* A message to send; the texts and the bytes are owned (ml_letter_free). */
+struct ml_letter {
+	struct ml_kept *kept;		/* the draft as it is now, every file with its bytes */
+	char uuid[37];			/* of the change; the same when it is tried again */
+	char *from;
+	char *message_id;
+	char **to;			/* those of cc too */
+	size_t to_count;
+	char *raw;
+	size_t length;
+};
+
 /*
  * One piece of news.  What a kind carries belongs to the one who takes it:
  * shown (ml_shown_free, or ml_online_put which takes it), ids (free),
  * body (mr_body_clear), draft (mb_draft_clear and free), files (one for each
  * of draft's files: their data and the array, free) and kept (ml_kept_free:
- * one the window let go of that could not be stored).  A STATUS with running 0 says the resident has been
+ * one the window let go of that could not be stored, or the draft of a
+ * message neither sent nor stored).  A STATUS with running 0 says the resident has been
  * away for a while; a shorter absence is not told.
  */
 struct ml_feed_news {
@@ -91,6 +110,7 @@ void ml_feed_sync(struct ml_feed *feed);						/* Get Mail */
 int ml_feed_change(struct ml_feed *feed, unsigned change, const char *id, const char *key, const char *from, const char *to);	/* from, to: the streams of a MOVE, else NULL; EINVAL, ENOMEM */
 void ml_feed_drop_refused(struct ml_feed *feed, const char *id);			/* the refused changes of an account but the sends */
 int ml_feed_keep(struct ml_feed *feed, struct ml_kept *kept);				/* takes it; ENOMEM: it stays the caller's */
+int ml_feed_send(struct ml_feed *feed, struct ml_letter *letter);			/* takes it; ENOMEM: it stays the caller's */
 int ml_feed_draft_open(struct ml_feed *feed, const char *id, const char *uuid);		/* ENOMEM */
 int ml_feed_busy(struct ml_feed *feed);							/* 1: something asked is still to be done */
 int ml_feed_take(struct ml_feed *feed, struct ml_feed_news *news);			/* 1: one taken */

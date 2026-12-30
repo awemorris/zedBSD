@@ -19,6 +19,7 @@
 
 #include "imageview.h"
 #include "userland/desktop/files/files.h"
+#include "userland/desktop/paths.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,6 +30,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+/* The program that keeps a picture and sets it as the wallpaper. */
+#define SHARE_SETTINGS		KEILAND_BINDIR "/settings"
 
 /* How many bytes one step of a copy into a trash on another file system moves. */
 #define SHARE_COPY_CHUNK	65536U
@@ -52,6 +56,39 @@ iv_share_attach(
 {
 	/* Files' starts, from the viewer's application and window. */
 	fm_apps_attach(app, window);
+}
+
+/*
+ * Asks Settings to set an image as the wallpaper: it keeps a copy of its own
+ * and shows how it went on its Wallpaper page.
+ *
+ * Returns 0, or the errno value of the path or of a start that failed.
+ */
+int
+iv_share_wallpaper(
+	const char *path)
+{
+	char absolute[FM_OPS_PATH_MAX];
+	char *arguments[5];
+	int error;
+
+	/* Settings takes a path from the root. */
+	error = share_absolute(path, absolute, sizeof(absolute));
+	if (error != 0)
+		return error;
+
+	/* Settings, on its Wallpaper page, with the picture. */
+	arguments[0] = SHARE_SETTINGS;
+	arguments[1] = "wallpaper";
+	arguments[2] = "set";
+	arguments[3] = absolute;
+	arguments[4] = NULL;
+	error = fm_apps_spawn(arguments);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: Settings is on its way. */
+	return 0;
 }
 
 /*
