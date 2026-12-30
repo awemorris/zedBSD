@@ -630,6 +630,7 @@ ui_layout(
 		cy = (float)UI_BUTTON_TOP + (float)UI_BUTTON_HEIGHT / 2.0f;
 		if (index == state->color)
 			ui_ring(ui, cx, cy, 15.0f, 2.0f, UI_ACCENT);
+		ui_dot(ui, cx, cy, 11.5f, UI_TEXT_DISABLED, 110U);
 		ui_dot(ui, cx, cy, 10.5f, colors[index] >> 8, 255U);
 		ui_add_button(ui, x, UI_BUTTON_TOP, UI_STEP - 2, UI_BUTTON_HEIGHT, NOTES_ACTION_COLOR + index);
 		x += UI_STEP;
