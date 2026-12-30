@@ -34,6 +34,10 @@ static int webgpu_view_dimension_check(const struct webgpu_texture_shape *textur
 static int webgpu_view_usage_check(const struct webgpu_texture_shape *texture, const struct webgpu_view_shape *view, uint32_t features, char *text, size_t room);
 static uint32_t webgpu_level_length(uint32_t length, uint32_t level);
 static uint32_t webgpu_block_round_up(uint32_t length, uint32_t block);
+static int webgpu_copy_strides_check(const struct webgpu_layout *layout, uint32_t block_bytes, uint32_t blocks_wide, uint32_t blocks_high, uint32_t layers, int aligned, char *text, size_t room);
+static int webgpu_copy_needed(const struct webgpu_layout *layout, uint32_t block_bytes, uint32_t blocks_wide, uint32_t blocks_high, uint32_t layers, uint64_t *needed);
+static int webgpu_add(uint64_t first, uint64_t second, uint64_t *sum);
+static int webgpu_multiply(uint64_t first, uint64_t second, uint64_t *product);
 
 /*
  * Checks the description of a texture to be made, under the limits and the
@@ -223,6 +227,10 @@ webgpu_level_most(
 
 /*
  * Checks a region of one level of a texture that a copy names.
+ *
+ * The level must exist, the origin and size must be whole blocks inside the
+ * physical size of the level, and a depth, stencil or multisampled texture is
+ * copied whole in width and height (any layers of it).
  */
 int
 webgpu_copy_place_check(
@@ -233,17 +241,72 @@ webgpu_copy_place_check(
 	char *text,
 	size_t room)
 {
-	(void)shape;
-	(void)level;
-	(void)origin;
-	(void)size;
-	(void)text;
-	(void)room;
-	return EINVAL;
+	const struct webgpu_format_info *info;
+	struct webgpu_extent bounds;
+	int whole;
+
+	/* The format gives the blocks. */
+	info = webgpu_format_info(shape->format);
+	if (info == NULL) {
+		snprintf(text, room, "the texture has no format");
+		return EINVAL;
+	}
+
+	/* A level there is. */
+	if (level >= shape->levels) {
+		snprintf(text, room, "mipLevel (%u) is not below the level count (%u)", level, shape->levels);
+		return EINVAL;
+	}
+
+	/* The origin and the size are whole blocks. */
+	if (origin->width % info->block_width != 0 ||
+	    origin->height % info->block_height != 0 ||
+	    size->width % info->block_width != 0 ||
+	    size->height % info->block_height != 0) {
+		snprintf(text, room, "origin (%u, %u) and size (%u by %u) are not multiples of the %ux%u blocks of %s",
+			 origin->width, origin->height, size->width, size->height, info->block_width, info->block_height,
+			 info->name);
+		return EINVAL;
+	}
+
+	/* Inside the level, counted in 64 bits so that no sum wraps. */
+	webgpu_level_size(shape, level, 1, &bounds);
+	if ((uint64_t)origin->width + size->width > bounds.width ||
+	    (uint64_t)origin->height + size->height > bounds.height ||
+	    (uint64_t)origin->layers + size->layers > bounds.layers) {
+		snprintf(text, room, "the copy (origin %u, %u, %u and size %u by %u by %u) is outside the level (%u by %u by %u)",
+			 origin->width, origin->height, origin->layers, size->width, size->height, size->layers, bounds.width,
+			 bounds.height, bounds.layers);
+		return EINVAL;
+	}
+
+	/* A depth, stencil or multisampled texture takes its whole width and height. */
+	whole = 0;
+	if (info->aspects != WEBGPU_ASPECT_COLOR || shape->samples > 1)
+		whole = 1;
+	if (!whole)
+		return 0;
+
+	if (origin->width != 0 ||
+	    origin->height != 0 ||
+	    size->width != bounds.width ||
+	    size->height != bounds.height) {
+		snprintf(text, room, "a depth, stencil or multisampled texture is copied whole: %u by %u at %u, %u of %u by %u",
+			 size->width, size->height, origin->width, origin->height, bounds.width, bounds.height);
+		return EINVAL;
+	}
+
+	/* Succeeded: the whole width and height. */
+	return 0;
 }
 
 /*
- * Checks how a copy's bytes lie in a buffer.
+ * Checks how the bytes of a copy of size texels lie in a buffer of available
+ * bytes, and reports the bytes it needs from the offset.
+ *
+ * aligned is 0 for a write from the program's own memory, which may start and
+ * step anywhere.  A depth or stencil format's offset is also checked against 4
+ * by the caller.
  */
 int
 webgpu_copy_layout_check(
@@ -258,17 +321,55 @@ webgpu_copy_layout_check(
 	char *text,
 	size_t room)
 {
-	(void)layout;
-	(void)block_width;
-	(void)block_height;
-	(void)block_bytes;
-	(void)size;
-	(void)available;
-	(void)aligned;
-	(void)needed;
-	(void)text;
-	(void)room;
-	return EINVAL;
+	uint64_t bytes;
+	uint64_t end;
+	uint32_t blocks_wide;
+	uint32_t blocks_high;
+	int error;
+
+	/* A format with no bytes to a block cannot be copied. */
+	if (block_width == 0 || block_height == 0 || block_bytes == 0) {
+		snprintf(text, room, "the format cannot be copied");
+		return EINVAL;
+	}
+
+	/* The size is made of whole blocks. */
+	if (size->width % block_width != 0) {
+		snprintf(text, room, "width (%u) is not a multiple of the block width (%u)", size->width, block_width);
+		return EINVAL;
+	}
+
+	if (size->height % block_height != 0) {
+		snprintf(text, room, "height (%u) is not a multiple of the block height (%u)", size->height, block_height);
+		return EINVAL;
+	}
+
+	blocks_wide = size->width / block_width;
+	blocks_high = size->height / block_height;
+
+	/* The offset and the steps between rows and images. */
+	error = webgpu_copy_strides_check(layout, block_bytes, blocks_wide, blocks_high, size->layers, aligned, text, room);
+	if (error != 0)
+		return error;
+
+	/* The bytes the copy takes. */
+	error = webgpu_copy_needed(layout, block_bytes, blocks_wide, blocks_high, size->layers, &bytes);
+	if (error != 0) {
+		snprintf(text, room, "the bytes of the copy do not fit in 64 bits");
+		return error;
+	}
+
+	/* The buffer holds them from the offset. */
+	error = webgpu_add(layout->offset, bytes, &end);
+	if (error != 0 || end > available) {
+		snprintf(text, room, "the copy needs %llu bytes from offset %llu, and the buffer holds %llu",
+			 (unsigned long long)bytes, (unsigned long long)layout->offset, (unsigned long long)available);
+		return EINVAL;
+	}
+
+	/* Succeeded: the caller learns the bytes the copy takes. */
+	*needed = bytes;
+	return 0;
 }
 
 /* Checks the format, the usage and the counts of a texture by themselves. */
@@ -935,4 +1036,142 @@ webgpu_block_round_up(
 
 	/* The length in whole blocks. */
 	return (uint32_t)rounded;
+}
+
+/* Checks the offset and the steps between the rows and images of a copy. */
+static int
+webgpu_copy_strides_check(
+	const struct webgpu_layout *layout,
+	uint32_t block_bytes,
+	uint32_t blocks_wide,
+	uint32_t blocks_high,
+	uint32_t layers,
+	int aligned,
+	char *text,
+	size_t room)
+{
+	uint64_t last;
+
+	/* A copy by the device starts at a block and steps by 256 bytes. */
+	if (aligned != 0 && layout->offset % block_bytes != 0) {
+		snprintf(text, room, "offset (%llu) is not a multiple of the block size (%u)", (unsigned long long)layout->offset,
+			 block_bytes);
+		return EINVAL;
+	}
+
+	if (aligned != 0 && layout->row_bytes != WEBGPU_WHOLE && layout->row_bytes % 256U != 0) {
+		snprintf(text, room, "bytesPerRow (%u) is not a multiple of 256", layout->row_bytes);
+		return EINVAL;
+	}
+
+	/* The steps given hold a row and the rows of an image. */
+	last = (uint64_t)blocks_wide * block_bytes;
+	if (layout->row_bytes != WEBGPU_WHOLE && layout->row_bytes < last) {
+		snprintf(text, room, "bytesPerRow (%u) is less than the %llu bytes of a row", layout->row_bytes,
+			 (unsigned long long)last);
+		return EINVAL;
+	}
+
+	if (layout->rows != WEBGPU_WHOLE && layout->rows < blocks_high) {
+		snprintf(text, room, "rowsPerImage (%u) is less than the %u rows of the copy", layout->rows, blocks_high);
+		return EINVAL;
+	}
+
+	/* Several rows or images need their steps. */
+	if (layout->row_bytes == WEBGPU_WHOLE && (blocks_high > 1 || layers > 1)) {
+		snprintf(text, room, "bytesPerRow is needed for a copy of several rows or images");
+		return EINVAL;
+	}
+
+	if (layout->rows == WEBGPU_WHOLE && layers > 1) {
+		snprintf(text, room, "rowsPerImage is needed for a copy of several images");
+		return EINVAL;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Counts the bytes of a copy from its offset: the whole images before the last
+ * one, then the rows before the last row of it, then that row.  The strides
+ * have passed webgpu_copy_strides_check, so a step left out is never used.
+ */
+static int
+webgpu_copy_needed(
+	const struct webgpu_layout *layout,
+	uint32_t block_bytes,
+	uint32_t blocks_wide,
+	uint32_t blocks_high,
+	uint32_t layers,
+	uint64_t *needed)
+{
+	uint64_t total;
+	uint64_t images;
+	uint64_t rows;
+	uint64_t last;
+	int error;
+
+	total = 0;
+
+	/* The images before the last one, each of rows of row_bytes. */
+	if (layers > 1) {
+		images = (uint64_t)layout->row_bytes * layout->rows;
+		error = webgpu_multiply(images, layers - 1U, &total);
+		if (error != 0)
+			return error;
+	}
+
+	/* The rows of the last image, when it has any. */
+	if (layers > 0 && blocks_high > 0) {
+		if (blocks_high > 1) {
+			rows = (uint64_t)layout->row_bytes * (blocks_high - 1U);
+			error = webgpu_add(total, rows, &total);
+			if (error != 0)
+				return error;
+		}
+
+		last = (uint64_t)blocks_wide * block_bytes;
+		error = webgpu_add(total, last, &total);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded. */
+	*needed = total;
+	return 0;
+}
+
+/* Adds two numbers; EINVAL when the sum does not fit in 64 bits. */
+static int
+webgpu_add(
+	uint64_t first,
+	uint64_t second,
+	uint64_t *sum)
+{
+	/* The sum would pass the largest number. */
+	if (first > UINT64_MAX - second)
+		return EINVAL;
+
+	*sum = first + second;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Multiplies two numbers; EINVAL when the product does not fit in 64 bits. */
+static int
+webgpu_multiply(
+	uint64_t first,
+	uint64_t second,
+	uint64_t *product)
+{
+	/* The product would pass the largest number. */
+	if (second != 0 && first > UINT64_MAX / second)
+		return EINVAL;
+
+	*product = first * second;
+
+	/* Succeeded. */
+	return 0;
 }
