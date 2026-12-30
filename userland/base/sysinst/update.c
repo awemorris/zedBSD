@@ -90,6 +90,7 @@ static int update_add_step(struct update_plan *plan, const struct pkg_index_entr
 static int update_planned(const struct update_plan *plan, const char *name);
 static void update_chain_text(const struct update_plan *plan, const char *name, char *text, size_t capacity);
 static int update_run(struct update_plan *plan);
+static void update_tell_plan(const struct update_plan *plan);
 static void update_plan_free(struct update_plan *plan);
 
 /*
@@ -138,7 +139,7 @@ repo_install(
 			error = db_load_meta(conf, names[i], &meta);
 			if (error != 0)
 				goto cleanup;
-			printf("%s-%s is already installed\n", meta.name, meta.version);
+			report_package_present(meta.name, meta.version);
 			continue;
 		}
 
@@ -217,7 +218,7 @@ update_package(
 		goto cleanup;
 	}
 	if (state == UPDATE_CURRENT) {
-		printf("%s-%s is up to date\n", name, version);
+		report_package_current(name, version);
 		error = 0;
 		goto cleanup;
 	}
@@ -257,8 +258,6 @@ upgrade_all(
 	struct pkg_names names;
 	struct update_plan plan;
 	const struct pkg_index_entry *entry;
-	struct pkg_meta meta;
-	const char *old;
 	char version[PKG_VERSION_MAX];
 	enum update_state state;
 	unsigned system_base_abi;
@@ -329,17 +328,7 @@ upgrade_all(
 
 	/* Lists the plan, or downloads and installs it. */
 	if (dry_run) {
-		for (i = 0; i < plan.count; i++) {
-			/* A person is also told the version a replaced package has now. */
-			old = NULL;
-			if (!report_is_machine() && plan.step[i].replace) {
-				old = "unknown";
-				error = db_load_meta(conf, plan.step[i].entry->name, &meta);
-				if (error == 0)
-					old = meta.version;
-			}
-			report_plan_package(plan.step[i].entry->name, old, plan.step[i].entry->version, plan.step[i].entry->size);
-		}
+		update_tell_plan(&plan);
 		*changed = (unsigned)plan.count;
 		error = 0;
 		goto cleanup;
@@ -652,6 +641,12 @@ update_run(
 		return ENAMETOOLONG;
 	}
 
+	/* A person is shown what will change before anything is fetched; a program is not (these lines are -n's). */
+	if (!report_is_machine()) {
+		update_tell_plan(plan);
+		report_plan_end(0);
+	}
+
 	/* Downloads and checks every package file before anything is installed. */
 	for (i = 0; i < plan->count; i++) {
 		entry = plan->step[i].entry;
@@ -704,6 +699,33 @@ update_run(
 
 	/* Succeeded: every package of the plan is installed. */
 	return 0;
+}
+
+/* Writes the line of the plan for each step: what will be updated, and what will be installed with it. */
+static void
+update_tell_plan(
+	const struct update_plan *plan)
+{
+	const struct pkg_index_entry *entry;
+	struct pkg_meta meta;
+	const char *old;
+	size_t i;
+	int error;
+
+	/* Each step. */
+	for (i = 0; i < plan->count; i++) {
+		entry = plan->step[i].entry;
+
+		/* A person is also told the version a replaced package has now. */
+		old = NULL;
+		if (!report_is_machine() && plan->step[i].replace) {
+			old = "unknown";
+			error = db_load_meta(plan->conf, entry->name, &meta);
+			if (error == 0)
+				old = meta.version;
+		}
+		report_plan_package(entry->name, old, entry->version, entry->size);
+	}
 }
 
 /* Frees what a plan holds. */
