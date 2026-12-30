@@ -119,12 +119,14 @@ static void test_google(void);
 static void test_changing(void);
 static void test_sending(void);
 static void test_name_there(void);
+static void test_edited_there(void);
 static void test_full_killed(void);
 static void test_drop_killed(void);
 static void test_service_file(void);
 static void test_words(void);
 static void *save_each(void *argument);
 static void *press_move(void *argument);
+static void *edit_there(void *argument);
 static int cut_copy(const char *path, char *name, size_t room);
 static void break_change(const struct stage *stage, uint64_t seq);
 
@@ -196,6 +198,8 @@ main(
 		test_sending();
 	if (wanted(only, "name-there"))
 		test_name_there();
+	if (wanted(only, "edited-there"))
+		test_edited_there();
 	if (wanted(only, "full-killed"))
 		test_full_killed();
 	if (wanted(only, "drop-killed"))
@@ -1476,6 +1480,58 @@ test_name_there(void)
 	moved_path(&stage, "", path, sizeof(path));
 	CHECK(entries(path) == 2);
 	finish(&stage);
+}
+
+/*
+ * The user changes the file just put in the home, while a program saves over
+ * the one of the cloud: the move starts over, and the user's file is left.
+ */
+static void
+test_edited_there(void)
+{
+	struct stage stage;
+	struct save save;
+	pthread_t thread;
+	pthread_t editor;
+	char path[600];
+	char key[64];
+
+	printf("== test_edited_there\n");
+	begin(&stage);
+	plan(RULE_DENY("zq-e"));
+	write_file(&stage, "zq-e.txt", "the cloud's");
+	key_of(&stage, "failed", "zq-e.txt", key, sizeof(key));
+	moved_path(&stage, "zq-e.txt", path, sizeof(path));
+	CHECK(command(&stage.child, NULL, 0U, "pause\t%s\tlocal_placed", stage.place.mount) == 0);
+	save.stage = &stage;
+	save.delay = 700;
+	save.name = "zq-e.txt";
+	save.text = "saved again";
+	CHECK(pthread_create(&thread, NULL, save_later, &save) == 0);
+	CHECK(pthread_create(&editor, NULL, edit_there, path) == 0);
+	CHECK(act(&stage, OP_MOVE, key, NULL, NULL) == 0);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(pthread_join(editor, NULL) == 0);
+	CHECK(holds(path, "the user's own words"));
+	moved_path(&stage, "zq-e (2).txt", path, sizeof(path));
+	CHECK(holds(path, "saved again"));
+	finish(&stage);
+}
+
+/* Changes a file as soon as it is there. */
+static void *
+edit_there(
+	void *argument)
+{
+	const char *path;
+	int64_t deadline;
+
+	path = argument;
+	deadline = mono_ms() + 30000;
+	while (access(path, F_OK) != 0 && mono_ms() < deadline)
+		sleep_ms(5);
+	write_text(path, "the user's own words");
+	return NULL;
 }
 
 /* Killed with a full disk, when the home has a second name of the store's file: still one content, whole. */

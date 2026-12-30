@@ -140,7 +140,7 @@ static int local_marks(struct local_item *item);
 static int local_same(const struct local_set *before, const struct local_set *after);
 static int local_copy(struct local_set *set, unsigned *count);
 static int local_copy_item(struct local_item *item);
-static int local_put(const char *folder, const char *name, int source, uint64_t size, const char *sha256, int64_t modified, struct ol_cancel *cancel, char *path, size_t room, int *made);
+static int local_put(const char *folder, const char *name, int source, uint64_t size, const char *sha256, int64_t modified, struct ol_cancel *cancel, char *path, size_t room, int *made, struct stat *there);
 static int local_link(const char *source, const char *folder, const char *name, int descriptor, uint64_t size, char *path, size_t room, int *made);
 static int local_name_path(const char *folder, const char *name, unsigned number, char *path, size_t room);
 static int local_same_file(const char *path, uint64_t size, const char *sha256);
@@ -171,12 +171,13 @@ cl_local_put(
 	char *path,
 	size_t room)
 {
+	struct stat there;
 	int made;
 	int error;
 
 	if (folder == NULL || name == NULL || source < 0 || path == NULL || room == 0U)
 		return EINVAL;
-	error = local_put(folder, name, source, size, sha256, modified, cancel, path, room, &made);
+	error = local_put(folder, name, source, size, sha256, modified, cancel, path, room, &made, &there);
 	return error;
 }
 
@@ -1040,6 +1041,7 @@ local_copy_item(
 	struct local_item *item)
 {
 	struct stat status;
+	struct stat put;
 	struct stat there;
 	char path[PATH_MAX];
 	int64_t modified;
@@ -1064,9 +1066,11 @@ local_copy_item(
 	if (modified < 0)
 		modified = (int64_t)status.st_mtim.tv_sec;
 	made = 0;
-	error = local_put(item->folder, item->name, descriptor, (uint64_t)status.st_size, item->sha256, modified, NULL, path, sizeof(path), &made);
-	if (error == ENOSPC || error == EDQUOT)
+	error = local_put(item->folder, item->name, descriptor, (uint64_t)status.st_size, item->sha256, modified, NULL, path, sizeof(path), &made, &put);
+	if (error == ENOSPC || error == EDQUOT) {
+		put = status;
 		error = local_link(item->source, item->folder, item->name, descriptor, (uint64_t)status.st_size, path, sizeof(path), &made);
+	}
 	(void)close(descriptor);
 	if (error != 0)
 		return error;
@@ -1075,13 +1079,13 @@ local_copy_item(
 	result = lstat(path, &there);
 	if (result == 0 && there.st_ino == status.st_ino && there.st_dev == status.st_dev)
 		item->linked = 1;
-	if (result == 0) {
-		item->placed_inode = (uint64_t)there.st_ino;
-		item->placed_seconds = (int64_t)there.st_mtim.tv_sec;
-		item->placed_nanoseconds = (int64_t)there.st_mtim.tv_nsec;
-		item->placed_size = (uint64_t)there.st_size;
+	if (made != 0) {
+		item->placed_inode = (uint64_t)put.st_ino;
+		item->placed_seconds = (int64_t)put.st_mtim.tv_sec;
+		item->placed_nanoseconds = (int64_t)put.st_mtim.tv_nsec;
+		item->placed_size = (uint64_t)put.st_size;
 	}
-	item->made = result == 0 ? made : 0;
+	item->made = made;
 	item->placed = strdup(path);
 	if (item->placed == NULL)
 		return ENOMEM;
@@ -1091,7 +1095,7 @@ local_copy_item(
 	return 0;
 }
 
-/* cl_local_put, told whether it gave the name or found the bytes there already. */
+/* cl_local_put, told whether it gave the name or found the bytes there already, and what the file it named was then. */
 static int
 local_put(
 	const char *folder,
@@ -1103,7 +1107,8 @@ local_put(
 	struct ol_cancel *cancel,
 	char *path,
 	size_t room,
-	int *made)
+	int *made,
+	struct stat *there)
 {
 	struct timespec times[2];
 	struct stat status;
@@ -1159,6 +1164,9 @@ local_put(
 			times[1].tv_nsec = 0;
 			(void)futimens(descriptor, times);
 		}
+		result = fstat(descriptor, there);
+		if (result != 0)
+			error = errno;
 	}
 	result = close(descriptor);
 	if (result != 0 && error == 0)
