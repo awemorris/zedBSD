@@ -179,6 +179,7 @@ enum motion_field_kind {
 	MOTION_FIELD_ASPECT,
 	MOTION_FIELD_KIND_LENGTH,
 	MOTION_FIELD_ROTATE,
+	MOTION_FIELD_SHAPE,
 	MOTION_FIELD_DISPLAY
 };
 
@@ -290,6 +291,8 @@ static const struct motion_field motion_fields[] = {
 	{ "offset-position", "offset", MOTION_FIELD_ORIGIN, 4 },
 	{ "offset-rotate", "offset", MOTION_FIELD_OFFSET_ROTATE, 0 },
 	{ "rotate", "", MOTION_FIELD_ROTATE, 0 },
+	{ "clip-path", "", MOTION_FIELD_SHAPE, 0 },
+	{ "shape-outside", "", MOTION_FIELD_SHAPE, 1 },
 	{ "offset-path", "offset", MOTION_FIELD_OFFSET_PATH, 0 },
 	{ "float", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, float_side) },
 	{ "clear", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, clear) },
@@ -534,15 +537,23 @@ struct motion_value {
 	struct css_length edges[4];
 	const struct css_offset_path *offset_path_ptr;
 	struct css_offset_path offset_path;
+	/*
+	 * The basic shape of clip-path or shape-outside (an owned value's is one block with its points, commands and path() text),
+	 * and the url() of a clip-path (keyword 0 a shape, 1 none, -1 a url()).
+	 */
+	const struct css_shape *shape;
+	const struct vm_string *url;
 };
 
-/* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, or the shadows and the filter functions. */
+/* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, the shadows, the filter functions or a shape. */
 struct motion_buffer {
 	struct css_transform_op ops[CSS_TRANSFORMS];
 	struct css_track tracks[CSS_TRACKS];
 	struct css_shadow shadows[CSS_SHADOWS];
 	struct css_filter filters[CSS_FILTERS];
 	char *path_data;
+	struct css_shape shape;
+	struct css_shape_room room;
 };
 
 /*
@@ -760,6 +771,12 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
 };
 
+static unsigned motion_shape_lengths(const struct css_shape *shape);
+static struct css_length *motion_shape_length(const struct css_shape *shape, unsigned index);
+static struct css_shape *motion_shape_copy(const struct css_shape *from);
+static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
+static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
+static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
 static int motion_turn_axis(const struct motion_value *value, double axis[3], double *angle);
 static void motion_mix_rotate(const struct motion_value *a, const struct motion_value *b, float t, struct motion_value *out);
 static void motion_style_color(int which, uint32_t color, int set, struct motion_value *value);
@@ -861,6 +878,7 @@ motion_value_clear(
 	free((void *)value->ops);
 	free((void *)value->tracks);
 	free((void *)value->items);
+	free((void *)value->shape);
 	memset(value, 0, sizeof(*value));
 }
 
@@ -883,6 +901,8 @@ motion_value_hold(
 	const struct motion_value *value,
 	struct css_calc_holder *holder)
 {
+	unsigned count;
+	unsigned at;
 	int index;
 
 	motion_length_hold(&value->length, holder);
@@ -899,6 +919,11 @@ motion_value_hold(
 		motion_length_hold(&value->tracks[index].minimum, holder);
 		motion_length_hold(&value->tracks[index].computed_maximum, holder);
 	}
+	if (value->shape == NULL)
+		return;
+	count = motion_shape_lengths(value->shape);
+	for (at = 0; at < count; at++)
+		motion_length_hold(motion_shape_length(value->shape, at), holder);
 }
 
 /* Makes a value of its own (the functions copied) from another, which may borrow; ENOMEM leaves it as it was. */
@@ -910,6 +935,7 @@ motion_keep(
 {
 	struct css_transform_op *copy;
 	struct css_track *tracks;
+	struct css_shape *shape;
 	void *items;
 
 	/* The kept calculations the value holds live while the table keeps it (css_motions_rehold holds them again). */
@@ -941,13 +967,25 @@ motion_keep(
 		}
 		memcpy(items, from->items, (size_t)from->item_count * from->item_size);
 	}
+	shape = NULL;
+	if (from->shape != NULL) {
+		shape = motion_shape_copy(from->shape);
+		if (shape == NULL) {
+			free(copy);
+			free(tracks);
+			free(items);
+			return ENOMEM;
+		}
+	}
 	free((void *)to->ops);
 	free((void *)to->tracks);
 	free((void *)to->items);
+	free((void *)to->shape);
 	*to = *from;
 	to->ops = copy;
 	to->tracks = tracks;
 	to->items = items;
+	to->shape = shape;
 	to->offset_path_ptr = NULL;
 	if (to->keyword == CSS_OFFSET_PATH_DATA && to->item_size == 1U) {
 		memset(&to->offset_path, 0, sizeof(to->offset_path));
@@ -1027,7 +1065,7 @@ motion_note(
 		record->runs.word[kind / 64] |= bit;
 	else if (error == 0 && !channel->animated && channel->has_last && channel->moved == 0 &&
 	    channel->last.count <= 0 && channel->last.track_count <= 0 && channel->last.item_count <= 0 &&
-	    motion_field_kind(kind) != MOTION_FIELD_OFFSET_PATH)
+	    motion_field_kind(kind) != MOTION_FIELD_OFFSET_PATH && motion_field_kind(kind) != MOTION_FIELD_SHAPE)
 		record->settled.word[kind / 64] |= bit;
 }
 
@@ -1492,6 +1530,12 @@ motion_get(
 					}
 				}
 				break;
+			case MOTION_FIELD_SHAPE:
+				/* clip-path (side 0), whose url() is not a shape, or shape-outside (side 1). */
+				value->shape = field->side == 0 ? style->clip_shape : style->shape_outside;
+				value->url = field->side == 0 ? style->clip_url : NULL;
+				value->keyword = value->url != NULL ? -1 : (value->shape == NULL ? 1 : 0);
+				break;
 			case MOTION_FIELD_ROTATE:
 				if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
 					value->own = CSS_OWN_ROTATE;
@@ -1785,6 +1829,7 @@ motion_put(
 	const struct css_track *tracks;
 	const struct css_shadow *shadows;
 	const struct css_filter *filters;
+	const struct css_shape *kept_shape;
 	const struct motion_field *field;
 	struct css_shadow copy[CSS_SHADOWS];
 	int error;
@@ -2054,6 +2099,23 @@ motion_put(
 					}
 				}
 				break;
+			case MOTION_FIELD_SHAPE:
+				/* A url() is the cascade's. */
+				if (value->keyword < 0)
+					break;
+				kept_shape = value->keyword == 0 ? value->shape : NULL;
+				if (kept_shape != NULL && intern != NULL) {
+					error = css_intern_shape(intern, value->shape, &kept_shape);
+					if (error != 0)
+						return error;
+				}
+				if (field->side == 0) {
+					style->clip_shape = kept_shape;
+					style->clip_url = NULL;
+				} else {
+					style->shape_outside = kept_shape;
+				}
+				break;
 			case MOTION_FIELD_ROTATE:
 				/* none is the initial axis with no turn. */
 				if (value->own != 0) {
@@ -2259,6 +2321,14 @@ motion_equal(
 			}
 			return 1;
 		}
+		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
+			if (a->keyword != b->keyword)
+				return 0;
+			if (a->keyword < 0)
+				return a->url == b->url;
+			same = css_shape_same(a->shape, b->shape);
+			return same;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
 			return a->own == b->own && (a->own == 0 || memcmp(a->turn, b->turn, sizeof(a->turn)) == 0);
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
@@ -2371,6 +2441,10 @@ motion_interpolable(
 			return 1;
 		if (a->keyword || b->keyword)
 			return 0;
+		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
+			shared = css_shape_mixable(a->shape, b->shape, 0);
+			return shared;
+		}
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE)
 			return a->whole == b->whole;
 		/* Two ratios move only when auto goes with both or with neither. */
@@ -3097,6 +3171,145 @@ motion_mix_offset_path(
 	}
 }
 
+/* How many lengths motion_shape_length gives of a shape. */
+static unsigned
+motion_shape_lengths(
+	const struct css_shape *shape)
+{
+	return 18U + 2U * shape->point_count + 8U * shape->command_count;
+}
+
+/*
+ * Gives a length of a shape by its place: the radii, the center, the insets, the corners' radii, the start of shape(), the
+ * points of polygon() and then eight of each command (the end, the two control points and the two radii).  A place that the
+ * shape's kind does not use holds zero.  The shape is one the caller owns when it writes the length.
+ */
+static struct css_length *
+motion_shape_length(
+	const struct css_shape *shape,
+	unsigned index)
+{
+	const struct css_shape_command *command;
+	const struct css_length *length;
+	unsigned at;
+
+	if (index < 2U) {
+		length = &shape->radius[index];
+	} else if (index < 4U) {
+		length = &shape->at[index - 2U];
+	} else if (index < 8U) {
+		length = &shape->inset[index - 4U];
+	} else if (index < 16U) {
+		length = &shape->round[(index - 8U) / 2U][(index - 8U) % 2U];
+	} else if (index < 18U) {
+		length = &shape->from[index - 16U];
+	} else if (index < 18U + 2U * shape->point_count) {
+		length = &shape->points[(index - 18U) / 2U][(index - 18U) % 2U];
+	} else {
+		at = index - 18U - 2U * shape->point_count;
+		command = &shape->commands[at / 8U];
+		at %= 8U;
+		if (at < 2U)
+			length = &command->point[at];
+		else if (at < 6U)
+			length = &command->control[(at - 2U) / 2U][(at - 2U) % 2U];
+		else
+			length = &command->radius[at - 6U];
+	}
+	return (struct css_length *)length;
+}
+
+/* Copies a shape with its points, commands and path() text into one block of its own (NULL with no memory). */
+static struct css_shape *
+motion_shape_copy(
+	const struct css_shape *from)
+{
+	struct css_shape *copy;
+	unsigned char *at;
+	size_t points;
+	size_t commands;
+	size_t text;
+
+	points = (size_t)from->point_count * sizeof(*from->points);
+	commands = (size_t)from->command_count * sizeof(*from->commands);
+	text = from->path_data != NULL ? strlen(from->path_data) + 1U : 0U;
+	copy = malloc(sizeof(*copy) + points + commands + text);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, from, sizeof(*copy));
+
+	/* The parts follow the shape. */
+	at = (unsigned char *)(copy + 1);
+	if (points != 0U) {
+		memcpy(at, from->points, points);
+		copy->points = (const struct css_length (*)[2])at;
+		at += points;
+	}
+	if (commands != 0U) {
+		memcpy(at, from->commands, commands);
+		copy->commands = (const struct css_shape_command *)at;
+		at += commands;
+	}
+	if (text != 0U) {
+		memcpy(at, from->path_data, text);
+		copy->path_data = (const char *)at;
+	}
+	return copy;
+}
+
+/* Mixes two shapes at t into the buffer; a pair whose lengths do not mix takes the nearer value. */
+static void
+motion_mix_shape(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out,
+	struct motion_buffer *buffer)
+{
+	const struct motion_value *near;
+	int error;
+
+	css_shape_room_free(&buffer->room);
+	error = css_shape_mix(holder, a->shape, b->shape, t, 0, &buffer->shape, &buffer->room);
+	if (error != 0) {
+		near = t < 0.5f ? a : b;
+		out->shape = near->shape;
+		out->url = near->url;
+		out->keyword = near->keyword;
+		return;
+	}
+	out->shape = &buffer->shape;
+}
+
+/*
+ * Scales the pixels of a shape the table owns, in place (the path() text is scaled by the layout): each that nears the same
+ * one of another shape of the same parts (near) is taken as it.
+ */
+static void
+motion_scale_shape(
+	struct motion_value *value,
+	float ratio,
+	const struct motion_value *near,
+	struct css_calc_holder *holder)
+{
+	const struct css_shape *other;
+	const struct css_length *near_length;
+	unsigned count;
+	unsigned index;
+
+	if (value->shape == NULL)
+		return;
+	other = near != NULL ? near->shape : NULL;
+	if (other != NULL && (other->kind != value->shape->kind || other->point_count != value->shape->point_count || other->command_count != value->shape->command_count))
+		other = NULL;
+	count = motion_shape_lengths(value->shape);
+	for (index = 0; index < count; index++) {
+		near_length = other != NULL ? motion_shape_length(other, index) : NULL;
+		motion_scale_length(motion_shape_length(value->shape, index), ratio, near_length, holder);
+	}
+}
+
 /*
  * Reads the unit axis and the angle (in degrees) of a rotate value: 0 for none, a zero angle or an axis of no length, which
  * are no turn, and leave the axis and the angle zero.
@@ -3342,6 +3555,10 @@ motion_mix(
 			for (index = 0; index < 2; index++)
 				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
 			out->number = motion_lerp(a->number, b->number, t);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
+			motion_mix_shape(a, b, t, holder, out, buffer);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE) {
@@ -4171,6 +4388,7 @@ motion_channel_apply(
 	int error;
 
 	buffer.path_data = NULL;
+	memset(&buffer.room, 0, sizeof(buffer.room));
 	motion_get(style, kind, &base);
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
@@ -4265,11 +4483,13 @@ motion_channel_apply(
 		    (smooth || (item->discrete && motion_field_kind(kind) != MOTION_FIELD_LAYER_SIZE &&
 		     motion_field_kind(kind) != MOTION_FIELD_LAYER_POS &&
 		     !(motion_field_kind(kind) == MOTION_FIELD_MASK_REPEAT && (from.keyword < 0 || base.keyword < 0)) &&
-		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)))) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_OFFSET_PATH && (from.keyword < 0 || base.keyword < 0)) &&
+		     !(motion_field_kind(kind) == MOTION_FIELD_SHAPE && (from.keyword < 0 || base.keyword < 0)))) &&
 		    (active_run == NULL || !motion_equal(kind, &from, &base))) {
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL) {
 				free(buffer.path_data);
+				css_shape_room_free(&buffer.room);
 				return ENOMEM;
 			}
 			error = motion_keep(&fresh->from, &from, holder);
@@ -4289,6 +4509,7 @@ motion_channel_apply(
 			}
 			if (error != 0) {
 				free(buffer.path_data);
+				css_shape_room_free(&buffer.room);
 				motion_run_free(fresh);
 				return error;
 			}
@@ -4317,6 +4538,7 @@ motion_channel_apply(
 			error = motion_keep(&active_run->to, &base, holder);
 			if (error != 0) {
 				free(buffer.path_data);
+				css_shape_room_free(&buffer.room);
 				return error;
 			}
 		} else if (run != NULL) {
@@ -4326,6 +4548,7 @@ motion_channel_apply(
 		}
 		free(buffer.path_data);
 		buffer.path_data = NULL;
+		css_shape_room_free(&buffer.room);
 	}
 	if (channel->moved) {
 		error = motion_keep(&channel->last, &base, holder);
@@ -4352,6 +4575,7 @@ motion_channel_apply(
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
 	error = motion_put(intern, style, kind, &from);
 	free(buffer.path_data);
+	css_shape_room_free(&buffer.room);
 	return error;
 }
 
@@ -4608,6 +4832,10 @@ motion_scale(
 				if (near != NULL)
 					motion_snap(&value->number, near->number);
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
+			motion_scale_shape(value, ratio, near, holder);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
@@ -7842,11 +8070,13 @@ css_motion_style_mix(
 	int error;
 
 	buffer.path_data = NULL;
+	memset(&buffer.room, 0, sizeof(buffer.room));
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);
 	error = motion_put(intern, out, channel, &mixed);
 	free(buffer.path_data);
+	css_shape_room_free(&buffer.room);
 	return error;
 }
 

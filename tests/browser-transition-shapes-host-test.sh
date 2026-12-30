@@ -301,7 +301,7 @@ page events 0-3
 circle() {
 	label=$1
 	option=$2
-	if ! timeout 60 "$browser" "$option" --output="$work/$label.ppm" --width=200 --height=200 "$work/circle.html" > "$work/$label.log" 2>&1; then
+	if ! timeout 60 "$browser" "$option" --settle-ms=0 --output="$work/$label.ppm" --width=200 --height=200 "$work/circle.html" > "$work/$label.log" 2>&1; then
 		echo "FAIL $label (render)"
 		failed=1
 		return

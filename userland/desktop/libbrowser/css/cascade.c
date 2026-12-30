@@ -29032,6 +29032,8 @@ static const struct {
 	{ CSS_PROP_PADDING_LEFT, "padding-left" },
 	{ CSS_PROP_BACKDROP_FILTER, "backdrop-filter" },
 	{ CSS_PROP_ROTATE_X, "rotate" },
+	{ CSS_PROP_CLIP_PATH, "clip-path" },
+	{ CSS_PROP_SHAPE_OUTSIDE, "shape-outside" },
 	{ CSS_PROP_OFFSET_PATH, "offset-path" },
 	{ CSS_PROP_OFFSET_DISTANCE, "offset-distance" },
 	{ CSS_PROP_OFFSET_ROTATE, "offset-rotate" },

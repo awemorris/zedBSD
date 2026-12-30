@@ -4762,6 +4762,7 @@ bind_computed_smooth(
 	struct css_background_layer layer;
 	const struct css_length *length;
 	const struct css_filter *filters;
+	const struct css_shape *shape;
 	size_t index;
 	uint32_t kind;
 	int layers;
@@ -4851,6 +4852,14 @@ bind_computed_smooth(
 		    (style->offset_path->kind != CSS_OFFSET_PATH_DATA && style->offset_path->kind != CSS_OFFSET_RAY))
 			return 0;
 		return (uint32_t)(style->offset_path->box * 8 + style->offset_path->kind);
+	case COMPUTED_CLIP_PATH:
+	case COMPUTED_SHAPE_OUTSIDE:
+		/* Only a basic shape is moved, to one of its sort, box and number of vertices and commands. */
+		shape = property == COMPUTED_CLIP_PATH ? style->clip_shape : style->shape_outside;
+		if ((property == COMPUTED_CLIP_PATH && style->clip_url != NULL) || shape == NULL ||
+		    shape->kind == CSS_SHAPE_BOX || shape->kind == CSS_SHAPE_GRADIENT)
+			return 0;
+		return (uint32_t)shape->kind + (uint32_t)shape->box * 32U + shape->point_count * 256U + shape->command_count * 65536U;
 	case COMPUTED_OFFSET_ROTATE:
 		/* auto with an angle is moved only to auto with an angle. */
 		return style->offset_rotate_fixed ? 2 : 1;
