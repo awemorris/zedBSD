@@ -353,6 +353,7 @@ static int parser_block_closer(int type);
 static int parser_declaration_value(struct token_range value, int custom);
 static int parser_whole_curly_decl(const struct css_token *tokens, size_t count, size_t colon, size_t *end_out);
 static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
+static int parser_attr_arguments(const struct css_token *tokens, size_t count, size_t index);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_rules_list(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
@@ -1734,6 +1735,7 @@ parser_declaration_value(
 	int closer;
 	int type;
 	int valid_var;
+	int valid_attr;
 
 	/* Inspects each token while tracking open delimiters. */
 	depth = 0;
@@ -1746,6 +1748,11 @@ parser_declaration_value(
 		if (type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "var")) {
 			valid_var = parser_var_arguments(value.tokens, value.count, index);
 			if (!valid_var)
+				return 0;
+		}
+		if (type == CSS_TOKEN_FUNCTION && css_ident_equal(&value.tokens[index], "attr")) {
+			valid_attr = parser_attr_arguments(value.tokens, value.count, index);
+			if (!valid_attr)
 				return 0;
 		}
 
@@ -1864,6 +1871,74 @@ parser_var_arguments(
 		return 0;
 
 	return 1;
+}
+
+/*
+ * Checks the arguments of the attr() at tokens[index]: a name, then at most
+ * one of type(<syntax>), raw-string, number, a unit's name or %, then a
+ * comma and a fallback or the end.  0 for another form, which makes the
+ * declaration none.
+ */
+static int
+parser_attr_arguments(
+	const struct css_token *tokens,
+	size_t count,
+	size_t index)
+{
+	const struct css_syntax_component *components;
+	struct wb_arena scratch;
+	size_t components_count;
+	size_t part;
+	size_t pos;
+	size_t limit;
+	size_t end;
+	size_t close;
+	int kind;
+	int error;
+	int valid;
+
+	/* Finds the closing parenthesis of this attr(). */
+	end = parser_skip_block(tokens, count, index);
+	limit = end;
+	if (end > index + 1U && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		limit = end - 1U;
+
+	/* The attribute's name. */
+	pos = index + 1U;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	if (pos >= limit || tokens[pos].type != CSS_TOKEN_IDENT)
+		return 0;
+	pos++;
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+
+	/* The type, which is a syntax in type() read as @property reads one (but no URL), a unit's name or %. */
+	if (pos < limit && tokens[pos].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[pos], "type")) {
+		close = parser_skip_block(tokens, limit, pos);
+		if (close > pos + 1U && tokens[close - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+			close--;
+		wb_arena_init(&scratch, 256U);
+		error = css_syntax_parse_tokens(&scratch, tokens + pos + 1U, close - pos - 1U, &kind, &components, &components_count);
+		valid = error == 0 || error == ENOMEM;
+		for (part = 0; error == 0 && valid && part < components_count; part++) {
+			if (components[part].kind == CSS_SYNTAX_URL)
+				valid = 0;
+		}
+		if (error == 0 && kind == CSS_SYNTAX_URL)
+			valid = 0;
+		wb_arena_release(&scratch);
+		if (!valid)
+			return 0;
+		pos = parser_skip_block(tokens, limit, pos);
+	} else if (pos < limit && (tokens[pos].type == CSS_TOKEN_IDENT || (tokens[pos].type == CSS_TOKEN_DELIM && tokens[pos].delim == '%'))) {
+		pos++;
+	}
+
+	/* Then the end or a comma, whatever the fallback after it is. */
+	while (pos < limit && tokens[pos].type == CSS_TOKEN_WHITESPACE)
+		pos++;
+	return pos >= limit || tokens[pos].type == CSS_TOKEN_COMMA;
 }
 
 /* Skips an at-rule: to its semicolon, or past its block. */
