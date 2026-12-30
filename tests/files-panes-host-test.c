@@ -642,6 +642,9 @@ int fm_info_gather(struct fm_info *in, const char *p) { memset(in, 0, sizeof(*in
 int fm_info_gather_path(struct fm_info *in, const char *p, int sniff) { UNUSED_PARAMETER(sniff); return fm_info_gather(in, p); }
 int fm_info_checksum_start(struct fm_info *in) { UNUSED_PARAMETER(in); return 0; }
 int fm_info_checksum_step(struct fm_info *in, uint64_t b) { UNUSED_PARAMETER(in); UNUSED_PARAMETER(b); return 0; }
+int fm_info_size_add(struct fm_info *in, const char *p) { UNUSED_PARAMETER(in); UNUSED_PARAMETER(p); return 0; }
+int fm_info_size_step(struct fm_info *in, uint64_t b) { UNUSED_PARAMETER(in); UNUSED_PARAMETER(b); return 0; }
+uint64_t fm_ops_clock(void) { return 0; }
 void fm_info_release(struct fm_info *in) { UNUSED_PARAMETER(in); }
 void fm_mode_text(mode_t m, char *t, size_t s) { UNUSED_PARAMETER(m); snprintf(t, s, "-rw-r--r--"); }
 const char *fm_task_folder(const struct fm_task *t, size_t i) { UNUSED_PARAMETER(t); UNUSED_PARAMETER(i); return ""; }
