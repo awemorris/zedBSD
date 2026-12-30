@@ -332,6 +332,7 @@ int media_attribute(struct page *page, const struct dom_element *element, const 
 struct bind_window *media_window(const struct page_media *media);
 int media_resolve(struct page_media *media, const char *href, struct wb_buffer *location);
 int media_fetch_start(struct page_media *media, const char *location);
+void media_blob_start(struct page_media *media, const char *location);
 /* Whether the media-src of the element's window refuses a source (reached: where a redirect came to, or NULL); tells of it. */
 int media_policy_refused(struct page_media *media, const char *location, const char *reached);
 void media_engine_stop(struct page_media *media);
