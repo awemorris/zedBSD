@@ -360,6 +360,41 @@ kwl_settings_number(
 }
 
 /*
+ * Chooses a setting's value (NULL: the default again), puts it into effect
+ * and tells every settings object.  Returns 0, ENOENT without settings (the
+ * login screen), or the store's refusal.
+ */
+int
+kwl_settings_put(
+	struct kwl_server *server,
+	const char *name,
+	const char *value)
+{
+	int error;
+
+	/* Without settings nothing is kept. */
+	if (server->settings == NULL)
+		return ENOENT;
+
+	/* Puts the choice in the store. */
+	if (value == NULL) {
+		error = kwl_settings_store_reset(server->settings, name);
+	} else {
+		error = kwl_settings_store_choose(server->settings, name, value);
+	}
+	if (error != 0)
+		return error;
+
+	/* Puts it into effect, and tells every settings object. */
+	settings_apply(server, name, 0);
+	settings_mark(server, name);
+	settings_flush(server);
+
+	/* Succeeded: the setting is in effect. */
+	return 0;
+}
+
+/*
  * Tells whether a client sees a global of the system extension, the sound's
  * streams or the security keys: only a session (not the login screen) shows
  * them, and only to a client of the compositor's own user.  The
@@ -1386,11 +1421,11 @@ settings_change(
 		return applied;
 	}
 
-	/* Puts any other setting in the store. */
+	/* Puts any other setting in the store (a reset has no value), and into effect. */
 	if (reset) {
-		error = kwl_settings_store_reset(server->settings, name);
+		error = kwl_settings_put(server, name, NULL);
 	} else {
-		error = kwl_settings_store_choose(server->settings, name, value);
+		error = kwl_settings_put(server, name, value);
 	}
 
 	/* Answers a change the store refused with its reason. */
@@ -1398,11 +1433,6 @@ settings_change(
 		applied = settings_result_of(error);
 		return applied;
 	}
-
-	/* Puts the setting into effect, and tells every settings object. */
-	settings_apply(server, name, 0);
-	settings_mark(server, name);
-	settings_flush(server);
 
 	/* Succeeded: the setting is in effect. */
 	return KL_SYSTEM_RESULT_OK;

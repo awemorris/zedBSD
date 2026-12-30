@@ -560,7 +560,7 @@ sftp_close_file(
 
 	/* The file is gone whatever the answer was. */
 	writing = file->writing;
-	free(file);
+	rf_sftp_drop_file(server, file);
 
 	/* Only a file that was changed reports a failed close, which may tell of lost bytes. */
 	if (writing == 0 || error == 0)
@@ -685,6 +685,9 @@ sftp_open_reading(
 	rf_sftp_info(&told.attrs, &made->info);
 	if (made->info.kind == RF_KIND_NONE)
 		made->info.kind = looked.kind;
+
+	/* The connection frees it if the caller never closes it. */
+	rf_sftp_keep_file(place, made);
 
 	/* Succeeded: the caller owns the file. */
 	*info = made->info;

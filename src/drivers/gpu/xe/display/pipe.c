@@ -421,17 +421,18 @@ drv_xe_pipe_dbuf_begin(
 
 	/* A vertical blank of pipe A's, after the split; a dark pipe A has none. */
 	if (!pipe_a_lit) {
-		kern_logf("xe: pipe: the memory bus split for a second pipe (pipe A is dark)\n");
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: pipe: the memory bus split for a second pipe (pipe A is dark)\n");
 		return 0;
 	}
 	(void)xe_pipe_wait_frame(de, XE_DE_FRAME_COUNT);
 
 	/* Succeeded: pipe A in its half, pipe B's half powered. */
-	kern_logf("xe: pipe: the memory bus split for a second pipe (pipe A's plane 0x%08x -> 0x%08x, cursor 0x%08x -> 0x%08x)\n",
-	    (unsigned)split->plane_before,
-	    (unsigned)split->plane_after,
-	    (unsigned)split->cursor_before,
-	    (unsigned)split->cursor_after);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: pipe: the memory bus split for a second pipe (pipe A's plane 0x%08x -> 0x%08x, cursor 0x%08x -> 0x%08x)\n",
+			(unsigned)split->plane_before,
+			(unsigned)split->plane_after,
+			(unsigned)split->cursor_before,
+			(unsigned)split->cursor_after);
 	return 0;
 }
 

@@ -883,6 +883,7 @@ overlay_ui_blocked(
 		{ kwl_power_menu_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_volume_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_status_panel_box, KWL_OVERLAY_WHY_MENU },
+		{ kwl_record_panel_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_arrange_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_apps_bar_popup_box, KWL_OVERLAY_WHY_MENU },
 		{ kwl_titlebar_suggestions_box, KWL_OVERLAY_WHY_MENU },

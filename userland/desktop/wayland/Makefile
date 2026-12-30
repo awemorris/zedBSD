@@ -157,6 +157,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/record-nv12.c \
 	userland/desktop/wayland/record-pictures.c \
 	userland/desktop/wayland/record.c \
+	userland/desktop/wayland/record-panel.c \
 	userland/desktop/recorder/record-wire.c \
 	userland/desktop/wayland/system.c \
 	userland/desktop/wayland/sysmon.c \

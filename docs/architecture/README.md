@@ -79,6 +79,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Calendar](calendar.md):
   Calendar's standalone core library (time zones, recurrence, iCalendar
   preservation, event models and alarms) and desktop/sync boundaries.
+- [Calculator](calculator.md):
+  The calculator's layers, its decimal numbers, the expression as a list of
+  items, and the history's file.
 - [Mail](mail.md):
   The resident that talks to the mail services, the table of an account the
   window reads, and the records of messages and folders in it.

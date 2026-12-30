@@ -7,10 +7,12 @@
 
 /*
  * Host test of the calculator's window itself (calculator/window.c): its
- * events, frames, menus, clipboard and settings, with the compositor's side
- * stood in for and the clock moved by hand.
+ * events, frames, menus, clipboard and settings, and its history (the pane,
+ * the card over the keys, the rows, Up and Down, the question, the titlebar's
+ * button and the file), with the compositor's side stood in for and the clock
+ * moved by hand.
  *
- *   calculator-window-host-test FONT FALLBACK
+ *   calculator-window-host-test FONT FALLBACK DATA
  */
 
 #include "userland/desktop/calculator/window.c"
@@ -53,7 +55,19 @@ static struct {
 	size_t clipboard_length;
 	int angle;
 	unsigned angle_sets;
+	int shown;
+	int kept;
+	int pane_width;
+	int scientific;
+	uint32_t width;
+	uint32_t height;
+	int controls_error;
+	size_t controls;
+	uint32_t control_action;
+	unsigned cursor;
 } seen;
+
+static const char *data_root;
 
 static char window_storage;
 static char own_storage;
@@ -115,9 +129,13 @@ kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *he
 	seen.resizes++;
 	*width = seen.options.width;
 	*height = seen.options.height;
+	if (seen.width != 0U) {
+		*width = seen.width;
+		*height = seen.height;
+	}
 	if (seen.scale != 0U) {
-		*width = seen.options.width * seen.scale / KL_SCALE_BASE;
-		*height = seen.options.height * seen.scale / KL_SCALE_BASE;
+		*width = *width * seen.scale / KL_SCALE_BASE;
+		*height = *height * seen.scale / KL_SCALE_BASE;
 	}
 	return 0;
 }
@@ -211,12 +229,87 @@ kl_window_paste(struct kl_window *window, char *text, size_t size)
 	return length;
 }
 
+/* The library's own passes a key on the same way; its file needs the Wayland protocols. */
+int
+kl_ui_window_input(struct kl_ui *ui, const struct kl_window_event *event)
+{
+	if (event->kind == KL_WINDOW_KEY)
+		(void)kl_ui_key(ui, event->code, event->pressed, event->modifiers);
+	return 0;
+}
+
+void
+kl_window_set_title(struct kl_window *window, const char *title)
+{
+	(void)window;
+	(void)title;
+}
+
+int
+kl_window_set_controls(struct kl_window *window, const struct kl_control_entry *entries, size_t count)
+{
+	(void)window;
+	if (count != 0U) {
+		seen.controls = count;
+		seen.control_action = entries[count - 1U].action;
+	}
+	return seen.controls_error;
+}
+
+int
+kl_window_set_cursor(struct kl_window *window, unsigned cursor)
+{
+	(void)window;
+	seen.cursor = cursor;
+	return 0;
+}
+
+int
+kl_app_storage_directory(const struct kl_app *kl, char *buffer, size_t size)
+{
+	(void)kl;
+	(void)snprintf(buffer, size, "%s/.local/share/keiland/calculator", data_root);
+	return 0;
+}
+
+struct kl_settings *
+kl_settings_open(struct wl_display *display, const char *application)
+{
+	(void)display;
+	(void)application;
+	return (struct kl_settings *)&own_storage;
+}
+
+void
+kl_settings_close(struct kl_settings *settings)
+{
+	(void)settings;
+}
+
+int
+kl_settings_reset(struct kl_settings *settings, const char *key, uint32_t *request)
+{
+	(void)settings;
+	(void)request;
+	if (strcmp(key, "calculator.pane.history") == 0)
+		seen.pane_width = 0;
+	return 0;
+}
+
 int
 kl_settings_get_int(const struct kl_settings *settings, const char *key, int fallback)
 {
 	(void)settings;
 	if (strcmp(key, "calculator.angle") == 0)
 		return seen.angle;
+	if (strcmp(key, "calculator.history-shown") == 0)
+		return seen.shown;
+	if (strcmp(key, "calculator.history-kept") == 0)
+		return seen.kept;
+	if (strcmp(key, "calculator.pane.history") == 0)
+		return seen.pane_width;
+	if (strcmp(key, "calculator.scientific") == 0)
+		return seen.scientific;
 	return fallback;
 }
 
@@ -229,6 +322,14 @@ kl_settings_set_int(struct kl_settings *settings, const char *key, int value, ui
 		seen.angle = value;
 		seen.angle_sets++;
 	}
+	if (strcmp(key, "calculator.history-shown") == 0)
+		seen.shown = value;
+	if (strcmp(key, "calculator.history-kept") == 0)
+		seen.kept = value;
+	if (strcmp(key, "calculator.pane.history") == 0)
+		seen.pane_width = value;
+	if (strcmp(key, "calculator.scientific") == 0)
+		seen.scientific = value;
 	return 0;
 }
 
@@ -501,7 +602,12 @@ test_open(void)
 	check(strcmp(seen.options.application, "calculator") == 0, "application id");
 	check(strcmp(seen.options.title, "Calculator") == 0, "title");
 	check(seen.options.width == 360U && seen.options.height == 540U, "size 360x540");
-	check(seen.menu_count == 14U, "the menus are sent");
+	check(seen.menu_count == 22U, "the menus are sent");
+	check(seen.controls == 3U && seen.control_action == CALC_ACTION_HISTORY, "the titlebar's buttons");
+	check(seen.states[CALC_ACTION_BASIC] == KL_ACTION_CHECKED, "Basic checked at first");
+	check(seen.states[CALC_ACTION_SCIENTIFIC] == 0U, "Scientific unchecked at first");
+	check(seen.states[CALC_ACTION_HISTORY] == 0U, "history hidden at first");
+	check(seen.states[CALC_ACTION_KEEP_HISTORY] == KL_ACTION_CHECKED, "history kept at first");
 	check(seen.states[CALC_ACTION_UNDO] == KL_ACTION_DISABLED, "undo disabled at first");
 	check(seen.states[CALC_ACTION_REDO] == KL_ACTION_DISABLED, "redo disabled at first");
 	check(seen.states[CALC_ACTION_COPY] == KL_ACTION_DISABLED, "copy disabled at first");
@@ -894,18 +1000,380 @@ test_close(void)
 	seen.menu_error = 0;
 }
 
+/* The history's file as written: how many calculations, or -1 without a file. */
+static int
+file_entries(void)
+{
+	char path[1024];
+	char line[9000];
+	FILE *file;
+	int count;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/calculator/history", data_root);
+	file = fopen(path, "r");
+	if (file == NULL)
+		return -1;
+	count = -1;
+	while (fgets(line, sizeof(line), file) != NULL)
+		count++;
+	(void)fclose(file);
+	return count;
+}
+
+/* The place, in pixels, of a row of the history in the card (all made today). */
+static void
+row_place(int row, double *x, double *y)
+{
+	const struct kl_rect *card;
+
+	card = &app.window->view.layout.history;
+	*x = card->x + card->width / 2;
+	*y = card->y + 44 + 28 + 52 * row + 26;
+}
+
+/* Clicks a place with the left button. */
+static void
+click_at(double x, double y)
+{
+	motion_at(x, y);
+	button_at(KL_BUTTON_LEFT, 1, x, y);
+	now += 30000U;
+	button_at(KL_BUTTON_LEFT, 0, x, y);
+}
+
+/* Clicks a row of the history, long after any other click. */
+static void
+click_row(int row)
+{
+	double x;
+	double y;
+
+	now += 1000000U;
+	row_place(row, &x, &y);
+	click_at(x, y);
+}
+
+/* A new size of the window. */
+static void
+resize_to(uint32_t width, uint32_t height)
+{
+	struct kl_window_event event;
+
+	seen.width = width;
+	seen.height = height;
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_RESIZE;
+	send(&event);
+	settle();
+}
+
+/* The pane, the calculations kept, the rows pressed and saved. */
+/* A finger the pane's edge takes from a key. */
+static void
+pane_takes_key(void)
+{
+	const struct kl_rect *rect;
+	double x;
+	double y;
+	int width;
+
+	/* A finger on the edge of a key by the gap, then moved sideways, drags the pane and enters nothing. */
+	action(CALC_ACTION_CLEAR);
+	rect = &app.window->view.layout.keys[7].rect;
+	x = rect->x + rect->width - 1;
+	y = rect->y + rect->height / 2;
+	width = app.window->view.layout.history.width;
+	touch_at(KL_WINDOW_TOUCH_DOWN, 1, x, y);
+	check(app.window->view.keypad.contacts[0].used == 1, "the key is held");
+	touch_at(KL_WINDOW_TOUCH_MOTION, 1, x - 30, y);
+	check(app.window->view.keypad.contacts[0].used == 0, "the pane lets the key go");
+	settle();
+	check(app.window->view.layout.history.width > width, "and the pane follows the finger");
+	touch_at(KL_WINDOW_TOUCH_MOTION, 1, x, y);
+	touch_at(KL_WINDOW_TOUCH_UP, 1, x, y);
+	settle();
+	check(app.window->view.layout.history.width == width, "the pane back at its width");
+	expect("", "a dragged key enters nothing");
+}
+
+static void
+test_history_pane(void)
+{
+	static char history_root[1100];
+	struct calc_history *history;
+	double x;
+	double y;
+	double seven_x;
+	double seven_y;
+
+	/* A folder of its own, without the calculations made before. */
+	(void)snprintf(history_root, sizeof(history_root), "%s/history-tests", data_root);
+	check(mkdir(history_root, 0700) == 0, "a folder for the history");
+	data_root = history_root;
+	seen.shown = 0;
+	seen.kept = 1;
+	open_window(KL_SCALE_BASE);
+	history = &app.window->history;
+	check(history->count == 0, "no history at first");
+
+	/* Ctrl+H shows it over the keys of the narrow window, and remembers. */
+	key_place(CALC_KEY_7, &seven_x, &seven_y);
+	key(35U, KL_MOD_CTRL, "\010");
+	check(seen.shown == 1 && app.window->view.layout.key_count == 0, "over the keys");
+	check(seen.states[CALC_ACTION_HISTORY] == KL_ACTION_CHECKED, "history checked");
+	touch_at(KL_WINDOW_TOUCH_DOWN, 1, seven_x, seven_y);
+	touch_at(KL_WINDOW_TOUCH_UP, 1, seven_x, seven_y);
+	expect("", "no key under the history");
+	key(KL_KEY_ESC, 0U, "\033");
+	check(seen.shown == 0 && app.window->view.layout.key_count == 20, "Esc closes it");
+
+	/* A calculation goes into the history, and into the file a second later. */
+	type_text("2+3=");
+	check(history->count == 1, "a calculation kept");
+	check(file_entries() == -1, "not written at once");
+	check(calc_window_wait(&app) <= 1000, "the save is waited for");
+	pass_ms(1001U);
+	check(file_entries() == 1, "written after a second");
+	settle();
+	check(calc_window_wait(&app) == -1, "no wake with nothing to do");
+	type_text("4*5");
+	key(KL_KEY_ENTER, 0U, "\r");
+	check(history->count == 2, "Enter keeps one");
+
+	/* The pane in a wide window. */
+	resize_to(720U, 540U);
+	action(CALC_ACTION_HISTORY);
+	check(app.window->view.layout.history.width == 260 && app.window->view.layout.key_count == 20, "a pane of 260");
+	pane_takes_key();
+
+	/* A press puts the answer in; a second at once takes the whole calculation back. */
+	action(CALC_ACTION_CLEAR);
+	type_text("1+");
+	click_row(1);
+	expect("1 + 5", "a row's answer inserted");
+	row_place(1, &x, &y);
+	now += 100000U;
+	click_at(x, y);
+	expect("2 + 3", "a second press recalls");
+	action(CALC_ACTION_UNDO);
+	expect("1 + ", "undo goes back to before the first press");
+
+	/* Up and Down. */
+	action(CALC_ACTION_CLEAR);
+	type_text("9");
+	key(KL_KEY_UP, 0U, "");
+	expect("4 \303\227 5", "Up shows the newest");
+	key(KL_KEY_UP, 0U, "");
+	expect("2 + 3", "Up again the older");
+	key(KL_KEY_UP, 0U, "");
+	expect("2 + 3", "no older one");
+	key(KL_KEY_DOWN, 0U, "");
+	expect("4 \303\227 5", "Down the newer");
+	key(KL_KEY_DOWN, 0U, "");
+	expect("9", "Down past the newest: what was typed");
+	key(KL_KEY_DOWN, 0U, "");
+	expect("9", "Down with no place");
+	key(KL_KEY_UP, 0U, "");
+	type_text("1");
+	key(KL_KEY_UP, 0U, "");
+	expect("4 \303\227 5", "an edit forgets the place");
+	key(KL_KEY_DOWN, 0U, "");
+	expect("4 \303\227 51", "and what was typed is the edited one");
+	action(CALC_ACTION_CLEAR);
+}
+
+/* The rows' context menu, the question, and keeping or not. */
+static void
+test_history_menu(void)
+{
+	struct calc_history *history;
+	const struct kl_rect *card;
+	double x;
+	double y;
+
+	history = &app.window->history;
+
+	/* The right button on the second row, and a finger held on it. */
+	row_place(1, &x, &y);
+	seen.popups = 0U;
+	button_at(KL_BUTTON_RIGHT, 1, x, y);
+	button_at(KL_BUTTON_RIGHT, 0, x, y);
+	check(seen.popups == 1U && seen.popup_count == 5U, "right button on a row");
+	touch_at(KL_WINDOW_TOUCH_DOWN, 3, x, y);
+	pass_ms(600U);
+	pass_ms(20U);
+	check(seen.popups == 2U && seen.popup_count == 5U, "long press on a row");
+	touch_at(KL_WINDOW_TOUCH_UP, 3, x, y);
+	settle();
+	expect("", "a long press inserts nothing");
+	action(CALC_ACTION_ROW_COPY);
+	check(strcmp(seen.copied, "5") == 0, "a row's answer copied");
+	action(CALC_ACTION_ROW_COPY_EXPRESSION);
+	check(strcmp(seen.copied, "2 + 3 = 5") == 0, "a row's calculation copied");
+	action(CALC_ACTION_ROW_INSERT);
+	expect("5", "a row inserted from its menu");
+	action(CALC_ACTION_CLEAR);
+	action(CALC_ACTION_ROW_DELETE);
+	check(history->count == 1, "a row deleted");
+	pass_ms(1001U);
+	check(file_entries() == 1, "the deletion written");
+	settle();
+
+	/* The question: the keys do not reach the calculator, Esc keeps. */
+	action(CALC_ACTION_CLEAR_HISTORY);
+	check(app.window->view.confirming != 0, "asked");
+	settle();
+	type_text("7");
+	tap(CALC_KEY_8);
+	expect("", "nothing entered under the question");
+	key(KL_KEY_ESC, 0U, "\033");
+	check(app.window->view.confirming == 0 && history->count == 1, "Esc keeps the history");
+
+	/* Enter takes the main button: all removed and written at once. */
+	action(CALC_ACTION_CLEAR_HISTORY);
+	settle();
+	key(KL_KEY_ENTER, 0U, "\r");
+	check(history->count == 0, "cleared");
+	check(file_entries() == 0, "written at once");
+	check(seen.states[CALC_ACTION_CLEAR_HISTORY] == KL_ACTION_DISABLED, "nothing to clear");
+	action(CALC_ACTION_CLEAR_HISTORY);
+	check(app.window->view.confirming == 0, "no question with nothing");
+
+	/* Not kept: the file is emptied and nothing is written; kept again: written from memory. */
+	action(CALC_ACTION_CLEAR);
+	type_text("6+1=");
+	pass_ms(1001U);
+	check(file_entries() == 1, "kept before");
+	action(CALC_ACTION_KEEP_HISTORY);
+	check(seen.kept == 0 && file_entries() == 0, "not kept: the file emptied");
+	action(CALC_ACTION_CLEAR);
+	type_text("8+1=");
+	settle();
+	check(history->count == 2 && file_entries() == 0, "not kept: held, not written");
+	action(CALC_ACTION_KEEP_HISTORY);
+	check(seen.kept == 1, "kept again");
+	pass_ms(1001U);
+	check(file_entries() == 2, "written from memory");
+	settle();
+
+	/* The pane's edge dragged: the new width is kept. */
+	card = &app.window->view.layout.history;
+	x = card->x - 5;
+	y = card->y + card->height / 2;
+	motion_at(x, y);
+	check(seen.cursor == KL_CURSOR_RESIZE_WIDTH, "the edge's pointer");
+	button_at(KL_BUTTON_LEFT, 1, x, y);
+	now += 100000U;
+	motion_at(x - 40, y);
+	now += 100000U;
+	button_at(KL_BUTTON_LEFT, 0, x - 40, y);
+	settle();
+	check(app.window->view.layout.history.width == 300, "the pane widened");
+	check(seen.pane_width == 300, "its width kept");
+	close_window();
+
+	/* The window opens again with the pane, its width and the calculations. */
+	open_window(KL_SCALE_BASE);
+	history = &app.window->history;
+	check(app.window->view.layout.history.width == 300 && history->count == 2, "read at the next start");
+	action(CALC_ACTION_CLEAR);
+	type_text("5+5=");
+	check(file_entries() == 2, "a save waits");
+	close_window();
+	check(file_entries() == 3, "written at closing");
+
+	/* A narrow window's close button, and a titlebar the compositor lacks. */
+	seen.controls_error = ENOTSUP;
+	seen.width = 360U;
+	seen.height = 540U;
+	open_window(KL_SCALE_BASE);
+	card = &app.window->view.layout.history;
+	x = card->x + card->width - 12 - app.window->style.theme->control_height / 2;
+	now += 1000000U;
+	click_at(x, card->y + 22);
+	check(seen.shown == 0 && app.window->view.layout.key_count == 20, "the close button");
+	close_window();
+	seen.controls_error = 0;
+	seen.width = 0U;
+	seen.height = 0U;
+}
+
+/* The Scientific keys: the mode, the groups of a narrow window, "inv", the unit and the names. */
+static void
+test_scientific(void)
+{
+	/* Scientific is chosen in a narrow window, which keeps its size and shows the digits. */
+	open_window(KL_SCALE_BASE);
+	action(CALC_ACTION_CLEAR);
+	type_text("sin");
+	expect("", "no names in Basic");
+	key(3U, KL_MOD_CTRL, "2");
+	check(seen.scientific == 1, "Ctrl+2 keeps the mode");
+	check(seen.states[CALC_ACTION_SCIENTIFIC] == KL_ACTION_CHECKED, "Scientific checked");
+	check(app.window->view.layout.folded == 1 && app.window->view.layout.key_count == 21, "the digits, folded");
+
+	/* The function key shows the functions; "inv" gives the inverse, and the digits come back. */
+	tap(CALC_KEY_FUNCTIONS);
+	check(app.window->view.layout.key_count == 25, "the functions");
+	tap(CALC_KEY_INVERSE);
+	check(app.window->view.inverse == 1, "inv on");
+	tap(CALC_KEY_SIN);
+	expect("sin\xe2\x81\xbb\xc2\xb9(", "the inverse sine");
+	check(app.window->view.inverse == 0 && app.window->view.layout.key_count == 21, "inv off, the digits again");
+
+	/* The unit's key switches; the functions stay. */
+	tap(CALC_KEY_FUNCTIONS);
+	tap(CALC_KEY_UNIT);
+	check(app.window->engine.unit == NUMBER_RADIANS && app.window->view.layout.key_count == 25, "radians");
+	tap(CALC_KEY_UNIT);
+	check(app.window->engine.unit == NUMBER_DEGREES, "degrees again");
+
+	/* The keyboard on the functions' key moves to the key that comes back. */
+	tap(CALC_KEY_DIGITS);
+	action(CALC_ACTION_CLEAR);
+	key(KL_KEY_TAB, 0U, "\t");
+	check(app.window->view.keypad.focus == CALC_KEY_FUNCTIONS, "the focus on the first key");
+	key(KL_KEY_ENTER, 0U, "\r");
+	check(app.window->view.keypad.focus == CALC_KEY_DIGITS, "the focus stays on the groups' key");
+	key(KL_KEY_ENTER, 0U, "\r");
+	check(app.window->view.keypad.focus == CALC_KEY_FUNCTIONS, "and back");
+	key(KL_KEY_ESC, 0U, "\033");
+
+	/* Names typed, settled before a paste. */
+	type_text("cos60");
+	expect("cos(60", "a name typed");
+	action(CALC_ACTION_CLEAR);
+	type_text("pi");
+	(void)snprintf(seen.clipboard, sizeof(seen.clipboard), "2");
+	seen.clipboard_length = 1U;
+	action(CALC_ACTION_PASTE);
+	expect("\xcf\x80" "2", "the name made before the paste");
+
+	/* The next window opens wide and shows both groups. */
+	close_window();
+	open_window(KL_SCALE_BASE);
+	check(seen.options.width == 720U && seen.options.height == 540U, "size 720x540");
+	resize_to(720U, 540U);
+	check(app.window->view.layout.folded == 0 && app.window->view.layout.key_count == 45, "both groups");
+	action(CALC_ACTION_BASIC);
+	check(seen.scientific == 0 && app.window->view.layout.key_count == 20, "Basic again");
+	close_window();
+}
+
 int
 main(int argc, char **argv)
 {
-	if (argc != 3) {
-		fprintf(stderr, "usage: calculator-window-host-test FONT FALLBACK\n");
+	if (argc != 4) {
+		fprintf(stderr, "usage: calculator-window-host-test FONT FALLBACK DATA\n");
 		return 2;
 	}
 	if (kl_text_open(&app.text, argv[1], argv[2]) != 0) {
 		printf("FAIL: fonts\n");
 		return 2;
 	}
+	data_root = argv[3];
 	app.own = (struct kl_settings *)&own_storage;
+	seen.kept = 1;
 
 	test_open();
 	test_contacts();
@@ -918,6 +1386,9 @@ main(int argc, char **argv)
 	test_present();
 	test_scale_and_glass();
 	test_close();
+	test_history_pane();
+	test_history_menu();
+	test_scientific();
 
 	kl_text_close(&app.text);
 	if (failures != 0) {

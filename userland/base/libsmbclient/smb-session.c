@@ -152,6 +152,10 @@ smb_session_own(
 	uint8_t *message,
 	size_t size)
 {
+	/* The CLOSE of a handle nobody waits for: whatever it says, the handle is done with. */
+	if (pending->command == SMB_COMMAND_CLOSE)
+		return;
+
 	/* The answer of NEGOTIATE. */
 	if (pending->command == SMB_COMMAND_NEGOTIATE && client->state == SMB_STATE_NEGOTIATE) {
 		negotiate_take(client, header, message, size);

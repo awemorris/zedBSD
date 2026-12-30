@@ -468,14 +468,15 @@ drv_xe_bootfb_init(
 	if (error == 0)
 		(void)drv_xe_outputs_init(device);
 
-	kern_logf("xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (loader's 0x%llx, stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
-	    layout.width,
-	    layout.height,
-	    (unsigned long long)layout.fb_physical,
-	    (unsigned long long)loader_physical,
-	    (unsigned long long)(layout.fb_physical - memory->stolen_bus_base),
-	    layout.fb_stride_bytes,
-	    (layout.rgbx != 0) ? "RGBX" : "BGRX");
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: bootfb: %ux%u on the firmware's framebuffer at 0x%llx (loader's 0x%llx, stolen offset 0x%llx, stride %u, %s); presentations are copied by the CPU\n",
+			layout.width,
+			layout.height,
+			(unsigned long long)layout.fb_physical,
+			(unsigned long long)loader_physical,
+			(unsigned long long)(layout.fb_physical - memory->stolen_bus_base),
+			layout.fb_stride_bytes,
+			(layout.rgbx != 0) ? "RGBX" : "BGRX");
 
 	/* Succeeded: the node can show the desktop. */
 	return 0;
@@ -1203,7 +1204,7 @@ xe_bootfb_claim(
 
 	xe_bootfb_leave(device, taken);
 
-	kern_logf("xe: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
 
 	/* Succeeded: the session holds the display. */
 	return 0;
@@ -2249,7 +2250,7 @@ xe_bootfb_read_size(
 	/* Succeeded: the size is reported with the display. */
 	bootfb->panel_width_mm = width_mm;
 	bootfb->panel_height_mm = height_mm;
-	kern_logf("xe: bootfb: the panel is %ux%u mm (the EDID)\n", (unsigned)width_mm, (unsigned)height_mm);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: bootfb: the panel is %ux%u mm (the EDID)\n", (unsigned)width_mm, (unsigned)height_mm);
 }
 
 /*
@@ -2367,10 +2368,11 @@ xe_bootfb_time(
 {
 	/* The first frame tells how long one full copy takes. */
 	if (bootfb->frames == 1U) {
-		kern_logf("xe: bootfb: frame 1 %ux%u copy_us=%llu\n",
-		    width,
-		    height,
-		    (unsigned long long)kern_ticks_to_us(ticks));
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: bootfb: frame 1 %ux%u copy_us=%llu\n",
+				width,
+				height,
+				(unsigned long long)kern_ticks_to_us(ticks));
 		return;
 	}
 
@@ -2383,10 +2385,11 @@ xe_bootfb_time(
 		return;
 
 	/* The period's mean, and a new period. */
-	kern_logf("xe: bootfb: %llu frames shown, the last %u at copy_us=%llu each\n",
-	    (unsigned long long)bootfb->frames,
-	    bootfb->timed,
-	    (unsigned long long)(kern_ticks_to_us(bootfb->copy_ticks) / bootfb->timed));
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: bootfb: %llu frames shown, the last %u at copy_us=%llu each\n",
+			(unsigned long long)bootfb->frames,
+			bootfb->timed,
+			(unsigned long long)(kern_ticks_to_us(bootfb->copy_ticks) / bootfb->timed));
 	bootfb->copy_ticks = 0U;
 	bootfb->timed = 0U;
 }
@@ -2454,10 +2457,11 @@ xe_bootfb_end_lease(
 		(void)drv_xe_native_power(bootfb->device, GPU_DISPLAY_POWER_ON);
 	xe_bootfb_user_follow(bootfb);
 
-	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
-	    (unsigned long long)bootfb->lease,
-	    (unsigned long long)(bootfb->sequence - bootfb->lease_start),
-	    (unsigned long long)bootfb->frames);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
+			(unsigned long long)bootfb->lease,
+			(unsigned long long)(bootfb->sequence - bootfb->lease_start),
+			(unsigned long long)bootfb->frames);
 
 	/* The display is free. */
 	bootfb->owner = NULL;
