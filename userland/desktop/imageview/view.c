@@ -218,6 +218,9 @@ iv_app_close_image(
 	app->has_image = 0;
 	app->image_serial++;
 	view_reset(app);
+
+	/* The window's title and Open With follow, as for an image opened. */
+	app->opened = 1;
 	app->dirty = 1;
 	app->ui_dirty = 1;
 }
