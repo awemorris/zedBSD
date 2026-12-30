@@ -4825,6 +4825,41 @@ bind_computed_smooth(
 		return style->line_height.unit == CSS_UNIT_NUMBER ? 2 : 1;
 	case COMPUTED_VERTICAL_ALIGN:
 		return style->vertical_align == CSS_VALIGN_LENGTH;
+	case COMPUTED_TEXT_UNDERLINE_OFFSET:
+		/* auto is moved to nothing. */
+		return style->text_underline_offset.unit != CSS_UNIT_AUTO;
+	case COMPUTED_TEXT_DECORATION_THICKNESS:
+		/* auto and from-font are moved to nothing (the kind 2 is a length). */
+		return style->text_decoration_thickness_kind == 2;
+	case COMPUTED_TAB_SIZE:
+		/* A number is moved only to a number. */
+		return style->tab_size.unit == CSS_UNIT_NUMBER ? 2 : 1;
+	case COMPUTED_ASPECT_RATIO:
+		/* No ratio (auto alone, or a side of 0) is moved to nothing, and a ratio with auto only to one with auto. */
+		if (!(style->aspect_ratio > 0.0f) || isinf(style->aspect_ratio))
+			return 0;
+		return style->aspect_auto ? 2 : 1;
+	case COMPUTED_CARET_COLOR:
+		/* auto is moved to nothing. */
+		return style->caret_set != 0;
+	case COMPUTED_ACCENT_COLOR:
+		/* auto is moved to nothing. */
+		return style->accent_set != 0;
+	case COMPUTED_OFFSET_PATH:
+		/* Only two path() or two ray() of the same reference box are moved between. */
+		if (style->offset_path == NULL ||
+		    (style->offset_path->kind != CSS_OFFSET_PATH_DATA && style->offset_path->kind != CSS_OFFSET_RAY))
+			return 0;
+		return (uint32_t)(style->offset_path->box * 8 + style->offset_path->kind);
+	case COMPUTED_OFFSET_ROTATE:
+		/* auto with an angle is moved only to auto with an angle. */
+		return style->offset_rotate_fixed ? 2 : 1;
+	case COMPUTED_OFFSET_ANCHOR:
+		/* auto is moved to nothing. */
+		return style->offset_anchor_set != 0;
+	case COMPUTED_OFFSET_POSITION:
+		/* normal and auto are moved to nothing (the kind 2 is a position). */
+		return style->offset_position_kind == 2;
 	case COMPUTED_CLIP:
 		/* auto is moved to nothing, and a rect only to one whose auto edges are the same. */
 		if (!style->clip_rect)
