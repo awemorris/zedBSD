@@ -62,9 +62,6 @@
 /* How long an OPEN that truncates waits for the write before it to be settled. */
 #define MOUNT_TRUNCATE_WAIT_MS	25000
 
-/* How often the settling thread looks for what has become due. */
-#define MOUNT_SETTLE_TICK_MS	200
-
 /* The last index of a name for bytes that could not go on under their own. */
 #define MOUNT_CONFLICT_MAX	99U
 
@@ -174,6 +171,8 @@ static struct cl_settle *mount_settle_find_locked(struct cl_mount *mount, uint64
 static struct cl_settle *mount_settle_get_locked(struct cl_mount *mount, uint64_t file);
 static void mount_settle_remove_locked(struct cl_mount *mount, struct cl_settle *entry);
 static void mount_settle_retry_locked(struct cl_mount *mount);
+static void mount_settle_due_locked(struct cl_mount *mount, struct cl_settle *entry, int64_t delay);
+static void mount_settle_wait_locked(struct cl_mount *mount, int64_t now);
 static int mount_holds_locked(const struct cl_mount *mount, uint64_t file);
 static void mount_until(struct timespec *until, int milliseconds);
 
@@ -972,9 +971,8 @@ cl_mount_settle(
 		(void)pthread_mutex_lock(&mount->lock);
 		entry = mount_settle_find_locked(mount, file);
 		if (entry != NULL && entry->running == 0) {
-			entry->queued = 1;
 			entry->urgent = 0;
-			entry->due = cl_account_mono_now(mount->account) + MOUNT_SETTLE_RETRY_MS;
+			mount_settle_due_locked(mount, entry, MOUNT_SETTLE_RETRY_MS);
 		}
 		(void)pthread_mutex_unlock(&mount->lock);
 		return error;
@@ -1010,17 +1008,14 @@ cl_mount_settle_all(
 			break;
 		(void)pthread_mutex_lock(&mount->lock);
 		entry = mount_settle_get_locked(mount, file);
-		if (entry != NULL && entry->running == 0) {
-			entry->queued = 1;
-			entry->due = cl_account_mono_now(mount->account);
-		}
+		if (entry != NULL && entry->running == 0)
+			mount_settle_due_locked(mount, entry, 0);
 		(void)pthread_mutex_unlock(&mount->lock);
 	}
 
 	/* And what failed. */
 	(void)pthread_mutex_lock(&mount->lock);
 	mount_settle_retry_locked(mount);
-	(void)pthread_cond_broadcast(&mount->settle_work);
 	(void)pthread_mutex_unlock(&mount->lock);
 }
 
@@ -1043,9 +1038,7 @@ cl_mount_settle_queue(
 	entry = mount_settle_get_locked(mount, file);
 	if (entry != NULL) {
 		entry->unused = unused;
-		entry->queued = 1;
-		entry->due = cl_account_mono_now(mount->account) + delay;
-		(void)pthread_cond_broadcast(&mount->settle_work);
+		mount_settle_due_locked(mount, entry, delay);
 	}
 
 	(void)pthread_mutex_unlock(&mount->lock);
@@ -2841,16 +2834,14 @@ mount_truncate_settle(
 		(void)pthread_mutex_unlock(&mount->lock);
 		return ENOMEM;
 	}
-	entry->queued = 1;
 	entry->urgent = 1;
 	entry->error = 0;
-	entry->due = cl_account_mono_now(mount->account);
+	mount_settle_due_locked(mount, entry, 0);
 	if (mount->settling != 0ULL && mount->settling != file) {
 		other = mount_settle_find_locked(mount, mount->settling);
 		if (other != NULL && other->running != 0 && other->cancel != NULL)
 			ol_cancel_set(other->cancel);
 	}
-	(void)pthread_cond_broadcast(&mount->settle_work);
 
 	/* Waits until it is done, has failed, or too long. */
 	waited = 0;
@@ -2969,14 +2960,12 @@ mount_settle_run(
 		} else if (error == 0) {
 			entry->error = 0;
 		} else if (error == ECANCELED) {
-			entry->queued = 1;
-			entry->due = cl_account_mono_now(mount->account);
+			mount_settle_due_locked(mount, entry, 0);
 		} else {
 			entry->error = error;
 			entry->word = error == ENOSPC || error == EDQUOT ? "disk" : "source";
-			entry->queued = 1;
 			entry->urgent = 0;
-			entry->due = cl_account_mono_now(mount->account) + MOUNT_SETTLE_RETRY_MS;
+			mount_settle_due_locked(mount, entry, MOUNT_SETTLE_RETRY_MS);
 		}
 	}
 	/* A write that went may have made room for the failed ones. */
@@ -2999,7 +2988,6 @@ mount_settle_thread(
 	struct cl_mount *mount;
 	struct cl_settle *entry;
 	struct cl_settle *pick;
-	struct timespec until;
 	uint64_t file;
 	int64_t now;
 
@@ -3019,8 +3007,7 @@ mount_settle_thread(
 				pick = entry;
 		}
 		if (pick == NULL) {
-			mount_until(&until, MOUNT_SETTLE_TICK_MS);
-			(void)pthread_cond_timedwait(&mount->settle_work, &mount->lock, &until);
+			mount_settle_wait_locked(mount, now);
 			continue;
 		}
 		file = pick->file;
@@ -3036,6 +3023,57 @@ mount_settle_thread(
 
 	(void)pthread_mutex_unlock(&mount->lock);
 	return NULL;
+}
+
+/*
+ * Makes an entry due after delay milliseconds and wakes the settling thread,
+ * which else sleeps until what it saw is due; with mount->lock held.
+ */
+static void
+mount_settle_due_locked(
+	struct cl_mount *mount,
+	struct cl_settle *entry,
+	int64_t delay)
+{
+	entry->queued = 1;
+	entry->due = cl_account_mono_now(mount->account) + delay;
+	(void)pthread_cond_broadcast(&mount->settle_work);
+}
+
+/*
+ * Sleeps until a signal, or until the first queued entry is due; with
+ * mount->lock held and nothing due now.
+ */
+static void
+mount_settle_wait_locked(
+	struct cl_mount *mount,
+	int64_t now)
+{
+	struct cl_settle *entry;
+	struct timespec until;
+	int64_t first;
+	int waiting;
+
+	/* The earliest of what waits; one at work signals when it ends. */
+	first = 0;
+	waiting = 0;
+	for (entry = mount->settles; entry != NULL; entry = entry->next) {
+		if (entry->queued == 0 || entry->running != 0)
+			continue;
+		if (waiting == 0 || entry->due < first)
+			first = entry->due;
+		waiting = 1;
+	}
+
+	/* Nothing waits: only a signal brings work. */
+	CL_MOUNT_STOP("settle-wait");
+	if (waiting == 0) {
+		(void)pthread_cond_wait(&mount->settle_work, &mount->lock);
+		return;
+	}
+
+	mount_until(&until, (int)(first - now));
+	(void)pthread_cond_timedwait(&mount->settle_work, &mount->lock, &until);
 }
 
 /* The entry of a file, or NULL; with mount->lock held. */
@@ -3100,10 +3138,8 @@ mount_settle_retry_locked(
 	struct cl_settle *entry;
 
 	for (entry = mount->settles; entry != NULL; entry = entry->next) {
-		if (entry->error != 0 && entry->running == 0) {
-			entry->queued = 1;
-			entry->due = cl_account_mono_now(mount->account);
-		}
+		if (entry->error != 0 && entry->running == 0)
+			mount_settle_due_locked(mount, entry, 0);
 	}
 }
 

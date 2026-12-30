@@ -1020,12 +1020,12 @@
       }
       entries() {
         var out = [], r, i;
-        if (!native.fullyActive() || native.isOpaque()) return out;
+        if (!native.fullyActive() || native.isOpaque() || initialBlank()) return out;
         r = shownRange();
         for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
         return out;
       }
-      get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
+      get currentEntry() { return native.fullyActive() && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
         if (native.isOpaque()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document has an opaque origin.");
@@ -1039,7 +1039,7 @@
         fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
       get transition() { return transition; }
-      get activation() { return activation; }
+      get activation() { return native.isOpaque() ? null : activation; }
       get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }
       get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }
       navigate(url, options = undefined) {
@@ -1232,7 +1232,7 @@
       try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
       if (!entries.length) {
         listAdd(entries, makeEntry(null, null, null, null));
-        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'replace');
       }
       activation = activated;
       if (s[4]) jointRecord(s[4][0], s[4][1]);
@@ -2640,7 +2640,8 @@
     }
     if (!entries.length) {
       listAdd(entries, makeEntry(null, null, null, null));
-      activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+      // A frame's first document takes the place of its initial about:blank.
+      activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), framed ? 'replace' : 'push');
     }
     noteHistory(false);
     native.setAttributeNavigator(attributeNavigate);

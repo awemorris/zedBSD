@@ -78,6 +78,10 @@
 /* The wheel's travel that turns a page in the page mode, in pixels. */
 #define VIEW_WHEEL_TURN		90.0
 
+/* The size of the Open button of a window without a document. */
+#define VIEW_OPEN_WIDTH		112
+#define VIEW_OPEN_HEIGHT	34
+
 /* The longest a message stays by default, in milliseconds. */
 #define VIEW_MESSAGE_MS		6000U
 
@@ -865,7 +869,8 @@ pv_app_content_width(
 }
 
 /*
- * Shows a message over the view for a while (0: until replaced).
+ * Shows a message of something that went wrong over the view for a while
+ * (0: until replaced), in red.
  */
 void
 pv_app_message(
@@ -879,7 +884,36 @@ pv_app_message(
 	if (duration != 0)
 		app->message_until = app->now + duration;
 	app->dirty = 1;
+	app->message_plain = 0;
 	pv_log("MESSAGE %s", message);
+}
+
+/* Shows a message of how something went, as pv_app_message, in the ordinary text's colour. */
+void
+pv_app_tell(
+	struct pv_app *app,
+	const char *message,
+	uint64_t duration)
+{
+	/* The same card, its words plain. */
+	pv_app_message(app, message, duration);
+	app->message_plain = 1;
+}
+
+/* Places the button that opens a file on a window without a document. */
+void
+pv_app_open_button(
+	const struct pv_app *app,
+	int *x,
+	int *y,
+	int *width,
+	int *height)
+{
+	/* Under the words, in the middle. */
+	*width = VIEW_OPEN_WIDTH;
+	*height = VIEW_OPEN_HEIGHT;
+	*x = (app->width - VIEW_OPEN_WIDTH) / 2;
+	*y = app->height / 2 + 44;
 }
 
 /*
@@ -1644,6 +1678,12 @@ handle_key(
 	case PV_KEY_END:
 		pv_app_action(app, PV_ACTION_LAST);
 		break;
+	case PV_KEY_ENTER:
+	case PV_KEY_KP_ENTER:
+		/* Presses the Open button of a window without a document. */
+		if (!app->has_document)
+			pv_app_action(app, PV_ACTION_OPEN);
+		break;
 	case PV_KEY_F9:
 		pv_app_action(app, PV_ACTION_THUMBNAILS);
 		break;
@@ -1680,9 +1720,22 @@ handle_button(
 	struct pv_app *app,
 	const struct pv_event *event)
 {
+	int x;
+	int y;
+	int width;
+	int height;
+
 	/* Only the left button. */
 	if (event->button != PV_BUTTON_LEFT)
 		return;
+
+	/* Without a document only the Open button acts. */
+	if (!app->has_document) {
+		pv_app_open_button(app, &x, &y, &width, &height);
+		if (event->pressed && event->x >= x && event->x < x + width && event->y >= y && event->y < y + height)
+			pv_app_action(app, PV_ACTION_OPEN);
+		return;
+	}
 
 	/* A press starts a drag from where the view is. */
 	if (event->pressed) {

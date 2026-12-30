@@ -17,6 +17,7 @@ PDFVIEWER_SOURCES := \
 	userland/desktop/pdfviewer/canvas.c \
 	userland/desktop/pdfviewer/contents.c \
 	userland/desktop/pdfviewer/touch.c \
-	userland/desktop/picture/png-write.c
+	userland/desktop/picture/png-write.c \
+	userland/desktop/drop-path/drop-path.c
 
 $(eval $(call USERLAND_PACKAGE,pdfviewer,pdfviewer - PDF Viewer,x86_64,y,basic,$(PDFVIEWER_SOURCES),y,desktop,desktop/pdfviewer,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/libpdf base/libz,0755,program,,,usr/bin))

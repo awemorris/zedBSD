@@ -253,7 +253,7 @@
       }
       // Holds the end, or the time a script set past it (the finish event of that one comes later, as after a seek).
       _finish(sought) {
-        var self = this, ev;
+        var self = this, time;
         if (this._state === 'finished' || this._state === 'idle') return;
         this._state = 'finished';
         this._hold = sought === undefined ? endOf(this) : sought;
@@ -262,9 +262,9 @@
         this._finished.resolve(this);
         // The page's styles show the end before a listener reads them.
         nativeSync(this);
-        ev = new SAFE_EVENT('finish');
-        if (sought === undefined) fireOwn(this, ev, 'finish');
-        else SET_TIMEOUT(function () { if (self._state === 'finished') fireOwn(self, ev, 'finish'); }, 0);
+        time = this.currentTime;
+        if (sought === undefined) firePlayback(this, 'finish', time);
+        else SET_TIMEOUT(function () { if (self._state === 'finished') firePlayback(self, 'finish', time); }, 0);
         finishedRelevance(this);
       }
       get playState() {
@@ -426,8 +426,7 @@
         PROMISE_THEN(this._finished.promise, undefined, function () {});
         SET_DELETE(all, this);
         nativeSync(this);
-        var ev = new SAFE_EVENT('cancel');
-        fireOwn(this, ev, 'cancel');
+        firePlayback(this, 'cancel', null);
       }
       // A play the other way: the rate turns at the next frame, and stays as it is when the play cannot be.
       reverse() {
@@ -480,6 +479,12 @@
       }
     }
     tag(Animation, 'Animation');
+    // The time of an animation's timeline (null without one that runs).
+    function timelineTimeOf(anim) { var tl = anim._timeline; return tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null; }
+    // Fires an animation's finish, cancel (it has no time of its own any more) or remove event.
+    function firePlayback(anim, type, time) {
+      fireOwn(anim, new EVENT_INTERFACES.AnimationPlaybackEvent(type, { __proto__: null, currentTime: time, timelineTime: timelineTimeOf(anim) }), type);
+    }
     // The current time an animation running from its start time has at the timeline's time now: it runs at the playback rate.
     function timeAt(anim, now) { return (now - anim._start) * anim._rate; }
     // The start time that gives an animation the current time at the timeline's time now (a rate of 0 keeps no time by it).
@@ -563,7 +568,7 @@
     // https://drafts.csswg.org/web-animations-1/#removing-replaced-animations: a finished animation whose fill holds its effect is removed
     // when later ones of the same target (and pseudo-element), whose fill holds theirs and that replace what is under them, give all its properties.
     function removeReplaced(anim) {
-      var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered, tl, ev, PlaybackEvent;
+      var pool = setValues(all), group = [], later = OBJECT_CREATE(null), gone = [], i, j, a, keys, covered;
       if (anim._target === null) return;
       for (i = 0; i < pool.length; i++) {
         a = pool[i];
@@ -583,13 +588,7 @@
         SET_DELETE(all, gone[i]);
         nativeSync(gone[i]);
       }
-      PlaybackEvent = EVENT_INTERFACES.AnimationPlaybackEvent;
-      for (i = gone.length - 1; i >= 0; i--) {
-        a = gone[i];
-        tl = a._timeline;
-        ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null });
-        fireOwn(a, ev, 'remove');
-      }
+      for (i = gone.length - 1; i >= 0; i--) firePlayback(gone[i], 'remove', gone[i].currentTime);
     }
     function finishedRelevance(anim) {
       if (anim._state !== 'finished') return;
@@ -1275,8 +1274,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('finish');
-          fireOwn(self, ev, 'finish');
+          firePlayback(self, 'finish', self.currentTime);
         }, 0);
       });
       cssAnimControlled(self, 'running', total);
@@ -1306,8 +1304,7 @@
       PROMISE_THEN(self._finished.promise, undefined, function () {});
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('cancel');
-          fireOwn(self, ev, 'cancel');
+          firePlayback(self, 'cancel', null);
         }, 0);
       });
       cssAnimControlled(self, 'idle', before);
@@ -1352,8 +1349,7 @@
       self._finished.resolve(self);
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('finish');
-          fireOwn(self, ev, 'finish');
+          firePlayback(self, 'finish', self.currentTime);
         }, 0);
       });
     }
@@ -1377,8 +1373,7 @@
       PROMISE_THEN(self._finished.promise, undefined, function () {});
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
-          var ev = new SAFE_EVENT('cancel');
-          fireOwn(self, ev, 'cancel');
+          firePlayback(self, 'cancel', null);
         }, 0);
       });
     }

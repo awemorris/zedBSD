@@ -9,7 +9,7 @@
  * Notes, the handwritten notebook (plan/ws079/design-input-notes.md
  * section 5).
  *
- *   notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [FILE.pdf]
+ *   notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [--page=N] [FILE.pdf]
  *
  * One process shows one notebook of A4 pages.  The pointer (and, once the
  * compositor offers the tablet protocol, a pen) draws strokes with the
@@ -631,6 +631,8 @@ main(
 	int is_width;
 	int is_height;
 	int is_timeout;
+	int is_page;
+	size_t page;
 	int timeout;
 	int status;
 	int error;
@@ -638,6 +640,7 @@ main(
 
 	/* The options and the file. */
 	file = NULL;
+	page = 0U;
 	fullscreen = 0;
 	width = MAIN_WIDTH;
 	height = MAIN_HEIGHT;
@@ -647,6 +650,7 @@ main(
 		is_width = strncmp(argv[arg], "--width=", 8U);
 		is_height = strncmp(argv[arg], "--height=", 9U);
 		is_timeout = strncmp(argv[arg], "--timeout-s=", 12U);
+		is_page = strncmp(argv[arg], "--page=", 7U);
 
 		/* Each option takes its value; anything else is the file. */
 		if (is_fullscreen == 0) {
@@ -663,8 +667,10 @@ main(
 			value = strtoul(argv[arg] + 12, NULL, 10);
 			if (value != 0U)
 				app.deadline = notes_clock() + (uint64_t)value * 1000U;
+		} else if (is_page == 0) {
+			page = strtoul(argv[arg] + 7, NULL, 10);
 		} else if (argv[arg][0] == '-') {
-			fprintf(stderr, "usage: notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [FILE.pdf]\n");
+			fprintf(stderr, "usage: notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [--page=N] [FILE.pdf]\n");
 			return 2;
 		} else {
 			file = argv[arg];
@@ -683,6 +689,13 @@ main(
 	if (error != 0) {
 		fprintf(stderr, "notes: cannot start a notebook: %s\n", strerror(error));
 		return 1;
+	}
+
+	/* The page asked for (counted from 1), or the last when there are fewer. */
+	if (page != 0U && app.document.page_count > 0U) {
+		if (page > app.document.page_count)
+			page = app.document.page_count;
+		app.page = page - 1U;
 	}
 
 	/* The window. */

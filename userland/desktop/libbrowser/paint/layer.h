@@ -50,6 +50,9 @@
 #define LAYER_IDLE_US		2000000
 #define LAYER_IDLE_FRAMES	2U
 
+/* A group's picture that no frame has found again after this many is drawn over, not kept beside a new one. */
+#define LAYER_UNFOUND_FRAMES	4U
+
 /*
  * The most pictures the pool keeps (and so the most descriptor sets it makes):
  * a frame's, the intermediate ones of its filters, and older ones kept for the
@@ -326,6 +329,8 @@ struct paint_gpu_layer {
 	int temp;
 	/* A pass picture that the frame's filters draw in turn: a later group's passes may draw over it. */
 	int shared;
+	/* Whether a later frame found it by its key (one that is never found is of a group that changes with each frame). */
+	int found;
 };
 
 /*

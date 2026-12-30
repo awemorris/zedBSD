@@ -2234,6 +2234,7 @@ static int values_clip_margin(struct css_parse *parse, const struct css_token *t
 static int values_nonnegative(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_unitless_function(const struct css_token *tokens, size_t count);
+static const char *number_zero_unit(const struct css_token *tokens, size_t index);
 static int values_flex_number(struct css_parse *parse, const struct css_token *tokens, size_t count, float *number);
 static int values_position_try(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_place(struct css_parse *parse, const struct css_token *tokens, size_t count, int align, int justify, struct css_declaration *out, size_t *made);
@@ -8175,7 +8176,8 @@ number_append(
 
 /*
  * Writes a declared value with its numbers as other browsers serialize them (number_append) and the rest as it
- * is written.  With zero_lengths, a plain zero outside any function is a length, written as 0px.  A value with a
+ * is written.  With zero_lengths, a plain zero outside any function is a length, written as 0px (one that is a
+ * function's length or angle is always written with its unit).  A value with a
  * substitution function stays as it is, as does one whose numbers are already so written: *handled is 1 only
  * when out has a different text.
  */
@@ -8198,6 +8200,8 @@ css_number_serialize(
 	size_t at;
 	size_t depth;
 	size_t math;
+	const char *unit;
+	uint16_t letter;
 	int status;
 
 	/* The value's tokens; one that substitutes is written as it is. */
@@ -8239,6 +8243,15 @@ css_number_serialize(
 			status = number_append(out, token, integers && math == 0);
 		if (status == 0 && zero_lengths && depth == 0 && token->type == CSS_TOKEN_NUMBER && token->number == 0.0)
 			status = wb_units_append(out, pixels, 2U);
+
+		/* A zero that is a function's length or angle gets the unit too. */
+		if (status == 0 && depth != 0 && token->type == CSS_TOKEN_NUMBER && token->number == 0.0) {
+			unit = number_zero_unit(tokens, index);
+			for (; *unit != '\0' && status == 0; unit++) {
+				letter = (uint16_t)*unit;
+				status = wb_units_append(out, &letter, 1U);
+			}
+		}
 		at = token->source_end;
 	}
 	if (status == 0)
@@ -8255,6 +8268,66 @@ cleanup:
 	/* No tokenizer source slice survives its arena. */
 	wb_arena_release(&arena);
 	return status;
+}
+
+/* The unit a plain zero inside a function is written with, as the function it stands in reads it: a length's, an angle's, or none ("") for a number. */
+static const char *
+number_zero_unit(
+	const struct css_token *tokens,
+	size_t index)
+{
+	static const char *const lengths[] = {
+		"translate", "translatex", "translatey", "translatez", "translate3d", "perspective", "rect", "repeat", "minmax", "fit-content",
+		"radial-gradient", "repeating-radial-gradient", "linear-gradient", "repeating-linear-gradient"
+	};
+	static const char *const angles[] = {
+		"rotate", "rotatex", "rotatey", "rotatez", "skew", "skewx", "skewy", "conic-gradient", "repeating-conic-gradient"
+	};
+	const struct css_token *token;
+	size_t at;
+	size_t closed;
+	size_t known;
+	unsigned commas;
+	int placed;
+
+	/* The function around it, how many commas stand before it there, and whether it is of the place after the word at. */
+	token = tokens;
+	closed = 0;
+	commas = 0U;
+	placed = 0;
+	for (at = index; at > 0; at--) {
+		token = &tokens[at - 1U];
+		if (token->type == CSS_TOKEN_CLOSE_PAREN)
+			closed++;
+		if (closed == 0 && token->type == CSS_TOKEN_COMMA)
+			commas++;
+		if (closed == 0 && commas == 0U && token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "at"))
+			placed = 1;
+		if (token->type != CSS_TOKEN_FUNCTION && token->type != CSS_TOKEN_OPEN_PAREN)
+			continue;
+		if (closed == 0)
+			break;
+		closed--;
+	}
+	if (at == 0 || token->type != CSS_TOKEN_FUNCTION)
+		return "";
+
+	/* A function of lengths; a zero that starts a linear gradient is its line's angle. */
+	for (known = 0; known < sizeof(lengths) / sizeof(lengths[0]); known++) {
+		if (css_ident_equal(token, lengths[known]))
+			return known >= 12U && at == index ? "deg" : "px";
+	}
+
+	/* One of angles; a conic gradient's place is of lengths, and rotate3d() ends with an angle. */
+	for (known = 0; known < sizeof(angles) / sizeof(angles[0]); known++) {
+		if (css_ident_equal(token, angles[known]))
+			return placed ? "px" : "deg";
+	}
+	if (css_ident_equal(token, "rotate3d") && commas == 3U)
+		return "deg";
+
+	/* Any other takes a number, or writes its own value. */
+	return "";
 }
 
 /* The words a value writes in lower case where its other identifiers are names (NULL-ended lists). */

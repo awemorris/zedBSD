@@ -1719,7 +1719,7 @@ find_announce(
 	/* Its words, kept a moment. */
 	pv_find_status(app, status, sizeof(status));
 	if (status[0] != '\0')
-		pv_app_message(app, status, FIND_MESSAGE_MS);
+		pv_app_tell(app, status, FIND_MESSAGE_MS);
 }
 
 /* Tells whether a page read so far has characters that could not be read (U+FFFD). */

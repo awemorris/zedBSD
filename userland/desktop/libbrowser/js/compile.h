@@ -246,6 +246,24 @@ struct js_global_lexical {
 };
 
 /*
+ * The names of a list of global names, so that one is found without walking
+ * the list: a hash table that is probed from the name's hash to a free slot
+ * (one whose name is NULL), at most half full (slots NULL while it has no
+ * name; mask + 1 slots).  It lives in the arena with the list.
+ */
+struct js_name_slot {
+	const uint16_t *name;
+	size_t length;
+};
+
+/* The table and how many names it holds. */
+struct js_name_set {
+	struct js_name_slot *slots;
+	uint32_t count;
+	uint32_t mask;
+};
+
+/*
  * What the scope pass learned of one function (or of the program): its
  * scopes, the declarations to hoist, and whether it needs an environment.
  */
@@ -263,6 +281,9 @@ struct js_function_info {
 	struct js_global_name *global_vars;
 	struct js_global_name *global_vars_last;
 	struct js_global_lexical *global_lexicals;
+	/* The names of the two lists. */
+	struct js_name_set var_names;
+	struct js_name_set lexical_names;
 	struct js_node *rest;
 	struct js_node *class_node;
 	/* A class's constructor: the function that defines the instance fields (NULL without any). */
@@ -383,6 +404,8 @@ struct js_function_compiler {
 	/* Whether the code being written is strict: the function's own strictness, or a class's inside a sloppy function. */
 	int strict;
 	int released;
+	/* The first parameter whose names have no value yet while the prologue binds the parameters, or NULL. */
+	const struct js_node *pending_parameter;
 };
 
 /*
@@ -440,17 +463,18 @@ void js_compile_check_stack(struct js_compiler *compiler, const struct js_node *
 struct js_node **js_operator_chain(struct wb_arena *arena, struct js_node *node, size_t *count);
 
 /* Naming anonymous functions (infer.c): the names a call stack shows for them, kept in their nodes. */
-void js_infer_names(struct wb_arena *arena, const void *stack_start, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
+void js_infer_names(struct vm_heap *heap, struct wb_arena *arena, const void *stack_start, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
 const uint16_t *js_function_inferred_name(const struct js_node *node, size_t *length);
 
-/* A BigInt literal's decimal numeral, its property key (compile_expr.c). */
-const uint16_t *js_bigint_numeral(struct wb_arena *arena, const struct js_node *node, size_t *length);
+/* A BigInt literal's decimal numeral, its property key (compile_expr.c); NULL with ENOMEM or VM_TERMINATED. */
+const uint16_t *js_bigint_numeral(struct vm_heap *heap, struct wb_arena *arena, const struct js_node *node, size_t *length, int *error);
 
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);
 int js_scope_has_env_kind(const struct js_scope *scope);
 int js_scope_passes_env(const struct js_scope *scope);
 struct js_binding *js_scope_resolve(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
+int js_scope_parameter_pending(const struct js_function_compiler *fc, const struct js_binding *binding, const uint16_t *name, size_t length);
 struct js_binding *js_scope_resolve_var(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 int js_is_direct_eval(const struct js_node *node);

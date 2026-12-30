@@ -103,8 +103,8 @@ pv_touch_close(
 }
 
 /*
- * Takes one touch input of the window: a finger over the sidebar or the
- * password card plays the pointer; the pages' fingers go to the gestures,
+ * Takes one touch input of the window: a finger over the sidebar, the
+ * password card or a window without a document plays the pointer; the pages' fingers go to the gestures,
  * and the first of them presses the scroller.
  */
 void
@@ -383,8 +383,8 @@ touch_for_pointer(
 {
 	int sidebar;
 
-	/* The password card takes every touch. */
-	if (app->asking_password)
+	/* The password card, and a window without a document (its Open button), take every touch. */
+	if (app->asking_password || !app->has_document)
 		return 1;
 
 	/* So does the sidebar, where it is. */

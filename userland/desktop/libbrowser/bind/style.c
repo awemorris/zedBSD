@@ -3464,19 +3464,25 @@ style_canonical_factor(
 	struct wb_units canonical;
 	uint32_t index;
 	int zeros;
+	int called;
 	int handled;
 	int status;
 
 	/*
 	 * A custom property, and a value whose numbers are already so written, keep their representation; a zero
-	 * may be a length that is written with its unit.
+	 * may be a length that is written with its unit, as may one in a function.
 	 */
 	*out = value;
 	zeros = 0;
 	for (index = 0; index < value->length && !zeros; index++)
 		zeros = vm_string_at(value, index) == '0';
+	called = 0;
+	for (index = 0; index < value->length && zeros && !called; index++)
+		called = vm_string_at(value, index) == '(';
+	if (called && style_name_starts(name, "--"))
+		called = 0;
 	zeros = zeros && style_zero_length_name(name, NULL);
-	if (!zeros && !style_number_maybe(name, value))
+	if (!zeros && !called && !style_number_maybe(name, value))
 		return 0;
 	wb_units_init(&source);
 	wb_units_init(&canonical);
