@@ -293,6 +293,7 @@ expr_load_binding_plain(
 	uint32_t object;
 	uint32_t global;
 	uint32_t end;
+	int pending;
 
 	/* A global (or a script's top-level let or const, which the global lookup checks). */
 	binding = js_scope_resolve(fc, name, length, &hops);
@@ -325,6 +326,15 @@ expr_load_binding_plain(
 		/* The module's slot holds a link, which reads the export's current value. */
 		js_emit4(fc, VM_OP_GET_ENV, target, fc->env_register, hops, binding->location);
 		js_emit2(fc, VM_OP_GET_IMPORT, target, target);
+		return;
+	}
+
+	/* A parameter that is not bound yet reads as a let before its declaration. */
+	pending = js_scope_parameter_pending(fc, binding, name, length);
+	if (pending) {
+		key = js_constant_key(fc, name, length);
+		js_emit1(fc, VM_OP_LOAD_EMPTY, target);
+		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
 		return;
 	}
 

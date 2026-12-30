@@ -282,6 +282,115 @@ t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){r
 = 91 99 2 HTML HTML
 = 120 75 50 s HTML
 = 180 50 100 s HTML
+@@ navigation-frame-first-entries
+<iframe id=f></iframe><iframe id=g srcdoc="<script>parent.t('srcdoc',navigation.activation.navigationType,navigation.activation.from,navigation.activation.entry===navigation.currentEntry)</script>"></iframe>
+<script>t(navigation.activation.navigationType,String(navigation.activation.from));var n=$('f').contentWindow.navigation;t(n.entries().length,String(n.currentEntry),String(n.activation),n.canGoBack);</script>
+<iframe id=d src="data:text/html,<script>parent.postMessage(navigation.activation+' '+navigation.entries().length+' '+navigation.currentEntry+' '+(navigation.activation&&navigation.activation.navigationType),'*')</script>"></iframe><script>onmessage=function(e){t('data',e.data)}</script>
+= push null
+= 0 null null false
+= srcdoc replace  true
+= data null 0 null null
+@@ navigation-frame-first-is-replace
+<iframe id=f srcdoc="<a id=a href='#x'>x</a>"></iframe><script>onload=function(){var w=$('f').contentWindow;t(w.navigation.activation.navigationType,w.navigation.entries().length);w.location.reload();$('f').onload=function(){t('reload',$('f').contentWindow.navigation.activation.navigationType)}}</script>
+= replace 1
+= reload reload
+@@ navigation-blank-has-no-entries
+<script>onload=function(){var f=document.createElement('iframe');document.body.append(f);var w=f.contentWindow;t(w.navigation.entries().length,String(w.navigation.currentEntry));w.document.open();w.document.write('<p>x');w.document.close();t(w.navigation.entries().length,String(w.navigation.activation));why(function(){w.navigation.updateCurrentEntry({state:1})});t(why(function(){w.navigation.updateCurrentEntry({state:1})}))}</script>
+= 0 null
+= 0 null
+= InvalidStateError
+@@ performance-navigation-id
+<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><rect width='200' height='200'/></svg>"><p>text text</p><script>performance.mark('m');performance.measure('q');
+var id=performance.getEntriesByName('m')[0].navigationId;t(id===performance.getEntriesByName('q')[0].navigationId,id>=100,Object.keys(performance.getEntriesByName('q')[0].toJSON()).join());
+t(why(function(){PerformanceEntry.prototype.navigationId}));</script>
+= true true name,entryType,startTime,duration,navigationId
+= TypeError
+@@ replaced-overflow-clips
+<style>.v{overflow:visible}.r{border-radius:50%}img,video,canvas{width:60px;height:40px;object-fit:cover}</style><img id=a src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><rect width='100' height='100' fill='red'/></svg>"><video id=v></video><canvas id=c width=10 height=10></canvas><iframe id=f></iframe><embed id=e><object id=o></object><br><svg id=s width=10 height=10></svg><img class=v id=w><audio id=u></audio><iframe id=g style="overflow:hidden"></iframe><svg id=y style="overflow:visible"></svg><picture id=p></picture>
+<script>'avcfeoswugyp'.split('').forEach(function(x){t(x,css(x,'overflow'),css(x,'overflow-x'),css(x,'overflow-clip-margin'))})</script>
+= a clip clip content-box
+= v clip clip content-box
+= c clip clip content-box
+= f clip clip content-box
+= e clip clip content-box
+= o clip clip content-box
+= s hidden hidden content-box
+= w visible visible content-box
+= u visible visible 0px
+= g clip clip content-box
+= y visible visible content-box
+= p visible visible 0px
+@@ slider-track-aspect-ratio
+<style>input{-webkit-appearance:none;margin:0;display:block}.a::-webkit-slider-runnable-track{aspect-ratio:2}#b::-webkit-slider-runnable-track{height:10px}#c::-webkit-slider-runnable-track{max-height:30px}#d::-webkit-slider-runnable-track{min-height:90px}#e::-webkit-slider-runnable-track{padding:5px 10px;box-sizing:border-box}#f{width:60px}#g::-webkit-slider-runnable-track{padding:5px 10px}#h::-webkit-slider-runnable-track{margin:0 20px}#i{height:30px}#j{writing-mode:vertical-lr}#k::-webkit-slider-runnable-track{aspect-ratio:auto 4}#l::-webkit-slider-thumb{-webkit-appearance:none;height:80px;width:5px}</style>
+<script>'abcdefghijkl'.split('').forEach(function(x){document.write('<input type=range class=a id='+x+'>')});'abcdefghijkl'.split('').forEach(function(x){t(x,box(x))})</script>
+= a 0,0,129,65
+= b 0,65,129,10
+= c 0,75,129,30
+= d 0,105,129,90
+= e 0,195,129,65
+= f 0,259,60,30
+= g 0,289,129,65
+= h 0,354,129,45
+= i 0,398,129,30
+= j 0,428,258,129
+= k 0,557,129,32
+= l 0,589,129,80
+@@ function-zeros-have-units
+<div id=a></div><script>function s(p,v){var e=$('a');e.style.cssText='';e.style.setProperty(p,v);t(v,'=>',e.style.getPropertyValue(p))}
+s('transform','translate(0)');s('transform','translate3D(0,0,0) perspective(0)');s('transform','translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0)');s('clip','rect(0,1px,0,0)');s('grid-template-columns','repeat(2, 0)');s('grid-template-columns','repeat(2, minmax(0,1fr)) 0');s('grid-template-columns','fit-content(0)');s('background-image','linear-gradient(red 0,blue)');s('background-image','linear-gradient(0,red 0,rgb(0,0,0) 0)');s('background-image','radial-gradient(0 at 0 0,red,blue)');s('background-image','conic-gradient(at 0 0,red 0,blue 0 0)');s('background-image','repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px))');s('--x','translate(0)');s('grid-template-columns','[a] 0 [b] minmax(min(0px,1px),0)');s('transition-timing-function','cubic-bezier(0,0,1,1)');s('transform','translate(var(--q),0)')</script>
+= translate(0) => translate(0px)
+= translate3D(0,0,0) perspective(0) => translate3d(0px, 0px, 0px) perspective(0px)
+= translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0) => translateX(0px) rotate(0deg) skewX(0deg) rotate3d(0, 0, 1, 0deg) scale(0) matrix(1, 0, 0, 1, 0, 0)
+= rect(0,1px,0,0) => rect(0px, 1px, 0px, 0px)
+= repeat(2, 0) => repeat(2, 0px)
+= repeat(2, minmax(0,1fr)) 0 => repeat(2, minmax(0px, 1fr)) 0px
+= fit-content(0) => fit-content(0px)
+= linear-gradient(red 0,blue) => linear-gradient(red 0px, blue)
+= linear-gradient(0,red 0,rgb(0,0,0) 0) => linear-gradient(0deg, red 0px, rgb(0, 0, 0) 0px)
+= radial-gradient(0 at 0 0,red,blue) => radial-gradient(0px at 0px 0px, red, blue)
+= conic-gradient(at 0 0,red 0,blue 0 0) => conic-gradient(at 0px 0px, red 0deg, blue 0deg, blue 0deg)
+= repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px)) => repeating-linear-gradient(to left, rgb(0, 0, 0) 0px, blue calc(0px))
+= translate(0) => translate(0)
+= [a] 0 [b] minmax(min(0px,1px),0) => [a] 0px [b] minmax(calc(0px), 0px)
+= cubic-bezier(0,0,1,1) => cubic-bezier(0, 0, 1, 1)
+= translate(var(--q),0) => translate(var(--q),0)
+@@ post-message-origin-schemes
+<script>window.onmessage=function(e){t('got',e.data)};['http://a.test','ws://a.test','wss://a.test/x','ftp://a.test','foo://a.test','data:text/plain,x','about:blank','*','/',' http://a.test:80/x ','ws:'].forEach(function(o,i){t(o,why(function(){window.postMessage(i,o)})||'ok')})</script>
+= http://a.test undefined
+= ws://a.test undefined
+= wss://a.test/x undefined
+= ftp://a.test undefined
+= foo://a.test SyntaxError
+= data:text/plain,x SyntaxError
+= about:blank SyntaxError
+= * undefined
+= / undefined
+=  http://a.test:80/x  undefined
+= ws: SyntaxError
+= got 7
+= got 8
+@@ animation-cancel-event-times
+<style>@keyframes k{from{width:1px}to{width:9px}}#a,#b{animation:k 5s}</style><div id=a></div><div id=b></div><div id=c></div><script>var l=[];function on(n,a){a.oncancel=function(e){l.push([n,e.constructor.name,e.currentTime,typeof e.timelineTime,e.type,e.bubbles].join())}}
+on('removed',$('a').getAnimations()[0]);var b=$('b').getAnimations()[0];on('css',b);var c=$('c').animate({width:['1px','9px']},5000);on('script',c);$('a').remove();b.cancel();c.cancel();setTimeout(function(){t(l.sort().join(' '))},150)</script>
+= css,AnimationPlaybackEvent,,number,cancel,false removed,AnimationPlaybackEvent,,number,cancel,false script,AnimationPlaybackEvent,,number,cancel,false
+@@ animation-finish-event-times
+<style>@keyframes k{from{width:1px}to{width:9px}}#a{animation:k .04s}</style><div id=a></div><div id=c></div><script>var l=[];function on(m,a){a.onfinish=function(e){l.push([m,e.constructor.name,e.currentTime,typeof e.timelineTime].join())}}
+var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({width:['1px','9px']},5000);on('called',d);d.finish();setTimeout(function(){t(l.sort().join(' '))},150)</script>
+= called,AnimationPlaybackEvent,5000,number css,AnimationPlaybackEvent,40,number
+@@ js-parameter-read-before-it-is-bound
+<script>t(why(function(){(function(a=b,b=1){})()}));t(why(function(){(function(a=a){})()}));t(why(function(){(function(a=1,{x}={x:y},y=2){})()}));t(why(function(){(function(a=typeof b,...b){})()}));t(why(function(){(function(a=b,b){var b})()}));(function({x,y=x}={x:4},[z=y]=[],w=z){t(x,y,z,w)})();(function(a,b=a){t(a,b)})(3);(function(a=()=>b,b=2){t(a())})();(function(a=function(b){return b}(7),b){t(a,typeof b)})();var g=(a=(b=>b)(5),b=a)=>a+b;t(g());(function(a=b,b=1){t(a,b)})(1);(function(a=1,b=a){var a=9;t(a,b)})()</script>
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= 4 4 4 4
+= 3 3
+= 2
+= 7 undefined
+= 10
+= 1 1
+= 9 1
 @@ svg-pointer-values
 <svg width=300 height=120 style="display:block"><rect id=b width=300 height=50 /><rect id=n x=0 width=30 height=30 fill=none pointer-events=all /><rect id=f x=40 width=30 height=30 fill=none style="pointer-events:fill" /><rect id=s x=80 y=5 width=30 height=30 stroke=red stroke-width=10 pointer-events=stroke /><rect id=v x=120 width=30 height=30 fill=none pointer-events=visible /><rect id=o x=160 width=30 height=30 fill=none pointer-events=visiblePainted /></svg>
 <script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>

@@ -251,6 +251,48 @@ js_scope_resolve(
 }
 
 /*
+ * Tells whether a name's binding is a parameter of the running function
+ * that has no value yet, which code in the parameters cannot read.
+ */
+int
+js_scope_parameter_pending(
+	const struct js_function_compiler *fc,
+	const struct js_binding *binding,
+	const uint16_t *name,
+	size_t length)
+{
+	const struct js_node *parameter;
+	const struct js_node *target;
+	struct js_binding *own;
+	int found;
+
+	/* Outside the parameters each has its value. */
+	if (fc->pending_parameter == NULL)
+		return 0;
+
+	/* A binding of another scope is not a parameter. */
+	own = scope_find(fc->info->scope, name, length);
+	if (own != binding)
+		return 0;
+
+	/* The parameters from the one being bound on. */
+	for (parameter = fc->pending_parameter; parameter != NULL; parameter = parameter->next) {
+		/* A rest's names are its target's. */
+		target = parameter;
+		if (parameter->kind == JS_NODE_REST)
+			target = parameter->first;
+
+		/* It binds the name. */
+		found = scope_target_has_name(target, name, length);
+		if (found)
+			return 1;
+	}
+
+	/* The name's parameter came before. */
+	return 0;
+}
+
+/*
  * Resolves a name like js_scope_resolve, except that the block, catch and
  * other scopes of the running function that have an environment are not
  * looked in (their hops still count): it finds the var a block's function
