@@ -284,6 +284,8 @@ context_items(
 
 	/* Opening: the default way, and a folder in a new tab (not on the desktop, which has no tabs). */
 	context_add(context, 0U, FM_ROW_ITEM, "Open", FM_ACTION_OPEN, 1);
+	if (state->extractable != 0)
+		context_add(context, 0U, FM_ROW_ITEM, kl_tr("Extract"), FM_ACTION_EXTRACT, 1);
 	if (single != 0 &&
 	    folder != 0 &&
 	    app->desktop == 0) {

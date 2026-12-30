@@ -300,6 +300,51 @@ bind_range_points(
 	return 1;
 }
 
+/* Tells whether the Range a wrapper object holds covers anything of a node (a collapsed one covers nothing, and one of another tree none of the node). */
+int
+bind_range_meets(
+	struct vm_cell *range,
+	struct dom_node *node)
+{
+	struct range_point start;
+	struct range_point end;
+	struct range_point before;
+	struct range_point after;
+	struct dom_node *node_root;
+	struct dom_node *root;
+	int found;
+	int order;
+
+	/* The two points of the range. */
+	memset(&start, 0, sizeof(start));
+	memset(&end, 0, sizeof(end));
+	found = bind_range_points(range, &start.node, &start.offset, &end.node, &end.offset);
+	if (!found || (start.node == end.node && start.offset == end.offset))
+		return 0;
+
+	/* A node of its tree, which has a place in a parent. */
+	node_root = range_root(node);
+	root = range_root(start.node);
+	if (node->parent == NULL || node_root != root)
+		return 0;
+
+	/* The node's start before the end of the range, and its end after the start of the range. */
+	memset(&before, 0, sizeof(before));
+	before.node = node->parent;
+	before.offset = (uint32_t)range_index(node);
+	after = before;
+	after.offset++;
+	order = range_compare(before, end);
+	if (order >= 0)
+		return 0;
+	order = range_compare(after, start);
+	if (order <= 0)
+		return 0;
+
+	/* Succeeded: some of the node is in the range. */
+	return 1;
+}
+
 /*
  * Creates a native range initially collapsed at its actual receiver Document.
  */

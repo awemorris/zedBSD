@@ -6,12 +6,12 @@
  */
 
 /*
- * A session's SERVICE request (ws089-p025, the Sharing page's Remote
- * Login): "SERVICE sshd on|off|status" on the session's socket, decided by
- * service-rules.c (the fixed table, root or wheel), carried out as the
- * service command does (userland/base/service): on and off change the
- * service's enabled in rc.conf (kept across starts), have init read it
- * again, and start or stop it now; every answer is the state:
+ * A session's SERVICE request (the Sharing page's Remote Login): "SERVICE
+ * sshd on|off|status" on the session's socket, decided by service-rules.c
+ * (the fixed table, root or wheel), carried out as the service command does
+ * (userland/base/service): on and off change the service's enabled in rc.conf
+ * (kept across starts), have init read it again, and start or stop it now;
+ * every answer is the state:
  *
  *   SERVICE available=0|1 enabled=0|1 running=0|1 port=N
  *

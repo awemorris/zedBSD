@@ -18,10 +18,11 @@
 #include <math.h>
 
 static void clip_span(const struct iv_canvas *canvas, int *x, int *y, int *width, int *height);
+static uint32_t canvas_texel(const struct iv_level *image, int x, int y);
 static uint32_t over(uint32_t pixel, uint32_t color, unsigned coverage);
 
 /*
- * Samples an opaque image into its clipped, possibly quarter-turned quad.
+ * Samples an image, its transparent parts over the checkerboard, into its clipped, possibly quarter-turned quad.
  *
  * Only window pixels are written; the original remains available for 1:1 zoom.
  */
@@ -98,9 +99,7 @@ iv_canvas_image(
 			if (quad->nearest) {
 				first_x = (int)(u * image->width);
 				first_y = (int)(v * image->height);
-				row[column] = image->pixels[(size_t)first_y *
-								image->width +
-							    (size_t)first_x];
+				row[column] = canvas_texel(image, first_x, first_y);
 				continue;
 			}
 
@@ -122,19 +121,11 @@ iv_canvas_image(
 			fraction_x = source_x - first_x;
 			fraction_y = source_y - first_y;
 
-			/* Decoded images are already opaque premultiplied words. */
-			samples[0] =
-			    image->pixels[(size_t)first_y * image->width +
-					  (size_t)first_x];
-			samples[1] =
-			    image->pixels[(size_t)first_y * image->width +
-					  (size_t)next_x];
-			samples[2] =
-			    image->pixels[(size_t)next_y * image->width +
-					  (size_t)first_x];
-			samples[3] =
-			    image->pixels[(size_t)next_y * image->width +
-					  (size_t)next_x];
+			/* The four texels as they are shown: opaque premultiplied words. */
+			samples[0] = canvas_texel(image, first_x, first_y);
+			samples[1] = canvas_texel(image, next_x, first_y);
+			samples[2] = canvas_texel(image, first_x, next_y);
+			samples[3] = canvas_texel(image, next_x, next_y);
 			pixel = 0U;
 			for (shift = 0U; shift < 32U; shift += 8U) {
 				/* Each channel uses the same linear weights as the texture sampler. */
@@ -379,6 +370,22 @@ clip_span(
 	/* Nor down. */
 	if (*height < 0)
 		*height = 0;
+}
+
+/* Reports an image's texel as it is shown: opaque, its transparent part over the checkerboard. */
+static uint32_t
+canvas_texel(
+	const struct iv_level *image,
+	int x,
+	int y)
+{
+	uint32_t pixel;
+
+	/* The texel over the checkerboard's square, if it lets one through. */
+	pixel = iv_image_shown(image->pixels[(size_t)y * (size_t)image->width + (size_t)x], x, y);
+
+	/* Reports it. */
+	return pixel;
 }
 
 /* Blends a colour (not premultiplied) at a coverage (0 to 255) over a premultiplied pixel. */

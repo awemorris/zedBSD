@@ -1324,6 +1324,14 @@ bind_implementation_natives(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* The native innerText asks whether the content of an element is skipped with. */
+	status = js_builtin_function(realm, "skipsContent", 1, bind_skips_content, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(natives_value), "skipsContent", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* Succeeded: the prelude has the natives. */
 	return vm_pin_return(realm->heap, mark, 0);
 }

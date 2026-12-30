@@ -69,9 +69,9 @@ ph_receive_media(
 }
 
 /*
- * Reads an MMS's MIME body and writes its media apart, each hashed
- * (ws157-p014): *import is the import to begin (NULL for an MMS without
- * media).  Returns 0 or an errno value (nothing is left).
+ * Reads an MMS's MIME body and writes its media apart, each hashed: *import
+ * is the import to begin (NULL for an MMS without media).  Returns 0 or an
+ * errno value (nothing is left).
  */
 int
 ph_import_prepare(
@@ -143,9 +143,8 @@ ph_import_prepare(
 
 /*
  * Asks the compositor to copy an import's media into the library, without
- * waiting (ws157-p014): import->request is its request.  Returns 0, or
- * EBUSY with too many requests under way (begin it again later), or
- * another errno value.
+ * waiting: import->request is its request.  Returns 0, or EBUSY with too many
+ * requests under way (begin it again later), or another errno value.
  */
 int
 ph_import_begin(

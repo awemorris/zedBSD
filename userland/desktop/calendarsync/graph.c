@@ -70,7 +70,8 @@ static const struct cs_service cg_row = {
 	cg_others,
 	cg_as_told,
 	cg_answer,
-	cg_cancelled
+	cg_cancelled,
+	0
 };
 
 /*

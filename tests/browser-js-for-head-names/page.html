@@ -1,0 +1,28 @@
+<!DOCTYPE html><title>The names of a for-in or for-of head in its object</title><script>
+const T=(n,f)=>{let r;try{r=JSON.stringify(f())}catch(e){r=e.name+': '+e.message}console.log('T '+n+' '+r)};
+T('of',()=>{for(const x of [x]);});
+T('of let',()=>{for(let x of [1,x]);});
+T('in',()=>{for(const x in {x});});
+T('in computed',()=>{for(const x in {[x]:1});});
+T('member',()=>{const o={x:[1,2]};let s=0;for(const x of o.x)s+=x;return s});
+T('property',()=>{const o=[];for(const x of Object.values({x:3}))o.push(x);return o});
+T('outer',()=>{const x=[1];for(const x of x);});
+T('pattern',()=>{for(const [a,b] of [[1,b]]);});
+T('pattern2',()=>{for(const {a:{c}} of [c]);});
+T('closure',()=>{const o=[];for(const x of [()=>x]){try{o.push(x())}catch(e){o.push(e.message)}}return o});
+T('closure body',()=>{const o=[],r=[];for(const x of [1,2,(()=>typeof x)]){o.push(()=>x)}for(const f of o)try{r.push(typeof f()=='function'?f()():f())}catch(e){r.push(e.message)}return r});
+T('shadow',()=>{const o=[];for(const x of [1,2].map(x=>x*2))o.push(x);return o});
+T('shadow captured',()=>{const o=[];for(const x of [1,2].map(x=>x*2))o.push(()=>x);return o.map(f=>f())});
+T('typeof',()=>{for(const x of [typeof x]);});
+T('eval',()=>{for(const x of [eval('x')]);});
+T('eval ok',()=>{const y=4,o=[];for(const x of [eval('y')])o.push(x);return o});
+T('var',()=>{const o=[];for(var x of [x])o.push(x===undefined);return o});
+T('assign',()=>{for(let x of [x=1]);});
+T('chain',()=>{for(const x of 'a'+'b'+x+'c');});
+T('nested',()=>{const o=[];for(const x of [[1],[2]])for(const y of x)o.push(()=>x[0]+y);return o.map(f=>f())});
+T('continue',()=>{const o=[];for(const x of [3,4].filter(x=>x>3)){if(x==0)continue;o.push(x)}return o});
+T('generator',()=>{function*g(){for(const x of [yield 1,2].map(x=>x))yield x}const i=g();return[i.next().value,i.next(7).value,i.next().value,i.next().done]});
+T('throw out',()=>{const f=()=>{try{for(const x of [x]);}finally{}};f()});
+T('hot',()=>{let s=0;const f=a=>{for(const x of a.map(x=>x+1))s+=x};for(let i=0;i<20000;i++)f([1,2]);return s});
+(async()=>{try{for await(const x of [x]);}catch(e){console.log('T '+'await '+e.message)}const o=[];for await(const x of [1,2].map(x=>x))o.push(()=>x);console.log('T '+'await '+o.map(f=>f()))})();
+</script>

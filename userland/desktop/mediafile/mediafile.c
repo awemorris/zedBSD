@@ -6,9 +6,9 @@
  */
 
 /*
- * The media file reader's common part (WS122 p003): it opens the file,
- * tells its format from the first bytes, hands the work to that format's
- * reader (mp4.c, mkv.c, ts.c, ogg.c, avi.c) and gives the helpers both use.
+ * The media file reader's common part: it opens the file, tells its format
+ * from the first bytes, hands the work to that format's reader (mp4.c, mkv.c,
+ * ts.c, ogg.c, avi.c) and gives the helpers both use.
  */
 
 #include "mediafile-private.h"
@@ -24,8 +24,8 @@ static const struct mf_format *format_of(const unsigned char *head, size_t lengt
 static int mediafile_start(struct media_file *opened);
 
 /*
- * Opens a media file and reads its tracks.  Returns 0 with *file set, or
- * an errno value: EINVAL for a file of no format this reader knows, or one that
+ * Opens a media file and reads its tracks.  Returns 0 with *file set, or an
+ * errno value: EINVAL for a file of no format this reader knows, or one that
  * is damaged.
  */
 int
@@ -70,9 +70,9 @@ media_file_open(
 }
 
 /*
- * Opens a file whose bytes come from a source (ws121-p002) and reads its
- * header and index through it.  Returns 0 or an errno value as media_file_open
- * does, or the source's (ECANCELED, EIO).
+ * Opens a file whose bytes come from a source and reads its header and index
+ * through it.  Returns 0 or an errno value as media_file_open does, or the
+ * source's (ECANCELED, EIO).
  */
 int
 media_file_open_source(
@@ -155,7 +155,7 @@ media_file_format_name(
 
 /*
  * Counts the packets every track has left out so far (outside the file, or
- * lost in a damaged stream; ws177-p027).
+ * lost in a damaged stream).
  */
 uint64_t
 media_file_dropped(
@@ -421,9 +421,10 @@ mf_be64(
 }
 
 /*
- * Tells a file's format from its first bytes: Matroska's EBML header, an
- * MP4 box whose type is one an MP4 starts with, an AVI file's RIFF header,
- * an Ogg page that begins a stream, or a transport stream's packets.  NULL for none of them.
+ * Tells a file's format from its first bytes: Matroska's EBML header, an MP4
+ * box whose type is one an MP4 starts with, an AVI file's RIFF header, an Ogg
+ * page that begins a stream, or a transport stream's packets.  NULL for none
+ * of them.
  */
 static const struct mf_format *
 format_of(
@@ -459,7 +460,7 @@ format_of(
 	if (compared == 0)
 		return &mf_mp4_format;
 
-	/* An AVI file: RIFF and 'AVI ' (ws177-p030). */
+	/* An AVI file: RIFF and 'AVI '. */
 	avi = mf_avi_detect(head, length);
 	if (avi)
 		return &mf_avi_format;
@@ -469,12 +470,12 @@ format_of(
 	if (wav)
 		return &mf_wav_format;
 
-	/* An Ogg file: its first page begins a stream (ws177-p029). */
+	/* An Ogg file: its first page begins a stream. */
 	ogg = mf_ogg_detect(head, length);
 	if (ogg)
 		return &mf_ogg_format;
 
-	/* A transport stream: packets of 188 or 192 bytes, each with its sync byte (ws177-p028). */
+	/* A transport stream: packets of 188 or 192 bytes, each with its sync byte. */
 	transport = mf_ts_detect(head, length);
 	if (transport)
 		return &mf_ts_format;

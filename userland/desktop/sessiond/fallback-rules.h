@@ -6,10 +6,10 @@
  */
 
 /*
- * When the graphical login has failed to start and the text console's
- * login takes over (fallback-rules.c, ws239-p001; BUG-122 for the count),
- * and when a session that crashed starts again for its user.  Nothing
- * here reads a file or starts a program, so the host tests run it alone.
+ * When the graphical login has failed to start and the text console's login
+ * takes over (fallback-rules.c; for the count), and when a session that
+ * crashed starts again for its user.  Nothing here reads a file or starts a
+ * program, so the host tests run it alone.
  */
 
 #ifndef SESSIOND_FALLBACK_RULES_H
@@ -17,7 +17,7 @@
 
 #include <stddef.h>
 
-/* How many greeters in a row may fail before the console's login takes over (BUG-122: six, about half a minute). */
+/* How many greeters in a row may fail before the console's login takes over (six, about half a minute). */
 #define SESSIOND_GREETER_FAILURES	6U
 
 /* A greeter that ends with an error within this many seconds of its start has failed. */
@@ -85,7 +85,7 @@ enum sessiond_gpu_step {
 /* A function that opens a path like open(2) (the probe's seam for the host tests). */
 typedef int (*sessiond_open_fn)(const char *path, int flags);
 
-/* What the wait for the display does next (sessiond_display_next, ws270-p006a). */
+/* What the wait for the display does next (sessiond_display_next). */
 enum sessiond_display_step {
 	SESSIOND_DISPLAY_READY,		/* the display is there and no GPU device is attaching */
 	SESSIOND_DISPLAY_NONE,		/* no display and no GPU device attaching: it will not come */

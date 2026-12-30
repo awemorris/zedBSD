@@ -566,6 +566,20 @@ kl_app_dispatch(
 }
 
 /*
+ * Stub clipboard: the test has none.
+ */
+void
+kl_window_copy(
+	struct kl_window *window,
+	const char *text,
+	size_t length)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(text);
+	UNUSED_PARAMETER(length);
+}
+
+/*
  * Stub cursor shape: remembers what the loop passed.
  */
 int

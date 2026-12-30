@@ -125,7 +125,8 @@ static const struct cs_service cd_row = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	NULL,
+	0
 };
 
 /*

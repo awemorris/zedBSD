@@ -6,16 +6,15 @@
  */
 
 /*
- * keiland-preview's confinement on Linux (WS168 p003,
- * plan/ws168/preview-sandbox-design.md section 7): no new privileges, then a
- * seccomp filter that lets the process read and write the descriptors it
- * has, map anonymous memory that cannot run, read the clock and random
- * bytes and end; opening a file (openat, which the C library uses) is
- * refused with EACCES (the shared libpdf looks for a substitute font file,
- * which it then goes without, ws168-p004) and any other system call ends
- * the process (SECCOMP_RET_KILL_PROCESS).  It is entered before a byte of
- * the input is read; what ran before it (the dynamic linker and the C
- * library's start) read nothing the caller did not trust.
+ * keiland-preview's confinement on Linux: no new privileges, then a seccomp
+ * filter that lets the process read and write the descriptors it has, map
+ * anonymous memory that cannot run, read the clock and random bytes and end;
+ * opening a file (openat, which the C library uses) is refused with EACCES
+ * (the shared libpdf looks for a substitute font file, which it then goes
+ * without) and any other system call ends the process
+ * (SECCOMP_RET_KILL_PROCESS).  It is entered before a byte of the input is
+ * read; what ran before it (the dynamic linker and the C library's start)
+ * read nothing the caller did not trust.
  */
 
 #include "../preview.h"

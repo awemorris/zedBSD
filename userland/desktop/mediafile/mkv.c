@@ -6,15 +6,14 @@
  */
 
 /*
- * The Matroska and WebM reader (WS122 p003).  The EBML header names the
- * document type; the segment's Info, Tracks, Cues and SeekHead (the
- * elements before the first cluster, and the cues wherever the seek head
- * says) are read whole; the clusters are then read in order, their
- * SimpleBlocks and BlockGroups giving the packets.  A laced block (Xiph,
- * fixed or EBML lacing) gives one packet a frame.  Matroska stores
- * presentation times only, so a packet's decoding time is its
- * presentation time.  Seeking uses the cues, or reads the clusters' times
- * when there are none.
+ * The Matroska and WebM reader.  The EBML header names the document type; the
+ * segment's Info, Tracks, Cues and SeekHead (the elements before the first
+ * cluster, and the cues wherever the seek head says) are read whole; the
+ * clusters are then read in order, their SimpleBlocks and BlockGroups giving
+ * the packets.  A laced block (Xiph, fixed or EBML lacing) gives one packet a
+ * frame.  Matroska stores presentation times only, so a packet's decoding
+ * time is its presentation time.  Seeking uses the cues, or reads the
+ * clusters' times when there are none.
  */
 
 #include "mediafile-private.h"

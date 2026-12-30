@@ -6,14 +6,13 @@
  */
 
 /*
- * Phone (WS170): the application that puts a person's messages (SMS, MMS,
- * RCS) and calls (the line's and VoIP) in one timeline.
+ * Phone: the application that puts a person's messages (SMS, MMS, RCS) and
+ * calls (the line's and VoIP) in one timeline.
  *
- * The contacts and their timelines are kept under ~/Documents/Phone, one
- * file for each contact and for each item (store.c, plan/ws170/phase001/
- * phase.md section 1), so that a folder synchronized with the cloud keeps
- * them without conflicts.  Messages go out and come in, and calls are
- * made, through the compositor's phone (kl_system_phone_*, WS170 p004),
+ * The contacts and their timelines are kept under ~/Documents/Phone, one file
+ * for each contact and for each item (store.c), so that a folder synchronized
+ * with the cloud keeps them without conflicts.  Messages go out and come in,
+ * and calls are made, through the compositor's phone (kl_system_phone_*),
  * whose backend the desktop chooses.
  *
  * The view (view.c) draws a frame with libkeiland's canvas and widgets and
@@ -61,22 +60,22 @@ enum ph_state {
 	PH_STATE_ANSWERED,
 	PH_STATE_MISSED,
 	PH_STATE_NO_ANSWER,
-	PH_STATE_UNKNOWN,	/* a text the phone may or may not have sent (ws197-p004b) */
+	PH_STATE_UNKNOWN,	/* a text the phone may or may not have sent */
 	PH_STATES
 };
 
 /*
- * One item of a timeline: its kind and channel, whether it went out, the
- * day and time it happened (as words, and as a time), its state, and its
- * text -- a message's words, a file's name, a picture's caption (NULL for
- * none) -- with a detail: a message's state ("Delivered"), a call's
- * length (NULL for a call not answered), a file's type and size.  path is
- * its file.  A message of the paired phone (ws197-p004b) has its source
- * ("bt:<address>:map:<key>", NULL for none), the other side's name as the
- * phone gave it (NULL for none), whether its time was not known
- * (partial) and whether its words were cut; extra holds the header's
- * lines this program does not know, written back as they were.  serial
- * names the item for this run of the program (its index may move).
+ * One item of a timeline: its kind and channel, whether it went out, the day
+ * and time it happened (as words, and as a time), its state, and its text --
+ * a message's words, a file's name, a picture's caption (NULL for none) --
+ * with a detail: a message's state ("Delivered"), a call's length (NULL for a
+ * call not answered), a file's type and size.  path is its file.  A message
+ * of the paired phone has its source ("bt:<address>:map:<key>", NULL for
+ * none), the other side's name as the phone gave it (NULL for none), whether
+ * its time was not known (partial) and whether its words were cut; extra
+ * holds the header's lines this program does not know, written back as they
+ * were.  serial names the item for this run of the program (its index may
+ * move).
  *
  * The strings are the store's (store.c), allocated for each item.
  */
@@ -112,13 +111,12 @@ struct ph_item {
 };
 
 /*
- * One contact: its ID (the name of its file and of its folder of items),
- * the name, the number, the initials and color of the picture standing for
- * the person, the messages not read, and the timeline (oldest first; the
- * array allocated, item_capacity its room).  conversation is 1 for a
- * number's conversation without a contact's file (ws197-p004b): its ID is
- * its folder, "n" and the digits or "a" and the sender's bytes in
- * hexadecimal.
+ * One contact: its ID (the name of its file and of its folder of items), the
+ * name, the number, the initials and color of the picture standing for the
+ * person, the messages not read, and the timeline (oldest first; the array
+ * allocated, item_capacity its room).  conversation is 1 for a number's
+ * conversation without a contact's file: its ID is its folder, "n" and the
+ * digits or "a" and the sender's bytes in hexadecimal.
  */
 struct ph_contact {
 	int conversation;
@@ -147,7 +145,7 @@ struct ph_contact {
 #define PH_ACTION_OPEN_MEDIA 10U
 #define PH_ACTION_ATTACH_MEDIA	11U	/* photos and videos from the library (the media picker) */
 #define PH_ACTION_ATTACH_CHOICES	12U	/* the plus's two choices shown or hidden */
-#define PH_ACTION_CALL_ANSWER	13U	/* the paired phone's ringing call answered (ws197-p006) */
+#define PH_ACTION_CALL_ANSWER	13U	/* the paired phone's ringing call answered */
 #define PH_ACTION_CALL_HANGUP	14U	/* its call refused or ended */
 #define PH_ACTION_CALL_KEY	15U	/* a keypad's key sent as DTMF (the request's key) */
 #define PH_ACTION_CALL_SWAP	16U	/* the held and the active calls swapped */
@@ -175,11 +173,10 @@ struct ph_request {
 };
 
 /*
- * One message of the paired phone (ws197-p004b) as libkeiland gives it:
- * the phone's address, its key (16 hexadecimal digits, or "-" when its
- * time was not known), whether it went out, its time, the other side's
- * number and name (empty for none), whether the phone has it read and cut
- * it, and its words.
+ * One message of the paired phone as libkeiland gives it: the phone's
+ * address, its key (16 hexadecimal digits, or "-" when its time was not
+ * known), whether it went out, its time, the other side's number and name
+ * (empty for none), whether the phone has it read and cut it, and its words.
  */
 struct ph_phone_message {
 	enum ph_channel channel;
@@ -199,15 +196,15 @@ struct ph_phone_message {
 #define PH_MERGE_KNOWN		1
 #define PH_MERGE_OVERLAID	2
 
-/* The longest number key (ws197-p004 section 0), with its NUL, and the country code used when none is set. */
+/* The longest number key, with its NUL, and the country code used when none is set. */
 #define PH_NUMBER_KEY_MAX	264U
 #define PH_COUNTRY_DEFAULT	"81"
 
 /*
- * How far a paired phone was brought in (sync/bt-<address>.state,
- * ws197-p004 section 6.2 and ws197-p005 section 7.1): the messages since
- * a time and the last deep synchronisation, the last whole reading of the
- * phone's contacts, and the calls since a time (UNIX seconds, 0 for none).
+ * How far a paired phone was brought in (sync/bt-<address>.state): the
+ * messages since a time and the last deep synchronisation, the last whole
+ * reading of the phone's contacts, and the calls since a time (UNIX seconds,
+ * 0 for none).
  */
 struct ph_sync_marks {
 	int64_t messages_since;
@@ -221,14 +218,14 @@ struct ph_sync_marks {
 
 /*
  * The view's state: the search field and its filter, the message being
- * written, the scrolls of the contacts and of the timeline, the contact
- * shown (-1 for none), whether a narrow window shows the timeline instead
- * of the contacts (and whether the last frame was narrow), whether the
- * view stands on the compositor's glass (cards with the desktop between), whether the
+ * written, the scrolls of the contacts and of the timeline, the contact shown
+ * (-1 for none), whether a narrow window shows the timeline instead of the
+ * contacts (and whether the last frame was narrow), whether the view stands
+ * on the compositor's glass (cards with the desktop between), whether the
  * timeline goes to its end at the next frame, the contacts whose messages
  * were read (a bit each of the first 32), the notice shown at the bottom
  * until a time, whether the paired phone takes no text to send (the send
- * button grey, ws197-p004b), and whether the program is to end.
+ * button grey), and whether the program is to end.
  */
 /* A finite draft keeps ordinary file paths and stays bound to a stable contact ID. */
 #define PH_DRAFT_MAX 16U
@@ -299,9 +296,9 @@ struct ph_view {
 	int attach_choices;
 
 	/*
-	 * The paired phone's calls as libkeiland tells them (ws197-p006), its
-	 * hands-free unit, when the call on started (0: none is on), and
-	 * whether the call's keypad shows.
+	 * The paired phone's calls as libkeiland tells them, its hands-free
+	 * unit, when the call on started (0: none is on), and whether the
+	 * call's keypad shows.
 	 */
 	struct kl_phone_call calls[KL_PHONE_CALLS_MAX];
 	size_t call_count;
@@ -335,12 +332,11 @@ struct ph_view {
 /* The contacts and their timelines (store.c). */
 const struct ph_contact *ph_contacts(size_t *count);
 /*
- * One import of an MMS's media into the library (receive.c, ws157-p014):
- * the next in the window's list, the temporary folder and originals
- * written apart, their hashes and which are videos, how many, the
- * compositor's request (0: not begun), the item whose media they are (its
- * serial), the synchronisation's request it came in (0: none), and whether
- * it was sent from here.
+ * One import of an MMS's media into the library (receive.c): the next in the
+ * window's list, the temporary folder and originals written apart, their
+ * hashes and which are videos, how many, the compositor's request (0: not
+ * begun), the item whose media they are (its serial), the synchronisation's
+ * request it came in (0: none), and whether it was sent from here.
  */
 /* An import's path and hash rooms: photos.h's PH_PATH_MAX and PH_HASH_SIZE (receive.c checks they agree). */
 #define PH_IMPORT_PATH_MAX 1024U
@@ -366,7 +362,7 @@ int ph_import_finish(struct ph_import *import, int error, int metadata, struct p
 void ph_import_free(struct ph_import *import);
 void ph_received_release(struct ph_received *received);
 int ph_store_media(long contact, size_t item, const struct ph_received *received);
-/* The pictures of the files, made by keiland-preview in its sandbox (photos/decode.c, ws157-p015). */
+/* The pictures of the files, made by keiland-preview in its sandbox (photos/decode.c). */
 struct preview_picture;
 int ph_preview(const char *path, int side, int cover, struct kl_image *image);
 void ph_preview_adopt(struct preview_picture *picture, struct kl_image *image);

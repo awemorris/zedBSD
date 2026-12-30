@@ -45,6 +45,7 @@ static uint64_t writing_mix(uint64_t mark, const void *bytes, size_t length);
 static int writing_empty(const struct ml_view *view);
 static struct ml_kept *writing_make(struct ml_view *view, int last);
 static struct ml_kept *writing_removal(struct ml_view *view);
+static int writing_diverge(struct ml_view *view);
 static int writing_copy_draft(const struct ml_view *view, struct mb_draft *draft);
 static int writing_text(const char *text, char **copy);
 static void writing_queue(struct ml_view *view, struct ml_kept *kept);
@@ -94,6 +95,7 @@ ml_view_writing_leave(
 	uint64_t mark;
 	int empty;
 	int stands;
+	int error;
 
 	/* Nothing is being written. */
 	if (!view->composing)
@@ -111,9 +113,16 @@ ml_view_writing_leave(
 		return 0;
 	}
 
+	/* One edited while an earlier version may wait to be sent is kept as another draft; without that it stays open. */
+	empty = writing_empty(view);
+	if (!empty) {
+		error = writing_diverge(view);
+		if (error != 0)
+			return 0;
+	}
+
 	/* Emptied, or changed (or not yet known to be on the disk) since it was last kept. */
 	kept = NULL;
-	empty = writing_empty(view);
 	mark = writing_mark(view);
 	if (empty) {
 		if (view->writing.stored || view->writing.serial != 0U) {
@@ -164,6 +173,7 @@ ml_view_writing_due(
 	struct ml_kept *kept;
 	uint64_t mark;
 	int empty;
+	int error;
 
 	/* Only a message of the resident's account that is being written, not one on its way. */
 	if (!view->composing || view->writing.id[0] == '\0' || view->writing.sending)
@@ -172,6 +182,14 @@ ml_view_writing_due(
 	/* One whose account is gone is kept again only when it closes. */
 	if (view->writing.gone && !now)
 		return 0;
+
+	/* One edited while an earlier version may wait to be sent is kept as another draft. */
+	empty = writing_empty(view);
+	if (!empty) {
+		error = writing_diverge(view);
+		if (error != 0)
+			return 0;
+	}
 
 	/* Unchanged since it was last kept: the clock stops. */
 	mark = writing_mark(view);
@@ -188,7 +206,6 @@ ml_view_writing_due(
 
 	/* Emptied: the draft goes, when there may be one.  Without memory it is tried again. */
 	kept = NULL;
-	empty = writing_empty(view);
 	if (!empty) {
 		kept = writing_make(view, now);
 		if (kept == NULL)
@@ -385,6 +402,7 @@ ml_view_letter(
 {
 	struct ml_account_config config;
 	struct ml_letter *made;
+	uint64_t mark;
 	unsigned given;
 	int error;
 
@@ -414,6 +432,20 @@ ml_view_letter(
 	if (error == 0)
 		error = writing_text(address, &made->from);
 
+	/* A version that may wait to be sent is looked for before this one is put. */
+	mark = writing_mark(view);
+	made->mark = mark;
+	if (view->writing.send_unsure) {
+		made->recheck = ML_RECHECK_SAME;
+		if (mark != view->writing.send_mark)
+			made->recheck = ML_RECHECK_CHANGED;
+		made->unsure = 1;
+		made->unsure_mark = view->writing.send_mark;
+		memcpy(made->unsure_draft, view->writing.send_draft, sizeof(made->unsure_draft));
+	}
+	if (error == 0)
+		error = writing_diverge(view);
+
 	/* The uuid of the change, made once for this writing. */
 	if (error == 0 && view->writing.send_uuid[0] == '\0')
 		error = mb_uuid_new(view->writing.send_uuid);
@@ -433,6 +465,9 @@ ml_view_letter(
 		return ENOMEM;
 	}
 	made->kept->last = 1;
+
+	/* The draft stored before the send holds the writing as it is now. */
+	view->writing.mark = mark;
 
 	/* Succeeded: the caller's. */
 	*letter = made;
@@ -508,6 +543,29 @@ ml_view_writing_unsent(
 		view->writing.stored = 0;
 		view->writing.gone = 1;
 	}
+}
+
+/*
+ * Takes whether a version of the writing may wait to be sent, as a send that
+ * did not succeed told it.  When none does, as when an earlier version was
+ * already sent, the next Send takes a new uuid.
+ */
+void
+ml_view_writing_send_state(
+	struct ml_view *view,
+	const struct ml_feed_news *news)
+{
+	view->writing.send_unsure = news->unsure;
+	if (!news->unsure) {
+		view->writing.send_uuid[0] = '\0';
+		view->writing.send_draft[0] = '\0';
+		view->writing.send_mark = 0U;
+		return;
+	}
+
+	memcpy(view->writing.send_uuid, news->uuid, sizeof(view->writing.send_uuid));
+	memcpy(view->writing.send_draft, news->unsure_draft, sizeof(view->writing.send_draft));
+	view->writing.send_mark = news->mark;
 }
 
 /*
@@ -701,6 +759,43 @@ writing_make(
 
 	/* Succeeded: the caller's. */
 	return kept;
+}
+
+/*
+ * Gives an edited writing another draft name while a version of it may wait
+ * to be sent: the draft that version names is taken away once the resident
+ * has the version, and the edit must not go with it.
+ */
+static int
+writing_diverge(
+	struct ml_view *view)
+{
+	char uuid[37];
+	uint64_t mark;
+	int differs;
+	int error;
+
+	/* Only an edited one, still under the name the version has. */
+	if (!view->writing.send_unsure)
+		return 0;
+	mark = writing_mark(view);
+	if (mark == view->writing.send_mark)
+		return 0;
+	differs = strcmp(view->writing.draft.uuid, view->writing.send_draft);
+	if (differs != 0)
+		return 0;
+
+	/* The new draft has nothing on the disk yet: every file is given again. */
+	error = mb_uuid_new(uuid);
+	if (error != 0)
+		return error;
+	memcpy(view->writing.draft.uuid, uuid, sizeof(view->writing.draft.uuid));
+	view->writing.stored = 0;
+	view->writing.given = 0U;
+	view->writing.mark = ~mark;
+
+	/* Succeeded: it is kept under its own name. */
+	return 0;
 }
 
 /* Makes the request to take the draft of the writing away; NULL without memory. */

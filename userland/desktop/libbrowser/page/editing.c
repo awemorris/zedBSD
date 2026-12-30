@@ -1354,6 +1354,10 @@ page_selection_changed(
 	/* A new generation of what is painted over the page. */
 	page = context;
 	page->focus_generation++;
+
+	/* The content of an element with content-visibility auto that the selection reached is shown at once, and is judged by its place when the selection left it. */
+	if (page->auto_count != 0)
+		(void)page_auto_judge(page, 0);
 }
 
 /*

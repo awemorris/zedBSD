@@ -6,13 +6,12 @@
  */
 
 /*
- * The callers' side of keiland-preview (WS168 p004,
- * plan/ws168/preview-sandbox-design.md section 5): compiled into the programs that
- * show previews (Files, Settings).  A preview is asked of a child that
- * gets the input file as fd 0 and the output file as fd 1 and nothing else
- * (zedbsd/spawn.c: sandbox_spawn; linux/spawn.c: a new process that
- * confines itself with seccomp).  On FreeBSD, until the program confines
- * itself with Capsicum, the preview is made in the caller's own process
+ * The callers' side of keiland-preview: compiled into the programs that show
+ * previews (Files, Settings).  A preview is asked of a child that gets the
+ * input file as fd 0 and the output file as fd 1 and nothing else
+ * (zedbsd/spawn.c: sandbox_spawn; linux/spawn.c: a new process that confines
+ * itself with seccomp).  On FreeBSD, until the program confines itself with
+ * Capsicum, the preview is made in the caller's own process
  * (freebsd/spawn.c), as it was before.
  *
  * preview_start starts one and preview_poll follows it without waiting
@@ -79,10 +78,10 @@ struct preview_picture {
 };
 
 /*
- * What a media file is (preview_info_read, ws157-p013): its kind
- * (KL_MEDIA_* of picture/media-kind.h), a picture's size (0 when it is
- * not known), and whether its date is known and the date (seconds of the
- * camera's calendar, as photos.h's ph_time has them).
+ * What a media file is (preview_info_read): its kind (KL_MEDIA_* of
+ * picture/media-kind.h), a picture's size (0 when it is not known), and
+ * whether its date is known and the date (seconds of the camera's calendar,
+ * as photos.h's ph_time has them).
  */
 struct preview_info {
 	int kind;

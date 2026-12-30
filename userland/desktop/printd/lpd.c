@@ -6,15 +6,14 @@
  */
 
 /*
- * LPD (RFC 1179; plan/ws145/design.md §5.5): "receive a printer job" for
- * the queue, the data file first (as BSD's lpr sends it, so that no printer
- * starts before the data is there), then the control file, each answered
- * by a zero byte.  The source port is an ordinary one (the user cannot
- * bind 721 to 731).  A job asked to stop before its control file is sent
- * is dropped: between two subcommands with "abort job" (\001) and the
- * connection closed, in the middle of the data file by closing it.  One
- * asked to stop after its control file went cannot be taken back: it is
- * told failed, unconfirmed (ws177-p022, design §5.5).
+ * LPD (RFC 1179): "receive a printer job" for the queue, the data file first
+ * (as BSD's lpr sends it, so that no printer starts before the data is
+ * there), then the control file, each answered by a zero byte.  The source
+ * port is an ordinary one (the user cannot bind 721 to 731).  A job asked to
+ * stop before its control file is sent is dropped: between two subcommands
+ * with "abort job" (\001) and the connection closed, in the middle of the
+ * data file by closing it.  One asked to stop after its control file went
+ * cannot be taken back: it is told failed, unconfirmed.
  */
 
 #include "printd.h"

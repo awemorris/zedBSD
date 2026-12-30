@@ -6,14 +6,14 @@
  */
 
 /*
- * The Ogg reader (ws177-p029): Opus (.opus, .ogg), Vorbis (.ogg) and
- * Theora (.ogv) streams of one Ogg physical stream.  The streams are the
- * ones whose first page (BOS) opens the file; their header packets (2 for
- * Opus, 3 for Vorbis and Theora) are read at the start and kept as the
- * track's private data (OpusHead; Vorbis's and Theora's three headers in
- * Xiph lacing, as Matroska's CodecPrivate holds them).  Then the pages are
- * read in the file's order, each checked by its CRC, and each packet that
- * ends on a page is handed out.
+ * The Ogg reader: Opus (.opus, .ogg), Vorbis (.ogg) and Theora (.ogv) streams
+ * of one Ogg physical stream.  The streams are the ones whose first page
+ * (BOS) opens the file; their header packets (2 for Opus, 3 for Vorbis and
+ * Theora) are read at the start and kept as the track's private data
+ * (OpusHead; Vorbis's and Theora's three headers in Xiph lacing, as
+ * Matroska's CodecPrivate holds them).  Then the pages are read in the file's
+ * order, each checked by its CRC, and each packet that ends on a page is
+ * handed out.
  *
  * A packet's time comes from the granule positions: the first packets of
  * a stream (and the first after a seek or a lost page) are timed back from

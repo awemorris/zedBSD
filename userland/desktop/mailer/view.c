@@ -106,6 +106,12 @@
 #define ML_ID_RETRY		30U
 #define ML_ID_STATUS		31U
 #define ML_ID_DELETE_DRAFT	32U
+#define ML_ID_SEND_CHECK	33U
+#define ML_ID_SEND_AGAIN	34U
+#define ML_ID_SEND_DISCARD	35U
+#define ML_ID_SEND_DETAILS	36U
+#define ML_ID_DETAILS_COPY	37U
+#define ML_ID_DETAILS_CLOSE	38U
 #define ML_ID_ATTACH_REMOVE	100U
 #define ML_ID_PANE		200U
 
@@ -138,6 +144,17 @@ struct view_layout {
 	/* The form of a new account, which takes the list's and the message's place (width 0 when it does not show). */
 	struct kl_rect form;
 };
+
+/* One button of a message of the Outbox; action 0: words standing where a button was. */
+struct view_send_button {
+	const char *label;
+	uint32_t id;
+	unsigned action;
+	unsigned flags;
+};
+
+/* The most of them a message has. */
+#define VIEW_SEND_BUTTONS	4U
 
 /* The folders' icons. */
 static const enum kl_icon view_folder_icons[ML_FOLDERS] = { KL_ICON_DOWNLOADS, KL_ICON_SHARE, KL_ICON_DOCUMENTS, KL_ICON_FOLDER_LINE, KL_ICON_TRASH };
@@ -216,6 +233,14 @@ static int view_matches(const struct ml_message *message, const char *part);
 static void view_open_online(struct ml_view *view, struct ml_message *message, long index);
 static int view_online_places(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, const struct kl_rect *viewport, size_t index, int y, uint64_t now_us);
 static int view_place_row(struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, const struct kl_rect *viewport, uint32_t id_index, int y, unsigned depth, enum kl_icon icon, const char *label, long unread, int current);
+static const struct mr_send *view_send_of(const struct ml_view *view, const struct ml_message *message);
+static const struct mr_send *view_question_send(const struct ml_view *view);
+static int view_selected_send(const struct ml_view *view);
+static int view_send_top(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct mr_send *send, const struct ml_message *message, const struct kl_rect *body, int x, int y, int width, int draw);
+static size_t view_send_buttons(const struct ml_view *view, const struct mr_send *send, struct view_send_button *buttons);
+static void view_send_press(struct ml_view *view, const struct mr_send *send, unsigned action);
+static void view_send_request(struct ml_view *view, unsigned action, const char *uuid);
+static void view_details(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
 static void view_pending_body(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ml_message *message, const struct kl_rect *body, int x, int y, int width);
 
 /*
@@ -430,6 +455,14 @@ ml_view_action(
 	if (!allowed) {
 		ml_view_notice(view, ML_VIEW_READ_ONLY_TEXT, now_us);
 		return;
+	}
+
+	/* A message of the Outbox is not answered, forwarded or moved. */
+	if (action == ML_ACTION_REPLY || action == ML_ACTION_REPLY_ALL || action == ML_ACTION_FORWARD ||
+	    action == ML_ACTION_ARCHIVE || action == ML_ACTION_DELETE) {
+		saved = view_selected_send(view);
+		if (saved)
+			return;
 	}
 
 	/* Each action. */
@@ -1150,6 +1183,7 @@ view_list(
 	size_t unread;
 	size_t i;
 	int waiting;
+	int differs;
 	int room;
 	int left;
 	int chosen;
@@ -1188,6 +1222,9 @@ view_list(
 		if (place != NULL && place->unread > 0)
 			unread = (size_t)place->unread;
 		(void)snprintf(counts, sizeof(counts), "%s \xc2\xb7 %zu messages, %zu unread", online->name, shown, unread);
+		differs = strcmp(view->stream, MR_OUTBOX);
+		if (differs == 0)
+			(void)snprintf(counts, sizeof(counts), "%s \xc2\xb7 %zu to send", online->name, shown);
 	}
 
 	/* Under the folder's name. */
@@ -1282,6 +1319,7 @@ view_row(
 	const char *words;
 	char receivers[ML_TEXT_MAX];
 	char line[160];
+	kl_color color;
 	size_t count;
 	size_t i;
 	int outgoing;
@@ -1334,8 +1372,11 @@ view_row(
 			line[i] = ' ';
 	}
 
-	/* The line, cut to the row. */
-	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 63, line, ML_VIEW_TEXT_SMALL, 0, row->width - 34, style->theme->text_secondary);
+	/* The line, cut to the row; why a message was not sent stands out. */
+	color = style->theme->text_secondary;
+	if ((message->marks & (MR_SENDING | MR_REFUSED)) == (MR_SENDING | MR_REFUSED))
+		color = style->theme->danger;
+	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 63, line, ML_VIEW_TEXT_SMALL, 0, row->width - 34, color);
 }
 
 /*
@@ -1353,6 +1394,7 @@ view_reader(
 {
 	const struct ml_message *messages;
 	const struct ml_message *message;
+	const struct mr_send *send;
 	const char *words;
 	struct kl_rect button;
 	struct kl_rect body;
@@ -1371,6 +1413,7 @@ view_reader(
 	int code;
 	int clicked;
 	int content;
+	int top;
 	int x;
 	int y;
 	int i;
@@ -1401,8 +1444,13 @@ view_reader(
 		x = area->x + 50;
 	}
 
+	/* A message of the Outbox has its own buttons, under why it was not sent. */
+	send = view_send_of(view, message);
+
 	/* Reply, Reply All and Forward, left to right, when the account may send. */
-	can_send = view_allowed(view, ML_ALLOW_SEND);
+	can_send = 0;
+	if (send == NULL)
+		can_send = view_allowed(view, ML_ALLOW_SEND);
 	for (i = 0; can_send && i < 3; i++) {
 		/* One tool. */
 		button.x = x;
@@ -1416,7 +1464,9 @@ view_reader(
 	}
 
 	/* Archive and Delete, as icons, when the account's messages may be changed. */
-	can_change = view_allowed(view, ML_ALLOW_CHANGE);
+	can_change = 0;
+	if (send == NULL)
+		can_change = view_allowed(view, ML_ALLOW_CHANGE);
 	for (i = 0; can_change && i < 2; i++) {
 		/* One the account or the folder shown does not offer is not there. */
 		action = ML_ACTION_DELETE;
@@ -1460,12 +1510,18 @@ view_reader(
 	words = message->body;
 	if (!there && message->preview != NULL)
 		words = message->preview;
+	if (!there && send != NULL)
+		words = "";
 	code = 0;
 	if (there && message->code != NULL)
 		code = 1;
 	content = 128 + view_words(style, words, 0, 0, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_BODY, style->theme->text, 0) + 120;
 	if (code)
 		content += 76;
+	top = 0;
+	if (send != NULL)
+		top = view_send_top(view, ui, style, send, message, &body, area->x + ML_VIEW_PAD, 0, area->width - 2 * ML_VIEW_PAD, 0);
+	content += top;
 	prev_y = view->reader_scroll.y;
 	kl_scroll_set_size(&view->reader_scroll, (double)body.width, (double)content, (double)body.width, (double)body.height);
 
@@ -1485,16 +1541,27 @@ view_reader(
 	kl_ui_scroll_region(ui, ML_ID_READER, &body, &view->reader_scroll);
 	kl_canvas_clip_push(style->canvas, &body);
 
-	/* The subject. */
+	/* Why a message of the Outbox was not sent, and what can be done, above it. */
 	x = area->x + ML_VIEW_PAD;
-	y = body.y + 40 - (int)view->reader_scroll.y;
+	if (send != NULL) {
+		y = body.y + 16 - (int)view->reader_scroll.y;
+		(void)view_send_top(view, ui, style, send, message, &body, x, y, area->width - 2 * ML_VIEW_PAD, 1);
+	}
+
+	/* The subject. */
+	y = body.y + 40 - (int)view->reader_scroll.y + top;
 	(void)kl_text_draw_fit(style->text, style->canvas, x, y, message->subject, ML_VIEW_TEXT_TITLE, 1, area->width - 2 * ML_VIEW_PAD, style->theme->text);
 
 	/* The sender: the picture, the name and address, to whom, and the date at the right. */
 	view_avatar(style, message->from_name, message->color, x + 20, y + 44, 20);
-	(void)snprintf(line, sizeof(line), "%s  <%s>", message->from_name, message->from_address);
+	if (send == NULL)
+		(void)snprintf(line, sizeof(line), "%s  <%s>", message->from_name, message->from_address);
+	else
+		(void)snprintf(line, sizeof(line), "%s", message->from_name);
 	(void)kl_text_draw_fit(style->text, style->canvas, x + 52, y + 40, line, ML_VIEW_TEXT_NAME, 1, area->width - 2 * ML_VIEW_PAD - 60, style->theme->text);
 	(void)snprintf(line, sizeof(line), "To: %s \xc2\xb7 %s", message->to, message->date_long);
+	if (send != NULL)
+		(void)snprintf(line, sizeof(line), "%s", message->date_long);
 	(void)kl_text_draw_fit(style->text, style->canvas, x + 52, y + 60, line, ML_VIEW_TEXT_SMALL, 0, area->width - 2 * ML_VIEW_PAD - 60, style->theme->text_secondary);
 	view_edge(view, style, area->x, y + 84, area->width);
 	y += 116;
@@ -2524,6 +2591,7 @@ ml_view_ask(
 {
 	/* The question and its words. */
 	view->question = question;
+	view->question_deliberate = 0;
 	(void)snprintf(view->question_title, sizeof(view->question_title), "%s", title);
 	(void)snprintf(view->question_body, sizeof(view->question_body), "%s", body);
 
@@ -2554,6 +2622,9 @@ ml_view_question(
 	static const char *const remove_labels[] = { "Remove", "Cancel" };
 	static const char *const delete_labels[] = { "Delete", "Cancel" };
 	static const char *const refused_labels[] = { "OK" };
+	static const char *const twice_labels[] = { "Send Again Although It May Arrive Twice", "Cancel" };
+	static const char *const discard_labels[] = { "Discard", "Cancel" };
+	const struct mr_send *send;
 	const char *const *labels;
 	const struct ml_message *messages;
 	size_t count;
@@ -2568,6 +2639,12 @@ ml_view_question(
 	if (view->question == ML_QUESTION_NONE)
 		return;
 
+	/* The details are a card of their own: their words are long. */
+	if (view->question == ML_QUESTION_DETAILS) {
+		view_details(view, ui, style, width, height);
+		return;
+	}
+
 	/* Its buttons. */
 	labels = trust_labels;
 	label_count = 2;
@@ -2579,6 +2656,10 @@ ml_view_question(
 		labels = refused_labels;
 		label_count = 1;
 	}
+	if (view->question == ML_QUESTION_TWICE)
+		labels = twice_labels;
+	if (view->question == ML_QUESTION_DISCARD)
+		labels = discard_labels;
 
 	/* Over the whole window. */
 	area.x = 0;
@@ -2615,6 +2696,18 @@ ml_view_question(
 		ml_view_action(view, ML_ACTION_DELETE_DRAFT, now_us);
 		return;
 	}
+
+	/* A message of the Outbox: as it is when the button is pressed, else nothing is done. */
+	send = NULL;
+	if ((question == ML_QUESTION_TWICE || question == ML_QUESTION_DISCARD) && answer == 0)
+		send = view_question_send(view);
+	if (question == ML_QUESTION_TWICE && send != NULL) {
+		differs = strcmp(send->word, "unknown");
+		if (send->state == MR_SEND_BLOCKED && differs == 0)
+			view_answered(view, ML_ACTION_SEND_TWICE);
+	}
+	if (question == ML_QUESTION_DISCARD && send != NULL)
+		view_answered(view, ML_ACTION_SEND_DISCARD);
 
 	/* The refused changes: seen, and discarded. */
 	if (question == ML_QUESTION_REFUSED && answer == 0)
@@ -3258,6 +3351,8 @@ view_online_places(
 		icon = KL_ICON_FOLDER_LINE;
 		if (place->role >= MB_ROLE_INBOX && place->role <= MB_ROLE_TRASH)
 			icon = view_folder_icons[place->role - MB_ROLE_INBOX];
+		if (place->role == ML_ROLE_OUTBOX)
+			icon = KL_ICON_UP;
 
 		/* The row, lit when it is the folder shown. */
 		current = 0;
@@ -3380,4 +3475,363 @@ view_pending_body(
 	clicked = kl_button(input, style, ML_ID_RETRY, &button, "Try Again", 0U);
 	if (clicked)
 		view_request(view, ML_ACTION_BODY, view->selected);
+}
+
+/* The message of the Outbox a row is, of the account shown; NULL for any other. */
+static const struct mr_send *
+view_send_of(
+	const struct ml_view *view,
+	const struct ml_message *message)
+{
+	const struct ml_shown *account;
+	const struct mr_send *send;
+	int differs;
+
+	/* A row of the Outbox is named "s/" and its uuid. */
+	if (view->online[0] == '\0' || message->key == NULL)
+		return NULL;
+	differs = strncmp(message->key, "s/", 2U);
+	if (differs != 0)
+		return NULL;
+	account = view_account(view);
+	if (account == NULL)
+		return NULL;
+	send = ml_send_find(account, message->key + 2);
+
+	/* It, or nothing when it went. */
+	return send;
+}
+
+/* The message of the Outbox the question asked is about, as it is now; NULL when it went. */
+static const struct mr_send *
+view_question_send(
+	const struct ml_view *view)
+{
+	const struct ml_shown *account;
+	const struct mr_send *send;
+	size_t count;
+	size_t index;
+	int differs;
+
+	count = ml_online_count();
+	for (index = 0U; index < count; index++) {
+		account = ml_online(index);
+		differs = strcmp(account->id, view->question_online);
+		if (differs != 0)
+			continue;
+		send = ml_send_find(account, view->question_key);
+		return send;
+	}
+
+	/* The account went. */
+	return NULL;
+}
+
+/* Whether the message chosen is one of the Outbox. */
+static int
+view_selected_send(
+	const struct ml_view *view)
+{
+	const struct ml_message *messages;
+	const struct mr_send *send;
+	size_t count;
+
+	messages = ml_messages(&count);
+	if (view->selected < 0 || (size_t)view->selected >= count)
+		return 0;
+	send = view_send_of(view, &messages[view->selected]);
+	if (send == NULL)
+		return 0;
+
+	return 1;
+}
+
+/*
+ * Draws, or with draw 0 only measures, what stands over a message of the
+ * Outbox: why it was not sent or where it is, what Check Sent Mail found,
+ * and its buttons, in as many rows as the width needs.  Returns its height.
+ */
+static int
+view_send_top(
+	struct ml_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct mr_send *send,
+	const struct ml_message *message,
+	const struct kl_rect *body,
+	int x,
+	int y,
+	int width,
+	int draw)
+{
+	struct view_send_button buttons[VIEW_SEND_BUTTONS];
+	const char *reason;
+	const char *next;
+	struct kl_ui *input;
+	struct kl_rect button;
+	size_t count;
+	size_t at;
+	int differs;
+	int clicked;
+	int height;
+	int left;
+
+	/* That nothing is being done now. */
+	height = 0;
+	if (view->resident_away)
+		height += view_words(style, "Mail is not being updated right now.", x, y, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw) + 4;
+
+	/* Why it waits for the user, or where it is. */
+	ml_send_reason(send, &reason, &next);
+	if (send->state == MR_SEND_BLOCKED) {
+		height += view_words(style, reason, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->danger, draw);
+		height += view_words(style, next, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw);
+	} else {
+		height += view_words(style, message->preview, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text, draw);
+		if (send->state == MR_SEND_WAITS && send->word[0] != '\0')
+			height += view_words(style, next, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw);
+	}
+
+	/* What Check Sent Mail found of it. */
+	differs = strcmp(view->checked_uuid, send->uuid);
+	if (differs == 0 && view->checked[0] != '\0')
+		height += view_words(style, view->checked, x, y + height, width, ML_VIEW_TEXT_BODY, style->theme->text_secondary, draw);
+	height += 10;
+
+	/* The buttons, left to right, a new row when one does not fit. */
+	count = view_send_buttons(view, send, buttons);
+	left = x;
+	for (at = 0U; at < count; at++) {
+		button.width = kl_button_width(style, buttons[at].label);
+		if (button.width > width)
+			button.width = width;
+		button.height = 32;
+		if (left != x && left + button.width > x + width) {
+			left = x;
+			height += button.height + 8;
+		}
+		button.x = left;
+		button.y = y + height;
+		left += button.width + 8;
+		if (!draw)
+			continue;
+
+		/* Words where a button was. */
+		if (buttons[at].action == 0U) {
+			(void)kl_text_draw_fit(style->text, style->canvas, button.x, button.y + 21, buttons[at].label, ML_VIEW_TEXT_BODY, 0, button.width, style->theme->text_secondary);
+			continue;
+		}
+
+		/* Pressed only while wholly in view. */
+		input = ui;
+		if (button.y < body->y || button.y + button.height > body->y + body->height)
+			input = NULL;
+		clicked = kl_button(input, style, buttons[at].id, &button, buttons[at].label, buttons[at].flags);
+		if (clicked)
+			view_send_press(view, send, buttons[at].action);
+	}
+	height += 32 + 16;
+
+	/* A line between it and the message. */
+	if (draw)
+		view_edge(view, style, x - ML_VIEW_PAD, y + height, width + 2 * ML_VIEW_PAD);
+	height += 8;
+
+	/* Succeeded: what the message stands under. */
+	return height;
+}
+
+/* The buttons of a message of the Outbox, as it stands. */
+static size_t
+view_send_buttons(
+	const struct ml_view *view,
+	const struct mr_send *send,
+	struct view_send_button *buttons)
+{
+	size_t count;
+	size_t at;
+	int unknown;
+	int checking;
+	int differs;
+
+	differs = strcmp(send->word, "unknown");
+	unknown = send->state == MR_SEND_BLOCKED && differs == 0;
+	differs = strcmp(view->checking, send->uuid);
+	checking = differs == 0;
+	count = 0U;
+
+	/* The first one tries it again; a message not known to be sent is looked for first. */
+	if (checking) {
+		buttons[count].label = "Checking...";
+		buttons[count].id = 0U;
+		buttons[count].action = 0U;
+		buttons[count].flags = 0U;
+		count++;
+	} else if (unknown) {
+		buttons[count].label = "Check Sent Mail";
+		buttons[count].id = ML_ID_SEND_CHECK;
+		buttons[count].action = ML_ACTION_SEND_CHECK;
+		buttons[count].flags = KL_BUTTON_PRIMARY;
+		count++;
+	} else if (send->state == MR_SEND_BLOCKED) {
+		buttons[count].label = "Send Again";
+		buttons[count].id = ML_ID_SEND_AGAIN;
+		buttons[count].action = ML_ACTION_SEND_AGAIN;
+		buttons[count].flags = KL_BUTTON_PRIMARY;
+		count++;
+	}
+	if (unknown) {
+		buttons[count].label = "Send Again...";
+		buttons[count].id = ML_ID_SEND_AGAIN;
+		buttons[count].action = ML_ACTION_SEND_TWICE;
+		buttons[count].flags = 0U;
+		count++;
+	}
+
+	/* Every one can be discarded. */
+	buttons[count].label = "Discard This Message...";
+	buttons[count].id = ML_ID_SEND_DISCARD;
+	buttons[count].action = ML_ACTION_SEND_DISCARD;
+	buttons[count].flags = 0U;
+	count++;
+
+	/* What the service said, of one that waits for the user. */
+	if (send->state == MR_SEND_BLOCKED) {
+		buttons[count].label = "Details";
+		buttons[count].id = ML_ID_SEND_DETAILS;
+		buttons[count].action = ML_ACTION_SEND_DETAILS;
+		buttons[count].flags = 0U;
+		if (send->detail == NULL)
+			buttons[count].flags = KL_BUTTON_DISABLED;
+		count++;
+	}
+
+	/* While the resident is away only the details can be seen. */
+	for (at = 0U; view->resident_away && at < count; at++) {
+		if (buttons[at].action != ML_ACTION_SEND_DETAILS && buttons[at].action != 0U)
+			buttons[at].flags = KL_BUTTON_DISABLED;
+	}
+
+	return count;
+}
+
+/* Carries out a button of a message of the Outbox; the ones that cannot be taken back ask first. */
+static void
+view_send_press(
+	struct ml_view *view,
+	const struct mr_send *send,
+	unsigned action)
+{
+	const char *words;
+
+	switch (action) {
+	case ML_ACTION_SEND_CHECK:
+	case ML_ACTION_SEND_AGAIN:
+		view_send_request(view, action, send->uuid);
+		break;
+	case ML_ACTION_SEND_TWICE:
+		/* No answer is chosen beforehand, and Enter does not give one. */
+		ml_view_ask(view, ML_QUESTION_TWICE, "It may arrive twice.", "");
+		view->question_deliberate = 1;
+		(void)snprintf(view->question_key, sizeof(view->question_key), "%s", send->uuid);
+		break;
+	case ML_ACTION_SEND_DISCARD:
+		words = "It will not be sent, and it is not kept anywhere.";
+		if (send->unsure)
+			words = "It may have arrived already. It will not be sent, and it is not kept anywhere.";
+		ml_view_ask(view, ML_QUESTION_DISCARD, "Discard this message?", words);
+		(void)snprintf(view->question_key, sizeof(view->question_key), "%s", send->uuid);
+		break;
+	case ML_ACTION_SEND_DETAILS:
+		/* The lines the reader made, cleaned of what must not be shown; Copy takes the same. */
+		if (send->detail == NULL)
+			break;
+		(void)snprintf(view->details, sizeof(view->details), "%s", send->detail);
+		ml_view_ask(view, ML_QUESTION_DETAILS, "Details", "");
+		(void)snprintf(view->question_key, sizeof(view->question_key), "%s", send->uuid);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Queues what was asked of a message of the Outbox of the account shown. */
+static void
+view_send_request(
+	struct ml_view *view,
+	unsigned action,
+	const char *uuid)
+{
+	struct ml_request *request;
+
+	/* No room: the user asks again. */
+	if (view->request_count == ML_REQUESTS_MAX)
+		return;
+
+	request = &view->requests[view->request_count];
+	memset(request, 0, sizeof(*request));
+	request->action = action;
+	request->message = -1;
+	(void)snprintf(request->online, sizeof(request->online), "%s", view->online);
+	(void)snprintf(request->stream, sizeof(request->stream), "%s", view->stream);
+	(void)snprintf(request->key, sizeof(request->key), "%s", uuid);
+	view->request_count++;
+}
+
+/* Draws the details of a message of the Outbox over the window, with Copy and Close. */
+static void
+view_details(
+	struct ml_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int width,
+	int height)
+{
+	struct kl_rect card;
+	struct kl_rect button;
+	struct kl_rect words;
+	int text_width;
+	int text_height;
+	int clicked;
+
+	/* The window behind, veiled. */
+	kl_canvas_round(style->canvas, 0.0f, 0.0f, (float)width, (float)height, 0.0f, KL_RGBA(0x0f172a, 46));
+
+	/* A card as tall as the words need, within the window. */
+	card.width = 480;
+	if (card.width > width - 32)
+		card.width = width - 32;
+	text_width = card.width - 40;
+	text_height = view_words(style, view->details, 0, 0, text_width, ML_VIEW_TEXT_SMALL + 1U, style->theme->text, 0);
+	card.height = text_height + 124;
+	if (card.height > height - 32)
+		card.height = height - 32;
+	card.x = (width - card.width) / 2;
+	card.y = (height - card.height) / 2;
+	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, style->theme->panel);
+	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 1.0f, style->theme->panel_edge);
+	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, "Details", strlen("Details"), 16U, 1, style->theme->text);
+
+	/* The words, cut to the card. */
+	words.x = card.x + 20;
+	words.y = card.y + 48;
+	words.width = text_width;
+	words.height = card.height - 108;
+	kl_canvas_clip_push(style->canvas, &words);
+	(void)view_words(style, view->details, words.x, words.y, text_width, ML_VIEW_TEXT_SMALL + 1U, style->theme->text, 1);
+	kl_canvas_clip_pop(style->canvas);
+
+	/* Close at the right, Copy before it. */
+	button.width = kl_button_width(style, "Close");
+	button.height = 32;
+	button.x = card.x + card.width - 20 - button.width;
+	button.y = card.y + card.height - 16 - button.height;
+	clicked = kl_button(ui, style, ML_ID_DETAILS_CLOSE, &button, "Close", KL_BUTTON_PRIMARY);
+	if (clicked)
+		view->question = ML_QUESTION_NONE;
+	button.x -= kl_button_width(style, "Copy") + 8;
+	button.width = kl_button_width(style, "Copy");
+	clicked = kl_button(ui, style, ML_ID_DETAILS_COPY, &button, "Copy", 0U);
+	if (clicked)
+		view_send_request(view, ML_ACTION_SEND_COPY, view->question_key);
 }

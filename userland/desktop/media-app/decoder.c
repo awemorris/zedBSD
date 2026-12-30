@@ -39,7 +39,8 @@ static int app_fallback_open(struct app_decoder *decoder, int native_problem);
 static int app_fallback_problem(int problem);
 
 /*
- * Reports built-in decoding readiness without loading an optional codec library at application startup.
+ * Reports built-in decoding readiness without loading an optional codec
+ * library at application startup.
  */
 int
 app_codec_load(
@@ -66,7 +67,8 @@ app_codec_reason(
 }
 
 /*
- * Opens native media first and uses optional software only for an unsupported codec, profile or device.
+ * Opens native media first and uses optional software only for an unsupported
+ * codec, profile or device.
  */
 int
 app_decoder_open(
@@ -156,7 +158,8 @@ app_decoder_backend(
 }
 
 /*
- * Sends compressed data, permitting only a first-packet unsupported-profile fallback before native output exists.
+ * Sends compressed data, permitting only a first-packet unsupported-profile
+ * fallback before native output exists.
  */
 int
 app_decoder_send(
@@ -202,7 +205,8 @@ app_decoder_send(
 }
 
 /*
- * Receives one decoded output or a negative runtime error from the chosen backend.
+ * Receives one decoded output or a negative runtime error from the chosen
+ * backend.
  */
 int
 app_decoder_receive(
@@ -224,7 +228,8 @@ app_decoder_receive(
 }
 
 /*
- * Retains the current decoded picture in an application-owned backend-neutral wrapper.
+ * Retains the current decoded picture in an application-owned backend-neutral
+ * wrapper.
  */
 struct app_frame *
 app_decoder_picture(
@@ -255,7 +260,8 @@ app_decoder_picture(
 }
 
 /*
- * Converts current audio through the selected backend's stereo output contract.
+ * Converts current audio through the selected backend's stereo output
+ * contract.
  */
 size_t
 app_decoder_sound(
@@ -298,7 +304,8 @@ app_decoder_trim(
 }
 
 /*
- * Reports the codec overlap preroll duration required before an exact audio seek.
+ * Reports the codec overlap preroll duration required before an exact audio
+ * seek.
  */
 int64_t
 app_decoder_frame_us(
@@ -355,7 +362,8 @@ app_decoder_deblock(
 }
 
 /*
- * Closes decoder ownership while keeping independently retained pictures alive.
+ * Closes decoder ownership while keeping independently retained pictures
+ * alive.
  */
 void
 app_decoder_close(
@@ -407,7 +415,8 @@ app_frame_size(
 }
 
 /*
- * Describes a picture the GPU holds (ws236-p011): 0, or ENOTSUP for a picture in the CPU's memory.
+ * Describes a picture the GPU holds: 0, or ENOTSUP for a picture in the CPU's
+ * memory.
  */
 int
 app_frame_gpu(
@@ -446,7 +455,8 @@ app_frame_aspect(
 }
 
 /*
- * Draws a retained frame while reusing backend-specific scaler storage between pictures.
+ * Draws a retained frame while reusing backend-specific scaler storage
+ * between pictures.
  */
 int
 app_frame_scale(
@@ -499,7 +509,8 @@ app_scaler_free(
 }
 
 /*
- * Writes codec diagnostics to the application log without calling a private libmedia symbol.
+ * Writes codec diagnostics to the application log without calling a private
+ * libmedia symbol.
  */
 void
 app_codec_log(

@@ -6,13 +6,12 @@
  */
 
 /*
- * The frame of Text Editor, drawn on the CPU (plan/ws092/design.md
- * section 4): the card, the line numbers, the rows of text with the
- * selection, the places found and the cursor, the scroll bar, the status
- * chip and the message, and over them a dialog.
+ * The frame of Text Editor, drawn on the CPU: the card, the line numbers, the
+ * rows of text with the selection, the places found and the cursor, the
+ * scroll bar, the status chip and the message, and over them a dialog.
  *
- * Only the rows in view are drawn.  The window is glass when the compositor has
- * glass: the frame is then clear around the card, whose white lets the
+ * Only the rows in view are drawn.  The window is glass when the compositor
+ * has glass: the frame is then clear around the card, whose white lets the
  * frosted desktop show a little.
  */
 
@@ -633,10 +632,9 @@ draw_block(
 }
 
 /*
- * Draws where a drag of text from another window would go (ws189-p003):
- * the drop's caret, as every application draws it (libkeiland's
- * kl_drop_caret: the accent KL_DROP_CARET wide with a soft glow, not
- * blinking).
+ * Draws where a drag of text from another window would go: the drop's caret,
+ * as every application draws it (libkeiland's kl_drop_caret: the accent
+ * KL_DROP_CARET wide with a soft glow, not blinking).
  */
 static void
 draw_drop(

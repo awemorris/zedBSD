@@ -7,21 +7,20 @@
 
 /*
  * The presenter: the window's swapchain and the synchronization of its
- * frames, with standard Vulkan WSI on the window's surface (libkeiland's,
- * WS131 p025).  The view draws the page: the presenter lends it the
- * device, and each frame it acquires an image, has the view record the
- * drawing of its latest committed frame into the frame's command buffer
- * (browser_view_render), submits it and presents the image
- * (ws074-p055, the render target of plan/ws074/design.md §19).
+ * frames, with standard Vulkan WSI on the window's surface (libkeiland's).
+ * The view draws the page: the presenter lends it the device, and each frame
+ * it acquires an image, has the view record the drawing of its latest
+ * committed frame into the frame's command buffer (browser_view_render),
+ * submits it and presents the image.
  *
  * The window's thread makes the objects (the surface is libkeiland's,
  * made on the window's thread) and destroys them; in between only the
  * drawing thread (render.c) uses them: the device, its queue and the
  * swapchain are never shared between threads.
  *
- * The same way of opening the device and the swapchain as files'
- * presenter, but where the file manager copies a CPU canvas onto the image,
- * the browser draws its display list there (design.md §8.4).
+ * The same way of opening the device and the swapchain as files' presenter,
+ * but where the file manager copies a CPU canvas onto the image, the browser
+ * draws its display list there.
  */
 
 #include "shell/internal.h"
@@ -127,7 +126,7 @@ shell_present_open(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The window's surface (libkeiland's, WS131 p025). */
+	/* The window's surface (libkeiland's). */
 	present->operation = "kl_window_vulkan_surface";
 	failed = kl_window_vulkan_surface(window->kui, present->instance, &present->surface);
 	if (failed != 0)

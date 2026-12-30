@@ -30,6 +30,7 @@
 #include "userland/desktop/mailsync/local.h"
 #include "userland/desktop/mailsync/waiting.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -73,6 +74,27 @@
 /* In the queue of changes: a message to send. */
 #define FEED_SEND		103U
 
+/* In the queue of changes: something asked of a message of the Outbox. */
+#define FEED_SEND_ASK		104U
+
+/* How long the resident's answer to such a request is waited for. */
+#ifndef ML_FEED_ASK_MS
+#define ML_FEED_ASK_MS		10000
+#endif
+
+/* The most such requests waiting for their answer. */
+#define FEED_ASKS_MAX		8U
+
+/* A message not taken yet is waited for so long, looked at so often. */
+#define FEED_TAKE_TRIES		10
+#define FEED_TAKE_PAUSE_NS	100000000L
+
+/* What a search finds of a message that was to be put. */
+#define FEED_PLACED_NONE	0U	/* nothing: it is not there */
+#define FEED_PLACED_WAITS	1U	/* it waits to be sent */
+#define FEED_PLACED_SENT	2U	/* the resident recorded that it was sent */
+#define FEED_PLACED_GONE	3U	/* it was discarded: not sent, and its uuid is not taken again */
+
 /* The local folder of the drafts of accounts that are going. */
 #define FEED_LOCAL_DRAFTS	"Drafts"
 
@@ -88,6 +110,21 @@ struct feed_account {
 	int swept;			/* what old writes left in drafts/ was removed */
 	int changed;			/* its table is to be read again */
 	int64_t retry_at;		/* after a failure of the table, not before this */
+};
+
+/* A message looked for among those that wait. */
+struct feed_search {
+	const char *uuid;
+	int found;
+};
+
+/* A request about a message of the Outbox whose answer is awaited. */
+struct feed_ask {
+	uint32_t request;
+	unsigned what;			/* ML_SEND_* */
+	int64_t deadline;
+	char id[33];
+	char uuid[37];
 };
 
 /* News waiting for the window. */
@@ -107,6 +144,7 @@ struct feed_change {
 	char key[MB_KEY_ROOM];		/* FEED_DRAFT_OPEN: the draft's uuid */
 	struct ml_kept *kept;		/* FEED_KEEP */
 	struct ml_letter *letter;	/* FEED_SEND */
+	unsigned what;			/* FEED_SEND_ASK: ML_SEND_*, the message's uuid in key */
 	int busy;			/* the thread is doing it; under the lock */
 	char from[MB_STREAM_ROOM];	/* of a MOVE */
 	char to[MB_STREAM_ROOM];	/* of a MOVE */
@@ -189,6 +227,10 @@ struct ml_feed {
 
 	/* The next time of the recheck. */
 	int64_t recheck_at;
+
+	/* The requests about messages of the Outbox, waiting for their answers. */
+	struct feed_ask asks[FEED_ASKS_MAX];
+	size_t ask_count;
 };
 
 static void *feed_thread(void *argument);
@@ -199,7 +241,19 @@ static void feed_changes(struct ml_feed *feed);
 static int feed_save(struct ml_feed *feed, const struct feed_change *change);
 static void feed_keep(struct ml_feed *feed, struct ml_kept *kept);
 static int feed_send(struct ml_feed *feed, struct ml_letter *letter);
+static void feed_send_ask(struct ml_feed *feed, const struct feed_change *change);
+static int feed_send_seq(struct ml_feed *feed, const struct feed_change *change, uint64_t *seq);
+static int feed_send_look(const char *directory, const char *uuid, unsigned what, uint64_t *seq);
+static int feed_ask_send(struct ml_feed *feed, const struct feed_change *change, uint64_t seq);
+static void feed_ask_news(struct ml_feed *feed, const char *id, const char *uuid, unsigned what, int error);
+static void feed_ask_answered(struct ml_feed *feed, uint32_t request, const char *json);
+static void feed_asks_expire(struct ml_feed *feed, int64_t now);
 static void feed_send_local(struct ml_feed *feed, const char *directory, struct ml_letter *letter);
+static int feed_send_again(struct ml_feed *feed, const char *directory, struct ml_letter *letter, int *settled);
+static int feed_send_placed(const char *directory, const char *uuid, unsigned *placed);
+static int feed_search_each(void *context, const struct ol_change *change);
+static int feed_search_table(const char *directory, const char *uuid, int *found, unsigned *record);
+static int feed_search_named(const char *directory, const char *uuid, int *named);
 static int feed_send_put(const char *directory, const struct ml_letter *letter);
 static int feed_temporary(const char *directory, const char *bytes, size_t length, int *descriptor);
 static void feed_sent_news(struct ml_feed *feed, struct ml_letter *letter, int error, int local, int give);
@@ -583,6 +637,40 @@ ml_feed_send(
 }
 
 /*
+ * Asks what the user wants of a message of the Outbox of an account, named by
+ * its uuid: ML_SEND_CHECK, ML_SEND_TWICE or ML_SEND_DISCARD.  The answer comes
+ * as ML_FEED_SEND_DONE.  Returns 0, EINVAL or ENOMEM.
+ */
+int
+ml_feed_send_ask(
+	struct ml_feed *feed,
+	unsigned what,
+	const char *id,
+	const char *uuid)
+{
+	struct feed_change *made;
+
+	/* What is asked, of which message. */
+	if (feed == NULL || id == NULL || uuid == NULL)
+		return EINVAL;
+	if (what != ML_SEND_CHECK && what != ML_SEND_TWICE && what != ML_SEND_DISCARD)
+		return EINVAL;
+
+	/* A copy of what was asked. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->change = FEED_SEND_ASK;
+	made->what = what;
+	(void)snprintf(made->id, sizeof(made->id), "%s", id);
+	(void)snprintf(made->key, sizeof(made->key), "%s", uuid);
+	feed_queue_change(feed, made);
+
+	/* Succeeded: the thread asks it, and the answer comes as news. */
+	return 0;
+}
+
+/*
  * Asks for the draft uuid of the account id to be read back; it comes as
  * DRAFT_OPENED news, after what was asked before is done.  Returns EINVAL or
  * ENOMEM.
@@ -780,6 +868,7 @@ feed_round(
 	feed_send_body(feed, now);
 	feed_front(feed, now);
 	feed_answers(feed, now);
+	feed_asks_expire(feed, now);
 	feed_tell(feed);
 }
 
@@ -793,9 +882,10 @@ feed_wait(
 	ssize_t got;
 	int64_t next;
 	int64_t now;
+	size_t at;
 	int timeout;
 
-	/* The soonest due time: the recheck, the folder in front, the resident's absence, a request again. */
+	/* The soonest due time: the recheck, the folder in front, the resident's absence, a request again, an answer awaited. */
 	next = feed->recheck_at;
 	if (feed->front && feed->front_stream[0] != '\0' && feed->front_at < next)
 		next = feed->front_at;
@@ -803,6 +893,10 @@ feed_wait(
 		next = feed->absent_since + ML_FEED_ABSENT_MS;
 	if (feed->body_send && feed->watch != NULL && feed->body_send_at < next)
 		next = feed->body_send_at;
+	for (at = 0U; at < feed->ask_count; at++) {
+		if (feed->asks[at].deadline < next)
+			next = feed->asks[at].deadline;
+	}
 
 	/* How long that is. */
 	now = feed_clock();
@@ -925,6 +1019,8 @@ feed_changes(
 			change->letter = NULL;
 			if (error == 0)
 				saved = 1;
+		} else if (change->change == FEED_SEND_ASK) {
+			feed_send_ask(feed, change);
 		} else {
 			error = feed_save(feed, change);
 			if (error == 0)
@@ -1087,6 +1183,9 @@ feed_send(
 {
 	char directory[PATH_MAX];
 	struct ml_kept *kept;
+	unsigned placed;
+	int searched;
+	int settled;
 	int removed;
 	int gone;
 	int error;
@@ -1115,6 +1214,14 @@ feed_send(
 		return ENOENT;
 	}
 
+	/* A version that may be there already is looked for first. */
+	if (letter->recheck != ML_RECHECK_NONE) {
+		settled = 0;
+		error = feed_send_again(feed, directory, letter, &settled);
+		if (settled)
+			return error;
+	}
+
 	/* The change, with the message, into incoming/. */
 	error = feed_send_put(directory, letter);
 	if (error == ENOENT) {
@@ -1122,6 +1229,20 @@ feed_send(
 		return error;
 	}
 	if (error != 0) {
+		/* The put may have failed after the change was there: then it is sent. */
+		letter->unsure = 0;
+		placed = FEED_PLACED_NONE;
+		searched = feed_send_placed(directory, letter->uuid, &placed);
+		if (searched != 0) {
+			letter->unsure = 1;
+			letter->unsure_mark = letter->mark;
+			memcpy(letter->unsure_draft, kept->draft.uuid, sizeof(letter->unsure_draft));
+		} else if (placed == FEED_PLACED_WAITS || placed == FEED_PLACED_SENT) {
+			/* The draft stays: it is taken away when the change is seen, and is there if the change is lost. */
+			ml_log("SEND placed error=%d", error);
+			feed_sent_news(feed, letter, 0, 0, 0);
+			return 0;
+		}
 		feed_sent_news(feed, letter, error, 0, 0);
 		return error;
 	}
@@ -1155,6 +1276,498 @@ feed_send_local(
 		return;
 	}
 	feed_sent_news(feed, letter, ENOENT, 1, 0);
+}
+
+/* Sends what the user asked of a message of the Outbox to the resident, or tells why not. */
+static void
+feed_send_ask(
+	struct ml_feed *feed,
+	const struct feed_change *change)
+{
+	uint64_t seq;
+	int error;
+
+	/* The number the message has now, then the request. */
+	seq = 0U;
+	error = feed_send_seq(feed, change, &seq);
+	if (error == 0)
+		error = feed_ask_send(feed, change, seq);
+	if (error != 0)
+		feed_ask_news(feed, change->id, change->key, change->what, error);
+}
+
+/*
+ * The number of a message of the Outbox, by its uuid.  One not taken yet is
+ * taken first, and waited for a moment.
+ */
+static int
+feed_send_seq(
+	struct ml_feed *feed,
+	const struct feed_change *change,
+	uint64_t *seq)
+{
+	struct timespec pause;
+	char directory[PATH_MAX];
+	char *json;
+	int written;
+	int tries;
+	int error;
+
+	/* The account's directory. */
+	written = snprintf(directory, sizeof(directory), "%s/%s", feed->directory, change->id);
+	if (written < 0 || (size_t)written >= sizeof(directory))
+		return ENAMETOOLONG;
+	error = feed_send_look(directory, change->key, change->what, seq);
+	if (error != 0 || *seq != 0U)
+		return error;
+
+	/* Still in incoming/: the resident is asked to take it. */
+	if (feed->watch == NULL)
+		return ENOTCONN;
+	error = feed_json_pair("account", change->id, NULL, NULL, &json);
+	if (error != 0)
+		return error;
+	error = ol_watch_send(feed->watch, 0U, OL_OP_TAKE, json, NULL);
+	free(json);
+	if (error != 0)
+		return ENOTCONN;
+	pause.tv_sec = 0;
+	pause.tv_nsec = FEED_TAKE_PAUSE_NS;
+	for (tries = 0; tries < FEED_TAKE_TRIES && *seq == 0U; tries++) {
+		(void)nanosleep(&pause, NULL);
+		error = feed_send_look(directory, change->key, change->what, seq);
+		if (error != 0)
+			return error;
+	}
+	if (*seq == 0U)
+		return ENOTCONN;
+
+	/* Succeeded: it has its number. */
+	return 0;
+}
+
+/*
+ * Looks a message of the Outbox up in the account's table: ENOENT when it is
+ * not there, EINVAL when it is no longer one the user could say yes to sending
+ * twice (ML_SEND_TWICE is only of one not known to be sent).
+ */
+static int
+feed_send_look(
+	const char *directory,
+	const char *uuid,
+	unsigned what,
+	uint64_t *seq)
+{
+	const struct ol_change *change;
+	struct ol_pending pending;
+	struct ol_db *db;
+	char table[PATH_MAX + 16];
+	unsigned damaged;
+	size_t at;
+	int differs;
+	int error;
+
+	/* The table and the changes that wait. */
+	(void)snprintf(table, sizeof(table), "%s/data.db", directory);
+	damaged = 0U;
+	error = ol_db_open(table, 0U, &db, &damaged);
+	if (error != 0)
+		return error;
+	error = ol_pending_read(db, directory, &pending);
+	if (error != 0) {
+		ol_db_close(db);
+		return error;
+	}
+
+	/* The one of the uuid. */
+	error = ENOENT;
+	for (at = 0U; at < pending.count; at++) {
+		change = &pending.changes[at];
+		differs = strcmp(change->uuid, uuid);
+		if (differs != 0 || change->op != MB_OP_SEND)
+			continue;
+		*seq = change->seq;
+		error = 0;
+		if (what != ML_SEND_TWICE)
+			break;
+		differs = strcmp(change->error, "unknown");
+		if (change->state != OL_CHANGE_BLOCKED || differs != 0)
+			error = EINVAL;
+		break;
+	}
+	ol_pending_clear(&pending);
+	ol_db_close(db);
+
+	/* Succeeded or not: as found. */
+	return error;
+}
+
+/* Sends the request and keeps it until the resident answers. */
+static int
+feed_ask_send(
+	struct ml_feed *feed,
+	const struct feed_change *change,
+	uint64_t seq)
+{
+	struct feed_ask *ask;
+	struct mj_value *root;
+	uint32_t request;
+	unsigned op;
+	size_t length;
+	char *json;
+	int error;
+
+	if (feed->watch == NULL)
+		return ENOTCONN;
+	if (feed->ask_count == FEED_ASKS_MAX)
+		return EBUSY;
+
+	/* The account, the number, and that it may arrive twice when the user said yes to that. */
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL)
+		return ENOMEM;
+	error = ol_json_set_text(root, "account", change->id);
+	if (error == 0)
+		error = ol_json_set_integer(root, "seq", (int64_t)seq);
+	if (error == 0 && change->what == ML_SEND_TWICE)
+		error = ol_json_set_integer(root, "twice", 1);
+	json = NULL;
+	if (error == 0)
+		error = ol_json_write(root, &json, &length);
+	mj_free(root);
+	if (error != 0)
+		return error;
+
+	op = OL_OP_RETRY;
+	if (change->what == ML_SEND_DISCARD)
+		op = OL_OP_DISCARD;
+	request = 0U;
+	error = ol_watch_send(feed->watch, 0U, op, json, &request);
+	free(json);
+	if (error != 0)
+		return ENOTCONN;
+
+	/* Its answer is awaited. */
+	ask = &feed->asks[feed->ask_count++];
+	ask->request = request;
+	ask->what = change->what;
+	ask->deadline = feed_clock() + ML_FEED_ASK_MS;
+	memcpy(ask->id, change->id, sizeof(ask->id));
+	(void)snprintf(ask->uuid, sizeof(ask->uuid), "%.36s", change->key);
+
+	/* Succeeded: the answer comes to feed_answers. */
+	return 0;
+}
+
+/* Tells the window how a request about a message of the Outbox went, and reads its account again. */
+static void
+feed_ask_news(
+	struct ml_feed *feed,
+	const char *id,
+	const char *uuid,
+	unsigned what,
+	int error)
+{
+	struct ml_feed_news news;
+
+	memset(&news, 0, sizeof(news));
+	news.kind = ML_FEED_SEND_DONE;
+	news.change = what;
+	news.error = error;
+	(void)snprintf(news.id, sizeof(news.id), "%s", id);
+	(void)snprintf(news.key, sizeof(news.key), "%s", uuid);
+	ml_log("SEND asked what=%u error=%d", what, error);
+	feed_push(feed, &news);
+
+	/* The form that follows the news shows what the resident did. */
+	feed_read_again(feed, id);
+	feed_wake(feed);
+}
+
+/* Takes an answer of the resident that may be one of a request about a message of the Outbox. */
+static void
+feed_ask_answered(
+	struct ml_feed *feed,
+	uint32_t request,
+	const char *json)
+{
+	struct feed_ask ask;
+	struct mj_value *value;
+	int64_t code;
+	size_t length;
+	size_t at;
+	int error;
+
+	/* Which request it answers. */
+	for (at = 0U; at < feed->ask_count; at++) {
+		if (feed->asks[at].request == request)
+			break;
+	}
+	if (at == feed->ask_count)
+		return;
+	ask = feed->asks[at];
+	feed->asks[at] = feed->asks[--feed->ask_count];
+
+	/* The resident's error number; an answer that cannot be read is no answer. */
+	code = ENOTCONN;
+	length = strlen(json);
+	error = ol_json_parse(json, length, &value);
+	if (error == 0) {
+		error = ol_json_integer(value, "error", &code);
+		if (error != 0)
+			code = ENOTCONN;
+		mj_free(value);
+	}
+	feed_ask_news(feed, ask.id, ask.uuid, ask.what, (int)code);
+}
+
+/* Gives up the requests not answered in time, or while the resident is away. */
+static void
+feed_asks_expire(
+	struct ml_feed *feed,
+	int64_t now)
+{
+	struct feed_ask ask;
+	size_t at;
+
+	for (at = 0U; at < feed->ask_count;) {
+		if (now < feed->asks[at].deadline && feed->status.running) {
+			at++;
+			continue;
+		}
+		ask = feed->asks[at];
+		feed->asks[at] = feed->asks[--feed->ask_count];
+		feed_ask_news(feed, ask.id, ask.uuid, ask.what, ENOTCONN);
+	}
+}
+
+/*
+ * Looks for the version put before, before a second put.  *settled is 1 when
+ * the news is given and nothing is to be put.  Else the letter is put, with
+ * a new uuid when it was changed or when the old one is not taken again.
+ */
+static int
+feed_send_again(
+	struct ml_feed *feed,
+	const char *directory,
+	struct ml_letter *letter,
+	int *settled)
+{
+	unsigned placed;
+	int error;
+
+	/* Without knowing, nothing is put: the writing stays unsure. */
+	*settled = 1;
+	placed = FEED_PLACED_NONE;
+	error = feed_send_placed(directory, letter->uuid, &placed);
+	if (error != 0) {
+		ml_log("SEND search error=%d", error);
+		feed_sent_news(feed, letter, error, 0, 0);
+		return error;
+	}
+
+	/* The same message is there: it is sent.  A changed one must not follow it unseen. */
+	if (placed == FEED_PLACED_WAITS || placed == FEED_PLACED_SENT) {
+		if (letter->recheck == ML_RECHECK_SAME) {
+			ml_log("SEND placed before");
+			letter->unsure = 0;
+			feed_sent_news(feed, letter, 0, 0, 0);
+			return 0;
+		}
+		letter->earlier = ML_EARLIER_WAITS;
+		if (placed == FEED_PLACED_SENT) {
+			/* That one is settled: once the user is told, the changed one is a message of its own. */
+			letter->earlier = ML_EARLIER_SENT;
+			letter->unsure = 0;
+		}
+		feed_sent_news(feed, letter, EALREADY, 0, 0);
+		return EALREADY;
+	}
+
+	/* Not there: a changed message is a new one, and so is one whose uuid the queue forgot. */
+	letter->unsure = 0;
+	if (letter->recheck == ML_RECHECK_CHANGED || placed == FEED_PLACED_GONE) {
+		error = mb_uuid_new(letter->uuid);
+		if (error != 0) {
+			feed_sent_news(feed, letter, error, 0, 0);
+			return error;
+		}
+	}
+
+	/* It is to be put. */
+	*settled = 0;
+	return 0;
+}
+
+/*
+ * Looks for a message that was to be put: in incoming/, in the account's
+ * table, in incoming/ again as the resident may have taken it meanwhile, and
+ * at what the resident recorded of it.  An error when it cannot be told,
+ * as when its file is there but cannot be read.
+ */
+static int
+feed_send_placed(
+	const char *directory,
+	const char *uuid,
+	unsigned *placed)
+{
+	struct feed_search search;
+	unsigned record;
+	int named;
+	int error;
+
+	*placed = FEED_PLACED_NONE;
+	search.uuid = uuid;
+	search.found = 0;
+
+	/* Not taken yet, then taken, then moved between the two. */
+	error = ol_incoming_each(directory, feed_search_each, &search);
+	if (error != 0)
+		return error;
+	record = OL_RECORD_NONE;
+	if (!search.found) {
+		error = feed_search_table(directory, uuid, &search.found, &record);
+		if (error != 0)
+			return error;
+	}
+	if (!search.found) {
+		error = ol_incoming_each(directory, feed_search_each, &search);
+		if (error != 0)
+			return error;
+	}
+	if (search.found) {
+		*placed = FEED_PLACED_WAITS;
+		return 0;
+	}
+
+	/* A change whose file is there but cannot be read tells nothing. */
+	named = 0;
+	error = feed_search_named(directory, uuid, &named);
+	if (error != 0)
+		return error;
+	if (named)
+		return EIO;
+
+	/* What the resident recorded of one that ended. */
+	if (record == OL_RECORD_DONE || record == OL_RECORD_JOINED)
+		*placed = FEED_PLACED_SENT;
+	if (record == OL_RECORD_QUEUED)
+		*placed = FEED_PLACED_WAITS;
+	if (record == OL_RECORD_DISCARDED)
+		*placed = FEED_PLACED_GONE;
+
+	/* Succeeded: it is told. */
+	return 0;
+}
+
+/* Marks a search as found when a change has its uuid. */
+static int
+feed_search_each(
+	void *context,
+	const struct ol_change *change)
+{
+	struct feed_search *search;
+	int differs;
+
+	search = context;
+	differs = strcmp(change->uuid, search->uuid);
+	if (differs == 0)
+		search->found = 1;
+
+	/* The others are walked too: the first ends nothing. */
+	return 0;
+}
+
+/* Looks for a message among those the resident took, and reads what it recorded of it. */
+static int
+feed_search_table(
+	const char *directory,
+	const char *uuid,
+	int *found,
+	unsigned *record)
+{
+	struct ol_pending pending;
+	struct ol_db *db;
+	char table[PATH_MAX + 16];
+	unsigned damaged;
+	size_t at;
+	int differs;
+	int error;
+
+	/* An account without a table yet has taken nothing. */
+	(void)snprintf(table, sizeof(table), "%s/data.db", directory);
+	damaged = 0U;
+	error = ol_db_open(table, 0U, &db, &damaged);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* What waits, then what ended. */
+	error = ol_pending_read(db, directory, &pending);
+	if (error != 0) {
+		ol_db_close(db);
+		return error;
+	}
+	for (at = 0U; at < pending.count; at++) {
+		differs = strcmp(pending.changes[at].uuid, uuid);
+		if (differs == 0)
+			*found = 1;
+	}
+	ol_pending_clear(&pending);
+	error = ol_queue_record(db, uuid, record);
+	ol_db_close(db);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the table told. */
+	return 0;
+}
+
+/* Tells whether incoming/ holds a change named after a uuid, read or not. */
+static int
+feed_search_named(
+	const char *directory,
+	const char *uuid,
+	int *named)
+{
+	char incoming[PATH_MAX + 16];
+	char end[48];
+	struct dirent *entry;
+	DIR *opened;
+	size_t length;
+	size_t tail;
+	int differs;
+	int error;
+
+	/* No incoming/ holds none. */
+	*named = 0;
+	(void)snprintf(incoming, sizeof(incoming), "%s/incoming", directory);
+	opened = opendir(incoming);
+	if (opened == NULL) {
+		error = errno;
+		if (error == ENOENT)
+			return 0;
+		return error;
+	}
+
+	(void)snprintf(end, sizeof(end), "-%s.json", uuid);
+	tail = strlen(end);
+	for (;;) {
+		entry = readdir(opened);
+		if (entry == NULL)
+			break;
+		length = strlen(entry->d_name);
+		if (length <= tail)
+			continue;
+		differs = strcmp(entry->d_name + length - tail, end);
+		if (differs == 0)
+			*named = 1;
+	}
+	(void)closedir(opened);
+
+	/* Succeeded: it is told. */
+	return 0;
 }
 
 /* Puts the message and its change into the account's incoming/, the message through a file with no name. */
@@ -1291,6 +1904,11 @@ feed_sent_news(
 	news.error = error;
 	news.local = local;
 	news.serial = kept->serial;
+	news.unsure = letter->unsure;
+	news.mark = letter->unsure_mark;
+	news.earlier = letter->earlier;
+	memcpy(news.unsure_draft, letter->unsure_draft, sizeof(news.unsure_draft));
+	(void)snprintf(news.uuid, sizeof(news.uuid), "%s", letter->uuid);
 	(void)snprintf(news.id, sizeof(news.id), "%s", kept->id);
 	(void)snprintf(news.key, sizeof(news.key), "%s", kept->draft.uuid);
 	if (give) {
@@ -1837,6 +2455,11 @@ feed_body_asked(
 		feed->body_given = MB_BODY_NOT_ASKED;
 	}
 
+	/* The words of a message of the Outbox are on this computer: the resident is not asked. */
+	differs = strncmp(key, "s/", 2U);
+	if (differs == 0)
+		feed->body_send = 0;
+
 	/* Its account's table is read, then the body looked at. */
 	feed->body_check = 1;
 	account = feed_find(feed, id);
@@ -2278,6 +2901,7 @@ feed_body(
 	struct feed_account *account;
 	struct ml_feed_news news;
 	struct mr_body body;
+	int differs;
 	int error;
 
 	if (!feed->body_check || feed->body_key[0] == '\0')
@@ -2288,7 +2912,11 @@ feed_body(
 	if (account == NULL || account->reader == NULL)
 		return;
 	feed->body_check = 0;
-	error = mr_reader_body(account->reader, feed->body_key, &body);
+	differs = strncmp(feed->body_key, "s/", 2U);
+	if (differs == 0)
+		error = mr_reader_send_body(account->reader, feed->body_key + 2, &body);
+	else
+		error = mr_reader_body(account->reader, feed->body_key, &body);
 	if (error != 0)
 		return;
 	feed->body_state = body.state;
@@ -2350,7 +2978,8 @@ feed_front(
 	int error;
 
 	/* Nothing in front: told at once when something is again. */
-	if (!feed->front || !feed->chosen || feed->show_stream[0] == '\0' || feed->watch == NULL) {
+	differs = strcmp(feed->show_stream, MR_OUTBOX);
+	if (!feed->front || !feed->chosen || feed->show_stream[0] == '\0' || differs == 0 || feed->watch == NULL) {
 		feed->front_stream[0] = '\0';
 		return;
 	}
@@ -2397,6 +3026,10 @@ feed_answers(
 		taken = ol_watch_answer(feed->watch, &kind, &request, &json);
 		if (!taken)
 			break;
+
+		/* One about a message of the Outbox. */
+		if (json != NULL)
+			feed_ask_answered(feed, request, json);
 
 		/* A resident not yet ready for the account is asked again later. */
 		if (json != NULL && request == feed->body_request && feed->body_request != 0U) {
@@ -2563,7 +3196,7 @@ feed_replaces(
 {
 	int differs;
 
-	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT || newer->kind == ML_FEED_SENT)
+	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT || newer->kind == ML_FEED_SENT || newer->kind == ML_FEED_SEND_DONE)
 		return 0;
 
 	/* An account's only takes the place of the same account's. */

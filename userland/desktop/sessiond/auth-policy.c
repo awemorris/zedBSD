@@ -6,22 +6,21 @@
  */
 
 /*
- * The rules of sessiond's failure counts (auth.h; ws172-p002).  Pure: no
- * file, no process, no clock, so the host test runs them alone.
+ * The rules of sessiond's failure counts (auth.h).  Pure: no file, no
+ * process, no clock, so the host test runs them alone.
  *
  * An attempt counts before passkey runs, and only a success clears the
- * counts, so an attempt cut short counts as a failure; but a security
- * key's login or unlock counts by its answer (ws199-p001, review-3 R4):
- * a wrong key PIN, a cloned key or an answer that does not verify counts,
- * a key that was not there, not touched, or taken away does not (the key
- * counts its own wrong PINs).  The answer to a
- * failure waits 2 seconds, twice as long after every three in a row, at
- * most 16.  The PIN is offered from the start, so that a machine without
- * a keyboard (a tablet) can log in, and is turned off by five wrong PINs in
- * a row until the account's password or security key is accepted.  The
- * PIN's wrong tries are kept in a file of root's too (auth.c reads and
- * writes it; the text is made and read here), so that a restart, which
- * anyone at the login screen can cause, gives no new tries.
+ * counts, so an attempt cut short counts as a failure; but a security key's
+ * login or unlock counts by its answer: a wrong key PIN, a cloned key or an
+ * answer that does not verify counts, a key that was not there, not touched,
+ * or taken away does not (the key counts its own wrong PINs).  The answer to
+ * a failure waits 2 seconds, twice as long after every three in a row, at
+ * most 16.  The PIN is offered from the start, so that a machine without a
+ * keyboard (a tablet) can log in, and is turned off by five wrong PINs in a
+ * row until the account's password or security key is accepted.  The PIN's
+ * wrong tries are kept in a file of root's too (auth.c reads and writes it;
+ * the text is made and read here), so that a restart, which anyone at the
+ * login screen can cause, gives no new tries.
  */
 
 #include "auth.h"
@@ -379,10 +378,9 @@ sessiond_policy_styles(
 
 /*
  * Tells whether a security key's failed login or unlock counts as a wrong
- * attempt (ws199-p001, review-3 R4): the key's PIN was wrong (passkey's
- * bad-key-pin, or bad-secret), the key is a clone, or its answer did not
- * verify; not a key that was not there, not touched, cancelled, busy or
- * broken.  Returns 1 when it counts.
+ * attempt: the key's PIN was wrong (passkey's bad-key-pin, or bad-secret),
+ * the key is a clone, or its answer did not verify; not a key that was not
+ * there, not touched, cancelled, busy or broken.  Returns 1 when it counts.
  */
 int
 sessiond_policy_key_counts(

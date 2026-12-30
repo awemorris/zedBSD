@@ -504,6 +504,42 @@ fm_action_new_folder(
 }
 
 /*
+ * Keeps the folder an archive was extracted into for undo (to the trash),
+ * reads the folder shown again, and selects the new folder when it is
+ * shown there.
+ */
+void
+fm_action_extracted(
+	struct fm_app *app,
+	const char *folder)
+{
+	const char *current;
+	char parent[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+	char *paths[1];
+	int error;
+	int differs;
+
+	/* The path, kept in a buffer of its own for the tables. */
+	error = fm_path_copy(path, sizeof(path), folder);
+	if (error != 0)
+		return;
+	paths[0] = path;
+	fm_undo_push(&app->undo, FM_UNDO_EXTRACT, 1, paths, paths);
+	fm_log("EXTRACT folder=%s", path);
+
+	/* Selected where it is shown; a user who went elsewhere stays there. */
+	current = fm_current_folder(app);
+	error = fm_path_parent(path, parent, sizeof(parent));
+	if (current != NULL && error == 0) {
+		differs = strcmp(current, parent);
+		if (differs == 0)
+			actions_select_after(app, paths, 1);
+	}
+	fm_ui_reload(app, fm_ui_tab(app));
+}
+
+/*
  * Starts changing the name of the item with the cursor (F2): the name is
  * edited in place, its stem selected (not the extension).
  */
@@ -659,9 +695,11 @@ fm_action_undo(
 		return;
 	}
 
-	/* Carried out, and kept on the other history. */
+	/* Carried out, and kept on the other history; an extraction cannot be done again and is not kept. */
 	actions_undo_item(app, &item, redo);
-	if (redo != 0)
+	if (item.kind == FM_UNDO_EXTRACT)
+		fm_undo_item_free(&item);
+	else if (redo != 0)
 		fm_undo_push_item(&app->undo, &item);
 	else
 		fm_undo_push_redo(&app->undo, &item);
@@ -1384,6 +1422,10 @@ actions_undo_item(
 		status = rmdir(item->to[0]);
 		if (status != 0)
 			(void)actions_start(app, FM_TASK_TRASH, item->to, 1, trash, 1);
+		break;
+	case FM_UNDO_EXTRACT:
+		/* What was extracted goes to the trash; the archive is left as it was. */
+		(void)actions_start(app, FM_TASK_TRASH, item->to, 1, trash, 1);
 		break;
 	default:
 		break;

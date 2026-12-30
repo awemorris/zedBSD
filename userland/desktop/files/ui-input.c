@@ -1619,6 +1619,8 @@ input_button(
 		fm_action_empty_trash(app);
 	} else if (index == FM_BUTTON_CLEAR_RECENTS) {
 		fm_action_clear_recents(app);
+	} else if (index == FM_BUTTON_EXTRACT_CANCEL) {
+		fm_extract_cancel(app);
 	} else if (index == FM_BUTTON_CLOUD_DOWNLOAD) {
 		item = fm_preview_item(app);
 		if (item >= 0) {

@@ -246,6 +246,21 @@ report "-x: a tree with the names of find" "0: one one" "$(run "$TAR" -x -f foun
 mkdir -p outside made
 echo secret >outside/s
 /usr/bin/python3 -I "$ROOT/tests/tar-failures-host-archive.py" made
+
+# A link the archive itself makes is not extracted through either: the files
+# under what it leads to stay as they were, and what follows is extracted.
+for program in tar pax; do
+	mkdir -p "$program-in/behind" "$program-in/here"
+	echo old >"$program-in/behind/old"
+	if [ "$program" = tar ]; then
+		(cd "$program-in/here" && "$TAR" -x -f ../../made/behind.tar 2>/dev/null)
+	else
+		(cd "$program-in/here" && "$PAX" -r -f ../../made/behind.tar 2>/dev/null)
+	fi
+	report "$program: members behind a link of the same archive" "old old ../behind after" \
+	    "$(cd "$program-in" && echo $(ls behind) $(cat behind/old) $(readlink here/d) $(cat here/after))"
+done
+
 for case in "through got Too many levels of symbolic links" "missing old No such file or directory" \
     "below old Not a directory" "directory old Operation not permitted" "newdir old No such file or directory"; do
 	kind=${case%% *}

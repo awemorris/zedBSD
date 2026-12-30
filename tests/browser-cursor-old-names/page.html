@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<style>#a { cursor: -webkit-grab } #b { cursor: grab; cursor: -webkit-grabbing } #c { cursor: url(none.png), -webkit-zoom-in }</style>
+<div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div>
+<script>
+const say = (...a) => console.log('TT ' + a.join(' '));
+for (const id of ['a', 'b']) say(id, getComputedStyle(document.getElementById(id)).cursor);
+say('c', getComputedStyle(c).cursor.replace(/.*, /, ''));
+for (const v of ['-webkit-grab', '-webkit-grabbing', '-webkit-zoom-in', '-webkit-zoom-out', '-WEBKIT-GRAB', '-webkit-pointer', '-moz-grab', 'hand']) {
+	d.style.cursor = '';
+	d.style.cursor = v;
+	say(v, CSS.supports('cursor', v), d.style.cursor || '-', getComputedStyle(d).cursor);
+}
+</script>

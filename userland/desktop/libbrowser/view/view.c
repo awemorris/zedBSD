@@ -94,6 +94,9 @@
 /* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
 #define VIEW_OVER_REST_NS	100000000U
 
+/* How long after a layout what it brought under the pointer is told of the pointer, in nanoseconds (about a frame). */
+#define VIEW_OVER_LAYOUT_NS	16000000U
+
 /*
  * How long one browser_view_process spends on the requests that ended (the
  * scripts that arrived run in their callbacks), in nanoseconds: the rest
@@ -621,9 +624,15 @@ struct browser_view {
 	float pointer_x;
 	float pointer_y;
 	int pointer_inside;
-	/* The scroll and the time of the inner scroller's mark at the last round, and when the pointer is told what a scroll brought under it (wb_os_monotonic_ns; 0: no scroll since it was). */
+	/* Whether that place is a tap's, whose finger is gone: what comes under it is not told of a pointer. */
+	int pointer_tapped;
+	/*
+	 * The scroll, the time of the inner scroller's mark and the count of the page's layouts at the last round, and when
+	 * the pointer is told what a scroll or a layout brought under it (wb_os_monotonic_ns; 0: neither since it was).
+	 */
 	layout_unit over_scroll_y;
 	double over_shown_due;
+	uint32_t over_layout;
 	uint64_t over_due;
 	int press_button;
 	unsigned buttons_down;
@@ -2354,7 +2363,7 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
-	/* What a scroll brought under the pointer, once the scroll rests. */
+	/* What a scroll or a layout brought under the pointer, once it rests. */
 	media = view_over_timeout(view);
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
@@ -2448,6 +2457,11 @@ view_over_settle(
 		view->over_due = now + VIEW_OVER_REST_NS;
 	view->over_scroll_y = view->scroll_y;
 	view->over_shown_due = view->page->scroll_shown_due;
+
+	/* A layout since then may have moved or taken away what was under the pointer (it does not put off a round that waits). */
+	if (view->page->layout_serial != view->over_layout && view->over_due == 0 && !view->pointer_tapped)
+		view->over_due = now + VIEW_OVER_LAYOUT_NS;
+	view->over_layout = view->page->layout_serial;
 	if (view->over_due == 0 || now < view->over_due)
 		return;
 
@@ -2469,7 +2483,7 @@ view_over_settle(
 		view_changed(view);
 }
 
-/* Reports how long until view_over_settle has something to tell, in milliseconds (-1: no scroll waits to be told of). */
+/* Reports how long until view_over_settle has something to tell, in milliseconds (-1: nothing waits to be told of). */
 static int
 view_over_timeout(
 	const struct browser_view *view)
@@ -3039,6 +3053,7 @@ browser_view_pointer_move(
 	view->pointer_x = x;
 	view->pointer_y = y;
 	view->pointer_inside = 1;
+	view->pointer_tapped = 0;
 
 	/* An open select picker takes the move, over frames too. */
 	if (view->page != NULL && page_picker_shown(view->page)) {
@@ -3358,6 +3373,7 @@ view_pointer_button_run(
 	view->pointer_x = x;
 	view->pointer_y = y;
 	view->pointer_inside = 1;
+	view->pointer_tapped = contact != 0U;
 
 	/*
 	 * A release is a click of its own button when a press of any button went down nearly there with no release
@@ -3522,9 +3538,9 @@ view_pointer_button_run(
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
 
-	/* The click of a mouse an element captured comes however far from the press the release was. */
+	/* The main button's click comes however far from the press the release was, unless the press could have begun a drag and drop. */
 	if (!pressed && contact == 0U && view->page != NULL) {
-		if (view->page->pointers[0].click_captured)
+		if (view->page->pointers[0].click_far)
 			clicked = 1;
 	}
 

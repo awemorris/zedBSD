@@ -361,6 +361,12 @@ msg	The new repeat was made, but the old one could not be cut short.	新しい�
 msg	It could not be deleted.	削除できませんでした。
 # userland/desktop/calendar/editor.c:460, userland/desktop/calendar/editor.c:3853
 msg	Deleted.	削除しました。
+# userland/desktop/calendar/undo.c
+msg	Undo	元に戻す
+# userland/desktop/calendar/undo.c
+msg	It was changed elsewhere, so it could not be brought back.	他で変更されたため、元に戻せませんでした。
+# userland/desktop/calendar/undo.c
+msg	It could not be brought back.	元に戻せませんでした。
 # userland/desktop/calendar/editor.c:462, userland/desktop/calendar/editor.c:3148, userland/desktop/calendar/editor.c:3506
 msg	Event saved.	予定を保存しました。
 # userland/desktop/calendar/editor.c:734, userland/desktop/calendar/meeting-draw.c:133

@@ -19,34 +19,32 @@
  *   plain    draws without the stencil;
  *   texture  draws a picture without the stencil.
  *
- * ws216-p004: two groups more are made before the first frame that uses
- * them, so that a device without them still starts and draws the pen: the
- * grain's fringe and cover, which draw a pencil through the paper's grain
- * (its tile in three sizes, each a picture of its own), and the Multiply's,
- * which multiply a watercolour into the page.  A group the device refuses
- * is logged once and its draws are drawn by the fringe and the cover, the
- * vertices carrying what those draw (a flat pencil, a watercolour laid
- * over).
+ * Two groups more are made before the first frame that uses them, so that a
+ * device without them still starts and draws the pen: the grain's fringe and
+ * cover, which draw a pencil through the paper's grain (its tile in three
+ * sizes, each a picture of its own), and the Multiply's, which multiply a
+ * watercolour into the page.  A group the device refuses is logged once and
+ * its draws are drawn by the fringe and the cover, the vertices carrying what
+ * those draw (a flat pencil, a watercolour laid over).
  *
  * There are four pictures.  The toolbar's is drawn on the CPU into a linear
  * image, and so is the background: the page of the PDF the notebook writes
  * on, which libpdf draws on the CPU; and so is the overlay, the window's
- * size, which shows the text box over the page (ws175-p008).  The page's holds the page (with its
- * background) and its finished strokes: a second list
- * of draws, the page frame, is drawn into it with the same pipelines before
- * the frame when the page changed -- from a cleared picture after the page
- * was turned or a stroke was removed, or on top of the last picture when
- * strokes were only added -- so that a frame draws the page as one picture
- * and only the stroke being drawn as geometry (design-input-notes.md
- * section 5.3).
+ * size, which shows the text box over the page.  The page's holds the page
+ * (with its background) and its finished strokes: a second list of draws, the
+ * page frame, is drawn into it with the same pipelines before the frame when
+ * the page changed -- from a cleared picture after the page was turned or a
+ * stroke was removed, or on top of the last picture when strokes were only
+ * added -- so that a frame draws the page as one picture and only the stroke
+ * being drawn as geometry.
  *
- * Each frame's vertices are copied to host-visible memory, drawn, and
- * waited for before the next frame, so the host may write the vertices and
- * the toolbar's image between frames without further synchronization.
- * The vertices go in chunks of at most NOTES_CHUNK_BYTES (ws216-p004: i915
- * refuses an allocation of more than 16 MiB, and a dense page has more),
- * each a whole number of triangles; a draw is cut where a chunk ends and
- * goes on in the next, in the same pass, so the stencil it counts holds.
+ * Each frame's vertices are copied to host-visible memory, drawn, and waited
+ * for before the next frame, so the host may write the vertices and the
+ * toolbar's image between frames without further synchronization.  The
+ * vertices go in chunks of at most NOTES_CHUNK_BYTES (i915 refuses an
+ * allocation of more than 16 MiB, and a dense page has more), each a whole
+ * number of triangles; a draw is cut where a chunk ends and goes on in the
+ * next, in the same pass, so the stencil it counts holds.
  */
 
 #include "app.h"
@@ -62,7 +60,7 @@
 /* The bytes of one vertex. */
 #define RENDER_VERTEX_BYTES	(NOTES_VERTEX_FLOATS * sizeof(float))
 
-/* The bytes of the push constants: the target's size, and the page's place for the grain (ws216-p004). */
+/* The bytes of the push constants: the target's size, and the page's place for the grain. */
 #define RENDER_PUSH_BYTES	(8U * sizeof(float))
 
 /* A frame's vertices are logged again when they are this many quarters of the count logged last. */
@@ -72,7 +70,7 @@
 #define RENDER_FNV_START	0x811c9dc5U
 #define RENDER_FNV_PRIME	0x01000193U
 
-/* The kinds of the page's passes: from a cleared picture, adding to the last, and the fill's band (ws216-p005). */
+/* The kinds of the page's passes: from a cleared picture, adding to the last, and the fill's band. */
 #define RENDER_PAGE_CLEAR	0U
 #define RENDER_PAGE_LOAD	1U
 #define RENDER_PAGE_BAND	2U
@@ -167,7 +165,7 @@ notes_renderer_open(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The window's surface (libkeiland's, WS131 p018). */
+	/* The window's surface (libkeiland's). */
 	renderer->operation = "kl_window_vulkan_surface";
 	failed = kl_window_vulkan_surface(window->kui, renderer->instance, &renderer->surface);
 	if (failed != 0)
@@ -264,8 +262,9 @@ notes_renderer_resize(
 
 	/*
 	 * The old targets, the page's picture (whose framebuffer holds the
-	 * stencil buffer) and the stencil buffer go, and the new chain replaces
-	 * the old one.  The next frame makes the page's picture again.
+	 * stencil buffer) and the stencil buffer go, and the new chain
+	 * replaces the old one.  The next frame makes the page's picture
+	 * again.
 	 */
 	render_targets_free(renderer);
 	render_page_free(renderer);
@@ -301,10 +300,10 @@ notes_renderer_resize(
  * Makes the page's picture at a size in pixels (at most NOTES_PICTURE_MAX
  * either way), with its stencil buffer, unless it has that size already.
  *
- * A picture made again is empty and has a new page_serial: the caller
- * draws the whole page into it with the next frame.  A picture that could
- * not be made leaves none (BUG-296: a device may refuse a large one, and
- * the caller asks for a smaller).
+ * A picture made again is empty and has a new page_serial: the caller draws
+ * the whole page into it with the next frame.  A picture that could not be
+ * made leaves none (a device may refuse a large one, and the caller asks for
+ * a smaller).
  */
 VkResult
 notes_renderer_page(
@@ -526,10 +525,10 @@ notes_renderer_background(
 
 /*
  * Gives the pixels of the overlay picture (B8G8R8A8, straight alpha) at a
- * size, and their row pitch, for the host to draw the text box into
- * between frames (ws175-p008); the frame shows it with
- * NOTES_TEXTURE_OVERLAY.  made is 1 when the image was made anew (its
- * pixels are transparent), 0 when it keeps what the host drew last.
+ * size, and their row pitch, for the host to draw the text box into between
+ * frames; the frame shows it with NOTES_TEXTURE_OVERLAY.  made is 1 when the
+ * image was made anew (its pixels are transparent), 0 when it keeps what the
+ * host drew last.
  */
 VkResult
 notes_renderer_overlay(
@@ -592,8 +591,8 @@ notes_renderer_overlay(
 
 /*
  * Gives the toolbar's pixels (B8G8R8A8, the swapchain's width by
- * NOTES_TOOLBAR_IMAGE_HEIGHT) and their row pitch, for the toolbar to draw into
- * between frames.
+ * NOTES_TOOLBAR_IMAGE_HEIGHT) and their row pitch, for the toolbar to draw
+ * into between frames.
  */
 void
 notes_renderer_toolbar(
@@ -608,8 +607,8 @@ notes_renderer_toolbar(
 
 /*
  * Draws a frame into the fill's band, off the screen, and reads the band's
- * pixels back (ws216-p005): width × height pixels of 4 bytes, the
- * picture's format (the window's), rows one after another.
+ * pixels back: width × height pixels of 4 bytes, the picture's format (the
+ * window's), rows one after another.
  *
  * The band's objects are made for a size and kept for the next band of
  * the size; notes_renderer_band_free() frees them after the fill.  The
@@ -630,9 +629,9 @@ notes_renderer_band(
 	VkResult error;
 
 	/*
-	 * Nothing the device runs uses the vertices, the command buffer or the
-	 * band any more (a frame that failed to present did not wait for its
-	 * fence, review-1 M-1).
+	 * Nothing the device runs uses the vertices, the command buffer or
+	 * the band any more (a frame that failed to present did not wait for
+	 * its fence).
 	 */
 	renderer->operation = "vkDeviceWaitIdle";
 	error = vkDeviceWaitIdle(renderer->device);
@@ -707,7 +706,7 @@ notes_renderer_band_free(
 {
 	/*
 	 * Nothing runs that uses them: a band whose fence timed out or failed
-	 * may still be drawn (p005 code review 3).
+	 * may still be drawn.
 	 */
 	if (renderer->band != VK_NULL_HANDLE || renderer->band_buffer != VK_NULL_HANDLE)
 		(void)vkDeviceWaitIdle(renderer->device);
@@ -1194,7 +1193,7 @@ render_pass(
  * Makes a pass that draws into the page's picture: from a cleared picture
  * (RENDER_PAGE_CLEAR), or from the picture the last frame left
  * (RENDER_PAGE_LOAD); or into the fill's band from a cleared picture
- * (RENDER_PAGE_BAND, ws216-p005).
+ * (RENDER_PAGE_BAND).
  *
  * Its attachments have the formats of the window's pass, so the pipelines
  * made for that pass draw in this one too.  It leaves the page's picture
@@ -1254,8 +1253,9 @@ render_page_pass(
 	subpass.pDepthStencilAttachment = &stencil;
 
 	/*
-	 * Before the pass: the last frame's sampling of the picture and its use
-	 * of the stencil are done.  After it: the frame samples what it drew.
+	 * Before the pass: the last frame's sampling of the picture and its
+	 * use of the stencil are done.  After it: the frame samples what it
+	 * drew.
 	 */
 	memset(dependencies, 0, sizeof(dependencies));
 	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
@@ -1275,9 +1275,9 @@ render_page_pass(
 
 	/*
 	 * The band is left as drawn, for the copy to the host's buffer that
-	 * follows its pass (review-1 S-1: the Raspberry Pi 4's driver ends a
-	 * pass in a colour, general or sampled layout only; a barrier moves it
-	 * to the copy's layout).  Its writes are done before the copy reads.
+	 * follows its pass (the Raspberry Pi 4's driver ends a pass in a
+	 * colour, general or sampled layout only; a barrier moves it to the
+	 * copy's layout).  Its writes are done before the copy reads.
 	 */
 	if (kind == RENDER_PAGE_BAND) {
 		attachments[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1905,9 +1905,9 @@ render_descriptors(
 		return error;
 
 	/*
-	 * Linear sampling for the background (ws216-p005, review-1 M-5): the
-	 * same one to one on the screen, and blended when the fill's band draws
-	 * the page larger than the picture it was drawn for.
+	 * Linear sampling for the background: the same one to one on the
+	 * screen, and blended when the fill's band draws the page larger than
+	 * the picture it was drawn for.
 	 */
 	sampler.magFilter = VK_FILTER_LINEAR;
 	sampler.minFilter = VK_FILTER_LINEAR;
@@ -2918,10 +2918,11 @@ render_pipeline(
 	}
 
 	/*
-	 * Premultiplied-alpha blending, and no colour at all while counting the
-	 * winding.  The shaders give the colour already multiplied by its alpha,
-	 * so the source is added at one; this is the only blend the Raspberry
-	 * Pi 4's driver takes, and it draws the same pixels as straight alpha did.
+	 * Premultiplied-alpha blending, and no colour at all while counting
+	 * the winding.  The shaders give the colour already multiplied by its
+	 * alpha, so the source is added at one; this is the only blend the
+	 * Raspberry Pi 4's driver takes, and it draws the same pixels as
+	 * straight alpha did.
 	 */
 	memset(&blend_attachment, 0, sizeof(blend_attachment));
 	blend_attachment.blendEnable = VK_TRUE;
@@ -2937,9 +2938,9 @@ render_pipeline(
 		blend_attachment.colorWriteMask = 0U;
 
 	/*
-	 * The Multiply's (ws216-p004): the target's colour times the shader's
-	 * (1 - A + A cs), its alpha kept.  A device that refuses these factors
-	 * refuses the pipeline when it is made, and the group is drawn instead.
+	 * The Multiply's: the target's colour times the shader's (1 - A + A
+	 * cs), its alpha kept.  A device that refuses these factors refuses
+	 * the pipeline when it is made, and the group is drawn instead.
 	 */
 	if (pipe == NOTES_PIPE_FRINGE_MULTIPLY || pipe == NOTES_PIPE_COVER_MULTIPLY) {
 		blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
@@ -3108,13 +3109,13 @@ render_pictures_ready(
 		renderer->background_ready = 1;
 	}
 
-	/* The overlay's (ws175-p008). */
+	/* The overlay's. */
 	if (renderer->overlay != VK_NULL_HANDLE && renderer->overlay_ready == 0) {
 		render_picture_ready(renderer, renderer->overlay);
 		renderer->overlay_ready = 1;
 	}
 
-	/* Each of the grain's (ws216-p004). */
+	/* Each of the grain's. */
 	for (level = 0; level < NOTES_GRAIN_LEVELS; level++) {
 		if (renderer->grain[level].image == VK_NULL_HANDLE || renderer->grain[level].ready)
 			continue;

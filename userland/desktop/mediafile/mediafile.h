@@ -6,12 +6,11 @@
  */
 
 /*
- * Reads a media file's container without FFmpeg (WS122 p003): MP4 and MOV
- * (ISO BMFF, also fragmented, ws177-p027), Matroska and WebM, MPEG-TS
- * (ws177-p028), Ogg (ws177-p029) and AVI (ws177-p030).  It finds the tracks and hands out their
- * packets, the compressed frames, with their times, in the order the file
- * stores them; it does not decode.  The player chooses a decoder from a
- * track's codec and private data (the H.264 avcC, the AAC
+ * Reads a media file's container without FFmpeg: MP4 and MOV (ISO BMFF, also
+ * fragmented), Matroska and WebM, MPEG-TS, Ogg and AVI.  It finds the tracks
+ * and hands out their packets, the compressed frames, with their times, in
+ * the order the file stores them; it does not decode.  The player chooses a
+ * decoder from a track's codec and private data (the H.264 avcC, the AAC
  * AudioSpecificConfig and so on).
  *
  * A file is read with pread; the memory it takes grows with the number of
@@ -50,14 +49,13 @@
 #define MEDIA_CODEC_NAME_MAX	32U
 
 /*
- * One track: its kind and codec (and the container's name for the codec),
- * the picture's size or the sound's rate and channels, the codec's private
- * data as the container holds it (an avcC, an esds's decoder-specific
- * information, a Matroska CodecPrivate; NULL when there is none), its
- * length, how many packets it has when the container says (an MP4's
- * index; 0 when unknown), and how many packets its index names that were
- * left out because they lie outside the file (a file cut short or a
- * damaged index; ws177-p027).
+ * One track: its kind and codec (and the container's name for the codec), the
+ * picture's size or the sound's rate and channels, the codec's private data
+ * as the container holds it (an avcC, an esds's decoder-specific information,
+ * a Matroska CodecPrivate; NULL when there is none), its length, how many
+ * packets it has when the container says (an MP4's index; 0 when unknown),
+ * and how many packets its index names that were left out because they lie
+ * outside the file (a file cut short or a damaged index).
  */
 struct media_track {
 	unsigned kind;
@@ -98,11 +96,11 @@ struct media_packet {
 };
 
 /*
- * A source of a file's bytes other than a file of the system (ws121-p002:
- * a page's media read over the network): its reader of bytes at an offset
- * (all of them; 0, or ECANCELED when the reading was stopped, EIO when
- * they cannot be had, EINVAL past the end), the whole size, and the
- * reader's context.  It is called from the thread that reads the file.
+ * A source of a file's bytes other than a file of the system (a page's media
+ * read over the network): its reader of bytes at an offset (all of them; 0,
+ * or ECANCELED when the reading was stopped, EIO when they cannot be had,
+ * EINVAL past the end), the whole size, and the reader's context.  It is
+ * called from the thread that reads the file.
  */
 struct media_source {
 	int (*read_at)(void *context, uint64_t offset, void *data, size_t size);

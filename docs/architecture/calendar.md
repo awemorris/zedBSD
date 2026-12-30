@@ -250,6 +250,25 @@ its group; a file that no longer holds what was read gives `ESTALE`.
   caller writes it (`ce_ics_split`) before changing the old file
   (`ce_ics_apply`).
 
+## Taking back a deletion
+
+For eight seconds after a deletion the window offers Undo (`undo.c`).
+
+A deletion from a local file is written at once.  The store
+(`cal_store_delete`, `cal_store_delete_turns`) keeps the file's bytes before
+and after it, and `cal_store_undo` writes the earlier bytes back only while
+the file is still as the deletion left it, or still absent (`ESTALE`
+otherwise).  The copy under `.original` is left in place.  Only the last
+deletion is kept, and the next change of an event forgets it.
+
+A deletion of a whole event or series of an account is not handed to the
+daemon during those seconds: the view holds the wish and the model leaves the
+event out (`cal_model_conceal`), so that Undo sends nothing.  The wish is let
+go when the time ends, before the next change, and when the window closes.
+The window hands the feed one wish at a time, and the event stays hidden until
+the feed answers.  A program that is killed first sends nothing, so the event
+stays.  A deletion of one turn or of the later turns is sent at once.
+
 ## Alarms
 
 The alarms of an event are minutes before its start (negative after it).  An
@@ -807,7 +826,7 @@ uuid, so that a creation sent twice makes one event.
 | `alarms` `[]` | `{"useDefault":false,"overrides":[]}` and the event's `email` rows as they are |
 | `alarms` of minutes | `useDefault` false, a `popup` row for each minute once, the closest first, then the `email` rows |
 | `alarms` `"default"` | `{"useDefault":true,"overrides":[]}` |
-| `rules` of a new event | `recurrence`: the `RRULE` lines as they are, then one `EXDATE` line of `gone` and one `RDATE` line of `dates`; with no rule it is left out |
+| `rules` of a new event | `recurrence`: the `RRULE` lines, then one `EXDATE` line of `gone` and one `RDATE` line of `dates`; with no rule it is left out.  An `UNTIL` with a time and no mark of UTC is told on UTC (RFC 5545), read on the zone of the start or else the system's |
 | `rules` taken away | `"recurrence":null` |
 
 A series whose `when`, `rules` or cut changes, and that is still a series
@@ -839,6 +858,35 @@ about by its original start: the moment of UTC of its name on the series'
 clock, or the day.
 
 Host test: `tests/calendarsync-google-json-host-test.sh`.
+
+#### The requests
+
+`calendarsync/google-write.c` sends the changes that wait: a new event, a
+change and a removal of a whole event or series.  A change of one turn and an
+answer to an invitation are not sent yet.  The calendars stay looked at only
+(`writes` 0 in the service's row) until the writing side is whole.
+
+| Change | Request | Id | `If-Match` | `sendUpdates` |
+| --- | --- | --- | --- | --- |
+| New event | `POST /calendars/{calendar}/events` | `kl` and the uuid's hex digits, in the body | | `none`: no new event has other people |
+| Change | `PATCH …/events/{id}` after `GET` of it | the service's, of the record or the key | the `etag` of that `GET` | `all` when the user chose to tell the others, else `none`; `none` for a change of reminders alone |
+| Removal | `DELETE …/events/{id}` after `GET` of it | as above | the `etag` of that `GET` | `all` when the user chose to tell, else `none` |
+
+Every request that writes names `sendUpdates`: left out, the service would
+mail the other people.  Somebody who came into an event after the user looked
+is not mailed when the user did not choose to tell, so such a change goes
+without asking again.
+
+A new event refused because its id is used (409) was made before: it is read,
+and one removed since counts as made.  The creation sends the removed days of
+a series in its own body, so no removals are queued after it.  A change on an
+older version (412) is read, compared and sent again.  An event the service
+lets only its organizer change (403) is refused as `read_only`; the account's
+other changes go on.  After a change of the times or rules of a series the
+next round is started at once, for its turns.  The log names the operation,
+its result and the HTTP status only.
+
+Host test: `tests/calendarsync-google-write-host-test.sh`.
 
 ### What a CalDAV calendar gives
 
