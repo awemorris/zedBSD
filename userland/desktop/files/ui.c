@@ -1332,13 +1332,13 @@ ui_layout(
 	layout->content.height -= row;
 }
 
-/* Draws the sidebar: Favorites, Devices and Locations, the place shown lit. */
+/* Draws the sidebar: Favorites, Devices, Cloud and Locations, the place shown lit. */
 static void
 ui_draw_sidebar(
 	struct fm_app *app,
 	struct kl_canvas *canvas)
 {
-	static const char *const titles[] = { "Favorites", "Locations", "Devices" };
+	static const char *const titles[] = { "Favorites", "Locations", "Devices", "Cloud" };
 	const struct fm_device *device;
 	const char *title;
 	struct kl_style style;

@@ -28,6 +28,8 @@ msg	Favorites	个人收藏
 msg	Locations	位置
 # userland/desktop/locale/files.keys:17
 msg	Devices	设备
+# userland/desktop/locale/files.keys:18
+msg	Cloud	云端
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	尚未下载到此计算机
 # userland/desktop/locale/files.keys:20

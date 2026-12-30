@@ -455,12 +455,14 @@ struct fm_tab {
 };
 
 /*
- * The sections of the sidebar.
+ * The sections of the sidebar.  The value finds the title in ui_draw_sidebar;
+ * the order on the screen is the order fm_places_init adds the places in.
  */
 enum fm_place_section {
 	FM_SECTION_FAVORITES,
 	FM_SECTION_LOCATIONS,
-	FM_SECTION_DEVICES
+	FM_SECTION_DEVICES,
+	FM_SECTION_CLOUD
 };
 
 /* The most removable devices shown, and how long and how often a new one blinks. */
@@ -544,7 +546,7 @@ struct fm_places {
 	struct fm_device devices[FM_DEVICES_MAX];
 	int device_count;
 
-	/* The cloud storage mounts, which fm_places_init keeps at the head of Locations. */
+	/* The cloud storage mounts, which fm_places_init keeps and shows in the Cloud section. */
 	struct fm_cloud_place clouds[FM_CLOUD_PLACES];
 	int cloud_count;
 };

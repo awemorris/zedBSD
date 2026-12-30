@@ -472,8 +472,12 @@ context_place(
 		return;
 	place = &app->places.items[app->context_place];
 
-	/* In a new tab; a favorite folder can leave the sidebar. */
+	/* In a new tab; a cloud folder shows its sync, a favorite folder can leave the sidebar. */
 	context_add(context, 0U, FM_ROW_ITEM, "Open in New Tab", FM_ACTION_PLACE_NEW_TAB, app->tab_count < FM_TABS);
+	if (place->cloud != 0) {
+		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
+		context_add(context, 0U, FM_ROW_ITEM, kl_tr("Sync Details..."), FM_ACTION_CLOUD_DETAILS, 1);
+	}
 	removable = fm_place_is_favorite_folder(place);
 	if (removable != 0) {
 		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
