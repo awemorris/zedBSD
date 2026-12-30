@@ -540,6 +540,7 @@ void cal_view_text_failed(struct cal_view *view, uint64_t now_us);
 int cal_view_accounts(struct cal_view *view, const struct cal_account *accounts, size_t count);	/* copied; ENOMEM */
 void cal_view_hide(struct cal_view *view, unsigned list, int hidden);			/* a local calendar, as kept */
 int cal_view_take_choice(struct cal_view *view, struct cal_choice *choice);			/* 1: one taken */
+void cal_view_choose(struct cal_view *view, const char *key, int shown);		/* leaves a choice for the window */
 void cal_view_range_note(struct cal_view *view, const char *note);				/* the line under the heading; "": none */
 int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account's turn was pressed, its number in the snapshot */
 void cal_view_open(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);	/* opens the editor on the turn pressed */
