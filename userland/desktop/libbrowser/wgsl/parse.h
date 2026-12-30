@@ -20,6 +20,7 @@
 
 /* One reading of a token array into a tree. */
 struct wgsl_parser {
+	const char *source;	/* what the tokens are read from, for the names of attributes */
 	const struct wgsl_token *tokens;
 	struct wb_vector nodes;
 	uint32_t position;
@@ -53,10 +54,17 @@ int wgsl_parse_type(struct wgsl_parser *parser, uint32_t *made);
 int wgsl_parse_list(struct wgsl_parser *parser, enum wgsl_token_kind end, struct wgsl_list *list);
 int wgsl_parse_template(struct wgsl_parser *parser, struct wgsl_list *list);
 
-/* Reading declarations and the module (parse.c). */
+/* Reading declarations, attributes and the module (parse.c). */
 int wgsl_parse_value(struct wgsl_parser *parser, uint32_t attributes, uint32_t *made);
 int wgsl_parse_word(struct wgsl_parser *parser, uint32_t *made);
 int wgsl_parse_diagnostic(struct wgsl_parser *parser, struct wgsl_list *words);
+int wgsl_parse_attributes(struct wgsl_parser *parser, uint32_t *first);
+int wgsl_parse_attribute_misplaced(struct wgsl_parser *parser);
+int wgsl_parse_const_assert(struct wgsl_parser *parser, uint32_t *made);
+int wgsl_parse_refuse(struct wgsl_parser *parser, uint32_t token, const char *text);
 int wgsl_parse_module(struct wgsl_parser *parser, uint32_t *made);
+
+/* Reading blocks and statements (parse-statement.c). */
+int wgsl_parse_block(struct wgsl_parser *parser, uint32_t *made);
 
 #endif
