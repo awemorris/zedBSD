@@ -1879,8 +1879,10 @@ int browser_view_focus_field(struct browser_view *view, const char *autocomplete
  * own agent: text is UTF-8, and flags the sum of BROWSER_FIND_*.  The search
  * goes on in browser_view_process, a little at a time, and find_told tells
  * what it finds; it follows the page as it changes and the pages that come
- * after it, until browser_view_find_end.  Words of no length find nothing.
- * Asking again looks for the new words instead.  Reports 0, EINVAL without
+ * after it, until browser_view_find_end.  The places found are painted, and
+ * the first from the top of what is shown is marked and scrolled into view.
+ * Words of no length find nothing.  Asking again looks for the new words
+ * instead.  Reports 0, EINVAL without
  * text, E2BIG for more than 1024 UTF-16 units, or ENOMEM (the search before
  * then goes on).
  */
@@ -1888,6 +1890,20 @@ int browser_view_find(struct browser_view *view, const char *text, unsigned flag
 
 /* Ends the search of browser_view_find, when there is one.  Reports 0 or an errno value. */
 int browser_view_find_end(struct browser_view *view);
+
+/*
+ * Marks the next place browser_view_find found, or the one before
+ * (backward nonzero), going round at the ends, and scrolls it into view.
+ * While the search goes on it waits for its end.  find_told tells which it
+ * is.  Reports 0 or an errno value; without a search nothing happens.
+ */
+int browser_view_find_next(struct browser_view *view, int backward);
+
+/*
+ * Ends the search as browser_view_find_end does, and makes the place marked
+ * the document's selection, when there is one.
+ */
+int browser_view_find_select(struct browser_view *view);
 
 /*
  * What an input method reads around the caret: when the focused

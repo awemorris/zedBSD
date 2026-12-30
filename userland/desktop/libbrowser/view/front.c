@@ -135,7 +135,9 @@ enum front_kind {
 	FRONT_FILES,
 	FRONT_RESUBMIT,
 	FRONT_FIND,
-	FRONT_FIND_END
+	FRONT_FIND_END,
+	FRONT_FIND_NEXT,
+	FRONT_FIND_SELECT
 };
 
 /* What a notification tells the program. */
@@ -1535,6 +1537,46 @@ view_front_find_end(
 		return error;
 
 	/* Succeeded: the end is queued. */
+	return 0;
+}
+
+/* Queues a move to the next place found, or the one before. */
+int
+view_front_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_NEXT;
+	item.number = backward;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the move is queued. */
+	return 0;
+}
+
+/* Queues the end of the search with the place marked selected. */
+int
+view_front_find_select(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_SELECT;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the selection is queued. */
 	return 0;
 }
 
@@ -3251,6 +3293,12 @@ front_execute(
 		break;
 	case FRONT_FIND_END:
 		error = browser_view_find_end(view);
+		break;
+	case FRONT_FIND_NEXT:
+		error = browser_view_find_next(view, item->number);
+		break;
+	case FRONT_FIND_SELECT:
+		error = browser_view_find_select(view);
 		break;
 	case FRONT_FOCUS_FIELD:
 		/* The focus, and the answer with the field's caret. */

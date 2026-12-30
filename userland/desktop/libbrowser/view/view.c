@@ -97,6 +97,9 @@
 /* The most UTF-16 units of words browser_view_find takes. */
 #define VIEW_FIND_UNITS_MAX	1024U
 
+/* The most places find_next moves in one round. */
+#define VIEW_FIND_STEPS_MAX	1000
+
 /* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
 #define VIEW_OVER_REST_NS	100000000U
 
@@ -5401,6 +5404,9 @@ browser_view_find(
 		view->find.flags = FIND_TEXT_AS_TYPED;
 	view->find.on = 1;
 	view->find.serial++;
+	view->find.steps = 0;
+	view->find.reveal = 1;
+	view->find_page = view->page;
 
 	/* Succeeded: the search goes on at the next round. */
 	return 0;
@@ -5429,6 +5435,73 @@ browser_view_find_end(
 	view->find.serial++;
 
 	/* Succeeded: nothing more is looked for. */
+	return 0;
+}
+
+/*
+ * Marks the next place the search found, or the one before (backward
+ * nonzero), at the next round.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_next(
+	struct browser_view *view,
+	int backward)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_next(view, backward);
+		return error;
+	}
+
+	/* Without a search nothing happens; many steps asked before a round are held to a number. */
+	if (!view->find.on)
+		return 0;
+	if (backward && view->find.steps > -VIEW_FIND_STEPS_MAX)
+		view->find.steps--;
+	else if (!backward && view->find.steps < VIEW_FIND_STEPS_MAX)
+		view->find.steps++;
+
+	/* Succeeded: the mark moves at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search, making the place marked the document's selection when
+ * there is one.  Reports 0 or an errno value.
+ */
+int
+browser_view_find_select(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_select(view);
+		return error;
+	}
+
+	/* Without a search nothing happens. */
+	if (!view->find.on)
+		return 0;
+	error = 0;
+	if (view->page != NULL)
+		error = page_find_select(view->page);
+
+	/* The search ends, and the selection is shown. */
+	view->find.on = 0;
+	view->find.serial++;
+	view_changed(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the place is selected. */
 	return 0;
 }
 
@@ -13494,9 +13567,12 @@ view_find_round(
 	if (view->hidden || (!view->find.on && view->page->find == NULL))
 		return;
 
-	/* A page shown anew, also one the history kept, is told of again. */
+	/* A page shown anew, also one the history kept, is searched anew and marked from what it shows, without moving it. */
 	if (view->find.on && view->page != view->find_page) {
+		page_find_release(view->page);
 		view->find.serial++;
+		view->find.steps = 0;
+		view->find.reveal = 0;
 		view->find_page = view->page;
 	}
 

@@ -237,7 +237,9 @@ expect(
 	done = wait_done(view, 5000);
 	snprintf(name, sizeof(name), "%s (count %u, capped %d; told %d times: count %u current %u done %d capped %d)", what, count,
 	    capped, told_count, told_last.count, told_last.current, told_last.done, told_last.capped);
-	check(error == 0 && done && told_last.count == count && told_last.current == 0 && told_last.capped == capped, name);
+	/* With places the first one is marked: each search here starts before or at it. */
+	check(error == 0 && done && told_last.count == count && told_last.current == (count != 0 ? 1U : 0U) &&
+	    told_last.capped == capped, name);
 }
 
 /* Runs a while and checks what the last report said. */

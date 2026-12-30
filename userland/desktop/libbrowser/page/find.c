@@ -22,6 +22,7 @@
 
 #include "base/stats.h"
 #include "bind/internal.h"
+#include "dom/dom.h"
 #include "page/find-text.h"
 #include "page/page.h"
 
@@ -44,6 +45,10 @@
 
 /* The map of a part whose units follow each other in the node's data. */
 #define FIND_NO_MAP		UINT32_MAX
+
+/* No place marked, and a search for the one marked that starts at what is in view. */
+#define FIND_NONE		SIZE_MAX
+#define FIND_NO_ANCHOR		UINT32_MAX
 
 /*
  * The part of the shot's text one text node's box gave: node's data, count
@@ -103,6 +108,8 @@ struct page_find {
 	int told;			/* something was told for these words in this page */
 	int64_t told_us;
 	struct browser_find last;
+	size_t current;			/* the place marked in shot, FIND_NONE none */
+	uint32_t anchor;		/* where in shot's text the first place to mark is looked for, FIND_NO_ANCHOR from what is in view */
 };
 
 /* A box whose following siblings wait while its children are walked, and whether the text is parted after them. */
@@ -121,9 +128,18 @@ struct find_gather {
 	int full;			/* the text took all it takes */
 };
 
-static void find_take_words(struct page_find *find, const struct page_find_ask *ask, int64_t now);
+static void find_take_words(struct page *page, struct page_find *find, const struct page_find_ask *ask, int64_t now);
 static int find_read(struct page *page, struct page_find *find, int64_t now);
-static int find_search(struct page_find *find);
+static int find_search(struct page *page, struct page_find *find, int *finished);
+static void find_swap(struct page *page, struct page_find *find);
+static void find_choose(struct page *page, struct page_find *find);
+static size_t find_choose_view(struct page *page, const struct find_shot *shot);
+static size_t find_first_from(const struct find_shot *shot, uint32_t unit);
+static int find_below_view(struct page *page, const struct find_shot *shot, size_t index);
+static void find_step(struct page *page, struct page_find *find, int steps);
+static void find_reveal(const struct page_find *find);
+static size_t find_part_at(const struct find_shot *shot, uint32_t unit);
+static uint32_t find_source(const struct find_shot *shot, const struct find_part *part, uint32_t unit, int after);
 static void find_give_up(struct page *page, struct page_find *find);
 static int find_tell(struct page_find *find, int64_t now, struct browser_find *found);
 static int64_t find_rest_us(const struct page_find *find);
@@ -155,6 +171,7 @@ page_find_round(
 {
 	struct page_find *find;
 	int64_t now;
+	int finished;
 	int error;
 	int told;
 
@@ -172,28 +189,49 @@ page_find_round(
 		if (find == NULL)
 			return 0;
 
-		/* A number that is not the ask's makes the words be taken. */
+		/* A number that is not the ask's makes the words be taken; nothing is marked yet. */
 		find->serial = ask->serial - 1U;
+		find->current = FIND_NONE;
+		find->anchor = FIND_NO_ANCHOR;
 		page->find = find;
 	}
 
 	/* New words are taken in. */
 	if (find->serial != ask->serial)
-		find_take_words(find, ask, now);
+		find_take_words(page, find, ask, now);
 
 	/* Words that find nothing do not read the page. */
+	finished = 0;
 	if (find->words.keys.count != 0) {
 		error = find_read(page, find, now);
 		if (error == 0)
-			error = find_search(find);
+			error = find_search(page, find, &finished);
 
 		/* Memory ran short: this round's work is let go and nothing is found. */
 		if (error != 0)
 			find_give_up(page, find);
+	} else {
+		ask->steps = 0;
+		ask->reveal = 0;
 	}
 
-	/* Tells what is new. */
+	/* The first place marked of new words is brought into view. */
+	if (finished) {
+		if (ask->reveal)
+			find_reveal(find);
+		ask->reveal = 0;
+	}
+
+	/* The places moved on are moved once the search is done. */
+	if (ask->steps != 0 && find->shot != NULL && find->shot->done) {
+		find_step(page, find, ask->steps);
+		ask->steps = 0;
+	}
+
+	/* Tells what is new, and repaints the places found on the way. */
 	told = find_tell(find, now, found);
+	if (told && !found->done)
+		page->focus_generation++;
 	return told;
 }
 
@@ -223,6 +261,8 @@ page_find_timeout(
 		return 0;
 	if (find->words.keys.count == 0)
 		return -1;
+	if (ask->steps != 0 && find->shot != NULL && find->shot->done)
+		return 0;
 	target = find->next;
 	if (target == NULL)
 		target = find->shot;
@@ -273,6 +313,10 @@ page_find_release(
 	if (find == NULL)
 		return;
 
+	/* The paint of the places goes with them. */
+	if (find->shot != NULL && find->shot->places.count != 0)
+		page->focus_generation++;
+
 	/* The words, both shots and the search. */
 	find_words_release(&find->words);
 	find_shot_free(find->shot);
@@ -281,13 +325,183 @@ page_find_release(
 	page->find = NULL;
 }
 
+/*
+ * Reports 1 when the search of a page has places to paint in a document.
+ */
+int
+page_find_marked(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	const struct page_find *find;
+	const struct find_shot *shot;
+	const struct find_document *entry;
+	size_t index;
+
+	/* A shot with places, which read the document. */
+	find = page->find;
+	if (find == NULL || find->words.keys.count == 0)
+		return 0;
+	shot = find->shot;
+	if (shot == NULL || shot->places.count == 0)
+		return 0;
+	for (index = 0; index < shot->documents.count; index++) {
+		entry = wb_vector_at(&shot->documents, index);
+		if (entry->document == document)
+			return 1;
+	}
+
+	/* Not one of the documents read. */
+	return 0;
+}
+
+/*
+ * Puts into marks (of struct page_find_mark) the parts of the text nodes of a
+ * document that the places of the search cover, the marked place's so said.
+ * It reads the shot only, on whatever thread paints, and lays nothing out.
+ * Reports 0 or ENOMEM.
+ */
+int
+page_find_marks(
+	const struct page *page,
+	const struct dom_document *document,
+	struct wb_vector *marks)
+{
+	const struct page_find *find;
+	const struct find_shot *shot;
+	const struct find_place *place;
+	const struct find_part *part;
+	const struct dom_node *seen;
+	struct page_find_mark mark;
+	size_t place_index;
+	size_t part_index;
+	uint32_t low;
+	uint32_t high;
+	uint32_t length;
+	int connected;
+	int marked;
+	int error;
+
+	/* The places of the shot shown. */
+	marked = page_find_marked(page, document);
+	if (!marked)
+		return 0;
+	find = page->find;
+	shot = find->shot;
+
+	/* The parts each place covers, a text node's at a time. */
+	seen = NULL;
+	connected = 0;
+	for (place_index = 0; place_index < shot->places.count; place_index++) {
+		place = wb_vector_at(&shot->places, place_index);
+		part_index = find_part_at(shot, place->from);
+		for (; part_index < shot->parts.count; part_index++) {
+			part = wb_vector_at(&shot->parts, part_index);
+			if (part->at >= place->to)
+				break;
+			low = place->from > part->at ? place->from : part->at;
+			high = part->at + part->count;
+			if (place->to < high)
+				high = place->to;
+			if (high <= low || part->node->document != document || part->node->type != DOM_TEXT)
+				continue;
+
+			/* A node a script took out since the reading is not painted. */
+			if (part->node != seen) {
+				seen = part->node;
+				connected = dom_is_connected(seen);
+			}
+			if (!connected)
+				continue;
+
+			/* The units as the node's data has them, no further than it reaches now. */
+			length = (uint32_t)((const struct dom_character_data *)part->node)->data.length;
+			mark.node = part->node;
+			mark.from = find_source(shot, part, low, 0);
+			mark.to = find_source(shot, part, high, 1);
+			mark.current = place_index == find->current;
+			if (mark.from >= length)
+				continue;
+			if (mark.to > length)
+				mark.to = length;
+			error = wb_vector_push(marks, &mark);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the marks are gathered. */
+	return 0;
+}
+
+/*
+ * Ends the search of a page, making the place marked the document's
+ * selection when there is one still in its document.  Reports 0 or an errno
+ * value.
+ */
+int
+page_find_select(
+	struct page *page)
+{
+	const struct page_find *find;
+	const struct find_shot *shot;
+	const struct find_place *place;
+	const struct find_part *first;
+	const struct find_part *last;
+	struct dom_node *start;
+	struct dom_node *end;
+	struct bind_window *window;
+	vm_value kept[2];
+	uint32_t start_offset;
+	uint32_t end_offset;
+	size_t mark;
+	int connected;
+	int error;
+
+	/* The place marked, if there is one. */
+	find = page->find;
+	if (find == NULL || find->shot == NULL || find->current >= find->shot->places.count) {
+		page_find_release(page);
+		return 0;
+	}
+	shot = find->shot;
+	place = wb_vector_at(&shot->places, find->current);
+
+	/* Its two ends, in one document and still in it. */
+	first = wb_vector_at(&shot->parts, find_part_at(shot, place->from));
+	last = wb_vector_at(&shot->parts, find_part_at(shot, place->to - 1U));
+	start = first->node;
+	end = last->node;
+	start_offset = find_source(shot, first, place->from, 0);
+	end_offset = find_source(shot, last, place->to, 1);
+	connected = dom_is_connected(start) && dom_is_connected(end);
+	window = start->document->view;
+	if (!connected || start->document != end->document || window == NULL) {
+		page_find_release(page);
+		return 0;
+	}
+
+	/* The search ends first, so that the script the selection runs sees none of it. */
+	page_find_release(page);
+	mark = vm_pin_enter(window->realm->heap);
+	kept[0] = VM_VALUE_UNDEFINED;
+	kept[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, kept, 2U);
+	vm_keep(&kept[0], start);
+	vm_keep(&kept[1], end);
+	error = bind_selection_span(window, start, start_offset, end, end_offset);
+	return vm_pin_return(window->realm->heap, mark, error);
+}
+
 /* Takes the ask's words and starts their search over the shot there is. */
 static void
 find_take_words(
+	struct page *page,
 	struct page_find *find,
 	const struct page_find_ask *ask,
 	int64_t now)
 {
+	const struct find_place *place;
 	struct find_words words;
 	struct find_shot *shot;
 	int flags_changed;
@@ -305,11 +519,23 @@ find_take_words(
 	find->flags = ask->flags;
 	find->serial = ask->serial;
 
-	/* A reading of the page again takes the place of the one shown. */
+	/* The words are looked for from the place marked, which goes. */
+	find->anchor = FIND_NO_ANCHOR;
+	shot = find->shot;
+	if (shot != NULL && find->current < shot->places.count) {
+		place = wb_vector_at(&shot->places, find->current);
+		find->anchor = place->from;
+	}
+	find->current = FIND_NONE;
+	if (shot != NULL && shot->places.count != 0)
+		page->focus_generation++;
+
+	/* A reading of the page again takes the place of the one shown, whose places its text has elsewhere. */
 	if (find->next != NULL) {
 		find_shot_free(find->shot);
 		find->shot = find->next;
 		find->next = NULL;
+		find->anchor = FIND_NO_ANCHOR;
 	}
 
 	/* The places of the old words go; other flags fold the text otherwise. */
@@ -390,10 +616,15 @@ find_read(
 	return 0;
 }
 
-/* Folds and matches for a few milliseconds; a reading that is done takes the place of the one shown. */
+/*
+ * Folds and matches for a few milliseconds; a reading that is done takes the
+ * place of the one shown.  *finished says the search of the new words ended.
+ */
 static int
 find_search(
-	struct page_find *find)
+	struct page *page,
+	struct page_find *find,
+	int *finished)
 {
 	struct find_shot *target;
 	int64_t start;
@@ -401,6 +632,7 @@ find_search(
 	int error;
 
 	/* The shot being searched: the reading again when there is one. */
+	*finished = 0;
 	target = find->next;
 	if (target == NULL)
 		target = find->shot;
@@ -425,15 +657,337 @@ find_search(
 	}
 	find->spent_us += now - start;
 
-	/* A reading again that is done is what is shown from now on. */
+	/* A reading again that is done is what is shown from now on; the new words' search marks a place. */
 	if (target == find->next && target->done) {
-		find_shot_free(find->shot);
-		find->shot = target;
-		find->next = NULL;
+		find_swap(page, find);
+	} else if (target->done) {
+		find_choose(page, find);
+		*finished = 1;
 	}
 
 	/* Succeeded: the search went on. */
 	return 0;
+}
+
+/* Puts the page's new reading in the shown one's place, keeping the mark on the same text. */
+static void
+find_swap(
+	struct page *page,
+	struct page_find *find)
+{
+	const struct find_place *place;
+	const struct find_part *part;
+	const struct dom_node *node;
+	struct find_shot *shot;
+	struct find_shot *next;
+	size_t index;
+	size_t old;
+	size_t found;
+	uint32_t offset;
+	uint32_t unit;
+	uint32_t at;
+
+	/* Where the marked place started, in its node's data. */
+	shot = find->shot;
+	next = find->next;
+	node = NULL;
+	offset = 0;
+	old = find->current;
+	if (shot != NULL && old < shot->places.count) {
+		place = wb_vector_at(&shot->places, old);
+		part = wb_vector_at(&shot->parts, find_part_at(shot, place->from));
+		node = part->node;
+		offset = find_source(shot, part, place->from, 0);
+	}
+
+	/* The new reading is shown from now on. */
+	find_shot_free(shot);
+	find->shot = next;
+	find->next = NULL;
+	find->current = FIND_NONE;
+	page->focus_generation++;
+
+	/* Nothing was marked: a place is chosen as for new words. */
+	if (node == NULL) {
+		find->anchor = FIND_NO_ANCHOR;
+		find_choose(page, find);
+		return;
+	}
+
+	/* The place that starts where it did, or the one of its number. */
+	found = FIND_NONE;
+	for (index = 0; index < next->parts.count && found == FIND_NONE; index++) {
+		part = wb_vector_at(&next->parts, index);
+		if (part->node != node)
+			continue;
+		for (unit = 0; unit < part->count; unit++) {
+			at = find_source(next, part, part->at + unit, 0);
+			if (at != offset)
+				continue;
+			found = find_first_from(next, part->at + unit);
+			if (found < next->places.count) {
+				place = wb_vector_at(&next->places, found);
+				if (place->from != part->at + unit)
+					found = FIND_NONE;
+			} else {
+				found = FIND_NONE;
+			}
+			break;
+		}
+	}
+	if (found != FIND_NONE) {
+		find->current = found;
+	} else if (next->places.count != 0) {
+		find->current = old < next->places.count ? old : next->places.count - 1U;
+	}
+}
+
+/* Marks the first place of a finished search: from the anchor, or from what is in view; round to the first. */
+static void
+find_choose(
+	struct page *page,
+	struct page_find *find)
+{
+	const struct find_shot *shot;
+	size_t index;
+
+	/* No place, no mark. */
+	shot = find->shot;
+	find->current = FIND_NONE;
+	if (shot->places.count == 0)
+		return;
+
+	/* The first place at or after the anchor, or the first in view. */
+	if (find->anchor != FIND_NO_ANCHOR)
+		index = find_first_from(shot, find->anchor);
+	else
+		index = find_choose_view(page, shot);
+	if (index >= shot->places.count)
+		index = 0;
+	find->current = index;
+	page->focus_generation++;
+}
+
+/* Gives the first place below the top of what is shown, or the number of places when none is. */
+static size_t
+find_choose_view(
+	struct page *page,
+	const struct find_shot *shot)
+{
+	const struct find_run *run;
+	const struct find_run *after;
+	size_t index;
+	size_t low;
+	size_t high;
+	size_t middle;
+	int below;
+
+	/* The first run of text whose block reaches below the top (a frame's runs have no place in the page). */
+	for (index = 0; index < shot->runs.count; index++) {
+		run = wb_vector_at(&shot->runs, index);
+		if (run->bottom > page->scroll_y)
+			break;
+	}
+	if (index >= shot->runs.count)
+		return shot->places.count;
+
+	/* Within the run, the first place whose line reaches below the top. */
+	low = find_first_from(shot, run->at);
+	high = shot->places.count;
+	if (index + 1U < shot->runs.count) {
+		after = wb_vector_at(&shot->runs, index + 1U);
+		high = find_first_from(shot, after->at);
+	}
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		below = find_below_view(page, shot, middle);
+		if (below)
+			high = middle;
+		else
+			low = middle + 1U;
+	}
+
+	/* Succeeded: that place (or past the last). */
+	return low;
+}
+
+/* Gives the number of the first place starting at or after a unit of the text. */
+static size_t
+find_first_from(
+	const struct find_shot *shot,
+	uint32_t unit)
+{
+	const struct find_place *place;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The places come in the order of their starts. */
+	low = 0;
+	high = shot->places.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		place = wb_vector_at(&shot->places, middle);
+		if (place->from < unit)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Succeeded: the number. */
+	return low;
+}
+
+/* Tells whether the line of a place's start reaches below the top of what is shown; one without a rectangle counts as below. */
+static int
+find_below_view(
+	struct page *page,
+	const struct find_shot *shot,
+	size_t index)
+{
+	const struct find_place *place;
+	const struct find_part *part;
+	struct bind_rect rect;
+	uint32_t offset;
+	double scale;
+	int connected;
+	int found;
+
+	/* The point the place starts at. */
+	place = wb_vector_at(&shot->places, index);
+	part = wb_vector_at(&shot->parts, find_part_at(shot, place->from));
+	connected = dom_is_connected(part->node);
+	if (!connected)
+		return 1;
+	offset = find_source(shot, part, place->from, 0);
+
+	/* Its line's rectangle, in device pixels. */
+	found = page_caret_rect(page, part->node, offset, 0, &rect);
+	if (!found)
+		return 1;
+	scale = page->device_scale > 0.0 ? page->device_scale : 1.0;
+
+	/* Succeeded: whether it reaches below the top. */
+	return (rect.y + rect.height) * scale > page->scroll_y;
+}
+
+/* Moves the mark on (or back) a number of places, round at the ends, and brings it into view. */
+static void
+find_step(
+	struct page *page,
+	struct page_find *find,
+	int steps)
+{
+	long count;
+	long at;
+
+	/* No place, nothing to move. */
+	count = (long)find->shot->places.count;
+	if (count == 0)
+		return;
+
+	/* From no mark, the first one forwards is the first place, backwards the last. */
+	if (find->current != FIND_NONE)
+		at = (long)find->current + steps;
+	else if (steps > 0)
+		at = steps - 1;
+	else
+		at = steps;
+	at %= count;
+	if (at < 0)
+		at += count;
+	find->current = (size_t)at;
+
+	/* It is told again even when it is the same place, painted and shown. */
+	find->told = 0;
+	page->focus_generation++;
+	find_reveal(find);
+}
+
+/* Brings the marked place into view.  Laying out runs, so no pointer into the shot may be kept past this. */
+static void
+find_reveal(
+	const struct page_find *find)
+{
+	const struct find_shot *shot;
+	const struct find_place *place;
+	const struct find_part *part;
+	struct dom_node *node;
+	uint32_t offset;
+	int connected;
+
+	/* The place marked, if there is one. */
+	shot = find->shot;
+	if (shot == NULL || find->current >= shot->places.count)
+		return;
+	place = wb_vector_at(&shot->places, find->current);
+	part = wb_vector_at(&shot->parts, find_part_at(shot, place->from));
+	node = part->node;
+	offset = find_source(shot, part, place->from, 0);
+
+	/* Its node, still in a document that is shown. */
+	connected = dom_is_connected(node);
+	if (!connected || node->document->view == NULL)
+		return;
+	bind_scroll_place_into_view(node->document->view, node, offset);
+}
+
+/* Gives the number of the first part that reaches past a unit of the text. */
+static size_t
+find_part_at(
+	const struct find_shot *shot,
+	uint32_t unit)
+{
+	const struct find_part *part;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The parts come in the order of the units. */
+	low = 0;
+	high = shot->parts.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		part = wb_vector_at(&shot->parts, middle);
+		if (part->at + part->count <= unit)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Succeeded: the number. */
+	return low;
+}
+
+/*
+ * Gives the place in its node's data of a unit of a part (or of the end, one
+ * past its last).  With after, a unit that is inside what one character of
+ * the data gave is taken past it.
+ */
+static uint32_t
+find_source(
+	const struct find_shot *shot,
+	const struct find_part *part,
+	uint32_t unit,
+	int after)
+{
+	const uint32_t *map;
+	uint32_t index;
+
+	/* Without a map the units follow each other in the data. */
+	index = unit - part->at;
+	if (part->map == FIND_NO_MAP)
+		return part->from + index;
+
+	/* With one, the unit's entry; the end moves past the units of the same character. */
+	map = wb_vector_at(&shot->maps, part->map);
+	if (after) {
+		while (index > 0 && index < part->count && map[index] == map[index - 1U])
+			index++;
+	}
+
+	/* Succeeded: the place. */
+	return map[index];
 }
 
 /* Lets the readings go after memory ran short and keeps an empty, done one of the page as it is now. */
@@ -452,6 +1006,8 @@ find_give_up(
 	/* The empty one, so that the page is not read again before it or the words change. */
 	shot = find_shot_new();
 	find->shot = shot;
+	find->current = FIND_NONE;
+	page->focus_generation++;
 	if (shot == NULL)
 		return;
 	shot->done = 1;
@@ -481,6 +1037,8 @@ find_tell(
 		report.done = shot->done;
 		if (shot->matching.capped || (shot->done && shot->cut))
 			report.capped = 1;
+		if (find->current != FIND_NONE)
+			report.current = (unsigned)find->current + 1U;
 	}
 
 	/* A done search is told once and when it changes; one on its way now and then. */
@@ -737,6 +1295,7 @@ find_gather_box(
 	int *descend,
 	int *breaks)
 {
+	struct bind_window *window;
 	int error;
 
 	*descend = 0;
@@ -770,14 +1329,17 @@ find_gather_box(
 		return 0;
 	}
 
-	/* A control but a button, a skipped content and a replaced box part the text and are not walked into. */
+	/* A control but a button, a skipped content, a replaced box and a frame's part the text and are not walked into. */
 	if ((box->control != DOM_CONTROL_NONE && box->control != DOM_CONTROL_BUTTON) || box->unskipped) {
 		error = find_break(gather);
 		if (error != 0)
 			return error;
 		return 0;
 	}
-	if (box->kind == LAYOUT_REPLACED) {
+	window = NULL;
+	if (box->node != NULL)
+		window = bind_frame_child(box->node);
+	if (box->kind == LAYOUT_REPLACED || window != NULL) {
 		error = find_break(gather);
 		if (error != 0)
 			return error;

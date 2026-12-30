@@ -132,6 +132,7 @@ static void geometry_rects_union(const struct bind_rect *parts, size_t lines, st
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const struct geometry_caret *caret, const double *part, struct bind_box *box);
 static void geometry_painted(struct bind_box *box);
 static void geometry_reveal(struct bind_window *window, struct dom_element *element, const struct geometry_caret *caret, int block_align, int inline_align, int smooth, int stay);
+static void geometry_reveal_place(struct bind_window *window, struct dom_node *node, uint32_t offset, int align);
 static void geometry_snap_area(struct bind_box *box);
 static int geometry_focus_align(int align, unsigned snap, double t0, double t1, double s0, double s1);
 static void geometry_port(double *s0, double *s1, double near_pad, double far_pad);
@@ -1986,29 +1987,58 @@ void
 bind_scroll_caret_into_view(
 	struct bind_window *window)
 {
-	struct geometry_caret caret;
 	struct dom_node *start;
 	struct dom_node *end;
-	struct dom_node *walk;
-	struct bind_box box;
 	uint32_t start_offset;
 	uint32_t end_offset;
 	int backward;
 	int found;
 
-	/* A selection, and a host that says where a caret is. */
+	/* The focus of a selection, moved to the nearer edge. */
 	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
-	if (!found || window->host.caret_rect == NULL)
+	if (!found)
 		return;
-	caret.node = start;
-	caret.offset = start_offset;
-	if (!backward) {
-		caret.node = end;
-		caret.offset = end_offset;
-	}
+	if (backward)
+		geometry_reveal_place(window, start, start_offset, ALIGN_NEAREST);
+	else
+		geometry_reveal_place(window, end, end_offset, ALIGN_NEAREST);
+}
 
-	/* The first element around the focus that has a box. */
-	for (walk = caret.node; walk != NULL; walk = dom_flat_parent(walk)) {
+/* Brings a place in a document's text into view as focus() does an element (bind.h). */
+void
+bind_scroll_place_into_view(
+	struct bind_window *window,
+	struct dom_node *node,
+	uint32_t offset)
+{
+	geometry_reveal_place(window, node, offset, ALIGN_CENTER_IF_NEEDED);
+}
+
+/*
+ * Scrolls the containers, the document and the frames so that a place in a
+ * node is in view, aligned one way across and down; a host that does not say
+ * where a caret is moves nothing.
+ */
+static void
+geometry_reveal_place(
+	struct bind_window *window,
+	struct dom_node *node,
+	uint32_t offset,
+	int align)
+{
+	struct geometry_caret caret;
+	struct dom_node *walk;
+	struct bind_box box;
+	int found;
+
+	/* A host that says where a caret is. */
+	if (window->host.caret_rect == NULL)
+		return;
+	caret.node = node;
+	caret.offset = offset;
+
+	/* The first element around the place that has a box. */
+	for (walk = node; walk != NULL; walk = dom_flat_parent(walk)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
 		found = geometry_box(window, (struct dom_element *)walk, &box);
@@ -2018,8 +2048,8 @@ bind_scroll_caret_into_view(
 	if (walk == NULL)
 		return;
 
-	/* The scroll containers, the document and the frames move to the nearer edge. */
-	geometry_reveal(window, (struct dom_element *)walk, &caret, ALIGN_NEAREST, ALIGN_NEAREST, 0, 0);
+	/* The place's rectangle is what is brought into view. */
+	geometry_reveal(window, (struct dom_element *)walk, &caret, align, align, 0, 0);
 }
 
 /* Reports how far the document is scrolled across (scrollX and pageXOffset). */

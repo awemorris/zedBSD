@@ -48,7 +48,7 @@
 
 /* The page of the order: twelve places 300 pixels apart, the fifth and ninth longer. */
 static const char places_text[] =
-	"<!DOCTYPE html><meta charset=\"utf-8\">" STYLE "<style>p{margin-bottom:240px}</style>" EVAL
+	"<!DOCTYPE html><meta charset=\"utf-8\">" STYLE "<style>*{overflow-anchor:none}p{margin-bottom:240px}</style>" EVAL
 	"<p>za</p><p>za</p><p>za</p><p>za</p><p>zab</p><p>za</p>"
 	"<p>za</p><p>za</p><p>zab</p><p>za</p><p>za</p><p>za</p>"
 	"<div style=height:600px></div>";
@@ -73,7 +73,8 @@ static const char reveal_text[] =
 	"<iframe style=\"display:block;width:600px;height:200px;border:0\" srcdoc=\"<style>@font-face{font-family:W;src:url(web.ttf)}"
 	"body{margin:0;font:40px/60px W}p{margin:0}</style><div style=height:1000px></div><p>zinner</p>\"></iframe>"
 	"<p style=\"white-space:pre\">"
-	"                                                                                                    zright</p>"
+	"                                                                                                    zright"
+	"                                                                                                    end</p>"
 	"<div style=height:2540px></div><p>zfar</p><div style=height:3000px></div>";
 
 /* The rows of a color in the last drawing. */
@@ -539,6 +540,7 @@ changes(
 {
 	struct color_box box;
 
+	(void)browser_view_find_end(view);
 	load(view, directory, "places.html");
 	scroll_to(view, 600.0);
 	look(view, "za");
@@ -663,7 +665,7 @@ paint(
 	(void)browser_view_find_select(view);
 	wait_ms(view, 300);
 	value = value_of(view, "getSelection().toString()");
-	check(strcmp(value, "zstra\xc3\x9f") == 0, "a select ends after the whole sharp s");
+	check(strcmp(value, "ZSTRASS") == 0, "a select ends after the whole sharp s");
 }
 
 /* The place marked brought into view. */
@@ -673,6 +675,8 @@ reveal(
 	const char *directory)
 {
 	struct color_box box;
+	const char *value;
+	double middle;
 
 	load(view, directory, "reveal.html");
 
@@ -698,10 +702,12 @@ reveal(
 	box = box_of(MARKED);
 	check(box.count > 0 && box.y0 >= 200 && box.y1 < 400, "a place inside a frame is shown");
 
-	/* Far to the right: centered across. */
+	/* Far to the right: centered across (the drawing on the CPU does not follow the scroll across, so the page is asked). */
 	look(view, "zright");
-	box = box_of(MARKED);
-	check(box.count > 0 && (box.x0 + box.x1) / 2 >= 320 && (box.x0 + box.x1) / 2 <= 480, "a place far right is centered");
+	value = value_of(view, "var p=document.querySelectorAll('p')[1],r=new Range();r.setStart(p.firstChild,100);r.setEnd(p.firstChild,106);"
+	    "var b=r.getBoundingClientRect();b.left+b.width/2");
+	middle = atof(value);
+	check(middle >= 320.0 && middle <= 480.0, "a place far right is centered");
 	(void)browser_view_find_end(view);
 }
 
