@@ -432,6 +432,7 @@ NUL or another control character. Anything else is answered `bad-request`.
 | `styles` | none: the styles the account has enrolled and may use now |
 | `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
 | `enroll-pin` | the current password; the new PIN |
+| `set-pin` | the new PIN; the new password, or empty to leave it as it is (no current password: sessiond has confirmed the person; an account without a password, `*passkey`, must be given one). `tpm` and `recovery` lines go with the old PIN |
 | `remove-pin` | the current password |
 | `enroll-fido2` | the current password; a label; the key's PIN |
 | `remove-fido2` | the current password; the credential's ID, or its reference |
@@ -506,7 +507,7 @@ disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
 computed. passkey's count starts again after a right PIN, an `auth` with the
-password or a security key, `auth-fido2`, and `enroll-pin`, `remove-pin`,
+password or a security key, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
 `enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
 that ends well. A count that cannot be read, written or made sense of also
 answers `pin-off`; the password and the keys still sign in, and they repair a

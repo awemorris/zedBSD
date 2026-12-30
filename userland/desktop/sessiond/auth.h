@@ -153,6 +153,8 @@ struct sessiond_exchange {
 	long long reply_ms;
 	/* A key's reset whose password passkey-fido2 found right (status verified). */
 	int verified;
+	/* 1 when the person typed a secret that is not empty for this sign-in or unlock. */
+	int typed;
 	/* A login that passkey granted (the greeter's): the account, in the greeter's login. */
 	int logged_in;
 	struct sessiond_account *login;
