@@ -58,6 +58,9 @@
 #define MENU_ZOOM_IN		26U
 #define MENU_ZOOM_OUT		27U
 #define MENU_ZOOM_RESET		28U
+#define MENU_ROTATE_LINE	46U
+#define MENU_ROTATE_RIGHT	47U
+#define MENU_ROTATE_LEFT	48U
 
 /* The items of Go. */
 #define MENU_PREVIOUS		30U
@@ -102,6 +105,9 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ZOOM_IN, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom In", PV_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, KL_MENU_CTRL, MENU_KEY_PLUS },
 	{ MENU_ZOOM_OUT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom Out", PV_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, KL_MENU_CTRL, MENU_KEY_MINUS },
 	{ MENU_ZOOM_RESET, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Reset Zoom", PV_ACTION_ZOOM_RESET, KL_MENU_ROLE_NONE, KL_MENU_CTRL, MENU_KEY_ZERO },
+	{ MENU_ROTATE_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ROTATE_RIGHT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Rotate Right", PV_ACTION_ROTATE_RIGHT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'r' },
+	{ MENU_ROTATE_LEFT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Rotate Left", PV_ACTION_ROTATE_LEFT, KL_MENU_ROLE_NONE, KL_MENU_CTRL | KL_MENU_SHIFT, 'r' },
 	{ MENU_GO, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Go", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_PREVIOUS, MENU_GO, KL_MENU_ITEM_NORMAL, "Previous Page", PV_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_NEXT, MENU_GO, KL_MENU_ITEM_NORMAL, "Next Page", PV_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -211,6 +217,8 @@ pv_menu_refresh(
 	menu_action_state(menu, PV_ACTION_ZOOM_IN, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_ZOOM_OUT, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_GO_TO_PAGE, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_ROTATE_RIGHT, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_ROTATE_LEFT, state->has_document, 0);
 
 	/* The ones in force checked. */
 	menu_action_state(menu, PV_ACTION_THUMBNAILS, state->has_document, state->thumbnails);

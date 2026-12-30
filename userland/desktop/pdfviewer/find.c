@@ -1170,6 +1170,7 @@ find_page_text(
 			page->text = NULL;
 			pv_log("TEXT failed page=%lu error=%d", (unsigned long)index, error);
 		} else {
+			pv_document_turn_text(&app->document, index, page->text);
 			pv_log("TEXT page=%lu characters=%lu", (unsigned long)index, (unsigned long)page->text->count);
 		}
 	}
@@ -1818,9 +1819,9 @@ find_character_at(
 			return 1;
 		}
 
-		/* The nearest so far, a line at the point's height first. */
+		/* The nearest so far, a line across at the point's height first (a turned line has no such height). */
 		off = 0;
-		if (away_y > 0.0)
+		if (away_y > 0.0 || fabs(quad[3] - quad[1]) > fabs(quad[2] - quad[0]))
 			off = 1;
 		if (nearest && (!found || off < best_off || (off == best_off && distance < best))) {
 			best = distance;
