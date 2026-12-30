@@ -31,7 +31,7 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/aac/aac-huffman.c userland/desktop/libmedia/aac/aac-codec.c \
 	userland/desktop/libmedia/aac/aac-bands.c userland/desktop/libmedia/aac/aac-frame.c \
 	userland/desktop/libmedia/aac/aac-synth.c userland/desktop/libmedia/aac/aac.c userland/desktop/libmedia/audio/sound.c \
-	userland/desktop/libmedia/pcm/pcm.c \
+	userland/desktop/libmedia/audio/downmix.c userland/desktop/libmedia/pcm/pcm.c \
 	userland/desktop/libmedia/sbc/sbc.c userland/desktop/libmedia/aac/aac-encode.c \
 	userland/desktop/libmedia/video/vcodec-bitreader.c userland/desktop/libmedia/video/vcodec-nal.c \
 	userland/desktop/libmedia/video/vcodec-cabac.c userland/desktop/libmedia/h264/h264sw-nal.c \
