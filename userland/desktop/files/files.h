@@ -449,6 +449,8 @@ struct fm_tab {
 	int cursor;
 	int anchor;
 	uint64_t checked_at;
+	/* The item from which the next check looks for files written since. */
+	size_t check_next;
 };
 
 /*
@@ -1887,6 +1889,7 @@ int fm_dir_read(struct fm_listing *listing, const char *path, int hidden);
 void fm_dir_sort(struct fm_listing *listing, unsigned sort, int reverse);
 void fm_dir_free(struct fm_listing *listing);
 struct fm_entry *fm_dir_add(struct fm_listing *listing, const char *folder, const char *name);
+size_t fm_dir_refresh(struct fm_listing *listing, size_t first, size_t count);
 int fm_dir_count(const char *path, int hidden);
 int fm_dir_read_trash(struct fm_listing *listing);
 void fm_dir_size_text(uint64_t size, char *text, size_t length);

@@ -67,6 +67,9 @@
 /* A second click this soon after the first on the same region is a double click, in milliseconds. */
 #define UI_DOUBLE_CLICK_MS	400U
 
+/* The most items of the folder shown whose status one check reads, so that a check of a long folder stays short. */
+#define UI_CHECK_ITEMS		128U
+
 /*
  * The gap between panels and their corner radius for the opaque look (index 0)
  * and the glass look (index 1).  Panels reach the window's outer edges so they
@@ -98,6 +101,7 @@ static void ui_leave(struct fm_tab *tab);
 static void ui_mark_cut(struct fm_tab *tab);
 static void ui_start_file(struct fm_app *app, struct fm_location *location);
 static void ui_select_paths(struct fm_app *app, struct fm_tab *tab);
+static void ui_tick_entries(struct fm_app *app, struct fm_tab *tab);
 static uint64_t ui_listing_digest(const struct fm_tab *tab);
 static uint64_t ui_digest_bytes(uint64_t digest, const void *bytes, size_t length);
 static void ui_message_show(struct fm_app *app, const char *message);
@@ -375,8 +379,14 @@ fm_ui_tick(
 
 	/* A folder whose modification time moved is read again. */
 	error = stat(visit->location.path, &status);
-	if (error != 0 || status.st_mtime == tab->listing.modified)
+	if (error != 0)
 		return;
+
+	/* One whose time stands still keeps its items; a file in it may have been written. */
+	if (status.st_mtime == tab->listing.modified) {
+		ui_tick_entries(app, tab);
+		return;
+	}
 
 	/*
 	 * Reads it again, and draws it again only when its items or the cursor
@@ -1738,6 +1748,29 @@ ui_rect_union(
 		into->y = rect->y;
 	into->width = right - into->x;
 	into->height = bottom - into->y;
+}
+
+/*
+ * Looks at the next items of the folder shown for files written since they
+ * were listed, and draws the frame again when there are some.  A long
+ * folder is gone through over several checks.
+ */
+static void
+ui_tick_entries(
+	struct fm_app *app,
+	struct fm_tab *tab)
+{
+	size_t changed;
+
+	/* The items from where the last check stopped; from the first one again after the last. */
+	if (tab->check_next >= tab->listing.count)
+		tab->check_next = 0;
+	changed = fm_dir_refresh(&tab->listing, tab->check_next, UI_CHECK_ITEMS);
+	tab->check_next += UI_CHECK_ITEMS;
+
+	/* The new sizes and times are shown. */
+	if (changed != 0U)
+		app->dirty = 1;
 }
 
 /*
