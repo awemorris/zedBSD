@@ -61,6 +61,9 @@
 /* The most textures of images kept at once (and so the most descriptor sets their pool makes). */
 #define PAINT_GPU_TEXTURES_MAX		128U
 
+/* The most shared images the renderer keeps imported (shared-image.h), beside the textures of images. */
+#define PAINT_GPU_SHARED_MAX		64U
+
 /* A texture's sides are rounded up to a multiple of this many texels, and are at most PAINT_GPU_TEXTURE_EDGE. */
 #define PAINT_GPU_TEXTURE_STEP		16U
 #define PAINT_GPU_TEXTURE_EDGE		4096U
@@ -232,6 +235,13 @@ struct paint_gpu {
 	int replay_blocked;
 	/* Whether the frame staged last left a canvas out for want of memory: its group pictures are not kept. */
 	int image_missing;
+	/*
+	 * Shared images (shared-image.c): whether the device reads images of other devices, the images the last frame
+	 * staged holds until it has finished, and those that could not be read.
+	 */
+	int shared_images;
+	struct wb_vector shared_held;
+	struct wb_vector shared_failures;
 	struct wb_vector replay_images;
 	/* What the frame's url() programs cost on the CPU, for the groups it draws there (paint_budget). */
 	struct paint_budget budget;

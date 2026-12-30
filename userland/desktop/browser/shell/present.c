@@ -90,6 +90,7 @@ shell_present_open(
 	const char *asked;
 	VkResult error;
 	int failed;
+	int named;
 	int status;
 
 	/* Nothing is owned yet. */
@@ -121,7 +122,8 @@ shell_present_open(
 	}
 
 	/* The extensions that read images of other devices are named too where the instance has them. */
-	if (present_share_extensions(extensions, extension_count, names, &name_count)) {
+	named = present_share_extensions(extensions, extension_count, names, &name_count);
+	if (named) {
 		extensions = names;
 		extension_count = name_count;
 		present->share_instance = 1;
