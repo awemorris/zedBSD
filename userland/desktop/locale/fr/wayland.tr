@@ -621,6 +621,8 @@ msg	The Wi-Fi device failed while joining {1}; the key was not checked and not s
 msg	No notifications	Aucune notification
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	Effacer toutes les notifications
+# userland/desktop/wayland/notify-shell.c:209
+msg	System	Système
 # userland/desktop/wayland/notify-system.c:192
 msg	{1}% of the battery is left	{1}% de batterie restante
 # userland/desktop/wayland/notify-system.c:198
