@@ -245,6 +245,10 @@ application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
 draws over the glass is a faint white, never a black. The white edge the
 compositor draws round glass is about a third as strong on dark glass as on
 light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
+In the dark appearance the edge of a window's panels, and of a body without
+panels, is drawn over the application's image (`kwl_panels_rims` in
+`userland/desktop/wayland/panels.c`): an application may fill a panel with its
+own opaque ground, and a dark window over another could not be told from it.
 
 A field and a lit button in a title bar (`kwl_titlebar_ground`) are the bar's
 black without the scene behind it, so they lie a little deeper than the title
