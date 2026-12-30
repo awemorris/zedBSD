@@ -116,3 +116,12 @@ t(css('a', 'background')); t(css('b', 'background')); t(css('c', 'background'));
 = linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) no-repeat scroll 10px 20% / auto 5px padding-box border-box, none repeat fixed 0% 0% / auto content-box content-box, rgba(0, 255, 0, 0.533) none repeat scroll 0% 0% / auto padding-box border-box
 = rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box
 = true
+@@ fixed-in-frame http
+<iframe id=f height=100 srcdoc="<div style='height:900px'></div><div id=x style='position:fixed;top:50px;height:10px'>x</div><p id=y>y"></iframe><div style=height:3000px></div><script>onload = function () { var d = $('f').contentDocument;
+$('f').style.marginTop = '1000px'; d.getElementById('x').scrollIntoView(); t(scrollY); d.getElementById('y').scrollIntoView(); t(scrollY > 900) }</script>
+= 0
+= true
+@@ transition-long-list http
+<p id=a style="transition:a1 1s,a2 1s,a3 1s,a4 1s,a5 1s,a6 1s,a7 1s,a8 1s,a9 1s,b1 1s,b2 1s,b3 1s,b4 1s,b5 1s,b6 1s,b7 1s,b8 1s,b9 1s,c1 1s,c2 1s,c3 1s,c4 1s,width 1s;width:10px">x<script>onload = function () { requestAnimationFrame(function () { $('a').offsetWidth; $('a').style.width = '500px';
+t($('a').offsetWidth < 100, document.getAnimations().length) }) }</script>
+= true 1
