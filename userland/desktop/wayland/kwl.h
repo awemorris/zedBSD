@@ -3152,10 +3152,11 @@ struct kwl_object *kwl_glass_bar_cover(struct kwl_server *server);
 #define KWL_STATUS_ICON_VOLUME		0x10U
 #define KWL_STATUS_ICON_BATTERY		0x20U
 #define KWL_STATUS_ICON_ONLINE		0x40U
-#define KWL_STATUS_ICON_ALL		0x7fU
+#define KWL_STATUS_ICON_RECORDING	0x80U
+#define KWL_STATUS_ICON_ALL		0xffU
 
 /* Draws the status icons the flags name, each at its x about a bar's top (shell.c; both looks' bars). */
-void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t ime_x, int32_t media_x, int32_t online_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
+void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t recording_x, int32_t ime_x, int32_t media_x, int32_t online_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
 
 /* Tells whether the battery shows plugged in or charging (shell.c). */
 unsigned kwl_shell_battery_plugged(const struct kwl_server *server);
@@ -3675,6 +3676,16 @@ int kwl_status_panel_box(struct kwl_server *server, struct kwl_overlay_box *box)
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
 void kwl_status_panel_open(struct kwl_server *server, unsigned slot);
+
+/* The marks of the running recordings (the bits of kwl_recording_bar_state). */
+#define KWL_RECORDING_MICROPHONE	1U
+#define KWL_RECORDING_SOUND		2U
+
+/* The status's recording marks (recording-bar.c): kwl_recording_bar_width counts the slots they take, 0, 1 or 2. */
+void kwl_recording_bar_tick(struct kwl_server *server, uint64_t now);
+int kwl_recording_bar_width(void);
+void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top);
+unsigned kwl_recording_bar_state(void);
 
 /* Cloud Storage bar icon and status panel state (online-bar.c). */
 void kwl_online_bar_set_program(const char *path);

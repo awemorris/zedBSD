@@ -6,10 +6,14 @@
  */
 
 /*
- * The login of an SMB connection and what keeps it: NEGOTIATE, the two
- * SESSION_SETUPs with NTLMv2 inside SPNEGO, the keys of the session and ECHO
- * (MS-SMB2 3.2.4.2, 3.2.5.2, 3.2.5.3).  Every answer is checked in full
- * before anything of it is kept.
+ * The session of an SMB connection: NEGOTIATE, the two SESSION_SETUPs with
+ * NTLMv2 inside SPNEGO, the keys of the session, the trees, the check of the
+ * negotiation, ECHO and LOGOFF (MS-SMB2 3.2.4.2, 3.2.5.2, 3.2.5.3, 3.2.5.5).
+ * Every answer is checked in full before anything of it is kept.
+ *
+ * With 3.0 and 3.0.2, and with 2.1 when 3.x was offered, the NEGOTIATE was
+ * not protected: the first tree is followed by a signed VALIDATE_NEGOTIATE_INFO
+ * whose answer must repeat it, and the tree is not reported before that.
  *
  * A session without keys (anonymous, or let in as a guest) signs and
  * encrypts nothing and checks no signature; a guest is refused unless it was
@@ -56,6 +60,29 @@
 #define SESSION_IS_NULL		0x0002U
 #define SESSION_ENCRYPT_DATA	0x0004U
 
+/* The longest name of a share, in bytes of UTF-8. */
+#define SHARE_MAX		255U
+
+/* The path of a tree, "\\host\share": its bytes of UTF-8 and of UTF-16. */
+#define TREE_PATH_TEXT		(2U + 255U + 1U + SHARE_MAX + 1U)
+#define TREE_PATH_ROOM		(2U * TREE_PATH_TEXT)
+
+/* The share types and flags of the answer of a TREE_CONNECT (2.2.10). */
+#define SHARE_TYPE_DISK		0x01U
+#define SHARE_TYPE_PIPE		0x02U
+#define SHARE_TYPE_PRINT	0x03U
+#define SHAREFLAG_ENCRYPT_DATA	0x00008000U
+#define SHARE_CAP_DFS		0x00000008U
+
+/* The check of the negotiation (2.2.31.4): its code, the bytes of its answer and of its request without the dialects. */
+#define FSCTL_VALIDATE		0x00140204U
+#define VALIDATE_OUTPUT		24U
+#define VALIDATE_INPUT_FIXED	24U
+
+/* The fixed part of an IOCTL request (2.2.31), and the flag of a file system control. */
+#define IOCTL_FIXED		56U
+#define IOCTL_IS_FSCTL		0x00000001U
+
 /* The fixed part of a SESSION_SETUP request, and where its blob starts in the message. */
 #define SETUP_FIXED		24U
 #define SETUP_BLOB_AT		(SMB_HEADER_SIZE + SETUP_FIXED)
@@ -74,6 +101,13 @@ static void authenticate_send(struct smb_client *client, const uint8_t *token, s
 static void login_take(struct smb_client *client, const struct smb_header *header, uint8_t *message, size_t size);
 static void keys_take(struct smb_client *client, const struct smb_header *header, uint8_t *message, size_t size,
     const uint8_t *blob, size_t blob_size);
+static size_t dialects_put(const struct smb_client *client, uint8_t *out);
+static int tree_answer(struct smb_client *client, struct smb_group *group, const struct smb_header *header,
+    const uint8_t *message, size_t size);
+static void tree_forget(struct smb_client *client, uint32_t id);
+static void validate_send(struct smb_client *client);
+static void validate_take(struct smb_client *client, const struct smb_header *header, const uint8_t *message, size_t size);
+static int validate_check(const struct smb_client *client, const uint8_t *message, size_t size);
 
 /*
  * Queues NEGOTIATE with every dialect of the range and, for 3.1.1, its
@@ -136,6 +170,12 @@ smb_session_own(
 		return;
 	}
 
+	/* The check of the negotiation, also when a LOGOFF was queued after it. */
+	if (pending->command == SMB_COMMAND_IOCTL && client->validate == SMB_VALIDATE_SENT) {
+		validate_take(client, header, message, size);
+		return;
+	}
+
 	/* The engine asked nothing else. */
 	protocol_fail(client);
 }
@@ -154,9 +194,18 @@ smb_session_answer(
 	const uint8_t *body;
 	int error;
 
-	/* Nothing of the answer of an ECHO is kept, only its form is checked. */
-	(void)client;
-	if (group->reply.type == SMB_REPLY_ECHO && header->status == 0U) {
+	/* A tree has more to keep than a status. */
+	if (group->reply.type == SMB_REPLY_TREE) {
+		error = tree_answer(client, group, header, message, size);
+		return error;
+	}
+
+	/* A tree being left is gone, whatever the server answers. */
+	if (group->reply.type == SMB_REPLY_TREE_END)
+		tree_forget(client, group->tree);
+
+	/* Nothing of the other answers is kept; only the form of a success is checked. */
+	if (header->status == 0U) {
 		error = smb_wire_body(message, size, 4U, 4U, &body);
 		if (error != 0)
 			return EPROTO;
@@ -167,14 +216,175 @@ smb_session_answer(
 }
 
 /*
- * What is left to do after an answer was taken.
+ * What is left to do after an answer was taken: the check of the negotiation
+ * is sent when a tree waits for it and a credit is free.
  */
 void
 smb_session_poll(
 	struct smb_client *client)
 {
-	/* Nothing waits for a credit. */
-	(void)client;
+	/* Only a ready session has a tree waiting for it. */
+	if (client->validate != SMB_VALIDATE_WANTED || client->state != SMB_STATE_READY)
+		return;
+
+	/* Without a credit it waits for the next answer. */
+	if (client->credits == 0U)
+		return;
+
+	validate_send(client);
+}
+
+/*
+ * Queues TREE_CONNECT to a share of the host.
+ */
+int
+smb_client_tree(
+	struct smb_client *client,
+	const char *share,
+	uint32_t *id)
+{
+	char text[TREE_PATH_TEXT];
+	uint8_t path[TREE_PATH_ROOM];
+	uint8_t body[8];
+	struct smb_message message;
+	const char *separator;
+	size_t path_size;
+	size_t length;
+	unsigned used;
+	unsigned index;
+	int error;
+
+	/* The caller gives a share and takes the id. */
+	if (share == NULL || id == NULL)
+		return EINVAL;
+
+	/* Only a ready connection takes requests. */
+	error = smb_engine_ready(client);
+	if (error != 0)
+		return error;
+
+	/* A share's name is 1 to 255 bytes and no path. */
+	length = strlen(share);
+	separator = strpbrk(share, "/\\");
+	if (length == 0U || length > SHARE_MAX || separator != NULL)
+		return EINVAL;
+
+	/* The path "\\host\share", which must be UTF-8. */
+	memcpy(text, "\\\\", 2U);
+	memcpy(text + 2U, client->host, strlen(client->host));
+	path_size = 2U + strlen(client->host);
+	text[path_size] = '\\';
+	memcpy(text + path_size + 1U, share, length + 1U);
+	error = smb_name_text(text, path, sizeof(path), &path_size);
+	if (error != 0)
+		return error;
+
+	/* While the negotiation is not checked, trees go one at a time. */
+	if ((client->trees_coming != 0U && client->validate != SMB_VALIDATE_NONE) ||
+	    client->validate == SMB_VALIDATE_WANTED || client->validate == SMB_VALIDATE_SENT)
+		return EAGAIN;
+
+	/* A place in the table for it, besides the trees on their way. */
+	used = client->trees_coming;
+	for (index = 0U; index < SMB_ENGINE_TREES; index++) {
+		if (client->trees[index].used)
+			used++;
+	}
+
+	/* The table has no room for one more. */
+	if (used >= SMB_ENGINE_TREES)
+		return ENOMEM;
+
+	/* The request (2.2.9): the path follows the fixed part. */
+	memset(body, 0, sizeof(body));
+	smb_put16(body, 9U);
+	smb_put16(body + 4, (uint16_t)(SMB_HEADER_SIZE + sizeof(body)));
+	smb_put16(body + 6, (uint16_t)path_size);
+	memset(&message, 0, sizeof(message));
+	message.command = SMB_COMMAND_TREE_CONNECT;
+	message.head = body;
+	message.head_size = sizeof(body);
+	message.tail = path;
+	message.tail_size = path_size;
+	error = smb_engine_send(client, &message, 1U, SMB_REPLY_TREE, 0U, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	client->trees_coming++;
+	return 0;
+}
+
+/*
+ * Queues TREE_DISCONNECT; the tree takes no more requests.
+ */
+int
+smb_client_tree_end(
+	struct smb_client *client,
+	uint32_t tree,
+	uint32_t *id)
+{
+	static const uint8_t body[4] = { 4U, 0U, 0U, 0U };
+	struct smb_message message;
+	struct smb_tree *connected;
+	int error;
+
+	/* The caller takes the id. */
+	if (id == NULL)
+		return EINVAL;
+
+	/* Only a ready connection takes requests. */
+	error = smb_engine_ready(client);
+	if (error != 0)
+		return error;
+
+	/* A tree that is connected and not already being left. */
+	connected = smb_engine_tree(client, tree);
+	if (connected == NULL)
+		return EINVAL;
+
+	/* The request is sent in the tree, encrypted when the tree asks. */
+	memset(&message, 0, sizeof(message));
+	message.command = SMB_COMMAND_TREE_DISCONNECT;
+	message.head = body;
+	message.head_size = sizeof(body);
+	error = smb_engine_send(client, &message, 1U, SMB_REPLY_TREE_END, tree, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	connected->leaving = 1;
+	return 0;
+}
+
+/*
+ * Queues LOGOFF; after its answer the connection ends.
+ */
+int
+smb_client_logoff(
+	struct smb_client *client,
+	uint32_t *id)
+{
+	static const uint8_t body[4] = { 4U, 0U, 0U, 0U };
+	struct smb_message message;
+	int error;
+
+	/* The caller takes the id. */
+	if (id == NULL)
+		return EINVAL;
+
+	/* A request of a fixed body in no tree. */
+	memset(&message, 0, sizeof(message));
+	message.command = SMB_COMMAND_LOGOFF;
+	message.head = body;
+	message.head_size = sizeof(body);
+	error = smb_engine_send(client, &message, 1U, SMB_REPLY_LOGOFF, 0U, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	client->state = SMB_STATE_LEAVING;
+	return 0;
 }
 
 /*
@@ -212,10 +422,8 @@ negotiate_write(
 	struct smb_client *client,
 	uint8_t *body)
 {
-	static const uint16_t dialects[4] = { SMB_DIALECT_210, SMB_DIALECT_300, SMB_DIALECT_302, SMB_DIALECT_311 };
 	uint8_t data[2U * SMB_NAME_PART_UNITS + 2U];
 	size_t host_size;
-	size_t index;
 	size_t count;
 	size_t at;
 	int error;
@@ -232,13 +440,7 @@ negotiate_write(
 
 	/* The dialects of the range, oldest first. */
 	memset(body, 0, NEGOTIATE_ROOM);
-	count = 0U;
-	for (index = 0U; index < 4U; index++) {
-		if (dialects[index] >= client->dialect_min && dialects[index] <= client->dialect_max) {
-			smb_put16(body + 36U + 2U * count, dialects[index]);
-			count++;
-		}
-	}
+	count = dialects_put(client, body + 36U);
 
 	/* The fixed part. */
 	smb_put16(body, 36U);
@@ -1019,4 +1221,263 @@ keys_take(
 	cryc_wipe(client->session_key, sizeof(client->session_key));
 	client->keyed = 1;
 	client->sealing = cipher != 0U;
+}
+
+/* Writes the dialects of the range, oldest first, and returns how many they are. */
+static size_t
+dialects_put(
+	const struct smb_client *client,
+	uint8_t *out)
+{
+	static const uint16_t dialects[4] = { SMB_DIALECT_210, SMB_DIALECT_300, SMB_DIALECT_302, SMB_DIALECT_311 };
+	size_t index;
+	size_t count;
+
+	/* Those between the ends. */
+	count = 0U;
+	for (index = 0U; index < 4U; index++) {
+		if (dialects[index] >= client->dialect_min && dialects[index] <= client->dialect_max) {
+			smb_put16(out + 2U * count, dialects[index]);
+			count++;
+		}
+	}
+
+	/* Succeeded. */
+	return count;
+}
+
+/* Takes the answer of a TREE_CONNECT (3.2.5.5) into the table and the reply. */
+static int
+tree_answer(
+	struct smb_client *client,
+	struct smb_group *group,
+	const struct smb_header *header,
+	const uint8_t *message,
+	size_t size)
+{
+	const uint8_t *body;
+	struct smb_tree *tree;
+	uint32_t share_flags;
+	uint32_t capabilities;
+	unsigned flags;
+	unsigned index;
+	uint8_t type;
+	int error;
+
+	/* It is no longer on its way, whatever it says. */
+	client->trees_coming--;
+	if (header->status != 0U)
+		return 0;
+
+	/*
+	 * The header of an asynchronous answer has the AsyncId where TreeId
+	 * would be (MS-SMB2 2.2.1.1), so a tree answered that way has no id
+	 * and only this request fails.
+	 */
+	if ((header->flags & SMB_HEADER_ASYNC) != 0U)
+		return EPROTO;
+
+	/* The fixed body. */
+	error = smb_wire_body(message, size, 16U, 16U, &body);
+	if (error != 0)
+		return EPROTO;
+
+	/* A disk, a pipe or a printer. */
+	type = body[2];
+	flags = 0U;
+	if (type == SHARE_TYPE_DISK)
+		flags = SMB_TREE_DISK;
+	else if (type == SHARE_TYPE_PIPE)
+		flags = SMB_TREE_PIPE;
+	else if (type != SHARE_TYPE_PRINT)
+		return EPROTO;
+
+	/* Whether it asks for encryption, and whether it is part of DFS. */
+	share_flags = smb_get32(body + 4);
+	if ((share_flags & SHAREFLAG_ENCRYPT_DATA) != 0U)
+		flags |= SMB_TREE_ENCRYPTED;
+	capabilities = smb_get32(body + 8);
+	if ((capabilities & SHARE_CAP_DFS) != 0U)
+		flags |= SMB_TREE_DFS;
+
+	/* A tree id the server gives twice makes no sense. */
+	for (index = 0U; index < SMB_ENGINE_TREES; index++) {
+		if (client->trees[index].used && client->trees[index].id == header->tree) {
+			protocol_fail(client);
+			return 0;
+		}
+	}
+
+	/* A share that must be encrypted cannot be used without a key and a cipher. */
+	if ((flags & SMB_TREE_ENCRYPTED) != 0U && (!client->keyed || !client->sealing)) {
+		group->reply.status = SMB_STATUS_ACCESS_DENIED;
+		return 0;
+	}
+
+	/* A free place, which the request made sure of. */
+	tree = NULL;
+	for (index = 0U; index < SMB_ENGINE_TREES && tree == NULL; index++) {
+		if (!client->trees[index].used)
+			tree = &client->trees[index];
+	}
+
+	/* None left means the server answered more trees than were asked for. */
+	if (tree == NULL) {
+		protocol_fail(client);
+		return 0;
+	}
+
+	/* Keeps it, with whatever id the server chose, and tells the caller. */
+	tree->used = 1;
+	tree->leaving = 0;
+	tree->id = header->tree;
+	tree->flags = flags;
+	group->reply.tree = header->tree;
+	group->reply.tree_flags = flags;
+	group->reply.maximal_access = smb_get32(body + 12);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Takes a tree being left out of the table. */
+static void
+tree_forget(
+	struct smb_client *client,
+	uint32_t id)
+{
+	unsigned index;
+
+	/* Only one being left has that answer. */
+	for (index = 0U; index < SMB_ENGINE_TREES; index++) {
+		if (client->trees[index].used && client->trees[index].leaving && client->trees[index].id == id)
+			client->trees[index].used = 0;
+	}
+}
+
+/* Queues the signed VALIDATE_NEGOTIATE_INFO in the tree that waits (3.2.5.5). */
+static void
+validate_send(
+	struct smb_client *client)
+{
+	uint8_t body[IOCTL_FIXED];
+	uint8_t input[VALIDATE_INPUT_FIXED + 2U * 4U];
+	struct smb_message message;
+	size_t count;
+	size_t size;
+	int error;
+
+	/* What the client sent in NEGOTIATE (2.2.31.4). */
+	memset(input, 0, sizeof(input));
+	smb_put32(input, client->capabilities);
+	memcpy(input + 4, client->guid, sizeof(client->guid));
+	smb_put16(input + 20, client->mode);
+	count = dialects_put(client, input + VALIDATE_INPUT_FIXED);
+	smb_put16(input + 22, (uint16_t)count);
+	size = VALIDATE_INPUT_FIXED + 2U * count;
+
+	/* A file system control on no file, whose answer holds the server's side. */
+	memset(body, 0, sizeof(body));
+	smb_put16(body, 57U);
+	smb_put32(body + 4, FSCTL_VALIDATE);
+	memset(body + 8, 0xff, 16U);
+	smb_put32(body + 24, (uint32_t)(SMB_HEADER_SIZE + IOCTL_FIXED));
+	smb_put32(body + 28, (uint32_t)size);
+	smb_put32(body + 44, VALIDATE_OUTPUT);
+	smb_put32(body + 48, IOCTL_IS_FSCTL);
+
+	/* Queues it as the engine's own; without room it waits for the next answer. */
+	memset(&message, 0, sizeof(message));
+	message.command = SMB_COMMAND_IOCTL;
+	message.length = (uint32_t)size;
+	message.head = body;
+	message.head_size = sizeof(body);
+	message.tail = input;
+	message.tail_size = size;
+	error = smb_engine_send(client, &message, 1U, SMB_REPLY_TREE, client->held.tree, NULL);
+	if (error == EAGAIN) {
+		return;
+	} else if (error == ENOMEM) {
+		smb_engine_fail(client, ENOMEM, SMB_FAILURE_MEMORY, 0U);
+		return;
+	} else if (error != 0) {
+		protocol_fail(client);
+		return;
+	}
+
+	/* The held tree waits for the answer. */
+	client->validate = SMB_VALIDATE_SENT;
+}
+
+/* Takes the answer of the check of the negotiation and gives the tree that waited. */
+static void
+validate_take(
+	struct smb_client *client,
+	const struct smb_header *header,
+	const uint8_t *message,
+	size_t size)
+{
+	int error;
+
+	/* A server that refuses the check was not the one that negotiated; one that does not know it is believed. */
+	error = 0;
+	if (header->status == SMB_STATUS_ACCESS_DENIED)
+		error = EPROTO;
+	else if (header->status == 0U)
+		error = validate_check(client, message, size);
+
+	/* The negotiation was changed on the way. */
+	if (error != 0) {
+		smb_engine_fail(client, EPROTO, SMB_FAILURE_DOWNGRADE, header->status);
+		return;
+	}
+
+	/* The tree is reported now. */
+	client->validate = SMB_VALIDATE_NONE;
+	client->report = client->held;
+	client->reported = 1;
+}
+
+/* Whether the answer of VALIDATE_NEGOTIATE_INFO repeats the NEGOTIATE.  Returns 0 or EPROTO. */
+static int
+validate_check(
+	const struct smb_client *client,
+	const uint8_t *message,
+	size_t size)
+{
+	const uint8_t *body;
+	const uint8_t *output;
+	uint32_t code;
+	uint32_t offset;
+	uint32_t length;
+	uint32_t capabilities;
+	uint16_t mode;
+	uint16_t dialect;
+	int differs;
+	int error;
+
+	/* The answer of an IOCTL (2.2.32), of the same control. */
+	error = smb_wire_body(message, size, 49U, 48U, &body);
+	if (error != 0)
+		return EPROTO;
+	code = smb_get32(body + 4);
+	offset = smb_get32(body + 32);
+	length = smb_get32(body + 36);
+	if (code != FSCTL_VALIDATE || length != VALIDATE_OUTPUT)
+		return EPROTO;
+	error = smb_wire_slice(message, size, offset, length, SMB_HEADER_SIZE + 48U, &output);
+	if (error != 0)
+		return EPROTO;
+
+	/* The server's capabilities, id, mode and dialect, as NEGOTIATE told them. */
+	capabilities = smb_get32(output);
+	differs = memcmp(output + 4, client->server_guid, sizeof(client->server_guid));
+	mode = smb_get16(output + 20);
+	dialect = smb_get16(output + 22);
+	if (capabilities != client->server_capabilities || differs != 0 || mode != client->server_mode ||
+	    dialect != client->facts.dialect)
+		return EPROTO;
+
+	/* Succeeded. */
+	return 0;
 }
