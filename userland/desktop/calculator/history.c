@@ -17,11 +17,13 @@
  *
  * Several windows share the file: a save reads it again, takes out the lines
  * this window removed, puts in the calculations it added, and replaces the
- * file in one step, so that another window's calculations stay.
+ * file in one step, so that another window's calculations stay.  The lock of
+ * "history.lock" beside it is held from the reading to the replacing.
  */
 
 #include "history.h"
 
+#include <sys/file.h>
 #include <sys/stat.h>
 
 #include <errno.h>
@@ -30,9 +32,10 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The file, the name it is written under, and its first line. */
+/* The file, the name it is written under, the file a writer locks, and its first line. */
 #define HISTORY_NAME		"history"
 #define HISTORY_NEW_NAME	"history.new"
+#define HISTORY_LOCK_NAME	"history.lock"
 #define HISTORY_FIRST_LINE	"calculator-history 1"
 
 /* The largest file read, the bytes read at once, and the room of a line: longer ones are skipped. */
@@ -70,6 +73,7 @@ struct history_item {
 static struct calc_history_entry history_found[CALC_HISTORY_MAX];
 static struct history_item history_order[2 * CALC_HISTORY_MAX];
 
+static int history_lock(const char *folder);
 static int history_read(const char *folder, struct history_reading *reading);
 static int history_read_open(int fd, struct history_reading *reading);
 static void history_take_line(struct history_reading *reading, const char *line, size_t length, int long_line);
@@ -252,6 +256,7 @@ calc_history_save(
 {
 	struct history_reading reading;
 	int count;
+	int lock;
 	int error;
 
 	/* Nothing to keep, nowhere to keep it, or a file that is not ours. */
@@ -264,6 +269,11 @@ calc_history_save(
 	if (history->removed_count > CALC_HISTORY_MAX)
 		return ENOSPC;
 
+	/* No other window's save falls between the reading and the replacing. */
+	lock = history_lock(history->folder);
+	if (lock < 0)
+		return errno;
+
 	/* The file's calculations, without the ones removed here. */
 	memset(&reading, 0, sizeof(reading));
 	reading.entries = history_found;
@@ -273,15 +283,17 @@ calc_history_save(
 	error = history_read(history->folder, &reading);
 	if (reading.foreign != 0)
 		history->locked = 1;
-	if (error != 0)
-		return error;
 
 	/* The new file, in place of the old one. */
-	count = history_merge(history, reading.count);
-	error = history_write(history->folder, count);
+	if (error == 0) {
+		count = history_merge(history, reading.count);
+		error = history_write(history->folder, count);
+	}
+	if (error == 0)
+		history_written(history);
+	(void)close(lock);
 	if (error != 0)
 		return error;
-	history_written(history);
 
 	/* Succeeded. */
 	return 0;
@@ -296,6 +308,7 @@ calc_history_forget_file(
 	struct calc_history *history)
 {
 	struct history_reading reading;
+	int lock;
 	int error;
 	int i;
 
@@ -304,6 +317,11 @@ calc_history_forget_file(
 	if (history->locked != 0)
 		return EPERM;
 
+	/* No other window's save falls between the reading and the replacing. */
+	lock = history_lock(history->folder);
+	if (lock < 0)
+		return errno;
+
 	/* Only a history is written over. */
 	memset(&reading, 0, sizeof(reading));
 	reading.entries = history_found;
@@ -311,10 +329,9 @@ calc_history_forget_file(
 	error = history_read(history->folder, &reading);
 	if (reading.foreign != 0)
 		history->locked = 1;
-	if (error != 0)
-		return error;
-
-	error = history_write(history->folder, 0);
+	if (error == 0)
+		error = history_write(history->folder, 0);
+	(void)close(lock);
 	if (error != 0)
 		return error;
 
@@ -327,6 +344,36 @@ calc_history_forget_file(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Takes the lock beside the file; returns its descriptor, held until closed, or -1 with errno set. */
+static int
+history_lock(
+	const char *folder)
+{
+	char path[HISTORY_PATH_ROOM];
+	int fd;
+	int result;
+	int error;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", folder, HISTORY_LOCK_NAME);
+	fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+	if (fd < 0)
+		return -1;
+
+	/* Waits for another window's save. */
+	do {
+		result = flock(fd, LOCK_EX);
+	} while (result != 0 && errno == EINTR);
+	if (result != 0) {
+		error = errno;
+		(void)close(fd);
+		errno = error;
+		return -1;
+	}
+
+	/* Succeeded: the lock is held. */
+	return fd;
 }
 
 /*
