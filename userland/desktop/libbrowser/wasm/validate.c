@@ -262,8 +262,8 @@ validate_name_function(
 	memcpy(text, error->text, sizeof(text));
 	text[sizeof(text) - 1U] = '\0';
 
-	/* The number counts the imported functions too. */
-	snprintf(error->text, sizeof(error->text), "Compiling function #%u failed: %s", (unsigned)function, text);
+	/* The number counts the imported functions too; 120 bytes of text always fit after it. */
+	snprintf(error->text, sizeof(error->text), "Compiling function #%u failed: %.120s", (unsigned)function, text);
 }
 
 /* The name of a value type, for a message. */
