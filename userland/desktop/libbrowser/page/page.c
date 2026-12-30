@@ -877,11 +877,13 @@ page_trace(
 				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
 		}
 	}
-	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->scroll_motions[index].scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->bar_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);

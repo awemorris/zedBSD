@@ -151,6 +151,19 @@ ml_feed_keep(
 }
 
 /*
+ * Sends nothing.
+ */
+int
+ml_feed_send(
+	struct ml_feed *feed,
+	struct ml_letter *letter)
+{
+	(void)feed;
+	(void)letter;
+	return ENOMEM;
+}
+
+/*
  * Has no draft to read back.
  */
 int

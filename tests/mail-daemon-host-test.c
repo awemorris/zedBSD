@@ -71,6 +71,8 @@ struct window {
 	unsigned body_state;		/* of the body last told (MB_BODY_*) */
 	char body_key[MB_KEY_ROOM];
 	int away;			/* the resident is told to be away */
+	int sent;			/* SENT news taken */
+	int sent_error;			/* of the last one */
 };
 
 /* A buffer that grows while a request's JSON is written. */
@@ -161,6 +163,9 @@ static void test_body_cap(void);
 static void test_stop_while_fetching(void);
 static void run_bodies(void);
 static void test_window_feed(void);
+static void test_window_send(void);
+static struct ml_letter *window_letter(const char *to, const char *cc, const char *subject);
+static int service_sent(const char *mid, char **raw, size_t *length);
 static void test_google(void);
 static void test_google_budget(void);
 static void test_google_changes(void);
@@ -249,6 +254,7 @@ main(
 	test_change_refused();
 	run_bodies();
 	test_window_feed();
+	test_window_send();
 	test_google();
 	test_google_budget();
 	test_google_changes();
@@ -2195,6 +2201,261 @@ test_window_feed(void)
 	printf("E8 done\n");
 }
 
+/*
+ * The window sends through the resident: a message pressed while it is away
+ * goes once it runs, with the very bytes the window made; one the service
+ * refuses is counted as not sent.
+ */
+static void
+test_window_send(void)
+{
+	struct world world;
+	struct window window;
+	struct ml_feed *feed;
+	struct ml_letter *letter;
+	struct mb_draft *drafts;
+	char directory[512];
+	char account[700];
+	char sent_stream[17];
+	char mid[256];
+	char *made;
+	char *got;
+	char *data;
+	size_t made_length;
+	size_t got_length;
+	size_t count;
+	size_t damaged;
+	size_t index;
+	int64_t end;
+	int times;
+
+	/* A mailbox with a Drafts folder, as Graph's sending makes its draft there. */
+	data = mailbox_data(1U, 0U, 0U, 1U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	memset(&window, 0, sizeof(window));
+	CHECK(ol_kind_directory("mail", directory, sizeof(directory)) == 0);
+	(void)snprintf(account, sizeof(account), "%s/%s", directory, ID_A);
+	CHECK(ml_feed_open(directory, window_ready, NULL, &feed) == 0);
+	CHECK(window_messages(feed, &window, NULL, 1U, 20000));
+	CHECK(window.shown != NULL && (window.shown->allowed & ML_ALLOW_SEND) != 0U);
+
+	/* The resident away: Send stores the change, and the window closes. */
+	CHECK(world_stop_daemon(&world, SIGTERM) >= 0);
+	letter = window_letter("to-secret93@example.com", "cc-secret93@example.com", "SECRET_SUBJECT_91 \xe4\xbb\xb6\xe5\x90\x8d");
+	if (letter == NULL) {
+		ml_feed_close(feed);
+		world_end(&world);
+		return;
+	}
+	made_length = letter->length;
+	made = malloc(made_length + 1U);
+	memcpy(made, letter->raw, made_length + 1U);
+	(void)snprintf(mid, sizeof(mid), "%s", letter->message_id);
+	CHECK(ml_feed_send(feed, letter) == 0);
+	end = mono_ms() + 5000;
+	while (window.sent == 0 && mono_ms() < end) {
+		window_take(feed, &window);
+		sleep_ms(20);
+	}
+	CHECK(window.sent == 1 && window.sent_error == 0);
+	ml_feed_close(feed);
+	ml_shown_free(window.shown);
+	memset(&window, 0, sizeof(window));
+	drafts = NULL;
+	count = 0U;
+	CHECK(mb_drafts_read(account, &drafts, &count, &damaged) == 0);
+	CHECK(count == 0U);
+	mb_drafts_free(drafts, count);
+	CHECK(service_sent(mid, NULL, NULL) == 0);
+
+	/* It runs again: sent once, as the window made it. */
+	world_daemon(&world);
+	end = mono_ms() + 20000;
+	times = service_sent(mid, NULL, NULL);
+	while (times == 0 && mono_ms() < end) {
+		sleep_ms(100);
+		times = service_sent(mid, NULL, NULL);
+	}
+	sleep_ms(1000);
+	got = NULL;
+	got_length = 0U;
+	CHECK(service_sent(mid, &got, &got_length) == 1);
+	CHECK(got != NULL && got_length == made_length && memcmp(got, made, made_length) == 0);
+	free(got);
+	free(made);
+
+	/* It shows in Sent. */
+	CHECK(ml_feed_open(directory, window_ready, NULL, &feed) == 0);
+	CHECK(window_messages(feed, &window, NULL, 1U, 20000));
+	sent_stream[0] = '\0';
+	for (index = 0U; window.shown != NULL && index < window.shown->place_count; index++) {
+		if (window.shown->places[index].role == MB_ROLE_SENT)
+			(void)snprintf(sent_stream, sizeof(sent_stream), "%s", window.shown->places[index].stream);
+	}
+	CHECK(sent_stream[0] != '\0');
+	ml_feed_front(feed, 1);
+	ml_feed_show(feed, ID_A, sent_stream);
+	CHECK(window_messages(feed, &window, sent_stream, 1U, 20000));
+
+	/* A receiver the service refuses: the message is counted as not sent. */
+	server_plan("{\"rules\":[{\"when\":{\"path\":\"/send$\",\"count\":null},"
+		"\"do\":{\"status\":400,\"reason\":\"ErrorInvalidRecipients\"}}]}");
+	letter = window_letter("no-secret93@example.com", "", "SECRET_SUBJECT_91 refused");
+	if (letter != NULL) {
+		(void)snprintf(mid, sizeof(mid), "%s", letter->message_id);
+		window.sent = 0;
+		CHECK(ml_feed_send(feed, letter) == 0);
+	}
+	end = mono_ms() + 20000;
+	while ((window.shown == NULL || window.shown->unsent != 1U) && mono_ms() < end) {
+		window_take(feed, &window);
+		sleep_ms(20);
+	}
+	CHECK(window.sent == 1 && window.sent_error == 0);
+	CHECK(window.shown != NULL && window.shown->unsent == 1U);
+	CHECK(service_sent(mid, NULL, NULL) == 0);
+	server_plan("{\"rules\":[]}");
+
+	ml_feed_close(feed);
+	ml_shown_free(window.shown);
+	world_end(&world);
+	printf("S7 S8 done\n");
+}
+
+/* The message the window makes of what is written for the first account. */
+static struct ml_letter *
+window_letter(
+	const char *to,
+	const char *cc,
+	const char *subject)
+{
+	static struct ml_view view;
+	struct ml_letter *letter;
+	char notice[ML_TEXT_MAX];
+	int error;
+
+	memset(&view, 0, sizeof(view));
+	view.composing = 1;
+	(void)snprintf(view.online, sizeof(view.online), "%s", ID_A);
+	ml_view_writing_start(&view, NULL);
+	kl_field_set(&view.to, to);
+	kl_field_set(&view.cc, cc);
+	kl_field_set(&view.subject, subject);
+	kl_text_area_set(&view.body, "SECRET_SUBJECT_91 body\n");
+	letter = NULL;
+	error = ml_view_letter(&view, "secret93@example.com", time(NULL), &letter, notice, sizeof(notice));
+	CHECK(error == 0);
+	mb_draft_clear(&view.writing.draft);
+	return letter;
+}
+
+/* How often the service sent the message mid; with raw, the bytes it got (the caller's). */
+static int
+service_sent(
+	const char *mid,
+	char **raw,
+	size_t *length)
+{
+	static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	struct mj_value *map;
+	struct mj_value *root;
+	int64_t number;
+	const char *text;
+	const char *found;
+	char *body;
+	char *made;
+	unsigned long group;
+	size_t used;
+	size_t at;
+	unsigned bits;
+	int times;
+
+	body = NULL;
+	root = NULL;
+	if (ctrl_http("GET", "/data", NULL, &body) != 0 || body == NULL)
+		return -1;
+	if (ol_json_parse(body, strlen(body), &root) != 0) {
+		free(body);
+		return -1;
+	}
+	free(body);
+	times = 0;
+	number = 0;
+	map = ol_json_object(root, "sent");
+	if (map != NULL && ol_json_integer(map, mid, &number) == 0)
+		times = (int)number;
+
+	map = ol_json_object(root, "sent_raw");
+	text = NULL;
+	if (map != NULL)
+		text = ol_json_text(map, mid);
+	if (raw != NULL && text != NULL) {
+		made = malloc(strlen(text) + 1U);
+		used = 0U;
+		group = 0UL;
+		bits = 0U;
+		for (at = 0U; made != NULL && text[at] != '\0' && text[at] != '='; at++) {
+			found = strchr(digits, text[at]);
+			if (found == NULL)
+				continue;
+			group = (group << 6) | (unsigned long)(found - digits);
+			bits += 6U;
+			if (bits >= 8U) {
+				bits -= 8U;
+				made[used++] = (char)((group >> bits) & 0xffUL);
+			}
+		}
+		*raw = made;
+		*length = used;
+	}
+	mj_free(root);
+	return times;
+}
+
+/*
+ * The fields the window writes into, without libkeiland's widgets and the
+ * view's own drawing, which this test does not link.
+ */
+void
+kl_field_set(
+	struct kl_field *field,
+	const char *text)
+{
+	(void)snprintf(field->text, sizeof(field->text), "%s", text);
+	field->length = strlen(field->text);
+}
+
+void
+kl_text_area_set(
+	struct kl_text_area *area,
+	const char *text)
+{
+	(void)snprintf(area->text, sizeof(area->text), "%s", text);
+	area->length = strlen(area->text);
+}
+
+void
+ml_view_attach_clear(
+	struct ml_view *view)
+{
+	view->attachment_count = 0U;
+	view->attachment_bytes = 0U;
+}
+
+/* The window's log goes to the test's error stream, where the log check reads it. */
+void
+ml_log(const char *format, ...)
+{
+	va_list arguments;
+
+	va_start(arguments, format);
+	fputs("mail: ", stderr);
+	(void)vfprintf(stderr, format, arguments);
+	fputc('\n', stderr);
+	va_end(arguments);
+}
+
 /* The feed's wake-up: the test looks by itself. */
 static int
 window_ready(
@@ -2234,6 +2495,11 @@ window_take(
 			break;
 		case ML_FEED_STATUS:
 			window->away = news.status.running == 0;
+			break;
+		case ML_FEED_SENT:
+			window->sent++;
+			window->sent_error = news.error;
+			ml_kept_free(news.kept);
 			break;
 		default:
 			break;

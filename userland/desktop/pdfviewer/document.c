@@ -45,6 +45,7 @@
 #define DOCUMENT_THUMBNAIL_BYTES	((size_t)32 * 1024 * 1024)
 
 static int usable_size(double width, double height);
+static void read_outline(struct pv_document *document);
 static void turn_point(double width, double height, unsigned quarters, double *x, double *y);
 static void turn_text(double width, double height, unsigned quarters, struct pdf_page_text *text);
 static uint32_t *draw_turned(struct pv_document *document, struct pv_page *page, double scale, int width, int height, const char *what, size_t index);
@@ -120,6 +121,9 @@ pv_document_open(
 			document->tallest = document->pages[index].height;
 	}
 
+	/* The table of contents, when the document has one. */
+	read_outline(document);
+
 	/* Succeeded: the pages can be shown. */
 	return 0;
 }
@@ -142,8 +146,10 @@ pv_document_close(
 		pv_find_key_free(document->pages[index].find_key);
 	}
 
-	/* The pages themselves. */
+	/* The pages themselves, and the table of contents. */
 	free(document->pages);
+	pdf_document_outline_close(document->outline);
+	free(document->outline_open);
 
 	/* Closes libpdf's document. */
 	if (document->document != NULL)
@@ -493,6 +499,49 @@ usable_size(
 
 	/* A size to lay out. */
 	return 1;
+}
+
+/* Reads the document's table of contents, its first two levels shown; without one, or on failure, there is none. */
+static void
+read_outline(
+	struct pv_document *document)
+{
+	const struct pdf_outline_row *row;
+	size_t index;
+	int error;
+
+	/* What libpdf reads of it; the document is shown even when it cannot. */
+	error = pdf_document_outline_open(document->document, &document->outline);
+	if (error != 0) {
+		document->outline = NULL;
+		pv_log("OUTLINE failed error=%d", error);
+		return;
+	}
+
+	if (document->outline == NULL)
+		return;
+	if (document->outline->count == 0U) {
+		pdf_document_outline_close(document->outline);
+		document->outline = NULL;
+		return;
+	}
+
+	/* Which rows' children are shown. */
+	document->outline_open = calloc(document->outline->count, sizeof(document->outline_open[0]));
+	if (document->outline_open == NULL) {
+		pdf_document_outline_close(document->outline);
+		document->outline = NULL;
+		return;
+	}
+
+	/* The top rows' own, unless the document asks them closed. */
+	for (index = 0; index < document->outline->count; index++) {
+		row = &document->outline->rows[index];
+		if (row->depth == 0U && (row->flags & PDF_OUTLINE_CLOSED) == 0U)
+			document->outline_open[index] = 1U;
+	}
+
+	pv_log("OUTLINE rows=%lu", (unsigned long)document->outline->count);
 }
 
 /* Frees a page's raster and uncounts its bytes. */

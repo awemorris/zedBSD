@@ -84,6 +84,27 @@ fm_desktop_action(
 }
 
 /*
+ * Asks Settings to set an image as the wallpaper: it keeps a copy of its own
+ * and shows how it went on its Wallpaper page.
+ */
+void
+fm_desktop_set_wallpaper(
+	const char *path)
+{
+	char *arguments[5];
+	int error;
+
+	/* Settings, on the page, with the picture. */
+	arguments[0] = DESKTOP_SETTINGS;
+	arguments[1] = DESKTOP_WALLPAPER_PAGE;
+	arguments[2] = "set";
+	arguments[3] = (char *)path;
+	arguments[4] = NULL;
+	error = fm_apps_spawn(arguments);
+	fm_log("DESKTOP set-wallpaper path=%s error=%d", path, error);
+}
+
+/*
  * Handles a key of the file operations on the desktop: Delete moves the
  * selection to the trash, F2 changes a name, Ctrl+C, X and V copy, cut and
  * paste, Ctrl+D duplicates, Ctrl+Z undoes (with Shift, redoes), and

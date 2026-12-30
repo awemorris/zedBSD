@@ -2796,9 +2796,15 @@ inline_add_replaced(
 	struct inline_piece *piece;
 	layout_unit width;
 	int wrap;
+	int error;
 
 	/* Its margins, borders, paddings and size. */
 	layout_box_model(box, cutter->width);
+	error = layout_control_fit(cutter->tree, box, cutter->width, cutter->width);
+	if (error != 0) {
+		cutter->error = error;
+		return;
+	}
 	layout_replaced_size(box, cutter->width, cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
 	width = inline_pen_clamp((int64_t)box->margin[CSS_LEFT] + (int64_t)box->border[CSS_LEFT] +
 	    (int64_t)box->padding[CSS_LEFT] + (int64_t)box->width +
@@ -9639,6 +9645,10 @@ inline_textarea_lines(
 		}
 	}
 	*line_height = rows > 0 ? box->natural_height / (layout_unit)rows : 0;
+
+	/* A textarea sized by its content has its line's height, whatever rows says. */
+	if (box->field_line != 0)
+		*line_height = box->field_line;
 
 	/* Counts hard line breaks in the textarea's value (at least one line). */
 	lines = 1U;

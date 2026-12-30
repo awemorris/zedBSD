@@ -201,6 +201,7 @@ static int form_row_hidden(struct page *page, const struct dom_element *element)
 static int form_move_page(struct page *page, struct dom_element *element, int edit, int extend);
 static int form_typing(const char *text);
 static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, const char *text, long rows, unsigned modifiers, int *handled);
+static int form_list_bar_at(struct page *page, struct dom_element *select, int point_x, int point_y, const struct layout_box **out_box, struct layout_list_bar *bar, layout_unit *out_x, layout_unit *out_y);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
@@ -7518,6 +7519,164 @@ page_list_box_release(
 	if (select == NULL || canceled || !dom_is_connected(&select->node) || !dom_select_changed_since(select))
 		return 0;
 	return page_select_changed(page, select);
+}
+
+/*
+ * What the main button's press does on the scroll bar of a list box, after the focus moved (the default action of
+ * mousedown): an arrow moves the list by a row, the track by as much as the box shows toward the press, and the thumb
+ * is taken, to be moved by the drag (page_list_bar_drag).  Nothing is chosen.
+ */
+void
+page_list_bar_press(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *node;
+	struct dom_element *select;
+	struct layout_list_bar bar;
+	const struct layout_box *box;
+	layout_unit x;
+	layout_unit y;
+	double step;
+	int placed;
+
+	page->bar_pressed = NULL;
+
+	/* The list box under the point (its bar is the select's own: no row is there). */
+	(void)page_layout_current(page);
+	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_SELECT))
+		return;
+	select = (struct dom_element *)node;
+	placed = form_list_bar_at(page, select, pointer->x, pointer->y, &box, &bar, &x, &y);
+	if (!placed || x < bar.x || x >= bar.x + bar.width || y < 0 || y >= bar.height)
+		return;
+
+	/* The arrows, then the thumb, then the track on either side of it (a box with no room for a thumb has only arrows). */
+	if (y < bar.button) {
+		step = -(double)layout_to_px(box->list_rows->item);
+	} else if (y >= bar.height - bar.button) {
+		step = (double)layout_to_px(box->list_rows->item);
+	} else if (bar.thumb <= 0) {
+		return;
+	} else if (y >= bar.thumb_at && y < bar.thumb_at + bar.thumb) {
+		page->bar_pressed = select;
+		page->bar_offset = y - bar.thumb_at;
+		return;
+	} else if (y < bar.thumb_at) {
+		step = -(double)layout_to_px(bar.height);
+	} else {
+		step = (double)layout_to_px(bar.height);
+	}
+	(void)page_scroll_move(page, &select->node, 0.0, step, NULL);
+}
+
+/*
+ * The mouse moves with the main button held on a list box's thumb: the list scrolls so that the thumb stays under the
+ * pointer, wherever the pointer is.
+ */
+void
+page_list_bar_drag(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_element *select;
+	struct page_scroll_state state;
+	struct layout_list_bar bar;
+	const struct layout_box *box;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit x;
+	layout_unit y;
+	layout_unit place;
+	layout_unit room;
+	double target;
+	int placed;
+	int ranged;
+
+	select = page->bar_pressed;
+	if (select == NULL || (pointer->buttons & 1U) == 0U)
+		return;
+
+	/* A script may have taken the list out, made it a menu, disabled it or taken its bar away. */
+	(void)page_layout_current(page);
+	placed = form_list_bar_at(page, select, pointer->x, pointer->y, &box, &bar, &x, &y);
+	if (!placed || bar.thumb <= 0) {
+		page->bar_pressed = NULL;
+		return;
+	}
+	if (!page_frame_tree_at(page, select->node.document, (layout_unit)pointer->x * LAYOUT_UNIT, (layout_unit)pointer->y * LAYOUT_UNIT, &tree, &left, &top))
+		return;
+	ranged = page_user_scroll_range(tree, select, &state);
+	room = bar.track - bar.thumb;
+	if (!ranged || room <= 0)
+		return;
+
+	/* The place of the thumb on its track, and the scroll that puts it there. */
+	place = y - page->bar_offset - bar.track_at;
+	if (place < 0)
+		place = 0;
+	if (place > room)
+		place = room;
+	target = state.low_y + (double)place / (double)room * (state.high_y - state.low_y);
+	(void)page_scroll_move(page, &select->node, 0.0, target - state.y, NULL);
+}
+
+/* The main button's release lets go of a list box's thumb. */
+void
+page_list_bar_release(
+	struct page *page)
+{
+	page->bar_pressed = NULL;
+}
+
+/*
+ * Finds the scroll bar of a list box that can be used and where a point of the page is from the bar's top (x from the
+ * content box's left, as the bar's own places are).  Returns 0 for one that is not a list box, is disabled, has no box
+ * or no bar.
+ */
+static int
+form_list_bar_at(
+	struct page *page,
+	struct dom_element *select,
+	int point_x,
+	int point_y,
+	const struct layout_box **out_box,
+	struct layout_list_bar *bar,
+	layout_unit *out_x,
+	layout_unit *out_y)
+{
+	const struct layout_box *box;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit x;
+	layout_unit y;
+
+	if (!dom_is_connected(&select->node) || dom_select_list_rows(select) == 0 || dom_element_disabled(select))
+		return 0;
+	x = (layout_unit)point_x * LAYOUT_UNIT;
+	y = (layout_unit)point_y * LAYOUT_UNIT;
+	if (!page_frame_tree_at(page, select->node.document, x, y, &tree, &left, &top))
+		return 0;
+	box = layout_box_of(tree, &select->node);
+	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->list_rows == NULL ||
+	    !page_box_content_origin(tree, box, &select->node, &content_x, &content_y))
+		return 0;
+	x = (layout_unit)point_x * LAYOUT_UNIT - left;
+	y = (layout_unit)point_y * LAYOUT_UNIT - top;
+	if (!layout_point_into(box, &x, &y))
+		return 0;
+	layout_list_bar(box, layout_from_px((float)(select->scroll_y * box->style->zoom_eff)), bar);
+	if (bar->width <= 0)
+		return 0;
+	*out_box = box;
+	*out_x = x - content_x;
+	*out_y = y - content_y - bar->top;
+	return 1;
 }
 
 /*

@@ -1174,6 +1174,18 @@ msg	Output volume	Ausgabelautstärke
 # userland/desktop/settings/page-input.c:297
 msg	Muted	Stumm
 msg	{1} (default)	{1} (Standard)
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	Bild auswählen…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	Dieses Bild kann nicht als Hintergrundbild verwendet werden.
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	Das Bild konnte nicht gespeichert werden: {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	Hintergrundbild geändert
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	Der Name des Bildes ist zu lang.
+# userland/desktop/settings/look.c
+msg	Pictures	Bilder
 msg	Opaque windows	Undurchsichtige Fenster
 msg	{1} available	{1} verfügbar
 msg	No sound service	Kein Audiodienst

@@ -164,6 +164,37 @@ t(at('c','c0'), at('c','c1'), at('c','c2'), $('c').offsetWidth); t($('d').offset
 = 0,20,0 20,20,1 20,20,2 true
 = 20,20,0 0,40,1 40,20,1 60
 = true 20,20,1
+@@ caption-widens-table
+<table id=a style="width:20px"><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table>
+<table id=b style="width:20px;table-layout:fixed"><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table>
+<div style="width:50px"><table id=c><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table></div>
+<script>t($('a').offsetWidth, $('b').offsetWidth, $('c').offsetWidth)</script>
+= 90 90 90
+@@ smooth-scrolls-together
+<style>div.s{width:100px;height:100px;overflow:auto}div.s>div{height:3000px}</style><div class=s id=a><div></div></div><div class=s id=b><div></div></div>
+<script>onload = function () {
+  $('a').scrollTo({top: 900, behavior: 'smooth'}); $('b').scrollTo({top: 900, behavior: 'smooth'}); t($('a').scrollTop, $('b').scrollTop);
+  setTimeout(function () { t($('a').scrollTop < 900, $('b').scrollTop < 900); }, 60); }</script>
+= 0 0
+= true true
+@@ popover-attribute-changed
+<div id=a popover>a</div><div id=c popover=manual>c</div><script>
+['a', 'c'].forEach(function (x) { $(x).ontoggle = function (e) { t(x, e.oldState, e.newState); }; $(x).onbeforetoggle = function (e) { t(x, 'before', e.newState); }; });
+$('a').showPopover(); $('a').removeAttribute('popover'); t($('a').matches(':popover-open'));
+$('c').showPopover(); $('c').popover = 'manual'; t($('c').matches(':popover-open')); $('c').popover = 'auto'; t($('c').matches(':popover-open'));</script>
+= a before open
+= a before closed
+= false
+= c before open
+= true
+= c before closed
+= false
+= a closed closed
+= c closed closed
+@@ filter-many-functions
+<div id=a style="filter:brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)">x</div>
+<script>t(css('a', 'filter'))</script>
+= brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)
 @@ card-flip
 <style>.s{position:relative;width:100px;height:30px;perspective:600px}.c{width:100%;height:100%;position:relative;transform-style:preserve-3d}.f{position:absolute;inset:0;backface-visibility:hidden}.b{transform:rotateY(180deg)}</style><div class=s><div class=c id=c0 style=""><div class=f id=f0 style="">f</div><div class="f b" id=b0 style="">b</div></div></div><div class=s><div class=c id=c1 style="transform:rotateY(180deg)"><div class=f id=f1 style="">f</div><div class="f b" id=b1 style="">b</div></div></div><div class=s><div class=c id=c2 style="transform:rotateY(60deg)"><div class=f id=f2 style="">f</div><div class="f b" id=b2 style="">b</div></div></div><div class=s><div class=c id=c3 style="transform:rotateY(120deg)"><div class=f id=f3 style="">f</div><div class="f b" id=b3 style="">b</div></div></div><div class=s><div class=c id=c4 style="transform:rotateY(180deg);transform-style:flat"><div class=f id=f4 style="">f</div><div class="f b" id=b4 style="">b</div></div></div><div class=s><div class=c id=c5 style="transform:rotateX(180deg)"><div class=f id=f5 style="">f</div><div class="f b" id=b5 style="transform:rotateX(180deg)">b</div></div></div><div class=s><div class=c id=c6 style="transform:scaleX(-1)"><div class=f id=f6 style="">f</div><div class="f b" id=b6 style="">b</div></div></div><div class=s><div class=c id=c7 style="rotate:y 180deg"><div class=f id=f7 style="">f</div><div class="f b" id=b7 style="">b</div></div></div><div class=s><div class=c id=c8 style=""><div class=f id=f8 style="transform:scaleX(-1)">f</div><div class="f b" id=b8 style="transform:scaleX(-1) rotateY(180deg)">b</div></div></div><div class=s><div class=c id=c9 style="transform:rotateY(360deg)"><div class=f id=f9 style="">f</div><div class="f b" id=b9 style="">b</div></div></div><div class=s><div class=c id=c10 style="transform:rotateY(180deg)"><div class=f id=f10 style="">f</div><div class="f b" id=b10 style=""><i id=i style=position:relative>z</i></div></div></div><div class=s><div class=c id=c11 style=""><div class=f id=f11 style="">f</div><div class="f b" id=b11 style="transform:matrix3d(-1,0,0,0,0,1,0,0,0,0,-1,0,0,0,0,1)">b</div></div></div><div class=s><div class=c id=c12 style="transform:rotateY(180deg);opacity:.5"><div class=f id=f12 style="">f</div><div class="f b" id=b12 style="">b</div></div></div><div class=s><div class=c id=c13 style="transform:rotateY(180deg);overflow:hidden"><div class=f id=f13 style="">f</div><div class="f b" id=b13 style="">b</div></div></div><script>function at(i) { var r = $('c' + i).parentNode.getBoundingClientRect(), e = document.elementFromPoint(50, r.y + 15); return e ? e.id || e.className : 'none' }
 var o = []; for (var i = 0; i < 14; i++) o.push(at(i)); t(o.join(' '));
@@ -236,3 +267,23 @@ n.commitStyles();t(a.style.width)</script>
 = finished -50
 = running 600
 = 40px
+@@ card-turned-through-its-edge
+<style>body{margin:0}#c{position:absolute;left:50px;top:20px;width:100px;height:60px;background:red}#s{position:absolute;left:0;top:0;width:3000px;height:3000px;background:blue;z-index:1}</style>
+<div id=c><p style="margin:0">front <b>text</b></p><i id=s></i></div><script>
+var out=[];
+[0,60,89,89.9,90,91,120,180].forEach(function(deg){$('c').style.transform='rotateY('+deg+'deg)';var r=$('c').getBoundingClientRect();var b=document.elementFromPoint(101,40),d=document.elementFromPoint(400,300);
+t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){return e?e.id||e.tagName:'none'}).join(' '));});
+</script>
+= 0 50 100 s s
+= 60 75 50 s s
+= 89 99 2 s HTML
+= 89.9 100 0 s HTML
+= 90 100 0 HTML HTML
+= 91 99 2 HTML HTML
+= 120 75 50 s HTML
+= 180 50 100 s HTML
+@@ svg-pointer-values
+<svg width=300 height=120 style="display:block"><rect id=b width=300 height=50 /><rect id=n x=0 width=30 height=30 fill=none pointer-events=all /><rect id=f x=40 width=30 height=30 fill=none style="pointer-events:fill" /><rect id=s x=80 y=5 width=30 height=30 stroke=red stroke-width=10 pointer-events=stroke /><rect id=v x=120 width=30 height=30 fill=none pointer-events=visible /><rect id=o x=160 width=30 height=30 fill=none pointer-events=visiblePainted /></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
+= n f b s v b
+= all fill visiblepainted auto

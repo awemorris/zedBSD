@@ -123,6 +123,7 @@ static const char *reason_of(int error);
 static double page_mode_top(const struct pv_app *app);
 static int open_document(struct pv_app *app, const char *path, const char *password);
 static void relayout(struct pv_app *app);
+static void show_contents(struct pv_app *app);
 static int sidebar_takes(const struct pv_app *app, const struct pv_event *event, int sidebar);
 static void sidebar_event(struct pv_app *app, const struct pv_event *event);
 static int thumbnail_at(const struct pv_app *app, int y, size_t *index);
@@ -221,6 +222,8 @@ pv_app_close_document(
 	app->thumbnail_pressed = 0;
 	app->thumbnail_dragging = 0;
 	app->thumbnail_scroll = 0.0;
+	app->contents = 0;
+	app->contents_scroll = 0.0;
 	app->dirty = 1;
 
 	/* Nothing selected or found (the pages' words went with them), no page asked for and no print asked. */
@@ -449,6 +452,9 @@ pv_app_action(
 		relayout(app);
 		pv_log("THUMBNAILS shown=%d sidebar=%d", app->thumbnails, pv_app_sidebar_width(app));
 		break;
+	case PV_ACTION_CONTENTS:
+		show_contents(app);
+		break;
 	case PV_ACTION_FIND:
 		/* The titlebar's find field takes the keyboard (main.c, ws128-p004). */
 		app->want_find_focus = 1;
@@ -621,6 +627,7 @@ pv_app_prefetch(
 	double scale;
 	double difference;
 	int sidebar;
+	int contents;
 	int error;
 
 	/* Nothing while there is no document, or while the view moves (by the pointer or by touch) or the window is resized. */
@@ -632,9 +639,10 @@ pv_app_prefetch(
 	    app->resizing)
 		return 0;
 
-	/* The sidebar's thumbnails in view and just past it, one at a time. */
+	/* The sidebar's thumbnails in view and just past it, one at a time (not while it shows the contents). */
 	sidebar = pv_app_sidebar_width(app);
-	if (sidebar > 0 && !app->thumbnail_pressed) {
+	contents = pv_contents_shown(app);
+	if (sidebar > 0 && !contents && !app->thumbnail_pressed) {
 		pv_thumbnail_range(app, &first, &last);
 		last += VIEW_THUMBNAIL_AHEAD;
 		if (last >= app->document.count)
@@ -941,7 +949,7 @@ pv_thumbnail_range(
 
 	/* The slots across the view's top and its bottom, within the document. */
 	top = app->thumbnail_scroll - PV_THUMBNAIL_TOP;
-	bottom = top + (double)app->height;
+	bottom = top + (double)(app->height - pv_contents_switch_height(app));
 	if (top < 0.0)
 		top = 0.0;
 	*first = (size_t)(top / PV_THUMBNAIL_SLOT);
@@ -981,7 +989,7 @@ pv_thumbnail_place(
 	*height = (int)ceil(page->height * scale - 1e-6);
 
 	/* The box in the slot, under the slot's top space; the thumbnail centred across it, on its bottom. */
-	slot_top = PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - app->thumbnail_scroll;
+	slot_top = pv_contents_switch_height(app) + PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - app->thumbnail_scroll;
 	*x = (PV_SIDEBAR_WIDTH - *width) / 2;
 	*y = (int)floor(slot_top) + 8 + (PV_THUMBNAIL_HEIGHT - *height);
 }
@@ -1969,6 +1977,8 @@ open_document(
 	app->indicator_until = app->now + VIEW_INDICATOR_MS;
 	app->thumbnail_scroll = 0.0;
 	app->thumbnail_followed = 0;
+	app->contents = 0;
+	app->contents_scroll = 0.0;
 	app->width = app->window_width - pv_app_sidebar_width(app);
 	clamp_view(app);
 	app->dirty = 1;
@@ -1995,6 +2005,37 @@ relayout(
 	clamp_view(app);
 	clamp_sidebar(app);
 	app->dirty = 1;
+}
+
+/* Shows the table of contents in the sidebar, opening it if need be; asked again while shown, the thumbnails. */
+static void
+show_contents(
+	struct pv_app *app)
+{
+	int switch_height;
+	int sidebar;
+
+	/* Only a document with a table of contents. */
+	switch_height = pv_contents_switch_height(app);
+	if (switch_height == 0)
+		return;
+
+	/* The other column when the contents are shown, else the contents, the sidebar open. */
+	sidebar = pv_app_sidebar_width(app);
+	if (sidebar > 0 && app->contents) {
+		app->contents = 0;
+	} else {
+		app->contents = 1;
+		if (!app->thumbnails) {
+			app->thumbnails = 1;
+			app->thumbnail_followed = (size_t)-1;
+			relayout(app);
+		}
+	}
+
+	clamp_sidebar(app);
+	app->dirty = 1;
+	pv_log("CONTENTS shown=%d", app->contents);
 }
 
 /*
@@ -2038,8 +2079,8 @@ sidebar_takes(
 
 /*
  * Handles the sidebar's pointer input: a press and a release in place
- * shows the page of the thumbnail under it, a press moved along drags the
- * column, and the wheel scrolls it.
+ * chooses the switch's column, the contents' row or the thumbnail under it,
+ * a press moved along drags the column, and the wheel scrolls it.
  */
 static void
 sidebar_event(
@@ -2047,8 +2088,19 @@ sidebar_event(
 	const struct pv_event *event)
 {
 	size_t index;
+	size_t row;
+	double *scroll;
+	int arrow;
 	int moved;
 	int found;
+	int contents;
+	int switch_height;
+
+	/* The column the sidebar shows. */
+	contents = pv_contents_shown(app);
+	scroll = &app->thumbnail_scroll;
+	if (contents)
+		scroll = &app->contents_scroll;
 
 	/* Handles it by its kind. */
 	switch (event->type) {
@@ -2062,7 +2114,7 @@ sidebar_event(
 			app->thumbnail_pressed = 1;
 			app->thumbnail_dragging = 0;
 			app->thumbnail_press_y = event->y;
-			app->thumbnail_press_scroll = app->thumbnail_scroll;
+			app->thumbnail_press_scroll = *scroll;
 			return;
 		}
 
@@ -2070,6 +2122,24 @@ sidebar_event(
 		app->thumbnail_pressed = 0;
 		if (app->thumbnail_dragging) {
 			app->thumbnail_dragging = 0;
+			return;
+		}
+
+		/* The switch over the columns chooses one by its half. */
+		switch_height = pv_contents_switch_height(app);
+		if (event->y < switch_height) {
+			app->contents = event->x >= PV_SIDEBAR_WIDTH / 2;
+			clamp_sidebar(app);
+			app->dirty = 1;
+			pv_log("CONTENTS shown=%d", app->contents);
+			return;
+		}
+
+		/* The contents' row under the release. */
+		if (contents) {
+			found = pv_contents_row_at(app, event->y, &row, &arrow, event->x);
+			if (found)
+				pv_contents_choose(app, row, arrow);
 			return;
 		}
 
@@ -2090,13 +2160,13 @@ sidebar_event(
 		}
 
 		/* The column follows the pointer. */
-		app->thumbnail_scroll = app->thumbnail_press_scroll - (double)moved;
+		*scroll = app->thumbnail_press_scroll - (double)moved;
 		clamp_sidebar(app);
 		app->dirty = 1;
 		break;
 	case PV_EVENT_AXIS:
 		/* The wheel scrolls the column. */
-		app->thumbnail_scroll += (double)event->scroll;
+		*scroll += (double)event->scroll;
 		clamp_sidebar(app);
 		app->dirty = 1;
 		break;
@@ -2116,8 +2186,8 @@ thumbnail_at(
 {
 	double place;
 
-	/* The place in the column, under the space above the first slot. */
-	place = (double)y + app->thumbnail_scroll - PV_THUMBNAIL_TOP;
+	/* The place in the column, under the switch and the space above the first slot. */
+	place = (double)(y - pv_contents_switch_height(app)) + app->thumbnail_scroll - PV_THUMBNAIL_TOP;
 	if (place < 0.0)
 		return 0;
 
@@ -2137,8 +2207,8 @@ clamp_sidebar(
 {
 	double largest;
 
-	/* The column's height, with the space above and below, less the view's. */
-	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)app->height;
+	/* The column's height, with the space above and below, less the view's below the switch. */
+	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)(app->height - pv_contents_switch_height(app));
 	if (!app->has_document)
 		largest = 0.0;
 	if (largest < 0.0)
@@ -2149,6 +2219,9 @@ clamp_sidebar(
 		app->thumbnail_scroll = largest;
 	if (app->thumbnail_scroll < 0.0)
 		app->thumbnail_scroll = 0.0;
+
+	/* The contents' column too. */
+	pv_contents_clamp(app);
 }
 
 /* Scrolls the sidebar the least that shows a page's whole slot. */
@@ -2159,16 +2232,18 @@ reveal_thumbnail(
 {
 	double top;
 	double bottom;
+	double view;
 
 	/* The slot's top and bottom in the column, with the space around it. */
 	top = (double)index * PV_THUMBNAIL_SLOT;
 	bottom = top + PV_THUMBNAIL_SLOT + 2.0 * PV_THUMBNAIL_TOP;
 
-	/* Up to its top, or down to its bottom. */
+	/* Up to its top, or down to its bottom, in the view below the switch. */
+	view = (double)(app->height - pv_contents_switch_height(app));
 	if (top < app->thumbnail_scroll)
 		app->thumbnail_scroll = top;
-	if (bottom > app->thumbnail_scroll + (double)app->height)
-		app->thumbnail_scroll = bottom - (double)app->height;
+	if (bottom > app->thumbnail_scroll + view)
+		app->thumbnail_scroll = bottom - view;
 	clamp_sidebar(app);
 	app->dirty = 1;
 }

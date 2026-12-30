@@ -70,6 +70,9 @@
 #define LIST_BLOCK	3
 #define LIST_KINDS	4
 
+/* The farthest a point is put back from a transform's origin (layout units; half of what one counts). */
+#define HIT_REACH_MAX	1073741824.0f
+
 /*
  * The topmost box under a point found so far in each painting phase of a
  * flow: in-flow blocks paint first, floats over them, and inline blocks and
@@ -2792,7 +2795,7 @@ hit_target(
 	const struct layout_box *around;
 
 	/* What the box's own style refuses. */
-	if (box->style->pointer_events != 0 || box->style->visibility != 0 || box->style->inert != 0)
+	if (box->style->pointer_events == CSS_POINTER_NONE || box->style->visibility != 0 || box->style->inert != 0)
 		return 0;
 
 	/* Nothing blocks the document. */
@@ -2884,6 +2887,8 @@ hit_unscale(
 	float determinant;
 	float dx;
 	float dy;
+	float back_x;
+	float back_y;
 
 	/* A box that the painting does not map. */
 	if (!layout_paint_map(box, &map))
@@ -2895,8 +2900,14 @@ hit_unscale(
 		return 0;
 	dx = (float)(*x - map.origin_x);
 	dy = (float)(*y - map.origin_y);
-	*x = map.origin_x + (layout_unit)((map.d * dx - map.c * dy) / determinant);
-	*y = map.origin_y + (layout_unit)((map.a * dy - map.b * dx) / determinant);
+	back_x = (map.d * dx - map.c * dy) / determinant;
+	back_y = (map.a * dy - map.b * dx) / determinant;
+
+	/* A box pressed almost flat: the point is farther out than a box reaches (or than a layout unit counts). */
+	if (!(fabsf(back_x) < HIT_REACH_MAX) || !(fabsf(back_y) < HIT_REACH_MAX))
+		return 0;
+	*x = map.origin_x + (layout_unit)back_x;
+	*y = map.origin_y + (layout_unit)back_y;
 	return 1;
 }
 

@@ -292,6 +292,7 @@ enum computed_property {
 	COMPUTED_LIGHTING_COLOR,
 	COMPUTED_STROKE_MITERLIMIT,
 	COMPUTED_APPEARANCE,
+	COMPUTED_FIELD_SIZING,
 	COMPUTED_ASPECT_RATIO,
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
@@ -912,6 +913,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
 	{ "object-position", COMPUTED_OBJECT_POSITION },
 	{ "appearance", COMPUTED_APPEARANCE },
+	{ "field-sizing", COMPUTED_FIELD_SIZING },
 	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
@@ -1000,7 +1002,9 @@ static const char *const computed_floats[] = { "none", "left", "right", "both" }
 static const char *const computed_visibilities[] = { "visible", "hidden", "collapse" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
-static const char *const computed_pointer_events[] = { "auto", "none" };
+static const char *const computed_pointer_events[] = {
+	"auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible", "painted", "fill", "stroke", "all", "bounding-box"
+};
 
 /* The names of user-select, by its computed number (css_user_select). */
 static const char *const computed_user_selects[] = { "auto", "text", "none", "all" };
@@ -1018,6 +1022,9 @@ static const char *const computed_scrollbar_gutters[] = { "auto", "stable", "sta
 
 /* The names of a radial gradient's size keywords, by enum css_gradient_extent (the first stands for an explicit size and is never written). */
 static const char *const computed_extents[] = { "", "closest-side", "closest-corner", "farthest-side", "farthest-corner" };
+
+/* How many items of a shadow or filter list the kind of its value for a transition tells the sorts of (bind_computed_smooth). */
+#define COMPUTED_KIND_ITEMS	8
 
 /* The reserved color a gradient stop keeps for currentcolor (the cascade's encoding, css/internal.h). */
 #define COMPUTED_CURRENT_COLOR 0x00000001U
@@ -1048,6 +1055,9 @@ static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical
 
 /* What a computed font-size-adjust writes before its ratio, by enum css_font_adjust (none, and the default ex-height: nothing). */
 static const char *const computed_font_adjusts[] = { "", "", "cap-height ", "ch-width ", "ic-width ", "ic-height " };
+
+/* The keywords of field-sizing, by enum css_field_sizing. */
+static const char *const computed_field_sizings[] = { "fixed", "content" };
 
 /* The keywords of font-palette, by enum css_font_palette (a named one is written as its name). */
 static const char *const computed_font_palettes[] = { "normal", "light", "dark" };
@@ -4818,7 +4828,7 @@ bind_computed_property_text(
 	return 1;
 }
 
-_Static_assert(CSS_SHADOWS <= 8 && CSS_FILTERS <= 8, "a list's kind has four bits for each item");
+_Static_assert(CSS_SHADOWS <= COMPUTED_KIND_ITEMS, "a list's kind has four bits for each item");
 _Static_assert(CSS_FILTER_URL + 2 <= 15, "a filter function's sort fits in four bits");
 
 /*
@@ -4893,13 +4903,14 @@ bind_computed_smooth(
 		return kind != 0U ? kind : 1U;
 	case COMPUTED_FILTER:
 	case COMPUTED_BACKDROP_FILTER:
-		/* A list: each function's sort, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
+		/* A list: the sort of each of its first functions, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
 		filters = property == COMPUTED_FILTER ? style->filters : style->backdrop_filters;
 		count = property == COMPUTED_FILTER ? style->filter_count : style->backdrop_filter_count;
 		for (at = 0, kind = 0U; at < count && filters != NULL; at++) {
 			if (filters[at].kind == CSS_FILTER_URL)
 				return 0;
-			kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
+			if (at < COMPUTED_KIND_ITEMS)
+				kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
 		}
 		return kind != 0U ? kind : 1U;
 	case COMPUTED_Z_INDEX:
@@ -5840,7 +5851,7 @@ computed_write_keyword(
 			error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
 		break;
 	case COMPUTED_POINTER_EVENTS:
-		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
+		error = computed_name(computed_pointer_events, sizeof(computed_pointer_events) / sizeof(computed_pointer_events[0]), style->pointer_events, out);
 		break;
 	case COMPUTED_USER_SELECT:
 		error = computed_name(computed_user_selects, 4, style->user_select, out);
@@ -6354,6 +6365,9 @@ computed_write_keyword(
 		/* auto (and the theme's other keywords, which draw as it) only matters for a control itself, not its pseudo-elements. */
 		error = computed_ascii(computed_pseudo == 0 && style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL &&
 		    computed_control(computed_owner) ? "auto" : "none", out);
+		break;
+	case COMPUTED_FIELD_SIZING:
+		error = computed_name(computed_field_sizings, 2, style->field_sizing, out);
 		break;
 	case COMPUTED_ASPECT_RATIO:
 		/* The ratio is kept as width over height, so it is written over 1. */
@@ -8828,6 +8842,8 @@ computed_calc_function(
 		open = "mod(";
 	if (calc->operation == CSS_CALC_KEPT_REM)
 		open = "rem(";
+	if (calc->operation == CSS_CALC_KEPT_HYPOT)
+		open = calc->count == 1 ? "abs(" : "hypot(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);

@@ -337,7 +337,7 @@ test_saved(
 	ml_feed_show(feed, "acct-a", a.inbox);
 	shown = change_shown(feed, "acct-a", 2000);
 	CHECK(shown != NULL && shown->message_count == 3U);
-	CHECK(shown != NULL && shown->allowed == ML_ALLOW_CHANGE);
+	CHECK(shown != NULL && shown->allowed == (ML_ALLOW_CHANGE | ML_ALLOW_SEND));
 	ml_shown_free(shown);
 	take_for(feed, 300);
 
@@ -836,12 +836,14 @@ window_refused(
 	receiver_notify("acct-a");
 	window_for(1200);
 	window_look();
-	CHECK(window_has("4 changes could not be made"));
+	CHECK(window_has("1 message could not be sent"));
 	window_picture("refused-line");
 
-	window_click("4 changes could not be made", 5);
+	/* The line of the messages not sent comes first; pressed, it asks about the changes. */
+	window_click("1 message could not be sent", 5);
 	window_for(400);
 	window_look();
+	CHECK(window_has("4 changes could not be made"));
 	CHECK(window_has("The mail is shown as the server has it."));
 	window_picture("refused-ask");
 	window_click("OK", 5);
