@@ -87,6 +87,7 @@
 #include "text/text.h"
 
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -209,7 +210,17 @@ enum canvas_op {
 
 /* Which member of the drawing's effects CANVAS_OP_EFFECT_GET and CANVAS_OP_EFFECT_SET name: the prelude uses the same numbers. */
 enum canvas_effect_member {
-	CANVAS_EFFECT_COMPOSITE
+	CANVAS_EFFECT_COMPOSITE,
+	CANVAS_EFFECT_SHADOW_BLUR,
+	CANVAS_EFFECT_SHADOW_X,
+	CANVAS_EFFECT_SHADOW_Y
+};
+
+/* Which color of the drawing state canvas_style_get and canvas_style_set are asked for. */
+enum canvas_style {
+	CANVAS_STYLE_FILL,
+	CANVAS_STYLE_STROKE,
+	CANVAS_STYLE_SHADOW
 };
 
 /* Which member of the line's style CANVAS_OP_LINE_GET and CANVAS_OP_LINE_SET name: the prelude uses the same numbers. */
@@ -296,6 +307,8 @@ static int canvas_fill_style_get(struct vm_realm *realm, vm_value this_value, co
 static int canvas_fill_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_stroke_style_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_stroke_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_shadow_color_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_shadow_color_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_fill_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_clear_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_stroke_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -309,6 +322,8 @@ static int canvas_text_setup(struct vm_realm *realm, struct canvas_context *cont
 static int canvas_native_encode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static double canvas_line_member_get(const struct canvas_state *state, int member);
 static void canvas_line_member_set(struct canvas_state *state, int member, double value);
+static double canvas_effect_member_get(const struct canvas_state *state, int member);
+static void canvas_effect_member_set(struct canvas_state *state, int member, double value);
 static int canvas_native_op(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_global_alpha_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_global_alpha_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -346,8 +361,8 @@ static int canvas_text_font(struct vm_realm *realm, const struct canvas_state *s
 static int canvas_argument_units(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_units *units);
 static int canvas_base64(struct wb_buffer *out, const unsigned char *bytes, size_t length);
 static int canvas_context_of(struct vm_realm *realm, vm_value value, struct canvas_context **context);
-static int canvas_style_get(struct vm_realm *realm, vm_value this_value, int stroke, vm_value *result);
-static int canvas_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int stroke);
+static int canvas_style_get(struct vm_realm *realm, vm_value this_value, enum canvas_style style, vm_value *result);
+static int canvas_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_style style);
 static int canvas_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_rect_kind kind, const char *name);
 static int canvas_current_color(struct vm_realm *realm, const struct canvas_context *context, uint32_t *color);
 static int canvas_dimension(const struct dom_element *element, const char *name, int fallback);
@@ -451,6 +466,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "canvas", canvas_context_canvas_get, NULL },
 	{ "fillStyle", canvas_fill_style_get, canvas_fill_style_set },
 	{ "strokeStyle", canvas_stroke_style_get, canvas_stroke_style_set },
+	{ "shadowColor", canvas_shadow_color_get, canvas_shadow_color_set },
 	{ "globalAlpha", canvas_global_alpha_get, canvas_global_alpha_set },
 	{ "font", canvas_font_get, canvas_font_set },
 	{ "textAlign", canvas_text_align_get, canvas_text_align_set },
@@ -1687,7 +1703,7 @@ canvas_fill_style_get(
 	UNUSED_PARAMETER(count);
 
 	/* The fill's. */
-	return canvas_style_get(realm, this_value, 0, result);
+	return canvas_style_get(realm, this_value, CANVAS_STYLE_FILL, result);
 }
 
 /* Sets the fill color; a value that is not a color changes nothing (fillStyle). */
@@ -1701,7 +1717,7 @@ canvas_fill_style_set(
 {
 	/* The fill's. */
 	*result = VM_VALUE_UNDEFINED;
-	return canvas_style_set(realm, this_value, args, count, 0);
+	return canvas_style_set(realm, this_value, args, count, CANVAS_STYLE_FILL);
 }
 
 /* Reports the stroke color as its serialization (strokeStyle). */
@@ -1717,7 +1733,7 @@ canvas_stroke_style_get(
 	UNUSED_PARAMETER(count);
 
 	/* The stroke's. */
-	return canvas_style_get(realm, this_value, 1, result);
+	return canvas_style_get(realm, this_value, CANVAS_STYLE_STROKE, result);
 }
 
 /* Sets the stroke color; a value that is not a color changes nothing (strokeStyle). */
@@ -1731,7 +1747,37 @@ canvas_stroke_style_set(
 {
 	/* The stroke's. */
 	*result = VM_VALUE_UNDEFINED;
-	return canvas_style_set(realm, this_value, args, count, 1);
+	return canvas_style_set(realm, this_value, args, count, CANVAS_STYLE_STROKE);
+}
+
+/* Reports the shadow's color as its serialization (shadowColor). */
+static int
+canvas_shadow_color_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shadow's. */
+	return canvas_style_get(realm, this_value, CANVAS_STYLE_SHADOW, result);
+}
+
+/* Sets the shadow's color; a value that is not a color changes nothing (shadowColor). */
+static int
+canvas_shadow_color_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	/* The shadow's. */
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_style_set(realm, this_value, args, count, CANVAS_STYLE_SHADOW);
 }
 
 /*
@@ -1743,7 +1789,7 @@ static int
 canvas_style_get(
 	struct vm_realm *realm,
 	vm_value this_value,
-	int stroke,
+	enum canvas_style style,
 	vm_value *result)
 {
 	struct canvas_context *context;
@@ -1763,14 +1809,14 @@ canvas_style_get(
 		return status;
 	canvas_sync_size(context, 0, &note);
 	canvas_notify(realm, context, note);
-	paint = stroke ? &context->surface.state.stroke : &context->surface.state.fill;
+	paint = style == CANVAS_STYLE_STROKE ? &context->surface.state.stroke : &context->surface.state.fill;
 
 	/* A gradient or a pattern is its own object. */
-	if (paint->source != NULL && paint->source->handle != NULL) {
+	if (style != CANVAS_STYLE_SHADOW && paint->source != NULL && paint->source->handle != NULL) {
 		*result = vm_value_cell(((struct canvas_source_cell *)paint->source->handle)->object);
 		return 0;
 	}
-	color = paint->color;
+	color = style == CANVAS_STYLE_SHADOW ? context->surface.state.shadow_color : paint->color;
 	alpha = color >> 24;
 
 	/* An opaque color is hexadecimal. */
@@ -1807,7 +1853,7 @@ canvas_style_set(
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
-	int stroke)
+	enum canvas_style style)
 {
 	struct canvas_context *context;
 	struct canvas_source_cell *made;
@@ -1827,14 +1873,14 @@ canvas_style_set(
 		return status;
 	}
 
-	/* A gradient or a pattern is the paint itself. */
+	/* A gradient or a pattern is the paint itself; the shadow takes a color only. */
 	made = canvas_source_cell_of(args[0]);
-	if (made != NULL) {
+	if (made != NULL && style != CANVAS_STYLE_SHADOW) {
 		canvas_sync_size(context, 0, &note);
 		canvas_notify(realm, context, note);
 		if (made->source.kind == CANVAS_SOURCE_PATTERN && !made->source.origin_clean)
 			context->surface.origin_clean = 0;
-		if (stroke)
+		if (style == CANVAS_STYLE_STROKE)
 			context->surface.state.stroke.source = &made->source;
 		else
 			context->surface.state.fill.source = &made->source;
@@ -1872,8 +1918,10 @@ canvas_style_set(
 	canvas_sync_size(context, 0, &note);
 	canvas_notify(realm, context, note);
 
-	/* Succeeded: the paint. */
-	if (stroke) {
+	/* Succeeded: the paint, or the shadow's color. */
+	if (style == CANVAS_STYLE_SHADOW) {
+		context->surface.state.shadow_color = color;
+	} else if (style == CANVAS_STYLE_STROKE) {
 		context->surface.state.stroke.color = color;
 		context->surface.state.stroke.source = NULL;
 	} else {
@@ -2097,6 +2145,61 @@ canvas_line_member_set(
 	}
 }
 
+/* Reads a member of the drawing's effects as a number. */
+static double
+canvas_effect_member_get(
+	const struct canvas_state *state,
+	int member)
+{
+	switch (member) {
+	case CANVAS_EFFECT_COMPOSITE:
+		return (double)state->composite;
+	case CANVAS_EFFECT_SHADOW_BLUR:
+		return (double)state->shadow_blur;
+	case CANVAS_EFFECT_SHADOW_X:
+		return (double)state->shadow_x;
+	case CANVAS_EFFECT_SHADOW_Y:
+		return (double)state->shadow_y;
+	default:
+		return 0.0;
+	}
+}
+
+/* Sets a member of the drawing's effects (the prelude has refused what is no number); one too large for the state is held at its limit. */
+static void
+canvas_effect_member_set(
+	struct canvas_state *state,
+	int member,
+	double value)
+{
+	/* The compositing is one of the numbered modes. */
+	if (member == CANVAS_EFFECT_COMPOSITE) {
+		if (value >= 0.0 && value <= (double)CANVAS_COMPOSITE_CLEAR)
+			state->composite = (int)value;
+		return;
+	}
+
+	/* The others are lengths, which the state keeps as single precision. */
+	if (value > (double)FLT_MAX)
+		value = (double)FLT_MAX;
+	if (value < -(double)FLT_MAX)
+		value = -(double)FLT_MAX;
+	switch (member) {
+	case CANVAS_EFFECT_SHADOW_BLUR:
+		if (value >= 0.0)
+			state->shadow_blur = (float)value;
+		break;
+	case CANVAS_EFFECT_SHADOW_X:
+		state->shadow_x = (float)value;
+		break;
+	case CANVAS_EFFECT_SHADOW_Y:
+		state->shadow_y = (float)value;
+		break;
+	default:
+		break;
+	}
+}
+
 /*
  * Does one of the transform's, state's and path's operations (canvasOp):
  * the numbers the prelude converted are the operation's arguments, in the
@@ -2200,12 +2303,10 @@ canvas_native_op(
 			surface->state.smoothing_quality = (int)n[1];
 		break;
 	case CANVAS_OP_EFFECT_GET:
-		if (n[0] == (double)CANVAS_EFFECT_COMPOSITE)
-			*result = vm_value_number((double)surface->state.composite);
+		*result = vm_value_number(canvas_effect_member_get(&surface->state, (int)n[0]));
 		break;
 	case CANVAS_OP_EFFECT_SET:
-		if (n[0] == (double)CANVAS_EFFECT_COMPOSITE && n[1] >= 0.0 && n[1] <= (double)CANVAS_COMPOSITE_CLEAR)
-			surface->state.composite = (int)n[1];
+		canvas_effect_member_set(&surface->state, (int)n[0], n[1]);
 		break;
 	case CANVAS_OP_GET_TRANSFORM:
 		matrix[0] = surface->state.matrix.a;

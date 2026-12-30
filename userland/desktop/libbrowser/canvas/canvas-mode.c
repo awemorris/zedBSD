@@ -44,6 +44,9 @@ struct canvas_factors {
 
 static int canvas_apart_clip_empty(const struct canvas_clip *clip);
 static int canvas_apart_whole(int mode);
+static void canvas_apart_seen(const struct canvas_surface *surface, int area[4]);
+static void canvas_apart_open(struct canvas_surface *surface, struct canvas_apart *apart);
+static void canvas_apart_put(struct canvas_surface *surface, const struct canvas_apart *apart, int *note);
 static void canvas_apart_restore(struct canvas_surface *surface, const struct canvas_apart *apart);
 static unsigned char *canvas_apart_cover(const struct canvas_clip *clip, const int area[4]);
 static void canvas_apart_tile(unsigned char *cover, const int area[4], int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
@@ -68,13 +71,15 @@ canvas_apart_begin(
 	struct canvas_inverse inverse;
 	struct canvas_state *state;
 	unsigned alpha;
+	int plain;
 	int empty;
 	int error;
 
-	/* Source-over draws on the canvas as it is. */
+	/* Source-over without a shadow draws on the canvas as it is. */
 	memset(apart, 0, sizeof(*apart));
 	state = &surface->state;
-	if (state->composite == CANVAS_COMPOSITE_SOURCE_OVER)
+	plain = canvas_state_is_plain(state);
+	if (plain)
 		return 1;
 
 	/* A canvas without a size, a transform that flattens it or a clip of nothing takes no drawing of any mode. */
@@ -120,6 +125,17 @@ canvas_apart_begin(
 	state->global_alpha = 1.0;
 	surface->opaque = 0;
 	surface->apart = apart;
+
+	/* A shadow needs a larger window than the canvas. */
+	apart->width = surface->width;
+	apart->height = surface->height;
+	apart->matrix = state->matrix;
+	if (apart->composite != CANVAS_COMPOSITE_CLEAR)
+		canvas_apart_open(surface, apart);
+
+	/* What the drawing draws has no shadow of its own (a text draws its emoji as pictures). */
+	apart->shadow_color = state->shadow_color;
+	state->shadow_color = 0U;
 
 	/* Succeeded: the drawing goes apart. */
 	return 1;
@@ -201,9 +217,34 @@ canvas_apart_window(
 }
 
 /*
+ * Gives the path a drawing apart draws: the path itself, or a copy moved
+ * into the drawing's window, which canvas_apart_end lets go of.
+ */
+const struct vec_path *
+canvas_apart_path(
+	struct canvas_apart *apart,
+	const struct vec_path *path)
+{
+	struct vec_matrix shift;
+
+	/* A window that starts where the canvas does. */
+	if (apart->origin_x == 0 && apart->origin_y == 0)
+		return path;
+
+	/* Each point moved: its place on the canvas less the window's corner. */
+	vec_matrix_identity(&shift);
+	shift.e = -(float)apart->origin_x;
+	shift.f = -(float)apart->origin_y;
+	canvas_path_add(&apart->moved, path, &shift);
+
+	/* Succeeded: the moved path. */
+	return &apart->moved;
+}
+
+/*
  * Ends a drawing canvas_apart_begin started: the state is given back, and the
- * picture drawn apart is laid on the canvas by the mode, within the clip.
- * *note says what the page must be told.
+ * picture drawn apart is laid on the canvas by the mode, within the clip,
+ * after its shadow.  *note says what the page must be told.
  */
 void
 canvas_apart_end(
@@ -211,19 +252,79 @@ canvas_apart_end(
 	struct canvas_apart *apart,
 	int *note)
 {
-	const struct canvas_clip *clip;
-	unsigned char *cover;
-	int area[4];
-	int whole;
+	struct canvas_apart shadow;
+	int seen[4];
+	int first;
 	int error;
 
 	/* Source-over drew on the canvas already. */
 	if (!apart->active)
 		return;
-	canvas_apart_restore(surface, apart);
-	*note = CANVAS_NOTE_NONE;
 
-	/* The pixels the mode may change: the clip's, or those of the shape within it. */
+	/* The state back, the picture placed on the canvas, and the moved path let go of. */
+	canvas_apart_restore(surface, apart);
+	apart->left += apart->origin_x;
+	apart->top += apart->origin_y;
+	vec_path_release(&apart->moved);
+
+	/* The shadow, as a drawing of its own; one there is no memory for is left out. */
+	first = CANVAS_NOTE_NONE;
+	if (apart->shadow) {
+		shadow = *apart;
+		memset(&shadow.picture, 0, sizeof(shadow.picture));
+		error = ENOENT;
+		canvas_apart_seen(surface, seen);
+		if (apart->picture.pixels != NULL)
+			error = canvas_shadow_make(&surface->state, &apart->picture, apart->left, apart->top, seen, &shadow.picture, &shadow.left, &shadow.top);
+		if (error == 0)
+			canvas_apart_put(surface, &shadow, &first);
+		img_bitmap_release(&shadow.picture);
+	}
+
+	/* The drawing over it. */
+	canvas_apart_put(surface, apart, note);
+	if (first > *note)
+		*note = first;
+	img_bitmap_release(&apart->picture);
+}
+
+/* Moves a drawing with a shadow into a window that also holds what casts its shadow on the canvas. */
+static void
+canvas_apart_open(
+	struct canvas_surface *surface,
+	struct canvas_apart *apart)
+{
+	struct canvas_state *state;
+	int seen[4];
+	int window[4];
+
+	/* The window for the pixels the clip leaves, when there is a shadow. */
+	state = &surface->state;
+	state->clip = apart->clip;
+	canvas_apart_seen(surface, seen);
+	state->clip = NULL;
+	apart->shadow = canvas_shadow_window(state, seen, window);
+	if (!apart->shadow)
+		return;
+
+	/* The drawing sees a canvas of the window's size, its transform moved by the window's corner. */
+	apart->origin_x = window[0];
+	apart->origin_y = window[1];
+	surface->width = window[2] - window[0];
+	surface->height = window[3] - window[1];
+	state->matrix.e -= (float)window[0];
+	state->matrix.f -= (float)window[1];
+}
+
+/* Gives the box of the canvas's pixels the clip leaves. */
+static void
+canvas_apart_seen(
+	const struct canvas_surface *surface,
+	int area[4])
+{
+	const struct canvas_clip *clip;
+
+	/* The clip's box, or the canvas's. */
 	area[0] = 0;
 	area[1] = 0;
 	area[2] = surface->width;
@@ -242,6 +343,35 @@ canvas_apart_end(
 			area[3] = clip->cover.bounds.bottom;
 		}
 	}
+
+	/* Held on the canvas. */
+	if (area[0] < 0)
+		area[0] = 0;
+	if (area[1] < 0)
+		area[1] = 0;
+	if (area[2] > surface->width)
+		area[2] = surface->width;
+	if (area[3] > surface->height)
+		area[3] = surface->height;
+}
+
+/* Lays the picture of a drawing apart on the canvas by its mode, within the clip.  *note says what the page must be told. */
+static void
+canvas_apart_put(
+	struct canvas_surface *surface,
+	const struct canvas_apart *apart,
+	int *note)
+{
+	const struct canvas_clip *clip;
+	unsigned char *cover;
+	int area[4];
+	int whole;
+	int error;
+
+	/* The pixels the mode may change: the clip's, or those of the shape within it. */
+	*note = CANVAS_NOTE_NONE;
+	clip = surface->state.clip;
+	canvas_apart_seen(surface, area);
 	whole = canvas_apart_whole(apart->composite);
 	if (!whole && apart->picture.pixels == NULL)
 		return;
@@ -255,14 +385,6 @@ canvas_apart_end(
 		if (area[3] > apart->top + apart->picture.height)
 			area[3] = apart->top + apart->picture.height;
 	}
-	if (area[0] < 0)
-		area[0] = 0;
-	if (area[1] < 0)
-		area[1] = 0;
-	if (area[2] > surface->width)
-		area[2] = surface->width;
-	if (area[3] > surface->height)
-		area[3] = surface->height;
 
 	/* A clip of another shape mixes by its coverage; without the memory for it the drawing is dropped. */
 	cover = NULL;
@@ -281,7 +403,6 @@ canvas_apart_end(
 			*note = CANVAS_NOTE_NONE;
 	}
 	free(cover);
-	img_bitmap_release(&apart->picture);
 }
 
 /*
@@ -334,10 +455,14 @@ canvas_apart_restore(
 	struct canvas_surface *surface,
 	const struct canvas_apart *apart)
 {
-	/* The state, the paint and the canvas's opacity. */
+	/* The state, the paint, and the canvas's size and opacity. */
 	surface->state.clip = apart->clip;
 	surface->state.composite = apart->composite;
 	surface->state.global_alpha = apart->global_alpha;
+	surface->state.matrix = apart->matrix;
+	surface->state.shadow_color = apart->shadow_color;
+	surface->width = apart->width;
+	surface->height = apart->height;
 	if (apart->paint != NULL)
 		*apart->paint = apart->saved;
 	surface->opaque = apart->opaque;
