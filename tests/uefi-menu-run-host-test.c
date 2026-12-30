@@ -104,6 +104,7 @@ struct fake_entry {
 	UINT64 length;
 	unsigned day;
 	int present;
+	int unreadable;
 };
 
 struct fake_file {
@@ -145,6 +146,17 @@ static unsigned entry_count;
 static uint8_t kernels[2][KERNEL_FILE_BYTES];
 static uint8_t image_bytes_small[100];
 static int directory_fails;
+
+/* Faults the cases of a failed start ask for. */
+static int kernel_read_failures;
+static int refuse_places;
+static int gop_absent;
+static unsigned modifiers_held;
+static unsigned modifiers_until;
+
+/* Files left open, and whether the root partition was open while the menu was up. */
+static int open_files;
+static int root_left_open;
 
 /* Counts of what the loader did to the disk, the variables and the machine. */
 static int file_writes;
@@ -297,6 +309,8 @@ fake_allocate_pages(int type, int memory_type, UINTN pages, EFI_PHYSICAL_ADDRESS
 	(void)memory_type;
 	wanted = 0;
 	flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	if (type == AllocateAddress && refuse_places)
+		return EFI_NOT_FOUND;
 	if (type == AllocateAddress) {
 		wanted = (void *)(uintptr_t)*address;
 		flags |= MAP_FIXED_NOREPLACE;
@@ -525,6 +539,7 @@ static EFI_STATUS EFIAPI fake_open(EFI_FILE_PROTOCOL *directory, EFI_FILE_PROTOC
 static EFI_STATUS EFIAPI
 fake_close(EFI_FILE_PROTOCOL *protocol)
 {
+	open_files--;
 	free(protocol);
 	return EFI_SUCCESS;
 }
@@ -577,6 +592,14 @@ fake_read(EFI_FILE_PROTOCOL *protocol, UINTN *amount, void *buffer)
 		*amount = required;
 		file->next++;
 		return EFI_SUCCESS;
+	}
+
+	if (file->entry->unreadable)
+		return EFI_DEVICE_ERROR;
+	if (kernel_read_failures > 0 && file->position >= KERNEL_SEGMENT_OFFSET &&
+	    strcasecmp(file->entry->name, "vmunix") == 0) {
+		kernel_read_failures--;
+		return EFI_DEVICE_ERROR;
 	}
 
 	left = 0;
@@ -640,6 +663,7 @@ fake_delete(EFI_FILE_PROTOCOL *protocol)
 		file_writes++;
 	else
 		file->entry->present = 0;
+	open_files--;
 	free(protocol);
 	return EFI_SUCCESS;
 }
@@ -670,6 +694,7 @@ make_file(struct fake_entry *entry)
 	file->protocol.SetPosition = fake_set_position;
 	file->protocol.GetInfo = fake_get_info;
 	file->entry = entry;
+	open_files++;
 	return file;
 }
 
@@ -848,6 +873,8 @@ fake_read_key_ex(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, EFI_KEY_DATA *data)
 {
 	(void)self;
 	data->KeyState.KeyShiftState = EFI_SHIFT_STATE_VALID;
+	if (stall_calls < modifiers_until)
+		data->KeyState.KeyShiftState |= modifiers_held;
 	if (script_next < script_count && script[script_next].at <= stall_calls) {
 		data->Key.ScanCode = script[script_next].scan;
 		data->Key.UnicodeChar = script[script_next].character;
@@ -873,6 +900,8 @@ fake_stall(UINTN microseconds)
 
 	(void)microseconds;
 	stall_calls++;
+	if (pictures_held() > 0 && root_partition.mounted)
+		root_left_open = 1;
 	/* A countdown is redrawn only now and then, so it is not compared. */
 	if (pictures_held() > 0 && boot_menu.machine != 0 && boot_menu.seconds == 0U && mode_info.HorizontalResolution == SCREEN_WIDTH) {
 		if (script_next != checked_next) {
@@ -909,7 +938,7 @@ static EFI_STATUS EFIAPI
 fake_locate_protocol(const EFI_GUID *protocol, void *registration, void **interface)
 {
 	(void)registration;
-	if (memcmp(protocol, &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
+	if (!gop_absent && memcmp(protocol, &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
 		*interface = &gop;
 		return EFI_SUCCESS;
 	}
@@ -1076,6 +1105,14 @@ world_reset(void)
 	pictures_at_exit = -1;
 	bad_frees = 0;
 	directory_fails = 0;
+	kernel_read_failures = 0;
+	refuse_places = 0;
+	gop_absent = 0;
+	gop.Blt = fake_blt;
+	modifiers_held = 0;
+	modifiers_until = 0;
+	open_files = 0;
+	root_left_open = 0;
 	screen_checks = 0;
 	screen_mismatches = 0;
 	script_count = 0;
@@ -1115,6 +1152,7 @@ check_clean(void)
 	check(variable_writes == 0, "no variable was written");
 	check(bad_frees == 0, "nothing was freed twice");
 	check(screen_mismatches == 0, "the screen is the menu's picture");
+	check(!root_left_open, "the root partition was closed while the menu was up");
 }
 
 static void
@@ -1125,6 +1163,7 @@ check_booted(unsigned seed, const char *part)
 	check(strstr(boot_parameters, part) != 0, "the parameters hold the expected text");
 	check(pictures_at_kernel == 0, "no picture was held while the kernel was loaded");
 	check(pictures_at_exit == 0, "no picture was held at the end");
+	check(open_files == 0, "no file was left open");
 	check_clean();
 }
 
@@ -1779,6 +1818,378 @@ test_list(void)
 	check_clean();
 }
 
+/* What the failure screen of a case holds, and a start from it. */
+#define TAIL_A "rootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n"
+#define ROOT_USUAL "kernel=rootpart:/boot/vmunix\n" TAIL_A
+#define NOTHING_A "kernel=nothing\n" TAIL_A
+#define NO_CONFIGURATION_TEXT "There is no zedbsd.cfg on the EFI partition."
+
+static void
+remove_entry(const char *name)
+{
+	struct fake_entry *entry;
+
+	entry = find_entry(name);
+	if (entry != 0)
+		entry->present = 0;
+}
+
+static void
+set_unreadable(const char *name)
+{
+	struct fake_entry *entry;
+
+	entry = find_entry(name);
+	if (entry != 0)
+		entry->unreadable = 1;
+}
+
+static int
+records_held(const struct fake_record *records)
+{
+	unsigned index;
+	int held;
+
+	held = 0;
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (records[index].used)
+			held++;
+	}
+	return held;
+}
+
+/* A run that stays on the failure screen with this reason and these settings tried. */
+static void
+check_failed(const char *reason, const char *tried)
+{
+	check(ran == RUN_GAVE_UP, "nothing starts");
+	check(boot_menu.machine != 0 && boot_menu.screen == ZBL_MENU_FAILED, "the failure screen is up");
+	check(strcmp(boot_menu.failure, reason) == 0, "its reason");
+	if (strcmp(boot_menu.failure, reason) != 0)
+		printf("  got \"%s\"\n", boot_menu.failure);
+	if (tried == 0) {
+		check(!boot_menu.tried_known, "no settings were tried");
+	} else {
+		check(boot_menu.tried_known && boot_menu.tried.size == strlen(tried) &&
+		      memcmp(boot_menu.tried.text, tried, strlen(tried)) == 0, "the settings tried");
+	}
+	check(pictures_held() == 2, "the menu holds its pictures");
+	check(records_held(page_records) == 2, "no other page is held");
+	check(records_held(pool_records) == 0, "no pool is held");
+	check(open_files == 1, "only the volume's top is open");
+	check(screen_checks > 0, "the screen was drawn");
+	check_clean();
+}
+
+/* A case of one configuration that cannot be started. */
+static void
+failed_case(const char *name, const char *text, const char *reason, const char *tried)
+{
+	case_name = name;
+	world_reset();
+	if (text != 0)
+		set_text("zedbsd.cfg", text);
+	run(2000);
+	check_failed(reason, tried);
+}
+
+static void
+test_failure_reasons(void)
+{
+	static uint8_t junk[1024 * 1024];
+	static uint8_t zeros[8192];
+	static const char twice[] = "kernel=vmunix\nkernel=vmunix\n" TAIL_A;
+	static const char fat_nothing[] = NOTHING_A;
+	static const char root_nothing[] = "kernel=rootpart:/boot/nothing\n" TAIL_A;
+	static const char junk_text[] = "kernel=junk\n" TAIL_A;
+	static const char elsewhere[] = "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=11111111-2222-3333-4444-555555555555\nmenu.wait=1\nvideo=800x600\n";
+	static const char large_video[] = "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n";
+
+	case_name = "no zedbsd.cfg";
+	world_reset();
+	remove_entry("zedbsd.cfg");
+	run(2000);
+	check_failed(NO_CONFIGURATION_TEXT, 0);
+
+	case_name = "no zedbsd.cfg, a broken backup";
+	world_reset();
+	remove_entry("zedbsd.cfg");
+	set_text("zedbsd.bak", "junk line\n");
+	run(2000);
+	check_failed(NO_CONFIGURATION_TEXT, 0);
+
+	failed_case("two kernel lines", twice, "zedbsd.cfg cannot be used: duplicate-kernel, line 2.", 0);
+	failed_case("no kernel line", TAIL_A, "zedbsd.cfg cannot be used: missing-kernel.", 0);
+
+	case_name = "an unreadable zedbsd.cfg";
+	world_reset();
+	set_unreadable("zedbsd.cfg");
+	run(2000);
+	check_failed("zedbsd.cfg cannot be read.", 0);
+
+	failed_case("no FAT kernel", fat_nothing, "The kernel /nothing was not found on the EFI partition.", fat_nothing);
+	failed_case("no root kernel", root_nothing, "The kernel /boot/nothing was not found on the zedBSD partition.", root_nothing);
+
+	case_name = "not ELF";
+	world_reset();
+	set_entry("junk", zeros, sizeof(zeros), 1);
+	set_text("zedbsd.cfg", junk_text);
+	run(2000);
+	check_failed("The kernel /junk cannot be used: Validate ELF64.", junk_text);
+
+	case_name = "an unreadable kernel";
+	world_reset();
+	set_unreadable("vmunix");
+	run(2000);
+	check_failed("The kernel /vmunix cannot be used: Read ELF header.", USUAL);
+
+	case_name = "no place for the kernel";
+	world_reset();
+	refuse_places = 1;
+	run(2000);
+	check_failed("The kernel /vmunix cannot be used: Place kernel.", USUAL);
+
+	failed_case("no such partition", elsewhere, "The zedBSD partition cannot be used: root partition not found.", elsewhere);
+
+	case_name = "two partitions of one PARTUUID";
+	world_reset();
+	set_disk(3, image_a, image_a_bytes, 0, 4, uuid_a, 1);
+	set_text("zedbsd.cfg", ROOT_USUAL);
+	run(2000);
+	check_failed("The zedBSD partition cannot be used: duplicate PARTUUID.", ROOT_USUAL);
+
+	case_name = "a partition that is not UFS";
+	world_reset();
+	set_disk(1, junk, sizeof(junk), 0, 2, uuid_a, 1);
+	set_text("zedbsd.cfg", ROOT_USUAL);
+	run(2000);
+	check_failed("The zedBSD partition cannot be used: not UFS.", ROOT_USUAL);
+
+	failed_case("no such video mode", large_video, "This screen has no mode of the size video= names.", large_video);
+}
+
+/* A logo that cannot be read is left out, not a failure. */
+static void
+test_missing_logo(void)
+{
+	static const char fat[] = "kernel=vmunix\n" TAIL_A "logo=nothing.ppm\n";
+	static const char root[] = "kernel=vmunix\nrootpart=PARTUUID=11111111-2222-3333-4444-555555555555\nlogo=rootpart:/boot/logo.ppm\nmenu.wait=1\nvideo=800x600\n";
+
+	case_name = "no logo file";
+	world_reset();
+	set_text("zedbsd.cfg", fat);
+	run(5000);
+	check_booted(1, "logo=nothing.ppm");
+	check(pictures_allocated == 0, "the menu was not opened");
+
+	case_name = "no partition for the logo";
+	world_reset();
+	set_text("zedbsd.cfg", root);
+	run(5000);
+	check_booted(1, "logo=");
+	check(pictures_allocated == 0, "the menu was not opened");
+}
+
+static void
+test_failure_starts(void)
+{
+	static const char root_nothing[] = "kernel=rootpart:/boot/nothing\n" TAIL_A;
+	static const char root_old[] = "kernel=rootpart:/boot/vmunix.old\n" TAIL_A;
+	static const char second[] = "kernel=vmunix-2\n" TAIL_A;
+	static char parameters[sizeof(boot_parameters)];
+	unsigned at;
+
+	case_name = "the kernel before";
+	world_reset();
+	set_text("zedbsd.cfg", root_old);
+	run(5000);
+	check_booted(4, "rootpart=PARTUUID=" TEXT_A);
+	memcpy(parameters, boot_parameters, sizeof(parameters));
+	world_reset();
+	set_text("zedbsd.cfg", root_nothing);
+	KEY_ENTER(200);
+	run(5000);
+	check_booted(4, "rootpart=PARTUUID=" TEXT_A);
+	check(strcmp(boot_parameters, parameters) == 0, "the parameters of what was tried");
+	check_same_as_file();
+
+	case_name = "the settings before, after a failure";
+	world_reset();
+	set_text("zedbsd.cfg", NOTHING_A);
+	set_text("zedbsd.bak", second);
+	KEY_DOWN(200);
+	KEY_DOWN(210);
+	KEY_ENTER(220);
+	for (at = 230; at <= 260; at += 10)
+		KEY_DOWN(at);
+	KEY_ENTER(270);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+	check_same_as_file();
+
+	case_name = "recovery";
+	world_reset();
+	set_text("zedbsd.cfg", NOTHING_A);
+	KEY_DOWN(200);
+	KEY_DOWN(210);
+	KEY_ENTER(220);
+	KEY_ENTER(230);
+	run(5000);
+	check_booted(1, "init=/bin/sh");
+	check(strstr(boot_parameters, "login=console") != 0, "the text login");
+	check(strstr(boot_parameters, "rootfs.img") != 0, "the image is named");
+
+	case_name = "choose, with no zedbsd.cfg";
+	world_reset();
+	remove_entry("zedbsd.cfg");
+	KEY_ENTER(200);
+	for (at = 210; at <= 240; at += 10)
+		KEY_DOWN(at);
+	KEY_ENTER(250);
+	run(5000);
+	check_booted(3, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 2, "the menu was opened once");
+}
+
+/* The menu keeps what was chosen across failures, and the same place takes the kernel again. */
+static void
+test_failures_again(void)
+{
+	static const char root_nothing[] = "kernel=rootpart:/boot/nothing\n" TAIL_A;
+	unsigned round;
+	unsigned at;
+
+	case_name = "three failures, then a start";
+	world_reset();
+	kernel_read_failures = 3;
+	for (round = 0; round < 3; round++) {
+		KEY_DOWN(200 + round * 200);
+		KEY_ENTER(210 + round * 200);
+		for (at = 220; at <= 250; at += 10)
+			KEY_DOWN(at + round * 200);
+		KEY_ENTER(260 + round * 200);
+	}
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 6, "the menu was opened three times");
+	check(kernel_read_failures == 0, "every read failed once");
+
+	case_name = "the same failure twice, then the kernel before";
+	world_reset();
+	set_text("zedbsd.cfg", root_nothing);
+	KEY_DOWN(200);
+	KEY_ENTER(210);
+	for (at = 220; at <= 250; at += 10)
+		KEY_DOWN(at);
+	KEY_ENTER(260);
+	KEY_ENTER(460);
+	run(5000);
+	check_booted(4, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 4, "the menu was opened twice");
+}
+
+static void
+test_failure_screen(void)
+{
+	static const char old_name[] = "The kernel /vmunix.old was not found on the EFI partition.";
+
+	case_name = "nothing starts by itself";
+	world_reset();
+	set_text("zedbsd.cfg", NOTHING_A);
+	run(30000);
+	check_failed("The kernel /nothing was not found on the EFI partition.", NOTHING_A);
+	check(stall_calls >= 30000U, "six hundred seconds passed");
+
+	case_name = "leave and fail again";
+	world_reset();
+	set_text("zedbsd.cfg", NOTHING_A);
+	KEY_ESC(200);
+	KEY_ESC(210);
+	run(2000);
+	check_failed("The kernel /nothing was not found on the EFI partition.", NOTHING_A);
+	check(pictures_allocated == 4, "the failure screen came back");
+
+	case_name = "leave, then the usual start";
+	world_reset();
+	kernel_read_failures = 1;
+	KEY_ESC(200);
+	KEY_ESC(210);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 2, "the menu was opened once");
+
+	case_name = "leave with no settings";
+	world_reset();
+	remove_entry("zedbsd.cfg");
+	KEY_ESC(200);
+	KEY_ESC(210);
+	run(2000);
+	check_failed(NO_CONFIGURATION_TEXT, 0);
+	check(pictures_allocated == 4, "the failure screen came back");
+
+	case_name = "a boot key is kept after leaving";
+	world_reset();
+	modifiers_held = EFI_LEFT_ALT_PRESSED;
+	modifiers_until = 100;
+	KEY_ESC(200);
+	KEY_ESC(210);
+	run(2000);
+	check_failed(old_name, USUAL);
+	check(pictures_allocated == 4, "the failure screen came back");
+}
+
+/* A machine that cannot show the menu stops with the words it stopped with before. */
+static void
+stopped_case(const char *name, int way, int what, const char *line)
+{
+	case_name = name;
+	world_reset();
+	if (way == 0)
+		picture_budget = 0;
+	else if (way == 1)
+		gop.Blt = 0;
+	else
+		gop_absent = 1;
+	if (what == 0)
+		remove_entry("zedbsd.cfg");
+	else if (what == 1)
+		set_text("zedbsd.cfg", "kernel=vmunix\nkernel=vmunix\n" TAIL_A);
+	else if (what == 2)
+		set_text("zedbsd.cfg", NOTHING_A);
+	else
+		set_text("zedbsd.cfg", "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n");
+	run(5000);
+	check(ran == RUN_HALTED, "the machine stops");
+	check(strstr(console_text, line) != 0, "the words of the stop");
+	if (strstr(console_text, line) == 0)
+		printf("  got \"%s\"\n", console_text);
+	check(pictures_held() == 0, "no picture is held");
+	check_clean();
+}
+
+static void
+test_no_menu(void)
+{
+	static const char *const lines[4] = {
+		"Discover zedbsd.cfg: 0x800000000000000e\r\n",
+		"Load zedbsd.cfg: 0x8000000000000001\r\n",
+		"Open configured kernel: 0x800000000000000e\r\n",
+		"Select configured video mode: 0x8000000000000003\r\n"
+	};
+	int way;
+	int what;
+
+	/* A screen without memory for the menu, and one the loader cannot draw on. */
+	for (way = 0; way < 2; way++) {
+		for (what = 0; what < 4; what++)
+			stopped_case(way == 0 ? "no memory for the menu" : "a screen that takes no pictures", way, what, lines[what]);
+	}
+
+	/* A machine without a screen has no video mode to miss. */
+	for (what = 0; what < 3; what++)
+		stopped_case("no screen", 2, what, lines[what]);
+}
+
 static uint8_t *
 read_image(const char *path, uint64_t *bytes)
 {
@@ -1901,6 +2312,12 @@ main(int argc, char **argv)
 	test_sizes();
 	test_partitions();
 	test_list();
+	test_failure_reasons();
+	test_missing_logo();
+	test_failure_starts();
+	test_failures_again();
+	test_failure_screen();
+	test_no_menu();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
 	if (checks_failed != 0) {
