@@ -74,6 +74,8 @@ msg	Free Up Space on This Computer	释放此计算机上的空间
 msg	Sync Details...	同步详情…
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	无法打开此文件夹。
+# userland/desktop/files/ui-grid.c:126
+msg	The server doesn't answer.	服务器没有响应。
 # userland/desktop/files/ui-grid.c:111
 msg	Recent items are not kept	未保留最近项目
 # userland/desktop/files/ui-grid.c:111
@@ -471,6 +473,8 @@ msg	Clear Recents	清除最近项目
 msg	This Folder	此文件夹
 msg	Projects	项目
 msg	{1}, searching…	{1}，正在搜索…
+# userland/desktop/files/ui-grid.c:352
+msg	{1}, loading…	{1}，正在载入…
 # userland/desktop/files/ui-grid.c:111
 msg	Loading…	正在载入…
 # userland/desktop/files/ui-grid.c:111

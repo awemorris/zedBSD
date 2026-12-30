@@ -158,9 +158,9 @@ fm_look_draw(
 	kl_canvas_fill(canvas, &whole, KL_RGBA(0x1b2233, 110));
 	fm_ui_hit(app, &whole, FM_HIT_OVERLAY, FM_OVERLAY_LOOK_GROUND);
 
-	/* What is read of the item, and the room the card has inside the margins. */
+	/* What is read of the item (nothing of one still being asked about), and the room the card has inside the margins. */
 	away = fm_cloud_away(app, entry);
-	fm_peek_read_entry(&app->peek, entry, away == 0);
+	fm_peek_read_entry(&app->peek, entry, away == 0 && entry->known != 0);
 	room_width = app->width - 2 * LOOK_MARGIN_X;
 	room_height = app->height - 2 * LOOK_MARGIN_Y;
 
@@ -421,9 +421,9 @@ preview_one(
 	int baseline;
 	int y;
 
-	/* Avoids reading file bytes when the cloud file is not on this computer yet. */
+	/* Avoids reading file bytes when the cloud file is not on this computer yet, or the item is still being asked about. */
 	away = fm_cloud_away(app, entry);
-	if (away != 0) {
+	if (away != 0 || entry->known == 0) {
 		fm_peek_read_entry(&app->peek, entry, 0);
 	} else {
 		fm_peek_read(&app->peek, entry);
@@ -470,7 +470,9 @@ preview_one(
 
 	/* The kind, the size (a folder's item count), when it changed, where it is. */
 	preview_size_text(app, entry, size, sizeof(size));
-	fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
+	modified[0] = '\0';
+	if (entry->known != 0)
+		fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
 	preview_where(app, entry->path, where, sizeof(where));
 	y = preview_row(app, canvas, area, y, "Kind", kl_tr(app->peek.mime->kind));
 	y = preview_row(app, canvas, area, y, "Size", size);
@@ -501,9 +503,11 @@ preview_picture(
 	int height;
 	int kind;
 
-	/* A picture's thumbnail, once it is made. */
+	/* A picture's thumbnail, once it is made; none is asked before its time of change is known. */
 	thumb = NULL;
-	kind = fm_thumb_kind(entry);
+	kind = 0;
+	if (entry->known != 0)
+		kind = fm_thumb_kind(entry);
 	if (kind != 0)
 		thumb = fm_thumb_get(app, entry->path, entry->modified);
 
@@ -695,6 +699,12 @@ preview_size_text(
 	char *text,
 	size_t size)
 {
+	/* Nothing is told of an item still being asked about. */
+	if (entry->known == 0) {
+		text[0] = '\0';
+		return;
+	}
+
 	/* A file's size, or the cloud opener note for cloud web links. */
 	if (entry->folder == 0) {
 		if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
@@ -947,7 +957,9 @@ look_other(
 	icon = 128;
 	fm_grid_entry_icon(app, canvas, entry, (float)(card.x + (card.width - icon) / 2), (float)(card.y + LOOK_HEADER + 20), (float)icon);
 
-	/* When it was modified, under the icon. */
+	/* When it was modified, under the icon; nothing while that is still being asked. */
+	if (entry->known == 0)
+		return;
 	fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
 	(void)kl_tr_format(text, sizeof(text), kl_tr("Modified {1}"), modified, (const char *)NULL);
 	width = kl_text_width(app->text, text, strlen(text), 12U, 0);

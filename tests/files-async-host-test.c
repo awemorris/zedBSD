@@ -129,6 +129,7 @@ static void test_checks_folder(struct fm_app *app);
 static void test_waiting(struct fm_app *app);
 static void move_folder_time(const char *path, time_t at);
 static int drawn_has(const char *word);
+static int drawn_contains(const char *part);
 static void draw_window(struct fm_app *app);
 static void test_words(struct fm_app *app);
 static void test_new_folder(struct fm_app *app);
@@ -251,6 +252,20 @@ make_lines(
 	fclose(file);
 }
 
+/* Tells whether a word of the last frame holds a part. */
+static int
+drawn_contains(
+	const char *part)
+{
+	unsigned index;
+
+	for (index = 0U; index < test_drawn_count; index++) {
+		if (strstr(test_drawn[index], part) != NULL)
+			return 1;
+	}
+	return 0;
+}
+
 /* Counts the items of the folder shown whose figures are there. */
 static unsigned
 count_known(
@@ -309,6 +324,10 @@ test_names_first(
 	draw_window(app);
 	check("names: the title says more is coming", drawn_has("12 items, loading\xe2\x80\xa6"));
 	check("names: no size or date of an item not asked", !drawn_has("Zero bytes") && !drawn_has("Loading\xe2\x80\xa6"));
+	app->view = FM_VIEW_LIST;
+	draw_window(app);
+	check("names: the list leaves the figures blank", drawn_has("item-00.txt") && !drawn_has("Zero bytes") && !drawn_contains("1970"));
+	app->view = FM_VIEW_ICONS;
 
 	/* An item without figures is selected: its content is not read, and no part of a total is given. */
 	fm_select_only(tab, find_item(app, "item-03.txt"));
