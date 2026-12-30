@@ -6,13 +6,14 @@
  */
 
 /*
- * Host test of the calculator's decimal numbers (calculator/number.c): cases
- * worked out by hand, and answers made with Python's decimal module, read from
- * the file named as the argument.
+ * Host test of the calculator's decimal numbers (calculator/number.c and
+ * number-root.c): cases worked out by hand, and answers made with Python's
+ * decimal module, read from the file named as the argument.
  *
  *   calculator-number-host-test VECTORS
  */
 
+#include "userland/desktop/calculator/number-root.h"
 #include "userland/desktop/calculator/number.h"
 
 #include <limits.h>
@@ -25,7 +26,7 @@
 #define TEST_WORD_ROOM		128
 
 /* The fewest vectors the comparison must have run. */
-#define TEST_VECTORS_MIN	30000
+#define TEST_VECTORS_MIN	52000
 
 /* The failures printed; more are only counted. */
 #define TEST_PRINTED_MAX	20
@@ -56,7 +57,18 @@ static void test_table(void);
 static void test_long_text(void);
 static void test_same_struct(void);
 static void test_integers(void);
+static void test_check_root(const char *label, const char *value, enum number_status expected_status, const char *expected);
+static void test_check_power(const char *label, const char *base, long exponent, enum number_status expected_status, const char *expected);
+static void test_check_nearest(const char *text, const char *expected);
+static void test_check_whole(const char *text, int expected, const char *whole_text);
+static void test_check_long(const char *text, int expected, long integer);
+static void test_division(void);
+static void test_roots(void);
+static void test_powers(void);
+static void test_whole(void);
 static void test_vector_value(struct number *number, const char *text);
+static void test_vector_compare(const char *label, const struct number *result, const char *expected);
+static void test_vector_power(const char *label, const char *base_text, const char *exponent_text, const char *expected);
 static void test_vector_line(const char *operation, int precision, const char *left_text, const char *right_text, const char *expected, int exact);
 static long test_vectors(const char *path);
 
@@ -81,12 +93,16 @@ main(
 	test_long_text();
 	test_same_struct();
 	test_integers();
+	test_division();
+	test_roots();
+	test_powers();
+	test_whole();
 
 	/* Compares with the answers of Python's decimal module. */
 	vectors = test_vectors(argv[1]);
 	printf("vectors checked: %ld\n", vectors);
 	if (vectors < TEST_VECTORS_MIN)
-		test_fail("vectors", "too few", "30000 or more");
+		test_fail("vectors", "too few", "52000 or more");
 
 	/* Reports the failures. */
 	if (test_failures != 0) {
@@ -556,6 +572,325 @@ test_integers(void)
 	test_check_form("integer smallest", &number);
 }
 
+/* Takes one square root and compares its status and text. */
+static void
+test_check_root(
+	const char *label,
+	const char *value,
+	enum number_status expected_status,
+	const char *expected)
+{
+	struct number number;
+	struct number result;
+	enum number_status status;
+
+	/* Reads the value and marks the result. */
+	number = test_value(value);
+	number_from_integer(&result, 7);
+
+	/* Takes the root; a failure leaves the mark. */
+	status = number_square_root(&result, &number);
+	test_check_int(label, (int)status, (int)expected_status);
+	test_check_text(label, &result, expected);
+	test_check_form(label, &result);
+}
+
+/* Takes one whole power and compares its status and text. */
+static void
+test_check_power(
+	const char *label,
+	const char *base,
+	long exponent,
+	enum number_status expected_status,
+	const char *expected)
+{
+	struct number number;
+	struct number result;
+	enum number_status status;
+
+	/* Reads the base and marks the result. */
+	number = test_value(base);
+	number_from_integer(&result, 7);
+
+	/* Raises it; a failure leaves the mark. */
+	status = number_power_whole(&result, &number, exponent);
+	test_check_int(label, (int)status, (int)expected_status);
+	test_check_text(label, &result, expected);
+	test_check_form(label, &result);
+}
+
+/* Rounds one value to the nearest whole number and compares. */
+static void
+test_check_nearest(
+	const char *text,
+	const char *expected)
+{
+	struct number number;
+	struct number whole;
+
+	/* Rounds into a second value, then in place. */
+	number = test_value(text);
+	number_nearest_whole(&whole, &number);
+	test_check_text(text, &whole, expected);
+	test_check_form(text, &whole);
+	number_nearest_whole(&number, &number);
+	test_check_text(text, &number, expected);
+}
+
+/* Asks whether a value is whole, and compares the whole number it gives. */
+static void
+test_check_whole(
+	const char *text,
+	int expected,
+	const char *whole_text)
+{
+	struct number number;
+	struct number whole;
+	struct number wanted;
+	int found;
+	int order;
+
+	/* Asks about the value. */
+	number = test_value(text);
+	number_zero(&whole);
+	found = number_is_whole(&number, &whole);
+	test_check_int(text, found, expected);
+	if (expected == 0)
+		return;
+
+	/* Compares the whole number by value. */
+	wanted = test_value(whole_text);
+	order = number_compare(&whole, &wanted);
+	test_check_int(text, order, 0);
+}
+
+/* Gives a value as a long and compares. */
+static void
+test_check_long(
+	const char *text,
+	int expected,
+	long integer)
+{
+	struct number number;
+	long found_integer;
+	int found;
+
+	/* Converts the value. */
+	number = test_value(text);
+	found_integer = 0;
+	found = number_to_long(&number, &found_integer);
+	test_check_int(text, found, expected);
+	if (expected != 0 && found_integer != integer)
+		test_fail(text, "another long", "the given one");
+}
+
+/* Runs the quotients worked out by hand. */
+static void
+test_division(void)
+{
+	struct number first;
+	struct number second;
+	struct number result;
+	enum number_status status;
+
+	/* Quotients with known answers and failures. */
+	test_check_operation("a third", number_divide, "1", "3", "~3.333333333333333333333333333333333e-1");
+	test_check_operation("a quarter", number_divide, "1", "4", "2.5e-1");
+	test_check_operation("nought by seven", number_divide, "0", "7", "0");
+	test_check_operation("signs of a quotient", number_divide, "-12", "4", "-3e0");
+	test_check_status("five by nought", number_divide, "5", "0", NUMBER_DIVIDE_BY_ZERO);
+	test_check_status("nought by nought", number_divide, "0", "0", NUMBER_DIVIDE_BY_ZERO);
+	test_check_status("too large quotient", number_divide, "1e9999", "1e-9999", NUMBER_TOO_LARGE);
+	test_check_operation("too small quotient", number_divide, "1e-9999", "1e9999", "~0");
+
+	/* A third times three is just below 1, and shows as 1. */
+	first = test_value("1");
+	second = test_value("3");
+	status = number_divide(&result, &first, &second);
+	test_check_int("third", (int)status, (int)NUMBER_OK);
+	status = number_multiply(&result, &result, &second);
+	test_check_int("third", (int)status, (int)NUMBER_OK);
+	test_check_text("third times three", &result, "~9.999999999999999999999999999999999e-1");
+	number_round_shown(&result, &result, 15);
+	test_check_text("third times three shown", &result, "~1e0");
+
+	/* The result in the operands. */
+	first = test_value("7");
+	status = number_divide(&first, &first, &first);
+	test_check_int("same divide", (int)status, (int)NUMBER_OK);
+	test_check_text("same divide", &first, "1e0");
+
+	/* The step function to one digit. */
+	first = test_value("1");
+	second = test_value("3");
+	number_divide_at(&result, &first, &second, 1);
+	test_check_text("one digit", &result, "~3e-1");
+}
+
+/* Runs the square roots worked out by hand. */
+static void
+test_roots(void)
+{
+	struct number number;
+	struct number two;
+	struct number square;
+	struct number root;
+	enum number_status status;
+	long integer;
+	int order;
+
+	/* Roots with known answers and failures. */
+	test_check_root("root of 144", "144", NUMBER_OK, "1.2e1");
+	test_check_root("root of 2.25", "2.25", NUMBER_OK, "1.5e0");
+	test_check_root("root of a tiny square", "1e-9998", NUMBER_OK, "1e-4999");
+	test_check_root("root of two", "2", NUMBER_OK, "~1.414213562373095048801688724209698e0");
+	test_check_root("root of nought", "0", NUMBER_OK, "0");
+	test_check_root("root of an inexact nought", "~0", NUMBER_OK, "~0");
+	test_check_root("root of a negative", "-1", NUMBER_NOT_REAL, "7e0");
+
+	/* The root of two, squared, less two is noise. */
+	two = test_value("2");
+	status = number_square_root(&root, &two);
+	test_check_int("root two", (int)status, (int)NUMBER_OK);
+	status = number_multiply(&square, &root, &root);
+	test_check_int("square", (int)status, (int)NUMBER_OK);
+	status = number_subtract(&square, &square, &two);
+	test_check_int("less two", (int)status, (int)NUMBER_OK);
+	test_check_text("root two squared less two", &square, "~0");
+
+	/* The root in the value itself. */
+	number = test_value("81");
+	status = number_square_root(&number, &number);
+	test_check_int("same root", (int)status, (int)NUMBER_OK);
+	test_check_text("same root", &number, "9e0");
+
+	/* The step function to few digits. */
+	number_square_root_at(&root, &two, 1);
+	test_check_text("root to one digit", &root, "~1e0");
+	number_square_root_at(&root, &two, 2);
+	test_check_text("root to two digits", &root, "~1.4e0");
+
+	/* The root of a square gives the whole number back exactly. */
+	for (integer = 1; integer <= 1999; integer++) {
+		number_from_integer(&number, integer);
+		number_from_integer(&square, integer * integer);
+		status = number_square_root(&root, &square);
+		test_check_int("square root status", (int)status, (int)NUMBER_OK);
+		order = number_compare(&root, &number);
+		test_check_int("square root", order, 0);
+		test_check_int("square root exact", root.exact, 1);
+	}
+}
+
+/* Runs the whole powers worked out by hand. */
+static void
+test_powers(void)
+{
+	struct number number;
+	enum number_status status;
+
+	/* Powers with known answers. */
+	test_check_power("two to ten", "2", 10L, NUMBER_OK, "1.024e3");
+	test_check_power("two to minus two", "2", -2L, NUMBER_OK, "2.5e-1");
+	test_check_power("one and a half squared", "1.5", 2L, NUMBER_OK, "2.25e0");
+	test_check_power("minus two cubed", "-2", 3L, NUMBER_OK, "-8e0");
+	test_check_power("one third to nought", "~0.5", 0L, NUMBER_OK, "~1e0");
+	test_check_power("nought to nought", "0", 0L, NUMBER_NOT_DEFINED, "7e0");
+	test_check_power("nought cubed", "0", 3L, NUMBER_OK, "0");
+	test_check_power("nought to minus one", "0", -1L, NUMBER_DIVIDE_BY_ZERO, "7e0");
+
+	/* The ends of the range of exponents. */
+	test_check_power("ten to 9999", "10", 9999L, NUMBER_OK, "1e9999");
+	test_check_power("ten to 10000", "10", 10000L, NUMBER_TOO_LARGE, "7e0");
+	test_check_power("ten to -10000", "10", -10000L, NUMBER_OK, "~0");
+	test_check_power("nearly ten to 99999", "9.99", 99999L, NUMBER_TOO_LARGE, "7e0");
+	test_check_power("huge to 99999", "1e5000", 99999L, NUMBER_TOO_LARGE, "7e0");
+	test_check_power("tiny to 99999", "1e-5000", 99999L, NUMBER_OK, "~0");
+	test_check_power("huge to -99999", "1e5000", -99999L, NUMBER_OK, "~0");
+	test_check_power("tiny to -99999", "1e-5000", -99999L, NUMBER_TOO_LARGE, "7e0");
+
+	/* The result in the base. */
+	number = test_value("3");
+	status = number_power_whole(&number, &number, 4L);
+	test_check_int("same power", (int)status, (int)NUMBER_OK);
+	test_check_text("same power", &number, "8.1e1");
+}
+
+/* Runs the questions about whole numbers worked out by hand. */
+static void
+test_whole(void)
+{
+	struct number first;
+	struct number second;
+	struct number third;
+	struct number whole;
+	enum number_status status;
+	int found;
+	int order;
+
+	/* The nearest whole numbers, a half going away from zero. */
+	test_check_nearest("2.5", "3e0");
+	test_check_nearest("-2.5", "-3e0");
+	test_check_nearest("0.5", "1e0");
+	test_check_nearest("-0.5", "-1e0");
+	test_check_nearest("0.49", "0");
+	test_check_nearest("0.05", "0");
+	test_check_nearest("9.5", "1e1");
+	test_check_nearest("999.5", "1e3");
+	test_check_nearest("1234.4999", "1.234e3");
+	test_check_nearest("7", "7e0");
+	test_check_nearest("~2.9999", "3e0");
+	test_check_nearest("1e40", "1e40");
+	test_check_nearest("0", "0");
+
+	/* Which values are whole. */
+	test_check_whole("3", 1, "3");
+	test_check_whole("-7", 1, "-7");
+	test_check_whole("1e40", 1, "1e40");
+	test_check_whole("0", 1, "0");
+	test_check_whole("2.5", 0, "0");
+	test_check_whole("3.000000000000000000000000000000001", 0, "0");
+
+	/* A third times nine is whole at 31 digits. */
+	first = test_value("1");
+	second = test_value("3");
+	status = number_divide(&third, &first, &second);
+	test_check_int("third", (int)status, (int)NUMBER_OK);
+	first = test_value("9");
+	status = number_multiply(&third, &third, &first);
+	test_check_int("times nine", (int)status, (int)NUMBER_OK);
+	found = number_is_whole(&third, &whole);
+	test_check_int("third times nine whole", found, 1);
+	second = test_value("3");
+	order = number_compare(&whole, &second);
+	test_check_int("third times nine", order, 0);
+
+	/* Odd and even. */
+	first = test_value("3");
+	found = number_whole_is_odd(&first);
+	test_check_int("3 odd", found, 1);
+	first = test_value("-7");
+	found = number_whole_is_odd(&first);
+	test_check_int("-7 odd", found, 1);
+	first = test_value("10");
+	found = number_whole_is_odd(&first);
+	test_check_int("10 odd", found, 0);
+	first = test_value("0");
+	found = number_whole_is_odd(&first);
+	test_check_int("0 odd", found, 0);
+	first = test_value("1e40");
+	found = number_whole_is_odd(&first);
+	test_check_int("1e40 odd", found, 0);
+
+	/* Whole numbers as longs. */
+	test_check_long("0", 1, 0L);
+	test_check_long("999999999", 1, 999999999L);
+	test_check_long("-999999999", 1, -999999999L);
+	test_check_long("1000", 1, 1000L);
+	test_check_long("1e9", 0, 0L);
+	test_check_long("-1e40", 0, 0L);
+}
+
 /* Makes a value of a number of the vectors, with up to 45 digits. */
 static void
 test_vector_value(
@@ -609,23 +944,37 @@ test_vector_line(
 	struct number left;
 	struct number right;
 	struct number result;
-	char text[NUMBER_TEXT_ROOM];
 	char label[TEST_WORD_ROOM * 2 + 16];
-	const char *found;
 	test_operation answer;
 	enum number_status status;
 	int not_add;
 	int not_subtract;
-	int order;
+	int not_multiply;
+	int not_divide;
+	int not_root;
+	int not_power;
 
-	/* Reads the operands and names the case. */
+	/* Names the case. */
+	sprintf(label, "%s %d %s %s", operation, precision, left_text, right_text);
+
+	/* A whole power takes an integer as its second word. */
+	not_power = strcmp(operation, "powi");
+	if (not_power == 0) {
+		test_vector_power(label, left_text, right_text, expected);
+		return;
+	}
+
+	/* Reads the operands. */
 	test_vector_value(&left, left_text);
 	test_vector_value(&right, right_text);
-	sprintf(label, "%s %d %s %s", operation, precision, left_text, right_text);
 
 	/* Picks the step function and the answering one. */
 	not_add = strcmp(operation, "add");
 	not_subtract = strcmp(operation, "sub");
+	not_multiply = strcmp(operation, "mul");
+	not_divide = strcmp(operation, "div");
+	not_root = strcmp(operation, "sqrt");
+	answer = NULL;
 	number_zero(&result);
 	if (not_add == 0) {
 		number_add_at(&result, &left, &right, precision);
@@ -633,37 +982,82 @@ test_vector_line(
 	} else if (not_subtract == 0) {
 		number_subtract_at(&result, &left, &right, precision);
 		answer = number_subtract;
-	} else {
+	} else if (not_multiply == 0) {
 		number_multiply_at(&result, &left, &right, precision);
 		answer = number_multiply;
+	} else if (not_divide == 0) {
+		number_divide_at(&result, &left, &right, precision);
+		answer = number_divide;
+	} else if (not_root == 0) {
+		number_square_root_at(&result, &left, precision);
+	} else {
+		test_fail(label, "an unknown operation", "a known one");
+		return;
 	}
 
-	/* Compares the digits without the mark, then the mark. */
-	number_to_text(&result, text, sizeof(text));
-	found = text;
-	if (*found == '~')
-		found++;
-	order = strcmp(found, expected);
-	if (order != 0)
-		test_fail(label, found, expected);
+	/* Compares the digits and the mark. */
+	test_vector_compare(label, &result, expected);
 	test_check_int(label, result.exact, exact);
-	test_check_form(label, &result);
 
 	/* A 34-digit line also gives the same answer from the full operation, whose operands are exact. */
 	if (precision != NUMBER_DIGITS)
 		return;
 
-	status = answer(&result, &left, &right);
+	if (not_root == 0)
+		status = number_square_root(&result, &left);
+	else
+		status = answer(&result, &left, &right);
 	test_check_int(label, (int)status, (int)NUMBER_OK);
-	number_to_text(&result, text, sizeof(text));
+	test_vector_compare(label, &result, expected);
+	test_check_int(label, result.exact, exact);
+}
+
+/* Compares the digits of an answer, without its mark, and its form. */
+static void
+test_vector_compare(
+	const char *label,
+	const struct number *result,
+	const char *expected)
+{
+	char text[NUMBER_TEXT_ROOM];
+	const char *found;
+	int order;
+
+	/* Writes the answer and passes over the mark. */
+	number_to_text(result, text, sizeof(text));
 	found = text;
 	if (*found == '~')
 		found++;
+
+	/* Compares the digits. */
 	order = strcmp(found, expected);
 	if (order != 0)
 		test_fail(label, found, expected);
-	test_check_int(label, result.exact, exact);
-	test_check_form(label, &result);
+	test_check_form(label, result);
+}
+
+/* Compares a whole power of a vector line with its answer. */
+static void
+test_vector_power(
+	const char *label,
+	const char *base_text,
+	const char *exponent_text,
+	const char *expected)
+{
+	struct number base;
+	struct number result;
+	enum number_status status;
+	long exponent;
+
+	/* Reads the base and the exponent. */
+	test_vector_value(&base, base_text);
+	exponent = atol(exponent_text);
+
+	/* Raises it and compares the digits. */
+	number_zero(&result);
+	status = number_power_whole(&result, &base, exponent);
+	test_check_int(label, (int)status, (int)NUMBER_OK);
+	test_vector_compare(label, &result, expected);
 }
 
 /* Runs every line of the vectors and counts them. */

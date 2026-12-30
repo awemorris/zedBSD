@@ -15,7 +15,8 @@ cc=${HOST_CC:-cc}
 
 if ! "$cc" -std=c89 -pedantic -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -I"$root" \
 	-o "$out/calculator-number-host-test" "$root/tests/calculator-number-host-test.c" \
-	"$root/userland/desktop/calculator/number.c"; then
+	"$root/userland/desktop/calculator/number.c" \
+	"$root/userland/desktop/calculator/number-root.c"; then
 	echo "calculator-number-host-test: build failed"
 	exit 2
 fi

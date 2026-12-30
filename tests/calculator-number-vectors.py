@@ -14,8 +14,9 @@ import random
 
 CASES = 5000
 ZERO_CASES = 100
+POWER_CASES = 2000
 PRECISIONS = (34, 45)
-OPERATIONS = ("add", "sub", "mul")
+OPERATIONS = ("add", "sub", "mul", "div", "sqrt")
 
 
 def number_text(value):
@@ -67,10 +68,30 @@ def work_out(context, operation, left, right):
         answer = context.add(left, right)
     elif operation == "sub":
         answer = context.subtract(left, right)
+    elif operation == "div":
+        answer = context.divide(left, right)
+    elif operation == "sqrt":
+        answer = context.sqrt(left)
     else:
         answer = context.multiply(left, right)
     exact = 0 if context.flags[decimal.Inexact] else 1
     return answer, exact
+
+
+def write_powers():
+    """Writes whole powers, worked out far past the digits an answer keeps."""
+    wide = decimal.Context(prec=200, rounding=decimal.ROUND_HALF_EVEN,
+                           Emax=999999, Emin=-999999)
+    answer_context = decimal.Context(prec=34, rounding=decimal.ROUND_HALF_EVEN,
+                                     Emax=999999, Emin=-999999)
+    for _ in range(POWER_CASES):
+        length = random.randint(1, 10)
+        digits = [random.randint(1, 9)] + [random.randint(0, 9) for _ in range(length - 1)]
+        base = decimal.Decimal((random.randint(0, 1), tuple(digits),
+                                random.randint(-2, 1) - length + 1))
+        exponent = random.randint(-300, 300)
+        answer = answer_context.plus(wide.power(base, exponent))
+        print("powi", 34, number_text(base), exponent, number_text(answer), 0)
 
 
 def main():
@@ -89,9 +110,15 @@ def main():
                         left = zero
                     if which != 0:
                         right = zero
+                if operation == "div" and right.is_zero():
+                    right = make_value(precision, random.randint(-40, 40))
+                if operation == "sqrt":
+                    left = left.copy_abs()
+                    right = zero
                 answer, exact = work_out(context, operation, left, right)
                 print(operation, precision, number_text(left), number_text(right),
                       number_text(answer), exact)
+    write_powers()
 
 
 if __name__ == "__main__":
