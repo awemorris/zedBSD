@@ -536,7 +536,6 @@ search_row(
 	struct kl_rect row;
 	char where[96];
 	const char *name;
-	kl_color glyph;
 	int left;
 	int right;
 	int lit;
@@ -564,22 +563,17 @@ search_row(
 	if (index == app->search.chosen && app->search.reveal != 0)
 		search_reveal(app, &row);
 
-	/* The page's picture: the accent for a page that works, quiet for one that is coming. */
-	glyph = SE_COLOR_ACCENT;
-	if (page->ready == 0)
-		glyph = SE_COLOR_ICON;
+	/* The page's picture. */
 	left = x + SEARCH_PAD + 2;
-	se_glyph_draw(canvas, page->glyph, (float)left, (float)y + 15.0f, 22.0f, glyph);
+	se_glyph_draw(canvas, page->glyph, (float)left, (float)y + 15.0f, 22.0f, SE_COLOR_ACCENT);
 
 	/* The name found: the setting's, or the page's own; under it, where it is. */
 	name = kl_tr(page->name);
 	if (result->setting != NULL) {
 		name = kl_tr(result->setting);
 		(void)snprintf(where, sizeof(where), "%s", kl_tr(page->name));
-	} else if (page->ready != 0) {
-		(void)se_named(where, sizeof(where), kl_tr(page->summary));
 	} else {
-		(void)snprintf(where, sizeof(where), "%s", kl_tr("Coming in a later version"));
+		(void)se_named(where, sizeof(where), kl_tr(page->summary));
 	}
 
 	/* The two lines, beside the picture and short of the chevron. */

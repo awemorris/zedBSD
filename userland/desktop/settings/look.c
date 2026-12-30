@@ -71,6 +71,9 @@
 #define LOOK_THUMB_WIDTH	240
 #define LOOK_THUMB_HEIGHT	150
 
+/* The bytes of two pictures compared at a time. */
+#define LOOK_COMPARE_BYTES	4096U
+
 /* A file name the page lists at most (with its ending). */
 #define LOOK_NAME_MAX		64U
 
@@ -95,6 +98,7 @@ static void look_read(struct se_app *app);
 static void look_changed(void *data, const char *key, const char *value, unsigned flags);
 static void look_language(void *data, const char *language);
 static int look_write(struct se_app *app, const char *key, const char *value);
+static int look_same_file(const char *left, const char *right);
 static void look_add_picture(struct se_app *app, const char *path, const char *name);
 static void look_load_start(struct se_app *app);
 static void look_load_run(void *argument);
@@ -346,7 +350,8 @@ se_look_set_wallpaper(
 
 /*
  * Finds the pictures the Wallpaper page offers (once, when the page is
- * first shown): the default first, then the folder's, by name.  Their
+ * first shown): the default first, then the folder's, by name, without the
+ * one the default is a copy of.  Their
  * small copies are read by a thread of their own and fill the tiles as
  * they are ready.
  */
@@ -362,6 +367,8 @@ se_look_scan(
 	DIR *folder;
 	unsigned count;
 	unsigned index;
+	int differs;
+	int same;
 
 	/* Once. */
 	look = &app->look;
@@ -397,6 +404,16 @@ se_look_scan(
 	qsort(found, count, sizeof(found[0]), look_compare_names);
 	for (index = 0; index < count; index++) {
 		(void)snprintf(path, sizeof(path), "%s/%.63s", LOOK_PICTURES, found[index].name);
+
+		/* The default is a copy of one of them: that one is not listed again, unless it is the picture chosen. */
+		differs = strcmp(path, look->wallpaper);
+		same = 0;
+		if (differs != 0)
+			same = look_same_file(path, LOOK_DEFAULT_PICTURE);
+		if (same)
+			continue;
+
+		/* The picture, by the name its tile shows. */
 		look_shown_name(name, sizeof(name), found[index].name, found[index].stem);
 		look_add_picture(app, path, name);
 	}
@@ -656,6 +673,58 @@ look_add_picture(
 	/* The loader fills its small copy later; until then the tile waits for it. */
 	wallpaper->pending = 1;
 	app->look.wallpaper_count++;
+}
+
+/* Tells whether two files hold the same bytes (1); one that cannot be read is not the same as any (0). */
+static int
+look_same_file(
+	const char *left,
+	const char *right)
+{
+	unsigned char one[LOOK_COMPARE_BYTES];
+	unsigned char other[LOOK_COMPARE_BYTES];
+	struct stat left_status;
+	struct stat right_status;
+	FILE *left_file;
+	FILE *right_file;
+	size_t left_count;
+	size_t right_count;
+	int status;
+	int same;
+
+	/* Files of different sizes are not read. */
+	status = stat(left, &left_status);
+	if (status == 0)
+		status = stat(right, &right_status);
+	if (status != 0 || left_status.st_size != right_status.st_size)
+		return 0;
+
+	/* Both, side by side. */
+	left_file = fopen(left, "rbe");
+	right_file = fopen(right, "rbe");
+	same = 0;
+	if (left_file != NULL && right_file != NULL)
+		same = 1;
+	while (same) {
+		/* A part of each, the same as long as both go on. */
+		left_count = fread(one, 1U, sizeof(one), left_file);
+		right_count = fread(other, 1U, sizeof(other), right_file);
+		if (left_count != right_count || memcmp(one, other, left_count) != 0)
+			same = 0;
+		if (left_count < sizeof(one))
+			break;
+	}
+
+	/* A file whose reading failed proves nothing. */
+	if (same && (ferror(left_file) || ferror(right_file)))
+		same = 0;
+	if (left_file != NULL)
+		(void)fclose(left_file);
+	if (right_file != NULL)
+		(void)fclose(right_file);
+
+	/* Whether every byte was the same. */
+	return same;
 }
 
 /*

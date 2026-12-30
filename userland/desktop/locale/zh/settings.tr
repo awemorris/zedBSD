@@ -16,9 +16,7 @@ msg	Bluetooth	蓝牙
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	配对并连接无线设备。
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	安全连接到其他网络。
 # userland/desktop/locale/settings.keys:13
 msg	Network	网络
 # userland/desktop/locale/settings.keys:14
@@ -1772,7 +1770,6 @@ msg	Not known	未知
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	没有与“{1}”匹配的结果。
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	将在后续版本中提供
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	没有可分析的主文件夹。
 # userland/desktop/settings/storage.c:61
