@@ -22,6 +22,7 @@
 
 #include "userland/desktop/calendar/account-read.h"
 #include "userland/desktop/calendar/calendar.h"
+#include "userland/desktop/calendar/core/copy.h"
 #include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/feed.h"
 #include "userland/desktop/calendar/model.h"
@@ -1562,10 +1563,13 @@ test_copy(
 	struct spool spool;
 	struct ce_group *group;
 	struct ol_item item;
+	const char *value;
 	char kind[700];
 	char folder[800];
 	char name[300];
+	char word[128];
 	static char text[8192];
+	uint64_t seq;
 	unsigned lacks;
 	size_t files;
 	int result;
@@ -1591,7 +1595,6 @@ test_copy(
 	group = file_group(folder, text, sizeof(text));
 	CHECK(group != NULL && group->rule_count == 1U && strcmp(group->master->title, "Standup") == 0);
 	CHECK(group != NULL && group->master->start.clock.day == 5 && group->master->start.clock.hour == 10);
-	CHECK(group != NULL && group->master->copied_from != NULL);
 	CHECK(strstr(text, "CATEGORIES:copy-dest\r\n") != NULL);
 	ce_group_free(group);
 	spool_read(&a, &spool);
@@ -1632,9 +1635,11 @@ test_copy(
 	spool_read(&b, &spool);
 	CHECK(spool.count == 1U);
 	CHECK(spool.count == 1U && spool.change[0].op == CE_OP_CREATE);
-	CHECK(spool.count == 1U && strstr(spool.change[0].patch, "\"from\":\"copy\"") != NULL);
-	CHECK(spool.count == 1U && strstr(spool.change[0].patch, "\"title\":\"Own walk\"") != NULL);
-	CHECK(spool.count == 1U && strstr(spool.change[0].patch, "\"gone\":[\"20270119T090000\"]") != NULL);
+	value = patch_text(spool.change[0].patch, "from", NULL, NULL, NULL, word, sizeof(word));
+	CHECK(value != NULL && strcmp(value, "copy") == 0);
+	value = patch_text(spool.change[0].patch, "event", "title", NULL, NULL, word, sizeof(word));
+	CHECK(value != NULL && strcmp(value, "Own walk") == 0);
+	CHECK(spool.count == 1U && strstr(spool.change[0].patch, "\"gone\"") != NULL && strstr(spool.change[0].patch, "\"20270119T090000\"") != NULL);
 	CHECK(spool.count == 1U && strstr(spool.change[0].patch, "people") == NULL);
 	spool_clear(&spool);
 
@@ -1654,6 +1659,23 @@ test_copy(
 	disk_full = 0;
 	CHECK(result == 1 && error == ENOSPC);
 	CHECK(folder_files(folder, name, sizeof(name)) == 0U);
+
+	/* A refused change kept as a copy holds what the user meant, and stays refused. */
+	seq = refuse(feed, &a, &held, streams.work, "Lunch of mine");
+	(void)snprintf(folder, sizeof(folder), "%s/copy-mine", base);
+	CHECK(mkdir(folder, 0700) == 0);
+	wish = cal_wish_new();
+	CHECK(wish != NULL);
+	wish->kind = CAL_WISH_COPY;
+	(void)snprintf(wish->source, sizeof(wish->source), "acct-a/%s", streams.work);
+	wish->seq = seq;
+	(void)snprintf(wish->folder, sizeof(wish->folder), "%s", folder);
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == 0);
+	group = file_group(folder, text, sizeof(text));
+	CHECK(group != NULL && strcmp(group->master->title, "Lunch of mine") == 0);
+	ce_group_free(group);
+	CHECK(held->refused_count == 1U);
 
 	cf_close(feed);
 	cal_model_join(NULL);

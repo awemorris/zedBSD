@@ -1893,7 +1893,7 @@ cal_feed_take(
 	}
 
 	/* The answer to what the editor did, once what it shows is joined. */
-	done = cf_put_done(calendar->feed, &error, &half);
+	done = cf_put_done(calendar->feed, &error, &half, NULL, NULL);
 	if (done) {
 		cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
 		cal_dirty(calendar, "wish");
