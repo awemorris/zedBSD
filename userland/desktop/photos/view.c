@@ -15,6 +15,12 @@
  * back, and buttons mark it a favourite, turn it, or play the list as a
  * slideshow.
  *
+ * Several photos are selected (pick.c) with Ctrl+click, Shift+click,
+ * Shift+arrows and Ctrl+A; a click in the empty part of the grid takes the
+ * selection away.  A finger's long press selects a photo and starts
+ * picking, where a tap adds or takes away until nothing is selected or Done
+ * is pressed.
+ *
  * The view asks the window for the pictures it has not got (the photos in
  * sight without a thumbnail, the photo shown whole) by listing them; the
  * window gives the pictures the thread made (ph_view_result).  At most
@@ -91,6 +97,8 @@
 #define VIEW_ID_IMPORT		13U
 #define VIEW_ID_PICTURE		14U
 #define VIEW_ID_PICTURES	18U
+#define VIEW_ID_GROUND		19U
+#define VIEW_ID_DONE		20U
 #define VIEW_ID_CARD_ALBUM	1000U
 #define VIEW_ID_CARD_NAME	15U
 #define VIEW_ID_CARD_NEW	16U
@@ -117,6 +125,10 @@
 /* The dark chip of a video's play mark (the media picker's). */
 #define VIEW_COLOR_VIDEO	KL_RGBA(0x000000, 150)
 
+/* The mark of a photo picked: the circle's radius and its inset from the cell's corner. */
+#define VIEW_PICK_RADIUS	10.0f
+#define VIEW_PICK_INSET		16.0f
+
 /* The most photos a list shows. */
 #define VIEW_LIST_MAX		PH_PHOTOS_MAX
 
@@ -134,6 +146,9 @@ static const char *const view_months[12] = {
 
 /* The photos of the list shown (the room is large; one view, one frame at a time). */
 static size_t view_shown_indices[VIEW_LIST_MAX];
+
+/* The photos an action is on. */
+static size_t view_target_indices[VIEW_LIST_MAX];
 
 /*
  * The gap between cards and the cards' corner radius for the opaque (0) and
@@ -156,10 +171,14 @@ static int view_sidebar_default(int width);
 static void view_layout(const struct ph_view *view, int width, int height, struct view_layout *layout);
 static size_t view_shown(const struct ph_view *view, size_t **indices);
 static long view_target(const struct ph_view *view);
+static void view_ask_delete(struct ph_view *view, uint64_t now_us);
+static size_t view_targets(const struct ph_view *view, size_t *indices, size_t capacity);
 static void view_favorite(struct ph_view *view, uint64_t now_us);
 static void view_turn(struct ph_view *view, int step, uint64_t now_us);
 static void view_turn_image(struct kl_image *image, int step);
-static void view_step(struct ph_view *view, int step, int wrap, uint64_t now_us);
+static void view_step(struct ph_view *view, int step, int wrap, int extend, uint64_t now_us);
+static void view_click(struct ph_view *view, const size_t *indices, size_t count, size_t photo, unsigned hit, uint64_t now_us);
+static void view_long_take(struct ph_view *view, size_t photo, const struct kl_rect *rect, const struct kl_rect *list);
 static void view_slideshow(struct ph_view *view, uint64_t now_us);
 static void view_back(struct ph_view *view);
 static void view_choose(struct ph_view *view, int list, size_t album, uint64_t now_us);
@@ -183,6 +202,11 @@ static void view_drop_thumbs(struct ph_view *view);
 static void view_card(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
 static void view_add_to(struct ph_view *view, size_t album, uint64_t now_us);
 static void view_drag_arm(struct ph_view *view, struct kl_ui *ui, long photo);
+static void view_pick_mark(const struct kl_style *style, float cx, float cy);
+static size_t view_picked_of(const struct ph_view *view, const size_t *indices, size_t count);
+static void view_log_picked(struct ph_view *view);
+static void view_note_picked(const struct ph_view *view, struct ph_view_keep *keep);
+static void view_restore_picked(struct ph_view *view, struct ph_view_keep *keep);
 static void view_note_id(long photo, char *id);
 static long view_found(const char *id);
 
@@ -201,6 +225,7 @@ ph_view_init(
 	memset(view, 0, sizeof(*view));
 	view->list = PH_LIST_TIMELINE;
 	view->chosen = -1;
+	view->anchor = -1;
 	view->open = -1;
 
 	/* The lists' scroll, down only. */
@@ -247,6 +272,12 @@ ph_view_release(
 	free(view->thumbs);
 	view->thumbs = NULL;
 	view->thumb_count = 0;
+	free(view->picked);
+	view->picked = NULL;
+	view->picked_count = 0U;
+	free(view->removing);
+	view->removing = NULL;
+	view->removing_count = 0U;
 	kl_image_release(&view->picture);
 
 	/* The scrolls. */
@@ -271,14 +302,25 @@ ph_view_reset(
 	free(view->thumbs);
 	view->thumbs = NULL;
 	view->thumb_count = 0;
+	free(view->picked);
+	view->picked = NULL;
+	view->picked_count = 0U;
+	view->anchor = -1;
+	view->picking = 0;
 	kl_image_release(&view->picture);
 
-	/* A place for each photo now. */
+	/* A place for each photo now, and a flag of its selection. */
 	(void)ph_photos(&count);
 	if (count > 0U) {
 		view->thumbs = calloc(count, sizeof(view->thumbs[0]));
-		if (view->thumbs == NULL)
+		view->picked = calloc(count, sizeof(view->picked[0]));
+		if (view->thumbs == NULL || view->picked == NULL) {
+			free(view->thumbs);
+			free(view->picked);
+			view->thumbs = NULL;
+			view->picked = NULL;
 			return ENOMEM;
+		}
 	}
 
 	/* Their count. */
@@ -324,6 +366,9 @@ ph_view_remember(
 	/* The photos shown whole and chosen, by their ids. */
 	view_note_id(view->open, keep->open);
 	view_note_id(view->chosen, keep->chosen);
+
+	/* The photos selected, by their ids. */
+	view_note_picked(view, keep);
 
 	/* The photo of the album card and the one armed for a drag, while they are. */
 	if (view->adding)
@@ -379,8 +424,9 @@ ph_view_restore(
 		}
 	}
 
-	/* The photo chosen in the grid, at its new place. */
+	/* The photo chosen in the grid, at its new place, and the selection of the photos still there. */
 	view->chosen = view_found(keep->chosen);
+	view_restore_picked(view, keep);
 
 	/* The photo shown whole, with its picture turned as the photo is now, and the slideshow on it. */
 	photos = ph_photos(&count);
@@ -432,24 +478,12 @@ ph_view_action(
 	unsigned action,
 	uint64_t now_us)
 {
-	struct ph_photo *photos;
 	size_t count;
-	long target;
 
 	/* Each action. */
 	switch (action) {
 	case PH_ACTION_DELETE:
-		/* The request carries a stable ID rather than a transient view index. */
-		target = view_target(view);
-		photos = ph_photos(&count);
-		if (target < 0 || (size_t)target >= count) {
-			ph_view_notice(view, "Select media to delete.", now_us);
-			break;
-		}
-
-		/* Stop the slideshow while the application asks for confirmation. */
-		view->slideshow = 0;
-		memcpy(view->removing, photos[target].id, PH_ID_SIZE);
+		view_ask_delete(view, now_us);
 		break;
 	case PH_ACTION_QUIT:
 		view->quit = 1;
@@ -473,10 +507,10 @@ ph_view_action(
 		view_back(view);
 		break;
 	case PH_ACTION_NEXT:
-		view_step(view, 1, 0, now_us);
+		view_step(view, 1, 0, 0, now_us);
 		break;
 	case PH_ACTION_PREVIOUS:
-		view_step(view, -1, 0, now_us);
+		view_step(view, -1, 0, 0, now_us);
 		break;
 	case PH_ACTION_OPEN:
 		if (view->chosen >= 0)
@@ -489,11 +523,17 @@ ph_view_action(
 		ph_log("REQUEST import=%u", action);
 		break;
 	case PH_ACTION_ALBUM:
+		/* The card keeps the photo shown whole; in the grid it adds the photos selected. */
+		count = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+		view->adding = count != 0U;
 		view->card_photo = view_target(view);
-		view->adding = view->card_photo >= 0;
+		if (view->adding &&
+		    view->open < 0 &&
+		    (view->card_photo < 0 || view->picked[view->card_photo] == 0))
+			view->card_photo = (long)view_target_indices[0];
 		kl_field_set(&view->album_name, "");
 		if (view->adding)
-			ph_log("CARD album photo=%ld", view->card_photo);
+			ph_log("CARD album photo=%ld count=%lu", view->card_photo, (unsigned long)count);
 		break;
 	default:
 		break;
@@ -501,8 +541,36 @@ ph_view_action(
 }
 
 /*
- * Takes a key no widget took.  In the grid: the arrows move the choice,
- * Enter shows it whole.  Shown whole: Left and Right go to the photos
+ * Takes the modifier keys held now (KL_MOD_*), for the clicks of the next
+ * presses.
+ */
+void
+ph_view_modifiers(
+	struct ph_view *view,
+	unsigned modifiers)
+{
+	view->modifiers = modifiers;
+}
+
+/*
+ * Takes a finger's long press at a place of the window: the next frame's
+ * grid selects the photo under it and starts picking.
+ */
+void
+ph_view_long_press(
+	struct ph_view *view,
+	double x,
+	double y)
+{
+	view->long_pressed = 1;
+	view->long_x = x;
+	view->long_y = y;
+}
+
+/*
+ * Takes a key no widget took.  In the grid: the arrows move the choice
+ * (with Shift they extend the selection), Ctrl+A picks every photo of the
+ * list, Escape leaves one of several selected, Enter shows it whole.  Shown whole: Left and Right go to the photos
  * beside it, Escape goes back.  Both: Space plays the slideshow, F marks
  * a favourite, R turns right (Shift+R left), A adds to an album, F5 reads
  * the library again.  While the album card shows, Escape closes it.
@@ -517,6 +585,17 @@ ph_view_key(
 	size_t *indices;
 	size_t count;
 	long step;
+	int extend;
+
+	/* Ctrl+A picks every photo of the list shown in the grid (A alone adds to an album). */
+	if (key == VIEW_KEY_A && (modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) == KL_MOD_CTRL) {
+		if (view->open < 0 && !view->adding && view->removing_count == 0U) {
+			count = view_shown(view, &indices);
+			ph_pick_all(view, indices, count);
+			view_log_picked(view);
+		}
+		return;
+	}
 
 	/* The keys with Ctrl, Alt or Super are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -567,6 +646,15 @@ ph_view_key(
 		return;
 	}
 
+	/* The grid: Escape leaves only the photo the keys are on of several. */
+	if (key == KL_KEY_ESC) {
+		if (view->picked_count >= 2U) {
+			ph_pick_only(view, view->chosen);
+			view_log_picked(view);
+		}
+		return;
+	}
+
 	/* The grid: Enter shows the photo chosen. */
 	if (key == KL_KEY_ENTER || key == KL_KEY_KPENTER) {
 		ph_view_action(view, PH_ACTION_OPEN, now_us);
@@ -588,7 +676,10 @@ ph_view_key(
 		step = (long)view->columns;
 	if (step == 0)
 		return;
-	view_step(view, (int)step, 0, now_us);
+	extend = 0;
+	if ((modifiers & KL_MOD_SHIFT) != 0U)
+		extend = 1;
+	view_step(view, (int)step, 0, extend, now_us);
 }
 
 /*
@@ -666,6 +757,35 @@ ph_view_result(
 }
 
 /*
+ * Lists the photos selected that the list shown holds, in its order: writes
+ * up to capacity of them into indices and returns how many there are.
+ */
+size_t
+ph_view_picked(
+	const struct ph_view *view,
+	size_t *indices,
+	size_t capacity)
+{
+	size_t *shown;
+	size_t count;
+	size_t found;
+	size_t index;
+
+	count = view_shown(view, &shown);
+	found = 0U;
+	for (index = 0; index < count; index++) {
+		if (shown[index] >= view->thumb_count || view->picked[shown[index]] == 0)
+			continue;
+
+		if (found < capacity)
+			indices[found] = shown[index];
+		found++;
+	}
+
+	return found;
+}
+
+/*
  * Shows a photo whole (its picture asked of the window by the next
  * frame).
  */
@@ -739,7 +859,7 @@ ph_view_tick(
 	/* The slideshow's time. */
 	if (!view->slideshow || view->open < 0 || now_us < view->slide_at)
 		return 0;
-	view_step(view, 1, 1, now_us);
+	view_step(view, 1, 1, 0, now_us);
 	view->slide_at = now_us + PH_SLIDE_US;
 	ph_log("SLIDE photo=%ld", view->open);
 	return 1;
@@ -985,34 +1105,131 @@ view_target(
 	return view->chosen;
 }
 
-/* Marks the photo a favourite, or not any more. */
+/*
+ * The photos an action is on: the one shown whole, else the ones selected
+ * in the grid, in the list's order.  Writes up to capacity of them and
+ * returns how many there are.
+ */
+static size_t
+view_targets(
+	const struct ph_view *view,
+	size_t *indices,
+	size_t capacity)
+{
+	if (view->open >= 0) {
+		if (capacity != 0U)
+			indices[0] = (size_t)view->open;
+		return 1U;
+	}
+
+	return ph_view_picked(view, indices, capacity);
+}
+
+/*
+ * Asks the window to delete the photos (at most as many as one request of
+ * the media library takes): their identities are copied, so a reread of the
+ * library before the answer does not change what is deleted.
+ */
+static void
+view_ask_delete(
+	struct ph_view *view,
+	uint64_t now_us)
+{
+	struct ph_photo *photos;
+	char (*ids)[PH_ID_SIZE];
+	char words[64];
+	size_t count;
+	size_t targets;
+	size_t index;
+
+	/* The photos. */
+	targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+	photos = ph_photos(&count);
+	if (targets == 0U || view_target_indices[0] >= count) {
+		ph_view_notice(view, "Select media to delete.", now_us);
+		return;
+	}
+
+	if (targets > KL_SYSTEM_MEDIA_IDS_MAX) {
+		(void)snprintf(words, sizeof(words), "Up to %u items can be deleted at once.", (unsigned)KL_SYSTEM_MEDIA_IDS_MAX);
+		ph_view_notice(view, words, now_us);
+		return;
+	}
+
+	ids = malloc(targets * sizeof(ids[0]));
+	if (ids == NULL) {
+		ph_view_notice(view, "The media deletion could not be started.", now_us);
+		return;
+	}
+
+	for (index = 0; index < targets; index++)
+		memcpy(ids[index], photos[view_target_indices[index]].id, PH_ID_SIZE);
+
+	/* Stop the slideshow while the application asks for confirmation. */
+	view->slideshow = 0;
+	free(view->removing);
+	view->removing = ids;
+	view->removing_count = targets;
+	ph_log("DELETE ask count=%lu", (unsigned long)targets);
+}
+
+/* Marks the photos favourites; when all of them are already, takes the mark from them. */
 static void
 view_favorite(
 	struct ph_view *view,
 	uint64_t now_us)
 {
 	struct ph_photo *photos;
+	char words[64];
 	size_t count;
-	long photo;
+	size_t targets;
+	size_t index;
+	size_t photo;
+	int value;
 
-	/* The photo. */
-	photo = view_target(view);
+	/* The photos. */
+	targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
 	photos = ph_photos(&count);
-	if (photo < 0 || (size_t)photo >= count)
+	if (targets == 0U || view_target_indices[0] >= count)
 		return;
 
-	/* The other way, saved by the window (changed names the month the save writes). */
-	photos[photo].favorite = !photos[photo].favorite;
-	photos[photo].changed = 1;
-	view->save = 1;
-	ph_log("FAVORITE photo=%ld on=%d", photo, photos[photo].favorite);
-	if (photos[photo].favorite)
-		ph_view_notice(view, "Added to Favorites", now_us);
+	/* One not marked yet means all are to be. */
+	value = 0;
+	for (index = 0; index < targets; index++) {
+		if (!photos[view_target_indices[index]].favorite)
+			value = 1;
+	}
+
+	/* Saved by the window (changed names the month the save writes). */
+	for (index = 0; index < targets; index++) {
+		photo = view_target_indices[index];
+		if (photos[photo].favorite == value)
+			continue;
+
+		photos[photo].favorite = value;
+		photos[photo].changed = 1;
+		view->save = 1;
+	}
+
+	/* One photo is said by its number, several by how many. */
+	if (targets == 1U) {
+		ph_log("FAVORITE photo=%lu on=%d", (unsigned long)view_target_indices[0], value);
+		if (value)
+			ph_view_notice(view, "Added to Favorites", now_us);
+		else
+			ph_view_notice(view, "Removed from Favorites", now_us);
+		return;
+	}
+
+	ph_log("FAVORITE count=%lu on=%d", (unsigned long)targets, value);
+	if (value)
+		(void)snprintf(words, sizeof(words), "Added %lu photos to Favorites", (unsigned long)targets);
 	else
-		ph_view_notice(view, "Removed from Favorites", now_us);
+		(void)snprintf(words, sizeof(words), "Removed %lu photos from Favorites", (unsigned long)targets);
+	ph_view_notice(view, words, now_us);
 }
 
-/* Turns the photo by quarter turns clockwise (3 is a quarter to the left); its pictures are turned too. */
+/* Turns the photos by quarter turns clockwise (3 is a quarter to the left); their pictures are turned too. */
 static void
 view_turn(
 	struct ph_view *view,
@@ -1022,34 +1239,39 @@ view_turn(
 	struct ph_photo *photos;
 	struct ph_thumb *thumb;
 	size_t count;
-	long photo;
+	size_t targets;
+	size_t index;
+	size_t photo;
 
-	/* The photo. */
+	/* The photos. */
 	(void)now_us;
-	photo = view_target(view);
+	targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
 	photos = ph_photos(&count);
-	if (photo < 0 || (size_t)photo >= count)
-		return;
+	for (index = 0; index < targets; index++) {
+		photo = view_target_indices[index];
+		if (photo >= count)
+			continue;
 
-	/* Its turns, saved by the window in its month's line (the picture's file is not written). */
-	photos[photo].turns = (photos[photo].turns + step) & 3;
-	photos[photo].changed = 1;
-	view->save = 1;
-	ph_log("TURN photo=%ld turns=%d", photo, photos[photo].turns);
+		/* Its turns, saved by the window in its month's line (the picture's file is not written). */
+		photos[photo].turns = (photos[photo].turns + step) & 3;
+		photos[photo].changed = 1;
+		view->save = 1;
+		ph_log("TURN photo=%lu turns=%d", (unsigned long)photo, photos[photo].turns);
 
-	/* Its thumbnail. */
-	if ((size_t)photo < view->thumb_count) {
-		thumb = &view->thumbs[photo];
-		if (thumb->state == PH_THUMB_READY) {
-			view_turn_image(&thumb->image, step);
-			thumb->turns = photos[photo].turns;
+		/* Its thumbnail. */
+		if (photo < view->thumb_count) {
+			thumb = &view->thumbs[photo];
+			if (thumb->state == PH_THUMB_READY) {
+				view_turn_image(&thumb->image, step);
+				thumb->turns = photos[photo].turns;
+			}
 		}
-	}
 
-	/* Its picture when it is shown whole. */
-	if (photo == view->open && view->picture.pixels != NULL) {
-		view_turn_image(&view->picture, step);
-		view->picture_turns = photos[photo].turns;
+		/* Its picture when it is shown whole. */
+		if ((long)photo == view->open && view->picture.pixels != NULL) {
+			view_turn_image(&view->picture, step);
+			view->picture_turns = photos[photo].turns;
+		}
 	}
 }
 
@@ -1072,13 +1294,16 @@ view_turn_image(
 
 /*
  * Goes to a photo beside the one shown whole, or moves the choice in the
- * grid, by a step in the list shown; wrapping goes round from the end.
+ * grid, by a step in the list shown; wrapping goes round from the end.  In
+ * the grid the photo moved to is selected alone, or (extend, Shift) with
+ * every photo from the range's start to it.
  */
 static void
 view_step(
 	struct ph_view *view,
 	int step,
 	int wrap,
+	int extend,
 	uint64_t now_us)
 {
 	size_t *indices;
@@ -1118,8 +1343,12 @@ view_step(
 		return;
 	}
 
-	/* Chosen. */
-	view->chosen = (long)indices[place];
+	/* Chosen and selected. */
+	if (extend)
+		ph_pick_range(view, indices, count, (long)indices[place]);
+	else
+		ph_pick_only(view, (long)indices[place]);
+	view_log_picked(view);
 	view->reveal = 1;
 }
 
@@ -1163,11 +1392,12 @@ static void
 view_back(
 	struct ph_view *view)
 {
-	/* The grid, the photo chosen there. */
+	/* The grid, the photo chosen there and selected alone. */
 	if (view->open < 0)
 		return;
 	ph_log("BACK photo=%ld", view->open);
-	view->chosen = view->open;
+	ph_pick_only(view, view->open);
+	view_log_picked(view);
 	view->open = -1;
 	view->slideshow = 0;
 	view->reveal = 1;
@@ -1187,10 +1417,12 @@ view_choose(
 	if (view->list == list && (list != PH_LIST_ALBUM || view->album == album))
 		return;
 
-	/* Another, from the top, nothing chosen. */
+	/* Another, from the top, nothing chosen or selected. */
 	view->list = list;
 	view->album = album;
 	view->chosen = -1;
+	ph_pick_none(view);
+	view_log_picked(view);
 	view->grid_valid = 0;
 	view->anchor_valid = 0;
 	kl_scroll_move_to(&view->grid_scroll, 0.0, 0.0, 0, now_us);
@@ -1375,7 +1607,7 @@ view_grid(
 	size_t photo_count;
 	size_t count;
 	size_t index;
-	char summary[48];
+	char summary[64];
 	char month_text[32];
 	const char *title;
 	const char *empty;
@@ -1400,9 +1632,14 @@ view_grid(
 	int same_list;
 	int preserve;
 	int reuse_anchor;
+	int done_width;
+	size_t picked;
 	double old_y;
 	double delta_y;
 	double target_y;
+
+	/* A change the window made to the selection (a drag from a photo not selected) is said too. */
+	view_log_picked(view);
 
 	/* The list and its name. */
 	count = view_shown(view, &indices);
@@ -1413,7 +1650,11 @@ view_grid(
 		title = "Favorites";
 	else if (view->list == PH_LIST_ALBUM && view->album < album_count)
 		title = albums[view->album].name;
-	if (count == 1U)
+	/* How many are selected once several are, or while a finger picks. */
+	picked = view_picked_of(view, indices, count);
+	if (picked >= 2U || (view->picking && picked != 0U))
+		(void)snprintf(summary, sizeof(summary), "%lu of %lu selected", (unsigned long)picked, (unsigned long)count);
+	else if (count == 1U)
 		(void)snprintf(summary, sizeof(summary), "1 photo");
 	else
 		(void)snprintf(summary, sizeof(summary), "%lu photos", (unsigned long)count);
@@ -1421,7 +1662,10 @@ view_grid(
 	/* Reserves room for the heading buttons so long titles never overlap them. */
 	slideshow_width = kl_button_width(style, "Slideshow");
 	import_width = kl_button_width(style, "Import");
-	title_width = area->width - 2 * VIEW_MARGIN - slideshow_width - import_width - 20;
+	done_width = 0;
+	if (view->picking)
+		done_width = kl_button_width(style, "Done") + 8;
+	title_width = area->width - 2 * VIEW_MARGIN - slideshow_width - import_width - done_width - 20;
 	if (title_width < 0)
 		title_width = 0;
 
@@ -1451,10 +1695,22 @@ view_grid(
 		ph_view_action(view, PH_ACTION_IMPORT_FOLDER, now_us);
 	}
 
+	/* Done ends a finger's picking; the photos selected stay. */
+	if (view->picking) {
+		button.width = done_width - 8;
+		button.x -= button.width + 8;
+		clicked = kl_button(ui, style, VIEW_ID_DONE, &button, "Done", 0U);
+		if (clicked) {
+			kl_ui_clear_focus(ui);
+			view->picking = 0;
+		}
+	}
+
 	/* Nothing to show. */
 	if (count == 0U) {
 		view->grid_valid = 0;
 		view->anchor_valid = 0;
+		view->long_pressed = 0;
 		empty = "No photos yet. Drop photos or folders here, or press Import to choose a folder.";
 		if (view->list == PH_LIST_FAVORITES)
 			empty = "No favorites yet. Select a photo and press F to add it.";
@@ -1578,6 +1834,14 @@ view_grid(
 	kl_ui_scroll_region(ui, VIEW_ID_GRID, &list, &view->grid_scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 
+	/* The empty part of the grid, under the cells: a click there takes the selection away. */
+	hit = kl_ui_hit(ui, VIEW_ID_GROUND, 0U, &list);
+	if ((hit & KL_HIT_CLICKED) != 0U) {
+		view->chosen = -1;
+		ph_pick_none(view);
+		view_log_picked(view);
+	}
+
 	/* Each photo, under its month's heading. */
 	y = list.y + 4 - (int)view->grid_scroll.y;
 	last_month = -1;
@@ -1616,18 +1880,21 @@ view_grid(
 		if (cell_rect.y + cell < list.y || cell_rect.y > list.y + list.height)
 			continue;
 
-		/* Its input: a click chooses, a double click or a tap shows it whole, a press held may become a drag out (ws189-p003). */
+		/* Its input: a click selects, a double click or a tap shows it whole, a press held may become a drag out. */
 		hit = kl_ui_hit(ui, VIEW_ID_CELL, (uint32_t)indices[index], &cell_rect);
 		if ((hit & KL_HIT_ACTIVE) != 0U)
 			view_drag_arm(view, ui, (long)indices[index]);
 		if ((hit & KL_HIT_CLICKED) != 0U)
-			view->chosen = (long)indices[index];
-		if ((hit & KL_HIT_CLICKED) != 0U && (hit & (KL_HIT_DOUBLE | KL_HIT_TOUCHED)) != 0U)
-			ph_view_open(view, (long)indices[index], now_us);
+			view_click(view, indices, count, indices[index], hit, now_us);
+		if (view->long_pressed)
+			view_long_take(view, indices[index], &cell_rect, &list);
 
 		/* The cell. */
 		view_cell(view, style, indices[index], &cell_rect, hit);
 	}
+
+	/* A long press beside the cells selects nothing. */
+	view->long_pressed = 0;
 
 	/* The cells' clip goes, and the bar shows while the grid moves. */
 	kl_canvas_clip_pop(style->canvas);
@@ -1817,11 +2084,32 @@ view_cell(
 		view_heart(style->canvas, (float)rect->x + 15.0f, (float)(rect->y + rect->height) - 14.0f, 14.0f, VIEW_COLOR_HEART);
 	}
 
-	/* Chosen: a ring of the accent. */
-	if ((long)photo == view->chosen) {
+	/* Selected: a ring of the accent and a check mark at its top right. */
+	if (photo < view->thumb_count && view->picked[photo] != 0) {
 		kl_canvas_round_border(style->canvas, (float)rect->x - 2.0f, (float)rect->y - 2.0f, (float)rect->width + 4.0f, (float)rect->height + 4.0f, 6.0f, 3.0f,
 		    style->theme->accent);
+		view_pick_mark(style, (float)(rect->x + rect->width) - VIEW_PICK_INSET, (float)rect->y + VIEW_PICK_INSET);
+		return;
 	}
+
+	/* Only where the keys are (taken out of the selection): a thin ring. */
+	if ((long)photo == view->chosen) {
+		kl_canvas_round_border(style->canvas, (float)rect->x - 2.0f, (float)rect->y - 2.0f, (float)rect->width + 4.0f, (float)rect->height + 4.0f, 6.0f, 1.5f,
+		    style->theme->accent);
+	}
+}
+
+/* Draws the mark of a selected photo: a circle of the accent with a white check. */
+static void
+view_pick_mark(
+	const struct kl_style *style,
+	float cx,
+	float cy)
+{
+	/* The circle, then the check's two strokes. */
+	kl_canvas_circle(style->canvas, cx, cy, VIEW_PICK_RADIUS, style->theme->accent);
+	kl_canvas_line(style->canvas, cx - 4.5f, cy + 0.5f, cx - 1.0f, cy + 4.0f, 2.0f, VIEW_COLOR_WHITE);
+	kl_canvas_line(style->canvas, cx - 1.0f, cy + 4.0f, cx + 5.0f, cy - 3.5f, 2.0f, VIEW_COLOR_WHITE);
 }
 
 /* Draws a photo's thumbnail in a square (a grey square while it is made, asked for). */
@@ -2068,10 +2356,10 @@ view_whole(
 	/* The photos beside it. */
 	clicked = view_side_button(ui, style, VIEW_ID_PREVIOUS, VIEW_SIDE_BUTTON + 12, VIEW_TOP + area_height / 2, KL_ICON_BACK);
 	if (clicked)
-		view_step(view, -1, 0, now_us);
+		view_step(view, -1, 0, 0, now_us);
 	clicked = view_side_button(ui, style, VIEW_ID_NEXT, width - VIEW_SIDE_BUTTON - 12, VIEW_TOP + area_height / 2, KL_ICON_FORWARD);
 	if (clicked)
-		view_step(view, 1, 0, now_us);
+		view_step(view, 1, 0, 0, now_us);
 
 	/* Where it is in the list. */
 	shown = view_shown(view, &indices);
@@ -2257,7 +2545,9 @@ view_card(
 	struct kl_rect card;
 	struct kl_rect row;
 	char label[PH_NAME_MAX + 32];
+	char heading[64];
 	char shown_id[PH_ID_SIZE];
+	size_t targets;
 	size_t count;
 	size_t shown;
 	size_t index;
@@ -2285,7 +2575,13 @@ view_card(
 	card.y = (height - card.height) / 2;
 	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 18.0f, KL_RGBA(0x000000, 0x50));
 	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, VIEW_COLOR_SURFACE);
-	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, "Add to Album", strlen("Add to Album"), VIEW_TEXT_HEADING, 1, style->theme->text);
+	targets = 1U;
+	if (view->open < 0)
+		targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+	(void)snprintf(heading, sizeof(heading), "Add to Album");
+	if (targets > 1U)
+		(void)snprintf(heading, sizeof(heading), "Add %lu Photos to Album", (unsigned long)targets);
+	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, heading, strlen(heading), VIEW_TEXT_HEADING, 1, style->theme->text);
 
 	/* Each album (the first ones), a click adds the photo to it. */
 	for (index = 0; index < shown; index++) {
@@ -2343,7 +2639,7 @@ view_card(
 		view->adding = 0;
 }
 
-/* Adds the photo shown whole or chosen to an album, the card closed and the database to be written. */
+/* Adds the photos to an album (the one shown whole, else the ones selected), the card closed and the database to be written. */
 static void
 view_add_to(
 	struct ph_view *view,
@@ -2352,32 +2648,62 @@ view_add_to(
 {
 	struct ph_photo *photos;
 	struct ph_album *albums;
-	char words[PH_NAME_MAX + 32];
+	char words[PH_NAME_MAX + 64];
 	size_t count;
 	size_t album_count;
-	long photo;
+	size_t targets;
+	size_t added;
+	size_t index;
+	size_t photo;
 	int error;
+	int failed;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
-	/* The photo the card was shown for, into the album. */
+	/* The photo the card was shown for (the slideshow may have moved on), else the ones selected. */
 	view->adding = 0;
-	photo = view->card_photo;
+	if (view->open >= 0) {
+		view_target_indices[0] = (size_t)view->card_photo;
+		targets = view->card_photo >= 0 ? 1U : 0U;
+	} else {
+		targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+	}
+
+	/* Into the album. */
 	photos = ph_photos(&count);
 	albums = ph_albums(&album_count);
-	if (photo < 0 || (size_t)photo >= count || album >= album_count)
+	if (targets == 0U || album >= album_count)
 		return;
-	error = ph_album_add(album, photos[photo].id);
+
+	added = 0U;
+	failed = 0;
+	for (index = 0; index < targets; index++) {
+		photo = view_target_indices[index];
+		if (photo >= count)
+			continue;
+
+		error = ph_album_add(album, photos[photo].id);
+		if (error == 0)
+			added++;
+		else
+			failed = error;
+	}
 
 	/* The album's name was typed: the line says it only when asked for. */
 	said = typed_log_text(room, albums[album].name);
-	ph_log("ALBUM add album=%s photo=%ld error=%d", said, photo, error);
-	if (error != 0)
+	if (targets == 1U)
+		ph_log("ALBUM add album=%s photo=%lu error=%d", said, (unsigned long)view_target_indices[0], failed);
+	else
+		ph_log("ALBUM add album=%s count=%lu error=%d", said, (unsigned long)added, failed);
+	if (added == 0U)
 		return;
 
 	/* Written, and said. */
 	view->save = 1;
-	(void)snprintf(words, sizeof(words), "Added to %s", albums[album].name);
+	if (targets == 1U)
+		(void)snprintf(words, sizeof(words), "Added to %s", albums[album].name);
+	else
+		(void)snprintf(words, sizeof(words), "Added %lu photos to %s", (unsigned long)added, albums[album].name);
 	ph_view_notice(view, words, now_us);
 }
 
@@ -2406,6 +2732,169 @@ view_drag_arm(
 	view->drag_press_x = x;
 	view->drag_press_y = y;
 	view->drag_frame = view->frame;
+}
+
+/*
+ * Takes a click on a photo of the grid: Ctrl (or a finger picking) turns
+ * its selection over, Shift picks the range to it, a plain click selects it
+ * alone; a double click without them, or a tap while not picking, shows it
+ * whole.
+ */
+static void
+view_click(
+	struct ph_view *view,
+	const size_t *indices,
+	size_t count,
+	size_t photo,
+	unsigned hit,
+	uint64_t now_us)
+{
+	unsigned modifiers;
+	int picking;
+	int show;
+
+	/* A finger's tap carries no modifier; a mouse's click the ones held at its press. */
+	modifiers = view->press_modifiers & (KL_MOD_CTRL | KL_MOD_SHIFT);
+	if ((hit & KL_HIT_TOUCHED) != 0U)
+		modifiers = 0U;
+
+	/* The selection. */
+	picking = view->picking;
+	if (picking || (modifiers & KL_MOD_CTRL) != 0U)
+		ph_pick_toggle(view, (long)photo);
+	else if ((modifiers & KL_MOD_SHIFT) != 0U)
+		ph_pick_range(view, indices, count, (long)photo);
+	else
+		ph_pick_only(view, (long)photo);
+	view_log_picked(view);
+
+	/* A tap shows it while not picking; a mouse's double click always does. */
+	show = 0;
+	if ((hit & KL_HIT_TOUCHED) != 0U)
+		show = !picking;
+	else if ((hit & KL_HIT_DOUBLE) != 0U && modifiers == 0U)
+		show = 1;
+
+	if (show)
+		ph_view_open(view, (long)photo, now_us);
+}
+
+/* Selects the photo of a cell under a long press and starts picking (adds it while already picking). */
+static void
+view_long_take(
+	struct ph_view *view,
+	size_t photo,
+	const struct kl_rect *rect,
+	const struct kl_rect *list)
+{
+	double x;
+	double y;
+
+	/* Inside the cell, and inside the part of the grid in sight. */
+	x = view->long_x;
+	y = view->long_y;
+	if (x < (double)rect->x || x >= (double)(rect->x + rect->width))
+		return;
+	if (y < (double)rect->y || y >= (double)(rect->y + rect->height))
+		return;
+	if (y < (double)list->y || y >= (double)(list->y + list->height))
+		return;
+
+	view->long_pressed = 0;
+	view->drag_armed = 0;
+	if (!view->picking)
+		ph_pick_only(view, (long)photo);
+	else if (photo < view->thumb_count && view->picked[photo] == 0)
+		ph_pick_toggle(view, (long)photo);
+	view->picking = 1;
+	view_log_picked(view);
+}
+
+/* How many of the photos listed are selected. */
+static size_t
+view_picked_of(
+	const struct ph_view *view,
+	const size_t *indices,
+	size_t count)
+{
+	size_t picked;
+	size_t index;
+
+	picked = 0U;
+	for (index = 0; index < count; index++) {
+		if (indices[index] < view->thumb_count && view->picked[indices[index]] != 0)
+			picked++;
+	}
+
+	return picked;
+}
+
+/* Says how many photos are selected, when that changed. */
+static void
+view_log_picked(
+	struct ph_view *view)
+{
+	if (view->picked_count == view->picked_logged)
+		return;
+
+	view->picked_logged = view->picked_count;
+	ph_log("PICK count=%lu", (unsigned long)view->picked_count);
+}
+
+/* Notes the ids of the photos selected, for a reread (none kept when there is no memory). */
+static void
+view_note_picked(
+	const struct ph_view *view,
+	struct ph_view_keep *keep)
+{
+	struct ph_photo *photos;
+	size_t count;
+	size_t photo;
+
+	photos = ph_photos(&count);
+	if (view->picked_count == 0U)
+		return;
+
+	keep->picked = malloc(view->picked_count * sizeof(keep->picked[0]));
+	if (keep->picked == NULL)
+		return;
+
+	for (photo = 0; photo < count && photo < view->thumb_count && keep->picked_count < view->picked_count; photo++) {
+		if (view->picked[photo] == 0)
+			continue;
+		memcpy(keep->picked[keep->picked_count], photos[photo].id, PH_ID_SIZE);
+		keep->picked_count++;
+	}
+
+	keep->picking = view->picking;
+}
+
+/* Selects again the photos of the note still in the library; a range starts at the one the keys are on. */
+static void
+view_restore_picked(
+	struct ph_view *view,
+	struct ph_view_keep *keep)
+{
+	long chosen;
+	long photo;
+	size_t index;
+
+	chosen = view->chosen;
+	for (index = 0; index < keep->picked_count; index++) {
+		photo = view_found(keep->picked[index]);
+		if (photo >= 0 && (size_t)photo < view->thumb_count && view->picked[photo] == 0)
+			ph_pick_toggle(view, photo);
+	}
+
+	view->chosen = chosen;
+	view->anchor = chosen;
+	view->picking = 0;
+	if (keep->picking && view->picked_count != 0U)
+		view->picking = 1;
+
+	free(keep->picked);
+	keep->picked = NULL;
+	keep->picked_count = 0U;
 }
 
 /* Notes a photo's id (an empty string for none). */
