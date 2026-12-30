@@ -1,0 +1,4 @@
+<!DOCTYPE html><script>
+// A frame of another origin, which tells its parent the number its address has as it is loaded or shown.
+document.write(location.search.slice(1)); onload=()=>parent.postMessage(location.search.slice(1),"*");
+</script>

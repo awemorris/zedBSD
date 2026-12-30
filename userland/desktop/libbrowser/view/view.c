@@ -421,7 +421,7 @@ struct browser_view {
 	uint32_t history_entries[VIEW_HISTORY_MAX];
 	/* What each step left holds (valid 0: never left, or shown again since); a record moves and goes with its step. */
 	struct view_left history_left[VIEW_HISTORY_MAX];
-	/* Each step's VIEW_MARK_*, set as it is left (0: a document not left, or left untouched at a press the user made). */
+	/* Each step's VIEW_MARK_*, set as it is left (0: not left, or left untouched and not to be passed over). */
 	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
@@ -9313,9 +9313,14 @@ view_show_page(
 		view->history_index = history_index;
 	}
 
-	/* A step with a document of its own anew is not yet left; a step gone to keeps the mark it was left with. */
+	/*
+	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
+	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries.
+	 */
 	if (step != VIEW_STEP_KEEP || !leaves)
 		view->history_marks[view->history_index] = 0;
+	else if (view->history_marks[view->history_index] == VIEW_MARK_TOUCHED)
+		bind_window_history_touch(view->page->window);
 
 	/* Whether the step's page is what a POST brought, and what that POST sent, which the step takes from the load. */
 	view_post_release(&view->history_post[view->history_index]);
@@ -14556,6 +14561,16 @@ view_history_forward(
 
 	/* Nowhere to go. */
 	return 0;
+}
+
+/* Records that the user's input went to a frame of another agent, which touches the page shown with it (bind_window_history_touch). */
+void
+view_history_touch(
+	struct browser_view *view)
+{
+	/* The frame's own window hears of it in its agent; the page shown, here. */
+	if (view->page != NULL)
+		bind_window_history_touch(view->page->window);
 }
 
 /* Whether the program's Back and Forward stop at each entry of the page shown: the user touched it, or nothing can tell. */

@@ -7,3 +7,4 @@ left|page.html?push|key:n key:n back back back back forward forward
 script|page.html?push&next|key:n key:b back forward
 frame-clicked|page.html?frame|key:n at:100,360 back back back
 frame-left|page.html?frame|key:n key:n back back back back
+cross|page.html?cross|key:n at:100,360 back back back
