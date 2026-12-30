@@ -107,8 +107,8 @@ A text that could mean two things is refused rather than guessed.
 The keypad follows its own contacts: each finger and the mouse's button holds
 the key it went down on and enters it when it lifts over it, so that two thumbs
 can type at once and a second press does not wait for the first to lift.  A held
-Backspace repeats.  The keys are not widgets of the input library, which
-follows one press at a time.
+Backspace repeats.  The keys are therefore followed by the calculator itself,
+not by the input library's widgets.
 
 The calculator does not turn on text input: the keys are its keyboard, and an
 input method and the on-screen keyboard stay away.
