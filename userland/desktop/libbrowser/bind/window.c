@@ -332,7 +332,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_path_2d_interface,
 	&bind_offscreen_canvas_interface,
 	&bind_offscreen_canvas_rendering_context_2d_interface,
-	&bind_image_bitmap_interface
+	&bind_image_bitmap_interface,
+	&bind_image_bitmap_rendering_context_interface
 };
 
 static int window_script_run(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, int disclosure, uint32_t line, uint32_t column,

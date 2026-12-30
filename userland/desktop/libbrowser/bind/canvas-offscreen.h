@@ -20,10 +20,11 @@
 
 #include <stdint.h>
 
-/* The kind of context an OffscreenCanvas has: none yet, or the 2D one. */
+/* The kind of context an OffscreenCanvas has: none yet, the 2D one or a bitmaprenderer. */
 enum canvas_offscreen_mode {
 	CANVAS_OFFSCREEN_NONE,
-	CANVAS_OFFSCREEN_2D
+	CANVAS_OFFSCREEN_2D,
+	CANVAS_OFFSCREEN_RENDERER
 };
 
 /*
