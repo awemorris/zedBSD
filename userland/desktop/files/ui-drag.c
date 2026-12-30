@@ -83,6 +83,8 @@ static void drag_draw_badges(struct fm_app *app, struct kl_canvas *canvas, float
 static void drag_draw_place(struct fm_app *app, struct kl_canvas *canvas);
 static void drag_go_out(struct fm_app *app);
 static void drop_find(struct fm_app *app);
+static void drop_trash(struct fm_app *app, char *const *paths, size_t count);
+static int drop_in_cloud(const struct fm_app *app, const char *path);
 static int drag_spring_tick(struct fm_app *app, uint64_t now);
 static int drag_spring_tab(const struct fm_app *app);
 static int drag_edge_tick(struct fm_app *app, uint64_t now);
@@ -334,6 +336,12 @@ fm_drop_event(
 				app->context_y = app->drop_y;
 				app->drop_asking = 1;
 			}
+		} else if (app->drag_target == FM_DRAG_TRASH) {
+			/* The Trash: the names are fetched and thrown away; it has no folder and asks nothing. */
+			app->drop_folder[0] = '\0';
+			app->drop_operation = FM_TASK_TRASH;
+			app->request = FM_REQUEST_DROP;
+			fm_log("DROP drop self=%d destination=trash", app->drop_self);
 		} else {
 			fm_log("DROP drop target=none");
 		}
@@ -363,23 +371,30 @@ fm_drop_event(
 }
 
 /*
- * Tells whether a drop coming in has a target the window takes (a folder).
+ * Tells what the target of a drop coming in takes, as FM_DND_* actions: any
+ * of them for a folder, a move alone for the Trash, 0 without a target.
  */
 int
 fm_drop_accepts(
 	const struct fm_app *app)
 {
-	/* Only a folder, while a drop is over the window. */
-	if (app->drop_active == 0 || app->drag_target != FM_DRAG_FOLDER)
+	/* Only while a drop is over the window. */
+	if (app->drop_active == 0)
 		return 0;
 
-	/* It is taken. */
-	return 1;
+	/* The Trash, or a folder. */
+	if (app->drag_target == FM_DRAG_TRASH)
+		return FM_DND_MOVE;
+	if (app->drag_target == FM_DRAG_FOLDER)
+		return FM_DND_COPY | FM_DND_MOVE | FM_DND_ASK;
+
+	/* Nothing takes it. */
+	return 0;
 }
 
 /*
  * Carries out a drop made: the dropped paths move (or are copied) into its
- * folder; a move across devices is a copy.
+ * folder, or into the Trash; a move across devices is a copy.
  */
 void
 fm_drop_perform(
@@ -396,8 +411,14 @@ fm_drop_perform(
 	if (count == 0)
 		return;
 
-	/* A move to another device copies (as a drag within the window does). */
+	/* The Trash. */
 	operation = app->drop_operation;
+	if (operation == FM_TASK_TRASH) {
+		drop_trash(app, paths, count);
+		return;
+	}
+
+	/* A move to another device copies (as a drag within the window does). */
 	if (operation == FM_TASK_MOVE) {
 		error = stat(app->drop_folder, &target);
 		if (error == 0)
@@ -411,6 +432,52 @@ fm_drop_perform(
 	(void)fm_action_transfer(app, operation, paths, count, app->drop_folder);
 }
 
+/* Throws dropped paths away: each run of cloud items to the service's trash, and each of the others to this computer's. */
+static void
+drop_trash(
+	struct fm_app *app,
+	char *const *paths,
+	size_t count)
+{
+	size_t first;
+	size_t end;
+	int cloud;
+	int next;
+
+	/* Each run of one kind. */
+	fm_log("DROP operation=trash items=%lu first=%s", (unsigned long)count, paths[0]);
+	for (first = 0; first < count; first = end) {
+		cloud = drop_in_cloud(app, paths[first]);
+		for (end = first + 1U; end < count; end++) {
+			next = drop_in_cloud(app, paths[end]);
+			if (next != cloud)
+				break;
+		}
+
+		/* The run's own trash. */
+		if (cloud)
+			(void)app->cloud_trash(app, &paths[first], end - first);
+		else
+			(void)fm_action_trash_fallback(app, &paths[first], end - first);
+	}
+}
+
+/* Tells whether a path is a cloud item, whose service has a trash of its own. */
+static int
+drop_in_cloud(
+	const struct fm_app *app,
+	const char *path)
+{
+	int inside;
+
+	/* Without the cloud's part nothing is. */
+	if (app->cloud_inside == NULL || app->cloud_trash == NULL)
+		return 0;
+
+	/* The cloud's own answer. */
+	inside = app->cloud_inside(app, path);
+	return inside != 0;
+}
 
 /*
  * Moves a drag on with time, at the time now of fm_ui_tick:
@@ -1118,9 +1185,9 @@ drop_find(
 				drag_target(app, FM_DRAG_FOLDER, FM_HIT_NONE, -2 - app->drop_part, crumbs[app->drop_part].location.path);
 		}
 	} else {
-		/* Under the pointer as for a drag within the window; only a folder counts. */
+		/* Under the pointer as for a drag within the window; only a folder and the Trash count. */
 		drag_find(app, app->drop_x, app->drop_y);
-		if (app->drag_target != FM_DRAG_FOLDER)
+		if (app->drag_target != FM_DRAG_FOLDER && app->drag_target != FM_DRAG_TRASH)
 			drag_target(app, FM_DRAG_NONE, FM_HIT_NONE, -1, "");
 
 		/* Another window's items can go into the folder shown, anywhere on the content. */
