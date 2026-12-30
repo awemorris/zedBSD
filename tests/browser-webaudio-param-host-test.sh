@@ -36,12 +36,12 @@ build() {
 	sanitize=$1
 	dir=$work/$2
 	mkdir -p "$dir" || return 1
-	for part in graph bus param source oscillator; do
+	for part in graph bus param source oscillator fourier; do
 		"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
 		    -c "$library/webaudio/$part.c" -o "$dir/$part.o" || return 1
 	done
 	"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes \
-	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" "$dir/source.o" "$dir/oscillator.o" $support -lm -lpthread -o "$work/test-$2"
+	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" "$dir/source.o" "$dir/oscillator.o" "$dir/fourier.o" $support -lm -lpthread -o "$work/test-$2"
 }
 
 run() {

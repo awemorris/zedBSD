@@ -72,7 +72,7 @@ static const struct webaudio_param_info delay_params[] = {
 };
 
 const struct webaudio_kind webaudio_kind_delay = {
-	"delay", 1, 1, sizeof(struct delay_node), 1, delay_open, delay_close, delay_process, delay_params, 1
+	"delay", 1, 1, sizeof(struct delay_node), 1, delay_open, delay_close, delay_process, delay_params, 1, 0
 };
 
 /* Makes the ring for the longest delay of the setting, of one channel at first. */
