@@ -5270,8 +5270,8 @@ list_column_rules(
 		used = 0;
 		if (run.height > 0)
 			used = list_columns_used(box, &run, column + gap, mirror, 0);
-		if (used > columns)
-			used = columns;
+		if (used > box->multicol_used)
+			used = box->multicol_used;
 		for (index = 1; index < used; index++) {
 			edges.x = index * (column + gap) - gap / 2;
 			edges.x = (mirror ? run.x + run.width - edges.x : run.x + edges.x) - edges.width / 2;

@@ -902,6 +902,8 @@ struct layout_box {
 	int anchored;
 	/* The box its anchor function found (set when anchored): where a sticky anchor's move is followed. */
 	const struct layout_box *anchor_box;
+	/* How many columns a multicol container's flow was cut into, those past its end edge too. */
+	int multicol_used;
 	/* A multicol container's flow cut the box between columns (it has more than one fragment). */
 	int fragmented;
 	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box; LAYOUT_PSEUDO_CONTENTS for one of an element that has no box. */
