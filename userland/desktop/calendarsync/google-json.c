@@ -675,6 +675,7 @@ json_put_when(
 {
 	int error;
 
+	/* The start, then the end. */
 	error = json_put_time(start, changing, "start", body, word);
 	if (error != 0)
 		return error;
@@ -798,6 +799,7 @@ json_wall(
 {
 	int64_t days;
 
+	/* The days, then the time of the last one. */
 	days = ce_days(clock->year, clock->month, clock->day);
 
 	/* Succeeded: the seconds since the first day of 1970. */
@@ -997,6 +999,7 @@ json_popup_rows(
 	size_t at;
 	int error;
 
+	/* Each in the order given. */
 	for (at = 0U; at < count; at++) {
 		snprintf(text, sizeof(text), "%ld", popups[at]);
 		error = json_reminder_row(rows, "popup", text);
@@ -1343,6 +1346,7 @@ json_null(
 {
 	int error;
 
+	/* A literal of the writer. */
 	error = mj_set(object, key, MJ_LITERAL, "null");
 	if (error != 0)
 		return error;
@@ -1360,6 +1364,7 @@ json_attach(
 {
 	int error;
 
+	/* The value is the object's only when the attaching worked. */
 	error = mj_attach(object, key, value);
 	if (error != 0) {
 		mj_free(value);

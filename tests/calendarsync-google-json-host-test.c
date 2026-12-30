@@ -75,6 +75,7 @@ static void test_change(int line, struct test_series *series, const char *set, c
 static void test_change_refused(int line, struct test_series *series, const char *set, const char *cut, int error_wanted, const char *word_wanted);
 static int test_note_turn(void *context, const struct ce_event *event, const struct ce_turn *turn, int64_t end);
 static void test_list_group(const struct ce_group *group, struct test_list *list);
+static int test_is_time(const char *key);
 static void test_same_turns(int line, struct test_series *series, const char *set, const char *absent, const char *present);
 static void test_fields(void);
 static void test_email_alarms(void);
@@ -696,6 +697,21 @@ test_list_group(
 	ce_group_each(group, 1798761600LL, 1806537600LL, ce_zone_utc(), test_note_turn, list, &partly);
 }
 
+/* Tells whether a member of an event says when it is. */
+static int
+test_is_time(
+	const char *key)
+{
+	int start;
+	int end;
+	int recurrence;
+
+	start = strcmp(key, "start");
+	end = strcmp(key, "end");
+	recurrence = strcmp(key, "recurrence");
+	return start == 0 || end == 0 || recurrence == 0;
+}
+
 /*
  * The series read back from the body shows the same turns as the change laid
  * over the series on the screen.
@@ -728,6 +744,8 @@ test_same_turns(
 	size_t length;
 	unsigned marks;
 	int quiet;
+	int moved;
+	int differ;
 	int error;
 
 	/* What the screen shows: the change laid over the series. */
@@ -755,7 +773,8 @@ test_same_turns(
 	test_check(error == 0, line, "the change is made");
 	event = mj_new(MJ_OBJECT);
 	for (member = series->raw->child; member != NULL; member = member->next) {
-		if (strcmp(member->key, "start") == 0 || strcmp(member->key, "end") == 0 || strcmp(member->key, "recurrence") == 0)
+		moved = test_is_time(member->key);
+		if (moved != 0)
 			continue;
 		text = NULL;
 		ol_json_write(member, &text, &length);
@@ -780,7 +799,8 @@ test_same_turns(
 	test_list_group(shown, &shown_list);
 	test_list_group(told, &told_list);
 	test_check(shown_list.used != 0U, line, "there are turns");
-	if (strcmp(shown_list.text, told_list.text) != 0) {
+	differ = strcmp(shown_list.text, told_list.text);
+	if (differ != 0) {
 		printf("shown:\n%stold:\n%s", shown_list.text, told_list.text);
 		test_check(0, line, "the turns are the same");
 	}
