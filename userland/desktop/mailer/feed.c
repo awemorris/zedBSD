@@ -30,6 +30,7 @@
 #include "userland/desktop/mailsync/local.h"
 #include "userland/desktop/mailsync/waiting.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -73,6 +74,12 @@
 /* In the queue of changes: a message to send. */
 #define FEED_SEND		103U
 
+/* What a search finds of a message that was to be put. */
+#define FEED_PLACED_NONE	0U	/* nothing: it is not there */
+#define FEED_PLACED_WAITS	1U	/* it waits to be sent */
+#define FEED_PLACED_SENT	2U	/* the resident recorded that it was sent */
+#define FEED_PLACED_GONE	3U	/* it was discarded: not sent, and its uuid is not taken again */
+
 /* The local folder of the drafts of accounts that are going. */
 #define FEED_LOCAL_DRAFTS	"Drafts"
 
@@ -88,6 +95,12 @@ struct feed_account {
 	int swept;			/* what old writes left in drafts/ was removed */
 	int changed;			/* its table is to be read again */
 	int64_t retry_at;		/* after a failure of the table, not before this */
+};
+
+/* A message looked for among those that wait. */
+struct feed_search {
+	const char *uuid;
+	int found;
 };
 
 /* News waiting for the window. */
@@ -200,6 +213,11 @@ static int feed_save(struct ml_feed *feed, const struct feed_change *change);
 static void feed_keep(struct ml_feed *feed, struct ml_kept *kept);
 static int feed_send(struct ml_feed *feed, struct ml_letter *letter);
 static void feed_send_local(struct ml_feed *feed, const char *directory, struct ml_letter *letter);
+static int feed_send_again(struct ml_feed *feed, const char *directory, struct ml_letter *letter, int *settled);
+static int feed_send_placed(const char *directory, const char *uuid, unsigned *placed);
+static int feed_search_each(void *context, const struct ol_change *change);
+static int feed_search_table(const char *directory, const char *uuid, int *found, unsigned *record);
+static int feed_search_named(const char *directory, const char *uuid, int *named);
 static int feed_send_put(const char *directory, const struct ml_letter *letter);
 static int feed_temporary(const char *directory, const char *bytes, size_t length, int *descriptor);
 static void feed_sent_news(struct ml_feed *feed, struct ml_letter *letter, int error, int local, int give);
@@ -1087,6 +1105,9 @@ feed_send(
 {
 	char directory[PATH_MAX];
 	struct ml_kept *kept;
+	unsigned placed;
+	int searched;
+	int settled;
 	int removed;
 	int gone;
 	int error;
@@ -1115,6 +1136,14 @@ feed_send(
 		return ENOENT;
 	}
 
+	/* A version that may be there already is looked for first. */
+	if (letter->recheck != ML_RECHECK_NONE) {
+		settled = 0;
+		error = feed_send_again(feed, directory, letter, &settled);
+		if (settled)
+			return error;
+	}
+
 	/* The change, with the message, into incoming/. */
 	error = feed_send_put(directory, letter);
 	if (error == ENOENT) {
@@ -1122,6 +1151,20 @@ feed_send(
 		return error;
 	}
 	if (error != 0) {
+		/* The put may have failed after the change was there: then it is sent. */
+		letter->unsure = 0;
+		placed = FEED_PLACED_NONE;
+		searched = feed_send_placed(directory, letter->uuid, &placed);
+		if (searched != 0) {
+			letter->unsure = 1;
+			letter->unsure_mark = letter->mark;
+			memcpy(letter->unsure_draft, kept->draft.uuid, sizeof(letter->unsure_draft));
+		} else if (placed == FEED_PLACED_WAITS || placed == FEED_PLACED_SENT) {
+			/* The draft stays: it is taken away when the change is seen, and is there if the change is lost. */
+			ml_log("SEND placed error=%d", error);
+			feed_sent_news(feed, letter, 0, 0, 0);
+			return 0;
+		}
 		feed_sent_news(feed, letter, error, 0, 0);
 		return error;
 	}
@@ -1155,6 +1198,232 @@ feed_send_local(
 		return;
 	}
 	feed_sent_news(feed, letter, ENOENT, 1, 0);
+}
+
+/*
+ * Looks for the version put before, before a second put.  *settled is 1 when
+ * the news is given and nothing is to be put.  Else the letter is put, with
+ * a new uuid when it was changed or when the old one is not taken again.
+ */
+static int
+feed_send_again(
+	struct ml_feed *feed,
+	const char *directory,
+	struct ml_letter *letter,
+	int *settled)
+{
+	unsigned placed;
+	int error;
+
+	/* Without knowing, nothing is put: the writing stays unsure. */
+	*settled = 1;
+	placed = FEED_PLACED_NONE;
+	error = feed_send_placed(directory, letter->uuid, &placed);
+	if (error != 0) {
+		ml_log("SEND search error=%d", error);
+		feed_sent_news(feed, letter, error, 0, 0);
+		return error;
+	}
+
+	/* The same message is there: it is sent.  A changed one must not follow it unseen. */
+	if (placed == FEED_PLACED_WAITS || placed == FEED_PLACED_SENT) {
+		if (letter->recheck == ML_RECHECK_SAME) {
+			ml_log("SEND placed before");
+			letter->unsure = 0;
+			feed_sent_news(feed, letter, 0, 0, 0);
+			return 0;
+		}
+		letter->earlier = ML_EARLIER_WAITS;
+		if (placed == FEED_PLACED_SENT)
+			letter->earlier = ML_EARLIER_SENT;
+		feed_sent_news(feed, letter, EALREADY, 0, 0);
+		return EALREADY;
+	}
+
+	/* Not there: a changed message is a new one, and so is one whose uuid the queue forgot. */
+	letter->unsure = 0;
+	if (letter->recheck == ML_RECHECK_CHANGED || placed == FEED_PLACED_GONE) {
+		error = mb_uuid_new(letter->uuid);
+		if (error != 0) {
+			feed_sent_news(feed, letter, error, 0, 0);
+			return error;
+		}
+	}
+
+	/* It is to be put. */
+	*settled = 0;
+	return 0;
+}
+
+/*
+ * Looks for a message that was to be put: in incoming/, in the account's
+ * table, in incoming/ again as the resident may have taken it meanwhile, and
+ * at what the resident recorded of it.  An error when it cannot be told,
+ * as when its file is there but cannot be read.
+ */
+static int
+feed_send_placed(
+	const char *directory,
+	const char *uuid,
+	unsigned *placed)
+{
+	struct feed_search search;
+	unsigned record;
+	int named;
+	int error;
+
+	*placed = FEED_PLACED_NONE;
+	search.uuid = uuid;
+	search.found = 0;
+
+	/* Not taken yet, then taken, then moved between the two. */
+	error = ol_incoming_each(directory, feed_search_each, &search);
+	if (error != 0)
+		return error;
+	record = OL_RECORD_NONE;
+	if (!search.found) {
+		error = feed_search_table(directory, uuid, &search.found, &record);
+		if (error != 0)
+			return error;
+	}
+	if (!search.found) {
+		error = ol_incoming_each(directory, feed_search_each, &search);
+		if (error != 0)
+			return error;
+	}
+	if (search.found) {
+		*placed = FEED_PLACED_WAITS;
+		return 0;
+	}
+
+	/* A change whose file is there but cannot be read tells nothing. */
+	named = 0;
+	error = feed_search_named(directory, uuid, &named);
+	if (error != 0)
+		return error;
+	if (named)
+		return EIO;
+
+	/* What the resident recorded of one that ended. */
+	if (record == OL_RECORD_DONE || record == OL_RECORD_JOINED)
+		*placed = FEED_PLACED_SENT;
+	if (record == OL_RECORD_QUEUED)
+		*placed = FEED_PLACED_WAITS;
+	if (record == OL_RECORD_DISCARDED)
+		*placed = FEED_PLACED_GONE;
+
+	/* Succeeded: it is told. */
+	return 0;
+}
+
+/* Marks a search as found when a change has its uuid. */
+static int
+feed_search_each(
+	void *context,
+	const struct ol_change *change)
+{
+	struct feed_search *search;
+	int differs;
+
+	search = context;
+	differs = strcmp(change->uuid, search->uuid);
+	if (differs == 0)
+		search->found = 1;
+
+	/* The others are walked too: the first ends nothing. */
+	return 0;
+}
+
+/* Looks for a message among those the resident took, and reads what it recorded of it. */
+static int
+feed_search_table(
+	const char *directory,
+	const char *uuid,
+	int *found,
+	unsigned *record)
+{
+	struct ol_pending pending;
+	struct ol_db *db;
+	char table[PATH_MAX + 16];
+	unsigned damaged;
+	size_t at;
+	int differs;
+	int error;
+
+	/* An account without a table yet has taken nothing. */
+	(void)snprintf(table, sizeof(table), "%s/data.db", directory);
+	damaged = 0U;
+	error = ol_db_open(table, 0U, &db, &damaged);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* What waits, then what ended. */
+	error = ol_pending_read(db, directory, &pending);
+	if (error != 0) {
+		ol_db_close(db);
+		return error;
+	}
+	for (at = 0U; at < pending.count; at++) {
+		differs = strcmp(pending.changes[at].uuid, uuid);
+		if (differs == 0)
+			*found = 1;
+	}
+	ol_pending_clear(&pending);
+	error = ol_queue_record(db, uuid, record);
+	ol_db_close(db);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the table told. */
+	return 0;
+}
+
+/* Tells whether incoming/ holds a change named after a uuid, read or not. */
+static int
+feed_search_named(
+	const char *directory,
+	const char *uuid,
+	int *named)
+{
+	char incoming[PATH_MAX + 16];
+	char end[48];
+	struct dirent *entry;
+	DIR *opened;
+	size_t length;
+	size_t tail;
+	int differs;
+	int error;
+
+	/* No incoming/ holds none. */
+	*named = 0;
+	(void)snprintf(incoming, sizeof(incoming), "%s/incoming", directory);
+	opened = opendir(incoming);
+	if (opened == NULL) {
+		error = errno;
+		if (error == ENOENT)
+			return 0;
+		return error;
+	}
+
+	(void)snprintf(end, sizeof(end), "-%s.json", uuid);
+	tail = strlen(end);
+	for (;;) {
+		entry = readdir(opened);
+		if (entry == NULL)
+			break;
+		length = strlen(entry->d_name);
+		if (length <= tail)
+			continue;
+		differs = strcmp(entry->d_name + length - tail, end);
+		if (differs == 0)
+			*named = 1;
+	}
+	(void)closedir(opened);
+
+	/* Succeeded: it is told. */
+	return 0;
 }
 
 /* Puts the message and its change into the account's incoming/, the message through a file with no name. */
@@ -1291,6 +1560,11 @@ feed_sent_news(
 	news.error = error;
 	news.local = local;
 	news.serial = kept->serial;
+	news.unsure = letter->unsure;
+	news.mark = letter->unsure_mark;
+	news.earlier = letter->earlier;
+	memcpy(news.unsure_draft, letter->unsure_draft, sizeof(news.unsure_draft));
+	(void)snprintf(news.uuid, sizeof(news.uuid), "%s", letter->uuid);
 	(void)snprintf(news.id, sizeof(news.id), "%s", kept->id);
 	(void)snprintf(news.key, sizeof(news.key), "%s", kept->draft.uuid);
 	if (give) {

@@ -25,7 +25,9 @@
  * A message to send (struct ml_letter) is taken in the same order
  * (ml_feed_send): its draft is stored first, then its change is put into the
  * account's incoming/, then the draft is taken away, so that at every point
- * the message is in Drafts or on its way.
+ * the message is in Drafts or on its way.  When the put fails, the message
+ * is looked for: one that is there is on its way, and one that may be there
+ * is looked for again before it is put a second time.
  *
  * What is being written (struct ml_kept) is stored as a draft in the same
  * order (ml_feed_keep), and a draft is read back to be written again
@@ -41,6 +43,7 @@
 #include "userland/desktop/mailsync/fetch.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* What the feed has for the window. */
 #define ML_FEED_SHOWN		1U	/* an account as it is now: ml_online_put */
@@ -57,6 +60,16 @@
 #define ML_CHANGE_MOVE		2U	/* moved to another folder */
 #define ML_CHANGE_REMOVE	3U	/* deleted for good, from the trash */
 
+/* Whether a letter may be there already from a put that failed (ml_letter.recheck). */
+#define ML_RECHECK_NONE		0U	/* no: it is put */
+#define ML_RECHECK_SAME		1U	/* the writing is as it was put then */
+#define ML_RECHECK_CHANGED	2U	/* the writing was changed since */
+
+/* Why a changed letter was not put: news.earlier of a SENT with EALREADY. */
+#define ML_EARLIER_NONE		0U
+#define ML_EARLIER_WAITS	1U	/* the earlier version waits to be sent */
+#define ML_EARLIER_SENT		2U	/* the earlier version was sent */
+
 struct ml_attachment;
 struct ml_kept;
 struct ml_shown;
@@ -71,6 +84,12 @@ struct ml_letter {
 	size_t to_count;
 	char *raw;
 	size_t length;
+	uint64_t mark;			/* of the writing it was made from */
+	unsigned recheck;		/* ML_RECHECK_*: uuid is looked for before it is put */
+	uint64_t unsure_mark;		/* of the version that may be there */
+	char unsure_draft[37];		/* the draft that version names */
+	int unsure;			/* the feed's: it could not be told whether it is there */
+	unsigned earlier;		/* the feed's: ML_EARLIER_* */
 };
 
 /*
@@ -98,6 +117,11 @@ struct ml_feed_news {
 	struct ml_kept *kept;		/* DRAFT */
 	struct mb_draft *draft;		/* DRAFT_OPENED */
 	struct ml_attachment *files;	/* DRAFT_OPENED */
+	int unsure;			/* SENT: whether it waits to be sent could not be told */
+	char uuid[37];			/* SENT: of the message that may be there */
+	uint64_t mark;			/* SENT: of the writing that may be there */
+	char unsure_draft[37];		/* SENT: the draft that version names */
+	unsigned earlier;		/* SENT: ML_EARLIER_*, with error EALREADY */
 };
 
 struct ml_feed;

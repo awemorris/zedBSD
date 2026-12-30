@@ -26,6 +26,7 @@
 
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/words.h"
+#include "userland/desktop/mailsync/draft.h"
 #include "userland/desktop/mailsync/send.h"
 #include "userland/desktop/mailer/account-read.h"
 #include "userland/desktop/mailer/mailer.h"
@@ -35,6 +36,11 @@
 /* The most requests the service remembers. */
 #define RESIDENT_TAKEN_MAX	32U
 
+/* How the next put of a message fails; SOUND: it does not. */
+#define PUT_SOUND		0
+#define PUT_PLACED		1	/* the change is there, and told as not put */
+#define PUT_NOT_PLACED		2	/* no room: nothing is put */
+
 /* One resident over one account of the test. */
 struct resident {
 	struct test_account *account;
@@ -42,6 +48,7 @@ struct resident {
 	struct mail_sender sender;
 	char taken[RESIDENT_TAKEN_MAX][37];	/* the messages the service took, once a request */
 	size_t taken_count;
+	char subjects[RESIDENT_TAKEN_MAX][96];	/* what each of them was about */
 	int now_answer;
 };
 
@@ -52,6 +59,33 @@ struct expected {
 	const char *preview;
 };
 
+static int put_fault;		/* PUT_*, for the next put */
+static int put_hides;		/* after that put, what waits cannot be read */
+static int incoming_broken;	/* incoming/ cannot be read */
+
+int __real_ol_incoming_put(const char *directory, const struct ol_change *change, int payload, char uuid[37]);
+int __wrap_ol_incoming_put(const char *directory, const struct ol_change *change, int payload, char uuid[37]);
+int __real_ol_incoming_each(const char *directory, int (*each)(void *context, const struct ol_change *change), void *context);
+int __wrap_ol_incoming_each(const char *directory, int (*each)(void *context, const struct ol_change *change), void *context);
+
+static void window_type(const char *text);
+static void window_field(const char *label, const char *text);
+static void window_action(unsigned action);
+static void window_writing(struct test_account *account, struct resident *resident, const char *home);
+static void writing_end(struct test_account *account);
+static void resident_settle(struct resident *resident);
+static void resident_drop(struct resident *resident);
+static size_t incoming_count(const struct test_account *account);
+static int incoming_count_each(void *context, const struct ol_change *change);
+static size_t drafts_about(const struct test_account *account, const char *subject, size_t *all);
+static void window_put_placed(void);
+static void window_put_not_placed(void);
+static void window_put_unknown_changed(void);
+static void window_put_unknown_kept(void);
+static void window_put_unknown_same(void);
+static void window_put_unknown_sent(void);
+static void window_put_unknown_sent_changed(void);
+static void window_put_unknown_discarded(void);
 static void resident_open(struct resident *resident, struct test_account *account);
 static void resident_put(struct resident *resident, const char *subject, int64_t added, char uuid[37]);
 static void resident_take(struct resident *resident);
@@ -402,6 +436,8 @@ service_deliver(
 		return mail_deliver_of(outcome, refused);
 	}
 	resident_accept(resident, change->uuid);
+	if (resident->taken_count != 0U)
+		(void)snprintf(resident->subjects[resident->taken_count - 1U], sizeof(resident->subjects[0]), "%s", change_subject(change));
 	starts = subject_starts(change, "found");
 	if (starts) {
 		outcome->status = 0;
@@ -794,6 +830,426 @@ window_outbox_goes(
 	test_account_close(&account);
 }
 
+/* A put that fails as it is told to. */
+int
+__wrap_ol_incoming_put(
+	const char *directory,
+	const struct ol_change *change,
+	int payload,
+	char uuid[37])
+{
+	int fault;
+	int error;
+
+	fault = put_fault;
+	put_fault = PUT_SOUND;
+	if (fault == PUT_SOUND)
+		return __real_ol_incoming_put(directory, change, payload, uuid);
+
+	/* The change is made first when the fault is after it. */
+	if (fault == PUT_PLACED) {
+		error = __real_ol_incoming_put(directory, change, payload, uuid);
+		CHECK(error == 0);
+	}
+	incoming_broken = put_hides;
+	if (fault == PUT_PLACED)
+		return EIO;
+	return ENOSPC;
+}
+
+/* incoming/ that cannot be read while it is told so. */
+int
+__wrap_ol_incoming_each(
+	const char *directory,
+	int (*each)(void *context, const struct ol_change *change),
+	void *context)
+{
+	if (incoming_broken)
+		return EIO;
+	return __real_ol_incoming_each(directory, each, context);
+}
+
+/* Types text into the field with the keyboard, as an input method commits it. */
+static void
+window_type(
+	const char *text)
+{
+	struct kl_window_event input;
+	size_t at;
+	size_t length;
+	size_t piece;
+
+	length = strlen(text);
+	for (at = 0U; at < length; at += piece) {
+		memset(&input, 0, sizeof(input));
+		input.kind = KL_WINDOW_TEXT_COMMIT;
+		(void)snprintf(input.text, sizeof(input.text), "%s", text + at);
+		piece = strlen(input.text);
+		window_input(&input);
+		window_for(50);
+	}
+	window_for(100);
+}
+
+/* Clicks into the field after a label of the writing, and types. */
+static void
+window_field(
+	const char *label,
+	const char *text)
+{
+	window_look();
+	window_click(label, 150);
+	window_for(100);
+	window_type(text);
+}
+
+/* Carries out an action of the menu and draws the window anew. */
+static void
+window_action(
+	unsigned action)
+{
+	struct kl_window_event input;
+
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_ACTION;
+	input.code = action;
+	window_input(&input);
+	window_for(600);
+	window_look();
+}
+
+/* A window with a message about "ok plan" being written for one account of the resident. */
+static void
+window_writing(
+	struct test_account *account,
+	struct resident *resident,
+	const char *home)
+{
+	static char mail[PATH_MAX];
+
+	test_home(home, mail, sizeof(mail));
+	test_account_make(account, mail, "acct-a", 1);
+	test_put(account, account->inbox, "Arrived", 1000);
+	resident_open(resident, account);
+	receiver_start(mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_action(ML_ACTION_NEW);
+	CHECK(window_has("Attach..."));
+	window_field("To", "friend@example.com");
+	window_field("Subject", "ok plan");
+}
+
+/* Closes what window_writing opened. */
+static void
+writing_end(
+	struct test_account *account)
+{
+	window_close();
+	receiver_stop();
+	test_account_close(account);
+}
+
+/* The resident takes what waits and sends it. */
+static void
+resident_settle(
+	struct resident *resident)
+{
+	resident_take(resident);
+	resident_run(resident);
+	resident_run(resident);
+}
+
+/* The resident takes what waits, and the user discards it in the Outbox. */
+static void
+resident_drop(
+	struct resident *resident)
+{
+	struct ol_pending pending;
+	int error;
+
+	resident_take(resident);
+	error = ol_pending_read(resident->account->db, resident->account->path, &pending);
+	CHECK(error == 0 && pending.count == 1U);
+	if (error == 0 && pending.count == 1U) {
+		error = ol_queue_discard(resident->account->queue, pending.changes[0].seq);
+		CHECK(error == 0);
+	}
+	ol_pending_clear(&pending);
+}
+
+/* How many changes wait in incoming/. */
+static size_t
+incoming_count(
+	const struct test_account *account)
+{
+	size_t count;
+	int error;
+
+	count = 0U;
+	error = __real_ol_incoming_each(account->path, incoming_count_each, &count);
+	CHECK(error == 0);
+	return count;
+}
+
+static int
+incoming_count_each(
+	void *context,
+	const struct ol_change *change)
+{
+	size_t *count;
+
+	(void)change;
+	count = context;
+	(*count)++;
+	return 0;
+}
+
+/* How many drafts are about a subject; *all: how many there are. */
+static size_t
+drafts_about(
+	const struct test_account *account,
+	const char *subject,
+	size_t *all)
+{
+	struct mb_draft *list;
+	size_t count;
+	size_t damaged;
+	size_t at;
+	size_t about;
+	int error;
+
+	list = NULL;
+	count = 0U;
+	damaged = 0U;
+	error = mb_drafts_read(account->path, &list, &count, &damaged);
+	CHECK(error == 0 && damaged == 0U);
+	about = 0U;
+	for (at = 0U; at < count; at++) {
+		if (list[at].subject != NULL && strcmp(list[at].subject, subject) == 0)
+			about++;
+	}
+	mb_drafts_free(list, count);
+	*all = count;
+	return about;
+}
+
+/* A put that failed after the change was there: the message is on its way, once. */
+static void
+window_put_placed(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	size_t all;
+
+	window_writing(&account, &resident, "x1");
+	put_fault = PUT_PLACED;
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	CHECK(window_has("The message is being sent."));
+	CHECK(incoming_count(&account) == 1U);
+	window_for(1500);
+	(void)drafts_about(&account, "ok plan", &all);
+	CHECK(all == 0U);
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan") == 0);
+	writing_end(&account);
+}
+
+/* A put that did nothing: the edited writing is sent, once. */
+static void
+window_put_not_placed(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+
+	window_writing(&account, &resident, "x2");
+	put_fault = PUT_NOT_PLACED;
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has("The message could not be sent: the disk is full."));
+	CHECK(window_has("Attach..."));
+	CHECK(incoming_count(&account) == 0U);
+	window_field("Subject", " edited");
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	CHECK(incoming_count(&account) == 1U);
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan edited") == 0);
+	writing_end(&account);
+}
+
+/*
+ * A put that cannot be told: an edited writing is not put while the earlier
+ * version waits; once that one is discarded, the edited one alone is sent.
+ */
+static void
+window_put_unknown_changed(
+	void)
+{
+	static const char *const earlier =
+	    "An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.";
+	struct test_account account;
+	struct resident resident;
+
+	window_writing(&account, &resident, "x3");
+	put_fault = PUT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has("The message could not be sent."));
+	CHECK(window_has("Attach..."));
+	CHECK(incoming_count(&account) == 1U);
+
+	/* Still unreadable: nothing is put a second time. */
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has("Attach..."));
+	incoming_broken = 0;
+	CHECK(incoming_count(&account) == 1U);
+
+	/* Edited: the earlier version is found, in incoming/ and then in the table. */
+	window_field("Subject", " edited");
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has(earlier));
+	CHECK(window_has("Attach..."));
+	CHECK(incoming_count(&account) == 1U);
+	resident_take(&resident);
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has("Attach..."));
+	CHECK(incoming_count(&account) == 0U);
+
+	resident_drop(&resident);
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan edited") == 0);
+	writing_end(&account);
+}
+
+/* The writing edited after such a put stays in Drafts when the user looks elsewhere, though the earlier version takes its draft. */
+static void
+window_put_unknown_kept(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	size_t all;
+
+	window_writing(&account, &resident, "x4");
+	put_fault = PUT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	incoming_broken = 0;
+	window_field("Subject", " edited");
+	receiver_notify("acct-a");
+	window_for(1500);
+	window_look();
+	CHECK(window_has("Outbox"));
+	window_click("Outbox", 5);
+	window_for(2000);
+	window_look();
+	CHECK(!window_has("Attach..."));
+	CHECK(drafts_about(&account, "ok plan edited", &all) == 1U);
+	CHECK(all == 1U);
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan") == 0);
+	receiver_notify("acct-a");
+	window_for(1500);
+	CHECK(drafts_about(&account, "ok plan edited", &all) == 1U);
+	writing_end(&account);
+}
+
+/* The same writing sent again after such a put: once. */
+static void
+window_put_unknown_same(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+
+	window_writing(&account, &resident, "x5");
+	put_fault = PUT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	incoming_broken = 0;
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	CHECK(incoming_count(&account) == 1U);
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan") == 0);
+	writing_end(&account);
+}
+
+/* The earlier version already sent: the same writing is not put again. */
+static void
+window_put_unknown_sent(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+
+	window_writing(&account, &resident, "x6");
+	put_fault = PUT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	incoming_broken = 0;
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U);
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	CHECK(incoming_count(&account) == 0U);
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U);
+	writing_end(&account);
+}
+
+/* The earlier version already sent: an edited writing is told so and kept. */
+static void
+window_put_unknown_sent_changed(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+
+	window_writing(&account, &resident, "x7");
+	put_fault = PUT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	incoming_broken = 0;
+	resident_settle(&resident);
+	window_field("Subject", " edited");
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has("An earlier version of this message was already sent."));
+	CHECK(window_has("Attach..."));
+	CHECK(incoming_count(&account) == 0U);
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan") == 0);
+	writing_end(&account);
+}
+
+/* The earlier version discarded: the same writing is sent under a new uuid, which the queue takes. */
+static void
+window_put_unknown_discarded(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+
+	window_writing(&account, &resident, "x8");
+	put_fault = PUT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	incoming_broken = 0;
+	resident_drop(&resident);
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	resident_settle(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.subjects[0], "ok plan") == 0);
+	writing_end(&account);
+}
+
 int
 main(
 	int argc,
@@ -815,6 +1271,23 @@ main(
 	test_outbox_at_work();
 	test_window(window_outbox_goes);
 	printf("O1 done\n");
+	test_window(window_put_placed);
+	printf("O10 placed\n");
+	test_window(window_put_not_placed);
+	printf("O10 not_placed\n");
+	test_window(window_put_unknown_changed);
+	printf("O10 unknown_changed\n");
+	test_window(window_put_unknown_kept);
+	printf("O10 unknown_kept\n");
+	test_window(window_put_unknown_same);
+	printf("O10 unknown_same\n");
+	test_window(window_put_unknown_sent);
+	printf("O10 unknown_sent\n");
+	test_window(window_put_unknown_sent_changed);
+	printf("O10 unknown_sent_changed\n");
+	test_window(window_put_unknown_discarded);
+	printf("O10 unknown_discarded\n");
+	printf("O10 done\n");
 
 	/* Reports the failures. */
 	if (failures != 0) {

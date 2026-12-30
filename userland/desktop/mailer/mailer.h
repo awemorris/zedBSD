@@ -333,6 +333,9 @@ struct ml_view {
 		int gone;
 		char send_uuid[37];	/* of the change that sends it; kept while the writing is open */
 		int sending;		/* the feed's thread has it: nothing of it is kept meanwhile */
+		int send_unsure;	/* a version put may wait to be sent: Send looks for send_uuid first */
+		uint64_t send_mark;	/* the writing as it was in that version */
+		char send_draft[37];	/* the draft that version names: an edited writing takes another name */
 	} writing;
 	struct ml_kept *kept;
 
@@ -480,6 +483,8 @@ int ml_view_letter(struct ml_view *view, const char *address, time_t now, struct
 void ml_letter_free(struct ml_letter *letter);
 void ml_view_writing_sent(struct ml_view *view);									/* closes it without keeping */
 void ml_view_writing_unsent(struct ml_view *view, uint64_t now_us, unsigned long serial, int stored, int local);
+struct ml_feed_news;
+void ml_view_writing_send_state(struct ml_view *view, const struct ml_feed_news *news);	/* after a send that failed */
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ml_log(const char *format, ...);

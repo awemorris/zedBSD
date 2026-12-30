@@ -1737,16 +1737,26 @@ ml_sent_news(
 	}
 
 	/* Not sent: the writing stays; one closed meanwhile whose draft was not stored comes back. */
-	mailer->save_failed = 1;
+	if (news->error != EALREADY)
+		mailer->save_failed = 1;
 	kept = news->kept;
 	news->kept = NULL;
 	if (current)
 		ml_view_writing_unsent(&mailer->view, now, news->serial, kept == NULL, 0);
 	if (kept != NULL)
 		ml_draft_back(mailer, kept, current, now);
+
+	/* A version that may wait to be sent is looked for before the next Send. */
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	if (mailer->view.composing && differs == 0)
+		ml_view_writing_send_state(&mailer->view, news);
 	words = "The message could not be sent.";
 	if (news->error == ENOSPC || news->error == EDQUOT)
 		words = "The message could not be sent: the disk is full.";
+	if (news->error == EALREADY && news->earlier == ML_EARLIER_WAITS)
+		words = "An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.";
+	if (news->error == EALREADY && news->earlier == ML_EARLIER_SENT)
+		words = "An earlier version of this message was already sent.";
 	ml_view_notice(&mailer->view, words, now);
 	ml_log("SEND failed error=%d", news->error);
 }

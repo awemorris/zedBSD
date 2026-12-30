@@ -82,6 +82,7 @@ compile kl "$UI_FLAGS" \
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
 timeout 120 "$CC" $SAN -Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -Wl,--wrap=kl_text_open \
+	-Wl,--wrap=ol_incoming_put -Wl,--wrap=ol_incoming_each \
 	-o "$OUT/mailer-outbox-host-test" $OBJECTS -pthread -lm || exit 2
 
 RUN=$(mktemp -d "$OUT/run.XXXXXX") || exit 2
