@@ -1082,6 +1082,12 @@ expr_home(
 		return;
 	}
 
+	/* A direct eval's code reads that of the method around its call. */
+	if (fc->info->program && fc->compiler->eval_record != NULL) {
+		js_load_binding(fc, js_home_name, JS_HOME_NAME_LENGTH, target);
+		return;
+	}
+
 	/* A method its own. */
 	js_emit1(fc, VM_OP_LOAD_HOME, target);
 }
