@@ -61,7 +61,6 @@
 static unsigned write_classify(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
 static void write_word(struct ol_outcome *outcome);
 static void write_fetch_turn(struct ol_worker *worker, const struct ol_change *change, struct cs_there *there, struct ol_outcome *outcome);
-static void write_series(struct ol_worker *worker, const char *key, struct ce_item **series, struct ol_outcome *outcome);
 static void write_settle(struct ol_worker *worker, const char *stream, struct mj_value *event, int spread, const char *original, struct ol_settle *settle, struct ol_outcome *outcome);
 static int write_calendar(struct ol_worker *worker, const char *stream, char **id, int *can_write);
 static int write_of_shared(struct ol_worker *worker, struct mj_value *of, int *shared);
@@ -1030,101 +1029,12 @@ cg_moment(
 		       (unsigned)clock.hour % 100U, (unsigned)clock.minute % 100U, (unsigned)clock.second % 100U);
 }
 
-/* A refusal of one shared calendar stops that change, not the account. */
-static unsigned
-write_classify(
-	const struct ol_call *call,
-	const struct ol_reply *reply,
-	const char *word,
-	unsigned kind)
-{
-	int order;
-
-	(void)call;
-
-	if (reply->status != 403)
-		return kind;
-	order = strcmp(word, "ErrorAccessDenied");
-	if (order != 0)
-		return kind;
-
-	/* Succeeded: refused for this request alone. */
-	return OL_REFUSED;
-}
-
-/* A refusal is told by Calendar's word, not the service's code. */
-static void
-write_word(
-	struct ol_outcome *outcome)
-{
-	const char *word;
-	int order;
-
-	if (outcome->kind != OL_REFUSED)
-		return;
-	word = "refused";
-	order = strcmp(outcome->word, "ErrorOccurrenceCrossingBoundary");
-	if (order == 0)
-		word = "crossing";
-	order = strcmp(outcome->word, "ErrorAccessDenied");
-	if (order == 0)
-		word = "read_only";
-	(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
-}
-
-/*
- * The turn a change of one turn names, as the service has it now: there->item
- * is NULL when the service removed it.  A turn that cannot be found refuses
- * the change, with the code TurnNotFound.
- */
-static void
-write_fetch_turn(
-	struct ol_worker *worker,
-	const struct ol_change *change,
-	struct cs_there *there,
-	struct ol_outcome *outcome)
-{
-	struct ce_item *series;
-	struct ol_db *db;
-	const char *original;
-	char *key;
-	unsigned found;
-
-	/* The series of the turn, under its key as it is now. */
-	original = ol_json_text(change->patch, "original");
-	db = ol_worker_db(worker);
-	key = ol_queue_resolve_object(db, change->object);
-	if (key == NULL) {
-		cg_end(outcome, OL_FAILED, "");
-		return;
-	}
-	if (original == NULL) {
-		free(key);
-		cg_end(outcome, OL_REFUSED, "refused");
-		return;
-	}
-	series = NULL;
-	write_series(worker, key, &series, outcome);
-	if (outcome->kind != OL_DONE || series == NULL) {
-		free(key);
-		return;
-	}
-
-	/* The record takes the key. */
-	free(series->key);
-	series->key = key;
-	found = cg_turn_find(worker, series, original, there, outcome);
-	ce_item_free(series);
-	if (outcome->kind == OL_DONE && found == CG_TURN_UNKNOWN)
-		cg_end(outcome, OL_REFUSED, "TurnNotFound");
-}
-
 /*
  * The record of a series: the table's, unless the service took it away, else
  * the service's.  OL_DONE with none says the service has no series.
  */
-static void
-write_series(
+void
+cg_series(
 	struct ol_worker *worker,
 	const char *key,
 	struct ce_item **series,
@@ -1212,6 +1122,95 @@ write_series(
 	}
 	*series = record;
 	cg_end(outcome, OL_DONE, "");
+}
+
+/* A refusal of one shared calendar stops that change, not the account. */
+static unsigned
+write_classify(
+	const struct ol_call *call,
+	const struct ol_reply *reply,
+	const char *word,
+	unsigned kind)
+{
+	int order;
+
+	(void)call;
+
+	if (reply->status != 403)
+		return kind;
+	order = strcmp(word, "ErrorAccessDenied");
+	if (order != 0)
+		return kind;
+
+	/* Succeeded: refused for this request alone. */
+	return OL_REFUSED;
+}
+
+/* A refusal is told by Calendar's word, not the service's code. */
+static void
+write_word(
+	struct ol_outcome *outcome)
+{
+	const char *word;
+	int order;
+
+	if (outcome->kind != OL_REFUSED)
+		return;
+	word = "refused";
+	order = strcmp(outcome->word, "ErrorOccurrenceCrossingBoundary");
+	if (order == 0)
+		word = "crossing";
+	order = strcmp(outcome->word, "ErrorAccessDenied");
+	if (order == 0)
+		word = "read_only";
+	(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
+}
+
+/*
+ * The turn a change of one turn names, as the service has it now: there->item
+ * is NULL when the service removed it.  A turn that cannot be found refuses
+ * the change, with the code TurnNotFound.
+ */
+static void
+write_fetch_turn(
+	struct ol_worker *worker,
+	const struct ol_change *change,
+	struct cs_there *there,
+	struct ol_outcome *outcome)
+{
+	struct ce_item *series;
+	struct ol_db *db;
+	const char *original;
+	char *key;
+	unsigned found;
+
+	/* The series of the turn, under its key as it is now. */
+	original = ol_json_text(change->patch, "original");
+	db = ol_worker_db(worker);
+	key = ol_queue_resolve_object(db, change->object);
+	if (key == NULL) {
+		cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+	if (original == NULL) {
+		free(key);
+		cg_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+	series = NULL;
+	cg_series(worker, key, &series, outcome);
+	if (outcome->kind != OL_DONE || series == NULL) {
+		free(key);
+		return;
+	}
+
+	/* The record takes the key. */
+	free(series->key);
+	series->key = key;
+	found = cg_turn_find(worker, series, original, there, outcome);
+	ce_item_free(series);
+	if (outcome->kind == OL_DONE && found == CG_TURN_UNKNOWN)
+		cg_end(outcome, OL_REFUSED, "TurnNotFound");
 }
 
 /*

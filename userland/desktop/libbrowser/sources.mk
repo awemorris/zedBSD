@@ -205,6 +205,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/shape-mix.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
+	$(LIBBROWSER_DIR)/css/timing.c \
 	$(LIBBROWSER_DIR)/css/turn-pace.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/condition.c \

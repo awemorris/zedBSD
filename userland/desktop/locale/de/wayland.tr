@@ -619,6 +619,8 @@ msg	{1} did not accept the key. The saved key was removed.	{1} hat den Schlüsse
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	WLAN-Gerät ist beim Verbinden mit {1} fehlgeschlagen; Schlüssel weder geprüft noch gespeichert
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	Keine Benachrichtigungen
+# userland/desktop/wayland/status-panel.c:1122
+plural	{1} notification	{1} notifications	{1} Benachrichtigung	{1} Benachrichtigungen
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	Alle Benachrichtigungen löschen
 # userland/desktop/wayland/notify-shell.c:209

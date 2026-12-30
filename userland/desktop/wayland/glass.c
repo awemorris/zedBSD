@@ -664,6 +664,7 @@ static void glass_dark_color(const float *color, float *dark);
 static void glass_dark_text_color(float *color);
 static int glass_ground_dark(const struct kwl_server *server, const struct glass_shape *shape);
 static void glass_ground_color(float alpha, float *color);
+static void glass_solid_rim(const struct glass_shape *in, struct glass_shape *out);
 static void glass_shape_glass_constants(float *constants);
 static void glass_blur_hold_fired(void *context, struct kwl_timer *timer);
 static const char *glass_codepoint_said(char *room, uint32_t codepoint);
@@ -3045,6 +3046,14 @@ glass_shape_draw(
 		if (glass_ground_dark(server, shape)) {
 			glass_ground_color(1.0f, solid_shape.color);
 			solid_shape.light = 1U;
+
+			/* Its edge over it, without which a dark ground could not be told from another under it. */
+			if (shape->edge > 0.0f) {
+				glass_shape_draw(server, command, &solid_shape);
+				glass_solid_rim(shape, &solid_shape);
+				glass_shape_draw(server, command, &solid_shape);
+				return;
+			}
 		}
 
 		/* The shape drawn in place of the glass. */
@@ -6761,6 +6770,36 @@ glass_ground_color(
 	color[1] = (KA_BAR_GREEN * KA_BAR_ALPHA + GLASS_SOLID_DARK_GREEN * rest) / alpha;
 	color[2] = (KA_BAR_BLUE * KA_BAR_ALPHA + GLASS_SOLID_DARK_BLUE * rest) / alpha;
 	color[3] = alpha;
+}
+
+/*
+ * Gives the line the solid look draws over the opaque ground of white glass
+ * in the dark appearance: the faint white of dark glass's edge, along the
+ * inside of the box.
+ */
+static void
+glass_solid_rim(
+	const struct glass_shape *in,
+	struct glass_shape *out)
+{
+	/* The glass's place, half a pixel in, where its own edge would lie. */
+	*out = *in;
+	out->box[0] += 0.5f;
+	out->box[1] += 0.5f;
+	out->box[2] -= 1.0f;
+	out->box[3] -= 1.0f;
+	if (out->radius > 0.5f)
+		out->radius -= 0.5f;
+	out->mode = MODE_RING;
+	out->soft = 1.0f;
+	out->edge = 0.0f;
+
+	/* White, as given: the dark appearance would turn it. */
+	out->color[0] = 1.0f;
+	out->color[1] = 1.0f;
+	out->color[2] = 1.0f;
+	out->color[3] = in->edge * GLASS_DARK_EDGE;
+	out->light = 1U;
 }
 
 /* Gives the kind a shape's draw is counted as (KWL MODES): its mode, the dark glass apart. */

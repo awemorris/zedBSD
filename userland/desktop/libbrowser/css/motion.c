@@ -475,9 +475,6 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 /* The slots of the names of the lists of transition-property (a power of two). */
 #define MOTION_NAMED 64U
 
-/* The longest timing function a running transition keeps. */
-#define MOTION_TIMING 64
-
 /* The slots of an empty table. */
 #define MOTION_SLOTS 64U
 
@@ -584,7 +581,7 @@ struct motion_run {
 	int pending;
 	int discrete;
 	int cancelled;
-	char timing[MOTION_TIMING];
+	const struct css_timing *timing;
 };
 
 /*
@@ -665,7 +662,7 @@ struct motion_scripted {
 	uint32_t id;
 	struct css_sheet *sheet;
 	struct css_animation timing;
-	char easing[MOTION_TIMING];
+	const struct css_timing *easing;
 	struct motion_clock clock;
 };
 
@@ -760,7 +757,7 @@ struct motion_item {
 	double duration;
 	double delay;
 	int discrete;
-	char timing[MOTION_TIMING];
+	const struct css_timing *timing;
 };
 
 /*
@@ -3810,7 +3807,6 @@ motion_items(
 	char properties[MOTION_ITEMS][MOTION_TEXT];
 	char durations[MOTION_ITEMS][MOTION_TEXT];
 	char delays[MOTION_ITEMS][MOTION_TEXT];
-	char timings[MOTION_ITEMS][MOTION_TEXT];
 	char behaviors[MOTION_ITEMS][MOTION_TEXT];
 	char physical[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
 	struct css_motion_mask mask;
@@ -3819,7 +3815,6 @@ motion_items(
 	int property_count;
 	int duration_count;
 	int delay_count;
-	int timing_count;
 	int behavior_count;
 	int channel;
 	int index;
@@ -3833,7 +3828,6 @@ motion_items(
 		property_count = motion_split(style->transition_property, properties);
 	duration_count = motion_split(style->transition_duration, durations);
 	delay_count = motion_split(style->transition_delay, delays);
-	timing_count = motion_split(style->transition_timing, timings);
 	behavior_count = motion_split(style->transition_behavior, behaviors);
 
 	/* The item of each property of the list (one for every property, without a list); a later one takes the channels it names. */
@@ -3842,7 +3836,7 @@ motion_items(
 		made.duration = duration_count != 0 ? motion_time(durations[index % duration_count]) : 0.0;
 		made.delay = delay_count != 0 ? motion_time(delays[index % delay_count]) : 0.0;
 		made.discrete = behavior_count != 0 && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
-		snprintf(made.timing, sizeof(made.timing), "%s", timing_count != 0 ? timings[index % timing_count] : "ease");
+		made.timing = css_timing_item(style->transition_timing, (size_t)index);
 		if (style->transition_property == NULL) {
 			mask = *motion_name_mask(motions, "all");
 		} else {
@@ -4228,7 +4222,7 @@ motion_fill_run_listed(
 	item->transition = 1;
 	item->index = kind;
 	item->property = motion_name(kind);
-	item->timing = run->timing;
+	item->timing = css_timing_text(run->timing);
 	item->serial = run->serial;
 	item->generation = run->generation;
 	item->start = run->start;
@@ -4292,7 +4286,7 @@ motion_run_eased(
 		progress = 0.0;
 	if (progress > 1.0)
 		progress = 1.0;
-	return css_timing_ease((float)progress, run->timing);
+	return css_timing_apply(run->timing, (float)progress);
 }
 
 /*
@@ -4557,7 +4551,7 @@ motion_channel_apply(
 			fresh->duration = item->duration * fresh->shorten;
 			fresh->delay = item->delay < 0.0 ? item->delay * fresh->shorten : item->delay;
 			fresh->discrete = !smooth;
-			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
+			fresh->timing = item->timing;
 			motion_run_free(run);
 			channel->run = fresh;
 			motion_bump_revision(motions);
@@ -6631,8 +6625,8 @@ css_motions_animation_progress(
 		at = 1.0 - at;
 
 	/* A script's animation eases its whole iteration (its keyframes ease between them). */
-	if (index >= CSS_ANIMATIONS && record->scripted[index - CSS_ANIMATIONS].easing[0] != '\0')
-		at = (double)css_timing_ease((float)at, record->scripted[index - CSS_ANIMATIONS].easing);
+	if (index >= CSS_ANIMATIONS && record->scripted[index - CSS_ANIMATIONS].easing != NULL)
+		at = (double)css_timing_apply(record->scripted[index - CSS_ANIMATIONS].easing, (float)at);
 	*progress = (float)at;
 	return 1;
 }
@@ -8022,9 +8016,9 @@ css_motions_scripted_set(
 	entry->timing.name = NULL;
 	entry->timing.timing = NULL;
 	entry->timing.paused = !running;
-	entry->easing[0] = '\0';
-	if (easing != NULL && strcmp(easing, "linear") != 0)
-		(void)snprintf(entry->easing, sizeof(entry->easing), "%s", easing);
+	entry->easing = NULL;
+	if (easing != NULL && easing[0] != '\0' && strcmp(easing, "linear") != 0)
+		entry->easing = css_timing_of(easing, strlen(easing));
 	now = motion_now(motions);
 	entry->clock.pending = 0;
 	entry->clock.still = 0;
@@ -8273,99 +8267,4 @@ css_motion_style_equal(
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	return motion_equal(channel, &left, &right);
-}
-
-/* Solves a cubic bezier easing (control points x1 y1 x2 y2) at a progress. */
-static float
-timing_bezier(
-	float progress,
-	float x1,
-	float y1,
-	float x2,
-	float y2)
-{
-	float low;
-	float high;
-	float mid;
-	float x;
-	int step;
-
-	/* A curve's ends are its end points exactly, which the bisection only comes near. */
-	if (progress == 0.0f)
-		return 0.0f;
-	if (progress == 1.0f)
-		return 1.0f;
-
-	/* Solves x(t) = progress by bisection; then y(t). */
-	low = 0.0f;
-	high = 1.0f;
-	mid = progress;
-	for (step = 0; step < 40; step++) {
-		mid = (low + high) / 2.0f;
-		x = 3.0f * (1.0f - mid) * (1.0f - mid) * mid * x1 + 3.0f * (1.0f - mid) * mid * mid * x2 + mid * mid * mid;
-		if (x < progress)
-			low = mid;
-		else
-			high = mid;
-	}
-	return 3.0f * (1.0f - mid) * (1.0f - mid) * mid * y1 + 3.0f * (1.0f - mid) * mid * mid * y2 + mid * mid * mid;
-}
-
-/* Applies a timing function (the text of one transition-timing-function item; NULL is ease) to a progress from 0 to 1. */
-float
-css_timing_ease(
-	float progress,
-	const char *text)
-{
-	float a;
-	float b;
-	float c;
-	float d;
-	int steps;
-	char *end;
-	float step;
-
-	if (text == NULL)
-		return timing_bezier(progress, 0.25f, 0.1f, 0.25f, 1.0f);
-	if (strcmp(text, "linear") == 0)
-		return progress;
-	if (strcmp(text, "ease") == 0)
-		return timing_bezier(progress, 0.25f, 0.1f, 0.25f, 1.0f);
-	if (strcmp(text, "ease-in") == 0)
-		return timing_bezier(progress, 0.42f, 0.0f, 1.0f, 1.0f);
-	if (strcmp(text, "ease-out") == 0)
-		return timing_bezier(progress, 0.0f, 0.0f, 0.58f, 1.0f);
-	if (strcmp(text, "ease-in-out") == 0)
-		return timing_bezier(progress, 0.42f, 0.0f, 0.58f, 1.0f);
-	if (strcmp(text, "step-start") == 0)
-		return 1.0f;
-	if (strcmp(text, "step-end") == 0)
-		return progress >= 1.0f ? 1.0f : 0.0f;
-	if (strncmp(text, "cubic-bezier(", 13) == 0) {
-		a = strtof(text + 13, &end);
-		b = strtof(end + (*end == ',' ? 1 : 0), &end);
-		c = strtof(end + (*end == ',' ? 1 : 0), &end);
-		d = strtof(end + (*end == ',' ? 1 : 0), &end);
-		return timing_bezier(progress, a, b, c, d);
-	}
-	if (strncmp(text, "steps(", 6) == 0) {
-		steps = (int)strtol(text + 6, &end, 10);
-		while (*end == ',' || *end == ' ')
-			end++;
-		if (steps < 1)
-			return progress;
-		step = (float)(int)(progress * (float)steps);
-		if (progress >= 1.0f)
-			step = (float)steps;
-		if (strncmp(end, "start", 5) == 0 || strncmp(end, "jump-start", 10) == 0) {
-			step = progress >= 1.0f ? (float)steps : step + 1.0f;
-			return step / (float)steps;
-		}
-		if (strncmp(end, "jump-both", 9) == 0)
-			return (step + (progress >= 1.0f ? 0.0f : 1.0f)) / (float)(steps + 1);
-		if (strncmp(end, "jump-none", 9) == 0)
-			return steps > 1 ? step / (float)(steps - 1) : progress;
-		return step / (float)steps;
-	}
-	return progress;
 }

@@ -44,9 +44,9 @@
 #define CG_POLL_MS		(30LL * 60LL * 1000LL)
 #endif
 
-/* Whether its calendars may be written; a test may say so before it does. */
+/* Whether its calendars may be written; a test builds it without. */
 #ifndef CG_WRITES
-#define CG_WRITES		0
+#define CG_WRITES		1
 #endif
 
 static void cg_calendars(struct ol_worker *worker, const char *base, struct cs_found *found, struct ol_outcome *outcome);
@@ -69,7 +69,8 @@ static const struct cs_service cg_row = {
 	cg_remove,
 	cg_others,
 	cg_as_told,
-	cg_answer
+	cg_answer,
+	cg_cancelled
 };
 
 /*

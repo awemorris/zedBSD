@@ -24,6 +24,11 @@
  * those turns then wait in the queue as changes of their own, each with a mark
  * made from the creation's, so that adding them twice adds one.
  *
+ * The new half of a series parted at a turn also leaves out the turns the
+ * service removed from the old one.  They are asked for before anything is
+ * made, and only a turn that the old series has and the service says is gone
+ * is removed from the new one.
+ *
  * A change the service cannot carry out yet is refused and stays blocked.
  */
 
@@ -32,7 +37,10 @@
 #include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/core/compare.h"
 #include "userland/desktop/calendar/core/join.h"
+#include "userland/desktop/calendar/core/recur.h"
+#include "userland/desktop/calendar/core/zone.h"
 #include "userland/desktop/libonline/json.h"
+#include "userland/desktop/libonline/sync.h"
 
 #include <errno.h>
 #include <sha2.h>
@@ -40,6 +48,32 @@
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
+
+/* The days either side of a turn's name that its series is walked for. */
+#define QUEUE_TURN_REACH	(2LL * 86400LL)
+
+/* What the service says of one turn of a series. */
+#define QUEUE_TURN_GONE		0U
+#define QUEUE_TURN_THERE	1U
+#define QUEUE_TURN_UNKNOWN	2U
+
+/* What the new half of a parted series is checked against. */
+struct queue_split {
+	struct ol_worker *worker;
+	const struct cs_service *service;
+	char *key;			/* of the old series */
+	const char *original;		/* the turn it was parted at */
+	char start[CE_NAME_ROOM];	/* of the new series */
+	struct ce_group *old;		/* the old series' rule; NULL: not known */
+	struct mj_value *gone;		/* the creation's removed turns, or NULL */
+	struct mj_value *kept;		/* those that the new series is to have */
+};
+
+/* One name looked for among the turns of a series. */
+struct queue_name {
+	const char *name;
+	int found;
+};
 
 static unsigned queue_how(void *context, const struct ol_change *change);
 static void queue_send(void *context, struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
@@ -54,6 +88,20 @@ static void queue_answer(struct ol_worker *worker, const struct cs_service *serv
 static unsigned queue_answer_of(struct mj_value *patch);
 static int queue_of_event(unsigned op);
 static int queue_removal(unsigned op);
+static void queue_create(struct ol_worker *worker, const struct cs_service *service, const struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+static void queue_found(struct ol_worker *worker, const struct cs_service *service, const struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+static void queue_split_gone(struct ol_worker *worker, const struct cs_service *service, const struct ol_change *change, struct mj_value **sent, struct ol_outcome *outcome);
+static int queue_split_of(const struct cs_service *service, struct mj_value *patch, struct queue_split *split, const char **key);
+static void queue_split_names(struct queue_split *split, struct ol_outcome *outcome);
+static void queue_split_cancelled(struct queue_split *split, const char *name, struct ol_outcome *outcome);
+static void queue_split_named(struct queue_split *split, const char *name, struct ol_outcome *outcome);
+static int queue_split_patch(struct queue_split *split, struct mj_value *patch, struct mj_value **sent);
+static void queue_turn_is_gone(struct queue_split *split, const char *name, unsigned *turn, struct ol_outcome *outcome);
+static int queue_list_has(const struct mj_value *list, const char *name);
+static int queue_list_add(struct mj_value *list, const char *name);
+static int queue_series_group(const void *bytes, size_t length, struct ce_group **group);
+static int queue_series_has(const struct ce_group *group, const char *name, int *has);
+static int queue_series_turn(void *context, const struct ce_event *event, const struct ce_turn *turn, int64_t end);
 static void queue_gone(struct ol_worker *worker, const struct ol_change *change, const struct ol_settle *settle, struct ol_outcome *outcome);
 static int queue_gone_one(struct ol_queue *queue, const char *uuid, const char *key, const char *name);
 static void queue_change(struct ol_worker *worker, const struct cs_service *service, const struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
@@ -123,6 +171,65 @@ cs_json_copy(
 }
 
 /*
+ * The name a turn gets when the clock of its series goes from one start to
+ * another: a time moves by the difference of the clocks, a day by that of the
+ * days, and a turn of days that becomes one of times takes the new time.
+ *
+ * All are names as ce_name_of gives them.  EINVAL when one cannot be read, or
+ * the turn is not of the kind of the old start.
+ */
+int
+cs_moved_name(
+	const char *name,
+	const char *from,
+	const char *to,
+	char moved[CE_NAME_ROOM])
+{
+	struct ce_time turn;
+	struct ce_time earlier;
+	struct ce_time later;
+	int64_t days;
+	int64_t instant;
+	int turn_day;
+	int earlier_day;
+	int later_day;
+	int east;
+	int error;
+
+	/* The three clocks. */
+	error = ce_name_read(name, &turn, &turn_day);
+	if (error != 0)
+		return EINVAL;
+	error = ce_name_read(from, &earlier, &earlier_day);
+	if (error != 0)
+		return EINVAL;
+	error = ce_name_read(to, &later, &later_day);
+	if (error != 0 || turn_day != earlier_day)
+		return EINVAL;
+
+	/* Two times move the turn by the seconds between their clocks, which no clock change touches. */
+	if (earlier_day == 0 && later_day == 0) {
+		instant = ce_zone_instant(ce_zone_utc(), &turn, NULL);
+		instant += ce_zone_instant(ce_zone_utc(), &later, NULL) - ce_zone_instant(ce_zone_utc(), &earlier, NULL);
+		ce_zone_clock(ce_zone_utc(), instant, &turn, &east);
+	} else {
+		/* Else it moves by whole days and takes the new start's time, none for a day. */
+		days = ce_days(turn.year, turn.month, turn.day) + ce_days(later.year, later.month, later.day) -
+		       ce_days(earlier.year, earlier.month, earlier.day);
+		ce_days_date(days, &turn.year, &turn.month, &turn.day);
+		turn.hour = later.hour;
+		turn.minute = later.minute;
+		turn.second = later.second;
+	}
+	error = ce_name_of(&turn, later_day, moved);
+	if (error != 0)
+		return EINVAL;
+
+	/* Succeeded: the moved name is written. */
+	return 0;
+}
+
+/*
  * A new event carries a mark the service keeps; an answer to an invitation
  * tells people, so it is asked about first; the others may be sent again.
  */
@@ -162,9 +269,7 @@ queue_send(
 	of_event = queue_of_event(change->op);
 	removal = queue_removal(change->op);
 	if (change->op == CE_OP_CREATE && service != NULL && service->writes != 0 && service->create != NULL) {
-		service->create(context, change, settle, outcome);
-		if (outcome->kind == OL_DONE)
-			queue_gone(context, change, settle, outcome);
+		queue_create(context, service, change, settle, outcome);
 	} else if (change->op == CE_OP_ANSWER && writes != 0 && service->answer != NULL) {
 		queue_answer(context, service, change, item, length, settle, outcome);
 	} else if (of_event != 0 && writes != 0 && removal != 0) {
@@ -226,8 +331,9 @@ queue_probe(
 	}
 	service->created(context, change, settle, outcome);
 	if (outcome->kind == OL_DONE && settle->gone == 0 && settle->key != NULL) {
-		queue_gone(context, change, settle, outcome);
-		return OL_PROBE_DONE;
+		queue_found(context, service, change, settle, outcome);
+		if (outcome->kind == OL_DONE)
+			return OL_PROBE_DONE;
 	}
 
 	/* Succeeded: not seen so far. */
@@ -262,7 +368,7 @@ queue_now(
 	if (change->op == CE_OP_CREATE && service != NULL && service->created != NULL) {
 		service->created(context, change, settle, outcome);
 		if (outcome->kind == OL_DONE && settle->gone == 0 && settle->key != NULL)
-			queue_gone(context, change, settle, outcome);
+			queue_found(context, service, change, settle, outcome);
 		return;
 	}
 	writes = queue_writes(service);
@@ -635,8 +741,555 @@ queue_removal(
 }
 
 /*
- * Adds, after a creation, the removal of each turn its event names as removed.
- * The creation is done only once they all wait; a failure sends it again.
+ * Sends a creation: the removed turns of a parted series are asked for first,
+ * so that nothing can fail between the creation and the adding of their
+ * removals except the queue's own storing.
+ */
+static void
+queue_create(
+	struct ol_worker *worker,
+	const struct cs_service *service,
+	const struct ol_change *change,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct ol_change copy;
+	struct mj_value *sent;
+
+	sent = NULL;
+	queue_split_gone(worker, service, change, &sent, outcome);
+	if (outcome->kind != OL_DONE)
+		return;
+
+	/* The change's own patch stays as it is: the queue keeps it. */
+	copy = *change;
+	if (sent != NULL)
+		copy.patch = sent;
+	service->create(worker, &copy, settle, outcome);
+	if (outcome->kind == OL_DONE)
+		queue_gone(worker, &copy, settle, outcome);
+	mj_free(sent);
+}
+
+/* Adds the removals of a creation the service turned out to have made. */
+static void
+queue_found(
+	struct ol_worker *worker,
+	const struct cs_service *service,
+	const struct ol_change *change,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct ol_change copy;
+	struct mj_value *sent;
+
+	sent = NULL;
+	queue_split_gone(worker, service, change, &sent, outcome);
+	if (outcome->kind != OL_DONE)
+		return;
+	copy = *change;
+	if (sent != NULL)
+		copy.patch = sent;
+	queue_gone(worker, &copy, settle, outcome);
+	mj_free(sent);
+}
+
+/*
+ * The removed turns of the new half of a parted series: those the service
+ * removed from the old one, moved to the new one's clock, besides the
+ * creation's own, without any turn the old series still has.
+ *
+ * *sent is a patch with them, the caller's, or NULL when the change's own
+ * stands: also for a creation that parts no series.
+ */
+static void
+queue_split_gone(
+	struct ol_worker *worker,
+	const struct cs_service *service,
+	const struct ol_change *change,
+	struct mj_value **sent,
+	struct ol_outcome *outcome)
+{
+	struct queue_split split;
+	struct ol_db *db;
+	const char *key;
+	int applies;
+	int error;
+
+	*sent = NULL;
+	queue_end(outcome, OL_DONE);
+	memset(&split, 0, sizeof(split));
+	split.worker = worker;
+	split.service = service;
+	applies = queue_split_of(service, change->patch, &split, &key);
+	if (applies == 0)
+		return;
+
+	/* The old series, by its key of now. */
+	db = ol_worker_db(worker);
+	split.key = ol_queue_resolve_object(db, key);
+	if (split.key == NULL) {
+		queue_end(outcome, OL_FAILED);
+		return;
+	}
+	split.kept = mj_new(MJ_ARRAY);
+	error = ENOMEM;
+	if (split.kept != NULL)
+		error = 0;
+	if (error == 0)
+		queue_split_names(&split, outcome);
+	if (error == 0 && outcome->kind == OL_DONE)
+		error = queue_split_patch(&split, change->patch, sent);
+	if (error != 0)
+		queue_fail(outcome, error);
+	ce_group_free(split.old);
+	mj_free(split.kept);
+	free(split.key);
+}
+
+/*
+ * Whether a creation is the new half of a parted series whose service can list
+ * removed turns; fills split with the turn it was parted at, the new start and
+ * the creation's removed turns, and *key with the old series.
+ */
+static int
+queue_split_of(
+	const struct cs_service *service,
+	struct mj_value *patch,
+	struct queue_split *split,
+	const char **key)
+{
+	struct mj_value *event;
+	struct mj_value *rules;
+	struct mj_value *of;
+	struct mj_value *start;
+	struct ce_when when;
+	const char *from;
+	int order;
+	int error;
+
+	if (service->cancelled == NULL || service->fetch == NULL)
+		return 0;
+	from = ol_json_text(patch, "from");
+	if (from == NULL)
+		return 0;
+	order = strcmp(from, "split");
+	if (order != 0)
+		return 0;
+
+	/* An event without a repetition has no turns to leave out. */
+	event = ol_json_object(patch, "event");
+	rules = mj_get(event, "rules");
+	if (rules == NULL || rules->type != MJ_ARRAY || rules->child == NULL)
+		return 0;
+	of = ol_json_object(patch, "of");
+	*key = ol_json_text(of, "key");
+	split->original = ol_json_text(of, "original");
+	start = ol_json_object(ol_json_object(event, "when"), "start");
+	if (*key == NULL || split->original == NULL || start == NULL)
+		return 0;
+
+	/* The new start as a name; one that cannot be read is the creation's own trouble. */
+	error = ce_when_from_json(start, &when);
+	if (error != 0)
+		return 0;
+	error = ce_name_of(&when.clock, when.all_day, split->start);
+	if (error != 0)
+		return 0;
+	split->gone = ol_json_array(event, "gone");
+
+	/* Succeeded: the creation parts a series. */
+	return 1;
+}
+
+/* Fills split->kept with the removed turns the new series is to have. */
+static void
+queue_split_names(
+	struct queue_split *split,
+	struct ol_outcome *outcome)
+{
+	struct mj_value *names;
+	struct mj_value *entry;
+	struct ol_db *db;
+	void *value;
+	size_t length;
+	int gone;
+	int error;
+
+	/* The old series' rule as the table holds it, before the cut is sent. */
+	db = ol_worker_db(split->worker);
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	error = ol_item_get(db, split->key, &value, &length, &gone);
+	if (error == 0)
+		error = queue_series_group(value, length, &split->old);
+	free(value);
+	if (error != 0 && error != ENOENT) {
+		queue_end(outcome, OL_FAILED);
+		return;
+	}
+
+	/* The creation's own, but those the old series still has. */
+	entry = NULL;
+	if (split->gone != NULL)
+		entry = split->gone->child;
+	for (; entry != NULL && outcome->kind == OL_DONE; entry = entry->next) {
+		if (entry->type == MJ_STRING && entry->text != NULL)
+			queue_split_named(split, entry->text, outcome);
+	}
+	if (outcome->kind != OL_DONE)
+		return;
+
+	/* Those the service removed from the old series. */
+	names = mj_new(MJ_ARRAY);
+	if (names == NULL) {
+		queue_end(outcome, OL_FAILED);
+		return;
+	}
+	split->service->cancelled(split->worker, split->key, split->original, names, outcome);
+	entry = NULL;
+	if (outcome->kind == OL_DONE)
+		entry = names->child;
+	for (; entry != NULL && outcome->kind == OL_DONE; entry = entry->next)
+		queue_split_cancelled(split, entry->text, outcome);
+	mj_free(names);
+}
+
+/* Keeps a turn the service removed from the old series, when it is gone for sure. */
+static void
+queue_split_cancelled(
+	struct queue_split *split,
+	const char *name,
+	struct ol_outcome *outcome)
+{
+	char moved[CE_NAME_ROOM];
+	unsigned turn;
+	int has;
+	int error;
+
+	/* One that the creation names already is decided. */
+	error = cs_moved_name(name, split->original, split->start, moved);
+	if (error != 0)
+		return;
+	has = queue_list_has(split->gone, moved);
+	if (has == 0)
+		has = queue_list_has(split->kept, moved);
+	if (has != 0)
+		return;
+
+	/* A day read wrong names no turn of the old series' rule. */
+	error = queue_series_has(split->old, name, &has);
+	if (error != 0) {
+		queue_fail(outcome, error);
+		return;
+	}
+	if (has == 0)
+		return;
+
+	/* Only a turn the service says is gone is removed again. */
+	turn = QUEUE_TURN_UNKNOWN;
+	queue_turn_is_gone(split, name, &turn, outcome);
+	if (outcome->kind != OL_DONE || turn != QUEUE_TURN_GONE)
+		return;
+	error = queue_list_add(split->kept, moved);
+	if (error != 0)
+		queue_fail(outcome, error);
+}
+
+/*
+ * Keeps one of the creation's own removed turns, unless the old series still
+ * has that turn or its rule never had it: then removing it would take a
+ * meeting away.
+ */
+static void
+queue_split_named(
+	struct queue_split *split,
+	const char *name,
+	struct ol_outcome *outcome)
+{
+	char original[CE_NAME_ROOM];
+	unsigned turn;
+	int has;
+	int error;
+
+	turn = QUEUE_TURN_UNKNOWN;
+	error = cs_moved_name(name, split->start, split->original, original);
+	if (error == 0) {
+		error = queue_series_has(split->old, original, &has);
+		if (error != 0) {
+			queue_fail(outcome, error);
+			return;
+		}
+		if (has == 0)
+			return;
+		queue_turn_is_gone(split, original, &turn, outcome);
+		if (outcome->kind != OL_DONE || turn == QUEUE_TURN_THERE)
+			return;
+	}
+	error = queue_list_add(split->kept, name);
+	if (error != 0)
+		queue_fail(outcome, error);
+}
+
+/*
+ * A copy of the creation's patch with the turns kept as its removed ones; NULL
+ * when they are the ones it has.
+ */
+static int
+queue_split_patch(
+	struct queue_split *split,
+	struct mj_value *patch,
+	struct mj_value **sent)
+{
+	struct mj_value *copy;
+	struct mj_value *event;
+	struct mj_value *list;
+	struct mj_value *entry;
+	struct mj_value *other;
+	int order;
+	int error;
+
+	/* The same names in the same order change nothing. */
+	entry = NULL;
+	if (split->gone != NULL)
+		entry = split->gone->child;
+	other = split->kept->child;
+	order = 0;
+	while (entry != NULL && other != NULL && order == 0) {
+		order = 1;
+		if (entry->type == MJ_STRING && entry->text != NULL)
+			order = strcmp(entry->text, other->text);
+		entry = entry->next;
+		other = other->next;
+	}
+	if (entry == NULL && other == NULL && order == 0)
+		return 0;
+
+	/* The copy takes the kept names as its list. */
+	copy = NULL;
+	error = cs_json_copy(patch, &copy);
+	if (error != 0)
+		return error;
+	event = ol_json_object(copy, "event");
+	list = ol_json_array(event, "gone");
+	if (list == NULL) {
+		list = mj_new(MJ_ARRAY);
+		if (list != NULL)
+			error = mj_attach(event, "gone", list);
+		if (list == NULL || error != 0) {
+			mj_free(list);
+			mj_free(copy);
+			return ENOMEM;
+		}
+	}
+	mj_free(list->child);
+	list->child = split->kept->child;
+	list->tail = split->kept->tail;
+	split->kept->child = NULL;
+	split->kept->tail = NULL;
+	*sent = copy;
+
+	/* Succeeded: the caller owns the patch. */
+	return 0;
+}
+
+/*
+ * Asks the service whether a turn of the old series is gone, as a removal of it
+ * would.  A turn the service cannot find is unknown, not gone.
+ */
+static void
+queue_turn_is_gone(
+	struct queue_split *split,
+	const char *name,
+	unsigned *turn,
+	struct ol_outcome *outcome)
+{
+	struct ol_change change;
+	struct cs_there there;
+	struct mj_value *patch;
+	int error;
+
+	patch = mj_new(MJ_OBJECT);
+	error = ENOMEM;
+	if (patch != NULL)
+		error = ol_json_set_text(patch, "original", name);
+	if (error != 0) {
+		mj_free(patch);
+		queue_fail(outcome, error);
+		return;
+	}
+	memset(&change, 0, sizeof(change));
+	change.op = CE_OP_DELETE_ONE;
+	change.object = split->key;
+	change.patch = patch;
+	memset(&there, 0, sizeof(there));
+	split->service->fetch(split->worker, &change, NULL, 0U, &there, outcome);
+	mj_free(patch);
+	if (outcome->kind == OL_REFUSED) {
+		queue_end(outcome, OL_DONE);
+		*turn = QUEUE_TURN_UNKNOWN;
+	} else if (outcome->kind == OL_DONE && there.item == NULL) {
+		*turn = QUEUE_TURN_GONE;
+	} else if (outcome->kind == OL_DONE) {
+		*turn = QUEUE_TURN_THERE;
+	}
+	cs_there_clear(&there);
+}
+
+/* Whether a list of names, or none, holds one. */
+static int
+queue_list_has(
+	const struct mj_value *list,
+	const char *name)
+{
+	const struct mj_value *entry;
+	int order;
+
+	if (list == NULL)
+		return 0;
+	for (entry = list->child; entry != NULL; entry = entry->next) {
+		if (entry->type != MJ_STRING || entry->text == NULL)
+			continue;
+		order = strcmp(entry->text, name);
+		if (order == 0)
+			return 1;
+	}
+
+	/* Succeeded: not among them. */
+	return 0;
+}
+
+/* Adds a name to a list of names. */
+static int
+queue_list_add(
+	struct mj_value *list,
+	const char *name)
+{
+	struct mj_value *entry;
+
+	entry = mj_new(MJ_STRING);
+	if (entry == NULL)
+		return ENOMEM;
+	entry->text = strdup(name);
+	if (entry->text == NULL) {
+		mj_free(entry);
+		return ENOMEM;
+	}
+	mj_append(list, entry);
+
+	/* Succeeded: the list owns it. */
+	return 0;
+}
+
+/*
+ * The turns the rule of a series' record gives, removed ones too; *group stays
+ * NULL when the record cannot tell them.
+ */
+static int
+queue_series_group(
+	const void *bytes,
+	size_t length,
+	struct ce_group **group)
+{
+	const struct ce_item *items[1];
+	struct ce_item *item;
+	int error;
+
+	*group = NULL;
+	item = NULL;
+	error = ce_item_read(bytes, length, &item);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return 0;
+
+	/* A rule told in part may miss turns, and turns spread from the service are not the rule's. */
+	error = 0;
+	if (item->kind == CE_ITEM_SERIES && item->partly == 0) {
+		item->spread = 0;
+		items[0] = item;
+		error = ce_items_group(items, 1U, group);
+	}
+	ce_item_free(item);
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* A removed turn is still a turn of the rule. */
+	if (*group != NULL)
+		(*group)->gone_count = 0U;
+
+	/* Succeeded: the group, or none. */
+	return 0;
+}
+
+/*
+ * Whether a series has a turn of a name; one that cannot tell, and one told in
+ * part, count as having it.
+ */
+static int
+queue_series_has(
+	const struct ce_group *group,
+	const char *name,
+	int *has)
+{
+	struct queue_name search;
+	struct ce_time clock;
+	int64_t instant;
+	unsigned partly;
+	int all_day;
+	int error;
+
+	*has = 1;
+	if (group == NULL || group->rule_count == 0U)
+		return 0;
+	error = ce_name_read(name, &clock, &all_day);
+	if (error != 0)
+		return 0;
+
+	/* The turns around the name, on whichever side of UTC the series is. */
+	search.name = name;
+	search.found = 0;
+	partly = 0U;
+	instant = ce_zone_instant(ce_zone_utc(), &clock, NULL);
+	error = ce_group_each(group, instant - QUEUE_TURN_REACH, instant + QUEUE_TURN_REACH, ce_zone_utc(),
+			      queue_series_turn, &search, &partly);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error == 0 && partly == 0U)
+		*has = search.found;
+
+	/* Succeeded: has says whether it is one of them. */
+	return 0;
+}
+
+/* Notes whether a turn of a series has the name looked for. */
+static int
+queue_series_turn(
+	void *context,
+	const struct ce_event *event,
+	const struct ce_turn *turn,
+	int64_t end)
+{
+	struct queue_name *search;
+	int order;
+
+	(void)event;
+	(void)end;
+
+	search = context;
+	order = strcmp(turn->name, search->name);
+	if (order == 0)
+		search->found = 1;
+
+	/* Succeeded: every turn is looked at. */
+	return 0;
+}
+
+/*
+ * Adds, after a creation, the removal of each turn its event names as removed
+ * that the new series has.  The creation is done only once they all wait; a
+ * failure sends it again.
  */
 static void
 queue_gone(
@@ -646,25 +1299,40 @@ queue_gone(
 	struct ol_outcome *outcome)
 {
 	struct ol_queue *queue;
+	struct ce_group *group;
 	struct mj_value *event;
 	struct mj_value *list;
 	struct mj_value *entry;
+	int has;
 	int error;
 
 	event = mj_get(change->patch, "event");
 	list = mj_get(event, "gone");
-	if (list == NULL || list->type != MJ_ARRAY || settle->key == NULL)
+	if (list == NULL || list->type != MJ_ARRAY || settle->key == NULL || list->child == NULL)
 		return;
-	queue = ol_worker_queue(worker);
-	for (entry = list->child; entry != NULL; entry = entry->next) {
-		if (entry->type != MJ_STRING || entry->text == NULL)
-			continue;
-		error = queue_gone_one(queue, change->uuid, settle->key, entry->text);
+
+	/* A turn the new series never has would only be refused. */
+	group = NULL;
+	if (settle->value != NULL) {
+		error = queue_series_group(settle->value, settle->length, &group);
 		if (error != 0) {
 			queue_end(outcome, OL_FAILED);
 			return;
 		}
 	}
+	queue = ol_worker_queue(worker);
+	for (entry = list->child; entry != NULL; entry = entry->next) {
+		if (entry->type != MJ_STRING || entry->text == NULL)
+			continue;
+		error = queue_series_has(group, entry->text, &has);
+		if (error == 0 && has != 0)
+			error = queue_gone_one(queue, change->uuid, settle->key, entry->text);
+		if (error != 0) {
+			queue_end(outcome, OL_FAILED);
+			break;
+		}
+	}
+	ce_group_free(group);
 }
 
 /* Adds the removal of one turn of a new series, without telling anybody. */

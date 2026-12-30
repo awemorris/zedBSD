@@ -619,6 +619,8 @@ msg	{1} did not accept the key. The saved key was removed.	{1} 未接受该密�
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	加入 {1} 时 Wi-Fi 设备出错；密钥未验证也未保存
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	无通知
+# userland/desktop/wayland/status-panel.c:1122
+plural	{1} notification	{1} notifications	{1} 条通知
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	清除所有通知
 # userland/desktop/wayland/notify-shell.c:209
