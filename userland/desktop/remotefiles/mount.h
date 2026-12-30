@@ -1,0 +1,47 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * One server mounted in the home directory through userfs
+ * (docs/architecture/remote-files.md, "The mount").  The mount is read-only.
+ */
+
+#ifndef REMOTEFILES_MOUNT_H
+#define REMOTEFILES_MOUNT_H
+
+#include <stddef.h>
+
+#include "userland/desktop/remotefiles/server.h"
+
+#define RF_MOUNT_FOLDER		"Servers"	/* in the home directory; the only place that names it */
+
+/* ~/Servers/<name>, made when it is missing.  0; EEXIST: something is there; or an errno.  kept: a mount an earlier daemon left is taken over. */
+int rf_mount_place_make(const char *home, const char *name, int kept, char *path, size_t size);
+int rf_mount_place_remove(const char *path);		/* only an empty directory */
+
+/* What rf_mount_open mounts; the texts are copied. */
+struct rf_mount_options {
+	struct rf_server *server;	/* connected once already */
+	const char *scheme;		/* with host: what the mount table shows */
+	const char *host;
+	const char *directory;		/* where to mount */
+	const char *lists;		/* a directory on UFS for the files of the lists */
+	unsigned wait_seconds;		/* for the mount an earlier daemon left; 15 */
+	void (*gone)(void *context);	/* once, from a thread of the mount, when it was unmounted; must not call rf_mount_close */
+	void *context;
+};
+
+struct rf_mount;
+int rf_mount_open(const struct rf_mount_options *options, struct rf_mount **mount);	/* 0 or an errno */
+
+/*
+ * Stops the server too; rf_server_close stays the caller's.  An asker the
+ * server is waiting on is made to return ECANCELED by its owner first.
+ */
+void rf_mount_close(struct rf_mount *mount);
+
+#endif
