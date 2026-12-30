@@ -2440,6 +2440,7 @@ layout_font_of(
 		monospace = 1;
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
+	font->slant = style->font_italic;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)

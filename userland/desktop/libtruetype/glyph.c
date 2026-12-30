@@ -83,6 +83,10 @@ measure(
 		metrics->advance += (int)(across + 0.5f);
 	}
 
+	/* A slanted glyph leans after it is widened, so that its strokes keep their width. */
+	if (face->slant != 0.0f)
+		truetype_outline_slant(outline, face->slant);
+
 	/* Handles a glyph with no outline, which is what a space is. */
 	if (outline->point_count == 0) {
 		metrics->width = 0;

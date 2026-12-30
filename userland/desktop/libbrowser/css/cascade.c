@@ -1462,7 +1462,7 @@ struct cascade_svg_hint {
 #define CASCADE_SVG_HINT(name, numbers) { name, sizeof(name) - 1U, numbers }
 static const struct cascade_svg_hint cascade_svg_hints[] = {
 	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
-	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
+	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-style", 0), CASCADE_SVG_HINT("font-family", 0),
 	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
 	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
 	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("stroke-dashoffset", 0), CASCADE_SVG_HINT("stroke-dasharray", 0),
