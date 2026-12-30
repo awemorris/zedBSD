@@ -94,9 +94,6 @@ struct css_filter {
 /* The most names one grid line keeps (the ones after are dropped). */
 #define CSS_LINE_NAMES 8
 
-/* The most rows and columns grid-template-areas takes (a larger one is invalid). */
-#define CSS_AREA_TRACKS 32
-
 /*
  * The pseudo-elements that make boxes, as numbers of the
  * cascade and as bits of a style's pseudo_elements.
@@ -1677,13 +1674,15 @@ struct css_subgrid_names {
 
 /*
  * A grid-template-areas value: its rows and columns, and the name of each
- * cell, row after row (atoms; NULL for a null cell token).  The named
- * areas are the rectangles the cells of one name make.
+ * cell, row after row with no gap between the rows (atoms; NULL for a null
+ * cell token).  The named areas are the rectangles the cells of one name
+ * make.  No more than CSS_TRACKS rows and columns are taken (a larger value
+ * is invalid).
  */
 struct css_grid_areas {
 	int rows;
 	int columns;
-	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+	struct vm_string **cells;
 };
 
 /*

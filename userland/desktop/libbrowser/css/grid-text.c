@@ -229,7 +229,7 @@ css_grid_area_at(
 		return NULL;
 
 	/* Succeeded: the cell's name. */
-	return areas->cells[row * CSS_AREA_TRACKS + column];
+	return areas->cells[(size_t)row * (size_t)areas->columns + (size_t)column];
 }
 
 /*

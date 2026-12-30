@@ -165,6 +165,14 @@ enum values_shorthand {
 };
 
 /*
+ * The room of the cells of a grid-template-areas value while it is read: how
+ * many cells the arena's run holds (0 before the first).
+ */
+struct values_area_room {
+	size_t room;
+};
+
+/*
  * One property name and its number (a longhand or a shorthand).
  */
 struct values_name {
@@ -2283,10 +2291,12 @@ static int values_tracks_room(struct css_parse *parse, struct css_track_list *li
 static int values_line_name_count(const struct css_track_list *list, size_t line);
 static int values_line_name(struct css_parse *parse, struct css_track_list *list, size_t line, struct vm_string *name);
 static int values_areas(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
-static int values_area_row(struct css_parse *parse, const struct css_token *token, struct css_grid_areas *areas, int *columns);
+static int values_area_row(struct css_parse *parse, const struct css_token *token, struct css_grid_areas *areas, struct values_area_room *room);
+static int values_area_cell(struct css_parse *parse, struct css_grid_areas *areas, struct values_area_room *room, size_t at, struct vm_string *name);
 static int values_area_name_unit(uint16_t unit);
 static int values_areas_check(const struct css_grid_areas *areas);
-static int values_area_seen(const struct css_grid_areas *areas, struct vm_string *name, int row, int column);
+static int values_area_rectangle(const struct css_grid_areas *areas, unsigned char *marked, int row, int column);
+static int values_area_name_order(const void *left, const void *right);
 static int values_copy_line_names(struct css_parse *parse, struct css_track_list *list, size_t from, size_t to, int skip, int end);
 static int values_track_minimum_rule(const struct css_token *token, int kind);
 static int values_track_maximum_rule(const struct css_token *token, int kind);
@@ -23865,8 +23875,8 @@ values_areas(
 	struct css_value *value)
 {
 	struct css_grid_areas *areas;
+	struct values_area_room room;
 	size_t index;
-	int columns;
 	int is_none;
 	int error;
 
@@ -23885,12 +23895,13 @@ values_areas(
 		return ENOMEM;
 
 	/* Each string is a row. */
+	room.room = 0;
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
 		if (tokens[index].type != CSS_TOKEN_STRING)
 			return EINVAL;
-		error = values_area_row(parse, &tokens[index], areas, &columns);
+		error = values_area_row(parse, &tokens[index], areas, &room);
 		if (error != 0)
 			return error;
 	}
@@ -23908,30 +23919,33 @@ values_areas(
 }
 
 /*
- * Appends one row of grid-template-areas from its string: its cells,
- * which must be as many as the earlier rows'; columns is set to them.
+ * Appends one row of grid-template-areas from its string: its cells, which
+ * must be as many as the earlier rows'.
  */
 static int
 values_area_row(
 	struct css_parse *parse,
 	const struct css_token *token,
 	struct css_grid_areas *areas,
-	int *columns)
+	struct values_area_room *room)
 {
 	struct vm_string *name;
 	const uint16_t *text;
 	size_t length;
 	size_t at;
 	size_t start;
+	size_t first;
 	uint16_t unit;
 	int cells;
 	int is_name;
+	int error;
 
 	/* Refuses more rows than the areas keep. */
-	if (areas->rows >= CSS_AREA_TRACKS)
+	if (areas->rows >= CSS_TRACKS)
 		return EINVAL;
 
-	/* Walks the string's tokens. */
+	/* Walks the string's tokens; the row's cells follow the earlier rows'. */
+	first = (size_t)areas->rows * (size_t)areas->columns;
 	text = token->text;
 	length = token->length;
 	at = 0;
@@ -23967,10 +23981,14 @@ values_area_row(
 				return ENOMEM;
 		}
 
-		/* The cell, while the row has room. */
-		if (cells >= CSS_AREA_TRACKS)
+		/* The cell, while the row has room: the first row's columns are counted, a later row has no more than them. */
+		if (cells >= CSS_TRACKS)
 			return EINVAL;
-		areas->cells[areas->rows * CSS_AREA_TRACKS + cells] = name;
+		if (areas->rows > 0 && cells >= areas->columns)
+			return EINVAL;
+		error = values_area_cell(parse, areas, room, first + (size_t)cells, name);
+		if (error != 0)
+			return error;
 		cells++;
 	}
 
@@ -23983,7 +24001,39 @@ values_area_row(
 	/* Succeeded: the row is appended. */
 	areas->columns = cells;
 	areas->rows++;
-	*columns = cells;
+	return 0;
+}
+
+/* Puts a cell at a place of the areas' run, growing the run in the parse's arena when it is full.  Returns 0 or ENOMEM. */
+static int
+values_area_cell(
+	struct css_parse *parse,
+	struct css_grid_areas *areas,
+	struct values_area_room *room,
+	size_t at,
+	struct vm_string *name)
+{
+	struct vm_string **cells;
+	size_t wanted;
+
+	/* A run twice as large when this one is full. */
+	if (at >= room->room) {
+		wanted = room->room * 2U;
+		if (wanted < 16U)
+			wanted = 16U;
+		cells = wb_arena_zalloc(parse->arena, wanted * sizeof(*cells));
+		if (cells == NULL)
+			return ENOMEM;
+
+		/* The cells so far move over. */
+		if (room->room > 0)
+			memcpy(cells, areas->cells, room->room * sizeof(*cells));
+		areas->cells = cells;
+		room->room = wanted;
+	}
+
+	/* Succeeded: the cell is in its place. */
+	areas->cells[at] = name;
 	return 0;
 }
 
@@ -24008,82 +24058,140 @@ values_area_name_unit(
 	return 0;
 }
 
-/* Checks that the cells of each name in grid-template-areas make one filled rectangle. */
+/*
+ * Checks that the cells of each name in grid-template-areas make one filled
+ * rectangle: each rectangle is taken once from its top left cell, and a name
+ * with two rectangles is one that was in two places.  Each cell is looked at
+ * a bounded number of times, however many names there are.  Returns 0,
+ * EINVAL or ENOMEM.
+ */
 static int
 values_areas_check(
 	const struct css_grid_areas *areas)
 {
+	unsigned char *marked;
+	struct vm_string **names;
 	struct vm_string *name;
+	size_t cells;
+	size_t at;
+	size_t found;
+	size_t index;
 	int row;
 	int column;
-	int top;
-	int left;
-	int bottom;
-	int right;
-	int cells;
-	int inner_row;
-	int inner_column;
+	int error;
 
-	/* Each name, from the first cell it has (read in order, so that cell is its area's top left). */
-	for (row = 0; row < areas->rows; row++) {
-		for (column = 0; column < areas->columns; column++) {
-			name = areas->cells[row * CSS_AREA_TRACKS + column];
-			if (name == NULL)
-				continue;
+	/* Which cells a rectangle took already, and the name of each rectangle. */
+	cells = (size_t)areas->rows * (size_t)areas->columns;
+	marked = calloc(cells, sizeof(*marked));
+	if (marked == NULL)
+		return ENOMEM;
+	names = malloc(cells * sizeof(*names));
+	if (names == NULL) {
+		free(marked);
+		return ENOMEM;
+	}
 
-			/* A name met before was checked at its first cell. */
-			if (values_area_seen(areas, name, row, column))
-				continue;
+	/* Each cell in order, so that the first one met of a rectangle is its top left. */
+	error = 0;
+	found = 0;
+	for (at = 0; error == 0 && at < cells; at++) {
+		name = areas->cells[at];
+		if (name == NULL || marked[at])
+			continue;
 
-			/* The rectangle the name's cells span, and how many cells it has. */
-			top = row;
-			left = column;
-			bottom = row;
-			right = column;
-			cells = 0;
-			for (inner_row = 0; inner_row < areas->rows; inner_row++) {
-				for (inner_column = 0; inner_column < areas->columns; inner_column++) {
-					if (areas->cells[inner_row * CSS_AREA_TRACKS + inner_column] != name)
-						continue;
-					cells++;
-					if (inner_row > bottom)
-						bottom = inner_row;
-					if (inner_column < left)
-						left = inner_column;
-					if (inner_column > right)
-						right = inner_column;
-				}
-			}
+		/* The rectangle from here, filled with the name. */
+		row = (int)(at / (size_t)areas->columns);
+		column = (int)(at % (size_t)areas->columns);
+		error = values_area_rectangle(areas, marked, row, column);
+		names[found] = name;
+		found++;
+	}
 
-			/* The cells fill the rectangle. */
-			if (cells != (bottom - top + 1) * (right - left + 1))
-				return EINVAL;
+	/* The names in the order of their atoms, so that a name with two rectangles stands next to itself. */
+	if (error == 0 && found > 1U) {
+		qsort(names, found, sizeof(*names), values_area_name_order);
+		for (index = 1; index < found; index++) {
+			if (names[index] == names[index - 1U])
+				error = EINVAL;
 		}
 	}
+	free(names);
+	free(marked);
+
+	/* A name that is no rectangle, or two of them. */
+	if (error != 0)
+		return error;
 
 	/* Succeeded: every name is a rectangle. */
 	return 0;
 }
 
-/* Tells whether a name occurs in grid-template-areas before a cell (in row order). */
+/*
+ * Takes the rectangle of a name from its top left cell: as wide as the name
+ * runs to the right and as tall as it runs down, every cell in it the name's.
+ * Marks them.  Returns 0 or EINVAL.
+ */
 static int
-values_area_seen(
+values_area_rectangle(
 	const struct css_grid_areas *areas,
-	struct vm_string *name,
+	unsigned char *marked,
 	int row,
 	int column)
 {
-	int index;
-	int end;
+	struct vm_string *name;
+	struct vm_string *cell;
+	int width;
+	int height;
+	int down;
+	int across;
 
-	/* The cells before this one. */
-	end = row * areas->columns + column;
-	for (index = 0; index < end; index++) {
-		if (areas->cells[(index / areas->columns) * CSS_AREA_TRACKS + index % areas->columns] == name)
-			return 1;
+	/* How far the name runs to the right and down. */
+	name = css_grid_area_at(areas, row, column);
+	width = 1;
+	cell = css_grid_area_at(areas, row, column + width);
+	while (cell == name) {
+		width++;
+		cell = css_grid_area_at(areas, row, column + width);
+	}
+	height = 1;
+	cell = css_grid_area_at(areas, row + height, column);
+	while (cell == name) {
+		height++;
+		cell = css_grid_area_at(areas, row + height, column);
 	}
 
-	/* None of them has the name. */
+	/* Every cell inside has the name. */
+	for (down = row; down < row + height; down++) {
+		for (across = column; across < column + width; across++) {
+			cell = css_grid_area_at(areas, down, across);
+			if (cell != name)
+				return EINVAL;
+			marked[(size_t)down * (size_t)areas->columns + (size_t)across] = 1;
+		}
+	}
+
+	/* Succeeded: the rectangle is filled. */
+	return 0;
+}
+
+/* Orders two names of areas by their atoms' places, for qsort. */
+static int
+values_area_name_order(
+	const void *left,
+	const void *right)
+{
+	uintptr_t first;
+	uintptr_t second;
+
+	/* The two atoms. */
+	first = (uintptr_t)*(struct vm_string *const *)left;
+	second = (uintptr_t)*(struct vm_string *const *)right;
+	if (first < second)
+		return -1;
+	if (first > second)
+		return 1;
+
+	/* The same atom. */
 	return 0;
 }
 
@@ -24797,13 +24905,13 @@ values_grid_template_areas(
 	struct css_value rows;
 	struct css_value columns;
 	struct css_value areas;
+	struct values_area_room room;
 	struct vm_string *name;
 	size_t slash;
 	size_t index;
 	size_t end;
 	size_t column_start;
 	int state;
-	int columns_found;
 	int error;
 
 	/* The rows' track list and the areas, in the arena. */
@@ -24817,6 +24925,7 @@ values_grid_template_areas(
 	/* Each part of the rows before the slash. */
 	slash = values_split_at(tokens, count, CSS_TOKEN_DELIM, '/');
 	state = VALUES_ROW_START;
+	room.room = 0;
 	index = 0;
 	while (index < slash) {
 		/* Whitespace between the parts. */
@@ -24856,7 +24965,7 @@ values_grid_template_areas(
 		if (tokens[index].type == CSS_TOKEN_STRING) {
 			if (list->count >= CSS_TRACKS)
 				return EINVAL;
-			error = values_area_row(parse, &tokens[index], cells, &columns_found);
+			error = values_area_row(parse, &tokens[index], cells, &room);
 			if (error != 0)
 				return error;
 			error = values_tracks_room(parse, list, list->count + 1U);
