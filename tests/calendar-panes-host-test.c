@@ -48,17 +48,17 @@
 
 /*
  * Baseline SHA-256 checksums of rendered 0xAARRGGBB framebuffers produced by
- * Calendar's view without pane changes (today 2026-12-29, empty store, light theme,
+ * Calendar's view with its panes at their normal widths (the cases' fixed day, empty store, light theme,
  * Mahora-Regular / Mahora-Bold / JetBrainsMono / DroidSansFallbackFull).
  */
-static const char *const test_sha_1280_opaque = "d37dd2b31d3382e77b9ab5898355673b2897b90fa502a9ae2eb19f11ff1e1f68";
-static const char *const test_sha_1280_glass = "c4c658d90f6da0eb9aa8f2201966a24a211ca88e59145577d385b70231c85973";
-static const char *const test_sha_1600_opaque = "17aee5760bd2c2494db4bd79c3f0a978b0fdbcb23015fd435f87589b45515494";
-static const char *const test_sha_1600_glass = "f07c6a35e00ce77a6a8f3fcaf17bacc9783ddc72c89f2fc25a00e82c13b39064";
-static const char *const test_sha_1019_opaque = "9ff7702a198c600b066e26577a9f499fc619bf54136f99d3a9c7483c9af7ec88";
-static const char *const test_sha_1019_glass = "10435b8ba3f0291381212f66a247810dd70b1ef4b65100e928fa9ee9a47314a6";
-static const char *const test_sha_1019_opaque_editor = "29bee55c066f422d7b737c47dd61e430d7593fb6c52184a0a9a2b22d586e0bab";
-static const char *const test_sha_1019_glass_editor = "5db62c41e464ec3ad71628d694415ab55bd09277ef55e2aaca809568e299831b";
+static const char *const test_sha_1280_opaque = "ba40ce1ad75ebd2b0fc93ee9402dea233a77627da44a348b88c07b650803a286";
+static const char *const test_sha_1280_glass = "a08533b41ca871f6f0bbfd4c2c302bffd10dae4c731b4f42f6b2ac1b055aeeef";
+static const char *const test_sha_1600_opaque = "4817a4f48e2d1cecdcad702884cf7750611eb3ba752f1a8186f6e3feeea8fa37";
+static const char *const test_sha_1600_glass = "17334ffa935b0a560bec3c4906f95402152781d6a1829519f250441e8b2c9ebe";
+static const char *const test_sha_1019_opaque = "92a0bcfdeeb23cba0de1f0f4a122fe4b4b22a975104083b46d42a03d10a714b5";
+static const char *const test_sha_1019_glass = "abd97d8339a9253ba1cb90821ebcb175705e5585643f8310444e553db99268bd";
+static const char *const test_sha_1019_opaque_editor = "7a9533ac1f56a8f035d13319a547918981722565019b6c9d7600c40d71a59252";
+static const char *const test_sha_1019_glass_editor = "f2b343495eeb020792ad8d760963eb4d6cae23ed98697a67306e47a717996fc9";
 static const char *const test_sha_759_opaque = "f75319974cd683b40f106fff05798724695b1cb784e54fe72b5792559aa072a8";
 static const char *const test_sha_759_glass = "098e733f423bb184edd244b13200008a8cd75cebc800c2da3fa8bc28ef067eca";
 
@@ -84,7 +84,6 @@ static uint32_t stub_height = 800U;
 static int stub_see_through;
 static unsigned stub_whole_presents;
 static unsigned stub_part_presents;
-static unsigned stub_desk_presents;
 static struct kl_glass_panel stub_glass_panels[CAL_PANELS_MAX];
 static size_t stub_glass_count;
 
@@ -125,7 +124,6 @@ int kl_window_set_action_state(struct kl_window *window, uint32_t action, unsign
 int kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height);
 int kl_window_see_through(const struct kl_window *window);
 int kl_window_frame_wait(const struct kl_window *window, uint64_t now_us);
-int kl_window_present_part(struct kl_window *window, const uint32_t *pixels, size_t stride, const struct kl_rect *part);
 int kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, size_t stride, const struct kl_rect *parts, unsigned count);
 void kl_window_present_times(const struct kl_window *window, struct kl_present_times *times);
 int kl_window_set_glass(struct kl_window *window, const struct kl_glass_panel *panels, size_t count);
@@ -1023,29 +1021,6 @@ kl_window_frame_wait(
 }
 
 /*
- * Records a desk-only partial presentation and advances the virtual frame clock.
- */
-int
-kl_window_present_part(
-	struct kl_window *window,
-	const uint32_t *pixels,
-	size_t stride,
-	const struct kl_rect *part)
-{
-	UNUSED_PARAMETER(window);
-	UNUSED_PARAMETER(pixels);
-	UNUSED_PARAMETER(stride);
-	UNUSED_PARAMETER(part);
-
-	/* Counts the desk-only present and simulates frame time if requested. */
-	stub_desk_presents++;
-	stub_now_us += stub_frame_cost_us;
-
-	/* Succeeded: partial frame recorded. */
-	return 0;
-}
-
-/*
  * Records whole-window vs. partial presentations and advances the virtual frame clock.
  */
 int
@@ -1601,7 +1576,6 @@ test_window_init(
 	stub_see_through = glass;
 	stub_whole_presents = 0U;
 	stub_part_presents = 0U;
-	stub_desk_presents = 0U;
 	stub_glass_count = 0U;
 
 	/* Initializes the view on Tuesday 29 December 2026. */
@@ -2745,7 +2719,6 @@ test_guide_mode_whole_draws(
 	stub_frame_cost_us = 5000ULL;
 	stub_whole_presents = 0U;
 	stub_part_presents = 0U;
-	stub_desk_presents = 0U;
 
 	/* Drags the right gap across the months in guide mode: 0 whole draws until release. */
 	gap_x = (double)(cal.view.panes.panes[CAL_PANE_PANEL].between.x + 4);
@@ -2756,21 +2729,16 @@ test_guide_mode_whole_draws(
 	test_expect("guide-active-on-grab", cal.view.panes.dragging == 1 && cal.view.panes.drag_guide == 1);
 	test_expect("guide-zero-whole-on-grab", stub_whole_presents == 0U);
 
-	/* Also starts a desk-calendar page flip to confirm guide drags stay partial while animating. */
+	/* Also starts a cell sinking to confirm guide drags stay partial while animating. */
 	other.year = 2026;
 	other.month = 12;
 	other.day = 30;
-	cal.view.flipping = 1;
-	cal.view.flip_us = stub_now_us;
-	cal.view.flip_to = other;
+	cal.view.sinking = 1;
+	cal.view.sink_us = stub_now_us;
+	cal.view.sink_date = other;
 
-	/* Moves 10 steps across the month view, testing both flipping (desk_only) and sinking (!desk_only). */
+	/* Moves 10 steps across the month view. */
 	for (i = 1; i <= 10; i++) {
-		if (i == 6) {
-			cal.view.sinking = 1;
-			cal.view.sink_us = stub_now_us;
-			cal.view.sink_date = other;
-		}
 		test_send_motion(&cal, gap_x - (double)(i * 10), 300.0);
 		test_window_step(&cal, 16000ULL);
 	}

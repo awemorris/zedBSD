@@ -837,7 +837,7 @@ cal_loop(
 		cursor = pn_cursor(&calendar->view.panes);
 		(void)kl_window_set_cursor(calendar->window, cursor);
 
-		/* Something of the view moving by itself (a page turning, a cell sinking, a drag): a frame at its pace; a notice waiting to go is no motion. */
+		/* Something of the view moving by itself (a cell sinking, a drag): a frame at its pace; a notice waiting to go is no motion. */
 		animating = cal_view_animating(&calendar->view);
 		if (animating)
 			calendar->animating = 1;
@@ -1346,7 +1346,6 @@ cal_draw(
 	unsigned index;
 	size_t redraw_count;
 	size_t count;
-	int desk_only;
 	int animating_before;
 	int partial;
 	int whole;
@@ -1372,38 +1371,14 @@ cal_draw(
 	if (pace != 0)
 		return;
 
-	/* Only the desk calendar moving (no input, no widget moving): its frame alone, cheaper than the whole view. */
+	/* Whether something was moving when this frame was asked for; the view says again whether something does. */
 	started = kl_clock_us();
-	desk_only = 0;
-	if (!calendar->dirty && !calendar->moving && calendar->animating)
-		desk_only = cal_view_desk_only(&calendar->view);
 	animating_before = calendar->animating;
 	calendar->animating = 0;
-	if (desk_only && !calendar->lit_changed) {
-		struct kl_rect desk_part;
-
-		/* Drawn and shown within the desk calendar's area alone (ws210-p014: the whole window was shown for each of its frames). */
-		cal_view_draw_desk(&calendar->view, &calendar->style, now_us);
-		drawn = kl_clock_us();
-		desk_part = calendar->view.desk_area;
-		if (calendar->scale != KL_SCALE_BASE)
-			cal_part_pixels(calendar, &calendar->view.desk_area, 1U, &desk_part);
-		status = kl_window_present_part(calendar->window, calendar->pixels, (size_t)calendar->width, &desk_part);
-		if (status == EAGAIN)
-			calendar->resized = 1;
-		calendar->present_busy = (status == EBUSY);
-		if (calendar->present_busy)
-			calendar->dirty = 1;
-		ended = kl_clock_us();
-		pn_drawn(&calendar->view.panes, started, ended, 0);
-		cal_slow_frame(calendar, started, drawn, &calendar->view.desk_area, 1U, "desk");
-		return;
-	}
 
 	/*
 	 * Only another widget lit: the frame is drawn within the parts the
-	 * widgets tell alone, the rest keeping its pixels.  While the desk
-	 * calendar's page turns, its area is one more part; while a guide
+	 * widgets tell alone, the rest keeping its pixels.  While a guide
 	 * drag holds a pane gap, partial drawing stays enabled even if an
 	 * animation is running.
 	 */
@@ -1413,13 +1388,9 @@ cal_draw(
 	    calendar->lit_changed) {
 		if (!animating_before)
 			partial = 1;
-		if (desk_only)
-			partial = 1;
 		if (calendar->view.panes.dragging && calendar->view.panes.drag_guide)
 			partial = 1;
 	}
-	if (partial && desk_only)
-		kl_ui_damage(calendar->ui, &calendar->view.desk_area);
 	part_count = 0;
 	if (partial) {
 		need = kl_ui_take_frame(calendar->ui, parts, KL_FRAME_PARTS_MAX, &part_count);
@@ -1535,7 +1506,7 @@ cal_draw(
 		calendar->dirty = 1;
 	ended = kl_clock_us();
 	whole = 0;
-	if (part_count == 0U && !desk_only)
+	if (part_count == 0U)
 		whole = 1;
 	pn_drawn(&calendar->view.panes, started, ended, whole);
 	if (redraw_count != 0U && part_count != 0U)
@@ -1575,7 +1546,7 @@ cal_draw(
  * Logs a frame that took long (a diagnostic of the Pi 4, ws210-p014): its
  * drawing's and its showing's times, the presenter's parts of them, the
  * parts it drew (none: the whole window) with their area in pixels, and why
- * it was drawn (parts, the desk calendar, a day chosen, or the first reason
+ * it was drawn (parts, a day chosen, or the first reason
  * for the whole window: input, button, key, again, moving, animating...).
  */
 static void
@@ -1915,7 +1886,6 @@ cal_language(
 	kl_window_set_title(calendar->window, kl_tr("Calendar"));
 	cal_menu_set(calendar);
 	cal_states(calendar);
-	cal_view_language(&calendar->view);
 	cal_troubles(calendar);
 	cal_dirty(calendar, "language");
 }

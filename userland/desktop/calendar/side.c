@@ -98,8 +98,7 @@ static unsigned side_hit(struct kl_ui *ui, const struct kl_rect *region, uint32_
 /*
  * Draws the calendars of the sidebar in the room under the places: this
  * computer's, each account's under its address, and the row that adds an
- * account; under them the card of encouragement, when all fits and there is
- * room for it.
+ * account.
  */
 void
 cal_side_calendars(
@@ -112,12 +111,9 @@ cal_side_calendars(
 	const struct cal_calendar *calendars;
 	const struct cal_account *account;
 	struct kl_rect row;
-	struct kl_rect tip;
-	const char *line;
 	unsigned lists[CAL_LOCAL_MAX];
 	size_t calendar_count;
 	size_t local_count;
-	size_t length;
 	size_t at;
 	size_t i;
 	unsigned hit;
@@ -201,27 +197,10 @@ cal_side_calendars(
 	kl_icon_draw(style->canvas, KL_ICON_PLUS, (float)row.x + 9.0f, (float)row.y + 7.0f, 18.0f, style->theme->text_secondary);
 	(void)kl_text_draw_fit(style->text, style->canvas, row.x + 38, row.y + 21, kl_tr("Add Account..."), 14U, 0, row.width - 40, style->theme->text_secondary);
 
-	/* The clip goes; a sidebar that scrolls shows its bar, and has no room for the card. */
+	/* The clip goes; a sidebar that scrolls shows its bar. */
 	kl_canvas_clip_pop(style->canvas);
-	if (scrolls) {
+	if (scrolls)
 		(void)kl_scroll_draw_bars(&view->side_scroll, style->canvas, region, style->theme, now_us);
-		return;
-	}
-
-	/* The card of encouragement at the bottom, when there is room. */
-	tip.x = region->x + 12;
-	tip.width = region->width - 24;
-	tip.height = 122;
-	tip.y = region->y + region->height - 12 - tip.height;
-	if (tip.y < y + 44)
-		return;
-	kl_canvas_round(style->canvas, (float)tip.x, (float)tip.y, (float)tip.width, (float)tip.height, 14.0f, KL_RGBA(style->theme->accent, 22));
-	kl_canvas_image(style->canvas, &view->icons[SC_ICON_STUDY], (float)tip.x + 8.0f, (float)tip.y + 6.0f, 40.0f, 40.0f, 0.0f, 1.0f);
-	(void)kl_text_draw_fit(style->text, style->canvas, tip.x + 12, tip.y + 66, kl_tr("A more organized you"), 13U, 1, tip.width - 24, style->theme->text);
-	line = kl_tr("Plan today for a brighter tomorrow.");
-	length = kl_text_break(style->text, line, 12U, 0, tip.width - 24);
-	(void)kl_text_draw(style->text, style->canvas, tip.x + 12, tip.y + 88, line, length, 12U, 0, style->theme->text_secondary);
-	(void)kl_text_draw_fit(style->text, style->canvas, tip.x + 12, tip.y + 106, line + length, 12U, 0, tip.width - 24, style->theme->text_secondary);
 }
 
 /*
