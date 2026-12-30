@@ -158,7 +158,7 @@ static int grid_live_tracks(const unsigned char *collapsed, int count);
 static layout_unit grid_fixed_row_gap(const struct layout_tree *tree, const struct layout_box *box);
 static int grid_ratio_width(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit gap, layout_unit *width);
 static int grid_ratio_width_floored(const struct layout_box *item);
-static int grid_ratio_content_width(struct layout_tree *tree, struct layout_box *item, struct css_style *own, layout_unit *width);
+static int grid_ratio_content_floor(struct layout_tree *tree, struct layout_box *item, struct css_style *own, int box_sizing, layout_unit *limit);
 static layout_unit grid_ratio_sized_height(const struct css_style *own, layout_unit sized_width, layout_unit frame);
 static int grid_content_stretches(int value);
 static int grid_ratio_floor(struct layout_tree *tree, struct layout_box *item, int grows, layout_unit frame, layout_unit margins, layout_unit *width);
@@ -4700,18 +4700,22 @@ grid_ratio_width_floored(
 }
 
 /*
- * Measures an item's narrowest content width without its ratio, which would give the width from the height, and without
- * a width the caller has written.  The style and the box's size, margins and padding are left as they were.  A percentage
- * padding counts as nothing in that width, so what the box takes for it comes out of the width given.
+ * Raises a content width that the ratio made of a height limit to the item's narrowest content width, measured without its
+ * ratio, which would give the width from the height, and without a width the caller has written.  The style and the box's
+ * size, margins and padding are left as they were.  A percentage padding counts as nothing in both widths, so what the box
+ * takes for it comes out of them (the limit of a border box, which box_sizing names, is without it already).
  */
 static int
-grid_ratio_content_width(
+grid_ratio_content_floor(
 	struct layout_tree *tree,
 	struct layout_box *item,
 	struct css_style *own,
-	layout_unit *width)
+	int box_sizing,
+	layout_unit *limit)
 {
 	struct css_length given;
+	layout_unit width;
+	layout_unit taken;
 	layout_unit margin[4];
 	layout_unit padding[4];
 	layout_unit kept_width;
@@ -4732,7 +4736,7 @@ grid_ratio_content_width(
 	own->aspect_ratio = 0.0f;
 
 	/* Measures the content, and puts everything back whatever it reports. */
-	error = layout_min_content(tree, item, width);
+	error = layout_min_content(tree, item, &width);
 	own->width = given;
 	own->aspect_ratio = ratio;
 	item->width = kept_width;
@@ -4748,18 +4752,23 @@ grid_ratio_content_width(
 	 * The percentage padding along the width comes out of the content's share.  The pixels a calc() adds to it, which the
 	 * measurement counted, stay.
 	 */
+	taken = 0;
 	for (side = 0; side < 4; side++) {
 		if ((side != CSS_LEFT && side != CSS_RIGHT) || own->padding[side].unit != CSS_UNIT_PERCENT)
 			continue;
 		bare = layout_length_percent(0, &own->padding[side]);
 		if (bare < 0)
 			bare = 0;
-		*width -= padding[side] - bare;
+		taken += padding[side] - bare;
 	}
-	if (*width < 0)
-		*width = 0;
+	if (box_sizing != CSS_BOX_SIZING_BORDER || own->aspect_auto)
+		*limit -= taken;
+	if (*limit < width - taken)
+		*limit = width - taken;
+	if (*limit < 0)
+		*limit = 0;
 
-	/* Succeeded: the content's width. */
+	/* Succeeded: the limit is no narrower than the content. */
 	return 0;
 }
 
@@ -4811,7 +4820,6 @@ grid_lay_item(
 	layout_unit transferred_max;
 	layout_unit transferred_min;
 	layout_unit ratio_height;
-	layout_unit least;
 	int floored;
 	struct css_length saved_height;
 	int left_auto;
@@ -4943,7 +4951,7 @@ grid_lay_item(
 		if (transferred_max >= 0 && content > transferred_max)
 			floored = grid_ratio_width_floored(item);
 		if (floored) {
-			error = grid_ratio_content_width(tree, item, own, &least);
+			error = grid_ratio_content_floor(tree, item, own, saved.box_sizing, &transferred_max);
 			if (error != 0) {
 				own->box_sizing = saved.box_sizing;
 				own->width = saved.width;
@@ -4952,8 +4960,6 @@ grid_lay_item(
 				memcpy(own->margin, saved.margin, sizeof(saved.margin));
 				return error;
 			}
-			if (transferred_max < least)
-				transferred_max = least;
 		}
 		if (transferred_max >= 0 && content > transferred_max)
 			content = transferred_max;
@@ -5492,7 +5498,6 @@ grid_relay_item(
 	layout_unit side;
 	layout_unit sizing;
 	layout_unit bound;
-	layout_unit least;
 	layout_unit ratio_floor;
 	int floored;
 	int auto_floor;
@@ -5728,7 +5733,7 @@ grid_relay_item(
 			if (ratio_width > bound)
 				floored = grid_ratio_width_floored(item);
 			if (floored) {
-				error = grid_ratio_content_width(tree, item, own, &least);
+				error = grid_ratio_content_floor(tree, item, own, saved.box_sizing, &bound);
 				if (error != 0) {
 					own->box_sizing = saved.box_sizing;
 					own->width = saved.width;
@@ -5740,8 +5745,6 @@ grid_relay_item(
 					memcpy(own->margin, saved.margin, sizeof(saved.margin));
 					return error;
 				}
-				if (bound < least)
-					bound = least;
 			}
 			if (ratio_width > bound)
 				ratio_width = bound;
