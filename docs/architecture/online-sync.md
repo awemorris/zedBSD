@@ -516,6 +516,9 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   `76` within 3 seconds).  Clean exit `0` occurs only when `known == 1`, no
   accountd target, `extra` account, or account directory exists, and
   `kind->background` is not `1` for 60 seconds.
+- **A kind's commands**: an operation from `256` up that `urgent` passes on runs
+  `kind->command` on a second thread of the account, one at a time in order, so a
+  round waiting for the service does not hold it; that thread ends before the last `end`.
 - **Account lifecycle and adoption**: keeps `<kind>/held` on disk whenever at
   least one account directory exists.  While `known == 0`, `extra` accounts
   sync normally and existing accountd directories remain readable on the
