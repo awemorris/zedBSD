@@ -78,6 +78,13 @@
  */
 #define FRONT_TICKS_MAX		60U
 
+/*
+ * How long the page's tasks have the script thread to themselves in a round, before the frame that is owed or due: as
+ * long as the last round took without them (which laid the page out and drew it), within these bounds, in microseconds.
+ */
+#define FRONT_TURN_MIN_US	4000
+#define FRONT_TURN_MAX_US	50000
+
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
 
@@ -377,6 +384,9 @@ struct view_front {
 	int64_t tick_us;
 	int64_t chance_us;
 	unsigned ticks;
+	/* What the last round took without the turn of the page's tasks, and how long that turn is in this one so far (the script thread's). */
+	int64_t round_us;
+	int64_t turn_us;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_place_us;
@@ -2301,6 +2311,46 @@ view_front_yield_wanted(
 }
 
 /*
+ * Tells, on the script thread, whether the page's tasks that are due go on
+ * running in the round (1), elapsed microseconds after their turn began:
+ * without it a page whose frames each take longer than a present's time
+ * would run one task between two of them.  An entry in the mailbox and an
+ * iframe's thread that is waited for end the turn.
+ */
+int
+view_front_turn_left(
+	const struct browser_view *view,
+	int64_t elapsed)
+{
+	struct view_front *front;
+	int64_t limit;
+	int waits;
+
+	/* A view of the caller's thread runs a round for each call. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return 0;
+	front->turn_us = elapsed;
+
+	/* What waits for the thread comes first. */
+	wb_mutex_lock(&front->lock);
+	waits = front->items.count != 0 || front->ending;
+	wb_mutex_unlock(&front->lock);
+	if (!waits)
+		waits = view_frames_top_waiting(front->frames);
+	if (waits)
+		return 0;
+
+	/* As long as the last round's own work, within the bounds. */
+	limit = front->round_us;
+	if (limit < FRONT_TURN_MIN_US)
+		limit = FRONT_TURN_MIN_US;
+	if (limit > FRONT_TURN_MAX_US)
+		limit = FRONT_TURN_MAX_US;
+	return elapsed < limit;
+}
+
+/*
  * Reports how many works the view's pages lent to its style thread and how
  * long they waited for them in all, in nanoseconds (0 and 0 for a view of
  * the caller's thread); any thread may ask.
@@ -2606,6 +2656,7 @@ front_loop(
 	int64_t waited;
 	int64_t opportunity_us;
 	int64_t idle_us;
+	int64_t round_started;
 	double chain_base;
 	double chain_held;
 	int opportunity;
@@ -2657,6 +2708,10 @@ front_loop(
 		ending = front->ending;
 
 		wb_mutex_unlock(&front->lock);
+
+		/* The round's own work is timed without the turn its tasks have. */
+		round_started = wb_stats_now_us();
+		front->turn_us = 0;
 
 		/* How long the thread had nothing to do. */
 		if (front->watch != NULL)
@@ -2799,6 +2854,7 @@ front_loop(
 		changed = view_rendering_checkpoint(front->view);
 		if (changed)
 			front_publish(front);
+		front->round_us = wb_stats_now_us() - round_started - front->turn_us;
 
 		/* Settles any published page lost during this round's processing before the thread may sleep. */
 		view_opener_settle(front->view);
