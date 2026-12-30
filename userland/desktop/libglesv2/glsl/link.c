@@ -276,6 +276,8 @@ glsl_link_pipeline(
 		link_error(state, "a tessellation evaluation shader without a control shader is not supported");
 	if (vertex->es != fragment->es)
 		link_error(state, "OpenGL ES and desktop GLSL shaders cannot be linked together");
+	if (vertex->webgl != fragment->webgl)
+		link_error(state, "a web page's shader is linked only with another of the same version");
 	if (state->errors != 0U)
 		longjmp(state->failure, 1);
 
@@ -676,11 +678,16 @@ link_uniforms(
 				break;
 		}
 
-		/* One the other stage has: the same type. */
+		/* One the other stage has: the same type, and in a web page's program the same precision. */
 		if (index < state->uniform_count) {
 			same = link_same_type(state->uniforms[index].type, symbol->type);
 			if (!same)
 				link_error(state, "uniform '%s' has different types in the two shaders", symbol->name);
+			if (shader->webgl != 0U &&
+			    symbol->precision != GLSL_PRECISION_NONE &&
+			    state->uniforms[index].precision != GLSL_PRECISION_NONE &&
+			    symbol->precision != state->uniforms[index].precision)
+				link_error(state, "uniform '%s' has different precisions in the two shaders", symbol->name);
 			symbol->uniform = index;
 			continue;
 		}
@@ -695,6 +702,7 @@ link_uniforms(
 		state->uniforms[state->uniform_count].name = symbol->name;
 		state->uniforms[state->uniform_count].type = symbol->type;
 		state->uniforms[state->uniform_count].sampler = glsl_type_sampler_units(symbol->type);
+		state->uniforms[state->uniform_count].precision = symbol->precision;
 		symbol->uniform = state->uniform_count;
 		state->uniform_count++;
 	}
@@ -853,10 +861,13 @@ link_attributes(
 			continue;
 		}
 
-		/* The location, taken. */
+		/* The location, taken (a web page's attributes may not share one). */
 		symbol->location = symbol->explicit_location;
-		for (slot = 0U; slot < locations; slot++)
+		for (slot = 0U; slot < locations; slot++) {
+			if (vertex->webgl != 0U && taken[symbol->location + slot])
+				link_error(state, "attribute '%s' is at a location another attribute has", symbol->name);
 			taken[symbol->location + slot] = 1U;
+		}
 	}
 
 	/* Then the bound attributes. */
@@ -877,10 +888,13 @@ link_attributes(
 				break;
 			}
 
-			/* The bound location, taken. */
+			/* The bound location, taken (a web page's attributes may not share one). */
 			symbol->location = bindings[index].location;
-			for (slot = 0U; slot < locations; slot++)
+			for (slot = 0U; slot < locations; slot++) {
+				if (vertex->webgl != 0U && taken[symbol->location + slot])
+					link_error(state, "attribute '%s' is bound to a location another attribute has", symbol->name);
 				taken[symbol->location + slot] = 1U;
+			}
 			break;
 		}
 	}

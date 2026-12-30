@@ -19,7 +19,8 @@ LIBGL_GLSL_SOURCES := \
 	userland/desktop/libglesv2/glsl/emit.c \
 	userland/desktop/libglesv2/glsl/emit-builtin.c \
 	userland/desktop/libglesv2/glsl/link.c \
-	userland/desktop/libglesv2/glsl/webgl.c
+	userland/desktop/libglesv2/glsl/webgl.c \
+	userland/desktop/libglesv2/glsl/limits.c
 
 LIBGL_SOURCES := \
 	userland/desktop/libGL/context.c \
