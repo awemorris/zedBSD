@@ -62,12 +62,6 @@
 #define QUOTE_LEFT "\xe2\x80\x9c"
 #define QUOTE_RIGHT "\xe2\x80\x9d"
 
-/* The month names a date is written with. */
-static const char *const month_names[12] = {
-	"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-};
-
 /* What one screen is: its words, and the functions that make and act on its rows. */
 struct menu_screen_entry {
 	const char *title;
@@ -100,6 +94,12 @@ static const struct menu_screen_entry screens[] = {
 	{ "Recovery", "", NULL, NULL, NULL },
 	{ "zedBSD could not be started", "", NULL, NULL, NULL },
 	{ "Command line", "", NULL, NULL, NULL },
+};
+
+/* The month names a date is written with. */
+static const char *const month_names[12] = {
+	"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 };
 
 static void menu_show(struct zbl_menu *menu);
@@ -152,8 +152,11 @@ zbl_menu_init(
 	/* Counts down only toward settings that can be booted. */
 	if (menu->saved_good)
 		menu->seconds = ZBL_MENU_SECONDS;
+
+	/* Words the note the countdown shows. */
 	note_build(menu);
 
+	/* Shows the main screen on its first row. */
 	menu_show(menu);
 	select_first(menu);
 }
@@ -353,6 +356,8 @@ zbl_menu_row(
 	/* Lets the screen word its own row. */
 	if (index >= menu->shown_count || screens[menu->screen].row == NULL)
 		return;
+
+	/* Words it. */
 	screens[menu->screen].row(menu, menu->shown[index], row);
 }
 
@@ -476,6 +481,8 @@ menu_text(
 	length = 0U;
 	while (string[length] != '\0')
 		length++;
+
+	/* Appends what was measured. */
 	menu_text_bytes(text, string, length);
 }
 
@@ -495,11 +502,14 @@ menu_text_bytes(
 	for (index = 0U; index < length; index++) {
 		if (text->cut)
 			return;
+
+		/* A byte past the room ends the text. */
 		if (text->length + 1U >= text->capacity) {
 			text_cut(text);
 			return;
 		}
 
+		/* Puts the byte and keeps the end marked. */
 		text->bytes[text->length] = bytes[index];
 		text->length++;
 		text->bytes[text->length] = '\0';
@@ -525,6 +535,7 @@ menu_number(
 		number /= 10U;
 	} while (number != 0U);
 
+	/* Appends the digits written. */
 	menu_text_bytes(text, digits + at, sizeof(digits) - at);
 }
 
@@ -563,6 +574,7 @@ show_add(
 	if (menu->shown_count >= ZBL_MENU_SHOWN_MAX)
 		return;
 
+	/* Keeps the code. */
 	menu->shown[menu->shown_count] = (uint16_t)code;
 	menu->shown_count++;
 }
@@ -573,12 +585,14 @@ screen_is_list(
 	enum zbl_menu_screen screen)
 {
 	/* The three lists. */
-	if (screen == ZBL_MENU_KERNEL)
+	switch (screen) {
+	case ZBL_MENU_KERNEL:
+	case ZBL_MENU_SYSTEM:
+	case ZBL_MENU_DATA:
 		return 1;
-	if (screen == ZBL_MENU_SYSTEM)
-		return 1;
-	if (screen == ZBL_MENU_DATA)
-		return 1;
+	default:
+		break;
+	}
 
 	/* Reports any other screen. */
 	return 0;
@@ -611,6 +625,7 @@ main_row(
 	if (code == CODE_GAP)
 		return;
 
+	/* Every other row can be taken. */
 	row->kind = ZBL_MENU_ROW_ITEM;
 
 	/* Words each row by what it does. */
@@ -723,6 +738,7 @@ custom_row(
 	if (code == CODE_GAP)
 		return;
 
+	/* Every other row can be taken. */
 	row->kind = ZBL_MENU_ROW_ITEM;
 	menu_text_start(&detail, row->detail, sizeof(row->detail));
 
@@ -745,6 +761,7 @@ custom_row(
 			partition_name(menu, system.partition, &detail);
 		else
 			menu_text_bytes(&detail, system.name, system.length);
+
 		break;
 	case CODE_CUSTOM_DATA:
 		row_name(row, "Data");
@@ -754,10 +771,13 @@ custom_row(
 				data_length = menu_data_effective(menu, &data);
 			else
 				data_length = menu_data_of(&menu->made, &data);
+
+			/* Shows the data image's name. */
 			menu_text_bytes(&detail, data, data_length);
 		} else if (system.kind != ZBL_MENU_SYSTEM_NONE) {
 			menu_text(&detail, "in the partition");
 		}
+
 		break;
 	case CODE_CUSTOM_OPTIONS:
 		row_name(row, "Options");
@@ -833,17 +853,25 @@ list_takes(
 	if (menu->screen == ZBL_MENU_SYSTEM) {
 		if (item->kind != ZBL_BOOT_ITEM_SYSTEM || item->place != ZBL_BOOT_PLACE_FAT)
 			return 0;
+
+		/* Takes an image. */
 		return 1;
 	}
+
+	/* The data list shows the data images. */
 	if (menu->screen == ZBL_MENU_DATA) {
 		if (item->kind != ZBL_BOOT_ITEM_DATA || item->place != ZBL_BOOT_PLACE_FAT)
 			return 0;
+
+		/* Takes a data image. */
 		return 1;
 	}
 
 	/* The kernel list shows the boot volume's kernels, */
 	if (item->kind != ZBL_BOOT_ITEM_KERNEL)
 		return 0;
+
+	/* All of them on the boot volume belong. */
 	if (item->place == ZBL_BOOT_PLACE_FAT)
 		return 1;
 
@@ -851,6 +879,8 @@ list_takes(
 	menu_system_effective(menu, &system);
 	if (system.kind != ZBL_MENU_SYSTEM_PARTITION)
 		return 0;
+
+	/* The item must be on that partition. */
 	number = menu->machine->partitions[system.partition].number;
 	if (item->place != number)
 		return 0;
@@ -900,6 +930,7 @@ list_narrows(
 	if (!menu->listed)
 		return 0;
 
+	/* Counts the names. */
 	total = list_total(menu);
 
 	/* Reports a list long enough to narrow. */
@@ -931,6 +962,7 @@ list_fill(
 		return;
 	}
 
+	/* Remembers whether anything is listed. */
 	listed_any = 0;
 
 	/* The systems on partitions come first. */
@@ -938,6 +970,8 @@ list_fill(
 		count = menu->machine->partition_count;
 		if (count > ZBL_MENU_PARTITION_MAX)
 			count = ZBL_MENU_PARTITION_MAX;
+
+		/* Lists each partition the narrowing keeps, under one group line. */
 		grouped = 0;
 		for (partition = 0U; partition < count; partition++) {
 			menu_text_start(&text, name, sizeof(name));
@@ -945,8 +979,12 @@ list_fill(
 			matches = zbl_boot_name_matches(name, menu->filter);
 			if (!matches)
 				continue;
+
+			/* The group line comes before the first. */
 			if (!grouped)
 				show_add(menu, CODE_GROUP_INSTALLED);
+
+			/* Lists the partition. */
 			grouped = 1;
 			show_add(menu, CODE_PARTITION + partition);
 			listed_any = 1;
@@ -961,9 +999,13 @@ list_fill(
 		taken = list_takes(menu, item);
 		if (!taken)
 			continue;
+
+		/* Narrowed names are left out. */
 		matches = zbl_boot_name_matches(item->name, menu->filter);
 		if (!matches)
 			continue;
+
+		/* A new place starts a new group. */
 		if (item->place != place) {
 			place = item->place;
 			if (place == ZBL_BOOT_PLACE_FAT)
@@ -971,6 +1013,8 @@ list_fill(
 			else
 				show_add(menu, CODE_GROUP_PARTITION);
 		}
+
+		/* Lists the item. */
 		show_add(menu, list->order[index]);
 		listed_any = 1;
 	}
@@ -987,6 +1031,8 @@ list_fill(
 	/* What the disk's list had to leave out. */
 	if (list->truncated)
 		show_add(menu, CODE_TRUNCATED);
+
+	/* Says that files could not be read. */
 	if (menu->incomplete)
 		show_add(menu, CODE_UNREAD);
 }
@@ -1005,6 +1051,7 @@ list_row(
 	unsigned partition;
 	int current;
 
+	/* Starts the row's two texts. */
 	menu_text_start(&name, row->name, sizeof(row->name));
 	menu_text_start(&detail, row->detail, sizeof(row->detail));
 
@@ -1040,6 +1087,7 @@ list_row(
 				menu_text(&name, "No system was found.");
 			else
 				menu_text(&name, "No data image was found.");
+
 			break;
 		case CODE_TRUNCATED:
 			menu_text(&name, "Only the newest ");
@@ -1050,6 +1098,7 @@ list_row(
 			menu_text(&name, "Some files could not be read.");
 			break;
 		}
+
 		return;
 	}
 
@@ -1099,6 +1148,7 @@ list_enter(
 			menu_choose_data(menu, item);
 	}
 
+	/* Returns to the screen that opened the list. */
 	menu_back(menu);
 
 	/* Reports the screen behind to draw. */
@@ -1127,6 +1177,8 @@ current_row(
 	if (code >= CODE_PARTITION) {
 		if (system.kind != ZBL_MENU_SYSTEM_PARTITION || system.partition != code - CODE_PARTITION)
 			return 0;
+
+		/* Reports the chosen partition. */
 		return 1;
 	}
 
@@ -1137,16 +1189,23 @@ current_row(
 		same = menu_kernel_is(&kernel, item);
 		return same;
 	}
+
+	/* On the system list, the chosen image. */
 	if (menu->screen == ZBL_MENU_SYSTEM) {
 		if (system.kind != ZBL_MENU_SYSTEM_IMAGE)
 			return 0;
+
+		/* Compares its name. */
 		same = menu_name_is(system.name, system.length, item->name);
 		return same;
 	}
 
+	/* On the data list, the data image. */
 	length = menu_data_effective(menu, &data);
 	if (length == 0U)
 		return 0;
+
+	/* Compares its name. */
 	same = menu_name_is(data, length, item->name);
 
 	/* Reports whether it is the data image. */
@@ -1170,6 +1229,7 @@ select_current(
 		}
 	}
 
+	/* Nothing chosen is listed. */
 	select_first(menu);
 }
 
@@ -1270,6 +1330,7 @@ selection_move(
 		target = row_previous(menu, before);
 		if (target == menu->shown_count)
 			target = row_previous(menu, menu->shown_count);
+
 		break;
 	case ZBL_MENU_KEY_DOWN:
 		target = row_next(menu, before);
@@ -1277,6 +1338,7 @@ selection_move(
 			select_first(menu);
 			target = menu->selected;
 		}
+
 		break;
 	case ZBL_MENU_KEY_HOME:
 		select_first(menu);
@@ -1292,13 +1354,19 @@ selection_move(
 				step = row_previous(menu, target);
 			else
 				step = row_next(menu, target);
+
+			/* Stops where there is no further row. */
 			if (step == menu->shown_count)
 				break;
+
+			/* Takes the row. */
 			target = step;
 		}
+
 		break;
 	}
 
+	/* Takes the row found. */
 	menu->selected = target;
 
 	/* Reports a new selection. */
@@ -1326,13 +1394,18 @@ key_act(
 		moved = selection_move(menu, key->kind);
 		if (moved)
 			return ZBL_MENU_DRAW;
+
 		break;
 	case ZBL_MENU_KEY_ENTER:
 		if (menu->selected >= menu->shown_count || screens[menu->screen].enter == NULL)
 			break;
+
+		/* A row that is off does nothing. */
 		zbl_menu_row(menu, menu->selected, &row);
 		if (row.off)
 			break;
+
+		/* Acts on the row. */
 		action = screens[menu->screen].enter(menu, menu->shown[menu->selected]);
 		return action;
 	case ZBL_MENU_KEY_ESCAPE:
@@ -1357,6 +1430,7 @@ filter_act(
 	int list;
 	int narrows;
 
+	/* Only lists narrow. */
 	list = screen_is_list(menu->screen);
 
 	/* Escape clears the narrowing first, then goes back, then leaves. */
@@ -1364,27 +1438,40 @@ filter_act(
 		if (!list || menu->filter_length == 0U) {
 			if (menu->depth == 0U)
 				return ZBL_MENU_LEAVE;
+
+			/* Goes back a screen. */
 			menu_back(menu);
 			return ZBL_MENU_DRAW;
 		}
 
+		/* Clears the narrowing. */
 		menu->filter_length = 0U;
 	} else if (key->kind == ZBL_MENU_KEY_BACKSPACE) {
 		/* Takes back the last letter. */
 		if (!list || menu->filter_length == 0U)
 			return ZBL_MENU_NONE;
+
+		/* Drops the letter. */
 		menu->filter_length--;
 	} else {
 		/* A letter with Ctrl or Alt is not text; only a long list takes letters. */
 		if ((key->modifiers & (ZBL_BOOT_OVERRIDE_KMSG | ZBL_BOOT_OVERRIDE_ALT)) != 0U)
 			return ZBL_MENU_NONE;
+
+		/* Only printable ASCII is taken. */
 		if (key->character < ' ' || key->character > '~')
 			return ZBL_MENU_NONE;
+
+		/* Only a long list narrows. */
 		narrows = 0;
 		if (list)
 			narrows = list_narrows(menu);
+
+		/* A short list, or a full text, takes no letter. */
 		if (!narrows || menu->filter_length >= ZBL_MENU_FILTER_MAX)
 			return ZBL_MENU_NONE;
+
+		/* Appends the letter. */
 		menu->filter[menu->filter_length] = key->character;
 		menu->filter_length++;
 	}
@@ -1410,12 +1497,15 @@ note_build(
 	if (menu->seconds == 0U)
 		return;
 
+	/* Says when the saved settings start. */
 	menu_text(&note, "zedBSD starts in ");
 	menu_number(&note, menu->seconds);
 	if (menu->seconds == 1U)
 		menu_text(&note, " second");
 	else
 		menu_text(&note, " seconds");
+
+	/* Says how to stop it. */
 	menu_text(&note, " unless a key is pressed.");
 }
 
@@ -1431,6 +1521,7 @@ partition_name(
 	if (menu->machine->partition_count < 2U)
 		return;
 
+	/* Adds the number. */
 	menu_text(text, " ");
 	menu_number(text, menu->machine->partitions[partition].number);
 }
@@ -1452,6 +1543,8 @@ size_append(
 		unit = UINT64_C(1) << 20;
 		unit_name = " MB";
 	}
+
+	/* Gigabytes from 1,024 MB. */
 	if (size >= (UINT64_C(1) << 30)) {
 		unit = UINT64_C(1) << 30;
 		unit_name = " GB";
@@ -1461,9 +1554,12 @@ size_append(
 	rounded = size / unit;
 	if (size % unit >= unit / 2U)
 		rounded++;
+
+	/* Nothing is shown as 0. */
 	if (rounded == 0U)
 		rounded = 1U;
 
+	/* Writes the number and its unit. */
 	menu_number(text, rounded);
 	menu_text(text, unit_name);
 }
@@ -1494,6 +1590,7 @@ date_append(
 		return;
 	}
 
+	/* A date of this year says the time. */
 	two_digits(text, hour);
 	menu_text(text, ":");
 	two_digits(text, minute);
@@ -1508,6 +1605,8 @@ two_digits(
 	/* A single digit takes a leading zero. */
 	if (number < 10U)
 		menu_text(text, "0");
+
+	/* Writes the number. */
 	menu_number(text, number);
 }
 
@@ -1530,6 +1629,8 @@ item_detail(
 		size_append(text, item->size);
 		return;
 	}
+
+	/* A data image says what it keeps. */
 	if (item->kind == ZBL_BOOT_ITEM_DATA) {
 		menu_text(text, "keeps changes, ");
 		size_append(text, item->size);
@@ -1542,6 +1643,8 @@ item_detail(
 		menu_kernel_of(menu, menu->machine->saved, &saved);
 		in_use = menu_kernel_is(&saved, item);
 	}
+
+	/* Says it is in use, with its date. */
 	if (in_use) {
 		menu_text(text, "in use, ");
 		date_append(menu, text, item->modified);
@@ -1552,6 +1655,8 @@ item_detail(
 	before = 0;
 	if (item->place != ZBL_BOOT_PLACE_FAT)
 		before = menu_name_is("vmunix.old", 10U, item->name);
+
+	/* Says it is the one before. */
 	if (before) {
 		menu_text(text, "the one before, ");
 		date_append(menu, text, item->modified);
@@ -1563,12 +1668,15 @@ item_detail(
 	version_length = 0U;
 	if (item->place == ZBL_BOOT_PLACE_FAT)
 		version_length = zbl_boot_name_version(item->name, &version);
+
+	/* Says the version. */
 	if (version_length != 0U) {
 		menu_text(text, "version ");
 		menu_text_bytes(text, version, version_length);
 		return;
 	}
 
+	/* Any other file says its date. */
 	date_append(menu, text, item->modified);
 }
 
@@ -1589,6 +1697,7 @@ text_cut(
 	while (at > 0U && ((unsigned char)text->bytes[at] & 0xc0U) == 0x80U)
 		at--;
 
+	/* Writes the mark of the cut. */
 	text->bytes[at] = '.';
 	text->bytes[at + 1U] = '.';
 	text->bytes[at + 2U] = '.';
@@ -1604,6 +1713,7 @@ row_name(
 {
 	struct menu_text text;
 
+	/* Copies the text, cut to the room. */
 	menu_text_start(&text, row->name, sizeof(row->name));
 	menu_text(&text, name);
 }
@@ -1616,6 +1726,7 @@ row_detail(
 {
 	struct menu_text text;
 
+	/* Copies the text, cut to the room. */
 	menu_text_start(&text, row->detail, sizeof(row->detail));
 	menu_text(&text, detail);
 }

@@ -69,6 +69,7 @@ menu_config_init(
 	const struct zbl_menu_machine *machine;
 	struct zbl_config_report report;
 
+	/* Reads the configurations from the machine. */
 	machine = menu->machine;
 
 	/* Tells whether the saved text can be booted. */
@@ -85,6 +86,8 @@ menu_config_init(
 	menu->base.size = 0U;
 	if (menu->saved_good)
 		config_copy(&menu->base, machine->saved);
+
+	/* Tells whether boot0= names this volume. */
 	menu->boot0_ok = zbl_config_boot0_is(&menu->base, machine->uuid, machine->partuuid);
 
 	/* With nothing saved, the first partition is already chosen. */
@@ -94,6 +97,7 @@ menu_config_init(
 		menu->choice.partition = 0U;
 	}
 
+	/* Makes the configuration from the choices. */
 	menu_rebuild(menu);
 }
 
@@ -127,6 +131,8 @@ menu_rebuild(
 	data_length = 0U;
 	if (system.kind == ZBL_MENU_SYSTEM_IMAGE)
 		data_length = menu_data_effective(menu, &data);
+
+	/* Without one nothing is written. */
 	if (system.kind == ZBL_MENU_SYSTEM_IMAGE && data_length == 0U) {
 		menu->edit_refused = 1;
 	} else {
@@ -153,13 +159,13 @@ menu_base_set(
 {
 	const struct zbl_menu_machine *machine;
 
-	machine = menu->machine;
-
 	/* Takes the text and forgets what was chosen over the old one. */
 	config_copy(&menu->base, base);
 	choice_clear(&menu->choice);
+	machine = menu->machine;
 	menu->boot0_ok = zbl_config_boot0_is(&menu->base, machine->uuid, machine->partuuid);
 
+	/* Makes the configuration again. */
 	menu_rebuild(menu);
 }
 
@@ -182,11 +188,11 @@ menu_before_offered(
 
 	/* Settings equal to the saved ones offer nothing new. */
 	saved = menu->machine->saved;
-	same = 0;
-	if (saved != NULL)
+	if (saved != NULL) {
 		same = config_same(before, saved);
-	if (same)
-		return 0;
+		if (same)
+			return 0;
+	}
 
 	/* So do settings the menu already starts from. */
 	same = config_same(before, &menu->base);
@@ -261,6 +267,7 @@ menu_system_of(
 			length -= sizeof(BOOT0_PREFIX) - 1U;
 		}
 
+		/* It is the image's name. */
 		system->kind = ZBL_MENU_SYSTEM_IMAGE;
 		system->name = value;
 		system->length = length;
@@ -372,6 +379,7 @@ menu_kernel_of(
 			last = index + 1U;
 	}
 
+	/* Keeps the name. */
 	kernel->name = value + last;
 	kernel->length = length - last;
 
@@ -379,6 +387,7 @@ menu_kernel_of(
 	if (!on_root) {
 		if (last == 0U)
 			kernel->place = ZBL_BOOT_PLACE_FAT;
+
 		return;
 	}
 
@@ -405,6 +414,7 @@ menu_kernel_of(
 	if (partition < 0)
 		return;
 
+	/* The place is that partition's number. */
 	kernel->place = menu->machine->partitions[partition].number;
 }
 
@@ -431,6 +441,7 @@ menu_kernel_shown(
 		return;
 	}
 
+	/* Otherwise the base's kernel stays. */
 	menu_kernel_of(menu, &menu->base, kernel);
 }
 
@@ -498,6 +509,8 @@ menu_data_effective(
 	*name = "";
 	if (menu->choice.system != ZBL_MENU_SYSTEM_IMAGE)
 		return 0U;
+
+	/* It takes data.img or the first one. */
 	length = data_default(menu, name);
 
 	/* Reports the image found, or none. */
@@ -530,6 +543,8 @@ menu_kernel_is(
 		if (kernel->name[index] != item->name[index])
 			return 0;
 	}
+
+	/* The item's name must end there. */
 	if (item->name[kernel->length] != '\0')
 		return 0;
 
@@ -594,6 +609,7 @@ menu_choose_system_partition(
 	if (base.kind == ZBL_MENU_SYSTEM_PARTITION && base.partition == partition)
 		menu->choice.system = ZBL_MENU_SYSTEM_NONE;
 
+	/* Makes the configuration again. */
 	menu_rebuild(menu);
 }
 
@@ -620,6 +636,8 @@ menu_choose_system_image(
 	same = 0;
 	if (now.kind == ZBL_MENU_SYSTEM_IMAGE)
 		same = menu_name_is(now.name, now.length, image);
+
+	/* Then there is nothing to do. */
 	if (same)
 		return;
 
@@ -632,6 +650,8 @@ menu_choose_system_image(
 	same = 0;
 	if (base.kind == ZBL_MENU_SYSTEM_IMAGE)
 		same = menu_name_is(base.name, base.length, image);
+
+	/* Choosing the base's image forgets the choice. */
 	if (same) {
 		menu->choice.system = ZBL_MENU_SYSTEM_NONE;
 		menu_rebuild(menu);
@@ -650,10 +670,13 @@ menu_choose_system_image(
 		item = &list->items[list->order[index]];
 		if (item->kind != ZBL_BOOT_ITEM_KERNEL || item->place != ZBL_BOOT_PLACE_FAT)
 			continue;
+
+		/* Its version must be the image's. */
 		pairs = zbl_boot_names_pair(item->name, image);
 		if (!pairs)
 			continue;
 
+		/* Takes it. */
 		length = text_length(item->name);
 		(void)name_copy(menu->choice.kernel, item->name, length);
 		menu->choice.kernel_place = item->place;
@@ -662,6 +685,7 @@ menu_choose_system_image(
 		break;
 	}
 
+	/* Makes the configuration again. */
 	menu_rebuild(menu);
 }
 
@@ -695,6 +719,7 @@ menu_choose_kernel(
 	menu->choice.kernel_place = item->place;
 	menu->choice.kernel_set = 1;
 
+	/* Makes the configuration again. */
 	menu_rebuild(menu);
 }
 
@@ -718,6 +743,8 @@ menu_choose_data(
 		length = menu_data_of(&menu->base, &name);
 		same = menu_name_is(name, length, item->name);
 	}
+
+	/* The base's own image forgets the choice. */
 	if (same) {
 		menu->choice.data_set = 0;
 		menu_rebuild(menu);
@@ -729,6 +756,7 @@ menu_choose_data(
 	(void)name_copy(menu->choice.data, item->name, length);
 	menu->choice.data_set = 1;
 
+	/* Makes the configuration again. */
 	menu_rebuild(menu);
 }
 
@@ -743,6 +771,8 @@ config_copy(
 	/* Copies the text and its size. */
 	for (index = 0U; index < from->size; index++)
 		to->text[index] = from->text[index];
+
+	/* Then its size. */
 	to->size = from->size;
 }
 
@@ -810,6 +840,8 @@ bytes_start(
 	for (index = 0U; prefix[index] != '\0'; index++) {
 		if (index >= length)
 			return 0;
+
+		/* A different byte is no prefix. */
 		if (bytes[index] != prefix[index])
 			return 0;
 	}
@@ -838,6 +870,8 @@ name_copy(
 	/* Copies and terminates it. */
 	for (index = 0U; index < length; index++)
 		destination[index] = name[index];
+
+	/* Ends it. */
 	destination[length] = '\0';
 
 	/* Succeeded: the name is in place. */
@@ -884,12 +918,16 @@ partition_of(
 	prefixed = bytes_start(value, length, PARTUUID_PREFIX);
 	if (!prefixed || length != sizeof(PARTUUID_PREFIX) - 1U + PARTUUID_LENGTH)
 		return -1;
+
+	/* The UUID follows the prefix. */
 	value += sizeof(PARTUUID_PREFIX) - 1U;
 
 	/* Looks at each partition the menu offers. */
 	count = menu->machine->partition_count;
 	if (count > ZBL_MENU_PARTITION_MAX)
 		count = ZBL_MENU_PARTITION_MAX;
+
+	/* Compares the UUID with each one's. */
 	for (index = 0U; index < count; index++) {
 		partition = &menu->machine->partitions[index];
 		for (at = 0U; at < PARTUUID_LENGTH; at++) {
@@ -898,6 +936,8 @@ partition_of(
 			if (left != right)
 				break;
 		}
+
+		/* The whole UUID matched. */
 		if (at == PARTUUID_LENGTH)
 			return (int)index;
 	}
@@ -919,8 +959,11 @@ kernel_write(
 	menu_text_start(&text, value, sizeof(value));
 	if (menu->choice.kernel_place != ZBL_BOOT_PLACE_FAT)
 		menu_text(&text, ROOT_PREFIX "/boot/");
+
+	/* Then the file's name. */
 	menu_text(&text, menu->choice.kernel);
 
+	/* Writes the line. */
 	error = zbl_config_set(&menu->made, "kernel", value);
 
 	/* Reports what the editor said. */
@@ -943,6 +986,7 @@ partition_apply(
 	int image;
 	int on_root;
 
+	/* Words the chosen partition's rootpart= value. */
 	partition = &menu->machine->partitions[menu->choice.partition];
 	menu_text_start(&text, value, sizeof(value));
 	menu_text(&text, PARTUUID_PREFIX);
@@ -954,6 +998,8 @@ partition_apply(
 	given = value;
 	if (image && base == (int)menu->choice.partition)
 		given = NULL;
+
+	/* Writes the partition. */
 	error = zbl_config_choose_partition(&menu->made, &menu->scratch, given);
 	if (error != ZBL_CONFIG_OK)
 		return error;
@@ -974,9 +1020,12 @@ partition_apply(
 	on_root = 1;
 	if (length != 0U)
 		on_root = bytes_start(kernel, length, ROOT_PREFIX);
+
+	/* Only a kernel on the root partition changes. */
 	if (!on_root)
 		return ZBL_CONFIG_OK;
 
+	/* Writes the installed kernel. */
 	error = zbl_config_set(&menu->made, "kernel", ROOT_KERNEL_VALUE);
 
 	/* Reports what the editor said. */
@@ -1005,6 +1054,8 @@ image_apply(
 	kernel = NULL;
 	if (menu->choice.kernel_set && menu->choice.kernel_place == ZBL_BOOT_PLACE_FAT)
 		kernel = menu->choice.kernel;
+
+	/* Writes the image with its data image and kernel. */
 	error = zbl_config_choose_image(&menu->made, &menu->scratch, menu->choice.image, data, kernel);
 
 	/* Reports what the editor said. */
@@ -1029,9 +1080,12 @@ base_apply(
 		if (!copied)
 			return ZBL_CONFIG_BAD_VALUE;
 
+		/* Takes the kernel chosen by hand, if any. */
 		kernel = NULL;
 		if (menu->choice.kernel_set)
 			kernel = menu->choice.kernel;
+
+		/* Writes the three. */
 		error = zbl_config_choose_image(&menu->made, &menu->scratch, system, menu->choice.data, kernel);
 		return error;
 	}
@@ -1039,6 +1093,8 @@ base_apply(
 	/* A kernel alone changes its line only. */
 	if (!menu->choice.kernel_set)
 		return ZBL_CONFIG_OK;
+
+	/* Writes its line. */
 	error = kernel_write(menu);
 
 	/* Reports what the editor said. */
@@ -1113,8 +1169,12 @@ data_default(
 		data = data_is_listed(menu, item);
 		if (!data)
 			continue;
+
+		/* Remembers the first. */
 		if (first == NULL)
 			first = item->name;
+
+		/* data.img wins over it. */
 		same = menu_name_is("data.img", 8U, item->name);
 		if (same) {
 			first = item->name;
@@ -1153,6 +1213,7 @@ warning_build(
 	size_t version_length;
 	int passed;
 
+	/* Words the warning into its own room. */
 	machine = menu->machine;
 	menu_text_start(&text, menu->problem_text, sizeof(menu->problem_text));
 	menu_system_effective(menu, &system);
@@ -1167,6 +1228,8 @@ warning_build(
 			menu_text(&text, "-");
 			menu_text_bytes(&text, version, version_length);
 		}
+
+		/* Ends the sentence. */
 		menu_text(&text, " to it.");
 		return;
 	}
@@ -1175,6 +1238,8 @@ warning_build(
 	data_length = 0U;
 	if (system.kind == ZBL_MENU_SYSTEM_IMAGE)
 		data_length = menu_data_effective(menu, &data);
+
+	/* Nothing can be written without one. */
 	if (system.kind == ZBL_MENU_SYSTEM_IMAGE && data_length == 0U) {
 		menu->problem = MENU_PROBLEM_DATA_MISSING;
 		menu_text(&text, TEXT_NO_DATA);
@@ -1214,6 +1279,8 @@ warning_build(
 			menu_number(&text, boot_report.line);
 			menu_text(&text, ")");
 		}
+
+		/* Ends the sentence. */
 		menu_text(&text, ".");
 		return;
 	}
@@ -1241,6 +1308,8 @@ mismatch_check(
 	/* Only a written image has versions to compare. */
 	if (menu->edit_refused)
 		return;
+
+	/* Reads what was written. */
 	menu_system_of(menu, &menu->made, &system);
 	if (system.kind != ZBL_MENU_SYSTEM_IMAGE)
 		return;
@@ -1252,6 +1321,8 @@ mismatch_check(
 	pairs = 0;
 	if (kernel_copied && system_copied)
 		pairs = zbl_boot_names_pair(kernel_name, system_name);
+
+	/* Different versions are marked. */
 	if (!pairs)
 		menu->mismatched = 1;
 }
@@ -1279,16 +1350,23 @@ line_build(
 			pending = 1;
 			continue;
 		}
+
+		/* A carriage return before a new line is left out. */
 		if (text[index] == '\r' && index + 1U < size && text[index + 1U] == '\n')
 			continue;
+
+		/* A blank stands for the lines' ends. */
 		if (pending && at != 0U) {
 			menu->line[at] = ' ';
 			at++;
 		}
+
+		/* Keeps the byte. */
 		pending = 0;
 		menu->line[at] = (char)text[index];
 		at++;
 	}
 
+	/* Ends the line. */
 	menu->line[at] = '\0';
 }
