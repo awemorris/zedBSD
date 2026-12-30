@@ -30,6 +30,9 @@
 #define H264ENC_CHROMA_DC	1U
 #define H264ENC_CHROMA_AC	2U
 
+static int mb_load_block(uint8_t *kept, size_t kept_stride, const uint8_t *plane, size_t plane_stride, uint32_t width, uint32_t height, uint32_t x, uint32_t y, unsigned side, unsigned bytes);
+static void mb_pad(uint8_t *padded, const uint8_t *plane, size_t plane_stride, uint32_t width, uint32_t height, uint32_t x, uint32_t y, unsigned side, unsigned bytes);
+static void mb_split_chroma(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby);
 static void mb_transform_intra_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
 static void mb_transform_inter_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
 static void mb_transform_chroma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
@@ -72,18 +75,75 @@ h264enc_mb_tables(
 }
 
 /*
- * Tells whether a P picture can skip a macroblock, by the sum of the
- * differences of its samples from the reconstruction.
+ * Takes a macroblock of the picture into the planes kept of it, and tells
+ * whether it differs from the one of the picture before.
  */
 int
-h264enc_mb_can_skip(
-	const struct h264sw_enc *enc,
+h264enc_mb_load(
+	struct h264sw_enc *enc,
+	const struct media_encoder_picture *picture,
 	uint32_t mbx,
 	uint32_t mby)
 {
 	size_t luma;
 	size_t chroma;
+	size_t pairs;
+	uint32_t width;
+	uint32_t height;
+	int changed_y;
+	int changed_u;
+	int changed_v;
+
+	/* The luma. */
+	luma = (size_t)mby * 16U * enc->stride_y + (size_t)mbx * 16U;
+	changed_y = mb_load_block(enc->cur_y + luma, enc->stride_y, picture->plane[0], picture->stride[0],
+				  enc->width, enc->height, mbx * 16U, mby * 16U, 16U, 1U);
+
+	/* The chroma: I420's two planes, or NV12's pairs, which are split only when they changed. */
+	width = (enc->width + 1U) / 2U;
+	height = (enc->height + 1U) / 2U;
+	chroma = (size_t)mby * 8U * enc->stride_c + (size_t)mbx * 8U;
+	changed_v = 0;
+	if (enc->input == MEDIA_ENCODER_INPUT_I420) {
+		changed_u = mb_load_block(enc->cur_u + chroma, enc->stride_c, picture->plane[1], picture->stride[1],
+					  width, height, mbx * 8U, mby * 8U, 8U, 1U);
+		changed_v = mb_load_block(enc->cur_v + chroma, enc->stride_c, picture->plane[2], picture->stride[2],
+					  width, height, mbx * 8U, mby * 8U, 8U, 1U);
+	} else {
+		pairs = (size_t)mby * 8U * enc->stride_y + (size_t)mbx * 16U;
+		changed_u = mb_load_block(enc->cur_uv + pairs, enc->stride_y, picture->plane[1], picture->stride[1],
+					  width, height, mbx * 8U, mby * 8U, 8U, 2U);
+		if (changed_u != 0)
+			mb_split_chroma(enc, mbx, mby);
+	}
+
+	/* A change in any plane. */
+	if (changed_y != 0 || changed_u != 0 || changed_v != 0)
+		return 1;
+
+	/* Succeeded: the macroblock is the one of the picture before. */
+	return 0;
+}
+
+/*
+ * Tells whether a P picture can skip a macroblock: by its source, unchanged
+ * since it was written well enough, or by the sum of the differences of its
+ * samples from the reconstruction.
+ */
+int
+h264enc_mb_can_skip(
+	const struct h264sw_enc *enc,
+	uint32_t mbx,
+	uint32_t mby,
+	int changed)
+{
+	size_t luma;
+	size_t chroma;
 	uint32_t sum;
+
+	/* The same source as when it was written, at a quantizer no coarser than now: nothing new to say. */
+	if (changed == 0 && enc->coded_qp[mby * enc->mb_w + mbx] <= enc->qp)
+		return 1;
 
 	/* The luma, then the two chroma planes while the sum is below the limit. */
 	luma = (size_t)mby * 16U * enc->stride_y + (size_t)mbx * 16U;
@@ -163,8 +223,9 @@ h264enc_mb_write(
 {
 	uint32_t type;
 
-	/* The counts of the blocks that are not written stay 0. */
+	/* The counts of the blocks that are not written stay 0; the macroblock is written at this quantizer. */
 	h264enc_mb_skip(enc, mbx, mby);
+	enc->coded_qp[mby * enc->mb_w + mbx] = (uint8_t)enc->qp;
 
 	/*
 	 * An I_16x16 macroblock's type says its prediction (DC, 2) and its
@@ -210,6 +271,111 @@ h264enc_mb_rebuild(
 	/* The luma and the chroma. */
 	mb_rebuild_luma(enc, mbx, mby, is_idr, mb);
 	mb_rebuild_chroma(enc, mbx, mby, is_idr, mb);
+}
+
+/* Takes a square block of a plane into the kept one, the rows from the first that differs; 1 when one differed. */
+static int
+mb_load_block(
+	uint8_t *kept,
+	size_t kept_stride,
+	const uint8_t *plane,
+	size_t plane_stride,
+	uint32_t width,
+	uint32_t height,
+	uint32_t x,
+	uint32_t y,
+	unsigned side,
+	unsigned bytes)
+{
+	uint8_t padded[256];
+	const uint8_t *source;
+	size_t source_stride;
+	size_t row_bytes;
+	unsigned row;
+	int order;
+
+	/* The block in the plane, or a copy of it with the plane's edge repeated where it goes past it. */
+	row_bytes = (size_t)side * bytes;
+	if (x + side <= width && y + side <= height) {
+		source = plane + (size_t)y * plane_stride + (size_t)x * bytes;
+		source_stride = plane_stride;
+	} else {
+		mb_pad(padded, plane, plane_stride, width, height, x, y, side, bytes);
+		source = padded;
+		source_stride = row_bytes;
+	}
+
+	/* The rows that are as they were. */
+	for (row = 0U; row < side; row++) {
+		order = memcmp(kept + row * kept_stride, source + row * source_stride, row_bytes);
+		if (order != 0)
+			break;
+	}
+	if (row == side)
+		return 0;
+
+	/* The first row that differs and the ones after it are copied. */
+	for (; row < side; row++)
+		memcpy(kept + row * kept_stride, source + row * source_stride, row_bytes);
+
+	/* Succeeded: the block changed. */
+	return 1;
+}
+
+/* Copies a block that goes past a plane's right or bottom edge, the last sample and row repeated. */
+static void
+mb_pad(
+	uint8_t *padded,
+	const uint8_t *plane,
+	size_t plane_stride,
+	uint32_t width,
+	uint32_t height,
+	uint32_t x,
+	uint32_t y,
+	unsigned side,
+	unsigned bytes)
+{
+	uint32_t from_x;
+	uint32_t from_y;
+	unsigned column;
+	unsigned row;
+
+	/* Each sample from the nearest one in the plane. */
+	for (row = 0U; row < side; row++) {
+		from_y = y + row;
+		if (from_y >= height)
+			from_y = height - 1U;
+		for (column = 0U; column < side; column++) {
+			from_x = x + column;
+			if (from_x >= width)
+				from_x = width - 1U;
+			memcpy(padded + (size_t)(row * side + column) * bytes,
+			       plane + (size_t)from_y * plane_stride + (size_t)from_x * bytes, bytes);
+		}
+	}
+}
+
+/* Splits a macroblock of NV12's kept chroma pairs into the Cb and Cr planes. */
+static void
+mb_split_chroma(
+	struct h264sw_enc *enc,
+	uint32_t mbx,
+	uint32_t mby)
+{
+	const uint8_t *pairs;
+	size_t chroma;
+	unsigned x;
+	unsigned y;
+
+	/* Each pair of the 8 by 8 block: Cb, then Cr. */
+	pairs = enc->cur_uv + (size_t)mby * 8U * enc->stride_y + (size_t)mbx * 16U;
+	chroma = (size_t)mby * 8U * enc->stride_c + (size_t)mbx * 8U;
+	for (y = 0U; y < 8U; y++) {
+		for (x = 0U; x < 8U; x++) {
+			enc->cur_u[chroma + y * enc->stride_c + x] = pairs[y * enc->stride_y + x * 2U];
+			enc->cur_v[chroma + y * enc->stride_c + x] = pairs[y * enc->stride_y + x * 2U + 1U];
+		}
+	}
 }
 
 /* Transforms an intra macroblock's luma: the AC of each block, and the DC values through their Hadamard transform. */

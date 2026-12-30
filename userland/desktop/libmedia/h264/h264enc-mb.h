@@ -11,8 +11,9 @@
  * makes of them.  A key picture's macroblocks are Intra 16x16 with DC
  * prediction, a P picture's are P_L0_16x16 with a motion vector of zero.
  *
- * A picture's macroblocks are taken in raster order.  For each one that is
- * written, h264enc_mb_transform, h264enc_mb_write and h264enc_mb_rebuild are
+ * A picture's macroblocks are taken in raster order.  Each is first taken from
+ * the picture by h264enc_mb_load.  For each one that is written,
+ * h264enc_mb_transform, h264enc_mb_write and h264enc_mb_rebuild are then
  * called in turn; for each one that a P picture skips, h264enc_mb_skip.
  */
 
@@ -27,8 +28,9 @@
 
 /*
  * One open encoder, from open to close: the configuration it was made with,
- * the access unit that waits to be received, the picture being encoded
- * (cur_*), the decoder's picture as it stands (ref_*, rewritten in place, as
+ * the access unit that waits to be received, the picture last sent (cur_*,
+ * and for NV12 input its chroma as it came, interleaved, in cur_uv, whose rows
+ * are stride_y long), which the next one is compared with, the decoder's picture as it stands (ref_*, rewritten in place, as
  * no motion vector is other than zero) and the counts of the coded values of
  * every 4x4 block, which choose the codes of the blocks after them (9.2.1).
  * The planes are of whole macroblocks.
@@ -40,6 +42,7 @@ struct h264sw_enc {
 	uint32_t mb_h;
 	uint32_t stride_y;
 	uint32_t stride_c;
+	unsigned input;		/* the MEDIA_ENCODER_INPUT_* of the pictures */
 	uint32_t qp;
 	uint32_t key_interval;
 	uint32_t frame_num;
@@ -57,12 +60,14 @@ struct h264sw_enc {
 	uint8_t *cur_y;
 	uint8_t *cur_u;
 	uint8_t *cur_v;
+	uint8_t *cur_uv;
 	uint8_t *ref_y;
 	uint8_t *ref_u;
 	uint8_t *ref_v;
 	uint8_t *nz_y;
 	uint8_t *nz_u;
 	uint8_t *nz_v;
+	uint8_t *coded_qp;	/* each macroblock's quantizer when it was last written (not skipped); 255 before that */
 	uint8_t code_of_cbp[2][48];	/* the codeNum of each coded_block_pattern, intra and inter, made at the open */
 	uint8_t *rbsp;
 	struct media_encoder_stats stats;
@@ -89,11 +94,19 @@ struct h264enc_mb {
 void h264enc_mb_tables(struct h264sw_enc *enc);
 
 /*
- * Tells whether a P picture can skip the macroblock at mbx, mby: 1 when the
- * picture differs so little from the reconstruction that nothing is to be
- * written, else 0.
+ * Takes the macroblock at mbx, mby of the picture into cur_*, the last column
+ * and row of the picture repeated past its edge.  Returns 1 when it differs
+ * from what was there (the macroblock of the picture before), else 0.
  */
-int h264enc_mb_can_skip(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby);
+int h264enc_mb_load(struct h264sw_enc *enc, const struct media_encoder_picture *picture, uint32_t mbx, uint32_t mby);
+
+/*
+ * Tells whether a P picture can skip the macroblock at mbx, mby: 1 when the
+ * picture did not change there (changed, h264enc_mb_load's answer) since it
+ * was written at this quantizer or a finer one, or differs so little from the
+ * reconstruction that nothing is to be written, else 0.
+ */
+int h264enc_mb_can_skip(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int changed);
 
 /* Skips the macroblock at mbx, mby: it has no coded values. */
 void h264enc_mb_skip(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby);

@@ -37,8 +37,7 @@ static void enc_stats(const void *state, struct media_encoder_stats *stats);
 static void enc_close(void *state);
 
 static int build_parameter_sets(struct h264sw_enc *enc);
-static void copy_picture_planes(struct h264sw_enc *enc, const struct media_encoder_picture *pic, unsigned fmt);
-static int encode_frame(struct h264sw_enc *enc, int is_idr);
+static int encode_frame(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr);
 static void write_slice_header(const struct h264sw_enc *enc, struct h264enc_bits *bits, int is_idr);
 
 /* Software H.264 encoder operations table. */
@@ -132,6 +131,7 @@ enc_open(
 	enc->mb_h = (config->height + 15U) / 16U;
 	enc->stride_y = enc->mb_w * 16U;
 	enc->stride_c = enc->mb_w * 8U;
+	enc->input = config->input;
 	enc->qp = config->qp > 0U ? config->qp : 26U;
 	if (enc->qp < H264ENC_QP_MIN)
 		enc->qp = H264ENC_QP_MIN;
@@ -151,16 +151,31 @@ enc_open(
 	enc->nz_y = (uint8_t *)calloc(mb_count, 16U);
 	enc->nz_u = (uint8_t *)calloc(mb_count, 4U);
 	enc->nz_v = (uint8_t *)calloc(mb_count, 4U);
+	enc->coded_qp = (uint8_t *)malloc(mb_count);
 	enc->ps_buf = (uint8_t *)malloc(256U);
 	enc->au_buf = (uint8_t *)malloc(H264ENC_BUF_CAP);
 	enc->rbsp = (uint8_t *)malloc(H264ENC_BUF_CAP);
 	if (enc->cur_y == NULL || enc->cur_u == NULL || enc->cur_v == NULL ||
 	    enc->ref_y == NULL || enc->ref_u == NULL || enc->ref_v == NULL ||
 	    enc->nz_y == NULL || enc->nz_u == NULL || enc->nz_v == NULL ||
+	    enc->coded_qp == NULL ||
 	    enc->ps_buf == NULL || enc->au_buf == NULL || enc->rbsp == NULL) {
 		enc_close(enc);
 		return ENOMEM;
 	}
+
+	/* NV12's chroma pairs are kept as they come, to compare the next picture with. */
+	if (config->input == MEDIA_ENCODER_INPUT_NV12) {
+		enc->cur_uv = (uint8_t *)calloc(1U, (size_t)enc->stride_y * (size_t)(enc->mb_h * 8U));
+		if (enc->cur_uv == NULL) {
+			enc_close(enc);
+			return ENOMEM;
+		}
+	}
+
+	/* No macroblock is written yet. */
+	memset(enc->coded_qp, 255, mb_count);
+
 	h264enc_residual_init();
 	h264enc_mb_tables(enc);
 	if (build_parameter_sets(enc) != 0) {
@@ -181,7 +196,6 @@ enc_send(
 {
 	struct h264sw_enc *enc;
 	int is_idr;
-	unsigned fmt;
 	int error;
 	enc = (struct h264sw_enc *)state;
 	if (picture == NULL) {
@@ -190,9 +204,6 @@ enc_send(
 	}
 	if (enc->has_packet != 0)
 		return EAGAIN;
-	fmt = picture->plane[2] != NULL ?
-	      MEDIA_ENCODING_FORMAT_I420 : MEDIA_ENCODING_FORMAT_NV12;
-	copy_picture_planes(enc, picture, fmt);
 	is_idr = 0;
 	if (enc->force_idr != 0 || (flags & MEDIA_ENCODE_FORCE_KEY) != 0U ||
 	    enc->frames_since_idr >= enc->key_interval) {
@@ -208,11 +219,15 @@ enc_send(
 		saved_qp = enc->qp;
 		if ((flags & MEDIA_ENCODE_HIGH_QUALITY) != 0U && enc->qp > 8U)
 			enc->qp = 8U;
-		error = encode_frame(enc, is_idr);
+		error = encode_frame(enc, picture, is_idr);
 		enc->qp = saved_qp;
 	}
-	if (error != 0)
+
+	/* A picture that failed leaves the planes of the decoder behind, so the next one is a key picture. */
+	if (error != 0) {
+		enc->force_idr = 1;
 		return error;
+	}
 	enc->pkt_time = time_us;
 	enc->pkt_key = is_idr;
 	enc->has_packet = 1;
@@ -302,12 +317,14 @@ enc_close(
 	free(enc->cur_y);
 	free(enc->cur_u);
 	free(enc->cur_v);
+	free(enc->cur_uv);
 	free(enc->ref_y);
 	free(enc->ref_u);
 	free(enc->ref_v);
 	free(enc->nz_y);
 	free(enc->nz_u);
 	free(enc->nz_v);
+	free(enc->coded_qp);
 	free(enc->ps_buf);
 	free(enc->au_buf);
 	free(enc->rbsp);
@@ -404,70 +421,6 @@ build_parameter_sets(
 	return 0;
 }
 
-/* Copies input NV12 or I420 picture into macroblock-padded planar buffers. */
-static void
-copy_picture_planes(
-	struct h264sw_enc *enc,
-	const struct media_encoder_picture *pic,
-	unsigned fmt)
-{
-	uint32_t y;
-	uint32_t x;
-	uint32_t cw;
-	uint32_t ch;
-	const uint8_t *src_y;
-	const uint8_t *src_u;
-	const uint8_t *src_v;
-	for (y = 0U; y < enc->height; y++) {
-		src_y = pic->plane[0] + (size_t)y * pic->stride[0];
-		memcpy(enc->cur_y + (size_t)y * enc->stride_y, src_y,
-		       enc->width);
-		for (x = enc->width; x < enc->stride_y; x++) {
-			enc->cur_y[(size_t)y * enc->stride_y + x] =
-				src_y[enc->width - 1U];
-		}
-	}
-	for (y = enc->height; y < enc->mb_h * 16U; y++) {
-		memcpy(enc->cur_y + (size_t)y * enc->stride_y,
-		       enc->cur_y + (size_t)(enc->height - 1U) * enc->stride_y,
-		       enc->stride_y);
-	}
-	cw = (enc->width + 1U) / 2U;
-	ch = (enc->height + 1U) / 2U;
-	for (y = 0U; y < ch; y++) {
-		if (fmt == MEDIA_ENCODING_FORMAT_I420) {
-			src_u = pic->plane[1] + (size_t)y * pic->stride[1];
-			src_v = pic->plane[2] + (size_t)y * pic->stride[2];
-			memcpy(enc->cur_u + (size_t)y * enc->stride_c, src_u,
-			       cw);
-			memcpy(enc->cur_v + (size_t)y * enc->stride_c, src_v,
-			       cw);
-		} else {
-			src_u = pic->plane[1] + (size_t)y * pic->stride[1];
-			for (x = 0U; x < cw; x++) {
-				enc->cur_u[(size_t)y * enc->stride_c + x] =
-					src_u[x * 2U];
-				enc->cur_v[(size_t)y * enc->stride_c + x] =
-					src_u[x * 2U + 1U];
-			}
-		}
-		for (x = cw; x < enc->stride_c; x++) {
-			enc->cur_u[(size_t)y * enc->stride_c + x] =
-				enc->cur_u[(size_t)y * enc->stride_c + cw - 1U];
-			enc->cur_v[(size_t)y * enc->stride_c + x] =
-				enc->cur_v[(size_t)y * enc->stride_c + cw - 1U];
-		}
-	}
-	for (y = ch; y < enc->mb_h * 8U; y++) {
-		memcpy(enc->cur_u + (size_t)y * enc->stride_c,
-		       enc->cur_u + (size_t)(ch - 1U) * enc->stride_c,
-		       enc->stride_c);
-		memcpy(enc->cur_v + (size_t)y * enc->stride_c,
-		       enc->cur_v + (size_t)(ch - 1U) * enc->stride_c,
-		       enc->stride_c);
-	}
-}
-
 /*
  * Encodes one picture, the whole of it one I slice (is_idr) or P slice, into
  * enc->au_buf.
@@ -475,6 +428,7 @@ copy_picture_planes(
 static int
 encode_frame(
 	struct h264sw_enc *enc,
+	const struct media_encoder_picture *picture,
 	int is_idr)
 {
 	struct h264enc_bits bw;
@@ -484,6 +438,7 @@ encode_frame(
 	uint32_t skip_run;
 	uint8_t nal_hdr;
 	size_t out_sz;
+	int changed;
 	int skipped;
 
 	/* The slice header; a key picture starts with no coded values. */
@@ -499,10 +454,13 @@ encode_frame(
 	skip_run = 0U;
 	for (mby = 0U; mby < enc->mb_h; mby++) {
 		for (mbx = 0U; mbx < enc->mb_w; mbx++) {
-			/* A P picture skips a macroblock that has not moved from the reconstruction. */
+			/* The macroblock of the picture, and whether it changed since the one before. */
+			changed = h264enc_mb_load(enc, picture, mbx, mby);
+
+			/* A P picture skips a macroblock that has nothing new to say. */
 			skipped = 0;
 			if (is_idr == 0)
-				skipped = h264enc_mb_can_skip(enc, mbx, mby);
+				skipped = h264enc_mb_can_skip(enc, mbx, mby, changed);
 			if (skipped != 0) {
 				h264enc_mb_skip(enc, mbx, mby);
 				skip_run++;
