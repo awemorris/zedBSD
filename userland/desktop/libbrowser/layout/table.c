@@ -144,6 +144,7 @@ static int table_cell_aligns(const struct layout_box *cell);
 static void table_row_baselines(struct table_state *state, layout_unit *baselines, layout_unit *heights);
 static void table_shift(struct layout_box *cell, layout_unit offset);
 static void table_release(struct table_state *state);
+static int table_caption_least(struct layout_tree *tree, struct layout_box *box, layout_unit *caption_least);
 static layout_unit table_frame(const struct layout_box *box);
 static layout_unit table_frame_down(const struct layout_box *box);
 
@@ -173,9 +174,7 @@ layout_table(
 	layout_unit outer_width;
 	layout_unit rows_start;
 	layout_unit caption_least;
-	layout_unit frame;
 	layout_unit min_limit;
-	layout_unit least;
 	layout_unit total;
 	layout_unit sizing;
 	const struct layout_table_column *item;
@@ -236,8 +235,15 @@ layout_table(
 	if (state.columns > 0)
 		spacing = 2 * state.edge_x + state.across * (layout_unit)(state.columns - 1);
 
+	/* The narrowest content width the captions leave the table. */
+	error = table_caption_least(tree, box, &caption_least);
+	if (error != 0) {
+		table_release(&state);
+		return error;
+	}
+
 	if (fixed) {
-		/* The columns' widths come from the column elements and the first row; the table is as wide as its width, at least its fixed columns. */
+		/* The columns' widths come from the column elements and the first row; the table is as wide as its width, at least its fixed columns and captions. */
 		table_fixed_widths(box, &state);
 		sum_least = spacing;
 		for (column = 0; column < state.columns; column++) {
@@ -247,6 +253,8 @@ layout_table(
 		used = box->width;
 		if (used < sum_least)
 			used = sum_least;
+		if (used < caption_least)
+			used = caption_least;
 		box->grid_content = used;
 		if (used != box->width) {
 			containing = box->margin[CSS_LEFT] + table_frame(box) + box->width + box->margin[CSS_RIGHT];
@@ -263,28 +271,6 @@ layout_table(
 			sum_most += state.most[column];
 		}
 
-		/* The widest caption's narrowest width: the table's border box is at least as wide. */
-		caption_least = 0;
-		for (child = box->first_child; child != NULL; child = child->next) {
-			if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
-				continue;
-			error = layout_min_content(tree, child, &least);
-			if (error != 0) {
-				table_release(&state);
-				return error;
-			}
-			least += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT] + table_frame(child);
-			if (least > caption_least)
-				caption_least = least;
-		}
-
-		/* Converts the caption minimum from border-box width to table content width. */
-		frame = table_frame(box);
-		if (caption_least > frame)
-			caption_least -= frame;
-		else
-			caption_least = 0;
-
 		/* Resolves the table's min-width as a content width floor; percentages resolve to zero under an indefinite containing width. */
 		min_limit = 0;
 		if (box->style->min_width.unit == CSS_UNIT_PX) {
@@ -296,7 +282,7 @@ layout_table(
 				min_limit = layout_length_percent(containing_width, &box->style->min_width);
 		}
 		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER && min_limit > 0)
-			min_limit -= frame;
+			min_limit -= table_frame(box);
 		if (min_limit < 0)
 			min_limit = 0;
 		if (box->style->min_width.unit == CSS_UNIT_STRETCH && containing_width < LAYOUT_MEASURE_ROOM)
@@ -315,9 +301,7 @@ layout_table(
 			used = min_limit;
 		if (used < sum_least)
 			used = sum_least;
-		if ((box->style->width.unit == CSS_UNIT_AUTO ||
-		     (box->style->width.unit == CSS_UNIT_STRETCH && containing_width >= LAYOUT_MEASURE_ROOM)) &&
-		    used < caption_least && caption_least <= box->width)
+		if (used < caption_least)
 			used = caption_least;
 
 		/*
@@ -2588,6 +2572,43 @@ table_release(
 	free(state->free_from);
 	wb_vector_release(&state->rows);
 	wb_vector_release(&state->cells);
+}
+
+/* Finds the content width of a table whose border box is as wide as its widest caption's narrowest width (0 with none). */
+static int
+table_caption_least(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *caption_least)
+{
+	struct layout_box *child;
+	layout_unit least;
+	layout_unit widest;
+	int error;
+
+	/* The widest caption's narrowest margin box. */
+	widest = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->style->display != CSS_DISPLAY_TABLE_CAPTION)
+			continue;
+		error = layout_min_content(tree, child, &least);
+		if (error != 0)
+			return error;
+
+		/* The caption's own margins, borders and padding count. */
+		least += child->margin[CSS_LEFT] + child->margin[CSS_RIGHT] + table_frame(child);
+		if (least > widest)
+			widest = least;
+	}
+
+	/* The table's borders and padding are under the caption too. */
+	widest -= table_frame(box);
+	if (widest < 0)
+		widest = 0;
+
+	/* Succeeded: the narrowest content width. */
+	*caption_least = widest;
+	return 0;
 }
 
 /* Measures a box's borders and paddings across. */
