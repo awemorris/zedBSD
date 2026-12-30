@@ -56,7 +56,7 @@ static int caldav_collect(struct ce_ics *ics, struct caldav_parts *parts);
 static int caldav_collect_one(struct caldav_parts *parts, struct ce_part *part);
 static int caldav_nothing(const struct caldav_parts *parts);
 static const char *caldav_uid(struct ce_part *part);
-static int caldav_master(struct ce_item *item, const struct ce_group *group, const char *id, const char *etag);
+static int caldav_master(struct ce_item *item, const struct ce_group *group, const char *id, const char *etag, int *movable);
 static void caldav_detach(const struct ce_group *group, struct ce_when *when);
 static int caldav_unknown_zone(const struct ce_when *when);
 static int caldav_rules(struct ce_item *item, struct ce_part *part);
@@ -68,7 +68,7 @@ static const char *caldav_address(const char *value);
 static int caldav_is_self(const struct cd_self *self, const char *value);
 static unsigned caldav_partstat(struct ce_line *line);
 static int caldav_agent_client(struct ce_line *line);
-static void caldav_abilities(const struct caldav_people *people, struct ce_item *item, int frozen);
+static void caldav_abilities(const struct caldav_people *people, struct ce_item *item, int movable, int frozen);
 static void caldav_brief(struct ce_item *item);
 
 /*
@@ -98,12 +98,17 @@ cd_item_read(
 	struct ce_ics *ics;
 	struct ce_item *made;
 	struct ce_part *master;
+	const struct ce_line *turn_line;
+	const struct ce_line *rule_line;
+	const struct ce_line *date_line;
 	size_t group_count;
 	size_t series_groups;
 	size_t length_of;
 	size_t at;
 	int several;
+	int movable;
 	int brief;
+	int frozen;
 	int whole;
 	int differs;
 	int error;
@@ -212,16 +217,17 @@ cd_item_read(
 		error = ENOMEM;
 		goto done;
 	}
-	error = caldav_master(made, group, id, etag);
+	error = caldav_master(made, group, id, etag, &movable);
 	if (error != 0)
 		goto done;
 
 	/* A series repeats by the lines of its master; a single turn does not. */
+	turn_line = ce_line_next(master, "RECURRENCE-ID", NULL);
+	rule_line = ce_line_next(master, "RRULE", NULL);
+	date_line = ce_line_next(master, "RDATE", NULL);
 	made->kind = CE_ITEM_ONE;
-	if (ce_line_next(master, "RECURRENCE-ID", NULL) == NULL) {
-		if (ce_line_next(master, "RRULE", NULL) != NULL || ce_line_next(master, "RDATE", NULL) != NULL)
-			made->kind = CE_ITEM_SERIES;
-	}
+	if (turn_line == NULL && (rule_line != NULL || date_line != NULL))
+		made->kind = CE_ITEM_SERIES;
 	if (made->kind == CE_ITEM_SERIES) {
 		error = caldav_rules(made, master);
 		if (error != 0)
@@ -253,7 +259,10 @@ cd_item_read(
 	brief = 0;
 	if (length > CE_ITEM_RAW_MAX)
 		brief = 1;
-	caldav_abilities(&people, made, several != 0 || brief != 0);
+	frozen = 0;
+	if (several != 0 || brief != 0)
+		frozen = 1;
+	caldav_abilities(&people, made, movable, frozen);
 
 	/* The text stays as it came, when it fits and holds one event. */
 	if (brief == 0 && several == 0) {
@@ -472,13 +481,17 @@ caldav_uid(
 	return value;
 }
 
-/* Puts a copy of the series' master into the record, with the server's names. */
+/*
+ * Puts a copy of the series' master into the record, with the server's names.
+ * *movable tells whether its times can be moved at all.
+ */
 static int
 caldav_master(
 	struct ce_item *item,
 	const struct ce_group *group,
 	const char *id,
-	const char *etag)
+	const char *etag,
+	int *movable)
 {
 	struct ce_event *event;
 	unsigned kept;
@@ -501,15 +514,12 @@ caldav_master(
 	if (error != 0)
 		return error;
 
-	/*
-	 * A time in a zone nobody knows, or an end that cannot be read, is not
-	 * moved.  Whether it is allowed at all is decided later.
-	 */
+	/* A time in a zone nobody knows, or an end that cannot be read, is not moved. */
 	unknown_start = caldav_unknown_zone(&event->start);
 	unknown_end = caldav_unknown_zone(&event->end);
-	event->can = CE_CAN_WHEN;
+	*movable = 1;
 	if (unknown_start != 0 || unknown_end != 0 || (event->marks & CE_END_UNREAD) != 0)
-		event->can = 0;
+		*movable = 0;
 
 	/* A zone the object defines lives only as long as the series. */
 	caldav_detach(group, &event->start);
@@ -585,6 +595,7 @@ caldav_rules(
 {
 	static const char empty[] = "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n";
 	struct ce_ics *scratch;
+	struct ce_part *root;
 	struct ce_part *calendar;
 	char *text;
 	size_t length;
@@ -595,7 +606,8 @@ caldav_rules(
 	error = ce_ics_read(empty, sizeof(empty) - 1, &scratch);
 	if (error != 0)
 		return error;
-	calendar = ce_part_next(ce_ics_root(scratch), "VCALENDAR", NULL);
+	root = ce_ics_root(scratch);
+	calendar = ce_part_next(root, "VCALENDAR", NULL);
 	error = ce_part_copy(calendar, part, NULL);
 	if (error != 0) {
 		ce_ics_free(scratch);
@@ -991,13 +1003,13 @@ static void
 caldav_abilities(
 	const struct caldav_people *people,
 	struct ce_item *item,
+	int movable,
 	int frozen)
 {
 	struct ce_event *event;
 	unsigned own;
 	unsigned can;
 	unsigned tells;
-	unsigned movable;
 	int host;
 
 	/* Without an organizer no server sends anything, and the event is the user's. */
@@ -1036,8 +1048,7 @@ caldav_abilities(
 		can = CE_CAN_ALARM | CE_CAN_DELETE | CE_CAN_QUIET | CE_CAN_QUIET_ONE;
 	}
 
-	/* The master said before whether the time can be moved at all. */
-	movable = event->can & CE_CAN_WHEN;
+	/* A time that cannot be moved at all stays, whoever asks. */
 	if (movable == 0)
 		can &= ~CE_CAN_WHEN;
 	if (frozen != 0)

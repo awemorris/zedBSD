@@ -52,6 +52,12 @@ static void compare_free(const struct ce_item *item, const char *change, int lin
 static const struct ce_person *person_of(const struct ce_event *event, const char *mail);
 static void test_people(void);
 static void test_abilities(void);
+static void test_odd(void);
+static void refused(const char *text, size_t length, int wanted, int line);
+static void test_large(void);
+static void test_damaged(void);
+static void damaged(const char *text, size_t length);
+static char *described(const char *rule, size_t bytes, size_t *length);
 static void ability_case(int organizer, int agent, int in_turn, int scheduling, unsigned can, unsigned tells, int line);
 static void test_one_object(const char *text, unsigned kind, const char *turns, int line);
 
@@ -72,6 +78,15 @@ main(void)
 
 	/* I4: what may be done, and whom it tells. */
 	test_abilities();
+
+	/* I5: objects with no master, no event or two events, and broken ones. */
+	test_odd();
+
+	/* I6: an object too large to keep. */
+	test_large();
+
+	/* I7: damaged objects. */
+	test_damaged();
 
 	/* The last line tells the result. */
 	if (failures != 0) {
@@ -621,4 +636,282 @@ test_abilities(void)
 		check((item->event->marks & TELLS_ALL) == 0, "no one is told", __LINE__);
 		ce_item_free(item);
 	}
+}
+
+/* Reads an object that must be refused with that error. */
+static void
+refused(
+	const char *text,
+	size_t length,
+	int wanted,
+	int line)
+{
+	struct ce_item *item;
+	int error;
+
+	item = NULL;
+	error = cd_item_read(text, length, "/cal/1.ics", NULL, &self_scheduling, &item);
+	if (error != wanted)
+		printf("error %d\n", error);
+	check(error == wanted && item == NULL, "refused", line);
+	ce_item_free(item);
+}
+
+/* I5: a turn without its master, no event, two events, and broken objects. */
+static void
+test_odd(void)
+{
+	static const char orphan[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+		"BEGIN:VEVENT\r\nUID:o@example.com\r\nRECURRENCE-ID:20260112T090000Z\r\n"
+		"DTSTART:20260112T100000Z\r\nDTEND:20260112T110000Z\r\nSUMMARY:Invited once\r\n"
+		"ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@example.com\r\nEND:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	static const char task[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t@example.com\r\nDTSTART:20260112T100000Z\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+	static const char memo[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:j@example.com\r\nDTSTART:20260112T100000Z\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n";
+	static const char cancelled[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:c@example.com\r\nDTSTART:20260112T100000Z\r\n"
+		"STATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static const char no_start[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:n@example.com\r\nSUMMARY:No start\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static const char two[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+		"BEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:20260110T090000Z\r\nDTEND:20260110T100000Z\r\nSUMMARY:First\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:b@example.com\r\nDTSTART:20260111T090000Z\r\nDTEND:20260111T100000Z\r\nSUMMARY:Second\r\n"
+		"ATTENDEE:mailto:guest@example.com\r\nEND:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	static const char open_end[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e@example.com\r\nDTSTART:20260112T100000Z\r\n";
+	static const char latin[] =
+		"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:l@example.com\r\nDTSTART:20260112T100000Z\r\nSUMMARY:caf\xe9\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	struct ce_item *item;
+	struct ce_item *back;
+	struct seen through;
+	char *big;
+	size_t length;
+
+	/* A turn alone is seen as it is, and is not a change of a record. */
+	item = read_item(orphan, &self_scheduling, __LINE__);
+	if (item != NULL) {
+		check(item->kind == CE_ITEM_ONE, "a single record", __LINE__);
+		check(item->raw != NULL, "with its text", __LINE__);
+		back = round_trip(item, __LINE__);
+		if (back != NULL) {
+			walk_item(back, &through);
+			check(strcmp(through.text, "20260112T090000 1768212000 1768215600 Invited once|") == 0, "the turn is seen", __LINE__);
+			ce_item_free(back);
+		}
+		ce_item_free(item);
+	}
+
+	refused(task, sizeof(task) - 1, ENOENT, __LINE__);
+	refused(memo, sizeof(memo) - 1, ENOENT, __LINE__);
+	refused(cancelled, sizeof(cancelled) - 1, ENOENT, __LINE__);
+	refused(no_start, sizeof(no_start) - 1, EINVAL, __LINE__);
+	refused(open_end, sizeof(open_end) - 1, EINVAL, __LINE__);
+	refused(latin, sizeof(latin) - 1, EINVAL, __LINE__);
+	refused("", 0, EINVAL, __LINE__);
+	refused("not a calendar\r\n", 16, EINVAL, __LINE__);
+	refused("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n\0x", sizeof("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n\0x") - 1, EINVAL, __LINE__);
+
+	/* Over the limit of a calendar file. */
+	length = CE_ICS_MAX + 1;
+	big = malloc(length);
+	memset(big, 'x', length);
+	refused(big, length, EINVAL, __LINE__);
+	free(big);
+
+	/* Two events: the first is shown, and nothing is done with it. */
+	item = read_item(two, &self_scheduling, __LINE__);
+	if (item != NULL) {
+		check(item->event->title != NULL && strcmp(item->event->title, "First") == 0, "the first", __LINE__);
+		check(item->event->can == 0, "nothing is done", __LINE__);
+		check(item->raw == NULL, "no text to write back", __LINE__);
+		check(item->event->person_count == 0, "the other's people are not this event's", __LINE__);
+		ce_item_free(item);
+	}
+}
+
+/* An object with a description of that many bytes, in folded lines. */
+static char *
+described(
+	const char *rule,
+	size_t bytes,
+	size_t *length)
+{
+	char *text;
+	size_t room;
+	size_t used;
+	size_t i;
+
+	room = bytes + bytes / 16 + 1024;
+	text = malloc(room);
+	used = (size_t)snprintf(text, room, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:big@example.com\r\n"
+				"DTSTART:20260110T090000Z\r\nDTEND:20260110T100000Z\r\nSUMMARY:Big\r\nLOCATION:Room\r\n"
+				"ORGANIZER:mailto:me@example.com\r\nATTENDEE:mailto:guest@example.com\r\n%sDESCRIPTION:", rule);
+	for (i = 0; i < bytes; i++) {
+		if (i % 64 == 63) {
+			memcpy(text + used, "\r\n ", 3);
+			used += 3;
+		}
+		text[used] = 'd';
+		used++;
+	}
+	used += (size_t)snprintf(text + used, room - used, "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+	*length = used;
+
+	/* Succeeded: the caller frees it. */
+	return text;
+}
+
+/* I6: an object over the size a record keeps is told by its title and times alone. */
+static void
+test_large(void)
+{
+	static const char *const rules[] = { "", "RRULE:FREQ=WEEKLY;COUNT=3\r\n" };
+	struct ce_item *item;
+	struct ce_item *back;
+	struct ce_group *group;
+	const struct ce_item *one;
+	struct seen through;
+	char *text;
+	size_t length;
+	int series;
+	int error;
+
+	for (series = 0; series < 2; series++) {
+		text = described(rules[series], 520 * 1024, &length);
+		item = read_item(text, &self_scheduling, __LINE__);
+		free(text);
+		if (item == NULL)
+			continue;
+		check(item->raw == NULL, "no text", __LINE__);
+		check(item->event->can == 0, "nothing is done", __LINE__);
+		check(item->event->title != NULL && strcmp(item->event->title, "Big") == 0, "the title", __LINE__);
+		check(item->event->start.clock.hour == 9 && item->event->end.clock.hour == 10, "the times", __LINE__);
+		check(item->event->notes == NULL && item->event->place == NULL && item->event->person_count == 0, "nothing else", __LINE__);
+		check(item->partly == series, "a series is told in part", __LINE__);
+		back = round_trip(item, __LINE__);
+		ce_item_free(item);
+		if (back == NULL)
+			continue;
+		walk_item(back, &through);
+		if (series == 0)
+			check(strcmp(through.text, "20260110T090000 1768035600 1768039200 Big|") == 0, "one turn", __LINE__);
+		else
+			check(strcmp(through.text, "20260110T090000 1768035600 1768039200 Big|20260117T090000 1768640400 1768644000 Big|"
+					    "20260124T090000 1769245200 1769248800 Big|") == 0, "three turns", __LINE__);
+		group = NULL;
+		one = back;
+		error = ce_items_group(&one, 1, &group);
+		check(error == 0 && group != NULL && group->master->can == 0, "and nothing is done in it", __LINE__);
+		ce_group_free(group);
+		ce_item_free(back);
+	}
+
+	/* One just under the limit keeps its text. */
+	text = described("", 440 * 1024, &length);
+	check(length <= CE_ITEM_RAW_MAX, "under the limit", __LINE__);
+	item = read_item(text, &self_scheduling, __LINE__);
+	if (item != NULL) {
+		check(item->raw != NULL && item->event->can != 0, "kept whole", __LINE__);
+		ce_item_free(item);
+	}
+	free(text);
+}
+
+/* Reads a damaged object; what comes back must be usable, and nothing may crash. */
+static void
+damaged(
+	const char *text,
+	size_t length)
+{
+	struct ce_item *item;
+	struct ce_item *back;
+	struct ce_group *group;
+	const struct ce_item *one;
+	char *copy;
+	char *record;
+	size_t record_length;
+	int error;
+
+	/* A copy of exactly the length, so that reading past it is seen. */
+	copy = malloc(length + (length == 0));
+	memcpy(copy, text, length);
+	item = NULL;
+	error = cd_item_read(copy, length, "/cal/1.ics", "\"e\"", &self_scheduling, &item);
+	free(copy);
+	check(error == 0 || error == EINVAL || error == ENOENT || error == EMSGSIZE, "the error of a damaged object", __LINE__);
+	check((error == 0) == (item != NULL), "a record with no error", __LINE__);
+	if (item == NULL)
+		return;
+
+	/* The record can be written, read back and put into a series. */
+	record = NULL;
+	record_length = 0;
+	error = ce_item_write(item, &record, &record_length);
+	check(error == 0, "a record that was read can be written", __LINE__);
+	ce_item_free(item);
+	if (error != 0)
+		return;
+	back = NULL;
+	error = ce_item_read(record, record_length, &back);
+	check(error == 0, "and read back", __LINE__);
+	free(record);
+	if (error != 0)
+		return;
+	group = NULL;
+	one = back;
+	error = ce_items_group(&one, 1, &group);
+	check(error == 0 || error == EINVAL, "and grouped", __LINE__);
+	ce_group_free(group);
+	ce_item_free(back);
+}
+
+/* I7: one byte changed in many ways, and every cut. */
+static void
+test_damaged(void)
+{
+	static const char source[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+		"BEGIN:VTIMEZONE\r\nTZID:Office Time\r\n"
+		"BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0300\r\nTZOFFSETTO:+0300\r\nEND:STANDARD\r\n"
+		"END:VTIMEZONE\r\n"
+		"BEGIN:VEVENT\r\nUID:d@example.com\r\nDTSTART;TZID=Office Time:20260105T100000\r\nDURATION:PT1H\r\n"
+		"RRULE:FREQ=WEEKLY;COUNT=5\r\nEXDATE;TZID=Office Time:20260119T100000\r\n"
+		"SUMMARY:Damaged\r\nDESCRIPTION:Line\\none\r\nORGANIZER;CN=\"B, C\":mailto:boss@example.com\r\n"
+		"ATTENDEE;PARTSTAT=ACCEPTED;CN=Me:mailto:me@example.com\r\n"
+		"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:d@example.com\r\nRECURRENCE-ID;TZID=Office Time:20260112T100000\r\n"
+		"DTSTART;TZID=Office Time:20260112T120000\r\nSUMMARY:Moved\r\nATTENDEE:mailto:me@example.com\r\nEND:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	static const char marks[] = ":;=\"\r\n \t,./-+^\\BEGINEND0123456789\x80\xc3\xff\0";
+	unsigned state;
+	char *copy;
+	size_t length;
+	size_t at;
+	size_t cut;
+	int i;
+
+	length = sizeof(source) - 1;
+	for (cut = 0; cut < length; cut++)
+		damaged(source, cut);
+
+	/* Five thousand changes of one byte, the same ones every run. */
+	state = 7;
+	copy = malloc(length);
+	for (i = 0; i < 5000; i++) {
+		memcpy(copy, source, length);
+		state = state * 1103515245U + 12345U;
+		at = (state >> 8) % length;
+		state = state * 1103515245U + 12345U;
+		if ((i & 1) != 0)
+			copy[at] = marks[(state >> 8) % (sizeof(marks) - 1)];
+		else
+			copy[at] = (char)(state >> 16);
+		damaged(copy, length);
+	}
+	free(copy);
 }
