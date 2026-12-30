@@ -1680,6 +1680,7 @@ static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static void cascade_highlight_filter(struct css_engine *engine, struct wb_vector *list);
+static void cascade_letter_filter(struct wb_vector *list);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_svg_foreign_moved(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
@@ -7419,6 +7420,50 @@ cascade_highlight_filter(
 	list->count = kept;
 }
 
+/*
+ * Drops from the declarations of a ::first-letter the properties it does not take: those of a box of its own size, place and
+ * contents, of a flex or grid item, and of whole lines (the font, the color, the background, the margins and the like stay).
+ */
+static void
+cascade_letter_filter(
+	struct wb_vector *list)
+{
+	struct cascade_match *matches;
+	size_t index;
+	size_t kept;
+	int property;
+
+	matches = list->items;
+	kept = 0;
+	for (index = 0; index < list->count; index++) {
+		/* A value waiting for var() is weighed by its property, a shorthand by the longhand it starts with. */
+		property = matches[index].declaration->property;
+		if (property == CSS_PROP_PENDING)
+			property = css_property_first_longhand(matches[index].declaration->pending_property);
+
+		switch (property) {
+		case CSS_PROP_DISPLAY: case CSS_PROP_POSITION: case CSS_PROP_CLEAR: case CSS_PROP_CONTENT:
+		case CSS_PROP_TOP: case CSS_PROP_RIGHT: case CSS_PROP_BOTTOM: case CSS_PROP_LEFT: case CSS_PROP_Z_INDEX:
+		case CSS_PROP_INSET_BLOCK_START: case CSS_PROP_INSET_BLOCK_END:
+		case CSS_PROP_INSET_INLINE_START: case CSS_PROP_INSET_INLINE_END:
+		case CSS_PROP_WIDTH: case CSS_PROP_MIN_WIDTH: case CSS_PROP_MAX_WIDTH:
+		case CSS_PROP_HEIGHT: case CSS_PROP_MIN_HEIGHT: case CSS_PROP_MAX_HEIGHT:
+		case CSS_PROP_INLINE_SIZE: case CSS_PROP_MIN_INLINE_SIZE: case CSS_PROP_MAX_INLINE_SIZE:
+		case CSS_PROP_BLOCK_SIZE: case CSS_PROP_MIN_BLOCK_SIZE: case CSS_PROP_MAX_BLOCK_SIZE:
+		case CSS_PROP_OVERFLOW_X: case CSS_PROP_OVERFLOW_Y: case CSS_PROP_OVERFLOW_INLINE: case CSS_PROP_OVERFLOW_BLOCK:
+		case CSS_PROP_ORDER: case CSS_PROP_FLEX_GROW: case CSS_PROP_FLEX_SHRINK: case CSS_PROP_FLEX_BASIS:
+		case CSS_PROP_TEXT_ALIGN: case CSS_PROP_TEXT_INDENT: case CSS_PROP_TEXT_WRAP_MODE: case CSS_PROP_WHITE_SPACE_COLLAPSE:
+		case CSS_PROP_DIRECTION: case CSS_PROP_CURSOR:
+		case CSS_PROP_OUTLINE_WIDTH: case CSS_PROP_OUTLINE_STYLE: case CSS_PROP_OUTLINE_COLOR: case CSS_PROP_OUTLINE_OFFSET:
+			continue;
+		default:
+			matches[kept++] = matches[index];
+			break;
+		}
+	}
+	list->count = kept;
+}
+
 /* Computes the style of an element's ::highlight() of a name (css.h). */
 int
 css_engine_compute_highlight(
@@ -8571,9 +8616,11 @@ cascade_compute(
 		return error;
 	}
 
-	/* A highlight takes only the properties that paint over the text. */
+	/* A highlight takes only the properties that paint over the text, and a first letter those of a letter. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
 		cascade_highlight_filter(engine, &list);
+	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
+		cascade_letter_filter(&list);
 
 	/* Sorts them into cascade order (an empty list has no storage to sort). */
 	matches = list.items;
@@ -8635,6 +8682,8 @@ cascade_compute(
 	/* A highlight's shorthand that waited for var() has made longhands it does not take: they are dropped now. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
 		cascade_highlight_filter(engine, &list);
+	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
+		cascade_letter_filter(&list);
 
 	/* The list may have been rebuilt. */
 	matches = list.items;
