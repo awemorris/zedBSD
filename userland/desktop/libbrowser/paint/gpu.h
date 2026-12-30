@@ -283,7 +283,9 @@ struct paint_gpu {
  * window: the instance, the device with its queue, the image (color
  * attachment and transfer source, in format) with its memory and view,
  * its extent, and the command buffer and fence of the copy that reads it
- * back.  operation names the Vulkan call that failed last.
+ * back.  operation names the Vulkan call that failed last.  shared_images
+ * says that the device was made with the extensions that read images of
+ * other devices (gpu/share.h).
  */
 struct paint_offscreen {
 	VkInstance instance;
@@ -300,6 +302,7 @@ struct paint_offscreen {
 	VkCommandPool pool;
 	VkCommandBuffer command;
 	VkFence fence;
+	int shared_images;
 	const char *operation;
 };
 

@@ -8552,6 +8552,9 @@ browser_offscreen_target(
 	gpu->physical = offscreen->offscreen.physical;
 	gpu->device = offscreen->offscreen.device;
 	gpu->queue_family = offscreen->offscreen.family;
+	gpu->flags = 0U;
+	if (offscreen->offscreen.shared_images)
+		gpu->flags |= BROWSER_GPU_SHARED_IMAGES;
 
 	/* The image, left as the copy that reads it back needs. */
 	target->image = offscreen->offscreen.image;

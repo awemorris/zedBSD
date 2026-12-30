@@ -56,6 +56,7 @@
 
 #include "base/os-system.h"
 #include "base/stats.h"
+#include "gpu/share.h"
 
 #include <errno.h>
 #include <math.h>
@@ -7760,6 +7761,7 @@ offscreen_device(
 	uint32_t index;
 	uint32_t family;
 	float priority;
+	int shares;
 	VkResult error;
 
 #ifdef _WIN32
@@ -7772,7 +7774,7 @@ offscreen_device(
 	wb_os_library_close(loader);
 #endif
 
-	/* The instance, without any surface extension. */
+	/* The instance, without any surface extension, and with those of shared images where the system has them. */
 	memset(&application, 0, sizeof(application));
 	application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 	application.pApplicationName = "browser";
@@ -7780,6 +7782,11 @@ offscreen_device(
 	memset(&instance_info, 0, sizeof(instance_info));
 	instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance_info.pApplicationInfo = &application;
+	shares = gpu_share_instance_offered();
+	if (shares) {
+		instance_info.enabledExtensionCount = GPU_SHARE_INSTANCE_EXTENSIONS;
+		instance_info.ppEnabledExtensionNames = gpu_share_instance_extensions;
+	}
 	offscreen->operation = "vkCreateInstance";
 	error = vkCreateInstance(&instance_info, NULL, &offscreen->instance);
 	if (error != VK_SUCCESS)
@@ -7827,12 +7834,19 @@ offscreen_device(
 	create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	create.queueCreateInfoCount = 1U;
 	create.pQueueCreateInfos = &queue;
+	if (shares)
+		shares = gpu_share_usable(offscreen->instance, offscreen->physical);
+	if (shares) {
+		create.enabledExtensionCount = GPU_SHARE_EXTENSIONS;
+		create.ppEnabledExtensionNames = gpu_share_extensions;
+	}
 	offscreen->operation = "vkCreateDevice";
 	error = vkCreateDevice(offscreen->physical, &create, NULL, &offscreen->device);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* Succeeded: the device and its queue. */
+	offscreen->shared_images = shares;
 	vkGetDeviceQueue(offscreen->device, offscreen->family, 0U, &offscreen->queue);
 	return VK_SUCCESS;
 }

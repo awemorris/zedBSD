@@ -40,7 +40,7 @@
 /* The most swapchain images the presenter takes. */
 #define PRESENT_IMAGES_MAX	8U
 
-/* The most instance extensions the presenter names: the window's and the three of the present fences. */
+/* The most instance extensions the presenter names: the window's, the three of the present fences and the two of shared images. */
 #define PRESENT_EXTENSIONS_MAX	32U
 
 
@@ -62,6 +62,8 @@ static VkResult present_copy_fit(struct shell_present *present, struct shell_pre
 static void present_copy_free(struct shell_present *present, struct shell_present_copy *copy);
 static int present_instance_extensions(const char *const *base, uint32_t base_count, const char **names, uint32_t *count);
 static int present_device_fences(struct shell_present *present);
+static int present_share_extensions(const char *const *base, uint32_t base_count, const char **names, uint32_t *count);
+static int present_device_share(struct shell_present *present);
 static void present_fences_free(struct shell_present *present);
 static void present_fences_clear(struct shell_present *present);
 
@@ -117,6 +119,13 @@ shell_present_open(
 		extension_count = name_count;
 		present->fences_ok = 1;
 	}
+
+	/* The extensions that read images of other devices are named too where the instance has them. */
+	if (present_share_extensions(extensions, extension_count, names, &name_count)) {
+		extensions = names;
+		extension_count = name_count;
+		present->share_instance = 1;
+	}
 	memset(&instance, 0, sizeof(instance));
 	instance.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance.pApplicationInfo = &application;
@@ -166,6 +175,9 @@ shell_present_open(
 	gpu.physical = present->physical;
 	gpu.device = present->device;
 	gpu.queue_family = present->family;
+	gpu.flags = 0U;
+	if (present->shared_images)
+		gpu.flags |= BROWSER_GPU_SHARED_IMAGES;
 	browser_view_set_gpu(view, &gpu);
 
 	/* The view's renderer for the swapchain's images, made before the first frame (a GPU that cannot draw is known now, and the window is drawn with the CPU instead). */
@@ -222,6 +234,9 @@ shell_present_attach(
 	gpu.physical = present->physical;
 	gpu.device = present->device;
 	gpu.queue_family = present->family;
+	gpu.flags = 0U;
+	if (present->shared_images)
+		gpu.flags |= BROWSER_GPU_SHARED_IMAGES;
 	browser_view_set_gpu(view, &gpu);
 
 	/* Its renderer, made before the first frame. */
@@ -669,7 +684,7 @@ present_device(
 	VkDeviceQueueCreateInfo queue;
 	VkDeviceCreateInfo create;
 	VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance;
-	const char *extensions[2];
+	const char *extensions[4];
 	float priority;
 	uint32_t count;
 	uint32_t family_count;
@@ -717,7 +732,7 @@ present_device(
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 
-	/* One queue of that family, the swapchain extension, and the present fences where the device has them. */
+	/* One queue of that family, the swapchain extension, the present fences where the device has them, and the reading of other devices' images. */
 	priority = 1.0f;
 	memset(&queue, 0, sizeof(queue));
 	queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -725,7 +740,6 @@ present_device(
 	queue.queueCount = 1U;
 	queue.pQueuePriorities = &priority;
 	extensions[0] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-	extensions[1] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
 	memset(&maintenance, 0, sizeof(maintenance));
 	maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT;
 	maintenance.swapchainMaintenance1 = VK_TRUE;
@@ -738,7 +752,18 @@ present_device(
 	create.enabledExtensionCount = 1U;
 	if (present->fences_ok) {
 		create.pNext = &maintenance;
-		create.enabledExtensionCount = 2U;
+		extensions[create.enabledExtensionCount] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+		create.enabledExtensionCount++;
+	}
+
+	/* The external memory extensions, only where the instance and the device have all that reading needs. */
+	present->shared_images = 0;
+	if (present->share_instance)
+		present->shared_images = present_device_share(present);
+	if (present->shared_images) {
+		extensions[create.enabledExtensionCount] = VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME;
+		extensions[create.enabledExtensionCount + 1U] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+		create.enabledExtensionCount += 2U;
 	}
 	create.ppEnabledExtensionNames = extensions;
 	present->operation = "vkCreateDevice";
@@ -1631,5 +1656,130 @@ present_instance_extensions(
 			names[total++] = wanted[index];
 	}
 	*count = total;
+	return 1;
+}
+
+/*
+ * Adds the two instance extensions that reading images of other devices needs
+ * (the physical device properties 2 and the external memory capabilities) to
+ * the names of base, when the instance has both (those named already are not
+ * named twice).  Returns nonzero with the names in names and their count in
+ * *count, which may be base itself; zero leaves names alone.
+ */
+static int
+present_share_extensions(
+	const char *const *base,
+	uint32_t base_count,
+	const char **names,
+	uint32_t *count)
+{
+	static const char *const wanted[2] = {
+		VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+		VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME
+	};
+	VkExtensionProperties *properties;
+	uint32_t available;
+	uint32_t total;
+	uint32_t index;
+	uint32_t other;
+	uint32_t found;
+	VkResult result;
+	int differs;
+	int named;
+
+	/* The window's own names come first. */
+	if (base_count + 2U > PRESENT_EXTENSIONS_MAX)
+		return 0;
+
+	/* The extensions the instance has. */
+	available = 0U;
+	result = vkEnumerateInstanceExtensionProperties(NULL, &available, NULL);
+	if (result != VK_SUCCESS || available == 0U)
+		return 0;
+	properties = calloc(available, sizeof(properties[0]));
+	if (properties == NULL)
+		return 0;
+	result = vkEnumerateInstanceExtensionProperties(NULL, &available, properties);
+	if (result != VK_SUCCESS) {
+		free(properties);
+		return 0;
+	}
+
+	/* Each of the two, among them. */
+	found = 0U;
+	for (index = 0U; index < 2U; index++) {
+		for (other = 0U; other < available; other++) {
+			differs = strcmp(properties[other].extensionName, wanted[index]);
+			if (differs == 0) {
+				found++;
+				break;
+			}
+		}
+	}
+	free(properties);
+	if (found != 2U)
+		return 0;
+
+	/* The names there are, then those of the two that are not among them. */
+	for (total = 0U; total < base_count; total++)
+		names[total] = base[total];
+	for (index = 0U; index < 2U; index++) {
+		named = 0;
+		for (other = 0U; other < total; other++) {
+			differs = strcmp(names[other], wanted[index]);
+			if (differs == 0)
+				named = 1;
+		}
+		if (named)
+			continue;
+		names[total] = wanted[index];
+		total++;
+	}
+
+	/* Succeeded: the names hold both. */
+	*count = total;
+	return 1;
+}
+
+/* Whether the device has both extensions that read images made on another device. */
+static int
+present_device_share(
+	struct shell_present *present)
+{
+	VkExtensionProperties *properties;
+	uint32_t count;
+	uint32_t index;
+	uint32_t found;
+	VkResult result;
+	int memory;
+	int descriptors;
+
+	/* The extensions of the device. */
+	count = 0U;
+	result = vkEnumerateDeviceExtensionProperties(present->physical, NULL, &count, NULL);
+	if (result != VK_SUCCESS || count == 0U)
+		return 0;
+	properties = calloc(count, sizeof(properties[0]));
+	if (properties == NULL)
+		return 0;
+	result = vkEnumerateDeviceExtensionProperties(present->physical, NULL, &count, properties);
+	if (result != VK_SUCCESS) {
+		free(properties);
+		return 0;
+	}
+
+	/* Both of them. */
+	found = 0U;
+	for (index = 0U; index < count; index++) {
+		memory = strcmp(properties[index].extensionName, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+		descriptors = strcmp(properties[index].extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+		if (memory == 0 || descriptors == 0)
+			found++;
+	}
+	free(properties);
+	if (found != 2U)
+		return 0;
+
+	/* Succeeded: the device can read such images. */
 	return 1;
 }
