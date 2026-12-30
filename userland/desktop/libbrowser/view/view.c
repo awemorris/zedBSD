@@ -404,6 +404,15 @@ struct browser_view {
 	char *history_referrer[VIEW_HISTORY_MAX];
 	/* What brought each step's page when a POST did, which is never asked for again without its body being sent anew. */
 	struct view_post history_post[VIEW_HISTORY_MAX];
+	/*
+	 * The question asked of the program of a reload that would send a POST again
+	 * (0: none) and the number of the last one, the step it was asked of and what
+	 * that step sends.
+	 */
+	uint64_t resubmit_id;
+	uint64_t resubmit_serial;
+	size_t resubmit_index;
+	const struct bind_post *resubmit_post;
 	/* How many entries of the session history each step's document has (its pushState entries and frames' steps). */
 	uint32_t history_entries[VIEW_HISTORY_MAX];
 	/* What each step left holds (valid 0: never left, or shown again since); a record moves and goes with its step. */
@@ -773,6 +782,10 @@ static void view_history_go(struct browser_view *view, int entries);
 static int view_history_find(const struct browser_view *view, int entries, size_t *index, uint32_t *entry);
 static void view_history_reach(const struct browser_view *view, struct view_reach *reach);
 static int view_step_go(struct browser_view *view, size_t index, uint32_t entry);
+static int view_resend_post(struct browser_view *view, const char *url, int step, size_t history_index);
+static void view_resubmit_ask(struct browser_view *view, size_t index);
+static void view_resubmit_drop(struct browser_view *view);
+static void view_resubmit_forget(struct browser_view *view, size_t index);
 static void view_history_give(const struct browser_view *view, struct page *page, int step, size_t history_index);
 static void view_history_truncate(struct browser_view *view);
 static void view_history_release(struct browser_view *view, size_t index);
@@ -1260,6 +1273,10 @@ browser_view_destroy(
 		return;
 	}
 
+	/* A question under way is not taken back: the program is tearing the view down. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+
 	/* The page shown hears that the view closes, while all it may use is still there. */
 	view_close_page(view);
 
@@ -1624,6 +1641,182 @@ browser_view_go(
 
 	/* Succeeded: the page is shown, or loading. */
 	return 0;
+}
+
+/*
+ * Answers the resubmit callback's question (browser.h).  In a view of its own
+ * threads the answer is queued for the view's thread.
+ */
+int
+browser_view_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	const struct bind_post *post;
+	char *url;
+	int windowed;
+	int status;
+
+	/* A view of its own threads: the program's thread only queues the answer. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		status = view_front_resubmit_answer(view, id, again);
+		return status;
+	}
+
+	/* The answer to no question under way does nothing. */
+	if (id == 0 || id != view->resubmit_id)
+		return 0;
+
+	/* The question is over whatever the answer. */
+	post = view->resubmit_post;
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	if (!again)
+		return 0;
+
+	/* Only the step the question was asked of, while it still holds what it sent then. */
+	(void)view_update_location(view);
+	if (view->history_index != view->resubmit_index || view->history_post[view->history_index].post != post)
+		return 0;
+
+	/* The page shown hears beforeunload, whose script may change the page's URL or the history. */
+	view_page_time_sync(view);
+	view_drop_refresh(view);
+	view_before_unload(view);
+	(void)view_update_location(view);
+	if (view->history_index != view->resubmit_index || view->history_post[view->history_index].post != post)
+		return 0;
+
+	/* A copy of the location: the new page lets go of this one. */
+	url = strdup(view->path);
+	if (url == NULL)
+		return ENOMEM;
+
+	/* The POST goes again as a reload of the step, asking the server and keeping the scroll. */
+	view->navigation_revalidate = 1;
+	view->navigation_reload = 1;
+	status = view_resend_post(view, url, VIEW_STEP_KEEP, view->history_index);
+	view->navigation_revalidate = 0;
+	view->navigation_reload = 0;
+	free(url);
+
+	/* The other failures of a load are told of as any load's are. */
+	if (status == ENOMEM)
+		return ENOMEM;
+
+	/* Succeeded: the page is loading, or loaded. */
+	return 0;
+}
+
+/*
+ * Tells the console of a POST that is not sent again because the program could
+ * not ask, when its question of the number id is still under way.
+ */
+void
+view_resubmit_refuse(
+	struct browser_view *view,
+	uint64_t id)
+{
+	/* A question already over. */
+	if (id == 0 || view->resubmit_id != id)
+		return;
+
+	/* The question is over, and nothing is sent. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+}
+
+/* Loads url posting again what the step at history_index holds, as it was posted first. */
+static int
+view_resend_post(
+	struct browser_view *view,
+	const char *url,
+	int step,
+	size_t history_index)
+{
+	const struct view_post *held;
+	int error;
+
+	/* The body, the Referer and its policy, and the origin that posted it first. */
+	held = &view->history_post[history_index];
+	error = view_navigate(view, url, step, history_index, held->referrer, held->policy, held->initiator, held->post);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is shown, or loading. */
+	return 0;
+}
+
+/*
+ * Asks the program whether the reload of the shown step at index, whose page a
+ * POST brought, is to send that POST again (browser_view_resubmit_answer).  A
+ * question under way is not asked twice.  A POST whose body was not held, and
+ * a program with nobody to ask, are told of on the console.
+ */
+static void
+view_resubmit_ask(
+	struct browser_view *view,
+	size_t index)
+{
+	uint64_t id;
+	int error;
+
+	/* The question asked of an earlier reload is under way. */
+	if (view->resubmit_id != 0)
+		return;
+
+	/* Nothing to send, or nobody to ask. */
+	if (view->history_post[index].post == NULL || view->callbacks.resubmit == NULL) {
+		view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+		return;
+	}
+
+	/* The question is held before it is asked: the program may answer from inside the callback. */
+	view->resubmit_serial++;
+	id = view->resubmit_serial;
+	view->resubmit_id = id;
+	view->resubmit_index = index;
+	view->resubmit_post = view->history_post[index].post;
+	error = view->callbacks.resubmit(view->callbacks.context, view, id);
+
+	/* A program that could not ask will answer nothing. */
+	if (error != 0)
+		view_resubmit_refuse(view, id);
+}
+
+/*
+ * Takes the resubmit question back, when the page or the step it was asked of
+ * is gone: the program is told so with the number 0.
+ */
+static void
+view_resubmit_drop(
+	struct browser_view *view)
+{
+	/* No question under way. */
+	if (view->resubmit_id == 0)
+		return;
+
+	/* Cleared first: an answer given from inside the callback finds no question. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	if (view->callbacks.resubmit != NULL)
+		(void)view->callbacks.resubmit(view->callbacks.context, view, 0);
+}
+
+/* Takes the resubmit question back when the step at index, which is letting go of its POST, is the one it was asked of. */
+static void
+view_resubmit_forget(
+	struct browser_view *view,
+	size_t index)
+{
+	/* A step that holds another POST, or none. */
+	if (view->resubmit_id == 0 || view->history_post[index].post != view->resubmit_post)
+		return;
+
+	view_resubmit_drop(view);
 }
 
 /*
@@ -7804,6 +7997,9 @@ view_fill_snapshot(
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
 	view_history_reach(view, &snapshot->reach);
+	snapshot->resubmits = 0;
+	if (view->callbacks.resubmit != NULL && view->history_index < view->history_count && view->history_post[view->history_index].post != NULL)
+		snapshot->resubmits = 1;
 	snapshot->progress = browser_view_load_progress(view);
 	snapshot->scroll_y = browser_view_scroll_y(view);
 	snapshot->scroll_held = view->scroll_held;
@@ -8924,6 +9120,9 @@ view_show_page(
 		page_destroy(page);
 		return ENOMEM;
 	}
+
+	/* A question of sending the replaced page's POST again is over. */
+	view_resubmit_drop(view);
 
 	/* A step that replaces or shows again one the history no longer has (a push dropped it) is a new one. */
 	if (step != VIEW_STEP_NEW && (view->history_count == 0 || history_index >= view->history_count))
@@ -10282,6 +10481,9 @@ view_restore(
 		return ENOENT;
 	}
 	page_pdf_resume(kept.page);
+
+	/* A question of sending the left page's POST again is over. */
+	view_resubmit_drop(view);
 
 	/* Its workers go on from where they stopped. */
 	view_workers_thaw(view_page_workers(view), kept.page->window->number);
@@ -11935,8 +12137,10 @@ view_update_location(
 	differs = 1;
 	if (length == old_length)
 		differs = strncmp(path, view->path, length);
-	if (differs != 0 && view->history_index < view->history_count)
+	if (differs != 0 && view->history_index < view->history_count) {
+		view_resubmit_forget(view, view->history_index);
 		view_post_release(&view->history_post[view->history_index]);
+	}
 
 	/* The location and the step shown. */
 	free(view->path);
@@ -14258,9 +14462,9 @@ view_step_go(
 	if (index == view->history_index)
 		reload = 1;
 
-	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
+	/* A page a POST brought is not loaded again without the person's word, which the program is asked for. */
 	if (reload && view->history_post[index].posted) {
-		view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+		view_resubmit_ask(view, index);
 		return 0;
 	}
 
@@ -14439,6 +14643,7 @@ view_history_release(
 	free(view->history_referrer[index]);
 	view->history_referrer[index] = NULL;
 	view_left_release(view, index);
+	view_resubmit_forget(view, index);
 	view_post_release(&view->history_post[index]);
 }
 
@@ -14809,7 +15014,7 @@ view_script_navigation_of(
 			if (page != view->page && replace == BIND_NAVIGATION_REVALIDATE)
 				view_left_fill(view, page, &view->navigation_left);
 			if (held != NULL) {
-				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, held->referrer, held->policy, held->initiator, held->post);
+				(void)view_resend_post(view, wb_buffer_string(&path), step, history_index);
 			} else {
 				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referer, referrer_policy, started, post);
 			}

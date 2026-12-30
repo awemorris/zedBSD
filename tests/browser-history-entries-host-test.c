@@ -13,8 +13,11 @@
  * document's entries loads nothing and stops none of the page's work, and a
  * step past them goes to the other document; a full history lets go of its
  * oldest step, and of others when a replaced document's entries become steps
- * of their own.  The pages are a.html, b.html and k.html of the server whose
- * address is the argument; the lines they write on the console tell what
+ * of their own.  And of the reload of a page a form's POST brought: the
+ * program is asked, and the answer sends it again or not.  The pages are
+ * a.html, b.html, k.html and the rset, rform and rposted pages of the server
+ * whose address is the first argument (the second is the same server's other
+ * name, another site); the lines they write on the console tell what
  * happened.
  */
 
@@ -36,11 +39,21 @@
 /* How many more times a check waits, a twentieth of a second each, for a view of its own threads to show what is expected. */
 #define TEST_WAITS	40
 
-/* What a test keeps of one view: the console's lines since they were last looked at, and whether a load failed. */
+/* The most questions of a reload a test keeps. */
+#define TEST_QUESTIONS	8
+
+/*
+ * What a test keeps of one view: the console's lines since they were last
+ * looked at, whether a load failed, and the questions of a reload of a POST's
+ * page (their numbers, and whether the program refuses them).
+ */
 struct test_view {
 	struct browser_view *view;
 	char log[TEST_LOG_SIZE];
 	int failed;
+	uint64_t questions[TEST_QUESTIONS];
+	int asked;
+	int refuse;
 };
 
 /* The number of the checks that failed. */
@@ -60,6 +73,11 @@ static void test_full_newest(const char *base, int threading, const void *stack_
 static void test_full_replaced_newest(const char *base, int threading, const void *stack_base);
 static void test_full_replaced_oldest(const char *base, int threading, const void *stack_base);
 static void test_full_replaced_middle(const char *base, int threading, const void *stack_base);
+static int test_resubmit_asked(void *context, struct browser_view *view, uint64_t id);
+static void test_quiet(struct test_view *test, const char *what);
+static void test_questions(struct test_view *test, const char *what, int asked);
+static int test_posted_open(struct test_view *test, int threading, const void *stack_base, const char *base, const char *there);
+static void test_resubmit(const char *base, const char *there, int threading, const void *stack_base);
 
 /*
  * Runs the checks in a view of the caller's thread, then in one of its own threads.
@@ -75,8 +93,8 @@ main(
 	int i;
 
 	/* The server's address. */
-	if (argc < 2) {
-		fprintf(stderr, "usage: %s BASE-URL\n", argv[0]);
+	if (argc < 3) {
+		fprintf(stderr, "usage: %s BASE-URL OTHER-SITE-URL\n", argv[0]);
 		return 2;
 	}
 
@@ -92,6 +110,7 @@ main(
 		threading = i == 0 ? BROWSER_THREADING_CALLER : BROWSER_THREADING_OWN;
 		test_run(argv[1], threading, &stack);
 		test_full_newest(argv[1], threading, &stack);
+		test_resubmit(argv[1], argv[2], threading, &stack);
 	}
 
 	/*
@@ -608,4 +627,208 @@ test_full_replaced_middle(
 
 	/* The view goes with its history full. */
 	browser_view_destroy(test.view);
+}
+
+/* Keeps the number of a question of a reload, and refuses it when the test says to. */
+static int
+test_resubmit_asked(
+	void *context,
+	struct browser_view *view,
+	uint64_t id)
+{
+	struct test_view *test;
+
+	(void)view;
+
+	/* The number, 0 when the question no longer holds. */
+	test = context;
+	if (test->asked < TEST_QUESTIONS)
+		test->questions[test->asked] = id;
+	test->asked++;
+	if (test->refuse && id != 0U)
+		return EPERM;
+
+	/* Succeeded: the program answers later. */
+	return 0;
+}
+
+/* Checks that nothing is said for a while, as when nothing is sent. */
+static void
+test_quiet(
+	struct test_view *test,
+	const char *what)
+{
+	int round;
+
+	/* A request, if one were sent, would have arrived within these rounds. */
+	for (round = 0; round < 6; round++) {
+		(void)usleep(50000);
+		test_turn(test);
+	}
+	if (test->log[0] != '\0') {
+		printf("FAIL %s: log [%s]\n", what, test->log);
+		test_failures++;
+	} else {
+		printf("PASS %s\n", what);
+	}
+	test->log[0] = '\0';
+}
+
+/* Checks how many times the program was asked. */
+static void
+test_questions(
+	struct test_view *test,
+	const char *what,
+	int asked)
+{
+	if (test->asked == asked) {
+		printf("PASS %s\n", what);
+		return;
+	}
+	printf("FAIL %s: asked %d times (%d)\n", what, test->asked, asked);
+	test_failures++;
+}
+
+/* Makes a view that fetches as a program's does, gives it the other site's cookie and posts the form of the first. */
+static int
+test_posted_open(
+	struct test_view *test,
+	int threading,
+	const void *stack_base,
+	const char *base,
+	const char *there)
+{
+	struct browser_callbacks callbacks;
+	struct browser_view_options options;
+	struct browser_fonts fonts;
+	char location[512];
+	int error;
+
+	/* The view, asked about its reloads. */
+	memset(test, 0, sizeof(*test));
+	memset(&callbacks, 0, sizeof(callbacks));
+	callbacks.context = test;
+	callbacks.console = test_console;
+	callbacks.load = test_load;
+	callbacks.resubmit = test_resubmit_asked;
+	if (threading == BROWSER_THREADING_OWN)
+		callbacks.link = test_link;
+	memset(&options, 0, sizeof(options));
+	memset(&fonts, 0, sizeof(fonts));
+	fonts.sans = "userland/desktop/fonts/mahora/Mahora-Regular.ttf";
+	fonts.mono = "userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf";
+	fonts.fallback = "userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf";
+	options.version = BROWSER_API_VERSION;
+	options.fonts = &fonts;
+	options.callbacks = &callbacks;
+	options.stack_base = stack_base;
+	options.width = 480U;
+	options.height = 360U;
+	options.threading = threading;
+	options.fetch = BROWSER_FETCH_BACKGROUND;
+	error = browser_view_create(&options, &test->view);
+	if (error != 0) {
+		printf("FAIL create: %d\n", error);
+		test_failures++;
+		return 0;
+	}
+
+	/* The other site gives its cookie, then the first site's form posts to it. */
+	snprintf(location, sizeof(location), "%s/rset", there);
+	(void)browser_view_load(test->view, location);
+	test_turn(test);
+	test_check(test, "cookie given", 0, 0, "/rset", "rset\n");
+	snprintf(location, sizeof(location), "%s/rform", base);
+	(void)browser_view_load(test->view, location);
+	test_turn(test);
+	test_check(test, "form", 1, 0, "/rform", "rform\n");
+	test_key(test, "o");
+	test_turn(test);
+	test_check(test, "posted", 1, 0, "/rposted", "rposted v=1 cookie=- origin=http://127.0.0.1:A referer=http://127.0.0.1:A/ n=1 len=3 nav=navigate\n");
+
+	/* Succeeded: the page a POST brought is shown. */
+	return 1;
+}
+
+/* Runs the checks of a reload of a page a form's POST brought in one kind of view. */
+static void
+test_resubmit(
+	const char *base,
+	const char *there,
+	int threading,
+	const void *stack_base)
+{
+	struct test_view test;
+	uint64_t first;
+	uint64_t second;
+	int made;
+
+	/* The view. */
+	printf("-- resubmit, %s\n", threading == BROWSER_THREADING_OWN ? "own threads" : "caller's thread");
+	made = test_posted_open(&test, threading, stack_base, base, there);
+	if (!made)
+		return;
+
+	/* A reload asks once and sends nothing; a second one asks nothing more. */
+	test_key(&test, "m");
+	test_go(&test, 0);
+	test_quiet(&test, "a: nothing sent while asked");
+	test_questions(&test, "a: asked once", 1);
+	test_go(&test, 0);
+	test_quiet(&test, "f: nothing sent by a second reload");
+	test_questions(&test, "f: asked once for two reloads", 1);
+	first = test.questions[0];
+
+	/* No leaves the page as it is. */
+	(void)browser_view_resubmit_answer(test.view, first, 0);
+	test_quiet(&test, "c: nothing sent");
+	test_key(&test, "c");
+	test_turn(&test);
+	test_check(&test, "c: the page is as it was", 1, 0, "/rposted", "kept set\n");
+
+	/* Yes posts it again as it was posted first, in the same step of the history. */
+	test_go(&test, 0);
+	test_questions(&test, "b: asked again", 2);
+	second = test.questions[1];
+	(void)browser_view_resubmit_answer(test.view, second, 1);
+	test_turn(&test);
+	test_check(&test, "b and g: posted again", 1, 0, "/rposted",
+	    "rposted v=1 cookie=- origin=http://127.0.0.1:A referer=http://127.0.0.1:A/ n=2 len=3 nav=reload\n");
+
+	/* A number answered before is nothing. */
+	(void)browser_view_resubmit_answer(test.view, second, 1);
+	test_quiet(&test, "an answer given twice");
+
+	/* Another page takes the question's page: the program hears of it, and its old answer sends nothing. */
+	test_go(&test, 0);
+	test_questions(&test, "d: asked", 3);
+	test_key(&test, "n");
+	test_turn(&test);
+	test_check(&test, "d: another page", 1, 0, "/a.html", "a script null\n");
+	test_questions(&test, "d: told the question is over", 4);
+	if (test.questions[3] == 0U)
+		printf("PASS d: with the number 0\n");
+	else {
+		printf("FAIL d: with the number %llu\n", (unsigned long long)test.questions[3]);
+		test_failures++;
+	}
+	(void)browser_view_resubmit_answer(test.view, test.questions[2], 1);
+	test_quiet(&test, "d: the old answer sends nothing");
+	browser_view_destroy(test.view);
+
+	/* A program that refuses is told on the console, and nothing is sent. */
+	made = test_posted_open(&test, threading, stack_base, base, there);
+	if (!made)
+		return;
+	test.refuse = 1;
+	test_go(&test, 0);
+	test_check(&test, "e: refused", 1, 0, "/rposted", "The page is the answer to a form that was sent; it is not sent again.\n");
+	test_quiet(&test, "e: nothing sent");
+
+	/* A view destroyed while it asks tells nothing more. */
+	test.refuse = 0;
+	test_go(&test, 0);
+	test_questions(&test, "asked before the end", 2);
+	browser_view_destroy(test.view);
+	test_questions(&test, "not told at the end", 2);
 }
