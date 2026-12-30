@@ -125,3 +125,18 @@ $('f').style.marginTop = '1000px'; d.getElementById('x').scrollIntoView(); t(scr
 <p id=a style="transition:a1 1s,a2 1s,a3 1s,a4 1s,a5 1s,a6 1s,a7 1s,a8 1s,a9 1s,b1 1s,b2 1s,b3 1s,b4 1s,b5 1s,b6 1s,b7 1s,b8 1s,b9 1s,c1 1s,c2 1s,c3 1s,c4 1s,width 1s;width:10px">x<script>onload = function () { requestAnimationFrame(function () { $('a').offsetWidth; $('a').style.width = '500px';
 t($('a').offsetWidth < 100, document.getAnimations().length) }) }</script>
 = true 1
+@@ supports-font
+<script>['font-tech(color-COLRv1)', 'font-tech(variations)', 'font-tech(color-SVG)', 'font-tech(color-COLRv0, variations)', 'font-tech("variations")', 'font-tech()', 'font-format(woff2)', 'font-format("woff2")', 'font-format(svg)', 'font-format()', 'font-format(a b)', 'not font-format(svg)', 'font-format(woff2) and (color:red)'].forEach(function (s) { t(s, CSS.supports(s)) })</script>
+= font-tech(color-COLRv1) true
+= font-tech(variations) true
+= font-tech(color-SVG) false
+= font-tech(color-COLRv0, variations) false
+= font-tech("variations") false
+= font-tech() false
+= font-format(woff2) true
+= font-format("woff2") false
+= font-format(svg) false
+= font-format() false
+= font-format(a b) false
+= not font-format(svg) true
+= font-format(woff2) and (color:red) true
