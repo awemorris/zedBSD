@@ -640,6 +640,7 @@ mb_rebuild_luma(
 			continue;
 		}
 
+		/* The levels scaled back, with the DC value of an intra block, and transformed over the prediction. */
 		h264enc_dequantize(mb->luma[block], enc->qp, is_idr);
 		if (is_idr != 0)
 			mb->luma[block][0] = dc[raster];
@@ -696,6 +697,7 @@ mb_rebuild_chroma(
 				continue;
 			}
 
+			/* The AC levels scaled back, with the DC value, and transformed over the prediction. */
 			h264enc_dequantize(mb->chroma[plane][block], qp, 1);
 			mb->chroma[plane][block][0] = dc[block];
 			h264enc_inverse(mb->chroma[plane][block], samples);
@@ -757,11 +759,13 @@ mb_dc_luma(
 			sum += enc->ref_y[base - enc->stride_y + at];
 	}
 
-	/* Their mean, or the middle value with no neighbour. */
+	/* The mean of the two edges, or of the one there is. */
 	if (mbx > 0U && mby > 0U)
 		return (uint8_t)((sum + 16U) >> 5);
 	if (mbx > 0U || mby > 0U)
 		return (uint8_t)((sum + 8U) >> 4);
+
+	/* Succeeded: the middle value with no neighbour. */
 	return 128U;
 }
 
@@ -813,6 +817,8 @@ mb_dc_chroma(
 		return (uint8_t)((left + 2U) >> 2);
 	if (have_above != 0)
 		return (uint8_t)((above + 2U) >> 2);
+
+	/* Succeeded: the middle value with no neighbour. */
 	return 128U;
 }
 
@@ -896,6 +902,8 @@ mb_context(
 		return left;
 	if (above >= 0)
 		return above;
+
+	/* Succeeded: no neighbour in the picture. */
 	return 0;
 }
 
@@ -905,6 +913,7 @@ mb_luma_block(
 	uint32_t bx,
 	uint32_t by)
 {
+	/* Succeeded: the quarter's number, then the block's in it, each row first. */
 	return ((by & 2U) << 2) | ((bx & 2U) << 1) | ((by & 1U) << 1) | (bx & 1U);
 }
 
@@ -937,6 +946,7 @@ mb_chroma_offset(
 	uint32_t mby,
 	unsigned block)
 {
+	/* Succeeded: its first sample, two blocks in a row. */
 	return (size_t)(mby * 8U + (block >> 1) * 4U) * enc->stride_c + mbx * 8U + (block & 1U) * 4U;
 }
 
@@ -1047,5 +1057,7 @@ mb_clip(
 		return 0U;
 	if (value > 255)
 		return 255U;
+
+	/* Succeeded: the value is a sample. */
 	return (uint8_t)value;
 }
