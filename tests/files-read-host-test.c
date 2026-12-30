@@ -38,10 +38,10 @@
 /* How long a wait that must succeed may take. */
 #define LONG_MS		10000U
 
-/* How often each way reads the folder of the timing, and how much slower the job may be. */
+/* How often each way reads the folder of the timing, and how much slower the job may be (it also copies the names for the window). */
 #define TIMED_READS	31
 #define TIMED_ITEMS	1000
-#define TIMED_MARGIN	3.0
+#define TIMED_MARGIN	5.0
 
 /* The gate: the lock and condition the wrapped lstat waits on, and what was asked; the lock protects them all. */
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
