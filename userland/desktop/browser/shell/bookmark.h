@@ -26,6 +26,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* In a change's parent: the folder the change of this number (in the same call) made. */
+#define BOOKMARK_MADE		0x80000000U
+
 /* The version of the file's form. */
 #define BOOKMARK_VERSION	1U
 
@@ -55,6 +58,15 @@ struct bookmark_list {
 	uint32_t last_folder;	/* the folder the last addition went to */
 	int bar;		/* the bar of bookmarks shows */
 	size_t skipped;		/* lines that could not be read */
+};
+
+/* How a reading of another browser's file of bookmarks went, for what is said. */
+enum bookmark_import {
+	BOOKMARK_IMPORTED,		/* the bookmarks are in */
+	BOOKMARK_IMPORT_TOO_MANY,	/* more than are kept */
+	BOOKMARK_IMPORT_NONE,		/* the file has no bookmark */
+	BOOKMARK_IMPORT_UNREADABLE,	/* the file is too large or cannot be read */
+	BOOKMARK_IMPORT_FAILED		/* anything else */
 };
 
 /* The kinds of change. */
@@ -118,5 +130,21 @@ int bookmark_store_load(const char *folder, struct bookmark_list *list);
  * Returns 0 or an errno with the file as it was.
  */
 int bookmark_store_change(const char *folder, struct bookmark_change *changes, size_t count, struct bookmark_list *list);
+
+/*
+ * Reads another browser's file of bookmarks (the NETSCAPE-Bookmark-file-1
+ * form) into changes for bookmark_store_change: the first makes a folder of
+ * the root named folder, and each later one has the number of the change that
+ * makes its folder as BOOKMARK_MADE | number.  A moment the file does not say
+ * is now_ms.  Returns 0 with the changes the caller frees; ENOENT when the file
+ * has no page, ENOSPC when it has more than are kept, or ENOMEM.
+ */
+int bookmark_html_read(const char *data, size_t length, const char *folder, int64_t now_ms, struct bookmark_change **changes, size_t *count);
+
+/* Frees what bookmark_html_read gave. */
+void bookmark_changes_free(struct bookmark_change *changes, size_t count);
+
+/* Writes a list as such a file's bytes; the caller frees *text.  Returns 0 or ENOMEM. */
+int bookmark_html_write(const struct bookmark_list *list, char **text, size_t *length);
 
 #endif

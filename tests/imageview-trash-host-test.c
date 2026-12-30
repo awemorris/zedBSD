@@ -9,13 +9,15 @@
  * The record Image Viewer leaves in the trash names the whole path of the
  * image, however the image was named when it was opened: Files puts it
  * back where the record says.  Undo puts the images moved back where they
- * were, never over a file that is there.
+ * were, never over a file that is there.  A file already in a trash is left
+ * as it is.
  *
  *   test FOLDER	an empty folder of the test's own
  */
 
 #include "userland/desktop/imageview/imageview.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +29,9 @@ static int failures;
 
 static void check_record(const char *given, const char *expected);
 static void check_undo(const char *root);
+static void check_twice(const char *root);
+static int count_entries(const char *folder);
+static void read_whole(const char *path, char *text, size_t size);
 static void make_file(const char *path);
 static void write_file(const char *path, const char *text);
 static void expect(int condition, const char *what);
@@ -63,6 +68,9 @@ main(
 	/* A path through the parent. */
 	snprintf(expected, sizeof(expected), "Path=%s/c.png\n", root);
 	check_record("Pictures/../c.png", expected);
+
+	/* A file already in the trash is not moved again. */
+	check_twice(root);
 
 	/* The outcome. */
 	if (failures != 0) {
@@ -320,4 +328,132 @@ check_undo(
 	error = iv_share_undo(path, sizeof(path));
 	expect(error == ENOENT, "seventeen: the oldest forgotten");
 	expect(holds(first, "Pictures/n0.png") && access(first_record, F_OK) == 0, "seventeen: the oldest still in the trash");
+}
+
+/* A file already in a trash is not put into it again, and Undo still takes back the one moved before. */
+static void
+check_twice(
+	const char *root)
+{
+	char trashed[4096];
+	char record[4096];
+	char again[4096];
+	char folder[4096];
+	char files[4096 + 16];
+	char info[4096 + 16];
+	char before[4096];
+	char after[4096];
+	char path[1024];
+	char expected[2048];
+	char linked[2048];
+	int files_before;
+	int info_before;
+	int files_after;
+	int info_after;
+	int moved;
+	int error;
+
+	/* One image into the trash, with its record and the folders' counts. */
+	write_file("Pictures/t.png", "twice");
+	moved = move_away("Pictures/t.png", trashed, record);
+	expect(moved, "twice: moved");
+	if (!moved)
+		return;
+	read_whole(record, before, sizeof(before));
+	snprintf(folder, sizeof(folder), "%s", record);
+	*strstr(folder, "/info/") = '\0';
+	snprintf(files, sizeof(files), "%s/files", folder);
+	snprintf(info, sizeof(info), "%s/info", folder);
+	files_before = count_entries(files);
+	info_before = count_entries(info);
+
+	/* Again on the file in the trash: refused, and nothing changes. */
+	again[0] = '\0';
+	error = iv_share_trash(trashed, again, sizeof(again));
+	expect(error == EALREADY, "twice: EALREADY");
+	if (error == 0)
+		printf("twice: went to %s\n", again);
+	expect(holds(trashed, "twice"), "twice: same bytes");
+	read_whole(record, after, sizeof(after));
+	expect(strcmp(before, after) == 0, "twice: record unchanged");
+	files_after = count_entries(files);
+	info_after = count_entries(info);
+	expect(files_after == files_before && info_after == info_before, "twice: nothing added to the trash");
+
+	/* A relative path into the trash is the same file. */
+	error = iv_share_trash(".local/share/Trash/files/t.png", again, sizeof(again));
+	expect(error == EALREADY, "twice: relative EALREADY");
+
+	/* Undo takes back the one move before, to where the image was. */
+	error = iv_share_undo(path, sizeof(path));
+	snprintf(expected, sizeof(expected), "%s/Pictures/t.png", root);
+	expect(error == 0 && strcmp(path, expected) == 0 && holds("Pictures/t.png", "twice"), "twice: undone once");
+
+	/* A home reached through a link: its trash is still known. */
+	expect(symlink(".", "link") == 0, "linked: link");
+	snprintf(linked, sizeof(linked), "%s/link", root);
+	setenv("HOME", linked, 1);
+	write_file("Pictures/h.png", "linked");
+	moved = move_away("Pictures/h.png", trashed, record);
+	expect(moved, "linked: moved");
+	error = iv_share_trash(trashed, again, sizeof(again));
+	expect(error == EALREADY, "linked: EALREADY");
+	error = iv_share_undo(path, sizeof(path));
+	expect(error == 0 && holds("Pictures/h.png", "linked"), "linked: undone once");
+	setenv("HOME", root, 1);
+
+	/* A folder that only has the name files is no trash. */
+	expect(mkdir("files", 0755) == 0, "files folder: made");
+	write_file("files/u.png", "plain");
+	moved = move_away("files/u.png", trashed, record);
+	expect(moved, "files folder: moved to the trash");
+}
+
+/* Counts the entries of a folder but its own two. */
+static int
+count_entries(
+	const char *folder)
+{
+	struct dirent *entry;
+	DIR *stream;
+	int count;
+
+	/* A folder that cannot be read has no count. */
+	stream = opendir(folder);
+	if (stream == NULL)
+		return -1;
+
+	/* Each name but the folder itself and its parent. */
+	count = 0;
+	for (;;) {
+		entry = readdir(stream);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+			count++;
+	}
+	closedir(stream);
+
+	/* Reports them. */
+	return count;
+}
+
+/* Reads a small file whole, as text; an unreadable one reads as empty. */
+static void
+read_whole(
+	const char *path,
+	char *text,
+	size_t size)
+{
+	FILE *file;
+	size_t length;
+
+	/* The bytes there are, cut to the room given. */
+	length = 0;
+	file = fopen(path, "r");
+	if (file != NULL) {
+		length = fread(text, 1, size - 1, file);
+		fclose(file);
+	}
+	text[length] = '\0';
 }
