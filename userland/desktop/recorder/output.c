@@ -159,6 +159,53 @@ record_output_picture(
 }
 
 /*
+ * Writes one access unit of the sound.
+ */
+int
+record_output_sound(
+	struct record_output *output,
+	const void *data,
+	size_t size)
+{
+	int error;
+
+	/* A writer that failed takes nothing more. */
+	if (output->error != 0)
+		return output->error;
+
+	/* The unit goes out with the next fragment of pictures. */
+	error = media_writer_sound(output->writer, data, size);
+	if (error != 0) {
+		output->error = error;
+		return error;
+	}
+
+	/* Succeeded: the unit is the writer's. */
+	return 0;
+}
+
+/*
+ * Answers when the last picture ends on the file's clock.
+ */
+int64_t
+record_output_end(
+	const struct record_output *output,
+	int64_t end_us)
+{
+	int64_t end;
+
+	/* The end given, on the file's times, else a thirtieth of a second after the last picture, as the file's finish. */
+	end = -1;
+	if (end_us >= 0)
+		end = end_us - output->base_us;
+	if (end <= output->last_us)
+		end = output->last_us + OUTPUT_LAST_US;
+
+	/* Succeeded: the time in microseconds. */
+	return end;
+}
+
+/*
  * Answers a failed write or sync.
  */
 int
