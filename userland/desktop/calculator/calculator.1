@@ -1,0 +1,62 @@
+.TH CALCULATOR 1
+.SH NAME
+calculator \- calculator
+.SH SYNOPSIS
+\fBcalculator\fR
+.SH DESCRIPTION
+\fBcalculator\fR opens a window with the expression above and the keys below. A whole expression is typed first and worked out when \fB=\fR is pressed; while it is typed, the answer so far shows under it when the expression makes sense up to there. The keys are pressed with the mouse or with fingers, several at once, or typed on the keyboard.
+.PP
+Multiplication and division are worked out before addition and subtraction, each from left to right. Parentheses group; one key enters both, and \fB=\fR closes those still open. After \fB%\fR, a value is divided by 100, except that \fIa\fR\fB+\fR\fIb\fR\fB%\fR and \fIa\fR\fB\-\fR\fIb\fR\fB%\fR add or take \fIb\fR percent of \fIa\fR: 100 + 10% is 110.
+.PP
+Numbers are worked out with 34 significant digits and shown with 15. After \fB=\fR, a digit starts a new expression and an operator goes on from the answer. A calculation that cannot be done, such as a division by zero, says why and keeps the expression for correction.
+.PP
+The angles of the functions are in degrees or radians, chosen in the View menu and kept for the next time. The numbers' point and group sign follow the display language.
+.SH KEYS
+A long press or the right button on the expression or the answer opens a menu to copy and paste.
+.TP
+\fBdigits, . + \- * / ( ) %\fR
+Type the expression.
+.TP
+\fBEnter\fR, \fB=\fR
+Work the expression out.
+.TP
+\fBBackspace\fR, \fBDelete\fR
+Remove what is before or after the caret; a held Backspace goes on removing.
+.TP
+\fBLeft\fR, \fBRight\fR, \fBHome\fR, \fBEnd\fR
+Move the caret.
+.TP
+\fBEscape\fR
+Clear the expression.
+.TP
+\fBTab\fR, \fBShift+Tab\fR
+Put the keyboard's focus on the keys, or take it away. With the focus on a key, the arrows move it and Enter or Space presses the key; Escape or typing takes the focus away.
+.TP
+\fBCtrl+C\fR
+Copy the answer, or the answer so far.
+.TP
+\fBCtrl+Shift+C\fR
+Copy the expression, with its answer once it has one.
+.TP
+\fBCtrl+V\fR
+Paste an expression.
+.TP
+\fBCtrl+Z\fR, \fBCtrl+Shift+Z\fR
+Undo and redo.
+.TP
+\fBCtrl+Q\fR
+Quit.
+.SH EXIT STATUS
+.TP
+0
+The window was closed.
+.TP
+1
+The window could not be opened, or the display was lost.
+.TP
+2
+The usage was wrong.
+.SH FILES
+.TP
+\fB~/.config/keiland/calculator.conf\fR
+The angles' unit.

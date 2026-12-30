@@ -940,13 +940,16 @@ int
 page_load_media(
 	struct page *page)
 {
-	uint32_t shape;
+	uint32_t loaders;
 	int frames;
 	int error;
 
-	/* No element went in or out since a walk that met no iframe, object or embed: none is new, and the empty ones are the table's. */
-	shape = page->document->shape_generation;
-	if (page->media_walked && page->media_walked_shape == shape) {
+	/*
+	 * No element that loads a resource went in or out since a walk that met no iframe, object or embed: none is new, and the
+	 * empty ones are the table's.
+	 */
+	loaders = page->document->loader_generation;
+	if (page->media_walked && page->media_walked_loaders == loaders) {
 		media_resume_known(page);
 		return 0;
 	}
@@ -958,9 +961,12 @@ page_load_media(
 	if (error != 0)
 		return error;
 
-	/* The walk holds for the next layout too, unless the document of an iframe, object or embed may hold media or starting them changed the tree. */
-	if (!frames && shape == page->document->shape_generation) {
-		page->media_walked_shape = shape;
+	/*
+	 * The walk holds for the next layout too, unless the document of an iframe, object or embed may hold media or starting
+	 * them changed which elements load a resource.
+	 */
+	if (!frames && loaders == page->document->loader_generation) {
+		page->media_walked_loaders = loaders;
 		page->media_walked = 1;
 	}
 	return 0;

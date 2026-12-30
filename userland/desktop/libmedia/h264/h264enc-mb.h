@@ -11,12 +11,17 @@
  * makes of them.  A key picture's macroblocks are Intra 16x16 with DC
  * prediction, a P picture's are P_L0_16x16 with a motion vector of zero.
  *
- * A picture's macroblocks are taken in raster order.  Each is first taken from
+ * A band's macroblocks are taken in raster order.  Each is first taken from
  * the picture by h264enc_mb_load.  For each one that is written,
  * h264enc_mb_transform, h264enc_mb_write and h264enc_mb_rebuild are then
  * called in turn; for each one that a P picture skips, h264enc_mb_skip.  A P
  * picture also skips one whose transform leaves nothing (a coded_block_pattern
  * of 0): a skipped macroblock is the reference at the same place.
+ *
+ * A picture is divided into bands of macroblock rows, each coded as a slice of
+ * its own.  A macroblock of another slice is not there for the prediction or
+ * for the nC of the blocks (6.4.9 to 6.4.11), so the row above is used only
+ * below a band's first row, and a band reads and writes its own rows alone.
  */
 
 #ifndef LIBMEDIA_H264ENC_MB_H
@@ -28,6 +33,30 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The most bands a picture is divided into. */
+#define H264ENC_BANDS_MAX	8U
+
+/* The threads that code an encoder's bands (h264enc-band.c). */
+struct h264enc_pool;
+
+/*
+ * One band of macroblock rows, coded as one slice by one thread at a time.
+ * first_row and rows never change after the open; rbsp and nal are the band's
+ * own buffers, of room bytes each.  bits writes the slice into rbsp, nal_size
+ * is the length of the slice's NAL unit in nal and error why it could not be
+ * made, both of the last picture.
+ */
+struct h264enc_band {
+	uint32_t first_row;
+	uint32_t rows;
+	struct h264enc_bits bits;
+	uint8_t *rbsp;
+	uint8_t *nal;
+	size_t nal_size;
+	size_t room;
+	int error;
+};
+
 /*
  * One open encoder, from open to close: the configuration it was made with,
  * the access unit that waits to be received, the picture last sent (cur_*,
@@ -35,7 +64,8 @@
  * are stride_y long), which the next one is compared with, the decoder's picture as it stands (ref_*, rewritten in place, as
  * no motion vector is other than zero) and the counts of the coded values of
  * every 4x4 block, which choose the codes of the blocks after them (9.2.1).
- * The planes are of whole macroblocks.
+ * The planes are of whole macroblocks.  The bands (h264enc-band.h) share the
+ * planes and the counts, each its own rows of them.
  */
 struct h264sw_enc {
 	uint32_t width;
@@ -71,7 +101,9 @@ struct h264sw_enc {
 	uint8_t *nz_v;
 	uint8_t *coded_qp;	/* each macroblock's quantizer when it was last written (not skipped); 255 before that */
 	uint8_t code_of_cbp[2][48];	/* the codeNum of each coded_block_pattern, intra and inter, made at the open */
-	uint8_t *rbsp;
+	struct h264enc_band bands[H264ENC_BANDS_MAX];	/* the first band_count of them */
+	uint32_t band_count;
+	struct h264enc_pool *pool;	/* NULL: the caller codes every band itself */
 	struct media_encoder_stats stats;
 };
 
@@ -113,14 +145,15 @@ int h264enc_mb_can_skip(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby
 /* Skips the macroblock at mbx, mby: it has no coded values. */
 void h264enc_mb_skip(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby);
 
-/* Predicts, transforms and quantizes the macroblock at mbx, mby into mb, as intra (is_idr) or inter. */
-void h264enc_mb_transform(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
+/* Predicts, transforms and quantizes the macroblock at mbx, mby of the band into mb, as intra (is_idr) or inter. */
+void h264enc_mb_transform(const struct h264sw_enc *enc, const struct h264enc_band *band, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
 
 /*
- * Writes the macroblock's syntax, after the run of skipped macroblocks before
- * it (which a P picture alone has), and keeps the counts of its blocks.
+ * Writes the macroblock's syntax into the band's slice, after the run of
+ * skipped macroblocks before it (which a P picture alone has), and keeps the
+ * counts of its blocks.
  */
-void h264enc_mb_write(struct h264sw_enc *enc, struct h264enc_bits *bits, uint32_t mbx, uint32_t mby, int is_idr, const struct h264enc_mb *mb, uint32_t skip_run);
+void h264enc_mb_write(struct h264sw_enc *enc, struct h264enc_band *band, uint32_t mbx, uint32_t mby, int is_idr, const struct h264enc_mb *mb, uint32_t skip_run);
 
 /* Makes the reconstruction of a written macroblock, from the counts h264enc_mb_write kept; the levels of mb are scaled in place. */
 void h264enc_mb_rebuild(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);

@@ -27,12 +27,15 @@
 
 /*
  * The most uniform blocks and storage buffers a kernel reads: the twelve
- * uniform blocks and four storage buffers a stage may use (the device's
- * limits), the texel buffer and the shape's block of each of the four
- * storage images a stage may use (DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES),
- * and a compute kernel's buffer of its group counts.
+ * uniform blocks and sixteen storage buffers one stage may use, the texel
+ * buffer and the shape's block of each of the four storage images it may
+ * use (DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES), and a compute kernel's
+ * buffer of its group counts.
  */
-#define I915_SHADER_MAX_BLOCKS		25U
+#define I915_SHADER_MAX_UNIFORM_BLOCKS	12U
+#define I915_SHADER_MAX_STORAGE_BUFFERS	16U
+#define I915_SHADER_MAX_STORAGE_IMAGES	4U
+#define I915_SHADER_MAX_BLOCKS		(I915_SHADER_MAX_UNIFORM_BLOCKS + I915_SHADER_MAX_STORAGE_BUFFERS + 2U * I915_SHADER_MAX_STORAGE_IMAGES + 1U)
 
 /*
  * The push data a kernel is given at most, in bytes: what the draw's
@@ -107,7 +110,8 @@
  *
  * The draw copies bytes [offset, offset + bytes) of the buffer bound at
  * (set, binding) to byte `push_offset` of the stage's push data, or, for a
- * storage buffer or a pulled uniform block, puts its address there.
+ * storage buffer or a pulled uniform block, puts its address there.  Such
+ * an address takes sixteen bytes, on a multiple of sixteen.
  */
 struct i915_shader_block {
 	uint32_t set;

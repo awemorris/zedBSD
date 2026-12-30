@@ -44,6 +44,7 @@
 #include "userland/desktop/cloudsync/item.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/names.h"
+#include "userland/desktop/cloudsync/numbers.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/remote.h"
 #include "userland/desktop/cloudsync/store.h"
@@ -517,6 +518,7 @@ cl_mount_mkdir(
 		error = cl_mount_node_answer(mount, node, &attr);
 	if (error != 0)
 		return cl_mount_errno(error);
+	cl_numbers_note(mount->numbers, node, object);
 	(void)userfs_answer_attr(call, &attr);
 
 	/* Answered. */

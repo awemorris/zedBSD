@@ -105,6 +105,8 @@ static int change_is_sheet(const struct dom_node *node);
 static int change_is_html_style(const struct dom_node *node);
 static unsigned change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
+static int change_has_loader(const struct dom_node *node, unsigned depth);
+static int change_loads(const struct dom_element *element);
 static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, const struct dom_node *parent, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
@@ -442,6 +444,7 @@ change_record(
 		document->embed_generation++;
 		document->named_generation++;
 		document->base_generation++;
+		document->loader_generation++;
 		document->url_epoch++;
 		document->change_count++;
 		document->change_full_style = 1;
@@ -555,6 +558,10 @@ change_record(
 			document->url_epoch++;
 		}
 	}
+
+	/* The elements that load a resource, which the page keeps lists of: a subtree with one going in or out (a child not known may have one). */
+	if (kind == DOM_CHANGE_CHILDREN && (child == NULL || change_has_loader(child, 0U)))
+		document->loader_generation++;
 
 	/* A link in the document whose rel, href or media changed names its sheet anew, no more as the parser's: no script waits for that sheet. */
 	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK) &&
@@ -1978,6 +1985,63 @@ change_has_tag(
 			return 1;
 	}
 	return 0;
+}
+
+/* Tells whether a subtree (and the shadow trees in it) has an element that loads a resource of its own; too deep a tree says yes. */
+static int
+change_has_loader(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	int loads;
+
+	/* The node itself. */
+	element = NULL;
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		loads = change_loads(element);
+		if (loads)
+			return 1;
+	}
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+
+	/* Its shadow tree. */
+	if (element != NULL && element->shadow_root != NULL && change_has_loader(element->shadow_root, depth + 1U))
+		return 1;
+
+	/* Its children. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_loader(child, depth + 1U))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether an element loads a resource of its own: the elements the page's image list and media walk look for, and the
+ * <source> and <track> children a media element or a picture chooses from.
+ */
+static int
+change_loads(
+	const struct dom_element *element)
+{
+	int use;
+
+	/* The elements of HTML. */
+	if (element->ns == DOM_NS_HTML) {
+		return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_OBJECT ||
+		    element->tag == DOM_TAG_EMBED || element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_VIDEO ||
+		    element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_SOURCE || element->tag == DOM_TAG_TRACK;
+	}
+
+	/* An SVG image or use. */
+	if (element->ns != DOM_NS_SVG)
+		return 0;
+	use = vm_string_equal_ascii(element->local_name, "use");
+	return element->tag == DOM_TAG_IMAGE || use;
 }
 
 /* Tells whether a node is, or is under, an SVG element with an id (going up through SVG elements only); too deep a tree says yes. */
