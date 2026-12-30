@@ -25,6 +25,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -73,6 +74,7 @@ static void drag_find_place(struct fm_app *app, int x, int y);
 static void drag_target(struct fm_app *app, unsigned target, unsigned kind, int index, const char *folder);
 static int drag_favorite(const struct fm_app *app, int index);
 static unsigned drag_operation(struct fm_app *app);
+static int drag_same_device(const char *from, const char *to);
 static const char *drag_first(struct fm_app *app);
 static const char *drag_verb(unsigned operation);
 static void drag_drop_folder(struct fm_app *app);
@@ -414,10 +416,8 @@ fm_drop_perform(
 	char *const *paths,
 	size_t count)
 {
-	struct stat target;
-	struct stat source;
 	unsigned operation;
-	int error;
+	int same;
 
 	/* Nothing dropped. */
 	if (count == 0)
@@ -432,10 +432,8 @@ fm_drop_perform(
 
 	/* A move to another device copies (as a drag within the window does). */
 	if (operation == FM_TASK_MOVE) {
-		error = stat(app->drop_folder, &target);
-		if (error == 0)
-			error = lstat(paths[0], &source);
-		if (error == 0 && target.st_dev != source.st_dev)
+		same = drag_same_device(paths[0], app->drop_folder);
+		if (same == 0)
 			operation = FM_TASK_COPY;
 	}
 
@@ -820,10 +818,8 @@ static unsigned
 drag_operation(
 	struct fm_app *app)
 {
-	struct stat target;
-	struct stat source;
 	const char *first;
-	int error;
+	int same;
 
 	/* The keys held decide first. */
 	if ((app->modifiers & (FM_MOD_CTRL | FM_MOD_SHIFT)) == (FM_MOD_CTRL | FM_MOD_SHIFT))
@@ -831,25 +827,56 @@ drag_operation(
 	if ((app->modifiers & FM_MOD_CTRL) != 0U)
 		return FM_TASK_COPY;
 
-	/* The target folder's device. */
-	error = stat(app->drag_folder, &target);
-	if (error != 0)
-		return FM_TASK_MOVE;
-
-	/* The first item's device. */
+	/* The first item decides. */
 	first = drag_first(app);
 	if (first == NULL)
 		return FM_TASK_MOVE;
-	error = lstat(first, &source);
-	if (error != 0)
-		return FM_TASK_MOVE;
 
-	/* Another device: a copy. */
-	if (target.st_dev != source.st_dev)
+	/* Another file system: a copy. */
+	same = drag_same_device(first, app->drag_folder);
+	if (same == 0)
 		return FM_TASK_COPY;
 
-	/* The same device: a move. */
+	/* The same file system: a move. */
 	return FM_TASK_MOVE;
+}
+
+/*
+ * Tells whether an item lies on the same file system as a folder it would
+ * move into; one that cannot be looked at counts as the same.  The mounts
+ * answer for a path on a server, so that the window asks nothing of it.
+ */
+static int
+drag_same_device(
+	const char *from,
+	const char *to)
+{
+	struct stat target;
+	struct stat source;
+	int same;
+	int error;
+
+	/* The mounts tell when a server holds either of them. */
+	same = fm_mounts_same(from, to);
+	if (same >= 0)
+		return same;
+
+	/* The folder's device. */
+	error = stat(to, &target);
+	if (error != 0)
+		return 1;
+
+	/* The item's device. */
+	error = lstat(from, &source);
+	if (error != 0)
+		return 1;
+
+	/* Two devices are two file systems. */
+	if (target.st_dev != source.st_dev)
+		return 0;
+
+	/* Succeeded: the same device. */
+	return 1;
 }
 
 /* Returns the first selected item's path, or NULL. */

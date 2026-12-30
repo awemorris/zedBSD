@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: AudioBuffer, the buffer source, the oscillator, PeriodicWave and what the sources share, after the Web
+  Audio API.  Without BROWSER_WEBAUDIO=1 the interfaces are not on the global object ("hidden ..." checks); with it the
+  checks are grouped by what they test, s1 to s16.  Nothing is rendered: start and stop are checked for what they take
+  and refuse.  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function thrown(f) {
+  try { f(); } catch (e) { return e.name; }
+  return 'nothing';
+}
+function throws(name, f, expected) {
+  equal(name, thrown(f), expected);
+}
+function context(rate) {
+  return new OfflineAudioContext(1, 128, rate || 48000);
+}
+function joined(array) {
+  return Array.prototype.join.call(array, ',');
+}
+
+var names = ['AudioBuffer', 'AudioBufferSourceNode', 'OscillatorNode', 'PeriodicWave'];
+var FLOAT_MOST = 3.4028234663852886e38;
+
+function hidden() {
+  names.forEach(function (name) {
+    check('hidden ' + name, !(name in window) && window[name] === undefined, 'it is on the global object');
+  });
+}
+
+// 1: the two ways to make a buffer, and the values they refuse.
+function s1() {
+  var c = context();
+  equal('s1 names', names.every(function (n) { return n in window; }), true);
+  var b = c.createBuffer(2, 3, 48000);
+  check('s1 createBuffer class', b instanceof AudioBuffer && Object.prototype.toString.call(b) === '[object AudioBuffer]');
+  check('s1 new class', new AudioBuffer({length: 1, sampleRate: 8000}) instanceof AudioBuffer);
+  equal('s1 new default channels', new AudioBuffer({length: 1, sampleRate: 8000}).numberOfChannels, 1);
+  throws('s1 channels 32', function () { c.createBuffer(32, 1, 8000); }, 'nothing');
+  throws('s1 channels 0', function () { c.createBuffer(0, 1, 8000); }, 'NotSupportedError');
+  throws('s1 channels 33', function () { c.createBuffer(33, 1, 8000); }, 'NotSupportedError');
+  throws('s1 length 0', function () { c.createBuffer(1, 0, 8000); }, 'NotSupportedError');
+  throws('s1 rate 3000', function () { c.createBuffer(1, 1, 3000); }, 'nothing');
+  throws('s1 rate 768000', function () { c.createBuffer(1, 1, 768000); }, 'nothing');
+  throws('s1 rate low', function () { c.createBuffer(1, 1, 2999); }, 'NotSupportedError');
+  throws('s1 rate high', function () { c.createBuffer(1, 1, 768001); }, 'NotSupportedError');
+  throws('s1 new channels 33', function () { new AudioBuffer({length: 1, numberOfChannels: 33, sampleRate: 8000}); }, 'NotSupportedError');
+  throws('s1 new length 0', function () { new AudioBuffer({length: 0, sampleRate: 8000}); }, 'NotSupportedError');
+  throws('s1 new rate low', function () { new AudioBuffer({length: 1, sampleRate: 100}); }, 'NotSupportedError');
+  throws('s1 too large', function () { c.createBuffer(1, 0xffffffff, 8000); }, 'NotSupportedError');
+  throws('s1 too large new', function () { new AudioBuffer({length: 0x20000000, numberOfChannels: 32, sampleRate: 8000}); }, 'NotSupportedError');
+  throws('s1 new none', function () { new AudioBuffer(); }, 'TypeError');
+  throws('s1 new number', function () { new AudioBuffer(3); }, 'TypeError');
+  throws('s1 new no length', function () { new AudioBuffer({sampleRate: 8000}); }, 'TypeError');
+  throws('s1 new no rate', function () { new AudioBuffer({length: 4}); }, 'TypeError');
+  throws('s1 createBuffer two', function () { c.createBuffer(1, 2); }, 'TypeError');
+  throws('s1 createBuffer rate', function () { c.createBuffer(1, 2, NaN); }, 'TypeError');
+  var order = [];
+  var options = {};
+  ['length', 'numberOfChannels', 'sampleRate'].forEach(function (name) {
+    Object.defineProperty(options, name, {get: function () { order.push(name); return name === 'sampleRate' ? 8000 : 2; }});
+  });
+  new AudioBuffer(options);
+  equal('s1 member order', order.join(), 'length,numberOfChannels,sampleRate');
+}
+
+// 2: the attributes.
+function s2() {
+  var c = context();
+  var b = c.createBuffer(2, 22050, 44100);
+  equal('s2 duration', b.duration, 0.5);
+  equal('s2 length', b.length, 22050);
+  equal('s2 rate', b.sampleRate, 44100);
+  equal('s2 channels', b.numberOfChannels, 2);
+  equal('s2 rate float', new AudioBuffer({length: 1, sampleRate: 44100.1}).sampleRate, Math.fround(44100.1));
+  b.length = 3;
+  equal('s2 read only', b.length, 22050);
+  throws('s2 brand', function () { Object.getOwnPropertyDescriptor(AudioBuffer.prototype, 'length').get.call(c); }, 'TypeError');
+}
+
+// 3: getChannelData.
+function s3() {
+  var c = context();
+  var b = c.createBuffer(2, 3, 48000);
+  var data = b.getChannelData(0);
+  check('s3 array', data instanceof Float32Array && data.length === 3 && joined(data) === '0,0,0');
+  data[1] = 0.5;
+  check('s3 same object', b.getChannelData(0) === data);
+  check('s3 channels differ', b.getChannelData(1) !== data && b.getChannelData(1)[1] === 0);
+  var copy = new Float32Array(3);
+  b.copyFromChannel(copy, 0);
+  equal('s3 copy sees the write', joined(copy), '0,0.5,0');
+  throws('s3 channel 2', function () { b.getChannelData(2); }, 'IndexSizeError');
+  throws('s3 channel -1', function () { b.getChannelData(-1); }, 'IndexSizeError');
+  throws('s3 no argument', function () { b.getChannelData(); }, 'TypeError');
+  throws('s3 brand', function () { AudioBuffer.prototype.getChannelData.call({}, 0); }, 'TypeError');
+}
+
+// 4: copyFromChannel and copyToChannel.
+function s4() {
+  var c = context();
+  var b = c.createBuffer(1, 5, 48000);
+  b.copyToChannel(new Float32Array([1, 2, 3, 4, 5]), 0);
+  equal('s4 to', joined(b.getChannelData(0)), '1,2,3,4,5');
+  var out = new Float32Array([9, 9, 9]);
+  b.copyFromChannel(out, 0, 3);
+  equal('s4 from short end', joined(out), '4,5,9');
+  out = new Float32Array([9, 9]);
+  b.copyFromChannel(out, 0);
+  equal('s4 from short array', joined(out), '1,2');
+  out = new Float32Array([9, 9]);
+  b.copyFromChannel(out, 0, 5);
+  equal('s4 from at length', joined(out), '9,9');
+  b.copyFromChannel(out, 0, 100);
+  equal('s4 from past length', joined(out), '9,9');
+  b.copyFromChannel(out, 0, -1);
+  equal('s4 from unsigned start', joined(out), '9,9');
+  b.copyToChannel(new Float32Array([7, 8, 9]), 0, 3);
+  equal('s4 to short end', joined(b.getChannelData(0)), '1,2,3,7,8');
+  b.copyToChannel(new Float32Array([6]), 0, 5);
+  equal('s4 to at length', joined(b.getChannelData(0)), '1,2,3,7,8');
+  b.copyToChannel(new Float32Array([6]), 0);
+  equal('s4 to short array', joined(b.getChannelData(0)), '6,2,3,7,8');
+  var view = new Float32Array(new Float32Array([0, 1, 2, 3, 4]).buffer, 8, 2);
+  b.copyToChannel(view, 0, 1);
+  equal('s4 to view', joined(b.getChannelData(0)), '6,2,3,7,8');
+  var d = b.getChannelData(0);
+  d.set([0, 1, 2, 3, 4]);
+  b.copyFromChannel(d.subarray(1), 0);
+  equal('s4 overlap from', joined(d), '0,0,1,2,3');
+  d.set([0, 1, 2, 3, 4]);
+  b.copyToChannel(d.subarray(0, 4), 0, 1);
+  equal('s4 overlap to', joined(d), '0,0,1,2,3');
+  throws('s4 from channel', function () { b.copyFromChannel(out, 1); }, 'IndexSizeError');
+  throws('s4 to channel', function () { b.copyToChannel(out, -1); }, 'IndexSizeError');
+  throws('s4 from array', function () { b.copyFromChannel([0, 0], 0); }, 'TypeError');
+  throws('s4 from doubles', function () { b.copyFromChannel(new Float64Array(2), 0); }, 'TypeError');
+  throws('s4 to ints', function () { b.copyToChannel(new Int32Array(2), 0); }, 'TypeError');
+  throws('s4 to buffer', function () { b.copyToChannel(new ArrayBuffer(8), 0); }, 'TypeError');
+  throws('s4 one argument', function () { b.copyFromChannel(out); }, 'TypeError');
+}
+
+// 5: a channel whose bytes the page transferred away.
+function s5() {
+  var c = context();
+  var b = c.createBuffer(2, 4, 48000);
+  var data = b.getChannelData(0);
+  b.copyToChannel(new Float32Array([1, 2, 3, 4]), 0);
+  var taken = data.buffer.transfer();
+  equal('s5 taken bytes', joined(new Float32Array(taken)), '1,2,3,4');
+  equal('s5 length 0', data.length, 0);
+  check('s5 same object', b.getChannelData(0) === data);
+  var out = new Float32Array([9, 9]);
+  b.copyFromChannel(out, 0);
+  equal('s5 copy from nothing', joined(out), '9,9');
+  b.copyToChannel(new Float32Array([5, 5]), 0);
+  equal('s5 copy to nothing', data.length, 0);
+  b.copyToChannel(new Float32Array([5]), 1);
+  equal('s5 other channel', b.getChannelData(1)[0], 5);
+  var again = c.createBuffer(1, 2, 48000);
+  var held = again.getChannelData(0);
+  structuredClone(held.buffer, {transfer: [held.buffer]});
+  check('s5 structured clone', again.getChannelData(0) === held && held.length === 0);
+}
+
+// 6: the buffer of a buffer source.
+function s6() {
+  var c = context();
+  var b = c.createBuffer(1, 8, 48000);
+  var s = c.createBufferSource();
+  check('s6 class', s instanceof AudioBufferSourceNode && s instanceof AudioScheduledSourceNode && s instanceof AudioNode);
+  equal('s6 ends', [s.numberOfInputs, s.numberOfOutputs, s.channelCount, s.channelCountMode].join(), '0,1,2,max');
+  equal('s6 none', s.buffer, null);
+  s.buffer = null;
+  s.buffer = b;
+  equal('s6 set', s.buffer, b);
+  throws('s6 set twice', function () { s.buffer = b; }, 'InvalidStateError');
+  throws('s6 set other', function () { s.buffer = c.createBuffer(1, 1, 48000); }, 'InvalidStateError');
+  s.buffer = null;
+  equal('s6 back to none', s.buffer, null);
+  throws('s6 set after none', function () { s.buffer = b; }, 'InvalidStateError');
+  var t = c.createBufferSource();
+  throws('s6 not a buffer', function () { t.buffer = {}; }, 'TypeError');
+  throws('s6 number', function () { t.buffer = 5; }, 'TypeError');
+  t.buffer = undefined;
+  equal('s6 undefined', t.buffer, null);
+  var made = new AudioBufferSourceNode(c, {buffer: b});
+  equal('s6 options buffer', made.buffer, b);
+  throws('s6 options buffer set twice', function () { made.buffer = b; }, 'InvalidStateError');
+  equal('s6 options null', new AudioBufferSourceNode(c, {buffer: null}).buffer, null);
+  throws('s6 options not a buffer', function () { new AudioBufferSourceNode(c, {buffer: {}}); }, 'TypeError');
+  var order = [];
+  var options = {};
+  ['buffer', 'detune', 'loop', 'loopEnd', 'loopStart', 'playbackRate'].forEach(function (name) {
+    Object.defineProperty(options, name, {get: function () { order.push(name); return name === 'buffer' ? b : 1; }});
+  });
+  var all = new AudioBufferSourceNode(c, options);
+  equal('s6 member order', order.join(), 'buffer,detune,loop,loopEnd,loopStart,playbackRate');
+  equal('s6 options values', [all.playbackRate.value, all.detune.value, all.loop, all.loopStart, all.loopEnd].join(), '1,1,true,1,1');
+  var other = context(8000).createBufferSource();
+  other.buffer = b;
+  equal('s6 buffer of another rate', other.buffer, b);
+}
+
+// 7: start.
+function s7() {
+  var c = context();
+  var fresh = function () { return c.createBufferSource(); };
+  throws('s7 none', function () { fresh().start(); }, 'nothing');
+  throws('s7 undefined', function () { fresh().start(undefined, undefined, undefined); }, 'nothing');
+  throws('s7 all', function () { fresh().start(1, 0.5, 2); }, 'nothing');
+  throws('s7 past', function () { fresh().start(0); }, 'nothing');
+  throws('s7 NaN', function () { fresh().start(NaN); }, 'TypeError');
+  throws('s7 infinite', function () { fresh().start(Infinity); }, 'TypeError');
+  throws('s7 offset NaN', function () { fresh().start(0, NaN); }, 'TypeError');
+  throws('s7 duration infinite', function () { fresh().start(0, 0, Infinity); }, 'TypeError');
+  throws('s7 negative', function () { fresh().start(-1); }, 'RangeError');
+  throws('s7 offset negative', function () { fresh().start(0, -1); }, 'RangeError');
+  throws('s7 duration negative', function () { fresh().start(0, 0, -1); }, 'RangeError');
+  var s = fresh();
+  throws('s7 refused start', function () { s.start(-1); }, 'RangeError');
+  throws('s7 first', function () { s.start(); }, 'nothing');
+  throws('s7 twice', function () { s.start(); }, 'InvalidStateError');
+  throws('s7 negative when started', function () { s.start(-1); }, 'RangeError');
+  var k = c.createConstantSource();
+  k.start(2);
+  throws('s7 constant twice', function () { k.start(); }, 'InvalidStateError');
+  var o = c.createOscillator();
+  throws('s7 oscillator negative', function () { o.start(-0.5); }, 'RangeError');
+  o.start();
+  throws('s7 oscillator twice', function () { o.start(); }, 'InvalidStateError');
+}
+
+// 8: stop.
+function s8() {
+  var c = context();
+  [c.createBufferSource(), c.createConstantSource(), c.createOscillator()].forEach(function (s, i) {
+    throws('s8 before start ' + i, function () { s.stop(); }, 'InvalidStateError');
+    s.start();
+    throws('s8 negative ' + i, function () { s.stop(-1); }, 'RangeError');
+    throws('s8 NaN ' + i, function () { s.stop(NaN); }, 'TypeError');
+    throws('s8 stop ' + i, function () { s.stop(); }, 'nothing');
+    throws('s8 stop again ' + i, function () { s.stop(3); s.stop(0); }, 'nothing');
+  });
+}
+
+// 9: the loop.
+function s9() {
+  var c = context();
+  var s = c.createBufferSource();
+  equal('s9 defaults', [s.loop, s.loopStart, s.loopEnd].join(), 'false,0,0');
+  s.loop = 1;
+  s.loopStart = 0.25;
+  s.loopEnd = 0.5;
+  equal('s9 set', [s.loop, s.loopStart, s.loopEnd].join(), 'true,0.25,0.5');
+  s.buffer = c.createBuffer(1, 8, 48000);
+  s.start();
+  s.loop = false;
+  s.loopStart = 2;
+  s.loopEnd = -1;
+  equal('s9 changed after start', [s.loop, s.loopStart, s.loopEnd].join(), 'false,2,-1');
+  throws('s9 start NaN', function () { s.loopStart = NaN; }, 'TypeError');
+  throws('s9 end infinite', function () { s.loopEnd = Infinity; }, 'TypeError');
+  equal('s9 kept', [s.loopStart, s.loopEnd].join(), '2,-1');
+}
+
+// 10: playbackRate and detune of a buffer source.
+function s10() {
+  var c = context();
+  var s = c.createBufferSource();
+  check('s10 params', s.playbackRate instanceof AudioParam && s.detune instanceof AudioParam && s.playbackRate === s.playbackRate);
+  [['playbackRate', 1], ['detune', 0]].forEach(function (pair) {
+    var p = s[pair[0]];
+    equal('s10 default ' + pair[0], p.defaultValue, pair[1]);
+    equal('s10 value ' + pair[0], p.value, pair[1]);
+    equal('s10 least ' + pair[0], p.minValue, -FLOAT_MOST);
+    equal('s10 most ' + pair[0], p.maxValue, FLOAT_MOST);
+    equal('s10 rate ' + pair[0], p.automationRate, 'k-rate');
+    throws('s10 a-rate ' + pair[0], function () { p.automationRate = 'a-rate'; }, 'InvalidStateError');
+    throws('s10 k-rate ' + pair[0], function () { p.automationRate = 'k-rate'; }, 'nothing');
+    throws('s10 unknown ' + pair[0], function () { p.automationRate = 'other'; }, 'nothing');
+    equal('s10 rate kept ' + pair[0], p.automationRate, 'k-rate');
+  });
+  s.playbackRate.value = 2;
+  equal('s10 write', s.playbackRate.value, 2);
+  var made = new AudioBufferSourceNode(c, {playbackRate: 0.5, detune: -100});
+  equal('s10 options', [made.playbackRate.value, made.detune.value].join(), '0.5,-100');
+  throws('s10 options NaN', function () { new AudioBufferSourceNode(c, {playbackRate: NaN}); }, 'TypeError');
+}
+
+// 11: the type of an oscillator.
+function s11() {
+  var c = context();
+  var o = c.createOscillator();
+  check('s11 class', o instanceof OscillatorNode && o instanceof AudioScheduledSourceNode);
+  equal('s11 default', o.type, 'sine');
+  ['square', 'sawtooth', 'triangle', 'sine'].forEach(function (type) {
+    o.type = type;
+    equal('s11 ' + type, o.type, type);
+  });
+  o.type = 'square';
+  throws('s11 custom', function () { o.type = 'custom'; }, 'InvalidStateError');
+  o.type = 'other';
+  equal('s11 unknown ignored', o.type, 'square');
+  o.setPeriodicWave(c.createPeriodicWave([0, 1], [0, 0]));
+  equal('s11 wave', o.type, 'custom');
+  o.type = 'triangle';
+  equal('s11 after wave', o.type, 'triangle');
+  throws('s11 no wave', function () { o.setPeriodicWave(); }, 'TypeError');
+  throws('s11 not a wave', function () { o.setPeriodicWave({}); }, 'TypeError');
+  equal('s11 options type', new OscillatorNode(c, {type: 'sawtooth'}).type, 'sawtooth');
+  throws('s11 options bad type', function () { new OscillatorNode(c, {type: 'x'}); }, 'TypeError');
+}
+
+// 12: frequency and detune of an oscillator.
+function s12() {
+  var c = context(8000);
+  var o = c.createOscillator();
+  equal('s12 frequency default', o.frequency.defaultValue, 440);
+  equal('s12 frequency value', o.frequency.value, 440);
+  equal('s12 frequency rate', o.frequency.automationRate, 'a-rate');
+  equal('s12 frequency least', o.frequency.minValue, -4000);
+  equal('s12 frequency most', o.frequency.maxValue, 4000);
+  equal('s12 detune default', o.detune.defaultValue, 0);
+  equal('s12 detune least', o.detune.minValue, -153600);
+  equal('s12 detune most', o.detune.maxValue, 153600);
+  equal('s12 detune rate', o.detune.automationRate, 'a-rate');
+  o.frequency.automationRate = 'k-rate';
+  equal('s12 frequency k-rate', o.frequency.automationRate, 'k-rate');
+  var made = new OscillatorNode(c, {frequency: 100, detune: 50, channelCount: 1});
+  equal('s12 options', [made.frequency.value, made.detune.value, made.channelCount].join(), '100,50,1');
+  var values = {channelCount: 1, detune: 1, frequency: 1, type: 'square'};
+  var order = [];
+  var options = {};
+  ['channelCount', 'channelCountMode', 'channelInterpretation', 'detune', 'frequency', 'periodicWave', 'type'].forEach(function (name) {
+    Object.defineProperty(options, name, {get: function () { order.push(name); return values[name]; }});
+  });
+  new OscillatorNode(c, options);
+  equal('s12 member order', order.join(), 'channelCount,channelCountMode,channelInterpretation,detune,frequency,periodicWave,type');
+}
+
+// 13: the type custom in the options.
+function s13() {
+  var c = context();
+  var wave = new PeriodicWave(c);
+  throws('s13 custom without wave', function () { new OscillatorNode(c, {type: 'custom'}); }, 'InvalidStateError');
+  equal('s13 custom with wave', new OscillatorNode(c, {type: 'custom', periodicWave: wave}).type, 'custom');
+  equal('s13 wave wins', new OscillatorNode(c, {type: 'square', periodicWave: wave}).type, 'custom');
+  equal('s13 wave alone', new OscillatorNode(c, {periodicWave: wave}).type, 'custom');
+  throws('s13 wave not a wave', function () { new OscillatorNode(c, {periodicWave: {}}); }, 'TypeError');
+  throws('s13 wave null', function () { new OscillatorNode(c, {periodicWave: null}); }, 'TypeError');
+}
+
+// 14: PeriodicWave.
+function s14() {
+  var c = context();
+  check('s14 class', new PeriodicWave(c) instanceof PeriodicWave && c.createPeriodicWave([0, 0], [0, 1]) instanceof PeriodicWave);
+  equal('s14 tag', Object.prototype.toString.call(new PeriodicWave(c)), '[object PeriodicWave]');
+  throws('s14 lengths', function () { new PeriodicWave(c, {real: [0, 1], imag: [0, 1, 0]}); }, 'IndexSizeError');
+  throws('s14 one point', function () { new PeriodicWave(c, {real: [0], imag: [0]}); }, 'IndexSizeError');
+  throws('s14 one point real only', function () { new PeriodicWave(c, {real: [0]}); }, 'IndexSizeError');
+  throws('s14 empty', function () { new PeriodicWave(c, {imag: []}); }, 'IndexSizeError');
+  throws('s14 real only', function () { new PeriodicWave(c, {real: [0, 1, 0.5]}); }, 'nothing');
+  throws('s14 imag only', function () { new PeriodicWave(c, {imag: new Float32Array([0, 1])}); }, 'nothing');
+  throws('s14 not normalized', function () { new PeriodicWave(c, {real: [0, 1], disableNormalization: true}); }, 'nothing');
+  throws('s14 NaN', function () { new PeriodicWave(c, {real: [0, NaN], imag: [0, 0]}); }, 'TypeError');
+  throws('s14 infinite', function () { c.createPeriodicWave([0, 0], [0, Infinity]); }, 'TypeError');
+  throws('s14 too large', function () { c.createPeriodicWave([0, 1e40], [0, 0]); }, 'TypeError');
+  throws('s14 create lengths', function () { c.createPeriodicWave([0, 1], [0]); }, 'IndexSizeError');
+  throws('s14 create short', function () { c.createPeriodicWave([1], [1]); }, 'IndexSizeError');
+  throws('s14 create one argument', function () { c.createPeriodicWave([0, 1]); }, 'TypeError');
+  throws('s14 create no sequence', function () { c.createPeriodicWave(1, [0, 1]); }, 'TypeError');
+  throws('s14 create constraints', function () { c.createPeriodicWave([0, 1], [0, 0], {disableNormalization: true}); }, 'nothing');
+  throws('s14 create constraints number', function () { c.createPeriodicWave([0, 1], [0, 0], 3); }, 'TypeError');
+  throws('s14 no context', function () { new PeriodicWave({}); }, 'TypeError');
+  throws('s14 none', function () { new PeriodicWave(); }, 'TypeError');
+  var long = new Float32Array(5000);
+  long[1] = 1;
+  throws('s14 long', function () { new PeriodicWave(c, {real: long}); }, 'nothing');
+  var values = {disableNormalization: false, imag: [0, 1], real: [0, 1]};
+  var order = [];
+  var options = {};
+  Object.keys(values).forEach(function (name) {
+    Object.defineProperty(options, name, {get: function () { order.push(name); return values[name]; }});
+  });
+  new PeriodicWave(c, options);
+  equal('s14 member order', order.join(), 'disableNormalization,imag,real');
+}
+
+// 15: a wave of another context.
+function s15() {
+  var c = context();
+  var other = context();
+  var wave = other.createPeriodicWave([0, 1], [0, 0]);
+  var o = c.createOscillator();
+  throws('s15 set', function () { o.setPeriodicWave(wave); }, 'InvalidAccessError');
+  equal('s15 type kept', o.type, 'sine');
+  throws('s15 options', function () { new OscillatorNode(c, {periodicWave: wave}); }, 'InvalidAccessError');
+}
+
+// 16: what the three sources share.
+function s16() {
+  var c = context();
+  var P = AudioScheduledSourceNode.prototype;
+  check('s16 shared members', ['onended', 'start', 'stop'].every(function (n) { return P.hasOwnProperty(n); }));
+  check('s16 own start', AudioBufferSourceNode.prototype.hasOwnProperty('start')
+    && !OscillatorNode.prototype.hasOwnProperty('start') && !ConstantSourceNode.prototype.hasOwnProperty('start'));
+  [c.createBufferSource(), c.createOscillator(), c.createConstantSource()].forEach(function (s, i) {
+    var said = [];
+    var handler = function (e) { said.push(e.type); };
+    equal('s16 no handler ' + i, s.onended, null);
+    s.onended = handler;
+    equal('s16 handler ' + i, s.onended, handler);
+    s.dispatchEvent(new Event('ended'));
+    equal('s16 called ' + i, said.join(), 'ended');
+  });
+  var shared = c.createBufferSource();
+  throws('s16 parent start', function () { P.start.call(shared, 1); }, 'nothing');
+  throws('s16 parent start again', function () { shared.start(); }, 'InvalidStateError');
+  var gain = c.createGain();
+  throws('s16 start brand', function () { P.start.call(gain); }, 'TypeError');
+  throws('s16 stop brand', function () { P.stop.call(gain); }, 'TypeError');
+  throws('s16 onended brand', function () { Object.getOwnPropertyDescriptor(P, 'onended').get.call(gain); }, 'TypeError');
+  throws('s16 buffer start brand', function () { AudioBufferSourceNode.prototype.start.call(c.createOscillator()); }, 'TypeError');
+  throws('s16 type brand', function () { Object.getOwnPropertyDescriptor(OscillatorNode.prototype, 'type').get.call(shared); }, 'TypeError');
+}
+
+try {
+  if (!('OfflineAudioContext' in window)) {
+    hidden();
+  } else {
+    [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16].forEach(function (part) {
+      try {
+        part();
+      } catch (e) {
+        check(part.name, false, e.name + ' ' + e.message + ' ' + e.stack);
+      }
+    });
+  }
+} catch (e) {
+  check('page', false, e.name + ' ' + e.message);
+}
+console.log('WEBAUDIO DONE');
+</script>
+</body></html>

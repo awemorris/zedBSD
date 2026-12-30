@@ -186,7 +186,7 @@ struct smb_client_reply {
 	uint32_t tree;			/* TREE */
 	unsigned tree_flags;		/* TREE */
 	uint32_t maximal_access;	/* TREE */
-	int has_handle;			/* CREATE, LIST: handle must be closed, whatever status says */
+	int has_handle;			/* CREATE, LIST (of smb_client_list only): handle must be closed, whatever status says */
 	struct smb_handle handle;
 	struct smb_info info;		/* CREATE, CLOSE, LOOK */
 	const uint8_t *data;		/* READ, TRANSACT, LIST */

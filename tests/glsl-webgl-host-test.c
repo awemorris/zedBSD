@@ -1161,7 +1161,7 @@ test_subscripts(
 		{ "uniform array", 2U, "uniform float a[4];\nvoid main() { color = vec4(a[n]); }\n", 1U << 3, 1 },
 		{ "uniform vector array", 2U, "uniform vec3 a[5];\nvoid main() { color = vec4(a[n].x); }\n", 1U << 4, 1 },
 		{ "uniform vector component", 2U, "uniform vec3 a[5];\nvoid main() { color = vec4(a[n][n]); }\n",
-		  (1U << 4) | (1U << 2), 0 },
+		  (1U << 4) | (1U << 2), 1 },
 		{ "local array read and written", 2U,
 		  "void main() { float a[5]; a[n] = u; a[n + 1] += u; color = vec4(a[n]); }\n", 1U << 4, 1 },
 		{ "global array", 2U, "float a[6];\nvoid main() { a[n] = u; color = vec4(a[n]); }\n", 1U << 5, 1 },
@@ -1185,7 +1185,7 @@ test_subscripts(
 		{ "uniform block array", 2U, "uniform B { float a[3]; vec4 v[2]; } b;\n"
 		  "void main() { color = vec4(b.a[n], b.v[n].x, 0.0, 1.0); }\n", (1U << 2) | (1U << 1), 1 },
 		{ "uniform block vector and matrix", 2U, "uniform B { vec4 v; mat2x3 h; } b;\n"
-		  "void main() { color = vec4(b.v[n], b.h[n][n], 0.0, 1.0); }\n", (1U << 3) | (1U << 1) | (1U << 2), 0 },
+		  "void main() { color = vec4(b.v[n], b.h[n][n], 0.0, 1.0); }\n", (1U << 3) | (1U << 1) | (1U << 2), 1 },
 		{ "unsigned index", 2U, "void main() { float a[7]; a[k] = u; color = vec4(a[k]); }\n", 1U << 6, 1 },
 		{ "function array", 2U, "float[3] f() { float a[3]; a[0] = u; a[1] = u; a[2] = u; return a; }\n"
 		  "void main() { color = vec4(f()[n]); }\n", 1U << 2, 1 },

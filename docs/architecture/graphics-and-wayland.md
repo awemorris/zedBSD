@@ -487,6 +487,11 @@ regardless of client IPC load:
 - **Cursor Thread (`cursor-thread.c`)**:
   Independent cursor positioning thread allowing low-latency mouse and stylus
   movement even under heavy GPU composition loads.
+  It shows the cursor on the display's cursor plane, apart from the frames.
+  The frames draw the cursor instead whenever a picture is a copy of them:
+  while the screen is recorded, and while a display (another screen or a
+  network display) mirrors the desktop. The same holds for the cursor the
+  bridge between two GPUs lays. An extended desktop keeps the plane.
 
 ---
 

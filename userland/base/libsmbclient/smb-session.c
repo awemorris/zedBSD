@@ -174,6 +174,14 @@ smb_session_own(
 		return;
 	}
 
+	/* The ECHO that asked for credits: a server that still gives too few for a compound is of no use. */
+	if (pending->command == SMB_COMMAND_ECHO) {
+		client->hungry = 0;
+		if (client->state == SMB_STATE_READY && client->credits + client->flying < SMB_ENGINE_PARTS)
+			protocol_fail(client);
+		return;
+	}
+
 	/* The check of the negotiation, also when a LOGOFF was queued after it. */
 	if (pending->command == SMB_COMMAND_IOCTL && client->validate == SMB_VALIDATE_SENT) {
 		validate_take(client, header, message, size);
