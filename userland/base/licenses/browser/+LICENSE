@@ -9,6 +9,7 @@ license=BSD-3-Clause
 www=https://encoding.spec.whatwg.org/
 files=WHATWG-encoding
 
+# The collation table, made from the Unicode Collation Algorithm's allkeys.txt, is Unicode data too.
 name=Unicode data
 license=Unicode-3.0
 www=https://www.unicode.org/

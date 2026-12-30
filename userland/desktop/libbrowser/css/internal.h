@@ -695,6 +695,7 @@ enum css_property {
 	/* font-palette: not a part of the font shorthand, so it stands outside the range above. */
 	CSS_PROP_FONT_PALETTE,
 	CSS_PROP_FIELD_SIZING,
+	CSS_PROP_TEXT_ALIGN_LAST,
 	CSS_PROP_COUNT
 };
 

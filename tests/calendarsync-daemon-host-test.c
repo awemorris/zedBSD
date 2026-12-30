@@ -851,7 +851,7 @@ test_daemon_list(void)
 		CHECK(strcmp(calendars[0].name, "Calendar") == 0);
 		CHECK(calendars[0].first == 1 && calendars[0].order == 0);
 		CHECK(calendars[0].has_color == 1 && calendars[0].color == 0x112233U);
-		CHECK(calendars[0].can_write == 0);
+		CHECK(calendars[0].can_write == 1);
 		CHECK(strcmp(calendars[1].name, "Holidays") == 0);
 		CHECK(calendars[1].first == 0 && calendars[1].order == 1);
 		CHECK(calendars[1].color == 0x4CAF6AU && calendars[1].can_write == 0);

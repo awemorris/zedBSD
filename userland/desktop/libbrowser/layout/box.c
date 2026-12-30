@@ -1197,11 +1197,11 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = (float)INT32_MAX;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units >= limit)
-		return INT32_MAX;
+		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
-		return -INT32_MAX;
+		return -LAYOUT_LENGTH_MAX;
 
 	/* Rounds ordinary values away from zero at the half. */
 	if (units < 0)
@@ -2474,18 +2474,18 @@ layout_border_radii(
 	if (!round)
 		return 0;
 
-	/* The radii shrink by the same factor until no two on a side overlap. */
+	/* The radii shrink by the same factor until no two on a side overlap (the sum of two very long ones is only had as a float). */
 	factor = 1.0f;
-	room = (float)whole[0] / (float)(radius[CSS_TOP_LEFT][0] + radius[CSS_TOP_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_TOP_LEFT][0] + (float)radius[CSS_TOP_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[0] / (float)(radius[CSS_BOTTOM_LEFT][0] + radius[CSS_BOTTOM_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_BOTTOM_LEFT][0] + (float)radius[CSS_BOTTOM_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_LEFT][1] + radius[CSS_BOTTOM_LEFT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_LEFT][1] + (float)radius[CSS_BOTTOM_LEFT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_RIGHT][1] + radius[CSS_BOTTOM_RIGHT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_RIGHT][1] + (float)radius[CSS_BOTTOM_RIGHT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
 	if (factor < 1.0f) {
@@ -8981,6 +8981,7 @@ box_anonymous_style(
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;
+	style->text_align_last = parent->text_align_last;
 	style->text_indent = parent->text_indent;
 	style->letter_spacing = parent->letter_spacing;
 	style->word_spacing = parent->word_spacing;
@@ -10825,11 +10826,9 @@ box_empty_line_start(
 		left = block->empty_line_left;
 		size = block->empty_line_room;
 	}
-	align = block->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+	align = css_text_align_line(block->style, 1);
+	if (align == CSS_TEXT_ALIGN_JUSTIFY)
 		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
-	else if (align == CSS_TEXT_ALIGN_END)
-		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
 	pos = left;
 	if (align == CSS_TEXT_ALIGN_CENTER)
 		pos = left + size / 2;
