@@ -9300,6 +9300,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
 	hash = svg_hash_bytes(hash, &computed->font_italic, sizeof(computed->font_italic));
+	hash = svg_hash_bytes(hash, &computed->font_adjust_metric, sizeof(computed->font_adjust_metric));
+	hash = svg_hash_bytes(hash, &computed->font_adjust, sizeof(computed->font_adjust));
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
 	for (index = 0; index < computed->family_count; index++)
