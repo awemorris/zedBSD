@@ -328,6 +328,19 @@ The service counts a weight per request, with a limit per person per minute.
 `mailsync` spends at most 3,000 a minute for Google, half of the limit, as
 another machine of the same person may be reading too.
 
+The changes are changes of labels (`mailsync/gmail-write.c`), so a message
+keeps its id when it moves.  Nothing is removed for good.
+
+| Change | Request |
+| --- | --- |
+| read, unread | `POST .../messages/{id}/modify`, the label `UNREAD` off or on |
+| move | one `modify`: the label of the folder gone to on (the archive has none), that of the folder left off; into the archive, the junk or the trash also off the inbox |
+| a sent message or a draft | only into the trash; a move into Sent or Drafts is refused, with no request |
+| where it is | `GET .../messages/{id}?format=minimal`: the folder the table has it in while it is there, else trash, junk, inbox, drafts, sent, a label of the user's, the archive |
+
+`modify` is used rather than `trash` and `untrash`, as one request cannot
+leave a message in no folder between two.
+
 ## Sending
 
 A request to send cannot be made again without the chance of a second copy,
