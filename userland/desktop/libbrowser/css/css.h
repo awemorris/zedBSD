@@ -1016,6 +1016,14 @@ enum css_text_wrap_style {
 	CSS_TEXT_WRAP_STYLE_PRETTY
 };
 
+/* The values of text-spacing-trim: how runs of full-width punctuation close up. */
+enum css_text_spacing_trim {
+	CSS_TEXT_SPACING_TRIM_NORMAL,
+	CSS_TEXT_SPACING_TRIM_SPACE_ALL,
+	CSS_TEXT_SPACING_TRIM_SPACE_FIRST,
+	CSS_TEXT_SPACING_TRIM_TRIM_START
+};
+
 /* Tells whether a white-space value keeps white space as written. */
 static inline int
 css_white_space_preserves(
@@ -2754,6 +2762,8 @@ struct css_style {
 	int widows_target;
 	int white_space;
 	int text_wrap_style;
+	/* text-spacing-trim (css_text_spacing_trim). */
+	uint8_t text_spacing_trim;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */

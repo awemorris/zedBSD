@@ -8922,6 +8922,7 @@ cascade_compute(
 		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_wrap_style = parent->text_wrap_style;
+		style->text_spacing_trim = parent->text_spacing_trim;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
 		style->line_break = parent->line_break;
@@ -10382,6 +10383,7 @@ css_initial_style(
 	style->text_align_last = CSS_TEXT_ALIGN_AUTO;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_wrap_style = CSS_TEXT_WRAP_STYLE_AUTO;
+	style->text_spacing_trim = CSS_TEXT_SPACING_TRIM_NORMAL;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
 	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
 	style->appearance = CSS_APPEARANCE_AUTO;
@@ -27085,6 +27087,7 @@ cascade_apply(
 		    property == CSS_PROP_WHITE_SPACE_COLLAPSE ||
 		    property == CSS_PROP_TEXT_WRAP_MODE ||
 		    property == CSS_PROP_TEXT_WRAP_STYLE ||
+		    property == CSS_PROP_TEXT_SPACING_TRIM ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_LINE_BREAK ||
@@ -27997,6 +28000,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		style->text_wrap_style = value->keyword;
+		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		style->text_spacing_trim = (uint8_t)value->keyword;
 		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = value->keyword;
@@ -29453,6 +29459,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		style->text_wrap_style = parent->text_wrap_style;
+		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		style->text_spacing_trim = parent->text_spacing_trim;
 		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = parent->text_decoration_line;

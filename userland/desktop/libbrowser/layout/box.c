@@ -8838,6 +8838,7 @@ box_anonymous_style(
 	style->text_emphasis_left = parent->text_emphasis_left;
 	style->white_space = parent->white_space;
 	style->text_wrap_style = parent->text_wrap_style;
+	style->text_spacing_trim = parent->text_spacing_trim;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->line_break = parent->line_break;
