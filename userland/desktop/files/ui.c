@@ -1405,9 +1405,11 @@ ui_draw_sidebar(
 		if (bright < 1.0f)
 			kl_canvas_round(canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 9.0f, KL_RGBA(FM_COLOR_ACCENT, (uint32_t)((1.0f - bright) * 110.0f)));
 
-		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it. */
+		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it or a cloud folder offline. */
 		flags = 0U;
 		if (device != NULL && !device->mounted)
+			flags = KL_PLACE_QUIET;
+		if (place->quiet != 0)
 			flags = KL_PLACE_QUIET;
 		if (place->missing != 0)
 			flags = KL_PLACE_FAINT;
@@ -1423,6 +1425,8 @@ ui_draw_sidebar(
 			if (current != 0)
 				cloud_ink = style.theme->accent_text;
 			fm_cloud_draw_icon(canvas, (float)row.x + 8.0f, (float)row.y + ((float)row.height - 18.0f) * 0.5f, 18.0f, cloud_ink);
+			if (place->mark != FM_CLOUD_NONE)
+				fm_cloud_draw_badge(canvas, (float)(row.x + row.width - 24), (float)row.y + ((float)row.height - 16.0f) * 0.5f, 16.0f, place->mark);
 		}
 		fm_ui_hit(app, &row, FM_HIT_PLACE, index);
 

@@ -506,8 +506,11 @@ places_clouds(
 			continue;
 		label = fm_location_name(&location, "");
 		place = places_add(places, FM_SECTION_CLOUD, KL_ICON_FOLDER_LINE, label, FM_LOCATION_FOLDER, places->clouds[index].path);
-		if (place != NULL)
+		if (place != NULL) {
 			place->cloud = 1;
+			place->mark = places->clouds[index].mark;
+			place->quiet = places->clouds[index].quiet;
+		}
 	}
 }
 
