@@ -113,6 +113,8 @@ struct inline_piece {
 	layout_unit ruby_width;
 	layout_unit ruby_over;
 	int ruby_wider;
+	/* What stands beside the piece's text in other boxes' text, and whether it heads a line (struct text_beside). */
+	struct text_beside beside;
 };
 
 /*
@@ -290,6 +292,12 @@ struct inline_cutter {
 	struct text_font font;
 	/* How many ruby annotations' bases the content being cut is in: lines do not break there. */
 	int column;
+	/* The kind of mark the last text box ended with, its face and the piece holding it, while nothing has come between. */
+	enum text_mark last_mark;
+	int last_face;
+	size_t last_piece;
+	/* The kind of mark (enum text_mark) before the first character of the text box being cut. */
+	uint8_t word_before;
 	int error;
 };
 
@@ -434,6 +442,10 @@ static int inline_decoration_add(struct inline_decoration_list *decorations, con
 static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, const struct inline_align_node *nodes, size_t node_count);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
+static uint8_t inline_mark_join(struct inline_cutter *cutter, const struct layout_box *box);
+static void inline_mark_leave(struct inline_cutter *cutter, const struct layout_box *box);
+static int inline_mark_advance(struct layout_tree *tree, const struct inline_piece *piece, int last, layout_unit *advance);
+static int inline_line_head(struct layout_tree *tree, struct inline_piece *pieces, size_t start, size_t count, struct inline_undo *undo);
 static int inline_arabic_letter(uint32_t code_point);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
@@ -1911,6 +1923,7 @@ inline_collect(
 		inline_add_lone(cutter, box, 1, 0);
 		cutter->after_space = 1;
 		cutter->previous = 0;
+		cutter->last_mark = TEXT_MARK_NONE;
 		cutter->previous_box = NULL;
 		cutter->space_box = NULL;
 		cutter->soft_break = 0;
@@ -1925,6 +1938,7 @@ inline_collect(
 		inline_add_lone(cutter, box, 0, 1);
 		cutter->soft_break = 1;
 		cutter->previous = 0;
+		cutter->last_mark = TEXT_MARK_NONE;
 		cutter->open_edge = SIZE_MAX;
 		/* A break opportunity given by the element ends the cluster. */
 		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
@@ -2022,6 +2036,7 @@ inline_ruby_space(
 	cutter->open_edge = SIZE_MAX;
 	cutter->after_space = 1;
 	cutter->previous = 0x20U;
+	cutter->last_mark = TEXT_MARK_NONE;
 	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
@@ -2127,6 +2142,7 @@ inline_ruby_slot(
 		inline_mark_wrap(cutter, wrap);
 		cutter->previous_atomic = 1;
 		cutter->previous = 0;
+		cutter->last_mark = TEXT_MARK_NONE;
 		cutter->after_space = 0;
 		memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 	}
@@ -2639,10 +2655,16 @@ inline_cut_text(
 	cutter->box = box;
 	cutter->font = font;
 
+	/* A mark the box before ended with may adjoin the first character here. */
+	cutter->word_before = inline_mark_join(cutter, box);
+	if (cutter->error != 0)
+		return;
+
 	/* Walks the code points (none is inside a ligature yet), and the glyphs of the text beside them. */
 	offset = 0;
 	ligature_end = 0;
 	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, layout_shape_joins(letter, layout_stands_upright(box)));
+	shape.beside.before = cutter->word_before;
 	while (offset < box->text_length && cutter->error == 0) {
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		space = text_is_space(code_point);
@@ -2662,6 +2684,7 @@ inline_cut_text(
 			inline_piece_units(cutter, box, offset, used);
 			cutter->after_space = 1;
 			cutter->previous = 0;
+			cutter->last_mark = TEXT_MARK_NONE;
 			memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 			cutter->previous_box = NULL;
 			cutter->space_box = NULL;
@@ -2689,6 +2712,7 @@ inline_cut_text(
 			}
 			cutter->after_space = 1;
 			cutter->previous = 0x20U;
+			cutter->last_mark = TEXT_MARK_NONE;
 			memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 			offset += used;
 			continue;
@@ -2792,6 +2816,194 @@ inline_cut_text(
 			inline_flush_word(cutter);
 		}
 	}
+
+	/* A mark at the end of the text may adjoin the box after. */
+	if (cutter->error == 0)
+		inline_mark_leave(cutter, box);
+}
+
+/*
+ * Looks at the first character of a text box after one that ended in a mark: a closing mark before it closes up when it
+ * is a closing or middle mark or a closing quotation mark, and an opening mark here closes up after it.  Both must be
+ * drawn by one face.  Returns the kind of mark before the box's first character (enum text_mark), TEXT_MARK_NONE when
+ * nothing adjoins it.
+ */
+static uint8_t
+inline_mark_join(
+	struct inline_cutter *cutter,
+	const struct layout_box *box)
+{
+	struct inline_piece *piece;
+	uint32_t first;
+	enum text_mark kind;
+	enum text_mark last;
+	layout_unit before;
+	layout_unit after;
+	int face;
+	int error;
+
+	/* Only after a mark, and only for a box with text (an empty one leaves the mark where it is). */
+	last = cutter->last_mark;
+	if (last == TEXT_MARK_NONE || box->text_length == 0)
+		return TEXT_MARK_NONE;
+	cutter->last_mark = TEXT_MARK_NONE;
+	(void)wb_utf16_decode(box->text, box->text_length, &first);
+	kind = text_mark_of(cutter->tree->text, &cutter->font, first, &face);
+	if (kind == TEXT_MARK_NONE || face != cutter->last_face || cutter->last_piece >= cutter->pieces.count)
+		return TEXT_MARK_NONE;
+
+	/* A closing mark before it closes up, and its piece is as much narrower. */
+	if (last == TEXT_MARK_CLOSE && (kind == TEXT_MARK_CLOSE || kind == TEXT_MARK_MIDDLE || kind == TEXT_MARK_QUOTE_CLOSE)) {
+		piece = wb_vector_at(&cutter->pieces, cutter->last_piece);
+		error = inline_mark_advance(cutter->tree, piece, 1, &before);
+		if (error == 0) {
+			piece->beside.after = (uint8_t)kind;
+			error = inline_mark_advance(cutter->tree, piece, 1, &after);
+		}
+		if (error != 0) {
+			cutter->error = error;
+			return TEXT_MARK_NONE;
+		}
+		piece->width = inline_pen_add(piece->width, inline_pen_sub(after, before));
+	}
+
+	/* Succeeded: what the first character follows. */
+	return (uint8_t)last;
+}
+
+/* Keeps the kind of mark a text box ends with, its face and the piece that holds it, for the box after. */
+static void
+inline_mark_leave(
+	struct inline_cutter *cutter,
+	const struct layout_box *box)
+{
+	uint32_t last;
+	enum text_mark kind;
+	size_t at;
+	int face;
+
+	/* Only a word the text ends in can end in a mark. */
+	if (cutter->word == NULL || box->text_length == 0)
+		return;
+	at = box->text_length - 1U;
+	if (box->text[at] >= 0xdc00U && box->text[at] <= 0xdfffU && at > 0U)
+		at--;
+	(void)wb_utf16_decode(box->text + at, box->text_length - at, &last);
+	kind = text_mark_of(cutter->tree->text, &cutter->font, last, &face);
+	cutter->last_mark = TEXT_MARK_NONE;
+	if (kind == TEXT_MARK_NONE)
+		return;
+
+	/* The word ends here, so that its piece is known. */
+	inline_flush_word(cutter);
+	if (cutter->error != 0)
+		return;
+	cutter->last_mark = kind;
+	cutter->last_face = face;
+	cutter->last_piece = cutter->pieces.count - 1U;
+}
+
+/*
+ * Reports the advance of the first glyph of a piece's text, or with last the advance of its last one, as the walk over
+ * the box's text gives it with what stands beside the piece.
+ */
+static int
+inline_mark_advance(
+	struct layout_tree *tree,
+	const struct inline_piece *piece,
+	int last,
+	layout_unit *advance)
+{
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	struct text_glyph glyph;
+	const uint16_t *text;
+	size_t length;
+	size_t base;
+	layout_unit letter;
+	int more;
+	int error;
+
+	/* The glyphs are walked over the box's whole text where the piece is a part of it, else over the piece's own. */
+	*advance = 0;
+	text = piece->text;
+	length = piece->length;
+	base = 0;
+	if (piece->unit != SIZE_MAX) {
+		text = piece->box->text;
+		length = piece->box->text_length;
+		base = piece->unit;
+	}
+	letter = layout_letter_spacing(piece->box->style);
+	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, layout_shape_joins(letter, layout_stands_upright(piece->box)));
+	shape.beside = piece->beside;
+
+	/* The first glyph, or each up to the last. */
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		error = text_shaped_glyph(&shape, &shaped, &glyph);
+		if (error != 0)
+			return error;
+		*advance = layout_glyph_advance(tree->text, piece->box, &piece->font, shaped.code_point, &glyph);
+		if (!last)
+			break;
+	}
+
+	/* Succeeded: its advance. */
+	return 0;
+}
+
+/*
+ * Gives the first character of a line, when it is an opening mark, its full width: nothing is before it on the line.
+ * The piece is noted before it is changed, for the words to be kept.
+ */
+static int
+inline_line_head(
+	struct layout_tree *tree,
+	struct inline_piece *pieces,
+	size_t start,
+	size_t count,
+	struct inline_undo *undo)
+{
+	struct inline_piece *piece;
+	uint32_t first;
+	enum text_mark kind;
+	size_t at;
+	layout_unit before;
+	layout_unit after;
+	int face;
+	int error;
+
+	/* The first piece past the sides of the boxes the line starts in. */
+	for (at = start; at < count && pieces[at].edge != 0; at++)
+		continue;
+	if (at >= count)
+		return 0;
+	piece = &pieces[at];
+	if (piece->text == NULL || piece->length == 0 || piece->space || piece->beside.head != 0U || !piece->font.trims)
+		return 0;
+
+	/* Only an opening mark takes its half-width form after another. */
+	(void)wb_utf16_decode(piece->text, piece->length, &first);
+	kind = text_mark_of(tree->text, &piece->font, first, &face);
+	if (kind != TEXT_MARK_OPEN)
+		return 0;
+
+	/* As wide as at the head of the line. */
+	error = inline_mark_advance(tree, piece, 0, &before);
+	if (error != 0)
+		return error;
+	if (undo != NULL)
+		inline_undo_note(undo, at, piece);
+	piece->beside.head = 1U;
+	error = inline_mark_advance(tree, piece, 0, &after);
+	if (error != 0)
+		return error;
+	piece->width = inline_pen_add(piece->width, inline_pen_sub(after, before));
+
+	/* Succeeded: the line starts with it whole. */
+	return 0;
 }
 
 /*
@@ -2836,6 +3048,7 @@ inline_add_replaced(
 	/* What follows is not after a space, and starts a new word. */
 	cutter->after_space = 0;
 	cutter->previous = 0;
+	cutter->last_mark = TEXT_MARK_NONE;
 	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
@@ -2927,6 +3140,7 @@ inline_add_atomic(
 	/* What follows is not after a space, and starts a new word. */
 	cutter->after_space = 0;
 	cutter->previous = 0;
+	cutter->last_mark = TEXT_MARK_NONE;
 	memset(&cutter->cluster, 0, sizeof(cutter->cluster));
 }
 
@@ -3216,6 +3430,7 @@ inline_flush_word(
 		piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
 		piece->unit = unit;
 		piece->cluster = cutter->word_cluster;
+		piece->beside.before = cutter->word_before;
 		piece->hangs = cutter->word_blank && cutter->box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP;
 		piece->tab = cutter->word_tab;
 
@@ -4018,6 +4233,7 @@ inline_split_point(
 	}
 	letter = layout_letter_spacing(piece->box->style);
 	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, layout_shape_joins(letter, layout_stands_upright(piece->box)));
+	shape.beside = piece->beside;
 	more = text_shape_next(&shape, &shaped);
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
@@ -4304,6 +4520,15 @@ inline_build_lines(
 			continue;
 		}
 
+		/* The first character of a line has none before it: an opening mark there keeps its width. */
+		if (index == start) {
+			error = inline_line_head(tree, pieces, start, count, undo);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
+		}
+
 		/*
 		 * A line that starts inside boxes that repeat their borders and padding starts with their start sides; their end
 		 * sides count against the room only where a word is cut between any two letters.
@@ -4396,8 +4621,9 @@ inline_build_lines(
 				pieces[index].text += units;
 				pieces[index].length -= units;
 				pieces[index].width = inline_pen_sub(pieces[index].width, head);
-				/* The rest starts at a boundary between clusters. */
+				/* The rest starts at a boundary between clusters, and is not yet known to head its line. */
 				memset(&pieces[index].cluster, 0, sizeof(pieces[index].cluster));
+				pieces[index].beside.head = 0U;
 				if (whole.unit != SIZE_MAX) {
 					pieces[index].unit += units;
 					pieces[index].source = layout_text_source(whole.box, pieces[index].unit, 0);
@@ -5008,6 +5234,7 @@ inline_finish_pieces(
 		fragment->source = pieces[index].source;
 		fragment->source_length = pieces[index].source_length;
 		fragment->unit = pieces[index].unit;
+		fragment->beside = pieces[index].beside;
 		fragment->x = x;
 		fragment->width = pieces[index].width;
 		if (index == hyphenated) {

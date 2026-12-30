@@ -3081,6 +3081,14 @@ layout_font_features(
 	if (named > 0 || (named < 0 && style->font_east_asian_proportional != 0))
 		font->alternates |= TEXT_ALTERNATE_PWID;
 
+	/*
+	 * A run of full-width punctuation closes up unless text-spacing-trim keeps it apart or the style names alternates
+	 * of its own, for either direction of line.
+	 */
+	font->trims = 0;
+	if (style->text_spacing_trim != CSS_TEXT_SPACING_TRIM_SPACE_ALL && font->alternates == 0U)
+		font->trims = 1;
+
 	/* A box of a vertical mode not laid out as a logical one has none of them. */
 	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		font->alternates = 0U;
@@ -9573,6 +9581,7 @@ box_anonymous_style(
 	style->text_emphasis_left = parent->text_emphasis_left;
 	style->white_space = parent->white_space;
 	style->text_wrap_style = parent->text_wrap_style;
+	style->text_spacing_trim = parent->text_spacing_trim;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->line_break = parent->line_break;

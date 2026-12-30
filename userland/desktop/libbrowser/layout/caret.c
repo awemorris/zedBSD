@@ -344,6 +344,7 @@ layout_fragment_shape(
 	}
 	joins = layout_shape_joins(layout_letter_spacing(fragment->box->style), layout_stands_upright(fragment->box));
 	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, joins);
+	walk->beside = fragment->beside;
 	return base;
 }
 
