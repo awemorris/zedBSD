@@ -998,6 +998,10 @@ struct shell_tab_row {
 /* The menu's item that looks for words in the page (find.c). */
 #define SHELL_MENU_FIND		20U
 
+/* The Bookmarks menu's items: bookmarking the page in front (bookmark-add.c), and showing the bookmarks. */
+#define SHELL_MENU_BOOKMARK_ADD	21U
+#define SHELL_MENU_BOOKMARKS	22U
+
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
 

@@ -589,6 +589,7 @@ static void shell_loop(struct shell_program *program);
 static void shell_window_after(struct shell_state *state);
 static void shell_library_start(struct shell_program *program);
 static void shell_library_asked(void *context, struct browser_view *view, int what);
+static void shell_bookmark_front(struct shell_state *state);
 static void shell_library_show(struct shell_program *program, struct shell_state *from, int bookmarks);
 static void shell_library_round(struct shell_program *program);
 static void shell_library_bookmarks_take(struct shell_program *program, struct shell_library_answer *answer);
@@ -2877,7 +2878,7 @@ shell_library_start(
 		program->bookmarks_error = error;
 }
 
-/* The view's callback: the person asks for the history or the bookmarks with a key. */
+/* The view's callback: the person asks for the history or the bookmarks, or to bookmark the page, with a key. */
 static void
 shell_library_asked(
 	void *context,
@@ -2886,13 +2887,37 @@ shell_library_asked(
 {
 	struct shell_tab *tab;
 
-	/* The library's window shows the history or the bookmarks. */
+	/* The library's window shows the history or the bookmarks, or the page in front is bookmarked. */
 	UNUSED_PARAMETER(view);
 	tab = context;
+	if (what == BROWSER_LIBRARY_ADD)
+		shell_bookmark_front(tab->window);
 	if (what == BROWSER_LIBRARY_HISTORY)
 		shell_library_show(tab->window->program, tab->window, 0);
 	if (what == BROWSER_LIBRARY_BOOKMARKS)
 		shell_library_show(tab->window->program, tab->window, 1);
+}
+
+/* Bookmarks the page the window shows (a page that says why it could not be opened is none). */
+static void
+shell_bookmark_front(
+	struct shell_state *state)
+{
+	struct shell_tab *tab;
+	const char *url;
+	const char *title;
+	uint64_t now_ms;
+	int failed;
+
+	/* The page shown now, not one still loading. */
+	tab = state->tab;
+	url = NULL;
+	failed = shell_failure_shown(tab);
+	if (!failed)
+		url = browser_view_url(tab->view);
+	title = browser_view_title(tab->view);
+	now_ms = shell_clock();
+	shell_bookmark_add(&state->bookmarking, url, title, now_ms);
 }
 
 /* Opens the library's window on the history or the bookmarks for a browser window, or brings the open one to the front and reads again. */
@@ -5315,6 +5340,12 @@ shell_menu_input(
 		break;
 	case SHELL_MENU_HISTORY:
 		shell_library_show(state->program, state, 0);
+		break;
+	case SHELL_MENU_BOOKMARK_ADD:
+		shell_bookmark_front(state);
+		break;
+	case SHELL_MENU_BOOKMARKS:
+		shell_library_show(state->program, state, 1);
 		break;
 	case SHELL_MENU_COPY:
 	case SHELL_MENU_CONTEXT_COPY:
