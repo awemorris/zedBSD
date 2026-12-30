@@ -7,7 +7,7 @@
 
 /*
  * A canvas's context: the OpenGL ES context of its session, what it was
- * really given, and its end.
+ * really given, the calls that ready it for drawing, and its end.
  */
 
 #include "webgl/internal.h"
@@ -43,10 +43,6 @@ webgl_context_create(
 
 	*context = NULL;
 
-	/* The drawing buffer of this size comes with the buffer's file. */
-	(void)width;
-	(void)height;
-
 	/* A version there is, on a session that draws. */
 	if (version != 1U && version != 2U)
 		return ENOTSUP;
@@ -79,8 +75,17 @@ webgl_context_create(
 		return error;
 	}
 
-	/* What it is given of what was asked. */
+	/* What it is given of what was asked, and a drawing buffer for it. */
 	context_attributes_give(made, wanted);
+	error = webgl_drawbuffer_make(made, width, height, &made->drawbuffer);
+	if (error != 0) {
+		webgl_context_destroy(made);
+		return error;
+	}
+
+	/* The state a new context has, with the viewport and the scissor of the buffer. */
+	webgl_state_init(made);
+	webgl_state_restore(made);
 
 	/* Succeeded: a context. */
 	*context = made;
@@ -111,8 +116,10 @@ webgl_context_destroy(
 		if (error == 0)
 			current = 1;
 	}
-	if (current)
+	if (current) {
+		webgl_drawbuffer_release(&context->drawbuffer);
 		(void)webgl_session_flush(session);
+	}
 
 	/* The OpenGL ES context, which frees what is left of it. */
 	if (context->egl != EGL_NO_CONTEXT) {
@@ -135,6 +142,60 @@ webgl_context_attributes(
 	struct webgl_attributes *attributes)
 {
 	*attributes = context->attributes;
+}
+
+/*
+ * Gives the size the drawing buffer really has.
+ */
+void
+webgl_context_size(
+	const struct webgl_context *context,
+	uint32_t *width,
+	uint32_t *height)
+{
+	*width = context->drawbuffer.width;
+	*height = context->drawbuffer.height;
+}
+
+/*
+ * Makes the context current and its drawing buffer ready to use.  A drawing
+ * buffer that was presented without being preserved is cleared here, at the
+ * next use, and not at all when nothing uses it.
+ */
+int
+webgl_context_begin(
+	struct webgl_context *context)
+{
+	int error;
+
+	/* A lost context makes no call of OpenGL ES. */
+	if (context->session->lost)
+		return EIO;
+
+	/* Current on this thread. */
+	error = webgl_session_current(context);
+	if (error != 0)
+		return error;
+
+	/* The clear a present left to do. */
+	if (context->clear_due) {
+		webgl_drawbuffer_clear(context, &context->drawbuffer);
+		context->clear_due = 0;
+		webgl_state_restore(context);
+	}
+
+	/* Succeeded: ready to draw. */
+	return 0;
+}
+
+/*
+ * Notes that the drawing buffer was written.
+ */
+void
+webgl_context_drawn(
+	struct webgl_context *context)
+{
+	context->drawn = 1;
 }
 
 /*

@@ -544,4 +544,6 @@ LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
 
 # WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.
 LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
-	$(LIBBROWSER_DIR)/webgl/context.c
+	$(LIBBROWSER_DIR)/webgl/context.c \
+	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
+	$(LIBBROWSER_DIR)/webgl/state.c
