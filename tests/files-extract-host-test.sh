@@ -33,7 +33,7 @@ FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitiali
 OBJECTS=""
 for src in tests/files-extract-host-test.c \
 	"$F/extract.c" "$F/apps.c" "$F/actions.c" "$F/undo.c" "$F/task.c" \
-	"$F/trash.c" "$F/clip.c" "$F/select.c" "$F/dir.c" "$F/mime.c" \
+	"$F/trash.c" "$F/clip.c" "$F/select.c" "$F/dir.c" "$F/work.c" "$F/mime.c" \
 	"$F/places.c" "$F/mounts.c" "$U/open-with/open-with.c" \
 	"$L/translate.c"; do
 	obj="$OUT/obj/$(basename "$src" .c).o"

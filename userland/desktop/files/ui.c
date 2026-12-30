@@ -20,6 +20,8 @@
  */
 
 #include "files.h"
+#include "work.h"
+#include "mounts.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -98,10 +100,16 @@ static void ui_draw_sidebar(struct fm_app *app, struct kl_canvas *canvas);
 static int ui_place_current(struct fm_app *app, const struct fm_place *place);
 static const char *ui_location_kind_name(unsigned kind);
 static void ui_leave(struct fm_tab *tab);
+struct ui_kept { char **names; size_t count; char *cursor; };
+static void ui_keep(struct fm_tab *tab, struct ui_kept *kept);
+static void ui_put_up(struct fm_app *app, struct fm_tab *tab, struct ui_kept *kept, int last);
+static void ui_read(struct fm_app *app, struct fm_tab *tab, unsigned wait);
+static void ui_read_take(struct fm_app *app, struct fm_tab *tab);
+static void ui_check(struct fm_app *app, struct fm_tab *tab);
+
 static void ui_mark_cut(struct fm_tab *tab);
 static void ui_start_file(struct fm_app *app, struct fm_location *location);
 static void ui_select_paths(struct fm_app *app, struct fm_tab *tab);
-static void ui_tick_entries(struct fm_app *app, struct fm_tab *tab);
 static uint64_t ui_listing_digest(const struct fm_tab *tab);
 static uint64_t ui_digest_bytes(uint64_t digest, const void *bytes, size_t length);
 static void ui_message_show(struct fm_app *app, const char *message);
@@ -180,6 +188,10 @@ fm_app_init(
 	if (home == NULL || home[0] == '\0' || fm_path_copy(app->home, sizeof(app->home), home) != 0)
 		(void)fm_path_copy(app->home, sizeof(app->home), "/");
 
+	app->work = fm_work_open();
+	if (app->work == NULL)
+		return ENOMEM;
+
 	/* The cloud sync daemon watcher (non-blocking if absent). */
 	(void)fm_cloud_begin(app);
 
@@ -241,13 +253,15 @@ fm_app_release(
 
 	/* Each tab's listing, then the tab. */
 	for (index = 0; index < app->tab_count; index++) {
-		fm_dir_free(&app->tabs[index]->listing);
+		fm_ui_unread(app->tabs[index]);
 		free(app->tabs[index]);
 		app->tabs[index] = NULL;
 	}
 
 	/* No tab is left. */
 	app->tab_count = 0;
+	fm_work_close(app->work);
+	app->work = NULL;
 }
 
 /*
@@ -328,12 +342,11 @@ fm_ui_tick(
 {
 	struct fm_tab *tab;
 	struct fm_visit *visit;
-	struct stat status;
-	uint64_t before;
-	uint64_t after;
+	size_t changed;
+	int index;
+	int moved;
 	int made;
 	int stale;
-	int error;
 
 	/* The time now, which the lists' dates and the messages are measured by. */
 	app->now = now;
@@ -373,6 +386,19 @@ fm_ui_tick(
 		app->dirty = 1;
 	}
 
+	for (index = 0; index < app->tab_count; index++)
+		ui_read_take(app, app->tabs[index]);
+	tab = fm_ui_tab(app);
+	if (tab->check != NULL && fm_work_wait(tab->check, 0U)) {
+		moved = fm_check_take(tab->check, &tab->listing, &changed);
+		fm_work_drop(tab->check);
+		tab->check = NULL;
+		if (changed != 0U)
+			app->dirty = 1;
+		if (moved)
+			ui_read(app, tab, 0U);
+	}
+
 	/* The tab shown, checked no more often than every two seconds. */
 	tab = fm_ui_tab(app);
 	if (now < tab->checked_at + 2000U)
@@ -396,28 +422,7 @@ fm_ui_tick(
 	if (visit->location.kind != FM_LOCATION_FOLDER)
 		return;
 
-	/* A folder whose modification time moved is read again. */
-	error = stat(visit->location.path, &status);
-	if (error != 0)
-		return;
-
-	/* One whose time stands still keeps its items; a file in it may have been written. */
-	if (status.st_mtime == tab->listing.modified) {
-		ui_tick_entries(app, tab);
-		return;
-	}
-
-	/*
-	 * Reads it again, and draws it again only when its items or the cursor
-	 * differ from before: a file made and removed again (a hidden one, or
-	 * one the list does not show) moves the folder's time but nothing
-	 * shown.
-	 */
-	before = ui_listing_digest(tab);
-	fm_ui_reload(app, tab);
-	after = ui_listing_digest(tab);
-	if (after != before)
-		app->dirty = 1;
+	ui_check(app, tab);
 }
 
 /*
@@ -745,7 +750,7 @@ fm_ui_go(
 
 	/* The place's items, from the top, with nothing selected. */
 	tab->scroll = 0;
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
 	fm_ui_reload(app, tab);
 	fm_home_key_clear(app);
 	app->focus = FM_FOCUS_CONTENT;
@@ -1074,22 +1079,116 @@ fm_ui_reload(
 	struct fm_tab *tab)
 {
 	const struct fm_location *location;
-	struct fm_visit *visit;
+	struct ui_kept kept;
+
+	location = &tab->history[tab->history_index].location;
+	if (location->kind != FM_LOCATION_SEARCH)
+		fm_search_stop(&app->search);
+	tab->checked_at = app->now;
+	if (location->kind == FM_LOCATION_FOLDER) {
+		ui_mark_cut(tab);
+		ui_read(app, tab, tab->slow ? 0U : 100U);
+		return;
+	}
+	ui_keep(tab, &kept);
+	fm_dir_free(&tab->listing);
+	if (location->kind == FM_LOCATION_TRASH) {
+		(void)fm_dir_read_trash(&tab->listing);
+	} else if (location->kind == FM_LOCATION_TODAY) {
+		fm_home_gather(app);
+	} else {
+		fm_search_load(app, tab);
+	}
+	ui_put_up(app, tab, &kept, 1);
+}
+
+void
+fm_ui_unread(struct fm_tab *tab)
+{
+	fm_work_drop(tab->reading);
+	fm_work_drop(tab->check);
+	tab->reading = NULL;
+	tab->check = NULL;
+	tab->reading_again = 0;
+	tab->slow = 0;
+	tab->listed = 0;
+	fm_dir_free(&tab->listing);
+}
+
+static void
+ui_read(struct fm_app *app, struct fm_tab *tab, unsigned wait)
+{
 	const char *path;
+	char mount[FM_PATH_MAX];
+
+
+	path = tab->history[tab->history_index].location.path;
+	if (tab->reading != NULL) {
+		tab->reading_again = 1;
+	} else {
+		fm_mounts_of(path, mount, sizeof(mount));
+		tab->reading = fm_read_start(app->work, mount, path, app->show_hidden);
+		tab->reading_since = app->now;
+	}
+	while (wait != 0U && tab->reading != NULL) {
+		if (fm_work_wait(tab->reading, wait) == 0) {
+			tab->slow = 1;
+			fm_log("READING path=%s", path);
+			break;
+		}
+		ui_read_take(app, tab);
+	}
+}
+
+static void
+ui_read_take(struct fm_app *app, struct fm_tab *tab)
+{
+	struct ui_kept kept;
+	uint64_t before;
+	int again;
+	int first;
+
+	if (tab->reading == NULL || fm_work_wait(tab->reading, 0U) == 0)
+		return;
+	again = tab->reading_again;
+	tab->reading_again = 0;
+	before = ui_listing_digest(tab);
+	ui_keep(tab, &kept);
+	fm_dir_free(&tab->listing);
+	fm_read_take(tab->reading, &tab->listing);
+	fm_work_drop(tab->reading);
+	tab->reading = NULL;
+	first = tab->listed == 0;
+	ui_put_up(app, tab, &kept, !again && tab == fm_ui_tab(app));
+	if (first != 0 || ui_listing_digest(tab) != before)
+		app->dirty = 1;
+	if (again != 0)
+		ui_read(app, tab, 0U);
+}
+
+static void
+ui_check(struct fm_app *app, struct fm_tab *tab)
+{
+	const char *path;
+	char mount[FM_PATH_MAX];
+
+	if (tab->check != NULL || tab->reading != NULL)
+		return;
+	path = tab->history[tab->history_index].location.path;
+	if (tab->check_next >= tab->listing.count)
+		tab->check_next = 0;
+	fm_mounts_of(path, mount, sizeof(mount));
+	tab->check = fm_check_start(app->work, mount, path, tab->listing.modified, &tab->listing, tab->check_next, UI_CHECK_ITEMS);
+	tab->check_next += UI_CHECK_ITEMS;
+}
+
+static void
+ui_keep(struct fm_tab *tab, struct ui_kept *out)
+{
 	char **kept;
 	char *cursor_name;
 	size_t kept_count;
 	size_t index;
-	int found;
-	char room[TYPED_LOG_ROOM];
-	const char *said;
-
-	/* The place, and the folder its items come from. */
-	visit = &tab->history[tab->history_index];
-	location = &visit->location;
-	path = NULL;
-	if (location->kind == FM_LOCATION_FOLDER)
-		path = location->path;
 
 	/* The names of the selected items and of the cursor's, taken from the old listing. */
 	kept_count = 0;
@@ -1113,19 +1212,21 @@ fm_ui_reload(
 		tab->listing.entries[tab->cursor].name = NULL;
 	}
 
-	/* A folder's items, the trash's, or the items of a place that is not one folder. */
-	fm_dir_free(&tab->listing);
-	if (location->kind != FM_LOCATION_SEARCH)
-		fm_search_stop(&app->search);
-	if (path != NULL) {
-		(void)fm_dir_read(&tab->listing, path, app->show_hidden);
-	} else if (location->kind == FM_LOCATION_TRASH) {
-		(void)fm_dir_read_trash(&tab->listing);
-	} else if (location->kind == FM_LOCATION_TODAY) {
-		fm_home_gather(app);
-	} else {
-		fm_search_load(app, tab);
-	}
+	out->names = kept; out->count = kept_count; out->cursor = cursor_name;
+}
+
+static void
+ui_put_up(struct fm_app *app, struct fm_tab *tab, struct ui_kept *in, int last)
+{
+	struct fm_visit *visit = &tab->history[tab->history_index];
+	const struct fm_location *location = &visit->location;
+	char **kept = in->names;
+	char *cursor_name = in->cursor;
+	size_t kept_count = in->count;
+	size_t index;
+	int found;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The items in the window's order (the recent files stay newest first), the cut ones marked. */
 	if (location->kind != FM_LOCATION_RECENTS)
@@ -1135,7 +1236,6 @@ fm_ui_reload(
 	/* Nothing has the cursor yet, and the folder was just checked. */
 	tab->cursor = -1;
 	tab->anchor = -1;
-	tab->checked_at = app->now;
 
 	/* The kept names selected again where they are still there. */
 	for (index = 0; index < kept_count; index++) {
@@ -1163,7 +1263,11 @@ fm_ui_reload(
 	}
 
 	/* What a finished operation made is selected instead, the first one with the cursor. */
-	ui_select_paths(app, tab);
+	if (last)
+		ui_select_paths(app, tab);
+	if (tab->listed == 0)
+		tab->scroll = visit->scroll;
+	tab->listed = 1;
 
 	/* A search's path is the typed query: said only when asked for. */
 	said = location->path;
@@ -1192,9 +1296,8 @@ fm_ui_back(
 	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index--;
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
 	fm_ui_reload(app, tab);
-	tab->scroll = tab->history[tab->history_index].scroll;
 	app->dirty = 1;
 }
 
@@ -1216,9 +1319,8 @@ fm_ui_forward(
 	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index++;
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
 	fm_ui_reload(app, tab);
-	tab->scroll = tab->history[tab->history_index].scroll;
 	app->dirty = 1;
 }
 
@@ -1540,6 +1642,8 @@ ui_leave(
 
 	/* The scroll. */
 	visit = &tab->history[tab->history_index];
+	if (tab->listed == 0)
+		return;
 	visit->scroll = tab->scroll;
 
 	/* The cursor's item by name (the items may be listed in another order when the tab comes back). */
@@ -1779,28 +1883,6 @@ ui_rect_union(
 	into->height = bottom - into->y;
 }
 
-/*
- * Looks at the next items of the folder shown for files written since they
- * were listed, and draws the frame again when there are some.  A long
- * folder is gone through over several checks.
- */
-static void
-ui_tick_entries(
-	struct fm_app *app,
-	struct fm_tab *tab)
-{
-	size_t changed;
-
-	/* The items from where the last check stopped; from the first one again after the last. */
-	if (tab->check_next >= tab->listing.count)
-		tab->check_next = 0;
-	changed = fm_dir_refresh(&tab->listing, tab->check_next, UI_CHECK_ITEMS);
-	tab->check_next += UI_CHECK_ITEMS;
-
-	/* The new sizes and times are shown. */
-	if (changed != 0U)
-		app->dirty = 1;
-}
 
 /*
  * Works out a digest of what a tab's list shows: each item's name, kind,

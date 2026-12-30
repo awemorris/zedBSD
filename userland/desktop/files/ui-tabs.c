@@ -141,7 +141,7 @@ fm_tabs_close(
 
 	/* The tab and its listing go, and the tabs after it move down. */
 	tab = app->tabs[index];
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
 	free(tab);
 	memmove(&app->tabs[index], &app->tabs[index + 1], sizeof(app->tabs[0]) * (size_t)(app->tab_count - index - 1));
 	app->tab_count--;

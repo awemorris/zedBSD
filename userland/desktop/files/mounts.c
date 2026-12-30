@@ -263,3 +263,26 @@ mounts_now(
 	/* Succeeded: the time. */
 	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
+
+void
+fm_mounts_of(const char *path, char *mount, size_t size)
+{
+	const char *best = "";
+	size_t best_length = 0, length, index;
+
+	for (index = 0; index < mounts_known_count; index++) {
+		length = strlen(mounts_known[index].path);
+		if (length > best_length && length > 1 && length < size && strncmp(path, mounts_known[index].path, length) == 0 && (path[length] == '/' || path[length] == 0)) {
+			best = mounts_known[index].path;
+			best_length = length;
+		}
+	}
+	for (index = 0; index < mounts_cloud_count; index++) {
+		length = strlen(mounts_cloud[index]);
+		if (length > best_length && length > 1 && length < size && strncmp(path, mounts_cloud[index], length) == 0 && (path[length] == '/' || path[length] == 0)) {
+			best = mounts_cloud[index];
+			best_length = length;
+		}
+	}
+	memcpy(mount, best, best_length + 1);
+}

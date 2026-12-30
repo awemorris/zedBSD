@@ -37,5 +37,6 @@ void fm_mounts_set_cloud(const char *const *paths, size_t count);
 int fm_mounts_is_cloud(const char *path);
 /* Tells once whether a walk found the mounts old and wants a new reading (main.c asks the desktop). */
 int fm_mounts_wanted(void);
+void fm_mounts_of(const char *path, char *mount, size_t size);
 
 #endif

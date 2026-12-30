@@ -441,6 +441,7 @@ struct fm_desktop {
  * One tab: its history (like a browser's), the place it shows now and
  * where in it the user is.
  */
+struct fm_work;
 struct fm_tab {
 	struct fm_visit history[FM_HISTORY];
 	int history_count;
@@ -452,6 +453,12 @@ struct fm_tab {
 	uint64_t checked_at;
 	/* The item from which the next check looks for files written since. */
 	size_t check_next;
+	struct fm_work *reading;
+	int reading_again;
+	int slow;
+	int listed;
+	uint64_t reading_since;
+	struct fm_work *check;
 };
 
 /*
@@ -1236,7 +1243,9 @@ struct fm_extract {
 	int stopping;				/* the user gave it up */
 };
 
+struct fm_work_pool;
 struct fm_app {
+	struct fm_work_pool *work;
 	/*
 	 * The fonts, the window's size in units, the time of the input being
 	 * handled, and whether a new frame is due.
@@ -1766,6 +1775,11 @@ void fm_ui_go(struct fm_app *app, const struct fm_location *location);
 void fm_log(const char *format, ...);
 int fm_ui_crumbs(struct fm_app *app, struct fm_crumb *crumbs, int capacity);
 void fm_ui_reload(struct fm_app *app, struct fm_tab *tab);
+void fm_ui_unread(struct fm_tab *tab);
+struct fm_work *fm_read_start(struct fm_work_pool *, const char *, const char *, int);
+void fm_read_take(struct fm_work *, struct fm_listing *);
+struct fm_work *fm_check_start(struct fm_work_pool *, const char *, const char *, time_t, const struct fm_listing *, size_t, size_t);
+int fm_check_take(struct fm_work *, struct fm_listing *, size_t *);
 void fm_ui_back(struct fm_app *app);
 void fm_ui_forward(struct fm_app *app);
 void fm_ui_open(struct fm_app *app, int index);

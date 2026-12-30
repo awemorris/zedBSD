@@ -15,6 +15,8 @@
  */
 
 #include "files.h"
+#include "work.h"
+#include <time.h>
 
 #include <keiland/keiland.h>
 
@@ -47,7 +49,8 @@ static int dir_compare_names(const char *first, const char *second);
 static char *dir_join(const char *folder, const char *name);
 static int dir_is_dot(const char *name);
 static int dir_entry_status(struct fm_entry *entry);
-static int dir_read_into(struct fm_listing *listing, const char *path, int hidden);
+static struct fm_entry *dir_add_name(struct fm_listing *listing, const char *folder, const char *name);
+static int dir_read_names(struct fm_listing *listing, const char *path, int hidden);
 static void dir_trash_details(struct fm_listing *listing, size_t first, const char *trash);
 
 /*
@@ -63,13 +66,16 @@ fm_dir_read(
 	const char *path,
 	int hidden)
 {
+	size_t index;
 	int error;
 
 	/* The listing starts empty. */
 	fm_dir_free(listing);
 
 	/* The folder's items are added to it. */
-	error = dir_read_into(listing, path, hidden);
+	error = dir_read_names(listing, path, hidden);
+	for (index = 0; index < listing->count; index++)
+		(void)dir_entry_status(&listing->entries[index]);
 	if (error != 0)
 		return error;
 
@@ -92,6 +98,7 @@ fm_dir_read_trash(
 	char files[FM_PATH_MAX + 8];
 	char **trashes;
 	size_t trash_count;
+	size_t status;
 	size_t first;
 	size_t index;
 	int error;
@@ -111,7 +118,9 @@ fm_dir_read_trash(
 		first = listing->count;
 		if (fm_path_join(files, sizeof(files), trashes[index], "files") != 0)
 			continue;
-		(void)dir_read_into(listing, files, 1);
+		(void)dir_read_names(listing, files, 1);
+		for (status = first; status < listing->count; status++)
+			(void)dir_entry_status(&listing->entries[status]);
 		dir_trash_details(listing, first, trashes[index]);
 	}
 
@@ -176,40 +185,12 @@ fm_dir_add(
 	const char *folder,
 	const char *name)
 {
-	struct fm_entry *grown;
 	struct fm_entry *entry;
-	size_t capacity;
 
-	/* Room for one more entry. */
-	if (listing->count == listing->capacity) {
-		capacity = listing->capacity + DIR_GROWTH;
-		grown = realloc(listing->entries, capacity * sizeof(listing->entries[0]));
-		if (grown == NULL)
-			return NULL;
-		listing->entries = grown;
-		listing->capacity = capacity;
-	}
-
-	/* The new entry, empty, with its name. */
-	entry = &listing->entries[listing->count];
-	memset(entry, 0, sizeof(*entry));
-	entry->child_count = -1;
-	entry->name = strdup(name);
-	if (entry->name == NULL)
+	entry = dir_add_name(listing, folder, name);
+	if (entry == NULL)
 		return NULL;
-
-	/* Its full path. */
-	entry->path = dir_join(folder, name);
-	if (entry->path == NULL) {
-		free(entry->name);
-		return NULL;
-	}
-
-	/* What the item is; one whose status cannot be read stays a file of no size. */
 	(void)dir_entry_status(entry);
-
-	/* Succeeded: the entry is part of the listing. */
-	listing->count++;
 	return entry;
 }
 
@@ -651,7 +632,7 @@ dir_entry_status(
  * (also kept in the listing).
  */
 static int
-dir_read_into(
+dir_read_names(
 	struct fm_listing *listing,
 	const char *path,
 	int hidden)
@@ -691,12 +672,18 @@ dir_read_into(
 		if (item->d_name[0] == '.' && hidden == 0)
 			continue;
 
-		/* The item, with what its status says. */
-		entry = fm_dir_add(listing, path, item->d_name);
+		/* The item, with what the folder itself says of it. */
+		entry = dir_add_name(listing, path, item->d_name);
 		if (entry == NULL) {
 			listing->error = ENOMEM;
 			break;
 		}
+		if (item->d_type == DT_DIR)
+			entry->mode = S_IFDIR;
+		if (item->d_type == DT_LNK)
+			entry->link = 1;
+		entry->folder = item->d_type == DT_DIR;
+		entry->mime = fm_mime_guess(entry->name, entry->mode);
 	}
 
 	/* The folder is closed whatever happened. */
@@ -758,4 +745,195 @@ dir_trash_details(
 		entry->detail = strdup(original);
 		entry->extra_time = deleted;
 	}
+}
+
+static struct fm_entry *
+dir_add_name(
+	struct fm_listing *listing,
+	const char *folder,
+	const char *name)
+{
+	struct fm_entry *grown;
+	struct fm_entry *entry;
+	size_t capacity;
+
+	/* Room for one more entry. */
+	if (listing->count == listing->capacity) {
+		capacity = listing->capacity + DIR_GROWTH;
+		grown = realloc(listing->entries, capacity * sizeof(listing->entries[0]));
+		if (grown == NULL)
+			return NULL;
+		listing->entries = grown;
+		listing->capacity = capacity;
+	}
+
+	/* The new entry, empty, with its name. */
+	entry = &listing->entries[listing->count];
+	memset(entry, 0, sizeof(*entry));
+	entry->child_count = -1;
+	entry->name = strdup(name);
+	if (entry->name == NULL)
+		return NULL;
+
+	/* Its full path. */
+	entry->path = dir_join(folder, name);
+	if (entry->path == NULL) {
+		free(entry->name);
+		return NULL;
+	}
+
+	/* Succeeded: the entry is part of the listing. */
+	listing->count++;
+	return entry;
+}
+
+/* reader job */
+struct fm_folder_read {
+	struct fm_listing listing;
+	char *path;
+	int hidden;
+	int names;
+	size_t known;
+};
+
+static void
+read_run(struct fm_work *work, void *record)
+{
+	struct fm_folder_read *read;
+	struct fm_entry entry;
+	struct timespec now;
+	uint64_t told, ms;
+	size_t index;
+
+	read = record;
+	(void)dir_read_names(&read->listing, read->path, read->hidden);
+	fm_work_lock(work);
+	read->names = 1;
+	fm_work_unlock(work);
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	told = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+	for (index = 0; index < read->listing.count; index++) {
+		if (index % 1U == 0 && fm_work_dropped(work))
+			return;
+		entry = read->listing.entries[index];
+		(void)dir_entry_status(&entry);
+		fm_work_lock(work);
+		read->listing.entries[index] = entry;
+		read->known = index + 1U;
+		fm_work_unlock(work);
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		ms = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+		if (ms - told >= 100U) {
+			told = ms;
+			fm_work_tell(work);
+		}
+	}
+}
+
+static void
+read_release(void *record)
+{
+	struct fm_folder_read *read = record;
+	fm_dir_free(&read->listing);
+	free(read->path);
+	free(read);
+}
+
+struct fm_work *
+fm_read_start(struct fm_work_pool *pool, const char *mount, const char *path, int hidden)
+{
+	struct fm_folder_read *read = calloc(1, sizeof(*read));
+	if (read == NULL) return NULL;
+	read->path = strdup(path);
+	read->hidden = hidden;
+	return fm_work_start(pool, mount, 1, read_run, read_release, read);
+}
+
+void
+fm_read_take(struct fm_work *work, struct fm_listing *listing)
+{
+	struct fm_folder_read *read = fm_work_record(work);
+	*listing = read->listing;
+	memset(&read->listing, 0, sizeof(read->listing));
+}
+
+struct fm_folder_check {
+	char *path;
+	time_t modified;
+	int moved;
+	size_t first;
+	struct fm_listing part;
+};
+
+static void
+check_run(struct fm_work *work, void *record)
+{
+	struct fm_folder_check *check = record;
+	struct stat status;
+	size_t index;
+
+	if (stat(check->path, &status) != 0)
+		return;
+	if (status.st_mtime != check->modified) {
+		check->moved = 1;
+		return;
+	}
+	for (index = 0; index < check->part.count; index++) {
+		if (fm_work_dropped(work))
+			return;
+		check->part.entries[index].selected = fm_dir_refresh(&check->part, index, 1) != 0;
+	}
+}
+
+static void
+check_release(void *record)
+{
+	struct fm_folder_check *check = record;
+	fm_dir_free(&check->part);
+	free(check->path);
+	free(check);
+}
+
+struct fm_work *
+fm_check_start(struct fm_work_pool *pool, const char *mount, const char *path, time_t modified, const struct fm_listing *listing, size_t first, size_t count)
+{
+	struct fm_folder_check *check = calloc(1, sizeof(*check));
+	struct fm_entry *entry;
+	size_t index;
+
+	check->path = strdup(path);
+	check->modified = modified;
+	check->first = first;
+	for (index = first; index < listing->count && index - first < count; index++) {
+		entry = dir_add_name(&check->part, "/", listing->entries[index].name);
+		free(entry->path);
+		{ char *n = entry->name; char *p = strdup(listing->entries[index].path);
+		*entry = listing->entries[index]; entry->name = n; entry->path = p; entry->detail = NULL; entry->selected = 0; }
+	}
+	return fm_work_start(pool, mount, 0, check_run, check_release, check);
+}
+
+int
+fm_check_take(struct fm_work *work, struct fm_listing *listing, size_t *changed)
+{
+	struct fm_folder_check *check = fm_work_record(work);
+	struct fm_entry *from, *into;
+	struct fm_entry keep;
+	size_t index;
+
+	*changed = 0;
+	for (index = 0; index < check->part.count; index++) {
+		from = &check->part.entries[index];
+		if (from->selected == 0 || check->first + index >= listing->count)
+			continue;
+		into = &listing->entries[check->first + index];
+		if (strcmp(into->path, from->path) != 0)
+			continue;
+		keep = *into;
+		*into = *from;
+		into->name = keep.name; into->path = keep.path; into->detail = keep.detail;
+		into->selected = keep.selected; into->cut = keep.cut; into->extra_time = keep.extra_time;
+		(*changed)++;
+	}
+	return check->moved;
 }

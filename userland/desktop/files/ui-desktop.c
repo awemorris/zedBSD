@@ -896,7 +896,7 @@ desktop_layout(
 		names[index] = tab->listing.entries[index].name;
 
 	/* An unreadable directory must retain the user's saved places. */
-	if (tab->listing.error == 0)
+	if (tab->listing.error == 0 && tab->listed != 0)
 		fm_desktop_layout_prune(desk, names, tab->listing.count);
 
 	/* The places known: the saved ones, then those shown. */
