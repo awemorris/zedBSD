@@ -220,8 +220,12 @@ static uint32_t desktop_key_eaten;
 #define DOCK_MS			120U
 #define LAUNCH_MS		220U
 
-/* The kind of the animation that is not a dock or an undock: a launched window growing from its icon (ws035-p071). */
+/*
+ * The kinds of the animations that are not a dock or an undock: a launched
+ * window growing from its icon, and a window placed elsewhere sliding there.
+ */
 #define ANIM_LAUNCH		2U
+#define ANIM_GLIDE		3U
 #define DOUBLE_CLICK_MS		400U
 #define PULL_DISTANCE		48
 
@@ -3329,6 +3333,34 @@ kwl_glass_dock_window(
 }
 
 /*
+ * Slides a window already at its new place from the rectangle it was drawn
+ * in (x, y, width, height of its body) to that place.  The client has been
+ * told its size already.
+ */
+void
+kwl_glass_glide(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	const int32_t from[4])
+{
+	struct shell_rect start;
+	struct shell_rect end;
+
+	/* Where the body was drawn, and where the window is now. */
+	start.x = from[0];
+	start.y = from[1];
+	start.width = from[2];
+	start.height = from[3];
+	end.x = surface->x;
+	end.y = surface->y;
+	end.width = (int32_t)surface->window_width;
+	end.height = (int32_t)surface->window_height;
+
+	/* Succeeded: slides there. */
+	anim_begin(server, surface, ANIM_GLIDE, &start, &end, 0U);
+}
+
+/*
  * Ends the wait of a window docked or brought back once its client has
  * drawn the size it was sent: from then on its own image is drawn at its own
  * size (BUG-180).  The log says how long the client took (BUG-179).
@@ -4079,9 +4111,11 @@ draw_window(
 		return;
 	}
 
-	/* A window a launch from Home started grows out of the icon; its title bar fades in on it. */
-	if (server->anim == surface && server->anim_docking == ANIM_LAUNCH) {
+	/* A window a launch from Home started grows out of the icon, its title bar fading in; one placed elsewhere slides with its title. */
+	if (server->anim == surface && server->anim_docking >= ANIM_LAUNCH) {
 		t = animation_progress(server);
+		if (server->anim_docking == ANIM_GLIDE)
+			t = 1.0f;
 		draw_body(server, command, surface, &body, focused);
 		floating_title(&body, &panel);
 		draw_title_bar(server, command, surface, &panel, t, t, focused);
@@ -11594,9 +11628,9 @@ kwl_glass_anim_picturable(
 	int centred;
 	int gliding;
 
-	/* A dock, an undock or a pull springing back, not a launch from Home. */
+	/* A dock, an undock or a pull springing back, not a launch from Home nor a slide elsewhere. */
 	surface = server->anim;
-	if (surface == NULL || server->anim_docking == ANIM_LAUNCH)
+	if (surface == NULL || server->anim_docking >= ANIM_LAUNCH)
 		return 0;
 
 	/* App Home closed and still, nothing else moving or covering the screen. */
