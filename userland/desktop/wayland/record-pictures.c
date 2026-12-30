@@ -17,12 +17,16 @@
 #include "lane.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
 /* The longest the lane waits for one conversion, in nanoseconds; a device that takes longer is taken as lost. */
 #define PICTURES_WAIT_NS	5000000000ULL
+
+/* The longest the close waits once more for a conversion that did not finish in time (the main thread waits). */
+#define PICTURES_CLOSE_WAIT_NS	100000000ULL
 
 /* The largest memory of one slot taken from the recorder, in bytes. */
 #define PICTURES_SLOT_BYTES_MAX	(256U * 1024U * 1024U)
@@ -83,6 +87,8 @@ struct pictures_slot {
  * The pictures of one recording.  The command pool, its buffer and the fence
  * are the lane thread's while a job runs; the rest is the main thread's.
  * error is the first failure of a conversion, after which no more are made.
+ * stalled is the lane thread's: a conversion's fence did not signal in time,
+ * so the device may still use the command buffer and what it names.
  * send and context are what the taking of the lane's results calls.
  */
 struct kwl_record_pictures {
@@ -99,6 +105,7 @@ struct kwl_record_pictures {
 	kwl_record_send_fn *send;
 	void *context;
 	int error;
+	int stalled;
 };
 
 static VkFormat pictures_view_format(VkFormat format);
@@ -526,6 +533,7 @@ kwl_record_pictures_close(
 	struct kwl_record_pictures *pictures)
 {
 	VkDevice device;
+	VkResult result;
 	unsigned index;
 
 	/* Nothing made. */
@@ -539,6 +547,24 @@ kwl_record_pictures_close(
 		kwl_lane_wait(&pictures->lane);
 		(void)kwl_lane_take(&pictures->lane, pictures);
 		kwl_lane_stop(&pictures->lane);
+	}
+
+	/*
+	 * A conversion that did not finish in time is waited for once more; a
+	 * device still at it keeps its objects, which are left (only our maps of
+	 * the recorder's shared memory go, which the device does not use).
+	 */
+	if (pictures->stalled) {
+		result = vkWaitForFences(device, 1U, &pictures->fence, VK_TRUE, PICTURES_CLOSE_WAIT_NS);
+		if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+			printf("KWL RECORD conversion unfinished result=%d\n", (int)result);
+			for (index = 0U; index < RECORD_SLOTS_MAX; index++) {
+				if (pictures->slots[index].shared != NULL)
+					(void)munmap(pictures->slots[index].shared, pictures->slots[index].bytes);
+			}
+			free(pictures);
+			return;
+		}
 	}
 
 	/* The slots' memory and mappings. */
@@ -956,6 +982,10 @@ pictures_convert(
 	uint32_t rows;
 	unsigned plane;
 
+	/* A conversion before this one still holds the command buffer. */
+	if (pictures->stalled)
+		return EIO;
+
 	/* The NV12 pass of the grab into the slot's buffer. */
 	device = pictures->device.device;
 	memset(&begin, 0, sizeof(begin));
@@ -984,8 +1014,10 @@ pictures_convert(
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
 	result = vkWaitForFences(device, 1U, &pictures->fence, VK_TRUE, PICTURES_WAIT_NS);
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		pictures->stalled = 1;
 		return EIO;
+	}
 	result = vkResetFences(device, 1U, &pictures->fence);
 	if (result != VK_SUCCESS)
 		return pictures_error_of(result);
