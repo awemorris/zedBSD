@@ -1,21 +1,24 @@
 #!/bin/sh
 # Builds and runs tests/terminal-busy-host-test.c against a Linux build of
-# libkeiland (KEILAND_LINUX_BUILD, the folder with lib/libkeiland.so), with
+# libkeiland (LINUX_BUILD, the folder with lib/libkeiland.so), with
 # a Wayland server of its own (libwayland-server).
 #
-#   sh tests/terminal-busy-host-test.sh LINUX_BUILD [OUTDIR]
+#   sh tests/terminal-busy-host-test.sh [LINUX_BUILD [OUTDIR]]
 #
+# LINUX_BUILD defaults to KEILAND_LINUX_BUILD, or to build/keiland-linux.
 # The last line is `terminal-busy-host-test: PASS (N checks)` or FAIL; exits 2
 # if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-if [ $# -lt 1 ] || [ ! -e "$1/lib/libkeiland.so" ]; then
-	echo "usage: sh tests/terminal-busy-host-test.sh LINUX_BUILD [OUTDIR]" >&2
+LINUX_BUILD=${1:-${KEILAND_LINUX_BUILD:-$ROOT/build/keiland-linux}}
+if [ ! -e "$LINUX_BUILD/lib/libkeiland.so" ]; then
+	echo "no lib/libkeiland.so in $LINUX_BUILD (make -f apps/keiland/linux/Makefile builds it)" >&2
+	echo "usage: sh tests/terminal-busy-host-test.sh [LINUX_BUILD [OUTDIR]]" >&2
 	exit 2
 fi
-LIB=$(cd "$1/lib" && pwd) || exit 2
-INC=$(cd "$1/include" && pwd) || exit 2
+LIB=$(cd "$LINUX_BUILD/lib" && pwd) || exit 2
+INC=$(cd "$LINUX_BUILD/include" && pwd) || exit 2
 OUT=${2:-$ROOT/build/tmp/terminal-busy-host-test}
 mkdir -p "$OUT" || exit 2
 OUT=$(cd "$OUT" && pwd) || exit 2

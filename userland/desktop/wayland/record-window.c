@@ -321,8 +321,10 @@ kwl_record_window_draw(
 	if (error != 0)
 		return VK_NULL_HANDLE;
 
-	/* A window of another size, or one now too small, ends the recording. */
+	/* A window of another size, or one now too small, ends the recording; a size that cannot be read is told as none. */
 	changed = 0;
+	extent.width = 0;
+	extent.height = 0;
 	error = kwl_record_window_ready(server, window, &extent);
 	if (error != 0)
 		changed = 1;

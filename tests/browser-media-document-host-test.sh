@@ -398,9 +398,10 @@ dump same-media "$base/same-media.html"
 result $? "a frame on the page's thread stays empty for a sound"
 
 # The engine's objects and the C checks.
+# WebGL's objects are left out: they need EGL, and none of the others calls them.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/webgl/')
 [ -n "$objects" ] || { echo "$name: FAIL (the engine's objects were not found)"; exit 1; }
 . "$root/tests/browser-host-heap.sh"
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
