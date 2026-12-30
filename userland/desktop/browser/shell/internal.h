@@ -967,6 +967,9 @@ struct shell_tab_row {
 /* The menu's item that shows the folder of the downloads. */
 #define SHELL_MENU_DOWNLOADS	18U
 
+/* The menu's item that looks for words in the page (find.c). */
+#define SHELL_MENU_FIND		19U
+
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
 
