@@ -26,6 +26,7 @@
 
 #include "bind/internal.h"
 #include "bind/canvas-placeholder.h"
+#include "bind/webgl.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -2125,6 +2126,13 @@ timer_run_frame(
 	if (status == 0 && !window->detached && window->canvas_noted != NULL) {
 		unit = bind_unit_begin(window, 0);
 		status = bind_canvas_placeholders_deliver(window);
+		bind_unit_end(unit);
+	}
+
+	/* So do the pictures of the WebGL contexts that drew; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->webgl_noted) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_webgl_deliver(window);
 		bind_unit_end(unit);
 	}
 
