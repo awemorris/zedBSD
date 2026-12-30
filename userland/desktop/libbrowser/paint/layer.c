@@ -376,6 +376,7 @@ layer_acquire(
 			continue;
 		layer->used = gpu->frame;
 		layer->stamp = wb_stats_now_us();
+		layer->found = 1;
 		layers->taken++;
 		*index = slot;
 		*cached = 1;
@@ -413,11 +414,14 @@ layer_acquire(
 		}
 	}
 
-	/* A drawn picture of a group is given up for the new one only when the budget has no room for another image. */
+	/*
+	 * A drawn picture of a group is given up for the new one only when the budget has no room for another image, or when
+	 * no frame has found it since it was drawn: a group that changes with each frame then goes through a few pictures.
+	 */
 	estimate = (size_t)round_width * (size_t)round_height * 4U;
 	stale = NULL;
 	stale_index = 0;
-	if (best != NULL && best->state == LAYER_DRAWN && !best->temp && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
+	if (best != NULL && best->state == LAYER_DRAWN && !best->temp && (best->found || best->used + LAYER_UNFOUND_FRAMES > gpu->frame) && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
 		stale = best;
 		stale_index = best_index;
 		best = NULL;
@@ -444,6 +448,7 @@ layer_acquire(
 	best->discard = 0;
 	best->temp = temp;
 	best->shared = 0;
+	best->found = 0;
 	best->used = gpu->frame;
 	best->stamp = wb_stats_now_us();
 	best->state = LAYER_RESERVED;

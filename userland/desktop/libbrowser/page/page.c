@@ -9286,13 +9286,11 @@ static int
 page_paint_filter_invisible(
 	const struct paint_item *group)
 {
-	int programmed;
 	int zero_alpha;
 	int index;
 
-	/* Rejects programmed filter groups faded completely out. */
-	programmed = paint_filters_programmed(group->filters, group->filter_count);
-	if (programmed && group->filter_fade <= 0.0f)
+	/* Rejects groups faded completely out. */
+	if (group->faded && group->fade <= 0.0f)
 		return 1;
 
 	/* Tracks opacity(0) across the filter chain unless a later SVG filter program can synthesize alpha. */
