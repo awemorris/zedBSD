@@ -16,6 +16,7 @@
 #include <string.h>
 
 static void modes_doctype(struct html_parser *p, const struct tb_token *token);
+static int modes_srcdoc(const struct html_parser *p);
 static int modes_quirks(const struct html_token *doctype);
 static int modes_limited_quirks(const struct html_token *doctype);
 static int modes_prefix(const struct wb_units *units, const char *prefix);
@@ -106,6 +107,7 @@ tb_mode_initial(
 	const struct tb_token *token)
 {
 	int whitespace;
+	int embedded;
 
 	/* Whitespace is ignored. */
 	whitespace = modes_is_whitespace(token);
@@ -125,9 +127,12 @@ tb_mode_initial(
 		return;
 	}
 
-	/* Anything else: no DOCTYPE, so quirks mode. */
-	tb_error(p);
-	p->document->quirks = DOM_QUIRKS;
+	/* Anything else: no DOCTYPE, so quirks mode, but for the document of an iframe's srcdoc. */
+	embedded = modes_srcdoc(p);
+	if (!embedded) {
+		tb_error(p);
+		p->document->quirks = DOM_QUIRKS;
+	}
 	p->mode = TB_BEFORE_HTML;
 	tb_process(p, token);
 }
@@ -1767,6 +1772,7 @@ modes_doctype(
 	unsigned registered;
 	int html_name;
 	int legacy;
+	int embedded;
 	int quirks;
 	int limited;
 	int error;
@@ -1847,6 +1853,11 @@ cleanup:
 		return;
 	}
 
+	/* The document of an iframe's srcdoc has no quirks whatever its DOCTYPE. */
+	embedded = modes_srcdoc(p);
+	if (embedded)
+		return;
+
 	/* Picks the document's mode. */
 	quirks = modes_quirks(raw);
 	limited = modes_limited_quirks(raw);
@@ -1855,6 +1866,20 @@ cleanup:
 	} else if (limited) {
 		p->document->quirks = DOM_LIMITED_QUIRKS;
 	}
+}
+
+/* Tells whether the document being parsed is the one of an iframe's srcdoc attribute. */
+static int
+modes_srcdoc(
+	const struct html_parser *p)
+{
+	const struct vm_string *url;
+
+	/* A document made with no address is not. */
+	url = p->document->resource_url;
+	if (url == NULL)
+		return 0;
+	return vm_string_equal_ascii(url, "about:srcdoc");
 }
 
 /* Tells whether a DOCTYPE token puts the document in quirks mode. */

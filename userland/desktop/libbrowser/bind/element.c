@@ -206,6 +206,7 @@ static const struct bind_operation element_operations[] = {
 	{ "insertAdjacentElement", 2, bind_insert_adjacent_element },
 	{ "insertAdjacentText", 2, bind_insert_adjacent_text },
 	{ "scrollIntoView", 0, bind_scroll_into_view },
+	{ "scrollIntoViewIfNeeded", 0, bind_scroll_into_view_if_needed },
 	{ "scrollTo", 0, bind_element_scroll_to },
 	{ "scroll", 0, bind_element_scroll_to },
 	{ "scrollBy", 0, bind_element_scroll_by },
