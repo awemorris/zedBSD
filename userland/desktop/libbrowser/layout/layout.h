@@ -1804,7 +1804,7 @@ struct layout_paint_map {
 	layout_unit origin_x, origin_y;
 };
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
-int layout_paint_map_plain(const struct layout_paint_map *map);
+int layout_paint_map_plain(const struct layout_box *box, const struct layout_paint_map *map);
 void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);

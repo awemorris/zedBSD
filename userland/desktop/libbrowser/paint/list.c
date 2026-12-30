@@ -1644,7 +1644,7 @@ paint_around_begin(
 		level->box = up;
 		level->start = list->items.count;
 		if (layout_paint_map(up, &map)) {
-			level->scaled = (unsigned char)layout_paint_map_plain(&map);
+			level->scaled = (unsigned char)layout_paint_map_plain(up, &map);
 			if (!level->scaled) {
 				memset(&item, 0, sizeof(item));
 				item.kind = PAINT_GROUP;
@@ -3106,7 +3106,7 @@ list_box_turns(const struct layout_box *box)
 {
 	struct layout_paint_map map;
 
-	return layout_paint_map(box, &map) && !layout_paint_map_plain(&map);
+	return layout_paint_map(box, &map) && !layout_paint_map_plain(box, &map);
 }
 
 /* Finds the box of the innermost open group of the loop (NULL: none). */
@@ -16121,7 +16121,7 @@ paint_list_remap(
 	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
 		return EAGAIN;
 	for (box = 0; box < count; box++) {
-		if (!layout_paint_map(boxes[box], &maps[box]) || layout_paint_map_plain(&maps[box]))
+		if (!layout_paint_map(boxes[box], &maps[box]) || layout_paint_map_plain(boxes[box], &maps[box]))
 			return EAGAIN;
 		for (up = layout_above(boxes[box]); up != NULL; up = layout_above(up)) {
 			if (layout_paint_scale(up, &scale_x, &scale_y, &x, &y))
@@ -17267,8 +17267,6 @@ list_scale(
 		item = wb_vector_at(&walk->list->items, index);
 		if (item->kind == PAINT_UNCLIP)
 			continue;
-		if (item->kind == PAINT_TEXT && item->vertical)
-			continue;
 
 		/* A blurred shadow's piece scales its shadow too (the pieces of one shadow share the scaled copy), and its place from the box's corner. */
 		if (item->shadow != NULL) {
@@ -17317,8 +17315,11 @@ list_scale(
 		if (item->kind == PAINT_TEXT) {
 			unsigned pixels;
 			float stroke_scaled;
+			float along;
 
-			/* The glyphs' pen positions and the font follow the horizontal scale, the size the vertical one. */
+			/* The glyphs' pen positions follow the scale of the axis they run on, the size the vertical one. */
+			along = item->vertical ? scale_y : scale_x;
+			item->middle = (layout_unit)((float)item->middle * scale_x);
 			glyphs = wb_arena_alloc(&walk->list->arena, item->glyph_count * sizeof(*glyphs));
 			if (glyphs == NULL) {
 				walk->error = ENOMEM;
@@ -17326,7 +17327,7 @@ list_scale(
 			}
 			for (glyph = 0; glyph < item->glyph_count; glyph++) {
 				glyphs[glyph].code_point = item->glyphs[glyph].code_point;
-				glyphs[glyph].x = (layout_unit)((float)item->glyphs[glyph].x * scale_x);
+				glyphs[glyph].x = (layout_unit)((float)item->glyphs[glyph].x * along);
 			}
 			item->glyphs = glyphs;
 			pixels = (unsigned)((float)item->font.pixels * scale_y + 0.5f);
