@@ -456,6 +456,9 @@ struct layout_list_row {
 	layout_unit padding[4];
 	float font_size;
 	int font_weight;
+	int align;		/* the side its label is at (left, right or center) */
+	int rtl;
+	layout_unit indent;	/* the label's text-indent, at its start */
 	int group;
 };
 

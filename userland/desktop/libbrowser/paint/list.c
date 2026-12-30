@@ -898,6 +898,7 @@ static uint32_t list_control_color(const struct css_style *style);
 static int list_caret_offset(const struct layout_units_line *line, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
+static layout_unit list_row_lead(const struct layout_list_row *entry, layout_unit wide, layout_unit label);
 static void list_list_bar(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, const struct layout_list_bar *bar);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
@@ -13108,8 +13109,52 @@ list_select(
 }
 
 /*
+ * Tells how far from the left of a list box's row (wide) its label starts: at the side its style gives it, inside its paddings, or
+ * at its start when it is wider than they leave (an optgroup's has the room before a row at both ends).
+ */
+static layout_unit
+list_row_lead(
+	const struct layout_list_row *entry,
+	layout_unit wide,
+	layout_unit label)
+{
+	layout_unit room;
+	layout_unit end;
+
+	/* What the label may take; the room at its end is its padding, and the rest of what stands before it. */
+	end = entry->padding[CSS_RIGHT] + entry->text_x - entry->padding[CSS_LEFT];
+	room = wide - entry->text_x - end;
+
+	/* One that does not fit shows its start. */
+	if (entry->indent + label > room) {
+		if (entry->rtl)
+			return entry->text_x + room - entry->indent - label;
+		return entry->text_x + entry->indent;
+	}
+
+	/* At the right, the indent before it when it runs from there. */
+	if (entry->align == CSS_TEXT_ALIGN_RIGHT) {
+		if (entry->rtl)
+			return entry->text_x + room - entry->indent - label;
+		return entry->text_x + room - label;
+	}
+
+	/* In the middle of what the indent leaves. */
+	if (entry->align == CSS_TEXT_ALIGN_CENTER) {
+		if (entry->rtl)
+			return entry->text_x + (room - entry->indent - label) / 2;
+		return entry->text_x + entry->indent + (room - entry->indent - label) / 2;
+	}
+
+	/* At the left. */
+	if (entry->rtl)
+		return entry->text_x;
+	return entry->text_x + entry->indent;
+}
+
+/*
  * Draws a list box: a row for each option and optgroup in the place the layout gave it (its margins, paddings
- * and height from its own style), its label after its padding, a chosen option's row shaded, clipped to the
+ * and height from its own style), its label at the side its text-align gives, a chosen option's row shaded, clipped to the
  * content box less the room of its scroll bar, which is drawn at the right
  * (at the left of a right-to-left box).
  */
@@ -13139,7 +13184,6 @@ list_list_box(
 	size_t cursor;
 	int disabled;
 	int nested;
-	int rtl;
 	int error;
 
 	/* The rows' colors are those of the box's color scheme. */
@@ -13159,7 +13203,6 @@ list_list_box(
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
-	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	cursor = 0;
 	error = 0;
 	for (row = dom_select_row_next(&element->node, NULL, &nested); row != NULL && error == 0;
@@ -13197,9 +13240,9 @@ list_list_box(
 		if (error == 0)
 			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
 		if (error == 0)
-			error = layout_units_line_begin(&ordered, walk->text, &used, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+			error = layout_units_line_begin(&ordered, walk->text, &used, shown.text.data, shown.text.length, 0, shown.text.length, entry->rtl);
 		if (error == 0) {
-			list_units_line(walk, &ordered, color, inner.x + entry->x + entry->text_x,
+			list_units_line(walk, &ordered, color, inner.x + entry->x + list_row_lead(entry, width, ordered.width),
 			    top + entry->text_y + layout_leading_above(entry->line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
 			    (layout_unit)metrics.ascent * LAYOUT_UNIT);
 			layout_units_line_end(&ordered);
