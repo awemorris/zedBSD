@@ -60,6 +60,17 @@ kern_logf(
 	(void)format;
 }
 
+/* The kernel's diagnostic log, dropped. */
+void
+kern_logf_debug(
+	enum kern_log_class log_class,
+	const char *format,
+	...)
+{
+	(void)log_class;
+	(void)format;
+}
+
 /* One thread: the locks do nothing. */
 void
 mutex_lock(

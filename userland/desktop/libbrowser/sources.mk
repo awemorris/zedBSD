@@ -448,6 +448,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/gif.c \
 	$(LIBBROWSER_DIR)/image/webp.c \
 	$(LIBBROWSER_DIR)/text/font.c \
+	$(LIBBROWSER_DIR)/text/local.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/linebreak-table.c \
 	$(LIBBROWSER_DIR)/text/kern.c \

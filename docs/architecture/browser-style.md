@@ -243,11 +243,18 @@ resolving URLs or allocating.
   When the same rule returns, it reuses the loaded entry without fetching
   again. A settled failed or expired unlisted entry is reset
   (`text_reset_face`) and tried anew on return without allocating a new slot.
+- **`local()` sources**: the name is looked up among the full names and
+  PostScript names (the `name` table, ignoring ASCII case) of the bundled
+  fonts only, those of `text_default_path` (`text/local.c`, read once for the
+  process); the host's fonts are not consulted. A family name or a generic
+  such as `sans-serif` names no face. A source no font has is dropped when the
+  face is declared, so it takes none of the fetches; one found comes at once,
+  with no request, cache or `font-src` check, and a `url()` after it is not
+  asked for.
 - **Faces with nothing to fetch**: A rule whose `src` names only `local()`
-  sources (no system font is looked up by name) or an empty `url()` is in the
-  list and in `document.fonts`, but is not declared to the text system, so
-  text naming it is drawn by the next family; loading it fails with a
-  `NetworkError`.
+  sources no bundled font has, or an empty `url()`, is in the list and in
+  `document.fonts`, but is not declared to the text system, so text naming it
+  is drawn by the next family; loading it fails with a `NetworkError`.
 - **Invalidation**: Faces entering or leaving the active list (`0` to nonzero
   or back) queue a family-wide change (coalesced per family) so every box
   naming that family is laid out again, including characters outside the

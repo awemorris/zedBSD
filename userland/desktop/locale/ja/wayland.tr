@@ -37,9 +37,9 @@ msg	PDF Viewer	PDF ビューア
 msg	Installer	インストーラ
 # userland/desktop/locale/wayland.keys:22
 msg	System Monitor	システムモニタ
-# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1095
+# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1112
 msg	Network	ネットワーク
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1093
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1110
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:27
 msg	Ethernet	イーサネット
@@ -293,7 +293,7 @@ msg	Disconnect	切断
 msg	Connect	接続
 # userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
 msg	Sync is not running	同期が動いていません
-# userland/desktop/wayland/cloud-bar.c:998
+# userland/desktop/wayland/cloud-bar.c:998, userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
 msg	Start	起動する
 # userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
 msg	Moved to "{1}"	「{1}」へ移しました
@@ -363,7 +363,7 @@ msg	Google Drive	Google ドライブ
 msg	Sign in again	もう一度サインインしてください
 # userland/desktop/wayland/cloud-bar.c:2103
 msg	Sign in	サインイン
-# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1146
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1163
 msg	Settings	設定
 # userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
 msg	Offline	オフライン
@@ -495,7 +495,7 @@ msg	OK	OK
 msg	The security key request was cancelled.	セキュリティキーの要求は取り消されました。
 # userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	セキュリティキーの要求は時間切れになりました。
-# userland/desktop/wayland/keyboard.c:2456
+# userland/desktop/wayland/keyboard.c:2460
 msg	Keyboard	キーボード
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{2}{3}日 {1}
@@ -647,13 +647,13 @@ msg	{1} did not accept the key	{1} がパスワードを受け付けませんで
 msg	{1} did not accept the key. The saved key was removed.	{1} がパスワードを受け付けませんでした。保存していたパスワードを削除しました
 # userland/desktop/wayland/network.c:2354
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	{1} への接続中に Wi-Fi 機器が失敗しました。パスワードは確認も保存もされていません
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1135
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1152
 msg	No notifications	通知はありません
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	通知をすべて消去
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	システム
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4865
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4877
 msg	Window	ウインドウ
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} が応答していません
@@ -697,33 +697,53 @@ msg	Power Saving	省電力
 msg	Balanced	バランス
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	パフォーマンス
+# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:1032
+msg	This display cannot be captured.	このディスプレイは撮影できません。
+# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:1167
+msg	Screen recording is not available on this device yet.	このデバイスでは画面の録画はまだ使えません。
+# userland/desktop/wayland/record-panel.c:543
+msg	Full resolution ({1} × {2})	元の解像度（{1} × {2}）
+# userland/desktop/wayland/record-panel.c:644
+msg	Record the Screen	画面を録画
+# userland/desktop/wayland/record-panel.c:651
+msg	System sound	システムの音
+# userland/desktop/wayland/record-panel.c:653
+msg	Microphone	マイク
+# userland/desktop/wayland/record.c:717, userland/desktop/wayland/record.c:1488, userland/desktop/wayland/record.c:1578
+msg	The recording stopped.	録画が停止しました。
+# userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:946
+msg	Recording not started	録画を開始できませんでした
+# userland/desktop/wayland/record.c:1759, userland/desktop/wayland/record.c:1777
+msg	Recording not saved	録画を保存できませんでした
+# userland/desktop/wayland/record.c:1817
+msg	Recording saved	録画を保存しました
+# userland/desktop/wayland/record.c:1839
+msg	Nothing was recorded.	何も録画されませんでした。
+# userland/desktop/wayland/record.c:1842, userland/desktop/wayland/screenshot.c:622
+msg	The disk is full.	ディスクに空きがありません。
+# userland/desktop/wayland/record.c:1844, userland/desktop/wayland/screenshot.c:625
+msg	The disk is read-only.	ディスクは読み取り専用です。
+# userland/desktop/wayland/record.c:1846, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+msg	There is not enough memory.	メモリが足りません。
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1}コピーは {2} にあります。
 # userland/desktop/wayland/screenshot.c:588
 msg	Screenshot saved	画面を保存しました
 # userland/desktop/wayland/screenshot.c:598
 msg	Screenshot not saved	画面の保存に失敗
-# userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835, userland/desktop/wayland/screenshot.c:946
-msg	There is not enough memory.	メモリが足りません。
-# userland/desktop/wayland/screenshot.c:622
-msg	The disk is full.	ディスクに空きがありません。
-# userland/desktop/wayland/screenshot.c:625
-msg	The disk is read-only.	ディスクは読み取り専用です。
 # userland/desktop/wayland/screenshot.c:631
 msg	The Pictures folder cannot be written to.	ピクチャフォルダに書き込めません。
 # userland/desktop/wayland/screenshot.c:633, userland/desktop/wayland/screenshot.c:636
 msg	Could not write the file ({1}).	ファイルに書き込めませんでした（{1}）。
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	画面を読み取れませんでした。
-# userland/desktop/wayland/screenshot.c:823, userland/desktop/wayland/screenshot.c:924
-msg	This display cannot be captured.	このディスプレイは撮影できません。
-# userland/desktop/wayland/shell.c:4869
+# userland/desktop/wayland/shell.c:4881
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:4875
+# userland/desktop/wayland/shell.c:4887
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9357
+# userland/desktop/wayland/shell.c:9369
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9364
+# userland/desktop/wayland/shell.c:9376
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	このコンピュータはスリープできません。
@@ -751,33 +771,39 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	スリー�
 msg	Sleep was cancelled: Wi-Fi was busy.	スリープを中止しました: Wi-Fi が使用中でした。
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	スリープ
-# userland/desktop/wayland/status-panel.c:1101
+# userland/desktop/wayland/status-panel.c:1118
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1106
+# userland/desktop/wayland/status-panel.c:1123
 msg	Cloud Storage	クラウドストレージ
-# userland/desktop/wayland/status-panel.c:1114, userland/desktop/wayland/volume.c:1701
+# userland/desktop/wayland/status-panel.c:1131, userland/desktop/wayland/volume.c:1701
 msg	Input	入力
-# userland/desktop/wayland/status-panel.c:1115
+# userland/desktop/wayland/status-panel.c:1132
 msg	Tap to switch the language	タップして言語を切り替え
-# userland/desktop/wayland/status-panel.c:1124
-msg	Battery	バッテリー
-# userland/desktop/wayland/status-panel.c:1126
-msg	Charging	充電中
-# userland/desktop/wayland/status-panel.c:1128
-msg	Plugged in	電源接続中
-# userland/desktop/wayland/status-panel.c:1139
-plural	{1} notification	{1} notifications	通知 {1} 件
 # userland/desktop/wayland/status-panel.c:1141
+msg	Battery	バッテリー
+# userland/desktop/wayland/status-panel.c:1143
+msg	Charging	充電中
+# userland/desktop/wayland/status-panel.c:1145
+msg	Plugged in	電源接続中
+# userland/desktop/wayland/status-panel.c:1156
+plural	{1} notification	{1} notifications	通知 {1} 件
+# userland/desktop/wayland/status-panel.c:1158
 msg	Notifications	通知
-# userland/desktop/wayland/status-panel.c:1151
+# userland/desktop/wayland/status-panel.c:1168
 msg	The microphone is in use	マイクを使用中です
-# userland/desktop/wayland/status-panel.c:1155
+# userland/desktop/wayland/status-panel.c:1172
 msg	The sound of this device is being recorded	この機器の音が録音されています
-# userland/desktop/wayland/status-panel.c:1231, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
+# userland/desktop/wayland/status-panel.c:1178
+msg	Screen Recording	画面の録画
+# userland/desktop/wayland/status-panel.c:1182
+msg	Saving the recording…	録画を保存しています…
+# userland/desktop/wayland/status-panel.c:1185
+msg	Stop Recording	録画を停止
+# userland/desktop/wayland/status-panel.c:1263, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
 msg	Sound	サウンド
-# userland/desktop/wayland/status-panel.c:1234, userland/desktop/wayland/volume.c:726
+# userland/desktop/wayland/status-panel.c:1266, userland/desktop/wayland/volume.c:726
 msg	Muted	消音
-# userland/desktop/wayland/status-panel.c:1236
+# userland/desktop/wayland/status-panel.c:1268
 msg	No sound	サウンドなし
 # userland/desktop/wayland/volume.c:748
 msg	Mute	消音
@@ -789,10 +815,3 @@ msg	No sound output	音声の出力がありません
 msg	Sound Settings...	サウンド設定...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	出力
-# userland/desktop/wayland/record.c
-msg	Recording not started	録画を開始できませんでした
-msg	Screen recording is not available on this device yet.	このデバイスでは画面の録画はまだ使えません。
-msg	The recording stopped.	録画が停止しました。
-msg	Recording not saved	録画を保存できませんでした
-msg	Recording saved	録画を保存しました
-msg	Nothing was recorded.	何も録画されませんでした。

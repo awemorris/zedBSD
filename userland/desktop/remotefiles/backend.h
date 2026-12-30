@@ -191,7 +191,7 @@ struct rf_backend {
 	int (*open)(const struct rf_target *target, const struct rf_asker *asker, struct rf_call *call, void **server);
 	/* Makes every call under way return ENOTCONN soon.  From any thread. */
 	void (*stop)(void *server);
-	/* Lets go of the connection; no call is under way, and no rf_file is used after it. */
+	/* Lets go of the connection and of every rf_file still open on it; no call is under way, and none is used after it. */
 	void (*close)(void *server);
 	/* 0 while the connection works, else why it ended.  Does not wait. */
 	int (*state)(void *server);

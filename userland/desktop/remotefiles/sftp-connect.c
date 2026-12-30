@@ -20,6 +20,7 @@
  */
 
 #include "userland/desktop/remotefiles/sftp-connect.h"
+#include "userland/desktop/remotefiles/sftp-request.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -212,12 +213,25 @@ void
 rf_sftp_disconnect(
 	struct rf_sftp_place *place)
 {
+	struct rf_file *file;
+
 	/* A place that was never made has nothing to end. */
 	if (place == NULL)
 		return;
 
 	/* The session says goodbye; then the place goes. */
 	rf_sftp_close(place->sftp);
+
+	/*
+	 * Frees the files that were never closed: the server's handles ended with
+	 * the connection, and no call is under way, so the list needs no lock.
+	 */
+	while (place->files != NULL) {
+		file = place->files;
+		place->files = file->next;
+		free(file);
+	}
+
 	free(place->top);
 	free(place);
 }

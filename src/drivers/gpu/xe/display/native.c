@@ -1570,7 +1570,7 @@ xe_native_refresh_to(
 	kern_snprintf(what, sizeof(what), "refresh change to %u mHz of", (unsigned)target->refresh_millihz);
 	xe_native_underrun_end(native, what, native->width, native->height, drv_xe_de_read(&native->de, XE_DE_PLANE_WM + native->plane_offset),
 	    drv_xe_de_read(&native->de, XE_DE_PLANE_WM_SAGV + native->plane_offset), xe_native_plane_blocks(native));
-	kern_logf("xe: display: the panel runs at %u mHz (measured %u mHz)\n", (unsigned)target->refresh_millihz, (unsigned)measured);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: the panel runs at %u mHz (measured %u mHz)\n", (unsigned)target->refresh_millihz, (unsigned)measured);
 
 	/* Succeeded: the panel runs the refresh. */
 	return 0;
@@ -1903,10 +1903,11 @@ drv_xe_native_cdclk_raise(
 		return error;
 	}
 
-	kern_logf("xe: display: CD clock raised %u -> %u kHz (the planes need %u kHz)\n",
-	    (unsigned)from_khz,
-	    (unsigned)target_khz,
-	    (unsigned)need_khz);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: CD clock raised %u -> %u kHz (the planes need %u kHz)\n",
+			(unsigned)from_khz,
+			(unsigned)target_khz,
+			(unsigned)need_khz);
 
 	/* Succeeded: the clock carries the planes. */
 	return 0;
@@ -2245,9 +2246,10 @@ drv_xe_native_lease_end(
 		xe_native_underrun_end(native, "switch back to", (native->firmware.source >> 16) + 1U, (native->firmware.source & 0xffffU) + 1U,
 		    native->fw_wm[0], native->fw_wm[XE_NATIVE_WM_SAGV], xe_native_plane_blocks(native));
 
-	kern_logf("xe: display: lease ended after %llu direct and %llu copied frames; the plane shows the firmware's framebuffer\n",
-	    (unsigned long long)native->direct_frames,
-	    (unsigned long long)native->copied_frames);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: lease ended after %llu direct and %llu copied frames; the plane shows the firmware's framebuffer\n",
+			(unsigned long long)native->direct_frames,
+			(unsigned long long)native->copied_frames);
 }
 
 /*
@@ -4014,11 +4016,12 @@ xe_native_read_more(
 	}
 
 	/* Who asks for the power wells, for the log only: the firmware, the driver, the KVMR and the debug requests. */
-	kern_logf("xe: display: power well requests: firmware 0x%08x, driver 0x%08x, KVMR 0x%08x, debug 0x%08x\n",
-	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_FIRMWARE),
-	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_DRIVER),
-	    (unsigned)drv_xe_de_read(de, XE_NATIVE_WELL_KVMR),
-	    (unsigned)drv_xe_de_read(de, XE_NATIVE_WELL_DEBUG));
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: power well requests: firmware 0x%08x, driver 0x%08x, KVMR 0x%08x, debug 0x%08x\n",
+			(unsigned)drv_xe_de_read(de, XE_DE_WELL_FIRMWARE),
+			(unsigned)drv_xe_de_read(de, XE_DE_WELL_DRIVER),
+			(unsigned)drv_xe_de_read(de, XE_NATIVE_WELL_KVMR),
+			(unsigned)drv_xe_de_read(de, XE_NATIVE_WELL_DEBUG));
 
 	/* The pipe DMC's control, the port's clock, the PHY's buffer controls (the lane reversal and the width in the first), the DDI's buffer and clock valid frequency, and the transcoder's ALPM control. */
 	firmware->pipedmc = drv_xe_de_read(de, XE_NATIVE_PIPEDMC_CONTROL);
@@ -4053,14 +4056,15 @@ xe_native_read_more(
 		kern_logf("xe: display: the sink's DPCD could not be read\n");
 	}
 
-	kern_logf("xe: display: kept for a cold light: PPS %u (0x%08x), C10 %s, SSC %u, reversal %u, rate select %u, DBUF 0x%x\n",
-	    firmware->pps_index,
-	    (unsigned)firmware->pps[firmware->pps_index][1],
-	    (firmware->c10_read != 0U) ? "read" : "not read",
-	    (unsigned)(firmware->port_clock & XE_NATIVE_PORT_SSC_PLLB),
-	    (unsigned)word,
-	    (unsigned)firmware->dpcd_rate_select,
-	    (unsigned)de->power->dbuf_slices);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: kept for a cold light: PPS %u (0x%08x), C10 %s, SSC %u, reversal %u, rate select %u, DBUF 0x%x\n",
+			firmware->pps_index,
+			(unsigned)firmware->pps[firmware->pps_index][1],
+			(firmware->c10_read != 0U) ? "read" : "not read",
+			(unsigned)(firmware->port_clock & XE_NATIVE_PORT_SSC_PLLB),
+			(unsigned)word,
+			(unsigned)firmware->dpcd_rate_select,
+			(unsigned)de->power->dbuf_slices);
 }
 
 /*
@@ -4707,7 +4711,7 @@ xe_native_vrr_stop(
 	/* Then the push control goes. */
 	drv_xe_de_write(&native->de, XE_DE_VRR_PUSH + native->plane_offset, 0U);
 	native->vrr_off = 1U;
-	kern_logf("xe: display: the variable refresh timing generator is stopped for the refresh change\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: the variable refresh timing generator is stopped for the refresh change\n");
 
 	/* Succeeded: the legacy timing generator makes the frames. */
 	return 0;
@@ -4738,7 +4742,7 @@ xe_native_vrr_start(
 	last = 0U;
 	error = drv_xe_de_wait(&native->de, XE_DE_VRR_STATUS + native->plane_offset, XE_DE_VRR_LIVE, XE_DE_VRR_LIVE, XE_NATIVE_VRR_WAIT_US, &last);
 	if (error == 0)
-		kern_logf("xe: display: the variable refresh timing generator runs again as the firmware left it\n");
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: the variable refresh timing generator runs again as the firmware left it\n");
 	else
 		kern_logf("xe: display: the variable refresh timing generator did not run again (status 0x%08x); the panel stays on the legacy timing generator\n", (unsigned)last);
 
@@ -5300,7 +5304,7 @@ xe_native_untile_shown(
 	}
 
 	/* Succeeded: the plane reads linear rows. */
-	kern_logf("xe: display: the first plane's Tile4 frame is copied before its part of the display buffer shrinks\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: the first plane's Tile4 frame is copied before its part of the display buffer shrinks\n");
 	return 0;
 }
 
@@ -5653,9 +5657,10 @@ xe_native_cdclk_settle(
 		return;
 	}
 
-	kern_logf("xe: display: CD clock lowered %u -> %u kHz\n",
-	    (unsigned)from_khz,
-	    (unsigned)native->cdclk.base_khz);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: CD clock lowered %u -> %u kHz\n",
+			(unsigned)from_khz,
+			(unsigned)native->cdclk.base_khz);
 }
 
 /* Waits until the pipe's frame counter has moved by the frames given, for at most 100 ms. */
@@ -5986,21 +5991,42 @@ xe_native_log_refreshes(
 		dpcd_error = sink->dpcd_error;
 		edid_error = sink->edid_error;
 	}
-	kern_logf("xe: display: panel DPCD 0x007 0x%02x 0x107 0x%02x (%d), EDID %u bytes (%d), watermark latencies %u %u %u %u %u %u us, SAGV %u us, highest level %u%s\n",
-	    port_count,
-	    downspread,
-	    dpcd_error,
-	    edid_length,
-	    edid_error,
-	    (unsigned)input->wm.latency_us[0],
-	    (unsigned)input->wm.latency_us[1],
-	    (unsigned)input->wm.latency_us[2],
-	    (unsigned)input->wm.latency_us[3],
-	    (unsigned)input->wm.latency_us[4],
-	    (unsigned)input->wm.latency_us[5],
-	    (unsigned)input->wm.sagv_block_us,
-	    input->highest_level,
-	    (input->sagv_enabled != 0) ? " with SAGV" : "");
+
+	/* A sink that could not be read is for everyone; what it answered only for a reader of the diagnostics. */
+	if (dpcd_error != 0 || edid_error != 0) {
+		kern_logf("xe: display: panel DPCD 0x007 0x%02x 0x107 0x%02x (%d), EDID %u bytes (%d), watermark latencies %u %u %u %u %u %u us, SAGV %u us, highest level %u%s\n",
+		    port_count,
+		    downspread,
+		    dpcd_error,
+		    edid_length,
+		    edid_error,
+		    (unsigned)input->wm.latency_us[0],
+		    (unsigned)input->wm.latency_us[1],
+		    (unsigned)input->wm.latency_us[2],
+		    (unsigned)input->wm.latency_us[3],
+		    (unsigned)input->wm.latency_us[4],
+		    (unsigned)input->wm.latency_us[5],
+		    (unsigned)input->wm.sagv_block_us,
+		    input->highest_level,
+		    (input->sagv_enabled != 0) ? " with SAGV" : "");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: display: panel DPCD 0x007 0x%02x 0x107 0x%02x (%d), EDID %u bytes (%d), watermark latencies %u %u %u %u %u %u us, SAGV %u us, highest level %u%s\n",
+				port_count,
+				downspread,
+				dpcd_error,
+				edid_length,
+				edid_error,
+				(unsigned)input->wm.latency_us[0],
+				(unsigned)input->wm.latency_us[1],
+				(unsigned)input->wm.latency_us[2],
+				(unsigned)input->wm.latency_us[3],
+				(unsigned)input->wm.latency_us[4],
+				(unsigned)input->wm.latency_us[5],
+				(unsigned)input->wm.sagv_block_us,
+				input->highest_level,
+				(input->sagv_enabled != 0) ? " with SAGV" : "");
+	}
 
 	/* What the firmware runs the panel on. */
 	state = "variable";
@@ -6008,13 +6034,14 @@ xe_native_log_refreshes(
 		state = "off";
 	else if (native->vrr_fixed != 0)
 		state = "one fixed refresh, stopped while another refresh runs";
-	kern_logf("xe: display: the firmware's variable refresh: control 0x%08x, minimum %u, maximum %u, flip line %u (each less one), push 0x%08x: %s\n",
-	    (unsigned)firmware->vrr_control,
-	    (unsigned)(firmware->vrr_vmin & XE_DE_VRR_VMIN_MASK),
-	    (unsigned)(firmware->vrr_vmax & XE_DE_VRR_LINE_MASK),
-	    (unsigned)(firmware->vrr_flipline & XE_DE_VRR_LINE_MASK),
-	    (unsigned)firmware->vrr_push,
-	    state);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: the firmware's variable refresh: control 0x%08x, minimum %u, maximum %u, flip line %u (each less one), push 0x%08x: %s\n",
+			(unsigned)firmware->vrr_control,
+			(unsigned)(firmware->vrr_vmin & XE_DE_VRR_VMIN_MASK),
+			(unsigned)(firmware->vrr_vmax & XE_DE_VRR_LINE_MASK),
+			(unsigned)(firmware->vrr_flipline & XE_DE_VRR_LINE_MASK),
+			(unsigned)firmware->vrr_push,
+			state);
 
 	/* Without the firmware's timing in the EDID the measured refresh is offered alone. */
 	if (list->count == 0U) {
@@ -6034,20 +6061,22 @@ xe_native_log_refreshes(
 		    (index == 0U) ? "" : " ",
 		    (unsigned)list->modes[index].refresh_millihz);
 	}
-	kern_logf("xe: display: the panel's refreshes (mHz): %s; the firmware runs it at %u (%s)\n",
-	    names,
-	    (unsigned)list->modes[list->firmware].refresh_millihz,
-	    xe_native_refresh_why(list->why));
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: display: the panel's refreshes (mHz): %s; the firmware runs it at %u (%s)\n",
+			names,
+			(unsigned)list->modes[list->firmware].refresh_millihz,
+			xe_native_refresh_why(list->why));
 
 	/* Each refresh of an offered list: its vertical total, blank lines and the line its change must start before. */
 	if (list->why != XE_REFRESH_OFFERED)
 		return;
 	for (index = 0U; index < list->count; index++) {
-		kern_logf("xe: display: refresh %u mHz: vertical total %u, %u blank lines, timing changes before line %u\n",
-		    (unsigned)list->modes[index].refresh_millihz,
-		    (unsigned)((list->modes[index].vertical >> 16) + 1U),
-		    (unsigned)list->modes[index].vblank_lines,
-		    (unsigned)list->modes[index].timing_evade.min);
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: display: refresh %u mHz: vertical total %u, %u blank lines, timing changes before line %u\n",
+				(unsigned)list->modes[index].refresh_millihz,
+				(unsigned)((list->modes[index].vertical >> 16) + 1U),
+				(unsigned)list->modes[index].vblank_lines,
+				(unsigned)list->modes[index].timing_evade.min);
 	}
 }
 
@@ -6073,17 +6102,18 @@ xe_native_log_panel(
 
 	/* The switch. */
 	if (native->panel.decision == XE_PANEL_SWITCH) {
-		kern_logf("xe: display: the panel is %ux%u; the firmware's source %ux%u is scaled by pipe scaler(s) 0x%x: frames are shown at the panel's extent (switch window lines %u-%u of %u, vertical blank 0x%08x, context latency %u)\n",
-		    active_width,
-		    active_height,
-		    source_width,
-		    source_height,
-		    native->panel.scalers,
-		    native->evade.min,
-		    native->evade.max,
-		    native->evade.vtotal,
-		    (unsigned)native->firmware.vblank,
-		    (unsigned)(native->firmware.context_latency & XE_DE_CONTEXT_LATENCY_MASK));
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: display: the panel is %ux%u; the firmware's source %ux%u is scaled by pipe scaler(s) 0x%x: frames are shown at the panel's extent (switch window lines %u-%u of %u, vertical blank 0x%08x, context latency %u)\n",
+				active_width,
+				active_height,
+				source_width,
+				source_height,
+				native->panel.scalers,
+				native->evade.min,
+				native->evade.max,
+				native->evade.vtotal,
+				(unsigned)native->firmware.vblank,
+				(unsigned)(native->firmware.context_latency & XE_DE_CONTEXT_LATENCY_MASK));
 		return;
 	}
 
@@ -6204,9 +6234,9 @@ xe_native_way(
 
 	/* Says which way the frames go now. */
 	if (way == 1U) {
-		kern_logf("xe: display: frames are scanned out where they lie\n");
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: frames are scanned out where they lie\n");
 	} else {
-		kern_logf("xe: display: frames are copied (%s)\n", why);
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: frames are copied (%s)\n", why);
 	}
 }
 
@@ -6515,7 +6545,7 @@ drv_xe_native_light_off_cold(
 
 	/* The panel is dark, whatever stepped timed out. */
 	native->lit = 0U;
-	kern_logf("xe: display: the panel went dark\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: the panel went dark\n");
 	drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
 
 	/* Reports the first step that timed out. */
@@ -6645,7 +6675,7 @@ drv_xe_native_light_cold(
 	xe_native_on_state(native);
 
 	/* Succeeded: the panel is lit (its light is the caller's). */
-	kern_logf("xe: display: the panel lit from cold\n");
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: the panel lit from cold\n");
 	drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
 	return 0;
 }
@@ -7424,7 +7454,7 @@ xe_native_demand_lower_locked(
 	word0 = before0;
 	word1 = before1;
 	drv_xe_pipe_pmdemand_idle_words(&word0, &word1);
-	kern_logf("xe: display: power demand lowered (0x%08x 0x%08x -> 0x%08x 0x%08x)\n", (unsigned)before0, (unsigned)before1, (unsigned)word0, (unsigned)word1);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: power demand lowered (0x%08x 0x%08x -> 0x%08x 0x%08x)\n", (unsigned)before0, (unsigned)before1, (unsigned)word0, (unsigned)word1);
 
 	/* Words that are the display's already are not written. */
 	if (word0 == before0 && word1 == before1)
@@ -7476,7 +7506,7 @@ xe_native_demand_restore_locked(
 	}
 
 	/* Succeeded: the demand is the takeover's again. */
-	kern_logf("xe: display: power demand restored (0x%08x 0x%08x)\n", (unsigned)word0, (unsigned)word1);
+	kern_logf_debug(KERN_LOG_CLASS_XE, "xe: display: power demand restored (0x%08x 0x%08x)\n", (unsigned)word0, (unsigned)word1);
 	return 0;
 }
 

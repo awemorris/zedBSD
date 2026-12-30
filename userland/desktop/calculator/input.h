@@ -23,10 +23,10 @@ enum calc_did {
 	CALC_DID_ANSWER		/* "=" made a calculation, which belongs in the history. */
 };
 
-/* Enters a key of the keypad. */
-enum calc_did calc_input_key(struct calc_engine *engine, enum calc_key key);
+/* Enters a key of the keypad; inverse turns sin into its inverse and the like. */
+enum calc_did calc_input_key(struct calc_engine *engine, enum calc_key key, int inverse);
 
-/* Enters a typed character (UTF-8, as the window's key gives it). */
-enum calc_did calc_input_text(struct calc_engine *engine, const char *text);
+/* Enters a typed character (UTF-8, as the window's key gives it); letters are taken only for Scientific. */
+enum calc_did calc_input_text(struct calc_engine *engine, const char *text, int scientific);
 
 #endif

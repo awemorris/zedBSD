@@ -8,13 +8,17 @@
 /*
  * The boot splash's spinner.
  *
- * On a quiet boot (kmsg=quiet) the loaders draw the boot splash in the
- * middle of the screen over black bars (mk/tools/make-boot-splash.py:
- * the picture 1920x1080, "fit=contain", without its spinner; ws035-p112).  The spinner is drawn here instead, eight blue dots
- * in a ring whose brightness turns one step every SPLASH_STEP_MS of the HAL's
- * monotonic counter (BUG-193: stepping once per log line turned it fast while
- * the boot wrote many lines and slowly later).  It is drawn when the boot
- * writes a line of its log that nobody sees -- the HAL's early console
+ * When the boot parameters name a logo (logo=PATH), the loaders draw the boot
+ * splash in the middle of the screen over black bars
+ * (mk/tools/make-boot-splash.py: the picture 1920x1080, "fit=contain",
+ * without its spinner).  The spinner is drawn here instead, only on a quiet
+ * boot (kmsg=quiet) with such a logo: the HAL starts it, and a quiet boot
+ * without logo= has a black screen and no spinner, every call but the start
+ * then doing nothing.  It is eight blue dots in a ring whose brightness turns
+ * one step every SPLASH_STEP_MS of the HAL's monotonic counter, because a
+ * step per log line would turn it fast while the boot writes many lines and
+ * slowly later.  It is drawn when the boot writes a line of its log that
+ * nobody sees -- the HAL's early console
  * (cons.c) until the kernel's console is up, then the kernel's quiet text
  * console (text.c) -- and only when the time has moved it on, so it stands
  * still while the boot writes nothing.  Before the counter can be read (early

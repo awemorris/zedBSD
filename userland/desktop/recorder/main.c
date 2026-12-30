@@ -16,6 +16,8 @@
  * under ~/Videos and ends the file properly when the compositor says STOP,
  * when the socket closes (the compositor gone) or on SIGTERM.  Exits 0 after a
  * recording ended as asked, 1 when it ended in an error, 2 without a socket.
+ * Started with RECORD_PROBE=1 it only tries the hardware encoder and exits 0
+ * or RECORD_PROBE_UNUSABLE, with no socket and no file.
  */
 
 #include "userland/desktop/recorder/output.h"
@@ -40,6 +42,11 @@
 #define RECORDER_SOUND_POLL_MS	20
 #define RECORDER_STATUS_US	1000000
 #define RECORDER_SEND_MS	5000
+
+/* The size and picture rate the probe tries the encoder at. */
+#define RECORDER_PROBE_WIDTH	1280U
+#define RECORDER_PROBE_HEIGHT	720U
+#define RECORDER_PROBE_RATE	30U
 
 /* The sizes and picture rates START may ask for. */
 #define RECORDER_SIDE_MIN	16U
@@ -86,6 +93,7 @@ struct recorder {
  */
 static int recorder_signal_pipe[2];
 
+static int recorder_probe(void);
 static int recorder_socket(void);
 static int recorder_signals(void);
 static void recorder_terminated(int number);
@@ -111,7 +119,13 @@ main(void)
 {
 	static struct recorder recorder;
 	struct record_result result;
+	const char *probe;
 	int error;
+
+	/* Asked only whether this machine can record: no socket and no file. */
+	probe = getenv(RECORD_PROBE_VARIABLE);
+	if (probe != NULL && strcmp(probe, "1") == 0)
+		return recorder_probe();
 
 	/* Only the compositor's socket is talked to. */
 	recorder.socket = recorder_socket();
@@ -143,6 +157,31 @@ main(void)
 	if (result.error == 0 || (recorder.error == 0 && result.error == ENODATA))
 		return 0;
 	return 1;
+}
+
+/* Opens the hardware encoder for a small picture and lets it go: 0 when it opened, RECORD_PROBE_UNUSABLE when not. */
+static int
+recorder_probe(void)
+{
+	static struct record_video video;
+	struct record_start start;
+	int error;
+
+	/* As a START would ask, with no other encoder allowed. */
+	memset(&start, 0, sizeof(start));
+	start.width = RECORDER_PROBE_WIDTH;
+	start.height = RECORDER_PROBE_HEIGHT;
+	start.rate = RECORDER_PROBE_RATE;
+	error = record_video_open(&video, &start, recorder_now_us());
+	if (error != 0) {
+		printf("RECORDER probe: no encoder: %s\n", strerror(error));
+		return RECORD_PROBE_UNUSABLE;
+	}
+	record_video_close(&video);
+
+	/* Succeeded: this machine can record. */
+	printf("RECORDER probe: usable\n");
+	return 0;
 }
 
 /* The descriptor RECORD_SOCKET names, when it is a socket; -1 otherwise. */
