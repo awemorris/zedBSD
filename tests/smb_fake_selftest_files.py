@@ -26,6 +26,15 @@ PREVIOUS = b"\xff" * 16
 STAMP_FILETIME = 132224078450000000
 STAMP_SECONDS = 1577934245
 
+# The bind of srvsvc and NetrShareEnum of the host "127.0.0.1" (MS-SRVS
+# 3.1.4.8, C706 chapter 12), and a status of a broken pipe (MS-ERREF).
+RPC_BIND = bytes.fromhex("05000b03100000004800000001000000b810b810000000000100000000000100"
+                         "c84f324b7016d30112785a47bf6ee18803000000045d888aeb1cc9119fe808002b10486002000000")
+RPC_ENUM = bytes.fromhex("050000031000000060000000020000004800000000000f00"
+                         "000002000c000000000000000c0000005c005c003100320037002e0030002e0030002e003100"
+                         "00000100000001000000040002000000000000000000ffffffff0800020000000000")
+STATUS_PIPE_DISCONNECTED = 0xC00000B0
+
 
 class Run:
     """One logged in client on a share of its own, and what the checks need."""
@@ -143,7 +152,7 @@ def test_refusals(checks, root):
         run.refused("name %r" % name, name, "OBJECT_NAME_INVALID", disposition=3, access=ACCESS_WRITE)
     run.refused("disposition 4", "file", "NOT_SUPPORTED", disposition=4)
     pipes = client.tree_connect("IPC$")
-    run.expect("no pipes here", "OBJECT_NAME_NOT_FOUND", client.create, pipes, "srvsvc", ACCESS_READ, 1, 0)
+    run.expect("no such pipe", "OBJECT_NAME_NOT_FOUND", client.create, pipes, "samr", ACCESS_READ, 1, 0)
 
     reader = run.opened("file")
     writer = run.opened("file", ACCESS_WRITE)
@@ -559,6 +568,73 @@ def test_pipe(checks, root):
     run.end()
 
 
+def rpc_exchange(run, pipes, handle, request):
+    """The fragments that answer request, read on until the last."""
+    fragments = [transceive(run, pipes, handle, request, 65536)]
+    while len(fragments[-1]) > 3 and not fragments[-1][3] & 2:
+        fragments.append(run.client.read(pipes, handle, 0, 65536))
+    return fragments
+
+
+def rpc_open(checks, root, name, server):
+    """A run with the srvsvc pipe open and bound; returns it, the tree, the handle and the bind's answer."""
+    run = Run(checks, root, name, server=server)
+    pipes = run.client.tree_connect("IPC$")
+    handle = run.client.create(pipes, "srvsvc", ACCESS_READ | ACCESS_WRITE, 1, 0)["id"]
+    ack = rpc_exchange(run, pipes, handle, RPC_BIND)
+    return run, pipes, handle, ack
+
+
+def rpc_done(run, pipes, handle):
+    run.client.close_handle(pipes, handle)
+    run.end()
+
+
+def test_rpc(checks, root):
+    """The srvsvc pipe and its faults."""
+    listed = {"share_info": [("hidden$", 0x80000000, None)], "rpc_fragment": 40}
+    run, pipes, handle, ack = rpc_open(checks, root, "rpc", listed)
+    run.check("bind_ack", len(ack) == 1 and ack[0][2] == 12 and len(ack[0]) == 68)
+    fragments = rpc_exchange(run, pipes, handle, RPC_ENUM)
+    stub = b"".join(fragment[24:] for fragment in fragments)
+    run.check("several responses", len(fragments) > 1 and all(f[2] == 2 for f in fragments))
+    run.check("three shares", struct.unpack_from("<II", stub, 12)[0] == 3
+              and "hidden$".encode("utf-16-le") in stub)
+    run.check("success", struct.unpack_from("<I", stub, len(stub) - 4)[0] == 0)
+    count = len(fragments)
+    rpc_done(run, pipes, handle)
+
+    run, pipes, handle, ack = rpc_open(checks, root, "rpc-nak", {"faults": ["rpc-nak"]})
+    run.check("nak", len(ack) == 1 and ack[0][2] == 13)
+    rpc_done(run, pipes, handle)
+
+    for fault in ("rpc-fault", "rpc-status", "rpc-length"):
+        run, pipes, handle, ack = rpc_open(checks, root, fault, {"faults": [fault]})
+        fragments = rpc_exchange(run, pipes, handle, RPC_ENUM)
+        stub = b"".join(fragment[24:] for fragment in fragments)
+        if fault == "rpc-fault":
+            run.check("fault", fragments[0][2] == 3 and struct.unpack_from("<I", stub, 0)[0] == 5)
+        elif fault == "rpc-status":
+            run.check("refused", struct.unpack_from("<I", stub, len(stub) - 4)[0] == 5)
+        else:
+            run.check("one more", struct.unpack_from("<I", stub, 12)[0] == 3
+                      and struct.unpack_from("<I", stub, 20)[0] == 2)
+        rpc_done(run, pipes, handle)
+
+    server = {"share_info": [("hidden$", 0x80000000, None)], "rpc_fragment": 40, "faults": ["rpc-cut"]}
+    run, pipes, handle, _ = rpc_open(checks, root, "rpc-cut", server)
+    first = transceive(run, pipes, handle, RPC_ENUM, 65536)
+    run.check("first fragment", first[3] == 1)
+    for _ in range(count - 2):
+        run.client.read(pipes, handle, 0, 65536)
+    try:
+        run.client.call("READ", run.client.read_body(handle, 0, 65536), pipes, STATUS_PIPE_DISCONNECTED)
+        run.check("broken pipe", True)
+    except ClientError as error:
+        run.check("broken pipe: %s" % error, False)
+    rpc_done(run, pipes, handle)
+
+
 def test_file_faults(checks, root):
     """The faults on files, seen on the client's side; returns the ones tried."""
     run = Run(checks, root, "short-read", server={"faults": ["short-read"]})
@@ -597,6 +673,7 @@ def test_files(checks, root):
     """All the groups of file checks, each in folders of its own under root."""
     root = tempfile.mkdtemp(prefix="files-", dir=root)
     for group in (test_content, test_refusals, test_changes, test_handles, test_names, test_listing,
-                  test_compounds, test_pipe, test_cancel, test_file_faults):
+                  test_compounds, test_pipe, test_rpc, test_cancel, test_file_faults):
         guarded(checks, group.__name__, group, checks, root)
-    return {"short-read", "split-compound", "bad-entry", "long-read", "long-write", "stall", "chain-error"}
+    return {"short-read", "split-compound", "bad-entry", "long-read", "long-write", "stall", "chain-error",
+            "rpc-nak", "rpc-fault", "rpc-status", "rpc-length", "rpc-cut"}

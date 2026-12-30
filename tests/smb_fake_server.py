@@ -41,6 +41,8 @@ FAULTS = {
     "bad-entry": "QUERY_DIRECTORY", "long-read": "READ", "long-write": "WRITE",
     "stall": "READ", "chain-error": "CLOSE", "encrypt-flag": "SESSION_SETUP",
     "bad-mic": "SESSION_SETUP", "plain-pending": "ECHO",
+    "rpc-nak": "IOCTL", "rpc-fault": "IOCTL", "rpc-status": "IOCTL",
+    "rpc-length": "IOCTL", "rpc-cut": "IOCTL",
 }
 
 
@@ -122,6 +124,12 @@ class Options:
         # and the paths shown as reparse points, with their tags.
         self.many = {}
         self.reparse = {}
+        # What the srvsvc pipe lists besides the shares: (name, type, comment or
+        # None) of each, a number of more of them, and the most bytes of the
+        # stub of one fragment of an answer.
+        self.share_info = []
+        self.share_many = 0
+        self.rpc_fragment = 4256
 
 
 class Session:
