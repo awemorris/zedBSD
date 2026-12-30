@@ -495,7 +495,7 @@ static void inline_align_mark(struct inline_reach *into, int *held, const struct
 static int inline_at_edge(const struct css_style *style);
 static size_t inline_align_gone_by(const struct inline_align_node *list, size_t index);
 static void inline_align_fit(struct inline_reach *reach, int *held, layout_unit tallest, int align);
-static void inline_place_atomics(const struct layout_line *line);
+static void inline_place_atomics(const struct layout_box *box, const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
 static void inline_flush_word(struct inline_cutter *cutter);
@@ -5379,7 +5379,7 @@ inline_finish_pieces(
 	*cursor = line.y + line.height;
 
 	/* The inline blocks on the line now know where they are, and the annotations. */
-	inline_place_atomics(&line);
+	inline_place_atomics(box, &line);
 	inline_ruby_place(&line, columns, column_count);
 	free(columns);
 
@@ -8082,11 +8082,20 @@ inline_half_x_height(
  */
 static void
 inline_place_atomics(
+	const struct layout_box *box,
 	const struct layout_line *line)
 {
 	const struct layout_fragment *fragment;
+	const struct css_style *style;
 	struct layout_box *atomic;
 	size_t index;
+	int mirrored;
+
+	/* The lines of a vertical-lr block run from its left, but its glyphs' tops are on the right (sideways-lr turns them the other way). */
+	mirrored = 0;
+	style = box->physical_style;
+	if (style != NULL && style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways != 1)
+		mirrored = 1;
 
 	/* Each one's margin box starts at its piece, its top its reach above the piece's baseline. */
 	for (index = 0; index < line->fragment_count; index++) {
@@ -8096,6 +8105,8 @@ inline_place_atomics(
 			continue;
 		atomic->x = line->left + fragment->x + atomic->margin[CSS_LEFT];
 		atomic->y = line->y + line->baseline + fragment->shift - fragment->ascent + atomic->margin[CSS_TOP];
+		if (mirrored)
+			atomic->y = line->y + line->height - line->baseline - fragment->shift - fragment->descent + atomic->margin[CSS_TOP];
 	}
 }
 
@@ -9913,14 +9924,14 @@ inline_line_across(
 	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
 		return line->height / 2;
 
-	/* In the frame the line's top is the glyphs' top. */
-	if (logical)
+	/* sideways-lr turns the glyphs' top to the left, where its lines start. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
 		return line->baseline;
 
-	/* Turned clockwise, the glyphs' bottom is on the left. */
-	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
-		return line->height - line->baseline;
-	return line->baseline;
+	/* Turned clockwise, the glyphs' bottom is on the left: a vertical-rl line's end, a vertical-lr line's start. */
+	if (logical && style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return line->baseline;
+	return line->height - line->baseline;
 }
 
 /*
