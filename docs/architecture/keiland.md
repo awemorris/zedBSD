@@ -244,7 +244,9 @@ glass bar across its width. The rule is in one place (`glass_ground_dark` in
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
 draws over the glass is a faint white, never a black. The white edge the
 compositor draws round glass is about a third as strong on dark glass as on
-light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
+light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line. The
+solid look, whose light glass has no edge, draws that edge over its dark grounds
+as a line (`glass_solid_rim`).
 In the dark appearance the edge of a window's panels, and of a body without
 panels, is drawn over the application's image (`kwl_panels_rims` in
 `userland/desktop/wayland/panels.c`): an application may fill a panel with its
