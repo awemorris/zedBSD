@@ -110,6 +110,7 @@ static void *gate_open_later(void *argument);
 static void setup_home(const char *home);
 static void make_folder(const char *path);
 static void make_file(const char *path);
+static void make_lines(const char *path, int bytes);
 static void gate_reset_calls(void);
 static unsigned gate_count_opens(void);
 static void gate_wait_blocked(void);
@@ -165,9 +166,7 @@ main(
 	make_folder(gate_slow);
 	for (index = 0; index < 12; index++) {
 		snprintf(path, sizeof(path), "%s/item-%02d.txt", gate_slow, index);
-		make_file(path);
-		if (truncate(path, 12 - index) != 0)
-			return 2;
+		make_lines(path, 12 - index);
 	}
 
 	snprintf(test_fast, sizeof(test_fast), "%s/fast", argv[3]);
@@ -232,6 +231,24 @@ main(
 	/* Succeeded: every check held. */
 	printf("files-async: PASS\n");
 	return 0;
+}
+
+/* Makes a text file of this many bytes, one short line. */
+static void
+make_lines(
+	const char *path,
+	int bytes)
+{
+	FILE *file;
+	int index;
+
+	file = fopen(path, "w");
+	if (file == NULL)
+		exit(2);
+	for (index = 0; index + 1 < bytes; index++)
+		fputc('a', file);
+	fputc('\n', file);
+	fclose(file);
 }
 
 /* Counts the items of the folder shown whose figures are there. */
@@ -372,11 +389,16 @@ test_leave_named(
 		(void)fm_work_wait(tab->reading, 500U);
 	tick(app, 1U);
 	check("leave: back shows the names with the place left", tab->named && tab->scroll == 5 && tab->cursor >= 0 && strcmp(tab->listing.entries[tab->cursor].name, "item-04.txt") == 0);
+	/* A file opened and then given up (Esc) stays unopened. */
+	test_opened[0] = '\0';
+	fm_ui_open(app, find_item(app, "item-02.txt"));
+	check("leave: waits to open", tab->open_listed && tab->cursor >= 0);
 	fm_select_none(tab);
 	gate_open();
 	settle(app);
 	tab = fm_ui_tab(app);
-	check("leave: a selection given up stays given up", tab->listed && tab->cursor < 0 && !name_selected(app, "item-04.txt"));
+	check("leave: a selection given up stays given up", tab->listed && !name_selected(app, "item-04.txt") && !name_selected(app, "item-02.txt"));
+	check("leave: an opening given up does not happen", test_opened[0] == '\0');
 }
 
 /* A folder without figures opens at once: its kind came with its name. */
@@ -489,12 +511,6 @@ gate_pass(
 		pthread_mutex_unlock(&gate_lock);
 		return;
 	}
-	if (gate_items_left > 0) {
-		gate_items_left--;
-		pthread_mutex_unlock(&gate_lock);
-		return;
-	}
-
 	/* Waits until the gate opens; the window itself gives up after a while, so that a wrong wait fails and does not hang. */
 	clock_gettime(CLOCK_REALTIME, &until);
 	until.tv_sec += 3;
@@ -511,6 +527,10 @@ gate_pass(
 		if (window && error == ETIMEDOUT)
 			break;
 	}
+
+	/* An item let through takes one of those left. */
+	if (gate_items_left > 0)
+		gate_items_left--;
 
 	pthread_mutex_unlock(&gate_lock);
 }
