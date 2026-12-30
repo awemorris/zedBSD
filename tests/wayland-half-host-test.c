@@ -7,8 +7,8 @@
 
 /*
  * Host test of the window keys' rules (half.c): which key with which
- * modifiers asks what, what a window does then, and where a half of a
- * work area is.
+ * modifiers asks what, what a window does then, where a half of a work area
+ * is, and where the pointer of a dragged window is at a side of its output.
  */
 
 #include "half.h"
@@ -159,6 +159,42 @@ static const struct test_frame test_frames[] = {
 	{ KWL_HALF_LEFT, 52, { 0, 793, 0, 0 }, 0, { 0, 0, 0, 0 } }
 };
 
+/*
+ * One place of the pointer tried: how many outputs there are, the dragged
+ * window's output, the pointer, and the half it asks.
+ */
+struct test_edge {
+	unsigned count;
+	unsigned slot;
+	int32_t x;
+	int32_t y;
+	unsigned side;
+};
+
+/* The outputs tried: the anchor's, and one beside it to the right, lower. */
+static const struct kwl_plane_rect test_outputs[] = {
+	{ 0, 0, 1440U, 900U },
+	{ 1440, 100, 1280U, 720U }
+};
+
+/* The height of the system bar. */
+#define TEST_BAR	44
+
+/* The places of the pointer tried, as { count, slot, x, y, side }. */
+static const struct test_edge test_edges[] = {
+	{ 1U, 0U, 7, 300, KWL_HALF_LEFT },
+	{ 1U, 0U, 8, 300, KWL_HALF_NONE },
+	{ 1U, 0U, 1432, 300, KWL_HALF_RIGHT },
+	{ 1U, 0U, 1431, 300, KWL_HALF_NONE },
+	{ 1U, 0U, 0, 43, KWL_HALF_NONE },
+	{ 1U, 0U, 0, 44, KWL_HALF_LEFT },
+	{ 2U, 0U, 1439, 300, KWL_HALF_NONE },
+	{ 2U, 0U, 1439, 60, KWL_HALF_RIGHT },
+	{ 2U, 1U, 1441, 300, KWL_HALF_NONE },
+	{ 2U, 1U, 2719, 300, KWL_HALF_RIGHT },
+	{ 1U, 1U, 0, 300, KWL_HALF_NONE }
+};
+
 /* The checks failed. */
 static unsigned test_failures;
 
@@ -166,6 +202,7 @@ static void check(int right, const char *what, unsigned row, unsigned got, unsig
 static void test_the_shortcuts(void);
 static void test_the_actions(void);
 static void test_the_frames(void);
+static void test_the_edges(void);
 
 /*
  * Runs the tests and tells whether all passed.
@@ -177,6 +214,7 @@ main(void)
 	test_the_shortcuts();
 	test_the_actions();
 	test_the_frames();
+	test_the_edges();
 
 	/* Reports a failure to the caller. */
 	if (test_failures != 0U) {
@@ -272,5 +310,21 @@ test_the_frames(void)
 		    frame.height == row->frame.height)
 			right = 1;
 		check(right, "frame", index, (unsigned)frame.width, (unsigned)row->frame.width);
+	}
+}
+
+/* Tries every place of the pointer of the table. */
+static void
+test_the_edges(void)
+{
+	const struct test_edge *row;
+	unsigned side;
+	unsigned index;
+
+	/* Asks each place and compares the answer. */
+	for (index = 0U; index < sizeof(test_edges) / sizeof(test_edges[0]); index++) {
+		row = &test_edges[index];
+		side = kwl_half_edge(test_outputs, row->count, row->slot, TEST_BAR, row->x, row->y);
+		check(side == row->side, "edge", index, side, row->side);
 	}
 }
