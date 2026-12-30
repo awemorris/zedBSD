@@ -195,6 +195,8 @@ media_element_load(
 	/* The count of the pictures starts again (the engines it came from are closed above). */
 	media->quality_decoded = 0U;
 	media->quality_dropped = 0U;
+	media->frames_before = 0U;
+	media->frame_told = 0U;
 
 	/* The resource is chosen at the stable state. */
 	media_element_select_begin(media);
