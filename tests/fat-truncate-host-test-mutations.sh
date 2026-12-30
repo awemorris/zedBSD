@@ -105,7 +105,8 @@ mutate M9 '	 * removing either would free the clusters the other still points at
 # M10: so does one whose dot-dot record could not be put back.
 mutate M10 '		if (rollback != 0)
 			filesystem->read_only = 1;
-	} else if (renamed != NULL) {' '	} else if (renamed != NULL) {'
+	} else if (renamed != NULL) {' '		(void)rollback;
+	} else if (renamed != NULL) {'
 # M11: a target that was put back in memory stops the volume.
 mutate M11 'if (error == 0 ||
 	    (replacing &&
@@ -135,9 +136,9 @@ mutate M17 'emptying = old_lba == new_lba || (source[11] & 0x10U) == 0;' 'emptyi
 mutate M18 'old_offset, emptied);
 			if (result == 0)
 				result = fat_disk_sync(filesystem);' 'old_offset, emptied);'
-# M19: an old name whose file could not be given back leaves the volume on.
-mutate M19 '	if (error != 0 && (!filesystem->sector_cache_dirty || filesystem->sector_cache_lba != lba))
-		filesystem->read_only = 1;' '	(void)error;'
+# M19: an old name whose file could not be given back is not tried again.
+mutate M19 '	if (error != 0)
+		error = fat_raw_restore_entry_payload(filesystem, lba, offset, source);' ''
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
