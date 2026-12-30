@@ -87,6 +87,13 @@ def routes(port):
     pdf_type = ("Content-Type", "application/pdf")
     done = b"<script>onload = function () { console.log('done'); };</script>"
     return {
+        "/navigator": html(b"<script>function tell(who, n) { console.log(who + ' ' + n.pdfViewerEnabled + ' '"
+                           b" + n.plugins.length + ' ' + n.mimeTypes.length); }"
+                           b"tell('page', navigator);</script>"
+                           b"<iframe src='/teller'></iframe>"),
+        "/teller": html(b"<script>var n = navigator; parent.console.log('frame ' + n.pdfViewerEnabled + ' '"
+                        b" + n.plugins.length + ' ' + n.mimeTypes.length);</script>"),
+        "/plain": html(done + frame("a", 'src="/a.pdf"')),
         "/a.pdf": (200, [pdf_type], PDF),
         "/404.pdf": (404, [pdf_type], PDF),
         "/go.pdf": (302, [("Location", "/a.pdf")], b""),
@@ -162,8 +169,12 @@ while [ ! -s "$work/port" ] && [ "$tries" -lt 100 ]; do
 done
 port=$(cat "$work/port")
 status=0
-for mode in caller threads; do
-	if [ -n "$port" ] && timeout 300 "$work/host-pdf-frame" "$root/$build/libexec/keiland-pdf" "$port" "$mode" > "$work/$mode.log" 2>&1; then
+for mode in caller threads absent; do
+	helper=$root/$build/libexec/keiland-pdf
+	if [ "$mode" = absent ]; then
+		helper=$work/no-such-helper
+	fi
+	if [ -n "$port" ] && timeout 300 "$work/host-pdf-frame" "$helper" "$port" "$mode" > "$work/$mode.log" 2>&1; then
 		tail -n 1 "$work/$mode.log"
 	else
 		tail -n 30 "$work/$mode.log"
