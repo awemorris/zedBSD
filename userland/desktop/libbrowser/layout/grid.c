@@ -789,6 +789,11 @@ grid_layout(
 	if (handled)
 		return 0;
 
+	/* The lines and the template are as written again: the repeats may have other counts than in the layout before. */
+	error = layout_grid_names_restore(tree, box);
+	if (error != 0)
+		return error;
+
 	/* Automatic repeats take their track counts from the definite size. */
 	error = grid_expand_repeats(tree, box);
 	if (error != 0)
