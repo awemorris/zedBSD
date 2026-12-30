@@ -513,6 +513,7 @@ module_csp_check(
 	const struct wb_units *text,
 	int *root_trusted)
 {
+	struct bind_csp_request request;
 	struct bind_window *window;
 	struct wb_buffer from_path;
 	const char *named;
@@ -538,8 +539,16 @@ module_csp_check(
 	}
 	allowed = 1;
 	trusted = 0;
-	if (status == 0)
+
+	/* A worker's own static import is asked of worker-src (its maker's policies are in force then); another of script-src. */
+	if (status == 0 && m->loading_worker) {
+		memset(&request, 0, sizeof(request));
+		request.kind = BIND_CSP_WORKER;
+		request.url = named;
+		status = bind_csp_check(window, &request, &allowed, NULL);
+	} else if (status == 0) {
 		status = bind_csp_check_script(window, script, named, text != NULL ? text->data : NULL, text != NULL ? text->length : 0, 0, &allowed, &trusted);
+	}
 	wb_buffer_release(&from_path);
 	if (status != 0)
 		return status;
@@ -952,7 +961,9 @@ page_module_run(
  * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
  * *loaded says whether it and all it imports came and linked: when not,
  * nothing ran, and the console was told why.  An exception of a script is
- * reported as any other.
+ * reported as any other.  headers (NULL: none) are the header lines of the
+ * script's response, whose policies the script runs under once its imports are
+ * loaded.
  *
  * Returns 0, ENOMEM or VM_TERMINATED.
  */
@@ -964,6 +975,7 @@ page_run_worker_module(
 	size_t length,
 	const char *mime,
 	int credentials,
+	const char *headers,
 	int *loaded)
 {
 	struct page_modules *m;
@@ -1023,9 +1035,13 @@ page_run_worker_module(
 		return status;
 	}
 
-	/* What the root imports is fetched together first; the graph is not released while a script runs. */
+	/*
+	 * What the root imports is fetched together first; the graph is not released while a script runs.  While it loads,
+	 * the window is under its maker's policies, which judge the imports by worker-src.
+	 */
 	m->busy++;
 	m->ahead_users++;
+	m->loading_worker = 1;
 	status = module_ahead_root(m, entry);
 	if (status == 0) {
 		ahead = module_ahead_find(m, wb_buffer_string(&name));
@@ -1036,6 +1052,17 @@ page_run_worker_module(
 	memset(&syntax, 0, sizeof(syntax));
 	window->ignore_writes++;
 	page->ignore_writes++;
+
+	/* The graph is loaded and linked, then the policies of the worker's own response replace the maker's. */
+	if (status == 0)
+		status = js_module_graph_load(m->graph, wb_buffer_string(&name), &syntax);
+	m->loading_worker = 0;
+	if (status == 0 && headers != NULL) {
+		bind_csp_release(window);
+		status = page_policy_install_worker(window, headers, strlen(headers), url);
+	}
+
+	/* What it evaluates is under them. */
 	if (status == 0) {
 		cover = vm_cover_task_begin(page->heap);
 		status = js_module_graph_run_covered(cover, m->graph, wb_buffer_string(&name), &syntax);
@@ -2029,7 +2056,7 @@ module_fetch_checked(
 	/* A redirect the policies do not allow is told of, and refused as their refusal of its URL is. */
 	refused = 0;
 	judged = 0;
-	if ((status == 0 || status == EPERM) && (root || !m->loading_trusted) && net_loader_takes(url) && response->url.length != 0)
+	if ((status == 0 || status == EPERM) && !m->loading_worker && (root || !m->loading_trusted) && net_loader_takes(url) && response->url.length != 0)
 		judged = bind_csp_script_redirected(modules_window(m), element, wb_buffer_string(&rules), url, wb_buffer_string(&response->url), &refused);
 	wb_buffer_release(&rules);
 	if (judged != 0) {
@@ -2143,7 +2170,12 @@ module_hop_rules(
 	/* What a script let in by a nonce or 'strict-dynamic' imports is not looked at by its host. */
 	if (trusted)
 		return 0;
-	status = bind_csp_script_rules(modules_window(m), NULL, out);
+
+	/* The redirects of a worker's static import are held to worker-src, another's to script-src. */
+	if (m->loading_worker)
+		status = bind_csp_hop_rules(modules_window(m), BIND_CSP_WORKER, out);
+	else
+		status = bind_csp_script_rules(modules_window(m), NULL, out);
 	return status;
 }
 

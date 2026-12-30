@@ -14,6 +14,7 @@
 #define MAILSYNC_GRAPH_INTERNAL_H
 
 #include "userland/desktop/mailsync/remote.h"
+#include "userland/desktop/mailsync/send.h"
 #include "userland/desktop/mediastorage/json.h"
 
 #include <stddef.h>
@@ -44,6 +45,9 @@ void mg_read(struct mail_line *line, const char *stream, const char *id, int rea
 void mg_move(struct mail_line *line, const char *stream, const char *id, const struct mb_folder *to, char **new_id, struct ol_outcome *outcome);
 void mg_remove(struct mail_line *line, const char *stream, const char *id, struct ol_outcome *outcome);
 void mg_where(struct mail_line *line, const char *stream, const char *id, char now[MB_STREAM_ROOM], struct ol_outcome *outcome);
+
+/* struct mail_remote's sender (graph-send.c). */
+extern const struct mail_sender mg_sender;
 
 /* One GET.  *root is the caller's JSON object on OL_DONE, else NULL; the reply's body is released here. */
 void mg_get(struct mail_line *line, const char *url, unsigned flags, struct mj_value **root, struct ol_outcome *outcome);

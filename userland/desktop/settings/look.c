@@ -440,7 +440,7 @@ se_look_wallpaper_name(
 
 	/* No key: the default. */
 	if (app->look.wallpaper[0] == '\0') {
-		(void)snprintf(name, size, "%s", "Dawn (default)");
+		(void)kl_tr_format(name, size, kl_tr("{1} (default)"), "Dawn", (const char *)NULL);
 		return;
 	}
 

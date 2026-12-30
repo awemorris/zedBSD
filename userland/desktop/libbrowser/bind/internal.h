@@ -660,6 +660,8 @@ struct bind_window {
 	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
+	/* Set when a frame's window goes with its element or the page around it, not for another document: its history hands nothing over. */
+	int going;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
 	int hidden;
 	/* Set from the page's pagehide until it is shown again (the document is left or kept for the history). */
@@ -964,6 +966,9 @@ struct bind_window {
 	int window_fullscreen;
 	/* The prelude's function that takes what a media element's host saw: events to queue, play() promises to settle (NULL until the prelude sets it). */
 	struct vm_cell *media_hook;
+	/* The prelude's function of the video frame callbacks (NULL until the prelude sets it), and whether a new picture waits for it. */
+	struct vm_cell *video_frame_hook;
+	int video_frames;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*

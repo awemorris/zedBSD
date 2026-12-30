@@ -661,6 +661,7 @@ static void *prefetch_run(void *argument);
 static int prefetch_take(const char *path, struct wallpaper_picture *picture);
 static void prefetch_drop(void);
 static void glass_dark_color(const float *color, float *dark);
+static void glass_dark_text_color(float *color);
 static int glass_ground_dark(const struct kwl_server *server, const struct glass_shape *shape);
 static void glass_ground_color(float alpha, float *color);
 static void glass_shape_glass_constants(float *constants);
@@ -3173,6 +3174,10 @@ glass_shape_draw(
 			glass_ground_color(shape->color[3], &constants[12]);
 		else if (shape->mode == MODE_GLASS || shape->mode == MODE_SOLID || shape->mode == MODE_RING || shape->mode == MODE_TEXT)
 			glass_dark_color(shape->color, &constants[12]);
+
+		/* A dark hue is still dark, and words in it have to read on the dark ground. */
+		if (shape->mode == MODE_TEXT)
+			glass_dark_text_color(&constants[12]);
 
 		/* The glass is dark glass, its white edge fainter than light glass's is. */
 		if (shape->mode == MODE_GLASS) {
@@ -6652,6 +6657,49 @@ glass_dark_color(
 			dark[index] = 0.0f;
 		if (dark[index] > 1.0f)
 			dark[index] = 1.0f;
+	}
+}
+
+/*
+ * Lightens a text colour of the dark appearance that is too dark to read on
+ * its ground, by mixing in white, so that a warning's deep red stays red and
+ * its words read.  A colour that reads already is left as it is, and so are
+ * the greys, whose lightness was turned over.
+ */
+static void
+glass_dark_text_color(
+	float *color)
+{
+	float most;
+	float least;
+	float light;
+	unsigned step;
+	unsigned index;
+
+	/* The colour's greatest and least channel. */
+	most = color[0];
+	least = color[0];
+	for (index = 1U; index < 3U; index++) {
+		if (color[index] > most)
+			most = color[index];
+		if (color[index] < least)
+			least = color[index];
+	}
+
+	/* A grey is as light as it was meant to be. */
+	if (most - least < GLASS_DARK_SATURATION)
+		return;
+
+	/* A tenth of the way to white at a time, until the words read. */
+	for (step = 0U; step < GLASS_DARK_TEXT_STEPS; step++) {
+		/* The colour's brightness (the luminance, with squares for the curve). */
+		light = 0.2126f * color[0] * color[0] + 0.7152f * color[1] * color[1] + 0.0722f * color[2] * color[2];
+		if (light >= GLASS_DARK_TEXT_LEAST)
+			return;
+
+		/* Each channel nearer to white. */
+		for (index = 0U; index < 3U; index++)
+			color[index] += (1.0f - color[index]) * 0.1f;
 	}
 }
 

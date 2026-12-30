@@ -51,6 +51,8 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/a
 	"$MAIL/graph-read.c" \
 	"$MAIL/graph-fetch.c" \
 	"$MAIL/graph-write.c" \
+	"$MAIL/graph-send.c" \
+	"$MAIL/send.c" \
 	"$MAIL/graph-json.c" \
 	"$MAIL/mailbox.c" \
 	"$MAIL/waiting.c" \

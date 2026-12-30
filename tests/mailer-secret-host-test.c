@@ -3051,6 +3051,16 @@ kl_window_set_menu(
 }
 
 int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(cursor);
+	return 0;
+}
+
+int
 kl_window_present_resize(
 	struct kl_window *window,
 	uint32_t *width,
@@ -3822,6 +3832,14 @@ pn_wait(
 	UNUSED_PARAMETER(panes);
 	UNUSED_PARAMETER(now_us);
 	return -1;
+}
+
+unsigned
+pn_cursor(
+	const struct pn_panes *panes)
+{
+	UNUSED_PARAMETER(panes);
+	return KL_CURSOR_ARROW;
 }
 
 unsigned

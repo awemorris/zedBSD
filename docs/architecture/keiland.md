@@ -1478,7 +1478,7 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
-With `BROWSER_CANVAS_FILLS=on` (off otherwise), a record keeps a gradient's
+Unless `BROWSER_CANVAS_FILLS=off`, a record keeps a gradient's
 fill as what it paints from: a run of quads with the gradient's geometry, the
 global alpha and the ramp of its stops (2048 premultiplied colors, made once
 for a gradient and shared by equal ones). The CPU colors such a run pixel by
@@ -1497,7 +1497,7 @@ With the same setting, `drawImage` of a picture that keeps its pixels by a hold
 that holds those pixels and the placement: the part of the picture read, the
 rectangle drawn into and the map between them. Nothing draws into pixels
 another holds, so they stay as they were. This applies where the transform only
-moves, the clip is a box of pixels, the compositing draws on the canvas
+moves and stretches, the clip is a box of pixels, the compositing draws on the canvas
 itself, the downscale needs no area averaging, and the part is at most 2048 on
 a side, 4 MiB and the canvas's own bytes. The CPU samples such a run as
 drawing directly does. The GPU keeps each part, told apart by the picture's
@@ -1690,7 +1690,8 @@ its own. It and its owner (a window of the page's thread, of an iframe's thread
 or of another worker) talk over a hidden pair of message ports of the view's
 registry (`view/ports.c`); the owner's end stays with the `Worker` object, the
 other is at home in the worker's window. Workers are made only by a view of its
-own threads, and the `Worker` interface is shown only with `BROWSER_WORKER=1`.
+own threads, and the `Worker` interface is shown unless `BROWSER_WORKER=0`
+hides it.
 
 Two locks guard them: the frames' registry lock (the list, each worker's state,
 the registry) and each worker's own (its inbox and what other threads ask of
@@ -1723,6 +1724,8 @@ script from a server only under those of its response's headers (with its
 `Referrer-Policy`). Inside it, `importScripts` and `import()` are judged by the
 worker's `script-src` (`'strict-dynamic'` trusts them), `eval` as in a page,
 `fetch` by `connect-src` and a nested worker by the worker's `worker-src`.
+A module worker's static imports are judged by its maker's `worker-src`, and
+the worker's own policies come in once they are loaded, before it evaluates.
 
 The root script of a module worker (`type: 'module'`) is fetched by its owner,
 as a classic one's is, and what it imports by the worker's own thread, through
@@ -1742,7 +1745,7 @@ of the bytes and the type in one table under the frames' lock
 there (`url_get`), and a URL goes when it is revoked or its window goes. The
 table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
 that a URL works only in the window that made it, and the console says so. A
-page without workers (or without `BROWSER_WORKER=1`) copies nothing.
+page without workers (or with `BROWSER_WORKER=0`) copies nothing.
 
 ## Terminal: the grid of characters
 

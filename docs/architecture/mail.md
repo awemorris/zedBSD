@@ -349,3 +349,22 @@ The queue removes `k/send/<uuid>` in the same commit that finishes the change
 or discards it; the sending code never removes it.  A trouble of a sending
 server of its own (SMTP), or a wait the last request got, holds back only the
 sends, not the account's other changes.
+
+### Sending with Microsoft Graph
+
+Graph sends in two requests (`mailsync/graph-send.c`): the first makes a
+draft of the whole message and delivers nothing, the second sends the draft.
+`sendMail` is not used: a cut answer to it would leave nothing that tells
+whether it was taken.
+
+| Step | Requests |
+| --- | --- |
+| prepare | the draft of the record, if it is still there (`GET ?$select=id,isDraft`; no draft any more: it had been sent); else one of the same `Message-ID` in Drafts; else `POST /me/messages` with the message as base64 `text/plain` |
+| send | `POST /me/messages/{id}/send` |
+| proof of arrival | the draft has become a sent message, or the `Message-ID` is found in Sent |
+| remove the draft | `DELETE`, only after the service answers that it still is one |
+
+The codes that surely refuse are `ErrorInvalidRecipients`,
+`ErrorSendAsDenied`, `ErrorAccessDenied` and `ErrorMessageSizeExceeded`.  A
+message larger than 2,900,000 bytes does not fit one request and is refused
+with the word `large`.  The service keeps the copy in Sent itself.

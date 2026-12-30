@@ -11017,9 +11017,9 @@ page_canvas_mode(
 }
 
 /*
- * Tells whether a canvas's record keeps a gradient as what it paints from,
- * for the GPU to color, rather than the picture it makes: the value of
- * BROWSER_CANVAS_FILLS ("on"), read once; any other value, and none, is off.
+ * Tells whether a canvas's record keeps a gradient or a picture as what it
+ * paints from, for the GPU to color, rather than the pixels it makes: always,
+ * unless BROWSER_CANVAS_FILLS (read once) is "off".
  */
 int
 page_canvas_fills(
@@ -11033,10 +11033,10 @@ page_canvas_fills(
 	made = portable_atomic_load(&fills, PORTABLE_RELAXED);
 	if (made >= 0)
 		return made;
-	made = 0;
+	made = 1;
 	value = getenv("BROWSER_CANVAS_FILLS");
-	if (value != NULL && strcmp(value, "on") == 0)
-		made = 1;
+	if (value != NULL && strcmp(value, "off") == 0)
+		made = 0;
 	portable_atomic_store(&fills, made, PORTABLE_RELAXED);
 	return made;
 }

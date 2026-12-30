@@ -1,5 +1,7 @@
 # Chromium 156, video 640x360 at (0,0), captions of shot.html?NAME: [first row, last row, first column, last column] of each line's ground
 base [[339, 358, 288, 351]]
+# base's cue, read from shot.vtt by a <track default>
+track [[339, 358, 288, 351]]
 two [[318, 337, 291, 348], [339, 358, 306, 334]]
 lines [[318, 337, 306, 333], [339, 358, 301, 338]]
 wrap [[318, 337, 10, 634], [339, 358, 281, 358]]

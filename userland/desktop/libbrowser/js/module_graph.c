@@ -125,6 +125,32 @@ js_module_graph_run_covered(
 	return status;
 }
 
+/*
+ * Loads and links a root and what it imports, and evaluates nothing.
+ *
+ * js_module_graph_run_covered then only evaluates them.
+ */
+int
+js_module_graph_load(
+	struct js_module_graph *graph,
+	const char *url,
+	struct js_syntax_error *error)
+{
+	struct js_module_graph_entry *entry;
+	int status;
+
+	/* The root, then all it reaches. */
+	if (graph == NULL || url == NULL || url[0] == '\0' || error == NULL)
+		return EINVAL;
+	memset(error, 0, sizeof(*error));
+	status = module_graph_get(graph, url, 0, &entry, error);
+	if (status == 0)
+		status = module_graph_load(graph, entry, error);
+	if (status == 0)
+		status = module_graph_link(graph, entry, error);
+	return status;
+}
+
 /* Loads, links and evaluates one module (a JSON module when json) at a canonical URL, and gives its namespace. */
 int
 js_module_graph_import(

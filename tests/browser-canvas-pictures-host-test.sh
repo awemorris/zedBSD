@@ -4,6 +4,8 @@
 #   - a small picture drawn many times, and a picture as large as the canvas
 #     drawn every frame, are recorded, not settled into pixels, and are sent
 #     to the GPU once;
+#   - so is one drawn under a stretch of the drawing (scale), which makes the
+#     picture that drawing at the stretched rectangle makes;
 #   - a record drawn on the CPU is, pixel for pixel, the picture the drawing
 #     into pixels makes, through every size, place, source part, smoothing,
 #     alpha, clip and compositing of the scenes;
@@ -75,6 +77,12 @@ page() {
 page small "var x = canvas(600, 400), b = picture(48, 48, 1), n = 0;
 function f() { x.fillStyle = '#fff'; x.fillRect(0, 0, 600, 400); for (var i = 0; i < 120; i++) x.drawImage(b, (i % 12) * 50, ((i / 12) | 0) * 40); if (++n < 8) setTimeout(f, 60); }
 f();"
+for one in "scaled x.scale(1.25,1.25); 40 32 36" "stretched ; 50 40 45"; do
+	set -- $one
+	page "$1" "var x = canvas(600, 400), b = picture(48, 48, 1), n = 0;
+function f() { x.fillStyle = '#fff'; x.fillRect(0, 0, 600, 400); x.save(); $2 for (var i = 0; i < 120; i++) x.drawImage(b, (i % 12) * $3, ((i / 12) | 0) * $4, $5, $5); x.restore(); if (++n < 8) setTimeout(f, 60); }
+f();"
+done
 page large "var x = canvas(600, 400), img = new Image(), n = 0;
 function f() { x.drawImage(img, 0, 0); x.fillStyle = '#000'; x.fillRect(10 + n * 20, 10, 15, 15); if (++n < 8) setTimeout(f, 60); }
 img.onload = f; img.src = url(600, 400, 2);"
@@ -206,6 +214,14 @@ settles=$(stat_of "$work/small.ppm.log" 'canvas\.settles\.count')
 passes=$(stat_of "$work/small.ppm.log" 'gpu\.canvas\.passes\.count')
 upload=$(stat_of "$work/small.ppm.log" 'gpu\.canvas\.upload\.bytes')
 [ "$settles" = 0 ] && [ "$passes" != 0 ] && [ "$upload" -lt 20000 ] || { echo "FAIL small settles=$settles passes=$passes upload=$upload"; failed=1; }
+render record on --render-gpu scaled 600 400 "$work/scaled.ppm"
+settles=$(stat_of "$work/scaled.ppm.log" 'canvas\.settles\.count')
+passes=$(stat_of "$work/scaled.ppm.log" 'gpu\.canvas\.passes\.count')
+upload=$(stat_of "$work/scaled.ppm.log" 'gpu\.canvas\.upload\.bytes')
+[ "$settles" = 0 ] && [ "$passes" != 0 ] && [ "$upload" -lt 20000 ] || { echo "FAIL scaled settles=$settles passes=$passes upload=$upload"; failed=1; }
+render cpu on --render scaled 600 400 "$work/scaled.cpu.ppm"
+render cpu on --render stretched 600 400 "$work/stretched.cpu.ppm"
+cmp -s "$work/scaled.cpu.ppm" "$work/stretched.cpu.ppm" || { echo "FAIL scaled: another picture than the stretched rectangle's"; failed=1; }
 render record on --render-gpu large 600 400 "$work/large.ppm"
 settles=$(stat_of "$work/large.ppm.log" 'canvas\.settles\.count')
 passes=$(stat_of "$work/large.ppm.log" 'gpu\.canvas\.passes\.count')

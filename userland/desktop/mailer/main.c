@@ -535,6 +535,7 @@ ml_loop(
 	uint64_t started;
 	uint64_t now;
 	unsigned pane_flags;
+	unsigned cursor;
 	int redated;
 	int status;
 	int taken;
@@ -654,6 +655,10 @@ ml_loop(
 			mailer->dirty = 1;
 		if ((pane_flags & PN_PART) != 0U)
 			mailer->lit_changed = 1;
+
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&mailer->view.panes);
+		(void)kl_window_set_cursor(mailer->window, cursor);
 
 		/* Retries unreadable saved passwords once the scheduled delay elapses. */
 		if (mailer->password_retry_at != 0U && now >= mailer->password_retry_at)

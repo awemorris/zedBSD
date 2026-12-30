@@ -45,6 +45,7 @@ static int model_scope_valid(struct vm_heap *heap, const struct css_token *token
 static int model_container_valid(const struct css_token *tokens, size_t count, size_t start, const uint16_t *units, size_t length, int *valid);
 static int model_layer_valid(const struct css_token *tokens, size_t start, size_t end);
 static int model_starting_style_valid(const struct css_token *tokens, size_t count, size_t start);
+static int model_import_valid(const struct css_token *tokens, size_t count, size_t start);
 static int model_scope_selector(struct vm_heap *heap, const uint16_t *units, size_t length);
 static int model_keep(struct css_rule_model *model, const uint16_t *units, size_t length, size_t start, int type, unsigned closing, int semicolon);
 static size_t model_written(const struct model_source *source);
@@ -294,14 +295,8 @@ css_rule_model_insert(
 		return EINVAL;
 	}
 
-	/* At-rule placement and mutation need their own CSSOM design rather than unchecked insertion. */
-	source = *(struct model_source **)wb_vector_at(&candidate->rules, 0);
-	if (source->type == 3 || source->type == 10) {
-		css_rule_model_destroy(candidate);
-		return ENOTSUP;
-	}
-
 	/* Register owning storage first, rolling it back if the live vector cannot grow. */
+	source = *(struct model_source **)wb_vector_at(&candidate->rules, 0);
 	status = wb_vector_push(&model->entries, &source);
 	if (status != 0) {
 		css_rule_model_destroy(candidate);
@@ -691,6 +686,9 @@ model_parse(
 		} else if (type == 103) {
 			/* A @starting-style rule takes no prelude before its block. */
 			valid = model_starting_style_valid(tokens, count, index);
+		} else if (type == 3) {
+			/* An @import names its sheet first. */
+			valid = model_import_valid(tokens, count, index);
 		} else if (type == 105) {
 			/* An @property rule is kept only when its name, syntax, inherits and initial-value are valid. */
 			status = css_property_text_valid(model->heap, units + start_offset, end_offset - start_offset, &valid);
@@ -1103,6 +1101,38 @@ model_starting_style_valid(
 
 	/* Succeeded: the prelude is empty. */
 	return 1;
+}
+
+/* Tells whether an @import begins with its URL: a string, or url() with its text or a string in it. */
+static int
+model_import_valid(
+	const struct css_token *tokens,
+	size_t count,
+	size_t start)
+{
+	size_t index;
+	int is_url;
+
+	/* Skips whitespace between @import and the URL. */
+	index = start + 1U;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	if (index >= count)
+		return 0;
+
+	/* A function other than url() names no sheet, and url() of anything but a string neither. */
+	if (tokens[index].type == CSS_TOKEN_FUNCTION) {
+		is_url = css_ident_equal(&tokens[index], "url");
+		if (!is_url)
+			return 0;
+		index++;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		return index < count && tokens[index].type == CSS_TOKEN_STRING;
+	}
+
+	/* Succeeded: whether the URL is there. */
+	return tokens[index].type == CSS_TOKEN_STRING || tokens[index].type == CSS_TOKEN_URL;
 }
 
 /* Classifies supported top-level at-rule sources without claiming nested CSSOM interfaces. */

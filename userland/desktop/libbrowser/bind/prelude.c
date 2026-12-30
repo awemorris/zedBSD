@@ -12449,10 +12449,11 @@ prelude_set_custom_state(
 	built = given == VM_VALUE_TRUE;
 	dom_element_set_custom_state(element, built ? DOM_CUSTOM_BUILT : DOM_CUSTOM_FAILED);
 
-	/* It becomes a control of its form: what reads that of it and of its form is styled again. */
+	/* It becomes a control of its form: the kept lists of controls are made again, and what reads that of it and of its form is styled again. */
 	form = js_argument(args, count, 2);
 	if (form == VM_VALUE_TRUE && (node->flags & DOM_NODE_FORM_CUSTOM) == 0U) {
 		node->flags |= DOM_NODE_FORM_CUSTOM;
+		node->document->listed_generation++;
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 	}
 
@@ -12468,6 +12469,7 @@ prelude_set_custom_state(
 			return status;
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 		node->flags &= ~DOM_NODE_FORM_CUSTOM;
+		node->document->listed_generation++;
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 	}
 	return 0;
@@ -14251,7 +14253,7 @@ prelude_request_headers(
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
  * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
  * eventSource, when true, is an EventSource's request.  worker, when true, fetches a dedicated worker's script, which
- * no connect-src is asked about.
+ * no connect-src is asked about.  track, when true, fetches a <track>'s file, which no connect-src is asked about.
  */
 static int
 prelude_send(
@@ -14394,6 +14396,7 @@ prelude_send(
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		request.event_source = vm_to_boolean(js_argument(args, count, 16));
 		request.worker = vm_to_boolean(js_argument(args, count, 17));
+		request.track = vm_to_boolean(js_argument(args, count, 18));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;
