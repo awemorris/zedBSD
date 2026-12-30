@@ -50,6 +50,9 @@ The rules of the port:
 - Questions to the user (a password, a new host key) are asked only during
   `open`, through `struct rf_asker`.
 - `close_file` lets go of the file whatever it answers.
+- `close` lets go of the connection and of every file still open on it: the
+  framework does not close a file of a connection that ended, and uses none
+  after `close`.
 
 ### Errno
 
@@ -271,6 +274,13 @@ is empty, `.`, `..` or has a `/` is left out.
   `EINVAL`.
 - Replacing a name is `posix-rename@openssh.com`; without it a rename that must
   replace is `EOPNOTSUPP`.
+- A rename that must not replace looks at the target first (`LSTAT`): a name
+  that is there is `EEXIST`, and a target that cannot be looked at is that
+  errno; in both cases no `RENAME` is sent, since a server that replaces would
+  destroy what the name holds.  Version 3 has no request that does both in one
+  step, so a name another client makes between the look and the `RENAME` can
+  still be replaced by such a server.  On a server that folds case, a rename
+  that changes only the case of a name finds the name there and is `EEXIST`.
 
 `tests/remote-sftp-host-test.sh` checks it against servers on the loopback,
 among them one that answers badly, one whose extensions are refused and, where
@@ -360,8 +370,11 @@ alone (`EEXIST`).  A directory the daemon used before is taken over, also with
 the mount an earlier daemon left.  The source of the mount is
 `<scheme>:<host>`, cut to the 31 bytes the mount table holds.
 
-Two threads take the kernel's requests (lookup, getattr, opendir) and never
-wait: what the cache knows is answered at once, the rest later from a worker.
+Two threads take the kernel's requests (lookup, getattr, opendir, open, fetch,
+release) and never wait for the server: what is known is answered at once, the
+rest later from a worker.  Files are read as "Reading" says; an open one's
+attributes stay those of its open.  The space of the server is asked at the
+mount and, at most once a minute, when a request comes, if the server tells it.
 The kernel's node 1 is the top of the folders.  The mount is read-only, so the
 kernel refuses changes with `EROFS`.  The permissions of the server that anybody
 has are the user's: a mode is `(m | m >> 3 | m >> 6) & 7` as the owner's bits and
@@ -369,8 +382,9 @@ the rest as told; without a mode, 0644 for a file and 0755 for a directory.
 A time the server did not tell is the modification time's.
 
 Closing goes in this order, so that every request is answered before the
-channel is closed: the receiving threads, the waiting requests (`ECANCELED`),
-the server, the workers, the folders, the session.  A mount taken away by
+channel is closed: the receiving threads, the waiting requests of the folders
+and the open files (`ECANCELED`), the server, the workers, the open files, the
+folders, the copies, the session.  A mount taken away by
 `umount` is reported once to its owner.  A user may have 12 userfs mounts.
 
 ## The node tree
@@ -478,6 +492,45 @@ cache knows nothing of the mount or the network.
 The cache has one lock, not held while a file is read, written or deleted.
 Its functions wait for the disk, so the threads that receive the kernel's
 requests do not call them.  `tests/remote-cache-host-test.sh` checks it.
+
+## Reading
+
+A file a program opens is served from a copy on the disk (`content.c`).  The
+kernel is given a file of the copy at the open and reads it itself once the
+units are there; it asks for the others with FETCH, and the daemon writes them
+with `userfs_fill`.
+
+- **Open**: what the server knows of the file is asked again when it is older
+  than a second.  A folder is `EISDIR`, a file over 1 TiB `EFBIG`, a broken
+  link `ENOENT`, truncating `EROFS`.  The copy of the same version is taken
+  (see above); when every unit is there, the reply says so and the server is not
+  asked at all.  Else the first MiB is brought at once.  An empty file is
+  always all there; its copy is not kept, so a file of a server that tells 0 as
+  the size of what is not empty shows nothing.
+- **Fetch**: units the copy has from an earlier time are told to the kernel
+  (`userfs_present`); the call waits for the others.  A waiting fetch is served
+  before anything is read ahead.
+- **Transfers**: at most 2 for a file and 4 for the mount at once; when the 4
+  are taken, the file whose last one started the longest ago goes next.  One
+  brings two seconds of the measured speed, from 256 KiB to 8 MiB, so that on a
+  slow line every file goes on within the kernel's 60 seconds.  Each whole unit
+  is given to the kernel as soon as it has come.
+- **Read-ahead**: a fetch that starts within 1 MiB of where the last one ended
+  is sequential; the window starts at 1 MiB and doubles, up to 4 seconds of the
+  line and 32 MiB.  A jump drops it and gives up what nobody waits for.
+- **A file that changes while open**: the programs read on from what the server
+  has now, the name gets a new node, and a copy of a file whose open on a new
+  connection differs, or that ended short, is not kept.  What is past a new end
+  is `EIO`.
+- **A lost connection**: what is there still reads; the rest waits for the new
+  connection within the grace, else `ENETUNREACH`.  A server that sends nothing
+  ends a read with `ETIMEDOUT` within 45 seconds.
+- **Release**: the transfers of the file are given up, its copy is given back
+  and the server's file closed, on a worker.  A file the daemon ends with while
+  it is open keeps its bytes, which the programs still read.
+
+`tests/remote-read-host-test.sh` checks it, and times a long file over a slow
+server with and without the read-ahead.
 
 ## The list of servers
 
@@ -608,7 +661,10 @@ descriptor 3; START says what it is for.
   takes `pid.lock` there, waiting up to 70 seconds for a child before it to let
   go, writes its pid into it, removes what is left in `lists/`, connects
   (`rf_server_open`) and, at the first connection, mounts on `~/Servers/<name>`,
-  taking over what an earlier child left.  A mount that cannot be made leaves the
+  taking over what an earlier child left.  The copies of the files read are in
+  `<id>/cache/`; the mark of the boot START carries tells them apart from an
+  earlier boot's (a serving START without a mark of 32 hexadecimal digits ends
+  the child with 78).  A mount that cannot be made leaves the
   phase failed (`occupied`, `many` or `mount`) until a retry.  STATE is sent only
   when something changed; the space is asked after the mount and every 60
   seconds.

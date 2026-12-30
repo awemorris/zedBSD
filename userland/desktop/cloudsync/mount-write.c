@@ -44,6 +44,7 @@
 #include "userland/desktop/cloudsync/item.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/names.h"
+#include "userland/desktop/cloudsync/numbers.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/remote.h"
 #include "userland/desktop/cloudsync/store.h"
@@ -239,6 +240,28 @@ cl_mount_write_stop(
 		mount->settles = entry->next;
 		free(entry);
 	}
+}
+
+/*
+ * Stops the account's writing, or lets it go on.  While stopped, every writing
+ * request answers EROFS and the settling thread settles nothing of its own, so
+ * that what is only on this computer stays as it is.  Reading goes on.
+ */
+void
+cl_mount_hold(
+	struct cl_mount *mount,
+	int on)
+{
+	if (mount == NULL)
+		return;
+
+	/* The settling thread is woken to go on, or to sleep. */
+	(void)pthread_mutex_lock(&mount->lock);
+
+	mount->held = on;
+	(void)pthread_cond_broadcast(&mount->settle_work);
+
+	(void)pthread_mutex_unlock(&mount->lock);
 }
 
 /*
@@ -495,6 +518,7 @@ cl_mount_mkdir(
 		error = cl_mount_node_answer(mount, node, &attr);
 	if (error != 0)
 		return cl_mount_errno(error);
+	cl_numbers_note(mount->numbers, node, object);
 	(void)userfs_answer_attr(call, &attr);
 
 	/* Answered. */
@@ -634,6 +658,8 @@ cl_mount_remove(
 	int error;
 
 	account = mount->account;
+	if (mount->held != 0)
+		return EROFS;
 	error = cl_tree_get(account->tree, object, &seen);
 	if (error != 0)
 		return error;
@@ -3064,6 +3090,12 @@ mount_settle_thread(
 	(void)pthread_mutex_lock(&mount->lock);
 
 	while (mount->closing == 0) {
+		/* Nothing is settled while the account's writing is stopped. */
+		if (mount->held != 0) {
+			(void)pthread_cond_wait(&mount->settle_work, &mount->lock);
+			continue;
+		}
+
 		/* The one an OPEN waits for first, else any that is due. */
 		now = cl_account_mono_now(mount->account);
 		pick = NULL;

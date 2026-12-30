@@ -10,9 +10,10 @@
  * whole listing, names first and then what each item is, and the check that
  * looks now and then whether a listed folder changed.
  *
- * Each job works on a record of its own and the window takes what it found
- * once it is done.  Starting a job asks no file system on the window's
- * thread.
+ * Each job works on a record of its own.  While a reading goes on, the
+ * window may take a copy of the names and then the figures of the items as
+ * they come; the rest it takes once the job is done.  Starting a job asks no
+ * file system on the window's thread.
  */
 
 #include "files.h"
@@ -23,14 +24,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+
+/* How often, at most, a reading wakes the window for the figures that came, in milliseconds. */
+#define READ_TELL_MS	100U
 
 /*
  * One reading of a folder: what it is to read and the listing it reads.
  * The record belongs to the job until the window takes the listing.
+ *
+ * shown is the job's copy of the names for the window to take while the
+ * figures are asked; names_ready says it is there.  The first done items of
+ * listing have their figures.  shown, names_ready, done and the writing of
+ * a listing's item are under the job's lock.
  */
 struct read_folder {
 	struct fm_listing listing;
+	struct fm_listing shown;
 	char *path;
+	size_t done;
+	int names_ready;
 	int hidden;
 };
 
@@ -47,6 +60,8 @@ struct read_check {
 };
 
 static void read_folder_run(struct fm_work *work, void *record);
+static void read_show_names(struct fm_work *work, struct read_folder *folder);
+static uint64_t read_now(void);
 static void read_folder_release(void *record);
 static void read_check_run(struct fm_work *work, void *record);
 static void read_check_release(void *record);
@@ -83,6 +98,68 @@ fm_read_start(
 
 	/* Succeeded: the job, or NULL when memory ran out. */
 	return work;
+}
+
+/*
+ * Moves the names of a reading still under way into an empty listing, once;
+ * reports 1 when there were some to take.
+ */
+int
+fm_read_names(
+	struct fm_work *work,
+	struct fm_listing *listing)
+{
+	struct read_folder *folder;
+	int ready;
+
+	/* The copy changes hands under the job's lock: the record keeps an empty one. */
+	folder = fm_work_record(work);
+	fm_work_lock(work);
+
+	ready = folder->names_ready;
+	if (ready != 0) {
+		*listing = folder->shown;
+		memset(&folder->shown, 0, sizeof(folder->shown));
+		folder->names_ready = 0;
+	}
+
+	fm_work_unlock(work);
+
+	/* Reports whether the listing now holds the names. */
+	return ready;
+}
+
+/*
+ * Puts the figures that came since into a listing made by fm_read_names;
+ * returns how many items changed.
+ */
+size_t
+fm_read_figures(
+	struct fm_work *work,
+	struct fm_listing *listing)
+{
+	struct read_folder *folder;
+	struct fm_entry *entry;
+	size_t changed;
+	size_t index;
+
+	/* Each item still without figures whose place the job has passed. */
+	folder = fm_work_record(work);
+	changed = 0U;
+	fm_work_lock(work);
+
+	for (index = 0U; index < listing->count; index++) {
+		entry = &listing->entries[index];
+		if (entry->known != 0 || entry->place >= folder->done)
+			continue;
+		read_figures(entry, &folder->listing.entries[entry->place]);
+		changed++;
+	}
+
+	fm_work_unlock(work);
+
+	/* Reports how many items have their figures now. */
+	return changed;
 }
 
 /*
@@ -201,6 +278,9 @@ read_folder_run(
 	void *record)
 {
 	struct read_folder *folder;
+	struct fm_entry now;
+	uint64_t told;
+	uint64_t at;
 	size_t index;
 	int dropped;
 
@@ -208,13 +288,89 @@ read_folder_run(
 	folder = record;
 	(void)fm_dir_read_names(&folder->listing, folder->path, folder->hidden);
 
-	/* What each item is. */
+	/* A folder read whole and not empty shows its names while the items are asked. */
+	if (folder->listing.error == 0 && folder->listing.count != 0U)
+		read_show_names(work, folder);
+
+	/* What each item is, asked on a copy so that no lock is held while the file system answers. */
+	told = read_now();
 	for (index = 0U; index < folder->listing.count; index++) {
 		dropped = fm_work_dropped(work);
 		if (dropped != 0)
 			return;
-		(void)fm_dir_status(&folder->listing.entries[index]);
+		now = folder->listing.entries[index];
+		(void)fm_dir_status(&now);
+
+		fm_work_lock(work);
+		folder->listing.entries[index] = now;
+		folder->done = index + 1U;
+		fm_work_unlock(work);
+
+		/* The window is woken for what came now and then. */
+		at = read_now();
+		if (at - told >= READ_TELL_MS) {
+			told = at;
+			fm_work_tell(work);
+		}
 	}
+}
+
+/* Makes a copy of a reading's names for the window to take; without memory only the whole listing is shown. */
+static void
+read_show_names(
+	struct fm_work *work,
+	struct read_folder *folder)
+{
+	struct fm_listing shown;
+	struct fm_entry *entry;
+	size_t index;
+
+	/* As many items as the listing has. */
+	memset(&shown, 0, sizeof(shown));
+	shown.entries = calloc(folder->listing.count, sizeof(shown.entries[0]));
+	if (shown.entries == NULL)
+		return;
+	shown.capacity = folder->listing.count;
+	shown.modified = folder->listing.modified;
+
+	/* Each with its own name and path, and its place in the reading (a listing just read has no details). */
+	for (index = 0U; index < folder->listing.count; index++) {
+		entry = &shown.entries[index];
+		*entry = folder->listing.entries[index];
+		entry->detail = NULL;
+		entry->place = index;
+		entry->name = strdup(folder->listing.entries[index].name);
+		entry->path = strdup(folder->listing.entries[index].path);
+		shown.count++;
+		if (entry->name == NULL || entry->path == NULL) {
+			fm_dir_free(&shown);
+			return;
+		}
+	}
+
+	/* The copy is there to be taken. */
+	fm_work_lock(work);
+	folder->shown = shown;
+	folder->names_ready = 1;
+	fm_work_unlock(work);
+
+	/* The window is woken for it. */
+	fm_work_tell(work);
+}
+
+/* Tells a time in milliseconds that only goes forward. */
+static uint64_t
+read_now(void)
+{
+	struct timespec now;
+
+	/* The monotonic clock; its failure leaves the time at the start. */
+	now.tv_sec = 0;
+	now.tv_nsec = 0;
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+
+	/* Seconds and nanoseconds in milliseconds. */
+	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
 
 /* Lets a reading's record go. */
@@ -224,9 +380,10 @@ read_folder_release(
 {
 	struct read_folder *folder;
 
-	/* The listing, the path and the record. */
+	/* The listings, the path and the record. */
 	folder = record;
 	fm_dir_free(&folder->listing);
+	fm_dir_free(&folder->shown);
 	free(folder->path);
 	free(folder);
 }
@@ -339,4 +496,5 @@ read_figures(
 	into->folder = from->folder;
 	into->link = from->link;
 	into->child_count = from->child_count;
+	into->known = from->known;
 }

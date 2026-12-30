@@ -24,6 +24,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/ui-tabs.c \
 	userland/desktop/files/ui-grid.c \
 	userland/desktop/files/dir.c \
+	userland/desktop/files/counts.c \
 	userland/desktop/files/work.c \
 	userland/desktop/files/read.c \
 	userland/desktop/files/mime.c \
@@ -32,6 +33,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/devices.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/files/ui-input.c \
+	userland/desktop/files/suggest.c \
 	userland/desktop/files/ui-list.c \
 	userland/desktop/files/ui-scrollbar.c \
 	userland/desktop/libkeiland/ui/scroll-bar.c \

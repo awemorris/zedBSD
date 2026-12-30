@@ -31,7 +31,7 @@ FLAGS="$FLAGS -I$ROOT -I$ROOT/apps/keiland/include -I$OUT/shim -Wl,--wrap=rf_mou
 DIR=$ROOT/userland/desktop/remotefiles
 SOURCES="$ROOT/tests/remote-child-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/cloud-kernel-fake.c
 	$DIR/child.c $DIR/children.c $DIR/servers.c $DIR/wire.c $DIR/names.c $DIR/target.c $DIR/mount.c $DIR/folder.c
-	$DIR/server.c $DIR/work.c $DIR/node.c $DIR/call.c
+	$DIR/server.c $DIR/work.c $DIR/node.c $DIR/call.c $DIR/content.c $DIR/cache.c $DIR/cache-map.c $DIR/units.c
 	$ROOT/userland/desktop/libonline/json.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # shellcheck disable=SC2086

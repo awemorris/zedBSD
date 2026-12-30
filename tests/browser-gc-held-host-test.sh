@@ -4,9 +4,12 @@
 # in its hands stay (the element that loses the focus while its handlers run,
 # a script element that waits for style sheets while the callbacks of other
 # requests take it out of the document), the elements nothing has go also
-# within one long script (the script of a frame's document, a click's
-# handler), and a page whose animation frames follow one another does not
-# grow because the time between two of them is too short for a collection.
+# within one long script (the script of a frame's document, a script another
+# one put in, which runs at the end of a timer's checkpoint, a click's
+# handler, an observer's callback for what the parser put in, at the end of
+# the text or before a script), and a page whose animation frames follow
+# one another does not grow because the time between two of them is too short
+# for a collection.
 # The first ones run with VM_GC_BODIES=1, which has everything that may be
 # freed freed at once; a browser built with the address sanitizer sees each
 # use of what was freed.  BROWSER_SANITIZED=1 leaves out the bounds of memory.
@@ -89,6 +92,14 @@ CLICK = """<!DOCTYPE html><body style="margin:0"><button id=b style="width:200px
 document.getElementById('b').addEventListener('click', function () { """ + LOOP + """ });
 </script>"""
 
+INSERT = """<!DOCTYPE html><p>x</p><script>
+setTimeout(function () { var s = document.createElement('script'); s.src = '/loop.js'; document.head.appendChild(s); }, 100);
+</script>"""
+
+OBSERVE = """<!DOCTYPE html><body><script>
+new MutationObserver(function (records, observer) { observer.disconnect(); """ + LOOP + """ }).observe(document, { childList: true, subtree: true });
+</script><p>x</p>%s</body>"""
+
 FRAMES = """<!DOCTYPE html><body><p id=d>x</p><script>
 var kept = [], count = 0, begun = performance.now();
 function step() {
@@ -109,6 +120,10 @@ PAGES = {
     "/focus": ("text/html", FOCUS, 0),
     "/frame": ("text/html", FRAME, 0),
     "/click": ("text/html", CLICK, 0),
+    "/insert": ("text/html", INSERT, 0),
+    "/loop.js": ("text/javascript", LOOP, 0),
+    "/observe": ("text/html", OBSERVE % "", 0),
+    "/observe-script": ("text/html", OBSERVE % "<script>console.log('waited')</script>", 0),
     "/frames": ("text/html", FRAMES, 0),
     "/fast.css": ("text/css", "@import url(/slow.css); b { color: blue }", 0),
     "/slow.css": ("text/css", "p { color: red }", 1.6),
@@ -200,6 +215,9 @@ unset VM_GC_BODIES
 # The elements a long script lets go do not wait for its end.
 run frame frame 'end 3000000\n' --settle-ms=1000 && resident frame "$loop_most_kib"
 run click click 'end 3000000\n' --click=40,60 --settle-ms=1000 && resident click "$loop_most_kib"
+run insert insert 'end 3000000\n' --threads --settle-ms=1000 && resident insert "$loop_most_kib"
+run observe observe 'end 3000000\n' --threads --settle-ms=1000 && resident observe "$loop_most_kib"
+run observe-script observe-script 'end 3000000\nwaited\n' --threads --settle-ms=1000 && resident observe-script "$loop_most_kib"
 
 # Frames that follow one another, on a thread of their own: a heap that comes to its limit is collected all the same.
 if run frames frames 'end true\n' --threads --settle-ms=20000; then

@@ -487,6 +487,11 @@ regardless of client IPC load:
 - **Cursor Thread (`cursor-thread.c`)**:
   Independent cursor positioning thread allowing low-latency mouse and stylus
   movement even under heavy GPU composition loads.
+  It shows the cursor on the display's cursor plane, apart from the frames.
+  The frames draw the cursor instead whenever a picture is a copy of them:
+  while the screen is recorded, and while a display (another screen or a
+  network display) mirrors the desktop. The same holds for the cursor the
+  bridge between two GPUs lays. An extended desktop keeps the plane.
 
 ---
 
@@ -541,6 +546,15 @@ one the desktop continues on.
   from outside the compositor's session (a shell over ssh, for one) does not
   get it and takes the first GPU unless the variable is set by hand. Unset,
   the instance lists every GPU node as before.
+
+### 7.1 Two displays on one GPU
+
+The compositor shows the desktop on one display, the *output*, and every other display is a *head* (`userland/desktop/wayland/heads.c`). The i915 driver lights a head only beside the built-in panel: with the output on an external display it refuses the panel as a head (`src/drivers/gpu/i915/display/head.c`).
+
+- Whenever the built-in panel is shown, the output is on the panel and the external display is a head. This holds for the mirror and the extended mode.
+- When a choice shows the panel while the output is external, the compositor moves the output to the panel first and opens the heads afterwards.
+- A display that was refused is left alone until the next hotplug, or until the user changes the mode or turns a display on or off.
+- When the panel cannot take the output, the desktop returns to the external display; when a head cannot be lit, the desktop stays on the panel.
 
 ---
 

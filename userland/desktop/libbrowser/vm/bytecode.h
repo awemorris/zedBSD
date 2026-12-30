@@ -376,14 +376,15 @@ struct vm_code {
 	/* The code's state of the just-in-time compilers (malloc'd, freed with the cell; NULL for none). */
 	struct vm_jit_code *jit;
 	/*
-	 * Of WebAssembly's code (VM_CODE_WASM): the raw_reference_count
-	 * registers from raw_reference_first always hold values, and the
-	 * collector looks at those and no others of the frame.  A reference is
-	 * always placed there; the other registers hold raw numbers, which are
-	 * no cell's.
+	 * Of WebAssembly's code (VM_CODE_WASM).  The first raw_numbers registers
+	 * hold raw numbers, which no collection looks at; every register after
+	 * them always holds a value.  raw_shape is what a call of it takes and
+	 * gives (VM_RAW_SHAPE of vm/raw.h; VM_RAW_SHAPE_NONE for a stub, which
+	 * no call matches), raw_type the number of its function type.
 	 */
-	uint32_t raw_reference_first;
-	uint32_t raw_reference_count;
+	uint32_t raw_numbers;
+	uint32_t raw_type;
+	uint64_t raw_shape;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */

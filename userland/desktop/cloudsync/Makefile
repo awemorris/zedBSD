@@ -15,6 +15,7 @@ CLOUDSYNC_SOURCES := \
 	userland/desktop/cloudsync/run.c \
 	userland/desktop/cloudsync/control.c \
 	userland/desktop/cloudsync/local.c \
+	userland/desktop/cloudsync/leave.c \
 	userland/desktop/cloudsync/services.c \
 	userland/desktop/cloudsync/account.c \
 	userland/desktop/cloudsync/engine.c \
@@ -29,6 +30,7 @@ CLOUDSYNC_SOURCES := \
 	userland/desktop/cloudsync/fetch.c \
 	userland/desktop/cloudsync/mount-read.c \
 	userland/desktop/cloudsync/mount-write.c \
+	userland/desktop/cloudsync/numbers.c \
 	userland/desktop/cloudsync/onedrive.c \
 	userland/desktop/cloudsync/onedrive-write.c \
 	userland/desktop/cloudsync/gdrive.c \

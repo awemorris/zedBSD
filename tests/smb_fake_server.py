@@ -39,7 +39,8 @@ FAULTS = {
     "wrong-command": "ECHO", "expire": "ECHO", "cut-before": "ECHO",
     "cut-after": "ECHO", "short-read": "READ", "split-compound": "CREATE",
     "bad-entry": "QUERY_DIRECTORY", "long-read": "READ", "long-write": "WRITE",
-    "stall": "READ", "chain-error": "CLOSE",
+    "stall": "READ", "chain-error": "CLOSE", "encrypt-flag": "SESSION_SETUP",
+    "bad-mic": "SESSION_SETUP", "plain-pending": "ECHO",
 }
 
 
@@ -532,6 +533,9 @@ class Connection(FileCommands):
         if self.chain is None and faults.hit("pending", name, self.log, self.number):
             self.answer_pending(request, session, status, body)
             return
+        if self.chain is None and faults.hit("plain-pending", name, self.log, self.number):
+            self.send_interim(request, session, FLAG_RESPONSE)
+            return
 
         self.in_flight -= header.charge or 1
         reply = Header(command=header.command, message_id=header.message_id, charge=header.charge or 1,
@@ -551,12 +555,12 @@ class Connection(FileCommands):
             session.deleted = True
             self.server.sessions.pop(session.identifier, None)
 
-    def send_interim(self, request, session):
+    def send_interim(self, request, session, flags=FLAG_RESPONSE | FLAG_ASYNC):
         """The PENDING answer of a request answered later; returns its async id."""
         header = request.header
         self.async_count += 1
         interim = Header(command=header.command, message_id=header.message_id, charge=header.charge or 1,
-                         flags=FLAG_RESPONSE | FLAG_ASYNC, status=STATUS["PENDING"],
+                         flags=flags, status=STATUS["PENDING"],
                          session=header.session, async_id=self.async_count)
         interim.credits = self.grant(header.credits)
         self.send_reply(request, session, interim, error_body(), signing=False)
@@ -657,6 +661,8 @@ class Connection(FileCommands):
             if faults.hit("null-flag", name, self.log, self.number):
                 body = body[:2] + struct.pack("<H", SESSION_NULL) + body[4:]
                 wants_signature = False
+        if name == "SESSION_SETUP" and setup_done and faults.hit("encrypt-flag", name, self.log, self.number):
+            body = body[:2] + struct.pack("<H", struct.unpack_from("<H", body, 2)[0] | SESSION_ENCRYPT) + body[4:]
         if name == "SESSION_SETUP" and faults.hit("bad-offset", name, self.log, self.number):
             body = body[:4] + struct.pack("<H", 0xFFF0) + body[6:]
         if wants_signature and faults.hit("unsigned", name, self.log, self.number):
@@ -937,6 +943,8 @@ class Connection(FileCommands):
                 self.release_handles(old)
         self.log("login %d %s %s dialect=%04x cipher=%d signing=%d spn=%s" % (
             self.number, user or "-", kind, self.dialect, self.cipher, self.signing, spn))
+        if final_mic is not None and self.server.faults.hit("bad-mic", "SESSION_SETUP", self.log, self.number):
+            final_mic = final_mic[:4] + bytes([final_mic[4] ^ 1]) + final_mic[5:]
         answer = spnego_write_response(0, None, final_mic)
         return STATUS["SUCCESS"], self.setup_body(session_flags, answer)
 
@@ -980,6 +988,8 @@ class Connection(FileCommands):
     def do_IOCTL(self, request, session):
         body = request.body
         code = struct.unpack_from("<I", body, 4)[0]
+        if code == 0x0011C017:
+            return self.transceive(request, session)
         if code != FSCTL_VALIDATE_NEGOTIATE_INFO:
             return STATUS["INVALID_DEVICE_REQUEST"], error_body()
         need(self.dialect != 0x311, "VALIDATE_NEGOTIATE_INFO on a 3.1.1 connection")

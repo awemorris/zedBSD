@@ -798,11 +798,20 @@ drv_i915_wa_list_dump(
 	if (wal->overflow != 0U)
 		overflow_note = " (OVERFLOW)";
 
-	kern_logf("i915: WA-MANIFEST %s '%s': %u entries%s\n",
-	    what,
-	    list_name,
-	    wal->count,
-	    overflow_note);
+	/* A list that lost entries is for everyone; a whole one only for a reader of the diagnostics. */
+	if (wal->overflow != 0U) {
+		kern_logf("i915: WA-MANIFEST %s '%s': %u entries%s\n",
+		    what,
+		    list_name,
+		    wal->count,
+		    overflow_note);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: WA-MANIFEST %s '%s': %u entries%s\n",
+		    what,
+		    list_name,
+		    wal->count,
+		    overflow_note);
+	}
 
 	/* Logs every entry with its masks, kind and name. */
 	for (index = 0U; index < wal->count; index++) {
@@ -813,7 +822,7 @@ drv_i915_wa_list_dump(
 		if (entry->name != NULL)
 			entry_name = entry->name;
 
-		kern_logf("i915: WA %s reg=0x%05x clr=0x%08x set=0x%08x rmask=0x%08x kind=%d mcr=%d %s\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: WA %s reg=0x%05x clr=0x%08x set=0x%08x rmask=0x%08x kind=%d mcr=%d %s\n",
 		    what,
 		    entry->reg,
 		    entry->clr,

@@ -146,6 +146,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/accounts.c \
 	userland/desktop/wayland/online-daemons.c \
 	userland/desktop/wayland/online-bar.c \
+	userland/desktop/wayland/recording-bar.c \
 	userland/desktop/wayland/cloud-bar.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/language.c \
@@ -154,6 +155,10 @@ KEILAND_SOURCES := \
 	$(KEILAND_SHOT_SOURCE) \
 	userland/desktop/wayland/screenshot.c \
 	userland/desktop/wayland/record-nv12.c \
+	userland/desktop/wayland/record-pictures.c \
+	userland/desktop/wayland/record.c \
+	userland/desktop/wayland/record-panel.c \
+	userland/desktop/recorder/record-wire.c \
 	userland/desktop/wayland/system.c \
 	userland/desktop/wayland/sysmon.c \
 	userland/desktop/wayland/notify.c \

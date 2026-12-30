@@ -83,7 +83,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fno-sanitize-rec
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix.o"
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/connection.o"
 "$CC" $FLAGS -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" -c "$ONLINE/control.c" -o "$OUT/control.o"
-"$CC" $FLAGS -D_GNU_SOURCE -c "$ONLINE/keep.c" -o "$OUT/keep.o"
+"$CC" $FLAGS ${CLOUD_KEEP_FLAGS:-} -D_GNU_SOURCE -c "$ONLINE/keep.c" -o "$OUT/keep.o"
 
 # The translations, read from the catalog of this tree.
 mkdir -p "$OUT/data/keiland/locale/ja"
@@ -98,9 +98,9 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 	"$ROOT/tests/cloud-kernel-fake.c" \
 	"$ROOT/tests/cloudsync-services.c" \
 	"$OUT/main.o" \
-	"$CLOUD/run.c" "$CLOUD/control.c" "$CLOUD/local.c" "$CLOUD/account.c" "$CLOUD/engine.c" "$CLOUD/store.c" "$CLOUD/tree.c" "$CLOUD/order.c" \
+	"$CLOUD/run.c" "$CLOUD/control.c" "$CLOUD/local.c" "$CLOUD/leave.c" "$CLOUD/account.c" "$CLOUD/engine.c" "$CLOUD/store.c" "$CLOUD/tree.c" "$CLOUD/order.c" \
 	"$CLOUD/item.c" "$CLOUD/ranges.c" "$CLOUD/hash.c" "$CLOUD/names.c" "$CLOUD/digest.c" \
-	"$CLOUD/fetch.c" "$CLOUD/mount-read.c" "$CLOUD/mount-write.c" \
+	"$CLOUD/fetch.c" "$CLOUD/mount-read.c" "$CLOUD/mount-write.c" "$CLOUD/numbers.c" \
 	"$CLOUD/onedrive.c" "$CLOUD/onedrive-write.c" "$CLOUD/gdrive.c" "$CLOUD/upload.c" \
 	"$ONLINE/db.c" "$ONLINE/json.c" "$ONLINE/words.c" "$ONLINE/stall.c" "$ONLINE/detail.c" \
 	"$ONLINE/sync-core.c" "$ONLINE/queue.c" "$ONLINE/pending.c" "$ONLINE/link.c" \

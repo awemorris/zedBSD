@@ -463,7 +463,7 @@ drv_i915_lcd_kernel_step(
 	prefix = kern_strncmp(name, I915_TRACE_DECIDED_PREFIX, I915_TRACE_DECIDED_PREFIX_LEN);
 	if (prefix == 0) {
 		k->decided++;
-		kern_logf("i915: display run: %s\n", name);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: %s\n", name);
 		return;
 	}
 
@@ -527,7 +527,7 @@ drv_i915_lcd_kernel_debug(
 
 	/* Prints the message as one line. */
 	line_end = i915_log_line_end(what);
-	kern_logf("i915: display run: debug: %s%s", what, line_end);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: debug: %s%s", what, line_end);
 }
 
 /*
@@ -545,19 +545,34 @@ drv_i915_lcd_log_trace(
 	const char *line_end;
 	unsigned index;
 
-	/* Prints the totals of the run. */
-	kern_logf("i915: display run: log: %u entries (%u writes, %u rmw, %u waits [%u timed out], %u unresolved steps, "
-		"%u decided, %u errors, dropped %u, slept %llu us)\n",
-		trace->n,
-		trace->writes,
-		trace->rmws,
-		trace->waits,
-		trace->wait_timeouts,
-		trace->steps,
-		trace->decided,
-		trace->errors,
-		trace->dropped,
-		(unsigned long long)trace->slept_us);
+	/* Prints the totals of the run: a run with timeouts, errors or unresolved steps is for everyone. */
+	if (trace->wait_timeouts != 0U || trace->errors != 0U || trace->steps != 0U) {
+		kern_logf("i915: display run: log: %u entries (%u writes, %u rmw, %u waits [%u timed out], %u unresolved steps, "
+			"%u decided, %u errors, dropped %u, slept %llu us)\n",
+			trace->n,
+			trace->writes,
+			trace->rmws,
+			trace->waits,
+			trace->wait_timeouts,
+			trace->steps,
+			trace->decided,
+			trace->errors,
+			trace->dropped,
+			(unsigned long long)trace->slept_us);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: log: %u entries (%u writes, %u rmw, %u waits [%u timed out], %u unresolved steps, "
+			"%u decided, %u errors, dropped %u, slept %llu us)\n",
+			trace->n,
+			trace->writes,
+			trace->rmws,
+			trace->waits,
+			trace->wait_timeouts,
+			trace->steps,
+			trace->decided,
+			trace->errors,
+			trace->dropped,
+			(unsigned long long)trace->slept_us);
+	}
 
 	/* Prints every entry that is not a read. */
 	for (index = 0u; index < trace->n; index++) {
@@ -571,9 +586,9 @@ drv_i915_lcd_log_trace(
 		kind = i915_trace_kind_name(entry->kind);
 		if (entry->name != NULL) {
 			line_end = i915_log_line_end(entry->name);
-			kern_logf("i915: display run: t[%3u] %s %s%s", index, kind, entry->name, line_end);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: t[%3u] %s %s%s", index, kind, entry->name, line_end);
 		} else {
-			kern_logf("i915: display run: t[%3u] %s 0x%05x b=0x%08x c=0x%08x d=0x%08x rc=%d n=%u\n",
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: t[%3u] %s 0x%05x b=0x%08x c=0x%08x d=0x%08x rc=%d n=%u\n",
 				index,
 				kind,
 				entry->a,
@@ -597,7 +612,7 @@ drv_i915_lcd_log_observer(
 	unsigned index;
 
 	/* Prints what the observer reads and why the test owns the status. */
-	kern_logf("i915: display run: observer: PIPE_STATUS 0x%05x underrun mask 0x%08x (bit31 pipe underrun, bit28 soft, bit27 hard, "
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: observer: PIPE_STATUS 0x%05x underrun mask 0x%08x (bit31 pipe underrun, bit28 soft, bit27 hard, "
 		"bit26 port) | PIPE_FRMCNT 0x%05x | DE_PIPE_IMR 0x%05x vblank bit 0x%x | the run owns the status; "
 		"the pipe's underrun and vblank interrupts stay masked, so the IRQ handler never reads or clears it\n",
 		observer->status_reg,
@@ -607,7 +622,7 @@ drv_i915_lcd_log_observer(
 		observer->vblank_bit);
 
 	/* Prints what the observer found in each period. */
-	kern_logf("i915: display run: observer: status found before the run 0x%08x (kept, not judged) | start/stop periods 0x%08x | "
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: observer: status found before the run 0x%08x (kept, not judged) | start/stop periods 0x%08x | "
 		"steady picture 0x%08x | vblank interrupt ever unmasked=%d | samples=%u dropped=%u\n",
 		observer->saved_before,
 		observer->seen_transition,
@@ -619,7 +634,7 @@ drv_i915_lcd_log_observer(
 	/* Prints every sample. */
 	for (index = 0u; index < observer->n; index++) {
 		period = observer->s[index].steady ? "steady" : "trans ";
-		kern_logf("i915: display run: observer sample %2u point=%3d %s status=0x%08x frame=%u imr=0x%08x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display run: observer sample %2u point=%3d %s status=0x%08x frame=%u imr=0x%08x\n",
 			index,
 			observer->s[index].point,
 			period,

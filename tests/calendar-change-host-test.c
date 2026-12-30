@@ -70,6 +70,13 @@
 #define DAY_SERIES SERIES_HEAD(CAN_ALL) ",\"rules\":[\"" WEEKLY_RULE "\",\"EXDATE;TZID=Asia/Tokyo:20270112T100000,20270202T100000\"," \
 	"\"RDATE;TZID=Asia/Tokyo:20270128T100000,20270114T100000\"]}"
 
+/* The weekly series with two removed days and one added day, listed out of time order. */
+#define MADE_SERIES SERIES_HEAD(CAN_ALL) ",\"rules\":[\"" WEEKLY_RULE "\",\"EXDATE;TZID=Asia/Tokyo:20270209T100000,20270112T100000\"," \
+	"\"RDATE;TZID=Asia/Tokyo:20270128T100000\"]}"
+
+/* A series of added days alone, without a rule. */
+#define ADDED_ONLY SERIES_HEAD(CAN_ALL) ",\"rules\":[\"RDATE;TZID=Asia/Tokyo:20270128T100000\"]}"
+
 /* The same series of whole days. */
 #define DAY_SERIES_WHOLE "{\"v\":1,\"kind\":\"series\",\"id\":\"m\",\"uid\":\"u1\",\"title\":\"Standup\",\"can\":" CAN_ALL "," \
 	"\"start\":{\"t\":\"20270105\"},\"end\":{\"t\":\"20270106\"},\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20270223\"," \
@@ -94,6 +101,8 @@ static void test_time(struct ce_when *when, const char *name);
 static struct ce_event *test_event(const struct ce_group *group, const char *start, const char *end);
 static void test_refused(int error, int expected, const struct ce_changes *changes, int line);
 static void test_create(void);
+static void test_create_series(void);
+static void test_same_create(const struct ce_group *group, int line);
 static void test_remove(void);
 static void test_answer(void);
 static void test_all(void);
@@ -114,6 +123,7 @@ main(void)
 {
 	/* Runs the parts one after another. */
 	test_create();
+	test_create_series();
 	test_remove();
 	test_answer();
 	test_all();
@@ -348,6 +358,93 @@ test_create(void)
 
 	ce_event_free(event);
 	ce_group_free(group);
+}
+
+/* A whole series made as a new event keeps its added and removed days. */
+static void
+test_create_series(void)
+{
+	struct ce_group *group;
+	struct ce_changes changes;
+	char expected[1024];
+	int error;
+
+	/* The series carries its two removed days and one added day, in time order. */
+	group = test_series(MADE_SERIES);
+	error = ce_change_create_series(TEST_STREAM, group, NULL, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 1);
+	CHECK(changes.change[0].op == CE_OP_CREATE);
+	snprintf(expected, sizeof(expected),
+		"{\"v\":1,\"stream\":\"" TEST_STREAM "\",\"event\":{\"title\":\"Standup\",\"place\":\"\",\"notes\":\"\","
+		"\"when\":" WHEN_05 ",\"rules\":[\"" WEEKLY_RULE "\"],\"alarms\":[],"
+		"\"dates\":[\"20270128T100000\"],\"gone\":[\"20270112T100000\",\"20270209T100000\"]}}");
+	test_patch(&changes.change[0], expected, __LINE__);
+	ce_changes_clear(&changes);
+
+	/* Bad arguments leave no change. */
+	error = ce_change_create_series(TEST_STREAM, NULL, NULL, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_create_series(NULL, group, NULL, &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	error = ce_change_create_series(TEST_STREAM, group, "split", &changes);
+	test_refused(error, EINVAL, &changes, __LINE__);
+	ce_group_free(group);
+
+	/* A series without removed days, an event that happens once and added days without a rule are made as before. */
+	group = test_series(SERIES);
+	test_same_create(group, __LINE__);
+	ce_group_free(group);
+	group = test_series(ONE(CAN_ALL));
+	test_same_create(group, __LINE__);
+	ce_group_free(group);
+	group = test_series(ADDED_ONLY);
+	CHECK(group->rule_count == 0 && group->date_count == 1);
+	test_same_create(group, __LINE__);
+	ce_group_free(group);
+}
+
+/* Checks that a series made as a new event is, byte for byte, the event made of its master and first rule. */
+static void
+test_same_create(
+	const struct ce_group *group,
+	int line)
+{
+	struct ce_changes whole;
+	struct ce_changes plain;
+	const char *rule;
+	char *whole_text;
+	char *plain_text;
+	size_t length;
+	int error;
+	int same;
+
+	/* The series as the whole and the master with its first rule. */
+	rule = NULL;
+	if (group->rule_count != 0)
+		rule = group->rule_text[0];
+	error = ce_change_create_series(TEST_STREAM, group, "copy", &whole);
+	CHECK(error == 0);
+	error = ce_change_create(TEST_STREAM, group->master, rule, "copy", &plain);
+	CHECK(error == 0);
+	if (whole.count != 1 || plain.count != 1) {
+		test_check(0, line, "no change to compare");
+		ce_changes_clear(&whole);
+		ce_changes_clear(&plain);
+		return;
+	}
+
+	/* The patches are written out and compared. */
+	whole_text = NULL;
+	plain_text = NULL;
+	CHECK(ol_json_write(whole.change[0].patch, &whole_text, &length) == 0);
+	CHECK(ol_json_write(plain.change[0].patch, &plain_text, &length) == 0);
+	same = whole_text != NULL && plain_text != NULL && strcmp(whole_text, plain_text) == 0;
+	test_check(same, line, "the two patches differ");
+	free(whole_text);
+	free(plain_text);
+	ce_changes_clear(&whole);
+	ce_changes_clear(&plain);
 }
 
 /* Removing an event (C2). */

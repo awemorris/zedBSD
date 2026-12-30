@@ -323,27 +323,31 @@ vm_interpret_construct(
 }
 
 /*
- * Calls a function whose code is WebAssembly's from C, with raw numbers for
- * its arguments and results (vm/raw.h).  The arguments are copied to the
- * frame before anything that may collect.
+ * Calls a function whose code is WebAssembly's from C, of a shape, with raw
+ * numbers and references for its arguments and results (vm/raw.h).  A stub is
+ * compiled first; the arguments are copied to the frame before anything more
+ * that may collect.
  */
 int
 vm_raw_call(
 	struct vm_realm *realm,
 	vm_value function,
-	const uint64_t *args,
-	uint32_t count,
-	uint64_t *results,
-	uint32_t result_count)
+	uint64_t shape,
+	struct vm_raw_values arguments,
+	struct vm_raw_values results)
 {
 	struct interpreter run;
+	const struct vm_raw_instance *instance;
 	const struct vm_cell *cell;
 	const struct vm_code *code;
 	size_t mark;
+	vm_value data;
+	uint32_t parameters;
+	uint32_t references;
 	int is_cell;
 	int status;
 
-	/* Only a function of WebAssembly's, with as many arguments as its parameters. */
+	/* Only a function of WebAssembly's. */
 	is_cell = vm_value_is_cell(function);
 	if (!is_cell)
 		return EINVAL;
@@ -351,7 +355,13 @@ vm_raw_call(
 	if (cell->type != &vm_function_type)
 		return EINVAL;
 	code = vm_function_fixed_part(function)->code;
-	if (code == NULL || (code->flags & VM_CODE_WASM) == 0U || code->parameter_count != count)
+	if (code == NULL || (code->flags & VM_CODE_WASM) == 0U)
+		return EINVAL;
+
+	/* The arguments the shape takes are there. */
+	parameters = (uint32_t)shape & 0xFFFFU;
+	references = (uint32_t)(shape >> 32) & 0xFFFFU;
+	if ((parameters != 0U && arguments.numbers == NULL) || (references != 0U && arguments.references == NULL))
 		return EINVAL;
 
 	/* A thread a heap is lent to runs no script (counted, to be found). */
@@ -365,7 +375,6 @@ vm_raw_call(
 	run.result = VM_VALUE_UNDEFINED;
 	run.slots[0] = function;
 	run.raw_results = results;
-	run.raw_result_count = result_count;
 
 	/* Too many entries from C is a stack overflow, and nor may the C stack be nearly used up. */
 	if (interpreter_depth_full(realm))
@@ -373,27 +382,35 @@ vm_raw_call(
 	else
 		status = vm_stack_check(realm);
 
-	/* The entry frame, pushed without a look: a collection there would move what the raw arguments name before the frame has them. */
+	/* A stub is compiled by its first call, by the host of its instance; the function may move meanwhile. */
+	if (status == 0) {
+		code = vm_function_fixed_part(run.slots[0])->code;
+		if ((code->flags & VM_CODE_LAZY) != 0U) {
+			data = vm_function_of(run.slots[0])->data;
+			instance = (const struct vm_raw_instance *)(const void *)vm_value_as_cell(data);
+			status = instance->host->ready(realm, &run.slots[0]);
+		}
+	}
+
+	/* The function takes and gives what the caller says. */
+	if (status == 0) {
+		code = vm_function_fixed_part(run.slots[0])->code;
+		if (code->raw_shape != shape)
+			status = EINVAL;
+	}
+
+	/* The entry frame; a collection at its entry finds the arguments in it. */
 	if (status == 0) {
 		run.entry = realm->stack_top;
-		status = interpreter_push_ready(&run, vm_function_of(run.slots[0]), VM_VALUE_UNDEFINED, (const vm_value *)args, count, 0, 0, 0,
-		    VM_VALUE_UNDEFINED);
+		status = vm_raw_push(&run, run.slots[0], 0U, 0U, arguments.numbers, arguments.references);
+		if (status != 0)
+			realm->stack_top = run.entry;
 	}
 	if (status != 0) {
 		vm_pin_leave(realm->heap, mark);
 		return status;
 	}
 	run.slots[0] = VM_VALUE_UNDEFINED;
-
-	/* Now that the frame holds the arguments, the function's entry looks for a task asked to end. */
-	if (portable_atomic_load(&realm->heap->agent->terminate, PORTABLE_RELAXED) != 0U) {
-		status = vm_loop_look(realm->heap);
-		if (status != 0) {
-			realm->stack_top = run.entry;
-			vm_pin_leave(realm->heap, mark);
-			return status;
-		}
-	}
 
 	/* Runs it, one more entry from C while it runs; the exit does the code region's waiting work. */
 	realm->depth++;
@@ -480,7 +497,6 @@ vm_interpreter_trace_stack(
 	uint32_t base;
 	uint32_t size;
 	uint32_t index;
-	uint32_t first;
 	int is_cell;
 	int raw;
 
@@ -525,10 +541,9 @@ vm_interpreter_trace_stack(
 		vm_heap_visit_value(heap, &frame[FRAME_THIS]);
 		vm_heap_visit_value(heap, &frame[FRAME_NEW_TARGET]);
 
-		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier).  WebAssembly's have values in their reference registers only. */
+		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier).  WebAssembly's have values in those past their number registers only. */
 		if ((function->code->flags & VM_CODE_WASM) != 0U) {
-			first = FRAME_HEADER + function->code->raw_reference_first;
-			for (index = first; index < first + function->code->raw_reference_count; index++)
+			for (index = FRAME_HEADER + function->code->raw_numbers; index < size; index++)
 				vm_heap_visit_value(heap, &frame[index]);
 		} else if (raw) {
 			for (index = FRAME_HEADER; index < size; index++)
@@ -2038,14 +2053,14 @@ interpreter_loop_tail(
 	return 1;
 }
 
-/* The words of the call instruction of a caller's code, which a frame's return pc is that far past. */
+/* How far a frame's return pc is past the call instruction of its caller's code. */
 static __inline uint32_t
 interpreter_call_words(
 	const struct vm_code *code)
 {
-	/* WebAssembly's CALL is not as long as JavaScript's. */
+	/* WebAssembly's frames keep the start of the calling instruction, whose lengths differ. */
 	if ((code->flags & VM_CODE_WASM) != 0U)
-		return VM_RAW_CALL_WORDS;
+		return 0;
 
 	/* A call or construct instruction. */
 	return INTERPRETER_CALL_WORDS;

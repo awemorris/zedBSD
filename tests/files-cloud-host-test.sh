@@ -61,10 +61,10 @@ build_variant() {
 	timeout 120 "$CC" $FILES_FLAGS $san -c tests/files-cloud-host-test.c -o "$objdir/test.o" || return 2
 	OBJECTS="$OBJECTS $objdir/test.o"
 	for src in \
-		"$F/work.c" "$F/read.c" "$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" \
+		"$F/work.c" "$F/read.c" "$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 		"$F/mime.c" "$F/places.c" "$F/devices.c" "$F/mounts.c" \
 		"$F/actions.c" "$F/undo.c" "$F/task.c" "$F/trash.c" "$F/clip.c" \
-		"$F/ui-input.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
+		"$F/ui-input.c" "$F/suggest.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
 		"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \
 		"$F/ui-preview.c" "$F/ui-info.c" "$F/ui-help.c" "$F/ui-home.c" \
 		"$F/ui-search.c" "$F/ui-drag.c" "$F/ui-menu.c" "$F/ui-context.c" \
@@ -87,7 +87,7 @@ build_variant() {
 		OBJECTS="$OBJECTS $obj"
 	done
 	for src in \
-		"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/translate.c" \
+		"$L/gesture.c" "$L/motion.c" "$L/scroll.c" "$L/scroll-pad.c" "$L/translate.c" \
 		"$L/settings-cache.c" "$L/settings-app.c" \
 		"$U/settings-keys/settings-keys.c" \
 		"$U/picture/color-glyph.c" \

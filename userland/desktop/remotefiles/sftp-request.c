@@ -248,6 +248,57 @@ rf_sftp_finish_file(
 }
 
 /*
+ * Keeps a file that a successful open gave, so that letting go of the
+ * connection frees one that is never closed.
+ */
+void
+rf_sftp_keep_file(
+	struct rf_sftp_place *place,
+	struct rf_file *file)
+{
+	struct rf_link *link;
+
+	/* The list is guarded by the link's lock, as opens run on several threads. */
+	link = rf_sftp_link(place->sftp);
+	rf_link_lock(link);
+
+	/* Puts it at the head. */
+	file->next = place->files;
+	place->files = file;
+
+	rf_link_unlock(link);
+}
+
+/*
+ * Takes a file out of the place's files and frees it.
+ */
+void
+rf_sftp_drop_file(
+	struct rf_sftp_place *place,
+	struct rf_file *file)
+{
+	struct rf_file **at;
+	struct rf_link *link;
+
+	/* The list is guarded by the link's lock, which a dead connection still has. */
+	link = rf_sftp_link(place->sftp);
+	rf_link_lock(link);
+
+	/* Unlinks it from the list. */
+	for (at = &place->files; *at != NULL; at = &(*at)->next) {
+		if (*at == file) {
+			*at = file->next;
+			break;
+		}
+	}
+
+	rf_link_unlock(link);
+
+	/* The handle's memory goes with it. */
+	free(file);
+}
+
+/*
  * Queues the close of a handle nobody will wait for.
  */
 void

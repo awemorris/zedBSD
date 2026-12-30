@@ -434,10 +434,9 @@ admin_session(void)
 			if (error != 0)
 				fprintf(stdout, "FAIL probe %d %s\n", error, strerror(error));
 			error = 0;
-		} else if (request->verb == PLAN_INSTALL) {
-			error = session_install(&session, request);
 		} else {
-			error = session_edit(&session, request);
+			/* The only other request is the installation. */
+			error = session_install(&session, request);
 		}
 
 		/* Forgets the request and sends what was written. */
@@ -478,14 +477,6 @@ admin_log_request(
 			request->install.user,
 			request->install.hostname,
 			request->install.unit_count);
-		break;
-	default:
-		syslog(
-			LOG_NOTICE,
-			"request edit %d on %s (%llu)",
-			(int)request->verb,
-			request->disk.name,
-			(unsigned long long)request->disk.registration);
 		break;
 	}
 }

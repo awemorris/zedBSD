@@ -29,6 +29,7 @@
 
 #include "bind/internal.h"
 #include "bind/surface.h"
+#include "base/thread.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -47,7 +48,27 @@ _Static_assert(SURFACE_LAZY_BASE + SURFACE_INTERFACE_COUNT < BIND_LAZY_STYLE, "t
 /* The attributes of a new name of the global object: a function's, as the interfaces' are (writable and configurable, not enumerable). */
 #define SURFACE_GLOBAL_ATTRIBUTES (VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)
 
+/*
+ * Whether the interfaces of Web Audio are on the global object: they are only
+ * when the environment variable BROWSER_WEBAUDIO is 1, since the script group
+ * "web-audio" does not yet give all that a page that finds them expects.
+ * Read once in the process, under surface_audio_once, and never changed.
+ */
+static struct wb_once surface_audio_once = WB_ONCE_INIT;
+static int surface_audio_shown;
+
+/*
+ * The names of Web Audio that the group "web-audio" gives no member yet, and
+ * so are not told by their group; hidden with the group's.
+ */
+static const char *const surface_audio_names[] = {
+	"OfflineAudioCompletionEvent",
+	"AudioScheduledSourceNode"
+};
+
 static int surface_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+static int surface_hidden(const struct surface_interface *entry);
+static void surface_audio_read(void *argument);
 static int surface_stub(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_make(struct bind_window *window, uint32_t number, struct vm_object **object);
 static int surface_make_interface(struct bind_window *window, const struct surface_interface *entry, struct vm_object **object);
@@ -1239,6 +1260,7 @@ surface_order_install(
 	const struct surface_interface *entry;
 	uint32_t index;
 	int number;
+	int hidden;
 	int error;
 
 	/* The three arrays the engine's ordering takes, in one allocation. */
@@ -1263,7 +1285,8 @@ surface_order_install(
 		number = surface_order[index].number;
 		if (number >= 0) {
 			entry = &surface_interfaces[number];
-			if (entry->mode == SURFACE_LAZY)
+			hidden = surface_hidden(entry);
+			if (entry->mode == SURFACE_LAZY && !hidden)
 				fill[index] = vm_value_lazy(SURFACE_LAZY_BASE + (uint32_t)number);
 		}
 	}
@@ -1276,4 +1299,60 @@ surface_order_install(
 
 	/* Succeeded: the global object's names are in the observed order. */
 	return 0;
+}
+
+/* Whether a name of the table is kept off the global object for now: an interface of Web Audio that is not shown. */
+static int
+surface_hidden(
+	const struct surface_interface *entry)
+{
+	const char *group;
+	size_t index;
+	int audio;
+	int differs;
+
+	/* An interface of the group "web-audio", or one of its names that no member of the group gives yet. */
+	audio = 0;
+	group = bind_surface_group_name(entry->group);
+	if (group != NULL) {
+		differs = strcmp(group, "web-audio");
+		if (differs == 0)
+			audio = 1;
+	}
+	for (index = 0; index < sizeof(surface_audio_names) / sizeof(surface_audio_names[0]); index++) {
+		differs = strcmp(entry->name, surface_audio_names[index]);
+		if (differs == 0)
+			audio = 1;
+	}
+
+	/* The other names are always there. */
+	if (!audio)
+		return 0;
+
+	/* The names of Web Audio wait for the environment variable. */
+	wb_once_run(&surface_audio_once, surface_audio_read, NULL);
+	if (surface_audio_shown)
+		return 0;
+
+	/* Succeeded: the name is hidden. */
+	return 1;
+}
+
+/* Reads whether the environment asks for the interfaces of Web Audio. */
+static void
+surface_audio_read(
+	void *argument)
+{
+	const char *value;
+	int differs;
+
+	UNUSED_PARAMETER(argument);
+
+	/* Only BROWSER_WEBAUDIO=1 shows them. */
+	value = getenv("BROWSER_WEBAUDIO");
+	if (value == NULL)
+		return;
+	differs = strcmp(value, "1");
+	if (differs == 0)
+		surface_audio_shown = 1;
 }

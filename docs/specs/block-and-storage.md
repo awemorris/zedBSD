@@ -94,12 +94,21 @@ once after one confirmation:
 | --- | --- |
 | `add SLOT START COUNT TYPE PARTUUID NAME` | a new entry in an unused slot |
 | `delete SLOT` | the entry is cleared |
+| `delete-exact SLOT START COUNT PARTUUID` | the entry of SLOT is cleared only when its first sector, size and PARTUUID (in either case) are these; otherwise, or for an unused slot, the operation is refused |
 | `set SLOT TYPE PARTUUID NAME ATTRIBUTES` | replaces type, PARTUUID, name and attribute bits (decimal); the range is kept |
 
 All numbers and GUIDs are checked before the disk is opened. A refused
 operation is reported by position (`batch operation N refused`) and nothing is
 written. The result has at most 16 active entries; entries not named are kept
 byte for byte. A batch on an MBR disk fails with `EOPNOTSUPP`.
+
+Just before the write a batch reserves the disk (`BLKRESERVE`) and keeps it
+until it closes it, after the reload: a partition that is open or mounted
+refuses the reservation, and none is opened or mounted while the table is
+written. A disk that cannot be reserved (`EOPNOTSUPP`, a file-backed one) is
+written without it; any other refusal writes nothing. A reload refused with
+`EBUSY` is tried again for under 3 seconds (nothing is written again) before
+the exit status 3.
 
 GPT edits need 128-byte entries, a 92-byte header, the backup header at the
 last LBA, consistent copies, no hybrid MBR and at most 16 active entries,

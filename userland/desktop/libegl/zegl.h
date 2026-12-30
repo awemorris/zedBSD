@@ -88,6 +88,9 @@ struct zegl_display {
 	int platform;
 	void *native;
 
+	/* The key of a surfaceless display (EGL_DISPLAY_KEY_ZEDBSD), 0 for the one without a key and for the others. */
+	EGLAttrib key;
+
 	/* Nonzero between eglInitialize and eglTerminate. */
 	int initialized;
 
@@ -116,6 +119,15 @@ struct zegl_display {
 	 * attachments.
 	 */
 	int es31;
+
+	/*
+	 * Nonzero when the device imports memory another device of the same
+	 * driver exported (GL_EXT_memory_object_fd), and the device's and the
+	 * driver's identifiers, by which the exporter names them.
+	 */
+	int external;
+	unsigned char device_uuid[VK_UUID_SIZE];
+	unsigned char driver_uuid[VK_UUID_SIZE];
 
 	/* The configs offered. */
 	struct zegl_config configs[ZEGL_CONFIGS];

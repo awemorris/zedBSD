@@ -29,6 +29,10 @@
 /* The deepest nesting of loops and switches the checker tracks. */
 #define CHECK_MAX_BREAKABLE	64U
 
+/* The most values one type holds: a web page's (one SPIR-V instruction can list them), and any other shader's (they are counted in 32 bits). */
+#define CHECK_MAX_VALUES_WEBGL	32768U
+#define CHECK_MAX_VALUES	(1U << 26)
+
 /* What a break or continue leaves: a loop or a switch. */
 #define CHECK_BREAKABLE_LOOP	1U
 #define CHECK_BREAKABLE_SWITCH	2U
@@ -116,13 +120,15 @@ static void check_variable(struct glsl_shader *shader, struct glsl_node *type_no
 static unsigned check_where(struct glsl_shader *shader, struct glsl_node *type_node, const struct glsl_type *type, int global, unsigned line);
 static void check_struct_io(struct glsl_shader *shader, const struct glsl_node *type_node, const struct glsl_type *type, unsigned storage, unsigned line);
 static void check_float_precision(struct glsl_shader *shader, unsigned precision, const struct glsl_type *type, unsigned line);
+static unsigned check_default_precision(const struct glsl_shader *shader, const struct glsl_type *type);
 static void check_initializer(struct glsl_shader *shader, struct glsl_symbol *symbol, struct glsl_node *variable, int global);
 static void check_function(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static struct glsl_function *check_prototype(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_symbol *check_parameter(struct glsl_shader *shader, struct glsl_node *parameter);
 static int check_same_parameters(const struct glsl_function *function, struct glsl_symbol **parameters, unsigned count);
-static void check_early_return(struct glsl_function *function);
+static void check_early_return(struct glsl_shader *shader, struct glsl_function *function);
 static void check_statement(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
+static void check_if(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_block(struct glsl_shader *shader, struct glsl_node *node, int new_scope, struct check_breakables *breakables);
 static void check_scoped(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_condition(struct glsl_shader *shader, struct glsl_node *condition);
@@ -131,6 +137,8 @@ static void check_switch(struct glsl_shader *shader, struct glsl_node *node, str
 static void check_jump(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_return(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_expression(struct glsl_shader *shader, struct glsl_node *node);
+static void check_chain(struct glsl_shader *shader, struct glsl_node *node);
+static int check_chained(const struct glsl_node *node);
 static const struct glsl_type *check_expression_kind(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_identifier(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_unary(struct glsl_shader *shader, struct glsl_node *node);
@@ -143,6 +151,7 @@ static const struct glsl_type *check_assign(struct glsl_shader *shader, struct g
 static const struct glsl_type *check_ternary(struct glsl_shader *shader, struct glsl_node *node);
 static const struct glsl_type *check_call(struct glsl_shader *shader, struct glsl_node *node);
 static unsigned check_arguments(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type **types, unsigned capacity, int *error);
+static int check_values(struct glsl_shader *shader, uint64_t values, unsigned line);
 static const struct glsl_type *check_constructor(struct glsl_shader *shader, struct glsl_node *node);
 static int check_construct_components(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *type);
 static int check_construct_aggregate(struct glsl_shader *shader, struct glsl_node *node, const struct glsl_type *type);
@@ -202,11 +211,14 @@ glsl_check(
 		return;
 	}
 
-	/* The global scope with the built-ins; OpenGL ES fragment shaders have no default float precision. */
+	/* The global scope with the built-ins; OpenGL ES fragment shaders have no default float precision, and a mediump int. */
 	check_push_scope(shader);
 	shader->scope->float_precision = GLSL_PRECISION_HIGH;
-	if (shader->es && shader->stage == GLSL_STAGE_FRAGMENT)
+	shader->scope->int_precision = GLSL_PRECISION_HIGH;
+	if (shader->es && shader->stage == GLSL_STAGE_FRAGMENT) {
 		shader->scope->float_precision = GLSL_PRECISION_NONE;
+		shader->scope->int_precision = GLSL_PRECISION_MEDIUM;
+	}
 	glsl_builtin_variables(shader);
 
 	/* Each external declaration in order. */
@@ -322,8 +334,10 @@ check_push_scope(
 	/* The scope. */
 	scope = glsl_alloc(&shader->arena, sizeof(*scope));
 	scope->parent = shader->scope;
-	if (scope->parent != NULL)
+	if (scope->parent != NULL) {
 		scope->float_precision = scope->parent->float_precision;
+		scope->int_precision = scope->parent->int_precision;
+	}
 	shader->scope = scope;
 }
 
@@ -414,8 +428,12 @@ check_reserved_name(
 
 	/* The gl_ prefix is the implementation's. */
 	differs = strncmp(name, "gl_", 3U);
-	if (differs != 0)
+	if (differs != 0) {
+		/* A web page's shader may not take WebGL's prefixes either. */
+		if (shader->webgl != 0U)
+			glsl_webgl_name(shader, name, line);
 		return 0;
+	}
 
 	/* Such a name is refused. */
 	glsl_error(shader, line, "names starting with 'gl_' are reserved ('%s')", name);
@@ -487,6 +505,10 @@ check_precision(
 	/* Float's default in this scope. */
 	if (type->kind == GLSL_KIND_SCALAR && type->base == GLSL_BASE_FLOAT)
 		shader->scope->float_precision = node->precision;
+
+	/* Int's default in this scope. */
+	if (type->kind == GLSL_KIND_SCALAR && type->base == GLSL_BASE_INT)
+		shader->scope->int_precision = node->precision;
 }
 
 /*
@@ -1434,8 +1456,18 @@ check_uniform_block(
 		return;
 	}
 
+	/* A web page's shader may not take WebGL's prefixes for the block's name. */
+	if (shader->webgl != 0U)
+		glsl_webgl_name(shader, node->name, node->line);
+
 	/* The struct, and an array of blocks when the instance name has a size (each element a block of its own). */
 	type = check_block_type(shader, node, GLSL_STORAGE_UNIFORM);
+
+	/* Nor for an instanced block's members (the others are declared as names of their own below). */
+	if (shader->webgl != 0U && instance != NULL) {
+		for (index = 0U; index < type->field_count; index++)
+			glsl_webgl_name(shader, type->fields[index].name, node->line);
+	}
 	if (instance != NULL && (instance->flags & GLSL_NODE_ARRAY) != 0U) {
 		if ((instance->flags & GLSL_NODE_UNSIZED) != 0U) {
 			glsl_error(shader, node->line, "an array of uniform blocks needs a size");
@@ -1707,11 +1739,13 @@ check_struct(
 	const struct glsl_type *member_type;
 	const struct glsl_type *field_type;
 	struct glsl_symbol *symbol;
+	uint64_t values;
 	unsigned count;
 	unsigned index;
 	unsigned other;
 	int differs;
 	int has_sampler;
+	int status;
 
 	/* A definition is resolved once. */
 	if (type_node->symbol != NULL)
@@ -1734,6 +1768,7 @@ check_struct(
 
 	/* Each member's fields. */
 	index = 0U;
+	values = 0U;
 	for (member = type_node->child[0]; member != NULL; member = member->next) {
 		member_type = check_type(shader, member->child[0]);
 		check_float_precision(shader, member->child[0]->precision, member_type, member->line);
@@ -1749,6 +1784,10 @@ check_struct(
 			if (variable->child[1] != NULL)
 				glsl_error(shader, variable->line, "struct members cannot have initializers");
 
+			/* A web page's shader may not take WebGL's prefixes. */
+			if (shader->webgl != 0U)
+				glsl_webgl_name(shader, variable->name, variable->line);
+
 			/* The name must be new in the struct. */
 			for (other = 0U; other < index; other++) {
 				differs = strcmp(type->fields[other].name, variable->name);
@@ -1760,11 +1799,18 @@ check_struct(
 			type->fields[index].name = variable->name;
 			type->fields[index].type = field_type;
 			index++;
+
+			/* A struct of too many values is no type. */
+			values += glsl_type_scalars(field_type);
+			status = check_values(shader, values, variable->line);
+			if (status != 0)
+				return glsl_type_error();
 		}
 	}
 
 	/* The fields are all in. */
 	type->field_count = index;
+	glsl_webgl_struct(shader, type, type_node->line);
 
 	/* The struct's name becomes a type in this scope. */
 	symbol = NULL;
@@ -1794,6 +1840,7 @@ check_array(
 	unsigned line)
 {
 	unsigned length;
+	int status;
 
 	/* An error stays one. */
 	if (element->kind == GLSL_KIND_ERROR)
@@ -1820,8 +1867,35 @@ check_array(
 			return glsl_type_error();
 	}
 
+	/* An array of too many values is no type. */
+	status = check_values(shader, (uint64_t)glsl_type_scalars(element) * length, line);
+	if (status != 0)
+		return glsl_type_error();
+
 	/* Succeeded: the array type. */
 	return glsl_type_array(&shader->arena, element, length);
+}
+
+/* Reports a type that holds more values than one may; returns -1 for one, else 0. */
+static int
+check_values(
+	struct glsl_shader *shader,
+	uint64_t values,
+	unsigned line)
+{
+	unsigned most;
+
+	/* A web page's shader may have fewer. */
+	most = CHECK_MAX_VALUES;
+	if (shader->webgl != 0U)
+		most = CHECK_MAX_VALUES_WEBGL;
+	if (values > most) {
+		glsl_error(shader, line, "a type of more than %u values", most);
+		return -1;
+	}
+
+	/* Succeeded: the values fit. */
+	return 0;
 }
 
 /* Returns the value of an array size: a constant integer expression above 0 (0 after an error). */
@@ -1941,6 +2015,10 @@ check_variable(
 	symbol->interpolation = type_node->interpolation;
 	symbol->precision = type_node->precision;
 	symbol->centroid = type_node->centroid;
+
+	/* A web page's uniforms are compared by their precision, so one without a qualifier takes its scope's default. */
+	if (shader->webgl != 0U && symbol->precision == GLSL_PRECISION_NONE)
+		symbol->precision = check_default_precision(shader, type);
 	symbol->invariant = type_node->invariant;
 	symbol->patch = type_node->patch;
 	symbol->where = where;
@@ -2255,6 +2333,35 @@ check_float_precision(
 	glsl_error(shader, line, "no precision specified for float (add 'precision mediump float;')");
 }
 
+/*
+ * Returns the default precision of the scope for a type (an array's
+ * element): float's or int's, none for a bool, a sampler or a struct.
+ */
+static unsigned
+check_default_precision(
+	const struct glsl_shader *shader,
+	const struct glsl_type *type)
+{
+	/* An array's element. */
+	while (type->kind == GLSL_KIND_ARRAY)
+		type = type->element;
+
+	/* Only scalars, vectors and matrices of numbers have one. */
+	if (type->kind != GLSL_KIND_SCALAR && type->kind != GLSL_KIND_VECTOR && type->kind != GLSL_KIND_MATRIX)
+		return GLSL_PRECISION_NONE;
+
+	/* The floats' default. */
+	if (type->base == GLSL_BASE_FLOAT)
+		return shader->scope->float_precision;
+
+	/* The integers' default. */
+	if (type->base == GLSL_BASE_INT || type->base == GLSL_BASE_UINT)
+		return shader->scope->int_precision;
+
+	/* A bool has none. */
+	return GLSL_PRECISION_NONE;
+}
+
 /* Checks a variable's initializer against its qualifiers and type. */
 static void
 check_initializer(
@@ -2378,8 +2485,12 @@ check_function(
 	shader->current = NULL;
 	check_pop_scope(shader);
 
+	/* WebGL holds a 1.00 body's loops and subscripts to OpenGL ES 2's least. */
+	if (shader->webgl != 0U && shader->version == GLSL_VERSION_ES100)
+		glsl_limits_function(shader, function);
+
 	/* Whether it returns other than at its end. */
-	check_early_return(function);
+	check_early_return(shader, function);
 }
 
 /* Checks a function's return type and parameters, and finds or adds its overload. */
@@ -2395,6 +2506,7 @@ check_prototype(
 	struct glsl_node *parameter;
 	const struct glsl_type *return_type;
 	const struct glsl_builtin *builtin;
+	unsigned versions;
 	unsigned count;
 	unsigned index;
 	int same;
@@ -2407,8 +2519,11 @@ check_prototype(
 		glsl_error(shader, node->line, "a return type cannot have a storage qualifier");
 	check_reserved_name(shader, node->name, node->line);
 
-	/* OpenGL ES does not let a shader redefine a built-in function. */
+	/* OpenGL ES does not let a shader redefine a built-in function of its version (a later version's name is free). */
+	versions = glsl_version_mask(shader);
 	builtin = glsl_builtin_first(node->name);
+	while (builtin != NULL && (builtin->versions & versions) == 0U)
+		builtin = glsl_builtin_next(builtin);
 	if (builtin != NULL && shader->es) {
 		glsl_error(shader, node->line, "cannot redefine built-in function '%s'", node->name);
 		return NULL;
@@ -2568,42 +2683,58 @@ check_same_parameters(
 /* Marks a function whose body returns anywhere but as its last statement. */
 static void
 check_early_return(
+	struct glsl_shader *shader,
 	struct glsl_function *function)
 {
 	struct glsl_node *statement;
-	struct glsl_node *stack[256];
+	struct glsl_node *first[64];
+	struct glsl_node **stack;
+	struct glsl_node **grown;
 	struct glsl_node *node;
+	unsigned capacity;
 	unsigned depth;
 	unsigned index;
 
-	/* Every node below the body, but the body's last statement itself. */
+	/* The statements still to read, in a stack that grows: none may be left out. */
+	stack = first;
+	capacity = 64U;
 	depth = 0U;
-	for (statement = function->body->child[0]; statement != NULL; statement = statement->next) {
-		if (statement->kind == GLSL_N_RETURN && statement->next == NULL)
-			continue;
-		if (depth < 256U) {
-			stack[depth] = statement;
-			depth++;
-		}
-	}
 
-	/* A return anywhere among them. */
-	while (depth > 0U) {
-		depth--;
-		node = stack[depth];
-		if (node->kind == GLSL_N_RETURN) {
-			function->early_return = 1U;
-			return;
-		}
-
-		/* The statements below it (expressions hold none). */
+	/* Every node below the body, but the body's last statement itself. */
+	node = function->body;
+	for (;;) {
+		/* The statements below the node (expressions hold none). */
 		for (index = 0U; index < 4U; index++) {
 			for (statement = node->child[index]; statement != NULL; statement = statement->next) {
-				if (statement->kind < GLSL_N_BLOCK || depth >= 256U)
+				if (statement->kind < GLSL_N_BLOCK)
 					continue;
+				if (node == function->body && statement->kind == GLSL_N_RETURN && statement->next == NULL)
+					continue;
+
+				/* A larger stack in the arena; the arena does not return on failure. */
+				if (depth == capacity) {
+					grown = glsl_alloc(&shader->arena, (size_t)capacity * 2U * sizeof(*grown));
+					memcpy(grown, stack, depth * sizeof(*grown));
+					stack = grown;
+					capacity *= 2U;
+				}
+
+				/* The statement to read. */
 				stack[depth] = statement;
 				depth++;
 			}
+		}
+
+		/* The next statement, until none is left. */
+		if (depth == 0U)
+			return;
+		depth--;
+		node = stack[depth];
+
+		/* A return anywhere among them. */
+		if (node->kind == GLSL_N_RETURN) {
+			function->early_return = 1U;
+			return;
 		}
 	}
 }
@@ -2630,12 +2761,7 @@ check_statement(
 		(void)check_expression(shader, node->child[0]);
 		break;
 	case GLSL_N_IF:
-		check_condition(shader, node->child[0]);
-		shader->control_depth++;
-		check_scoped(shader, node->child[1], breakables);
-		if (node->child[2] != NULL)
-			check_scoped(shader, node->child[2], breakables);
-		shader->control_depth--;
+		check_if(shader, node, breakables);
 		break;
 	case GLSL_N_FOR:
 	case GLSL_N_WHILE:
@@ -2686,6 +2812,37 @@ check_block(
 		check_statement(shader, statement, breakables);
 	if (new_scope)
 		check_pop_scope(shader);
+}
+
+/* Checks an if statement, an else-if chain link by link in one loop. */
+static void
+check_if(
+	struct glsl_shader *shader,
+	struct glsl_node *node,
+	struct check_breakables *breakables)
+{
+	struct glsl_node *other;
+	unsigned links;
+
+	/* Each link's condition and branch; an else branch that is another if is the next link. */
+	links = 0U;
+	for (;;) {
+		check_condition(shader, node->child[0]);
+		shader->control_depth++;
+		links++;
+		check_scoped(shader, node->child[1], breakables);
+		other = node->child[2];
+		if (other == NULL || other->kind != GLSL_N_IF)
+			break;
+		node = other;
+	}
+
+	/* The last else branch. */
+	if (other != NULL)
+		check_scoped(shader, other, breakables);
+
+	/* Out of every link. */
+	shader->control_depth -= links;
 }
 
 /* Checks a statement that is a body of its own (of an if or a loop): it has a scope even without braces. */
@@ -2929,6 +3086,16 @@ check_expression(
 {
 	const struct glsl_type *type;
 
+	/* A web page's long chain is checked from its deepest node up (check_chain). */
+	if (shader->webgl != 0U) {
+		if ((node->flags & GLSL_NODE_PREPARED) != 0U) {
+			node->flags &= ~GLSL_NODE_PREPARED;
+			return node->type;
+		}
+
+		check_chain(shader, node);
+	}
+
 	/* The kind's rules. */
 	type = check_expression_kind(shader, node);
 	node->type = type;
@@ -2942,6 +3109,74 @@ check_expression(
 
 	/* Succeeded: the type. */
 	return type;
+}
+
+/*
+ * Checks the nodes under a node that check their first operand first --
+ * a sum, a comma, a row of selections and subscripts -- from the deepest
+ * up, each marked so that the node above takes its result, so that a
+ * chain as long as a web page may write takes no deeper calls.
+ */
+static void
+check_chain(
+	struct glsl_shader *shader,
+	struct glsl_node *node)
+{
+	struct glsl_node **chain;
+	struct glsl_node *child;
+	unsigned count;
+	unsigned index;
+	int chained;
+
+	/* The chain's length, up to a node already checked. */
+	count = 0U;
+	for (child = node->child[0]; child != NULL; child = child->child[0]) {
+		chained = check_chained(child);
+		if (!chained || (child->flags & GLSL_NODE_PREPARED) != 0U)
+			break;
+		count++;
+	}
+
+	/* Nothing to prepare. */
+	if (count == 0U)
+		return;
+
+	/* The chain's nodes, from the top. */
+	chain = glsl_alloc(&shader->arena, count * sizeof(*chain));
+	child = node->child[0];
+	for (index = 0U; index < count; index++) {
+		chain[index] = child;
+		child = child->child[0];
+	}
+
+	/* Each checked from the bottom, and marked for the node above. */
+	for (index = count; index > 0U; index--) {
+		(void)check_expression(shader, chain[index - 1U]);
+		chain[index - 1U]->flags |= GLSL_NODE_PREPARED;
+	}
+}
+
+/* Reports whether a node's check starts with its first operand's. */
+static int
+check_chained(
+	const struct glsl_node *node)
+{
+	/* The operators and postfix forms that build on their first operand. */
+	switch (node->kind) {
+	case GLSL_N_BINARY:
+	case GLSL_N_COMMA:
+	case GLSL_N_FIELD:
+	case GLSL_N_INDEX:
+	case GLSL_N_LENGTH:
+	case GLSL_N_POSTINC:
+	case GLSL_N_POSTDEC:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Anything else is checked by its own call. */
+	return 0;
 }
 
 /* Checks an expression by its kind; returns its type. */
@@ -3615,7 +3850,7 @@ check_call(
 	return glsl_type_error();
 }
 
-/* Checks a call's arguments; returns how many, with their types, and whether any had an error. */
+/* Checks a call's arguments; returns how many, with their types (any number when types is NULL), and whether any had an error. */
 static unsigned
 check_arguments(
 	struct glsl_shader *shader,
@@ -3641,14 +3876,15 @@ check_arguments(
 		}
 
 		/* Room for its type. */
-		if (count == capacity) {
+		if (types != NULL && count == capacity) {
 			glsl_error(shader, node->line, "too many arguments");
 			*error = 1;
 			break;
 		}
 
 		/* The type is kept. */
-		types[count] = type;
+		if (types != NULL)
+			types[count] = type;
 		count++;
 	}
 
@@ -3662,7 +3898,6 @@ check_constructor(
 	struct glsl_shader *shader,
 	struct glsl_node *node)
 {
-	const struct glsl_type *types[64];
 	const struct glsl_type *type;
 	unsigned count;
 	int error;
@@ -3672,7 +3907,7 @@ check_constructor(
 
 	/* The type constructed, and the arguments. */
 	type = check_type(shader, node->child[0]);
-	count = check_arguments(shader, node, types, 64U, &error);
+	count = check_arguments(shader, node, NULL, 0U, &error);
 	if (error || type->kind == GLSL_KIND_ERROR)
 		return glsl_type_error();
 	if (count == 0U) {
@@ -3695,9 +3930,12 @@ check_constructor(
 			return glsl_type_error();
 		}
 
-		/* An unsized array takes the count of the arguments. */
+		/* An unsized array takes the count of the arguments, when not too many values. */
 		if (type->length == 0U)
 			type = glsl_type_array(&shader->arena, type->element, count);
+		status = check_values(shader, (uint64_t)glsl_type_scalars(type->element) * count, node->line);
+		if (status != 0)
+			return glsl_type_error();
 	}
 
 	/* Structs and arrays take one argument per member or element. */
@@ -4843,29 +5081,25 @@ check_lvalue(
 	struct glsl_symbol *symbol;
 	unsigned index;
 	unsigned other;
-	int status;
 
-	/* A member or an element of something writable. */
-	if (node->kind == GLSL_N_INDEX) {
-		status = check_lvalue(shader, node->child[0], what);
-		return status;
-	}
-
-	/* A swizzle of something writable. */
-	if (node->kind == GLSL_N_FIELD) {
+	/*
+	 * Down through the elements, members and swizzles of something
+	 * writable, to the object that must be writable itself.
+	 */
+	while (node->kind == GLSL_N_INDEX || node->kind == GLSL_N_FIELD) {
 		/* A swizzle naming a component twice cannot be written. */
-		for (index = 0U; index < node->swizzle_count; index++) {
-			for (other = index + 1U; other < node->swizzle_count; other++) {
-				if (node->swizzle[index] == node->swizzle[other]) {
-					glsl_error(shader, node->line, "%s cannot write swizzle '%s' (a component repeats)", what, node->name);
-					return -1;
+		if (node->kind == GLSL_N_FIELD) {
+			for (index = 0U; index < node->swizzle_count; index++) {
+				for (other = index + 1U; other < node->swizzle_count; other++) {
+					if (node->swizzle[index] == node->swizzle[other]) {
+						glsl_error(shader, node->line, "%s cannot write swizzle '%s' (a component repeats)", what, node->name);
+						return -1;
+					}
 				}
 			}
 		}
 
-		/* The object must be writable itself. */
-		status = check_lvalue(shader, node->child[0], what);
-		return status;
+		node = node->child[0];
 	}
 
 	/* Otherwise a variable. */
@@ -4958,11 +5192,45 @@ check_use(
 	struct glsl_node *node)
 {
 	struct glsl_symbol *blocks;
+	struct glsl_node *first[64];
+	struct glsl_node **stack;
+	struct glsl_node **grown;
 	uint32_t element;
+	unsigned capacity;
+	unsigned depth;
 	unsigned index;
 
-	/* Each node of the list. */
-	for (; node != NULL; node = node->next) {
+	/*
+	 * Each node, then its children, then the rest of its list: the nodes
+	 * still to read are kept here, as a chain may be too long to recurse
+	 * down.
+	 */
+	stack = first;
+	capacity = 64U;
+	depth = 0U;
+	if (node != NULL) {
+		stack[0] = node;
+		depth = 1U;
+	}
+
+	while (depth > 0U) {
+		depth--;
+		node = stack[depth];
+
+		/* Room for the next of the list and the children. */
+		if (depth + 5U > capacity) {
+			grown = glsl_alloc(&shader->arena, (size_t)capacity * 2U * sizeof(*grown));
+			memcpy(grown, stack, depth * sizeof(*grown));
+			stack = grown;
+			capacity *= 2U;
+		}
+
+		/* The rest of the list comes after the node's children. */
+		if (node->next != NULL) {
+			stack[depth] = node->next;
+			depth++;
+		}
+
 		/* An element of an array of uniform blocks uses that element (every one for a computed index), then the index. */
 		blocks = check_block_array(node);
 		if (blocks != NULL) {
@@ -4974,7 +5242,8 @@ check_use(
 			} else {
 				blocks->elements |= check_all_elements(blocks->type);
 			}
-			check_use(shader, node->child[1]);
+			stack[depth] = node->child[1];
+			depth++;
 			continue;
 		}
 
@@ -4996,8 +5265,10 @@ check_use(
 		if (node->kind == GLSL_N_CALL && (node->flags & GLSL_NODE_SUBROUTINE_CALL) != 0U) {
 			check_use_subroutines(shader, node);
 		} else if (node->kind == GLSL_N_CALL && node->function != NULL) {
-			/* A user function called. */
+			/* A user function called, counted at each place that calls it (a recursive one is refused already). */
 			check_use_function(shader, node->function, node->line);
+			if (!node->function->visiting)
+				glsl_webgl_call(shader, shader->walking, node->function, node->line);
 		}
 
 		/* interpolateAtOffset turns its offset's y into Vulkan's rows by the same hidden uniform. */
@@ -5026,9 +5297,11 @@ check_use(
 			shader->zed_fragment->used = 1U;
 
 		/* The node's children (a constant's are not code, but naming a const does no harm). */
-		for (index = 0U; index < 4U; index++) {
-			if (node->child[index] != NULL)
-				check_use(shader, node->child[index]);
+		for (index = 4U; index > 0U; index--) {
+			if (node->child[index - 1U] != NULL) {
+				stack[depth] = node->child[index - 1U];
+				depth++;
+			}
 		}
 	}
 }
@@ -5107,6 +5380,8 @@ check_use_function(
 	struct glsl_function *function,
 	unsigned line)
 {
+	struct glsl_function *caller;
+
 	/* A function called while it is being walked calls itself. */
 	if (function->visiting) {
 		glsl_error(shader, line, "function '%s' is recursive (GLSL does not allow recursion)", function->name);
@@ -5122,11 +5397,19 @@ check_use_function(
 		return;
 	}
 
-	/* The body. */
+	/* A web page's calls too deep are refused before the walk goes down them. */
+	glsl_webgl_walk(shader, line);
+
+	/* The body, its calls made by this function. */
+	caller = shader->walking;
+	shader->walking = function;
+	shader->walk_depth++;
 	function->visiting = 1U;
 	check_use(shader, function->body);
 	function->visiting = 0U;
 	function->visited = 1U;
+	shader->walk_depth--;
+	shader->walking = caller;
 }
 
 /*

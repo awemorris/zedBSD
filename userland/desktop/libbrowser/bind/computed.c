@@ -26,6 +26,7 @@
 #include "base/thread.h"
 #include "bind/internal.h"
 #include "css/css.h"
+#include "css/internal.h"
 #include "layout/layout.h"
 #include "net/net.h"
 #include "userland/desktop/portable.h"
@@ -456,6 +457,8 @@ static PORTABLE_THREAD_LOCAL int computed_exact;
 static void computed_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int computed_name_at(const struct vm_object *declaration, uint32_t index, struct vm_string **name);
 static size_t computed_listed(const struct vm_object *declaration);
+static int computed_lists(const struct dom_element *element);
+static size_t computed_custom_listed(struct dom_element *element, size_t place, struct vm_string **name);
 static int computed_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int computed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int computed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
@@ -581,7 +584,6 @@ static int computed_number(double value, struct wb_units *out);
 static int computed_integer(int value, struct wb_units *out);
 static int computed_line_clamp(int count, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
-static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
 static int computed_paint(const struct css_style *style, int slot, const struct vm_string *url, int fallback, int kind, uint32_t color, struct wb_units *out);
 static int computed_slot_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
 static int computed_slot_keyed_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
@@ -599,7 +601,7 @@ static int computed_transition(const struct css_style *style, struct wb_units *o
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_box_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_backdrop_filter(const struct css_style *style, struct wb_units *out);
-static int computed_filter_list(const struct css_filter *filters, int count, unsigned current, struct wb_units *out);
+static int computed_filter_list(const struct css_style *style, const struct css_filter *filters, int count, unsigned current, int slot, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
 static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, VM_CELL_FIXED };
@@ -1084,6 +1086,9 @@ static const char *const computed_scrollbar_gutters[] = { "auto", "stable", "sta
 
 /* The names of a radial gradient's size keywords, by enum css_gradient_extent (the first stands for an explicit size and is never written). */
 static const char *const computed_extents[] = { "", "closest-side", "closest-corner", "farthest-side", "farthest-corner" };
+
+/* What computed_style_take's layout_bound is for a style whose custom properties are read. */
+#define COMPUTED_STYLE_CUSTOM	2
 
 /* How many items of a shadow or filter list the kind of its value for a transition tells the sorts of (bind_computed_smooth). */
 #define COMPUTED_KIND_ITEMS	8
@@ -2076,18 +2081,7 @@ computed_custom_value(
 	style = malloc(sizeof(*style));
 	if (style == NULL)
 		return ENOMEM;
-
-	/* The style the engine keeps: a box's copy does not follow a change of a custom property alone. */
-	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL)
-		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
-	else if (computed_pseudo != 0 && window->host.computed_style == NULL)
-		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
-	else if (window->host.custom_style != NULL)
-		error = window->host.custom_style(window->host.context, element, style);
-	else if (window->host.computed_style != NULL)
-		error = window->host.computed_style(window->host.context, element, style);
-	else
-		error = bind_style_context_compute(window, element, style);
+	error = computed_style_take(window, element, COMPUTED_STYLE_CUSTOM, style);
 
 	/* Detached or disconnected elements have empty resolved values. */
 	if (error == ENOENT) {
@@ -2224,12 +2218,73 @@ bind_computed_count(void)
 }
 
 /*
- * Reports how many properties a computed declaration of an element lists:
- * none for an element outside a document shown in a window (one not
- * connected, or of a document with no window or a detached one).
+ * Reports how many custom properties with a value an element shown in a
+ * window has, and gives the name of the one at a place of the style's list
+ * (NULL past the last).  A style that cannot be computed lists none.
  */
-size_t
-bind_computed_length(
+static size_t
+computed_custom_listed(
+	struct dom_element *element,
+	size_t place,
+	struct vm_string **name)
+{
+	const struct css_custom **seen;
+	const struct css_custom *first;
+	const struct css_custom *node;
+	struct css_style *style;
+	size_t slots;
+	size_t slot;
+	size_t count;
+	size_t listed;
+
+	/* The style (on the heap: it is large). */
+	*name = NULL;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	node = NULL;
+	if (computed_style_take(element->node.document->view, element, COMPUTED_STYLE_CUSTOM, style) == 0)
+		node = style->custom;
+	free(style);
+	if (node == NULL)
+		return 0;
+
+	/* A table of the names met, at most half full. */
+	count = 0;
+	for (first = node; node != NULL; node = node->next)
+		count++;
+	for (slots = 2U; slots < count * 2U; slots *= 2U)
+		continue;
+	seen = calloc(slots, sizeof(*seen));
+	if (seen == NULL)
+		return 0;
+
+	/* The list (kept as long as the engine): the first of a name counts, an ancestor's follows the element's own, and one without a value is not listed. */
+	listed = 0;
+	for (node = first; node != NULL; node = node->next) {
+		slot = vm_string_hash(node->name) & (slots - 1U);
+		while (seen[slot] != NULL && seen[slot]->name != node->name && !vm_string_equal(seen[slot]->name, node->name))
+			slot = (slot + 1U) & (slots - 1U);
+		if (seen[slot] != NULL)
+			continue;
+		seen[slot] = node;
+		if (node->invalid)
+			continue;
+		if (listed == place)
+			*name = node->name;
+		listed++;
+	}
+	free(seen);
+	return listed;
+}
+
+/*
+ * Tells whether a computed declaration of an element lists properties: not
+ * for an element outside a document shown in a window (one not connected, or
+ * of a document with no window or a detached one).
+ */
+static int
+computed_lists(
 	const struct dom_element *element)
 {
 	const struct bind_window *window;
@@ -2245,65 +2300,65 @@ bind_computed_length(
 	if (window == NULL || window->detached)
 		return 0;
 
-	/* Succeeded: the whole list. */
-	return bind_computed_count();
+	/* Succeeded: it lists them. */
+	return 1;
 }
 
-/* Reports the name of the property at a place of the list, or NULL past its end (item). */
-const char *
-bind_computed_name(
-	size_t index)
+/* Reports how many properties a computed declaration of an element lists: the ones every element has, and its custom ones after them. */
+size_t
+bind_computed_length(
+	struct dom_element *element)
 {
+	struct vm_string *name;
+
+	if (!computed_lists(element))
+		return 0;
+	return bind_computed_count() + computed_custom_listed(element, 0, &name);
+}
+
+/* Gives the name of the property at a place of an element's list as a string, NULL past its end (item).  Returns 0 or ENOMEM. */
+int
+bind_computed_name(
+	struct dom_element *element,
+	size_t index,
+	struct vm_string **name)
+{
+	const char *text;
 	size_t count;
 
-	/* Past the end there is none. */
-	count = bind_computed_count();
-	if (index >= count)
-		return NULL;
+	/* An element that lists nothing. */
+	*name = NULL;
+	if (!computed_lists(element))
+		return 0;
 
-	/* Succeeded: the name. */
-	return computed_order_name(computed_order[index]);
+	/* Past the names every element has, a custom property's. */
+	count = bind_computed_count();
+	if (index >= count) {
+		(void)computed_custom_listed(element, index - count, name);
+		return 0;
+	}
+
+	/* Succeeded: the name, as a string. */
+	text = computed_order_name(computed_order[index]);
+	*name = vm_string_from_latin1(element->node.document->heap, (const unsigned char *)text, strlen(text));
+	if (*name == NULL)
+		return ENOMEM;
+	return 0;
 }
 
-/*
- * Reads the name of the property at an index of a computed declaration as
- * item does, without a realm: the name is left NULL when the index is past
- * the list (name is NULL to only check the declaration).
- */
+/* Reads the name of the property at an index of a computed declaration as item does, without a realm: NULL when the index is past the list. */
 static int
 computed_name_at(
 	const struct vm_object *declaration,
 	uint32_t index,
 	struct vm_string **name)
 {
-	struct computed_ref *ref;
-	struct dom_node *node;
-	const char *text;
+	struct dom_element *element;
 
-	/* The object in use: the caller may have one that was replaced. */
-	declaration = vm_const_object_now(declaration);
-
-	/* The list is the same for every element; the element only gives the heap. */
-	if (name != NULL)
-		*name = NULL;
-	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);
-	if (ref->pseudo < 0)
-		return 0;
-	node = bind_node_of(ref->element);
-	if (node == NULL || node->document == NULL)
-		return 0;
-	computed_pseudo = ref->pseudo;
-	if (index >= bind_computed_length((const struct dom_element *)node))
-		return 0;
-	text = bind_computed_name(index);
-	if (text == NULL || name == NULL)
-		return 0;
-
-	/* Succeeded: the name, as a string. */
-	*name = vm_string_from_latin1(node->document->heap, (const unsigned char *)text, strlen(text));
-	if (*name == NULL)
-		return ENOMEM;
-	return 0;
+	/* The declaration's element (and its pseudo-element) is the one read. */
+	*name = NULL;
+	(void)bind_computed_element(vm_value_cell(vm_const_object_now(declaration)), &element);
+	return bind_computed_name(element, index, name);
 }
 
 /* Reports how many properties a computed declaration lists, as its length does. */
@@ -2311,17 +2366,11 @@ static size_t
 computed_listed(
 	const struct vm_object *declaration)
 {
-	struct computed_ref *ref;
-
-	/* The object in use: the caller may have one that was replaced. */
-	declaration = vm_const_object_now(declaration);
+	struct dom_element *element;
 
 	/* Its element's, or empty for an invalid pseudo-element. */
-	ref = (struct computed_ref *)vm_value_as_cell(declaration->internal);
-	if (ref->pseudo < 0)
-		return 0;
-	computed_pseudo = ref->pseudo;
-	return bind_computed_length((const struct dom_element *)bind_node_of(ref->element));
+	(void)bind_computed_element(vm_value_cell(vm_const_object_now(declaration)), &element);
+	return bind_computed_length(element);
 }
 
 /* Supplies the read-only entry of an index that has a name, and leaves every other key to ordinary storage. */
@@ -3423,7 +3472,8 @@ computed_write_rotate(
  * Gets into a caller's style the style of the element or pseudo-element that
  * bind_computed_element named last: ENOENT when it has none (a pseudo-element
  * argument that did not parse, an element outside the document or detached).
- * layout_bound tells that the value wanted is one the layout gives.
+ * layout_bound tells that the value wanted is one the layout gives, or is
+ * COMPUTED_STYLE_CUSTOM for a style whose custom properties are read.
  */
 static int
 computed_style_take(
@@ -3443,6 +3493,9 @@ computed_style_take(
 		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
 	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
 		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
+	} else if (layout_bound == COMPUTED_STYLE_CUSTOM && window->host.custom_style != NULL) {
+		/* The style the engine keeps: a box's copy does not follow a change of a custom property alone. */
+		error = window->host.custom_style(window->host.context, element, style);
 	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
 		/* A value the layout does not decide needs no new layout. */
 		error = window->host.cascaded_style(window->host.context, element, style);
@@ -5912,7 +5965,7 @@ computed_write_keyword(
 		error = computed_backdrop_filter(style, out);
 		break;
 	case COMPUTED_FILTER:
-		error = computed_filter_list(style->filters, style->filter_count, style->current_filters, out);
+		error = computed_filter_list(style, style->filters, style->filter_count, style->current_filters, CSS_COLOR_SLOT_FILTER_SHADOW, out);
 		break;
 	case COMPUTED_BOX_SHADOW:
 		error = computed_box_shadow(style, out);
@@ -10041,15 +10094,21 @@ computed_backdrop_filter(
 	const struct css_style *style,
 	struct wb_units *out)
 {
-	return computed_filter_list(style->backdrop_filters, style->backdrop_filter_count, style->current_backdrops, out);
+	return computed_filter_list(style, style->backdrop_filters, style->backdrop_filter_count, style->current_backdrops,
+	    CSS_COLOR_SLOT_BACKDROP_SHADOW, out);
 }
 
-/* Serializes a filter list (current: which items' drop shadows were currentcolor, bit n the n-th's). */
+/*
+ * Serializes a filter list of a style (current: which items' drop shadows were currentcolor, bit n the n-th's; slot: the
+ * slot of the first item's color).
+ */
 static int
 computed_filter_list(
+	const struct css_style *style,
 	const struct css_filter *filters,
 	int count,
 	unsigned current,
+	int slot,
 	struct wb_units *out)
 {
 	static const char *const names[] = {
@@ -10076,7 +10135,8 @@ computed_filter_list(
 		if (error == 0)
 			error = computed_ascii("(", out);
 		if (error == 0 && filter->kind == CSS_FILTER_DROP_SHADOW) {
-			error = computed_keyed_color(filter->color, index < CSS_FILTERS && (current & (1U << index)) != 0U, out);
+			error = computed_slot_keyed_color(style, slot + index, filter->color,
+			    index < CSS_FILTERS && (current & (1U << index)) != 0U, out);
 			if (error == 0)
 				error = computed_ascii(" ", out);
 			if (error == 0)
@@ -10123,8 +10183,10 @@ computed_text_shadow(
 		shadow = &style->text_shadows[index];
 		if (index != 0)
 			error = computed_ascii(", ", out);
-		if (error == 0)
-			error = computed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, out);
+		if (error == 0) {
+			error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_SHADOW + index,
+			    shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, shadow->color == CSS_CURRENT_COLOR, out);
+		}
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -10167,8 +10229,10 @@ computed_box_shadow(
 			error = computed_ascii(", ", out);
 
 		/* The color, then the offsets, the blur (never negative) and the spread. */
-		if (error == 0)
-			error = computed_color(shadow->color, out);
+		if (error == 0) {
+			error = computed_slot_color(style, CSS_COLOR_SLOT_BOX_SHADOW + index, shadow->color,
+			    (style->current_shadows & (1U << index)) != 0U, out);
+		}
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -10365,18 +10429,6 @@ computed_line_clamp(
 	/* Succeeded: the text. */
 	error = computed_ascii(text, out);
 	return error;
-}
-
-/* Writes a color that may have been currentcolor: the keyword when a transition's key is being written and it was, else the color. */
-static int
-computed_keyed_color(
-	uint32_t color,
-	int current,
-	struct wb_units *out)
-{
-	if (computed_keying && current)
-		return computed_ascii("currentcolor", out);
-	return computed_color(color, out);
 }
 
 /*

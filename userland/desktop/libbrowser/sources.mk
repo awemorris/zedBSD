@@ -13,9 +13,11 @@ LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
 	$(LIBBROWSER_DIR)/base/os-time-posix.c \
 	$(LIBBROWSER_DIR)/base/os-affinity.c
-# Its network (sockets, the waits and the wakers) and its child processes, which only the engine uses.
+# Its network (sockets, the waits and the wakers), its child processes and the descriptors of its shared images,
+# which only the engine uses.
 LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c \
-	$(LIBBROWSER_DIR)/base/os-child-posix.c
+	$(LIBBROWSER_DIR)/base/os-child-posix.c \
+	$(LIBBROWSER_DIR)/gpu/share-fd-posix.c
 LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/os-error.c \
 	$(LIBBROWSER_DIR)/base/thread.c \
@@ -148,18 +150,44 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wasm/module.c \
 	$(LIBBROWSER_DIR)/wasm/reader.c \
 	$(LIBBROWSER_DIR)/wasm/instruction.c \
-	$(LIBBROWSER_DIR)/wasm/validate.c
+	$(LIBBROWSER_DIR)/wasm/validate.c \
+	$(LIBBROWSER_DIR)/wasm/compile.c \
+	$(LIBBROWSER_DIR)/wasm/types.c \
+	$(LIBBROWSER_DIR)/wgsl/lexer.c \
+	$(LIBBROWSER_DIR)/wgsl/number.c \
+	$(LIBBROWSER_DIR)/wgsl/template.c
+
+# The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
+ifneq ($(LIBBROWSER_HEAP),old)
+LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
+	$(LIBBROWSER_DIR)/wasm/table.c \
+	$(LIBBROWSER_DIR)/wasm/instance.c \
+	$(LIBBROWSER_DIR)/wasm/host.c \
+	$(LIBBROWSER_DIR)/wasm/errors.c
+endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/webaudio/analyser.c \
+	$(LIBBROWSER_DIR)/webaudio/biquad.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
+	$(LIBBROWSER_DIR)/webaudio/channel.c \
+	$(LIBBROWSER_DIR)/webaudio/context.c \
+	$(LIBBROWSER_DIR)/webaudio/delay.c \
+	$(LIBBROWSER_DIR)/webaudio/fourier.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
+	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
+	$(LIBBROWSER_DIR)/webaudio/resample.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
+	$(LIBBROWSER_DIR)/webgpu/format.c \
+	$(LIBBROWSER_DIR)/webgpu/limits.c \
+	$(LIBBROWSER_DIR)/webgpu/texture.c \
+	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \
@@ -251,6 +279,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/port.c \
 	$(LIBBROWSER_DIR)/bind/locks.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
+	$(LIBBROWSER_DIR)/bind/web-audio.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
@@ -429,6 +458,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/gif.c \
 	$(LIBBROWSER_DIR)/image/webp.c \
 	$(LIBBROWSER_DIR)/text/font.c \
+	$(LIBBROWSER_DIR)/text/local.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/linebreak-table.c \
 	$(LIBBROWSER_DIR)/text/kern.c \
@@ -506,6 +536,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-clip.c \
 	$(LIBBROWSER_DIR)/svg/svg-draw.c \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
+	$(LIBBROWSER_DIR)/gpu/share.c \
+	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
 	$(LIBBROWSER_DIR)/paint/compare.c \
@@ -523,3 +555,17 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/vulkan.c
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
+
+# WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.
+LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
+	$(LIBBROWSER_DIR)/webgl/context.c \
+	$(LIBBROWSER_DIR)/webgl/buffer.c \
+	$(LIBBROWSER_DIR)/webgl/attribute.c \
+	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
+	$(LIBBROWSER_DIR)/webgl/state.c \
+	$(LIBBROWSER_DIR)/webgl/error.c \
+	$(LIBBROWSER_DIR)/webgl/object.c \
+	$(LIBBROWSER_DIR)/webgl/query.c \
+	$(LIBBROWSER_DIR)/webgl/present.c \
+	$(LIBBROWSER_DIR)/webgl/program.c \
+	$(LIBBROWSER_DIR)/webgl/uniform.c

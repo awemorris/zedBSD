@@ -33,6 +33,11 @@
 #define MOUNTS_CLOUD_MAX	16U
 #define MOUNTS_CLOUD_PATH_MAX	4096U
 
+/* The file system types that another machine or a program serves, besides the FUSE ones. */
+static const char *const mounts_served_types[] = {
+	"userfs", "nfs", "nfs4", "cifs", "smb3", "smbfs"
+};
+
 /*
  * One walk of the mounts: its own copy of the list, how many, and the
  * next to give.
@@ -64,6 +69,7 @@ static uint64_t mounts_known_ms;
 static int mounts_wanted;
 
 static uint64_t mounts_now(void);
+static const char *mounts_holding(const char *path, size_t *length, const char **type);
 static size_t mounts_covers(const char *mount, const char *path);
 
 /*
@@ -142,40 +148,117 @@ fm_mounts_of(
 	size_t size)
 {
 	const char *held;
+	const char *type;
 	size_t longest;
-	size_t length;
-	size_t index;
 
 	/* No room takes nothing. */
 	if (size == 0U)
 		return;
 	mount[0] = '\0';
 
-	/* The deepest of the mounts told by the desktop. */
-	held = NULL;
-	longest = 0U;
-	for (index = 0U; index < mounts_known_count; index++) {
-		length = mounts_covers(mounts_known[index].path, path);
-		if (length > longest) {
-			longest = length;
-			held = mounts_known[index].path;
-		}
-	}
-
-	/* A deeper cloud drive wins. */
-	for (index = 0U; index < mounts_cloud_count; index++) {
-		length = mounts_covers(mounts_cloud[index], path);
-		if (length > longest) {
-			longest = length;
-			held = mounts_cloud[index];
-		}
-	}
-
-	/* Writes it when it fits with its end. */
+	/* Writes the mount that holds it when it fits with its end. */
+	held = mounts_holding(path, &longest, &type);
 	if (held == NULL || longest >= size)
 		return;
 	memcpy(mount, held, longest);
 	mount[longest] = '\0';
+}
+
+/*
+ * Tells whether asking about a path may wait for another machine or a
+ * program: the mounts are not told yet, or a cloud drive or a mount served
+ * from elsewhere holds it.
+ */
+int
+fm_mounts_served(
+	const char *path)
+{
+	const char *held;
+	const char *type;
+	size_t longest;
+	size_t index;
+	int match;
+
+	/* Nothing is known before the desktop's first answer. */
+	if (mounts_known_ms == 0U)
+		return 1;
+
+	/* The computer's own disk holds what no mount does. */
+	held = mounts_holding(path, &longest, &type);
+	if (held == NULL)
+		return 0;
+
+	/* A cloud drive is served by its daemon. */
+	if (type == NULL)
+		return 1;
+
+	/* The file systems of another machine. */
+	for (index = 0U; index < sizeof(mounts_served_types) / sizeof(mounts_served_types[0]); index++) {
+		match = strcmp(type, mounts_served_types[index]);
+		if (match == 0)
+			return 1;
+	}
+
+	/* A file system served by a program (FUSE and its variants, but not the control file system). */
+	match = strncmp(type, "fuse", strlen("fuse"));
+	if (match != 0)
+		return 0;
+	match = strcmp(type, "fusectl");
+	if (match == 0)
+		return 0;
+
+	/* Succeeded: a program serves it. */
+	return 1;
+}
+
+/*
+ * Tells whether a move between two paths stays on one file system, as far as
+ * the mounts can tell without asking any file system: when another machine or
+ * a program serves either path, the two lie on one file system only when one
+ * mount holds both.
+ *
+ * Returns 1 or 0, or -1 when only the file system can tell: both paths are
+ * on this computer, or the desktop has not told the mounts yet.
+ */
+int
+fm_mounts_same(
+	const char *first,
+	const char *second)
+{
+	const char *first_held;
+	const char *second_held;
+	const char *type;
+	size_t first_length;
+	size_t second_length;
+	int first_served;
+	int second_served;
+	int differs;
+
+	/* Before the desktop's first answer the names tell nothing. */
+	if (mounts_known_ms == 0U)
+		return -1;
+
+	/* Both on this computer: its disks decide, which only the file system knows. */
+	first_served = fm_mounts_served(first);
+	second_served = fm_mounts_served(second);
+	if (first_served == 0 && second_served == 0)
+		return -1;
+
+	/* The mounts that hold them; one on the computer's own disk differs from a mount. */
+	first_held = mounts_holding(first, &first_length, &type);
+	second_held = mounts_holding(second, &second_length, &type);
+	if (first_held == NULL || second_held == NULL)
+		return 0;
+
+	/* Two mounts of different names are two file systems. */
+	if (first_length != second_length)
+		return 0;
+	differs = strncmp(first_held, second_held, first_length);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: one mount holds both. */
+	return 1;
 }
 
 /*
@@ -296,6 +379,51 @@ fm_mounts_close(
 	/* Its copy and itself. */
 	free(mounts->list);
 	free(mounts);
+}
+
+/*
+ * The deepest of the mounts known and of the cloud drives that holds a path
+ * (NULL when the computer's own disk does), with the length of its path and
+ * its type (NULL for a cloud drive, which wins over a mount at the same
+ * depth).
+ */
+static const char *
+mounts_holding(
+	const char *path,
+	size_t *length,
+	const char **type)
+{
+	const char *held;
+	size_t longest;
+	size_t covered;
+	size_t index;
+
+	/* The deepest of the mounts told by the desktop. */
+	held = NULL;
+	longest = 0U;
+	*type = NULL;
+	for (index = 0U; index < mounts_known_count; index++) {
+		covered = mounts_covers(mounts_known[index].path, path);
+		if (covered > longest) {
+			longest = covered;
+			held = mounts_known[index].path;
+			*type = mounts_known[index].type;
+		}
+	}
+
+	/* A cloud drive as deep or deeper wins. */
+	for (index = 0U; index < mounts_cloud_count; index++) {
+		covered = mounts_covers(mounts_cloud[index], path);
+		if (covered != 0U && covered >= longest) {
+			longest = covered;
+			held = mounts_cloud[index];
+			*type = NULL;
+		}
+	}
+
+	/* Succeeded: what holds the path, and how long its path is. */
+	*length = longest;
+	return held;
 }
 
 /*

@@ -328,6 +328,10 @@ struct bind_motions {
 	void *context;
 	/* Set while the events of a layout are told (no restyle is recorded then). */
 	int syncing;
+	/* Set when a restyle made an element's first transition record, which its box may not tell of: the next walk combines the boxes' bits again. */
+	int walk_whole;
+	/* The engine that last computed the frame's styles with these records, which the restyle hook asks (NULL before). */
+	struct css_engine *engine;
 	/* Uses that keep the record while the window lets it go (bind_window_motions_hold), and set once it did. */
 	unsigned holds;
 	int released;
@@ -2075,6 +2079,8 @@ void bind_locks_leave(struct bind_window *window);
  * tasks that the timers' round runs from.
  */
 extern const struct bind_group_native bind_scheduler_group_natives[];
+/* support() of a group's host: the built-ins the prelude's scheduler.js gave (scheduler.c). */
+int bind_scheduler_native_support(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_scheduler_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_scheduler_install(struct bind_window *window);
 int bind_scheduler_waits(const struct bind_window *window);
@@ -2086,6 +2092,9 @@ void bind_scheduler_drop(struct bind_window *window);
 /* Byte streams (streams-bytes.c): the natives of the script group "streams-bytes" and of the prelude. */
 extern const struct bind_group_native bind_streams_group_natives[];
 int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
+
+/* The natives of the group "web-audio" (web-audio.c). */
+extern const struct bind_group_native bind_web_audio_natives[];
 
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];
@@ -2240,8 +2249,8 @@ int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration
 int bind_computed_animation_root(struct vm_realm *realm, vm_value declaration, vm_value *result);
 int bind_computed_transition_change(struct vm_realm *realm, vm_value declaration, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 size_t bind_computed_count(void);
-size_t bind_computed_length(const struct dom_element *element);
-const char *bind_computed_name(size_t index);
+size_t bind_computed_length(struct dom_element *element);
+int bind_computed_name(struct dom_element *element, size_t index, struct vm_string **name);
 const char *bind_computed_fallback_name(size_t index);
 int bind_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -293,6 +293,24 @@
 #define EMIT_INTERPOLATE_AT_SAMPLE	77U
 #define EMIT_INTERPOLATE_AT_OFFSET	78U
 
+/* What a link's log says of a module too large to write. */
+#define GLSL_TOO_LARGE			"the shader is too large once its functions are inlined"
+
+/* The most levels of expressions and statements a web page's shader emits, one inside another, its functions inlined. */
+#define GLSL_WEBGL_EMIT_DEPTH		256U
+
+/* The most ids, and words of instructions, a web page's module has. */
+#define GLSL_WEBGL_IDS			65535U
+#define GLSL_WEBGL_WORDS		1048576U
+
+/* The most indices a path's access chain has, and what a link's log says of one that needs more. */
+#define EMIT_PATH_LEVELS		16U
+#define GLSL_TOO_DEEP_PATH		"a member is reached through more than 16 levels"
+
+/* The room the interface and the break targets start with (each doubles when full). */
+#define EMIT_FIRST_INTERFACE		32U
+#define EMIT_FIRST_TARGETS		16U
+
 /* The most words one instruction the back end writes has. */
 #define GLSL_MAX_OPERANDS		64U
 
@@ -328,6 +346,10 @@ struct glsl_module {
 
 	/* The next id to hand out. */
 	uint32_t next_id;
+
+	/* The words of instructions added so far, and whether a web page's limits bound the module. */
+	size_t words;
+	int limited;
 
 	/* The sections. */
 	struct glsl_words capabilities;
@@ -383,7 +405,7 @@ struct emit_path {
 	int block;
 
 	/* The access chain's index ids, and the GLSL type they reach. */
-	uint32_t indices[16];
+	uint32_t indices[EMIT_PATH_LEVELS];
 	unsigned index_count;
 	const struct glsl_type *type;
 
@@ -426,6 +448,13 @@ struct emit_frame {
 	struct emit_frame *outer;
 };
 
+/* One link of an else-if chain being emitted: its merge block and what its then branch did. */
+struct emit_branch_end {
+	uint32_t merge;
+	int then_ended;
+	int has_else;
+};
+
 /*
  * One uniform of a program as the link laid it out: the name, the type,
  * its offset in the default uniform block or its sampler binding.
@@ -436,6 +465,9 @@ struct glsl_link_uniform {
 	uint32_t offset;
 	uint32_t binding;
 	unsigned sampler;
+
+	/* GLSL_PRECISION_* of the first stage that uses it (a web page's shaders must agree on it). */
+	unsigned precision;
 };
 
 /*
@@ -470,16 +502,28 @@ struct emit_state {
 	int *members;
 
 	/* The interface variables of the entry point. */
-	uint32_t interface[64];
+	uint32_t *interface;
 	unsigned interface_count;
+	unsigned interface_capacity;
 
 	/* The current block: whether it ended with a branch, return or kill. */
 	int terminated;
 
+	/* A node of a web page's long chain emitted before the node above it, and its value. */
+	const struct glsl_node *prepared_node;
+	struct emit_value prepared_value;
+
 	/* The break targets and the inlined functions. */
-	struct emit_target targets[64];
+	struct emit_target *targets;
 	unsigned target_count;
+	unsigned target_capacity;
 	struct emit_frame *frame;
+
+	/* The expressions and statements being emitted one inside another. */
+	unsigned depth;
+
+	/* Set when a path stopped for needing more indices than a chain has. */
+	unsigned deep_path;
 
 	/* Whether the shader writes gl_FragDepth. */
 	unsigned depth_written;

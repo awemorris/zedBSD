@@ -1322,7 +1322,7 @@ video_room(
 	/* The images' textures that were not drawn lately (the canvases' are theirs to give up). */
 	for (index = 0; index < gpu->textures->table.count; index++) {
 		texture = wb_vector_at(&gpu->textures->table, index);
-		if (texture->live && texture->canvas == NULL && texture->used + 1U < gpu->frame)
+		if (texture->live && texture->canvas == NULL && texture->shared == 0U && texture->used + 1U < gpu->frame)
 			texture_drop(gpu, index);
 	}
 }

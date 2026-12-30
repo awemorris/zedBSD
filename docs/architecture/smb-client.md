@@ -1,7 +1,9 @@
 # SMB client
 
-Status: the wire, names, statuses, keys, signatures and the connection up to a
-ready session with ECHO are in the tree; shares and files are not written yet
+Status: the wire, names, statuses, keys, signatures, the session with its
+trees, ECHO, LOGOFF, the requests on a handle (open, close, read, write,
+flush, change, transact), the requests that name a path, listings and giving a
+request up are in the tree
 
 ## Purpose
 
@@ -21,9 +23,11 @@ SMB implementation would also install.
 
 | Part | Files | What it does |
 | --- | --- | --- |
-| Interface | `smb-client.h` | the connection, its requests and its replies (those of shares and files are declared, not yet written) |
+| Interface | `smb-client.h` | the connection, its requests and its replies |
 | Connection | `smb-client.c`, `smb-client-private.h` | frames, credits, message ids, the requests on their way |
-| Session | `smb-session.c` | NEGOTIATE, the sign-in, ECHO |
+| Session | `smb-session.c` | NEGOTIATE, the sign-in, trees, the check of the negotiation, ECHO, LOGOFF |
+| Files | `smb-file.c` | the requests on a handle and their answers, the handles the engine closes itself |
+| Paths | `smb-path.c` | the requests that name a path, listings and their entries |
 | Wire | `smb-wire.[ch]` | little endian integers, the header of a message, the checks of places told by the server |
 | Names | `smb-name.[ch]` | paths and names between UTF-8 and UTF-16LE, and FILETIME |
 | Statuses | `smb-status.c` | NTSTATUS to errno and to a name |
@@ -115,7 +119,13 @@ client                                   server
                                    <-    MORE_PROCESSING_REQUIRED (NTLM CHALLENGE)
   SESSION_SETUP (NTLM AUTHENTICATE)->
                                    <-    SUCCESS, the session's flags: READY
-  ECHO, and later the shares       ->
+  TREE_CONNECT (\\host\share)       ->
+                                   <-    the tree, its kind and flags
+  IOCTL VALIDATE (3.0, 3.0.2, 2.1) ->
+                                   <-    the NEGOTIATE repeated; then the tree is reported
+  ECHO, requests in the tree       ->
+  TREE_DISCONNECT, LOGOFF          ->
+                                   <-    after LOGOFF the connection has ended
 ```
 
 Every dialect of the range asked for is offered in one NEGOTIATE; 3.1.1 adds
@@ -144,6 +154,13 @@ costs (one, or one per started 64 KiB of data).  An interim answer
 free credit and nothing on its way no request could ever go again, so the
 connection ends.
 
+A compound needs a credit for each of its messages at once.  When the free
+credits cannot pay one while nothing is on its way, the request waits with
+`EAGAIN` and the engine sends an ECHO of its own, which asks the server for
+more.  If after its answer there are still fewer than four, the most of any
+compound, the connection ends (`SMB_FAILURE_PROTOCOL`) rather than let the
+request wait for good.
+
 Only two functions change the credits and the tables of requests: the one that
 queues a request and the one that takes a message.  Every message is matched
 to a request on its way, of the same command and, in a compound, in its order,
@@ -154,9 +171,144 @@ before anything of it is used.
 | a received frame before the session is ready | 128 KiB | the connection ends |
 | a received frame after | 1 MiB and 64 KiB | the connection ends |
 | room of the receive buffer | grows to twice what arrived, at most the frame | -- |
-| requests on their way | 128 | `EAGAIN` |
+| requests on their way and handles waiting to be closed | 128 together | `EAGAIN` |
 | credits counted | 8192 | the rest is not used |
 | unsent bytes | 4 MiB | `EAGAIN` for a new request |
 | largest read or write | the server's, at most 1 MiB, 64 KiB without large MTU | -- |
 | a security token or negotiate blob | 16 KiB | the connection ends |
 | negotiate contexts | 32 | the connection ends |
+
+## Trees, the check of the negotiation and LOGOFF
+
+A tree is a share of the host: a disk, a pipe (`IPC$`) or a printer.  At most
+32 are held at once, counting those on their way.  The reply tells whether
+the share is a disk or a pipe, is part of DFS, asks for encryption, and what
+access it gives at most; every request sent in a tree that asks for
+encryption is encrypted, and such a share is refused with
+`STATUS_ACCESS_DENIED` when the session has no key or no cipher.  A tree
+being left takes no more requests and its place is free once the server has
+answered, whatever it says.
+
+The NEGOTIATE of 3.0 and 3.0.2, and of 2.1 when 3.x was offered, is not
+protected by a hash, so an attacker could have changed it.  When the session
+has keys, the first tree is therefore followed, inside it, by a signed
+`FSCTL_VALIDATE_NEGOTIATE_INFO` with what the client sent, and its answer
+must repeat the server's capabilities, id, security mode and dialect before
+the tree is reported.  Until then no other tree is asked for.  A server that
+does not know the request (any error but `STATUS_ACCESS_DENIED`) is
+believed, since the signature shows that it has the session's key.
+
+The header of an answer sent after an interim one carries an AsyncId where
+the tree id would be, so a `TREE_CONNECT` answered that way names no tree and
+only that request fails; a tree id of an ordinary answer is taken as the
+server gives it.
+
+LOGOFF is the last request: once it is queued no other is taken, and after
+its answer the connection has ended.
+
+## Requests on files
+
+A handle is what a CREATE gives.  It belongs to the tree the CREATE was sent
+in (the answer sent after an interim one names no tree), every request on it is
+sent in that tree, and a tree being left takes none; the server closes the
+handles of a tree with it.
+
+| Request | What is sent and taken |
+| --- | --- |
+| CREATE | opens a file or a folder, or with `SMB_OPEN_NEW` makes one whose name must be free.  Reading and writing ask for their rights; others may read, write and delete; no oplock; a folder is only read.  The reply holds the handle and the facts |
+| CLOSE | closes and asks for the facts the file was left with |
+| READ, WRITE | one request carries at most the server's maximum, 1 MiB, 64 KiB without large MTU, and what the credits pay; `*size` says how much.  While others are on their way, a request the credits pay less than 256 KiB of (or all of it, when it is smaller) waits with `EAGAIN`, so that a transfer is not cut into small pieces.  A place beyond 2^63 is refused |
+| FLUSH | asks the server to put what was written on its disk |
+| SET_INFO | the size first (FileEndOfFileInformation), then the times and attributes (FileBasicInformation); both make one compound of related messages, which needs two credits.  What is not set is sent as 0, which keeps it; the creation and change times are never set |
+| IOCTL | a message into a named pipe and its answer in one request (`FSCTL_PIPE_TRANSCEIVE`), each at most 64 KiB; what does not fit the room asked for stays in the pipe and is read with READ |
+
+The end of a file is a success: a READ past it, and one that gives no byte,
+set `end`; a READ that gives fewer bytes than asked does not.  A READ or an
+IOCTL cut to the room asked for (`STATUS_BUFFER_OVERFLOW`) is a success with
+`more` set.  A WRITE says how many bytes it wrote, which may be fewer than
+were sent.  An answer whose fields do not fit, that holds more than was asked,
+or says that a WRITE wrote nothing or more than was sent, fails only its
+request with `EPROTO`.  The bytes of a reply stay in the received frame until
+the next answer is taken.
+
+## Names in one round trip
+
+A request that names a path is one compound of related messages: a CREATE that
+opens the name, what is asked of it on the handle of the CREATE, and a CLOSE.
+A link is opened itself and never followed (`FILE_OPEN_REPARSE_POINT`).
+
+| Request | The CREATE asks for | Then |
+| --- | --- | --- |
+| look | reading of the attributes | QUERY_INFO of FileAllInformation and of FileAttributeTagInformation, CLOSE |
+| set_path | writing of the attributes; of the data too, and a file, when the size changes | SET_INFO of the size, then of the times and attributes, CLOSE |
+| remove | deleting; the kind the caller says, a folder or a file | SET_INFO of FileDispositionInformation, CLOSE |
+| rename | deleting | SET_INFO of FileRenameInformation, CLOSE |
+| space | the top of the share as a folder | QUERY_INFO of FileFsFullSizeInformation, CLOSE |
+
+The top of the share (`""`) can be looked at, changed and listed, not removed
+or renamed.  DELETE_ON_CLOSE is not used, so that a folder that is not empty is
+refused instead of staying behind a success; `replace` lets a rename take over
+a file, never a folder.
+
+The status of a request is that of the first message that failed; the server
+spreads the failure of a CREATE to every message after it.  A CLOSE that alone
+is refused after the rest succeeded leaves the request a success: its handle
+stays open and the engine closes it with a CLOSE of its own.  A removal is done
+when the server closes the handle, so in that case the name may stay until then,
+which a new listing shows.  A connection that ends before the answer gives no
+reply, and what happened is unknown.  When a change of both the size and the
+times fails, the size may already have been changed.
+
+A look takes the size, the times, the attributes, the links and the id of the
+file.  A reparse point whose tag cannot be read is shown as neither a file nor
+a folder (`SMB_KIND_OTHER`), so that nothing opens it as its contents; one
+with the tag of a link, a junction or an NFS special file is that too, others
+(deduplication, for one) are what their attributes say.
+
+## Listing
+
+`smb_client_list` opens a folder and asks for its first entries
+(FileIdBothDirectoryInformation, all names) in one compound of CREATE and
+QUERY_DIRECTORY; `smb_client_list_next` reads on with the handle until the
+reply sets `end`.  The handle is the caller's to close, also when the listing
+itself failed.  One request asks for up to 256 KiB when the server takes large
+requests and five credits are free, else for 64 KiB.
+
+`smb_list_entry` reads one entry at a time from the bytes of a reply.  It checks
+that the next entry and the name lie within them, gives `EPROTO` for what does
+not fit, and leaves out `.` and `..` (also when the private use characters spell
+them) and every name a file here cannot have, which it counts in `*skipped`.
+
+## Giving a request up
+
+`smb_client_cancel` sends one CANCEL for a request on its way: for the message
+the server said it is pending, else for the first one not yet answered.  A
+CANCEL takes no credit and no message id and has no answer; it carries the
+message id of the request, and after an interim answer the ASYNC flag and the
+AsyncId, else the tree.  It is encrypted as the request was, else signed.  The
+answer of the request still comes, with `STATUS_CANCELLED` or with whatever
+the server did before the CANCEL reached it.
+
+`smb_client_abandon` does the same and gives no reply.  The request keeps its
+place until the server answers, since its message id is still in use.  A
+handle that such a request opened, or one a request opened and nobody is told
+of, goes on a list; the engine sends its CLOSE as soon as a credit pays for it
+and takes nothing from that answer.  The list and the requests on their way
+together are at most 128, so the list cannot overflow.  A handle whose tree is
+being left is forgotten.  A tree connect and a LOGOFF cannot be abandoned.
+An id that is unknown or already answered does nothing.
+
+## What a bad server gets
+
+| What the server does | What happens |
+| --- | --- |
+| a wrong or missing signature, an unencrypted answer to an encrypted request, a frame whose tag does not check, a 3.1.1 negotiation changed on the way | the connection ends: `SMB_FAILURE_SIGNATURE` |
+| makes a guest or anonymous session the caller did not ask for | `SMB_FAILURE_GUEST` |
+| asks a session without keys to encrypt | `SMB_FAILURE_ENCRYPTION` |
+| lowers the dialect, answers the check of the negotiation with other values or refuses it with `STATUS_ACCESS_DENIED` | `SMB_FAILURE_DOWNGRADE` |
+| a dialect or cipher not offered, contexts twice or missing, a sign-in without end, no credit with nothing on its way, a length, place or chain that does not fit, an answer to no request or of another command or session, a tree id twice, an interim answer without the ASYNC flag | `SMB_FAILURE_PROTOCOL` |
+| ends or forgets the session | `SMB_FAILURE_ENDED` with its status |
+| a `TREE_CONNECT` answer too short, of an unknown kind of share, or sent after an interim one | only that request fails, with `EPROTO` |
+| an answer of a request on files, on a path or of a listing whose body does not fit, with more bytes than asked, a count of a WRITE that is 0 or more than sent, or facts too short or of an impossible allocation unit | only that request fails, with `EPROTO` |
+| an entry of a listing that does not fit its bytes | `smb_list_entry` gives `EPROTO` |
+| too few credits for a compound, also after being asked for more | `SMB_FAILURE_PROTOCOL` |

@@ -15,6 +15,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 #include "userland/desktop/preview/client.h"
 
 #include "work.h"
@@ -25,6 +26,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,8 +46,10 @@
 /*
  * The gate before the slow folder: whether the calls are held, how many
  * threads wait at it, how many calls on the folder itself were opened, and
- * how many calls the window's own thread made under it.  The lock protects
- * all of them; slow is set once before the calls are held.
+ * how many calls the window's own thread made under it.  Holding only the
+ * items lets the folder be listed and lets a given number of its items be
+ * asked (-1 when the items are not held this way).  The lock protects all
+ * of them; slow is set once before the calls are held.
  */
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_change = PTHREAD_COND_INITIALIZER;
@@ -55,8 +59,13 @@ static int gate_window_passes;
 static unsigned gate_blocked;
 static unsigned gate_opens;
 static unsigned gate_window_calls;
+static int gate_items_left = -1;
 static char gate_slow[FM_PATH_MAX];
 static pthread_t gate_window_thread;
+
+/* The thumbnails' children started: how many, and whether each was given a time to take. */
+static unsigned test_made;
+static unsigned test_made_untimed;
 
 /* The words the last frame drew. */
 static char test_drawn[TEST_DRAWN][TEST_TEXT];
@@ -72,8 +81,9 @@ static char test_recent[FM_PATH_MAX];
 static uint64_t test_now = 1000000U;
 static char test_fast[FM_PATH_MAX];
 
-/* Whether stat on the slow folder fails, as when its server stops answering. */
+/* Whether stat on the slow folder fails, as when its server stops answering, and the errno value opening it fails with. */
 static int test_stat_fails;
+static int test_open_error;
 
 /* The checks made and failed. */
 static unsigned test_checks;
@@ -89,15 +99,25 @@ int __real_stat(const char *path, struct stat *status);
 int __wrap_stat(const char *path, struct stat *status);
 int __real_lstat(const char *path, struct stat *status);
 int __wrap_lstat(const char *path, struct stat *status);
+int __real_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...);
 
 static void check(const char *name, int condition);
-static void gate_pass(const char *path, int open);
+static void gate_pass(const char *path, int call);
+static void gate_hold_items(int left);
+static void gate_wait_held(void);
+static unsigned count_known(struct fm_app *app);
+static void test_names_first(struct fm_app *app);
+static void test_leave_named(struct fm_app *app);
+static void test_open_folder_unknown(struct fm_app *app);
+static void test_unanswered(struct fm_app *app);
 static void gate_close(void);
 static void gate_open(void);
 static void *gate_open_later(void *argument);
 static void setup_home(const char *home);
 static void make_folder(const char *path);
 static void make_file(const char *path);
+static void make_lines(const char *path, int bytes);
 static void gate_reset_calls(void);
 static unsigned gate_count_opens(void);
 static void gate_wait_blocked(void);
@@ -116,12 +136,33 @@ static void test_checks_folder(struct fm_app *app);
 static void test_waiting(struct fm_app *app);
 static void move_folder_time(const char *path, time_t at);
 static int drawn_has(const char *word);
+static int drawn_contains(const char *part);
 static void draw_window(struct fm_app *app);
 static void test_words(struct fm_app *app);
 static void test_new_folder(struct fm_app *app);
 static void test_recent_file(struct fm_app *app);
+static void test_served_places(struct kl_text *text, const char *work_dir);
+static struct fm_place *find_place(struct fm_app *app, const char *path);
+static void served_setup(const char *work_dir);
+static void served_start(struct fm_app *app, struct kl_text *text);
+static void served_visit(struct fm_app *app, unsigned kind);
 static void test_cut_marks(struct fm_app *app);
 static void test_desktop_places(struct fm_app *app);
+static void test_counts(struct fm_app *app);
+static void settle_counts(struct fm_app *app);
+static void test_thumbs(struct fm_app *app);
+static void settle_thumbs(struct fm_app *app);
+static int shows_thumb(struct fm_app *app, const char *name);
+static void mount_slow(void);
+static void test_typed_moves(struct fm_app *app);
+static void test_suggestions(struct fm_app *app);
+static void type_path(struct fm_app *app, const char *path);
+static void titlebar_path(struct fm_app *app, unsigned kind, uint32_t detail, const char *text);
+static void settle_suggestions(struct fm_app *app);
+static void test_drops(struct fm_app *app);
+static void drop_one(struct fm_app *app, const char *source, const char *folder);
+static void test_start_paths(struct kl_text *text);
+static void start_app(struct fm_app *app, struct kl_text *text, const char *start);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -153,7 +194,7 @@ main(
 	make_folder(gate_slow);
 	for (index = 0; index < 12; index++) {
 		snprintf(path, sizeof(path), "%s/item-%02d.txt", gate_slow, index);
-		make_file(path);
+		make_lines(path, 12 - index);
 	}
 
 	snprintf(test_fast, sizeof(test_fast), "%s/fast", argv[3]);
@@ -170,6 +211,16 @@ main(
 		return 2;
 	}
 	fm_palette_set();
+
+	/* Until the mounts are told, only the file system can tell whether a drop stays on one. */
+	check("untold: the mounts do not tell the file systems apart", fm_mounts_same(home, gate_slow) == -1);
+
+	/* The sidebar, Today and Recents over a slow mount, before and after the mounts are told. */
+	test_served_places(&text, argv[3]);
+
+	/* The other scenes run with the mounts told: none of them a server's. */
+	setup_home(home);
+	fm_mounts_set(NULL, 0U);
 
 	/* The app at the home. */
 	error = fm_app_init(&app, &text, home);
@@ -190,6 +241,15 @@ main(
 	test_recent_file(&app);
 	test_cut_marks(&app);
 	test_desktop_places(&app);
+	test_names_first(&app);
+	test_leave_named(&app);
+	test_open_folder_unknown(&app);
+	test_unanswered(&app);
+	test_counts(&app);
+	test_thumbs(&app);
+	test_typed_moves(&app);
+	test_suggestions(&app);
+	test_drops(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -199,6 +259,9 @@ main(
 	fm_desktop_release(&app.desk);
 	fm_app_release(&app);
 	gate_open();
+
+	/* The first place a window is started on. */
+	test_start_paths(&text);
 
 	/* The threads of any reading finish, and the fonts go. */
 	usleep(300000U);
@@ -216,11 +279,267 @@ main(
 	return 0;
 }
 
-/* Lets a call on the slow folder wait while the gate is closed, and counts the window's own. */
+/* Makes a text file of this many bytes, one short line. */
+static void
+make_lines(
+	const char *path,
+	int bytes)
+{
+	FILE *file;
+	int index;
+
+	file = fopen(path, "w");
+	if (file == NULL)
+		exit(2);
+	for (index = 0; index + 1 < bytes; index++)
+		fputc('a', file);
+	fputc('\n', file);
+	fclose(file);
+}
+
+/* Tells whether a word of the last frame holds a part. */
+static int
+drawn_contains(
+	const char *part)
+{
+	unsigned index;
+
+	for (index = 0U; index < test_drawn_count; index++) {
+		if (strstr(test_drawn[index], part) != NULL)
+			return 1;
+	}
+	return 0;
+}
+
+/* Counts the items of the folder shown whose figures are there. */
+static unsigned
+count_known(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	unsigned known;
+	size_t index;
+
+	tab = fm_ui_tab(app);
+	known = 0U;
+	for (index = 0U; index < tab->listing.count; index++) {
+		if (tab->listing.entries[index].known != 0)
+			known++;
+	}
+	return known;
+}
+
+/* The names show before the items are asked, the figures come a part at a time, and one sort follows the end. */
+static void
+test_names_first(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char opened[FM_PATH_MAX];
+	char bytes[32];
+	const struct fm_entry *entry;
+	uint64_t total;
+	size_t index;
+	size_t unknown;
+	int right;
+	int number;
+	unsigned sort;
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	sort = app->sort;
+	app->sort = FM_SORT_SIZE;
+	app->sort_reverse = 0;
+
+	/* No item is asked yet. */
+	gate_reset_calls();
+	gate_hold_items(0);
+	go_folder(app, gate_slow);
+	gate_wait_held();
+	tick(app, 1U);
+	tab = fm_ui_tab(app);
+	check("names: shown before the items are asked", tab->reading != NULL && !tab->listed && tab->named && tab->listing.count == 12U);
+	check("names: no figures yet", count_known(app) == 0U);
+	check("names: in the names' order", tab->listing.count == 12U && strcmp(tab->listing.entries[0].name, "item-00.txt") == 0 && strcmp(tab->listing.entries[11].name, "item-11.txt") == 0);
+	check("names: the window's thread makes no call on the folder", gate_window_calls == 0U);
+	tick(app, 400U);
+	check("names: nothing is waited for once shown", fm_ui_waited(app) == 0U && app->waited_stage == 0);
+	app->show_preview = 1;
+	draw_window(app);
+	check("names: the title says more is coming", drawn_has("12 items, loading\xe2\x80\xa6"));
+	check("names: no size or date of an item not asked", !drawn_has("Zero bytes") && !drawn_has("Loading\xe2\x80\xa6"));
+	app->view = FM_VIEW_LIST;
+	draw_window(app);
+	check("names: the list leaves the figures blank", drawn_has("item-00.txt") && !drawn_has("Zero bytes") && !drawn_contains("1970"));
+	app->view = FM_VIEW_ICONS;
+
+	/* An item without figures is selected: its content is not read, and no part of a total is given. */
+	fm_select_only(tab, find_item(app, "item-03.txt"));
+	draw_window(app);
+	check("names: the preview does not read an item not asked", app->peek.text == NULL);
+	total = 1U;
+	(void)fm_select_count(tab, &total);
+	check("names: no total while a file has no size", total == 0U);
+
+	/* Five items answer. */
+	gate_hold_items(5);
+	gate_wait_held();
+	app->dirty = 0;
+	tick(app, 1U);
+	tab = fm_ui_tab(app);
+	check("part: the figures that came are put in", count_known(app) == 5U && app->dirty);
+	right = 0;
+	for (index = 0U; index < tab->listing.count; index++) {
+		entry = &tab->listing.entries[index];
+		number = atoi(entry->name + strlen("item-"));
+		if (entry->known != 0 && entry->size == (uint64_t)(12 - number))
+			right++;
+	}
+	check("part: each figure at its own item", right == 5);
+	check("part: the order stays", strcmp(tab->listing.entries[0].name, "item-00.txt") == 0);
+
+	/* A file without figures is opened: it is selected, and opens at the end. */
+	unknown = 0U;
+	while (unknown + 1U < tab->listing.count && tab->listing.entries[unknown].known != 0)
+		unknown++;
+	snprintf(opened, sizeof(opened), "%s", tab->listing.entries[unknown].path);
+	test_opened[0] = '\0';
+	fm_ui_open(app, (int)unknown);
+	check("open: waits for the figures", tab->open_listed && test_opened[0] == '\0' && tab->cursor == (int)unknown && tab->listing.entries[unknown].selected);
+	tab->scroll = 7;
+
+	/* All of them answer. */
+	gate_open();
+	settle(app);
+	tab = fm_ui_tab(app);
+	check("end: listed with every figure", tab->listed && !tab->named && count_known(app) == 12U);
+	check("end: sorted as chosen", tab->listing.count == 12U && strcmp(tab->listing.entries[0].name, "item-11.txt") == 0 && strcmp(tab->listing.entries[11].name, "item-00.txt") == 0);
+	check("end: the cursor and the scroll stay", tab->cursor >= 0 && strcmp(tab->listing.entries[tab->cursor].path, opened) == 0 && tab->scroll == 7);
+	check("open: opened once listed", strcmp(test_opened, opened) == 0);
+	app->quicklook = -1;
+	fm_look_close(app);
+	draw_window(app);
+	snprintf(bytes, sizeof(bytes), "12 items");
+	check("end: the title says no more", drawn_has(bytes) && !drawn_has("12 items, loading\xe2\x80\xa6"));
+	check("end: the preview reads the item now", app->peek.text != NULL);
+	app->show_preview = 0;
+	app->sort = sort;
+}
+
+/* A folder left while only its names are shown keeps the scroll and cursor seen. */
+static void
+test_leave_named(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	gate_hold_items(0);
+	go_folder(app, gate_slow);
+	gate_wait_held();
+	tick(app, 1U);
+	tab = fm_ui_tab(app);
+	check("leave: named", tab->named && tab->listing.count == 12U);
+	fm_select_only(tab, find_item(app, "item-04.txt"));
+	tab->scroll = 5;
+	go_folder(app, test_fast);
+	fm_ui_back(app);
+	tick(app, 1U);
+	tab = fm_ui_tab(app);
+	if (!tab->named)
+		(void)fm_work_wait(tab->reading, 500U);
+	tick(app, 1U);
+	check("leave: back shows the names with the place left", tab->named && tab->scroll == 5 && tab->cursor >= 0 && strcmp(tab->listing.entries[tab->cursor].name, "item-04.txt") == 0);
+	/* A file opened and then given up (Esc) stays unopened. */
+	test_opened[0] = '\0';
+	fm_ui_open(app, find_item(app, "item-02.txt"));
+	check("leave: waits to open", tab->open_listed && tab->cursor >= 0);
+	fm_select_none(tab);
+	gate_open();
+	settle(app);
+	tab = fm_ui_tab(app);
+	check("leave: a selection given up stays given up", tab->listed && !name_selected(app, "item-04.txt") && !name_selected(app, "item-02.txt"));
+	check("leave: an opening given up does not happen", test_opened[0] == '\0');
+}
+
+/* A folder without figures opens at once: its kind came with its name. */
+static void
+test_open_folder_unknown(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+	char moved[FM_PATH_MAX];
+	int index;
+
+	snprintf(path, sizeof(path), "%s/sub", gate_slow);
+	make_folder(path);
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	gate_hold_items(0);
+	go_folder(app, gate_slow);
+	gate_wait_held();
+	tick(app, 1U);
+	index = find_item(app, "sub");
+	check("folder: listed by name", index >= 0);
+	if (index >= 0)
+		fm_ui_open(app, index);
+	tab = fm_ui_tab(app);
+	check("folder: opens at once", strcmp(tab->history[tab->history_index].location.path, path) == 0);
+	gate_open();
+	settle(app);
+
+	/* The folder leaves the slow one again, so that the counts of the items hold. */
+	snprintf(moved, sizeof(moved), "%s-moved", path);
+	if (rename(path, moved) != 0)
+		exit(2);
+}
+
+/* A server that does not answer says so; other failures, and the computer's own disk, say the folder can't be opened. */
+static void
+test_unanswered(
+	struct fm_app *app)
+{
+	struct kl_machine_mount mount;
+
+	check("errno: a server that does not answer", fm_dir_unanswered(EIO) && fm_dir_unanswered(ETIMEDOUT) && fm_dir_unanswered(ENOTCONN) && fm_dir_unanswered(ESTALE) && fm_dir_unanswered(EHOSTUNREACH) && fm_dir_unanswered(ECONNRESET));
+	check("errno: other failures", !fm_dir_unanswered(0) && !fm_dir_unanswered(EACCES) && !fm_dir_unanswered(ENOENT) && !fm_dir_unanswered(ENOMEM));
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	test_open_error = EIO;
+	go_folder(app, gate_slow);
+	settle(app);
+	draw_window(app);
+	check("errno: the computer's own disk", drawn_has("This folder can't be opened.") && !drawn_has("The server doesn't answer."));
+	memset(&mount, 0, sizeof(mount));
+	snprintf(mount.path, sizeof(mount.path), "%s", gate_slow);
+	snprintf(mount.type, sizeof(mount.type), "userfs");
+	fm_mounts_set(&mount, 1U);
+	draw_window(app);
+	check("errno: a mount whose server does not answer", drawn_has("The server doesn't answer."));
+	test_open_error = EACCES;
+	go_folder(app, test_fast);
+	go_folder(app, gate_slow);
+	settle(app);
+	draw_window(app);
+	check("errno: a mount's other failure", drawn_has("This folder can't be opened."));
+	test_open_error = 0;
+	fm_mounts_set(NULL, 0U);
+	go_folder(app, test_fast);
+	settle(app);
+}
+
+/* Lets a call on the slow folder wait while the gate holds it, and counts the window's own (call: 0 stat, 1 opendir, 2 lstat). */
 static void
 gate_pass(
 	const char *path,
-	int open)
+	int call)
 {
 	struct timespec until;
 	size_t length;
@@ -242,7 +561,7 @@ gate_pass(
 	window = pthread_equal(pthread_self(), gate_window_thread);
 	if (window)
 		gate_window_calls++;
-	if (open && path[length] == '\0')
+	if (call == 1 && path[length] == '\0')
 		gate_opens++;
 
 	/* A change the window itself makes to the folder goes on at once. */
@@ -251,10 +570,15 @@ gate_pass(
 		return;
 	}
 
+	/* Holding only the items: the folder answers, and as many items as are left are asked. */
+	if (gate_items_left >= 0 && (call != 2 || path[length] != '/')) {
+		pthread_mutex_unlock(&gate_lock);
+		return;
+	}
 	/* Waits until the gate opens; the window itself gives up after a while, so that a wrong wait fails and does not hang. */
 	clock_gettime(CLOCK_REALTIME, &until);
 	until.tv_sec += 3;
-	while (gate_closed) {
+	while (gate_closed || gate_items_left == 0) {
 		gate_blocked++;
 		pthread_cond_broadcast(&gate_change);
 		if (window) {
@@ -267,6 +591,10 @@ gate_pass(
 		if (window && error == ETIMEDOUT)
 			break;
 	}
+
+	/* An item let through takes one of those left. */
+	if (gate_items_left > 0)
+		gate_items_left--;
 
 	pthread_mutex_unlock(&gate_lock);
 }
@@ -286,8 +614,38 @@ gate_open(void)
 {
 	pthread_mutex_lock(&gate_lock);
 	gate_closed = 0;
+	gate_items_left = -1;
 	pthread_cond_broadcast(&gate_change);
 	pthread_mutex_unlock(&gate_lock);
+}
+
+/* Lets the folder answer and this many more of its items be asked, holding the rest. */
+static void
+gate_hold_items(
+	int left)
+{
+	pthread_mutex_lock(&gate_lock);
+	gate_closed = 0;
+	gate_items_left = left;
+	pthread_cond_broadcast(&gate_change);
+	pthread_mutex_unlock(&gate_lock);
+}
+
+/* Waits until a reading stands at an item held, with no more items let through. */
+static void
+gate_wait_held(void)
+{
+	struct timespec until;
+	int error;
+
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += 5;
+	pthread_mutex_lock(&gate_lock);
+	error = 0;
+	while ((gate_items_left != 0 || gate_blocked == 0U) && error == 0)
+		error = pthread_cond_timedwait(&gate_change, &gate_lock, &until);
+	pthread_mutex_unlock(&gate_lock);
+	check("a reading stands at a held item", error == 0);
 }
 
 /* Opens the gate after two seconds, for a window that waits at it. */
@@ -380,6 +738,7 @@ test_go_returns(
 	struct fm_location location;
 	pthread_t opener;
 	int waits;
+	int closed;
 
 	/* The gate is closed, and opens by itself after a while. */
 	gate_close();
@@ -394,8 +753,9 @@ test_go_returns(
 	/* It came back before the gate opened, and asked nothing of the folder itself. */
 	pthread_mutex_lock(&gate_lock);
 	waits = gate_window_waits;
+	closed = gate_closed;
 	pthread_mutex_unlock(&gate_lock);
-	check("go: returns while the folder is silent", !waits && gate_closed);
+	check("go: returns while the folder is silent", !waits && closed);
 	check("go: the window's thread makes no call on the folder", gate_window_calls == 0U);
 	pthread_join(opener, NULL);
 }
@@ -606,6 +966,201 @@ test_new_folder(
 	(void)rmdir(path);
 }
 
+/* Finds the sidebar's place of a path, or NULL. */
+static struct fm_place *
+find_place(
+	struct fm_app *app,
+	const char *path)
+{
+	int index;
+	int match;
+
+	for (index = 0; index < app->places.count; index++) {
+		match = strcmp(app->places.items[index].location.path, path);
+		if (match == 0)
+			return &app->places.items[index];
+	}
+	return NULL;
+}
+
+/*
+ * A home on a slow mount with a favorite, a recent file and a recent folder
+ * there, one favorite that is gone on that mount and one gone here; the
+ * configuration and the lists are on the computer's own disk.
+ */
+static void
+served_setup(
+	const char *work_dir)
+{
+	char path[FM_PATH_MAX];
+	char served[FM_PATH_MAX];
+	FILE *file;
+
+	snprintf(served, sizeof(served), "%s/served", work_dir);
+	make_folder(served);
+	snprintf(path, sizeof(path), "%s/home", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/home/Documents", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/home/Downloads", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/folder", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/recent.txt", served);
+	make_file(path);
+	snprintf(test_recent, sizeof(test_recent), "%s", path);
+
+	/* The environment: the home on the mount, its lists on this computer. */
+	snprintf(path, sizeof(path), "%s/home", served);
+	setenv("HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-config", work_dir);
+	make_folder(path);
+	setenv("XDG_CONFIG_HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-config/files", work_dir);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/served-data", work_dir);
+	make_folder(path);
+	setenv("XDG_DATA_HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-cache", work_dir);
+	make_folder(path);
+	setenv("XDG_CACHE_HOME", path, 1);
+
+	/* The favorites of the sidebar. */
+	snprintf(path, sizeof(path), "%s/served-config/files/sidebar", work_dir);
+	file = fopen(path, "w");
+	if (file == NULL)
+		exit(2);
+	fprintf(file, "%s/folder\n%s/gone-there\n%s/gone-here\n", served, served, work_dir);
+	fclose(file);
+
+	/* The folders opened lately. */
+	snprintf(path, sizeof(path), "%s/folder", served);
+	fm_home_folder_opened(path);
+}
+
+/* Starts an app on the served home with the calls held, and counts what its thread asks of the mount. */
+static void
+served_start(
+	struct fm_app *app,
+	struct kl_text *text)
+{
+	int error;
+
+	gate_close();
+	gate_reset_calls();
+	error = fm_app_init(app, text, NULL);
+	if (error != 0)
+		exit(2);
+	tick(app, 1U);
+	tick(app, 2001U);
+	draw_window(app);
+}
+
+/* Goes to Today or Recents. */
+static void
+served_visit(
+	struct fm_app *app,
+	unsigned kind)
+{
+	struct fm_location location;
+
+	memset(&location, 0, sizeof(location));
+	location.kind = kind;
+	snprintf(location.path, sizeof(location.path), "%s", app->home);
+	fm_ui_go(app, &location);
+}
+
+/* A slow mount is not asked about to show the sidebar, Today or Recents; before the mounts are told nothing is asked either. */
+static void
+test_served_places(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	static struct fm_app app;
+	struct kl_machine_mount mount;
+	struct fm_place *place;
+	struct fm_tab *tab;
+	char slow[FM_PATH_MAX];
+	char served[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+	int index;
+
+	/* The gate stands before the served folder in this scene; the window's own calls are counted and go on. */
+	snprintf(slow, sizeof(slow), "%s", gate_slow);
+	snprintf(served, sizeof(served), "%s/served", work_dir);
+	served_setup(work_dir);
+	pthread_mutex_lock(&gate_lock);
+	snprintf(gate_slow, sizeof(gate_slow), "%s", served);
+	gate_window_passes = 1;
+	pthread_mutex_unlock(&gate_lock);
+
+	/* Before the mounts are told: nothing is asked, and everything is shown. */
+	served_start(&app, text);
+	check("untold: start and Today ask nothing", gate_window_calls == 0U);
+	snprintf(path, sizeof(path), "%s/gone-there", served);
+	place = find_place(&app, path);
+	check("untold: a favorite there is not pale", place != NULL && !place->missing);
+	gate_reset_calls();
+	served_visit(&app, FM_LOCATION_RECENTS);
+	draw_window(&app);
+	check("untold: Recents asks nothing", gate_window_calls == 0U);
+	check("untold: Recents lists the file", fm_ui_tab(&app)->listing.count == 1U);
+	gate_open();
+	fm_app_release(&app);
+
+	/* The mounts told, the home's one served by another machine. */
+	memset(&mount, 0, sizeof(mount));
+	snprintf(mount.path, sizeof(mount.path), "%s", served);
+	snprintf(mount.type, sizeof(mount.type), "userfs");
+	fm_mounts_set(&mount, 1U);
+	served_start(&app, text);
+	check("served: start and Today ask nothing", gate_window_calls == 0U);
+	snprintf(path, sizeof(path), "%s/folder", served);
+	place = find_place(&app, path);
+	check("served: a favorite there is shown", place != NULL && !place->missing);
+	snprintf(path, sizeof(path), "%s/gone-there", served);
+	place = find_place(&app, path);
+	check("served: a favorite gone there is not pale", place != NULL && !place->missing);
+	snprintf(path, sizeof(path), "%s/gone-here", work_dir);
+	place = find_place(&app, path);
+	check("served: a favorite gone here is pale", place != NULL && place->missing);
+	check("served: the cards are shown without counts", app.dashboard.card_count > 0);
+	for (index = 0; index < app.dashboard.card_count; index++)
+		check("served: a card there has no count", app.dashboard.cards[index].count < 0 && app.dashboard.cards[index].modified == 0);
+	check("served: the recent file is listed", app.dashboard.recent_count == 1);
+	check("served: the recent folder is listed", app.dashboard.folder_count == 1);
+	check("served: the cards are not stale", fm_home_stale(&app) == 0 && gate_window_calls == 0U);
+
+	/* Recents: the file is listed with its name, its size and time left blank, and opens at once. */
+	gate_reset_calls();
+	served_visit(&app, FM_LOCATION_RECENTS);
+	app.view = FM_VIEW_LIST;
+	draw_window(&app);
+	tick(&app, 2001U);
+	check("served: Recents asks nothing", gate_window_calls == 0U);
+	tab = fm_ui_tab(&app);
+	check("served: Recents lists the file without figures",
+	    tab->listing.count == 1U && tab->listing.entries[0].known == 0 &&
+	    tab->listing.entries[0].detail != NULL && tab->listing.entries[0].extra_time == (time_t)1000000000);
+	check("served: no size or date is drawn", drawn_has("recent.txt") && !drawn_has("Zero bytes") && !drawn_contains("1970"));
+	test_opened[0] = '\0';
+	gate_open();
+	fm_ui_open(&app, 0);
+	check("served: a recent file opens at once", !tab->open_listed && strcmp(test_opened, test_recent) == 0);
+	app.quicklook = -1;
+	fm_look_close(&app);
+	fm_app_release(&app);
+
+	/* The slow folder of the other scenes again. */
+	test_recent[0] = '\0';
+	pthread_mutex_lock(&gate_lock);
+	snprintf(gate_slow, sizeof(gate_slow), "%s", slow);
+	gate_window_calls = 0U;
+	gate_window_waits = 0;
+	gate_window_passes = 0;
+	pthread_mutex_unlock(&gate_lock);
+}
+
 /* A recent file of a slow folder is selected and opened once the folder is listed. */
 static void
 test_recent_file(
@@ -696,6 +1251,588 @@ test_desktop_places(
 	app->desktop = 0;
 }
 
+/* A folder's item count is asked away from the window: drawing a listing of folders makes no call on them. */
+static void
+test_counts(
+	struct fm_app *app)
+{
+	char path[FM_PATH_MAX];
+	char item[FM_PATH_MAX];
+	struct fm_tab *tab;
+	int box;
+	int index;
+	int sub;
+
+	/* Three folders of one, two and three files in the slow folder. */
+	for (box = 1; box <= 3; box++) {
+		snprintf(path, sizeof(path), "%s/box-%d", gate_slow, box);
+		make_folder(path);
+		for (index = 0; index < box; index++) {
+			snprintf(item, sizeof(item), "%s/%d.txt", path, index);
+			make_file(item);
+		}
+	}
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, gate_slow);
+	settle(app);
+
+	/* Drawn while every call is held: the window asks nothing itself and shows no count. */
+	gate_close();
+	gate_reset_calls();
+	draw_window(app);
+	check("counts: drawing makes no call on the folders", gate_window_calls == 0U && !gate_window_waits);
+	check("counts: nothing shown yet", !drawn_has("1 item") && !drawn_has("2 items") && !drawn_has("3 items"));
+
+	/* The loop does not sleep while folders wait to be counted, and sleeps while they are. */
+	tab = fm_ui_tab(app);
+	check("counts: asked by the drawing", app->count_wanted_count != 0U && fm_ui_wait(app) == 0);
+	tick(app, 1U);
+	gate_wait_blocked();
+	check("counts: one job for the folders", tab->counting != NULL && app->count_wanted_count == 0U);
+	draw_window(app);
+	tick(app, 1U);
+	check("counts: the loop does not spin while they are counted", fm_ui_wait(app) != 0);
+	check("counts: still no call by the window", gate_window_calls == 0U && !gate_window_waits);
+
+	/* Once the folders answer, their counts are shown. */
+	gate_open();
+	(void)fm_work_wait(tab->counting, 5000U);
+	check("counts: a finished count is not slept over", fm_ui_wait(app) == 0);
+	app->dirty = 0;
+	settle_counts(app);
+	check("counts: the counts draw a new frame", app->dirty && tab->counting == NULL && app->count_wanted_count == 0U);
+	draw_window(app);
+	check("counts: shown once counted", drawn_has("1 item") && drawn_has("2 items") && drawn_has("3 items"));
+
+	/* A folder left while its folders are counted gives the count up. */
+	fm_ui_reload(app, tab);
+	settle(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	check("counts: counting again after a reading", tab->counting != NULL);
+	go_folder(app, test_fast);
+	check("counts: given up when the folder is left", tab->counting == NULL);
+	gate_open();
+	settle(app);
+	settle_counts(app);
+
+	/* A count made before hidden files were shown is not used; the folder is counted again. */
+	snprintf(item, sizeof(item), "%s/box-1/.hidden", gate_slow);
+	make_file(item);
+	go_folder(app, gate_slow);
+	settle(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	app->show_hidden = 1;
+	gate_open();
+	(void)fm_work_wait(tab->counting, 5000U);
+	tick(app, 1U);
+	sub = find_item(app, "box-1");
+	check("counts: a count under the other setting is not put in", sub >= 0 && tab->listing.entries[sub].child_count == FM_COUNT_UNKNOWN);
+	draw_window(app);
+	settle_counts(app);
+	check("counts: counted again with hidden files", sub >= 0 && tab->listing.entries[sub].child_count == 2);
+	app->show_hidden = 0;
+	(void)unlink(item);
+
+	/* A folder that cannot be counted shows nothing and is not asked again. */
+	if (getuid() != 0) {
+		snprintf(path, sizeof(path), "%s/box-1", gate_slow);
+		(void)chmod(path, 0);
+		go_folder(app, test_fast);
+		settle(app);
+		go_folder(app, gate_slow);
+		settle(app);
+		draw_window(app);
+		settle_counts(app);
+		sub = find_item(app, "box-1");
+		check("counts: a folder that cannot be counted", sub >= 0 && tab->listing.entries[sub].child_count == FM_COUNT_NONE);
+		draw_window(app);
+		check("counts: not asked again", app->count_wanted_count == 0U && !drawn_has("1 item"));
+		(void)chmod(path, 0755);
+	}
+	go_folder(app, test_fast);
+	settle(app);
+}
+
+/* Ticks until nothing is counted or waits to be counted. */
+static void
+settle_counts(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 20; turn++) {
+		tick(app, 1U);
+		usleep(5000U);
+	}
+}
+
+/* A picture's thumbnail is looked up and opened away from the window: drawing it makes no call on the file. */
+static void
+test_thumbs(
+	struct fm_app *app)
+{
+	char folder[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+
+	/* A folder of two pictures in the slow folder. */
+	snprintf(folder, sizeof(folder), "%s/pics", gate_slow);
+	make_folder(folder);
+	snprintf(path, sizeof(path), "%s/a.png", folder);
+	make_file(path);
+	snprintf(path, sizeof(path), "%s/b.png", folder);
+	make_file(path);
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, folder);
+	settle(app);
+
+	/* Drawn while every call is held: the window asks nothing of the files itself. */
+	gate_close();
+	gate_reset_calls();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	draw_window(app);
+	check("thumbs: drawing and ticking make no call on the files", gate_window_calls == 0U && !gate_window_waits);
+	check("thumbs: both makers look, and the loop does not spin", !fm_thumb_maker_free() && fm_ui_wait(app) != 0);
+	check("thumbs: no child before the files answer", test_made == 0U);
+
+	/* Once they answer, the files are opened by the jobs and each child's thumbnail is shown. */
+	gate_open();
+	settle_thumbs(app);
+	check("thumbs: a child for each picture, told its time", test_made == 2U && test_made_untimed == 0U);
+	check("thumbs: the thumbnails are shown", shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	check("thumbs: the window opened and asked nothing", gate_window_calls == 0U);
+
+	/* Kept in the cache, they are read back by the jobs with no child. */
+	fm_thumb_release(app);
+	gate_reset_calls();
+	settle_thumbs(app);
+	check("thumbs: read from the cache", test_made == 2U && shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	check("thumbs: the window asked nothing of the cached files", gate_window_calls == 0U);
+
+	/* A file that fails leaves a failure's record, and no child is started again for it. */
+	snprintf(path, sizeof(path), "%s/bad.png", folder);
+	make_file(path);
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, folder);
+	settle(app);
+	settle_thumbs(app);
+	check("thumbs: a failing picture is tried once", test_made == 3U && !shows_thumb(app, "bad.png"));
+	fm_thumb_release(app);
+	settle_thumbs(app);
+	check("thumbs: its failure is kept", test_made == 3U && !shows_thumb(app, "bad.png") && shows_thumb(app, "a.png"));
+
+	/* The thumbnails given up while their files are looked at leave nothing behind. */
+	fm_thumb_release(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	fm_thumb_release(app);
+	check("thumbs: the makers are free after the release", fm_thumb_maker_free());
+	gate_open();
+	settle_thumbs(app);
+	check("thumbs: looked at again", shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	go_folder(app, test_fast);
+	settle(app);
+}
+
+/* Draws and ticks until the thumbnails asked for are made. */
+static void
+settle_thumbs(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 30; turn++) {
+		draw_window(app);
+		tick(app, 1U);
+		usleep(5000U);
+	}
+}
+
+/* Tells whether an item of the listing shown has its thumbnail. */
+static int
+shows_thumb(
+	struct fm_app *app,
+	const char *name)
+{
+	struct fm_tab *tab;
+	int index;
+
+	tab = fm_ui_tab(app);
+	index = find_item(app, name);
+	if (index < 0)
+		return 0;
+	return fm_thumb_get(app, tab->listing.entries[index].path, tab->listing.entries[index].modified) != NULL;
+}
+
+/* Tells the mounts that the slow folder is a server's. */
+static void
+mount_slow(void)
+{
+	struct kl_machine_mount mount;
+
+	memset(&mount, 0, sizeof(mount));
+	snprintf(mount.path, sizeof(mount.path), "%s", gate_slow);
+	snprintf(mount.type, sizeof(mount.type), "userfs");
+	fm_mounts_set(&mount, 1U);
+}
+
+/* A typed path or a menu's folder on a server is gone to at once, with nothing asked of it. */
+static void
+test_typed_moves(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+	char home[FM_PATH_MAX];
+
+	gate_open();
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* A folder that is not there on this computer is said so, and the window stays. */
+	snprintf(path, sizeof(path), "%s/nothing", test_fast);
+	app->message[0] = '\0';
+	fm_field_set(&app->location, path);
+	fm_input_location_go(app);
+	tab = fm_ui_tab(app);
+	check("typed: a missing folder here stays", strcmp(tab->history[tab->history_index].location.path, test_fast) == 0 && app->message[0] != '\0');
+
+	/* One on a silent server is gone to at once. */
+	gate_close();
+	gate_reset_calls();
+	snprintf(path, sizeof(path), "%s/nothing-there", gate_slow);
+	fm_field_set(&app->location, path);
+	fm_input_location_go(app);
+	tab = fm_ui_tab(app);
+	check("typed: a server path moves at once", strcmp(tab->history[tab->history_index].location.path, path) == 0 && !gate_window_waits);
+	check("typed: the window asks nothing of it", gate_window_calls == 0U);
+	gate_open();
+	settle(app);
+	draw_window(app);
+	check("typed: the page says it can't be opened", drawn_has("This folder can't be opened."));
+
+	/* The menu's folder of a home on the server. */
+	go_folder(app, test_fast);
+	settle(app);
+	snprintf(home, sizeof(home), "%s", app->home);
+	snprintf(app->home, sizeof(app->home), "%s", gate_slow);
+	gate_close();
+	gate_reset_calls();
+	fm_ui_action(app, FM_ACTION_GO_DOCUMENTS);
+	snprintf(path, sizeof(path), "%s/Documents", gate_slow);
+	tab = fm_ui_tab(app);
+	check("menu: a server folder is gone to at once", strcmp(tab->history[tab->history_index].location.path, path) == 0 && !gate_window_waits);
+	check("menu: the window asks nothing of it", gate_window_calls == 0U);
+	gate_open();
+	settle(app);
+	snprintf(app->home, sizeof(app->home), "%s", home);
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Puts a path in the titlebar's field as typed, and lets the typing rest. */
+static void
+type_path(
+	struct fm_app *app,
+	const char *path)
+{
+	titlebar_path(app, FM_TITLEBAR_CHANGED, 0U, path);
+	tick(app, 1000U);
+}
+
+/* Tells the app what the titlebar's path field did. */
+static void
+titlebar_path(
+	struct fm_app *app,
+	unsigned kind,
+	uint32_t detail,
+	const char *text)
+{
+	static struct fm_titlebar_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = kind;
+	event.id = FM_CONTROL_PATH;
+	event.detail = detail;
+	snprintf(event.text, sizeof(event.text), "%s", text);
+	app->now = test_now;
+	fm_ui_titlebar(app, &event);
+}
+
+/* Ticks until suggestions come, or for a little while. */
+static void
+settle_suggestions(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 60; turn++) {
+		tick(app, 1U);
+		if (app->suggest_count != 0)
+			return;
+		usleep(5000U);
+	}
+}
+
+/* The path's suggestions are made away from the window, and the old ones never come late. */
+static void
+test_suggestions(
+	struct fm_app *app)
+{
+	char path[FM_PATH_MAX];
+	char typed[FM_PATH_MAX];
+
+	snprintf(path, sizeof(path), "%s/sugg-x", test_fast);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/sugg-a", gate_slow);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/sugg-b", gate_slow);
+	make_folder(path);
+
+	gate_open();
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* On this computer. */
+	snprintf(typed, sizeof(typed), "%s/sugg", test_fast);
+	type_path(app, typed);
+	settle_suggestions(app);
+	check("suggest: the folders here", app->suggest_count == 1 && strcmp(app->suggest_labels[0], "sugg-x/") == 0);
+
+	/* On a silent server: typing goes on, and the folders come once it answers. */
+	gate_close();
+	gate_reset_calls();
+	snprintf(typed, sizeof(typed), "%s/sugg", gate_slow);
+	type_path(app, typed);
+	check("suggest: nothing yet from a silent server", app->suggest_count == 0 && !gate_window_waits);
+	check("suggest: the window asks nothing of it", gate_window_calls == 0U);
+	check("suggest: a search goes on, and the loop sleeps", app->suggesting != NULL && fm_ui_wait(app) != 0);
+	gate_open();
+	if (app->suggesting != NULL)
+		(void)fm_work_wait(app->suggesting, 5000U);
+	check("suggest: a finished search is not slept over", fm_ui_wait(app) == 0);
+	app->dirty = 0;
+	tick(app, 1U);
+	check("suggest: shown with a new frame", app->dirty && app->suggesting == NULL);
+	check("suggest: the folders come later", app->suggest_count == 2 && strcmp(app->suggest_labels[0], "sugg-a/") == 0 && strcmp(app->suggest_labels[1], "sugg-b/") == 0);
+	check("suggest: each text goes on into the folder", app->suggest_count == 2 && strncmp(app->suggest_texts[0], typed, strlen(gate_slow) + 1U) == 0);
+
+	/* Typed again before they came: the old ones are not shown. */
+	gate_close();
+	type_path(app, typed);
+	titlebar_path(app, FM_TITLEBAR_CHANGED, 0U, test_fast);
+	check("suggest: typing again drops the search", app->suggesting == NULL);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: typed again, the old are not shown", app->suggest_count == 0);
+	titlebar_path(app, FM_TITLEBAR_DONE, KL_TEXT_CANCELLED, "");
+
+	/* Given up with Esc before they came. */
+	gate_close();
+	type_path(app, typed);
+	titlebar_path(app, FM_TITLEBAR_DONE, KL_TEXT_CANCELLED, typed);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: given up, none are shown", app->suggest_count == 0);
+
+	/* Entered before they came. */
+	gate_close();
+	type_path(app, typed);
+	titlebar_path(app, FM_TITLEBAR_DONE, KL_TEXT_SUBMITTED, test_fast);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: entered, none are shown", app->suggest_count == 0);
+	settle(app);
+
+	/* Gone elsewhere before they came. */
+	gate_close();
+	type_path(app, typed);
+	go_folder(app, test_fast);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: gone elsewhere, none are shown", app->suggest_count == 0);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Drops one item on a folder as a move and waits for the operation. */
+static void
+drop_one(
+	struct fm_app *app,
+	const char *source,
+	const char *folder)
+{
+	char path[FM_PATH_MAX];
+	char *paths[1];
+	int turn;
+
+	snprintf(path, sizeof(path), "%s", source);
+	paths[0] = path;
+	app->drop_operation = FM_TASK_MOVE;
+	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", folder);
+	fm_drop_perform(app, paths, 1U);
+	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+		tick(app, 1U);
+		usleep(2000U);
+	}
+	check("drop: the operation finished", app->task_count == 0);
+}
+
+/* A drop between a server's mount and this computer copies; inside one mount it moves. */
+static void
+test_drops(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+
+	snprintf(folder, sizeof(folder), "%s/drop-in", gate_slow);
+	make_folder(folder);
+	snprintf(here, sizeof(here), "%s/drop-out", test_fast);
+	make_folder(here);
+	gate_open();
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+	check("drop: both here are left to the disks", fm_mounts_same(test_fast, here) == -1);
+	check("drop: one mount holds both", fm_mounts_same(gate_slow, folder) == 1);
+	check("drop: a server and this computer differ", fm_mounts_same(gate_slow, here) == 0);
+
+	/* From the server to this computer. */
+	snprintf(source, sizeof(source), "%s/drop-a", gate_slow);
+	make_file(source);
+	drop_one(app, source, here);
+	snprintf(made, sizeof(made), "%s/drop-a", here);
+	check("drop: from a server copies", access(source, F_OK) == 0 && access(made, F_OK) == 0);
+
+	/* Inside the server's mount. */
+	snprintf(source, sizeof(source), "%s/drop-b", gate_slow);
+	make_file(source);
+	drop_one(app, source, folder);
+	snprintf(made, sizeof(made), "%s/drop-b", folder);
+	check("drop: inside one mount moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
+
+	/* From this computer to the server. */
+	snprintf(source, sizeof(source), "%s/drop-c", test_fast);
+	make_file(source);
+	drop_one(app, source, folder);
+	snprintf(made, sizeof(made), "%s/drop-c", folder);
+	check("drop: to a server copies", access(source, F_OK) == 0 && access(made, F_OK) == 0);
+
+	/* Both on this computer: as before, a move on one disk. */
+	snprintf(source, sizeof(source), "%s/drop-d", test_fast);
+	make_file(source);
+	drop_one(app, source, here);
+	snprintf(made, sizeof(made), "%s/drop-d", here);
+	check("drop: on this computer's disk moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Starts an app on a path, as files PATH does. */
+static void
+start_app(
+	struct fm_app *app,
+	struct kl_text *text,
+	const char *start)
+{
+	int error;
+
+	error = fm_app_init(app, text, start);
+	if (error != 0)
+		exit(2);
+}
+
+/* A window started on a file opens its folder with the file selected, and one on a server comes up at once. */
+static void
+test_start_paths(
+	struct kl_text *text)
+{
+	static struct fm_app app;
+	struct fm_location location;
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+	int index;
+	int recorded;
+
+	/* A file on this computer. */
+	gate_open();
+	fm_mounts_set(NULL, 0U);
+	snprintf(path, sizeof(path), "%s/a.txt", test_fast);
+	start_app(&app, text, path);
+	settle(&app);
+	tab = fm_ui_tab(&app);
+	check("start: a file opens its folder", strcmp(tab->history[tab->history_index].location.path, test_fast) == 0 && tab->listed);
+	check("start: the file is selected", name_selected(&app, "a.txt") && tab->cursor == find_item(&app, "a.txt"));
+	fm_app_release(&app);
+
+	/* A path that is not there. */
+	snprintf(path, sizeof(path), "%s/nothing", test_fast);
+	start_app(&app, text, path);
+	settle(&app);
+	tab = fm_ui_tab(&app);
+	draw_window(&app);
+	check("start: a missing path says so", strcmp(tab->history[tab->history_index].location.path, path) == 0 && drawn_has("This folder can't be opened."));
+	fm_app_release(&app);
+
+	/* A file on a silent server. */
+	mount_slow();
+	gate_close();
+	gate_reset_calls();
+	snprintf(path, sizeof(path), "%s/item-03.txt", gate_slow);
+	start_app(&app, text, path);
+	check("start: a server's file does not hold the window", !gate_window_waits);
+	check("start: the window asks nothing of it", gate_window_calls == 0U);
+	gate_open();
+	settle(&app);
+	tab = fm_ui_tab(&app);
+	check("start: its folder is listed", strcmp(tab->history[tab->history_index].location.path, gate_slow) == 0 && tab->listed);
+	check("start: the server's file is selected", name_selected(&app, "item-03.txt"));
+
+	/* The folder, not the file, is kept among the recent folders. */
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_TODAY;
+	snprintf(location.path, sizeof(location.path), "%s", app.home);
+	fm_ui_go(&app, &location);
+	recorded = 0;
+	for (index = 0; index < app.dashboard.folder_count; index++) {
+		if (strcmp(app.dashboard.folders[index], path) == 0)
+			recorded = 2;
+		else if (recorded == 0 && strcmp(app.dashboard.folders[index], gate_slow) == 0)
+			recorded = 1;
+	}
+	check("start: the folder is recent, the file is not", recorded == 1);
+	fm_app_release(&app);
+	fm_mounts_set(NULL, 0U);
+}
+
 /* Records a drawn run of text and draws it. */
 int
 __wrap_kl_text_draw(
@@ -744,6 +1881,10 @@ __wrap_opendir(
 	const char *path)
 {
 	gate_pass(path, 1);
+	if (test_open_error != 0 && strcmp(path, gate_slow) == 0) {
+		errno = test_open_error;
+		return NULL;
+	}
 	return __real_opendir(path);
 }
 
@@ -764,11 +1905,30 @@ __wrap_stat(
 }
 
 int
+__wrap_open(
+	const char *path,
+	int flags,
+	...)
+{
+	va_list arguments;
+	mode_t mode;
+
+	gate_pass(path, 3);
+	mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_start(arguments, flags);
+		mode = (mode_t)va_arg(arguments, int);
+		va_end(arguments);
+	}
+	return __real_open(path, flags, mode);
+}
+
+int
 __wrap_lstat(
 	const char *path,
 	struct stat *status)
 {
-	gate_pass(path, 0);
+	gate_pass(path, 2);
 	return __real_lstat(path, status);
 }
 
@@ -791,6 +1951,7 @@ int kl_recent_list(struct kl_recent_item *items, size_t capacity, size_t *count)
 		return 0;
 	memset(&items[0], 0, sizeof(items[0]));
 	snprintf(items[0].path, sizeof(items[0].path), "%s", test_recent);
+	items[0].time = 1000000000;
 	*count = 1U;
 	return 0;
 }
@@ -805,13 +1966,45 @@ void kl_process_close(struct kl_process *p) { UNUSED_PARAMETER(p); }
 unsigned kl_process_exit(const struct kl_process *p, int *c) { UNUSED_PARAMETER(p); if (c != NULL) *c = 0; return 0U; }
 int kl_process_kill(struct kl_process *p, unsigned h) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(h); return 0; }
 int kl_process_read_line(struct kl_process *p, unsigned s, char *l, size_t n) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(s); UNUSED_PARAMETER(l); UNUSED_PARAMETER(n); return 0; }
-int preview_start(const char *i, const char *o, const struct preview_request *r, struct preview_job *j) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(o); UNUSED_PARAMETER(r); UNUSED_PARAMETER(j); return ENOENT; }
-int preview_poll(struct preview_job *j) { UNUSED_PARAMETER(j); return 0; }
+/* A child of an opened file: it leaves a thumbnail at once, or (a file named bad) says it is damaged. */
+int preview_start_open(int input, const char *output, const struct preview_request *r, uint64_t limit_ms, struct preview_job *j)
+{
+	static const unsigned char pixels[4 * 4 * 3];
+	char link[64];
+	char path[FM_PATH_MAX];
+	ssize_t length;
+	FILE *file;
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", input);
+	length = readlink(link, path, sizeof(path) - 1U);
+	(void)close(input);
+	if (length < 0)
+		return errno;
+	path[length] = '\0';
+	test_made++;
+	if (limit_ms == 0U)
+		test_made_untimed++;
+	memset(j, 0, sizeof(*j));
+	j->finished = 1;
+	if (strstr(path, "bad") != NULL) {
+		j->status = PREVIEW_DAMAGED;
+		return 0;
+	}
+	file = fopen(output, "wb");
+	if (file == NULL)
+		return errno;
+	fprintf(file, "P6\n# %s\n4 4\n255\n", r->stamp);
+	(void)fwrite(pixels, 1U, sizeof(pixels), file);
+	fclose(file);
+	return 0;
+}
+uint64_t preview_limit_ms(int input) { UNUSED_PARAMETER(input); return PREVIEW_LIMIT_MS; }
+int preview_poll(struct preview_job *j) { return j->finished; }
 int preview_picture(const char *i, const struct preview_request *r, struct preview_picture *p) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(r); UNUSED_PARAMETER(p); return ENOENT; }
 int preview_picture_begin(const char *i, const struct preview_request *r, struct preview_pending *p) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(r); UNUSED_PARAMETER(p); return ENOENT; }
 int preview_picture_follow(struct preview_pending *p, struct preview_picture *pic, int *e) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(pic); if (e != NULL) *e = 0; return 0; }
 void preview_picture_cancel(struct preview_pending *p) { UNUSED_PARAMETER(p); }
-int preview_status_error(int s) { UNUSED_PARAMETER(s); return EIO; }
+int preview_status_error(int s) { return s == PREVIEW_OK ? 0 : EINVAL; }
 
 /* Forgets the calls the window made so far. */
 static void

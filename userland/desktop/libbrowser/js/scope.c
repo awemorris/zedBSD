@@ -2081,6 +2081,7 @@ scope_visit_class(
 	struct js_function_info *info;
 	struct js_function_info *field_info;
 	struct js_binding *declared;
+	struct js_binding *binding;
 	const uint16_t *private_text;
 	size_t private_length;
 	const uint16_t *fields_name;
@@ -2190,6 +2191,13 @@ scope_visit_class(
 	constructor->end = node->end;
 	info = scope_function(compiler, inner, constructor, 0);
 	info->class_node = node;
+
+	/* A derived class's constructor has no this before super(...): the hidden one its arrow functions read is late. */
+	if (node->first != NULL) {
+		binding = scope_find(info->scope, js_this_name, JS_THIS_NAME_LENGTH);
+		if (binding != NULL)
+			binding->late = 1;
+	}
 
 	/*
 	 * The instance fields' function (a method of the class's scope, whose

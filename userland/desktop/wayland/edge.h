@@ -67,6 +67,10 @@
 #define KWL_EDGE_BOTTOM_STRIP		1U
 #define KWL_EDGE_TOP_BAND		2U
 
+/* What covers the desktop, opening, open or closing, for the edges' swipes: App Home, Wiseview (either, neither or both). */
+#define KWL_EDGE_COVER_HOME		1U
+#define KWL_EDGE_COVER_WISEVIEW		2U
+
 /* What a press held in the band is after a motion: still waiting, Wiseview's swipe, or the press of what is under it. */
 #define KWL_EDGE_BAND_WAIT		0U
 #define KWL_EDGE_BAND_WISEVIEW		1U
@@ -137,6 +141,7 @@ struct kwl_edge_depth {
 
 unsigned kwl_edge_classify(int32_t x, int32_t y, int32_t width, int32_t height, int touch);
 unsigned kwl_edge_classify_band(int32_t x, int32_t y, int32_t width, int32_t height, int32_t depth);
+int kwl_edge_swipe_dead(unsigned edge, unsigned covers);
 unsigned kwl_edge_band_motion(int32_t dx, int32_t dy);
 int kwl_edge_band_held(uint64_t held_ms);
 unsigned kwl_edge_drag_axis(int32_t dx, int32_t dy);

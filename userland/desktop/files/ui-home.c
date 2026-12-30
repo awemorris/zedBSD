@@ -18,6 +18,9 @@
  * (the desktop's recent list, newest first) and the folders opened lately
  * (the file manager's own list).  Everything is gathered when the
  * dashboard is shown; the hero's picture is scaled once for its size.
+ * What a server or a program serves (mounts.h) is not asked about, so that
+ * a slow one does not hold the window: it is shown as there, without a
+ * count.
  *
  * The hero card carries the mark and the system's name at its upper
  * right, as the boot screen does; fm_mark_draw draws the mark
@@ -25,6 +28,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include "include/kern/os-name.h"
 
@@ -170,7 +174,9 @@ fm_home_gather(
 	size_t index;
 	int opened_today;
 	int folder;
+	int served;
 	int error;
+	int items;
 
 	/* Nothing yet. */
 	board = &app->dashboard;
@@ -178,27 +184,36 @@ fm_home_gather(
 	board->recent_count = 0;
 	board->folder_count = 0;
 
-	/* The usual folders that exist, with their item counts. */
+	/* The usual folders that exist, with their item counts; one a server holds is shown without asking, with no count. */
 	for (index = 0; index < sizeof(home_folders) / sizeof(home_folders[0]); index++) {
 		if (fm_path_join(path, sizeof(path), app->home, home_folders[index].name) != 0)
 			continue;
-		folder = 0;
-		error = stat(path, &status);
-		if (error == 0)
-			folder = S_ISDIR(status.st_mode);
+		served = fm_mounts_served(path);
+		folder = served;
+		items = -1;
+		status.st_mtime = 0;
+		if (served == 0) {
+			error = stat(path, &status);
+			if (error == 0)
+				folder = S_ISDIR(status.st_mode);
+		}
+
+		/* What is not a folder has no card. */
 		if (folder == 0)
 			continue;
+		if (served == 0)
+			items = fm_dir_count(path, app->show_hidden);
 
 		/* The card. */
 		snprintf(board->cards[board->card_count].path, sizeof(board->cards[0].path), "%s", path);
 		snprintf(board->cards[board->card_count].label, sizeof(board->cards[0].label), "%s", home_folders[index].label);
-		board->cards[board->card_count].count = fm_dir_count(path, app->show_hidden);
+		board->cards[board->card_count].count = items;
 		board->cards[board->card_count].modified = status.st_mtime;
 		board->cards[board->card_count].counted = app->wall;
 		board->card_count++;
 	}
 
-	/* The recent files that are still there (not folders), and how many were opened today. */
+	/* The recent files that are still there (not folders; a server's are taken as there), and how many were opened today. */
 	now = time(NULL);
 	converted = localtime(&now);
 	memset(&today, 0, sizeof(today));
@@ -208,10 +223,17 @@ fm_home_gather(
 	count = 0;
 	error = kl_recent_list(home_recent_items, sizeof(home_recent_items) / sizeof(home_recent_items[0]), &count);
 	for (index = 0; error == 0 && index < count && board->recent_count < FM_HOME_RECENTS; index++) {
+		served = fm_mounts_served(home_recent_items[index].path);
 		folder = 1;
-		error = stat(home_recent_items[index].path, &status);
-		if (error == 0)
-			folder = S_ISDIR(status.st_mode);
+		if (served != 0) {
+			folder = 0;
+		} else {
+			error = stat(home_recent_items[index].path, &status);
+			if (error == 0)
+				folder = S_ISDIR(status.st_mode);
+		}
+
+		/* A folder or a file that is gone is left out. */
 		error = 0;
 		if (folder != 0)
 			continue;
@@ -241,10 +263,15 @@ fm_home_gather(
 		newline = strchr(line, '\n');
 		if (newline != NULL)
 			*newline = '\0';
-		folder = 0;
-		error = stat(line, &status);
-		if (error == 0)
-			folder = S_ISDIR(status.st_mode);
+		served = fm_mounts_served(line);
+		folder = served;
+		if (served == 0) {
+			error = stat(line, &status);
+			if (error == 0)
+				folder = S_ISDIR(status.st_mode);
+		}
+
+		/* What is not a folder is left out. */
 		if (folder == 0)
 			continue;
 
@@ -939,7 +966,8 @@ home_hero(
 /*
  * Tells whether a folder of the dashboard's cards changed since its items
  * were counted: its time moved, or was the very moment of the count, when a
- * later change may have the same time.
+ * later change may have the same time.  A server's folder is not asked
+ * about.
  */
 int
 fm_home_stale(
@@ -948,11 +976,18 @@ fm_home_stale(
 	const struct fm_home_card *card;
 	struct stat status;
 	int index;
+	int served;
 	int error;
 
 	/* Each card's folder. */
 	for (index = 0; index < app->dashboard.card_count; index++) {
+		/* A server's folder has no count, and is not asked about. */
 		card = &app->dashboard.cards[index];
+		served = fm_mounts_served(card->path);
+		if (served != 0)
+			continue;
+
+		/* Its time, moved or gone. */
 		error = stat(card->path, &status);
 		if (error != 0)
 			return 1;
@@ -1443,6 +1478,7 @@ home_recents(
 		entry.name = (char *)name;
 		entry.path = (char *)recent->path;
 		entry.mime = fm_mime_guess(name, S_IFREG);
+		entry.known = 1;
 		fm_grid_entry_icon(app, canvas, &entry, (float)rect.x + 8.0f, (float)rect.y + 6.0f, 32.0f);
 
 		/* When it was opened, at the right, where the row leaves the name room beside it. */

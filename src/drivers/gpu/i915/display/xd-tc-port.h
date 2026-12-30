@@ -46,7 +46,9 @@
  * lock and unlock serialize the steps of one port (numbered from 0, TC1);
  * now_us reads a monotonic clock and answers 0, or nonzero when the time
  * base failed; sleep_us waits at least the time asked, giving the CPU to
- * other threads, and answers 0 or nonzero likewise; log writes one line.
+ * other threads, and answers 0 or nonzero likewise; log writes one line,
+ * and warn (when not NULL) writes one that tells of a failure or a fault,
+ * which the reader sees without asking.
  */
 struct i915_xd_tc_port_env {
 	void *ctx;
@@ -55,6 +57,7 @@ struct i915_xd_tc_port_env {
 	int (*now_us)(void *ctx, uint64_t *now);
 	int (*sleep_us)(void *ctx, unsigned us);
 	void (*log)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
+	void (*warn)(void *ctx, const char *format, ...) __attribute__((format(printf, 2, 3)));
 };
 
 /*

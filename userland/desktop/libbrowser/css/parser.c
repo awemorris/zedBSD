@@ -397,7 +397,7 @@ static int parser_font_style(const struct css_token *tokens, size_t count, int *
 static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
 static int parser_font_tech_list(const struct css_token *tokens, size_t count);
-static int parser_font_local(const struct css_token *tokens, size_t count);
+static int parser_font_local(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **name);
 static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
 static void parser_font_stretch(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_width(struct css_parse *parse, const struct css_token *token, float *width);
@@ -1508,9 +1508,11 @@ css_sheet_resolve_urls(
 			sheet->imports[position] = resolved;
 	}
 
-	/* The sources of the @font-face rules. */
+	/* The sources of the @font-face rules (a local() source's name is no URL). */
 	for (rule = 0; rule < sheet->font_face_count; rule++) {
 		for (position = 0; position < sheet->font_faces[rule].source_count; position++) {
+			if (sheet->font_faces[rule].formats[position] == CSS_FONT_FORMAT_LOCAL)
+				continue;
 			error = resolve(context, sheet->font_faces[rule].sources[position], &resolved);
 			if (error == ENOMEM)
 				return error;
@@ -6636,7 +6638,7 @@ parser_font_face(
 	}
 
 	/* A face without a family or a source names nothing to load. */
-	if (face.family == NULL || (face.source_count == 0 && !face.local_only)) {
+	if (face.family == NULL || face.source_count == 0) {
 		wb_units_release(&descriptors);
 		return 0;
 	}
@@ -7154,11 +7156,10 @@ parser_font_family(
 
 /*
  * Reads src: a comma-separated list of url() sources, each optionally
- * followed by format(); local() sources are passed by, and so are those
- * whose format this browser does not read.  A src with a source that is
- * kept replaces the sources of an earlier one (a rule may give a plain
- * url() first for old browsers and the full list after it), and so does a
- * src of local() sources alone, which leaves the face none to fetch.
+ * followed by format(), and local() sources naming a face; those whose format
+ * this browser does not read are passed by.  A src with a source that is kept
+ * replaces the sources of an earlier one (a rule may give a plain url() first
+ * for old browsers and the full list after it).
  */
 static int
 parser_font_sources(
@@ -7168,6 +7169,7 @@ parser_font_sources(
 	struct css_font_face *face)
 {
 	struct vm_string *url;
+	struct vm_string *local;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	const struct css_token *arg;
 	size_t index;
@@ -7184,21 +7186,21 @@ parser_font_sources(
 	int seen_format;
 	int seen_tech;
 	int seen_local;
-	int named_local;
 	int invalid;
+	int error;
 
 	/* Walks the list, one source up to each comma. */
 	used = 0;
 	index = 0;
 	url = NULL;
+	local = NULL;
 	format_kind = CSS_FONT_FORMAT_UNKNOWN;
 	seen_format = 0;
 	seen_tech = 0;
 	seen_local = 0;
-	named_local = 0;
 	invalid = 0;
 	while (index <= count) {
-		/* A comma, or the end, ends the source: a valid URL is kept with its format. */
+		/* A comma, or the end, ends the source: a valid URL is kept with its format, a local() source with its name. */
 		if (index == count || tokens[index].type == CSS_TOKEN_COMMA) {
 			if (!invalid && url != NULL && format_kind != CSS_FONT_FORMAT_OTHER && used < CSS_FONT_SOURCES) {
 				sources[used] = url;
@@ -7206,12 +7208,16 @@ parser_font_sources(
 				used++;
 			}
 
-			/* A local() source on its own names a face, though no font of the system is looked up by name. */
-			if (!invalid && seen_local)
-				named_local = 1;
+			/* So is a local() source, which names a face of the system's fonts. */
+			if (!invalid && local != NULL && used < CSS_FONT_SOURCES) {
+				sources[used] = local;
+				formats[used] = CSS_FONT_FORMAT_LOCAL;
+				used++;
+			}
 
 			/* The next source starts empty. */
 			url = NULL;
+			local = NULL;
 			format_kind = CSS_FONT_FORMAT_UNKNOWN;
 			seen_format = 0;
 			seen_tech = 0;
@@ -7277,12 +7283,15 @@ parser_font_sources(
 				}
 			}
 		} else if (is_local) {
-			/* local() sources are not looked up; one is noted when it names a font as it must. */
+			/* local() names a font as it must, or the source is invalid. */
 			if (url != NULL || seen_format || seen_tech || seen_local) {
 				invalid = 1;
 			} else {
-				seen_local = parser_font_local(tokens + index + 1U, close - (index + 1U));
-				if (!seen_local)
+				seen_local = 1;
+				error = parser_font_local(state, tokens + index + 1U, close - (index + 1U), &local);
+				if (error != 0)
+					return error;
+				if (local == NULL)
 					invalid = 1;
 			}
 		} else if (is_format) {
@@ -7320,53 +7329,68 @@ parser_font_sources(
 		index = close < count ? close + 1U : count;
 	}
 
-	/* A list without a url() source leaves what an earlier src gave, except that one of local() sources takes its place. */
-	if (used == 0) {
-		if (named_local) {
-			face->source_count = 0;
-			face->local_only = 1;
-		}
+	/* A list with no source kept leaves what an earlier src gave. */
+	if (used == 0)
 		return 0;
-	}
 
 	/* This src's sources are the face's. */
 	memcpy(face->sources, sources, used * sizeof(sources[0]));
 	memcpy(face->formats, formats, used * sizeof(formats[0]));
 	face->source_count = used;
-	face->local_only = 0;
 
 	/* Succeeded: the sources are read. */
 	return 0;
 }
 
-/* Tells whether local()'s argument names a font: one string, or identifiers. */
+/*
+ * Reads local()'s argument: one string, or identifiers joined by single spaces.  *name is the name's atom, or NULL for an
+ * argument that names no font.  Returns 0 or ENOMEM.
+ */
 static int
 parser_font_local(
+	struct parser_state *state,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	struct vm_string **name)
 {
+	struct wb_units units;
 	size_t index;
 	size_t strings;
 	size_t identifiers;
+	uint16_t space;
+	int error;
 
-	/* Counts the strings and identifiers; anything else names no font. */
+	/* The strings and identifiers, the identifiers' text gathered; anything else names no font. */
+	*name = NULL;
 	strings = 0;
 	identifiers = 0;
-	for (index = 0; index < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_STRING)
+	space = ' ';
+	error = 0;
+	wb_units_init(&units);
+	for (index = 0; index < count && error == 0; index++) {
+		if (tokens[index].type == CSS_TOKEN_STRING) {
 			strings++;
-		else if (tokens[index].type == CSS_TOKEN_IDENT)
+			error = wb_units_append(&units, tokens[index].text, tokens[index].length);
+		} else if (tokens[index].type == CSS_TOKEN_IDENT) {
+			if (identifiers != 0U)
+				error = wb_units_append(&units, &space, 1U);
 			identifiers++;
-		else if (tokens[index].type != CSS_TOKEN_WHITESPACE)
+			if (error == 0)
+				error = wb_units_append(&units, tokens[index].text, tokens[index].length);
+		} else if (tokens[index].type != CSS_TOKEN_WHITESPACE) {
+			wb_units_release(&units);
 			return 0;
+		}
 	}
 
 	/* One string alone, or identifiers alone. */
-	if (strings == 1U && identifiers == 0U)
-		return 1;
-	if (strings == 0U && identifiers != 0U)
-		return 1;
-	return 0;
+	if (error == 0 && ((strings == 1U && identifiers == 0U) || (strings == 0U && identifiers != 0U))) {
+		*name = css_atom_from_units(state->heap, units.data, units.length);
+		if (*name == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&units);
+	return error;
 }
 
 /* Names the format a format() string or identifier declares. */

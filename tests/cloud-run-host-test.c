@@ -88,6 +88,9 @@ static void test_parallel(void);
 static void test_damaged_wait(void);
 static void test_rescue_full(void);
 static void test_room(void);
+static void test_numbers(void);
+static uint64_t node_of(struct child *child, const char *mount, const char *path);
+static int getattr_wait(struct child *child, const char *mount, uint64_t node, int want);
 static int64_t status_done(struct ol_watch *watch, const char *id);
 static void check_sent_once(void);
 static int delay_only_big(int set);
@@ -157,6 +160,8 @@ main(
 		test_rescue_full();
 	if (wanted(only, "room"))
 		test_room();
+	if (wanted(only, "numbers"))
+		test_numbers();
 
 	if (failures != 0) {
 		printf("cloud-run-test: FAIL (%d)\n", failures);
@@ -698,6 +703,10 @@ test_removal(void)
 	int64_t deadline;
 	pid_t accountd;
 	int error;
+	const char *name;
+	char kept[900];
+	char content[16];
+	int descriptor;
 
 	printf("== test_removal\n");
 	seed_graph();
@@ -722,8 +731,24 @@ test_removal(void)
 		mj_free(root);
 	}
 	free(answer);
-	(void)snprintf(request, sizeof(request), "{\"account\":\"" ID_A "\",\"through\":%lld,\"stay\":\"\"}", (long long)through);
-	CHECK(control(watch, OL_OP_FORGET, request, NULL) == EBUSY);
+	/* What is not sent is copied into the home before the account could go. */
+	answer = NULL;
+	CHECK(control(watch, OL_OP_KEEP, "{\"account\":\"" ID_A "\"}", &answer) == 0);
+	name = NULL;
+	root = NULL;
+	if (answer != NULL && ol_json_parse(answer, strlen(answer), &root) == 0)
+		name = ol_json_text(root, "name");
+	(void)snprintf(kept, sizeof(kept), "%s/Documents/%s/zq-u.txt", place.home, name != NULL ? name : "");
+	mj_free(root);
+	free(answer);
+	memset(content, 0, sizeof(content));
+	descriptor = open(kept, O_RDONLY);
+	CHECK(descriptor >= 0);
+	if (descriptor >= 0) {
+		CHECK(read(descriptor, content, sizeof(content) - 1U) == 6);
+		(void)close(descriptor);
+	}
+	CHECK(strcmp(content, "unsent") == 0);
 	CHECK(stat(account, &status) == 0);
 	CHECK(control(watch, OL_OP_RELEASE, "{\"account\":\"" ID_A "\"}", NULL) == 0);
 
@@ -1699,4 +1724,112 @@ cache_files(
 	}
 	(void)closedir(directory);
 	return count;
+}
+
+/* The number a program gets for a path; 0 when it cannot. */
+static uint64_t
+node_of(
+	struct child *child,
+	const char *mount,
+	const char *path)
+{
+	char answer[LINE_ROOM];
+	int error;
+
+	error = command(child, answer, sizeof(answer), "node\t%s\t%s", mount, path);
+	if (error != 0)
+		return 0;
+	return strtoull(answer, NULL, 10);
+}
+
+/* GETATTR of a number until it answers want, or ten seconds pass; the last answer. */
+static int
+getattr_wait(
+	struct child *child,
+	const char *mount,
+	uint64_t node,
+	int want)
+{
+	int64_t deadline;
+	int error;
+
+	deadline = mono_ms() + 10000;
+	for (;;) {
+		error = command(child, NULL, 0U, "getattr\t%s\t%llu", mount, (unsigned long long)node);
+		if (error == want || mono_ms() >= deadline)
+			break;
+		sleep_ms(50);
+	}
+	if (error != want)
+		printf("getattr: error %d, want %d\n", error, want);
+	return error;
+}
+
+/*
+ * A program's working directory in the mount: the numbers of folders go on
+ * naming the same folders after the daemon is killed and another starts.
+ */
+static void
+test_numbers(void)
+{
+	struct place place;
+	struct child child;
+	uint64_t a;
+	uint64_t b;
+	uint64_t made;
+	uint64_t found;
+	pid_t accountd;
+
+	printf("== test_numbers\n");
+	seed_graph();
+	ctrl_post(graph_ctrl, "/change", "{\"op\":\"put\",\"id\":\"DA\",\"parent\":\"R1\",\"name\":\"zq-A\",\"kind\":\"folder\"}");
+	ctrl_post(graph_ctrl, "/change", "{\"op\":\"put\",\"id\":\"DB\",\"parent\":\"DA\",\"name\":\"zq-B\",\"kind\":\"folder\"}");
+	ctrl_post(graph_ctrl, "/change", "{\"op\":\"put\",\"id\":\"FA\",\"parent\":\"DA\",\"name\":\"zq-in.txt\",\"content\":\"inside\"}");
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+
+	/* Folders from the service, and one made here and sent. */
+	expect_cat(&child, place.mount, "zq-A/zq-in.txt", "inside");
+	a = node_of(&child, place.mount, "zq-A");
+	b = node_of(&child, place.mount, "zq-A/zq-B");
+	CHECK(a != 0U && b != 0U);
+	CHECK(command(&child, NULL, 0U, "mkdir\t%s\tzq-M", place.mount) == 0);
+	made = node_of(&child, place.mount, "zq-M");
+	CHECK(made != 0U);
+	CHECK(command(&child, NULL, 0U, "write\t%s\tzq-M/zq-m.txt\tm", place.mount) == 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-m.txt", 1, 20000) == 1);
+	sleep_ms(500);
+	kill_daemon(&child);
+	(void)close(child.from);
+
+	/* The next daemon answers the same numbers before anything is looked up. */
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	CHECK(getattr_wait(&child, place.mount, b, 0) == 0);
+	CHECK(getattr_wait(&child, place.mount, a, 0) == 0);
+	CHECK(getattr_wait(&child, place.mount, made, 0) == 0);
+	found = node_of(&child, place.mount, "zq-A/zq-B");
+	CHECK(found == b);
+	found = node_of(&child, place.mount, "zq-A");
+	CHECK(found == a);
+	found = node_of(&child, place.mount, "zq-M");
+	CHECK(found == made);
+	kill_daemon(&child);
+	(void)close(child.from);
+
+	/* While no daemon runs, one folder is removed and one renamed at the service. */
+	ctrl_post(graph_ctrl, "/change", "{\"op\":\"delete\",\"id\":\"DB\"}");
+	ctrl_post(graph_ctrl, "/change", "{\"op\":\"move\",\"id\":\"DA\",\"name\":\"zq-A2\"}");
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	expect_cat(&child, place.mount, "zq-A2/zq-in.txt", "inside");
+	CHECK(getattr_wait(&child, place.mount, b, ESTALE) == ESTALE);
+	CHECK(getattr_wait(&child, place.mount, a, 0) == 0);
+	found = node_of(&child, place.mount, "zq-A2");
+	CHECK(found == a);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
 }

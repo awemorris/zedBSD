@@ -31,7 +31,7 @@ sources="tests/browser-library-view-host-test.c $shell/library-view.c $shell/lib
 	$ui/canvas.c $ui/drop-look.c $ui/text.c $ui/icons.c $ui/icons-line.c $ui/theme.c $ui/input.c
 	$ui/scroll.c $ui/scroll-bar.c $ui/text-touch.c $ui/text-bar.c $ui/text-select.c $ui/ui.c
 	$ui/widgets.c $ui/field.c $ui/text-area.c $ui/list.c $ui/cards.c
-	$keiland/gesture.c $keiland/motion.c $keiland/scroll.c $keiland/translate.c
+	$keiland/gesture.c $keiland/motion.c $keiland/scroll.c $keiland/scroll-pad.c $keiland/translate.c
 	$desktop/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c
 	userland/base/libz/checksum.c $desktop/libpng/read.c"
 flags="-std=gnu11 -D_GNU_SOURCE -g -Wall -Wextra -Werror -I$out/include -I. -I$ui -I$desktop/libtruetype -I$desktop/browser"

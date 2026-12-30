@@ -23,6 +23,12 @@
 /* The length of the module header in words. */
 #define MODULE_HEADER		5U
 
+/*
+ * The most operands of an instruction with a string: room for two ids and a
+ * name of 263 bytes (libGLESv2's longest) with its zero byte.
+ */
+#define MODULE_STRING_OPERANDS	72U
+
 static void module_grow(struct glsl_module *module, struct glsl_words *words, size_t more);
 static uint32_t module_hash(const uint32_t *words, size_t count);
 static uint32_t module_find(struct glsl_module *module, uint32_t hash, const uint32_t *words, size_t count);
@@ -64,6 +70,10 @@ glsl_module_id(
 {
 	uint32_t id;
 
+	/* A web page's module hands out no id past its limit. */
+	if (module->limited && module->next_id > GLSL_WEBGL_IDS)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
 	/* The id, and the next one after it. */
 	id = module->next_id;
 	module->next_id++;
@@ -83,6 +93,15 @@ glsl_words_add(
 	const uint32_t *operands,
 	unsigned count)
 {
+	/* A longer instruction than SPIR-V's 16-bit word count allows fails the link. */
+	if (count >= 0xffffU)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
+	/* A web page's module is bounded in all. */
+	module->words += (size_t)count + 1U;
+	if (module->limited && module->words > GLSL_WEBGL_WORDS)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
 	/* Room for the instruction. */
 	module_grow(module, words, (size_t)count + 1U);
 
@@ -106,15 +125,15 @@ glsl_words_string(
 	unsigned before_count,
 	const char *text)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t operands[MODULE_STRING_OPERANDS];
 	size_t length;
 	size_t string_words;
 
 	/* The string's words, at least one zero byte after it. */
 	length = strlen(text);
 	string_words = length / 4U + 1U;
-	if (before_count + string_words > GLSL_MAX_OPERANDS) {
-		length = (GLSL_MAX_OPERANDS - before_count - 1U) * 4U;
+	if (before_count + string_words > MODULE_STRING_OPERANDS) {
+		length = (MODULE_STRING_OPERANDS - before_count - 1U) * 4U;
 		string_words = length / 4U + 1U;
 	}
 
@@ -144,8 +163,8 @@ glsl_module_declare(
 	unsigned count,
 	int unique)
 {
-	uint32_t key[GLSL_MAX_OPERANDS + 1U];
-	uint32_t words[GLSL_MAX_OPERANDS];
+	uint32_t small[GLSL_MAX_OPERANDS + 1U];
+	uint32_t *key;
 	uint32_t hash;
 	uint32_t id;
 	unsigned result_at;
@@ -157,6 +176,11 @@ glsl_module_declare(
 	if (opcode == SPV_OP_CONSTANT || opcode == SPV_OP_CONSTANT_COMPOSITE ||
 	    opcode == SPV_OP_CONSTANT_TRUE || opcode == SPV_OP_CONSTANT_FALSE)
 		result_at = 1U;
+
+	/* Room for the key: a struct's members or a composite's parts can be any number. */
+	key = small;
+	if (count > GLSL_MAX_OPERANDS)
+		key = glsl_alloc(module->arena, ((size_t)count + 1U) * sizeof(*key));
 
 	/* The key: the opcode and the operands but the result id. */
 	key[0] = opcode;
@@ -176,12 +200,11 @@ glsl_module_declare(
 			return id;
 	}
 
-	/* A new declaration with a new id. */
+	/* A new declaration with a new id, in the key's place for it. */
 	id = glsl_module_id(module);
-	memcpy(words, operands, count * sizeof(uint32_t));
-	words[result_at] = id;
+	key[result_at + 1U] = id;
 	offset = module->globals.count;
-	glsl_words_add(module, &module->globals, opcode, words, count);
+	glsl_words_add(module, &module->globals, opcode, key + 1U, count);
 
 	/* It is found again by its key (a unique one never is). */
 	if (!unique)
@@ -247,10 +270,11 @@ glsl_module_composite(
 	const uint32_t *parts,
 	unsigned count)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	uint32_t id;
 
 	/* OpConstantComposite type id parts... */
+	operands = glsl_alloc(module->arena, ((size_t)count + 2U) * sizeof(*operands));
 	operands[0] = type;
 	operands[1] = 0U;
 	memcpy(operands + 2, parts, count * sizeof(uint32_t));

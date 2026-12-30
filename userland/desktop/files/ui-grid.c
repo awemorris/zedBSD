@@ -15,6 +15,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <keiland/keiland.h>
 
@@ -59,6 +60,7 @@ static int grid_trash_buttons(struct fm_app *app, struct kl_canvas *canvas, cons
 static int grid_scope_chips(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
 static int grid_button(struct fm_app *app, struct kl_canvas *canvas, int right, int y, const char *label, int index, int enabled);
 static void grid_thumbnail(struct kl_canvas *canvas, const struct kl_image *thumb, float x, float y, float size);
+static int grid_unanswered(const struct fm_tab *tab);
 
 /*
  * Draws the content panel for the place the tab shows.
@@ -73,6 +75,7 @@ fm_grid_draw(
 	struct fm_tab *tab;
 	char message[512];
 	uint64_t waited;
+	int unanswered;
 
 	/* The panel. */
 	grid_panel(app, canvas, area);
@@ -104,8 +107,8 @@ fm_grid_draw(
 	app->layout.content_height = 0;
 	app->layout.items = inner;
 
-	/* A folder not listed yet shows nothing for a moment, then says that it is loading, and later that it still waits. */
-	if (tab->listed == 0 && tab->reading != NULL) {
+	/* A folder none of whose names came yet shows nothing for a moment, then says that it is loading, and later that it still waits. */
+	if (tab->listed == 0 && tab->named == 0 && tab->reading != NULL) {
 		waited = fm_ui_waited(app);
 		if (waited >= FM_WAITING_MS) {
 			grid_message(app, canvas, &inner, kl_tr("Loading\xe2\x80\xa6"), kl_tr("Still waiting for an answer."));
@@ -115,9 +118,12 @@ fm_grid_draw(
 		return;
 	}
 
-	/* A folder that could not be read says so. */
+	/* A folder that could not be read says so, and a mount whose server does not answer says that. */
 	if (tab->listing.error != 0) {
 		snprintf(message, sizeof(message), "%s", kl_tr("This folder can't be opened."));
+		unanswered = grid_unanswered(tab);
+		if (unanswered != 0)
+			snprintf(message, sizeof(message), "%s", kl_tr("The server doesn't answer."));
 		grid_message(app, canvas, &inner, message, NULL);
 		return;
 	}
@@ -243,9 +249,11 @@ fm_grid_entry_icon(
 		return;
 	}
 
-	/* A picture with a path shows its thumbnail, once it is made (it is asked for until then). */
+	/* A picture with a path shows its thumbnail, once it is made (it is asked for until then); none is asked before its time of change is known. */
 	thumb = NULL;
-	kind = fm_thumb_kind(entry);
+	kind = 0;
+	if (entry->known != 0)
+		kind = fm_thumb_kind(entry);
 	if (kind != 0)
 		thumb = fm_thumb_get(app, entry->path, entry->modified);
 	if (thumb != NULL) {
@@ -333,12 +341,16 @@ grid_title(
 		room = area->width / 2;
 	left += kl_text_draw_fit(app->text, canvas, left, baseline, name, GRID_TEXT_TITLE, 1, room, FM_COLOR_TEXT) + 12;
 
-	/* How many items, after it, quietly, where there is room (a search still walking says so); none for a folder not listed yet. */
+	/* How many items, after it, quietly, where there is room (a search still walking and a folder still being asked say so); none for a folder with no names yet. */
 	if (tab->listing.error != 0)
 		return;
-	if (tab->listed == 0 && tab->reading != NULL)
+	if (tab->listed == 0 && tab->named == 0 && tab->reading != NULL)
 		return;
 	fm_dir_items_text((long)tab->listing.count, count, sizeof(count));
+	if (tab->named != 0) {
+		snprintf(items, sizeof(items), "%s", count);
+		(void)kl_tr_format(count, sizeof(count), kl_tr("{1}, loading\xe2\x80\xa6"), items, (const char *)NULL);
+	}
 	if (location->kind == FM_LOCATION_SEARCH && app->search.active != 0) {
 		snprintf(items, sizeof(items), "%s", count);
 		(void)kl_tr_format(count, sizeof(count), kl_tr("{1}, searching\xe2\x80\xa6"), items, (const char *)NULL);
@@ -523,10 +535,12 @@ grid_cell(
 		return;
 	}
 
-	/* The detail: a folder's item count, a cloud web link's label, or a file's size. */
-	if (entry->folder != 0) {
-		if (entry->child_count < 0)
-			entry->child_count = fm_dir_count(entry->path, app->show_hidden);
+	/* The detail: a folder's item count, a cloud web link's label, or a file's size; nothing for an item still being asked about. */
+	if (entry->known == 0) {
+		detail[0] = '\0';
+	} else if (entry->folder != 0) {
+		if (entry->child_count == FM_COUNT_UNKNOWN)
+			fm_count_want(app, entry);
 		fm_dir_items_text(entry->child_count, detail, sizeof(detail));
 	} else if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
 		   fm_cloud_inside(app, entry->path) != 0) {
@@ -794,4 +808,24 @@ grid_thumbnail(
 
 	/* The picture. */
 	kl_canvas_image(canvas, thumb, left, top, (float)width, (float)height, 3.0f, 1.0f);
+}
+
+/* Tells whether the shown folder failed because its server did not answer: such an error, under a mount. */
+static int
+grid_unanswered(
+	const struct fm_tab *tab)
+{
+	char mount[FM_PATH_MAX];
+	int unanswered;
+
+	/* The computer's own disk has no server to answer. */
+	unanswered = fm_dir_unanswered(tab->listing.error);
+	if (unanswered == 0)
+		return 0;
+	fm_mounts_of(tab->history[tab->history_index].location.path, mount, sizeof(mount));
+	if (mount[0] == '\0')
+		return 0;
+
+	/* A mount whose server did not answer. */
+	return 1;
 }

@@ -299,6 +299,13 @@ running capture and monitor streams and tells those who subscribed to the
 recordings when either count changes, so that the desktop can show that
 something is being recorded.
 
+A screen recording ([keiland.md, Screen recording](keiland.md#screen-recording))
+takes the system's sound with a monitor stream and the microphone with a
+capture stream, each only when the person chose it, both opened by
+`keiland-recorder` itself. It mixes them into one AAC track laid on the
+pictures' times. A source that cannot be opened or is lost leaves silence, and
+the recording says at its end that it is missing or incomplete.
+
 Rates are converted by `asrc.c`, a polyphase Kaiser-windowed sinc, for
 application streams (at the rates' nominal ratio) and for daemon endpoints
 such as Bluetooth (with a controller that follows the clock difference);
@@ -371,7 +378,10 @@ each written by one side only and placed on a cache line of its own:
   what has been heard, for latency and lip-sync; for a capture or monitor
   stream, the position `audiod` has written to and the time of that position,
   set each period before `write_position` (a capture's is when the sound came
-  in, a monitor's when the sample there is heard, which may lie ahead). A
+  in, a monitor's when the sample there is heard, which may lie ahead). What
+  is heard is reckoned from the output the streams play to (the call's while
+  one flows): the kernel device's ring, or, with a kernel device or without
+  one, a daemon's sink's ring and the latency the daemon tells. A
   reader takes sample p to be at
   `played_time_ns + (p - played_position) / rate`; after a rest or a dropped
   period the times jump;

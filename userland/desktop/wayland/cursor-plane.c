@@ -14,7 +14,9 @@
  * image is copied into the plane's swapchain image first.  Only standard
  * Vulkan is used: an output without such a plane composes the cursor as
  * before.  A drag, a client's cursor without a host-written image or larger
- * than the plane, and a pointer on another display are composed too.
+ * than the plane, a pointer on another display, and every cursor while a
+ * display mirrors the desktop (its picture is a copy of the frames) are
+ * composed too.
  *
  * Since ws213-p004 the cursor thread (cursor-thread.c) presents the plane
  * from the cursor's box, where the input thread writes the pointer's
@@ -32,6 +34,7 @@
 #include "compose.h"
 #include "bridge.h"
 #include "cursor-thread.h"
+#include "record.h"
 #include "extras.h"
 
 #include <stdio.h>
@@ -554,9 +557,10 @@ kwl_cursor_plane_hold(
 /*
  * Finds what the plane shows: 1 with an image and its hotspot, 0 for
  * nothing, -1 when the cursor must be composed (a drag, an image the
- * plane cannot show, a rotated output, a client's cursor on an output at
- * another scale).  The output the pointer is on
- * is the cursor thread's to judge, from the box.
+ * plane cannot show, a rotated output, a screen being recorded, a display
+ * that mirrors the desktop, a client's cursor on an output at another
+ * scale).  The output the pointer is on is the cursor thread's to judge,
+ * from the box.
  */
 static int
 plane_state(
@@ -575,6 +579,16 @@ plane_state(
 	 */
 	plane = &server->compose->cursor_plane;
 	if (server->compose->rotation != KWL_ROTATE_0)
+		return -1;
+
+	/* A screen being recorded has the cursor in its frames (record.c). */
+	state = kwl_record_active();
+	if (state)
+		return -1;
+
+	/* A display that mirrors the desktop shows a copy of the frames, which the plane is not in (heads.c). */
+	state = kwl_overlay_mirrored(server);
+	if (state)
 		return -1;
 
 	/* The cursor as the frames would draw it. */

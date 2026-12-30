@@ -80,11 +80,11 @@ static const struct webaudio_param_info constant_params[] = {
 };
 
 const struct webaudio_kind webaudio_kind_buffer_source = {
-	"buffer-source", 0, 1, sizeof(struct buffer_source), 0, NULL, buffer_close, buffer_process, buffer_params, 2
+	"buffer-source", 0, 1, sizeof(struct buffer_source), 0, NULL, buffer_close, buffer_process, buffer_params, 2, 0
 };
 
 const struct webaudio_kind webaudio_kind_constant = {
-	"constant", 0, 1, sizeof(struct webaudio_source), 0, NULL, NULL, constant_process, constant_params, 1
+	"constant", 0, 1, sizeof(struct webaudio_source), 0, NULL, NULL, constant_process, constant_params, 1, 0
 };
 
 /*
@@ -499,11 +499,10 @@ buffer_process(
 
 	stopping = webaudio_source_window(&source->source, quantum, &first, &last);
 
-	/* No samples: silent, and done once it has begun. */
+	/* No samples: silent, and done at once, whatever its start and stop. */
 	if (source->buffer == NULL || source->buffer->length == 0) {
 		source_silence(node);
-		if (first < WEBAUDIO_QUANTUM || stopping)
-			webaudio_source_finish(&source->source);
+		webaudio_source_finish(&source->source);
 		return;
 	}
 

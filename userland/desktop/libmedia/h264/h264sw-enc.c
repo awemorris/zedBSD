@@ -8,9 +8,14 @@
 /*
  * Software H.264 Constrained Baseline encoder (CAVLC, I and P slices,
  * low-latency, zero B-frames) registered as a libmedia encoding back end.
+ * A picture is coded as one slice for each of its bands (h264enc-band.h),
+ * at the configured quantizer, or under CBR and VBR at the one the bit rate
+ * control chooses (h264enc-rate.h).
  */
 
+#include "h264enc-band.h"
 #include "h264enc-bits.h"
+#include "h264enc-mb.h"
 #include "h264enc-residual.h"
 #include "userland/desktop/libmedia/media-private.h"
 
@@ -19,49 +24,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Bitstream scratch capacity for one encoded access unit (4 MiB). */
-#define H264ENC_BUF_CAP		(4U * 1024U * 1024U)
+/* The level_idc a stream has unless it needs a higher one, level 4.1. */
+#define H264ENC_LEVEL_MIN	41U
+
+/* Under a rate control, unchanged macroblocks are written again while fewer than one in this many changed. */
+#define H264ENC_STILL_PART	10U
 
 /* Minimum and maximum quantizer values in H.264. */
 #define H264ENC_QP_MIN		10U
 #define H264ENC_QP_MAX		51U
-
-/*
- * Per-instance software H.264 encoder state.
- */
-struct h264sw_enc {
-	uint32_t width;
-	uint32_t height;
-	uint32_t mb_w;
-	uint32_t mb_h;
-	uint32_t stride_y;
-	uint32_t stride_c;
-	uint32_t qp;
-	uint32_t key_interval;
-	uint32_t frame_num;
-	uint32_t idr_id;
-	uint32_t frames_since_idr;
-	int force_idr;
-	uint8_t *ps_buf;
-	size_t ps_len;
-	uint8_t *au_buf;
-	size_t au_len;
-	int has_packet;
-	int64_t pkt_time;
-	int pkt_key;
-	int draining;
-	uint8_t *cur_y;
-	uint8_t *cur_u;
-	uint8_t *cur_v;
-	uint8_t *ref_y;
-	uint8_t *ref_u;
-	uint8_t *ref_v;
-	uint8_t *nz_y;
-	uint8_t *nz_u;
-	uint8_t *nz_v;
-	uint8_t *rbsp;
-	struct media_encoder_stats stats;
-};
 
 static int enc_query(unsigned codec, struct media_encoder_info *infos, unsigned capacity, unsigned *count);
 static int enc_open(const struct media_encoder_config *config, void **state);
@@ -73,10 +44,12 @@ static int enc_parameter_sets(const void *state, const uint8_t **data, size_t *s
 static void enc_stats(const void *state, struct media_encoder_stats *stats);
 static void enc_close(void *state);
 
-static int build_parameter_sets(struct h264sw_enc *enc);
-static void copy_picture_planes(struct h264sw_enc *enc, const struct media_encoder_picture *pic, unsigned fmt);
-static int encode_frame(struct h264sw_enc *enc, int is_idr);
-static uint8_t clip_u8(int32_t v);
+static int code_fixed(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr, unsigned flags);
+static int code_rated(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr, int64_t time_us);
+static void share_again(struct h264sw_enc *enc, uint32_t changed, uint64_t budget);
+static int build_parameter_sets(struct h264sw_enc *enc, const struct media_encoder_config *config);
+static uint32_t choose_level(const struct h264sw_enc *enc, const struct media_encoder_config *config);
+static void write_video_signal_type(struct h264enc_bits *bits, const struct media_encoder_config *config);
 
 /* Software H.264 encoder operations table. */
 const struct media_encoder_ops media_h264sw_encoder_ops = {
@@ -151,6 +124,7 @@ enc_open(
 	size_t y_bytes;
 	size_t c_bytes;
 	size_t mb_count;
+	int error;
 	if (config == NULL || state == NULL)
 		return EINVAL;
 	if (config->codec != MEDIA_CODEC_H264)
@@ -170,6 +144,7 @@ enc_open(
 	enc->mb_h = (config->height + 15U) / 16U;
 	enc->stride_y = enc->mb_w * 16U;
 	enc->stride_c = enc->mb_w * 8U;
+	enc->input = config->input;
 	enc->qp = config->qp > 0U ? config->qp : 26U;
 	if (enc->qp < H264ENC_QP_MIN)
 		enc->qp = H264ENC_QP_MIN;
@@ -177,6 +152,13 @@ enc_open(
 		enc->qp = H264ENC_QP_MAX;
 	enc->key_interval = config->key_interval > 0U ? config->key_interval : 60U;
 	enc->force_idr = 1;
+
+	/* CBR and VBR choose each picture's quantizer by the bits the pictures take. */
+	if ((config->rate_control == MEDIA_ENCODER_RATE_CBR || config->rate_control == MEDIA_ENCODER_RATE_VBR) &&
+	    config->bitrate > 0U) {
+		enc->rate_on = 1;
+		h264enc_rate_init(&enc->rate, config->bitrate, config->max_bitrate);
+	}
 	y_bytes = (size_t)enc->stride_y * (size_t)(enc->mb_h * 16U);
 	c_bytes = (size_t)enc->stride_c * (size_t)(enc->mb_h * 8U);
 	mb_count = (size_t)enc->mb_w * (size_t)enc->mb_h;
@@ -189,26 +171,51 @@ enc_open(
 	enc->nz_y = (uint8_t *)calloc(mb_count, 16U);
 	enc->nz_u = (uint8_t *)calloc(mb_count, 4U);
 	enc->nz_v = (uint8_t *)calloc(mb_count, 4U);
+	enc->coded_qp = (uint8_t *)malloc(mb_count);
+	enc->mb_state = (uint8_t *)calloc(1U, mb_count);
 	enc->ps_buf = (uint8_t *)malloc(256U);
-	enc->au_buf = (uint8_t *)malloc(H264ENC_BUF_CAP);
-	enc->rbsp = (uint8_t *)malloc(H264ENC_BUF_CAP);
 	if (enc->cur_y == NULL || enc->cur_u == NULL || enc->cur_v == NULL ||
 	    enc->ref_y == NULL || enc->ref_u == NULL || enc->ref_v == NULL ||
 	    enc->nz_y == NULL || enc->nz_u == NULL || enc->nz_v == NULL ||
-	    enc->ps_buf == NULL || enc->au_buf == NULL || enc->rbsp == NULL) {
+	    enc->coded_qp == NULL || enc->mb_state == NULL ||
+	    enc->ps_buf == NULL) {
 		enc_close(enc);
 		return ENOMEM;
 	}
+
+	/* NV12's chroma pairs are kept as they come, to compare the next picture with. */
+	if (config->input == MEDIA_ENCODER_INPUT_NV12) {
+		enc->cur_uv = (uint8_t *)calloc(1U, (size_t)enc->stride_y * (size_t)(enc->mb_h * 8U));
+		if (enc->cur_uv == NULL) {
+			enc_close(enc);
+			return ENOMEM;
+		}
+	}
+
+	/* No macroblock is written yet. */
+	memset(enc->coded_qp, 255, mb_count);
+
 	h264enc_residual_init();
-	if (build_parameter_sets(enc) != 0) {
+	h264enc_mb_tables(enc);
+	if (build_parameter_sets(enc, config) != 0) {
 		enc_close(enc);
 		return EINVAL;
+	}
+
+	/* The bands the picture is coded in, and their buffers. */
+	error = h264enc_bands_open(enc, config);
+	if (error != 0) {
+		enc_close(enc);
+		return error;
 	}
 	*state = enc;
 	return 0;
 }
 
-/* Accepts one CPU picture (or NULL to drain) and encodes it immediately. */
+/*
+ * Accepts one CPU picture (or NULL to drain) and encodes it immediately,
+ * time_us being when it was taken.
+ */
 static int
 enc_send(
 	void *state,
@@ -218,18 +225,20 @@ enc_send(
 {
 	struct h264sw_enc *enc;
 	int is_idr;
-	unsigned fmt;
 	int error;
+
+	/* A NULL picture drains: the packet that waits is the last one. */
 	enc = (struct h264sw_enc *)state;
 	if (picture == NULL) {
 		enc->draining = 1;
 		return 0;
 	}
+
+	/* One picture's packet waits at a time. */
 	if (enc->has_packet != 0)
 		return EAGAIN;
-	fmt = picture->plane[2] != NULL ?
-	      MEDIA_ENCODING_FORMAT_I420 : MEDIA_ENCODING_FORMAT_NV12;
-	copy_picture_planes(enc, picture, fmt);
+
+	/* A key picture when one is forced or due, else one predicted from the one before. */
 	is_idr = 0;
 	if (enc->force_idr != 0 || (flags & MEDIA_ENCODE_FORCE_KEY) != 0U ||
 	    enc->frames_since_idr >= enc->key_interval) {
@@ -240,22 +249,28 @@ enc_send(
 	} else {
 		enc->frames_since_idr++;
 	}
-	{
-		uint32_t saved_qp;
-		saved_qp = enc->qp;
-		if ((flags & MEDIA_ENCODE_HIGH_QUALITY) != 0U && enc->qp > 8U)
-			enc->qp = 8U;
-		error = encode_frame(enc, is_idr);
-		enc->qp = saved_qp;
-	}
-	if (error != 0)
+
+	/* At the configured quantizer, or at the one the rate control chooses. */
+	if (enc->rate_on != 0)
+		error = code_rated(enc, picture, is_idr, time_us);
+	else
+		error = code_fixed(enc, picture, is_idr, flags);
+
+	/* A picture that failed leaves the planes of the decoder behind, so the next one is a key picture. */
+	if (error != 0) {
+		enc->force_idr = 1;
 		return error;
+	}
+
+	/* The packet waits, and the numbers of the next picture are counted on. */
 	enc->pkt_time = time_us;
 	enc->pkt_key = is_idr;
 	enc->has_packet = 1;
 	enc->frame_num = (enc->frame_num + 1U) & 15U;
 	if (is_idr != 0)
 		enc->idr_id = (enc->idr_id + 1U) & 7U;
+
+	/* Succeeded: the picture is coded. */
 	return 0;
 }
 
@@ -283,7 +298,7 @@ enc_receive(
 	return 0;
 }
 
-/* Updates target bitrate by adjusting QP slightly within safe bounds. */
+/* Changes the bit rates of a CBR or VBR encoder from the next picture on. */
 static int
 enc_set_rate(
 	void *state,
@@ -291,14 +306,16 @@ enc_set_rate(
 	uint32_t max_bitrate)
 {
 	struct h264sw_enc *enc;
-	(void)max_bitrate;
+
+	/* Only a rate control has bit rates to change. */
 	enc = (struct h264sw_enc *)state;
-	if (bitrate < 500000U)
-		enc->qp = 34U;
-	else if (bitrate < 2000000U)
-		enc->qp = 28U;
-	else
-		enc->qp = 24U;
+	if (enc->rate_on == 0 || bitrate == 0U)
+		return EINVAL;
+
+	/* The new rates count from the next picture. */
+	h264enc_rate_set(&enc->rate, bitrate, max_bitrate);
+
+	/* Succeeded: the next picture is coded to them. */
 	return 0;
 }
 
@@ -357,25 +374,172 @@ enc_close(
 	if (state == NULL)
 		return;
 	enc = (struct h264sw_enc *)state;
+
+	/* The bands go first: their threads end before the planes they code into. */
+	h264enc_bands_close(enc);
+
 	free(enc->cur_y);
 	free(enc->cur_u);
 	free(enc->cur_v);
+	free(enc->cur_uv);
 	free(enc->ref_y);
 	free(enc->ref_u);
 	free(enc->ref_v);
 	free(enc->nz_y);
 	free(enc->nz_u);
 	free(enc->nz_v);
+	free(enc->coded_qp);
+	free(enc->mb_state);
 	free(enc->ps_buf);
-	free(enc->au_buf);
-	free(enc->rbsp);
 	free(enc);
+}
+
+/*
+ * Codes a picture at the configured quantizer, or for one asked in high
+ * quality at a finer one, each macroblock loaded as it is coded.
+ */
+static int
+code_fixed(
+	struct h264sw_enc *enc,
+	const struct media_encoder_picture *picture,
+	int is_idr,
+	unsigned flags)
+{
+	uint32_t configured;
+	int error;
+
+	/* The finer quantizer lasts for this picture alone. */
+	configured = enc->qp;
+	if ((flags & MEDIA_ENCODE_HIGH_QUALITY) != 0U && enc->qp > 8U)
+		enc->qp = 8U;
+	error = h264enc_bands_encode(enc, picture, is_idr, 0);
+	enc->qp = configured;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is coded. */
+	return 0;
+}
+
+/*
+ * Codes a picture under a rate control: loads it, chooses its quantizer and
+ * each band's share of its budget by how much of it changed, codes it, and
+ * accounts what it took.  A picture asked in high quality is coded like any
+ * other.
+ */
+static int
+code_rated(
+	struct h264sw_enc *enc,
+	const struct media_encoder_picture *picture,
+	int is_idr,
+	int64_t time_us)
+{
+	struct h264enc_band *band;
+	uint64_t budget;
+	uint64_t qp_sum;
+	uint32_t macroblocks;
+	uint32_t changed;
+	uint32_t expected;
+	uint32_t written;
+	uint32_t index;
+	int error;
+
+	/* How much of the picture changed. */
+	h264enc_bands_load(enc, picture);
+	macroblocks = enc->mb_w * enc->mb_h;
+	changed = 0U;
+	for (index = 0U; index < enc->band_count; index++)
+		changed += enc->bands[index].changed;
+	if (is_idr != 0)
+		changed = macroblocks;
+
+	/* The picture's quantizer and budget, and each band's share of twice its part, before its rows are made coarser. */
+	enc->qp = h264enc_rate_picture(&enc->rate, time_us, changed, macroblocks, is_idr, &budget);
+	for (index = 0U; index < enc->band_count; index++) {
+		band = &enc->bands[index];
+		expected = band->changed;
+		if (is_idr != 0)
+			expected = band->rows * enc->mb_w;
+		band->share = 0U;
+		if (changed > 0U)
+			band->share = budget * expected * 2U / changed;
+	}
+
+	/* A picture that hardly changed also brings coarse macroblocks up, with what its budget leaves. */
+	for (index = 0U; index < enc->band_count; index++)
+		enc->bands[index].quota = 0U;
+	if (is_idr == 0 && changed * H264ENC_STILL_PART < macroblocks)
+		share_again(enc, changed, budget);
+
+	/* The slices. */
+	error = h264enc_bands_encode(enc, picture, is_idr, 1);
+	if (error != 0)
+		return error;
+
+	/* What the picture took. */
+	written = 0U;
+	qp_sum = 0U;
+	for (index = 0U; index < enc->band_count; index++) {
+		written += enc->bands[index].written;
+		qp_sum += enc->bands[index].qp_sum;
+	}
+	h264enc_rate_done(&enc->rate, (uint64_t)enc->au_len * 8U, written, qp_sum);
+
+	/* Succeeded: the picture is coded and accounted. */
+	return 0;
+}
+
+/*
+ * Shares the coarse macroblocks the budget has room to write again among the
+ * bands, each by its part of all the coarse ones.
+ */
+static void
+share_again(
+	struct h264sw_enc *enc,
+	uint32_t changed,
+	uint64_t budget)
+{
+	struct h264enc_band *band;
+	uint64_t spare;
+	uint32_t coarse;
+	uint32_t before;
+	uint32_t upto;
+	uint32_t index;
+
+	/* The coarse macroblocks, and how many of them there is room for. */
+	coarse = 0U;
+	for (index = 0U; index < enc->band_count; index++)
+		coarse += enc->bands[index].coarse;
+	if (coarse == 0U)
+		return;
+	spare = h264enc_rate_spare(&enc->rate, changed, budget);
+	if (spare > coarse)
+		spare = coarse;
+
+	/*
+	 * They are written finer than quantizer 26 only when this picture writes
+	 * every one: while some have to wait, the bits go to more of them.
+	 */
+	enc->again_qp = enc->qp;
+	if (enc->again_qp > H264ENC_RATE_QP_STILL || spare < coarse)
+		enc->again_qp = H264ENC_RATE_QP_STILL;
+
+	/* Each band's part of them, counted from the first band on so that the parts add up to all. */
+	before = 0U;
+	upto = 0U;
+	for (index = 0U; index < enc->band_count; index++) {
+		band = &enc->bands[index];
+		upto += band->coarse;
+		band->quota = (uint32_t)(spare * upto / coarse) - before;
+		before += band->quota;
+	}
 }
 
 /* Encodes Constrained Baseline SPS and PPS into enc->ps_buf. */
 static int
 build_parameter_sets(
-	struct h264sw_enc *enc)
+	struct h264sw_enc *enc,
+	const struct media_encoder_config *config)
 {
 	struct h264enc_bits bw;
 	uint8_t tmp[128];
@@ -388,7 +552,7 @@ build_parameter_sets(
 	h264enc_bits_init(&bw, tmp, sizeof(tmp));
 	h264enc_bits_put(&bw, 66U, 8U);
 	h264enc_bits_put(&bw, 0x40U, 8U);
-	h264enc_bits_put(&bw, 41U, 8U);
+	h264enc_bits_put(&bw, choose_level(enc, config), 8U);
 	h264enc_bits_ue(&bw, 0U);
 	h264enc_bits_ue(&bw, 0U);
 	h264enc_bits_ue(&bw, 2U);
@@ -413,7 +577,7 @@ build_parameter_sets(
 	h264enc_bits_put(&bw, 1U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
-	h264enc_bits_put(&bw, 0U, 1U);
+	write_video_signal_type(&bw, config);
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
@@ -462,543 +626,72 @@ build_parameter_sets(
 	return 0;
 }
 
-/* Copies input NV12 or I420 picture into macroblock-padded planar buffers. */
-static void
-copy_picture_planes(
-	struct h264sw_enc *enc,
-	const struct media_encoder_picture *pic,
-	unsigned fmt)
-{
-	uint32_t y;
-	uint32_t x;
-	uint32_t cw;
-	uint32_t ch;
-	const uint8_t *src_y;
-	const uint8_t *src_u;
-	const uint8_t *src_v;
-	for (y = 0U; y < enc->height; y++) {
-		src_y = pic->plane[0] + (size_t)y * pic->stride[0];
-		memcpy(enc->cur_y + (size_t)y * enc->stride_y, src_y,
-		       enc->width);
-		for (x = enc->width; x < enc->stride_y; x++) {
-			enc->cur_y[(size_t)y * enc->stride_y + x] =
-				src_y[enc->width - 1U];
-		}
-	}
-	for (y = enc->height; y < enc->mb_h * 16U; y++) {
-		memcpy(enc->cur_y + (size_t)y * enc->stride_y,
-		       enc->cur_y + (size_t)(enc->height - 1U) * enc->stride_y,
-		       enc->stride_y);
-	}
-	cw = (enc->width + 1U) / 2U;
-	ch = (enc->height + 1U) / 2U;
-	for (y = 0U; y < ch; y++) {
-		if (fmt == MEDIA_ENCODING_FORMAT_I420) {
-			src_u = pic->plane[1] + (size_t)y * pic->stride[1];
-			src_v = pic->plane[2] + (size_t)y * pic->stride[2];
-			memcpy(enc->cur_u + (size_t)y * enc->stride_c, src_u,
-			       cw);
-			memcpy(enc->cur_v + (size_t)y * enc->stride_c, src_v,
-			       cw);
-		} else {
-			src_u = pic->plane[1] + (size_t)y * pic->stride[1];
-			for (x = 0U; x < cw; x++) {
-				enc->cur_u[(size_t)y * enc->stride_c + x] =
-					src_u[x * 2U];
-				enc->cur_v[(size_t)y * enc->stride_c + x] =
-					src_u[x * 2U + 1U];
-			}
-		}
-		for (x = cw; x < enc->stride_c; x++) {
-			enc->cur_u[(size_t)y * enc->stride_c + x] =
-				enc->cur_u[(size_t)y * enc->stride_c + cw - 1U];
-			enc->cur_v[(size_t)y * enc->stride_c + x] =
-				enc->cur_v[(size_t)y * enc->stride_c + cw - 1U];
-		}
-	}
-	for (y = ch; y < enc->mb_h * 8U; y++) {
-		memcpy(enc->cur_u + (size_t)y * enc->stride_c,
-		       enc->cur_u + (size_t)(ch - 1U) * enc->stride_c,
-		       enc->stride_c);
-		memcpy(enc->cur_v + (size_t)y * enc->stride_c,
-		       enc->cur_v + (size_t)(ch - 1U) * enc->stride_c,
-		       enc->stride_c);
-	}
-}
-
-static int
-compute_luma_nc(
+/*
+ * Chooses the level_idc of the SPS: the configured one, else the lowest from
+ * 4.1 on whose frame size and macroblock rate hold the stream, else 5.2.
+ */
+static uint32_t
+choose_level(
 	const struct h264sw_enc *enc,
-	uint32_t mbx,
-	uint32_t mby,
-	uint32_t bx,
-	uint32_t by)
+	const struct media_encoder_config *config)
 {
-	int have_a;
-	int have_b;
-	int na;
-	int nb;
-	uint32_t a_idx;
-	uint32_t b_idx;
-	have_a = (bx > 0U || mbx > 0U);
-	have_b = (by > 0U || mby > 0U);
-	na = 0;
-	nb = 0;
-	if (have_a) {
-		uint32_t ax;
-		uint32_t amb;
-		ax = bx > 0U ? bx - 1U : 3U;
-		amb = bx > 0U ? (mby * enc->mb_w + mbx) : (mby * enc->mb_w + mbx - 1U);
-		a_idx = ((by & 2U) << 2) | ((ax & 2U) << 1) | ((by & 1U) << 1) | (ax & 1U);
-		na = (int)enc->nz_y[amb * 16U + a_idx];
+	/* level_idc, MaxFS and MaxMBPS of the levels from 4.1 (ITU-T H.264 (08/2021) Table A-1). */
+	static const struct {
+		uint32_t level;
+		uint32_t frame;
+		uint32_t second;
+	} levels[] = {
+		{ H264ENC_LEVEL_MIN, 8192U, 245760U },
+		{ 42U, 8704U, 522240U },
+		{ 50U, 22080U, 589824U },
+		{ 51U, 36864U, 983040U },
+		{ 52U, 36864U, 2073600U }
+	};
+	uint64_t needed;
+	uint64_t allowed;
+	uint32_t macroblocks;
+	size_t at;
+
+	/* A level the caller names is written as it is. */
+	if (config->level != 0U && config->level <= 255U)
+		return config->level;
+
+	/* The first level whose picture and rate, in macroblocks a second, take the stream's. */
+	macroblocks = enc->mb_w * enc->mb_h;
+	needed = (uint64_t)macroblocks * config->rate_num;
+	for (at = 0U; at < sizeof(levels) / sizeof(levels[0]) - 1U; at++) {
+		allowed = (uint64_t)levels[at].second * config->rate_den;
+		if (macroblocks <= levels[at].frame && needed <= allowed)
+			break;
 	}
-	if (have_b) {
-		uint32_t ty;
-		uint32_t bmb;
-		ty = by > 0U ? by - 1U : 3U;
-		bmb = by > 0U ? (mby * enc->mb_w + mbx) : ((mby - 1U) * enc->mb_w + mbx);
-		b_idx = ((ty & 2U) << 2) | ((bx & 2U) << 1) | ((ty & 1U) << 1) | (bx & 1U);
-		nb = (int)enc->nz_y[bmb * 16U + b_idx];
-	}
-	if (have_a && have_b)
-		return (na + nb + 1) >> 1;
-	if (have_a)
-		return na;
-	if (have_b)
-		return nb;
-	return 0;
+
+	/* Succeeded: the level found, or 5.2. */
+	return levels[at].level;
 }
 
-static int
-compute_chroma_nc(
-	const struct h264sw_enc *enc,
-	const uint8_t *nz_c,
-	uint32_t mbx,
-	uint32_t mby,
-	uint32_t bx,
-	uint32_t by)
-{
-	int have_a;
-	int have_b;
-	int na;
-	int nb;
-	have_a = (bx > 0U || mbx > 0U);
-	have_b = (by > 0U || mby > 0U);
-	na = 0;
-	nb = 0;
-	if (have_a) {
-		uint32_t ax;
-		uint32_t amb;
-		ax = bx > 0U ? bx - 1U : 1U;
-		amb = bx > 0U ? (mby * enc->mb_w + mbx) : (mby * enc->mb_w + mbx - 1U);
-		na = (int)nz_c[amb * 4U + by * 2U + ax];
-	}
-	if (have_b) {
-		uint32_t ty;
-		uint32_t bmb;
-		ty = by > 0U ? by - 1U : 1U;
-		bmb = by > 0U ? (mby * enc->mb_w + mbx) : ((mby - 1U) * enc->mb_w + mbx);
-		nb = (int)nz_c[bmb * 4U + ty * 2U + bx];
-	}
-	if (have_a && have_b)
-		return (na + nb + 1) >> 1;
-	if (have_a)
-		return na;
-	if (have_b)
-		return nb;
-	return 0;
-}
-
+/*
+ * Writes the video_signal_type of the VUI (E.1.1): the colour description of
+ * the configuration, or nothing when it has none.
+ */
 static void
-encode_chroma_mb(
-	struct h264sw_enc *enc,
-	struct h264enc_bits *bw,
-	uint32_t mbx,
-	uint32_t mby,
-	int is_idr)
+write_video_signal_type(
+	struct h264enc_bits *bits,
+	const struct media_encoder_config *config)
 {
-	uint8_t pred[2][64];
-	int16_t ac[2][4][16];
-	int16_t dc_inv[2][4];
-	const uint8_t *cur[2];
-	uint8_t *ref[2];
-	uint8_t *nz_c[2];
-	uint32_t mb_idx;
-	uint32_t p;
-	uint32_t blk;
-	uint32_t y;
-	uint32_t x;
-	uint8_t nz;
-	cur[0] = enc->cur_u;
-	cur[1] = enc->cur_v;
-	ref[0] = enc->ref_u;
-	ref[1] = enc->ref_v;
-	nz_c[0] = enc->nz_u;
-	nz_c[1] = enc->nz_v;
-	mb_idx = mby * enc->mb_w + mbx;
-	for (p = 0U; p < 2U; p++) {
-		int16_t dc[4];
-		int16_t dc_h[4];
-		if (is_idr != 0) {
-			for (blk = 0U; blk < 4U; blk++) {
-				uint32_t bx;
-				uint32_t by;
-				int have_l;
-				int have_t;
-				int32_t sum_l;
-				int32_t sum_t;
-				int32_t dc_val;
-				bx = blk & 1U;
-				by = blk >> 1;
-				have_l = (mbx > 0U);
-				have_t = (mby > 0U);
-				sum_l = 0;
-				sum_t = 0;
-				if (have_l) {
-					for (y = 0U; y < 4U; y++)
-						sum_l += ref[p][(size_t)(mby * 8U + by * 4U + y) * enc->stride_c + mbx * 8U - 1U];
-				}
-				if (have_t) {
-					for (x = 0U; x < 4U; x++)
-						sum_t += ref[p][(size_t)(mby * 8U - 1U) * enc->stride_c + mbx * 8U + bx * 4U + x];
-				}
-				if (bx == by) {
-					if (have_l && have_t)
-						dc_val = (sum_l + sum_t + 4) >> 3;
-					else if (have_l)
-						dc_val = (sum_l + 2) >> 2;
-					else if (have_t)
-						dc_val = (sum_t + 2) >> 2;
-					else
-						dc_val = 128;
-				} else if (bx == 1U && by == 0U) {
-					if (have_t)
-						dc_val = (sum_t + 2) >> 2;
-					else if (have_l)
-						dc_val = (sum_l + 2) >> 2;
-					else
-						dc_val = 128;
-				} else {
-					if (have_l)
-						dc_val = (sum_l + 2) >> 2;
-					else if (have_t)
-						dc_val = (sum_t + 2) >> 2;
-					else
-						dc_val = 128;
-				}
-				for (y = 0U; y < 4U; y++) {
-					for (x = 0U; x < 4U; x++)
-						pred[p][(by * 4U + y) * 8U + bx * 4U + x] = (uint8_t)dc_val;
-				}
-			}
-		} else {
-			for (y = 0U; y < 8U; y++) {
-				memcpy(pred[p] + y * 8U,
-				       ref[p] + (size_t)(mby * 8U + y) * enc->stride_c + mbx * 8U,
-				       8U);
-			}
-		}
-		for (blk = 0U; blk < 4U; blk++) {
-			uint32_t bx;
-			uint32_t by;
-			int16_t res[16];
-			bx = blk & 1U;
-			by = blk >> 1;
-			for (y = 0U; y < 4U; y++) {
-				size_t off;
-				off = (size_t)(mby * 8U + by * 4U + y) * enc->stride_c + mbx * 8U + bx * 4U;
-				for (x = 0U; x < 4U; x++) {
-					res[y * 4U + x] = (int16_t)cur[p][off + x] -
-							  (int16_t)pred[p][(by * 4U + y) * 8U + bx * 4U + x];
-				}
-			}
-			h264enc_forward(res, ac[p][blk]);
-			dc[blk] = ac[p][blk][0];
-		}
-		dc_h[0] = (int16_t)(dc[0] + dc[1] + dc[2] + dc[3]);
-		dc_h[1] = (int16_t)(dc[0] - dc[1] + dc[2] - dc[3]);
-		dc_h[2] = (int16_t)(dc[0] + dc[1] - dc[2] - dc[3]);
-		dc_h[3] = (int16_t)(dc[0] - dc[1] - dc[2] + dc[3]);
-		h264enc_quantize_dc(dc_h, 4U, enc->qp);
-		h264enc_block(bw, dc_h, 4U, -1, &nz);
-		dc_inv[p][0] = (int16_t)(dc_h[0] + dc_h[1] + dc_h[2] + dc_h[3]);
-		dc_inv[p][1] = (int16_t)(dc_h[0] - dc_h[1] + dc_h[2] - dc_h[3]);
-		dc_inv[p][2] = (int16_t)(dc_h[0] + dc_h[1] - dc_h[2] - dc_h[3]);
-		dc_inv[p][3] = (int16_t)(dc_h[0] - dc_h[1] - dc_h[2] + dc_h[3]);
-		h264enc_dequantize_dc(dc_inv[p], 4U, enc->qp, 1);
+	/* video_signal_type_present_flag 0: a stream that says nothing of its colours. */
+	if (config->colour_description == 0) {
+		h264enc_bits_put(bits, 0U, 1U);
+		return;
 	}
-	for (p = 0U; p < 2U; p++) {
-		for (blk = 0U; blk < 4U; blk++) {
-			uint32_t bx;
-			uint32_t by;
-			int nc;
-			int16_t recon[16];
-			bx = blk & 1U;
-			by = blk >> 1;
-			(void)h264enc_quantize(ac[p][blk], enc->qp, is_idr, 1);
-			nc = compute_chroma_nc(enc, nz_c[p], mbx, mby, bx, by);
-			h264enc_block(bw, ac[p][blk], 15U, nc, &nz);
-			nz_c[p][mb_idx * 4U + blk] = nz;
-			h264enc_dequantize(ac[p][blk], enc->qp, 1);
-			ac[p][blk][0] = dc_inv[p][blk];
-			h264enc_inverse(ac[p][blk], recon);
-			for (y = 0U; y < 4U; y++) {
-				size_t off;
-				off = (size_t)(mby * 8U + by * 4U + y) * enc->stride_c + mbx * 8U + bx * 4U;
-				for (x = 0U; x < 4U; x++) {
-					ref[p][off + x] = clip_u8(
-						(int32_t)pred[p][(by * 4U + y) * 8U + bx * 4U + x] +
-						recon[y * 4U + x]);
-				}
-			}
-		}
-	}
-}
 
-/* Encodes one IDR I-slice or P-slice into enc->au_buf. */
-static int
-encode_frame(
-	struct h264sw_enc *enc,
-	int is_idr)
-{
-	struct h264enc_bits bw;
-	uint32_t mby;
-	uint32_t mbx;
-	uint32_t mb_idx;
-	uint32_t skip_run;
-	uint32_t blk;
-	uint32_t y;
-	uint32_t x;
-	int16_t res[16];
-	int16_t coeff[16];
-	int16_t recon[16];
-	uint8_t pred_y[256];
-	uint8_t pred_u[64];
-	uint8_t pred_v[64];
-	int32_t dc_sum;
-	uint32_t sad;
-	uint8_t nz;
-	uint8_t nal_hdr;
-	size_t out_sz;
-	h264enc_bits_init(&bw, enc->rbsp, H264ENC_BUF_CAP);
+	/* The flag, video_format 5 (unspecified), video_full_range_flag and colour_description_present_flag. */
+	h264enc_bits_put(bits, 1U, 1U);
+	h264enc_bits_put(bits, 5U, 3U);
+	h264enc_bits_put(bits, (uint32_t)config->full_range, 1U);
+	h264enc_bits_put(bits, 1U, 1U);
 
-	/* Writes the H.264 slice header. */
-	h264enc_bits_ue(&bw, 0U);
-	h264enc_bits_ue(&bw, is_idr != 0 ? 7U : 5U);
-	h264enc_bits_ue(&bw, 0U);
-	h264enc_bits_put(&bw, enc->frame_num, 4U);
-	if (is_idr != 0) {
-		h264enc_bits_ue(&bw, enc->idr_id);
-		h264enc_bits_put(&bw, 0U, 1U);
-		h264enc_bits_put(&bw, 0U, 1U);
-	} else {
-		h264enc_bits_put(&bw, 0U, 1U);
-		h264enc_bits_put(&bw, 0U, 1U);
-		h264enc_bits_put(&bw, 0U, 1U);
-	}
-	h264enc_bits_se(&bw, (int32_t)enc->qp - 26);
-	h264enc_bits_ue(&bw, 1U);
-	if (is_idr != 0) {
-		memset(enc->nz_y, 0, (size_t)enc->mb_w * enc->mb_h * 16U);
-		memset(enc->nz_u, 0, (size_t)enc->mb_w * enc->mb_h * 4U);
-		memset(enc->nz_v, 0, (size_t)enc->mb_w * enc->mb_h * 4U);
-	}
-	skip_run = 0U;
-	for (mby = 0U; mby < enc->mb_h; mby++) {
-		for (mbx = 0U; mbx < enc->mb_w; mbx++) {
-			mb_idx = mby * enc->mb_w + mbx;
-
-			/* Checks P_Skip eligibility against reference frame (luma + chroma). */
-			if (is_idr == 0) {
-				sad = 0U;
-				for (y = 0U; y < 16U; y++) {
-					size_t off;
-					off = (size_t)(mby * 16U + y) * enc->stride_y +
-					      mbx * 16U;
-					for (x = 0U; x < 16U; x++) {
-						int32_t d;
-						d = (int32_t)enc->cur_y[off + x] -
-						    (int32_t)enc->ref_y[off + x];
-						sad += (uint32_t)(d < 0 ? -d : d);
-					}
-				}
-				for (y = 0U; y < 8U; y++) {
-					size_t off;
-					off = (size_t)(mby * 8U + y) * enc->stride_c +
-					      mbx * 8U;
-					for (x = 0U; x < 8U; x++) {
-						int32_t du;
-						int32_t dv;
-						du = (int32_t)enc->cur_u[off + x] -
-						     (int32_t)enc->ref_u[off + x];
-						dv = (int32_t)enc->cur_v[off + x] -
-						     (int32_t)enc->ref_v[off + x];
-						sad += (uint32_t)(du < 0 ? -du : du);
-						sad += (uint32_t)(dv < 0 ? -dv : dv);
-					}
-				}
-				if (sad < 128U) {
-					skip_run++;
-					memset(&enc->nz_y[mb_idx * 16U], 0, 16U);
-					memset(&enc->nz_u[mb_idx * 4U], 0, 4U);
-					memset(&enc->nz_v[mb_idx * 4U], 0, 4U);
-					continue;
-				}
-				h264enc_bits_ue(&bw, skip_run);
-				skip_run = 0U;
-			}
-
-			/* Computes 16x16 DC or (0,0) inter prediction. */
-			if (is_idr != 0) {
-				dc_sum = 0;
-				if (mbx > 0U && mby > 0U) {
-					for (y = 0U; y < 16U; y++) {
-						dc_sum += enc->ref_y[(size_t)(mby * 16U + y) * enc->stride_y + mbx * 16U - 1U];
-						dc_sum += enc->ref_y[(size_t)(mby * 16U - 1U) * enc->stride_y + mbx * 16U + y];
-					}
-					dc_sum = (dc_sum + 16) >> 5;
-				} else if (mbx > 0U) {
-					for (y = 0U; y < 16U; y++)
-						dc_sum += enc->ref_y[(size_t)(mby * 16U + y) * enc->stride_y + mbx * 16U - 1U];
-					dc_sum = (dc_sum + 8) >> 4;
-				} else if (mby > 0U) {
-					for (x = 0U; x < 16U; x++)
-						dc_sum += enc->ref_y[(size_t)(mby * 16U - 1U) * enc->stride_y + mbx * 16U + x];
-					dc_sum = (dc_sum + 8) >> 4;
-				} else {
-					dc_sum = 128;
-				}
-				memset(pred_y, (uint8_t)dc_sum, sizeof(pred_y));
-				memset(pred_u, 128U, sizeof(pred_u));
-				memset(pred_v, 128U, sizeof(pred_v));
-
-				/* I_16x16_2_2_1 (DC, cbp_chroma=2, cbp_luma=15 -> mb_type=23). */
-				h264enc_bits_ue(&bw, 23U);
-				h264enc_bits_ue(&bw, 0U);
-				h264enc_bits_se(&bw, 0);
-
-				{
-					int16_t ac_y[16][16];
-					int16_t dc_blk[16];
-					int16_t dc_tr[16];
-					int16_t dc_inv[16];
-					int nc;
-					for (blk = 0U; blk < 16U; blk++) {
-						uint32_t by;
-						uint32_t bx;
-						by = ((blk >> 3) * 2U) + ((blk >> 1) & 1U);
-						bx = (((blk >> 2) & 1U) * 2U) + (blk & 1U);
-						for (y = 0U; y < 4U; y++) {
-							size_t off;
-							off = (size_t)(mby * 16U + by * 4U + y) * enc->stride_y +
-							      mbx * 16U + bx * 4U;
-							for (x = 0U; x < 4U; x++) {
-								res[y * 4U + x] =
-									(int16_t)enc->cur_y[off + x] -
-									(int16_t)dc_sum;
-							}
-						}
-						h264enc_forward(res, ac_y[blk]);
-						dc_blk[by * 4U + bx] = ac_y[blk][0];
-					}
-					h264enc_hadamard(dc_blk, dc_tr);
-					h264enc_quantize_dc(dc_tr, 16U, enc->qp);
-					nc = compute_luma_nc(enc, mbx, mby, 0U, 0U);
-					h264enc_block(&bw, dc_tr, 16U, nc, &nz);
-					h264enc_hadamard_inverse(dc_tr, dc_inv);
-					h264enc_dequantize_dc(dc_inv, 16U, enc->qp, 0);
-					for (blk = 0U; blk < 16U; blk++) {
-						uint32_t by;
-						uint32_t bx;
-						by = ((blk >> 3) * 2U) + ((blk >> 1) & 1U);
-						bx = (((blk >> 2) & 1U) * 2U) + (blk & 1U);
-						(void)h264enc_quantize(ac_y[blk], enc->qp, 1, 1);
-						nc = compute_luma_nc(enc, mbx, mby, bx, by);
-						h264enc_block(&bw, ac_y[blk], 15U, nc, &nz);
-						enc->nz_y[mb_idx * 16U + blk] = nz;
-						h264enc_dequantize(ac_y[blk], enc->qp, 1);
-						ac_y[blk][0] = dc_inv[by * 4U + bx];
-						h264enc_inverse(ac_y[blk], recon);
-						for (y = 0U; y < 4U; y++) {
-							size_t off;
-							off = (size_t)(mby * 16U + by * 4U + y) * enc->stride_y +
-							      mbx * 16U + bx * 4U;
-							for (x = 0U; x < 4U; x++) {
-								enc->ref_y[off + x] = clip_u8(
-									(int32_t)dc_sum +
-									recon[y * 4U + x]);
-							}
-						}
-					}
-				}
-			} else {
-				/* P_L0_16x16 with zero MV and CBP=47 (luma 15 + chroma 2 -> codeNum 12). */
-				h264enc_bits_ue(&bw, 0U);
-				h264enc_bits_se(&bw, 0);
-				h264enc_bits_se(&bw, 0);
-				h264enc_bits_ue(&bw, 12U);
-				h264enc_bits_se(&bw, 0);
-				for (blk = 0U; blk < 16U; blk++) {
-					uint32_t by;
-					uint32_t bx;
-					int nc;
-					by = ((blk >> 3) * 2U) + ((blk >> 1) & 1U);
-					bx = (((blk >> 2) & 1U) * 2U) + (blk & 1U);
-					for (y = 0U; y < 4U; y++) {
-						size_t off;
-						off = (size_t)(mby * 16U + by * 4U + y) * enc->stride_y +
-						      mbx * 16U + bx * 4U;
-						for (x = 0U; x < 4U; x++) {
-							res[y * 4U + x] =
-								(int16_t)enc->cur_y[off + x] -
-								(int16_t)enc->ref_y[off + x];
-						}
-					}
-					h264enc_forward(res, coeff);
-					(void)h264enc_quantize(coeff, enc->qp, 0, 0);
-					nc = compute_luma_nc(enc, mbx, mby, bx, by);
-					h264enc_block(&bw, coeff, 16U, nc, &nz);
-					enc->nz_y[mb_idx * 16U + blk] = nz;
-					h264enc_dequantize(coeff, enc->qp, 0);
-					h264enc_inverse(coeff, recon);
-					for (y = 0U; y < 4U; y++) {
-						size_t off;
-						off = (size_t)(mby * 16U + by * 4U + y) * enc->stride_y +
-						      mbx * 16U + bx * 4U;
-						for (x = 0U; x < 4U; x++) {
-							enc->ref_y[off + x] = clip_u8(
-								(int32_t)enc->ref_y[off + x] +
-								recon[y * 4U + x]);
-						}
-					}
-				}
-			}
-
-			encode_chroma_mb(enc, &bw, mbx, mby, is_idr);
-		}
-	}
-	if (is_idr == 0 && skip_run > 0U)
-		h264enc_bits_ue(&bw, skip_run);
-	h264enc_bits_end(&bw);
-	if (bw.overflow != 0)
-		return ENOBUFS;
-	nal_hdr = is_idr != 0 ? 0x65U : 0x41U;
-	out_sz = h264enc_nal(enc->rbsp, bw.size, nal_hdr, enc->au_buf,
-				H264ENC_BUF_CAP);
-	if (out_sz == 0U)
-		return ENOBUFS;
-	enc->au_len = out_sz;
-	return 0;
-}
-
-/* Clips an integer sample to [0, 255]. */
-static uint8_t
-clip_u8(
-	int32_t v)
-{
-	if (v < 0)
-		return 0U;
-	if (v > 255)
-		return 255U;
-	return (uint8_t)v;
+	/* colour_primaries, transfer_characteristics and matrix_coefficients, the code points of ITU-T H.273. */
+	h264enc_bits_put(bits, config->primaries, 8U);
+	h264enc_bits_put(bits, config->transfer, 8U);
+	h264enc_bits_put(bits, config->matrix, 8U);
 }

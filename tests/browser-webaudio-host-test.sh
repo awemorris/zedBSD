@@ -1,0 +1,151 @@
+#!/bin/sh
+# Checks Web Audio (bind/surface-js/web-audio.js over webaudio/) on the Linux host: the generated prelude and surface
+# tables are as their sources make them; tests/browser-webaudio/graph.html is rendered without the environment
+# variable BROWSER_WEBAUDIO, where the interfaces are not on the global object, and with BROWSER_WEBAUDIO=1, where
+# they work; so is tests/browser-webaudio/source.html, of the buffers, the sources and the waves;
+# tests/browser-webaudio/churn.html makes and lets go of many nodes while the collector moves every young cell, where
+# four times as many nodes must not take much more memory; and tests/browser-webaudio/buffers.html makes and lets go of
+# many large buffers, as the collector usually runs and as it moves, where the process must stay under 600 MiB.  A page
+# prints WEBAUDIO PASS name or
+# WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
+# over, and none is removed.
+# Last line: browser-webaudio-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-webaudio-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-webaudio}
+python=/usr/bin/python3
+[ -x "$browser" ] || { echo "browser-webaudio-host-test: FAIL (build)"; exit 1; }
+mkdir -p "$work" || exit 1
+failures=0
+
+# The generated files are as their sources make them.
+if ! "$python" -I "$root/userland/desktop/libbrowser/tools/gen-prelude.py" --check; then
+	echo "FAIL: gen-prelude.py --check"
+	failures=$((failures + 1))
+fi
+if ! "$python" -I "$root/userland/desktop/libbrowser/tools/gen-surface.py" --check; then
+	echo "FAIL: gen-surface.py --check"
+	failures=$((failures + 1))
+fi
+
+# Counts the lines of one run of graph.html; each word after the run's status names a group of checks that must have
+# passed at least once.
+judge() {
+	name=$1
+	status=$2
+	shift 2
+	log=$work/$name.log
+	fails=$(grep -c '^console: WEBAUDIO FAIL ' "$log")
+	passes=$(grep -c '^console: WEBAUDIO PASS ' "$log")
+	done=$(grep -c '^console: WEBAUDIO DONE' "$log")
+	missing=
+	for group in "$@"; do
+		grep -q "^console: WEBAUDIO PASS $group " "$log" || missing="$missing [$group]"
+	done
+	if [ "$status" -ne 0 ] || [ "$fails" -ne 0 ] || [ "$done" -ne 1 ] || [ "$passes" -eq 0 ] || [ -n "$missing" ]; then
+		echo "FAIL: $name (status $status, $passes passed, $fails failed, done $done)$missing"
+		grep '^console: WEBAUDIO FAIL ' "$log" | head -20
+		failures=$((failures + 1))
+	else
+		echo "ok: $name ($passes checks)"
+	fi
+}
+
+# Without the variable the interfaces are hidden; with it they work.
+page=$root/tests/browser-webaudio/graph.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>hidden.log)
+judge hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=500 --output=shown.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>shown.log)
+judge shown $? "shown names" "shown c2" "shown c3" "shown c4" "shown c5" "shown c6" "shown c7" "shown c8" "shown c9" \
+	"shown c10" "shown c11" "shown c12" "shown c13" "shown c14" "shown c15" "shown c17"
+
+page=$root/tests/browser-webaudio/source.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=source-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>source-hidden.log)
+judge source-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=500 --output=source.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>source.log)
+judge source $? "s1" "s2" "s3" "s4" "s5" "s6" "s7" "s8" "s9" "s10" "s11" "s12" "s13" "s14" "s15" "s16"
+
+# Renders buffers.html, with the collector as the arguments' environment sets it, and prints the process's peak memory
+# in KiB (nothing when the page did not run to the end).  The name is of the run's files.
+large() {
+	name=$1
+	shift
+	(cd "$work" && env BROWSER_WEBAUDIO=1 "$@" "$python" -I -c '
+import resource, subprocess, sys
+status = subprocess.call(sys.argv[1:], stdout=subprocess.DEVNULL, timeout=600)
+if status == 0:
+	print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+' "$browser" --render --settle-ms=500 --output="buffers-$name.ppm" --width=200 --height=200 \
+		"$root/tests/browser-webaudio/buffers.html" 2>"buffers-$name.log")
+	grep -q '^console: WEBAUDIO PASS kept views' "$work/buffers-$name.log" || echo failed
+	grep -q '^console: WEBAUDIO DONE' "$work/buffers-$name.log" || echo failed
+}
+
+# Two hundred buffers of 3.84 MB each, 768 MB in all, which must be collected as they are let go.
+for run in usual moving; do
+	if [ "$run" = moving ]; then
+		peak_kib=$(large moving VM_GC_MOVE=64 VM_GC_BODIES=1)
+	else
+		peak_kib=$(large usual)
+	fi
+	case "$peak_kib" in
+	""|*[!0-9]*)
+		echo "FAIL: buffers $run ($peak_kib)"
+		failures=$((failures + 1))
+		;;
+	*)
+		if [ "$peak_kib" -ge 614400 ]; then
+			echo "FAIL: buffers $run (peak ${peak_kib} KiB)"
+			failures=$((failures + 1))
+		else
+			echo "ok: buffers $run (peak ${peak_kib} KiB)"
+		fi
+		;;
+	esac
+done
+
+# Renders churn.html with a number of nodes, the collector moving at every 64th allocation and freeing fixed cells
+# wherever it may, and prints the process's peak memory in KiB (nothing when the page did not run to the end).
+peak() {
+	sed "s/^var COUNT = 10000;/var COUNT = $1;/" "$root/tests/browser-webaudio/churn.html" > "$work/churn-$1.html" || return
+	(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 "$python" -I -c '
+import resource, subprocess, sys
+status = subprocess.call(sys.argv[1:], stdout=subprocess.DEVNULL, timeout=600)
+if status == 0:
+	print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+' "$browser" --render --settle-ms=2000 --output="churn-$1.ppm" --width=200 --height=200 "churn-$1.html" 2>"churn-$1.log")
+	grep -q '^console: WEBAUDIO DONE' "$work/churn-$1.log" || echo failed
+}
+
+# Ten thousand nodes made and let go, and four times as many: the peak must not grow with them.
+few=$(peak 10000)
+many=$(peak 40000)
+case "$few/$many" in
+*[!0-9/]*|/*|*/)
+	echo "FAIL: churn (10000 nodes: $few, 40000 nodes: $many)"
+	failures=$((failures + 1))
+	;;
+*)
+	if [ $((many - few)) -gt 20480 ]; then
+		echo "FAIL: churn (peak ${few} KiB with 10000 nodes, ${many} KiB with 40000)"
+		failures=$((failures + 1))
+	else
+		echo "ok: churn (peak ${few} KiB with 10000 nodes, ${many} KiB with 40000)"
+	fi
+	;;
+esac
+
+if [ $failures -eq 0 ]; then
+	echo "browser-webaudio-host-test: PASS"
+	exit 0
+fi
+echo "browser-webaudio-host-test: FAIL"
+exit 1

@@ -24,6 +24,7 @@
 #include "rdp-headless.h"
 #include "bridge.h"
 #include "netdisp.h"
+#include "record.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/wayland/backend/keiland-backend-security-key.h"
@@ -1929,6 +1930,10 @@ event_loop(
 		/* A test image's screen capture takes its requests (shot.c). */
 		kwl_shot_tick(server);
 
+		/* The screen recording's recorder, pictures and time limits, and the frame it owes (record.c), and its panel (record-panel.c). */
+		kwl_record_tick(server, now);
+		kwl_record_panel_tick(server);
+
 		/* A failed listener or connection ends the loop; the snapshot holds no ownership beyond this iteration. */
 		if (error != 0)
 			return error;
@@ -2004,6 +2009,9 @@ service_cleanup(
 	kwl_compose_quiesce(server);
 	kwl_shot_close(server);
 	kwl_screenshot_close(server);
+
+	/* A screen recording ends: its recorder writes the file on its own (record.c). */
+	kwl_record_finish(server);
 
 	/* Each client cleanup closes both user-received and still-kernel-queued rights. */
 	while (server->clients != NULL)
@@ -2431,6 +2439,11 @@ children_reap(
 
 		/* A media helper, whose answer its queue owns (media-library.c). */
 		taken = kwl_media_library_child((int64_t)child, status);
+		if (taken)
+			continue;
+
+		/* The screen recorder (record.c). */
+		taken = kwl_record_child_ended(server, (long)child, status);
 		if (taken)
 			continue;
 

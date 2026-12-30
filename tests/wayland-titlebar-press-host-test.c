@@ -163,6 +163,8 @@ TEST_TAKES_NOTHING(kwl_popup_button)
 TEST_TAKES_NOTHING(kwl_power_dialog_button)
 TEST_TAKES_NOTHING(kwl_power_menu_button)
 TEST_TAKES_NOTHING(kwl_status_panel_button)
+TEST_TAKES_NOTHING(kwl_record_panel_button)
+TEST_TAKES_NOTHING(kwl_record_mark_button)
 TEST_TAKES_NOTHING(kwl_switch_button)
 TEST_TAKES_NOTHING(kwl_volume_button)
 TEST_TAKES_NOTHING(kwl_admin_ask_key)
@@ -183,6 +185,7 @@ TEST_TAKES_NOTHING(kwl_power_dialog_key)
 TEST_TAKES_NOTHING(kwl_switch_key)
 TEST_TAKES_NOTHING(kwl_volume_key)
 TEST_TAKES_NOTHING(kwl_status_panel_key)
+TEST_TAKES_NOTHING(kwl_record_panel_key)
 TEST_TAKES_NOTHING(kwl_notify_log_key)
 TEST_TAKES_NOTHING(kwl_apps_bar_key)
 TEST_TAKES_NOTHING(kwl_edit_key)
@@ -195,6 +198,10 @@ int kwl_network_is_open(void) { return 0; }
 int kwl_power_menu_is_open(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
 int kwl_volume_is_open(void) { return 0; }
+int kwl_record_panel_is_open(void) { return 0; }
+int kwl_record_panel_showing(void) { return 0; }
+int kwl_record_panel_motion(struct kwl_server *server) { (void)server; return 0; }
+void kwl_record_panel_draw(struct kwl_server *server, struct kwl_list *command) { (void)server; (void)command; }
 int kwl_toplevel_button(struct kwl_server *server, uint32_t state) { (void)server; (void)state; return 0; }
 int kwl_arrange_move_end(struct kwl_server *server) { (void)server; return 0; }
 float kwl_home_progress(struct kwl_server *server) { (void)server; return 0.0f; }
@@ -209,6 +216,11 @@ int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const 
 int32_t kwl_media_width(void) { return 0; }
 int kwl_bluetooth_bar_width(void) { return 0; }
 int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 0; }
+int kwl_recording_bar_width(void) { return 0; }
+int kwl_record_mark_width(void) { return 0; }
+void kwl_record_mark_draw(struct kwl_server *server, struct kwl_list *command, unsigned slot, int32_t x, int32_t top, const float *ink) { (void)server; (void)command; (void)slot; (void)x; (void)top; (void)ink; }
+void kwl_recording_bar_tick(struct kwl_server *server, uint64_t now) { (void)server; (void)now; }
+void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top) { (void)server; (void)command; (void)x; (void)top; }
 unsigned kwl_window_output(struct kwl_object *surface) { (void)surface; return 0; }
 int kwl_title_tap_release(struct kwl_title_tap *tap, int32_t x, int32_t y, const void **window) { (void)tap; (void)x; (void)y; (void)window; return 0; }
 int kwl_arrange_key_swap(struct kwl_server *server, struct kwl_object *surface, uint32_t key, uint32_t state, int super) { (void)server; (void)surface; (void)key; (void)state; (void)super; return 0; }

@@ -415,6 +415,14 @@ the word's sentence (`userland/desktop/libonline/words.c`).  libonline begins th
 account again every five minutes, so it mounts by itself once the folder can be
 used.  The files window has no row for an account that is not mounted.
 
+The kernel keeps a program's working directory in the mount as the number of the
+folder, so the numbers it was told of folders are written, before they are
+told, into `$XDG_RUNTIME_DIR/cloudsync-nodes-<account>` (`numbers.c`), and the
+next daemon gives each folder still shown its number again before it serves.
+The table holds only for the same start of the machine, which the mounts do not
+outlive; it is not synced to the disk, and one that cannot be read or written is
+given up, the folders then answering `ESTALE` as they did without it.
+
 Each account has a thread that watches the table, three that send the queue
 (the changes wait while the account is paused), one that keeps the account and
 four that serve the mount; the daemon's own thread for the account runs the
@@ -447,9 +455,8 @@ restore.
 Ending an account (the daemon stops, the account is removed or broken) first
 takes it from the queue's and the commands' reach, cancels its calls, stops the
 threads and the transfers, and only then frees the mount, the session, the
-account and the store.  An account is not forgotten while anything of it is
-only here: a queued change, a write not finished, a file kept after a crash or
-a conflict, or a mount that is still in use answers `EBUSY`.
+account and the store.  Removing an account that still has something only on
+this computer goes through the steps of "Taking an account away".
 
 ## Moving to this computer, giving up and renaming
 
@@ -511,6 +518,75 @@ daemon's main thread and waits at most half a second for `choosing`.
 ordinary rename in the mount (`cl_mount_rename`, never over another file), after
 which the blocked changes of the object wait again.
 
+## Taking an account away
+
+The daemon core asks a kind four things when an account is removed or stops
+being used for storage (`leave.c`): what is only here (`unsent`), to stop
+(`hold`), to copy it (`keep`) and whether the account may go (`forget`).  What
+is only here is the queue's changes, the writes not finished, the files in
+`edit/` without a record and the files in `payload/` no change names.
+
+**Counting** (`cl_leave_unsent`) is without the network.  Every change and
+write of one thing is one item:
+
+| What is found | Word | Copied |
+| --- | --- | --- |
+| a new thing, or a write of one; bytes without a record; a lost record's payload | `new` | yes |
+| a thing of the service with new content or a write | `changed` | yes |
+| only its place changed | `moved` | no |
+| only its name changed | `renamed` | no |
+| only its time | `changed` | no |
+| removed | `removed` | no |
+
+The bytes counted are those of what is copied.  The core adds `damaged` for the
+entries it cannot read; such an entry that names a payload is also counted and
+copied here.
+
+The count keeps in the table (`k/counted`) a mark of what it saw outside the
+queue: each write's file, each file without a record and each payload no change
+names, by name, size and time.  The mark does not depend on the order, and it
+is 0 only when there is nothing outside the queue.
+
+**Holding** (`cl_leave_hold`) keeps the account mounted and served but still:
+
+1. While files are being moved into the home it answers `EBUSY`; from then on a
+   move is refused.
+2. No request of the kernel's is half done when the writing stops
+   (`cl_mount_hold`): every writing request, and a removal or rename asked over
+   the control socket, answers `EROFS`, and the mount settles no write on its
+   own.
+3. Every write a program closed is settled, waiting at most a minute, and a
+   moment for one just closed to be let go.  A file still open for writing
+   answers `EBUSY`; no room answers `ENOSPC`.  The account then goes on as
+   before.
+4. The sending threads finish or cancel what they do and take nothing more, the
+   keeper neither counts nor rescues, and the fetches are closed.  What is on
+   this computer can still be read.
+
+Releasing the hold undoes all of it.  The daemon core cancels the account's
+calls when a hold takes longer than it waits; once the hold has succeeded it
+takes the cancel back, so that the copy after it is not refused.
+
+**Keeping** (`cl_leave_keep`) notes in the table (`k/keeping`) that a copy is
+under way, then writes each item with content into
+`~/Documents/<service> Not Synced <date>` (the screen's language), in the shape
+of its folders from the top, with the newest content each has; a file whose
+name is lost is `Unnamed File <n>`.  The folder is built hidden and gets its
+name only when whole, so a failure or a full disk leaves no part of it, and
+nothing of the account's is touched.  The note goes once the folder is there.
+
+**Forgetting** (`cl_leave_forget`) refuses with `EAGAIN` while a copy is noted
+as under way, or when what is outside the queue differs from the mark of the
+last count; with `EBUSY` while a program still uses a mount left behind.  A new
+count takes back the note, so that after a copy that failed the user can still
+choose to give the files up.  The queue's own changes are guarded by the core
+(the last number counted).
+
+An account that is not mounted (gone from the accounts, or never mounted) is
+counted, copied and forgotten by opening only its table and store, with no
+network and no mount; while a program still uses its mount that answers
+`EBUSY`.
+
 ## The daemon's commands
 
 The kind's operations of the control socket, from `256` (`control.c`).  They
@@ -569,6 +645,11 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
 
 ## Tests
 
+- `tests/cloud-leave-host-test.{c,sh}`: taking an account away through the
+  daemon with a fake kernel: the counts' words; the refusals of a hold and of
+  writing while held; the copy, again, with no room, and killed at each of its
+  steps; a move under way; reading while held; an account not listed any more,
+  never mounted, or with a damaged table; a hold longer than the daemon waits.
 - `tests/cloud-parts-host-test.{c,sh}` and
   `tests/cloud-parts-host-test-mutations.sh`: test QuickXorHash vectors, chunk
   splitting, slow-reference equivalence, and same-QuickXorHash/different-SHA-256
@@ -648,7 +729,11 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   kernel, a stand-in accounts service and both fake services: reading, writing
   and removing, writing while the service is away and restarting, twenty kills
   while writing, a refused mount, a pause and a taken mount point, removing an
-  account, two accounts, and what `~/Cloud` may and may not be.
+  account, two accounts, what `~/Cloud` may and may not be, and folders'
+  numbers after a kill.
+- `tests/cloud-numbers-host-test.{c,sh}`: the table of folder numbers alone:
+  every broken shape of it, which line wins, four threads noting, and a disk
+  or a directory that takes nothing.
 - `tests/cloud-control-host-test.{c,sh}`: the daemon's commands with the same
   daemon and stand-ins (`tests/cloud-daemon-driver.{c,h}`): every kind of
   failed row and its retry, pages while rows go, a folder that cannot be made,

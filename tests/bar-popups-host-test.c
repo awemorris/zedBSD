@@ -205,6 +205,14 @@ kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot)
 	stub_bluetooth_output = slot;
 }
 
+unsigned
+kwl_recording_bar_state(
+	void)
+{
+	/* Nothing is recorded. */
+	return 0U;
+}
+
 int
 kwl_bluetooth_bar_width(void)
 {
@@ -258,6 +266,26 @@ kwl_cloud_open_output(void)
 
 void
 kwl_cloud_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
+}
+
+/* The screen recording's panel is never open here. */
+int
+kwl_record_panel_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_record_panel_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
+}
+
+void
+kwl_record_panel_dismiss(struct kwl_server *server, const char *via)
 {
 	(void)server;
 	(void)via;

@@ -821,7 +821,7 @@ drv_i915_xd9_flip_start(
 	flip->ready = 1;
 
 	/* Says where the flips go. */
-	kern_logf("i915: xd9-flip: flip on pipe %c, buffers at 0x%08x and 0x%08x (GGTT), up to %u presented frames scanned out zero-copy, cursor plane %s, the firmware's surface 0x%08x is restored on release\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: flip on pipe %c, buffers at 0x%08x and 0x%08x (GGTT), up to %u presented frames scanned out zero-copy, cursor plane %s, the firmware's surface 0x%08x is restored on release\n",
 	    'A' + (int)flip->readout.pipe,
 	    (uint32_t)flip->buffer[0].surf,
 	    (uint32_t)flip->buffer[1].surf,
@@ -1314,7 +1314,7 @@ drv_i915_xd9_panel_set_mode(
 
 		flip->active_width = width;
 		flip->active_height = height;
-		kern_logf("i915: xd9-panel: active mode %ux%u (native %ux%u, plane_sz=0x%08x)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-panel: active mode %ux%u (native %ux%u, plane_sz=0x%08x)\n",
 		    width, height, flip->native_width, flip->native_height,
 		    drv_i915_xd_io_read(&flip->io, I915_XD9_PLANE_SIZE(flip->readout.pipe)));
 		return 0;
@@ -1332,7 +1332,7 @@ drv_i915_xd9_panel_set_mode(
 		return error;
 	}
 
-	kern_logf("i915: xd9-panel: active mode %ux%u (native %ux%u)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-panel: active mode %ux%u (native %ux%u)\n",
 	    width, height, flip->native_width, flip->native_height);
 	return 0;
 }
@@ -1372,12 +1372,12 @@ drv_i915_xd9_flip_resume(
 		if (error != 0)
 			kern_logf("i915: xd9-flip: panel recovery failed (%d)\n", error);
 		else
-			kern_logf("i915: xd9-flip: pipe %c recovered after sleep\n", 'A' + (int)flip->readout.pipe);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: pipe %c recovered after sleep\n", 'A' + (int)flip->readout.pipe);
 		return;
 	}
 
 	/* Succeeded: the panel runs as before the sleep. */
-	kern_logf("i915: xd9-flip: pipe %c runs after the sleep\n", 'A' + (int)flip->readout.pipe);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: pipe %c runs after the sleep\n", 'A' + (int)flip->readout.pipe);
 }
 
 /*
@@ -1478,7 +1478,7 @@ drv_i915_xd9_flip_release(
 	}
 
 	/* Says how many flips the lease made. */
-	kern_logf("i915: xd9-flip: %llu flip(s), %llu flip-done interrupt(s); the firmware's surface is back\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: %llu flip(s), %llu flip-done interrupt(s); the firmware's surface is back\n",
 	    (unsigned long long)flip->flips,
 	    (unsigned long long)flip->irq_count);
 
@@ -1927,7 +1927,7 @@ drv_i915_xd9_flip_cursor_reset(void)
 
 	/* The lease's images, when it showed the cursor. */
 	if (cursor->logged) {
-		kern_logf("i915: xd9-flip: cursor plane: %llu image(s) set, %llu copied in the lease\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: cursor plane: %llu image(s) set, %llu copied in the lease\n",
 		    (unsigned long long)cursor->sets,
 		    (unsigned long long)cursor->copies);
 	}
@@ -2234,13 +2234,13 @@ i915_xd9_flip_path(
 
 	/* Zero-copy, or copied and why. */
 	if (reason == NULL) {
-		kern_logf("i915: xd9-flip: flip %llu: zero-copy, the plane scans out the presented %ux%u frame (stride %u)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: flip %llu: zero-copy, the plane scans out the presented %ux%u frame (stride %u)\n",
 		    (unsigned long long)flip->flips,
 		    request->width,
 		    request->height,
 		    request->stride);
 	} else {
-		kern_logf("i915: xd9-flip: flip %llu: copied by the GPU (%s): %ux%u frame, stride %u, format %u, offset %llu, flags 0x%x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: flip %llu: copied by the GPU (%s): %ux%u frame, stride %u, format %u, offset %llu, flags 0x%x\n",
 		    (unsigned long long)flip->flips + 1U,
 		    reason,
 		    request->width,
@@ -2253,7 +2253,7 @@ i915_xd9_flip_path(
 
 	/* The last line says the later changes go uncounted in the log. */
 	if (flip->path_lines == I915_XD9_FLIP_PATH_LINES)
-		kern_logf("i915: xd9-flip: further changes between zero-copy and copied flips are not logged; the timing lines count both\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: further changes between zero-copy and copied flips are not logged; the timing lines count both\n");
 }
 
 /*
@@ -2489,7 +2489,7 @@ i915_xd9_flip_cursor_write(
 	/* Succeeded: the lease's first shown cursor in the log. */
 	if (show && !cursor->logged) {
 		cursor->logged = 1;
-		kern_logf("i915: xd9-flip: cursor plane in use on pipe %c (64x64 ARGB at 0x%08x, first at %d,%d)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: cursor plane in use on pipe %c (64x64 ARGB at 0x%08x, first at %d,%d)\n",
 		    'A' + (int)flip->readout.pipe,
 		    base,
 		    (int)cursor->x,
@@ -2787,7 +2787,7 @@ i915_xd9_flip_log_order(
 		if (flip->order_restored_logged)
 			return;
 		flip->order_restored_logged = 1;
-		kern_logf("i915: xd9-flip: PLANE_CTL 0x%08x: the plane's byte order is the firmware's again (logged once)\n", flip->control);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: PLANE_CTL 0x%08x: the plane's byte order is the firmware's again (logged once)\n", flip->control);
 		return;
 	}
 
@@ -2795,7 +2795,7 @@ i915_xd9_flip_log_order(
 	if (flip->order_changed_logged)
 		return;
 	flip->order_changed_logged = 1;
-	kern_logf("i915: xd9-flip: PLANE_CTL 0x%08x (firmware 0x%08x): the plane reads the frame as %s (logged once)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: PLANE_CTL 0x%08x (firmware 0x%08x): the plane reads the frame as %s (logged once)\n",
 	    flip->control,
 	    flip->firmware_control,
 	    ((flip->control & I915_XD9_PLANE_CTL_RGBX) != 0U) ? "R, G, B, X" : "B, G, R, X");
@@ -2927,13 +2927,13 @@ i915_xd9_flip_time(
 	/* The first frame tells how long one copy takes, or that none was made. */
 	if (flip->flips == 1U) {
 		if (direct) {
-			kern_logf("i915: xd9-flip: frame 1 %ux%u zero-copy latch_wait_us=%llu flip-done irqs %llu\n",
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: frame 1 %ux%u zero-copy latch_wait_us=%llu flip-done irqs %llu\n",
 			    width,
 			    height,
 			    (unsigned long long)(wait_ns / I915_XD9_FLIP_NS_PER_US),
 			    (unsigned long long)flip->irq_count);
 		} else {
-			kern_logf("i915: xd9-flip: frame 1 %ux%u gpu_copy_us=%llu flip-done irqs %llu\n",
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: frame 1 %ux%u gpu_copy_us=%llu flip-done irqs %llu\n",
 			    width,
 			    height,
 			    (unsigned long long)(gpu_ns / I915_XD9_FLIP_NS_PER_US),
@@ -2960,7 +2960,7 @@ i915_xd9_flip_time(
 		gpu_us = flip->gpu_ns / copied / I915_XD9_FLIP_NS_PER_US;
 
 	/* The period's counts and means, and a new period. */
-	kern_logf("i915: xd9-flip: %llu flips, the last %u (%u zero-copy, %u copied) at gpu_copy_us=%llu latch_wait_us=%llu each, flip-done irqs %llu\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-flip: %llu flips, the last %u (%u zero-copy, %u copied) at gpu_copy_us=%llu latch_wait_us=%llu each, flip-done irqs %llu\n",
 	    (unsigned long long)flip->flips,
 	    flip->timed,
 	    flip->timed_direct,

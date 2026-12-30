@@ -52,6 +52,9 @@
  * its screen (0 never, which it is unless chosen).
  * desktop.look is the look the next login draws: 0 the glass look, 1 the
  * solid look (glass without blur, wallpaper or see-through panels).
+ * recording.sound is 1 while a screen recording is to take the system's
+ * sound (the choice of the recording's panel), recording.full 1 while it is
+ * recorded at the display's own size; the microphone is never kept.
  * terminal.font and terminal.fallback-font are the font files the
  * terminal draws with (empty: its own), terminal.columns and
  * terminal.rows the grid its window opens with, and terminal.term the
@@ -94,6 +97,8 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "notify.allow.phone", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "notify.allow.browser", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "calendar.background", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
+	{ "recording.sound", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
+	{ "recording.full", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, KL_SETTINGS_KEY_KEPT },
 	{ "phone.backend", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 2, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.ac", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.battery", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },
@@ -120,6 +125,11 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "mailer.pane.folders", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "mailer.pane.messages", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "browser.pane.library", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
+	{ "calculator.angle", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 1, 0, 0U },
+	{ "calculator.history-kept", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, 0U },
+	{ "calculator.history-shown", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, 0U },
+	{ "calculator.pane.history", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
+	{ "calculator.scientific", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, 0U },
 	{ "calendar.pane.calendars", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "calendar.pane.panel", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },
 	{ "music.pane.albums", KL_SETTINGS_RESOLVER_APP, KL_SETTINGS_TYPE_INT, 0, 2000, 0, 0U },

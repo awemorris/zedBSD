@@ -58,6 +58,13 @@ struct fm_work_pool;
 #define FM_LOADING_MS		300U
 #define FM_WAITING_MS		10000U
 
+/* An item count not known yet, and one that cannot be known (neither is shown). */
+#define FM_COUNT_UNKNOWN	(-1)
+#define FM_COUNT_NONE		(-2)
+
+/* The most folders counted by one job. */
+#define FM_COUNTS		64U
+
 /* The list view's header and row heights (ui-list.c; the keyboard and the rubber band use them too). */
 #define FM_LIST_HEADER		30
 #define FM_LIST_ROW		28
@@ -285,6 +292,10 @@ struct fm_entry {
 	int child_count;
 	int selected;
 	int cut;
+
+	/* Whether the figures were asked for (fm_dir_status), and the item's place in the reading they come from. */
+	int known;
+	size_t place;
 };
 
 /*
@@ -475,6 +486,12 @@ struct fm_tab {
 	int listed;
 	int open_listed;
 	uint64_t reading_since;
+
+	/* Whether the names are shown while the reading still asks for the figures. */
+	int named;
+
+	/* The job counting the items of its folders (counts.c); NULL when none runs. */
+	struct fm_work *counting;
 };
 
 /*
@@ -845,6 +862,18 @@ struct fm_thumb {
 	uint64_t used;
 	int failed;
 	int pending;
+};
+
+/*
+ * A thumbnail's file as it was when it was looked at (thumb-cache.c): the
+ * record's place in the cache, the stamp the record must say, and the
+ * file's time and size.
+ */
+struct fm_thumb_file {
+	char record[FM_PATH_MAX];
+	char stamp[160];
+	time_t modified;
+	uint64_t size;
 };
 
 /* How much of a file is read to preview it, and how many of its lines are kept. */
@@ -1592,6 +1621,9 @@ struct fm_app {
 	char **select_paths;
 	size_t select_count;
 
+	/* Whether the first place shown may be a file, whose folder is meant then. */
+	int starting;
+
 	/* Whether the next frame scrolls the item with the cursor into sight (the items selected so may be far down). */
 	int show_cursor;
 
@@ -1611,6 +1643,10 @@ struct fm_app {
 	int suggest_count;
 	char suggest_labels[FM_SUGGESTIONS][FM_NAME_MAX];
 	char suggest_texts[FM_SUGGESTIONS][FM_TITLEBAR_TEXT];
+
+	/* The search for the folders the typed path may mean (NULL for none). */
+	struct fm_work *suggesting;
+
 	unsigned search_scope;
 	char search_folder[FM_PATH_MAX];
 	struct fm_search search;
@@ -1639,6 +1675,10 @@ struct fm_app {
 	uint64_t thumb_clock;
 	char thumb_wanted[FM_THUMB_MAKERS][FM_PATH_MAX];
 	time_t thumb_wanted_modified[FM_THUMB_MAKERS];
+
+	/* The folders of the shown listing asked for their item counts and not yet counted (copies of their paths). */
+	char *count_wanted[FM_COUNTS];
+	unsigned count_wanted_count;
 
 	/* What was read of the file the preview and Quick Look show, and whether Quick Look is open. */
 	struct fm_peek peek;
@@ -1837,7 +1877,9 @@ void fm_input_open_selection(struct fm_app *app);
 void fm_input_enclosing(struct fm_app *app);
 void fm_input_location(struct fm_app *app);
 void fm_input_location_go(struct fm_app *app);
+/* Shows the path's field's suggestions and looks for new ones; forgets the ones being looked for (suggest.c). */
 void fm_location_tick(struct fm_app *app);
+void fm_location_unsuggest(struct fm_app *app);
 
 /* The content panel and the icon view (ui-grid.c). */
 void fm_grid_draw(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
@@ -1957,6 +1999,7 @@ int fm_dir_read(struct fm_listing *listing, const char *path, int hidden);
 void fm_dir_sort(struct fm_listing *listing, unsigned sort, int reverse);
 void fm_dir_free(struct fm_listing *listing);
 struct fm_entry *fm_dir_add(struct fm_listing *listing, const char *folder, const char *name);
+struct fm_entry *fm_dir_add_name(struct fm_listing *listing, const char *folder, const char *name);
 size_t fm_dir_refresh(struct fm_listing *listing, size_t first, size_t count);
 int fm_dir_count(const char *path, int hidden);
 int fm_dir_read_trash(struct fm_listing *listing);
@@ -1972,6 +2015,24 @@ int fm_dir_status(struct fm_entry *entry);
 
 /* Starts reading a folder away from the window's thread (read.c); NULL when memory runs out. */
 struct fm_work *fm_read_start(struct fm_work_pool *pool, const char *path, int hidden);
+
+/* Moves the names of a reading still under way into an empty listing, once; reports 1 when there were some to take. */
+int fm_read_names(struct fm_work *work, struct fm_listing *listing);
+
+/* Puts the figures that came since into a listing made by fm_read_names; returns how many items changed. */
+size_t fm_read_figures(struct fm_work *work, struct fm_listing *listing);
+
+/* Asks for the item count of a folder of the listing shown, without waiting (counts.c). */
+void fm_count_want(struct fm_app *app, const struct fm_entry *entry);
+
+/* Starts counting what was asked for and puts in what came; returns nonzero when a count did. */
+int fm_count_tick(struct fm_app *app);
+
+/* Forgets the folders asked about and not yet counted. */
+void fm_count_forget(struct fm_app *app);
+
+/* Tells whether an errno value means that a server did not answer. */
+int fm_dir_unanswered(int error);
 
 /* Moves what a finished reading read into an empty listing. */
 void fm_read_take(struct fm_work *work, struct fm_listing *listing);
@@ -2079,10 +2140,10 @@ int fm_drag_tick(struct fm_app *app, uint64_t now);
 
 /* The thumbnails kept on disk (thumb-cache.c; written by keiland-preview). */
 int fm_thumb_kind(const struct fm_entry *entry);
-int fm_thumb_cache_read(const char *path, struct kl_image *image);
-int fm_thumb_cache_target(const char *path, char *record, size_t record_size, char *stamp, size_t stamp_size);
+int fm_thumb_cache_file(const char *path, struct fm_thumb_file *file);
+int fm_thumb_cache_load(const struct fm_thumb_file *file, struct kl_image *image);
+int fm_thumb_cache_failed(const struct fm_thumb_file *file);
 int fm_thumb_cache_trim(unsigned maximum, unsigned keep);
-int fm_thumb_cache_fail(const char *path);
 int fm_drop_accepts(const struct fm_app *app);
 void fm_drop_perform(struct fm_app *app, char *const *paths, size_t count);
 

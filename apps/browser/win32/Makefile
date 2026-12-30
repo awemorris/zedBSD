@@ -84,6 +84,7 @@ MIKUSCAPE_WIN32_LAYER_SOURCES := \
 	userland/desktop/libbrowser/base/os-time-win32.c \
 	userland/desktop/libbrowser/base/os-child-win32.c \
 	userland/desktop/libbrowser/base/os-zones.c \
+	userland/desktop/libbrowser/gpu/share-fd-win32.c \
 	userland/desktop/libbrowser/storage/records.c \
 	userland/desktop/libbrowser/storage/files.c \
 	userland/desktop/libbrowser/storage/queue.c \
@@ -130,6 +131,7 @@ LIBKEILAND_WIN32_COMMON_SOURCES := \
 	userland/desktop/libkeiland/version.c \
 	userland/desktop/libkeiland/motion.c \
 	userland/desktop/libkeiland/scroll.c \
+	userland/desktop/libkeiland/scroll-pad.c \
 	userland/desktop/libkeiland/gesture.c \
 	userland/desktop/libkeiland/settings-cache.c \
 	userland/desktop/settings-keys/settings-keys.c \
