@@ -137,6 +137,7 @@ static void test_account_lost(void);
 static void test_account_body(void);
 static void test_account_answer(void);
 static void test_account_people(void);
+static void test_case_buttons(void);
 static void test_picture_in(const char *language, const char *name);
 static struct ce_group *test_invitation(const char *body, unsigned others);
 static struct ce_group *test_account_meeting(int meeting);
@@ -201,6 +202,7 @@ main(
 	test_case_parted();
 	test_case_account();
 	test_case_tell();
+	test_case_buttons();
 	test_case_more();
 
 	printf("calendar-editor-host-test: %s\n", test_failures == 0 ? "PASS" : "FAIL");
@@ -1724,6 +1726,54 @@ test_account_people(
 	test_view.editing = 0;
 	test_frame();
 	ce_group_free(group);
+}
+
+/* The buttons under an event do not overlap, or leave the panel, in any language's words. */
+static void
+test_case_buttons(
+	void)
+{
+	static const char *const languages[6] = { "", "ja", "de", "es", "fr", "zh" };
+	static const uint32_t ids[3] = { CAL_ID_EDIT_DELETE, CAL_ID_EDIT_CANCEL, CAL_ID_EDIT_SAVE };
+	struct kl_rect rects[3];
+	struct kl_rect title;
+	char name[32];
+	size_t at;
+	int error;
+	int found;
+	int good;
+	int one;
+	int two;
+
+	test_new_store("buttons");
+	test_put("Work", "a", "SUMMARY:Alone\r\nDTSTART:20261008T100000\r\nDTEND:20261008T110000\r\n");
+	test_open_turn(2026, 10, 8);
+	for (at = 0U; at < 6U; at++) {
+		if (languages[at][0] != '\0') {
+			error = kl_tr_open_directory("userland/desktop/locale", "calendar", languages[at]);
+			test_expect("buttons-catalog", error == 0);
+		}
+		test_view.again = 1;
+		test_frame();
+		found = test_find(CAL_ID_EDIT_TITLE, &title);
+		good = found;
+		for (one = 0; one < 3; one++) {
+			found = test_find(ids[one], &rects[one]);
+			good = good && found && rects[one].x >= title.x && rects[one].x + rects[one].width <= title.x + title.width;
+		}
+		for (one = 0; good && one < 3; one++) {
+			for (two = one + 1; two < 3; two++)
+				good = good && (rects[one].x + rects[one].width <= rects[two].x || rects[two].x + rects[two].width <= rects[one].x || rects[one].y + rects[one].height <= rects[two].y || rects[two].y + rects[two].height <= rects[one].y);
+		}
+		(void)snprintf(name, sizeof(name), "buttons-%s", languages[at][0] != '\0' ? languages[at] : "en");
+		test_expect(name, good);
+		(void)snprintf(name, sizeof(name), "buttons-%s", languages[at][0] != '\0' ? languages[at] : "en");
+		test_picture(name);
+		if (languages[at][0] != '\0')
+			kl_tr_close();
+	}
+	test_view.editing = 0;
+	test_frame();
 }
 
 /* Writes a picture of the frame in a language, and goes back to English. */

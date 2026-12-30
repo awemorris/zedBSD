@@ -162,6 +162,7 @@ static int editor_parse_number(const char *text, int most, int *number);
 static const char *editor_weekday_letter(int weekday);
 static void editor_long_date(char *text, size_t size, const struct cal_date *date);
 static int editor_button_width(const struct kl_style *style, const char *label);
+static int editor_buttons_height(const struct cal_view *view, const struct kl_style *style, const struct kl_rect *area);
 static const char *editor_ordinal_words(int nth);
 static const char *editor_special_words(unsigned frequency);
 
@@ -702,7 +703,7 @@ editor_draw(
 	/* The room that scrolls: down to the buttons on the event, to the bottom on a page. */
 	bottom = area->y + area->height;
 	if (view->edit_page == CAL_PAGE_MAIN)
-		bottom -= CAL_EDIT_BUTTONS + 10;
+		bottom -= editor_buttons_height(view, style, area) + 10;
 	region.x = area->x;
 	region.y = area->y;
 	region.width = area->width;
@@ -2410,15 +2411,18 @@ editor_buttons(
 	int series;
 	int cancel_width;
 	int save_width;
+	int height;
 
 	button.height = 32;
 	button.y = area->y + area->height - CAL_EDIT_BUTTONS;
+	height = editor_buttons_height(view, style, area);
 	view_only = view->edit_foreign && view->edit_may == 0U;
 	pressable = view->edit_waits ? NULL : ui;
 
-	/* Delete, for one kept that may be. */
+	/* Delete, for one kept that may be, on a row of its own where the three do not fit in one. */
 	if (!editor_is_new(view) && (view->edit_may & CE_CAN_DELETE) != 0U) {
 		button.x = area->x + 4;
+		button.y = area->y + area->height - height;
 		button.width = editor_button_width(style, kl_tr("Delete"));
 		clicked = kl_button(pressable, style, CAL_ID_EDIT_DELETE, &button, kl_tr("Delete"), 0U);
 		series = editor_series(view);
@@ -2433,6 +2437,7 @@ editor_buttons(
 	}
 
 	/* Cancel closes the editor, at the right edge when there is no Save. */
+	button.y = area->y + area->height - CAL_EDIT_BUTTONS;
 	cancel = view_only ? kl_tr("Close") : kl_tr("Cancel");
 	cancel_width = editor_button_width(style, cancel);
 	save_width = view_only ? 0 : editor_button_width(style, kl_tr("Save")) + 6;
@@ -3846,6 +3851,28 @@ editor_button_width(
 
 	/* The width of the button. */
 	return width;
+}
+
+/*
+ * The height of the buttons under the event: two rows where Delete, Cancel
+ * and Save do not fit side by side in the language's words, one otherwise.
+ */
+static int
+editor_buttons_height(
+	const struct cal_view *view,
+	const struct kl_style *style,
+	const struct kl_rect *area)
+{
+	int width;
+
+	if (editor_is_new(view) || (view->edit_may & CE_CAN_DELETE) == 0U)
+		return CAL_EDIT_BUTTONS;
+	width = editor_button_width(style, kl_tr("Delete")) + editor_button_width(style, kl_tr("Cancel")) + editor_button_width(style, kl_tr("Save"));
+	if (width + 12 <= area->width - 8)
+		return CAL_EDIT_BUTTONS;
+
+	/* Succeeded: Delete takes the row above. */
+	return 2 * CAL_EDIT_BUTTONS + 6;
 }
 
 /* The words for a repeat on the nth weekday of a month (5: the last), {1} being the weekday. */
