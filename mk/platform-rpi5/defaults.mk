@@ -329,6 +329,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	preview \
 	printd \
 	rdp \
+	recorder \
 	sessiond \
 	settings \
 	terminal \

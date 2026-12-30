@@ -52,6 +52,7 @@
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
 #include "vm/jit/feedback.h"
+#include "vm/raw.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -133,6 +134,7 @@ static PORTABLE_ALWAYS_INLINE int interpreter_suspend(struct interpreter *run, c
 static int interpreter_run(struct interpreter *run);
 static int interpreter_loop(struct interpreter *run);
 static int interpreter_loop_tail(struct interpreter *run, int *status);
+static __inline uint32_t interpreter_call_words(const struct vm_code *code);
 static PORTABLE_NOINLINE void interpreter_tally(struct interpreter *run, struct interpreter_tally *tally);
 static void interpreter_tally_end(struct interpreter *run, struct interpreter_tally *tally);
 static int interpreter_truth(vm_value value);
@@ -321,6 +323,116 @@ vm_interpret_construct(
 }
 
 /*
+ * Calls a function whose code is WebAssembly's from C, of a shape, with raw
+ * numbers and references for its arguments and results (vm/raw.h).  A stub is
+ * compiled first; the arguments are copied to the frame before anything more
+ * that may collect.
+ */
+int
+vm_raw_call(
+	struct vm_realm *realm,
+	vm_value function,
+	uint64_t shape,
+	struct vm_raw_values arguments,
+	struct vm_raw_values results)
+{
+	struct interpreter run;
+	const struct vm_raw_instance *instance;
+	const struct vm_cell *cell;
+	const struct vm_code *code;
+	size_t mark;
+	vm_value data;
+	uint32_t parameters;
+	uint32_t references;
+	int is_cell;
+	int status;
+
+	/* Only a function of WebAssembly's. */
+	is_cell = vm_value_is_cell(function);
+	if (!is_cell)
+		return EINVAL;
+	cell = vm_value_as_cell(function);
+	if (cell->type != &vm_function_type)
+		return EINVAL;
+	code = vm_function_fixed_part(function)->code;
+	if (code == NULL || (code->flags & VM_CODE_WASM) == 0U)
+		return EINVAL;
+
+	/* The arguments the shape takes are there. */
+	parameters = (uint32_t)shape & 0xFFFFU;
+	references = (uint32_t)(shape >> 32) & 0xFFFFU;
+	if ((parameters != 0U && arguments.numbers == NULL) || (references != 0U && arguments.references == NULL))
+		return EINVAL;
+
+	/* A thread a heap is lent to runs no script (counted, to be found). */
+	vm_borrower_entry();
+
+	/* The run, which keeps the function until the frame has it. */
+	memset(&run, 0, sizeof(run));
+	mark = vm_pin_enter(realm->heap);
+	interpreter_pin_run(realm->heap, &run);
+	run.realm = realm;
+	run.result = VM_VALUE_UNDEFINED;
+	run.slots[0] = function;
+	run.raw_results = results;
+
+	/* Too many entries from C is a stack overflow, and nor may the C stack be nearly used up. */
+	if (interpreter_depth_full(realm))
+		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+	else
+		status = vm_stack_check(realm);
+
+	/* A stub is compiled by its first call, by the host of its instance; the function may move meanwhile. */
+	if (status == 0) {
+		code = vm_function_fixed_part(run.slots[0])->code;
+		if ((code->flags & VM_CODE_LAZY) != 0U) {
+			data = vm_function_of(run.slots[0])->data;
+			instance = (const struct vm_raw_instance *)(const void *)vm_value_as_cell(data);
+			status = instance->host->ready(realm, &run.slots[0]);
+		}
+	}
+
+	/* The function takes and gives what the caller says. */
+	if (status == 0) {
+		code = vm_function_fixed_part(run.slots[0])->code;
+		if (code->raw_shape != shape)
+			status = EINVAL;
+	}
+
+	/* The entry frame; a collection at its entry finds the arguments in it. */
+	if (status == 0) {
+		run.entry = realm->stack_top;
+		status = vm_raw_push(&run, run.slots[0], 0U, 0U, arguments.numbers, arguments.references);
+		if (status != 0)
+			realm->stack_top = run.entry;
+	}
+	if (status != 0) {
+		vm_pin_leave(realm->heap, mark);
+		return status;
+	}
+	run.slots[0] = VM_VALUE_UNDEFINED;
+
+	/* Runs it, one more entry from C while it runs; the exit does the code region's waiting work. */
+	realm->depth++;
+	realm->heap->script_depth++;
+	wb_stats_js_enter();
+	status = interpreter_run(&run);
+	wb_stats_js_leave();
+	vm_global_ic_flush(realm->heap);
+	realm->heap->script_depth--;
+	if (vm_jit_tick_due(&realm->heap->jit))
+		vm_jit_tick(realm->heap);
+	vm_jit_flush_stats(realm->heap);
+	realm->depth--;
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the results are written. */
+	return 0;
+}
+
+/*
  * Starts the run of a generator or an async function from C: its frame
  * with the arguments, run until it returns or suspends (generator keeps
  * the frame then, and *suspended says so).  Stores the value returned,
@@ -429,8 +541,11 @@ vm_interpreter_trace_stack(
 		vm_heap_visit_value(heap, &frame[FRAME_THIS]);
 		vm_heap_visit_value(heap, &frame[FRAME_NEW_TARGET]);
 
-		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier). */
-		if (raw) {
+		/* The registers: values, or raw words for code with raw numbers (and under the check of the barrier).  WebAssembly's have values in those past their number registers only. */
+		if ((function->code->flags & VM_CODE_WASM) != 0U) {
+			for (index = FRAME_HEADER + function->code->raw_numbers; index < size; index++)
+				vm_heap_visit_value(heap, &frame[index]);
+		} else if (raw) {
 			for (index = FRAME_HEADER; index < size; index++)
 				vm_heap_mark_word(heap, (uintptr_t)frame[index]);
 		} else if (heap->verify != VM_GC_VERIFY_OFF) {
@@ -718,8 +833,9 @@ interpreter_incumbent_frame(
 			caller = (uint32_t)run->realm->stack[base + FRAME_CALLER];
 			if (caller == 0U)
 				break;
-			pc = (uint32_t)run->realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+			pc = (uint32_t)run->realm->stack[base + FRAME_RETURN];
 			base = caller - 1U;
+			pc -= interpreter_call_words(interpreter_function(run->realm, base)->code);
 		}
 	}
 
@@ -1401,6 +1517,17 @@ interpreter_loop(
 	/* Frame after frame: the running frame read into the locals, then its instructions. */
 	for (;;) {
 		code = run->code;
+
+		/* WebAssembly's frames run in a loop of their own until the run's entry frame returned or something failed. */
+		if ((code->flags & VM_CODE_WASM) != 0U) {
+			status = vm_raw_run(run);
+			if (interpreter_loop_tail(run, &status) != 0) {
+				if (measured)
+					interpreter_tally_end(run, &tally);
+				return status;
+			}
+			continue;
+		}
 		words = code->words;
 		constants = code->constants;
 		registers = &realm->stack[run->base + FRAME_HEADER];
@@ -1924,6 +2051,19 @@ interpreter_loop_tail(
 	/* Anything else ends the run and drops its frames. */
 	run->realm->stack_top = run->entry;
 	return 1;
+}
+
+/* How far a frame's return pc is past the call instruction of its caller's code. */
+static __inline uint32_t
+interpreter_call_words(
+	const struct vm_code *code)
+{
+	/* WebAssembly's frames keep the start of the calling instruction, whose lengths differ. */
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		return 0;
+
+	/* A call or construct instruction. */
+	return INTERPRETER_CALL_WORDS;
 }
 
 /*
@@ -4597,7 +4737,7 @@ interpreter_unwind(
 
 		/* Without one, the frame is popped; the entry frame's end leaves the run. */
 		caller = (uint32_t)realm->stack[run->base + FRAME_CALLER];
-		throw_pc = (uint32_t)realm->stack[run->base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+		throw_pc = (uint32_t)realm->stack[run->base + FRAME_RETURN];
 		realm->stack_top = run->base;
 		if (caller == 0U)
 			return VM_THROWN;
@@ -4606,6 +4746,7 @@ interpreter_unwind(
 		run->base = caller - 1U;
 		function = vm_function_fixed_part(realm->stack[run->base + FRAME_FUNCTION]);
 		run->code = function->code;
+		throw_pc -= interpreter_call_words(run->code);
 	}
 }
 
@@ -5353,8 +5494,9 @@ interpreter_walk(
 		/* The caller in the same run: it stands at the call that is waiting. */
 		caller = (uint32_t)realm->stack[base + FRAME_CALLER];
 		if (caller != 0U) {
-			pc = (uint32_t)realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+			pc = (uint32_t)realm->stack[base + FRAME_RETURN];
 			base = caller - 1U;
+			pc -= interpreter_call_words(interpreter_function(realm, base)->code);
 			continue;
 		}
 
@@ -5480,10 +5622,11 @@ interpreter_note_stack(
 		caller = (uint32_t)realm->stack[base + FRAME_CALLER];
 		if (caller == 0U)
 			break;
-		pc = (uint32_t)realm->stack[base + FRAME_RETURN] - INTERPRETER_CALL_WORDS;
+		pc = (uint32_t)realm->stack[base + FRAME_RETURN];
 		base = caller - 1U;
 		function = interpreter_function(realm, base);
 		code = function->code;
+		pc -= interpreter_call_words(code);
 	}
 	if (getenv("BROWSER_STACK_ALL") != NULL)
 		fprintf(stderr, "throw: %s\n", realm->throw_stack);

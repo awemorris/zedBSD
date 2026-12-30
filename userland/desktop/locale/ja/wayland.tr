@@ -37,9 +37,9 @@ msg	PDF Viewer	PDF ビューア
 msg	Installer	インストーラ
 # userland/desktop/locale/wayland.keys:22
 msg	System Monitor	システムモニタ
-# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1078
+# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1095
 msg	Network	ネットワーク
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1076
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1093
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:27
 msg	Ethernet	イーサネット
@@ -363,7 +363,7 @@ msg	Google Drive	Google ドライブ
 msg	Sign in again	もう一度サインインしてください
 # userland/desktop/wayland/cloud-bar.c:2103
 msg	Sign in	サインイン
-# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1129
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1146
 msg	Settings	設定
 # userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
 msg	Offline	オフライン
@@ -647,13 +647,13 @@ msg	{1} did not accept the key	{1} がパスワードを受け付けませんで
 msg	{1} did not accept the key. The saved key was removed.	{1} がパスワードを受け付けませんでした。保存していたパスワードを削除しました
 # userland/desktop/wayland/network.c:2354
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	{1} への接続中に Wi-Fi 機器が失敗しました。パスワードは確認も保存もされていません
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1118
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1135
 msg	No notifications	通知はありません
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	通知をすべて消去
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	システム
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4857
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4865
 msg	Window	ウインドウ
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} が応答していません
@@ -717,13 +717,13 @@ msg	Could not write the file ({1}).	ファイルに書き込めませんでし�
 msg	The screen could not be read.	画面を読み取れませんでした。
 # userland/desktop/wayland/screenshot.c:823, userland/desktop/wayland/screenshot.c:924
 msg	This display cannot be captured.	このディスプレイは撮影できません。
-# userland/desktop/wayland/shell.c:4861
+# userland/desktop/wayland/shell.c:4869
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:4867
+# userland/desktop/wayland/shell.c:4875
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9344
+# userland/desktop/wayland/shell.c:9357
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9351
+# userland/desktop/wayland/shell.c:9364
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	このコンピュータはスリープできません。
@@ -751,29 +751,33 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	スリー�
 msg	Sleep was cancelled: Wi-Fi was busy.	スリープを中止しました: Wi-Fi が使用中でした。
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	スリープ
-# userland/desktop/wayland/status-panel.c:1084
+# userland/desktop/wayland/status-panel.c:1101
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1089
+# userland/desktop/wayland/status-panel.c:1106
 msg	Cloud Storage	クラウドストレージ
-# userland/desktop/wayland/status-panel.c:1097, userland/desktop/wayland/volume.c:1701
+# userland/desktop/wayland/status-panel.c:1114, userland/desktop/wayland/volume.c:1701
 msg	Input	入力
-# userland/desktop/wayland/status-panel.c:1098
+# userland/desktop/wayland/status-panel.c:1115
 msg	Tap to switch the language	タップして言語を切り替え
-# userland/desktop/wayland/status-panel.c:1107
-msg	Battery	バッテリー
-# userland/desktop/wayland/status-panel.c:1109
-msg	Charging	充電中
-# userland/desktop/wayland/status-panel.c:1111
-msg	Plugged in	電源接続中
-# userland/desktop/wayland/status-panel.c:1122
-plural	{1} notification	{1} notifications	通知 {1} 件
 # userland/desktop/wayland/status-panel.c:1124
+msg	Battery	バッテリー
+# userland/desktop/wayland/status-panel.c:1126
+msg	Charging	充電中
+# userland/desktop/wayland/status-panel.c:1128
+msg	Plugged in	電源接続中
+# userland/desktop/wayland/status-panel.c:1139
+plural	{1} notification	{1} notifications	通知 {1} 件
+# userland/desktop/wayland/status-panel.c:1141
 msg	Notifications	通知
-# userland/desktop/wayland/status-panel.c:1206, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
+# userland/desktop/wayland/status-panel.c:1151
+msg	The microphone is in use	マイクを使用中です
+# userland/desktop/wayland/status-panel.c:1155
+msg	The sound of this device is being recorded	この機器の音が録音されています
+# userland/desktop/wayland/status-panel.c:1231, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
 msg	Sound	サウンド
-# userland/desktop/wayland/status-panel.c:1209, userland/desktop/wayland/volume.c:726
+# userland/desktop/wayland/status-panel.c:1234, userland/desktop/wayland/volume.c:726
 msg	Muted	消音
-# userland/desktop/wayland/status-panel.c:1211
+# userland/desktop/wayland/status-panel.c:1236
 msg	No sound	サウンドなし
 # userland/desktop/wayland/volume.c:748
 msg	Mute	消音

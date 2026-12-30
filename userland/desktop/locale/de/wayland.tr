@@ -37,9 +37,9 @@ msg	PDF Viewer	PDF-Betrachter
 msg	Installer	Installation
 # userland/desktop/locale/wayland.keys:22
 msg	System Monitor	Systemmonitor
-# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1078
+# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1095
 msg	Network	Netzwerk
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1076
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1093
 msg	Wi-Fi	WLAN
 # userland/desktop/locale/wayland.keys:27
 msg	Ethernet	Ethernet
@@ -363,7 +363,7 @@ msg	Google Drive	Google Drive
 msg	Sign in again	Erneut anmelden
 # userland/desktop/wayland/cloud-bar.c:2103
 msg	Sign in	Anmelden
-# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1129
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1146
 msg	Settings	Einstellungen
 # userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
 msg	Offline	Offline
@@ -647,13 +647,13 @@ msg	{1} did not accept the key	{1} hat den Schlüssel nicht akzeptiert
 msg	{1} did not accept the key. The saved key was removed.	{1} hat den Schlüssel nicht akzeptiert. Der gespeicherte Schlüssel wurde entfernt
 # userland/desktop/wayland/network.c:2354
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	WLAN-Gerät ist beim Verbinden mit {1} fehlgeschlagen; Schlüssel weder geprüft noch gespeichert
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1118
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1135
 msg	No notifications	Keine Benachrichtigungen
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	Alle Benachrichtigungen löschen
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	System
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4857
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4865
 msg	Window	Fenster
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} reagiert nicht
@@ -717,13 +717,13 @@ msg	Could not write the file ({1}).	Datei konnte nicht geschrieben werden ({1}).
 msg	The screen could not be read.	Der Bildschirm konnte nicht gelesen werden.
 # userland/desktop/wayland/screenshot.c:823, userland/desktop/wayland/screenshot.c:924
 msg	This display cannot be captured.	Dieser Bildschirm kann nicht aufgenommen werden.
-# userland/desktop/wayland/shell.c:4861
+# userland/desktop/wayland/shell.c:4869
 msg	Administrator: {1}	Administrator: {1}
-# userland/desktop/wayland/shell.c:4867
+# userland/desktop/wayland/shell.c:4875
 msg	{1} (not responding)	{1} (reagiert nicht)
-# userland/desktop/wayland/shell.c:9344
+# userland/desktop/wayland/shell.c:9357
 msg	No other windows	Keine weiteren Fenster
-# userland/desktop/wayland/shell.c:9351
+# userland/desktop/wayland/shell.c:9364
 msg	Swipe left or right to choose · Swipe down to open	Nach links oder rechts wischen zum Auswählen · Nach unten zum Öffnen
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	Dieser Computer kann nicht in den Ruhezustand wechseln.
@@ -751,29 +751,33 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Ruhezustan
 msg	Sleep was cancelled: Wi-Fi was busy.	Ruhezustand abgebrochen: WLAN war beschäftigt.
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	Ruhezustand
-# userland/desktop/wayland/status-panel.c:1084
+# userland/desktop/wayland/status-panel.c:1101
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1089
+# userland/desktop/wayland/status-panel.c:1106
 msg	Cloud Storage	Cloud-Speicher
-# userland/desktop/wayland/status-panel.c:1097, userland/desktop/wayland/volume.c:1701
+# userland/desktop/wayland/status-panel.c:1114, userland/desktop/wayland/volume.c:1701
 msg	Input	Eingabe
-# userland/desktop/wayland/status-panel.c:1098
+# userland/desktop/wayland/status-panel.c:1115
 msg	Tap to switch the language	Tippen zum Sprachwechsel
-# userland/desktop/wayland/status-panel.c:1107
-msg	Battery	Akku
-# userland/desktop/wayland/status-panel.c:1109
-msg	Charging	Wird geladen
-# userland/desktop/wayland/status-panel.c:1111
-msg	Plugged in	Angeschlossen
-# userland/desktop/wayland/status-panel.c:1122
-plural	{1} notification	{1} notifications	{1} Benachrichtigung	{1} Benachrichtigungen
 # userland/desktop/wayland/status-panel.c:1124
+msg	Battery	Akku
+# userland/desktop/wayland/status-panel.c:1126
+msg	Charging	Wird geladen
+# userland/desktop/wayland/status-panel.c:1128
+msg	Plugged in	Angeschlossen
+# userland/desktop/wayland/status-panel.c:1139
+plural	{1} notification	{1} notifications	{1} Benachrichtigung	{1} Benachrichtigungen
+# userland/desktop/wayland/status-panel.c:1141
 msg	Notifications	Benachrichtigungen
-# userland/desktop/wayland/status-panel.c:1206, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
+# userland/desktop/wayland/status-panel.c:1151
+msg	The microphone is in use	Das Mikrofon wird verwendet
+# userland/desktop/wayland/status-panel.c:1155
+msg	The sound of this device is being recorded	Der Ton dieses Geräts wird aufgenommen
+# userland/desktop/wayland/status-panel.c:1231, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
 msg	Sound	Ton
-# userland/desktop/wayland/status-panel.c:1209, userland/desktop/wayland/volume.c:726
+# userland/desktop/wayland/status-panel.c:1234, userland/desktop/wayland/volume.c:726
 msg	Muted	Stumm
-# userland/desktop/wayland/status-panel.c:1211
+# userland/desktop/wayland/status-panel.c:1236
 msg	No sound	Kein Ton
 # userland/desktop/wayland/volume.c:748
 msg	Mute	Stummschalten

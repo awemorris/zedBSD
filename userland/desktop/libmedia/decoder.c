@@ -112,6 +112,7 @@ static const struct media_decoder_ops *const decoder_backends[] = {
 	&media_h264sw_ops,
 	&media_aac_ops,
 	&media_mp3_ops,
+	&media_flac_ops,
 	&media_pcm_ops,
 };
 

@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		26
+#define BROWSER_API_VERSION		27
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -996,13 +996,24 @@ struct browser_callbacks {
  * queue, from the thread that draws, and waits for it, to make the images it
  * made for the frame usable: the program uses queue 0 from no other thread
  * meanwhile.
+ *
+ * flags says what else the device was made with.  BROWSER_GPU_SHARED_IMAGES:
+ * it has the extensions that read images made on another device
+ * (VK_KHR_external_memory and VK_KHR_external_memory_fd, on an instance made
+ * with VK_KHR_get_physical_device_properties2 and
+ * VK_KHR_external_memory_capabilities).  Without it the view draws such an
+ * image as nothing.  (BROWSER_API_VERSION 27: the GPU gained flags.)
  */
 struct browser_gpu {
 	VkInstance instance;
 	VkPhysicalDevice physical;
 	VkDevice device;
 	uint32_t queue_family;
+	uint32_t flags;
 };
+
+/* The device reads images made on another device (struct browser_gpu's flags). */
+#define BROWSER_GPU_SHARED_IMAGES	0x1U
 
 /*
  * An image of the program's the view draws into: the image, a 2D view of

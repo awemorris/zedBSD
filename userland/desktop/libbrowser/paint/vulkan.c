@@ -48,6 +48,7 @@
 #include "paint/layer-key.h"
 #include "paint/layer.h"
 #include "paint/mapping.h"
+#include "paint/shared-image.h"
 #include "paint/texture.h"
 #include "paint/video-gpu.h"
 #include "paint/shaders.h"
@@ -56,6 +57,7 @@
 
 #include "base/os-system.h"
 #include "base/stats.h"
+#include "gpu/share.h"
 
 #include <errno.h>
 #include <math.h>
@@ -430,6 +432,7 @@ paint_gpu_open(
 	wb_vector_init(&gpu->groups, sizeof(struct paint_gpu_group));
 	wb_vector_init(&gpu->replay_images, sizeof(struct gpu_replay_image));
 	wb_vector_init(&gpu->replay_dirty, sizeof(size_t));
+	shared_image_open(gpu);
 
 	/* The measuring and checking modes the environment asks for, before the pipelines, one of which only a mode draws with. */
 	paint_diagnose_open(gpu);
@@ -562,7 +565,8 @@ gpu_prepare(
 	int lowered;
 	VkResult error;
 
-	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
+	/* The last frame has finished: the shared images it held are let go, the pictures over the budget go, and the new frame is counted. */
+	shared_image_frame_done(gpu);
 	layer_frame_end(gpu);
 	layer_frame_begin(gpu);
 	canvas_frame_begin(gpu);
@@ -1060,16 +1064,18 @@ paint_gpu_settle(
 	size_t count;
 	size_t group;
 	size_t index;
+	int incoming;
 	int submitted;
 
-	/* The images that are still in their first layout. */
+	/* The images that are still in their first layout, and the shared images that hold a new picture. */
 	count = 0;
 	if (gpu->atlas_fresh && gpu->atlas != VK_NULL_HANDLE)
 		images[count++] = gpu->atlas;
 	count += texture_fresh(gpu, images + count, PAINT_GPU_TEXTURES_MAX);
 	count += canvas_fresh(gpu, images + count, 3U);
 	count += video_gpu_fresh(gpu, images + count, 2U * PAINT_GPU_VIDEOS_MAX);
-	if (count == 0)
+	incoming = shared_image_pending(gpu);
+	if (count == 0 && !incoming)
 		return VK_SUCCESS;
 
 	/* The renderer's own command buffer, started over. */
@@ -1106,6 +1112,9 @@ paint_gpu_settle(
 		}
 		vkCmdPipelineBarrier(gpu->command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, (uint32_t)group, barriers);
 	}
+
+	/* The new pictures of shared images are taken from their drawers. */
+	shared_image_record(gpu, gpu->command);
 	gpu->operation = "vkEndCommandBuffer";
 	error = vkEndCommandBuffer(gpu->command);
 	if (error != VK_SUCCESS)
@@ -1120,6 +1129,7 @@ paint_gpu_settle(
 		texture_settled(gpu);
 		canvas_settled(gpu);
 		video_gpu_settled(gpu);
+		shared_image_settled(gpu);
 	}
 	return error;
 }
@@ -1264,6 +1274,7 @@ paint_gpu_frame_done(
 {
 	layer_frame_done(gpu, submitted > 0);
 	canvas_frame_done(gpu, submitted);
+	shared_image_frame_done(gpu);
 	paint_diagnose_submitted(gpu, submitted);
 }
 
@@ -1331,6 +1342,9 @@ paint_gpu_close(
 
 		/* The pictures of groups and their objects. */
 		layer_pool_close(gpu);
+
+		/* The shared images the last frame held, let go once nothing reads them. */
+		shared_image_close(gpu);
 
 		/* The videos' planes, while the textures' table is there. */
 		video_gpu_close(gpu);
@@ -4319,6 +4333,7 @@ gpu_replay(
 	int pixels;
 	int drawn;
 	int held;
+	int error;
 
 	/* The same lineage at the same scroll, extent and atlas. */
 	wb_vector_clear(&gpu->replay_dirty);
@@ -4357,6 +4372,11 @@ gpu_replay(
 		held = texture_touch_drawn(gpu, command->texture, entry->serial);
 		if (!held)
 			goto refused;
+		if (item->image->shared != NULL) {
+			error = shared_image_hold(gpu, item->image->shared);
+			if (error != 0)
+				goto refused;
+		}
 	}
 
 	/* Each live picture that changed: in the instance it had, or nowhere when it showed nothing. */
@@ -5992,7 +6012,11 @@ gpu_image_instance(
 	 * whole of it counts as changed, since the pixels around a changed rectangle may differ from the GPU's.
 	 */
 	taken = 0;
-	if (item->image->record != NULL || item->image->drawn != NULL) {
+	if (item->image->shared != NULL) {
+		taken = shared_image_take(gpu, item->image, texture);
+		if (!taken)
+			return GPU_IMAGE_NONE;
+	} else if (item->image->record != NULL || item->image->drawn != NULL) {
 		error = canvas_present(item->image);
 		if (error != 0) {
 			/* The next frame tries again, rather than repeat this one without the picture. */
@@ -7760,6 +7784,7 @@ offscreen_device(
 	uint32_t index;
 	uint32_t family;
 	float priority;
+	int shares;
 	VkResult error;
 
 #ifdef _WIN32
@@ -7772,7 +7797,7 @@ offscreen_device(
 	wb_os_library_close(loader);
 #endif
 
-	/* The instance, without any surface extension. */
+	/* The instance, without any surface extension, and with those of shared images where the system has them. */
 	memset(&application, 0, sizeof(application));
 	application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 	application.pApplicationName = "browser";
@@ -7780,6 +7805,11 @@ offscreen_device(
 	memset(&instance_info, 0, sizeof(instance_info));
 	instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	instance_info.pApplicationInfo = &application;
+	shares = gpu_share_instance_offered();
+	if (shares) {
+		instance_info.enabledExtensionCount = GPU_SHARE_INSTANCE_EXTENSIONS;
+		instance_info.ppEnabledExtensionNames = gpu_share_instance_extensions;
+	}
 	offscreen->operation = "vkCreateInstance";
 	error = vkCreateInstance(&instance_info, NULL, &offscreen->instance);
 	if (error != VK_SUCCESS)
@@ -7827,12 +7857,19 @@ offscreen_device(
 	create.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	create.queueCreateInfoCount = 1U;
 	create.pQueueCreateInfos = &queue;
+	if (shares)
+		shares = gpu_share_usable(offscreen->instance, offscreen->physical);
+	if (shares) {
+		create.enabledExtensionCount = GPU_SHARE_EXTENSIONS;
+		create.ppEnabledExtensionNames = gpu_share_extensions;
+	}
 	offscreen->operation = "vkCreateDevice";
 	error = vkCreateDevice(offscreen->physical, &create, NULL, &offscreen->device);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* Succeeded: the device and its queue. */
+	offscreen->shared_images = shares;
 	vkGetDeviceQueue(offscreen->device, offscreen->family, 0U, &offscreen->queue);
 	return VK_SUCCESS;
 }

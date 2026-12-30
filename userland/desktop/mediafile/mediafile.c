@@ -9,7 +9,7 @@
  * The media file reader's common part: it opens the file, passes over the ID3v2
  * tags an MP3 file may start with, tells its format from the first bytes, hands
  * the work to that format's reader (mp4.c, mkv.c, ts.c, ogg.c, avi.c, wav.c,
- * mp3.c) and gives the helpers both use.
+ * mp3.c, flac.c) and gives the helpers both use.
  */
 
 #include "mediafile-private.h"
@@ -430,9 +430,9 @@ mf_be64(
 
 /*
  * Tells a file's format from its first bytes: Matroska's EBML header, an MP4
- * box whose type is one an MP4 starts with, an AVI file's RIFF header, an Ogg
- * page that begins a stream, a transport stream's packets, or an MPEG audio
- * Layer III frame.  NULL for none of them.
+ * box whose type is one an MP4 starts with, an AVI or WAVE file's RIFF
+ * header, FLAC's marker, an Ogg page that begins a stream, a transport
+ * stream's packets, or an MPEG audio Layer III frame.  NULL for none of them.
  */
 static const struct mf_format *
 format_of(
@@ -443,6 +443,7 @@ format_of(
 	int ogg;
 	int avi;
 	int wav;
+	int flac;
 	int mp3;
 	int compared;
 
@@ -479,6 +480,11 @@ format_of(
 	if (wav)
 		return &mf_wav_format;
 
+	/* A FLAC file: the "fLaC" marker. */
+	flac = mf_flac_detect(head, length);
+	if (flac)
+		return &mf_flac_format;
+
 	/* An Ogg file: its first page begins a stream. */
 	ogg = mf_ogg_detect(head, length);
 	if (ogg)
@@ -508,7 +514,7 @@ mediafile_start(
 	size_t length;
 	int error;
 
-	/* The ID3 tags before the stream are passed over; what follows them is an MP3 file. */
+	/* The ID3 tags before the stream are passed over; what follows them is FLAC or else MP3. */
 	error = mediafile_skip_tags(opened);
 	if (error != 0)
 		return error;
@@ -526,7 +532,7 @@ mediafile_start(
 
 	/* Refuses a format this reader does not know. */
 	opened->format = format_of(head, length);
-	if (opened->begin != 0U)
+	if (opened->begin != 0U && opened->format != &mf_flac_format)
 		opened->format = &mf_mp3_format;
 	if (opened->format == NULL)
 		return EINVAL;

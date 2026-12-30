@@ -471,6 +471,10 @@ msg	Clear Recents	Verlauf löschen
 msg	This Folder	Dieser Ordner
 msg	Projects	Projekte
 msg	{1}, searching…	{1}, Suche läuft…
+# userland/desktop/files/ui-grid.c:111
+msg	Loading…	Wird geladen …
+# userland/desktop/files/ui-grid.c:111
+msg	Still waiting for an answer.	Die Antwort steht noch aus.
 msg	{1} ({2} bytes)	{1} ({2} Byte)
 msg	No such file or directory	Datei oder Verzeichnis nicht gefunden
 msg	Permission denied	Keine Berechtigung

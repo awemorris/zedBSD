@@ -16,7 +16,8 @@
  *
  * Nothing here waits for the network: what takes long goes to the account's
  * sending thread (cl_run_job), to the fetch threads, or, for moving files
- * into the home (local.c), to the account's thread.
+ * into the home (local.c), to the daemon's thread for commands, which runs
+ * beside the account's thread.
  */
 
 #include "userland/desktop/cloudsync/control.h"
@@ -359,7 +360,8 @@ cl_control(
 }
 
 /*
- * Answers MOVE_LOCAL on the account's thread: {"account","key"} ->
+ * Answers MOVE_LOCAL on the daemon's thread for commands, one at a time in the
+ * order they came: {"account","key"} ->
  * {"error":0,"path":the folder moved to,"count":the files moved}.
  */
 int

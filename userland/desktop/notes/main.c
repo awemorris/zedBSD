@@ -137,6 +137,12 @@
 #define MAIN_KEY_DOWN		108U
 #define MAIN_KEY_DELETE		111U
 #define MAIN_KEY_ENTER		28U
+#define MAIN_KEY_0		11U
+#define MAIN_KEY_MINUS		12U
+#define MAIN_KEY_EQUAL		13U
+#define MAIN_KEY_KP_MINUS	74U
+#define MAIN_KEY_KP_PLUS	78U
+#define MAIN_KEY_KP_0		82U
 
 /* The keys of the brush, the pencil and the fill (W, the watercolour's, is above). */
 #define MAIN_KEY_B		48U
@@ -284,6 +290,9 @@ struct notes_app {
 	const struct notes_page *touch_page;
 	struct notes_view logged_view;
 	int drawn_zooming;
+
+	/* Whether the page was zoomed past the whole when last looked at (the menu's Zoom Out and Whole Page follow it). */
+	int zoomed;
 
 	/*
 	 * Writing with a finger: whether it is on (the toolbar's Finger), and
@@ -571,6 +580,8 @@ static void app_input(struct notes_app *app, const struct notes_input *input);
 static void app_context(struct notes_app *app);
 static int app_context_choose(struct notes_app *app, float page_x, float page_y);
 static void app_touch(struct notes_app *app);
+static void app_axes(struct notes_app *app);
+static void app_zoom(struct notes_app *app, unsigned step);
 static void app_finger(struct notes_app *app);
 static void app_abort_contact(struct notes_app *app);
 static void app_hover(struct notes_app *app, const struct notes_input *input);
@@ -929,6 +940,9 @@ main(
 		for (index = 0; index < app.window.touch_count; index++)
 			notes_touch_event(&app.touch, &app.window.touches[index]);
 		app.window.touch_count = 0;
+
+		/* The wheel and the touch pad on the page. */
+		app_axes(&app);
 		app_touch(&app);
 
 		/* The keyboard came back: Open Recent follows another program's change of the list. */
@@ -1576,6 +1590,10 @@ app_state(
 	state->draw_tool = app->draw_tool;
 	state->draws_open = app->draws_open;
 
+	/* A zoomed page can go back. */
+	if (app->touch.zoom > 1.001f)
+		state->zoomed = 1;
+
 	/* Undo while a change stands, redo while one was taken back. */
 	if (app->document.undo_done > 0U)
 		state->can_undo = 1;
@@ -1743,6 +1761,15 @@ app_action(
 
 	/* The other actions. */
 	switch (action) {
+	case NOTES_ACTION_ZOOM_IN:
+		app_zoom(app, NOTES_ZOOM_IN);
+		break;
+	case NOTES_ACTION_ZOOM_OUT:
+		app_zoom(app, NOTES_ZOOM_OUT);
+		break;
+	case NOTES_ACTION_ZOOM_WHOLE:
+		app_zoom(app, NOTES_ZOOM_WHOLE);
+		break;
 	case NOTES_ACTION_PEN:
 	case NOTES_ACTION_HIGHLIGHTER:
 	case NOTES_ACTION_BRUSH:
@@ -2039,6 +2066,18 @@ app_key(
 			break;
 		case MAIN_KEY_A:
 			app_action(app, NOTES_ACTION_SELECT_ALL);
+			break;
+		case MAIN_KEY_EQUAL:
+		case MAIN_KEY_KP_PLUS:
+			app_action(app, NOTES_ACTION_ZOOM_IN);
+			break;
+		case MAIN_KEY_MINUS:
+		case MAIN_KEY_KP_MINUS:
+			app_action(app, NOTES_ACTION_ZOOM_OUT);
+			break;
+		case MAIN_KEY_0:
+		case MAIN_KEY_KP_0:
+			app_action(app, NOTES_ACTION_ZOOM_WHOLE);
 			break;
 		default:
 			break;
@@ -2467,6 +2506,7 @@ app_touch(
 	float scale;
 	int toolbar;
 	int taken;
+	int zoomed;
 
 	/* A writing finger's line. */
 	app_finger(app);
@@ -2500,6 +2540,16 @@ app_touch(
 	/* The fingers' time moves on. */
 	app->touch_due = notes_touch_tick(&app->touch, notes_touch_clock());
 
+	/* A page newly zoomed or whole again changes what the menu offers. */
+	zoomed = 0;
+	if (app->touch.zoom > 1.001f)
+		zoomed = 1;
+	if (zoomed != app->zoomed) {
+		app->zoomed = zoomed;
+		app->toolbar_dirty = 1;
+		app->redraw = 1;
+	}
+
 	/*
 	 * A place other than the one last drawn (by the tick, or by a gesture
 	 * of the events before it, such as a double tap), or the start or end
@@ -2511,6 +2561,77 @@ app_touch(
 	    scale != app->view.scale ||
 	    app->touch.zooming != app->drawn_zooming)
 		app->redraw = 1;
+}
+
+/*
+ * Gives the wheel's and the touch pad's inputs to the page (with Control they
+ * zoom); while something is drawn or dragged, or the strip of drawing tools is
+ * open, their motion is dropped, and the lift of a touch pad's fingers lets the
+ * page go where it is.
+ */
+static void
+app_axes(
+	struct notes_app *app)
+{
+	const struct kl_window_event *event;
+	unsigned index;
+	int free_page;
+	int zoom;
+
+	/* The page is free while nothing is drawn or dragged and the strip is closed. */
+	free_page = 0;
+	if (app->contact == MAIN_CONTACT_NONE && !app->draws_open)
+		free_page = 1;
+
+	/* Each in turn. */
+	for (index = 0; index < app->window.axis_count; index++) {
+		event = &app->window.axes[index];
+
+		/* The touch pad's fingers lifted: always told to the page, which flies only when free. */
+		if (event->kind == KL_WINDOW_AXIS_STOP) {
+			notes_touch_axis_stop(&app->touch, event, free_page);
+			continue;
+		}
+
+		/* Motion over a page that is not free is dropped. */
+		if (!free_page)
+			continue;
+
+		/* A scroll, or a zoom with Control. */
+		zoom = 0;
+		if ((event->modifiers & KL_MOD_CTRL) != 0U)
+			zoom = 1;
+		(void)notes_touch_axis(&app->touch, event, zoom);
+	}
+
+	/* All taken. */
+	app->window.axis_count = 0U;
+}
+
+/*
+ * Zooms the page a step, or back to the whole page (NOTES_ZOOM_*), about the
+ * middle of its room; nothing while something is drawn or dragged.
+ */
+static void
+app_zoom(
+	struct notes_app *app,
+	unsigned step)
+{
+	float x;
+	float y;
+	int changed;
+
+	/* A contact under way keeps its page where it is. */
+	if (app->contact != MAIN_CONTACT_NONE)
+		return;
+
+	/* The page about its room's middle, drawn when it changed. */
+	notes_touch_middle(&app->touch, &x, &y);
+	changed = notes_touch_zoom(&app->touch, step, x, y);
+	if (!changed)
+		return;
+	app->toolbar_dirty = 1;
+	app->redraw = 1;
 }
 
 /* Adds a sample to the stroke being drawn, or erases at it. */
@@ -6807,6 +6928,9 @@ app_box_keeps(
 	case NOTES_ACTION_FULLSCREEN:
 	case NOTES_ACTION_LEAVE_FULLSCREEN:
 	case NOTES_ACTION_FINGER:
+	case NOTES_ACTION_ZOOM_IN:
+	case NOTES_ACTION_ZOOM_OUT:
+	case NOTES_ACTION_ZOOM_WHOLE:
 		return 1;
 	default:
 		break;
