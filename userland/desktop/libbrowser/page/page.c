@@ -8226,12 +8226,13 @@ page_animations_sync(
 		pass.number = bind_transition_begin(scope->window);
 		pass.contents_found = 0;
 
-		/* The bases the walk will want, made in one lend (a failed lend leaves them for the walk to make). */
+		/* The bases the walk will want, of the elements with an animation too, made in one lend (a failed lend leaves them for the walk to make). */
 		memset(&bases, 0, sizeof(bases));
 		bases.page = scope->page;
 		bases.css = scope->css;
 		pass.bases = &bases;
-		page_transition_bases_collect(&pass, scope->layout->root, 0);
+		if (found)
+			page_transition_bases_collect(&pass, scope->layout->root, 0);
 		if (bases.count != 0U)
 			(void)page_lend(scope->page, page_transition_bases_work, &bases);
 		walked = page_transitions_walk(&pass, scope->layout->root, 0);
