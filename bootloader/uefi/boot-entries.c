@@ -197,7 +197,7 @@ zbl_uefi_entries_find(
 }
 
 /*
- * Names the entry the firmware is to start once at the next start; this is
+ * Names the entry the firmware is to start once at the next start; BootNext is
  * the only variable the entries write.
  */
 EFI_STATUS
@@ -221,6 +221,22 @@ zbl_uefi_entry_next_set(
 
 	/* Succeeded: the firmware starts that entry once at the next start. */
 	return EFI_SUCCESS;
+}
+
+/*
+ * Takes back the entry named for the next start, so that a restart that did
+ * not happen leaves none behind; the answer of the firmware is not looked at.
+ */
+void
+zbl_uefi_entry_next_clear(
+	EFI_SYSTEM_TABLE *system)
+{
+	/* A firmware without the service holds nothing that could be taken back. */
+	if (system == 0 || system->RuntimeServices == 0 || system->RuntimeServices->SetVariable == 0)
+		return;
+
+	/* A write of no bytes deletes the variable. */
+	(void)system->RuntimeServices->SetVariable(next_name, &EFI_GLOBAL_VARIABLE_GUID, NEXT_ATTRIBUTES, 0U, 0);
 }
 
 /* Reads a number of up to four bytes, the low one first. */

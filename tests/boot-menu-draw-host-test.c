@@ -1119,7 +1119,7 @@ pictures(
 	static const struct size_spec shots[] = {
 		{ 640U, 400U }, { 640U, 480U }, { 1366U, 768U }, { 1920U, 1080U }, { 3840U, 2160U }, { 1200U, 1920U }
 	};
-	static const char *const names[] = { "main", "choose", "options", "system", "save", "failed", "typed", "list-middle", "long", "all-long", "console-600" };
+	static const char *const names[] = { "main", "choose", "options", "system", "system-off", "save", "failed", "typed", "list-middle", "long", "all-long", "console-600" };
 	struct zbl_menu_box box;
 	struct zbl_canvas canvas;
 	char path[512];
