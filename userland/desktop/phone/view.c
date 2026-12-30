@@ -1004,6 +1004,7 @@ view_sidebar(
 	struct kl_rect edge;
 	struct kl_rect row;
 	struct kl_rect button;
+	const char *nothing;
 	unsigned hit;
 	unsigned changes;
 	size_t shown;
@@ -1109,9 +1110,12 @@ view_sidebar(
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->contacts_scroll, style->canvas, &list, style->theme, now_us);
 
-	/* Nothing matched. */
+	/* Nothing matched, or nobody is there yet. */
+	nothing = "No contacts match.";
+	if (view->search.length == 0U)
+		nothing = "No contacts yet.";
 	if (shown == 0U)
-		view_centred(style, area->x + area->width / 2, list.y + 40, "No contacts match.", PH_VIEW_TEXT_BODY, 0, style->theme->text_faint);
+		view_centred(style, area->x + area->width / 2, list.y + 40, nothing, PH_VIEW_TEXT_BODY, 0, style->theme->text_faint);
 }
 
 /*
