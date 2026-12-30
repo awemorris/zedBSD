@@ -251,12 +251,13 @@ on_clipboard(void *context, struct browser_view *view, const struct browser_clip
 }
 
 static void
-on_menu(void *context, struct browser_view *view, float x, float y, unsigned edits)
+on_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link)
 {
 	(void)context;
 	(void)view;
 	(void)x;
 	(void)y;
+	(void)link;
 	menus++;
 	menu_edits = edits;
 }

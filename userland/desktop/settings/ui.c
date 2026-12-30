@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /*
@@ -66,6 +67,12 @@
 /* How far the arrows scroll the page, in pixels. */
 #define UI_KEY_STEP		48
 
+/* The room left round a control the keyboard scrolls to, the ring's gap round it, its corners and width. */
+#define UI_REVEAL_MARGIN	16
+#define UI_RING_GAP		2
+#define UI_RING_RADIUS		10.0f
+#define UI_RING_WIDTH		2.0f
+
 /* How far a finger moves up or down before its press is a scroll rather than a tap, in pixels. */
 #define UI_TOUCH_SLOP		10
 
@@ -96,6 +103,12 @@ static void ui_draw_frame(struct se_app *app, struct kl_canvas *canvas, const st
 static void ui_redraw_region(struct se_app *app, unsigned kind, int index);
 static void ui_focus(struct se_app *app, int focused);
 static void ui_key(struct se_app *app, const struct se_event *event);
+static int ui_control_find(const struct se_app *app, int index);
+static int ui_control_step(struct se_app *app, int direction);
+static void ui_control_reveal(struct se_app *app, const struct kl_rect *rect);
+static void ui_control_slide(struct se_app *app, int position, int direction);
+static int ui_control_key(struct se_app *app, const struct se_event *event);
+static void ui_control_ring(struct se_app *app, struct kl_canvas *canvas);
 static void ui_step_page(struct se_app *app, int direction);
 static void ui_scroll_page(struct se_app *app, int amount);
 static void ui_back(struct se_app *app);
@@ -209,6 +222,12 @@ se_ui_event(
 	case SE_EVENT_FOCUS:
 		/* The chosen page's row is drawn in the accent only while the window has the focus. */
 		ui_focus(app, event->focused);
+
+		/* Default Apps reads its choices again, which Files may have changed. */
+		if (event->focused && app->page == SE_PAGE_APPS) {
+			app->apps.loaded = 0;
+			app->dirty = 1;
+		}
 		break;
 	case SE_EVENT_ACTION:
 		se_ui_action(app, event->action);
@@ -280,6 +299,7 @@ se_ui_tick(
 	uint64_t now)
 {
 	uint64_t minute;
+	time_t wall;
 
 	/* A touch pad's scrolling that flies on moves. */
 	ui_kinetic_step(app, now);
@@ -289,6 +309,14 @@ se_ui_tick(
 
 	/* The Cloud page's words that a request failed, gone after their time. */
 	se_cloud_tick(app, now);
+
+	/* A new minute of the day, or a clock that was set: Date & Time shows it. */
+	wall = time(NULL) / 60;
+	if (wall != app->wall_minute) {
+		app->wall_minute = wall;
+		if (app->page == SE_PAGE_DATE_TIME)
+			app->dirty = 1;
+	}
 
 	/* The minute now, and the time for whatever is drawn. */
 	minute = now / 60000U;
@@ -305,7 +333,7 @@ se_ui_tick(
 /*
  * Reports how long the main loop may sleep for the interface's time, in
  * milliseconds: until the next minute while About shows the time since
- * the machine started, until the Cloud page's words that a request failed
+ * the machine started or Date & Time the time of day, until the Cloud page's words that a request failed
  * go, else -1 (nothing of the interface is due).
  */
 int
@@ -314,7 +342,14 @@ se_ui_wait(
 	uint64_t now)
 {
 	uint64_t into_minute;
+	time_t second;
 	int cloud;
+
+	/* The rest of the day's minute, when Date & Time is drawn again. */
+	if (app->page == SE_PAGE_DATE_TIME) {
+		second = time(NULL) % 60;
+		return (int)(60 - second) * 1000;
+	}
 
 	/* Only About shows the time; the Cloud page has words that go. */
 	if (app->page != SE_PAGE_ABOUT) {
@@ -363,10 +398,13 @@ se_ui_go(
 	app->logged_count = -1;
 	app->dirty = 1;
 
-	/* No swatch keeps the keyboard across pages. */
-	app->look.accent_focus = 0;
+	/* Default Apps reads its choices again when it is entered. */
+	app->apps.loaded = 0;
 
-	/* Nor a control of the Cloud page, which shows its accounts again. */
+	/* The keyboard's ring belongs to the page's controls: it goes with them. */
+	app->key_shown = 0;
+
+	/* No control of the Cloud page keeps the keyboard: it shows its accounts again. */
 	app->cloud.focus = 0;
 	se_cloud_files_leave(app);
 
@@ -550,6 +588,8 @@ se_ui_hit(
 	app->hits[app->hit_count].rect = *rect;
 	app->hits[app->hit_count].kind = kind;
 	app->hits[app->hit_count].index = index;
+	app->hits[app->hit_count].slider = 0;
+	app->hits[app->hit_count].knob = 0;
 	app->hit_count++;
 }
 
@@ -974,6 +1014,9 @@ ui_draw_page(
 			bottom = page->draw(app, canvas, x, bottom + UI_PAGE_HEADER_GAP, width);
 	}
 
+	/* The ring round the control the keyboard is on, inside the pane. */
+	ui_control_ring(app, canvas);
+
 	/* The pane's clip ends with the page. */
 	kl_canvas_clip_pop(canvas);
 
@@ -1087,6 +1130,10 @@ ui_motion(
 	app->hover_kind = kind;
 	app->hover_index = index;
 	app->hover_moved = 1;
+
+	/* Drawing only the lit regions would cut the keyboard's ring: the whole frame then. */
+	if (app->key_shown != 0)
+		app->dirty = 1;
 }
 
 /* Takes a press and a release of the left button: a click is a release over the region the press was on. */
@@ -1103,6 +1150,10 @@ ui_button(
 	/* Only the left button does anything. */
 	if (event->button != SE_BUTTON_LEFT)
 		return;
+
+	/* A press takes over from the keyboard, whose ring goes. */
+	if (event->pressed != 0)
+		app->key_shown = 0;
 
 	/* The region under the pointer. */
 	(void)ui_hit_at(app, event->x, event->y, &kind, &index);
@@ -1615,6 +1666,16 @@ ui_key(
 	if (page->key != NULL && app->search.active == 0) {
 		used = page->key(app, event);
 		if (used != 0) {
+			app->key_shown = 0;
+			app->dirty = 1;
+			return;
+		}
+	}
+
+	/* The page's controls take Tab, and the keys that press or move the one ringed. */
+	if (app->search.active == 0 && app->welcome == 0) {
+		used = ui_control_key(app, event);
+		if (used != 0) {
 			app->dirty = 1;
 			return;
 		}
@@ -1649,9 +1710,13 @@ ui_key(
 	pane = &app->layout.page;
 	switch (event->key) {
 	case SE_KEY_UP:
+		app->key_shown = 0;
+		app->dirty = 1;
 		ui_step_page(app, -1);
 		break;
 	case SE_KEY_DOWN:
+		app->key_shown = 0;
+		app->dirty = 1;
 		ui_step_page(app, 1);
 		break;
 	case SE_KEY_PAGE_UP:
@@ -1673,6 +1738,225 @@ ui_key(
 	default:
 		break;
 	}
+}
+
+/* Finds the region of the last frame that is a page's control of an index: its place among the hits, or -1. */
+static int
+ui_control_find(
+	const struct se_app *app,
+	int index)
+{
+	int position;
+
+	/* The first one recorded. */
+	for (position = 0; position < app->hit_count; position++) {
+		if (app->hits[position].kind == SE_HIT_CONTROL && app->hits[position].index == index)
+			return position;
+	}
+
+	/* Not on the page. */
+	return -1;
+}
+
+/*
+ * Moves the keyboard's ring to the next control of the page (direction 1) or
+ * the one before (-1), round the ends; without a ring yet, to the first or the
+ * last.  Returns 1, or 0 when the page has no control to move to.
+ */
+static int
+ui_control_step(
+	struct se_app *app,
+	int direction)
+{
+	const struct se_hit *hit;
+	int position;
+	int found;
+	int tried;
+
+	/* Where the ring is now; without one, before the first control or after the last. */
+	position = -1;
+	if (app->key_shown != 0)
+		position = ui_control_find(app, app->key_control);
+	if (position < 0 && direction < 0)
+		position = app->hit_count;
+
+	/* The next control round the page that is not the one the ring is on. */
+	found = -1;
+	for (tried = 0; tried < app->hit_count && found < 0; tried++) {
+		position += direction;
+		if (position >= app->hit_count)
+			position = 0;
+		if (position < 0)
+			position = app->hit_count - 1;
+		hit = &app->hits[position];
+		if (hit->kind != SE_HIT_CONTROL)
+			continue;
+		if (app->key_shown != 0 && hit->index == app->key_control)
+			continue;
+		found = position;
+	}
+
+	/* A page without controls. */
+	if (found < 0)
+		return 0;
+
+	/* The ring on it, and the page scrolled to show it. */
+	app->key_control = app->hits[found].index;
+	app->key_shown = 1;
+	ui_control_reveal(app, &app->hits[found].rect);
+	app->dirty = 1;
+	se_log("KEYS control=%d", app->key_control);
+
+	/* Moved. */
+	return 1;
+}
+
+/* Scrolls the page until a control's rectangle is in its pane, with room round it. */
+static void
+ui_control_reveal(
+	struct se_app *app,
+	const struct kl_rect *rect)
+{
+	const struct kl_rect *page;
+	int amount;
+
+	/* How far it lies above or below the pane. */
+	page = &app->layout.page;
+	amount = 0;
+	if (rect->y < page->y) {
+		amount = rect->y - page->y - UI_REVEAL_MARGIN;
+	} else if (rect->y + rect->height > page->y + page->height) {
+		amount = rect->y + rect->height - page->y - page->height + UI_REVEAL_MARGIN;
+	}
+
+	/* Scrolled by it, within the page. */
+	if (amount != 0)
+		ui_scroll_page(app, amount);
+}
+
+/* Moves the slider at a place among the hits by one of its steps, as a drag that starts and ends there. */
+static void
+ui_control_slide(
+	struct se_app *app,
+	int position,
+	int direction)
+{
+	const struct se_page *page;
+	struct se_hit hit;
+	int step;
+	int first;
+	int last;
+	int x;
+
+	/* Only a slider of a page that drags (the hit is copied: the drag's start draws again). */
+	hit = app->hits[position];
+	page = &se_pages[app->page];
+	if (hit.slider == 0 || page->drag == NULL)
+		return;
+
+	/* One step along the track from the knob, not past its ends. */
+	step = (hit.rect.width - 24 + hit.slider / 2) / hit.slider;
+	if (step < 1)
+		step = 1;
+	x = hit.knob + direction * step;
+	first = hit.rect.x + 12;
+	last = hit.rect.x + hit.rect.width - 12;
+	if (x < first)
+		x = first;
+	if (x > last)
+		x = last;
+
+	/* Held and let go at once, so that the value is kept. */
+	app->drag_y = hit.rect.y + hit.rect.height / 2;
+	page->drag(app, hit.index, x, SE_DRAG_START);
+	page->drag(app, hit.index, x, SE_DRAG_END);
+	app->dirty = 1;
+}
+
+/*
+ * Carries out a key for the page's controls: Tab and Shift+Tab move the ring,
+ * and while it shows, Space and Enter press its control, Left and Right step
+ * it, and Esc takes it away.  Returns 1 when the key was used.
+ */
+static int
+ui_control_key(
+	struct se_app *app,
+	const struct se_event *event)
+{
+	int position;
+
+	/* Tab moves the ring, back with Shift; no other key here takes a modifier. */
+	if (event->key == SE_KEY_TAB) {
+		if ((event->modifiers & ~SE_MOD_SHIFT) != 0U)
+			return 0;
+		if ((event->modifiers & SE_MOD_SHIFT) != 0U)
+			return ui_control_step(app, -1);
+		return ui_control_step(app, 1);
+	}
+	if (event->modifiers != 0U || app->key_shown == 0)
+		return 0;
+
+	/* Esc takes the ring away and nothing else. */
+	if (event->key == SE_KEY_ESC) {
+		app->key_shown = 0;
+		return 1;
+	}
+
+	/* The control ringed; gone from the page, the ring goes with it. */
+	position = ui_control_find(app, app->key_control);
+	if (position < 0) {
+		app->key_shown = 0;
+		return 0;
+	}
+
+	/* Space and Enter click it, once: a held key's repeats do not press again. */
+	if (event->key == SE_KEY_SPACE || event->key == SE_KEY_ENTER) {
+		if (event->repeat == 0)
+			ui_click(app, SE_HIT_CONTROL, app->key_control);
+		return 1;
+	}
+
+	/* Left and Right step a slider, and do nothing on another control. */
+	if (event->key == SE_KEY_LEFT) {
+		ui_control_slide(app, position, -1);
+		return 1;
+	}
+	if (event->key == SE_KEY_RIGHT) {
+		ui_control_slide(app, position, 1);
+		return 1;
+	}
+
+	/* Not a key of the ring's. */
+	return 0;
+}
+
+/* Draws the ring round the keyboard's control in the frame drawn, or takes the ring away when that control is not in it. */
+static void
+ui_control_ring(
+	struct se_app *app,
+	struct kl_canvas *canvas)
+{
+	const struct kl_rect *rect;
+	int position;
+
+	/* None shown, and none under a popup, the search's results or the Welcome. */
+	if (app->key_shown == 0)
+		return;
+	if (app->dialog.open != 0 || app->search.active != 0 || app->welcome != 0) {
+		app->key_shown = 0;
+		return;
+	}
+
+	/* The control, where this frame drew it. */
+	position = ui_control_find(app, app->key_control);
+	if (position < 0) {
+		app->key_shown = 0;
+		return;
+	}
+
+	/* The accent's ring, just round it. */
+	rect = &app->hits[position].rect;
+	kl_canvas_round_border(canvas, (float)(rect->x - UI_RING_GAP), (float)(rect->y - UI_RING_GAP), (float)(rect->width + 2 * UI_RING_GAP), (float)(rect->height + 2 * UI_RING_GAP), UI_RING_RADIUS, UI_RING_WIDTH, SE_COLOR_ACCENT);
 }
 
 /* Shows the page before or after the one shown, in the list's order (Home goes to the first). */
@@ -1743,11 +2027,13 @@ ui_back(
 	if (app->history_index <= 0)
 		return;
 
-	/* The step before, from its top. */
+	/* The step before, from its top, without the keyboard's ring. */
+	app->key_shown = 0;
 	app->history_index--;
 	app->page = app->history[app->history_index];
 	app->page_scroll = 0;
 	app->reveal = 1;
+	app->apps.loaded = 0;
 	app->dirty = 1;
 	se_log("PAGE %s back", se_pages[app->page].word);
 }
@@ -1765,11 +2051,13 @@ ui_forward(
 	se_search_end(app);
 	se_licenses_leave(app);
 
-	/* The step after, from its top. */
+	/* The step after, from its top, without the keyboard's ring. */
+	app->key_shown = 0;
 	app->history_index++;
 	app->page = app->history[app->history_index];
 	app->page_scroll = 0;
 	app->reveal = 1;
+	app->apps.loaded = 0;
 	app->dirty = 1;
 	se_log("PAGE %s forward", se_pages[app->page].word);
 }

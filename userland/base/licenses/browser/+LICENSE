@@ -9,6 +9,12 @@ license=BSD-3-Clause
 www=https://encoding.spec.whatwg.org/
 files=WHATWG-encoding
 
+name=MathML Core operator dictionary
+license=W3C-20150513
+www=https://w3c.github.io/mathml-core/
+files=W3C-MathML-Core
+
+# The collation table, made from the Unicode Collation Algorithm's allkeys.txt, is Unicode data too.
 name=Unicode data
 license=Unicode-3.0
 www=https://www.unicode.org/

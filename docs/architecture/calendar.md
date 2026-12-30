@@ -701,6 +701,52 @@ asks for another round, which starts with the calendar not finished.
 
 Host test: `tests/calendarsync-graph-host-test.sh`.
 
+### What Google gives
+
+`calendarsync/google-event.c` reads one element of Google Calendar's events or
+calendar list into the records above.  It uses no network and no table.
+
+| Element | `kind` | Read |
+| --- | --- | --- |
+| `status` `cancelled`, no `recurringEventId` | (removed) | Nothing; the head says so |
+| `status` `cancelled` with `recurringEventId` | `gone` | The id, the entity tag, `series` and `original` |
+| `recurringEventId` | `change` | Everything, `series` and `original` |
+| `recurrence` | `series` | Everything, the lines in `rules`; the service spreads no turns |
+| Any other | `one` | Everything |
+
+A time comes as a date, or as a moment with an offset and an IANA zone.  The
+record holds the clock of that zone, whatever the offset; a time with no zone
+is the calendar's, or UTC.  A moment with no offset is read on that zone's
+clock.  In a zone nobody knows the clock of UTC is kept under the name as it
+came, with the moment, and the event is not moved.  A day's end is the day
+after the last.  `original` is `originalStartTime` on the clock of the series.
+`RRULE`, `RDATE` and `EXDATE` lines are kept, at most 64 lines and 128 KiB; an
+`EXRULE` or another line is left out and sets `partly`.
+
+| What may be done | When |
+| --- | --- |
+| Nothing | `eventType` other than `default` |
+| `change`, `when`, `notes`, `delete`, `alarm`, `quiet`, `quiet_one` | The account organizes the event, or nobody else is in it |
+| `alarm`, `delete`, `quiet`, `quiet_one`; `answer` with a row of one's own; `change`, `when`, `notes` with `guestsCanModify` | The account is invited |
+| Without `change`, `when`, `notes`, `delete` | `locked` |
+| Without `when` | A zone nobody knows (of the series too), or a line left out |
+
+`tells` holds `change` and `delete` whenever anyone but the account is in the
+event.  `alarm` is not in it: a change of reminders only is sent so that nobody
+else is told.  The calendar's own right to write (`can_write`) is not put into
+`can`: the reader looks at both.
+
+The organizer is put in front of the attendees when none of them is marked as
+the organizer, unless the list is empty or the account organizes an event with
+nobody else.  A list of more than 200 people keeps the account and the
+organizer among the first 200, and `people_count` tells how many are listed.
+`attendeesOmitted` means there are others, but adds no number.
+
+A calendar that only tells busy times, or that was removed from the list, is
+not shown.
+
+Host test: `tests/calendarsync-google-event-host-test.sh`.
+
 ### Sending to Microsoft Graph
 
 #### New events
@@ -732,7 +778,33 @@ created with its rule alone.  Before the creation is done, the removal of each
 of those turns is added to the queue (`DELETE_ONE`, `tell` 0), with a mark made
 from the creation's and the turn's name, so that a creation sent again adds
 each once.  Stopping in between leaves turns the user removed, never loses
-one.
+one.  A removal is added only for a turn the new series' rule has (a series
+told in part keeps every one): a turn it never has would only be refused.
+
+The turns somebody removed from the old series at the service are not in the
+table, so the new half of a parted series (`from` `split`, with rules) asks for
+them before anything is made, with
+`GET /me/events/{id}?$select=id,cancelledOccurrences`.  Each entry ends in a
+date, read on the old series' clock; the service does not say which zone's
+date it is, so a date alone removes nothing:
+
+- only a name from the parted turn (`of.original`) on, that the old series'
+  rule has (as the table holds it, before the cut is sent), and that
+  `cg_turn_find` then says is gone, is taken.  One that is there or that nobody
+  knows is not.
+- a turn the creation names in `gone` is checked the same way, moved back to
+  the old clock: one the old series still has, or one its rule never had, is
+  left out; one gone or unknown stays.
+- when the old series' record is not in the table, or its rule is told in part,
+  the rule is not checked.
+
+A name moves to the new series by the clock: a time by the difference between
+the two starts' clocks (so that a clock change between them does not shift it),
+a day by the difference of their days, and a day that becomes a time takes the
+new start's time.  When a request for the removed turns fails, nothing is
+created and the change is tried again; one found after an hour is not done
+until they were asked for.  A series the service has no more, a copy and an
+event without rules ask nothing more.
 
 A request whose answer did not come is sent again with the same mark for an
 hour after the first time.  After that the service may have forgotten the mark,

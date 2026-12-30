@@ -23,3 +23,16 @@ msg	This file is not on this computer yet. Opening it will download it from the 
 msg	Download Now
 msg	Could not download this file.
 msg	Cloud documents cannot be moved. Open them from the cloud website.
+# The months of the lists' times (ui-list.c fm_time_text), drawn with kl_trc("month", months[month]).
+ctx	month	Jan
+ctx	month	Feb
+ctx	month	Mar
+ctx	month	Apr
+ctx	month	May
+ctx	month	Jun
+ctx	month	Jul
+ctx	month	Aug
+ctx	month	Sep
+ctx	month	Oct
+ctx	month	Nov
+ctx	month	Dec

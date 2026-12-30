@@ -34,6 +34,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/file.c \
 	$(LIBBROWSER_DIR)/base/unicode.c \
 	$(LIBBROWSER_DIR)/base/unicode-case-table.c \
+	$(LIBBROWSER_DIR)/base/unicode-normalize.c \
+	$(LIBBROWSER_DIR)/base/unicode-normalize-table.c \
+	$(LIBBROWSER_DIR)/base/collate.c \
+	$(LIBBROWSER_DIR)/base/collate-table.c \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \
@@ -201,6 +205,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/shape-mix.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
+	$(LIBBROWSER_DIR)/css/timing.c \
 	$(LIBBROWSER_DIR)/css/turn-pace.c \
 	$(LIBBROWSER_DIR)/css/index.c \
 	$(LIBBROWSER_DIR)/css/condition.c \
@@ -418,6 +423,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/arabic-table.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
+	$(LIBBROWSER_DIR)/text/segment.c \
+	$(LIBBROWSER_DIR)/text/segment-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
 	$(LIBBROWSER_DIR)/text/orientation-table.c \
 	$(LIBBROWSER_DIR)/text/woff.c \
@@ -435,6 +442,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/grid-names.c \
 	$(LIBBROWSER_DIR)/layout/grid-track.c \
 	$(LIBBROWSER_DIR)/layout/logical.c \
+	$(LIBBROWSER_DIR)/layout/math.c \
+	$(LIBBROWSER_DIR)/layout/math-operator.c \
 	$(LIBBROWSER_DIR)/layout/anchor.c \
 	$(LIBBROWSER_DIR)/layout/table.c \
 	$(LIBBROWSER_DIR)/layout/inline.c \
@@ -481,6 +490,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
 	$(LIBBROWSER_DIR)/paint/compare.c \
+	$(LIBBROWSER_DIR)/paint/mapping.c \
 	$(LIBBROWSER_DIR)/paint/gradient.c \
 	$(LIBBROWSER_DIR)/paint/software.c \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \

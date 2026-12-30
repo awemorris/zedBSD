@@ -166,7 +166,7 @@ _Static_assert(TEXT_GLYPH_PLAIN + TEXT_UPRIGHT_LIMIT <= 0x200000U, "every glyph'
 /* The most ligature subtables, and single substitution subtables, of a face that text_ligature reads. */
 #define TEXT_LIGATURE_TABLES	16U
 
-/* The most single substitution subtables of a face's vertical forms. */
+/* The most single substitution subtables of a face's vertical forms, and of its proportional ones. */
 #define TEXT_VERTICAL_TABLES	8U
 
 struct truetype_glyph_outline;
@@ -305,6 +305,10 @@ struct text_face {
 	uint32_t vertical_singles[TEXT_VERTICAL_TABLES];
 	uint16_t vertical_single_lookups[TEXT_VERTICAL_TABLES];
 	unsigned vertical_single_count;
+	/* The single substitution subtables of its 'pwid' features, the same way. */
+	uint32_t proportional_singles[TEXT_VERTICAL_TABLES];
+	uint16_t proportional_single_lookups[TEXT_VERTICAL_TABLES];
+	unsigned proportional_single_count;
 	/* The font file its upright glyphs' top was found for (NULL before), and the face's typographic ascent and height in font units. */
 	const struct text_bytes *upright_bytes;
 	int upright_ascent;
@@ -425,15 +429,61 @@ struct text_chain {
  * those of a face declared as italic do not do again, and which of its pairs of
  * glyphs are not kerned (no_kern): none of them (TEXT_KERN_ALL), all, or those
  * whose second character stands upright in a vertical line, whose kerning
- * across the line says nothing of the room along it.  And whether its
- * full-width glyphs are set in the room their ink needs (palt, the font
- * feature).  With a size adjustment (font_adjust_metric, text_font_adjust),
+ * across the line says nothing of the room along it.  And which alternates of
+ * its glyphs it asks for (alternates, TEXT_ALTERNATE_* bits), such as
+ * full-width glyphs set in the room their ink needs, and which lines it sets
+ * (line, TEXT_LINE_*): a horizontal one, where its glyphs lie, or a vertical
+ * one, where the characters that stand upright take the alternates along the
+ * line instead, and whether a run of its full-width punctuation closes up
+ * (trims, text-spacing-trim).  With a size adjustment (font_adjust_metric, text_font_adjust),
  * each face draws at the size that makes its metric font_adjust times the
  * font's size, in place of its size-adjust.
  */
 #define TEXT_KERN_ALL		0
 #define TEXT_KERN_NONE		1
 #define TEXT_KERN_TURNED	2
+
+/* The alternates of glyphs a font asks for, by the OpenType feature that names them. */
+#define TEXT_ALTERNATE_PALT	1U
+#define TEXT_ALTERNATE_HALT	2U
+#define TEXT_ALTERNATE_VPAL	4U
+#define TEXT_ALTERNATE_VHAL	8U
+#define TEXT_ALTERNATE_PWID	16U
+
+/* The lines a font sets: horizontal ones (or all glyphs turned), vertical ones with mixed orientation, or all upright. */
+#define TEXT_LINE_ACROSS	0
+#define TEXT_LINE_MIXED		1
+#define TEXT_LINE_UPRIGHT	2
+
+/* The kinds of full-width marks a run of which closes up: an opening one, a closing one, a middle one, or a quotation mark. */
+enum text_mark {
+	TEXT_MARK_NONE,
+	TEXT_MARK_OPEN,
+	TEXT_MARK_CLOSE,
+	TEXT_MARK_MIDDLE,
+	TEXT_MARK_QUOTE_OPEN,
+	TEXT_MARK_QUOTE_CLOSE
+};
+
+/* How the first character of a line stands (struct text_beside head). */
+#define TEXT_HEAD_WHOLE		1U
+#define TEXT_HEAD_HALF		2U
+
+/*
+ * What stands beside a walk's range in the text of other boxes, and how the
+ * range stands in its line: the kind of mark (enum text_mark) before the first
+ * character, used when the range starts the text, and after the last one,
+ * used when it ends the text; head, when the first character heads its line,
+ * keeps it whole (TEXT_HEAD_WHOLE) or makes it half wide (TEXT_HEAD_HALF)
+ * whatever is before it; tail makes the last character half wide whatever
+ * follows it, at the end of a line.
+ */
+struct text_beside {
+	uint8_t before;
+	uint8_t after;
+	uint8_t head;
+	uint8_t tail;
+};
 
 /* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
 enum text_font_adjust {
@@ -457,7 +507,9 @@ struct text_font {
 	int letter;
 	int slant;
 	int no_kern;
-	int palt;
+	unsigned alternates;
+	int line;
+	int trims;
 	int font_adjust_metric;
 	float font_adjust;
 	/* The text's colour as the layers of a colour face take it (0xFF000000 | 0xRRGGBB; 0: not decided, drawn black). */
@@ -475,6 +527,47 @@ struct text_metrics {
 	int line_height;
 };
 
+/* The values of a MATH table's MathConstants, one MathValueRecord each, from MathLeading at 0 (the OpenType order). */
+#define TEXT_MATH_VALUES	51
+
+/*
+ * What a face's MATH table says of laying out formulas: the shares of the
+ * size of scripts and of scripts of scripts and the share of a root's height
+ * its index is raised to (1 is 100 %), and the values of MathConstants in
+ * pixels at the font's size.
+ */
+struct text_math {
+	float script;
+	float script_script;
+	float raise;
+	/* The least height of a large operator in display style (displayOperatorMinHeight), in pixels. */
+	float large;
+	float value[TEXT_MATH_VALUES];
+};
+
+/* The most parts an assembly of a stretched glyph is made of. */
+#define TEXT_MATH_PARTS		16
+
+/* One part of a stretched glyph: its code point for text_glyph, whether it repeats, and its height in pixels. */
+struct text_math_part {
+	uint32_t glyph;
+	int extender;
+	float length;
+};
+
+/*
+ * A glyph as tall as asked (text_math_stretch): its parts from the bottom up
+ * (one when a single glyph does), how often each extender is repeated, how
+ * far neighbours lie over each other, and the whole height in pixels.
+ */
+struct text_math_shape {
+	int count;
+	int repeat;
+	float overlap;
+	float size;
+	struct text_math_part part[TEXT_MATH_PARTS];
+};
+
 /*
  * One glyph as the layout and the painting use it: the face that has it,
  * its index, its advance (in whole pixels, and in 1/64 pixels from the
@@ -490,8 +583,10 @@ struct text_metrics {
  * glyph names that face (the number of the declared face plus one; 0 for
  * none).  bold tells whether the glyph is drawn bold (from its face's bold
  * companion, or emboldened), and slant whether it is drawn leaning.
- * place_units is how far right of the pen it is drawn, in 1/64 pixels, which
- * text_shaped_glyph sets (text_glyph: 0).
+ * place_units is how far along the line past the pen it is drawn, and
+ * alternate_units what the font's alternates added to its advance (which a
+ * glyph standing upright adds to its em), in 1/64 pixels; text_shaped_glyph
+ * sets both (text_glyph: 0).
  */
 struct text_glyph {
 	int face;
@@ -502,6 +597,7 @@ struct text_glyph {
 	int advance;
 	int32_t advance_units;
 	int32_t place_units;
+	int32_t alternate_units;
 	int width;
 	int height;
 	int left;
@@ -719,11 +815,18 @@ int text_glyph_advance(struct text_system *system, const struct text_font *font,
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, float *average, int *maximum);
 unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
+unsigned text_proportional_index(struct text_system *system, int face, unsigned index);
 int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
 int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, int required_only, uint32_t *glyph, size_t *units);
 int text_emoji_ligature(struct text_system *system, const uint16_t *text, size_t length, size_t offset, uint32_t *glyph, size_t *units);
 unsigned text_emoji_index(struct text_system *system, uint32_t code_point);
 int text_emoji_draws(struct text_system *system, const struct text_font *font, uint32_t code_point, int selected);
+int text_font_underline(struct text_system *system, const struct text_font *font, float *thickness);
+/* Makes the system's mathematical font the default face of a font, when it opens (font-family: math). */
+void text_select_math(struct text_system *system, struct text_font *font);
+/* What the face's MATH table says; ENOENT when the face has none (font.c). */
+int text_font_math(struct text_system *system, const struct text_font *font, struct text_math *math);
+int text_math_stretch(struct text_system *system, const struct text_font *font, uint32_t code_point, float target, struct text_math_shape *shape);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 int text_font_baselines(struct text_system *system, const struct text_font *font, float *hanging, float *ideographic, int *has_hanging, int *has_ideographic);
 /* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */
@@ -871,6 +974,9 @@ struct text_shape_walk {
 	/* Where the next glyph starts and where the range ends, in units of the text. */
 	size_t position;
 	size_t end;
+	/* Where the range starts, and what stands beside it past the text's ends (text_shape_begin: nothing). */
+	size_t start;
+	struct text_beside beside;
 	/* The walk over the range's grapheme clusters up to the next glyph. */
 	struct text_cluster cluster;
 	/*
@@ -909,13 +1015,14 @@ void text_tables_read(const struct text_system *system, struct text_face *face);
 /* The kerning of a font file (kern.c). */
 void text_kern_read(struct text_bytes *bytes);
 int32_t text_kern_units(const struct text_bytes *bytes, unsigned first, unsigned second, float size);
-void text_palt_units(const struct text_bytes *bytes, unsigned glyph, float size, int32_t *place, int32_t *advance);
+void text_alternate_units(const struct text_bytes *bytes, unsigned glyph, unsigned alternates, float size, int32_t *place, int32_t *advance);
 
 /* The glyphs of a text (shape.c). */
 void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t start, size_t end, unsigned joins);
 int text_shape_next(struct text_shape_walk *walk, struct text_shaped *shaped);
 int text_shaped_glyph(struct text_shape_walk *walk, const struct text_shaped *shaped, struct text_glyph *glyph);
 int32_t text_kern_before(struct text_system *system, const struct text_font *font, const struct text_glyph *glyph, uint32_t next, struct text_glyph *other);
+enum text_mark text_mark_of(struct text_system *system, const struct text_font *font, uint32_t character, int *face);
 size_t text_shape_room(const uint16_t *text, size_t length);
 
 #endif

@@ -2042,6 +2042,7 @@ struct page_pointer {
 #define PAGE_POINTER_RELEASE 2
 #define PAGE_POINTER_LEAVE 3
 #define PAGE_POINTER_CANCEL 4
+#define PAGE_POINTER_OVER 5		/* it stayed and the page moved under it */
 
 /* What a finger did, for page_pointer_touch (the numbers of BROWSER_TOUCH_*, which the view passes on). */
 #define PAGE_TOUCH_DOWN 0
@@ -2189,8 +2190,6 @@ enum page_opener_policy page_policy_opener(const char *headers, size_t headers_l
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
-/* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin show it (frame-policy.c). */
-int page_policy_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
 /*
  * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
  * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
@@ -2510,7 +2509,7 @@ void page_child_verify(struct page *page, struct dom_document *document, struct 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int cancelable, int *canceled);
-int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int *canceled, int *scrolled);
+int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int zooms, int *canceled, int *scrolled, int *zoomed);
 int page_pointer_mouse(struct page *page, int what, const struct page_pointer *pointer, int *canceled);
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);

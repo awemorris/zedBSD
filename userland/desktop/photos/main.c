@@ -13,7 +13,9 @@
  * view's input.  The photos are the library's in ~/Pictures/Media (its
  * database, db.c); an import (import.c) takes a photo, or the folder of a
  * photo, chosen in libkeiland's file chooser, or the path given with
- * --import before the window opens.  What the view changes (marks,
+ * --import before the window opens; files and folders dragged from another
+ * window and dropped on the window are imported the same way, one at a
+ * time.  What the view changes (marks,
  * albums) is written to the database.  The pictures the view wants are
  * queued to the thread (thumbs.c, its thumbnails kept in
  * $XDG_CACHE_HOME/keiland/photos) and given to the view when made.
@@ -27,6 +29,7 @@
 #include "media-worker.h"
 #include "../picture/png-write.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
@@ -48,6 +51,9 @@
 
 /* The most glass panels of a frame. */
 #define PH_PANELS_MAX		4U
+
+/* The most dropped files waiting to be imported. */
+#define PH_DROPS_MAX		256U
 
 /* The key Q, which quits with Ctrl. */
 #define PH_KEY_Q		16U
@@ -126,6 +132,18 @@ struct ph_window {
 	 */
 	int lit_changed;
 	unsigned buttons_held;
+
+	/*
+	 * The files dropped on the window that the media worker has not taken
+	 * yet (their paths, drops[drop_next] the next of drop_count), whether a
+	 * drop named more than drops holds (told when the last one is done),
+	 * and whether the drag over the window is its own (it is not taken).
+	 */
+	char *drops[PH_DROPS_MAX];
+	size_t drop_count;
+	size_t drop_next;
+	int drop_over;
+	int drop_own;
 };
 
 /* The window's menu. */
@@ -161,6 +179,10 @@ static void ph_chosen(struct ph_window *photos);
 static void ph_cache_folder(char *folder, size_t size);
 static int ph_loop(struct ph_window *photos, unsigned timeout);
 static void ph_input(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_drag(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_drop(struct ph_window *photos, const char *list, size_t length);
+static void ph_drops_next(struct ph_window *photos);
+static void ph_drops_forget(struct ph_window *photos);
 static void ph_drag_start(struct ph_window *photos, long photo);
 static int ph_drag_picture(struct ph_window *photos, long photo, unsigned char **png, size_t *size);
 static int ph_uri(const char *path, char *uri, size_t size);
@@ -292,6 +314,11 @@ main(
 	error = kl_window_set_pacing(photos.window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	ph_log("PACING motion=1 frame=1 errno=%d", error);
 
+	/* Files and folders dropped on the window are imported. */
+	error = kl_window_accept_drops(photos.window, KL_DROP_URIS);
+	if (error != 0)
+		ph_log("DND accept errno=%d", error);
+
 	/* The input of its frames. */
 	photos.ui = kl_ui_create();
 	if (photos.ui == NULL) {
@@ -316,8 +343,9 @@ main(
 	status = ph_loop(&photos, timeout);
 	ph_pane_finish(&photos, kl_clock_us(), 1);
 
-	/* Everything goes. */
+	/* Everything goes; dropped files not imported yet are given up (they stay where they are). */
 	kl_file_chooser_destroy(photos.chooser);
+	ph_drops_forget(&photos);
 	ph_media_worker_stop();
 
 	/* Commit edits deferred during import (waiting for an update under way) before releasing the UI-owned library. */
@@ -519,11 +547,19 @@ ph_media_results(
 	int taken;
 	int error;
 	int view_error;
+	int over;
 
 	/* Taking a result never waits on the compositor or the import job. */
 	taken = ph_media_worker_take(&result);
 	if (!taken)
 		return;
+
+	/* The last file of a drop that named too many: told once it is done. */
+	over = 0;
+	if (result.imported && photos->drop_over && photos->drop_count == 0U) {
+		over = 1;
+		photos->drop_over = 0;
+	}
 
 	/* Unsaved marks are retained; a later snapshot will include their committed values. */
 	if (photos->view.save || photos->marks_failed) {
@@ -585,6 +621,8 @@ ph_media_results(
 			       kl_clock_us());
 	} else if (result.removed) {
 		ph_view_notice(&photos->view, "Media deleted from the library.", kl_clock_us());
+	} else if (over) {
+		ph_view_notice(&photos->view, "Only the first 256 files were imported.", kl_clock_us());
 	} else if (result.imported && result.notice) {
 		ph_view_notice(&photos->view,
 			       "Media imported into the library.",
@@ -812,6 +850,9 @@ ph_loop(
 		/* Installs ready snapshots without blocking the next input dispatch. */
 		ph_media_results(photos);
 
+		/* The next dropped file, once the worker is free. */
+		ph_drops_next(photos);
+
 		/* A direct CLI import wakes every watching Photos instance. */
 		changed = 0U;
 		if (photos->system != NULL)
@@ -934,6 +975,13 @@ ph_input(
 		return;
 	}
 
+	/* A drag of files over the window, or dropped on it. */
+	if (event->kind == KL_WINDOW_DROP_ENTER || event->kind == KL_WINDOW_DROP_MOTION ||
+	    event->kind == KL_WINDOW_DROP_LEAVE || event->kind == KL_WINDOW_DROP) {
+		ph_drag(photos, event);
+		return;
+	}
+
 	/* Lets go of pane dragging while a full photo, album card, or delete confirmation owns input. */
 	if (photos->view.open >= 0 ||
 	    photos->view.adding ||
@@ -1018,6 +1066,183 @@ ph_input(
 	} else if (event->kind == KL_WINDOW_CLOSE) {
 		photos->view.quit = 1;
 	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * it is the window's own (its photo would be imported into the library it
+ * is in), or the chooser or the delete confirmation is up; a drop imports
+ * the files and folders it names.
+ */
+static void
+ph_drag(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	char *list;
+	size_t length;
+	unsigned type;
+	int refused;
+	int error;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		photos->drop_own = event->pressed;
+	refused = 0;
+	if (photos->drop_own || photos->chooser != NULL ||
+	    photos->removing[0] != '\0' || photos->view.removing[0] != '\0')
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused)
+			kl_window_answer_drop(photos->window, 0U, 0U);
+		else
+			kl_window_answer_drop(photos->window, KL_DND_COPY, KL_DND_COPY);
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		photos->drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		list = NULL;
+		length = 0U;
+		type = 0U;
+		error = kl_window_receive_drop(photos->window, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			ph_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(photos->window, 0U);
+			photos->drop_own = 0;
+			break;
+		}
+
+		/* The source is let go before the files are read, then they are imported. */
+		kl_window_finish_drop(photos->window, KL_DND_COPY);
+		ph_drop(photos, list, length);
+		free(list);
+		break;
+	default:
+		break;
+	}
+}
+
+/* Keeps the paths a drop names to be imported one by one, after those still waiting. */
+static void
+ph_drop(
+	struct ph_window *photos,
+	const char *list,
+	size_t length)
+{
+	char path[PH_PATH_MAX];
+	size_t cursor;
+	size_t added;
+	char *copy;
+	unsigned skipped;
+	int error;
+
+	/* Those taken already make room at the front. */
+	if (photos->drop_next != 0U) {
+		memmove(photos->drops, photos->drops + photos->drop_next, (photos->drop_count - photos->drop_next) * sizeof(photos->drops[0]));
+		photos->drop_count -= photos->drop_next;
+		photos->drop_next = 0U;
+	}
+
+	/* Each file or folder of the list, as far as there is room. */
+	cursor = 0U;
+	added = 0U;
+	skipped = 0U;
+	for (;;) {
+		error = dp_next_path(list, length, &cursor, path, sizeof(path), &skipped);
+		if (error != 0)
+			break;
+
+		/* No more than are held: the rest are told once these are done. */
+		if (photos->drop_count == PH_DROPS_MAX) {
+			photos->drop_over = 1;
+			break;
+		}
+
+		/* Kept until the worker takes it. */
+		copy = strdup(path);
+		if (copy == NULL) {
+			ph_log("DROP errno=%d", ENOMEM);
+			break;
+		}
+		photos->drops[photos->drop_count] = copy;
+		photos->drop_count++;
+		added++;
+	}
+
+	/* Told; with nothing to import, as a failed import. */
+	ph_log("DROP files=%lu skipped=%u over=%d", (unsigned long)added, skipped, photos->drop_over);
+	photos->dirty = 1;
+	if (added == 0U && !photos->drop_over) {
+		ph_view_notice(&photos->view, "The media operation could not be completed.", kl_clock_us());
+		return;
+	}
+	ph_view_notice(&photos->view, "Importing media in the background...", kl_clock_us());
+
+	/* The first one, now if the worker is free. */
+	ph_drops_next(photos);
+}
+
+/*
+ * Hands the dropped files to the media worker, which takes one at a time: a
+ * busy worker leaves the rest for after its result.
+ */
+static void
+ph_drops_next(
+	struct ph_window *photos)
+{
+	int error;
+
+	/* One after another until the worker is busy. */
+	while (photos->drop_next < photos->drop_count) {
+		error = ph_media_worker_queue(photos->drops[photos->drop_next], 1);
+		if (error == EBUSY)
+			return;
+
+		/* A file the worker cannot take is told and passed over. */
+		if (error != 0) {
+			ph_log("DROP queue errno=%d", error);
+			ph_view_notice(&photos->view, "The media import could not be started.", kl_clock_us());
+			photos->dirty = 1;
+		}
+
+		/* The worker has its own copy. */
+		free(photos->drops[photos->drop_next]);
+		photos->drops[photos->drop_next] = NULL;
+		photos->drop_next++;
+	}
+
+	/* All taken. */
+	photos->drop_count = 0U;
+	photos->drop_next = 0U;
+}
+
+/* Gives up the dropped files not imported yet; the files themselves are not touched. */
+static void
+ph_drops_forget(
+	struct ph_window *photos)
+{
+	size_t index;
+	size_t left;
+
+	/* Their paths go. */
+	left = photos->drop_count - photos->drop_next;
+	for (index = photos->drop_next; index < photos->drop_count; index++) {
+		free(photos->drops[index]);
+		photos->drops[index] = NULL;
+	}
+	photos->drop_count = 0U;
+	photos->drop_next = 0U;
+
+	/* How many were left, when any. */
+	if (left != 0U)
+		ph_log("DROP left=%lu", (unsigned long)left);
 }
 
 /*

@@ -244,7 +244,13 @@ glass bar across its width. The rule is in one place (`glass_ground_dark` in
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
 draws over the glass is a faint white, never a black. The white edge the
 compositor draws round glass is about a third as strong on dark glass as on
-light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
+light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line. The
+solid look, whose light glass has no edge, draws that edge over its dark grounds
+as a line (`glass_solid_rim`).
+In the dark appearance the edge of a window's panels, and of a body without
+panels, is drawn over the application's image (`kwl_panels_rims` in
+`userland/desktop/wayland/panels.c`): an application may fill a panel with its
+own opaque ground, and a dark window over another could not be told from it.
 
 A field and a lit button in a title bar (`kwl_titlebar_ground`) are the bar's
 black without the scene behind it, so they lie a little deeper than the title
@@ -1302,6 +1308,44 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: MathML
+
+A MathML formula is laid out by `userland/desktop/libbrowser/layout/math.c`
+(MathML Core). `display: math` is not a display of its own: it is `block` or
+`inline-block` with a flag (`CSS_DISPLAY_MATH`), so code that does not know
+MathML treats the box as a block. `math.c` places the children of rows,
+fractions, scripts, roots, spaces and matrix cells (`mtd`) by their
+baselines; a token element of one line is as tall as its text's ink. The
+lengths come from the MATH table of the element's font (`text_font_math`);
+a font without one gets stand-ins made of its x-height and underline
+thickness, as the comment at the top of `math.c` says. `font-family: math`,
+which the user agent's sheet gives `math`, is the system's Noto Sans Math
+(`text_select_math`), whose table also sizes scripts for `font-size: math`;
+`mi` writes a single letter in mathematical italic (`text-transform:
+math-auto`). The display list paints the bar or line in the text color after the box's own
+background and border (`list_math` in `paint/list.c`), at least one pixel
+thick, and the root's sign as a polygon filled by runs of pixels.
+
+In a row an operator has room before and after it
+(`layout/math-operator.c`): the `lspace` and `rspace` of the operator
+dictionary of MathML Core for its text and form (`layout/math-operators.inc`),
+which the form and the attributes of its `mo` change. A box that carries an
+operator (a script of one, a row whose only child that is not space-like is
+one) is an operator too, and the room goes around it in the row outside.
+
+A stretchy operator of one character is as tall as the rest of its row: the
+row lays its parts out as they are, gives the operator's `mo` their reach
+above and below the baseline, and lays it out again. The glyph is the first of
+the font's size variants that is tall enough, else an assembly of the parts
+(MATH table's MathVariants, `text_math_stretch`); large operators of display
+style and root signs are chosen the same way. The text keeps its place
+without showing, and the box paints the glyph (`list_math_glyph`).
+
+A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
+`scriptlevel` are presentational hints (`color`, `background-color`,
+`font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
+length, a percentage or a math function and none of `font-size`'s keywords.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
@@ -1445,7 +1489,10 @@ a new entry), for an `<object>` or an `<embed>` always, and for a `replace()`.
 - A picture's bytes go from that load to the page's picture table, so they are
   not fetched twice.
 - Only a picture follows the response's `Cross-Origin-Resource-Policy`
-  (`page/frame-policy.c`); a document does not.
+  (`net_http_resource_allows`); a document does not. A no-cors request of a
+  picture, a script, a style sheet or a script's `fetch` follows it in the
+  network layer (`net_http_resource_refused`): each redirect's response and the
+  final one, from the cache too, make it a network error.
 - The type is decided as for an iframe (`page_document_choose`); only a picture
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
@@ -2006,6 +2053,15 @@ default, or moving a focused gap with the keyboard.
   glass gap width and card corner radius in a `struct pn_look` table and builds
   its `KL_GLASS_CARD` panels with `pn_glass`, so a future unified layout with
   zero gaps only changes the look table and `pn_glass`.
+
+### The bottom edge
+
+A swipe up from the bottom 20 pixels of the desktop opens App Home. The strip
+is a finger's: a touch that starts there is the swipe's, also over a window.
+The mouse has the launcher for App Home, so its press in the strip goes to the
+window under it (the frame that resizes it, or the body), and starts the swipe
+only where no window is. Over a fullscreen window the same strip takes the
+window back to a window, for a finger and the mouse alike.
 
 ## Titlebar and system bar
 

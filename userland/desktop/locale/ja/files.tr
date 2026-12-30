@@ -137,3 +137,21 @@ msg	Skip	スキップ
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	クラウドから取っています
 msg	There is no app to open "{1}".	「{1}」を開くアプリがありません。
+# userland/desktop/files/ui-list.c, the times of the lists
+msg	Today {1}	今日 {1}
+msg	Yesterday {1}	昨日 {1}
+ctx	date and time	{1} {2} {3}	{1}{2}日 {3}
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日
+# userland/desktop/locale/files.keys, the months of the lists' times
+ctx	month	Jan	1月
+ctx	month	Feb	2月
+ctx	month	Mar	3月
+ctx	month	Apr	4月
+ctx	month	May	5月
+ctx	month	Jun	6月
+ctx	month	Jul	7月
+ctx	month	Aug	8月
+ctx	month	Sep	9月
+ctx	month	Oct	10月
+ctx	month	Nov	11月
+ctx	month	Dec	12月

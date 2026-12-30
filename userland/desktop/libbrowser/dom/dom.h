@@ -541,7 +541,12 @@ struct dom_past_names {
  * that cannot be moved, or to one of another kind), the zoom of the document the key's value was under (css_style.zoom_base;
  * the key of a length changes with it, which is no change of the value), and what the key was taken of (0: the style the layout gave;
  * 1: the style without the element's @keyframes animations, which cover the value; 2: a value such an animation gave).
+ *
+ * property is the number the prelude knows it by; for a ::before's or ::after's transition the pseudo-element
+ * (CSS_PSEUDO_ELEMENT_*) stands above DOM_TRANSITION_PSEUDO_SHIFT, and key holds the serial of the motion's run
+ * the pass before saw (0 when none ran).
  */
+#define DOM_TRANSITION_PSEUDO_SHIFT	16
 struct dom_transition_record {
 	int32_t property;
 	uint32_t pass;
@@ -615,6 +620,8 @@ struct dom_element {
 	struct vm_string *inline_style_source;
 	/* CSSOM's updating flag prevents its own attribute commit from reparsing rounded output. */
 	int inline_style_updating;
+	/* The pass of the animation events that last told the animations of the element while it was of display: contents. */
+	uint32_t animation_contents_pass;
 	/* The binding's cache of the inline declarations (an array of its own layout), or NULL. */
 	struct vm_object *inline_style_cache;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */

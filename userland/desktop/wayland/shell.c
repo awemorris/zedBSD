@@ -1326,7 +1326,7 @@ kwl_glass_button(
 		return 1;
 	}
 
-	/* A left press at the bottom edge starts the swipe up that opens App Home (WS181; Wiseview is the top edge's). */
+	/* A left press at the bottom edge starts the swipe up that opens App Home, unless it is the mouse's on a window (Wiseview is the top edge's). */
 	if (!remote)
 		pressed = home_edge_press(server, button, state);
 	if (pressed)
@@ -4376,6 +4376,17 @@ draw_body_part(
 
 	/* The sub-surfaces above the image. */
 	kwl_subsurface_draw(server, command, surface, (float)body->x, (float)body->y, scale_x, scale_y, 1U);
+
+	/* In the dark appearance, the line that parts it from a window as dark under it: round each panel, or round the body. */
+	if (panels > 0U && (!surface->fullscreen || server->anim == surface))
+		kwl_panels_rims(server, command, surface, place, server->window_opacity);
+	if (server->dark != 0 && panels == 0U && !whole) {
+		place[0] = (float)body->x;
+		place[1] = (float)body->y;
+		place[2] = (float)body->width;
+		place[3] = (float)body->height;
+		kwl_panels_rim(server, command, place, radius, raise, 1.0f);
+	}
 }
 
 /*
@@ -6163,15 +6174,13 @@ frame_under_pointer(
 
 	/*
 	 * The anchor's own strips take a press before any frame (kwl_glass_button):
-	 * the system bar, the desktops' swipe at the left and right edges, and
-	 * Wiseview's at the bottom.  A frame there shows no resize arrow.  A
-	 * head has none of them (ws113-p015: its frames showed no arrow, since
-	 * all of a head is beyond the anchor's right edge).
+	 * the system bar, and the desktops' swipe at the left and right edges
+	 * (the bottom edge is a finger's; the mouse has the frame there).  A
+	 * frame in a strip shows no resize arrow.  A head has none of them (all
+	 * of a head is beyond the anchor's right edge).
 	 */
 	if (server->pointer_output == KWL_PLANE_ANCHOR) {
 		if (server->pointer_y < KWL_GLASS_BAR)
-			return 0U;
-		if (server->pointer_y >= (int32_t)server->height - WISEVIEW_EDGE)
 			return 0U;
 		if (server->pointer_x < DESKTOP_EDGE)
 			return 0U;
@@ -8563,18 +8572,33 @@ band_replay(
 	server->pointer_y = y;
 }
 
-/* Starts the swipe up from the bottom edge that opens App Home (WS181), for a left press in that edge.  Returns 1 when it started. */
+/*
+ * Starts the swipe up from the bottom edge that opens App Home, for a left
+ * press in that edge.  The edge is a finger's: the mouse's press there is
+ * the window's under it (its frame, title bar or body, which a window
+ * reaching the bottom of the output has there), and starts the swipe only
+ * where no window is.  Returns 1 when it started.
+ */
 static int
 home_edge_press(
 	struct kwl_server *server,
 	uint32_t button,
 	uint32_t state)
 {
+	struct kwl_object *surface;
+	enum shell_hit hit;
 	int taken;
 
 	/* Only a left press. */
 	if (state == 0 || button != KWL_BUTTON_LEFT)
 		return 0;
+
+	/* The mouse's on a window is the window's. */
+	if (server->shell_source != KWL_CONTACT_TOUCH) {
+		surface = window_at(server, server->pointer_x, server->pointer_y, &hit);
+		if (surface != NULL)
+			return 0;
+	}
 
 	/* Home takes it when it is in the bottom edge (home.c). */
 	taken = kwl_home_edge_press(server);
@@ -9231,8 +9255,9 @@ wiseview_pill(
 
 /*
  * Draws one window in Wiseview: its shadow, its image with rounded corners
- * (sampled linearly, as it is smaller), a blue glow for the window that was
- * on top or the one under the pointer, its floating title bar fading as it
+ * (sampled linearly, as it is smaller), a glow and an edge of the accent for
+ * the chosen window (the one that was on top, or the keyboard's) and fainter
+ * ones for the one under the pointer, its floating title bar fading as it
  * goes, and its label and (under the pointer) close button fading in.
  */
 static void
@@ -9278,7 +9303,7 @@ draw_tile(
 	if (square)
 		radius = 0.0f;
 
-	/* The shadow, or a glow of the accent for the window that was on top or is under the pointer. */
+	/* The shadow, or a glow of the accent for the chosen window, fainter for one only under the pointer. */
 	glass_shape_init(&shape, (float)tile->x, (float)tile->y + 6.0f, (float)tile->width, (float)tile->height);
 	shape.quad[0] -= 48.0f;
 	shape.quad[1] -= 48.0f;
@@ -9295,7 +9320,9 @@ draw_tile(
 		memcpy(shape.color, glow, sizeof(shape.color));
 		shape.light = 1U;
 		shape.opacity = progress;
-		if (over)
+		if (!current)
+			shape.color[3] = 0.25f;
+		else if (over)
 			shape.color[3] = 0.70f;
 	}
 
@@ -9347,7 +9374,7 @@ draw_tile(
 		shape.opaque = 1.0f;
 	glass_shape_draw(server, command, &shape);
 
-	/* A blue edge on the window that was on top, or under the pointer. */
+	/* An edge of the accent on the chosen window, and a thin faint one on a window only under the pointer. */
 	if (current || over) {
 		glass_shape_init(&shape, (float)(tile->x - 3), (float)(tile->y - 3), (float)(tile->width + 6), (float)(tile->height + 6));
 		shape.quad[0] -= 1.0f;
@@ -9360,6 +9387,10 @@ draw_tile(
 		memcpy(shape.color, glow, sizeof(shape.color));
 		shape.light = 1U;
 		shape.color[3] = 0.9f;
+		if (!current) {
+			shape.soft = 1.0f;
+			shape.color[3] = 0.55f;
+		}
 		shape.opacity = progress;
 		glass_shape_draw(server, command, &shape);
 	}

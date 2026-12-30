@@ -29,6 +29,7 @@
 
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
+static int replaced_svg_nothing(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
 static float replaced_svg_side(const struct layout_box *box, int side);
 static int replaced_svg_void(const struct layout_box *box, int side);
@@ -212,11 +213,11 @@ layout_replaced_size(
 		width_given = 1;
 	}
 
-	/* Only an svg's unresolved width falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	/* An svg's attribute is a hint in the style, which a later auto leaves for the ratio or the natural size; only one of nothing (or less) holds the side here. */
 	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
-		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
+		width_given = replaced_svg_nothing(box, sideways ? "height" : "width", &width);
 	width_void = 0;
-	if (!width_given && box->style->width.unit == CSS_UNIT_AUTO)
+	if (!width_given)
 		width_void = replaced_svg_void(box, sideways ? 1 : 0);
 
 	/* A standalone SVG document's root <svg> without an explicit width fills the viewport. */
@@ -238,11 +239,11 @@ layout_replaced_size(
 		height_given = 1;
 	}
 
-	/* Only an svg's unresolved height falls back to its attribute (the others' are hints in the style); a percentage that cannot resolve is auto. */
+	/* The same for an svg's height. */
 	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
-		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
+		height_given = replaced_svg_nothing(box, sideways ? "width" : "height", &height);
 	height_void = 0;
-	if (!height_given && box->style->height.unit == CSS_UNIT_AUTO)
+	if (!height_given)
 		height_void = replaced_svg_void(box, sideways ? 0 : 1);
 
 	/* A standalone SVG document's root <svg> without an explicit height fills the viewport. */
@@ -368,27 +369,27 @@ layout_replaced_size(
 	if (width_given && !height_given) {
 		height = natural_height;
 		if (ratio_override) {
-			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
+			height = replaced_units((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		} else if (view_shaped) {
 			/* The viewBox's own ratio: the natural sides are rounded to whole units, which a large size would carry. */
 			height = replaced_units((float)width / view_ratio);
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		} else if (layout_replaced_fills(box)) {
-			height = (layout_unit)(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
+			height = replaced_units(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
 		} else if (width == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			height = 0;
 		}
 	} else if (height_given && !width_given) {
 		width = natural_width;
 		if (ratio_override) {
-			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 		} else if (view_shaped) {
 			width = replaced_units((float)height * view_ratio);
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		} else if (layout_replaced_fills(box)) {
-			width = (layout_unit)(sideways ? (float)height / picture->view_ratio : (float)height * picture->view_ratio);
+			width = replaced_units(sideways ? (float)height / picture->view_ratio : (float)height * picture->view_ratio);
 		} else if (height == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			width = 0;
 		}
@@ -406,7 +407,7 @@ layout_replaced_size(
 			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
 			if (natural_height <= 0)
 				height = layout_from_px(150.0f * box->style->zoom_eff);
-			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 			if (picture != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
 				width = natural_width;
 				height = (layout_unit)((float)width / box->style->aspect_ratio);
@@ -706,6 +707,27 @@ replaced_attribute(
 
 	/* Succeeded: the attribute's pixels. */
 	*value = (layout_unit)(number * LAYOUT_UNIT);
+	return 1;
+}
+
+/* Tells whether an svg's attribute of a name gives a size of nothing (a negative one is nothing too), and then sets the value to 0. */
+static int
+replaced_svg_nothing(
+	const struct layout_box *box,
+	const char *name,
+	layout_unit *value)
+{
+	layout_unit pixels;
+	int given;
+
+	/* Only a length of the attribute's own. */
+	pixels = 0;
+	given = replaced_attribute(box, name, &pixels);
+	if (!given || pixels > 0)
+		return 0;
+
+	/* The side is nothing. */
+	*value = 0;
 	return 1;
 }
 

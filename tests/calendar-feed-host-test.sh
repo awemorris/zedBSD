@@ -61,6 +61,7 @@ build() {
 		"$CORE/event.c" \
 		"$CORE/event-ics.c" \
 		"$CORE/folder.c" \
+		"$CORE/copy.c" \
 		"$CORE/alarm.c" \
 		"$CORE/ical.c" \
 		"$CORE/recur.c" \
@@ -87,7 +88,7 @@ build() {
 		"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 		"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix.o" \
 		"$ROOT/src/libc/openbsd-sha2.c" \
-		-Wl,--wrap=ol_incoming_put \
+		-Wl,--wrap=ol_incoming_put -Wl,--wrap=fsync \
 		-pthread -o "$OUT/$program" -lssl -lcrypto
 }
 

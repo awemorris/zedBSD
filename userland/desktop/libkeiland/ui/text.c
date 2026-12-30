@@ -35,6 +35,7 @@
 
 #include "internal.h"
 #include "../../picture/color-glyph.h"
+#include "userland/desktop/line-start.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/portable.h"
 
@@ -103,6 +104,7 @@ static void text_clear(struct kl_text *text);
 static int text_render_color(struct kl_text *text, unsigned glyph_index, unsigned pixels, struct kl_glyph *glyph);
 static int text_draw_scaled(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
 static unsigned text_script_find(struct kl_text *text, enum truetype_script script, uint32_t codepoint, int *face_index);
+static int text_breaks_after(uint32_t codepoint, char next);
 
 /*
  * The companions' files when a program names its own (kl_text_companions:
@@ -535,10 +537,45 @@ text_ellipsis(
 }
 
 /*
+ * Reports whether a line may end after a character of Chinese or Japanese
+ * with the byte next after it: before another character than ASCII's, a
+ * letter, a digit, a space or an opening bracket, but not before other
+ * punctuation, which stays with the character.
+ */
+static int
+text_breaks_after(
+	uint32_t codepoint,
+	char next)
+{
+	unsigned char byte;
+
+	/* The ideographs, the kana, their punctuation and the full-width forms. */
+	if (!((codepoint >= 0x2e80U && codepoint <= 0x9fffU) ||
+	      (codepoint >= 0xf900U && codepoint <= 0xfaffU) ||
+	      (codepoint >= 0xff00U && codepoint <= 0xffefU) ||
+	      (codepoint >= 0x20000U && codepoint <= 0x3ffffU)))
+		return 0;
+
+	/* What follows may start a line. */
+	byte = (unsigned char)next;
+	if (byte >= 0x80U || byte == ' ' || byte == '(')
+		return 1;
+	if ((byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z'))
+		return 1;
+
+	/* Other punctuation, or the text's end. */
+	return 0;
+}
+
+/*
  * Finds where a string's first line ends when it is set in a width: after
  * the last space, dash, underscore or dot that fits, or after the last
- * character that fits when there is none.  A character and the Devanagari or
- * Bengali signs after it stay on one line.  Returns the byte length of the
+ * character that fits when there is none (a Japanese full stop, small kana or
+ * closing bracket takes the character before it along to the next line).
+ * Chinese and Japanese are written without spaces, so a line also ends after
+ * any of their characters: the last one that fits, when no space comes after
+ * it.  A character and the Devanagari or Bengali signs after it stay on one
+ * line.  Returns the byte length of the
  * first line (the whole string when it fits).
  */
 size_t
@@ -556,6 +593,8 @@ kl_text_break(
 	size_t fits;
 	size_t breakable;
 	size_t spaced;
+	size_t wide;
+	int breaks;
 	int used;
 
 	/* Each character, with its signs, until the width is crossed. */
@@ -564,6 +603,7 @@ kl_text_break(
 	fits = 0;
 	breakable = 0;
 	spaced = 0;
+	wide = 0;
 	index = 0;
 	while (index < length) {
 		start = index;
@@ -582,11 +622,22 @@ kl_text_break(
 		} else if (codepoint == '-' || codepoint == '_' || codepoint == '.') {
 			breakable = index;
 		}
+
+		/* After a character of Chinese or Japanese it may end too, when another follows. */
+		if (index < length) {
+			breaks = text_breaks_after(codepoint, string[index]);
+			if (breaks)
+				wide = index;
+		}
 	}
 
 	/* The whole string fits. */
 	if (index >= length && used <= width)
 		return length;
+
+	/* Chinese or Japanese after the last space and separator: the line ends in it, as full as it can be. */
+	if (wide > spaced && wide > breakable && wide * 2U >= fits)
+		return desktop_line_start_back(string, wide);
 
 	/* A space that fits is the nicest place to break, unless it leaves almost nothing. */
 	if (spaced > 0 && spaced * 2U >= fits)
@@ -603,8 +654,8 @@ kl_text_break(
 		return truetype_indic_signs(string, length, index);
 	}
 
-	/* Reports the break after the last character that fits. */
-	return fits;
+	/* Reports the break after the last character that fits, a full stop or a small kana not left to start the next line. */
+	return desktop_line_start_back(string, fits);
 }
 
 /*

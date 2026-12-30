@@ -177,6 +177,22 @@ check_break(
 	/* A width too small for the first syllable gives it whole. */
 	CHECK(kl_text_break(text, kaa, SIZE, 0, 1) == 6U);
 	CHECK(kl_text_break(text, "abc", SIZE, 0, 1) == 1U);
+
+	/* A full stop, or a small kana with the mark after it, does not start a line: the character before goes with it. */
+	room = width_of(text, "かきくけ");
+	CHECK(kl_text_break(text, "かきくけこ", SIZE, 0, room) == 12U);
+	CHECK(kl_text_break(text, "かきくけ。", SIZE, 0, room) == 9U);
+	CHECK(kl_text_break(text, "かきくしゃー", SIZE, 0, width_of(text, "かきくしゃ")) == 9U);
+
+	/* A line fills up after a space when Chinese or Japanese goes on; a word of letters stays whole, with the punctuation before it. */
+	room = width_of(text, "かき abc かきくけ");
+	CHECK(kl_text_break(text, "かき abc かきくけこ", SIZE, 0, room) == strlen("かき abc かきくけ"));
+	CHECK(kl_text_break(text, "かきくけabcdef", SIZE, 0, width_of(text, "かきくけabc")) == strlen("かきくけ"));
+	CHECK(kl_text_break(text, "かきくけ)abcdef", SIZE, 0, width_of(text, "かきくけ)abc")) == strlen("かきく"));
+	CHECK(kl_text_break(text, "abc def ghi", SIZE, 0, width_of(text, "abc def g")) == strlen("abc def "));
+
+	/* Such characters alone still break where they fit. */
+	CHECK(kl_text_break(text, "。。。。。", SIZE, 0, width_of(text, "。。")) == 6U);
 }
 
 /* A character that ends where the buffer ends is read. */

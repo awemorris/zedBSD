@@ -31,12 +31,14 @@
 #include "timezone.h"
 #include "licenses-load.h"
 
+#include "userland/desktop/open-with/open-with.h"
 #include "userland/desktop/libonline/control.h"
 
 #include <keiland/keiland.h>
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 struct kl_online_answer;
 
@@ -226,6 +228,9 @@ struct se_event {
 	int y;
 	uint32_t button;
 	int pressed;
+
+	/* A key press that is a held key's repeat. */
+	int repeat;
 	int scroll;
 	uint32_t key;
 	uint32_t modifiers;
@@ -258,6 +263,7 @@ enum se_page_id {
 	SE_PAGE_APPEARANCE,
 	SE_PAGE_WALLPAPER,
 	SE_PAGE_NOTIFICATIONS,
+	SE_PAGE_APPS,
 	SE_PAGE_SOUND,
 	SE_PAGE_DISPLAY,
 	SE_PAGE_LANGUAGES,
@@ -381,6 +387,10 @@ struct se_hit {
 	struct kl_rect rect;
 	unsigned kind;
 	int index;
+
+	/* A slider's place, for the keyboard: how many steps it has (0 for another control), and its knob's middle across the window. */
+	int slider;
+	int knob;
 };
 
 /*
@@ -1657,11 +1667,6 @@ struct se_look {
 	int ui_language;
 	int dark;
 	int accent;
-	/*
-	 * The accent swatch that has the keyboard, plus one: 0
-	 * while none has it, as the page starts; Tab gives it the chosen one's.
-	 */
-	int accent_focus;
 	int frosted;
 	/* The look chosen for the next sign-in: 0 glass, 1 solid. */
 	int solid;
@@ -1839,6 +1844,33 @@ struct se_licenses {
 	int line_height;
 };
 
+/* The rows of the Default Apps page. */
+#define SE_APPS_KINDS		6
+
+/*
+ * One row of Default Apps as last read: the applications its buttons name
+ * (its sample type's, and the choice when no list has it), the one in use
+ * (-1 none), and whether the row's other types open with another.
+ */
+struct se_apps_row {
+	struct ow_way ways[OW_WAYS + 1];
+	int count;
+	int current;
+	int differs;
+};
+
+/*
+ * The Default Apps page (page-apps.c): its rows, whether they are read
+ * (cleared when the page is left or the window comes forward), whether any
+ * type has a choice, and the error of the last change (0 none).
+ */
+struct se_apps {
+	struct se_apps_row rows[SE_APPS_KINDS];
+	int loaded;
+	int chosen;
+	int failed;
+};
+
 /*
  * Settings in one window: the page shown and its history, the list's and
  * the page's scroll, what the last frame drew, and what the pointer is
@@ -1925,6 +1957,10 @@ struct se_app {
 	struct se_hit logged[SE_HITS];
 	int logged_count;
 
+	/* The page's control the keyboard is on (its index), and whether there is one (drawn with a ring). */
+	int key_control;
+	int key_shown;
+
 	/* The region under the pointer (lit), and the one a press started on (a click lands on the same one). */
 	unsigned hover_kind;
 	int hover_index;
@@ -1937,6 +1973,9 @@ struct se_app {
 	/* The minute of the clock last drawn (About shows how long the machine has run). */
 	uint64_t minute;
 
+	/* The minute of the time of day the Date & Time page last showed, in minutes since the epoch. */
+	time_t wall_minute;
+
 	/* What the window is asked to do (SE_REQUEST_*), taken by the main loop. */
 	unsigned request;
 
@@ -1945,6 +1984,9 @@ struct se_app {
 
 	/* About's Licenses view (page-licenses.c). */
 	struct se_licenses licenses;
+
+	/* The Default Apps page (page-apps.c). */
+	struct se_apps apps;
 
 	/* The titlebar's search and what it found. */
 	struct se_search search;
@@ -2283,7 +2325,6 @@ int se_appearance_draw(struct se_app *app, struct kl_canvas *canvas, int x, int 
 int se_wallpaper_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_storage_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_look_press(struct se_app *app, int index);
-int se_look_key(struct se_app *app, const struct se_event *event);
 void se_look_drag(struct se_app *app, int index, int x, unsigned phase);
 
 /* The input and sound pages (page-input.c). */
@@ -2297,6 +2338,8 @@ void se_input_drag(struct se_app *app, int index, int x, unsigned phase);
 int se_power_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_notifications_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_notifications_press(struct se_app *app, int index);
+int se_apps_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_apps_press(struct se_app *app, int index);
 void se_power_drag(struct se_app *app, int index, int x, unsigned phase);
 
 /* The sound's volume (sound.c), and its page's controls (hit indices). */
@@ -2318,6 +2361,7 @@ int se_sound_running(const struct se_app *app);
 /* A slider (widgets.c). */
 void se_slider_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, float fraction, int enabled, int index, struct kl_rect *rect);
 float se_slider_fraction(const struct kl_rect *rect, int x);
+void se_slider_steps(struct se_app *app, int steps);
 
 /* The search (search.c). */
 void se_search_set(struct se_app *app, const char *query);

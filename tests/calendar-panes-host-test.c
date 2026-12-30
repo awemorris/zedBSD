@@ -29,6 +29,8 @@
 #include "userland/desktop/calendar/main.c"
 #undef main
 
+#include "userland/desktop/calendar/side.h"
+
 #include "userland/desktop/libkeiland/settings-private.h"
 
 #include <math.h>
@@ -49,14 +51,14 @@
  * Calendar's view without pane changes (today 2026-12-29, empty store, light theme,
  * Mahora-Regular / Mahora-Bold / JetBrainsMono / DroidSansFallbackFull).
  */
-static const char *const test_sha_1280_opaque = "c939bccd4906797f5dfedddb15bcc59f6bce187f1d5f860c8341ff74ad8a7524";
-static const char *const test_sha_1280_glass = "7cffde6c2c741413db5af2656d3ef2972d10170a794141b729a8a26641311956";
-static const char *const test_sha_1600_opaque = "382d9bb55f6aaf6163239bc5ee7db98752cb0053ac4643407e8e8fb243e43a16";
-static const char *const test_sha_1600_glass = "2a371c329973eebb96a795295cbc53437315725fba4817d3abefd98b0a1c3e77";
-static const char *const test_sha_1019_opaque = "131901168501fce08347d22d2ee4a42b96f97d1854d72ea690810b53bb813cf4";
-static const char *const test_sha_1019_glass = "d34893732922575fbeb8f2988de5caa6a69983759dd829b6a0a8e44ac3ef4ce1";
-static const char *const test_sha_1019_opaque_editor = "db6d3a2286d7c165d7ff34f7a579b85db37d68d4daa79de6003b7fe764dccb48";
-static const char *const test_sha_1019_glass_editor = "5fdbcc8b46118c59e955644954cf93ca904fe8a22be1fb84d3a97275973dbf68";
+static const char *const test_sha_1280_opaque = "d37dd2b31d3382e77b9ab5898355673b2897b90fa502a9ae2eb19f11ff1e1f68";
+static const char *const test_sha_1280_glass = "c4c658d90f6da0eb9aa8f2201966a24a211ca88e59145577d385b70231c85973";
+static const char *const test_sha_1600_opaque = "17aee5760bd2c2494db4bd79c3f0a978b0fdbcb23015fd435f87589b45515494";
+static const char *const test_sha_1600_glass = "f07c6a35e00ce77a6a8f3fcaf17bacc9783ddc72c89f2fc25a00e82c13b39064";
+static const char *const test_sha_1019_opaque = "9ff7702a198c600b066e26577a9f499fc619bf54136f99d3a9c7483c9af7ec88";
+static const char *const test_sha_1019_glass = "10435b8ba3f0291381212f66a247810dd70b1ef4b65100e928fa9ee9a47314a6";
+static const char *const test_sha_1019_opaque_editor = "8ab074c3ed4097c4cd00ad40364742644b3a4e2313c8125f825f1fda0632fec4";
+static const char *const test_sha_1019_glass_editor = "3fb08f54b02cd809f8a7f3a3cc6cf8405a8bd6c84c7c1e542198343c9187f453";
 static const char *const test_sha_759_opaque = "f75319974cd683b40f106fff05798724695b1cb784e54fe72b5792559aa072a8";
 static const char *const test_sha_759_glass = "098e733f423bb184edd244b13200008a8cd75cebc800c2da3fa8bc28ef067eca";
 
@@ -548,11 +550,15 @@ int
 cf_put_done(
 	struct cf_feed *feed,
 	int *error,
-	int *half)
+	int *half,
+	unsigned *lacks,
+	struct cal_date *span)
 {
 	UNUSED_PARAMETER(feed);
 	UNUSED_PARAMETER(error);
 	UNUSED_PARAMETER(half);
+	UNUSED_PARAMETER(lacks);
+	UNUSED_PARAMETER(span);
 	return 0;
 }
 
@@ -683,6 +689,62 @@ cal_choices_show(
 	UNUSED_PARAMETER(choices);
 	UNUSED_PARAMETER(key);
 	UNUSED_PARAMETER(shown);
+	return 0;
+}
+
+int
+cal_choices_quiet(
+	const struct cal_choices *choices,
+	const char *key)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	return 0;
+}
+
+int
+cal_choices_set_quiet(
+	struct cal_choices *choices,
+	const char *key,
+	int quiet)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(quiet);
+	return 0;
+}
+
+int
+cal_choices_set_color(
+	struct cal_choices *choices,
+	const char *key,
+	const uint32_t *color)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(color);
+	return 0;
+}
+
+int
+cal_choices_rename(
+	struct cal_choices *choices,
+	const char *from,
+	const char *to)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(from);
+	UNUSED_PARAMETER(to);
+	return 0;
+}
+
+int
+cal_choices_forget(
+	struct cal_choices *choices,
+	const char *key)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
 	return 0;
 }
 
@@ -2614,6 +2676,7 @@ test_keyboard_tab_and_keep(
 	void)
 {
 	struct cal_window cal;
+	uint32_t list;
 	int error;
 	int wait_ms;
 
@@ -2626,7 +2689,15 @@ test_keyboard_tab_and_keep(
 	test_window_settle(&cal);
 	kl_ui_clear_focus(cal.ui);
 
-	/* Walks Tab order: left gap -> memo -> Today -> right gap. */
+	/* Walks Tab order: the calendars' "+", each row's "…" -> left gap -> memo -> Today -> right gap. */
+	test_send_key(&cal, TEST_KEY_TAB, 1, 0U);
+	test_window_step(&cal, 16000ULL);
+	test_expect("tab-add-calendar", kl_ui_has_focus(cal.ui, CAL_ID_ADD_CALENDAR, 0U) == 1);
+	for (list = 0; list < CAL_LISTS; list++) {
+		test_send_key(&cal, TEST_KEY_TAB, 1, 0U);
+		test_window_step(&cal, 16000ULL);
+		test_expect("tab-row-menu", kl_ui_has_focus(cal.ui, CAL_ID_ROW_MORE + list, 0U) == 1);
+	}
 	test_send_key(&cal, TEST_KEY_TAB, 1, 0U);
 	test_window_step(&cal, 16000ULL);
 	test_expect("tab-1-left-gap", kl_ui_has_focus(cal.ui, cal.view.panes.id + CAL_PANE_CALENDARS, 0U) == 1);

@@ -459,7 +459,7 @@ layout_block_beside(
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_y = sizing;
 		}
-		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
+		ratio_height = layout_from_units((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
 		if (ratio_height < 0)
 			ratio_height = 0;
 		ratio_floor = block_ratio_floor(tree, box);
@@ -738,7 +738,7 @@ layout_block_beside(
 
 	/* An outside-marker list item with no laid-out lines takes at least one line height so consecutive markers do not overlap. */
 	if (box->style->display == CSS_DISPLAY_LIST_ITEM &&
-	    box->style->list_style != CSS_LIST_NONE &&
+	    layout_has_marker(box) &&
 	    !box->style->list_style_inside &&
 	    (layout_containment(box) & 1U) == 0 &&
 	    !block_has_descendant_line(box, 0)) {
@@ -797,8 +797,9 @@ layout_block_beside(
 	if (table && box->height < content_height)
 		box->height = content_height;
 
-	/* A <button> centers its content in the height it was given beyond it. */
-	layout_center_button(box, content_height);
+	/* A <button> centers its content in the height it was given beyond it; a grid or a flex one has aligned it already. */
+	if (!ratio_shares)
+		layout_center_button(box, content_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
 	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);
@@ -1610,6 +1611,7 @@ layout_auto_margins(
 	int right_auto;
 	int aligned;
 	int across;
+	int formula;
 	int item;
 	int rtl;
 
@@ -1623,7 +1625,12 @@ layout_auto_margins(
 	right_auto = 0;
 	if (box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO && box->floating == CSS_FLOAT_NONE)
 		right_auto = 1;
-	if (box->atomic) {
+
+	/* A formula places its parts itself: theirs are zero too, and no alignment or direction moves them. */
+	formula = 0;
+	if (box->parent != NULL)
+		formula = layout_math_wanted(box->parent);
+	if (box->atomic || formula) {
 		left_auto = 0;
 		right_auto = 0;
 	}
@@ -1635,7 +1642,7 @@ layout_auto_margins(
 	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
 	    box->parent->style->display != CSS_DISPLAY_GRID &&
 	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
-	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow)
+	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow && !formula)
 		aligned = 1;
 
 	/* What such an alignment gave its margins before (a table's are shared again when its width changes) is not theirs. */
@@ -1696,7 +1703,7 @@ layout_auto_margins(
 	    box->parent->style->display == CSS_DISPLAY_GRID ||
 	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID))
 		rtl = 0;
-	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow) {
+	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow && !formula) {
 		box->margin[CSS_LEFT] = block_clamp_unit((int64_t)containing_width - box->width - block_frame(box) -
 		    box->margin[CSS_RIGHT]);
 		return;
@@ -1787,9 +1794,13 @@ block_content(
 		error = layout_table(tree, box, containing_width);
 	} else if (layout_multicol_wanted(box)) {
 		error = block_columns(tree, box);
+	} else if (layout_math_wanted(box)) {
+		error = layout_math(tree, box);
 	} else if (box->children_inline) {
 		block_reset_inline_static(box);
 		error = layout_inline(tree, box);
+		if (error == 0)
+			error = layout_math_token(tree, box);
 	} else {
 		error = block_children(tree, box);
 	}
@@ -1995,7 +2006,7 @@ layout_owns_context(
 		return 1;
 
 	/* The displays that make a formatting context (an inline block, a flow-root, and the table cells laid out as blocks in this pass). */
-	if (box->atomic)
+	if (box->atomic || box->style->math)
 		return 1;
 	if (box->style->display == CSS_DISPLAY_INLINE_BLOCK)
 		return 1;

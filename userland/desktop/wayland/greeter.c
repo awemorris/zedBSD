@@ -2395,9 +2395,11 @@ greeter_submit(
 	if (error != 0) {
 		printf("KWL GREETER send errno=%d\n", error);
 		greeter_waiting = 0;
-		(void)kwl_key_answer(&greeter_key, error, "internal", kwl_milliseconds());
+
+		/* The field was emptied: the line under it says why (a key's mode says it itself). */
 		if (greeter_style != KL_BACKEND_STYLE_KEY)
 			snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("The login failed."));
+		(void)kwl_key_answer(&greeter_key, error, "internal", kwl_milliseconds());
 	}
 
 	/* The key's mode waits for the touch (or checks the key) from now. */
