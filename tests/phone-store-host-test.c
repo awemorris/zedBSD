@@ -555,6 +555,50 @@ check_failures(
 	ph_store_close();
 }
 
+/* A contact's file brought from elsewhere keeps its other lines, and a contact without a folder can change its number. */
+static void
+check_other_lines(
+	void)
+{
+	static struct messages before;
+	static const char *const old =
+	    "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Grace;;;;\r\nFN:Gra\r\n ce\r\n"
+	    "TEL;TYPE=cell:090-1111-0000\r\nEMAIL:g@example.org\r\nNOTE:long\r\n  note\r\n"
+	    "TEL;TYPE=home:03-1111-0000\r\n  \r\nORG:Example\r\nEND:VCARD\r\n";
+	static const char *const changed =
+	    "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Grace;;;;\r\nFN:Grace H\r\n"
+	    "TEL;TYPE=cell:090-1111-0000\r\nEMAIL:g@example.org\r\nNOTE:long\r\n  note\r\n"
+	    "TEL;TYPE=home:03-2222-0000\r\nORG:Example\r\nEND:VCARD\r\n";
+	char path[PATH_ROOM * 2];
+	char vcard[TEXT_ROOM];
+	long grace;
+
+	/* The file, written by hand with no folder of messages; a message of its number in the number's folder. */
+	start("lines");
+	(void)snprintf(path, sizeof(path), "%s/contacts/c100-1.vcf", root);
+	write_file(path, old);
+	(void)snprintf(path, sizeof(path), "%s/messages/n81311110000", root);
+	check(mkdir(path, 0700) == 0, "the number's folder");
+	(void)snprintf(path, sizeof(path), "%s/messages/n81311110000/1000-1-in.txt", root);
+	write_file(path, "Kind: text\nChannel: sms\nDirection: in\nDate: 1000\nState: read\n\nhello\n");
+	reopen();
+	grace = row_named("Gra");
+	check(strcmp(row(grace)->number, "03-1111-0000") == 0, "the last TEL is the number shown");
+	check(row(grace)->item_count == 1U, "the number's message is the contact's");
+	read_messages(&before);
+
+	/* The change replaces the name and the shown number only. */
+	check(ph_store_change_contact(grace, "Grace H", "03-2222-0000") == 0, "a contact without a folder changes its number");
+	read_vcard("c100-1", vcard, sizeof(vcard));
+	check(strcmp(vcard, changed) == 0, "the other lines stay");
+	check(files_there(grace) && same_messages(&before), "the message is kept");
+	reopen();
+	grace = row_named("Grace H");
+	check(strcmp(row(grace)->number, "03-2222-0000") == 0 && row(grace)->item_count == 1U, "the change is read again");
+	check(rows() == 1U, "no row left for the old number");
+	ph_store_close();
+}
+
 /* Runs every case. */
 int
 main(
@@ -573,6 +617,7 @@ main(
 	check_from_conversation();
 	check_same_name();
 	check_failures();
+	check_other_lines();
 
 	printf("phone-store: %d checks\n", checks);
 	if (failures != 0) {

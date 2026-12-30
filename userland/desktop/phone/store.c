@@ -65,6 +65,9 @@
 /* How many seconds a day has. */
 #define STORE_DAY_SECONDS	86400L
 
+/* The largest contact's file whose lines are kept through a change (a picture in it included). */
+#define STORE_VCARD_MAX		4194304U
+
 /* The most names tried for a file moved into a folder that has one of its name. */
 #define STORE_MOVE_TRIES	1000U
 
@@ -119,6 +122,9 @@ static int store_load_item(long contact, const char *path);
 static int store_extra_add(char **extra, size_t *length, const char *key, const char *value);
 static int store_append_contact(const char *id, const char *name, const char *number);
 static int store_contact_text(const char *name, const char *number, char *text, size_t size, size_t *length);
+static int store_vcard_kept(const char *path, const char *name, const char *number, char **text, size_t *length);
+static int store_read_vcard(const char *path, char **text, size_t *length);
+static size_t store_line_end(const char *text, size_t length, size_t start);
 static int store_gather(long contact, const char *folder, struct store_move **moves, size_t *count);
 static int store_move_item(struct ph_item *item, const char *prefix, char **from);
 static void store_ungather(long contact, struct store_move *moves, size_t count);
@@ -351,9 +357,9 @@ ph_store_add_contact(
 }
 
 /*
- * Changes a contact's name and number, its file written again.  When the
- * number's key changes, the items kept in the old number's folder are first
- * moved into the contact's own.  Returns 0, EINVAL without a number, EEXIST
+ * Changes a contact's name and number, its file written again with its
+ * other lines kept.  When the number's key changes, the items kept in the
+ * old number's folder are first moved into the contact's own.  Returns 0, EINVAL without a number, EEXIST
  * when another conversation has the number, or an errno value (the contact
  * unchanged).
  */
@@ -373,11 +379,14 @@ ph_store_change_contact(
 	char old_key[PH_NUMBER_KEY_MAX];
 	char *new_name;
 	char *new_number;
+	char *lines;
+	const char *written;
 	size_t length;
 	size_t moved;
 	long other;
 	int changed;
 	int failed;
+	int status;
 	int same;
 	int error;
 
@@ -414,35 +423,48 @@ ph_store_change_contact(
 			return EEXIST;
 	}
 
-	/* The new words, before anything on the disk changes. */
-	error = store_contact_text(name, number, text, sizeof(text), &length);
+	/* The new words, before anything on the disk changes: the file's own lines around them, else as a new contact's. */
+	(void)snprintf(path, sizeof(path), "%s/contacts/%s.vcf", store_root, kept->id);
+	error = store_vcard_kept(path, name, number, &lines, &length);
 	if (error != 0)
 		return error;
+	written = lines;
+	if (lines == NULL) {
+		error = store_contact_text(name, number, text, sizeof(text), &length);
+		if (error != 0)
+			return error;
+		written = text;
+	}
 	failed = 0;
 	new_name = store_copy(name, &failed);
 	new_number = store_copy(number, &failed);
 	if (failed) {
+		free(lines);
 		free(new_name);
 		free(new_number);
 		return ENOMEM;
 	}
 
-	/* The items of the old number's folder come along, so that they stay the contact's. */
+	/* The items of the old number's folder come along into the contact's (made when it is not there), so that they stay its. */
 	moves = NULL;
 	moved = 0U;
+	error = 0;
 	if (changed) {
-		error = store_gather(contact, kept->id, &moves, &moved);
-		if (error != 0) {
-			free(new_name);
-			free(new_number);
-			return error;
-		}
+		(void)snprintf(path, sizeof(path), "%s/messages/%s", store_root, kept->id);
+		status = mkdir(path, 0700);
+		if (status != 0 && errno != EEXIST)
+			error = errno;
+		if (error == 0)
+			error = store_gather(contact, kept->id, &moves, &moved);
 	}
 
 	/* The moved files stay in the contact's folder whether or not its file is written. */
 	store_free_moves(moves, moved);
-	(void)snprintf(path, sizeof(path), "%s/contacts/%s.vcf", store_root, kept->id);
-	error = store_write_file(path, text, length);
+	if (error == 0) {
+		(void)snprintf(path, sizeof(path), "%s/contacts/%s.vcf", store_root, kept->id);
+		error = store_write_file(path, written, length);
+	}
+	free(lines);
 	if (error != 0) {
 		free(new_name);
 		free(new_number);
@@ -2557,6 +2579,199 @@ store_contact_text(
 	/* Succeeded: the text and its length. */
 	*length = (size_t)written;
 	return 0;
+}
+
+/*
+ * Makes a contact's new vCard text from its file: the FN and TEL lines the
+ * store reads (the last of each) take the new name and number, their folded
+ * lines going with them, and every other line stays.  *text (allocated, or
+ * NULL for a file that cannot be read or is not a vCard) is that text.
+ * Returns 0, ENOMEM, or E2BIG for a file too large to keep.
+ */
+static int
+store_vcard_kept(
+	const char *path,
+	const char *name,
+	const char *number,
+	char **text,
+	size_t *length)
+{
+	char *old;
+	char *made;
+	const char *colon;
+	size_t size;
+	size_t start;
+	size_t end;
+	size_t bound;
+	size_t used;
+	size_t name_at;
+	size_t other_name_at;
+	size_t number_at;
+	size_t end_at;
+	int prefix;
+	int same;
+	int skipping;
+	int error;
+
+	/* The file as it is. */
+	*text = NULL;
+	error = store_read_vcard(path, &old, &size);
+	if (error != 0)
+		return error;
+	if (old == NULL)
+		return 0;
+
+	/* Where the name, the number and the card's end are (size: not there). */
+	name_at = size;
+	other_name_at = size;
+	number_at = size;
+	end_at = size;
+	for (start = 0U; start < size; start = end) {
+		end = store_line_end(old, size, start);
+		colon = memchr(old + start, ':', end - start);
+		if (colon == NULL)
+			continue;
+		same = strncmp(old + start, "FN:", 3U);
+		if (same == 0)
+			name_at = start;
+		same = strncmp(old + start, "FN;", 3U);
+		if (same == 0 && other_name_at == size)
+			other_name_at = start;
+		same = strncmp(old + start, "TEL", 3U);
+		if (same == 0)
+			number_at = start;
+		same = strncasecmp(old + start, "END:VCARD", 9U);
+		if (same == 0)
+			end_at = start;
+	}
+
+	/* Only a whole card's lines are kept. */
+	same = strncasecmp(old, "BEGIN:VCARD", 11U);
+	if (same != 0)
+		same = strncasecmp(old, "\xef\xbb\xbf" "BEGIN:VCARD", 14U);
+	if (same != 0 || end_at == size) {
+		free(old);
+		return 0;
+	}
+	if (name_at == size)
+		name_at = other_name_at;
+
+	/* The lines, the two replaced, a missing one added before the end. */
+	bound = size + strlen(name) + strlen(number) + 32U;
+	made = malloc(bound);
+	if (made == NULL) {
+		free(old);
+		return ENOMEM;
+	}
+	used = 0U;
+	skipping = 0;
+	for (start = 0U; start < size; start = end) {
+		end = store_line_end(old, size, start);
+
+		/* A replaced line's folded continuations go with it. */
+		if (skipping && (old[start] == ' ' || old[start] == '\t'))
+			continue;
+		skipping = 0;
+
+		/* A missing name or number goes before the card's end. */
+		if (start == end_at && name_at == size)
+			used += (size_t)snprintf(made + used, bound - used, "FN:%s\r\n", name);
+		if (start == end_at && number_at == size)
+			used += (size_t)snprintf(made + used, bound - used, "TEL:%s\r\n", number);
+
+		/* The name's line, or the number's (its parameters kept). */
+		if (start == name_at) {
+			used += (size_t)snprintf(made + used, bound - used, "FN:%s\r\n", name);
+			skipping = 1;
+			continue;
+		}
+		if (start == number_at) {
+			colon = memchr(old + start, ':', end - start);
+			prefix = (int)(colon - (old + start));
+			used += (size_t)snprintf(made + used, bound - used, "%.*s:%s\r\n", prefix, old + start, number);
+			skipping = 1;
+			continue;
+		}
+
+		/* Every other line as it was. */
+		memcpy(made + used, old + start, end - start);
+		used += end - start;
+	}
+	free(old);
+
+	/* Succeeded: the text with the new words. */
+	*text = made;
+	*length = used;
+	return 0;
+}
+
+/*
+ * Reads a whole contact's file, NUL-terminated (*text NULL when it cannot
+ * be read or holds a NUL).  Returns 0, ENOMEM, or E2BIG.
+ */
+static int
+store_read_vcard(
+	const char *path,
+	char **text,
+	size_t *length)
+{
+	FILE *file;
+	char *made;
+	const void *nul;
+	size_t size;
+	int failed;
+
+	/* The file (none: nothing to keep). */
+	*text = NULL;
+	*length = 0U;
+	file = fopen(path, "rb");
+	if (file == NULL)
+		return 0;
+
+	/* All of it, one byte more to find a longer one. */
+	made = malloc(STORE_VCARD_MAX + 2U);
+	if (made == NULL) {
+		fclose(file);
+		return ENOMEM;
+	}
+	size = fread(made, 1U, STORE_VCARD_MAX + 1U, file);
+	failed = ferror(file);
+	fclose(file);
+	if (size > STORE_VCARD_MAX) {
+		free(made);
+		return E2BIG;
+	}
+
+	/* One that cannot be read, or is not text, is not kept. */
+	nul = memchr(made, '\0', size);
+	if (failed || nul != NULL) {
+		free(made);
+		return 0;
+	}
+
+	/* Succeeded: the file's text. */
+	made[size] = '\0';
+	*text = made;
+	*length = size;
+	return 0;
+}
+
+/* Reports where the line starting at start ends (past its '\n'). */
+static size_t
+store_line_end(
+	const char *text,
+	size_t length,
+	size_t start)
+{
+	const char *newline;
+
+	/* Up to the next '\n', or the text's end. */
+	newline = memchr(text + start, '\n', length - start);
+	if (newline == NULL)
+		return length;
+
+	/* Reports the byte after it. */
+	return (size_t)(newline - text) + 1U;
 }
 
 /*
