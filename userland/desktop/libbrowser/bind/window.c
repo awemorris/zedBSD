@@ -5849,6 +5849,7 @@ window_trace(
 	vm_heap_visit(heap, &window->object_url_reader);
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->cookie_hook);
+	vm_heap_visit(heap, &window->svg_string_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->fullscreen_asker);

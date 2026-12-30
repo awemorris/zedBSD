@@ -1186,11 +1186,11 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = (float)INT32_MAX;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units >= limit)
-		return INT32_MAX;
+		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
-		return -INT32_MAX;
+		return -LAYOUT_LENGTH_MAX;
 
 	/* Rounds ordinary values away from zero at the half. */
 	if (units < 0)
@@ -2282,18 +2282,18 @@ layout_border_radii(
 	if (!round)
 		return 0;
 
-	/* The radii shrink by the same factor until no two on a side overlap. */
+	/* The radii shrink by the same factor until no two on a side overlap (the sum of two very long ones is only had as a float). */
 	factor = 1.0f;
-	room = (float)whole[0] / (float)(radius[CSS_TOP_LEFT][0] + radius[CSS_TOP_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_TOP_LEFT][0] + (float)radius[CSS_TOP_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[0] / (float)(radius[CSS_BOTTOM_LEFT][0] + radius[CSS_BOTTOM_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_BOTTOM_LEFT][0] + (float)radius[CSS_BOTTOM_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_LEFT][1] + radius[CSS_BOTTOM_LEFT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_LEFT][1] + (float)radius[CSS_BOTTOM_LEFT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_RIGHT][1] + radius[CSS_BOTTOM_RIGHT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_RIGHT][1] + (float)radius[CSS_BOTTOM_RIGHT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
 	if (factor < 1.0f) {
@@ -3552,6 +3552,7 @@ box_build_element(
 	size_t saved_counter_floor;
 	int saved_quote_depth;
 	int saved_ordered;
+	int saved_slotted;
 	int sets_counter;
 	int scoped_style;
 	int atomic;
@@ -3592,6 +3593,8 @@ box_build_element(
 			sets_counter = box_style_counts(box->style);
 			if (sets_counter != 0)
 				tree->ordered_content = 1;
+			if (box->slotted)
+				tree->slotted_content = 1;
 
 			/* The marker it carried is that of the list item it was in, which may have none now, or give it to another block. */
 			box_marker_drop(box);
@@ -3628,6 +3631,9 @@ box_build_element(
 	saved_ordered = tree->ordered_content;
 	tree->ordered_content = 0;
 
+	/* Whether what is around it has a slot of a shadow tree. */
+	saved_slotted = tree->slotted_content;
+
 	/* The element's counters are set, in the order of the document, before anything of it or inside it. */
 	box_counters_apply(tree, element, style, depth);
 	list_value = tree->list_value;
@@ -3649,6 +3655,9 @@ box_build_element(
 		free(style);
 		return error;
 	}
+
+	/* Whether its box has one is told apart from that. */
+	tree->slotted_content = 0;
 
 	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
 	layout_button_style(element, style);
@@ -4097,8 +4106,14 @@ done:
 		box_list_end_take(tree, element, box, depth);
 
 	/* The box keeps whether its own part read or set a counter or a quote (its own counter properties are set again when it is taken). */
-	if (box != NULL)
+	if (box != NULL) {
 		box->ordered = tree->ordered_content;
+		box->slotted = tree->slotted_content;
+	}
+
+	/* What holds the element has its slots. */
+	if (saved_slotted)
+		tree->slotted_content = 1;
 
 	/* What holds the element counts its part, with its own counter properties. */
 	sets_counter = box_style_counts(style);
@@ -6420,6 +6435,7 @@ box_build_children(
 	if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT)) {
 		host = dom_shadow_host(dom_tree_root(node));
 		if (host != NULL) {
+			tree->slotted_content = 1;
 			assigned = 0;
 			for (child = dom_slot_next_assigned((struct dom_element *)node, NULL); child != NULL;
 			    child = dom_slot_next_assigned((struct dom_element *)node, child)) {
@@ -8811,6 +8827,8 @@ box_anonymous_style(
 	style->ruby_position = parent->ruby_position;
 	style->ruby_align = parent->ruby_align;
 	style->ruby_overhang = parent->ruby_overhang;
+	style->math_style = parent->math_style;
+	style->math_depth = parent->math_depth;
 	style->text_emphasis_mark = parent->text_emphasis_mark;
 	style->text_emphasis_open = parent->text_emphasis_open;
 	style->text_emphasis_text = parent->text_emphasis_text;

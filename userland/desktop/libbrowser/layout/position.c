@@ -2552,6 +2552,7 @@ position_measured_width(
 	int floats_only;
 	int own_context;
 	int columns;
+	int wanted;
 	int verifying;
 	const struct img_bitmap *picture;
 
@@ -2606,6 +2607,11 @@ position_measured_width(
 	if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)
 		return box->grid_content;
 	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE)
+		return box->grid_content;
+
+	/* A formula is as wide as the content math.c placed. */
+	wanted = layout_math_wanted(box);
+	if (wanted)
 		return box->grid_content;
 
 	/* A physical horizontal flex main axis is as wide as its items before they flexed. */
