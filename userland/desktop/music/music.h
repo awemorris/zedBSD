@@ -173,6 +173,7 @@ struct mu_order {
 struct mu_view {
 	long album;
 	struct kl_field search;
+	int search_focus;	/* whether Ctrl+F was pressed: the search field takes the keyboard at the next frame, its words selected */
 	struct kl_scroll albums_scroll;
 	struct kl_scroll songs_scroll;
 	long chosen;

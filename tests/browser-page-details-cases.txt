@@ -638,3 +638,14 @@ t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(),
 = j false false 300 40 false
 = k false true true true false
 = true 
+@@ flat-transform-z-move
+<style>p{margin:0;width:80px;height:40px;position:absolute;left:100px;top:50px}</style><p id=a style="transform:rotateY(60deg) translateZ(50px)"><p id=b style="transform:rotateX(60deg) translateZ(50px)"><p id=c style="transform:rotateY(90deg) translateZ(50px)"><p id=d style="transform:rotateY(45deg) translateZ(30px) rotateX(30deg)"><p id=e style="transform:translateZ(50px) rotateY(60deg)"><p id=f style="transform-origin:50% 50% 40px;transform:rotateY(60deg)"><p id=g style="rotate:y 60deg;transform:translateZ(50px)"><p id=h style="transform:rotateY(60deg) translateZ(50px);will-change:transform"><script>'abcdefgh'.split('').forEach(function(i){t(i,box(i),css(i,'transform').slice(0,60))});t(document.elementFromPoint(100+40+43,70).id)</script>
+= a 163,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= b 100,17,80,20 matrix3d(1, 0, 0, 0, 0, 0.5, 0.866025, 0, 0, -0.866025, 0.5,
+= c 190,50,0,40 matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 50, 0, 0, 1)
+= d 126,53,71,35 matrix3d(0.707107, 0, -0.707107, 0, 0.353553, 0.866025, 0.35
+= e 120,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= f 85,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= g 163,50,40,40 matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 50, 1)
+= h 163,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
+= h

@@ -154,6 +154,12 @@
 #define NOTES_ACTION_RECENT		60U
 #define NOTES_RECENT_MAX		8U
 
+/* The chosen strokes cut and copied, the copied ones pasted, and every stroke of the page chosen. */
+#define NOTES_ACTION_CUT		68U
+#define NOTES_ACTION_COPY		69U
+#define NOTES_ACTION_PASTE		70U
+#define NOTES_ACTION_SELECT_ALL		71U
+
 /*
  * The pipelines a draw uses (render.c).  The first five are made with the
  * renderer; the pencil's grain and the watercolour's Multiply (ws216-p004)
@@ -374,6 +380,11 @@ struct notes_ui_state {
 
 	/* Whether Page > Delete Page can delete the page shown. */
 	int can_delete_page;
+
+	/* Whether Edit's Cut and Copy, Paste, and Select All can do something. */
+	int can_copy;
+	int can_paste;
+	int can_select_all;
 
 	/* ws216-p006: the drawing tool used last (its NOTES_ACTION_*), and whether the strip of drawing tools is open. */
 	unsigned draw_tool;

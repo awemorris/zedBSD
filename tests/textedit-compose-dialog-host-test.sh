@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds and runs tests/textedit-compose-dialog-host-test.c (Text Editor's
-# composed text when a dialog or the chooser opens) with the editor's and
+# composed text when a dialog or the chooser opens, and a read-only file is
+# not replaced) with the editor's and
 # libkeiland's sources, under AddressSanitizer and
 # UndefinedBehaviorSanitizer, from the top of the tree.
 # Last line: textedit-compose-dialog: PASS or FAIL.
@@ -29,4 +30,4 @@ ${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-para
 	$U/libtruetype/*.c $U/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c \
 	userland/base/libz/checksum.c userland/desktop/libpng/read.c -lm -o "$work/test" ||
 	{ echo "textedit-compose-dialog: FAIL (build)"; exit 1; }
-ASAN_OPTIONS=detect_leaks=0 timeout 120 "$work/test" || { echo "textedit-compose-dialog: FAIL"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 timeout 120 "$work/test" "$work/read-only.txt" || { echo "textedit-compose-dialog: FAIL"; exit 1; }

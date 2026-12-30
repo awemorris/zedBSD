@@ -368,27 +368,27 @@ layout_replaced_size(
 	if (width_given && !height_given) {
 		height = natural_height;
 		if (ratio_override) {
-			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
+			height = replaced_units((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		} else if (view_shaped) {
 			/* The viewBox's own ratio: the natural sides are rounded to whole units, which a large size would carry. */
 			height = replaced_units((float)width / view_ratio);
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		} else if (layout_replaced_fills(box)) {
-			height = (layout_unit)(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
+			height = replaced_units(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
 		} else if (width == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			height = 0;
 		}
 	} else if (height_given && !width_given) {
 		width = natural_width;
 		if (ratio_override) {
-			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 		} else if (view_shaped) {
 			width = replaced_units((float)height * view_ratio);
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		} else if (layout_replaced_fills(box)) {
-			width = (layout_unit)(sideways ? (float)height / picture->view_ratio : (float)height * picture->view_ratio);
+			width = replaced_units(sideways ? (float)height / picture->view_ratio : (float)height * picture->view_ratio);
 		} else if (height == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			width = 0;
 		}
@@ -406,7 +406,7 @@ layout_replaced_size(
 			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
 			if (natural_height <= 0)
 				height = layout_from_px(150.0f * box->style->zoom_eff);
-			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 			if (picture != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
 				width = natural_width;
 				height = (layout_unit)((float)width / box->style->aspect_ratio);

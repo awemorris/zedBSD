@@ -1326,7 +1326,7 @@ kwl_glass_button(
 		return 1;
 	}
 
-	/* A left press at the bottom edge starts the swipe up that opens App Home (WS181; Wiseview is the top edge's). */
+	/* A left press at the bottom edge starts the swipe up that opens App Home, unless it is the mouse's on a window (Wiseview is the top edge's). */
 	if (!remote)
 		pressed = home_edge_press(server, button, state);
 	if (pressed)
@@ -6174,15 +6174,13 @@ frame_under_pointer(
 
 	/*
 	 * The anchor's own strips take a press before any frame (kwl_glass_button):
-	 * the system bar, the desktops' swipe at the left and right edges, and
-	 * Wiseview's at the bottom.  A frame there shows no resize arrow.  A
-	 * head has none of them (ws113-p015: its frames showed no arrow, since
-	 * all of a head is beyond the anchor's right edge).
+	 * the system bar, and the desktops' swipe at the left and right edges
+	 * (the bottom edge is a finger's; the mouse has the frame there).  A
+	 * frame in a strip shows no resize arrow.  A head has none of them (all
+	 * of a head is beyond the anchor's right edge).
 	 */
 	if (server->pointer_output == KWL_PLANE_ANCHOR) {
 		if (server->pointer_y < KWL_GLASS_BAR)
-			return 0U;
-		if (server->pointer_y >= (int32_t)server->height - WISEVIEW_EDGE)
 			return 0U;
 		if (server->pointer_x < DESKTOP_EDGE)
 			return 0U;
@@ -8574,18 +8572,33 @@ band_replay(
 	server->pointer_y = y;
 }
 
-/* Starts the swipe up from the bottom edge that opens App Home (WS181), for a left press in that edge.  Returns 1 when it started. */
+/*
+ * Starts the swipe up from the bottom edge that opens App Home, for a left
+ * press in that edge.  The edge is a finger's: the mouse's press there is
+ * the window's under it (its frame, title bar or body, which a window
+ * reaching the bottom of the output has there), and starts the swipe only
+ * where no window is.  Returns 1 when it started.
+ */
 static int
 home_edge_press(
 	struct kwl_server *server,
 	uint32_t button,
 	uint32_t state)
 {
+	struct kwl_object *surface;
+	enum shell_hit hit;
 	int taken;
 
 	/* Only a left press. */
 	if (state == 0 || button != KWL_BUTTON_LEFT)
 		return 0;
+
+	/* The mouse's on a window is the window's. */
+	if (server->shell_source != KWL_CONTACT_TOUCH) {
+		surface = window_at(server, server->pointer_x, server->pointer_y, &hit);
+		if (surface != NULL)
+			return 0;
+	}
 
 	/* Home takes it when it is in the bottom edge (home.c). */
 	taken = kwl_home_edge_press(server);

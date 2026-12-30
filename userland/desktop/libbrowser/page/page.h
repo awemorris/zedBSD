@@ -2042,6 +2042,7 @@ struct page_pointer {
 #define PAGE_POINTER_RELEASE 2
 #define PAGE_POINTER_LEAVE 3
 #define PAGE_POINTER_CANCEL 4
+#define PAGE_POINTER_OVER 5		/* it stayed and the page moved under it */
 
 /* What a finger did, for page_pointer_touch (the numbers of BROWSER_TOUCH_*, which the view passes on). */
 #define PAGE_TOUCH_DOWN 0

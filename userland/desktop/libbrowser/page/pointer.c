@@ -91,7 +91,7 @@ static int pointer_kept_moved(struct page_pointer_state *state, size_t level, st
 static int pointer_cross_in(struct page *page, struct page_pointer_state *state, size_t level, struct dom_node *inner, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
-static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
+static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int moves, int *canceled);
 static int pointer_light_dismiss(struct page *page, struct dom_node *target, const struct page_pointer *input, int released);
 static int pointer_press(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_release(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
@@ -126,7 +126,10 @@ page_pointer_mouse(
 	state = &page->pointers[0];
 	switch (what) {
 	case PAGE_POINTER_MOVE:
-		error = pointer_move(page, state, pointer, canceled);
+		error = pointer_move(page, state, pointer, 1, canceled);
+		break;
+	case PAGE_POINTER_OVER:
+		error = pointer_move(page, state, pointer, 0, canceled);
 		break;
 	case PAGE_POINTER_PRESS:
 		error = pointer_press(page, state, pointer, canceled);
@@ -1624,12 +1627,13 @@ pointer_cross(
 	return 0;
 }
 
-/* The mouse moves: the boundary events of the element it is over, pointermove, and mousemove. */
+/* The mouse moves: the boundary events of the element it is over, then (moves; not when only the page moved under it) pointermove and mousemove. */
 static int
 pointer_move(
 	struct page *page,
 	struct page_pointer_state *state,
 	const struct page_pointer *input,
+	int moves,
 	int *canceled)
 {
 	struct dom_node *target;
@@ -1668,8 +1672,8 @@ pointer_move(
 		page_hover_set(page, target);
 	}
 
-	/* The move (none in a blank document, where nothing listens). */
-	if (blank) {
+	/* The move (none in a blank document, where nothing listens, nor of a mouse that stayed). */
+	if (blank || !moves) {
 		error = 0;
 		goto done;
 	}

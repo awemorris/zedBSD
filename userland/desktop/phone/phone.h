@@ -241,6 +241,7 @@ struct ph_written {
 
 struct ph_view {
 	struct kl_field search;
+	int search_focus;	/* whether Ctrl+F was pressed: the search field takes the keyboard at the next frame, its words selected */
 	struct kl_field message;
 	struct kl_scroll contacts_scroll;
 	struct kl_scroll timeline_scroll;
