@@ -48,6 +48,7 @@
  * another.
  */
 
+#include "base/unicode.h"
 #include "text/emoji.h"
 #include "text/grapheme.h"
 #include "text/text.h"
@@ -56,11 +57,12 @@
 
 static void shape_alternate(struct text_system *system, const struct text_font *font, unsigned alternates, int upright, struct text_glyph *glyph);
 static int shape_face_units(struct text_system *system, const struct text_glyph *glyph, unsigned alternates, int upright, float size, int32_t *place, int32_t *advance);
-static void shape_trim(struct text_shape_walk *walk, const struct text_shaped *shaped, int upright, struct text_glyph *glyph);
+static void shape_trim(struct text_shape_walk *walk, const struct text_shaped *shaped, const struct text_font *drawn, int upright, struct text_glyph *glyph);
 static enum text_mark shape_mark_before(struct text_shape_walk *walk, const struct text_shaped *shaped, int *face);
 static enum text_mark shape_mark_after(struct text_shape_walk *walk, const struct text_shaped *shaped, int *face);
 static int shape_mark_group(uint32_t character);
 static int shape_stands(const struct text_font *font, uint32_t character);
+static int shape_covers_small(struct text_shape_walk *walk, size_t used, size_t units);
 static void shape_proportional(struct text_shape_walk *walk, struct text_shaped *shaped);
 static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
 static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
@@ -121,6 +123,7 @@ text_shape_next(
 	uint32_t code_point;
 	uint32_t covered;
 	uint32_t ligature;
+	uint32_t drawn;
 	uint16_t next;
 	size_t used;
 	size_t at;
@@ -131,6 +134,7 @@ text_shape_next(
 	int plain;
 	int ordered;
 	int arabic;
+	int covers;
 
 	/* What is left of a reordered syllable, after its characters, comes first: it covers no units. */
 	shaped->tail = 0;
@@ -189,9 +193,19 @@ text_shape_next(
 		shape_emoji_glyph(walk, shaped, used);
 	} else if (!plain) {
 		arabic = shape_arabic(walk, shaped, code_point);
+		drawn = code_point;
+		if (!arabic && walk->font->caps != 0U)
+			drawn = text_glyph_small(walk->font, code_point);
+
+		/* A small capital joins no ligature, and a ligature takes no character that would be one. */
 		found = 0;
-		if (!arabic && !walk->no_ligatures)
+		if (!arabic && !walk->no_ligatures && drawn == code_point)
 			found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, walk->required_only, &ligature, &ligature_units);
+		if (found && walk->font->caps != 0U) {
+			covers = shape_covers_small(walk, used, ligature_units);
+			if (covers)
+				found = 0;
+		}
 		if (found) {
 			shaped->code_point = ligature;
 			shaped->units = ligature_units;
@@ -200,6 +214,10 @@ text_shape_next(
 		/* A character that formed no ligature may have a proportional form. */
 		if (!arabic && !found)
 			shape_proportional(walk, shaped);
+
+		/* A character with no form of its own is drawn as its small capital, when the font asks for one. */
+		if (drawn != code_point && shaped->code_point == code_point)
+			shaped->code_point = drawn;
 	}
 
 	/* The walk over the clusters goes over the characters the glyph covers too. */
@@ -226,6 +244,8 @@ text_shaped_glyph(
 	const struct text_shaped *shaped,
 	struct text_glyph *glyph)
 {
+	struct text_font small;
+	const struct text_font *drawn;
 	uint32_t next;
 	unsigned alternates;
 	size_t after;
@@ -251,12 +271,19 @@ text_shaped_glyph(
 	alternates = walk->font->alternates & (TEXT_ALTERNATE_PALT | TEXT_ALTERNATE_HALT);
 	if (upright)
 		alternates = walk->font->alternates & (TEXT_ALTERNATE_VPAL | TEXT_ALTERNATE_VHAL);
+
+	/* A small capital's forms are looked up at its own size. */
+	drawn = walk->font;
+	if (TEXT_GLYPH_IS_SMALL(shaped->code_point)) {
+		text_small_font(walk->font, &small);
+		drawn = &small;
+	}
 	if (alternates != 0U)
-		shape_alternate(walk->system, walk->font, alternates, upright, glyph);
+		shape_alternate(walk->system, drawn, alternates, upright, glyph);
 
 	/* A run of full-width marks closes up: the half-width form of one goes beside another. */
 	if (walk->font->trims && !shaped->tail)
-		shape_trim(walk, shaped, upright, glyph);
+		shape_trim(walk, shaped, drawn, upright, glyph);
 
 	/* A part of a sign, and the last character of the text, have none after them to be kerned with. */
 	after = shaped->offset + shaped->units;
@@ -265,13 +292,105 @@ text_shaped_glyph(
 	(void)wb_utf16_decode(walk->text + after, walk->length - after, &next);
 	if (next == 0x0aU || next == 0x09U)
 		next = 0x20U;
+	if (walk->font->caps != 0U)
+		next = text_glyph_small(walk->font, next);
 	walk->next.face = -1;
-	glyph->advance_units += text_kern_before(walk->system, walk->font, glyph, next, &walk->next);
+	glyph->advance_units += text_kern_pair(walk->system, walk->font, shaped->code_point, glyph, next, &walk->next);
 	if (walk->next.face >= 0)
 		walk->next_code_point = next;
 
 	/* Succeeded: the glyph and the room it takes there. */
 	return 0;
+}
+
+/*
+ * Gives what text_glyph takes for a character of a font: the character itself,
+ * or its small capital when the font's caps asks for one.  A tab, a line feed,
+ * a character standing upright and one past TEXT_UPRIGHT_LIMIT have none.
+ */
+uint32_t
+text_glyph_small(
+	const struct text_font *font,
+	uint32_t character)
+{
+	uint32_t upper;
+	int stands;
+
+	/* Only a font asking for small capitals, and only a character with a number for one. */
+	if (font->caps == 0U || character >= TEXT_UPRIGHT_LIMIT)
+		return character;
+	if (character == 0x09U || character == 0x0aU)
+		return character;
+	stands = shape_stands(font, character);
+	if (stands)
+		return character;
+
+	/* A letter upper case changes is drawn as its small capital; else it keeps its own form. */
+	upper = wb_case_upper_simple(character);
+	if (upper != character) {
+		if ((font->caps & TEXT_CAPS_LOWER) != 0U && upper < TEXT_UPRIGHT_LIMIT)
+			return TEXT_GLYPH_SMALL + upper;
+		return character;
+	}
+
+	/* Every other character is smaller when the font asks for it. */
+	if ((font->caps & TEXT_CAPS_OTHER) != 0U)
+		return TEXT_GLYPH_SMALL + character;
+
+	/* Succeeded: its own form. */
+	return character;
+}
+
+/* Gives the character a small capital's code point stands for; another code point is given back as it is. */
+uint32_t
+text_glyph_unsmall(
+	uint32_t code_point)
+{
+	/* A small capital carries its character past the first of them. */
+	if (TEXT_GLYPH_IS_SMALL(code_point))
+		return code_point - TEXT_GLYPH_SMALL;
+
+	/* Succeeded: it is no small capital. */
+	return code_point;
+}
+
+/*
+ * Reports how much wider a glyph of a font (drawn for code_point) is before the
+ * glyph of next (as text_glyph takes it), in 1/64 pixels: text_kern_before,
+ * with no kerning between a small capital and a glyph of the full size, and a
+ * small capital's of a small capital at their size.
+ */
+int32_t
+text_kern_pair(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	const struct text_glyph *glyph,
+	uint32_t next,
+	struct text_glyph *other)
+{
+	int32_t adjust;
+	int small;
+	int next_small;
+
+	/* Glyphs of two sizes are not kerned. */
+	other->face = -1;
+	small = 0;
+	if (TEXT_GLYPH_IS_SMALL(code_point))
+		small = 1;
+	next_small = 0;
+	if (TEXT_GLYPH_IS_SMALL(next))
+		next_small = 1;
+	if (small != next_small)
+		return 0;
+
+	/* The kerning of the face, at the full size. */
+	adjust = text_kern_before(system, font, glyph, next, other);
+	if (!small)
+		return adjust;
+
+	/* Succeeded: at the small capitals' size. */
+	return (int32_t)((float)adjust * TEXT_SMALL_SCALE);
 }
 
 /*
@@ -289,18 +408,20 @@ text_kern_before(
 {
 	struct text_face *face;
 	float size;
+	uint32_t character;
 	int orientation;
 	int error;
 
 	/* Only a glyph of an open face whose file has kerning; the letters set from the right are left alone. */
 	if (font->no_kern == TEXT_KERN_NONE || glyph->index == 0 || glyph->face < 0 || glyph->face >= TEXT_FACES)
 		return 0;
-	if (next >= 0x0590U && next < 0x0900U)
+	character = text_glyph_unsmall(next);
+	if (character >= 0x0590U && character < 0x0900U)
 		return 0;
 
 	/* Of vertical text only the characters that are turned are kerned. */
 	if (font->no_kern == TEXT_KERN_TURNED) {
-		orientation = text_orientation(next);
+		orientation = text_orientation(character);
 		if (orientation != TEXT_ORIENTATION_R)
 			return 0;
 	}
@@ -475,6 +596,7 @@ static void
 shape_trim(
 	struct text_shape_walk *walk,
 	const struct text_shaped *shaped,
+	const struct text_font *drawn,
 	int upright,
 	struct text_glyph *glyph)
 {
@@ -516,7 +638,7 @@ shape_trim(
 	alternates = TEXT_ALTERNATE_HALT;
 	if (upright)
 		alternates = TEXT_ALTERNATE_VHAL;
-	shape_alternate(walk->system, walk->font, alternates, upright, glyph);
+	shape_alternate(walk->system, drawn, alternates, upright, glyph);
 }
 
 /* The kind of mark before a glyph's character, and its face; a kind from beside the range keeps the glyph's face. */
@@ -669,6 +791,30 @@ shape_proportional(
 	index = text_proportional_index(walk->system, glyph.face, glyph.index);
 	if (index != glyph.index)
 		shaped->code_point = TEXT_GLYPH_NUMBERED + index;
+}
+
+/* Tells whether a ligature of units units from the walk's place, past the first used of them, covers a small capital. */
+static int
+shape_covers_small(
+	struct text_shape_walk *walk,
+	size_t used,
+	size_t units)
+{
+	uint32_t covered;
+	uint32_t drawn;
+	size_t at;
+	size_t step;
+
+	/* Looks at each character after the first. */
+	for (at = used; at < units; at += step) {
+		step = wb_utf16_decode(walk->text + walk->position + at, walk->end - walk->position - at, &covered);
+		drawn = text_glyph_small(walk->font, covered);
+		if (drawn != covered)
+			return 1;
+	}
+
+	/* Succeeded: none of them is a small capital. */
+	return 0;
 }
 
 /* Tells whether a character stands upright in the lines a font sets. */

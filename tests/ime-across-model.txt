@@ -71,6 +71,26 @@ lexeme	77	4	0	秋空
 lexeme	78	4	0	置き書き
 lexeme	79	6	3000	お書きください
 lexeme	80	4	0	大人
+lexeme	81	4	0	円窓
+lexeme	82	4	0	間戸
+lexeme	83	4	0	間土
+lexeme	84	4	0	真戸
+lexeme	85	4	0	真土
+lexeme	86	4	0	摩度
+lexeme	87	4	0	麻土
+lexeme	88	4	0	磨砥
+lexeme	89	4	0	馬戸
+lexeme	90	4	0	円居
+lexeme	91	4	0	惑
+lexeme	92	4	0	筑枝
+lexeme	93	4	0	机
+lexeme	94	4	0	以素
+lexeme	95	4	0	椅子
+lexeme	96	4	0	河辺
+lexeme	97	4	0	壁
+lexeme	98	4	0	大和
+lexeme	99	4	0	山
+lexeme	100	5	0	=
 pair	ふく	16	1600
 pair	ふく	20	1280
 pair	を	17	160
@@ -84,7 +104,7 @@ pair	かける	27	1280
 pair	かける	28	1600
 pair	くつ	29	1280
 pair	ねこ	30	1280
-pair	ねこ	31	2560
+pair	ねこ	31	3312
 pair	いぬ	32	1280
 pair	いぬ	33	2560
 pair	かみ	21	1280
@@ -136,6 +156,26 @@ pair	あきそら	77	3152
 pair	おかきください	78	1280
 pair	おかきください	79	1280
 pair	おとな	80	1280
+pair	まど	81	1280
+pair	まど	82	1472
+pair	まど	83	1664
+pair	まど	84	1856
+pair	まど	85	2048
+pair	まど	86	2240
+pair	まど	87	2432
+pair	まど	88	2624
+pair	まど	89	2816
+pair	まど	90	3008
+pair	まど	91	3200
+pair	つくえ	92	1280
+pair	つくえ	93	2784
+pair	いす	94	1280
+pair	いす	95	3776
+pair	かべ	96	1280
+pair	かべ	97	2784
+pair	やまと	98	1280
+pair	やま	99	1280
+pair	と	100	1280
 connect	default	1600
 connect	0	4	160
 connect	0	6	160
@@ -144,6 +184,7 @@ connect	5	5	160
 connect	6	0	160
 connect	6	5	160
 bigram	16	17	160
+bigram	30	17	0
 bigram	67	68	0
 particle	17
 particle	23

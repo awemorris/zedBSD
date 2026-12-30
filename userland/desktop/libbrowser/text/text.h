@@ -140,6 +140,20 @@ _Static_assert(TRUETYPE_SCRIPTS <= 32, "the scripts still to try fit the bits of
  */
 #define TEXT_GLYPH_PLAIN	0x180000U
 
+/*
+ * The first of the code points text_glyph takes for a character (below
+ * TEXT_UPRIGHT_LIMIT) drawn as a small capital: TEXT_GLYPH_SMALL + the code
+ * point is that character at TEXT_SMALL_SCALE of the font's size.
+ */
+#define TEXT_GLYPH_SMALL	0x1c0000U
+#define TEXT_GLYPH_IS_SMALL(code_point) \
+	((code_point) >= TEXT_GLYPH_SMALL && (code_point) < TEXT_GLYPH_SMALL + TEXT_UPRIGHT_LIMIT)
+#define TEXT_SMALL_SCALE	0.7f
+
+/* text_font.caps: which characters are drawn as small capitals. */
+#define TEXT_CAPS_LOWER		0x1U	/* the letters upper case changes, as their capitals */
+#define TEXT_CAPS_OTHER		0x2U	/* every other character, as it is */
+
 /* Tells whether a code point text_glyph takes is an upright glyph's (TEXT_GLYPH_UPRIGHT + a code point). */
 #define TEXT_GLYPH_IS_UPRIGHT(code_point) \
 	((code_point) >= TEXT_GLYPH_UPRIGHT && (code_point) < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT)
@@ -161,7 +175,8 @@ _Static_assert(TEXT_GLYPH_NUMBERED + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_EMOJI, "t
 _Static_assert(TEXT_GLYPH_EMOJI + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_EMOJI_UPRIGHT, "the emoji glyphs end below the upright emoji glyphs");
 _Static_assert(TEXT_GLYPH_EMOJI_UPRIGHT + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_UPRIGHT, "the upright emoji glyphs end below the upright glyphs");
 _Static_assert(TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT <= TEXT_GLYPH_PLAIN, "the upright glyphs end below the glyphs in text form");
-_Static_assert(TEXT_GLYPH_PLAIN + TEXT_UPRIGHT_LIMIT <= 0x200000U, "every glyph's code point fits the 21 bits of a glyph's key");
+_Static_assert(TEXT_GLYPH_PLAIN + TEXT_UPRIGHT_LIMIT <= TEXT_GLYPH_SMALL, "the glyphs in text form end below the small capitals");
+_Static_assert(TEXT_GLYPH_SMALL + TEXT_UPRIGHT_LIMIT <= 0x200000U, "every glyph's code point fits the 21 bits of a glyph's key");
 
 /* The most ligature subtables, and single substitution subtables, of a face that text_ligature reads. */
 #define TEXT_LIGATURE_TABLES	16U
@@ -560,6 +575,8 @@ struct text_font {
 	unsigned alternates;
 	int line;
 	int trims;
+	/* Which characters are drawn as small capitals (TEXT_CAPS_*; 0: none). */
+	unsigned caps;
 	int font_adjust_metric;
 	float font_adjust;
 	/* The text's colour as the layers of a colour face take it (0xFF000000 | 0xRRGGBB; 0: not decided, drawn black). */
@@ -809,6 +826,10 @@ int text_system_open(struct text_system *system, const struct text_font_paths *p
 int text_system_open_with(struct text_system *system, const struct text_font_paths *paths, const struct text_font_companions *companions);
 const char *text_default_path(int face);
 void text_system_close(struct text_system *system);
+void text_small_font(const struct text_font *font, struct text_font *small);
+uint32_t text_glyph_small(const struct text_font *font, uint32_t character);
+uint32_t text_glyph_unsmall(uint32_t code_point);
+int32_t text_kern_pair(struct text_system *system, const struct text_font *font, uint32_t code_point, const struct text_glyph *glyph, uint32_t next, struct text_glyph *other);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
 int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, float stretch_min, float stretch_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
 int text_face_settings(struct text_system *system, int entry, const struct text_axes *settings);

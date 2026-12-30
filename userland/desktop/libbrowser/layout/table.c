@@ -876,6 +876,7 @@ table_cell_widths(
 	layout_unit frame;
 	layout_unit content;
 	layout_unit limit;
+	int across;
 	int error;
 
 	/* The widest: its content without width limits (measured with auto width and no max-width, in the cell's own copy of the style). */
@@ -907,6 +908,11 @@ table_cell_widths(
 	if (error != 0)
 		return error;
 	*least = content + frame;
+
+	/* Lines that run down stand side by side, which no narrower column brings closer. */
+	across = table_cell_across(tree, cell);
+	if (across && *least < *most)
+		*least = *most;
 
 	/* A width of its own in pixels sets the column's preferred width without raising its minimum. */
 	if (width.unit == CSS_UNIT_PX) {

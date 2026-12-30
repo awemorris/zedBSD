@@ -101,6 +101,9 @@
 /* How long an animation frame of a page with nothing new to draw waits for its chance, in nanoseconds (no present comes for it). */
 #define REMOTE_FRAME_NS		16000000ULL
 
+/* How long a scroll of a frame's page rests before what it brought under the mouse is told of it, in nanoseconds. */
+#define REMOTE_OVER_REST_NS	100000000ULL
+
 /* How long a cluster waits before it tries again to hand over a frame that no memory was left for, in nanoseconds. */
 #define CLUSTER_RETRY_NS	100000000ULL
 
@@ -500,6 +503,16 @@ struct view_remote {
 	int press_button;
 	int press_x;
 	int press_y;
+	/*
+	 * The frame's thread's: the mouse where it last was over the frame (over_inside: it has not left since), the page's
+	 * layout and scrolls the frame last looked at, and when what they brought under the mouse is told of it (0: nothing is).
+	 */
+	struct page_pointer over_pointer;
+	int over_inside;
+	uint32_t over_layout;
+	double over_scroll_y;
+	double over_shown_due;
+	uint64_t over_due;
 	struct wb_cond answered;
 	uint64_t unload_asked;
 	uint64_t unload_answered;
@@ -754,6 +767,8 @@ static void remote_leave_page(struct view_remote *remote, int gone);
 static void remote_show(struct view_remote *remote, struct remote_entry *entry);
 static void remote_input(struct view_remote *remote, struct remote_entry *entry);
 static void remote_click(struct view_remote *remote, struct page_pointer *pointer);
+static void remote_over_note(struct view_remote *remote);
+static void remote_over_settle(struct view_remote *remote);
 static void remote_pointer_place(struct page *page, struct page_pointer *pointer);
 static void remote_key(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_activate(struct view_remote *remote, int space);
@@ -5831,6 +5846,9 @@ cluster_run(
 			if (stays && remote->own != NULL && !remote->told)
 				remote_loaded_check(remote);
 			due = remote_deadline(remote);
+			remote_over_note(remote);
+			if (remote->over_due != 0 && remote->over_due < due)
+				due = remote->over_due;
 
 			/* Or an observer's listener, as another was laid out, changed it after its commit: it is committed again a frame's time later. */
 			unsettled = cluster_unsettled(remote);
@@ -6736,6 +6754,9 @@ remote_round_page(
 		page_media_process(remote->own);
 	}
 
+	/* What a layout or a scroll brought under the mouse hears of it. */
+	remote_over_settle(remote);
+
 	/* A composition a script ended is over now, not at the next text: the text input is told of it once. */
 	(void)page_compose_settle(remote->own);
 	vm_agent_task_end(agent);
@@ -6744,6 +6765,56 @@ remote_round_page(
 	remote_script_fullscreen(remote);
 	remote_script_navigation(remote);
 	remote_loaded_check(remote);
+}
+
+/*
+ * Notes, as a round ends, a layout or a scroll of a frame's page since the last one: what it brought under a mouse that
+ * did not move is told of it a frame's time after a layout, or once a scroll has rested (as the view does for its page).
+ */
+static void
+remote_over_note(
+	struct view_remote *remote)
+{
+	const struct page *page;
+	uint64_t now;
+
+	/* No mouse over the frame, or no page under it. */
+	page = remote->own;
+	if (page == NULL || !remote->over_inside) {
+		remote->over_due = 0;
+		return;
+	}
+
+	/* A scroll of the page or of a scroller in it puts it off; a layout does not. */
+	now = wb_os_monotonic_ns();
+	if (page->scroll_y != remote->over_scroll_y || page->scroll_shown_due > remote->over_shown_due)
+		remote->over_due = now + REMOTE_OVER_REST_NS;
+	else if (page->layout_serial != remote->over_layout && remote->over_due == 0)
+		remote->over_due = now + REMOTE_FRAME_NS;
+	remote->over_scroll_y = page->scroll_y;
+	remote->over_shown_due = page->scroll_shown_due;
+	remote->over_layout = page->layout_serial;
+}
+
+/* Tells the page of a frame, in the task begun, of the mouse that stayed while something else came under it, once that is due. */
+static void
+remote_over_settle(
+	struct view_remote *remote)
+{
+	struct page_pointer pointer;
+	int canceled;
+
+	/* Not yet, or a button is held, or an open picker has the mouse. */
+	if (remote->over_due == 0 || wb_os_monotonic_ns() < remote->over_due)
+		return;
+	remote->over_due = 0;
+	if (!remote->over_inside || remote->press_button != -1 || remote->over_pointer.buttons != 0U || page_picker_shown(remote->own))
+		return;
+
+	/* The element at the place as the page is laid out now. */
+	pointer = remote->over_pointer;
+	remote_pointer_place(remote->own, &pointer);
+	(void)page_pointer_mouse(remote->own, PAGE_POINTER_OVER, &pointer, &canceled);
 }
 
 /*
@@ -7005,6 +7076,7 @@ remote_input(
 
 	/* A finger: its pointer events (the browser's answers are the parent's), or the mouse events of its tap. */
 	if (entry->kind == REMOTE_ENTRY_TOUCH) {
+		remote->over_inside = 0;
 		if (entry->touch <= PAGE_TOUCH_CANCEL) {
 			/* A finger an open picker takes is not the page's. */
 			(void)page_picker_touch(page, entry->touch, entry->contact, &pointer, &taken);
@@ -7074,6 +7146,11 @@ remote_input(
 		(void)page_picker_close(page, 1);
 		return;
 	}
+
+	/* Where the mouse is, unless it leaves the frame. */
+	order = strcmp(entry->type, "leave");
+	remote->over_inside = order != 0;
+	remote->over_pointer = entry->pointer;
 
 	/* A wheel goes to an open picker, else to the element under it, and scrolls; one the program has scrolled the view's page for is only told. */
 	order = strcmp(entry->type, "wheel");

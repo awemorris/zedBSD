@@ -48,14 +48,16 @@ static int dnd_write_new(const char *folder, const char *stem, const char *exten
 
 /*
  * Starts a drag and drop of paths from the window, answering the press
- * that started the drag within it.  Returns 0, or an errno value (the
+ * that started the drag within it, with the picture the compositor shows at
+ * the pointer (NULL for its own badge).  Returns 0, or an errno value (the
  * interface then ends its drag).
  */
 int
 fm_dnd_start(
 	struct fm_window *window,
 	char *const *paths,
-	size_t count)
+	size_t count,
+	const struct kl_drag_icon *icon)
 {
 	struct kl_drag_data data[2];
 	char *uris;
@@ -87,13 +89,13 @@ fm_dnd_start(
 	data[1].type = DND_TEXT;
 	data[1].data = text;
 	data[1].length = text_length;
-	error = kl_window_start_drag(window->kui, data, 2U, KL_DND_COPY | KL_DND_MOVE | KL_DND_ASK, window->button_serial);
+	error = kl_window_start_drag_icon(window->kui, data, 2U, KL_DND_COPY | KL_DND_MOVE | KL_DND_ASK, window->button_serial, icon);
 	free(uris);
 	free(text);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the compositor carries it from the window's surface, with its own badge. */
+	/* Succeeded: the compositor carries it from the window's surface. */
 	window->dragging = 1;
 	said_length = typed_log_bytes(length_room, uris_length);
 	fm_log("DND start items=%lu%s", (unsigned long)count, said_length);

@@ -636,7 +636,7 @@ segment_entry_ends(
 	bool *ends)
 {
 	enum ja_conjugation conjugation;
-	bool named[JA_CONJUGATION_ADJECTIVE + 1];
+	bool named[JA_CONJUGATION_SURU + 1];
 	const char *word;
 	size_t word_length;
 	size_t position;
@@ -662,7 +662,7 @@ segment_entry_ends(
 	}
 
 	/* Each conjugation named takes its own rules. */
-	for (kind = JA_CONJUGATION_GODAN; kind <= JA_CONJUGATION_ADJECTIVE; kind++) {
+	for (kind = JA_CONJUGATION_GODAN; kind <= JA_CONJUGATION_SURU; kind++) {
 		/* A conjugation no candidate names adds no okurigana. */
 		if (named[kind])
 			ja_inflect_conjugated_ends(text, stem_end, key[stem_length], (enum ja_conjugation)kind, ends);
