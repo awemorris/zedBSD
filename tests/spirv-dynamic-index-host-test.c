@@ -7,13 +7,15 @@
 
 /*
  * Host test of the indices known only at run time that a shader puts into a
- * uniform block or a storage buffer: the GLSL compiler makes the SPIR-V, the GPU drivers' parser
- * (src/drivers/gpu/compiler/spirv.c) lowers it, and the IR it makes is run
- * here with the block's words in memory.  What each invocation stores to its
- * colour is compared with what std140 says the indices select, for every
- * index in range, with and without a backend that reads blocks from memory
+ * uniform block, a storage buffer or a local variable: the GLSL compiler
+ * makes the SPIR-V, the GPU drivers' parser (src/drivers/gpu/compiler/spirv.c)
+ * lowers it, and the IR it makes is run here with the block's words in
+ * memory.  What each invocation stores to its colour is compared with what
+ * std140 says the indices select, for every index in range, with and without
+ * a backend that reads blocks from memory
  * (DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS).  Indices out of range must only
- * not read outside the block.
+ * not read outside the block.  A local is read and written through indices
+ * in and out of range, and every scalar of it is compared after.
  *
  * Built with DYNAMIC_TEST_FRONT_END defined, this file is the parser and the
  * interpreter of its IR; without it, the shaders and what they must store.
@@ -29,8 +31,26 @@ struct dynamic_counts {
 	unsigned others;	/* all but LOAD_UBO, LOAD_UBO_INDIRECT and STORE_OUTPUT */
 };
 
-const char *dynamic_parse(const unsigned int *words, unsigned long count, int compute, int indirect, void **ir);
+/* The stage a module is parsed for; a compute shader's is 1. */
+#define STAGE_FRAGMENT	0
+#define STAGE_COMPUTE	1
+#define STAGE_VERTEX	2
+
+/* The interface locations a run keeps (a fragment shader's gl_FragCoord is at 67). */
+#define RUN_LOCATIONS	80U
+
+/* What a run reads of its inputs, and what it has stored to its outputs. */
+struct dynamic_io {
+	unsigned int input[RUN_LOCATIONS][4];
+	unsigned int output[RUN_LOCATIONS][4];
+	unsigned char written[RUN_LOCATIONS][4];
+	unsigned int position[4];
+	unsigned char position_written[4];
+};
+
+const char *dynamic_parse(const unsigned int *words, unsigned long count, int stage, int indirect, void **ir);
 const char *dynamic_run(const void *ir, unsigned int *block, unsigned long block_bytes, unsigned int *color);
+const char *dynamic_run_io(const void *ir, unsigned int *block, unsigned long block_bytes, struct dynamic_io *io);
 void dynamic_counts(const void *ir, unsigned long first_byte, struct dynamic_counts *counts);
 void dynamic_free(void *ir);
 
@@ -75,14 +95,14 @@ kern_free(
 }
 
 /*
- * Parses a fragment or compute module as a GPU driver does: NULL with the IR
- * in *ir when it is taken, the reason when it is refused.
+ * Parses a module of a stage as a GPU driver does: NULL with the IR in *ir
+ * when it is taken, the reason when it is refused.
  */
 const char *
 dynamic_parse(
 	const unsigned int *words,
 	unsigned long count,
-	int compute,
+	int stage_wanted,
 	int indirect,
 	void **ir)
 {
@@ -94,8 +114,10 @@ dynamic_parse(
 
 	/* The module's stage and the profile. */
 	stage = DRV_GPU_STAGE_FRAGMENT;
-	if (compute)
+	if (stage_wanted == STAGE_COMPUTE)
 		stage = DRV_GPU_STAGE_COMPUTE;
+	if (stage_wanted == STAGE_VERTEX)
+		stage = DRV_GPU_STAGE_VERTEX;
 	features = DRV_GPU_SPIRV_FEATURES_GHCI;
 	if (indirect)
 		features |= DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS;
@@ -160,18 +182,44 @@ dynamic_counts(
 	}
 }
 
-/*
- * Runs an IR without branches over one block of memory, the uniform block or
- * the storage buffer the module names: NULL with the colour of location 0
- * filled in, or what went wrong.  A load outside the block, or outside the
- * range the IR says the shader reads of a uniform block, is a failure.
- */
+/* Runs an IR as dynamic_run_io() does, with no inputs: NULL with the colour of location 0 filled in, or what went wrong. */
 const char *
 dynamic_run(
 	const void *ir,
 	unsigned int *block,
 	unsigned long block_bytes,
 	unsigned int *color)
+{
+	static struct dynamic_io io;
+	const char *failure;
+	unsigned component;
+
+	/* The run. */
+	memset(&io, 0, sizeof(io));
+	failure = dynamic_run_io(ir, block, block_bytes, &io);
+	if (failure != NULL)
+		return failure;
+
+	/* Succeeded: the components of location 0 that were stored. */
+	for (component = 0U; component < 4U; component++) {
+		if (io.written[0][component])
+			color[component] = io.output[0][component];
+	}
+	return NULL;
+}
+
+/*
+ * Runs an IR without branches over one block of memory, the uniform block or
+ * the storage buffer the module names, and the inputs: NULL with the outputs
+ * filled in, or what went wrong.  A load outside the block, or outside the
+ * range the IR says the shader reads of a uniform block, is a failure.
+ */
+const char *
+dynamic_run_io(
+	const void *ir,
+	unsigned int *block,
+	unsigned long block_bytes,
+	struct dynamic_io *io)
 {
 	const struct drv_gpu_shader_ir *shader;
 	const struct drv_gpu_shader_ir_inst *inst;
@@ -180,6 +228,9 @@ dynamic_run(
 	uint64_t address;
 	uint32_t a;
 	uint32_t b;
+	float x;
+	float y;
+	float sum;
 	int inside;
 
 	/* A value for each SSA name. */
@@ -253,8 +304,43 @@ dynamic_run(
 			values[inst->dst] = a + b;
 			break;
 		case DRV_GPU_IR_STORE_OUTPUT:
-			if (inst->location == 0U && inst->component < 4U)
-				color[inst->component] = a;
+			if (inst->location == DRV_GPU_IR_LOCATION_POSITION && inst->component < 4U) {
+				io->position[inst->component] = a;
+				io->position_written[inst->component] = 1U;
+			} else if (inst->location < RUN_LOCATIONS && inst->component < 4U) {
+				io->output[inst->location][inst->component] = a;
+				io->written[inst->location][inst->component] = 1U;
+			} else {
+				snprintf(front_end_message, sizeof(front_end_message), "store at location %u", inst->location);
+			}
+			break;
+		case DRV_GPU_IR_LOAD_INPUT:
+			if (inst->location >= RUN_LOCATIONS || inst->component >= 4U) {
+				snprintf(front_end_message, sizeof(front_end_message), "input at location %u", inst->location);
+				break;
+			}
+			values[inst->dst] = io->input[inst->location][inst->component];
+			break;
+		case DRV_GPU_IR_MOVE:
+			values[inst->dst] = a;
+			break;
+		case DRV_GPU_IR_AND:
+		case DRV_GPU_IR_IAND:
+			values[inst->dst] = a & b;
+			break;
+		case DRV_GPU_IR_ILT:
+			values[inst->dst] = 0U;
+			if ((int32_t)a < (int32_t)b)
+				values[inst->dst] = 0xFFFFFFFFU;
+			break;
+		case DRV_GPU_IR_FADD:
+		case DRV_GPU_IR_FMUL:
+			memcpy(&x, &a, sizeof(x));
+			memcpy(&y, &b, sizeof(y));
+			sum = x + y;
+			if (inst->op == DRV_GPU_IR_FMUL)
+				sum = x * y;
+			memcpy(&values[inst->dst], &sum, sizeof(sum));
 			break;
 		default:
 			snprintf(front_end_message, sizeof(front_end_message), "instruction %d is not run by the test", (int)inst->op);
@@ -318,6 +404,10 @@ load_in_block(
 #define MODULE_WORDS	512U
 #define SOURCE_ROOM	4096U
 
+/* The most bytes a built shader of locals takes, and the words a storage buffer of its results holds past n, k and j. */
+#define TEXT_ROOM	32768U
+#define RESULT_WORDS	256U
+
 /*
  * One shader of a run-time index: the version of the language, the
  * block's members after the integers n, k and j (words 0, 1 and 2 of the
@@ -344,6 +434,25 @@ struct form {
 	int compute;
 	unsigned output;
 	unsigned arrays;
+};
+
+/* A shader's statements, built a line at a time. */
+struct text {
+	char bytes[TEXT_ROOM];
+	size_t used;
+};
+
+/*
+ * One shader of locals read and written through run-time indices, a compute
+ * shader that writes what it finds to r[]: its name, the range of n, k and j
+ * that is in range (1 for an index not used), the statements before main and
+ * of main, and what they leave in the words of the buffer.
+ */
+struct locals_form {
+	const char *name;
+	int lengths[3];
+	void (*source)(struct text *head, struct text *body);
+	void (*model)(int n, int k, int j, unsigned int *words);
 };
 
 /* A SPIR-V module being assembled. */
@@ -383,6 +492,25 @@ static void instruction(struct module *module, unsigned opcode, unsigned operand
 static void fill_block(unsigned int *block, int n, int k, int j);
 static int run_indices(const struct form *form, const void *ir, int n, int k, int j, int compare);
 
+static void text_add(struct text *text, const char *format, ...);
+static int check_locals(const struct locals_form *form);
+static int index_values(int length, int *values);
+static int in_range(int index, int length);
+static int picked(int index, int length);
+static void put_result(unsigned int *words, unsigned at, float value);
+static void source_array(struct text *head, struct text *body);
+static void model_array(int n, int k, int j, unsigned int *words);
+static void source_vectors(struct text *head, struct text *body);
+static void model_vectors(int n, int k, int j, unsigned int *words);
+static void source_matrix(struct text *head, struct text *body);
+static void model_matrix(int n, int k, int j, unsigned int *words);
+static void source_matrices(struct text *head, struct text *body);
+static void model_matrices(int n, int k, int j, unsigned int *words);
+static void source_members(struct text *head, struct text *body);
+static void model_members(int n, int k, int j, unsigned int *words);
+static void source_wide(struct text *head, struct text *body);
+static void model_wide(int n, int k, int j, unsigned int *words);
+
 /* What a backend says of a shader it cannot lower. */
 #define TOO_LONG	"dynamic index into an array longer than supported"
 
@@ -412,6 +540,465 @@ static const struct form forms[] = {
 	{ "storage m[n][k]", "310 es", "vec4 v; mat4 m;", "o = vec4(m[n][k]);", 112U, { 4U, 4U, 1U }, places_storage_scalar, NULL, NULL, 1, 96U, 0U },
 	{ "storage a[n][k]", "310 es", "vec4 a[3];", "o = vec4(a[n][k]);", 80U, { 3U, 4U, 1U }, places_storage_element, NULL, NULL, 1, 64U, 0U }
 };
+
+/* The shaders of locals. */
+static const struct locals_form locals_forms[] = {
+	{ "local float a[7]", { 7, 1, 1 }, source_array, model_array },
+	{ "local vec4 a[32][k]", { 32, 4, 1 }, source_vectors, model_vectors },
+	{ "local mat3 m[n][k]", { 3, 3, 1 }, source_matrix, model_matrix },
+	{ "local mat4 m[n][k][j]", { 4, 4, 4 }, source_matrices, model_matrices },
+	{ "local struct array members", { 3, 3, 1 }, source_members, model_members },
+	{ "local struct of 20 scalars", { 3, 3, 1 }, source_wide, model_wide }
+};
+
+/* Adds a formatted line to a shader's text; a full text stays as it is, and the shader then fails to compile. */
+static void
+text_add(
+	struct text *text,
+	const char *format,
+	...)
+{
+	va_list list;
+	int length;
+
+	/* The line, in the room left. */
+	va_start(list, format);
+	length = vsnprintf(text->bytes + text->used, sizeof(text->bytes) - text->used, format, list);
+	va_end(list);
+	if (length > 0 && (size_t)length < sizeof(text->bytes) - text->used)
+		text->used += (size_t)length;
+}
+
+/* The values an index takes: each in range, then -1, the length and the largest integer. */
+static int
+index_values(
+	int length,
+	int *values)
+{
+	int count;
+
+	/* An index not used has one value. */
+	if (length <= 1) {
+		values[0] = 0;
+		return 1;
+	}
+
+	/* Every part, then past them on both sides. */
+	for (count = 0; count < length; count++)
+		values[count] = count;
+	values[count++] = -1;
+	values[count++] = length;
+	values[count++] = 0x7FFFFFFF;
+	return count;
+}
+
+/* Whether an index names a part. */
+static int
+in_range(
+	int index,
+	int length)
+{
+	/* Inside the parts. */
+	if (index >= 0 && index < length)
+		return 1;
+	return 0;
+}
+
+/* The part a read through an index gives: the first where it names none. */
+static int
+picked(
+	int index,
+	int length)
+{
+	/* The named part, or the first. */
+	if (in_range(index, length))
+		return index;
+	return 0;
+}
+
+/* Puts a float into result r[at] of the buffer's words. */
+static void
+put_result(
+	unsigned int *words,
+	unsigned at,
+	float value)
+{
+	/* The result's bits, after n, k and j. */
+	memcpy(&words[3U + at], &value, sizeof(value));
+}
+
+/* a[n] read and written, then every element. */
+static void
+source_array(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The array, filled. */
+	(void)head;
+	text_add(body, "float a[7];\n");
+	for (i = 0; i < 7; i++)
+		text_add(body, "a[%d] = %d.0;\n", i, i + 1);
+
+	/* Read, written, and every element. */
+	text_add(body, "r[0] = a[n];\na[n] = 50.0;\n");
+	for (i = 0; i < 7; i++)
+		text_add(body, "r[%d] = a[%d];\n", i + 1, i);
+}
+
+/* What source_array() leaves. */
+static void
+model_array(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float a[7];
+	int i;
+
+	/* The same statements on the host. */
+	(void)k;
+	(void)j;
+	for (i = 0; i < 7; i++)
+		a[i] = (float)(i + 1);
+	put_result(words, 0U, a[picked(n, 7)]);
+	if (in_range(n, 7))
+		a[n] = 50.0f;
+	for (i = 0; i < 7; i++)
+		put_result(words, (unsigned)(i + 1), a[i]);
+}
+
+/* a[n][k] of 32 vec4: read, written, added to, then every scalar. */
+static void
+source_vectors(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The array, each scalar its own number. */
+	(void)head;
+	text_add(body, "vec4 a[32];\n");
+	for (i = 0; i < 32; i++)
+		text_add(body, "a[%d] = vec4(%d.0, %d.0, %d.0, %d.0);\n", i, 4 * i + 1, 4 * i + 2, 4 * i + 3, 4 * i + 4);
+
+	/* Read, written, added to, and every scalar. */
+	text_add(body, "r[0] = a[n][k];\na[n][k] = 1000.0;\nr[1] = a[n][k];\na[n][k] += 5.0;\n");
+	for (i = 0; i < 128; i++)
+		text_add(body, "r[%d] = a[%d][%d];\n", i + 2, i / 4, i % 4);
+}
+
+/* What source_vectors() leaves. */
+static void
+model_vectors(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float a[32][4];
+	float read;
+	int i;
+
+	/* The same statements on the host. */
+	(void)j;
+	for (i = 0; i < 128; i++)
+		a[i / 4][i % 4] = (float)(i + 1);
+	put_result(words, 0U, a[picked(n, 32)][picked(k, 4)]);
+	if (in_range(n, 32) && in_range(k, 4))
+		a[n][k] = 1000.0f;
+	put_result(words, 1U, a[picked(n, 32)][picked(k, 4)]);
+	read = a[picked(n, 32)][picked(k, 4)];
+	if (in_range(n, 32) && in_range(k, 4))
+		a[n][k] = read + 5.0f;
+	for (i = 0; i < 128; i++)
+		put_result(words, (unsigned)(i + 2), a[i / 4][i % 4]);
+}
+
+/* A mat3: a scalar and then a column written at run time. */
+static void
+source_matrix(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The matrix, then a scalar and a column through the indices. */
+	(void)head;
+	text_add(body, "mat3 m = mat3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);\n");
+	text_add(body, "r[0] = m[n][k];\nm[n][k] = 70.0;\n");
+	for (i = 0; i < 9; i++)
+		text_add(body, "r[%d] = m[%d][%d];\n", i + 1, i / 3, i % 3);
+	text_add(body, "m[n] = vec3(80.0, 81.0, 82.0);\n");
+	for (i = 0; i < 9; i++)
+		text_add(body, "r[%d] = m[%d][%d];\n", i + 10, i / 3, i % 3);
+}
+
+/* What source_matrix() leaves. */
+static void
+model_matrix(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float m[3][3];
+	int i;
+
+	/* The same statements on the host. */
+	(void)j;
+	for (i = 0; i < 9; i++)
+		m[i / 3][i % 3] = (float)(i + 1);
+	put_result(words, 0U, m[picked(n, 3)][picked(k, 3)]);
+	if (in_range(n, 3) && in_range(k, 3))
+		m[n][k] = 70.0f;
+	for (i = 0; i < 9; i++)
+		put_result(words, (unsigned)(i + 1), m[i / 3][i % 3]);
+	for (i = 0; i < 3 && in_range(n, 3); i++)
+		m[n][i] = (float)(80 + i);
+	for (i = 0; i < 9; i++)
+		put_result(words, (unsigned)(i + 10), m[i / 3][i % 3]);
+}
+
+/* m[n][k][j] of four mat4: three indices. */
+static void
+source_matrices(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+	int s;
+
+	/* The matrices, each scalar its own number. */
+	(void)head;
+	text_add(body, "mat4 m[4];\n");
+	for (i = 0; i < 4; i++) {
+		text_add(body, "m[%d] = mat4(", i);
+		for (s = 0; s < 16; s++)
+			text_add(body, "%s%d.0", s != 0 ? ", " : "", 16 * i + s + 1);
+		text_add(body, ");\n");
+	}
+
+	/* Read, written, and every scalar. */
+	text_add(body, "r[0] = m[n][k][j];\nm[n][k][j] = 999.0;\n");
+	for (i = 0; i < 64; i++)
+		text_add(body, "r[%d] = m[%d][%d][%d];\n", i + 1, i / 16, i / 4 % 4, i % 4);
+}
+
+/* What source_matrices() leaves. */
+static void
+model_matrices(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float m[4][4][4];
+	int i;
+
+	/* The same statements on the host. */
+	for (i = 0; i < 64; i++)
+		m[i / 16][i / 4 % 4][i % 4] = (float)(i + 1);
+	put_result(words, 0U, m[picked(n, 4)][picked(k, 4)][picked(j, 4)]);
+	if (in_range(n, 4) && in_range(k, 4) && in_range(j, 4))
+		m[n][k][j] = 999.0f;
+	for (i = 0; i < 64; i++)
+		put_result(words, (unsigned)(i + 1), m[i / 16][i / 4 % 4][i % 4]);
+}
+
+/* A vector inside an array of structures, and the other member. */
+static void
+source_members(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The structures, each scalar its own number. */
+	text_add(head, "struct S { float x; vec3 v; };\n");
+	text_add(body, "S s[3];\n");
+	for (i = 0; i < 3; i++)
+		text_add(body, "s[%d] = S(%d.0, vec3(%d.0, %d.0, %d.0));\n", i, 4 * i + 1, 4 * i + 2, 4 * i + 3, 4 * i + 4);
+
+	/* Members read and written through the indices, then every scalar. */
+	text_add(body, "r[0] = s[n].v[k];\ns[n].v[k] = 90.0;\nr[1] = s[n].x;\ns[n].x = 91.0;\ns[k].v = vec3(92.0, 93.0, 94.0);\n");
+	for (i = 0; i < 3; i++)
+		text_add(body, "r[%d] = s[%d].x;\nr[%d] = s[%d].v.x;\nr[%d] = s[%d].v.y;\nr[%d] = s[%d].v.z;\n",
+			 4 * i + 2, i, 4 * i + 3, i, 4 * i + 4, i, 4 * i + 5, i);
+}
+
+/* What source_members() leaves. */
+static void
+model_members(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float s[3][4];
+	int i;
+
+	/* The same statements on the host: a row is x, then v. */
+	(void)j;
+	for (i = 0; i < 12; i++)
+		s[i / 4][i % 4] = (float)(i + 1);
+	put_result(words, 0U, s[picked(n, 3)][1 + picked(k, 3)]);
+	if (in_range(n, 3) && in_range(k, 3))
+		s[n][1 + k] = 90.0f;
+	put_result(words, 1U, s[picked(n, 3)][0]);
+	if (in_range(n, 3))
+		s[n][0] = 91.0f;
+	for (i = 0; i < 3 && in_range(k, 3); i++)
+		s[k][1 + i] = (float)(92 + i);
+	for (i = 0; i < 12; i++)
+		put_result(words, (unsigned)(i + 2), s[i / 4][i % 4]);
+}
+
+/* A structure of 20 scalars, more than a value of computation holds, stored and loaded through an index. */
+static void
+source_wide(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* The array of structures, and a structure to store. */
+	text_add(head, "struct W { vec4 a[5]; };\n");
+	text_add(body, "W w[3];\nW t;\n");
+	for (i = 0; i < 15; i++)
+		text_add(body, "w[%d].a[%d] = vec4(%d.0, %d.0, %d.0, %d.0);\n", i / 5, i % 5, 4 * i + 1, 4 * i + 2, 4 * i + 3, 4 * i + 4);
+	for (i = 0; i < 5; i++)
+		text_add(body, "t.a[%d] = vec4(%d.0, %d.0, %d.0, %d.0);\n", i, 200 + 4 * i, 201 + 4 * i, 202 + 4 * i, 203 + 4 * i);
+
+	/* Stored through n, loaded through k. */
+	text_add(body, "w[n] = t;\nW u = w[k];\n");
+	for (i = 0; i < 60; i++)
+		text_add(body, "r[%d] = w[%d].a[%d][%d];\n", i, i / 20, i / 4 % 5, i % 4);
+	for (i = 0; i < 20; i++)
+		text_add(body, "r[%d] = u.a[%d][%d];\n", 60 + i, i / 4, i % 4);
+}
+
+/* What source_wide() leaves. */
+static void
+model_wide(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	float w[3][20];
+	int i;
+
+	/* The same statements on the host. */
+	(void)j;
+	for (i = 0; i < 60; i++)
+		w[i / 20][i % 20] = (float)(i + 1);
+	for (i = 0; i < 20 && in_range(n, 3); i++)
+		w[n][i] = (float)(200 + i);
+	for (i = 0; i < 60; i++)
+		put_result(words, (unsigned)i, w[i / 20][i % 20]);
+	for (i = 0; i < 20; i++)
+		put_result(words, (unsigned)(60 + i), w[picked(k, 3)][i]);
+}
+
+/* A shader of locals at every value of its indices; returns whether it passed. */
+static int
+check_locals(
+	const struct locals_form *form)
+{
+	static struct text head;
+	static struct text body;
+	static char source[2U * TEXT_ROOM + 512U];
+	static unsigned int block[BLOCK_WORDS];
+	static unsigned int expected[BLOCK_WORDS];
+	struct glsl_program program;
+	struct glsl_shader *shader;
+	const char *refused;
+	const char *failure;
+	unsigned int color[4];
+	int values[3][40];
+	int counts[3];
+	void *ir;
+	char *log;
+	int status;
+	int passed;
+	int n;
+	int k;
+	int j;
+	unsigned w;
+
+	/* The shader. */
+	head.used = 0U;
+	head.bytes[0] = '\0';
+	body.used = 0U;
+	body.bytes[0] = '\0';
+	form->source(&head, &body);
+	snprintf(source, sizeof(source),
+		 "#version 310 es\nlayout(local_size_x = 1) in;\n"
+		 "layout(std430, binding = 0) buffer B { int n; int k; int j; float r[%u]; };\n%svoid main() {\n%s}\n",
+		 RESULT_WORDS, head.bytes, body.bytes);
+
+	/* Compiled, linked and lowered. */
+	log = NULL;
+	shader = glsl_compile(GLSL_STAGE_COMPUTE, source, 310U, &log);
+	if (shader == NULL) {
+		printf("FAIL %s: compile: %s\n", form->name, log != NULL ? log : "");
+		free(log);
+		return 0;
+	}
+	free(log);
+	log = NULL;
+	status = glsl_link_compute(shader, &program, &log);
+	glsl_shader_free(shader);
+	if (status != 0) {
+		printf("FAIL %s: link: %s\n", form->name, log != NULL ? log : "");
+		free(log);
+		return 0;
+	}
+	free(log);
+	ir = NULL;
+	refused = dynamic_parse(program.code[GLSL_STAGE_COMPUTE], program.words[GLSL_STAGE_COMPUTE], STAGE_COMPUTE, 0, &ir);
+	glsl_program_free(&program);
+	if (refused != NULL) {
+		printf("FAIL %s: refused: %s\n", form->name, refused);
+		return 0;
+	}
+
+	/* Every value of the indices: the whole buffer is as the host computes it. */
+	for (n = 0; n < 3; n++)
+		counts[n] = index_values(form->lengths[n], values[n]);
+	passed = 1;
+	for (n = 0; n < counts[0] && passed; n++) {
+		for (k = 0; k < counts[1] && passed; k++) {
+			for (j = 0; j < counts[2] && passed; j++) {
+				fill_block(block, values[0][n], values[1][k], values[2][j]);
+				memcpy(expected, block, sizeof(expected));
+				form->model(values[0][n], values[1][k], values[2][j], expected);
+				failure = dynamic_run(ir, block, 4UL * (3UL + RESULT_WORDS), color);
+				if (failure != NULL) {
+					printf("FAIL %s at n=%d k=%d j=%d: %s\n", form->name, values[0][n], values[1][k], values[2][j], failure);
+					passed = 0;
+					break;
+				}
+				for (w = 0U; w < 3U + RESULT_WORDS && passed; w++) {
+					if (block[w] == expected[w])
+						continue;
+					printf("FAIL %s at n=%d k=%d j=%d: r[%d] is %08x, not %08x\n", form->name,
+					       values[0][n], values[1][k], values[2][j], (int)w - 3, block[w], expected[w]);
+					passed = 0;
+				}
+			}
+		}
+	}
+
+	/* The line of the form. */
+	if (passed)
+		printf("PASS %s\n", form->name);
+	dynamic_free(ir);
+	return passed;
+}
 
 /*
  * Where each component of a result lies in its block, by the std140 rules (a
@@ -802,6 +1389,13 @@ main(void)
 		if (!passed)
 			failures++;
 		passed = check_form(&forms[index], 0);
+		if (!passed)
+			failures++;
+	}
+
+	/* Every shader of locals. */
+	for (index = 0U; index < sizeof(locals_forms) / sizeof(locals_forms[0]); index++) {
+		passed = check_locals(&locals_forms[index]);
 		if (!passed)
 			failures++;
 	}
