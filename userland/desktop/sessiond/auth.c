@@ -1359,11 +1359,11 @@ auth_refused(
 	timeout = strcmp(reason, "timeout") == 0 || strcmp(reason, "canceled") == 0;
 	if (exchange->term_ms != 0 && timeout)
 		delay = 0U;
-
-	/* A change sessiond confirmed is no guess: no wait, and confirm.c records it. */
 	if (exchange->command == SESSIOND_COMMAND_SET_PIN)
 		delay = 0U;
-	else
+
+	/* A change sessiond confirmed is no guess: confirm.c records it, and it is told at once. */
+	if (exchange->command != SESSIOND_COMMAND_SET_PIN)
 		syslog(LOG_WARNING, "failed %s %s on the graphical seat (%u in a row)", what, exchange->name, exchange->count->wrong);
 	sessiond_log(
 		"SESSIOND %s fail user=%s wrong=%u delay=%u style=%s reason=%s",
