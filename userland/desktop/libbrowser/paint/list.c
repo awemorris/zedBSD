@@ -3522,7 +3522,8 @@ list_mask_element(
  * pushed last): each layer that has a picture or a gradient, from the bottom one (the last of the list), after a mark of
  * how it is read and joined onto those under it.  A layer of none, of a picture that cannot be had, or that draws nothing
  * (a size of zero) is left out of the joining.  While a picture a layer names is on its way, nothing is pushed, so the box
- * shows nothing.  area is the border box, or an inline box's spans as one piece.
+ * shows nothing; while one waits for its pixels, only the layers that wait are, which draw nothing and tell the page where
+ * the picture is needed.  area is the border box, or an inline box's spans as one piece.
  */
 static void
 list_mask_layers(
@@ -3549,12 +3550,22 @@ list_mask_layers(
 	int element;
 	int luminance;
 	int pending;
+	int waiting;
 	int found;
 
 	/* A box shows nothing while a picture its mask names is on its way: the layout is made again when it comes or fails. */
 	pending = list_mask_pending(walk, box);
 	if (pending)
 		return;
+
+	/* Whether a picture that has its size waits for its pixels: the page is painted again when they come (images_pixels_moved). */
+	layers = css_mask_layer_count(box->style);
+	waiting = 0;
+	for (index = 0; index < layers; index++) {
+		picture = list_mask_source(box, index);
+		if (picture != NULL && picture->waiting && (box->mask_elements & (1U << index)) == 0U)
+			waiting = 1;
+	}
 
 	/* What a <mask> element's drawing and no-clip cover: the border box, its shadows and outline. */
 	found = paint_mask_area(box, &whole);
@@ -3571,13 +3582,16 @@ list_mask_layers(
 	walk->fill_owner = NULL;
 
 	/* Each layer, from the bottom one, which those above are joined onto. */
-	layers = css_mask_layer_count(box->style);
 	for (index = layers - 1; index >= 0; index--) {
 		css_mask_layer(box->style, index, &layer);
 		picture = list_mask_source(box, index);
 
 		/* A layer with nothing to show takes no part. */
 		if (layer.base.gradient == NULL && picture == NULL)
+			continue;
+
+		/* While one waits, only those that wait. */
+		if (waiting && (picture == NULL || !picture->waiting || (box->mask_elements & (1U << index)) != 0U))
 			continue;
 
 		/* The bottom layer of the list has nothing under it for its operator to act on: it is added. */

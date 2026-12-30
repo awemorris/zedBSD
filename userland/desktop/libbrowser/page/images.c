@@ -290,6 +290,8 @@ struct page_image {
 	layout_unit note_top;
 	layout_unit note_bottom;
 	int note_pinned;
+	/* Whether a list made while it waited for its pixels has it in a mask, whose other layers the list left out. */
+	int mask_waits;
 	/*
 	 * Whether its fetch was sent in the background (before the page knew where it is) and has not been urged since (images_urge),
 	 * and, while it is, where its <img> elements stand (images_urge_places: the nearest of their tiers).
@@ -490,6 +492,7 @@ static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
 static int images_take_decoded(struct page *page, int wait);
 static int images_take_job(struct page *page, struct page_image *image);
+static void images_pixels_moved(struct page *page, struct page_image *image);
 static void images_wait_pixels(struct page *page, struct page_image *image);
 static void images_keep_body(struct page_image *image, struct images_job *job);
 static int images_trim_compare(const void *left, const void *right);
@@ -8036,7 +8039,7 @@ images_take_job(
 			/* No pixels will come: a scene renewed of the list stops waiting for them. */
 			image->undecodable = 1;
 			image->bitmap.waiting = 0;
-			page->images_pixels_generation++;
+			images_pixels_moved(page, image);
 			return 0;
 		}
 		image->failed = 1;
@@ -8051,7 +8054,7 @@ images_take_job(
 	images_keep_body(image, job);
 	images_job_free(job);
 	if (same) {
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		images_svg_pixels(page, image);
 		return 0;
 	}
@@ -8299,14 +8302,14 @@ images_release(
 		free(bytes);
 		image->undecodable = 1;
 		image->bitmap.waiting = 0;
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		return;
 	}
 	free(bytes);
 	same = decoded.width == image->bitmap.width && decoded.height == image->bitmap.height;
 	image->bitmap = decoded;
 	if (same) {
-		page->images_pixels_generation++;
+		images_pixels_moved(page, image);
 		images_svg_pixels(page, image);
 		return;
 	}
@@ -8975,6 +8978,25 @@ images_svg_note_list(
 }
 
 /*
+ * Counts the pixels that came to a picture (or that will not come) for the lists that show it.  A list that left out the
+ * other layers of a mask while the picture waited is painted again whole.  So is the page for a style's picture that no
+ * list of its own was seen to have: the list of a frame, whose items are not looked at, may have it in a mask.
+ */
+static void
+images_pixels_moved(
+	struct page *page,
+	struct page_image *image)
+{
+	/* The lists and scenes made before take the pixels. */
+	page->images_pixels_generation++;
+
+	/* One with a mask that waited for them lacks the mask's other layers. */
+	if (image->mask_waits || (image->unwatched_use && image->noted == 0U))
+		page->paint_pixels_dropped = 1;
+	image->mask_waits = 0;
+}
+
+/*
  * Notes where the pictures the display list shows stand (its items that name an image, by the bitmap they point at: the extent of the items, and whether
  * one is fixed), and puts the pictures in their tiers.  The items of frames are not looked at (their pictures are not known).
  */
@@ -9047,6 +9069,8 @@ page_images_note_list(
 		image = slot->image;
 		if (image == NULL)
 			continue;
+		if (item->masking != 0 && item->image->waiting)
+			image->mask_waits = 1;
 		if (image->noted != page->images_note) {
 			image->noted = page->images_note;
 			image->note_top = item->y;
