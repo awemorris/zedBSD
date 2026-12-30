@@ -950,7 +950,7 @@ client_pairs(
 		id = load16(list + at);
 		length = load16(list + at + 2U);
 		if (list_size - at - 4U < length)
-			return EPROTO;
+			return EINVAL;
 		if (id == AV_FLAGS && length == 4U)
 			flags = load32(list + at + 4U);
 		if (id != AV_FLAGS && id != AV_TARGET_NAME && id != AV_CHANNEL_BINDINGS)
