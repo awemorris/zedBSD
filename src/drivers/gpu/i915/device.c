@@ -373,7 +373,7 @@ drv_i915_device_schedule_start(
 		kern_logf("i915: device 8086:%04x registered; held for root's start (sysctl hw.gpu.start=1)\n",
 		    (unsigned)device->product);
 	} else {
-		kern_logf("i915: device 8086:%04x registered; the start waits for kernel readiness\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: device 8086:%04x registered; the start waits for kernel readiness\n",
 		    (unsigned)device->product);
 	}
 
@@ -569,7 +569,7 @@ drv_i915_device_park_gt(
 	spin_unlock_irqrestore(&gt->awake_lock, flags);
 
 	/* Says that the GT may idle. */
-	kern_logf("i915: park: the GT may idle (RPS stopped, %u holders, %u forcewake domains held)\n", refs, holds);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: park: the GT may idle (RPS stopped, %u holders, %u forcewake domains held)\n", refs, holds);
 }
 
 /*
@@ -776,7 +776,7 @@ drv_i915_device_unpark_gt(
 	(void)drv_i915_rps_start(&gt->init.rps, &gt->irq, &gt->mmio);
 
 	/* Succeeded: the GT serves again. */
-	kern_logf("i915: unpark: the GT serves again (%u forcewake domains)\n", held);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: unpark: the GT serves again (%u forcewake domains)\n", held);
 	return 0;
 }
 
@@ -828,7 +828,7 @@ drv_i915_device_suspend_hw(
 	drv_i915_rc6_residency_forget(&gt->rc6_residency);
 
 	/* Succeeded: the device may go to D3hot. */
-	kern_logf("i915: suspend: the hardware is down (interrupts off, display in DC9)\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: suspend: the hardware is down (interrupts off, display in DC9)\n");
 	return 0;
 }
 
@@ -861,7 +861,7 @@ drv_i915_device_resume_hw(
 	/* Writes every entry of the GGTT windows again. */
 	if (gt->mem_inited != 0U) {
 		written = drv_i915_gt_ggtt_restore(&gt->mem);
-		kern_logf("i915: resume: %u GGTT entries written again\n", written);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resume: %u GGTT entries written again\n", written);
 	}
 
 	/* Resumes the GT with every domain awake. */
@@ -899,7 +899,7 @@ drv_i915_device_resume_hw(
 	}
 
 	/* Succeeded: the device runs; the next presentation lights the output. */
-	kern_logf("i915: resume: the hardware is back\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resume: the hardware is back\n");
 	return 0;
 }
 
@@ -1298,7 +1298,7 @@ i915_start_prepare(
 	drv_i915_rpm_init_early(&gt->probe_pm, drv_i915_rpm_pci_probe_ops(), &gt->pci, &gt->trace);
 	error = drv_i915_rpm_get_sync(&gt->probe_pm);
 	gt->probe_pm_held = 1U;
-	kern_logf("i915: PM probe get_sync: cfg_vendor=0x%04x usage=%d active=%d resume_rc=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: PM probe get_sync: cfg_vendor=0x%04x usage=%d active=%d resume_rc=%d\n",
 	    (unsigned)drv_i915_pci_read16(&gt->pci, 0x00U),
 	    drv_i915_rpm_usage(&gt->probe_pm),
 	    drv_i915_rpm_active(&gt->probe_pm),
@@ -1389,7 +1389,7 @@ i915_start_registers(
 		return error;
 
 	gt->pci_enabled = 1U;
-	kern_logf("i915: pci_enable_device ok (command=0x%04x)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: pci_enable_device ok (command=0x%04x)\n",
 	    (unsigned)drv_i915_pci_read16(&gt->pci, I915_PCI_COMMAND));
 
 	/* Prepares the device's runtime PM record; it is never enabled. */
@@ -1435,7 +1435,7 @@ i915_start_registers(
 	/* Opens the register window over the generation's ranges. */
 	drv_i915_mmio_init(&gt->mmio, drv_i915_mmio_window_ops(), &gt->regs_window, ranges, range_count, &gt->trace);
 	gt->mmio.graphics_ver = (int)gt->graphics_ver;
-	kern_logf("i915: uncore BAR mapped (%llu bytes)\n", (unsigned long long)gt->regs.size);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: uncore BAR mapped (%llu bytes)\n", (unsigned long long)gt->regs.size);
 
 	/* Reads the slice and DSS fuses, which sleep with the GT domain. */
 	device->stage = "forcewake_gt";
@@ -1446,7 +1446,7 @@ i915_start_registers(
 	slice = drv_i915_read32(&gt->mmio, 0x9138U);
 	dss = drv_i915_read32(&gt->mmio, 0x913cU);
 	(void)drv_i915_forcewake_put(&gt->mmio, I915_FORCEWAKE_GT);
-	kern_logf("i915: device_info: slice_fuse=0x%08x(%u) dss_fuse=0x%08x(%u DSS)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: device_info: slice_fuse=0x%08x(%u) dss_fuse=0x%08x(%u DSS)\n",
 	    slice,
 	    i915_popcount32(slice & 0xffU),
 	    dss,
@@ -1474,7 +1474,7 @@ i915_start_registers(
 		return error;
 
 	drv_i915_trace_record(&gt->trace, 0U, I915_TRACE_ACQUIRE, "sanitize:gt reset", 1U, 0U);
-	kern_logf("i915: sanitize: gt reset (all engines) ok\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: sanitize: gt reset (all engines) ok\n");
 
 	/* Succeeded: registers answer and the GT is reset. */
 	return 0;
@@ -1512,7 +1512,7 @@ i915_start_gt_info(
 	(void)drv_i915_forcewake_put(&gt->mmio, I915_FORCEWAKE_RENDER);
 	(void)drv_i915_forcewake_put(&gt->mmio, I915_FORCEWAKE_GT);
 
-	kern_logf("i915: gt_init_mmio: clock=%uHz period=%uns sseu(slice=0x%x dss=0x%x eu/ss=%u total=%u) l3bank=0x%x engine_mask=0x%x engines=%u fault=0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt_init_mmio: clock=%uHz period=%uns sseu(slice=0x%x dss=0x%x eu/ss=%u total=%u) l3bank=0x%x engine_mask=0x%x engines=%u fault=0x%x\n",
 	    gt->info.clock_frequency,
 	    gt->info.clock_period_ns,
 	    gt->info.sseu.slice_mask,
@@ -1526,7 +1526,7 @@ i915_start_gt_info(
 
 	/* Names every engine the fuses left. */
 	for (index = 0U; index < gt->info.num_engines; index++) {
-		kern_logf("i915: engine[%u] %s: class=%d inst=%d base=0x%05x reset_domain=0x%x ctx_size=%u caps=0x%x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: engine[%u] %s: class=%d inst=%d base=0x%05x reset_domain=0x%x ctx_size=%u caps=0x%x\n",
 		    index,
 		    gt->info.engines[index].name,
 		    gt->info.engines[index].class,
@@ -1600,7 +1600,7 @@ i915_start_memory(
 	if (error != 0)
 		return error;
 
-	kern_logf("i915: dma_request: streaming_mask=0x%llx coherent_mask=0x%llx max_seg=0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dma_request: streaming_mask=0x%llx coherent_mask=0x%llx max_seg=0x%x\n",
 	    (unsigned long long)I915_START_DMA_MASK,
 	    (unsigned long long)I915_START_DMA_MASK,
 	    0xffffffffU);
@@ -1618,7 +1618,7 @@ i915_start_memory(
 	/* Enables bus mastering, only after the GGTT exists (pci_set_master). */
 	drv_i915_pci_set_bus_master(&gt->pci, 1);
 	drv_i915_trace_record(&gt->trace, 0U, I915_TRACE_ACQUIRE, "pci_set_master", drv_i915_pci_read16(&gt->pci, I915_PCI_COMMAND), 0U);
-	kern_logf("i915: pci_set_master ok (command=0x%04x)\n", (unsigned)drv_i915_pci_read16(&gt->pci, I915_PCI_COMMAND));
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: pci_set_master ok (command=0x%04x)\n", (unsigned)drv_i915_pci_read16(&gt->pci, I915_PCI_COMMAND));
 
 	/* Allocates and programs the MSI vector; its handler is attached with the interrupts. */
 	device->stage = "pci_enable_msi";
@@ -1629,7 +1629,7 @@ i915_start_memory(
 	}
 
 	gt->msi_kept = 1U;
-	kern_logf("i915: pci_enable_msi ok (vector programmed, msi_enabled=%d, handler unattached)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: pci_enable_msi ok (vector programmed, msi_enabled=%d, handler unattached)\n",
 	    drv_i915_pci_msi_enabled(&gt->pci));
 
 	/* Succeeded: DMA, the GGTT and the MSI vector are ready. */
@@ -1688,7 +1688,7 @@ i915_start_ggtt(
 	gt->gtt_mapped = 1U;
 	gt->ggtt_entries = (unsigned)(table_bytes / 8U);
 	drv_i915_trace_record(&gt->trace, 0U, I915_TRACE_ACQUIRE, "ggtt_table_window", table_bytes, (uint64_t)gt->ggtt_entries);
-	kern_logf("i915: ggtt_probe: ggms=%u entries=%u (%llu MiB GPU VA window)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: ggtt_probe: ggms=%u entries=%u (%llu MiB GPU VA window)\n",
 	    ggms,
 	    gt->ggtt_entries,
 	    (unsigned long long)((uint64_t)gt->ggtt_entries * I915_GT_PAGE_BYTES >> 20));
@@ -1725,7 +1725,7 @@ i915_start_ggtt(
 		return EINVAL;
 
 	drv_i915_trace_record(&gt->trace, 0U, I915_TRACE_MAP, "scratch_page", segment.address, gt->scratch_pte);
-	kern_logf("i915: scratch: cpu=0x%llx dma=0x%llx len=0x%llx ggtt_pte=0x%llx\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: scratch: cpu=0x%llx dma=0x%llx len=0x%llx ggtt_pte=0x%llx\n",
 	    (unsigned long long)(uintptr_t)scratch,
 	    (unsigned long long)segment.address,
 	    (unsigned long long)segment.length,
@@ -1764,7 +1764,7 @@ i915_start_aperture(
 
 		gt->gmadr_base = aperture.bus_address;
 		gt->gmadr_size = aperture.size;
-		kern_logf("i915: ggtt_init_hw: gmadr=0x%llx mappable_end=0x%llx\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: ggtt_init_hw: gmadr=0x%llx mappable_end=0x%llx\n",
 		    (unsigned long long)gt->gmadr_base,
 		    (unsigned long long)gt->gmadr_size);
 
@@ -1791,7 +1791,7 @@ i915_start_aperture(
 		}
 
 		gt->aperture = view;
-		kern_logf("i915: ggtt_init_hw: WC aperture mapped base=0x%llx size=0x%llx va=%p attr=RW|WC\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: ggtt_init_hw: WC aperture mapped base=0x%llx size=0x%llx va=%p attr=RW|WC\n",
 		    (unsigned long long)gt->gmadr_base,
 		    (unsigned long long)gt->gmadr_size,
 		    view);
@@ -1810,7 +1810,7 @@ i915_start_aperture(
 
 	(void)drv_i915_forcewake_put(&gt->mmio, I915_FORCEWAKE_GT);
 	drv_i915_trace_record(&gt->trace, 0U, I915_TRACE_NOTE, "ggtt fences", I915_START_FENCES, 0U);
-	kern_logf("i915: ggtt_init_hw: %u fence registers initialized\n", I915_START_FENCES);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: ggtt_init_hw: %u fence registers initialized\n", I915_START_FENCES);
 
 	/* Succeeded: the aperture view exists and the fences are clear. */
 	return 0;
@@ -1853,7 +1853,7 @@ i915_start_interrupts(
 
 	/* Resets every source, attaches the handler and enables the GT sources. */
 	error = drv_i915_irq_install(&gt->irq);
-	kern_logf("i915: irq install: rc=%d msi_irq=%d attached=%d gt_irqs=0x%x dmask=0x%x smask=0x%x reset_writes=%u post_writes=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: irq install: rc=%d msi_irq=%d attached=%d gt_irqs=0x%x dmask=0x%x smask=0x%x reset_writes=%u post_writes=%u\n",
 	    error,
 	    gt->irq.msi_irq,
 	    gt->irq.handler_attached,
@@ -1870,7 +1870,7 @@ i915_start_interrupts(
 
 	/* Gives the device a brief window to show that its vector reaches the handler. */
 	kern_usleep_range(20000U, 30000U);
-	kern_logf("i915: irq observed: count=%u handled=%u none=%u gt=%u display=%u last_master_ctl=0x%x gu_misc_iir=0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: irq observed: count=%u handled=%u none=%u gt=%u display=%u last_master_ctl=0x%x gu_misc_iir=0x%x\n",
 	    gt->irq.irq_count,
 	    gt->irq.irq_handled_count,
 	    gt->irq.irq_none_count,
@@ -1936,7 +1936,7 @@ i915_start_gt_awake(
 	/* Builds the workaround, whitelist, MOCS, RC6 and RPS tables. */
 	kern_memset(&gt->init, 0, sizeof(gt->init));
 	drv_i915_gt_init_tables(&gt->init, &gt->info, (int)gt->graphics_ver, &gt->sb_lock, &gt->mmio);
-	kern_logf("i915: gt tables: gt_wa=%u mocs(uc_index=%u entries=%u) rps(rp0=%u rp1=%u min=%u eff=%u pcode=%d) rc6_supported=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt tables: gt_wa=%u mocs(uc_index=%u entries=%u) rps(rp0=%u rp1=%u min=%u eff=%u pcode=%d) rc6_supported=%d\n",
 	    gt->init.gt_wa.count,
 	    gt->init.mocs.uc_index,
 	    gt->init.mocs.n_entries,
@@ -1950,7 +1950,7 @@ i915_start_gt_awake(
 
 	/* Dumps the render engine's lists, which are the ones that matter for drawing. */
 	for (index = 0U; index < gt->info.num_engines && index < I915_WA_ENGINES; index++) {
-		kern_logf("i915: gt tables %s: engine_wa=%u ctx_wa=%u whitelist=%u\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt tables %s: engine_wa=%u ctx_wa=%u whitelist=%u\n",
 		    gt->info.engines[index].name,
 		    gt->init.engine_wa[index].count,
 		    gt->init.ctx_wa[index].count,
@@ -1979,13 +1979,13 @@ i915_start_gt_awake(
 	/* Programs the hardware. */
 	device->stage = "gt resume";
 	error = drv_i915_gt_resume(&gt->engines, &gt->init, &gt->info, &gt->mmio, &gt->uncore_lock);
-	kern_logf("i915: gt resume: rc=%d reset_engines=%d stop_cs_timeouts=%u engines_resumed=%u l3cc(rcs)=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt resume: rc=%d reset_engines=%d stop_cs_timeouts=%u engines_resumed=%u l3cc(rcs)=%u\n",
 	    error,
 	    gt->engines.reset_rc,
 	    gt->engines.stop_cs_timeouts,
 	    gt->engines.resumed,
 	    gt->engines.l3cc_writes_rcs);
-	kern_logf("i915: gt hw: pat=%d gt_wa(w=%u skip=%u ok=%u mismatch=%u noverify=%u) mocs(global=%u l3cc=%u) whitelist_writes=%u engines=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt hw: pat=%d gt_wa(w=%u skip=%u ok=%u mismatch=%u noverify=%u) mocs(global=%u l3cc=%u) whitelist_writes=%u engines=%u\n",
 	    gt->init.pat_programmed,
 	    gt->init.gt_wa_applied.written,
 	    gt->init.gt_wa_applied.skipped_unchanged,
@@ -1996,7 +1996,7 @@ i915_start_gt_awake(
 	    gt->init.mocs_l3cc_writes,
 	    gt->init.whitelist_writes,
 	    gt->init.engines_resumed);
-	kern_logf("i915: gt pm: rps_enabled=%d rc6_enabled=%d rc6_ctl=0x%x pg_enable=0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt pm: rps_enabled=%d rc6_enabled=%d rc6_ctl=0x%x pg_enable=0x%x\n",
 	    gt->init.rps.enabled,
 	    gt->init.rc6.enabled,
 	    gt->init.rc6.ctl_enable,
@@ -2010,7 +2010,7 @@ i915_start_gt_awake(
 	device->stage = "record default contexts";
 	error = drv_i915_engines_record_defaults(&gt->defaults, &gt->engines, &gt->init, &gt->mem, &gt->ppgtt, &gt->mmio, &gt->uncore_lock, 200U);
 	gt->defaults_inited = 1U;
-	kern_logf("i915: record_defaults: rc=%d where=%s polls=%u timed_out=%d wedged=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: record_defaults: rc=%d where=%s polls=%u timed_out=%d wedged=%d\n",
 	    error,
 	    gt->defaults.err_where != NULL ? gt->defaults.err_where : "-",
 	    gt->defaults.polls,
@@ -2027,7 +2027,7 @@ i915_start_gt_awake(
 	device->stage = "verify workarounds";
 	error = drv_i915_engines_verify_workarounds(&gt->verify, &gt->engines, &gt->init, &gt->mem, &gt->mmio, 200U);
 	gt->verify_inited = 1U;
-	kern_logf("i915: verify_workarounds: rc=%d where=%s polls=%u timed_out=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: verify_workarounds: rc=%d where=%s polls=%u timed_out=%d\n",
 	    error,
 	    gt->verify.err_where != NULL ? gt->verify.err_where : "-",
 	    gt->verify.polls,
@@ -2038,9 +2038,16 @@ i915_start_gt_awake(
 	/* Creates the migration context; a failure is only logged. */
 	error = drv_i915_migrate_init(&gt->migrate, &gt->engines, &gt->mem);
 	gt->migrate_inited = 1U;
-	kern_logf("i915: migrate_init: rc=%d where=%s\n",
-	    error,
-	    gt->migrate.err_where != NULL ? gt->migrate.err_where : "-");
+	/* A failure is for everyone; a success only for a reader of the diagnostics. */
+	if (error != 0) {
+		kern_logf("i915: migrate_init: rc=%d where=%s\n",
+		    error,
+		    gt->migrate.err_where != NULL ? gt->migrate.err_where : "-");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: migrate_init: rc=%d where=%s\n",
+		    error,
+		    gt->migrate.err_where != NULL ? gt->migrate.err_where : "-");
+	}
 
 	/* Succeeded: the GT is programmed and its default contexts exist. */
 	return 0;
@@ -2074,7 +2081,7 @@ i915_start_gt_memory(
 	if (error != 0)
 		return error;
 
-	kern_logf("i915: gt mem: ggtt window first=%u pages=%u (of %u) scratch ggtt=0x%llx ppgtt top_pd dma=0x%llx objects=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: gt mem: ggtt window first=%u pages=%u (of %u) scratch ggtt=0x%llx ppgtt top_pd dma=0x%llx objects=%u\n",
 	    gt->mem.window_first,
 	    gt->mem.window_pages,
 	    gt->ggtt_entries,
@@ -2098,17 +2105,25 @@ i915_start_pxp(
 
 	/* Gen9 and Gen11 have no protected-content support: the context is not created. */
 	if (gt->graphics_ver < 12U) {
-		kern_logf("i915: pxp_init: skipped (no protected content before Gen12)\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: pxp_init: skipped (no protected content before Gen12)\n");
 		return;
 	}
 
 	/* Creates the context on the video engine. */
 	error = drv_i915_pxp_init(&gt->pxp, &gt->engines, &gt->ppgtt, &gt->mem, 1);
 	gt->pxp_inited = 1U;
-	kern_logf("i915: pxp_init: rc=%d where=%s full=%d\n",
-	    error,
-	    gt->pxp.err_where != NULL ? gt->pxp.err_where : "-",
-	    gt->pxp.full_feature);
+	/* A failure is for everyone; a success only for a reader of the diagnostics. */
+	if (error != 0) {
+		kern_logf("i915: pxp_init: rc=%d where=%s full=%d\n",
+		    error,
+		    gt->pxp.err_where != NULL ? gt->pxp.err_where : "-",
+		    gt->pxp.full_feature);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: pxp_init: rc=%d where=%s full=%d\n",
+		    error,
+		    gt->pxp.err_where != NULL ? gt->pxp.err_where : "-",
+		    gt->pxp.full_feature);
+	}
 }
 
 /*
@@ -2219,7 +2234,7 @@ i915_stop_gt(
 	if (gt->pxp_inited != 0U) {
 		drv_i915_pxp_fini(&gt->pxp, &gt->mem);
 		gt->pxp_inited = 0U;
-		kern_logf("i915: stop: pxp fini (VCS context + stream page released)\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: pxp fini (VCS context + stream page released)\n");
 	}
 
 	/*
@@ -2233,7 +2248,12 @@ i915_stop_gt(
 				drv_i915_execlists_quiesce(&gt->engines.ge[index], &gt->mmio);
 
 			error = drv_i915_gt_reset_all(&gt->uncore_lock, &gt->mmio, I915_GT_RESET_ACK_US);
-			kern_logf("i915: stop: engines stopped and reset (rc=%d) before release\n", error);
+			/* A failure is for everyone; a success only for a reader of the diagnostics. */
+			if (error != 0) {
+				kern_logf("i915: stop: engines stopped and reset (rc=%d) before release\n", error);
+			} else {
+				kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: engines stopped and reset (rc=%d) before release\n", error);
+			}
 		} else {
 			kern_logf("i915: stop: forcewake for the remove reset failed rc=%d\n", error);
 		}
@@ -2270,7 +2290,7 @@ i915_stop_gt(
 	} else if (gt->engines_inited != 0U) {
 		drv_i915_engines_release(&gt->engines, &gt->mem);
 		gt->engines_inited = 0U;
-		kern_logf("i915: stop: engines released (status pages, kernel contexts)\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: engines released (status pages, kernel contexts)\n");
 	}
 
 	/* Frees the kernel address space and every GT object, pointing the window back at scratch. */
@@ -2280,7 +2300,7 @@ i915_stop_gt(
 		drv_i915_gt_ppgtt_destroy(&gt->mem, &gt->ppgtt);
 		drv_i915_gt_mem_fini(&gt->mem);
 		gt->mem_inited = 0U;
-		kern_logf("i915: stop: GT objects released, GGTT window back to scratch (pte_writes=%u live=%u)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: GT objects released, GGTT window back to scratch (pte_writes=%u live=%u)\n",
 		    gt->mem.pte_writes,
 		    gt->mem.objects_live);
 	}
@@ -2313,7 +2333,7 @@ i915_stop_hardware(
 	} else if (gt->irq_installed != 0U) {
 		drv_i915_irq_uninstall(&gt->irq);
 		gt->irq_installed = 0U;
-		kern_logf("i915: stop: irq uninstall (sources reset, handler detached; irq_count=%u handled=%u none=%u)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: irq uninstall (sources reset, handler detached; irq_count=%u handled=%u none=%u)\n",
 		    gt->irq.irq_count,
 		    gt->irq.irq_handled_count,
 		    gt->irq.irq_none_count);
@@ -2326,7 +2346,7 @@ i915_stop_hardware(
 	enabled = drv_i915_pci_msi_enabled(&gt->pci);
 	if (gt->msi_kept != 0U && enabled != 0) {
 		drv_i915_pci_teardown_msi(&gt->pci);
-		kern_logf("i915: stop: MSI resource released\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: MSI resource released\n");
 	}
 
 	gt->msi_kept = 0U;
@@ -2334,10 +2354,18 @@ i915_stop_hardware(
 	/* Unmaps the aperture view. */
 	if (gt->aperture != NULL) {
 		error = kern_device_unmap(gt->aperture, (size_t)gt->gmadr_size);
-		kern_logf("i915: stop: WC aperture unmap va=%p size=0x%llx rc=%d\n",
-		    gt->aperture,
-		    (unsigned long long)gt->gmadr_size,
-		    error);
+		/* A failure is for everyone; a success only for a reader of the diagnostics. */
+		if (error != 0) {
+			kern_logf("i915: stop: WC aperture unmap va=%p size=0x%llx rc=%d\n",
+			    gt->aperture,
+			    (unsigned long long)gt->gmadr_size,
+			    error);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: WC aperture unmap va=%p size=0x%llx rc=%d\n",
+			    gt->aperture,
+			    (unsigned long long)gt->gmadr_size,
+			    error);
+		}
 		gt->aperture = NULL;
 	}
 
@@ -2396,7 +2424,7 @@ i915_stop_hardware(
 	if (gt->probe_pm_held != 0U) {
 		drv_i915_rpm_put(&gt->probe_pm);
 		gt->probe_pm_held = 0U;
-		kern_logf("i915: stop: PCI probe runtime PM released (usage=%d)\n", drv_i915_rpm_usage(&gt->probe_pm));
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: PCI probe runtime PM released (usage=%d)\n", drv_i915_rpm_usage(&gt->probe_pm));
 	}
 }
 
@@ -2501,7 +2529,7 @@ i915_log_park_sleep(
 	/* A park across a loss of power has no RC6 time to tell. */
 	forgets = drv_i915_rc6_residency_forgets(&gt->rc6_residency);
 	if (forgets != gt->parked_forgets) {
-		kern_logf("i915: unpark: the GT was parked %llu ms and powered down, which the RC6 time does not count\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: unpark: the GT was parked %llu ms and powered down, which the RC6 time does not count\n",
 		    (unsigned long long)(parked_ns / 1000000U));
 		return;
 	}
@@ -2511,7 +2539,7 @@ i915_log_park_sleep(
 	sleep_ns -= gt->parked_sleep_ns;
 
 	/* In milliseconds, which a park of seconds reads well in. */
-	kern_logf("i915: unpark: the GT was parked %llu ms and in RC6 %llu ms of it\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: unpark: the GT was parked %llu ms and in RC6 %llu ms of it\n",
 	    (unsigned long long)(parked_ns / 1000000U), (unsigned long long)(sleep_ns / 1000000U));
 }
 
@@ -2585,14 +2613,14 @@ i915_start_dump_trace(
 
 	/* Copies the newest records out of the ring. */
 	count = drv_i915_trace_snapshot(&gt->trace, records, I915_START_TRACE_DUMP);
-	kern_logf("i915: trace: %u records (dropped %u)\n", count, gt->trace.dropped);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: trace: %u records (dropped %u)\n", count, gt->trace.dropped);
 
 	/* Prints only failures and unimplemented steps; the rest is in the ring. */
 	for (index = 0U; index < count; index++) {
 		if (records[index].op != I915_TRACE_FAIL && records[index].op != I915_TRACE_UNIMPLEMENTED)
 			continue;
 
-		kern_logf("i915: trace #%u %s %s 0x%llx 0x%llx\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: trace #%u %s %s 0x%llx 0x%llx\n",
 		    records[index].sequence,
 		    drv_i915_trace_op_name(records[index].op),
 		    records[index].what != NULL ? records[index].what : "?",
