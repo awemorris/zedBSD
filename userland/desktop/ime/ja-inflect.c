@@ -23,7 +23,9 @@
  *
  * The endings are a small automaton: each state lists the kana that may
  * follow and the state they lead to, so that ています or ませんでした are
- * made of their parts.  する and 来る have their own states, whose stems
+ * made of their parts.  A plain or past form (行く, 行った, 高い) may go on
+ * with the spoken んだ, んです and their like; a noun takes なんだ and なんです
+ * as particles instead.  する and 来る have their own states, whose stems
  * し, き and こ take only the endings each really takes.  The rules
  * accept more than Japanese does; the segmenter's costs and the
  * dictionary decide among what they accept.
@@ -39,6 +41,7 @@
 enum inflect_tail {
 	TAIL_NONE,
 	TAIL_END,
+	TAIL_PLAIN,
 	TAIL_NEGATIVE,
 	TAIL_ICHIDAN,
 	TAIL_CONTINUATIVE,
@@ -76,7 +79,7 @@ struct inflect_state {
 
 /* The endings of the negative (書かない, 食べない). */
 static const struct inflect_suffix inflect_negative[] = {
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "なきゃ", TAIL_END }, { "ず", TAIL_END }, { "ずに", TAIL_END },
 	{ "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "れ", TAIL_ICHIDAN }, { "せ", TAIL_ICHIDAN },
@@ -85,15 +88,15 @@ static const struct inflect_suffix inflect_negative[] = {
 
 /* The endings after an ichidan verb's stem (食べ, 見), which a passive, causative or potential also takes. */
 static const struct inflect_suffix inflect_ichidan[] = {
-	{ "る", TAIL_END }, { "れば", TAIL_END }, { "よう", TAIL_END }, { "ろ", TAIL_END }, { "ながら", TAIL_END },
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "る", TAIL_PLAIN }, { "れば", TAIL_END }, { "よう", TAIL_END }, { "ろ", TAIL_END }, { "ながら", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "ず", TAIL_END }, { "ずに", TAIL_END },
 	{ "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END },
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ "られ", TAIL_ICHIDAN }, { "させ", TAIL_ICHIDAN },
 	{ NULL, TAIL_NONE }
 };
@@ -102,19 +105,19 @@ static const struct inflect_suffix inflect_ichidan[] = {
 static const struct inflect_suffix inflect_continuative[] = {
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END }, { "ながら", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
 
 /* The endings after the te form (書いて, 食べて). */
 static const struct inflect_suffix inflect_te[] = {
-	{ "い", TAIL_ICHIDAN }, { "る", TAIL_END }, { "た", TAIL_END }, { "ます", TAIL_END }, { "ない", TAIL_END },
-	{ "ました", TAIL_END }, { "ください", TAIL_END }, { "しまう", TAIL_END }, { "しまった", TAIL_END },
-	{ "おく", TAIL_END }, { "みる", TAIL_END }, { "も", TAIL_END }, { "は", TAIL_END },
-	{ "きます", TAIL_END }, { "きました", TAIL_END }, { "きた", TAIL_END }, { "くる", TAIL_END },
-	{ "いく", TAIL_END }, { "いきます", TAIL_END }, { "いった", TAIL_END },
-	{ "あります", TAIL_END }, { "ある", TAIL_END }, { "おきます", TAIL_END }, { "みます", TAIL_END },
+	{ "い", TAIL_ICHIDAN }, { "る", TAIL_PLAIN }, { "た", TAIL_PLAIN }, { "ます", TAIL_END }, { "ない", TAIL_PLAIN },
+	{ "ました", TAIL_END }, { "ください", TAIL_END }, { "しまう", TAIL_PLAIN }, { "しまった", TAIL_PLAIN },
+	{ "おく", TAIL_PLAIN }, { "みる", TAIL_PLAIN }, { "も", TAIL_END }, { "は", TAIL_END },
+	{ "きます", TAIL_END }, { "きました", TAIL_END }, { "きた", TAIL_PLAIN }, { "くる", TAIL_PLAIN },
+	{ "いく", TAIL_PLAIN }, { "いきます", TAIL_END }, { "いった", TAIL_PLAIN },
+	{ "あります", TAIL_END }, { "ある", TAIL_PLAIN }, { "おきます", TAIL_END }, { "みます", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
 
@@ -132,28 +135,28 @@ static const struct inflect_suffix inflect_o_row[] = {
 
 /* The endings of an adjective after its stem (高, 難し). */
 static const struct inflect_suffix inflect_adjective[] = {
-	{ "い", TAIL_END }, { "く", TAIL_END }, { "くて", TAIL_END }, { "くない", TAIL_END }, { "くなかった", TAIL_END },
-	{ "くなる", TAIL_END }, { "くなった", TAIL_END }, { "かった", TAIL_END }, { "かったら", TAIL_END },
+	{ "い", TAIL_PLAIN }, { "く", TAIL_END }, { "くて", TAIL_END }, { "くない", TAIL_PLAIN }, { "くなかった", TAIL_PLAIN },
+	{ "くなる", TAIL_PLAIN }, { "くなった", TAIL_PLAIN }, { "かった", TAIL_PLAIN }, { "かったら", TAIL_END },
 	{ "ければ", TAIL_END }, { "さ", TAIL_END }, { "そう", TAIL_END }, { "そうな", TAIL_END }, { "そうに", TAIL_END },
-	{ "すぎる", TAIL_END }, { "すぎた", TAIL_END },
+	{ "すぎる", TAIL_PLAIN }, { "すぎた", TAIL_PLAIN },
 	{ NULL, TAIL_NONE }
 };
 
 /* The endings after the sound change of the past (書い, 取っ, 話し). */
 static const struct inflect_suffix inflect_past[] = {
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
 /* The endings after the voiced sound change of the past (読ん, 泳い). */
 static const struct inflect_suffix inflect_past_voiced[] = {
-	{ "だ", TAIL_END }, { "だら", TAIL_END }, { "だり", TAIL_END }, { "で", TAIL_TE },
+	{ "だ", TAIL_PLAIN }, { "だら", TAIL_END }, { "だり", TAIL_END }, { "で", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
 /* The forms of する. */
 static const struct inflect_suffix inflect_suru[] = {
-	{ "し", TAIL_SURU_STEM }, { "する", TAIL_END }, { "すれば", TAIL_END }, { "すべき", TAIL_END },
+	{ "し", TAIL_SURU_STEM }, { "する", TAIL_PLAIN }, { "すれば", TAIL_END }, { "すべき", TAIL_END },
 	{ "され", TAIL_ICHIDAN }, { "させ", TAIL_ICHIDAN }, { "せず", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
@@ -165,19 +168,19 @@ static const struct inflect_suffix inflect_suru[] = {
  */
 static const struct inflect_suffix inflect_suru_stem[] = {
 	{ "よう", TAIL_END }, { "ろ", TAIL_END }, { "ながら", TAIL_END },
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END },
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
 /* The forms of 来る. */
 static const struct inflect_suffix inflect_kuru[] = {
-	{ "き", TAIL_KURU_KI }, { "こ", TAIL_KURU_KO }, { "くる", TAIL_END }, { "くれば", TAIL_END },
+	{ "き", TAIL_KURU_KI }, { "こ", TAIL_KURU_KO }, { "くる", TAIL_PLAIN }, { "くれば", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
 
@@ -188,9 +191,9 @@ static const struct inflect_suffix inflect_kuru[] = {
 static const struct inflect_suffix inflect_kuru_ki[] = {
 	{ "ます", TAIL_END }, { "ました", TAIL_END }, { "ません", TAIL_END }, { "ませんでした", TAIL_END },
 	{ "ましょう", TAIL_END }, { "まして", TAIL_END },
-	{ "たい", TAIL_END }, { "たかった", TAIL_END }, { "たくない", TAIL_END }, { "たくて", TAIL_END },
+	{ "たい", TAIL_PLAIN }, { "たかった", TAIL_PLAIN }, { "たくない", TAIL_PLAIN }, { "たくて", TAIL_END },
 	{ "たければ", TAIL_END }, { "たく", TAIL_END }, { "ながら", TAIL_END },
-	{ "た", TAIL_END }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
+	{ "た", TAIL_PLAIN }, { "たら", TAIL_END }, { "たり", TAIL_END }, { "て", TAIL_TE },
 	{ NULL, TAIL_NONE }
 };
 
@@ -199,11 +202,18 @@ static const struct inflect_suffix inflect_kuru_ki[] = {
  * takes no polite or past ending (頃, not 来ろ).
  */
 static const struct inflect_suffix inflect_kuru_ko[] = {
-	{ "ない", TAIL_END }, { "なかった", TAIL_END }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
+	{ "ない", TAIL_PLAIN }, { "なかった", TAIL_PLAIN }, { "なかったら", TAIL_END }, { "なくて", TAIL_END },
 	{ "なければ", TAIL_END }, { "なく", TAIL_END }, { "ず", TAIL_END }, { "ずに", TAIL_END },
 	{ "ないで", TAIL_END }, { "ないでください", TAIL_END },
 	{ "よう", TAIL_END }, { "い", TAIL_END },
 	{ "られ", TAIL_ICHIDAN }, { "させ", TAIL_ICHIDAN },
+	{ NULL, TAIL_NONE }
+};
+
+/* What may follow a plain form (行くんだ, 思うんです, 高いんで); particles follow after it. */
+static const struct inflect_suffix inflect_plain[] = {
+	{ "んだ", TAIL_END }, { "んです", TAIL_END }, { "んだろう", TAIL_END }, { "んでしょう", TAIL_END },
+	{ "んだった", TAIL_END }, { "んでした", TAIL_END }, { "んじゃない", TAIL_END }, { "んで", TAIL_END },
 	{ NULL, TAIL_NONE }
 };
 
@@ -212,6 +222,7 @@ static const struct inflect_suffix inflect_kuru_ko[] = {
  */
 static const struct inflect_state inflect_states[] = {
 	{ TAIL_NEGATIVE, false, inflect_negative, TAIL_NONE },
+	{ TAIL_PLAIN, true, inflect_plain, TAIL_NONE },
 	{ TAIL_ICHIDAN, true, inflect_ichidan, TAIL_NONE },
 	{ TAIL_CONTINUATIVE, true, inflect_continuative, TAIL_NONE },
 	{ TAIL_TE, true, inflect_te, TAIL_NONE },
@@ -261,7 +272,7 @@ static const char *const inflect_particles[] = {
 	"には", "では", "へは", "への", "とは", "との", "での", "からは", "からの", "までに", "までの", "にも", "とも",
 	"のは", "のが", "のを", "のも", "だけで", "だけが", "だけを", "しかない", "について", "として", "にとって",
 	"です", "でした", "でしょう", "だ", "だった", "だろう", "じゃ", "じゃない", "ではない", "ではありません",
-	"のです", "のでしょう",
+	"のです", "のでしょう", "なんだ", "なんです", "なんだろう", "なんでしょう",
 	NULL
 };
 
@@ -273,6 +284,7 @@ static const char *const inflect_particles[] = {
 static const char *const inflect_final_hosts[] = {
 	"の", "です", "でした", "でしょう", "だ", "だった", "だろう", "じゃない", "ではない", "ではありません", "けど",
 	"のです", "のでしょう", "から", "まで", "だけ",
+	"なんだ", "なんです",
 	NULL
 };
 
@@ -281,7 +293,7 @@ static const char *const inflect_final_hosts[] = {
  * (からです, のですが).
  */
 static const char *const inflect_finals[] = {
-	"けど", "が", "から", "ので", "です", "でした", "だ", "でしょう",
+	"けど", "が", "から", "ので", "です", "でした", "だ", "でしょう", "って",
 	NULL
 };
 
@@ -299,7 +311,7 @@ static const char *const inflect_sentence_ends[] = {
 static const enum inflect_tail inflect_vowel_tails[5] = {
 	TAIL_NEGATIVE,
 	TAIL_CONTINUATIVE,
-	TAIL_END,
+	TAIL_PLAIN,
 	TAIL_E_ROW,
 	TAIL_O_ROW
 };
