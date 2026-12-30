@@ -26,6 +26,7 @@
  *	h264-encoder-host-test --colour DIRECTORY
  *	h264-encoder-host-test --bands DIRECTORY THREADS
  *	h264-encoder-host-test --bands-check DIRECTORY
+ *	h264-encoder-host-test --threads
  *
  * The first writes, for scenes of pictures that hardly change, the stream
  * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
@@ -43,7 +44,9 @@
  * encoder reconstructed them (band.rec.yuv), and checks that each access unit
  * has a slice for each thread.  The script runs it twice for each number of
  * threads, and --bands-check compares ffmpeg's decoding (band.dec.yuv) with
- * both.
+ * both.  --threads checks, without ffmpeg, a picture with rows for one band
+ * only, the caller's threads (which may fail to start) against the system's,
+ * and an open and close again and again.
  */
 
 #include "userland/desktop/libmedia/h264/h264enc-mb.h"
@@ -52,6 +55,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,6 +104,17 @@
 #define TEST_BAND_HEIGHT	512U
 #define TEST_BAND_FRAMES	12U
 
+/* The size of the streams made with the caller's threads, 16 rows of macroblocks: four bands. */
+#define TEST_THREADS_WIDTH	320U
+#define TEST_THREADS_HEIGHT	256U
+#define TEST_THREADS_FRAMES	6U
+
+/* The room of one of those streams. */
+#define TEST_THREADS_BYTES	(1024U * 1024U)
+
+/* The opens and closes. */
+#define TEST_OPENS		200U
+
 /* One scene: its name, size, input form, quantizer and number of pictures. */
 struct test_scene {
 	const char *name;
@@ -122,6 +137,14 @@ static unsigned test_slices(const uint8_t *data, size_t size);
 static void test_keep(FILE *kept, const struct h264sw_enc *encoder);
 static int test_bands(const char *directory, unsigned threads);
 static int test_bands_check(const char *directory);
+static int test_threads(void);
+static void test_short(void);
+static void test_caller_threads(void);
+static void test_caller_stream(const struct media_threads *threads, uint8_t *stream, size_t *size);
+static void test_open_close(void);
+static int test_start(void *context, const char *name, void (*run)(void *argument), void *argument, void **thread);
+static void test_join(void *context, void *thread);
+static void *test_thread_main(void *argument);
 static int test_scenes(const char *directory);
 static void test_scene_stream(const char *directory, unsigned scene);
 static void test_scene_picture(uint8_t *luma, uint8_t *chroma, unsigned scene, unsigned frame);
@@ -132,6 +155,26 @@ static int test_recon(const char *directory);
 static void test_recon_stream(const char *directory, unsigned qp);
 static int test_colour(const char *directory);
 static void test_colour_stream(const char *directory, const char *name, int description, int full_range, unsigned code);
+
+/* A thread the caller's start made: what it runs, and the system's thread. */
+struct test_thread {
+	void (*run)(void *argument);
+	void *argument;
+	pthread_t thread;
+};
+
+/*
+ * The caller's threads of one encoder: how many may start, and how many were
+ * started, refused and joined, and whether each was given the expected name.
+ */
+struct test_calls {
+	const char *name;
+	unsigned allowed;
+	unsigned started;
+	unsigned refused;
+	unsigned joined;
+	unsigned misnamed;
+};
 
 /* The checks that failed. */
 static unsigned test_failures;
@@ -170,6 +213,15 @@ main(
 	int failed;
 	int order;
 	int status;
+
+	/* The checks of the threads. */
+	if (argc == 2) {
+		order = strcmp(argv[1], "--threads");
+		if (order == 0) {
+			status = test_threads();
+			return status;
+		}
+	}
 
 	/* The streams in bands. */
 	if (argc == 4) {
@@ -1381,4 +1433,307 @@ test_bands_check(
 
 	/* Succeeded: the decoding is right. */
 	return 0;
+}
+
+/* The checks of the bands' threads that need no decoder. */
+static int
+test_threads(
+	void)
+{
+	/* A picture for one band, the caller's threads, and many opens. */
+	test_short();
+	test_caller_threads();
+	test_open_close();
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: the threads behave. */
+	return 0;
+}
+
+/* A picture 32 samples high has rows for one band only, whatever threads are asked. */
+static void
+test_short(
+	void)
+{
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	const struct h264sw_enc *encoder;
+	uint8_t luma[320U * 32U];
+	uint8_t chroma[320U * 16U];
+	void *state;
+	unsigned slices;
+	unsigned frame;
+	int error;
+
+	/* The encoder, asked for four threads. */
+	state = test_open_state(320U, 32U, MEDIA_ENCODER_INPUT_NV12, 26U, 4U);
+	encoder = state;
+	if (encoder->band_count != 1U || encoder->pool != NULL) {
+		printf("height 32: %u bands\n", encoder->band_count);
+		test_failures++;
+	}
+
+	/* A key picture and two after it, each in one slice. */
+	for (frame = 0; frame < 3U; frame++) {
+		test_picture(luma, chroma, 320U, 32U, TEST_SCROLL, frame);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.plane[1] = chroma;
+		picture.stride[0] = 320U;
+		picture.stride[1] = 320U;
+		error = media_h264sw_encoder_ops.send(state, &picture, (int64_t)frame * 33333, 0U);
+		if (error == 0)
+			error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+		if (error != 0) {
+			printf("height 32 picture %u: error %d\n", frame, error);
+			test_failures++;
+			break;
+		}
+		slices = test_slices(packet.data, packet.size);
+		if (slices != 1U) {
+			printf("height 32 picture %u: %u slices\n", frame, slices);
+			test_failures++;
+		}
+	}
+
+	/* The encoder goes. */
+	media_h264sw_encoder_ops.close(state);
+}
+
+/*
+ * The caller's threads give the same bytes as the system's, with all of them,
+ * with none and with one of the three, and every one started is joined.
+ */
+static void
+test_caller_threads(
+	void)
+{
+	static const struct {
+		const char *label;
+		const char *name;
+		unsigned allowed;
+		unsigned started;
+	} cases[] = {
+		{ "all", "band-test", 8U, 3U },
+		{ "no name", NULL, 8U, 3U },
+		{ "none", "band-test", 0U, 0U },
+		{ "one", "band-test", 1U, 1U }
+	};
+	static uint8_t system_stream[TEST_THREADS_BYTES];
+	static uint8_t caller_stream[TEST_THREADS_BYTES];
+	struct media_threads threads;
+	struct test_calls calls;
+	size_t system_size;
+	size_t caller_size;
+	unsigned at;
+	int order;
+
+	/* The stream of the system's threads. */
+	test_caller_stream(NULL, system_stream, &system_size);
+
+	/* Each way the caller's threads can start. */
+	for (at = 0U; at < sizeof(cases) / sizeof(cases[0]); at++) {
+		memset(&calls, 0, sizeof(calls));
+		calls.name = cases[at].name;
+		if (calls.name == NULL)
+			calls.name = "media-encode";
+		calls.allowed = cases[at].allowed;
+		memset(&threads, 0, sizeof(threads));
+		threads.name = cases[at].name;
+		threads.context = &calls;
+		threads.start = test_start;
+		threads.join = test_join;
+		test_caller_stream(&threads, caller_stream, &caller_size);
+		printf("caller's threads, %s: %u started, %u refused, %u joined, %zu bytes\n",
+		       cases[at].label, calls.started, calls.refused, calls.joined, caller_size);
+
+		/* The threads made and joined, the name given and the bytes of the system's. */
+		if (calls.started != cases[at].started || calls.joined != calls.started) {
+			printf("caller's threads, %s: the threads are wrong\n", cases[at].label);
+			test_failures++;
+		}
+		if (calls.misnamed != 0U) {
+			printf("caller's threads, %s: the name is wrong\n", cases[at].label);
+			test_failures++;
+		}
+		order = 1;
+		if (caller_size == system_size)
+			order = memcmp(caller_stream, system_stream, system_size);
+		if (order != 0) {
+			printf("caller's threads, %s: the bytes differ\n", cases[at].label);
+			test_failures++;
+		}
+	}
+}
+
+/* Encodes a scrolling page in four bands with the threads given, keeping the access units. */
+static void
+test_caller_stream(
+	const struct media_threads *threads,
+	uint8_t *stream,
+	size_t *size)
+{
+	struct media_encoder_config config;
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	static uint8_t luma[TEST_THREADS_WIDTH * TEST_THREADS_HEIGHT];
+	static uint8_t chroma[TEST_THREADS_WIDTH * TEST_THREADS_HEIGHT / 2U];
+	void *state;
+	unsigned frame;
+	int error;
+
+	/* The encoder with four threads. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = TEST_THREADS_WIDTH;
+	config.height = TEST_THREADS_HEIGHT;
+	config.qp = 26U;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.thread_count = 4U;
+	config.threads = threads;
+	error = media_h264sw_encoder_ops.open(&config, &state);
+	if (error != 0) {
+		printf("caller's threads: open error %d\n", error);
+		exit(2);
+	}
+
+	/* Each picture's access unit after the others. */
+	*size = 0U;
+	for (frame = 0; frame < TEST_THREADS_FRAMES; frame++) {
+		test_picture(luma, chroma, TEST_THREADS_WIDTH, TEST_THREADS_HEIGHT, TEST_SCROLL, frame);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.plane[1] = chroma;
+		picture.stride[0] = TEST_THREADS_WIDTH;
+		picture.stride[1] = TEST_THREADS_WIDTH;
+		error = media_h264sw_encoder_ops.send(state, &picture, (int64_t)frame * 33333, 0U);
+		if (error == 0)
+			error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+		if (error != 0 || packet.size > TEST_THREADS_BYTES - *size) {
+			printf("caller's threads picture %u: error %d\n", frame, error);
+			test_failures++;
+			break;
+		}
+		memcpy(stream + *size, packet.data, packet.size);
+		*size += packet.size;
+	}
+
+	/* The encoder goes, and its threads with it. */
+	media_h264sw_encoder_ops.close(state);
+}
+
+/* Opens and closes an encoder with four threads again and again, without a picture. */
+static void
+test_open_close(
+	void)
+{
+	struct media_encoder_config config;
+	struct media_encoder *encoder;
+	unsigned at;
+	int error;
+
+	/* The configuration of a recording with four threads. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = 640U;
+	config.height = 480U;
+	config.rate_num = 30U;
+	config.rate_den = 1U;
+	config.rate_control = MEDIA_ENCODER_RATE_CQP;
+	config.qp = 26U;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.allow = MEDIA_ENCODER_SOFTWARE;
+	config.thread_count = 4U;
+
+	/* Each open and close. */
+	for (at = 0U; at < TEST_OPENS; at++) {
+		encoder = NULL;
+		error = media_encoder_create(&config, &encoder);
+		if (error != 0) {
+			printf("open %u: error %d\n", at, error);
+			test_failures++;
+			return;
+		}
+		media_encoder_close(encoder);
+	}
+	printf("opened and closed %u times\n", at);
+}
+
+/* The caller's start: a system thread, while the encoder may have more. */
+static int
+test_start(
+	void *context,
+	const char *name,
+	void (*run)(void *argument),
+	void *argument,
+	void **thread)
+{
+	struct test_calls *calls;
+	struct test_thread *made;
+	int order;
+	int error;
+
+	/* Checks the name given, and refuses a thread past the number allowed. */
+	calls = context;
+	order = strcmp(name, calls->name);
+	if (order != 0)
+		calls->misnamed++;
+	if (calls->started >= calls->allowed) {
+		calls->refused++;
+		return EAGAIN;
+	}
+
+	/* The thread and what it runs. */
+	made = malloc(sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->run = run;
+	made->argument = argument;
+	error = pthread_create(&made->thread, NULL, test_thread_main, made);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+	calls->started++;
+	*thread = made;
+
+	/* Succeeded: the thread runs. */
+	return 0;
+}
+
+/* The caller's join. */
+static void
+test_join(
+	void *context,
+	void *thread)
+{
+	struct test_calls *calls;
+	struct test_thread *made;
+
+	/* Waits for the thread and frees it. */
+	calls = context;
+	made = thread;
+	pthread_join(made->thread, NULL);
+	free(made);
+	calls->joined++;
+}
+
+/* Runs what the caller's start was given. */
+static void *
+test_thread_main(
+	void *argument)
+{
+	struct test_thread *thread;
+
+	/* The encoder's function. */
+	thread = argument;
+	thread->run(thread->argument);
+
+	/* Succeeded: the thread ends. */
+	return NULL;
 }

@@ -38,6 +38,9 @@ hash=$(sha256sum "$out/streams.h264" | cut -d' ' -f1)
 echo "streams: $(wc -c < "$out/streams.h264") bytes, sha256 $hash"
 [ "$hash" = "$expected" ] || { echo "$name: FAIL (the output differs from the recorded one)"; exit 1; }
 
+# The threads of the bands: a picture for one band, the caller's threads, opens and closes.
+timeout 600 "$out/test" --threads || { echo "$name: FAIL (threads)"; exit 1; }
+
 # The scenes of pictures that hardly change: encoded, decoded by ffmpeg and compared with what was sent.
 if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
 	mkdir -p "$out/scenes"
