@@ -6,9 +6,10 @@
  */
 
 /*
- * What the files of the boot menu share: moving between screens, making the
- * configuration from the choices, reading what a configuration names, and
- * putting texts together.
+ * What the files of the boot menu share: moving between screens and making
+ * their rows, making the configuration from the choices and from the lines
+ * changed by hand, reading what a configuration names, and putting texts
+ * together.
  */
 
 #ifndef KERN_BOOTLOADER_BOOT_MENU_INTERNAL_H
@@ -24,6 +25,9 @@
 #define MENU_PROBLEM_REFUSED 4
 #define MENU_PROBLEM_UNUSABLE 5
 #define MENU_PROBLEM_NOT_SAVABLE 6
+
+/* The row codes from here on are rows that cannot be selected. */
+#define MENU_CODE_UNSELECTABLE 0x2000U
 
 /* A text being put together in a buffer; once cut it ends in "..." and takes no more. */
 struct menu_text {
@@ -59,9 +63,14 @@ struct menu_kernel {
 	size_t length;
 };
 
-/* Moving between screens, in boot-menu.c. */
+/* Moving between screens and making their rows, in boot-menu.c. */
 enum zbl_menu_action menu_go(struct zbl_menu *menu, enum zbl_menu_screen screen);
 void menu_back(struct zbl_menu *menu);
+void menu_show(struct zbl_menu *menu);
+void menu_show_add(struct zbl_menu *menu, unsigned code);
+void menu_select_first(struct zbl_menu *menu);
+void menu_row_name(struct zbl_menu_row *row, const char *name);
+void menu_row_detail(struct zbl_menu_row *row, const char *detail);
 
 /* Putting texts together, in boot-menu.c. */
 void menu_text_start(struct menu_text *text, char *bytes, size_t capacity);
@@ -87,5 +96,27 @@ void menu_choose_system_partition(struct zbl_menu *menu, unsigned partition);
 void menu_choose_system_image(struct zbl_menu *menu, const char *image);
 void menu_choose_kernel(struct zbl_menu *menu, const struct zbl_boot_item *item);
 void menu_choose_data(struct zbl_menu *menu, const struct zbl_boot_item *item);
+
+/* The lines changed by hand, in boot-menu-edits.c.  None of these makes the configuration again. */
+int menu_edit_set(struct zbl_menu *menu, const char *token, size_t length);
+int menu_edit_unset(struct zbl_menu *menu, const char *name, size_t length);
+void menu_edit_forget(struct zbl_menu *menu, const char *name);
+int menu_edit_at(const struct zbl_menu *menu, unsigned index, const char **token, size_t *length, int *taken_away);
+size_t menu_edit_value(const struct zbl_menu *menu, const char *name, size_t name_length, const char **value);
+enum zbl_config_result menu_edits_apply(struct zbl_menu *menu);
+
+/* The screens of the options, of typing them and of saving, in boot-menu-options.c. */
+void menu_options_fill(struct zbl_menu *menu);
+void menu_options_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
+enum zbl_menu_action menu_options_enter(struct zbl_menu *menu, unsigned code);
+int menu_options_key(struct zbl_menu *menu, const struct zbl_menu_key *key, enum zbl_menu_action *action);
+void menu_extra_fill(struct zbl_menu *menu);
+void menu_extra_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
+enum zbl_menu_action menu_extra_enter(struct zbl_menu *menu, unsigned code);
+int menu_extra_key(struct zbl_menu *menu, const struct zbl_menu_key *key, enum zbl_menu_action *action);
+void menu_save_fill(struct zbl_menu *menu);
+void menu_save_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
+enum zbl_menu_action menu_save_enter(struct zbl_menu *menu, unsigned code);
+void menu_save_sub(const struct zbl_menu *menu, struct menu_text *sub);
 
 #endif

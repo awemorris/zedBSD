@@ -18,6 +18,7 @@
  */
 
 #include "record.h"
+#include "record-window.h"
 #include "record-pictures.h"
 #include "compose.h"
 #include "ime.h"
@@ -142,6 +143,21 @@ static unsigned sends_waiting;
 static uint32_t send_slot[32];
 static int64_t send_time[32];
 
+/*
+ * The recorded window, played (record-window.c): the pointer kept, what its
+ * picture's size answers, the surfaces that are its own, and the calls made.
+ */
+static struct kwl_object *window_kept;
+static struct kwl_object *window_owned;
+static int window_ready_error;
+static VkExtent2D window_extent;
+static unsigned window_opens;
+static unsigned window_closes;
+static unsigned window_draws;
+static int window_draw_fails;
+static VkImage drawn_source;
+static VkImageLayout drawn_layout;
+
 /* The desktop and its compositor. */
 static struct kwl_server *server;
 static struct kwl_compose *compose;
@@ -169,6 +185,7 @@ static void check_reasons(void);
 static void check_disk(void);
 static void check_file_words(void);
 static void check_area(void);
+static void check_window(void);
 static void recorder_ready_sized(uint32_t width, uint32_t height);
 static void send_status(uint64_t disk_free);
 static void end_told(int error, uint32_t flags, const char *path);
@@ -232,6 +249,7 @@ main(void)
 	check_disk();
 	check_file_words();
 	check_area();
+	check_window();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -309,6 +327,16 @@ reset(void)
 	sound_reachable = 1U;
 	panel_open = 0;
 	panel_opens = 0U;
+	window_kept = NULL;
+	window_owned = NULL;
+	window_ready_error = 0;
+	window_extent.width = 400U;
+	window_extent.height = 300U;
+	window_opens = 0U;
+	window_closes = 0U;
+	window_draws = 0U;
+	window_draw_fails = 0;
+	drawn_source = VK_NULL_HANDLE;
 	memset(&drawn_area, 0, sizeof(drawn_area));
 }
 
@@ -2186,8 +2214,8 @@ kwl_record_pictures_draw(
 {
 	(void)pictures;
 	(void)command;
-	(void)source;
-	(void)layout;
+	drawn_source = source;
+	drawn_layout = layout;
 	drawn_area = *area;
 	if (draw_answer != 0U)
 		draws++;
@@ -2611,4 +2639,250 @@ check_area(void)
 	kwl_record_cancel(server, "test");
 	spawn_deliver(0);
 	tick();
+}
+
+void
+kwl_record_window_keep(
+	struct kwl_object *window)
+{
+	window_kept = window;
+}
+
+struct kwl_object *
+kwl_record_window_shown(void)
+{
+	return window_kept;
+}
+
+int
+kwl_record_window_owns(
+	struct kwl_object *surface)
+{
+	return surface != NULL && surface == window_owned;
+}
+
+int
+kwl_record_window_ready(
+	struct kwl_server *desktop,
+	struct kwl_object *window,
+	VkExtent2D *extent)
+{
+	(void)desktop;
+	(void)window;
+	*extent = window_extent;
+	return window_ready_error;
+}
+
+int
+kwl_record_window_open(
+	struct kwl_server *desktop,
+	struct kwl_object *window)
+{
+	(void)desktop;
+	window_opens++;
+	window_kept = window;
+	return window_ready_error;
+}
+
+VkImage
+kwl_record_window_draw(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)desktop;
+	(void)command;
+	if (window_draw_fails)
+		return VK_NULL_HANDLE;
+	window_draws++;
+	return (VkImage)(uintptr_t)0x1234U;
+}
+
+void
+kwl_record_window_close(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	window_closes++;
+}
+
+/* A recording of one window: its size, its own picture drawn and taken, what holds it, and the ends. */
+static void
+check_window(void)
+{
+	static const struct {
+		unsigned locked;
+		int dialog;
+		int drain;
+		int field;
+		int owned;
+		int network;
+		int held;
+		const char *what;
+	} cases[] = {
+		{ 1U, 0, 0, 0, 0, 0, 1, "the lock screen holds a window's recording" },
+		{ 0U, 1, 0, 0, 0, 0, 0, "a dialog is not in a window's picture" },
+		{ 0U, 0, 1, 0, 0, 0, 0, "the rest of a PIN is not in a window's picture" },
+		{ 0U, 0, 0, 0, 0, 1, 0, "the network's passphrase is not in a window's picture" },
+		{ 0U, 0, 0, 1, 1, 0, 1, "a password of the recorded window on the on-screen keyboard holds" },
+		{ 0U, 0, 0, 1, 0, 0, 0, "a password of another window does not hold the recorded one" },
+	};
+	const union record_message *message;
+	struct kwl_record_choice choice;
+	struct kwl_object *window;
+	struct kwl_object *other;
+	unsigned index;
+	unsigned before;
+	int held;
+
+	window = calloc(1U, sizeof(*window));
+	other = calloc(1U, sizeof(*other));
+	if (window == NULL || other == NULL) {
+		expect(0, "memory for the windows");
+		free(window);
+		free(other);
+		return;
+	}
+	memset(&choice, 0, sizeof(choice));
+	choice.range = KWL_RECORD_WINDOW;
+
+	/* The recording the last check gave up ends. */
+	recorder_done(ENODATA, "");
+	recorder_close();
+	tick();
+
+	/* A window gone before the start records nothing. */
+	reset();
+	expect(kwl_record_begin(server, &choice) == ENODEV && spawns == 0U && !kwl_record_busy(), "no window, no recording");
+	expect(strcmp(told_body, "The window was closed.") == 0, "and it is told");
+
+	/* A window too small records nothing. */
+	reset();
+	choice.window = window;
+	window_ready_error = ERANGE;
+	expect(kwl_record_begin(server, &choice) == ENODEV && spawns == 0U && !kwl_record_busy(), "too small a window");
+	expect(strcmp(told_body, "This window is too small to record.") == 0, "and it is told");
+	expect(window_kept == NULL, "nothing of it is left");
+
+	/* The START has the window's picture's size; the frame's copy takes its picture, not the desktop's. */
+	reset();
+	expect(kwl_record_begin(server, &choice) == 0, "the window is taken");
+	expect(window_kept == window && window_opens == 1U, "its picture is made");
+	spawn_deliver(0);
+	tick();
+	message = recorder_last(RECORD_START);
+	expect(message != NULL && message->start.width == 400U && message->start.height == 300U, "START has the window's size");
+	recorder_ready_sized(400U, 300U);
+	tick();
+	expect(opens == 1U, "READY of the window's size opens the pictures");
+	clock_ms += 3000U;
+	tick();
+	expect(kwl_record_active(), "on");
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	expect(draws == 0U, "the desktop's picture is not taken");
+	kwl_record_draw_window(server, NULL);
+	expect(window_draws == 1U && draws == 1U && drawn_source == (VkImage)(uintptr_t)0x1234U &&
+	    drawn_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, "the window's picture is drawn and taken");
+	expect(drawn_area.offset.x == 0 && drawn_area.offset.y == 0 && drawn_area.extent.width == 400U &&
+	    drawn_area.extent.height == 300U, "the whole of it");
+	kwl_record_frame_done(server, compose->recorded, 0);
+
+	/* Without a free grab the window is not drawn. */
+	(void)usleep(40000);
+	drawable_answer = 0U;
+	before = window_draws;
+	kwl_record_draw_window(server, NULL);
+	expect(window_draws == before, "no drawing without a grab");
+	drawable_answer = 1U;
+
+	/* One that cannot be drawn now is tried again. */
+	(void)usleep(40000);
+	window_draw_fails = 1;
+	kwl_record_draw_window(server, NULL);
+	window_draw_fails = 0;
+	damaged = 0U;
+	(void)usleep(40000);
+	tick();
+	expect(damaged == 1U, "it is asked for again");
+	(void)usleep(40000);
+	kwl_record_draw_window(server, NULL);
+
+	/* What holds a window's recording. */
+	server->focus = window;
+	window_owned = window;
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		(void)usleep(40000);
+		server->locked = cases[index].locked;
+		secret_dialog = cases[index].dialog;
+		secret_drain = cases[index].drain;
+		secret_field = cases[index].field;
+		secret_network = cases[index].network;
+		server->focus = other;
+		if (cases[index].owned)
+			server->focus = window;
+		keyboard_shows = 1;
+		held = kwl_record_holds(server);
+		expect(held == cases[index].held, cases[index].what);
+		before = draws;
+		kwl_record_draw_window(server, NULL);
+		expect((draws == before) == (cases[index].held != 0), cases[index].what);
+		kwl_record_frame_done(server, compose->recorded, 0);
+	}
+	server->locked = 0U;
+	server->focus = NULL;
+	secret_dialog = 0;
+	secret_drain = 0;
+	secret_field = 0;
+	secret_network = 0;
+	keyboard_shows = 0;
+
+	/* A window of another size ends it, told so; the window is let go. */
+	kwl_record_stop(server, KWL_RECORD_RESIZED);
+	tick();
+	tick();
+	recorder_done(0, "/home/someone/Videos/window.mp4");
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy() && window_kept == NULL && window_closes != 0U, "ended and let go");
+	expect(strstr(told_body, "The window changed its size.") != NULL, "the size is told");
+
+	/* A window gone while frames are in flight is stopped and saved; its picture goes once they are done. */
+	reset();
+	(void)kwl_record_begin(server, &choice);
+	spawn_deliver(0);
+	tick();
+	recorder_ready_sized(400U, 300U);
+	tick();
+	clock_ms += 3000U;
+	tick();
+	(void)usleep(40000);
+	kwl_record_draw_window(server, NULL);
+	in_flight_answer = 2U;
+	window_closes = 0U;
+	kwl_record_stop(server, KWL_RECORD_CLOSED);
+	tick();
+	tick();
+	recorder_done(0, "/home/someone/Videos/closed.mp4");
+	recorder_close();
+	tick();
+	expect(kwl_record_busy() && window_closes == 0U, "its picture stays while a frame holds a grab");
+	expect(strstr(told_body, "The window was closed.") != NULL, "saved and told");
+	in_flight_answer = 0U;
+	tick();
+	expect(!kwl_record_busy() && window_closes != 0U, "then it goes");
+
+	/* A window that closed before a picture saves nothing and says why. */
+	reset();
+	(void)kwl_record_begin(server, &choice);
+	spawn_deliver(0);
+	tick();
+	kwl_record_stop(server, KWL_RECORD_CLOSED);
+	tick();
+	recorder_done(ENODATA, "");
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy() && strcmp(told_title, "Recording not saved") == 0 &&
+	    strcmp(told_body, "The window was closed.") == 0, "a closed window is told");
+
+	free(window);
+	free(other);
 }

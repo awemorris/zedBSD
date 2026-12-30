@@ -447,7 +447,7 @@ msg	This security key cannot be used.	このセキュリティキーは使えま
 msg	Enter your security key's PIN.	セキュリティキーの PIN を入力してください。
 # userland/desktop/wayland/greeter.c:3419
 msg	This security key is not registered here.	このセキュリティキーはこのコンピュータに登録されていません。
-# userland/desktop/wayland/home.c:3074
+# userland/desktop/wayland/home.c:3031
 msg	This app is not installed.	このアプリはインストールされていません。
 # userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	セキュリティキーでログイン
@@ -653,7 +653,7 @@ msg	No notifications	通知はありません
 msg	Clear all notifications	通知をすべて消去
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	システム
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4884
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/record-panel.c:991, userland/desktop/wayland/shell.c:4916
 msg	Window	ウインドウ
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} が応答していません
@@ -697,71 +697,79 @@ msg	Power Saving	省電力
 msg	Balanced	バランス
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	パフォーマンス
-# userland/desktop/wayland/record-panel.c:686, userland/desktop/wayland/record.c:1163, userland/desktop/wayland/record.c:1228
+# userland/desktop/wayland/record-panel.c:782, userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1234
 msg	This display cannot be captured.	このディスプレイは撮影できません。
-# userland/desktop/wayland/record-panel.c:688, userland/desktop/wayland/record.c:1170, userland/desktop/wayland/record.c:1485
+# userland/desktop/wayland/record-panel.c:784, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1520
 msg	Screen recording is not available on this device yet.	このデバイスでは画面の録画はまだ使えません。
-# userland/desktop/wayland/record-panel.c:696, userland/desktop/wayland/record-panel.c:898
+# userland/desktop/wayland/record-panel.c:786, userland/desktop/wayland/record.c:1253
+msg	This window is too small to record.	このウィンドウは小さすぎて録画できません。
+# userland/desktop/wayland/record-panel.c:798, userland/desktop/wayland/record-panel.c:1026
 ctx	record	Start	開始
-# userland/desktop/wayland/record-panel.c:761
+# userland/desktop/wayland/record-panel.c:880
 msg	Full resolution ({1} × {2})	元の解像度（{1} × {2}）
-# userland/desktop/wayland/record-panel.c:862, userland/desktop/wayland/status-panel.c:1178
+# userland/desktop/wayland/record-panel.c:982, userland/desktop/wayland/status-panel.c:1178
 msg	Screen Recording	画面の録画
-# userland/desktop/wayland/record-panel.c:872
+# userland/desktop/wayland/record-panel.c:1000
 msg	System sound	システムの音
-# userland/desktop/wayland/record-panel.c:874
-msg	Microphone	マイク
-# userland/desktop/wayland/record-panel.c:1001
-ctx	record	Screen	画面
 # userland/desktop/wayland/record-panel.c:1002
+msg	Microphone	マイク
+# userland/desktop/wayland/record-panel.c:1129
+ctx	record	Screen	画面
+# userland/desktop/wayland/record-panel.c:1130
+ctx	record	Window	ウィンドウ
+# userland/desktop/wayland/record-panel.c:1131
 ctx	record	Area	範囲
-# userland/desktop/wayland/record.c:1163, userland/desktop/wayland/record.c:1170, userland/desktop/wayland/record.c:1228
+# userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1234
 msg	Recording not started	録画を開始できませんでした
-# userland/desktop/wayland/record.c:1787, userland/desktop/wayland/record.c:1880, userland/desktop/wayland/record.c:2067
+# userland/desktop/wayland/record.c:1244, userland/desktop/wayland/record.c:2362
+msg	The window was closed.	ウィンドウが閉じられました。
+# userland/desktop/wayland/record.c:1904, userland/desktop/wayland/record.c:1997, userland/desktop/wayland/record.c:2188
 msg	The recording stopped.	録画が停止しました。
-# userland/desktop/wayland/record.c:2068, userland/desktop/wayland/record.c:2156, userland/desktop/wayland/record.c:2184
+# userland/desktop/wayland/record.c:2189, userland/desktop/wayland/record.c:2277, userland/desktop/wayland/record.c:2305
 msg	Recording not saved	録画を保存できませんでした
-# userland/desktop/wayland/record.c:2155
+# userland/desktop/wayland/record.c:2276
 msg	The file was deleted while it was recorded.	録画中にファイルが削除されました。
-# userland/desktop/wayland/record.c:2162, userland/desktop/wayland/record.c:2165
+# userland/desktop/wayland/record.c:2283, userland/desktop/wayland/record.c:2286
 msg	The file was moved or renamed while it was recorded.	録画中にファイルが移動されたか、名前が変わりました。
-# userland/desktop/wayland/record.c:2163, userland/desktop/wayland/record.c:2219
+# userland/desktop/wayland/record.c:2284, userland/desktop/wayland/record.c:2340
 msg	Recording saved	録画を保存しました
-# userland/desktop/wayland/record.c:2166, userland/desktop/wayland/record.c:2201
+# userland/desktop/wayland/record.c:2287, userland/desktop/wayland/record.c:2322
 msg	The recording stopped	録画が止まりました
-# userland/desktop/wayland/record.c:2175, userland/desktop/wayland/record.c:2237
+# userland/desktop/wayland/record.c:2296, userland/desktop/wayland/record.c:2358
 msg	The disk is almost full.	ディスクの空きが残りわずかです。
-# userland/desktop/wayland/record.c:2196
+# userland/desktop/wayland/record.c:2317
 msg	The first {1} was saved.	始めの {1} を保存しました。
-# userland/desktop/wayland/record.c:2212
+# userland/desktop/wayland/record.c:2333
 msg	The sound of this device is missing or incomplete.	システムの音が入っていないか、途中までです。
-# userland/desktop/wayland/record.c:2216
+# userland/desktop/wayland/record.c:2337
 msg	The microphone is missing or incomplete.	マイクの音が入っていないか、途中までです。
-# userland/desktop/wayland/record.c:2229
+# userland/desktop/wayland/record.c:2350
 msg	The screen was locked.	画面がロックされました。
-# userland/desktop/wayland/record.c:2231
+# userland/desktop/wayland/record.c:2352
 msg	The computer went to sleep.	スリープしました。
-# userland/desktop/wayland/record.c:2233
+# userland/desktop/wayland/record.c:2354
 msg	The display changed.	ディスプレイの設定が変わりました。
-# userland/desktop/wayland/record.c:2235
+# userland/desktop/wayland/record.c:2356
 msg	The graphics device was reset.	グラフィックスがリセットされました。
-# userland/desktop/wayland/record.c:2285
+# userland/desktop/wayland/record.c:2360
+msg	The window changed its size.	ウィンドウの大きさが変わりました。
+# userland/desktop/wayland/record.c:2414
 msg	The disk is almost full	ディスクの空きが残りわずかです
-# userland/desktop/wayland/record.c:2285
+# userland/desktop/wayland/record.c:2414
 msg	The recording stops when 300 MB are left.	残り 300 MB で録画を止めます。
-# userland/desktop/wayland/record.c:2374
+# userland/desktop/wayland/record.c:2503
 msg	The recording is not smooth	録画が滑らかではありません
-# userland/desktop/wayland/record.c:2374
+# userland/desktop/wayland/record.c:2503
 msg	This device cannot keep up with the screen.	この機械では画面に追いつけません。
-# userland/desktop/wayland/record.c:2386
+# userland/desktop/wayland/record.c:2515
 msg	Nothing was recorded.	何も録画されませんでした。
-# userland/desktop/wayland/record.c:2389, userland/desktop/wayland/screenshot.c:622
+# userland/desktop/wayland/record.c:2518, userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	ディスクに空きがありません。
-# userland/desktop/wayland/record.c:2391, userland/desktop/wayland/screenshot.c:625
+# userland/desktop/wayland/record.c:2520, userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	ディスクは読み取り専用です。
-# userland/desktop/wayland/record.c:2393, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+# userland/desktop/wayland/record.c:2522, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
 msg	There is not enough memory.	メモリが足りません。
-# userland/desktop/wayland/record.c:2395
+# userland/desktop/wayland/record.c:2524
 msg	The file reached the largest size this disk allows.	このディスクに置けるファイルの大きさの上限に達しました。
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1}コピーは {2} にあります。
@@ -775,13 +783,13 @@ msg	The Pictures folder cannot be written to.	ピクチャフォルダに書き�
 msg	Could not write the file ({1}).	ファイルに書き込めませんでした（{1}）。
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	画面を読み取れませんでした。
-# userland/desktop/wayland/shell.c:4888
+# userland/desktop/wayland/shell.c:4920
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:4894
+# userland/desktop/wayland/shell.c:4926
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9377
+# userland/desktop/wayland/shell.c:9564
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9384
+# userland/desktop/wayland/shell.c:9571
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:732
 msg	This computer cannot sleep.	このコンピュータはスリープできません。

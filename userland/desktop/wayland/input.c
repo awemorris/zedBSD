@@ -1436,6 +1436,10 @@ update_capabilities(
 	server->capabilities = capabilities;
 	kwl_seat_capabilities(server);
 
+	/* The login screen's and the lock screen's keypad comes and goes with a keyboard (greeter.c). */
+	if (server->greeter || server->locked)
+		server->dirty = 1;
+
 	/* Succeeded: every seat binding agrees with the open devices. */
 	return;
 }

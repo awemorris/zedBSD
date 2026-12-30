@@ -29,14 +29,16 @@
 #include <stdint.h>
 #include <stdio.h>
 
-/* What a recording's pictures are of: the whole display, or a rectangle of it (the setting recording.range). */
+/* What a recording's pictures are of: the whole display, a rectangle of it, or one window (the setting recording.range). */
 #define KWL_RECORD_SCREEN	0U
 #define KWL_RECORD_AREA		1U
+#define KWL_RECORD_WINDOW	2U
 
 /*
  * What a recording is asked to take: the system's sound, the microphone, the
- * display's own size, and the whole display or a rectangle of it.  area is
- * that rectangle in the display's pixels, only read when range says so.
+ * display's own size, and the whole display, a rectangle of it or a window.
+ * area is that rectangle in the display's pixels and window that window, each
+ * only read when range says so.
  */
 struct kwl_record_choice {
 	unsigned sound;
@@ -44,6 +46,7 @@ struct kwl_record_choice {
 	unsigned full;
 	unsigned range;
 	VkRect2D area;
+	struct kwl_object *window;
 };
 
 /*
@@ -85,7 +88,9 @@ enum kwl_record_end {
 	KWL_RECORD_SLEEP,
 	KWL_RECORD_DISPLAY,
 	KWL_RECORD_GPU,
-	KWL_RECORD_DISK
+	KWL_RECORD_DISK,
+	KWL_RECORD_RESIZED,
+	KWL_RECORD_CLOSED
 };
 
 void kwl_record_toggle(struct kwl_server *server, const char *why);
@@ -101,6 +106,7 @@ int kwl_record_active(void);
 int kwl_record_busy(void);
 int kwl_record_wants_frames(void);
 void kwl_record_draw(struct kwl_server *server, struct kwl_list *command, VkImage source, VkImageLayout layout);
+void kwl_record_draw_window(struct kwl_server *server, struct kwl_list *command);
 void kwl_record_frame_done(struct kwl_server *server, unsigned grab, int failed);
 void kwl_record_tick(struct kwl_server *server, uint64_t now);
 int kwl_record_child_ended(struct kwl_server *server, long child, int status);

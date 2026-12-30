@@ -118,7 +118,7 @@ static const char *const surface_group_names[] = {
  * Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
  * specifications that define the interfaces.
  */
-#define SURFACE_MEMBER_COUNT 1001
+#define SURFACE_MEMBER_COUNT 1008
 static const struct surface_member surface_members[] = {
 	/* URLPattern */
 	{ "protocol", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_USVSTRING, 0, 0, 0.0, NULL, NULL, NULL },
@@ -1177,6 +1177,14 @@ static const struct surface_member surface_members[] = {
 	{ "disconnect", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	/* AudioDestinationNode */
 	{ "maxChannelCount", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_UNSIGNED_LONG, 0, 0, 0.0, NULL, NULL, NULL },
+	/* AudioContext */
+	{ "baseLatency", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "outputLatency", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOUBLE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "onerror", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_EVENT_HANDLER, 1, 0, 0.0, NULL, NULL, NULL },
+	{ "close", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "getOutputTimestamp", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "resume", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	{ "suspend", SURFACE_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
 	/* AudioBufferSourceNode */
 	{ "buffer", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_AUDIO_BUFFER, 1, 0, 0.0, NULL, NULL, NULL },
 	{ "playbackRate", SURFACE_ATTRIBUTE, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
@@ -1263,7 +1271,7 @@ static const struct surface_member surface_members[] = {
 };
 
 /* The interfaces, namespaces and aliases the table holds, by surface number (the observed order of their names). */
-#define SURFACE_INTERFACE_COUNT 160
+#define SURFACE_INTERFACE_COUNT 161
 static const struct surface_interface surface_interfaces[] = {
 	{ "webkitURL", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 5, 0, 0, NULL, NULL, 0, 0 }, /* 0 */
 	{ "WebKitMutationObserver", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 4, 0, 0, NULL, NULL, 0, 0 }, /* 1 */
@@ -1414,17 +1422,18 @@ static const struct surface_interface surface_interfaces[] = {
 	{ "AudioParam", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 9, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 908, 12 }, /* 146 */
 	{ "AudioNode", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 9, SURFACE_PARENT_OBJECT, BIND_EVENT_TARGET, 0, 0, NULL, NULL, 920, 8 }, /* 147 */
 	{ "AudioDestinationNode", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 9, SURFACE_PARENT_OBJECT, 147, 0, 0, NULL, NULL, 928, 1 }, /* 148 */
-	{ "AudioBufferSourceNode", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 9, SURFACE_PARENT_OBJECT, 145, 0, 1, NULL, NULL, 929, 7 }, /* 149 */
-	{ "AudioBuffer", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 9, SURFACE_PARENT_OBJECT, 0, 0, 1, NULL, NULL, 936, 7 }, /* 150 */
-	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 943, 4 }, /* 151 */
-	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 947, 4 }, /* 152 */
-	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 951, 18 }, /* 153 */
-	{ "Lock", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 969, 2 }, /* 154 */
-	{ "LockManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 971, 2 }, /* 155 */
-	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_GLOBAL, 1, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 973, 7 }, /* 156 */
-	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 980, 8 }, /* 157 */
-	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 988, 11 }, /* 158 */
-	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 999, 2 }, /* 159 */
+	{ "AudioContext", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 9, SURFACE_PARENT_OBJECT, 143, 0, 0, NULL, NULL, 929, 7 }, /* 149 */
+	{ "AudioBufferSourceNode", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 9, SURFACE_PARENT_OBJECT, 145, 0, 1, NULL, NULL, 936, 7 }, /* 150 */
+	{ "AudioBuffer", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_SCRIPT, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 9, SURFACE_PARENT_OBJECT, 0, 0, 1, NULL, NULL, 943, 7 }, /* 151 */
+	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 950, 4 }, /* 152 */
+	{ "StorageManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 954, 4 }, /* 153 */
+	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 958, 18 }, /* 154 */
+	{ "Lock", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 976, 2 }, /* 155 */
+	{ "LockManager", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 3, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 978, 2 }, /* 156 */
+	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_GLOBAL, 1, SURFACE_PARENT_OBJECT, 3, 0, 0, NULL, NULL, 980, 7 }, /* 157 */
+	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 987, 8 }, /* 158 */
+	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 995, 11 }, /* 159 */
+	{ "QuotaExceededError", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_DOM_EXCEPTION, 0, 0, bind_quota_exceeded_construct, NULL, 1006, 2 }, /* 160 */
 };
 
 /* The local names of the SVG elements whose objects have an interface of the table, with its surface number. */
@@ -2168,9 +2177,9 @@ static const struct surface_order surface_order[] = {
 	{ "AudioListener", -1 },
 	{ "AudioDestinationNode", 148 },
 	{ "AudioData", -1 },
-	{ "AudioContext", -1 },
-	{ "AudioBufferSourceNode", 149 },
-	{ "AudioBuffer", 150 },
+	{ "AudioContext", 149 },
+	{ "AudioBufferSourceNode", 150 },
+	{ "AudioBuffer", 151 },
 	{ "Attr", -1 },
 	{ "AnimationTimeline", -1 },
 	{ "AnimationPlaybackEvent", -1 },
@@ -2416,7 +2425,7 @@ static const struct surface_order surface_order[] = {
 	{ "CreateMonitor", -1 },
 	{ "Credential", -1 },
 	{ "CredentialsContainer", -1 },
-	{ "CryptoKey", 151 },
+	{ "CryptoKey", 152 },
 	{ "DeviceMotionEvent", -1 },
 	{ "DeviceMotionEventAcceleration", -1 },
 	{ "DeviceMotionEventRotationRate", -1 },
@@ -2498,8 +2507,8 @@ static const struct surface_order surface_order[] = {
 	{ "Sensor", -1 },
 	{ "SensorErrorEvent", -1 },
 	{ "ServiceWorkerRegistration", -1 },
-	{ "StorageManager", 152 },
-	{ "SubtleCrypto", 153 },
+	{ "StorageManager", 153 },
+	{ "SubtleCrypto", 154 },
 	{ "VideoDecoder", -1 },
 	{ "VideoEncoder", -1 },
 	{ "VirtualKeyboard", -1 },
@@ -2520,8 +2529,8 @@ static const struct surface_order surface_order[] = {
 	{ "CaptureController", -1 },
 	{ "Clipboard", -1 },
 	{ "ClipboardItem", -1 },
-	{ "Lock", 154 },
-	{ "LockManager", 155 },
+	{ "Lock", 155 },
+	{ "LockManager", 156 },
 	{ "ServiceWorker", -1 },
 	{ "ServiceWorkerContainer", -1 },
 	{ "CrashReportContext", -1 },
@@ -2657,7 +2666,7 @@ static const struct surface_order surface_order[] = {
 	{ "BackgroundFetchManager", -1 },
 	{ "BackgroundFetchRecord", -1 },
 	{ "BackgroundFetchRegistration", -1 },
-	{ "CSSFontFeatureValuesRule", 156 },
+	{ "CSSFontFeatureValuesRule", 157 },
 	{ "CSSFunctionDeclarations", -1 },
 	{ "CSSFunctionDescriptors", -1 },
 	{ "CSSFunctionRule", -1 },
@@ -2682,15 +2691,15 @@ static const struct surface_order surface_order[] = {
 	{ "Notification", -1 },
 	{ "Origin", -1 },
 	{ "PageSwapEvent", -1 },
-	{ "PerformanceLongAnimationFrameTiming", 157 },
-	{ "PerformanceScriptTiming", 158 },
+	{ "PerformanceLongAnimationFrameTiming", 158 },
+	{ "PerformanceScriptTiming", 159 },
 	{ "RTCDataChannel", -1 },
 	{ "PeriodicSyncManager", -1 },
 	{ "Profiler", -1 },
 	{ "PushManager", -1 },
 	{ "PushSubscription", -1 },
 	{ "PushSubscriptionOptions", -1 },
-	{ "QuotaExceededError", 159 },
+	{ "QuotaExceededError", 160 },
 	{ "RTCRtpScriptTransform", -1 },
 	{ "RemotePlayback", -1 },
 	{ "RestrictionTarget", -1 },
