@@ -7900,6 +7900,7 @@ pty_master_ioctl(
 	int32_t locked;
 	unsigned readable_bytes;
 	int readable_count;
+	pid_t foreground;
 
 	handle = file->f_data;
 	error = 0;
@@ -7927,6 +7928,23 @@ pty_master_ioctl(
 			return error;
 		readable_count = (int)readable_bytes;
 		error = copyout(&readable_count, argument, sizeof(readable_count));
+		return error;
+	case TIOCGPGRP:
+		/*
+		 * Reports the slave's foreground group to the master, which can
+		 * read and write the whole terminal already.  The pair's lock and
+		 * the slave's are taken one after the other, never together.
+		 */
+		irq = spin_lock_irqsave(&pair->lock);
+		if (!pty_handle_valid_locked(handle))
+			error = EIO;
+		spin_unlock_irqrestore(&pair->lock, irq);
+		if (error != 0)
+			return error;
+		irq = spin_lock_irqsave(&pair->slave.lock);
+		foreground = pair->slave.foreground_pgrp;
+		spin_unlock_irqrestore(&pair->slave.lock, irq);
+		error = copyout(&foreground, argument, sizeof(foreground));
 		return error;
 	case TIOCSPTLCK:
 		/* Locks or unlocks the slave against opening. */
