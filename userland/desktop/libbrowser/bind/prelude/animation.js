@@ -2482,7 +2482,11 @@
       try { return cs.getPropertyValue(prop); } finally { native.numberExact(0); }
     }
     function animatedValue(el, prop, unused, cs) {
-      var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false, engine = false;
+      var display = TYPE_OF[prop] === 'tracks' ? cs.getPropertyValue('display') : '', st, value, list = [], v, a, base, shown = null, moved = null, named, held, unshown = false, engine = false;
+      // A grid container's tracks are the ones the layout gave them, which has the animations and the transitions in it.
+      if (display === 'grid' || display === 'inline-grid') return cs.getPropertyValue(prop);
+      st = stateOf(el);
+      named = cs.getPropertyValue('animation-name') !== 'none';
       // The page's styles show the script's animations too: the value under the animations is read without them.
       if (!named && SET_SIZE(all) !== 0) SET_FOR_EACH(all, function (x) { if (x._shownOn === el) named = true; });
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.
