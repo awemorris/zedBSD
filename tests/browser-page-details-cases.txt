@@ -105,3 +105,7 @@ d.designMode = 'off'; t(d.execCommand('insertText', false, 'n'), d.body.innerHTM
 = true zabc true inherit
 = true <b>zabc</b> true
 = false <b>zabc</b> false
+@@ computed-names
+<p id=a>x<script>var s = getComputedStyle($('a')), n = [].slice.call(s);
+t(['background', 'font', 'gap', 'mask', 'outline', 'place-items'].filter(function (p) { return n.indexOf(p) >= 0 }).join() || 'none', new Set(n).size === n.length, n.indexOf('background-color') >= 0, s.font !== '')</script>
+= none true true true

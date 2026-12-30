@@ -2003,12 +2003,38 @@ computed_order_compare(
 	return strcmp(first, second);
 }
 
+/* The shorthands of the tables: they are read by name but not listed, as in other browsers. */
+static const char *const computed_unlisted[] = {
+	"background", "font", "gap", "mask", "outline", "place-items", NULL
+};
+
+/* Reports whether item() leaves a name out: a shorthand, or the name before it once more. */
+static int
+computed_is_unlisted(
+	const char *name,
+	const char *previous)
+{
+	size_t index;
+
+	/* A name that both tables have is listed once. */
+	if (previous != NULL && strcmp(name, previous) == 0)
+		return 1;
+	for (index = 0; computed_unlisted[index] != NULL; index++) {
+		if (strcmp(name, computed_unlisted[index]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /* Sorts the listed names (run once). */
 static void
 computed_order_make(
 	void *argument)
 {
+	const char *previous;
+	const char *name;
 	size_t index;
+	size_t kept;
 
 	UNUSED_PARAMETER(argument);
 	computed_order_count = 0;
@@ -2017,6 +2043,18 @@ computed_order_make(
 	for (index = 0; index < COMPUTED_FALLBACK_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++)
 		computed_order[computed_order_count++] = (uint16_t)(COMPUTED_ORDER_FALLBACK | index);
 	qsort(computed_order, computed_order_count, sizeof(computed_order[0]), computed_order_compare);
+
+	/* The shorthands and the repeated names are taken out. */
+	previous = NULL;
+	kept = 0;
+	for (index = 0; index < computed_order_count; index++) {
+		name = computed_order_name(computed_order[index]);
+		if (computed_is_unlisted(name, previous))
+			continue;
+		computed_order[kept++] = computed_order[index];
+		previous = name;
+	}
+	computed_order_count = kept;
 }
 
 /* Reports how many properties a computed declaration lists (length). */
