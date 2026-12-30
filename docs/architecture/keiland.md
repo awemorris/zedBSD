@@ -1333,6 +1333,11 @@ which the form and the attributes of its `mo` change. A box that carries an
 operator (a script of one, a row whose only child that is not space-like is
 one) is an operator too, and the room goes around it in the row outside.
 
+A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
+`scriptlevel` are presentational hints (`color`, `background-color`,
+`font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
+length, a percentage or a math function and none of `font-size`'s keywords.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read

@@ -297,6 +297,7 @@ MIKUSCAPE_LICENSES = \
 	NotoSansThaana-OFL.txt=userland/desktop/fonts/noto-sans-thaana/LICENSE.txt \
 	WHATWG-entities.txt=userland/base/licenses/browser/WHATWG-entities \
 	WHATWG-encoding.txt=userland/base/licenses/browser/WHATWG-encoding \
+	W3C-MathML-Core.txt=userland/base/licenses/browser/W3C-MathML-Core \
 	Unicode-License-V3.txt=userland/base/licenses/browser/Unicode-License-V3 \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \

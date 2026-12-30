@@ -35,6 +35,7 @@
   "userland/desktop/libbrowser/base/collate-table.c": "browser",
   "userland/desktop/libbrowser/html/entities-table.c": "browser",
   "userland/desktop/libbrowser/js/unicode-props": "browser",
+  "userland/desktop/libbrowser/layout/math-operators.inc": "browser",
   "userland/desktop/libbrowser/text/arabic-table.c": "browser",
   "userland/desktop/libbrowser/text/emoji.c": "browser",
   "userland/desktop/libbrowser/text/grapheme-table.c": "browser",

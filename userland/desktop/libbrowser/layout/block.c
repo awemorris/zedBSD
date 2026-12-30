@@ -1626,7 +1626,7 @@ layout_auto_margins(
 	if (box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO && box->floating == CSS_FLOAT_NONE)
 		right_auto = 1;
 
-	/* A formula places its parts itself: theirs are zero too, and no alignment moves them. */
+	/* A formula places its parts itself: theirs are zero too, and no alignment or direction moves them. */
 	formula = 0;
 	if (box->parent != NULL)
 		formula = layout_math_wanted(box->parent);
@@ -1703,7 +1703,7 @@ layout_auto_margins(
 	    box->parent->style->display == CSS_DISPLAY_GRID ||
 	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID))
 		rtl = 0;
-	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow) {
+	if (rtl && !left_auto && !right_auto && box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow && !formula) {
 		box->margin[CSS_LEFT] = block_clamp_unit((int64_t)containing_width - box->width - block_frame(box) -
 		    box->margin[CSS_RIGHT]);
 		return;
