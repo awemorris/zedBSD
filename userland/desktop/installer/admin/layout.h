@@ -9,8 +9,12 @@
  * The partitions of an installation into a free range of a disk, planned
  * and checked against the disk's table: where the ESP, the swap partition
  * and the root go, which slots they take, which entries are deleted and
- * which have to stay exactly as they are.  Only the plan and the table are
- * looked at (no device), so the planning is checked on the host.
+ * which have to stay exactly as they are.  With it are the judgments the
+ * session and the probe make before and after a write: whether a disk that
+ * does not load has a GPT, what a failed diskpart run is taken for and
+ * whether a device opened is the partition looked at.  Nothing here opens a
+ * device (the sectors are read through diskpart's dp_io), so all of it is
+ * checked on the host.
  */
 
 #ifndef USERLAND_DESKTOP_INSTALLER_ADMIN_LAYOUT_H

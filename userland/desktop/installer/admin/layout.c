@@ -10,7 +10,8 @@
  * the disk already holds is not to be lost, so the change is first made on
  * the loaded table in memory and compared with the table as it was, and a
  * check that cannot be passed refuses the installation before anything is
- * written.
+ * written.  The same file holds the judgments that need no device of their
+ * own (layout.h).
  */
 
 #include "layout.h"
