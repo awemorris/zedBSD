@@ -110,6 +110,8 @@ calc_history_open(
 	length = strlen(folder);
 	if (length >= sizeof(history->folder))
 		return ENAMETOOLONG;
+
+	/* Keeps the folder. */
 	memcpy(history->folder, folder, length + 1U);
 	if (length == 0U)
 		return 0;
@@ -118,13 +120,19 @@ calc_history_open(
 	memset(&reading, 0, sizeof(reading));
 	reading.entries = history->entries;
 	error = history_read(history->folder, &reading);
+
+	/* A file that is not a history is never written. */
 	if (reading.foreign != 0)
 		history->locked = 1;
+
+	/* Reports why the file could not be read. */
 	if (error != 0)
 		return error;
+
+	/* Takes what the file held. */
 	history->count = reading.count;
 
-	/* Succeeded. */
+	/* Succeeded: the history holds what its file has. */
 	return 0;
 }
 
@@ -143,9 +151,12 @@ calc_history_keep(
 	size_t length;
 	int i;
 
+	/* Refuses a path too long to keep. */
 	length = strlen(folder);
 	if (length >= sizeof(history->folder))
 		return ENAMETOOLONG;
+
+	/* Keeps the new folder. */
 	memcpy(history->folder, folder, length + 1U);
 
 	/* A new place is judged anew when written. */
@@ -159,6 +170,8 @@ calc_history_keep(
 	/* Everything in the memory is to be written. */
 	for (i = 0; i < history->count; i++)
 		history->entries[i].added = 1;
+
+	/* There is now something to write. */
 	history->changed = 1;
 
 	/* Succeeded: the next save writes it. */
@@ -181,6 +194,7 @@ calc_history_add(
 	int same;
 	int kept;
 
+	/* An empty expression is no calculation. */
 	if (expression->count == 0)
 		return;
 
@@ -189,17 +203,22 @@ calc_history_add(
 	same = 0;
 	if (history->count > 0 && newest->unit == unit)
 		same = calc_expression_same(&newest->expression, expression);
+
+	/* A new calculation goes before the others. */
 	if (same == 0) {
 		/* The others move down; the oldest of a full history drops. */
 		kept = history->count;
 		if (kept >= CALC_HISTORY_MAX)
 			kept = CALC_HISTORY_MAX - 1;
+
+		/* Moves them down by one. */
 		memmove(&history->entries[1], &history->entries[0], (size_t)kept * sizeof(history->entries[0]));
 		history->count = kept + 1;
 	} else if (newest->added == 0) {
 		history_note_removed(history, newest);
 	}
 
+	/* Writes the newest. */
 	newest->when = when;
 	newest->unit = unit;
 	newest->expression = *expression;
@@ -219,6 +238,7 @@ calc_history_remove(
 {
 	int after;
 
+	/* Refuses an index that names no calculation. */
 	if (index < 0 || index >= history->count)
 		return;
 
@@ -226,6 +246,7 @@ calc_history_remove(
 	if (history->entries[index].added == 0)
 		history_note_removed(history, &history->entries[index]);
 
+	/* Closes the gap. */
 	after = history->count - index - 1;
 	memmove(&history->entries[index], &history->entries[index + 1], (size_t)after * sizeof(history->entries[0]));
 	history->count--;
@@ -262,10 +283,16 @@ calc_history_save(
 	/* Nothing to keep, nowhere to keep it, or a file that is not ours. */
 	if (history->folder[0] == '\0')
 		return 0;
+
+	/* A file that is not ours is never written. */
 	if (history->locked != 0)
 		return EPERM;
+
+	/* Nothing changed since the last save. */
 	if (history->changed == 0)
 		return 0;
+
+	/* Too many removals were noted to take them all out. */
 	if (history->removed_count > CALC_HISTORY_MAX)
 		return ENOSPC;
 
@@ -281,6 +308,8 @@ calc_history_save(
 	reading.removed_count = history->removed_count;
 	reading.drop_all = history->cleared;
 	error = history_read(history->folder, &reading);
+
+	/* A file that is not a history is never written. */
 	if (reading.foreign != 0)
 		history->locked = 1;
 
@@ -289,13 +318,19 @@ calc_history_save(
 		count = history_merge(history, reading.count);
 		error = history_write(history->folder, count);
 	}
+
+	/* The memory takes what was written. */
 	if (error == 0)
 		history_written(history);
+
+	/* Lets the other windows save. */
 	(void)close(lock);
+
+	/* Reports why the file was not written. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the file and the memory agree. */
 	return 0;
 }
 
@@ -312,8 +347,11 @@ calc_history_forget_file(
 	int error;
 	int i;
 
+	/* Nothing is kept anywhere. */
 	if (history->folder[0] == '\0')
 		return 0;
+
+	/* A file that is not ours is never written. */
 	if (history->locked != 0)
 		return EPERM;
 
@@ -327,22 +365,32 @@ calc_history_forget_file(
 	reading.entries = history_found;
 	reading.drop_all = 1;
 	error = history_read(history->folder, &reading);
+
+	/* A file that is not a history is never written. */
 	if (reading.foreign != 0)
 		history->locked = 1;
+
+	/* Writes a history with no calculation. */
 	if (error == 0)
 		error = history_write(history->folder, 0);
+
+	/* Lets the other windows save. */
 	(void)close(lock);
+
+	/* Reports why the file was not written. */
 	if (error != 0)
 		return error;
 
 	/* Nothing waits to be written. */
 	for (i = 0; i < history->count; i++)
 		history->entries[i].added = 0;
+
+	/* No removal is left to make. */
 	history->removed_count = 0;
 	history->cleared = 0;
 	history->changed = 0;
 
-	/* Succeeded. */
+	/* Succeeded: the file holds no calculation. */
 	return 0;
 }
 
@@ -356,6 +404,7 @@ history_lock(
 	int result;
 	int error;
 
+	/* Names the lock file and opens it. */
 	(void)snprintf(path, sizeof(path), "%s/%s", folder, HISTORY_LOCK_NAME);
 	fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
 	if (fd < 0)
@@ -390,6 +439,7 @@ history_read(
 	int fd;
 	int error;
 
+	/* Names the history's file. */
 	(void)snprintf(path, sizeof(path), "%s/%s", folder, HISTORY_NAME);
 
 	/* Not following a link, nor waiting on a pipe put in the file's place. */
@@ -398,17 +448,22 @@ history_read(
 		error = errno;
 		if (error == ENOENT)
 			return 0;
+
+		/* A link in the file's place is not ours. */
 		if (error == ELOOP)
 			reading->foreign = 1;
+
+		/* Reports why the file could not be opened. */
 		return error;
 	}
 
+	/* Reads it and closes it. */
 	error = history_read_open(fd, reading);
 	(void)close(fd);
 	if (error != 0)
 		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the reading holds the file's calculations. */
 	return 0;
 }
 
@@ -425,6 +480,7 @@ history_read_open(
 	ssize_t got;
 	long total;
 	int long_line;
+	int regular;
 	int result;
 	int i;
 
@@ -432,10 +488,15 @@ history_read_open(
 	result = fstat(fd, &status);
 	if (result != 0)
 		return errno;
-	if (!S_ISREG(status.st_mode)) {
+
+	/* Only a regular file is ours. */
+	regular = S_ISREG(status.st_mode);
+	if (regular == 0) {
 		reading->foreign = 1;
 		return EINVAL;
 	}
+
+	/* A larger file is not ours. */
 	if (status.st_size > (off_t)HISTORY_FILE_MAX) {
 		reading->foreign = 1;
 		return EFBIG;
@@ -449,15 +510,23 @@ history_read_open(
 		got = read(fd, chunk, sizeof(chunk));
 		if (got < 0 && errno == EINTR)
 			continue;
+
+		/* Reports why the file could not be read. */
 		if (got < 0)
 			return errno;
+
+		/* The end of the file. */
 		if (got == 0)
 			break;
+
+		/* Refuses a file that grew past the limit while read. */
 		total += (long)got;
 		if (total > HISTORY_FILE_MAX) {
 			reading->foreign = 1;
 			return EFBIG;
 		}
+
+		/* Gathers the bytes into lines. */
 		for (i = 0; i < (int)got; i++) {
 			if (chunk[i] == '\n') {
 				history_take_line(reading, line, length, long_line);
@@ -475,12 +544,16 @@ history_read_open(
 	/* A last line without its newline, and a file without even a first one. */
 	if (length > 0U || long_line != 0)
 		history_take_line(reading, line, length, long_line);
+
+	/* A file without a first line is not ours. */
 	if (reading->lines == 0)
 		reading->foreign = 1;
+
+	/* Reports a file that is not ours. */
 	if (reading->foreign != 0)
 		return EINVAL;
 
-	/* Succeeded. */
+	/* Succeeded: every line is taken. */
 	return 0;
 }
 
@@ -499,20 +572,27 @@ history_take_line(
 	int parsed;
 	int i;
 
+	/* Counts the line; the first one must name the form. */
 	reading->lines++;
 	if (reading->lines == 1) {
 		first = strlen(HISTORY_FIRST_LINE);
 		order = -1;
 		if (long_line == 0 && length == first)
 			order = memcmp(line, HISTORY_FIRST_LINE, first);
+
+		/* Another first line makes the file not ours. */
 		if (order != 0)
 			reading->foreign = 1;
+
+		/* The first line holds no calculation. */
 		return;
 	}
 
 	/* A foreign file's lines, lines too long and those over the limit are left. */
 	if (reading->foreign != 0 || long_line != 0)
 		return;
+
+	/* Nothing is kept when the file is to be emptied, nor past the limit. */
 	if (reading->drop_all != 0 || reading->count >= CALC_HISTORY_MAX)
 		return;
 
@@ -523,6 +603,7 @@ history_take_line(
 			return;
 	}
 
+	/* Keeps a calculation that reads well. */
 	entry = &reading->entries[reading->count];
 	parsed = history_parse(entry, line, length);
 	if (parsed != 0)
@@ -550,20 +631,30 @@ history_parse(
 	for (i = 0U; i < length; i++) {
 		if (line[i] != '\t')
 			continue;
+
+		/* A fifth field is a broken line. */
 		if (field == HISTORY_FIELDS - 1)
 			return 0;
+
+		/* Ends the field at the TAB. */
 		size[field] = i - start[field];
 		field++;
 		start[field] = i + 1U;
 	}
+
+	/* Too few fields is a broken line. */
 	if (field != HISTORY_FIELDS - 1)
 		return 0;
+
+	/* The last field runs to the end. */
 	size[field] = length - start[field];
 
 	/* The time and the unit. */
 	good = history_parse_time(&entry->when, line + start[0], size[0]);
 	if (good == 0 || size[1] != 1U)
 		return 0;
+
+	/* The unit is one of two letters. */
 	if (line[start[1]] == 'd')
 		entry->unit = NUMBER_DEGREES;
 	else if (line[start[1]] == 'r')
@@ -576,12 +667,16 @@ history_parse(
 	read = calc_expression_read(&entry->expression, line + start[2], size[2]);
 	if (read == 0 || entry->expression.count == 0)
 		return 0;
+
+	/* Reads the answer. */
 	status = number_from_text(&entry->answer, line + start[3], size[3]);
 	if (status != NUMBER_OK)
 		return 0;
+
+	/* The file has it already. */
 	entry->added = 0;
 
-	/* Succeeded. */
+	/* Succeeded: the entry holds the line's calculation. */
 	return 1;
 }
 
@@ -598,12 +693,15 @@ history_parse_time(
 	size_t i;
 	int negative;
 
+	/* Takes the minus sign of a time before 1970. */
 	negative = 0;
 	i = 0U;
 	if (length > 0U && text[0] == '-') {
 		negative = 1;
 		i = 1U;
 	}
+
+	/* A time needs a digit. */
 	if (i >= length)
 		return 0;
 
@@ -613,17 +711,22 @@ history_parse_time(
 	for (; i < length; i++) {
 		if (text[i] < '0' || text[i] > '9')
 			return 0;
+
+		/* Takes the digit. */
 		digit = (uint64_t)(text[i] - '0');
 		if (value > (limit - digit) / 10U)
 			return 0;
+
+		/* Adds it. */
 		value = value * 10U + digit;
 	}
 
+	/* Gives the signed time. */
 	*when = (int64_t)value;
 	if (negative != 0)
 		*when = -(int64_t)value;
 
-	/* Succeeded. */
+	/* Succeeded: the time is read. */
 	return 1;
 }
 
@@ -636,11 +739,13 @@ history_format(
 	size_t length;
 	size_t added;
 
+	/* Writes the time and the unit. */
 	length = history_format_time(entry->when, line);
 	line[length++] = '\t';
 	line[length++] = entry->unit == NUMBER_RADIANS ? 'r' : 'd';
 	line[length++] = '\t';
 
+	/* Writes the expression and the answer. */
 	added = calc_expression_write(&entry->expression, line + length, HISTORY_LINE_ROOM - length);
 	length += added;
 	line[length++] = '\t';
@@ -662,6 +767,7 @@ history_format_time(
 	size_t length;
 	size_t count;
 
+	/* Writes the sign; a negative time's magnitude is worked out unsigned. */
 	length = 0U;
 	value = (uint64_t)when;
 	if (when < 0) {
@@ -692,6 +798,7 @@ history_mark(
 	uint64_t prime;
 	size_t i;
 
+	/* The offset basis and the prime, each built from its halves. */
 	mark = ((uint64_t)0xcbf29ce4UL << 32) | (uint64_t)0x84222325UL;
 	prime = ((uint64_t)0x100UL << 32) | (uint64_t)0x1b3UL;
 	for (i = 0U; i < length; i++) {
@@ -718,6 +825,7 @@ history_note_removed(
 		return;
 	}
 
+	/* Keeps the mark of the line. */
 	length = history_format(entry, line);
 	history->removed[history->removed_count] = history_mark(line, length);
 	history->removed_count++;
@@ -745,15 +853,21 @@ history_merge(
 	for (i = 0; i < history->count; i++) {
 		if (history->entries[i].added == 0)
 			continue;
+
+		/* Takes a calculation the file does not have. */
 		history_order[count].entry = &history->entries[i];
 		history_order[count].when = history->entries[i].when;
 		count++;
 	}
+
+	/* Adds the file's. */
 	for (i = 0; i < found; i++) {
 		history_order[count].entry = &history_found[i];
 		history_order[count].when = history_found[i].when;
 		count++;
 	}
+
+	/* Puts them in the order of time. */
 	history_sort(history_order, count);
 
 	/* The same calculation running is kept once, the newest; no more than the limit. */
@@ -766,8 +880,12 @@ history_merge(
 			if (last->unit == entry->unit)
 				same = calc_expression_same(&last->expression, &entry->expression);
 		}
+
+		/* The older of two the same is left out. */
 		if (same != 0)
 			continue;
+
+		/* Keeps it in its place. */
 		history_order[kept] = history_order[i];
 		kept++;
 	}
@@ -786,6 +904,7 @@ history_sort(
 	int i;
 	int place;
 
+	/* Takes each in turn back to its place. */
 	for (i = 1; i < count; i++) {
 		moving = items[i];
 		place = i;
@@ -793,6 +912,8 @@ history_sort(
 			items[place] = items[place - 1];
 			place--;
 		}
+
+		/* Puts it where the newer ones end. */
 		items[place] = moving;
 	}
 }
@@ -810,10 +931,12 @@ history_write(
 	char path[HISTORY_PATH_ROOM];
 	char fresh[HISTORY_PATH_ROOM];
 	struct stat status;
+	int regular;
 	int fd;
 	int result;
 	int error;
 
+	/* Names the file and the one written under. */
 	(void)snprintf(path, sizeof(path), "%s/%s", folder, HISTORY_NAME);
 	(void)snprintf(fresh, sizeof(fresh), "%s/%s", folder, HISTORY_NEW_NAME);
 	fd = open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
@@ -825,24 +948,36 @@ history_write(
 	result = fstat(fd, &status);
 	if (result != 0)
 		error = errno;
-	else if (!S_ISREG(status.st_mode))
-		error = EINVAL;
+	else {
+		regular = S_ISREG(status.st_mode);
+		if (regular == 0)
+			error = EINVAL;
+	}
+
+	/* A regular file only its owner may read. */
 	if (error == 0) {
 		result = fchmod(fd, 0600);
 		if (result != 0)
 			error = errno;
 	}
 
+	/* Writes the lines and flushes them. */
 	if (error == 0)
 		error = history_write_lines(fd, count);
+
+	/* The bytes reach the disk before the file takes the old one's place. */
 	if (error == 0) {
 		result = fsync(fd);
 		if (result != 0)
 			error = errno;
 	}
+
+	/* Closes it, keeping the first failure. */
 	result = close(fd);
 	if (result != 0 && error == 0)
 		error = errno;
+
+	/* Reports why the new file was not written. */
 	if (error != 0)
 		return error;
 
@@ -850,11 +985,13 @@ history_write(
 	result = rename(fresh, path);
 	if (result != 0)
 		return errno;
+
+	/* Flushes the folder too. */
 	error = history_sync_folder(folder);
 	if (error != 0)
 		return error;
 
-	/* Succeeded. */
+	/* Succeeded: the new file is in place and on the disk. */
 	return 0;
 }
 
@@ -869,9 +1006,12 @@ history_write_lines(
 	int error;
 	int i;
 
+	/* Writes the first line. */
 	error = history_write_all(fd, HISTORY_FIRST_LINE "\n", strlen(HISTORY_FIRST_LINE) + 1U);
 	if (error != 0)
 		return error;
+
+	/* Writes each calculation's line. */
 	for (i = 0; i < count; i++) {
 		length = history_format(history_order[i].entry, line);
 		line[length++] = '\n';
@@ -880,7 +1020,7 @@ history_write_lines(
 			return error;
 	}
 
-	/* Succeeded. */
+	/* Succeeded: every line is written. */
 	return 0;
 }
 
@@ -894,17 +1034,22 @@ history_write_all(
 	size_t done;
 	ssize_t put;
 
+	/* Writes until all of them are out. */
 	done = 0U;
 	while (done < size) {
 		put = write(fd, bytes + done, size - done);
 		if (put < 0 && errno == EINTR)
 			continue;
+
+		/* Reports why the bytes were not written. */
 		if (put < 0)
 			return errno;
+
+		/* Moves past what was written. */
 		done += (size_t)put;
 	}
 
-	/* Succeeded. */
+	/* Succeeded: all the bytes are written. */
 	return 0;
 }
 
@@ -917,13 +1062,18 @@ history_sync_folder(
 	int result;
 	int error;
 
+	/* Opens the folder for flushing. */
 	fd = open(folder, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return errno;
+
+	/* A file system that cannot flush a folder is no failure. */
 	error = 0;
 	result = fsync(fd);
 	if (result != 0 && errno != EINVAL)
 		error = errno;
+
+	/* Closes it before looking at the failure. */
 	(void)close(fd);
 	if (error != 0)
 		return error;
@@ -953,6 +1103,8 @@ history_written(
 	/* What was waiting is in the file. */
 	for (i = 0; i < history->count; i++)
 		history->entries[i].added = 0;
+
+	/* No removal is left to make. */
 	history->removed_count = 0;
 	history->cleared = 0;
 	history->changed = 0;
