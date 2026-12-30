@@ -130,7 +130,7 @@ static struct cal_part *test_sidebar_part(size_t count, struct ce_ics **ics);
 static void test_sidebar_accounts(struct cal_view *view, struct cal_account *accounts, unsigned mark);
 static void test_sidebar_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
 static void test_sidebar_click(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int x, int y);
-static void test_sidebar_picture(const struct cal_date *today, const struct kl_style *style, const char *prefix, const char *name, const char *language, int width, int height);
+static void test_sidebar_picture(const struct cal_date *today, const struct kl_style *style, const char *prefix, const char *name, const char *language, int width, int height, unsigned scale);
 static void test_type(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int x, int y);
 static void test_expect(const char *name, int good);
 static void test_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
@@ -1209,7 +1209,7 @@ test_sidebar_click(
 	test_sidebar_frame(view, ui, style, TEST_WIDTH, TEST_HEIGHT);
 }
 
-/* Writes a picture of the sidebar with the two accounts, in a language and a window of a size; nothing of the program's is cut in another language. */
+/* Writes a picture of the sidebar with the two accounts, in a language and a window of a size at a scale; nothing of the program's is cut in another language. */
 static void
 test_sidebar_picture(
 	const struct cal_date *today,
@@ -1218,7 +1218,8 @@ test_sidebar_picture(
 	const char *name,
 	const char *language,
 	int width,
-	int height)
+	int height,
+	unsigned scale)
 {
 	struct cal_account accounts[2];
 	struct cal_view view;
@@ -1226,13 +1227,19 @@ test_sidebar_picture(
 	struct kl_style sized;
 	struct kl_ui *ui;
 	uint32_t *pixels;
+	int pixel_width;
+	int pixel_height;
 	int error;
 
-	pixels = malloc((size_t)width * (size_t)height * sizeof(pixels[0]));
+	pixel_width = width * (int)scale / 96;
+	pixel_height = height * (int)scale / 96;
+	pixels = malloc((size_t)pixel_width * (size_t)pixel_height * sizeof(pixels[0]));
 	ui = kl_ui_create();
 	error = -1;
 	if (pixels != NULL && ui != NULL)
-		error = kl_canvas_init(&canvas, pixels, width, width, height);
+		error = kl_canvas_init(&canvas, pixels, pixel_width, pixel_width, pixel_height);
+	if (error == 0 && scale != 96U)
+		kl_canvas_set_scale(&canvas, scale);
 	if (error == 0 && language != NULL)
 		error = kl_tr_open_directory("userland/desktop/locale", "calendar", language);
 	if (error == 0)
@@ -1316,10 +1323,17 @@ test_sidebar(
 	cal_model_join(part);
 
 	/* N1: the two accounts in English and Japanese, in two sizes of window. */
-	test_sidebar_picture(today, style, prefix, "sidebar-en", NULL, TEST_WIDTH, TEST_HEIGHT);
-	test_sidebar_picture(today, style, prefix, "sidebar-en-small", NULL, 1024, 640);
-	test_sidebar_picture(today, style, prefix, "sidebar-ja", "ja", TEST_WIDTH, TEST_HEIGHT);
-	test_sidebar_picture(today, style, prefix, "sidebar-ja-small", "ja", 1024, 640);
+	test_sidebar_picture(today, style, prefix, "sidebar-en", NULL, TEST_WIDTH, TEST_HEIGHT, 96U);
+	test_sidebar_picture(today, style, prefix, "sidebar-en-small", NULL, 1024, 640, 96U);
+	test_sidebar_picture(today, style, prefix, "sidebar-ja", "ja", TEST_WIDTH, TEST_HEIGHT, 96U);
+	test_sidebar_picture(today, style, prefix, "sidebar-ja-small", "ja", 1024, 640, 96U);
+	test_sidebar_picture(today, style, prefix, "sidebar-ja-125", "ja", TEST_WIDTH, TEST_HEIGHT, TEST_SCALE);
+	test_appearance = KL_APPEARANCE_DARK;
+	keiui_theme_set(KL_APPEARANCE_DARK, 0);
+	test_sidebar_picture(today, style, prefix, "sidebar-ja-dark", "ja", TEST_WIDTH, TEST_HEIGHT, 96U);
+	test_sidebar_picture(today, style, prefix, "sidebar-en-dark-125", NULL, 1024, 640, TEST_SCALE);
+	test_appearance = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(KL_APPEARANCE_LIGHT, 0);
 
 	ui = kl_ui_create();
 	error = cal_view_init(&view, today, test_now);
