@@ -96,7 +96,7 @@ static int payload_spawn(char *const argument[], int *output, pid_t *child);
 static int payload_finish(pid_t child, int stop);
 static int payload_input(int input);
 static int payload_describe(FILE *output, int input, const struct release_config *config, char **text, size_t *length);
-static int payload_fetch(FILE *output, int input, const struct release_config *config, const struct release_asset *asset, const char *partial);
+static int payload_fetch(FILE *output, int input, const struct release_config *config, const struct release_asset *asset, const char *partial, payload_progress progress, void *context);
 static int payload_keep(void);
 static int payload_licenses(const struct payload *payload, const struct installer_index *index, const char *text);
 static int payload_license_records(const struct installer_index *index, const char *text, struct payload_license *license, unsigned *count);
@@ -575,7 +575,7 @@ payload_download_with(
 	/* The asset, checked. */
 	fprintf(output, "STEP 2 3 download\n");
 	fflush(output);
-	error = payload_fetch(output, input, &config, &asset, PAYLOAD_PARTIAL);
+	error = payload_fetch(output, input, &config, &asset, PAYLOAD_PARTIAL, NULL, NULL);
 	if (error != 0) {
 		(void)unlink(PAYLOAD_PARTIAL);
 		return error;
@@ -608,7 +608,8 @@ payload_download_with(
  * index or the licences for the installer and reads nothing of the
  * tarball; the caller does that with payload_load_from().  The helper's
  * directory is made if it is not there.  Reports as payload_download()
- * does (BYTES lines and a FAIL line), and leaves neither file behind on a
+ * does (BYTES lines and a FAIL line), except that with progress the bytes are
+ * told to it and no BYTES line is written; it leaves neither file behind on a
  * failure.  Returns 0 or the error reported.
  */
 int
@@ -618,7 +619,9 @@ payload_fetch_asset(
 	const struct release_config *config,
 	const struct release_asset *asset,
 	const char *partial,
-	const char *tarball)
+	const char *tarball,
+	payload_progress progress,
+	void *context)
 {
 	int error;
 
@@ -635,7 +638,7 @@ payload_fetch_asset(
 
 	/* The asset, checked. */
 	syslog(LOG_NOTICE, "download %s of %s, %llu bytes", asset->name, asset->tag, (unsigned long long)asset->size);
-	error = payload_fetch(output, input, config, asset, partial);
+	error = payload_fetch(output, input, config, asset, partial, progress, context);
 	if (error != 0) {
 		(void)unlink(partial);
 		return error;
@@ -1211,7 +1214,8 @@ payload_describe(
 
 /*
  * Downloads the asset to a new file (the partial) while taking its SHA-256,
- * and checks its size and SHA-256.  Reports its own failure.
+ * and checks its size and SHA-256.  The bytes so far are told to progress, or,
+ * without one, as BYTES lines now and then.  Reports its own failure.
  */
 static int
 payload_fetch(
@@ -1219,9 +1223,11 @@ payload_fetch(
 	int input,
 	const struct release_config *config,
 	const struct release_asset *asset,
-	const char *partial)
+	const char *partial,
+	payload_progress progress,
+	void *context)
 {
-	struct command_sha256_context context;
+	struct command_sha256_context hash;
 	struct pollfd watched[2];
 	uint8_t digest[32];
 	uint8_t *buffer;
@@ -1275,14 +1281,18 @@ payload_fetch(
 	}
 
 	/* Each run of bytes to the file and the digest, until the end, a stop or a stall. */
-	command_sha256_init(&context);
+	command_sha256_init(&hash);
 	done = 0;
 	reported = 0;
 	stop = 0;
 	error = 0;
 	last_byte = payload_seconds();
-	fprintf(output, "BYTES 0 %llu\n", (unsigned long long)asset->size);
-	fflush(output);
+	if (progress != NULL) {
+		progress(context, 0, asset->size);
+	} else {
+		fprintf(output, "BYTES 0 %llu\n", (unsigned long long)asset->size);
+		fflush(output);
+	}
 	for (;;) {
 		/* The output and the installer's input. */
 		watched[0].fd = stream;
@@ -1334,7 +1344,7 @@ payload_fetch(
 		}
 
 		/* To the digest and the file. */
-		(void)command_sha256_update(&context, buffer, (size_t)count);
+		(void)command_sha256_update(&hash, buffer, (size_t)count);
 		written = write(file, buffer, (size_t)count);
 		if (written != count) {
 			error = EIO;
@@ -1345,8 +1355,10 @@ payload_fetch(
 		}
 		done += (uint64_t)count;
 
-		/* The bytes so far, now and then. */
-		if (done - reported >= PAYLOAD_REPORT_BYTES || done == asset->size) {
+		/* The bytes so far: to the caller after each piece, else a line now and then. */
+		if (progress != NULL) {
+			progress(context, done, asset->size);
+		} else if (done - reported >= PAYLOAD_REPORT_BYTES || done == asset->size) {
 			fprintf(output, "BYTES %llu %llu\n", (unsigned long long)done, (unsigned long long)asset->size);
 			fflush(output);
 			reported = done;
@@ -1376,7 +1388,7 @@ payload_fetch(
 	}
 
 	/* The whole, of the release's size and SHA-256. */
-	command_sha256_final(&context, digest);
+	command_sha256_final(&hash, digest);
 	if (done != asset->size) {
 		payload_fail(output, "download", EIO, "the download is shorter than the release's system");
 		return EIO;

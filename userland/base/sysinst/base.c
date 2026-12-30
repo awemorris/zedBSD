@@ -160,6 +160,7 @@ static int base_shares_tarball(const struct base_job *jobs, int i);
 static void base_plan_parts(const struct base_job *jobs);
 static int base_plan(const struct base_job *jobs, int packages);
 static void base_tarball_path(const char *name, const char *suffix, char *path, size_t size);
+static void base_download_progress(void *context, uint64_t done, uint64_t total);
 static int base_prepare(int root_fd, const struct release_config *config, struct base_job *jobs, struct base_stage *stage, int *downloaded);
 static void base_release(int root_fd, struct base_job *jobs, struct base_stage *stage, int downloaded);
 static int base_root_sync(int root_fd);
@@ -1983,6 +1984,19 @@ base_tarball_path(
 	snprintf(path, size, "%s/%s%s", PAYLOAD_DIRECTORY, name, suffix);
 }
 
+/* Tells the progress of a part's download to a person. */
+static void
+base_download_progress(
+	void *context,
+	uint64_t done,
+	uint64_t total)
+{
+	/* The download was begun with its whole size, and there is nothing to keep. */
+	(void)context;
+	(void)total;
+	report_progress(done);
+}
+
 /*
  * Fetches the tarball of each part that is to be upgraded, reads them, and
  * stages the parts: the root file system's units are unpacked into the stage,
@@ -2000,6 +2014,7 @@ base_prepare(
 {
 	char partial[BASE_PATH_MAX];
 	const char *name;
+	const char *reason;
 	FILE *sink;
 	int error;
 	int i;
@@ -2030,18 +2045,25 @@ base_prepare(
 
 		/* The download's BYTES and FAIL lines are a program's; a person is not given them. */
 		if (report_is_machine()) {
-			error = payload_fetch_asset(stdout, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball);
+			error = payload_fetch_asset(stdout, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball, NULL, NULL);
 		} else {
 			sink = fopen("/dev/null", "w");
 			if (sink == NULL) {
 				fprintf(stderr, "sysinst: /dev/null: %s\n", strerror(errno));
 				return 1;
 			}
-			error = payload_fetch_asset(sink, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball);
+			error = payload_fetch_asset(sink, -1, config, &jobs[i].target.asset, partial, jobs[i].tarball, base_download_progress, NULL);
 			fclose(sink);
 		}
+
+		/* The line of the download is ended before anything else is written. */
+		report_progress_end(error == 0);
 		if (error != 0) {
-			fprintf(stderr, "sysinst: download failed: %s\n", strerror(error));
+			/* A person is told in words of a file that is not the release's. */
+			reason = strerror(error);
+			if (!report_is_machine() && error == EBADMSG)
+				reason = "the download does not match the release's SHA-256";
+			fprintf(stderr, "sysinst: download failed: %s\n", reason);
 			syslog(LOG_ERR, "sysinst: download failed: %s", strerror(error));
 			return 1;
 		}
