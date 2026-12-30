@@ -446,6 +446,8 @@ static uint8_t inline_mark_join(struct inline_cutter *cutter, const struct layou
 static void inline_mark_leave(struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_mark_advance(struct layout_tree *tree, const struct inline_piece *piece, int last, layout_unit *advance);
 static int inline_line_head(struct layout_tree *tree, struct inline_piece *pieces, size_t start, size_t count, int wrapped, struct inline_undo *undo);
+static int inline_line_tail(struct layout_tree *tree, struct inline_piece *pieces, size_t index, size_t count, layout_unit room, struct inline_undo *undo, size_t *tailed);
+static int inline_line_untail(struct layout_tree *tree, struct inline_piece *pieces, size_t *tailed);
 static int inline_arabic_letter(uint32_t code_point);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
@@ -3019,6 +3021,124 @@ inline_line_head(
 }
 
 /*
+ * Gives the closing bracket or quotation mark that ends the unbreakable run at index its half-width form where that
+ * alone lets the run fit in a room narrower than it.  An ideographic comma or full stop keeps its width there, and so
+ * does a mark with a space or a forced break after it; else the line must be able to break after the run, or the content
+ * end with it.  The piece changed is noted, for the words to be kept, and its number is given in *tailed.
+ */
+static int
+inline_line_tail(
+	struct layout_tree *tree,
+	struct inline_piece *pieces,
+	size_t index,
+	size_t count,
+	layout_unit room,
+	struct inline_undo *undo,
+	size_t *tailed)
+{
+	struct inline_piece trial;
+	struct inline_piece *piece;
+	uint32_t last;
+	enum text_mark kind;
+	size_t end;
+	size_t at;
+	size_t next;
+	size_t unit;
+	layout_unit width;
+	layout_unit before;
+	layout_unit after;
+	layout_unit narrower;
+	int breaks;
+	int face;
+	int error;
+
+	/* A run that fits keeps the width of its marks. */
+	width = inline_run_width(pieces, index, count, LAYOUT_PEN_MAX);
+	if (width <= room)
+		return 0;
+
+	/* The last text of the run, past the sides of the boxes it ends. */
+	end = inline_run_end(pieces, index, count, LAYOUT_PEN_MAX);
+	for (at = end; at > index && pieces[at].edge != 0; at--)
+		continue;
+	piece = &pieces[at];
+	if (piece->edge != 0 || piece->text == NULL || piece->length == 0 || piece->space || !piece->font.trims)
+		return 0;
+
+	/* It ends in a closing mark, not the comma or full stop that closes a clause. */
+	unit = piece->length - 1U;
+	if (piece->text[unit] >= 0xdc00U && piece->text[unit] <= 0xdfffU && unit > 0U)
+		unit--;
+	(void)wb_utf16_decode(piece->text + unit, piece->length - unit, &last);
+	kind = text_mark_of(tree->text, &piece->font, last, &face);
+	if (kind != TEXT_MARK_CLOSE || last == 0x3001U || last == 0x3002U || last == 0xff0cU || last == 0xff0eU)
+		return 0;
+
+	/* The content ends with the run, or goes on past it where the line may break. */
+	breaks = 0;
+	for (next = end + 1U; next < count && pieces[next].edge != 0; next++) {
+		if (pieces[next].wrap_before)
+			breaks = 1;
+	}
+	if (next < count) {
+		if (pieces[next].space || pieces[next].hangs || pieces[next].forced_break || pieces[next].tab)
+			return 0;
+		if (!breaks && !pieces[next].wrap_before)
+			return 0;
+	}
+
+	/* How much narrower the mark is at the end of the line. */
+	trial = *piece;
+	error = inline_mark_advance(tree, &trial, 1, &before);
+	if (error != 0)
+		return error;
+	trial.beside.tail = 1U;
+	error = inline_mark_advance(tree, &trial, 1, &after);
+	if (error != 0)
+		return error;
+	narrower = inline_pen_sub(before, after);
+	if (narrower <= 0 || inline_pen_sub(width, narrower) > room)
+		return 0;
+
+	/* The run fits with it. */
+	if (undo != NULL)
+		inline_undo_note(undo, at, piece);
+	piece->beside.tail = 1U;
+	piece->width = inline_pen_sub(piece->width, narrower);
+	*tailed = at;
+
+	/* Succeeded: the mark ends the line half wide. */
+	return 0;
+}
+
+/* Gives the mark inline_line_tail narrowed its width back, for its line to be made again. */
+static int
+inline_line_untail(
+	struct layout_tree *tree,
+	struct inline_piece *pieces,
+	size_t *tailed)
+{
+	struct inline_piece *piece;
+	layout_unit before;
+	layout_unit after;
+	int error;
+
+	piece = &pieces[*tailed];
+	*tailed = SIZE_MAX;
+	error = inline_mark_advance(tree, piece, 1, &before);
+	if (error != 0)
+		return error;
+	piece->beside.tail = 0U;
+	error = inline_mark_advance(tree, piece, 1, &after);
+	if (error != 0)
+		return error;
+	piece->width = inline_pen_add(piece->width, inline_pen_sub(after, before));
+
+	/* Succeeded: it is as wide as inside a line. */
+	return 0;
+}
+
+/*
  * Sizes an inline replaced box in the block's width and adds it as a
  * piece as wide as its margin box; the lines may break before and after
  * it.
@@ -4420,6 +4540,7 @@ inline_build_lines(
 	size_t begin;
 	size_t start;
 	size_t index;
+	size_t tailed;
 	struct inline_float_walk walk;
 	unsigned int rest;
 	int opened;
@@ -4478,6 +4599,7 @@ inline_build_lines(
 	band = 0;
 	retries = 0;
 	after_wrap = 0;
+	tailed = SIZE_MAX;
 
 	/* The floats of vertical lines all go to their sides at the top; the others as the lines meet them. */
 	memset(&walk, 0, sizeof(walk));
@@ -4488,6 +4610,15 @@ inline_build_lines(
 	}
 	inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 	while (index < count || start < count) {
+		/* A line made again in another room measures its last mark anew. */
+		if (index == start && tailed != SIZE_MAX && tailed >= start) {
+			error = inline_line_untail(tree, pieces, &tailed);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
+		}
+
 		/* The floats before the piece go to their sides, or wait for the line's end; a line made again starts after those at its start. */
 		error = inline_meet_floats(tree, box, pieces, start, index, floats, &walk, cursor, x, line_width, line_content, &moved);
 		if (error != 0) {
@@ -4567,6 +4698,17 @@ inline_build_lines(
 		/* The tabs of the run that starts here are measured where they would be. */
 		if ((wrap_lines && index == start) || (index > start && pieces[index].wrap_before))
 			inline_run_tabs(tree, box, pieces, index, count, line_left, line_width, x);
+
+		/* A closing mark that ends the run starting here is half wide where only that fits the run on the line. */
+		if (wrap_lines && !pieces[index].space && !pieces[index].hangs && !pieces[index].tab &&
+		    (index == start || pieces[index].wrap_before)) {
+			avail = inline_pen_sub(line_width, inline_pen_add(x, close));
+			error = inline_line_tail(tree, pieces, index, count, avail, undo, &tailed);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
+			}
+		}
 
 		/*
 		 * A word wider than the room, at a line's start or inside a run that cannot break and
