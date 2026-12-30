@@ -76,6 +76,9 @@ Fetch the page and its images without blocking, as the window does.
 \fB\-\-threads\fR
 Run the page on the threads of the view, as the window does.
 .TP
+\fB\-\-gpu\-first\fR
+In the headless modes, give the page a GPU (an offscreen image of the engine's) before it loads, as a window that opened first does; its scripts may then draw with it.
+.TP
 \fB\-\-stats\fR
 In the headless modes, write the counters of the view to standard error after the page has settled: a \fBZBROWSER MARK\fR line for each mark of a navigation (\fBnav=\fR\fIn\fR \fBname=\fR\fIname\fR \fBt_ms=\fR\fIms\fR) and one \fBZBROWSER STATS final\fR line with every counter as \fIname\fR=\fIvalue\fR.
 .TP

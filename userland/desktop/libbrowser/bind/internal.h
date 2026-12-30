@@ -995,6 +995,8 @@ struct bind_window {
 	struct vm_cell *canvas_noted;
 	/* The message prelude's function that sends the picture of one whose canvas is in another agent (NULL until set). */
 	struct vm_cell *canvas_hook;
+	/* Whether a WebGL context drew since the last rendering update (bind/webgl.c). */
+	int webgl_noted;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
