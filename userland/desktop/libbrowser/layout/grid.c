@@ -307,9 +307,6 @@ grid_expand_repeats(
 	gap = grid_repeat_gap(&box->style->column_gap, box->width, definite_width);
 	if (available < 0 && box->style->max_width.unit == CSS_UNIT_PX)
 		available = layout_from_px(box->style->max_width.value);
-	/* A pixel max-width set aside while the content is measured still bounds the repeats, which make that content. */
-	if (available < 0 && box->max_width_hidden)
-		available = box->max_width_aside;
 	if (available < 0 && css_length_relative(&box->style->max_width) && box->parent != NULL)
 		available = grid_percent_limit(box->parent->width, &box->style->max_width);
 
@@ -328,6 +325,15 @@ grid_expand_repeats(
 		if (minimum >= 0)
 			minimum = minimum > frame ? minimum - frame : 0;
 	}
+
+	/*
+	 * A pixel limit set aside while the content is measured still bounds the repeats, which make that content.  It was
+	 * set aside as a content width, so it takes no frame off again.
+	 */
+	if (!definite_width && available < 0 && box->max_width_hidden)
+		available = box->max_width_aside > 0 ? box->max_width_aside : 0;
+	if (!definite_width && minimum < 0 && box->min_width_hidden)
+		minimum = box->min_width_aside > 0 ? box->min_width_aside : 0;
 
 	/* An aspect-ratio carries a pixel minimum height over to a minimum width. */
 	if (!definite_width && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_AUTO &&
