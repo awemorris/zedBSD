@@ -50,10 +50,15 @@ rows.forEach(([type, css, set], n) => [0, 1].forEach(side => {
 	else
 		change.push(() => set(box.style));
 }));
-onload = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-	document.body.offsetHeight;
-	change.forEach(one => one());
-}));
+// One change in each frame, those the page is laid out again for first: the rest are painted into the boxes that stand.
+const order = [6, 5, 4, 3, 2, 1, 0];
+const step = () => {
+	if (order.length === 0)
+		return;
+	change[order.shift()]();
+	requestAnimationFrame(() => setTimeout(step, 30));
+};
+onload = () => setTimeout(step, 100);
 </script>
 HTML
 
