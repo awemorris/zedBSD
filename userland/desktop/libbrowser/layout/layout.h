@@ -899,6 +899,9 @@ struct layout_box {
 	struct layout_math_glyph *math_glyph;
 	layout_unit math_target[2];
 	unsigned char math_stretched;
+
+	/* The box is being laid out as wide as the content math.c places (layout_math_take). */
+	unsigned char math_fit;
 	unsigned char math_leading;
 
 	/* The mo the box is about and whether it is space-like, once found (math-operator.c). */
