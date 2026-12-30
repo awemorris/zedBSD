@@ -24,6 +24,9 @@
  *   ETIMEDOUT,
  *   ECANCELED        what rf_call_ended said.
  *   EPERM            open only: the sign-in or the server's key was refused.
+ *                    detail starts "password: ", "method: ", "key-changed: ",
+ *                    "key-revoked: " or "key-unknown: ", by which the app
+ *                    chooses its words.
  *   EAGAIN           open only: nobody is there to answer a question.
  *   EPROTONOSUPPORT  open only: no version or cipher in common.
  *

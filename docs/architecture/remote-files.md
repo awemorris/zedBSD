@@ -111,6 +111,97 @@ lock of its own.
 
 `tests/remote-link-host-test.sh` checks it against a server on the loopback.
 
+## Signing in with SSH
+
+The SFTP backend puts the SSH engine and the SFTP client of `userland/base/ssh`
+(`ssh-client-engine.c`, `sftp-client.c`, both without I/O) together as the engine
+of a link (`sftp-session.c`).  `sftp-connect.c` signs in on the thread that
+opens: it connects the socket, then takes the engine's questions one at a time
+while the network thread carries the exchange.  The questions are not asked on
+the network thread, so a server that leaves meanwhile is still noticed.
+
+The configuration is read as `ssh` reads it: `~/.ssh/config`, then
+`/etc/ssh/ssh_config`, for the host as registered.  `HostName`, `Port`, `User`,
+`IdentityFile`, `UserKnownHostsFile`, `GlobalKnownHostsFile`,
+`StrictHostKeyChecking`, `PubkeyAuthentication`, `PasswordAuthentication` and
+`ConnectTimeout` take effect; a user, a port or a key file of the registration
+wins over the file.  Without a user in either the local account is used.  A line
+that cannot be read is `EINVAL`, with the file and the line in the detail.  A
+host behind a `ProxyCommand` cannot be reached (`EOPNOTSUPP`).  The keepalive
+of the file is not used: after the login one goes after 15 seconds of silence,
+and the connection ends when two go unanswered.
+
+The identity files are tried in their order, and one that is not there or cannot
+be read is passed over.  A key file of the registration is used alone and must
+be readable.  The files are read again for each connection and wiped once the
+engine has copied them.
+
+### The server's key
+
+Only an `ssh-ed25519` key is accepted.  It is looked up in the user's and the
+system's known_hosts, and `BatchMode` is not looked at, as the asker knows
+whether somebody can answer.
+
+| The key | What happens |
+| --- | --- |
+| known for the host | accepted, nothing asked |
+| host not known, `StrictHostKeyChecking ask` (the default) | `RF_ASK_NEW_KEY` with `ED25519 SHA256:…`; yes adds the key, no is `ECANCELED` |
+| host not known, `accept-new` or `no` | added |
+| host not known, `yes` | `EPERM`, `key-unknown: …` |
+| another key known for the host | `EPERM`, `key-changed: <file> line <N>`, never asked |
+| revoked | `EPERM`, `key-revoked: <file> line <N>` |
+| a known_hosts that cannot be read | `EPERM`, `key-unknown: …` |
+
+A key is added as one line in one write, one writer of the process at a time,
+making `~/.ssh` (0700) and the file (0644) when needed; nothing is written for
+`/dev/null`.  A file that cannot be written does not stop the connection: one
+line on stderr, which does not name the server, says so.
+
+### Questions
+
+A passphrase (`RF_ASK_PASSPHRASE`, the subject is the key file) is asked only
+when the server would take the key, and a password (`RF_ASK_PASSWORD`,
+`user@host`) after the keys; each three times at most, with `again` set from the
+second.  When every method is refused the answer is `EPERM`, `password: …` when
+a password was refused and `method: …` otherwise.
+
+A question is asked with no lock held, and the time it takes is added to the
+call's deadline.  Nobody to answer is `EAGAIN`, and a user who gives up is
+`ECANCELED`.  When the server ended the connection while the user was thinking,
+the answer is kept, the connection is made once more and the answer is used for
+the same question (for a new key, the same fingerprint); a second time gives the
+connection's errno.  Every answer is wiped after use, and no password or
+passphrase is written to a message.
+
+### After the sign-in
+
+The server's `limits@openssh.com`, when it has it, gives the size of one read
+and write (64 KiB at most, 32 KiB when not told).  The top is the folder of the
+registration, an absolute path as it is and another under the folder the sign-in
+starts in, as the server's `REALPATH` writes it; it must be a folder.  The
+extensions decide `RF_CAN_REPLACE`, `RF_CAN_SPACE` and `RF_CAN_FLUSH`.
+
+The connection ends with these errnos, the server's words in the detail where it
+gave any:
+
+| errno | When |
+| --- | --- |
+| `EADDRNOTAVAIL` | the name has no address |
+| `ECONNREFUSED` and other errnos of `connect` | no address answers |
+| `EPROTONOSUPPORT` | no version or algorithm in common |
+| `EOPNOTSUPP` | no `sftp` subsystem, or `ProxyCommand` |
+| `ENOENT`, `ENOTDIR` | the folder |
+| `ECANCELED`, `ETIMEDOUT` | the call was given up, or its deadline passed |
+| `ENOTCONN` | the connection ended otherwise |
+
+Each request of a session is on the heap: a caller that gives up leaves it, and
+it is freed when the server's answer comes or the session closes.  At most 64
+are under way, and `rf_sftp_room` waits for a place.  The channel's window is
+given back only once the SFTP client took all of a piece of data.
+
+`tests/remote-sftp-connect-host-test.sh` checks the sign-in on the loopback
+against the host's `sshd` and against one built from zedBSD's sources.
+
 ## Names
 
 Names are strings of bytes and are carried as they are, UTF-8 or not; neither
