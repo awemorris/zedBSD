@@ -594,10 +594,13 @@ worker_start_bytes(
 			return 0;
 	}
 
-	/* A script with no response of its own is under its maker's policies, and another under its response's headers. */
+	/*
+	 * A script with no response of its own is under its maker's policies, and another under its response's headers.
+	 * A module's static imports are asked of its maker's policies either way.
+	 */
 	wb_buffer_init(&policies);
 	inherits = bind_csp_url_inherits(script->url);
-	if (inherits && window->csp_count != 0) {
+	if ((inherits || script->module) && window->csp_count != 0) {
 		error = bind_csp_carry(window, &policies);
 		if (error != 0) {
 			wb_buffer_release(&policies);

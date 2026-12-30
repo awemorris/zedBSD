@@ -1723,6 +1723,8 @@ script from a server only under those of its response's headers (with its
 `Referrer-Policy`). Inside it, `importScripts` and `import()` are judged by the
 worker's `script-src` (`'strict-dynamic'` trusts them), `eval` as in a page,
 `fetch` by `connect-src` and a nested worker by the worker's `worker-src`.
+A module worker's static imports are judged by its maker's `worker-src`, and
+the worker's own policies come in once they are loaded, before it evaluates.
 
 The root script of a module worker (`type: 'module'`) is fetched by its owner,
 as a classic one's is, and what it imports by the worker's own thread, through
