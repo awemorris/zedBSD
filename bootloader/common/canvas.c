@@ -85,6 +85,7 @@ zbl_canvas_init(
 	uint32_t height,
 	uint32_t stride)
 {
+	/* The picture, and the whole of it as the clip. */
 	canvas->pixels = pixels;
 	canvas->width = width;
 	canvas->height = height;
@@ -123,6 +124,7 @@ zbl_canvas_clip(
 	if (bottom < top)
 		bottom = top;
 
+	/* The clip the later calls draw within. */
 	canvas->clip_left = left;
 	canvas->clip_top = top;
 	canvas->clip_right = right;
@@ -148,11 +150,13 @@ zbl_canvas_fill(
 	int to_y;
 	int x;
 	int y;
+	int shown_x;
+	int shown_y;
 
-	/* Cuts the rectangle to the clip. */
-	if (!canvas_span(left, width, canvas->clip_left, canvas->clip_right, &from_x, &to_x))
-		return;
-	if (!canvas_span(top, height, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y))
+	/* Cuts the rectangle to the clip, leaving when nothing of it is inside. */
+	shown_x = canvas_span(left, width, canvas->clip_left, canvas->clip_right, &from_x, &to_x);
+	shown_y = canvas_span(top, height, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y);
+	if (!shown_x || !shown_y)
 		return;
 
 	/* Writes each row. */
@@ -185,11 +189,13 @@ zbl_canvas_round(
 	int to_y;
 	int x;
 	int y;
+	int shown_x;
+	int shown_y;
 
-	/* Cuts the box to the clip. */
-	if (!canvas_span(left, width, canvas->clip_left, canvas->clip_right, &from_x, &to_x))
-		return;
-	if (!canvas_span(top, height, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y))
+	/* Cuts the box to the clip, leaving when nothing of it is inside. */
+	shown_x = canvas_span(left, width, canvas->clip_left, canvas->clip_right, &from_x, &to_x);
+	shown_y = canvas_span(top, height, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y);
+	if (!shown_x || !shown_y)
 		return;
 	radius = canvas_radius(width, height, radius);
 
@@ -229,13 +235,17 @@ zbl_canvas_frame(
 	int to_y;
 	int x;
 	int y;
+	int shown_x;
+	int shown_y;
 
 	/* A line of no thickness draws nothing. */
 	if (line <= 0)
 		return;
-	if (!canvas_span(left, width, canvas->clip_left, canvas->clip_right, &from_x, &to_x))
-		return;
-	if (!canvas_span(top, height, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y))
+
+	/* Cuts the box to the clip, leaving when nothing of it is inside. */
+	shown_x = canvas_span(left, width, canvas->clip_left, canvas->clip_right, &from_x, &to_x);
+	shown_y = canvas_span(top, height, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y);
+	if (!shown_x || !shown_y)
 		return;
 	radius = canvas_radius(width, height, radius);
 
@@ -275,6 +285,7 @@ zbl_canvas_check(
 	int size,
 	uint32_t color)
 {
+	/* The mark's outline, scaled into the square. */
 	canvas_mark(canvas, left, top, size, check_outline, 6U, color);
 }
 
@@ -423,9 +434,11 @@ canvas_span(
 	if (end < high)
 		*to = (int)end;
 
-	/* Whether anything is left between the ends. */
+	/* Nothing is left between the ends. */
 	if (*from >= *to)
 		return 0;
+
+	/* Succeeded: [from, to) is the part inside. */
 	return 1;
 }
 
@@ -523,6 +536,7 @@ canvas_radius(
 	int height,
 	int radius)
 {
+	/* A radius reaches at most half of each side, and no farther than the arithmetic takes. */
 	if (radius > width / 2)
 		radius = width / 2;
 	if (radius > height / 2)
@@ -532,6 +546,7 @@ canvas_radius(
 	if (radius < 0)
 		radius = 0;
 
+	/* The radius drawn. */
 	return radius;
 }
 
@@ -559,13 +574,17 @@ canvas_mark(
 	int i;
 	int j;
 	int holds;
+	int shown_x;
+	int shown_y;
 
-	/* Cuts the square to the clip. */
+	/* Holds the size to what the outline's arithmetic takes. */
 	if (size > ZBL_SHAPE_REACH)
 		size = ZBL_SHAPE_REACH;
-	if (!canvas_span(left, size, canvas->clip_left, canvas->clip_right, &from_x, &to_x))
-		return;
-	if (!canvas_span(top, size, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y))
+
+	/* Cuts the square to the clip, leaving when nothing of it is inside. */
+	shown_x = canvas_span(left, size, canvas->clip_left, canvas->clip_right, &from_x, &to_x);
+	shown_y = canvas_span(top, size, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y);
+	if (!shown_x || !shown_y)
 		return;
 
 	/* Samples each point 4x4 times and blends it by how many samples the outline holds. */
@@ -775,6 +794,8 @@ text_glyph_draw(
 	unsigned total;
 	unsigned area;
 	unsigned coverage;
+	int shown_x;
+	int shown_y;
 
 	/* A blank character has no box. */
 	if (glyph->width == 0U || glyph->height == 0U)
@@ -794,9 +815,11 @@ text_glyph_draw(
 		return;
 	if (first_y >= canvas->clip_bottom || first_y + size_y <= canvas->clip_top)
 		return;
-	if (!canvas_span((int)first_x, size_x, canvas->clip_left, canvas->clip_right, &from_x, &to_x))
-		return;
-	if (!canvas_span((int)first_y, size_y, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y))
+
+	/* The pixels of the box inside the clip. */
+	shown_x = canvas_span((int)first_x, size_x, canvas->clip_left, canvas->clip_right, &from_x, &to_x);
+	shown_y = canvas_span((int)first_y, size_y, canvas->clip_top, canvas->clip_bottom, &from_y, &to_y);
+	if (!shown_x || !shown_y)
 		return;
 
 	/*
