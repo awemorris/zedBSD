@@ -563,6 +563,7 @@ static void app_state(const struct notes_app *app, struct notes_ui_state *state)
 static void app_action(struct notes_app *app, uint32_t action);
 static void app_key(struct notes_app *app, const struct notes_key *key);
 static void app_input(struct notes_app *app, const struct notes_input *input);
+static void app_context(struct notes_app *app);
 static void app_touch(struct notes_app *app);
 static void app_finger(struct notes_app *app);
 static void app_abort_contact(struct notes_app *app);
@@ -903,6 +904,9 @@ main(
 		for (index = 0; index < app.window.input_count; index++)
 			app_input(&app, &app.window.inputs[index]);
 		app.window.input_count = 0;
+
+		/* The context menu the right button asked for. */
+		app_context(&app);
 
 		/* What the file chooser answered. */
 		if (app.chosen_ready)
@@ -2227,6 +2231,42 @@ app_input(
 	app->live_start = input->time_ms;
 	app->contact = MAIN_CONTACT_DRAW;
 	app_sample(app, input);
+}
+
+/*
+ * Opens the context menu the right button asked for: the open text box's, or
+ * the page's.  Nothing opens over the toolbar, while the strip of drawing
+ * tools is open, or while a contact is under way.
+ */
+static void
+app_context(
+	struct notes_app *app)
+{
+	struct notes_ui_state state;
+	unsigned which;
+
+	/* Only when a press asked since the last look. */
+	if (!app->window.context_asked)
+		return;
+	app->window.context_asked = 0;
+
+	/* Not while something is drawn or dragged, the strip is open, or over the toolbar. */
+	if (app->contact != MAIN_CONTACT_NONE)
+		return;
+	if (app->draws_open)
+		return;
+	if (app->window.context_y < (float)NOTES_TOOLBAR_HEIGHT)
+		return;
+
+	/* The open box's menu (the box stays open), or the page's. */
+	which = NOTES_CONTEXT_PAGE;
+	if (app->box.open)
+		which = NOTES_CONTEXT_BOX;
+
+	/* The items' states are sent before the menu opens, not with the next frame. */
+	app_state(app, &state);
+	notes_menu_refresh(&app->window, &state);
+	notes_menu_context(&app->window, which, (int)app->window.context_x, (int)app->window.context_y);
 }
 
 /*
