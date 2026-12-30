@@ -43,6 +43,7 @@ static void overlay_collision(struct fm_app *app, struct kl_canvas *canvas);
 static void overlay_mount(struct fm_app *app, struct kl_canvas *canvas);
 static void overlay_check(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int checked);
 static void overlay_task_text(const struct fm_task *task, char *text, size_t size);
+static void overlay_extract_row(struct fm_app *app, struct kl_canvas *canvas, int left, int row);
 
 /*
  * Draws what is over the window now: the question, when one is asked.
@@ -141,13 +142,17 @@ fm_tasks_draw(
 	struct kl_rect cancel;
 	char text[160];
 	float fraction;
+	int extracting;
 	int height;
 	int left;
 	int row;
 	int index;
 
-	/* The card, as tall as the tasks. */
+	/* The card, as tall as the tasks and the archive being extracted. */
 	height = 16 + app->task_count * OVERLAY_TASK_ROW;
+	extracting = fm_extract_text(app, text, sizeof(text));
+	if (extracting != 0)
+		height += OVERLAY_TASK_ROW;
 	left = x - OVERLAY_TASKS_WIDTH;
 	overlay_card(app, canvas, left, y, OVERLAY_TASKS_WIDTH, height);
 
@@ -175,6 +180,49 @@ fm_tasks_draw(
 		fm_icon_button(app, canvas, FM_WIDGET_ICON, FM_BUTTON_TASK_CANCEL + index, &cancel, KL_ICON_CLOSE, 16, KL_BUTTON_ROUND | KL_BUTTON_QUIET);
 		fm_ui_hit(app, &cancel, FM_HIT_BUTTON, FM_BUTTON_TASK_CANCEL + index);
 	}
+
+	/* The archive being extracted, last. */
+	if (extracting != 0)
+		overlay_extract_row(app, canvas, left, y + 8 + app->task_count * OVERLAY_TASK_ROW);
+}
+
+/*
+ * Draws the row of the archive being extracted: what it is, how many items
+ * the program has named (there is no total to draw a bar of) and a cancel
+ * button.
+ */
+static void
+overlay_extract_row(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	int left,
+	int row)
+{
+	struct kl_rect cancel;
+	char number[32];
+	char count[64];
+	char text[160];
+	size_t length;
+	int width;
+
+	/* What is being extracted. */
+	(void)fm_extract_text(app, text, sizeof(text));
+	(void)kl_text_draw_fit(app->text, canvas, left + 16, row + 22, text, 13U, 0, OVERLAY_TASKS_WIDTH - 64, FM_COLOR_TEXT);
+
+	/* The items so far, at the right of the line below. */
+	snprintf(number, sizeof(number), "%lu", app->extract.lines);
+	(void)kl_tr_format(count, sizeof(count), kl_trn("{1} item", "{1} items", app->extract.lines), number, (const char *)NULL);
+	length = strlen(count);
+	width = kl_text_width(app->text, count, length, 12U, 0);
+	(void)kl_text_draw(app->text, canvas, left + OVERLAY_TASKS_WIDTH - 16 - width, row + 44, count, length, 12U, 0, FM_COLOR_TEXT_SECONDARY);
+
+	/* The cancel button at the row's right. */
+	cancel.x = left + OVERLAY_TASKS_WIDTH - 40;
+	cancel.y = row + 12;
+	cancel.width = 26;
+	cancel.height = 26;
+	fm_icon_button(app, canvas, FM_WIDGET_ICON, FM_BUTTON_EXTRACT_CANCEL, &cancel, KL_ICON_CLOSE, 16, KL_BUTTON_ROUND | KL_BUTTON_QUIET);
+	fm_ui_hit(app, &cancel, FM_HIT_BUTTON, FM_BUTTON_EXTRACT_CANCEL);
 }
 
 /*

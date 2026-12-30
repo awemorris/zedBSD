@@ -228,6 +228,7 @@ fm_app_release(
 	/* The operations, stopped and let go, the widgets' input, the hero's pictures, the thumbnails and what the preview read. */
 	fm_cloud_end(app);
 	fm_actions_release(app);
+	fm_extract_close(app);
 	fm_widgets_release(app);
 	if (app->hero_pending != 0)
 		fm_picture_cancel(FM_PICTURE_HERO);
@@ -341,6 +342,7 @@ fm_ui_tick(
 	/* The tasks and the search move on. */
 	fm_cloud_tick(app);
 	(void)fm_actions_tick(app);
+	(void)fm_extract_tick(app);
 	fm_search_tick(app);
 
 	/* The path's field suggests folders once its typing rests. */
@@ -821,6 +823,10 @@ fm_ui_wait(
 		return 20;
 	if (app->task_count > 0)
 		return 0;
+
+	/* The program extracting an archive: looked at again soon. */
+	if (app->extract.process != NULL)
+		return 20;
 	if (app->search.active != 0)
 		return 0;
 	if (app->info_open != 0 && app->info.checksum_state == FM_CHECKSUM_RUNNING)
@@ -1699,7 +1705,7 @@ ui_draw_frame(
 		fm_panes_draw(app, canvas);
 
 	/* The tasks' list at the top right when open (the titlebar's progress control opens it). */
-	if (app->show_tasks != 0 && app->task_count > 0)
+	if (app->show_tasks != 0 && (app->task_count > 0 || app->extract.process != NULL))
 		fm_tasks_draw(app, canvas, app->width - UI_MARGIN - 8, UI_MARGIN + 6);
 
 	/* Quick Look, the information or Help over all of it, and a question over that. */
