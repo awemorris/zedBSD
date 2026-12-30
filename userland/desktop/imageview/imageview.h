@@ -152,7 +152,8 @@ enum iv_action {
 	IV_ACTION_PLAY,
 	IV_ACTION_ABOUT,
 	IV_ACTION_TRASH,
-	IV_ACTION_SLIDESHOW
+	IV_ACTION_SLIDESHOW,
+	IV_ACTION_WALLPAPER
 };
 
 /*
@@ -290,7 +291,8 @@ struct iv_animation {
  * want_trash asks the window to move the image shown to the trash, and
  * want_open_with (-1 for none) to open it in that application of Open
  * With; the window then tells the viewer (iv_app_removed) when the image
- * went (ws128-p005).  A slideshow (slideshow) goes on to the next image
+ * went.  want_wallpaper asks it to set the image shown as the
+ * wallpaper (Settings does it).  A slideshow (slideshow) goes on to the next image
  * every IV_SLIDESHOW_MS, the next step due at slideshow_due; it made the
  * window fill the screen when slideshow_screen is set, and leaves it again
  * when it stops.
@@ -352,6 +354,7 @@ struct iv_app {
 	int want_close;
 	int want_trash;
 	int want_open_with;
+	int want_wallpaper;
 	int slideshow;
 	int slideshow_screen;
 	uint64_t slideshow_due;
@@ -441,6 +444,7 @@ void iv_share_attach(struct kl_app *app, struct kl_window *window);
 int iv_share_trash(const char *path, char *trashed, size_t size);
 int iv_share_openers(const char *path, const char *format, char names[][IV_OPENER_NAME], int capacity);
 int iv_share_open_with(const char *path, const char *format, int index);
+int iv_share_wallpaper(const char *path);
 
 /* The canvas of words and cards (draw.c). */
 void iv_draw(struct iv_app *app, struct iv_canvas *canvas);

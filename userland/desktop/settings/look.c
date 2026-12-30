@@ -137,7 +137,7 @@ static unsigned look_own_found(struct look_own *own, unsigned count, unsigned mo
 static void look_add_own(struct se_app *app, const char *folder, const char *name);
 static void look_rescan(struct se_app *app);
 static void look_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
-static void look_take_picture(struct se_app *app, const char *from);
+static int look_take_picture(struct se_app *app, const char *from);
 
 /*
  * Opens the desktop's settings on the window's display and reads what the
@@ -475,6 +475,45 @@ se_look_choose_picture(
 		look->message_bad = 1;
 		app->dirty = 1;
 	}
+}
+
+/*
+ * Keeps a picture named by another program (Image Viewer, Files) and sets it
+ * as the wallpaper, saying how it went on the page; NULL says its name was
+ * too long to be handed over.
+ */
+void
+se_look_set_picture(
+	struct se_app *app,
+	const char *path)
+{
+	struct se_look *look;
+	int error;
+
+	/* Told on the page whatever happens. */
+	look = &app->look;
+	app->dirty = 1;
+
+	/* Without settings that can be changed a picture could not be set. */
+	if (look->settings == NULL || !look->writable) {
+		(void)snprintf(look->message, sizeof(look->message), "%s", "These settings cannot be changed on this desktop.");
+		look->message_bad = 1;
+		return;
+	}
+
+	/* A path that did not fit the line handed over. */
+	if (path == NULL) {
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("The picture's name is too long."));
+		look->message_bad = 1;
+		return;
+	}
+
+	/* Kept and set; a failure has been told already. */
+	error = look_take_picture(app, path);
+	if (error != 0)
+		return;
+	(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("Wallpaper changed"));
+	look->message_bad = 0;
 }
 
 /*
@@ -1039,9 +1078,9 @@ look_chosen(
 /*
  * Keeps a picture chosen and sets it as the wallpaper.  One that cannot be
  * read as a picture, or cannot be kept, is told on the page and nothing
- * changes.
+ * changes.  Returns 0 or an errno value.
  */
-static void
+static int
 look_take_picture(
 	struct se_app *app,
 	const char *from)
@@ -1075,7 +1114,7 @@ look_take_picture(
 		else
 			(void)kl_tr_format(look->message, sizeof(look->message), kl_tr("The picture could not be saved: {1}"), strerror(error), (const char *)NULL);
 		look->message_bad = 1;
-		return;
+		return error;
 	}
 
 	/* Set, and shown chosen. */
@@ -1086,6 +1125,9 @@ look_take_picture(
 
 	/* The page lists the new picture. */
 	look_rescan(app);
+
+	/* Succeeded: set, or told on the page why not. */
+	return error;
 }
 
 /* Adds a picture to the page's list, its small copy still to be read (the tile shows a stand-in until then). */
