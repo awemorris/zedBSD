@@ -45,6 +45,7 @@ static int grid_names_prepend(struct layout_tree *tree, struct layout_box *box, 
 static void grid_names_clamp(struct css_grid_place *place, int lines, int positioned);
 static void grid_names_settle(struct css_grid_place *place);
 static int grid_names_hold(int number);
+static void grid_names_copy(const struct css_line_names *names, int first, int last, struct css_line_names *out);
 static void grid_names_drop(struct css_track *tracks, int *track_count, struct css_track_repeat *repeat, int count, int left);
 static int grid_names_same(const struct css_grid_place *left, const struct css_grid_place *right);
 
@@ -168,6 +169,84 @@ layout_grid_names(
 		child->grid_placed = 1;
 	}
 	return 0;
+}
+
+/*
+ * Gives the template's names of one line of a grid that is laid out: the
+ * line counts from 0 over the implicit tracks in front and an automatic
+ * repeat's tracks put in count times, neither of which the list of names
+ * holds.  A line of no name (an implicit one) gives none.
+ */
+void
+layout_grid_names_line(
+	const struct layout_box *box,
+	int columns,
+	int line,
+	struct css_line_names *out)
+{
+	const struct css_name_lines *names;
+	const struct css_track_repeat *repeat;
+	const struct css_line_names *named;
+	int leading;
+	int at;
+	int end;
+
+	/* The axis. */
+	names = box->style->row_names;
+	repeat = &box->style->row_repeat;
+	leading = box->grid_leading_rows;
+	if (columns) {
+		names = box->style->column_names;
+		repeat = &box->style->column_repeat;
+		leading = box->grid_leading_columns;
+	}
+
+	/* The line and the repeat's place in the template without the implicit tracks in front. */
+	at = repeat->at - leading;
+	line -= leading;
+	memset(out, 0, sizeof(*out));
+
+	/* The line in the template as written; one between two repetitions has the names of the repeat's end and of its start. */
+	if (repeat->length > 0 && repeat->count > 1) {
+		end = at + repeat->length * repeat->count;
+		if (line > at && line < end) {
+			if ((line - at) % repeat->length == 0) {
+				named = css_name_line(names, at + repeat->length);
+				grid_names_copy(named, 0, repeat->name_end, out);
+				named = css_name_line(names, at);
+				grid_names_copy(named, repeat->name_prefix, CSS_LINE_NAMES, out);
+				return;
+			}
+			line = at + (line - at) % repeat->length;
+		} else if (line >= end) {
+			line -= repeat->length * (repeat->count - 1);
+		}
+	}
+
+	/* The names of the written line. */
+	named = css_name_line(names, line);
+	grid_names_copy(named, 0, CSS_LINE_NAMES, out);
+}
+
+/* Adds one line's names, from first up to last, to a list. */
+static void
+grid_names_copy(
+	const struct css_line_names *names,
+	int first,
+	int last,
+	struct css_line_names *out)
+{
+	int index;
+
+	/* A line with no name has none of them. */
+	if (names == NULL)
+		return;
+
+	/* Each name in the range that the list has room for. */
+	if (last > names->count)
+		last = names->count;
+	for (index = first; index < last && out->count < CSS_LINE_NAMES; index++)
+		out->names[out->count++] = names->names[index];
 }
 
 /*
