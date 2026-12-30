@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* The width under which the window shows the contacts or the timeline, not both. */
 #define PH_VIEW_NARROW		680
@@ -2563,9 +2564,9 @@ view_text(
 
 /*
  * Finds the first web link of a message at or after a byte: http:// or
- * https:// up to a space, a control character or one of "<>, without the
- * marks that end a sentence.  Returns its length and gives its start, or 0
- * for none.
+ * https:// in either case and the characters of a URL after it, without
+ * the marks that end a sentence.  Returns its length and gives its start,
+ * or 0 for none.
  */
 static size_t
 view_link_next(
@@ -2579,15 +2580,14 @@ view_link_next(
 	int stops;
 	int same;
 
-	/* Each place "http" stands. */
-	found = strstr(text + from, "http");
-	while (found != NULL) {
+	/* Each place either scheme may stand. */
+	for (found = text + from; *found != '\0'; found++) {
 		/* One of the two schemes opened. */
 		scheme = 0U;
-		same = strncmp(found, "http://", 7U);
+		same = strncasecmp(found, "http://", 7U);
 		if (same == 0)
 			scheme = 7U;
-		same = strncmp(found, "https://", 8U);
+		same = strncasecmp(found, "https://", 8U);
 		if (same == 0)
 			scheme = 8U;
 
@@ -2605,57 +2605,78 @@ view_link_next(
 				return length;
 			}
 		}
-		found = strstr(found + 1, "http");
 	}
 
 	/* No link. */
 	return 0U;
 }
 
-/* Tells whether a link ends before this byte: a space, a control character, one of "<> or the end. */
+/*
+ * Tells whether a link ends before this byte: the end, or a byte that a
+ * URL does not hold (RFC 3986), as each of Japanese text that goes on
+ * without a space.
+ */
 static int
 view_link_stops(
 	const char *at)
 {
-	unsigned char byte;
-	int wide;
+	const char *mark;
 
-	byte = (unsigned char)*at;
-	if (byte <= 0x20U || byte == 0x7fU || byte == '"' || byte == '<' || byte == '>')
+	/* A letter or a digit. */
+	if ((*at >= 'a' && *at <= 'z') || (*at >= 'A' && *at <= 'Z') || (*at >= '0' && *at <= '9'))
+		return 0;
+
+	/* The end, and any other byte but the marks of a URL. */
+	if (*at == '\0')
+		return 1;
+	mark = strchr("-._~:/?#[]@!$&'()*+,;=%", *at);
+	if (mark == NULL)
 		return 1;
 
-	/* The wide space of Japanese text. */
-	wide = strncmp(at, "\xe3\x80\x80", 3U);
-	if (wide == 0)
-		return 1;
+	/* One of the marks. */
 	return 0;
 }
 
-/* Gives a link's length without the marks at its end that belong to the sentence around it. */
+/*
+ * Gives a link's length without the marks at its end that belong to the
+ * sentence around it.  A closing bracket stays when the link opened it.
+ */
 static size_t
 view_link_trim(
 	const char *link,
 	size_t scheme,
 	size_t length)
 {
-	static const char *const marks[] = {".", ",", ";", ":", "!", "?", ")", "\xe3\x80\x8d", "\xe3\x80\x82", "\xe3\x80\x81"};
-	size_t mark_length;
+	const char *mark;
 	size_t index;
-	int same;
+	size_t open;
 
 	/* One mark after another, while any is at the end. */
-	index = 0U;
-	while (index < sizeof(marks) / sizeof(marks[0])) {
-		mark_length = strlen(marks[index]);
-		if (length >= scheme + mark_length) {
-			same = memcmp(link + length - mark_length, marks[index], mark_length);
-			if (same == 0) {
-				length -= mark_length;
-				index = 0U;
-				continue;
-			}
+	while (length > scheme) {
+		/* Any mark but a closing bracket goes. */
+		mark = strchr(".,;:!?'", link[length - 1U]);
+		if (mark != NULL) {
+			length--;
+			continue;
 		}
-		index++;
+
+		/* Anything else ends the link. */
+		if (link[length - 1U] != ')')
+			break;
+
+		/* The brackets open before the closing one at the end. */
+		open = 0U;
+		for (index = scheme; index < length - 1U; index++) {
+			if (link[index] == '(')
+				open++;
+			else if (link[index] == ')' && open > 0U)
+				open--;
+		}
+
+		/* The link's own bracket stays, the sentence's goes. */
+		if (open > 0U)
+			break;
+		length--;
 	}
 
 	/* What is left. */
