@@ -19,6 +19,10 @@
  * glyph), the lookups of other types, the flags of a lookup and the changes a
  * variable font makes to the values are not followed.
  *
+ * The single adjustments (type 1) of the 'palt' feature, which draw full-width
+ * glyphs in the room their ink needs, are read with it, for the text that asks
+ * for them.
+ *
  * What a pair was found to take is kept in a small table with the file's
  * bytes: the layout, the painting and the caret ask for the same pairs over
  * and over.  Any thread may read and write an entry, which is one word that
@@ -40,12 +44,22 @@
 #define KERN_PAIRS	1024U
 #define KERN_PAIR_SET	((uint64_t)1 << 48)
 
-/* The kerning of a font file: its subtables in the order they apply, each with the number of its lookup, or the pairs of the older table. */
-struct text_kern {
-	unsigned units_per_em;
+/* The type of a lookup that adjusts one glyph, and of one that adjusts a pair. */
+#define KERN_SINGLE	1U
+#define KERN_PAIR	2U
+
+/* The subtables of a feature in the order they apply, each with the number of its lookup. */
+struct kern_list {
 	unsigned count;
 	uint32_t tables[KERN_TABLES];
 	uint16_t lookups[KERN_TABLES];
+};
+
+/* The kerning of a font file (its subtables, or the pairs of the older table), and the proportional alternates of its full-width glyphs. */
+struct text_kern {
+	unsigned units_per_em;
+	struct kern_list kern;
+	struct kern_list palt;
 	uint32_t old_pairs;
 	unsigned old_count;
 	/* The pairs asked for: the glyphs (bits 32 to 47 and 16 to 31), the units they take (0 to 15) and KERN_PAIR_SET. */
@@ -53,10 +67,11 @@ struct text_kern {
 };
 
 static size_t kern_table(const struct wb_buffer *data, const char *tag, size_t least);
-static void kern_read_positions(const struct wb_buffer *data, size_t gpos, struct text_kern *kern);
-static void kern_add_lookup(const struct wb_buffer *data, size_t lookups, unsigned lookup, struct text_kern *kern);
+static void kern_read_positions(const struct wb_buffer *data, size_t gpos, const char *tag, unsigned type, struct kern_list *found);
+static void kern_add_lookup(const struct wb_buffer *data, size_t lookups, unsigned lookup, unsigned wanted, struct kern_list *found);
 static void kern_read_old(const struct wb_buffer *data, size_t table, struct text_kern *kern);
 static int kern_find(const struct wb_buffer *data, const struct text_kern *kern, unsigned first, unsigned second);
+static int kern_single(const struct wb_buffer *data, size_t table, unsigned glyph, int *place, int *advance);
 static int kern_pair(const struct wb_buffer *data, size_t table, unsigned first, unsigned second, int *units);
 static int kern_pair_listed(const struct wb_buffer *data, size_t set, size_t record, size_t advance, unsigned second, int *units);
 static unsigned kern_class(const struct wb_buffer *data, size_t table, unsigned glyph);
@@ -101,11 +116,13 @@ text_kern_read(
 	}
 
 	/* The feature's pairs, else the older table's. */
-	if (gpos != 0)
-		kern_read_positions(data, gpos, kern);
-	if (kern->count == 0 && old != 0)
+	if (gpos != 0) {
+		kern_read_positions(data, gpos, "kern", KERN_PAIR, &kern->kern);
+		kern_read_positions(data, gpos, "palt", KERN_SINGLE, &kern->palt);
+	}
+	if (kern->kern.count == 0 && old != 0)
 		kern_read_old(data, old, kern);
-	if (kern->count == 0 && kern->old_count == 0) {
+	if (kern->kern.count == 0 && kern->old_count == 0 && kern->palt.count == 0) {
 		free(kern);
 		return;
 	}
@@ -152,6 +169,49 @@ text_kern_units(
 	return (int32_t)lroundf((float)units * size * 64.0f / (float)kern->units_per_em);
 }
 
+/*
+ * Reports what the proportional alternate of a glyph of the font file changes, in 1/64 pixels at a size in pixels: how
+ * far right of the pen it is drawn (*place) and how much wider its advance is; both 0 for a glyph without one.
+ */
+void
+text_palt_units(
+	const struct text_bytes *bytes,
+	unsigned glyph,
+	float size,
+	int32_t *place,
+	int32_t *advance)
+{
+	const struct text_kern *kern;
+	float scale;
+	unsigned index;
+	int moved;
+	int wider;
+	int found;
+
+	/* Only a file with the feature. */
+	*place = 0;
+	*advance = 0;
+	kern = bytes->kern;
+	if (kern == NULL || kern->palt.count == 0 || glyph == 0 || glyph > UINT16_MAX)
+		return;
+
+	/* Each lookup's first subtable with the glyph adjusts it. */
+	moved = 0;
+	wider = 0;
+	found = 0;
+	for (index = 0; index < kern->palt.count; index++) {
+		if (index > 0 && kern->palt.lookups[index] != kern->palt.lookups[index - 1U])
+			found = 0;
+		if (!found)
+			found = kern_single(&bytes->data, kern->palt.tables[index], glyph, &moved, &wider);
+	}
+
+	/* From the font's units. */
+	scale = size * 64.0f / (float)kern->units_per_em;
+	*place = (int32_t)lroundf((float)moved * scale);
+	*advance = (int32_t)lroundf((float)wider * scale);
+}
+
 /* Finds a table of at least some length in the font's directory (a collection has none read here); 0 when it is not there. */
 static size_t
 kern_table(
@@ -189,12 +249,14 @@ kern_table(
 	return 0;
 }
 
-/* Reads the pair adjustments of the 'kern' feature of a GPOS table, in the order of its lookup list. */
+/* Reads the adjustments of one type that a feature of a GPOS table makes, in the order of its lookup list. */
 static void
 kern_read_positions(
 	const struct wb_buffer *data,
 	size_t gpos,
-	struct text_kern *kern)
+	const char *tag,
+	unsigned type,
+	struct kern_list *found)
 {
 	unsigned lookups[KERN_LOOKUPS];
 	unsigned lookup_count;
@@ -229,7 +291,7 @@ kern_read_positions(
 	if (!text_table_u16(data, lang_sys + 4U, &named) || !text_table_u16(data, gpos + features, &count))
 		return;
 
-	/* The lookups of the language system's 'kern' features, kept sorted and each once. */
+	/* The lookups of the language system's features of the tag, kept sorted and each once. */
 	lookup_count = 0;
 	for (index = 0; index < named; index++) {
 		if (!text_table_u16(data, lang_sys + 6U + (size_t)index * 2U, &feature) || feature >= count)
@@ -237,7 +299,7 @@ kern_read_positions(
 		record = gpos + features + 2U + (size_t)feature * 6U;
 		if (!text_table_u16(data, record + 4U, &offset))
 			break;
-		if (memcmp((const unsigned char *)data->data + record, "kern", 4U) != 0)
+		if (memcmp((const unsigned char *)data->data + record, tag, 4U) != 0)
 			continue;
 		if (!text_table_u16(data, gpos + features + offset + 2U, &inside))
 			break;
@@ -259,16 +321,17 @@ kern_read_positions(
 
 	/* Their subtables. */
 	for (index = 0; index < lookup_count; index++)
-		kern_add_lookup(data, gpos + list, lookups[index], kern);
+		kern_add_lookup(data, gpos + list, lookups[index], type, found);
 }
 
-/* Adds the pair adjustment subtables of one lookup, or those an extension lookup holds. */
+/* Adds the subtables of one lookup of the wanted type, or those an extension lookup holds. */
 static void
 kern_add_lookup(
 	const struct wb_buffer *data,
 	size_t lookups,
 	unsigned lookup,
-	struct text_kern *kern)
+	unsigned wanted,
+	struct kern_list *found)
 {
 	uint32_t extension;
 	unsigned count;
@@ -280,7 +343,7 @@ kern_add_lookup(
 	size_t table;
 	size_t subtable;
 
-	/* The lookup, when it is in the list and may hold pairs. */
+	/* The lookup, when it is in the list and may be of the type. */
 	if (!text_table_u16(data, lookups, &count) || lookup >= count)
 		return;
 	if (!text_table_u16(data, lookups + 2U + (size_t)lookup * 2U, &offset))
@@ -288,16 +351,16 @@ kern_add_lookup(
 	table = lookups + offset;
 	if (!text_table_u16(data, table, &type) || !text_table_u16(data, table + 4U, &subtables))
 		return;
-	if (type != 2U && type != 9U)
+	if (type != wanted && type != 9U)
 		return;
 
 	/* Each subtable (an extension's points to the subtable it holds, of the type it names). */
-	for (index = 0; index < subtables && kern->count < KERN_TABLES; index++) {
+	for (index = 0; index < subtables && found->count < KERN_TABLES; index++) {
 		if (!text_table_u16(data, table + 6U + (size_t)index * 2U, &offset))
 			return;
 		subtable = table + offset;
 		if (type == 9U) {
-			if (!text_table_u16(data, subtable + 2U, &kind) || kind != 2U)
+			if (!text_table_u16(data, subtable + 2U, &kind) || kind != wanted)
 				continue;
 			if (!text_table_u32(data, subtable + 4U, &extension) || extension > data->length - subtable)
 				continue;
@@ -305,8 +368,8 @@ kern_add_lookup(
 		}
 		if (subtable >= data->length || subtable > UINT32_MAX)
 			continue;
-		kern->lookups[kern->count] = (uint16_t)lookup;
-		kern->tables[kern->count++] = (uint32_t)subtable;
+		found->lookups[found->count] = (uint16_t)lookup;
+		found->tables[found->count++] = (uint32_t)subtable;
 	}
 }
 
@@ -362,19 +425,19 @@ kern_find(
 	int found;
 
 	/* The older table has one value for a pair. */
-	if (kern->count == 0)
+	if (kern->kern.count == 0)
 		return kern_find_old(data, kern, first, second);
 
 	/* The subtables of a lookup that found the pair already are passed over. */
 	total = 0;
 	found = 0;
-	for (index = 0; index < kern->count; index++) {
-		if (index > 0 && kern->lookups[index] != kern->lookups[index - 1U])
+	for (index = 0; index < kern->kern.count; index++) {
+		if (index > 0 && kern->kern.lookups[index] != kern->kern.lookups[index - 1U])
 			found = 0;
 		if (found)
 			continue;
 		units = 0;
-		found = kern_pair(data, kern->tables[index], first, second, &units);
+		found = kern_pair(data, kern->kern.tables[index], first, second, &units);
 		total += units;
 	}
 
@@ -384,6 +447,52 @@ kern_find(
 	if (total < INT16_MIN)
 		total = INT16_MIN;
 	return total;
+}
+
+/*
+ * Looks a glyph up in one single adjustment subtable: one value for all it covers (format 1), or one for each (format
+ * 2).  Reports 1, with the placement and the advance added to *place and *advance, when it has the glyph.
+ */
+static int
+kern_single(
+	const struct wb_buffer *data,
+	size_t table,
+	unsigned glyph,
+	int *place,
+	int *advance)
+{
+	unsigned format;
+	unsigned coverage;
+	unsigned values;
+	unsigned count;
+	unsigned index;
+	unsigned value;
+	size_t at;
+	int covered;
+
+	/* Only a glyph it covers. */
+	if (!text_table_u16(data, table, &format) || !text_table_u16(data, table + 2U, &coverage) || !text_table_u16(data, table + 4U, &values))
+		return 0;
+	covered = text_table_coverage(data, table + coverage, glyph, &index);
+	if (!covered)
+		return 0;
+
+	/* Where its value is. */
+	at = table + 6U;
+	if (format == 2U) {
+		if (!text_table_u16(data, table + 6U, &count) || index >= count)
+			return 0;
+		at = table + 8U + (size_t)index * 2U * (size_t)kern_value_words(values);
+	} else if (format != 1U) {
+		return 0;
+	}
+
+	/* The placement across is the first word of a value, and the advance across follows both placements. */
+	if ((values & 1U) != 0 && text_table_u16(data, at, &value))
+		*place += kern_signed(value);
+	if ((values & 4U) != 0 && text_table_u16(data, at + 2U * (size_t)kern_value_words(values & 3U), &value))
+		*advance += kern_signed(value);
+	return 1;
 }
 
 /*
