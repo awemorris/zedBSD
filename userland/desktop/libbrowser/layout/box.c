@@ -2746,9 +2746,9 @@ layout_font_features(
 
 	/* The proportional alternates are of horizontal text. */
 	palt = box_font_feature(style, "\"palt\"");
-	font->palt = 0;
+	font->alternates = 0U;
 	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-		font->palt = 1;
+		font->alternates = TEXT_ALTERNATE_PALT;
 }
 
 /*
@@ -2779,7 +2779,7 @@ layout_font_of(
 
 	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
 	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
-		font->palt = 0;
+		font->alternates = 0U;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)

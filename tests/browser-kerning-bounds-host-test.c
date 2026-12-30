@@ -86,8 +86,8 @@ ask(
 				taken++;
 		}
 
-		/* The glyph's proportional alternate, which most files have none of. */
-		text_palt_units(&bytes, first, 100.0f, &place, &advance);
+		/* The glyph's alternates, which most files have none of. */
+		text_alternate_units(&bytes, first, TEXT_ALTERNATE_PALT | TEXT_ALTERNATE_HALT | TEXT_ALTERNATE_VPAL | TEXT_ALTERNATE_VHAL, 100.0f, &place, &advance);
 	}
 	free(bytes.kern);
 	return taken;

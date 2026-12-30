@@ -39,7 +39,7 @@
 
 #include <string.h>
 
-static void shape_alternate(struct text_system *system, const struct text_font *font, struct text_glyph *glyph);
+static void shape_alternate(struct text_system *system, const struct text_font *font, unsigned alternates, struct text_glyph *glyph);
 static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
 static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
 static int shape_arabic(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point);
@@ -196,6 +196,7 @@ text_shaped_glyph(
 	struct text_glyph *glyph)
 {
 	uint32_t next;
+	unsigned alternates;
 	size_t after;
 	int error;
 
@@ -209,9 +210,10 @@ text_shaped_glyph(
 	}
 	walk->next_code_point = 0;
 
-	/* The room of its ink alone, when the font is asked for that. */
-	if (walk->font->palt)
-		shape_alternate(walk->system, walk->font, glyph);
+	/* The place and room the alternates asked for give it. */
+	alternates = walk->font->alternates & (TEXT_ALTERNATE_PALT | TEXT_ALTERNATE_HALT);
+	if (alternates != 0U)
+		shape_alternate(walk->system, walk->font, alternates, glyph);
 
 	/* A part of a sign, and the last character of the text, have none after them to be kerned with. */
 	after = shaped->offset + shaped->units;
@@ -282,11 +284,12 @@ text_kern_before(
 	return text_kern_units(face->bytes, glyph->index, other->index, size);
 }
 
-/* Sets a glyph in its proportional alternate, when the file of its face has one: where it is drawn, and its advance. */
+/* Sets a glyph in its alternates, where the file of its face has them: where it is drawn, and its advance. */
 static void
 shape_alternate(
 	struct text_system *system,
 	const struct text_font *font,
+	unsigned alternates,
 	struct text_glyph *glyph)
 {
 	struct text_face *face;
@@ -304,7 +307,7 @@ shape_alternate(
 
 	/* What the file says of it, at the size the face is drawn at. */
 	size = text_face_size(system, glyph->face, font);
-	text_palt_units(face->bytes, glyph->index, size, &place, &advance);
+	text_alternate_units(face->bytes, glyph->index, alternates, size, &place, &advance);
 	glyph->place_units = place;
 	glyph->advance_units += advance;
 }

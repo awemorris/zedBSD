@@ -425,15 +425,22 @@ struct text_chain {
  * those of a face declared as italic do not do again, and which of its pairs of
  * glyphs are not kerned (no_kern): none of them (TEXT_KERN_ALL), all, or those
  * whose second character stands upright in a vertical line, whose kerning
- * across the line says nothing of the room along it.  And whether its
- * full-width glyphs are set in the room their ink needs (palt, the font
- * feature).  With a size adjustment (font_adjust_metric, text_font_adjust),
+ * across the line says nothing of the room along it.  And which alternates of
+ * its glyphs it asks for (alternates, TEXT_ALTERNATE_* bits), such as
+ * full-width glyphs set in the room their ink needs.  With a size adjustment (font_adjust_metric, text_font_adjust),
  * each face draws at the size that makes its metric font_adjust times the
  * font's size, in place of its size-adjust.
  */
 #define TEXT_KERN_ALL		0
 #define TEXT_KERN_NONE		1
 #define TEXT_KERN_TURNED	2
+
+/* The alternates of glyphs a font asks for, by the OpenType feature that names them. */
+#define TEXT_ALTERNATE_PALT	1U
+#define TEXT_ALTERNATE_HALT	2U
+#define TEXT_ALTERNATE_VPAL	4U
+#define TEXT_ALTERNATE_VHAL	8U
+#define TEXT_ALTERNATE_PWID	16U
 
 /* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
 enum text_font_adjust {
@@ -457,7 +464,7 @@ struct text_font {
 	int letter;
 	int slant;
 	int no_kern;
-	int palt;
+	unsigned alternates;
 	int font_adjust_metric;
 	float font_adjust;
 	/* The text's colour as the layers of a colour face take it (0xFF000000 | 0xRRGGBB; 0: not decided, drawn black). */
@@ -909,7 +916,7 @@ void text_tables_read(const struct text_system *system, struct text_face *face);
 /* The kerning of a font file (kern.c). */
 void text_kern_read(struct text_bytes *bytes);
 int32_t text_kern_units(const struct text_bytes *bytes, unsigned first, unsigned second, float size);
-void text_palt_units(const struct text_bytes *bytes, unsigned glyph, float size, int32_t *place, int32_t *advance);
+void text_alternate_units(const struct text_bytes *bytes, unsigned glyph, unsigned alternates, float size, int32_t *place, int32_t *advance);
 
 /* The glyphs of a text (shape.c). */
 void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t start, size_t end, unsigned joins);
