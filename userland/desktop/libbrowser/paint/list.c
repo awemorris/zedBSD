@@ -97,6 +97,10 @@
 #define LIST_SURD_POINTS	9
 #define LIST_SURD_LINES		4
 
+/* The left of the least ink of a root's sign and its width, in em. */
+#define LIST_SURD_LEAST		0.051f
+#define LIST_SURD_WIDTH		0.71f
+
 /* The most bands of pixel rows a root's sign is painted in (a taller one has bands of several rows), and the widest em it is drawn at. */
 #define LIST_SURD_BANDS		4096
 #define LIST_SURD_EM		2048.0f
@@ -5532,6 +5536,7 @@ list_math(
 	layout_unit top;
 	layout_unit line_top;
 	layout_unit line_bottom;
+	layout_unit sign_left;
 
 	/* The line, where math.c placed it in the content box. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -5551,15 +5556,23 @@ list_math(
 		return;
 	}
 
-	/* A root's sign ends where its line starts, and reaches from the line to the content's bottom. */
-	if (box->math_surd != 0)
-		list_surd(walk, box, left + box->math_line[0] - box->math_surd, line_top, top + box->height);
+	/*
+	 * A root's sign ends where its line starts (read from the right, starts
+	 * where its line ends), and reaches from the line to the content's bottom.
+	 */
+	if (box->math_surd == 0)
+		return;
+	sign_left = left + box->math_line[0] - box->math_surd;
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		sign_left = left + box->math_line[0] + box->math_line[2];
+	list_surd(walk, box, sign_left, line_top, top + box->height);
 }
 
 /*
  * Paints a root's sign: a polygon given in em, its two top corners at the
  * line's top and the others above the content's bottom (drawn shorter when
- * the sign is less than 1em tall), rasterized by pixel runs of rows.
+ * the sign is less than 1em tall), rasterized by pixel runs of rows.  Read
+ * from the right, it is turned round.
  */
 static void
 list_surd(
@@ -5604,6 +5617,7 @@ list_surd(
 	int columns_first;
 	int columns_last;
 	int start;
+	int rtl;
 
 	/* The size of the sign, and how far it reaches. */
 	em = box->style->font_size;
@@ -5618,8 +5632,11 @@ list_surd(
 		reach = em;
 
 	/* The corners in pixels, x from the sign's left and y down the page. */
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	for (corner = 0; corner < LIST_SURD_POINTS; corner++) {
 		points[corner][0] = shape[corner][0] * em;
+		if (rtl)
+			points[corner][0] = (LIST_SURD_WIDTH - shape[corner][0]) * em;
 		points[corner][1] = low - shape[corner][1] * reach;
 		if (shape[corner][1] == 1.0f)
 			points[corner][1] = high;
@@ -5631,8 +5648,12 @@ list_surd(
 	step = (last - first + LIST_SURD_BANDS - 1) / LIST_SURD_BANDS;
 	if (step < 1)
 		step = 1;
-	columns_first = (int)floorf(0.051f * em);
-	columns_last = (int)ceilf(0.71f * em);
+	columns_first = (int)floorf(LIST_SURD_LEAST * em);
+	columns_last = (int)ceilf(LIST_SURD_WIDTH * em);
+	if (rtl) {
+		columns_first = 0;
+		columns_last = (int)ceilf((LIST_SURD_WIDTH - LIST_SURD_LEAST) * em);
+	}
 	color = box->style->color;
 
 	/* The runs of each band's pixels. */
@@ -8126,9 +8147,6 @@ list_vertical_glyph(
 	return code_point;
 }
 
-/* The brackets a right-to-left run shows the other way round, in pairs. */
-static const uint32_t list_mirrored[] = { '(', ')', '[', ']', '{', '}', '<', '>', 0xabU, 0xbbU };
-
 /*
  * Turns the glyphs of a piece at a right-to-left level (their starts and ends run from the left, up to width) so that
  * they show from the right; a mark with no advance stays with the character before it (an Arabic or Thaana vowel
@@ -8148,7 +8166,6 @@ list_glyphs_turn(
 	layout_unit base_end;
 	uint32_t mark;
 	size_t index;
-	size_t pair;
 	int rightward;
 
 	base_start = 0;
@@ -8173,12 +8190,7 @@ list_glyphs_turn(
 		base_start = start;
 		base_end = ends[index];
 		glyphs[index].x = list_pen_sub(width, ends[index]);
-		for (pair = 0; pair < sizeof(list_mirrored) / sizeof(list_mirrored[0]); pair++) {
-			if (glyphs[index].code_point == list_mirrored[pair]) {
-				glyphs[index].code_point = list_mirrored[pair ^ 1U];
-				break;
-			}
-		}
+		glyphs[index].code_point = text_mirrored(glyphs[index].code_point);
 	}
 }
 

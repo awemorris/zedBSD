@@ -2831,6 +2831,35 @@ text_font_math(
 }
 
 /*
+ * Gives the mirror image a character is shown by in text read from the right
+ * (brackets, comparisons and set relations of Unicode's Bidi_Mirrored), or the
+ * character itself.
+ */
+uint32_t
+text_mirrored(
+	uint32_t code_point)
+{
+	/* The pairs, each character followed by its mirror image; the table is read and never written. */
+	static const uint32_t pairs[] = {
+		0x0028U, 0x0029U, 0x003cU, 0x003eU, 0x005bU, 0x005dU, 0x007bU, 0x007dU,
+		0x00abU, 0x00bbU, 0x2039U, 0x203aU, 0x2045U, 0x2046U, 0x207dU, 0x207eU,
+		0x208dU, 0x208eU, 0x2208U, 0x220bU, 0x2209U, 0x220cU, 0x2264U, 0x2265U,
+		0x226aU, 0x226bU, 0x227aU, 0x227bU, 0x2282U, 0x2283U, 0x2286U, 0x2287U,
+		0x22a2U, 0x22a3U, 0x2308U, 0x2309U, 0x230aU, 0x230bU, 0x27e6U, 0x27e7U,
+		0x27e8U, 0x27e9U, 0x27eaU, 0x27ebU, 0x3008U, 0x3009U, 0x300aU, 0x300bU,
+		0x300cU, 0x300dU, 0x300eU, 0x300fU, 0x3010U, 0x3011U
+	};
+	size_t index;
+
+	/* The other of its pair. */
+	for (index = 0; index < sizeof(pairs) / sizeof(pairs[0]); index++) {
+		if (pairs[index] == code_point)
+			return pairs[index ^ 1U];
+	}
+	return code_point;
+}
+
+/*
  * Finds the glyph of a character stretched upwards to at least target pixels,
  * or across to about target pixels, from the MATH table's MathVariants (target
  * 0 asks for the smallest): the first size variant as large (across, the one

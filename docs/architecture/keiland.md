@@ -1362,6 +1362,14 @@ A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
 `font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
 length, a percentage or a math function and none of `font-size`'s keywords.
 
+An `mpadded` is a row whose width, height and depth, and whose content's
+place (`lspace`, `voffset`), its attributes override.  In a box wider than its
+content a row keeps the content at its start, the `math` element in the
+middle.  A right-to-left element is laid out as above and then turned round:
+its children and lines go to the other side, a stretched or large bracket is
+drawn by its mirror image (`text_mirrored`) and a root's sign as its polygon
+turned.
+
 ## libbrowser: content that is skipped, and size containment
 
 `content-visibility` lets a box skip its content, and size containment gives it the size of `contain-intrinsic-size` in
