@@ -44,6 +44,13 @@
  * sum is clipped to the samples' range.  The rate is not converted: a
  * source is written at WB_AUDIO_RATE.
  *
+ * A source may be diverted: its owner's reader takes its frames
+ * (wb_audio_source_take) in place of the mixer, which then neither reads
+ * it nor opens the output for it.  Its heard position is reckoned from
+ * what the reader took and when those frames are heard.  While nobody
+ * takes from it for WB_AUDIO_UNPULLED_MS it goes on by the clock, its
+ * frames thrown away, so that its media does not stand still.
+ *
  * A mixer made without WB_AUDIO_THREADED has no thread: its owner calls
  * wb_audio_mixer_pump with its own clock (the unit tests).  The
  * process's mixer (wb_audio_mixer_process) is threaded.
@@ -85,6 +92,9 @@
  * them).
  */
 #define WB_AUDIO_ANCHORS	64U
+
+/* How long a diverted source waits for its reader before it goes on by the clock (ms). */
+#define WB_AUDIO_UNPULLED_MS	200U
 
 /* How a mixer is made (wb_audio_mixer_create). */
 #define WB_AUDIO_THREADED	1U	/* pumped by the browser-audio thread, started with the first source */
@@ -207,6 +217,23 @@ void wb_audio_source_flush(struct wb_audio_source *source);
 void wb_audio_source_play(struct wb_audio_source *source, int playing);
 
 /*
+ * Has a source read by its owner's reader (1) instead of the mixer (0).
+ * Its heard position goes on from where it is; only what was not heard
+ * moves to the new reader.  Frames already in the output's lead (at most
+ * WB_AUDIO_LEAD_FRAMES) may sound twice.  Any thread.
+ */
+void wb_audio_source_divert(struct wb_audio_source *source, int diverted);
+
+/*
+ * Takes up to count frames of a diverted, playing source, its gain applied,
+ * as floats of -1 to 1, side by side; returns how many (0 for a source
+ * that is not diverted or is held, and when it has none).  They are counted
+ * as heard lead_ns after now.  A source nobody takes from goes on by the
+ * clock.  Any thread.
+ */
+size_t wb_audio_source_take(struct wb_audio_source *source, float *frames, size_t count, uint64_t lead_ns);
+
+/*
  * Sets a source's gain, from 0 (muted) to 1 (as written); a value outside
  * is clamped, a NaN taken as 0.  Any thread; the next mix uses it.
  */
@@ -215,7 +242,7 @@ void wb_audio_source_set_gain(struct wb_audio_source *source, float gain);
 /*
  * Tells whether a source is audible: playing, its gain above 0, and its
  * ring holding frames not mixed or read in the last tick (1), or not
- * (0).  Any thread.
+ * (0; a diverted source is not: the mixer does not play it).  Any thread.
  */
 int wb_audio_source_audible(struct wb_audio_source *source);
 

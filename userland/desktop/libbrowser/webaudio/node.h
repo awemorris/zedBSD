@@ -29,10 +29,14 @@ struct webaudio_bus {
 	float *samples;			/* channel after channel, WEBAUDIO_QUANTUM each */
 };
 
-/* What a node's work is given: when the quantum starts and the graph's rate. */
+/*
+ * What a node's work is given: when the quantum starts, the graph's rate and
+ * how long after now (ns) the quantum is heard (0 for one not played).
+ */
 struct webaudio_quantum {
 	uint64_t frame;
 	double rate;
+	uint64_t lead_ns;
 };
 
 /* A kind of node.  The calls are made with the graph's lock held. */
