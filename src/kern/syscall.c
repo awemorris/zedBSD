@@ -10217,6 +10217,8 @@ sys_thread_kill_call(
 {
 	struct thread *target;
 	struct process *process;
+	struct ucred *sender_cred;
+	struct signal_info info;
 	int error;
 
 	target = thread_find_ref((tid_t)args[0]);
@@ -10229,11 +10231,19 @@ sys_thread_kill_call(
 		return -ESRCH;
 	}
 
+	/* Describes the signal as sent by this process, as kill(2) does. */
+	kern_memset(&info, 0, sizeof(info));
+	info.code = SI_USER;
+	info.pid = process->pid;
+	sender_cred = cred_process_ref(process);
+	if (sender_cred != NULL)
+		info.uid = sender_cred->ruid;
+	cred_release(sender_cred);
+
 	/* Sends the signal, or only tests that the thread exists. */
-	if (args[1] == 0)
-		error = 0;
-	else
-		error = signal_send_thread(target, (int)args[1]);
+	error = 0;
+	if (args[1] != 0)
+		error = signal_send_thread_info(target, (int)args[1], &info);
 	thread_release(target);
 
 	/* Reports the outcome of the call. */
