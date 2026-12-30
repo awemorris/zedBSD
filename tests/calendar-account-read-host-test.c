@@ -123,6 +123,7 @@ static void test_again(const char *base);
 static void test_broken(const char *base);
 static void test_missing(const char *base);
 static void test_many(const char *base);
+static void test_made(const char *base);
 
 /*
  * Runs every case in its own directory and reports the failures.
@@ -146,6 +147,7 @@ main(
 	test_broken(argv[1]);
 	test_missing(argv[1]);
 	test_many(argv[1]);
+	test_made(argv[1]);
 
 	if (failures != 0) {
 		printf("calendar-account-read: FAIL (%d)\n", failures);
@@ -1154,6 +1156,85 @@ test_many(
 	at = (int)(seconds * 1000.0);
 	printf("calendar-account-read: read %d items in %d ms\n", TEST_MANY_ITEMS, at);
 	ca_view_free(view);
+	ca_reader_close(reader);
+	account_close(&account);
+}
+
+/*
+ * A change put while its event was still new is shown on the event the
+ * service made of it, and the reader tells the event's key now.
+ */
+static void
+test_made(
+	const char *base)
+{
+	struct account account;
+	struct ca_reader *reader;
+	struct ca_view *view;
+	const struct ca_event *lunch;
+	struct ca_event held;
+	struct ce_changes changes;
+	char work[CE_STREAM_ROOM];
+	char birthdays[CE_STREAM_ROOM];
+	char temporary[128];
+	char mapping[160];
+	char key[64];
+	char now[64];
+	char uuid[37];
+	char short_room[8];
+	int round;
+	int error;
+
+	case_setup(&account, base, "made", work, birthdays);
+	key_of(key, sizeof(key), work, "l");
+	reader = reader_open(&account);
+	view = reader_read(reader);
+	lunch = view_event(view, key);
+	CHECK(lunch != NULL);
+	if (lunch == NULL)
+		exit(1);
+
+	/* The key the event had before the service made it. */
+	(void)snprintf(temporary, sizeof(temporary), "i/%s/new-9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d", work);
+	(void)snprintf(mapping, sizeof(mapping), "a/%s", temporary);
+
+	/* A title change made on the temporary key, while the daemon has not taken it. */
+	held = *lunch;
+	held.key = temporary;
+	change_title(&held, "Dinner", &changes);
+	change_put(&account, &changes, uuid);
+	ce_changes_clear(&changes);
+	ca_view_free(view);
+
+	/* The daemon made the event, under the key the item now has. */
+	account_record(&account, mapping, key);
+
+	error = ca_reader_key(reader, temporary, now, sizeof(now));
+	CHECK(error == 0 && strcmp(now, key) == 0);
+	error = ca_reader_key(reader, key, now, sizeof(now));
+	CHECK(error == 0 && strcmp(now, key) == 0);
+	error = ca_reader_key(reader, temporary, short_room, sizeof(short_room));
+	CHECK(error == ERANGE);
+
+	/* Shown once, both while it waits in incoming/ and once it is in q/. */
+	for (round = 0; round < 2; round++) {
+		if (round == 1)
+			account_take(&account);
+		view = reader_read(reader);
+		CHECK(view != NULL);
+		if (view == NULL)
+			continue;
+		CHECK(view_events(view) == 2U);
+		CHECK(view_event(view, temporary) == NULL);
+		lunch = view_event(view, key);
+		CHECK(lunch != NULL);
+		if (lunch != NULL) {
+			CHECK(strcmp(lunch->group->master->title, "Dinner") == 0);
+			CHECK(lunch->marks == CE_WAITING);
+			CHECK(strcmp(lunch->last, uuid) == 0);
+		}
+		ca_view_free(view);
+	}
 	ca_reader_close(reader);
 	account_close(&account);
 }

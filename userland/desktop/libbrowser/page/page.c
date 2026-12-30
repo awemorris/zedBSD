@@ -2142,7 +2142,16 @@ page_parse_feed(
 	error = html_parser_feed(page->parser, units.data, units.length);
 	page->parse_running = running;
 	wb_units_release(&units);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* The parser has read what came: the observers hear of what it put in. */
+	error = bind_checkpoint_covered(VM_COVER_NONE, page->window);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new bytes are in the document. */
+	return 0;
 }
 
 /* Gives the parser the rest of the document and finishes the parse, which ends. */
@@ -2178,6 +2187,11 @@ page_parse_end(
 	/* An aborted parse leaves the document complete as the abort made it. */
 	if (page->parse_aborted)
 		return 0;
+
+	/* The observers hear of the last of what the parser put in before the document is told to be read. */
+	error = bind_checkpoint_covered(VM_COVER_NONE, page->window);
+	if (error != 0)
+		return error;
 
 	/* The parse is over: the document is interactive before its deferred and async scripts run. */
 	error = bind_window_update_ready_state(page->window, "interactive");

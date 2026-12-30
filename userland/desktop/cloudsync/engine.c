@@ -130,6 +130,9 @@ static int engine_update_change_patch(struct ol_change *change, const struct cl_
 static int engine_link_payload(struct cl_account *account, const char *src_name, const char *dst_name, uint64_t expected_size, int *linked_out);
 static int engine_new_uuid(char uuid[37]);
 static void engine_forget_binned(struct cl_account *account, const char *id);
+static int engine_next_follower(struct cl_account *account, const char *object, uint64_t *after, struct ol_change *follower);
+static void engine_follower_uuid(const struct ol_change *follower, const char *copy, char out[37]);
+static int engine_fork_spoiled(struct cl_account *account, const struct ol_change *change, const char *object, const char *version, const char *copy, int *spoiled, int *left);
 static int engine_fork(struct cl_account *account, const struct ol_change *change, const char *orig_resolved_id, const struct cl_edit *orig_ed, const char *fork_parent, const char *fork_name, struct ol_outcome *outcome);
 static void engine_unwanted(struct cl_account *account, struct cl_line *line, int *discarded_out);
 static unsigned engine_conflict_make(struct cl_account *account, struct cl_line *line, struct ol_change *change, struct cl_edit *ed, struct ol_settle *settle, struct ol_outcome *outcome);
@@ -3099,6 +3102,162 @@ engine_forget_binned(
 	cl_account_unlock(account);
 }
 
+/* Gives the next waiting change after *after that is on object, as object is known now. */
+static int
+engine_next_follower(
+	struct cl_account *account,
+	const char *object,
+	uint64_t *after,
+	struct ol_change *follower)
+{
+	char resolved[1025];
+	int different;
+	int error;
+
+	for (;;) {
+		memset(follower, 0, sizeof(*follower));
+		error = ol_queue_next(account->queue, NULL, *after, follower);
+		if (error != 0)
+			return error;
+		*after = follower->seq;
+
+		/* A change on no object, or on a name that cannot be resolved, is not this one's. */
+		if (follower->object != NULL && follower->object[0] != '\0') {
+			error = engine_resolve_id(account->db, follower->object, resolved, sizeof(resolved), NULL);
+			if (error == 0) {
+				different = strcmp(resolved, object);
+				if (different == 0)
+					return 0;
+			}
+		}
+		ol_change_clear(follower);
+	}
+}
+
+/* Derives the uuid a follower takes on the copy; on another copy it takes another one. */
+static void
+engine_follower_uuid(
+	const struct ol_change *follower,
+	const char *copy,
+	char out[37])
+{
+	uint64_t touched;
+	uint64_t which;
+
+	touched = follower->touched;
+	if (touched == 0ULL)
+		touched = follower->seq;
+	which = strtoull(copy, NULL, 16);
+	engine_uuid(follower->uuid, touched ^ which, out);
+}
+
+/*
+ * Looks at the copy an earlier try of the fork made: spoiled when the user has
+ * worked on it since, left when something on the object has not reached it.
+ */
+static int
+engine_fork_spoiled(
+	struct cl_account *account,
+	const struct ol_change *change,
+	const char *object,
+	const char *version,
+	const char *copy,
+	int *spoiled,
+	int *left)
+{
+	char target[64];
+	char resolved[1025];
+	char fuuid[37];
+	const struct cl_change *waiting;
+	const char *held;
+	struct cl_write write;
+	struct ol_change follower;
+	struct cl_edit edit;
+	uint64_t after;
+	size_t at;
+	int real;
+	int ours;
+	int known;
+	int error;
+
+	*spoiled = 0;
+	*left = 0;
+	(void)snprintf(target, sizeof(target), "new-%s", copy);
+	real = 1;
+	error = engine_resolve_id(account->db, target, resolved, sizeof(resolved), &real);
+	if (error != 0)
+		return error;
+
+	/* The last version the copy's waiting changes hold; it points into the order index. */
+	(void)cl_account_sync_locked(account);
+	held = NULL;
+	at = 0U;
+	for (;;) {
+		error = cl_order_of(account->order, target, &at, &waiting);
+		if (error != 0)
+			break;
+		if (waiting->edit != NULL && waiting->edit->version != NULL && waiting->edit->version[0] != '\0')
+			held = waiting->edit->version;
+	}
+
+	/* A copy not at the service with nothing waiting was given up by the user. */
+	if (real == 0 && at == 0U)
+		*spoiled = 1;
+
+	/* An open write of the copy is the user's work; one of the object is still to be moved. */
+	if (account->store != NULL) {
+		error = cl_store_write_of(account->store, resolved, &write);
+		if (error == 0) {
+			cl_write_clear(&write);
+			*spoiled = 1;
+		} else if (error != ENOENT) {
+			return error;
+		}
+		error = cl_store_write_of(account->store, object, &write);
+		if (error == 0) {
+			cl_write_clear(&write);
+			*left = 1;
+		} else if (error != ENOENT) {
+			return error;
+		}
+	}
+
+	/* The fork put there the change's version or one of its followers'. */
+	ours = 0;
+	if (held != NULL && version != NULL && strcmp(held, version) == 0)
+		ours = 1;
+	after = change->seq;
+	for (;;) {
+		error = engine_next_follower(account, object, &after, &follower);
+		if (error == ENOENT)
+			break;
+		if (error != 0)
+			return error;
+		error = engine_parse_edit(&follower, &edit);
+		if (error != 0) {
+			ol_change_clear(&follower);
+			return error;
+		}
+		if (held != NULL && follower.base != NULL && strcmp(held, follower.base) == 0)
+			ours = 1;
+		if (held != NULL && edit.version != NULL && strcmp(held, edit.version) == 0)
+			ours = 1;
+
+		/* A follower the queue does not know under this copy has not reached it. */
+		engine_follower_uuid(&follower, copy, fuuid);
+		known = ol_queue_knows(account->queue, fuuid);
+		if (known == 0)
+			*left = 1;
+		cl_edit_clear(&edit);
+		ol_change_clear(&follower);
+	}
+	if (held != NULL && ours == 0)
+		*spoiled = 1;
+
+	/* Succeeded: spoiled and left tell what the retry may do. */
+	return 0;
+}
+
 /*
  * Splits local bytes and following queued/open edits onto a new forked object
  * under account->lock so both local and remote contents survive a conflict.
@@ -3114,6 +3273,7 @@ engine_fork(
 	struct ol_outcome *outcome)
 {
 	char uuid2[37];
+	char next[37];
 	char object2[64];
 	char target_obj[1025];
 	int obj2_resolved;
@@ -3126,20 +3286,46 @@ engine_fork(
 	uint64_t after_seq;
 	struct ol_change fch;
 	struct cl_edit fed;
-	char f_res[1025];
 	char fuuid[37];
 	int f_linked;
 	char f_dst_path[4096];
 	struct ol_change mv_ch;
 	uint64_t mv_seq;
+	int known;
+	int spoiled;
+	int left;
 	int fail_err;
 	int error;
 
 	cl_account_lock(account);
 
-	/* Step 1: derives deterministic uuid2 and object2 from uuid and touched. */
+	/* Step 1: derives deterministic uuid2 from uuid and touched, going on with the newest copy an earlier try made. */
 	touched_val = (change->touched != 0ULL) ? change->touched : change->seq;
 	engine_uuid(change->uuid, touched_val, uuid2);
+	engine_uuid(uuid2, touched_val, next);
+	for (;;) {
+		known = ol_queue_knows(account->queue, next);
+		if (known == 0)
+			break;
+		memcpy(uuid2, next, sizeof(uuid2));
+		engine_uuid(uuid2, touched_val, next);
+	}
+
+	/* A copy the user has worked on stays as it is; what is still on the object goes to another. */
+	spoiled = 0;
+	known = ol_queue_knows(account->queue, uuid2);
+	if (known != 0) {
+		error = engine_fork_spoiled(account, change, orig_resolved_id, orig_ed->version, uuid2, &spoiled, &left);
+		if (error != 0) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+		if (spoiled != 0 && left != 0) {
+			memcpy(uuid2, next, sizeof(uuid2));
+			spoiled = 0;
+		}
+	}
 	(void)snprintf(object2, sizeof(object2), "new-%s", uuid2);
 	CL_ENG_STOP("fork_after_step1");
 
@@ -3212,26 +3398,16 @@ engine_fork(
 		return -1;
 	}
 
-	/* Step 4: migrates later queued changes on orig_resolved_id in seq order. */
+	/* Step 4: copies later queued changes on orig_resolved_id to the copy in seq order. */
 	after_seq = change->seq;
 	for (;;) {
-		memset(&fch, 0, sizeof(fch));
-		error = ol_queue_next(account->queue, NULL, after_seq, &fch);
+		error = engine_next_follower(account, orig_resolved_id, &after_seq, &fch);
 		if (error == ENOENT)
 			break;
 		if (error != 0) {
 			cl_account_unlock(account);
 			outcome->kind = OL_FAILED;
 			return -1;
-		}
-		after_seq = fch.seq;
-
-		f_res[0] = '\0';
-		if (fch.object == NULL || fch.object[0] == '\0' ||
-		    engine_resolve_id(account->db, fch.object, f_res, sizeof(f_res), NULL) != 0 ||
-		    strcmp(f_res, orig_resolved_id) != 0) {
-			ol_change_clear(&fch);
-			continue;
 		}
 
 		fail_err = CL_ENG_FAIL("fork_step4_add_fail");
@@ -3253,8 +3429,7 @@ engine_fork(
 			fed.tree = 0;
 		}
 
-		touched_val = (fch.touched != 0ULL) ? fch.touched : fch.seq;
-		engine_uuid(fch.uuid, touched_val, fuuid);
+		engine_follower_uuid(&fch, uuid2, fuuid);
 
 		f_linked = 0;
 		f_dst_path[0] = '\0';
@@ -3293,25 +3468,9 @@ engine_fork(
 			return -1;
 		}
 		CL_ENG_STOP("fork_after_step4_add");
-
-		fail_err = CL_ENG_FAIL("fork_step4_discard_fail");
-		if (fail_err != 0) {
-			ol_change_clear(&fch);
-			cl_account_unlock(account);
-			outcome->kind = OL_FAILED;
-			return -1;
-		}
-
-		error = ol_queue_discard(account->queue, fch.seq);
 		ol_change_clear(&fch);
-		if (error != 0) {
-			cl_account_unlock(account);
-			outcome->kind = OL_FAILED;
-			return -1;
-		}
-		(void)cl_account_sync_locked(account);
-		CL_ENG_STOP("fork_after_step4_discard");
 	}
+	(void)cl_account_sync_locked(account);
 
 	/* Step 5: moves cached copy, active write, tree node, and open handles. */
 	fail_err = CL_ENG_FAIL("fork_step5_fail");
@@ -3321,7 +3480,8 @@ engine_fork(
 		return -1;
 	}
 
-	if (account->store != NULL) {
+	/* A copy of the user's own, with nothing left to move onto it, keeps its cache. */
+	if (account->store != NULL && spoiled == 0) {
 		if (obj2_resolved != 0) {
 			error = cl_store_forked(account->store, orig_resolved_id, object2, fork_parent, fork_name);
 			if (error == 0)
@@ -3337,6 +3497,28 @@ engine_fork(
 	}
 	CL_ENG_STOP("fork_after_step5_store");
 
+	/* Step 6: discards the originals only now that the copy holds them all. */
+	after_seq = change->seq;
+	for (;;) {
+		error = engine_next_follower(account, orig_resolved_id, &after_seq, &fch);
+		if (error == ENOENT)
+			break;
+		if (error == 0) {
+			ol_change_clear(&fch);
+			error = CL_ENG_FAIL("fork_step6_fail");
+		}
+		if (error == 0)
+			error = ol_queue_discard(account->queue, after_seq);
+		if (error != 0) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+		(void)cl_account_sync_locked(account);
+		CL_ENG_STOP("fork_after_step6_discard");
+	}
+
+	/* Step 7: the file number goes with the user's bytes, and the holders are told. */
 	if (account->tree != NULL) {
 		error = cl_tree_forked(account->tree, orig_resolved_id, target_obj);
 		if (error != 0 && error != ENOENT) {
@@ -3350,7 +3532,7 @@ engine_fork(
 	(void)cl_account_sync_locked(account);
 	if (account->hooks.moved != NULL)
 		account->hooks.moved(account->hooks.context, orig_resolved_id, target_obj);
-	CL_ENG_STOP("fork_before_step6");
+	CL_ENG_STOP("fork_before_done");
 
 	cl_account_unlock(account);
 	cl_account_wake_senders(account);

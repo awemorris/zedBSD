@@ -50,6 +50,7 @@ struct ca_reader;		/* one thread's */
 
 int ca_reader_open(const char *directory, const struct ol_card *card, struct ca_reader **reader);	/* ENOENT, ENOTSUP, ENOMEM and errors of the table */
 int ca_reader_read(struct ca_reader *reader, struct ca_view **view);	/* the caller's; NULL: nothing changed since the last one */
+int ca_reader_key(struct ca_reader *reader, const char *key, char *now, size_t room);	/* the key as it is now, the same one if unchanged; ERANGE, ENOMEM */
 void ca_reader_close(struct ca_reader *reader);
 void ca_view_free(struct ca_view *view);
 

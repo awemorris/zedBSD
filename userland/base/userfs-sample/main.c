@@ -6,19 +6,31 @@
  */
 
 /*
- * userfs-sample: a read-only file system made with libuserfs, which treats
- * the tree under a source directory as if it were far away.  Attributes and
- * lists are answered from the source, and the bytes of a file are copied into
- * its local file only when they are read.
+ * userfs-sample: a file system made with libuserfs, which treats the tree
+ * under a source directory as if it were far away.  Attributes and lists are
+ * answered from the source, and the bytes of a file are copied into its local
+ * file, in the cache directory, only when they are read.
+ *
+ * Changes of names and attributes go to the source at once.  Before the bytes
+ * of a file change, the change is recorded in the cache directory; when the
+ * file is closed, the local file is copied over its source.  A change a
+ * daemon left behind is put back right after the next mount (journal.h).
  *
  * The source is only walked with openat() and O_NOFOLLOW, one component at a
  * time, so that nothing outside it is shown.  Node numbers are given to paths
- * once and never used again.
+ * once and never used again: a removed or replaced file keeps its number, and
+ * a new file of the same name gets another one.
+ *
+ * Locks: receive orders the taking of requests, so that the OPEN after a
+ * RELEASE of the same node waits for it; names is held over a check and
+ * change of the source and of the record; lock guards the tables.  They are
+ * taken in this order.
  */
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -30,6 +42,7 @@
 #include <unistd.h>
 
 #include "../libuserfs/userfs.h"
+#include "journal.h"
 
 /* The threads that serve unless -t says otherwise, and the most it may say. */
 #define SAMPLE_THREADS			4U
@@ -38,20 +51,30 @@
 /* How long a mount left busy by an earlier daemon is waited for. */
 #define SAMPLE_WAIT_SECONDS		10U
 
-/* The name the local files have before they are unlinked. */
-#define SAMPLE_CACHE_TEMPLATE		"/userfs-sample.XXXXXX"
+/* The name of a new local file, after the cache directory. */
+#define SAMPLE_CACHE_TEMPLATE		"/" JOURNAL_CACHE_PREFIX "XXXXXX"
+
+/* The file the value of this boot is kept in, unless -b says otherwise. */
+#define SAMPLE_BOOT_FORMAT		"/run/user/%lu/userfs-sample.boot"
 
 /* A path of the source, which owns the node number that is its index plus one. */
 struct sample_node {
 	char *path;				/* relative to the source; "" is its top */
 	uint32_t type;				/* S_IFREG or S_IFDIR */
+	int dead;				/* removed or replaced: the number is not given again */
+	unsigned releasing;			/* RELEASEs of its contents under way */
+	struct userfs_attr last;		/* what a dead node had */
 };
 
-/* A content the kernel uses: the source file its bytes are read from. */
+/* A content the kernel uses: the source file its bytes are read from, and its local file. */
 struct sample_content {
 	struct sample_content *next;
 	uint64_t content;
-	int source;
+	uint64_t node;
+	int source;				/* -1 when it began empty */
+	int local;
+	char cache[32];				/* the local file's name; "" once unlinked */
+	int modifying;				/* the record says it changes */
 	unsigned references;			/* the list, and each fetch */
 };
 
@@ -59,10 +82,17 @@ struct sample_content {
 struct sample {
 	int source;				/* the source directory */
 	const char *cache;			/* where the local files are made */
+	int readonly;
+	struct journal *journal;		/* NULL when read-only */
+	char boot[JOURNAL_BOOT_LENGTH + 1U];
 	unsigned long delay_usec;		/* per unit fetched */
 	unsigned failures;			/* of 100 units */
 	struct userfs_session *session;
 	int wake[2];				/* a byte here ends the serving threads */
+	pthread_mutex_t receive;		/* of taking a request */
+	pthread_key_t receiving;		/* set while this thread holds receive */
+	pthread_mutex_t names;			/* of changes of the source and the record */
+	pthread_cond_t released;		/* with lock: a node's releasing went down */
 
 	pthread_mutex_t lock;			/* of what follows */
 	struct sample_node *nodes;
@@ -74,20 +104,44 @@ struct sample {
 
 static int sample_lookup(void *context, struct userfs_call *call, uint64_t directory, const char *name);
 static int sample_getattr(void *context, struct userfs_call *call, uint64_t node);
+static int sample_setattr(void *context, struct userfs_call *call, uint64_t node, uint32_t flags,
+    const struct userfs_attr *attr);
+static int sample_modify(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
+static int sample_sync(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
+static int sample_create(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
+static int sample_mkdir(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
+static int sample_unlink(void *context, struct userfs_call *call, uint64_t directory, const char *name);
+static int sample_rmdir(void *context, struct userfs_call *call, uint64_t directory, const char *name);
+static int sample_rename(void *context, struct userfs_call *call, uint64_t from, const char *name, uint64_t to,
+    const char *new_name, uint32_t flags);
 static int sample_opendir(void *context, struct userfs_call *call, uint64_t node);
 static int sample_open(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint32_t flags);
 static int sample_fetch(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint64_t offset,
     uint64_t length);
 static void sample_release(void *context, uint64_t node, uint64_t content, uint32_t flags, const struct userfs_attr *attr);
+static void sample_received(struct sample *sample);
+static int sample_hidden(const char *name);
 static uint64_t sample_number(struct sample *sample, const char *path, uint32_t type);
-static int sample_path(struct sample *sample, uint64_t node, const char **path, uint32_t *type);
+static int sample_path(struct sample *sample, uint64_t node, char *path, size_t room, uint32_t *type, int *dead);
 static char *sample_child(const char *parent, const char *name);
-static int sample_open_parent(const struct sample *sample, const char *path, int *directory, const char **leaf);
+static int sample_child_of(struct sample *sample, uint64_t directory, const char *name, char *path, size_t room);
+static struct sample_content *sample_content_find(struct sample *sample, uint64_t content);
+static void sample_overlay(struct sample *sample, uint64_t node, struct userfs_attr *attr);
+static int sample_record(struct sample *sample, const struct sample_content *content, const char *path, int modifying);
+static uint64_t sample_forget(struct sample *sample, const char *path, const struct stat *status,
+    struct userfs_attr *attr);
+static void sample_move(struct sample *sample, const char *from, const char *to);
+static int sample_remove(struct sample *sample, struct userfs_call *call, uint64_t directory, const char *name,
+    int flag);
+static void sample_copy_back(struct sample *sample, struct sample_content *content, const struct userfs_attr *attr);
 static int sample_open_path(const struct sample *sample, const char *path, int flags, int *descriptor);
+static int sample_open_parent(const struct sample *sample, const char *path, int *directory, const char **leaf);
+static int sample_make(struct sample *sample, struct userfs_call *call, uint64_t directory, const char *name,
+    uint32_t mode, int folder);
 static int sample_stat(const struct sample *sample, const char *path, struct stat *status);
 static void sample_attributes(const struct stat *status, uint64_t node, struct userfs_attr *attr);
 static int sample_list(struct sample *sample, const char *path, DIR *stream, struct userfs_list *list);
-static int sample_temporary(const struct sample *sample, off_t size, int *descriptor);
+static int sample_temporary(const struct sample *sample, off_t size, struct sample_content *content);
 static void sample_content_put(struct sample *sample, struct sample_content *content);
 static int sample_fetch_units(struct sample *sample, const struct sample_content *content, uint64_t offset, uint64_t length);
 static int sample_mount_point(const char *directory);
@@ -98,9 +152,17 @@ static void sample_usage(void);
 static const struct userfs_operations sample_operations = {
 	.lookup = sample_lookup,
 	.getattr = sample_getattr,
+	.setattr = sample_setattr,
 	.opendir = sample_opendir,
 	.open = sample_open,
 	.fetch = sample_fetch,
+	.modify = sample_modify,
+	.sync = sample_sync,
+	.create = sample_create,
+	.mkdir = sample_mkdir,
+	.unlink = sample_unlink,
+	.rmdir = sample_rmdir,
+	.rename = sample_rename,
 	.release = sample_release
 };
 
@@ -119,6 +181,8 @@ main(
 	unsigned i;
 	const char *mount_point;
 	const char *cache;
+	const char *boot_path;
+	char default_boot[64];
 	sigset_t signals;
 	int flags;
 	int option;
@@ -126,10 +190,18 @@ main(
 	int error;
 
 	threads_wanted = SAMPLE_THREADS;
-	while ((option = getopt(argc, argv, "rd:f:t:")) != -1) {
+	cache = NULL;
+	boot_path = NULL;
+	while ((option = getopt(argc, argv, "rc:b:d:f:t:")) != -1) {
 		switch (option) {
 		case 'r':
-			/* The mount is read-only either way. */
+			sample.readonly = 1;
+			break;
+		case 'c':
+			cache = optarg;
+			break;
+		case 'b':
+			boot_path = optarg;
 			break;
 		case 'd':
 			if (sample_number_option(optarg, 1000000000UL, &sample.delay_usec) != 0) {
@@ -155,18 +227,28 @@ main(
 			return 2;
 		}
 	}
-	if (argc - optind != 2) {
+	if (argc - optind != 2 || (cache == NULL && sample.readonly == 0)) {
 		sample_usage();
 		return 2;
 	}
 	mount_point = argv[optind + 1];
 
-	cache = getenv("TMPDIR");
-	if (cache == NULL || cache[0] == '\0')
-		cache = "/tmp";
+	if (cache == NULL) {
+		cache = getenv("TMPDIR");
+		if (cache == NULL || cache[0] == '\0')
+			cache = "/tmp";
+	}
 	sample.cache = cache;
 
 	error = pthread_mutex_init(&sample.lock, NULL);
+	if (error == 0)
+		error = pthread_mutex_init(&sample.receive, NULL);
+	if (error == 0)
+		error = pthread_mutex_init(&sample.names, NULL);
+	if (error == 0)
+		error = pthread_cond_init(&sample.released, NULL);
+	if (error == 0)
+		error = pthread_key_create(&sample.receiving, NULL);
 	if (error != 0) {
 		fprintf(stderr, "userfs-sample: %s\n", strerror(error));
 		return 1;
@@ -176,6 +258,23 @@ main(
 	if (sample.source < 0) {
 		fprintf(stderr, "userfs-sample: %s: %s\n", argv[optind], strerror(errno));
 		return 1;
+	}
+
+	if (sample.readonly == 0) {
+		if (boot_path == NULL) {
+			(void)snprintf(default_boot, sizeof(default_boot), SAMPLE_BOOT_FORMAT, (unsigned long)getuid());
+			boot_path = default_boot;
+		}
+
+		/* A value that cannot be kept makes the next daemon treat this one as a stopped machine. */
+		error = journal_boot(boot_path, sample.boot);
+		if (error != 0)
+			fprintf(stderr, "userfs-sample: %s: %s\n", boot_path, strerror(error));
+		error = journal_open(sample.cache, &sample.journal);
+		if (error != 0) {
+			fprintf(stderr, "userfs-sample: %s: %s\n", sample.cache, strerror(error));
+			return 1;
+		}
 	}
 
 	/* The top of the source is the root node, the first number. */
@@ -203,12 +302,19 @@ main(
 	memset(&options, 0, sizeof(options));
 	options.directory = mount_point;
 	options.name = "userfs-sample";
-	options.flags = USERFS_MOUNT_READONLY;
+	options.flags = sample.readonly != 0 ? USERFS_MOUNT_READONLY : 0U;
 	options.wait_seconds = SAMPLE_WAIT_SECONDS;
 	error = userfs_session_open(&options, &sample_operations, &sample, &sample.session);
 	if (error != 0) {
 		fprintf(stderr, "userfs-sample: cannot mount on %s: %s\n", mount_point, strerror(error));
 		return 1;
+	}
+
+	/* Once mounted, nothing writes what an earlier daemon left, and nothing is served before it is back. */
+	if (sample.journal != NULL) {
+		error = journal_recover(sample.journal, sample.source, sample.cache, sample.boot);
+		if (error != 0)
+			fprintf(stderr, "userfs-sample: not every change could be put back: %s\n", strerror(error));
 	}
 
 	/* Threads wait in poll(), so that they can be told to end. */
@@ -245,6 +351,7 @@ main(
 		(void)pthread_join(threads[i], NULL);
 
 	userfs_session_close(sample.session);
+	journal_close(sample.journal);
 
 	/* Succeeded: the mount is given up. */
 	return 0;
@@ -261,29 +368,304 @@ sample_lookup(
 	struct sample *sample;
 	struct userfs_attr attr;
 	struct stat status;
-	const char *parent;
-	uint32_t type;
+	char path[PATH_MAX];
 	uint64_t node;
-	char *path;
 	int error;
 
 	sample = context;
-	error = sample_path(sample, directory, &parent, &type);
+	sample_received(sample);
+	if (sample_hidden(name) != 0)
+		return ENOENT;
+
+	error = sample_child_of(sample, directory, name, path, sizeof(path));
+	if (error == 0)
+		error = sample_stat(sample, path, &status);
+	if (error != 0)
+		return error;
+	node = sample_number(sample, path, (uint32_t)(status.st_mode & S_IFMT));
+	if (node == 0U)
+		return EIO;
+
+	sample_attributes(&status, node, &attr);
+	sample_overlay(sample, node, &attr);
+	(void)userfs_answer_attr(call, &attr);
+
+	/* Succeeded: the call is answered. */
+	return 0;
+}
+
+/* Answers the attributes of a node; a removed one has what it had. */
+static int
+sample_getattr(
+	void *context,
+	struct userfs_call *call,
+	uint64_t node)
+{
+	struct sample *sample;
+	struct userfs_attr attr;
+	struct stat status;
+	char path[PATH_MAX];
+	uint32_t type;
+	int dead;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+	error = sample_path(sample, node, path, sizeof(path), &type, &dead);
 	if (error != 0)
 		return error;
 
-	path = sample_child(parent, name);
-	if (path == NULL)
+	if (dead != 0) {
+		(void)pthread_mutex_lock(&sample->lock);
+		attr = sample->nodes[node - 1U].last;
+		(void)pthread_mutex_unlock(&sample->lock);
+	} else {
+		/* A path that is gone, or is now another kind of file, is a node that is gone. */
+		error = sample_stat(sample, path, &status);
+		if (error == ENOENT || (error == 0 && (uint32_t)(status.st_mode & S_IFMT) != type))
+			return ESTALE;
+		if (error != 0)
+			return error;
+		sample_attributes(&status, node, &attr);
+	}
+
+	sample_overlay(sample, node, &attr);
+	(void)userfs_answer_attr(call, &attr);
+
+	/* Succeeded: the call is answered. */
+	return 0;
+}
+
+/* Changes the mode or the times of a source file, and of the local file in use. */
+static int
+sample_setattr(
+	void *context,
+	struct userfs_call *call,
+	uint64_t node,
+	uint32_t flags,
+	const struct userfs_attr *attr)
+{
+	struct sample *sample;
+	struct sample_content *content;
+	struct userfs_attr answer;
+	struct timespec times[2];
+	struct stat status;
+	const char *leaf;
+	char path[PATH_MAX];
+	uint32_t type;
+	int directory;
+	int dead;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+
+	times[0].tv_sec = 0;
+	times[0].tv_nsec = UTIME_OMIT;
+	times[1] = times[0];
+	if ((flags & USERFS_SET_ATIME) != 0U) {
+		times[0].tv_sec = (time_t)attr->atime;
+		times[0].tv_nsec = (long)attr->atime_nsec;
+	}
+	if ((flags & USERFS_SET_MTIME) != 0U) {
+		times[1].tv_sec = (time_t)attr->mtime;
+		times[1].tv_nsec = (long)attr->mtime_nsec;
+	}
+
+	(void)pthread_mutex_lock(&sample->names);
+	error = sample_path(sample, node, path, sizeof(path), &type, &dead);
+
+	/* A removed file has only what it had, which takes the change. */
+	if (error == 0 && dead != 0) {
+		(void)pthread_mutex_lock(&sample->lock);
+		if ((flags & USERFS_SET_MODE) != 0U)
+			sample->nodes[node - 1U].last.mode =
+			    (sample->nodes[node - 1U].last.mode & S_IFMT) | (attr->mode & 0777U);
+		if ((flags & USERFS_SET_MTIME) != 0U) {
+			sample->nodes[node - 1U].last.mtime = attr->mtime;
+			sample->nodes[node - 1U].last.mtime_nsec = attr->mtime_nsec;
+		}
+		answer = sample->nodes[node - 1U].last;
+		(void)pthread_mutex_unlock(&sample->lock);
+	}
+
+	if (error == 0 && dead == 0) {
+		error = sample_open_parent(sample, path, &directory, &leaf);
+		if (error == 0) {
+			if ((flags & USERFS_SET_MODE) != 0U && fchmodat(directory, leaf, (mode_t)(attr->mode & 0777U), 0) != 0)
+				error = errno;
+			if (error == 0 && (flags & (USERFS_SET_ATIME | USERFS_SET_MTIME)) != 0U &&
+			    utimensat(directory, leaf, times, AT_SYMLINK_NOFOLLOW) != 0)
+				error = errno;
+			(void)close(directory);
+		}
+		if (error == 0)
+			error = sample_stat(sample, path, &status);
+		if (error == 0)
+			sample_attributes(&status, node, &answer);
+	}
+
+	/* The local file holds the time the node shows while it is in use. */
+	if (error == 0 && (flags & USERFS_SET_MTIME) != 0U) {
+		(void)pthread_mutex_lock(&sample->lock);
+		for (content = sample->contents; content != NULL; content = content->next) {
+			if (content->node == node && content->modifying != 0)
+				(void)futimens(content->local, times);
+		}
+		(void)pthread_mutex_unlock(&sample->lock);
+	}
+	(void)pthread_mutex_unlock(&sample->names);
+	if (error != 0)
+		return error;
+
+	sample_overlay(sample, node, &answer);
+	(void)userfs_answer_attr(call, &answer);
+
+	/* Succeeded: the call is answered. */
+	return 0;
+}
+
+/* Records that a file is about to change, before the kernel writes it. */
+static int
+sample_modify(
+	void *context,
+	struct userfs_call *call,
+	uint64_t node,
+	uint64_t content)
+{
+	struct sample *sample;
+	struct sample_content *held;
+	char path[PATH_MAX];
+	uint32_t type;
+	int dead;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+	held = sample_content_find(sample, content);
+	if (held == NULL)
 		return EIO;
 
-	error = sample_stat(sample, path, &status);
+	/* The local file holds every byte now; it is made durable before the record says so. */
+	error = 0;
+	if (fsync(held->local) != 0)
+		error = errno;
+
+	(void)pthread_mutex_lock(&sample->names);
+	if (error == 0)
+		error = sample_path(sample, node, path, sizeof(path), &type, &dead);
+
+	/* A removed file is never copied back, so nothing is recorded for it. */
+	if (error == 0 && dead == 0)
+		error = sample_record(sample, held, path, 1);
+	if (error == 0 && dead == 0)
+		held->modifying = 1;
+	(void)pthread_mutex_unlock(&sample->names);
+	sample_content_put(sample, held);
+	if (error != 0)
+		return error;
+
+	(void)userfs_answer_done(call);
+
+	/* Succeeded: the call is answered. */
+	return 0;
+}
+
+/* Makes what was answered survive a power failure; the record already does. */
+static int
+sample_sync(
+	void *context,
+	struct userfs_call *call,
+	uint64_t node,
+	uint64_t content)
+{
+	struct sample *sample;
+	struct sample_content *held;
+	char path[PATH_MAX];
+	uint32_t type;
+	int descriptor;
+	int dead;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+
+	error = 0;
+	held = sample_content_find(sample, content);
+	if (held != NULL) {
+		if (fsync(held->local) != 0)
+			error = errno;
+		sample_content_put(sample, held);
+	} else {
+		/* A directory, or a file with no content: its place in the source. */
+		error = sample_path(sample, node, path, sizeof(path), &type, &dead);
+		if (error == 0 && dead == 0) {
+			error = sample_open_path(sample, path, O_RDONLY, &descriptor);
+			if (error == 0) {
+				if (fsync(descriptor) != 0)
+					error = errno;
+				(void)close(descriptor);
+			}
+		}
+	}
+	if (error != 0)
+		return error;
+
+	(void)userfs_answer_done(call);
+
+	/* Succeeded: the call is answered. */
+	return 0;
+}
+
+/* Makes a new file or directory in the source. */
+static int
+sample_make(
+	struct sample *sample,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name,
+	uint32_t mode,
+	int folder)
+{
+	struct userfs_attr attr;
+	struct stat status;
+	const char *leaf;
+	char path[PATH_MAX];
+	uint64_t node;
+	int parent;
+	int made;
+	int error;
+
+	if (sample_hidden(name) != 0)
+		return EINVAL;
+
+	(void)pthread_mutex_lock(&sample->names);
+	error = sample_child_of(sample, directory, name, path, sizeof(path));
+	parent = -1;
+	if (error == 0)
+		error = sample_open_parent(sample, path, &parent, &leaf);
+	if (error == 0 && folder != 0 && mkdirat(parent, leaf, (mode_t)(mode & 0777U)) != 0)
+		error = errno;
+	if (error == 0 && folder == 0) {
+		made = openat(parent, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777U));
+		if (made < 0)
+			error = errno;
+		else
+			(void)close(made);
+	}
+	if (error == 0 && fsync(parent) != 0)
+		error = errno;
+	if (parent >= 0)
+		(void)close(parent);
+	if (error == 0)
+		error = sample_stat(sample, path, &status);
 	node = 0U;
 	if (error == 0) {
 		node = sample_number(sample, path, (uint32_t)(status.st_mode & S_IFMT));
 		if (node == 0U)
 			error = EIO;
 	}
-	free(path);
+	(void)pthread_mutex_unlock(&sample->names);
 	if (error != 0)
 		return error;
 
@@ -294,34 +676,213 @@ sample_lookup(
 	return 0;
 }
 
-/* Answers the attributes of a node. */
+/* Makes a new, empty file. */
 static int
-sample_getattr(
+sample_create(
 	void *context,
 	struct userfs_call *call,
-	uint64_t node)
+	uint64_t directory,
+	const char *name,
+	uint32_t mode)
 {
 	struct sample *sample;
-	struct userfs_attr attr;
-	struct stat status;
-	const char *path;
-	uint32_t type;
 	int error;
 
 	sample = context;
-	error = sample_path(sample, node, &path, &type);
+	sample_received(sample);
+	error = sample_make(sample, call, directory, name, mode, 0);
+
+	/* Reports 0 once the call is answered. */
+	return error;
+}
+
+/* Makes a new directory. */
+static int
+sample_mkdir(
+	void *context,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name,
+	uint32_t mode)
+{
+	struct sample *sample;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+	error = sample_make(sample, call, directory, name, mode, 1);
+
+	/* Reports 0 once the call is answered. */
+	return error;
+}
+
+/* Removes a file. */
+static int
+sample_unlink(
+	void *context,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name)
+{
+	struct sample *sample;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+	error = sample_remove(sample, call, directory, name, 0);
+
+	/* Reports 0 once the call is answered. */
+	return error;
+}
+
+/* Removes an empty directory. */
+static int
+sample_rmdir(
+	void *context,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name)
+{
+	struct sample *sample;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+	error = sample_remove(sample, call, directory, name, AT_REMOVEDIR);
+
+	/* Reports 0 once the call is answered. */
+	return error;
+}
+
+/* Removes a name of the source; its node keeps its number and what it had. */
+static int
+sample_remove(
+	struct sample *sample,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name,
+	int flag)
+{
+	struct userfs_attr attr;
+	struct stat status;
+	const char *leaf;
+	char path[PATH_MAX];
+	uint64_t node;
+	int parent;
+	int error;
+
+	(void)pthread_mutex_lock(&sample->names);
+	error = sample_child_of(sample, directory, name, path, sizeof(path));
+	if (error == 0)
+		error = sample_stat(sample, path, &status);
+	parent = -1;
+	if (error == 0)
+		error = sample_open_parent(sample, path, &parent, &leaf);
+	if (error == 0 && unlinkat(parent, leaf, flag) != 0)
+		error = errno == EEXIST ? ENOTEMPTY : errno;
+	if (error == 0 && fsync(parent) != 0)
+		error = errno;
+	if (parent >= 0)
+		(void)close(parent);
+	node = 0U;
+	if (error == 0) {
+		node = sample_forget(sample, path, &status, &attr);
+		if (node == 0U)
+			error = EIO;
+	}
+	(void)pthread_mutex_unlock(&sample->names);
 	if (error != 0)
 		return error;
 
-	/* A path that is gone, or is now another kind of file, is a node that is gone. */
-	error = sample_stat(sample, path, &status);
-	if (error == ENOENT || (error == 0 && (uint32_t)(status.st_mode & S_IFMT) != type))
-		return ESTALE;
-	if (error != 0)
-		return error;
-
-	sample_attributes(&status, node, &attr);
 	(void)userfs_answer_attr(call, &attr);
+
+	/* Succeeded: the call is answered. */
+	return 0;
+}
+
+/* Moves a name of the source, replacing what was there unless NOREPLACE says not. */
+static int
+sample_rename(
+	void *context,
+	struct userfs_call *call,
+	uint64_t from,
+	const char *name,
+	uint64_t to,
+	const char *new_name,
+	uint32_t flags)
+{
+	struct sample *sample;
+	struct userfs_attr attr;
+	struct userfs_attr gone;
+	struct stat status;
+	struct stat target;
+	const char *leaf;
+	const char *new_leaf;
+	char path[PATH_MAX];
+	char new_path[PATH_MAX];
+	uint64_t moved;
+	uint64_t replaced;
+	int directory;
+	int new_directory;
+	int taken;
+	int same;
+	int error;
+
+	sample = context;
+	sample_received(sample);
+	if (sample_hidden(name) != 0 || sample_hidden(new_name) != 0)
+		return EINVAL;
+
+	/* The check and the change are one step under names. */
+	(void)pthread_mutex_lock(&sample->names);
+	error = sample_child_of(sample, from, name, path, sizeof(path));
+	if (error == 0)
+		error = sample_child_of(sample, to, new_name, new_path, sizeof(new_path));
+	if (error == 0)
+		error = sample_stat(sample, path, &status);
+	taken = 0;
+	if (error == 0) {
+		taken = sample_stat(sample, new_path, &target) == 0;
+		if (taken != 0 && (flags & USERFS_RENAME_NOREPLACE) != 0U)
+			error = EEXIST;
+	}
+	same = error == 0 && strcmp(path, new_path) == 0;
+
+	directory = -1;
+	new_directory = -1;
+	if (error == 0)
+		error = sample_open_parent(sample, path, &directory, &leaf);
+	if (error == 0)
+		error = sample_open_parent(sample, new_path, &new_directory, &new_leaf);
+	if (error == 0 && renameat(directory, leaf, new_directory, new_leaf) != 0)
+		error = errno == EEXIST ? ENOTEMPTY : errno;
+	if (error == 0 && (fsync(directory) != 0 || fsync(new_directory) != 0))
+		error = errno;
+	if (directory >= 0)
+		(void)close(directory);
+	if (new_directory >= 0)
+		(void)close(new_directory);
+
+	replaced = 0U;
+	moved = 0U;
+	if (error == 0) {
+		moved = sample_number(sample, path, (uint32_t)(status.st_mode & S_IFMT));
+		if (moved == 0U)
+			error = EIO;
+	}
+	if (error == 0 && same == 0 && taken != 0)
+		replaced = sample_forget(sample, new_path, &target, &gone);
+	if (error == 0 && same == 0)
+		sample_move(sample, path, new_path);
+	if (error == 0)
+		error = sample_stat(sample, new_path, &status);
+	(void)pthread_mutex_unlock(&sample->names);
+	if (error != 0)
+		return error;
+
+	sample_attributes(&status, moved, &attr);
+	sample_overlay(sample, moved, &attr);
+	(void)userfs_answer_rename(call, &attr, replaced, 0U);
 
 	/* Succeeded: the call is answered. */
 	return 0;
@@ -336,14 +897,18 @@ sample_opendir(
 {
 	struct sample *sample;
 	struct userfs_list *list;
-	const char *path;
+	char path[PATH_MAX];
 	uint32_t type;
 	DIR *stream;
 	int descriptor;
+	int dead;
 	int error;
 
 	sample = context;
-	error = sample_path(sample, node, &path, &type);
+	sample_received(sample);
+	error = sample_path(sample, node, path, sizeof(path), &type, &dead);
+	if (error == 0 && dead != 0)
+		error = ESTALE;
 	if (error != 0)
 		return error;
 
@@ -376,7 +941,11 @@ sample_opendir(
 	return 0;
 }
 
-/* Makes a local file of a file's size for a new content. */
+/*
+ * Makes the local file of a new content: of the source file's size, or empty
+ * for a truncating OPEN.  It waits for the RELEASEs of the node under way, so
+ * that a copy back is over before the source is read again.
+ */
 static int
 sample_open(
 	void *context,
@@ -389,48 +958,75 @@ sample_open(
 	struct sample_content *held;
 	struct userfs_attr attr;
 	struct stat status;
-	const char *path;
+	char path[PATH_MAX];
 	uint32_t type;
-	int source;
-	int local;
+	int truncate;
+	int dead;
 	int error;
 
-	(void)flags;
-
 	sample = context;
-	error = sample_path(sample, node, &path, &type);
+	sample_received(sample);
+	(void)pthread_mutex_lock(&sample->lock);
+	while (node >= 1U && node <= (uint64_t)sample->node_count && sample->nodes[node - 1U].releasing != 0U)
+		(void)pthread_cond_wait(&sample->released, &sample->lock);
+	(void)pthread_mutex_unlock(&sample->lock);
+
+	error = sample_path(sample, node, path, sizeof(path), &type, &dead);
+	if (error == 0 && dead != 0)
+		error = ESTALE;
 	if (error != 0)
 		return error;
+
+	truncate = (flags & USERFS_OPEN_TRUNCATE) != 0U;
+	held = calloc(1U, sizeof(*held));
+	if (held == NULL)
+		return EIO;
+	held->content = content;
+	held->node = node;
+	held->source = -1;
+	held->local = -1;
+	held->references = 1U;
 
 	/* The source file stays open, so a content reads one file even if it is replaced. */
-	error = sample_open_path(sample, path, O_RDONLY, &source);
-	if (error != 0)
-		return error;
-	if (fstat(source, &status) != 0) {
-		error = errno;
-		(void)close(source);
-		return error;
+	if (truncate == 0) {
+		error = sample_open_path(sample, path, O_RDONLY, &held->source);
+		if (error == 0 && fstat(held->source, &status) != 0)
+			error = errno;
+	} else {
+		error = sample_stat(sample, path, &status);
 	}
-	if (!S_ISREG(status.st_mode)) {
-		(void)close(source);
-		return ESTALE;
-	}
+	if (error == 0 && !S_ISREG(status.st_mode))
+		error = ESTALE;
+	if (error == 0)
+		error = sample_temporary(sample, truncate != 0 ? (off_t)0 : status.st_size, held);
 
-	error = sample_temporary(sample, status.st_size, &local);
+	/* A truncating OPEN is also the MODIFY, so it is recorded before it is answered. */
+	if (error == 0 && truncate != 0) {
+		(void)pthread_mutex_lock(&sample->names);
+		if (fsync(held->local) != 0)
+			error = errno;
+		if (error == 0)
+			error = sample_record(sample, held, path, 1);
+		if (error == 0)
+			held->modifying = 1;
+		(void)pthread_mutex_unlock(&sample->names);
+	}
 	if (error != 0) {
-		(void)close(source);
+		sample_content_put(sample, held);
 		return error;
 	}
 
-	held = calloc(1U, sizeof(*held));
-	if (held == NULL) {
-		(void)close(local);
-		(void)close(source);
-		return EIO;
+	sample_attributes(&status, node, &attr);
+	if (truncate != 0) {
+		if (fstat(held->local, &status) == 0) {
+			attr.mtime = (int64_t)status.st_mtim.tv_sec;
+			attr.mtime_nsec = (uint32_t)status.st_mtim.tv_nsec;
+			attr.ctime = (int64_t)status.st_ctim.tv_sec;
+			attr.ctime_nsec = (uint32_t)status.st_ctim.tv_nsec;
+		}
+		attr.size = 0U;
+		attr.blocks = 0U;
 	}
-	held->content = content;
-	held->source = source;
-	held->references = 1U;
 
 	/* The content is known before the answer, after which its requests come. */
 	(void)pthread_mutex_lock(&sample->lock);
@@ -438,9 +1034,7 @@ sample_open(
 	sample->contents = held;
 	(void)pthread_mutex_unlock(&sample->lock);
 
-	sample_attributes(&status, node, &attr);
-	error = userfs_answer_open(call, local, 0U, &attr);
-	(void)close(local);
+	error = userfs_answer_open(call, held->local, 0U, &attr);
 
 	/* A reply the kernel refused gets no RELEASE. */
 	if (error != 0)
@@ -467,16 +1061,13 @@ sample_fetch(
 	(void)node;
 
 	sample = context;
-	(void)pthread_mutex_lock(&sample->lock);
-	for (held = sample->contents; held != NULL; held = held->next) {
-		if (held->content == content)
-			break;
-	}
-	if (held != NULL)
-		held->references++;
-	(void)pthread_mutex_unlock(&sample->lock);
-	if (held == NULL)
+	sample_received(sample);
+	held = sample_content_find(sample, content);
+	if (held == NULL || held->source < 0) {
+		if (held != NULL)
+			sample_content_put(sample, held);
 		return EIO;
+	}
 
 	error = sample_fetch_units(sample, held, offset, length);
 	sample_content_put(sample, held);
@@ -489,7 +1080,10 @@ sample_fetch(
 	return 0;
 }
 
-/* Forgets a content that is no longer used. */
+/*
+ * Ends a content: a modified one is copied back over its source, and its
+ * local file is removed.  An OPEN of the same node waits until this is over.
+ */
 static void
 sample_release(
 	void *context,
@@ -502,24 +1096,275 @@ sample_release(
 	struct sample_content **link;
 	struct sample_content *held;
 
-	(void)node;
-	(void)flags;
-	(void)attr;
-
 	sample = context;
-	held = NULL;
+
+	/* The mark is set before the next request is taken. */
+	(void)pthread_mutex_lock(&sample->lock);
+	for (held = sample->contents; held != NULL; held = held->next) {
+		if (held->content == content)
+			break;
+	}
+	if (held != NULL && node >= 1U && node <= (uint64_t)sample->node_count)
+		sample->nodes[node - 1U].releasing++;
+	(void)pthread_mutex_unlock(&sample->lock);
+	sample_received(sample);
+	if (held == NULL)
+		return;
+
+	if (held->modifying != 0 && (flags & USERFS_RELEASE_MODIFIED) != 0U && (flags & USERFS_RELEASE_UNUSED) == 0U) {
+		sample_copy_back(sample, held, attr);
+	} else {
+		/* A truncating OPEN nobody used leaves the source as it was. */
+		if (held->modifying != 0) {
+			(void)pthread_mutex_lock(&sample->names);
+			(void)sample_record(sample, held, ".", 0);
+			(void)pthread_mutex_unlock(&sample->names);
+		}
+		if (held->cache[0] != '\0') {
+			char path[PATH_MAX];
+
+			(void)snprintf(path, sizeof(path), "%s/%s", sample->cache, held->cache);
+			(void)unlink(path);
+		}
+	}
+
 	(void)pthread_mutex_lock(&sample->lock);
 	for (link = &sample->contents; *link != NULL; link = &(*link)->next) {
-		if ((*link)->content == content) {
-			held = *link;
+		if (*link == held) {
 			*link = held->next;
 			break;
 		}
 	}
+	if (node >= 1U && node <= (uint64_t)sample->node_count)
+		sample->nodes[node - 1U].releasing--;
+	(void)pthread_cond_broadcast(&sample->released);
 	(void)pthread_mutex_unlock(&sample->lock);
 
+	sample_content_put(sample, held);
+}
+
+/*
+ * Copies a modified local file over its source and records the change over.
+ * On a failure the local file and the record stay, and the next start of a
+ * daemon puts them back.
+ */
+static void
+sample_copy_back(
+	struct sample *sample,
+	struct sample_content *content,
+	const struct userfs_attr *attr)
+{
+	struct timespec mtime;
+	char path[PATH_MAX];
+	char cache[PATH_MAX];
+	char temporary[64];
+	uint32_t type;
+	int dead;
+	int error;
+
+	(void)snprintf(cache, sizeof(cache), "%s/%s", sample->cache, content->cache);
+	mtime.tv_sec = (time_t)attr->mtime;
+	mtime.tv_nsec = (long)attr->mtime_nsec;
+
+	/* The copy is made outside names, so that other changes do not wait for it. */
+	error = 0;
+	if (fsync(content->local) != 0)
+		error = errno;
+	if (error == 0)
+		error = sample_path(sample, content->node, path, sizeof(path), &type, &dead);
+	if (error == 0 && dead == 0)
+		error = journal_copy(sample->source, cache, path, &mtime, temporary, sizeof(temporary));
+
+	(void)pthread_mutex_lock(&sample->names);
+	if (error == 0 && dead == 0) {
+		/* The name may have moved or gone while the copy was made. */
+		error = sample_path(sample, content->node, path, sizeof(path), &type, &dead);
+		if (error == 0 && dead == 0)
+			error = journal_replace(sample->source, temporary, path);
+		if (error != 0 || dead != 0)
+			(void)unlinkat(sample->source, temporary, 0);
+	}
+	if (error == 0) {
+		error = sample_record(sample, content, ".", 0);
+		if (error == 0)
+			(void)unlink(cache);
+	}
+	(void)pthread_mutex_unlock(&sample->names);
+
+	if (error != 0)
+		fprintf(stderr, "userfs-sample: a change is kept in %s: %s\n", cache, strerror(error));
+}
+
+/* Lets the next request be taken once this one's place in the order is held. */
+static void
+sample_received(
+	struct sample *sample)
+{
+	if (pthread_getspecific(sample->receiving) == NULL)
+		return;
+
+	(void)pthread_setspecific(sample->receiving, NULL);
+	(void)pthread_mutex_unlock(&sample->receive);
+}
+
+/* Tells whether a name is one of the daemon's own files in the source. */
+static int
+sample_hidden(
+	const char *name)
+{
+	return strncmp(name, JOURNAL_UPLOAD_PREFIX, sizeof(JOURNAL_UPLOAD_PREFIX) - 1U) == 0;
+}
+
+/* Finds a content and takes a reference of it; NULL when there is none. */
+static struct sample_content *
+sample_content_find(
+	struct sample *sample,
+	uint64_t content)
+{
+	struct sample_content *held;
+
+	(void)pthread_mutex_lock(&sample->lock);
+	for (held = sample->contents; held != NULL; held = held->next) {
+		if (held->content == content)
+			break;
+	}
 	if (held != NULL)
-		sample_content_put(sample, held);
+		held->references++;
+	(void)pthread_mutex_unlock(&sample->lock);
+
+	/* Reports the content, which sample_content_put gives back. */
+	return held;
+}
+
+/* A node whose file is being changed shows the size and times of its local file. */
+static void
+sample_overlay(
+	struct sample *sample,
+	uint64_t node,
+	struct userfs_attr *attr)
+{
+	struct sample_content *held;
+	struct stat status;
+
+	(void)pthread_mutex_lock(&sample->lock);
+	for (held = sample->contents; held != NULL; held = held->next) {
+		if (held->node != node || held->modifying == 0 || fstat(held->local, &status) != 0)
+			continue;
+		attr->size = (uint64_t)status.st_size;
+		attr->blocks = (uint64_t)status.st_blocks;
+		attr->mtime = (int64_t)status.st_mtim.tv_sec;
+		attr->mtime_nsec = (uint32_t)status.st_mtim.tv_nsec;
+		attr->ctime = (int64_t)status.st_ctim.tv_sec;
+		attr->ctime_nsec = (uint32_t)status.st_ctim.tv_nsec;
+	}
+	(void)pthread_mutex_unlock(&sample->lock);
+}
+
+/* Appends a line of a content to the record; the caller holds names. */
+static int
+sample_record(
+	struct sample *sample,
+	const struct sample_content *content,
+	const char *path,
+	int modifying)
+{
+	struct journal_record record;
+	struct stat status;
+	int error;
+
+	if (sample->journal == NULL)
+		return 0;
+	if (fstat(content->local, &status) != 0)
+		return errno;
+
+	memset(&record, 0, sizeof(record));
+	record.node = content->node;
+	record.path = (char *)path;
+	record.cache = (char *)content->cache;
+	record.size = (uint64_t)status.st_size;
+	record.mtime = (int64_t)status.st_mtim.tv_sec;
+	record.mtime_nsec = (uint32_t)status.st_mtim.tv_nsec;
+	record.modifying = modifying;
+	memcpy(record.boot, sample->boot, sizeof(record.boot));
+	error = journal_append(sample->journal, &record);
+
+	/* Reports 0 once the line is durable. */
+	return error;
+}
+
+/*
+ * Makes the node of a path that is gone dead: it keeps what it had, and a
+ * change of its file is not copied back.  Gives its number, or 0.  The caller
+ * holds names.
+ */
+static uint64_t
+sample_forget(
+	struct sample *sample,
+	const char *path,
+	const struct stat *status,
+	struct userfs_attr *attr)
+{
+	struct sample_content *held;
+	uint64_t node;
+
+	node = sample_number(sample, path, (uint32_t)(status->st_mode & S_IFMT));
+	if (node == 0U)
+		return 0U;
+
+	sample_attributes(status, node, attr);
+	sample_overlay(sample, node, attr);
+	attr->nlink = 0U;
+
+	(void)pthread_mutex_lock(&sample->lock);
+	sample->nodes[node - 1U].dead = 1;
+	sample->nodes[node - 1U].last = *attr;
+	for (held = sample->contents; held != NULL; held = held->next) {
+		if (held->node == node && held->modifying != 0)
+			(void)sample_record(sample, held, ".", 0);
+	}
+	(void)pthread_mutex_unlock(&sample->lock);
+
+	/* Reports the number, which is not given to another path again. */
+	return node;
+}
+
+/* Renames the paths of a moved node and of what is below it; the caller holds names. */
+static void
+sample_move(
+	struct sample *sample,
+	const char *from,
+	const char *to)
+{
+	struct sample_content *held;
+	char *path;
+	size_t length;
+	size_t size;
+	size_t i;
+
+	length = strlen(from);
+	(void)pthread_mutex_lock(&sample->lock);
+	for (i = 0U; i < sample->node_count; i++) {
+		if (sample->nodes[i].dead != 0 || strncmp(sample->nodes[i].path, from, length) != 0 ||
+		    (sample->nodes[i].path[length] != '\0' && sample->nodes[i].path[length] != '/'))
+			continue;
+		size = strlen(to) + strlen(sample->nodes[i].path + length) + 1U;
+		path = malloc(size);
+		if (path == NULL) {
+			/* Without memory the node is given up, and its path is looked up anew. */
+			sample->nodes[i].dead = 1;
+			continue;
+		}
+		(void)snprintf(path, size, "%s%s", to, sample->nodes[i].path + length);
+		free(sample->nodes[i].path);
+		sample->nodes[i].path = path;
+
+		/* A file being changed is recorded under its new path. */
+		for (held = sample->contents; held != NULL; held = held->next) {
+			if (held->node == (uint64_t)i + 1U && held->modifying != 0)
+				(void)sample_record(sample, held, path, 1);
+		}
+	}
+	(void)pthread_mutex_unlock(&sample->lock);
 }
 
 /* Gives the node number of a path, a new one the first time; 0 when there is no memory. */
@@ -539,7 +1384,7 @@ sample_number(
 	(void)pthread_mutex_lock(&sample->lock);
 
 	for (i = 0U; i < sample->node_count; i++) {
-		if (sample->nodes[i].type == type && strcmp(sample->nodes[i].path, path) == 0) {
+		if (sample->nodes[i].dead == 0 && sample->nodes[i].type == type && strcmp(sample->nodes[i].path, path) == 0) {
 			number = (uint64_t)i + 1U;
 			break;
 		}
@@ -557,6 +1402,7 @@ sample_number(
 	if (number == 0U && sample->node_count < sample->node_room) {
 		copy = strdup(path);
 		if (copy != NULL) {
+			memset(&sample->nodes[sample->node_count], 0, sizeof(sample->nodes[0]));
 			sample->nodes[sample->node_count].path = copy;
 			sample->nodes[sample->node_count].type = type;
 			sample->node_count++;
@@ -570,22 +1416,30 @@ sample_number(
 	return number;
 }
 
-/* Gives the path of a node number; the string is never freed. */
+/* Copies the path of a node number, and tells its type and whether it is dead. */
 static int
 sample_path(
 	struct sample *sample,
 	uint64_t node,
-	const char **path,
-	uint32_t *type)
+	char *path,
+	size_t room,
+	uint32_t *type,
+	int *dead)
 {
+	size_t length;
 	int error;
 
 	error = ESTALE;
 	(void)pthread_mutex_lock(&sample->lock);
 	if (node >= 1U && node <= (uint64_t)sample->node_count) {
-		*path = sample->nodes[node - 1U].path;
-		*type = sample->nodes[node - 1U].type;
-		error = 0;
+		length = strlen(sample->nodes[node - 1U].path);
+		error = ENAMETOOLONG;
+		if (length < room) {
+			memcpy(path, sample->nodes[node - 1U].path, length + 1U);
+			*type = sample->nodes[node - 1U].type;
+			*dead = sample->nodes[node - 1U].dead;
+			error = 0;
+		}
 	}
 	(void)pthread_mutex_unlock(&sample->lock);
 
@@ -627,6 +1481,43 @@ sample_child(
 	return path;
 }
 
+/* Writes the path of a name in a live directory node. */
+static int
+sample_child_of(
+	struct sample *sample,
+	uint64_t directory,
+	const char *name,
+	char *path,
+	size_t room)
+{
+	char parent[PATH_MAX];
+	char *child;
+	uint32_t type;
+	size_t length;
+	int dead;
+	int error;
+
+	error = sample_path(sample, directory, parent, sizeof(parent), &type, &dead);
+	if (error == 0 && dead != 0)
+		error = ESTALE;
+	if (error != 0)
+		return error;
+
+	child = sample_child(parent, name);
+	if (child == NULL)
+		return EIO;
+	length = strlen(child);
+	error = ENAMETOOLONG;
+	if (length < room) {
+		memcpy(path, child, length + 1U);
+		error = 0;
+	}
+	free(child);
+
+	/* Reports 0 with the path written. */
+	return error;
+}
+
 /*
  * Opens the directory that holds the last component of a path, without
  * following a symbolic link on the way.  The top is "." in the source.
@@ -638,47 +1529,12 @@ sample_open_parent(
 	int *directory,
 	const char **leaf)
 {
-	const char *start;
-	const char *slash;
-	char component[USERFS_NAME_MAX + 1U];
-	size_t length;
-	int current;
-	int next;
+	int error;
 
-	current = openat(sample->source, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (current < 0)
-		return errno;
+	error = journal_open_parent(sample->source, path, directory, leaf);
 
-	start = path;
-	for (;;) {
-		slash = strchr(start, '/');
-		if (slash == NULL)
-			break;
-
-		length = (size_t)(slash - start);
-		if (length > USERFS_NAME_MAX) {
-			(void)close(current);
-			return ENAMETOOLONG;
-		}
-		memcpy(component, start, length);
-		component[length] = '\0';
-
-		next = openat(current, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-		if (next < 0) {
-			length = (size_t)errno;
-			(void)close(current);
-			return (int)length;
-		}
-		(void)close(current);
-		current = next;
-		start = slash + 1;
-	}
-
-	*directory = current;
-	*leaf = start[0] == '\0' ? "." : start;
-
-	/* Succeeded: the caller closes the directory. */
-	return 0;
+	/* Reports 0 with a directory the caller closes. */
+	return error;
 }
 
 /* Opens a path of the source without following a symbolic link. */
@@ -781,7 +1637,7 @@ sample_list(
 			break;
 
 		dot = strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0;
-		if (dot != 0)
+		if (dot != 0 || sample_hidden(entry->d_name) != 0)
 			continue;
 
 		/* A name that went away meanwhile is left out. */
@@ -807,13 +1663,18 @@ sample_list(
 	return errno;
 }
 
-/* Makes a new unlinked file of the given size for a content. */
+/*
+ * Makes the local file of a content, of the given size.  When nothing is ever
+ * copied back it is unlinked at once; else it keeps a name in the cache
+ * directory, so that a change left by a daemon that died is found.
+ */
 static int
 sample_temporary(
 	const struct sample *sample,
 	off_t size,
-	int *descriptor)
+	struct sample_content *content)
 {
+	const char *name;
 	char *path;
 	size_t length;
 	int local;
@@ -826,6 +1687,8 @@ sample_temporary(
 	(void)snprintf(path, length, "%s%s", sample->cache, SAMPLE_CACHE_TEMPLATE);
 
 	local = mkstemp(path);
+	if (local >= 0)
+		(void)fcntl(local, F_SETFD, FD_CLOEXEC);
 	if (local < 0) {
 		error = errno;
 		free(path);
@@ -833,7 +1696,14 @@ sample_temporary(
 	}
 
 	error = 0;
-	if (unlink(path) != 0 || ftruncate(local, size) != 0)
+	name = strrchr(path, '/') + 1;
+	if (sample->readonly != 0) {
+		if (unlink(path) != 0)
+			error = errno;
+	} else {
+		(void)snprintf(content->cache, sizeof(content->cache), "%s", name);
+	}
+	if (error == 0 && ftruncate(local, size) != 0)
 		error = errno;
 	free(path);
 	if (error != 0) {
@@ -841,8 +1711,8 @@ sample_temporary(
 		return error;
 	}
 
-	/* Succeeded: the caller closes the descriptor. */
-	*descriptor = local;
+	/* Succeeded: the content closes the file with its last reference. */
+	content->local = local;
 	return 0;
 }
 
@@ -861,7 +1731,10 @@ sample_content_put(
 	if (left != 0U)
 		return;
 
-	(void)close(content->source);
+	if (content->source >= 0)
+		(void)close(content->source);
+	if (content->local >= 0)
+		(void)close(content->local);
 	free(content);
 }
 
@@ -1000,8 +1873,14 @@ sample_serve(
 		if (descriptors[1].revents != 0)
 			return NULL;
 
-		/* Another thread may have taken the request that woke this one. */
+		/*
+		 * A request is taken under receive, which its operation gives back once
+		 * it holds its place.  Another thread may have taken what woke this one.
+		 */
+		(void)pthread_mutex_lock(&sample->receive);
+		(void)pthread_setspecific(sample->receiving, sample);
 		error = userfs_session_serve(sample->session);
+		sample_received(sample);
 		if (error == 0 || error == EAGAIN || error == EINTR)
 			continue;
 		break;
@@ -1039,7 +1918,8 @@ static void
 sample_usage(void)
 {
 	fprintf(stderr,
-	    "usage: userfs-sample [-r] [-d microseconds] [-f failures] [-t threads] source directory\n"
-	    "The local files are made in TMPDIR, or /tmp.  On live media, where the root is an\n"
-	    "overlay, set TMPDIR to a directory on tmpfs.\n");
+	    "usage: userfs-sample -c cache [-b boot-file] [-d microseconds] [-f failures] [-t threads] source directory\n"
+	    "       userfs-sample -r [-c cache] [-d microseconds] [-f failures] [-t threads] source directory\n"
+	    "The local files are made in cache (with -r, in TMPDIR or /tmp unless -c says).\n"
+	    "On live media, where the root is an overlay, keep the cache on tmpfs.\n");
 }

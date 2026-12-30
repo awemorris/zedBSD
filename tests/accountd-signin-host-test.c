@@ -16,8 +16,11 @@
  * of an accountd built with the test table: it asks for a sign-in, opens the
  * page it is given and checks the answer, the list and the user's file.
  *
- *   accountd-signin-host-test job|expiry|daemon MODE-FILE STATS-FILE CA
- *       PROVIDERS NO-PROVIDERS BROWSER WORKDIR [ACCOUNTD SEED]
+ *   accountd-signin-host-test job|expiry|daemon|work|personal|google MODE-FILE
+ *       STATS-FILE CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR [ACCOUNTD SEED]
+ *
+ * work, personal and google run one sign-in of that service with the mode file
+ * as it is, for a test that brings a browser and pages of its own.
  */
 
 #include "userland/desktop/accountd/key.h"
@@ -146,6 +149,7 @@ static void test_exchange(void);
 static void test_browsers(void);
 static void test_endings(void);
 static unsigned redirect_port(const char *url);
+static void test_one(const char *name);
 static void test_expiry(void);
 static int has_v6(void);
 static int connect_daemon(const char *path);
@@ -182,11 +186,12 @@ main(
 {
 	int daemon;
 	int expiry;
+	int one;
 
 	/* Takes the files of the run. */
 	daemon = argc == 11 && strcmp(argv[1], "daemon") == 0;
 	if (argc != 9 && daemon == 0) {
-		fprintf(stderr, "usage: %s job|expiry|daemon MODE STATS CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR [ACCOUNTD SEED]\n", argv[0]);
+		fprintf(stderr, "usage: %s job|expiry|daemon|work|personal|google MODE STATS CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR [ACCOUNTD SEED]\n", argv[0]);
 		return 2;
 	}
 	expiry = strcmp(argv[1], "expiry") == 0;
@@ -197,7 +202,9 @@ main(
 	empty_providers_path = argv[6];
 	browser_path = argv[7];
 	work_path = argv[8];
-	write_file(mode_path, "{\"mode\":\"ok\"}");
+	one = strcmp(argv[1], "job") != 0 && expiry == 0 && daemon == 0;
+	if (one == 0)
+		write_file(mode_path, "{\"mode\":\"ok\"}");
 
 	/* Runs the cases of this program. */
 	if (daemon != 0) {
@@ -207,6 +214,8 @@ main(
 		test_daemon_again(argv[9]);
 		test_daemon_race(argv[9]);
 		test_daemon_full(argv[9], argv[10]);
+	} else if (one != 0) {
+		test_one(argv[1]);
 	} else if (expiry != 0) {
 		test_expiry();
 	} else {
@@ -935,6 +944,33 @@ test_endings(void)
 	run_job(&job, &outcome);
 	CHECK(outcome.opened == 0);
 	CHECK(outcome.result == KL_ONLINE_FAILED);
+}
+
+/* Signs in once to the service of the name, with the pages the mode file asks for. */
+static void
+test_one(
+	const char *name)
+{
+	static struct outcome outcome;
+	struct job job;
+
+	/* The service, for mail. */
+	memset(&job, 0, sizeof(job));
+	job.service = KL_ONLINE_SERVICE_MICROSOFT_WORK;
+	if (strcmp(name, "personal") == 0)
+		job.service = KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
+	else if (strcmp(name, "google") == 0)
+		job.service = KL_ONLINE_SERVICE_GOOGLE;
+	job.uses = KL_ONLINE_USE_MAIL;
+	run_job(&job, &outcome);
+
+	/* The browser came back, and the account can be kept. */
+	CHECK(outcome.opened == 1);
+	CHECK(outcome.browser == 0);
+	CHECK(outcome.result == KL_ONLINE_OK);
+	CHECK(outcome.has_refresh != 0);
+	CHECK(outcome.address[0] != '\0');
+	CHECK(outcome.worker == 0);
 }
 
 /* Checks the wait nobody finishes, in the program built with a short one. */

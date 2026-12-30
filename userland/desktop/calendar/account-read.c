@@ -19,6 +19,7 @@
 #include "userland/desktop/calendar/core/item.h"
 #include "userland/desktop/calendar/core/overlay.h"
 #include "userland/desktop/libonline/db.h"
+#include "userland/desktop/libonline/queue.h"
 #include "userland/desktop/libonline/sync.h"
 
 #include <errno.h>
@@ -195,6 +196,50 @@ ca_reader_read(
 	*view = build.view;
 
 	/* Succeeded: the caller owns the view. */
+	return 0;
+}
+
+/*
+ * Tells the key an event has now.
+ *
+ * An event made by the user has a temporary key until the service has made
+ * it; after that the view shows it by the service's key, and one who held the
+ * temporary key asks here for the new one.  A key that did not change is
+ * copied as it is.
+ */
+int
+ca_reader_key(
+	struct ca_reader *reader,
+	const char *key,
+	char *now,
+	size_t room)
+{
+	char *resolved;
+	int written;
+	int error;
+
+	/* Gives the caller nothing on every failure. */
+	if (now != NULL && room != 0U)
+		now[0] = '\0';
+	if (reader == NULL || key == NULL || now == NULL || room == 0U)
+		return EINVAL;
+
+	/* Takes in what the daemon wrote since the last read. */
+	error = ol_db_refresh(reader->db, NULL);
+	if (error != 0)
+		return error;
+
+	resolved = ol_queue_resolve_object(reader->db, key);
+	if (resolved == NULL)
+		return ENOMEM;
+	written = snprintf(now, room, "%s", resolved);
+	free(resolved);
+	if (written < 0 || (size_t)written >= room) {
+		now[0] = '\0';
+		return ERANGE;
+	}
+
+	/* Succeeded: now holds the key. */
 	return 0;
 }
 

@@ -352,8 +352,18 @@ header (`L` or `X`, 10-digit decimal generation, and `\n`).
 Local mutations (`queue.h`, `queue.c`, `queue-run.c`) live under `q/<seq>`
 (20-digit zero-padded sequence) with monotonic sequence numbers tracked in
 `n/last`, outcome deduplication in `u/<uuid>` (retained for 30 days after all
-older queued changes finish), created-object ID mappings in `a/<new-UUID>`,
-and kind-owned multi-step send checkpoints in `k/send/<uuid>`.
+older queued changes finish), created-object ID mappings in
+`a/<temporary name>`, and kind-owned multi-step send checkpoints in
+`k/send/<uuid>`.
+
+- **Temporary names**: an object the service has not made yet is named
+  `new-...` (Mail, Files: `new-<uuid>`) or `i/<stream>/new-<uuid>` (Calendar:
+  a 16-character stream and a UUID in lower case, nothing after it); any other
+  name, such as a CalDAV `new-party.ics` under a stream, is the service's
+  (`ol_object_is_new`).  When the change that makes the object is done, its
+  key is written under `a/`, and later changes, discarding, and what an
+  application reads (`ol_pending_read`) follow it
+  (`ol_queue_resolve_object`).
 
 - **Application spool (`incoming/`)**: applications write optional `.data`
   then `.json` atomically (`temp -> fsync -> rename -> dir fsync`, strictly
