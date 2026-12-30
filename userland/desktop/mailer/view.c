@@ -459,15 +459,9 @@ ml_view_action(
 		view_reply(view, action);
 		break;
 	case ML_ACTION_SEND:
-		/* The message written, for the window to send (it closes the writing when it is sent). */
-		if (!view->composing)
+		/* The message written, for the window to send (it closes the writing when it is sent); once. */
+		if (!view->composing || view->writing.sending)
 			break;
-
-		/* One kept for the resident's account is not sent from here yet. */
-		if (view->writing.id[0] != '\0') {
-			ml_view_notice(view, ML_VIEW_READ_ONLY_TEXT, now_us);
-			break;
-		}
 
 		view_request(view, ML_ACTION_SEND, -1);
 		ml_log("REQUEST action=send to=%zu subject=%zu body=%zu", view->to.length, view->subject.length, view->body.length);
@@ -1556,6 +1550,7 @@ view_compose(
 	struct kl_rect body;
 	struct kl_rect row;
 	int clicked;
+	unsigned flags;
 	int remove;
 	int title;
 	int wide;
@@ -1569,7 +1564,10 @@ view_compose(
 	button.height = 32;
 	button.x = area->x + area->width - 16 - button.width;
 	button.y = area->y + 12;
-	clicked = kl_button(ui, style, ML_ID_SEND, &button, "Send", KL_BUTTON_PRIMARY);
+	flags = KL_BUTTON_PRIMARY;
+	if (view->writing.sending)
+		flags |= KL_BUTTON_DISABLED;
+	clicked = kl_button(ui, style, ML_ID_SEND, &button, "Send", flags);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_SEND, now_us);
 
@@ -1581,7 +1579,7 @@ view_compose(
 
 	/* The title, and Delete Draft after it once the draft is on the disk; without room for both, the button alone. */
 	title = kl_text_width(style->text, "New Message", strlen("New Message"), ML_VIEW_TEXT_TITLE, 1);
-	remove = view->writing.id[0] != '\0' && view->writing.stored && !view->writing.gone;
+	remove = view->writing.id[0] != '\0' && view->writing.stored && !view->writing.gone && !view->writing.sending;
 	wide = button.x - x;
 	if (remove)
 		wide -= kl_button_width(style, "Delete Draft") + 16;

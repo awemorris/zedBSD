@@ -8,14 +8,17 @@
 /*
  * The message being written for an account the resident keeps, so that it
  * is not lost: what it looks like, when it is to be kept, and the copy that
- * is handed to the feed's thread (struct ml_kept) to be stored as a draft.
+ * is handed to the feed's thread (struct ml_kept) to be stored as a draft;
+ * and the message made of it to be sent (struct ml_letter).
  *
  * A message being written for an account by hand is not kept.  Nothing here
  * reads or writes the disk.
  */
 
 #include "mailer.h"
+#include "mime-internal.h"
 
+#include "userland/desktop/mailer/feed.h"
 #include "userland/desktop/mailsync/draft.h"
 #include "userland/desktop/mailsync/waiting.h"
 
@@ -24,6 +27,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+
+/* The most receivers of one message, and the most bytes of one named in a notice. */
+#define WRITING_RECEIVERS	50U
+#define WRITING_SHOWN		64U
 
 /* How long after the first change what is written is kept. */
 #define WRITING_AFTER_US	((uint64_t)2000000)
@@ -42,6 +50,9 @@ static int writing_text(const char *text, char **copy);
 static void writing_queue(struct ml_view *view, struct ml_kept *kept);
 static void writing_reset(struct ml_view *view);
 static void writing_fill(struct ml_view *view);
+static int writing_receivers(const struct ml_view *view, struct ml_letter *letter, char *notice, size_t room);
+static int writing_address_check(const char *address, char *notice, size_t room);
+static int writing_message_id(const char *raw, size_t length, char **message_id);
 
 /*
  * Starts keeping the message now in the fields: for the account shown (by
@@ -91,6 +102,12 @@ ml_view_writing_leave(
 	/* By hand, as before: the writing only closes. */
 	if (view->writing.id[0] == '\0') {
 		view->composing = 0;
+		return 0;
+	}
+
+	/* One being sent has its draft stored by the thread already; keeping it again could bring back a sent one. */
+	if (view->writing.sending) {
+		ml_view_writing_sent(view);
 		return 0;
 	}
 
@@ -148,8 +165,8 @@ ml_view_writing_due(
 	uint64_t mark;
 	int empty;
 
-	/* Only a message of the resident's account that is being written. */
-	if (!view->composing || view->writing.id[0] == '\0')
+	/* Only a message of the resident's account that is being written, not one on its way. */
+	if (!view->composing || view->writing.id[0] == '\0' || view->writing.sending)
 		return 0;
 
 	/* One whose account is gone is kept again only when it closes. */
@@ -204,7 +221,7 @@ ml_view_writing_wait(
 {
 	uint64_t due;
 
-	if (!view->composing || view->writing.id[0] == '\0' || view->writing.gone || view->writing.changed_us == 0U)
+	if (!view->composing || view->writing.id[0] == '\0' || view->writing.gone || view->writing.sending || view->writing.changed_us == 0U)
 		return -1;
 
 	/* The time left, rounded up. */
@@ -226,7 +243,7 @@ ml_view_writing_delete(
 {
 	struct ml_kept *kept;
 
-	if (!view->composing || view->writing.id[0] == '\0')
+	if (!view->composing || view->writing.id[0] == '\0' || view->writing.sending)
 		return;
 
 	/* The draft to be taken away; without memory nothing changes and the user asks again. */
@@ -346,6 +363,151 @@ ml_view_writing_failed(
 	view->writing.given = 0U;
 	view->writing.mark = ~writing_mark(view);
 	view->writing.changed_us = now_us;
+}
+
+/*
+ * Makes the message being written for an account of the resident into one to
+ * send from address: its receivers checked, the message composed as it is
+ * now, and a copy of the writing with every file's bytes to be stored as its
+ * draft first.  The writing stays as it is.  The change keeps one uuid while
+ * the writing is open, so that pressing Send again after a failure that may
+ * have stored it cannot send it twice.  Returns 0 with *letter the caller's
+ * (ml_letter_free), or EINVAL or ENOMEM with notice saying why.
+ */
+int
+ml_view_letter(
+	struct ml_view *view,
+	const char *address,
+	time_t now,
+	struct ml_letter **letter,
+	char *notice,
+	size_t room)
+{
+	struct ml_account_config config;
+	struct ml_letter *made;
+	unsigned given;
+	int error;
+
+	/* Only a message of the resident's account being written. */
+	*letter = NULL;
+	(void)snprintf(notice, room, "The message could not be sent.");
+	if (!view->composing || view->writing.id[0] == '\0')
+		return EINVAL;
+
+	/* The receivers, those of Cc too. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	error = writing_receivers(view, made, notice, room);
+	if (error != 0) {
+		ml_letter_free(made);
+		return error;
+	}
+
+	/* The message, from the account's address, with its new Message-ID. */
+	memset(&config, 0, sizeof(config));
+	(void)snprintf(config.address, sizeof(config.address), "%s", address);
+	error = ml_compose_with(&config, view->to.text, view->cc.text, view->subject.text, view->body.text, view->reply_id,
+	    view->attachments, view->attachment_count, now, &made->raw, &made->length);
+	if (error == 0)
+		error = writing_message_id(made->raw, made->length, &made->message_id);
+	if (error == 0)
+		error = writing_text(address, &made->from);
+
+	/* The uuid of the change, made once for this writing. */
+	if (error == 0 && view->writing.send_uuid[0] == '\0')
+		error = mb_uuid_new(view->writing.send_uuid);
+	if (error != 0) {
+		ml_letter_free(made);
+		return error;
+	}
+	memcpy(made->uuid, view->writing.send_uuid, sizeof(made->uuid));
+
+	/* The draft as it is now, with every file's bytes copied: the writing keeps its own. */
+	given = view->writing.given;
+	view->writing.given = 0U;
+	made->kept = writing_make(view, 0);
+	if (made->kept == NULL) {
+		view->writing.given = given;
+		ml_letter_free(made);
+		return ENOMEM;
+	}
+	made->kept->last = 1;
+
+	/* Succeeded: the caller's. */
+	*letter = made;
+	notice[0] = '\0';
+	return 0;
+}
+
+/*
+ * Frees a message to send (NULL is allowed).
+ */
+void
+ml_letter_free(
+	struct ml_letter *letter)
+{
+	size_t index;
+
+	if (letter == NULL)
+		return;
+
+	/* The draft, the texts and the receivers. */
+	ml_kept_free(letter->kept);
+	for (index = 0U; index < letter->to_count; index++)
+		free(letter->to[index]);
+	free(letter->to);
+	free(letter->from);
+	free(letter->message_id);
+	free(letter->raw);
+	free(letter);
+}
+
+/*
+ * The message being sent is on its way: the writing closes without being
+ * kept, as the thread stored its draft and takes it away.
+ */
+void
+ml_view_writing_sent(
+	struct ml_view *view)
+{
+	view->composing = 0;
+	writing_reset(view);
+	kl_field_set(&view->to, "");
+	kl_field_set(&view->cc, "");
+	kl_field_set(&view->subject, "");
+	kl_text_area_set(&view->body, "");
+	view->reply_id[0] = '\0';
+	ml_view_attach_clear(view);
+}
+
+/*
+ * The message being written was not sent.  stored: its draft is on the disk
+ * as the thread got it (serial), in the account or, when local, on this
+ * computer; else it is kept again 2 seconds from now_us.
+ */
+void
+ml_view_writing_unsent(
+	struct ml_view *view,
+	uint64_t now_us,
+	unsigned long serial,
+	int stored,
+	int local)
+{
+	view->writing.sending = 0;
+	if (!stored) {
+		ml_view_writing_failed(view, now_us);
+		return;
+	}
+
+	/* What is on the disk is the writing as it was sent. */
+	view->writing.done = serial;
+	view->writing.stored = 1;
+	view->writing.changed_us = 0U;
+	if (local) {
+		view->writing.stored = 0;
+		view->writing.gone = 1;
+	}
 }
 
 /*
@@ -662,6 +824,140 @@ writing_reset(
 	mb_draft_clear(&view->writing.draft);
 	memset(&view->writing, 0, sizeof(view->writing));
 	mb_draft_init(&view->writing.draft);
+}
+
+/*
+ * Takes the receivers of To and Cc into the letter, each once: at least one,
+ * at most 50, each with an @ and no space.  Returns EINVAL or ENOMEM with
+ * notice saying why.
+ */
+static int
+writing_receivers(
+	const struct ml_view *view,
+	struct ml_letter *letter,
+	char *notice,
+	size_t room)
+{
+	const char *lists[2];
+	char (*addresses)[ML_TEXT_MAX];
+	char **to;
+	size_t list;
+	size_t count;
+	size_t index;
+	size_t other;
+	int found;
+	int differs;
+	int error;
+
+	/* Room for one past the most, so that too many are seen. */
+	to = calloc(WRITING_RECEIVERS + 1U, sizeof(*to));
+	if (to == NULL)
+		return ENOMEM;
+	letter->to = to;
+	addresses = calloc(WRITING_RECEIVERS + 1U, sizeof(*addresses));
+	if (addresses == NULL)
+		return ENOMEM;
+
+	/* To, then Cc; one written twice counts once. */
+	lists[0] = view->to.text;
+	lists[1] = view->cc.text;
+	error = 0;
+	for (list = 0U; list < 2U && error == 0; list++) {
+		count = 0U;
+		error = ml_mime_address_list(lists[list], addresses, WRITING_RECEIVERS + 1U, &count);
+		for (index = 0U; index < count && error == 0; index++) {
+			found = 0;
+			for (other = 0U; other < letter->to_count && !found; other++) {
+				differs = strcasecmp(to[other], addresses[index]);
+				found = differs == 0;
+			}
+			if (found)
+				continue;
+			error = writing_address_check(addresses[index], notice, room);
+			if (error == 0 && letter->to_count >= WRITING_RECEIVERS)
+				error = ENOSPC;
+			if (error != 0)
+				break;
+			to[letter->to_count] = strdup(addresses[index]);
+			if (to[letter->to_count] == NULL)
+				error = ENOMEM;
+			else
+				letter->to_count++;
+		}
+	}
+	free(addresses);
+
+	/* Too many, or none. */
+	if (error == ENOSPC) {
+		(void)snprintf(notice, room, "A message can go to at most 50 people.");
+		return EINVAL;
+	}
+	if (error != 0)
+		return error;
+	if (letter->to_count == 0U) {
+		(void)snprintf(notice, room, "Write whom the message is to.");
+		return EINVAL;
+	}
+
+	/* Succeeded: the receivers are the letter's. */
+	return 0;
+}
+
+/* Whether an address has an @ and no space; EINVAL with a notice naming it (at most 64 bytes, whole characters). */
+static int
+writing_address_check(
+	const char *address,
+	char *notice,
+	size_t room)
+{
+	const char *at;
+	const char *space;
+	size_t length;
+
+	at = strchr(address, '@');
+	space = strpbrk(address, " \t\r\n");
+	if (at != NULL && space == NULL)
+		return 0;
+
+	length = strlen(address);
+	if (length > WRITING_SHOWN) {
+		length = WRITING_SHOWN;
+		while (length > 0U && ((unsigned char)address[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+	(void)snprintf(notice, room, "\"%.*s\" is not an address.", (int)length, address);
+
+	/* Not one to send to. */
+	return EINVAL;
+}
+
+/* Gives the Message-ID written in the head of a composed message; ENOMEM. */
+static int
+writing_message_id(
+	const char *raw,
+	size_t length,
+	char **message_id)
+{
+	const char *end;
+	char value[ML_TEXT_MAX];
+	size_t head;
+	int found;
+
+	/* The head ends at the first empty line. */
+	end = strstr(raw, "\r\n\r\n");
+	head = length;
+	if (end != NULL)
+		head = (size_t)(end - raw) + 2U;
+	found = ml_mime_field(raw, head, "Message-ID", value, sizeof(value));
+	if (!found)
+		return EINVAL;
+
+	*message_id = strdup(value);
+	if (*message_id == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the Message-ID of the message. */
+	return 0;
 }
 
 /* Puts the draft's texts in the fields. */

@@ -306,7 +306,11 @@ static int ml_feed_ready(void *context);
 static void ml_feed_news(struct ml_window *mailer);
 static void ml_kept_hand(struct ml_window *mailer);
 static void ml_draft_news(struct ml_window *mailer, struct ml_feed_news *news);
+static void ml_draft_back(struct ml_window *mailer, struct ml_kept *kept, int current, uint64_t now);
 static void ml_draft_failed(struct ml_window *mailer, int error);
+static void ml_online_send(struct ml_window *mailer);
+static void ml_sent_news(struct ml_window *mailer, struct ml_feed_news *news);
+static const char *ml_online_address(const char *id);
 static void ml_draft_opened(struct ml_window *mailer, struct ml_feed_news *news);
 static int ml_quit_hold(struct ml_window *mailer);
 static void ml_list_news(struct ml_window *mailer, char (*ids)[33], size_t count);
@@ -1511,6 +1515,9 @@ ml_feed_news(
 		case ML_FEED_DRAFT:
 			ml_draft_news(mailer, &news);
 			break;
+		case ML_FEED_SENT:
+			ml_sent_news(mailer, &news);
+			break;
 		case ML_FEED_DRAFT_OPENED:
 			ml_draft_opened(mailer, &news);
 			break;
@@ -1559,8 +1566,6 @@ ml_draft_news(
 	uint64_t now;
 	int current;
 	int differs;
-	int restored;
-	int error;
 
 	/* Whether it is of what is being written now. */
 	now = kl_clock_us();
@@ -1598,6 +1603,23 @@ ml_draft_news(
 	ml_draft_failed(mailer, news->error);
 	kept = news->kept;
 	news->kept = NULL;
+	ml_draft_back(mailer, kept, current, now);
+}
+
+/*
+ * Brings back a writing that could not be stored (kept, taken; NULL when the
+ * window still has it); current: it is the one being written now.
+ */
+static void
+ml_draft_back(
+	struct ml_window *mailer,
+	struct ml_kept *kept,
+	int current,
+	uint64_t now)
+{
+	int restored;
+	int error;
+
 	if (kept == NULL) {
 		ml_view_writing_failed(&mailer->view, now);
 		return;
@@ -1621,6 +1643,134 @@ ml_draft_news(
 			return;
 	}
 	ml_kept_free(kept);
+}
+
+/* Sends the message being written for an account of the resident; a second press while it goes does nothing. */
+static void
+ml_online_send(
+	struct ml_window *mailer)
+{
+	struct ml_letter *letter;
+	const char *address;
+	char notice[ML_TEXT_MAX];
+	uint64_t now;
+	int error;
+
+	now = kl_clock_us();
+	if (!mailer->view.composing || mailer->view.writing.sending || mailer->feed == NULL)
+		return;
+
+	/* An account that went: what is written is kept on this computer instead. */
+	address = ml_online_address(mailer->view.writing.id);
+	if (address == NULL) {
+		(void)ml_view_writing_due(&mailer->view, now, 1);
+		ml_kept_hand(mailer);
+		return;
+	}
+
+	/* The message and its receivers. */
+	error = ml_view_letter(&mailer->view, address, time(NULL), &letter, notice, sizeof(notice));
+	if (error != 0) {
+		ml_view_notice(&mailer->view, notice, now);
+		ml_log("SEND refused error=%d", error);
+		return;
+	}
+
+	/* What waits to be kept goes first, so that no older form comes after the send. */
+	ml_kept_hand(mailer);
+	error = ENOMEM;
+	if (mailer->view.kept == NULL)
+		error = ml_feed_send(mailer->feed, letter);
+	if (error != 0) {
+		ml_letter_free(letter);
+		ml_view_writing_failed(&mailer->view, now);
+		ml_view_notice(&mailer->view, "The message could not be sent.", now);
+		return;
+	}
+	mailer->view.writing.sending = 1;
+	ml_log("SEND queued online");
+}
+
+/* Takes how sending went. */
+static void
+ml_sent_news(
+	struct ml_window *mailer,
+	struct ml_feed_news *news)
+{
+	const struct ol_status_account *account;
+	struct ml_kept *kept;
+	const char *words;
+	size_t index;
+	uint64_t now;
+	int current;
+	int differs;
+
+	/* Whether it is the one being written, on its way. */
+	now = kl_clock_us();
+	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
+	current = mailer->view.composing && mailer->view.writing.sending && differs == 0;
+
+	/* Sent: the resident has it, and sends it once it reaches the service. */
+	if (news->error == 0) {
+		words = "The message is being sent.";
+		for (index = 0; index < mailer->said.count; index++) {
+			account = &mailer->said.accounts[index];
+			differs = strcmp(account->id, news->id);
+			if (differs == 0)
+				differs = strcmp(account->error, "offline");
+			if (differs == 0)
+				words = "The message will be sent when the network is back.";
+		}
+		ml_view_notice(&mailer->view, words, now);
+		mailer->quit_held = 0;
+		if (current)
+			ml_view_writing_sent(&mailer->view);
+		return;
+	}
+
+	/* Kept on this computer as its account goes. */
+	if (news->local) {
+		ml_view_notice(&mailer->view, "The account was removed. The draft was saved on this computer.", now);
+		if (current)
+			ml_view_writing_unsent(&mailer->view, now, news->serial, 1, 1);
+		return;
+	}
+
+	/* Not sent: the writing stays; one closed meanwhile whose draft was not stored comes back. */
+	mailer->save_failed = 1;
+	kept = news->kept;
+	news->kept = NULL;
+	if (current)
+		ml_view_writing_unsent(&mailer->view, now, news->serial, kept == NULL, 0);
+	if (kept != NULL)
+		ml_draft_back(mailer, kept, current, now);
+	words = "The message could not be sent.";
+	if (news->error == ENOSPC || news->error == EDQUOT)
+		words = "The message could not be sent: the disk is full.";
+	ml_view_notice(&mailer->view, words, now);
+	ml_log("SEND failed error=%d", news->error);
+}
+
+/* The address of an account of the resident, or NULL when it is not there. */
+static const char *
+ml_online_address(
+	const char *id)
+{
+	const struct ml_shown *shown;
+	size_t count;
+	size_t index;
+	int differs;
+
+	count = ml_online_count();
+	for (index = 0; index < count; index++) {
+		shown = ml_online(index);
+		differs = strcmp(shown->id, id);
+		if (differs == 0)
+			return shown->address;
+	}
+
+	/* Not one of the resident's accounts now. */
+	return NULL;
 }
 
 /* Tells the user a draft could not be saved. */
@@ -2255,7 +2405,8 @@ ml_online_account(
 /*
  * The status line of the account of the resident shown: the resident away,
  * then the account's trouble, then a first getting of its mail, then the
- * changes refused, then when it was last brought up to date.
+ * messages not sent and the changes refused, then when it was last brought
+ * up to date.
  */
 static void
 ml_online_status(
@@ -2271,6 +2422,7 @@ ml_online_status(
 	size_t count;
 	size_t index;
 	size_t refused;
+	size_t unsent;
 	int syncing;
 	int differs;
 
@@ -2304,14 +2456,25 @@ ml_online_status(
 		return;
 	}
 
-	/* Changes the service refused. */
+	/* Messages the service refused to send, then changes it refused. */
 	refused = 0;
+	unsent = 0;
 	count = ml_online_count();
 	for (index = 0; index < count; index++) {
 		shown = ml_online(index);
 		differs = strcmp(shown->id, mailer->view.online);
-		if (differs == 0)
+		if (differs == 0) {
 			refused = shown->refused;
+			unsent = shown->unsent;
+		}
+	}
+	if (unsent == 1U) {
+		(void)snprintf(words, size, "1 message could not be sent");
+		return;
+	}
+	if (unsent != 0U) {
+		(void)snprintf(words, size, "%zu messages could not be sent", unsent);
+		return;
 	}
 	if (refused == 1U) {
 		(void)snprintf(words, size, "1 change could not be made");
@@ -2409,8 +2572,12 @@ ml_results(
 			break;
 		case ML_RESULT_SENT:
 			ml_log("SENT account=%d", result.account);
-			mailer->view.composing = 0;
-			ml_view_attach_clear(&mailer->view);
+
+			/* The message by hand being written closes; one of the resident's opened meanwhile stays. */
+			if (mailer->view.writing.id[0] == '\0') {
+				mailer->view.composing = 0;
+				ml_view_attach_clear(&mailer->view);
+			}
 			ml_view_notice(&mailer->view, "Message sent.", kl_clock_us());
 			break;
 		case ML_RESULT_SIGNED_IN:
@@ -2582,6 +2749,12 @@ ml_requests(
 		if (request.action == ML_ACTION_DRAFT) {
 			if (request.key[0] == 'd' && request.key[1] == '/')
 				(void)ml_feed_draft_open(mailer->feed, request.online, request.key + 2);
+			continue;
+		}
+
+		/* A message of the resident's account goes through the resident. */
+		if (request.action == ML_ACTION_SEND && mailer->view.writing.id[0] != '\0') {
+			ml_online_send(mailer);
 			continue;
 		}
 
