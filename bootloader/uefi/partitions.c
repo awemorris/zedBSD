@@ -127,6 +127,26 @@ zbl_uefi_disk_name(
 	const EFI_DEVICE_PATH_PROTOCOL *path,
 	size_t size)
 {
+	const char *kind;
+
+	/* A disk of another kind is only a disk. */
+	kind = zbl_uefi_disk_kind(path, size);
+	if (kind == 0)
+		return "Disk";
+
+	/* Reports the kind the path says. */
+	return kind;
+}
+
+/*
+ * Names the bus a device path says its disk is on, or returns NULL when it
+ * says none.
+ */
+const char *
+zbl_uefi_disk_kind(
+	const EFI_DEVICE_PATH_PROTOCOL *path,
+	size_t size)
+{
 	const uint8_t *bytes;
 	size_t offset;
 	size_t length;
@@ -159,8 +179,8 @@ zbl_uefi_disk_name(
 		offset += length;
 	}
 
-	/* A disk of another kind is only a disk. */
-	return "Disk";
+	/* The path says no kind. */
+	return 0;
 }
 
 /*
