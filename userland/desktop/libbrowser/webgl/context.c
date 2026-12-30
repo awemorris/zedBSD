@@ -21,6 +21,9 @@
 /* The extension that imports another device's memory. */
 #define CONTEXT_SHARING		"GL_EXT_memory_object_fd"
 
+/* About the most bytes left in the recording before it is submitted. */
+#define CONTEXT_MOST_SPENT	(UINT64_C(256) << 20)
+
 static int context_egl_make(struct webgl_context *context);
 static int context_check_sharing(const struct webgl_context *context);
 static int context_extension_listed(const char *extensions, const char *name);
@@ -265,6 +268,27 @@ webgl_context_drawn(
 	struct webgl_context *context)
 {
 	context->drawn = 1;
+}
+
+/*
+ * Notes about how many bytes a call leaves in the recording.  OpenGL ES keeps
+ * the old copies of the buffers and the streams of the draws until a submit,
+ * so a page that draws without a present is submitted here.  The context is
+ * current.  A device that is gone is recorded by the flush.
+ */
+void
+webgl_context_spend(
+	struct webgl_context *context,
+	uint64_t bytes)
+{
+	/* The recording holds that much more. */
+	context->spent += bytes;
+	if (context->spent <= CONTEXT_MOST_SPENT)
+		return;
+
+	/* Submitted and waited for, which frees what it held. */
+	(void)webgl_session_flush(context->session);
+	context->spent = 0U;
 }
 
 /*
