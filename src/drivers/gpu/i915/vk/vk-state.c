@@ -687,6 +687,46 @@ drv_i915_gfx_write_push(
 }
 
 /*
+ * Writes the textures a compute kernel reads into a dispatch's slot, where a
+ * draw's pixel kernel keeps its own: the slot's state base addresses are its
+ * own start, so nothing is offset.  Returns what writing the textures does.
+ */
+int
+drv_i915_gfx_write_compute_textures(
+	uint8_t *slot,
+	const struct i915_gfx_draw_state *state,
+	const struct i915_shader_binary *binary,
+	uint32_t mocs,
+	unsigned graphics_ver)
+{
+	struct i915_state_textures textures;
+	uint32_t *surface;
+	uint32_t *dynamic;
+	int error;
+
+	/* The textures the kernel numbers, in the slot's places. */
+	textures.count = binary->sampler_count;
+	textures.sets = binary->sampler_set;
+	textures.bindings = binary->sampler_binding;
+	textures.elements = binary->sampler_element;
+	textures.binding_table = I915_GFX_BINDING_TABLE;
+	textures.rss = I915_GFX_RSS_TEXTURE;
+	textures.sampler = I915_GFX_DYN_SAMPLER;
+	textures.border = I915_GFX_DYN_BORDER;
+	textures.stage = "compute";
+
+	/* Writes them into the slot's surface and dynamic heaps. */
+	surface = (uint32_t *)(void *)(slot + I915_GFX_SURFACE_HEAP);
+	dynamic = (uint32_t *)(void *)(slot + I915_GFX_DYNAMIC_HEAP);
+	error = i915_state_write_textures(surface, 0U, dynamic, 0U, state, &textures, mocs, graphics_ver);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the textures and their samplers are described. */
+	return 0;
+}
+
+/*
  * Writes the RENDER_SURFACE_STATE of a 2D one-level surface.
  *
  * The surface is checked first: a GPU address, an extent of at most 16384
