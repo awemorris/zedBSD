@@ -459,6 +459,7 @@ dom_document_hooks_follow(
 	owner->binding_prototypes = document->binding_prototypes;
 	owner->attribute_changed = document->attribute_changed;
 	owner->style_admitted = document->style_admitted;
+	owner->color_sanitize = document->color_sanitize;
 	owner->style_elem_governed = document->style_elem_governed;
 	owner->script_texts_kept = document->script_texts_kept;
 	owner->slot_changed = document->slot_changed;
@@ -1751,6 +1752,11 @@ dom_element_set_attribute_uri(
 	}
 
 	/* Otherwise the attribute is added, and the addition reported. */
+	if (uri == NULL) {
+		error = dom_input_range_before_attribute(element, name);
+		if (error != 0)
+			return error;
+	}
 	error = dom_element_add_attribute_uri(element, uri, prefix, name, value);
 	if (error != 0)
 		return error;
@@ -3108,6 +3114,9 @@ node_attribute_notify(
 	int same;
 	int matches;
 	int judge;
+	int retype;
+	int old_type;
+	int rooted;
 
 	/* External style changes reparse even when the exact serialized string object is assigned again. */
 	is_style = 0;
@@ -3146,9 +3155,16 @@ node_attribute_notify(
 	if (ns == DOM_NS_NONE)
 		node_note_url(element, name);
 
+	/* An input's new type is followed up once the observers heard of it; the type before is taken now, as the hook may change one again. */
+	retype = 0;
+	if (ns == DOM_NS_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+		retype = vm_string_equal_ascii(name, "type");
+	old_type = document->input_type_before;
+
 	/* The element is used after the hook and after the policy is asked, whoever holds it. */
 	element_root = &element->node.cell;
-	if (judge) {
+	rooted = judge || retype;
+	if (rooted) {
 		error = vm_heap_add_root(document->heap, &element_root);
 		if (error != 0)
 			return error;
@@ -3160,11 +3176,12 @@ node_attribute_notify(
 		error = document->attribute_changed(document, element, name, ns, namespace_uri, old_value);
 
 	/* The policy is asked last: it makes VM cells, and the borrowed snapshots are no longer needed. */
-	if (judge) {
-		if (error == 0)
-			error = node_style_judge(element);
+	if (judge && error == 0)
+		error = node_style_judge(element);
+	if (retype && error == 0)
+		error = dom_input_type_changed(element, old_type);
+	if (rooted)
 		vm_heap_remove_root(document->heap, &element_root);
-	}
 	if (error != 0)
 		return error;
 

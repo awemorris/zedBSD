@@ -1319,6 +1319,13 @@ struct dom_document {
 	 * violation, but runs no script.
 	 */
 	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/*
+	 * input_type_before holds the type an input had while its type attribute is being changed.  color_sanitize writes a
+	 * color field's value in its form, by CSS; the binding installs it for a document with a window (NULL: a color stays
+	 * as it is).
+	 */
+	int input_type_before;
+	int (*color_sanitize)(struct wb_units *units);
 	/* Nonzero once the document's window holds a Content-Security-Policy that governs style elements. */
 	int style_elem_governed;
 	/* Nonzero once the document's window requires trusted values: its parsers keep the text of the scripts they leave unstarted. */
@@ -1913,6 +1920,10 @@ size_t dom_textarea_text_length(const struct dom_element *element);
 
 /* Native input text prepares owned storage before changing dirty value state. */
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
+/* Finishes a change of an input's type (old_type: the DOM_INPUT_* it was): its value, its checkedness and its selection follow the new one. */
+int dom_input_type_changed(struct dom_element *element, int old_type);
+/* Whether the selection API serves the type (text, search, url, tel and password). */
+int dom_input_type_selects(int type);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_input_range_before_attribute(struct dom_element *element, const struct vm_string *name);
 void dom_input_range_after_attribute(struct dom_element *element, const struct vm_string *name);
