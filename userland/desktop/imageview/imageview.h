@@ -442,6 +442,8 @@ struct kl_window;
 /* What the viewer shares with Files: the trash and Open With (share.c). */
 void iv_share_attach(struct kl_app *app, struct kl_window *window);
 int iv_share_trash(const char *path, char *trashed, size_t size);
+int iv_share_undo(char *path, size_t size);
+int iv_share_can_undo(void);
 int iv_share_openers(const char *path, const char *format, char names[][IV_OPENER_NAME], int capacity);
 int iv_share_open_with(const char *path, const char *format, int index);
 int iv_share_wallpaper(const char *path);
