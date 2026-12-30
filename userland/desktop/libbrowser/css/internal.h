@@ -1926,4 +1926,8 @@ void css_atom_concurrent_end(struct vm_heap *heap);
 int css_atom_enter(void);
 void css_atom_leave(int locked);
 
+/* The lengths of two basic shapes mixed, and a shape's length added to another's (css/cascade.c, for css/shape-mix.c). */
+int css_length_add_plain(struct css_calc_holder *holder, const struct css_length *below, struct css_length *length);
+int css_length_mix_plain(struct css_calc_holder *holder, const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
+
 #endif
