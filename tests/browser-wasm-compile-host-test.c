@@ -1674,6 +1674,9 @@ test_layout(
 		 WASM_OP_END, WASM_OP_I32_CONST, 10, WASM_OP_I32_ADD,
 		 WASM_OP_END, WASM_OP_END);
 
+	/* 3: a loop that only branches back to itself; translated and checked, not run. */
+	FUNCTION(&text, "", "", "", WASM_OP_LOOP, 0x40, WASM_OP_BR, 0, WASM_OP_END, WASM_OP_END);
+
 	program = program_new(&text, "layout");
 	text_free(&text);
 	if (program == NULL)
