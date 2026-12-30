@@ -465,17 +465,24 @@ enum text_mark {
 	TEXT_MARK_QUOTE_CLOSE
 };
 
+/* How the first character of a line stands (struct text_beside head). */
+#define TEXT_HEAD_WHOLE		1U
+#define TEXT_HEAD_HALF		2U
+
 /*
- * What stands beside a walk's range in the text of other boxes, and whether
- * the range starts a line: the kind of mark (enum text_mark) before the first
+ * What stands beside a walk's range in the text of other boxes, and how the
+ * range stands in its line: the kind of mark (enum text_mark) before the first
  * character, used when the range starts the text, and after the last one,
- * used when it ends the text, and whether the first character heads its line,
- * with nothing before it.
+ * used when it ends the text; head, when the first character heads its line,
+ * keeps it whole (TEXT_HEAD_WHOLE) or makes it half wide (TEXT_HEAD_HALF)
+ * whatever is before it; tail makes the last character half wide whatever
+ * follows it, at the end of a line.
  */
 struct text_beside {
 	uint8_t before;
 	uint8_t after;
 	uint8_t head;
+	uint8_t tail;
 };
 
 /* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
@@ -533,7 +540,32 @@ struct text_math {
 	float script;
 	float script_script;
 	float raise;
+	/* The least height of a large operator in display style (displayOperatorMinHeight), in pixels. */
+	float large;
 	float value[TEXT_MATH_VALUES];
+};
+
+/* The most parts an assembly of a stretched glyph is made of. */
+#define TEXT_MATH_PARTS		16
+
+/* One part of a stretched glyph: its code point for text_glyph, whether it repeats, and its height in pixels. */
+struct text_math_part {
+	uint32_t glyph;
+	int extender;
+	float length;
+};
+
+/*
+ * A glyph as tall as asked (text_math_stretch): its parts from the bottom up
+ * (one when a single glyph does), how often each extender is repeated, how
+ * far neighbours lie over each other, and the whole height in pixels.
+ */
+struct text_math_shape {
+	int count;
+	int repeat;
+	float overlap;
+	float size;
+	struct text_math_part part[TEXT_MATH_PARTS];
 };
 
 /*
@@ -794,6 +826,7 @@ int text_font_underline(struct text_system *system, const struct text_font *font
 void text_select_math(struct text_system *system, struct text_font *font);
 /* What the face's MATH table says; ENOENT when the face has none (font.c). */
 int text_font_math(struct text_system *system, const struct text_font *font, struct text_math *math);
+int text_math_stretch(struct text_system *system, const struct text_font *font, uint32_t code_point, float target, struct text_math_shape *shape);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 int text_font_baselines(struct text_system *system, const struct text_font *font, float *hanging, float *ideographic, int *has_hanging, int *has_ideographic);
 /* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */

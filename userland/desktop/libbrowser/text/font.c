@@ -272,6 +272,10 @@ static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
+static unsigned font_math_u16(const unsigned char *table, size_t length, size_t at);
+static int font_math_covered(const unsigned char *table, size_t length, size_t at, unsigned glyph, unsigned *place);
+static void font_math_assemble(const unsigned char *table, size_t length, size_t parts, unsigned overlap, float scale, float target,
+    struct text_math_shape *shape);
 static int font_base_read_u16(const unsigned char *bytes, size_t length, size_t offset, unsigned *value);
 static int font_base_coord(const unsigned char *values, size_t values_len, size_t coord_count, int index, int *coordinate);
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
@@ -2815,12 +2819,97 @@ text_font_math(
 
 	/* The values: each record is a signed value in font units and the offset of a device table, which is not read. */
 	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+	math->large = (float)(((unsigned)constants[6] << 8) | (unsigned)constants[7]) * scale;
 	for (index = 0; index < TEXT_MATH_VALUES; index++) {
 		record = constants + 8 + 4 * index;
 		math->value[index] = (float)(int16_t)(((unsigned)record[0] << 8) | (unsigned)record[1]) * scale;
 	}
 
 	/* Succeeded: the constants are read. */
+	return 0;
+}
+
+/*
+ * Finds the glyph of a character stretched upwards to at least target pixels
+ * from the MATH table's MathVariants (target 0 asks for the smallest): the
+ * first size variant as tall, else an assembly of parts, else the largest
+ * variant.  The bytes may be a page's web font, so every offset and count is
+ * checked.  Returns ENOENT when the face has no table or no construction for
+ * the character.
+ */
+int
+text_math_stretch(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	float target,
+	struct text_math_shape *shape)
+{
+	const unsigned char *head;
+	const unsigned char *table;
+	struct text_face *face;
+	size_t length;
+	size_t variants;
+	size_t coverage;
+	size_t construction;
+	size_t parts;
+	unsigned units_per_em;
+	unsigned glyph;
+	unsigned place;
+	unsigned count;
+	unsigned overlap;
+	unsigned index;
+	float scale;
+	int covered;
+
+	/* The head table and the MATH table of the face's file. */
+	memset(shape, 0, sizeof(*shape));
+	face = &system->faces[font->face];
+	if (face->bytes == NULL || face->face == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	table = text_font_table(&face->bytes->data, "MATH", 10U, &length);
+	if (head == NULL || table == NULL)
+		return ENOENT;
+
+	/* MathVariants, and the character's construction by its place in the coverage of those that grow upwards. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	variants = font_math_u16(table, length, 8U);
+	if (units_per_em == 0U || variants == 0U)
+		return ENOENT;
+	coverage = font_math_u16(table, length, variants + 2U);
+	glyph = truetype_glyph_index(face->face, code_point);
+	if (coverage == 0U || glyph == 0U)
+		return ENOENT;
+	covered = font_math_covered(table, length, variants + coverage, glyph, &place);
+	if (!covered || place >= font_math_u16(table, length, variants + 6U))
+		return ENOENT;
+	construction = font_math_u16(table, length, variants + 10U + 2U * (size_t)place);
+	if (construction == 0U)
+		return ENOENT;
+	construction += variants;
+	overlap = font_math_u16(table, length, variants);
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* The size variants, from the smallest; the character's own glyph when there is none. */
+	shape->count = 1;
+	shape->repeat = 1;
+	shape->part[0].glyph = TEXT_GLYPH_NUMBERED + glyph;
+	count = font_math_u16(table, length, construction + 2U);
+	for (index = 0; index < count; index++) {
+		shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U + 4U * (size_t)index);
+		shape->part[0].length = (float)font_math_u16(table, length, construction + 6U + 4U * (size_t)index) * scale;
+		shape->size = shape->part[0].length;
+		if (shape->size >= target)
+			return 0;
+	}
+
+	/* None is as tall: parts put together, when the font has them. */
+	parts = font_math_u16(table, length, construction);
+	if (parts != 0U)
+		font_math_assemble(table, length, construction + parts, overlap, scale, target, shape);
+
+	/* Succeeded: the shape is the assembly, or the largest variant. */
 	return 0;
 }
 
@@ -5317,6 +5406,178 @@ font_widen(
 				value = copy[k];
 		}
 		line[(size_t)x * step] = (uint8_t)value;
+	}
+}
+
+/* Reads a 16-bit value of a MATH table, 0 past its end. */
+static unsigned
+font_math_u16(
+	const unsigned char *table,
+	size_t length,
+	size_t at)
+{
+	if (at >= length || length - at < 2U)
+		return 0;
+
+	/* Big-endian. */
+	return ((unsigned)table[at] << 8) | (unsigned)table[at + 1U];
+}
+
+/* Finds a glyph in a coverage table of a MATH table: 1 with its place in place, else 0. */
+static int
+font_math_covered(
+	const unsigned char *table,
+	size_t length,
+	size_t at,
+	unsigned glyph,
+	unsigned *place)
+{
+	unsigned format;
+	unsigned count;
+	unsigned index;
+	unsigned first;
+	unsigned last;
+
+	/* Format 1 lists glyphs, format 2 ranges of them with the place of each range's first. */
+	format = font_math_u16(table, length, at);
+	count = font_math_u16(table, length, at + 2U);
+	for (index = 0; index < count; index++) {
+		if (format == 1U) {
+			first = font_math_u16(table, length, at + 4U + 2U * (size_t)index);
+			if (first != glyph)
+				continue;
+			*place = index;
+			return 1;
+		}
+		if (format != 2U)
+			break;
+		first = font_math_u16(table, length, at + 4U + 6U * (size_t)index);
+		last = font_math_u16(table, length, at + 6U + 6U * (size_t)index);
+		if (glyph < first || glyph > last)
+			continue;
+		*place = font_math_u16(table, length, at + 8U + 6U * (size_t)index) + (glyph - first);
+		return 1;
+	}
+
+	/* Not covered. */
+	return 0;
+}
+
+/*
+ * Makes the shape of target pixels from an assembly's parts, the extenders
+ * repeated as few times as reach it with the least overlap and the overlaps
+ * then grown to meet it.  Leaves the shape as it is when the parts cannot
+ * make one.
+ */
+static void
+font_math_assemble(
+	const unsigned char *table,
+	size_t length,
+	size_t parts,
+	unsigned overlap,
+	float scale,
+	float target,
+	struct text_math_shape *shape)
+{
+	size_t at;
+	unsigned count;
+	unsigned index;
+	unsigned start;
+	unsigned end;
+	unsigned connector;
+	unsigned flags;
+	unsigned least_connector;
+	int fixed_count;
+	int grown_count;
+	int total;
+	int repeat;
+	float fixed;
+	float grown;
+	float least;
+	float most;
+	float height;
+	float between;
+	float times;
+	float step;
+
+	/* The parts from the bottom up: an italic correction, the count, then ten bytes a part. */
+	count = font_math_u16(table, length, parts + 4U);
+	if (count == 0U || count > TEXT_MATH_PARTS)
+		return;
+
+	/*
+	 * The heights of the parts that stay and of those that repeat, and the
+	 * most they can lie over each other: the shortest connector between two,
+	 * the outer side of an end part not counted.  An extender's two sides
+	 * are alike, so the longer of them is taken (some fonts write the outer
+	 * side of an end extender as none).
+	 */
+	fixed = 0.0f;
+	grown = 0.0f;
+	fixed_count = 0;
+	grown_count = 0;
+	least_connector = 0xffffU;
+	for (index = 0; index < count; index++) {
+		at = parts + 6U + 10U * (size_t)index;
+		start = font_math_u16(table, length, at + 2U);
+		end = font_math_u16(table, length, at + 4U);
+		height = (float)font_math_u16(table, length, at + 6U) * scale;
+		flags = font_math_u16(table, length, at + 8U);
+		if ((flags & 1U) != 0U) {
+			grown += height;
+			grown_count++;
+			connector = start > end ? start : end;
+		} else {
+			fixed += height;
+			fixed_count++;
+			connector = start < end ? start : end;
+			if (index == 0U)
+				connector = end;
+			if (index + 1U == count)
+				connector = start;
+		}
+		if (connector < least_connector)
+			least_connector = connector;
+	}
+	least = (float)overlap * scale;
+	most = (float)least_connector * scale;
+	step = grown - least * (float)grown_count;
+	if (most < least || grown_count == 0 || step <= 0.0f)
+		return;
+
+	/* The fewest repeats that reach the target with the least overlap. */
+	times = (target - fixed + least * (float)(fixed_count - 1)) / step;
+	repeat = 0;
+	if (times > 4096.0f)
+		repeat = 4096;
+	else if (times > 0.0f)
+		repeat = (int)ceilf(times);
+	total = fixed_count + repeat * grown_count;
+	if (total == 0) {
+		repeat = 1;
+		total = grown_count;
+	}
+
+	/* The overlaps that make the height just the target. */
+	between = least;
+	if (total > 1) {
+		between = (fixed + (float)repeat * grown - target) / (float)(total - 1);
+		if (between < least)
+			between = least;
+		if (between > most)
+			between = most;
+	}
+
+	/* The assembly. */
+	shape->count = (int)count;
+	shape->repeat = repeat;
+	shape->overlap = between;
+	shape->size = fixed + (float)repeat * grown - between * (float)(total - 1);
+	for (index = 0; index < count; index++) {
+		at = parts + 6U + 10U * (size_t)index;
+		shape->part[index].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, at);
+		shape->part[index].length = (float)font_math_u16(table, length, at + 6U) * scale;
+		shape->part[index].extender = (int)(font_math_u16(table, length, at + 8U) & 1U);
 	}
 }
 
