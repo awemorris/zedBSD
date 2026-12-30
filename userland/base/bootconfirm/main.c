@@ -363,7 +363,7 @@ command_drop(
 	case CONFIRM_DROP_REFUSED:
 		(void)fwrite(state.zedbsd.text, 1U, state.zedbsd.size, stdout);
 		(void)fflush(stdout);
-		fprintf(stderr, "bootconfirm: the saved settings may already be confirmed and %s half written; it is shown above.\n", ZBL_BOOT_NAME_ZEDBSD);
+		fprintf(stderr, "bootconfirm: the saved settings may already be confirmed and %s half written; its text, when it can be read, is shown above\n", ZBL_BOOT_NAME_ZEDBSD);
 		fprintf(stderr, "bootconfirm: use bootconfirm -n -f to drop them anyway\n");
 		return 1;
 	case CONFIRM_DROP_BROKEN:

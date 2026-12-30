@@ -879,13 +879,13 @@ unreadable_log(
 		syslog(LOG_ERR, "cannot read the boot volume: %s", strerror(error));
 
 	if (files->zedbsd == ZBL_BOOT_FILE_UNREADABLE)
-		syslog(LOG_ERR, "cannot read %s; nothing was changed", ZBL_BOOT_NAME_ZEDBSD);
+		syslog(LOG_ERR, "cannot read %s", ZBL_BOOT_NAME_ZEDBSD);
 	if (files->backup == ZBL_BOOT_FILE_UNREADABLE)
-		syslog(LOG_ERR, "cannot read %s; nothing was changed", ZBL_BOOT_NAME_BACKUP);
+		syslog(LOG_ERR, "cannot read %s", ZBL_BOOT_NAME_BACKUP);
 	if (files->trial == ZBL_BOOT_FILE_UNREADABLE)
-		syslog(LOG_ERR, "cannot read %s; nothing was changed", ZBL_BOOT_NAME_TRIAL);
+		syslog(LOG_ERR, "cannot read %s", ZBL_BOOT_NAME_TRIAL);
 	if (files->mark == ZBL_BOOT_FILE_UNREADABLE)
-		syslog(LOG_ERR, "cannot read %s; nothing was changed", ZBL_BOOT_NAME_MARK);
+		syslog(LOG_ERR, "cannot read %s", ZBL_BOOT_NAME_MARK);
 }
 
 /* Answers at once that the login is reached, for a person who says so. */
