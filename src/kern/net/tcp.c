@@ -14406,9 +14406,24 @@ tcp_getpeername(
 	socklen_t *length)
 {
 	struct tcp_endpoint *endpoint;
+	unsigned long irq;
+	int connecting;
 	int error;
 
 	endpoint = tcp_endpoint(socket);
+
+	/*
+	 * A connection still being made has no peer yet: a program asks this
+	 * after a non-blocking connect to learn whether it is connected.
+	 */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	connecting = endpoint->tcp.state == TCP_SYN_SENT;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	if (connecting)
+		return ENOTCONN;
 
 	/* Reports the failure. */
 	error = inet_socket_getpeername(&endpoint->tcp.inet, address, length);

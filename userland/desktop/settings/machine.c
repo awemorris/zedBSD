@@ -6,13 +6,12 @@
  */
 
 /*
- * What Settings shows of the computer, asked of the desktop (ws188-p002,
- * plan/ws188/phase001/phase.md section D6): About's names, the file
- * systems of Home's and Storage's tiles, the users of the Users page and
- * the login screen's language of the Languages page.  Settings reads no
+ * What Settings shows of the computer, asked of the desktop: About's names,
+ * the file systems of Home's and Storage's tiles, the users of the Users page
+ * and the login screen's language of the Languages page.  Settings reads no
  * system file and no account database itself: libkeiland's
- * kl_system_machine_* asks the compositor, which reads them on a thread
- * of its own (Guardrail "app と設定").
+ * kl_system_machine_* asks the compositor, which reads them on a thread of
+ * its own.
  *
  * Each part has one slot (struct se_machine): a part a page wants is
  * asked once until it is known (the file systems again every two seconds
@@ -274,7 +273,7 @@ se_machine_result(
 			ours = 1;
 	}
 
-	/* The Languages page's reading after its change (ws158-p004). */
+	/* The Languages page's reading after its change. */
 	if (ours && request == app->languages.reload_request)
 		se_languages_reloaded(app, error);
 

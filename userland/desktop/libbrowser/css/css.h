@@ -1720,7 +1720,9 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_HIRAGANA,
 	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
 	CSS_COUNTER_STYLE_KATAKANA,
-	CSS_COUNTER_STYLE_KATAKANA_IROHA
+	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
+	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
 
 /* The name of a counter style, as list-style-type and counter() write it. */
@@ -2450,6 +2452,10 @@ struct css_style {
 	/* perspective-origin: x and y (default 50% 50%). */
 	struct css_length perspective_origin[2];
 
+	/* backface-visibility: hidden, and transform-style: preserve-3d (0: the initial values). */
+	int backface_hidden;
+	int transform_3d;
+
 	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
 
@@ -2871,6 +2877,12 @@ typedef int (*css_url_resolver)(void *context, const struct vm_string *url, stru
 typedef int (*css_element_url_resolver)(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
 
 /*
+ * The same against a base URL (an atom): the URLs a var() value ends with
+ * belong to where the declaration that used var() was written.
+ */
+typedef int (*css_base_url_resolver)(void *context, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
+
+/*
  * Finds a query container's content box size in pixels: the
  * page answers from its last layout; 0 when the container was not laid
  * out there, which the engine counts (css_engine_container_missed).
@@ -3036,7 +3048,8 @@ size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
 /* Where an @import's at-keyword is in the text the sheet was parsed from. */
 size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
-int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
+/* Resolves the URLs the sheet names; base (an atom, or NULL) is kept by the declarations whose values are known only per element. */
+int css_sheet_resolve_urls(struct css_sheet *sheet, struct vm_string *base, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
@@ -3317,6 +3330,8 @@ void css_engine_set_screen(struct css_engine *engine, float width, float height)
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
+/* Sets how the URLs a var() value ends with are made absolute by the base of the declaration that used var(). */
+void css_engine_set_base_url_resolver(struct css_engine *engine, css_base_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 /* The node of a tree a style remembers (animation_tree), when it is among the trees whose rules reach the element; NULL otherwise. */
 struct dom_node *css_element_tree(struct dom_element *element, const void *tree);
@@ -3428,6 +3443,10 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
 int css_style_makes_context(const struct css_style *style, int contained);
+/* Whether a style's transform-style keeps the depth of its children (what groups the element's painting makes it flat). */
+int css_style_preserves_3d(const struct css_style *style);
+/* Which way a style's own transform turns its front: 1 towards the viewer, -1 away, 0 when it has no area. */
+int css_transform_facing(const struct css_style *style);
 /*
  * Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.

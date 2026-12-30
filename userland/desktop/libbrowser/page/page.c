@@ -252,6 +252,7 @@ static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
 static void page_pdf_point(struct page *page, const struct dom_document *document, const struct page_pointer *pointer, double *x, double *y);
+static void page_pdf_copy_take(struct page *page);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
 static const char *page_styles_again(struct page *page, unsigned *asks);
@@ -1374,6 +1375,107 @@ page_pdf_click(
 }
 
 /*
+ * Begins a selection in a PDF's text for a press on a viewer's pages.
+ */
+int
+page_pdf_select_press(
+	struct page *page,
+	const struct dom_node *node,
+	const struct page_pointer *pointer,
+	int *taken)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+	int clicks;
+	int extend;
+
+	/* Only the box of the pages of a viewer's document. */
+	*taken = 0;
+	document = node->document;
+	if (document == NULL || document->pdf == NULL || document->pdf_box == NULL || node != &document->pdf_box->node)
+		return 0;
+	*taken = 1;
+
+	/* The mouse's shift extends and its second and third presses take a word and a line; a finger presses once. */
+	clicks = 1;
+	extend = 0;
+	if (pointer->contact == 0U) {
+		clicks = pointer->clicks;
+		if ((pointer->modifiers & BIND_MOD_SHIFT) != 0U)
+			extend = 1;
+	}
+
+	/* A press that asks for a menu keeps what is selected. */
+	if (pointer->button == BROWSER_BUTTON_SECONDARY && clicks < 2)
+		return 0;
+
+	/* The place in the viewer's viewport. */
+	page_pdf_point(page, document, pointer, &x, &y);
+	pdf_view_select_press(document->pdf, x, y, clicks, extend);
+
+	/* Succeeded: the viewer has the press. */
+	return 0;
+}
+
+/*
+ * Extends the selection of the PDF pressed to a place of the document.
+ */
+void
+page_pdf_select_to(
+	struct page *page,
+	int x,
+	int y)
+{
+	struct page_pointer pointer;
+	struct dom_node *node;
+	double at_x;
+	double at_y;
+
+	/* The viewer of the pages pressed, which the page may have lost since. */
+	node = page->selecting.node;
+	if (node == NULL || node->document == NULL || node->document->pdf == NULL)
+		return;
+
+	/* The place as a pointer in the view would be there. */
+	memset(&pointer, 0, sizeof(pointer));
+	pointer.x = x;
+	pointer.y = y;
+	pointer.client_x = x - page->selecting.shift_x;
+	pointer.client_y = y - (int)page->scroll_y;
+	page_pdf_point(page, node->document, &pointer, &at_x, &at_y);
+	pdf_view_select_drag(node->document->pdf, at_x, at_y);
+}
+
+/*
+ * Carries out a copy or a select all for a PDF viewer's pages.
+ */
+int
+page_pdf_command(
+	struct page *page,
+	struct dom_document *document,
+	int command,
+	int *taken)
+{
+	/* Only a viewer's document. */
+	*taken = 0;
+	if (document->pdf == NULL)
+		return 0;
+	*taken = 1;
+
+	/* A copy waits for the pages not read yet; with all read, it goes now. */
+	if (command == BIND_CLIPBOARD_COPY) {
+		pdf_view_copy(document->pdf);
+		page_pdf_copy_take(page);
+	} else if (command == BIND_CLIPBOARD_SELECT_ALL) {
+		pdf_view_select_all(document->pdf);
+	}
+
+	/* Succeeded: the command is carried out; a viewer has nothing to cut. */
+	return 0;
+}
+
+/*
  * Reports how long until a PDF viewer's zoom has rested.
  */
 int
@@ -1408,6 +1510,22 @@ page_pdf_point(
 	*y = mouse.client_y;
 }
 
+/* Puts the text of a copy of a PDF whose pages are all read on the clipboard; a program that takes none is left alone. */
+static void
+page_pdf_copy_take(
+	struct page *page)
+{
+	struct wb_buffer text;
+	int taken;
+
+	/* What a viewer has ready, if anything. */
+	wb_buffer_init(&text);
+	taken = pdf_view_copy_take(page->pdfs, &text);
+	if (taken)
+		(void)page_clipboard_put_text(page, wb_buffer_string(&text), text.length);
+	wb_buffer_release(&text);
+}
+
 /*
  * Reports whether a PDF is shown in the viewer here.
  */
@@ -1439,6 +1557,7 @@ page_pdf_process(
 	/* Each viewer of the page; then one tile a frame: the next waits for the list or its scene to show the last one. */
 	began = wb_os_thread_ns();
 	pdf_view_process(page->pdfs);
+	page_pdf_copy_take(page);
 	if (!page->painted || page->painted_images_pixels == page->images_pixels_generation) {
 		changed = pdf_view_apply(page->pdfs);
 		if (changed)
@@ -5554,6 +5673,7 @@ page_engine_fresh(
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		css_engine_set_zero_lookup(page->css, page_zero_width, page);
 		css_engine_set_element_url_resolver(page->css, page_style_url, page);
+		css_engine_set_base_url_resolver(page->css, page_style_base_url, page);
 		css_engine_set_motions(page->css, page->motions);
 
 		/* Its shadow trees are noted apart: the page's table says what page->css has, which a verification must not set right. */
@@ -12242,6 +12362,7 @@ page_paint_pseudo_patch(
 	int differs;
 	int alike;
 	int turned;
+	int flips;
 	int error;
 
 	/* The style the look computed of the box's pseudo-element: the next one, as this walk meets the boxes in the look's order. */
@@ -12258,6 +12379,9 @@ page_paint_pseudo_patch(
 	alike = layout_box_paint_alike(child, style);
 	if (!differs && alike)
 		return 0;
+
+	/* One that keeps depth or hides its back may show or lose a side: painted again, not turned. */
+	flips = child->style->transform_3d || style->transform_3d || child->style->backface_hidden || style->backface_hidden;
 
 	/* The text boxes first, compared with the box's values before it takes the new ones. */
 	error = page_paint_patch_texts(tree, child, child, style, 0);
@@ -12281,7 +12405,7 @@ page_paint_pseudo_patch(
 
 	/* Whether only its transform changed, the box standing where it was. */
 	turned = 0;
-	if (differs && alike)
+	if (differs && alike && !flips)
 		turned = 1;
 	if (child->x != x || child->y != y || child->width != width || child->height != height)
 		turned = 0;
@@ -12344,9 +12468,13 @@ page_paint_patch_one(
 	int turned;
 	int error;
 
-	/* Whether the transform alone differs, on a box whose <img> is not looked up again. */
+	/*
+	 * Whether the transform alone differs, on a box whose <img> is not looked up again.  One that keeps the depth of its
+	 * children or hides its back may change which sides are seen, so it is painted again.
+	 */
 	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) &&
-	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) && !box->style->transform_3d && !from->transform_3d &&
+	    !box->style->backface_hidden && !from->backface_hidden;
 	picture = box->image;
 	serial = 0;
 	if (picture != NULL)
@@ -13504,6 +13632,7 @@ page_gather_styles(
 	css_engine_set_marks(page->css, 1);
 	css_engine_set_previous(page->css, page->retired_css);
 	css_engine_set_element_url_resolver(page->css, page_style_url, page);
+	css_engine_set_base_url_resolver(page->css, page_style_base_url, page);
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {

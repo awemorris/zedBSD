@@ -723,6 +723,8 @@ msg	Cloud Storage	Stockage en nuage
 msg	Input	Saisie
 # userland/desktop/wayland/status-panel.c:1088
 msg	Tap to switch the language	Touchez pour changer de langue
+# userland/desktop/wayland/status-panel.c
+msg	Notifications	Notifications
 # userland/desktop/wayland/status-panel.c:1097
 msg	Battery	Batterie
 # userland/desktop/wayland/status-panel.c:1099
@@ -745,3 +747,6 @@ msg	No sound output	Aucune sortie audio
 msg	Sound Settings...	Paramètres audio...
 # userland/desktop/wayland/volume.c:1668
 msg	Output	Sortie
+# userland/desktop/wayland/notify-system.c
+msg	{1} is not responding	{1} ne répond pas
+msg	Click here to force it to quit. Unsaved work in it is lost.	Cliquez ici pour forcer la fermeture. Le travail non enregistré sera perdu.

@@ -6,19 +6,19 @@
  */
 
 /*
- * The desktop's look as Settings keeps it (ws089-p004): the desktop's
- * settings (libkeiland's kl_settings_*, which the compositor holds and puts into
- * effect at once; WS135), the pictures the Wallpaper page offers with their
- * small copies, and the file systems the Storage page shows (read by the
- * desktop, ws188-p002: machine.c asks for them).
+ * The desktop's look as Settings keeps it: the desktop's settings
+ * (libkeiland's kl_settings_*, which the compositor holds and puts into
+ * effect at once), the pictures the Wallpaper page offers with their small
+ * copies, and the file systems the Storage page shows (read by the desktop;
+ * machine.c asks for them).
  *
  * Settings sets a key when the user has chosen: a picture clicked, a
  * slider let go.  A change made elsewhere (the system bar, another
  * Settings) comes as a change the watch hears; nothing reads a file.
  *
- * The pictures' small copies are read by a thread of their own (BUG-152):
- * the Wallpaper page is shown at once with a stand-in in each tile, and
- * each tile fills as its copy is ready.
+ * The pictures' small copies are read by a thread of their own: the Wallpaper
+ * page is shown at once with a stand-in in each tile, and each tile fills as
+ * its copy is ready.
  */
 
 #include "settings.h"
@@ -71,6 +71,9 @@
 #define LOOK_THUMB_WIDTH	240
 #define LOOK_THUMB_HEIGHT	150
 
+/* The bytes of two pictures compared at a time. */
+#define LOOK_COMPARE_BYTES	4096U
+
 /* A file name the page lists at most (with its ending). */
 #define LOOK_NAME_MAX		64U
 
@@ -87,7 +90,7 @@ struct look_found {
 
 /*
  * The endings of the pictures the page lists, in the order kept when two
- * files differ only in it (ws138: PNG and JPEG).
+ * files differ only in it (PNG and JPEG).
  */
 static const char *const look_endings[] = { ".png", ".jpg", ".jpeg" };
 
@@ -95,6 +98,7 @@ static void look_read(struct se_app *app);
 static void look_changed(void *data, const char *key, const char *value, unsigned flags);
 static void look_language(void *data, const char *language);
 static int look_write(struct se_app *app, const char *key, const char *value);
+static int look_same_file(const char *left, const char *right);
 static void look_add_picture(struct se_app *app, const char *path, const char *name);
 static void look_load_start(struct se_app *app);
 static void look_load_run(void *argument);
@@ -158,7 +162,7 @@ se_look_open(
 	/* Watches the changes made elsewhere from now on. */
 	(void)kl_settings_watch(look->settings, "", look_changed, app, NULL);
 
-	/* Settings' own words follow the display language while it runs (ws158-p004). */
+	/* Settings' own words follow the display language while it runs. */
 	error = kl_tr_follow(look->settings, "settings", look_language, app);
 	if (error != 0)
 		se_log("LOOK language errno=%d", error);
@@ -277,8 +281,8 @@ se_look_set_opacity(
 	app->look.opacity = percent;
 
 	/*
-	 * The key, always set (WS135): the desktop's default opacity is the
-	 * session's command line's, which need not be 100.
+	 * The key, always set: the desktop's default opacity is the session's
+	 * command line's, which need not be 100.
 	 */
 	(void)snprintf(value, sizeof(value), "%d", percent);
 	error = look_write(app, "window.opacity", value);
@@ -346,7 +350,8 @@ se_look_set_wallpaper(
 
 /*
  * Finds the pictures the Wallpaper page offers (once, when the page is
- * first shown): the default first, then the folder's, by name.  Their
+ * first shown): the default first, then the folder's, by name, without the
+ * one the default is a copy of.  Their
  * small copies are read by a thread of their own and fill the tiles as
  * they are ready.
  */
@@ -362,6 +367,8 @@ se_look_scan(
 	DIR *folder;
 	unsigned count;
 	unsigned index;
+	int differs;
+	int same;
 
 	/* Once. */
 	look = &app->look;
@@ -397,6 +404,16 @@ se_look_scan(
 	qsort(found, count, sizeof(found[0]), look_compare_names);
 	for (index = 0; index < count; index++) {
 		(void)snprintf(path, sizeof(path), "%s/%.63s", LOOK_PICTURES, found[index].name);
+
+		/* The default is a copy of one of them: that one is not listed again, unless it is the picture chosen. */
+		differs = strcmp(path, look->wallpaper);
+		same = 0;
+		if (differs != 0)
+			same = look_same_file(path, LOOK_DEFAULT_PICTURE);
+		if (same)
+			continue;
+
+		/* The picture, by the name its tile shows. */
 		look_shown_name(name, sizeof(name), found[index].name, found[index].stem);
 		look_add_picture(app, path, name);
 	}
@@ -409,9 +426,9 @@ se_look_scan(
 }
 
 /*
- * Keeps the file systems Home's and Storage's tiles show fresh: the
- * desktop reads them (ws188-p002, machine.c); a page that draws them asks
- * for a new reading every two seconds and shows the last one.
+ * Keeps the file systems Home's and Storage's tiles show fresh: the desktop
+ * reads them (machine.c); a page that draws them asks for a new reading every
+ * two seconds and shows the last one.
  */
 void
 se_look_volumes(
@@ -486,7 +503,7 @@ look_read(
 	look = &app->look;
 	look->opacity = kl_settings_get_int(look->settings, "window.opacity", LOOK_OPACITY_MAX);
 
-	/* A mouse, the touch pads (ws089-p024) and the keyboards. */
+	/* A mouse, the touch pads and the keyboards. */
 	look->mouse_speed = kl_settings_get_int(look->settings, "mouse.speed", LOOK_MOUSE_SPEED);
 	look->mouse_acceleration = kl_settings_get_int(look->settings, "mouse.acceleration", LOOK_MOUSE_ACCEL);
 	look->mouse_natural = kl_settings_get_int(look->settings, "mouse.natural", 0);
@@ -499,25 +516,25 @@ look_read(
 	look->swap_alt_super = kl_settings_get_int(look->settings, "keyboard.swap.alt_super", 0);
 	look->keyboard_layout = kl_settings_get_int(look->settings, "keyboard.layout", 0);
 
-	/* The input method chosen on the Languages page (WS154; Japanese unless chosen otherwise). */
+	/* The input method chosen on the Languages page (Japanese unless chosen otherwise). */
 	look->ime_method = kl_settings_get_int(look->settings, "ime.method", 0);
 
-	/* The display language chosen there (ws158-p004; English unless chosen otherwise). */
+	/* The display language chosen there (English unless chosen otherwise). */
 	look->ui_language = kl_settings_get_int(look->settings, "ui.language", 0);
 
-	/* The appearance, light unless dark is chosen (ws089-p017). */
+	/* The appearance, light unless dark is chosen. */
 	look->dark = kl_settings_get_int(look->settings, "appearance.dark", 0);
 
-	/* The accent colour, blue unless another is chosen (ws179-p001). */
+	/* The accent colour, blue unless another is chosen. */
 	look->accent = kl_settings_get_int(look->settings, "appearance.accent", 0);
 
-	/* The windows' glass panels, frosted unless chosen solid (BUG-214). */
+	/* The windows' glass panels, frosted unless chosen solid. */
 	look->frosted = kl_settings_get_int(look->settings, "window.frosted", 1);
 
 	/* The look chosen for the next sign-in, glass unless solid is chosen. */
 	look->solid = kl_settings_get_int(look->settings, "desktop.look", 0);
 
-	/* The minutes without input before a sleep (ws052-p013; 30 on the adapter, 15 on battery). */
+	/* The minutes without input before a sleep (30 on the adapter, 15 on battery). */
 	look->sleep_ac = kl_settings_get_int(look->settings, "power.sleep.ac", LOOK_SLEEP_AC);
 	look->sleep_battery = kl_settings_get_int(look->settings, "power.sleep.battery", LOOK_SLEEP_BATTERY);
 
@@ -562,7 +579,7 @@ look_changed(
 	se_log("LOOK changed key=%s opacity=%d wallpaper=%s", key, app->look.opacity, app->look.wallpaper);
 }
 
-/* Draws the window again in the display language its catalogs were read in (kl_tr_follow, ws158-p004). */
+/* Draws the window again in the display language its catalogs were read in (kl_tr_follow). */
 static void
 look_language(
 	void *data,
@@ -579,9 +596,8 @@ look_language(
 }
 
 /*
- * Sets a key of the desktop's settings (ws164-p002: the Welcome's
- * welcome.done); a failure is shown on the page.  Returns 0 or an errno
- * value.
+ * Sets a key of the desktop's settings (the Welcome's welcome.done); a
+ * failure is shown on the page.  Returns 0 or an errno value.
  */
 int
 se_look_set(
@@ -656,6 +672,58 @@ look_add_picture(
 	/* The loader fills its small copy later; until then the tile waits for it. */
 	wallpaper->pending = 1;
 	app->look.wallpaper_count++;
+}
+
+/* Tells whether two files hold the same bytes (1); one that cannot be read is not the same as any (0). */
+static int
+look_same_file(
+	const char *left,
+	const char *right)
+{
+	unsigned char one[LOOK_COMPARE_BYTES];
+	unsigned char other[LOOK_COMPARE_BYTES];
+	struct stat left_status;
+	struct stat right_status;
+	FILE *left_file;
+	FILE *right_file;
+	size_t left_count;
+	size_t right_count;
+	int status;
+	int same;
+
+	/* Files of different sizes are not read. */
+	status = stat(left, &left_status);
+	if (status == 0)
+		status = stat(right, &right_status);
+	if (status != 0 || left_status.st_size != right_status.st_size)
+		return 0;
+
+	/* Both, side by side. */
+	left_file = fopen(left, "rbe");
+	right_file = fopen(right, "rbe");
+	same = 0;
+	if (left_file != NULL && right_file != NULL)
+		same = 1;
+	while (same) {
+		/* A part of each, the same as long as both go on. */
+		left_count = fread(one, 1U, sizeof(one), left_file);
+		right_count = fread(other, 1U, sizeof(other), right_file);
+		if (left_count != right_count || memcmp(one, other, left_count) != 0)
+			same = 0;
+		if (left_count < sizeof(one))
+			break;
+	}
+
+	/* A file whose reading failed proves nothing. */
+	if (same && (ferror(left_file) || ferror(right_file)))
+		same = 0;
+	if (left_file != NULL)
+		(void)fclose(left_file);
+	if (right_file != NULL)
+		(void)fclose(right_file);
+
+	/* Whether every byte was the same. */
+	return same;
 }
 
 /*
@@ -962,10 +1030,9 @@ look_found_add(
 
 /*
  * Makes the small copy of a picture (LOOK_THUMB_WIDTH by LOOK_THUMB_HEIGHT,
- * the middle of the picture in the tile's proportions): keiland-preview
- * makes it in a sandbox (ws168-p004; on FreeBSD, until Capsicum, in this
- * process), and Settings reads back only the PPM it wrote.  Returns 0 or
- * an errno value.
+ * the middle of the picture in the tile's proportions): keiland-preview makes
+ * it in a sandbox (on FreeBSD, until Capsicum, in this process), and Settings
+ * reads back only the PPM it wrote.  Returns 0 or an errno value.
  */
 static int
 look_thumbnail(

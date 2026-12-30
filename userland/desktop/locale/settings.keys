@@ -1,4 +1,4 @@
-# Settings' texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source, WS158 p004).
+# Settings' texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
 # The pages' names and summaries (pages.c se_pages), drawn with kl_tr(page->name) and kl_tr(page->summary).
 msg	Settings
 msg	Change how {1} looks and works.
@@ -8,8 +8,6 @@ msg	Ethernet
 msg	Wired connections and their addresses.
 msg	Bluetooth
 msg	Pair and connect wireless devices.
-msg	VPN
-msg	Connect securely to other networks.
 msg	Network
 msg	Manage connections and internet settings.
 msg	Remote Desktop
@@ -58,7 +56,7 @@ msg	SKK
 msg	Emacs's SKK: an upper-case letter starts a word, Space converts it.
 msg	None (English)
 msg	The keys type as they are; no input method.
-# The Welcome's steps' headers and the keys it lists (welcome.c, ws164-p002), drawn with kl_tr through se_page_header and se_row_value.
+# The Welcome's steps' headers and the keys it lists (welcome.c), drawn with kl_tr through se_page_header and se_row_value.
 msg	Choose the size of text
 msg	Pick the scale that is comfortable to read. It applies at once; Settings > Display changes it later.
 msg	Connect to a network
@@ -83,7 +81,7 @@ msg	Switch between windows
 msg	Lock the screen
 msg	Move between desktops
 msg	Switch the input language
-# The accent colours' names (page-look.c look_accent_names, ws179-p001), drawn with kl_tr(look_accent_names[chosen]).
+# The accent colours' names (page-look.c look_accent_names), drawn with kl_tr(look_accent_names[chosen]).
 msg	Blue
 msg	Purple
 msg	Pink
@@ -92,7 +90,7 @@ msg	Orange
 msg	Yellow
 msg	Green
 msg	Graphite
-# The applications of the Notifications page (page-notifications.c notifications_apps, ws177-p026).
+# The applications of the Notifications page (page-notifications.c notifications_apps).
 msg	Mail
 msg	Calendar
 msg	Phone

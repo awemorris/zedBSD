@@ -159,6 +159,29 @@ got=$(printf 'define r(n){if(n==0)return(0);return(%s)}\nr(999)\n5\n' "$body" |
 wanted=$(printf '5\nstatus 1\nbc: standard input:1: too many nested calls\n')
 report deep-nesting "$wanted" "$got"
 
+# The math library: the values of the table of the functions.
+library() {
+	got=$(printf -- "$2" | timeout 60 ./bc -l 2>err; echo "status $?"; cat err)
+	wanted=$(printf -- "$3"; echo "status 0")
+	report "$1" "$wanted" "$got"
+}
+library scale 'scale\n' '20\n'
+library six 's(1);c(1);a(1);l(2);e(1);j(0,1)\n' '.84147098480789650665\n.54030230586813971740\n.78539816339744830961\n.69314718055994530941\n2.71828182845904523536\n.76519768655796655144\n'
+library zeros 'c(0);e(0);l(1);s(0);a(0)\n' '1.00000000000000000000\n1.00000000000000000000\n0\n0\n0\n'
+library exponential 'e(10);e(-5);e(.5)\n' '22026.46579480671651695790\n.00673794699908546709\n1.64872127070012814684\n'
+library arctangent 'a(100);a(.2);a(-1)\n' '1.56079666010823138102\n.19739555984988075837\n-.78539816339744830961\n'
+library sine-bessel 's(100);j(3,2.5);j(1,2);j(-1,2)\n' '-.50636564110975879365\n.21660039103911352476\n.57672480775687338720\n-.57672480775687338720\n'
+library logarithm 'l(.001);l(10)\n' '-6.90775527898213705205\n2.30258509299404568401\n'
+library logarithm-domain 'l(0);l(-1)\n' '-99999999999999999999.00000000000000000000\n-99999999999999999999.00000000000000000000\n'
+library scale-thirty 'scale=30;a(1)*4;e(1);l(10)\n' '3.141592653589793238462643383276\n2.718281828459045235360287471352\n2.302585092994045684017991454684\n'
+library scale-kept 'scale=5;s(1);scale\n' '.84147\n5\n'
+library ibase 'ibase=16;e(1);l(2);ibase\n' '2.71828182845904523536\n.69314718055994530941\n16\n'
+library names-kept 'x=1;z=2;n=3;r=4;s=5;t=6;p=7;q=8;i=9;w=10;m=11;f=12;y=13;v=14\nx[0]=1\nk=s(9)+c(2)+a(3)+l(4)+e(5)+j(6,7)\nx;z;n;r;s;t;p;q;i;w;m;f;y;v;x[0];scale;ibase\n' '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n1\n20\n10\n'
+printf 'x=2\ndefine e(x){return(x+1)}\ne(x);s(0)\n' > over.bc
+report library-files '3
+0' "$(timeout 60 ./bc -l over.bc </dev/null 2>&1)"
+report library-host ok "$(/usr/bin/python3 -I "$root/tests/bc-language-host-test-library.py" "$tmp/bc-plain")"
+
 # An interrupt at a terminal ends the line, not bc.
 report interrupt ok "$(/usr/bin/python3 -I "$root/tests/bc-language-host-test-tty.py" ./bc)"
 
@@ -173,7 +196,6 @@ printf '1\n1/0\n' >e1
 report file-error "$(printf '1\nbc: e1:2: divide by zero\nstatus 1\n')" "$(./bc e1 </dev/null 2>&1; echo "status $?")"
 report missing-file "$(printf 'bc: nothing: No such file or directory\nstatus 1\n')" "$(./bc nothing </dev/null 2>&1; echo "status $?")"
 report directory "$(printf 'bc: .: Is a directory\nstatus 1\n')" "$(./bc . </dev/null 2>&1; echo "status $?")"
-report library "$(printf 'bc: -l math library is not implemented locally\nstatus 2\n')" "$(./bc -l </dev/null 2>&1; echo "status $?")"
 report usage "$(printf 'usage: bc [-l] [file ...]\nstatus 2\n')" "$(./bc -z </dev/null 2>&1; echo "status $?")"
 
 # Each line is answered when it comes, before the input ends.

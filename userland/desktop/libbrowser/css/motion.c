@@ -303,6 +303,8 @@ static const struct motion_field motion_fields[] = {
 	{ "content-visibility", "", MOTION_FIELD_CONTENT_VISIBILITY, 0 },
 	{ "object-fit", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, object_fit) },
 	{ "overflow-anchor", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_anchor) },
+	{ "backface-visibility", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, backface_hidden) },
+	{ "transform-style", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, transform_3d) },
 	{ "isolation", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, isolation) },
 	{ "mix-blend-mode", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, mix_blend_mode) },
 	{ "box-sizing", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, box_sizing) },
@@ -467,7 +469,7 @@ motion_svg_opacity_at(
 typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORDS * 64 ? 1 : -1];
 
 /* How many items of a list of a transition's longhands are read, and the longest an item may be. */
-#define MOTION_ITEMS 16
+#define MOTION_ITEMS 32
 #define MOTION_TEXT 96
 
 /* The slots of the names of the lists of transition-property (a power of two). */

@@ -10,7 +10,7 @@
  * the next one, out of a loop, to its next round, out of a function, or
  * nowhere after an error.  A call binds its parameters and autos over the
  * variables and arrays of the same names (POSIX dynamic scope) and puts them
- * back when it ends.  An interrupt is seen at the next statement, which every
+ * back when it ends; a function of bc -l reads its numbers in base 10.  An interrupt is seen at the next statement, which every
  * round of a loop and every call reaches.  A chain of operators, which the parse hangs to the left, is walked without
  * recursion.  A line of output is broken with a backslash after 68
  * characters, as bc of other systems breaks it.
@@ -458,6 +458,7 @@ define_function(
 	}
 
 	/* The new one takes its place in the list. */
+	function->library = machine->library;
 	function->next = machine->functions;
 	machine->functions = function;
 }
@@ -495,6 +496,7 @@ call_function(
 	enum run_flow flow;
 	size_t index;
 	size_t bound;
+	unsigned ibase;
 	int status;
 
 	/* The function and what it takes. */
@@ -533,12 +535,17 @@ call_function(
 			report(machine, node, "out of memory");
 	}
 
-	/* The body. */
+	/* The body; the numbers of a library one are in base 10. */
 	flow = RUN_ERROR;
 	if (status == 0) {
+		ibase = machine->ibase;
+		if (function->library)
+			machine->ibase = 10;
 		machine->depth++;
 		flow = run_statement(machine, function->body);
 		machine->depth--;
+		if (function->library)
+			machine->ibase = ibase;
 	}
 
 	/* The names get their values back, the last bound first. */

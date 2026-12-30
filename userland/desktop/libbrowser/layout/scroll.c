@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The most nested boxes searched. */
@@ -76,10 +77,14 @@ layout_scroll_apply(
 {
 	struct wb_vector containers;
 	const struct layout_box *box;
+	struct dom_document *document;
+	struct dom_scroll_anchor *notes;
+	layout_unit view[4];
 	double x;
 	double y;
 	layout_unit dx;
 	layout_unit dy;
+	size_t count;
 	size_t index;
 	int error;
 
@@ -92,9 +97,25 @@ layout_scroll_apply(
 		return 0;
 	wb_vector_init(&containers, sizeof(const struct layout_box *));
 	error = scroll_collect(tree, tree->root, &containers, 0);
-	if (error != 0 || containers.count == 0) {
+	document = (struct dom_document *)tree->document;
+	if (error != 0 || (containers.count == 0 && document->scroll_anchor_count == 0)) {
 		wb_vector_release(&containers);
 		return error;
+	}
+
+	/*
+	 * The new notes of what holds each in place (none for a tree of its own
+	 * purpose); the viewport's stays.  Without memory for them nothing is
+	 * noted: the layout is made all the same.
+	 */
+	notes = NULL;
+	count = 0;
+	if (tree->transition == NULL && !tree->unskip) {
+		notes = calloc(containers.count + 1, sizeof(*notes));
+		for (index = 0; notes != NULL && index < document->scroll_anchor_count; index++) {
+			if (document->scroll_anchors[index].scroller == &document->node)
+				notes[count++] = document->scroll_anchors[index];
+		}
 	}
 
 	/* The content of each container. */
@@ -105,6 +126,7 @@ layout_scroll_apply(
 		/* A scroll past the end of what the container scrolls over is held at the end. */
 		error = scroll_clamp(tree, box, containers.count, &x, &y);
 		if (error != 0) {
+			free(notes);
 			wb_vector_release(&containers);
 			return error;
 		}
@@ -117,6 +139,22 @@ layout_scroll_apply(
 		 * which stays: they move by themselves.
 		 */
 		scroll_lines((struct layout_box *)box, dx, dy);
+
+		/* What now holds its place in the container. */
+		if (notes != NULL && y != 0.0) {
+			view[0] = box->x + box->border[CSS_LEFT];
+			view[1] = box->y + box->border[CSS_TOP];
+			view[2] = view[0] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+			view[3] = view[1] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+			layout_anchor_note(notes, &count, box->node, box, view, box->y + dy);
+		}
+	}
+
+	/* The document keeps the new notes. */
+	if (notes != NULL) {
+		free(document->scroll_anchors);
+		document->scroll_anchors = notes;
+		document->scroll_anchor_count = count;
 	}
 	wb_vector_release(&containers);
 	return 0;
@@ -469,6 +507,7 @@ scroll_clamp(
 	double place_x;
 	double place_y;
 	const struct layout_box *ancestor;
+	layout_unit moved;
 	int columns;
 	int marquee;
 	int skipped;
@@ -515,12 +554,18 @@ scroll_clamp(
 	if (range_y < 0)
 		range_y = 0;
 
+	/* What moved the content above the container's anchor moves the scroll by as much. */
+	moved = 0;
+	if (*y != 0.0 && tree->transition == NULL && !tree->unskip)
+		moved = layout_anchor_moved(tree->document, box->node, box, box->y);
+	*y += (double)layout_to_px(moved);
+
 	/* The distance within the range from the scroll origin, compared in layout units. */
 	at_x = layout_from_px((float)*x);
 	at_y = layout_from_px((float)*y);
 	held_x = scroll_within(at_x, range_x, extent.flip_x);
 	held_y = scroll_within(at_y, range_y, extent.flip_y);
-	if (held_x == at_x && held_y == at_y)
+	if (held_x == at_x && held_y == at_y && moved == 0)
 		return 0;
 
 	/*
@@ -531,7 +576,7 @@ scroll_clamp(
 	 */
 	beyond_x = scroll_beyond(at_x, held_x, range_x);
 	beyond_y = scroll_beyond(at_y, held_y, range_y);
-	if (!beyond_x && !beyond_y) {
+	if (!beyond_x && !beyond_y && moved == 0) {
 		if (held_x != at_x)
 			*x = (double)layout_to_px(held_x);
 		if (held_y != at_y)
@@ -543,7 +588,9 @@ scroll_clamp(
 	element = (struct dom_element *)box->node;
 	zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
 	place_x = element->scroll_x;
-	place_y = element->scroll_y;
+	place_y = *y / zoom;
+	if (moved == 0)
+		place_y = element->scroll_y;
 	if (beyond_x)
 		place_x = (double)layout_to_px(held_x) / zoom;
 	if (beyond_y)

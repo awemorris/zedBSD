@@ -7,11 +7,12 @@
 
 /*
  * The bc command (POSIX XCU bc): each file, then the standard input, read
- * and run one line at a time.  At a terminal an interrupt stops the line
+ * and run one line at a time, after the math library for -l.  At a terminal an interrupt stops the line
  * being run and bc goes on with the next.
  */
 
 #include "userland/base/bc/lex.h"
+#include "userland/base/bc/library.h"
 #include "userland/base/bc/parse.h"
 #include "userland/base/bc/run.h"
 #include "userland/base/common/command.h"
@@ -25,6 +26,7 @@
 
 static int run_file(struct bc_machine *machine, const char *path, int *quit);
 static int run_stream(struct bc_machine *machine, FILE *stream, const char *name, int *quit);
+static int load_library(struct bc_machine *machine);
 static int catch_interrupt(void);
 static void on_interrupt(int number);
 
@@ -43,9 +45,11 @@ main(
 	int quit;
 	int failed;
 	int standard_read;
+	int library;
 	int compare;
 
 	/* The options. */
+	library = 0;
 	for (index = 1; index < argc; index++) {
 		if (argv[index][0] != '-' || argv[index][1] == '\0')
 			break;
@@ -56,8 +60,8 @@ main(
 		}
 		compare = strcmp(argv[index], "-l");
 		if (compare == 0) {
-			fprintf(stderr, "bc: -l math library is not implemented locally\n");
-			return 2;
+			library = 1;
+			continue;
 		}
 		fprintf(stderr, "usage: bc [-l] [file ...]\n");
 		return 2;
@@ -70,8 +74,18 @@ main(
 		return 1;
 	}
 
-	/* Each file in turn, until one quits or cannot be read. */
 	bc_machine_init(&machine);
+
+	/* -l defines the math functions before the program, with scale 20. */
+	if (library) {
+		status = load_library(&machine);
+		if (status != 0) {
+			bc_machine_free(&machine);
+			return 1;
+		}
+	}
+
+	/* Each file in turn, until one quits or cannot be read. */
 	status = 0;
 	quit = 0;
 	standard_read = 0;
@@ -191,6 +205,36 @@ run_stream(
 	}
 
 	/* Succeeded. */
+	return 0;
+}
+
+/* Reads the math library's definitions, and sets scale to 20. */
+static int
+load_library(
+	struct bc_machine *machine)
+{
+	FILE *stream;
+	size_t length;
+	int quit;
+	int status;
+
+	/* The library is read as a program is, from its text. */
+	length = strlen(bc_math_library);
+	stream = fmemopen((void *)bc_math_library, length, "r");
+	if (stream == NULL) {
+		fprintf(stderr, "bc: math library: %s\n", strerror(errno));
+		return -1;
+	}
+	quit = 0;
+	machine->library = 1;
+	status = run_stream(machine, stream, "math library", &quit);
+	machine->library = 0;
+	fclose(stream);
+	if (status != 0 || machine->failed)
+		return -1;
+
+	/* Succeeded: the scale of -l. */
+	machine->scale = 20;
 	return 0;
 }
 

@@ -602,6 +602,9 @@ enum css_property {
 	CSS_PROP_TAB_SIZE,
 	/* The distance from the viewer to the plane z = 0 of the children, or none. */
 	CSS_PROP_PERSPECTIVE,
+	/* backface-visibility: visible or hidden; transform-style: flat or preserve-3d. */
+	CSS_PROP_BACKFACE_VISIBILITY,
+	CSS_PROP_TRANSFORM_STYLE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
@@ -1089,6 +1092,11 @@ struct css_declaration {
 	int scheme_colors;
 	/* Nonzero for a pending declaration parsed in quirks mode, so var() substitution re-parses it in quirks mode. */
 	int quirks;
+	/*
+	 * The absolute URL of where a pending or custom declaration was written (an atom), which the URLs its value ends with are
+	 * resolved by; NULL: the element's own base.  Only those two kinds read it.
+	 */
+	struct vm_string *base;
 };
 
 /*
@@ -1104,6 +1112,8 @@ struct css_custom {
 	int invalid;
 	/* For a node the engine keeps, how many nodes its list has, itself and those after it (0 for another); not part of its content. */
 	size_t length;
+	/* For a node being drafted, the base of the declaration that set it (NULL for a node the engine keeps); not part of its content. */
+	const struct vm_string *base;
 };
 
 /* The kinds of node a condition is made of (condition.c). */
@@ -1785,6 +1795,10 @@ int css_value_nests_too_deeply(const struct css_token *tokens, size_t count);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
+/* Tells whether a registered property's syntax takes a URL (<url> or <image>). */
+int css_property_rule_takes_url(const struct css_property_rule *rule);
+/* Makes the URLs of a list of tokens absolute with resolve: *tokens becomes a copy in the arena when one changes. */
+int css_resolve_token_urls(struct vm_heap *heap, struct wb_arena *arena, const struct css_token **tokens, size_t count, css_url_resolver resolve, void *context);
 int css_syntax_parse_tokens(struct wb_arena *arena, const struct css_token *tokens, size_t count, int *kind_out, const struct css_syntax_component **components_out, size_t *count_out);
 int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
 int css_is_math_function(const struct css_token *token);

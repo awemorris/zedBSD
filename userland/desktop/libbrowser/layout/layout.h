@@ -1750,6 +1750,8 @@ void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 layout_unit layout_placed_top(const struct layout_box *box);
 void layout_flow_shift(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 int layout_is_positioned(const struct layout_box *box);
+/* Tells whether a box and what is in it are neither painted nor hit: hidden with its anchor, or turned away with its backface hidden. */
+int layout_box_unseen(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
 /* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
 int layout_box_paint_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
@@ -2180,6 +2182,16 @@ int layout_position(struct layout_tree *tree);
 int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */
 int layout_scroll_apply(struct layout_tree *tree);
+/* Scroll anchoring (scroll-anchor.c): the box a scroller holds in place, the first one its view (left, top, right, bottom) meets. */
+int layout_anchor_find(const struct layout_box *box, const layout_unit view[4], int depth, const struct layout_box **found);
+/* What places and sizes an element's box and the ones around it up to a box (NULL: the root's), as one value to compare. */
+uint64_t layout_anchor_path(const struct layout_box *box, const struct layout_box *last);
+/* Adds a scroller's anchor to a list of notes that has room for one more. */
+void layout_anchor_note(struct dom_scroll_anchor *notes, size_t *count, const struct dom_node *scroller, const struct layout_box *box, const layout_unit view[4], layout_unit base);
+/* How far the anchor noted for a scroller moved in its content since, unless the page moved it itself. */
+layout_unit layout_anchor_moved(const struct dom_document *document, const struct dom_node *scroller, const struct layout_box *box, layout_unit base);
+/* Notes the anchor of a frame's viewport in its document, for the next layout. */
+void layout_anchor_frame_note(struct dom_document *document, const struct layout_tree *tree, double zoom);
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
 void layout_scroll_flow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
@@ -2436,7 +2448,7 @@ int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit
 int layout_table(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
-int layout_table_span(const struct dom_element *element, const char *name);
+int layout_table_span(const struct dom_element *element, const char *name, int zero, int most);
 int layout_item_scrolls(const struct layout_box *child, int horizontal);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *box, struct layout_box *child, int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *), layout_unit *width);

@@ -50,6 +50,7 @@ class Server(http.server.SimpleHTTPRequestHandler):
 
 browser, work, path = sys.argv[1:4]
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Server, directory=work))
+server.handle_error = lambda *request: None  # a request the ended browser left
 threading.Thread(target=server.serve_forever, daemon=True).start()
 only = sys.argv[4:]
 cases = []

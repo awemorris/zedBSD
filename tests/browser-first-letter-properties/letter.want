@@ -1,0 +1,175 @@
+TT b order 0
+TT b display block
+TT b position static
+TT b left auto
+TT b margin 4px
+TT b padding 5px
+TT b float left
+TT b border-top-width 2px
+TT b opacity 0.5
+TT b z-index auto
+TT b transform none
+TT b text-align start
+TT b background-color rgb(0, 255, 0)
+TT b color rgb(0, 0, 255)
+TT b font-size 40px
+TT b line-height 50px
+TT b vertical-align super
+TT b text-transform uppercase
+TT b letter-spacing 3px
+TT b visibility hidden
+TT b overflow visible
+TT b white-space normal
+TT b cursor auto
+TT b text-shadow rgb(255, 0, 0) 1px 1px 0px
+TT b box-shadow rgb(255, 0, 0) 1px 1px 0px 0px
+TT b flex-grow 0
+TT b text-indent 0px
+TT b word-spacing 3px
+TT b direction ltr
+TT b clear none
+TT b content normal
+TT b outline-width 3px
+TT b border-radius 3px
+TT b min-width 0px
+TT b text-decoration-line underline
+TT f order 0
+TT f display block
+TT f position static
+TT f left auto
+TT f margin 4px
+TT f padding 5px
+TT f float left
+TT f border-top-width 2px
+TT f opacity 0.5
+TT f z-index auto
+TT f transform none
+TT f text-align start
+TT f background-color rgb(0, 255, 0)
+TT f color rgb(0, 0, 255)
+TT f font-size 40px
+TT f line-height 50px
+TT f vertical-align super
+TT f text-transform uppercase
+TT f letter-spacing 3px
+TT f visibility hidden
+TT f overflow visible
+TT f white-space normal
+TT f cursor auto
+TT f text-shadow rgb(255, 0, 0) 1px 1px 0px
+TT f box-shadow rgb(255, 0, 0) 1px 1px 0px 0px
+TT f flex-grow 0
+TT f text-indent 0px
+TT f word-spacing 3px
+TT f direction ltr
+TT f clear none
+TT f content normal
+TT f outline-width 3px
+TT f border-radius 3px
+TT f min-width 0px
+TT f text-decoration-line underline
+TT g order 0
+TT g display block
+TT g position static
+TT g left auto
+TT g margin 4px
+TT g padding 5px
+TT g float left
+TT g border-top-width 2px
+TT g opacity 0.5
+TT g z-index auto
+TT g transform none
+TT g text-align start
+TT g background-color rgb(0, 255, 0)
+TT g color rgb(0, 0, 255)
+TT g font-size 40px
+TT g line-height 50px
+TT g vertical-align super
+TT g text-transform uppercase
+TT g letter-spacing 3px
+TT g visibility hidden
+TT g overflow visible
+TT g white-space normal
+TT g cursor auto
+TT g text-shadow rgb(255, 0, 0) 1px 1px 0px
+TT g box-shadow rgb(255, 0, 0) 1px 1px 0px 0px
+TT g flex-grow 0
+TT g text-indent 0px
+TT g word-spacing 3px
+TT g direction ltr
+TT g clear none
+TT g content normal
+TT g outline-width 3px
+TT g border-radius 3px
+TT g min-width 0px
+TT g text-decoration-line underline
+TT i order 0
+TT i display block
+TT i position static
+TT i left auto
+TT i margin 4px
+TT i padding 5px
+TT i float left
+TT i border-top-width 2px
+TT i opacity 0.5
+TT i z-index auto
+TT i transform none
+TT i text-align start
+TT i background-color rgb(0, 255, 0)
+TT i color rgb(0, 0, 255)
+TT i font-size 40px
+TT i line-height 50px
+TT i vertical-align super
+TT i text-transform uppercase
+TT i letter-spacing 3px
+TT i visibility hidden
+TT i overflow visible
+TT i white-space normal
+TT i cursor auto
+TT i text-shadow rgb(255, 0, 0) 1px 1px 0px
+TT i box-shadow rgb(255, 0, 0) 1px 1px 0px 0px
+TT i flex-grow 0
+TT i text-indent 0px
+TT i word-spacing 3px
+TT i direction ltr
+TT i clear none
+TT i content normal
+TT i outline-width 3px
+TT i border-radius 3px
+TT i min-width 0px
+TT i text-decoration-line underline
+TT ib order 0
+TT ib display block
+TT ib position static
+TT ib left auto
+TT ib margin 4px
+TT ib padding 5px
+TT ib float left
+TT ib border-top-width 2px
+TT ib opacity 0.5
+TT ib z-index auto
+TT ib transform none
+TT ib text-align start
+TT ib background-color rgb(0, 255, 0)
+TT ib color rgb(0, 0, 255)
+TT ib font-size 40px
+TT ib line-height 50px
+TT ib vertical-align super
+TT ib text-transform uppercase
+TT ib letter-spacing 3px
+TT ib visibility hidden
+TT ib overflow visible
+TT ib white-space normal
+TT ib cursor auto
+TT ib text-shadow rgb(255, 0, 0) 1px 1px 0px
+TT ib box-shadow rgb(255, 0, 0) 1px 1px 0px 0px
+TT ib flex-grow 0
+TT ib text-indent 0px
+TT ib word-spacing 3px
+TT ib direction ltr
+TT ib clear none
+TT ib content normal
+TT ib outline-width 3px
+TT ib border-radius 3px
+TT ib min-width 0px
+TT ib text-decoration-line underline

@@ -253,7 +253,6 @@ enum se_page_id {
 	SE_PAGE_WIFI,
 	SE_PAGE_ETHERNET,
 	SE_PAGE_BLUETOOTH,
-	SE_PAGE_VPN,
 	SE_PAGE_NETWORK,
 	SE_PAGE_APPEARANCE,
 	SE_PAGE_WALLPAPER,
@@ -328,8 +327,7 @@ struct se_app;
  * words, and how it is drawn.
  *
  * The table of pages lives in pages.c for the whole run.  word names the
- * page on the command line (settings network).  ready is 0 for a page
- * that shows only its frame and "coming in a later version".  draw lays
+ * page on the command line (settings network).  draw lays
  * the page's cards out from a top edge within a column and returns the
  * bottom edge of what it drew; press carries out a click on one of the
  * page's own controls (its hit index); key takes a key press first and
@@ -345,7 +343,6 @@ struct se_page {
 	const char *summary;
 	const char *word;
 	const char *keywords;
-	int ready;
 	int (*draw)(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 	void (*press)(struct se_app *app, int index);
 	int (*key)(struct se_app *app, const struct se_event *event);
@@ -540,14 +537,13 @@ struct se_wired {
 };
 
 /*
- * The Storage page's analysis and Trash (storage.c, page-storage.c):
- * the folder analysed (the home unless the user went into a
- * folder) and its scan with the view last copied, the home; the trash's
- * folder, the scan of its files (its size) and its emptying, whether the
- * Empty button waits for its confirmation, the last message about it, and
- * when the page was last drawn again for a new count; whether the
- * desktop's recent list is kept (read once, q824) and the last message
- * about it (red for a failure).
+ * The Storage page's analysis and Trash (storage.c, page-storage.c): the
+ * folder analysed (the home unless the user went into a folder) and its scan
+ * with the view last copied, the home; the trash's folder, the scan of its
+ * files (its size) and its emptying, whether the Empty button waits for its
+ * confirmation, the last message about it, and when the page was last drawn
+ * again for a new count; whether the desktop's recent list is kept (read
+ * once) and the last message about it (red for a failure).
  */
 struct se_storage {
 	char home[SE_SCAN_PATH];
@@ -1065,15 +1061,14 @@ struct se_printers {
 };
 
 /*
- * The Bluetooth page: whether its state was logged once
- * (T1-438: the log says it even when no change comes), whether the desktop was told to watch,
- * when the scan was last asked (0: not scanning), the devices as last
- * drawn (the clicks name them by their place), the request asked (0 for
- * none) and its kind, and the last answer (red for a failure).  The
- * phone's switch ("Use as phone"): whether its link is
- * watched, the link as last told (phone_known 0 before), and the switch
- * under way: the step (SE_PHONE_STEP_*), on or off, the phone's address,
- * and the link_set asked (0 for none).
+ * The Bluetooth page: whether its state was logged once (the log says it even
+ * when no change comes), whether the desktop was told to watch, when the scan
+ * was last asked (0: not scanning), the devices as last drawn (the clicks
+ * name them by their place), the request asked (0 for none) and its kind, and
+ * the last answer (red for a failure).  The phone's switch ("Use as phone"):
+ * whether its link is watched, the link as last told (phone_known 0 before),
+ * and the switch under way: the step (SE_PHONE_STEP_*), on or off, the
+ * phone's address, and the link_set asked (0 for none).
  */
 struct se_bluetooth {
 	int state_logged;
@@ -2325,7 +2320,7 @@ void se_search_step(struct se_app *app, int direction);
 int se_search_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_search_press(struct se_app *app, int index);
 
-/* The pages' drawing (page-home.c, page-about.c, page-soon.c). */
+/* The pages' drawing (page-home.c, page-about.c). */
 int se_home_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_about_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_about_press(struct se_app *app, int index);
@@ -2355,7 +2350,6 @@ int se_welcome_offline(const struct se_app *app);
 
 /* Whether the system runs from its install media with the installer in it (media.c). */
 int se_install_offered(const struct kl_machine_install *install);
-int se_soon_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 
 /* The Users page (page-users.c). */
 int se_users_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
