@@ -5,6 +5,7 @@
 KEILAND_LINUX_PASSKEY_SOURCES := userland/base/passkey/main.c \
 	userland/base/passkey/request.c \
 	userland/base/passkey/record.c \
+	userland/base/passkey/tries.c \
 	userland/base/common/account.c \
 	userland/base/login/verify.c
 KEILAND_LINUX_CPPFLAGS_userland_base_passkey_ := -DPASSKEY_FILE='"$(KEILAND_PREFIX)/etc/passkey"' \

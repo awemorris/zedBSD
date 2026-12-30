@@ -133,10 +133,14 @@ kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *he
 		*width = seen.width;
 		*height = seen.height;
 	}
+
+	/* At a scale other than none, the size is in that scale's pixels. */
 	if (seen.scale != 0U) {
 		*width = *width * seen.scale / KL_SCALE_BASE;
 		*height = *height * seen.scale / KL_SCALE_BASE;
 	}
+
+	/* Succeeded: the size given. */
 	return 0;
 }
 
@@ -167,6 +171,8 @@ kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, size_t
 	(void)count;
 	if (seen.present_error != 0)
 		return seen.present_error;
+
+	/* Counts the frame shown. */
 	seen.presented++;
 	return 0;
 }
@@ -180,6 +186,8 @@ kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries
 		seen.menu_sends++;
 		seen.menu_count = count;
 	}
+
+	/* What the test has the compositor answer. */
 	return seen.menu_error;
 }
 
@@ -201,6 +209,8 @@ kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned s
 	(void)window;
 	if (action < CALC_ACTIONS)
 		seen.states[action] = state;
+
+	/* Counts the telling. */
 	seen.state_sends++;
 	return 0;
 }
@@ -211,6 +221,8 @@ kl_window_copy(struct kl_window *window, const char *text, size_t length)
 	(void)window;
 	if (length >= sizeof(seen.copied))
 		length = sizeof(seen.copied) - 1U;
+
+	/* Keeps what was copied. */
 	memcpy(seen.copied, text, length);
 	seen.copied[length] = '\0';
 	seen.copies++;
@@ -221,10 +233,13 @@ kl_window_paste(struct kl_window *window, char *text, size_t size)
 {
 	size_t length;
 
+	/* The test's clipboard, cut to the room. */
 	(void)window;
 	length = seen.clipboard_length;
 	if (length > size)
 		length = size;
+
+	/* Copied as it is. */
 	memcpy(text, seen.clipboard, length);
 	return length;
 }
@@ -235,6 +250,8 @@ kl_ui_window_input(struct kl_ui *ui, const struct kl_window_event *event)
 {
 	if (event->kind == KL_WINDOW_KEY)
 		(void)kl_ui_key(ui, event->code, event->pressed, event->modifiers);
+
+	/* The key is given to the widgets, and nothing taken. */
 	return 0;
 }
 
@@ -253,6 +270,8 @@ kl_window_set_controls(struct kl_window *window, const struct kl_control_entry *
 		seen.controls = count;
 		seen.control_action = entries[count - 1U].action;
 	}
+
+	/* What the test has the compositor answer. */
 	return seen.controls_error;
 }
 
@@ -289,47 +308,95 @@ kl_settings_close(struct kl_settings *settings)
 int
 kl_settings_reset(struct kl_settings *settings, const char *key, uint32_t *request)
 {
+	int order;
+
+	/* The test keeps one store of settings. */
 	(void)settings;
 	(void)request;
-	if (strcmp(key, "calculator.pane.history") == 0)
+
+	/* Only the pane's width is forgotten. */
+	order = strcmp(key, "calculator.pane.history");
+	if (order == 0)
 		seen.pane_width = 0;
+
+	/* Succeeded. */
 	return 0;
 }
 
 int
 kl_settings_get_int(const struct kl_settings *settings, const char *key, int fallback)
 {
+	int order;
+
+	/* The test keeps one store of settings. */
 	(void)settings;
-	if (strcmp(key, "calculator.angle") == 0)
+
+	/* The angle's unit. */
+	order = strcmp(key, "calculator.angle");
+	if (order == 0)
 		return seen.angle;
-	if (strcmp(key, "calculator.history-shown") == 0)
+
+	/* Whether the history shows. */
+	order = strcmp(key, "calculator.history-shown");
+	if (order == 0)
 		return seen.shown;
-	if (strcmp(key, "calculator.history-kept") == 0)
+
+	/* Whether it is kept. */
+	order = strcmp(key, "calculator.history-kept");
+	if (order == 0)
 		return seen.kept;
-	if (strcmp(key, "calculator.pane.history") == 0)
+
+	/* The pane's width. */
+	order = strcmp(key, "calculator.pane.history");
+	if (order == 0)
 		return seen.pane_width;
-	if (strcmp(key, "calculator.scientific") == 0)
+
+	/* The mode. */
+	order = strcmp(key, "calculator.scientific");
+	if (order == 0)
 		return seen.scientific;
+
+	/* Succeeded: another key has what the caller offers. */
 	return fallback;
 }
 
 int
 kl_settings_set_int(struct kl_settings *settings, const char *key, int value, uint32_t *request)
 {
+	int order;
+
+	/* The test keeps one store of settings. */
 	(void)settings;
 	(void)request;
-	if (strcmp(key, "calculator.angle") == 0) {
+
+	/* The angle's unit, whose writes are counted. */
+	order = strcmp(key, "calculator.angle");
+	if (order == 0) {
 		seen.angle = value;
 		seen.angle_sets++;
 	}
-	if (strcmp(key, "calculator.history-shown") == 0)
+
+	/* Whether the history shows. */
+	order = strcmp(key, "calculator.history-shown");
+	if (order == 0)
 		seen.shown = value;
-	if (strcmp(key, "calculator.history-kept") == 0)
+
+	/* Whether it is kept. */
+	order = strcmp(key, "calculator.history-kept");
+	if (order == 0)
 		seen.kept = value;
-	if (strcmp(key, "calculator.pane.history") == 0)
+
+	/* The pane's width. */
+	order = strcmp(key, "calculator.pane.history");
+	if (order == 0)
 		seen.pane_width = value;
-	if (strcmp(key, "calculator.scientific") == 0)
+
+	/* The mode. */
+	order = strcmp(key, "calculator.scientific");
+	if (order == 0)
 		seen.scientific = value;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -352,6 +419,8 @@ check(int ok, const char *what)
 {
 	if (ok)
 		return;
+
+	/* Says which failed, and counts it. */
 	printf("FAIL: %s\n", what);
 	failures++;
 }
@@ -381,13 +450,18 @@ settle(void)
 	int wait;
 	int i;
 
+	/* Draws until the window waits for nothing. */
 	for (i = 0; i < 2000; i++) {
 		calc_window_draw(&app);
 		wait = calc_window_wait(&app);
 		if (wait < 0)
 			return;
+
+		/* The clock moves on by the wait, or by a moment. */
 		now += (uint64_t)(wait > 0 ? wait : 1) * 1000U;
 	}
+
+	/* It did not come to rest. */
 	check(0, "the window never settles");
 }
 
@@ -399,15 +473,20 @@ key_place(enum calc_key key, double *x, double *y)
 	unsigned scale;
 	int i;
 
+	/* The layout of the window, at its scale. */
 	layout = &app.window->view.layout;
 	scale = app.window->scale;
 	for (i = 0; i < layout->key_count; i++) {
 		if (layout->keys[i].key != key)
 			continue;
+
+		/* The key's middle, in pixels. */
 		*x = (layout->keys[i].rect.x + layout->keys[i].rect.width / 2.0) * scale / KL_SCALE_BASE;
 		*y = (layout->keys[i].rect.y + layout->keys[i].rect.height / 2.0) * scale / KL_SCALE_BASE;
 		return;
 	}
+
+	/* The layout has no such key. */
 	*x = 0.0;
 	*y = 0.0;
 	check(0, "a key is missing from the layout");
@@ -419,6 +498,7 @@ touch_at(unsigned kind, int32_t id, double x, double y)
 {
 	struct kl_window_event event;
 
+	/* One touch event. */
 	memset(&event, 0, sizeof(event));
 	event.kind = kind;
 	event.id = id;
@@ -434,6 +514,7 @@ touch_key(unsigned kind, int32_t id, enum calc_key key)
 	double x;
 	double y;
 
+	/* At the key's middle. */
 	key_place(key, &x, &y);
 	touch_at(kind, id, x, y);
 }
@@ -454,6 +535,7 @@ button_at(uint32_t code, int pressed, double x, double y)
 {
 	struct kl_window_event event;
 
+	/* A button at a place. */
 	memset(&event, 0, sizeof(event));
 	event.kind = KL_WINDOW_BUTTON;
 	event.code = code;
@@ -469,6 +551,7 @@ motion_at(double x, double y)
 {
 	struct kl_window_event event;
 
+	/* The pointer's move. */
 	memset(&event, 0, sizeof(event));
 	event.kind = KL_WINDOW_MOTION;
 	event.x = x;
@@ -482,6 +565,7 @@ key(uint32_t code, unsigned modifiers, const char *text)
 {
 	struct kl_window_event event;
 
+	/* A key pressed. */
 	memset(&event, 0, sizeof(event));
 	event.kind = KL_WINDOW_KEY;
 	event.code = code;
@@ -500,6 +584,7 @@ type_text(const char *text)
 	char one[2];
 	size_t i;
 
+	/* One key for each character. */
 	one[1] = '\0';
 	for (i = 0U; text[i] != '\0'; i++) {
 		one[0] = text[i];
@@ -513,6 +598,7 @@ action(uint32_t code)
 {
 	struct kl_window_event event;
 
+	/* A menu's action. */
 	memset(&event, 0, sizeof(event));
 	event.kind = KL_WINDOW_ACTION;
 	event.code = code;
@@ -525,6 +611,7 @@ focus(int has)
 {
 	struct kl_window_event event;
 
+	/* The keyboard's focus. */
 	memset(&event, 0, sizeof(event));
 	event.kind = KL_WINDOW_FOCUS;
 	event.pressed = has;
@@ -537,6 +624,8 @@ expression(void)
 {
 	if (app.window->engine.expression.count == 0)
 		return "";
+
+	/* The expression as Copy Expression gives it. */
 	action(CALC_ACTION_COPY_EXPRESSION);
 	return seen.copied;
 }
@@ -546,9 +635,12 @@ static void
 expect(const char *text, const char *what)
 {
 	const char *got;
+	int order;
 
+	/* The expression now. */
 	got = expression();
-	if (strcmp(got, text) != 0) {
+	order = strcmp(got, text);
+	if (order != 0) {
 		printf("FAIL: %s: the expression is \"%s\", not \"%s\"\n", what, got, text);
 		failures++;
 	}
@@ -568,6 +660,8 @@ message(void)
 {
 	if (app.window->view.message == NULL)
 		return "";
+
+	/* Succeeded: the message shown. */
 	return app.window->view.message;
 }
 
@@ -588,6 +682,7 @@ close_window(void)
 {
 	unsigned closed;
 
+	/* The kl_window is closed once. */
 	closed = seen.closed;
 	calc_window_close(&app);
 	check(seen.closed == closed + 1U, "closing closes the kl_window");
@@ -670,6 +765,7 @@ test_keys_and_copy(void)
 	check(seen.copies == 0U, "nothing to copy when empty");
 	check(strcmp(message(), "Nothing to copy") == 0, "nothing to copy message");
 
+	/* The answer so far is copied. */
 	type_text("12+3");
 	action(CALC_ACTION_COPY);
 	check(strcmp(seen.copied, "15") == 0, "copy of the answer so far");
@@ -714,22 +810,26 @@ test_paste(void)
 {
 	static char big[5000];
 
+	/* A sum pasted with the keys. */
 	clipboard("7*6");
 	key(47U, KL_MOD_CTRL, "\026");
 	expect("7 \303\227 6", "Ctrl+V of 7*6");
 	action(CALC_ACTION_CLEAR);
 
+	/* A text that is no calculation. */
 	settle();
 	clipboard("abc");
 	action(CALC_ACTION_PASTE);
 	check(strcmp(message(), "Not a calculation") == 0, "not a calculation message");
 	expect("", "bad paste changes nothing");
 
+	/* An empty clipboard. */
 	settle();
 	clipboard("");
 	action(CALC_ACTION_PASTE);
 	check(strcmp(message(), "Nothing to paste") == 0, "empty paste message");
 
+	/* A text too long to be one. */
 	settle();
 	memset(big, '1', sizeof(big));
 	memcpy(seen.clipboard, big, sizeof(big));
@@ -789,6 +889,7 @@ test_held_delete(void)
 	int count;
 	int i;
 
+	/* A Backspace held over nine digits. */
 	type_text("123456789");
 	settle();
 	touch_key(KL_WINDOW_TOUCH_DOWN, 1, CALC_KEY_DELETE);
@@ -800,6 +901,8 @@ test_held_delete(void)
 	check(count == 8, "a first repeat at 400 ms");
 	for (i = 0; i < 3; i++)
 		pass_ms(60U);
+
+	/* Two more repeats. */
 	check(app.window->engine.expression.count == 5, "a repeat every 60 ms");
 	touch_key(KL_WINDOW_TOUCH_UP, 1, CALC_KEY_DELETE);
 	check(app.window->engine.expression.count == 5, "the release after repeats enters nothing");
@@ -819,6 +922,7 @@ test_context(void)
 	double key_x;
 	double key_y;
 
+	/* An expression with its answer, to press on. */
 	type_text("8+1");
 	settle();
 	card = &app.window->view.layout.display;
@@ -870,6 +974,7 @@ test_unit_and_words(void)
 	unsigned presented;
 	unsigned sends;
 
+	/* Radians by the menu. */
 	action(CALC_ACTION_RADIANS);
 	check(app.window->engine.unit == NUMBER_RADIANS, "radians");
 	check(seen.angle == 1 && seen.angle_sets == 1U, "radians are saved");
@@ -877,6 +982,7 @@ test_unit_and_words(void)
 	check(seen.states[CALC_ACTION_DEGREES] == 0U, "degrees unchecked");
 	close_window();
 
+	/* They come back at the next start. */
 	open_window(KL_SCALE_BASE);
 	check(app.window->engine.unit == NUMBER_RADIANS, "radians kept at the next start");
 	check(seen.states[CALC_ACTION_RADIANS] == KL_ACTION_CHECKED, "radians checked again");
@@ -905,6 +1011,7 @@ test_present(void)
 	unsigned presented;
 	unsigned resizes;
 
+	/* A frame that cannot be shown yet. */
 	settle();
 	seen.present_error = EBUSY;
 	presented = seen.presented;
@@ -915,6 +1022,7 @@ test_present(void)
 	pass_ms(10U);
 	check(seen.presented == presented + 1U, "and shown when it can be");
 
+	/* A new size is taken first. */
 	settle();
 	seen.present_error = EAGAIN;
 	type_text("2");
@@ -946,6 +1054,7 @@ test_scale_and_glass(void)
 	unsigned presented;
 	unsigned calls;
 
+	/* A window at 150 percent. */
 	close_window();
 	open_window(144U);
 	check(app.window->width == 540U && app.window->height == 810U, "pixels at 150 percent");
@@ -953,6 +1062,7 @@ test_scale_and_glass(void)
 	expect("4", "a key pressed at 150 percent");
 	action(CALC_ACTION_CLEAR);
 
+	/* Then the scale goes back. */
 	memset(&event, 0, sizeof(event));
 	seen.scale = KL_SCALE_BASE;
 	event.kind = KL_WINDOW_SCALE;
@@ -984,11 +1094,13 @@ test_close(void)
 {
 	struct kl_window_event event;
 
+	/* Not asked to close yet. */
 	check(!calc_window_ended(&app), "not ended");
 	key(16U, KL_MOD_CTRL, "\021");
 	check(calc_window_ended(&app), "Ctrl+Q ends");
 	close_window();
 
+	/* A compositor without the System Menu. */
 	seen.menu_error = ENOTSUP;
 	open_window(KL_SCALE_BASE);
 	memset(&event, 0, sizeof(event));
@@ -1007,15 +1119,24 @@ file_entries(void)
 	char path[1024];
 	char line[9000];
 	FILE *file;
+	const char *read;
 	int count;
 
+	/* The history's file under the test's home. */
 	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/calculator/history", data_root);
 	file = fopen(path, "r");
 	if (file == NULL)
 		return -1;
+
+	/* The file's first line is not a calculation. */
 	count = -1;
-	while (fgets(line, sizeof(line), file) != NULL)
+	read = fgets(line, sizeof(line), file);
+	while (read != NULL) {
 		count++;
+		read = fgets(line, sizeof(line), file);
+	}
+
+	/* The file is done with. */
 	(void)fclose(file);
 	return count;
 }
@@ -1026,6 +1147,7 @@ row_place(int row, double *x, double *y)
 {
 	const struct kl_rect *card;
 
+	/* A row's middle, under the card's title and the day. */
 	card = &app.window->view.layout.history;
 	*x = card->x + card->width / 2;
 	*y = card->y + 44 + 28 + 52 * row + 26;
@@ -1048,6 +1170,7 @@ click_row(int row)
 	double x;
 	double y;
 
+	/* Long after any other click. */
 	now += 1000000U;
 	row_place(row, &x, &y);
 	click_at(x, y);
@@ -1059,6 +1182,7 @@ resize_to(uint32_t width, uint32_t height)
 {
 	struct kl_window_event event;
 
+	/* The size that the next configure gives. */
 	seen.width = width;
 	seen.height = height;
 	memset(&event, 0, sizeof(event));
@@ -1191,6 +1315,7 @@ test_history_menu(void)
 	double x;
 	double y;
 
+	/* The window's history. */
 	history = &app.window->history;
 
 	/* The right button on the second row, and a finger held on it. */
@@ -1363,18 +1488,27 @@ test_scientific(void)
 int
 main(int argc, char **argv)
 {
+	int error;
+
+	/* The two fonts and the data's directory. */
 	if (argc != 4) {
 		fprintf(stderr, "usage: calculator-window-host-test FONT FALLBACK DATA\n");
 		return 2;
 	}
-	if (kl_text_open(&app.text, argv[1], argv[2]) != 0) {
+
+	/* The fonts the window draws with. */
+	error = kl_text_open(&app.text, argv[1], argv[2]);
+	if (error != 0) {
 		printf("FAIL: fonts\n");
 		return 2;
 	}
+
+	/* The data's directory, the program's settings, and a history that is kept. */
 	data_root = argv[3];
 	app.own = (struct kl_settings *)&own_storage;
 	seen.kept = 1;
 
+	/* Each group of cases. */
 	test_open();
 	test_contacts();
 	test_keys_and_copy();
@@ -1390,11 +1524,14 @@ main(int argc, char **argv)
 	test_history_menu();
 	test_scientific();
 
+	/* Reports how many failed. */
 	kl_text_close(&app.text);
 	if (failures != 0) {
 		printf("calculator-window-host-test: FAIL (%d)\n", failures);
 		return 1;
 	}
+
+	/* Succeeded: every case held. */
 	printf("calculator-window-host-test: PASS\n");
 	return 0;
 }

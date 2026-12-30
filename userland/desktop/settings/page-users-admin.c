@@ -16,8 +16,8 @@
  * click on a user of the list chooses it; the card's buttons start a
  * change: Add User, and for the user chosen (not oneself) Reset
  * Password, Remove, Make or Remove Administrator, Allow or Stop Wi-Fi.
- * The change's form has its fields (a new user's name, full name and
- * password; a new password), the administrator's own password, a switch
+ * The change's form has its fields (a new user's name, full name,
+ * password and PIN; a new password), the administrator's own password, a switch
  * (the new user an administrator; the home folder removed with the user),
  * Cancel and the change's button.  The fields are wiped as soon as the
  * change is asked or cancelled; the answer comes as a line under the
@@ -43,12 +43,13 @@
 
 /*
  * The most bytes account-admin takes of a name (ADMIN_NAME_MAX), a full name
- * (admin_display_valid) and a password (ACCOUNT_PASSWORD_MAX), which the
- * fields are limited to.
+ * (admin_display_valid), a password (ACCOUNT_PASSWORD_MAX) and a PIN
+ * (PASSKEY_PIN_DIGITS), which the fields are limited to.
  */
 #define ADMIN_NAME_LIMIT	32U
 #define ADMIN_FULL_NAME_LIMIT	64U
 #define ADMIN_PASSWORD_LIMIT	256U
+#define ADMIN_PIN_LIMIT		6U
 
 /* A field's row, the field's left edge in it, the buttons' row, and the line under them. */
 #define ADMIN_ROW		52
@@ -61,13 +62,13 @@
 #define ADMIN_TEXT_SUB		13U
 
 /* The fields' labels and placeholders, and which of them are passwords. */
-static const char *const admin_labels[SE_ADMIN_FIELDS] = { "User name", "Full name", "New password", "Your password" };
-static const char *const admin_placeholders[SE_ADMIN_FIELDS] = { "Lower-case letters and digits", "The name shown", "At least 8 characters", "To confirm the change" };
-static const int admin_secret[SE_ADMIN_FIELDS] = { 0, 0, 1, 1 };
+static const char *const admin_labels[SE_ADMIN_FIELDS] = { "User name", "Full name", "New password", "New PIN", "Your password" };
+static const char *const admin_placeholders[SE_ADMIN_FIELDS] = { "Lower-case letters and digits", "The name shown", "At least 8 characters", "Four to six digits", "To confirm the change" };
+static const int admin_secret[SE_ADMIN_FIELDS] = { 0, 0, 1, 1, 1 };
 
 /* The refusals' words and what Settings says for each. */
 static const char *const admin_words[] = {
-	"not-administrator", "bad-password", "no-such-user", "name-taken", "bad-name", "weak-password",
+	"not-administrator", "bad-password", "no-such-user", "name-taken", "bad-name", "weak-password", "bad-pin",
 	"last-administrator", "self", "root", "busy", "home-exists", "bad-request"
 };
 static const char *const admin_sayings[] = {
@@ -77,6 +78,7 @@ static const char *const admin_sayings[] = {
 	"That user name is already taken.",
 	"Use a user name of lower-case letters, digits, - and _, starting with a letter; no : in the full name.",
 	"The new password is not accepted: use at least 8 characters.",
+	"The PIN is not accepted: use four to six digits.",
 	"The computer must keep at least one administrator.",
 	"You cannot do that to your own account here.",
 	"System accounts cannot be changed here.",
@@ -433,12 +435,13 @@ se_users_admin_wipe(
 
 	/*
 	 * Each field takes no more than account-admin does: a name of 32
-	 * bytes, a full name of 64 and passwords of 256, so a text it would
-	 * refuse cannot be typed.
+	 * bytes, a full name of 64, passwords of 256 and a PIN of 6, so a
+	 * longer text than it takes cannot be typed.
 	 */
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_NAME], ADMIN_NAME_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_FULL_NAME], ADMIN_FULL_NAME_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_PASSWORD], ADMIN_PASSWORD_LIMIT);
+	kl_field_set_limit(&users->admin_fields[SE_ADMIN_PIN], ADMIN_PIN_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_YOURS], ADMIN_PASSWORD_LIMIT);
 
 	/* Marks each field's kind before the first frame draws it. */
@@ -448,6 +451,8 @@ se_users_admin_wipe(
 	users->admin_fields[SE_ADMIN_FULL_NAME].plain = 0;
 	users->admin_fields[SE_ADMIN_PASSWORD].secret = 1;
 	users->admin_fields[SE_ADMIN_PASSWORD].plain = 0;
+	users->admin_fields[SE_ADMIN_PIN].secret = 1;
+	users->admin_fields[SE_ADMIN_PIN].plain = 0;
 	users->admin_fields[SE_ADMIN_YOURS].secret = 1;
 	users->admin_fields[SE_ADMIN_YOURS].plain = 0;
 }
@@ -604,12 +609,13 @@ admin_apply(
 	written = 0;
 	switch (users->admin_mode) {
 	case SE_ADMIN_ADD:
-		/* The name, the full name, the password, and whether an administrator. */
+		/* The name, the full name, the password, the PIN, and whether an administrator. */
 		kind = "user";
 		if (users->admin_flag)
 			kind = "admin";
-		written = snprintf(operation, sizeof(operation), "add\n%s\n%s\n%s\n%s\n", users->admin_fields[SE_ADMIN_NAME].text,
-				   users->admin_fields[SE_ADMIN_FULL_NAME].text, users->admin_fields[SE_ADMIN_PASSWORD].text, kind);
+		written = snprintf(operation, sizeof(operation), "add\n%s\n%s\n%s\n%s\n%s\n", users->admin_fields[SE_ADMIN_NAME].text,
+				   users->admin_fields[SE_ADMIN_FULL_NAME].text, users->admin_fields[SE_ADMIN_PASSWORD].text,
+				   users->admin_fields[SE_ADMIN_PIN].text, kind);
 		break;
 	case SE_ADMIN_RESET:
 		written = snprintf(operation, sizeof(operation), "reset-password\n%s\n%s\n", row->name, users->admin_fields[SE_ADMIN_PASSWORD].text);

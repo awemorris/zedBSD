@@ -62,6 +62,10 @@ static char test_text_drawn[TEST_DRAWN_ROOM];
 static size_t test_text_used;
 static int test_cut;
 
+/* The texts the last frame drew to fit a width (the rows' labels), the spaces left out, each on its own line. */
+static char test_labels[TEST_DRAWN_ROOM];
+static size_t test_labels_used;
+
 /* The window under test. */
 static struct inst_app test_app;
 static uint32_t test_pixels[TEST_PIXELS_MAX];
@@ -82,6 +86,7 @@ static void test_to_confirm(int whole);
 static void test_write(const char *name);
 static void test_report(const char *name);
 static void test_expect_words(const char *name, const char *english);
+static void test_expect_label(const char *name, const char *english);
 static const struct inst_logged *test_control(const char *name);
 static void test_expect(int condition, const char *what);
 static void test_damaged_whole(void);
@@ -89,6 +94,8 @@ static void test_windows_disk(void);
 static void test_free(void);
 static void test_free_then_damaged(int empty_disk);
 static void test_busy(void);
+static void test_user(void);
+static void test_refusal(const char *pin, const char *pin_again, const char *english, const char *what);
 
 /*
  * Runs the pictures in each language and size.
@@ -139,6 +146,7 @@ main(
 			test_free_then_damaged(0);
 			test_free_then_damaged(1);
 			test_busy();
+			test_user();
 		}
 		kl_tr_close();
 	}
@@ -301,6 +309,76 @@ test_busy(void)
 		same = strcmp(kl_tr(busy), busy);
 		test_expect(same != 0, "s10-busy: the words are translated");
 	}
+}
+
+/* S7a: the user's fields, the PIN's two entries among them, and the PIN's refusals. */
+static void
+test_user(void)
+{
+	const struct inst_logged *control;
+	unsigned roots;
+	unsigned i;
+	int same;
+
+	test_start();
+	test_probe_disk("gpt", 5, 1);
+	test_choose_disk();
+	test_to_confirm(0);
+	inst_show(&test_app, INST_S7A);
+	test_frame();
+	test_report("s7a-user");
+	test_expect_label("s7a-user", "PIN");
+	test_expect_label("s7a-user", "PIN again");
+	control = test_control("pin");
+	test_expect(control != NULL, "s7a: the PIN's field is drawn");
+	control = test_control("pin-again");
+	test_expect(control != NULL, "s7a: the PIN's second field is drawn");
+	/* Root is given no password, so no field of it is drawn. */
+	roots = 0;
+	for (i = 0; i < test_app.drawn_count; i++) {
+		same = strncmp(test_app.drawn[i].name, "root", 4U);
+		if (same == 0)
+			roots++;
+	}
+	test_expect(roots == 0U, "s7a: no field for root");
+
+	/* Four to six digits, typed twice alike. */
+	test_refusal("4829", "4829", NULL, "s7a: a PIN of four digits is taken");
+	test_refusal("123456", "123456", NULL, "s7a: a PIN of six digits is taken");
+	test_refusal("", "", "The PIN is four to six digits.", "s7a: an empty PIN is refused");
+	test_refusal("123", "123", "The PIN is four to six digits.", "s7a: a PIN of three digits is refused");
+	test_refusal("12a4", "12a4", "The PIN is four to six digits.", "s7a: a PIN with a letter is refused");
+	test_refusal("4829", "4828", "The two PINs differ.", "s7a: two PINs that differ are refused");
+
+	/* The field takes no seventh digit. */
+	kl_field_set(&test_app.pin, "1234567");
+	test_expect(test_app.pin.length == 6U, "s7a: the PIN's field holds six digits at most");
+}
+
+/* Checks what S7a says of the two PINs: english is the reason, or NULL when the answers are taken. */
+static void
+test_refusal(
+	const char *pin,
+	const char *pin_again,
+	const char *english,
+	const char *what)
+{
+	const char *reason;
+	int refused;
+	int same;
+
+	kl_field_set(&test_app.pin, pin);
+	kl_field_set(&test_app.pin_again, pin_again);
+	reason = NULL;
+	refused = inst_user_refusal(&test_app, &reason);
+	if (english == NULL) {
+		test_expect(refused == 0, what);
+		return;
+	}
+	same = 1;
+	if (reason != NULL)
+		same = strcmp(reason, kl_tr(english));
+	test_expect(refused != 0 && same == 0, what);
 }
 
 /* The window and the installer as the program sets them up, then the first screens' data. */
@@ -471,8 +549,8 @@ test_to_confirm(
 	kl_field_set(&test_app.fullname, "Alice");
 	kl_field_set(&test_app.password, "alice123");
 	kl_field_set(&test_app.password_again, "alice123");
-	kl_field_set(&test_app.root_password, "root123");
-	kl_field_set(&test_app.root_password_again, "root123");
+	kl_field_set(&test_app.pin, "4829");
+	kl_field_set(&test_app.pin_again, "4829");
 	kl_field_set(&test_app.hostname, "zedbsd");
 	inst_show(&test_app, INST_S8);
 }
@@ -506,6 +584,8 @@ test_frame(void)
 	inst_draw(&test_app, test_now);
 	(void)kl_ui_end(test_app.ui, test_now);
 	test_text_used = 0;
+	test_labels_used = 0;
+	test_labels[test_labels_used++] = '\n';
 	test_cut = 0;
 	test_app.drawn_count = 0;
 	test_now += 20000U;
@@ -513,6 +593,7 @@ test_frame(void)
 	inst_draw(&test_app, test_now);
 	(void)kl_ui_end(test_app.ui, test_now);
 	test_text_drawn[test_text_used] = '\0';
+	test_labels[test_labels_used] = '\0';
 }
 
 /* Writes the picture, and says what stands where. */
@@ -575,6 +656,34 @@ test_expect_words(
 	}
 }
 
+/* Expects a text drawn to fit as a row's label, whole and alone. */
+static void
+test_expect_label(
+	const char *name,
+	const char *english)
+{
+	const char *words;
+	char line[256];
+	size_t used;
+	size_t i;
+
+	words = kl_tr(english);
+	used = 0;
+	line[used++] = '\n';
+	for (i = 0; words[i] != '\0' && used + 2U < sizeof(line); i++) {
+		if (words[i] == ' ' || words[i] == '\n')
+			continue;
+		line[used++] = words[i];
+	}
+	line[used++] = '\n';
+	line[used] = '\0';
+	if (strstr(test_labels, line) == NULL) {
+		printf("installer-view-host-test: FAIL %s %s %dx%d-%u: no label: %s\n", test_language, name,
+		       test_width, test_height, test_scale, words);
+		test_failures++;
+	}
+}
+
 /* The control of the last frame by its name. */
 static const struct inst_logged *
 test_control(
@@ -626,6 +735,15 @@ __wrap_kl_text_draw_fit(
 	int width,
 	kl_color color)
 {
+	size_t i;
+
+	for (i = 0; string[i] != '\0' && test_labels_used + 2U < sizeof(test_labels); i++) {
+		if (string[i] != ' ' && string[i] != '\n')
+			test_labels[test_labels_used++] = string[i];
+	}
+	if (test_labels_used + 1U < sizeof(test_labels))
+		test_labels[test_labels_used++] = '\n';
+
 	if (kl_text_width(text, string, strlen(string), pixels, bold) > width) {
 		test_cut++;
 		printf("installer-view-host-test: note: cut to %d: %s\n", width, string);

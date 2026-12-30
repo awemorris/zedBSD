@@ -7,16 +7,19 @@
 
 /*
  * The installed system's settings (target.h).  The base unit carries one
- * default user, uid 1000, with a known password, and root with another:
- * neither may be left as it is, so the user is replaced by the plan's
- * (renamed when the names differ, with its group of gid 1000, its
- * memberships and its home), and both hashes are made anew and checked
- * to differ from the ones the unit had.
+ * default user, uid 1000, with a known password and PIN, and root with a
+ * known password: none may be left as it is, so the user is replaced by
+ * the plan's (renamed when the names differ, with its group of gid 1000,
+ * its memberships and its home), the user's hash is made anew and checked
+ * to differ from the one the unit had, root's password is locked, and
+ * /etc/passkey, when the unit has one, is made to hold the user's PIN
+ * alone.
  */
 
 #include "target.h"
 
 #include "userland/base/common/account.h"
+#include "userland/base/passkey/passkey.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -45,6 +48,9 @@
 /* The room an edit may add to the text it reads. */
 #define TARGET_EDIT_SLACK	1024U
 
+/* The room for the installed /etc/passkey: its first line and the one PIN's line. */
+#define TARGET_PASSKEY_MAX	512U
+
 /* One line of a text, without its newline, and the bytes it takes with it. */
 struct target_line {
 	const char *text;
@@ -65,6 +71,7 @@ static int target_edit_file(int root, const char *path, int (*change)(struct tar
 static int target_change_hostname(struct target_edit *edit, const void *argument);
 static int target_change_sshd(struct target_edit *edit, const void *argument);
 static int target_shadow_passwords(const struct install_plan *plan, const char *old_name, struct target_edit *edit, char *spare, size_t spare_capacity);
+static int target_passkey(int root, const struct install_plan *plan);
 static int target_home_rename(int root, const char *old_name, const char *name);
 static int target_autologin(int root, const struct install_plan *plan);
 
@@ -688,11 +695,12 @@ target_file_replace(
 /*
  * Makes the plan's user the installed system's: /etc/passwd, /etc/shadow
  * and /etc/group edited together (all three made before any is written),
- * both passwords hashed anew and checked to differ from the base unit's,
- * the home renamed with the user, and /etc/keiland/autologin set when the
- * desktop is installed.  Returns 0 or an errno value (EEXIST for a name
- * another account or group has, ENOENT for an automatic login without
- * the desktop).
+ * the user's password hashed anew and checked to differ from the base
+ * unit's, root's password locked, /etc/passkey replaced by the user's PIN
+ * when the system has one, the home renamed with the user, and
+ * /etc/keiland/autologin set when the desktop is installed.  Returns 0 or
+ * an errno value (EEXIST for a name another account or group has, ENOENT
+ * for an automatic login without the desktop).
  */
 int
 target_accounts(
@@ -744,7 +752,7 @@ target_accounts(
 	if (error != 0)
 		goto done;
 
-	/* The shadow: the user renamed, both hashes made anew. */
+	/* The shadow: the user renamed and hashed anew, root's password locked. */
 	error = target_file_read(root, TARGET_SHADOW, buffer[4], TARGET_FILE_MAX, &length);
 	if (error != 0)
 		goto done;
@@ -760,6 +768,13 @@ target_accounts(
 	error = target_file_replace(root, TARGET_SHADOW, shadow.output, shadow.written);
 	if (error != 0)
 		goto done;
+
+	/* The PIN, in place of every line the base unit's /etc/passkey had. */
+	error = target_passkey(root, plan);
+	if (error != 0)
+		goto done;
+
+	/* The group, then the passwd that names the user. */
 	error = target_file_replace(root, TARGET_GROUP, group.output, group.written);
 	if (error != 0)
 		goto done;
@@ -1322,9 +1337,10 @@ target_change_sshd(
 
 /*
  * Makes the shadow's new text: the default user renamed to the plan's,
- * its hash and root's made from the plan's passwords, each checked to
- * differ from the hash the base unit had.  The edit's output holds the
- * result; the spare buffer holds the text between the passes.
+ * its hash made from the plan's password and checked to differ from the
+ * hash the base unit had, and root's hash "*", which no password matches.
+ * The edit's output holds the result; the spare buffer holds the text
+ * between the passes.
  */
 static int
 target_shadow_passwords(
@@ -1335,7 +1351,6 @@ target_shadow_passwords(
 	size_t spare_capacity)
 {
 	char old_user_hash[ACCOUNT_HASH_MAX];
-	char old_root_hash[ACCOUNT_HASH_MAX];
 	char hash[ACCOUNT_HASH_MAX];
 	struct target_edit renamed;
 	size_t written;
@@ -1343,11 +1358,8 @@ target_shadow_passwords(
 	int same;
 	int error;
 
-	/* The hashes the base unit had. */
+	/* The hash the base unit had for its user. */
 	error = target_shadow_hash(edit->text, edit->length, old_name, old_user_hash, sizeof(old_user_hash));
-	if (error != 0)
-		return error;
-	error = target_shadow_hash(edit->text, edit->length, "root", old_root_hash, sizeof(old_root_hash));
 	if (error != 0)
 		return error;
 
@@ -1373,14 +1385,8 @@ target_shadow_passwords(
 	if (error != 0)
 		return error;
 
-	/* Root's new hash, back into the spare buffer and then the output. */
-	error = account_password_hash(plan->root_password, hash, sizeof(hash));
-	if (error != 0)
-		return error;
-	same = strcmp(hash, old_root_hash);
-	if (same == 0)
-		return EIO;
-	error = account_shadow_replace(edit->output, written, "root", hash, day, spare, spare_capacity, &written);
+	/* Root's password locked, back into the spare buffer and then the output. */
+	error = account_shadow_replace(edit->output, written, "root", "*", day, spare, spare_capacity, &written);
 	if (error != 0)
 		return error;
 	if (written > edit->capacity)
@@ -1390,6 +1396,51 @@ target_shadow_passwords(
 
 	/* Succeeded: the shadow's new text. */
 	edit->written = written;
+	return 0;
+}
+
+/*
+ * Replaces /etc/passkey by its first line and the plan's user's PIN, so
+ * that no PIN the base unit carried stays.  A system without the file (one
+ * made before PINs) is left without it.  Returns 0 or an errno value.
+ */
+static int
+target_passkey(
+	int root,
+	const struct install_plan *plan)
+{
+	char hash[ACCOUNT_HASH_MAX];
+	char text[TARGET_PASSKEY_MAX];
+	int length;
+	int error;
+
+	/* The PIN's hash, made as a password's. */
+	error = account_password_hash(plan->pin, hash, sizeof(hash));
+
+	/* The file's first line and the user's PIN line. */
+	length = 0;
+	if (error == 0) {
+		length = snprintf(text, sizeof(text), "%s%d\n%s:%u:pin:%s\n", PASSKEY_HEADER, PASSKEY_VERSION, plan->user, TARGET_USER_ID, hash);
+		if (length < 0 || (size_t)length >= sizeof(text))
+			error = ERANGE;
+	}
+
+	/* The file in place of the base unit's, when the system has one. */
+	if (error == 0) {
+		error = target_file_replace(root, TARGET_PASSKEY, text, (size_t)length);
+		if (error == ENOENT)
+			error = 0;
+	}
+
+	/* The hash and the text holding it are wiped. */
+	memset(hash, 0, sizeof(hash));
+	memset(text, 0, sizeof(text));
+
+	/* Reports why the PIN could not be set. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the PIN is the only one. */
 	return 0;
 }
 

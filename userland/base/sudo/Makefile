@@ -27,7 +27,8 @@ SUDO_SOURCES := \
 	userland/base/sudo/sudoers-match.c \
 	userland/base/sudo/sudoers-list.c \
 	userland/base/common/account.c \
-	userland/base/login/verify.c
+	userland/base/login/verify.c \
+	userland/base/passkey/request.c
 
 $(eval $(call USERLAND_PACKAGE,sudo,sudo,*,y,basic,$(SUDO_SOURCES),y,base,,,4755,,,,usr/bin))
 

@@ -16,9 +16,9 @@
  *   sudo -v                                authenticate, and remember it
  *   sudo -k | -K                           forget this place's, or all
  *
- * With --passkey a password that is needed is replaced by a security key of
- * the caller's account (passkey.c); whatever keeps the key from being used,
- * the password is asked.
+ * With --passkey a password that is needed is replaced by the caller's
+ * account's PIN or a security key of the account, the PIN first (passkey.c);
+ * whatever keeps them from being used, the password is asked.
  *
  * The rules: without /etc/sudoers, root and the members of the group wheel
  * (their primary group, or named in it) may run any command as any user, and
@@ -1043,7 +1043,8 @@ broken_text(
 /*
  * Makes sure the caller is who the user ID says: the account, then whether the
  * rule asks for a password, then what is remembered for this place, then with
- * --passkey the security key, then the password.  Returns 0, or -1 said.
+ * --passkey the PIN and the security key, then the password.  Returns 0, or -1
+ * said.
  */
 static int
 identity_check(
@@ -1111,12 +1112,17 @@ identity_check(
 		return -1;
 	}
 
-	/* With --passkey the security key first; whatever keeps it from being used, the password is next. */
+	/* With --passkey the PIN and the security key first; whatever keeps them from being used, the password is next. */
 	if (run->options.passkey) {
 		refusal_record(run, &failure);
 		signed_in = passkey_authenticate(run->caller_entry.pw_name, run->caller.uid, &failure);
-		if (signed_in == PASSKEY_SIGNED) {
+		if (signed_in == PASSKEY_SIGNED || signed_in == PASSKEY_SIGNED_PIN) {
+			/* The log says which one knew the caller. */
 			run->record.method = "security-key";
+			if (signed_in == PASSKEY_SIGNED_PIN)
+				run->record.method = "pin";
+
+			/* It is remembered as a password is. */
 			if (remembering)
 				remember_store(&key, 1);
 			return 0;

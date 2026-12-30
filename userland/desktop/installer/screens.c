@@ -1839,7 +1839,7 @@ screen_license(
 	return baseline;
 }
 
-/* S7a: the user, the passwords, the automatic login and the computer's name. */
+/* S7a: the user, the password, the PIN, the automatic login and the computer's name. */
 static int
 screen_user(
 	struct inst_app *app,
@@ -1858,8 +1858,8 @@ screen_user(
 	y = screen_field_row(app, 1U, x, y, width, kl_tr("Full name"), &app->fullname, kl_tr("Optional"), "fullname");
 	y = screen_field_row(app, 2U, x, y, width, kl_tr("Password"), &app->password, kl_tr("The user's password"), "password");
 	y = screen_field_row(app, 3U, x, y, width, kl_tr("Password again"), &app->password_again, kl_tr("The same again"), "password-again");
-	y = screen_field_row(app, 4U, x, y, width, kl_tr("Root's password"), &app->root_password, kl_tr("The administrator's password"), "root-password");
-	y = screen_field_row(app, 5U, x, y, width, kl_tr("Root's password again"), &app->root_password_again, kl_tr("The same again"), "root-password-again");
+	y = screen_field_row(app, 4U, x, y, width, kl_tr("PIN"), &app->pin, kl_tr("Four to six digits"), "pin");
+	y = screen_field_row(app, 5U, x, y, width, kl_tr("PIN again"), &app->pin_again, kl_tr("The same again"), "pin-again");
 	y = screen_field_row(app, 6U, x, y, width, kl_tr("Computer's name"), &app->hostname, "zedbsd", "hostname");
 
 	/* The automatic login: the installed system always starts at the desktop's login. */
@@ -2350,7 +2350,7 @@ screen_done(
 	y = screen_card(app, x, y, width, kl_tr("Start the installed system"), words, theme->accent);
 
 	/* The user. */
-	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} with the password you chose."), app->installed_user, (const char *)NULL);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} with the PIN or the password you chose."), app->installed_user, (const char *)NULL);
 	y = screen_lines(app, x, y + SCREEN_GAP, width, words, SCREEN_TEXT, 0, theme->text, 2);
 
 	/* The drive this system was started from. */
@@ -2410,7 +2410,7 @@ screen_titles(
 		break;
 	case INST_S7A:
 		*title = kl_tr("User");
-		*summary = kl_tr("The user, the passwords and the computer's name");
+		*summary = kl_tr("The user, the password, the PIN and the computer's name");
 		break;
 	case INST_S8:
 		*title = kl_tr("Confirm");

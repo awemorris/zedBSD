@@ -436,13 +436,13 @@ struct inst_app {
 	char packages[INST_PACKAGES_MAX];
 	int packages_chosen;
 
-	/* S7a: the user, the passwords, the automatic login and the hostname. */
+	/* S7a: the user, the password, the PIN, the automatic login and the hostname. */
 	struct kl_field user;
 	struct kl_field fullname;
 	struct kl_field password;
 	struct kl_field password_again;
-	struct kl_field root_password;
-	struct kl_field root_password_again;
+	struct kl_field pin;
+	struct kl_field pin_again;
 	struct kl_field hostname;
 	int autologin;
 
