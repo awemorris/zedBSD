@@ -44,6 +44,9 @@
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
+/* The room of a number field's spin button, in CSS pixels. */
+#define CONTROL_SPIN_BUTTON	15
+
 /*
  * The room a themed select keeps inside its content box, in pixels at its
  * zoom: before its label, and after it for a pixel and its arrow, as in
@@ -106,6 +109,9 @@ static layout_unit list_length(const struct css_length *length);
 static layout_unit list_collapse(layout_unit above, layout_unit below);
 static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
 static void list_group_close(struct list_state *state);
+static layout_unit control_characters_width(long count, layout_unit average, layout_unit extra);
+static long control_number_length(const struct dom_element *element);
+static void control_number_parts(const struct vm_string *text, long *whole, long *fraction);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 static int control_datetime_input(const struct dom_element *element);
 static int control_datetime_widest(struct text_system *text, const struct text_font *font, const struct dom_datetime *datetime, int field, layout_unit *width);
@@ -171,6 +177,7 @@ layout_control_measure(
 	layout_unit end;
 	long count;
 	long rows;
+	long digits;
 	float average_exact;
 	int average_pixels;
 	int maximum_pixels;
@@ -365,7 +372,7 @@ layout_control_measure(
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		count = control_number(element, "cols", CONTROL_COLS_DEFAULT);
 		rows = control_number(element, "rows", CONTROL_ROWS_DEFAULT);
-		box->natural_width = (layout_unit)count * average;
+		box->natural_width = control_characters_width(count, average, 0);
 		if (box->style->overflow_y != CSS_OVERFLOW_HIDDEN && box->style->overflow_y != CSS_OVERFLOW_CLIP)
 			box->natural_width += CONTROL_SCROLLBAR * LAYOUT_UNIT;
 		box->natural_height = (layout_unit)rows * line;
@@ -376,11 +383,17 @@ layout_control_measure(
 
 	/* A text field is size characters wide and one line tall (swapped in vertical writing modes). */
 	count = control_number(element, "size", CONTROL_SIZE_DEFAULT);
+	width = control_characters_width(count, average, extra);
+
+	/* A number field with both limits is as wide as the longest of them and its step, and the room of its spin button. */
+	digits = control_number_length(element);
+	if (digits > 0)
+		width = control_characters_width(digits, average, extra) + layout_from_px((float)CONTROL_SPIN_BUTTON * box->style->zoom_eff);
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
 		box->natural_width = line;
-		box->natural_height = (layout_unit)count * average + extra;
+		box->natural_height = width;
 	} else {
-		box->natural_width = (layout_unit)count * average + extra;
+		box->natural_width = width;
 		box->natural_height = line;
 	}
 	box->control_baseline = ascent;
@@ -2726,6 +2739,135 @@ layout_list_row_font(
 	layout_font_language(select_style, font);
 	font->letter = select_font->letter;
 }
+
+/* Gives how wide a field of some characters is, in whole pixels (each of the characters is up to half a unit too wide). */
+static layout_unit
+control_characters_width(
+	long count,
+	layout_unit average,
+	layout_unit extra)
+{
+	layout_unit width;
+
+	width = (layout_unit)count * average - (layout_unit)(count / 2) + extra;
+	return (width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+}
+
+/*
+ * Counts the characters of the longest value of a number field, from its min, its max and its step: zero when one of the
+ * limits is missing or not a number, or any step is allowed.
+ */
+static long
+control_number_length(
+	const struct dom_element *element)
+{
+	static const char *const names[] = { "min", "max", "step" };
+	const struct vm_string *value;
+	double number;
+	size_t index;
+	long whole;
+	long fraction;
+	long most_whole;
+	long most_fraction;
+	int type;
+	int valid;
+
+	/* Only a number field. */
+	type = DOM_INPUT_TEXT;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+		type = dom_input_type(element);
+	if (type != DOM_INPUT_NUMBER)
+		return 0;
+
+	/* A field that takes any step may hold a number of any length. */
+	value = dom_attribute_ascii(element, "step");
+	if (value != NULL) {
+		valid = vm_string_equal_ascii(value, "any");
+		if (valid)
+			return 0;
+	}
+
+	/* The longest whole part and the longest fraction; a step that is no positive number is one. */
+	most_whole = 1;
+	most_fraction = 0;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		valid = dom_input_attribute_number(element, DOM_INPUT_NUMBER, names[index], &number) == 0;
+		if (index == 2U && (!valid || number <= 0.0))
+			break;
+		if (!valid)
+			return 0;
+		control_number_parts(dom_attribute_ascii(element, names[index]), &whole, &fraction);
+		if (whole > most_whole)
+			most_whole = whole;
+		if (fraction > most_fraction)
+			most_fraction = fraction;
+	}
+
+	/* The point is a character too. */
+	if (most_fraction > 0)
+		most_fraction++;
+
+	/* Succeeded: the length of the longest value. */
+	return most_whole + most_fraction;
+}
+
+/* Counts the characters of a number's text before its point (a sign too, no leading zeros) and after it. */
+static void
+control_number_parts(
+	const struct vm_string *text,
+	long *whole,
+	long *fraction)
+{
+	size_t index;
+	uint16_t unit;
+	long digits;
+	long places;
+	long exponent;
+	int point;
+	int sign;
+
+	/* The digits from the first that is not zero, and how many are after the point. */
+	digits = 0;
+	places = 0;
+	point = 0;
+	for (index = 0; index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit == 'e' || unit == 'E')
+			break;
+		if (unit == '.')
+			point = 1;
+		if (unit < '0' || unit > '9')
+			continue;
+		if (digits > 0 || unit != '0')
+			digits++;
+		places += point;
+	}
+
+	/* An exponent moves the point; one longer than any field's width is no more. */
+	exponent = 0;
+	sign = 1;
+	for (; index < text->length; index++) {
+		unit = vm_string_at(text, index);
+		if (unit == '-')
+			sign = -1;
+		if (unit >= '0' && unit <= '9' && exponent < 400)
+			exponent = exponent * 10 + (unit - '0');
+	}
+	places -= sign * exponent;
+	if (places < 0)
+		places = 0;
+
+	/* What is before the point: a zero at least, and the sign. */
+	digits -= places;
+	if (digits < 1)
+		digits = 1;
+	unit = vm_string_at(text, 0);
+	if (unit == '-')
+		digits++;
+	*whole = digits;
+	*fraction = places;
+}
+
 /* Measures the widest option label of a select (through its optgroups). */
 static int
 control_widest_option(
