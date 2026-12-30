@@ -342,6 +342,8 @@ names_declaration(
 		status = names_function(resolver, node);
 	else
 		status = names_flush(resolver, node);
+
+	/* Its first wrong name ends the resolution. */
 	if (status != 0)
 		return status;
 
@@ -467,6 +469,8 @@ names_statement(
 	default:
 		break;
 	}
+
+	/* A wrong name below the statement ends the walk. */
 	if (status != 0)
 		return status;
 
@@ -715,16 +719,24 @@ names_order(
 	/* The walk keeps a colour, a place and a stack entry for each declaration. */
 	count = (size_t)resolver->declared_count + 1U;
 	memset(&walk, 0, sizeof(walk));
+	status = ENOMEM;
 	walk.colour = calloc(count, sizeof(*walk.colour));
 	if (walk.colour == NULL)
-		return ENOMEM;
+		goto out;
 	walk.next = calloc(count, sizeof(*walk.next));
+	if (walk.next == NULL)
+		goto out;
 	walk.stack = calloc(count, sizeof(*walk.stack));
-	resolver->names->order = calloc(count, sizeof(*resolver->names->order));
-	status = ENOMEM;
-	if (walk.next != NULL && walk.stack != NULL && resolver->names->order != NULL)
-		status = names_order_walk(resolver, &walk);
+	if (walk.stack == NULL)
+		goto out;
 
+	/* The order is the caller's to free. */
+	resolver->names->order = calloc(count, sizeof(*resolver->names->order));
+	if (resolver->names->order == NULL)
+		goto out;
+	status = names_order_walk(resolver, &walk);
+
+out:
 	/* The walk's arrays are its own. */
 	free(walk.colour);
 	free(walk.next);
