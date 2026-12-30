@@ -55,6 +55,10 @@ static uint32_t vulkan_memory_type(struct zegl_display *display, uint32_t bits, 
 static VkResult vulkan_report(const char *what, VkResult result);
 static int vulkan_report_first(const char *what);
 static int vulkan_volume_and_array(VkPhysicalDevice physical);
+static int vulkan_instance_external(void);
+static int vulkan_device_external(VkPhysicalDevice physical);
+static int vulkan_external_image(struct zegl_display *display);
+static int vulkan_has_extension(const VkExtensionProperties *extensions, uint32_t count, const char *name);
 static int vulkan_es31(VkPhysicalDevice physical, const VkQueueFamilyProperties *family, const VkPhysicalDeviceFeatures *features, int volume_and_array);
 
 /*
@@ -80,8 +84,8 @@ zegl_vulkan_open(
 	VkDeviceQueueCreateInfo queue;
 	VkDeviceCreateInfo device;
 	VkPhysicalDeviceFeatures available;
-	const char *extensions[3];
-	const char *device_extension;
+	const char *extensions[5];
+	const char *device_extensions[3];
 	uint32_t extension_count;
 	uint32_t device_extension_count;
 	float priority;
@@ -93,7 +97,8 @@ zegl_vulkan_open(
 	/*
 	 * The instance, with the surface extensions of both window platforms
 	 * and the swapchain of the device; a surfaceless display shows nothing
-	 * and asks for neither.
+	 * and asks for neither.  With them, the extensions through which a
+	 * device's memory is shared, when the instance has them.
 	 */
 	extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
 	extensions[1] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
@@ -103,6 +108,13 @@ zegl_vulkan_open(
 	if (display->platform == ZEGL_PLATFORM_SURFACELESS) {
 		extension_count = 0U;
 		device_extension_count = 0U;
+	}
+	display->external = vulkan_instance_external();
+	if (display->external) {
+		extensions[extension_count] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
+		extension_count++;
+		extensions[extension_count] = VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME;
+		extension_count++;
 	}
 	memset(&application, 0, sizeof(application));
 	application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -188,20 +200,32 @@ zegl_vulkan_open(
 	/* Whether it offers OpenGL ES 3.1 (compute, storage images, and its minimums). */
 	display->es31 = vulkan_es31(display->physical, &families[family], &display->features, display->volume_and_array);
 
-	/* The device with one queue of that family, the swapchain extension (for a display that shows) and those features. */
+	/* Whether it imports another device's memory, for the images GL_EXT_memory_object draws into. */
+	if (display->external)
+		display->external = vulkan_device_external(display->physical);
+	if (display->external)
+		display->external = vulkan_external_image(display);
+
+	/* The device with one queue of that family, the extensions it was found to need and those features. */
 	priority = 1.0f;
 	memset(&queue, 0, sizeof(queue));
 	queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
 	queue.queueFamilyIndex = family;
 	queue.queueCount = 1U;
 	queue.pQueuePriorities = &priority;
-	device_extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+	device_extensions[0] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+	if (display->external) {
+		device_extensions[device_extension_count] = VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME;
+		device_extension_count++;
+		device_extensions[device_extension_count] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+		device_extension_count++;
+	}
 	memset(&device, 0, sizeof(device));
 	device.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 	device.queueCreateInfoCount = 1U;
 	device.pQueueCreateInfos = &queue;
 	device.enabledExtensionCount = device_extension_count;
-	device.ppEnabledExtensionNames = &device_extension;
+	device.ppEnabledExtensionNames = device_extensions;
 	device.pEnabledFeatures = &display->features;
 	result = vkCreateDevice(display->physical, &device, NULL, &display->device);
 	if (result != VK_SUCCESS) {
@@ -1679,4 +1703,167 @@ vulkan_report_first(
 
 	/* Succeeded: the first report of it. */
 	return 1;
+}
+
+/* Tells whether the instance has the extensions through which a device's memory is shared with another one. */
+static int
+vulkan_instance_external(void)
+{
+	VkExtensionProperties *extensions;
+	uint32_t count;
+	VkResult result;
+	int properties;
+	int capabilities;
+
+	/* How many extensions the instance has. */
+	count = 0U;
+	result = vkEnumerateInstanceExtensionProperties(NULL, &count, NULL);
+	if (result != VK_SUCCESS || count == 0U)
+		return 0;
+
+	/* Their names. */
+	extensions = calloc(count, sizeof(*extensions));
+	if (extensions == NULL)
+		return 0;
+	result = vkEnumerateInstanceExtensionProperties(NULL, &count, extensions);
+	if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+		free(extensions);
+		return 0;
+	}
+
+	/* The two needed: the queries of a device's properties, and of the memory it can share. */
+	properties = vulkan_has_extension(extensions, count, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+	capabilities = vulkan_has_extension(extensions, count, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+	free(extensions);
+
+	/* Succeeded: whether both are there. */
+	return properties && capabilities;
+}
+
+/* Tells whether a physical device has the extensions that import memory through a file descriptor. */
+static int
+vulkan_device_external(
+	VkPhysicalDevice physical)
+{
+	VkExtensionProperties *extensions;
+	uint32_t count;
+	VkResult result;
+	int memory;
+	int descriptor;
+
+	/* How many extensions the device has. */
+	count = 0U;
+	result = vkEnumerateDeviceExtensionProperties(physical, NULL, &count, NULL);
+	if (result != VK_SUCCESS || count == 0U)
+		return 0;
+
+	/* Their names. */
+	extensions = calloc(count, sizeof(*extensions));
+	if (extensions == NULL)
+		return 0;
+	result = vkEnumerateDeviceExtensionProperties(physical, NULL, &count, extensions);
+	if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+		free(extensions);
+		return 0;
+	}
+
+	/* The two needed: external memory, and its file descriptors. */
+	memory = vulkan_has_extension(extensions, count, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
+	descriptor = vulkan_has_extension(extensions, count, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+	free(extensions);
+
+	/* Succeeded: whether both are there. */
+	return memory && descriptor;
+}
+
+/*
+ * Tells whether the device imports the images GL_EXT_memory_object draws
+ * into (RGBA8 of optimal tiling, drawn, sampled and copied, without a
+ * dedicated allocation), and reads the device's and driver's identifiers.
+ */
+static int
+vulkan_external_image(
+	struct zegl_display *display)
+{
+	PFN_vkGetPhysicalDeviceImageFormatProperties2KHR format_properties;
+	PFN_vkGetPhysicalDeviceProperties2KHR device_properties;
+	PFN_vkVoidFunction entry;
+	VkPhysicalDeviceExternalImageFormatInfoKHR external;
+	VkPhysicalDeviceImageFormatInfo2KHR info;
+	VkExternalImageFormatPropertiesKHR shared;
+	VkImageFormatProperties2KHR formats;
+	VkPhysicalDeviceIDPropertiesKHR identifiers;
+	VkPhysicalDeviceProperties2KHR properties;
+	VkExternalMemoryFeatureFlags features;
+	VkResult result;
+
+	/* The two queries. */
+	entry = vkGetInstanceProcAddr(display->instance, "vkGetPhysicalDeviceImageFormatProperties2KHR");
+	format_properties = (PFN_vkGetPhysicalDeviceImageFormatProperties2KHR)entry;
+	entry = vkGetInstanceProcAddr(display->instance, "vkGetPhysicalDeviceProperties2KHR");
+	device_properties = (PFN_vkGetPhysicalDeviceProperties2KHR)entry;
+	if (format_properties == NULL || device_properties == NULL)
+		return 0;
+
+	/* The image, imported through a file descriptor. */
+	memset(&external, 0, sizeof(external));
+	external.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO_KHR;
+	external.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR;
+	memset(&info, 0, sizeof(info));
+	info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2_KHR;
+	info.pNext = &external;
+	info.format = VK_FORMAT_R8G8B8A8_UNORM;
+	info.type = VK_IMAGE_TYPE_2D;
+	info.tiling = VK_IMAGE_TILING_OPTIMAL;
+	info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+		     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	memset(&shared, 0, sizeof(shared));
+	shared.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES_KHR;
+	memset(&formats, 0, sizeof(formats));
+	formats.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2_KHR;
+	formats.pNext = &shared;
+	result = format_properties(display->physical, &info, &formats);
+	if (result != VK_SUCCESS)
+		return 0;
+
+	/* Imported without an allocation of its own. */
+	features = shared.externalMemoryProperties.externalMemoryFeatures;
+	if ((features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT_KHR) == 0U)
+		return 0;
+	if ((features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT_KHR) != 0U)
+		return 0;
+
+	/* The identifiers the exporter names the device and the driver by. */
+	memset(&identifiers, 0, sizeof(identifiers));
+	identifiers.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR;
+	memset(&properties, 0, sizeof(properties));
+	properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR;
+	properties.pNext = &identifiers;
+	device_properties(display->physical, &properties);
+	memcpy(display->device_uuid, identifiers.deviceUUID, VK_UUID_SIZE);
+	memcpy(display->driver_uuid, identifiers.driverUUID, VK_UUID_SIZE);
+
+	/* Succeeded: the images can be shared. */
+	return 1;
+}
+
+/* Tells whether a list of extensions holds a name. */
+static int
+vulkan_has_extension(
+	const VkExtensionProperties *extensions,
+	uint32_t count,
+	const char *name)
+{
+	uint32_t index;
+	int differs;
+
+	/* Each extension. */
+	for (index = 0U; index < count; index++) {
+		differs = strcmp(extensions[index].extensionName, name);
+		if (!differs)
+			return 1;
+	}
+
+	/* Succeeded: not there. */
+	return 0;
 }

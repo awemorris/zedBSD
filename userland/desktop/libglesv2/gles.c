@@ -31,26 +31,35 @@
  * The extensions this library offers (glGetString's list;
  * gles_extension_names has the same names one by one): every device's,
  * then GL_EXT_color_buffer_float on a device that draws into a float
- * format (gles_state's color_buffer_float).
+ * format (gles_state's color_buffer_float), then the two of memory another
+ * device shares on one that imports it (zegl_display's external).
  */
 #define GLES_EXTENSIONS_EVERY \
 	"GL_OES_element_index_uint GL_OES_texture_npot GL_EXT_texture_format_BGRA8888 GL_EXT_blend_minmax"
 #define GLES_EXTENSIONS_FLOAT	GLES_EXTENSIONS_EVERY " GL_EXT_color_buffer_float"
+#define GLES_EXTENSIONS_MEMORY	" GL_EXT_memory_object GL_EXT_memory_object_fd"
+
+/* Where the names that depend on the device are in gles_extension_names. */
+#define GLES_EXTENSION_FLOAT	4U
+#define GLES_EXTENSION_MEMORY	5U
 
 /* The largest uniform block a program may read, in bytes (OpenGL ES 3's minimum). */
 #define GLES_UNIFORM_BLOCK_SIZE	16384
 
 /*
  * The extensions this library offers, one name each, for glGetStringi.
- * They are the names of GLES_EXTENSIONS_FLOAT in the same order, and
- * never change; a device without float targets has all but the last.
+ * They are the names of GLES_EXTENSIONS_FLOAT then GLES_EXTENSIONS_MEMORY
+ * in the same order, and never change; a device has those it offers, in
+ * that order.
  */
 static const char *const gles_extension_names[] = {
 	"GL_OES_element_index_uint",
 	"GL_OES_texture_npot",
 	"GL_EXT_texture_format_BGRA8888",
 	"GL_EXT_blend_minmax",
-	"GL_EXT_color_buffer_float"
+	"GL_EXT_color_buffer_float",
+	"GL_EXT_memory_object",
+	"GL_EXT_memory_object_fd"
 };
 
 /* The fixed-function layer, NULL without one (libGL sets it before its first context). */
@@ -84,6 +93,8 @@ static void gles_blend_functions_split(struct gles_state *state);
 static int gles_version_three(struct zegl_context *context);
 static int gles_color_buffer_float(struct gles_state *state);
 static unsigned gles_extension_count(const struct gles_state *state);
+static int gles_extension_offered(const struct gles_state *state, unsigned index);
+static const char *gles_extension_string(const struct gles_state *state);
 static int gles_compute_offered(struct zegl_context *context, const VkPhysicalDeviceLimits *limits);
 static int gles_es31_minimums(struct gles_state *state);
 static unsigned gles_desktop_integers(struct gles_state *state, GLenum pname, GLint *values);
@@ -1718,6 +1729,7 @@ glGetString(
 	struct zegl_context *context;
 	struct gles_state *state;
 	const GLubyte *layer;
+	const char *extensions;
 	int three;
 	int compute;
 
@@ -1761,9 +1773,8 @@ glGetString(
 			return (const GLubyte *)"OpenGL ES GLSL ES 3.00";
 		return (const GLubyte *)"OpenGL ES GLSL ES 1.00";
 	case GL_EXTENSIONS:
-		if (state != NULL && state->color_buffer_float)
-			return (const GLubyte *)GLES_EXTENSIONS_FLOAT;
-		return (const GLubyte *)GLES_EXTENSIONS_EVERY;
+		extensions = gles_extension_string(state);
+		return (const GLubyte *)extensions;
 	default:
 		break;
 	}
@@ -1785,6 +1796,9 @@ glGetStringi(
 	struct gles_state *state;
 	const char *extension;
 	unsigned names;
+	unsigned entry;
+	unsigned listed;
+	int offered;
 	int count;
 
 	/* Without a current context there are no strings. */
@@ -1823,8 +1837,19 @@ glGetStringi(
 		return NULL;
 	}
 
+	/* The one at the index among those the device offers. */
+	listed = 0U;
+	for (entry = 0U; entry < sizeof(gles_extension_names) / sizeof(gles_extension_names[0]); entry++) {
+		offered = gles_extension_offered(state, entry);
+		if (!offered)
+			continue;
+		if (listed == index)
+			break;
+		listed++;
+	}
+
 	/* Succeeded: the name. */
-	return (const GLubyte *)gles_extension_names[index];
+	return (const GLubyte *)gles_extension_names[entry];
 }
 
 /*
@@ -1848,13 +1873,27 @@ glGetError(void)
 }
 
 /*
- * Sends the recorded commands on: eglSwapBuffers sends each frame, so there is nothing to send.
+ * Sends the recorded commands on: eglSwapBuffers sends each frame, so
+ * there is nothing to send unless they draw into a memory object's image,
+ * which another device reads once they are done (as glFinish).
  */
 GL_APICALL void GL_APIENTRY
 glFlush(void)
 {
-	/* Nothing is waiting. */
-	return;
+	struct zegl_context *context;
+	struct gles_state *state;
+	struct zegl_surface *surface;
+
+	/* Without a context or its state nothing was recorded. */
+	context = zegl_current_context();
+	if (context == NULL || context->gles.state == NULL)
+		return;
+	state = context->gles.state;
+
+	/* The recording that writes another device's image is submitted and waited for. */
+	surface = context->draw;
+	if (state->external_written && surface != NULL && surface->frame_open)
+		(void)gles_frame_wait(context, state, state->frame);
 }
 
 /*
@@ -1933,6 +1972,9 @@ gles_frame_closing(
 	/* An occlusion query's segment, and the pass, if one is open. */
 	gles_queries_suspend(state);
 	gles_target_close(state);
+
+	/* The memory objects' images the recording took go back outside with it. */
+	gles_memory_release(state);
 }
 
 /* Frees a context's libGLESv2 state and every object and Vulkan object in it. */
@@ -1956,6 +1998,9 @@ gles_release(
 	if (state == NULL)
 		return;
 	(void)vkDeviceWaitIdle(state->device);
+
+	/* What is being recorded is dropped with the context: no image is handed back into it. */
+	state->acquired_textures = NULL;
 
 	/* The fixed-function layer's state (its programs are among the objects freed below). */
 	if (gles_fixed != NULL)
@@ -2037,6 +2082,9 @@ gles_release(
 	/* The framebuffer objects and renderbuffers, and the vertex array objects. */
 	gles_framebuffers_release(state);
 	gles_vertex_arrays_release(state);
+
+	/* The memory objects, after the textures of their images. */
+	gles_memory_objects_release(state);
 
 	/* The garbage, which the frees above added to, and the spare device copies it left (ws101-p017); nothing runs. */
 	state->done = state->frame;
@@ -2597,6 +2645,11 @@ gles_integers_es3(
 	case GL_NUM_EXTENSIONS:
 		values[0] = (GLint)gles_extension_count(state);
 		return 1U;
+	case GL_NUM_DEVICE_UUIDS_EXT:
+		if (!state->display->external)
+			break;
+		values[0] = 1;
+		return 1U;
 	default:
 		break;
 	}
@@ -2869,18 +2922,67 @@ gles_color_buffer_float(
 	return 0;
 }
 
-/* Returns how many of gles_extension_names a context's device has: all, or all but GL_EXT_color_buffer_float. */
+/* Returns how many of gles_extension_names a context's device has. */
 static unsigned
 gles_extension_count(
 	const struct gles_state *state)
 {
+	unsigned index;
 	unsigned count;
+	int offered;
 
-	/* Every name, the last only with float targets. */
-	count = sizeof(gles_extension_names) / sizeof(gles_extension_names[0]);
-	if (!state->color_buffer_float)
-		count--;
+	/* Each name the device offers. */
+	count = 0U;
+	for (index = 0U; index < sizeof(gles_extension_names) / sizeof(gles_extension_names[0]); index++) {
+		offered = gles_extension_offered(state, index);
+		if (offered)
+			count++;
+	}
+
+	/* Succeeded: the count. */
 	return count;
+}
+
+/* Tells whether a context's device offers the name at an index of gles_extension_names. */
+static int
+gles_extension_offered(
+	const struct gles_state *state,
+	unsigned index)
+{
+	/* Float targets' extension. */
+	if (index == GLES_EXTENSION_FLOAT)
+		return state->color_buffer_float;
+
+	/* Shared memory's. */
+	if (index >= GLES_EXTENSION_MEMORY)
+		return state->display->external;
+
+	/* Succeeded: every device's. */
+	return 1;
+}
+
+/* Returns glGetString's extensions of a context's device (NULL state: every device's). */
+static const char *
+gles_extension_string(
+	const struct gles_state *state)
+{
+	/* Without a state, what every device has. */
+	if (state == NULL)
+		return GLES_EXTENSIONS_EVERY;
+
+	/* With shared memory, and float targets or not. */
+	if (state->display->external) {
+		if (state->color_buffer_float)
+			return GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY;
+		return GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY;
+	}
+
+	/* Float targets alone, or neither. */
+	if (state->color_buffer_float)
+		return GLES_EXTENSIONS_FLOAT;
+
+	/* Succeeded: every device's. */
+	return GLES_EXTENSIONS_EVERY;
 }
 
 /*

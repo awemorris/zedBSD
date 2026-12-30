@@ -626,6 +626,24 @@ struct gles_sampler_object {
 };
 
 /*
+ * A memory object (GL_EXT_memory_object): the device memory another device
+ * of the same driver exported, once imported.  fd is the descriptor given
+ * (-1 once the device took it) and bytes its size; memory is allocated
+ * when a texture's image first needs it, with the type chosen then.
+ * textures counts the textures whose image is bound to it: the memory
+ * outlives its name (deleted) until the last one is gone.
+ */
+struct gles_memory {
+	GLuint name;
+	int fd;
+	uint64_t bytes;
+	VkDeviceMemory memory;
+	uint32_t type;
+	unsigned textures;
+	int deleted;
+};
+
+/*
  * A 2D texture, a cube map, a 3D texture or a 2D array texture: its levels
  * on the CPU, its sampling state, and the device image made from the
  * levels (a cube map's has six layers, a 2D array's a layer per layer, a
@@ -728,6 +746,19 @@ struct gles_texture {
 	 */
 	GLenum stencil_mode;
 	VkImageView stencil_view;
+
+	/*
+	 * A texture of a memory object's image (glTexStorageMem2DEXT; NULL for
+	 * any other).  Its texels are on the device only.  The image is taken
+	 * from outside before a frame first uses it and handed back before the
+	 * frame is submitted: acquired is the frame it was last taken in (0:
+	 * never), held whether that recording has not handed it back yet, and
+	 * next_acquired the next one held.
+	 */
+	struct gles_memory *imported;
+	uint64_t acquired;
+	int held;
+	struct gles_texture *next_acquired;
 };
 
 /*
@@ -936,6 +967,9 @@ struct gles_target {
 struct gles_read {
 	struct zegl_surface *surface;
 	VkImage image;
+
+	/* The texture the image is of, NULL for a surface's or a renderbuffer's. */
+	struct gles_texture *texture;
 	uint32_t layer;
 	uint32_t slice;
 	uint32_t level;
@@ -2038,6 +2072,16 @@ struct gles_state {
 	struct gles_pool *pools;
 	struct gles_garbage *garbage;
 
+	/*
+	 * The memory objects (GL_EXT_memory_object); the textures of theirs
+	 * whose images the recording of acquired_surface's frame holds, and
+	 * whether it writes one of them (glFlush then submits it).
+	 */
+	struct gles_names memories;
+	struct gles_texture *acquired_textures;
+	struct zegl_surface *acquired_surface;
+	int external_written;
+
 	/* The buffer objects' device copies kept for reuse (ws101-p017, gles_spare). */
 	struct gles_spare spares[GLES_SPARES];
 	unsigned spare_count;
@@ -2185,6 +2229,13 @@ void gles_texture_free(struct gles_state *state, struct gles_texture *texture);
 void gles_texture_define(struct gles_texture *texture, unsigned face, GLint level, int width, int height, unsigned char *pixels, const struct gles_format *format);
 void gles_texture_define_volume(struct gles_texture *texture, GLint level, int width, int height, int depth, unsigned char *pixels, const struct gles_format *format);
 void gles_samplers_release(struct gles_state *state);
+int gles_texture_adopt(struct gles_state *state, struct gles_texture *texture, VkImage image, const struct gles_format *format, int width, int height, VkImageUsageFlags usage);
+
+/* memory.c: memory objects and the textures of their images (GL_EXT_memory_object). */
+int gles_memory_acquire(struct zegl_context *context, struct gles_texture *texture);
+void gles_memory_release(struct gles_state *state);
+void gles_memory_forget(struct gles_state *state, struct gles_texture *texture);
+void gles_memory_objects_release(struct gles_state *state);
 
 /* format.c: texture formats and texel conversions. */
 const struct gles_format *gles_format_find(struct gles_state *state, GLenum internal, GLenum type);

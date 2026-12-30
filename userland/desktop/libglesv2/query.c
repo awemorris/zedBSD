@@ -1586,6 +1586,9 @@ query_finish(
 	gles_queries_suspend(state);
 	gles_target_close(state);
 	zegl_frame_leave_pass(surface);
+
+	/* The memory objects' images the recording took go back outside with it. */
+	gles_memory_release(state);
 	surface->recorded = 1;
 	error = zegl_frame_flush(surface);
 	if (error != EGL_SUCCESS) {
