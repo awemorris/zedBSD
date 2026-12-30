@@ -159,6 +159,9 @@ struct smb_client {
 	unsigned closing_count;
 	struct smb_handle closing[SMB_CLIENT_REQUESTS];
 
+	/* An ECHO of the engine's own asks for the credits a compound needs. */
+	int hungry;
+
 	/* The one answer that waits for smb_client_next. */
 	int reported;
 	struct smb_client_reply report;
@@ -219,6 +222,11 @@ int smb_session_answer(struct smb_client *client, struct smb_group *group, const
 
 /* What is left to do after an answer was taken: sends the check of the negotiation when it is wanted and a credit is free. */
 void smb_session_poll(struct smb_client *client);
+
+/* smb-path.c */
+
+/* Takes one answer of a request that names a path, or of a listing, into its reply; as smb_file_answer. */
+int smb_path_answer(struct smb_client *client, struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size, uint32_t *status);
 
 /* smb-file.c */
 
