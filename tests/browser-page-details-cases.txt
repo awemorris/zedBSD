@@ -81,3 +81,19 @@ var m = new MessageChannel; m.port1.onmessage = function (e) { t(e.type, e.isTru
 = beforetoggle true
 = message true
 = finish true
+@@ image-stays-while-loading http
+<div style="font-size:0"><img id=a src="a.svg"></div><div id=b>x</div>
+<script>function s() { t($('a').complete, $('a').width, box('b').split(',')[1]); }
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+onload = async function () { s(); $('a').src = 'b.svg?delay=300'; s(); await wait(100); s(); await wait(400); s();
+$('a').removeAttribute('src'); await wait(20); s(); $('a').src = 'a.svg?delay=100'; await wait(30); s() }</script>
+%% a.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>
+%% b.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="60"/>
+= true 20 20
+= false 20 20
+= false 20 20
+= true 40 60
+= true 0 0
+= false 0 0

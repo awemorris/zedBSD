@@ -685,6 +685,9 @@ struct dom_element {
 	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
 	 */
 	uint32_t image_ungoverned;
+	/* The picture an <img> showed last (compared with the page's pictures before it is read) and its density: it stays while a new source is on its way. */
+	const void *image_shown;
+	float image_shown_density;
 	/*
 	 * A form's number once the parser gave it a control that is not its descendant, and that number in the control (0:
 	 * none).  The form is looked for in the control's tree by it, so that neither keeps the other alive.

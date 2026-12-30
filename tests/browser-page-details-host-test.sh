@@ -1,6 +1,7 @@
 #!/bin/sh
 # Small details of pages, one short page each: the page logs lines with t(), which are compared with the ones expected
 # (the lines of browser-page-details-cases.txt that start with "= ", as Chromium logs them).
+# A case named "@@ name http" is served by a server of the test, with the files after "%% file"; ?delay=MS holds an answer back.
 # Last line: browser-page-details-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-page-details-host-test.sh [WORK_DIR [CASE...]]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -18,8 +19,14 @@ name=browser-page-details-host-test
 mkdir -p "$work" || exit 1
 
 /usr/bin/python3 - "$browser" "$work" tests/browser-page-details-cases.txt "$@" <<'PY'
+import functools
+import http.server
+import os
+import re
 import subprocess
 import sys
+import threading
+import time
 
 HEAD = """<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:16px monospace}</style><body><script>
 function t() { console.log('T ' + [].slice.call(arguments).join(' ')); }
@@ -30,7 +37,20 @@ function why(f) { try { return String(f()); } catch (e) { return e.name; } }
 </script>
 """
 
+class Server(http.server.SimpleHTTPRequestHandler):
+	def log_message(self, *args):
+		pass
+
+	def do_GET(self):
+		held = re.search(r'[?&]delay=(\d+)', self.path)
+		if held:
+			time.sleep(int(held[1]) / 1000)
+		super().do_GET()
+
+
 browser, work, path = sys.argv[1:4]
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Server, directory=work))
+threading.Thread(target=server.serve_forever, daemon=True).start()
 only = sys.argv[4:]
 cases = []
 for line in open(path, encoding='utf-8'):
@@ -45,13 +65,21 @@ for line in open(path, encoding='utf-8'):
 
 bad = 0
 for case, html, want in cases:
-	if only and case not in only:
+	if only and case.split(' ')[0] not in only:
 		continue
-	page = work + '/' + case + '.html'
+	case, _, served = case.partition(' ')
+	parts = re.split(r'(?m)^%% (.*)\n', ''.join(html))
+	os.makedirs(work + '/' + case, exist_ok=True)
+	page = work + '/' + case + '/index.html'
 	with open(page, 'w', encoding='utf-8') as f:
-		f.write(HEAD + ''.join(html))
+		f.write(HEAD + parts[0])
+	for name, text in zip(parts[1::2], parts[2::2]):
+		with open(work + '/' + case + '/' + name, 'w', encoding='utf-8') as f:
+			f.write(text)
+	if served:
+		page = 'http://127.0.0.1:%d/%s/index.html' % (server.server_address[1], case)
 	try:
-		out = subprocess.run([browser, '--run', '--settle-ms=300', page], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout
+		out = subprocess.run([browser, '--run'] + (['--async', '--settle-ms=1000'] if served else ['--settle-ms=300']) + [page], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout
 	except subprocess.TimeoutExpired:
 		out = b'T (timed out)'
 	got = [line[line.index('T ') + 2:].rstrip() for line in out.decode('utf-8', 'replace').split('\n') if 'T ' in line]

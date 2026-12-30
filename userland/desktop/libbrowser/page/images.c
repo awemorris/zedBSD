@@ -413,6 +413,7 @@ static int images_source_value(struct page *page, const struct dom_element *elem
 static const struct vm_string *images_attribute(const struct dom_element *element, const char *name, const struct vm_string *override_name, const struct vm_string *override_value);
 static int images_select(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, struct wb_buffer *location, float *density, int *found, int *responsive);
 static int images_picture(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, const struct img_bitmap **bitmap, float *density);
+static void images_shown_before(struct page *page, const struct dom_element *element, const struct img_bitmap **bitmap, float *density);
 static int images_element_broken(struct page *page, const struct dom_element *element, const struct vm_string *override_name, const struct vm_string *override_value, int *broken);
 static int images_url_failed(struct page *page, const struct dom_document *document, const struct vm_string *url);
 static int images_srcset_parse(const char *text, struct wb_vector *candidates);
@@ -2342,7 +2343,8 @@ images_select(
 
 /*
  * Finds the decoded picture an element shows and its density: *bitmap is NULL for none, a failed one, or one still
- * on its way (an image button's is then a picture of no size, for only a missing or failed one leaves it its label).
+ * on its way (an image button's is then a picture of no size, for only a missing or failed one leaves it its label; an
+ * <img> goes on with the picture it showed before its source changed).
  * override_name and override_value are as for images_select.  Fails only for ENOMEM.
  */
 static int
@@ -2357,6 +2359,7 @@ images_picture(
 	struct page_image *image;
 	struct wb_buffer location;
 	int found;
+	int keeps;
 	int refused;
 	int moved;
 	int error;
@@ -2365,7 +2368,10 @@ images_picture(
 	*density = 1.0f;
 	wb_buffer_init(&location);
 	error = images_select(page, element, override_name, override_value, &location, density, &found, NULL);
+	keeps = override_name == NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
 	if (error != 0 || !found) {
+		if (keeps)
+			((struct dom_element *)element)->image_shown = NULL;
 		wb_buffer_release(&location);
 		return error;
 	}
@@ -2375,6 +2381,12 @@ images_picture(
 	if (image == NULL || image->failed || images_on_way(image)) {
 		if (image != NULL && !image->failed && images_is_input(element))
 			*bitmap = &image->bitmap;
+
+		/* The picture shown before stays while the new one is on its way, and goes when that one fails. */
+		if (keeps && image != NULL && image->failed)
+			((struct dom_element *)element)->image_shown = NULL;
+		if (keeps)
+			images_shown_before(page, element, bitmap, density);
 		wb_buffer_release(&location);
 		return 0;
 	}
@@ -2401,7 +2413,35 @@ images_picture(
 		return error;
 	if (!refused)
 		*bitmap = &image->bitmap;
+
+	/* What an <img> goes on showing when its source changes. */
+	if (keeps) {
+		((struct dom_element *)element)->image_shown = *bitmap;
+		((struct dom_element *)element)->image_shown_density = *density;
+	}
 	return 0;
+}
+
+/* Gives the picture an <img> showed last and its density, when the page still has it; else neither is changed. */
+static void
+images_shown_before(
+	struct page *page,
+	const struct dom_element *element,
+	const struct img_bitmap **bitmap,
+	float *density)
+{
+	const struct page_image *image;
+
+	/* None, or one the page has given up (the address is only looked for). */
+	if (element->image_shown == NULL)
+		return;
+	image = images_of_bitmap(page, element->image_shown);
+	if (image == NULL || image->failed || images_on_way(image))
+		return;
+
+	/* Succeeded: the picture. */
+	*bitmap = &image->bitmap;
+	*density = element->image_shown_density;
 }
 
 /* Tells whether an HTML <img> has no selectable source or a failed entry in the image table. */
@@ -6007,6 +6047,7 @@ page_image_host(
 {
 	struct page *page;
 	struct page_image_watch *watch;
+	const struct img_bitmap *before;
 	struct page_image *image;
 	struct wb_buffer location;
 	struct wb_buffer href;
@@ -6147,10 +6188,12 @@ page_image_host(
 			/* Settled failures rebuild the box to show the broken placeholder or alt text. */
 			images_box_changed(page, element);
 		} else if (on_way != 0) {
-			/* Pending reloads over a previous picture or broken box drop the old box while fetching. */
+			/* Pending reloads keep the picture shown before; a broken box is dropped while fetching. */
 			shows = 0;
+			before = NULL;
+			images_shown_before(page, element, &before, &density);
 			if (element->node.document == page->document)
-				shows = page_node_shows(page, &element->node, NULL, 1.0f);
+				shows = page_node_shows(page, &element->node, before, before != NULL ? density : 1.0f);
 			if (shows == 0)
 				images_box_changed(page, element);
 		} else {
