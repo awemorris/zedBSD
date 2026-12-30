@@ -514,6 +514,15 @@ struct i915_present_window {
 	unsigned run_pipes;
 
 	/*
+	 * The CD clock (kHz) and the voltage level the run left for that head
+	 * when it lit the resident output, 0 and 0 without one.  A frame of a
+	 * head that needs more asks for one new lighting.  Only the worker
+	 * reads and writes both.
+	 */
+	uint32_t run_clock_khz;
+	uint8_t run_clock_level;
+
+	/*
 	 * Nonzero asks the window to be left and the resident output lit again
 	 * at once, for two pipes, because a head's first frame came while the
 	 * run had no room for it (the first output is lit again when the
