@@ -351,6 +351,10 @@ gc_cancelled(
 		if (token == NULL)
 			break;
 	}
+
+	/* More pages than are read: the names are not all there, so nothing may be made from them. */
+	if (token != NULL)
+		gc_end(outcome, OL_FAILED, "");
 	free(token);
 	gc_calendar_drop(&calendar);
 	ce_item_free(series);

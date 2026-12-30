@@ -43,6 +43,7 @@
 #include "compose.h"
 #include "displays.h"
 #include "extras.h"
+#include "half.h"
 #include "popup.h"
 #include "subsurface.h"
 
@@ -3052,6 +3053,7 @@ heads_window_place(
 	window->x = x;
 	window->y = y;
 	window->output = slot;
+	window->half = KWL_HALF_NONE;
 
 	/* Its sheet goes with it (sheet.c places it under the parent's title bar). */
 	sheet = kwl_sheet_of(window);

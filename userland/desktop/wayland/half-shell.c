@@ -13,15 +13,21 @@
 
 #include "kwl.h"
 #include "desktop.h"
+#include "extras.h"
 #include "half.h"
 #include "toplevel.h"
 
 #include <stddef.h>
 #include <stdio.h>
 
+/* How far a window in a half is dragged by its title before it takes its size back (pixels). */
+#define HALF_LIFT		8
+
 /* The evdev codes of the keys the window keys may take, each with its bit in half_keys_eaten. */
 #define HALF_EATEN_F4		62U
 #define HALF_EATEN_UP		103U
+#define HALF_EATEN_LEFT		105U
+#define HALF_EATEN_RIGHT	106U
 #define HALF_EATEN_DOWN		108U
 #define HALF_EATEN_DELETE	111U
 
@@ -35,6 +41,10 @@ static uint32_t half_keys_eaten;
 static uint32_t half_key_bit(uint32_t key);
 static void half_close(struct kwl_server *server);
 static void half_arrow(struct kwl_server *server, unsigned asked);
+static void half_replace(struct kwl_server *server, struct kwl_object *surface);
+static void half_beside(struct kwl_server *server, struct kwl_object *surface, int direction, unsigned side);
+static void half_limits(const struct kwl_object *surface, int32_t limits[4]);
+static void half_keep_place(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
 
 /*
  * Takes a key of the window shortcuts.  Returns 1 when the key is theirs
@@ -97,6 +107,168 @@ kwl_half_key(
 	return 1;
 }
 
+/*
+ * Places a window in the left or right half of the output in `slot`, keeping
+ * the place and size it had before the first half, and slides it there when
+ * the output is its own.  A maximized window's docked mode ends first.
+ * Returns 1 when placed, 0 (nothing changed) when the window fits nowhere.
+ */
+int
+kwl_half_place(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	unsigned side,
+	unsigned slot,
+	const char *via)
+{
+	struct kwl_arrange_rect area;
+	struct kwl_arrange_rect frame;
+	struct kwl_plane_rect outputs[KWL_PLANE_SLOTS];
+	int32_t limits[4];
+	int32_t from[4];
+	int32_t keep_x;
+	int32_t keep_y;
+	uint32_t keep_width;
+	uint32_t keep_height;
+	int32_t title;
+	unsigned count;
+	unsigned current;
+	int decorated;
+	int crosses;
+	int fits;
+
+	/* The frame of the half in the work area of that output. */
+	half_limits(surface, limits);
+	title = 0;
+	decorated = kwl_decoration_server(surface);
+	if (decorated)
+		title = KWL_GLASS_TITLE + KWL_GLASS_GAP;
+	kwl_glass_work_area(server, slot, &area);
+	fits = kwl_half_frame(&area, side, title, limits, &frame);
+	if (!fits) {
+		printf("KWL HALF none surface=%u why=size\n", surface->id);
+		return 0;
+	}
+
+	/* Where the body is drawn now, for the slide. */
+	kwl_glass_body(server, surface, from);
+	crosses = 0;
+	if (slot != surface->output)
+		crosses = 1;
+
+	/* The docked mode ends, so that the windows it hid come back. */
+	kwl_glass_leave_quiet(server, surface->output, "half");
+	if (crosses)
+		kwl_glass_leave_quiet(server, slot, "half");
+
+	/* The place to go back to, read after the mode ended. */
+	half_keep_place(server, surface, &keep_x, &keep_y, &keep_width, &keep_height);
+
+	/* To another output, the place to go back to is carried with the window. */
+	if (crosses) {
+		count = kwl_outputs(server, outputs);
+		current = surface->output;
+		if (current >= count || outputs[current].width == 0U)
+			current = KWL_PLANE_ANCHOR;
+		kwl_plane_carry(&outputs[current], &outputs[slot], keep_x, keep_y, keep_width, keep_height, kwl_output_top(server, slot), &keep_x, &keep_y);
+		kwl_window_to_output(server, surface, slot, via);
+	}
+
+	/* The window there, and then its half (placing a window forgets it). */
+	kwl_glass_place_body(server, surface, frame.x, frame.y + title, frame.width, frame.height - title);
+	surface->half = side;
+	surface->half_x = keep_x;
+	surface->half_y = keep_y;
+	surface->half_width = keep_width;
+	surface->half_height = keep_height;
+
+	/* It slides on its own output only: another one draws it at once. */
+	if (!crosses)
+		kwl_glass_glide(server, surface, from);
+
+	/* The log names where it went. */
+	printf("KWL HALF place surface=%u side=%u output=%u x=%d y=%d w=%d h=%d via=%s\n", surface->id, side, slot, frame.x, frame.y + title, frame.width, frame.height - title, via);
+
+	/* Succeeded: the window is in the half. */
+	return 1;
+}
+
+/*
+ * While a window in a half is dragged by its title, holds it where it is
+ * until the pointer has gone HALF_LIFT pixels, then gives it the size it had
+ * before the half, under the pointer.  Returns 1 while it holds the window.
+ */
+int
+kwl_half_drag(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	int32_t along;
+	int32_t down;
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+
+	/* Only a window in a half. */
+	if (surface->half == KWL_HALF_NONE)
+		return 0;
+
+	/* A press moved a little is a press, not a drag. */
+	along = server->pointer_x - (server->drag_start_x + server->drag_dx);
+	down = server->pointer_y - (server->drag_start_y + server->drag_dy);
+	if (along > -HALF_LIFT && along < HALF_LIFT && down > -HALF_LIFT && down < HALF_LIFT)
+		return 1;
+
+	/* The size and place it had, taken before placing it forgets them. */
+	x = surface->half_x;
+	y = surface->half_y;
+	width = surface->half_width;
+	height = surface->half_height;
+
+	/* The pointer keeps its share of the title's width, and a release in the bar comes back to the old place. */
+	if (surface->window_width != 0U)
+		server->drag_dx = (int32_t)((int64_t)server->drag_dx * width / surface->window_width);
+	server->drag_start_x = x;
+	server->drag_start_y = y;
+
+	/* Under the pointer at its own size. */
+	kwl_glass_place_body(server, surface, server->pointer_x - server->drag_dx, server->pointer_y - server->drag_dy, (int32_t)width, (int32_t)height);
+	printf("KWL HALF lift surface=%u w=%u h=%u\n", surface->id, width, height);
+
+	/* Succeeded: the move goes on from here. */
+	return 0;
+}
+
+/*
+ * Puts every window in a half of the output in `slot` into the same half of
+ * the output's new work area, minimized ones too; a fullscreen one keeps the
+ * new place for when it is a window again.
+ */
+void
+kwl_half_output_resized(
+	struct kwl_server *server,
+	unsigned slot)
+{
+	struct kwl_client *client;
+	struct kwl_object *surface;
+
+	/* Each live window of every client that is in a half of this output. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		for (surface = client->objects; surface != NULL; surface = surface->next) {
+			if (surface->kind != KWL_SURFACE || surface->dead || !surface->mapped)
+				continue;
+			if (surface->role == NULL || surface->role->top == NULL)
+				continue;
+			if (surface->output != slot || surface->half == KWL_HALF_NONE || surface->maximized)
+				continue;
+
+			/* Its half of the new work area. */
+			half_replace(server, surface);
+		}
+	}
+}
+
 /* Tells the bit a key has in half_keys_eaten; 0 for a key no shortcut uses. */
 static uint32_t
 half_key_bit(
@@ -112,6 +284,10 @@ half_key_bit(
 		return 4U;
 	case HALF_EATEN_F4:
 		return 8U;
+	case HALF_EATEN_LEFT:
+		return 16U;
+	case HALF_EATEN_RIGHT:
+		return 32U;
 	default:
 		break;
 	}
@@ -196,10 +372,20 @@ half_arrow(
 	window.child = 0U;
 	if (surface->parent_window != NULL)
 		window.child = 1U;
+	window.fixed = 0U;
+	if (surface->min_width > 0 &&
+	    surface->min_width == surface->max_width &&
+	    surface->min_height == surface->max_height)
+		window.fixed = 1U;
+	window.half = surface->half;
 	action = kwl_half_action(&window, asked);
 	name = "down";
 	if (asked == KWL_HALF_KEY_UP)
 		name = "up";
+	else if (asked == KWL_HALF_KEY_LEFT)
+		name = "left";
+	else if (asked == KWL_HALF_KEY_RIGHT)
+		name = "right";
 	printf("KWL HALF asked=%s action=%u surface=%u client=%llu\n", name, action, surface->id, (unsigned long long)surface->client->number);
 
 	/* Does it, as the window's buttons do. */
@@ -213,7 +399,143 @@ half_arrow(
 	case KWL_HALF_MINIMIZE:
 		kwl_glass_toplevel_request(server, surface, KWL_TOPLEVEL_MINIMIZE);
 		break;
+	case KWL_HALF_TO_LEFT:
+		(void)kwl_half_place(server, surface, KWL_HALF_LEFT, surface->output, "key");
+		break;
+	case KWL_HALF_TO_RIGHT:
+		(void)kwl_half_place(server, surface, KWL_HALF_RIGHT, surface->output, "key");
+		break;
+	case KWL_HALF_BESIDE_LEFT:
+		half_beside(server, surface, -1, KWL_HALF_RIGHT);
+		break;
+	case KWL_HALF_BESIDE_RIGHT:
+		half_beside(server, surface, 1, KWL_HALF_LEFT);
+		break;
 	default:
 		break;
 	}
+}
+
+/* Places a window in a half again, in the work area its output has now. */
+static void
+half_replace(
+	struct kwl_server *server,
+	struct kwl_object *surface)
+{
+	struct kwl_arrange_rect area;
+	struct kwl_arrange_rect frame;
+	int32_t limits[4];
+	int32_t keep_x;
+	int32_t keep_y;
+	uint32_t keep_width;
+	uint32_t keep_height;
+	int32_t title;
+	unsigned side;
+	int decorated;
+	int fits;
+
+	/* The half it is in, and what it remembers, taken before placing it forgets them. */
+	side = surface->half;
+	keep_x = surface->half_x;
+	keep_y = surface->half_y;
+	keep_width = surface->half_width;
+	keep_height = surface->half_height;
+
+	/* The frame of that half in the new work area; a window that fits nowhere is no longer in a half. */
+	half_limits(surface, limits);
+	title = 0;
+	decorated = kwl_decoration_server(surface);
+	if (decorated)
+		title = KWL_GLASS_TITLE + KWL_GLASS_GAP;
+	kwl_glass_work_area(server, surface->output, &area);
+	fits = kwl_half_frame(&area, side, title, limits, &frame);
+	if (!fits) {
+		surface->half = KWL_HALF_NONE;
+		return;
+	}
+
+	/* A fullscreen window is told nothing now: it comes back to these. */
+	if (surface->fullscreen) {
+		surface->window_x = frame.x;
+		surface->window_y = frame.y + title;
+		surface->window_width = (uint32_t)frame.width;
+		surface->window_height = (uint32_t)(frame.height - title);
+		return;
+	}
+
+	/* The window there, and then its half again. */
+	kwl_glass_place_body(server, surface, frame.x, frame.y + title, frame.width, frame.height - title);
+	surface->half = side;
+	surface->half_x = keep_x;
+	surface->half_y = keep_y;
+	surface->half_width = keep_width;
+	surface->half_height = keep_height;
+}
+
+/*
+ * Takes a window past the outer edge of its half: to the far half of the
+ * display beside it that way, when there is one.
+ */
+static void
+half_beside(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	int direction,
+	unsigned side)
+{
+	struct kwl_plane_rect outputs[KWL_PLANE_SLOTS];
+	unsigned count;
+	int target;
+
+	/* The display beside, if there is one that way. */
+	count = kwl_outputs(server, outputs);
+	target = kwl_plane_neighbour(outputs, count, surface->output, direction);
+	if (target < 0) {
+		printf("KWL HALF none why=edge\n");
+		return;
+	}
+
+	/* Succeeded: the half of it on the side the window came from. */
+	(void)kwl_half_place(server, surface, side, (unsigned)target, "key");
+}
+
+/* Gives a window's smallest width and height and its largest ones, as kwl_half_frame reads them. */
+static void
+half_limits(
+	const struct kwl_object *surface,
+	int32_t limits[4])
+{
+	/* The client's own sizes; 0 is no limit. */
+	limits[0] = surface->min_width;
+	limits[1] = surface->min_height;
+	limits[2] = surface->max_width;
+	limits[3] = surface->max_height;
+}
+
+/*
+ * Gives the place and size a window goes back to from a half: those it had
+ * before its first half, so that going from half to half keeps them.
+ */
+static void
+half_keep_place(
+	struct kwl_server *server,
+	const struct kwl_object *surface,
+	int32_t *x,
+	int32_t *y,
+	uint32_t *width,
+	uint32_t *height)
+{
+	/* Already in a half: what it remembers. */
+	if (surface->half != KWL_HALF_NONE) {
+		*x = surface->half_x;
+		*y = surface->half_y;
+		*width = surface->half_width;
+		*height = surface->half_height;
+		return;
+	}
+
+	/* Succeeded: where it is, at the size it has. */
+	*x = surface->x;
+	*y = surface->y;
+	kwl_glass_settled_size(server, surface, width, height);
 }
