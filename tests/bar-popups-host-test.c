@@ -205,6 +205,14 @@ kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot)
 	stub_bluetooth_output = slot;
 }
 
+unsigned
+kwl_recording_bar_state(
+	void)
+{
+	/* Nothing is recorded. */
+	return 0U;
+}
+
 int
 kwl_bluetooth_bar_width(void)
 {

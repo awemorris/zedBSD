@@ -44,6 +44,7 @@ cat >> "$WORK/supplement.skk" <<'EOF_HONORIFIC'
 おくr /送;五段/
 てんきs /転記;サ変/
 あそびm /遊;サ変/
+いすをきr /椅子を着;一段/
 ;; okuri-nasi entries.
 おとな /大人/
 おはなし /お話/お話し/

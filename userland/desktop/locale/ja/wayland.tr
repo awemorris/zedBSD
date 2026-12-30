@@ -743,6 +743,10 @@ msg	Battery	バッテリー
 msg	Charging	充電中
 # userland/desktop/wayland/status-panel.c:1101
 msg	Plugged in	電源接続中
+# userland/desktop/wayland/status-panel.c:1151
+msg	The microphone is in use	マイクを使用中です
+# userland/desktop/wayland/status-panel.c:1155
+msg	The sound of this device is being recorded	この機器の音が録音されています
 # userland/desktop/wayland/status-panel.c:1184, userland/desktop/wayland/volume.c:717
 msg	Sound	サウンド
 # userland/desktop/wayland/status-panel.c:1187, userland/desktop/wayland/volume.c:722

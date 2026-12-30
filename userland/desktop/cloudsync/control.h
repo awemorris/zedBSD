@@ -39,8 +39,9 @@ struct ol_worker;
 int cl_control(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
 
 /*
- * The answer to MOVE_LOCAL, which copies files and so runs on the account's
- * thread; as cl_control for the rest.
+ * The answer to MOVE_LOCAL, which copies files and so runs on the daemon's
+ * thread for commands, one at a time in the order they came; as cl_control for
+ * the rest.
  */
 int cl_control_command(unsigned op, struct mj_value *json, struct mj_value **answer);
 

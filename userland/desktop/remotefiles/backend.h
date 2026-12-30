@@ -140,6 +140,7 @@ struct rf_target {
 	const char *place;	/* the share (SMB) or the export (NFS); "" when there is none */
 	const char *folder;	/* the folder in it that becomes the top; "" is the usual one */
 	const char *key_file;	/* SSH's; "" uses the user's configuration */
+	int guest;		/* SMB's: go on when the server lets the user in as a guest only */
 };
 
 /* What a connected server can do. */
