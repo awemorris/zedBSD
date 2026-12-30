@@ -3249,7 +3249,10 @@ parser_supports_group(
 	if (inner_count > 0 && tokens[count - 1U].type == CSS_TOKEN_CLOSE_PAREN)
 		inner_count--;
 
-	/* at-rule() holds when this pass acts on the at-rule it names, selector() when it reads its selector list; other functions do not hold. */
+	/*
+	 * at-rule() holds when this pass acts on the at-rule it names, selector() when it reads its selector list, and
+	 * font-tech() and font-format() when a font of the one thing they name is read; other functions do not hold.
+	 */
 	if (tokens[0].type == CSS_TOKEN_FUNCTION) {
 		value.tokens = inner;
 		value.count = inner_count;
@@ -3263,6 +3266,11 @@ parser_supports_group(
 			}
 			return 0;
 		}
+		if (css_ident_equal(&tokens[0], "font-tech"))
+			return value.count == 1U && parser_font_tech_list(value.tokens, value.count);
+		if (css_ident_equal(&tokens[0], "font-format"))
+			return value.count == 1U && value.tokens[0].type == CSS_TOKEN_IDENT &&
+			    parser_font_format(&value.tokens[0]) != CSS_FONT_FORMAT_OTHER;
 		is_selector = css_ident_equal(&tokens[0], "selector");
 		if (!is_selector)
 			return 0;
