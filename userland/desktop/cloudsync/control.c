@@ -21,6 +21,7 @@
 #include "userland/desktop/cloudsync/control.h"
 
 #include "userland/desktop/cloudsync/account.h"
+#include "userland/desktop/cloudsync/engine.h"
 #include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/item.h"
 #include "userland/desktop/cloudsync/mount.h"
@@ -122,6 +123,8 @@ struct control_row {
 	char *behind;
 	int64_t size;
 	int64_t old;
+	int64_t done;			/* of an upload, the bytes the service has; total: all of them */
+	int64_t total;
 	uint64_t count;
 	uint64_t holding;
 	int retry;
@@ -762,9 +765,9 @@ control_row_json(
 	const struct control_row *row)
 {
 	static const char *const names[] = { "account", "key", "name", "place", "word", "behind", "folder", "kind" };
-	static const char *const numbers[] = { "size", "old", "count", "holding", "trying", "dir", "up" };
+	static const char *const numbers[] = { "size", "old", "count", "holding", "trying", "dir", "up", "done", "total" };
 	const char *texts[8];
-	int64_t values[7];
+	int64_t values[9];
 	struct mj_value *entry;
 	struct mj_value *can;
 	struct mj_value *detail;
@@ -808,7 +811,9 @@ control_row_json(
 	values[4] = row->trying;
 	values[5] = row->dir;
 	values[6] = row->up;
-	for (at = 0; at < 7U; at++) {
+	values[7] = row->done;
+	values[8] = row->total;
+	for (at = 0; at < 9U; at++) {
 		error = ol_json_set_integer(entry, numbers[at], values[at]);
 		if (error != 0) {
 			mj_free(entry);
@@ -1295,6 +1300,10 @@ control_fill_change(
 	row->up = 1;
 	row->count = copied->fold;
 	row->size = (int64_t)change.payload_size;
+	row->total = row->size;
+	row->done = (int64_t)cl_engine_confirmed(view->account, copied->seq);
+	if (row->done > row->total)
+		row->done = row->total;
 	for (at = 0; at < state->change_count; at++) {
 		if (state->changes[at].waits == copied->seq && state->changes[at].head == 0U)
 			row->holding++;

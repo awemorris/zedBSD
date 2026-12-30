@@ -30,6 +30,7 @@ int cl_engine_link(struct cl_account *account, const char *payload, uint64_t siz
 int cl_engine_round(struct cl_account *account, struct cl_line *line, int *again, struct ol_outcome *outcome);
 int cl_engine_sender_step(struct cl_account *account, struct cl_line *line, int64_t *next_time, int *again);
 int cl_engine_sender_loop(struct cl_account *account, struct cl_line *line);
+uint64_t cl_engine_confirmed(const struct cl_account *account, uint64_t seq);	/* the bytes of a change's upload the service has, 0 while none is known; with the account locked */
 void cl_engine_conflict_name(const struct cl_account *account, const char *base_name, int folder, unsigned index, char out[256]);
 
 #endif

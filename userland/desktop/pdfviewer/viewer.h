@@ -82,6 +82,9 @@ struct kl_text;
 /* The pointer's left button (evdev BTN_LEFT). */
 #define PV_BUTTON_LEFT		0x110U
 
+/* The pointer's right button (evdev BTN_RIGHT). */
+#define PV_BUTTON_RIGHT		0x111U
+
 /*
  * The kinds of input the window queues for the viewer.
  */
@@ -410,6 +413,14 @@ struct pv_app {
 	int drag_request;
 	size_t drag_page;
 	double drag_quad[8];
+
+	/*
+	 * The context menu asked of main.c (a right press or a long press on
+	 * the pages), and where it opens, in the window's pixels.
+	 */
+	int want_context;
+	int context_x;
+	int context_y;
 };
 
 /* The drags out of the window main.c is asked for. */
@@ -468,6 +479,7 @@ void pv_app_tell(struct pv_app *app, const char *message, uint64_t duration);
 void pv_app_open_button(const struct pv_app *app, int *x, int *y, int *width, int *height);
 void pv_app_chosen(struct pv_app *app, const char *path);
 int pv_app_sidebar_width(const struct pv_app *app);
+void pv_app_ask_context(struct pv_app *app, int x, int y);
 void pv_app_clamp(struct pv_app *app);
 void pv_app_zoom_to(struct pv_app *app, double scale);
 double pv_app_page_left(const struct pv_app *app, size_t index);

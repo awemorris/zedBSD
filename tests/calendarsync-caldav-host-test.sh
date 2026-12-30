@@ -51,7 +51,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 
 "$CC" $CFLAGS -pthread \
 	"$ROOT/tests/calendarsync-caldav-host-test.c" \
-	"$SYNC/caldav.c" "$SYNC/xml.c" "$SYNC/calendars.c" \
+	"$SYNC/caldav.c" "$SYNC/caldav-read.c" "$SYNC/caldav-item.c" "$SYNC/xml.c" "$SYNC/calendars.c" \
 	$CALENDAR_CORE $ONLINE_CORE "$OUT/control.o" \
 	"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \
 	"$KEILAND/online-account/online-account.c" "$OUT/connection.o" \

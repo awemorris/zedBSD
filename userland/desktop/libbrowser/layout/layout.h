@@ -2991,6 +2991,9 @@ struct layout_text_lines {
 	int wrap;
 	int anywhere;
 	int break_all;
+	int keep_all;
+	/* Whether ideographic spaces at a line's end hang past it, as the other white space does. */
+	int ideographic_hangs;
 	int break_flags;
 	size_t next;
 	/* The end of the hard line next is in: the offset of its line feed, or length (0 before the first line). */
