@@ -14,3 +14,6 @@ MAILSYNC_REMOTE_SOURCES := \
 	userland/desktop/mailsync/graph.c \
 	userland/desktop/mailsync/graph-read.c \
 	userland/desktop/mailsync/graph-fetch.c
+
+# Sending, which only mailsync does.
+MAILSYNC_SEND_SOURCES := userland/desktop/mailsync/send.c

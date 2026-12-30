@@ -86,6 +86,7 @@ media_element_init(
 	media->volume = 1.0;
 	media->preserves_pitch = 1;
 	media->play_from = NAN;
+	media->cue_at = NAN;
 	wb_ranges_init(&media->played);
 
 	/* Muted at first when its muted attribute is there. */
@@ -121,6 +122,9 @@ media_element_load(
 	/* The srcObject the script set or took away. */
 	if (object == 0 || object == 1)
 		media->object = object;
+
+	/* The cue times asked for belong to the media given up. */
+	media->cue_at = NAN;
 
 	/* A choice not yet made is dropped, and the fetches of the one before are told apart. */
 	media->select_pending = 0;
@@ -615,6 +619,7 @@ media_element_follow(
 	unsigned before)
 {
 	struct media_status *status;
+	struct bind_window *window;
 	int target;
 
 	/* The engine opened. */
@@ -647,6 +652,14 @@ media_element_follow(
 		media_element_note_played(media, status->position);
 		if (status->position - media->told_time >= ELEMENT_TIMEUPDATE_SECONDS || status->position < media->told_time)
 			media_element_timeupdate(media);
+
+		/* The script's next cue time, reached: it looks at its cues again. */
+		if (!isnan(media->cue_at) && media->current_time >= media->cue_at) {
+			media->cue_at = NAN;
+			window = media_window(media);
+			if (window != NULL)
+				(void)bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_CUES, NULL, NULL);
+		}
 	}
 
 	/* The video's picture changed its size (a MediaSource's engine knows it only after its first picture: a size of 0 is not a change). */

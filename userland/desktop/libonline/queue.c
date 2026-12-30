@@ -36,6 +36,8 @@
 #define QUEUE_SEQ_MAX_SAFE	(1ULL << 53)
 #define QUEUE_DAMAGE_JUMP	(1ULL << 32)
 #define QUEUE_IO_CHUNK		65536U
+#define QUEUE_STREAM_LENGTH	16U
+#define QUEUE_STREAM_NEW_LENGTH	(2U + QUEUE_STREAM_LENGTH + 1U + 4U + 36U)	/* "i/<stream>/new-<uuid>" */
 
 /*
  * Parsed directory entry used to sort incoming files chronologically.
@@ -48,6 +50,7 @@ struct queue_dir_name {
 
 static int queue_is_hex(char ch);
 static int queue_is_valid_uuid(const char *uuid);
+static int queue_is_lower_uuid(const char *text);
 static int queue_gen_uuid(char uuid_out[37]);
 static int queue_mkdir_if_missing(const char *path);
 static int queue_fsync_dir(const char *dir_path);
@@ -1217,6 +1220,7 @@ ol_queue_discard(
 	struct ol_change target_ch;
 	int target_unreadable;
 	int is_uncreated_create;
+	int is_new;
 	uint64_t *disc_seqs;
 	char (*disc_uuids)[37];
 	char **disc_payloads;
@@ -1258,7 +1262,7 @@ ol_queue_discard(
 		target_ch.object = strdup("");
 	}
 
-	/* Detects whether seq is an uncreated new- object's initial create change. */
+	/* Detects whether seq is an uncreated object's initial create change. */
 	is_uncreated_create = 0;
 	target_resolved = NULL;
 	if (target_ch.object != NULL && target_ch.object[0] != '\0') {
@@ -1268,7 +1272,8 @@ ol_queue_discard(
 			ol_queue_unlock(queue);
 			return ENOMEM;
 		}
-		if (strncmp(target_ch.object, "new-", 4) == 0 && strcmp(target_resolved, target_ch.object) == 0) {
+		is_new = ol_object_is_new(target_ch.object);
+		if (is_new != 0 && strcmp(target_resolved, target_ch.object) == 0) {
 			struct ol_change earliest_new;
 			char qkey[OL_DB_KEY_MAX + 1U];
 			int has_q;
@@ -1308,7 +1313,7 @@ ol_queue_discard(
 		}
 	}
 
-	/* Collects the target change plus any followers of the same uncreated new- object. */
+	/* Collects the target change plus any followers of the same uncreated object. */
 	disc_seqs = NULL;
 	disc_uuids = NULL;
 	disc_payloads = NULL;
@@ -2094,7 +2099,53 @@ ol_queue_is_save_pending_locked(
 	return 0;
 }
 
-/* Resolves new- placeholder keys via a/<new-...>, or duplicates object. */
+/*
+ * Tells whether an object's name is one made up before the service made the
+ * object: "new-..." of Mail and Files, or Calendar's "i/<stream>/new-<uuid>".
+ * A name of the second form must end with a whole UUID, so that a name the
+ * service gave (such as "new-party.ics") is not taken for a temporary one.
+ */
+int
+ol_object_is_new(
+	const char *object)
+{
+	const char *slash;
+	const char *rest;
+	size_t length;
+	int different;
+	int valid;
+
+	if (object == NULL)
+		return 0;
+
+	/* The short form: anything that starts with "new-". */
+	different = strncmp(object, "new-", 4U);
+	if (different == 0)
+		return 1;
+
+	/* The form under a stream starts with "i/", 16 characters and '/'. */
+	length = strlen(object);
+	if (length != QUEUE_STREAM_NEW_LENGTH)
+		return 0;
+	different = strncmp(object, "i/", 2U);
+	if (different != 0)
+		return 0;
+	slash = strchr(object + 2, '/');
+	if (slash != object + 2U + QUEUE_STREAM_LENGTH)
+		return 0;
+
+	/* Then "new-" and a UUID in lower case, and nothing after it. */
+	rest = slash + 1;
+	different = strncmp(rest, "new-", 4U);
+	if (different != 0)
+		return 0;
+	valid = queue_is_lower_uuid(rest + 4);
+
+	/* Succeeded: valid tells whether it is a temporary name. */
+	return valid;
+}
+
+/* Resolves temporary names via a/<name>, or duplicates object. */
 char *
 ol_queue_resolve_object(
 	struct ol_db *db,
@@ -2103,10 +2154,12 @@ ol_queue_resolve_object(
 	char akey[OL_DB_KEY_MAX + 1U];
 	void *val;
 	size_t len;
+	int is_new;
 
 	if (object == NULL)
 		return strdup("");
-	if (strncmp(object, "new-", 4) == 0 && strlen(object) + 3U <= OL_DB_KEY_MAX) {
+	is_new = ol_object_is_new(object);
+	if (is_new != 0 && strlen(object) + 3U <= OL_DB_KEY_MAX) {
 		(void)snprintf(akey, sizeof(akey), "a/%s", object);
 		val = NULL;
 		len = 0U;
@@ -2726,6 +2779,26 @@ queue_is_valid_uuid(
 			return 0;
 		}
 	}
+	return 1;
+}
+
+/* Tells whether text is a UUID written with lower-case hex digits. */
+static int
+queue_is_lower_uuid(
+	const char *text)
+{
+	size_t i;
+	int valid;
+
+	valid = queue_is_valid_uuid(text);
+	if (valid == 0)
+		return 0;
+	for (i = 0U; text[i] != '\0'; i++) {
+		if (text[i] >= 'A' && text[i] <= 'F')
+			return 0;
+	}
+
+	/* Succeeded: every digit is in lower case. */
 	return 1;
 }
 

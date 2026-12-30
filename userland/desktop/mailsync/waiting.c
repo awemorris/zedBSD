@@ -30,9 +30,13 @@
 #define BODY_PREFIX		"k/body/"
 #define FOUND_KEY		"k/found"
 #define FOUND_PREFIX		"k/found/"
+#define SENT_DRAFT_PREFIX	"k/sent-draft/"
 
 /* Room of a mark's key: a prefix and a message's key. */
 #define MARK_ROOM		(sizeof(MOVED_PREFIX) - 1U + MB_KEY_ROOM)
+
+/* Room of a sent draft's key: the prefix and a uuid. */
+#define SENT_DRAFT_ROOM		(sizeof(SENT_DRAFT_PREFIX) + 36U)
 
 /* The longest chain of moves followed. */
 #define MOVED_STEPS_MAX		8U
@@ -53,6 +57,7 @@ static const char *const body_words[] = {
 };
 
 static int stream_valid(const char *stream);
+static int uuid_valid(const char *uuid);
 static int key_valid(const char *key);
 static int patch_new(struct mj_value **patch);
 static int patch_version_ok(struct mj_value *patch);
@@ -864,6 +869,106 @@ mb_found_forget(
 	return 0;
 }
 
+/*
+ * Puts the mark of which change sent a draft written in Mail, so that the
+ * window can tell it later, also after the change is done.
+ */
+int
+mb_sent_draft_put(
+	struct ol_batch *batch,
+	const char *draft,
+	const char *uuid,
+	int64_t at)
+{
+	struct mj_value *root;
+	char mark[SENT_DRAFT_ROOM];
+	int draft_ok;
+	int uuid_ok;
+	int error;
+
+	/* Refuses names that are no uuids. */
+	if (batch == NULL)
+		return EINVAL;
+	draft_ok = uuid_valid(draft);
+	uuid_ok = uuid_valid(uuid);
+	if (draft_ok == 0 || uuid_ok == 0)
+		return EINVAL;
+	snprintf(mark, sizeof(mark), SENT_DRAFT_PREFIX "%s", draft);
+
+	/* Writes the change and when. */
+	error = patch_new(&root);
+	if (error != 0)
+		return error;
+	error = ol_json_set_text(root, "change", uuid);
+	if (error == 0)
+		error = ol_json_set_integer(root, "at", at);
+	if (error == 0)
+		error = record_put(batch, mark, root);
+	mj_free(root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the batch holds the mark. */
+	return 0;
+}
+
+/*
+ * Reads which change sent a draft; ENOENT when none did.
+ */
+int
+mb_sent_draft_read(
+	struct ol_db *db,
+	const char *draft,
+	char uuid[37],
+	int64_t *at)
+{
+	struct mj_value *root;
+	char mark[SENT_DRAFT_ROOM];
+	const char *change;
+	int64_t when;
+	int shaped;
+	int error;
+
+	/* Leaves the outputs empty until the mark is read. */
+	if (uuid == NULL || at == NULL)
+		return EINVAL;
+	uuid[0] = '\0';
+	*at = 0;
+	if (db == NULL)
+		return EINVAL;
+	shaped = uuid_valid(draft);
+	if (shaped == 0)
+		return EINVAL;
+	snprintf(mark, sizeof(mark), SENT_DRAFT_PREFIX "%s", draft);
+
+	/* Takes the record. */
+	error = record_read(db, mark, &root);
+	if (error != 0)
+		return error;
+
+	/* Reads the change it names. */
+	change = NULL;
+	when = 0;
+	error = record_text(root, "change", &change);
+	if (error == 0)
+		error = record_number(root, "at", 0, INT64_MIN, INT64_MAX, &when);
+	if (error == 0) {
+		shaped = uuid_valid(change);
+		if (shaped == 0)
+			error = EINVAL;
+	}
+	if (error != 0) {
+		mj_free(root);
+		return error;
+	}
+
+	/* Succeeded: fills the outputs before the tree goes. */
+	memcpy(uuid, change, 37U);
+	*at = when;
+	mj_free(root);
+	return 0;
+}
+
 /* Tells whether a text is a stream's name: sixteen lower-case hex digits. */
 static int
 stream_valid(
@@ -888,6 +993,30 @@ stream_valid(
 		return 0;
 
 	/* Succeeded: a stream's name. */
+	return 1;
+}
+
+/* Tells whether a text is a uuid: 36 hex digits and dashes. */
+static int
+uuid_valid(
+	const char *uuid)
+{
+	size_t length;
+	size_t span;
+
+	/* An absent one is none. */
+	if (uuid == NULL)
+		return 0;
+	length = strlen(uuid);
+	if (length != 36U)
+		return 0;
+
+	/* Only the letters of a uuid. */
+	span = strspn(uuid, "0123456789abcdefABCDEF-");
+	if (span != length)
+		return 0;
+
+	/* Succeeded: shaped like a uuid. */
 	return 1;
 }
 

@@ -342,6 +342,7 @@ struct bind_media {
 #define BIND_MEDIA_VOLUME	7	/* value: 0 to 1 */
 #define BIND_MEDIA_MUTED	8	/* value: 1 or 0 */
 #define BIND_MEDIA_PRESERVES_PITCH	9	/* value: 1 or 0 */
+#define BIND_MEDIA_CUE_AT	10	/* value: the next time (seconds) a text track cue starts or ends, NaN for none */
 
 /* Which time ranges of a media element bind_host.media_ranges gives. */
 #define BIND_MEDIA_BUFFERED	0
@@ -353,6 +354,7 @@ struct bind_media {
 #define BIND_MEDIA_NOTIFY_SETTLE	2	/* text: NULL resolves the pending play promises, else the DOMException's name rejects them */
 #define BIND_MEDIA_NOTIFY_SELECT	3	/* text: the URL chosen (NULL: the srcObject); *answer 0 no MediaSource, 1 attached, 2 not taken */
 #define BIND_MEDIA_NOTIFY_DETACH	4	/* text: NULL; the MediaSource attached to the element is closed */
+#define BIND_MEDIA_NOTIFY_CUES		5	/* text: NULL; the media reached the time of BIND_MEDIA_CUE_AT */
 
 /*
  * What an append is given and reports (bind_mse_calls.append).
@@ -2049,6 +2051,7 @@ int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *
 int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
+int bind_script_checkpoint(struct vm_cover cover, struct bind_window *window, struct dom_element *script, int *present);
 int bind_microtasks_covered(struct vm_cover cover, struct bind_window *window);
 /* Judges the text a script element is about to run, when it is not the text that was judged or parsed: puts the text to run in text, or clears *allowed.  Script may run; the caller has rooted the element. */
 int bind_trusted_script_text(struct bind_window *window, struct dom_element *script, struct wb_units *text, int *allowed);

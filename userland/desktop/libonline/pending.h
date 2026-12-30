@@ -27,6 +27,7 @@
 /*
  * The changes of an account that wait, as an application sees them: those
  * the daemon took, in the order of its queue, then those it has not taken.
+ * A change of an object made since it was put names the object's key.
  */
 struct ol_pending {
 	struct ol_change *changes;

@@ -167,7 +167,7 @@ tb_mode_before_html(
 		html = tb_create_element(p, token, DOM_NS_HTML);
 		if (html == NULL)
 			return;
-		dom_append_child(&p->document->node, &html->node);
+		tb_append(p, &p->document->node, &html->node);
 		tb_push(p, html);
 		p->mode = TB_BEFORE_HEAD;
 		return;
@@ -187,7 +187,7 @@ tb_mode_before_html(
 	html = tb_create_element_for_tag(p, DOM_TAG_HTML);
 	if (html == NULL)
 		return;
-	dom_append_child(&p->document->node, &html->node);
+	tb_append(p, &p->document->node, &html->node);
 	tb_push(p, html);
 	p->mode = TB_BEFORE_HEAD;
 	tb_process(p, token);
@@ -1832,7 +1832,7 @@ modes_doctype(
 	}
 
 	/* Appends it to the document. */
-	dom_append_child(&p->document->node, doctype);
+	tb_append(p, &p->document->node, doctype);
 
 cleanup:
 	/* A connected node now traces the identifiers; failures leave no node. */
