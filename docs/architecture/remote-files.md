@@ -116,3 +116,50 @@ name.
 - The tree takes no lock of its own: the framework guards it with the same lock
   as the caches of lists and attributes.
 - Nothing in it recurses, so a deep tree cannot use up a thread's stack.
+
+## The connection
+
+Each mount has one keeper of its connection (`server.c`).  A thread of its own,
+the connector, is the only one that opens, checks, stops and closes the
+backend server; every other call is made between `rf_server_enter` and
+`rf_server_leave`, on the connection that stands then, and a drop waits for
+those calls before it closes the server.  Each connection has a generation, so
+that a file opened on an older one is known to be gone.
+
+| Phase | When |
+| --- | --- |
+| connecting | the first try, or a connection that was lost less than 10 minutes ago |
+| connected | the server answers |
+| offline | the first try failed, or a lost connection could not be made again for 10 minutes; the tries go on |
+| question | `open` answered `EAGAIN`: nobody was there to answer; waits for a retry |
+| failed | `open` answered `EPERM`, `EPROTONOSUPPORT`, `ENOENT`, `ENOTDIR`, `EACCES`, `EINVAL`, `EOPNOTSUPP` or `ECANCELED` (the user gave up a question); waits for a retry |
+
+A lost connection is tried again at once, then after 1, 2, 4, 8, 16 and then
+every 30 seconds.  A retry (`rf_server_retry`, for a change of the network or
+the user's word) tries at once and starts the waits over.
+
+A connection ends when a call answers `ENOTCONN`, when the backend's `state`
+says so (looked at at least every 15 seconds), when three calls in a row answer
+`ETIMEDOUT`, or when a look at the top gets no answer.
+
+- **Grace**: for 10 seconds after a loss, or after the start, a call waits for
+  the connection instead of failing; after that it fails with `ENETUNREACH` at
+  once.  What was cached is not shown while there is no connection.
+- **Silence**: when a call has waited 5 seconds and nothing arrived, the server
+  counts as silent, and questions about names answer `ETIMEDOUT` at once.  The
+  calls under way are not given up: a disk that was asleep answers late, and
+  its answer ends the silence.  A change that is slow (a patient call) is no
+  silence.  When no call is left, the connector looks at the top (20 seconds);
+  no answer drops the connection.
+- **Sleep**: a jump of the wall clock against the monotonic one, or a watch
+  that took far longer than asked, means the machine slept.  The next calls
+  wait for a look at the top that may take 3 seconds; no answer drops the
+  connection.  A retry on a standing connection does the same.
+
+The lock order is the names' lock, then the keeper's lock or the lock of the
+workers' queues; the last two are leaves, held around no call into another lock,
+no backend function and no callback.  All waits use the monotonic clock.
+
+The workers (`work.c`) that make the calls are started per mount; some of them
+take only the short questions about one name, so that a large list or read never
+keeps a name waiting.  Closing the workers runs what still waits.
