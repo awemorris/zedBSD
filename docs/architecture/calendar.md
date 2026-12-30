@@ -329,8 +329,48 @@ time is offered again at once; one refused or not answered, a minute on.  A
 press on a notification starts `calendar --show=` with its day, today for one
 the daemon does not remember.
 
+#### When the daemon runs without an account
+
+The compositor starts `calendarsync` while an account is used for calendars, or
+while the setting `calendar.background` (0 or 1, on at first) is 1, so that the
+alarms of this computer's events are told with the window closed.  Calendar
+writes it, only when the value changes, as it looks at its alarms (at its
+start, after a change of the events and after a calendar is hidden or made
+quiet): 1 while an alarm is to come, of this computer's events or an account's,
+of a calendar that is shown and not quiet; a repeating event without an end
+always has one to come.  The daemon writes only 0, once a look of its thread
+finds no alarm to come; it then ends by the common daemon's idle rule, or the
+compositor stops it, unless an account keeps it.
+
+#### What does not synchronize
+
+Every ten minutes, and a minute after a table changed, the thread counts for
+each account the changes that wait for the user (refused, and not of a word
+the queue tries again by itself).  It waits ten minutes after it starts, and
+after the time jumped by more than five (the machine slept), so that the
+accounts have a chance to synchronize.  The main thread adds how each account is
+from the daemon's own status (it watches its control socket): the last success,
+and whether it is offline, to be signed in to again, paused or leaving.
+`calendarsync/trouble.c` then picks at most one thing to say:
+
+- the number of waiting changes rose since it was last told ("Changes could not
+  be synchronized"; a press starts `calendar --unsent`);
+- an account has had no success for 24 hours during which it could have had one
+  ("Calendar is not up to date"; a press starts `calendar`).  The day is
+  counted from the last success, or from when the account came back from
+  offline, sign-in or pause if that is later.
+
+Each is said at most once a day for an account and a kind, and is recorded only
+when the desktop took it.  The record, `notified` under the daemon's directory
+(0600, replaced by rename), names accounts by a part of the digest of their id,
+keeps the last success seen (the daemon's status knows only those since it
+started), and forgets a kind once it is put right.  The lock screen shows only
+that Calendar needs attention.
+
 Host tests: `tests/calendar-alarm-host-test.sh`,
-`tests/calendarsync-alarm-host-test.sh`.
+`tests/calendarsync-alarm-host-test.sh`,
+`tests/calendarsync-trouble-host-test.sh`,
+`tests/wayland-online-daemons-host-test.sh`.
 
 ## Synchronized calendars
 
@@ -648,8 +688,8 @@ Host test: `tests/calendar-compare-host-test.sh`.
 
 ### The daemon
 
-`calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
-compositor starts it.  It is built on libonline's common daemon, with one row
+`calendarsync` (`usr/libexec`) runs while an account is used for calendars, or
+while `calendar.background` is 1 (above); the compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
 personal ones, and Google Calendar.  An account of another service shows as
 broken.  Google's calendars are only looked at (`can_write` 0).  A Microsoft

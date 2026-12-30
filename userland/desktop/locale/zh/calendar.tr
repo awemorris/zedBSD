@@ -737,3 +737,13 @@ msg	{1} events	有 {1} 个日程
 msg	You have an event	你有一个日程
 # userland/desktop/calendar/words.c:31
 msg	Open Calendar to see them	请打开日历查看
+# userland/desktop/calendarsync/main.c
+msg	Changes could not be synchronized	无法同步更改
+# userland/desktop/calendarsync/main.c
+plural	{1} calendar change needs your choice.	{1} calendar changes need your choice.	有 {1} 项日历更改需要您选择。
+# userland/desktop/calendarsync/main.c
+msg	Calendar is not up to date	日历不是最新的
+# userland/desktop/calendarsync/main.c
+msg	{1} could not be synchronized since {2} {3}.	自{2}{3}日起无法同步 {1}。
+# userland/desktop/calendarsync/main.c
+msg	Calendar needs your attention	日历需要您处理
