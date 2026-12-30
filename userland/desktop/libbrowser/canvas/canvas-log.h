@@ -125,15 +125,21 @@ struct canvas_sampling {
 };
 
 /*
- * What a run paints from a gradient: its geometry as the drawing found it
- * (no stops: the ramp holds them), the global alpha, and the ramp.  It never
- * changes after it is made; refs is changed atomically.
+ * What a run paints from a gradient or a pattern: the gradient's geometry as
+ * the drawing found it (no stops: the ramp holds them) and the ramp, or,
+ * when the ramp is NULL, the picture sampled (its hold kept by the fill), the
+ * size of the whole picture it is of and how it is sampled; and the global
+ * alpha.  It never changes after it is made; refs is changed atomically.
  */
 struct canvas_fill {
 	unsigned refs;
 	struct vec_gradient gradient;
 	double alpha;
 	struct canvas_ramp *ramp;
+	struct img_bitmap picture;
+	int source_width;
+	int source_height;
+	struct canvas_sampling sampling;
 };
 
 /*
@@ -344,6 +350,7 @@ struct canvas_ramp *canvas_ramp_create(const struct vec_gradient *gradient);
 void canvas_ramp_retain(struct canvas_ramp *ramp);
 void canvas_ramp_release(struct canvas_ramp *ramp);
 struct canvas_fill *canvas_fill_create(const struct vec_gradient *gradient, double alpha, struct canvas_ramp *ramp);
+struct canvas_fill *canvas_fill_create_picture(const struct img_bitmap *picture, int source_width, int source_height, const struct canvas_sampling *sampling, double alpha);
 void canvas_fill_retain(struct canvas_fill *fill);
 void canvas_fill_release(struct canvas_fill *fill);
 uint32_t canvas_gradient_color(const struct vec_gradient *gradient, const struct canvas_ramp *ramp, int x, int y);

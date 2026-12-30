@@ -44,6 +44,7 @@ canvas_source_init(
 	memset(source, 0, sizeof(*source));
 	source->kind = kind;
 	source->origin_clean = 1;
+	source->opaque = -1;
 	vec_matrix_identity(&source->matrix);
 }
 
@@ -108,9 +109,10 @@ canvas_source_add_stop(
 }
 
 /*
- * Gives a pattern its picture: a copy of the whole bitmap (the pattern
- * does not change when the picture does), and the directions it repeats
- * in.  origin_clean says whether the picture may be read back out of a
+ * Gives a pattern its picture, which does not change when the bitmap's does,
+ * and the directions it repeats in: the bitmap's own pixels held where a hold
+ * keeps them (every drawer of pixels another holds draws into others, so that
+ * patterns made of one picture share it), a copy of them otherwise.  origin_clean says whether the picture may be read back out of a
  * canvas painted with it.
  *
  * Returns 0, or ENOMEM.
@@ -125,10 +127,20 @@ canvas_source_set_image(
 {
 	int error;
 
-	error = img_bitmap_create(&source->image, image->width, image->height);
-	if (error != 0)
-		return error == ENOMEM ? ENOMEM : EINVAL;
-	memcpy(source->image.pixels, image->pixels, (size_t)image->width * (size_t)image->height * sizeof(*image->pixels));
+	if (image->hold != NULL && image->serial != 0U && image->pixels != NULL) {
+		/* Held pixels, without the record or frame of a canvas they may be. */
+		source->image = *image;
+		source->image.record = NULL;
+		source->image.drawn = NULL;
+		img_hold_retain(&source->image);
+	} else {
+		/* A copy of pixels nothing holds. */
+		error = img_bitmap_create(&source->image, image->width, image->height);
+		if (error != 0)
+			return error == ENOMEM ? ENOMEM : EINVAL;
+		memcpy(source->image.pixels, image->pixels, (size_t)image->width * (size_t)image->height * sizeof(*image->pixels));
+	}
+	source->opaque = -1;
 	source->repeat_x = repeat_x;
 	source->repeat_y = repeat_y;
 	source->origin_clean = origin_clean;
@@ -154,10 +166,39 @@ canvas_source_set_blank(
 	error = img_bitmap_create(&source->image, width, height);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : EINVAL;
+	source->opaque = -1;
 	source->repeat_x = repeat_x;
 	source->repeat_y = repeat_y;
 	source->origin_clean = 1;
 	return 0;
+}
+
+/* Tells whether every pixel of a pattern's picture is opaque; read once. */
+int
+canvas_source_opaque(
+	struct canvas_source *source)
+{
+	size_t count;
+	size_t index;
+
+	/* Read before. */
+	if (source->opaque >= 0)
+		return source->opaque;
+
+	/* Every pixel's alpha, up to the first that is not opaque. */
+	count = 0U;
+	if (source->image.pixels != NULL)
+		count = (size_t)source->image.width * (size_t)source->image.height;
+	for (index = 0; index < count; index++) {
+		if ((source->image.pixels[index] >> 24) != 0xffU)
+			break;
+	}
+
+	/* Succeeded: opaque when there is a picture and every pixel passed. */
+	source->opaque = 0;
+	if (count != 0U && index == count)
+		source->opaque = 1;
+	return source->opaque;
 }
 
 /* Makes a shading that paints nothing yet. */

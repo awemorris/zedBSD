@@ -320,6 +320,41 @@ canvas_fill_create(
 	return fill;
 }
 
+/*
+ * Makes the fill of a picture sampled: the picture (whose hold the fill keeps,
+ * so that its pixels stay as they are), the size of the whole picture it is
+ * of, how it is sampled and the global alpha.  Returns NULL when memory is
+ * short.
+ */
+struct canvas_fill *
+canvas_fill_create_picture(
+	const struct img_bitmap *picture,
+	int source_width,
+	int source_height,
+	const struct canvas_sampling *sampling,
+	double alpha)
+{
+	struct canvas_fill *fill;
+
+	/* The picture alone, without the record or frame of a canvas it may be. */
+	fill = calloc(1, sizeof(*fill));
+	if (fill == NULL)
+		return NULL;
+	fill->refs = 1U;
+	fill->alpha = alpha;
+	fill->picture = *picture;
+	fill->picture.record = NULL;
+	fill->picture.drawn = NULL;
+	img_hold_retain(&fill->picture);
+	fill->source_width = source_width;
+	fill->source_height = source_height;
+	fill->sampling = *sampling;
+	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)sizeof(*fill));
+
+	/* Succeeded: the caller holds the fill. */
+	return fill;
+}
+
 /* Counts one more holder of a fill (none when there is none). */
 void
 canvas_fill_retain(
@@ -331,7 +366,7 @@ canvas_fill_retain(
 	portable_atomic_fetch_add(&fill->refs, 1U, PORTABLE_RELAXED);
 }
 
-/* Lets go of a fill: it goes with its last holder, and lets go of its ramp. */
+/* Lets go of a fill: it goes with its last holder, and lets go of its ramp and its picture. */
 void
 canvas_fill_release(
 	struct canvas_fill *fill)
@@ -347,8 +382,9 @@ canvas_fill_release(
 	if (refs != 0U)
 		return;
 
-	/* The last: the ramp, then the record. */
+	/* The last: the ramp and the picture's pixels, then the record. */
 	canvas_ramp_release(fill->ramp);
+	img_hold_release(fill->picture.hold);
 	wb_stats_memory_add(WB_MEMORY_IMAGE, -(int64_t)sizeof(*fill));
 	free(fill);
 }
@@ -446,8 +482,10 @@ canvas_fill_quad(
 	const struct canvas_mask *mask)
 {
 	const unsigned char *alphas;
+	const uint32_t *part;
 	uint32_t *pixels;
 	uint32_t color;
+	size_t stride;
 	unsigned level;
 	int left;
 	int top;
@@ -472,7 +510,15 @@ canvas_fill_quad(
 	if (right <= left || bottom <= top)
 		return;
 
-	/* Each pixel, its level the coverage cut by the mask's alpha there, its color the gradient's. */
+	/* A sampled picture's part, its first pixel and its rows' stride. */
+	part = NULL;
+	stride = 0U;
+	if (fill->ramp == NULL) {
+		stride = (size_t)fill->picture.width;
+		part = fill->picture.pixels + (size_t)fill->sampling.part[1] * stride + (size_t)fill->sampling.part[0];
+	}
+
+	/* Each pixel, its level the coverage cut by the mask's alpha there, its color the gradient's or the picture's. */
 	for (row = top; row < bottom; row++) {
 		pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 		alphas = NULL;
@@ -484,7 +530,11 @@ canvas_fill_quad(
 				level = ((unsigned)alphas[quad->mask_x + column - quad->left] * level + 127U) / 255U;
 			if (level == 0U)
 				continue;
-			color = canvas_fade(canvas_gradient_color(&fill->gradient, fill->ramp, column, row), fill->alpha);
+			if (fill->ramp != NULL)
+				color = canvas_gradient_color(&fill->gradient, fill->ramp, column, row);
+			else
+				color = canvas_sampling_color(&fill->sampling, part, stride, column, row);
+			color = canvas_fade(color, fill->alpha);
 			if ((color >> 24) == 0U)
 				continue;
 			pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], color, level);

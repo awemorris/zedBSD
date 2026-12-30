@@ -224,6 +224,8 @@ struct canvas_source {
 	struct vec_matrix matrix;
 	/* Cleared when the picture of a pattern is of another origin: painting with it makes the canvas unreadable. */
 	int origin_clean;
+	/* Whether every pixel of a pattern's picture is opaque; -1 until read. */
+	int opaque;
 };
 
 /* What a shape is painted with: a color (0xAARRGGBB, straight alpha), or a source (a gradient or a pattern) when there is one. */
@@ -517,6 +519,10 @@ void canvas_draw_nothing(struct canvas_surface *surface, int *note);
 void canvas_emit_quads(struct canvas_surface *surface, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 void canvas_emit_coverage(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape);
 int canvas_emit_fill(struct canvas_surface *surface, struct canvas_fill *fill, const struct vec_coverage *shape);
+/* Whether a record may point at a part of a picture (canvas-image.c). */
+int canvas_picture_fits(const struct canvas_surface *surface, const struct img_bitmap *picture, const int part[4]);
+/* Whether single precision reads a sampled picture as double does (canvas-draw.c). */
+int canvas_sampling_near(const struct canvas_surface *surface, const struct canvas_sampling *sampling);
 int canvas_layer_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, struct canvas_layer *layer);
 void canvas_layer_end(struct canvas_surface *surface, struct canvas_layer *layer);
 
@@ -576,6 +582,7 @@ void canvas_source_release(struct canvas_source *source);
 int canvas_source_add_stop(struct canvas_source *source, double offset, uint32_t color);
 int canvas_source_set_image(struct canvas_source *source, const struct img_bitmap *image, int repeat_x, int repeat_y, int origin_clean);
 int canvas_source_set_blank(struct canvas_source *source, int width, int height, int repeat_x, int repeat_y);
+int canvas_source_opaque(struct canvas_source *source);
 void canvas_shading_init(struct canvas_shading *shading);
 void canvas_shading_release(struct canvas_shading *shading);
 int canvas_paint_shader(struct canvas_surface *surface, const struct canvas_paint *paint, struct canvas_shading *shading, canvas_shader *shader);
