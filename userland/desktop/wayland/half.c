@@ -7,7 +7,8 @@
 
 /*
  * The rules of the window keys: Shift+Alt+Up maximizes and restores,
- * Shift+Alt+Down minimizes, and Shift+Alt+Delete and Alt+F4 close.
+ * Shift+Alt+Down minimizes, Shift+Alt+Delete and Alt+F4 close, and Super+Left
+ * and Super+Right put a window in a half of its output.
  */
 
 #include "half.h"
@@ -23,6 +24,8 @@
 /* The evdev codes of the keys of the shortcuts (the Delete of the number pad is not one). */
 #define HALF_KEY_F4		62U
 #define HALF_KEY_UP		103U
+#define HALF_KEY_LEFT		105U
+#define HALF_KEY_RIGHT		106U
 #define HALF_KEY_DOWN		108U
 #define HALF_KEY_DELETE		111U
 
@@ -51,6 +54,14 @@ kwl_half_shortcut(
 			return KWL_HALF_KEY_CLOSE;
 	}
 
+	/* Super alone: the arrows to a half. */
+	if (held == HALF_SUPER) {
+		if (key == HALF_KEY_LEFT)
+			return KWL_HALF_KEY_LEFT;
+		if (key == HALF_KEY_RIGHT)
+			return KWL_HALF_KEY_RIGHT;
+	}
+
 	/* Alt alone: F4, as on other desktops. */
 	if (held == HALF_ALT && key == HALF_KEY_F4)
 		return KWL_HALF_KEY_CLOSE;
@@ -76,6 +87,20 @@ kwl_half_action(
 	if (asked == KWL_HALF_KEY_DOWN)
 		return KWL_HALF_MINIMIZE;
 
+	/* Left and Right: a window that can move to a half, or past the edge of its half. */
+	if (asked == KWL_HALF_KEY_LEFT || asked == KWL_HALF_KEY_RIGHT) {
+		if (window->fullscreen || window->fixed)
+			return KWL_HALF_KEEP;
+		if (asked == KWL_HALF_KEY_LEFT) {
+			if (window->half == KWL_HALF_LEFT)
+				return KWL_HALF_BESIDE_LEFT;
+			return KWL_HALF_TO_LEFT;
+		}
+		if (window->half == KWL_HALF_RIGHT)
+			return KWL_HALF_BESIDE_RIGHT;
+		return KWL_HALF_TO_RIGHT;
+	}
+
 	/* Nothing but Up moves a window here. */
 	if (asked != KWL_HALF_KEY_UP)
 		return KWL_HALF_KEEP;
@@ -90,4 +115,68 @@ kwl_half_action(
 
 	/* Succeeded: a plain window fills the screen. */
 	return KWL_HALF_MAXIMIZE;
+}
+
+/*
+ * Gives the frame (the title bar of `title` height above the body) of a
+ * window placed in the left or right half of a work area, its two halves as
+ * the arrangement's side by side has them.  limits are the window's smallest
+ * width and height and its largest ones (0: none).  A window smaller than its
+ * half keeps to the half's outer edge, and a wider smallest size runs past
+ * the middle.  Returns 0, the frame untouched, when the window fits nowhere.
+ */
+int
+kwl_half_frame(
+	const struct kwl_arrange_rect *area,
+	unsigned side,
+	int32_t title,
+	const int32_t limits[4],
+	struct kwl_arrange_rect *frame)
+{
+	struct kwl_arrange_rect slots[2];
+	int32_t room_width;
+	int32_t room_height;
+	int32_t width;
+	int32_t height;
+	unsigned count;
+	unsigned index;
+
+	/* The two halves side by side, and the whole room they share. */
+	count = kwl_arrange_slots(KWL_ARRANGE_COLUMNS, 2U, area, slots);
+	if (count != 2U)
+		return 0;
+	room_width = slots[1].x + slots[1].width - slots[0].x;
+	room_height = slots[0].height - title;
+
+	/* The width of the side asked, kept within the window's sizes and the room. */
+	index = 0U;
+	if (side == KWL_HALF_RIGHT)
+		index = 1U;
+	width = slots[index].width;
+	if (limits[2] > 0 && width > limits[2])
+		width = limits[2];
+	if (width < limits[0])
+		width = limits[0];
+	if (width > room_width)
+		return 0;
+
+	/* The height of the room, the same way. */
+	height = room_height;
+	if (limits[3] > 0 && height > limits[3])
+		height = limits[3];
+	if (height < limits[1])
+		height = limits[1];
+	if (height > room_height)
+		return 0;
+
+	/* The outer edge of the side, and the top. */
+	frame->x = slots[0].x;
+	if (side == KWL_HALF_RIGHT)
+		frame->x = slots[0].x + room_width - width;
+	frame->y = slots[0].y;
+	frame->width = width;
+	frame->height = height + title;
+
+	/* Succeeded: the window goes there. */
+	return 1;
 }
