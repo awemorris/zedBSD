@@ -102,6 +102,7 @@ static void grid_abspos_areas(struct layout_box *box, const struct grid_state *g
     layout_unit column_gap, layout_unit row_gap, layout_unit shift, layout_unit row_shift);
 static int grid_place(struct grid_state *grid, int auto_flow);
 static int grid_place_row(struct grid_state *grid, int dense);
+static int grid_free_column(struct grid_state *grid, struct grid_item *item);
 static int grid_fits(const struct grid_state *grid, int row, int column, int row_span, int column_span);
 static int grid_take(struct grid_state *grid, struct grid_item *item);
 static const struct css_track *grid_column_track(const struct css_style *style, int column);
@@ -2976,7 +2977,9 @@ grid_place_row(
 	int dense)
 {
 	struct grid_item *item;
+	int *past;
 	size_t index;
+	int columns;
 	int cursor_row;
 	int cursor_column;
 	int error;
@@ -3003,7 +3006,9 @@ grid_place_row(
 			item->column_span = grid->column_count;
 	}
 
-	/* The items with a column and a row, then those with a row only (in the first free columns of their rows). */
+	/* The items with a column and a row, then those with a row only: in free columns of their rows, past the last ones they took. */
+	columns = grid->column_count;
+	past = NULL;
 	for (pass = 0; pass < 2; pass++) {
 		for (index = 0; index < grid->item_count; index++) {
 			item = &grid->items[index];
@@ -3016,20 +3021,38 @@ grid_place_row(
 
 			/* An item with a row only takes the first columns free in it. */
 			if (item->column < 0) {
+				if (past == NULL)
+					past = calloc(LAYOUT_GRID_TRACKS, sizeof(*past));
+				if (past == NULL)
+					return ENOMEM;
 				item->column = 0;
-				fits = grid_fits(grid, item->row, item->column, item->row_span, item->column_span);
-				while (!fits && item->column + item->column_span < grid->column_count) {
-					item->column++;
-					fits = grid_fits(grid, item->row, item->column, item->row_span, item->column_span);
+				if (!dense && item->row < LAYOUT_GRID_TRACKS)
+					item->column = past[item->row];
+				error = grid_free_column(grid, item);
+				if (error != 0) {
+					free(past);
+					return error;
 				}
 			}
 
 			/* The item takes its cells. */
 			error = grid_take(grid, item);
-			if (error != 0)
+			if (error != 0) {
+				free(past);
 				return error;
+			}
+			if (pass == 1)
+				past[item->row] = item->column + item->column_span;
+			if (item->column + item->column_span > columns)
+				columns = item->column + item->column_span;
 		}
 	}
+
+	/* The grid keeps the columns that were needed. */
+	free(past);
+	for (index = 1; columns < grid->column_count && index < (size_t)grid->taken_rows; index++)
+		memmove(grid->taken + index * (size_t)columns, grid->taken + index * (size_t)grid->column_count, (size_t)columns);
+	grid->column_count = columns;
 
 	/* The rest, row after row from the last one placed. */
 	cursor_row = 0;
@@ -3088,6 +3111,43 @@ grid_place_row(
 
 	/* Succeeded: every item has its area. */
 	return 0;
+}
+
+/* Moves an item with a row right to the first columns free from its column on, adding columns when there are none. */
+static int
+grid_free_column(
+	struct grid_state *grid,
+	struct grid_item *item)
+{
+	unsigned char *taken;
+	size_t columns;
+	size_t row;
+	int fits;
+
+	for (;;) {
+		/* The columns there are. */
+		while (item->column + item->column_span <= grid->column_count) {
+			fits = grid_fits(grid, item->row, item->column, item->row_span, item->column_span);
+			if (fits)
+				return 0;
+			item->column++;
+		}
+
+		/* Past them: twice as many, up to the most a grid has (the item then overlaps the last ones). */
+		if (grid->column_count >= LAYOUT_GRID_TRACKS)
+			return 0;
+		columns = (size_t)grid->column_count * 2U + (size_t)item->column_span;
+		if (columns > LAYOUT_GRID_TRACKS)
+			columns = LAYOUT_GRID_TRACKS;
+		taken = calloc((size_t)grid->taken_rows + 1U, columns);
+		if (taken == NULL)
+			return ENOMEM;
+		for (row = 0; row < (size_t)grid->taken_rows; row++)
+			memcpy(taken + row * columns, grid->taken + row * (size_t)grid->column_count, (size_t)grid->column_count);
+		free(grid->taken);
+		grid->taken = taken;
+		grid->column_count = (int)columns;
+	}
 }
 
 /* Tells whether an area's cells are all free (rows past the grid's are free). */
