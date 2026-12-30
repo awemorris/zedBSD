@@ -16,6 +16,7 @@ KEILAND_FREEBSD_FILES_SOURCES := \
 	userland/desktop/files/ui-tabs.c \
 	userland/desktop/files/ui-grid.c \
 	userland/desktop/files/dir.c \
+	userland/desktop/files/work.c \
 	userland/desktop/files/mime.c \
 	userland/desktop/files/places.c \
 	userland/desktop/files/cloud-none.c \
@@ -70,4 +71,4 @@ KEILAND_FREEBSD_FILES_SOURCES := \
 	userland/desktop/preview/info.c \
 	userland/desktop/photos/exif.c
 
-$(eval $(call KEILAND_FREEBSD_PROGRAM,files,bin,$(KEILAND_FREEBSD_FILES_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpdf.so libpng.so libjpeg.so libgif.so libz.so libvulkan.so.1 libkeiland-compat.a,-lm))
+$(eval $(call KEILAND_FREEBSD_PROGRAM,files,bin,$(KEILAND_FREEBSD_FILES_SOURCES),libkeiland.so libwayland-client.so libtruetype.so libpdf.so libpng.so libjpeg.so libgif.so libz.so libvulkan.so.1 libkeiland-compat.a,-lm -lpthread))

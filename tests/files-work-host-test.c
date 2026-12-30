@@ -58,6 +58,9 @@ static int gate_wakes;
 /* Whether the jobs started next call tell; set by the test's thread alone. */
 static int gate_tells;
 
+/* The process's threads before any pool; every closed pool comes back to it. */
+static int base_threads;
+
 /* When set, the next calls of the wrapped functions fail. */
 static int fail_thread;
 static int fail_calloc;
@@ -111,15 +114,26 @@ main(
 		return 2;
 	(void)pthread_join(warm, NULL);
 
-	/* Each case. */
+	/* The threads there are without a pool. */
+	base_threads = threads_now();
+
+	/* Each case; the threads of its pool have ended before the next. */
 	case_waits();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_one_mount();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_mounts_and_all();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_first();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_drop();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_wake();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_close();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_failures();
+	check(threads_settle(base_threads), "the threads of a closed pool end");
 	case_idle();
 
 	/* The outcome. */
@@ -757,10 +771,8 @@ case_close(void)
 	struct fm_work_pool *pool;
 	struct fm_work *work;
 	int reached;
-	int base;
 
 	/* A running job given up, then the pool. */
-	base = threads_now();
 	pool = fm_work_open();
 	pthread_mutex_lock(&gate_lock);
 	gate_wakes = 0;
@@ -778,7 +790,7 @@ case_close(void)
 	reached = field_reaches(&record.released, 1, LONG_MS);
 	check(reached == 1, "the job's record is let go after the close");
 	check(field_now(&gate_wakes) == 0, "no wake after the close");
-	reached = threads_settle(base);
+	reached = threads_settle(base_threads);
 	check(reached == 1, "the last thread ends after the close");
 }
 
@@ -840,10 +852,8 @@ case_idle(void)
 	int index;
 	int done;
 	int reached;
-	int base;
 
 	/* Four jobs at once make four threads. */
-	base = threads_now();
 	pool = fm_work_open();
 	for (index = 0; index < 4; index++)
 		works[index] = job_start(pool, "", 0, &records[index]);
@@ -859,7 +869,7 @@ case_idle(void)
 		check(done == 1, "each ends");
 		fm_work_drop(works[index]);
 	}
-	reached = threads_settle(base + 1);
+	reached = threads_settle(base_threads + 1);
 	check(reached == 1, "one thread is left");
 
 	/* Two jobs back to back, with one thread waiting, both run at once. */
@@ -875,9 +885,9 @@ case_idle(void)
 		check(done == 1, "each ends");
 		fm_work_drop(works[index]);
 	}
-	reached = threads_settle(base + 1);
+	reached = threads_settle(base_threads + 1);
 	check(reached == 1, "one thread is left again");
 	fm_work_close(pool);
-	reached = threads_settle(base);
+	reached = threads_settle(base_threads);
 	check(reached == 1, "closing lets the last thread go");
 }
