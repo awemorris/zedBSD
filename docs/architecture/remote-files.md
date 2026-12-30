@@ -50,6 +50,9 @@ The rules of the port:
 - Questions to the user (a password, a new host key) are asked only during
   `open`, through `struct rf_asker`.
 - `close_file` lets go of the file whatever it answers.
+- `close` lets go of the connection and of every file still open on it: the
+  framework does not close a file of a connection that ended, and uses none
+  after `close`.
 
 ### Errno
 

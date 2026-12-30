@@ -210,6 +210,9 @@ rf_sftp_open_changing(
 	if (made->info.kind == RF_KIND_NONE)
 		made->info.kind = RF_KIND_FILE;
 
+	/* The connection frees it if the caller never closes it. */
+	rf_sftp_keep_file(place, made);
+
 	/* Succeeded: the caller owns the file. */
 	*info = made->info;
 	*file = made;

@@ -29,6 +29,7 @@ struct rf_file {
 	size_t handle_size;
 	struct rf_info info;		/* as the open told it */
 	int writing;			/* opened to change it: the close's answer counts */
+	struct rf_file *next;		/* of the place's files */
 };
 
 /* The kinds of request that are sent alone and waited for. */
@@ -80,6 +81,12 @@ int rf_sftp_request(struct rf_sftp_place *place, struct rf_call *call, const str
  * the attributes.
  */
 int rf_sftp_finish_file(struct rf_sftp_place *place, struct rf_call *call, const struct rf_file *file, struct rf_sftp_told *told, int *told_attrs);
+/*
+ * The files of a place are those a successful open gave and that were not
+ * closed: the connection's end frees those still there (rf_sftp_disconnect).
+ */
+void rf_sftp_keep_file(struct rf_sftp_place *place, struct rf_file *file);	/* an open that succeeded; without the link's lock */
+void rf_sftp_drop_file(struct rf_sftp_place *place, struct rf_file *file);	/* out of the place's files, and freed */
 /* Queues the close of a handle without waiting for its answer.  With the link's lock held. */
 void rf_sftp_forget_handle(struct rf_sftp *sftp, const uint8_t *handle, size_t size);
 int rf_sftp_path(const struct rf_sftp_place *place, const char *path, char *out, size_t size);	/* 0 or ENAMETOOLONG */

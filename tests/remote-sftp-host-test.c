@@ -1729,6 +1729,7 @@ test_kill(
 {
 	struct rf_sftp_place *place;
 	struct rf_file *file = NULL;
+	struct rf_file *left = NULL;
 	struct rf_info info;
 	struct reader readers[8];
 	pthread_t threads[8];
@@ -1745,6 +1746,8 @@ test_kill(
 		rf_sftp_backend.close(place);
 		return;
 	}
+	/* This one is never closed: letting go of the dead connection frees it. */
+	check_error(open_in(place, "big", &left, &info), 0, "open a file to leave open over the kill");
 	for (index = 0; index < 8; index++) {
 		readers[index].place = place;
 		readers[index].file = file;
@@ -2268,6 +2271,35 @@ test_close_full(
 	rf_sftp_backend.close(place);
 }
 
+/*
+ * Files still open when the connection is let go: the backend frees them, and
+ * the one already closed is not freed again (the leak check of the address
+ * sanitizer is what counts).
+ */
+static void
+test_left_open(
+	struct sshd *server)
+{
+	struct rf_sftp_place *place;
+	struct rf_file *written = NULL;
+	struct rf_file *first = NULL;
+	struct rf_file *second = NULL;
+	struct rf_info info;
+	char folder[PATH_SIZE];
+
+	path_in(folder, directory, "left-open");
+	(void)mkdir(folder, 0700);
+	place = connect_to(server->port, folder);
+	if (place == NULL)
+		return;
+	check_error(open_to(place, "w", RF_OPEN_WRITE | RF_OPEN_NEW, &written, &info), 0, "make w and leave it open");
+	check_error(open_in(place, "w", &first, &info), 0, "open w to read, to close");
+	check_error(open_in(place, "w", &second, &info), 0, "open w to read, and leave it open");
+	if (first != NULL)
+		check_error(close_in(place, first, &info), 0, "close one of the three");
+	rf_sftp_backend.close(place);
+}
+
 int
 main(
 	int argc,
@@ -2328,6 +2360,7 @@ main(
 	test_contract(&servers[1]);
 	test_write_cut(&servers[0]);
 	test_close_full(&servers[0]);
+	test_left_open(&servers[0]);
 	if (small != 0) {
 		test_full(&servers[5]);
 		test_read_only(&servers[6]);
