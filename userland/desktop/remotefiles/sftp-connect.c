@@ -984,9 +984,9 @@ connect_known_add(
 		(void)pthread_mutex_unlock(&known_hosts_lock);
 	}
 
-	/* The connection goes on without the line. */
+	/* The connection goes on without the line; the log does not name the server. */
 	if (error != 0)
-		fprintf(stderr, "remotefiles: cannot add the key of %s to known_hosts: %s\n", state->host, strerror(error));
+		fprintf(stderr, "remotefiles: cannot add the server's key to known_hosts: %s\n", strerror(error));
 }
 
 /* Appends the line in one write, making the file and ~/.ssh when needed; 0 or an errno. */
@@ -1006,6 +1006,7 @@ connect_known_write(
 	ssize_t written;
 	int descriptor;
 	int compare;
+	int made;
 	int ended;
 	int error;
 
@@ -1046,7 +1047,12 @@ connect_known_write(
 		compare = 1;
 		if (slash != NULL && (size_t)(slash - path) == strlen(directory))
 			compare = memcmp(path, directory, strlen(directory));
-		if (compare == 0 && mkdir(directory, 0700) == 0)
+		made = -1;
+		if (compare == 0)
+			made = mkdir(directory, 0700);
+
+		/* Another process may have made it a moment before. */
+		if (made == 0 || (compare == 0 && errno == EEXIST))
 			descriptor = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOCTTY, 0644);
 		else
 			errno = ENOENT;
