@@ -165,6 +165,7 @@ static int compile_push(struct compile_state *state, int reference, uint32_t pla
 static int compile_push_own(struct compile_state *state, int reference);
 static void compile_pop(struct compile_state *state);
 static int compile_require(struct compile_state *state, uint32_t count);
+static int compile_take(struct compile_state *state, uint32_t count, uint32_t *registers);
 static void compile_constant(struct compile_state *state, uint32_t dest, uint32_t wide, uint64_t bits);
 static void compile_move(struct compile_state *state, int reference, uint32_t dest, uint32_t source);
 static void compile_place(struct compile_state *state, uint32_t index, uint32_t dest);
@@ -202,6 +203,8 @@ static void compile_local_step(struct compile_state *state);
 static void compile_store_local(struct compile_state *state, uint32_t index, struct compile_value value);
 static void compile_global(struct compile_state *state);
 static void compile_reference(struct compile_state *state);
+static void compile_table(struct compile_state *state);
+static void compile_bulk(struct compile_state *state);
 
 /*
  * Turns a function the module defines, which wasm_module_check has passed,
@@ -743,6 +746,36 @@ compile_require(
 	}
 
 	/* Succeeded: the values are there. */
+	return 0;
+}
+
+/*
+ * Takes the count values on top for an instruction that reads them, lowest
+ * first, giving in registers where it reads each.  The registers of the values
+ * popped are not written before the instruction reads them.
+ */
+static int
+compile_take(
+	struct compile_state *state,
+	uint32_t count,
+	uint32_t *registers)
+{
+	uint32_t index;
+	int status;
+
+	status = compile_require(state, count);
+	if (status != 0)
+		return status;
+
+	/* Each is read where it is; a constant is written to its own register first. */
+	for (index = 0U; index < count; index++)
+		registers[index] = compile_use(state, state->value_count - count + index);
+
+	/* Then they leave the stack. */
+	for (index = 0U; index < count; index++)
+		compile_pop(state);
+
+	/* Succeeded: the registers to read are known. */
 	return 0;
 }
 
@@ -1714,6 +1747,22 @@ compile_step(
 	case WASM_OP_REF_FUNC:
 		compile_reference(state);
 		break;
+	case WASM_OP_TABLE_GET:
+	case WASM_OP_TABLE_SET:
+	case WASM_OP_TABLE_SIZE:
+	case WASM_OP_TABLE_GROW:
+	case WASM_OP_TABLE_FILL:
+	case WASM_OP_TABLE_COPY:
+	case WASM_OP_TABLE_INIT:
+	case WASM_OP_ELEM_DROP:
+		compile_table(state);
+		break;
+	case WASM_OP_MEMORY_INIT:
+	case WASM_OP_DATA_DROP:
+	case WASM_OP_MEMORY_COPY:
+	case WASM_OP_MEMORY_FILL:
+		compile_bulk(state);
+		break;
 	default:
 		compile_step_plain(state);
 		break;
@@ -2121,4 +2170,168 @@ compile_reference(
 		return;
 
 	compile_two(state, VM_RAW_REF_FUNC, compile_register(state, state->value_count - 1U), index);
+}
+
+/*
+ * The table instructions and elem.drop.  Those that change a table or a
+ * segment are the host's; table.get and table.size the loop runs itself.
+ */
+static void
+compile_table(
+	struct compile_state *state)
+{
+	uint32_t registers[3];
+	uint32_t code;
+	uint32_t index;
+	uint32_t table;
+	uint32_t source;
+	int status;
+
+	code = state->instruction.info->code;
+	index = state->instruction.index;
+
+	/* elem.drop names a segment only. */
+	if (code == WASM_OP_ELEM_DROP) {
+		if (index >= state->module->element_count) {
+			state->error = EINVAL;
+			return;
+		}
+
+		compile_two(state, VM_RAW_ELEM_DROP, 0U, index);
+		return;
+	}
+
+	/* The table: table.init names its segment first, the others the table. */
+	table = index;
+	if (code == WASM_OP_TABLE_INIT)
+		table = state->instruction.second;
+	if (table >= state->module->table_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	/* Each takes the values of the module's instruction and gives its result, if any, in a new register. */
+	switch (code) {
+	case WASM_OP_TABLE_GET:
+		status = compile_take(state, 1U, registers);
+		if (status != 0)
+			return;
+
+		status = compile_push_own(state, 1);
+		if (status != 0)
+			return;
+
+		compile_three(state, VM_RAW_TABLE_GET, 0U,
+			      VM_RAW_WORD(registers[0], compile_register(state, state->value_count - 1U)), table);
+		return;
+	case WASM_OP_TABLE_SET:
+		status = compile_take(state, 2U, registers);
+		if (status != 0)
+			return;
+
+		compile_three(state, VM_RAW_TABLE_SET, 0U, VM_RAW_WORD(registers[0], registers[1]), table);
+		return;
+	case WASM_OP_TABLE_SIZE:
+		status = compile_push_own(state, 0);
+		if (status != 0)
+			return;
+
+		compile_two(state, VM_RAW_TABLE_SIZE, compile_register(state, state->value_count - 1U), table);
+		return;
+	case WASM_OP_TABLE_GROW:
+		/* The value, then the count; the host reads both before it writes the old size. */
+		status = compile_take(state, 2U, registers);
+		if (status != 0)
+			return;
+
+		status = compile_push_own(state, 0);
+		if (status != 0)
+			return;
+
+		compile_three(state, VM_RAW_TABLE_GROW, compile_register(state, state->value_count - 1U),
+			      VM_RAW_WORD(registers[1], registers[0]), table);
+		return;
+	case WASM_OP_TABLE_FILL:
+		/* Where to, the value and the count; the count is named before the value. */
+		status = compile_take(state, 3U, registers);
+		if (status != 0)
+			return;
+
+		compile_three(state, VM_RAW_TABLE_FILL, registers[0], VM_RAW_WORD(registers[2], registers[1]), table);
+		return;
+	case WASM_OP_TABLE_COPY:
+		source = state->instruction.second;
+		if (source >= state->module->table_count) {
+			state->error = EINVAL;
+			return;
+		}
+
+		status = compile_take(state, 3U, registers);
+		if (status != 0)
+			return;
+
+		compile_three(state, VM_RAW_TABLE_COPY, registers[0], VM_RAW_WORD(registers[1], registers[2]), table);
+		compile_emit(state, source);
+		return;
+	default:
+		break;
+	}
+
+	/* table.init: where to, where from in the segment and the count. */
+	if (index >= state->module->element_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	status = compile_take(state, 3U, registers);
+	if (status != 0)
+		return;
+
+	compile_three(state, VM_RAW_TABLE_INIT, registers[0], VM_RAW_WORD(registers[1], registers[2]), table);
+	compile_emit(state, index);
+}
+
+/*
+ * The memory's bulk instructions and data.drop.  Each of the three that write
+ * the memory takes where to, what (where from, or the byte) and the count.
+ */
+static void
+compile_bulk(
+	struct compile_state *state)
+{
+	uint32_t registers[3];
+	uint32_t code;
+	uint32_t index;
+	int status;
+
+	/* A data segment's number is in the module's count. */
+	code = state->instruction.info->code;
+	index = state->instruction.index;
+	if ((code == WASM_OP_MEMORY_INIT || code == WASM_OP_DATA_DROP) && index >= state->module->data_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	/* data.drop takes nothing. */
+	if (code == WASM_OP_DATA_DROP) {
+		compile_two(state, VM_RAW_DATA_DROP, 0U, index);
+		return;
+	}
+
+	status = compile_take(state, 3U, registers);
+	if (status != 0)
+		return;
+
+	/* Each has its own operation; memory.init names its segment too. */
+	if (code == WASM_OP_MEMORY_COPY) {
+		compile_two(state, VM_RAW_MEMORY_COPY, registers[0], VM_RAW_WORD(registers[1], registers[2]));
+		return;
+	}
+
+	if (code == WASM_OP_MEMORY_FILL) {
+		compile_two(state, VM_RAW_MEMORY_FILL, registers[0], VM_RAW_WORD(registers[1], registers[2]));
+		return;
+	}
+
+	compile_three(state, VM_RAW_MEMORY_INIT, registers[0], VM_RAW_WORD(registers[1], registers[2]), index);
 }
