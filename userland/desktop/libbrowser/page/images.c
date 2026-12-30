@@ -31,6 +31,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -79,15 +80,11 @@ static unsigned images_workers;
 static unsigned images_limit;
 static int images_limit_known;
 
-/*
- * The pixels the pictures near the viewport (below it, or above it after a scroll up) that are decoded ahead may take together,
- * and the number of the largest count of decode threads a test may ask for.
- */
-#define IMAGES_NEAR_BYTES	((size_t)32 * 1024U * 1024U)
-
 /* The pixels a picture has at least for its body to be kept, and the pixels of such pictures a page keeps at least (images_trim). */
 #define IMAGES_TRIM_LEAST	((size_t)256 * 1024U)
 #define IMAGES_TRIM_BUDGET	((size_t)64 * 1024U * 1024U)
+
+/* The largest count of decode threads a test may ask for. */
 #define IMAGES_WORKERS_MOST	64U
 
 /* The least time between two looks at where the pictures being fetched stand, while the page does not scroll (images_rank). */
@@ -509,6 +506,9 @@ static void images_keep_body(struct page_image *image, struct images_job *job);
 static int images_trim_compare(const void *left, const void *right);
 static void images_note_framed(struct page *page, const struct dom_element *element, struct page_image *image);
 static size_t images_pixel_bytes(const struct page_image *image);
+static size_t images_pixel_total(const struct page *page);
+static size_t images_pixel_budget(const struct page *page);
+static int images_near_room(const struct page *page, size_t pixels);
 static void images_trim(struct page *page);
 static void images_queue_remove(struct images_job *job);
 static void images_free(struct page_image *image);
@@ -8285,7 +8285,7 @@ images_hold(
 	pixels = (size_t)width * (size_t)height * 4U;
 
 	/* A near one is decoded when the ones on the viewport are done and the near ones' share is not used. */
-	if (tier == IMAGES_TIER_NEAR && !images_visible_busy(page) && page->images_near_running < images_limit_get() && (page->images_near_bytes == 0U || page->images_near_bytes + pixels <= IMAGES_NEAR_BYTES)) {
+	if (tier == IMAGES_TIER_NEAR && !images_visible_busy(page) && page->images_near_running < images_limit_get() && images_near_room(page, pixels)) {
 		*near = 1;
 		*near_bytes = pixels;
 		return 0;
@@ -8437,6 +8437,49 @@ images_pixel_bytes(
 	return (size_t)image->bitmap.width * (size_t)image->bitmap.height * 4U;
 }
 
+/* The bytes of the pixels of the page's pictures that could be let go and decoded again. */
+static size_t
+images_pixel_total(
+	const struct page *page)
+{
+	const struct page_image *image;
+	size_t index;
+	size_t total;
+
+	total = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->encoded != NULL && image->bitmap.pixels != NULL)
+			total += images_pixel_bytes(image);
+	}
+	return total;
+}
+
+/* The bytes of such pixels past which the pictures far from the viewport let theirs go: the larger of IMAGES_TRIM_BUDGET and eight viewports. */
+static size_t
+images_pixel_budget(
+	const struct page *page)
+{
+	size_t budget;
+
+	budget = (size_t)page->viewport_width * (size_t)page->viewport_height * 4U * 8U;
+	return budget < IMAGES_TRIM_BUDGET ? IMAGES_TRIM_BUDGET : budget;
+}
+
+/*
+ * Tells whether a picture near the viewport may be decoded ahead: the page is seen, and its pixels with the ones there are
+ * and the near ones being decoded stay within twice the budget (images_trim keeps the near ones within the same).
+ */
+static int
+images_near_room(
+	const struct page *page,
+	size_t pixels)
+{
+	if (page->background)
+		return 0;
+	return images_pixel_total(page) + page->images_near_bytes + pixels <= images_pixel_budget(page) * 2U;
+}
+
 /* Notes that a frame's document shows a picture, and asks for one let go before that to be decoded again. */
 static void
 images_note_framed(
@@ -8454,37 +8497,79 @@ images_note_framed(
 		page->images_tiers_dirty = 1;
 }
 
-/* Orders the pictures whose pixels may go: those a list showed longest ago first. */
+/* A picture whose pixels may go, whether it is near the viewport, and how far from it it is (the furthest goes first). */
+struct images_gone {
+	struct page_image *image;
+	int near;
+	long long distance;
+};
+
+/* Orders the pictures whose pixels may go: those far from the viewport or in no list before the near ones, and the furthest first. */
 static int
 images_trim_compare(
 	const void *left,
 	const void *right)
 {
-	const struct page_image *a;
-	const struct page_image *b;
+	const struct images_gone *a;
+	const struct images_gone *b;
 
-	a = *(struct page_image *const *)left;
-	b = *(struct page_image *const *)right;
-	if (a->noted == b->noted)
+	a = left;
+	b = right;
+	if (a->near != b->near)
+		return a->near - b->near;
+	if (a->distance == b->distance)
 		return 0;
-	return a->noted < b->noted ? -1 : 1;
+	return a->distance > b->distance ? -1 : 1;
 }
 
 /*
- * Lets go of pixels when the page's pictures have more than the budget (the larger of IMAGES_TRIM_BUDGET and eight
- * viewports): of those far from the viewport or in no list, the ones shown longest ago first, until half the budget is
- * used.  Such a picture keeps its size and its body, held as one that came far from the viewport is (images_hold), and is
- * decoded again when it comes near or a script reads it.
+ * How far a picture is from the viewport, for the order its pixels go in: one in no list, or not in the last, is further
+ * than any other (the longer ago a list showed it the further), and one the page scrolls away from counts twice its
+ * distance, as it is the later to be seen again.
+ */
+static long long
+images_trim_distance(
+	const struct page *page,
+	const struct page_image *image)
+{
+	layout_unit view_top;
+	layout_unit view_bottom;
+	long long distance;
+	int behind;
+
+	/* In no list, or not in the last. */
+	if (image->noted == 0U || image->noted != page->images_note)
+		return LLONG_MAX - (long long)image->noted;
+
+	/* The gap between it and the viewport, and whether the page scrolls away from it. */
+	view_top = layout_from_px((float)page->scroll_y);
+	view_bottom = view_top + layout_from_px((float)page->viewport_height);
+	if (image->note_top >= view_bottom) {
+		distance = (long long)image->note_top - view_bottom;
+		behind = !page->images_scroll_down;
+	} else {
+		distance = (long long)view_top - image->note_bottom;
+		behind = page->images_scroll_down;
+	}
+	return behind ? distance * 2 : distance;
+}
+
+/*
+ * Lets go of pixels when the page's pictures have more than the budget (images_pixel_budget): of those far from the viewport
+ * or in no list, the furthest first, until half the budget is used; then, while they still have more than twice the budget,
+ * of those near the viewport, never of those on it.  Such a picture keeps its size and its body, held as one that came far
+ * from the viewport is (images_hold), and is decoded again when it comes near or a script reads it.
  */
 static void
 images_trim(
 	struct page *page)
 {
-	struct page_image **found;
+	struct images_gone *found;
 	struct page_image *image;
 	size_t budget;
 	size_t total;
 	size_t count;
+	size_t gone;
 	size_t index;
 	int tier;
 
@@ -8493,23 +8578,13 @@ images_trim(
 		return;
 
 	/* The pixels that could be decoded again, against the budget. */
-	budget = (size_t)page->viewport_width * (size_t)page->viewport_height * 4U * 8U;
-	if (budget < IMAGES_TRIM_BUDGET)
-		budget = IMAGES_TRIM_BUDGET;
-	total = 0;
-	count = 0;
-	for (index = 0; index < page->images.count; index++) {
-		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		if (image->encoded == NULL || image->bitmap.pixels == NULL)
-			continue;
-		total += images_pixel_bytes(image);
-		count++;
-	}
+	budget = images_pixel_budget(page);
+	total = images_pixel_total(page);
 	if (total <= budget)
 		return;
 
 	/* Those that may go: not one a style names, an svg draws or a frame shows, whose place no item tells. */
-	found = malloc(count * sizeof(*found));
+	found = malloc(page->images.count * sizeof(*found));
 	if (found == NULL)
 		return;
 	count = 0;
@@ -8519,14 +8594,21 @@ images_trim(
 		    image->framed || image->arriving)
 			continue;
 		tier = images_tier_of(page, image);
-		if (tier == IMAGES_TIER_FAR || tier == IMAGES_TIER_UNKNOWN)
-			found[count++] = image;
+		if (tier == IMAGES_TIER_VISIBLE)
+			continue;
+		found[count].image = image;
+		found[count].near = tier == IMAGES_TIER_NEAR;
+		found[count++].distance = images_trim_distance(page, image);
 	}
 	qsort(found, count, sizeof(*found), images_trim_compare);
 
 	/* Each one's pixels go, and its body is held. */
-	for (index = 0; index < count && total > budget / 2U; index++) {
-		image = found[index];
+	gone = 0;
+	for (index = 0; index < count; index++) {
+		if (total <= (found[index].near ? budget * 2U : budget / 2U))
+			continue;
+		image = found[index].image;
+		gone++;
 		total -= images_pixel_bytes(image);
 		img_bitmap_drop_pixels(&image->bitmap);
 		image->bitmap.waiting = 1;
@@ -8541,7 +8623,7 @@ images_trim(
 	free(found);
 
 	/* The scene of the last list holds the pixels it was made with: the list is painted again, which makes another. */
-	if (index != 0) {
+	if (gone != 0) {
 		page->paint_pixels_dropped = 1;
 		page_publish_waiting(page);
 	}
@@ -8819,8 +8901,8 @@ images_classify(
 				if (page->images_near_running >= limit)
 					break;
 
-				/* One bigger than the share goes alone (a picture that large would hold back the rest for good). */
-				if (page->images_near_bytes != 0U && page->images_near_bytes + pixels > IMAGES_NEAR_BYTES)
+				/* One there is no room for waits until it is on the viewport. */
+				if (!images_near_room(page, pixels))
 					continue;
 				images_release(page, image, 1);
 			}
