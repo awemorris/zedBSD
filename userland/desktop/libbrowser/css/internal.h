@@ -1104,6 +1104,8 @@ struct css_custom {
 	int invalid;
 	/* For a node the engine keeps, how many nodes its list has, itself and those after it (0 for another); not part of its content. */
 	size_t length;
+	/* For a draft, whether its references are replaced yet (cascade_custom_state); 0 (resolved) for a node the engine keeps. */
+	unsigned char state;
 };
 
 /* The kinds of node a condition is made of (condition.c). */
@@ -1782,6 +1784,8 @@ int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
 /* Tells whether a value's functions and parentheses nest deeper than its recursive parsers allow. */
 int css_value_nests_too_deeply(const struct css_token *tokens, size_t count);
+/* Tells whether a property number (css_property_lookup's) is the font shorthand's. */
+int css_property_is_font_shorthand(int property);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
@@ -1808,6 +1812,8 @@ struct css_custom_metrics {
 	float font_size;
 	float root_font_size;
 	float line_height;
+	/* The root element's line height (rlh). */
+	float root_line_height;
 	float viewport_width;
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */
