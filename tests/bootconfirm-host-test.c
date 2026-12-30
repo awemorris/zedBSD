@@ -835,6 +835,28 @@ check_choice(
 }
 
 /*
+ * The unusable usual file is kept whole before the mark stands and before the
+ * usual file is written over.
+ */
+static void
+check_kept_first(
+	const char *what,
+	const char *directory)
+{
+	char usual[TEXT_SIZE];
+	char mark[TEXT_SIZE];
+	uint64_t hash;
+	int marked;
+
+	(void)get_file(directory, "zedbsd.cfg", usual, sizeof(usual));
+	marked = 0;
+	if (get_file(directory, "zedtry.ok", mark, sizeof(mark)) != 0)
+		marked = zbl_boot_mark_parse(mark, strlen(mark), &hash);
+	if (marked || strcmp(usual, BROKEN_TEXT) != 0)
+		check_file(what, directory, "zedbsd.bad", BROKEN_TEXT);
+}
+
+/*
  * (b) and (c): every cut of a confirming run, and of the run after it, leaves
  * a volume the loader starts whole, and a next run finishes the work.
  */
@@ -877,6 +899,8 @@ test_cuts(
 				snprintf(what, sizeof(what), "%s cut %ld%s%s", start->name, n, half ? " half" : "", upper ? " capitals" : "");
 				check_choice(what, directory, start->chosen_before);
 				check_no_twins(what, directory);
+				if (start->before.zedbsd == T_BROKEN)
+					check_kept_first(what, directory);
 
 				/* The same start goes on, as when only the program died. */
 				make_volume(&start->before, upper, second, sizeof(second));
