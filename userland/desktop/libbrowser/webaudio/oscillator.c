@@ -100,7 +100,7 @@ static const struct webaudio_param_info oscillator_params[] = {
 };
 
 const struct webaudio_kind webaudio_kind_oscillator = {
-	"oscillator", 0, 1, sizeof(struct oscillator_node), 0, oscillator_open, oscillator_close, oscillator_process, oscillator_params, 2
+	"oscillator", 0, 1, sizeof(struct oscillator_node), 0, oscillator_open, oscillator_close, oscillator_process, oscillator_params, 2, 0
 };
 
 /*

@@ -19,7 +19,7 @@ includes="-I. -Iapps/keiland/include -I$library"
 cflags="-std=c11 -D_GNU_SOURCE -g -Wall -Wextra -Werror"
 sanitize="-fsanitize=address,undefined -fno-omit-frame-pointer"
 support="$library/base/thread.c $library/base/once.c userland/tests/browser-threads/threads-posix.c tests/browser-webaudio-filter-host-test.c"
-parts="graph bus param source oscillator fourier biquad"
+parts="graph bus param source oscillator fourier biquad analyser"
 
 # The graph's and the nodes' own allocations go through the test's, which can refuse them.
 cat >"$work/alloc-wrap.h" <<'WRAP'

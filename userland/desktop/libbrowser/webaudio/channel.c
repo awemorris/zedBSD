@@ -51,15 +51,15 @@ static const struct webaudio_param_info panner_params[] = {
 };
 
 const struct webaudio_kind webaudio_kind_splitter = {
-	"channel-splitter", 1, CHANNEL_PORTS_DEFAULT, sizeof(struct webaudio_node), 0, splitter_open, NULL, splitter_process, NULL, 0
+	"channel-splitter", 1, CHANNEL_PORTS_DEFAULT, sizeof(struct webaudio_node), 0, splitter_open, NULL, splitter_process, NULL, 0, 0
 };
 
 const struct webaudio_kind webaudio_kind_merger = {
-	"channel-merger", CHANNEL_PORTS_DEFAULT, 1, sizeof(struct webaudio_node), 0, merger_open, NULL, merger_process, NULL, 0
+	"channel-merger", CHANNEL_PORTS_DEFAULT, 1, sizeof(struct webaudio_node), 0, merger_open, NULL, merger_process, NULL, 0, 0
 };
 
 const struct webaudio_kind webaudio_kind_stereo_panner = {
-	"stereo-panner", 1, 1, sizeof(struct webaudio_node), 0, panner_open, NULL, panner_process, panner_params, 1
+	"stereo-panner", 1, 1, sizeof(struct webaudio_node), 0, panner_open, NULL, panner_process, panner_params, 1, 0
 };
 
 /* Takes its input in as many channels as it has outputs, channel by channel. */

@@ -1,9 +1,9 @@
 /*
  * Checks the Web Audio nodes that filter and measure what goes through them
- * (the biquad filter), linked alone.  Every expected value is worked out here
- * from the formulas and rules of the Web Audio specification, or from what a
- * filter of its type must do (its gain at 0, at the cutoff and at half the
- * rate).
+ * (the biquad filter and the analyser), linked alone.  Every expected value is
+ * worked out here from the formulas and rules of the Web Audio specification,
+ * from what a filter of its type must do (its gain at 0, at the cutoff and at
+ * half the rate), or from the transform of a cosine under a Blackman window.
  *   browser-webaudio-filter-host-test         runs the checks
  *   browser-webaudio-filter-host-test bench   prints the time of many filters
  *
@@ -106,10 +106,17 @@ static void check_silence(void);
 static void check_memory(void);
 static void response_at(struct webaudio_node *node, float frequency, float *magnitude, float *phase);
 static void bench(void);
+static struct webaudio_node *analyser_new(struct webaudio_graph *graph, uint32_t size, double least, double most, double smoothing);
+static void signal_cosine(uint32_t bin, uint32_t size);
+static void check_analyser_passes(void);
+static void check_analyser_wave(void);
+static void check_analyser_spectrum(void);
+static void check_analyser_values(void);
+static void check_analyser_memory(void);
 
 /* A source of channels playing the signal from the graph's first frame. */
 static const struct webaudio_kind emit_kind = {
-	"test-signal", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
+	"test-signal", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0, 0
 };
 
 /*
@@ -149,6 +156,11 @@ main(
 	check_runaway();
 	check_silence();
 	check_memory();
+	check_analyser_passes();
+	check_analyser_wave();
+	check_analyser_spectrum();
+	check_analyser_values();
+	check_analyser_memory();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -1170,6 +1182,408 @@ check_memory(
 	check(!silent, "sound once there is memory");
 	webaudio_graph_destroy(graph);
 	done("the memory", before);
+}
+
+/* An analyser with these settings. */
+static struct webaudio_node *
+analyser_new(
+	struct webaudio_graph *graph,
+	uint32_t size,
+	double least,
+	double most,
+	double smoothing)
+{
+	struct webaudio_node *node;
+	struct webaudio_analysis analysis;
+	int error;
+
+	node = node_new(graph, &webaudio_kind_analyser);
+	analysis.size = size;
+	analysis.least = least;
+	analysis.most = most;
+	analysis.smoothing = smoothing;
+	error = webaudio_analyser_set(node, &analysis);
+	check(error == 0, "analyser settings");
+	return node;
+}
+
+/* A cosine of amplitude 1 of exactly bin turns in size frames. */
+static void
+signal_cosine(
+	uint32_t bin,
+	uint32_t size)
+{
+	uint32_t frame;
+
+	memset(signal, 0, sizeof(signal));
+	for (frame = 0; frame < SIGNAL_FRAMES; frame++)
+		signal[0][frame] = (float)cos(2.0 * TEST_PI * (double)bin * (double)frame / (double)size);
+}
+
+/* The input goes on unchanged, mixed down to be kept, heard or not; gaps are silence. */
+static void
+check_analyser_passes(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *analyser;
+	float out[2][WEBAUDIO_QUANTUM];
+	float kept[128];
+	double worst;
+	double difference;
+	uint32_t frame;
+	uint32_t count;
+	int before;
+
+	before = failures;
+	signal_noise();
+
+	/* Connected on to the destination, the input is given as it is. */
+	graph = graph_new(2);
+	source = source_new(graph, 2);
+	analyser = analyser_new(graph, 128, -100.0, -30.0, 0.8);
+	connect(source, analyser);
+	connect(analyser, webaudio_graph_destination(graph));
+	render(graph, out);
+	worst = 0.0;
+	for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
+		difference = fabs((double)out[0][frame] - (double)signal[0][frame]) + fabs((double)out[1][frame] - (double)signal[1][frame]);
+		if (difference > worst)
+			worst = difference;
+	}
+	check(worst == 0.0, "the analyser gives its input");
+
+	/* What it keeps is the two channels mixed to one by the speakers rule. */
+	webaudio_analyser_wave(analyser, kept, 128);
+	worst = 0.0;
+	for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
+		difference = fabs((double)kept[frame] - 0.5 * ((double)signal[0][frame] + (double)signal[1][frame]));
+		if (difference > worst)
+			worst = difference;
+	}
+	check(worst <= CLOSE, "stereo kept as mono");
+	webaudio_graph_destroy(graph);
+
+	/* Connected to nothing on its other side, it is computed all the same. */
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	analyser = analyser_new(graph, 128, -100.0, -30.0, 0.8);
+	connect(source, analyser);
+	render(graph, out);
+	render(graph, out);
+	webaudio_analyser_wave(analyser, kept, 128);
+	check(kept[0] == signal[0][128] && kept[127] == signal[0][255], "computed with nothing after it");
+
+	/* With nothing into it, the frames since are silence. */
+	(void)webaudio_disconnect(source, 0, analyser, 0);
+	render(graph, out);
+	webaudio_analyser_wave(analyser, kept, 128);
+	worst = 0.0;
+	for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
+		if (kept[frame] != 0.0f)
+			worst = 1.0;
+	}
+	check(worst == 0.0, "silence once nothing enters");
+
+	/* Let go with nothing into it, it goes. */
+	webaudio_node_release(analyser);
+	webaudio_node_release(source);
+	render(graph, out);
+	count = webaudio_graph_count(graph);
+	check(count == 1U, "a released analyser goes");
+	webaudio_graph_destroy(graph);
+	done("9 the analyser passes and listens", before);
+}
+
+/* The latest fftSize frames, the oldest first, as numbers and as bytes. */
+static void
+check_analyser_wave(
+	void)
+{
+	static const float values[] = { -2.0f, -1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f };
+	static const unsigned char bytes[] = { 0, 0, 64, 128, 192, 255, 255 };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *analyser;
+	float out[2][WEBAUDIO_QUANTUM];
+	float wave[300];
+	unsigned char byte_wave[64];
+	uint32_t frame;
+	int right;
+	int before;
+
+	before = failures;
+	signal_noise();
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	analyser = analyser_new(graph, 256, -100.0, -30.0, 0.8);
+	connect(source, analyser);
+	render(graph, out);
+	render(graph, out);
+	render(graph, out);
+
+	/* The frames 128 to 383, and nothing past the size. */
+	for (frame = 0; frame < 300; frame++)
+		wave[frame] = 9.0f;
+	webaudio_analyser_wave(analyser, wave, 300);
+	right = 1;
+	for (frame = 0; frame < 256; frame++) {
+		if (wave[frame] != signal[0][128 + frame])
+			right = 0;
+	}
+	check(right, "the latest size frames");
+	check(wave[256] == 9.0f && wave[299] == 9.0f, "a longer array keeps the rest");
+
+	/* A short array takes the first of them. */
+	wave[4] = 9.0f;
+	webaudio_analyser_wave(analyser, wave, 4);
+	check(wave[0] == signal[0][128] && wave[3] == signal[0][131] && wave[4] == 9.0f, "a short array");
+	webaudio_graph_destroy(graph);
+
+	/* Bytes are floor(128 * (1 + x)) held to 0 to 255; before the first frames, silence. */
+	memset(signal, 0, sizeof(signal));
+	for (frame = 0; frame < 7; frame++)
+		signal[0][frame] = values[frame];
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	analyser = analyser_new(graph, 32, -100.0, -30.0, 0.8);
+	connect(source, analyser);
+	webaudio_analyser_wave_bytes(analyser, byte_wave, 32);
+	check(byte_wave[0] == 128 && byte_wave[31] == 128, "silence before the graph starts");
+	signal[0][96] = values[0];
+	signal[0][97] = values[1];
+	signal[0][98] = values[2];
+	signal[0][99] = values[3];
+	signal[0][100] = values[4];
+	signal[0][101] = values[5];
+	signal[0][102] = values[6];
+	render(graph, out);
+	webaudio_analyser_wave_bytes(analyser, byte_wave, 32);
+	right = 1;
+	for (frame = 0; frame < 7; frame++) {
+		if (byte_wave[frame] != bytes[frame])
+			right = 0;
+	}
+	check(right, "the bytes of the wave");
+	webaudio_graph_destroy(graph);
+	done("10 the wave", before);
+}
+
+/*
+ * The spectrum of a cosine of exactly bin turns in the window.  Under the
+ * Blackman window 0.42 - 0.5 cos + 0.08 cos the transform over size has
+ * 0.42 / 2 at the bin, 0.5 / 4 next to it, 0.08 / 4 two away and nothing
+ * further.
+ */
+static void
+check_analyser_spectrum(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *analyser;
+	struct webaudio_analysis analysis;
+	float out[2][WEBAUDIO_QUANTUM];
+	float spectrum[128];
+	float again[128];
+	unsigned char byte_spectrum[128];
+	uint32_t index;
+	int quiet;
+	int error;
+	int before;
+
+	before = failures;
+	signal_cosine(16, 256);
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	analyser = analyser_new(graph, 256, -100.0, 0.0, 0.0);
+	connect(source, analyser);
+	render(graph, out);
+	render(graph, out);
+
+	error = webaudio_analyser_spectrum(analyser, spectrum, 128);
+	check(error == 0, "spectrum");
+	check(fabs((double)spectrum[16] - decibels(0.21)) < 1.0e-3, "the bin");
+	check(fabs((double)spectrum[15] - decibels(0.125)) < 1.0e-3, "the bin below");
+	check(fabs((double)spectrum[17] - decibels(0.125)) < 1.0e-3, "the bin above");
+	check(fabs((double)spectrum[14] - decibels(0.02)) < 1.0e-3, "two below");
+	check(fabs((double)spectrum[18] - decibels(0.02)) < 1.0e-3, "two above");
+	quiet = 1;
+	for (index = 0; index < 128; index++) {
+		if (index >= 14 && index <= 18)
+			continue;
+		if (spectrum[index] > -120.0f)
+			quiet = 0;
+	}
+	check(quiet, "nothing further");
+
+	/* Bytes: floor(255 / (most - least) * (Y - least)), here floor(2.55 * (Y + 100)). */
+	error = webaudio_analyser_spectrum_bytes(analyser, byte_spectrum, 128);
+	check(error == 0, "byte spectrum");
+	check(byte_spectrum[16] == (unsigned char)floor(2.55 * (decibels(0.21) + 100.0)), "the byte of the bin");
+	check(byte_spectrum[14] == (unsigned char)floor(2.55 * (decibels(0.02) + 100.0)), "the byte two below");
+	check(byte_spectrum[64] == 0, "a byte far off");
+
+	/* With -30 as the most, the bin is past the top byte. */
+	analysis.size = 256;
+	analysis.least = -100.0;
+	analysis.most = -30.0;
+	analysis.smoothing = 0.8;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == 0, "new settings");
+	render(graph, out);
+	error = webaudio_analyser_spectrum_bytes(analyser, byte_spectrum, 128);
+	check(error == 0 && byte_spectrum[16] == 255, "held to 255");
+
+	/* A new size starts the smoothing from 0: S = (1 - s) |X| and then (s (1 - s) + (1 - s)) |X|. */
+	analysis.size = 512;
+	error = webaudio_analyser_set(analyser, &analysis);
+	analysis.size = 256;
+	error |= webaudio_analyser_set(analyser, &analysis);
+	check(error == 0, "sizes there and back");
+	error = webaudio_analyser_spectrum(analyser, spectrum, 128);
+	check(error == 0 && fabs((double)spectrum[16] - decibels(0.2 * 0.21)) < 1.0e-3, "the first smoothing");
+
+	/* The same quantum again gives the same, not smoothed twice. */
+	error = webaudio_analyser_spectrum(analyser, again, 128);
+	check(error == 0 && again[16] == spectrum[16], "once a quantum");
+	render(graph, out);
+	error = webaudio_analyser_spectrum(analyser, spectrum, 128);
+	check(error == 0 && fabs((double)spectrum[16] - decibels(0.36 * 0.21)) < 1.0e-3, "the second smoothing");
+
+	/* A short array takes the first values. */
+	spectrum[4] = 9.0f;
+	error = webaudio_analyser_spectrum(analyser, spectrum, 4);
+	check(error == 0 && spectrum[4] == 9.0f, "a short array of the spectrum");
+	webaudio_graph_destroy(graph);
+	done("11 the spectrum", before);
+}
+
+/* Silence, numbers past the finite and settings out of range. */
+static void
+check_analyser_values(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *analyser;
+	struct webaudio_analysis analysis;
+	float out[2][WEBAUDIO_QUANTUM];
+	float spectrum[64];
+	float wave[128];
+	unsigned char byte_spectrum[64];
+	unsigned char byte_wave[128];
+	int error;
+	int before;
+
+	before = failures;
+
+	/* Silence has sizes of 0: minus infinity, byte 0. */
+	memset(signal, 0, sizeof(signal));
+	graph = graph_new(1);
+	analyser = analyser_new(graph, 128, -100.0, -30.0, 0.8);
+	error = webaudio_analyser_spectrum(analyser, spectrum, 64);
+	check(error == 0 && isinf(spectrum[0]) && spectrum[0] < 0.0f, "silence is minus infinity");
+	error = webaudio_analyser_spectrum_bytes(analyser, byte_spectrum, 64);
+	check(error == 0 && byte_spectrum[0] == 0, "silence is byte 0");
+
+	/* An input that is not finite leaves a size of 0, and no byte out of range. */
+	signal[0][3] = INFINITY;
+	signal[0][4] = NAN;
+	source = source_new(graph, 1);
+	connect(source, analyser);
+	render(graph, out);
+	error = webaudio_analyser_spectrum(analyser, spectrum, 64);
+	check(error == 0 && isinf(spectrum[1]) && spectrum[1] < 0.0f, "not finite is nothing");
+	webaudio_analyser_wave(analyser, wave, 128);
+	check(isinf(wave[3]) && isnan(wave[4]), "the wave as it was");
+	webaudio_analyser_wave_bytes(analyser, byte_wave, 128);
+	check(byte_wave[3] == 255 && byte_wave[4] == 0, "bytes of what is not finite");
+
+	/* Settings out of range are refused and change nothing. */
+	analysis.least = -100.0;
+	analysis.most = -30.0;
+	analysis.smoothing = 0.8;
+	analysis.size = 100;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == ERANGE, "not a power of two");
+	analysis.size = 16;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == ERANGE, "too small");
+	analysis.size = 65536;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == ERANGE, "too large");
+	analysis.size = 128;
+	analysis.least = -30.0;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == ERANGE, "least not below most");
+	analysis.least = -100.0;
+	analysis.smoothing = 1.5;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == ERANGE, "smoothing above 1");
+	analysis.smoothing = -0.1;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == ERANGE, "smoothing below 0");
+	analysis.smoothing = 0.8;
+	analysis.size = 32768;
+	error = webaudio_analyser_set(analyser, &analysis);
+	check(error == 0, "the largest size");
+	error = webaudio_analyser_spectrum(analyser, spectrum, 64);
+	check(error == 0, "the largest transform");
+
+	/* Another kind of node has no analyser's calls. */
+	error = webaudio_analyser_set(source, &analysis);
+	check(error == EINVAL, "not an analyser");
+	error = webaudio_analyser_spectrum(source, spectrum, 64);
+	check(error == EINVAL, "no spectrum of another kind");
+	webaudio_graph_destroy(graph);
+	done("9 to 11 the values", before);
+}
+
+/* Without memory an analyser is not made, and a read gives nothing. */
+static void
+check_analyser_memory(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *analyser;
+	struct webaudio_node *made;
+	float spectrum[64];
+	float wave[64];
+	int allowed;
+	int error;
+	int before;
+
+	before = failures;
+	graph = graph_new(1);
+
+	/* Each of the node's allocations in turn refused. */
+	for (allowed = 0; allowed < 20; allowed++) {
+		allocations_left = allowed;
+		error = webaudio_node_create(graph, &webaudio_kind_analyser, &made);
+		allocations_left = -1;
+		if (error == 0)
+			break;
+		check(error == ENOMEM, "no memory for the analyser");
+	}
+	check(error == 0, "made once there is memory");
+	webaudio_node_release(made);
+
+	analyser = analyser_new(graph, 128, -100.0, -30.0, 0.8);
+	spectrum[0] = 9.0f;
+	wave[0] = 9.0f;
+	allocations_left = 0;
+	error = webaudio_analyser_spectrum(analyser, spectrum, 64);
+	check(error == ENOMEM && spectrum[0] == 9.0f, "no memory for the spectrum");
+	webaudio_analyser_wave(analyser, wave, 64);
+	check(wave[0] == 9.0f, "no memory for the wave");
+	allocations_left = 1;
+	error = webaudio_analyser_spectrum(analyser, spectrum, 64);
+	check(error == ENOMEM, "no memory for the imaginary half");
+	allocations_left = -1;
+	webaudio_graph_destroy(graph);
+	done("the analyser's memory", before);
 }
 
 /* Prints the time of one second of many filters, with held and with moving values. */

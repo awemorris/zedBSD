@@ -89,7 +89,7 @@ static const struct webaudio_param_info biquad_params[] = {
 };
 
 const struct webaudio_kind webaudio_kind_biquad = {
-	"biquad-filter", 1, 1, sizeof(struct biquad_node), 0, biquad_open, NULL, biquad_process, biquad_params, 4
+	"biquad-filter", 1, 1, sizeof(struct biquad_node), 0, biquad_open, NULL, biquad_process, biquad_params, 4, 0
 };
 
 /*
