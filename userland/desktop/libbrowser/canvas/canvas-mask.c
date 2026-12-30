@@ -438,6 +438,12 @@ canvas_sampling_color(
 	struct vec_point point;
 	uint32_t color;
 
+	/* A picture drawn in a rectangle is sampled as drawImage samples it. */
+	if (sampling->held) {
+		color = canvas_sampling_held(sampling, pixels, stride, x, y);
+		return color;
+	}
+
 	/* The pixel's centre in the picture's pixels. */
 	point.x = (float)x + 0.5f;
 	point.y = (float)y + 0.5f;

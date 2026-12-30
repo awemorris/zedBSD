@@ -113,8 +113,12 @@ struct canvas_ramp {
 /*
  * How a pixel of the canvas finds its color in a picture: the pixel's centre
  * mapped into the picture's pixels, read inside the part (left, top, right,
- * bottom), wrapped in a direction that repeats and transparent outside it in
- * one that does not, blended when smooth.
+ * bottom), blended when smooth.  A pattern wraps in a direction that repeats
+ * and is transparent outside in one that does not.  A picture drawn in a
+ * rectangle (held, drawImage) has inverse give the point p of the user's
+ * space instead, kept in limits (left, top, right, bottom), its point of the
+ * picture s + (p - d) / scale, and the pixels outside the part are the part's
+ * edge ones.
  */
 struct canvas_sampling {
 	struct vec_matrix inverse;
@@ -122,6 +126,14 @@ struct canvas_sampling {
 	int repeat_x;
 	int repeat_y;
 	int smooth;
+	int held;
+	double limits[4];
+	double sx;
+	double sy;
+	double dx;
+	double dy;
+	double scale_x;
+	double scale_y;
 };
 
 /*
@@ -356,6 +368,9 @@ void canvas_fill_release(struct canvas_fill *fill);
 uint32_t canvas_gradient_color(const struct vec_gradient *gradient, const struct canvas_ramp *ramp, int x, int y);
 /* pixels points at the part's first pixel, its rows stride apart. */
 uint32_t canvas_sampling_color(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, int x, int y);
+/* The point of the picture a held sampling reads for the pixel (x, y), and its color there (canvas-image.c). */
+void canvas_sampling_held_point(const struct canvas_sampling *sampling, int x, int y, double *u, double *v);
+uint32_t canvas_sampling_held(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, int x, int y);
 void canvas_fill_paint(struct canvas_output *out, const struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks);
 
 #endif
