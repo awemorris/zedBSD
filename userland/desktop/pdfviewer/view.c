@@ -964,6 +964,31 @@ pv_app_sidebar_width(
 }
 
 /*
+ * Asks main.c for the pages' context menu at a place over the pages.  It
+ * does not open without a document, over the password card or the file
+ * chooser, or while the pointer selects, drags or turns the pages.
+ */
+void
+pv_app_ask_context(
+	struct pv_app *app,
+	int x,
+	int y)
+{
+	/* Nothing to offer a menu for, or a card or the chooser in front. */
+	if (!app->has_document || app->asking_password || app->choosing)
+		return;
+
+	/* The pointer is busy with the pages. */
+	if (app->selecting || app->text_drag_armed || app->pressed || app->turning)
+		return;
+
+	/* The place in the window: right of the sidebar. */
+	app->want_context = 1;
+	app->context_x = x + pv_app_sidebar_width(app);
+	app->context_y = y;
+}
+
+/*
  * Reports the pages whose slots meet the sidebar's view, the first and the
  * last (last < first for a document without pages).
  */
@@ -1725,6 +1750,16 @@ handle_button(
 	int y;
 	int width;
 	int height;
+
+	/*
+	 * A right press asks for the context menu.  Its release is the menu's
+	 * and may not come, so it starts no press of the pages.
+	 */
+	if (event->button == PV_BUTTON_RIGHT) {
+		if (event->pressed)
+			pv_app_ask_context(app, event->x, event->y);
+		return;
+	}
 
 	/* Only the left button. */
 	if (event->button != PV_BUTTON_LEFT)

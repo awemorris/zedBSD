@@ -706,6 +706,7 @@ geometry_node_box(
 	if (first == NULL && geometry_skipped(page, node, &holder)) {
 		tree = geometry_unskipped_tree(page, holder);
 		first = tree != NULL ? geometry_unskipped_box(page, node) : NULL;
+		box->skipped = 1;
 		if (first != NULL)
 			return geometry_tree_box(tree, first, node, box, scroll);
 	}
@@ -2286,7 +2287,7 @@ page_auto_hold(
 	int moved;
 
 	/* Nothing to hold, or the element lost its box. */
-	if (anchor->node == NULL || !page->laid_out)
+	if (anchor->node == NULL || !page->laid_out || page->document->scroll_anchor_off)
 		return;
 	box = geometry_first_box(page, anchor->node);
 	if (box == NULL || box->y == anchor->top)
@@ -6290,7 +6291,7 @@ geometry_auto_set(
 	page->auto_generation++;
 }
 
-/* Tells whether an element is, or has in it (in the flat tree), the focused element. */
+/* Tells whether an element is, or has in it (in the flat tree), the focused element, or has some of the selection in it. */
 static int
 geometry_auto_held(
 	struct page *page,
@@ -6310,8 +6311,12 @@ geometry_auto_held(
 		walk = dom_flat_parent(walk);
 	}
 
-	/* The focus is not in it. */
-	return 0;
+	/* Nor is the selection in a document with none. */
+	if (page->window == NULL || page->window->selection_range == NULL)
+		return 0;
+
+	/* Tells whether the selection covers any of it. */
+	return bind_range_meets(page->window->selection_range, (struct dom_node *)&element->node);
 }
 
 /* Tells whether a node is an element of the top layer, or has one in it (in the flat tree, to a depth past which there are no boxes). */

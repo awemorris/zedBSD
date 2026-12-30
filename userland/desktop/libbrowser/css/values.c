@@ -955,6 +955,69 @@ static const struct {
 };
 
 /* The keywords of scroll-snap-type: the axis, and then whether a place must be a snap position. */
+/*
+ * One word of a font-variant longhand: the part it belongs to, the bits of its
+ * group (two words of a group cannot be written together) and its own bits.
+ */
+struct values_variant_word {
+	const char *word;
+	int part;
+	uint16_t group;
+	uint16_t bits;
+};
+
+/* The words of the font-variant longhands, in the order font-variant writes them. */
+static const struct values_variant_word values_variant_words[] = {
+	{ "none", CSS_FONT_VARIANT_LIGATURES, CSS_FONT_LIGATURES_NONE, CSS_FONT_LIGATURES_NONE },
+	{ "common-ligatures", CSS_FONT_VARIANT_LIGATURES, 0x3U, 0x1U },
+	{ "no-common-ligatures", CSS_FONT_VARIANT_LIGATURES, 0x3U, 0x2U },
+	{ "discretionary-ligatures", CSS_FONT_VARIANT_LIGATURES, 0xcU, 0x4U },
+	{ "no-discretionary-ligatures", CSS_FONT_VARIANT_LIGATURES, 0xcU, 0x8U },
+	{ "historical-ligatures", CSS_FONT_VARIANT_LIGATURES, 0x30U, 0x10U },
+	{ "no-historical-ligatures", CSS_FONT_VARIANT_LIGATURES, 0x30U, 0x20U },
+	{ "contextual", CSS_FONT_VARIANT_LIGATURES, 0xc0U, 0x40U },
+	{ "no-contextual", CSS_FONT_VARIANT_LIGATURES, 0xc0U, 0x80U },
+	{ "small-caps", CSS_FONT_VARIANT_CAPS, 0x7U, CSS_FONT_CAPS_SMALL },
+	{ "all-small-caps", CSS_FONT_VARIANT_CAPS, 0x7U, CSS_FONT_CAPS_ALL_SMALL },
+	{ "petite-caps", CSS_FONT_VARIANT_CAPS, 0x7U, CSS_FONT_CAPS_PETITE },
+	{ "all-petite-caps", CSS_FONT_VARIANT_CAPS, 0x7U, CSS_FONT_CAPS_ALL_PETITE },
+	{ "unicase", CSS_FONT_VARIANT_CAPS, 0x7U, CSS_FONT_CAPS_UNICASE },
+	{ "titling-caps", CSS_FONT_VARIANT_CAPS, 0x7U, CSS_FONT_CAPS_TITLING },
+	{ "historical-forms", CSS_FONT_VARIANT_ALTERNATES, 0x1U, 0x1U },
+	{ "lining-nums", CSS_FONT_VARIANT_NUMERIC, 0x3U, 0x1U },
+	{ "oldstyle-nums", CSS_FONT_VARIANT_NUMERIC, 0x3U, 0x2U },
+	{ "proportional-nums", CSS_FONT_VARIANT_NUMERIC, 0xcU, 0x4U },
+	{ "tabular-nums", CSS_FONT_VARIANT_NUMERIC, 0xcU, 0x8U },
+	{ "diagonal-fractions", CSS_FONT_VARIANT_NUMERIC, 0x30U, 0x10U },
+	{ "stacked-fractions", CSS_FONT_VARIANT_NUMERIC, 0x30U, 0x20U },
+	{ "ordinal", CSS_FONT_VARIANT_NUMERIC, 0x40U, 0x40U },
+	{ "slashed-zero", CSS_FONT_VARIANT_NUMERIC, 0x80U, 0x80U },
+	{ "jis78", CSS_FONT_VARIANT_EAST_ASIAN, 0x7U, 0x1U },
+	{ "jis83", CSS_FONT_VARIANT_EAST_ASIAN, 0x7U, 0x2U },
+	{ "jis90", CSS_FONT_VARIANT_EAST_ASIAN, 0x7U, 0x3U },
+	{ "jis04", CSS_FONT_VARIANT_EAST_ASIAN, 0x7U, 0x4U },
+	{ "simplified", CSS_FONT_VARIANT_EAST_ASIAN, 0x7U, 0x5U },
+	{ "traditional", CSS_FONT_VARIANT_EAST_ASIAN, 0x7U, 0x6U },
+	{ "full-width", CSS_FONT_VARIANT_EAST_ASIAN, CSS_FONT_EAST_ASIAN_WIDTHS, 0x8U },
+	{ "proportional-width", CSS_FONT_VARIANT_EAST_ASIAN, CSS_FONT_EAST_ASIAN_WIDTHS, CSS_FONT_EAST_ASIAN_PROPORTIONAL },
+	{ "ruby", CSS_FONT_VARIANT_EAST_ASIAN, 0x20U, 0x20U },
+	{ "sub", CSS_FONT_VARIANT_POSITION, 0x3U, 0x1U },
+	{ "super", CSS_FONT_VARIANT_POSITION, 0x3U, 0x2U },
+	{ "text", CSS_FONT_VARIANT_EMOJI, 0x3U, 0x1U },
+	{ "emoji", CSS_FONT_VARIANT_EMOJI, 0x3U, 0x2U },
+	{ "unicode", CSS_FONT_VARIANT_EMOJI, 0x3U, 0x3U }
+};
+
+#define VALUES_VARIANT_WORD_COUNT	(sizeof(values_variant_words) / sizeof(values_variant_words[0]))
+
+/* The longhand of each part of font-variant, by enum css_font_variant_part. */
+static const int values_variant_properties[CSS_FONT_VARIANT_ALL] = {
+	CSS_PROP_FONT_VARIANT_LIGATURES, CSS_PROP_FONT_VARIANT_CAPS, CSS_PROP_FONT_VARIANT_ALTERNATES,
+	CSS_PROP_FONT_VARIANT_NUMERIC, CSS_PROP_FONT_VARIANT_EAST_ASIAN, CSS_PROP_FONT_VARIANT_POSITION,
+	CSS_PROP_FONT_VARIANT_EMOJI
+};
+
+/* The words of scroll-snap-type's axis. */
 static const struct values_keyword values_snap_axis[] = {
 	{ "x", CSS_SNAP_X },
 	{ "y", CSS_SNAP_Y },
@@ -1461,6 +1524,10 @@ static const struct values_keyword values_cursor[] = {
 	{ "grabbing", CSS_CURSOR_GRABBING },
 	{ "zoom-in", CSS_CURSOR_ZOOM_IN },
 	{ "zoom-out", CSS_CURSOR_ZOOM_OUT },
+	{ "-webkit-grab", CSS_CURSOR_GRAB },
+	{ "-webkit-grabbing", CSS_CURSOR_GRABBING },
+	{ "-webkit-zoom-in", CSS_CURSOR_ZOOM_IN },
+	{ "-webkit-zoom-out", CSS_CURSOR_ZOOM_OUT },
 	{ NULL, 0 }
 };
 
@@ -2186,6 +2253,7 @@ static int values_rgb_function(const struct css_token *tokens, size_t count, uin
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int css_parse_color_value(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_mix_color(const struct css_token *tokens, size_t count, struct css_color *color);
 static int values_mix_split(const struct css_token *tokens, size_t count, size_t starts[3], size_t ends[3], size_t *parts);
 static void values_mix_channels_of(const struct css_color *color, int space, double channels[4]);
 static int values_color_into(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -2357,6 +2425,9 @@ static int values_oblique_degrees(const struct css_token *tokens, size_t count, 
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
 static int values_canonical_size_adjust(const struct vm_string *value, struct wb_units *out, int *handled);
+static const struct values_variant_word *values_variant_find(const struct css_token *token);
+static int values_font_variant(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
+static int values_variant_canonical(const struct vm_string *value, struct wb_units *out, int *handled);
 static int values_calc_constant(const struct css_token *token, float *number);
 static int values_border_radius(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_text_stroke(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2912,68 +2983,8 @@ css_parse_property(
 		return values_list_style_shorthand(parse, tokens, count, out, out_count);
 	case SHORT_FONT:
 		return css_parse_font(parse, tokens, count, out, out_count);
-	case SHORT_FONT_VARIANT: {
-		struct css_value reset;
-		struct css_value fv;
-		size_t fi;
-		size_t fwords;
-		const struct css_token *ftok;
-		int fprop;
-
-		memset(&reset, 0, sizeof(reset));
-		reset.kind = CSS_VALUE_KEYWORD;
-		reset.keyword = 0;
-		fwords = 0;
-		ftok = NULL;
-		for (fi = 0; fi < count; fi++) {
-			if (tokens[fi].type == CSS_TOKEN_WHITESPACE)
-				continue;
-			fwords++;
-			if (ftok == NULL)
-				ftok = &tokens[fi];
-		}
-		if (fwords == 0 || ftok == NULL)
-			return EINVAL;
-		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "normal")) {
-			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &reset);
-			for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
-				values_add(out, out_count, fprop, &reset);
-			return 0;
-		}
-		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "none")) {
-			fv = reset;
-			fv.keyword = 1;
-			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &reset);
-			values_add(out, out_count, CSS_PROP_FONT_VARIANT_LIGATURES, &fv);
-			for (fprop = CSS_PROP_FONT_VARIANT_NUMERIC; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
-				values_add(out, out_count, fprop, &reset);
-			return 0;
-		}
-		if (fwords == 1U && ftok->type == CSS_TOKEN_IDENT && css_ident_equal(ftok, "small-caps")) {
-			fv = reset;
-			fv.keyword = 1;
-			values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &fv);
-			for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
-				values_add(out, out_count, fprop, &reset);
-			return 0;
-		}
-		/* Any other valid font-variant keyword(s) set a non-shorthand variant so computed font is empty. */
-		for (fi = 0; fi < count; fi++) {
-			if (tokens[fi].type == CSS_TOKEN_WHITESPACE)
-				continue;
-			if (tokens[fi].type != CSS_TOKEN_IDENT && tokens[fi].type != CSS_TOKEN_FUNCTION)
-				return EINVAL;
-			if (tokens[fi].type == CSS_TOKEN_IDENT &&
-			    (css_ident_equal(&tokens[fi], "normal") || css_ident_equal(&tokens[fi], "none")))
-				return EINVAL;
-		}
-		fv = reset;
-		fv.keyword = 2;
-		values_add(out, out_count, CSS_PROP_FONT_VARIANT_CAPS, &fv);
-		for (fprop = CSS_PROP_FONT_VARIANT_LIGATURES; fprop <= CSS_PROP_FONT_VARIANT_EMOJI; fprop++)
-			values_add(out, out_count, fprop, &reset);
-		return 0;
-	}
+	case SHORT_FONT_VARIANT:
+		return values_font_variant(tokens, count, out, out_count);
 	case SHORT_MARGIN_INLINE:
 		return values_pair(parse, CSS_PROP_MARGIN_INLINE_START, CSS_PROP_MARGIN_INLINE_END, tokens, count, out, out_count);
 	case SHORT_MARGIN_BLOCK:
@@ -3573,7 +3584,7 @@ values_mix_part(
 	} else {
 		/* The color first, and the percentage, if any, after it. */
 		rest = first + length;
-		error = css_parse_color_value(tokens + first, rest - first, color);
+		error = values_mix_color(tokens + first, rest - first, color);
 		if (error != 0)
 			return error;
 		rest = values_skip_space(tokens, count, rest);
@@ -3599,7 +3610,7 @@ values_mix_part(
 	rest = values_skip_space(tokens, count, first + length);
 	if (rest >= count)
 		return EINVAL;
-	error = css_parse_color_value(tokens + rest, count - rest, color);
+	error = values_mix_color(tokens + rest, count - rest, color);
 	if (error != 0)
 		return error;
 	return color->current ? EINVAL : 0;
@@ -3660,6 +3671,8 @@ values_mix_channels_of(
 		memcpy(channels, color->own, sizeof(color->own));
 		channels[3] = color->alpha;
 		for (index = 0; index < 4; index++) {
+			if ((space == CSS_COLOR_SPACE_HSL || space == CSS_COLOR_SPACE_HWB) && (index == 1 || index == 2))
+				channels[index] /= 100.0;
 			if (color->none & (1U << index))
 				channels[index] = NAN;
 		}
@@ -4749,6 +4762,34 @@ css_parse_color_value(
 	if (error != 0)
 		return error;
 	css_color_unpack(packed, color);
+	return 0;
+}
+
+/*
+ * Parses one color of a color-mix(): rgb(), hsl() and hwb() of the syntax without commas keep the components they are
+ * written with (unrounded, a missing one noted), which a color of its own rounds to 8 bits.
+ */
+static int
+values_mix_color(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_color *color)
+{
+	const struct values_color_function *function;
+	int error;
+
+	/* A valid color, as it is read alone. */
+	error = css_parse_color_value(tokens, count, color);
+	if (error != 0 || tokens[0].type != CSS_TOKEN_FUNCTION || values_color_relative(tokens, count))
+		return error;
+	function = values_color_function_find(&tokens[0]);
+	if (function->kind != VALUES_COLOR_LEGACY && function->space != CSS_COLOR_SPACE_HWB)
+		return 0;
+
+	/* Its components; the syntax with commas has none of these. */
+	error = values_modern_arguments(tokens + 1, count - 1U, function->space, 1.0, function->space == CSS_COLOR_SPACE_SRGB, color);
+	if (error != 0)
+		return css_parse_color_value(tokens, count, color);
 	return 0;
 }
 
@@ -6648,6 +6689,12 @@ css_value_canonical(
 	int error;
 
 	*handled = 0;
+
+	/* font-variant's words are written in the order of its longhands. */
+	if (vm_string_equal_ascii(name, "font-variant")) {
+		error = values_variant_canonical(value, out, handled);
+		return error;
+	}
 
 	/* font-size-adjust is written without its default metric. */
 	if (vm_string_equal_ascii(name, "font-size-adjust")) {
@@ -11248,22 +11295,40 @@ values_single(
 
 	/* Font sub-properties tracked for computed font shorthand serialization. */
 	if (property >= CSS_PROP_FONT_VARIANT_CAPS && property <= CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
-		if (property == CSS_PROP_FONT_VARIANT_CAPS) {
-			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
-				return EINVAL;
+		if (property == CSS_PROP_FONT_VARIANT_CAPS ||
+		    (property >= CSS_PROP_FONT_VARIANT_LIGATURES && property <= CSS_PROP_FONT_VARIANT_EMOJI)) {
+			const struct values_variant_word *found;
+			size_t words;
+			unsigned bits;
+
 			value->kind = CSS_VALUE_KEYWORD;
-			if (css_ident_equal(&tokens[0], "normal"))
+			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
 				value->keyword = 0;
-			else if (css_ident_equal(&tokens[0], "small-caps"))
-				value->keyword = 1;
-			else if (css_ident_equal(&tokens[0], "all-small-caps") ||
-			    css_ident_equal(&tokens[0], "petite-caps") ||
-			    css_ident_equal(&tokens[0], "all-petite-caps") ||
-			    css_ident_equal(&tokens[0], "unicase") ||
-			    css_ident_equal(&tokens[0], "titling-caps"))
-				value->keyword = 2;
-			else
+				return 0;
+			}
+
+			/* Each word adds its bits, at most one of each group; a function of alternates is noted only. */
+			bits = 0U;
+			words = 0;
+			for (word = 0; word < count; word++) {
+				if (tokens[word].type == CSS_TOKEN_WHITESPACE)
+					continue;
+				words++;
+				if (property == CSS_PROP_FONT_VARIANT_ALTERNATES && tokens[word].type == CSS_TOKEN_FUNCTION) {
+					bits |= CSS_FONT_ALTERNATES_OTHER;
+					word += values_function_length(&tokens[word], count - word) - 1U;
+					continue;
+				}
+				found = values_variant_find(&tokens[word]);
+				if (found == NULL || values_variant_properties[found->part] != property || (bits & found->group) != 0U)
+					return EINVAL;
+				bits |= found->bits;
+			}
+
+			/* font-variant-ligatures: none stands alone. */
+			if (words == 0 || (words != 1U && (bits & CSS_FONT_LIGATURES_NONE) != 0U))
 				return EINVAL;
+			value->keyword = (int)bits;
 			return 0;
 		}
 		if (property == CSS_PROP_FONT_STRETCH) {
@@ -11307,29 +11372,6 @@ values_single(
 				return EINVAL;
 			return 0;
 		}
-		if (property == CSS_PROP_FONT_VARIANT_POSITION) {
-			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
-				return EINVAL;
-			if (css_ident_equal(&tokens[0], "normal"))
-				value->keyword = 0;
-			else if (css_ident_equal(&tokens[0], "sub") || css_ident_equal(&tokens[0], "super"))
-				value->keyword = 1;
-			else
-				return EINVAL;
-			return 0;
-		}
-		if (property == CSS_PROP_FONT_VARIANT_EMOJI) {
-			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
-				return EINVAL;
-			if (css_ident_equal(&tokens[0], "normal"))
-				value->keyword = 0;
-			else if (css_ident_equal(&tokens[0], "text") || css_ident_equal(&tokens[0], "emoji") ||
-			    css_ident_equal(&tokens[0], "unicode"))
-				value->keyword = 1;
-			else
-				return EINVAL;
-			return 0;
-		}
 		if (property == CSS_PROP_FONT_OPTICAL_SIZING) {
 			if (count != 1U || tokens[0].type != CSS_TOKEN_IDENT)
 				return EINVAL;
@@ -11350,7 +11392,8 @@ values_single(
 			}
 			if (tokens[0].type == CSS_TOKEN_STRING) {
 				value->keyword = 1;
-				return 0;
+				value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+				return value->ident != NULL ? 0 : ENOMEM;
 			}
 			return EINVAL;
 		}
@@ -11575,97 +11618,8 @@ values_single(
 			wb_units_release(&text);
 			return value->ident != NULL ? 0 : ENOMEM;
 		}
-		/* font-variant-ligatures, -numeric, -east-asian, -alternates. */
-		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "normal")) {
-			value->keyword = 0;
-			return 0;
-		}
-		if (property == CSS_PROP_FONT_VARIANT_LIGATURES && count == 1U &&
-		    tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
-			value->keyword = 1;
-			return 0;
-		}
-		/* Something other than normal; proportional-width adds bit 1, whose glyphs' forms it asks for. */
-		value->keyword = 1;
-		{
-			unsigned seen_groups;
-			unsigned group_bit;
-			int proportional;
-
-			seen_groups = 0;
-			for (word = 0; word < count; word++) {
-				if (tokens[word].type == CSS_TOKEN_WHITESPACE)
-					continue;
-				if (property == CSS_PROP_FONT_VARIANT_ALTERNATES && tokens[word].type == CSS_TOKEN_FUNCTION) {
-					size_t flen = values_function_length(&tokens[word], count - word);
-					word += flen - 1U;
-					continue;
-				}
-				if (tokens[word].type != CSS_TOKEN_IDENT)
-					return EINVAL;
-				group_bit = 0;
-				if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
-					if (css_ident_equal(&tokens[word], "common-ligatures") ||
-					    css_ident_equal(&tokens[word], "no-common-ligatures"))
-						group_bit = 1U << 0;
-					else if (css_ident_equal(&tokens[word], "discretionary-ligatures") ||
-					    css_ident_equal(&tokens[word], "no-discretionary-ligatures"))
-						group_bit = 1U << 1;
-					else if (css_ident_equal(&tokens[word], "historical-ligatures") ||
-					    css_ident_equal(&tokens[word], "no-historical-ligatures"))
-						group_bit = 1U << 2;
-					else if (css_ident_equal(&tokens[word], "contextual") ||
-					    css_ident_equal(&tokens[word], "no-contextual"))
-						group_bit = 1U << 3;
-					else
-						return EINVAL;
-				} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
-					if (css_ident_equal(&tokens[word], "lining-nums") ||
-					    css_ident_equal(&tokens[word], "oldstyle-nums"))
-						group_bit = 1U << 0;
-					else if (css_ident_equal(&tokens[word], "proportional-nums") ||
-					    css_ident_equal(&tokens[word], "tabular-nums"))
-						group_bit = 1U << 1;
-					else if (css_ident_equal(&tokens[word], "diagonal-fractions") ||
-					    css_ident_equal(&tokens[word], "stacked-fractions"))
-						group_bit = 1U << 2;
-					else if (css_ident_equal(&tokens[word], "ordinal"))
-						group_bit = 1U << 3;
-					else if (css_ident_equal(&tokens[word], "slashed-zero"))
-						group_bit = 1U << 4;
-					else
-						return EINVAL;
-				} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
-					if (css_ident_equal(&tokens[word], "jis78") ||
-					    css_ident_equal(&tokens[word], "jis83") ||
-					    css_ident_equal(&tokens[word], "jis90") ||
-					    css_ident_equal(&tokens[word], "jis04") ||
-					    css_ident_equal(&tokens[word], "simplified") ||
-					    css_ident_equal(&tokens[word], "traditional"))
-						group_bit = 1U << 0;
-					else if (css_ident_equal(&tokens[word], "full-width") ||
-					    css_ident_equal(&tokens[word], "proportional-width"))
-						group_bit = 1U << 1;
-					else if (css_ident_equal(&tokens[word], "ruby"))
-						group_bit = 1U << 2;
-					else
-						return EINVAL;
-					proportional = css_ident_equal(&tokens[word], "proportional-width");
-					if (proportional)
-						value->keyword |= 2;
-				} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
-					if (!css_ident_equal(&tokens[word], "historical-forms"))
-						return EINVAL;
-					group_bit = 1U << 0;
-				}
-				if (group_bit != 0) {
-					if ((seen_groups & group_bit) != 0)
-						return EINVAL;
-					seen_groups |= group_bit;
-				}
-			}
-		}
-		return 0;
+		/* No other property reaches here. */
+		return EINVAL;
 	}
 
 	/* clip-path takes a shape. */
@@ -14012,6 +13966,218 @@ values_border_image(
 	values_add(out, made, CSS_PROP_BORDER_IMAGE_REPEAT, &repeat);
 
 	/* Succeeded: the longhands are declared. */
+	return 0;
+}
+
+/* Finds the word of a font-variant longhand a token is, or NULL. */
+static const struct values_variant_word *
+values_variant_find(
+	const struct css_token *token)
+{
+	size_t index;
+
+	/* Only a word can be one. */
+	if (token->type != CSS_TOKEN_IDENT)
+		return NULL;
+
+	/* Looks the word up among those of every longhand. */
+	for (index = 0; index < VALUES_VARIANT_WORD_COUNT; index++) {
+		if (css_ident_equal(token, values_variant_words[index].word))
+			return &values_variant_words[index];
+	}
+
+	/* Succeeded: it is none of them. */
+	return NULL;
+}
+
+/* Shares out font-variant into its longhands: normal, none, or words of any of them in any order. */
+static int
+values_font_variant(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *out_count)
+{
+	const struct values_variant_word *found;
+	const struct css_token *first;
+	struct css_value value;
+	unsigned bits[CSS_FONT_VARIANT_ALL];
+	size_t words;
+	size_t index;
+	int part;
+	int normal;
+	int none;
+
+	/* Counts the words, keeping the first. */
+	memset(bits, 0, sizeof(bits));
+	words = 0;
+	first = NULL;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		words++;
+		if (first == NULL)
+			first = &tokens[index];
+	}
+	if (first == NULL)
+		return EINVAL;
+
+	/* normal and none stand alone; none turns the ligatures off. */
+	normal = 0;
+	none = 0;
+	if (words == 1U && first->type == CSS_TOKEN_IDENT) {
+		normal = css_ident_equal(first, "normal");
+		none = css_ident_equal(first, "none");
+	}
+	if (none)
+		bits[CSS_FONT_VARIANT_LIGATURES] = CSS_FONT_LIGATURES_NONE;
+
+	/* Else each word goes to its longhand, at most one of each group; a function is one of alternates. */
+	for (index = 0; !normal && !none && index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
+			bits[CSS_FONT_VARIANT_ALTERNATES] |= CSS_FONT_ALTERNATES_OTHER;
+			index += values_function_length(&tokens[index], count - index) - 1U;
+			continue;
+		}
+		found = values_variant_find(&tokens[index]);
+		if (found == NULL || found->bits == CSS_FONT_LIGATURES_NONE || (bits[found->part] & found->group) != 0U)
+			return EINVAL;
+		bits[found->part] |= found->bits;
+	}
+
+	/* Every longhand is set, those not named to normal. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	for (part = 0; part < CSS_FONT_VARIANT_ALL; part++) {
+		value.keyword = (int)bits[part];
+		values_add(out, out_count, values_variant_properties[part], &value);
+	}
+
+	/* Succeeded: the longhands are given. */
+	return 0;
+}
+
+/*
+ * Writes the words of a font-variant value in the order of its longhands.  A
+ * value with anything but those words (normal, a css-wide word, var()) is left
+ * as it is written (*handled stays 0).
+ */
+static int
+values_variant_canonical(
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	const struct values_variant_word *found;
+	struct wb_arena arena;
+	struct wb_units units;
+	struct css_token *tokens;
+	unsigned char named[VALUES_VARIANT_WORD_COUNT];
+	size_t count;
+	size_t index;
+	size_t words;
+	int error;
+
+	/* Splits the value into its words. */
+	wb_units_init(&units);
+	wb_arena_init(&arena, 0);
+	words = 0;
+	memset(named, 0, sizeof(named));
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+
+	/* Notes which of the table's words the value names; any other token ends the rewrite. */
+	for (index = 0; error == 0 && index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE || tokens[index].type == CSS_TOKEN_EOF)
+			continue;
+		found = values_variant_find(&tokens[index]);
+		if (found == NULL) {
+			words = 0;
+			break;
+		}
+		named[found - values_variant_words] = 1U;
+		words++;
+	}
+
+	/* Writes them back in the table's order, when there are words to order. */
+	if (error == 0 && words > 1U) {
+		*handled = 1;
+		for (index = 0; error == 0 && index < VALUES_VARIANT_WORD_COUNT; index++) {
+			if (named[index] == 0U)
+				continue;
+			if (out->length != 0)
+				error = shape_put(out, " ");
+			if (error == 0)
+				error = shape_put(out, values_variant_words[index].word);
+		}
+	}
+	wb_arena_release(&arena);
+	wb_units_release(&units);
+	return error;
+}
+
+/*
+ * Writes the value of one part of font-variant as a style keeps it, or of the
+ * whole shorthand (CSS_FONT_VARIANT_ALL): the words of the bits set, in order,
+ * or normal.  The shorthand writes nothing for ligatures turned off beside
+ * another word, which it cannot say.
+ */
+int
+css_font_variant_write(
+	const struct css_style *style,
+	int part,
+	struct wb_units *out)
+{
+	unsigned bits[CSS_FONT_VARIANT_ALL];
+	size_t start;
+	size_t index;
+	unsigned others;
+	int word_part;
+	int error;
+
+	/* The bits of each longhand. */
+	bits[CSS_FONT_VARIANT_LIGATURES] = style->font_ligatures;
+	bits[CSS_FONT_VARIANT_CAPS] = style->font_variant_caps;
+	bits[CSS_FONT_VARIANT_ALTERNATES] = style->font_alternates;
+	bits[CSS_FONT_VARIANT_NUMERIC] = style->font_numeric;
+	bits[CSS_FONT_VARIANT_EAST_ASIAN] = style->font_east_asian;
+	bits[CSS_FONT_VARIANT_POSITION] = style->font_position;
+	bits[CSS_FONT_VARIANT_EMOJI] = style->font_emoji;
+
+	/* none beside another longhand's words is no value of the shorthand. */
+	others = bits[CSS_FONT_VARIANT_CAPS] | bits[CSS_FONT_VARIANT_ALTERNATES] | bits[CSS_FONT_VARIANT_NUMERIC] |
+	    bits[CSS_FONT_VARIANT_EAST_ASIAN] | bits[CSS_FONT_VARIANT_POSITION] | bits[CSS_FONT_VARIANT_EMOJI];
+	if (part == CSS_FONT_VARIANT_ALL && (bits[CSS_FONT_VARIANT_LIGATURES] & CSS_FONT_LIGATURES_NONE) != 0U && others != 0U)
+		return 0;
+
+	/* The words whose bits are set, in the table's order. */
+	start = out->length;
+	for (index = 0; index < VALUES_VARIANT_WORD_COUNT; index++) {
+		word_part = values_variant_words[index].part;
+		if (part != CSS_FONT_VARIANT_ALL && word_part != part)
+			continue;
+		if ((bits[word_part] & values_variant_words[index].group) != values_variant_words[index].bits)
+			continue;
+		error = 0;
+		if (out->length != start)
+			error = shape_put(out, " ");
+		if (error == 0)
+			error = shape_put(out, values_variant_words[index].word);
+		if (error != 0)
+			return error;
+	}
+
+	/* A longhand with no word set is normal. */
+	if (out->length == start) {
+		error = shape_put(out, "normal");
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the value is written. */
 	return 0;
 }
 
@@ -18820,17 +18986,18 @@ values_calc_sum(
 			continue;
 		}
 
-		/* A zero number counts as a length; any other number with a length spoils the sum. */
+		/* A number and a length do not add, the number zero included; zero leaves a ratio, itself a number, as it is. */
 		if (term->is_number) {
-			if (term->number != 0)
+			if (term->number != 0 || !right.sum.is_ratio)
 				return EINVAL;
 			memset(&term->sum, 0, sizeof(term->sum));
+			term->sum.is_ratio = 1;
 			term->is_number = 0;
 		}
 
 		/* The same for the right side. */
 		if (right.is_number) {
-			if (right.number != 0)
+			if (right.number != 0 || !term->sum.is_ratio)
 				return EINVAL;
 			continue;
 		}
@@ -21519,8 +21686,8 @@ values_content(
 
 /*
  * Parses counter-reset, counter-increment or counter-set: none, or counter names each with an optional integer (the
- * fallback when it is left out: 1 for counter-increment, else 0).  A name that is none or a reserved word, a number that is
- * not an integer and any other token make it invalid.  Operations past the room there is are dropped.
+ * fallback when it is left out: 1 for counter-increment, else 0), which may be a calculation.  A name that is none or a
+ * reserved word, a number that is not an integer and any other token make it invalid.  Operations past the room there is are dropped.
  */
 static int
 values_counters(
@@ -21531,8 +21698,11 @@ values_counters(
 	struct css_value *value)
 {
 	struct css_counter_list *list;
+	struct css_value calculated;
 	size_t index;
+	size_t used;
 	double number;
+	int error;
 
 	/* none. */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
@@ -21562,17 +21732,32 @@ values_counters(
 			list->ops[list->count].value = fallback;
 		}
 		index = values_skip_space(tokens, count, index + 1U);
+		used = 0;
+		number = 0.0;
 		if (index < count && tokens[index].type == CSS_TOKEN_NUMBER) {
 			if (!tokens[index].integer)
 				return EINVAL;
 			number = tokens[index].number;
+			used = 1;
+		} else if (index < count && tokens[index].type == CSS_TOKEN_FUNCTION) {
+			/* A calculation of numbers, rounded to an integer. */
+			used = values_function_length(tokens + index, count - index);
+			if (used == 0 || !values_unitless_function(tokens + index, used))
+				return EINVAL;
+			memset(&calculated, 0, sizeof(calculated));
+			error = values_calc(parse, CSS_PROP_ORDER, tokens + index, used, &calculated);
+			if (error != 0 || calculated.kind != CSS_VALUE_NUMBER)
+				return EINVAL;
+			number = floor((double)calculated.number + 0.5);
+		}
+		if (used != 0) {
 			if (number > 2147483647.0)
 				number = 2147483647.0;
 			if (number < -2147483647.0)
 				number = -2147483647.0;
 			if (list->count < CSS_COUNTER_OPS)
 				list->ops[list->count].value = (int)number;
-			index++;
+			index += used;
 		}
 		if (list->count < CSS_COUNTER_OPS)
 			list->count++;

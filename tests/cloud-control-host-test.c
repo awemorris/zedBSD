@@ -73,6 +73,7 @@ static void test_pages(void);
 static void test_marks(void);
 static void test_trash(void);
 static void test_again(void);
+static void check_progress(struct stage *stage);
 static void test_quick(void);
 static void test_ending(void);
 
@@ -840,6 +841,39 @@ test_again(void)
 	finish(&stage);
 }
 
+/* A row of an upload under way says how much of it the service has, and it grows. */
+static void
+check_progress(
+	struct stage *stage)
+{
+	struct mj_value *answer;
+	struct mj_value *row;
+	int64_t first;
+	int64_t done;
+	int64_t deadline;
+
+	deadline = mono_ms() + 60000;
+	first = -1;
+	done = 0;
+	while (mono_ms() < deadline) {
+		answer = files(stage, "moving", NULL);
+		row = row_count(answer) > 0 ? row_at(answer, 0) : NULL;
+		done = 0;
+		if (row != NULL) {
+			CHECK(number_of(row, "total") == 100 * 1024 * 1024);
+			done = number_of(row, "done");
+			CHECK(done >= 0 && done <= number_of(row, "total"));
+		}
+		mj_free(answer);
+		if (first < 0 && done > 0)
+			first = done;
+		if (first >= 0 && done > first)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(first > 0 && done > first);
+}
+
 /* During an upload of 100 MB every operation is answered within 200 ms. */
 static void
 test_quick(void)
@@ -860,6 +894,7 @@ test_quick(void)
 	plan("{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":null,\"do\":{\"delay_ms\":1000}}");
 	CHECK(command(&stage.child, NULL, 0U, "fill\t%s\tzq-big.bin\t100", stage.place.mount) == 0);
 	sleep_ms(2000);
+	check_progress(&stage);
 	worst = 0;
 	for (round = 0; round < 3; round++) {
 		for (step = 0; step < 6; step++) {

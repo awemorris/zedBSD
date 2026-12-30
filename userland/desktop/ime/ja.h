@@ -670,6 +670,8 @@ int ja_user_save_later(const struct ja_user *user);
 void ja_inflect_ends(const struct ja_text *text, size_t stem_end, char consonant, bool adjective, bool *ends);
 void ja_inflect_conjugated_ends(const struct ja_text *text, size_t stem_end, char consonant, enum ja_conjugation conjugation, bool *ends);
 void ja_inflect_suru_ends(const struct ja_text *text, size_t start, bool *ends);
+void ja_inflect_honorific_ends(const struct ja_text *text, size_t start, bool *ends);
+void ja_inflect_continuative_ends(const struct ja_text *text, size_t stem_end, char consonant, enum ja_conjugation conjugation, bool *ends);
 void ja_inflect_kuru_ends(const struct ja_text *text, size_t start, bool *ends);
 void ja_inflect_kana_verb_ends(const struct ja_text *text, size_t start, bool *ends);
 size_t ja_inflect_kana_verb_stem(const struct ja_text *text, size_t start, size_t end);

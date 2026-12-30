@@ -28,6 +28,8 @@ msg	Favorites	Favoris
 msg	Locations	Emplacements
 # userland/desktop/locale/files.keys:17
 msg	Devices	Appareils
+# userland/desktop/locale/files.keys:18
+msg	Cloud	Cloud
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	Pas encore sur cet ordinateur
 # userland/desktop/locale/files.keys:20
@@ -155,3 +157,18 @@ ctx	month	Sep	sept.
 ctx	month	Oct	oct.
 ctx	month	Nov	nov.
 ctx	month	Dec	déc.
+# userland/desktop/files/extract.c, ui-context.c and ui-menu.c, extracting archives
+msg	Extract	Extraire
+msg	Put it back first to extract it.	Remettez-le d'abord à sa place pour l'extraire.
+msg	Too many archives are waiting to be extracted.	Trop d'archives attendent d'être extraites.
+msg	Out of memory	Mémoire insuffisante
+msg	Extracting "{1}"...	Extraction de « {1} »…
+msg	Couldn't extract "{1}": {2}	Impossible d'extraire « {1} » : {2}
+msg	Stopped.	Arrêté.
+msg	Stopped. What was extracted is in "{1}".	Arrêté. Ce qui a été extrait se trouve dans « {1} ».
+msg	Couldn't extract "{1}".	Impossible d'extraire « {1} ».
+msg	Some items in "{1}" couldn't be extracted.	Certains éléments de « {1} » n'ont pas pu être extraits.
+msg	What was extracted is in "{1}".	Ce qui a été extrait se trouve dans « {1} ».
+msg	Extracted "{1}"	« {1} » extrait
+msg	This system can't open ZIP archives.	Ce système ne peut pas ouvrir les archives ZIP.
+msg	This system can't open tar archives.	Ce système ne peut pas ouvrir les archives tar.

@@ -16,10 +16,13 @@
  * touched at all.
  *
  * Threads of one account: the daemon's own thread for the account (begin, the
- * rounds, end), one that sends the changes, one that takes the table's commits
- * into the tree, and four that serve the mount.  run_lock guards the list of
+ * rounds, end), three that send the changes, one that takes the table's
+ * commits into the tree, one that keeps the account (progress, old copies,
+ * bytes not rescued yet) and four that serve the mount.
+ * While the mount is refused because a program still holds an earlier one, one
+ * more wakes the daemon's thread to try again.  run_lock guards the list of
  * runs and nothing else; it is innermost, and nothing is called while it is
- * held.
+ * held.  A run's rescue_lock is outside the account's and the store's locks.
  */
 
 #include "userland/desktop/cloudsync/run.h"
@@ -50,9 +53,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define RUN_SERVERS		4
+#define RUN_SENDERS		3		/* a large file on one does not hold up the others */
 #define RUN_FETCH_LINES		3
 #define RUN_PLACES		99U		/* "OneDrive" to "OneDrive 99" */
 #define RUN_BOOT_BYTES		32U
@@ -66,9 +71,26 @@
 #define RUN_SPACE_MS		600000LL
 #define RUN_SPACE_BLOCK		4096ULL
 #define RUN_SPACE_NODES		1000000ULL
+#define RUN_KEEP_MS		1000LL		/* the keeper looks this often */
+#define RUN_ROOM_MS		600000LL	/* old copies go when the disk is short */
+#define RUN_RESCUE_MS		300000LL	/* bytes not rescued are tried again */
+#define RUN_GROWN_MS		30000LL		/* the disk's free space is looked at, for a rescue */
+#define RUN_GROWN_BYTES		(16ULL * 1024ULL * 1024ULL)
+#define RUN_MOUNT_RETRY_MS	2000LL		/* a busy mount is tried again */
+#define RUN_MOUNT_SLOW_MS	30000LL		/* ... less often once busy this long */
+#define RUN_MOUNT_SLOW_AFTER_MS	600000LL
+#define RUN_LEAST_MS		100LL		/* of a time scaled for the tests */
+
+/* The tests run the daemon's clock faster (see libonline's daemon.c). */
+#ifndef OL_DAEMON_TIME_DIV
+#define OL_DAEMON_TIME_DIV	1LL
+#endif
 
 /* The table's key of the folder the store's strays are copied into, once made. */
 #define RUN_RESCUE_KEY		"k/rescue"
+
+/* The table's key that says it was found damaged and the store has not yet recovered. */
+#define RUN_DAMAGED_KEY		"k/damaged"
 
 /* The most accounts cl_run_each takes at once. */
 #define RUN_EACH_MAX		32U
@@ -77,6 +99,30 @@
 struct run_work {
 	void (*job)(void *context, struct cl_run_view *view, struct cl_line *line);
 	void *context;
+};
+
+/* One of the threads that send, with its own line. */
+struct run_sender {
+	struct cl_run *run;
+	struct cl_line line;
+	pthread_t thread;
+};
+
+/* An upload of the batch under way, for the progress the daemon shows. */
+struct run_upload {
+	uint64_t seq;
+	uint64_t size;
+	int queued;				/* seen in this look at the queue */
+};
+
+/* The uploads under way, and what of the batch is done.  The keeper's own. */
+struct run_batch {
+	struct run_upload *uploads;
+	size_t count;
+	size_t room;
+	uint64_t finished;			/* bytes of the uploads that left the queue done */
+	int64_t done;				/* the last told */
+	int64_t total;
 };
 
 /*
@@ -89,7 +135,7 @@ struct cl_run {
 	unsigned service;
 	char id[33];
 	const struct ol_service *row;
-	unsigned damaged;			/* what the daemon said at begin, for the store */
+	unsigned damaged;			/* the table was damaged and the store has not yet recovered */
 
 	/* The service. */
 	struct cl_onedrive *onedrive;
@@ -97,10 +143,10 @@ struct cl_run {
 	const struct cl_remote *remote;
 	void *remote_ctx;
 
-	/* The lines: the account's thread, the fetches, the sender. */
+	/* The lines: the account's thread, the fetches; each sender has its own. */
 	struct cl_line round_line;
 	struct cl_line fetch_lines[RUN_FETCH_LINES];
-	struct cl_line send_line;
+	struct run_sender senders[RUN_SENDERS];
 
 	/* The account, as far as it is put together. */
 	int assembled;				/* 1: the account is mounted */
@@ -120,11 +166,29 @@ struct cl_run {
 	int stopping;				/* atomic */
 	int gone;				/* atomic: the mount is gone */
 	pthread_t watcher;
-	pthread_t sender;
+	pthread_t keeper;
 	pthread_t servers[RUN_SERVERS];
 	int watching;
-	int sending;
+	int keeping;
+	int sending;				/* how many senders run */
 	int serving;
+
+	/* The mount while it is refused as busy: the thread that wakes the daemon's to try again. */
+	int busy;				/* the last assembly found the mount busy */
+	int retry_pipe[2];
+	pthread_t retrier;
+	int retrying;
+	int64_t busy_since;
+
+	/* One copy into the rescue folder at a time: the keeper's and the control's. */
+	pthread_mutex_t rescue_lock;
+
+	/* The daemon's wakes for the queue's counts, the senders'; guarded by wake_lock. */
+	pthread_mutex_t wake_lock;
+	size_t wake_waiting;
+	size_t wake_blocked;
+	int64_t woke;
+	int wake_pending;
 
 	/* The control's: calls of cl_run_each under way, and work for the sender. */
 	unsigned users;				/* guarded by run_lock */
@@ -145,7 +209,7 @@ static char boot_value[RUN_BOOT_BYTES + 1U];	/* guarded by place_lock; "" until 
 
 static struct cl_run *run_find(struct ol_worker *worker);
 static void run_view(struct cl_run *run, struct cl_run_view *view);
-static void run_jobs(struct cl_run *run);
+static void run_jobs(struct cl_run *run, struct cl_line *line);
 static void run_drop_jobs(struct cl_run *run);
 static struct cl_account *run_published(void *context);
 static int run_open(struct ol_worker *worker, struct cl_run **run);
@@ -176,9 +240,23 @@ static const char *run_language_locked(void);
 static void run_word(void *context, enum cl_word which, char *out, size_t room);
 static int run_is_conflict_word(void *context, const char *word, size_t length);
 static void run_rescue_strays(struct cl_run *run);
+static void run_rescue_locked(struct cl_run *run);
+static int run_strays(struct cl_store *store, uint64_t **files, size_t *count);
+static int run_stray_left(struct cl_store *store, uint64_t file);
+static int run_damaged(struct cl_run *run);
+static void run_damage_done(struct cl_run *run);
+static int run_mount_later(struct cl_run *run);
+static void run_retry_stop(struct cl_run *run);
+static void *run_retry(void *argument);
+static void *run_keep(void *argument);
+static void run_progress(struct cl_run *run, struct run_batch *batch);
+static int run_batch_look(struct cl_run *run, struct run_batch *batch);
+static int run_batch_put(struct run_batch *batch, uint64_t seq, uint64_t size);
+static uint64_t run_disk_free(const char *path);
+static int64_t run_scaled(int64_t ms);
 static void *run_watch(void *argument);
 static void *run_send(void *argument);
-static void run_send_wake(struct cl_run *run, size_t *waiting, size_t *blocked, int64_t *woke, int *pending);
+static int run_send_wake(struct cl_run *run);
 static void *run_serve(void *argument);
 static void run_pause(const struct cl_run *run, int milliseconds);
 static void run_space(struct cl_run *run);
@@ -235,14 +313,16 @@ cl_run_begin(
 	if (known == 0)
 		return 0;
 
-	/* The rest of the account. */
+	/* The rest of the account; a busy mount is tried again from the rounds. */
 	error = run_assemble(run);
+	if (error != 0 && run->busy != 0)
+		error = run_mount_later(run);
 	if (error != 0) {
 		run_close(run);
 		return error;
 	}
 
-	/* Succeeded: the account is mounted. */
+	/* Succeeded: the account is mounted, or waits for its mount. */
 	return 0;
 }
 
@@ -256,6 +336,7 @@ cl_run_round(
 	struct ol_outcome *outcome)
 {
 	struct cl_run *run;
+	int known;
 	int again;
 	int gone;
 	int cancelled;
@@ -278,19 +359,37 @@ cl_run_round(
 		return;
 	}
 
-	/* The first round that learns the top's id mounts the account. */
+	/* The first round that learns the top's id mounts the account; so does the one after a busy mount. */
 	if (run->assembled == 0) {
-		error = run_root_ask(run, outcome);
-		if (error != 0 || outcome->kind != OL_DONE) {
+		error = run_root_known(ol_worker_db(worker), &known);
+		if (error != 0) {
+			outcome->kind = OL_FAILED;
 			errno = error;
 			return;
 		}
+		if (known == 0) {
+			error = run_root_ask(run, outcome);
+			if (error != 0 || outcome->kind != OL_DONE) {
+				errno = error;
+				return;
+			}
+		}
 		error = run_assemble(run);
+		if (error != 0 && run->busy != 0) {
+			/* Shown as waiting; nothing is read while the mount is busy. */
+			error = run_mount_later(run);
+			if (error == 0) {
+				outcome->kind = OL_SERVER;
+				errno = 0;
+				return;
+			}
+		}
 		if (error != 0) {
 			outcome->kind = OL_FAILED;
 			errno = EIO;
 			return;
 		}
+		run_retry_stop(run);
 	}
 
 	/* The changes, a page at a time while there are more. */
@@ -623,13 +722,30 @@ run_open(
 	made->damaged = (unsigned)ol_worker_damaged(worker);
 	made->stop_pipe[0] = -1;
 	made->stop_pipe[1] = -1;
+	made->retry_pipe[0] = -1;
+	made->retry_pipe[1] = -1;
+	error = pthread_mutex_init(&made->rescue_lock, NULL);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
+	error = pthread_mutex_init(&made->wake_lock, NULL);
+	if (error != 0) {
+		(void)pthread_mutex_destroy(&made->rescue_lock);
+		free(made);
+		return error;
+	}
 
 	/* The service and the lines; the daemon's thread keeps its own connection. */
 	error = run_open_service(made);
 	for (at = 0; at < RUN_FETCH_LINES && error == 0; at++)
 		error = run_open_line(made, &made->fetch_lines[at]);
+	for (at = 0; at < RUN_SENDERS && error == 0; at++) {
+		made->senders[at].run = made;
+		error = run_open_line(made, &made->senders[at].line);
+	}
 	if (error == 0)
-		error = run_open_line(made, &made->send_line);
+		error = run_damaged(made);
 	if (error != 0) {
 		run_close(made);
 		return error;
@@ -747,15 +863,19 @@ run_close(
 	(void)pthread_mutex_unlock(&run_lock);
 
 	/* The account, then the lines and the service. */
+	run_retry_stop(run);
 	run_disassemble(run);
 	cl_engine_set_line(NULL);
 	for (at = 0; at < RUN_FETCH_LINES; at++)
 		run_close_line(&run->fetch_lines[at]);
-	run_close_line(&run->send_line);
+	for (at = 0; at < RUN_SENDERS; at++)
+		run_close_line(&run->senders[at].line);
 	if (run->onedrive != NULL)
 		cl_onedrive_close(run->onedrive);
 	if (run->gdrive != NULL)
 		cl_gdrive_close(run->gdrive);
+	(void)pthread_mutex_destroy(&run->wake_lock);
+	(void)pthread_mutex_destroy(&run->rescue_lock);
 	free(run);
 }
 
@@ -766,6 +886,7 @@ run_assemble(
 {
 	int error;
 
+	run->busy = 0;
 	error = run_assemble_parts(run);
 	if (error != 0)
 		run_disassemble(run);
@@ -823,6 +944,8 @@ run_assemble_parts(
 		session_options.name = "google-drive";
 	session_options.wait_seconds = RUN_MOUNT_WAIT_SECONDS;
 	error = userfs_session_open(&session_options, cl_mount_operations(), run->mount, &run->session);
+	if (error == EBUSY)
+		run->busy = 1;
 	if (error != 0)
 		return error;
 
@@ -846,6 +969,7 @@ run_assemble_parts(
 	error = cl_store_recover(run->store, cl_mount_restored, run->mount);
 	if (error != 0)
 		return error;
+	run_damage_done(run);
 	error = cl_account_attach(run->account, ol_worker_queue(run->worker), run->store);
 	if (error != 0)
 		return error;
@@ -909,10 +1033,19 @@ run_start_threads(
 	if (error != 0)
 		return error;
 	run->watching = 1;
-	error = pthread_create(&run->sender, NULL, run_send, run);
+	ol_queue_counts(ol_worker_queue(run->worker), &run->wake_waiting, &run->wake_blocked);
+	run->woke = 0;
+	run->wake_pending = 0;
+	while (run->sending < RUN_SENDERS) {
+		error = pthread_create(&run->senders[run->sending].thread, NULL, run_send, &run->senders[run->sending]);
+		if (error != 0)
+			return error;
+		run->sending++;
+	}
+	error = pthread_create(&run->keeper, NULL, run_keep, run);
 	if (error != 0)
 		return error;
-	run->sending = 1;
+	run->keeping = 1;
 	while (run->serving < RUN_SERVERS) {
 		error = pthread_create(&run->servers[run->serving], NULL, run_serve, run);
 		if (error != 0)
@@ -947,7 +1080,8 @@ run_disassemble(
 	portable_atomic_store(&run->stopping, 1, PORTABLE_RELEASE);
 	for (at = 0; at < RUN_FETCH_LINES; at++)
 		ol_cancel_set(run->fetch_lines[at].cancel);
-	ol_cancel_set(run->send_line.cancel);
+	for (at = 0; at < RUN_SENDERS; at++)
+		ol_cancel_set(run->senders[at].line.cancel);
 	if (run->account != NULL)
 		cl_account_stop(run->account);
 	if (run->stop_pipe[1] >= 0) {
@@ -957,9 +1091,13 @@ run_disassemble(
 	}
 
 	/* The threads end before what they use is closed. */
-	if (run->sending != 0)
-		(void)pthread_join(run->sender, NULL);
-	run->sending = 0;
+	while (run->sending > 0) {
+		run->sending--;
+		(void)pthread_join(run->senders[run->sending].thread, NULL);
+	}
+	if (run->keeping != 0)
+		(void)pthread_join(run->keeper, NULL);
+	run->keeping = 0;
 	run_drop_jobs(run);
 	if (run->watching != 0)
 		(void)pthread_join(run->watcher, NULL);
@@ -994,7 +1132,8 @@ run_disassemble(
 	}
 	for (at = 0; at < RUN_FETCH_LINES; at++)
 		ol_cancel_reset(run->fetch_lines[at].cancel);
-	ol_cancel_reset(run->send_line.cancel);
+	for (at = 0; at < RUN_SENDERS; at++)
+		ol_cancel_reset(run->senders[at].line.cancel);
 	portable_atomic_store(&run->stopping, 0, PORTABLE_RELEASE);
 	run->assembled = 0;
 }
@@ -1579,27 +1718,43 @@ run_is_conflict_word(
 }
 
 /*
- * Copies the files an earlier daemon left without a record into the rescue
- * folder; with none, nothing is made.  On the sending thread.
+ * Copies the files left without a record into the rescue folder; with none,
+ * nothing is made.  Each one copied gets a "restored" row among the recent.
  */
 static void
 run_rescue_strays(
 	struct cl_run *run)
 {
+	(void)pthread_mutex_lock(&run->rescue_lock);
+	run_rescue_locked(run);
+	(void)pthread_mutex_unlock(&run->rescue_lock);
+}
+
+/* The rescue itself; with the run's rescue_lock held. */
+static void
+run_rescue_locked(
+	struct cl_run *run)
+{
 	char documents[PATH_MAX];
+	char object[32];
+	char name[32];
 	char *slash;
-	uint64_t file;
-	uint64_t size;
+	uint64_t *files;
+	size_t count;
 	size_t at;
 	unsigned moved;
 	int status;
+	int left;
 	int error;
 
 	/* Nothing to restore: nothing made. */
-	at = 0U;
-	error = cl_store_strays(run->store, &at, &file, &size);
-	if (error != 0)
+	files = NULL;
+	count = 0U;
+	error = run_strays(run->store, &files, &count);
+	if (error != 0 || count == 0U) {
+		free(files);
 		return;
+	}
 
 	/* The folder's parent (the store makes the folder itself), then its name kept. */
 	(void)snprintf(documents, sizeof(documents), "%s", run->rescue);
@@ -1607,16 +1762,236 @@ run_rescue_strays(
 	if (slash != NULL && slash != documents) {
 		*slash = '\0';
 		status = mkdir(documents, 0700);
-		if (status != 0 && errno != EEXIST)
+		if (status != 0 && errno != EEXIST) {
+			free(files);
 			return;
+		}
 	}
 	error = run_commit_text(ol_worker_db(run->worker), RUN_RESCUE_KEY, run->rescue);
+	if (error != 0) {
+		free(files);
+		return;
+	}
+
+	/* What could not be copied stays where it is, for a later try. */
+	moved = 0U;
+	(void)cl_store_rescue(run->store, run->senders[0].line.cancel, &moved);
+	for (at = 0U; moved != 0U && at < count; at++) {
+		left = run_stray_left(run->store, files[at]);
+		if (left != 0)
+			continue;
+		(void)snprintf(object, sizeof(object), "rescue-%llu", (unsigned long long)files[at]);
+		(void)snprintf(name, sizeof(name), "%016llx", (unsigned long long)files[at]);
+		cl_account_lock(run->account);
+		cl_account_record_recent(run->account, object, name, "restored", cl_account_wall_now(run->account));
+		cl_account_unlock(run->account);
+	}
+	free(files);
+}
+
+/* The files without a record, one malloc'd list. */
+static int
+run_strays(
+	struct cl_store *store,
+	uint64_t **files,
+	size_t *count)
+{
+	uint64_t *grown;
+	uint64_t file;
+	uint64_t size;
+	size_t room;
+	size_t at;
+	int error;
+
+	*files = NULL;
+	*count = 0U;
+	room = 0U;
+	at = 0U;
+	for (;;) {
+		error = cl_store_strays(store, &at, &file, &size);
+		if (error == ENOENT)
+			break;
+		if (error != 0)
+			return error;
+		if (*count == room) {
+			room = room == 0U ? 16U : room * 2U;
+			grown = realloc(*files, room * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+			*files = grown;
+		}
+		(*files)[*count] = file;
+		(*count)++;
+	}
+
+	/* Succeeded: every one. */
+	return 0;
+}
+
+/* 1 while a file is still without a record. */
+static int
+run_stray_left(
+	struct cl_store *store,
+	uint64_t file)
+{
+	uint64_t stray;
+	uint64_t size;
+	size_t at;
+	int error;
+
+	at = 0U;
+	for (;;) {
+		error = cl_store_strays(store, &at, &stray, &size);
+		if (error != 0)
+			return 0;
+		if (stray == file)
+			return 1;
+	}
+}
+
+/* A table found damaged stays so, in k/damaged, until the store has recovered from it. */
+static int
+run_damaged(
+	struct cl_run *run)
+{
+	struct ol_db *db;
+	void *value;
+	size_t length;
+	int error;
+
+	db = ol_worker_db(run->worker);
+	if (run->damaged == 0U) {
+		value = NULL;
+		length = 0U;
+		error = ol_db_get(db, RUN_DAMAGED_KEY, &value, &length);
+		free(value);
+		if (error == ENOENT)
+			return 0;
+		if (error != 0)
+			return error;
+		run->damaged = 1U;
+		return 0;
+	}
+	error = run_commit_text(db, RUN_DAMAGED_KEY, "1");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: remembered past the daemon's own marker. */
+	return 0;
+}
+
+/* The store has recovered; the damage is forgotten. */
+static void
+run_damage_done(
+	struct cl_run *run)
+{
+	struct ol_batch *batch;
+	int error;
+
+	if (run->damaged == 0U)
+		return;
+	batch = NULL;
+	error = ol_batch_new(&batch);
 	if (error != 0)
 		return;
+	error = ol_batch_delete(batch, RUN_DAMAGED_KEY);
+	if (error == 0)
+		error = ol_db_commit(ol_worker_db(run->worker), batch);
+	ol_batch_free(batch);
 
-	/* What could not be copied stays where it is. */
-	moved = 0U;
-	(void)cl_store_rescue(run->store, run->send_line.cancel, &moved);
+	/* A failure keeps the mark, and the next start recovers as damaged once more. */
+	if (error == 0)
+		run->damaged = 0U;
+}
+
+/*
+ * Starts the thread that wakes the account's so that a busy mount is tried
+ * again; the account is shown as waiting until one succeeds.
+ */
+static int
+run_mount_later(
+	struct cl_run *run)
+{
+	int status;
+	int error;
+
+	if (run->retrying != 0)
+		return 0;
+	status = pipe(run->retry_pipe);
+	if (status != 0) {
+		run->retry_pipe[0] = -1;
+		run->retry_pipe[1] = -1;
+		return errno;
+	}
+	(void)fcntl(run->retry_pipe[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(run->retry_pipe[1], F_SETFD, FD_CLOEXEC);
+	run->busy_since = ol_clock_ms();
+	error = pthread_create(&run->retrier, NULL, run_retry, run);
+	if (error != 0) {
+		(void)close(run->retry_pipe[0]);
+		(void)close(run->retry_pipe[1]);
+		run->retry_pipe[0] = -1;
+		run->retry_pipe[1] = -1;
+		return error;
+	}
+	run->retrying = 1;
+
+	/* Succeeded: tried again from the rounds. */
+	return 0;
+}
+
+/* Ends the thread that retries the mount, if one runs. */
+static void
+run_retry_stop(
+	struct cl_run *run)
+{
+	ssize_t written;
+	int at;
+
+	if (run->retrying == 0)
+		return;
+	do {
+		written = write(run->retry_pipe[1], "", 1U);
+	} while (written < 0 && errno == EINTR);
+	(void)pthread_join(run->retrier, NULL);
+	for (at = 0; at < 2; at++) {
+		(void)close(run->retry_pipe[at]);
+		run->retry_pipe[at] = -1;
+	}
+	run->retrying = 0;
+}
+
+/* Wakes the account's thread every little while, less often once it has been long. */
+static void *
+run_retry(
+	void *argument)
+{
+	struct cl_run *run;
+	struct pollfd polled;
+	int64_t slow;
+	int64_t wait;
+	int64_t now;
+	int ready;
+
+	run = argument;
+	slow = run_scaled(RUN_MOUNT_SLOW_AFTER_MS);
+	for (;;) {
+		now = ol_clock_ms();
+		wait = run_scaled(RUN_MOUNT_RETRY_MS);
+		if (now - run->busy_since > slow)
+			wait = run_scaled(RUN_MOUNT_SLOW_MS);
+		polled.fd = run->retry_pipe[0];
+		polled.events = POLLIN;
+		polled.revents = 0;
+		ready = poll(&polled, 1U, (int)wait);
+		if (ready < 0 && errno == EINTR)
+			continue;
+		if (ready != 0)
+			break;
+		ol_worker_wake(run->worker, NULL);
+	}
+
+	return NULL;
 }
 
 /* Takes the table's commits into the tree until the account stops. */
@@ -1633,19 +2008,17 @@ run_watch(
 }
 
 /*
- * Sends the changes, a run of the queue at a time, and copies out the store's
- * strays first.
+ * Sends the changes, a run of the queue at a time; a change goes to one of the
+ * senders only, and any of them does the control's jobs.
  */
 static void *
 run_send(
 	void *argument)
 {
+	struct run_sender *sender;
 	struct cl_run *run;
 	uint64_t generation;
-	size_t waiting;
-	size_t blocked;
 	int64_t next_time;
-	int64_t woke;
 	int64_t wait;
 	int stopping;
 	int paused;
@@ -1653,12 +2026,9 @@ run_send(
 	int pending;
 	int error;
 
-	run = argument;
-	cl_engine_set_line(&run->send_line);
-	run_rescue_strays(run);
-	ol_queue_counts(ol_worker_queue(run->worker), &waiting, &blocked);
-	woke = 0;
-	pending = 0;
+	sender = argument;
+	run = sender->run;
+	cl_engine_set_line(&sender->line);
 
 	for (;;) {
 		stopping = portable_atomic_load(&run->stopping, PORTABLE_ACQUIRE);
@@ -1667,7 +2037,7 @@ run_send(
 
 		/* The count of wakes is read before the jobs, so that one added now wakes the wait. */
 		generation = cl_account_send_gen(run->account);
-		run_jobs(run);
+		run_jobs(run, &sender->line);
 		paused = ol_worker_paused(run->worker);
 		if (paused != 0) {
 			run_pause(run, RUN_SEND_PAUSED_MS);
@@ -1677,14 +2047,14 @@ run_send(
 		/* One run of the queue. */
 		next_time = 0;
 		again = 0;
-		error = cl_engine_sender_step(run->account, &run->send_line, &next_time, &again);
+		error = cl_engine_sender_step(run->account, &sender->line, &next_time, &again);
 		if (error == ECANCELED)
 			break;
 		if (error != 0) {
 			run_pause(run, RUN_SEND_ERROR_MS);
 			continue;
 		}
-		run_send_wake(run, &waiting, &blocked, &woke, &pending);
+		pending = run_send_wake(run);
 		if (again != 0)
 			continue;
 
@@ -1709,37 +2079,285 @@ run_send(
 }
 
 /*
- * Wakes the daemon's thread of the account when the queue's counts changed, so
- * that its status and what it received follow; not more often than every five
- * seconds.
+ * Keeps the account beside the sending: the progress the daemon shows, old
+ * copies let go when the disk is short, and bytes not rescued yet tried again
+ * every while and when the disk has more room.
+ */
+static void *
+run_keep(
+	void *argument)
+{
+	struct cl_run *run;
+	struct run_batch batch;
+	uint64_t free_then;
+	uint64_t free_now;
+	uint64_t freed;
+	int64_t room_due;
+	int64_t rescue_due;
+	int64_t grown_due;
+	int64_t now;
+	int stopping;
+	int grown;
+
+	run = argument;
+	memset(&batch, 0, sizeof(batch));
+	now = ol_clock_ms();
+	room_due = now + run_scaled(RUN_ROOM_MS);
+	grown_due = now + run_scaled(RUN_GROWN_MS);
+
+	/* What an earlier daemon left without a record. */
+	free_then = run_disk_free(run->rescue);
+	run_rescue_strays(run);
+	rescue_due = ol_clock_ms() + run_scaled(RUN_RESCUE_MS);
+
+	for (;;) {
+		run_pause(run, (int)run_scaled(RUN_KEEP_MS));
+		stopping = portable_atomic_load(&run->stopping, PORTABLE_ACQUIRE);
+		if (stopping != 0)
+			break;
+		run_progress(run, &batch);
+
+		/* Old copies no program uses, when the disk is short; written and waiting stay. */
+		now = ol_clock_ms();
+		if (now >= room_due) {
+			freed = 0U;
+			(void)cl_store_make_room(run->store, 0U, &freed);
+			room_due = now + run_scaled(RUN_ROOM_MS);
+		}
+
+		/* The bytes not rescued: every while, and as soon as there is more room. */
+		grown = 0;
+		if (now >= grown_due) {
+			free_now = run_disk_free(run->rescue);
+			grown = free_now > free_then && free_now - free_then >= RUN_GROWN_BYTES;
+			grown_due = now + run_scaled(RUN_GROWN_MS);
+		}
+		if (grown != 0 || now >= rescue_due) {
+			free_then = run_disk_free(run->rescue);
+			run_rescue_strays(run);
+			rescue_due = ol_clock_ms() + run_scaled(RUN_RESCUE_MS);
+		}
+	}
+
+	free(batch.uploads);
+	return NULL;
+}
+
+/*
+ * The bytes of the uploads under way and how many of them the service has,
+ * told to the daemon when they change.  Both start over once none waits.
  */
 static void
-run_send_wake(
+run_progress(
 	struct cl_run *run,
-	size_t *waiting,
-	size_t *blocked,
-	int64_t *woke,
-	int *pending)
+	struct run_batch *batch)
 {
-	size_t now_waiting;
-	size_t now_blocked;
-	int64_t now;
+	uint64_t confirmed;
+	uint64_t done;
+	uint64_t total;
+	size_t at;
+	int error;
 
-	now_waiting = 0U;
-	now_blocked = 0U;
-	ol_queue_counts(ol_worker_queue(run->worker), &now_waiting, &now_blocked);
-	if (now_waiting != *waiting || now_blocked != *blocked)
-		*pending = 1;
-	*waiting = now_waiting;
-	*blocked = now_blocked;
-	if (*pending == 0)
+	/* Without memory the last told stays. */
+	error = run_batch_look(run, batch);
+	if (error != 0)
 		return;
+
+	done = batch->finished;
+	total = batch->finished;
+	cl_account_lock(run->account);
+	for (at = 0U; at < batch->count; at++) {
+		confirmed = cl_engine_confirmed(run->account, batch->uploads[at].seq);
+		if (confirmed > batch->uploads[at].size)
+			confirmed = batch->uploads[at].size;
+		done += confirmed;
+		total += batch->uploads[at].size;
+	}
+	cl_account_unlock(run->account);
+	if (batch->count == 0U) {
+		batch->finished = 0U;
+		done = 0U;
+		total = 0U;
+	}
+	if ((int64_t)done == batch->done && (int64_t)total == batch->total)
+		return;
+	batch->done = (int64_t)done;
+	batch->total = (int64_t)total;
+	ol_worker_progress(run->worker, batch->done, batch->total);
+}
+
+/*
+ * The changes of the queue that send bytes now: one that left it is counted as
+ * done, one that is blocked leaves the batch.
+ */
+static int
+run_batch_look(
+	struct cl_run *run,
+	struct run_batch *batch)
+{
+	struct ol_change change;
+	uint64_t after;
+	size_t kept;
+	size_t at;
+	int blocked;
+	int error;
+
+	for (at = 0U; at < batch->count; at++)
+		batch->uploads[at].queued = 0;
+
+	/* Every change with bytes, and whether it is stopped. */
+	after = 0U;
+	for (;;) {
+		memset(&change, 0, sizeof(change));
+		error = ol_queue_next(ol_worker_queue(run->worker), NULL, after, &change);
+		if (error == ENOENT)
+			break;
+		if (error != 0)
+			return error;
+		after = change.seq;
+		blocked = change.state == OL_CHANGE_BLOCKED;
+		error = 0;
+		if (change.payload_size != 0U && blocked == 0)
+			error = run_batch_put(batch, change.seq, change.payload_size);
+		for (at = 0U; at < batch->count; at++) {
+			if (batch->uploads[at].seq != change.seq)
+				continue;
+			if (blocked != 0)
+				batch->uploads[at].size = 0U;
+			else
+				batch->uploads[at].queued = 1;
+		}
+		ol_change_clear(&change);
+		if (error != 0)
+			return error;
+	}
+
+	/* What left the queue is done; what is blocked was not sent. */
+	kept = 0U;
+	for (at = 0U; at < batch->count; at++) {
+		if (batch->uploads[at].queued != 0) {
+			batch->uploads[kept] = batch->uploads[at];
+			kept++;
+			continue;
+		}
+		batch->finished += batch->uploads[at].size;
+	}
+	batch->count = kept;
+
+	/* Succeeded: the batch is what sends now. */
+	return 0;
+}
+
+/* Adds an upload to the batch, or keeps its size up to date. */
+static int
+run_batch_put(
+	struct run_batch *batch,
+	uint64_t seq,
+	uint64_t size)
+{
+	struct run_upload *grown;
+	size_t room;
+	size_t at;
+
+	for (at = 0U; at < batch->count; at++) {
+		if (batch->uploads[at].seq == seq) {
+			batch->uploads[at].size = size;
+			return 0;
+		}
+	}
+	if (batch->count == batch->room) {
+		room = batch->room == 0U ? 16U : batch->room * 2U;
+		grown = realloc(batch->uploads, room * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		batch->uploads = grown;
+		batch->room = room;
+	}
+	batch->uploads[batch->count].seq = seq;
+	batch->uploads[batch->count].size = size;
+	batch->uploads[batch->count].queued = 1;
+	batch->count++;
+
+	/* Succeeded: added. */
+	return 0;
+}
+
+/* The free bytes of the disk a folder is (or would be) on; 0 when unknown. */
+static uint64_t
+run_disk_free(
+	const char *path)
+{
+	char above[PATH_MAX];
+	struct statvfs status;
+	char *slash;
+	int result;
+
+	/* The folder, or the nearest above it that exists. */
+	(void)snprintf(above, sizeof(above), "%s", path);
+	for (;;) {
+		result = statvfs(above, &status);
+		if (result == 0)
+			return (uint64_t)status.f_bavail * (uint64_t)status.f_frsize;
+		slash = strrchr(above, '/');
+		if (slash == NULL || slash == above)
+			return 0U;
+		*slash = '\0';
+	}
+}
+
+/* A time of the daemon's, faster under the tests. */
+static int64_t
+run_scaled(
+	int64_t ms)
+{
+	int64_t scaled;
+
+	scaled = ms / (int64_t)OL_DAEMON_TIME_DIV;
+	if (scaled < RUN_LEAST_MS && OL_DAEMON_TIME_DIV > 1LL)
+		scaled = RUN_LEAST_MS;
+
+	/* Succeeded: the time to wait. */
+	return scaled;
+}
+
+/*
+ * Wakes the daemon's thread of the account when the queue's counts changed, so
+ * that its status and what it received follow; not more often than every five
+ * seconds.  Only a sender calls it, after its run: a change is not sent before
+ * its gathering time.  Returns 1 while a wake is still owed.
+ */
+static int
+run_send_wake(
+	struct cl_run *run)
+{
+	size_t waiting;
+	size_t blocked;
+	int64_t now;
+	int wake;
+	int pending;
+
+	waiting = 0U;
+	blocked = 0U;
+	ol_queue_counts(ol_worker_queue(run->worker), &waiting, &blocked);
 	now = ol_clock_ms();
-	if (*woke != 0 && now - *woke < RUN_WAKE_MS)
-		return;
-	*woke = now;
-	*pending = 0;
-	ol_worker_wake(run->worker, "drive");
+	wake = 0;
+	(void)pthread_mutex_lock(&run->wake_lock);
+	if (waiting != run->wake_waiting || blocked != run->wake_blocked)
+		run->wake_pending = 1;
+	run->wake_waiting = waiting;
+	run->wake_blocked = blocked;
+	if (run->wake_pending != 0 && (run->woke == 0 || now - run->woke >= RUN_WAKE_MS)) {
+		run->woke = now;
+		run->wake_pending = 0;
+		wake = 1;
+	}
+	pending = run->wake_pending;
+	(void)pthread_mutex_unlock(&run->wake_lock);
+	if (wake != 0)
+		ol_worker_wake(run->worker, "drive");
+
+	/* Succeeded: told, or owed for later. */
+	return pending;
 }
 
 /* Serves the mount's requests until the account ends or the mount is gone. */
@@ -2118,10 +2736,11 @@ run_view(
 	view->run = run;
 }
 
-/* Does the jobs waiting, one after another, on the sending thread. */
+/* Does the jobs waiting, one after another, on a sending thread. */
 static void
 run_jobs(
-	struct cl_run *run)
+	struct cl_run *run,
+	struct cl_line *line)
 {
 	struct run_work work;
 	struct cl_run_view view;
@@ -2137,7 +2756,7 @@ run_jobs(
 		memmove(&run->jobs[0], &run->jobs[1], run->job_count * sizeof(run->jobs[0]));
 		(void)pthread_mutex_unlock(&run_lock);
 		run_view(run, &view);
-		work.job(work.context, &view, &run->send_line);
+		work.job(work.context, &view, line);
 	}
 }
 

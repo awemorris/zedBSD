@@ -586,6 +586,14 @@ main_loop(
 		(void)pv_touch_tick(&main_touch, &main_app, kl_clock_us());
 		main_state(&state);
 		pv_menu_refresh(&main_menu, &state);
+
+		/* The context menu asked for opens after the states it shows were sent. */
+		if (main_app.want_context) {
+			main_app.want_context = 0;
+			pv_menu_context(&main_menu, main_app.context_x, main_app.context_y);
+		}
+
+		/* The titlebar shows the same state. */
 		pv_titlebar_refresh(&main_titlebar, &state);
 
 		/* The close button, Quit, or Close on an empty window end the run. */

@@ -106,7 +106,7 @@ extensions, for example:
 | Extension | What it carries |
 | --- | --- |
 | `kl_titlebar_manager_v1` | The window's titlebar presentation: menu, controls (navigation, breadcrumb, search, view selector) or tabs |
-| `xdg_menu_manager_v1` | The application's menus as a tree of items, drawn by the compositor in the titlebar or the system bar |
+| `xdg_menu_manager_v1` | The application's menus as a tree of items, drawn by the compositor in the titlebar or the system bar. The compositor takes a shortcut's keys and chooses its item; an arrow without a modifier that is held chooses it again after the keyboard's delay, at its repeat rate |
 | `kl_glass_manager_v1` | Which parts of a surface stand on the desktop's frosted glass, and whether the glass blurs what is under it |
 | `kl_desktop_manager_v1` | The desktop surface (the icons of `~/Desktop`) between the wallpaper and the windows |
 | `kl_edit_manager_v1` | Editing operations (copy, paste, select all) that the system UI can ask a window to perform |
@@ -1385,6 +1385,10 @@ content gives it.
 An element with `content-visibility: auto` hears `contentvisibilityautostatechange` after a rendering update judged it
 otherwise than its last event told (the first judgement included), each in a task of its own.
 
+Skipped content is not painted, so `innerText` leaves it out, and a `ResizeObserver` reports an element in it only once it is
+shown. A selection that reaches into an element with `content-visibility: auto` has the page show it in the same task, so
+that its text is selected and copied.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
@@ -2406,10 +2410,16 @@ through `libonline`'s `ol_watch` (`userland/desktop/files/cloud.c`). When the
 daemon is not running, Files shows no cloud entries and draws identically to a
 build without cloud integration.
 
-When `cloudsync` is active, mounted cloud folders are placed at the head of
-Locations in the sidebar (omitted from the system mounts list so they are not
-duplicated) and `MARKS` and `FRONT` updates are exchanged while a cloud folder
-is open (`MARKS` rate-limited to once per second, `FRONT` every 45 seconds).
+When `cloudsync` is active, mounted cloud folders are listed in the sidebar's
+Cloud group, between Devices and Locations, in the daemon's order (omitted from
+the system mounts list so they are not duplicated); with no mounted folder the
+group and its title are not shown. A row shows its account's state from the
+daemon's status: the syncing mark while there is something to send or fetch,
+the failed mark when the account needs attention, and quiet text when it is
+offline or turned off. The row's context menu offers Sync Details..., which
+opens the Cloud page of Settings. `MARKS` and `FRONT` updates are exchanged
+while a cloud folder is open (`MARKS` rate-limited to once per second, `FRONT`
+every 45 seconds).
 Per-item badges follow priority `FAILED > MOVING > AWAY`, where `AWAY` is
 computed from `lstat` metadata alone (`S_ISREG`, `st_size > 0`, `st_blocks == 0`).
 Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening

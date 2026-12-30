@@ -1830,6 +1830,7 @@ static int cascade_name_may_match(struct css_engine *engine, const struct dom_el
 static int cascade_has_user_may(struct css_engine *engine, const struct dom_element *element, const struct css_selector *selectors, size_t count, const struct css_compound *outer, unsigned states);
 static int cascade_has_mark_subtree(struct css_engine *engine, const struct css_has_entry *entry, struct dom_node *root, unsigned bits, size_t *budget);
 static int cascade_has_mark(struct css_engine *engine, const struct css_has_entry *entry, struct dom_element *start, int children, struct dom_node *child, unsigned bits, size_t *budget);
+static int cascade_has_dir_changes(const struct css_engine *engine, int kind, const struct vm_string *attribute);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_children_mark(struct dom_element *element, struct dom_node *child, unsigned features);
 static void cascade_children_changed(struct dom_node *element, unsigned *marks);
@@ -2243,6 +2244,11 @@ cascade_zero_key(
 	key->size = size;
 	key->font_adjust_metric = style->font_adjust_metric;
 	key->font_adjust = style->font_adjust;
+	key->stretch = style->font_stretch;
+	key->variation_settings = style->font_variation_settings;
+	key->optical = 0;
+	if ((style->font_non_shorthand & CSS_FONT_OPTICAL_NONE) == 0)
+		key->optical = 1;
 }
 
 /* Tells whether two keys ask the same measure of the same font at the same size. */
@@ -2261,6 +2267,10 @@ cascade_zero_same(
 
 	/* The size adjustment. */
 	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
+		return 0;
+
+	/* What picks a variable font's instance. */
+	if (a->stretch != b->stretch || a->variation_settings != b->variation_settings || a->optical != b->optical)
 		return 0;
 
 	/* The families, whose names are atoms. */
@@ -5196,6 +5206,27 @@ css_engine_kept_styles(
 	const struct css_engine *engine)
 {
 	return engine->style_count;
+}
+
+/* Tells whether a style the engine keeps for an element, stale or not, names an animation (css.h). */
+int
+css_engine_keeps_animated(
+	const struct css_engine *engine)
+{
+	size_t index;
+	int animates;
+
+	/* Looks at each kept style. */
+	for (index = 0; index < engine->style_capacity; index++) {
+		if (engine->style_table[index].element == NULL)
+			continue;
+		animates = css_style_animates(engine->style_table[index].style);
+		if (animates)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
 }
 
 /* Tells how many of the styles the engine keeps are of elements that are not connected to a document (removed, and not yet dropped). */
@@ -8760,6 +8791,9 @@ cascade_compute(
 	const struct css_declaration *font_family;
 	const struct css_declaration *font_weight;
 	const struct css_declaration *font_style;
+	const struct css_declaration *font_stretch;
+	const struct css_declaration *font_optical;
+	const struct css_declaration *font_variation;
 	const struct css_declaration *font_adjust;
 	const struct css_declaration *line_height;
 	const struct css_custom *inherited_customs;
@@ -8892,6 +8926,13 @@ cascade_compute(
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
 		style->font_variant_caps = parent->font_variant_caps;
+		style->font_ligatures = parent->font_ligatures;
+		style->font_numeric = parent->font_numeric;
+		style->font_east_asian = parent->font_east_asian;
+		style->font_position = parent->font_position;
+		style->font_emoji = parent->font_emoji;
+		style->font_alternates = parent->font_alternates;
+		style->font_language_override = parent->font_language_override;
 		style->font_stretch = parent->font_stretch;
 		style->font_non_shorthand = parent->font_non_shorthand;
 		style->font_kerning = parent->font_kerning;
@@ -9158,6 +9199,9 @@ cascade_compute(
 	font_weight = NULL;
 	font_style = NULL;
 	font_adjust = NULL;
+	font_stretch = NULL;
+	font_optical = NULL;
+	font_variation = NULL;
 	line_height = NULL;
 	font_compared = 0;
 	for (index = 0; index < list.count; index++) {
@@ -9174,6 +9218,12 @@ cascade_compute(
 			font_style = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE_ADJUST)
 			font_adjust = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_STRETCH)
+			font_stretch = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_OPTICAL_SIZING)
+			font_optical = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_VARIATION_SETTINGS)
+			font_variation = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
@@ -9237,6 +9287,14 @@ cascade_compute(
 		cascade_apply(engine, style, parent, font_weight);
 	if (font_style != NULL)
 		cascade_apply(engine, style, parent, font_style);
+
+	/* The width and the variations too, which pick a variable font's instance. */
+	if (font_stretch != NULL)
+		cascade_apply(engine, style, parent, font_stretch);
+	if (font_optical != NULL)
+		cascade_apply(engine, style, parent, font_optical);
+	if (font_variation != NULL)
+		cascade_apply(engine, style, parent, font_variation);
 
 	/* The size adjustment comes after them: from-font measures the face they pick, and the units after it use its size. */
 	if (font_adjust != NULL)
@@ -9360,6 +9418,12 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE_ADJUST)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
+			continue;
+
+		/* The winners of what picks a variable font's instance are applied: an overridden one would change what a ch before the winner measures. */
+		if (matches[index].declaration->property == CSS_PROP_FONT_STRETCH ||
+		    matches[index].declaration->property == CSS_PROP_FONT_OPTICAL_SIZING ||
+		    matches[index].declaration->property == CSS_PROP_FONT_VARIATION_SETTINGS)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
@@ -11667,6 +11731,8 @@ cascade_directionality(
 		if (state == CASCADE_DIR_LTR || state == CASCADE_DIR_RTL)
 			break;
 		if (state == CASCADE_DIR_AUTO) {
+			/* The text decides from now on, also for one asked of before it is styled (or that never is). */
+			cascade_auto_note(engine);
 			state = cascade_auto_direction(element);
 			break;
 		}
@@ -20257,6 +20323,8 @@ cascade_container_key(
 	uint32_t zoom_bits;
 	uint32_t weight_bits;
 	uint32_t adjust_bits;
+	uint32_t stretch_bits;
+	uint32_t optical_bits;
 	float width;
 	float height;
 	float line;
@@ -20318,6 +20386,10 @@ cascade_container_key(
 			hash = cascade_container_mix(hash, ((uint64_t)weight_bits << 32) | (uint32_t)cached->style->font_italic);
 			memcpy(&adjust_bits, &cached->style->font_adjust, sizeof(adjust_bits));
 			hash = cascade_container_mix(hash, ((uint64_t)adjust_bits << 32) | (uint32_t)cached->style->font_adjust_metric);
+			memcpy(&stretch_bits, &cached->style->font_stretch, sizeof(stretch_bits));
+			optical_bits = (uint32_t)(cached->style->font_non_shorthand & CSS_FONT_OPTICAL_NONE);
+			hash = cascade_container_mix(hash, ((uint64_t)stretch_bits << 32) | optical_bits);
+			hash = cascade_container_mix(hash, (uint64_t)(uintptr_t)cached->style->font_variation_settings);
 		}
 	}
 
@@ -25124,6 +25196,22 @@ cascade_has_mark(
 	return 0;
 }
 
+/* Tells whether a change (as cascade_has_invalidate is given it) can change the direction :dir() reads of the element or of one it is in or holds. */
+static int
+cascade_has_dir_changes(
+	const struct css_engine *engine,
+	int kind,
+	const struct vm_string *attribute)
+{
+	/* The dir of an element, and the type and the value of an input. */
+	if (kind == DOM_CHANGE_ATTRIBUTE)
+		return attribute == NULL || vm_string_equal_ascii(attribute, "dir") || vm_string_equal_ascii(attribute, "type") ||
+		    vm_string_equal_ascii(attribute, "value");
+
+	/* The rest only where an element has an auto direction. */
+	return engine->auto_directions && (kind == DOM_CHANGE_TEXT || kind == DOM_CHANGE_CHILDREN || kind == DOM_CHANGE_STATE);
+}
+
 /*
  * Marks the elements the :has() of the engine's sheets are asked of, that a
  * change of the document can make match or stop matching, for a new style
@@ -25273,6 +25361,10 @@ cascade_has_invalidate(
 			hit[index] = 1;
 			break;
 		}
+
+		/* A :dir() is decided by dir, and under an auto one by the text and by the value of a control. */
+		if ((entry->flags & CSS_HAS_DIR) != 0U && !hit[index])
+			hit[index] = (unsigned char)cascade_has_dir_changes(engine, kind, attribute);
 	}
 
 	/* A subtree that came in or went out: the :has() that mention a name in it. */
@@ -27858,6 +27950,7 @@ cascade_apply(
 	case CSS_PROP_FONT_LANGUAGE_OVERRIDE: {
 		uint16_t bit;
 
+		_Static_assert(CSS_FONT_OPTICAL_NONE == 1U << (CSS_PROP_FONT_OPTICAL_SIZING - CSS_PROP_FONT_KERNING), "the optical sizing bit is its property's");
 		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
 		if (value->keyword != 0)
 			style->font_non_shorthand |= bit;
@@ -27872,9 +27965,22 @@ cascade_apply(
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
 			cascade_font_adjust(engine, style, value);
 		else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian = (uint8_t)value->keyword;
 			style->font_east_asian_proportional = 0;
-			if ((value->keyword & 2) != 0)
+			if (((unsigned)value->keyword & CSS_FONT_EAST_ASIAN_WIDTHS) == CSS_FONT_EAST_ASIAN_PROPORTIONAL)
 				style->font_east_asian_proportional = 1;
+		} else if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
+			style->font_ligatures = (uint16_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
+			style->font_numeric = (uint16_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_POSITION) {
+			style->font_position = (uint8_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_EMOJI) {
+			style->font_emoji = (uint8_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
+			style->font_alternates = (uint8_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+			style->font_language_override = value->keyword != 0 ? value->ident : NULL;
 		}
 		break;
 	}
@@ -29447,7 +29553,20 @@ cascade_inherit(
 			style->font_adjust_metric = parent->font_adjust_metric;
 			style->font_adjust = parent->font_adjust;
 		} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian = parent->font_east_asian;
 			style->font_east_asian_proportional = parent->font_east_asian_proportional;
+		} else if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
+			style->font_ligatures = parent->font_ligatures;
+		} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
+			style->font_numeric = parent->font_numeric;
+		} else if (property == CSS_PROP_FONT_VARIANT_POSITION) {
+			style->font_position = parent->font_position;
+		} else if (property == CSS_PROP_FONT_VARIANT_EMOJI) {
+			style->font_emoji = parent->font_emoji;
+		} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
+			style->font_alternates = parent->font_alternates;
+		} else if (property == CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+			style->font_language_override = parent->font_language_override;
 		}
 
 		break;

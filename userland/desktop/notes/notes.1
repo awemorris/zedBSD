@@ -10,6 +10,8 @@ The Select tool edits the images and the graphics of a PDF: a press chooses the 
 .PP
 The Select tool also chooses strokes: a press on a stroke (\fBShift\fR puts one in or takes it out), a rectangle dragged from an empty place (the strokes wholly inside it), or \fBCtrl+A\fR for all of the page. Chosen strokes move by a drag inside their frame or by the arrow keys, \fBDelete\fR deletes them, and Edit > Cut, Copy and Paste (\fBCtrl+X\fR, \fBCtrl+C\fR, \fBCtrl+V\fR) copy them, on another page too. Each change is one to undo.
 .PP
+The right button opens a context menu: with the Select tool, of the stroke or the object pressed (it is chosen first), or of the page on an empty place; with any other tool, of the page, and nothing is drawn; while the text box is open, of its words.
+.PP
 The notebook is saved as a PDF: when asked (\fBCtrl+S\fR, the toolbar or the menu), 5 seconds after the last change once no stroke is being drawn, and when \fBnotes\fR closes. A new notebook is saved as \fB~/Documents/Notes/note\-\fR\fIYYYYMMDD\fR\fB\-\fR\fIHHMMSS\fR\fB.pdf\fR. Every change is also written to a journal before it is shown, so a crash or a killed process loses nothing: the next start recovers the notebook from the journal of \fIfile\fR, or the most recent journal if no file is given. A \fIfile\fR is opened from the edit data its PDF carries. The PDF of another program, or a notebook whose pages another program changed, is written on: its pages are drawn under the strokes, and each save adds the strokes to the file as a new revision, leaving the old bytes as they were. An encrypted or signed PDF is left as it is and a new notebook is started. \fBCtrl+O\fR opens another PDF (the notebook shown is saved first); \fBCtrl+Shift+S\fR saves the notebook as another file, which \fBnotes\fR goes on writing; Save Clean Copy writes the saved notebook whole as a new PDF without its earlier revisions, without the resources the pages no longer use (the bytes of a deleted image go) and without the edit data, so that the copy opens in other programs with the edits as part of its pages; Open Clean Copy opens such a copy.
 .SH OPTIONS
 .TP
@@ -28,6 +30,9 @@ Show this page first, counted from 1 (the last page when there are fewer).
 .TP
 ~/Documents/Notes
 The new notebooks.
+.TP
+$XDG_DATA_HOME/keiland/notes
+The journals of the notebooks being written (default \fB~/.local/share/keiland/notes\fR).
 .SH EXIT STATUS
 .TP
 0

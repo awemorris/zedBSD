@@ -480,6 +480,45 @@ and too large (413), with `large`; a 403 that tells of a limit turned the
 request away unread, as 401 and 429 do.  Everything else is not known.  The
 service keeps the copy in the sent itself.
 
+## What is told
+
+While an account is in use, `mailsync` tells the user through the compositor
+(`mailsync/arrive.[ch]`) what a closed window of Mail cannot: new mail of the
+inbox, a sign-in code, and a message that could not be sent.  Accounts added
+by hand are told by Mail's window.  The notifications are sent as `mailer`, so
+that the user's setting for Mail's notifications covers them, and pressing one
+starts Mail.
+
+New mail is told of the folder that plays the inbox, only:
+
+- A message is new when a page of the changes since a mark brings it and the
+  table did not have it before the page was committed.  It must be unread, not
+  a draft, and dated within the last hour (ten minutes ahead of the clock at
+  most).  A first reading, a reading from the start after a mark that was too
+  old, and search results tell nothing.
+- It is told after the page is committed, so that a window has the message.
+  One that the waiting changes take out of the inbox or mark read is left out.
+- Up to three messages of a round are told one by one (`New mail from` and the
+  sender's name, or its address; the words are the subject, or
+  `(No subject)`).  More are told in one line with their number and the
+  account's address.  Up to 64 messages of a round are kept; the rest are
+  only counted.
+- A message told one by one is also told to the compositor as an arrival
+  (`kl_system_mail_arrived`: the account's address, the sender, the subject).
+  When it is dated within ten minutes and is at most 1 MiB, its body is
+  fetched into a file under `body/` whose name goes at once, and the sign-in
+  code found in it is told with it; otherwise the code is empty.
+
+A send that is blocked is told once: `A message could not be sent` and its
+subject, or in one line when there are four or more.  The mark `told` of its
+record is committed before it is told, so that a stop between the two loses
+the notification rather than repeating it.  A record that cannot be read is
+left as it is and not told (Mail's Outbox shows the send); a send held with
+`returned`, and one at the stage `sent`, are not told.
+
+No subject, sender, address or code is logged, and no code is kept outside the
+body it came in.
+
 ## Mail on this computer
 
 Mail that belongs to no account any more is kept below `~/Documents/Mail`

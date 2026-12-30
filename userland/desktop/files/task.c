@@ -138,6 +138,7 @@ static int task_nameless(const char *path);
 static int task_parent(const char *path, char *parent, size_t size);
 static int task_same_folder(const char *left, const char *right);
 static int task_inside(const char *folder, const struct stat *item);
+static int task_in_trash(const char *path);
 static int task_holds_source(const struct fm_task *task, const char *target, const struct stat *item);
 static int task_mixed(const struct fm_task *task);
 static void task_trash_base(const char *path, char *base, size_t size);
@@ -1280,6 +1281,7 @@ task_plan_source(
 	unsigned outcome;
 	int same_device;
 	int same_folder;
+	int in_trash;
 	int nameless;
 	int error;
 	int trash_error;
@@ -1410,6 +1412,15 @@ task_plan_source(
 		/* The move is planned. */
 		break;
 	case FM_TASK_TRASH:
+		/* An item in a trash already stays, with the record of where it was (an undo takes back what was put there). */
+		in_trash = 0;
+		if (task->undoing == 0)
+			in_trash = task_in_trash(source);
+		if (in_trash != 0) {
+			task->results[owner] = strdup(source);
+			break;
+		}
+
 		/*
 		 * The item into its trash: its volume's, or the home trash;
 		 * the destination when neither is there.
@@ -3470,6 +3481,35 @@ task_same_folder(
 
 	/* The same folder. */
 	return 1;
+}
+
+/* Tells whether an item is in a trash of this computer, at any depth (never in a cloud service's folders). */
+static int
+task_in_trash(
+	const char *path)
+{
+	char current[FM_OPS_PATH_MAX];
+	char trash[FM_OPS_PATH_MAX];
+	char *slash;
+	int error;
+
+	/* The service has a trash of its own. */
+	error = fm_path_copy(current, sizeof(current), path);
+	if (error != 0 || fm_mounts_is_cloud(path) != 0)
+		return 0;
+
+	/* The item, then each folder above it. */
+	do {
+		error = fm_trash_of(current, trash, sizeof(trash));
+		if (error == 0)
+			return 1;
+		slash = strrchr(current, '/');
+		if (slash != NULL)
+			*slash = '\0';
+	} while (slash != NULL);
+
+	/* No trash holds it. */
+	return 0;
 }
 
 /*

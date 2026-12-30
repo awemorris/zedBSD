@@ -774,6 +774,45 @@ enum css_font_kerning {
 	CSS_FONT_KERNING_NONE
 };
 
+/*
+ * Which letters are drawn as small capitals (font-variant-caps).  The first
+ * two are the values computed.c's font shorthand compares against.
+ */
+enum css_font_caps {
+	CSS_FONT_CAPS_NORMAL,
+	CSS_FONT_CAPS_SMALL,
+	CSS_FONT_CAPS_ALL_SMALL,
+	CSS_FONT_CAPS_PETITE,
+	CSS_FONT_CAPS_ALL_PETITE,
+	CSS_FONT_CAPS_UNICASE,
+	CSS_FONT_CAPS_TITLING
+};
+
+/*
+ * The parts of font-variant, in the order the shorthand writes them, and all
+ * of them (the shorthand itself); css_font_variant_write takes one.
+ */
+enum css_font_variant_part {
+	CSS_FONT_VARIANT_LIGATURES,
+	CSS_FONT_VARIANT_CAPS,
+	CSS_FONT_VARIANT_ALTERNATES,
+	CSS_FONT_VARIANT_NUMERIC,
+	CSS_FONT_VARIANT_EAST_ASIAN,
+	CSS_FONT_VARIANT_POSITION,
+	CSS_FONT_VARIANT_EMOJI,
+	CSS_FONT_VARIANT_ALL
+};
+
+/*
+ * css_style keeps each of these longhands as the bits of its words (0 is
+ * normal): two bits for each group of two opposite words, one for a word
+ * alone.  These are the bits a reader outside the parser asks about.
+ */
+#define CSS_FONT_LIGATURES_NONE		0x100U	/* font-variant-ligatures: none */
+#define CSS_FONT_EAST_ASIAN_WIDTHS	0x18U	/* font-variant-east-asian's width words */
+#define CSS_FONT_EAST_ASIAN_PROPORTIONAL	0x10U	/* proportional-width */
+#define CSS_FONT_ALTERNATES_OTHER	0x2U	/* a function of font-variant-alternates */
+
 /* How glyphs are oriented in a vertical writing mode. */
 enum css_text_orientation {
 	CSS_TEXT_ORIENTATION_MIXED,
@@ -1569,7 +1608,10 @@ enum css_font_display {
 
 /*
  * One @font-face rule: the family it names (an atom), the
- * range of weights it covers, whether it is italic (or oblique), its
+ * range of weights it covers, the range of widths (font-stretch or
+ * font-width, in percent; both 0 when it gives none) and its
+ * font-variation-settings (an atom in the form the property keeps, NULL for
+ * normal), whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
  * css_font_display), the measures it overrides (ascent-override,
@@ -1588,6 +1630,9 @@ struct css_font_face {
 	int weight_max;
 	/* Whether the rule gives no weight (or auto): a variable font takes the weight asked for. */
 	int weight_auto;
+	float stretch_min;
+	float stretch_max;
+	struct vm_string *variation_settings;
 	int italic;
 	const struct css_unicode_range *ranges;
 	size_t range_count;
@@ -2253,6 +2298,9 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.font_non_shorthand set for font-optical-sizing: none (the bit of its property, counted from font-kerning). */
+#define CSS_FONT_OPTICAL_NONE	(1U << 7)
+
 /* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
 #define CSS_FLEX_CONTENT_STRETCH	0x8000000U
 
@@ -2690,12 +2738,21 @@ struct css_style {
 	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
 	int font_style;
 	float font_oblique;
-	/* font-variant-caps (0 normal, 1 small-caps, 2 other non-normal), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
+	/* font-variant-caps (css_font_caps), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
 	uint8_t font_variant_caps;
 	float font_stretch;
 	uint16_t font_non_shorthand;
 	/* font-kerning (css_font_kerning). */
 	uint8_t font_kerning;
+	/* The bits of the words of the other font-variant longhands (css_font_variant_write writes them back). */
+	uint16_t font_ligatures;
+	uint16_t font_numeric;
+	uint8_t font_east_asian;
+	uint8_t font_position;
+	uint8_t font_emoji;
+	uint8_t font_alternates;
+	/* font-language-override's language system (NULL: normal). */
+	struct vm_string *font_language_override;
 	/* Whether font-variant-east-asian asks for proportional-width. */
 	uint8_t font_east_asian_proportional;
 	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
@@ -3073,6 +3130,10 @@ struct css_zero_font {
 	/* font-size-adjust of the style (css_font_adjust and its ratio), which changes the size the glyphs are measured at. */
 	int font_adjust_metric;
 	float font_adjust;
+	/* What picks the instance of a variable font: font-stretch, font-variation-settings (an atom) and font-optical-sizing: auto. */
+	float stretch;
+	const struct vm_string *variation_settings;
+	int optical;
 };
 
 /* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
@@ -3224,6 +3285,7 @@ int css_contain_canonical(const struct vm_string *name, const struct vm_string *
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_font_variant_write(const struct css_style *style, int part, struct wb_units *out);
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_path_data_compatible(const char *a, const char *b);
 int css_offset_path_data_same(const char *a, const char *b);
@@ -3612,6 +3674,8 @@ int css_engine_calc_crowded(const struct css_engine *engine);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);
+/* Whether a style the engine keeps for an element, stale or not, names an animation (one of a pseudo-element is not kept). */
+int css_engine_keeps_animated(const struct css_engine *engine);
 /* How many styles the engine computed, how many it gave from the ones it kept and how many it dropped, since it was made. */
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 /* A value that stays while every style the engine keeps for an SVG element stays the same and current (no two engines give the same). */

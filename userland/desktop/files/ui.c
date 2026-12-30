@@ -228,6 +228,7 @@ fm_app_release(
 	/* The operations, stopped and let go, the widgets' input, the hero's pictures, the thumbnails and what the preview read. */
 	fm_cloud_end(app);
 	fm_actions_release(app);
+	fm_extract_close(app);
 	fm_widgets_release(app);
 	if (app->hero_pending != 0)
 		fm_picture_cancel(FM_PICTURE_HERO);
@@ -341,6 +342,7 @@ fm_ui_tick(
 	/* The tasks and the search move on. */
 	fm_cloud_tick(app);
 	(void)fm_actions_tick(app);
+	(void)fm_extract_tick(app);
 	fm_search_tick(app);
 
 	/* The path's field suggests folders once its typing rests. */
@@ -821,6 +823,10 @@ fm_ui_wait(
 		return 20;
 	if (app->task_count > 0)
 		return 0;
+
+	/* The program extracting an archive: looked at again soon. */
+	if (app->extract.process != NULL)
+		return 20;
 	if (app->search.active != 0)
 		return 0;
 	if (app->info_open != 0 && app->info.checksum_state == FM_CHECKSUM_RUNNING)
@@ -1326,13 +1332,13 @@ ui_layout(
 	layout->content.height -= row;
 }
 
-/* Draws the sidebar: Favorites, Devices and Locations, the place shown lit. */
+/* Draws the sidebar: Favorites, Devices, Cloud and Locations, the place shown lit. */
 static void
 ui_draw_sidebar(
 	struct fm_app *app,
 	struct kl_canvas *canvas)
 {
-	static const char *const titles[] = { "Favorites", "Locations", "Devices" };
+	static const char *const titles[] = { "Favorites", "Locations", "Devices", "Cloud" };
 	const struct fm_device *device;
 	const char *title;
 	struct kl_style style;
@@ -1399,9 +1405,11 @@ ui_draw_sidebar(
 		if (bright < 1.0f)
 			kl_canvas_round(canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 9.0f, KL_RGBA(FM_COLOR_ACCENT, (uint32_t)((1.0f - bright) * 110.0f)));
 
-		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it. */
+		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it or a cloud folder offline. */
 		flags = 0U;
 		if (device != NULL && !device->mounted)
+			flags = KL_PLACE_QUIET;
+		if (place->quiet != 0)
 			flags = KL_PLACE_QUIET;
 		if (place->missing != 0)
 			flags = KL_PLACE_FAINT;
@@ -1417,6 +1425,8 @@ ui_draw_sidebar(
 			if (current != 0)
 				cloud_ink = style.theme->accent_text;
 			fm_cloud_draw_icon(canvas, (float)row.x + 8.0f, (float)row.y + ((float)row.height - 18.0f) * 0.5f, 18.0f, cloud_ink);
+			if (place->mark != FM_CLOUD_NONE)
+				fm_cloud_draw_badge(canvas, (float)(row.x + row.width - 24), (float)row.y + ((float)row.height - 16.0f) * 0.5f, 16.0f, place->mark);
 		}
 		fm_ui_hit(app, &row, FM_HIT_PLACE, index);
 
@@ -1699,7 +1709,7 @@ ui_draw_frame(
 		fm_panes_draw(app, canvas);
 
 	/* The tasks' list at the top right when open (the titlebar's progress control opens it). */
-	if (app->show_tasks != 0 && app->task_count > 0)
+	if (app->show_tasks != 0 && (app->task_count > 0 || app->extract.process != NULL))
 		fm_tasks_draw(app, canvas, app->width - UI_MARGIN - 8, UI_MARGIN + 6);
 
 	/* Quick Look, the information or Help over all of it, and a question over that. */

@@ -1590,11 +1590,23 @@ present_level_write(
 	struct iv_present_level *level,
 	const uint32_t *pixels)
 {
+	const uint32_t *source;
+	uint32_t *texels;
 	int row;
+	int column;
 
-	/* Each row. */
-	for (row = 0; row < level->height; row++)
-		memcpy(level->map + (size_t)row * level->pitch, pixels + (size_t)row * (size_t)level->width, (size_t)level->width * 4U);
+	/* Each row, its transparent parts over the checkerboard. */
+	for (row = 0; row < level->height; row++) {
+		source = pixels + (size_t)row * (size_t)level->width;
+		texels = (uint32_t *)(void *)(level->map + (size_t)row * level->pitch);
+		for (column = 0; column < level->width; column++) {
+			/* An opaque pixel is written as it is. */
+			if (source[column] >> 24 == 255U)
+				texels[column] = source[column];
+			else
+				texels[column] = iv_image_shown(source[column], column, row);
+		}
+	}
 }
 
 /* Releases the levels' textures, their sets and their memory. */

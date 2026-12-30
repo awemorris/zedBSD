@@ -86,6 +86,8 @@ int cs_begin(struct ol_worker *worker);
 void cs_round(struct ol_worker *worker, unsigned why, struct ol_outcome *outcome);
 void cs_end(struct ol_worker *worker);
 
+void cs_table_written(void);			/* main.c: the alarms look again */
+
 /* Makes the table's calendars those found, at the pace the text above calendars.c tells. */
 int cs_calendars_put(struct ol_db *db, const struct cs_found *found, int writes, int64_t now);	/* errno */
 int cs_calendars_read(struct ol_db *db, struct ce_calendar **calendars, size_t *count);		/* in their order */

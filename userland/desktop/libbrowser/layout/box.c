@@ -172,8 +172,9 @@ static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct 
 static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
-static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
+static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, float optical, int default_face);
 static int box_font_feature(const struct css_style *style, const char *name);
+static unsigned box_font_caps(int caps);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -2840,6 +2841,8 @@ layout_measure_font(
 	struct text_font *picked)
 {
 	const void *families[CSS_FAMILIES_MAX];
+	struct text_variation variation;
+	float optical;
 	int monospace;
 	int index;
 
@@ -2868,7 +2871,11 @@ layout_measure_font(
 			if (((font->family_generics >> index) & 1U) != 0)
 				families[index] = NULL;
 		}
-		(void)text_select_families(text, scope, families, (size_t)font->family_count, NULL, font->weight, font->italic, picked, NULL);
+		optical = 0.0f;
+		if (font->optical != 0)
+			optical = layout_optical_size(font->size);
+		layout_font_variation(font->stretch, optical, font->variation_settings, &variation);
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, NULL, font->weight, font->italic, &variation, picked, NULL);
 	}
 }
 
@@ -2993,6 +3000,7 @@ box_font_memo_holds(
 	const struct layout_font_memo *memo,
 	uint64_t serial,
 	const struct css_style *style,
+	float optical,
 	int default_face)
 {
 	int index;
@@ -3000,11 +3008,111 @@ box_font_memo_holds(
 	if (memo->serial != serial || memo->family_count != style->family_count || memo->family_generics != style->family_generics || memo->weight != (int)style->font_weight ||
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
+	if (memo->stretch != style->font_stretch || memo->optical != optical || memo->variation_settings != style->font_variation_settings)
+		return 0;
 	for (index = 0; index < style->family_count; index++) {
 		if (memo->families[index] != style->families[index] || memo->palettes[index] != style->font_palettes[index])
 			return 0;
 	}
 	return 1;
+}
+
+/* The optical size a font size asks for under font-optical-sizing: auto: the size in whole pixels, so that close sizes share a face. */
+float
+layout_optical_size(
+	float size)
+{
+	/* The nearest whole pixel. */
+	return floorf(size + 0.5f);
+}
+
+/*
+ * Reads what a normalized font-variation-settings value gives each axis: the
+ * atom lists each tag in quotes, a space and its number, joined by commas
+ * (NULL for normal).  The latest value of a tag counts.
+ */
+void
+layout_variation_settings(
+	const struct vm_string *settings,
+	struct text_axes *axes)
+{
+	char number[64];
+	uint32_t tag;
+	uint16_t unit;
+	size_t at;
+	size_t end;
+	size_t index;
+	int valid;
+
+	/* Nothing given. */
+	memset(axes, 0, sizeof(*axes));
+	if (settings == NULL)
+		return;
+
+	/* Each entry: a quote, four letters, a quote, a space and the number. */
+	for (at = 0; at + 7U < settings->length; at = end + 2U) {
+		/* The tag, whose letters are printable ASCII. */
+		tag = 0;
+		valid = 1;
+		for (index = 0; index < 4U; index++) {
+			unit = vm_string_at(settings, at + 1U + index);
+			if (unit < 0x20U || unit > 0x7eU)
+				valid = 0;
+			tag = (tag << 8) | (uint32_t)(unit & 0xffU);
+		}
+
+		/* The number runs to the next comma or the end. */
+		for (end = at + 7U; end < settings->length; end++) {
+			unit = vm_string_at(settings, end);
+			if (unit == ',')
+				break;
+		}
+		index = 0;
+		while (index + 1U < sizeof(number) && at + 7U + index < end) {
+			number[index] = (char)vm_string_at(settings, at + 7U + index);
+			index++;
+		}
+		number[index] = '\0';
+		if (valid)
+			text_axes_put(axes, tag, (float)strtod(number, NULL));
+	}
+}
+
+/* What a style asks of the axes of a variable font besides its weight. */
+void
+layout_font_variation(
+	float stretch,
+	float optical,
+	const struct vm_string *settings,
+	struct text_variation *variation)
+{
+	/* The width, the optical size and the settings. */
+	variation->stretch = stretch;
+	variation->optical = optical;
+	layout_variation_settings(settings, &variation->settings);
+}
+
+/* Gives the characters a font-variant-caps value draws as small capitals (TEXT_CAPS_*). */
+static unsigned
+box_font_caps(
+	int caps)
+{
+	/* The letters, every character, or all but the letters upper case changes; titling capitals are the face's own. */
+	switch (caps) {
+	case CSS_FONT_CAPS_SMALL:
+	case CSS_FONT_CAPS_PETITE:
+		return TEXT_CAPS_LOWER;
+	case CSS_FONT_CAPS_ALL_SMALL:
+	case CSS_FONT_CAPS_ALL_PETITE:
+		return TEXT_CAPS_LOWER | TEXT_CAPS_OTHER;
+	case CSS_FONT_CAPS_UNICASE:
+		return TEXT_CAPS_OTHER;
+	default:
+		break;
+	}
+
+	/* Succeeded: none. */
+	return 0U;
 }
 
 /*
@@ -3068,6 +3176,9 @@ layout_font_features(
 	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
 		font->no_kern = TEXT_KERN_NONE;
 
+	/* The characters font-variant-caps draws as small capitals. */
+	font->caps = box_font_caps(style->font_variant_caps);
+
 	/* The alternates the style's features ask for. */
 	font->alternates = 0U;
 	font->line = TEXT_LINE_ACROSS;
@@ -3113,6 +3224,10 @@ layout_font_of(
 {
 	const void *families[CSS_FAMILIES_MAX];
 	struct layout_font_memo *memo;
+	struct text_variation variation;
+	float optical;
+	float keyed;
+	int sized;
 	uintptr_t hash;
 	uint64_t serial;
 	int monospace;
@@ -3138,16 +3253,26 @@ layout_font_of(
 	if (text_family_count(tree->text) == 0)
 		return;
 
+	/* The optical size the style asks for; until a font takes one it is no part of what is remembered. */
+	optical = 0.0f;
+	if ((style->font_non_shorthand & CSS_FONT_OPTICAL_NONE) == 0)
+		optical = layout_optical_size(style->font_size);
+	keyed = 0.0f;
+	sized = text_optical_sizes(tree->text);
+	if (sized)
+		keyed = optical;
+
 	/* The same list, weight, style and default face picked under the same faces of the text system pick the same again. */
 	memo = NULL;
 	serial = text_select_serial(tree->text);
 	if (tree->font_memo != NULL && serial != 0) {
 		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
 		    (uintptr_t)font->default_face * 3U;
+		hash = hash * 31U + ((uintptr_t)style->font_variation_settings >> 4) + (uintptr_t)style->font_stretch * 3U + (uintptr_t)keyed;
 		for (index = 0; index < style->family_count; index++)
 			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4) + (uintptr_t)style->font_palettes[index] * 5U;
 		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
-		if (box_font_memo_holds(memo, serial, style, font->default_face)) {
+		if (box_font_memo_holds(memo, serial, style, keyed, font->default_face)) {
 			font->face = memo->face;
 			font->composite = memo->composite;
 			return;
@@ -3158,7 +3283,8 @@ layout_font_of(
 		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_palettes, style->font_weight, style->font_italic, font, &serial);
+	layout_font_variation(style->font_stretch, optical, style->font_variation_settings, &variation);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_palettes, style->font_weight, style->font_italic, &variation, font, &serial);
 
 	/* Remembered under the faces the pick was made under (picking may have opened one; another thread may open one after); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
@@ -3171,6 +3297,9 @@ layout_font_of(
 		memo->family_generics = style->family_generics;
 		memo->weight = (int)style->font_weight;
 		memo->italic = style->font_italic;
+		memo->stretch = style->font_stretch;
+		memo->optical = keyed;
+		memo->variation_settings = style->font_variation_settings;
 		memo->default_face = font->default_face;
 		memo->face = font->face;
 		memo->composite = font->composite;
