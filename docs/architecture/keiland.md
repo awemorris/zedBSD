@@ -1341,6 +1341,22 @@ the font's size variants that is tall enough, else an assembly of the parts
 style and root signs are chosen the same way. The text keeps its place
 without showing, and the box paints the glyph (`list_math_glyph`).
 
+The things under and over a base (`munder`, `mover`, `munderover`) and the
+scripts around one (`mmultiscripts`) are placed by `layout/math-scripts.c`.
+The gaps and shifts of limits come from one of three groups of the MATH
+table's constants: a large operator's (upper and lower limit), a horizontal
+stretchy operator's (stretch stack), or else a bar's (overbar and underbar),
+where `accent` puts the thing over at the accent height and `accentunder`
+leaves no room under.  A movable limit of compact style is placed as a
+script instead.
+
+An `mo` of one character that stretches horizontally is made as wide as the
+widest of the parts that do not stretch, and an operator at the base of an
+outer such element is stretched by that one.  Its glyph is the size variant
+nearest the target, else an assembly from left to right; a font without one
+for `^`, `~`, a macron or a low line is given the combining mark of the same
+shape.  The box is as wide as what is drawn.
+
 A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
 `scriptlevel` are presentational hints (`color`, `background-color`,
 `font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
