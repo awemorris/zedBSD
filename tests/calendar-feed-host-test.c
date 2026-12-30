@@ -78,7 +78,7 @@ struct page_source {
 struct daemon {
 	pthread_t thread;
 	pthread_mutex_t lock;
-	char path[600];
+	char path[800];
 	char told[33];
 	int stop;
 	int ready;
