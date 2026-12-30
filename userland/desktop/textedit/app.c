@@ -185,6 +185,8 @@ te_app_open(
 {
 	struct te_file_info info;
 	const char *name;
+	const char *encoding;
+	char message[64];
 	char *text;
 	size_t length;
 	int error;
@@ -220,7 +222,14 @@ te_app_open(
 	snprintf(app->path, sizeof(app->path), "%s", path);
 	app->file = info;
 	app->opened = 1;
-	te_log("OPEN path=%s bytes=%lu lines=%lu crlf=%d bom=%d", path, (unsigned long)length, (unsigned long)app->buffer.line_count, info.crlf, info.bom);
+	encoding = te_encoding_name(info.encoding);
+	te_log("OPEN path=%s bytes=%lu lines=%lu crlf=%d bom=%d encoding=%s", path, (unsigned long)length, (unsigned long)app->buffer.line_count, info.crlf, info.bom, encoding);
+
+	/* A text of another encoding says which, and it is saved in it. */
+	if (info.encoding != 0) {
+		snprintf(message, sizeof(message), "Opened as %s", encoding);
+		te_app_message(app, message);
+	}
 
 	/* Bytes that are not UTF-8 are kept, and said so. */
 	if (info.invalid)
@@ -1702,11 +1711,13 @@ app_save_to(
 	const char *path)
 {
 	char resolved[TE_PATH_MAX];
+	char message[128];
 	const char *name;
 	int same;
 	int error;
+	int encoding;
 
-	/* A new path is a new file (its line ends and mark stay the document's). */
+	/* A new path is a new file (its line ends, mark and encoding stay the document's). */
 	snprintf(resolved, sizeof(resolved), "%s", path);
 	same = strcmp(resolved, app->path);
 	if (same != 0) {
@@ -1715,6 +1726,7 @@ app_save_to(
 	}
 
 	/* The text into the file. */
+	encoding = app->file.encoding;
 	error = te_file_write(resolved, &app->buffer, &app->file);
 	if (error != 0) {
 		name = strrchr(resolved, '/');
@@ -1733,7 +1745,14 @@ app_save_to(
 	app->opened = 1;
 	app->title_changed = 1;
 	te_log("SAVE path=%s bytes=%lu", app->path, (unsigned long)te_buffer_length(&app->buffer));
-	te_app_message(app, "Saved");
+
+	/* A text the file's encoding could not hold was saved as UTF-8, and says so. */
+	if (encoding != 0 && app->file.encoding == 0) {
+		snprintf(message, sizeof(message), "Saved as UTF-8: some characters don't exist in %s.", te_encoding_name(encoding));
+		te_app_message(app, message);
+	} else {
+		te_app_message(app, "Saved");
+	}
 
 	/* Succeeded: saved. */
 	return 0;
