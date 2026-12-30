@@ -118,6 +118,12 @@
 /* The most invocations an atomic shader returns old values to. */
 #define ORACLE_MAX_INVOCATIONS	1024U
 
+/* The factor of the chain the many-buffer shaders fold their inputs with. */
+#define ORACLE_CHAIN_FACTOR	31U
+
+/* The words of each buffer the atomics of s3-buffers-atomic add to. */
+#define ORACLE_ATOMIC_WORDS	4U
+
 /* The highest stage. */
 #define ORACLE_STAGES		3U
 
@@ -300,6 +306,7 @@ static void oracle_fill_float_convert(const struct oracle_test *test, uint32_t *
 static void oracle_fill_float_div(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_chain(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_zero(const struct oracle_test *test, uint32_t *const *words);
+static void oracle_fill_zero_all(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_buffer_minmax(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_fill_buffer_bits(const struct oracle_test *test, uint32_t *const *words);
 static void oracle_check_copy(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
@@ -333,6 +340,10 @@ static void oracle_check_buffer_compswap(struct oracle_check *check, const struc
 static void oracle_check_shared_add(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
 static void oracle_check_shared_minmax(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
 static void oracle_check_shared_xchg(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_many_buffers(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_lengths(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_dispatches_8(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
+static void oracle_check_buffers_atomic(struct oracle_check *check, const struct oracle_test *test, uint32_t *const *words);
 
 /*
  * The oracle's shaders, in the order they run.
@@ -444,6 +455,38 @@ static const struct oracle_test oracle_tests[] = {
 		oracle_fill_inputs, oracle_check_sets
 	},
 	{
+		"s1-buffers-8", 1, vkcompute_oracle_s1_buffers_8, sizeof(vkcompute_oracle_s1_buffers_8),
+		{ 64, 1, 1 }, 0, { 64, 1, 1 },
+		8, {
+			{ 0, 0, 4096 }, { 0, 1, 4096 }, { 0, 2, 4096 }, { 0, 3, 4096 },
+			{ 0, 4, 4096 }, { 0, 5, 4096 }, { 0, 6, 4096 }, { 0, 7, 4096 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_inputs, oracle_check_many_buffers
+	},
+	{
+		"s1-buffers-16", 1, vkcompute_oracle_s1_buffers_16, sizeof(vkcompute_oracle_s1_buffers_16),
+		{ 64, 1, 1 }, 0, { 64, 1, 1 },
+		16, {
+			{ 0, 0, 4096 }, { 0, 1, 4096 }, { 0, 2, 4096 }, { 0, 3, 4096 },
+			{ 0, 4, 4096 }, { 0, 5, 4096 }, { 0, 6, 4096 }, { 0, 7, 4096 },
+			{ 0, 8, 4096 }, { 0, 9, 4096 }, { 0, 10, 4096 }, { 0, 11, 4096 },
+			{ 0, 12, 4096 }, { 0, 13, 4096 }, { 0, 14, 4096 }, { 0, 15, 4096 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_inputs, oracle_check_many_buffers
+	},
+	{
+		"s1-lengths", 1, vkcompute_oracle_s1_lengths, sizeof(vkcompute_oracle_s1_lengths),
+		{ 1, 1, 1 }, 0, { 1, 1, 1 },
+		8, {
+			{ 0, 0, 1024 }, { 0, 1, 1088 }, { 0, 2, 1152 }, { 0, 3, 1216 },
+			{ 0, 4, 1280 }, { 0, 5, 1344 }, { 0, 6, 1408 }, { 0, 7, 1472 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_none, oracle_check_lengths
+	},
+	{
 		"s1-size-1", 1, vkcompute_oracle_s1_size_1, sizeof(vkcompute_oracle_s1_size_1),
 		{ 1, 1, 1 }, 0, { 128, 1, 1 },
 		1, { { 0, 0, 128 } },
@@ -477,6 +520,16 @@ static const struct oracle_test oracle_tests[] = {
 		1, { { 0, 0, 4096 } },
 		2, 3, { { { 0, 3 } }, { { 1024, 5 } }, { { 2048, 7 } } },
 		oracle_fill_none, oracle_check_dispatches
+	},
+	{
+		"s1-dispatches-8", 1, vkcompute_oracle_s1_dispatches_8, sizeof(vkcompute_oracle_s1_dispatches_8),
+		{ 64, 1, 1 }, 0, { 16, 1, 1 },
+		8, {
+			{ 0, 0, 1024 }, { 0, 1, 1024 }, { 0, 2, 1024 }, { 0, 3, 1024 },
+			{ 1, 0, 1024 }, { 1, 1, 1024 }, { 1, 2, 1024 }, { 1, 3, 4096 }
+		},
+		2, 3, { { { 0, 3 } }, { { 1024, 5 } }, { { 2048, 7 } } },
+		oracle_fill_inputs, oracle_check_dispatches_8
 	},
 	{
 		"s1-chain", 1, vkcompute_oracle_s1_chain, sizeof(vkcompute_oracle_s1_chain),
@@ -589,6 +642,16 @@ static const struct oracle_test oracle_tests[] = {
 		2, { { 0, 0, 16 }, { 0, 1, 1024 } },
 		0, 1, { { { 0 } } },
 		oracle_fill_zero, oracle_check_buffer_compswap
+	},
+	{
+		"s3-buffers-atomic", 3, vkcompute_oracle_s3_buffers_atomic, sizeof(vkcompute_oracle_s3_buffers_atomic),
+		{ 64, 1, 1 }, 0, { 1, 1, 1 },
+		8, {
+			{ 0, 0, 4 }, { 0, 1, 4 }, { 0, 2, 4 }, { 0, 3, 4 },
+			{ 0, 4, 4 }, { 0, 5, 4 }, { 0, 6, 4 }, { 0, 7, 4 }
+		},
+		0, 1, { { { 0 } } },
+		oracle_fill_zero_all, oracle_check_buffers_atomic
 	},
 	{
 		"s3-shared-add", 3, vkcompute_oracle_s3_shared_add, sizeof(vkcompute_oracle_s3_shared_add),
@@ -2589,6 +2652,22 @@ oracle_fill_zero(
 		words[0][index] = 0;
 }
 
+/* Clears every buffer, for the atomics that start all of their counters from zero. */
+static void
+oracle_fill_zero_all(
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t buffer;
+	uint32_t index;
+
+	/* Writes zero over the declared words of each buffer. */
+	for (buffer = 0; buffer < test->buffer_count; buffer++) {
+		for (index = 0; index < test->buffers[buffer].words; index++)
+			words[buffer][index] = 0;
+	}
+}
+
 /* Fills the inputs of s3-buffer-minmax and starts each minimum high and each maximum low. */
 static void
 oracle_fill_buffer_minmax(
@@ -3695,6 +3774,118 @@ oracle_check_shared_xchg(
 		} else {
 			global = group * 64 + final_swap - 1U;
 			oracle_expect(check, 0, global * 2 + 1, words[0][global * 2 + 1], 0);
+		}
+	}
+}
+
+/* Checks s1-buffers-8 and -16: the last buffer holds the chain of all the others, each in its place. */
+static void
+oracle_check_many_buffers(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t output;
+	uint32_t buffer;
+	uint32_t index;
+	uint32_t expected;
+
+	/* Folds the inputs in their order, so that two of them swapped changes the word. */
+	output = test->buffer_count - 1;
+	for (index = 0; index < test->buffers[output].words; index++) {
+		expected = oracle_input(0, index);
+		for (buffer = 1; buffer < output; buffer++)
+			expected = expected * ORACLE_CHAIN_FACTOR + oracle_input(buffer, index);
+		oracle_expect(check, output, index, words[output][index], expected);
+	}
+}
+
+/* Checks s1-lengths: each buffer's length, margin included, in its own first word and in the last buffer. */
+static void
+oracle_check_lengths(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t output;
+	uint32_t buffer;
+	uint32_t length;
+
+	/* Compares the length the shader saw of each buffer with the range that was bound. */
+	output = test->buffer_count - 1;
+	for (buffer = 0; buffer < test->buffer_count; buffer++) {
+		length = test->buffers[buffer].words + ORACLE_MARGIN_WORDS;
+		oracle_expect(check, output, buffer, words[output][buffer], length);
+
+		/* The other buffers hold their own length in word 0 and nothing else. */
+		if (buffer != output) {
+			oracle_expect(check, buffer, 0, words[buffer][0], length);
+			oracle_expect_untouched(check, words, buffer, 1, test->buffers[buffer].words);
+		}
+	}
+
+	/* The last buffer holds the eight lengths and nothing else. */
+	oracle_expect_untouched(check, words, output, test->buffer_count, test->buffers[output].words);
+}
+
+/* Checks s1-dispatches-8: each dispatch's range holds the chain of the seven inputs, scaled and offset by its push constants. */
+static void
+oracle_check_dispatches_8(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t output;
+	uint32_t invocations;
+	uint32_t pass;
+	uint32_t index;
+	uint32_t buffer;
+	uint32_t base;
+	uint32_t multiplier;
+	uint32_t chain;
+	uint32_t end;
+
+	/* Computes each dispatch's range from its push constants. */
+	output = test->buffer_count - 1;
+	invocations = test->groups[0] * test->local[0];
+	end = 0;
+	for (pass = 0; pass < test->pass_count; pass++) {
+		base = test->passes[pass].push[0];
+		multiplier = test->passes[pass].push[1];
+		for (index = 0; index < invocations; index++) {
+			chain = oracle_input(0, index);
+			for (buffer = 1; buffer < output; buffer++)
+				chain = chain * ORACLE_CHAIN_FACTOR + oracle_input(buffer, index);
+			oracle_expect(check, output, base + index, words[output][base + index], chain * multiplier + base);
+		}
+		end = base + invocations;
+	}
+
+	/* The words after the last range were never written. */
+	oracle_expect_untouched(check, words, output, end, test->buffers[output].words);
+}
+
+/* Checks s3-buffers-atomic: in each buffer, each of the four words holds the sum its invocations added to it. */
+static void
+oracle_check_buffers_atomic(
+	struct oracle_check *check,
+	const struct oracle_test *test,
+	uint32_t *const *words)
+{
+	uint32_t invocations;
+	uint32_t buffer;
+	uint32_t word;
+	uint32_t index;
+	uint32_t sum;
+
+	/* Adds up what every invocation of word's residue gave to this buffer, whose value grows with the buffer. */
+	invocations = test->groups[0] * test->local[0];
+	for (buffer = 0; buffer < test->buffer_count; buffer++) {
+		for (word = 0; word < ORACLE_ATOMIC_WORDS; word++) {
+			sum = 0;
+			for (index = word; index < invocations; index += ORACLE_ATOMIC_WORDS)
+				sum = sum + (buffer + 1) * (index + 1);
+			oracle_expect(check, buffer, word, words[buffer][word], sum);
 		}
 	}
 }
