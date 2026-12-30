@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 /* The kinds of nodes nodeOpen makes, as the script numbers them. */
 #define WEB_AUDIO_NODE_GAIN		0U
@@ -43,6 +44,25 @@
 #define WEB_AUDIO_OUT_OF_RANGE		1
 #define WEB_AUDIO_OTHER_GRAPH		2
 #define WEB_AUDIO_NOT_CONNECTED		3
+
+/* The answers of the calls of a parameter's schedule, as the script sorts them. */
+#define WEB_AUDIO_CURVE_IN_THE_WAY	1
+#define WEB_AUDIO_BAD_RANGE		2
+#define WEB_AUDIO_BAD_NUMBER		3
+
+/* The changes of a schedule paramEvent adds, as the script numbers them. */
+#define WEB_AUDIO_EVENT_SET		0U
+#define WEB_AUDIO_EVENT_LINEAR		1U
+#define WEB_AUDIO_EVENT_EXPONENTIAL	2U
+#define WEB_AUDIO_EVENT_TARGET		3U
+#define WEB_AUDIO_EVENT_CANCEL		4U
+#define WEB_AUDIO_EVENT_HOLD		5U
+
+/* What paramInfo tells of a parameter, as the script numbers it. */
+#define WEB_AUDIO_INFO_DEFAULT		0U
+#define WEB_AUDIO_INFO_LEAST		1U
+#define WEB_AUDIO_INFO_MOST		2U
+#define WEB_AUDIO_INFO_EACH_FRAME	3U
 
 /* What a handle is of. */
 enum web_audio_handle_kind {
@@ -92,6 +112,7 @@ static int web_audio_of(struct vm_realm *realm, vm_value value, int kind, struct
 static int web_audio_number(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, double *number);
 static uint32_t web_audio_port(double number);
 static int web_audio_answer(int error, vm_value *result);
+static int web_audio_param_answer(int error, vm_value *result);
 static int web_audio_context_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_context_rate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_context_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -105,7 +126,12 @@ static int web_audio_disconnect(struct vm_realm *realm, vm_value this_value, con
 static int web_audio_connect_param(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_disconnect_param(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_param_of(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct webaudio_param **param);
+static int web_audio_param_read_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_param_write_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_param_rate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_param_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_param_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_param_curve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_single(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_event_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_attached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -138,7 +164,12 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "disconnect", 4, web_audio_disconnect },
 	{ "connectParam", 4, web_audio_connect_param },
 	{ "disconnectParam", 4, web_audio_disconnect_param },
+	{ "paramRead", 2, web_audio_param_read_value },
 	{ "paramWrite", 3, web_audio_param_write_value },
+	{ "paramRate", 3, web_audio_param_rate },
+	{ "paramInfo", 3, web_audio_param_info },
+	{ "paramEvent", 6, web_audio_param_event },
+	{ "paramCurve", 5, web_audio_param_curve },
 	{ "single", 1, web_audio_single },
 	{ "eventTarget", 1, web_audio_event_target },
 	{ "attached", 0, web_audio_attached },
@@ -355,6 +386,34 @@ web_audio_answer(
 		break;
 	case ENOENT:
 		*result = vm_value_int32(WEB_AUDIO_NOT_CONNECTED);
+		break;
+	default:
+		return error;
+	}
+
+	/* Succeeded: the answer is given. */
+	return 0;
+}
+
+/* Gives the script the answer of a call of a parameter's schedule; a shortage of memory is the engine's to report. */
+static int
+web_audio_param_answer(
+	int error,
+	vm_value *result)
+{
+	/* Sorts the schedule's errors into the numbers the script knows. */
+	switch (error) {
+	case 0:
+		*result = vm_value_int32(WEB_AUDIO_DONE);
+		break;
+	case EBUSY:
+		*result = vm_value_int32(WEB_AUDIO_CURVE_IN_THE_WAY);
+		break;
+	case ERANGE:
+		*result = vm_value_int32(WEB_AUDIO_BAD_RANGE);
+		break;
+	case EINVAL:
+		*result = vm_value_int32(WEB_AUDIO_BAD_NUMBER);
 		break;
 	default:
 		return error;
@@ -855,6 +914,34 @@ web_audio_param_of(
 	return 0;
 }
 
+/* paramRead(node, index): the value a script reads of a parameter. */
+static int
+web_audio_param_read_value(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_param *param;
+	float value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The parameter. */
+	param = NULL;
+	status = web_audio_param_of(realm, args, count, 0, &param);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: its value. */
+	value = webaudio_param_read(param);
+	*result = vm_value_number((double)value);
+	return 0;
+}
+
 /* paramWrite(node, index, value): sets a parameter from the current time on. */
 static int
 web_audio_param_write_value(
@@ -880,12 +967,227 @@ web_audio_param_write_value(
 	if (status != 0)
 		return status;
 
-	/* The value, from now on. */
+	/* The value, from now on, unless a curve holds the parameter now. */
 	status = webaudio_param_write(param, (float)value);
+	status = web_audio_param_answer(status, result);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the value is set. */
+	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* paramRate(node, index, eachFrame): a value for each frame, or one a quantum. */
+static int
+web_audio_param_rate(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_param *param;
+	double each_frame;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The parameter and the rate asked for. */
+	param = NULL;
+	status = web_audio_param_of(realm, args, count, 0, &param);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &each_frame);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the parameter computes so from now on. */
+	webaudio_param_set_rate(param, each_frame != 0.0);
+	return 0;
+}
+
+/* paramInfo(node, index, what): a parameter's default, least or most value, or whether it has a value for each frame. */
+static int
+web_audio_param_info(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_param *param;
+	double what;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The parameter and what is asked of it. */
+	param = NULL;
+	status = web_audio_param_of(realm, args, count, 0, &param);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &what);
+	if (status != 0)
+		return status;
+
+	/* The fact asked for. */
+	if (what == (double)WEB_AUDIO_INFO_DEFAULT) {
+		*result = vm_value_number((double)param->info->value);
+	} else if (what == (double)WEB_AUDIO_INFO_LEAST) {
+		*result = vm_value_number((double)param->info->least);
+	} else if (what == (double)WEB_AUDIO_INFO_MOST) {
+		*result = vm_value_number((double)param->info->most);
+	} else if (what == (double)WEB_AUDIO_INFO_EACH_FRAME) {
+		*result = vm_value_boolean(param->info->each_frame);
+	} else {
+		return EINVAL;
+	}
+
+	/* Succeeded: the fact is given. */
+	return 0;
+}
+
+/* paramEvent(node, index, kind, value, time, constant): adds a change to a parameter's schedule, or drops changes. */
+static int
+web_audio_param_event(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_param *param;
+	double kind;
+	double value;
+	double time;
+	double constant;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The parameter and the change, whose numbers the script checked. */
+	param = NULL;
+	status = web_audio_param_of(realm, args, count, 0, &param);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &kind);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &value);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 4, &time);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 5, &constant);
+	if (status != 0)
+		return status;
+
+	/* The change of its kind. */
+	if (kind == (double)WEB_AUDIO_EVENT_SET) {
+		status = webaudio_param_set(param, (float)value, time);
+	} else if (kind == (double)WEB_AUDIO_EVENT_LINEAR) {
+		status = webaudio_param_linear(param, (float)value, time);
+	} else if (kind == (double)WEB_AUDIO_EVENT_EXPONENTIAL) {
+		status = webaudio_param_exponential(param, (float)value, time);
+	} else if (kind == (double)WEB_AUDIO_EVENT_TARGET) {
+		status = webaudio_param_target(param, (float)value, time, constant);
+	} else if (kind == (double)WEB_AUDIO_EVENT_CANCEL) {
+		status = webaudio_param_cancel(param, time);
+	} else if (kind == (double)WEB_AUDIO_EVENT_HOLD) {
+		status = webaudio_param_hold(param, time);
+	} else {
+		return EINVAL;
+	}
+	status = web_audio_param_answer(status, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* paramCurve(node, index, values, time, span): adds a curve of the script's list of floats to a parameter's schedule. */
+static int
+web_audio_param_curve(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct webaudio_param *param;
+	vm_value list;
+	vm_value item;
+	vm_key key;
+	float *values;
+	double number;
+	double time;
+	double span;
+	uint32_t length;
+	uint32_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The list is read after calls that may collect. */
+	list = js_argument(args, count, 2);
+	vm_pin_argument(realm->heap, &list);
+	vm_pin_local(realm->heap, &item);
+
+	/* The parameter, the time and the span. */
+	param = NULL;
+	status = web_audio_param_of(realm, args, count, 0, &param);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 3, &time);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 4, &span);
+	if (status != 0)
+		return status;
+
+	/* The number of points of the list, which the script made. */
+	key = vm_key_from_ascii(realm->heap, "length");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = vm_property_get(realm, &list, key, &item);
+	if (status != 0)
+		return status;
+	status = vm_to_number(realm, item, &number);
+	if (status != 0)
+		return status;
+	if (number > (double)INT32_MAX)
+		return ENOMEM;
+	length = (uint32_t)number;
+
+	/* The points, each a number the script made a float; the list has them as its own values. */
+	values = calloc((size_t)length + 1U, sizeof(*values));
+	if (values == NULL)
+		return ENOMEM;
+	for (index = 0; index < length; index++) {
+		status = vm_property_get(realm, &list, vm_value_int32((int32_t)index), &item);
+		if (status != 0)
+			goto cleanup;
+		status = vm_to_number(realm, item, &number);
+		if (status != 0)
+			goto cleanup;
+		values[index] = (float)number;
+	}
+
+	/* The curve, of which the graph keeps a copy. */
+	status = webaudio_param_curve(param, values, length, time, span);
+	status = web_audio_param_answer(status, result);
+cleanup:
+	free(values);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer. */
 	return 0;
 }
 
