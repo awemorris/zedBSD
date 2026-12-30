@@ -26,10 +26,10 @@
 #include <sys/stat.h>
 #include <time.h>
 
-/* The card's width, its padding, the width of its labels' column and the height of a row. */
 /* The command of the way of last resort (apps.c): the pager in a terminal. */
 #define INFO_PAGER		"@terminal less %f"
 
+/* The card's width, its padding, the width of its labels' column and the height of a row. */
 #define INFO_WIDTH		580
 #define INFO_PADDING		24
 #define INFO_LABEL_WIDTH	132
