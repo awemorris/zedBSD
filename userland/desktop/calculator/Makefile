@@ -17,10 +17,13 @@ CALCULATOR_SOURCES := \
 	userland/desktop/calculator/view-lines.c \
 	userland/desktop/calculator/view-text.c \
 	userland/desktop/calculator/view-keys.c \
+	userland/desktop/calculator/history-view.c \
 	userland/desktop/calculator/input.c \
 	userland/desktop/calculator/keypad.c \
 	userland/desktop/calculator/layout.c \
+	userland/desktop/calculator/names.c \
 	userland/desktop/calculator/engine.c \
+	userland/desktop/calculator/history.c \
 	userland/desktop/calculator/paste.c \
 	userland/desktop/calculator/format.c \
 	userland/desktop/calculator/evaluate.c \
@@ -29,6 +32,8 @@ CALCULATOR_SOURCES := \
 	userland/desktop/calculator/angle.c \
 	userland/desktop/calculator/function.c \
 	userland/desktop/calculator/number-root.c \
-	userland/desktop/calculator/number.c
+	userland/desktop/calculator/number.c \
+	userland/desktop/panes/panes.c \
+	userland/desktop/panes/panes-keep.c
 
 $(eval $(call USERLAND_PACKAGE,calculator,calculator - Calculator,x86_64,n,basic,$(CALCULATOR_SOURCES),y,desktop,desktop/calculator,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype,0755,program,,,usr/bin))

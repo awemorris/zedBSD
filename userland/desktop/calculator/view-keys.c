@@ -6,22 +6,26 @@
  */
 
 /*
- * The keys as drawn: rounded rectangles in the theme's colours.  The digits and
- * the words are text; the four operators, "=" and Backspace are drawn as
- * lines, so that they look the same whatever the font.
+ * The keys as drawn: rounded rectangles in the theme's colours.  The digits, the
+ * words and the functions are text, their raised digits drawn as in the
+ * expression; the four operators, "=" and Backspace are drawn as lines, so that
+ * they look the same whatever the font.
  */
 
 #include "view-keys.h"
+
+#include "view-text.h"
 
 #include <keiland/keiland_text.h>
 #include <keiland/keiland_theme.h>
 
 #include <string.h>
 
-/* The text sizes of a digit, the point and the words. */
+/* The text sizes of a digit, the point, the words and the functions. */
 #define KEYS_TEXT_DIGIT		22U
 #define KEYS_TEXT_POINT		26U
 #define KEYS_TEXT_WORD		20U
+#define KEYS_TEXT_FUNCTION	17U
 
 /* The half size and the width of a drawn sign, and the ring of the focused key. */
 #define KEYS_HALF		8.0f
@@ -38,6 +42,48 @@
 #define KEYS_DELETE_CROSS	3.2f
 #define KEYS_DELETE_CROSS_AT	2.0f
 
+/*
+ * What a function's key says, and what it says with "inv".
+ */
+struct keys_word {
+	enum calc_key key;
+	const char *word;
+	const char *inverse;
+};
+
+/*
+ * The words of the Scientific keys.  It never changes.
+ */
+static const struct keys_word keys_words[] = {
+	{CALC_KEY_INVERSE, "inv", "inv"},
+	{CALC_KEY_PI, "\xcf\x80", "\xcf\x80"},
+	{CALC_KEY_EULER, "e", "e"},
+	{CALC_KEY_FACTORIAL, "x!", "x!"},
+	{CALC_KEY_SIN, "sin", "sin\xe2\x81\xbb\xc2\xb9"},
+	{CALC_KEY_COS, "cos", "cos\xe2\x81\xbb\xc2\xb9"},
+	{CALC_KEY_TAN, "tan", "tan\xe2\x81\xbb\xc2\xb9"},
+	{CALC_KEY_SINH, "sinh", "sinh\xe2\x81\xbb\xc2\xb9"},
+	{CALC_KEY_COSH, "cosh", "cosh\xe2\x81\xbb\xc2\xb9"},
+	{CALC_KEY_TANH, "tanh", "tanh\xe2\x81\xbb\xc2\xb9"},
+	{CALC_KEY_LN, "ln", "ln"},
+	{CALC_KEY_LOG, "log", "log"},
+	{CALC_KEY_LOG2, "log\xe2\x82\x82", "log\xe2\x82\x82"},
+	{CALC_KEY_EXP, "e\xcb\xa3", "e\xcb\xa3"},
+	{CALC_KEY_SQUARE, "x\xc2\xb2", "x\xc2\xb2"},
+	{CALC_KEY_CUBE, "x\xc2\xb3", "x\xc2\xb3"},
+	{CALC_KEY_POWER, "x\xca\xb8", "x\xca\xb8"},
+	{CALC_KEY_RECIPROCAL, "1/x", "1/x"},
+	{CALC_KEY_ABSOLUTE, "|x|", "|x|"},
+	{CALC_KEY_SQUARE_ROOT, "\xe2\x88\x9a", "\xe2\x88\x9a"},
+	{CALC_KEY_CUBE_ROOT, "\xc2\xb3\xe2\x88\x9a", "\xc2\xb3\xe2\x88\x9a"},
+	{CALC_KEY_ROOT, "\xca\xb8\xe2\x88\x9a" "x", "\xca\xb8\xe2\x88\x9a" "x"},
+	{CALC_KEY_TEN, "10\xcb\xa3", "10\xcb\xa3"},
+	{CALC_KEY_EXPONENT, "EXP", "EXP"},
+	{CALC_KEY_FUNCTIONS, "\xc6\x92", "\xc6\x92"},
+	{CALC_KEY_DIGITS, "123", "123"}
+};
+
+static const char *keys_word_of(const struct calc_view *view, enum calc_key key);
 static void keys_draw_one(const struct calc_view *view, const struct kl_style *style, const struct calc_key_place *place);
 static void keys_draw_face(const struct calc_view *view, const struct kl_style *style, const struct calc_key_place *place);
 static void keys_draw_label(const struct calc_view *view, const struct kl_style *style, const struct calc_key_place *place);
@@ -57,6 +103,33 @@ calc_view_draw_keys(
 
 	for (i = 0; i < view->layout.key_count; i++)
 		keys_draw_one(view, style, &view->layout.keys[i]);
+}
+
+/* Gives the words of a Scientific key, or NULL for another. */
+static const char *
+keys_word_of(
+	const struct calc_view *view,
+	enum calc_key key)
+{
+	size_t i;
+
+	/* The unit's key says the unit in force. */
+	if (key == CALC_KEY_UNIT) {
+		if (view->unit == NUMBER_RADIANS)
+			return "rad";
+		return "deg";
+	}
+
+	for (i = 0; i < sizeof(keys_words) / sizeof(keys_words[0]); i++) {
+		if (keys_words[i].key != key)
+			continue;
+		if (view->inverse != 0)
+			return keys_words[i].inverse;
+		return keys_words[i].word;
+	}
+
+	/* Not a Scientific key. */
+	return NULL;
 }
 
 /* Draws one key: its face, then what it says. */
@@ -95,6 +168,8 @@ keys_draw_face(
 	fill = theme->control;
 	if (place->key == CALC_KEY_EQUALS)
 		fill = theme->accent;
+	if (place->key == CALC_KEY_INVERSE && view->inverse != 0)
+		fill = theme->selection;
 	kl_canvas_round(style->canvas, x, y, width, height, radius, fill);
 
 	/* The hover once under the mouse, twice while held. */
@@ -119,6 +194,7 @@ keys_draw_label(
 	const struct calc_key_place *place)
 {
 	const struct kl_theme *theme;
+	const char *word;
 	char digit[2];
 
 	theme = style->theme;
@@ -126,6 +202,13 @@ keys_draw_label(
 		digit[0] = (char)('0' + (int)(place->key - CALC_KEY_0));
 		digit[1] = '\0';
 		keys_draw_text(style, &place->rect, digit, KEYS_TEXT_DIGIT, theme->text);
+		return;
+	}
+
+	/* The function keys say their names; the key of the unit, which angles are counted in. */
+	word = keys_word_of(view, place->key);
+	if (word != NULL) {
+		keys_draw_text(style, &place->rect, word, KEYS_TEXT_FUNCTION, theme->text_secondary);
 		return;
 	}
 	switch (place->key) {
@@ -167,10 +250,9 @@ keys_draw_text(
 	int baseline;
 
 	length = strlen(text);
-	width = kl_text_width(style->text, text, length, pixels, 0);
+	width = calc_view_text_width(style, text, length, pixels, 0);
 	baseline = kl_text_center(pixels, rect->y, rect->height);
-	(void)kl_text_draw(style->text, style->canvas, rect->x + (rect->width - width) / 2, baseline,
-	    text, length, pixels, 0, color);
+	(void)calc_view_text_draw(style, rect->x + (rect->width - width) / 2, baseline, text, length, pixels, 0, color);
 }
 
 /* Draws an operator, "=" or Backspace as lines around the key's middle. */
