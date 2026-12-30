@@ -30,6 +30,8 @@ struct rf_mount_options {
 	const char *host;
 	const char *directory;		/* where to mount */
 	const char *lists;		/* a directory on UFS for the files of the lists */
+	const char *cache;		/* a directory on the disk for the copies of the files read, made when missing */
+	const char *boot;		/* 32 digits that differ at each start of the machine */
 	unsigned wait_seconds;		/* for the mount an earlier daemon left; 15 */
 	void (*gone)(void *context);	/* once, from a thread of the mount, when it was unmounted; must not call rf_mount_close */
 	void *context;

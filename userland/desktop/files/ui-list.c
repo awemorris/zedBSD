@@ -587,6 +587,15 @@ list_cell_text(
 {
 	/* Each column's text. */
 	text[0] = '\0';
+
+	/* The figures of an item still being asked about are left blank. */
+	if (entry->known == 0 &&
+	    (column == FM_COLUMN_SIZE ||
+	     column == FM_COLUMN_MODIFIED ||
+	     column == FM_COLUMN_CHANGED ||
+	     column == FM_COLUMN_OWNER))
+		return;
+
 	switch (column) {
 	case FM_COLUMN_KIND:
 		snprintf(text, size, "%s", kl_tr(entry->mime->kind));

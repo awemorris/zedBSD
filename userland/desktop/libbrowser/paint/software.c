@@ -5174,7 +5174,7 @@ software_image(
 		software_ramp(bitmap, item, scroll_y, clip);
 		return;
 	}
-	if (image->record != NULL || image->drawn != NULL) {
+	if (image->record != NULL || image->drawn != NULL || image->shared != NULL) {
 		error = canvas_shown(image, &shown);
 		if (error != 0)
 			return;
