@@ -730,14 +730,16 @@ home_section(
 	kl_color ink;
 	const char *label;
 	int label_width;
+	int room;
 
-	/* The title. */
-	(void)kl_text_draw(app->text, canvas, x + 4, y + 16, title, strlen(title), 16U, 1, FM_COLOR_TEXT);
+	/* The width the title may take. */
+	room = width - 4;
 
 	/* The link at the right, when the section has one. */
 	if (link >= 0) {
 		label = kl_tr("Show all \xe2\x86\x92");
 		label_width = kl_text_width(app->text, label, strlen(label), 13U, 0);
+		room -= label_width + 16;
 		rect.x = x + width - label_width - 8;
 		rect.y = y;
 		rect.width = label_width + 8;
@@ -748,6 +750,9 @@ home_section(
 		(void)kl_text_draw(app->text, canvas, rect.x + 4, y + 16, label, strlen(label), 13U, 0, ink);
 		fm_ui_hit(app, &rect, FM_HIT_SHOW_ALL, link);
 	}
+
+	/* The title, cut short with an ellipsis beside the link in a narrow window. */
+	(void)kl_text_draw_fit(app->text, canvas, x + 4, y + 16, title, 16U, 1, room, FM_COLOR_TEXT);
 
 	/* The content starts under it. */
 	return y + 30;
