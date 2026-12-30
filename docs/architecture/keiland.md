@@ -2367,6 +2367,95 @@ With several displays, the picture is of the display the system bar is on. A
 display that mirrors it shows the same picture; a display that extends the
 desktop is not in the screenshot.
 
+## Screen recording
+
+**Shift+Super+R**, or the *Screen Recording* row of the panel under the status
+pill, opens a panel that asks what to record: the system's sound (on at
+first), the microphone (off at first) and, on a display whose longer side is
+over 1920, its full resolution. *Start* counts three seconds and records.
+The same key, the bar's recording mark or the status panel's *Stop Recording*
+ends it. Recording needs a hardware H.264 encoder; a machine without one says
+that recording is not available.
+
+The file is `~/Videos/recording-YYYYMMDD-HHMMSS.mp4` (`-2` to `-999` for a
+taken name), mode 0600: H.264 pictures (BT.709, limited range), at most 30 a
+second and shrunk to a longer side of 1920 unless the full resolution was
+chosen, and one AAC track of the sound chosen. While nothing changes, the
+last picture is written again once a second. It is written as an MP4 in
+fragments of two seconds, synced every ten seconds, and made into an ordinary
+MP4 at the end, so that a file whose writer died still plays up to its last
+whole fragment.
+
+### What ends a recording
+
+| When | What happens | The notification adds |
+| --- | --- | --- |
+| The lock (by key, by time or by the lid) | stops when the lock is decided | The screen was locked. |
+| A sleep | stops when the sleep begins; the sleep does not wait, and a file not yet ended is ended after the wake | The computer went to sleep. |
+| A lock or a sleep during the count | the count is given up | nothing is said |
+| Log out, power off, the session's end | the recorder is told to stop and is not waited for; one the session's cleanup kills leaves the fragmented file, which plays | nothing is said |
+| The display gone, or of another size or angle | stops | The display changed. |
+| The GPU lost | stops | The graphics device was reset. |
+| Under 1 GB free on the file's disk | warns once a recording, and goes on | |
+| Under 300 MB free | stops | The disk is almost full. |
+| Under 300 MB free at the start | no file is made | The disk is almost full. |
+| The file cannot be written (the largest size of the file system, a full disk, an error) | cut to its last whole fragment | the reason |
+| The file moved or renamed while recorded | written to its end | The file was moved or renamed while it was recorded. |
+| The file removed while recorded | written to its end, and gone | The file was deleted while it was recorded. |
+
+The first reason stays: a sleep that locks the session is told as a sleep, and
+a person's stop that came first as the person's. A click on the notification
+of a file kept under its name opens it in Video Player. The lock screen shows
+none of it; the notification waits in the log. While pictures are taken, other
+applications' notifications go to the log without showing, but urgent ones.
+
+### While the picture stands still
+
+In these cases the sound goes on and the last picture stays, so that nothing
+typed shows in the file:
+
+- the lock screen and the login screen;
+- the administrator's password dialog and the security key's dialog, and the
+  rest of a PIN's typing after one;
+- a password field, or the network's passphrase field, typed into while the
+  on-screen keyboard shows, whose lit keys would tell what is typed.
+
+A password typed on a keyboard of keys shows only as dots in the field, and is
+recorded as any picture.
+
+### The processes
+
+The compositor starts `/usr/libexec/keiland-recorder` for each recording with
+one end of a `SOCK_STREAM` socket pair (`RECORD_SOCKET`), so that the encoder
+and the disk never hold up the desktop. Both are of one build and speak the
+messages of `userland/desktop/recorder/record-wire.h`:
+
+| From | Message | Says |
+| --- | --- | --- |
+| compositor | `START` | the desktop's size, the longer side's limit, the rate, the sound, the GPU's identity |
+| compositor | `PICTURE` | a slot holds a picture, and its time |
+| compositor | `STOP` | the end, and its time |
+| recorder | `SLOT`, `READY` | the slots (each with its descriptor) and the size recorded |
+| recorder | `FREE` | a slot is the compositor's again |
+| recorder | `STATUS` | once a second: the file's bytes and length, and the disk's free bytes |
+| recorder | `DONE` | the end: an errno value, what is missing or moved, and the file's path |
+
+The compositor copies a drawn frame into one of two images of its own (*grabs*)
+in the frame's commands. A thread of its own turns a grab into NV12 on the
+GPU, with its own command buffer and fence, straight into one of the
+recorder's *slots*: memory of the encoder's device, or shared memory for a
+software encoder. A slot is the compositor's from `READY` or `FREE` until it
+sends it in `PICTURE`, and the recorder's from then until `FREE`.
+
+Nothing that draws waits for the recording: with no grab or slot free a picture
+is dropped (the change is taken by a later frame), the socket does not block,
+and a recorder that lets sixteen messages wait is ended. Only a lost GPU and
+the session's end wait, for the one conversion on the way. A recorder that does
+not answer `START` with `READY` in ten seconds, or `STOP` with `DONE` in sixty
+(counted again after a wake), is killed; its file stays as written. A
+compositor that dies closes the socket, and the recorder ends the file, as it
+does on `SIGTERM`. See `keiland-recorder(8)`.
+
 ## Remote Desktop
 
 `/usr/bin/rdp` ([userland/desktop/rdp](../../userland/desktop/rdp/)) is the desktop's Remote Desktop Protocol client, on `librdp`. It is one process with two kinds of window: the window of the saved connections (`hosts-window.c`, presented with Vulkan like other applications) and up to eight connection windows (`session-window.c`, presented from shared memory: the remote picture, or libkeiland's widgets drawn on cards). `rdp [user@]host` opens a connection window only. The program ends with its last window.
