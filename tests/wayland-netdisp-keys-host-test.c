@@ -50,7 +50,7 @@ static int test_asking;
 static unsigned test_failures;
 
 /* The fakes of the compositor's parts the stream reaches. */
-int kwl_key_ask_showing(void) { return test_asking; }
+int kwl_system_dialog_showing(void) { return test_asking; }
 uint64_t kwl_milliseconds(void) { return 1000U; }
 void kwl_seat_modifiers(struct kwl_server *server) { (void)server; test_told++; }
 void kwl_compose_park(struct kwl_server *server) { (void)server; }

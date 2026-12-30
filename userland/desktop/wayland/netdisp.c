@@ -1390,8 +1390,7 @@ ps2_to_evdev(
  * Gives a key of the extended display's keyboard to the seat, with the
  * modifiers it holds.  The remote side repeats a held key as more
  * presses, which the applications repeat for themselves: they are left
- * out.  Under the security key's dialog a press is refused, a release is
- * not.
+ * out.  Under a system dialog a press is refused, a release is not.
  */
 static void
 netdisp_key(
@@ -1413,7 +1412,7 @@ netdisp_key(
 	pressed = 1;
 	if ((flags & 0x8001U) != 0U)
 		pressed = 0;
-	asking = kwl_key_ask_showing();
+	asking = kwl_system_dialog_showing();
 	if (pressed && (asking || netdisp_keys_held[key] != 0U))
 		return;
 
@@ -1498,10 +1497,10 @@ kwl_netdisp_poll(
 					(head->scale120 != 0U ? head->scale120 : 120U));
 				uint16_t down = (arg1 & 0x8000U) != 0U ? 1U : 0U;
 				/*
-				 * A far viewer reaches nothing under the security key's dialog but the release of what it holds,
+				 * A far viewer reaches nothing under a system dialog but the release of what it holds,
 				 * and its input is not the person's hand here.
 				 */
-				asking = kwl_key_ask_showing();
+				asking = kwl_system_dialog_showing();
 				if (asking && down == 0U) {
 					server->input_lent = 1U;
 					if ((arg1 & 0x1000U) != 0U)
