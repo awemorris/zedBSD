@@ -825,7 +825,8 @@ struct page_editing {
  * the place in the document last dragged to.  The pointer's last place in the
  * view (outside it when it is there) and the document's x less the view's are
  * kept, and scroll_due is when a drag held at an edge scrolls on (the page's
- * time; 0: it does not).
+ * time; 0: it does not).  A press on a PDF viewer's pages (pdf) selects in the
+ * viewer's own text; it is pending until the pointer moves from it.
  */
 struct page_selecting {
 	struct dom_node *node;
@@ -840,6 +841,7 @@ struct page_selecting {
 	int client_y;
 	int shift_x;
 	double scroll_due;
+	int pdf;
 };
 
 /*
@@ -2099,6 +2101,22 @@ int page_pdf_finger(struct page *page, const struct dom_node *node, int what, ui
 int page_pdf_wheel(struct page *page, const struct dom_node *node, const struct page_pointer *pointer);
 /* Carries out a click on the box of a PDF viewer's pages: *taken says a link was there; a URL the view is to follow is left in href with *follow 1. */
 int page_pdf_click(struct page *page, const struct dom_node *node, const struct page_pointer *pointer, struct wb_buffer *href, int *follow, int *taken);
+/*
+ * Begins a selection in the text of a PDF for a press on the box of a viewer's
+ * pages (*taken says it was one); a press for a menu keeps the selection, and a
+ * finger's long press takes the word.
+ */
+int page_pdf_select_press(struct page *page, const struct dom_node *node, const struct page_pointer *pointer, int *taken);
+/* Extends the selection of the PDF pressed to a place of the document, in page's device pixels. */
+void page_pdf_select_to(struct page *page, int x, int y);
+/*
+ * Carries out a copy or a select all (BIND_CLIPBOARD_*) for the pages of the
+ * PDF viewer of a document (*taken says the document has one); a viewer has
+ * nothing to cut.  Returns 0 or an errno value.
+ */
+int page_pdf_command(struct page *page, struct dom_document *document, int command, int *taken);
+/* Puts a plain text the person copied on the program's clipboard; returns 0 or an errno value. */
+int page_clipboard_put_text(struct page *page, const char *text, size_t length);
 /* How long in milliseconds until a viewer's zoom has rested and its tiles are asked, or -1. */
 int page_pdf_timeout(const struct page *page);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
