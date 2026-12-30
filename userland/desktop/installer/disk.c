@@ -349,6 +349,26 @@ inst_whole_refusal(
 }
 
 /*
+ * Reports whether a disk has a partition table that cannot be read (as
+ * when the two copies of a GPT disagree): it may look empty, and still hold
+ * another system or data.
+ */
+int
+inst_disk_damaged(
+	const struct inst_disk *disk)
+{
+	int same;
+
+	/* The probe's word for it. */
+	same = strcmp(disk->table, "damaged");
+	if (same == 0)
+		return 1;
+
+	/* A table that was read, or none. */
+	return 0;
+}
+
+/*
  * Reports why a free space of a disk cannot be used (S3), or NULL when it
  * can: the disk has no GPT, or a table the editor does not change.  Whether
  * a free space is large enough is S4's to say, since partitions may be
@@ -359,10 +379,16 @@ inst_free_refusal(
 	const struct inst_app *app,
 	const struct inst_disk *disk)
 {
+	int damaged;
 	int same;
 
 	/* The table's restrictions decide, not the application's choices. */
 	(void)app;
+
+	/* A table that is there and cannot be read says nothing of its free space. */
+	damaged = inst_disk_damaged(disk);
+	if (damaged)
+		return "The disk's partition table is damaged, so its free space is not known.";
 
 	/* GPT, as the installation edits it. */
 	same = strcmp(disk->table, "gpt");
@@ -742,7 +768,9 @@ inst_size_parse(
 	while (*text == ' ')
 		text++;
 	number = strtod(text, &end);
-	if (end == text || number <= 0.0)
+
+	/* Nothing read, a negative number, zero and what is not a number. */
+	if (end == text || !(number > 0.0))
 		return EINVAL;
 	while (*end == ' ')
 		end++;
@@ -765,7 +793,8 @@ inst_size_parse(
 		end++;
 	if (*end != '\0')
 		return EINVAL;
-	if (number * unit > 1.0e18)
+	/* Too large for a size, infinity included. */
+	if (!(number * unit <= 1.0e18))
 		return EINVAL;
 
 	/* Succeeded: whole MiB. */
