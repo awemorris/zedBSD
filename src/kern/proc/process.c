@@ -795,6 +795,66 @@ process_resource_count(
 }
 
 /*
+ * Sums the CPU time of a process's threads, the reaped ones included.
+ */
+uint64_t
+process_cpu_counts_locked(
+	const struct process *process)
+{
+	const struct thread *thread;
+	uint64_t counts;
+	uint64_t now;
+
+	/* Reads the counter once, for every thread that is running now. */
+	now = sched_perf_counter();
+
+	/* Adds the threads still in the process to the reaped ones. */
+	counts = process->reaped_cpu_counts;
+	for (thread = process->threads; thread != NULL; thread = thread->proc_next)
+		counts += cpu_time_read(&thread->sched.cpu_time, now);
+
+	/* Reports the process's time. */
+	return counts;
+}
+
+/*
+ * Reads the CPU time of one thread of a process.
+ */
+int
+process_thread_cpu_counts(
+	struct process *process,
+	tid_t tid,
+	uint64_t *counts)
+{
+	const struct thread *thread;
+	uint64_t now;
+	unsigned long irq;
+
+	/* Finds the live thread among the process's, which its lock keeps stable. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	for (thread = process->threads; thread != NULL; thread = thread->proc_next) {
+		if (thread->tid == tid && thread->state != THREAD_DEAD)
+			break;
+	}
+
+	/* Reads the time while the thread cannot be reaped. */
+	if (thread != NULL) {
+		now = sched_perf_counter();
+		*counts = cpu_time_read(&thread->sched.cpu_time, now);
+	}
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Refuses a number no thread of the process has. */
+	if (thread == NULL)
+		return ESRCH;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Finds a live process by PID and takes a reference.
  */
 struct process *
