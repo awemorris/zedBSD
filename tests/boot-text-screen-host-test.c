@@ -7,8 +7,9 @@
 
 /*
  * Host test of the loader's text screen: the grid it lays on a screen, the
- * drawing of one row with its cursor and its part of the mark, and the mark's
- * table against the layers of userland/desktop/artwork/mark.c.
+ * drawing of one row with its cursor and its part of the mark, the mark's
+ * table against the layers of userland/desktop/artwork/mark.c, and the view
+ * on the display against a fake Blt and pool.
  *
  * The expected values are written out here or worked out from the form of the
  * screen, not taken from the code under test.  With a directory as its one
@@ -23,6 +24,7 @@
 #include "bootloader/common/boot-mark.h"
 #include "bootloader/common/gallant-font.h"
 #include "bootloader/common/text-screen.h"
+#include "bootloader/uefi/text-view.h"
 #include "userland/desktop/artwork/mark.h"
 
 /* The colours of the screen. */
@@ -478,6 +480,217 @@ check_double(
 	check(good, "twice the size is not the once-size points doubled");
 }
 
+/* The screen of the fake display, as wide and tall as the widest one tried. */
+#define SCREEN_PIXELS	(2560U * 1440U)
+
+/* What the fake display and pool have seen. */
+struct fake_screen {
+	EFI_GRAPHICS_OUTPUT_PROTOCOL gop;
+	EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE mode;
+	EFI_GRAPHICS_OUTPUT_MODE_INFORMATION info;
+	EFI_BOOT_SERVICES boot;
+	unsigned blts;
+	unsigned writes;
+	int write_x;
+	int write_y;
+	unsigned write_width;
+	unsigned write_height;
+	unsigned write_delta;
+	uint32_t fill;
+	int refuse_fill;
+	int refuse_pool;
+	unsigned allocations;
+	unsigned held;
+	size_t pool_bytes;
+	int pool_type;
+};
+
+static struct fake_screen fake;
+static uint32_t fake_pixels[SCREEN_PIXELS];
+
+/* The fake Blt: it fills the screen or copies a picture onto it. */
+static EFI_STATUS EFIAPI
+fake_blt(
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
+	EFI_GRAPHICS_OUTPUT_BLT_PIXEL *buffer,
+	int operation,
+	UINTN source_x,
+	UINTN source_y,
+	UINTN x,
+	UINTN y,
+	UINTN width,
+	UINTN height,
+	UINTN delta)
+{
+	const uint32_t *from;
+	UINTN row;
+	UINTN index;
+
+	(void)gop;
+	(void)source_x;
+	(void)source_y;
+	fake.blts++;
+	if (operation == EfiBltVideoFill) {
+		if (fake.refuse_fill)
+			return EFI_DEVICE_ERROR;
+		fake.fill = *(const uint32_t *)(const void *)buffer;
+		for (index = 0U; index < (UINTN)fake.info.HorizontalResolution * fake.info.VerticalResolution; index++)
+			fake_pixels[index] = fake.fill;
+		return EFI_SUCCESS;
+	}
+	if (operation != EfiBltBufferToVideo)
+		return EFI_UNSUPPORTED;
+	fake.writes++;
+	fake.write_x = (int)x;
+	fake.write_y = (int)y;
+	fake.write_width = (unsigned)width;
+	fake.write_height = (unsigned)height;
+	fake.write_delta = (unsigned)delta;
+	from = (const uint32_t *)(const void *)buffer;
+	for (row = 0U; row < height; row++)
+		memcpy(fake_pixels + (y + row) * fake.info.HorizontalResolution + x, from + row * (delta / 4U), width * 4U);
+	return EFI_SUCCESS;
+}
+
+/* The fake pool: it counts what is held. */
+static EFI_STATUS EFIAPI
+fake_allocate_pool(
+	int memory_type,
+	UINTN amount,
+	void **pool)
+{
+	if (fake.refuse_pool)
+		return EFI_OUT_OF_RESOURCES;
+	*pool = malloc(amount);
+	if (*pool == NULL)
+		return EFI_OUT_OF_RESOURCES;
+	fake.allocations++;
+	fake.held++;
+	fake.pool_bytes = amount;
+	fake.pool_type = memory_type;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_free_pool(
+	void *pool)
+{
+	fake.held--;
+	free(pool);
+	return EFI_SUCCESS;
+}
+
+/* A display of a size, black, with nothing seen yet. */
+static void
+fake_start(
+	uint32_t width,
+	uint32_t height)
+{
+	memset(&fake, 0, sizeof(fake));
+	memset(fake_pixels, 0, sizeof(fake_pixels));
+	fake.info.HorizontalResolution = width;
+	fake.info.VerticalResolution = height;
+	fake.mode.Info = &fake.info;
+	fake.gop.Blt = fake_blt;
+	fake.gop.Mode = &fake.mode;
+	fake.boot.AllocatePool = fake_allocate_pool;
+	fake.boot.FreePool = fake_free_pool;
+}
+
+/* Reports whether the screen below a row's place holds the row drawn directly. */
+static int
+screen_holds(
+	const struct picture *picture,
+	int left,
+	int top)
+{
+	unsigned x;
+	unsigned y;
+
+	for (y = 0U; y < picture->canvas.height; y++) {
+		for (x = 0U; x < picture->canvas.width; x++) {
+			if (fake_pixels[((unsigned)top + y) * fake.info.HorizontalResolution + (unsigned)left + x] != point(picture, x, y))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* Opening, drawing rows and closing against the fake display. */
+static void
+check_view(
+	void)
+{
+	struct zbl_uefi_text_view view;
+	struct zbl_text_layout layout;
+	int opened;
+	size_t index;
+	int white;
+
+	/* Opening fills the screen white and takes one row. */
+	fake_start(1366U, 768U);
+	opened = zbl_uefi_text_view_open(&view, &fake.boot, &fake.gop);
+	check(opened == 1, "the view does not open");
+	check(fake.blts == 1U && fake.fill == BACKGROUND, "opening does not fill the screen white once");
+	white = 1;
+	for (index = 0U; index < 1366U * 768U; index++)
+		white = white && fake_pixels[index] == BACKGROUND;
+	check(white, "the screen is not white after opening");
+	check(fake.allocations == 1U && fake.pool_bytes == 960U * 22U * 4U && fake.pool_type == EfiLoaderData, "the row's storage is not 960x22 of loader data");
+
+	/* A row is copied to its place. */
+	zbl_uefi_text_view_row(&view, 7U, "ok ", 3U, 3, ZBL_TEXT_NO_MARK);
+	check(fake.writes == 1U && fake.write_x == 203 && fake.write_y == 10 + 7 * 22 && fake.write_width == 960U &&
+	    fake.write_height == 22U && fake.write_delta == 960U * 4U, "row 7 is not at (203, 164), 960x22");
+	zbl_text_layout_make(&layout, 1366U, 768U);
+	draw(&first_picture, &layout, "ok ", 3U, 3, ZBL_TEXT_NO_MARK);
+	check(screen_holds(&first_picture, 203, 164), "the screen does not hold the row");
+
+	/* Rows below the grid are not drawn. */
+	zbl_uefi_text_view_row(&view, 34U, "x", 1U, 0, ZBL_TEXT_NO_MARK);
+	zbl_uefi_text_view_row(&view, 1000U, "x", 1U, 0, ZBL_TEXT_NO_MARK);
+	check(fake.writes == 1U, "a row below the grid is drawn");
+	zbl_uefi_text_view_row(&view, 33U, "x", 1U, 0, ZBL_TEXT_NO_MARK);
+	check(fake.writes == 2U && fake.write_y == 10 + 33 * 22, "the last row is not drawn");
+
+	/* Closing gives the storage back, once, and nothing is drawn after it. */
+	zbl_uefi_text_view_close(&view);
+	check(fake.held == 0U, "closing leaves storage held");
+	zbl_uefi_text_view_close(&view);
+	zbl_uefi_text_view_row(&view, 0U, "x", 1U, 0, ZBL_TEXT_NO_MARK);
+	check(fake.held == 0U && fake.writes == 2U, "a closed view still draws or frees");
+
+	/* Twice the size on a large screen. */
+	fake_start(2560U, 1440U);
+	opened = zbl_uefi_text_view_open(&view, &fake.boot, &fake.gop);
+	check(opened == 1 && fake.pool_bytes == 1920U * 44U * 4U, "the large screen's row is not 1920x44");
+	zbl_uefi_text_view_row(&view, 0U, "A", 1U, ZBL_TEXT_NO_CURSOR, 0);
+	check(fake.write_x == 320 && fake.write_y == 16 && fake.write_width == 1920U && fake.write_height == 44U,
+	    "the large screen's first row is not at (320, 16)");
+	zbl_uefi_text_view_close(&view);
+	check(fake.held == 0U, "closing leaves storage held on the large screen");
+
+	/* No storage: not opened, the screen untouched. */
+	fake_start(1366U, 768U);
+	fake.refuse_pool = 1;
+	opened = zbl_uefi_text_view_open(&view, &fake.boot, &fake.gop);
+	check(opened == 0 && fake.blts == 0U, "opening without storage changes the screen");
+	zbl_uefi_text_view_row(&view, 0U, "x", 1U, 0, ZBL_TEXT_NO_MARK);
+	zbl_uefi_text_view_close(&view);
+	check(fake.blts == 0U && fake.held == 0U, "a view that did not open draws");
+
+	/* A screen too small for the pictures. */
+	fake_start(600U, 400U);
+	opened = zbl_uefi_text_view_open(&view, &fake.boot, &fake.gop);
+	check(opened == 0 && fake.blts == 0U && fake.allocations == 0U, "a screen too small is opened");
+
+	/* A fill the firmware refuses: not opened, and nothing held. */
+	fake_start(1366U, 768U);
+	fake.refuse_fill = 1;
+	opened = zbl_uefi_text_view_open(&view, &fake.boot, &fake.gop);
+	check(opened == 0 && fake.held == 0U && view.strip == 0, "a refused fill leaves the view open");
+}
+
 /* One line of a written picture: its row, its column, its words and its cursor. */
 struct sheet_line {
 	unsigned row;
@@ -600,6 +813,7 @@ main(
 	check_mark_colors(0U, 76U);
 	check_mark_colors(1U, 152U);
 	check_double();
+	check_view();
 	if (argc > 1)
 		write_sheets(argv[1]);
 
