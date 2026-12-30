@@ -12,8 +12,8 @@
  * to its worker and asks the embedder (bind_worker_calls) to make, start and
  * end the worker, which runs on a thread of its own in a window of its own.
  * That window is given the worker's end of the pair (bind_worker_scope).
- * The environment's BROWSER_WORKER=1 shows the Worker interface; the rest of
- * a window has no Worker.
+ * The Worker interface is shown by default (to the windows that can make
+ * workers); the environment's BROWSER_WORKER=0 hides it.
  *
  * The prelude's natives of this file:
  *
@@ -381,11 +381,11 @@ worker_shown(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* Only when the environment asks for it. */
-	shown = 0;
+	/* Unless the environment hides it. */
+	shown = 1;
 	value = getenv("BROWSER_WORKER");
-	if (value != NULL && strcmp(value, "1") == 0)
-		shown = 1;
+	if (value != NULL && strcmp(value, "0") == 0)
+		shown = 0;
 	*result = vm_value_boolean(shown);
 	return 0;
 }

@@ -1690,7 +1690,8 @@ its own. It and its owner (a window of the page's thread, of an iframe's thread
 or of another worker) talk over a hidden pair of message ports of the view's
 registry (`view/ports.c`); the owner's end stays with the `Worker` object, the
 other is at home in the worker's window. Workers are made only by a view of its
-own threads, and the `Worker` interface is shown only with `BROWSER_WORKER=1`.
+own threads, and the `Worker` interface is shown unless `BROWSER_WORKER=0`
+hides it.
 
 Two locks guard them: the frames' registry lock (the list, each worker's state,
 the registry) and each worker's own (its inbox and what other threads ask of
@@ -1744,7 +1745,7 @@ of the bytes and the type in one table under the frames' lock
 there (`url_get`), and a URL goes when it is revoked or its window goes. The
 table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
 that a URL works only in the window that made it, and the console says so. A
-page without workers (or without `BROWSER_WORKER=1`) copies nothing.
+page without workers (or with `BROWSER_WORKER=0`) copies nothing.
 
 ## Terminal: the grid of characters
 
