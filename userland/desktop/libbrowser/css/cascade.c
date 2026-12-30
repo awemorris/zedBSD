@@ -221,6 +221,8 @@ struct cascade_sheet {
 	size_t layered;
 	/* Whether a user agent's sheet styles the elements of every namespace, not the HTML ones alone. */
 	int any_namespace;
+	/* Whether a user agent's sheet styles the elements of a document in quirks mode alone. */
+	int quirks_alone;
 };
 
 /*
@@ -2382,6 +2384,18 @@ css_engine_create(
 		return error;
 	}
 	((struct cascade_sheet *)wb_vector_at(&created->sheets, created->sheets.count - 1U))->any_namespace = 1;
+
+	/* And the one of the documents in quirks mode. */
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)css_user_agent_quirks_sheet, strlen(css_user_agent_quirks_sheet), &units);
+	if (error == 0)
+		error = css_engine_add_sheet_origin(created, units.data, units.length, CSS_ORIGIN_USER_AGENT);
+	wb_units_release(&units);
+	if (error != 0) {
+		css_engine_destroy(created);
+		return error;
+	}
+	((struct cascade_sheet *)wb_vector_at(&created->sheets, created->sheets.count - 1U))->quirks_alone = 1;
 
 	/* Succeeded: the engine is ready for the author's sheets. */
 	*engine = created;
@@ -10618,6 +10632,8 @@ cascade_collect_entry(
 
 	/* The user agent's sheet is the HTML Standard's, whose rules are in the HTML namespace: an SVG or MathML element is not styled by it. */
 	if (entry->sheet->origin == CSS_ORIGIN_USER_AGENT && element->ns != DOM_NS_HTML && !entry->any_namespace)
+		return 0;
+	if (entry->quirks_alone && (element->node.document == NULL || element->node.document->quirks != DOM_QUIRKS))
 		return 0;
 
 	/* The sheet's matching rules. */
