@@ -4,11 +4,12 @@
 # SPDX-License-Identifier: Zlib
 """Generates the collation table from the Unicode Collation Algorithm's DUCET.
 
-  gen-unicode-collation.py allkeys.txt OUTPUT.c
+  gen-unicode-collation.py allkeys.txt UnicodeData.txt OUTPUT.c
 
-The file is the Default Unicode Collation Element Table (allkeys.txt), read
-from where tools/regenerate.sh finds it; it is not kept in the source tree,
-and the output (base/collate-table.c) is committed.
+The files are the Default Unicode Collation Element Table (allkeys.txt) and
+the Unicode Character Database's UnicodeData.txt of the same version, which
+tools/regenerate.sh downloads; they are not kept in the source tree, and the
+output (base/collate-table.c) is committed.
 
 The primary weights are replaced by their places (ranks) in the order the
 engine compares in: spaces, then punctuation, then symbols, then currency
@@ -23,7 +24,6 @@ goes up by one each, are one range.  The sequences of two or three code points
 
 import re
 import sys
-import unicodedata
 
 # The bits of a packed weight (base/collate.h).
 PRIMARY_SHIFT = 14
@@ -36,6 +36,51 @@ GROUP_PUNCTUATION = 1
 GROUP_SYMBOL = 2
 GROUP_CURRENCY = 3
 GROUP_REST = 4
+
+
+class Characters:
+    """The general categories, combining classes and canonical decompositions of UnicodeData.txt."""
+
+    def __init__(self, path):
+        self.categories = {}
+        self.classes = {}
+        self.decomposed = set()
+        first = None
+        with open(path, encoding="utf-8") as stream:
+            for line in stream:
+                fields = line.split(";")
+                if len(fields) < 6:
+                    continue
+                code_point = int(fields[0], 16)
+                # A range of characters is its first and its last line.
+                if fields[1].endswith(", First>"):
+                    first = code_point
+                    continue
+                points = range(first if fields[1].endswith(", Last>") else code_point, code_point + 1)
+                first = None
+                for point in points:
+                    self.categories[point] = fields[2]
+                    if int(fields[3]):
+                        self.classes[point] = int(fields[3])
+                if fields[5] and not fields[5].startswith("<"):
+                    self.decomposed.add(code_point)
+
+    def category(self, character):
+        return self.categories.get(ord(character), "Cn")
+
+    def nfd_keeps(self, text):
+        """Tells whether NFD leaves a text as it is."""
+        previous = 0
+        for character in text:
+            code_point = ord(character)
+            # The Hangul syllables decompose by rule.
+            if code_point in self.decomposed or 0xAC00 <= code_point <= 0xD7A3:
+                return False
+            combining = self.classes.get(code_point, 0)
+            if combining and previous > combining:
+                return False
+            previous = combining
+        return True
 
 
 def read_table(path):
@@ -58,7 +103,7 @@ def read_table(path):
     return table, version
 
 
-def primary_groups(table, digit_zero):
+def primary_groups(table, digit_zero, characters):
     """Gives the group of each primary below the digits, from the characters that have it."""
     groups = {}
     for text, elements in table.items():
@@ -67,7 +112,7 @@ def primary_groups(table, digit_zero):
         primary, secondary, tertiary = elements[0]
         if primary == 0 or primary >= digit_zero or tertiary != 2:
             continue
-        category = unicodedata.category(text)
+        category = characters.category(text)
         if category[0] == "Z" or category == "Cc":
             group = GROUP_SPACE
         elif category[0] == "P":
@@ -80,9 +125,9 @@ def primary_groups(table, digit_zero):
     return groups
 
 
-def kept(code_point):
+def kept(code_point, characters):
     """Tells whether a single code point goes into the table."""
-    if unicodedata.normalize("NFD", chr(code_point)) != chr(code_point):
+    if not characters.nfd_keeps(chr(code_point)):
         return False
     if code_point < 0x10000:
         return True
@@ -92,14 +137,15 @@ def kept(code_point):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: gen-unicode-collation.py allkeys.txt OUTPUT.c")
-    table_path, output_path = sys.argv[1:]
+    if len(sys.argv) != 4:
+        sys.exit("usage: gen-unicode-collation.py allkeys.txt UnicodeData.txt OUTPUT.c")
+    table_path, data_path, output_path = sys.argv[1:]
     table, version = read_table(table_path)
+    characters = Characters(data_path)
 
     # The ranks of the primaries, in the order the engine compares in.
     digit_zero = table["0"][0][0]
-    groups = primary_groups(table, digit_zero)
+    groups = primary_groups(table, digit_zero, characters)
 
     def group_of(primary):
         if primary < digit_zero:
@@ -123,7 +169,7 @@ def main():
     ]
 
     def weights_of(text, elements):
-        flag = DIGIT_FLAG if unicodedata.category(text[0]) == "Nd" else 0
+        flag = DIGIT_FLAG if characters.category(text[0]) == "Nd" else 0
         result = []
         for primary, secondary, tertiary in elements:
             rank = ranks[primary] if primary else 0
@@ -151,11 +197,11 @@ def main():
             sys.exit("gen-unicode-collation.py: a contraction of more than three code points")
         if len(text) > 1:
             # A decomposed text holds neither a sequence NFD changes nor one of the characters left out.
-            if unicodedata.normalize("NFD", text) == text and kept(ord(text[0])):
+            if characters.nfd_keeps(text) and kept(ord(text[0]), characters):
                 contractions.append((tuple(ord(c) for c in text), weights_of(text, elements)))
             continue
         code_point = ord(text)
-        if not kept(code_point):
+        if not kept(code_point, characters):
             continue
         weights = weights_of(text, elements)
         if ranges:
