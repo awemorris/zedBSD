@@ -64,10 +64,15 @@
 /* The bar of editing buttons over the fingers' selection (ws190-p003). */
 #define MAIN_TEXT_BAR		12U
 
-/* The Replace panel's size, its distance from the card's top, a field's and a button's height, and the space between rows. */
+/*
+ * The Replace panel's size, its distance from the card's top, the distance
+ * from the card's bottom of its lower place (above the line and column's
+ * chip), a field's and a button's height, and the space between rows.
+ */
 #define MAIN_REPLACE_WIDTH	560
-#define MAIN_REPLACE_HEIGHT	232
+#define MAIN_REPLACE_HEIGHT	220
 #define MAIN_REPLACE_TOP	28
+#define MAIN_REPLACE_BOTTOM	46
 #define MAIN_REPLACE_ROW	36
 #define MAIN_REPLACE_GAP	12
 
@@ -1203,7 +1208,7 @@ main_panel_place(
 	te_app_caret_rect(&main_app, &pixels);
 	main_units_rect(&pixels, &caret);
 	places[0] = area->y + MAIN_REPLACE_TOP;
-	places[1] = area->y + area->height - MAIN_REPLACE_TOP - height;
+	places[1] = area->y + area->height - MAIN_REPLACE_BOTTOM - height;
 	for (index = 0; index < 2; index++) {
 		covers[index] = 0;
 		if (caret.y < places[index] + height && caret.y + caret.height > places[index])
