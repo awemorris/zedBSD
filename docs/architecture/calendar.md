@@ -607,9 +607,10 @@ Host test: `tests/calendar-compare-host-test.sh`.
 `calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
 compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
-personal ones.  An account of another service shows as broken.  Changes are not
-sent yet: every calendar is only looked at, and a change put into the queue is
-refused and stays blocked.
+personal ones.  An account of another service shows as broken.  Every calendar
+is only looked at so far, so Calendar puts no change for it; of the changes the
+daemon takes, only a new event is sent (below), and the others are refused and
+stay blocked.
 
 Rounds come every 60 seconds while the account is in front, every 15 minutes
 behind, and every 30 minutes on battery.  The list of calendars is read at the
@@ -668,6 +669,78 @@ A list of more than 200 people keeps the account and the organizer among the
 first 200, and `people_count` tells how many there are.
 
 Host test: `tests/calendarsync-graph-event-host-test.sh`.
+
+The events of a calendar (`calendarsync/graph-read.c`) are its calendar view
+from the first of this month a year ago to the end of the day before the first
+of this month two years ahead, in UTC.  The view is asked as a delta, the
+main calendar at `me/calendarView/delta` and another at its own address; the
+pages' links are kept as the marks and followed as they are.  The scope of the
+marks is `v1;<from>;<to>`, so a new month reads every calendar again, and the
+events shown before stay until the new reading is whole.  A mark the service
+no longer takes does the same.  The record's `from`, `to` and `month` say what
+is held, written when a reading ends.
+
+The delta gives a turn of a series with its times only, and may not give the
+series itself.  The master of a turn is asked for (`me/events/<id>`) unless
+this reading of the calendar has already seen it, and goes into the same page
+as the turn, so no turn is ever kept without its series; a master the service
+does not have takes its turns with it.  A request that fails fails the whole
+page, which is asked for again.  A page too large to take is asked for again
+with 25 and then 5 items.
+
+The service documents no delta for a calendar other than the main one.  A
+calendar whose first delta request is refused (400, 404, 405 or 501) is read
+whole from its calendar view instead, its `mode` becomes `poll`, and it is read
+again every 30 minutes; what a reading does not give is removed at its end.
+
+A round that has read events for 30 seconds stops after the page at hand and
+asks for another round, which starts with the calendar not finished.
+
+Host test: `tests/calendarsync-graph-host-test.sh`.
+
+### Sending to Microsoft Graph
+
+A new event (`CREATE`) goes to `POST /me/calendars/{id}/events` with the
+change's uuid as its `transactionId`.  The service keeps one event of two
+requests with the same mark, for a time it does not say.
+
+| Calendar's field | What is sent |
+| --- | --- |
+| `title` | `subject` |
+| `place` | `location`, its `displayName` only |
+| `notes` | `body`, as `text` |
+| `when` | `start`, `end` and `isAllDay`, always together. The clock is the event's zone's, the zone its Windows name, else its own. A day runs from midnight to the next one, in the system's zone, else `UTC`. A time on the reader's own clock is the system's zone's; a moment in a zone nobody knows is told on `UTC`, and without a known moment the change is refused. |
+| `alarms` | `[]`: `isReminderOn` false. Else `isReminderOn` true and `reminderMinutesBeforeStart`, the minutes closest before the start. Only reminders after the start: refused. `"default"`: neither. |
+| `rules` | `recurrence` of the one `RRULE` line; none: left out of a new event, `null` when a rule is taken away. A line no pattern of the service says, or more than one, is refused. |
+
+Added or removed days (`dates`, `gone`) are refused, as are an event copied
+from one with other people or online (`of`), a calendar gone or not writable,
+and a refusal of the service (`ErrorAccessDenied` is told as read only).  A
+refused change stays blocked with its reason; nothing was sent.
+
+The event the service answers is written to the table at once.  A series is
+written with its turns counted from the rule, and the calendar is read again
+for its turns.
+
+A request whose answer did not come is sent again with the same mark for an
+hour after the first time.  After that the service may have forgotten the mark,
+so the event is looked for first, by the mark among the events of the calendar
+around its start.  Found, the change is done; not found, nothing is sent: it is
+looked for again every five minutes, and after a while the change says that it
+is not known whether it arrived.  A 409 for a mark is looked up the same way;
+not found, the same request goes again, and after five times the change waits
+as a conflict.
+
+| Where the sending stops | What happens next |
+| --- | --- |
+| Before the request (the daemon ends, the power goes) | The change waits and is sent at the next start. |
+| After the request, before its answer is written | The change is unsure and is sent again with the same mark: one event. |
+| The answer is cut, or a 5xx | The same, a few seconds later. |
+| 401, 429, 503 | The account waits and the same change is sent after. |
+| Unsure for more than an hour | Looked for first; never sent blindly. |
+
+Host tests: `tests/calendarsync-write-json-host-test.sh`,
+`tests/calendarsync-write-host-test.sh`.
 
 ## Languages
 

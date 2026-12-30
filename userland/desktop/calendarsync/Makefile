@@ -17,6 +17,9 @@ CALENDARSYNC_SOURCES := \
 	userland/desktop/calendarsync/round.c \
 	userland/desktop/calendarsync/calendars.c \
 	userland/desktop/calendarsync/graph.c \
+	userland/desktop/calendarsync/graph-read.c \
+	userland/desktop/calendarsync/graph-write.c \
+	userland/desktop/calendarsync/queue.c \
 	userland/desktop/calendarsync/services.c \
 	$(CALENDARSYNC_GRAPH_SOURCES) \
 	userland/desktop/calendar/choices.c \

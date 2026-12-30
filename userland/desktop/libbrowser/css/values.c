@@ -124,6 +124,7 @@ enum values_shorthand {
 	SHORT_CONTAINER,
 	SHORT_BORDER_SPACING,
 	SHORT_OVERFLOW,
+	SHORT_OVERSCROLL,
 	SHORT_TRANSFORM,
 	SHORT_TRANSFORM_ORIGIN,
 	SHORT_ASPECT_RATIO,
@@ -201,8 +202,10 @@ struct values_bg_layer {
 	struct css_value width;
 	struct css_value height;
 
-	/* A mask's own: its origin box, compositing operator and mode (clip holds its clip box). */
+	/* The box the layer is placed in. */
 	struct css_value origin;
+
+	/* A mask's own: its compositing operator and mode (clip holds its clip box). */
 	struct css_value composite;
 	struct css_value mode;
 };
@@ -277,6 +280,8 @@ static const struct values_name values_names[] = {
 	{ "background-attachment", CSS_PROP_BACKGROUND_ATTACHMENT },
 	{ "background-clip", CSS_PROP_BACKGROUND_CLIP },
 	{ "-webkit-background-clip", CSS_PROP_BACKGROUND_CLIP },
+	{ "background-origin", CSS_PROP_BACKGROUND_ORIGIN },
+	{ "-webkit-background-origin", CSS_PROP_BACKGROUND_ORIGIN },
 	{ "background-position-x", CSS_PROP_BACKGROUND_POSITION_X },
 	{ "background-position-y", CSS_PROP_BACKGROUND_POSITION_Y },
 	{ "font-size", CSS_PROP_FONT_SIZE },
@@ -355,6 +360,13 @@ static const struct values_name values_names[] = {
 	{ "overflow-y", CSS_PROP_OVERFLOW_Y },
 	{ "overflow-inline", CSS_PROP_OVERFLOW_INLINE },
 	{ "overflow-block", CSS_PROP_OVERFLOW_BLOCK },
+	{ "overscroll-behavior", SHORT_OVERSCROLL },
+	{ "overscroll-behavior-x", CSS_PROP_OVERSCROLL_X },
+	{ "overscroll-behavior-y", CSS_PROP_OVERSCROLL_Y },
+	{ "overscroll-behavior-inline", CSS_PROP_OVERSCROLL_INLINE },
+	{ "overscroll-behavior-block", CSS_PROP_OVERSCROLL_BLOCK },
+	{ "scrollbar-width", CSS_PROP_SCROLLBAR_WIDTH },
+	{ "scrollbar-gutter", CSS_PROP_SCROLLBAR_GUTTER },
 	{ "box-sizing", CSS_PROP_BOX_SIZING },
 	{ "content-visibility", CSS_PROP_CONTENT_VISIBILITY },
 	{ "-webkit-box-sizing", CSS_PROP_BOX_SIZING },
@@ -803,6 +815,7 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-border-bottom-right-radius", "border-bottom-right-radius" },
 	{ "-webkit-border-bottom-left-radius", "border-bottom-left-radius" },
 	{ "-webkit-background-clip", "background-clip" },
+	{ "-webkit-background-origin", "background-origin" },
 	{ "-webkit-background-size", "background-size" },
 	{ "-webkit-mask", "mask" },
 	{ "-webkit-mask-image", "mask-image" },
@@ -944,6 +957,23 @@ static const struct values_keyword values_snap_align[] = {
 static const struct values_keyword values_snap_stop[] = {
 	{ "normal", CSS_SNAP_STOP_NORMAL },
 	{ "always", CSS_SNAP_STOP_ALWAYS },
+	{ NULL, 0 }
+};
+
+/* The keywords of overscroll-behavior-x and -y. */
+static const struct values_keyword values_overscroll[] = {
+	{ "auto", CSS_OVERSCROLL_AUTO },
+	{ "contain", CSS_OVERSCROLL_CONTAIN },
+	{ "none", CSS_OVERSCROLL_NONE },
+	{ "chain", CSS_OVERSCROLL_CHAIN },
+	{ NULL, 0 }
+};
+
+/* The keywords of scrollbar-width. */
+static const struct values_keyword values_scrollbar_width[] = {
+	{ "auto", CSS_SCROLLBAR_AUTO },
+	{ "thin", CSS_SCROLLBAR_THIN },
+	{ "none", CSS_SCROLLBAR_NONE },
 	{ NULL, 0 }
 };
 
@@ -1607,6 +1637,14 @@ static const struct values_keyword values_background_clip[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of background-origin. */
+static const struct values_keyword values_background_origin[] = {
+	{ "padding-box", CSS_BACKGROUND_ORIGIN_PADDING },
+	{ "border-box", CSS_BACKGROUND_ORIGIN_BORDER },
+	{ "content-box", CSS_BACKGROUND_ORIGIN_CONTENT },
+	{ NULL, 0 }
+};
+
 /* The keywords of list-style-position. */
 static const struct values_keyword values_list_position[] = {
 	{ "outside", 0 },
@@ -2028,10 +2066,12 @@ static uint32_t values_name_step(uint32_t hash, uint32_t c);
 static void values_name_index(void *argument);
 static int values_keyword(const struct values_keyword *table, const struct css_token *token, int *value);
 static int values_scroll_snap(int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_scrollbar_gutter(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_display_words(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
 static int values_flex_basis(const struct css_token *token, struct css_value *value);
+static int values_list_type(struct css_parse *parse, const struct css_token *token, struct css_value *value);
 static int values_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_families(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static size_t values_components(const struct css_token *tokens, size_t count, size_t *starts, size_t *lengths, size_t max);
@@ -2902,6 +2942,9 @@ css_parse_property(
 	case SHORT_OVERFLOW:
 		/* One keyword for both axes, or the horizontal then the vertical one. */
 		return values_pair(parse, CSS_PROP_OVERFLOW_X, CSS_PROP_OVERFLOW_Y, tokens, count, out, out_count);
+	case SHORT_OVERSCROLL:
+		/* The same: one keyword for both axes, or x then y. */
+		return values_pair(parse, CSS_PROP_OVERSCROLL_X, CSS_PROP_OVERSCROLL_Y, tokens, count, out, out_count);
 	case SHORT_TRANSFORM:
 		return values_transform(parse, tokens, count, out, out_count);
 	case SHORT_TRANSFORM_ORIGIN:
@@ -8600,7 +8643,7 @@ css_computed_spaced_color(
 	node = style->spaced_colors;
 	while (node != NULL && node->slot != slot)
 		node = node->next;
-	if (node == NULL || node->packed != color)
+	if (node == NULL || node->packed != color || node->space < 0)
 		return 0;
 
 	/* The function: the space's own, or color() naming it. */
@@ -9657,6 +9700,63 @@ css_snap_seen(void)
 	return seen;
 }
 
+/*
+ * Reads scrollbar-gutter: auto alone, or stable with both-edges before or
+ * after it (CSS_GUTTER_*).  Returns 0, or EINVAL.
+ */
+static int
+values_scrollbar_gutter(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	size_t at;
+	unsigned automatic;
+	unsigned stable;
+	unsigned both;
+	int same;
+
+	/* Counts each of the words the value may hold. */
+	automatic = 0;
+	stable = 0;
+	both = 0;
+	for (at = 0; at < count; at++) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[at].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		same = css_ident_equal(&tokens[at], "auto");
+		if (same) {
+			automatic++;
+			continue;
+		}
+		same = css_ident_equal(&tokens[at], "stable");
+		if (same) {
+			stable++;
+			continue;
+		}
+		same = css_ident_equal(&tokens[at], "both-edges");
+		if (!same)
+			return EINVAL;
+		both++;
+	}
+
+	/* auto alone, or stable once with both-edges at most once. */
+	value->kind = CSS_VALUE_KEYWORD;
+	if (automatic == 1U && stable == 0U && both == 0U) {
+		value->keyword = CSS_GUTTER_AUTO;
+		return 0;
+	}
+	if (automatic != 0U || stable != 1U || both > 1U)
+		return EINVAL;
+	value->keyword = CSS_GUTTER_STABLE;
+	if (both == 1U)
+		value->keyword = CSS_GUTTER_BOTH_EDGES;
+
+	/* Succeeded: the gutter's keyword. */
+	return 0;
+}
+
 /* Looks a keyword up in a table; returns 1 and its value when it is there. */
 static int
 values_keyword(
@@ -10008,6 +10108,7 @@ values_single(
 	    property == CSS_PROP_BACKGROUND_REPEAT ||
 	    property == CSS_PROP_BACKGROUND_ATTACHMENT ||
 	    property == CSS_PROP_BACKGROUND_CLIP ||
+	    property == CSS_PROP_BACKGROUND_ORIGIN ||
 	    property == CSS_PROP_BACKGROUND_POSITION_X ||
 	    property == CSS_PROP_BACKGROUND_POSITION_Y) &&
 	    values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) < count)
@@ -10630,6 +10731,16 @@ values_single(
 		return 0;
 	}
 
+	/* scrollbar-gutter: auto, or stable and optionally both-edges. */
+	if (property == CSS_PROP_SCROLLBAR_GUTTER) {
+		error = values_scrollbar_gutter(tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the keyword is kept. */
+		return 0;
+	}
+
 	/* scroll-snap-type, scroll-snap-align and scroll-snap-stop: one or two keywords of their own tables. */
 	if (property == CSS_PROP_SCROLL_SNAP_TYPE || property == CSS_PROP_SCROLL_SNAP_ALIGN || property == CSS_PROP_SCROLL_SNAP_STOP) {
 		error = values_scroll_snap(property, tokens, count, value);
@@ -10818,8 +10929,10 @@ values_single(
 				return EINVAL;
 			if (css_ident_equal(&tokens[0], "auto"))
 				value->keyword = 0;
-			else if (css_ident_equal(&tokens[0], "normal") || css_ident_equal(&tokens[0], "none"))
-				value->keyword = 1;
+			else if (css_ident_equal(&tokens[0], "normal"))
+				value->keyword = CSS_FONT_KERNING_NORMAL;
+			else if (css_ident_equal(&tokens[0], "none"))
+				value->keyword = CSS_FONT_KERNING_NONE;
 			else
 				return EINVAL;
 			return 0;
@@ -11685,6 +11798,15 @@ values_single(
 	case CSS_PROP_OVERFLOW_BLOCK:
 		table = values_overflow;
 		break;
+	case CSS_PROP_OVERSCROLL_X:
+	case CSS_PROP_OVERSCROLL_Y:
+	case CSS_PROP_OVERSCROLL_INLINE:
+	case CSS_PROP_OVERSCROLL_BLOCK:
+		table = values_overscroll;
+		break;
+	case CSS_PROP_SCROLLBAR_WIDTH:
+		table = values_scrollbar_width;
+		break;
 	case CSS_PROP_VISIBILITY:
 		table = values_visibility;
 		break;
@@ -11833,6 +11955,10 @@ values_single(
 		table = values_decoration_skip_inks;
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
+		/* A string, or a counter style that numbers the items; the other keywords are in the table. */
+		error = values_list_type(parse, &tokens[0], value);
+		if (error != EINVAL)
+			return error;
 		table = values_list_style;
 		break;
 	case CSS_PROP_LIST_STYLE_POSITION:
@@ -11840,6 +11966,9 @@ values_single(
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		table = values_background_clip;
+		break;
+	case CSS_PROP_BACKGROUND_ORIGIN:
+		table = values_background_origin;
 		break;
 	case CSS_PROP_BOX_SIZING:
 		table = values_box_sizing;
@@ -12691,6 +12820,41 @@ values_cursor_image(
 	}
 	images->count++;
 	return 0;
+}
+
+/* Reads a list-style-type that is a string, or a counter style that numbers the items (EINVAL for any other word). */
+static int
+values_list_type(
+	struct css_parse *parse,
+	const struct css_token *token,
+	struct css_value *value)
+{
+	size_t index;
+	int style;
+	int same;
+
+	/* A string is the marker itself. */
+	value->kind = CSS_VALUE_KEYWORD;
+	if (token->type == CSS_TOKEN_STRING) {
+		value->keyword = CSS_LIST_STRING;
+		value->ident = css_atom_from_units(parse->heap, token->text, token->length);
+		return value->ident == NULL ? ENOMEM : 0;
+	}
+
+	/* The counter styles but for decimal, the bullets and none, which are list styles of their own. */
+	for (index = 0; css_counter_style_names[index].name != NULL; index++) {
+		style = css_counter_style_names[index].style;
+		if (style == CSS_COUNTER_STYLE_DECIMAL || (style >= CSS_COUNTER_STYLE_DISC && style <= CSS_COUNTER_STYLE_NONE))
+			continue;
+		same = css_ident_equal(token, css_counter_style_names[index].name);
+		if (same) {
+			value->keyword = CSS_LIST_NUMBERED + (int)index;
+			return 0;
+		}
+	}
+
+	/* Not one of them. */
+	return EINVAL;
 }
 
 /*
@@ -13883,6 +14047,10 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_OVERFLOW_X, value);
 		values_add(out, made, CSS_PROP_OVERFLOW_Y, value);
 		return;
+	case SHORT_OVERSCROLL:
+		values_add(out, made, CSS_PROP_OVERSCROLL_X, value);
+		values_add(out, made, CSS_PROP_OVERSCROLL_Y, value);
+		return;
 	case SHORT_MARGIN_INLINE:
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_START, value);
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_END, value);
@@ -14086,6 +14254,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, value);
+		values_add(out, made, CSS_PROP_BACKGROUND_ORIGIN, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, value);
@@ -14224,8 +14393,8 @@ values_background(
 	struct values_bg_layer layer;
 	struct values_bg_layer scratch;
 	struct values_bg_layer *target;
-	struct css_value_layers *lists[8];
-	struct css_value merged[8];
+	struct css_value_layers *lists[9];
+	struct css_value merged[9];
 	struct css_value color;
 	size_t next;
 	size_t start;
@@ -14246,6 +14415,7 @@ values_background(
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &layer.image);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &layer.repeat);
 		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &layer.attachment);
+		values_add(out, made, CSS_PROP_BACKGROUND_ORIGIN, &layer.origin);
 		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &layer.clip);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &layer.x);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &layer.y);
@@ -14257,7 +14427,7 @@ values_background(
 	}
 
 	/* Several layers: a list for each longhand but the color, which only the last layer names. */
-	for (at = 0; at < 8U; at++) {
+	for (at = 0; at < 9U; at++) {
 		error = values_layers_value(parse, values_list_layers(tokens, count), &lists[at], &merged[at]);
 		if (error != 0)
 			return error;
@@ -14296,7 +14466,8 @@ values_background(
 			lists[5]->items[entry] = target->width;
 			lists[6]->items[entry] = target->height;
 			lists[7]->items[entry] = target->clip;
-			for (at = 0; at < 8U; at++)
+			lists[8]->items[entry] = target->origin;
+			for (at = 0; at < 9U; at++)
 				lists[at]->count = entry + 1U;
 		}
 		entry++;
@@ -14307,6 +14478,7 @@ values_background(
 	values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &merged[0]);
 	values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &merged[1]);
 	values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &merged[2]);
+	values_add(out, made, CSS_PROP_BACKGROUND_ORIGIN, &merged[8]);
 	values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &merged[7]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &merged[3]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &merged[4]);
@@ -14602,8 +14774,7 @@ values_layer_of(
 
 		/*
 		 * A background's box: the first is the origin and, unless a second
-		 * one follows, the clip as well; text is a clip only.  The origin is
-		 * not kept (images are placed in the padding box).
+		 * one follows, the clip as well; text is a clip only.
 		 */
 		named = values_keyword(values_background_clip, &tokens[index], &keyword);
 		if (mask)
@@ -14613,6 +14784,9 @@ values_layer_of(
 			if (!origin_seen && !is_text) {
 				origin_seen = 1;
 				origin = keyword;
+				named = values_keyword(values_background_origin, &tokens[index], &layer->origin.keyword);
+				if (!named)
+					return EINVAL;
 			} else {
 				if (clip_seen)
 					return EINVAL;
@@ -14688,10 +14862,11 @@ values_layer_of(
 	if (slash_seen && size_count == 0)
 		return EINVAL;
 
-	/* A single box is the clip too; a mask keeps the origin as well. */
+	/* A single box is the clip too; a mask's origin has the names of its clip. */
 	if (origin_seen && !clip_seen)
 		layer->clip.keyword = origin;
-	layer->origin.keyword = origin;
+	if (mask)
+		layer->origin.keyword = origin;
 
 	/* The repeat, the position and the size from their parts. */
 	error = values_repeat_parts(repeats, repeat_count, &layer->repeat);
@@ -19796,12 +19971,8 @@ values_pair(
 }
 
 /* The counter styles content knows by name (the ones that need no @counter-style rule). */
-struct values_counter_style_name {
-	const char *name;
-	int style;
-};
 
-static const struct values_counter_style_name values_counter_styles[] = {
+const struct css_counter_style_name css_counter_style_names[] = {
 	{"decimal", CSS_COUNTER_STYLE_DECIMAL},
 	{"decimal-leading-zero", CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO},
 	{"lower-roman", CSS_COUNTER_STYLE_LOWER_ROMAN},
@@ -19816,7 +19987,16 @@ static const struct values_counter_style_name values_counter_styles[] = {
 	{"square", CSS_COUNTER_STYLE_SQUARE},
 	{"disclosure-open", CSS_COUNTER_STYLE_DISCLOSURE_OPEN},
 	{"disclosure-closed", CSS_COUNTER_STYLE_DISCLOSURE_CLOSED},
-	{"none", CSS_COUNTER_STYLE_NONE}
+	{"none", CSS_COUNTER_STYLE_NONE},
+	{"cjk-decimal", CSS_COUNTER_STYLE_CJK_DECIMAL},
+	{"cjk-ideographic", CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC},
+	{"trad-chinese-informal", CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC},
+	{"japanese-informal", CSS_COUNTER_STYLE_JAPANESE_INFORMAL},
+	{"hiragana", CSS_COUNTER_STYLE_HIRAGANA},
+	{"hiragana-iroha", CSS_COUNTER_STYLE_HIRAGANA_IROHA},
+	{"katakana", CSS_COUNTER_STYLE_KATAKANA},
+	{"katakana-iroha", CSS_COUNTER_STYLE_KATAKANA_IROHA},
+	{NULL, 0}
 };
 
 /*
@@ -20029,17 +20209,17 @@ values_content_counter(
 		index = values_skip_space(tokens, end, index + 1U);
 		if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
 			return EINVAL;
-		for (entry = 0; entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0]); entry++) {
-			if (css_ident_equal(&tokens[index], values_counter_styles[entry].name)) {
-				item->counter_style = values_counter_styles[entry].style;
+		for (entry = 0; css_counter_style_names[entry].name != NULL; entry++) {
+			if (css_ident_equal(&tokens[index], css_counter_style_names[entry].name)) {
+				item->counter_style = css_counter_style_names[entry].style;
 				break;
 			}
 		}
 
 		/* decimal is the style left out; a style known is kept by its own name, another as written (it is drawn as decimal). */
-		if (entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0])) {
+		if (css_counter_style_names[entry].name != NULL) {
 			if (entry != 0)
-				item->style_name = css_atom_from_ascii(parse->heap, values_counter_styles[entry].name);
+				item->style_name = css_atom_from_ascii(parse->heap, css_counter_style_names[entry].name);
 		} else {
 			item->style_name = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
 		}

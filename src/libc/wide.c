@@ -888,20 +888,27 @@ fgetwc_locked(
 		value = fgetc(stream);
 		if (value == EOF) {
 			/*
-			 * An input that ends inside a character is a bad sequence.  A read
-			 * that failed keeps the error it gave.
+			 * An input that ends inside a character is a bad sequence, which
+			 * is an error of the stream.  A read that failed keeps the error
+			 * it gave.
 			 */
 			initial = mbsinit(&state);
 			ended = feof(stream);
-			if (initial == 0 && ended != 0)
+			if (initial == 0 && ended != 0) {
+				stream->error = 1;
 				errno = EILSEQ;
+			}
 
 			return WEOF;
 		}
 		byte = (char)value;
+
+		/* A byte that belongs to no character is an error of the stream too. */
 		status = mbrtowc(&result, &byte, 1, &state);
-		if (status == (size_t)-1)
+		if (status == (size_t)-1) {
+			stream->error = 1;
 			return WEOF;
+		}
 		if (status != (size_t)-2)
 			return (wint_t)result;
 	}

@@ -521,6 +521,8 @@
       classicState = entry.classic ? deserialize(entry.classic) : null;
       entriesChanged(from, 'traverse', []);
       fire(g, new EVENT_INTERFACES.PopStateEvent('popstate', { __proto__: null, state: classicState, hasUAVisualTransition: false }), 'popstate');
+      // The element the entry's fragment names is the target, and none is when it has no fragment, wherever the page is scrolled.
+      native.scrollToFragment(frag(entry.url) || '', true);
       if (entry.scrollMode === 'auto' && !suppressScroll) restoreScroll(entry);
       if (frag(oldURL) !== frag(entry.url)) queueHashChange(oldURL, entry.url);
     }
@@ -1116,6 +1118,20 @@
         jointPos = jointLength;
       }
     }
+    // The steps of a frame whose element left its document can be neither undone nor done again: they go, and the history is as
+    // long as the steps left make it.
+    function jointForget(frame) {
+      var i, n = 0, pos = jointPos;
+      for (i = 0; i < jointLength; i++) {
+        if (jointSteps[i].frame !== frame) { jointSteps[n++] = jointSteps[i]; continue; }
+        if (i < jointPos) pos--;
+      }
+      if (n === jointLength) return;
+      for (i = n; i < jointLength; i++) delete jointSteps[i];
+      jointLength = n;
+      jointPos = pos;
+      noteHistory(false);
+    }
     // How many of the steps done are of a frame or of the page itself.
     function jointDone(ofFrame) {
       var n = 0, i;
@@ -1284,7 +1300,7 @@
     // shown again from the program's history at its entry of that number, (6) in one left for a new step of it, (7) for
     // the number of its entries up to the current one, (8) for whether its current entry restores the scroll by hand
     // (scrollRestoration 'manual'), (9, states, side) for what a document loaded in this one's place is handed (side: -1 the
-    // entries before the current one, 1 those after it, 0 all), (10, handed,
+    // entries before the current one, 1 those after it, 0 all), (11, frame) for a frame's element that leaves its document, (10, handed,
     // traversed, whole, at) in that document, to take it (traversed: it is a step of the history gone to, not a reload;
     // whole false: only its scroll restoration mode; at: the entry among those handed it is at, or -1).
     native.setJointHook(function (op, a, b, c, d) {
@@ -1314,6 +1330,10 @@
       if (op === 7) return current + jointDone(true) + 1;
       if (op === 8) return entries[current].scrollMode === 'manual';
       if (op === 9) return giveHistory(a === true, b);
+      if (op === 11) {
+        jointForget(a);
+        return;
+      }
       if (op === 10) {
         takeHistory(a, b === true ? 'traverse' : 'reload', c === true, d);
         return;

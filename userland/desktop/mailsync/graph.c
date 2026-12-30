@@ -132,7 +132,7 @@ static const struct mail_remote mg_table = {
 	mg_move,
 	mg_remove,
 	mg_where,
-	NULL		/* sender */
+	&mg_sender
 };
 
 /*

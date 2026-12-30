@@ -110,7 +110,7 @@ struct worker_script {
 	char *mime;
 	int module;
 	int credentials;
-	/* Its maker's policies, carried, or the header lines of its response (either NULL). */
+	/* Its maker's policies, carried, and the header lines of its response (either NULL; a module may have both). */
 	char *policies;
 	char *headers;
 };
@@ -595,13 +595,12 @@ view_workers_working(
 
 /*
  * Tells whether every worker of a page rests, so that the page may be put
- * away, and when freeze is not zero and they do puts them all away with it.
+ * away, and when they all do puts them all away with it.
  */
 int
 view_workers_rest(
 	struct view_workers *workers,
-	uint64_t top,
-	int freeze)
+	uint64_t top)
 {
 	struct view_worker *worker;
 	uint64_t now;
@@ -635,11 +634,11 @@ view_workers_rest(
 			rests = 0;
 	}
 
-	/* Freezes them when asked and all rest, and lets each lock go. */
+	/* Freezes them when all rest, and lets each lock go. */
 	now = wb_os_monotonic_ns();
 	for (index = 0; index < locked; index++) {
 		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
-		if (rests && freeze && worker->top == top && !worker->frozen) {
+		if (rests && worker->top == top && !worker->frozen) {
 			worker->frozen = 1;
 			worker->frozen_ns = now;
 		}
@@ -1780,11 +1779,14 @@ worker_make_page(
 		return ECANCELED;
 	error = page_load_worker(page, worker->script.url, &worker->script.origin, worker->script.insecure);
 
-	/* Its policies, before any of its code: its maker's carried, or those of its response. */
-	if (error == 0 && worker->script.policies != NULL)
-		error = bind_csp_take(page->window, worker->script.policies);
-	else if (error == 0 && worker->script.headers != NULL)
+	/*
+	 * Its policies, before any of its code: a classic script's are those of its response, or else its maker's, carried.
+	 * A module starts under its maker's, and takes its response's once its imports are loaded (page_run_worker_module).
+	 */
+	if (error == 0 && !worker->script.module && worker->script.headers != NULL)
 		error = page_policy_install_worker(page->window, worker->script.headers, strlen(worker->script.headers), worker->script.url);
+	else if (error == 0 && worker->script.policies != NULL)
+		error = bind_csp_take(page->window, worker->script.policies);
 
 	/* The global. */
 	if (error == 0)
@@ -1848,7 +1850,7 @@ worker_task_script(
 	loaded = 1;
 	if (worker->script.module)
 		error = page_run_worker_module(worker->page, worker->script.url, units.data, units.length, worker->script.mime,
-		    worker->script.credentials, &loaded);
+		    worker->script.credentials, worker->script.headers, &loaded);
 	else if (units.length != 0)
 		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 0, BIND_SCRIPT_BY_URL);
 	worker_task_result(worker, error);

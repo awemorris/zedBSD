@@ -1271,8 +1271,8 @@ kwl_output_head_globals(
 
 /*
  * Makes a head's swapchain on a display (opening's), on the display
- * thread: the display's size, refresh and name now, its surface at its
- * native mode in the output's format (the pass and pipelines are the
+ * thread: the display's size, refresh and name now, its surface at that
+ * mode in the output's format (the pass and pipelines are the
  * output's), the display acquired, its FIFO swapchain (a copy's
  * destination too, for the mirror).  It touches no field of the
  * compositor's.  opening's error is 0, ENXIO for a display not connected
@@ -1298,8 +1298,9 @@ kwl_heads_make(
 		return;
 	}
 
-	/* Its plane's surface at its native mode, in the output's format. */
-	result = vkdemo_display_open_on(compose->instance, compose->physical, opening->display, opening->width, opening->height, &opening->output);
+	/* Its plane's surface at its mode (the user's for its monitor, else its native one), in the output's format. */
+	result = vkdemo_display_open_mode(compose->instance, compose->physical, opening->display, opening->width, opening->height,
+	    opening->refresh, &opening->output);
 	if (result == VK_SUCCESS)
 		result = vkdemo_display_choose_format(compose->physical, &opening->output);
 	if (result != VK_SUCCESS) {

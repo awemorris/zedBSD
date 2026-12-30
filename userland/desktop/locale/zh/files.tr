@@ -1,5 +1,6 @@
 # The files domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/files.keys:3
+msg	Files	文件
 msg	Today	今天
 # userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	主目录

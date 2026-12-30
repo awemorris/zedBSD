@@ -119,6 +119,9 @@ static int inode_references;
 static int write_error;
 static int flush_error;
 
+/* What writing the cached pages of the file home answers: 0, or an errno. */
+static int sync_error;
+
 /* How many writes and flushes the file got, and how many of the writes no flush has followed. */
 static unsigned writes;
 static unsigned flushes;
@@ -143,6 +146,7 @@ static void scenario_open(void);
 static void scenario_meanwhile(void);
 static void scenario_readonly(void);
 static void scenario_mode(void);
+static void scenario_unwritten(void);
 static void opened(int mode);
 static void attach(unsigned flags);
 static void leave_dirty(uint64_t sector, uint8_t value);
@@ -161,7 +165,8 @@ static const struct scenario scenarios[] = {
 	{ "open", scenario_open },
 	{ "meanwhile", scenario_meanwhile },
 	{ "readonly", scenario_readonly },
-	{ "mode", scenario_mode }
+	{ "mode", scenario_mode },
+	{ "unwritten", scenario_unwritten }
 };
 
 /*
@@ -343,6 +348,26 @@ scenario_mode(void)
 	check_gone();
 }
 
+/* A file whose cached pages do not reach its disk is not made into a disk. */
+static void
+scenario_unwritten(void)
+{
+	/* The attachment is refused with the reason, and holds nothing. */
+	opened(O_RDWR);
+	sync_error = ENOSPC;
+	ANSWER(loop_attach_file(&backing, LOOP_READ_WRITE, &loop_disk), ENOSPC);
+	CHECK(file_references == 0);
+	CHECK(inode_references == 0);
+	CHECK((backing_inode.i_flags & INODE_LOOPFILE) == 0);
+	CHECK(!is_listed());
+
+	/* It is taken once the pages can be written. */
+	sync_error = 0;
+	attach(LOOP_READ_WRITE);
+	ANSWER(loop_detach(loop_disk), 0);
+	check_gone();
+}
+
 /* Sets the mode the backing file was opened with. */
 static void
 opened(
@@ -454,6 +479,22 @@ come_and_go(void)
 	/* The first detach still has the disk, though nobody has it open. */
 	ANSWER(loop_detach(loop_disk), EBUSY);
 	ANSWER(disk_open(loop_disk), ENXIO);
+}
+
+/* Writes the cached pages of the backing file home, or refuses to. */
+int
+vm_object_sync_inode_buffer(
+	struct inode *inode,
+	void *scratch,
+	size_t capacity)
+{
+	(void)scratch;
+	(void)capacity;
+
+	CHECK(inode == &backing_inode);
+
+	/* Reports what the scenario asks for. */
+	return sync_error;
 }
 
 /* Writes the backing file, or refuses to. */

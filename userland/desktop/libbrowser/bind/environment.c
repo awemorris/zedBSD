@@ -509,6 +509,7 @@ static int environment_navigator_list(struct vm_realm *realm, vm_value this_valu
 static int environment_navigator_processors(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_device_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_pdf_viewer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -557,10 +558,10 @@ static const struct environment_part environment_location_parts[] = {
  * attribute is an enumerable accessor that throws for anything but a
  * navigator, and each operation an enumerable method.  The values that never
  * change: cookies are kept, the network is taken to be there, nothing drives
- * the browser, there are no touch points and no PDF is shown in a page
+ * the browser and there are no touch points.  Whether a PDF is shown in a page
  * (pdfViewerEnabled, which the prelude reads to decide whether navigator.plugins
- * and navigator.mimeTypes list the PDF viewer).  The table is constant for the
- * life of the program.
+ * and navigator.mimeTypes list the PDF viewer) is what the host says.  The
+ * table is constant for the life of the program.
  */
 static const struct environment_navigator_member environment_navigator_members[] = {
 	{ "vendorSub", ENVIRONMENT_NAVIGATOR_TEXT, "", 0.0, NULL },
@@ -582,7 +583,7 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
 	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
-	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
+	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_pdf_viewer },
 	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
 	{ NULL, 0, NULL, 0.0, NULL }
 };
@@ -1933,18 +1934,12 @@ bind_scroll_to_fragment(
 	}
 
 	/* The element the fragment names, which becomes the document's target (none when it names nothing). */
-	error = environment_fragment_target(window, fragment, &target);
-	if (error != 0)
+	error = bind_mark_fragment(window, fragment, found);
+	if (error != 0 || !*found)
 		return error;
-	if (window->document->target != target) {
-		window->document->target = target;
-		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
-	}
-	if (target == NULL)
-		return 0;
+	target = window->document->target;
 
 	/* The target stays alive while revealing runs scripts' toggle handlers. */
-	*found = 1;
 	target_root = &target->cell;
 	error = vm_heap_add_root(window->realm->heap, &target_root);
 	if (error != 0)
@@ -1965,6 +1960,37 @@ bind_scroll_to_fragment(
 		return error;
 
 	/* Succeeded: the target is shown. */
+	return 0;
+}
+
+/*
+ * Makes the element a fragment names (bind_scroll_to_fragment tells how) the document's target, and nothing the target when it
+ * names none, without a scroll; *found says whether it names one.
+ */
+int
+bind_mark_fragment(
+	struct bind_window *window,
+	const struct wb_buffer *fragment,
+	int *found)
+{
+	struct dom_node *target;
+	int error;
+
+	/* The element the fragment names. */
+	*found = 0;
+	error = environment_fragment_target(window, fragment, &target);
+	if (error != 0)
+		return error;
+
+	/* Another target than the one before changes what :target matches. */
+	if (window->document->target != target) {
+		window->document->target = target;
+		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
+	}
+	if (target != NULL)
+		*found = 1;
+
+	/* Succeeded: the target is the fragment's. */
 	return 0;
 }
 
@@ -3549,6 +3575,40 @@ environment_navigator_java_enabled(
 
 	/* Succeeded: false. */
 	*result = VM_VALUE_FALSE;
+	return 0;
+}
+
+/* Reports navigator.pdfViewerEnabled: whether the host shows a PDF in a viewer. */
+static int
+environment_navigator_pdf_viewer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int shown;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
+
+	/* A window whose host does not say, or one that is detached, shows none. */
+	window = bind_window_of(realm);
+	shown = 0;
+	if (window->host.pdf_viewer != NULL)
+		shown = window->host.pdf_viewer(window->host.context);
+
+	/* Succeeded: the answer is reported. */
+	*result = VM_VALUE_FALSE;
+	if (shown != 0)
+		*result = VM_VALUE_TRUE;
 	return 0;
 }
 

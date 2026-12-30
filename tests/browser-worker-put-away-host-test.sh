@@ -3,7 +3,10 @@
 # the page is put away they stand still, with their timers, their clocks and
 # the messages sent to them, and go on when it is shown again; a page one of
 # whose workers is at work, loads its script, waits for a request or has a
-# stream of events is not put away, and its workers end with it.  A loopback server
+# stream of events is not put away, and its workers end with it.  What pagehide
+# sends the workers is taken, in order, after the page is shown again (ten runs
+# keep the page each time), a worker it terminates stays ended, and a page whose
+# pagehide makes a worker that goes to work is not kept.  A loopback server
 # (python3) answers.
 # Last line: browser-worker-put-away-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-worker-put-away-host-test.sh [WORK_DIR]
@@ -44,6 +47,17 @@ tick.onmessage = function (e) { say(e.data); nest.postMessage(0); };
 nest.onmessage = function (e) { say(e.data); };
 echo.onmessage = function (e) { got.push(e.data); if (e.data === 3) { say('echo ' + got.join()); tick.postMessage(0); } };
 function back() { echo.postMessage(1); echo.postMessage(2); echo.postMessage(3); }""",
+    # What pagehide sends waits for the page to be shown again; the worker it terminates hears nothing more.
+    'heard': """
+var echo = make("onmessage = function (e) { postMessage(e.data); };");
+var gone = make("onmessage = function (e) { postMessage(e.data); };");
+var got = [];
+echo.onmessage = function (e) { got.push(e.data); if (e.data === 'back') say('echo ' + got.join()); };
+gone.onmessage = function (e) { say('gone heard ' + e.data); };
+addEventListener('pagehide', function () { echo.postMessage('one'); echo.postMessage('two'); gone.postMessage('one'); gone.terminate(); });
+function back() { gone.postMessage('after'); echo.postMessage('back'); }""",
+    # A worker made by pagehide is at work when it returns: the page goes, and is read again.
+    'made': "addEventListener('pagehide', function () { make('for (;;);').postMessage(1); });",
     # A worker that never ends its script, one whose script is on its way, one that asks the server without a rest, and one with a stream of events.
     'spin': "make('postMessage(1); for (;;);').onmessage = function () { say('up'); };",
     'slow': "addEventListener('keydown', function (e) { if (e.key === 'n') new Worker('/slow.js'); });",
@@ -142,6 +156,19 @@ rest shown
 rest echo 1,2,3
 rest stood true ticks true
 rest nested stood true'
+tries=0
+while [ "$tries" -lt 10 ] && [ "$status" -eq 0 ]; do
+	run heard 'heard script
+other script
+other done
+heard shown
+heard echo one,two,back'
+	tries=$((tries + 1))
+done
+run made 'made script
+other script
+other done
+made script'
 run spin 'spin script
 spin up
 other script

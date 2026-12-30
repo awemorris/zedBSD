@@ -171,7 +171,8 @@ enum canvas_word_kind {
 	CANVAS_WORD_ALIGN,
 	CANVAS_WORD_BASELINE,
 	CANVAS_WORD_DIRECTION,
-	CANVAS_WORD_RENDERING
+	CANVAS_WORD_RENDERING,
+	CANVAS_WORD_KERNING
 };
 
 /* The operations of the canvasOp native: the prelude uses the same numbers. */
@@ -343,6 +344,8 @@ static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, con
 static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_text_rendering_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_text_rendering_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_kerning_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_kerning_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_word_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -479,6 +482,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "textBaseline", canvas_text_baseline_get, canvas_text_baseline_set },
 	{ "direction", canvas_direction_get, canvas_direction_set },
 	{ "textRendering", canvas_text_rendering_get, canvas_text_rendering_set },
+	{ "fontKerning", canvas_font_kerning_get, canvas_font_kerning_set },
 	{ "letterSpacing", canvas_letter_spacing_get, canvas_letter_spacing_set },
 	{ "wordSpacing", canvas_word_spacing_get, canvas_word_spacing_set },
 	{ NULL, NULL, NULL }
@@ -785,7 +789,8 @@ bind_canvas_offscreen_take(
 
 /*
  * Tells whether a value is a picture source that drawImage takes: an <img>,
- * <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap.
+ * <video> or <canvas> element, an <image> of an svg, an OffscreenCanvas or
+ * an ImageBitmap.
  */
 int
 bind_canvas_is_picture(
@@ -2924,6 +2929,7 @@ canvas_integer_argument(
 static const char *const canvas_align_names[] = { "start", "end", "left", "right", "center", NULL };
 static const char *const canvas_baseline_names[] = { "alphabetic", "top", "hanging", "middle", "ideographic", "bottom", NULL };
 static const char *const canvas_direction_names[] = { "ltr", "rtl", "inherit", NULL };
+static const char *const canvas_kerning_names[] = { "auto", "normal", "none", NULL };
 static const char *const canvas_rendering_names[] = { "auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision", NULL };
 
 /* Reports the font as the text it was set from, normalized (font). */
@@ -3151,6 +3157,34 @@ canvas_text_rendering_set(
 	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_RENDERING);
 }
 
+/* Reports the kerning of the text (fontKerning). */
+static int
+canvas_font_kerning_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_KERNING, result);
+}
+
+/* Sets the kerning of the text; a word that is not one changes nothing (fontKerning). */
+static int
+canvas_font_kerning_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_KERNING);
+}
+
 /* Reports the space after each letter (letterSpacing). */
 static int
 canvas_letter_spacing_get(
@@ -3316,6 +3350,9 @@ canvas_word_get(
 	} else if (kind == CANVAS_WORD_RENDERING) {
 		names = canvas_rendering_names;
 		value = context->surface.state.text_rendering;
+	} else if (kind == CANVAS_WORD_KERNING) {
+		names = canvas_kerning_names;
+		value = context->surface.state.font_kerning;
 	}
 
 	/* Its name. */
@@ -3359,6 +3396,8 @@ canvas_word_set(
 		names = canvas_direction_names;
 	else if (kind == CANVAS_WORD_RENDERING)
 		names = canvas_rendering_names;
+	else if (kind == CANVAS_WORD_KERNING)
+		names = canvas_kerning_names;
 	for (index = 0; names[index] != NULL; index++) {
 		if (vm_string_equal_ascii(string, names[index]))
 			break;
@@ -3375,6 +3414,8 @@ canvas_word_set(
 		context->surface.state.baseline = index;
 	else if (kind == CANVAS_WORD_DIRECTION)
 		context->surface.state.direction = index;
+	else if (kind == CANVAS_WORD_KERNING)
+		context->surface.state.font_kerning = index;
 	else
 		context->surface.state.text_rendering = index;
 	return 0;
@@ -3430,7 +3471,7 @@ canvas_draw_image_method(
 	/* The image: an element of a kind that has a picture, or an OffscreenCanvas. */
 	known = canvas_picture_source_of(args[0], &source);
 	if (!known) {
-		status = vm_throw_type_error(realm, "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		status = vm_throw_type_error(realm, "Failed to execute 'drawImage' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
 		return status;
 	}
 
@@ -3516,8 +3557,8 @@ canvas_draw_image_method(
 
 /*
  * Finds the picture source a script value stands for: an <img>, <video> or
- * <canvas> element, an OffscreenCanvas or an ImageBitmap.  Returns nonzero
- * when it is one.
+ * <canvas> element, an <image> of an svg, an OffscreenCanvas or an
+ * ImageBitmap.  Returns nonzero when it is one.
  */
 static int
 canvas_picture_source_of(
@@ -3537,11 +3578,15 @@ canvas_picture_source_of(
 	if (source->image != NULL)
 		return 1;
 
-	/* An element of one of the three kinds. */
+	/* An <image> of an svg, or an HTML element of one of the three kinds. */
 	node = bind_node_of(value);
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 	element = (struct dom_element *)node;
+	if (dom_element_is(node, DOM_NS_SVG, DOM_TAG_IMAGE)) {
+		source->element = element;
+		return 1;
+	}
 	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_IMG && element->tag != DOM_TAG_CANVAS && element->tag != DOM_TAG_VIDEO))
 		return 0;
 
@@ -3642,9 +3687,9 @@ canvas_draw_source(
 		return 0;
 	}
 
-	/* An <img>, or a <video>: the host's decoded picture, or the frame the video holds (none while it has not one). */
+	/* An <img>, an <image> or a <video>: the host's decoded picture, or the frame the video holds (none while it has not one). */
 	element = source->element;
-	if (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO) {
+	if (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_IMAGE || element->tag == DOM_TAG_VIDEO) {
 		if (window->host.element_bitmap == NULL)
 			return 0;
 		*bitmap = window->host.element_bitmap(window->host.context, element, flags);
@@ -3960,7 +4005,7 @@ canvas_create_pattern(
 	}
 	known = canvas_picture_source_of(args[0], &source);
 	if (!known) {
-		status = vm_throw_type_error(realm, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLImageElement or SVGImageElement or HTMLVideoElement or HTMLCanvasElement or ImageBitmap or OffscreenCanvas or VideoFrame)'.");
+		status = vm_throw_type_error(realm, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
 		return status;
 	}
 
@@ -4201,6 +4246,7 @@ canvas_text_font(
 
 	/* The default face of the generic family. */
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
+	font->no_kern = state->font_kerning == CANVAS_FONT_KERNING_NONE;
 
 	/* The web fonts of the named families draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (system->family_count == 0)

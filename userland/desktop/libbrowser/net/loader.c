@@ -521,6 +521,7 @@ loader_start(
 		made->frame = send->frame;
 		made->scripted = send->scripted;
 		made->worker = send->worker;
+		made->track = send->track;
 		made->speculative = send->speculative != 0;
 		made->background = send->background != 0 && kind == NET_FETCH_IMAGE;
 		if (send->body != NULL && send->body_length > 0) {
@@ -5780,6 +5781,7 @@ loader_request_text(
 	send.frame = request->frame;
 	send.scripted = request->scripted;
 	send.worker = request->worker;
+	send.track = request->track;
 	send.body = NULL;
 	if (request->has_body) {
 		send.body = (const unsigned char *)"";

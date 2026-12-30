@@ -592,6 +592,7 @@ cal_loop(
 	uint64_t started;
 	uint64_t now;
 	unsigned pane_flags;
+	unsigned cursor;
 	int animating;
 	int status;
 	int taken;
@@ -707,6 +708,10 @@ cal_loop(
 		/* Advances pane timers (delayed keyboard saves and reset redraws). */
 		pane_flags = pn_tick(&calendar->view.panes, calendar->ui, now);
 		cal_pane_redraw(calendar, pane_flags);
+
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&calendar->view.panes);
+		(void)kl_window_set_cursor(calendar->window, cursor);
 
 		/* Something of the view moving by itself (a page turning, a cell sinking, a drag): a frame at its pace; a notice waiting to go is no motion. */
 		animating = cal_view_animating(&calendar->view);

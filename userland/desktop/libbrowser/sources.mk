@@ -196,6 +196,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \
 	$(LIBBROWSER_DIR)/css/offset-path.c \
+	$(LIBBROWSER_DIR)/css/shape-mix.c \
 	$(LIBBROWSER_DIR)/css/whole.c \
 	$(LIBBROWSER_DIR)/css/motion.c \
 	$(LIBBROWSER_DIR)/css/turn-pace.c \
@@ -401,6 +402,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/font.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/linebreak-table.c \
+	$(LIBBROWSER_DIR)/text/kern.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
 	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/shape.c \

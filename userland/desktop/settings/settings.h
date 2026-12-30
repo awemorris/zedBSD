@@ -790,6 +790,7 @@ struct se_cloud_leave {
 #define SE_CLOUD_CAN_RENAME	2U
 #define SE_CLOUD_CAN_MOVE	4U
 #define SE_CLOUD_CAN_DISCARD	8U
+#define SE_CLOUD_CAN_OPEN	16U
 
 /* The controls of the files view, in the order a row's stand in. */
 enum se_cloud_file_part {
@@ -803,13 +804,15 @@ enum se_cloud_file_part {
 	SE_CLOUD_FILE_RENAME,
 	SE_CLOUD_FILE_MOVE,
 	SE_CLOUD_FILE_DISCARD,
+	SE_CLOUD_FILE_OPEN,
 	SE_CLOUD_FILE_COPY
 };
 
 /*
  * One file that could not be synced, as its daemon tells it: its account and
  * key (by which every request names it), its name ("" when not known) and
- * place, what it waits behind, the service's detail lines, the reason and
+ * place, the path of its folder on this machine ("" when there is none),
+ * what it waits behind, the service's detail lines, the reason and
  * next step (English keys for kl_tr), whether it is tried again by itself,
  * its size and the date of the version at the service (0: none), how many
  * items the row stands for and how many wait for it, and what may be done.
@@ -819,6 +822,7 @@ struct se_cloud_file {
 	char key[SE_CLOUD_FILE_KEY];
 	char *name;
 	char *place;
+	char *folder;
 	char *behind;
 	char *detail;
 	const char *reason;

@@ -34,15 +34,6 @@
 #include "text/text.h"
 #include "vector/vec-base.h"
 
-/*
- * Whether a PDF a page is served or given is shown in the viewer (1), or is
- * a file the browser cannot show (0).  The build sets it; a page or a user
- * cannot.
- */
-#ifndef WB_PDF_ENTRY
-#define WB_PDF_ENTRY	0
-#endif
-
 /* How many layout units make a pixel. */
 #define LAYOUT_UNIT		64
 
@@ -733,8 +724,10 @@ struct layout_box {
 	const size_t *text_map;
 
 	/* The list marker of a list item ("•" or "1."), empty when none. */
-	uint16_t marker[8];
+	const uint16_t *marker;
 	size_t marker_length;
+	/* The marker ends with no space before the content: a string, or a number that ends with an ideographic comma. */
+	int marker_tight;
 	/*
 	 * The picture a marker shows in place of its characters
 	 * (list-style-image): a loaded image, or a gradient, at this size; the
@@ -1261,6 +1254,30 @@ struct layout_overlay_text {
  */
 typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 
+/*
+ * One cue a video's captions show: its words, where VTTCue's members put it
+ * (line and position may be auto), its size (percent) and its alignment (0
+ * center, 1 left, 2 right).
+ */
+struct layout_caption {
+	const uint16_t *units;
+	size_t length;
+	double line;
+	int line_auto;
+	int snap;
+	double position;
+	int position_auto;
+	double size;
+	int align;
+};
+
+/*
+ * Gives the cues a <video>'s captions show now, in the order they are placed,
+ * and in *reserved the height its controls take at its bottom, in the pixels
+ * of its picture (0: none).  Returns the count of cues.
+ */
+typedef size_t (*layout_caption_lookup)(void *context, const struct dom_element *element, const struct layout_caption **captions, int *reserved);
+
 /* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
 typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 
@@ -1396,6 +1413,8 @@ struct layout_tree {
 	layout_filter_lookup filter_lookup;
 	/* Gives what is drawn over the picture of a replaced element (a video's controls), for the painting. */
 	layout_overlay_lookup overlay_lookup;
+	/* Gives the cues drawn over a video (its captions), for the painting. */
+	layout_caption_lookup caption_lookup;
 	struct wb_arena arena;
 	struct layout_box *root;
 	/* Whether the document is in quirks or limited-quirks mode, where an inline box without text brings no strut to its line. */

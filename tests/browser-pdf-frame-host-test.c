@@ -278,6 +278,32 @@ test_leave(struct browser_view *view)
 	expect_none("removed", 0, 0);
 }
 
+/* What the page and a frame of it are told of the viewer: pdfViewerEnabled, plugins and mimeTypes. */
+static void
+test_navigator(struct browser_view *view, const char *expected)
+{
+	char line[64];
+
+	printf("navigator\n");
+	load(view, "/navigator");
+	snprintf(line, sizeof(line), "page %s", expected);
+	CHECK(wait_logged(view, line), "page: %s", console);
+	snprintf(line, sizeof(line), "frame %s", expected);
+	CHECK(wait_logged(view, line), "frame: %s", console);
+}
+
+/* Where the reader cannot be started a PDF in a frame is not shown. */
+static void
+test_absent(struct browser_view *view)
+{
+	printf("absent\n");
+	load(view, "/plain");
+	CHECK(wait_logged(view, "done"), "done: %s", console);
+	run_for(view, 1.0);
+	expect_none("no reader", 0, 0);
+	CHECK(strstr(console, "cannot be shown") != NULL, "no reader line: %s", console);
+}
+
 /* Six frames, three of them far below the screen: the three on the screen all show. */
 static void
 test_many(struct browser_view *view)
@@ -296,6 +322,7 @@ main(int argc, char **argv)
 	struct browser_view *view;
 	struct wb_pdf_limits limits;
 	static char helper[1024];
+	int absent;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc != 4)
@@ -304,6 +331,7 @@ main(int argc, char **argv)
 	snprintf(helper, sizeof(helper), "%s", argv[1]);
 	snprintf(base, sizeof(base), "http://127.0.0.1:%s", argv[2]);
 	threads = strcmp(argv[3], "threads") == 0;
+	absent = strcmp(argv[3], "absent") == 0;
 	if (browser_threads_set(shell_threads()) != 0)
 		return 2;
 	wb_pdf_client_limits(&limits);
@@ -311,11 +339,17 @@ main(int argc, char **argv)
 	wb_pdf_client_set_limits(&limits);
 
 	view = view_new();
-	test_shown(view);
-	test_refused(view);
-	test_width(view);
-	test_leave(view);
-	test_many(view);
+	if (absent) {
+		test_navigator(view, "false 0 0");
+		test_absent(view);
+	} else {
+		test_navigator(view, "true 5 2");
+		test_shown(view);
+		test_refused(view);
+		test_width(view);
+		test_leave(view);
+		test_many(view);
+	}
 	browser_view_destroy(view);
 	printf("%s: %lu checks, %d failed\n", argv[3], checks, failures);
 	return failures == 0 ? 0 : 1;

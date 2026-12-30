@@ -152,6 +152,17 @@ static void system_cancelled(void *state);
 static void system_fork_child(void);
 static void system_restore_ignored(int signo, const struct sigaction *saved);
 
+/*
+ * The thread that runs exit(), named by the address of its errno, or 0 while
+ * none does.
+ *
+ * It is set once and stays set, because exit() does not return.  A child of
+ * fork() starts with none: the thread it names may not be in the child.
+ */
+static volatile uintptr_t exit_owner;
+
+void __libc_exit_enter(void);
+
 static void lock_handlers(void)
 { while (__atomic_exchange_n(&handler_lock, 1U, __ATOMIC_ACQUIRE) != 0) ; }
 static void unlock_handlers(void)
@@ -296,6 +307,38 @@ at_quick_exit(
 
 	/* Succeeded: quick_exit() will run it. */
 	return 0;
+}
+
+/*
+ * Lets one thread through to exit() and holds every other one.
+ *
+ * POSIX has a second exit() wait while the first runs its handlers; the end of
+ * the process ends the wait.  A handler that calls exit() itself goes through
+ * and runs the handlers that are left.
+ */
+void
+__libc_exit_enter(
+	void)
+{
+	uintptr_t self;
+	uintptr_t owner;
+	int taken;
+
+	/* The first thread to come goes on. */
+	self = (uintptr_t)&errno;
+	owner = 0;
+	taken = __atomic_compare_exchange_n(&exit_owner, &owner, self, 0,
+					    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	if (taken)
+		return;
+
+	/* So does the thread that is in exit() already. */
+	if (owner == self)
+		return;
+
+	/* Any other sleeps until the process ends; a signal is still handled. */
+	for (;;)
+		(void)pause();
 }
 
 /*
@@ -839,6 +882,9 @@ void
 __stdlib_fork_child(
 	void)
 {
+	/* The child has only the thread that forked, so nobody is in exit() there. */
+	__atomic_store_n(&exit_owner, 0U, __ATOMIC_RELEASE);
+
 	/* Marks the fallback random generator to re-seed on the child's next call. */
 	__atomic_store_n(&random_reseed, 1U, __ATOMIC_RELEASE);
 

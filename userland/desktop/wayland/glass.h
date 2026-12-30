@@ -44,6 +44,14 @@
 #define GLASS_DARK_SATURATION	0.25f
 
 /*
+ * The least brightness of words in the dark appearance (4.5 to 1 on a dark
+ * grey of a fifth, the brightest the dark glass is drawn), and the most steps
+ * to it.
+ */
+#define GLASS_DARK_TEXT_LEAST	0.38f
+#define GLASS_DARK_TEXT_STEPS	10U
+
+/*
  * The grey (0x383e4a) of what stands out from the dark appearance's ground:
  * the on-screen keyboard's acting keys and a corner's disc off its diagonal.
  * The light appearance's pale grey turned over would be the ground's black.

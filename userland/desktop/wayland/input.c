@@ -1269,6 +1269,23 @@ attach_touchpad(
 	return 0;
 }
 
+/*
+ * Delivers a key that no device of the computer gave (the keyboard of an
+ * extended display) as a keyboard's key: the modifiers held and the locks
+ * follow it.  value is 1 for a press and 0 for a release; the caller
+ * leaves out a held key's repeat, as the devices' reader does.
+ */
+void
+kwl_input_key(
+	struct kwl_server *server,
+	uint32_t time,
+	uint32_t key,
+	int32_t value)
+{
+	/* The same path as a keyboard's own key. */
+	apply_key(server, time, key, value);
+}
+
 /* Tracks the modifier keys and delivers one key with any modifier change. */
 static void
 apply_key(

@@ -290,6 +290,24 @@ deleting.  So one gap stays: a message another client takes out of the trash
 after the resident asked where it is, and before the request to remove it
 arrives, is removed all the same.
 
+### Gmail
+
+A label is a folder, so a message with two labels is in both; the messages in
+none of the service's own places are in the archive (`mailsync/gmail*.c`).
+
+| What | How |
+| --- | --- |
+| a folder's first reading | the mailbox's history number, then the newest 25 whatever their age, then the last 90 days (at most 10,000) |
+| the changes after it | the history of the whole mailbox from that number; each message it names is looked at as it is now: in the folder, or gone from it |
+| history too old | read again from the start, the old records shown meanwhile |
+| one message | asked by itself (`format=metadata`); the last 1,000 taken are kept in memory, so a message in several folders is asked once |
+| a body | `format=raw`, base64url inside JSON, received into an unnamed file and decoded a piece at a time |
+| a search | the words as written (the service reads `from:` and the like), 25 results, each told in one folder |
+
+The service counts a weight per request, with a limit per person per minute.
+`mailsync` spends at most 3,000 a minute for Google, half of the limit, as
+another machine of the same person may be reading too.
+
 ## Sending
 
 A request to send cannot be made again without the chance of a second copy,
@@ -331,3 +349,37 @@ The queue removes `k/send/<uuid>` in the same commit that finishes the change
 or discards it; the sending code never removes it.  A trouble of a sending
 server of its own (SMTP), or a wait the last request got, holds back only the
 sends, not the account's other changes.
+
+### Sending with Microsoft Graph
+
+Graph sends in two requests (`mailsync/graph-send.c`): the first makes a
+draft of the whole message and delivers nothing, the second sends the draft.
+`sendMail` is not used: a cut answer to it would leave nothing that tells
+whether it was taken.
+
+| Step | Requests |
+| --- | --- |
+| prepare | the draft of the record, if it is still there (`GET ?$select=id,isDraft`; no draft any more: it had been sent); else one of the same `Message-ID` in Drafts; else `POST /me/messages` with the message as base64 `text/plain` |
+| send | `POST /me/messages/{id}/send` |
+| proof of arrival | the draft has become a sent message, or the `Message-ID` is found in Sent |
+| remove the draft | `DELETE`, only after the service answers that it still is one |
+
+The codes that surely refuse are `ErrorInvalidRecipients`,
+`ErrorSendAsDenied`, `ErrorAccessDenied` and `ErrorMessageSizeExceeded`.  A
+service keeps the copy in Sent itself.
+
+A message larger than 2,900,000 bytes does not fit one request
+(`mailsync/graph-attach.c`).  Its draft is made of the message without its
+attachments, which are then added one by one, and the record counts them
+(`attached`).  One under 3,000,000 bytes goes in one `POST .../attachments`;
+a larger one goes in pieces of 3,932,160 bytes to the address
+`createUploadSession` gives, which must be an Outlook host and is kept
+nowhere.  It is refused with the word `large`, before any request, when it has
+no attachment, when its attachments are more than 25 MiB together, or when the
+rest does not fit one request.
+
+A cut answer may have added its attachment.  So for a draft that was there
+before, and before an upload that failed is started over (twice in one try),
+the service is asked what the draft has: the counted ones, or those and the
+next one, go on from there; anything else has the draft removed (only while
+`maybe` is not set) and made again, once.

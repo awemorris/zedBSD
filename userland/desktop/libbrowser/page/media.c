@@ -257,6 +257,7 @@ static void media_range_answer(struct page_media *media, struct media_fetch *fet
 static int media_walk(struct page *page, struct dom_node *node, int depth, int *frames);
 static void media_resume_known(struct page *page);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
+static void media_tracks_note(struct page_media *media);
 static void media_start(struct page_media *media, const unsigned char *bytes, size_t length);
 static void media_start_bytes(struct page_media *media);
 static int media_given_wanted(const struct page_media *media);
@@ -292,6 +293,9 @@ static int media_equal_nocase(const char *text, size_t length, const char *lower
 static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
 static int media_follow(struct page_media *media, unsigned before);
+static uint64_t media_frame_count(const struct page_media *media, double *time);
+static void media_frames_want(struct page_media *media, int wanted);
+static void media_frame_note(struct page_media *media);
 static void media_source_add(struct page_media *media);
 static void media_source_remove(struct page_media *media);
 static void media_source_sync(struct page_media *media);
@@ -317,6 +321,7 @@ static void media_sized_layout(struct page_media *media);
 static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
 static int media_overlay_moved(struct page_media *media);
+static int media_captions_same(const struct layout_caption *first, const struct layout_caption *second, size_t count);
 static int media_overlay_played(const struct page_media *media, int width, int bar);
 static int media_is_audio(const struct dom_element *element);
 static int media_audio_usable(const struct page_media *media);
@@ -744,7 +749,8 @@ media_free(
 	/* The heap counts nothing of it any more. */
 	bind_external_tell(page->heap, &media->told, 0);
 
-	/* The picture and the record. */
+	/* The captions, the picture and the record. */
+	free(media->captions);
 	img_bitmap_release(&media->bitmap);
 	wb_stats_add(WB_STAT_MEDIA_ELEMENTS, -1);
 	free(media);
@@ -957,6 +963,45 @@ page_load_media(
 		page->media_walked_shape = shape;
 		page->media_walked = 1;
 	}
+	return 0;
+}
+
+/*
+ * Starts the media of a <video> or an <audio> that a script put a <source>
+ * into, or put under another node, also outside the document's tree, which
+ * no layout looks at.  One that has a resource or is choosing one is left as
+ * it is.  Returns 0 or ENOMEM.
+ */
+int
+page_media_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct page_media *media;
+	struct dom_element *element;
+	int error;
+
+	/* The media element a <source> went into, or the one inserted. */
+	element = NULL;
+	if (node->parent != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SOURCE))
+		element = (struct dom_element *)node->parent;
+	else if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_VIDEO) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_AUDIO))
+		element = (struct dom_element *)node;
+	if (element == NULL)
+		return 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO) && !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_AUDIO))
+		return 0;
+
+	/* Its entry, made when the page has not met it. */
+	media = media_find(page, element);
+	if (media == NULL) {
+		error = media_add(page, element, &media);
+		if (error != 0)
+			return error;
+	}
+
+	/* A resource is chosen at the stable state when there is one to choose. */
+	media_element_resume(media);
 	return 0;
 }
 
@@ -1334,7 +1379,8 @@ page_media_timeout(
 			timeout = (timeout < 0 || timeout > MEDIA_SEEK_POLL_MS) ? MEDIA_SEEK_POLL_MS : timeout;
 		if (media->engine == NULL || media->status.state != MEDIA_PLAYING)
 			continue;
-		if (media->status.has_video && !media->presenting && !page->background) {
+		/* The presenter takes its pictures without the page: a script that waits for them has it look at a frame's time too. */
+		if (media->status.has_video && (!media->presenting || media->frames_wanted) && !page->background) {
 			timeout = 10;
 		} else if (page->background && media->status.has_video && media->let_go_wait > 0) {
 			if (timeout < 0 || timeout > media->let_go_wait)
@@ -1705,6 +1751,10 @@ media_round(
 	if (drawn)
 		page->media_picture_generation++;
 
+	/* A new picture a script waits to be told of (requestVideoFrameCallback). */
+	if (media->frames_wanted)
+		media_frame_note(media);
+
 	/* When the page was last heard, for its timers while it is not seen. */
 	sounds = media_sounds(media);
 	if (sounds)
@@ -2062,6 +2112,10 @@ page_media_host(
 			media->cue_at = value;
 			break;
 
+		case BIND_MEDIA_FRAMES:
+			media_frames_want(media, value != 0.0);
+			break;
+
 		default:
 			break;
 		}
@@ -2176,7 +2230,9 @@ media_walk(
 					return error;
 			} else {
 				media_element_resume(known);
+				added = known;
 			}
+			media_tracks_note(added);
 		}
 
 		/* The document of an iframe, object or embed of this agent has its media played by this page too (one of another agent plays its own). */
@@ -2202,6 +2258,43 @@ media_walk(
 
 	/* Succeeded: the subtree's media are started. */
 	return 0;
+}
+
+/*
+ * Tells a media element's script side when it has other <track> children than
+ * it was last told of, for it to take their text tracks and load them.
+ */
+static void
+media_tracks_note(
+	struct page_media *media)
+{
+	const struct dom_element *element;
+	struct bind_window *window;
+	struct dom_node *child;
+	unsigned count;
+	int error;
+
+	/* How many <track> children it has now. */
+	count = 0;
+	for (child = media->element->node.first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TRACK)
+			count++;
+	}
+	if (count == media->tracks)
+		return;
+
+	/* The script side looks at its tracks in a task of its own. */
+	window = media_window(media);
+	if (window == NULL)
+		return;
+	media->tracks = count;
+	error = bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_ADDED, NULL, NULL);
+	(void)error;
+
+	/* Succeeded: the script side knows. */
 }
 
 /*
@@ -2496,7 +2589,9 @@ media_engine_stop(
 		media_engine_status(media->engine, &last);
 		media->quality_decoded += last.decoded;
 		media->quality_dropped += last.dropped;
+		media->frames_before += last.picture;
 	}
+	media->status.picture = 0U;
 	media->status.decoded = 0U;
 	media->status.dropped = 0U;
 
@@ -2732,6 +2827,56 @@ media_start(
 	memcpy(media->bytes, bytes, length);
 	media->length = length;
 	media_start_bytes(media);
+}
+
+/*
+ * Plays the Blob or File an object URL (blob:...) names, for the element's window.  Its bytes are copied out of the
+ * script's side once, here, and are the element's own from then on: the URL may be revoked while they are played.  A
+ * URL that names no Blob the window may read, and an empty one, fail the element.
+ */
+void
+media_blob_start(
+	struct page_media *media,
+	const char *location)
+{
+	struct wb_buffer bytes;
+	struct wb_buffer final;
+	struct wb_buffer type;
+	struct bind_window *window;
+	unsigned char *fitted;
+	int status;
+	int error;
+
+	/* The Blob, read as the window's scripts would read it (its type is not asked: the bytes tell what they are). */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&final);
+	wb_buffer_init(&type);
+	window = media_window(media);
+	error = ENOENT;
+	if (window != NULL)
+		error = page_script_fetch_blob(media->page, window, location, &bytes, &final, &type, &status);
+	wb_buffer_release(&type);
+	wb_buffer_release(&final);
+	if (error != 0 || bytes.length == 0U) {
+		wb_buffer_release(&bytes);
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/* The bytes move to the element, without the room the buffer grew beyond them. */
+	media->bytes = bytes.data;
+	media->length = bytes.length;
+	wb_buffer_init(&bytes);
+	fitted = realloc(media->bytes, media->length);
+	if (fitted != NULL)
+		media->bytes = fitted;
+
+	/* Only the window's own origin reads the Blob, so a canvas may read the pictures back. */
+	media->answered = 1;
+
+	/* The engine reads them; nothing is fetched. */
+	media_start_bytes(media);
+	media_element_network(media, MEDIA_NET_DONE);
 }
 
 /* Opens an element's engine over the bytes it holds.  A failure fails the element. */
@@ -4162,6 +4307,10 @@ media_poster_end(
 		return;
 	media->poster_done = 1;
 	media_poster_changed(media);
+
+	/* The captions held since before it are drawn from now. */
+	if (media->caption_count != 0)
+		media->page->media_generation++;
 }
 
 /* Lays the box of a video with a poster out again, for it to take the picture shown now. */
@@ -4807,6 +4956,90 @@ media_state_fill(
 	}
 	state->decoded = media->quality_decoded + media->status.decoded;
 	state->dropped = media->quality_dropped + media->status.dropped;
+
+	/* The picture requestVideoFrameCallback was last told of. */
+	state->presented = media->frame_told;
+	state->picture_time = media->frame_time;
+	state->picture_seen = media->frame_seen;
+}
+
+/* The pictures a media's engines took since the load, and the latest one's time in the media (0 without an engine). */
+static uint64_t
+media_frame_count(
+	const struct page_media *media,
+	double *time)
+{
+	struct media_status latest;
+
+	/* Without an engine, what the closed ones took. */
+	*time = 0.0;
+	if (media->engine == NULL)
+		return media->frames_before;
+
+	/* The engine's count now: a picture taken after the round's status is counted too. */
+	media_engine_status(media->engine, &latest);
+	*time = latest.picture_time;
+
+	/* Succeeded: the pictures since the load. */
+	return media->frames_before + latest.picture;
+}
+
+/*
+ * A script waits to be told of the video's new pictures, or none does any
+ * more (BIND_MEDIA_FRAMES).  The picture shown when it begins to wait is not
+ * a new one.
+ */
+static void
+media_frames_want(
+	struct page_media *media,
+	int wanted)
+{
+	double time;
+
+	/* The count is noted when the waiting begins. */
+	if (!wanted) {
+		media->frames_wanted = 0;
+		return;
+	}
+	if (media->frames_wanted)
+		return;
+	media->frames_wanted = 1;
+	media->frame_told = media_frame_count(media, &time);
+}
+
+/*
+ * Has the next rendering update call the video frame callbacks when the video
+ * has a picture that was not told of, once the seek under way (if any) is done.
+ */
+static void
+media_frame_note(
+	struct page_media *media)
+{
+	struct bind_window *window;
+	uint64_t count;
+	double time;
+	double seen;
+	int error;
+
+	/* A seek under way has its picture told when it is done. */
+	if (media->seeking)
+		return;
+
+	/* A picture of this engine that was not told of. */
+	count = media_frame_count(media, &time);
+	if (count == media->frames_before || count == media->frame_told)
+		return;
+
+	/* The script's side is told at the update; without memory, the next round tries again. */
+	window = media_window(media);
+	if (window == NULL)
+		return;
+	error = bind_video_frame_seen(window, &seen);
+	if (error != 0)
+		return;
+	media->frame_told = count;
+	media->frame_time = time;
+	media->frame_seen = seen;
 }
 
 /* The height of the controls' bar for a video of a height (pixels of the video). */
@@ -4907,6 +5140,142 @@ page_media_overlay(
 	count = media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, track_width, 4, MEDIA_BAR_TRACK);
 	return media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, media_overlay_played(media, width, bar), 4,
 	    MEDIA_BAR_PLAYED);
+}
+
+/*
+ * Gives the cues a <video>'s captions show, and the height its controls take
+ * at the bottom of its picture.  Nothing shows before the video played or was
+ * sought.  Called while the list is made (the page's thread waits for it).
+ * Returns the count of cues.
+ */
+size_t
+page_media_captions(
+	void *context,
+	const struct dom_element *element,
+	const struct layout_caption **captions,
+	int *reserved)
+{
+	const struct page_media *media;
+	const struct vm_string *controls;
+
+	/* Only a video that played or was sought shows its captions. */
+	*captions = NULL;
+	*reserved = 0;
+	media = media_find(context, element);
+	if (media == NULL || !media->poster_done || media->caption_count == 0)
+		return 0;
+
+	/* The controls' bar is drawn over the picture, which captions stay above. */
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls != NULL && media->bitmap.height > 0)
+		*reserved = media_bar_height(media->bitmap.height);
+
+	/* Succeeded: the cues as the script last gave them. */
+	*captions = media->captions;
+	return media->caption_count;
+}
+
+/* Tells whether two lists of captions show the same. */
+static int
+media_captions_same(
+	const struct layout_caption *first,
+	const struct layout_caption *second,
+	size_t count)
+{
+	size_t index;
+	size_t bytes;
+	int differ;
+
+	/* Every cue's words and place. */
+	for (index = 0; index < count; index++) {
+		if (first[index].length != second[index].length ||
+		    first[index].line_auto != second[index].line_auto ||
+		    first[index].line != second[index].line ||
+		    first[index].snap != second[index].snap ||
+		    first[index].position_auto != second[index].position_auto ||
+		    first[index].position != second[index].position ||
+		    first[index].size != second[index].size ||
+		    first[index].align != second[index].align)
+			return 0;
+		bytes = first[index].length * sizeof(uint16_t);
+		differ = bytes == 0 ? 0 : memcmp(first[index].units, second[index].units, bytes);
+		if (differ != 0)
+			return 0;
+	}
+
+	/* Succeeded: the same captions. */
+	return 1;
+}
+
+/*
+ * Takes the cues a video shows now in place of those it showed before (the
+ * page's thread, which alone reads them while the list is made).  An element
+ * without media has none.
+ */
+int
+page_media_captions_host(
+	void *context,
+	struct dom_element *element,
+	const struct bind_caption *captions,
+	size_t count)
+{
+	struct page_media *media;
+	struct page *page;
+	struct layout_caption *made;
+	uint16_t *words;
+	size_t units;
+	size_t index;
+	int same;
+
+	/* The element's media. */
+	page = page_of_document(context, element->node.document);
+	media = media_find(page, element);
+	if (media == NULL)
+		return 0;
+
+	/* One block holds the cues and their words. */
+	made = NULL;
+	if (count != 0) {
+		units = 0;
+		for (index = 0; index < count; index++)
+			units += captions[index].length;
+		made = malloc(count * sizeof(*made) + units * sizeof(uint16_t));
+		if (made == NULL)
+			return ENOMEM;
+		words = (uint16_t *)(made + count);
+		for (index = 0; index < count; index++) {
+			made[index].units = words;
+			made[index].length = captions[index].length;
+			made[index].line = captions[index].line;
+			made[index].line_auto = captions[index].line_auto;
+			made[index].snap = captions[index].snap;
+			made[index].position = captions[index].position;
+			made[index].position_auto = captions[index].position_auto;
+			made[index].size = captions[index].size;
+			made[index].align = captions[index].align;
+			if (captions[index].length != 0)
+				memcpy(words, captions[index].units, captions[index].length * sizeof(uint16_t));
+			words += captions[index].length;
+		}
+	}
+
+	/* The same captions change nothing. */
+	if (count == media->caption_count) {
+		same = media_captions_same(made, media->captions, count);
+		if (same) {
+			free(made);
+			return 0;
+		}
+	}
+
+	/* The new ones are drawn when the list is made again. */
+	free(media->captions);
+	media->captions = made;
+	media->caption_count = count;
+	page->media_generation++;
+
+	/* Succeeded: the captions are kept. */
+	return 0;
 }
 
 /* Tells whether an element is an HTML <audio> element. */
