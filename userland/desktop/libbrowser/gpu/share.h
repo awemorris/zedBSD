@@ -57,6 +57,27 @@ extern const char *const gpu_share_instance_extensions[GPU_SHARE_INSTANCE_EXTENS
 int gpu_share_open(VkInstance instance, VkPhysicalDevice physical, struct gpu_share **share);
 void gpu_share_close(struct gpu_share *share);
 
+/* What tells one physical device from another; free frees it. */
+struct gpu_share_identity;
+struct gpu_share_identity *gpu_share_identity_make(VkInstance instance, VkPhysicalDevice physical);
+
+/* gpu_share_open by an identity taken before, whose instance may be gone by now. */
+int gpu_share_open_identity(const struct gpu_share_identity *identity, struct gpu_share **share);
+
+/*
+ * The process's maker of shared images (share-process.c).  expect(1) says a
+ * program is about to give a view a device, expect(0) that none comes; note
+ * tells of the device a view was given, whose identity alone is kept, and the
+ * first one stays the process's.  gpu_share_process opens the maker at the
+ * first call and gives the same one after; it waits, two seconds at most,
+ * while a device is expected and none was noted.  0, ENOTSUP (no device, or
+ * one that cannot share), ENOMEM or EIO.  The maker is never closed.  Any
+ * thread may call them.
+ */
+void gpu_share_expect(int expected);
+void gpu_share_note(VkInstance instance, VkPhysicalDevice physical);
+int gpu_share_process(struct gpu_share **share);
+
 /*
  * Makes the memory of a shared image and gives its layout and a descriptor
  * of it, which is the caller's to close.  The memory lives while a

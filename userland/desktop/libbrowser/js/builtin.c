@@ -561,6 +561,9 @@ builtin_install_all(
 		error = js_builtin_value(realm, realm->global, "WebAssembly", vm_value_lazy(JS_BUILTIN_LAZY_WEBASSEMBLY), JS_BUILTIN_METHOD);
 		if (error != 0)
 			return error;
+
+		/* Another realm's constructor that needs a prototype of it has the object made as a read would. */
+		realm->intrinsic_make = wasm_api_intrinsic;
 	}
 #endif
 

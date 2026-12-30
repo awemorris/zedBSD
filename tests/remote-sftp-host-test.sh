@@ -263,13 +263,34 @@ chmod 700 "$OUT/sftp-fake"
 cp "$OUT/userkey.pub" "$OUT/authorized"
 printf 'GlobalKnownHostsFile /dev/null\n' > "$OUT/global_ssh_config"
 
+# The list of the protocols has the SMB backend too, so the test program links
+# it with libntlm, libsmbclient and the primitives of the tree's libcrypto they
+# use; those primitives do not clash with the host's OpenSSL.
+list() {
+	awk -v name="$2" '$1 == name && $2 == ":=" { take = 1 }
+		take { print; if ($0 !~ /\\$/) exit }' "$ROOT/$1" | grep -o 'userland/[^ \\]*\.c'
+}
+SMB_SOURCES=""
+for source in $(list userland/base/libntlm/sources.mk LIBNTLM_SOURCES) \
+	$(list userland/base/libsmbclient/sources.mk LIBSMBCLIENT_SOURCES); do
+	SMB_SOURCES="$SMB_SOURCES $ROOT/$source"
+done
+CRYC_SOURCES=""
+for source in $(list userland/base/libcrypto/sources.mk LIBCRYPTO_SOURCES | grep /cryc-) \
+	$(list userland/base/libcrypto/sources.mk LIBCRYPTO_POSIX_SOURCES); do
+	CRYC_SOURCES="$CRYC_SOURCES $ROOT/$source"
+done
+
 # The test, built with each sanitizer.
 build_test() {
 	variant=$1
 	sanitize=$2
 	compile "$variant" "$SSH_FLAGS $sanitize" $client_modules
+	compile "$variant" "-std=gnu11 -O2 -g -w -D_GNU_SOURCE $sanitize -I$ROOT/userland/base/libcrypto" $CRYC_SOURCES
+	compile "$variant" "$RF_FLAGS $sanitize" $SMB_SOURCES
 	compile "$variant" "$RF_FLAGS $sanitize -DRF_SFTP_GLOBAL_CONFIG=\"$OUT/global_ssh_config\"" \
 		"$RF/link.c" "$RF/call.c" "$RF/sftp-session.c" "$RF/sftp-connect.c" "$RF/sftp-request.c" "$RF/sftp.c" "$RF/sftp-write.c" "$RF/backends.c" \
+		"$RF/smb-link.c" "$RF/smb-connect.c" "$RF/smb.c" "$RF/smb-read.c" "$RF/smb-browse.c" \
 		"$ROOT/tests/remote-backend-check.c" "$ROOT/tests/remote-sftp-host-test.c"
 	# shellcheck disable=SC2086
 	"$CC" $sanitize -pthread "$OUT/$variant"/*.o -lcrypto -o "$OUT/test-$variant"

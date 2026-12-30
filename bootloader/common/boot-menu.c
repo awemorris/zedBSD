@@ -29,6 +29,7 @@
 #define CODE_MAIN_FIRMWARE 5U
 #define CODE_MAIN_RESTART 6U
 #define CODE_MAIN_POWER_OFF 7U
+#define CODE_MAIN_OTHER 8U
 
 /* The rows of the screen that chooses what to start. */
 #define CODE_CUSTOM_KERNEL 1U
@@ -53,6 +54,7 @@
 #define CODE_NONE_FOUND 0x2006U
 #define CODE_TRUNCATED 0x2007U
 #define CODE_UNREAD 0x2008U
+#define CODE_OTHERS_CUT 0x2009U
 
 /* How many rows the page keys move by. */
 #define PAGE_ROWS 10U
@@ -91,6 +93,9 @@ static enum zbl_menu_action custom_enter(struct zbl_menu *menu, unsigned code);
 static void list_fill(struct zbl_menu *menu);
 static void list_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
 static enum zbl_menu_action list_enter(struct zbl_menu *menu, unsigned code);
+static void other_fill(struct zbl_menu *menu);
+static void other_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
+static enum zbl_menu_action other_enter(struct zbl_menu *menu, unsigned code);
 
 /* The screens, by their number. */
 static const struct menu_screen_entry screens[] = {
@@ -106,6 +111,7 @@ static const struct menu_screen_entry screens[] = {
 	  menu_recovery_fill, menu_recovery_row, menu_recovery_enter, NULL },
 	{ "zedBSD could not be started", "", menu_failed_fill, menu_failed_row, menu_failed_enter, menu_failed_key },
 	{ "Command line", "Everything the menu does, typed.", menu_cli_fill, menu_cli_row, menu_cli_enter, menu_cli_key },
+	{ "Start another system", "The machine restarts and starts the one you choose, this time only.", other_fill, other_row, other_enter, NULL },
 };
 
 /* The month names a date is written with. */
@@ -407,6 +413,21 @@ zbl_menu_result(
 
 	/* Reports the text kept for the loader. */
 	return menu->result;
+}
+
+/*
+ * Gives the other entry of the last action to start one, or NULL before one.
+ */
+const struct zbl_menu_other *
+zbl_menu_other_chosen(
+	const struct zbl_menu *menu)
+{
+	/* Refuses a call without its menu. */
+	if (menu == NULL)
+		return NULL;
+
+	/* Reports the entry kept for the loader. */
+	return menu->other;
 }
 
 /*
@@ -861,6 +882,10 @@ main_fill(
 	menu_show_add(menu, CODE_MAIN_RECOVERY);
 	menu_show_add(menu, CODE_MAIN_CLI);
 	menu_show_add(menu, CODE_GAP);
+
+	/* The other systems of the firmware, when it has any. */
+	if (menu->machine->other_count != 0U)
+		menu_show_add(menu, CODE_MAIN_OTHER);
 	menu_show_add(menu, CODE_MAIN_FIRMWARE);
 	menu_show_add(menu, CODE_MAIN_RESTART);
 	menu_show_add(menu, CODE_MAIN_POWER_OFF);
@@ -898,6 +923,10 @@ main_row(
 	case CODE_MAIN_CLI:
 		menu_row_name(row, "Command line");
 		break;
+	case CODE_MAIN_OTHER:
+		menu_row_name(row, "Start another system");
+		menu_row_detail(row, "restarts the machine");
+		break;
 	case CODE_MAIN_FIRMWARE:
 		menu_row_name(row, "Firmware settings");
 		row->off = !menu->machine->may_open_firmware;
@@ -934,6 +963,9 @@ main_enter(
 	case CODE_MAIN_CLI:
 		action = menu_go(menu, ZBL_MENU_CLI);
 		break;
+	case CODE_MAIN_OTHER:
+		action = menu_go(menu, ZBL_MENU_OTHER);
+		break;
 	case CODE_MAIN_FIRMWARE:
 		action = ZBL_MENU_FIRMWARE;
 		break;
@@ -947,6 +979,66 @@ main_enter(
 
 	/* Reports the action. */
 	return action;
+}
+
+/* Makes the rows of the other entries, and the line that says some were left out. */
+static void
+other_fill(
+	struct zbl_menu *menu)
+{
+	unsigned count;
+	unsigned index;
+
+	/* One row for each entry, by its place in the machine's table. */
+	count = menu->machine->other_count;
+	if (count > ZBL_MENU_OTHER_MAX)
+		count = ZBL_MENU_OTHER_MAX;
+	for (index = 0U; index < count; index++)
+		menu_show_add(menu, index);
+
+	/* Says that there are more. */
+	if (menu->machine->others_cut)
+		menu_show_add(menu, CODE_OTHERS_CUT);
+}
+
+/* Words a row of the other entries. */
+static void
+other_row(
+	const struct zbl_menu *menu,
+	unsigned code,
+	struct zbl_menu_row *row)
+{
+	const struct zbl_menu_other *other;
+	struct menu_text name;
+
+	/* The line after the entries cannot be taken. */
+	if (code == CODE_OTHERS_CUT) {
+		row->kind = ZBL_MENU_ROW_GROUP;
+		menu_text_start(&name, row->name, sizeof(row->name));
+		menu_text(&name, "Only the first ");
+		menu_number(&name, ZBL_MENU_OTHER_MAX);
+		menu_text(&name, " are shown.");
+		return;
+	}
+
+	/* An entry has its name, and its kind when known. */
+	other = &menu->machine->others[code];
+	row->kind = ZBL_MENU_ROW_ITEM;
+	menu_row_name(row, other->name);
+	menu_row_detail(row, other->kind);
+}
+
+/* Asks the loader to start the entry chosen. */
+static enum zbl_menu_action
+other_enter(
+	struct zbl_menu *menu,
+	unsigned code)
+{
+	/* Keeps the entry for the loader. */
+	menu->other = &menu->machine->others[code];
+
+	/* Reports the action. */
+	return ZBL_MENU_START_OTHER;
 }
 
 /* Makes the rows of the screen that chooses what to start. */

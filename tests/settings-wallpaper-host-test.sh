@@ -17,8 +17,9 @@ out="$(mktemp -d "$base/run-XXXXXX")"
 data="$out/data"
 mkdir -p "$data/keiland/wallpapers" "$out/home"
 
-ln -s "$top/userland/desktop/wallpapers/Lakeside.png" "$data/keiland/wallpaper.png"
-ln -s "$top/userland/desktop/wallpapers/Lakeside.png" "$data/keiland/wallpapers/Lakeside.png"
+# The default is a JPEG under the name wallpaper.png, as the image has it.
+ln -s "$top/userland/desktop/wallpapers/Tokyo-Morning.jpg" "$data/keiland/wallpaper.png"
+ln -s "$top/userland/desktop/wallpapers/Tokyo-Morning.jpg" "$data/keiland/wallpapers/Tokyo-Morning.jpg"
 ln -s "$top/userland/desktop/wallpapers/Birch-Lake.png" "$data/keiland/wallpapers/Birch-Lake.png"
 ln -s "$top/userland/desktop/wallpapers/Tokyo-Dawn.jpg" "$data/keiland/wallpapers/Tokyo-Dawn.jpg"
 printf 'not a picture\n' > "$data/keiland/wallpapers/Broken.png"
@@ -46,7 +47,7 @@ first=$(grep -n 'ZSETTINGS LOOK picture path=' "$out/log" | head -1 | cut -d: -f
 [ "$(grep -c 'ZSETTINGS LOOK picture path=.* error=0 ' "$out/log")" -eq 3 ] || fail "three valid pictures did not decode"
 grep -q 'ZSETTINGS LOOK picture path=.*/Broken.png error=22 ' "$out/log" || fail "broken file did not report EINVAL"
 grep -q 'ZSETTINGS LOOK pictures ready count=4$' "$out/log" || fail "loader did not finish"
-! grep -q 'ZSETTINGS LOOK picture path=.*/wallpapers/Lakeside.png ' "$out/log" || fail "the default's copy is listed again"
+! grep -q 'ZSETTINGS LOOK picture path=.*/wallpapers/Tokyo-Morning.jpg ' "$out/log" || fail "the default's copy is listed again"
 [ -s "$out/page.ppm" ] || fail "no output frame"
 
 echo "settings-wallpaper-host-test: PASS"

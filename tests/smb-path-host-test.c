@@ -1014,13 +1014,13 @@ test_rename(void)
 	error = rename_ask(&link, tree, in_folder("Case"), in_folder("case"), 0, &reply);
 	check(error == 0 && reply.status == 0U && exists("case") && !exists("Case"), "case only");
 
-	/* Over a name: refused, then replaced, and never a folder. */
+	/* Over a name: refused, then replaced, and a file never over a folder. */
 	error = rename_ask(&link, tree, in_folder("second"), in_folder("case"), 0, &reply);
 	check(error == 0 && reply.status == STATUS_COLLISION && exists("second"), "the name is taken");
 	error = rename_ask(&link, tree, in_folder("second"), in_folder("case"), 1, &reply);
 	check(error == 0 && reply.status == 0U && !exists("second") && exists("case"), "the name is replaced");
 	error = rename_ask(&link, tree, in_folder("case"), in_folder("sub"), 1, &reply);
-	check(error == 0 && reply.status == STATUS_DENIED && exists("case") && exists("sub/third"), "never over a folder");
+	check(error == 0 && reply.status == STATUS_COLLISION && exists("case") && exists("sub/third"), "never over a folder");
 
 	/* Names with characters a server cannot hold, Japanese, and a last space. */
 	error = rename_ask(&link, tree, in_folder("case"), in_folder("a:b?."), 0, &reply);

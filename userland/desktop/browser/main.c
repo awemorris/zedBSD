@@ -62,6 +62,11 @@
  * frame and tells of its present, when the page's animation frames run),
  * and the picture is drawn from the committed frame.
  *
+ * --gpu-first (the modes that load a page) gives the view a GPU, an
+ * offscreen image of the engine's own, before the page loads, as a window
+ * that opened before the page did: its scripts may then ask for a context
+ * that draws with the GPU, and --render-gpu draws into that image.
+ *
  * The engine is libbrowser.so and the program uses it through
  * <browser/browser.h> only: the headless modes through a view, the script
  * modes (--js, --dump=ast, --dump=code, --dump=code-full) through the
@@ -206,6 +211,7 @@ struct main_options {
 	double settle_budget;
 	int async;
 	int threads;
+	int gpu_first;
 	int stats;
 	unsigned follow;
 	unsigned frames;
@@ -250,6 +256,9 @@ static const char *const main_key_names[] = {
  * last told it is fullscreen (Escape then leaves it); scale is the view's
  * device pixels in a CSS pixel.
  *
+ * With --gpu-first: the offscreen image and device the view was given before
+ * the page loaded (offscreen, NULL without it).
+ *
  * With --stats: the view's counters as last read (stats, NULL without
  * --stats or when there was no memory for it), the engine's clock when the
  * view was made (stats_start_us, which the STATS line's time counts from),
@@ -259,6 +268,7 @@ struct main_page {
 	const struct main_options *options;
 	struct browser_instance *instance;
 	struct browser_view *view;
+	struct browser_offscreen *offscreen;
 	int failed;
 	int output_failed;
 	unsigned started;
@@ -325,6 +335,7 @@ static int main_step(struct main_page *page, const char *step, uint32_t number);
 static int main_step_numbers(const char **at, double *values, unsigned wanted);
 static int main_gesture(struct main_page *page, const char *text, int kind, uint32_t number);
 static void main_pause(struct main_page *page);
+static int main_gpu_first(struct main_page *page);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
 static int main_settle_once(struct main_page *page, unsigned flags);
@@ -347,7 +358,7 @@ static int main_draw_gpu_frame(struct browser_view *view, const struct browser_g
 static void main_loaded(void *context, struct browser_view *view, enum browser_load_state state, const char *url, int error, const char *reason);
 static void main_console_out(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void main_console_err(void *context, struct browser_view *view, int level, const char *text, size_t length);
-static int main_draw_gpu(struct browser_view *view, int threads, unsigned frames, uint32_t *pixels, unsigned width, unsigned height);
+static int main_draw_gpu(struct browser_view *view, struct browser_offscreen *given, int threads, unsigned frames, uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_frames(const char *text, unsigned *frames);
 static int main_write_ppm(const char *path, const uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_size(const char *text, unsigned *size);
@@ -535,7 +546,7 @@ main_render(
 
 	/* Draws the page with the GPU renderer (which says why it failed), or with the CPU renderer. */
 	if (options->mode == MAIN_MODE_RENDER_GPU) {
-		error = main_draw_gpu(page.view, options->threads, options->frames, pixels, width, height);
+		error = main_draw_gpu(page.view, page.offscreen, options->threads, options->frames, pixels, width, height);
 	} else {
 		error = browser_view_draw_pixels(page.view, pixels, width, height, (size_t)width * sizeof(uint32_t));
 		if (error != 0)
@@ -1173,6 +1184,40 @@ main_pause(
 }
 
 /*
+ * Gives the view an offscreen image and its device of the engine's own, at
+ * the viewport's size, before its page loads.  Reports 0, or the error after
+ * saying why.
+ */
+static int
+main_gpu_first(
+	struct main_page *page)
+{
+	struct browser_gpu_failure failure;
+	struct browser_target target;
+	struct browser_gpu gpu;
+	const struct main_options *options;
+	int error;
+
+	/* The offscreen image and its device; a Vulkan call that failed is named. */
+	options = page->options;
+	error = browser_offscreen_create(options->shell.width, options->shell.height, &page->offscreen, &failure);
+	if (error == EIO) {
+		fprintf(stderr, "browser: cannot draw on the GPU: %s failed (%d)\n", failure.operation, (int)failure.result);
+		return error;
+	} else if (error != 0) {
+		fprintf(stderr, "browser: cannot draw on the GPU: %s\n", wb_os_error_text(error));
+		return error;
+	}
+
+	/* The view draws with that device from here. */
+	browser_offscreen_target(page->offscreen, &gpu, &target);
+	browser_view_set_gpu(page->view, &gpu);
+
+	/* Succeeded: the view has its GPU. */
+	return 0;
+}
+
+/*
  * Makes the view of a headless mode and loads the page the command line
  * names into it, then lets it settle: its timers run on the virtual clock
  * (with --threads, on its own clock in the view's threads) and, with
@@ -1294,6 +1339,15 @@ main_open(
 	/* The counters of the view, when asked for. */
 	if (options->stats)
 		main_stats_start(page);
+
+	/* With --gpu-first the view has its GPU before the page loads, as a window has. */
+	if (options->gpu_first) {
+		error = main_gpu_first(page);
+		if (error != 0) {
+			main_close(page);
+			return 1;
+		}
+	}
 
 	/* The stand-in for the window's drawing, while the page settles. */
 	if (options->threads) {
@@ -1497,6 +1551,14 @@ main_close(
 {
 	/* The drawing first, which draws from the view. */
 	main_drawer_stop(page);
+
+	/* The view lets go of the GPU --gpu-first gave it before its image and device end. */
+	if (page->offscreen != NULL) {
+		if (page->view != NULL)
+			browser_view_set_gpu(page->view, NULL);
+		browser_offscreen_destroy(page->offscreen);
+		page->offscreen = NULL;
+	}
 
 	/* The view, after which nothing wakes the drawing. */
 	if (page->view != NULL)
@@ -1930,14 +1992,15 @@ main_console_err(
 
 /*
  * Draws the view with the GPU renderer into an offscreen image (a device
- * of the engine's own) and reads it back into pixels (width by height,
- * packed rows); says why on standard error when it cannot.  A view of its
- * own threads (threads) draws its latest committed frame, as the window's
- * drawing thread does.
+ * of the engine's own: given, which --gpu-first made and keeps, or one made
+ * here) and reads it back into pixels (width by height, packed rows); says
+ * why on standard error when it cannot.  A view of its own threads (threads)
+ * draws its latest committed frame, as the window's drawing thread does.
  */
 static int
 main_draw_gpu(
 	struct browser_view *view,
+	struct browser_offscreen *given,
 	int threads,
 	unsigned frames,
 	uint32_t *pixels,
@@ -1951,8 +2014,11 @@ main_draw_gpu(
 	unsigned frame;
 	int error;
 
-	/* The offscreen image and its device; a Vulkan call that failed is named. */
-	error = browser_offscreen_create(width, height, &offscreen, &failure);
+	/* The offscreen image and its device, unless given; a Vulkan call that failed is named. */
+	offscreen = given;
+	error = 0;
+	if (offscreen == NULL)
+		error = browser_offscreen_create(width, height, &offscreen, &failure);
 	if (error == EIO) {
 		fprintf(stderr, "browser: cannot draw on the GPU: %s failed (%d)\n", failure.operation, (int)failure.result);
 		return error;
@@ -1961,10 +2027,10 @@ main_draw_gpu(
 		return error;
 	}
 
-	/* The view draws into it with its device, and waits for the drawing. */
+	/* The view draws into it with its device (which a given one has already), and waits for the drawing. */
 	browser_offscreen_target(offscreen, &gpu, &target);
-	browser_view_set_gpu(view, &gpu);
-	error = 0;
+	if (given == NULL)
+		browser_view_set_gpu(view, &gpu);
 	for (frame = 0; error == 0 && frame < frames; frame++) {
 		/* The groups the page turns are turned a further ten degrees in each frame after the first (the page is the same, so what the first drew of them is kept). */
 		browser_view_turn_groups(view, 10.0f * (float)frame);
@@ -1989,9 +2055,11 @@ main_draw_gpu(
 			fprintf(stderr, "browser: cannot read the GPU's picture: %s failed (%d)\n", failure.operation, (int)failure.result);
 	}
 
-	/* The view lets the device go before the offscreen image and its device end. */
-	browser_view_set_gpu(view, NULL);
-	browser_offscreen_destroy(offscreen);
+	/* The view lets the device go before the offscreen image and its device end; a given one is closed with the page. */
+	if (given == NULL) {
+		browser_view_set_gpu(view, NULL);
+		browser_offscreen_destroy(offscreen);
+	}
 	if (error != 0)
 		return error;
 
@@ -2261,6 +2329,13 @@ main_parse(
 		differs = strcmp(argv[index], "--threads");
 		if (differs == 0) {
 			options->threads = 1;
+			continue;
+		}
+
+		/* The headless modes give the view its GPU before the page loads. */
+		differs = strcmp(argv[index], "--gpu-first");
+		if (differs == 0) {
+			options->gpu_first = 1;
 			continue;
 		}
 
@@ -2788,5 +2863,5 @@ main_usage(
 		"       browser --dump=code|code-full [--strict] [--lazy-all] FILE.js\n"
 		"       browser --version | --help\n"
 		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n"
-		"                            [--downloads=DIR]\n");
+		"                            [--downloads=DIR] [--gpu-first]\n");
 }
