@@ -1941,7 +1941,7 @@ kwl_glass_raise(
 	window_raise(server, surface);
 }
 
-/* Closes Wiseview when it shows or is opening, as Esc does. */
+/* Closes Wiseview when it shows or is opening, with its usual fade. */
 void
 kwl_glass_close_wiseview(
 	struct kwl_server *server)
@@ -1952,7 +1952,7 @@ kwl_glass_close_wiseview(
 	showing = wiseview_showing(server);
 	if (!showing)
 		return;
-	wiseview_close_key(server);
+	wiseview_close(server, "record");
 }
 
 /*
