@@ -45,6 +45,7 @@ static int random_take(struct smb_client *client, const struct smb_client_option
 static int buffer_grow(uint8_t **buffer, size_t *room, size_t used, size_t target);
 static void secrets_wipe(struct smb_client *client);
 static uint32_t message_charge(const struct smb_message *message);
+static void credits_ask(struct smb_client *client);
 static int output_reserve(struct smb_client *client, size_t size);
 static void frame_drop(struct smb_client *client);
 static void frame_open(struct smb_client *client);
@@ -508,9 +509,12 @@ smb_engine_send(
 		total += charges[index];
 	}
 
-	/* The free credits must pay them all. */
-	if (total > client->credits)
+	/* The free credits must pay them all; a compound that cannot go while nothing is on its way asks for more. */
+	if (total > client->credits) {
+		if (count > 1U && id != NULL && client->pending_count == 0U && !client->hungry)
+			credits_ask(client);
 		return EAGAIN;
+	}
 
 	/* A place for each message. */
 	found = 0U;
@@ -1064,6 +1068,32 @@ message_charge(
 	return (length - 1U) / SMB_ENGINE_CREDIT_BYTES + 1U;
 }
 
+/*
+ * Sends an ECHO of the engine's own, whose answer brings credits; without it a
+ * compound that needs more than are free would wait for good.
+ */
+static void
+credits_ask(
+	struct smb_client *client)
+{
+	uint8_t body[4];
+	struct smb_message message;
+	int error;
+
+	/* The ECHO (2.2.28). */
+	memset(body, 0, sizeof(body));
+	smb_put16(body, 4U);
+	memset(&message, 0, sizeof(message));
+	message.command = SMB_COMMAND_ECHO;
+	message.head = body;
+	message.head_size = sizeof(body);
+
+	/* Without a credit for it, the check after the last answer ends the connection. */
+	error = smb_engine_send(client, &message, 1U, SMB_REPLY_ECHO, 0U, NULL);
+	if (error == 0)
+		client->hungry = 1;
+}
+
 /* Makes room for size more bytes of output, first by moving what waits to the front. */
 static int
 output_reserve(
@@ -1314,9 +1344,15 @@ reply_fill(
 		return;
 	}
 
-	/* Those on files say which statuses are successes. */
+	/* Those on paths and on files say which statuses are successes. */
 	status = header->status;
-	error = smb_file_answer(client, group, answered, message, size, &status);
+	if (type == SMB_REPLY_LOOK || type == SMB_REPLY_SET || type == SMB_REPLY_REMOVE ||
+	    type == SMB_REPLY_RENAME || type == SMB_REPLY_SPACE || type == SMB_REPLY_LIST)
+		error = smb_path_answer(client, group, answered, message, size, &status);
+	else
+		error = smb_file_answer(client, group, answered, message, size, &status);
+
+	/* The first failure is the one the request ends with. */
 	if (group->reply.status == 0U)
 		group->reply.status = status;
 
