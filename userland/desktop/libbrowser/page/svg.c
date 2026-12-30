@@ -818,6 +818,7 @@ static int svg_hex_digit(char byte);
 static const struct dom_element *svg_find_fragment(const struct dom_node *node, const char *fragment);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
+static uint64_t svg_hash_shape(uint64_t hash, const struct css_shape *shape);
 static int svg_is_paint_def(const struct dom_element *element);
 static int svg_has_paint_defs(const struct dom_node *first, int depth);
 static int svg_digest_defs_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
@@ -9263,11 +9264,7 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->marker_mid_url, sizeof(computed->marker_mid_url));
 	hash = svg_hash_bytes(hash, &computed->marker_end_url, sizeof(computed->marker_end_url));
 	hash = svg_hash_bytes(hash, &computed->clip_url, sizeof(computed->clip_url));
-	hash = svg_hash_bytes(hash, &computed->clip_shape, sizeof(computed->clip_shape));
-	if (computed->clip_shape != NULL) {
-		hash = svg_hash_bytes(hash, &computed->clip_shape->kind, sizeof(computed->clip_shape->kind));
-		hash = svg_hash_bytes(hash, &computed->clip_shape->box, sizeof(computed->clip_shape->box));
-	}
+	hash = svg_hash_shape(hash, computed->clip_shape);
 	hash = svg_hash_bytes(hash, &computed->mask_image, sizeof(computed->mask_image));
 	hash = svg_hash_bytes(hash, &computed->fill_opacity, sizeof(computed->fill_opacity));
 	hash = svg_hash_bytes(hash, &computed->stroke_opacity, sizeof(computed->stroke_opacity));
@@ -9787,6 +9784,33 @@ svg_hash_bytes(
 		hash ^= (uint64_t)bytes[index];
 		hash *= 1099511628211ULL;
 	}
+	return hash;
+}
+
+/*
+ * Hashes a basic shape by what it says (a transition's shapes are shared values a sweep frees, so that another may later be
+ * where one was): its fields but where its parts are, and the parts.
+ */
+static uint64_t
+svg_hash_shape(
+	uint64_t hash,
+	const struct css_shape *shape)
+{
+	struct css_shape fields;
+
+	if (shape == NULL)
+		return svg_hash_bytes(hash, &shape, sizeof(shape));
+	memcpy(&fields, shape, sizeof(fields));
+	fields.points = NULL;
+	fields.commands = NULL;
+	fields.path_data = NULL;
+	hash = svg_hash_bytes(hash, &fields, sizeof(fields));
+	if (shape->point_count != 0U)
+		hash = svg_hash_bytes(hash, shape->points, (size_t)shape->point_count * sizeof(*shape->points));
+	if (shape->command_count != 0U)
+		hash = svg_hash_bytes(hash, shape->commands, (size_t)shape->command_count * sizeof(*shape->commands));
+	if (shape->path_data != NULL)
+		hash = svg_hash_bytes(hash, shape->path_data, strlen(shape->path_data));
 	return hash;
 }
 
