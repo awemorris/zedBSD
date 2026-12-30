@@ -2870,6 +2870,10 @@ nvme_wait_shutdown_complete(
 			return ETIMEDOUT;
 		}
 
+		/* Lets other threads run during a wait that can be long. */
+		if (clock_running)
+			kern_thread_yield();
+
 		kern_compiler_barrier();
 	}
 }

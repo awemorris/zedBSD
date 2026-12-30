@@ -505,6 +505,9 @@ static void inline_piece_units(struct inline_cutter *cutter, const struct layout
 static void inline_piece_extend(struct inline_cutter *cutter, const struct layout_box *box, size_t source, size_t length);
 static void inline_note_web_face(struct inline_cutter *cutter, int face);
 static layout_unit inline_advance(struct inline_cutter *cutter, uint32_t code_point);
+static layout_unit inline_shaped_advance(struct inline_cutter *cutter, struct text_shape_walk *shape, const struct text_shaped *shaped);
+static layout_unit inline_space_advance(struct inline_cutter *cutter, const struct layout_box *box, size_t offset);
+static layout_unit inline_glyph_advance(struct inline_cutter *cutter, uint32_t code_point, const struct text_glyph *glyph);
 static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic, int continues);
 static void inline_mark_wrap(struct inline_cutter *cutter, int wrap);
 static const struct layout_box *inline_common_ancestor(const struct layout_box *block, const struct layout_box *a, const struct layout_box *b);
@@ -545,6 +548,7 @@ static int inline_split_point(struct layout_tree *tree, const struct inline_piec
 static void inline_line_height(const struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
+static int inline_pieces_alike(const struct inline_piece *one, const struct inline_piece *other);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
 static void inline_raise_extent(struct layout_tree *tree, const struct inline_piece *piece, int face, layout_unit *above, layout_unit *below);
 static int inline_vertical_absolute_grid(const struct layout_box *box);
@@ -2567,6 +2571,7 @@ inline_cut_text(
 {
 	struct text_font font;
 	uint32_t code_point;
+	uint32_t marked;
 	size_t offset;
 	size_t used;
 	size_t source;
@@ -2652,7 +2657,7 @@ inline_cut_text(
 		if (space && !preserve) {
 			inline_flush_word(cutter);
 			if (!cutter->after_space) {
-				space_width = layout_pen_advance(0, inline_advance(cutter, 0x20U));
+				space_width = layout_pen_advance(0, inline_space_advance(cutter, box, offset + used));
 				space_width = layout_pen_advance(space_width, letter);
 				space_width = layout_pen_advance(space_width, word);
 				inline_add_piece(cutter, inline_space, 1, space_width, 1, 0);
@@ -2674,10 +2679,11 @@ inline_cut_text(
 		before = cutter->cluster;
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
+		marked = text_break_next(code_point, box->text + offset + used, box->text_length - offset - used);
 		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-			opportunity = text_break_keep_all(cutter->previous, code_point, break_flags);
+			opportunity = text_break_keep_all(cutter->previous, marked, break_flags);
 		else
-			opportunity = text_break_between(cutter->previous, code_point, break_flags);
+			opportunity = text_break_between(cutter->previous, marked, break_flags);
 		inside = offset < ligature_end;
 		if (continues || inside)
 			opportunity = 0;
@@ -2710,7 +2716,7 @@ inline_cut_text(
 
 		/* The character joins the word; a preserved tab is as wide as several spaces until the line places it. */
 		if (cutter->word == NULL) {
-			cutter->word_wrap = inline_wrap_before(cutter, box, code_point, 0, continues);
+			cutter->word_wrap = inline_wrap_before(cutter, box, marked, 0, continues);
 			if (continues)
 				cutter->word_cluster = before;
 			else
@@ -2737,14 +2743,14 @@ inline_cut_text(
 			more = text_shape_next(&shape, &shaped);
 			while (more > 0 && shaped.offset < offset)
 				more = text_shape_next(&shape, &shaped);
-			cutter->word_width = layout_pen_advance(cutter->word_width, inline_advance(cutter, shaped.code_point));
+			cutter->word_width = layout_pen_advance(cutter->word_width, inline_shaped_advance(cutter, &shape, &shaped));
 			ligature_end = offset + shaped.units;
 
 			/* The glyphs drawn for the same characters (a sign after its consonant) widen the word too. */
 			while (more > 0 && shaped.tail) {
 				more = text_shape_next(&shape, &shaped);
 				if (more > 0)
-					cutter->word_width = layout_pen_advance(cutter->word_width, inline_advance(cutter, shaped.code_point));
+					cutter->word_width = layout_pen_advance(cutter->word_width, inline_shaped_advance(cutter, &shape, &shaped));
 			}
 		}
 
@@ -3312,23 +3318,88 @@ inline_advance(
 		return 0;
 	}
 
+	/* Reports its advance. */
+	return inline_glyph_advance(cutter, code_point, &glyph);
+}
+
+/* Measures the advance of a glyph of a walk over the current box's text, with its kerning. */
+static layout_unit
+inline_shaped_advance(
+	struct inline_cutter *cutter,
+	struct text_shape_walk *shape,
+	const struct text_shaped *shaped)
+{
+	struct text_glyph glyph;
+	int error;
+
+	/* Asks the text system for the glyph. */
+	error = text_shaped_glyph(shape, shaped, &glyph);
+	if (error != 0) {
+		cutter->error = error;
+		return 0;
+	}
+
+	/* Reports its advance. */
+	return inline_glyph_advance(cutter, shaped->code_point, &glyph);
+}
+
+/* Measures a collapsed space of the current box, with its kerning before the character that follows its run, which goes on at offset. */
+static layout_unit
+inline_space_advance(
+	struct inline_cutter *cutter,
+	const struct layout_box *box,
+	size_t offset)
+{
+	struct text_glyph glyph;
+	struct text_glyph other;
+	uint32_t code_point;
+	size_t used;
+	int error;
+
+	/* The space's glyph. */
+	error = text_glyph(cutter->tree->text, &cutter->font, 0x20U, 0, &glyph);
+	if (error != 0) {
+		cutter->error = error;
+		return 0;
+	}
+
+	/* The first character that is not white space; a run at the text's end has none. */
+	code_point = 0x20U;
+	while (offset < box->text_length && text_is_space(code_point)) {
+		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
+		offset += used;
+	}
+	if (!text_is_space(code_point))
+		glyph.advance_units += text_kern_before(cutter->tree->text, &cutter->font, &glyph, code_point, &other);
+
+	/* Reports its advance. */
+	return inline_glyph_advance(cutter, 0x20U, &glyph);
+}
+
+/* Reports the advance of a glyph found for the current box, in layout units, and notes the face it came from. */
+static layout_unit
+inline_glyph_advance(
+	struct inline_cutter *cutter,
+	uint32_t code_point,
+	const struct text_glyph *glyph)
+{
 	/*
 	 * A glyph the font's own face lacks came from the colour emoji face, from
 	 * a script's face, from another web font of the font-family list (each
 	 * remembered by itself) or from the fallback face.
 	 */
-	if (glyph.face == TEXT_FACE_EMOJI) {
+	if (glyph->face == TEXT_FACE_EMOJI) {
 		cutter->word_fallback |= INLINE_USES_EMOJI;
-	} else if (glyph.face >= TEXT_FACE_SCRIPT && glyph.face < TEXT_FACE_WEB) {
-		cutter->word_script_faces |= 1U << (glyph.face - TEXT_FACE_SCRIPT);
-	} else if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB) {
+	} else if (glyph->face >= TEXT_FACE_SCRIPT && glyph->face < TEXT_FACE_WEB) {
+		cutter->word_script_faces |= 1U << (glyph->face - TEXT_FACE_SCRIPT);
+	} else if (glyph->face != cutter->font.face && glyph->face < TEXT_FACE_WEB) {
 		cutter->word_fallback |= INLINE_USES_FALLBACK;
-	} else if (glyph.face != cutter->font.face) {
-		inline_note_web_face(cutter, glyph.face);
+	} else if (glyph->face != cutter->font.face) {
+		inline_note_web_face(cutter, glyph->face);
 	}
 
 	/* Reports the advance in layout units. */
-	return layout_glyph_advance(cutter->tree->text, cutter->box, &cutter->font, code_point, &glyph);
+	return layout_glyph_advance(cutter->tree->text, cutter->box, &cutter->font, code_point, glyph);
 }
 
 /*
@@ -3931,9 +4002,11 @@ inline_split_point(
 				code_point = shaped.code_point;
 				ligature_end = end + shaped.units;
 				tail = shaped.tail;
+				error = text_shaped_glyph(&shape, &shaped, &glyph);
 				more = text_shape_next(&shape, &shaped);
+			} else {
+				error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			}
-			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 			advance = layout_glyph_advance(tree->text, piece->box, &piece->font, code_point, &glyph);
@@ -3948,7 +4021,7 @@ inline_split_point(
 
 			/* The glyphs drawn for the same characters (a sign after its consonant) take their room with it. */
 			while (more > 0 && tail) {
-				error = text_glyph(tree->text, &piece->font, shaped.code_point, 0, &glyph);
+				error = text_shaped_glyph(&shape, &shaped, &glyph);
 				if (error != 0)
 					return error;
 				advance = inline_pen_add(advance, layout_glyph_advance(tree->text, piece->box, &piece->font, shaped.code_point, &glyph));
@@ -4781,6 +4854,8 @@ inline_finish_pieces(
 	size_t at;
 	size_t gaps;
 	size_t hang_piece;
+	size_t measured;
+	size_t measured_fragment;
 	size_t hang_fragment;
 	size_t trim_from;
 	size_t hyphenated;
@@ -4851,6 +4926,8 @@ inline_finish_pieces(
 	ruby_count = 0;
 	hang_piece = end;
 	hang_fragment = SIZE_MAX;
+	measured = SIZE_MAX;
+	measured_fragment = 0;
 
 	/* A line that wraps after a soft hyphen shows a hyphen at the end of that word. */
 	hyphenated = end;
@@ -4943,6 +5020,17 @@ inline_finish_pieces(
 			continue;
 		}
 
+		/* A word of the same box and faces as the last one measured reaches as far (most lines are one box's words). */
+		if (measured != SIZE_MAX && inline_pieces_alike(&pieces[measured], &pieces[index])) {
+			fragment->ascent = line.fragments[measured_fragment].ascent;
+			fragment->descent = line.fragments[measured_fragment].descent;
+			reach[line.fragment_count - 1U] = reach[measured_fragment];
+			x = inline_pen_add(x, fragment->width);
+			continue;
+		}
+		measured = index;
+		measured_fragment = line.fragment_count - 1U;
+
 		/* The font's ascent and descent, which the painting places the glyphs by. */
 		error = text_font_metrics(tree->text, &pieces[index].font, &metrics);
 		if (error != 0) {
@@ -5026,7 +5114,8 @@ inline_finish_pieces(
 			free(reach);
 			return error;
 		}
-		marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
+		if (!box->marker_tight)
+			marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
 
 		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
 		fragment->x = -inline_pen_add(fragment->width, marker_gap);
@@ -8088,6 +8177,32 @@ layout_empty_line_height(
 
 	/* Succeeded: the two reaches together. */
 	return above + below;
+}
+
+/* Tells whether two pieces of text are of one box and drawn from the same faces, so that their lines reach as far. */
+static int
+inline_pieces_alike(
+	const struct inline_piece *one,
+	const struct inline_piece *other)
+{
+	int index;
+
+	/* The box gives the line height, the font the metrics; an edge is no text. */
+	if (one->box != other->box || one->edge != 0 || other->edge != 0)
+		return 0;
+	if (memcmp(&one->font, &other->font, sizeof(one->font)) != 0)
+		return 0;
+
+	/* The other faces the words draw from raise the line. */
+	if (one->uses_fallback != other->uses_fallback || one->script_faces != other->script_faces)
+		return 0;
+	for (index = 0; index < INLINE_WEB_FACES; index++) {
+		if (one->web_faces[index] != other->web_faces[index])
+			return 0;
+	}
+
+	/* Succeeded: what one reaches the other does. */
+	return 1;
 }
 
 /*

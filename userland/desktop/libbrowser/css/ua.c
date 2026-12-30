@@ -62,6 +62,8 @@ const char css_user_agent_sheet[] =
 	"thead, tbody, tfoot, tr, colgroup { border-color: inherit; }\n"
 	"thead, tbody, tfoot { vertical-align: middle; }\n"
 	"tr, td, th { vertical-align: inherit; }\n"
+	/* A form that the parser leaves empty in a table takes no place (the HTML Standard's rendering section). */
+	":is(table, thead, tbody, tfoot, tr) > form { display: none !important; }\n"
 	"th { text-align: center; }\n"
 	"html { color: CanvasText; font-family: serif; font-size: medium; line-height: normal; }\n"
 	":root { view-transition-name: root; }\n"
@@ -194,6 +196,13 @@ const char css_user_agent_sheet[] =
 	" animation-play-state: inherit; animation-timing-function: inherit; animation-iteration-count: inherit; animation-direction: inherit; }\n"
 	":root::view-transition-old(*) { animation-name: -ua-view-transition-fade-out; }\n"
 	":root::view-transition-new(*) { animation-name: -ua-view-transition-fade-in; }\n";
+
+/* The rules of the user agent for the documents in quirks mode alone. */
+const char css_user_agent_quirks_sheet[] =
+	"input:not([type=image i]), textarea { box-sizing: border-box; }\n"
+	"img[align=left i] { margin-right: 3px; }\n"
+	"img[align=right i] { margin-left: 3px; }\n"
+	"form { margin-block-end: 1em; }\n";
 
 /*
  * The rules of the user agent that elements of every namespace take, SVG and

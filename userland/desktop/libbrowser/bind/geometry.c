@@ -98,6 +98,13 @@ struct geometry_rect {
 	int is_mutable;
 };
 
+/* What an element stands for of the document's view (geometry_view), as bits. */
+enum {
+	GEOMETRY_VIEW_CLIENT = 1,
+	GEOMETRY_VIEW_SCROLL = 2,
+	GEOMETRY_VIEW_STILL = 4
+};
+
 /*
  * One member of a rectangle: its name, the part its getter reports, and
  * whether DOMRect has its own attribute of it that can be set.
@@ -132,6 +139,8 @@ static void geometry_reveal_document(struct bind_window *window, const struct bi
 static int geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y, int relative, int smooth, double *ahead);
 static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
+static int geometry_view(struct bind_window *window, struct dom_element *element);
+static int geometry_scrolls_itself(struct bind_window *window, struct dom_element *element);
 static void geometry_scroll_current(struct bind_window *window, double *x, double *y);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
 static double geometry_round(double value);
@@ -961,6 +970,7 @@ bind_scroll_position_set(
 	double position;
 	double scroll_x;
 	double scroll_y;
+	int view;
 	int status;
 
 	/* The element, and the number, whose conversion may throw. */
@@ -974,7 +984,10 @@ bind_scroll_position_set(
 
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	window = bind_window_of(realm);
-	if (geometry_is_root(window, element)) {
+	view = geometry_view(window, element);
+	if (view & GEOMETRY_VIEW_STILL)
+		return 0;
+	if (view & GEOMETRY_VIEW_SCROLL) {
 		geometry_scroll(window, &scroll_x, &scroll_y);
 		geometry_scroll_move(window, geometry_finite(position), scroll_y, 1U, 0);
 		return 0;
@@ -1048,7 +1061,7 @@ bind_scroll_top_set(
 	double position;
 	double scroll_x;
 	double scroll_y;
-	int root;
+	int view;
 	int status;
 
 	/* The element, and the number, whose conversion may throw. */
@@ -1061,9 +1074,11 @@ bind_scroll_top_set(
 	if (status != 0)
 		return status;
 
-	/* The root scrolls with the document; another element's content scrolls where it can. */
-	root = geometry_is_root(window, element);
-	if (!root) {
+	/* The root scrolls with the document (in quirks mode the body does, and the root stays); another element's content scrolls where it can. */
+	view = geometry_view(window, element);
+	if (view & GEOMETRY_VIEW_STILL)
+		return 0;
+	if ((view & GEOMETRY_VIEW_SCROLL) == 0) {
 		(void)geometry_element_scroll(window, element, 0.0, 0, position * geometry_element_zoom(window, element), 1, 0, 0, NULL);
 		return 0;
 	}
@@ -1313,7 +1328,7 @@ bind_element_scroll_to(
 	double y;
 	int given_x;
 	int given_y;
-	int root;
+	int view;
 	int smooth;
 	int status;
 
@@ -1327,9 +1342,11 @@ bind_element_scroll_to(
 	if (status != 0)
 		return status;
 
-	/* The root scrolls with the document; another element's content scrolls where it can. */
-	root = geometry_is_root(window, element);
-	if (!root) {
+	/* The root scrolls with the document (in quirks mode the body does, and the root stays); another element's content scrolls where it can. */
+	view = geometry_view(window, element);
+	if (view & GEOMETRY_VIEW_STILL)
+		return 0;
+	if ((view & GEOMETRY_VIEW_SCROLL) == 0) {
 		zoom = geometry_element_zoom(window, element);
 		(void)geometry_element_scroll(window, element, x * zoom, given_x, y * zoom, given_y, 0, smooth, NULL);
 		return 0;
@@ -1359,7 +1376,7 @@ bind_element_scroll_by(
 	double y;
 	int given_x;
 	int given_y;
-	int root;
+	int view;
 	int smooth;
 	int status;
 
@@ -1373,9 +1390,11 @@ bind_element_scroll_by(
 	if (status != 0)
 		return status;
 
-	/* The root scrolls with the document; another element's content scrolls where it can. */
-	root = geometry_is_root(window, element);
-	if (!root) {
+	/* The root scrolls with the document (in quirks mode the body does, and the root stays); another element's content scrolls where it can. */
+	view = geometry_view(window, element);
+	if (view & GEOMETRY_VIEW_STILL)
+		return 0;
+	if ((view & GEOMETRY_VIEW_SCROLL) == 0) {
 		zoom = geometry_element_zoom(window, element);
 		(void)geometry_element_scroll(window, element, element->scroll_x + x * zoom, given_x, element->scroll_y + y * zoom, given_y, 1, smooth, NULL);
 		return 0;
@@ -2043,6 +2062,7 @@ geometry_measure(
 	int root;
 	int size;
 	int sized;
+	int view;
 	int status;
 
 	/* The element, where it is, and whether it is the root, whose client area is the viewport. */
@@ -2050,8 +2070,11 @@ geometry_measure(
 	status = geometry_element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	root = geometry_is_root(window, element);
 	sized = part == GEOMETRY_SCROLL_WIDTH || part == GEOMETRY_SCROLL_HEIGHT;
+	view = geometry_view(window, element);
+	root = (view & GEOMETRY_VIEW_SCROLL) != 0;
+	if (part == GEOMETRY_CLIENT_WIDTH || part == GEOMETRY_CLIENT_HEIGHT)
+		root = (view & GEOMETRY_VIEW_CLIENT) != 0;
 
 	/* A size that tells nothing of where the box is may be asked of the host alone (the root's client area needs no box). */
 	size = 0;
@@ -2370,6 +2393,79 @@ geometry_is_root(
 
 	/* Succeeded: it is the root. */
 	return 1;
+}
+
+/*
+ * Tells whether an element stands for the document's view: whether its scroll place is the document's
+ * (GEOMETRY_VIEW_SCROLL) and its client area the viewport (GEOMETRY_VIEW_CLIENT).  That is the root element, and in quirks mode
+ * the body, whose scroll is its own when both it and the root are scroll containers (GEOMETRY_VIEW_CLIENT alone); the root of a
+ * quirks-mode document never scrolls (GEOMETRY_VIEW_STILL).
+ */
+static int
+geometry_view(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	int is_root;
+	int body;
+	int scrolls;
+
+	/* In the other modes, the root alone; in quirks mode the root stays. */
+	is_root = geometry_is_root(window, element);
+	if (window->document->quirks != DOM_QUIRKS) {
+		if (is_root)
+			return GEOMETRY_VIEW_CLIENT | GEOMETRY_VIEW_SCROLL;
+		return 0;
+	}
+	if (is_root)
+		return GEOMETRY_VIEW_STILL;
+
+	/* The document's body: the first of the root's. */
+	root = element->node.parent;
+	body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
+	if (!body || root == NULL || root->parent != &window->document->node)
+		return 0;
+	for (node = element->node.previous; node != NULL; node = node->previous) {
+		body = dom_element_is(node, DOM_NS_HTML, DOM_TAG_BODY);
+		if (body)
+			return 0;
+	}
+
+	/* It scrolls by itself when its overflow does not go to the viewport and makes it a scroll container. */
+	scrolls = geometry_scrolls_itself(window, element);
+	if (scrolls)
+		scrolls = geometry_scrolls_itself(window, (struct dom_element *)root);
+	if (scrolls)
+		return GEOMETRY_VIEW_CLIENT;
+
+	/* Succeeded: it stands for the view. */
+	return GEOMETRY_VIEW_CLIENT | GEOMETRY_VIEW_SCROLL;
+}
+
+/* Tells whether an element's overflow, on either axis, is other than visible or clip. */
+static int
+geometry_scrolls_itself(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct css_style *style;
+	int across;
+	int down;
+	int error;
+
+	/* Without memory for the style, or without one, it is taken not to. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	error = geometry_style_of(window, element, style);
+	across = error == 0 && style->overflow_x != CSS_OVERFLOW_VISIBLE && style->overflow_x != CSS_OVERFLOW_CLIP;
+	down = error == 0 && style->overflow_y != CSS_OVERFLOW_VISIBLE && style->overflow_y != CSS_OVERFLOW_CLIP;
+	free(style);
+
+	/* Reports whether either axis scrolls. */
+	return across || down;
 }
 
 /* Puts a number inside a range. */

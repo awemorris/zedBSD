@@ -193,6 +193,18 @@ html_parser_fragment_root(
 }
 
 /*
+ * Marks the document as one without a browsing context (DOMParser's): the
+ * parser gives no control a form that is not around it.
+ */
+void
+html_parser_set_detached(
+	struct html_parser *p)
+{
+	/* Read as each control is inserted. */
+	p->detached = 1;
+}
+
+/*
  * Sets whether a template with a shadowrootmode becomes a shadow root (the
  * default for a document's parser) or stays a template.
  */
@@ -648,6 +660,54 @@ tb_script_started(
 		p->script_line = p->counted_line;
 		p->script_column = (uint32_t)(end - p->counted_line_start - p->counted_line_written) + 1U;
 	}
+}
+
+/*
+ * Makes the form of the form element pointer the owner of a control or an
+ * img element just inserted, when the form is not around it (a form in a
+ * table is left empty).  A fragment, a template's contents, a form attribute
+ * and a form in another tree give no owner.
+ */
+void
+tb_form_owns(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	struct vm_string *reference;
+	struct dom_node *form_tree;
+	struct dom_node *tree;
+	int image;
+	int listed;
+	int template_open;
+
+	/* A form element pointer in a document's parser. */
+	if (p->form == NULL || p->context != NULL || p->detached || element->ns != DOM_NS_HTML)
+		return;
+
+	/* A built-in control, or an img; a custom element takes no form from the parser. */
+	listed = dom_form_listed(element);
+	if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+		listed = 0;
+	image = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
+	if (!listed && !image)
+		return;
+
+	/* Template contents have no owner, and a form attribute names its own. */
+	template_open = tb_template_on_stack(p);
+	if (template_open)
+		return;
+	reference = NULL;
+	if (listed)
+		reference = dom_attribute_ascii(element, "form");
+	if (reference != NULL)
+		return;
+
+	/* A script can have taken the form, or the place the element went, out of the tree. */
+	tree = dom_tree_root(&element->node);
+	form_tree = dom_tree_root(&p->form->node);
+	if (tree != form_tree)
+		return;
+	dom_form_parser_owns(p->form, element);
 }
 
 /*
@@ -1792,6 +1852,7 @@ tb_insert_element(
 
 	/* Inserts it and makes it the current node. */
 	tb_insert_node(p, &element->node, NULL, stays_open);
+	tb_form_owns(p, element);
 	tb_style_opened(p, element);
 	tb_push(p, element);
 

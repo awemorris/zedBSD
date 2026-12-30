@@ -561,6 +561,13 @@ clipboard_run(
 		return 0;
 	}
 
+	/* All the options of a list box with the focus, and nothing of the page then. */
+	if (command == BIND_CLIPBOARD_SELECT_ALL && page_focused_document(page) == document) {
+		error = page_list_select_all(page, &handled);
+		if (error != 0 || handled)
+			return error;
+	}
+
 	/* The undo and redo of the document's edits have their own history, whatever has the focus. */
 	if (command == BIND_CLIPBOARD_UNDO || command == BIND_CLIPBOARD_REDO)
 		return page_history(page, document, command == BIND_CLIPBOARD_REDO, 1, done);

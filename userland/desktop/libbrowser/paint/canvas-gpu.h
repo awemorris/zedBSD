@@ -69,7 +69,8 @@
 #define CANVAS_PIPELINE_FLAT		3
 #define CANVAS_PIPELINE_GRADIENT	4
 #define CANVAS_PIPELINE_IMAGE		5
-#define CANVAS_PIPELINES		6
+#define CANVAS_PIPELINE_TEXTURE		6
+#define CANVAS_PIPELINES		7
 
 struct paint_gpu_texture;
 

@@ -1,0 +1,20 @@
+TT scrolling HTML CSS1Compat
+TT client true false true false false true false 0 0 0 0 0
+TT body.scrollTop=50: 0 0 0 0 0
+TT html.scrollTop=70: 70 70 0 0 0
+TT body.scrollLeft: 70 70 0 0 0
+TT body.scrollTo: 70 70 0 0 0
+TT html.scrollTo: 95 95 0 0 0
+TT body.scrollBy: 95 95 0 0 0
+TT body.scroll: 95 95 0 0 0
+TT window: 7 7 0 5 0
+TT hidden body: 0 0 0 0 0 HTML
+TT own body: HTML 200
+TT own: 0 0 33 0 0
+TT offset 0 9 0
+TT frame 31 31 0 100 200 900 BODY
+TT no body [object HTMLHtmlElement]
+TT new body HTML
+TT none HTML 0
+TT frameset HTML
+TT done

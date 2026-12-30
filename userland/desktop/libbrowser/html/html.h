@@ -217,6 +217,7 @@ void html_parser_set_style_hook(struct html_parser *parser, html_style_hook hook
 /* Marks the input as markup the browser made itself, whose own style attributes no policy is asked about. */
 void html_parser_set_own_markup(struct html_parser *parser);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);
+void html_parser_set_detached(struct html_parser *parser);
 /* Marks the parser's whole input as written by scripts (a document.open stream), so that no script's text has a place in a source. */
 void html_parser_set_written(struct html_parser *parser);
 int html_parser_begin_text(struct html_parser *parser);

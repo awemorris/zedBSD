@@ -146,6 +146,7 @@ static int editing_same_line(const struct layout_rect *caret, const struct layou
 static void editing_clamp(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct layout_rect *rect);
 static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset, uint32_t ink);
 static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int underline);
+static int editing_selection_styled(const struct layout_tree *tree, const struct dom_node *node);
 static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline, int *drawn);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *editing_page_lookup(void *context, const struct dom_node *node);
@@ -1333,7 +1334,7 @@ page_paint_editing(
 		return error;
 
 	/* What was drawn, when anything was (a kana input's caret over a character is drawn with the text). */
-	if (list->items.count != first || (list->caret_blocked && start == end && start_offset == end_offset))
+	if (list->items.count != first || tree->selection_texts.count != 0 || (list->caret_blocked && start == end && start_offset == end_offset))
 		bind_selection_drawn(window, start, start_offset, end, end_offset);
 
 	/* Succeeded: the selection is shown. */
@@ -2650,6 +2651,56 @@ editing_paint_range(
 	return 0;
 }
 
+/*
+ * Tells whether a text of a style can be selected: not one user-select keeps
+ * out, unless it is edited.
+ */
+int
+page_selection_allows(
+	const struct css_style *style,
+	const struct dom_node *node)
+{
+	const struct dom_element *host;
+
+	/* What is edited is selected whatever its property says. */
+	if (style->user_select != CSS_USER_SELECT_NONE)
+		return 1;
+	host = page_editing_host_of_node(node);
+	if (host == NULL)
+		return 0;
+
+	/* Succeeded: it is edited. */
+	return 1;
+}
+
+/* Tells whether a ::selection rule painted a text node in the tree's last table (its texts are in the order of their addresses). */
+static int
+editing_selection_styled(
+	const struct layout_tree *tree,
+	const struct dom_node *node)
+{
+	const struct dom_node *const *texts;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	texts = tree->selection_texts.items;
+	low = 0;
+	high = tree->selection_texts.count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if ((uintptr_t)texts[middle] < (uintptr_t)node)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+	if (low >= tree->selection_texts.count || texts[low] != node)
+		return 0;
+
+	/* Succeeded: it was. */
+	return 1;
+}
+
 /* Highlights a part of a text node, one rectangle a line, or draws a line a pixel high at its foot, cut as its box is, when it is seen; *drawn says it was. */
 static int
 editing_paint_text(
@@ -2665,7 +2716,6 @@ editing_paint_text(
 	struct layout_rect local[EDITING_LINES];
 	struct layout_rect *rects;
 	const struct layout_box *box;
-	const struct dom_element *host;
 	struct layout_finder find;
 	struct paint_around around;
 	size_t capacity;
@@ -2675,6 +2725,8 @@ editing_paint_text(
 	size_t first_line;
 	size_t end_line;
 	uint32_t pin;
+	int allowed;
+	int styled;
 	int seen;
 	int error;
 
@@ -2688,11 +2740,18 @@ editing_paint_text(
 	if (!seen)
 		return 0;
 
-	/* Text the page keeps from being selected is not highlighted; what is edited is selected whatever its property says. */
-	if (box->style->user_select == CSS_USER_SELECT_NONE) {
-		host = page_editing_host_of_node(node);
-		if (host == NULL)
+	/* Text the page keeps from being selected is not highlighted. */
+	allowed = page_selection_allows(box->style, node);
+	if (!allowed)
+		return 0;
+
+	/* Text a ::selection rule paints takes the rule's colors alone. */
+	if (!underline) {
+		styled = editing_selection_styled(tree, node);
+		if (styled) {
+			*drawn = 1;
 			return 0;
+		}
 	}
 
 	/* In the page's own layout only the lines that hold the text are looked at; a frame's tree has no such index. */

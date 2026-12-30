@@ -37,6 +37,9 @@
 #define NETDISP_EXPIRE_MS	7000ULL
 #define NETDISP_CONNECT_TTL_MS	35000ULL
 
+/* One more than the largest evdev code ps2_to_evdev gives. */
+#define NETDISP_KEYS		128U
+
 struct netdisp_entry {
 	unsigned active;
 	uint8_t device_id[NETDISP_DEVICE_ID_LEN];
@@ -123,7 +126,12 @@ static struct {
 	0
 };
 
+/* The keys the extended display's keyboard holds down, by their evdev codes (the compositor's thread only). */
+static uint8_t netdisp_keys_held[NETDISP_KEYS];
+
 static void netdisp_detach_internal(struct kwl_server *server);
+static void netdisp_key(struct kwl_server *server, uint32_t now_ms, uint32_t scancode, uint32_t flags);
+static void netdisp_keys_release(struct kwl_server *server);
 
 static uint64_t
 netdisp_now_ms(
@@ -1178,6 +1186,9 @@ netdisp_detach_internal(
 	}
 	head = &compose->heads[slot];
 
+	/* The display's keyboard goes with it: a key it still holds is released. */
+	netdisp_keys_release(server);
+
 	kwl_compose_park(server);
 	kwl_heads_evacuate_slot(server, slot + 1U);
 	if (head->global != 0U)
@@ -1375,6 +1386,64 @@ ps2_to_evdev(
 	return 0U;
 }
 
+/*
+ * Gives a key of the extended display's keyboard to the seat, with the
+ * modifiers it holds.  The remote side repeats a held key as more
+ * presses, which the applications repeat for themselves: they are left
+ * out.  Under the security key's dialog a press is refused, a release is
+ * not.
+ */
+static void
+netdisp_key(
+	struct kwl_server *server,
+	uint32_t now_ms,
+	uint32_t scancode,
+	uint32_t flags)
+{
+	uint32_t key;
+	int asking;
+	int pressed;
+
+	/* A key without an evdev code is not known. */
+	key = ps2_to_evdev(scancode, flags);
+	if (key == 0U || key >= NETDISP_KEYS)
+		return;
+
+	/* A press, unless the flags say a release; refused under the dialog. */
+	pressed = 1;
+	if ((flags & 0x8001U) != 0U)
+		pressed = 0;
+	asking = kwl_key_ask_showing();
+	if (pressed && (asking || netdisp_keys_held[key] != 0U))
+		return;
+
+	/* The key, as a keyboard's own. */
+	netdisp_keys_held[key] = (uint8_t)pressed;
+	server->input_lent = 1U;
+	kwl_input_key(server, now_ms, key, pressed);
+	server->input_lent = 0U;
+}
+
+/* Releases every key the extended display's keyboard still holds. */
+static void
+netdisp_keys_release(
+	struct kwl_server *server)
+{
+	uint32_t now_ms;
+	uint32_t key;
+
+	/* Each key held, at the same time. */
+	now_ms = (uint32_t)netdisp_now_ms();
+	for (key = 0U; key < NETDISP_KEYS; key++) {
+		if (netdisp_keys_held[key] == 0U)
+			continue;
+		netdisp_keys_held[key] = 0U;
+		server->input_lent = 1U;
+		kwl_input_key(server, now_ms, key, 0);
+		server->input_lent = 0U;
+	}
+}
+
 void
 kwl_netdisp_poll(
 	struct kwl_server *server)
@@ -1467,16 +1536,7 @@ kwl_netdisp_poll(
 					server->input_lent = 0U;
 				}
 			} else if (type == KWL_RDP_MSG_KEY) {
-				uint32_t key = ps2_to_evdev(arg1, arg2);
-				uint32_t state = (arg2 & 0x8001U) != 0U ? 0U : 1U;
-
-				/* A key press is refused under the dialog, a release is not. */
-				asking = kwl_key_ask_showing();
-				if (key != 0U && (!asking || state == 0U)) {
-					server->input_lent = 1U;
-					kwl_seat_key(server, now_ms, key, state);
-					server->input_lent = 0U;
-				}
+				netdisp_key(server, now_ms, arg1, arg2);
 			}
 		}
 	}

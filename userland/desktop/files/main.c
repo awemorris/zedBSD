@@ -2289,6 +2289,10 @@ main_language_open(
 	error = kl_tr_follow(main_language, "files", main_language_changed, NULL);
 	if (error != 0)
 		fm_log("LANGUAGE follow errno=%d", error);
+
+	/* The window's title and the dashboard's words in it. */
+	fm_home_gather(&main_app);
+	kl_window_set_title(main_window.kui, kl_tr("Files"));
 }
 
 /* Draws the window again in the display language its catalogs were read in (kl_tr_follow). */
@@ -2297,8 +2301,10 @@ main_language_changed(
 	void *data,
 	const char *language)
 {
-	/* Every word of the window is drawn again (the menus keep theirs for now); the log line the tests read. */
+	/* Every word of the window is drawn again, the dashboard's made again and the title told (the menus keep theirs for now); the log line the tests read. */
 	(void)data;
+	fm_home_gather(&main_app);
+	kl_window_set_title(main_window.kui, kl_tr("Files"));
 	main_app.dirty = 1;
 	fm_log("LANGUAGE language=%s", language);
 }

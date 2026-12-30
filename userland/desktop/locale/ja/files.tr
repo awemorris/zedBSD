@@ -1,5 +1,6 @@
 # Files' texts in Japanese (domain files, WS158 p004). mk/tools/tr.py update keeps the translations.
 # userland/desktop/locale/files.keys:3
+msg	Files	ファイル
 msg	Today	今日
 # userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	ホーム
@@ -58,9 +59,9 @@ msg	Moved to the Trash	ごみ箱に入れました
 # userland/desktop/files/dir.c:357
 plural	{1} item	{1} items	{1} 項目
 # userland/desktop/files/dnd.c:171
-msg	Image	
+msg	Image	画像
 # userland/desktop/files/dnd.c:174
-msg	Text Clipping	
+msg	Text Clipping	テキストの切り抜き
 # userland/desktop/files/titlebar.c:313
 msg	Go to folder	フォルダへ移動
 # userland/desktop/files/titlebar.c:317
@@ -72,9 +73,9 @@ msg	Sync Details...	同期の詳細…
 # userland/desktop/files/ui-grid.c:102
 msg	This folder can't be opened.	このフォルダは開けません。
 # userland/desktop/files/ui-grid.c:111
-msg	Recent items are not kept	
+msg	Recent items are not kept	最近使った項目は記録されていません
 # userland/desktop/files/ui-grid.c:111
-msg	Turn on Keep recent items in Settings > Storage.	
+msg	Turn on Keep recent items in Settings > Storage.	設定 > ストレージの「最近使った項目を記録する」をオンにしてください。
 # userland/desktop/files/ui-grid.c:117
 msg	Nothing here	何もありません
 # userland/desktop/files/ui-grid.c:423, userland/desktop/files/ui-list.c:589, userland/desktop/files/ui-preview.c:699

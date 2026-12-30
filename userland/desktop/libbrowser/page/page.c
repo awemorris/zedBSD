@@ -1355,10 +1355,6 @@ int
 page_pdf_available(
 	void)
 {
-	/* A build that does not let it in shows none. */
-	if (WB_PDF_ENTRY == 0)
-		return 0;
-
 	/* What the system has is looked at once. */
 	wb_once_run(&page_pdf_once, page_pdf_look, NULL);
 
@@ -6147,10 +6143,9 @@ page_list_work(
 	struct page_paint_args *args;
 	int error;
 
-	/* The highlights of the tree's document, made for this painting only; without an engine there are none. */
+	/* The highlights and the selection of the tree's document, made for this painting only; without an engine there are none. */
 	args = argument;
-	if (args->engine != NULL)
-		page_highlights_make(args->page, args->engine, args->tree, args->window);
+	page_highlights_make(args->page, args->engine, args->tree, args->window);
 
 	/* The list. */
 	error = paint_build(args->list, args->tree);

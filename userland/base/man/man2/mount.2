@@ -181,7 +181,9 @@ was used without a disk.
 .B EOPNOTSUPP
 .RB ( mount )
 No file system matches
-.IR type .
+.IR type ,
+or it is one that only the kernel mounts, such as
+.BR overlay .
 .RB ( unmount )
 With
 .BR MNT_FORCE ,

@@ -1,0 +1,16 @@
+<!DOCTYPE html><style>.Foo{width:11px}#Bar{height:12px}.foo.BAZ{color:rgb(1,2,3)}div:has(.INNER){margin-top:5px}:not(.FOO)>i{color:rgb(4,5,6)}[class=FOO]{padding-top:9px}[id=BAR]{padding-left:3px}</style>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<div id=bar class="foo baz"><i class=inner></i></div><div id=x class="Foo"></div>
+<script>const x=document.getElementById('x'),bar=document.getElementById('bar');const s=e=>{const c=getComputedStyle(e);return [c.width,c.height,c.color,c.marginTop,c.paddingTop,c.paddingLeft].join(' ')};
+const f=()=>{console.log('TT css '+s(bar)+' | '+s(x)+' | '+getComputedStyle(document.querySelector('i')).color)};onload=()=>{f();
+const q=(n,g)=>{try{const r=g();console.log('TT '+n+' '+(r&&r.length!==undefined?r.length:r&&r.tagName||r))}catch(e){console.log('TT '+n+' '+e.name)}};
+q('qs .FOO',()=>document.querySelectorAll('.FOO'));q('qs #BAR',()=>document.querySelectorAll('#BAR'));q('qs [class~=FOO]',()=>document.querySelectorAll('[class~=FOO]'));q('byclass',()=>document.getElementsByClassName('FOO'));q('byclass 2',()=>document.getElementsByClassName('BAZ FOO'));q('el byclass',()=>document.body.getElementsByClassName('FOO'));q('byid',()=>document.getElementById('BAR'));q('matches',()=>bar.matches('.FOO#BAR'));q('closest',()=>document.querySelector('I').closest('#BAR'));
+q('contains',()=>bar.classList.contains('FOO'));bar.classList.add('FOO');console.log('TT add '+bar.className);bar.classList.remove('FOO');
+q('xpath',()=>document.evaluate('count(//*[@class="FOO"])',document,null,1,null).numberValue);
+const l=document.getElementsByClassName('LIVE');x.className='live';console.log('TT live '+l.length);x.className='FOO';f();x.className='other';f();x.id='BAR';f();x.id='x';x.className='';f();
+const d=new DOMParser().parseFromString('<p class=a id=b>','text/html');q('doc q',()=>d.querySelectorAll('.A#B'));const e=new DOMParser().parseFromString('<!DOCTYPE html><p class=a id=b>','text/html');q('doc s',()=>e.querySelectorAll('.A'));const p=d.querySelector('p');e.body.append(p);q('moved',()=>e.querySelectorAll('.A'));document.body.append(p);q('moved here',()=>document.querySelectorAll('.A#B'));
+const X=document.implementation.createDocument(null,'r');q('xml',()=>X.querySelectorAll('.A'));
+const t=document.createElement('template');t.innerHTML='<b class=k>';q('template',()=>t.content.querySelectorAll('.K'));const de=document.createElement('div');de.innerHTML='<b class=k>';q('detached',()=>de.querySelectorAll('.K'));
+q('kelvin',()=>{x.className='\u212A';return document.querySelectorAll('.k')});console.log('TT text '+[...document.styleSheets[0].cssRules].slice(0,5).map(r=>r.selectorText).join(' ; '));console.log('TT done')}</script>

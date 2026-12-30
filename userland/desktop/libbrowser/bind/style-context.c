@@ -1390,8 +1390,8 @@ style_context_compute_work(
 	if (args->pseudo == CSS_PSEUDO_ELEMENT_NONE || parent == NULL)
 		return 0;
 
-	/* A highlight inherits from the same highlight of the elements above. */
-	if (args->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+	/* A highlight, or the selection, inherits from the same one of the elements above. */
+	if (args->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || args->pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
 		return style_context_highlight(args);
 
 	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
@@ -1413,7 +1413,7 @@ style_context_compute_work(
 	return 0;
 }
 
-/* Computes the style of a ::highlight() of the last ancestor (the element), inheriting from the same highlight of those above. */
+/* Computes the style of a ::highlight() or the ::selection of the last ancestor (the element), inheriting from the same one of those above. */
 static int
 style_context_highlight(
 	struct style_context_args *args)

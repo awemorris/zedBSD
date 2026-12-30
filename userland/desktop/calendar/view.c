@@ -172,6 +172,10 @@
 #define CAL_COLOR_SATURDAY_TEXT	KL_RGB(0x2b6fd6)
 #define CAL_COLOR_WHITE		KL_RGB(0xffffff)
 
+/* The ink of the small desk calendar, whose paper is white in every appearance: the day's number, and the day of the week. */
+#define CAL_COLOR_PAPER_TEXT	KL_RGB(0x1e2632)
+#define CAL_COLOR_PAPER_SOFT	KL_RGB(0x56606f)
+
 /* Where the parts of a frame are. */
 struct view_layout {
 	struct kl_rect sidebar;
@@ -2637,7 +2641,7 @@ view_page(
 	weekday = cal_weekday(date);
 	band = style->theme->accent;
 	band_ink = style->theme->accent_ink;
-	ink = style->theme->text;
+	ink = CAL_COLOR_PAPER_TEXT;
 	if (weekday == 0) {
 		band = KL_RGB(0xe5484d);
 		band_ink = CAL_COLOR_WHITE;
@@ -2670,7 +2674,7 @@ view_page(
 	view_centred(&page_style, image->width / 2, 42, text, 20U, 1, band_ink);
 	(void)snprintf(text, sizeof(text), "%d", date->day);
 	view_centred(&page_style, image->width / 2, 196, text, 118U, 1, ink);
-	view_centred(&page_style, image->width / 2, 240, cal_weekday_label(weekday), 22U, 0, style->theme->text_secondary);
+	view_centred(&page_style, image->width / 2, 240, cal_weekday_label(weekday), 22U, 0, CAL_COLOR_PAPER_SOFT);
 
 	/* The page's lower edge, a faint line. */
 	rect.y = image->height - 2;

@@ -2092,6 +2092,10 @@ position_height_read(
 	const struct css_style *style;
 	int split;
 
+	/* In quirks mode, a box of an auto height passes it on. */
+	if (tree->document != NULL && tree->document->quirks == DOM_QUIRKS)
+		return 1;
+
 	/* A percentage of it. */
 	style = box->style;
 	if (css_length_relative(&style->height) || css_length_relative(&style->min_height) || css_length_relative(&style->max_height))
@@ -2127,9 +2131,9 @@ position_height_unread(
 	if (box->replaced || box->style->aspect_ratio > 0.0f)
 		return 0;
 
-	/* A block that splits an inline passes its containing block's height on. */
+	/* A block that splits an inline passes its containing block's height on, as every block of an auto height does in quirks mode. */
 	split = layout_inline_split(box);
-	if (split)
+	if (split || (tree->document != NULL && tree->document->quirks == DOM_QUIRKS))
 		return 0;
 
 	/* What the height reaches. */

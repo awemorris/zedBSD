@@ -13,8 +13,8 @@
  *
  * What the fake service counts as sent is what would reach the receivers; it
  * must never be two unless the user chose to send again.  W1 to W6 are the
- * cases of the adapter; K1 kills the sender at every step, in a child that is
- * this program run again.
+ * cases of the adapter and X1 to X5 those of attachments; K1 kills the sender
+ * at every step, in a child that is this program run again.
  *
  * A failed check prints the line alone: no id, name or URL goes to the output.
  */
@@ -34,6 +34,7 @@
 #include "userland/desktop/mailsync/waiting.h"
 
 #include <arpa/inet.h>
+#include <openssl/sha.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -71,6 +72,30 @@
 #define SEND_FOLDERS \
 	"{\"id\":\"F-DR\",\"name\":\"Drafts\",\"well_known\":\"drafts\",\"parent\":null,\"unread\":0}," \
 	"{\"id\":\"F-SE\",\"name\":\"Sent Items\",\"well_known\":\"sentitems\",\"parent\":null,\"unread\":0}"
+
+/* A piece of an upload and the most attachments, as graph-attach.c has them. */
+#define PIECE		3932160U
+#define SUM_MAX		26214400U
+
+/* One attachment of a made message: its name as the header writes it, and as it is. */
+struct made_file {
+	const char *written;
+	const char *name;
+	size_t size;
+};
+
+/* Two share a name; one name is Japanese. */
+static const struct made_file g_files[] = {
+	{ "same.bin", "same.bin", 1024U },
+	{ "%E6%97%A5%E6%9C%AC%E8%AA%9E.pdf", "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e.pdf", 3500000U },
+	{ "same.bin", "same.bin", 12U * 1048576U }
+};
+
+/* The smaller message of K1: one request and two pieces. */
+static const struct made_file g_two_files[] = {
+	{ "a.bin", "a.bin", 1024U },
+	{ "b.bin", "b.bin", PIECE + 4096U }
+};
 
 /* A short message with an encoded subject and three receivers. */
 static const char g_letter[] =
@@ -253,7 +278,7 @@ serve(
 	control_call("POST", "/reset", "{}", NULL);
 	control_call("POST", "/plan", "[]", NULL);
 	/* accountd-fake gives a new token after a 401, so any one is taken. */
-	control_call("POST", "/tokens", "{\"valid\":null}", NULL);
+	control_call("POST", "/tokens", "{\"valid\":null,\"plain_paths\":[\"^/upload/\"]}", NULL);
 	free(command);
 }
 
@@ -393,16 +418,19 @@ env_open(
 	struct ol_session_options options;
 	struct ol_service service;
 	const struct mail_remote *remote;
-	const char *hosts[1];
+	const char *hosts[2];
 	char path[700];
 	char base[128];
 	char host[64];
+	char other[64];
 	unsigned damaged;
 	int error;
 
 	(void)snprintf(base, sizeof(base), "https://127.0.0.1:%u/v1.0", g_service_port);
 	(void)snprintf(host, sizeof(host), "127.0.0.1:%u", g_service_port);
+	(void)snprintf(other, sizeof(other), "localhost:%u", g_service_port);
 	hosts[0] = host;
+	hosts[1] = other;	/* the session takes both: only the adapter keeps to the base's host */
 
 	(void)snprintf(path, sizeof(path), "%s/data.db", env->directory);
 	damaged = 0U;
@@ -415,7 +443,7 @@ env_open(
 	service.service = KL_ONLINE_SERVICE_MICROSOFT_WORK;
 	service.base = base;
 	service.hosts = hosts;
-	service.host_count = 1U;
+	service.host_count = 2U;
 	service.ca_file = g_ca_file;
 	service.name = OL_NAME_USER;
 	memset(&options, 0, sizeof(options));
@@ -929,6 +957,32 @@ test_w6(void)
 	free(large);
 }
 
+/* Runs this program again as a sender stopped at its step. */
+static pid_t
+child_start(
+	const struct send_env *env,
+	int step_number)
+{
+	char step_text[16];
+	char time_text[32];
+	char port_text[16];
+	char control_text[16];
+	pid_t child;
+
+	(void)snprintf(step_text, sizeof(step_text), "%d", step_number);
+	(void)snprintf(time_text, sizeof(time_text), "%lld", (long long)g_now);
+	(void)snprintf(port_text, sizeof(port_text), "%u", g_service_port);
+	(void)snprintf(control_text, sizeof(control_text), "%u", g_control_port);
+	(void)fflush(NULL);
+	child = fork();
+	if (child == 0) {
+		(void)execl(g_program, g_program, env->directory, g_ca_file, port_text, control_text,
+			    step_text, time_text, (char *)NULL);
+		_exit(2);
+	}
+	return child;
+}
+
 /*
  * Kills the sender at every step, with a reply that comes, one that is cut,
  * and a cut one of a service that still shows the draft.
@@ -939,10 +993,6 @@ test_k1(void)
 	static const char *const names[] = { "reply=comes", "reply=cut", "reply=cut draft-stays" };
 	struct send_env env;
 	struct counts counts;
-	char step_text[16];
-	char time_text[32];
-	char port_text[16];
-	char control_text[16];
 	pid_t child;
 	int mode;
 	int status;
@@ -959,17 +1009,7 @@ test_k1(void)
 				fault(SEND_PATH, "\"cut_after\":true", 1);
 			queue_short(&env);
 			env_close(&env);
-			(void)snprintf(step_text, sizeof(step_text), "%d", n);
-			(void)snprintf(time_text, sizeof(time_text), "%lld", (long long)g_now);
-			(void)snprintf(port_text, sizeof(port_text), "%u", g_service_port);
-			(void)snprintf(control_text, sizeof(control_text), "%u", g_control_port);
-			(void)fflush(NULL);
-			child = fork();
-			if (child == 0) {
-				(void)execl(g_program, g_program, env.directory, g_ca_file, port_text, control_text,
-					    step_text, time_text, (char *)NULL);
-				_exit(2);
-			}
+			child = child_start(&env, n);
 			CHECK(child > 0 && waitpid(child, &status, 0) == child);
 			CHECK(WIFEXITED(status) && (WEXITSTATUS(status) == 7 || WEXITSTATUS(status) == 0));
 			if (WEXITSTATUS(status) == 0)
@@ -991,6 +1031,419 @@ test_k1(void)
 		CHECK(completed != 0);
 		printf("K1 %s: killed at each of %d steps\n", names[mode], steps);
 	}
+}
+
+/* ----- messages with attachments ----- */
+
+/* The bytes of one made attachment. */
+static unsigned char *
+file_bytes(
+	const struct made_file *file,
+	size_t index)
+{
+	unsigned char *bytes;
+	size_t at;
+
+	bytes = malloc(file->size + 1U);
+	CHECK(bytes != NULL);
+	for (at = 0U; at < file->size; at++)
+		bytes[at] = (unsigned char)(at * 7U + at / 4096U + index);
+	return bytes;
+}
+
+/*
+ * A message of words (and more lines of them when asked), a picture inside
+ * the words, and the attachments.
+ */
+static char *
+made_message(
+	const struct made_file *files,
+	size_t count,
+	size_t words,
+	size_t *length)
+{
+	static const char head[] =
+		"From: me@example.invalid\r\n"
+		"To: a@example.invalid, b@example.invalid, c@example.invalid\r\n"
+		"Subject: files\r\n"
+		"Message-ID: " LETTER_MID "\r\n"
+		"MIME-Version: 1.0\r\n"
+		"Content-Type: multipart/mixed; boundary=\"cut-here\"\r\n"
+		"\r\n"
+		"--cut-here\r\n"
+		"Content-Type: text/plain; charset=utf-8\r\n"
+		"\r\n"
+		"body\r\n";
+	static const char picture[] =
+		"--cut-here\r\n"
+		"Content-Type: image/png\r\n"
+		"Content-ID: <picture@example.invalid>\r\n"
+		"Content-Disposition: inline\r\n"
+		"Content-Transfer-Encoding: base64\r\n"
+		"\r\n"
+		"iVBORw0KGgo=\r\n";
+	unsigned char *bytes;
+	char *message;
+	char *text;
+	size_t room;
+	size_t encoded;
+	size_t used;
+	size_t at;
+	size_t line;
+	size_t index;
+
+	room = sizeof(head) + sizeof(picture) + words + words / 16U + 1024U;
+	for (index = 0U; index < count; index++)
+		room += (files[index].size / 3U + 2U) * 4U * 80U / 76U + 512U;
+	message = malloc(room);
+	CHECK(message != NULL);
+	memcpy(message, head, sizeof(head) - 1U);
+	used = sizeof(head) - 1U;
+	for (at = 0U; at < words; at++) {
+		message[used++] = 'w';
+		if (at % 70U == 69U) {
+			message[used++] = '\r';
+			message[used++] = '\n';
+		}
+	}
+	memcpy(message + used, "\r\n", 2U);
+	used += 2U;
+	memcpy(message + used, picture, sizeof(picture) - 1U);
+	used += sizeof(picture) - 1U;
+
+	for (index = 0U; index < count; index++) {
+		used += (size_t)snprintf(message + used, room - used,
+					 "--cut-here\r\n"
+					 "Content-Type: application/octet-stream\r\n"
+					 "Content-Disposition: attachment; filename*=UTF-8''%s\r\n"
+					 "Content-Transfer-Encoding: base64\r\n"
+					 "\r\n",
+					 files[index].written);
+		bytes = file_bytes(&files[index], index);
+		encoded = (files[index].size + 2U) / 3U * 4U + 1U;
+		text = malloc(encoded);
+		CHECK(text != NULL);
+		encoded = ml_base64_encode(bytes, files[index].size, text, encoded);
+		for (at = 0U; at < encoded; at += line) {
+			line = encoded - at;
+			if (line > 76U)
+				line = 76U;
+			memcpy(message + used, text + at, line);
+			used += line;
+			memcpy(message + used, "\r\n", 2U);
+			used += 2U;
+		}
+		free(text);
+		free(bytes);
+	}
+	used += (size_t)snprintf(message + used, room - used, "--cut-here--\r\n");
+	CHECK(used < room);
+	*length = used;
+	return message;
+}
+
+/* Whether what was sent carries exactly the message's attachments. */
+static int
+sent_files_are(
+	const struct made_file *files,
+	size_t count)
+{
+	struct mj_value *root;
+	struct mj_value *list;
+	struct mj_value *element;
+	unsigned char digest[SHA256_DIGEST_LENGTH];
+	unsigned char *bytes;
+	char hex[SHA256_DIGEST_LENGTH * 2U + 1U];
+	char size_text[32];
+	size_t index;
+	size_t at;
+	int same;
+
+	root = control_get("/data");
+	list = ol_json_array(mj_get(root, "sent_files"), LETTER_MID);
+	CHECK(list != NULL);
+	same = 1;
+	element = list->child;
+	for (index = 0U; index < count && same != 0; index++) {
+		if (element == NULL) {
+			same = 0;
+			break;
+		}
+		bytes = file_bytes(&files[index], index);
+		(void)SHA256(bytes, files[index].size, digest);
+		free(bytes);
+		for (at = 0U; at < SHA256_DIGEST_LENGTH; at++)
+			(void)snprintf(hex + at * 2U, 3U, "%02x", digest[at]);
+		(void)snprintf(size_text, sizeof(size_text), "%zu", files[index].size);
+		CHECK(element->child != NULL && element->child->next != NULL && element->child->next->next != NULL);
+		same = strcmp(element->child->text, files[index].name) == 0 &&
+		       strcmp(element->child->next->text, size_text) == 0 &&
+		       strcmp(element->child->next->next->text, hex) == 0;
+		element = element->next;
+	}
+	if (element != NULL)
+		same = 0;
+	mj_free(root);
+	return same;
+}
+
+/* How many requests of one kind the service got, and whether a credential went to an upload. */
+static int64_t
+method_count(
+	const char *method)
+{
+	struct mj_value *root;
+	struct mj_value *counts;
+	struct mj_value *element;
+	int64_t total;
+	int64_t number;
+	size_t length;
+
+	root = control_get("/stats");
+	counts = ol_json_object(root, "counts");
+	CHECK(counts != NULL);
+	length = strlen(method);
+	total = 0;
+	for (element = counts->child; element != NULL; element = element->next) {
+		if (strncmp(element->key, method, length) != 0)
+			continue;
+		CHECK(ol_json_integer(counts, element->key, &number) == 0);
+		total += number;
+	}
+	mj_free(root);
+	return total;
+}
+
+static int64_t
+upload_auth(void)
+{
+	struct mj_value *root;
+	int64_t number;
+
+	root = control_get("/data");
+	CHECK(ol_json_integer(root, "upload_auth", &number) == 0);
+	mj_free(root);
+	return number;
+}
+
+/* A rule for one method and path, from the given request on. */
+static void
+fault_at(
+	const char *method,
+	const char *path,
+	const char *what,
+	int from,
+	int count)
+{
+	char rules[512];
+
+	(void)snprintf(rules, sizeof(rules),
+		       "[{\"when\":{\"method\":\"%s\",\"path\":\"%s\",\"from\":%d,\"count\":%d},\"do\":{%s}}]",
+		       method, path, from, count, what);
+	plan(rules);
+}
+
+#define ATTACH_PATH	"/attachments$"
+#define SESSION_PATH	"/createUploadSession$"
+#define UPLOAD_PATH	"^/upload/"
+
+/*
+ * Sends the message of three attachments with one fault and checks that it
+ * arrives once with each of them once.
+ */
+static void
+send_files(
+	const char *extra,
+	const char *method,
+	const char *path,
+	const char *what,
+	int from,
+	int count,
+	int drafts)
+{
+	struct send_env env;
+	struct counts counts;
+	char *message;
+	size_t length;
+
+	message = made_message(g_files, 3U, 0U, &length);
+	scenario(&env, extra);
+	if (what != NULL)
+		fault_at(method, path, what, from, count);
+	queue_letter(&env, message, length);
+	drive(&env);
+	CHECK(is_done(&env));
+	counts_take(&counts);
+	CHECK(counts.delivered == 1);
+	CHECK(counts.drafts_made == drafts);
+	CHECK(counts.drafts_left == 0);
+	CHECK(sent_files_are(g_files, 3U));
+	CHECK(upload_auth() == 0);
+	env_close(&env);
+	free(message);
+}
+
+/* Attachments of each size go in, each once. */
+static void
+test_x1(void)
+{
+	send_files(NULL, NULL, NULL, NULL, 0, 0, 1);
+}
+
+/* No credential goes to an upload, and no byte to another host. */
+static void
+test_x2(void)
+{
+	struct send_env env;
+	struct counts counts;
+	char *message;
+	size_t length;
+
+	message = made_message(g_files, 3U, 0U, &length);
+	scenario(&env, "\"bad_upload_host\":true");
+	queue_letter(&env, message, length);
+	drive(&env);
+	CHECK(!is_done(&env));
+	counts_take(&counts);
+	CHECK(counts.delivered == 0);
+	CHECK(method_count("PUT ") == 0);
+	env_close(&env);
+	free(message);
+}
+
+/* A cut answer does not add an attachment twice. */
+static void
+test_x3(void)
+{
+	/* The small one's request, the session's, the one piece that ends a file. */
+	send_files(NULL, "POST", ATTACH_PATH, "\"cut_after\":true", 1, 1, 1);
+	send_files(NULL, "POST", SESSION_PATH, "\"cut_after\":true", 1, 1, 1);
+	send_files(NULL, "PUT", UPLOAD_PATH, "\"cut_after\":true", 1, 1, 1);
+
+	/* A draft that does not hold what it should is made again. */
+	send_files("\"rename_once\":true", "POST", SESSION_PATH, "\"cut_before\":true", 1, 1, 2);
+}
+
+/* Pieces that fail are sent again, from the start of their file. */
+static void
+test_x4(void)
+{
+	send_files(NULL, "PUT", UPLOAD_PATH, "\"cut_before\":true", 3, 2, 1);
+	send_files(NULL, "PUT", UPLOAD_PATH, "\"status\":503,\"reason\":\"ServiceUnavailable\"", 3, 2, 1);
+	send_files(NULL, "PUT", UPLOAD_PATH, "\"status\":429,\"reason\":\"TooManyRequests\",\"retry_after\":1", 3, 1, 1);
+	send_files(NULL, "PUT", UPLOAD_PATH, "\"cut_before\":true", 2, 4, 1);
+}
+
+/* What no draft and no attachment can carry asks for nothing. */
+static void
+test_x5(void)
+{
+	static const struct made_file many[] = {
+		{ "c.bin", "c.bin", SUM_MAX / 2U },
+		{ "d.bin", "d.bin", SUM_MAX / 2U + 1U }
+	};
+	struct send_env env;
+	struct counts counts;
+	char *message;
+	size_t length;
+	int turn;
+
+	for (turn = 0; turn < 2; turn++) {
+		/* The attachments too large, then the words. */
+		if (turn == 0)
+			message = made_message(many, 2U, 0U, &length);
+		else
+			message = made_message(g_two_files, 1U, 3000000U, &length);
+		scenario(&env, NULL);
+		queue_letter(&env, message, length);
+		drive(&env);
+		CHECK(is_blocked(&env, "large"));
+		counts_take(&counts);
+		CHECK(counts.requests == 0);
+		CHECK(counts.delivered == 0);
+		env_close(&env);
+		free(message);
+	}
+}
+
+/* A list of attachments that goes on at another host is not asked for there. */
+static void
+test_x6(void)
+{
+	struct send_env env;
+	struct counts counts;
+	char extra[160];
+	char *message;
+	size_t length;
+
+	message = made_message(g_files, 3U, 0U, &length);
+	(void)snprintf(extra, sizeof(extra), "\"bad_attach_next\":\"https://localhost:%u/v1.0/elsewhere\"",
+		       g_service_port);
+	scenario(&env, extra);
+	fault_at("POST", ATTACH_PATH, "\"cut_after\":true", 1, 1);
+	queue_letter(&env, message, length);
+	drive(&env);
+	CHECK(!is_done(&env));
+	CHECK(method_count("GET /v1.0/elsewhere") == 0);
+	counts_take(&counts);
+	CHECK(counts.delivered == 0);
+	env_close(&env);
+	free(message);
+}
+
+/* Kills the sender at every step while the attachments go in. */
+static void
+test_k2(void)
+{
+	static const char *const names[] = { "files reply=comes", "files attach=cut", "files piece=cut" };
+	struct send_env env;
+	struct counts counts;
+	char *message;
+	size_t length;
+	pid_t child;
+	int mode;
+	int completed;
+	int steps;
+	int status;
+	int n;
+
+	message = made_message(g_two_files, 2U, 0U, &length);
+	for (mode = 0; mode < 3; mode++) {
+		completed = 0;
+		steps = 0;
+		for (n = 1; n < 200 && completed == 0; n++) {
+			scenario(&env, NULL);
+			if (mode == 1)
+				fault_at("POST", ATTACH_PATH, "\"cut_after\":true", 1, 1);
+			if (mode == 2)
+				fault_at("PUT", UPLOAD_PATH, "\"cut_after\":true", 2, 1);
+			queue_letter(&env, message, length);
+			env_close(&env);
+			child = child_start(&env, n);
+			CHECK(child > 0 && waitpid(child, &status, 0) == child);
+			CHECK(WIFEXITED(status) && (WEXITSTATUS(status) == 7 || WEXITSTATUS(status) == 0));
+			if (WEXITSTATUS(status) == 0)
+				completed = 1;
+			else
+				steps = n;
+
+			g_now += 100000;
+			env_open(&env);
+			drive(&env);
+			counts_take(&counts);
+			CHECK(counts.delivered <= 1);
+			CHECK(counts.delivered == 1 || is_blocked(&env, "unknown"));
+			CHECK(is_done(&env) || is_blocked(&env, "unknown"));
+			CHECK(counts.delivered == 0 || sent_files_are(g_two_files, 2U));
+			CHECK(counts.dropped_sent == 0);
+			CHECK(counts.drafts_left <= 1);
+			CHECK(upload_auth() == 0);
+			env_close(&env);
+		}
+		CHECK(completed != 0);
+		printf("K1 %s: killed at each of %d steps\n", names[mode], steps);
+	}
+	free(message);
 }
 
 /* Waits for accountd to tell its accounts. */
@@ -1056,6 +1509,13 @@ main(
 	test_w5();
 	test_w6();
 	test_k1();
+	test_x1();
+	test_x2();
+	test_x3();
+	test_x4();
+	test_x5();
+	test_x6();
+	test_k2();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-graph-send: all tests passed\n");

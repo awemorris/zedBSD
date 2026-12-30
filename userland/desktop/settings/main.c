@@ -277,6 +277,7 @@ main(
 	se_machine_open(&main_app);
 	se_network_open(&main_app);
 	se_look_open(&main_app, main_window.display);
+	kl_window_set_title(main_window.kui, kl_tr("Settings"));
 	se_sound_open(&main_app);
 
 	/* The desktop's appearance: the colours of the one told now, and a frame again when it changes (light under a compositor without it). */

@@ -1,6 +1,22 @@
 # The wayland domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	锁定屏幕
+msg	Files	文件
+msg	Browser	浏览器
+msg	Mail	邮件
+msg	Calendar	日历
+msg	Phone	电话
+msg	Notes	笔记
+msg	Photos	照片
+msg	Music	音乐
+msg	Text Editor	文本编辑器
+msg	Remote Desktop	远程桌面
+msg	Terminal	终端
+msg	Image Viewer	图像查看器
+msg	Video Player	视频播放器
+msg	PDF Viewer	PDF 查看器
+msg	Installer	安装程序
+msg	System Monitor	系统监视器
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	注销
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068

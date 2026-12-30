@@ -1,5 +1,6 @@
 # The files domain's texts in fr (mk/tools/tr.py update).
 # userland/desktop/locale/files.keys:3
+msg	Files	Fichiers
 msg	Today	Aujourd'hui
 # userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	Dossier personnel
@@ -74,7 +75,7 @@ msg	This folder can't be opened.	Impossible d'ouvrir ce dossier.
 # userland/desktop/files/ui-grid.c:111
 msg	Recent items are not kept	Les éléments récents ne sont pas conservés
 # userland/desktop/files/ui-grid.c:111
-msg	Turn on Keep recent items in Settings > Storage.	Activez Conserver les éléments récents dans Réglages > Stockage.
+msg	Turn on Keep recent items in Settings > Storage.	Activez Conserver les éléments récents dans Paramètres > Stockage.
 # userland/desktop/files/ui-grid.c:117
 msg	Nothing here	Rien ici
 # userland/desktop/files/ui-grid.c:423, userland/desktop/files/ui-list.c:589, userland/desktop/files/ui-preview.c:699

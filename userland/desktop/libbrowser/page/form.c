@@ -376,6 +376,53 @@ page_control_select_all(
 }
 
 /*
+ * Selects all the options of the list box with the focus: from the first to the last that a person can choose, as a
+ * move with Shift does, telling input and change.  One that is not multiple keeps its selection.  *handled says that a
+ * list box has the focus, so nothing else is to be selected.
+ */
+int
+page_list_select_all(
+	struct page *page,
+	int *handled)
+{
+	struct dom_element *select;
+	struct dom_element *first;
+	struct dom_element *last;
+	int changed;
+
+	/* Only a select shown as rows (a closed one has no selection of its own to extend). */
+	*handled = 0;
+	select = page_focused_element(page);
+	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows(select) == 0)
+		return 0;
+	*handled = 1;
+
+	/* A single one holds one option, and a disabled one cannot be changed. */
+	if (dom_attribute_ascii(select, "multiple") == NULL || bind_element_disabled(select))
+		return 0;
+
+	/* The ends of the range. */
+	first = page_select_step(page, select, NULL, PAGE_SELECT_FIRST);
+	last = page_select_step(page, select, NULL, PAGE_SELECT_LAST);
+	if (first == NULL || last == NULL)
+		return 0;
+
+	/* All between them, which the next keys start from. */
+	dom_select_remember(select);
+	changed = dom_select_choose(select, last, first, DOM_SELECT_RANGE);
+	page->list_anchor = first;
+	page->list_end = last;
+	if (!changed)
+		return 0;
+
+	/* The change is told here: a release of the button tells only what comes after it. */
+	dom_select_remember(select);
+
+	/* Reports how telling the change ended. */
+	return page_select_changed(page, select);
+}
+
+/*
  * Selects what the keyboard's focus selects when Tab reaches a text
  * control: all of a field's value (a read-only one's too), while a textarea
  * keeps the selection it had when the focus left it, at first its start.
@@ -6821,6 +6868,10 @@ form_paint_selection(
 	int rtl;
 	int found;
 	int error;
+
+	/* A ::selection rule's colors are drawn with the field's text. */
+	if (tree->selection_control == element)
+		return 0;
 
 	/* The control's box, without which nothing is drawn. */
 	control = element->control;

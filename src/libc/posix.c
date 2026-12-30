@@ -9343,7 +9343,11 @@ void
 exit(
 	int status)
 {
+	extern void __libc_exit_enter(void);
 	extern void __libc_run_exit_handlers(void);
+
+	/* Waits here while another thread is ending the process. */
+	__libc_exit_enter();
 
 	/* Destroys the caller's thread-local objects, which C++ puts before every static one. */
 	if (__pthread_run_thread_objects != NULL)

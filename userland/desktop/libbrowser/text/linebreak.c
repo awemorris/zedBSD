@@ -9,13 +9,14 @@
  * Where a line may break: UAX #14 adjacent two-character line-breaking rules
  * (Unicode 15.1.0) with CSS Text Level 3 section 5.3 adjustments.
  *
- * Omitted UAX #14 rules: general LB9 combining marks, LB15a, LB15b, LB19a,
- * LB20a, LB28a, and multi-character lookahead rules (including full LB25).
+ * Omitted UAX #14 rules: general LB9 combining marks, LB15a, LB15b, LB20a,
+ * LB28a, and multi-character lookahead rules (including full LB25).
  *
  * Both-ASCII pairs use the dedicated ASCII path before the Unicode class
  * table.  Breaks after collapsible whitespace and zero width space are
  * allowed directly, and quotation marks matched by linebreak_is_quote stay
- * with their neighbors.  Other pairs are classified from Unicode 15.1.0
+ * with their neighbors, but outside a pair of them with East Asian
+ * characters on both sides a line may break (LB19a).  Other pairs are classified from Unicode 15.1.0
  * LineBreak.txt and EastAsianWidth.txt tables and decided by adjacent
  * two-character UAX #14 rules.
  *
@@ -36,6 +37,9 @@
 
 /* Bit ORed into a separator or closing mark preceded by a numeric sequence (UAX #14 LB25). */
 #define LINEBREAK_NU_FLAG	0x40000000U
+
+/* Bit ORed into an opening quotation mark with an East Asian character after it, or a closing one with such a one before it (UAX #14 LB19a). */
+#define LINEBREAK_QUOTE_FLAG	0x20000000U
 
 static uint32_t linebreak_strip_flags(uint32_t c);
 static int linebreak_has_nu_flag(uint32_t c);
@@ -60,6 +64,8 @@ static int linebreak_no_break_after(uint32_t c);
 static int linebreak_is_glue(uint32_t c);
 static int linebreak_beside_dash(uint32_t before, uint32_t after);
 static int linebreak_is_quote(uint32_t c);
+static int linebreak_quote_break(uint32_t before, uint32_t after, int flags);
+static int linebreak_is_wide(uint32_t c);
 static int linebreak_is_unspaced(uint32_t c);
 static int linebreak_cluster_break(uint32_t before, uint32_t after);
 
@@ -135,9 +141,11 @@ text_break_between(
 
 	/* Quotation marks handled by linebreak_is_quote stay with their neighbors. */
 	quote_before = linebreak_is_quote(raw_before);
-	quote_after = linebreak_is_quote(after);
-	if (quote_before || quote_after)
-		return 0;
+	quote_after = linebreak_is_quote(linebreak_strip_flags(after));
+	if (quote_before || quote_after) {
+		allowed = linebreak_quote_break(before, after, flags);
+		return allowed;
+	}
 
 	/* Two Thai or Lao letters break between the clusters of their writing (the range is tested first, so other text pays no more). */
 	if (after >= 0x0e00U && after <= 0x0effU) {
@@ -168,6 +176,7 @@ text_break_previous(
 	int nu_ctx;
 	int ri_before;
 	int ri_after;
+	int wide;
 	enum linebreak_class before_cls;
 	enum linebreak_class code_cls;
 
@@ -182,6 +191,14 @@ text_break_previous(
 	/* Extracts the underlying code point and any LB25 numeric-context flag. */
 	nu_ctx = linebreak_has_nu_flag(before);
 	raw_before = linebreak_strip_flags(before);
+
+	/* A closing quotation mark after an East Asian character. */
+	if (code_point == 0x2019U || code_point == 0x201dU || code_point == 0xbbU || code_point == 0x203aU) {
+		wide = linebreak_is_wide(raw_before);
+		if (wide)
+			return code_point | LINEBREAK_QUOTE_FLAG;
+		return code_point;
+	}
 
 	/* A second Regional Indicator completes a flag pair so a break may follow it (UAX #14 LB30a). */
 	ri_after = linebreak_is_ri(code_point);
@@ -215,6 +232,34 @@ text_break_previous(
 }
 
 /*
+ * Gives what stands for a code point after another: an opening quotation mark
+ * is marked when the text after it (units) starts with an East Asian
+ * character, so a line may break before the mark.
+ */
+uint32_t
+text_break_next(
+	uint32_t code_point,
+	const uint16_t *units,
+	size_t count)
+{
+	uint32_t following;
+	int wide;
+
+	/* Only an opening quotation mark with text after it. */
+	if (code_point != 0x2018U && code_point != 0x201cU && code_point != 0xabU && code_point != 0x2039U)
+		return code_point;
+	if (count == 0)
+		return code_point;
+
+	/* The character after it. */
+	(void)wb_utf16_decode(units, count, &following);
+	wide = linebreak_is_wide(following);
+	if (wide)
+		return code_point | LINEBREAK_QUOTE_FLAG;
+	return code_point;
+}
+
+/*
  * Tells whether a line may break between two code points where words are
  * kept whole (word-break: keep-all): where they may break otherwise, but
  * not between two letters, CJK or not; beside CJK punctuation, after a
@@ -228,6 +273,8 @@ text_break_keep_all(
 {
 	uint32_t raw_before;
 	int may_break;
+	int quote_before;
+	int quote_after;
 	int space;
 	int dash;
 	int cjk_before;
@@ -241,6 +288,12 @@ text_break_keep_all(
 	may_break = text_break_between(before, after, flags);
 	if (!may_break)
 		return 0;
+
+	/* Beside a quotation mark, where a line may break only outside it between East Asian characters. */
+	quote_before = linebreak_is_quote(linebreak_strip_flags(before));
+	quote_after = linebreak_is_quote(linebreak_strip_flags(after));
+	if (quote_before || quote_after)
+		return 1;
 
 	/* Strips any internal context flag before inspecting the previous character. */
 	raw_before = linebreak_strip_flags(before);
@@ -353,7 +406,7 @@ text_justifies_beside(
 	return cjk;
 }
 
-/* Removes the LB25 numeric-context bit while preserving sentinel values. */
+/* Removes the context bits (LB25's and LB19a's) while preserving sentinel values. */
 static uint32_t
 linebreak_strip_flags(
 	uint32_t c)
@@ -362,8 +415,8 @@ linebreak_strip_flags(
 	if ((c & 0x80000000U) != 0U)
 		return c;
 
-	/* Clears the numeric-context bit from an ordinary code point. */
-	return c & ~LINEBREAK_NU_FLAG;
+	/* Clears the context bits from an ordinary code point. */
+	return c & ~(LINEBREAK_NU_FLAG | LINEBREAK_QUOTE_FLAG);
 }
 
 /* Reports whether a previous-state value carries the LB25 numeric-context bit. */
@@ -1068,6 +1121,66 @@ linebreak_beside_dash(
 
 	/* Not beside a dash break point. */
 	return 0;
+}
+
+/*
+ * Tells whether a line may break beside a quotation mark: only outside a mark
+ * with East Asian characters on both sides, before an opening one or after a
+ * closing one (UAX #14 LB19 and LB19a).
+ */
+static int
+linebreak_quote_break(
+	uint32_t before,
+	uint32_t after,
+	int flags)
+{
+	enum linebreak_class cls;
+	uint32_t raw_before;
+	int wide;
+	int allowed;
+
+	/* Before an opening mark: after an East Asian character that is no opening bracket. */
+	if ((after & LINEBREAK_QUOTE_FLAG) != 0U) {
+		raw_before = linebreak_strip_flags(before);
+		wide = linebreak_is_wide(raw_before);
+		if (!wide)
+			return 0;
+		cls = linebreak_class_of(raw_before);
+		if (cls == LB_OP || cls == LB_OP_EA)
+			return 0;
+		return 1;
+	}
+
+	/* After a closing mark: before an East Asian character that may begin a line (a sign of money or a percent sign may here). */
+	if ((before & 0x80000000U) == 0U && (before & LINEBREAK_QUOTE_FLAG) != 0U) {
+		wide = linebreak_is_wide(after);
+		if (!wide)
+			return 0;
+		cls = linebreak_class_of(after);
+		if (cls == LB_PR || cls == LB_PO)
+			return 1;
+		allowed = linebreak_pair_breaks(0x4e00U, after, 0, flags);
+		return allowed;
+	}
+
+	/* Beside any other, never. */
+	return 0;
+}
+
+/* Tells whether a code point is as wide as an ideograph: CJK, or a picture. */
+static int
+linebreak_is_wide(
+	uint32_t c)
+{
+	int cjk;
+
+	/* The emoji. */
+	if (c >= 0x1f300U && c <= 0x1faffU)
+		return 1;
+
+	/* The rest are the CJK blocks. */
+	cjk = linebreak_is_cjk(c);
+	return cjk;
 }
 
 /* Tells whether a character is a quotation mark that stays with its neighbors. */

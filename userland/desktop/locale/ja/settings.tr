@@ -1624,7 +1624,7 @@ msg	Recent items	最近の項目
 # userland/desktop/settings/page-storage.c:376
 msg	The files applications opened lately, shown in Files' Recents.	最近アプリケーションで開いたファイル（「ファイル」の「最近使った項目」に表示）。
 # userland/desktop/settings/page-storage.c:377
-msg	Keep recent items	最近の項目を記録する
+msg	Keep recent items	最近使った項目を記録する
 # userland/desktop/settings/page-storage.c:382
 msg	Turning this off clears the list.	オフにすると一覧が消去されます。
 # userland/desktop/settings/page-updates.c:62

@@ -13,8 +13,10 @@
  * at whole pixel sizes: a sans font (Inter), a monospace font (JetBrains
  * Mono) and a fallback for the characters the others lack (Droid Sans
  * Fallback, for Japanese).  Serif maps to the sans font until the image has
- * a serif font.  Bold is the regular glyph widened by a pixel; there is no
- * kerning.  The only shaping is a face's ligatures (text_ligature): a run
+ * a serif font.  Bold is the regular glyph widened by a pixel.  Two glyphs of
+ * one face that follow one another take the kerning of its file (kern.c),
+ * which text_shaped_glyph adds to the first one's advance.  The only shaping
+ * is a face's ligatures (text_ligature): a run
  * of characters its standard or required ligatures draw as one glyph (an
  * icon font's name of an icon), which the layout measures and the painting
  * draws by the glyph's number.  The layout, the painting and the caret take
@@ -202,6 +204,9 @@ struct text_bytes {
 	size_t counted;
 	/* Whether data is the file's read-only mapping (wb_os_file_map) rather than heap, which the release tells apart. */
 	int mapped;
+	/* The file's kerning (kern.c) once kern_read is set: NULL when it has none. */
+	struct text_kern *kern;
+	int kern_read;
 };
 
 /*
@@ -384,7 +389,8 @@ struct text_chain {
  * letter (the extra spacing after each grapheme cluster of a form control's
  * text, in 1/64 pixels; 0 for page text, ignored by shaping and the glyph
  * cache), and whether its glyphs lean (an italic or oblique style), which
- * those of a face declared as italic do not do again.
+ * those of a face declared as italic do not do again, and whether its pairs of
+ * glyphs are not kerned (no_kern).
  */
 struct text_font {
 	int face;
@@ -397,6 +403,7 @@ struct text_font {
 	int default_face;
 	int letter;
 	int slant;
+	int no_kern;
 };
 
 /*
@@ -615,7 +622,7 @@ int text_glyph(struct text_system *system, const struct text_font *font, uint32_
 unsigned text_glyph_cached(struct text_system *system, const struct text_font *font, uint32_t code_point);
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
-int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);
+int text_font_char_widths(struct text_system *system, const struct text_font *font, float *average, int *maximum);
 unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
 int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
 int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, int required_only, uint32_t *glyph, size_t *units);
@@ -664,11 +671,13 @@ enum text_break_flags {
  *
  * text_break_previous returns an opaque state value that may carry internal
  * context flags or sentinel markers rather than a raw Unicode code point;
- * pass it only to text_break_* and text_justifies_beside.
+ * pass it only to text_break_* and text_justifies_beside.  text_break_next
+ * likewise, for the second code point of text_break_between.
  */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after, int flags);
 uint32_t text_break_previous(uint32_t before, uint32_t code_point);
+uint32_t text_break_next(uint32_t code_point, const uint16_t *units, size_t count);
 int text_break_keep_all(uint32_t before, uint32_t after, int flags);
 int text_break_letters(uint32_t before, uint32_t after, int flags);
 int text_justifies_beside(uint32_t code_point);
@@ -790,11 +799,27 @@ struct text_shape_walk {
 	unsigned order_count;
 	unsigned order_at;
 	unsigned order_covered;
+	/* The glyph of the character after the last one measured, found for its kerning (text_shaped_glyph): its code point (0: none is kept). */
+	uint32_t next_code_point;
+	struct text_glyph next;
 };
+
+/* Reading a font file's layout tables: a number inside the data, a glyph's place in a coverage, the language system whose features apply, and a face's own once (ligature.c). */
+int text_table_u16(const struct wb_buffer *data, size_t at, unsigned *value);
+int text_table_u32(const struct wb_buffer *data, size_t at, uint32_t *value);
+int text_table_coverage(const struct wb_buffer *data, size_t coverage, unsigned glyph, unsigned *index);
+size_t text_table_lang_sys(const struct wb_buffer *data, size_t scripts);
+void text_tables_read(const struct text_system *system, struct text_face *face);
+
+/* The kerning of a font file (kern.c). */
+void text_kern_read(struct text_bytes *bytes);
+int32_t text_kern_units(const struct text_bytes *bytes, unsigned first, unsigned second, float size);
 
 /* The glyphs of a text (shape.c). */
 void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t start, size_t end, unsigned joins);
 int text_shape_next(struct text_shape_walk *walk, struct text_shaped *shaped);
+int text_shaped_glyph(struct text_shape_walk *walk, const struct text_shaped *shaped, struct text_glyph *glyph);
+int32_t text_kern_before(struct text_system *system, const struct text_font *font, const struct text_glyph *glyph, uint32_t next, struct text_glyph *other);
 size_t text_shape_room(const uint16_t *text, size_t length);
 
 #endif

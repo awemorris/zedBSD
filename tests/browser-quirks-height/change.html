@@ -1,0 +1,13 @@
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<style>body{margin:0}.p{height:50%;width:9px}.d{display:flex}</style>
+<div id=f style="height:100px"><div><div><div id=a class=p></div></div></div></div>
+<div id=g style="height:100px"><div class=d><div><div><div id=b class=p></div><div style="height:40px"></div></div></div></div></div>
+<div id=h style="height:100px"><div class=d style="height:100%"><div id=i><div><img id=c class=p style="width:auto" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/>"></div></div></div></div>
+<div id=k style="height:100px"><div style="float:left" id=fl><div><img id=e class=p style="width:auto;display:block" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/>"></div></div></div>
+<script>onload=()=>{const t=n=>console.log('TT '+n+': '+[a,b,c,i,e,fl].map(x=>{const r=x.getBoundingClientRect();return r.width.toFixed(0)+'x'+r.height.toFixed(0)}).join(' '));
+t('start');for(const x of [f,g,h,k])x.style.height='200px';t('200');for(const x of [f,g,h,k])x.style.height='auto';t('auto');for(const x of [f,g,h,k])x.style.height='60px';t('60');
+a.parentNode.style.height='30px';t('inner 30');a.parentNode.style.height='';t('inner gone');a.parentNode.style.position='absolute';t('inner abs');a.parentNode.style.position='relative';t('inner rel');
+a.parentNode.style.display='table-cell';t('cell');a.parentNode.style.display='flex';t('flex');a.parentNode.style.display='grid';t('grid');a.parentNode.style.display='list-item';t('list-item');a.parentNode.style.display='contents';t('contents');a.parentNode.style.display='flow-root';t('flow-root');a.parentNode.style.display='inline';t('inline');a.parentNode.style.display='inline-grid';t('inline-grid');a.parentNode.style.display='';
+a.parentNode.style.writingMode='vertical-rl';t('vertical');a.parentNode.style.writingMode='';a.parentNode.style.columnCount=2;t('columns');console.log('TT done')}</script>

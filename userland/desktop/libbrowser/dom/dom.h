@@ -685,6 +685,11 @@ struct dom_element {
 	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
 	 */
 	uint32_t image_ungoverned;
+	/*
+	 * A form's number once the parser gave it a control that is not its descendant, and that number in the control (0:
+	 * none).  The form is looked for in the control's tree by it, so that neither keeps the other alive.
+	 */
+	uint32_t parser_form;
 	/* An <img> with loading=lazy that came into view once (or was told to load): it no longer waits for it. */
 	int image_lazy_released;
 	/* The document generation just after the element was last made to choose its picture again by a change around it (a picture's source or its own going in), so that one change does it once. */
@@ -1088,6 +1093,8 @@ struct dom_document {
 	 */
 	uint32_t shape_generation;
 	uint32_t listed_generation;
+	/* The last number the parser gave a form of the document (0: it gave none). */
+	uint32_t parser_forms;
 	/*
 	 * While keep_removed is set (dom_keep_removed), the subtrees taken out of the document's trees that a layout
 	 * made before may hold (taken out of the document, or out of a subtree kept), oldest first: the document keeps
@@ -1319,6 +1326,13 @@ struct dom_document {
 	 * violation, but runs no script.
 	 */
 	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/*
+	 * input_type_before holds the type an input had while its type attribute is being changed.  color_sanitize writes a
+	 * color field's value in its form, by CSS; the binding installs it for a document with a window (NULL: a color stays
+	 * as it is).
+	 */
+	int input_type_before;
+	int (*color_sanitize)(struct wb_units *units);
 	/* Nonzero once the document's window holds a Content-Security-Policy that governs style elements. */
 	int style_elem_governed;
 	/* Nonzero once the document's window requires trusted values: its parsers keep the text of the scripts they leave unstarted. */
@@ -1683,6 +1697,10 @@ int dom_is_host_including_inclusive_ancestor(const struct dom_node *ancestor, co
 int dom_form_listed(const struct dom_element *element);
 int dom_form_control_member(const struct dom_element *element);
 struct dom_element *dom_form_owner(const struct dom_element *element);
+/* Makes a form the owner of a control the parser put elsewhere (form.c). */
+void dom_form_parser_owns(struct dom_element *form, struct dom_element *control);
+/* Ends what the parser said of the controls under root whose form is not under it too. */
+void dom_form_parser_leaves(struct dom_node *root);
 struct dom_element *dom_form_reported_owner(const struct dom_element *element);
 struct dom_element *dom_label_control(const struct dom_element *label);
 int dom_form_labelable(const struct dom_element *element);
@@ -1913,6 +1931,10 @@ size_t dom_textarea_text_length(const struct dom_element *element);
 
 /* Native input text prepares owned storage before changing dirty value state. */
 int dom_input_set_value(struct dom_element *element, const uint16_t *units, size_t length);
+/* Finishes a change of an input's type (old_type: the DOM_INPUT_* it was): its value, its checkedness and its selection follow the new one. */
+int dom_input_type_changed(struct dom_element *element, int old_type);
+/* Whether the selection API serves the type (text, search, url, tel and password). */
+int dom_input_type_selects(int type);
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_input_range_before_attribute(struct dom_element *element, const struct vm_string *name);
 void dom_input_range_after_attribute(struct dom_element *element, const struct vm_string *name);

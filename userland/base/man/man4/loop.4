@@ -75,8 +75,14 @@ A loop disk is read-only when attached read-only; writes fail with
 .BR EROFS .
 A request that would run past the end of the file fails with
 .BR EOVERFLOW ,
-and a write that the file cannot take completely fails with
-.BR ENOSPC .
+and a write that the file cannot take completely fails with the error of the
+file, such as
+.B ENOSPC
+or
+.BR EDQUOT ,
+or with
+.B EIO
+when the file gives none.
 One request carries at most 128 blocks (64 KiB).
 A flush of the disk flushes the backing file.
 .PP

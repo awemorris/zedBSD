@@ -683,6 +683,67 @@ ml_online_body(
 }
 
 /*
+ * Takes a message of the side chosen, of an account of the resident, out of
+ * its folder's list at once, before the resident's table tells so.  Returns
+ * ENOENT when it is not among them.
+ */
+int
+ml_online_hide(
+	const char *key)
+{
+	struct ml_shown *shown;
+	long index;
+	size_t after;
+
+	/* Only the resident's messages have keys. */
+	shown = store_find_online(store_chosen_id);
+	index = ml_online_find(key);
+	if (shown == NULL || index < 0)
+		return ENOENT;
+
+	/* Its words go, and the ones after it move up. */
+	ml_message_free(&shown->messages[index]);
+	for (after = (size_t)index + 1U; after < shown->message_count; after++)
+		shown->messages[after - 1U] = shown->messages[after];
+	shown->message_count--;
+
+	/* Succeeded: it is not listed any more. */
+	return 0;
+}
+
+/*
+ * Moves the unread number of a folder of the account chosen by step, at
+ * once, before the resident's table tells so.  A number not told stays so.
+ */
+void
+ml_online_unread(
+	const char *stream,
+	long step)
+{
+	struct ml_shown *shown;
+	struct ml_place *place;
+	size_t index;
+	int differs;
+
+	/* The account chosen. */
+	shown = store_find_online(store_chosen_id);
+	if (shown == NULL)
+		return;
+
+	/* Its folder of the stream. */
+	for (index = 0; index < shown->place_count; index++) {
+		place = &shown->places[index];
+		differs = strcmp(place->stream, stream);
+		if (differs != 0 || place->unread < 0)
+			continue;
+		place->unread += step;
+		if (place->unread < 0)
+			place->unread = 0;
+		return;
+	}
+}
+
+/*
  * Writes a date as words in the local time: short ("09:41" today,
  * "Yesterday", "Sat" this week, "Mon 28 Sep" this year, "28 Sep 2025"
  * before) and long ("Monday, 5 October 2026 at 09:41").
