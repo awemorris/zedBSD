@@ -3406,7 +3406,7 @@ page_scroll_step_distance(
 	}
 }
 
-/* Scrolls the innermost scroller around a node (NULL: what has the keys) that can move by a key's step; returns whether one moved. */
+/* Scrolls the innermost scroller around a node (NULL: what has the keys) that can move by a key's step; returns whether one moved, or one keeps the scroll to itself. */
 int
 page_scroll_step(
 	struct page *page,
@@ -3435,7 +3435,7 @@ page_scroll_step(
 	page_scroll_step_distance(step, 0.0, &delta_x, &delta_y);
 	scroller = page_scroll_find(page, node, delta_x, delta_y, &state);
 	if (scroller == NULL)
-		return 0;
+		return state.kept;
 	page_scroll_step_distance(step, state.height, &delta_x, &delta_y);
 
 	/* A scroller that snaps goes to the next position, or for an End or Home past every one. */
