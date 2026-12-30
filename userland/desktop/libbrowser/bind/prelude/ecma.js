@@ -12,6 +12,7 @@
   var ECMA_BOOLEAN = g.Boolean;
   var ECMA_SYMBOL = g.Symbol;
   var ECMA_SYMBOL_ITERATOR = ECMA_SYMBOL.iterator;
+  var ECMA_SYMBOL_ASYNC_ITERATOR = ECMA_SYMBOL.asyncIterator;
   var ECMA_SYMBOL_KEY_FOR = ECMA_SYMBOL.keyFor;
   var ECMA_TYPE_ERROR = g.TypeError;
   var ECMA_RANGE_ERROR = g.RangeError;
@@ -679,4 +680,67 @@
         }
       }
     }.isDisjointFrom);
+  }
+
+  // 23.1.2 Array.fromAsync ( asyncItems, mapfn, thisArg )
+  function ecmaGetMethod(obj, key) {
+    var method = obj[key];
+    if (method === undefined || method === null) return undefined;
+    if (typeof method !== 'function') throw new ECMA_TYPE_ERROR('property is not a function');
+    return method;
+  }
+
+  async function ecmaFromAsync(ctor, items, mapper, thisArg) {
+    var mapping = mapper !== undefined;
+    if (mapping && typeof mapper !== 'function') throw new ECMA_TYPE_ERROR('mapfn is not a function');
+    var asyncMethod = ecmaGetMethod(items, ECMA_SYMBOL_ASYNC_ITERATOR);
+    var syncMethod = asyncMethod === undefined ? ecmaGetMethod(items, ECMA_SYMBOL_ITERATOR) : undefined;
+    var constructs = native.isConstructor(ctor);
+    var result;
+    var k = 0;
+    if (asyncMethod !== undefined || syncMethod !== undefined) {
+      // The loop reads next once and closes the iterator on a throw.  A sync iterator's values are awaited in the body of a plain
+      // for-of, so that a rejected one closes it too.
+      var iterator = ECMA_FUNCTION_CALL(asyncMethod !== undefined ? asyncMethod : syncMethod, items);
+      if (!ecmaIsObject(iterator)) throw new ECMA_TYPE_ERROR('iterator is not an object');
+      var source = { __proto__: null };
+      ecmaCreateDataProperty(source, asyncMethod !== undefined ? ECMA_SYMBOL_ASYNC_ITERATOR : ECMA_SYMBOL_ITERATOR, function () { return iterator; });
+      result = constructs ? new ctor() : [];
+      if (asyncMethod !== undefined) {
+        for await (var value of source) {
+          if (mapping) value = await ECMA_FUNCTION_CALL(mapper, thisArg, value, k);
+          ecmaCreateDataProperty(result, k, value);
+          k++;
+        }
+      } else {
+        for (var next of source) {
+          var item = await next;
+          if (mapping) item = await ECMA_FUNCTION_CALL(mapper, thisArg, item, k);
+          ecmaCreateDataProperty(result, k, item);
+          k++;
+        }
+      }
+      result.length = k;
+      return result;
+    }
+    var like = ECMA_OBJECT(items);
+    var length = +like.length;
+    length = length > 0 ? ECMA_MATH_TRUNC(length) : 0;
+    if (length > 9007199254740991) length = 9007199254740991;
+    result = constructs ? new ctor(length) : new ECMA_ARRAY(length);
+    for (; k < length; k++) {
+      var element = await like[k];
+      if (mapping) element = await ECMA_FUNCTION_CALL(mapper, thisArg, element, k);
+      ecmaCreateDataProperty(result, k, element);
+    }
+    result.length = length;
+    return result;
+  }
+
+  if (!ECMA_ARRAY.fromAsync) {
+    hidden(ECMA_ARRAY, 'fromAsync', {
+      fromAsync(items, mapper = undefined, thisArg = undefined) {
+        return ecmaFromAsync(this, items, mapper, thisArg);
+      }
+    }.fromAsync);
   }
