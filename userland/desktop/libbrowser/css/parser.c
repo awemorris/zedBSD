@@ -376,6 +376,13 @@ static int parser_syntax_parse(struct wb_arena *arena, const uint16_t *text, siz
 static int parser_syntax_matches_single(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 static int parser_value_independent(const struct css_token *tokens, size_t count, int check_dimensions);
 static int parser_descriptor_important(struct token_range value);
+static const struct css_token *parser_palette_name(const struct css_token *prelude, size_t prelude_count);
+static int parser_palette_parse(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name_tokens, size_t name_count, const struct css_token *body, size_t body_count, struct css_palette_rule *rule, int *valid);
+static int parser_palette_families(struct vm_heap *heap, struct wb_arena *arena, struct token_range value, struct vm_string ***families, size_t *family_count, int *valid);
+static int parser_palette_colors(struct wb_arena *arena, struct token_range value, struct css_palette_color **colors, size_t *color_count, int *valid);
+static int parser_palette_number(const struct css_token *token, uint32_t *number);
+static int parser_palette_absolute(struct token_range value);
+static size_t parser_palette_comma(struct token_range value, size_t start);
 static int parser_position_try(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_font_descriptor(struct parser_state *state, const struct css_token *name, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_family(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **family);
@@ -8602,5 +8609,494 @@ css_property_text_valid(
 		}
 	}
 	wb_arena_release(&arena);
+	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/* Finds the name of an @font-palette-values rule in its prelude: one <dashed-ident>, or NULL. */
+static const struct css_token *
+parser_palette_name(
+	const struct css_token *prelude,
+	size_t prelude_count)
+{
+	const struct css_token *name;
+	size_t index;
+
+	/* One identifier besides the space. */
+	name = NULL;
+	for (index = 0U; index < prelude_count; index++) {
+		if (prelude[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (name != NULL || prelude[index].type != CSS_TOKEN_IDENT)
+			return NULL;
+		name = &prelude[index];
+	}
+	if (name == NULL || name->length < 2U || name->text[0] != '-' || name->text[1] != '-')
+		return NULL;
+
+	/* Succeeded: the name. */
+	return name;
+}
+
+/*
+ * Parses an @font-palette-values rule's prelude and body into *rule.  A descriptor that does not read is dropped, the last
+ * one that reads wins, and a nested rule is passed over.
+ */
+static int
+parser_palette_parse(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const struct css_token *name_tokens,
+	size_t name_count,
+	const struct css_token *body,
+	size_t body_count,
+	struct css_palette_rule *rule,
+	int *valid)
+{
+	const struct css_token *name;
+	struct css_palette_color *colors;
+	struct vm_string **families;
+	struct token_range value;
+	size_t family_count;
+	size_t color_count;
+	size_t start;
+	size_t index;
+	size_t colon;
+	size_t at;
+	uint32_t number;
+	int block;
+	int is_important;
+	int is_word;
+	int taken;
+	int error;
+
+	/* Nothing of the rule until its name reads. */
+	*valid = 0;
+	memset(rule, 0, sizeof(*rule));
+	name = parser_palette_name(name_tokens, name_count);
+	if (name == NULL)
+		return 0;
+	rule->name = css_atom_from_units(heap, name->text, name->length);
+	if (rule->name == NULL)
+		return ENOMEM;
+
+	/* Each declaration runs to a semicolon outside blocks, and a {} block (a nested rule's) ends one too. */
+	start = 0U;
+	while (start < body_count) {
+		index = start;
+		block = 0;
+		while (index < body_count && body[index].type != CSS_TOKEN_SEMICOLON && !block) {
+			if (body[index].type == CSS_TOKEN_OPEN_CURLY)
+				block = 1;
+			if (body[index].type == CSS_TOKEN_FUNCTION || body[index].type == CSS_TOKEN_OPEN_PAREN ||
+			    body[index].type == CSS_TOKEN_OPEN_SQUARE || body[index].type == CSS_TOKEN_OPEN_CURLY)
+				index = parser_skip_block(body, body_count, index);
+			else
+				index++;
+		}
+		at = start;
+		while (at < index && body[at].type == CSS_TOKEN_WHITESPACE)
+			at++;
+		colon = at + 1U;
+		while (colon < index && body[colon].type == CSS_TOKEN_WHITESPACE)
+			colon++;
+
+		/* The next one starts after the semicolon, or right after a block. */
+		start = block ? index : index + 1U;
+		if (at >= index || body[at].type != CSS_TOKEN_IDENT || colon >= index || body[colon].type != CSS_TOKEN_COLON)
+			continue;
+
+		/* Its value, without the space around it; an empty one and an !important one are not valid. */
+		value.tokens = body + colon + 1U;
+		value.count = index - colon - 1U;
+		value = parser_trim(value);
+		if (value.count == 0U)
+			continue;
+		is_important = parser_descriptor_important(value);
+		if (is_important)
+			continue;
+
+		/* font-family: the families whose palettes the rule makes. */
+		is_word = css_ident_equal(&body[at], "font-family");
+		if (is_word) {
+			error = parser_palette_families(heap, arena, value, &families, &family_count, &taken);
+			if (error != 0)
+				return error;
+			if (taken) {
+				rule->families = families;
+				rule->family_count = family_count;
+			}
+			continue;
+		}
+
+		/* base-palette: light, dark or the number of a palette. */
+		is_word = css_ident_equal(&body[at], "base-palette");
+		if (is_word) {
+			if (value.count != 1U)
+				continue;
+			is_word = css_ident_equal(&value.tokens[0], "light");
+			if (value.tokens[0].type == CSS_TOKEN_IDENT && is_word) {
+				rule->base = CSS_FONT_PALETTE_LIGHT;
+				continue;
+			}
+			is_word = css_ident_equal(&value.tokens[0], "dark");
+			if (value.tokens[0].type == CSS_TOKEN_IDENT && is_word) {
+				rule->base = CSS_FONT_PALETTE_DARK;
+				continue;
+			}
+			taken = parser_palette_number(&value.tokens[0], &number);
+			if (taken) {
+				rule->base = CSS_FONT_PALETTE_NAMED;
+				rule->base_index = number;
+			}
+			continue;
+		}
+
+		/* override-colors: the colours that take the place of entries. */
+		is_word = css_ident_equal(&body[at], "override-colors");
+		if (is_word) {
+			error = parser_palette_colors(arena, value, &colors, &color_count, &taken);
+			if (error != 0)
+				return error;
+			if (taken) {
+				rule->colors = colors;
+				rule->color_count = color_count;
+			}
+		}
+	}
+
+	/* Succeeded: the rule. */
+	*valid = 1;
+	return 0;
+}
+
+/*
+ * Reads font-family's value: names separated by commas, each a string or identifiers joined by spaces that are no reserved
+ * word.  *valid is 0 when any name does not read.
+ */
+static int
+parser_palette_families(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	struct token_range value,
+	struct vm_string ***families,
+	size_t *family_count,
+	int *valid)
+{
+	struct vm_string **made;
+	struct wb_units joined;
+	struct token_range part;
+	uint16_t space;
+	size_t start;
+	size_t end;
+	size_t index;
+	size_t count;
+	size_t idents;
+	int reserved;
+	int error;
+
+	/* A list as long as the commas allow. */
+	*valid = 0;
+	made = wb_arena_alloc(arena, (value.count + 1U) * sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Each name between the commas. */
+	space = ' ';
+	count = 0U;
+	for (start = 0U; start <= value.count; start = end + 1U) {
+		end = parser_palette_comma(value, start);
+		part.tokens = value.tokens + start;
+		part.count = end - start;
+		part = parser_trim(part);
+		if (part.count == 0U)
+			return 0;
+
+		/* A string names itself. */
+		if (part.count == 1U && part.tokens[0].type == CSS_TOKEN_STRING) {
+			made[count] = css_atom_from_units(heap, part.tokens[0].text, part.tokens[0].length);
+			if (made[count] == NULL)
+				return ENOMEM;
+			count++;
+			continue;
+		}
+
+		/* Identifiers joined by a space, which none of the reserved words may be. */
+		wb_units_init(&joined);
+		idents = 0U;
+		error = 0;
+		for (index = 0U; index < part.count && error == 0; index++) {
+			if (part.tokens[index].type == CSS_TOKEN_WHITESPACE)
+				continue;
+			if (part.tokens[index].type != CSS_TOKEN_IDENT) {
+				wb_units_release(&joined);
+				return 0;
+			}
+			if (idents != 0U)
+				error = wb_units_append(&joined, &space, 1U);
+			if (error == 0)
+				error = wb_units_append(&joined, part.tokens[index].text, part.tokens[index].length);
+			idents++;
+		}
+		if (error != 0) {
+			wb_units_release(&joined);
+			return error;
+		}
+		reserved = css_palette_name_reserved(joined.data, joined.length);
+		if (reserved) {
+			wb_units_release(&joined);
+			return 0;
+		}
+		made[count] = css_atom_from_units(heap, joined.data, joined.length);
+		wb_units_release(&joined);
+		if (made[count] == NULL)
+			return ENOMEM;
+		count++;
+	}
+
+	/* Succeeded: the names. */
+	*families = made;
+	*family_count = count;
+	*valid = 1;
+	return 0;
+}
+
+/*
+ * Reads override-colors' value: entries separated by commas, each the number of a palette entry and an absolute colour.
+ * *valid is 0 when any entry does not read.
+ */
+static int
+parser_palette_colors(
+	struct wb_arena *arena,
+	struct token_range value,
+	struct css_palette_color **colors,
+	size_t *color_count,
+	int *valid)
+{
+	struct css_palette_color *made;
+	struct token_range part;
+	struct token_range color;
+	size_t start;
+	size_t end;
+	size_t count;
+	uint32_t entry;
+	uint32_t word;
+	int taken;
+	int error;
+
+	/* A list as long as the commas allow. */
+	*valid = 0;
+	made = wb_arena_alloc(arena, (value.count + 1U) * sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Each entry between the commas. */
+	count = 0U;
+	for (start = 0U; start <= value.count; start = end + 1U) {
+		end = parser_palette_comma(value, start);
+		part.tokens = value.tokens + start;
+		part.count = end - start;
+		part = parser_trim(part);
+		if (part.count < 2U || part.tokens[1].type != CSS_TOKEN_WHITESPACE)
+			return 0;
+		taken = parser_palette_number(&part.tokens[0], &entry);
+		if (!taken)
+			return 0;
+
+		/* The colour after the number, which may not depend on where it is used. */
+		color.tokens = part.tokens + 1;
+		color.count = part.count - 1U;
+		color = parser_trim(color);
+		taken = parser_palette_absolute(color);
+		if (!taken)
+			return 0;
+		error = css_parse_color(color.tokens, color.count, &word);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0)
+			return 0;
+		made[count].entry = entry;
+		made[count].color = word;
+		made[count].start = color.tokens[0].source_start;
+		made[count].end = color.tokens[color.count - 1U].source_end;
+		count++;
+	}
+
+	/* Succeeded: the entries. */
+	*colors = made;
+	*color_count = count;
+	*valid = 1;
+	return 0;
+}
+
+/* Reads a palette's or an entry's number: an integer of 0 or more, held to 2147483647. */
+static int
+parser_palette_number(
+	const struct css_token *token,
+	uint32_t *number)
+{
+	if (token->type != CSS_TOKEN_NUMBER || !token->integer || token->number < 0.0)
+		return 0;
+	if (token->number > 2147483647.0)
+		*number = 2147483647U;
+	else
+		*number = (uint32_t)token->number;
+
+	/* Succeeded: the number. */
+	return 1;
+}
+
+/* Tells whether a colour's tokens name no colour that depends on where it is used, at any depth. */
+static int
+parser_palette_absolute(
+	struct token_range value)
+{
+	uint32_t system;
+	size_t index;
+	int current;
+	int error;
+	int function;
+
+	/* Each identifier and function, the nested ones among them. */
+	for (index = 0U; index < value.count; index++) {
+		if (value.tokens[index].type == CSS_TOKEN_IDENT) {
+			current = css_ident_equal(&value.tokens[index], "currentcolor");
+			if (current)
+				return 0;
+			error = css_system_color(&value.tokens[index], 0, &system);
+			if (error == 0)
+				return 0;
+		} else if (value.tokens[index].type == CSS_TOKEN_FUNCTION) {
+			function = css_ident_equal(&value.tokens[index], "light-dark") || css_ident_equal(&value.tokens[index], "var") ||
+			    css_ident_equal(&value.tokens[index], "env") || css_ident_equal(&value.tokens[index], "attr");
+			if (function)
+				return 0;
+		}
+	}
+
+	/* The colour is the same everywhere. */
+	return 1;
+}
+
+/* Finds the next comma outside blocks at or after start, or the end. */
+static size_t
+parser_palette_comma(
+	struct token_range value,
+	size_t start)
+{
+	size_t index;
+
+	index = start;
+	while (index < value.count && value.tokens[index].type != CSS_TOKEN_COMMA) {
+		if (value.tokens[index].type == CSS_TOKEN_FUNCTION || value.tokens[index].type == CSS_TOKEN_OPEN_PAREN ||
+		    value.tokens[index].type == CSS_TOKEN_OPEN_SQUARE || value.tokens[index].type == CSS_TOKEN_OPEN_CURLY)
+			index = parser_skip_block(value.tokens, value.count, index);
+		else
+			index++;
+	}
+
+	/* Succeeded: the comma's place, or the end. */
+	return index;
+}
+
+/*
+ * Reads an @font-palette-values rule from its prelude and body text into *rule, whose names are atoms of heap and whose
+ * lists are in arena.  *valid is 0 when the name is not one <dashed-ident>.  Returns 0, or ENOMEM.
+ */
+int
+css_palette_rule_parse(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const uint16_t *prelude,
+	size_t prelude_length,
+	const uint16_t *body,
+	size_t body_length,
+	struct css_palette_rule *rule,
+	int *valid)
+{
+	struct css_token *pre_tokens;
+	struct css_token *body_tokens;
+	size_t pre_count;
+	size_t body_count;
+	int error;
+
+	/* The two texts as tokens, without their ends. */
+	*valid = 0;
+	memset(rule, 0, sizeof(*rule));
+	pre_tokens = NULL;
+	body_tokens = NULL;
+	pre_count = 0U;
+	body_count = 0U;
+	error = css_tokenize(arena, prelude, prelude_length, &pre_tokens, &pre_count);
+	if (error == 0)
+		error = css_tokenize(arena, body, body_length, &body_tokens, &body_count);
+	if (error != 0)
+		return error == ENOMEM ? ENOMEM : 0;
+	if (pre_count > 0U && pre_tokens[pre_count - 1U].type == CSS_TOKEN_EOF)
+		pre_count--;
+	if (body_count > 0U && body_tokens[body_count - 1U].type == CSS_TOKEN_EOF)
+		body_count--;
+
+	/* The rule. */
+	error = parser_palette_parse(heap, arena, pre_tokens, pre_count, body_tokens, body_count, rule, valid);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: *valid says whether there is one. */
+	return 0;
+}
+
+/*
+ * Tells whether a whole "@font-palette-values <name> { ... }" rule text makes a rule, for the CSSOM rule model: its name
+ * reads and it has a block (a bad descriptor is only dropped).  Returns 0, or ENOMEM.
+ */
+int
+css_palette_text_valid(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int *valid_out)
+{
+	const struct css_token *name;
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	size_t block_open;
+	int is_palette;
+	int error;
+
+	/* The rule's text as tokens. */
+	(void)heap;
+	*valid_out = 0;
+	wb_arena_init(&arena, 1024U);
+	tokens = NULL;
+	count = 0U;
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error == 0) {
+		if (count > 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+			count--;
+		index = 0U;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		is_palette = 0;
+		if (index < count && tokens[index].type == CSS_TOKEN_AT_KEYWORD)
+			is_palette = css_ident_equal(&tokens[index], "font-palette-values");
+
+		/* The name before the block that opens. */
+		if (is_palette) {
+			block_open = index + 1U;
+			while (block_open < count && tokens[block_open].type != CSS_TOKEN_OPEN_CURLY &&
+			    tokens[block_open].type != CSS_TOKEN_SEMICOLON)
+				block_open++;
+			if (block_open < count && tokens[block_open].type == CSS_TOKEN_OPEN_CURLY) {
+				name = parser_palette_name(tokens + index + 1U, block_open - index - 1U);
+				if (name != NULL)
+					*valid_out = 1;
+			}
+		}
+	}
+	wb_arena_release(&arena);
+
+	/* Succeeded unless memory ran out. */
 	return error == ENOMEM ? ENOMEM : 0;
 }

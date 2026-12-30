@@ -8857,9 +8857,11 @@ page_fire_load_events(
 
 	/* The document is shown, not from the kept pages: pageshow, and from then on its page is showing. */
 	page->showing = 1;
+	page->window->in_pageshow = 1;
 	cover = vm_cover_task_begin(page->heap);
 	error = bind_fire_page_transition_covered(cover, page->window, "pageshow", 0);
 	vm_cover_task_end(page->heap, cover);
+	page->window->in_pageshow = 0;
 	if (error != 0)
 		return error;
 

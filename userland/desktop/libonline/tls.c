@@ -53,14 +53,16 @@
 /*
  * Cross-thread cancellation token backed by a non-blocking pipe.
  *
- * signaled transitions atomically from 0 to 1 at most once; the thread that
- * performs that transition writes one byte to write_fd so every poll on
- * read_fd becomes readable immediately and stays readable until freed.
+ * The thread that takes signaled from 0 to 1 writes one byte to write_fd so
+ * every poll on read_fd becomes readable immediately and stays readable until
+ * the token is reset or freed.  lock keeps a set and a reset from interleaving,
+ * which would leave the byte of a token that reads as unset.
  */
 struct ol_cancel {
 	int read_fd;
 	int write_fd;
 	int signaled;
+	pthread_mutex_t lock;
 };
 
 /*
@@ -172,6 +174,15 @@ ol_cancel_new(
 		return error;
 	}
 
+	/* Makes the lock of sets and resets. */
+	error = pthread_mutex_init(&token->lock, NULL);
+	if (error != 0) {
+		(void)close(descriptors[0]);
+		(void)close(descriptors[1]);
+		free(token);
+		return error;
+	}
+
 	/* Publishes the initialized cancellation token. */
 	token->read_fd = descriptors[0];
 	token->write_fd = descriptors[1];
@@ -199,13 +210,17 @@ ol_cancel_set(
 	if (cancel == NULL)
 		return;
 
+	(void)pthread_mutex_lock(&cancel->lock);
+
 	/*
 	 * Transitions signaled from 0 to 1 atomically so only one caller
 	 * writes the wake byte to the pipe.
 	 */
 	previous = portable_atomic_exchange(&cancel->signaled, 1, PORTABLE_ACQ_REL);
-	if (previous != 0)
+	if (previous != 0) {
+		(void)pthread_mutex_unlock(&cancel->lock);
 		return;
+	}
 
 	/* Writes one byte so every poll watching read_fd wakes immediately. */
 	wake = 1U;
@@ -216,6 +231,39 @@ ol_cancel_set(
 		if (errno != EINTR)
 			break;
 	}
+
+	(void)pthread_mutex_unlock(&cancel->lock);
+}
+
+/*
+ * Makes a signaled token unset again, so that the same token serves calls made
+ * from now on.  A call that saw it signaled stays cancelled; safe with NULL.
+ */
+void
+ol_cancel_reset(
+	struct ol_cancel *cancel)
+{
+	unsigned char bytes[16];
+	ssize_t got;
+
+	/* Ignores a missing token. */
+	if (cancel == NULL)
+		return;
+
+	(void)pthread_mutex_lock(&cancel->lock);
+
+	/* Empties the pipe, so that a poll on it waits again. */
+	for (;;) {
+		got = read(cancel->read_fd, bytes, sizeof(bytes));
+		if (got > 0)
+			continue;
+		if (got < 0 && errno == EINTR)
+			continue;
+		break;
+	}
+	portable_atomic_store(&cancel->signaled, 0, PORTABLE_RELEASE);
+
+	(void)pthread_mutex_unlock(&cancel->lock);
 }
 
 /*
@@ -258,6 +306,7 @@ ol_cancel_free(
 		(void)close(cancel->read_fd);
 	if (cancel->write_fd >= 0)
 		(void)close(cancel->write_fd);
+	(void)pthread_mutex_destroy(&cancel->lock);
 	free(cancel);
 }
 

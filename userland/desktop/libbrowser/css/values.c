@@ -641,6 +641,7 @@ static const struct values_name values_names[] = {
 	{ "font-feature-settings", CSS_PROP_FONT_FEATURE_SETTINGS },
 	{ "font-size-adjust", CSS_PROP_FONT_SIZE_ADJUST },
 	{ "font-language-override", CSS_PROP_FONT_LANGUAGE_OVERRIDE },
+	{ "font-palette", CSS_PROP_FONT_PALETTE },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
 
@@ -8792,6 +8793,79 @@ values_quoted_append(
 	return error;
 }
 
+/* Tells whether an unquoted family name of an @font-palette-values rule is a generic family's or a CSS-wide keyword. */
+int
+css_palette_name_reserved(
+	const uint16_t *units,
+	size_t length)
+{
+	static const char *const reserved[] = {
+		"serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "math", "default",
+		"inherit", "initial", "unset", "revert", "revert-layer", NULL
+	};
+	size_t index;
+	int same;
+
+	/* Each of the names, ignoring ASCII case. */
+	for (index = 0; reserved[index] != NULL; index++) {
+		same = css_units_equal_ascii(units, length, reserved[index]);
+		if (same)
+			return 1;
+	}
+
+	/* An author's name. */
+	return 0;
+}
+
+/*
+ * Writes a family name of an @font-palette-values rule as CSSOM shows it: as it is when it reads back as one identifier
+ * that names a family, else as a string.
+ */
+int
+css_palette_family_write(
+	const struct vm_string *family,
+	struct wb_units *out)
+{
+	struct wb_units name;
+	struct wb_units identifier;
+	uint16_t unit;
+	size_t index;
+	int reserved;
+	int plain;
+	int error;
+
+	/* The name's units, and what they are written as as an identifier. */
+	wb_units_init(&name);
+	wb_units_init(&identifier);
+	error = 0;
+	for (index = 0; index < family->length && error == 0; index++) {
+		unit = vm_string_at(family, index);
+		error = wb_units_append(&name, &unit, 1U);
+	}
+	if (error == 0 && name.length != 0U)
+		error = css_serialize_ident_units(name.data, name.length, &identifier);
+
+	/* The name as it is when nothing needs an escape and it is no reserved word. */
+	plain = 0;
+	if (error == 0 && name.length != 0U && identifier.length == name.length) {
+		plain = memcmp(identifier.data, name.data, name.length * sizeof(*name.data)) == 0;
+		reserved = css_palette_name_reserved(name.data, name.length);
+		if (reserved)
+			plain = 0;
+	}
+	if (error == 0) {
+		if (plain)
+			error = wb_units_append(out, name.data, name.length);
+		else
+			error = values_quoted_append(out, name.data, name.length);
+	}
+	wb_units_release(&name);
+	wb_units_release(&identifier);
+
+	/* Succeeded unless memory ran out. */
+	return error;
+}
+
 /*
  * Whether a color function's specified value is written as rgb(): rgb(),
  * rgba(), hsl(), hsla() and hwb(), but not their relative colors.  The other
@@ -10370,6 +10444,28 @@ values_single(
 			return ENOMEM;
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 1;
+		return 0;
+	}
+
+	/* font-palette: normal, light, dark, or the name of an @font-palette-values rule (two hyphens alone are one). */
+	if (property == CSS_PROP_FONT_PALETTE) {
+		if (count != 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_KEYWORD;
+		if (css_ident_equal(&tokens[0], "normal")) {
+			value->keyword = CSS_FONT_PALETTE_NORMAL;
+			return 0;
+		}
+		if (css_ident_equal(&tokens[0], "light") || css_ident_equal(&tokens[0], "dark")) {
+			value->keyword = css_ident_equal(&tokens[0], "light") ? CSS_FONT_PALETTE_LIGHT : CSS_FONT_PALETTE_DARK;
+			return 0;
+		}
+		if (tokens[0].type != CSS_TOKEN_IDENT || tokens[0].length < 2 || tokens[0].text[0] != '-' || tokens[0].text[1] != '-')
+			return EINVAL;
+		value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		if (value->ident == NULL)
+			return ENOMEM;
+		value->keyword = CSS_FONT_PALETTE_NAMED;
 		return 0;
 	}
 

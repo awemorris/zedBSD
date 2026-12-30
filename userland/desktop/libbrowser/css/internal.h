@@ -687,6 +687,8 @@ enum css_property {
 	CSS_PROP_FONT_FEATURE_SETTINGS,
 	CSS_PROP_FONT_SIZE_ADJUST,
 	CSS_PROP_FONT_LANGUAGE_OVERRIDE,
+	/* font-palette: not a part of the font shorthand, so it stands outside the range above. */
+	CSS_PROP_FONT_PALETTE,
 	CSS_PROP_COUNT
 };
 
@@ -1783,6 +1785,10 @@ double css_math_modulo(int is_mod, double first, double second);
 int css_is_image_function(const struct css_token *token);
 size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
 int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
+/* Tells whether a whole "@font-palette-values <name> { ... }" rule text makes a rule (0, or ENOMEM). */
+int css_palette_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
+/* Tells whether an unquoted family name of an @font-palette-values rule is one it may not give. */
+int css_palette_name_reserved(const uint16_t *units, size_t length);
 int css_unit_known(const struct css_token *token);
 
 /*
