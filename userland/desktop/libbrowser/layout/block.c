@@ -1508,7 +1508,11 @@ layout_auto_margins(
 	rtl = 0;
 	if (box->parent != NULL && box->parent->style->direction == CSS_DIRECTION_RTL)
 		rtl = 1;
-	if (rtl && (box->parent->style->display == CSS_DISPLAY_FLEX ||
+
+	/* The viewport around the root box has the root's direction. */
+	if (box->parent == NULL)
+		rtl = box->style->direction == CSS_DIRECTION_RTL;
+	if (rtl && box->parent != NULL && (box->parent->style->display == CSS_DISPLAY_FLEX ||
 	    box->parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->parent->style->display == CSS_DISPLAY_GRID ||
 	    box->parent->style->display == CSS_DISPLAY_INLINE_GRID))
