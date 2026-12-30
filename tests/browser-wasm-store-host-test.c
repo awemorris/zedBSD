@@ -675,6 +675,7 @@ test_memory_life(
 		if (test_live() - baseline > most)
 			most = test_live() - baseline;
 	}
+	printf("memories waiting to be collected, at most: %lu of %u\n", most, TEST_LIVES);
 	check(most < TEST_LIVES_WAITING, "row 6", "the pressure of their bytes has them collected");
 
 	/* And with a collection after each. */
