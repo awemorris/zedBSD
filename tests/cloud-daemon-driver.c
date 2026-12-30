@@ -57,6 +57,9 @@ static int list_fails;		/* "fail-list": a folder cannot be listed, as without me
 static int disk_full;		/* "full": the store's writes fail with no space left */
 static int disk_low;		/* "low": the store sees no free space */
 static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
+static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
+static char stop_tag[64];	/* "stop": the daemon is killed where the store or local.c says this; with hook_lock */
+static char pause_tag[64];	/* "pause": it waits 2 s there, once */
 
 static void *script_thread(void *argument);
 static void script_line(char *line);
@@ -799,7 +802,19 @@ void
 cl_store_test_stop_hook(
 	const char *tag)
 {
-	(void)tag;
+	int stop;
+	int pause;
+
+	(void)pthread_mutex_lock(&hook_lock);
+	stop = strcmp(tag, stop_tag) == 0;
+	pause = strcmp(tag, pause_tag) == 0;
+	if (pause != 0)
+		pause_tag[0] = '\0';
+	(void)pthread_mutex_unlock(&hook_lock);
+	if (stop != 0)
+		(void)raise(SIGKILL);
+	if (pause != 0)
+		sleep_ms(2000);
 }
 
 int
@@ -930,6 +945,10 @@ script_line(
 		__atomic_store_n(&disk_full, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
 	} else if (error == 0 && strcmp(fields[0], "low") == 0) {
 		__atomic_store_n(&disk_low, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
+	} else if (error == 0 && (strcmp(fields[0], "stop") == 0 || strcmp(fields[0], "pause") == 0)) {
+		(void)pthread_mutex_lock(&hook_lock);
+		(void)snprintf(fields[0][0] == 's' ? stop_tag : pause_tag, sizeof(stop_tag), "%s", fields[2] != NULL ? fields[2] : "");
+		(void)pthread_mutex_unlock(&hook_lock);
 	} else if (error == 0 && strcmp(fields[0], "space") == 0) {
 		fake_space(session, &space);
 		(void)snprintf(text, sizeof(text), "%llu", (unsigned long long)space.blocks);
