@@ -84,6 +84,9 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/boot-settings.c \
 	$(UEFI_LOADER)/menu-files.c \
 	$(UEFI_LOADER)/menu-firmware.c \
+	$(UEFI_LOADER)/menu-keys.c \
+	$(UEFI_LOADER)/menu-wait.c \
+	$(UEFI_LOADER)/screen.c \
 	$(UEFI_LOADER)/mem.c \
 	bootloader/common/logo-path.c \
 	bootloader/common/boot-override.c \
@@ -91,7 +94,18 @@ ZEFI_SOURCES := \
 	bootloader/common/ufs-read.c \
 	bootloader/common/boot-choice.c \
 	bootloader/common/boot-config-edit.c \
-	bootloader/common/boot-list.c
+	bootloader/common/boot-list.c \
+	bootloader/common/canvas.c \
+	bootloader/common/menu-font.c \
+	bootloader/common/menu-font-data.c \
+	bootloader/common/boot-menu.c \
+	bootloader/common/boot-menu-cli.c \
+	bootloader/common/boot-menu-config.c \
+	bootloader/common/boot-menu-draw.c \
+	bootloader/common/boot-menu-edits.c \
+	bootloader/common/boot-menu-hint.c \
+	bootloader/common/boot-menu-options.c \
+	bootloader/common/boot-menu-recovery.c
 
 ZEFI_DIR     := $(BUILD)/uefi-zcc
 ZEFI_OBJECTS := $(patsubst %.c,$(ZEFI_DIR)/%.o,$(ZEFI_SOURCES)) $(ZEFI_DIR)/$(UEFI_LOADER)/transition.o
@@ -141,6 +155,20 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/common-boot-config-edit.o \
 			   $(BUILD)/uefi/common-boot-list.o \
 			   $(BUILD)/uefi/common-ufs-read.o \
+			   $(BUILD)/uefi/menu-keys.o \
+			   $(BUILD)/uefi/menu-wait.o \
+			   $(BUILD)/uefi/screen.o \
+			   $(BUILD)/uefi/common-canvas.o \
+			   $(BUILD)/uefi/common-menu-font.o \
+			   $(BUILD)/uefi/common-menu-font-data.o \
+			   $(BUILD)/uefi/common-boot-menu.o \
+			   $(BUILD)/uefi/common-boot-menu-cli.o \
+			   $(BUILD)/uefi/common-boot-menu-config.o \
+			   $(BUILD)/uefi/common-boot-menu-draw.o \
+			   $(BUILD)/uefi/common-boot-menu-edits.o \
+			   $(BUILD)/uefi/common-boot-menu-hint.o \
+			   $(BUILD)/uefi/common-boot-menu-options.o \
+			   $(BUILD)/uefi/common-boot-menu-recovery.o \
 			   $(BUILD)/uefi/transition.o \
 			   $(UEFI_TOOLCHAIN_STAMP)
 	$(EFI_LD) /subsystem:efi_application /entry:efi_main /base:0 /fixed:no /timestamp:0 /nodefaultlib /out:$@.tmp $(filter %.o,$^)
@@ -238,6 +266,62 @@ $(BUILD)/uefi/elf64.o: $(UEFI_LOADER)/elf64.c
 $(BUILD)/uefi/memory-map.o: $(UEFI_LOADER)/memory-map.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/menu-keys.o: $(UEFI_LOADER)/menu-keys.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/menu-wait.o: $(UEFI_LOADER)/menu-wait.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/screen.o: $(UEFI_LOADER)/screen.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/common-canvas.o: bootloader/common/canvas.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-menu-font.o: bootloader/common/menu-font.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-menu-font-data.o: bootloader/common/menu-font-data.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu.o: bootloader/common/boot-menu.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-cli.o: bootloader/common/boot-menu-cli.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-config.o: bootloader/common/boot-menu-config.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-draw.o: bootloader/common/boot-menu-draw.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-edits.o: bootloader/common/boot-menu-edits.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-hint.o: bootloader/common/boot-menu-hint.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-options.o: bootloader/common/boot-menu-options.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -Iinclude -c $< -o $@
+
+$(BUILD)/uefi/common-boot-menu-recovery.o: bootloader/common/boot-menu-recovery.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/transition.o: $(UEFI_LOADER)/transition.S
 	@mkdir -p $(dir $@)

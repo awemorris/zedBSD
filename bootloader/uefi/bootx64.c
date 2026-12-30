@@ -10,9 +10,15 @@
  *
  * It finds the volume on the boot disk that holds zedbsd.cfg, or else the
  * settings that stand in for it, chooses which of those configurations to
- * boot, reads the kernel it names from there, picks the display mode, draws
- * the boot logo, places the kernel, builds the bootstrap page tables and the
- * handoff, exits boot services and enters the kernel.
+ * boot, picks the display mode, draws the boot logo, waits a second for a key
+ * under the start hint, reads the kernel the configuration names, places it,
+ * builds the bootstrap page tables and the handoff, exits boot services and
+ * enters the kernel.
+ *
+ * The progress text is kept back rather than shown, so a usual boot shows
+ * only the logo or a black screen.  It is written out when something needs a
+ * person to read it: a failure, a screen held for a warning, Ctrl or
+ * kmsg=console, or a machine without a screen.
  */
 
 #include "include/uefi.h"
@@ -46,6 +52,15 @@
 /* The bounds of the normalized memory map and the kernel file. */
 #define MAX_MEMORY_RANGES		256U
 #define MAX_KERNEL_FILE			0x04000000ULL
+
+/* The progress text kept back, the oldest dropped when it runs out. */
+#define CONSOLE_HOLD_BYTES		8192U
+
+/* The most keys one look at the keyboard takes. */
+#define TYPED_KEYS_MAX			64U
+
+/* The colour of the screen under a boot without a logo. */
+#define SCREEN_BLACK			0x000000U
 
 /* The sizes of the loader's file buffers. */
 #define BOOT_SECTOR_BUFFER		4096U
@@ -112,7 +127,7 @@
 
 /*
  * What every step of the loader needs: the firmware's tables, whether the
- * console is quiet, and the boot keys.
+ * progress text is kept back, the keyboard and the wait's length.
  *
  * efi_main() owns the one instance for the whole run.
  */
@@ -121,13 +136,13 @@ struct loader_context {
 	EFI_SYSTEM_TABLE *system;
 	EFI_BOOT_SERVICES *boot;
 
-	/* The boot logo is on the screen: progress text stays off it (errors still show). */
+	/* The progress text is kept back; console_flush() writes it out and lets it flow. */
 	int quiet_console;
 
 	/* The boot keys (Ctrl, Shift) read from the firmware while the loader runs. */
 	struct zbl_uefi_boot_keys keys;
 
-	/* The keys as typed, and the seconds the start hint waits. */
+	/* The keys as typed, and the seconds menu.wait= of the booted configuration asks for. */
 	struct zbl_uefi_menu_keys menu_keys;
 	unsigned wait_seconds;
 
@@ -242,6 +257,17 @@ static uint8_t boot_sector[BOOT_SECTOR_BUFFER] __attribute__((aligned(BOOT_SECTO
  */
 static uint8_t once_buffer[CONFIG_READ_BUFFER];
 
+/* The one-time configuration's text, to take its menu.wait=. */
+static struct zbl_config once_settings;
+
+/* The configuration as parsed, before any boot key rewrote it. */
+static struct zbl_uefi_kern_config unchanged_configuration;
+
+/* The progress text kept back: a ring whose oldest byte is at held_start. */
+static char held_text[CONSOLE_HOLD_BYTES];
+static UINTN held_start;
+static UINTN held_length;
+
 /* The configurations of the chosen volume and the one to boot. */
 static struct zbl_uefi_settings boot_settings;
 
@@ -281,6 +307,11 @@ static void byte_copy(void *destination, const void *source, UINTN size);
 static int guid_equal(const EFI_GUID *left, const EFI_GUID *right);
 static uint64_t find_acpi_rsdp(const EFI_SYSTEM_TABLE *system);
 static void console_ascii(struct loader_context *context, const char *string);
+static void console_hold(const char *string);
+static void console_flush(struct loader_context *context);
+static int read_typed_keys(struct loader_context *context);
+static void prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held);
+static unsigned start_notice(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int typed, int logo_shown);
 static void console_hex64(struct loader_context *context, const char *label, uint64_t value);
 static void framebuffer_stage(const struct zbl6_framebuffer *framebuffer, unsigned stage);
 static void framebuffer_map_error(const struct zbl6_framebuffer *framebuffer, enum zbl_memory_result result);
@@ -393,18 +424,12 @@ efi_main(
 	struct zbl_page_pool table_pool;
 	EFI_PHYSICAL_ADDRESS pool_address;
 	const struct zbl6_framebuffer *marks;
-	char logo_path[ZBL_LOGO_PATH_MAX + 1U];
-	int logo_named;
 	int logo_shown;
 	int usable;
 	int framebuffer_present;
+	int typed;
 	unsigned attempt;
 	unsigned held;
-	UINT32 wish_width;
-	UINT32 wish_height;
-	UINT32 monitor_width;
-	UINT32 monitor_height;
-	int monitor_known;
 	struct loader_failure failure;
 
 	/* Nothing has been allocated yet. */
@@ -421,11 +446,12 @@ efi_main(
 	if (system == 0 || system->BootServices == 0)
 		return EFI_INVALID_PARAMETER;
 
-	/* Starts the loader's context with a console that is not quiet. */
+	/* Starts the loader's context with the progress text kept back. */
 	context.image = image;
 	context.system = system;
 	context.boot = system->BootServices;
-	context.quiet_console = 0;
+	context.quiet_console = 1;
+	context.wait_seconds = ZBL_CONFIG_WAIT_DEFAULT;
 	context.runtime_pool = 0;
 	context.runtime_pool_pages = 0;
 	boot = context.boot;
@@ -437,6 +463,7 @@ efi_main(
 	 */
 	zbl_uefi_boot_keys_open(&context.keys, system);
 	(void)zbl_uefi_boot_keys_sample(&context.keys);
+	zbl_uefi_menu_keys_open(&context.menu_keys, &context.keys, system);
 
 	/*
 	 * A warm reset can leave the mark of a trial boot behind; this boot
@@ -471,9 +498,11 @@ efi_main(
 		}
 	}
 
-	/* Tells that the boot goes on without a framebuffer, a video mode or a logo. */
-	if (!framebuffer_present)
+	/* Without a screen the text flows from here; the boot goes on with no video mode or logo. */
+	if (!framebuffer_present) {
+		console_flush(&context);
 		console_ascii(&context, "loader: no GOP; booting without a framebuffer\n");
+	}
 
 	/* Finds the loader's own image and the device it was loaded from. */
 	status = boot->HandleProtocol(image, &EFI_LOADED_IMAGE_PROTOCOL_GUID, (void **)&loaded);
@@ -499,98 +528,40 @@ efi_main(
 		fail_discovered(&context, &discovered, "Load zedbsd.cfg", status);
 
 	/*
-	 * The boot keys held so far choose the console's kernel messages
+	 * The keys typed so far: whether a plain one was among them, and the
+	 * modifiers held.  The modifiers choose the console's kernel messages
 	 * (Ctrl) and the console login (Shift), before anything reads the
 	 * parameters for the logo and the video mode.
 	 */
-	held = zbl_uefi_boot_keys_sample(&context.keys);
+	typed = read_typed_keys(&context);
+	held = context.keys.held;
+	byte_copy(&unchanged_configuration, &configuration, sizeof(configuration));
 	status = apply_boot_keys(&context, &configuration, held);
 	if (status != EFI_SUCCESS)
 		fail_discovered(&context, &discovered, "Override parameters", status);
 
-	/*
-	 * Applies the optional display request before retaining framebuffer
-	 * addresses.  When there is no video=, a boot with Ctrl held wishes for
-	 * 640x480, where the early console's 80 columns fill the screen.  Any
-	 * other boot wishes for the monitor's own size from its EDID, and,
-	 * when the firmware has no EDID or no mode that fits, a boot with a
-	 * logo (logo=) for the GOP's 1920x1080, the boot splash's size.
-	 */
-	logo_named = zbl_logo_path(configuration.parameter_record.text,
-				   configuration.parameter_record.length,
-				   logo_path,
-				   sizeof(logo_path));
+	/* Applies the optional display request before retaining framebuffer addresses. */
+	prepare_screen(&context, &discovered, &configuration, gop, &framebuffer, &framebuffer_mapping, held);
 
-	/* Chooses the mode to wish for when video= names none. */
-	monitor_width = 0U;
-	monitor_height = 0U;
-	if ((held & ZBL_BOOT_OVERRIDE_KMSG) != 0U) {
-		/* Ctrl: the kernel messages are read on screen. */
-		wish_width = TEXT_MODE_WIDTH;
-		wish_height = TEXT_MODE_HEIGHT;
-	} else if (logo_named > 0) {
-		int gop_vertical = (gop != 0 && gop->Mode != 0 && gop->Mode->Info != 0 &&
-				    gop->Mode->Info->VerticalResolution > gop->Mode->Info->HorizontalResolution);
-		if (gop_vertical) {
-			wish_width = 1080U;
-			wish_height = 1920U;
-		} else {
-			/* The splash fills the screen at its own size. */
-			wish_width = SPLASH_MODE_WIDTH;
-			wish_height = SPLASH_MODE_HEIGHT;
-		}
-	} else {
-		/* The current mode stays. */
-		wish_width = 0U;
-		wish_height = 0U;
-	}
-
-	/* Without Ctrl, the monitor's EDID names the size that suits it best. */
-	if (framebuffer_present && (held & ZBL_BOOT_OVERRIDE_KMSG) == 0U) {
-		monitor_known = zbl_uefi_video_monitor_size(boot, gop, &monitor_width, &monitor_height);
-		if (!monitor_known) {
-			monitor_width = 0U;
-			monitor_height = 0U;
-		}
-	}
-
-	/*
-	 * Sets the mode video= names, else the monitor's, else the wished one
-	 * when the firmware has it.  Without a framebuffer there is no mode to
-	 * set, and video= is ignored rather than stopping a boot without a
-	 * display.
-	 */
-	if (framebuffer_present) {
-		status = zbl_uefi_video_select(boot,
-					       gop,
-					       configuration.parameter_record.text,
-					       configuration.parameter_record.length,
-					       monitor_width,
-					       monitor_height,
-					       wish_width,
-					       wish_height);
-		if (EFI_ERROR(status))
-			fail_discovered(&context, &discovered, "Select configured video mode", status);
-	}
-
-	/* SetMode can replace the framebuffer base, size, stride, and pixel format. */
-	if (framebuffer_present) {
-		usable = framebuffer_from_gop(gop, &framebuffer, &framebuffer_mapping);
-		if (!usable)
-			fail_discovered(&context, &discovered, "Validate selected GOP", EFI_UNSUPPORTED);
-	}
-
-	/* Tells which boot keys were seen, after SetMode has cleared the screen. */
-	notice_boot_keys(&context, &configuration, held);
-
-	/* Draws the boot logo (logo=) on a framebuffer; with it on the screen the progress text stays off. */
+	/* Draws the boot logo (logo=) on a framebuffer. */
 	logo_shown = 0;
 	if (framebuffer_present)
 		logo_shown = show_logo(&context, &discovered, &configuration, &framebuffer);
 
-	/* Keeps the progress text off the logo. */
-	if (logo_shown)
-		context.quiet_console = 1;
+	/* Shows the start hint and waits; a modifier seen meanwhile counts as if seen before. */
+	held = start_notice(&context,
+			    &discovered,
+			    &configuration,
+			    &unchanged_configuration,
+			    gop,
+			    &framebuffer,
+			    &framebuffer_mapping,
+			    held,
+			    typed,
+			    logo_shown);
+
+	/* Tells which boot keys were seen. */
+	notice_boot_keys(&context, &configuration, held);
 
 	/*
 	 * A quiet boot (kmsg=quiet) draws no progress blocks.  Neither does a
@@ -1000,6 +971,200 @@ efi_main(
 	enter(handoff_common->bootstrap_cr3, low_address + TRANSITION_STACK_TOP, low_address + HANDOFF_OFFSET, plan.entry);
 }
 
+/*
+ * Reads the keys typed so far, gathering the modifiers held; returns whether
+ * a key without a modifier was among them.
+ */
+static int
+read_typed_keys(
+	struct loader_context *context)
+{
+	struct zbl_menu_key key;
+	unsigned count;
+	int got;
+	int plain;
+
+	/* Empties the queue, a bounded number of keys at most. */
+	plain = 0;
+	for (count = 0U; count < TYPED_KEYS_MAX; count++) {
+		got = zbl_uefi_menu_keys_read(&context->menu_keys, &key);
+		if (!got)
+			break;
+		if (key.modifiers == 0U)
+			plain = 1;
+	}
+
+	/* Reports a plain key. */
+	return plain;
+}
+
+/*
+ * Sets the display mode the configuration and the boot keys ask for and takes
+ * its framebuffer; gop is 0 on a machine without a usable screen.
+ *
+ * When there is no video=, a boot with Ctrl held wishes for 640x480, where
+ * the early console's 80 columns fill the screen.  Any other boot wishes for
+ * the monitor's own size from its EDID, and, when the firmware has no EDID
+ * or no mode that fits, a boot with a logo (logo=) for the GOP's 1920x1080,
+ * the boot splash's size.
+ */
+static void
+prepare_screen(
+	struct loader_context *context,
+	struct discovered_volume *discovered,
+	const struct zbl_uefi_kern_config *configuration,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
+	struct zbl6_framebuffer *framebuffer,
+	struct zbl_uefi_framebuffer_mapping *mapping,
+	unsigned held)
+{
+	char logo_path[ZBL_LOGO_PATH_MAX + 1U];
+	EFI_STATUS status;
+	UINT32 wish_width;
+	UINT32 wish_height;
+	UINT32 monitor_width;
+	UINT32 monitor_height;
+	int monitor_known;
+	int logo_named;
+	int gop_vertical;
+	int usable;
+
+	logo_named = zbl_logo_path(configuration->parameter_record.text,
+				   configuration->parameter_record.length,
+				   logo_path,
+				   sizeof(logo_path));
+
+	/* Chooses the mode to wish for when video= names none. */
+	monitor_width = 0U;
+	monitor_height = 0U;
+	if ((held & ZBL_BOOT_OVERRIDE_KMSG) != 0U) {
+		/* Ctrl: the kernel messages are read on screen. */
+		wish_width = TEXT_MODE_WIDTH;
+		wish_height = TEXT_MODE_HEIGHT;
+	} else if (logo_named > 0) {
+		gop_vertical = (gop != 0 && gop->Mode != 0 && gop->Mode->Info != 0 &&
+				gop->Mode->Info->VerticalResolution > gop->Mode->Info->HorizontalResolution);
+		if (gop_vertical) {
+			wish_width = 1080U;
+			wish_height = 1920U;
+		} else {
+			/* The splash fills the screen at its own size. */
+			wish_width = SPLASH_MODE_WIDTH;
+			wish_height = SPLASH_MODE_HEIGHT;
+		}
+	} else {
+		/* The current mode stays. */
+		wish_width = 0U;
+		wish_height = 0U;
+	}
+
+	/* A machine without a screen has no mode to set; video= is ignored there. */
+	if (gop == 0)
+		return;
+
+	/* Without Ctrl, the monitor's EDID names the size that suits it best. */
+	if ((held & ZBL_BOOT_OVERRIDE_KMSG) == 0U) {
+		monitor_known = zbl_uefi_video_monitor_size(context->boot, gop, &monitor_width, &monitor_height);
+		if (!monitor_known) {
+			monitor_width = 0U;
+			monitor_height = 0U;
+		}
+	}
+
+	/*
+	 * Sets the mode video= names, else the monitor's, else the wished one
+	 * when the firmware has it.
+	 */
+	status = zbl_uefi_video_select(context->boot,
+				       gop,
+				       configuration->parameter_record.text,
+				       configuration->parameter_record.length,
+				       monitor_width,
+				       monitor_height,
+				       wish_width,
+				       wish_height);
+	if (EFI_ERROR(status))
+		fail_discovered(context, discovered, "Select configured video mode", status);
+
+	/* SetMode can replace the framebuffer base, size, stride, and pixel format. */
+	usable = framebuffer_from_gop(gop, framebuffer, mapping);
+	if (!usable)
+		fail_discovered(context, discovered, "Validate selected GOP", EFI_UNSUPPORTED);
+}
+
+/*
+ * Shows the start hint and waits menu.wait= seconds for a key; returns the
+ * modifiers seen by the end.
+ *
+ * The wait is not taken when there is nothing to show it on (no screen, a
+ * screen too small, no Stall), when it is 0 seconds, or when a plain key was
+ * typed already.  The hint is not drawn when the text is to be read instead.
+ * A modifier that appears during the wait rewrites the configuration as
+ * parsed, so the result is the same as if it had been held from the start.
+ */
+static unsigned
+start_notice(
+	struct loader_context *context,
+	struct discovered_volume *discovered,
+	struct zbl_uefi_kern_config *configuration,
+	const struct zbl_uefi_kern_config *unchanged,
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop,
+	struct zbl6_framebuffer *framebuffer,
+	struct zbl_uefi_framebuffer_mapping *mapping,
+	unsigned held,
+	int typed,
+	int logo_shown)
+{
+	struct zbl_uefi_wait wait;
+	EFI_STATUS status;
+	unsigned now;
+	int console_asked;
+	int flows;
+	int plain;
+	int usable;
+
+	/* Ctrl, or kmsg=console without a logo to cover, shows the text instead of the hint. */
+	console_asked = zbl_parameter_present(configuration->parameter_record.text,
+					      configuration->parameter_record.length,
+					      "kmsg=console");
+	flows = (held & ZBL_BOOT_OVERRIDE_KMSG) != 0U || (console_asked && !logo_shown);
+	if (flows)
+		console_flush(context);
+	else if (!logo_shown && gop != 0)
+		(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
+
+	/* A plain key typed already needs no wait; with a modifier it is the modifier that counts. */
+	plain = typed && held == 0U;
+	usable = zbl_uefi_screen_usable(gop);
+	if (!plain && usable && context->wait_seconds != 0U && context->boot->Stall != 0) {
+		zbl_uefi_wait_open(&wait, context->boot, &context->menu_keys);
+		(void)zbl_uefi_start_wait(&wait, gop, context->wait_seconds, !flows, logo_shown);
+	}
+
+	/* Takes the keys left and the modifiers held at the end. */
+	(void)read_typed_keys(context);
+	now = context->keys.held;
+	if (now == held)
+		return now;
+
+	/* Applies every modifier seen to the configuration as it was parsed. */
+	byte_copy(configuration, unchanged, sizeof(*configuration));
+	status = apply_boot_keys(context, configuration, now);
+	if (status != EFI_SUCCESS)
+		fail_discovered(context, discovered, "Override parameters", status);
+
+	/* A Ctrl that came late chooses its mode again and shows the text. */
+	if ((now & ZBL_BOOT_OVERRIDE_KMSG) != 0U && (held & ZBL_BOOT_OVERRIDE_KMSG) == 0U) {
+		prepare_screen(context, discovered, configuration, gop, framebuffer, mapping, now);
+		if (gop != 0)
+			(void)zbl_uefi_screen_fill(gop, SCREEN_BLACK);
+		console_flush(context);
+	}
+
+	/* Reports the modifiers the boot goes on with. */
+	return now;
+}
+
 /* Clears bytes without the C library. */
 static void
 byte_zero(
@@ -1097,15 +1262,7 @@ find_acpi_rsdp(
 	return (uint64_t)(uintptr_t)acpi10;
 }
 
-static UINTN held_start;
-static UINTN held_length;
-
-static void console_flush(struct loader_context *context) { (void)context; }
-static int read_typed_keys(struct loader_context *context) { (void)context; return 0; }
-static void prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held) { (void)context; (void)discovered; (void)configuration; (void)gop; (void)framebuffer; (void)mapping; (void)held; }
-static unsigned start_notice(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int typed, int logo_shown) { (void)context; (void)discovered; (void)configuration; (void)unchanged; (void)gop; (void)framebuffer; (void)mapping; (void)typed; (void)logo_shown; return held; }
-
-/* Writes an ASCII string to the firmware console, unless the console is quiet. */
+/* Writes an ASCII string to the firmware console, or keeps it back. */
 static void
 console_ascii(
 	struct loader_context *context,
@@ -1116,9 +1273,11 @@ console_ascii(
 
 	used = 0;
 
-	/* A quiet console keeps the progress text off the logo. */
-	if (context->quiet_console)
+	/* Kept back until something needs the text read. */
+	if (context->quiet_console) {
+		console_hold(string);
 		return;
+	}
 
 	/* A firmware without a text console shows nothing. */
 	if (context->system->ConOut == 0 ||
@@ -1153,6 +1312,51 @@ console_ascii(
 	/* Writes out the rest. */
 	buffer[used] = 0;
 	context->system->ConOut->OutputString(context->system->ConOut, buffer);
+}
+
+/* Keeps a string back, dropping the oldest bytes when there is no room. */
+static void
+console_hold(
+	const char *string)
+{
+	UINTN at;
+
+	for (; *string != 0; string++) {
+		/* A full ring gives up its oldest byte. */
+		if (held_length == CONSOLE_HOLD_BYTES) {
+			held_start = (held_start + 1U) % CONSOLE_HOLD_BYTES;
+			held_length--;
+		}
+
+		at = (held_start + held_length) % CONSOLE_HOLD_BYTES;
+		held_text[at] = *string;
+		held_length++;
+	}
+}
+
+/* Writes out the text kept back and lets the console flow from now on. */
+static void
+console_flush(
+	struct loader_context *context)
+{
+	char chunk[128];
+	UINTN used;
+
+	/* Flows first, so writing the chunks does not keep them again. */
+	context->quiet_console = 0;
+
+	used = 0;
+	while (held_length != 0U) {
+		chunk[used] = held_text[held_start];
+		used++;
+		held_start = (held_start + 1U) % CONSOLE_HOLD_BYTES;
+		held_length--;
+		if (used == sizeof(chunk) - 1U || held_length == 0U) {
+			chunk[used] = 0;
+			console_ascii(context, chunk);
+			used = 0;
+		}
+	}
 }
 
 /* Writes a label and a 64-bit value in hexadecimal on its own line. */
@@ -1427,8 +1631,8 @@ fail_status(
 	const char *operation,
 	EFI_STATUS status)
 {
-	/* The error that stops the boot is shown even over the boot logo. */
-	context->quiet_console = 0;
+	/* What was kept back is shown before the error that stops the boot, over the logo too. */
+	console_flush(context);
 	console_status(context, operation, status);
 	halt();
 }
@@ -2580,21 +2784,32 @@ parse_configuration(
 	return EFI_SUCCESS;
 }
 
-/* Holds the screen for a number of seconds, so a message on it can be read. */
+/*
+ * Holds the screen for a number of seconds, so a message on it can be read;
+ * the text kept back is shown first and kept back again after.
+ */
 static void
 hold_screen(
 	struct loader_context *context,
 	unsigned seconds)
 {
 	unsigned second;
+	int kept;
 
-	/* Firmware without Stall cannot hold the screen. */
-	if (context->boot->Stall == 0)
+	/* Nothing to hold the screen for. */
+	if (seconds == 0U)
 		return;
 
-	/* Waits one second at a time, as firmware may bound one wait. */
-	for (second = 0U; second < seconds; second++)
-		(void)context->boot->Stall(1000000U);
+	kept = context->quiet_console;
+	console_flush(context);
+
+	/* Waits one second at a time, as firmware may bound one wait; without Stall it cannot wait. */
+	if (context->boot->Stall != 0) {
+		for (second = 0U; second < seconds; second++)
+			(void)context->boot->Stall(1000000U);
+	}
+
+	context->quiet_console = kept;
 }
 
 /* Tells why zedbsd.cfg is not booted; nothing when it is merely doubtful. */
@@ -2703,6 +2918,9 @@ use_chosen_configuration(
 	if (EFI_ERROR(status))
 		return status;
 
+	/* The wait the chosen file asks for. */
+	context->wait_seconds = zbl_config_wait(chosen);
+
 	/* Succeeded: the chosen configuration is parsed. */
 	return EFI_SUCCESS;
 }
@@ -2764,6 +2982,10 @@ load_selected_configuration(
 			/* Holds the reason on the screen before the next screen replaces it. */
 			hold_screen(context, hold_seconds);
 		} else {
+			/* The wait the one-time file asks for. */
+			if (zbl_config_load(&once_settings, once_buffer, once_size) == ZBL_CONFIG_OK)
+				context->wait_seconds = zbl_config_wait(&once_settings);
+
 			console_ascii(context, "loader: zedonce.cfg is booted this time\n");
 		}
 	}

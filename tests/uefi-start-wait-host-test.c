@@ -844,6 +844,7 @@ run_start(
 	int usable;
 
 	take_configuration(text);
+	console_ascii(&loader, "loader: starting the UEFI loader\n");
 	usable = framebuffer_from_gop(&gop, framebuffer, &mapping);
 	check(usable == 1, "framebuffer", "usable");
 	typed = read_typed_keys(&loader);
@@ -932,6 +933,16 @@ test_modifiers(void)
 			check(strcmp(first_path, config.kernel_path) == 0, "modifiers", "same kernel");
 		}
 	}
+
+	/*
+	 * A modifier first seen after the last turn of the wait: read 1 is the
+	 * look before it, reads 2 to 51 its fifty turns, read 52 the look after.
+	 */
+	reset(MODE_FULL);
+	hold_from = 52U;
+	hold_shift = EFI_LEFT_SHIFT_PRESSED;
+	(void)run_start(BASE_TEXT, 0, &framebuffer);
+	check(strstr(config.parameter_record.text, "login=console") != 0, "modifier at the end", "counts");
 
 	/* Ctrl appearing on a screen already 640x480 still clears it. */
 	reset(MODE_VGA);
