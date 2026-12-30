@@ -87,7 +87,13 @@ A value out of the range of one of these is reported, and the nearest end of the
 .SH OPTIONS
 .TP
 \fB\-l\fR
-The standard math library is not implemented; using \fB\-l\fR is an error.
+Define the math functions before the program and set \fBscale\fR to 20:
+\fBs(\fIx\fB)\fR sine, \fBc(\fIx\fB)\fR cosine (\fIx\fR in radians),
+\fBa(\fIx\fB)\fR arctangent, \fBl(\fIx\fB)\fR natural logarithm,
+\fBe(\fIx\fB)\fR exponential and \fBj(\fIn\fB,\fIx\fB)\fR the Bessel function
+of integer order \fIn\fR. Each answers with \fBscale\fR digits after the point,
+whatever \fBibase\fR is. \fBl(\fIx\fB)\fR of 0 or less is the negative number
+of \fBscale\fR nines. A program may define these names again.
 .SH EXIT STATUS
 .TP
 0
@@ -110,6 +116,13 @@ Convert to hexadecimal:
 .RS
 .EX
 echo 'obase=16; 255' | bc
+.EE
+.RE
+.PP
+The sine of 1 with 20 digits:
+.RS
+.EX
+echo 's(1)' | bc \-l
 .EE
 .RE
 .SH SEE ALSO
