@@ -455,9 +455,10 @@ passkey's answer while the account's PIN is off after wrong PINs in a row
 too, without starting passkey, while its own count has turned the PIN off. The
 exit status is 0 for `ok`, 1 for `fail` and 2 for an internal error. sessiond
 tells a passkey that ends without an answer as `internal` (it logs how it
-ended), and refuses at once with `internal`, without counting an attempt, when `/usr/sbin/passkey`
-is not there; `timeout` is only an attempt sessiond stopped. Every image with
-sessiond has passkey, because the sessiond package requires it.
+ended), and refuses at once with `internal`, without counting an attempt, when
+`/usr/sbin/passkey` is not there; `timeout` is only an attempt sessiond
+stopped. Every image with sessiond has passkey, because the sessiond package
+requires it.
 
 passkey-fido2 waits 30 seconds for the user to touch a key. sessiond gives
 passkey 10 seconds for a password, a PIN, `key-info` or `key-owner`, 35
