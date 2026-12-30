@@ -1631,6 +1631,13 @@ struct se_volume {
 };
 
 /*
+ * The places of se_look.sliders: the input pages' sliders, each at its
+ * control less the first one's (the places of the pages' other controls
+ * stay unused).
+ */
+#define SE_INPUT_SLIDERS	17
+
+/*
  * The desktop's look and settings as Settings shows them
  * (look.c).
  *
@@ -1647,7 +1654,7 @@ struct se_volume {
  * pictures are found and read when the Wallpaper page is first shown; the
  * default's (the session's --wallpaper) is wallpapers[0] when it exists.
  * The sliders' rectangles are the last frame's, for a drag (slider for
- * the opacity, sliders[] for the input pages' by their order).  The volumes are
+ * the opacity, sliders[] for the input pages' by their controls).  The volumes are
  * read when the Storage page is shown.  loader reads the pictures' small
  * copies while the page is already shown.
  */
@@ -1662,6 +1669,7 @@ struct se_look {
 	int touchpad_speed;
 	int touchpad_acceleration;
 	int touchpad_natural;
+	int touchpad_scroll_speed;
 	int repeat_rate;
 	int repeat_delay;
 	int swap_ctrl_caps;
@@ -1681,7 +1689,7 @@ struct se_look {
 	int lock_minutes;
 	int dragging;
 	struct kl_rect slider;
-	struct kl_rect sliders[8];
+	struct kl_rect sliders[SE_INPUT_SLIDERS];
 	char wallpaper[SE_PATH];
 	struct se_wallpaper wallpapers[SE_WALLPAPERS];
 	unsigned wallpaper_count;

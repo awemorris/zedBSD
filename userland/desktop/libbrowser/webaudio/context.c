@@ -106,6 +106,10 @@ webaudio_context_release(
 	if (left != 0)
 		return;
 
+	/* The computing of an offline one, which nothing runs any more. */
+	if (context->offline != NULL)
+		context->offline_free(context->offline);
+
 	/* The last holder frees the graph, its nodes with it, and the context. */
 	webaudio_graph_destroy(context->graph);
 	wb_mutex_destroy(&context->lock);
@@ -162,6 +166,26 @@ webaudio_context_take(
 
 	news = context->news;
 	context->news = 0;
+
+	wb_mutex_unlock(&context->lock);
+
+	/* Reports the news. */
+	return news;
+}
+
+/*
+ * Gives the news not taken yet and keeps them.
+ */
+uint32_t
+webaudio_context_pending(
+	struct webaudio_context *context)
+{
+	uint32_t news;
+
+	/* Reads them as they are now. */
+	wb_mutex_lock(&context->lock);
+
+	news = context->news;
 
 	wb_mutex_unlock(&context->lock);
 

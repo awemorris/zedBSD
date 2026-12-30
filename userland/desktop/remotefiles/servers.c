@@ -258,6 +258,31 @@ rf_servers_put(
 }
 
 /*
+ * Checks a registration that is only tried.
+ */
+int
+rf_registration_check(
+	struct rf_registration *entry,
+	const char **field)
+{
+	const char *wrong;
+	int error;
+
+	/* A server without a name of the user gets its usual one. */
+	if (entry->name[0] == '\0')
+		servers_usual_name(entry);
+
+	/* The rules of every registration. */
+	wrong = "";
+	error = servers_check(entry, &wrong);
+	if (field != NULL)
+		*field = wrong;
+
+	/* 0, or what is wrong. */
+	return error;
+}
+
+/*
  * Takes a registration out of the list.
  */
 int

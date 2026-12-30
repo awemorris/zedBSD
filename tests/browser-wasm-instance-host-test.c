@@ -138,6 +138,7 @@ static void test_segments(void);
 static void test_start(void);
 static void test_functions(void);
 static void test_hosts(void);
+static void test_types(void);
 static void test_large(void);
 static void test_sharing(void);
 static void test_expressions(void);
@@ -217,6 +218,7 @@ main(
 	test_start();
 	test_functions();
 	test_hosts();
+	test_types();
 	test_large();
 	test_sharing();
 	test_expressions();
@@ -1365,6 +1367,31 @@ test_functions(
 	expect_value(SLOT_B, "call", 0, 0, 0, 5U, "functions");
 	wasm_shared_module_release(shared);
 	wasm_shared_module_release(taker);
+}
+
+/* The type of a number, read back without the mutex, and the numbers of no type. */
+static void
+test_types(
+	void)
+{
+	static const uint8_t types[] = { WASM_TYPE_I64, WASM_TYPE_EXTERNREF, WASM_TYPE_FUNCREF };
+	struct wasm_function_type type;
+	uint32_t number;
+	int status;
+
+	/* A type gets its number, and the number gives the type back. */
+	status = wasm_type_number(types, 2U, 1U, &number);
+	check(status == 0, "types", "numbered");
+	memset(&type, 0, sizeof(type));
+	status = wasm_type_of(number, &type);
+	check(status == 0 && type.parameters == 2U && type.results == 1U, "types", "counts of the number");
+	check(status == 0 && memcmp(type.types, types, sizeof(types)) == 0, "types", "bytes of the number");
+
+	/* No type has the number 0 or one not given. */
+	status = wasm_type_of(0U, &type);
+	check(status == EINVAL, "types", "no number 0");
+	status = wasm_type_of(WASM_MAX_TYPES, &type);
+	check(status == EINVAL, "types", "no number not given");
 }
 
 /* The functions of the embedder's: numbers and references in and out, the checks of what they give, and throwing. */

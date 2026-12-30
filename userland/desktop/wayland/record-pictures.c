@@ -280,9 +280,10 @@ kwl_record_pictures_release(
 }
 
 /*
- * Records into a frame's list the copy of the drawn image (in layout, width
- * by height) into a grab, scaled to the recorded size.  Returns the grab's
- * number plus 1, or 0 when no grab can take it.
+ * Records into a frame's list the copy of a rectangle of the drawn image (in
+ * layout; the whole image when the whole screen is recorded) into a grab,
+ * scaled to the recorded size.  Returns the grab's number plus 1, or 0 when
+ * no grab can take it.
  */
 unsigned
 kwl_record_pictures_draw(
@@ -290,8 +291,7 @@ kwl_record_pictures_draw(
 	struct kwl_list *command,
 	VkImage source,
 	VkImageLayout layout,
-	uint32_t width,
-	uint32_t height)
+	const VkRect2D *area)
 {
 	struct pictures_grab *grab;
 	VkImageBlit blit;
@@ -330,12 +330,14 @@ kwl_record_pictures_draw(
 	pictures_barrier(command, grab->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 	    0U, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-	/* The whole drawn image into the recorded size. */
+	/* The rectangle of the drawn image into the recorded size. */
 	memset(&blit, 0, sizeof(blit));
 	blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	blit.srcSubresource.layerCount = 1U;
-	blit.srcOffsets[1].x = (int32_t)width;
-	blit.srcOffsets[1].y = (int32_t)height;
+	blit.srcOffsets[0].x = area->offset.x;
+	blit.srcOffsets[0].y = area->offset.y;
+	blit.srcOffsets[1].x = area->offset.x + (int32_t)area->extent.width;
+	blit.srcOffsets[1].y = area->offset.y + (int32_t)area->extent.height;
 	blit.srcOffsets[1].z = 1;
 	blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	blit.dstSubresource.layerCount = 1U;

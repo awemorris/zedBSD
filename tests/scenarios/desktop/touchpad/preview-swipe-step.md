@@ -23,7 +23,7 @@ preview（switcher）の 2 本指の swipe が 1 回で 1 つ（BUG-215）、下
 3. 操作: 下端から 2 本指で上へ（1 本は端に、もう 1 本は少し内側に置く）。
    確認事項: App Home。正解: desktop が縮んで奥へ消え、App Home が奥から大きくなって現れる（指に付く。`KWL HOME pad swipe closing=0`・`KWL HOME open via=pad`）。少しだけ上げて離すと戻る（`KWL HOME pad back`）。速く払うと短くても開く。touch panel の下端からの swipe up と同じ見え方。確認方法: 人、log。
 3b. 操作: App Home の上で、上端から 2 本指で下へ。続けて WiseView の上で、下端から 2 本指で上へ。
-   確認事項: 行き来。正解: App Home がすぐ消えて WiseView が指に付いて開く（`KWL HOME close via=pad-top`・`KWL WISEVIEW opening`）。WiseView がすぐ消えて App Home が指に付いて開く（`KWL WISEVIEW close via=pad-bottom`・`KWL HOME open via=pad`）。確認方法: 人、log。
+   確認事項: 閉じ方。正解: App Home が普段のフェードで閉じて desktop に戻り、WiseView は開かない（`KWL HOME close via=pad-top`）。WiseView が普段のフェードで閉じて desktop に戻り、App Home は開かない（`KWL WISEVIEW close pad-bottom`）。閉じている途中にもう一度払っても、跳ねず開き直さない。確認方法: 人、log。
 3c. 操作: App Home の上で、pad の真ん中から 2 本指で下へ払う。次に App Home を開き直し、少しだけ下げて上へ戻してから離す。最後に App Home の上で、2 本指で横へ払う・下端から 2 本指で上へ払う。
    確認事項: 下へ払って閉じる。正解: App Home が指に付いて閉じ、desktop が戻る（`KWL GESTURE kind=down2`・`KWL HOME pad swipe closing=1`・`KWL HOME close via=pad`）。戻して離すと開いたまま（`KWL HOME pad stays`）。速く払うと短くても閉じる。touch panel の Home の上の下への drag と同じ見え方。横へは page（閉じない）、下端から上へは何もしない（touch panel の Home の上の下端の swipe up と同じ）。確認方法: 人、log。
 4. 操作: Terminal を F11 で全画面にし、下端から 2 本指で上へ。

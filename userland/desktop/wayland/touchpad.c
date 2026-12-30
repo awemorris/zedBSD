@@ -27,8 +27,8 @@
  *     content follows the fingers) unless that is turned off.
  *
  * A scroll's distance for the clients is the fingers' travel times a gain
- * that grows with their speed (pointer-accel.c, kwl_scroll_gain), in 24.8
- * fixed point; the speed is the travel of the latest reports over their
+ * that grows with their speed (pointer-accel.c, kwl_scroll_gain), times the
+ * user's scroll speed, in 24.8 fixed point; the speed is the travel of the latest reports over their
  * time, counted afresh when the fingers' number changes, after a pause or
  * when they turn by more than a right angle.  The wheel notches for the
  * desktop's own uses stay the plain travel.  When two fingers come to the
@@ -122,6 +122,11 @@
 
 /* The 256ths of a pixel in one (the clients' scroll is in 24.8 fixed point). */
 #define SCROLL_FIXED_ONE		256.0
+
+/* The user's scrolling speed, in percent: its least, its most and the plain distance. */
+#define SCROLL_SPEED_MIN		25
+#define SCROLL_SPEED_MAX		300
+#define SCROLL_SPEED_PLAIN		100
 
 /* The edges' band, and the travel that decides a two-finger and a three-finger gesture (micrometres). */
 #define EDGE_UM				6000
@@ -230,9 +235,10 @@ kwl_touchpad_init(
 	if (pad->resolution_y < 1)
 		pad->resolution_y = 1;
 
-	/* Scrolling follows the fingers unless the user turns it off; the medium curve. */
+	/* Scrolling follows the fingers unless the user turns it off, at its plain speed; the medium curve. */
 	pad->natural_scroll = 1;
 	pad->acceleration = KWL_ACCEL_MEDIUM;
+	pad->scroll_speed = SCROLL_SPEED_PLAIN;
 	pad->tap = KWL_TOUCHPAD_TAP_NONE;
 }
 
@@ -278,14 +284,16 @@ kwl_touchpad_set_range(
 }
 
 /*
- * Takes the user's feel: the acceleration's level (out of
- * range: the nearest) and whether the scrolling follows the fingers.
+ * Takes the user's feel: the acceleration's level, whether the scrolling
+ * follows the fingers, and the scrolling's speed in percent (a level or a
+ * speed out of range: the nearest).
  */
 void
 kwl_touchpad_set_feel(
 	struct kwl_touchpad *pad,
 	int32_t acceleration,
-	int32_t natural)
+	int32_t natural,
+	int32_t scroll_speed)
 {
 	/* The level, kept in the table. */
 	if (acceleration < 0)
@@ -296,6 +304,13 @@ kwl_touchpad_set_feel(
 
 	/* The scrolling's direction. */
 	pad->natural_scroll = natural != 0;
+
+	/* The scrolling's speed, kept in its range. */
+	if (scroll_speed < SCROLL_SPEED_MIN)
+		scroll_speed = SCROLL_SPEED_MIN;
+	if (scroll_speed > SCROLL_SPEED_MAX)
+		scroll_speed = SCROLL_SPEED_MAX;
+	pad->scroll_speed = scroll_speed;
 }
 
 /*
@@ -919,6 +934,9 @@ scroll(
 	 * for the next report.
 	 */
 	gain = scroll_speed_gain(pad, now_ms, since_ms, dx_um, dy_um);
+
+	/* The user's scroll speed scales the distance, not how the fingers' speed is measured. */
+	gain = gain * (double)pad->scroll_speed / (double)SCROLL_SPEED_PLAIN;
 	fixed_x = (double)dx_um / 1000.0 * gain * SCROLL_FIXED_ONE + pad->scroll_remainder_x;
 	fixed_y = (double)dy_um / 1000.0 * gain * SCROLL_FIXED_ONE + pad->scroll_remainder_y;
 	horizontal_fixed = (int32_t)fixed_x;

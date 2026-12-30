@@ -21,7 +21,7 @@
  * Nothing here is evidence about any GPU.
  */
 
-const char *webgl_front_end(const unsigned int *words, unsigned long count, int fragment);
+const char *webgl_front_end(const unsigned int *words, unsigned long count, int fragment, int arrays);
 
 #ifdef WEBGL_TEST_FRONT_END
 
@@ -58,17 +58,20 @@ kern_free(
 }
 
 /*
- * Parses a module as the GPU drivers do (with the GHCI profile): NULL when
- * it is taken, the reason when it is refused.
+ * Parses a module as the GPU drivers do (with the GHCI profile, and with
+ * arrays as a driver that binds arrays of samplers does): NULL when it is
+ * taken, the reason when it is refused.
  */
 const char *
 webgl_front_end(
 	const unsigned int *words,
 	unsigned long count,
-	int fragment)
+	int fragment,
+	int arrays)
 {
 	struct drv_gpu_compile_diagnostic diagnostic;
 	struct drv_gpu_shader_ir *ir;
+	uint32_t features;
 	unsigned stage;
 	int error;
 
@@ -76,11 +79,14 @@ webgl_front_end(
 	stage = DRV_GPU_STAGE_VERTEX;
 	if (fragment)
 		stage = DRV_GPU_STAGE_FRAGMENT;
+	features = DRV_GPU_SPIRV_FEATURES_GHCI;
+	if (arrays)
+		features |= DRV_GPU_SPIRV_FEATURE_SAMPLER_ARRAYS;
 
 	/* Parsed, and what it made released. */
 	ir = NULL;
 	memset(&diagnostic, 0, sizeof(diagnostic));
-	error = drv_gpu_shader_parse_features(words, (uint32_t)count, stage, DRV_GPU_SPIRV_FEATURES_GHCI, &ir, &diagnostic);
+	error = drv_gpu_shader_parse_features(words, (uint32_t)count, stage, features, &ir, &diagnostic);
 	if (ir != NULL)
 		drv_gpu_shader_ir_free(ir);
 	if (error == 0)
@@ -136,6 +142,17 @@ webgl_front_end(
 #define OP_ACCESS_CHAIN			65U
 #define OP_VECTOR_EXTRACT_DYNAMIC	77U
 #define OP_I_ADD			128U
+#define OP_I_EQUAL			170U
+#define OP_F_ADD			129U
+#define OP_TYPE_ARRAY			28U
+#define OP_TYPE_POINTER			32U
+#define OP_VARIABLE			59U
+#define OP_ATOMIC_I_ADD			234U
+#define OP_IMAGE_SAMPLE_FIRST		87U
+#define OP_IMAGE_SAMPLE_LAST		90U
+
+/* GLSL.std.450's InterpolateAtCentroid. */
+#define STD450_INTERPOLATE_AT_CENTROID	76U
 
 /* GLSL.std.450's UMin. */
 #define STD450_UMIN	38U
@@ -238,6 +255,12 @@ static void expect_depth(const char *name, unsigned webgl, unsigned outer, unsig
 static void test_depth(void);
 static void expect_size(const char *name, unsigned webgl, const char *body, unsigned statements, unsigned calls, const char *message);
 static void test_module_size(void);
+static int sampler_chains(const uint32_t *words, size_t count, unsigned *chains);
+static unsigned lookups(const uint32_t *words, size_t count);
+static void test_sampler_arrays(void);
+static void test_fragment_outputs(void);
+static void expect_compute(const char *name, const char *source, const char *message, unsigned atomics);
+static void test_picked_components(void);
 
 int
 main(
@@ -274,6 +297,9 @@ main(
 	test_structs();
 	test_depth();
 	test_module_size();
+	test_sampler_arrays();
+	test_fragment_outputs();
+	test_picked_components();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -993,7 +1019,7 @@ definition(
  * Reports whether every subscript of a module is a constant or the UMin of
  * something and a last element the case names (lasts: a bit for each), and
  * nothing takes a vector's component by a computed index.  clamps counts
- * the UMins.
+ * the UMins, and those a subscript of a sampler array is compared by.
  */
 static int
 inside(
@@ -1016,6 +1042,14 @@ inside(
 			return 0;
 		if (opcode == OP_VECTOR_EXTRACT_DYNAMIC)
 			return 0;
+		if (opcode == OP_I_EQUAL) {
+			made = definition(words, count, words[at + 3U]);
+			if (made != NULL && (made[0] & 0xffffU) == OP_EXT_INST && made[4] == STD450_UMIN) {
+				last = definition(words, count, made[6]);
+				if (last != NULL && last[3] < 32U && (lasts & (1U << last[3])) != 0U)
+					(*clamps)++;
+			}
+		}
 		if (opcode != OP_ACCESS_CHAIN)
 			continue;
 
@@ -1193,7 +1227,7 @@ check_subscripts(
 		if (!inside(words, count, check->lasts, &clamps))
 			passed = 0;
 		write_module(check->name, stage, words, count);
-		refused = webgl_front_end(words, count, stage == GLSL_STAGE_FRAGMENT);
+		refused = webgl_front_end(words, count, stage == GLSL_STAGE_FRAGMENT, 0);
 		if (refused == NULL)
 			continue;
 		if (check->taken) {
@@ -1328,29 +1362,38 @@ test_once(
 		{ "swizzle of a computed index", "vec4 f() { return vec4(u); }\n"
 		  "void main() { int i = n; color = vec4(f()[i++]) + f().xy.yx.xxxx; }\n", 1U },
 		{ "matrix", "void main() { mat3 a; int i = n; a[i++][i++] += 1.0; color = vec4(a[0], 1.0); }\n", 2U },
+		{ "component of a swizzle added to", "void main() { vec4 a[3]; int i = n; a[i++].zyx[n] += 1.0; color = a[0]; }\n", 1U },
+		{ "component of a swizzle stepped", "void main() { vec4 a[3]; int i = n; a[i++].zyx[n]++; color = a[0]; }\n", 1U },
+		{ "component of a swizzle given", "void g(inout float x) { x = u; }\n"
+		  "void main() { vec4 a[3]; int i = n; g(a[i++].zyx[n]); color = a[0]; }\n", 1U },
+		{ "component of two swizzles", "void main() { vec4 a[3]; int i = n; a[i++].xy.yx[n] = u; color = a[0]; }\n", 1U },
 	};
 	struct subscripts check;
 	struct glsl_program program;
 	struct source source;
 	char label[128];
 	unsigned additions;
+	unsigned webgl;
 	size_t index;
 	int linked;
 
+	/* Each shader as a web page's, then as any other program's. */
+	for (webgl = 0U; webgl <= 2U; webgl += 2U)
 	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
 		source.text = NULL;
 		append(&source, head);
 		append(&source, cases[index].body);
 		check.name = cases[index].name;
-		check.webgl = 2U;
+		check.webgl = webgl;
 		check.vertex = vertex;
 		check.fragment = source.text;
 		linked = link_case(&check, &program);
 		if (linked) {
 			additions = instructions(program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT], OP_I_ADD);
-			snprintf(label, sizeof(label), "once: %s (%u additions)", cases[index].name, additions);
+			snprintf(label, sizeof(label), "once: %s, webgl %u (%u additions)", cases[index].name, webgl, additions);
 			report(label, additions == cases[index].additions, NULL);
-			write_module(cases[index].name, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
+			snprintf(label, sizeof(label), "once %u %s", webgl, cases[index].name);
+			write_module(label, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
 			glsl_program_free(&program);
 		}
 		free(source.text);
@@ -1402,7 +1445,7 @@ check_module(
 	words = program.code[GLSL_STAGE_FRAGMENT];
 	count = program.words[GLSL_STAGE_FRAGMENT];
 	write_module(label, GLSL_STAGE_FRAGMENT, words, count);
-	refused = webgl_front_end(words, count, 1);
+	refused = webgl_front_end(words, count, 1, 0);
 	report(label, refused == NULL, refused);
 	glsl_program_free(&program);
 }
@@ -1941,6 +1984,10 @@ test_early_returns(
 		{ "a return after 300 statements", "", "if (x > 0.5) return 1.0;\nreturn x;\n" },
 		{ "a return in a block after 300 statements", "{\n", "if (x > 0.5) { return 1.0; }\n}\nreturn x;\n" },
 		{ "a return before 300 statements", "if (x > 0.5) return 1.0;\n", "return x;\n" },
+		{ "a return 40 blocks deep", "",
+		  "{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{\n"
+		  "if (x > 0.5) return 1.0;\n"
+		  "}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}\nreturn x;\n" },
 	};
 	static const char *vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
 	struct subscripts check;
@@ -2507,6 +2554,348 @@ test_module_size(
 	/* A store of a constant takes none: 400 calls of 1000 of them are 1.2 million words. */
 	expect_size("size: words past 1048576", 2U, "a = 1.0; ", 1000U, 400U, LOG_LARGE);
 	expect_size("size: words past 1048576, not WebGL", 0U, "a = 1.0; ", 1000U, 400U, NULL);
+}
+
+/*
+ * Reports whether every access chain into an array of samplers takes only
+ * constants, and counts the chains.
+ */
+static int
+sampler_chains(
+	const uint32_t *words,
+	size_t count,
+	unsigned *chains)
+{
+	static uint32_t arrays[256];
+	static uint32_t pointers[256];
+	static uint32_t variables[256];
+	const uint32_t *made;
+	unsigned array_count;
+	unsigned pointer_count;
+	unsigned variable_count;
+	unsigned opcode;
+	unsigned length;
+	unsigned found;
+	unsigned index;
+	unsigned other;
+	size_t at;
+
+	/* The types and variables come before the code that reaches them. */
+	array_count = 0U;
+	pointer_count = 0U;
+	variable_count = 0U;
+	found = 0U;
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			return 0;
+		if (opcode == OP_TYPE_ARRAY && array_count < 256U)
+			arrays[array_count++] = words[at + 1U];
+		if (opcode == OP_TYPE_POINTER && words[at + 2U] == 0U) {
+			for (index = 0U; index < array_count; index++) {
+				if (arrays[index] == words[at + 3U] && pointer_count < 256U)
+					pointers[pointer_count++] = words[at + 1U];
+			}
+		}
+		if (opcode == OP_VARIABLE) {
+			for (index = 0U; index < pointer_count; index++) {
+				if (pointers[index] == words[at + 1U] && variable_count < 256U)
+					variables[variable_count++] = words[at + 2U];
+			}
+		}
+		if (opcode != OP_ACCESS_CHAIN)
+			continue;
+
+		/* A chain into one of the arrays: each index a constant. */
+		for (other = 0U; other < variable_count; other++) {
+			if (variables[other] != words[at + 3U])
+				continue;
+			found++;
+			for (index = 4U; index < length; index++) {
+				made = definition(words, count, words[at + index]);
+				if (made == NULL || (made[0] & 0xffffU) != OP_CONSTANT)
+					return 0;
+			}
+		}
+	}
+
+	/* Succeeded: every chain is constant. */
+	*chains = found;
+	return 1;
+}
+
+/* Counts a module's texture lookups. */
+static unsigned
+lookups(
+	const uint32_t *words,
+	size_t count)
+{
+	unsigned opcode;
+	unsigned found;
+
+	found = 0U;
+	for (opcode = OP_IMAGE_SAMPLE_FIRST; opcode <= OP_IMAGE_SAMPLE_LAST; opcode++)
+		found += instructions(words, count, opcode);
+
+	/* Succeeded: how many there are. */
+	return found;
+}
+
+/*
+ * A sampler of an array at a computed subscript: each element is looked up
+ * in a selection of its own, so no chain into the array takes anything but
+ * a constant, and the other arguments are evaluated once.
+ */
+static void
+test_sampler_arrays(
+	void)
+{
+	static const char *flat1 = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *flat110 = "#version 110\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static const struct {
+		const char *name;
+		unsigned webgl;
+		const char *vertex;
+		const char *fragment;
+		unsigned stage;
+		unsigned elements;
+		unsigned additions;
+	} cases[] = {
+		{ "choice in a loop", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[3];\nvoid main() { for (int i = 0; i < 3; i++) gl_FragColor = texture2D(t[i], vec2(u)); }\n",
+		  GLSL_STAGE_FRAGMENT, 3U, 0U },
+		{ "choice through two functions", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvec4 f(sampler2D s, vec2 p) { return texture2D(s, p); }\n"
+		  "vec4 g(sampler2D s) { return f(s, vec2(u)); }\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = g(t[i]); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice by an index expression", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[4];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(t[i * 2 + 1], vec2(u)); }\n",
+		  GLSL_STAGE_FRAGMENT, 4U, 0U },
+		{ "choice of a cube", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform samplerCube c[2];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = textureCube(c[i], vec3(u, 1.0, 0.0)); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice with a level in a vertex shader", 1U,
+		  "uniform sampler2D t[2];\nattribute vec4 p;\nvoid main() { for (int i = 0; i < 2; i++) gl_Position = texture2DLod(t[i], p.xy, 0.0); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  GLSL_STAGE_VERTEX, 2U, 0U },
+		{ "choice projected", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2DProj(t[i], vec3(u, u, 1.0)); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice of an argument once", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvec2 p() { return vec2(u + 1.0); }\n"
+		  "void main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(t[i], p()); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 1U },
+		{ "choice outside a web page", 0U, NULL,
+		  "#version 110\nuniform sampler2D t[3];\nuniform int n;\nvoid main() { gl_FragColor = texture2D(t[n], vec2(0.5)); }\n",
+		  GLSL_STAGE_FRAGMENT, 3U, 0U },
+		{ "choice outside a web page, two functions", 0U, NULL,
+		  "#version 120\nuniform sampler2D t[2];\nuniform int n;\nvec4 f(sampler2D s) { return texture2D(s, vec2(0.5)); }\n"
+		  "vec4 g(sampler2D s) { return f(s) + f(s); }\nvoid main() { gl_FragColor = g(t[n]); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "constant element", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvoid main() { gl_FragColor = texture2D(t[1], vec2(u)); }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, 0U },
+	};
+	struct subscripts check;
+	struct glsl_program program;
+	const uint32_t *words;
+	const char *refused;
+	char label[160];
+	unsigned chains;
+	unsigned looked;
+	unsigned wanted;
+	unsigned additions;
+	size_t index;
+	size_t count;
+	int linked;
+	int constant;
+
+	/* Each shader. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		memset(&check, 0, sizeof(check));
+		check.name = cases[index].name;
+		check.webgl = cases[index].webgl;
+		check.vertex = cases[index].vertex;
+		if (check.vertex == NULL)
+			check.vertex = cases[index].webgl != 0U ? flat1 : flat110;
+		check.fragment = cases[index].fragment;
+		linked = link_case(&check, &program);
+		if (!linked)
+			continue;
+
+		/* The stage that samples. */
+		words = program.code[cases[index].stage];
+		count = program.words[cases[index].stage];
+		chains = 0U;
+		constant = sampler_chains(words, count, &chains);
+		looked = lookups(words, count);
+		wanted = cases[index].elements;
+		if (strcmp(cases[index].name, "choice outside a web page, two functions") == 0)
+			wanted *= 2U;
+		additions = instructions(words, count, OP_F_ADD);
+		snprintf(label, sizeof(label), "sampler array: %s (%u lookups, %u chains)", cases[index].name, looked, chains);
+		report(label, constant && looked == wanted && chains >= 1U &&
+		       (cases[index].additions == 0U || additions == cases[index].additions), NULL);
+		write_module(cases[index].name, cases[index].stage, words, count);
+		refused = webgl_front_end(words, count, cases[index].stage == GLSL_STAGE_FRAGMENT, 1);
+		snprintf(label, sizeof(label), "sampler array: the drivers' parser takes %s", cases[index].name);
+		report(label, refused == NULL, refused);
+		glsl_program_free(&program);
+	}
+}
+
+/*
+ * OpenGL ES 3.00 and later index an array of fragment outputs by constants
+ * only; a component of one is indexed as any vector is.
+ */
+static void
+test_fragment_outputs(
+	void)
+{
+	static const char *message = "an array of fragment outputs takes a constant index in OpenGL ES 3.00 and 3.10";
+	static const char *head = "#version 300 es\nprecision mediump float;\nuniform int n;\nout vec4 c[4];\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		int allowed;
+	} cases[] = {
+		{ "an output at a computed index", "void main() { c[n] = vec4(0.0); }\n", 0 },
+		{ "an output at a loop index", "void main() { for (int i = 0; i < 4; i++) c[i] = vec4(0.0); }\n", 0 },
+		{ "a component of an output at a computed index", "void main() { c[n].x = 1.0; }\n", 0 },
+		{ "a component at a computed index", "void main() { c[0][n] = 1.0; }\n", 1 },
+		{ "an output at a constant index", "void main() { c[2] = vec4(0.0); }\n", 1 },
+	};
+	static const char *old = "precision mediump float;\nvoid main() { for (int i = 0; i < 1; i++) gl_FragData[i] = vec4(1.0); }\n";
+	struct glsl_shader *shader;
+	struct source source;
+	char label[128];
+	char *log;
+	size_t index;
+
+	/* Each body in a web page, then the same in OpenGL ES 3.10. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		append(&source, head);
+		append(&source, cases[index].body);
+		snprintf(label, sizeof(label), "fragment outputs: %s", cases[index].name);
+		if (cases[index].allowed)
+			expect_ok(label, 2U, GLSL_STAGE_FRAGMENT, 0U, source.text);
+		else
+			expect_log(label, 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, message);
+		free(source.text);
+
+		source.text = NULL;
+		append(&source, "#version 310 es\nprecision mediump float;\nuniform int n;\nlayout(location = 0) out vec4 c[4];\n");
+		append(&source, cases[index].body);
+		log = NULL;
+		shader = glsl_compile(GLSL_STAGE_FRAGMENT, source.text, 310U, &log);
+		snprintf(label, sizeof(label), "fragment outputs: %s, 3.10", cases[index].name);
+		if (cases[index].allowed)
+			report(label, shader != NULL, log);
+		else
+			report(label, shader == NULL && log != NULL && strstr(log, message) != NULL, log);
+		glsl_shader_free(shader);
+		free(log);
+		free(source.text);
+	}
+
+	/* WebGL 1's gl_FragData is as it was. */
+	expect_ok("fragment outputs: gl_FragData at a loop index", 1U, GLSL_STAGE_FRAGMENT, 0U, old);
+}
+
+/* A compute shader that links, with that many atomics, or whose log says message. */
+static void
+expect_compute(
+	const char *name,
+	const char *source,
+	const char *message,
+	unsigned atomics)
+{
+	struct glsl_program program;
+	struct glsl_shader *shader;
+	char *log;
+	int status;
+	int passed;
+
+	log = NULL;
+	shader = glsl_compile(GLSL_STAGE_COMPUTE, source, 310U, &log);
+	if (shader == NULL) {
+		report(name, 0, log);
+		free(log);
+		return;
+	}
+	free(log);
+	log = NULL;
+	status = glsl_link_compute(shader, &program, &log);
+	glsl_shader_free(shader);
+	if (message != NULL) {
+		report(name, status != 0 && log != NULL && strstr(log, message) != NULL, log);
+		free(log);
+		if (status == 0)
+			glsl_program_free(&program);
+		return;
+	}
+	passed = status == 0 &&
+		 instructions(program.code[GLSL_STAGE_COMPUTE], program.words[GLSL_STAGE_COMPUTE], OP_ATOMIC_I_ADD) == atomics;
+	report(name, passed, log);
+	if (status == 0) {
+		write_module(name, GLSL_STAGE_COMPUTE, program.code[GLSL_STAGE_COMPUTE], program.words[GLSL_STAGE_COMPUTE]);
+		glsl_program_free(&program);
+	}
+	free(log);
+}
+
+/*
+ * A component picked from a swizzle where it is not only loaded and stored:
+ * an atomic (not lowered for a computed subscript) and an interpolation.
+ */
+static void
+test_picked_components(
+	void)
+{
+	static const char *head = "#version 310 es\nlayout(local_size_x = 1) in;\n"
+		"layout(std430, binding = 0) buffer B { uvec4 v; int n; };\n";
+	static const char *vertex = "#version 400\nout vec4 v;\nvoid main() { v = vec4(1.0); gl_Position = v; }\n";
+	static const char *fragment = "#version 400\nin vec4 v;\nuniform int n;\nout vec4 c;\n"
+		"void main() { c = vec4(interpolateAtCentroid(v.zyx[n]), interpolateAtCentroid(v.zyx[1]), 0.0, 1.0); }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	int linked;
+
+	/* An atomic at a constant component of a swizzle is made; a computed one is not lost without a word. */
+	source.text = NULL;
+	append(&source, head);
+	append(&source, "void main() { atomicAdd(v.zyx[1], 1u); atomicAdd(v.yx.x, 1u); }\n");
+	expect_compute("picked: atomics at a component of a swizzle", source.text, NULL, 2U);
+	free(source.text);
+	source.text = NULL;
+	append(&source, head);
+	append(&source, "void main() { atomicAdd(v.zyx[n], 1u); }\n");
+	expect_compute("picked: an atomic at a computed component of a swizzle", source.text,
+		       "an atomic cannot take a component of a swizzle picked by a computed subscript", 0U);
+	free(source.text);
+
+	/* A storage buffer's component written and read, and a uniform's read, through a swizzle. */
+	source.text = NULL;
+	append(&source, "#version 310 es\nlayout(local_size_x = 1) in;\nuniform vec4 u;\nuniform int k;\n"
+		"layout(std430, binding = 0) buffer B { bvec4 b; vec4 v; int n; };\n"
+		"void main() { v.zyx[n] = u.wzyx[k]; v.zyx[n] += 1.0; b.zyx[n] = !b.yx[k]; }\n");
+	expect_compute("picked: a storage buffer's and a uniform's component", source.text, NULL, 0U);
+	free(source.text);
+
+	/* An input interpolated at a component of a swizzle. */
+	memset(&check, 0, sizeof(check));
+	check.name = "picked interpolation";
+	check.vertex = vertex;
+	check.fragment = fragment;
+	linked = link_case(&check, &program);
+	if (linked) {
+		write_module(check.name, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
+		report("picked: interpolation", 1, NULL);
+		glsl_program_free(&program);
+	}
 }
 
 #endif

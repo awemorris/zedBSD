@@ -61,7 +61,7 @@ typedef void kwl_record_send_fn(void *context, uint32_t slot, int64_t time_ns);
 int kwl_record_pictures_open(const struct kwl_record_device *device, const struct kwl_nv12_size *size, VkFormat format, int wake_main, struct kwl_record_pictures **out);
 int kwl_record_pictures_slot(struct kwl_record_pictures *pictures, const struct record_slot *slot, int descriptor);
 int kwl_record_pictures_release(struct kwl_record_pictures *pictures, uint32_t index);
-unsigned kwl_record_pictures_draw(struct kwl_record_pictures *pictures, struct kwl_list *command, VkImage source, VkImageLayout layout, uint32_t width, uint32_t height);
+unsigned kwl_record_pictures_draw(struct kwl_record_pictures *pictures, struct kwl_list *command, VkImage source, VkImageLayout layout, const VkRect2D *area);
 void kwl_record_pictures_drawn(struct kwl_record_pictures *pictures, unsigned grab, int failed, int64_t time_ns);
 void kwl_record_pictures_take(struct kwl_record_pictures *pictures, kwl_record_send_fn *send, void *context);
 int kwl_record_pictures_resend(struct kwl_record_pictures *pictures, int64_t time_ns);
