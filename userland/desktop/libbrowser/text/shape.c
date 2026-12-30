@@ -184,6 +184,90 @@ text_shape_next(
 }
 
 /*
+ * Finds the glyph a walk gave (text_glyph, without its bitmap), its advance
+ * with the kerning of the character that follows it in the text, past the
+ * walk's range too.
+ */
+int
+text_shaped_glyph(
+	struct text_shape_walk *walk,
+	const struct text_shaped *shaped,
+	struct text_glyph *glyph)
+{
+	uint32_t next;
+	size_t after;
+	int error;
+
+	/* The glyph itself, which the character before it may have asked for already. */
+	if (walk->next_code_point != 0 && walk->next_code_point == shaped->code_point) {
+		*glyph = walk->next;
+	} else {
+		error = text_glyph(walk->system, walk->font, shaped->code_point, 0, glyph);
+		if (error != 0)
+			return error;
+	}
+	walk->next_code_point = 0;
+
+	/* A part of a sign, and the last character of the text, have none after them to be kerned with. */
+	after = shaped->offset + shaped->units;
+	if (shaped->tail || after >= walk->length)
+		return 0;
+	(void)wb_utf16_decode(walk->text + after, walk->length - after, &next);
+	if (next == 0x0aU || next == 0x09U)
+		next = 0x20U;
+	walk->next.face = -1;
+	glyph->advance_units += text_kern_before(walk->system, walk->font, glyph, next, &walk->next);
+	if (walk->next.face >= 0)
+		walk->next_code_point = next;
+
+	/* Succeeded: the glyph and the room it takes there. */
+	return 0;
+}
+
+/*
+ * Reports how much wider (narrower when negative) a glyph of a font is before
+ * a character, in 1/64 pixels: the kerning of the face that draws both, when
+ * one does.  The character's glyph is left in *other when it was asked for.
+ */
+int32_t
+text_kern_before(
+	struct text_system *system,
+	const struct text_font *font,
+	const struct text_glyph *glyph,
+	uint32_t next,
+	struct text_glyph *other)
+{
+	struct text_face *face;
+	float size;
+	int error;
+
+	/* Only a glyph of an open face whose file has kerning; the letters set from the right are left alone. */
+	if (font->no_kern || glyph->index == 0 || glyph->face < 0 || glyph->face >= TEXT_FACES)
+		return 0;
+	if (next >= 0x0590U && next < 0x0900U)
+		return 0;
+	face = &system->faces[glyph->face];
+	if (!text_face_open(system, glyph->face) || face->bytes == NULL)
+		return 0;
+	text_tables_read(system, face);
+	if (face->bytes->kern == NULL)
+		return 0;
+
+	/* The next character's glyph, of the same face. */
+	error = text_glyph(system, font, next, 0, other);
+	if (error != 0) {
+		other->face = -1;
+		return 0;
+	}
+	if (other->face != glyph->face)
+		return 0;
+
+	/* What the file says of the two, at the size the face is drawn at. */
+	size = text_face_size(system, glyph->face, font);
+	return text_kern_units(face->bytes, glyph->index, other->index, size);
+}
+
+/*
  * Counts the glyphs a walk over length units of a text can give at most: one
  * for each unit, and one more for each Bengali vowel sign drawn on both sides
  * of its consonant, which is drawn as two.

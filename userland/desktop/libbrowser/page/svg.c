@@ -48,7 +48,7 @@
  * its spaces, with each newline and tab as one space (a <g>'s xml:space does
  * not reach it); the text of a CDATA section is drawn as any other.
  * Positions per character, rotate,
- * textLength, text on a path, the page's web fonts, kerning and shaping are
+ * textLength, text on a path, the page's web fonts and shaping are
  * not done.  A hit test takes a character's cell (its advance by the font's
  * height), not its ink.
  *
@@ -3473,10 +3473,9 @@ svg_text_glyph(
 	const struct text_font *font,
 	const struct text_metrics *vertical,
 	float size,
-	uint32_t code_point,
-	size_t units)
+	struct text_shape_walk *walk,
+	const struct text_shaped *shaped)
 {
-	struct text_system *system;
 	struct text_glyph glyph;
 	struct svg_matrix around;
 	struct svg_matrix turned;
@@ -3485,9 +3484,8 @@ svg_text_glyph(
 	float scale;
 	int error;
 
-	/* The advance, at the font's size scaled to the text's. */
-	system = text->run->text;
-	error = text_glyph(system, font, code_point, 0, &glyph);
+	/* The advance, at the font's size scaled to the text's, with the kerning of the character after it. */
+	error = text_shaped_glyph(walk, shaped, &glyph);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : 0;
 	advance = (float)glyph.advance_units / 64.0f * size / font->size;
@@ -3499,7 +3497,7 @@ svg_text_glyph(
 	/* A box that records its characters keeps this one where the pen is. */
 	if (text->chars != NULL) {
 		scale = size / font->size;
-		error = svg_text_record(text, units, advance, (float)vertical->ascent * scale, (float)vertical->descent * scale);
+		error = svg_text_record(text, shaped->units, advance, (float)vertical->ascent * scale, (float)vertical->descent * scale);
 		if (error != 0)
 			return error;
 	}
@@ -3514,7 +3512,7 @@ svg_text_glyph(
 			text->matrix = &turned;
 		}
 	}
-	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, code_point, &glyph, advance, turn);
+	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, shaped->code_point, &glyph, advance, turn);
 	text->matrix = text->base;
 	text->x += advance;
 	return error;
@@ -3962,7 +3960,7 @@ svg_text_chars(
 		if (shaped.units > 0U)
 			error = svg_text_step(text, style);
 		if (error == 0)
-			error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, shaped.code_point, shaped.units);
+			error = svg_text_glyph(text, element, style, &shape, &font, &vertical, style->font_size, &walk, &shaped);
 
 		/* The characters it covers, a surrogate pair as one. */
 		for (at = shaped.offset; at < shaped.offset + shaped.units; at++) {
@@ -4161,7 +4159,7 @@ svg_text_layout(
  * alignment-baseline; spaces are kept when xml:space of the <text> or of a
  * <tspan> is "preserve" (a <g>'s is not inherited) or CSS white-space keeps
  * them, and folded otherwise; CDATA sections are text.  Text on a path,
- * kerning and shaping are not done.
+ * shaping is not done past what text_shape_next gives.
  */
 static int
 svg_draw_text(
