@@ -796,6 +796,10 @@ main(
 	kwl_online_daemons_tick(server);
 	check(fake_signal_count == 0U, "running daemon is not stopped while account list is unreadable");
 
+	/* With a kind not running, the watcher asks for another pass within 5 s and not within 1 s. */
+	check(last_timer_due <= fake_now_ms + 5000ULL, "a kind that is not running is looked at again within 5 s");
+	check(last_timer_due >= fake_now_ms + 1000ULL, "it is not looked at more than once a second");
+
 	/* held file for calendar starts calendarsync even while accountd is absent. */
 	(void)snprintf(held_dir, sizeof(held_dir), "%s/.local", home_dir);
 	(void)mkdir(held_dir, 0700);
@@ -808,6 +812,8 @@ main(
 	(void)snprintf(held_file, sizeof(held_file), "%s/held", held_dir);
 	check(make_empty_file(held_file) == 0, "calendar held marker created");
 
+	/* No other event comes: the pass the timer brings finds the marker. */
+	fake_now_ms = last_timer_due;
 	reset_events();
 	kwl_online_daemons_tick(server);
 	check(fake_spawn_count == 1U && strstr(fake_spawns[0].cmd, prog_cal) != NULL, "held marker starts calendarsync without accountd");
@@ -884,6 +890,19 @@ main(
 	fake_now_ms += 1ULL;
 	kwl_online_daemons_tick(server);
 	check(fake_spawn_count == 1U, "exit 0 while wanted restarts at 60 s");
+	cloud_pid = fake_spawns[0].pid;
+
+	/* A kind that waits and is not wanted is still looked at, so a marker made meanwhile is seen. */
+	kwl_online_daemons_accounts(server, accts, 1U);
+	reset_events();
+	check(kwl_online_daemons_child_ended(server, (long)cloud_pid, st_75) == 1, "cloud exit 75 while unwanted handled");
+	check(last_timer_due <= fake_now_ms + 5000ULL, "an unwanted kind in its wait is looked at within 5 s");
+	kwl_online_daemons_accounts(server, accts, 2U);
+	kwl_online_daemons_tick(server);
+	fake_now_ms += 60000ULL;
+	reset_events();
+	kwl_online_daemons_tick(server);
+	check(fake_spawn_count == 1U, "cloud starts again after that wait");
 	cloud_pid = fake_spawns[0].pid;
 
 	/* 6. Exit 75 waits 60 s and does NOT count toward crash burst. */
