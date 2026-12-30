@@ -451,6 +451,58 @@ check_edit_moving(
 	ph_view_action(&view, PH_ACTION_CANCEL, now_us);
 }
 
+/* The first contact the search's words show, by name, or NULL for none. */
+static const char *
+first_found(
+	const char *words)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+
+	kl_field_set(&view.search, words);
+	view.selected = -1;
+	ph_view_key(&view, KL_KEY_UP, 0U, now_us);
+	(void)requested(PH_ACTION_READ, NULL);
+	contacts = ph_contacts(&count);
+	if (view.selected < 0 || (size_t)view.selected >= count)
+		return NULL;
+	return contacts[view.selected].name;
+}
+
+/* Reports whether the search's words show this contact first. */
+static int
+finds(
+	const char *words,
+	const char *name)
+{
+	const char *found;
+
+	found = first_found(words);
+	if (name == NULL)
+		return found == NULL;
+	return found != NULL && strcmp(found, name) == 0;
+}
+
+/* A number typed finds a contact however either of them is written. */
+static void
+check_search(
+	void)
+{
+	long index;
+
+	check(ph_store_add_contact("Dan", "+81-50-1234-0000", &index) == 0, "a contact with the country code");
+	check(finds("09011112222", "Alice"), "digits without the hyphens");
+	check(finds("1111 2222", "Alice"), "digits from the middle");
+	check(finds("+81 90 1111", "Alice"), "typed with the country code");
+	check(finds("0081 80 3333", "Bob"), "typed with 00 and the country code");
+	check(finds("(070) 7777", "070-7777-8888"), "a number's conversation too");
+	check(finds("050-1234", "Dan"), "typed as dialled, kept with the country code");
+	check(finds("1111-9999", NULL), "other digits find nothing");
+	check(finds("a1111", NULL), "words are not read as a number");
+	check(finds("ali", "Alice"), "a name as before");
+	kl_field_set(&view.search, "");
+}
+
 /* Runs the checks. */
 int
 main(
@@ -507,6 +559,7 @@ main(
 	check_dial();
 	check_order();
 	check_edit_moving();
+	check_search();
 
 	ph_view_release(&view);
 	kl_ui_destroy(ui);

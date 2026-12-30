@@ -202,6 +202,9 @@ static void view_edit_open(struct ph_view *view);
 static void view_delete_open(struct ph_view *view);
 static void view_delete_dialog(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
 static const struct ph_contact *view_shown(const struct ph_view *view);
+static int view_number_words(const struct ph_view *view, char *number, size_t size);
+static void view_digits(const char *number, char *digits, size_t size);
+static int view_number_matches(const char *number, const char *typed);
 static int view_dial_number(const struct ph_view *view, char *number, size_t size);
 static void view_dial_open(struct ph_view *view, const char *number, uint64_t now_us);
 static void view_dial_row(const struct kl_style *style, const char *number, const struct kl_rect *row);
@@ -768,7 +771,9 @@ view_layout(
 
 /*
  * Finds the contacts the search field's words match (all of them while it
- * is empty) and reports how many.
+ * is empty) and reports how many: the words in the name or the number, or,
+ * for a number typed with at least three digits, its digits in the number
+ * however either of them is written.
  */
 static size_t
 view_filtered(
@@ -780,17 +785,26 @@ view_filtered(
 	size_t found;
 	size_t count;
 	size_t i;
+	char typed[PH_NUMBER_KEY_MAX];
+	int numeric;
 	int name;
 	int number;
+	int digits;
 
-	/* Each contact whose name or number holds the words. */
+	/* Whether the words are a number. */
+	numeric = view_number_words(view, typed, sizeof(typed));
+
+	/* Each contact whose name or number holds the words, or their digits. */
 	contacts = ph_contacts(&count);
 	found = 0;
 	for (i = 0; i < count && found < size; i++) {
 		/* The name, then the number. */
 		name = view_contains(contacts[i].name, view->search.text);
 		number = view_contains(contacts[i].number, view->search.text);
-		if (name || number) {
+		digits = 0;
+		if (numeric)
+			digits = view_number_matches(contacts[i].number, typed);
+		if (name || number || digits) {
 			indices[found] = i;
 			found++;
 		}
@@ -1261,12 +1275,12 @@ view_delete_dialog(
 }
 
 /*
- * Tells whether the search's words are a number to start a conversation
- * with -- at least three digits, with spaces and -.() between them and a +
- * in front allowed, that no conversation has -- and gives it trimmed.
+ * Tells whether the search's words are a number -- at least three digits,
+ * with spaces and -.() between them and a + in front allowed -- and gives
+ * them trimmed.
  */
 static int
-view_dial_number(
+view_number_words(
 	const struct ph_view *view,
 	char *number,
 	size_t size)
@@ -1277,7 +1291,6 @@ view_dial_number(
 	unsigned plus;
 	size_t length;
 	size_t at;
-	long found;
 
 	/* The words without the spaces around them. */
 	words = view->search.text;
@@ -1308,9 +1321,104 @@ view_dial_number(
 	if (digits < PH_VIEW_DIAL_DIGITS)
 		return 0;
 
-	/* One no conversation has yet. */
+	/* Succeeded: a number. */
 	memcpy(number, words, length);
 	number[length] = '\0';
+	return 1;
+}
+
+/* Copies the digits of a number, what stands between them left out. */
+static void
+view_digits(
+	const char *number,
+	char *digits,
+	size_t size)
+{
+	size_t used;
+	size_t at;
+
+	/* Each digit, while there is room. */
+	used = 0U;
+	for (at = 0U; number[at] != '\0' && used + 1U < size; at++) {
+		if (number[at] < '0' || number[at] > '9')
+			continue;
+		digits[used] = number[at];
+		used++;
+	}
+	digits[used] = '\0';
+}
+
+/*
+ * Tells whether a contact's number holds the digits of a number typed into
+ * the search: as written, or with the country code on one side only (the
+ * number's key spells it out).
+ */
+static int
+view_number_matches(
+	const char *number,
+	const char *typed)
+{
+	char held[PH_NUMBER_KEY_MAX];
+	char wanted[PH_NUMBER_KEY_MAX];
+	char key[PH_NUMBER_KEY_MAX];
+	char typed_key[PH_NUMBER_KEY_MAX];
+	const char *found;
+	size_t length;
+	int error;
+	int same;
+
+	/* The digits of both, as written. */
+	view_digits(number, held, sizeof(held));
+	view_digits(typed, wanted, sizeof(wanted));
+	found = strstr(held, wanted);
+	if (found != NULL)
+		return 1;
+
+	/* A sender of words has no key that starts with the country code. */
+	error = ph_number_key(number, key, sizeof(key));
+	if (error != 0 || key[0] != '+')
+		return 0;
+
+	/* Typed with the country code: the start of the key. */
+	if (typed[0] == '+') {
+		length = strlen(wanted);
+		same = strncmp(key + 1, wanted, length);
+		if (same == 0)
+			return 1;
+	}
+
+	/* Typed as it is dialled here: its key is the start of the number's. */
+	error = ph_number_key(typed, typed_key, sizeof(typed_key));
+	if (error != 0 || typed_key[0] != '+')
+		return 0;
+	length = strlen(typed_key);
+	same = strncmp(key, typed_key, length);
+	if (same != 0)
+		return 0;
+
+	/* Succeeded: the same number's start. */
+	return 1;
+}
+
+/*
+ * Tells whether the search's words are a number to start a conversation
+ * with -- one that no conversation has -- and gives it trimmed.
+ */
+static int
+view_dial_number(
+	const struct ph_view *view,
+	char *number,
+	size_t size)
+{
+	long found;
+	int numeric;
+
+	/* A number typed. */
+	numeric = view_number_words(view, number, size);
+	if (!numeric)
+		return 0;
+
+	/* One no conversation has yet. */
 	found = ph_store_conversation(number, NULL, 0);
 	if (found >= 0)
 		return 0;
