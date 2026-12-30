@@ -535,6 +535,28 @@ cf_snapshot_free(
 }
 
 int
+cf_put(
+	struct cf_feed *feed,
+	struct cal_wish *wish)
+{
+	UNUSED_PARAMETER(feed);
+	cal_wish_free(wish);
+	return ENOENT;
+}
+
+int
+cf_put_done(
+	struct cf_feed *feed,
+	int *error,
+	int *half)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(error);
+	UNUSED_PARAMETER(half);
+	return 0;
+}
+
+int
 cal_choices_open(
 	const char *path,
 	struct cal_choices **choices)

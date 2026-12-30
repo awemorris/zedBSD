@@ -11,8 +11,10 @@
  * files it writes: every field, the repeats and their ends, one, later and
  * all turns changed and deleted, rules and lines it does not know, a time
  * zone across a clock change, the errors and the keys, narrow windows, and a
- * write that fails when a series is parted.  libkeiland's ui.c is included
- * so that the test finds a widget's place.
+ * write that fails when a series is parted.  An account's events are opened
+ * as the window hands them over, and what the editor asks of the feed is
+ * checked, with the feed's answers given by the test.  libkeiland's ui.c is
+ * included so that the test finds a widget's place.
  *
  *     calendar-editor-host-test FONT FALLBACK PREFIX FOLDER
  *
@@ -25,10 +27,16 @@
 #include "userland/desktop/libkeiland/ui/ui.c"
 
 #include "userland/desktop/calendar/calendar.h"
+#include "userland/desktop/calendar/core/event.h"
+#include "userland/desktop/calendar/core/ical.h"
+#include "userland/desktop/calendar/core/recur.h"
+#include "userland/desktop/calendar/core/zone.h"
 #include "userland/desktop/calendar/editor.h"
 #include "userland/desktop/calendar/model.h"
+#include "userland/desktop/calendar/wish.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,8 +47,12 @@
 #define TEST_WIDTH	1280
 #define TEST_HEIGHT	800
 
-/* The key codes of Tab and Esc. */
+/* The key codes of Tab, Esc and A. */
 #define TEST_KEY_TAB	15U
+#define TEST_KEY_A	30U
+
+/* The weekly event of an account, on Thursdays. */
+#define TEST_ACCOUNT_SERIES	"DTSTART;TZID=Asia/Tokyo:20261001T100000\r\nDTEND;TZID=Asia/Tokyo:20261001T110000\r\nRRULE:FREQ=WEEKLY;BYDAY=TH\r\nSUMMARY:Standup\r\nLOCATION:Room\r\nDESCRIPTION:Daily notes\r\n"
 
 /* The frame's pixels, size and time. */
 static uint32_t test_pixels[TEST_WIDTH * TEST_HEIGHT];
@@ -84,6 +96,16 @@ static void test_case_zone(void);
 static void test_case_errors(void);
 static void test_case_narrow(void);
 static void test_case_parted(void);
+static void test_case_account(void);
+static void test_account_open_case(void);
+static void test_account_can(void);
+static void test_account_errors(void);
+static void test_account_new(void);
+static void test_account_waiting(void);
+static struct ce_group *test_account_group(const char *body);
+static void test_account_show(struct ce_group *group, int day, unsigned can, int can_write, int alarm_before);
+static struct cal_wish *test_account_wish(void);
+static void test_account_calendars(void);
 
 /*
  * Runs the cases.
@@ -139,6 +161,7 @@ main(
 	test_case_errors();
 	test_case_narrow();
 	test_case_parted();
+	test_case_account();
 
 	printf("calendar-editor-host-test: %s\n", test_failures == 0 ? "PASS" : "FAIL");
 	return test_failures == 0 ? 0 : 1;
@@ -856,4 +879,502 @@ kl_appearance_get(
 		return KL_APPEARANCE_DARK;
 
 	return KL_APPEARANCE_LIGHT;
+}
+
+/* Runs the cases of an account's events. */
+static void
+test_case_account(
+	void)
+{
+	test_new_store("account");
+	test_account_open_case();
+	test_account_can();
+	test_account_errors();
+	test_account_new();
+	test_account_waiting();
+}
+
+/* An account's event opens with its fields, and a change or none becomes a wish or none. */
+static void
+test_account_open_case(
+	void)
+{
+	struct ce_group *group;
+	struct cal_wish *wish;
+	const char *files;
+	unsigned count;
+	int same;
+
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	test_picture("account-open");
+	test_expect("account-title", strcmp(test_view.edit_title.text, "Standup") == 0);
+	test_expect("account-place", strcmp(test_view.edit_place.text, "Room") == 0);
+	test_expect("account-start", strcmp(test_view.edit_start.text, "10:00") == 0);
+	test_expect("account-end", strcmp(test_view.edit_end.text, "11:00") == 0);
+	test_expect("account-date", strcmp(test_view.edit_date.text, "2026-10-08") == 0);
+	test_expect("account-notes", strcmp(test_view.edit_text.text, "Daily notes") == 0);
+	test_expect("account-calendar", strcmp(test_view.edit_calendar_name, "Work") == 0);
+
+	/* This turn only, with the title changed. */
+	kl_field_set(&test_view.edit_title, "Sync");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_ONE);
+	wish = test_account_wish();
+	test_expect("account-wish-kind", wish != NULL && wish->kind == CAL_WISH_EDIT && wish->reach == CE_REACH_ONE);
+	test_expect("account-wish-where", wish != NULL && strcmp(wish->calendar, "acc/work") == 0 && wish->key != NULL && strcmp(wish->key, "key1") == 0 && strcmp(wish->name, "20261008T100000") == 0);
+	test_expect("account-wish-values", wish != NULL && wish->fields == CE_F_TITLE && wish->event != NULL && strcmp(wish->event->title, "Sync") == 0 && strcmp(wish->event->place, "Room") == 0);
+	test_expect("account-wish-rest", wish != NULL && wish->tell == 0 && wish->rule[0] == '\0');
+	same = wish != NULL && wish->group != NULL && ce_group_same(wish->group, group);
+	test_expect("account-wish-opened", same);
+	cal_wish_free(wish);
+	test_expect("account-waits", test_view.editing && test_view.edit_waits);
+	test_picture("account-waits");
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	test_expect("account-saved", !test_view.editing && strcmp(test_view.notice, "Event saved.") == 0);
+	files = test_read("Work", &count);
+	test_expect("account-no-local-file", count == 0U && files[0] == '\0');
+
+	/* Every turn: the same key, with the reach said. */
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	kl_field_set(&test_view.edit_place, "Hall");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	wish = test_account_wish();
+	test_expect("account-wish-all", wish != NULL && wish->reach == CE_REACH_ALL && wish->fields == CE_F_PLACE && strcmp(wish->key, "key1") == 0);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+
+	/* A save that changes nothing keeps no change and closes. */
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	test_press(CAL_ID_EDIT_SAVE);
+	wish = test_account_wish();
+	test_expect("account-unchanged", wish == NULL && !test_view.editing);
+	cal_wish_free(wish);
+	ce_group_free(group);
+}
+
+/* What may not be changed cannot be pressed, and a click, Tab and a key change none of it. */
+static void
+test_account_can(
+	void)
+{
+	struct ce_group *group;
+	struct kl_rect rect;
+	char name[32];
+	unsigned mask;
+	unsigned can;
+	unsigned i;
+	int found;
+	int good;
+
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	for (mask = 0U; mask < 8U; mask++) {
+		can = 0U;
+		if ((mask & 1U) != 0U)
+			can |= CE_CAN_CHANGE | CE_CAN_ALARM;
+		if ((mask & 2U) != 0U)
+			can |= CE_CAN_WHEN;
+		if ((mask & 4U) != 0U)
+			can |= CE_CAN_NOTES | CE_CAN_DELETE;
+		test_account_show(group, 8, can, 1, 1);
+		(void)snprintf(name, sizeof(name), "account-can-%u", mask);
+		test_picture(name);
+
+		/* The widgets there are the ones allowed. */
+		good = 1;
+		found = test_find(CAL_ID_EDIT_TITLE, &rect);
+		good = good && found == ((mask & 1U) != 0U);
+		found = test_find(CAL_ID_EDIT_PLACE, &rect);
+		good = good && found == ((mask & 1U) != 0U);
+		found = test_find(CAL_ID_EDIT_ALERT, &rect);
+		good = good && found == ((mask & 1U) != 0U);
+		found = test_find(CAL_ID_EDIT_DATE, &rect);
+		good = good && found == ((mask & 2U) != 0U);
+		found = test_find(CAL_ID_EDIT_ALL_DAY, &rect);
+		good = good && found == ((mask & 2U) != 0U);
+		found = test_find(CAL_ID_EDIT_TEXT, &rect);
+		good = good && found == ((mask & 4U) != 0U);
+		found = test_find(CAL_ID_EDIT_DELETE, &rect);
+		good = good && found == ((mask & 4U) != 0U);
+		found = test_find(CAL_ID_EDIT_CALENDAR, &rect);
+		good = good && !found;
+		found = test_find(CAL_ID_EDIT_SAVE, &rect);
+		good = good && found == (mask != 0U);
+		(void)snprintf(name, sizeof(name), "account-can-widgets-%u", mask);
+		test_expect(name, good);
+
+		/* Tab about and type: nothing not allowed is changed. */
+		for (i = 0U; i < 12U; i++) {
+			test_key(TEST_KEY_TAB, 0U);
+			test_key(TEST_KEY_A, 0U);
+		}
+		good = 1;
+		if ((mask & 1U) == 0U)
+			good = good && strcmp(test_view.edit_title.text, "Standup") == 0 && strcmp(test_view.edit_place.text, "Room") == 0;
+		if ((mask & 2U) == 0U)
+			good = good && strcmp(test_view.edit_date.text, "2026-10-08") == 0 && strcmp(test_view.edit_start.text, "10:00") == 0;
+		if ((mask & 4U) == 0U)
+			good = good && strcmp(test_view.edit_text.text, "Daily notes") == 0;
+		(void)snprintf(name, sizeof(name), "account-can-keys-%u", mask);
+		test_expect(name, good);
+		(void)editor_escape(&test_view);
+		test_view.editing = 0;
+		test_frame();
+	}
+
+	/* A calendar only read, and a meeting, are only looked at. */
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 0, 1);
+	test_picture("account-read-only");
+	found = test_find(CAL_ID_EDIT_SAVE, &rect);
+	good = !found;
+	found = test_find(CAL_ID_EDIT_TITLE, &rect);
+	test_expect("account-read-only", good && !found && test_view.edit_may == 0U);
+	test_press(CAL_ID_EDIT_CANCEL);
+	test_expect("account-read-only-close", !test_view.editing);
+	group->master->marks |= CE_TELLS_CHANGE;
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	test_picture("account-meeting");
+	test_expect("account-meeting-view-only", test_view.edit_may == 0U);
+	test_press(CAL_ID_EDIT_CANCEL);
+	ce_group_free(group);
+}
+
+/* A change that could not be put keeps the editor with what was typed; a half one closes and says so. */
+static void
+test_account_errors(
+	void)
+{
+	static const int errors[6] = { ENOSPC, ENOENT, ESTALE, EACCES, EMSGSIZE, ENOTSUP };
+	static const char *const words[6] = {
+		"There is no room left to keep the event.",
+		"This account was removed.",
+		"This event was changed elsewhere. Open it again.",
+		"This event cannot be changed that way here.",
+		"The details are too long to keep.",
+		"This event cannot be changed that way here.",
+	};
+	struct ce_group *group;
+	struct cal_wish *wish;
+	char name[32];
+	size_t i;
+	int good;
+
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	for (i = 0U; i < 6U; i++) {
+		test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+		kl_field_set(&test_view.edit_title, "Typed");
+		test_frame();
+		test_press(CAL_ID_EDIT_SAVE);
+		test_press(CAL_ID_EDIT_ONE);
+		wish = test_account_wish();
+		good = wish != NULL;
+		cal_wish_free(wish);
+		cal_view_wish_done(&test_view, errors[i], 0, test_now);
+		test_frame();
+		good = good && test_view.editing && !test_view.edit_waits && strcmp(test_view.edit_title.text, "Typed") == 0;
+		good = good && strcmp(test_view.notice, words[i]) == 0;
+		if (i == 0U)
+			test_picture("account-error");
+
+		/* It can be saved again. */
+		test_press(CAL_ID_EDIT_SAVE);
+		test_press(CAL_ID_EDIT_ONE);
+		wish = test_account_wish();
+		good = good && wish != NULL && strcmp(wish->event->title, "Typed") == 0;
+		cal_wish_free(wish);
+		cal_view_wish_done(&test_view, 0, 0, test_now);
+		test_frame();
+		(void)snprintf(name, sizeof(name), "account-error-%zu", i);
+		test_expect(name, good && !test_view.editing);
+	}
+
+	/* This and later: the old one could not be cut short. */
+	test_account_show(group, 15, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	kl_field_set(&test_view.edit_title, "Later");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_LATER);
+	wish = test_account_wish();
+	good = wish != NULL && wish->reach == CE_REACH_LATER;
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 1, test_now);
+	test_frame();
+	good = good && !test_view.editing;
+	test_expect("account-half", good && strcmp(test_view.notice, "The new repeat was made, but the old one could not be cut short.") == 0);
+
+	/* A removal, and one that failed. */
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_ONE);
+	wish = test_account_wish();
+	good = wish != NULL && wish->kind == CAL_WISH_REMOVE && wish->event == NULL && wish->reach == CE_REACH_ONE;
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, EIO, 0, test_now);
+	test_frame();
+	good = good && test_view.editing && strcmp(test_view.notice, "It could not be deleted.") == 0;
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_ONE);
+	wish = test_account_wish();
+	good = good && wish != NULL;
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	test_expect("account-delete", good && !test_view.editing && strcmp(test_view.notice, "Deleted.") == 0);
+	ce_group_free(group);
+}
+
+/* A new event may go into an account's calendar that can be written, or stay here as before. */
+static void
+test_account_new(
+	void)
+{
+	struct cal_wish *wish;
+	struct cal_date date;
+	struct kl_rect rect;
+	const char *files;
+	unsigned count;
+	int found;
+	int good;
+
+	test_account_calendars();
+	date.year = 2026;
+	date.month = 10;
+	date.day = 9;
+
+	/* Only calendars that can be written are offered. */
+	editor_new(&test_view, CAL_WORK, &date);
+	test_frame();
+	test_press(CAL_ID_EDIT_CALENDAR);
+	test_picture("account-calendars");
+	found = test_find(CAL_ID_EDIT_ACCOUNT + 0U, &rect);
+	good = found;
+	found = test_find(CAL_ID_EDIT_ACCOUNT + 1U, &rect);
+	good = good && !found;
+	found = test_find(CAL_ID_EDIT_ACCOUNT + 2U, &rect);
+	test_expect("account-new-choices", good && found);
+	test_press(CAL_ID_EDIT_ACCOUNT + 0U);
+	kl_field_set(&test_view.edit_title, "Lunch");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	wish = test_account_wish();
+	test_expect("account-new-wish", wish != NULL && wish->kind == CAL_WISH_CREATE && strcmp(wish->calendar, "acc/work") == 0 && wish->key == NULL && wish->group == NULL);
+	test_expect("account-new-zone", wish != NULL && strcmp(wish->event->start.zone_name, "Asia/Tokyo") == 0 && wish->event->start.clock.hour == 9);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	test_expect("account-new-saved", !test_view.editing && strcmp(test_view.notice, "Event saved.") == 0);
+
+	/* A calendar here keeps the file as before. */
+	editor_new(&test_view, CAL_WORK, &date);
+	test_frame();
+	kl_field_set(&test_view.edit_title, "Here");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	wish = test_account_wish();
+	files = test_read("Work", &count);
+	test_expect("account-new-local", wish == NULL && count == 1U && strstr(files, "SUMMARY:Here\r\n") != NULL && !test_view.editing);
+	cal_wish_free(wish);
+
+	/* Where alerts are only before the start, the page has none after it. */
+	editor_new(&test_view, CAL_WORK, &date);
+	test_frame();
+	test_press(CAL_ID_EDIT_ALL_DAY);
+	test_press(CAL_ID_EDIT_ALERT);
+	test_press(CAL_ID_EDIT_OPTION + 1U);
+	good = test_view.edit_alarm == -540;
+	test_press(CAL_ID_EDIT_CALENDAR);
+	test_press(CAL_ID_EDIT_ACCOUNT + 0U);
+	test_expect("account-alarm-dropped", good && test_view.edit_alarm == CAL_ALARM_NONE);
+	test_press(CAL_ID_EDIT_ALERT);
+	test_picture("account-alerts");
+	found = test_find(CAL_ID_EDIT_OPTION + 1U, &rect);
+	good = !found;
+	found = test_find(CAL_ID_EDIT_OPTION + 2U, &rect);
+	test_expect("account-alarm-choices", good && found);
+	test_press(CAL_ID_EDIT_BACK);
+	test_press(CAL_ID_EDIT_CANCEL);
+
+	/* A zone without a name: no new repeat in an account, one here. */
+	setenv("TZ", "XYZ-9", 1);
+	(void)ce_zone_system_again();
+	editor_new(&test_view, CAL_WORK, &date);
+	test_frame();
+	test_press(CAL_ID_EDIT_CALENDAR);
+	test_press(CAL_ID_EDIT_ACCOUNT + 0U);
+	kl_field_set(&test_view.edit_title, "Weekly");
+	test_frame();
+	test_press(CAL_ID_EDIT_REPEAT);
+	test_press(CAL_ID_EDIT_OPTION + CAL_REPEAT_WEEKLY);
+	test_press(CAL_ID_EDIT_BACK);
+	test_press(CAL_ID_EDIT_SAVE);
+	wish = test_account_wish();
+	test_picture("account-zone");
+	test_expect("account-unnamed-refused", wish == NULL && test_view.editing && strcmp(test_view.notice, "Choose a time zone in Settings to repeat this event.") == 0);
+	cal_wish_free(wish);
+
+	/* Once: kept as a moment of UTC. */
+	test_press(CAL_ID_EDIT_REPEAT);
+	test_press(CAL_ID_EDIT_OPTION + CAL_REPEAT_NEVER);
+	test_press(CAL_ID_EDIT_SAVE);
+	wish = test_account_wish();
+	test_expect("account-unnamed-once", wish != NULL && strcmp(wish->event->start.zone_name, "UTC") == 0 && wish->event->start.clock.hour == 0 && wish->rule[0] == '\0');
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	editor_new(&test_view, CAL_FAMILY, &date);
+	test_frame();
+	kl_field_set(&test_view.edit_title, "Home");
+	test_frame();
+	test_press(CAL_ID_EDIT_REPEAT);
+	test_press(CAL_ID_EDIT_OPTION + CAL_REPEAT_WEEKLY);
+	test_press(CAL_ID_EDIT_BACK);
+	test_press(CAL_ID_EDIT_SAVE);
+	files = test_read("Family", &count);
+	test_expect("account-unnamed-local", count == 1U && strstr(files, "RRULE:") != NULL && !test_view.editing);
+	setenv("TZ", "Asia/Tokyo", 1);
+	(void)ce_zone_system_again();
+	cal_model_join(NULL);
+}
+
+/* Closing while waiting keeps nothing of the answer that comes. */
+static void
+test_account_waiting(
+	void)
+{
+	struct ce_group *group;
+	struct cal_wish *wish;
+	int good;
+
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	kl_field_set(&test_view.edit_title, "Gone");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_ONE);
+	wish = test_account_wish();
+	good = wish != NULL && test_view.edit_waits;
+	cal_wish_free(wish);
+	test_key(KL_KEY_ESC, 0U);
+	good = good && !test_view.editing;
+	test_view.notice[0] = '\0';
+	cal_view_wish_done(&test_view, ESTALE, 0, test_now);
+	test_frame();
+	test_expect("account-escape-while-waiting", good && !test_view.editing && test_view.notice[0] == '\0');
+	ce_group_free(group);
+}
+
+/* A series as an account's reader would hand it over, from one component's lines. */
+static struct ce_group *
+test_account_group(
+	const char *body)
+{
+	struct ce_group **groups;
+	struct ce_group *group;
+	struct ce_ics *ics;
+	char text[2048];
+	size_t count;
+	int error;
+
+	(void)snprintf(text, sizeof(text), "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:acc1\r\nDTSTAMP:20260101T000000Z\r\n%sEND:VEVENT\r\nEND:VCALENDAR\r\n", body);
+	error = ce_ics_read(text, strlen(text), &ics);
+	if (error != 0)
+		exit(2);
+	error = ce_ics_groups(ics, &groups, &count);
+	if (error != 0 || count == 0U)
+		exit(2);
+	error = ce_group_copy(groups[0], &group);
+	if (error != 0)
+		exit(2);
+	ce_groups_free(groups, count);
+	ce_ics_free(ics);
+
+	return group;
+}
+
+/* Opens the editor on the turn of a day of October 2026 of an account's series, as a press on it would. */
+static void
+test_account_show(
+	struct ce_group *group,
+	int day,
+	unsigned can,
+	int can_write,
+	int alarm_before)
+{
+	struct cal_opened opened;
+	struct ce_time clock;
+	int error;
+
+	memset(&clock, 0, sizeof(clock));
+	clock.year = 2026;
+	clock.month = 10;
+	clock.day = day;
+	clock.hour = 10;
+	error = ce_name_of(&clock, 0, test_view.open_name);
+	if (error != 0)
+		exit(2);
+	test_view.open_marks = 0U;
+	group->master->can = can;
+	memset(&opened, 0, sizeof(opened));
+	opened.group = group;
+	opened.key = "key1";
+	opened.calendar = "acc/work";
+	opened.calendar_name = "Work";
+	opened.can_write = can_write;
+	opened.alarm_before = alarm_before;
+	cal_view_open(&test_view, &opened, test_now);
+	test_frame();
+}
+
+/* The wish the window would take, or NULL. */
+static struct cal_wish *
+test_account_wish(
+	void)
+{
+	struct cal_wish *wish;
+	int taken;
+
+	wish = NULL;
+	taken = cal_view_take_wish(&test_view, &wish);
+	if (!taken)
+		return NULL;
+
+	return wish;
+}
+
+/* Joins the calendars of two accounts to the pictures: one only read among them. */
+static void
+test_account_calendars(
+	void)
+{
+	struct cal_calendar calendars[3];
+	struct cal_part *part;
+	struct cal_days days;
+	size_t i;
+
+	memset(calendars, 0, sizeof(calendars));
+	(void)snprintf(calendars[0].key, sizeof(calendars[0].key), "acc/work");
+	(void)snprintf(calendars[0].name, sizeof(calendars[0].name), "Work");
+	(void)snprintf(calendars[0].heading, sizeof(calendars[0].heading), "someone@example.com");
+	(void)snprintf(calendars[1].key, sizeof(calendars[1].key), "acc/holidays");
+	(void)snprintf(calendars[1].name, sizeof(calendars[1].name), "Holidays");
+	(void)snprintf(calendars[1].heading, sizeof(calendars[1].heading), "someone@example.com");
+	(void)snprintf(calendars[2].key, sizeof(calendars[2].key), "two/team");
+	(void)snprintf(calendars[2].name, sizeof(calendars[2].name), "Team");
+	(void)snprintf(calendars[2].heading, sizeof(calendars[2].heading), "other@example.com");
+	for (i = 0U; i < 3U; i++) {
+		calendars[i].color = KL_RGB(0x3a7bd5);
+		calendars[i].shown = 1;
+		calendars[i].can_write = i != 1U;
+		calendars[i].alarm_before = i == 0U;
+	}
+	cal_model_days(&days);
+	part = cal_part_make(&days, calendars, 3U, NULL, 0U);
+	if (part == NULL)
+		exit(2);
+	cal_model_join(part);
 }

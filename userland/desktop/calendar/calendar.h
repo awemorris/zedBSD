@@ -303,6 +303,31 @@ struct cal_view {
 	int edit_foreign;		/* an account's event: no item of the store's */
 
 	/*
+	 * The account's calendar it is in or goes to ("<account>/<stream>", ""
+	 * a local one) and its name, the key of an account's event, what may be
+	 * done with it (CE_CAN_*), whether its calendar can be written and
+	 * whether an alert may only be before the start.
+	 */
+	char edit_calendar[96];
+	char edit_calendar_name[128];
+	char *edit_key;
+	unsigned edit_may;
+	int edit_can_write;
+	int edit_alarm_before;
+
+	/* The wish for the feed not taken yet, and what the answer waited for is of. */
+	struct cal_wish *edit_wish;
+	int edit_waits;
+	unsigned edit_wish_kind;
+	struct cal_date edit_wish_date;
+
+	/* The account's turn pressed in the months, for the window to open. */
+	int open_asked;
+	size_t open_item;
+	char open_name[20];
+	unsigned open_marks;
+
+	/*
 	 * The editor's other fields: the end's day, the place, a repeat's
 	 * numbers, and what the title and the place held when filled.
 	 */
@@ -444,6 +469,9 @@ int cal_store_set_memo(const char *text);
 const char *cal_list_name(enum cal_list list);
 kl_color cal_list_color(enum cal_list list);
 
+struct cal_opened;
+struct cal_wish;
+
 /* The view (view.c). */
 int cal_view_init(struct cal_view *view, const struct cal_date *today, uint64_t now_us);
 void cal_view_release(struct cal_view *view);
@@ -469,6 +497,10 @@ int cal_view_accounts(struct cal_view *view, const struct cal_account *accounts,
 void cal_view_hide(struct cal_view *view, enum cal_list list, int hidden);			/* a local calendar, as kept */
 int cal_view_take_choice(struct cal_view *view, struct cal_choice *choice);			/* 1: one taken */
 void cal_view_range_note(struct cal_view *view, const char *note);				/* the line under the heading; "": none */
+int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account's turn was pressed, its number in the snapshot */
+void cal_view_open(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);	/* opens the editor on the turn pressed */
+int cal_view_take_wish(struct cal_view *view, struct cal_wish **wish);			/* 1: one to hand to the feed, the caller's */
+void cal_view_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);	/* the feed's answer to it */
 
 /* The log for the tests (main.c, and the host tests' own). */
 void cal_log(const char *format, ...);

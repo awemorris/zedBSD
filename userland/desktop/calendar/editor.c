@@ -12,6 +12,12 @@
  * one turn, for that turn and the later ones, or for all, as the user
  * answers; changed or deleted turns a new repeat would lose are told first.
  *
+ * An account's event is opened as the feed reads it, and what the user does
+ * with it (or a new event in an account's calendar) is not written here: it
+ * is made into a wish (wish.h) the window hands to the feed, and the editor
+ * stays open until the answer comes.  Fields the service does not allow to
+ * be changed are only shown.
+ *
  * The times are shown in the system's zone and written back on the clock of
  * the event's own zone.  A repeat the editor cannot show, and alerts it
  * cannot show, are left as they are unless others are chosen; only what was
@@ -23,6 +29,7 @@
 #include "editor.h"
 #include "event-text.h"
 #include "model.h"
+#include "wish.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -50,6 +57,12 @@
 #define CAL_PAGE_REPEAT		3
 #define CAL_PAGE_ASK		4
 
+/* What may be done with a local or a new event: all the editor does. */
+#define CAL_MAY_ALL		(CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM)
+
+/* The room of one line of details only shown. */
+#define CAL_PARAGRAPH_LINE	1024U
+
 /* The largest interval and number of times a repeat may take here. */
 #define CAL_EDIT_INTERVAL_MOST	99
 #define CAL_EDIT_TIMES_MOST	999
@@ -73,6 +86,14 @@ static int editor_turn_values(const struct ce_group *group, const char *name, st
 static void editor_load(struct cal_view *view, const struct ce_group *group);
 static void editor_marks(struct cal_view *view, const struct ce_group *group, const struct ce_event *values);
 static int editor_is_new(const struct cal_view *view);
+static void editor_opened_notices(struct cal_view *view, unsigned marks, uint64_t now_us);
+static void editor_send(struct cal_view *view, const struct ce_event *values, unsigned fields, const char *rule, unsigned reach, const struct cal_date *date, uint64_t now_us);
+static struct cal_wish *editor_wish_of(const struct cal_view *view, unsigned kind, unsigned reach);
+static void editor_wait(struct cal_view *view, struct cal_wish *wish, const struct cal_date *date);
+static void editor_system_zone(struct ce_event *event);
+static void editor_words_only(const struct kl_style *style, const struct kl_rect *rect, const char *text);
+static void editor_paragraph(const struct kl_style *style, const struct kl_rect *rect, const char *text);
+static int editor_account_choices(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int top, uint64_t now_us);
 static void editor_form_read(struct cal_view *view, const struct ce_group *group);
 static void editor_shown(const struct ce_when *when, struct cal_date *date, int *minute);
 static void editor_values_end(const struct ce_event *values, struct cal_date *date, int *minute);
@@ -239,7 +260,7 @@ editor_open(
 	size_t count;
 	int error;
 
-	/* An account's event is not opened yet. */
+	/* An account's event is opened by editor_open_account, with what the feed read. */
 	if (turn != NULL && turn->account)
 		return;
 
@@ -276,21 +297,165 @@ editor_open(
 		editor_load(view, group);
 
 	/* What the user should know before changing it. */
-	if (view->edit_text_rest != 0U && !items[index].memo)
-		cal_view_notice(view, kl_tr("Only the start of the details is shown."), now_us);
-	if (view->edit_repeats && turn != NULL && (turn->marks & CAL_TURN_PARTLY) != 0U)
-		cal_view_notice(view, kl_tr("Only some of its repeats are shown."), now_us);
+	if (!items[index].memo)
+		editor_opened_notices(view, turn != NULL ? turn->marks : 0U, now_us);
 	cal_log("EDIT open index=%ld memo=%d", index, items[index].memo);
 }
 
 /*
- * Goes back from one of the editor's pages to the event.  Returns 1 when
- * there was a page to leave.
+ * Opens the editor on the turn of an account's event pressed in the months
+ * (the view holds its name and marks).  In a calendar that is only read, or
+ * with others in the event, it is only shown.
+ */
+void
+editor_open_account(
+	struct cal_view *view,
+	const struct cal_opened *opened,
+	uint64_t now_us)
+{
+	struct ce_event *values;
+	struct ce_group *group;
+	const char *title;
+	unsigned tells;
+	unsigned may;
+	char *key;
+	int error;
+
+	/* Copies of the turn, its series and its key, to outlive the snapshot. */
+	if (opened == NULL || opened->group == NULL || opened->group->master == NULL || opened->key == NULL)
+		return;
+	values = NULL;
+	group = NULL;
+	key = NULL;
+	error = editor_turn_values(opened->group, view->open_name, &values);
+	if (error == 0)
+		error = ce_group_copy(opened->group, &group);
+	if (error == 0) {
+		key = strdup(opened->key);
+		if (key == NULL)
+			error = ENOMEM;
+	}
+	if (error != 0) {
+		ce_event_free(values);
+		ce_group_free(group);
+		cal_view_notice(view, kl_tr("The event could not be opened."), now_us);
+		return;
+	}
+
+	/* The editor on them. */
+	editor_reset(view);
+	memset(&view->edit, 0, sizeof(view->edit));
+	view->edit.list = CAL_WORK;
+	title = values->title != NULL ? values->title : "";
+	(void)snprintf(view->edit.title, sizeof(view->edit.title), "%s", title);
+	view->edit_index = -1;
+	view->edit_foreign = 1;
+	view->editing = 1;
+	view->edit_values = values;
+	view->edit_group = group;
+	view->edit_key = key;
+	(void)snprintf(view->edit_name, sizeof(view->edit_name), "%s", view->open_name);
+	(void)snprintf(view->edit_calendar, sizeof(view->edit_calendar), "%s", opened->calendar);
+	(void)snprintf(view->edit_calendar_name, sizeof(view->edit_calendar_name), "%s", opened->calendar_name);
+	view->edit_can_write = opened->can_write;
+	view->edit_alarm_before = opened->alarm_before;
+
+	/* What may be done: nothing in a calendar only read, nor yet where others would be told. */
+	may = values->can & CAL_MAY_ALL;
+	tells = ce_group_tells(group);
+	if (!opened->can_write || tells != 0U)
+		may = 0U;
+	view->edit_may = may;
+
+	/* Its fields. */
+	editor_marks(view, group, values);
+	if ((may & CE_CAN_WHEN) == 0U)
+		view->edit_fixed = 1;
+	editor_load(view, group);
+	editor_opened_notices(view, view->open_marks, now_us);
+	cal_log("EDIT open account may=%u", may);
+}
+
+/*
+ * Gives the wish waiting to be handed to the feed: 1 with it, the caller's.
+ */
+int
+editor_take_wish(
+	struct cal_view *view,
+	struct cal_wish **wish)
+{
+	if (view->edit_wish == NULL)
+		return 0;
+	*wish = view->edit_wish;
+	view->edit_wish = NULL;
+
+	return 1;
+}
+
+/*
+ * Takes the feed's answer to the wish: the editor closes when the changes
+ * were put, and says why not otherwise.  An editor closed or on another
+ * event since takes no notice.
+ */
+void
+editor_wish_done(
+	struct cal_view *view,
+	int error,
+	int half,
+	uint64_t now_us)
+{
+	int removal;
+
+	if (!view->editing || !view->edit_waits)
+		return;
+	view->edit_waits = 0;
+	view->again = 1;
+	removal = view->edit_wish_kind == CAL_WISH_REMOVE;
+
+	/* A series parted with only its new part put is shown twice, and closes. */
+	if (half != 0) {
+		view->editing = 0;
+		cal_view_notice(view, kl_tr("The new repeat was made, but the old one could not be cut short."), now_us);
+		return;
+	}
+	if (error != 0 && removal && error != ESTALE && error != ENOENT && error != ENOSPC) {
+		cal_view_notice(view, kl_tr("It could not be deleted."), now_us);
+		return;
+	}
+	if (error != 0) {
+		editor_refused(view, error, now_us);
+		return;
+	}
+
+	/* A new day is chosen and brought into view. */
+	if (!removal && !cal_same_day(&view->edit_wish_date, &view->edit.date)) {
+		cal_view_select(view, &view->edit_wish_date, now_us);
+		cal_view_reveal(view, &view->edit_wish_date);
+	}
+
+	/* The editor closes. */
+	view->editing = 0;
+	if (removal)
+		cal_view_notice(view, kl_tr("Deleted."), now_us);
+	else
+		cal_view_notice(view, kl_tr("Event saved."), now_us);
+}
+
+/*
+ * Goes back from one of the editor's pages to the event, or closes the card
+ * while its changes are being put.  Returns 1 when it did either.
  */
 int
 editor_escape(
 	struct cal_view *view)
 {
+	/* While the changes are being put, the card is closed; they are put all the same. */
+	if (view->editing && view->edit_waits) {
+		view->editing = 0;
+		view->again = 1;
+		return 1;
+	}
+
 	/* Only a page other than the event's. */
 	if (!view->editing || view->edit_page == CAL_PAGE_MAIN)
 		return 0;
@@ -314,6 +479,10 @@ editor_release(
 	view->edit_group = NULL;
 	ce_event_free(view->edit_values);
 	view->edit_values = NULL;
+	free(view->edit_key);
+	view->edit_key = NULL;
+	cal_wish_free(view->edit_wish);
+	view->edit_wish = NULL;
 }
 
 /*
@@ -464,6 +633,12 @@ editor_reset(
 	editor_release(view);
 	view->edit_number = 0;
 	view->edit_foreign = 0;
+	view->edit_calendar[0] = '\0';
+	view->edit_calendar_name[0] = '\0';
+	view->edit_may = CAL_MAY_ALL;
+	view->edit_can_write = 1;
+	view->edit_alarm_before = 0;
+	view->edit_waits = 0;
 	view->edit_repeats = 0;
 	view->edit_fixed = 0;
 	view->edit_confirm = CAL_ASK_NONE;
@@ -574,6 +749,19 @@ editor_is_new(
 	const struct cal_view *view)
 {
 	return view->edit_index < 0 && !view->edit_foreign;
+}
+
+/* Says what is not shown whole of an event just opened, its turn's marks given. */
+static void
+editor_opened_notices(
+	struct cal_view *view,
+	unsigned marks,
+	uint64_t now_us)
+{
+	if (view->edit_text_rest != 0U)
+		cal_view_notice(view, kl_tr("Only the start of the details is shown."), now_us);
+	if (view->edit_repeats && (marks & CAL_TURN_PARTLY) != 0U)
+		cal_view_notice(view, kl_tr("Only some of its repeats are shown."), now_us);
 }
 
 /* Fills the editor's fields from the values of the turn, and the repeat from its series. */
@@ -1066,10 +1254,12 @@ editor_main(
 	struct kl_rect field;
 	struct cal_date date;
 	const char *heading;
+	const char *words;
 	char line[96];
 	unsigned changes;
 	int clicked;
 	int error;
+	int rich;
 	int x;
 	int y;
 
@@ -1089,15 +1279,26 @@ editor_main(
 		y += 22;
 	}
 
+	/* An account's event that can only be looked at says why. */
+	if (view->edit_foreign && view->edit_may == 0U) {
+		words = view->edit_can_write ? kl_tr("This event can only be looked at.") : kl_tr("This calendar can only be looked at.");
+		(void)kl_text_draw_fit(style->text, style->canvas, x, y + 14, words, 12U, 0, area->width - 8, style->theme->text_secondary);
+		y += 22;
+	}
+
 	/* The title. */
 	field.x = x;
 	field.y = y;
 	field.width = area->width - 8;
 	field.height = 32;
-	changes = kl_field(ui, style, CAL_ID_EDIT_TITLE, &field, &view->edit_title, kl_tr("Title"));
-	if ((changes & KL_FIELD_CHANGED) != 0U)
-		view->edit_changed = 1;
-	editor_reveal(view, ui, CAL_ID_EDIT_TITLE, &field, top, now_us);
+	if ((view->edit_may & CE_CAN_CHANGE) != 0U) {
+		changes = kl_field(ui, style, CAL_ID_EDIT_TITLE, &field, &view->edit_title, kl_tr("Title"));
+		if ((changes & KL_FIELD_CHANGED) != 0U)
+			view->edit_changed = 1;
+		editor_reveal(view, ui, CAL_ID_EDIT_TITLE, &field, top, now_us);
+	} else {
+		editor_words_only(style, &field, view->edit_title.text);
+	}
 	y += 42;
 
 	/* Its days and times. */
@@ -1108,7 +1309,12 @@ editor_main(
 	field.width = area->width - 8;
 	field.height = CAL_EDIT_ROW - 2;
 	field.y = y;
-	clicked = editor_row(ui, style, CAL_ID_EDIT_CALENDAR, &field, kl_tr("Calendar"), cal_list_label(view->edit.list));
+	words = view->edit_calendar[0] != '\0' ? view->edit_calendar_name : cal_list_label(view->edit.list);
+	clicked = 0;
+	if (view->edit_foreign)
+		(void)editor_row(NULL, style, CAL_ID_EDIT_CALENDAR, &field, kl_tr("Calendar"), words);
+	else
+		clicked = editor_row(ui, style, CAL_ID_EDIT_CALENDAR, &field, kl_tr("Calendar"), words);
 	if (clicked)
 		editor_page(view, ui, CAL_PAGE_CALENDAR);
 	editor_reveal(view, ui, CAL_ID_EDIT_CALENDAR, &field, top, now_us);
@@ -1126,7 +1332,11 @@ editor_main(
 	y += CAL_EDIT_ROW;
 	field.y = y;
 	editor_alarm_label(view, view->edit_alarm, line, sizeof(line));
-	clicked = editor_row(ui, style, CAL_ID_EDIT_ALERT, &field, kl_tr("Alert"), line);
+	clicked = 0;
+	if ((view->edit_may & CE_CAN_ALARM) != 0U)
+		clicked = editor_row(ui, style, CAL_ID_EDIT_ALERT, &field, kl_tr("Alert"), line);
+	else
+		(void)editor_row(NULL, style, CAL_ID_EDIT_ALERT, &field, kl_tr("Alert"), line);
 	if (clicked)
 		editor_page(view, ui, CAL_PAGE_ALERT);
 	editor_reveal(view, ui, CAL_ID_EDIT_ALERT, &field, top, now_us);
@@ -1135,10 +1345,14 @@ editor_main(
 	/* The place. */
 	field.y = y;
 	field.height = 32;
-	changes = kl_field(ui, style, CAL_ID_EDIT_PLACE, &field, &view->edit_place, kl_tr("Location"));
-	if ((changes & KL_FIELD_CHANGED) != 0U)
-		view->edit_changed = 1;
-	editor_reveal(view, ui, CAL_ID_EDIT_PLACE, &field, top, now_us);
+	if ((view->edit_may & CE_CAN_CHANGE) != 0U) {
+		changes = kl_field(ui, style, CAL_ID_EDIT_PLACE, &field, &view->edit_place, kl_tr("Location"));
+		if ((changes & KL_FIELD_CHANGED) != 0U)
+			view->edit_changed = 1;
+		editor_reveal(view, ui, CAL_ID_EDIT_PLACE, &field, top, now_us);
+	} else {
+		editor_words_only(style, &field, view->edit_place.text);
+	}
 	y += 40;
 
 	/* The details, in the room left above the buttons. */
@@ -1146,6 +1360,13 @@ editor_main(
 	field.height = bottom - y - 6;
 	if (field.height < CAL_EDIT_DETAILS)
 		field.height = CAL_EDIT_DETAILS;
+
+	/* An account's details are only shown where they cannot be written back as they are. */
+	rich = view->edit_foreign && (view->edit_values->marks & (CE_NOTES_CUT | CE_NOTES_RICH)) != 0U;
+	if ((view->edit_may & CE_CAN_NOTES) == 0U || rich) {
+		editor_paragraph(style, &field, view->edit_text.text);
+		return field.y + field.height + 6;
+	}
 	changes = kl_text_area(ui, style, CAL_ID_EDIT_TEXT, &field, &view->edit_text, kl_tr("Details"));
 	if ((changes & KL_FIELD_CHANGED) != 0U) {
 		view->edit_text_changed = 1;
@@ -1328,6 +1549,7 @@ editor_calendar_page(
 {
 	struct kl_rect row;
 	int clicked;
+	int chosen;
 	int y;
 	int i;
 
@@ -1338,17 +1560,93 @@ editor_calendar_page(
 	for (i = 0; i < CAL_LISTS; i++) {
 		/* The calendar's color dot, then its name. */
 		row.y = y;
-		clicked = editor_option(ui, style, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, NULL, (enum cal_list)i == view->edit.list);
+		chosen = view->edit_calendar[0] == '\0' && (enum cal_list)i == view->edit.list;
+		clicked = editor_option(ui, style, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, NULL, chosen);
 		kl_canvas_circle(style->canvas, (float)row.x + 14.0f, (float)row.y + 16.0f, 5.0f, cal_list_color((enum cal_list)i));
 		cal_label_draw(style, row.x + 26, row.y + 21, cal_list_label((enum cal_list)i), 13U, 0, style->theme->text);
 		editor_reveal(view, ui, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, top, now_us);
 		if (clicked) {
-			if (view->edit.list != (enum cal_list)i)
+			if (view->edit.list != (enum cal_list)i || view->edit_calendar[0] != '\0')
 				view->edit_changed = 1;
 			view->edit.list = (enum cal_list)i;
+			view->edit_calendar[0] = '\0';
+			view->edit_calendar_name[0] = '\0';
+			view->edit_alarm_before = 0;
 			editor_page(view, ui, CAL_PAGE_MAIN);
 		}
 		y += CAL_EDIT_ROW;
+	}
+
+	/* A new event may also go to an account's calendar. */
+	if (editor_is_new(view))
+		y = editor_account_choices(view, ui, style, area, y, top, now_us);
+
+	return y;
+}
+
+/* Draws the accounts' calendars that can be written, under their addresses; returns where the content ends. */
+static int
+editor_account_choices(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int top,
+	uint64_t now_us)
+{
+	const struct cal_calendar *calendars;
+	const struct cal_picture *picture;
+	const char *heading;
+	struct kl_rect row;
+	uint32_t id;
+	size_t count;
+	size_t i;
+	int different;
+	int clicked;
+	int chosen;
+
+	/* The calendars of the picture: the local ones first, then the accounts'. */
+	picture = cal_model_take();
+	calendars = cal_picture_calendars(picture, &count);
+	heading = "";
+	row.x = area->x + 4;
+	row.width = area->width - 8;
+	row.height = CAL_EDIT_ROW - 2;
+	for (i = CAL_LISTS; i < count; i++) {
+		if (!calendars[i].can_write)
+			continue;
+
+		/* The account's address above its first. */
+		different = strcmp(calendars[i].heading, heading);
+		if (different != 0) {
+			heading = calendars[i].heading;
+			(void)kl_text_draw_fit(style->text, style->canvas, row.x + 4, y + 18, heading, 11U, 0, row.width - 8, style->theme->text_faint);
+			y += 24;
+		}
+
+		/* The calendar's color dot, then its name. */
+		row.y = y;
+		id = CAL_ID_EDIT_ACCOUNT + (uint32_t)(i - CAL_LISTS);
+		different = strcmp(view->edit_calendar, calendars[i].key);
+		chosen = different == 0;
+		clicked = editor_option(ui, style, id, &row, NULL, chosen);
+		kl_canvas_circle(style->canvas, (float)row.x + 14.0f, (float)row.y + 16.0f, 5.0f, calendars[i].color);
+		(void)kl_text_draw_fit(style->text, style->canvas, row.x + 26, row.y + 21, calendars[i].name, 13U, 0, row.width - 50, style->theme->text);
+		editor_reveal(view, ui, id, &row, top, now_us);
+		y += CAL_EDIT_ROW;
+		if (!clicked)
+			continue;
+
+		/* Chosen; an alert after the start is dropped where only one before may be. */
+		if (!chosen)
+			view->edit_changed = 1;
+		(void)snprintf(view->edit_calendar, sizeof(view->edit_calendar), "%s", calendars[i].key);
+		(void)snprintf(view->edit_calendar_name, sizeof(view->edit_calendar_name), "%s", calendars[i].name);
+		view->edit_alarm_before = calendars[i].alarm_before;
+		if (view->edit_alarm_before && view->edit_alarm < 0 && view->edit_alarm != CAL_ALARM_NONE && view->edit_alarm != CAL_ALARM_KEEP)
+			view->edit_alarm = CAL_ALARM_NONE;
+		editor_page(view, ui, CAL_PAGE_MAIN);
 	}
 
 	return y;
@@ -1372,6 +1670,7 @@ editor_alert_page(
 	size_t i;
 	int listed;
 	int clicked;
+	int after;
 	int y;
 
 	y = editor_header(view, ui, style, area, top, kl_tr("Alert"));
@@ -1381,7 +1680,8 @@ editor_alert_page(
 	/* The alert there, when the list has not it. */
 	listed = 0;
 	for (i = 0; i < count; i++) {
-		if (alarms[i] == view->edit_alarm)
+		after = view->edit_alarm_before && alarms[i] < 0 && alarms[i] != CAL_ALARM_NONE;
+		if (alarms[i] == view->edit_alarm && !after)
 			listed = 1;
 	}
 	if (!listed) {
@@ -1396,6 +1696,9 @@ editor_alert_page(
 	row.width = area->width - 8;
 	row.height = CAL_EDIT_ROW - 2;
 	for (i = 0; i < count; i++) {
+		after = view->edit_alarm_before && alarms[i] < 0 && alarms[i] != CAL_ALARM_NONE;
+		if (after)
+			continue;
 		row.y = y;
 		editor_alarm_label(view, alarms[i], line, sizeof(line));
 		clicked = editor_option(ui, style, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, line, alarms[i] == view->edit_alarm);
@@ -1865,7 +2168,11 @@ editor_repeat_label(
 	}
 }
 
-/* Draws Delete at the left, Cancel and Save at the right; a repeating event's ask how far first. */
+/*
+ * Draws Delete at the left, Cancel and Save at the right; a repeating
+ * event's ask how far first.  An event only looked at has Close alone, and
+ * while a wish waits neither Delete nor Save can be pressed.
+ */
 static void
 editor_buttons(
 	struct cal_view *view,
@@ -1875,6 +2182,9 @@ editor_buttons(
 	uint64_t now_us)
 {
 	struct kl_rect button;
+	struct kl_ui *pressable;
+	const char *cancel;
+	int view_only;
 	int clicked;
 	int series;
 	int cancel_width;
@@ -1882,12 +2192,14 @@ editor_buttons(
 
 	button.height = 32;
 	button.y = area->y + area->height - CAL_EDIT_BUTTONS;
+	view_only = view->edit_foreign && view->edit_may == 0U;
+	pressable = view->edit_waits ? NULL : ui;
 
-	/* Delete, for one kept. */
-	if (!editor_is_new(view)) {
+	/* Delete, for one kept that may be. */
+	if (!editor_is_new(view) && (view->edit_may & CE_CAN_DELETE) != 0U) {
 		button.x = area->x + 4;
 		button.width = editor_button_width(style, kl_tr("Delete"));
-		clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE, &button, kl_tr("Delete"), 0U);
+		clicked = kl_button(pressable, style, CAL_ID_EDIT_DELETE, &button, kl_tr("Delete"), 0U);
 		series = editor_series(view);
 		if (clicked && series) {
 			view->edit_offer = editor_offers(view, NULL, 0);
@@ -1897,19 +2209,24 @@ editor_buttons(
 		}
 	}
 
-	/* Cancel closes the editor, Save keeps the event. */
-	cancel_width = editor_button_width(style, kl_tr("Cancel"));
-	save_width = editor_button_width(style, kl_tr("Save"));
+	/* Cancel closes the editor, at the right edge when there is no Save. */
+	cancel = view_only ? kl_tr("Close") : kl_tr("Cancel");
+	cancel_width = editor_button_width(style, cancel);
+	save_width = view_only ? 0 : editor_button_width(style, kl_tr("Save")) + 6;
 	button.width = cancel_width;
-	button.x = area->x + area->width - 4 - cancel_width - save_width - 6;
-	clicked = kl_button(ui, style, CAL_ID_EDIT_CANCEL, &button, kl_tr("Cancel"), 0U);
+	button.x = area->x + area->width - 4 - cancel_width - save_width;
+	clicked = kl_button(ui, style, CAL_ID_EDIT_CANCEL, &button, cancel, 0U);
 	if (clicked) {
 		view->editing = 0;
 		cal_log("EDIT cancel");
 	}
+	if (view_only)
+		return;
+
+	/* Save keeps the event. */
 	button.x += button.width + 6;
-	button.width = save_width;
-	clicked = kl_button(ui, style, CAL_ID_EDIT_SAVE, &button, kl_tr("Save"), KL_BUTTON_PRIMARY);
+	button.width = save_width - 6;
+	clicked = kl_button(pressable, style, CAL_ID_EDIT_SAVE, &button, kl_tr("Save"), KL_BUTTON_PRIMARY);
 	if (clicked)
 		editor_save(view, ui, 0U, 0, now_us);
 }
@@ -2071,6 +2388,10 @@ editor_series(
 	if (editor_is_new(view) || group == NULL)
 		return 0;
 
+	/* An account's series its service spread is one too: its reach is asked. */
+	if (view->edit_foreign && group->spread != 0)
+		return 1;
+
 	return group->rule_count != 0 || group->date_count != 0;
 }
 
@@ -2105,6 +2426,10 @@ editor_offers(
 		offers |= 1U << CE_REACH_LATER;
 	ce_group_free(kept);
 	ce_group_free(made);
+
+	/* Parting an account's series changes its times. */
+	if (view->edit_foreign && (view->edit_may & CE_CAN_WHEN) == 0U)
+		offers &= ~(1U << CE_REACH_LATER);
 
 	return offers;
 }
@@ -2158,6 +2483,7 @@ editor_save(
 	struct ce_event *values;
 	struct cal_date after;
 	struct ce_edit edit;
+	const char *zone;
 	char rule[256];
 	size_t count;
 	unsigned fields;
@@ -2171,6 +2497,10 @@ editor_save(
 	int end;
 	int moved;
 	int error;
+
+	/* Nothing more while the wish before waits. */
+	if (view->edit_waits)
+		return;
 
 	/* The end follows a start still being written. */
 	editor_shift_end(view);
@@ -2252,6 +2582,16 @@ editor_save(
 		fields |= CE_F_RULE;
 	}
 
+	/* A new repeat in an account needs the name of the system's zone. */
+	if (view->edit_calendar[0] != '\0' && editor_is_new(view) && rule[0] != '\0') {
+		zone = ce_zone_name(ce_zone_system());
+		if (zone[0] == '\0') {
+			ce_event_free(values);
+			cal_view_notice(view, kl_tr("Choose a time zone in Settings to repeat this event."), now_us);
+			return;
+		}
+	}
+
 	/* A repeating event: how far the change reaches, and what it would lose. */
 	moved_calendar = view->edit_index >= 0 && cal_items(&count)[view->edit_index].list != view->edit.list;
 	series = editor_series(view);
@@ -2276,6 +2616,13 @@ editor_save(
 			editor_ask(view, ui, CAL_ASK_LOST);
 			return;
 		}
+	}
+
+	/* An account's is made into a wish; the editor stays until the answer. */
+	if (view->edit_calendar[0] != '\0') {
+		editor_send(view, values, fields, rule, reach, &start_date, now_us);
+		ce_event_free(values);
+		return;
 	}
 
 	/* Kept. */
@@ -2640,6 +2987,188 @@ editor_keep(
 	return error;
 }
 
+/* Makes a wish of the values as written and waits for the feed; nothing changed closes at once. */
+static void
+editor_send(
+	struct cal_view *view,
+	const struct ce_event *values,
+	unsigned fields,
+	const char *rule,
+	unsigned reach,
+	const struct cal_date *date,
+	uint64_t now_us)
+{
+	struct cal_wish *wish;
+	unsigned kind;
+	int new_event;
+	int error;
+
+	new_event = editor_is_new(view);
+	if (!new_event && fields == 0U) {
+		view->editing = 0;
+		cal_view_notice(view, kl_tr("Event saved."), now_us);
+		return;
+	}
+
+	/* The new values; a new event's times in the system's zone. */
+	kind = new_event ? CAL_WISH_CREATE : CAL_WISH_EDIT;
+	wish = editor_wish_of(view, kind, reach);
+	error = wish == NULL ? ENOMEM : 0;
+	if (error == 0)
+		error = ce_event_copy(values, &wish->event);
+	if (error != 0) {
+		cal_wish_free(wish);
+		editor_refused(view, error, now_us);
+		return;
+	}
+	if (new_event)
+		editor_system_zone(wish->event);
+	wish->fields = fields;
+	(void)snprintf(wish->rule, sizeof(wish->rule), "%s", rule);
+	editor_wait(view, wish, date);
+	cal_log("EVENT wish kind=%u reach=%u fields=%u", kind, reach, fields);
+}
+
+/* A wish of the event opened, with the event as it was opened unless new; NULL without memory. */
+static struct cal_wish *
+editor_wish_of(
+	const struct cal_view *view,
+	unsigned kind,
+	unsigned reach)
+{
+	struct cal_wish *wish;
+	int error;
+
+	wish = cal_wish_new();
+	if (wish == NULL)
+		return NULL;
+	wish->kind = kind;
+	wish->reach = reach;
+	(void)snprintf(wish->calendar, sizeof(wish->calendar), "%s", view->edit_calendar);
+	(void)snprintf(wish->name, sizeof(wish->name), "%s", view->edit_name);
+	if (kind == CAL_WISH_CREATE)
+		return wish;
+
+	wish->key = strdup(view->edit_key);
+	error = ce_group_copy(view->edit_group, &wish->group);
+	if (wish->key == NULL || error != 0) {
+		cal_wish_free(wish);
+		return NULL;
+	}
+
+	return wish;
+}
+
+/* Keeps a wish for the window to take, and waits for its answer on the event's page. */
+static void
+editor_wait(
+	struct cal_view *view,
+	struct cal_wish *wish,
+	const struct cal_date *date)
+{
+	cal_wish_free(view->edit_wish);
+	view->edit_wish = wish;
+	view->edit_wish_kind = wish->kind;
+	view->edit_wish_date = *date;
+	view->edit_waits = 1;
+	view->edit_confirm = CAL_ASK_NONE;
+	if (view->edit_page == CAL_PAGE_ASK)
+		view->edit_page = CAL_PAGE_MAIN;
+	view->again = 1;
+}
+
+/* Puts a new account event's times in the system's zone; where it has no name, at the same moment of UTC. */
+static void
+editor_system_zone(
+	struct ce_event *event)
+{
+	struct ce_when *when;
+	const struct ce_zone *zone;
+	const char *name;
+	int64_t instant;
+	int east;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		when = i == 0 ? &event->start : &event->end;
+		if (when->all_day || when->zone != NULL || when->zone_name[0] != '\0')
+			continue;
+		zone = ce_zone_system();
+		name = ce_zone_name(zone);
+		if (name[0] == '\0') {
+			instant = ce_zone_instant(zone, &when->clock, NULL);
+			zone = ce_zone_utc();
+			ce_zone_clock(zone, instant, &when->clock, &east);
+			name = ce_zone_name(zone);
+		}
+		when->zone = zone;
+		(void)snprintf(when->zone_name, sizeof(when->zone_name), "%s", name);
+		when->instant = CE_NO_INSTANT;
+	}
+}
+
+/* Draws a field's text where it cannot be written. */
+static void
+editor_words_only(
+	const struct kl_style *style,
+	const struct kl_rect *rect,
+	const char *text)
+{
+	kl_canvas_round_border(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, 8.0f, 1.0f, style->theme->row_separator);
+	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + 10, rect->y + 21, text, 13U, 0, rect->width - 20, style->theme->text_secondary);
+}
+
+/* Draws details that cannot be written, in lines cut at a space where one is, as far as their room goes. */
+static void
+editor_paragraph(
+	const struct kl_style *style,
+	const struct kl_rect *rect,
+	const char *text)
+{
+	char line[CAL_PARAGRAPH_LINE];
+	size_t length;
+	size_t next;
+	size_t at;
+	size_t cut;
+	size_t space;
+	int width;
+	int used;
+	int y;
+
+	kl_canvas_round_border(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, 8.0f, 1.0f, style->theme->row_separator);
+	kl_canvas_clip_push(style->canvas, rect);
+	width = rect->width - 20;
+	length = strlen(text);
+	at = 0U;
+	for (y = rect->y + 20; at < length && y < rect->y + rect->height; y += 18) {
+		/* The characters that fit, to the end of the line. */
+		cut = at;
+		space = 0U;
+		used = 0;
+		while (cut < length && text[cut] != '\n' && cut - at < sizeof(line) - 8U) {
+			next = cut;
+			(void)kl_utf8_next(text, length, &next);
+			used += kl_text_width(style->text, text + cut, next - cut, 13U, 0);
+			if (used > width && cut > at)
+				break;
+			if (text[cut] == ' ')
+				space = cut;
+			cut = next;
+		}
+		if (cut < length && text[cut] != '\n' && space > at)
+			cut = space;
+		memcpy(line, text + at, cut - at);
+		line[cut - at] = '\0';
+		(void)kl_text_draw(style->text, style->canvas, rect->x + 10, y, line, strlen(line), 13U, 0, style->theme->text_secondary);
+
+		/* The next line starts after the break. */
+		at = cut;
+		if (at < length && (text[at] == '\n' || text[at] == ' '))
+			at++;
+	}
+	kl_canvas_clip_pop(style->canvas);
+}
+
 /* Says why a change could not be kept, and opens the page where it may be fixed. */
 static void
 editor_refused(
@@ -2647,6 +3176,14 @@ editor_refused(
 	int error,
 	uint64_t now_us)
 {
+	/* Some errors of an account's event say what only an account can have. */
+	if (view->edit_calendar[0] != '\0' && error == ENOENT) {
+		cal_view_notice(view, kl_tr("This account was removed."), now_us);
+		return;
+	}
+	if (view->edit_calendar[0] != '\0' && error == EACCES)
+		error = ENOTSUP;
+
 	switch (error) {
 	case ENOTSUP:
 		cal_view_notice(view, kl_tr("This event cannot be changed that way here."), now_us);
@@ -2723,8 +3260,24 @@ editor_delete(
 	struct ce_group *left;
 	size_t count;
 	long index;
+	struct cal_wish *wish;
 	long kept;
 	int error;
+
+	/* Nothing more while the wish before waits. */
+	if (view->edit_waits)
+		return;
+
+	/* An account's event is removed by the feed. */
+	if (view->edit_foreign) {
+		wish = editor_wish_of(view, CAL_WISH_REMOVE, reach);
+		if (wish == NULL) {
+			cal_view_notice(view, kl_tr("It could not be deleted."), now_us);
+			return;
+		}
+		editor_wait(view, wish, &view->edit.date);
+		return;
+	}
 
 	/* The item the editor opened, unless it was changed elsewhere. */
 	index = editor_resolve(view, now_us);
