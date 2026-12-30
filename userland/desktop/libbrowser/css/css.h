@@ -138,6 +138,8 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_CALENDAR_PICKER 25
 /* The custom highlight of a name (::highlight()), which makes no box: a paint asks for its style. */
 #define CSS_PSEUDO_ELEMENT_HIGHLIGHT 26
+/* The selected text (::selection), which makes no box: a paint asks for its style, as a highlight's. */
+#define CSS_PSEUDO_ELEMENT_SELECTION 27
 /* What a highlight's style was given by its rules (css_style.highlight_declared). */
 #define CSS_HIGHLIGHT_COLOR 0x01u
 #define CSS_HIGHLIGHT_BACKGROUND 0x02u
@@ -2755,6 +2757,8 @@ struct css_style {
 	 * for a pseudo-element's own style.
 	 */
 	uint32_t pseudo_rules;
+	/* The part of pseudo_rules of ::selection rules, which change no box. */
+	uint32_t selection_rules;
 
 	/* Flexible boxes: the container's, then the item's. */
 	int flex_direction;
@@ -3861,11 +3865,15 @@ int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *ele
 /* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
 /*
- * Computes the style of an element's ::highlight() of a name from the rules for it.  It inherits from the same highlight of the
+ * Computes the style of an element's ::highlight() of a name from the rules for it, or with no name (NULL) that of its
+ * ::selection.  It inherits from the same highlight of the
  * element above (parent_highlight, NULL for none); custom properties are the element's.  Only the properties a highlight takes
  * apply, and highlight_declared tells which the style was given.  0, ENOMEM or another error of the cascade.
  */
 int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
+
+/* Tells whether a ::selection rule has matched an element the engine styled: without one a painting has no style to ask for. */
+int css_engine_selection_seen(const struct css_engine *engine);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);

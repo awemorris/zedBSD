@@ -848,6 +848,9 @@ static int list_composing(const struct layout_box *box, const struct dom_control
 static void list_preedit_underline(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, uint32_t color);
 static void list_compose_ground(struct list_walk *walk, const struct layout_units_line *line, const struct dom_control *control, const struct layout_shown *shown, layout_unit text_x, layout_unit baseline, layout_unit pitch, uint32_t color);
 static void list_compose_part(struct list_walk *walk, const struct layout_units_line *line, size_t start, size_t end, layout_unit text_x, layout_unit baseline, const struct list_area *band, uint32_t ground, uint32_t ink);
+static const struct layout_highlight_style *list_control_highlight(const struct list_walk *walk, const struct dom_element *element);
+static void list_control_selected(const struct dom_control *control, size_t length, const struct layout_shown *shown, size_t *start, size_t *end);
+static void list_control_line(struct list_walk *walk, const struct layout_units_line *line, const struct layout_highlight_style *selection, size_t start, size_t end, layout_unit text_x, layout_unit baseline, layout_unit pitch, uint32_t color);
 static void list_compose_caret(struct dom_control *control, uint32_t color);
 static int list_caret_blocks(const struct list_walk *walk, const struct layout_box *box, const struct dom_element *element);
 static void list_caret_cell(struct list_walk *walk, const struct layout_units_line *line, const struct text_font *font, size_t unit, layout_unit caret, layout_unit *left, layout_unit *right);
@@ -11529,6 +11532,10 @@ list_control_text(
 	layout_unit cell_left;
 	layout_unit cell_right;
 	layout_unit reach;
+	const struct layout_highlight_style *selection;
+	size_t selected_start;
+	size_t selected_end;
+	size_t length;
 	int composing;
 	int grounded;
 	int blocked;
@@ -11716,7 +11723,15 @@ list_control_text(
 	}
 	rtl = layout_control_rtl(element, box->style, value.data, value.length, 0);
 	empty = value.length == 0;
+	length = value.length;
 	wb_units_release(&value);
+
+	/* What of it is selected and painted by a ::selection rule. */
+	selected_start = 0;
+	selected_end = 0;
+	selection = list_control_highlight(walk, element);
+	if (selection != NULL)
+		list_control_selected(control, length, &shown, &selected_start, &selected_end);
 
 	/* A field with suggestions keeps room at its right for their indicator. */
 	list_suggest_indicator(walk, box, element, &content);
@@ -11803,7 +11818,7 @@ list_control_text(
 	clip.y -= box->padding[CSS_TOP];
 	clip.height += box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	list_clip_rect(walk, &clip);
-	list_units_line(walk, &ordered, color, left, top + ascent);
+	list_control_line(walk, &ordered, selection, selected_start, selected_end, left, top + ascent, 0, color);
 	if (grounded)
 		list_compose_ground(walk, &ordered, control, &shown, left, top + ascent, 0, color);
 	else if (composing && !control->compose_bare)
@@ -12360,6 +12375,10 @@ list_textarea(
 	layout_unit pitch;
 	layout_unit cell_left;
 	layout_unit cell_right;
+	const struct layout_highlight_style *selection;
+	size_t selected_start;
+	size_t selected_end;
+	size_t length;
 	size_t caret;
 	size_t directed;
 	size_t paragraph;
@@ -12430,6 +12449,7 @@ list_textarea(
 
 	/* The text as its text-transform makes it, and the caret's place in it. */
 	layout_shown_init(&shown);
+	length = value.length;
 	error = layout_shown_transform(shown_style->text_transform, value.data, value.length, &shown);
 	wb_units_release(&value);
 	if (error != 0) {
@@ -12438,6 +12458,13 @@ list_textarea(
 		return;
 	}
 	caret = layout_shown_unit(&shown, caret);
+
+	/* What of the value is selected and painted by a ::selection rule. */
+	selected_start = 0;
+	selected_end = 0;
+	selection = list_control_highlight(walk, element);
+	if (selection != NULL && !hinted)
+		list_control_selected(control, length, &shown, &selected_start, &selected_end);
 
 	/* How far it is scrolled: the element keeps its document's CSS pixels, the layout the document's zoom times them. */
 	shift_x = layout_from_px((float)(element->scroll_x * box->style->zoom_base));
@@ -12518,13 +12545,13 @@ list_textarea(
 				caret_x = edge;
 		}
 
-		/* The line's text, with what of the composed text is on it on its grounds or underlined. */
-		list_units_line(walk, &ordered, color, left, y + row_ascent);
-
 		/* A row after the first stands under another, whose glyphs its grounds are not to hide. */
 		pitch = 0;
 		if (row.start > 0)
 			pitch = row_line;
+
+		/* The line's text, with what of it is selected, or of the composed text is on it, on its grounds or underlined. */
+		list_control_line(walk, &ordered, selection, selected_start, selected_end, left, y + row_ascent, pitch, color);
 		if (grounded)
 			list_compose_ground(walk, &ordered, control, &shown, left, y + row_ascent, pitch, color);
 		else if (composing && !control->compose_bare)
@@ -13005,6 +13032,148 @@ list_compose_part(
 		list_rect(walk, area.x, area.y, area.width, area.height, ground);
 		list_clip_rect(walk, &area);
 		list_units_line(walk, line, ink, text_x, baseline);
+		list_unclip(walk);
+	}
+}
+
+/* Gives the ::selection style the focused field's selection is painted in, or NULL when it has none of its own. */
+static const struct layout_highlight_style *
+list_control_highlight(
+	const struct list_walk *walk,
+	const struct dom_element *element)
+{
+	const struct layout_tree *tree;
+
+	/* The style the tree keeps for the field. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	if (tree->selection_control != element)
+		return NULL;
+
+	/* Succeeded: the style. */
+	return &tree->selection_style;
+}
+
+/* Gives what of a control's shown text is selected: from start to end of its units (equal when nothing is). */
+static void
+list_control_selected(
+	const struct dom_control *control,
+	size_t length,
+	const struct layout_shown *shown,
+	size_t *start,
+	size_t *end)
+{
+	int backward;
+
+	/* The ends in the value, then in the text shown. */
+	dom_control_selection(control, length, start, end, &backward);
+	*start = layout_shown_unit(shown, *start);
+	*end = layout_shown_unit(shown, *end);
+}
+
+/*
+ * Draws a control's line.  What a ::selection rule paints of it (from start
+ * to end of the text; selection NULL for none) stands on the rule's ground in
+ * its color, and the rest is drawn cut around it: run by run in the order
+ * they show, so that a selection over both directions is cut at each run.
+ */
+static void
+list_control_line(
+	struct list_walk *walk,
+	const struct layout_units_line *line,
+	const struct layout_highlight_style *selection,
+	size_t start,
+	size_t end,
+	layout_unit text_x,
+	layout_unit baseline,
+	layout_unit pitch,
+	uint32_t color)
+{
+	struct text_metrics metrics;
+	struct list_area band;
+	struct list_area part;
+	layout_unit left;
+	layout_unit right;
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit drawn;
+	layout_unit far;
+	uint32_t ink;
+	size_t index;
+	int error;
+
+	/* A line with no selection of a rule is drawn whole. */
+	if (selection == NULL || end <= start) {
+		list_units_line(walk, line, color, text_x, baseline);
+		return;
+	}
+
+	/* The ground is as tall as the font's glyphs, and under a line above it starts no higher than that line's glyphs reach. */
+	error = text_font_metrics(walk->text, line->font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+	band.y = baseline - ascent;
+	band.height = ascent + descent;
+	above = baseline - pitch + descent;
+	if (pitch > 0 && above > band.y) {
+		band.height = baseline + descent - above;
+		band.y = above;
+	}
+
+	/* The text is cut by areas tall enough for any glyph of the line and as wide as the line and past it. */
+	part.y = baseline - 2 * (ascent + descent);
+	part.height = 4 * (ascent + descent);
+	drawn = text_x - 2 * (ascent + descent);
+	far = text_x + line->width + 2 * (ascent + descent);
+
+	/* The color of the selected glyphs: the rule's when it gives one. */
+	ink = color;
+	if ((selection->declared & CSS_HIGHLIGHT_COLOR) != 0U)
+		ink = selection->color;
+
+	/* Each run from the left: what stands before its selected part in the field's color, then the part itself. */
+	for (index = 0; index < line->count && walk->error == 0; index++) {
+		error = layout_units_run_span(line, index, start, end, &left, &right);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		/* The run shows none of the selection. */
+		if (right <= left)
+			continue;
+
+		/* Before it. */
+		part.x = drawn;
+		part.width = text_x + left - drawn;
+		if (part.width > 0) {
+			list_clip_rect(walk, &part);
+			list_units_line(walk, line, color, text_x, baseline);
+			list_unclip(walk);
+		}
+
+		/* The ground, and the selected glyphs over it. */
+		band.x = text_x + left;
+		band.width = right - left;
+		if ((selection->declared & CSS_HIGHLIGHT_BACKGROUND) != 0U)
+			list_rect(walk, band.x, band.y, band.width, band.height, selection->background);
+		part.x = text_x + left;
+		part.width = right - left;
+		list_clip_rect(walk, &part);
+		list_units_line(walk, line, ink, text_x, baseline);
+		list_unclip(walk);
+		drawn = text_x + right;
+	}
+
+	/* And what stands after the last. */
+	part.x = drawn;
+	part.width = far - drawn;
+	if (part.width > 0) {
+		list_clip_rect(walk, &part);
+		list_units_line(walk, line, color, text_x, baseline);
 		list_unclip(walk);
 	}
 }

@@ -1621,6 +1621,14 @@ struct layout_tree {
 	/* The custom highlights over the tree's texts, only while it is painted (NULL after, and without any). */
 	const struct layout_highlights *highlights;
 	/*
+	 * The text nodes a ::selection rule paints (struct dom_node *, in the order of their addresses), kept from the last table
+	 * until the next for the engine's own color not to be laid over them; freed with the tree.
+	 */
+	struct wb_vector selection_texts;
+	/* The focused field whose selection a ::selection rule paints, and its style, kept as the texts are (NULL: none). */
+	const struct dom_element *selection_control;
+	struct layout_highlight_style selection_style;
+	/*
 	 * The caret of a kana input, set with focused: the text control whose
 	 * caret is a block over the next character (NULL: none), and whether the
 	 * editing host's caret stands at its line's end, where it is a block one
