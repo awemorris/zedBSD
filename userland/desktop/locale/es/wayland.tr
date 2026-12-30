@@ -770,3 +770,10 @@ msg	Click here to force it to quit. Unsaved work in it is lost.	Haga clic aquí 
 msg	This app is not installed.	Esta aplicación no está instalada.
 # userland/desktop/wayland/greeter.c
 msg	Caps Lock is on.	Bloq Mayús está activado.
+# userland/desktop/wayland/record.c
+msg	Recording not started	No se inició la grabación
+msg	Screen recording is not available on this device yet.	La grabación de pantalla aún no está disponible en este dispositivo.
+msg	The recording stopped.	La grabación se detuvo.
+msg	Recording not saved	No se guardó la grabación
+msg	Recording saved	Grabación guardada
+msg	Nothing was recorded.	No se grabó nada.

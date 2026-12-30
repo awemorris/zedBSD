@@ -770,3 +770,10 @@ msg	Click here to force it to quit. Unsaved work in it is lost.	Klicken Sie hier
 msg	This app is not installed.	Diese App ist nicht installiert.
 # userland/desktop/wayland/greeter.c
 msg	Caps Lock is on.	Die Feststelltaste ist aktiviert.
+# userland/desktop/wayland/record.c
+msg	Recording not started	Aufnahme nicht gestartet
+msg	Screen recording is not available on this device yet.	Die Bildschirmaufnahme ist auf diesem Gerät noch nicht verfügbar.
+msg	The recording stopped.	Die Aufnahme wurde abgebrochen.
+msg	Recording not saved	Aufnahme nicht gespeichert
+msg	Recording saved	Aufnahme gespeichert
+msg	Nothing was recorded.	Es wurde nichts aufgenommen.

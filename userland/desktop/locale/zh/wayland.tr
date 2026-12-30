@@ -770,3 +770,10 @@ msg	Click here to force it to quit. Unsaved work in it is lost.	点击此处可�
 msg	This app is not installed.	未安装此应用。
 # userland/desktop/wayland/greeter.c
 msg	Caps Lock is on.	大写锁定已开启。
+# userland/desktop/wayland/record.c
+msg	Recording not started	录制未开始
+msg	Screen recording is not available on this device yet.	此设备暂不支持屏幕录制。
+msg	The recording stopped.	录制已停止。
+msg	Recording not saved	录制未保存
+msg	Recording saved	录制已保存
+msg	Nothing was recorded.	未录制到任何内容。
