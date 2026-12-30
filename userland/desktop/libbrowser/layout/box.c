@@ -8447,6 +8447,8 @@ box_anonymous_style(
 	style->font_oblique = parent->font_oblique;
 	style->font_adjust_metric = parent->font_adjust_metric;
 	style->font_adjust = parent->font_adjust;
+	style->font_palette = parent->font_palette;
+	style->font_palette_name = parent->font_palette_name;
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;

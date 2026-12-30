@@ -698,8 +698,8 @@ test_listing(
 	fake_close(file);
 	CHECK(model.read_count == 0U);
 
-	/* Opening to truncate is writing. */
-	CHECK(fake_open(env.session, "a.txt", USERFS_OPEN_TRUNCATE, &file) == EROFS);
+	/* A document is its URL: it cannot be emptied. */
+	CHECK(fake_open(env.session, "Doc.url", USERFS_OPEN_TRUNCATE, &file) == EPERM);
 
 	/* A file with no bytes here: a file with holes of the full size. */
 	CHECK(fake_open(env.session, "a.txt", 0U, &file) == 0);
@@ -797,6 +797,8 @@ test_unsettled_is_what_opens(
 	char id[128];
 	char version[513];
 	int descriptor;
+	int tries;
+	int error;
 
 	cl_model_init(&model, 'q', 0, 0, 0U);
 	CHECK(cl_model_put_file(&model, model.root_id, "w.txt", "remote", 6U, 1000, id) == 0);
@@ -819,8 +821,8 @@ test_unsettled_is_what_opens(
 	write_all(descriptor, "changed", 7U);
 	CHECK(close(descriptor) == 0);
 
-	/* Not open: the tree's size; open: the written file's. */
-	expect_stat(&env, "w.txt", S_IFREG | 0600U, 6U, 1U);
+	/* Not open or open: the written file's size, the one an OPEN hands out. */
+	expect_stat(&env, "w.txt", S_IFREG | 0600U, 7U, 1U);
 	CHECK(fake_open(env.session, "w.txt", 0U, &file) == 0);
 	CHECK(fake_present(file) == 1);
 	CHECK(fake_size(file) == 7U);
@@ -829,9 +831,18 @@ test_unsettled_is_what_opens(
 	fake_close(file);
 	cl_write_clear(&write);
 
-	/* The record stays: this side does not settle it. */
-	CHECK(cl_store_write_of(env.store, id, &again) == 0);
-	cl_write_clear(&again);
+	/* Closed, it is settled: the change waits, and the size stays. */
+	for (tries = 0; tries < 500; tries++) {
+		error = cl_store_write_of(env.store, id, &again);
+		if (error == ENOENT)
+			break;
+		CHECK(error == 0);
+		cl_write_clear(&again);
+		expect_stat(&env, "w.txt", S_IFREG | 0600U, 7U, 1U);
+		(void)usleep(10000U);
+	}
+	CHECK(error == ENOENT);
+	expect_stat(&env, "w.txt", S_IFREG | 0600U, 7U, 1U);
 
 	/* A new file not at the service at all. */
 	descriptor = -1;

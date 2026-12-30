@@ -299,6 +299,9 @@ static int frame_load_rewritten(const struct frame_load *load, const struct bind
 static int frame_load_tell_element(struct bind_window *owner, struct dom_element *element);
 static void frame_load_stream_quiet(struct bind_window *window, unsigned opens);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
+static int frame_load_pageshow(struct frame_load *load, struct bind_window *window);
+static struct bind_window *frame_load_left(const struct page *page, const struct frame_load *load);
+static int frame_load_end_left(struct page *page, struct bind_window *window);
 static int frame_load_waiting(struct page *page, const struct frame_load *load, struct bind_window *window);
 static void frame_load_lay_fonts(struct page *page, struct bind_window *window);
 static int frame_load_finish_held(struct page *page);
@@ -1618,6 +1621,7 @@ frame_load_drain(
 	size_t kept;
 	void *element_runner;
 	void *own_runner;
+	struct bind_window *left;
 	int current;
 
 	/* A prior scan failure suppresses activation but still releases terminal records. */
@@ -1633,8 +1637,20 @@ frame_load_drain(
 		if (load->step != FRAME_STEP_NONE) {
 			current = frame_load_current(load);
 			if (!current) {
+				/* The document it leaves shown is completed on its own thread, which is woken for it. */
+				left = frame_load_left(page, load);
+				if (left != NULL) {
+					element_runner = bind_element_runner(load->element);
+					own_runner = bind_thread_runner();
+					if (element_runner != own_runner) {
+						frame_ring(page, element_runner);
+						continue;
+					}
+				}
 				*slot = NULL;
 				frame_load_release(load);
+				if (left != NULL && error == 0)
+					error = frame_load_end_left(page, left);
 			}
 			continue;
 		}
@@ -6411,7 +6427,7 @@ frame_load_finish(
 		return 0;
 	window->showing = 1;
 	if (!load->in_place) {
-		error = bind_fire_page_transition(window, "pageshow", 0);
+		error = frame_load_pageshow(load, window);
 		if (error != 0)
 			return error;
 	}
@@ -6420,7 +6436,93 @@ frame_load_finish(
 	return 0;
 }
 
-/* Tells whether what a parsed child document waits for is on its way: a frame of its own (its own task aside, of this agent or of another), an external or added script, a sheet, an image, or a web font its text asks for (a layout asks first). */
+/* Fires a child document's first pageshow, during which a navigation still replaces the entry. */
+static int
+frame_load_pageshow(
+	struct frame_load *load,
+	struct bind_window *window)
+{
+	struct vm_cell *root;
+	int error;
+
+	/* Its realm stays while the listeners run, which may take the frame away. */
+	root = &window->realm->cell;
+	error = vm_heap_add_root(load->page->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* The listeners run while the window says it is in its first pageshow. */
+	window->in_pageshow = 1;
+	error = bind_fire_page_transition(window, "pageshow", 0);
+	window->in_pageshow = 0;
+	vm_heap_remove_root(load->page->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document was told it is shown. */
+	return 0;
+}
+
+/*
+ * The window of a parsed document that its frame still shows, its load not come, when the task that waited for that
+ * load is set aside by a later attempt of the frame (NULL when there is none).  An attempt that brings no document (a
+ * 204, a download, an address not shown) leaves it shown.
+ */
+static struct bind_window *
+frame_load_left(
+	const struct page *page,
+	const struct frame_load *load)
+{
+	const struct frame_load *other;
+	struct bind_window *window;
+	size_t index;
+
+	/* Only an iframe shows a document past the attempt that would have replaced it. */
+	if (load->element->tag != DOM_TAG_IFRAME)
+		return NULL;
+	window = bind_frame_child(&load->element->node);
+	if (window == NULL || window->detached || window->load_ended || window->document_parser != NULL)
+		return NULL;
+
+	/* One whose document is being made or waits is its own task's to complete. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		other = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
+		if (other != NULL && other->element == load->element && other->step != FRAME_STEP_NONE &&
+		    other->epoch == load->element->child_epoch)
+			return NULL;
+	}
+
+	/* Succeeded: the document is left without a load to come. */
+	return window;
+}
+
+/* Ends the loading of a document left shown: it is complete and hears no load, as one whose loading was stopped. */
+static int
+frame_load_end_left(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct vm_cell *root;
+	int error;
+
+	/* Its realm stays while the listeners run, which may take the frame away. */
+	root = &window->realm->cell;
+	error = vm_heap_add_root(page->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Its loading is over, without a load. */
+	bind_window_set_load_ended(window);
+	error = bind_window_update_ready_state(window, "complete");
+	vm_heap_remove_root(page->heap, &root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document shown is complete. */
+	return 0;
+}
+
+/* Tells whether what a parsed child document waits for is on its way: a submission planned for its window or a navigation of its own frame, which leave it, a frame of its own (its own task aside, of this agent or of another), an external or added script, a sheet, an image, or a web font its text asks for (a layout asks first). */
 static int
 frame_load_waiting(
 	struct page *page,
@@ -6430,7 +6532,16 @@ frame_load_waiting(
 	struct dom_node *walk;
 	struct frame_load *other;
 	size_t index;
+	int planned;
 	int current;
+
+	/* A submission planned for it, or a navigation of its frame that waits to start, leaves the document before its load. */
+	planned = bind_submission_planned(window);
+	if (!window->parser_aborted && planned)
+		return 1;
+	if (!window->parser_aborted && load->element->child_navigation != NULL &&
+	    load->element->child_navigation != load->element->child_source)
+		return 1;
 
 	/* A task of this agent for an element of the document, a waiting parsed one included, is a frame still loading. */
 	for (index = 0; index < page->frame_loads.count; index++) {
@@ -6514,6 +6625,7 @@ frame_load_finish_held(
 	struct frame_load **slot;
 	struct frame_load *load;
 	struct bind_window *window;
+	struct bind_window *left;
 	struct vm_realm *realm;
 	void *element_runner;
 	size_t index;
@@ -6595,6 +6707,19 @@ frame_load_finish_held(
 				}
 			}
 
+			/* A document its frame still shows past a later attempt is completed on its own thread, which is woken for it. */
+			left = NULL;
+			if (!current) {
+				left = frame_load_left(page, load);
+				if (left != NULL) {
+					element_runner = bind_element_runner(load->element);
+					if (element_runner != bind_thread_runner()) {
+						frame_ring(page, element_runner);
+						continue;
+					}
+				}
+			}
+
 			/* The task leaves the vector before its events run; one whose frame left only ends. */
 			slot = wb_vector_at(&page->frame_loads, index);
 			*slot = NULL;
@@ -6603,6 +6728,8 @@ frame_load_finish_held(
 			if (current && window != NULL && !window->detached)
 				error = frame_load_finish(load, window);
 			frame_load_release(load);
+			if (left != NULL && error == 0)
+				error = frame_load_end_left(page, left);
 			if (error != 0)
 				return error;
 		}

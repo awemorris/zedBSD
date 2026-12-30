@@ -1,0 +1,32 @@
+<!DOCTYPE html><meta charset=utf-8><style id=s></style>
+<script>
+function T(n,v){console.log('TT '+n+' '+v)}
+var s=document.getElementById('s');
+function R(body,name){s.textContent='@font-palette-values '+(name===undefined?'--A':name)+' {'+body+'}';var r=s.sheet.cssRules;if(!r.length)return 'no rule';r=r[0];return r.constructor.name+' '+r.type+' '+[r.name,r.fontFamily,r.basePalette,r.overrideColors].map(x=>JSON.stringify(x)).join(' ')+' '+r.cssText}
+for(var n of ['','A','--A --B','--','--\\{','--a\\ b','--é','"--A"','--A,--B','1','--A !x','inherit','--initial'])T('name '+n,R('',n));
+for(var b of ['a, serif','a, b, c','1','"foo"','foo bar',"'foo bar'",'""','inherit','a, inherit','serif','system-ui','"serif"','a,','a b, "c d"','foo 1','FOO','a !important','"a\\"b"','math','ui-serif','fangsong','initial a','default','emoji'])T('family '+b,R('font-family:'+b));
+for(b of ['0','1','2','007','65535','4294967296','-1','1.5','1 2','ident','light','dark','LIGHT','normal','"a"','','initial','inherit','+3','1e2','sibling-index()','var(--x)','2 !important'])T('base '+b,R('base-palette:'+b));
+for(b of ['0 #0000FF','0 green','0 GREEN','0 transparent','0 rgba(1 2 3 / 4)','0 rgb(10 20 30 / 50%)','0 lab(29.2345% 39.3825 20.0664)','0 color(display-p3 100% 100% 100%)','0 color-mix(in lch, red, blue)','0 color-mix(in srgb, red, blue)','0 hsl(120 100% 50%)','0 rgb(from red r g b)','0 #123, 1','0 #123 1','0','','ident #123','0 "red"','0 canvas','0 currentcolor','0 light-dark(white,black)','0 color-mix(in lch, red, canvas)','0 color-mix(in lch, red, color-mix(in lch, currentcolor, black))','0 rgb(from currentcolor r g b)','3 #111, 3 #222','-1 #123','1.5 #123','initial','0 inherit','#123 0','0 #12345678','0 red,','0 var(--x)','0 rgb(none 3 4)','99999 red','0 red !important','0 hwb(0 0% 0%)','0 oklch(50% 0.1 20)','0 contrast-color(red)'])T('override '+b,R('override-colors:'+b));
+T('last',R('font-family:foo;font-family:bar;base-palette:1;base-palette:"baz";base-palette:2;override-colors:"a" #123;override-colors:3 #123;override-colors:"b" #123'));
+T('other',R('font-weight:400;font:12px a;override-color:1 red;color:red;--x:1'));
+T('order',R('override-colors:0 red;base-palette:1;font-family:a'));
+T('comments',R('/*a*/base-palette/*b*/:/*c*/ 1 /*d*/;;{};base-palette:2'));
+T('nested',R('@media all{base-palette:1} base-palette:3'));
+T('missing end',(s.textContent='@font-palette-values --A{base-palette:1',s.sheet.cssRules.length+' '+s.sheet.cssRules[0].cssText));
+T('statement',(s.textContent='@font-palette-values --A; i{color:red}',s.sheet.cssRules.length+' '+s.sheet.cssRules[0].cssText));
+T('in media',(s.textContent='@media all{@font-palette-values --A{base-palette:1}}',s.sheet.cssRules[0].cssRules.length+' '+s.sheet.cssRules[0].cssRules[0].cssText));
+T('in style',(s.textContent='i{@font-palette-values --A{base-palette:1} color:red}',s.sheet.cssRules[0].cssText));
+T('in supports layer',(s.textContent='@supports (color:red){@font-palette-values --A{}} @layer a{@font-palette-values --B{}}',s.sheet.cssRules[0].cssRules.length+' '+s.sheet.cssRules[1].cssRules.length));
+s.textContent='i{color:red}';
+function E(f){try{return f()}catch(e){return e.name}}
+T('insert',E(()=>s.sheet.insertRule('@font-palette-values --A{base-palette:light}',0))+' '+s.sheet.cssRules.length+' '+s.sheet.cssRules[0].basePalette);
+T('insert bad',E(()=>s.sheet.insertRule('@font-palette-values A{base-palette:light}',0))+' '+s.sheet.cssRules.length);
+var r=s.sheet.cssRules[0];r.name='--Z';r.basePalette='3';T('write',r.name+' '+r.basePalette);
+r.cssText='x';T('cssText write',r.cssText);
+T('same',(r===s.sheet.cssRules[0])+' '+(r.parentStyleSheet===s.sheet)+' '+r.parentRule);
+T('delete',E(()=>s.sheet.deleteRule(0))+' '+s.sheet.cssRules.length+' '+(r.parentStyleSheet===null)+' '+r.basePalette);
+T('const',CSSRule.FONT_PALETTE_VALUES_RULE);
+T('proto',Object.getPrototypeOf(CSSFontPaletteValuesRule)===CSSRule);
+T('members',Object.getOwnPropertyNames(CSSFontPaletteValuesRule.prototype).sort().join());
+T('illegal',E(()=>new CSSFontPaletteValuesRule()));
+</script>

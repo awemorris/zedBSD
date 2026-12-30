@@ -8445,6 +8445,8 @@ cascade_compute(
 		style->font_variation_settings = parent->font_variation_settings;
 		style->font_adjust_metric = parent->font_adjust_metric;
 		style->font_adjust = parent->font_adjust;
+		style->font_palette = parent->font_palette;
+		style->font_palette_name = parent->font_palette_name;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -25887,6 +25889,7 @@ cascade_apply(
 		    property == CSS_PROP_FONT_STYLE ||
 		    property == CSS_PROP_FONT_FAMILY ||
 		    (property >= CSS_PROP_FONT_VARIANT_CAPS && property <= CSS_PROP_FONT_LANGUAGE_OVERRIDE) ||
+		    property == CSS_PROP_FONT_PALETTE ||
 		    property == CSS_PROP_LINE_HEIGHT ||
 		    property == CSS_PROP_TEXT_ALIGN ||
 		    property == CSS_PROP_TEXT_INDENT ||
@@ -26108,6 +26111,10 @@ cascade_apply(
 		style->anchor_scope_all = value->kind == CSS_VALUE_KEYWORD && value->keyword == 1;
 		if (value->kind == CSS_VALUE_ANCHOR_NAMES)
 			style->anchor_scope = cascade_keep(engine, value->anchor_names, sizeof(*value->anchor_names));
+		break;
+	case CSS_PROP_FONT_PALETTE:
+		style->font_palette = value->keyword;
+		style->font_palette_name = value->keyword == CSS_FONT_PALETTE_NAMED ? value->ident : NULL;
 		break;
 	case CSS_PROP_POSITION_ANCHOR:
 		style->position_anchor = value->keyword == 1 ? value->ident : NULL;
@@ -27674,6 +27681,10 @@ cascade_inherit(
 	case CSS_PROP_ANCHOR_SCOPE:
 		style->anchor_scope = parent->anchor_scope;
 		style->anchor_scope_all = parent->anchor_scope_all;
+		break;
+	case CSS_PROP_FONT_PALETTE:
+		style->font_palette = parent->font_palette;
+		style->font_palette_name = parent->font_palette_name;
 		break;
 	case CSS_PROP_POSITION_ANCHOR:
 		style->position_anchor = parent->position_anchor;
