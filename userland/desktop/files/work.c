@@ -242,6 +242,8 @@ work_thread(void *argument)
 			work = work_take(pool);
 			if (work != NULL)
 				break;
+			if (pool->idle != 0U)
+				break;
 			pool->idle++;
 			pthread_cond_wait(&pool->queued, &pool->lock);
 			pool->idle--;
