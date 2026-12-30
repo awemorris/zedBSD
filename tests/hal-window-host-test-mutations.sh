@@ -125,7 +125,7 @@ MUTATIONS = [
     ("W30", W, "\tif (ticket->io)\n\t\tfloor = VM_PHYS_FLOOR_TOKEN;",
      "\t(void)floor;",
      "a call that holds a token is judged by the kernel floor", 1, 0, "KILL"),
-    ("W31", W, "\t\t\tif (address == ticket->address)\n",
+    ("W31", W, "\t\t\tif (address - (address % WINDOW_PAGE_SIZE) == ticket->address - (ticket->address % WINDOW_PAGE_SIZE))\n",
      "\t\t\tif (1)\n",
      "a view of a known window is marked where it was asked for, wherever the HAL put it", 1, 0, "KILL"),
     ("W32", W, "\t\t\tif ((shape->bitmap[level][key / 64U] & (1ULL << (key % 64U))) != 0ULL)\n\t\t\t\tcontinue;\n",

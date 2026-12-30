@@ -57,6 +57,9 @@
 #define STORAGE_CONTROL_POLL_MS		1000U
 #define STORAGE_CONTROL_STOP_MS		20000U
 
+/* How many times a partition table that cannot be read is tried. */
+#define STORAGE_TABLE_TRIES		3U
+
 #define SCSI_TEST_UNIT_READY		0x00U
 #define SCSI_REQUEST_SENSE		0x03U
 #define SCSI_INQUIRY			0x12U
@@ -159,8 +162,8 @@ struct usb_storage {
 	struct drv_usb_scsi_sense last_sense;
 	unsigned media_retired;
 	/*
-	 * Set when a disk is published and its partition table has not been
-	 * read yet; the control worker reads it and clears this.
+	 * How many more times the reading of the published disk's partition
+	 * table may fail; the control worker reads it and sets this to 0.
 	 */
 	unsigned partitions_pending;
 	uint64_t command_deadline;
@@ -2265,6 +2268,13 @@ storage_refresh_partitions(
 	if (error == EINVAL || error == EOPNOTSUPP)
 		return 0;
 
+	/* A disk in use or a lack of memory passes; another failure is the medium's, and is not tried for ever. */
+	if (error != 0 && error != EBUSY && error != ENOMEM) {
+		storage->partitions_pending--;
+		if (storage->partitions_pending == 0)
+			kern_logf("usb-storage: %s: the partition table could not be read (%d)\n", storage->disk->d_name, error);
+	}
+
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
@@ -2381,7 +2391,7 @@ storage_control_step(
 		if (error != 0)
 			storage->media_state = STORAGE_REVALIDATE;
 		else
-			storage->partitions_pending = 1;
+			storage->partitions_pending = STORAGE_TABLE_TRIES;
 	}
 
 	mutex_unlock(&storage->lock);
@@ -2596,7 +2606,7 @@ storage_attach(
 		 * scan of the disks is over.  Until this, a hot-plugged
 		 * stick with a table never got its partitions.
 		 */
-		storage->partitions_pending = 1;
+		storage->partitions_pending = STORAGE_TABLE_TRIES;
 	}
 
 	(void)drv_usb_interface_set_driver_data(interface, storage);

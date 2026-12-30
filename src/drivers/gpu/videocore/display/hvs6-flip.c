@@ -43,6 +43,7 @@
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/lock.h>
+#include <drivers/kapi/syscall.h>
 #include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 #include <uapi/gpu-display.h>
@@ -815,9 +816,12 @@ bcm2711_display_flip_wait_number(
 	if (!display->flip.initialized)
 		return ENODEV;
 
+	/* The deadline is the first attempt's when the call was interrupted and runs again. */
+	error = syscall_restart_deadline_after(timeout, &deadline);
+	if (error != 0)
+		return error;
+
 	/* Sleeps until the adoption, the lease's end, a signal or the deadline. */
-	now = clock_ticks();
-	deadline = now + timeout;
 	enabled = spin_lock_irqsave(&display->flip.guard);
 
 	for (;;) {
