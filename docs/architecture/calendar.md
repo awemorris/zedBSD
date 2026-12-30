@@ -303,10 +303,34 @@ rules of one look:
 A look gives at most 5 notifications, copies with the same title, start and
 moment being one; more are summed into one.  The window of Calendar looks at
 its start, at the next alarm's moment (at the latest after a minute) and after
-a change, without waiting for the lock.  A click on a notification opens its
-day; `calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
+a change, without waiting for the lock.  It looks at this computer's events
+and, from the accounts' snapshot, at theirs, with each calendar's own alarms;
+hidden and quiet calendars and events a deletion on the screen holds back ring
+nothing.  A click on a notification opens its day;
+`calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
 
-Host test: `tests/calendar-alarm-host-test.sh`.
+While no window looks, the daemon `calendarsync` tells the alarms
+(`calendarsync/alarms.c`), by the same rules and the same record, so each is
+told once whichever of the two runs.  A thread of its own keeps the events of
+this computer's folders (Work, Personal, Family, Study, then the other folders
+by name but `Memos`, links and hidden names, as Calendar lists them) and of
+every account under the daemon's directory, with the changes that wait laid
+over them; an account that is no longer listed there rings nothing.  Folder
+times are looked at every minute and every file's size and time every five
+minutes, and only what changed is read again; the tables are read again when a
+round wrote them.  Which calendar is shown or quiet is the user's choice, read
+only (a folder of the user's own that no window has looked at yet stays
+silent).  The thread waits to the next alarm, a minute at most.
+
+The thread offers what is due to the daemon's main thread, which posts the
+notifications with the words of the desktop's language (catalog `calendar`);
+only when the desktop took every one are they marked told.  One not taken in
+time is offered again at once; one refused or not answered, a minute on.  A
+press on a notification starts `calendar --show=` with its day, today for one
+the daemon does not remember.
+
+Host tests: `tests/calendar-alarm-host-test.sh`,
+`tests/calendarsync-alarm-host-test.sh`.
 
 ## Synchronized calendars
 

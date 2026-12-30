@@ -528,6 +528,9 @@ layout_reuse_list_rows(
 	if (box->style->font_size != style->font_size || box->style->font_weight != style->font_weight ||
 	    box->style->text_transform != style->text_transform || box->style->zoom_eff != style->zoom_eff)
 		return NULL;
+	if (box->style->font_stretch != style->font_stretch || box->style->font_variation_settings != style->font_variation_settings ||
+	    box->style->font_non_shorthand != style->font_non_shorthand)
+		return NULL;
 
 	/* Rebuilds the rows when the select's letter-spacing changed. */
 	old_letter = layout_letter_spacing(box->style);
@@ -605,8 +608,8 @@ reuse_local_ok(
 	if (layout_multicol_wanted(box))
 		return 0;
 
-	/* A form control, a formula (small, and built again each time), or a box a scroll moves the content of. */
-	if (box->control != 0 || box->style->math)
+	/* A form control, or a box a scroll moves the content of. */
+	if (box->control != 0)
 		return 0;
 	if (layout_scroll_offset(box, &x, &y))
 		return 0;
@@ -834,7 +837,7 @@ reuse_sealed_local(
 		return 0;
 	if (reuse_refers_elsewhere(box->style))
 		return 0;
-	if (box->control != 0 || box->style->math)
+	if (box->control != 0)
 		return 0;
 	if (layout_scroll_offset(box, &x, &y))
 		return 0;
@@ -927,6 +930,10 @@ reuse_allowed(
 	if (box->flex_hypothetical != 0 || box->item_row != 0 || box->item_column != 0 || box->grid_room != 0)
 		return 0;
 
+	/* A part of a formula is laid out by the parts beside it, which its width does not tell. */
+	if (parent->style->math)
+		return 0;
+
 	/*
 	 * Nothing changed under its element since the previous layout, and nothing asks for everything.  Nor is an element under
 	 * it painted differently: its box in the previous tree has the old values.
@@ -1000,6 +1007,10 @@ layout_reuse_take(
 	if (tree->reuse == NULL || parent == NULL || tree->measuring != 0)
 		return NULL;
 	if (parent->kind != LAYOUT_BLOCK || parent->replaced)
+		return NULL;
+
+	/* A formula is taken whole or built again whole: its parts keep how the ones beside them stretched them. */
+	if (parent->style->math)
 		return NULL;
 	if (parent->style->display != CSS_DISPLAY_BLOCK && parent->style->display != CSS_DISPLAY_LIST_ITEM &&
 	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK && !reuse_makes_items(parent))

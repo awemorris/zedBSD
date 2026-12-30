@@ -740,6 +740,64 @@ cal_model_ring_next(
 	return first;
 }
 
+/*
+ * Gives the alarms of accounts' events whose moment lies after after and up
+ * to until, each with its number.
+ */
+int
+cal_model_other_rings(
+	const struct cal_alarmed *events,
+	size_t count,
+	int64_t after,
+	int64_t until,
+	int (*each)(void *context, long item, const struct ce_ring *ring),
+	void *context)
+{
+	struct model_ringing ringing;
+	size_t index;
+	int error;
+
+	if (each == NULL || (events == NULL && count != 0U))
+		return EINVAL;
+
+	/* Each event given, with its calendar's alarms. */
+	ringing.each = each;
+	ringing.context = context;
+	for (index = 0; index < count; index++) {
+		ringing.item = events[index].item;
+		error = ce_rings(events[index].group, after, until, ce_zone_system(), events[index].standard, events[index].standard_count, model_ring, &ringing);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every alarm was given. */
+	return 0;
+}
+
+/*
+ * Reports the moment of the first alarm after until of accounts' events, or
+ * INT64_MAX.
+ */
+int64_t
+cal_model_other_ring_next(
+	const struct cal_alarmed *events,
+	size_t count,
+	int64_t until)
+{
+	int64_t first;
+	int64_t next;
+	size_t index;
+
+	first = INT64_MAX;
+	for (index = 0; events != NULL && index < count; index++) {
+		next = ce_ring_next(events[index].group, until, ce_zone_system(), events[index].standard, events[index].standard_count);
+		if (next < first)
+			first = next;
+	}
+
+	return first;
+}
+
 /* Passes one alarm on with the item it is of. */
 static int
 model_ring(

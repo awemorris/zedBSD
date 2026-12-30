@@ -35,16 +35,17 @@
 #define CONTROL_FULLSCREEN	8U
 
 /*
- * The controls, in their order.  The compositor draws a generic control
- * outside a segmented group as a pill with its label.  The place's control is
- * the one whose label changes (titlebar_send).
+ * The controls, in their order.  The compositor draws a generic control as a
+ * pill with its label.  The two zoom steps are one group, so that a narrow
+ * window hides both or neither.  The place's control is the one whose label
+ * changes (titlebar_send).
  */
 static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_PREVIOUS, KL_CONTROL_BACK, KL_PRIORITY_PRIMARY, 0U, "Previous Image", IV_ACTION_PREVIOUS },
 	{ CONTROL_NEXT, KL_CONTROL_FORWARD, KL_PRIORITY_PRIMARY, 0U, "Next Image", IV_ACTION_NEXT },
 	{ CONTROL_PLACE, KL_CONTROL_GENERIC, KL_PRIORITY_NORMAL, 0U, "No image", IV_ACTION_PLACE_INFO },
-	{ CONTROL_ZOOM_OUT, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "\xe2\x88\x92", IV_ACTION_ZOOM_OUT },
-	{ CONTROL_ZOOM_IN, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "+", IV_ACTION_ZOOM_IN },
+	{ CONTROL_ZOOM_OUT, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 1U, "\xe2\x88\x92", IV_ACTION_ZOOM_OUT },
+	{ CONTROL_ZOOM_IN, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 1U, "+", IV_ACTION_ZOOM_IN },
 	{ CONTROL_FIT, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Fit", IV_ACTION_FIT },
 	{ CONTROL_ROTATE, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Rotate", IV_ACTION_ROTATE_RIGHT },
 	{ CONTROL_FULLSCREEN, KL_CONTROL_GENERIC, KL_PRIORITY_PRIMARY, 0U, "Full Screen", IV_ACTION_FULLSCREEN }

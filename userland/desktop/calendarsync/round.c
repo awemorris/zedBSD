@@ -220,6 +220,9 @@ cs_round(
 	}
 	account_calendars(state, calendars, count, outcome);
 	cs_calendars_free(calendars, count);
+
+	/* What the round wrote may bring an alarm that is due. */
+	cs_table_written();
 }
 
 /*
