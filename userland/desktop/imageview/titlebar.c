@@ -6,17 +6,16 @@
  */
 
 /*
- * The titlebar of Image Viewer in the compositor (WS070's CONTROLS
- * presentation): the previous and the next image, where the image is in
- * its folder ("3 / 12"), the zoom, the fit, a turn and the full screen.
+ * The titlebar of Image Viewer in the compositor:
+ * the previous and the next image, where the image is in its folder ("3 /
+ * 12"), the zoom, the fit, a turn and the full screen.
  *
- * The controls are a table given to libkeiland (WS131 p017:
- * kl_window_set_controls), the image's place its label; their state is
- * their actions' (menu.c).  The compositor draws the controls and makes them give
- * way when the room runs short (into its "..." popup, which also holds the
- * menus); a control chosen comes back as a KL_WINDOW_ACTION input among
- * the window's.  A compositor without the titlebar leaves the viewer with
- * its menus and its keys.
+ * The controls are a table given to libkeiland (kl_window_set_controls), the
+ * image's place its label; their state is their actions' (menu.c).  The
+ * compositor draws the controls and makes them give way when the room runs
+ * short (into its "..." popup, which also holds the menus); a control chosen
+ * comes back as a KL_WINDOW_ACTION input among the window's.  A compositor
+ * without the titlebar leaves the viewer with its menus and its keys.
  */
 
 #include "window.h"
@@ -36,9 +35,9 @@
 #define CONTROL_FULLSCREEN	8U
 
 /*
- * The controls, in their order.  The compositor draws a generic control outside a
- * segmented group as a pill with its label.  The place's control is the
- * one whose label changes (titlebar_send).
+ * The controls, in their order.  The compositor draws a generic control
+ * outside a segmented group as a pill with its label.  The place's control is
+ * the one whose label changes (titlebar_send).
  */
 static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_PREVIOUS, KL_CONTROL_BACK, KL_PRIORITY_PRIMARY, 0U, "Previous Image", IV_ACTION_PREVIOUS },

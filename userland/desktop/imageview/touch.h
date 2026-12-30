@@ -6,16 +6,15 @@
  */
 
 /*
- * The touch screen of Image Viewer (ws091, after PDF Viewer's ws081-p012,
- * plan/ws081/design.md section 5): the window's wl_touch events become
- * libkeiland's gestures and scroller.  One finger moves a zoomed image
- * and, let go fast, it glides on and slows down (past its edges it
- * stretches and springs back); a touch catches it.  Two fingers zoom about
- * the point between them (below the fit, it springs back to the fit).  A
- * sideways drag of a fitted image swipes to the next or the previous
+ * The touch screen of Image Viewer (after PDF Viewer's): the window's
+ * wl_touch events become libkeiland's gestures and scroller.  One finger
+ * moves a zoomed image and, let go fast, it glides on and slows down (past
+ * its edges it stretches and springs back); a touch catches it.  Two fingers
+ * zoom about the point between them (below the fit, it springs back to the
+ * fit).  A sideways drag of a fitted image swipes to the next or the previous
  * image.  A double tap zooms in (100 %, or twice the fit), or back to the
- * fit; a long press opens the context menu.  Over the empty window a
- * finger plays the pointer's left button.
+ * fit; a long press opens the context menu.  Over the empty window a finger
+ * plays the pointer's left button.
  */
 
 #ifndef IMAGEVIEW_TOUCH_H

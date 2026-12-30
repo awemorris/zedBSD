@@ -6,17 +6,17 @@
  */
 
 /*
- * The menus of Text Editor in the compositor's System Menu (plan/ws092/design.md
- * section 13): File, Edit, View and Help, and the context menu of the text
- * (Undo, Redo, Cut, Copy, Paste, Select All), given to libkeiland as tables
- * (WS131 p016: kl_window_set_menu, kl_window_popup_menu); the editor's
- * state is the actions' state (kl_window_set_action_state), which every
- * item of an action shows.  The compositor draws them as the menu bar in the
- * window's titlebar, its items underlined as every application's (BUG-248:
- * the window gives no titlebar controls, which would take the menu bar's
- * place), and chooses an item for its shortcut; the choice comes back as a
- * KL_WINDOW_ACTION input among the window's.  A compositor without the System Menu leaves
- * the editor without menus, and the keys work as they do with them.
+ * The menus of Text Editor in the compositor's System Menu: File, Edit, View
+ * and Help, and the context menu of the text (Undo, Redo, Cut, Copy, Paste,
+ * Select All), given to libkeiland as tables (kl_window_set_menu,
+ * kl_window_popup_menu); the editor's state is the actions' state
+ * (kl_window_set_action_state), which every item of an action shows.  The
+ * compositor draws them as the menu bar in the window's titlebar, its items
+ * underlined as every application's (the window gives no titlebar controls,
+ * which would take the menu bar's place), and chooses an item for its
+ * shortcut; the choice comes back as a KL_WINDOW_ACTION input among the
+ * window's.  A compositor without the System Menu leaves the editor without
+ * menus, and the keys work as they do with them.
  */
 
 #include "window.h"
@@ -78,9 +78,9 @@
 #define MENU_CONTEXT_ALL	67U
 
 /*
- * The items of File > Open Recent (ws128-p003): one a file from the first,
- * and the line that says there is none.  They are made anew whenever the
- * recent files change (te_menu_recent).
+ * The items of File > Open Recent: one a file from the first, and the line
+ * that says there is none.  They are made anew whenever the recent files
+ * change (te_menu_recent).
  */
 #define MENU_RECENT_FIRST	70U
 #define MENU_RECENT_NONE	80U
@@ -208,9 +208,9 @@ te_menu_refresh(
 }
 
 /*
- * Shows the recent files in File > Open Recent (ws128-p003): an item for
- * each file, newest first, greyed when the file is no longer there;
- * without any, one greyed line says so.
+ * Shows the recent files in File > Open Recent: an item for each file, newest
+ * first, greyed when the file is no longer there; without any, one greyed
+ * line says so.
  */
 void
 te_menu_recent(

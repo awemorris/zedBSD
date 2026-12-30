@@ -6,8 +6,8 @@
  */
 
 /*
- * Text Editor (WS092): plain UTF-8 text in a Wayland window, drawn on the
- * CPU and shown with Vulkan (plan/ws092/design.md).
+ * Text Editor: plain UTF-8 text in a Wayland window, drawn on the CPU and
+ * shown with Vulkan.
  *
  *   textedit [--display=NAME] [--font=PATH] [--fallback-font=PATH]
  *            [--ui-font=PATH] [--width=N] [--height=N] [--timeout-s=N]
@@ -48,20 +48,20 @@
 #define MAIN_TEXT_REGION	1U
 #define MAIN_DIALOG		2U
 
-/* The Replace panel's widgets (ws128-p003): its two fields and its three buttons. */
+/* The Replace panel's widgets: its two fields and its three buttons. */
 #define MAIN_REPLACE_FIND	3U
 #define MAIN_REPLACE_WITH	4U
 #define MAIN_REPLACE_ONE	5U
 #define MAIN_REPLACE_ALL	6U
 #define MAIN_REPLACE_DONE	7U
 
-/* The Find panel's widgets (BUG-248): its field and its three buttons. */
+/* The Find panel's widgets: its field and its three buttons. */
 #define MAIN_FIND_TEXT		8U
 #define MAIN_FIND_NEXT		9U
 #define MAIN_FIND_PREVIOUS	10U
 #define MAIN_FIND_DONE		11U
 
-/* The bar of editing buttons over the fingers' selection (ws190-p003). */
+/* The bar of editing buttons over the fingers' selection. */
 #define MAIN_TEXT_BAR		12U
 
 /*
@@ -92,9 +92,9 @@
 #define MAIN_IDLE_MS		1000
 
 /*
- * How long READY waits for the keyboard after the first frame
- * (q807-i02): a key typed before the compositor gives the window the keyboard
- * goes nowhere, so READY says the window takes keys, or that this passed.
+ * How long READY waits for the keyboard after the first frame: a key typed
+ * before the compositor gives the window the keyboard goes nowhere, so READY
+ * says the window takes keys, or that this passed.
  */
 #define MAIN_READY_WAIT_MS	2000U
 
@@ -163,9 +163,9 @@ static int main_moving;
 static int main_busy;
 
 /*
- * The Find and Replace panels' fields (BUG-248, ws128-p003): the text to
- * find (both panels') and its replacement, filled from the editor each
- * time a panel opens (the editor's panel_fresh) and kept while it is open.
+ * The Find and Replace panels' fields: the text to find (both panels') and
+ * its replacement, filled from the editor each time a panel opens (the
+ * editor's panel_fresh) and kept while it is open.
  */
 static struct kl_field main_find_field;
 static struct kl_field main_with_field;
@@ -228,10 +228,9 @@ static char main_title[MAIN_TITLE_MAX];
 static struct kl_file_chooser *main_chooser;
 
 /*
- * The application (WS131 p016, libkeiland's kl_app): the connection, its
- * one queue of inputs (the window's, the actions of its menus and
- * controls), and the desktop's appearance, which the editor draws in
- * (draw.c, ws089-p017).
+ * The application (libkeiland's kl_app): the connection, its one queue of
+ * inputs (the window's, the actions of its menus and controls), and the
+ * desktop's appearance, which the editor draws in (draw.c).
  */
 static struct kl_app *main_kl;
 
@@ -362,8 +361,8 @@ main(
 
 	/*
 	 * The window follows the compositor's scale: its frames are drawn in
-	 * its pixels (KL_WINDOW_SCALE draws the text and the widgets again at a
-	 * new one).  A compositor without the fractional scale shows it at
+	 * its pixels (KL_WINDOW_SCALE draws the text and the widgets again at
+	 * a new one).  A compositor without the fractional scale shows it at
 	 * 100 %, enlarged.
 	 */
 	error = kl_window_follow_scale(main_window.kui);
@@ -412,8 +411,8 @@ main(
 		kl_ui_set_scale(main_panel_input, main_app.scale);
 
 	/*
-	 * The menus, shown in the titlebar's menu bar (BUG-248: the window
-	 * gives no titlebar controls, so the compositor shows its menu); a window
+	 * The menus, shown in the titlebar's menu bar (the window gives no
+	 * titlebar controls, so the compositor shows its menu); a window
 	 * without them goes on with its keys.
 	 */
 	main_state(&state);
@@ -693,7 +692,7 @@ main_loop(
 				timeout = due;
 		}
 
-		/* Waits (a key held repeats within, after its release if that came, BUG-111); a lost connection ends the run. */
+		/* Waits (a key held repeats within, after its release if that came); a lost connection ends the run. */
 		status = kl_app_dispatch(main_kl, timeout);
 		if (status != 0) {
 			te_log("DONE reason=disconnected");
@@ -818,7 +817,7 @@ main_frame(void)
 		te_draw(&main_app, &main_canvas);
 		main_handles_draw();
 
-		/* The bar of editing buttons over the selection, laid out by the fingers' input (ws190-p003). */
+		/* The bar of editing buttons over the selection, laid out by the fingers' input. */
 		if (main_app.bar.count != 0U && main_widgets_text) {
 			style.canvas = &main_handles;
 			style.text = &main_widgets;
@@ -899,13 +898,13 @@ main_overlay(
 	if (main_app.dialog == TE_DIALOG_NONE || main_panel_input == NULL)
 		return;
 
-	/* Edit > Replace's panel is a dialog of fields (ws128-p003). */
+	/* Edit > Replace's panel is a dialog of fields. */
 	if (main_app.dialog == TE_DIALOG_REPLACE) {
 		main_replace_panel(now_us, &style, &area);
 		return;
 	}
 
-	/* Edit > Find's panel too (BUG-248). */
+	/* Edit > Find's panel too. */
 	if (main_app.dialog == TE_DIALOG_FIND) {
 		main_find_panel(now_us, &style, &area);
 		return;
@@ -1015,9 +1014,8 @@ main_state(
 
 /*
  * Tells the window's editing state -- a selection, something to paste,
- * something to undo or redo -- which the on-screen keyboard's editing
- * buttons follow (KL_VERSION 18, ws102-p023); the library sends it only
- * when it changed.
+ * something to undo or redo -- which the on-screen keyboard's editing buttons
+ * follow (KL_VERSION 18); the library sends it only when it changed.
  */
 static void
 main_edit_state(
@@ -1093,9 +1091,9 @@ main_opened(void)
 }
 
 /*
- * Reads File > Open Recent again when another program changed the recent
- * list since it was read (ws177-p008: emptied by Files, stopped by
- * Settings), as the window gets the keyboard.
+ * Reads File > Open Recent again when another program changed the recent list
+ * since it was read (emptied by Files, stopped by Settings), as the window
+ * gets the keyboard.
  */
 static void
 main_recent_follow(void)
@@ -1119,8 +1117,8 @@ main_recent_follow(void)
 
 /*
  * Reads the files Text Editor used from libkeiland's recent list, newest
- * first and at most TE_RECENT_MAX (ws128-p003), notes which are still
- * there, and shows them in File > Open Recent.
+ * first and at most TE_RECENT_MAX, notes which are still there, and shows
+ * them in File > Open Recent.
  */
 static void
 main_recent_refresh(void)
@@ -1228,10 +1226,10 @@ main_panel_place(
 
 /*
  * Draws Edit > Replace's panel over the card and carries out what was done
- * with it (ws128-p003): the text to find and its replacement, Replace (or
- * Enter in the replacement) replaces the place found and selects the next,
- * Replace All replaces every place as one undo step, Enter in the text to
- * find finds the next place, and Done or Esc closes the panel.
+ * with it: the text to find and its replacement, Replace (or Enter in the
+ * replacement) replaces the place found and selects the next, Replace All
+ * replaces every place as one undo step, Enter in the text to find finds the
+ * next place, and Done or Esc closes the panel.
  */
 static void
 main_replace_panel(
@@ -1337,11 +1335,10 @@ main_replace_panel(
 }
 
 /*
- * Draws Edit > Find's panel over the card and carries out what was done
- * with it (BUG-248, in place of the titlebar's find field): the text to
- * find is found as it is typed, Next (or Enter) and Previous go on to the
- * next and the one before, and Done or Esc closes the panel with the place
- * found selected.
+ * Draws Edit > Find's panel over the card and carries out what was done with
+ * it (in place of the titlebar's find field): the text to find is found as it
+ * is typed, Next (or Enter) and Previous go on to the next and the one
+ * before, and Done or Esc closes the panel with the place found selected.
  */
 static void
 main_find_panel(
@@ -1490,9 +1487,9 @@ main_host(
 
 /*
  * Starts a drag of the selection's text out of the window, from the press
- * that started it (ws189-p003); while it goes on the window takes no drop,
- * so that the window's own drag over it shows nothing.  Returns 0 when the
- * drag started, or an errno value.
+ * that started it; while it goes on the window takes no drop, so that the
+ * window's own drag over it shows nothing.  Returns 0 when the drag started,
+ * or an errno value.
  */
 static int
 main_drag_text(
@@ -1555,9 +1552,10 @@ main_drop_event(
 	case KL_WINDOW_DROP_ENTER:
 	case KL_WINDOW_DROP_MOTION:
 		/*
-		 * Files are taken anywhere in the window, without a caret, unless a
-		 * dialog or the chooser is up or the drag is the window's own.  Text
-		 * is taken as a copy over the text, not elsewhere.
+		 * Files are taken anywhere in the window, without a caret,
+		 * unless a dialog or the chooser is up or the drag is the
+		 * window's own.  Text is taken as a copy over the text, not
+		 * elsewhere.
 		 */
 		if (main_drop_files) {
 			te_app_drop_leave(&main_app);
@@ -1867,7 +1865,7 @@ main_window_event(
 	main_window.pointer_y = (int)event->y;
 	main_window.modifiers = event->modifiers;
 
-	/* Drag and drop with other windows, also under a dialog (which answers it as not taken, ws189-p003). */
+	/* Drag and drop with other windows, also under a dialog (which answers it as not taken). */
 	if (event->kind == KL_WINDOW_DROP_ENTER ||
 	    event->kind == KL_WINDOW_DROP_MOTION ||
 	    event->kind == KL_WINDOW_DROP_LEAVE ||
@@ -1913,7 +1911,7 @@ main_window_event(
 		input->axis_us = event->time_us;
 		break;
 	case KL_WINDOW_AXIS_STOP:
-		/* A touch pad's fingers lifted (ws090-p019), at the compositor's time. */
+		/* A touch pad's fingers lifted, at the compositor's time. */
 		input = te_window_push(&main_window, TE_EVENT_AXIS_STOP);
 		if (input == NULL)
 			break;
@@ -2080,7 +2078,7 @@ main_dialog_event(
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:
 	case KL_WINDOW_TEXT_DELETE:
-		/* An input method's text, for the dialog's field with the keyboard (ws090-p022). */
+		/* An input method's text, for the dialog's field with the keyboard. */
 		(void)kl_ui_window_input(main_panel_input, event);
 		break;
 	case KL_WINDOW_AXIS:
@@ -2117,7 +2115,7 @@ main_fingers(
 		return;
 	}
 
-	/* A dialog records its own frame of the input (main_overlay); the bar is not drawn under it (ws190-p003). */
+	/* A dialog records its own frame of the input (main_overlay); the bar is not drawn under it. */
 	if (main_app.dialog != TE_DIALOG_NONE) {
 		main_app.bar.count = 0;
 		main_bar_log();
@@ -2176,8 +2174,8 @@ main_appearance_changed(void)
 }
 
 /*
- * Carries out an item of the menus: Select All (the compositor takes Ctrl+A for
- * the menu) selects the focused field of the Find or Replace panel; any
+ * Carries out an item of the menus: Select All (the compositor takes Ctrl+A
+ * for the menu) selects the focused field of the Find or Replace panel; any
  * other action is the editor's.
  */
 static void
@@ -2201,10 +2199,9 @@ main_action(
 }
 
 /*
- * Lays the bar of editing buttons out over the fingers' selection and
- * records its buttons in the fingers' input's frame (ws190-p003, plan/ws190/
- * phase001/phase.md section 3): Cut, Copy, Paste and Select All as they
- * apply, above the selection within the window less the on-screen
+ * Lays the bar of editing buttons out over the fingers' selection and records
+ * its buttons in the fingers' input's frame: Cut, Copy, Paste and Select All
+ * as they apply, above the selection within the window less the on-screen
  * keyboard.  Reports the button pressed since the last frame, 0 for none.
  */
 static unsigned
@@ -2300,9 +2297,9 @@ main_bar(void)
 }
 
 /*
- * Carries out a button of the bar (ws190-p003): Copy keeps the selection
- * and hides the bar; Cut and Paste leave a caret, the fingers' handles and
- * bar gone; Select All selects the whole text as the fingers' selection.
+ * Carries out a button of the bar: Copy keeps the selection and hides the
+ * bar; Cut and Paste leave a caret, the fingers' handles and bar gone; Select
+ * All selects the whole text as the fingers' selection.
  */
 static void
 main_bar_press(
