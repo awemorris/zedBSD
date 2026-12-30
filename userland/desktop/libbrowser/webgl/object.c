@@ -25,10 +25,20 @@
 typedef void object_end(struct webgl_object *object);
 
 /*
- * What each kind does when it goes, indexed by kind: a kind that holds other
- * objects lets them go here.  No kind does yet.
+ * What each kind does when it goes, indexed by kind (none, buffer, shader,
+ * program, texture, framebuffer, renderbuffer): a kind that holds other
+ * objects or memory of its own lets them go here, and a name OpenGL ES let
+ * go already is set to 0, so that it is not deleted again.
  */
-static object_end *const object_ends[WEBGL_RENDERBUFFER + 1] = { NULL };
+static object_end *const object_ends[WEBGL_RENDERBUFFER + 1] = {
+	NULL,
+	NULL,
+	webgl_shader_end,
+	webgl_program_end,
+	NULL,
+	NULL,
+	NULL
+};
 
 static void object_unlink(struct webgl_object *object);
 static void object_queue(struct webgl_context *context, enum webgl_kind kind, GLuint name);

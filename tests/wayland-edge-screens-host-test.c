@@ -1,0 +1,547 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check of the swipes from the edges between App Home, Wiseview and
+ * the desktop: from the desktop each opens its screen, and on either screen
+ * (opening, open or closing) the swipe to the other does nothing, by the
+ * touch pad, a finger and the mouse, nor does its release reach anything
+ * once what covered the desktop has gone.  A tap at those edges, a drag
+ * across them and the swipes that close a screen do what they did.
+ *
+ * The real shell (shell.c), App Home (home.c) and rules (edge.c), with the
+ * rest of the compositor faked; there is no window, so a button the shell
+ * leaves is seen as one not taken.
+ *
+ *   sh tests/wayland-edge-screens-host-test.sh
+ */
+
+#include "userland/desktop/wayland/kwl.h"
+#include "userland/desktop/wayland/edge.h"
+#include "userland/desktop/wayland/glass.h"
+#include "userland/desktop/wayland/plane.h"
+#include "userland/desktop/wayland/touchpad.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* The output's size, and the middle of its width. */
+#define TEST_WIDTH	1536
+#define TEST_HEIGHT	864
+#define TEST_MIDDLE	768
+
+/* Longer than any of the shell's animations, in milliseconds. */
+#define TEST_SETTLED	2000U
+
+/* What covers the desktop at the start of a case. */
+enum test_screen {
+	TEST_DESKTOP,
+	TEST_HOME,
+	TEST_HOME_OPENING,
+	TEST_HOME_CLOSING,
+	TEST_WISEVIEW,
+	TEST_WISEVIEW_OPENING,
+	TEST_WISEVIEW_CLOSING
+};
+
+/* The names of the screens, for a failure's line. */
+static const char *const test_screens[] = {
+	"desktop", "home", "home opening", "home closing",
+	"wiseview", "wiseview opening", "wiseview closing"
+};
+
+/* The server, the clock, and what the timer set last fires. */
+static struct kwl_server test_server;
+static uint64_t test_now;
+
+/* The checks done and failed. */
+static unsigned test_checks;
+static unsigned test_failures;
+
+static void test_start(enum test_screen screen);
+static void test_pad(uint32_t gesture);
+static int test_press(int32_t x, int32_t y, enum kwl_contact_source source);
+static void test_move(int32_t x, int32_t y, enum kwl_contact_source source);
+static int test_release(enum kwl_contact_source source);
+static void test_swipe(int32_t x, int32_t from, int32_t to, enum kwl_contact_source source);
+static int test_home_open(void);
+static int test_wiseview_open(void);
+static void test_stays(enum test_screen screen, const char *what);
+static void test_check(int passed, const char *what, enum test_screen screen);
+static void case_rule(void);
+static void case_desktop(void);
+static void case_on_home(void);
+static void case_on_wiseview(void);
+static void case_held_past(void);
+static void case_kept(void);
+
+/* A part of the compositor that takes no button, for it shows nothing. */
+#define TEST_TAKES_NOTHING(name) \
+	int name(struct kwl_server *server, uint32_t what, uint32_t state) { (void)server; (void)what; (void)state; return 0; }
+
+TEST_TAKES_NOTHING(kwl_apps_bar_button)
+TEST_TAKES_NOTHING(kwl_arrange_bar_press)
+TEST_TAKES_NOTHING(kwl_arrange_button)
+TEST_TAKES_NOTHING(kwl_bar_popups_bar_press)
+TEST_TAKES_NOTHING(kwl_bluetooth_ask_button)
+TEST_TAKES_NOTHING(kwl_bluetooth_button)
+TEST_TAKES_NOTHING(kwl_cloud_button)
+TEST_TAKES_NOTHING(kwl_corner_button)
+TEST_TAKES_NOTHING(kwl_keyboard_button)
+TEST_TAKES_NOTHING(kwl_media_button)
+TEST_TAKES_NOTHING(kwl_ime_indicator_button)
+TEST_TAKES_NOTHING(kwl_menu_button)
+TEST_TAKES_NOTHING(kwl_network_button)
+TEST_TAKES_NOTHING(kwl_notify_popup_button)
+TEST_TAKES_NOTHING(kwl_online_bar_button)
+TEST_TAKES_NOTHING(kwl_power_dialog_button)
+TEST_TAKES_NOTHING(kwl_power_menu_button)
+TEST_TAKES_NOTHING(kwl_status_panel_button)
+TEST_TAKES_NOTHING(kwl_switch_button)
+TEST_TAKES_NOTHING(kwl_titlebar_button)
+TEST_TAKES_NOTHING(kwl_volume_button)
+
+/* A part that follows no motion. */
+#define TEST_FOLLOWS_NOTHING(name) \
+	int name(struct kwl_server *server) { (void)server; return 0; }
+
+TEST_FOLLOWS_NOTHING(kwl_apps_bar_motion)
+TEST_FOLLOWS_NOTHING(kwl_arrange_motion)
+TEST_FOLLOWS_NOTHING(kwl_arrange_move_end)
+TEST_FOLLOWS_NOTHING(kwl_bluetooth_ask_motion)
+TEST_FOLLOWS_NOTHING(kwl_bluetooth_motion)
+TEST_FOLLOWS_NOTHING(kwl_cloud_motion)
+TEST_FOLLOWS_NOTHING(kwl_corner_motion)
+TEST_FOLLOWS_NOTHING(kwl_desktop_press)
+TEST_FOLLOWS_NOTHING(kwl_hover_damage)
+TEST_FOLLOWS_NOTHING(kwl_input_secret)
+TEST_FOLLOWS_NOTHING(kwl_keyboard_motion)
+TEST_FOLLOWS_NOTHING(kwl_menu_motion)
+TEST_FOLLOWS_NOTHING(kwl_network_motion)
+TEST_FOLLOWS_NOTHING(kwl_power_dialog_motion)
+TEST_FOLLOWS_NOTHING(kwl_power_dialog_showing)
+TEST_FOLLOWS_NOTHING(kwl_power_menu_motion)
+TEST_FOLLOWS_NOTHING(kwl_status_panel_motion)
+TEST_FOLLOWS_NOTHING(kwl_switch_on)
+TEST_FOLLOWS_NOTHING(kwl_titlebar_motion)
+TEST_FOLLOWS_NOTHING(kwl_volume_motion)
+
+/* Nor is anything of the bar's open or shown. */
+int kwl_bluetooth_ask_showing(void) { return 0; }
+int kwl_bluetooth_bar_width(void) { return 0; }
+int kwl_bluetooth_is_open(void) { return 0; }
+int kwl_cloud_is_open(void) { return 0; }
+int kwl_corner_showing(void) { return 0; }
+int kwl_keyboard_showing(void) { return 0; }
+int kwl_network_is_open(void) { return 0; }
+int kwl_notify_popup_showing(void) { return 0; }
+int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 0; }
+int kwl_power_menu_is_open(void) { return 0; }
+int kwl_record_mark_width(void) { return 0; }
+int kwl_recording_bar_width(void) { return 0; }
+int kwl_status_panel_is_open(void) { return 0; }
+int kwl_volume_is_open(void) { return 0; }
+int32_t kwl_media_width(void) { return 0; }
+int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const char *text) { (void)server; (void)size; (void)text; return 0; }
+
+/* The fakes of the other parts the paths reach. */
+struct kwl_object *kwl_sheet_parent(const struct kwl_object *surface) { (void)surface; return NULL; }
+struct kwl_object *kwl_output_top_window(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; return NULL; }
+struct kwl_object *kwl_top_window(struct kwl_server *server) { (void)server; return NULL; }
+int kwl_io_file_submit(struct kwl_server *server, struct kwl_lane_job *job, const struct kwl_lane_ops *ops, uint64_t key) { (void)server; (void)job; (void)ops; (void)key; return 12; }
+int kwl_title_tap_release(struct kwl_title_tap *tap, int32_t x, int32_t y, const void **window) { (void)tap; (void)x; (void)y; (void)window; return 0; }
+unsigned kwl_output_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return KWL_PLANE_ANCHOR; }
+void kwl_cursor_frame(struct kwl_server *server, uint32_t edges) { (void)server; (void)edges; }
+void kwl_desktop_unfocus(struct kwl_server *server) { (void)server; }
+void kwl_half_follow(struct kwl_server *server) { (void)server; }
+void kwl_ime_field_changed(struct kwl_server *server) { (void)server; }
+void kwl_bar_popups_dismiss(struct kwl_server *server, unsigned except, const char *via) { (void)server; (void)except; (void)via; }
+void kwl_language_date(const struct tm *local, int form, char *out, size_t size) { (void)local; (void)form; (void)size; out[0] = '\0'; }
+void kwl_timer_init(struct kwl_timer *timer, const char *name, void (*fire)(void *context, struct kwl_timer *timer)) { (void)name; timer->fire = fire; }
+void kwl_timer_set(struct kwl_server *server, struct kwl_timer *timer, uint64_t when) { (void)server; (void)timer; (void)when; }
+void kwl_transition_request(struct kwl_server *server, const char *name) { (void)server; (void)name; }
+uint64_t kwl_milliseconds(void) { return test_now; }
+
+/* The one output is the whole space. */
+int
+kwl_output_rect(
+	struct kwl_server *server,
+	unsigned slot,
+	struct kwl_plane_rect *rect)
+{
+	(void)slot;
+	rect->x = 0;
+	rect->y = 0;
+	rect->width = server->width;
+	rect->height = server->height;
+	return 1;
+}
+
+/* Runs the checks; exits 0 when all hold. */
+int
+main(
+	void)
+{
+	/* The rule alone, then the shell with it. */
+	case_rule();
+	case_desktop();
+	case_on_home();
+	case_on_wiseview();
+	case_held_past();
+	case_kept();
+
+	/* Succeeded when none failed. */
+	fprintf(stderr, "edge-screens host test: %u checks, %u failures\n", test_checks, test_failures);
+	return test_failures == 0U ? 0 : 1;
+}
+
+/* The rule: only the swipe from one screen to the other is dead. */
+static void
+case_rule(
+	void)
+{
+	unsigned both;
+
+	both = KWL_EDGE_COVER_HOME | KWL_EDGE_COVER_WISEVIEW;
+	test_check(!kwl_edge_swipe_dead(KWL_EDGE_TOP_BAND, 0U), "the top edge lives", TEST_DESKTOP);
+	test_check(!kwl_edge_swipe_dead(KWL_EDGE_BOTTOM_STRIP, 0U), "the bottom edge lives", TEST_DESKTOP);
+	test_check(kwl_edge_swipe_dead(KWL_EDGE_TOP_BAND, KWL_EDGE_COVER_HOME), "the top edge is dead", TEST_HOME);
+	test_check(!kwl_edge_swipe_dead(KWL_EDGE_BOTTOM_STRIP, KWL_EDGE_COVER_HOME), "the bottom edge is Home's", TEST_HOME);
+	test_check(kwl_edge_swipe_dead(KWL_EDGE_BOTTOM_STRIP, KWL_EDGE_COVER_WISEVIEW), "the bottom edge is dead", TEST_WISEVIEW);
+	test_check(!kwl_edge_swipe_dead(KWL_EDGE_TOP_BAND, KWL_EDGE_COVER_WISEVIEW), "the top edge is Wiseview's", TEST_WISEVIEW);
+	test_check(kwl_edge_swipe_dead(KWL_EDGE_TOP_BAND, both) && kwl_edge_swipe_dead(KWL_EDGE_BOTTOM_STRIP, both), "both are dead over both", TEST_HOME);
+}
+
+/* From the desktop each edge opens its screen, by the pad, a finger and the mouse. */
+static void
+case_desktop(
+	void)
+{
+	test_start(TEST_DESKTOP);
+	test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	test_check(test_home_open() && !test_wiseview_open(), "the pad's bottom edge opens Home", TEST_DESKTOP);
+
+	test_start(TEST_DESKTOP);
+	test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+	test_check(test_wiseview_open() && !test_home_open(), "the pad's top edge opens Wiseview", TEST_DESKTOP);
+
+	test_start(TEST_DESKTOP);
+	test_pad(KWL_TOUCHPAD_GESTURE_UP3);
+	test_check(test_wiseview_open(), "three fingers up open Wiseview", TEST_DESKTOP);
+
+	test_start(TEST_DESKTOP);
+	test_swipe(TEST_MIDDLE, TEST_HEIGHT - 5, 300, KWL_CONTACT_TOUCH);
+	test_check(test_home_open() && !test_wiseview_open(), "a finger from the bottom edge opens Home", TEST_DESKTOP);
+
+	test_start(TEST_DESKTOP);
+	test_swipe(TEST_MIDDLE, TEST_HEIGHT - 5, 300, KWL_CONTACT_POINTER);
+	test_check(test_home_open(), "the mouse from the bottom edge opens Home", TEST_DESKTOP);
+
+	test_start(TEST_DESKTOP);
+	test_swipe(TEST_MIDDLE, 5, 400, KWL_CONTACT_TOUCH);
+	test_check(test_wiseview_open() && !test_home_open(), "a finger from the top edge opens Wiseview", TEST_DESKTOP);
+}
+
+/* On App Home the swipe from the top edge does nothing, wherever in its width and depth the finger lands. */
+static void
+case_on_home(
+	void)
+{
+	static const enum test_screen screens[] = { TEST_HOME, TEST_HOME_OPENING, TEST_HOME_CLOSING };
+	static const int32_t places[] = { 10, 60, TEST_MIDDLE, TEST_WIDTH - 5 };
+	unsigned index;
+	unsigned place;
+
+	for (index = 0U; index < 3U; index++) {
+		test_start(screens[index]);
+		test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+		test_stays(screens[index], "the pad's top edge");
+
+		test_start(screens[index]);
+		test_pad(KWL_TOUCHPAD_GESTURE_UP3);
+		test_stays(screens[index], "three fingers up");
+
+		for (place = 0U; place < 4U; place++) {
+			test_start(screens[index]);
+			test_swipe(places[place], 2, 500, KWL_CONTACT_TOUCH);
+			test_stays(screens[index], "a finger from the top edge");
+
+			test_start(screens[index]);
+			test_swipe(places[place], 55, 500, KWL_CONTACT_TOUCH);
+			test_stays(screens[index], "a finger landing below the edge");
+		}
+	}
+}
+
+/* On Wiseview the swipe from the bottom edge does nothing. */
+static void
+case_on_wiseview(
+	void)
+{
+	static const enum test_screen screens[] = { TEST_WISEVIEW, TEST_WISEVIEW_OPENING, TEST_WISEVIEW_CLOSING };
+	unsigned index;
+
+	for (index = 0U; index < 3U; index++) {
+		test_start(screens[index]);
+		test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+		test_stays(screens[index], "the pad's bottom edge");
+
+		test_start(screens[index]);
+		test_swipe(TEST_MIDDLE, TEST_HEIGHT - 3, 200, KWL_CONTACT_TOUCH);
+		test_stays(screens[index], "a finger from the bottom edge");
+
+		test_start(screens[index]);
+		test_swipe(TEST_MIDDLE, TEST_HEIGHT - 50, 200, KWL_CONTACT_TOUCH);
+		test_stays(screens[index], "a finger landing above the edge");
+
+		test_start(screens[index]);
+		test_swipe(TEST_MIDDLE, TEST_HEIGHT - 3, 200, KWL_CONTACT_POINTER);
+		test_stays(screens[index], "the mouse from the bottom edge");
+	}
+}
+
+/* A swipe that began while a screen was closing opens nothing after it has gone, and its motion and release stay the shell's. */
+static void
+case_held_past(
+	void)
+{
+	int taken;
+
+	/* The finger from the top edge, Home gone before it moves. */
+	test_start(TEST_HOME_CLOSING);
+	(void)test_press(TEST_MIDDLE, 2, KWL_CONTACT_TOUCH);
+	test_now += TEST_SETTLED;
+	kwl_home_tick(&test_server);
+	test_check(!test_home_open(), "Home has closed", TEST_HOME_CLOSING);
+	test_move(TEST_MIDDLE, 100, KWL_CONTACT_TOUCH);
+	test_move(TEST_MIDDLE, 400, KWL_CONTACT_TOUCH);
+	taken = test_release(KWL_CONTACT_TOUCH);
+	test_check(taken && !test_wiseview_open() && !test_home_open(), "the finger held past Home opens nothing", TEST_HOME_CLOSING);
+
+	/* The mouse from the bottom edge, Wiseview gone before it is let go. */
+	test_start(TEST_WISEVIEW_CLOSING);
+	(void)test_press(TEST_MIDDLE, TEST_HEIGHT - 3, KWL_CONTACT_POINTER);
+	test_server.wiseview = 0.0f;
+	test_server.wiseview_moving = 0;
+	test_move(TEST_MIDDLE, 500, KWL_CONTACT_POINTER);
+	taken = test_release(KWL_CONTACT_POINTER);
+	test_check(taken && !test_wiseview_open() && !test_home_open(), "the mouse held past Wiseview opens nothing", TEST_WISEVIEW_CLOSING);
+
+	/* A pad's swipe begun on Home goes on when Home has gone: its later phases do nothing. */
+	test_start(TEST_HOME);
+	kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_PHASE_BEGIN, 3000, 0);
+	test_server.home = 0.0f;
+	test_server.home_to = 0.0f;
+	kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_PHASE_UPDATE, 40000, 0);
+	kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_PHASE_END, 40000, 900);
+	test_check(!test_wiseview_open(), "the pad's swipe past Home opens nothing", TEST_HOME);
+}
+
+/* What the edges and the closing swipes did besides stays. */
+static void
+case_kept(
+	void)
+{
+	/* The pad's swipe down and a drag down from the middle close Home. */
+	test_start(TEST_HOME);
+	test_pad(KWL_TOUCHPAD_GESTURE_DOWN2);
+	test_check(!test_home_open(), "the pad's swipe down closes Home", TEST_HOME);
+	test_start(TEST_HOME);
+	test_swipe(TEST_MIDDLE, 300, 600, KWL_CONTACT_TOUCH);
+	test_check(!test_home_open() && !test_wiseview_open(), "a drag down closes Home", TEST_HOME);
+
+	/* A tap on the launcher, held as the edge's until it lifts, closes Home. */
+	test_start(TEST_HOME);
+	(void)test_press(10, 10, KWL_CONTACT_TOUCH);
+	(void)test_release(KWL_CONTACT_TOUCH);
+	test_check(!test_home_open(), "a tap on the launcher closes Home", TEST_HOME);
+
+	/* A drag across from the top edge is Home's. */
+	test_start(TEST_HOME);
+	(void)test_press(TEST_MIDDLE, 20, KWL_CONTACT_TOUCH);
+	test_move(TEST_MIDDLE - 40, 22, KWL_CONTACT_TOUCH);
+	test_check(test_server.home_page_press && test_server.home_page_dragging, "a drag across turns Home's pages", TEST_HOME);
+	(void)test_release(KWL_CONTACT_TOUCH);
+	test_check(test_home_open(), "and leaves it open", TEST_HOME);
+
+	/* A tap at the bottom edge closes Wiseview, for a finger and the mouse, as one beside the tiles. */
+	test_start(TEST_WISEVIEW);
+	(void)test_press(TEST_MIDDLE, TEST_HEIGHT - 3, KWL_CONTACT_TOUCH);
+	(void)test_release(KWL_CONTACT_TOUCH);
+	test_check(!test_wiseview_open() && !test_home_open(), "a tap at the bottom edge closes Wiseview", TEST_WISEVIEW);
+	test_start(TEST_WISEVIEW);
+	(void)test_press(TEST_MIDDLE, 400, KWL_CONTACT_POINTER);
+	(void)test_release(KWL_CONTACT_POINTER);
+	test_check(!test_wiseview_open(), "a click beside the tiles closes Wiseview", TEST_WISEVIEW);
+	test_start(TEST_WISEVIEW);
+	test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+	test_check(!test_wiseview_open(), "the pad's top edge still chooses on Wiseview", TEST_WISEVIEW);
+}
+
+/* A server of the glass look without a window, covered as asked; an animation is half of its way. */
+static void
+test_start(
+	enum test_screen screen)
+{
+	/* Everything at rest. */
+	memset(&test_server, 0, sizeof(test_server));
+	test_server.glass = 1;
+	test_server.windowed = 1;
+	test_server.width = TEST_WIDTH;
+	test_server.height = TEST_HEIGHT;
+	test_now += 100000U;
+
+	/* App Home open, or on its way. */
+	if (screen == TEST_HOME || screen == TEST_HOME_CLOSING)
+		test_server.home = 1.0f;
+	if (screen == TEST_HOME || screen == TEST_HOME_OPENING)
+		test_server.home_to = 1.0f;
+	if (screen == TEST_HOME_OPENING || screen == TEST_HOME_CLOSING) {
+		test_server.home_from = test_server.home;
+		test_server.home_moving = 1;
+		test_server.home_start_ms = test_now - 40U;
+	}
+
+	/* Wiseview open, or on its way. */
+	if (screen == TEST_WISEVIEW || screen == TEST_WISEVIEW_CLOSING)
+		test_server.wiseview = 1.0f;
+	if (screen == TEST_WISEVIEW_OPENING)
+		test_server.wiseview_to = 1.0f;
+	if (screen == TEST_WISEVIEW_OPENING || screen == TEST_WISEVIEW_CLOSING) {
+		test_server.wiseview_from = test_server.wiseview;
+		test_server.wiseview_moving = 1;
+		test_server.wiseview_start_ms = test_now - 40U;
+	}
+}
+
+/* Makes a touch pad's gesture from its beginning to its end, far and quick. */
+static void
+test_pad(
+	uint32_t gesture)
+{
+	kwl_glass_gesture(&test_server, gesture, KWL_TOUCHPAD_PHASE_BEGIN, 3000, 0);
+	kwl_glass_gesture(&test_server, gesture, KWL_TOUCHPAD_PHASE_UPDATE, 20000, 0);
+	kwl_glass_gesture(&test_server, gesture, KWL_TOUCHPAD_PHASE_UPDATE, 40000, 0);
+	kwl_glass_gesture(&test_server, gesture, KWL_TOUCHPAD_PHASE_END, 40000, 900);
+}
+
+/* Presses the left button, a finger's or the mouse's, at a point; reports whether the shell took it. */
+static int
+test_press(
+	int32_t x,
+	int32_t y,
+	enum kwl_contact_source source)
+{
+	int taken;
+
+	test_server.pointer_x = x;
+	test_server.pointer_y = y;
+	test_server.buttons_down |= 1U;
+	test_server.shell_source = source;
+	taken = kwl_glass_button(&test_server, KWL_BUTTON_LEFT, 1U);
+	test_server.shell_source = KWL_CONTACT_POINTER;
+	return taken;
+}
+
+/* Moves the pointer to a point with what is pressed. */
+static void
+test_move(
+	int32_t x,
+	int32_t y,
+	enum kwl_contact_source source)
+{
+	test_server.pointer_x = x;
+	test_server.pointer_y = y;
+	test_server.shell_source = source;
+	(void)kwl_glass_motion(&test_server);
+	test_server.shell_source = KWL_CONTACT_POINTER;
+}
+
+/* Lets the left button go where the pointer is; reports whether the shell took it. */
+static int
+test_release(
+	enum kwl_contact_source source)
+{
+	int taken;
+
+	test_server.buttons_down &= ~1U;
+	test_server.shell_source = source;
+	taken = kwl_glass_button(&test_server, KWL_BUTTON_LEFT, 0U);
+	test_server.shell_source = KWL_CONTACT_POINTER;
+	return taken;
+}
+
+/* Swipes down or up from a height to another, a little askew, as a finger does. */
+static void
+test_swipe(
+	int32_t x,
+	int32_t from,
+	int32_t to,
+	enum kwl_contact_source source)
+{
+	int32_t step;
+
+	(void)test_press(x, from, source);
+	for (step = 1; step <= 20; step++)
+		test_move(x + step / 4, from + (to - from) * step / 20, source);
+	(void)test_release(source);
+}
+
+/* Tells whether App Home is open or going to be. */
+static int
+test_home_open(
+	void)
+{
+	if (test_server.home_moving)
+		return test_server.home_to > 0.0f;
+	return test_server.home > 0.0f || test_server.home_dragging;
+}
+
+/* Tells whether Wiseview is open, held open or going to be open. */
+static int
+test_wiseview_open(
+	void)
+{
+	if (test_server.wiseview_gesture)
+		return 1;
+	if (test_server.wiseview_moving)
+		return test_server.wiseview_to > 0.0f;
+	return test_server.wiseview > 0.0f;
+}
+
+/* Checks that a screen is as test_start left it: neither closed, nor moved, nor the other open. */
+static void
+test_stays(
+	enum test_screen screen,
+	const char *what)
+{
+	struct kwl_server now;
+
+	now = test_server;
+	test_start(screen);
+	test_check(now.home == test_server.home && now.home_to == test_server.home_to &&
+		   now.home_moving == test_server.home_moving && !now.home_dragging &&
+		   !now.home_rise_press && !now.home_page_press && !now.home_pad &&
+		   now.wiseview == test_server.wiseview && now.wiseview_to == test_server.wiseview_to &&
+		   now.wiseview_moving == test_server.wiseview_moving && !now.wiseview_gesture &&
+		   !now.wiseview_pad && !now.band_press && !now.edge_dead,
+		   what, screen);
+}
+
+/* Counts a check, and says one that failed. */
+static void
+test_check(
+	int passed,
+	const char *what,
+	enum test_screen screen)
+{
+	test_checks++;
+	if (passed)
+		return;
+	test_failures++;
+	fprintf(stderr, "FAIL %s (%s)\n", what, test_screens[screen]);
+}

@@ -24,8 +24,12 @@
  * disk's registration number, its device name, its logical sector size,
  * its size in sectors and the SHA-256, in hex, of the partition table the
  * screen showed), LAYOUT is "whole ESP-BYTES SWAP-BYTES" (the whole disk,
- * no swap partition when SWAP-BYTES is 0) or "chosen esp TUPLE root TUPLE
- * swap TUPLE|none", and TUPLE is REGISTRATION:START:SECTORS:PARTUUID (the
+ * no swap partition when SWAP-BYTES is 0), "chosen esp TUPLE root TUPLE
+ * swap TUPLE|none" or "free START COUNT ESP-BYTES SWAP-BYTES delete N
+ * TUPLE{N}" (the ESP, the swap partition and the root are made, in that
+ * order, in the COUNT sectors from START; the N partitions of the TUPLEs,
+ * at most 16, are deleted in the same write, and every other partition
+ * stays), and TUPLE is REGISTRATION:START:SECTORS:PARTUUID (the
  * disk's registration number, the partition's first sector and its size
  * in sectors, and its PARTUUID).  START and COUNT are sectors.  A FIELD,
  * the text a person typed, is LENGTH:BYTES -- the byte count in decimal,
@@ -56,6 +60,9 @@
 /* The text of a GUID: 8-4-4-4-12 hex digits. */
 #define PLAN_GUID_TEXT		36U
 
+/* The most partitions one request may delete: a table holds no more. */
+#define PLAN_DELETES_MAX	16U
+
 /* The units one plan may name. */
 #define PLAN_UNITS_MAX		INDEX_UNITS_MAX
 
@@ -79,7 +86,8 @@ enum plan_verb {
 /* How an installation lays out its disk. */
 enum plan_layout {
 	PLAN_WHOLE = 1,
-	PLAN_CHOSEN
+	PLAN_CHOSEN,
+	PLAN_FREE
 };
 
 /* The disk a request is about, as the screen saw it. */
@@ -119,6 +127,11 @@ struct install_plan {
 	struct plan_tuple root;
 	struct plan_tuple swap;
 	int has_swap_partition;
+	struct plan_extent free;		/* the sectors the three partitions are made in */
+	uint64_t free_esp_bytes;
+	uint64_t free_swap_bytes;
+	struct plan_tuple deleted[PLAN_DELETES_MAX];
+	unsigned delete_count;
 	char unit[PLAN_UNITS_MAX][INDEX_NAME_MAX];
 	unsigned unit_count;
 	char user[PLAN_USER_MAX + 1U];

@@ -1,0 +1,34 @@
+.TH KEILAND-RECORDER 8
+.SH NAME
+keiland-recorder \- screen recorder of the desktop
+.SH SYNOPSIS
+\fB/usr/libexec/keiland\-recorder\fR
+.SH DESCRIPTION
+\fBkeiland\-recorder\fR records the screen into a file. The compositor (\fBwayland\fR(1)) starts one for each recording, and it is not run by a user. It speaks with the compositor over the socket that \fBRECORD_SOCKET\fR names: it gives the compositor slots that the pictures are written into, encodes each picture with a hardware H.264 encoder, records the system's sound and the microphone with \fBaudiod\fR when asked, and writes an MP4 file. Each second it tells how far the file got and how much of its disk is free.
+.PP
+The recording ends when the compositor says so, when the socket closes (the compositor is gone) or on \fBSIGTERM\fR; the file is then ended and the recorder says what became of it. No file is made when the disk has less than 300 MB free at the start, and a file without a picture is removed. A file that cannot be written further is cut to its last whole fragment. A file moved or removed while it was recorded is written to its end and reported so.
+.PP
+The file is written in fragments of two seconds and synced every ten seconds. A recorder that is killed leaves a file that plays up to its last whole fragment; a session that ends waits only briefly for the recorder, so a slow disk can leave the file so.
+.SH ENVIRONMENT
+.TP
+\fBRECORD_SOCKET\fR
+The number of the descriptor of the compositor's socket.
+.TP
+\fBRECORD_PROBE\fR
+Set to \fB1\fR, the recorder only opens the hardware encoder and ends: it uses no socket and makes no file.
+.TP
+\fBHOME\fR
+The home directory the file is written under.
+.SH FILES
+.TP
+\fB~/Videos/recording\-\fR\fIYYYYMMDD\fR\fB\-\fR\fIHHMMSS\fR\fB.mp4\fR
+A recording, named by the local time of its start, mode 0600. A taken name is not written over: \fB\-2\fR to \fB\-999\fR follow it.
+.SH SIGNALS
+.TP
+\fBSIGTERM\fR
+Takes the pictures already sent, ends the file and exits.
+.SH EXIT STATUS
+0 when the recording ended as asked, or when the probe found an encoder; 1 when it ended in an error; 2 without a socket; 3 when the probe found no encoder.
+.SH SEE ALSO
+.BR wayland (1),
+.BR audiod (8)

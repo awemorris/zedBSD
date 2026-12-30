@@ -195,14 +195,12 @@ Not done: H.265 and AV1 encode, B pictures, more than one reference
 picture, more than one slice, rate control other than constant QP (it needs
 the HuC), interlaced content, 10 bit, 4:2:2 and 4:4:4.
 
-Not verified on hardware: that a real VCS0 on Lunar Lake takes the commands
-above and finishes the frame (nothing has been encoded on one), that the
-bitstream it writes decodes, that its byte count register reads the frame's
-size, that the cached memory-object attributes suit the encoder's buffers,
-and that the media GT's forcewake covers the VDEnc unit. The decode path's
+Verified on hardware: a Lunar Lake laptop's VCS0 takes the commands above and
+finishes frames, and a stream of I and P pictures it writes decodes to
+pictures that match the source (PSNR 48 dB or more). The decode path's
 `MFX_PIPE_BUF_ADDR_STATE` is 65 dwords while the encode writes the 68 that
 Intel's media driver writes on Xe2; that the engine takes 65 for decode is
-not verified either.
+not verified.
 
 ---
 
