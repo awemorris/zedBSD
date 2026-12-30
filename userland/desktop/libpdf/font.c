@@ -34,8 +34,9 @@
  * UTF-16, Japan1, GB1, CNS1 and Korea1), whose codes are characters,
  * or an Identity one without a program the reader can read but with a
  * /ToUnicode CMap, is drawn with the desktop's fallback face of the
- * collection; its widths still come by CID (a Uni CMap's from the
- * small table of composite_cid()).  A composite font the reader cannot
+ * collection (Korean text with the Hangul face first, and a character
+ * the fallback lacks with the sans); its widths still come by CID (a
+ * Uni CMap's from the small table of composite_cid()).  A composite font the reader cannot
  * map only moves the text position.
  * A font drawn other than as the document means marks the display
  * list PDF_DISPLAY_SKIPPED.
@@ -100,6 +101,20 @@
  */
 #define FONT_CJK_JAPANESE "keiland-fallback-ja.ttf"
 #define FONT_CJK_OTHER "keiland-fallback.ttf"
+
+/*
+ * The faces that stand beside a CJK substitute's own: the Hangul face,
+ * tried before it for Korean text (the fallback has no Hangul), and the
+ * sans, for the Latin letters and signs it lacks.  A glyph of one of
+ * them carries its number plus one above FONT_FACE_SHIFT.
+ */
+#define FONT_CJK_HANGUL_NAME "keiland-hangul.ttf"
+#define FONT_CJK_LATIN_NAME "keiland.ttf"
+#define FONT_EXTRA_HANGUL 0U
+#define FONT_EXTRA_LATIN 1U
+#define FONT_EXTRA_COUNT 2U
+#define FONT_FACE_SHIFT 24
+#define FONT_FACE_GLYPH_MASK 0x00FFFFFFU
 
 /*
  * The CIDs of the characters a Uni CMap's /W can be read for: Adobe's
@@ -210,7 +225,8 @@ struct glyph_slot {
  * be drawn); program holds the decoded bytes either reads.  A simple font maps each byte code to
  * a glyph and a width; a composite font maps each two-byte CID through its
  * CID-to-glyph map and its widths, or, substituted, each code's character
- * (coding, and latin_cid and kana_cids for the widths by CID).  Widths are in text space (thousandths
+ * (coding, and latin_cid and kana_cids for the widths by CID) in face or
+ * in one of extra_faces.  Widths are in text space (thousandths
  * of the /Widths turned into ems); a negative width means the font gave
  * none and the face's advance is used.  The glyph slots and the path arrays
  * keep the outlines drawn so far, in ems with y upward.  status is what the
@@ -233,6 +249,9 @@ struct pdf_font {
 	enum font_coding coding;
 	unsigned latin_cid;
 	int kana_cids;
+	int korean;
+	struct truetype_face *extra_faces[FONT_EXTRA_COUNT];
+	double extra_units_per_em[FONT_EXTRA_COUNT];
 	unsigned code_glyphs[256];
 	double code_widths[256];
 	double type3_scale;
@@ -295,7 +314,10 @@ static int load_simple(struct pdf_document *document, struct pdf_font_cache *cac
 static int load_composite(struct pdf_document *document, struct pdf_font_cache *cache, struct pdf_object *dictionary, struct pdf_font *font);
 static int load_cjk_substitute(struct pdf_document *document, struct pdf_font_cache *cache, struct pdf_object *dictionary, struct pdf_object *cid_font, struct pdf_object *descriptor, struct pdf_font *font);
 static int predefined_cmap(const struct pdf_object *name, struct pdf_font *font);
-static int composite_japanese(struct pdf_document *document, struct pdf_object *cid_font);
+static int composite_collection(struct pdf_document *document, struct pdf_object *cid_font, const char *collection);
+static int open_extra_face(struct pdf_font_cache *cache, struct pdf_font *font, unsigned which, const char *name);
+static unsigned extra_glyph(const struct pdf_font *font, unsigned which, uint32_t character);
+static struct truetype_face *glyph_face(const struct pdf_font *font, unsigned *glyph, double *units_per_em);
 static uint32_t composite_character(const struct pdf_font *font, unsigned code);
 static unsigned composite_cid(const struct pdf_font *font, unsigned code);
 static void load_type3(struct pdf_document *document, struct pdf_object *dictionary, struct pdf_font *font);
@@ -333,7 +355,7 @@ static unsigned composite_glyph(const struct pdf_font *font, unsigned code);
 static double face_advance(struct pdf_font *font, unsigned glyph);
 static int find_outline(struct pdf_font *font, unsigned glyph, struct glyph_slot **slot);
 static int read_outline(struct pdf_font *font, unsigned glyph, struct glyph_slot *slot);
-static int convert_contours(struct pdf_font *font, const struct truetype_glyph_outline *outline, double offset);
+static int convert_contours(struct pdf_font *font, const struct truetype_glyph_outline *outline, double offset, double units_per_em);
 static int append_glyph(struct pdf_font *font, unsigned glyph, double offset, double *advance);
 static const char *ligature_letters(unsigned glyph);
 static int emit(struct pdf_font *font, enum pdf_path_verb verb, const double *coordinates, size_t count);
@@ -451,7 +473,7 @@ pdf_font_cache_free(
  * Gives the library a substitute font held in memory, under the name
  * of the file it stands for ("keiland.ttf", "keiland-bold.ttf",
  * "keiland-mono.ttf", "keiland-fallback-ja.ttf",
- * "keiland-fallback.ttf"): a font a document does not embed is drawn with
+ * "keiland-fallback.ttf", "keiland-hangul.ttf"): a font a document does not embed is drawn with
  * it before any file of that name is looked for.  For a program that
  * opens no file (keiland-preview).  It is called before a document is
  * opened, from one thread; the bytes stay the caller's and must live
@@ -1307,9 +1329,10 @@ load_composite(
 
 /*
  * Chooses and opens the fallback face that draws a composite font by its
- * characters: the Japanese one for Japanese text, else the other; bold
- * and italic as the font asks, drawn with a thicker or leaning outline.
- * A system without the face draws no text, but still places it.
+ * characters: the Japanese one for Japanese text, else the other, and the
+ * faces beside it; bold and italic as the font asks, drawn with a thicker
+ * or leaning outline.  A system without the face draws no text, but still
+ * places it.
  */
 static int
 load_cjk_substitute(
@@ -1325,14 +1348,18 @@ load_cjk_substitute(
 	enum font_family family;
 	const char *name;
 	int japanese;
+	int korean;
 	int bold;
 	int italic;
 	int error;
 
-	/* Japanese by the name of the CMap or the collection of the CIDFont. */
+	/* Japanese or Korean by the name of the CMap or the collection of the CIDFont. */
 	japanese = font->kana_cids;
 	if (!japanese)
-		japanese = composite_japanese(document, cid_font);
+		japanese = composite_collection(document, cid_font, "Japan1");
+	korean = font->korean;
+	if (!korean)
+		korean = composite_collection(document, cid_font, "Korea1");
 	name = FONT_CJK_OTHER;
 	if (japanese)
 		name = FONT_CJK_JAPANESE;
@@ -1350,6 +1377,16 @@ load_cjk_substitute(
 	error = truetype_design_metrics(face, &metrics);
 	if (error != 0 || metrics.units_per_em == 0)
 		return 0;
+
+	/* The faces beside it, which a system may lack. */
+	if (korean) {
+		error = open_extra_face(cache, font, FONT_EXTRA_HANGUL, FONT_CJK_HANGUL_NAME);
+		if (error != 0)
+			return error;
+	}
+	error = open_extra_face(cache, font, FONT_EXTRA_LATIN, FONT_CJK_LATIN_NAME);
+	if (error != 0)
+		return error;
 
 	/* The style of the font, which the face's one style does not have. */
 	choose_family(document, dictionary, descriptor, &family, &bold, &italic);
@@ -1425,19 +1462,23 @@ predefined_cmap(
 		if (half_width)
 			font->latin_cid = 231;
 	}
+	if (index == 5)
+		font->korean = 1;
 
 	/* Succeeded: the CMap is read. */
 	return 1;
 }
 
-/* Tells whether a CIDFont's collection is Adobe's Japan1. */
+/* Tells whether a CIDFont's collection (its /Ordering) is the one named. */
 static int
-composite_japanese(
+composite_collection(
 	struct pdf_document *document,
-	struct pdf_object *cid_font)
+	struct pdf_object *cid_font,
+	const char *collection)
 {
 	struct pdf_object *information;
 	struct pdf_object *ordering;
+	size_t length;
 	int differs;
 	int error;
 
@@ -1448,12 +1489,46 @@ composite_japanese(
 	error = pdf_reader_resolve_key(document, information, "Ordering", &ordering);
 	if (error != 0 || ordering->type != PDF_OBJECT_STRING)
 		return 0;
-	if (ordering->length != 6)
+	length = strlen(collection);
+	if (ordering->length != length)
 		return 0;
 
-	/* Succeeded: whether it is Japan1. */
-	differs = memcmp(ordering->bytes, "Japan1", 6);
+	/* Succeeded: whether it is that one. */
+	differs = memcmp(ordering->bytes, collection, length);
 	return differs == 0;
+}
+
+/*
+ * Opens one of the faces beside a CJK substitute's own; a system without
+ * it (or with a face of no em) leaves the font without that one.
+ */
+static int
+open_extra_face(
+	struct pdf_font_cache *cache,
+	struct pdf_font *font,
+	unsigned which,
+	const char *name)
+{
+	struct truetype_design_metrics metrics;
+	struct truetype_face *face;
+	int error;
+
+	/* The face, when there is one. */
+	error = open_substitute(cache, name, &face);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Its em, which its outlines and advances are divided by. */
+	error = truetype_design_metrics(face, &metrics);
+	if (error != 0 || metrics.units_per_em == 0)
+		return 0;
+
+	/* Succeeded: the font may draw with it. */
+	font->extra_faces[which] = face;
+	font->extra_units_per_em[which] = (double)metrics.units_per_em;
+	return 0;
 }
 
 /*
@@ -3161,12 +3236,18 @@ composite_glyph(
 	int cid_keyed;
 	int error;
 
-	/* A substitute draws the code's character. */
+	/* A substitute draws the code's character: the Hangul face first, then its own, then the sans. */
 	if (font->substituted) {
 		character = composite_character(font, code);
 		if (character == 0)
 			return 0;
-		return truetype_glyph_index(font->face, character);
+		glyph = extra_glyph(font, FONT_EXTRA_HANGUL, character);
+		if (glyph != 0)
+			return glyph;
+		glyph = truetype_glyph_index(font->face, character);
+		if (glyph != 0)
+			return glyph;
+		return extra_glyph(font, FONT_EXTRA_LATIN, character);
 	}
 
 	/* A UTF-16 font without a substitute has no glyphs. */
@@ -3197,6 +3278,51 @@ composite_glyph(
 	return ((unsigned)font->cid_map[position] << 8) | font->cid_map[position + 1];
 }
 
+/* Finds the glyph one of the faces beside a substitute's own has for a character (0 for none). */
+static unsigned
+extra_glyph(
+	const struct pdf_font *font,
+	unsigned which,
+	uint32_t character)
+{
+	unsigned glyph;
+
+	/* A font without that face has none. */
+	if (font->extra_faces[which] == NULL)
+		return 0;
+	glyph = truetype_glyph_index(font->extra_faces[which], character);
+	if (glyph == 0)
+		return 0;
+
+	/* Succeeded: the glyph, marked with the face's number. */
+	return ((which + 1U) << FONT_FACE_SHIFT) | glyph;
+}
+
+/*
+ * Finds the face a glyph number belongs to and its em, leaving the
+ * number the face knows it by.
+ */
+static struct truetype_face *
+glyph_face(
+	const struct pdf_font *font,
+	unsigned *glyph,
+	double *units_per_em)
+{
+	unsigned which;
+
+	/* The font's own face has the numbers below the mark. */
+	which = *glyph >> FONT_FACE_SHIFT;
+	*glyph &= FONT_FACE_GLYPH_MASK;
+	if (which == 0 || which > FONT_EXTRA_COUNT) {
+		*units_per_em = font->units_per_em;
+		return font->face;
+	}
+
+	/* Succeeded: one of the faces beside it. */
+	*units_per_em = font->extra_units_per_em[which - 1U];
+	return font->extra_faces[which - 1U];
+}
+
 /* Reports a glyph's advance in the face, in ems (0 when unknown). */
 static double
 face_advance(
@@ -3204,8 +3330,10 @@ face_advance(
 	unsigned glyph)
 {
 	struct glyph_slot *slot;
+	struct truetype_face *face;
 	const char *letters;
 	unsigned letter;
+	double units_per_em;
 	double total;
 	int advance;
 	int error;
@@ -3236,12 +3364,13 @@ face_advance(
 	}
 
 	/* The face's advance, in design units. */
-	error = truetype_glyph_design_advance(font->face, glyph, &advance);
+	face = glyph_face(font, &glyph, &units_per_em);
+	error = truetype_glyph_design_advance(face, glyph, &advance);
 	if (error != 0)
 		return 0.0;
 
 	/* In ems. */
-	return (double)advance / font->units_per_em;
+	return (double)advance / units_per_em;
 }
 
 /*
@@ -3386,7 +3515,9 @@ append_glyph(
 {
 	struct truetype_glyph_outline outline;
 	struct truetype_outline_point *points;
+	struct truetype_face *face;
 	unsigned *ends;
+	double units_per_em;
 	int error;
 
 	/* A Type 1 or CFF program runs the glyph's charstring into the arrays. */
@@ -3399,12 +3530,13 @@ append_glyph(
 	}
 
 	/* Reads the contours into the font's scratch arrays, growing them once when they are short. */
+	face = glyph_face(font, &glyph, &units_per_em);
 	memset(&outline, 0, sizeof(outline));
 	outline.points = font->outline_points;
 	outline.point_capacity = font->outline_points_capacity;
 	outline.contour_ends = font->outline_ends;
 	outline.contour_capacity = font->outline_ends_capacity;
-	error = truetype_glyph_outline(font->face, glyph, &outline);
+	error = truetype_glyph_outline(face, glyph, &outline);
 	if (error == ENOSPC) {
 		/* Grows the points to what the glyph needs. */
 		if (outline.point_count > font->outline_points_capacity) {
@@ -3430,7 +3562,7 @@ append_glyph(
 		outline.point_capacity = font->outline_points_capacity;
 		outline.contour_ends = font->outline_ends;
 		outline.contour_capacity = font->outline_ends_capacity;
-		error = truetype_glyph_outline(font->face, glyph, &outline);
+		error = truetype_glyph_outline(face, glyph, &outline);
 	}
 
 	/* A glyph the face cannot give is drawn as nothing. */
@@ -3438,7 +3570,7 @@ append_glyph(
 		return 0;
 
 	/* Converts the contours. */
-	error = convert_contours(font, &outline, offset);
+	error = convert_contours(font, &outline, offset, units_per_em);
 	if (error != 0)
 		return error;
 
@@ -3456,7 +3588,8 @@ static int
 convert_contours(
 	struct pdf_font *font,
 	const struct truetype_glyph_outline *outline,
-	double offset)
+	double offset,
+	double units_per_em)
 {
 	const struct truetype_outline_point *points;
 	double scale;
@@ -3477,7 +3610,7 @@ convert_contours(
 	int error;
 
 	/* Design units become ems. */
-	scale = 1.0 / font->units_per_em;
+	scale = 1.0 / units_per_em;
 	points = outline->points;
 
 	/* Defines control coordinates before any pending curve (gcc dataflow). */

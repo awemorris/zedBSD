@@ -31,5 +31,8 @@ ${CC:-clang} -std=gnu11 -O1 -g -Wall -Wextra -Werror \
 
 vl=userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf
 droid=userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf
-"$out/test" "$vl" "$droid" || exit 1
-"$out/test" "$vl" "$droid" --no-fonts || exit 1
+gothic=userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf
+sans=userland/desktop/fonts/mahora/Mahora-Regular.ttf
+"$out/test" "$vl" "$droid" "$gothic" "$sans" || exit 1
+"$out/test" "$vl" "$droid" "$gothic" "$sans" --no-hangul || exit 1
+"$out/test" "$vl" "$droid" "$gothic" "$sans" --no-fonts || exit 1

@@ -14,7 +14,7 @@
  * the same glyphs drawn another way (an embedded program with Identity, or
  * the same characters placed by hand).
  *
- *   libpdf-cjk-host-test VL_GOTHIC DROID_FALLBACK [--no-fonts]
+ *   libpdf-cjk-host-test VL_GOTHIC DROID_FALLBACK GOTHIC_A1 SANS [--no-fonts|--no-hangul]
  */
 
 #include <stdarg.h>
@@ -57,6 +57,11 @@ static unsigned char *droid_data;
 static size_t droid_size;
 static struct truetype_face *vl_face;
 static struct truetype_face *droid_face;
+static unsigned char *gothic_data;
+static size_t gothic_size;
+static struct truetype_face *gothic_face;
+static unsigned char *sans_data;
+static size_t sans_size;
 static int failures;
 
 /* Appends bytes to a buffer; a test cannot go on without memory. */
@@ -196,6 +201,10 @@ build_pdf(struct buffer *pdf, const struct font_spec *spec, const char *content,
 		if (strcmp(spec->embedded, "droid") == 0) {
 			program = droid_data;
 			program_size = droid_size;
+		}
+		if (strcmp(spec->embedded, "gothic") == 0) {
+			program = gothic_data;
+			program_size = gothic_size;
 		}
 		if (strcmp(spec->embedded, "broken") == 0) {
 			program = (const unsigned char *)"not a font";
@@ -598,6 +607,58 @@ test_collections(void)
 	}
 }
 
+/*
+ * Korean text draws Hangul with the Hangul face (the fallback has none),
+ * Chinese characters with the fallback, and a Latin letter the fallback
+ * lacks with the sans.
+ */
+static void
+test_korean(void)
+{
+	static struct picture picture;
+	static struct picture reference;
+	static const uint32_t hangul[3] = { 0xd55c, 0xad6d, 0xc5b4 };
+	static const uint32_t page[4] = { 0xd55c, 0x97d3, 0x0041, 0xc5b4 };
+	struct font_spec spec = { "UniKS-UCS2-H", "Korea1", NULL, NULL, NULL, NULL };
+	struct font_spec embedded = { "Identity-H", "Identity", NULL, NULL, "gothic", NULL };
+	struct font_spec identity = { "Identity-H", "Korea1", NULL, NULL, NULL,
+	    "1 beginbfrange\n<0001> <0001> <D55C>\nendbfrange" };
+	char glyphs[64];
+
+	glyph_hex(gothic_face, hangul, 3, glyphs);
+	render_text(&picture, &spec, 20, 100, "D55CAD6DC5B4");
+	render_text(&reference, &embedded, 20, 100, glyphs);
+	check(dark(&picture) > 150, "K: a Korean page draws its Hangul");
+	check(same(&picture, &reference), "K: with the glyphs of the Hangul face");
+	check((picture.flags & PDF_DISPLAY_SKIPPED) == 0, "K: nothing marked");
+	render_text(&picture, &spec, 20, 100, "97D3");
+	check(dark(&picture) > 50, "K: a Chinese character comes from the fallback");
+	check(characters_are(&spec, "D55C97D30041C5B4", page, 4), "K: the text is read");
+	render_text(&picture, &identity, 20, 100, "0001");
+	render_text(&reference, &spec, 20, 100, "D55C");
+	check(same(&picture, &reference), "K: an Identity font of Korea1 draws Hangul");
+
+	spec.encoding = "UniGB-UCS2-H";
+	spec.ordering = "GB1";
+	render_text(&picture, &spec, 20, 100, "0041");
+	check(dark(&picture) > 30, "K: a Latin letter the fallback lacks is drawn");
+	render_text(&picture, &spec, 20, 100, "D55C");
+	check(dark(&picture) == 0, "K: a Chinese collection has no Hangul face");
+}
+
+/* A system without the Hangul face draws what the fallback has. */
+static void
+test_no_hangul(void)
+{
+	static struct picture picture;
+	struct font_spec spec = { "UniKS-UCS2-H", "Korea1", NULL, NULL, NULL, NULL };
+
+	render_text(&picture, &spec, 20, 100, "97D3");
+	check(dark(&picture) > 50, "no hangul: a Chinese character is drawn");
+	render_text(&picture, &spec, 20, 100, "D55C");
+	check(dark(&picture) == 0 && picture.rendered, "no hangul: Hangul stays white");
+}
+
 /* Scene H: broken strings and fonts do not fail the page. */
 static void
 test_broken(void)
@@ -645,22 +706,33 @@ test_no_fonts(void)
 int
 main(int argc, char **argv)
 {
-	if (argc < 3) {
-		fprintf(stderr, "usage: %s VL DROID [--no-fonts]\n", argv[0]);
+	if (argc < 5) {
+		fprintf(stderr, "usage: %s VL DROID GOTHIC SANS [--no-fonts|--no-hangul]\n", argv[0]);
 		return 2;
 	}
 	vl_data = read_file(argv[1], &vl_size);
 	droid_data = read_file(argv[2], &droid_size);
+	gothic_data = read_file(argv[3], &gothic_size);
+	sans_data = read_file(argv[4], &sans_size);
 	if (truetype_open(vl_data, vl_size, 0, &vl_face) != 0 ||
-	    truetype_open(droid_data, droid_size, 0, &droid_face) != 0) {
+	    truetype_open(droid_data, droid_size, 0, &droid_face) != 0 ||
+	    truetype_open(gothic_data, gothic_size, 0, &gothic_face) != 0) {
 		fprintf(stderr, "cannot read the fonts\n");
 		return 2;
 	}
-	if (argc > 3) {
+	if (argc > 5 && strcmp(argv[5], "--no-fonts") == 0) {
 		test_no_fonts();
+	} else if (argc > 5) {
+		if (pdf_font_memory_add("keiland-fallback.ttf", droid_data, droid_size) != 0) {
+			fprintf(stderr, "cannot give the fonts\n");
+			return 2;
+		}
+		test_no_hangul();
 	} else {
-		if (pdf_font_memory_add("keiland-fallback-ja.ttf", vl_data, vl_size) != 0 ||
-		    pdf_font_memory_add("keiland-fallback.ttf", droid_data, droid_size) != 0) {
+		if (pdf_font_memory_add("keiland.ttf", sans_data, sans_size) != 0 ||
+		    pdf_font_memory_add("keiland-fallback-ja.ttf", vl_data, vl_size) != 0 ||
+		    pdf_font_memory_add("keiland-fallback.ttf", droid_data, droid_size) != 0 ||
+		    pdf_font_memory_add("keiland-hangul.ttf", gothic_data, gothic_size) != 0) {
 			fprintf(stderr, "cannot give the fonts\n");
 			return 2;
 		}
@@ -670,6 +742,7 @@ main(int argc, char **argv)
 		test_vertical();
 		test_identity();
 		test_collections();
+		test_korean();
 		test_broken();
 	}
 	printf("libpdf-cjk-host-test: %s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);
