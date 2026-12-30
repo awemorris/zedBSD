@@ -13,6 +13,9 @@
  * An index in memory holds what each record says but the bits.  A copy in use
  * is marked busy and left alone; the lock is not held while a file is read,
  * written or deleted, as the index no longer names what is being deleted.
+ *
+ * A copy whose file has been lent leaves the index and takes the number 0,
+ * which no file of the cache has, so that giving it back touches no file.
  */
 
 #include "userland/desktop/remotefiles/cache.h"
@@ -25,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -109,6 +113,9 @@ static int cache_fresh(struct rf_cache *cache, struct rf_copy *copy, int *descri
 static struct cache_entry *cache_entry_make(uint64_t number, const char *path, const struct rf_version *version);
 static size_t cache_bucket(const char *path);
 static struct cache_entry *cache_find_idle(struct rf_cache *cache, const char *path, uint64_t but);
+static struct cache_entry *cache_find_number(struct rf_cache *cache, const char *path, uint64_t number);
+static uint64_t cache_number(struct rf_cache *cache);
+static int cache_name_free(const char *name);
 static void cache_insert(struct rf_cache *cache, struct cache_entry *entry);
 static void cache_remove(struct rf_cache *cache, struct cache_entry *entry);
 static void cache_detach(struct rf_cache *cache, struct cache_entry *entry, struct cache_entry **doomed);
@@ -433,11 +440,16 @@ rf_cache_give(
 	struct cache_entry *other;
 	struct cache_entry *doomed;
 	char name[RF_CACHE_FILE_MOST];
-	size_t bucket;
 	int64_t now;
 	int synced;
 	int write_map;
 	int error;
+
+	/* A copy of no file of the cache, or one whose file was lent, has nothing on the disk to keep or delete. */
+	if (copy->number == 0) {
+		rf_copy_free(copy);
+		return;
+	}
 
 	/* Only a copy with bytes in it is worth a record; an empty file has none to keep. */
 	write_map = 0;
@@ -477,11 +489,7 @@ rf_cache_give(
 	(void)pthread_mutex_lock(&cache->lock);
 
 	/* Finds the copy's own entry in the bucket of its path. */
-	bucket = cache_bucket(copy->path);
-	for (entry = cache->buckets[bucket]; entry != NULL; entry = entry->path_next) {
-		if (entry->number == copy->number)
-			break;
-	}
+	entry = cache_find_number(cache, copy->path, copy->number);
 
 	/* A copy whose file the kernel may still use leaves the index, so that nothing in this run deletes it. */
 	if (entry != NULL && write_map != 0 && left == 0) {
@@ -511,9 +519,7 @@ rf_cache_give(
 	cache_bury(cache, doomed);
 
 	/* The caller's copy is gone. */
-	rf_units_close(&copy->units);
-	free(copy->path);
-	free(copy);
+	rf_copy_free(copy);
 }
 
 /*
@@ -586,6 +592,281 @@ rf_cache_room(
 
 	/* Reports that the disk is full. */
 	return ENOSPC;
+}
+
+/*
+ * Waits until the names in the cache's directory are on the disk.
+ */
+int
+rf_cache_flush(
+	struct rf_cache *cache)
+{
+	int error;
+
+	/* Flushes the directory. */
+	error = rf_cache_sync(cache->directory);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the names are on the disk. */
+	return 0;
+}
+
+/*
+ * Moves the file of a copy in use, all of it there, out of the cache under
+ * another name; the copy stays the caller's, of no file from then on.
+ */
+int
+rf_cache_lend(
+	struct rf_cache *cache,
+	struct rf_copy *copy,
+	const char *to)
+{
+	struct cache_entry *entry;
+	char name[RF_CACHE_FILE_MOST];
+	int renamed;
+	int error;
+
+	/* Only a copy of the cache with every unit there can stand for the file. */
+	if (copy->number == 0 || copy->units.present != copy->units.count)
+		return EINVAL;
+
+	/* A name that is taken is never written over. */
+	error = cache_name_free(to);
+	if (error != 0)
+		return error;
+
+	/* Takes the entry out of the index, so that nothing in this run deletes the file while it moves. */
+	(void)pthread_mutex_lock(&cache->lock);
+
+	entry = cache_find_number(cache, copy->path, copy->number);
+	if (entry != NULL)
+		cache_remove(cache, entry);
+
+	(void)pthread_mutex_unlock(&cache->lock);
+
+	/* A copy the index does not know is not moved. */
+	if (entry == NULL)
+		return ENOENT;
+
+	/* Moves the file; a failure leaves it where it was, and the entry goes back. */
+	rf_cache_file(cache->directory, copy->number, "", name);
+	renamed = rename(name, to);
+	if (renamed != 0) {
+		error = errno;
+		(void)pthread_mutex_lock(&cache->lock);
+
+		cache_insert(cache, entry);
+
+		(void)pthread_mutex_unlock(&cache->lock);
+
+		return error;
+	}
+
+	/* A record of the bytes that left would describe nothing. */
+	rf_cache_file(cache->directory, copy->number, ".map", name);
+	(void)unlink(name);
+	free(entry->path);
+	free(entry);
+	copy->number = 0;
+
+	/* Succeeded: the file is under its new name. */
+	return 0;
+}
+
+/*
+ * Takes a whole file in as the idle copy of a path in a version.
+ */
+int
+rf_cache_put(
+	struct rf_cache *cache,
+	const char *from,
+	const char *path,
+	const struct rf_version *version)
+{
+	struct cache_entry *entry;
+	struct cache_entry *other;
+	struct cache_entry *doomed;
+	struct rf_copy whole;
+	struct stat status;
+	char name[RF_CACHE_FILE_MOST];
+	char map[RF_CACHE_FILE_MOST];
+	size_t length;
+	int64_t now;
+	int looked;
+	int unlinked;
+	int renamed;
+	int synced;
+	int error;
+
+	/* Refuses what no copy can be made of. */
+	length = strlen(path);
+	if (length > RF_PATH_MOST)
+		return ENAMETOOLONG;
+	if (version->size > RF_CACHE_SIZE_MOST)
+		return EFBIG;
+
+	/* The bytes must be a plain file of the size of the version. */
+	looked = lstat(from, &status);
+	if (looked != 0)
+		return errno;
+	if (!S_ISREG(status.st_mode) || (uint64_t)status.st_size != version->size)
+		return EINVAL;
+
+	/* An empty file holds nothing worth a copy. */
+	if (version->size == 0) {
+		unlinked = unlink(from);
+		if (unlinked != 0)
+			return errno;
+		return 0;
+	}
+
+	/* Every unit of the file is there. */
+	memset(&whole, 0, sizeof(whole));
+	error = rf_units_open(&whole.units, version->size);
+	if (error != 0)
+		return error;
+	rf_units_add(&whole.units, 0, whole.units.count);
+	now = cache_now();
+	whole.path = (char *)path;
+	whole.version = *version;
+	whole.opened_s = now;
+
+	/* A large copy is made durable, so that it outlives a power cut. */
+	synced = 0;
+	if (version->size >= CACHE_SYNC_SIZE) {
+		error = rf_cache_sync(from);
+		if (error != 0) {
+			rf_units_close(&whole.units);
+			return error;
+		}
+		synced = 1;
+	}
+
+	/* Finds a number whose names are free; one that an earlier run used is passed over. */
+	for (;;) {
+		whole.number = cache_number(cache);
+		rf_cache_file(cache->directory, whole.number, "", name);
+		rf_cache_file(cache->directory, whole.number, ".map", map);
+		error = cache_name_free(name);
+		if (error == 0)
+			error = cache_name_free(map);
+		if (error != EEXIST)
+			break;
+	}
+
+	/* Makes the entry of the index. */
+	entry = NULL;
+	if (error == 0) {
+		entry = cache_entry_make(whole.number, path, version);
+		if (entry == NULL)
+			error = ENOMEM;
+	}
+
+	/* The record is written first, so that the file is at from whenever this fails. */
+	if (error == 0)
+		error = rf_cache_map_write(cache->directory, cache->boot, &whole, now, synced);
+	if (error == 0) {
+		renamed = rename(from, name);
+		if (renamed != 0) {
+			error = errno;
+			(void)unlink(map);
+		}
+	}
+	rf_units_close(&whole.units);
+	if (error != 0) {
+		if (entry != NULL) {
+			free(entry->path);
+			free(entry);
+		}
+		return error;
+	}
+
+	/* The new copy is the one of its path, idle and the most recently used. */
+	entry->opened_s = now;
+	entry->used_s = now;
+	entry->synced = synced;
+	doomed = NULL;
+	(void)pthread_mutex_lock(&cache->lock);
+
+	for (;;) {
+		other = cache_find_idle(cache, path, whole.number);
+		if (other == NULL)
+			break;
+		cache_detach(cache, other, &doomed);
+	}
+	cache_insert(cache, entry);
+	cache_trim(cache, &doomed);
+
+	(void)pthread_mutex_unlock(&cache->lock);
+	cache_bury(cache, doomed);
+
+	/* Succeeded: the file is a copy of the cache. */
+	return 0;
+}
+
+/*
+ * Makes a copy of no file of the cache, with every unit there, for bytes that
+ * the caller holds itself.
+ */
+int
+rf_copy_whole(
+	const char *path,
+	const struct rf_version *version,
+	struct rf_copy **copy)
+{
+	struct rf_copy *made;
+	size_t length;
+	int error;
+
+	/* Refuses what no copy can be made of. */
+	length = strlen(path);
+	if (length > RF_PATH_MOST)
+		return ENAMETOOLONG;
+	if (version->size > RF_CACHE_SIZE_MOST)
+		return EFBIG;
+
+	/* Allocates the copy. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Keeps the path. */
+	made->path = strdup(path);
+	if (made->path == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+
+	/* Every unit is there. */
+	error = rf_units_open(&made->units, version->size);
+	if (error != 0) {
+		free(made->path);
+		free(made);
+		return error;
+	}
+	rf_units_add(&made->units, 0, made->units.count);
+
+	/* The number 0 says that no file of the cache is its. */
+	made->version = *version;
+	made->opened_s = cache_now();
+
+	/* Succeeded: the copy is the caller's. */
+	*copy = made;
+	return 0;
+}
+
+/*
+ * Frees a copy of no file of the cache.
+ */
+void
+rf_copy_free(
+	struct rf_copy *copy)
+{
+	/* Releases the units, the path and the copy. */
+	rf_units_close(&copy->units);
+	free(copy->path);
+	free(copy);
 }
 
 /* Reads the directory into the index, deleting what is of no use. */
@@ -927,13 +1208,7 @@ cache_fresh(
 
 	/* Makes the file under the next number; one that an earlier run used is passed over. */
 	for (;;) {
-		(void)pthread_mutex_lock(&cache->lock);
-
-		number = cache->next;
-		cache->next++;
-
-		(void)pthread_mutex_unlock(&cache->lock);
-
+		number = cache_number(cache);
 		rf_cache_file(cache->directory, number, "", name);
 		opened = open(name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 		if (opened >= 0 || errno != EEXIST)
@@ -1053,6 +1328,65 @@ cache_find_idle(
 
 	/* Succeeded: no idle copy of the path. */
 	return NULL;
+}
+
+/* The entry of a path with a number; NULL: none.  Called with the lock held. */
+static struct cache_entry *
+cache_find_number(
+	struct rf_cache *cache,
+	const char *path,
+	uint64_t number)
+{
+	struct cache_entry *entry;
+	size_t bucket;
+
+	/* Walks the bucket of the path. */
+	bucket = cache_bucket(path);
+	for (entry = cache->buckets[bucket]; entry != NULL; entry = entry->path_next) {
+		if (entry->number == number)
+			return entry;
+	}
+
+	/* Succeeded: no entry of the number. */
+	return NULL;
+}
+
+/* The number of the next copy. */
+static uint64_t
+cache_number(
+	struct rf_cache *cache)
+{
+	uint64_t number;
+
+	/* Takes it under the lock. */
+	(void)pthread_mutex_lock(&cache->lock);
+
+	number = cache->next;
+	cache->next++;
+
+	(void)pthread_mutex_unlock(&cache->lock);
+
+	/* Reports the number, which nobody else in this run gets. */
+	return number;
+}
+
+/* 0 when nothing has the name, EEXIST when something does, else why it cannot be told. */
+static int
+cache_name_free(
+	const char *name)
+{
+	struct stat status;
+	int looked;
+
+	/* Looks at the name itself, not at what a link leads to. */
+	looked = lstat(name, &status);
+	if (looked == 0)
+		return EEXIST;
+	if (errno != ENOENT)
+		return errno;
+
+	/* Succeeded: the name is free. */
+	return 0;
 }
 
 /* Puts an entry into the index, as the most recently used.  Called with the lock held. */

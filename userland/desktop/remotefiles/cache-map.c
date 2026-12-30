@@ -28,11 +28,6 @@
 #define CACHE_HEADER_MOST	(3U * RF_PATH_MOST + 512U)
 
 static size_t cache_header_parse(const char *text, size_t length, struct rf_cache_record *record);
-static int cache_line(const char **cursor, const char *end, const char *key, const char **value, size_t *length);
-static int cache_decimal(const char *value, size_t length, uint64_t most, uint64_t *number);
-static int cache_time(const char *value, size_t length, struct timespec *time_value);
-static int cache_unescape(const char *value, size_t length, char *path);
-static void cache_escape(const char *path, char *out);
 
 /*
  * Writes the path of a copy's file into out.
@@ -90,7 +85,6 @@ rf_cache_map_write(
 	int64_t used_s,
 	int synced)
 {
-	const struct rf_version *version;
 	char *text;
 	char *path;
 	char name[RF_CACHE_FILE_MOST];
@@ -98,6 +92,7 @@ rf_cache_map_write(
 	size_t bytes;
 	size_t length;
 	size_t done;
+	size_t told;
 	ssize_t wrote;
 	int header;
 	int opened;
@@ -110,7 +105,7 @@ rf_cache_map_write(
 	path = malloc(3U * RF_PATH_MOST + 1U);
 	if (path == NULL)
 		return ENOMEM;
-	cache_escape(copy->path, path);
+	rf_cache_escape(copy->path, path);
 
 	/* The header and the bits of the units. */
 	bytes = (size_t)((copy->units.count + 7U) / 8U);
@@ -121,34 +116,23 @@ rf_cache_map_write(
 	}
 
 	/* The lines of the header, in the order the reader expects them. */
-	version = &copy->version;
-	header = snprintf(text, CACHE_HEADER_MOST,
-			  "rfmap 1\n"
-			  "size %llu\n"
-			  "known %u\n"
-			  "modified %lld.%09ld\n"
-			  "changed %lld.%09ld\n"
-			  "change %llu\n"
-			  "id %llu\n"
-			  "opened %lld\n"
-			  "used %lld\n"
-			  "boot %s\n"
-			  "synced %d\n"
-			  "path %s\n"
-			  "units %llu\n"
-			  "\n",
-			  (unsigned long long)version->size,
-			  version->known,
-			  (long long)version->modified.tv_sec, (long)version->modified.tv_nsec,
-			  (long long)version->changed.tv_sec, (long)version->changed.tv_nsec,
-			  (unsigned long long)version->change,
-			  (unsigned long long)version->id,
-			  (long long)copy->opened_s,
-			  (long long)used_s,
-			  boot,
-			  synced,
-			  path,
-			  (unsigned long long)copy->units.count);
+	header = snprintf(text, CACHE_HEADER_MOST, "rfmap 1\n");
+	told = rf_cache_version_print(&copy->version, text + header, CACHE_HEADER_MOST - (size_t)header);
+	header += (int)told;
+	header += snprintf(text + header, CACHE_HEADER_MOST - (size_t)header,
+			   "opened %lld\n"
+			   "used %lld\n"
+			   "boot %s\n"
+			   "synced %d\n"
+			   "path %s\n"
+			   "units %llu\n"
+			   "\n",
+			   (long long)copy->opened_s,
+			   (long long)used_s,
+			   boot,
+			   synced,
+			   path,
+			   (unsigned long long)copy->units.count);
 	free(path);
 	memcpy(text + header, copy->units.bits, bytes);
 	length = (size_t)header + bytes;
@@ -330,106 +314,95 @@ rf_cache_hex(
 	return -1;
 }
 
-/* Parses the header of a record; returns its length, or 0 when it is not one. */
-static size_t
-cache_header_parse(
-	const char *text,
-	size_t length,
-	struct rf_cache_record *record)
+/*
+ * Writes the lines of a version, which every record of a remote file holds.
+ */
+size_t
+rf_cache_version_print(
+	const struct rf_version *version,
+	char *out,
+	size_t size)
+{
+	int length;
+
+	/* One field a line, in the order rf_cache_version_parse reads them. */
+	length = snprintf(out, size,
+			  "size %llu\n"
+			  "known %u\n"
+			  "modified %lld.%09ld\n"
+			  "changed %lld.%09ld\n"
+			  "change %llu\n"
+			  "id %llu\n",
+			  (unsigned long long)version->size,
+			  version->known,
+			  (long long)version->modified.tv_sec, (long)version->modified.tv_nsec,
+			  (long long)version->changed.tv_sec, (long)version->changed.tv_nsec,
+			  (unsigned long long)version->change,
+			  (unsigned long long)version->id);
+
+	/* Reports the bytes written; the caller's buffer is large enough for them. */
+	return (size_t)length;
+}
+
+/*
+ * Reads the lines of a version; 1 when all of them are there and are numbers.
+ */
+int
+rf_cache_version_parse(
+	const char **cursor,
+	const char *end,
+	struct rf_version *version)
 {
 	static const char *const keys[] = {
-		"rfmap", "size", "known", "modified", "changed", "change", "id",
-		"opened", "used", "boot", "synced", "path", "units"
+		"size", "known", "modified", "changed", "change", "id"
 	};
-	const char *values[13];
-	size_t lengths[13];
-	const char *cursor;
-	const char *end;
-	uint64_t format;
+	const char *values[6];
+	size_t lengths[6];
 	uint64_t known;
-	uint64_t opened;
-	uint64_t used;
-	uint64_t synced;
 	unsigned index;
-	int digit;
 	int good;
 
 	/* Every line, in its order. */
-	cursor = text;
-	end = text + length;
-	for (index = 0; index < 13U; index++) {
-		good = cache_line(&cursor, end, keys[index], &values[index], &lengths[index]);
+	for (index = 0; index < 6U; index++) {
+		good = rf_cache_line(cursor, end, keys[index], &values[index], &lengths[index]);
 		if (good == 0)
 			return 0;
 	}
 
-	/* The empty line that ends the header. */
-	if (cursor == end || *cursor != '\n')
-		return 0;
-	cursor++;
-
-	/* The numbers. */
-	memset(record, 0, sizeof(*record));
-	good = cache_decimal(values[0], lengths[0], 1U, &format);
-	if (good == 0 || format != 1U)
-		return 0;
-	good = cache_decimal(values[1], lengths[1], RF_CACHE_SIZE_MOST, &record->version.size);
+	/* The size and what the server told. */
+	good = rf_cache_decimal(values[0], lengths[0], RF_CACHE_SIZE_MOST, &version->size);
 	if (good == 0)
 		return 0;
-	good = cache_decimal(values[2], lengths[2], UINT32_MAX, &known);
-	if (good == 0)
-		return 0;
-	good = cache_time(values[3], lengths[3], &record->version.modified);
-	if (good == 0)
-		return 0;
-	good = cache_time(values[4], lengths[4], &record->version.changed);
-	if (good == 0)
-		return 0;
-	good = cache_decimal(values[5], lengths[5], UINT64_MAX, &record->version.change);
-	if (good == 0)
-		return 0;
-	good = cache_decimal(values[6], lengths[6], UINT64_MAX, &record->version.id);
-	if (good == 0)
-		return 0;
-	good = cache_decimal(values[7], lengths[7], INT64_MAX, &opened);
-	if (good == 0)
-		return 0;
-	good = cache_decimal(values[8], lengths[8], INT64_MAX, &used);
-	if (good == 0)
-		return 0;
-	good = cache_decimal(values[10], lengths[10], 1U, &synced);
-	if (good == 0)
-		return 0;
-	good = cache_decimal(values[12], lengths[12], RF_CACHE_SIZE_MOST, &record->units);
+	good = rf_cache_decimal(values[1], lengths[1], UINT32_MAX, &known);
 	if (good == 0)
 		return 0;
 
-	/* The boot mark is 32 hexadecimal digits. */
-	if (lengths[9] != 32U)
+	/* The two times. */
+	good = rf_cache_time(values[2], lengths[2], &version->modified);
+	if (good == 0)
 		return 0;
-	for (index = 0; index < 32U; index++) {
-		digit = rf_cache_hex(values[9][index]);
-		if (digit < 0)
-			return 0;
-	}
-	memcpy(record->boot, values[9], 32U);
-
-	/* The path. */
-	good = cache_unescape(values[11], lengths[11], record->path);
+	good = rf_cache_time(values[3], lengths[3], &version->changed);
 	if (good == 0)
 		return 0;
 
-	/* Succeeded: the record holds the header. */
-	record->version.known = (unsigned)known;
-	record->opened_s = (int64_t)opened;
-	record->used_s = (int64_t)used;
-	record->synced = (int)synced;
-	return (size_t)(cursor - text);
+	/* The server's count and identity. */
+	good = rf_cache_decimal(values[4], lengths[4], UINT64_MAX, &version->change);
+	if (good == 0)
+		return 0;
+	good = rf_cache_decimal(values[5], lengths[5], UINT64_MAX, &version->id);
+	if (good == 0)
+		return 0;
+
+	/* Succeeded: the version. */
+	version->known = (unsigned)known;
+	return 1;
 }
 
-/* Takes the value of the next line, which must be of key; 1 when it is. */
-static int
-cache_line(
+/*
+ * Takes the value of the next line of a record, which must be of key; 1 when it is.
+ */
+int
+rf_cache_line(
 	const char **cursor,
 	const char *end,
 	const char *key,
@@ -463,9 +436,11 @@ cache_line(
 	return 1;
 }
 
-/* Parses decimal digits of at most most; 1 when the value is such a number. */
-static int
-cache_decimal(
+/*
+ * Parses decimal digits of at most most; 1 when the value is such a number.
+ */
+int
+rf_cache_decimal(
 	const char *value,
 	size_t length,
 	uint64_t most,
@@ -495,9 +470,11 @@ cache_decimal(
 	return 1;
 }
 
-/* Parses "seconds.nanoseconds", the seconds perhaps negative; 1 when it is such a time. */
-static int
-cache_time(
+/*
+ * Parses "seconds.nanoseconds", the seconds perhaps negative; 1 when it is such a time.
+ */
+int
+rf_cache_time(
 	const char *value,
 	size_t length,
 	struct timespec *time_value)
@@ -523,10 +500,10 @@ cache_time(
 	if (dot == NULL)
 		return 0;
 	whole = (size_t)(dot - value);
-	good = cache_decimal(value + start, whole - start, INT64_MAX, &seconds);
+	good = rf_cache_decimal(value + start, whole - start, INT64_MAX, &seconds);
 	if (good == 0)
 		return 0;
-	good = cache_decimal(dot + 1, length - whole - 1U, 999999999U, &nanoseconds);
+	good = rf_cache_decimal(dot + 1, length - whole - 1U, 999999999U, &nanoseconds);
 	if (good == 0)
 		return 0;
 
@@ -538,9 +515,11 @@ cache_time(
 	return 1;
 }
 
-/* Undoes the escaping of a path into path, which has RF_PATH_MOST + 1 bytes; 1 when it is one. */
-static int
-cache_unescape(
+/*
+ * Undoes the escaping of a path into path, which has RF_PATH_MOST + 1 bytes; 1 when it is one.
+ */
+int
+rf_cache_unescape(
 	const char *value,
 	size_t length,
 	char *path)
@@ -580,9 +559,11 @@ cache_unescape(
 	return 1;
 }
 
-/* Writes a path as printable ASCII into out, which has 3 * RF_PATH_MOST + 1 bytes. */
-static void
-cache_escape(
+/*
+ * Writes a path as printable ASCII into out, which has 3 * RF_PATH_MOST + 1 bytes.
+ */
+void
+rf_cache_escape(
 	const char *path,
 	char *out)
 {
@@ -600,4 +581,94 @@ cache_escape(
 		}
 	}
 	*out = '\0';
+}
+
+/* Parses the header of a record; returns its length, or 0 when it is not one. */
+static size_t
+cache_header_parse(
+	const char *text,
+	size_t length,
+	struct rf_cache_record *record)
+{
+	static const char *const keys[] = {
+		"opened", "used", "boot", "synced", "path", "units"
+	};
+	const char *values[6];
+	size_t lengths[6];
+	const char *cursor;
+	const char *end;
+	const char *value;
+	size_t value_length;
+	uint64_t format;
+	uint64_t opened;
+	uint64_t used;
+	uint64_t synced;
+	unsigned index;
+	int digit;
+	int good;
+
+	/* Nothing is told of a header that is not whole. */
+	memset(record, 0, sizeof(*record));
+
+	/* The format's line, which only the first format is read of. */
+	cursor = text;
+	end = text + length;
+	good = rf_cache_line(&cursor, end, "rfmap", &value, &value_length);
+	if (good == 0)
+		return 0;
+	good = rf_cache_decimal(value, value_length, 1U, &format);
+	if (good == 0 || format != 1U)
+		return 0;
+
+	/* The lines of the version. */
+	good = rf_cache_version_parse(&cursor, end, &record->version);
+	if (good == 0)
+		return 0;
+
+	/* Every other line, in its order. */
+	for (index = 0; index < 6U; index++) {
+		good = rf_cache_line(&cursor, end, keys[index], &values[index], &lengths[index]);
+		if (good == 0)
+			return 0;
+	}
+
+	/* The empty line that ends the header. */
+	if (cursor == end || *cursor != '\n')
+		return 0;
+	cursor++;
+
+	/* The numbers. */
+	good = rf_cache_decimal(values[0], lengths[0], INT64_MAX, &opened);
+	if (good == 0)
+		return 0;
+	good = rf_cache_decimal(values[1], lengths[1], INT64_MAX, &used);
+	if (good == 0)
+		return 0;
+	good = rf_cache_decimal(values[3], lengths[3], 1U, &synced);
+	if (good == 0)
+		return 0;
+	good = rf_cache_decimal(values[5], lengths[5], RF_CACHE_SIZE_MOST, &record->units);
+	if (good == 0)
+		return 0;
+
+	/* The boot mark is 32 hexadecimal digits. */
+	if (lengths[2] != 32U)
+		return 0;
+	for (index = 0; index < 32U; index++) {
+		digit = rf_cache_hex(values[2][index]);
+		if (digit < 0)
+			return 0;
+	}
+	memcpy(record->boot, values[2], 32U);
+
+	/* The path. */
+	good = rf_cache_unescape(values[4], lengths[4], record->path);
+	if (good == 0)
+		return 0;
+
+	/* Succeeded: the record holds the header. */
+	record->opened_s = (int64_t)opened;
+	record->used_s = (int64_t)used;
+	record->synced = (int)synced;
+	return (size_t)(cursor - text);
 }
