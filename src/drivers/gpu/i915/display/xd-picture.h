@@ -95,9 +95,10 @@
  * allowed, the DMC programs loaded, and whether the VBT overrides the
  * PLLs' AFC startup.  The CD clock (kHz, 0: none) and voltage level another
  * pipe needs, which the screen's plan takes at least, and whether a running
- * CD clock and level that are enough are taken as they are.  The mode and the link (rate, lanes, depth, M/N) the
- * output's plan chose, the reference clock and a combo PLL's words, and
- * the framebuffer the screen shows first.
+ * CD clock and level that are enough are taken as they are.  The mode and
+ * the link (rate, lanes, depth, M/N) the output's plan chose, the reference
+ * clock and a combo PLL's words, and the framebuffer the screen shows
+ * first.
  */
 struct i915_xd_picture_config {
 	unsigned kind;

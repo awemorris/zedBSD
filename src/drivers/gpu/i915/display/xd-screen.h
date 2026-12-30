@@ -386,6 +386,7 @@ unsigned drv_i915_xd_screen_plan_check(const struct i915_xd_plan_input *input, s
  * I915_XD_PLAN_CDCLK with step_khz 0 when no step gives it.
  */
 unsigned drv_i915_xd_screen_clock_need(const struct i915_xd_platform *platform, const struct i915_xd_cdclk *now, uint32_t max_khz, uint32_t pixel_khz, unsigned cpp, uint32_t rate_khz, struct i915_xd_clock_need *need);
+
 unsigned drv_i915_xd_screen_plan(const struct i915_xd_plan_input *input, struct i915_xd_plan *plan);
 const char *drv_i915_xd_screen_refusal_name(unsigned refused);
 void drv_i915_xd_screen_update(struct i915_xd_io *io, const struct i915_xd_update *update, const struct i915_xd_update_hooks *hooks, struct i915_xd_update_report *report);
