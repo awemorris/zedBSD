@@ -2550,6 +2550,9 @@ int layout_grid_names_restore(struct layout_tree *tree, struct layout_box *box);
 
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
+
+/* Gives the names of a grid's line on an axis (counted from 0 with its implicit leading tracks and its repeats put in). */
+void layout_grid_names_line(const struct layout_box *box, int columns, int line, struct css_line_names *out);
 int layout_physical_mode(const struct layout_box *box);
 int layout_logical_across(const struct layout_box *box);
 /* Reorders four sides (top, right, bottom, left) of a box laid out in a writing mode's coordinates into physical ones. */
