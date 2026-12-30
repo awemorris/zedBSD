@@ -581,10 +581,8 @@ compile_add_references(
 	if (*token == 'C') {
 		if (operation == VM_RAW_RETURN)
 			state->words[offset + 1U] += numbers;
-		if (operation == VM_RAW_CALL_WIDE)
-			state->words[offset + 3U] += numbers;
-		/* The low half only: the high one is the index's number register. */
-		if (operation == VM_RAW_CALL_INDIRECT_WIDE)
+		/* Through a table the word's high half is the index's number register; the sum stays in the low half. */
+		if (operation == VM_RAW_CALL_WIDE || operation == VM_RAW_CALL_INDIRECT_WIDE)
 			state->words[offset + 3U] += numbers;
 		return;
 	}
@@ -1452,10 +1450,12 @@ compile_else(
 	state->settled = state->value_count;
 	if (block->else_patch != WASM_NONE)
 		compile_patch_resolve(state, block->else_patch);
-	state->result_word = WASM_NONE;
 	block->else_patch = WASM_NONE;
 	block->opcode = WASM_OP_ELSE;
 	state->dead = 0;
+
+	/* The other arm's start is a label: no earlier instruction's result may be moved. */
+	state->result_word = WASM_NONE;
 }
 
 /* The end of a block inside the function: the ways in meet with the values the block gives in their own registers. */
