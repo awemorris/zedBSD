@@ -2467,14 +2467,17 @@ page_edit_commit(
 	if (error != 0)
 		return error;
 
-	/* The same value is no change. */
-	if (same)
-		return 0;
-
-	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see.  A slider's is not one (Chromium). */
+	/*
+	 * The commit is the user's interaction with the control (:user-valid, :user-invalid), also of edits that came back to the
+	 * value before them; the change listeners see it.  A slider's is not one (Chromium).
+	 */
 	kind = dom_control_kind(element);
 	if (kind != DOM_CONTROL_RANGE)
 		dom_control_set_user_validity(element, 1);
+
+	/* The same value is no change. */
+	if (same)
+		return 0;
 
 	/* change, which bubbles and cannot be canceled. */
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);

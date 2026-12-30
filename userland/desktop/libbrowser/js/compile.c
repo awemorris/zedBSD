@@ -2960,6 +2960,12 @@ compile_hoisted(
 		return;
 	}
 
+	/* A global that cannot be declared (a let of a name already taken) is thrown from the program's start. */
+	if (js_vars_are_global(info)) {
+		fc->line = info->node->line;
+		fc->column = info->node->column;
+	}
+
 	/* Each declaration (not one its block makes): its closure, bound to its name. */
 	mark = fc->temp_top;
 	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {

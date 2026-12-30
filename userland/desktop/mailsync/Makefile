@@ -15,6 +15,8 @@ MAILSYNC_SOURCES := \
 	userland/desktop/mailsync/round.c \
 	userland/desktop/mailsync/fetch.c \
 	userland/desktop/mailsync/services.c \
+	userland/desktop/mailsync/keep.c \
+	userland/desktop/mailer/compose.c \
 	$(MAILSYNC_SHARED_SOURCES) \
 	$(MAILSYNC_REMOTE_SOURCES) \
 	$(MAILSYNC_SEND_SOURCES) \

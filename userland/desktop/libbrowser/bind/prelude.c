@@ -6029,6 +6029,10 @@ prelude_window_navigate(
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
 		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), rules, post);
 
+	/* A user's activation of the window that asked stands behind it. */
+	if (status == 0 && (source->navigation_activation || bind_window_activation_take(source, 0)))
+		target->top_navigation_scripted = 0;
+
 done:
 	free(rules);
 	free(post);

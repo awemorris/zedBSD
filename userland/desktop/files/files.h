@@ -884,9 +884,16 @@ enum fm_checksum_state {
  * checksum_descriptor is the open file while the checksum runs (-1
  * otherwise), and checksum_context its hash state, allocated with it; both
  * go when the checksum ends or the card closes (fm_info_release).
+ *
+ * several is how many items the card speaks of when more than one is
+ * selected (0 for one item): path is then the first one's, folders how
+ * many of them are folders, size the files' total, and mime their kind
+ * when they share one (NULL otherwise).
  */
 struct fm_info {
 	char path[FM_PATH_MAX];
+	int several;
+	int folders;
 	int error;
 	mode_t mode;
 	uid_t uid;
@@ -1965,6 +1972,7 @@ void fm_places_init(struct fm_places *places, const char *home);
 void fm_places_set_cloud(struct fm_places *places, const struct fm_cloud_place *clouds, size_t count);
 int fm_places_add_favorite(struct fm_places *places, const char *path);
 int fm_places_remove_favorite(struct fm_places *places, int removed);
+const char *fm_places_usual(const char *path, const char *home);
 int fm_places_move_favorite(struct fm_places *places, int moved, int to);
 const char *fm_location_name(const struct fm_location *location, const char *home);
 int fm_place_is_favorite_folder(const struct fm_place *place);

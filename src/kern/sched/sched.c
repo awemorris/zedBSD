@@ -524,6 +524,7 @@ static void charge_cpu_time(struct sched_cpu *cpu, const struct thread *thread, 
 static void perf_init(void);
 static void perf_mark_runnable_locked(struct sched_cpu *cpu, struct thread *thread, unsigned kind);
 static void perf_switch_locked(struct sched_cpu *cpu, struct thread *current, struct thread *next);
+static void cpu_time_switch(struct thread *current, struct thread *next);
 static void perf_note_longest(struct sched_perf_longest *longest, uint64_t counts, const struct thread *thread, int ahead);
 static void perf_merge_longest(struct sched_perf_longest *total, const struct sched_perf_longest *longest);
 static void perf_report_if_due(void);
@@ -4843,6 +4844,9 @@ perf_mark_runnable_locked(
  * dropped: every caller clears the CPU's preemption mark with this switch,
  * so that thread now waits for the new one to sleep, go back to user mode
  * after another wakeup, or use up its quantum.  The CPU lock is held.
+ *
+ * Every switch goes through here, so the CPU time of the threads is also
+ * counted here, with the diagnostic on or off.
  */
 static void
 perf_switch_locked(
@@ -4856,6 +4860,9 @@ perf_switch_locked(
 	int priority;
 	int last_priority;
 	int waiting;
+
+	/* Adds the time the thread left the CPU after, and starts the next's. */
+	cpu_time_switch(current, next);
 
 	/* Nothing is measured with the diagnostic off. */
 	if (!sched_perf_active)
@@ -4915,6 +4922,37 @@ perf_switch_locked(
 	/* Counts the switch that left it waiting without the mark. */
 	if (waiting)
 		cpu->perf.dropped++;
+}
+
+/*
+ * Counts the CPU time of a switch.  The CPU lock is held, so each thread's
+ * time has one writer at a time.
+ */
+static void
+cpu_time_switch(
+	struct thread *current,
+	struct thread *next)
+{
+	uint64_t now;
+	uint64_t frequency;
+	bool counted;
+
+	/* Keeping the same thread is not a switch. */
+	if (next == current)
+		return;
+
+	/* Reads the counter once for both sides; without one nothing is counted. */
+	counted = kern_rtc_read_counter(&now, &frequency);
+	if (!counted)
+		return;
+
+	/* Ends the run of the thread that leaves, unless it is the idle one. */
+	if (current != NULL && (current->flags & THREAD_FLAG_IDLE) == 0U)
+		cpu_time_stop(&current->sched.cpu_time, now);
+
+	/* Begins the run of the thread that comes, unless it is the idle one. */
+	if ((next->flags & THREAD_FLAG_IDLE) == 0U)
+		cpu_time_start(&next->sched.cpu_time, now);
 }
 
 /*

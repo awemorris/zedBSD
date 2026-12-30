@@ -2336,6 +2336,12 @@ layout_measure_font(
 	if (font->language != CSS_LANGUAGE_DEFAULT)
 		picked->japanese = font->language == CSS_LANGUAGE_JAPANESE;
 
+	/* The units are of the adjusted size; the ratio of a face is asked of it with none. */
+	if (font->measure != CSS_FONT_MEASURE_ASPECT) {
+		picked->font_adjust_metric = font->font_adjust_metric;
+		picked->font_adjust = font->font_adjust;
+	}
+
 	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
 	if (text_family_count(text) != 0) {
 		for (index = 0; index < font->family_count; index++) {
@@ -2417,6 +2423,9 @@ layout_font_measure(
 		if (error == 0)
 			return (float)metrics.ascent;
 		break;
+	case CSS_FONT_MEASURE_ASPECT:
+		/* The ratio of the face that gives the font's measures. */
+		return text_face_aspect(text, picked.face, font->font_adjust_metric);
 	case CSS_FONT_MEASURE_IDEOGRAPH:
 		/* The advance of the ideograph, from the face that has it. */
 		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
@@ -2503,7 +2512,10 @@ box_font_feature(
 	return -1;
 }
 
-/* Gives a font the features its style asks for: whether its pairs are not kerned, and whether its full-width glyphs take the room of their ink. */
+/*
+ * Gives a font what its style asks of it beyond the choice of a face: whether its pairs are not kerned, whether its
+ * full-width glyphs take the room of their ink, and its size adjustment.
+ */
 void
 layout_font_features(
 	const struct css_style *style,
@@ -2511,6 +2523,10 @@ layout_font_features(
 {
 	int kern;
 	int palt;
+
+	/* font-size-adjust, whose metrics the style and the text count alike (css_font_adjust, text_font_adjust). */
+	font->font_adjust_metric = style->font_adjust_metric;
+	font->font_adjust = style->font_adjust;
 
 	/* What the style names goes before font-kerning. */
 	kern = box_font_feature(style, "\"kern\"");
@@ -5099,7 +5115,8 @@ box_counter_format(
 
 	switch (counter_style) {
 	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
-		return box_append_decimal(text, value, 2);
+		/* The sign counts among the two. */
+		return box_append_decimal(text, value, value < 0 ? 1 : 2);
 	case CSS_COUNTER_STYLE_LOWER_ROMAN:
 	case CSS_COUNTER_STYLE_UPPER_ROMAN:
 		if (value < 1 || value > 3999)
@@ -8428,6 +8445,8 @@ box_anonymous_style(
 	style->font_italic = parent->font_italic;
 	style->font_style = parent->font_style;
 	style->font_oblique = parent->font_oblique;
+	style->font_adjust_metric = parent->font_adjust_metric;
+	style->font_adjust = parent->font_adjust;
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
@@ -8768,12 +8787,15 @@ box_marker_text(
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
 	if (rtl && !ideographic) {
 		error = wb_units_append_code_point(text, '.');
-		if (error == 0 && number < 0 && number != INT_MIN && counter_style == CSS_COUNTER_STYLE_DECIMAL) {
-			error = box_append_decimal(text, -number, 0);
-			if (error == 0)
-				error = wb_units_append_code_point(text, '-');
-		} else if (error == 0) {
-			error = box_counter_format(text, number, counter_style);
+		if (error != 0)
+			return error;
+		length = text->length;
+		error = box_counter_format(text, number, counter_style);
+
+		/* The minus sign goes behind the digits, whatever the style they are of. */
+		if (error == 0 && text->length > length && text->data[length] == '-') {
+			memmove(&text->data[length], &text->data[length + 1U], (text->length - length - 1U) * sizeof(text->data[0]));
+			text->data[text->length - 1U] = '-';
 		}
 		return error;
 	}

@@ -355,6 +355,99 @@ mb_draft_read(
 	return 0;
 }
 
+/*
+ * Reads a draft from the text of its file, which the caller has read; the
+ * files it names are not looked at.  A draft that cannot be read is left
+ * empty: EIO when damaged, ENOTSUP when a newer version wrote it.
+ */
+int
+mb_draft_parse(
+	const void *bytes,
+	size_t length,
+	const char *uuid,
+	struct mb_draft *draft)
+{
+	struct mj_value *root;
+	struct mj_value *value;
+	char *from_change;
+	int64_t number;
+	int valid;
+	int error;
+
+	/* The request. */
+	if (draft == NULL || (bytes == NULL && length != 0U))
+		return EINVAL;
+	mb_draft_init(draft);
+	valid = draft_uuid_valid(uuid);
+	if (!valid)
+		return EINVAL;
+
+	/* The text, as JSON. */
+	root = NULL;
+	error = ol_json_parse(bytes, length, &root);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0 || root->type != MJ_OBJECT) {
+		mj_free(root);
+		return EIO;
+	}
+
+	/* Its version. */
+	error = ol_json_integer(root, "v", &number);
+	if (error == 0 && number > DRAFT_VERSION)
+		error = ENOTSUP;
+	else if (error != 0 || number != DRAFT_VERSION)
+		error = EIO;
+
+	/* The texts and the files. */
+	if (error == 0)
+		error = draft_text_read(root, "to", &draft->to);
+	if (error == 0)
+		error = draft_text_read(root, "cc", &draft->cc);
+	if (error == 0)
+		error = draft_text_read(root, "subject", &draft->subject);
+	if (error == 0)
+		error = draft_text_read(root, "body", &draft->body);
+	if (error == 0)
+		error = draft_text_read(root, "reply_id", &draft->reply_id);
+	if (error == 0)
+		error = draft_text_read(root, "reply_key", &draft->reply_key);
+	if (error == 0)
+		error = draft_parse_files(root, draft);
+
+	/* When it was saved, the doubt, and the send it comes from. */
+	if (error == 0)
+		error = ol_json_integer(root, "saved", &draft->saved);
+	value = mj_get(root, "unsure");
+	if (error == 0 && value != NULL) {
+		error = ol_json_integer(root, "unsure", &number);
+		if (error == 0 && number != 0)
+			draft->unsure = 1;
+	}
+	from_change = NULL;
+	if (error == 0)
+		error = draft_text_read(root, "from_change", &from_change);
+	if (error == 0 && from_change != NULL) {
+		valid = draft_uuid_valid(from_change);
+		if (!valid)
+			error = EIO;
+		else
+			(void)snprintf(draft->from_change, sizeof(draft->from_change), "%s", from_change);
+	}
+	free(from_change);
+	mj_free(root);
+	if (error != 0) {
+		mb_draft_clear(draft);
+		if (error != ENOMEM && error != ENOTSUP)
+			error = EIO;
+		return error;
+	}
+	(void)snprintf(draft->uuid, sizeof(draft->uuid), "%s", uuid);
+
+	/* Succeeded: the draft is filled. */
+	return 0;
+}
+
 /* Reads the bytes of the attachment at index; the caller frees them. */
 int
 mb_draft_file_bytes(
@@ -1264,79 +1357,18 @@ draft_parse(
 	const char *uuid,
 	struct mb_draft *draft)
 {
-	struct mj_value *root;
-	struct mj_value *value;
 	char name[DRAFT_NAME_ROOM];
 	unsigned char *bytes;
-	char *from_change;
 	size_t length;
-	int64_t number;
-	int valid;
 	int error;
 
-	/* The file, as JSON. */
+	/* The file, then what it says. */
 	(void)snprintf(name, sizeof(name), "%s.json", uuid);
 	error = draft_read_file(drafts, name, DRAFT_JSON_MAX, &bytes, &length);
 	if (error != 0)
 		return error;
-	root = NULL;
-	error = ol_json_parse(bytes, length, &root);
+	error = mb_draft_parse(bytes, length, uuid, draft);
 	free(bytes);
-	if (error == ENOMEM)
-		return ENOMEM;
-	if (error != 0 || root->type != MJ_OBJECT) {
-		mj_free(root);
-		return EIO;
-	}
-
-	/* Its version. */
-	error = ol_json_integer(root, "v", &number);
-	if (error == 0 && number > DRAFT_VERSION)
-		error = ENOTSUP;
-	else if (error != 0 || number != DRAFT_VERSION)
-		error = EIO;
-
-	/* The texts and the files. */
-	if (error == 0)
-		error = draft_text_read(root, "to", &draft->to);
-	if (error == 0)
-		error = draft_text_read(root, "cc", &draft->cc);
-	if (error == 0)
-		error = draft_text_read(root, "subject", &draft->subject);
-	if (error == 0)
-		error = draft_text_read(root, "body", &draft->body);
-	if (error == 0)
-		error = draft_text_read(root, "reply_id", &draft->reply_id);
-	if (error == 0)
-		error = draft_text_read(root, "reply_key", &draft->reply_key);
-	if (error == 0)
-		error = draft_parse_files(root, draft);
-
-	/* When it was saved, the doubt, and the send it comes from. */
-	if (error == 0)
-		error = ol_json_integer(root, "saved", &draft->saved);
-	value = mj_get(root, "unsure");
-	if (error == 0 && value != NULL) {
-		error = ol_json_integer(root, "unsure", &number);
-		if (error == 0 && number != 0)
-			draft->unsure = 1;
-	}
-	from_change = NULL;
-	if (error == 0)
-		error = draft_text_read(root, "from_change", &from_change);
-	if (error == 0 && from_change != NULL) {
-		valid = draft_uuid_valid(from_change);
-		if (!valid)
-			error = EIO;
-		else
-			(void)snprintf(draft->from_change, sizeof(draft->from_change), "%s", from_change);
-	}
-	free(from_change);
-	mj_free(root);
-	if (error != 0 && error != ENOMEM && error != ENOTSUP)
-		error = EIO;
-	if (error == 0)
-		(void)snprintf(draft->uuid, sizeof(draft->uuid), "%s", uuid);
 	return error;
 }
 

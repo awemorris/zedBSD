@@ -9138,6 +9138,7 @@ view_show_page(
 	size_t index;
 	uint8_t before_mark;
 	int replaced_touched;
+	int touched;
 	int leaves;
 	int split;
 	int error;
@@ -9242,7 +9243,7 @@ view_show_page(
 	memset(&after, 0, sizeof(after));
 	split = view_history_splits(view, page, step, history_index);
 	replaced_touched = 0;
-	if (split)
+	if (split || (page->history_reloaded && !leaves))
 		replaced_touched = view_history_touched(view);
 
 	/*
@@ -9315,11 +9316,15 @@ view_show_page(
 
 	/*
 	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
-	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries.
+	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries;
+	 * so is one reloaded in its place, which has the entries of the one before.
 	 */
+	touched = page->history_reloaded && !leaves && replaced_touched;
+	if (step == VIEW_STEP_KEEP && leaves)
+		touched = view->history_marks[view->history_index] == VIEW_MARK_TOUCHED;
 	if (step != VIEW_STEP_KEEP || !leaves)
 		view->history_marks[view->history_index] = 0;
-	else if (view->history_marks[view->history_index] == VIEW_MARK_TOUCHED)
+	if (touched)
 		bind_window_history_touch(view->page->window);
 
 	/* Whether the step's page is what a POST brought, and what that POST sent, which the step takes from the load. */

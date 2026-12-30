@@ -18,7 +18,7 @@ The function counts are the rows of the tables [libc](libc.md), [syscalls](sysca
 | Macro | Group | Code | Value in the tree | Functions (supported / partial / missing / n/a) | Verdict | Evidence and action |
 | --- | --- | --- | --- | --- | --- | --- |
 | `_POSIX_ADVISORY_INFO` | Advisory information | ADV | `202405L` | 4 / 0 / 0 / 0 | provided | `posix_fadvise` accepts and ignores the advice (allowed), `posix_madvise` calls `madvise`, `posix_memalign` and `posix_fallocate` work. Claim stays; the value must be `202405L` (it is). |
-| `_POSIX_CPUTIME` | Process CPU-time clocks | CPT | `(-1)` | 0 / 0 / 0 / 1 | not provided, reported | `clock_getcpuclockid` and `CLOCK_PROCESS_CPUTIME_ID` are absent. Consistent. |
+| `_POSIX_CPUTIME` | Process CPU-time clocks | CPT | `200809L` | 1 / 0 / 0 / 0 | provided | `CLOCK_PROCESS_CPUTIME_ID` and `clock_getcpuclockid` (the caller's own process only; another is `EPERM`), counted by the kernel at every context switch. A machine without a monotonic counter has no CPU-time clock (`EINVAL`). The macro is `200809L`; the standard allows `-1`, `0` or `202405L`. |
 | `_POSIX_DEVICE_CONTROL` | Device control | DC | `202405L` | 1 / 0 / 0 / 0 | provided | `posix_devctl` wraps `ioctl`; the header has the two items. Claim stays. |
 | `_POSIX_FSYNC` | File synchronization | FSC | `202405L` | 2 / 0 / 0 / 0 | provided | `fsync` is a kernel call; `aio_fsync` completes inside the call, which the standard allows. Claim stays (XSI requires it). |
 | `_POSIX_IPV6` | IPv6 | IP6 | `202405L` | 2 / 0 / 0 / 0 | provided | the kernel network stack has IPv6 for TCP, UDP and ICMP; `in6addr_any`, `in6addr_loopback` and the 32 header items are present. Claim stays. |
@@ -34,7 +34,7 @@ The function counts are the rows of the tables [libc](libc.md), [syscalls](sysca
 | `_POSIX_SYNCHRONIZED_IO` | Synchronized I/O | SIO | `202405L` | 1 / 0 / 0 / 0 | provided | `fdatasync`, `O_SYNC`, `O_DSYNC` work in the kernel, and `<stdlib.h>` shows `O_DSYNC` and `O_RSYNC`. Claim stays. |
 | `_POSIX_THREAD_ATTR_STACKADDR` | Thread stack address | TSA | `202405L` | - | provided | required by XSI. Claim stays. |
 | `_POSIX_THREAD_ATTR_STACKSIZE` | Thread stack size | TSS | `200809L` | 2 / 0 / 0 / 0 | provided | the macro is `200809L`; the standard allows `-1`, `0` or `202405L`. |
-| `_POSIX_THREAD_CPUTIME` | Thread CPU-time clocks | TCT | `(-1)` | 0 / 0 / 0 / 1 | not provided, reported | `pthread_getcpuclockid` and `CLOCK_THREAD_CPUTIME_ID` are absent. Consistent. |
+| `_POSIX_THREAD_CPUTIME` | Thread CPU-time clocks | TCT | `200809L` | 1 / 0 / 0 / 0 | provided | `CLOCK_THREAD_CPUTIME_ID` and `pthread_getcpuclockid`, counted by the kernel at every context switch. A machine without a monotonic counter has no CPU-time clock. The macro is `200809L`; the standard allows `-1`, `0` or `202405L`. |
 | `_POSIX_THREAD_PRIO_INHERIT` | Mutex priority inheritance | TPI | `(-1)` | - | not provided, reported | `pthread_mutexattr_setprotocol` is absent. Consistent. |
 | `_POSIX_THREAD_PRIO_PROTECT` | Mutex priority protection | TPP | `(-1)` | - | not provided, reported | `pthread_mutexattr_setprioceiling` and the ceiling functions are absent. Consistent. |
 | `_POSIX_THREAD_PRIORITY_SCHEDULING` | Thread execution scheduling | TPS | `(-1)` | 1 / 1 / 0 / 7 | not provided, reported | `pthread_setschedparam` accepts only `SCHED_OTHER`; the scope, policy and inherit functions are absent. Consistent. |
