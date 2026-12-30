@@ -9,9 +9,10 @@
  * The control panel of the status pill (WS192, the 2026-10-09 user
  * request): a press or a tap anywhere on the pill at the right of a bar
  * opens a glass panel under it, at the top right of that output, whose rows
- * are large enough for a finger -- the Wi-Fi switch, Bluetooth's switch,
- * the sound's mute button and slider, the input method's language and the
- * battery.  On a tablet the pill's small icons were hard to hit one by one
+ * are large enough for a finger -- at the top what is being recorded while
+ * the recording mark shows (recording-bar.c), then the Wi-Fi switch,
+ * Bluetooth's switch, the sound's mute button and slider, the input method's
+ * language and the battery.  On a tablet the pill's small icons were hard to hit one by one
  * (the user's report), so every press on the pill opens this panel (the
  * user's decision); the network's and Bluetooth's own menus open from the
  * panel's rows (their "›").
@@ -47,10 +48,11 @@
 #define STATUS_GAP		8
 #define STATUS_RADIUS		20.0f
 
-/* A row's height, the sound's (a title line over its controls), the battery's, and a row's corners. */
+/* A row's height, the sound's (a title line over its controls), the battery's, a recording's, and a row's corners. */
 #define STATUS_ROW_HEIGHT	56
 #define STATUS_SOUND_HEIGHT	96
 #define STATUS_BATTERY_HEIGHT	44
+#define STATUS_RECORDING_HEIGHT	44
 #define STATUS_ROW_RADIUS	12.0f
 
 /* The switch: its size, its knob, and the room for the "›" right of it. */
@@ -66,8 +68,8 @@
 #define STATUS_SLIDER_KNOB	28
 #define STATUS_TITLE_LINE	36
 
-/* The most rows: Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery, notifications and Settings. */
-#define STATUS_ROWS_MAX		8U
+/* The most rows: the two recordings, Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery, notifications and Settings. */
+#define STATUS_ROWS_MAX		10U
 
 /* What a row is. */
 enum status_row_kind {
@@ -78,7 +80,9 @@ enum status_row_kind {
 	STATUS_ROW_INPUT,
 	STATUS_ROW_BATTERY,
 	STATUS_ROW_NOTIFICATIONS,
-	STATUS_ROW_SETTINGS
+	STATUS_ROW_SETTINGS,
+	STATUS_ROW_MICROPHONE,
+	STATUS_ROW_RECORDED
 };
 
 /*
@@ -625,6 +629,10 @@ status_layout(
 	shows = status_shows(server);
 	status_view.row_count = 0U;
 	top = status_view.y + STATUS_PADDING;
+	if ((shows & 32U) != 0U)
+		status_add_row(STATUS_ROW_MICROPHONE, &top, STATUS_RECORDING_HEIGHT);
+	if ((shows & 64U) != 0U)
+		status_add_row(STATUS_ROW_RECORDED, &top, STATUS_RECORDING_HEIGHT);
 	status_add_row(STATUS_ROW_WIFI, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 1U) != 0U)
 		status_add_row(STATUS_ROW_BLUETOOTH, &top, STATUS_ROW_HEIGHT);
@@ -649,14 +657,16 @@ status_layout(
 
 /*
  * Tells which optional rows show, as bits: Bluetooth (1) while the bar has
- * its icon, the input method (2) while the bar has its language, and the
- * battery (4) on a machine that has one.
+ * its icon, the input method (2) while the bar has its language, the battery
+ * (4) on a machine that has one, Cloud Storage (8), and the microphone (32)
+ * and the sound (64) while their recording marks show.
  */
 static unsigned
 status_shows(
 	struct kwl_server *server)
 {
 	unsigned shows;
+	unsigned recording;
 	int width;
 
 	/* Bluetooth, while there is a controller. */
@@ -678,6 +688,13 @@ status_shows(
 	width = kwl_online_bar_width(server);
 	if (width > 0)
 		shows |= 8U;
+
+	/* What is being recorded, while the bar's mark shows it. */
+	recording = kwl_recording_bar_state();
+	if ((recording & KWL_RECORDING_MICROPHONE) != 0U)
+		shows |= 32U;
+	if ((recording & KWL_RECORDING_SOUND) != 0U)
+		shows |= 64U;
 
 	/* Succeeded: the rows that show. */
 	return shows;
@@ -1017,7 +1034,7 @@ static void
 status_log_layout(
 	void)
 {
-	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "notifications", "settings" };
+	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "notifications", "settings", "microphone", "recorded" };
 	const struct status_row *row;
 	unsigned index;
 	int32_t x;
@@ -1128,6 +1145,14 @@ status_draw_row(
 	case STATUS_ROW_SETTINGS:
 		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("Settings"), row->width - 48, dark);
 		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+		break;
+	case STATUS_ROW_MICROPHONE:
+		/* A microphone's stream runs; the row only says so (a press does nothing). */
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The microphone is in use"), row->width - 28, dark);
+		break;
+	case STATUS_ROW_RECORDED:
+		/* The sound being played is recorded; the row only says so. */
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The sound of this device is being recorded"), row->width - 28, dark);
 		break;
 	default:
 		break;

@@ -743,6 +743,10 @@ msg	Battery	Batería
 msg	Charging	Cargando
 # userland/desktop/wayland/status-panel.c:1101
 msg	Plugged in	Conectado
+# userland/desktop/wayland/status-panel.c:1151
+msg	The microphone is in use	El micrófono está en uso
+# userland/desktop/wayland/status-panel.c:1155
+msg	The sound of this device is being recorded	Se está grabando el sonido del equipo
 # userland/desktop/wayland/status-panel.c:1184, userland/desktop/wayland/volume.c:717
 msg	Sound	Sonido
 # userland/desktop/wayland/status-panel.c:1187, userland/desktop/wayland/volume.c:722
