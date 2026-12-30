@@ -6565,7 +6565,7 @@ css_motions_animation_progress(
 		/* After its end: the end of the last iteration, or where a fractional count stops. */
 		if (!animation->forwards)
 			return 0;
-		at = infinite || duration <= 0.0 ? 1.0 : (double)animation->iterations;
+		at = infinite ? 1.0 : (double)animation->iterations;
 		whole = floor(at);
 		at -= whole;
 		if (at == 0.0 && whole > 0.0) {

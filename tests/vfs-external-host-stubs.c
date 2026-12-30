@@ -170,6 +170,7 @@ void disk_release(void *disk);
 int disk_open(void *disk);
 void disk_close(void *disk);
 int disk_media_status(void *disk);
+unsigned disk_flush_lost(void *disk);
 int disk_resolve_range(void *disk, uint64_t start, uint64_t count, void **leaf, uint64_t *out_start);
 void record_lock_inode_destroy(void *inode);
 void file_async_forget(void *file);
@@ -1270,6 +1271,17 @@ disk_media_status(
 	(void)disk;
 
 	return 0;
+}
+
+/* No flush of the test's disks ever fails. */
+unsigned
+disk_flush_lost(
+	void *disk)
+{
+	(void)disk;
+
+	/* Reports no lost flush. */
+	return 0U;
 }
 
 int
