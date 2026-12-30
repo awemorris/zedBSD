@@ -190,6 +190,12 @@ pv_titlebar_input(
 		return;
 	}
 
+	/* Esc ends the search: the marks go (Find Next looks for the same words again). */
+	if (input->kind == KL_WINDOW_CONTROL_DONE && input->code == KL_TEXT_CANCELLED) {
+		pv_find_clear(app);
+		return;
+	}
+
 	/* Only Enter ends it otherwise than by leaving it. */
 	if (input->kind != KL_WINDOW_CONTROL_DONE || input->code != KL_TEXT_SUBMITTED)
 		return;
