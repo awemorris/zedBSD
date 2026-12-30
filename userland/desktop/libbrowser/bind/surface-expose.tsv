@@ -1,6 +1,6 @@
 # What zedBSD does with the interfaces of surface-chrome.tsv, one row per decision; tab separated, '#' starts a comment line.
 #   X  <name>  <eager|lazy|alias:<name>|absent>  <construct: illegal|event:<parent init>|native:<function>|script:<group>>  <instances: none|wrap|existing:<how>>
-#   M  <interface>  <member>  <stub|native:<getter>[,<setter>]|script:<group>|absent>
+#   M  <interface>  <member>  <stub|array|native:<getter>[,<setter>]|script:<group>|absent>   array: the realm's Array.prototype method (a value iterable)
 #   R  <name>  <parent: bind:<BIND_x>|surface:<name>|global:<name>|object>
 #   T  <local name>  <interface>   the SVG elements of this local name have the prototype of the interface (whose objects exist: wrap)
 # A member with no M row of an interface whose instances are none is a stub: using it throws a TypeError, as it
@@ -1067,3 +1067,62 @@ X	TrustedHTML	lazy	illegal	wrap
 R	TrustedHTML	object
 M	TrustedHTML	toJSON	script:trusted-types
 M	TrustedHTML	toString	script:trusted-types
+
+# CSS Typed OM: the values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse"
+# (parse and parseAll of CSSStyleValue are absent for now).
+X	CSSStyleValue	lazy	illegal	wrap
+X	CSSNumericValue	lazy	illegal	wrap
+X	CSSUnitValue	lazy	script:typed-om	wrap
+X	CSSMathValue	lazy	illegal	wrap
+X	CSSMathSum	lazy	script:typed-om	wrap
+X	CSSMathProduct	lazy	script:typed-om	wrap
+X	CSSMathNegate	lazy	script:typed-om	wrap
+X	CSSMathInvert	lazy	script:typed-om	wrap
+X	CSSMathMin	lazy	script:typed-om	wrap
+X	CSSMathMax	lazy	script:typed-om	wrap
+X	CSSMathClamp	lazy	script:typed-om	wrap
+X	CSSNumericArray	lazy	illegal	wrap
+R	CSSStyleValue	object
+R	CSSNumericValue	surface:CSSStyleValue
+R	CSSUnitValue	surface:CSSNumericValue
+R	CSSMathValue	surface:CSSNumericValue
+R	CSSMathSum	surface:CSSMathValue
+R	CSSMathProduct	surface:CSSMathValue
+R	CSSMathNegate	surface:CSSMathValue
+R	CSSMathInvert	surface:CSSMathValue
+R	CSSMathMin	surface:CSSMathValue
+R	CSSMathMax	surface:CSSMathValue
+R	CSSMathClamp	surface:CSSMathValue
+R	CSSNumericArray	object
+M	CSSStyleValue	toString	script:typed-om
+M	CSSStyleValue	parse	absent
+M	CSSStyleValue	parseAll	absent
+M	CSSNumericValue	add	script:typed-om
+M	CSSNumericValue	div	script:typed-om
+M	CSSNumericValue	equals	script:typed-om
+M	CSSNumericValue	max	script:typed-om
+M	CSSNumericValue	min	script:typed-om
+M	CSSNumericValue	mul	script:typed-om
+M	CSSNumericValue	sub	script:typed-om
+M	CSSNumericValue	to	script:typed-om
+M	CSSNumericValue	toSum	script:typed-om
+M	CSSNumericValue	type	script:typed-om
+M	CSSNumericValue	parse	script:typed-om-parse
+M	CSSUnitValue	value	script:typed-om
+M	CSSUnitValue	unit	script:typed-om
+M	CSSMathValue	operator	script:typed-om
+M	CSSMathSum	values	script:typed-om
+M	CSSMathProduct	values	script:typed-om
+M	CSSMathNegate	value	script:typed-om
+M	CSSMathInvert	value	script:typed-om
+M	CSSMathMin	values	script:typed-om
+M	CSSMathMax	values	script:typed-om
+M	CSSMathClamp	lower	script:typed-om
+M	CSSMathClamp	value	script:typed-om
+M	CSSMathClamp	upper	script:typed-om
+M	CSSNumericArray	entries	array
+M	CSSNumericArray	keys	array
+M	CSSNumericArray	values	array
+M	CSSNumericArray	forEach	array
+M	CSSNumericArray	length	script:typed-om
+M	CSSNumericArray	@@iterator	array
