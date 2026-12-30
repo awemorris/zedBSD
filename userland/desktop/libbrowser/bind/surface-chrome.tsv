@@ -1362,6 +1362,7 @@ I	PerformanceTiming	Object	0	illegal
 I	PerformanceServerTiming	Object	0	illegal
 I	PerformanceResourceTiming	PerformanceEntry	0	illegal
 I	PerformanceNavigationTiming	PerformanceResourceTiming	0	illegal
+I	PerformanceEventTiming	PerformanceEntry	0	illegal
 I	PerformanceNavigation	Object	0	illegal
 I	PerformanceMeasure	PerformanceEntry	0	illegal
 I	PerformanceLongTaskTiming	PerformanceEntry	0	illegal
@@ -2424,6 +2425,13 @@ P	PerformanceNavigationTiming	criticalCHRestart	attr	-	DOMHighResTimeStamp
 P	PerformanceNavigationTiming	activationStart	attr	-	DOMHighResTimeStamp
 P	PerformanceNavigationTiming	toJSON	op	0	-
 P	PerformanceNavigationTiming	constructor	op	0	-
+P	PerformanceEventTiming	processingStart	attr	-	DOMHighResTimeStamp
+P	PerformanceEventTiming	processingEnd	attr	-	DOMHighResTimeStamp
+P	PerformanceEventTiming	cancelable	attr	-	boolean
+P	PerformanceEventTiming	target	attr	-	Node?
+P	PerformanceEventTiming	interactionId	attr	-	unsigned long long
+P	PerformanceEventTiming	toJSON	op	0	-
+P	PerformanceEventTiming	constructor	op	0	-
 P	PerformanceNavigationTiming	notRestoredReasons	attr	-	NotRestoredReasons?
 P	PerformanceNavigation	type	attr	-	unsigned short
 P	PerformanceNavigation	redirectCount	attr	-	unsigned short
