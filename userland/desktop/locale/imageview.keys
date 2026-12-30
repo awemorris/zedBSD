@@ -40,6 +40,7 @@ msg	All Files
 msg	The file chooser could not be shown.
 msg	Moved to the Trash
 msg	The image could not be moved to the Trash.
+msg	Already in the Trash
 msg	The application could not be started.
 msg	There is another file with that name.
 msg	The image is no longer in the Trash.

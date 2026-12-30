@@ -41,6 +41,7 @@ msg	{1} — Image Viewer	{1} — 画像ビューア
 msg	The file chooser could not be shown.	ファイルを選ぶ画面を表示できませんでした。
 msg	Moved to the Trash	ゴミ箱に入れました
 msg	The image could not be moved to the Trash.	画像をゴミ箱に入れられませんでした。
+msg	Already in the Trash	すでにゴミ箱にあります
 msg	The application could not be started.	アプリケーションを起動できませんでした。
 msg	There is another file with that name.	同じ名前の別のファイルがあります。
 msg	The image is no longer in the Trash.	画像はもうゴミ箱にありません。

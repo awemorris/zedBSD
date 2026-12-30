@@ -202,6 +202,54 @@ given back only once the SFTP client took all of a piece of data.
 `tests/remote-sftp-connect-host-test.sh` checks the sign-in on the loopback
 against the host's `sshd` and against one built from zedBSD's sources.
 
+## The SFTP backend
+
+`sftp.c` is the table of the port and `sftp-request.c` what its files share;
+the server object is the place of the sign-in.  `backends.c` lists the tables.
+This is the reading side; every function that changes the server answers
+`EOPNOTSUPP`.
+
+A status becomes an errno in one place:
+
+| Status | errno |
+| --- | --- |
+| `NO_SUCH_FILE` | `ENOENT` |
+| `PERMISSION_DENIED` | `EACCES` |
+| `BAD_MESSAGE` | `EINVAL` |
+| `OP_UNSUPPORTED` | `EOPNOTSUPP` |
+| `NO_CONNECTION`, `CONNECTION_LOST` | `ENOTCONN` |
+| `FAILURE` and any other | `EIO` |
+
+The server's words go into the call's detail, at most 255 bytes without
+splitting a character, other bytes as `?`.  Where version 3 says only that
+something failed, one more request tells why: a folder that cannot be opened
+whose name is a file is `ENOTDIR`, and a `FAILURE` on a followed name that is
+a link is `ELOOP`.  A server that tells no permissions says nothing of the
+kind: the top is a folder, any other name is neither.  A name of a list that
+is empty, `.`, `..` or has a `/` is left out.
+
+- A list keeps two `READDIR`s under way until the second brought names, then
+  eight, so a small folder costs no more than two questions and a big one does
+  not wait for each round trip.
+- A read keeps up to 32 `READ`s of the server's size under way (2 MiB at
+  most) and gives the bytes to the caller in their order.  It leaves places to
+  other callers once it has one under way.  A server that cuts an answer is
+  asked for the rest, unless the answer ends at the size the open told, which
+  is the end of the file.  A range that starts past that size ends there, as
+  the server does not say where the file ends.  An empty answer short of the
+  end is `EIO`.
+- Only a file is opened: a folder is `EISDIR`, and a pipe, a socket or a device
+  is `EOPNOTSUPP` without an `OPEN`, which could stop the server's program.
+- Closing asks the attributes and closes in one round trip.  The close is sent
+  also when the call has ended.
+- A request whose caller gave up is left; a handle that arrives for it later is
+  closed.
+- Space is the `statvfs@openssh.com` extension of the top; without it
+  `EOPNOTSUPP`.
+
+`tests/remote-sftp-host-test.sh` checks it against servers on the loopback,
+among them one that answers badly and one whose extensions are refused.
+
 ## Names
 
 Names are strings of bytes and are carried as they are, UTF-8 or not; neither

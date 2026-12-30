@@ -46,6 +46,9 @@
 /* How many touch inputs wait for the main loop at most. */
 #define NOTES_TOUCH_EVENTS	256U
 
+/* How many wheel's and touch pad's inputs wait for the main loop at most. */
+#define NOTES_AXES		32U
+
 /*
  * What a press changed of the tools (notes_ui_tools_press()): a tool was
  * chosen (logged), the strip of drawing tools opened, closed.
@@ -163,6 +166,11 @@
 #define NOTES_ACTION_COPY		69U
 #define NOTES_ACTION_PASTE		70U
 #define NOTES_ACTION_SELECT_ALL		71U
+
+/* The page zoomed a step in or out, or back to the whole page. */
+#define NOTES_ACTION_ZOOM_IN		72U
+#define NOTES_ACTION_ZOOM_OUT		73U
+#define NOTES_ACTION_ZOOM_WHOLE		74U
 
 /*
  * The pipelines a draw uses (render.c).  The first five are made with the
@@ -297,6 +305,10 @@ struct notes_window {
 	struct notes_touch_event touches[NOTES_TOUCH_EVENTS];
 	unsigned touch_count;
 
+	/* The wheel's and the touch pad's inputs not yet taken by the main loop, oldest first. */
+	struct kl_window_event axes[NOTES_AXES];
+	unsigned axis_count;
+
 	/* Whether the window shows the menus (menu.c; not without the System Menu). */
 	int menu_shown;
 
@@ -402,6 +414,9 @@ struct notes_ui_state {
 	/* The drawing tool used last (its NOTES_ACTION_*), and whether the strip of drawing tools is open. */
 	unsigned draw_tool;
 	int draws_open;
+
+	/* Whether the page is zoomed past the whole, which Zoom Out and Whole Page undo. */
+	int zoomed;
 };
 
 /*

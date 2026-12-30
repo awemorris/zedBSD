@@ -136,6 +136,7 @@ static void apply_answer(void);
 static void test_delete(void);
 static void test_move(void);
 static void test_side_menu(void);
+static void test_file_menu(void);
 static void write_picture(const char *name, int pixel_width, int pixel_height);
 
 /* The appearance the test says the desktop has. */
@@ -1708,6 +1709,81 @@ test_side_menu(void)
 	check(chosen.kind == LIBRARY_ACT_MENU && view.menu_side && view.place == (int)BOOKMARK_ROOT, "e8 a long press asks too, and goes nowhere");
 }
 
+/* The button beside the search that reads and writes a file of bookmarks, and what is said after. */
+static void
+test_file_menu(void)
+{
+	struct kl_menu_entry rows[LIBRARY_MENU_ROWS];
+	struct library_act act;
+	size_t count;
+	int x;
+	int y;
+
+	/* The button at the right of the bookmarks' search asks for its menu. */
+	marks_start();
+	x = width - 8 - 12 - style.theme->control_height / 2;
+	y = 8 + 12 + style.theme->control_height / 2;
+	memset(&chosen, 0, sizeof(chosen));
+	click(x, y);
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(chosen.kind == LIBRARY_ACT_MENU && count == 2U && strcmp(rows[0].label, "Import...") == 0 && strcmp(rows[1].label, "Export...") == 0,
+	    "h1 the button's menu reads and writes a file");
+	library_view_menu(&view, LIBRARY_MENU_IMPORT, &act);
+	check(act.kind == LIBRARY_ACT_IMPORT, "h2 Import... asks for a file to read");
+	library_view_menu(&view, LIBRARY_MENU_EXPORT, &act);
+	check(act.kind == LIBRARY_ACT_EXPORT, "h1 Export... asks for a file to write");
+
+	/* A row's menu is the row's again after it. */
+	library_view_context(&view, MAIN_X, row_y(2));
+	frames();
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(count > 2U && strcmp(rows[0].label, "Open") == 0, "h1 a row's menu is not the button's");
+
+	/* While a file is in hand the button does nothing. */
+	view.choosing = 1;
+	view.redraw = 1;
+	frames();
+	memset(&chosen, 0, sizeof(chosen));
+	click(x, y);
+	check(chosen.kind == LIBRARY_ACT_NONE, "h1 and none while a file is chosen or read");
+
+	/* What a reading did is said under the search, and the next input takes it away. */
+	library_view_imported(&view, BOOKMARK_IMPORTED, 1U);
+	frames();
+	check(view.choosing == 0 && find("1 bookmark was imported.") != NULL, "h14 one bookmark imported is said");
+	library_view_imported(&view, BOOKMARK_IMPORTED, 3U);
+	frames();
+	check(find("3 bookmarks were imported.") != NULL, "h14 and several");
+	write_picture("bookmarks-imported", width, height);
+	library_view_quiet(&view);
+	frames();
+	check(find("3 bookmarks were imported.") == NULL, "h14 until the person does something");
+	library_view_imported(&view, BOOKMARK_IMPORT_TOO_MANY, 0U);
+	frames();
+	check(find("There are too many bookmarks in this file.") != NULL, "h9 too many");
+	library_view_imported(&view, BOOKMARK_IMPORT_NONE, 0U);
+	frames();
+	check(find("No bookmarks were found in this file.") != NULL, "h10 none");
+	library_view_imported(&view, BOOKMARK_IMPORT_UNREADABLE, 0U);
+	frames();
+	check(find("The file could not be read.") != NULL, "h11 unreadable");
+	library_view_imported(&view, BOOKMARK_IMPORT_FAILED, 0U);
+	frames();
+	check(find("The bookmarks could not be imported.") != NULL, "h12 any other failure");
+	library_view_exported(&view, EIO);
+	frames();
+	check(find("The bookmarks could not be exported.") != NULL, "h1 a writing that failed is said");
+	library_view_exported(&view, 0);
+	frames();
+	check(view.message[0] == '\0' && view.notice[0] == '\0', "h1 and a success says nothing");
+
+	/* The history has no such button. */
+	click_words("History");
+	memset(&chosen, 0, sizeof(chosen));
+	click(x, y);
+	check(chosen.kind != LIBRARY_ACT_MENU, "h1 the history has no such button");
+}
+
 /* Writes the canvas's pixels as a PPM picture. */
 static void
 write_picture(
@@ -1758,6 +1834,7 @@ main(
 		test_open();
 		test_remove();
 		test_menu();
+		test_file_menu();
 		test_clear();
 		test_pictures();
 		test_bookmarks();

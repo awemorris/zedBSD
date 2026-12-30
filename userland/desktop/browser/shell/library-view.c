@@ -91,6 +91,7 @@ struct library_layout {
 	struct kl_rect toggle;		/* History or Bookmarks, without the left panel */
 	struct kl_rect search;
 	struct kl_rect button;		/* Clear History... in the history, New Folder in the bookmarks */
+	struct kl_rect more;		/* the menu of the bookmarks' file, at the right (none in the history) */
 	struct kl_rect list;
 };
 
@@ -108,6 +109,7 @@ static int view_row_host(const struct kl_style *style, const char *url, int inne
 static void view_clear_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
 static void view_folder_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
 static void view_message_line(const struct library_view *view, const struct kl_style *style, const struct library_layout *layout);
+static void view_more_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect, struct library_act *act);
 static void view_target_check(struct library_view *view);
 static int view_list_focused(const struct kl_ui *ui);
 static size_t view_menu_bookmark(struct library_view *view, struct kl_menu_entry *rows);
@@ -370,6 +372,7 @@ library_view_go(
 	view->sheet_sent = 0;
 	view->removed_row = -1;
 	view->message[0] = '\0';
+	view->notice[0] = '\0';
 	view->opening = LIBRARY_ACT_NONE;
 	view->menu_wanted = 0;
 	view->chosen_id = 0U;
@@ -509,6 +512,8 @@ library_view_draw(
 			view_clear_button(view, ui, style, &layout.button);
 		else
 			view_folder_button(view, ui, style, &layout.button);
+		if (view->place != LIBRARY_PLACE_HISTORY)
+			view_more_button(view, ui, style, &layout.more, act);
 
 		/* Why the last removal or change failed. */
 		view_message_line(view, style, &layout);
@@ -771,6 +776,63 @@ library_view_answer(
 }
 
 /*
+ * Says what a reading of a file of bookmarks did: how many pages came in, or
+ * why none did.
+ */
+void
+library_view_imported(
+	struct library_view *view,
+	enum bookmark_import outcome,
+	size_t imported)
+{
+	char number[32];
+	const char *words;
+	int failed;
+
+	/* The reading is over. */
+	view->choosing = 0;
+	view->redraw = 1;
+	view->message[0] = '\0';
+	view->notice[0] = '\0';
+
+	/* A success says how many in the ordinary ink. */
+	if (outcome == BOOKMARK_IMPORTED) {
+		(void)snprintf(number, sizeof(number), "%zu", imported);
+		words = kl_trn("{1} bookmark was imported.", "{1} bookmarks were imported.", (unsigned long)imported);
+		failed = kl_tr_format(view->notice, sizeof(view->notice), words, number, (const char *)NULL);
+		if (failed != 0)
+			(void)snprintf(view->notice, sizeof(view->notice), "%s bookmarks were imported.", number);
+		return;
+	}
+
+	/* A failure says why, as the other failures are said. */
+	words = kl_tr("The bookmarks could not be imported.");
+	if (outcome == BOOKMARK_IMPORT_TOO_MANY)
+		words = kl_tr("There are too many bookmarks in this file.");
+	if (outcome == BOOKMARK_IMPORT_NONE)
+		words = kl_tr("No bookmarks were found in this file.");
+	if (outcome == BOOKMARK_IMPORT_UNREADABLE)
+		words = kl_tr("The file could not be read.");
+	(void)snprintf(view->message, sizeof(view->message), "%s", words);
+}
+
+/*
+ * Says a writing of the bookmarks failed; a success says nothing.
+ */
+void
+library_view_exported(
+	struct library_view *view,
+	int error)
+{
+	view->choosing = 0;
+	view->redraw = 1;
+	view->notice[0] = '\0';
+	view->message[0] = '\0';
+	if (error != 0)
+		(void)snprintf(view->message, sizeof(view->message), "%s", kl_tr("The bookmarks could not be exported."));
+}
+
+/*
  * The person does something new: the last failure's word goes.
  */
 void
@@ -778,9 +840,10 @@ library_view_quiet(
 	struct library_view *view)
 {
 	/* Nothing said. */
-	if (view->message[0] == '\0')
+	if (view->message[0] == '\0' && view->notice[0] == '\0')
 		return;
 	view->message[0] = '\0';
+	view->notice[0] = '\0';
 	view->redraw = 1;
 }
 
@@ -819,6 +882,11 @@ library_view_menu_rows(
 	/* A menu needs a row and the room for its rows. */
 	if (capacity < LIBRARY_MENU_ROWS)
 		return 0U;
+	if (view->menu_more) {
+		view_menu_row(rows, 0U, KL_MENU_ITEM_NORMAL, kl_tr("Import..."), LIBRARY_MENU_IMPORT);
+		view_menu_row(rows, 1U, KL_MENU_ITEM_NORMAL, kl_tr("Export..."), LIBRARY_MENU_EXPORT);
+		return 2U;
+	}
 	if (view->menu_side) {
 		count = view_menu_folder(view, rows);
 		return count;
@@ -903,6 +971,12 @@ library_view_menu(
 			library_sheet_move(view, marked->id);
 		else
 			view_remove(view, marked->id, view->list.selected);
+		break;
+	case LIBRARY_MENU_IMPORT:
+		act->kind = LIBRARY_ACT_IMPORT;
+		break;
+	case LIBRARY_MENU_EXPORT:
+		act->kind = LIBRARY_ACT_EXPORT;
 		break;
 	case LIBRARY_MENU_FOLDER_RENAME:
 	case LIBRARY_MENU_FOLDER_DELETE:
@@ -1050,6 +1124,18 @@ view_layout(
 		left += layout->toggle.width + LIBRARY_GAP;
 	}
 
+	/* At the far right of the bookmarks, the menu of their file. */
+	layout->more.y = layout->toggle.y;
+	layout->more.width = 0;
+	layout->more.height = style->theme->control_height;
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		layout->more.width = style->theme->control_height;
+		right -= layout->more.width;
+	}
+	layout->more.x = right;
+	if (view->place != LIBRARY_PLACE_HISTORY)
+		right -= LIBRARY_GAP;
+
 	/* At the right, the button that asks what to clear, or that makes a folder. */
 	layout->button.y = layout->toggle.y;
 	layout->button.height = style->theme->control_height;
@@ -1069,7 +1155,7 @@ view_layout(
 	/* The list takes the rest; its scroll bar stands in the padding. */
 	layout->list.x = layout->panel.x + LIBRARY_PADDING;
 	layout->list.y = layout->search.y + layout->search.height + LIBRARY_GAP;
-	if (view->message[0] != '\0')
+	if (view->message[0] != '\0' || view->notice[0] != '\0')
 		layout->list.y += style->theme->row_height;
 	layout->list.width = inner + LIBRARY_ROW_BAR;
 	layout->list.height = layout->panel.y + layout->panel.height - LIBRARY_PADDING - layout->list.y;
@@ -1279,7 +1365,7 @@ view_folder_button(
 	library_sheet_folder(view, (uint32_t)view->place);
 }
 
-/* Writes why the last removal or change failed, in a line under the search. */
+/* Writes why the last removal or change failed, or what a reading of a file did, in a line under the search. */
 static void
 view_message_line(
 	const struct library_view *view,
@@ -1287,16 +1373,52 @@ view_message_line(
 	const struct library_layout *layout)
 {
 	struct kl_rect area;
+	const char *words;
+	kl_color ink;
 
-	/* Nothing to say. */
-	if (view->message[0] == '\0')
+	/* A failure in its own ink, else what was done; nothing to say otherwise. */
+	words = view->message;
+	ink = style->theme->danger;
+	if (words[0] == '\0') {
+		words = view->notice;
+		ink = style->theme->text_secondary;
+	}
+	if (words[0] == '\0')
 		return;
 
 	area = layout->search;
 	area.y += layout->search.height + LIBRARY_GAP;
 	area.height = style->theme->row_height;
 	(void)kl_text_draw_fit(style->text, style->canvas, area.x + LIBRARY_ROW_PAD, kl_text_center(LIBRARY_TEXT_TITLE, area.y, area.height),
-	    view->message, LIBRARY_TEXT_TITLE, 0, layout->list.width - LIBRARY_ROW_BAR - 2 * LIBRARY_ROW_PAD, style->theme->danger);
+	    words, LIBRARY_TEXT_TITLE, 0, layout->list.width - LIBRARY_ROW_BAR - 2 * LIBRARY_ROW_PAD, ink);
+}
+
+/* Draws the button whose menu reads and writes a file of bookmarks. */
+static void
+view_more_button(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *rect,
+	struct library_act *act)
+{
+	unsigned flags;
+	int pressed;
+
+	/* Faded while the bookmarks are not read, a change waits or a file is in hand. */
+	flags = 0U;
+	if (view->bookmarks == NULL || view->changing || view->choosing)
+		flags = KL_BUTTON_DISABLED;
+	pressed = kl_icon_button(ui, style, LIBRARY_ID_MORE, 0U, rect, KL_ICON_DOWN, LIBRARY_ICON_SIZE, flags);
+	if (!pressed)
+		return;
+
+	/* Its menu, under it. */
+	view->menu_more = 1;
+	view->menu_side = 0;
+	act->kind = LIBRARY_ACT_MENU;
+	act->x = rect->x;
+	act->y = rect->y + rect->height;
 }
 
 /* Takes away a sheet whose item (or folder to add to) the new bookmarks no longer have. */
@@ -2150,6 +2272,7 @@ view_context_take(
 		gap = LIBRARY_GLASS_GAP;
 	view_columns(view, width, height, gap, &side, &panel);
 	view->menu_side = 0;
+	view->menu_more = 0;
 	if (side.width > 0 && view->menu_x < side.x + side.width) {
 		found = library_side_row_at(view, style, &side, view->menu_x, view->menu_y, &view->side_menu);
 		if (!found)
