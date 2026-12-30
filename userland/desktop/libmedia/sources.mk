@@ -21,6 +21,7 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/encoder.c \
 	userland/desktop/libmedia/h264/vkvideo-enc.c \
 	userland/desktop/libmedia/h264/h264sw-enc.c \
+	userland/desktop/libmedia/h264/h264enc-band.c \
 	userland/desktop/libmedia/h264/h264enc-bits.c \
 	userland/desktop/libmedia/h264/h264enc-mb.c \
 	userland/desktop/libmedia/h264/h264enc-residual.c \

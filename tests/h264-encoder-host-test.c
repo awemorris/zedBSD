@@ -15,14 +15,17 @@
  *
  * The streams cover text, a scrolling page, a moving pattern and noise, in
  * two sizes (one not a multiple of 16), NV12 and I420, three quantizers,
- * with forced key pictures and high quality pictures among them.  A last
- * case fills a picture too large for the encoder's buffer and expects
- * ENOBUFS, and after it a key picture.
+ * with forced key pictures and high quality pictures among them, each coded
+ * by one thread, so in one slice.  A last case takes a large picture of noise
+ * in four bands, then leaves one band too little room and expects ENOBUFS,
+ * and after it a key picture.
  *
  *	h264-encoder-host-test --scenes DIRECTORY
  *	h264-encoder-host-test --check DIRECTORY
  *	h264-encoder-host-test --recon DIRECTORY
  *	h264-encoder-host-test --colour DIRECTORY
+ *	h264-encoder-host-test --bands DIRECTORY THREADS
+ *	h264-encoder-host-test --bands-check DIRECTORY
  *
  * The first writes, for scenes of pictures that hardly change, the stream
  * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
@@ -34,6 +37,13 @@
  * compares byte by byte with ffmpeg's decoding.  --colour writes streams with
  * a colour description and one without (signal-NAME.h264), which the script
  * reads with ffprobe.
+ *
+ * --bands codes a scrolling page, with a moving pattern of colour behind it in
+ * the second half, with THREADS threads into band.h264, keeps the pictures as sent (band.yuv) and as the
+ * encoder reconstructed them (band.rec.yuv), and checks that each access unit
+ * has a slice for each thread.  The script runs it twice for each number of
+ * threads, and --bands-check compares ffmpeg's decoding (band.dec.yuv) with
+ * both.
  */
 
 #include "userland/desktop/libmedia/h264/h264enc-mb.h"
@@ -85,6 +95,11 @@
 #define TEST_RECON_FRAMES	8U
 #define TEST_RECON_QUANTIZERS	7U
 
+/* The size and the pictures of the streams in bands, 32 rows of macroblocks: enough for the most bands. */
+#define TEST_BAND_WIDTH		320U
+#define TEST_BAND_HEIGHT	512U
+#define TEST_BAND_FRAMES	12U
+
 /* One scene: its name, size, input form, quantizer and number of pictures. */
 struct test_scene {
 	const char *name;
@@ -102,6 +117,11 @@ static void test_picture(uint8_t *luma, uint8_t *chroma, unsigned width, unsigne
 static void test_stream(FILE *output, unsigned width, unsigned height, unsigned input, unsigned qp, unsigned kind);
 static void test_large(void);
 static struct media_encoder *test_open(unsigned width, unsigned height, unsigned input, unsigned qp);
+static void *test_open_state(unsigned width, unsigned height, unsigned input, unsigned qp, unsigned threads);
+static unsigned test_slices(const uint8_t *data, size_t size);
+static void test_keep(FILE *kept, const struct h264sw_enc *encoder);
+static int test_bands(const char *directory, unsigned threads);
+static int test_bands_check(const char *directory);
 static int test_scenes(const char *directory);
 static void test_scene_stream(const char *directory, unsigned scene);
 static void test_scene_picture(uint8_t *luma, uint8_t *chroma, unsigned scene, unsigned frame);
@@ -151,6 +171,15 @@ main(
 	int order;
 	int status;
 
+	/* The streams in bands. */
+	if (argc == 4) {
+		order = strcmp(argv[1], "--bands");
+		if (order == 0) {
+			status = test_bands(argv[2], (unsigned)atoi(argv[3]));
+			return status;
+		}
+	}
+
 	/* The scenes, or their check. */
 	if (argc == 3) {
 		order = strcmp(argv[1], "--scenes");
@@ -171,6 +200,11 @@ main(
 		order = strcmp(argv[1], "--colour");
 		if (order == 0) {
 			status = test_colour(argv[2]);
+			return status;
+		}
+		order = strcmp(argv[1], "--bands-check");
+		if (order == 0) {
+			status = test_bands_check(argv[2]);
 			return status;
 		}
 	}
@@ -334,6 +368,7 @@ test_open(
 	config.qp = qp;
 	config.input = input;
 	config.allow = MEDIA_ENCODER_SOFTWARE;
+	config.thread_count = 1U;
 	encoder = NULL;
 	error = media_encoder_create(&config, &encoder);
 	if (error != 0) {
@@ -435,16 +470,22 @@ test_stream(
 	free(planar);
 }
 
-/* A picture of noise too large for the encoder's buffer is ENOBUFS. */
+/*
+ * A large picture of noise fits the bands' buffers; a band with too little
+ * room for its slice is ENOBUFS, and the picture after it a key picture.
+ */
 static void
 test_large(
 	void)
 {
-	struct media_encoder *encoder;
 	struct media_encoder_picture picture;
 	struct media_encoded packet;
+	struct h264sw_enc *encoder;
 	uint8_t *luma;
 	uint8_t *chroma;
+	void *state;
+	size_t room;
+	unsigned slices;
 	int error;
 
 	/* A picture of noise. */
@@ -459,20 +500,37 @@ test_large(
 	picture.stride[0] = TEST_LARGE_WIDTH;
 	picture.stride[1] = TEST_LARGE_WIDTH;
 
-	/* Its access unit does not fit the encoder's buffer. */
-	encoder = test_open(TEST_LARGE_WIDTH, TEST_LARGE_HEIGHT, MEDIA_ENCODER_INPUT_NV12, 10U);
-	error = media_encoder_send(encoder, &picture, 0, 0U);
-	if (error != ENOBUFS) {
-		printf("large picture: error %d, not ENOBUFS\n", error);
+	/* Its access unit fits the four bands' buffers. */
+	state = test_open_state(TEST_LARGE_WIDTH, TEST_LARGE_HEIGHT, MEDIA_ENCODER_INPUT_NV12, 10U, 4U);
+	encoder = state;
+	error = media_h264sw_encoder_ops.send(state, &picture, 0, 0U);
+	if (error == 0)
+		error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+	if (error != 0) {
+		printf("large picture: error %d\n", error);
 		test_failures++;
+	} else {
+		slices = test_slices(packet.data, packet.size);
+		printf("large picture: %zu bytes in %u slices\n", packet.size, slices);
+		if (slices != 4U)
+			test_failures++;
 	}
 
+	/* The second band cannot hold its slice of the next picture. */
+	room = encoder->bands[1].room;
+	encoder->bands[1].room = 64U;
+	test_picture(luma, chroma, TEST_LARGE_WIDTH, TEST_LARGE_HEIGHT, TEST_NOISE, 1U);
+	error = media_h264sw_encoder_ops.send(state, &picture, 33333, 0U);
+	if (error != ENOBUFS) {
+		printf("band without room: error %d, not ENOBUFS\n", error);
+		test_failures++;
+	}
+	encoder->bands[1].room = room;
+
 	/* The picture after the one that failed starts again from a key picture. */
-	memset(luma, 100, (size_t)TEST_LARGE_WIDTH * TEST_LARGE_HEIGHT);
-	memset(chroma, 128, (size_t)TEST_LARGE_WIDTH * TEST_LARGE_HEIGHT / 2U);
-	error = media_encoder_send(encoder, &picture, 33333, 0U);
+	error = media_h264sw_encoder_ops.send(state, &picture, 66666, 0U);
 	if (error == 0)
-		error = media_encoder_receive(encoder, 0U, &packet);
+		error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
 	if (error != 0) {
 		printf("picture after ENOBUFS: error %d\n", error);
 		test_failures++;
@@ -480,7 +538,9 @@ test_large(
 		printf("picture after ENOBUFS: not a key picture\n");
 		test_failures++;
 	}
-	media_encoder_close(encoder);
+
+	/* The encoder and the pictures go. */
+	media_h264sw_encoder_ops.close(state);
 	free(luma);
 	free(chroma);
 }
@@ -856,7 +916,6 @@ test_recon_stream(
 	FILE *kept;
 	void *state;
 	size_t size;
-	size_t row;
 	unsigned frame;
 	unsigned kind;
 	unsigned flags;
@@ -883,6 +942,7 @@ test_recon_stream(
 	config.height = TEST_RECON_HEIGHT;
 	config.qp = qp;
 	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.thread_count = 1U;
 	error = media_h264sw_encoder_ops.open(&config, &state);
 	if (error != 0) {
 		printf("recon qp %u: open error %d\n", qp, error);
@@ -919,12 +979,7 @@ test_recon_stream(
 			break;
 		}
 		fwrite(packet.data, 1, packet.size, stream);
-		for (row = 0; row < TEST_RECON_HEIGHT; row++)
-			fwrite(encoder->ref_y + row * encoder->stride_y, 1, TEST_RECON_WIDTH, kept);
-		for (row = 0; row < TEST_RECON_HEIGHT / 2U; row++)
-			fwrite(encoder->ref_u + row * encoder->stride_c, 1, TEST_RECON_WIDTH / 2U, kept);
-		for (row = 0; row < TEST_RECON_HEIGHT / 2U; row++)
-			fwrite(encoder->ref_v + row * encoder->stride_c, 1, TEST_RECON_WIDTH / 2U, kept);
+		test_keep(kept, encoder);
 	}
 
 	/* The encoder, the files and the pictures go. */
@@ -1040,4 +1095,290 @@ test_colour_stream(
 	fclose(stream);
 	free(luma);
 	free(chroma);
+}
+
+/* Opens the back end itself at a constant quantizer, so that its state can be read. */
+static void *
+test_open_state(
+	unsigned width,
+	unsigned height,
+	unsigned input,
+	unsigned qp,
+	unsigned threads)
+{
+	struct media_encoder_config config;
+	void *state;
+	int error;
+
+	/* The configuration of a recording with the threads asked for. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = width;
+	config.height = height;
+	config.qp = qp;
+	config.input = input;
+	config.thread_count = threads;
+	error = media_h264sw_encoder_ops.open(&config, &state);
+	if (error != 0) {
+		printf("open %ux%u: error %d\n", width, height, error);
+		exit(2);
+	}
+
+	/* Succeeded: the back end's encoder. */
+	return state;
+}
+
+/* Counts the slices (NAL units of types 1 and 5) of an access unit in Annex B. */
+static unsigned
+test_slices(
+	const uint8_t *data,
+	size_t size)
+{
+	size_t at;
+	unsigned type;
+	unsigned slices;
+
+	/* Each start code, which no escaped NAL unit holds inside it. */
+	slices = 0U;
+	for (at = 0U; at + 3U < size; at++) {
+		if (data[at] != 0U || data[at + 1U] != 0U || data[at + 2U] != 1U)
+			continue;
+		type = data[at + 3U] & 31U;
+		if (type == 1U || type == 5U)
+			slices++;
+	}
+
+	/* Succeeded: the slices found. */
+	return slices;
+}
+
+/* Writes the encoder's reconstruction, cropped to the picture's size, as one I420 picture. */
+static void
+test_keep(
+	FILE *kept,
+	const struct h264sw_enc *encoder)
+{
+	size_t row;
+
+	/* The luma, then Cb and Cr. */
+	for (row = 0; row < encoder->height; row++)
+		fwrite(encoder->ref_y + row * encoder->stride_y, 1, encoder->width, kept);
+	for (row = 0; row < encoder->height / 2U; row++)
+		fwrite(encoder->ref_u + row * encoder->stride_c, 1, encoder->width / 2U, kept);
+	for (row = 0; row < encoder->height / 2U; row++)
+		fwrite(encoder->ref_v + row * encoder->stride_c, 1, encoder->width / 2U, kept);
+}
+
+/*
+ * Encodes a scrolling page, its colour grey and then a moving pattern, with
+ * forced key pictures and a high quality one, and keeps the stream, the
+ * pictures sent and the reconstructions in the directory.
+ */
+static int
+test_bands(
+	const char *directory,
+	unsigned threads)
+{
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	struct h264sw_enc *encoder;
+	const uint8_t *sets;
+	char path[1024];
+	uint8_t *luma;
+	uint8_t *chroma;
+	uint8_t *planar;
+	uint8_t *pattern;
+	FILE *stream;
+	FILE *sent;
+	FILE *kept;
+	void *state;
+	size_t size;
+	size_t index;
+	size_t chroma_size;
+	unsigned expected;
+	unsigned slices;
+	unsigned frame;
+	unsigned flags;
+	int error;
+
+	/* The buffers: the luma, NV12's chroma, the two planes of I420, and a pattern whose colour is taken. */
+	chroma_size = (size_t)TEST_BAND_WIDTH * TEST_BAND_HEIGHT / 4U;
+	luma = malloc((size_t)TEST_BAND_WIDTH * TEST_BAND_HEIGHT);
+	chroma = malloc(2U * chroma_size);
+	planar = malloc(2U * chroma_size);
+	pattern = malloc((size_t)TEST_BAND_WIDTH * TEST_BAND_HEIGHT);
+	if (luma == NULL || chroma == NULL || planar == NULL || pattern == NULL)
+		exit(2);
+
+	/* The three files. */
+	snprintf(path, sizeof(path), "%s/band.h264", directory);
+	stream = fopen(path, "wb");
+	snprintf(path, sizeof(path), "%s/band.yuv", directory);
+	sent = fopen(path, "wb");
+	snprintf(path, sizeof(path), "%s/band.rec.yuv", directory);
+	kept = fopen(path, "wb");
+	if (stream == NULL || sent == NULL || kept == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* The encoder and its parameter sets. */
+	state = test_open_state(TEST_BAND_WIDTH, TEST_BAND_HEIGHT, MEDIA_ENCODER_INPUT_NV12, 26U, threads);
+	encoder = state;
+	error = media_h264sw_encoder_ops.parameter_sets(state, &sets, &size);
+	if (error != 0) {
+		printf("bands: parameter sets error %d\n", error);
+		exit(2);
+	}
+	fwrite(sets, 1, size, stream);
+
+	/* The picture has rows for the most bands, so there is one for each thread up to them. */
+	expected = threads;
+	if (expected > H264ENC_BANDS_MAX)
+		expected = H264ENC_BANDS_MAX;
+
+	/* Each picture: kept as sent, encoded, and its reconstruction kept. */
+	for (frame = 0; frame < TEST_BAND_FRAMES; frame++) {
+		test_picture(luma, chroma, TEST_BAND_WIDTH, TEST_BAND_HEIGHT, TEST_SCROLL, frame);
+		if (frame >= TEST_BAND_FRAMES / 2U)
+			test_picture(pattern, chroma, TEST_BAND_WIDTH, TEST_BAND_HEIGHT, TEST_PATTERN, frame);
+		for (index = 0; index < chroma_size; index++) {
+			planar[index] = chroma[index * 2U];
+			planar[chroma_size + index] = chroma[index * 2U + 1U];
+		}
+		fwrite(luma, 1, (size_t)TEST_BAND_WIDTH * TEST_BAND_HEIGHT, sent);
+		fwrite(planar, 1, 2U * chroma_size, sent);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.plane[1] = chroma;
+		picture.stride[0] = TEST_BAND_WIDTH;
+		picture.stride[1] = TEST_BAND_WIDTH;
+		flags = 0U;
+		if (frame == 3U)
+			flags = MEDIA_ENCODE_HIGH_QUALITY;
+		if (frame == 5U || frame == 9U)
+			flags = MEDIA_ENCODE_FORCE_KEY;
+		error = media_h264sw_encoder_ops.send(state, &picture, (int64_t)frame * 33333, flags);
+		if (error == 0)
+			error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+		if (error != 0) {
+			printf("bands picture %u: error %d\n", frame, error);
+			test_failures++;
+			break;
+		}
+		fwrite(packet.data, 1, packet.size, stream);
+		test_keep(kept, encoder);
+		slices = test_slices(packet.data, packet.size);
+		if (slices != expected) {
+			printf("bands picture %u: %u slices, not %u\n", frame, slices, expected);
+			test_failures++;
+		}
+	}
+
+	/* The encoder, the files and the pictures go. */
+	media_h264sw_encoder_ops.close(state);
+	fclose(stream);
+	fclose(sent);
+	fclose(kept);
+	free(luma);
+	free(chroma);
+	free(planar);
+	free(pattern);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: every picture was coded in its slices. */
+	return 0;
+}
+
+/*
+ * Checks that ffmpeg's decoding of the stream in bands is the encoder's
+ * reconstruction byte for byte, and close to the pictures sent.
+ */
+static int
+test_bands_check(
+	const char *directory)
+{
+	char path[1024];
+	uint8_t *sent_picture;
+	uint8_t *decoded_picture;
+	uint8_t *kept_picture;
+	FILE *sent;
+	FILE *decoded;
+	FILE *kept;
+	size_t luma_size;
+	size_t picture_size;
+	size_t got_sent;
+	size_t got_decoded;
+	size_t got_kept;
+	double luma;
+	double least;
+	unsigned frame;
+	int order;
+
+	/* A picture of each file. */
+	luma_size = (size_t)TEST_BAND_WIDTH * TEST_BAND_HEIGHT;
+	picture_size = luma_size + luma_size / 2U;
+	sent_picture = malloc(picture_size);
+	decoded_picture = malloc(picture_size);
+	kept_picture = malloc(picture_size);
+	if (sent_picture == NULL || decoded_picture == NULL || kept_picture == NULL)
+		exit(2);
+	snprintf(path, sizeof(path), "%s/band.yuv", directory);
+	sent = fopen(path, "rb");
+	snprintf(path, sizeof(path), "%s/band.dec.yuv", directory);
+	decoded = fopen(path, "rb");
+	snprintf(path, sizeof(path), "%s/band.rec.yuv", directory);
+	kept = fopen(path, "rb");
+	if (sent == NULL || decoded == NULL || kept == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* Each picture: the same as the reconstruction, and its luma close to what was sent. */
+	least = 99.0;
+	for (frame = 0; frame < TEST_BAND_FRAMES; frame++) {
+		got_sent = fread(sent_picture, 1, picture_size, sent);
+		got_decoded = fread(decoded_picture, 1, picture_size, decoded);
+		got_kept = fread(kept_picture, 1, picture_size, kept);
+		if (got_sent != picture_size || got_decoded != picture_size || got_kept != picture_size) {
+			printf("bands picture %u: missing\n", frame);
+			test_failures++;
+			break;
+		}
+		order = memcmp(decoded_picture, kept_picture, picture_size);
+		if (order != 0) {
+			printf("bands picture %u: the decoding is not the reconstruction\n", frame);
+			test_failures++;
+		}
+		luma = test_psnr(sent_picture, decoded_picture, luma_size);
+		if (luma < least)
+			least = luma;
+		if (luma < TEST_PSNR_MINIMUM) {
+			printf("bands picture %u: PSNR y %.2f below %.0f dB\n", frame, luma, TEST_PSNR_MINIMUM);
+			test_failures++;
+		}
+	}
+	printf("bands: %u pictures, least PSNR y %.2f\n", frame, least);
+
+	/* The files and the pictures go. */
+	fclose(sent);
+	fclose(decoded);
+	fclose(kept);
+	free(sent_picture);
+	free(decoded_picture);
+	free(kept_picture);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: the decoding is right. */
+	return 0;
 }

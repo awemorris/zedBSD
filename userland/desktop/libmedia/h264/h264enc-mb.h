@@ -11,7 +11,7 @@
  * makes of them.  A key picture's macroblocks are Intra 16x16 with DC
  * prediction, a P picture's are P_L0_16x16 with a motion vector of zero.
  *
- * A picture's macroblocks are taken in raster order.  Each is first taken from
+ * A band's macroblocks are taken in raster order.  Each is first taken from
  * the picture by h264enc_mb_load.  For each one that is written,
  * h264enc_mb_transform, h264enc_mb_write and h264enc_mb_rebuild are then
  * called in turn; for each one that a P picture skips, h264enc_mb_skip.  A P
@@ -61,7 +61,8 @@ struct h264enc_band {
  * are stride_y long), which the next one is compared with, the decoder's picture as it stands (ref_*, rewritten in place, as
  * no motion vector is other than zero) and the counts of the coded values of
  * every 4x4 block, which choose the codes of the blocks after them (9.2.1).
- * The planes are of whole macroblocks.
+ * The planes are of whole macroblocks.  The bands (h264enc-band.h) share the
+ * planes and the counts, each its own rows of them.
  */
 struct h264sw_enc {
 	uint32_t width;
@@ -97,7 +98,6 @@ struct h264sw_enc {
 	uint8_t *nz_v;
 	uint8_t *coded_qp;	/* each macroblock's quantizer when it was last written (not skipped); 255 before that */
 	uint8_t code_of_cbp[2][48];	/* the codeNum of each coded_block_pattern, intra and inter, made at the open */
-	uint8_t *rbsp;
 	struct h264enc_band bands[H264ENC_BANDS_MAX];	/* the first band_count of them */
 	uint32_t band_count;
 	struct media_encoder_stats stats;

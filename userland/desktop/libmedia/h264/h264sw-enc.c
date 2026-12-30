@@ -8,8 +8,10 @@
 /*
  * Software H.264 Constrained Baseline encoder (CAVLC, I and P slices,
  * low-latency, zero B-frames) registered as a libmedia encoding back end.
+ * A picture is coded as one slice for each of its bands (h264enc-band.h).
  */
 
+#include "h264enc-band.h"
 #include "h264enc-bits.h"
 #include "h264enc-mb.h"
 #include "h264enc-residual.h"
@@ -19,9 +21,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* Bitstream scratch capacity for one encoded access unit (4 MiB). */
-#define H264ENC_BUF_CAP		(4U * 1024U * 1024U)
 
 /* Minimum and maximum quantizer values in H.264. */
 #define H264ENC_QP_MIN		10U
@@ -39,8 +38,6 @@ static void enc_close(void *state);
 
 static int build_parameter_sets(struct h264sw_enc *enc, const struct media_encoder_config *config);
 static void write_video_signal_type(struct h264enc_bits *bits, const struct media_encoder_config *config);
-static int encode_frame(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr);
-static void write_slice_header(const struct h264sw_enc *enc, struct h264enc_bits *bits, int is_idr);
 
 /* Software H.264 encoder operations table. */
 const struct media_encoder_ops media_h264sw_encoder_ops = {
@@ -115,6 +112,7 @@ enc_open(
 	size_t y_bytes;
 	size_t c_bytes;
 	size_t mb_count;
+	int error;
 	if (config == NULL || state == NULL)
 		return EINVAL;
 	if (config->codec != MEDIA_CODEC_H264)
@@ -156,13 +154,11 @@ enc_open(
 	enc->nz_v = (uint8_t *)calloc(mb_count, 4U);
 	enc->coded_qp = (uint8_t *)malloc(mb_count);
 	enc->ps_buf = (uint8_t *)malloc(256U);
-	enc->au_buf = (uint8_t *)malloc(H264ENC_BUF_CAP);
-	enc->rbsp = (uint8_t *)malloc(H264ENC_BUF_CAP);
 	if (enc->cur_y == NULL || enc->cur_u == NULL || enc->cur_v == NULL ||
 	    enc->ref_y == NULL || enc->ref_u == NULL || enc->ref_v == NULL ||
 	    enc->nz_y == NULL || enc->nz_u == NULL || enc->nz_v == NULL ||
 	    enc->coded_qp == NULL ||
-	    enc->ps_buf == NULL || enc->au_buf == NULL || enc->rbsp == NULL) {
+	    enc->ps_buf == NULL) {
 		enc_close(enc);
 		return ENOMEM;
 	}
@@ -179,16 +175,18 @@ enc_open(
 	/* No macroblock is written yet. */
 	memset(enc->coded_qp, 255, mb_count);
 
-	/* One band holds the whole picture. */
-	enc->bands[0].first_row = 0U;
-	enc->bands[0].rows = enc->mb_h;
-	enc->band_count = 1U;
-
 	h264enc_residual_init();
 	h264enc_mb_tables(enc);
 	if (build_parameter_sets(enc, config) != 0) {
 		enc_close(enc);
 		return EINVAL;
+	}
+
+	/* The bands the picture is coded in, and their buffers. */
+	error = h264enc_bands_open(enc, config);
+	if (error != 0) {
+		enc_close(enc);
+		return error;
 	}
 	*state = enc;
 	return 0;
@@ -227,7 +225,7 @@ enc_send(
 		saved_qp = enc->qp;
 		if ((flags & MEDIA_ENCODE_HIGH_QUALITY) != 0U && enc->qp > 8U)
 			enc->qp = 8U;
-		error = encode_frame(enc, picture, is_idr);
+		error = h264enc_bands_encode(enc, picture, is_idr);
 		enc->qp = saved_qp;
 	}
 
@@ -355,8 +353,7 @@ enc_close(
 	free(enc->nz_v);
 	free(enc->coded_qp);
 	free(enc->ps_buf);
-	free(enc->au_buf);
-	free(enc->rbsp);
+	h264enc_bands_close(enc);
 	free(enc);
 }
 
@@ -476,118 +473,4 @@ write_video_signal_type(
 	h264enc_bits_put(bits, config->primaries, 8U);
 	h264enc_bits_put(bits, config->transfer, 8U);
 	h264enc_bits_put(bits, config->matrix, 8U);
-}
-
-/*
- * Encodes one picture, the whole of it one I slice (is_idr) or P slice, into
- * enc->au_buf.
- */
-static int
-encode_frame(
-	struct h264sw_enc *enc,
-	const struct media_encoder_picture *picture,
-	int is_idr)
-{
-	struct h264enc_band *band;
-	struct h264enc_mb mb;
-	uint32_t mbx;
-	uint32_t mby;
-	uint32_t skip_run;
-	uint8_t nal_hdr;
-	size_t out_sz;
-	int changed;
-	int skipped;
-
-	/* The slice header; a key picture starts with no coded values. */
-	band = &enc->bands[0];
-	h264enc_bits_init(&band->bits, enc->rbsp, H264ENC_BUF_CAP);
-	write_slice_header(enc, &band->bits, is_idr);
-	if (is_idr != 0) {
-		memset(enc->nz_y, 0, (size_t)enc->mb_w * enc->mb_h * 16U);
-		memset(enc->nz_u, 0, (size_t)enc->mb_w * enc->mb_h * 4U);
-		memset(enc->nz_v, 0, (size_t)enc->mb_w * enc->mb_h * 4U);
-	}
-
-	/* Each macroblock in raster order: skipped, or predicted, written and reconstructed. */
-	skip_run = 0U;
-	for (mby = 0U; mby < enc->mb_h; mby++) {
-		for (mbx = 0U; mbx < enc->mb_w; mbx++) {
-			/* The macroblock of the picture, and whether it changed since the one before. */
-			changed = h264enc_mb_load(enc, picture, mbx, mby);
-
-			/* A P picture skips a macroblock that has nothing new to say. */
-			skipped = 0;
-			if (is_idr == 0)
-				skipped = h264enc_mb_can_skip(enc, mbx, mby, changed);
-			if (skipped != 0) {
-				h264enc_mb_skip(enc, mbx, mby);
-				skip_run++;
-				continue;
-			}
-
-			/* The levels; a P picture also skips a macroblock that the transform leaves nothing of. */
-			h264enc_mb_transform(enc, band, mbx, mby, is_idr, &mb);
-			if (is_idr == 0 && mb.cbp == 0U) {
-				h264enc_mb_skip(enc, mbx, mby);
-				skip_run++;
-				continue;
-			}
-
-			/* Their syntax and what a decoder makes of them. */
-			h264enc_mb_write(enc, band, mbx, mby, is_idr, &mb, skip_run);
-			h264enc_mb_rebuild(enc, mbx, mby, is_idr, &mb);
-			skip_run = 0U;
-		}
-	}
-
-	/* The skips at the end of a P slice, and the end of the slice. */
-	if (is_idr == 0 && skip_run > 0U)
-		h264enc_bits_ue(&band->bits, skip_run);
-	h264enc_bits_end(&band->bits);
-	if (band->bits.overflow != 0)
-		return ENOBUFS;
-
-	/* The slice as a NAL unit: an IDR picture's, or one of a P picture. */
-	nal_hdr = 0x41U;
-	if (is_idr != 0)
-		nal_hdr = 0x65U;
-	out_sz = h264enc_nal(enc->rbsp, band->bits.size, nal_hdr, enc->au_buf, H264ENC_BUF_CAP);
-	if (out_sz == 0U)
-		return ENOBUFS;
-	enc->au_len = out_sz;
-
-	/* Succeeded: the access unit waits to be received. */
-	return 0;
-}
-
-/* Writes the slice header (7.3.3) of the slice that holds the whole picture. */
-static void
-write_slice_header(
-	const struct h264sw_enc *enc,
-	struct h264enc_bits *bits,
-	int is_idr)
-{
-	/* first_mb_in_slice, slice_type (7: all I, 5: all P), pic_parameter_set_id and frame_num. */
-	h264enc_bits_ue(bits, 0U);
-	if (is_idr != 0)
-		h264enc_bits_ue(bits, 7U);
-	else
-		h264enc_bits_ue(bits, 5U);
-	h264enc_bits_ue(bits, 0U);
-	h264enc_bits_put(bits, enc->frame_num, 4U);
-
-	/* idr_pic_id and the marking of an IDR picture, or a P picture's reference lists and marking unchanged. */
-	if (is_idr != 0) {
-		h264enc_bits_ue(bits, enc->idr_id);
-		h264enc_bits_put(bits, 0U, 1U);
-		h264enc_bits_put(bits, 0U, 1U);
-	} else {
-		h264enc_bits_put(bits, 0U, 1U);
-		h264enc_bits_put(bits, 0U, 1U);
-		h264enc_bits_put(bits, 0U, 1U);
-	}
-
-	/* slice_qp_delta, and disable_deblocking_filter_idc 1: no filter. */
-	h264enc_bits_se(bits, (int32_t)enc->qp - 26);
-	h264enc_bits_ue(bits, 1U);
 }
