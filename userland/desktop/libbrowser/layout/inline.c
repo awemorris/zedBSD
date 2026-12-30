@@ -559,7 +559,7 @@ static int inline_meet_floats(struct layout_tree *tree, struct layout_box *box, 
 static void inline_floats_undo(struct layout_tree *tree, struct inline_float_walk *walk);
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
 static void inline_indent(const struct layout_box *box, layout_unit *left, layout_unit *width);
-static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
+static int inline_line_settled(struct layout_tree *tree, struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
 static int inline_narrowest(const struct layout_tree *tree);
 static layout_unit inline_tab_width(struct layout_tree *tree, const struct layout_box *box, const struct inline_piece *piece, layout_unit line_left, layout_unit line_width, layout_unit x);
 static int inline_wraps(const struct layout_box *box);
@@ -4909,7 +4909,7 @@ inline_build_lines(
 			((struct layout_line *)lines.items)[lines.count - 1U].break_box = pieces[index].box;
 			((struct layout_line *)lines.items)[lines.count - 1U].break_source = pieces[index].source;
 
-			/* A line whose own height narrows the room beside shaped floats is made again in the room its height has. */
+			/* A line whose own height narrows the room beside floats is made again in the room its height has. */
 			if (retries < 3 && !inline_line_settled(tree, box, &lines, before, line_left, line_width)) {
 				band = ((const struct layout_line *)lines.items)[lines.count - 1U].height;
 				lines.count--;
@@ -9164,13 +9164,14 @@ inline_floats_undo(
 
 /*
  * Tells whether the line just made (at before) has the room it was made in
- * once its own height is known: beside the shaped floats the room depends on
- * the band the line takes, which is known only after the line is made.
+ * once its own height is known: a float further down may stand beside a
+ * tall line, and beside a shaped one the room depends on the band the line
+ * takes, which is known only after the line is made.
  */
 static int
 inline_line_settled(
 	struct layout_tree *tree,
-	const struct layout_box *box,
+	struct layout_box *box,
 	const struct wb_vector *lines,
 	layout_unit before,
 	layout_unit line_left,
@@ -9178,21 +9179,16 @@ inline_line_settled(
 {
 	const struct layout_line *line;
 	layout_unit left;
-	layout_unit right;
 	layout_unit width;
+	layout_unit room;
 
-	/* Floats of plain boxes take the same room whatever the band. */
-	if (lines->count == 0 || !layout_floats_shaped(tree))
+	/* Without floats every line has the whole width. */
+	if (lines->count == 0 || layout_floats_count(tree) == 0)
 		return 1;
 
 	/* The room for the line's own height. */
 	line = (const struct layout_line *)lines->items + (lines->count - 1U);
-	layout_line_room(tree, before, before + (line->height > 0 ? line->height : 1), box->width, &left, &right);
-	width = right - left;
-	if (width < 0)
-		width = 0;
-	if (lines->count == 1U)
-		inline_indent(box, &left, &width);
+	inline_room(tree, box, before, line->height, lines->count == 1U, &left, &width, &room);
 	return left == line_left && width == line_width;
 }
 
