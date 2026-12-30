@@ -70,6 +70,7 @@ static void case_collected(void);
 static void case_transfer(void);
 static void case_detach(void);
 static void case_floats_refused(void);
+static void case_held(void);
 static void case_failures(void);
 
 /*
@@ -85,6 +86,7 @@ main(
 	case_transfer();
 	case_detach();
 	case_floats_refused();
+	case_held();
 	case_failures();
 
 	/* Each buffer lent told its owner exactly once, and nothing else told anybody. */
@@ -484,6 +486,67 @@ case_floats_refused(
 	vm_heap_destroy(heap);
 }
 
+/* A held buffer is not transferred by a script; its owner still detaches it, and the largest lend is allowed. */
+static void
+case_held(
+	void)
+{
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct owner owner;
+	struct owner largest;
+	vm_value buffer;
+	vm_value plain;
+	size_t mark;
+	int status;
+	int found;
+	int held;
+	int ok;
+
+	memset(&owner, 0, sizeof(owner));
+	memset(&largest, 0, sizeof(largest));
+	open_realm(0, &heap, &realm);
+	status = lend_as(heap, realm, "b", small_bytes, sizeof(small_bytes), &owner);
+	need(status == 0, "lend");
+
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &buffer);
+	vm_pin_local(heap, &plain);
+	found = global_value(heap, realm, "b", &buffer);
+	need(found, "read the named buffer");
+	held = js_typed_buffer_held(buffer);
+	js_typed_buffer_hold(buffer);
+	check(held == 0 && js_typed_buffer_held(buffer) == 1, "held: marked once asked");
+	ok = says(heap, realm, "var d = new ArrayBuffer(4); 'made'", "made");
+	need(ok, "make a plain buffer");
+	found = global_value(heap, realm, "d", &plain);
+	need(found, "read the plain buffer");
+	check(js_typed_buffer_held(plain) == 0 && js_typed_buffer_held(VM_VALUE_NULL) == 0, "held: no other value is");
+
+	ok = says(heap, realm, "var r = ''; try { b.transfer(); } catch (e) { r = e.name + ': ' + e.message; } r + ' / ' + b.byteLength",
+	    "TypeError: ArrayBuffer is not detachable and could not be cloned. / 16");
+	check(ok, "held: transfer throws and takes nothing");
+	ok = says(heap, realm, "var r = ''; try { b.transferToFixedLength(2); } catch (e) { r = e.name; } r + ' ' + b.byteLength", "TypeError 16");
+	check(ok, "held: transferToFixedLength throws too");
+	ok = says(heap, realm, "var r = ''; try { b.transfer(-1); } catch (e) { r = e.name; } r", "RangeError");
+	check(ok, "held: the length is converted first");
+
+	js_typed_detach(heap, buffer);
+	ok = says(heap, realm, "String(b.byteLength)", "0");
+	check(ok && js_typed_detached(buffer), "held: the owner still detaches it");
+	vm_pin_leave(heap, mark);
+
+	/* The most that can be lent: the bytes are never touched here. */
+	status = lend_as(heap, realm, "big", small_bytes, (size_t)1 << 31, &largest);
+	check(status == 0, "held: 2^31 bytes are lent");
+	ok = says(heap, realm, "String(big.byteLength) + ' ' + String(new Uint8Array(big, 2147483647).length)", "2147483648 1");
+	check(ok, "held: 2^31 bytes are seen, and a view takes an offset near the end");
+
+	vm_realm_destroy(realm);
+	vm_heap_destroy(heap);
+	check(owner.done == 1U && largest.done == 1U, "held: each told once");
+}
+
 /* A lend that fails tells nobody, and leaves the bytes the caller's. */
 static void
 case_failures(
@@ -503,7 +566,7 @@ case_failures(
 
 	memset(&owner, 0, sizeof(owner));
 	open_realm(SMALL_LIMIT, &heap, &realm);
-	long_status = js_typed_buffer_lend(realm, (unsigned char *)small_bytes, ((size_t)1 << 30) + 1U, owner_done, &owner, &buffer);
+	long_status = js_typed_buffer_lend(realm, (unsigned char *)small_bytes, ((size_t)1 << 31) + 1U, owner_done, &owner, &buffer);
 	check(long_status == VM_THROWN && buffer == VM_VALUE_UNDEFINED, "failures: too long throws");
 	no_done = js_typed_buffer_lend(realm, (unsigned char *)small_bytes, 16, NULL, &owner, &buffer);
 	no_bytes = js_typed_buffer_lend(realm, NULL, 16, owner_done, &owner, &buffer);

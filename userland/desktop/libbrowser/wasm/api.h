@@ -6,14 +6,14 @@
  */
 
 /*
- * The WebAssembly object of scripts: its names, the Module and Instance
- * classes, WebAssembly.validate, compile and instantiate.  api.c makes the
- * object at the first read of its name and throws its errors; api-module.c is
- * the Module class and the reading of a module a script gives; api-instance.c
- * is the Instance class, the reading of its imports and its exports;
- * api-async.c is compile and instantiate, which answer with promises;
- * api-function.c converts values and makes the functions that cross between
- * scripts and WebAssembly.
+ * The WebAssembly object of scripts: its names, the Module, Instance and
+ * Memory classes, WebAssembly.validate, compile and instantiate.  api.c makes
+ * the object at the first read of its name and throws its errors; api-module.c
+ * is the Module class and the reading of a module a script gives;
+ * api-instance.c is the Instance class, the reading of its imports and its
+ * exports; api-memory.c is the Memory class; api-async.c is compile and
+ * instantiate, which answer with promises; api-function.c converts values and
+ * makes the functions that cross between scripts and WebAssembly.
  *
  * The object is hidden unless the environment variable BROWSER_WASM is 1.
  */
@@ -31,6 +31,18 @@ int wasm_api_wanted(void);
 
 /* Makes the WebAssembly object of a realm, for the first read of its name: 0, or an errno value (api.c). */
 int wasm_api_make(struct vm_realm *realm, vm_value *value);
+
+/* Puts an enumerable function of a name on an object, a slot the collector knows: 0, or an errno value (api.c). */
+int wasm_api_add_function(struct vm_realm *realm, const vm_value *holder, const char *name, unsigned length, vm_native native);
+
+/* Puts Memory on the namespace object, a slot the collector knows: 0, or an errno value (api-memory.c). */
+int wasm_api_install_memory(struct vm_realm *realm, const vm_value *space);
+
+/* A count a script gives, 0 to 4294967295; name begins what is told of it ("Argument 0"); may run a script (api-memory.c). */
+int wasm_api_count(struct vm_realm *realm, const char *who, const char *name, vm_value value, uint32_t *count);
+
+/* Reads initial and maximum of a descriptor, a slot, each at most its bound; may run a script (api-memory.c). */
+int wasm_api_limits(struct vm_realm *realm, const char *who, const vm_value *descriptor, uint32_t most_initial, uint32_t most_maximum, struct wasm_limits *limits);
 
 /* Puts Module on the namespace object, a slot the collector knows: 0, or an errno value (api-module.c). */
 int wasm_api_install_module(struct vm_realm *realm, const vm_value *space);
@@ -75,7 +87,7 @@ int wasm_api_store_object(struct vm_realm *realm, const vm_value *body, vm_value
 /* Puts Instance on the namespace object, a slot the collector knows: 0, or an errno value (api-instance.c). */
 int wasm_api_install_instance(struct vm_realm *realm, const vm_value *space);
 
-/* Puts compile and instantiate on the namespace object, a slot the collector knows: 0, or an errno value (api-async.c). */
+/* Puts compile, validate and instantiate on the namespace object, a slot the collector knows: 0, or an errno value (api-async.c). */
 int wasm_api_install_async(struct vm_realm *realm, const vm_value *space);
 
 #if VM_HEAP_NEW
