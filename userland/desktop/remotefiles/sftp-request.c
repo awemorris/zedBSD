@@ -83,6 +83,8 @@ rf_sftp_request(
 		if (error != 0)
 			return error;
 	}
+
+	/* The second path of a rename. */
 	if (request->to != NULL) {
 		error = rf_sftp_path(place, request->to, to, sizeof(to));
 		if (error != 0)
@@ -98,8 +100,12 @@ rf_sftp_request(
 	ask = NULL;
 	if (error == 0)
 		error = request_start(place->sftp, wanted, &ask);
+
+	/* Queues its packet on the client. */
 	if (error == 0)
 		error = request_queue(rf_sftp_client(place->sftp), request, path, to, &ask->ask.id);
+
+	/* Sends it and waits for the answer. */
 	if (error == 0) {
 		rf_sftp_ask_queued(&ask->ask);
 		error = rf_sftp_ask_wait(&ask->ask, call);
@@ -113,6 +119,8 @@ rf_sftp_request(
 		if (error != 0 && ask->message[0] != '\0')
 			(void)snprintf(call->detail, sizeof(call->detail), "%s", ask->message);
 	}
+
+	/* Lets go of the request; a late answer is thrown away. */
 	if (ask != NULL)
 		rf_sftp_ask_leave(&ask->ask);
 
@@ -160,8 +168,12 @@ rf_sftp_finish_file(
 	looked = rf_sftp_room(place->sftp, call);
 	if (looked == 0)
 		looked = request_start(place->sftp, SSH_FXP_ATTRS, &attributes);
+
+	/* Queues the question of the attributes. */
 	if (looked == 0)
 		looked = sftp_client_fstat(client, file->handle, file->handle_size, &attributes->ask.id);
+
+	/* Sends it off. */
 	if (looked == 0)
 		rf_sftp_ask_queued(&attributes->ask);
 
@@ -172,10 +184,16 @@ rf_sftp_finish_file(
 		rf_call_begin(&last, NULL, REQUEST_CLOSE_ROOM_MS, 0);
 		error = rf_sftp_room(place->sftp, &last);
 	}
+
+	/* Allocates the close. */
 	if (error == 0)
 		error = request_start(place->sftp, SSH_FXP_STATUS, &closing);
+
+	/* Queues its packet. */
 	if (error == 0)
 		error = sftp_client_close_handle(client, file->handle, file->handle_size, &closing->ask.id);
+
+	/* Sends it off if it was queued. */
 	queued = 0;
 	if (error == 0) {
 		queued = 1;
@@ -186,10 +204,14 @@ rf_sftp_finish_file(
 	if (attributes != NULL) {
 		if (looked == 0)
 			looked = rf_sftp_ask_wait(&attributes->ask, call);
+
+		/* Keeps what was told. */
 		if (looked == 0) {
 			*told = attributes->told;
 			*told_attrs = 1;
 		}
+
+		/* Lets go of the question. */
 		rf_sftp_ask_leave(&attributes->ask);
 	}
 
@@ -200,6 +222,8 @@ rf_sftp_finish_file(
 			if (error != 0 && closing->message[0] != '\0')
 				(void)snprintf(call->detail, sizeof(call->detail), "%s", closing->message);
 		}
+
+		/* Lets go of the close. */
 		rf_sftp_ask_leave(&closing->ask);
 	}
 
@@ -237,9 +261,13 @@ rf_sftp_forget_handle(
 	error = rf_sftp_ask_new(sftp, sizeof(*ask), request_ignore, &ask);
 	if (error != 0)
 		return;
+
+	/* Sends the close; its answer is thrown away. */
 	error = sftp_client_close_handle(client, handle, size, &ask->id);
 	if (error == 0)
 		rf_sftp_ask_queued(ask);
+
+	/* Leaves it at once. */
 	rf_sftp_ask_leave(ask);
 }
 
@@ -297,6 +325,8 @@ rf_sftp_info(
 		} else if (type != 0) {
 			info->kind = RF_KIND_OTHER;
 		}
+
+		/* The mode is told, and so is known. */
 		info->mode = attrs->permissions & 07777U;
 		info->known |= RF_INFO_MODE;
 	}
@@ -367,6 +397,8 @@ rf_sftp_message(
 		if (length == 0) {
 			if (used + 1U >= size)
 				break;
+
+			/* A byte that starts no character becomes a question mark. */
 			out[used] = '?';
 			used++;
 			text++;
@@ -374,16 +406,22 @@ rf_sftp_message(
 			continue;
 		}
 
-		/* A control character becomes a space. */
+		/* Stops before a character that does not fit. */
 		if (used + length >= size)
 			break;
+
+		/* Copies the character; a control character becomes a space. */
 		memcpy(out + used, text, length);
 		if (length == 1 && (text[0] < 0x20U || text[0] == 0x7fU))
 			out[used] = ' ';
+
+		/* Moves on past it. */
 		used += length;
 		text += length;
 		left -= length;
 	}
+
+	/* Ends the words with a NUL. */
 	out[used] = '\0';
 }
 
@@ -403,6 +441,8 @@ request_start(
 	error = rf_sftp_ask_new(sftp, sizeof(*made), request_reply, &base);
 	if (error != 0)
 		return error;
+
+	/* Keeps the reply that answers it. */
 	made = (struct request_ask *)base;
 	made->wanted = wanted;
 
@@ -496,8 +536,12 @@ request_queue(
 	if (error == ENOTSUP)
 		error = EOPNOTSUPP;
 
-	/* Succeeded or not: what the client said. */
-	return error;
+	/* Reports why the packet could not be queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: it is queued. */
+	return 0;
 }
 
 /* Gives the reply type that answers a kind with data, SSH_FXP_STATUS when a status does. */
@@ -552,8 +596,12 @@ request_reply(
 		error = rf_sftp_status(reply->code);
 		if (error == 0 && ask->wanted != SSH_FXP_STATUS)
 			error = EIO;
+
+		/* Reports what the status means to the caller. */
 		return error;
 	}
+
+	/* Only the reply type asked for answers. */
 	if (reply->type != ask->wanted)
 		return EIO;
 
@@ -565,6 +613,8 @@ request_reply(
 			rf_sftp_forget_handle(base->sftp, reply->handle, reply->handle_size);
 			return 0;
 		}
+
+		/* Keeps the handle for the caller. */
 		memcpy(ask->told.handle, reply->handle, reply->handle_size);
 		ask->told.handle_size = reply->handle_size;
 		return 0;
@@ -575,6 +625,8 @@ request_reply(
 		error = sftp_client_name_next(rf_sftp_client(base->sftp), &name, &name_size, &long_name, &long_size, &attrs);
 		if (error != 0 || name_size > SSH_SFTP_PATH_MAX)
 			return EIO;
+
+		/* Keeps the text for the caller. */
 		memcpy(ask->told.text, name, name_size);
 		ask->told.text[name_size] = '\0';
 		return 0;
@@ -598,6 +650,8 @@ request_ignore(
 	/* Nobody waits for a close that was queued and left. */
 	(void)base;
 	(void)reply;
+
+	/* Succeeded: the answer is dropped. */
 	return 0;
 }
 
@@ -615,6 +669,8 @@ request_utf8_length(
 	first = text[0];
 	if (first < 0x80U)
 		return 1;
+
+	/* Two, three or four bytes by the first. */
 	if (first >= 0xc2U && first <= 0xdfU) {
 		length = 2;
 	} else if (first >= 0xe0U && first <= 0xefU) {
@@ -624,6 +680,8 @@ request_utf8_length(
 	} else {
 		return 0;
 	}
+
+	/* A character cut off by the end is not one. */
 	if (length > size)
 		return 0;
 
@@ -636,10 +694,16 @@ request_utf8_length(
 	/* The forms that are too long, a surrogate or past the last character are refused. */
 	if (first == 0xe0U && text[1] < 0xa0U)
 		return 0;
+
+	/* A surrogate is not a character. */
 	if (first == 0xedU && text[1] > 0x9fU)
 		return 0;
+
+	/* Too long a form of a four byte character is refused. */
 	if (first == 0xf0U && text[1] < 0x90U)
 		return 0;
+
+	/* Past the last character is refused. */
 	if (first == 0xf4U && text[1] > 0x8fU)
 		return 0;
 

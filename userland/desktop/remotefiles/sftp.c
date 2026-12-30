@@ -289,6 +289,8 @@ sftp_look(
 	request.kind = RF_SFTP_LSTAT;
 	if (follow != 0)
 		request.kind = RF_SFTP_STAT;
+
+	/* Sends it and waits for the attributes. */
 	request.path = path;
 	error = rf_sftp_request(place, call, &request, &told);
 
@@ -303,6 +305,8 @@ sftp_look(
 				error = ELOOP;
 		}
 	}
+
+	/* Reports why the name could not be looked at. */
 	if (error != 0)
 		return error;
 
@@ -346,6 +350,8 @@ sftp_read_link(
 	length = strlen(told.text);
 	if (length >= size)
 		return ENAMETOOLONG;
+
+	/* Gives the text to the caller. */
 	memcpy(target, told.text, length + 1U);
 
 	/* Succeeded: the text. */
@@ -425,11 +431,16 @@ sftp_read(
 
 	error = 0;
 	for (;;) {
+		/* Ends once every piece was asked for and given. */
 		if (reading.count == 0 && reading.next >= reading.stop)
 			break;
+
+		/* A call that ended sends nothing more; else the ring is filled again. */
 		error = rf_call_ended(call);
 		if (error != 0)
 			break;
+
+		/* Sends READs while the ring has a place. */
 		error = sftp_read_fill(&reading, call);
 		if (error != 0)
 			break;
@@ -440,8 +451,12 @@ sftp_read(
 		if (error != 0) {
 			if (ask->message[0] != '\0')
 				(void)snprintf(call->detail, sizeof(call->detail), "%s", ask->message);
+
+			/* Ends the read on a READ that failed. */
 			break;
 		}
+
+		/* The answered READ leaves the ring. */
 		reading.head = (reading.head + 1U) % SFTP_READ_AHEAD;
 		reading.count--;
 
@@ -451,6 +466,8 @@ sftp_read(
 			rf_sftp_ask_leave(&ask->ask);
 			break;
 		}
+
+		/* Nothing given anywhere else fails: asking again would not end. */
 		if (ask->got == 0) {
 			rf_sftp_ask_leave(&ask->ask);
 			error = EIO;
@@ -461,15 +478,19 @@ sftp_read(
 		position = ask->offset + ask->got;
 		rf_link_unlock(link);
 
+		/* Tells that the server is answering, and hands over the bytes. */
 		rf_call_progress(call);
 		error = sink(context, ask->offset, ask->bytes, ask->got);
 
+		/* Takes the lock again for the ring. */
 		rf_link_lock(link);
 
 		if (error != 0 || ask->got == ask->length) {
 			rf_sftp_ask_leave(&ask->ask);
 			if (error != 0)
 				break;
+
+			/* The whole piece was given: the next one follows. */
 			continue;
 		}
 
@@ -486,8 +507,12 @@ sftp_read(
 		error = rf_sftp_room(place->sftp, call);
 		if (error == 0)
 			error = sftp_read_queue(&reading, position, missing, &rest);
+
+		/* Ends the read when the rest could not be asked for. */
 		if (error != 0)
 			break;
+
+		/* Puts the rest at the head of the ring, so that it is given next. */
 		reading.head = (reading.head + SFTP_READ_AHEAD - 1U) % SFTP_READ_AHEAD;
 		reading.ring[reading.head] = rest;
 		reading.count++;
@@ -527,6 +552,8 @@ sftp_write(
 	(void)offset;
 	(void)bytes;
 	(void)size;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -543,6 +570,8 @@ sftp_resize(
 	(void)call;
 	(void)file;
 	(void)size;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -557,6 +586,8 @@ sftp_flush(
 	(void)server;
 	(void)call;
 	(void)file;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -583,6 +614,8 @@ sftp_close_file(
 		rf_sftp_info(&told.attrs, &after);
 		if (after.kind == RF_KIND_NONE)
 			after.kind = file->info.kind;
+
+		/* Gives what the file is now. */
 		*info = after;
 	}
 
@@ -593,6 +626,8 @@ sftp_close_file(
 	/* Only a file that was changed reports a failed close, which may tell of lost bytes. */
 	if (writing == 0 || error == 0)
 		return 0;
+
+	/* A close nobody answered may have been done. */
 	if (error == ENOTCONN || error == ETIMEDOUT || error == ECANCELED)
 		call->unsure = 1;
 
@@ -615,6 +650,8 @@ sftp_set(
 	(void)path;
 	(void)which;
 	(void)info;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -631,6 +668,8 @@ sftp_make_folder(
 	(void)call;
 	(void)path;
 	(void)mode;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -645,6 +684,8 @@ sftp_remove_file(
 	(void)server;
 	(void)call;
 	(void)path;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -659,6 +700,8 @@ sftp_remove_folder(
 	(void)server;
 	(void)call;
 	(void)path;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -677,6 +720,8 @@ sftp_rename(
 	(void)from;
 	(void)to;
 	(void)flags;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -705,6 +750,8 @@ sftp_space(
 	unit = told.space.fragment_size;
 	if (unit == 0)
 		unit = told.space.block_size;
+
+	/* Turns the counts into bytes. */
 	*total = sftp_bytes(told.space.blocks, unit);
 	*left = sftp_bytes(told.space.blocks_available, unit);
 
@@ -731,6 +778,8 @@ sftp_open_changing(
 	(void)mode;
 	(void)info;
 	(void)file;
+
+	/* Reports that this server does not offer it. */
 	return EOPNOTSUPP;
 }
 
@@ -754,8 +803,12 @@ sftp_open_reading(
 	error = sftp_look(place, call, path, 1, &looked);
 	if (error != 0)
 		return error;
+
+	/* A folder cannot be read as a file. */
 	if (looked.kind == RF_KIND_FOLDER)
 		return EISDIR;
+
+	/* Anything but a file is not opened. */
 	if (looked.kind != RF_KIND_FILE)
 		return EOPNOTSUPP;
 
@@ -774,6 +827,8 @@ sftp_open_reading(
 		free(made);
 		return error;
 	}
+
+	/* Keeps the handle in the file. */
 	memcpy(made->handle, told.handle, told.handle_size);
 	made->handle_size = told.handle_size;
 
@@ -792,6 +847,8 @@ sftp_open_reading(
 		free(made);
 		return error;
 	}
+
+	/* Keeps what the open file is. */
 	rf_sftp_info(&told.attrs, &made->info);
 	if (made->info.kind == RF_KIND_NONE)
 		made->info.kind = looked.kind;
@@ -829,6 +886,8 @@ sftp_list_refused(
 	looked = rf_sftp_request(place, &probe, &request, &told);
 	if (looked != 0)
 		return refused;
+
+	/* Sees what the name leads to. */
 	rf_sftp_info(&told.attrs, &info);
 	if (info.kind == RF_KIND_NONE || info.kind == RF_KIND_FOLDER)
 		return refused;
@@ -868,6 +927,7 @@ sftp_list_names(
 
 	/* Takes a reply, then keeps READDIRs under way once the folder proves big. */
 	for (;;) {
+		/* A call that ended sends nothing more. */
 		error = rf_call_ended(call);
 		if (error != 0)
 			break;
@@ -889,11 +949,17 @@ sftp_list_names(
 				if (room <= SFTP_ROOM_LEFT)
 					break;
 			}
+
+			/* Sends one more READDIR. */
 			error = sftp_list_queue(place, folder, &ring[(head + count) % SFTP_LIST_KEPT]);
 			if (error != 0)
 				break;
+
+			/* It is under way. */
 			count++;
 		}
+
+		/* Ends the list on a READDIR that could not be sent. */
 		if (error != 0)
 			break;
 
@@ -903,25 +969,33 @@ sftp_list_names(
 		if (error != 0) {
 			if (ask->message[0] != '\0')
 				(void)snprintf(call->detail, sizeof(call->detail), "%s", ask->message);
+
+			/* Ends the list on a READDIR that failed. */
 			break;
 		}
+
+		/* The answered one leaves the ring. */
 		head = (head + 1U) % SFTP_LIST_KEPT;
 		count--;
 		if (ask->ended != 0) {
 			rf_sftp_ask_leave(&ask->ask);
 			break;
 		}
+
+		/* Counts the answers that brought names. */
 		answered++;
 
 		/* The names go to the caller with no lock held; the ask is this thread's alone. */
 		rf_link_unlock(link);
 
+		/* Gives each name to the caller. */
 		for (index = 0; index < ask->count; index++) {
 			error = each(context, ask->names[index].name, &ask->names[index].info);
 			if (error != 0)
 				break;
 		}
 
+		/* Takes the lock again for the ring. */
 		rf_link_lock(link);
 
 		rf_sftp_ask_leave(&ask->ask);
@@ -958,6 +1032,8 @@ sftp_list_queue(
 	error = rf_sftp_ask_new(place->sftp, sizeof(**ask), sftp_list_reply, &base);
 	if (error != 0)
 		return error;
+
+	/* The names it brings are freed with it. */
 	base->release = sftp_list_release;
 
 	/* Queues it on the folder's handle. */
@@ -966,6 +1042,8 @@ sftp_list_queue(
 		rf_sftp_ask_leave(base);
 		return error;
 	}
+
+	/* Sends it off. */
 	rf_sftp_ask_queued(base);
 
 	/* Succeeded: it is under way. */
@@ -986,6 +1064,8 @@ sftp_list_reply(
 	ask = (struct sftp_list_ask *)base;
 	if (base->left != 0)
 		return 0;
+
+	/* An answer that could not be read fails this READDIR. */
 	if (reply->error != 0)
 		return EIO;
 
@@ -995,18 +1075,28 @@ sftp_list_reply(
 			ask->ended = 1;
 			return 0;
 		}
+
+		/* Keeps the server's words with the refusal. */
 		rf_sftp_message(reply, ask->message, sizeof(ask->message));
 		error = rf_sftp_status(reply->code);
 		if (error == 0)
 			error = EIO;
+
+		/* Reports why the folder could not be read on. */
 		return error;
 	}
+
+	/* Only names may answer. */
 	if (reply->type != SSH_FXP_NAME)
 		return EIO;
 
-	/* The names. */
+	/* Copies the names. */
 	error = sftp_list_copy(ask, reply);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the names are kept. */
+	return 0;
 }
 
 /* Copies the names of one reply, leaving out ".", ".." and what is not a name. */
@@ -1029,6 +1119,8 @@ sftp_list_copy(
 	/* A reply without names has nothing to keep. */
 	if (reply->count == 0)
 		return 0;
+
+	/* Makes a place for every name of the reply. */
 	ask->names = calloc(reply->count, sizeof(*ask->names));
 	if (ask->names == NULL)
 		return ENOMEM;
@@ -1040,13 +1132,19 @@ sftp_list_copy(
 		if (error != 0)
 			break;
 
-		/* The folder itself, its parent, an empty name and one with "/" are not names. */
+		/* An empty name is not a name. */
 		if (name_size == 0)
 			continue;
+
+		/* The folder itself. */
 		if (name_size == 1 && name[0] == '.')
 			continue;
+
+		/* Its parent. */
 		if (name_size == 2 && name[0] == '.' && name[1] == '.')
 			continue;
+
+		/* A name with "/" would name something elsewhere. */
 		slash = memchr(name, '/', name_size);
 		if (slash != NULL)
 			continue;
@@ -1056,6 +1154,8 @@ sftp_list_copy(
 		entry->name = malloc(name_size + 1U);
 		if (entry->name == NULL)
 			return ENOMEM;
+
+		/* Fills the entry and counts it. */
 		memcpy(entry->name, name, name_size);
 		entry->name[name_size] = '\0';
 		rf_sftp_info(&attrs, &entry->info);
@@ -1078,6 +1178,8 @@ sftp_list_release(
 	ask = (struct sftp_list_ask *)base;
 	for (index = 0; index < ask->count; index++)
 		free(ask->names[index].name);
+
+	/* The array itself. */
 	free(ask->names);
 }
 
@@ -1111,9 +1213,13 @@ sftp_read_fill(
 		size = reading->place->read_size;
 		if (reading->stop - reading->next < size)
 			size = (uint32_t)(reading->stop - reading->next);
+
+		/* Sends the READ for it. */
 		error = sftp_read_queue(reading, reading->next, size, &ask);
 		if (error != 0)
 			return error;
+
+		/* Puts it at the tail of the ring. */
 		reading->ring[(reading->head + reading->count) % SFTP_READ_AHEAD] = ask;
 		reading->count++;
 		reading->next += size;
@@ -1141,6 +1247,8 @@ sftp_read_queue(
 	error = rf_sftp_ask_new(sftp, sizeof(*made) + length, sftp_read_reply, &base);
 	if (error != 0)
 		return error;
+
+	/* Keeps where the piece belongs. */
 	made = (struct sftp_read_ask *)base;
 	made->offset = offset;
 	made->length = length;
@@ -1152,6 +1260,8 @@ sftp_read_queue(
 		rf_sftp_ask_leave(base);
 		return error;
 	}
+
+	/* Sends it off. */
 	rf_sftp_ask_queued(base);
 
 	/* Succeeded: it is under way. */
@@ -1172,6 +1282,8 @@ sftp_read_reply(
 	ask = (struct sftp_read_ask *)base;
 	if (base->left != 0)
 		return 0;
+
+	/* An answer that could not be read fails this READ. */
 	if (reply->error != 0)
 		return EIO;
 
@@ -1181,18 +1293,26 @@ sftp_read_reply(
 			ask->ended = 1;
 			return 0;
 		}
+
+		/* Keeps the server's words with the refusal. */
 		rf_sftp_message(reply, ask->message, sizeof(ask->message));
 		error = rf_sftp_status(reply->code);
 		if (error == 0)
 			error = EIO;
+
+		/* Reports why the piece could not be read. */
 		return error;
 	}
+
+	/* Only bytes that fit what was asked may answer. */
 	if (reply->type != SSH_FXP_DATA || reply->data_size > ask->length)
 		return EIO;
 
 	/* The bytes. */
 	if (reply->data_size != 0)
 		memcpy(ask->bytes, reply->data, reply->data_size);
+
+	/* Keeps how many bytes came. */
 	ask->got = (uint32_t)reply->data_size;
 	return 0;
 }
