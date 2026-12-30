@@ -1640,6 +1640,10 @@ struct fm_app {
 	int suggest_count;
 	char suggest_labels[FM_SUGGESTIONS][FM_NAME_MAX];
 	char suggest_texts[FM_SUGGESTIONS][FM_TITLEBAR_TEXT];
+
+	/* The search for the folders the typed path may mean (NULL for none). */
+	struct fm_work *suggesting;
+
 	unsigned search_scope;
 	char search_folder[FM_PATH_MAX];
 	struct fm_search search;
@@ -1870,7 +1874,9 @@ void fm_input_open_selection(struct fm_app *app);
 void fm_input_enclosing(struct fm_app *app);
 void fm_input_location(struct fm_app *app);
 void fm_input_location_go(struct fm_app *app);
+/* Shows the path's field's suggestions and looks for new ones; forgets the ones being looked for (suggest.c). */
 void fm_location_tick(struct fm_app *app);
+void fm_location_unsuggest(struct fm_app *app);
 
 /* The content panel and the icon view (ui-grid.c). */
 void fm_grid_draw(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);

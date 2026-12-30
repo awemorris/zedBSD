@@ -56,7 +56,7 @@ compile fm "$FILES_FLAGS" \
 	"$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 	"$F/work.c" "$F/read.c" "$F/mime.c" "$F/places.c" "$F/cloud-none.c" \
 	"$F/devices.c" "$F/mounts.c" "$F/actions.c" "$F/undo.c" "$F/task.c" \
-	"$F/trash.c" "$F/clip.c" "$F/ui-input.c" "$F/ui-list.c" \
+	"$F/trash.c" "$F/clip.c" "$F/ui-input.c" "$F/suggest.c" "$F/ui-list.c" \
 	"$F/ui-scrollbar.c" "$F/ui-field.c" "$F/rename.c" "$F/ui-widgets.c" \
 	"$F/select.c" "$F/ui-overlay.c" "$F/ui-preview.c" "$F/ui-info.c" \
 	"$F/ui-help.c" "$F/ui-home.c" "$F/ui-search.c" "$F/ui-drag.c" \

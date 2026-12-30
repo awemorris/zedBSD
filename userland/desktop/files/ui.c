@@ -267,8 +267,9 @@ fm_app_release(
 	fm_peek_release(&app->peek);
 	fm_info_release(&app->info);
 
-	/* The folders still to be counted. */
+	/* The folders still to be counted, and the search for suggestions. */
 	fm_count_forget(app);
+	fm_location_unsuggest(app);
 
 	/* Each tab's readings and listing, then the tab. */
 	for (index = 0; index < app->tab_count; index++) {
@@ -779,6 +780,9 @@ fm_ui_go(
 	tab->history_index = index;
 	tab->history_count = index + 1;
 
+	/* The folders being looked for to suggest belong to what was typed before. */
+	fm_location_unsuggest(app);
+
 	/* A folder opened is kept among the recent folders (the home folder and the root are not worth it). */
 	home_folder = strcmp(location->path, app->home);
 	root_folder = strcmp(location->path, "/");
@@ -867,6 +871,13 @@ fm_ui_wait(
 	tab = app->tabs[app->tab_index];
 	if (tab->check != NULL) {
 		done = fm_work_wait(tab->check, 0U);
+		if (done != 0)
+			return 0;
+	}
+
+	/* The folders found for the path's field wait to be shown: no sleep. */
+	if (app->suggesting != NULL) {
+		done = fm_work_wait(app->suggesting, 0U);
 		if (done != 0)
 			return 0;
 	}
@@ -1282,6 +1293,7 @@ fm_ui_back(
 		return;
 
 	/* The step before, at the scroll it was left with, without Today's ring. */
+	fm_location_unsuggest(app);
 	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index--;
@@ -1306,6 +1318,7 @@ fm_ui_forward(
 		return;
 
 	/* The step after, at the scroll it was left with, without Today's ring. */
+	fm_location_unsuggest(app);
 	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index++;

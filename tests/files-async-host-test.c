@@ -1625,8 +1625,14 @@ test_suggestions(
 	type_path(app, typed);
 	check("suggest: nothing yet from a silent server", app->suggest_count == 0 && !gate_window_waits);
 	check("suggest: the window asks nothing of it", gate_window_calls == 0U);
+	check("suggest: a search goes on, and the loop sleeps", app->suggesting != NULL && fm_ui_wait(app) != 0);
 	gate_open();
-	settle_suggestions(app);
+	if (app->suggesting != NULL)
+		(void)fm_work_wait(app->suggesting, 5000U);
+	check("suggest: a finished search is not slept over", fm_ui_wait(app) == 0);
+	app->dirty = 0;
+	tick(app, 1U);
+	check("suggest: shown with a new frame", app->dirty && app->suggesting == NULL);
 	check("suggest: the folders come later", app->suggest_count == 2 && strcmp(app->suggest_labels[0], "sugg-a/") == 0 && strcmp(app->suggest_labels[1], "sugg-b/") == 0);
 	check("suggest: each text goes on into the folder", app->suggest_count == 2 && strncmp(app->suggest_texts[0], typed, strlen(gate_slow) + 1U) == 0);
 
@@ -1634,6 +1640,7 @@ test_suggestions(
 	gate_close();
 	type_path(app, typed);
 	titlebar_path(app, FM_TITLEBAR_CHANGED, 0U, test_fast);
+	check("suggest: typing again drops the search", app->suggesting == NULL);
 	gate_open();
 	usleep(100000U);
 	tick(app, 1U);
