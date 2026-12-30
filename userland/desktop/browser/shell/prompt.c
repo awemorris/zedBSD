@@ -146,6 +146,7 @@ static size_t prompt_host(const char *url, const char **host);
 static const char *prompt_tr(enum prompt_text text);
 static void prompt_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
 static int prompt_inside(const struct shell_prompt *prompt, int x, int y);
+static int prompt_asks(enum shell_prompt_kind kind);
 static int prompt_pixels(const struct shell_prompt *prompt, int units);
 static void prompt_pixel_rect(const struct shell_prompt *prompt, const struct kl_rect *units, struct kl_rect *pixels);
 static double prompt_unit_of(const struct shell_prompt *prompt, int pixels);
@@ -307,6 +308,7 @@ shell_prompt_input(
 	int changed;
 	int pressed;
 	int inside;
+	int asks;
 
 	/* No question, nothing taken. */
 	if (!prompt->shown)
@@ -329,9 +331,10 @@ shell_prompt_input(
 
 		/* A left button over the card presses or lets go of what is under it. */
 		if (event->type == SHELL_EVENT_BUTTON && inside && event->button == SHELL_BUTTON_LEFT) {
-			/* A press before the clipboard card was seen, or just after, may be one meant for the page. */
+			/* A press before an asking card was seen, or just after, may be one meant for the page. */
 			shown_us = shell_render_card_us(render);
-			if (prompt->kind == SHELL_PROMPT_CLIPBOARD && event->pressed &&
+			asks = prompt_asks(prompt->kind);
+			if (asks && event->pressed &&
 			    (shown_us == 0U || now_ms < shown_us / 1000U + PROMPT_ASK_GUARD_MS))
 				break;
 
@@ -355,7 +358,8 @@ shell_prompt_input(
 		/* Enter and Esc choose Wait; the other keys go to the shell's shortcuts. */
 		if (event->key != KL_KEY_ENTER && event->key != KL_KEY_ESC)
 			return 0;
-		if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+		asks = prompt_asks(prompt->kind);
+		if (asks) {
 			/* Enter chooses nothing; Esc closes with no answer. */
 			if (event->key == KL_KEY_ESC && event->pressed) {
 				prompt->asked_error = ECANCELED;
@@ -738,6 +742,7 @@ prompt_hide(
 	enum shell_prompt_kind kind;
 	void *context;
 	int error;
+	int asks;
 
 	/* The drawing thread draws the page alone again. */
 	if (!prompt->shown)
@@ -761,8 +766,9 @@ prompt_hide(
 		return;
 	}
 
-	/* The clipboard card's line, and its answer last: what the answer does may show another card. */
-	if (kind == SHELL_PROMPT_CLIPBOARD) {
+	/* An asking card's line, and its answer last: what the answer does may show another card. */
+	asks = prompt_asks(kind);
+	if (asks) {
 		printf("ZBROWSER ASK clipboard hidden reason=%s\n", reason);
 		fflush(stdout);
 		asked = prompt->asked;
@@ -795,6 +801,7 @@ prompt_answer(
 	uint32_t task;
 	int busy;
 	int error;
+	int asks;
 
 	/* The About card's button only takes it away: no task and no rule are about it. */
 	if (prompt->kind == SHELL_PROMPT_ABOUT) {
@@ -802,8 +809,9 @@ prompt_answer(
 		return;
 	}
 
-	/* Allow or Block: the answer goes with the card. */
-	if (prompt->kind == SHELL_PROMPT_CLIPBOARD) {
+	/* An asking card's button: the answer goes with the card. */
+	asks = prompt_asks(prompt->kind);
+	if (asks) {
 		if (choice == PROMPT_STOP) {
 			prompt->asked_error = EACCES;
 		} else {
@@ -1472,6 +1480,19 @@ prompt_inside(
 
 	/* Succeeded: on the card. */
 	return 1;
+}
+
+/* Reports whether a card of a kind asks the person something its asked callback is told: a guarded press, Enter nothing, Esc close. */
+static int
+prompt_asks(
+	enum shell_prompt_kind kind)
+{
+	/* The clipboard card. */
+	if (kind == SHELL_PROMPT_CLIPBOARD)
+		return 1;
+
+	/* Succeeded: it asks nothing. */
+	return 0;
 }
 
 /* Turns a length in units into pixels at the card's scale, up to the next pixel. */
