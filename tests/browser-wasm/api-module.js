@@ -96,9 +96,11 @@ var full = module(
 	is(4, 'its prototype', Object.getPrototypeOf(W), Object.prototype);
 	is(4, 'its tag', String(W), '[object WebAssembly]');
 	descriptor(4, 'the tag', W, Symbol.toStringTag, false, false, true);
-	['Module', 'CompileError', 'LinkError', 'RuntimeError'].forEach(function (name) {
+	['Module', 'Table', 'Global', 'CompileError', 'LinkError', 'RuntimeError'].forEach(function (name) {
 		descriptor(5, name, W, name, true, false, true);
 	});
+	is(5, 'the order of the namespace', Object.getOwnPropertyNames(W).join(),
+	    'compile,validate,instantiate,Module,Instance,Table,Memory,Global,CompileError,LinkError,RuntimeError');
 	descriptor(6, 'validate', W, 'validate', true, true, true);
 	is(6, 'validate.length', W.validate.length, 1);
 	['exports', 'imports', 'customSections'].forEach(function (name) {
