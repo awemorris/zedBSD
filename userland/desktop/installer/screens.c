@@ -2276,9 +2276,9 @@ screen_failed(
 			y = screen_lines(app, x, y, width, words, SCREEN_TEXT, 0, theme->text_secondary, 4) + 8;
 	}
 
-	/* The changes written to the table, or none. */
+	/* The changes written to the table, or none: none too when the helper said the installation wrote nothing. */
 	y = screen_lines(app, x, y + 4, width, kl_tr("What the disk holds now"), SCREEN_TEXT_TITLE, 1, theme->text, 1) + 4;
-	if (app->write_count == 0U && app->fail_step[0] == '\0')
+	if (app->write_count == 0U && (app->fail_step[0] == '\0' || app->disk_unchanged))
 		y = screen_lines(app, x + 12, y, width - 12, kl_tr("The disk was not changed."), SCREEN_TEXT, 0, theme->text_secondary, 2);
 
 	/* Each change written. */
@@ -2288,7 +2288,7 @@ screen_failed(
 	/* An installation that began: the table and the partitions may have changed. */
 	same_check = strcmp(app->fail_step, "check");
 	same_start = strcmp(app->fail_step, "start");
-	if (app->fail_step[0] != '\0' && same_check != 0 && same_start != 0) {
+	if (app->fail_step[0] != '\0' && same_check != 0 && same_start != 0 && !app->disk_unchanged) {
 		y = screen_lines(app, x + 12, y + 2, width - 12,
 				 kl_tr("The installation began: the partition table and the partitions may have been changed and formatted. The installed system does not start, for its start was not written. A restart may be needed before the disk is used again."),
 				 SCREEN_TEXT, 0, theme->text_secondary, 5);
@@ -2427,7 +2427,7 @@ screen_titles(
 		else
 			*title = kl_tr("The installation failed");
 		*summary = kl_tr("The installed system does not start");
-		if (app->fail_step[0] == '\0')
+		if (app->fail_step[0] == '\0' || app->disk_unchanged)
 			*summary = kl_tr("Nothing was installed");
 		break;
 	default:

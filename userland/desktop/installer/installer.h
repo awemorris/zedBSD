@@ -468,6 +468,8 @@ struct inst_app {
 	char writes[INST_WRITES_MAX][INST_MESSAGE_MAX];
 	unsigned write_count;
 	int canceled;
+	int disk_unchanged;
+	int may_have_written;
 	char fail_step[32];
 	int fail_errno;
 	char fail_text[INST_MESSAGE_MAX];

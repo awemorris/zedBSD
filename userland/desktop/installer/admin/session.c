@@ -30,6 +30,7 @@
 #include "target.h"
 #include "unpack.h"
 
+#include "userland/base/common/sha256.h"
 #include "userland/base/diskpart/table.h"
 #include "include/kern/os-name.h"
 
@@ -79,6 +80,10 @@
 
 /* The bytes cleared at both ends of a partition before it is formatted. */
 #define SESSION_CLEAR_BYTES	(1024U * 1024U)
+
+/* The bytes at each end of a disk that hold its tables, compared around diskpart, and those read at once. */
+#define SESSION_ENDS_BYTES	(1024ULL * 1024ULL)
+#define SESSION_ENDS_PIECE	(64U * 1024U)
 
 /* The room the root keeps besides what is installed on it. */
 #define SESSION_ROOT_SPARE	(1ULL << 30)
@@ -163,6 +168,7 @@ struct session_installation {
 	int root_mounted;
 	int root_fd;
 	int esp_mounted;
+	int unwritten;
 	FILE *files;
 	char loader_place[SESSION_PATH_MAX];
 	char packages[RELEASE_PACKAGES_MAX];
@@ -188,7 +194,8 @@ static int session_clear_ends(const struct kern_block_info *info);
 static int session_clear_partition(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_format(const struct plan_tuple *tuple, const char *program, const char *kind);
 static int session_disk_busy(const struct plan_disk *disk);
-static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int *reload_failed, int *partly);
+static int session_disk_ends(const struct plan_disk *disk, uint8_t digest[32]);
+static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int *reload_failed, int *partly, int *unwritten);
 static int session_root_capacity(uint32_t sector_bytes, uint64_t bytes, uint64_t *inodes);
 static int session_open_directory(int base, const char *path, int create, int *fd);
 static int session_write_new(int directory, const char *leaf, const uint8_t *data, size_t length, mode_t mode);
@@ -246,6 +253,9 @@ session_install(
 	installation->session = session;
 	installation->request = request;
 	installation->root_fd = -1;
+
+	/* Nothing is written until diskpart is run; the steps after it follow a written table. */
+	installation->unwritten = 1;
 
 	/* Each step in its order; the first failure ends the walk. */
 	step = "check";
@@ -325,6 +335,8 @@ session_install(
 	/* A failure: nothing is left mounted, and the installer is told where it stopped. */
 	if (error != 0) {
 		session_install_cleanup(installation);
+		if (installation->unwritten)
+			session_say(session, "STATE disk unchanged\n");
 		if (installation->fail_text[0] != '\0')
 			session_fail(session, step, error, installation->fail_text);
 		else
@@ -1260,6 +1272,66 @@ session_disk_busy(
 }
 
 /*
+ * Digests the first and the last MiB of a disk, where the MBR and both
+ * copies of a GPT are kept.  The disk is only read.  Returns 0 or an errno
+ * value.
+ */
+static int
+session_disk_ends(
+	const struct plan_disk *disk,
+	uint8_t digest[32])
+{
+	struct command_sha256_context context;
+	char path[SESSION_PATH_MAX];
+	uint8_t *piece;
+	uint64_t first;
+	uint64_t done;
+	ssize_t count;
+	unsigned end;
+	int fd;
+	int error;
+
+	/* A disk smaller than an end has no ends to compare. */
+	if (disk->sectors * disk->sector_bytes < SESSION_ENDS_BYTES)
+		return EINVAL;
+	piece = malloc(SESSION_ENDS_PIECE);
+	if (piece == NULL)
+		return ENOMEM;
+	snprintf(path, sizeof(path), "/dev/%s", disk->name);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		error = errno;
+		free(piece);
+		return error;
+	}
+
+	/* The first MiB, then the last. */
+	error = 0;
+	command_sha256_init(&context);
+	for (end = 0; end < 2U && error == 0; end++) {
+		first = 0;
+		if (end == 1U)
+			first = disk->sectors * disk->sector_bytes - SESSION_ENDS_BYTES;
+		for (done = 0; done < SESSION_ENDS_BYTES && error == 0; done += SESSION_ENDS_PIECE) {
+			count = pread(fd, piece, SESSION_ENDS_PIECE, (off_t)(first + done));
+			if (count < 0)
+				error = errno;
+			else if (count != (ssize_t)SESSION_ENDS_PIECE)
+				error = EIO;
+			else
+				(void)command_sha256_update(&context, piece, SESSION_ENDS_PIECE);
+		}
+	}
+
+	/* The digest of what was read. */
+	if (error == 0)
+		command_sha256_final(&context, digest);
+	close(fd);
+	free(piece);
+	return error;
+}
+
+/*
  * Runs diskpart on a disk: "init" or "batch" and their operations, given
  * the phrase made from the disk as the kernel describes it now (ERASE for
  * init, WRITE for a batch).  Returns 0 with reload_failed set when the
@@ -1268,7 +1340,9 @@ session_disk_busy(
  * diskpart failed otherwise, or another errno value.  The disk and its table
  * have to be the ones the request quotes at every try (ESTALE before
  * diskpart has run).  partly is set, with EIO, when the table changed after
- * diskpart had been run and it did not succeed.
+ * diskpart had been run and it did not succeed.  unwritten is set only when
+ * nothing was written to the disk: diskpart was never run, or every try was
+ * refused for a busy disk and the disk's ends read as before the first.
  */
 static int
 session_diskpart(
@@ -1276,7 +1350,8 @@ session_diskpart(
 	char *const operation[],
 	unsigned count,
 	int *reload_failed,
-	int *partly)
+	int *partly,
+	int *unwritten)
 {
 	struct session_disk found;
 	char *argument[SESSION_ARGUMENTS_MAX];
@@ -1284,6 +1359,8 @@ session_diskpart(
 	char answer[KERN_BLOCK_NAME_MAX + 32U];
 	struct timespec pause;
 	uint8_t before[32];
+	uint8_t ends_before[32];
+	uint8_t ends_after[32];
 	const char *word;
 	unsigned tries;
 	unsigned i;
@@ -1292,11 +1369,14 @@ session_diskpart(
 	int differs;
 	int status;
 	int busy;
+	int ends_error;
 	int error;
 
 	/* The command line: diskpart, the verb, the disk, the operations. */
 	*reload_failed = 0;
 	*partly = 0;
+	*unwritten = 1;
+	ends_error = EIO;
 	pause.tv_sec = 1;
 	pause.tv_nsec = 0;
 	if (count < 1U || count + 3U > SESSION_ARGUMENTS_MAX)
@@ -1356,6 +1436,11 @@ session_diskpart(
 		memcpy(before, found.digest, sizeof(before));
 		session_disk_free(&found);
 
+		/* The disk's ends before the first run; from here on diskpart may write. */
+		if (tries == 0U)
+			ends_error = session_disk_ends(disk, ends_before);
+		*unwritten = 0;
+
 		/* diskpart, and how it ended. */
 		error = session_run(argument, answer, NULL, 0, 0, &status);
 		if (error != 0)
@@ -1384,8 +1469,18 @@ session_diskpart(
 		/* The last run wrote nothing: a disk in use is not one that failed. */
 		if (error == EIO && !*partly) {
 			busy = session_disk_busy(disk);
-			if (busy)
+			if (busy) {
+				/* Refused for a busy disk, with the tables as before: nothing was written. */
+				error = session_disk_ends(disk, ends_after);
+				if (ends_error == 0 && error == 0) {
+					differs = memcmp(ends_before, ends_after, sizeof(ends_before));
+					if (differs == 0)
+						*unwritten = 1;
+				}
+
+				/* The disk is in use. */
 				return EBUSY;
+			}
 		}
 
 		/* Reports any other end of the tries. */
@@ -1998,7 +2093,7 @@ session_install_table(
 	}
 
 	/* The write. */
-	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly);
+	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly, &installation->unwritten);
 	session_install_note_busy(installation, error);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
@@ -2097,7 +2192,7 @@ session_install_free_table(
 	}
 
 	/* The write. */
-	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly);
+	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly, &installation->unwritten);
 	session_install_note_busy(installation, error);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
