@@ -71,6 +71,7 @@ static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
 static int box_own_effects(struct layout_tree *tree, struct css_style *style);
+static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
@@ -6042,7 +6043,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background and mask lists, offset-path and generated content in the tree's arena (the engine may sweep these shared values while it lives; what else the style points at stays in the engine, which the tree's owner keeps as long as the tree).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, clip-path and shape-outside shapes, background and mask lists, offset-path and generated content in the tree's arena (the engine may sweep these shared values while it lives; what else the style points at stays in the engine, which the tree's owner keeps as long as the tree).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -6113,6 +6114,10 @@ box_own_effects(
 		style->mask_more = masks;
 	}
 
+	/* The shapes of clip-path and shape-outside (a transition's are shared values). */
+	if (box_own_shape(tree, &style->clip_shape) != 0 || box_own_shape(tree, &style->shape_outside) != 0)
+		return ENOMEM;
+
 	/* The offset-path, with the text of its path(); its shape and url() stay in the engine. */
 	if (style->offset_path != NULL) {
 		path = wb_arena_alloc(&tree->arena, sizeof(*path));
@@ -6152,6 +6157,59 @@ box_own_effects(
 	}
 
 	/* Succeeded: the box points at none of the values the engine may sweep. */
+	return 0;
+}
+
+/* Makes a shape a box's style points at one of the tree's arena, with its points, commands and path() text.  Returns 0 or ENOMEM. */
+static int
+box_own_shape(
+	struct layout_tree *tree,
+	const struct css_shape **shape)
+{
+	struct css_length (*points)[2];
+	struct css_shape_command *commands;
+	struct css_shape *copy;
+	char *data;
+	size_t length;
+
+	/* none is nothing to copy. */
+	if (*shape == NULL)
+		return 0;
+	copy = wb_arena_alloc(&tree->arena, sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, *shape, sizeof(*copy));
+
+	/* The vertices of polygon(). */
+	if (copy->point_count != 0U) {
+		points = wb_arena_alloc(&tree->arena, (size_t)copy->point_count * sizeof(*points));
+		if (points == NULL)
+			return ENOMEM;
+		memcpy(points, copy->points, (size_t)copy->point_count * sizeof(*points));
+		copy->points = (const struct css_length (*)[2])points;
+	}
+
+	/* The commands of shape(). */
+	if (copy->command_count != 0U) {
+		commands = wb_arena_alloc(&tree->arena, (size_t)copy->command_count * sizeof(*commands));
+		if (commands == NULL)
+			return ENOMEM;
+		memcpy(commands, copy->commands, (size_t)copy->command_count * sizeof(*commands));
+		copy->commands = commands;
+	}
+
+	/* The text of path(). */
+	if (copy->path_data != NULL) {
+		length = strlen(copy->path_data) + 1U;
+		data = wb_arena_alloc(&tree->arena, length);
+		if (data == NULL)
+			return ENOMEM;
+		memcpy(data, copy->path_data, length);
+		copy->path_data = data;
+	}
+
+	/* Succeeded: the box points at its own shape. */
+	*shape = copy;
 	return 0;
 }
 
