@@ -38,6 +38,8 @@ struct caret_best {
 };
 
 static const struct layout_box *caret_box(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node);
+static const struct layout_box *caret_letter_rest(const struct layout_box *box);
+static size_t caret_block_rects(const struct layout_tree *tree, const struct layout_box *block, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
 static size_t caret_index(const struct dom_node *node);
 static size_t caret_text_length(const struct dom_node *node);
 static const struct layout_box *caret_block_of(const struct layout_box *box);
@@ -78,6 +80,31 @@ caret_box(
 	if (find != NULL && find->lookup != NULL)
 		return find->lookup(find->context, node);
 	return layout_box_of(tree, node);
+}
+
+/*
+ * Finds the text box of the rest of a text whose first letter floats, from the letter's box: the letter is in lines of
+ * its own.  NULL for any other box.
+ */
+static const struct layout_box *
+caret_letter_rest(
+	const struct layout_box *box)
+{
+	const struct layout_box *next;
+
+	/* Only a first letter in a box that floats. */
+	if (!box->first_letter || box->parent == NULL || box->parent->floating == CSS_FLOAT_NONE)
+		return NULL;
+
+	/* The rest comes after that box, maybe in an anonymous block. */
+	next = box->parent->next;
+	while (next != NULL && next->kind == LAYOUT_ANONYMOUS_BLOCK)
+		next = next->first_child;
+	if (next == NULL || next->kind != LAYOUT_TEXT || next->node != box->node)
+		return NULL;
+
+	/* Succeeded: the rest of the same text. */
+	return next;
 }
 
 /* Counts the siblings before a node: its index among its parent's children. */
@@ -492,6 +519,7 @@ caret_text_rect(
 	struct layout_rect *rect)
 {
 	const struct layout_box *text_box;
+	const struct layout_box *rest;
 	const struct layout_box *block;
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
@@ -506,6 +534,11 @@ caret_text_rect(
 	text_box = caret_box(tree, find, node);
 	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
 		return 0;
+
+	/* Past a floating first letter, the place is in the lines of the rest. */
+	rest = caret_letter_rest(text_box);
+	if (rest != NULL && offset > text_box->text_source + text_box->text_length)
+		text_box = rest;
 	block = caret_block_of(text_box);
 	if (block == NULL || block->vertical_inline)
 		return 0;
@@ -837,7 +870,39 @@ layout_text_rects_in(
 	size_t end_line)
 {
 	const struct layout_box *text_box;
-	const struct layout_box *block;
+	const struct layout_box *rest;
+	size_t count;
+
+	/* The text's lines. */
+	if (tree->root == NULL || node->type != DOM_TEXT || start >= end)
+		return 0;
+	text_box = caret_box(tree, find, node);
+	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
+		return 0;
+	count = caret_block_rects(tree, caret_block_of(text_box), node, start, end, rects, max, first_line, end_line);
+
+	/* A first letter that floats is in lines of its own: those of the rest follow. */
+	rest = caret_letter_rest(text_box);
+	if (rest != NULL)
+		count += caret_block_rects(tree, caret_block_of(rest), node, start, end, rects + count, max - count, first_line, end_line);
+
+	/* Succeeded: the rectangles of the lines. */
+	return count;
+}
+
+/* Lists the rectangles of a part of a text node's data on the lines of one block (none for NULL), as layout_text_rects_in does. */
+static size_t
+caret_block_rects(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct dom_node *node,
+	size_t start,
+	size_t end,
+	struct layout_rect *rects,
+	size_t max,
+	size_t first_line,
+	size_t end_line)
+{
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
 	struct layout_rect piece;
@@ -854,16 +919,12 @@ layout_text_rects_in(
 	size_t item;
 	int found;
 
+	/* A block whose lines are laid out as the page's are. */
 	count = 0;
-	if (tree->root == NULL || node->type != DOM_TEXT || start >= end)
-		return 0;
-	text_box = caret_box(tree, find, node);
-	if (text_box == NULL || text_box->kind != LAYOUT_TEXT)
-		return 0;
-	block = caret_block_of(text_box);
 	if (block == NULL || block->vertical_inline)
 		return 0;
 
+	/* Each line of the range. */
 	for (index = first_line; index < block->line_count && index < end_line && count < max; index++) {
 		line = &block->lines[index];
 		found = 0;
