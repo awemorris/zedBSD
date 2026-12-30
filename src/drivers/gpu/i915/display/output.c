@@ -68,9 +68,6 @@
 /* The connector status of a sink that is not there (enum connector_status). */
 #define I915_OUTPUT_DISCONNECTED	2
 
-/* The reference clock the port PLLs are planned from when the CDCLK state has none (kHz, non-SSC). */
-#define I915_OUTPUT_REF_KHZ		38400
-
 /*
  * With display=hdmi the sink is asked again for this long before the panel
  * takes its place: on bare metal the probe runs a few seconds after power-on,
@@ -189,7 +186,6 @@ static void i915_output_hdmi_wait(struct i915_display *display, const char *name
 static void i915_output_dp_tc_wait(struct i915_display *display, const char *name);
 static void i915_output_choose(struct i915_display *display);
 static void i915_output_inventory(struct i915_display *display);
-static int i915_output_wanted_mode(uint32_t *width, uint32_t *height, uint32_t *refresh_hz);
 static uint32_t i915_output_refresh_hz(const struct i915_display_mode *mode);
 static int i915_output_mode_matches(const struct i915_display_mode *mode, uint32_t width, uint32_t height, uint32_t refresh_hz);
 static int i915_output_edid_find(const uint8_t *edid, unsigned edid_size, uint32_t width, uint32_t height, uint32_t refresh_hz, int max_clock_khz, struct i915_display_mode *mode);
@@ -1108,6 +1104,38 @@ drv_i915_output_link_dp(
 }
 
 /*
+ * Reads display.mode=: 0 with the wanted size and rate, all 0 when it is
+ * not given, or EINVAL.
+ */
+int
+drv_i915_output_wanted_mode(
+	uint32_t *width,
+	uint32_t *height,
+	uint32_t *refresh_hz)
+{
+	const struct kern_boot_parameters *parameters;
+	const char *text;
+	int error;
+
+	/* Nothing is wanted without the parameter. */
+	*width = 0U;
+	*height = 0U;
+	*refresh_hz = 0U;
+	parameters = kern_boot_parameters_current();
+	text = kern_boot_parameters_value(parameters, KERN_BOOT_PARAMETER_DISPLAY_MODE);
+	if (text == NULL)
+		return 0;
+
+	/* The boot parser accepted the text already; it is read again here. */
+	error = kern_boot_display_mode_parse(text, kern_strlen(text), width, height, refresh_hz);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the wanted mode is read. */
+	return 0;
+}
+
+/*
  * Makes the HDMI display the output when its sink is connected and its
  * mode can be driven; reason says what refused it.
  */
@@ -1201,7 +1229,7 @@ i915_output_hdmi_mode(
 		edid_size = 0U;
 
 	/* The mode display.mode= asks for, if any. */
-	error = i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
+	error = drv_i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
 	if (error != 0) {
 		*reason = "display.mode is unreadable";
 		return error;
@@ -1402,35 +1430,6 @@ i915_output_inventory(
 		/* Its state, the baseline of the first snapshot. */
 		drv_i915_hpd_output_take(display, index);
 	}
-}
-
-/* Reads display.mode=: 0 with the wanted size and rate, all 0 when it is not given, or EINVAL. */
-static int
-i915_output_wanted_mode(
-	uint32_t *width,
-	uint32_t *height,
-	uint32_t *refresh_hz)
-{
-	const struct kern_boot_parameters *parameters;
-	const char *text;
-	int error;
-
-	/* Nothing is wanted without the parameter. */
-	*width = 0U;
-	*height = 0U;
-	*refresh_hz = 0U;
-	parameters = kern_boot_parameters_current();
-	text = kern_boot_parameters_value(parameters, KERN_BOOT_PARAMETER_DISPLAY_MODE);
-	if (text == NULL)
-		return 0;
-
-	/* The boot parser accepted the text already; it is read again here. */
-	error = kern_boot_display_mode_parse(text, kern_strlen(text), width, height, refresh_hz);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the wanted mode is read. */
-	return 0;
 }
 
 /* Reports a mode's refresh rate, rounded to whole hertz. */
@@ -1677,7 +1676,7 @@ i915_output_dp_ext(
 	}
 
 	/* The mode display.mode= asks for, if any. */
-	error = i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
+	error = drv_i915_output_wanted_mode(&want_width, &want_height, &want_refresh);
 	if (error != 0) {
 		*reason = "display.mode is unreadable";
 		return error;

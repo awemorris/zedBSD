@@ -665,6 +665,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/display/hpd.c \
 	src/drivers/gpu/i915/display/interrupts.c \
 	src/drivers/gpu/i915/display/output.c \
+	src/drivers/gpu/i915/display/output-modes.c \
 	src/drivers/gpu/i915/display/present.c \
 	src/drivers/gpu/i915/display/overlay.c \
 	src/drivers/gpu/i915/display/vga.c \

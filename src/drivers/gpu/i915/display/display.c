@@ -99,9 +99,6 @@
  */
 #define I915_DISPLAY_OTHER_ID		0x100U
 
-/* The largest frame the node's display accepts (64 MiB). */
-#define I915_DISPLAY_MAX_FRAME_BYTES	(64ULL << 20)
-
 /*
  * The mask of a PCH id, the PCH ids an emulated ISA bridge carries,
  * the Alder Lake PCH a guest of an Alder Lake GPU assumes, and the

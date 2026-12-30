@@ -1033,6 +1033,9 @@ struct i915_lcd_kernel {
  * resident serving thread is the only other writer.
  */
 
+/* The largest frame a display of the node accepts (64 MiB). */
+#define I915_DISPLAY_MAX_FRAME_BYTES	(64ULL << 20)
+
 /*
  * The kinds of output the resident run lights: the built-in
  * eDP panel, an HDMI display, or an external DisplayPort display (a Type-C
