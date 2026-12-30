@@ -171,6 +171,8 @@ struct layout_fragment {
 	 * text is width + hang wide, past the right, or past the left in a right-to-left run).
 	 */
 	layout_unit hang;
+	/* What stands beside the fragment's text in other boxes' text, and whether it heads its line (struct text_beside). */
+	struct text_beside beside;
 };
 
 /*
