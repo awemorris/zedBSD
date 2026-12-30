@@ -201,6 +201,7 @@
         hidden(this, '_timer', 0);
         hidden(this, '_start', 0);
         hidden(this, '_hold', null);
+        hidden(this, '_rate', 1);
         hidden(this, '_pending', 0);
         hidden(this, '_frameAsked', false);
         hidden(this, '_replace', 'active');
@@ -224,7 +225,7 @@
         var total = this._total();
         if (this._state === 'finished') {
           if (this._hold < total) {
-            this._start = timelineNow() - this._hold;
+            this._start = startAt(this, timelineNow(), this._hold);
             this._hold = null;
             this._state = 'running';
             this._finished = deferred();
@@ -246,7 +247,7 @@
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         if (this._state !== 'running' || this._hold !== null) return;
-        left = this._total() - this.currentTime;
+        left = (endOf(this) - this.currentTime) / this._rate;
         if (!isFinite(left)) return;
         this._timer = SET_PAGE_TIMEOUT(function () {
           var target = self._target;
@@ -258,7 +259,7 @@
       _finish() {
         if (this._state === 'finished' || this._state === 'idle') return;
         this._state = 'finished';
-        this._hold = this._total();
+        this._hold = endOf(this);
         if (this._timer) CLEAR_TIMEOUT(this._timer);
         this._timer = 0;
         this._finished.resolve(this);
@@ -301,7 +302,7 @@
         if (this._cssKind >= 0) { cssAnimSetStartTime(this, v); return; }
         if (v === null || v === undefined) {
           if (this._state === 'idle') return;
-          if (this._hold === null && this._start !== null) this._hold = timelineNow() - this._start;
+          if (this._hold === null && this._start !== null) this._hold = timeAt(this, timelineNow());
           this._start = null;
           this._state = 'paused';
           if (this._pending !== 0) settlePending(this);
@@ -315,8 +316,8 @@
         this._start = v;
         this._hold = null;
         if (this._state === 'idle' || this._state === 'paused' || wasFinished) {
-          if (wasFinished && timelineNow() - v >= this._total()) {
-            this._hold = this._total();
+          if (wasFinished && pastEnd(this, timeAt(this, timelineNow()))) {
+            this._hold = endOf(this);
           } else {
             if (wasFinished) {
               this._finished = deferred();
@@ -335,12 +336,12 @@
         if (this._state === 'idle') return null;
         if (this._hold !== null) return this._hold;
         if (this._start === null) return null;
-        return timelineNow() - this._start;
+        return timeAt(this, timelineNow());
       }
       set currentTime(v) {
         if (this._cssKind >= 0) { cssAnimSetCurrentTime(this, v); return; }
         if (this._hold !== null || this._pending === 2) { this._hold = v; if (this._pending === 2) this._start = null; }
-        else this._start = timelineNow() - v;
+        else this._start = startAt(this, timelineNow(), v);
         if (this._pending === 2) settlePending(this);
         this._arm();
         nativeSync(this);
@@ -366,7 +367,7 @@
         if (this._cssKind >= 0) { cssAnimFinish(this); return; }
         if (this._state === 'idle' || this._state === 'finished') return;
         if (!isFinite(this._total())) throw new DOMException('The animation has no end to finish at', 'InvalidStateError');
-        this._start = timelineNow() - this._total();
+        this._start = startAt(this, timelineNow(), endOf(this));
         this._hold = null;
         this._finish();
         if (this._pending !== 0) settlePending(this);
@@ -404,6 +405,14 @@
       commitStyles() {}
     }
     tag(Animation, 'Animation');
+    // The current time an animation running from its start time has at the timeline's time now: it runs at the playback rate.
+    function timeAt(anim, now) { return (now - anim._start) * anim._rate; }
+    // The start time that gives an animation the current time at the timeline's time now (a rate of 0 keeps no time by it).
+    function startAt(anim, now, time) { return anim._rate === 0 ? now : now - time / anim._rate; }
+    // The time an animation finishes at: its end, or its beginning when it runs backwards.
+    function endOf(anim) { return anim._rate < 0 ? 0 : anim._total(); }
+    // Whether a current time is at or past the end the animation runs towards (a standing one reaches none).
+    function pastEnd(anim, time) { return anim._rate > 0 ? time >= anim._total() : anim._rate < 0 && time <= 0; }
     // Whether an animation's effect is in force after its end (a finished animation that is not has no part in the page: it is not relevant).
     function fillsAfter(anim) { var fill = anim._timing.fill; return fill === 'forwards' || fill === 'both'; }
     // The pseudo-element an animation's effect targets (null for the element itself).
@@ -487,8 +496,8 @@
     }
     // The frame came: a play starts at its time less the hold, a pause holds the time it had then.
     function readyAt(anim, now) {
-      if (anim._pending === 1 && anim._hold !== null) { anim._start = now - anim._hold; anim._hold = null; }
-      else if (anim._pending === 2) { if (anim._hold === null && anim._start !== null) anim._hold = now - anim._start; anim._start = null; }
+      if (anim._pending === 1 && anim._hold !== null) { anim._start = startAt(anim, now, anim._hold); anim._hold = null; }
+      else if (anim._pending === 2) { if (anim._hold === null && anim._start !== null) anim._hold = timeAt(anim, now); anim._start = null; }
       settlePending(anim);
       anim._arm();
       nativeSync(anim);
