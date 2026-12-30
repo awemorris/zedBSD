@@ -56,4 +56,17 @@ int layout_free_make(struct dp_table *table, const struct plan_disk *disk, const
 /* Checks that a table is the planned one: the kept entries unchanged, the three new ones exact, nothing else. */
 int layout_free_check(const struct dp_table *table, const struct layout_free *layout);
 
+/*
+ * Reports whether a disk bears the marks of a GPT: a protective record in
+ * its first sector, or a GPT header's signature in its second or its last
+ * sector.
+ */
+int layout_gpt_marked(const struct dp_io *io);
+
+/*
+ * The word for a disk's table: "gpt" or "mbr" for a table that loaded,
+ * "damaged" for one that did not on a disk with a GPT's marks, else "none".
+ */
+const char *layout_table_format(const struct dp_table *table, int load_error, int marked);
+
 #endif

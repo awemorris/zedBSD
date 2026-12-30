@@ -2282,11 +2282,19 @@ session_install_free_layout(
 	struct session_disk *found)
 {
 	struct layout_free *layout;
+	int marked;
 	int error;
 
-	/* A disk without a table that can be read has no free range to use. */
-	if (!found->loaded)
+	/*
+	 * A disk without a table that can be read has no free range to use; one
+	 * that has a table which cannot be read is said to be so.
+	 */
+	if (!found->loaded) {
+		marked = probe_table_marked(found->device);
+		if (marked)
+			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "the partition table is damaged");
 		return EOPNOTSUPP;
+	}
 
 	/* The new GUIDs of the three partitions. */
 	layout = &installation->free_layout;

@@ -145,6 +145,81 @@ layout_free_check(
 	return 0;
 }
 
+/*
+ * Reports whether a disk bears the marks of a GPT.  A table that cannot be
+ * read on such a disk is not the absence of one: its partitions may still
+ * hold another system's data.  A sector that cannot be read shows no mark.
+ */
+int
+layout_gpt_marked(
+	const struct dp_io *io)
+{
+	uint8_t sector[4096];
+	uint64_t header[2];
+	unsigned i;
+	int same;
+	int error;
+
+	/* A disk that cannot be read, or one of a sector size no table is read at. */
+	if (io == NULL || io->read == NULL)
+		return 0;
+	if (io->sector_size != 512U && io->sector_size != 4096U)
+		return 0;
+	if (io->sectors < 2U)
+		return 0;
+
+	/* A protective record among the four of the first sector. */
+	error = io->read(io->context, 0U, sector, io->sector_size);
+	if (error == 0 && sector[510] == 0x55U && sector[511] == 0xaaU) {
+		for (i = 0; i < 4U; i++) {
+			if (sector[446U + i * 16U + 4U] == 0xeeU)
+				return 1;
+		}
+	}
+
+	/* A header where the primary one is, or where the backup one is. */
+	header[0] = 1U;
+	header[1] = io->sectors - 1U;
+	for (i = 0; i < 2U; i++) {
+		error = io->read(io->context, header[i] * io->sector_size, sector, io->sector_size);
+		if (error != 0)
+			continue;
+		same = memcmp(sector, "EFI PART", 8U);
+		if (same == 0)
+			return 1;
+	}
+
+	/* No mark of a GPT. */
+	return 0;
+}
+
+/*
+ * The word for a disk's table: "gpt" or "mbr" for a table that loaded,
+ * "damaged" for one that did not on a disk with a GPT's marks (its two
+ * copies may disagree after a write cut short), else "none".
+ */
+const char *
+layout_table_format(
+	const struct dp_table *table,
+	int load_error,
+	int marked)
+{
+	/* A table that loaded. */
+	if (load_error == 0 && table != NULL) {
+		if (table->format == DP_GPT)
+			return "gpt";
+		if (table->format == DP_MBR)
+			return "mbr";
+	}
+
+	/* A GPT that is there and cannot be read. */
+	if (marked)
+		return "damaged";
+
+	/* No table. */
+	return "none";
+}
+
 /* Finds the slot of each partition to delete by its range and PARTUUID. */
 static int
 layout_find_deletes(

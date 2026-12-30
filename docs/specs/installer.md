@@ -252,8 +252,13 @@ end
 `firmware` is `uefi` when `kern.boot.firmware_partition` names a partition
 ([kernel boot parameters](kernel-boot-parameters.md#10-retained-boot-source-identity)).
 KIND is `nvme`, `removable` or `fixed`; LIVE is 1 for a disk the running
-system uses; TABLE is `gpt`, `mbr` or `none`; DIGEST is the SHA-256 of the
-table as read, which later write requests quote back. For each FAT, CFG and
+system uses; TABLE is `gpt`, `mbr`, `damaged` or `none`; DIGEST is the SHA-256
+of the table as read, which later write requests quote back. `damaged` is a
+disk that has a protective MBR record or a GPT header's signature (in the
+second or the last sector) but whose table cannot be read, as when the two
+copies disagree after a write cut short; its DIGEST is zero, as for `none`, and
+an installation into its free space is refused (`the partition table is
+damaged`). For each FAT, CFG and
 the loader fields are `yes`, `no` or `unknown`; the FAT is mounted read-only
 under `/run/installer-helper/probe` to look, and one that cannot be mounted
 is `unknown`.
