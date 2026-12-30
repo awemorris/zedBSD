@@ -6,8 +6,7 @@
  */
 
 /*
- * The scroller (WS081 p005, plan/ws081/design.md section 5): content a
- * finger drags, flings and pulls past its bounds.
+ * The scroller: content a finger drags, flings and pulls past its bounds.
  *
  * Each axis keeps its raw position: where the finger put it, past a bound
  * too.  What is drawn past a bound is the rubber band of the raw distance,
@@ -21,15 +20,30 @@
  * and a spring that crosses the bound inwards hands its velocity back to a
  * fling.  The position is a closed form of the time within each phase.
  *
- * It is the one inertia of every program (ws090-p019, BUG-211): a touch
- * screen's finger drags and flings it (kl_scroller_press, _drag,
- * _release); a touch pad's two fingers drag it too, and their velocity,
- * worked out from their last moves at the compositor's times (the track
- * below, kl_axis_track), flings it when they lift (kl_scroller_axis,
- * _axis_stop).
+ * It is the one inertia of every program: a touch screen's finger drags and
+ * flings it (kl_scroller_press, _drag, _release); a touch pad's two fingers
+ * drag it too, and their velocity, worked out from their last moves at the
+ * compositor's times (the track below, kl_axis_track), throws it when they
+ * lift (kl_scroller_axis, _axis_stop).
+ *
+ * What the touch screen's finger does is described above.  A touch pad's
+ * throw feels as macOS does: the content goes on with the momentum of
+ * scroll-pad.c, from the time of the fingers' last move (20 ms back at most);
+ * both axes slow as one and keep their direction.  Past an end the pull is
+ * stiffer (c 0.26), and a throw or a lift past an end comes back as
+ * d(t) = (d0 + 0.31 v0 t) e^(-12.5 t) of the distance that shows, d0 and v0
+ * its distance and speed when it reached the end; one that comes back inside
+ * the ends flies on from there at v0 e^(-12.5 t).  The rebound's values are
+ * those of Chromium's macOS overscroll.
+ *
+ * The positions are a program's own units, of which one logical pixel is the
+ * scale (kl_scroller_set_scale): every speed and distance named here is in
+ * logical pixels.
  */
 
 #include <keiland/keiland.h>
+
+#include "scroll-pad.h"
 
 #include <errno.h>
 #include <math.h>
@@ -43,9 +57,27 @@
 /* The fastest fling (px/s). */
 #define SCROLL_SPEED_MAX		8000.0
 
-/* The rubber band's stiffness, and the spring's rate (1/s). */
+/* The rubber band's stiffness under a finger on the screen and under a touch pad's, and the spring's rate (1/s). */
 #define SCROLL_RUBBER			0.55
+#define SCROLL_PAD_RUBBER		0.26
 #define SCROLL_SPRING_RATE		16.0
+
+/* The most of the viewport's size a pull shows when its stiffness changes under it. */
+#define SCROLL_RUBBER_MOST		0.95
+
+/* A touch pad's rebound, (d0 + SCROLL_REBOUND_SPEED v0 t) e^(-SCROLL_REBOUND_RATE t). */
+#define SCROLL_REBOUND_SPEED		0.31
+#define SCROLL_REBOUND_RATE		12.5
+
+/* The fastest throw of a touch pad's fingers (px/s), and how far back from their lift its momentum starts at most (us). */
+#define SCROLL_PAD_SPEED_MAX		20000.0
+#define SCROLL_PAD_LAG_MOST		20000U
+
+/* How many times an axis passes from momentum to rebound and back within one step at most. */
+#define SCROLL_PAD_PHASES		4U
+
+/* The rounding allowed in the time a momentum reaches an end, against the time it was last inside (s). */
+#define SCROLL_PAD_TIME_SLACK		0.001
 
 /* A spring rests when it is this close (px) and this slow (px/s), or after this long (s). */
 #define SCROLL_SPRING_CLOSE		0.25
@@ -71,7 +103,11 @@ enum scroll_mode {
 	SCROLL_REST,
 	SCROLL_DRAG,
 	SCROLL_FLING,
-	SCROLL_SPRING
+	SCROLL_SPRING,
+
+	/* A touch pad's: its momentum, and its rebound from past an end. */
+	SCROLL_MOMENTUM,
+	SCROLL_REBOUND
 };
 
 /*
@@ -81,7 +117,14 @@ enum scroll_mode {
  * raw distance and velocity at the start.  spring_pending asks the next
  * step to start a spring at rest (the bounds shrank under it).
  * press_position is where a drag started; locked says the drag's lock
- * holds this axis still.
+ * holds this axis still.  unit is the scale of the motion under way, and
+ * stiffness the rubber band's, which the finger or the touch pad that last
+ * took the content chose.
+ *
+ * A momentum starts at start_position and goes its share (-1..1) of the way
+ * of its flight; seen is how far into it the last step was, inside the ends.
+ * A rebound starts at bound with overshoot as the distance that shows (d0)
+ * and start_velocity (v0).
  */
 struct scroll_axis {
 	double minimum;
@@ -99,15 +142,21 @@ struct scroll_axis {
 	int spring_pending;
 	double press_position;
 	int locked;
+	double unit;
+	double stiffness;
+	double share;
+	struct pad_flight flight;
+	double seen;
 };
 
 /*
  * A scroller: its two axes, whether the drag has decided its lock, and the
  * velocity and time of the motion a press last caught (for a fling that
- * follows it).
+ * follows it).  scale is how much of the positions one logical pixel is.
  */
 struct kl_scroller {
 	struct scroll_axis axes[2];
+	double scale;
 	int lock_decided;
 	int caught;
 	double caught_vx;
@@ -130,11 +179,20 @@ static int axis_scrolls(const struct scroll_axis *axis);
 static int axis_outside(const struct scroll_axis *axis, double position);
 static double axis_nearest_bound(const struct scroll_axis *axis, double position);
 static double axis_shown(const struct scroll_axis *axis);
-static double rubber(double distance, double viewport);
+static double rubber(double distance, double viewport, double stiffness);
+static double rubber_pull(double shown, double viewport, double stiffness);
+static int scroller_press(struct kl_scroller *scroller, uint64_t now_us, double stiffness);
+static int scroller_release(struct kl_scroller *scroller, uint64_t now_us, double vx, double vy, int pad, uint64_t momentum_us);
+static void axis_stiffen(struct scroll_axis *axis, double stiffness);
 static void axis_fling(struct scroll_axis *axis, uint64_t now_us, double velocity, double friction);
 static void axis_spring(struct scroll_axis *axis, uint64_t now_us, double velocity);
-static void axis_settle(struct scroll_axis *axis, uint64_t now_us, double velocity);
+static void axis_settle(struct scroll_axis *axis, uint64_t now_us, double velocity, int pad);
+static void axis_momentum(struct scroll_axis *axis, uint64_t start_us, double velocity, double speed);
+static void axis_rebound(struct scroll_axis *axis, uint64_t start_us, double bound, double distance, double velocity);
 static int axis_advance(struct scroll_axis *axis, uint64_t now_us, double *velocity);
+static int axis_advance_pad(struct scroll_axis *axis, uint64_t now_us, double *velocity);
+static int momentum_at(struct scroll_axis *axis, uint64_t now_us, double *velocity);
+static int rebound_at(struct scroll_axis *axis, uint64_t now_us, double *velocity);
 static void fling_at(const struct scroll_axis *axis, double t, double *position, double *velocity);
 static void spring_at(const struct scroll_axis *axis, double t, double *distance, double *velocity);
 static double seconds_since(uint64_t now_us, uint64_t start_us);
@@ -155,9 +213,18 @@ kl_scroller_create(void)
 	if (scroller == NULL)
 		return NULL;
 
-	/* A viewport of one pixel until the bounds are set, so the rubber band never divides by zero. */
-	for (index = 0; index < 2; index++)
+	/* A position is a logical pixel until another scale is set. */
+	scroller->scale = 1.0;
+
+	/*
+	 * A viewport of one pixel until the bounds are set, so the rubber band
+	 * never divides by zero, and the finger's rubber band.
+	 */
+	for (index = 0; index < 2; index++) {
 		scroller->axes[index].viewport = 1.0;
+		scroller->axes[index].unit = 1.0;
+		scroller->axes[index].stiffness = SCROLL_RUBBER;
+	}
 
 	/* Succeeded: the new scroller. */
 	return scroller;
@@ -221,6 +288,7 @@ kl_scroller_set_bounds(
 			axis->position = axis->minimum;
 			axis->mode = SCROLL_REST;
 		} else if (axis->mode == SCROLL_REST && outside) {
+			axis->unit = scroller->scale;
 			axis->spring_pending = 1;
 		}
 	}
@@ -272,47 +340,19 @@ kl_scroller_press(
 	struct kl_scroller *scroller,
 	uint64_t now_us)
 {
-	struct scroll_axis *axis;
-	double velocity[2];
-	double speed;
-	int index;
+	int caught;
 
 	/* Nothing to press. */
 	if (scroller == NULL)
 		return 0;
 
-	/* Each axis where it is now, with how fast it moved. */
-	for (index = 0; index < 2; index++) {
-		axis = &scroller->axes[index];
-		velocity[index] = 0.0;
-		(void)axis_advance(axis, now_us, &velocity[index]);
-	}
+	/* A finger on the screen takes it, with the screen's rubber band. */
+	caught = scroller_press(scroller, now_us, SCROLL_RUBBER);
+	if (caught == 0)
+		return 0;
 
-	/* Content moving fast enough is caught: remembered for a fling that follows. */
-	speed = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
-	scroller->caught = 0;
-	if (speed >= SCROLL_CATCH_SPEED) {
-		scroller->caught = 1;
-		scroller->caught_vx = velocity[0];
-		scroller->caught_vy = velocity[1];
-		scroller->caught_us = now_us;
-	}
-
-	/* Every axis follows the finger from here. */
-	for (index = 0; index < 2; index++) {
-		axis = &scroller->axes[index];
-		axis->mode = SCROLL_DRAG;
-		axis->spring_pending = 0;
-		axis->press_position = axis->position;
-		axis->locked = 0;
-	}
-
-	/* The drag decides its lock afresh; a touch pad's fingers holding it let go. */
-	scroller->lock_decided = 0;
-	scroller->axis_holding = 0;
-
-	/* Succeeded: whether moving content was caught. */
-	return scroller->caught;
+	/* Succeeded: moving content was caught. */
+	return 1;
 }
 
 /*
@@ -341,7 +381,7 @@ kl_scroller_drag(
 	distance = sqrt(dx * dx + dy * dy);
 	scrolls_x = axis_scrolls(&scroller->axes[0]);
 	scrolls_y = axis_scrolls(&scroller->axes[1]);
-	if (!scroller->lock_decided && distance >= SCROLL_LOCK_DISTANCE) {
+	if (!scroller->lock_decided && distance >= SCROLL_LOCK_DISTANCE * scroller->scale) {
 		scroller->lock_decided = 1;
 		angle = atan2(fabs(dy), fabs(dx)) * SCROLL_HALF_TURN / M_PI;
 		if (scrolls_x && scrolls_y) {
@@ -380,85 +420,43 @@ kl_scroller_release(
 	double vx,
 	double vy)
 {
-	struct scroll_axis *axis;
-	double velocity[2];
-	double caught_speed;
-	double speed;
-	double scale;
-	double angle;
-	int scrolls;
-	int outside;
-	int index;
+	int flung;
 
 	/* Nothing to release. */
 	if (scroller == NULL)
 		return 0;
 
-	/* A touch pad's fingers holding it let go. */
-	scroller->axis_holding = 0;
-
-	/* The content's velocity is against the finger's; a locked or fixed axis has none. */
-	velocity[0] = -vx;
-	velocity[1] = -vy;
-	for (index = 0; index < 2; index++) {
-		axis = &scroller->axes[index];
-		scrolls = axis_scrolls(axis);
-		if (axis->locked || !scrolls)
-			velocity[index] = 0.0;
-	}
-
-	/* Its speed. */
-	speed = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
-
-	/* Too slow to fling: every axis settles. */
-	if (speed < KL_SCROLLER_FLING_MIN) {
-		for (index = 0; index < 2; index++)
-			axis_settle(&scroller->axes[index], now_us, velocity[index]);
-		scroller->caught = 0;
+	/* A finger on the screen throws it, with the screen's inertia. */
+	flung = scroller_release(scroller, now_us, vx, vy, 0, now_us);
+	if (flung == 0)
 		return 0;
-	}
-
-	/* A fling soon after a catch, the same way, adds the caught speed. */
-	if (scroller->caught && now_us - scroller->caught_us <= SCROLL_ACCELERATE_WITHIN) {
-		angle = angle_between(velocity[0], velocity[1], scroller->caught_vx, scroller->caught_vy);
-		if (angle <= SCROLL_ACCELERATE_ANGLE) {
-			caught_speed = sqrt(scroller->caught_vx * scroller->caught_vx + scroller->caught_vy * scroller->caught_vy);
-			scale = (speed + caught_speed) / speed;
-			velocity[0] *= scale;
-			velocity[1] *= scale;
-			speed += caught_speed;
-		}
-	}
-
-	/* The catch is used up. */
-	scroller->caught = 0;
-
-	/* No faster than the fastest fling. */
-	if (speed > SCROLL_SPEED_MAX) {
-		scale = SCROLL_SPEED_MAX / speed;
-		velocity[0] *= scale;
-		velocity[1] *= scale;
-		speed = SCROLL_SPEED_MAX;
-	}
-
-	/*
-	 * Each axis flings with its share of the friction (both stop together
-	 * and the direction holds), or springs back from past a bound.
-	 */
-	for (index = 0; index < 2; index++) {
-		axis = &scroller->axes[index];
-		outside = axis_outside(axis, axis->position);
-		if (outside) {
-			axis_spring(axis, now_us, velocity[index]);
-		} else if (velocity[index] != 0.0) {
-			axis_fling(axis, now_us, velocity[index], SCROLL_FRICTION * fabs(velocity[index]) / speed);
-		} else {
-			axis->mode = SCROLL_REST;
-		}
-	}
 
 	/* Succeeded: a fling. */
 	return 1;
+}
+
+/*
+ * Says how much of the position one logical pixel is: 1 until it is set.  A
+ * motion under way keeps its old one.
+ *
+ * Returns 0, or EINVAL for no scroller or a value not above zero.
+ */
+int
+kl_scroller_set_scale(
+	struct kl_scroller *scroller,
+	double scale)
+{
+	/* A scroller, and a pixel of some size. */
+	if (scroller == NULL)
+		return EINVAL;
+	if (!(scale > 0.0))
+		return EINVAL;
+
+	/* The motions from now on use it. */
+	scroller->scale = scale;
+
+	/* Succeeded: the scale holds. */
+	return 0;
 }
 
 /*
@@ -482,10 +480,10 @@ kl_scroller_axis(
 	if (scroller == NULL)
 		return 0;
 
-	/* The fingers' first move takes the content (stopping a flight) and starts their track. */
+	/* The fingers' first move takes the content (stopping a flight, also with no way yet) and starts their track. */
 	caught = 0;
 	if (!scroller->axis_holding) {
-		caught = kl_scroller_press(scroller, now_us);
+		caught = scroller_press(scroller, now_us, SCROLL_PAD_RUBBER);
 		scroller->axis_holding = 1;
 		scroller->axis_total_x = 0.0;
 		scroller->axis_total_y = 0.0;
@@ -504,10 +502,10 @@ kl_scroller_axis(
 
 /*
  * A touch pad's fingers lift (the compositor's axis stop at event_us): the
- * content flies on from now_us at their velocity, as a finger's release
- * throws it (none when they rested before lifting), or settles.  Gives the
- * velocity (a wheel's way, px/s; may be NULL) and returns 1 for a fling, 0
- * when it settles or no fingers held it.
+ * content goes on with a touch pad's momentum at their velocity (none when
+ * they rested before lifting), or settles.  Gives the velocity (a wheel's
+ * way, px/s; may be NULL) and returns 1 for a fling, 0 when it settles or no
+ * fingers held it.
  */
 int
 kl_scroller_axis_stop(
@@ -519,6 +517,10 @@ kl_scroller_axis_stop(
 {
 	double velocity_x;
 	double velocity_y;
+	uint64_t newest_us;
+	uint64_t momentum_us;
+	uint64_t lag_us;
+	unsigned slot;
 	int flung;
 
 	/* None thrown yet. */
@@ -537,7 +539,29 @@ kl_scroller_axis_stop(
 		*vx = velocity_x;
 	if (vy != NULL)
 		*vy = velocity_y;
-	flung = kl_scroller_release(scroller, now_us, -velocity_x, -velocity_y);
+
+	/* How long before their lift they last moved, which the momentum makes up (20 ms at most). */
+	lag_us = 0U;
+
+	/* The time of their last move, if they made one before the lift. */
+	if (scroller->axis_track.count != 0U) {
+		slot = axis_track_slot(&scroller->axis_track, 0U);
+		newest_us = scroller->axis_track.us[slot];
+		if (event_us > newest_us)
+			lag_us = event_us - newest_us;
+	}
+
+	/* Only so much is made up. */
+	if (lag_us > SCROLL_PAD_LAG_MOST)
+		lag_us = SCROLL_PAD_LAG_MOST;
+
+	/* The momentum's start, not before the clock's. */
+	momentum_us = 0U;
+	if (now_us > lag_us)
+		momentum_us = now_us - lag_us;
+
+	/* The content goes on. */
+	flung = scroller_release(scroller, now_us, -velocity_x, -velocity_y, 1, momentum_us);
 	if (flung == 0)
 		return 0;
 
@@ -671,8 +695,10 @@ kl_scroller_cancel(
 
 	/* A touch pad's fingers holding it let go, and every axis settles where the finger left it. */
 	scroller->axis_holding = 0;
-	for (index = 0; index < 2; index++)
-		axis_settle(&scroller->axes[index], now_us, 0.0);
+	for (index = 0; index < 2; index++) {
+		scroller->axes[index].unit = scroller->scale;
+		axis_settle(&scroller->axes[index], now_us, 0.0, 0);
+	}
 	scroller->caught = 0;
 }
 
@@ -773,24 +799,229 @@ axis_shown(
 
 	/* Past a bound, the bound and the rubber band of how far past. */
 	bound = axis_nearest_bound(axis, axis->position);
-	return bound + rubber(axis->position - bound, axis->viewport);
+	return bound + rubber(axis->position - bound, axis->viewport, axis->stiffness);
 }
 
 /* Gives the rubber band of a raw distance past a bound: L c d / (c |d| + L). */
 static double
 rubber(
 	double distance,
-	double viewport)
+	double viewport,
+	double stiffness)
 {
 	double shown;
 
 	/* Grows with the distance, ever more slowly, never to the viewport's size. */
-	shown = viewport * SCROLL_RUBBER * fabs(distance) / (SCROLL_RUBBER * fabs(distance) + viewport);
+	shown = viewport * stiffness * fabs(distance) / (stiffness * fabs(distance) + viewport);
 
 	/* The direction of the distance. */
 	if (distance < 0.0)
 		return -shown;
 	return shown;
+}
+
+/* Gives the raw distance past a bound that the rubber band shows as a distance: L f / (c (L - f)). */
+static double
+rubber_pull(
+	double shown,
+	double viewport,
+	double stiffness)
+{
+	double far;
+	double pull;
+
+	/* No more than the rubber band can show. */
+	far = fabs(shown);
+	if (far > SCROLL_RUBBER_MOST * viewport)
+		far = SCROLL_RUBBER_MOST * viewport;
+
+	/* The distance that shows as that. */
+	pull = viewport * far / (stiffness * (viewport - far));
+
+	/* The direction of the distance. */
+	if (shown < 0.0)
+		return -pull;
+	return pull;
+}
+
+/* Takes every axis at a time for a finger or a touch pad's fingers (the rubber band's stiffness says which). */
+static int
+scroller_press(
+	struct kl_scroller *scroller,
+	uint64_t now_us,
+	double stiffness)
+{
+	struct scroll_axis *axis;
+	double velocity[2];
+	double speed;
+	int index;
+
+	/* Each axis where it is now, with how fast it moved, showing the same under the new rubber band. */
+	for (index = 0; index < 2; index++) {
+		axis = &scroller->axes[index];
+		velocity[index] = 0.0;
+		(void)axis_advance(axis, now_us, &velocity[index]);
+		axis_stiffen(axis, stiffness);
+	}
+
+	/* Content moving fast enough is caught: remembered for a fling that follows. */
+	speed = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+	scroller->caught = 0;
+	if (speed >= SCROLL_CATCH_SPEED * scroller->scale) {
+		scroller->caught = 1;
+		scroller->caught_vx = velocity[0];
+		scroller->caught_vy = velocity[1];
+		scroller->caught_us = now_us;
+	}
+
+	/* Every axis follows the finger from here. */
+	for (index = 0; index < 2; index++) {
+		axis = &scroller->axes[index];
+		axis->mode = SCROLL_DRAG;
+		axis->spring_pending = 0;
+		axis->press_position = axis->position;
+		axis->locked = 0;
+	}
+
+	/* The drag decides its lock afresh; a touch pad's fingers holding it let go. */
+	scroller->lock_decided = 0;
+	scroller->axis_holding = 0;
+
+	/* Succeeded: whether moving content was caught. */
+	return scroller->caught;
+}
+
+/*
+ * Throws the content (or lets it settle) as a finger lifts with a velocity:
+ * with a finger's fling, or with a touch pad's momentum from momentum_us.
+ * Returns 1 when it flies.
+ */
+static int
+scroller_release(
+	struct kl_scroller *scroller,
+	uint64_t now_us,
+	double vx,
+	double vy,
+	int pad,
+	uint64_t momentum_us)
+{
+	struct scroll_axis *axis;
+	double velocity[2];
+	double caught_speed;
+	double speed;
+	double slowest;
+	double fastest;
+	double scale;
+	double angle;
+	int scrolls;
+	int outside;
+	int index;
+
+	/* A touch pad's fingers holding it let go. */
+	scroller->axis_holding = 0;
+
+	/* The content's velocity is against the finger's; a locked or fixed axis has none. */
+	velocity[0] = -vx;
+	velocity[1] = -vy;
+	for (index = 0; index < 2; index++) {
+		axis = &scroller->axes[index];
+		scrolls = axis_scrolls(axis);
+		if (axis->locked || !scrolls)
+			velocity[index] = 0.0;
+
+		/* The motion that starts now is measured in today's pixels. */
+		axis->unit = scroller->scale;
+	}
+
+	/* Its speed. */
+	speed = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+
+	/* The slowest and the fastest throw of the finger or of the touch pad. */
+	slowest = KL_SCROLLER_FLING_MIN;
+	fastest = SCROLL_SPEED_MAX;
+	if (pad) {
+		slowest = KL_SCROLLER_PAD_FLING_MIN;
+		fastest = SCROLL_PAD_SPEED_MAX;
+	}
+	slowest *= scroller->scale;
+	fastest *= scroller->scale;
+
+	/* Too slow to fling: every axis settles. */
+	if (speed < slowest) {
+		for (index = 0; index < 2; index++)
+			axis_settle(&scroller->axes[index], now_us, velocity[index], pad);
+		scroller->caught = 0;
+		return 0;
+	}
+
+	/* A fling soon after a catch, the same way, adds the caught speed. */
+	if (scroller->caught && now_us - scroller->caught_us <= SCROLL_ACCELERATE_WITHIN) {
+		angle = angle_between(velocity[0], velocity[1], scroller->caught_vx, scroller->caught_vy);
+		if (angle <= SCROLL_ACCELERATE_ANGLE) {
+			caught_speed = sqrt(scroller->caught_vx * scroller->caught_vx + scroller->caught_vy * scroller->caught_vy);
+			scale = (speed + caught_speed) / speed;
+			velocity[0] *= scale;
+			velocity[1] *= scale;
+			speed += caught_speed;
+		}
+	}
+
+	/* The catch is used up. */
+	scroller->caught = 0;
+
+	/* No faster than the fastest fling. */
+	if (speed > fastest) {
+		scale = fastest / speed;
+		velocity[0] *= scale;
+		velocity[1] *= scale;
+		speed = fastest;
+	}
+
+	/*
+	 * Each axis flies with its share of the speed (both stop together and
+	 * the direction holds): a finger's fling with its share of the friction,
+	 * or a touch pad's momentum; an axis past a bound comes back.
+	 */
+	for (index = 0; index < 2; index++) {
+		axis = &scroller->axes[index];
+		outside = axis_outside(axis, axis->position);
+		if (outside) {
+			axis_settle(axis, now_us, velocity[index], pad);
+		} else if (velocity[index] == 0.0) {
+			axis->mode = SCROLL_REST;
+		} else if (pad) {
+			axis_momentum(axis, momentum_us, velocity[index], speed);
+		} else {
+			axis_fling(axis, now_us, velocity[index], SCROLL_FRICTION * axis->unit * fabs(velocity[index]) / speed);
+		}
+	}
+
+	/* Succeeded: a fling. */
+	return 1;
+}
+
+/* Puts an axis under another rubber band, keeping what shows of a pull past a bound. */
+static void
+axis_stiffen(
+	struct scroll_axis *axis,
+	double stiffness)
+{
+	double bound;
+	double shown;
+	int outside;
+
+	/* The same band: the position stays as it is. */
+	if (axis->stiffness == stiffness)
+		return;
+
+	/* Past a bound, the pull that shows the same under the new one. */
+	outside = axis_outside(axis, axis->position);
+	if (outside) {
+		bound = axis_nearest_bound(axis, axis->position);
+		shown = rubber(axis->position - bound, axis->viewport, axis->stiffness);
+		axis->position = bound + rubber_pull(shown, axis->viewport, stiffness);
+	}
+	axis->stiffness = stiffness;
 }
 
 /* Starts a fling on an axis from its position, with a velocity and a friction. */
@@ -833,18 +1064,31 @@ axis_spring(
 	axis->spring_pending = 0;
 }
 
-/* Lets an axis settle: past a bound it springs back with the velocity, otherwise it rests. */
+/*
+ * Lets an axis settle: past a bound it springs back with the velocity (a
+ * touch pad's with its rebound, from the distance that shows), otherwise it
+ * rests.
+ */
 static void
 axis_settle(
 	struct scroll_axis *axis,
 	uint64_t now_us,
-	double velocity)
+	double velocity,
+	int pad)
 {
+	double bound;
+	double shown;
 	int outside;
 
-	/* Past a bound it springs back. */
+	/* Past a bound it comes back. */
 	outside = axis_outside(axis, axis->position);
 	if (outside) {
+		if (pad) {
+			bound = axis_nearest_bound(axis, axis->position);
+			shown = axis_shown(axis);
+			axis_rebound(axis, now_us, bound, shown - bound, velocity);
+			return;
+		}
 		axis_spring(axis, now_us, velocity);
 		return;
 	}
@@ -871,10 +1115,12 @@ axis_advance(
 	double t;
 	int outside;
 	int resting;
+	int moving;
 
-	/* Waiting to spring: the spring starts now. */
+	/* Waiting to spring (the bounds shrank under it): the spring starts now, with the screen's rubber band. */
 	*velocity = 0.0;
 	if (axis->spring_pending) {
+		axis->stiffness = SCROLL_RUBBER;
 		axis_spring(axis, now_us, 0.0);
 		return 1;
 	}
@@ -882,6 +1128,14 @@ axis_advance(
 	/* At rest or dragged: no velocity of its own. */
 	if (axis->mode == SCROLL_REST || axis->mode == SCROLL_DRAG)
 		return 0;
+
+	/* A touch pad's momentum and rebound. */
+	if (axis->mode == SCROLL_MOMENTUM || axis->mode == SCROLL_REBOUND) {
+		moving = axis_advance_pad(axis, now_us, velocity);
+		if (moving == 0)
+			return 0;
+		return 1;
+	}
 	t = seconds_since(now_us, axis->start_us);
 
 	/* A fling: where the closed form puts it. */
@@ -913,14 +1167,14 @@ axis_advance(
 	/* Crossed inwards: the bound, and a fling with the spring's velocity. */
 	if (distance * axis->overshoot < 0.0) {
 		axis->position = axis->bound;
-		axis_fling(axis, now_us, *velocity, SCROLL_FRICTION);
+		axis_fling(axis, now_us, *velocity, SCROLL_FRICTION * axis->unit);
 		return 1;
 	}
 
 	/* Close and slow enough, or long enough: at the bound, at rest. */
 	resting = 0;
-	if (distance < SCROLL_SPRING_CLOSE && distance > -SCROLL_SPRING_CLOSE &&
-	    *velocity < SCROLL_SPRING_SLOW && *velocity > -SCROLL_SPRING_SLOW)
+	if (distance < SCROLL_SPRING_CLOSE * axis->unit && distance > -SCROLL_SPRING_CLOSE * axis->unit &&
+	    *velocity < SCROLL_SPRING_SLOW * axis->unit && *velocity > -SCROLL_SPRING_SLOW * axis->unit)
 		resting = 1;
 	if (t >= SCROLL_SPRING_LONGEST)
 		resting = 1;
@@ -933,6 +1187,241 @@ axis_advance(
 
 	/* Succeeded: the spring goes on. */
 	axis->position = axis->bound + distance;
+	return 1;
+}
+
+/* Starts a touch pad's momentum on an axis from its position: its velocity, its part of the whole throw's speed. */
+static void
+axis_momentum(
+	struct scroll_axis *axis,
+	uint64_t start_us,
+	double velocity,
+	double speed)
+{
+	/* Where and when it starts, and its part of the way. */
+	axis->mode = SCROLL_MOMENTUM;
+	axis->start_us = start_us;
+	axis->start_position = axis->position;
+	axis->share = velocity / speed;
+	axis->seen = 0.0;
+	axis->spring_pending = 0;
+
+	/* The flight, in logical pixels. */
+	pad_flight_start(&axis->flight, speed / axis->unit);
+}
+
+/* Starts a touch pad's rebound to a bound: the distance that shows past it, and the velocity. */
+static void
+axis_rebound(
+	struct scroll_axis *axis,
+	uint64_t start_us,
+	double bound,
+	double distance,
+	double velocity)
+{
+	/* Where it comes back to, from how far, how fast. */
+	axis->mode = SCROLL_REBOUND;
+	axis->start_us = start_us;
+	axis->bound = bound;
+	axis->overshoot = distance;
+	axis->start_velocity = velocity;
+	axis->spring_pending = 0;
+}
+
+/*
+ * Moves a touch pad's momentum or rebound on to a time, through each passing
+ * from one to the other on the way.  Gives the velocity then and returns 1
+ * while the axis moves.
+ */
+static int
+axis_advance_pad(
+	struct scroll_axis *axis,
+	uint64_t now_us,
+	double *velocity)
+{
+	enum scroll_mode mode;
+	unsigned phase;
+	int moving;
+
+	/* The phase the axis is in, and those it passes into by the time. */
+	moving = 0;
+	for (phase = 0U; phase < SCROLL_PAD_PHASES; phase++) {
+		mode = axis->mode;
+
+		/* On in that phase to the time. */
+		if (mode == SCROLL_MOMENTUM) {
+			moving = momentum_at(axis, now_us, velocity);
+		} else {
+			moving = rebound_at(axis, now_us, velocity);
+		}
+
+		/* The same phase still, or at rest: that is where it is. */
+		if (axis->mode == mode)
+			break;
+
+		/* A phase that ended it. */
+		if (axis->mode == SCROLL_REST)
+			break;
+	}
+
+	/* Succeeded: whether it moves on. */
+	return moving;
+}
+
+/* Puts a momentum where it is at a time; past a bound its rebound takes over from when it reached it. */
+static int
+momentum_at(
+	struct scroll_axis *axis,
+	uint64_t now_us,
+	double *velocity)
+{
+	struct pad_flight again;
+	double t;
+	double way;
+	double speed;
+	double position;
+	double bound;
+	double reach;
+	double reached;
+	int moving;
+	int outside;
+
+	/* The way the flight has gone by the time. */
+	t = seconds_since(now_us, axis->start_us);
+	moving = pad_flight_at(&axis->flight, t, &way, &speed);
+	position = axis->start_position + axis->share * way * axis->unit;
+	*velocity = axis->share * speed * axis->unit;
+
+	/* Within the ends it goes on, or rests where it ended. */
+	outside = axis_outside(axis, position);
+	if (!outside) {
+		axis->position = position;
+		axis->seen = t;
+		if (moving == 0) {
+			axis->mode = SCROLL_REST;
+			*velocity = 0.0;
+			return 0;
+		}
+		return 1;
+	}
+
+	/* The time it reached the bound, within its step. */
+	bound = axis_nearest_bound(axis, position);
+	reached = -1.0;
+	if (axis->share != 0.0) {
+		reach = (bound - axis->start_position) / (axis->share * axis->unit);
+		if (reach >= 0.0)
+			reached = pad_flight_when(&axis->flight, reach);
+	}
+
+	/* From that time, the rebound, with the speed it had there. */
+	if (reached >= 0.0 && reached + SCROLL_PAD_TIME_SLACK >= axis->seen) {
+		again = axis->flight;
+		(void)pad_flight_at(&again, reached, &way, &speed);
+		*velocity = axis->share * speed * axis->unit;
+		axis->position = bound;
+		axis_rebound(axis, axis->start_us + (uint64_t)(reached * 1.0e6), bound, 0.0, *velocity);
+		return 1;
+	}
+
+	/* The end moved back past the content: it comes back from where it shows. */
+	axis->position = position;
+	axis_rebound(axis, now_us, bound, position - bound, *velocity);
+	return 1;
+}
+
+/*
+ * Puts a rebound where it is at a time; one that comes back inside the ends
+ * flies on from there, and one close and slow enough rests at its bound.
+ */
+static int
+rebound_at(
+	struct scroll_axis *axis,
+	uint64_t now_us,
+	double *velocity)
+{
+	double t;
+	double side;
+	double lead;
+	double crossed;
+	double speed;
+	double inwards;
+	double decay;
+	double distance;
+	double target;
+	double bound;
+	double position;
+	int outside;
+	int resting;
+
+	/* The side of the end it is on, and the part of v0 that pushes it. */
+	t = seconds_since(now_us, axis->start_us);
+	side = 1.0;
+	if (axis->overshoot < 0.0)
+		side = -1.0;
+	if (axis->overshoot == 0.0 && axis->start_velocity < 0.0)
+		side = -1.0;
+	lead = SCROLL_REBOUND_SPEED * axis->start_velocity;
+
+	/* Pushed back inside: from when it crosses the bound it flies on, at v0 e^(-r t), if that is fast enough. */
+	if (lead * side < 0.0) {
+		crossed = -axis->overshoot / lead;
+		if (crossed <= t && crossed <= SCROLL_SPRING_LONGEST) {
+			speed = fabs(axis->start_velocity) * exp(-SCROLL_REBOUND_RATE * crossed);
+			axis->position = axis->bound;
+			if (speed < KL_SCROLLER_PAD_FLING_MIN * axis->unit) {
+				axis->mode = SCROLL_REST;
+				*velocity = 0.0;
+				return 0;
+			}
+
+			/* The flight from the bound, the way v0 goes. */
+			inwards = speed;
+			if (axis->start_velocity < 0.0)
+				inwards = -speed;
+			*velocity = inwards;
+			axis_momentum(axis, axis->start_us + (uint64_t)(crossed * 1.0e6), inwards, speed);
+			return 1;
+		}
+	}
+
+	/* d(t) = (d0 + k v0 t) e^(-r t), and its velocity. */
+	decay = exp(-SCROLL_REBOUND_RATE * t);
+	distance = (axis->overshoot + lead * t) * decay;
+	*velocity = (lead - SCROLL_REBOUND_RATE * (axis->overshoot + lead * t)) * decay;
+
+	/* An end that moved back past the rebound's: it goes on from where it shows to the new end. */
+	outside = axis_outside(axis, axis->bound);
+	if (outside) {
+		target = axis->bound + distance;
+		bound = axis_nearest_bound(axis, axis->bound);
+		distance = target - bound;
+		axis_rebound(axis, now_us, bound, distance, *velocity);
+		t = 0.0;
+	}
+
+	/* Close and slow enough, or long enough: at the bound, at rest. */
+	resting = 0;
+	if (distance < SCROLL_SPRING_CLOSE * axis->unit && distance > -SCROLL_SPRING_CLOSE * axis->unit &&
+	    *velocity < SCROLL_SPRING_SLOW * axis->unit && *velocity > -SCROLL_SPRING_SLOW * axis->unit)
+		resting = 1;
+	if (t >= SCROLL_SPRING_LONGEST)
+		resting = 1;
+	if (resting) {
+		axis->position = axis->bound;
+		axis->mode = SCROLL_REST;
+		*velocity = 0.0;
+		return 0;
+	}
+
+	/* Past an end the position is the pull that shows the distance; within the ends (they grew), the distance itself. */
+	position = axis->bound + distance;
+	outside = axis_outside(axis, position);
+	if (outside)
+		position = axis->bound + rubber_pull(distance, axis->viewport, axis->stiffness);
+	axis->position = position;
+
+	/* Succeeded: it comes back on. */
 	return 1;
 }
 
