@@ -13,6 +13,11 @@
  * the counts and the quantizers of its own rows, and its own buffers; the
  * rest of the encoder it only reads.
  *
+ * Under a rate control a band's quantizer starts at the picture's and goes up
+ * by two after a row of macroblocks whenever the band's changed macroblocks
+ * have taken more than their part of its share so far.  The band counts only
+ * its own bits, so that its bytes do not depend on the threads.
+ *
  * Each job over a picture, its load or its coding, is a turn of the threads:
  * the caller publishes the job, wakes the workers and, like them, takes one
  * band at a time until none is left, then waits until every band taken is
@@ -46,6 +51,9 @@
  * below it, waking them costs more than they save.
  */
 #define H264ENC_BAND_QUIET_MBS		384U
+
+/* How much the quantizer goes up after a row of macroblocks that spent too much. */
+#define H264ENC_BAND_QP_STEP		2U
 
 /* What a turn of the threads does with each band. */
 #define H264ENC_BAND_LOAD		0
@@ -93,6 +101,7 @@ static uint32_t band_shared_work(const struct h264sw_enc *enc, int job, int is_i
 static void band_do(struct h264sw_enc *enc, struct h264enc_band *band, int job, const struct media_encoder_picture *picture, int is_idr);
 static void band_load(struct h264sw_enc *enc, struct h264enc_band *band, const struct media_encoder_picture *picture);
 static void band_encode(struct h264sw_enc *enc, struct h264enc_band *band, const struct media_encoder_picture *picture, int is_idr, int loaded);
+static uint64_t band_bits(const struct h264enc_band *band);
 static void band_write_header(const struct h264sw_enc *enc, struct h264enc_band *band, int is_idr);
 static struct h264enc_pool *band_pool_start(struct h264sw_enc *enc, const struct media_threads *threads);
 static void band_pool_run(struct h264enc_pool *pool, int job, const struct media_encoder_picture *picture, int is_idr);
@@ -409,9 +418,15 @@ band_encode(
 	struct h264enc_mb mb;
 	size_t first;
 	size_t macroblocks;
+	size_t index;
+	uint64_t spent;
+	uint64_t before;
 	uint32_t mbx;
 	uint32_t mby;
 	uint32_t skip_run;
+	uint32_t row_qp;
+	uint32_t expected;
+	uint32_t done;
 	uint8_t nal_header;
 	int changed;
 	int skipped;
@@ -427,23 +442,41 @@ band_encode(
 		memset(enc->nz_v + first * 4U, 0, macroblocks * 4U);
 	}
 
+	/* The macroblocks the band's share of the bits is for. */
+	expected = band->changed;
+	if (is_idr != 0)
+		expected = band->rows * enc->mb_w;
+
 	/* Each macroblock of the band in raster order: skipped, or predicted, written and reconstructed. */
 	band->written = 0U;
+	band->qp_sum = 0U;
+	band->last_qp = enc->qp;
+	row_qp = enc->qp;
+	spent = 0U;
+	done = 0U;
 	skip_run = 0U;
 	for (mby = band->first_row; mby < band->first_row + band->rows; mby++) {
 		for (mbx = 0U; mbx < enc->mb_w; mbx++) {
 			/* The macroblock of the picture, and whether it changed since the one before. */
+			index = (size_t)mby * enc->mb_w + mbx;
 			if (loaded != 0) {
 				changed = 0;
-				if (enc->mb_state[mby * enc->mb_w + mbx] == H264ENC_MB_CHANGED)
+				if (enc->mb_state[index] == H264ENC_MB_CHANGED)
 					changed = 1;
 			} else {
 				changed = h264enc_mb_load(enc, picture, mbx, mby);
 			}
+			if (changed != 0 || is_idr != 0)
+				done++;
 
-			/* A P picture skips a macroblock that has nothing new to say. */
+			/*
+			 * A P picture skips a macroblock that has nothing new to say:
+			 * under a rate control one whose source did not change.
+			 */
 			skipped = 0;
-			if (is_idr == 0)
+			if (is_idr == 0 && enc->rate_on != 0 && changed == 0)
+				skipped = 1;
+			else if (is_idr == 0)
 				skipped = h264enc_mb_can_skip(enc, mbx, mby, changed);
 			if (skipped != 0) {
 				h264enc_mb_skip(enc, mbx, mby);
@@ -452,18 +485,35 @@ band_encode(
 			}
 
 			/* The levels; a P picture also skips a macroblock that the transform leaves nothing of. */
+			mb.qp = row_qp;
 			h264enc_mb_transform(enc, band, mbx, mby, is_idr, &mb);
 			if (is_idr == 0 && mb.cbp == 0U) {
+				/*
+				 * The source changed less than this quantizer keeps, so the
+				 * reconstruction stands for it no finer than this.
+				 */
+				if (enc->rate_on != 0 && enc->coded_qp[index] < mb.qp)
+					enc->coded_qp[index] = (uint8_t)mb.qp;
 				h264enc_mb_skip(enc, mbx, mby);
 				skip_run++;
 				continue;
 			}
 
 			/* Their syntax and what a decoder makes of them. */
+			before = band_bits(band);
 			h264enc_mb_write(enc, band, mbx, mby, is_idr, &mb, skip_run);
 			h264enc_mb_rebuild(enc, mbx, mby, is_idr, &mb);
+			spent += band_bits(band) - before;
 			skip_run = 0U;
 			band->written++;
+			band->qp_sum += mb.qp;
+		}
+
+		/* A row that took more than its part of the share makes the rows after it coarser. */
+		if (enc->rate_on != 0 && spent * expected > band->share * done && row_qp < H264ENC_RATE_QP_MAX) {
+			row_qp += H264ENC_BAND_QP_STEP;
+			if (row_qp > H264ENC_RATE_QP_MAX)
+				row_qp = H264ENC_RATE_QP_MAX;
 		}
 	}
 
@@ -488,6 +538,15 @@ band_encode(
 
 	/* Succeeded: the band's NAL unit is in band->nal. */
 	band->error = 0;
+}
+
+/* The number of bits written into the band's slice so far. */
+static uint64_t
+band_bits(
+	const struct h264enc_band *band)
+{
+	/* Succeeded: the whole bytes, and the bits that wait for theirs. */
+	return (uint64_t)band->bits.size * 8U + band->bits.held_bits;
 }
 
 /* Writes the slice header (7.3.3) of the slice that holds a band. */

@@ -28,6 +28,7 @@
 #define LIBMEDIA_H264ENC_MB_H
 
 #include "h264enc-bits.h"
+#include "h264enc-rate.h"
 #include "userland/desktop/libmedia/media-private.h"
 
 #include <stddef.h>
@@ -49,8 +50,11 @@ struct h264enc_pool;
  * own buffers, of room bytes each.  bits writes the slice into rbsp, nal_size
  * is the length of the slice's NAL unit in nal and error why it could not be
  * made, both of the last picture.  written counts the macroblocks of the last
- * picture that were not skipped, and changed, after a load, those whose source
- * changed.
+ * picture that were not skipped, qp_sum the sum of their quantizers, and
+ * changed, after a load, those whose source changed.  last_qp is the
+ * quantizer of the slice's last written macroblock (mb_qp_delta counts from
+ * it) and share, under a rate control, the bits the band's changed macroblocks
+ * may take before their quantizer is raised.
  */
 struct h264enc_band {
 	uint32_t first_row;
@@ -63,6 +67,9 @@ struct h264enc_band {
 	int error;
 	uint32_t changed;
 	uint32_t written;
+	uint64_t qp_sum;
+	uint32_t last_qp;
+	uint64_t share;
 };
 
 /*
@@ -73,7 +80,9 @@ struct h264enc_band {
  * no motion vector is other than zero) and the counts of the coded values of
  * every 4x4 block, which choose the codes of the blocks after them (9.2.1).
  * The planes are of whole macroblocks.  The bands (h264enc-band.h) share the
- * planes and the counts, each its own rows of them.
+ * planes and the counts, each its own rows of them.  qp is the picture's
+ * quantizer, its slices': the configured one, or under CBR or VBR (rate_on)
+ * the one rate chooses for each picture.
  */
 struct h264sw_enc {
 	uint32_t width;
@@ -84,6 +93,8 @@ struct h264sw_enc {
 	uint32_t stride_c;
 	unsigned input;		/* the MEDIA_ENCODER_INPUT_* of the pictures */
 	uint32_t qp;
+	int rate_on;		/* 1 for CBR and VBR */
+	struct h264enc_rate rate;
 	uint32_t key_interval;
 	uint32_t frame_num;
 	uint32_t idr_id;
@@ -121,9 +132,12 @@ struct h264sw_enc {
  * order, and which parts have one that is not 0.  cbp is the
  * coded_block_pattern: in bits 0 to 3 the luma's 8x8 quarters, in bits 4 and
  * 5 the chroma's 0 (nothing), 1 (the DC values alone) or 2 (the AC values
- * too).  An intra macroblock also keeps the values its DC prediction gave.
+ * too).  An intra macroblock also keeps the values its DC prediction gave.  qp
+ * is the quantizer the macroblock is quantized, written and reconstructed at,
+ * set before h264enc_mb_transform.
  */
 struct h264enc_mb {
+	uint32_t qp;
 	int16_t luma[16][16];
 	int16_t luma_dc[16];
 	int16_t chroma[2][4][16];
