@@ -2585,8 +2585,9 @@ store_contact_text(
  * Makes a contact's new vCard text from its file: the FN and TEL lines the
  * store reads (the last of each) take the new name and number, their folded
  * lines going with them, and every other line stays.  *text (allocated, or
- * NULL for a file that cannot be read or is not a vCard) is that text.
- * Returns 0, ENOMEM, or E2BIG for a file too large to keep.
+ * NULL when there is no file) is that text.  Returns 0 or an errno value for
+ * a file whose lines cannot be kept (unreadable, not a vCard, too large),
+ * which is then not to be written over.
  */
 static int
 store_vcard_kept(
@@ -2645,13 +2646,13 @@ store_vcard_kept(
 			end_at = start;
 	}
 
-	/* Only a whole card's lines are kept. */
+	/* Only a whole card's lines can be kept. */
 	same = strncasecmp(old, "BEGIN:VCARD", 11U);
 	if (same != 0)
 		same = strncasecmp(old, "\xef\xbb\xbf" "BEGIN:VCARD", 14U);
 	if (same != 0 || end_at == size) {
 		free(old);
-		return 0;
+		return EILSEQ;
 	}
 	if (name_at == size)
 		name_at = other_name_at;
@@ -2706,8 +2707,9 @@ store_vcard_kept(
 }
 
 /*
- * Reads a whole contact's file, NUL-terminated (*text NULL when it cannot
- * be read or holds a NUL).  Returns 0, ENOMEM, or E2BIG.
+ * Reads a whole contact's file, NUL-terminated (*text NULL when there is no
+ * file).  Returns 0, or an errno value: E2BIG for a file too large, EILSEQ
+ * for one with a NUL, or why it cannot be read.
  */
 static int
 store_read_vcard(
@@ -2725,8 +2727,10 @@ store_read_vcard(
 	*text = NULL;
 	*length = 0U;
 	file = fopen(path, "rb");
-	if (file == NULL)
+	if (file == NULL && errno == ENOENT)
 		return 0;
+	if (file == NULL)
+		return errno;
 
 	/* All of it, one byte more to find a longer one. */
 	made = malloc(STORE_VCARD_MAX + 2U);
@@ -2742,11 +2746,15 @@ store_read_vcard(
 		return E2BIG;
 	}
 
-	/* One that cannot be read, or is not text, is not kept. */
-	nul = memchr(made, '\0', size);
-	if (failed || nul != NULL) {
+	/* One that could not be read whole, or is not text. */
+	if (failed) {
 		free(made);
-		return 0;
+		return EIO;
+	}
+	nul = memchr(made, '\0', size);
+	if (nul != NULL) {
+		free(made);
+		return EILSEQ;
 	}
 
 	/* Succeeded: the file's text. */
