@@ -63,7 +63,26 @@ onload = async function () {
 		is(group + ' frame error', thrown instanceof other.WebAssembly.CompileError, true);
 		is(group + ' not our error', thrown instanceof WebAssembly.CompileError, false);
 
-		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError');
+		var pair = await WebAssembly.instantiate(empty);
+		is(group + ' window instantiate', pair.instance instanceof WebAssembly.Instance, true);
+		var theirPair = await other.WebAssembly.instantiate(empty);
+		is(group + ' frame instantiate', theirPair.instance instanceof other.WebAssembly.Instance, true);
+
+		// Frames removed while their instantiation waits.
+		['bytes', 'module'].forEach(function (form) {
+			var going = document.createElement('iframe');
+			document.body.appendChild(going);
+			var theirWasm = going.contentWindow.WebAssembly;
+			var source = empty;
+			if (form === 'module')
+				source = new theirWasm.Module(empty);
+			theirWasm.instantiate(source);
+			going.remove();
+		});
+		await new Promise(function (resolve) { setTimeout(resolve, 100); });
+		is(group + ' removed frame', (await WebAssembly.instantiate(made)) instanceof WebAssembly.Instance, true);
+
+		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
 	}
 	console.log('WASMAPI DONE');
 };

@@ -972,6 +972,15 @@ struct glsl_builtin {
 #define GLSL_SPECIAL_IMAGE_ATOMIC_COMP_SWAP 68U
 #define GLSL_SPECIAL_MEMORY_BARRIER_IMAGE 69U
 
+/* OpenGL ES 3.00's projective, gradient and offset lookups together, and texelFetch at an offset. */
+#define GLSL_SPECIAL_TEXTURE_PROJ_OFFSET 70U
+#define GLSL_SPECIAL_TEXTURE_PROJ_OFFSET_BIAS 71U
+#define GLSL_SPECIAL_TEXTURE_PROJ_LOD_OFFSET 72U
+#define GLSL_SPECIAL_TEXTURE_GRAD_OFFSET 73U
+#define GLSL_SPECIAL_TEXTURE_PROJ_GRAD 74U
+#define GLSL_SPECIAL_TEXTURE_PROJ_GRAD_OFFSET 75U
+#define GLSL_SPECIAL_TEXEL_FETCH_OFFSET 76U
+
 /* The layout qualifiers of a declaration (glsl_node.layout). */
 #define GLSL_LAYOUT_STD140	0x01U
 #define GLSL_LAYOUT_SHARED	0x02U
