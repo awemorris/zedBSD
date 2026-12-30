@@ -383,6 +383,8 @@ text_break_letters(
 	int flags)
 {
 	uint32_t raw_before;
+	enum linebreak_class class_before;
+	enum linebreak_class class_after;
 	int forbidden;
 
 	if ((flags & TEXT_BREAK_ANYWHERE) != 0)
@@ -415,6 +417,16 @@ text_break_letters(
 		return 0;
 	forbidden = linebreak_is_glue(after);
 	if (forbidden)
+		return 0;
+
+	/* A letter or a digit, each as an ideograph here, keeps a sign after a number or before one with it. */
+	class_before = linebreak_class_of(raw_before);
+	class_after = linebreak_class_of(after);
+	if (class_after == LB_PO &&
+	    (class_before == LB_ID || class_before == LB_AL || class_before == LB_NU || class_before == LB_CJ))
+		return 0;
+	if (class_before == LB_PR &&
+	    (class_after == LB_ID || class_after == LB_AL || class_after == LB_NU || class_after == LB_CJ))
 		return 0;
 
 	/* Anywhere else inside a word may break under break-all. */

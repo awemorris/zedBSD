@@ -60,6 +60,10 @@
 #define INLINE_BALANCE_LINES		6U
 #define INLINE_BALANCE_PARAGRAPHS	8U
 
+/* The white space that hangs (struct inline_piece hangs): preserved spaces, or ideographic spaces, which a narrowest width still counts. */
+#define INLINE_HANGS_SPACE		1
+#define INLINE_HANGS_IDEOGRAPHIC	2
+
 /* How the words kept of blocks are used (BROWSER_LAYOUT_CUTS: off, or verify to cut again and compare). */
 enum inline_cuts_mode {
 	INLINE_CUTS_ON,
@@ -94,7 +98,7 @@ struct inline_piece {
 	size_t source;
 	size_t source_length;
 	size_t unit;
-	/* Preserved white space of a pre-wrap line that hangs past the line's end rather than moving to the next line. */
+	/* White space that hangs past the line's end rather than moving to the next line (INLINE_HANGS_*), or 0. */
 	int hangs;
 	/* A preserved tab, as wide as the line makes it to reach the next tab stop. */
 	int tab;
@@ -268,6 +272,8 @@ struct inline_cutter {
 	/* Whether the word so far is all white space, and whether it is a preserved tab. */
 	int word_blank;
 	int word_tab;
+	/* Whether the word so far is all ideographic spaces, in a box whose lines wrap and let them hang. */
+	int word_ideographic;
 	/*
 	 * Whether the block's lines are put in the bidirectional order: a word is then cut where its characters change
 	 * class (word_class: that of the word's last character), so each piece has one, and a paired bracket is a piece
@@ -2622,6 +2628,7 @@ inline_cut_text(
 	int inside;
 	int tab;
 	int apart;
+	int ideographic;
 	int class;
 	int break_flags;
 
@@ -2741,18 +2748,28 @@ inline_cut_text(
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
 
+		/* Ideographic spaces hang where the lines wrap, unless each of them is kept on a line (break-spaces). */
+		ideographic = code_point == 0x3000U && wrap_lines && box->style->white_space != CSS_WHITE_SPACE_BREAK_SPACES;
+
 		/* In a justified block, and a ruby's base or annotation, each character that may be set apart from the one before it is a word of its own. */
 		if (cutter->word != NULL && !continues && !inside && (cutter->justifies || cutter->column != 0 || cutter->block->ruby_text)) {
 			apart = text_justifies_beside(cutter->previous);
 			if (!apart)
 				apart = text_justifies_beside(code_point);
-			if (apart)
+			if (apart && !(ideographic && cutter->word_ideographic)) {
+				/* No line breaks here, so an ideographic space before it does not hang. */
+				cutter->word_ideographic = 0;
 				inline_flush_word(cutter);
+			}
 		}
 
 		/* A preserved tab is a piece of its own, and so is the white space after a word of a pre-wrap line, which hangs. */
 		tab = code_point == 0x09U;
 		if (cutter->word != NULL && (tab || (space && !cutter->word_blank && box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)))
+			inline_flush_word(cutter);
+
+		/* So are ideographic spaces that hang. */
+		if (cutter->word != NULL && ideographic && !cutter->word_ideographic)
 			inline_flush_word(cutter);
 
 		/* Where lines are reordered, a change of class inside the word ends it, and a paired bracket is a word of its own. */
@@ -2779,12 +2796,15 @@ inline_cut_text(
 			cutter->word_script_faces = 0;
 			memset(cutter->word_web_faces, 0, sizeof(cutter->word_web_faces));
 			cutter->word_blank = 1;
+			cutter->word_ideographic = ideographic;
 		}
 
 		/* The character's advance widens the word. */
 		cutter->word_length += used;
 		if (!space)
 			cutter->word_blank = 0;
+		if (!ideographic)
+			cutter->word_ideographic = 0;
 		if (tab) {
 			cutter->word_width = layout_pen_advance(cutter->word_width, inline_tab_interval(box->style, inline_advance(cutter, 0x20U)));
 		} else if (inside) {
@@ -3588,6 +3608,13 @@ inline_flush_word(
 		piece->cluster = cutter->word_cluster;
 		piece->beside.before = cutter->word_before;
 		piece->hangs = cutter->word_blank && cutter->box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP;
+		if (cutter->word_ideographic) {
+			piece->hangs = INLINE_HANGS_IDEOGRAPHIC;
+
+			/* After a preserved space, they are part of the white space it begins. */
+			if (cutter->pieces.count > 1U && (piece - 1)->hangs == INLINE_HANGS_SPACE)
+				piece->hangs = INLINE_HANGS_SPACE;
+		}
 		piece->tab = cutter->word_tab;
 
 		/* A soft hyphen at the word's end is where the word may be cut, with a hyphen shown. */
@@ -3603,6 +3630,7 @@ inline_flush_word(
 	cutter->word_script_faces = 0;
 	memset(cutter->word_web_faces, 0, sizeof(cutter->word_web_faces));
 	cutter->word_tab = 0;
+	cutter->word_ideographic = 0;
 }
 
 /* Adds a piece of the current box and font. */
@@ -4931,7 +4959,8 @@ inline_build_lines(
 		 * a word that break-all cuts to fill the line).
 		 */
 		wraps = 0;
-		if (!box->vertical_inline && !box->ruby_spread && index > start && !pieces[index].hangs)
+		if (!box->vertical_inline && !box->ruby_spread && index > start &&
+		    (!pieces[index].hangs || (pieces[index].hangs == INLINE_HANGS_IDEOGRAPHIC && pieces[index - 1U].space)))
 			wraps = pieces[index].wrap_before;
 		if (wraps && clones && inline_breaks_all(tree, &pieces[index]))
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, inline_pen_sub(line_width, x)), 2);
@@ -5158,7 +5187,7 @@ inline_finish_line(
 
 	/* Trailing spaces hang past the line and are dropped (the boxes around them stay on it). */
 	unseen.hang_count = 0;
-	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree)))) {
+	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree)))) {
 		end--;
 		unseen.hang_count++;
 	}
@@ -5223,7 +5252,7 @@ inline_dropped_space(
 		return 0;
 	if (pieces[index].space)
 		return 1;
-	if (pieces[index].hangs && inline_narrowest(tree))
+	if (pieces[index].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree))
 		return 1;
 
 	/* Not a dropped trailing space. */
@@ -5357,17 +5386,18 @@ inline_finish_pieces(
 	layout_unit marker_left;
 	layout_unit marker_right;
 	int align;
+	int apart;
 	int has_marker;
 	int marker_rtl;
 	int error;
 
 	/* Trailing spaces hang past the line and are dropped (even before closing inline edges, and preserved ones in narrowest width). */
-	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree))))
+	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree))))
 		end--;
 	trim_from = end;
 	while (trim_from > start &&
 	    (pieces[trim_from - 1U].space ||
-	    (pieces[trim_from - 1U].hangs && inline_narrowest(tree)) ||
+	    (pieces[trim_from - 1U].hangs == INLINE_HANGS_SPACE && inline_narrowest(tree)) ||
 	    pieces[trim_from - 1U].edge == 1 ||
 	    pieces[trim_from - 1U].edge == 2))
 		trim_from--;
@@ -5423,7 +5453,7 @@ inline_finish_pieces(
 			continue;
 
 		/* Preserved white space and edges may end the line; anything else ends the run of them. */
-		if (pieces[index].hangs || pieces[index].edge == 1 || pieces[index].edge == 2) {
+		if ((pieces[index].hangs && !inline_narrowest(tree)) || pieces[index].edge == 1 || pieces[index].edge == 2) {
 			if (hang_fragment == SIZE_MAX) {
 				hang_piece = index;
 				hang_fragment = line.fragment_count;
@@ -5665,10 +5695,10 @@ inline_finish_pieces(
 	 * A justified line (a wrapped one of a justified block, or a last one that text-align-last justifies) fills its
 	 * room: its spaces and the gaps beside its CJK characters share what is left, the first ones a unit more where it
 	 * does not divide evenly, and what follows each moves along by its growth.  The preserved white space that ends
-	 * the line does not grow.
+	 * the line does not grow, nor does a line measured for its natural width.
 	 */
 	gaps = 0;
-	if (align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline &&
+	if (align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width < LAYOUT_MEASURE_ROOM / 2 &&
 	    line_width > inline_pen_sub(x, hung)) {
 		for (index = start; index < hang_piece; index++) {
 			if (!inline_dropped_space(tree, pieces, index, trim_from))
@@ -5716,10 +5746,14 @@ inline_finish_pieces(
 	/*
 	 * The preserved white space that ends the line hangs where it does not fit: it reaches no further than the line's
 	 * end, or than the content before it where that overflows, so that it neither overflows nor moves the alignment.
+	 * On a line aligned to its center or its end all of it hangs, but for the preserved spaces of a last line.
 	 */
 	if (hang_fragment != SIZE_MAX) {
 		limit = inline_pen_sub(x, hung);
-		if (limit < line_width)
+		apart = align == CSS_TEXT_ALIGN_CENTER || (align == CSS_TEXT_ALIGN_RIGHT && box->style->direction != CSS_DIRECTION_RTL);
+		if (!wrapped && box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
+			apart = 0;
+		if (limit < line_width && (!apart || line_width >= LAYOUT_MEASURE_ROOM / 2))
 			limit = line_width;
 		if (x > limit) {
 			shift = inline_pen_sub(x, limit);
