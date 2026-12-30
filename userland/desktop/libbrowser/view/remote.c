@@ -7051,6 +7051,7 @@ remote_input(
 	int order;
 	int slid;
 	int taken;
+	int gripped;
 
 	/* The page as it is now before its input, and the pointer's place in its document. */
 	page = remote->own;
@@ -7130,6 +7131,7 @@ remote_input(
 		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_list_box_release(page, canceled);
 			page_list_bar_release(page);
+			page_grip_release(page);
 			(void)page_range_release(page);
 		}
 		remote_click(remote, &pointer);
@@ -7172,6 +7174,7 @@ remote_input(
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
 		page_list_bar_release(page);
+		page_grip_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7185,6 +7188,7 @@ remote_input(
 		(void)page_pointer_mouse(page, PAGE_POINTER_CANCEL, &pointer, &canceled);
 		(void)page_list_box_release(page, 1);
 		page_list_bar_release(page);
+		page_grip_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7203,7 +7207,12 @@ remote_input(
 			page_list_bar_drag(page, &pointer);
 			(void)page_range_drag(page, &pointer);
 		}
-		(void)page_selecting_drag(page, &pointer);
+
+		/* A held resize grip takes the move: no selection goes on. */
+		gripped = 0;
+		(void)page_grip_drag(page, &pointer, &gripped);
+		if (!gripped)
+			(void)page_selecting_drag(page, &pointer);
 		return;
 	}
 
@@ -7223,7 +7232,13 @@ remote_input(
 		remote->press_y = pointer.client_y;
 		if (pointer.button == BROWSER_BUTTON_PRIMARY)
 			page_selecting_forget(page);
-		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
+		/* A press on a resize grip is the grip's: it moves no focus. */
+		gripped = 0;
+		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)
+			(void)page_grip_press(page, &pointer, &gripped);
+		if (gripped) {
+			remote_focus_decline(remote, entry->serial);
+		} else if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 			/* The boxes as the listeners of the press left them, then those of the slider's input and of the focus. */
 			(void)page_layout_current(page);
 			(void)page_range_press(page, &pointer);
@@ -7268,6 +7283,7 @@ remote_input(
 	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		(void)page_list_box_release(page, canceled);
 		page_list_bar_release(page);
+		page_grip_release(page);
 		(void)page_range_release(page);
 	}
 

@@ -2127,6 +2127,8 @@ int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *
  */
 int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
+/* Writes one property of an element's inline style (window: its document's), as its style.setProperty(name, value) does, with no script run. */
+int bind_element_style_put(struct bind_window *window, struct dom_element *element, const char *name, const char *value);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
 int bind_script_checkpoint(struct vm_cover cover, struct bind_window *window, struct dom_element *script, int *present);
 int bind_microtasks_covered(struct vm_cover cover, struct bind_window *window);

@@ -178,8 +178,8 @@ static PORTABLE_ALWAYS_INLINE int interpreter_spread_body(struct interpreter *ru
 static int interpreter_spread(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_class_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_class(struct interpreter *run, const uint32_t *words, vm_value *registers);
-static int interpreter_super_construct(struct interpreter *run, const vm_value *args, unsigned count);
-static int interpreter_super_construct_array(struct interpreter *run, const vm_value *array);
+static int interpreter_super_construct(struct interpreter *run, const vm_value *constructor, const vm_value *new_target, const vm_value *bound, const vm_value *args, unsigned count);
+static int interpreter_super_construct_array(struct interpreter *run, const vm_value *constructor, const vm_value *new_target, const vm_value *bound, const vm_value *array);
 static int interpreter_args_rest(struct interpreter *run, vm_value arguments, uint32_t first);
 static int interpreter_map_arguments(struct vm_realm *realm, const vm_value *arguments, const vm_value *env, const vm_value *slots, uint32_t count);
 static void interpreter_arguments_map_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -2850,6 +2850,9 @@ interpreter_step_js(
 	case VM_OP_SET_HOME:
 	case VM_OP_SUPER_CONSTRUCT:
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
+	case VM_OP_SUPER_CALL:
+	case VM_OP_CHECK_UNBOUND:
+	case VM_OP_BIND_THIS:
 	case VM_OP_NEW_PRIVATE_NAME:
 	case VM_OP_PRIVATE_GET:
 	case VM_OP_PRIVATE_SET:
@@ -4771,6 +4774,7 @@ interpreter_class_body(
 	struct vm_function *function;
 	struct vm_symbol *symbol;
 	const struct vm_script_source *script;
+	vm_value *header;
 	vm_value value;
 	int strict;
 	int status;
@@ -4831,17 +4835,39 @@ interpreter_class_body(
 		}
 		return 0;
 	case VM_OP_SUPER_CONSTRUCT:
+	case VM_OP_SUPER_CONSTRUCT_ARRAY:
+		/* The running constructor's own super(...): its function, new.target and this are its frame's. */
+		header = &realm->stack[run->base];
+
 		/* The C stack is cleared around it as around new (interpreter_construct_apart). */
 		interpreter_settle_stack(realm->heap);
-		status = interpreter_super_construct(run, &registers[words[2]], words[3]);
+		if (opcode == VM_OP_SUPER_CONSTRUCT)
+			status = interpreter_super_construct(run, &header[FRAME_FUNCTION], &header[FRAME_NEW_TARGET], &header[FRAME_THIS], &registers[words[2]], words[3]);
+		else
+			status = interpreter_super_construct_array(run, &header[FRAME_FUNCTION], &header[FRAME_NEW_TARGET], &header[FRAME_THIS], &registers[words[2]]);
+		interpreter_settle_stack(realm->heap);
+
+		/* The object made is this, and super()'s value. */
+		if (status == 0)
+			header[FRAME_THIS] = run->slots[0];
+		break;
+	case VM_OP_SUPER_CALL:
+		/* The same construction for the constructor around an arrow function, whose own values the registers hold; CHECK_UNBOUND follows. */
+		interpreter_settle_stack(realm->heap);
+		status = interpreter_super_construct_array(run, &registers[words[2]], &registers[words[3]], NULL, &registers[words[4]]);
 		interpreter_settle_stack(realm->heap);
 		break;
-	case VM_OP_SUPER_CONSTRUCT_ARRAY:
-		/* The same, with the arguments in an array. */
-		interpreter_settle_stack(realm->heap);
-		status = interpreter_super_construct_array(run, &registers[words[2]]);
-		interpreter_settle_stack(realm->heap);
-		break;
+	case VM_OP_CHECK_UNBOUND:
+		/* this is bound once: here after the parent's construction, which may have bound it. */
+		if (registers[words[1]] != VM_VALUE_EMPTY) {
+			status = vm_throw_reference_error(realm, "super() was called again in a constructor that had called it");
+			return status;
+		}
+		return 0;
+	case VM_OP_BIND_THIS:
+		/* The constructor's frame takes the this its arrow functions may have bound. */
+		realm->stack[run->base + FRAME_THIS] = registers[words[1]];
+		return 0;
 	case VM_OP_NEW_PRIVATE_NAME:
 		/* A symbol marked as a private name, described by the constant. */
 		symbol = vm_symbol_create(realm->heap, run->code->constants[words[2]]);
@@ -4894,15 +4920,20 @@ interpreter_class(
 }
 
 /*
- * Runs super(...) in a derived class's constructor: the parent (the
- * constructor's own prototype) constructs with the frame's new.target, and
- * the object it makes becomes this, which may be bound only once.  The
- * object is left in the run's slot 0, which a failure may leave written.
- * The arguments are where the collector knows them.
+ * Runs super(...) for a derived class's constructor: the parent (the
+ * constructor's own prototype) constructs with the constructor's new.target.
+ * The object it makes is left in the run's slot 0, which a failure may leave
+ * written; the caller binds it to this.  this is bound once: when bound is
+ * not NULL, what it holds after the construction must be the empty value,
+ * else a ReferenceError (with NULL the caller checks).  The values are where
+ * the collector knows them.
  */
 static int
 interpreter_super_construct(
 	struct interpreter *run,
+	const vm_value *constructor,
+	const vm_value *new_target,
+	const vm_value *bound,
 	const vm_value *args,
 	unsigned count)
 {
@@ -4913,7 +4944,7 @@ interpreter_super_construct(
 
 	/* The parent, which must construct. */
 	realm = run->realm;
-	function = interpreter_function(realm, run->base);
+	function = vm_function_of(*constructor);
 	run->slots[0] = VM_VALUE_NULL;
 	if (function->object.link.prototype != VM_VALUE_NULL)
 		run->slots[0] = vm_value_cell(vm_object_prototype(&function->object));
@@ -4923,19 +4954,18 @@ interpreter_super_construct(
 		return status;
 	}
 
-	/* The construction, with this constructor's new.target; the object takes the parent's place. */
-	status = vm_function_construct_engine(realm, &run->slots[0], args, count, &realm->stack[run->base + FRAME_NEW_TARGET], &run->slots[0]);
+	/* The construction, with the constructor's new.target; the object takes the parent's place. */
+	status = vm_function_construct_engine(realm, &run->slots[0], args, count, new_target, &run->slots[0]);
 	if (status != 0)
 		return status;
 
 	/* this is bound once. */
-	if (realm->stack[run->base + FRAME_THIS] != VM_VALUE_EMPTY) {
+	if (bound != NULL && *bound != VM_VALUE_EMPTY) {
 		status = vm_throw_reference_error(realm, "super() was called again in a constructor that had called it");
 		return status;
 	}
 
-	/* Succeeded: this is bound now, and super() is this. */
-	realm->stack[run->base + FRAME_THIS] = run->slots[0];
+	/* Succeeded: the object is in slot 0, to be this. */
 	return 0;
 }
 
@@ -4947,6 +4977,9 @@ interpreter_super_construct(
 static int
 interpreter_super_construct_array(
 	struct interpreter *run,
+	const vm_value *constructor,
+	const vm_value *new_target,
+	const vm_value *bound,
 	const vm_value *array)
 {
 	struct vm_heap *heap;
@@ -4983,7 +5016,7 @@ interpreter_super_construct_array(
 	}
 
 	/* The construction, whose object is left in the same slot. */
-	status = interpreter_super_construct(run, args, count);
+	status = interpreter_super_construct(run, constructor, new_target, bound, args, count);
 
 cleanup:
 	/* The collector forgets the list before its memory is freed. */
@@ -6150,6 +6183,9 @@ INTERPRETER_OP1(load_import_loader, VM_OP_LOAD_IMPORT_LOADER, class)
 INTERPRETER_OP2(load_super_base, VM_OP_LOAD_SUPER_BASE, class)
 INTERPRETER_OP2(set_home, VM_OP_SET_HOME, class)
 INTERPRETER_OP2(super_construct_array, VM_OP_SUPER_CONSTRUCT_ARRAY, class)
+INTERPRETER_OP1(check_unbound, VM_OP_CHECK_UNBOUND, class)
+INTERPRETER_OP1(bind_this, VM_OP_BIND_THIS, class)
+INTERPRETER_OP4(super_call, VM_OP_SUPER_CALL, class)
 INTERPRETER_OP2(new_private_name, VM_OP_NEW_PRIVATE_NAME, class)
 INTERPRETER_OP3(class_setup, VM_OP_CLASS_SETUP, class)
 INTERPRETER_OP3(super_construct, VM_OP_SUPER_CONSTRUCT, class)
@@ -6542,6 +6578,9 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 	[VM_OP_LOAD_SUPER_BASE] = { 2U, { .f2 = interpreter_op_load_super_base } },
 	[VM_OP_SET_HOME] = { 2U, { .f2 = interpreter_op_set_home } },
 	[VM_OP_SUPER_CONSTRUCT_ARRAY] = { 2U, { .f2 = interpreter_op_super_construct_array } },
+	[VM_OP_SUPER_CALL] = { 4U, { .f4 = interpreter_op_super_call } },
+	[VM_OP_CHECK_UNBOUND] = { 1U, { .f1 = interpreter_op_check_unbound } },
+	[VM_OP_BIND_THIS] = { 1U, { .f1 = interpreter_op_bind_this } },
 	[VM_OP_NEW_PRIVATE_NAME] = { 2U, { .f2 = interpreter_op_new_private_name } },
 	[VM_OP_CLASS_SETUP] = { 3U, { .f3 = interpreter_op_class_setup } },
 	[VM_OP_SUPER_CONSTRUCT] = { 3U, { .f3 = interpreter_op_super_construct } },

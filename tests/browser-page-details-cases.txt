@@ -812,3 +812,34 @@ put(w);var o=$('i');o.remove();v.appendChild(o);o.focus();L=[];o.blur();say('aga
 = SyntaxError
 = SyntaxError
 = SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError
+@@ super-arrow
+<script>function E(f){try{return f()}catch(e){return e.name}}
+class A{constructor(...v){this.v=v.join('/');this.t=new.target.name}m(){return 'm'}}
+t(E(function(){class Q extends A{constructor(){var f=()=>super(3);f();this.z=this.v}}return new Q().z}));
+t(E(function(){class Q extends A{constructor(){var f=()=>{super(4)};f()}}var q=new Q();return [q.v,q.t,q instanceof Q].join()}));
+t(E(function(){class Q extends A{constructor(){const h=()=>()=>super(6);h()()}}return new Q().v}));
+t(E(function(){class Q extends A{x=1;#p=2;y=this.v+this.#p;constructor(a){var s=(...args)=>{super(...args);return this};if(a)s(1,2);else s(3)}}var q=new Q(1),r=new Q(0);return [q.x,q.y,r.y].join()}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1);f();f()}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){super(1);(()=>super(2))()}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1);this.a=1}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1)}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(1);return {v:'own'}}}return new Q().v}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(8);try{f();return}finally{this.w=this.v+1}}}return new Q().w}));
+t(E(function(){class Q extends A{constructor(){var f=()=>super(9);f();this.a=eval('this.v')}}return new Q().a}));
+t(E(function(){class P extends A{constructor(){(()=>super(7))()}}class Q extends P{}return [new Q().t,new Q().v].join()}));
+t(E(function(){class Q extends A{constructor(){var f=(a=super(5))=>a.v;f();this.k=this.m()}}return new Q().k}));
+t(E(function(){var n=0;class P{constructor(f){if(f)f();n++}}try{class Q extends P{constructor(){var f=()=>super();super(f)}}new Q()}catch(e){return e.name+n}}));</script>
+= 3
+= 4,Q,true
+= 6
+= 1,1/22,32
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= own
+= 81
+= 9
+= Q,7
+= m
+= ReferenceError2

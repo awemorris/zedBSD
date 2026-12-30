@@ -336,6 +336,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
+	$(LIBBROWSER_DIR)/page/grip.c \
 	$(LIBBROWSER_DIR)/page/file.c \
 	$(LIBBROWSER_DIR)/page/download.c \
 	$(LIBBROWSER_DIR)/page/resource.c \

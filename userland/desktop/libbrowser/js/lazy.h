@@ -40,7 +40,8 @@ struct js_record_binding {
 	uint32_t location;
 	/* enum js_binding_kind. */
 	uint16_t kind;
-	uint16_t reserved;
+	/* 1 for a late parameter (struct js_binding's late). */
+	uint16_t late;
 };
 
 /*

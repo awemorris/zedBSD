@@ -713,6 +713,14 @@ enum css_property {
 	CSS_PROP_TEXT_ALIGN_LAST,
 	CSS_PROP_TEXT_SPACING_TRIM,
 	CSS_PROP_MATH_SHIFT,
+	/* The keyword properties of css_style.hints, in the order of enum css_hint: all but the first are inherited. */
+	CSS_PROP_RESIZE,
+	CSS_PROP_TEXT_RENDERING,
+	CSS_PROP_PRINT_COLOR_ADJUST,
+	CSS_PROP_FONT_SMOOTHING,
+	CSS_PROP_FORCED_COLOR_ADJUST,
+	CSS_PROP_EMPTY_CELLS,
+	CSS_PROP_TEXT_SIZE_ADJUST,
 	CSS_PROP_COUNT
 };
 
