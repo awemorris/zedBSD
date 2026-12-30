@@ -110,6 +110,7 @@ struct compile_state {
 	struct wasm_reader reader;
 	struct wasm_instruction instruction;
 	struct wasm_error message;
+	const uint32_t *type_ids;	/* the process's number of each function type of the module */
 	struct compile_local *locals;
 	uint32_t local_count;
 	uint32_t number_parameters;
@@ -235,6 +236,7 @@ wasm_function_compile(
 	/* Reads the body and writes the words. */
 	memset(&state, 0, sizeof(state));
 	state.module = module;
+	state.type_ids = type_ids;
 	state.reader.bytes = module->bytes;
 	state.reader.error = &state.message;
 	compile_function(&state, function);
@@ -264,6 +266,62 @@ wasm_compiled_free(
 	free(model->words);
 	model->words = NULL;
 	model->word_count = 0U;
+}
+
+/*
+ * Makes the unit of a function type that calls the host's function of number
+ * host and returns what it gave.
+ *
+ * Its arguments and results are in the first registers of each kind, as many
+ * of each as the larger of the two, so CALL_HOST and RETURN are all of it.
+ * shape is the type's (wasm_signature_shape) and type_id its number in the
+ * process.  The words are allocated, and wasm_compiled_free frees them.
+ * Returns 0 or ENOMEM.
+ */
+int
+wasm_host_call_compile(
+	uint64_t shape,
+	uint32_t type_id,
+	uint32_t host,
+	struct vm_code *model)
+{
+	uint32_t *words;
+	uint32_t numbers;
+	uint32_t results;
+	uint32_t references;
+	uint32_t reference_results;
+
+	/* The registers of each kind: the larger of the parameters and the results. */
+	memset(model, 0, sizeof(*model));
+	numbers = (uint32_t)shape & 0xFFFFU;
+	results = (uint32_t)(shape >> 16) & 0xFFFFU;
+	references = (uint32_t)(shape >> 32) & 0xFFFFU;
+	reference_results = (uint32_t)(shape >> 48) & 0xFFFFU;
+	if (results > numbers)
+		numbers = results;
+	if (reference_results > references)
+		references = reference_results;
+
+	/* The call of the host, then the return of what it wrote. */
+	words = malloc(4U * sizeof(*words));
+	if (words == NULL)
+		return ENOMEM;
+
+	words[0] = VM_RAW_WORD(VM_RAW_CALL_HOST, 0U);
+	words[1] = host;
+	words[2] = VM_RAW_WORD(VM_RAW_RETURN, 0U);
+	words[3] = numbers;
+
+	model->words = words;
+	model->word_count = 4U;
+	model->register_count = numbers + references;
+	model->raw_numbers = numbers;
+	model->raw_shape = shape;
+	model->raw_type = type_id;
+	model->flags = VM_CODE_WASM | VM_CODE_RAW;
+
+	/* Succeeded: the unit is made. */
+	return 0;
 }
 
 /*
@@ -508,6 +566,9 @@ compile_add_references(
 		if (operation == VM_RAW_RETURN)
 			state->words[offset + 1U] += numbers;
 		if (operation == VM_RAW_CALL_WIDE)
+			state->words[offset + 3U] += numbers;
+		/* The low half only: the high one is the index's number register. */
+		if (operation == VM_RAW_CALL_INDIRECT_WIDE)
 			state->words[offset + 3U] += numbers;
 		return;
 	}
@@ -1570,8 +1631,12 @@ compile_branch_table(
 }
 
 /*
- * call: the arguments go into their own registers, which follow one another
- * by kind, and the results come back from the same first registers.
+ * call and call_indirect: the arguments go into their own registers, which
+ * follow one another by kind, and the results come back from the same first
+ * registers.  call_indirect's index, above the arguments, is read from where
+ * it is by the call itself.  A table of functions holds only functions and
+ * null, which the types of a checked module keep, so the loop does not look
+ * at what an item is.
  */
 static void
 compile_call(
@@ -1581,26 +1646,59 @@ compile_call(
 	struct compile_types takes;
 	struct compile_types gives;
 	uint32_t function;
+	uint32_t table;
 	uint32_t type;
 	uint32_t index;
+	uint32_t index_register;
 	uint32_t first;
 	uint32_t reference_first;
+	uint32_t numbers;
+	uint32_t references;
+	uint32_t operands;
+	int indirect;
 	int reference;
 	int status;
 
-	function = state->instruction.index;
-	if (function >= state->module->function_count) {
-		state->error = EINVAL;
-		return;
+	/* A direct call names a function; an indirect one a type and a table. */
+	indirect = 0;
+	if (state->instruction.info->code == WASM_OP_CALL_INDIRECT)
+		indirect = 1;
+	function = 0U;
+	table = 0U;
+	if (indirect != 0) {
+		type = state->instruction.index;
+		table = state->instruction.second;
+		if (type >= state->module->type_count || table >= state->module->table_count) {
+			state->error = EINVAL;
+			return;
+		}
+	} else {
+		function = state->instruction.index;
+		if (function >= state->module->function_count) {
+			state->error = EINVAL;
+			return;
+		}
+
+		type = state->module->functions[function].type;
 	}
 
-	type = state->module->functions[function].type;
+	/* The values the call takes, an indirect one's index above them. */
 	signature = &state->module->types[type];
 	takes = compile_types_of(state->module->value_types + signature->first, signature->parameters);
 	gives = compile_types_of(state->module->value_types + signature->first + signature->parameters, signature->results);
-	status = compile_require(state, takes.count);
+	operands = takes.count;
+	if (indirect != 0)
+		operands++;
+	status = compile_require(state, operands);
 	if (status != 0)
 		return;
+
+	/* The index's register is chosen first: it is a local's or its own, both of which the arguments leave alone. */
+	index_register = 0U;
+	if (indirect != 0) {
+		index_register = compile_use(state, state->value_count - 1U);
+		compile_pop(state);
+	}
 
 	/* The arguments into their own registers, then off the stack. */
 	for (index = state->value_count - takes.count; index < state->value_count; index++)
@@ -1618,16 +1716,34 @@ compile_call(
 			return;
 	}
 
+	numbers = VM_RAW_WORD(takes.count - takes.references, gives.count - gives.references);
+	references = VM_RAW_WORD(takes.references, gives.references);
+
 	/* A call of numbers only is shorter. */
-	if (takes.references == 0U && gives.references == 0U) {
-		compile_three(state, VM_RAW_CALL, first, VM_RAW_WORD(takes.count, gives.count), function);
+	if (references == 0U) {
+		if (indirect == 0) {
+			compile_three(state, VM_RAW_CALL, first, numbers, function);
+			return;
+		}
+
+		compile_three(state, VM_RAW_CALL_INDIRECT, first, numbers, index_register);
+		compile_emit(state, state->type_ids[type]);
+		compile_emit(state, table);
 		return;
 	}
 
-	compile_three(state, VM_RAW_CALL_WIDE, first, VM_RAW_WORD(takes.count - takes.references, gives.count - gives.references),
-		      VM_RAW_WORD(takes.references, gives.references));
-	compile_emit(state, reference_first);
-	compile_emit(state, function);
+	/* With references, their first register and, through a table, the index's share a word. */
+	if (indirect == 0) {
+		compile_three(state, VM_RAW_CALL_WIDE, first, numbers, references);
+		compile_emit(state, reference_first);
+		compile_emit(state, function);
+		return;
+	}
+
+	compile_three(state, VM_RAW_CALL_INDIRECT_WIDE, first, numbers, references);
+	compile_emit(state, VM_RAW_WORD(reference_first, index_register));
+	compile_emit(state, state->type_ids[type]);
+	compile_emit(state, table);
 }
 
 /*
@@ -1720,6 +1836,7 @@ compile_step(
 		state->dead = 1;
 		break;
 	case WASM_OP_CALL:
+	case WASM_OP_CALL_INDIRECT:
 		compile_call(state);
 		break;
 	case WASM_OP_DROP:

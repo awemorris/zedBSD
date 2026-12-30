@@ -35,6 +35,9 @@
  * EINVAL for a body that was not checked.
  */
 int wasm_function_compile(const struct wasm_module *module, uint32_t function, const uint32_t *type_ids, struct vm_code *model);
+
+/* Makes the unit of a function type that calls the host's function of number host and returns what it gave. */
+int wasm_host_call_compile(uint64_t shape, uint32_t type_id, uint32_t host, struct vm_code *model);
 void wasm_compiled_free(struct vm_code *model);
 
 /* What a call of a function type takes and gives (VM_RAW_SHAPE). */
