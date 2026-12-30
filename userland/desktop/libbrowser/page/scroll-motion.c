@@ -328,6 +328,33 @@ page_scroll_motion_stop(
 	(void)bind_note_scroll(node, 1);
 }
 
+/*
+ * Tells where the page's own scroll goes (device pixels): where it is, or the end of the scroll under way.  The scroll
+ * to a URL's fragment is told from another one by it.
+ */
+double
+page_scroll_goal_y(
+	struct page *page)
+{
+	const struct page_scroll_motion *motion;
+	double zoom;
+	double goal;
+
+	/* A page that does not move by itself stays where it is. */
+	motion = page_scroll_motion_find(page, &page->document->node);
+	if (motion == NULL)
+		return page->scroll_y;
+
+	/* The end of the motion, in device pixels. */
+	zoom = 1.0;
+	if (page->device_scale > 0.0)
+		zoom = page->device_scale;
+	goal = motion->to_y * zoom;
+
+	/* Succeeded: where it goes. */
+	return goal;
+}
+
 /* Finds where a scroller is now: an element in its own pixels, the page's document in CSS pixels. */
 static void
 motion_where(

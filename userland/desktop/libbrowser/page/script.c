@@ -8474,7 +8474,7 @@ page_fire_load(
 	if (error != 0)
 		return error;
 	page->fragment_pending = present;
-	page->fragment_y = page->scroll_y;
+	page->fragment_y = page_scroll_goal_y(page);
 
 	/* The frames, and with the loader the style sheets, fonts and images the document embeds, start loading now. */
 	error = page_frames_checkpoint(page);
@@ -8835,7 +8835,7 @@ page_fire_load_events(
 	/* The fragment is scrolled to again for the layout as it is now, unless the scroll moved since (by a script or the user). */
 	if (page->fragment_pending) {
 		page->fragment_pending = 0;
-		moved = page->scroll_y - page->fragment_y;
+		moved = page_scroll_goal_y(page) - page->fragment_y;
 		if (moved < 1.0 && moved > -1.0) {
 			error = bind_scroll_to_url_fragment(page->window, &present);
 			if (error != 0)

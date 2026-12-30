@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html style="scroll-behavior: smooth">
+<body style="margin: 0; height: 9000px">
+<div id=grows style="height: 10px"></div>
+<p id=t style="margin: 3000px 0 0">x</p>
+<script>
+let moves = 0, ends = 0;
+addEventListener('scroll', () => moves++);
+addEventListener('scrollend', () => ends++);
+addEventListener('load', () => setTimeout(() => {
+	console.log('TT load', scrollY, moves > 5 ? 'steps' : 'one', ends);
+}, 2500));
+</script>

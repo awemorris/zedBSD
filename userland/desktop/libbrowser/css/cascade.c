@@ -28590,6 +28590,9 @@ cascade_apply(
 	case CSS_PROP_SCROLLBAR_GUTTER:
 		style->scrollbar_gutter = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
 		break;
+	case CSS_PROP_SCROLL_BEHAVIOR:
+		style->scroll_behavior = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
 		break;
@@ -29938,6 +29941,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_SCROLLBAR_GUTTER:
 		style->scrollbar_gutter = parent->scrollbar_gutter;
+		break;
+	case CSS_PROP_SCROLL_BEHAVIOR:
+		style->scroll_behavior = parent->scroll_behavior;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;
