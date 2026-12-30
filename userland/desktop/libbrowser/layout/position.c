@@ -247,6 +247,8 @@ static int position_min_content_fits(const struct layout_box *box, const struct 
 static int position_min_content_same_heights(const struct layout_tree *tree, const struct layout_box *box, const struct layout_kept_narrow *entry, const struct css_length *sizes, int read);
 static int position_min_content_kept(const struct layout_tree *tree, struct layout_box *box);
 static void position_keep_min_content(struct layout_box *box, const struct layout_kept_narrow *held, int place);
+static int position_composed_wanted(const struct layout_tree *tree, const struct layout_box *box);
+static int position_composed_width(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 static uint64_t position_max_content_key(const struct layout_tree *tree, const struct layout_box *box, uint64_t *rest);
 static int position_max_content_kept(const struct layout_tree *tree, struct layout_box *box, uint64_t key, uint64_t rest);
 static void position_keep_max_content(struct layout_box *box, const struct layout_kept_width *held, int place);
@@ -1895,6 +1897,17 @@ layout_narrowest(
 	held.ratio = box->style->aspect_ratio;
 	position_min_content_under(tree, box, &held);
 
+	/* A box of blocks alone is as narrow as the widest of them, each of which may have its width kept. */
+	if (position_composed_wanted(tree, box)) {
+		error = position_composed_width(tree, box, &held.width);
+		if (error != 0)
+			return error;
+		held.known = 1;
+		position_keep_min_content(box, &held, LAYOUT_KEPT_NARROW - 1);
+		*width = held.width;
+		return 0;
+	}
+
 	/* Lay it out in zero room to take every allowed line break. */
 	own = layout_style_w(tree, box);
 	if (own == NULL)
@@ -1923,6 +1936,96 @@ layout_narrowest(
 
 	/* Succeeded: the width is measured. */
 	*width = held.width;
+	return 0;
+}
+
+/*
+ * Tells whether the min-content width of a box is that of the widest of its
+ * children, measured apart: a horizontal block of an automatic height that
+ * holds nothing in the flow but blocks of an automatic width, no floats, with
+ * no negative margins.
+ */
+static int
+position_composed_wanted(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	const struct layout_box *child;
+	int side;
+
+	/* A block of blocks, of no size, columns or containment that its content's width goes by (a quirks document passes heights on through one). */
+	style = box->style;
+	if (box->kind != LAYOUT_BLOCK || box->replaced || box->children_inline || box->first_child == NULL ||
+	    (style->display != CSS_DISPLAY_BLOCK && style->display != CSS_DISPLAY_LIST_ITEM) ||
+	    tree->logical_mode != CSS_WRITING_HORIZONTAL_TB || box->physical_style != NULL || box->turned ||
+	    style->height.unit != CSS_UNIT_AUTO || style->aspect_ratio > 0.0f || layout_containment(box) != 0U || layout_multicol_wanted(box) ||
+	    (tree->document != NULL && tree->document->quirks == DOM_QUIRKS))
+		return 0;
+
+	/* Each child in the flow: one whose width goes by anything but its own content is laid out in the box. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		style = child->style;
+		if ((child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK) || child->replaced || child->floating != CSS_FLOAT_NONE ||
+		    child->physical_style != NULL || style->writing_mode != CSS_WRITING_HORIZONTAL_TB || style->display == CSS_DISPLAY_TABLE ||
+		    style->width.unit != CSS_UNIT_AUTO || style->aspect_ratio > 0.0f ||
+		    layout_length_keyword(&style->min_width) || layout_length_keyword(&style->max_width))
+			return 0;
+		for (side = CSS_TOP; side <= CSS_LEFT; side++) {
+			if (style->margin[side].value < 0 || style->margin[side].offset < 0)
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* Measures a block's min-content width from the kept or measured widths of its children (position_composed_wanted). */
+static int
+position_composed_width(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *width)
+{
+	struct layout_box *child;
+	layout_unit height;
+	layout_unit widest;
+	layout_unit inner;
+	int definite;
+	int error;
+
+	/* The children are in a block of an automatic height. */
+	height = tree->containing_height;
+	definite = tree->containing_height_definite;
+	tree->containing_height = 0;
+	tree->containing_height_definite = 0;
+	widest = 0;
+	error = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+
+		/* Its content, held within its limits, with its frame and its margins. */
+		error = layout_narrowest(tree, child, &inner);
+		if (error != 0)
+			break;
+		layout_box_model(child, 0);
+		inner = position_limited_width(child, inner);
+		inner = position_sum(inner, position_fixed_frame(child));
+		inner = position_sum(inner, position_side_margin(box, child, CSS_LEFT));
+		inner = position_sum(inner, position_side_margin(box, child, CSS_RIGHT));
+		if (inner > widest)
+			widest = inner;
+	}
+	tree->containing_height = height;
+	tree->containing_height_definite = definite;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the box's own frame, with its percentages of no room. */
+	layout_box_model(box, 0);
+	*width = widest;
 	return 0;
 }
 
