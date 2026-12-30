@@ -501,7 +501,7 @@ text_select_font(
 
 	/* Page text applies letter-spacing separately; control paths set their own. */
 	font->letter = 0;
-	font->no_kern = 0;
+	font->no_kern = TEXT_KERN_ALL;
 
 	/* Succeeded: the selected face and independent logical/raster sizes are ready. */
 	return;
