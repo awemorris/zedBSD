@@ -16,7 +16,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -DKEILAND_DATADIR="\"$out\"" \
     -I$d/notes -I$d/libkeiland/ui -I$d/include -I$d -I. -Iapps/keiland/include -idirafter include/libc \
     ${NOTES_UI_C:-$d/notes/ui.c} $d/libkeiland/ui/text.c $d/libkeiland/ui/canvas.c $d/libkeiland/ui/theme.c \
-    $d/libtruetype/*.c \
+    $d/libkeiland/translate.c $d/libtruetype/*.c \
     tests/notes-toolbar-fit-host-test.c -lm -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 timeout 60 "$out/test" $d/fonts/mahora/Mahora-Regular.ttf

@@ -187,6 +187,7 @@ void fm_dnd_abort(struct fm_window *window);
 
 /* The menus (menu.c). */
 int fm_menu_open(struct fm_menu *menu, struct fm_window *window, const struct fm_menu_state *state);
+void fm_menu_language(struct fm_menu *menu);
 void fm_menu_refresh(struct fm_menu *menu, const struct fm_menu_state *state);
 void fm_menu_close(struct fm_menu *menu);
 void fm_menu_context(struct fm_menu *menu, const struct fm_context *context, int x, int y, uint32_t context_serial);
@@ -194,6 +195,7 @@ void fm_menu_chosen(struct fm_menu *menu, const struct kl_window_event *event);
 
 /* The window's titlebar in the compositor (titlebar.c). */
 int fm_titlebar_open(struct fm_titlebar *titlebar, struct fm_window *window, const struct fm_titlebar_state *state);
+void fm_titlebar_language(struct fm_titlebar *titlebar);
 void fm_titlebar_refresh(struct fm_titlebar *titlebar, const struct fm_titlebar_state *state);
 void fm_titlebar_input(struct fm_titlebar *titlebar, const struct kl_window_event *event);
 int fm_titlebar_take(struct fm_titlebar *titlebar, struct fm_titlebar_event *event);

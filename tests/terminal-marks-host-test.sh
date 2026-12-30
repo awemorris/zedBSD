@@ -35,7 +35,7 @@ do
 		-fsanitize=address,undefined -fno-sanitize-recover=all \
 		-I"$src" -I. -Iapps/keiland/include -I$d/libtruetype \
 		tests/terminal-marks-host-test.c \
-		"$src/screen.c" "$src/width.c" "$src/marks.c" "$src/search.c" "$src/font.c" "$src/render-build.c" \
+		"$src/screen.c" "$src/width.c" "$src/marks.c" "$src/search.c" "$src/font.c" "$src/render-build.c" userland/desktop/libkeiland/translate.c \
 		$library -lm -o "$work/test-$compiler" || { echo "build ($compiler): FAIL"; status=1; continue; }
 	timeout 300 "$work/test-$compiler" "$work/fonts" || status=1
 done

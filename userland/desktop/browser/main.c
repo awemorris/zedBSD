@@ -48,6 +48,12 @@
  * (a location set, a reload, a form's submit) as the window does, each
  * page settled in turn; without it the first page is the one used.
  *
+ * --downloads=DIR (the modes that load a page) saves into DIR the responses
+ * the page brings that are files to save, waits for them (30 s at the most)
+ * once the page is done with, and writes one line for each to standard
+ * output: DOWNLOAD state=done|failed|canceled bytes=N error=TEXT name=NAME
+ * (error is "-" for one that did not fail).
+ *
  * --threads runs the page on the view's own threads (BROWSER_THREADING_OWN),
  * as the window does, instead of in the program's calls, and fetches as
  * the window does (as with --async): the settle runs
@@ -154,6 +160,10 @@
 /* How many times a --key held down (hold+) repeats, a gesture's step apart. */
 #define MAIN_KEY_REPEATS	12U
 
+/* The longest --downloads waits for the downloads under way, and the time between two looks, in milliseconds. */
+#define MAIN_DOWNLOAD_WAIT_MS	30000U
+#define MAIN_DOWNLOAD_POLL_MS	50U
+
 /* What one of them is. */
 #define MAIN_GESTURE_WHEEL	0
 #define MAIN_GESTURE_DRAG	1
@@ -214,6 +224,7 @@ struct main_options {
 	const char *gestures[MAIN_GESTURES];
 	int gesture_kind[MAIN_GESTURES];
 	unsigned gesture_count;
+	const char *downloads;
 };
 
 /* The keys --key knows by name, whose DOM key and code are the name and which type nothing. */
@@ -270,6 +281,13 @@ struct main_page {
 };
 
 /*
+ * What a look at the downloads found: how many are still under way.
+ */
+struct main_downloads {
+	unsigned going;
+};
+
+/*
  * One headless dump: the name --dump= takes and the mode it selects.
  */
 struct main_dump_name {
@@ -313,6 +331,9 @@ static int main_settle_once(struct main_page *page, unsigned flags);
 static int main_fullscreen(void *context, struct browser_view *view, int on);
 static int main_fullscreen_answer(struct main_page *page);
 static void main_close(struct main_page *page);
+static void main_downloads_report(struct main_page *page);
+static void main_downloads_count(void *context, const struct browser_download *download);
+static void main_downloads_print(void *context, const struct browser_download *download);
 static void main_stats_start(struct main_page *page);
 static void main_stats_marks(struct main_page *page);
 static void main_stats_final(struct main_page *page);
@@ -1235,6 +1256,7 @@ main_open(
 	/* An instance of the page's own, destroyed after the view, so that requests kept alive as the page closes are waited for. */
 	memset(&instance_options, 0, sizeof(instance_options));
 	instance_options.version = BROWSER_API_VERSION;
+	instance_options.download_folder = options->downloads;
 	error = browser_instance_create(&instance_options, &page->instance);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot make a view: %s\n", wb_os_error_text(error));
@@ -1481,6 +1503,10 @@ main_close(
 		browser_view_destroy(page->view);
 	page->view = NULL;
 
+	/* The downloads asked for, waited for and told before the instance, which would cancel them, goes. */
+	if (page->instance != NULL && page->options->downloads != NULL)
+		main_downloads_report(page);
+
 	/* Its instance, which gives the requests kept alive a second to end. */
 	if (page->instance != NULL)
 		(void)browser_instance_destroy(page->instance);
@@ -1497,6 +1523,97 @@ main_close(
 		page->table->mutex_destroy(page->table->context, page->lock);
 	page->cond = NULL;
 	page->lock = NULL;
+}
+
+/* Waits for the downloads under way, then writes a line for each. */
+static void
+main_downloads_report(
+	struct main_page *page)
+{
+	struct main_downloads seen;
+	void *lock;
+	void *cond;
+	uint64_t begin;
+	uint64_t now;
+	uint64_t passed;
+	int error;
+
+	/* A lock and a condition of the program's, to wait on between two looks. */
+	lock = NULL;
+	cond = NULL;
+	error = page->table->mutex_create(page->table->context, &lock);
+	if (error == 0)
+		error = page->table->cond_create(page->table->context, &cond);
+
+	/* Looks until none is under way, or the wait has been long enough. */
+	begin = kl_clock_us();
+	passed = 0;
+	while (error == 0 && passed < MAIN_DOWNLOAD_WAIT_MS) {
+		seen.going = 0;
+		(void)browser_downloads_read(page->instance, main_downloads_count, &seen);
+		if (seen.going == 0)
+			break;
+		page->table->mutex_lock(page->table->context, lock);
+
+		(void)page->table->cond_wait_for(page->table->context, cond, lock, MAIN_DOWNLOAD_POLL_MS);
+
+		page->table->mutex_unlock(page->table->context, lock);
+		now = kl_clock_us();
+		passed = (now - begin) / 1000U;
+	}
+
+	/* A line for each, as they stand. */
+	(void)browser_downloads_read(page->instance, main_downloads_print, NULL);
+	fflush(stdout);
+
+	/* The wait's lock and condition. */
+	if (cond != NULL)
+		page->table->cond_destroy(page->table->context, cond);
+	if (lock != NULL)
+		page->table->mutex_destroy(page->table->context, lock);
+}
+
+/* Counts a download still under way. */
+static void
+main_downloads_count(
+	void *context,
+	const struct browser_download *download)
+{
+	struct main_downloads *seen;
+
+	/* Only those under way are waited for. */
+	seen = context;
+	if (download->state == BROWSER_DOWNLOAD_GOING)
+		seen->going++;
+}
+
+/* Writes the line of one download. */
+static void
+main_downloads_print(
+	void *context,
+	const struct browser_download *download)
+{
+	const char *state;
+	const char *error;
+
+	UNUSED_PARAMETER(context);
+
+	/* Its state in a word. */
+	state = "going";
+	if (download->state == BROWSER_DOWNLOAD_DONE)
+		state = "done";
+	else if (download->state == BROWSER_DOWNLOAD_FAILED)
+		state = "failed";
+	else if (download->state == BROWSER_DOWNLOAD_CANCELED)
+		state = "canceled";
+
+	/* Why it failed, when it did. */
+	error = "-";
+	if (download->state == BROWSER_DOWNLOAD_FAILED)
+		error = wb_os_error_text(download->error);
+
+	/* The line; the URL is not told. */
+	printf("DOWNLOAD state=%s bytes=%llu error=%s name=%s\n", state, (unsigned long long)download->received, error, download->name);
 }
 
 /* Makes the place the counters are read into (they are large) and notes the engine's clock, which the STATS line counts from. */
@@ -2174,6 +2291,13 @@ main_parse(
 			continue;
 		}
 
+		/* The folder the page's files are saved into. */
+		value = main_value(argv[index], "--downloads=");
+		if (value != NULL) {
+			options->downloads = value;
+			continue;
+		}
+
 		/* How many times --render-gpu draws the page (a test of the pictures of its turned groups). */
 		value = main_value(argv[index], "--render-frames=");
 		if (value != NULL) {
@@ -2663,5 +2787,6 @@ main_usage(
 		"       browser --js [--strict] [--lazy-all] FILE.js\n"
 		"       browser --dump=code|code-full [--strict] [--lazy-all] FILE.js\n"
 		"       browser --version | --help\n"
-		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n");
+		"       headless page modes: [--settle-ms=0..60000] (default 5000) [--follow=0..9] (default 0) [--threads] [--stats]\n"
+		"                            [--downloads=DIR]\n");
 }

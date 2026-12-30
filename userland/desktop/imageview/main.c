@@ -152,6 +152,9 @@ static void main_chosen(void *data, struct kl_file_chooser *chooser, unsigned re
 static int main_canvas_make(void);
 static void main_state(struct iv_state *state);
 static void main_opened(void);
+static void main_title_refresh(void);
+static void main_words_open(const char *language);
+static void main_language(const char *language);
 static void main_share(void);
 static void main_undo(void);
 static void main_copy(void);
@@ -201,9 +204,12 @@ main(
 		return 1;
 	}
 
+	/* The viewer's words in the desktop's language, before anything is named. */
+	main_words_open(kl_app_language(main_kl));
+
 	/* The window, whose surface the viewer's own presenter draws on. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Image Viewer";
+	window_options.title = kl_tr("Image Viewer");
 	window_options.width = options.width;
 	window_options.height = options.height;
 	window_options.present = KL_PRESENT_NONE;
@@ -500,6 +506,8 @@ main_loop(
 			taken = kl_app_take(main_kl, &app_event);
 			if (taken == 0)
 				break;
+			if (app_event.kind == KL_APP_LANGUAGE)
+				main_language(app_event.language);
 			if (app_event.kind == KL_APP_THEME)
 				main_appearance_changed();
 			if (app_event.kind == KL_APP_WINDOW && app_event.window == main_window.kui)
@@ -891,6 +899,8 @@ main_choose(void)
 	static const struct kl_file_chooser_listener listener = {
 		main_chosen
 	};
+	struct kl_file_filter filters[sizeof(main_filters) / sizeof(main_filters[0])];
+	size_t index;
 
 	/* A chooser the viewer no longer waits for goes. */
 	if (!main_app.chooser_open) {
@@ -912,8 +922,13 @@ main_choose(void)
 	options.mode = KL_FILE_CHOOSER_OPEN;
 	options.application = MAIN_APPLICATION;
 	options.folder = main_app.chooser_folder;
-	options.filters = main_filters;
-	options.filter_count = sizeof(main_filters) / sizeof(main_filters[0]);
+
+	/* The filters' names in the desktop's language (the chooser copies them). */
+	memcpy(filters, main_filters, sizeof(filters));
+	for (index = 0; index < sizeof(filters) / sizeof(filters[0]); index++)
+		filters[index].label = kl_tr(filters[index].label);
+	options.filters = filters;
+	options.filter_count = sizeof(filters) / sizeof(filters[0]);
 	options.filter = 0;
 	options.font = main_font;
 
@@ -994,8 +1009,6 @@ static void
 main_opened(void)
 {
 	char resolved[PATH_MAX];
-	char title[IV_PATH_MAX + 32];
-	const char *name;
 	char *absolute;
 	int error;
 
@@ -1007,9 +1020,32 @@ main_opened(void)
 	main_app.opened = 0;
 	main_openers();
 
+	/* The window's title names it (the application's name without one). */
+	main_title_refresh();
+	if (!main_app.has_image || main_app.current == NULL)
+		return;
+
+	/* The recent files, by the absolute path. */
+	absolute = realpath(main_app.current->path, resolved);
+	if (absolute == NULL)
+		return;
+
+	/* The image joins the recent files; a failure only goes to the log. */
+	error = kl_recent_add(resolved, MAIN_APPLICATION);
+	if (error != 0)
+		iv_log("RECENT failed errno=%d", error);
+}
+
+/* Names the window in the desktop's language: the image's file and the application, or the application alone. */
+static void
+main_title_refresh(void)
+{
+	char title[IV_PATH_MAX + 256];
+	const char *name;
+
 	/* Without an image, the application's name. */
 	if (!main_app.has_image || main_app.current == NULL) {
-		kl_window_set_title(main_window.kui, "Image Viewer");
+		kl_window_set_title(main_window.kui, kl_tr("Image Viewer"));
 		return;
 	}
 
@@ -1021,18 +1057,38 @@ main_opened(void)
 		name++;
 
 	/* The title: the file's name and the application's. */
-	snprintf(title, sizeof(title), "%s \xe2\x80\x94 Image Viewer", name);
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} \xe2\x80\x94 Image Viewer"), name, (const char *)NULL);
 	kl_window_set_title(main_window.kui, title);
+}
 
-	/* The recent files, by the absolute path. */
-	absolute = realpath(main_app.current->path, resolved);
-	if (absolute == NULL)
-		return;
+/* Opens the viewer's catalog and the shared one for a language (English when there is none). */
+static void
+main_words_open(
+	const char *language)
+{
+	int error;
 
-	/* The image joins the recent files; a failure only goes to the log. */
-	error = kl_recent_add(resolved, MAIN_APPLICATION);
+	/* The words; a failure leaves the English ones. */
+	error = kl_tr_open("imageview", language);
 	if (error != 0)
-		iv_log("RECENT failed errno=%d", error);
+		iv_log("LANGUAGE error=%d", error);
+}
+
+/* The desktop's language changed: the words, the title, the menus and the frame follow (the titlebar's controls are sent each round). */
+static void
+main_language(
+	const char *language)
+{
+	/* The words. */
+	main_words_open(language);
+
+	/* The window's title and its menus. */
+	main_title_refresh();
+	iv_menu_language(&main_menu);
+
+	/* A new frame with the new words. */
+	main_app.ui_dirty = 1;
+	main_app.dirty = 1;
 }
 
 /*

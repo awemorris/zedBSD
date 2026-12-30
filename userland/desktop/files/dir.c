@@ -314,25 +314,27 @@ fm_dir_size_text(
 	size_t length)
 {
 	static const char *const units[] = { "KB", "MB", "GB", "TB" };
+	char number[24];
 	uint64_t scale;
 	uint64_t tenths;
 	int unit;
 
 	/* No bytes at all. */
 	if (size == 0U) {
-		snprintf(text, length, "Zero bytes");
+		snprintf(text, length, "%s", kl_tr("Zero bytes"));
 		return;
 	}
 
 	/* A single byte is named alone. */
 	if (size == 1U) {
-		snprintf(text, length, "1 byte");
+		snprintf(text, length, "%s", kl_tr("1 byte"));
 		return;
 	}
 
 	/* Less than a kilobyte is counted in bytes. */
 	if (size < DIR_KILO) {
-		snprintf(text, length, "%llu bytes", (unsigned long long)size);
+		snprintf(number, sizeof(number), "%llu", (unsigned long long)size);
+		(void)kl_tr_format(text, length, kl_tr("{1} bytes"), number, (const char *)NULL);
 		return;
 	}
 

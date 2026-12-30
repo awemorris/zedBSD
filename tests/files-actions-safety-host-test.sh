@@ -43,6 +43,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -I. -Iapps/keiland/include -Iuserland/desktop/files \
     tests/files-actions-safety-host-test.c \
     userland/desktop/files/actions.c \
+    userland/desktop/libkeiland/translate.c \
     userland/desktop/files/undo.c \
     userland/desktop/files/task.c \
     userland/desktop/files/trash.c \

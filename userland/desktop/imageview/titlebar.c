@@ -136,18 +136,23 @@ iv_titlebar_close(
 	memset(titlebar, 0, sizeof(*titlebar));
 }
 
-/* Gives libkeiland the controls with the place's text as its control's label; 0 or an errno value. */
+/* Gives libkeiland the controls in the desktop's language with the place's text as its control's label; 0 or an errno value. */
 static int
 titlebar_send(
 	struct iv_titlebar *titlebar,
 	const char *place)
 {
 	struct kl_control_entry controls[sizeof(titlebar_controls) / sizeof(titlebar_controls[0])];
+	size_t index;
 	int error;
 
 	/* The table, with the place's text. */
 	memcpy(controls, titlebar_controls, sizeof(controls));
 	controls[TITLEBAR_PLACE_INDEX].label = place;
+
+	/* The words of the desktop's language (a number and a sign stay as they are). */
+	for (index = 0; index < sizeof(controls) / sizeof(controls[0]); index++)
+		controls[index].label = kl_tr(controls[index].label);
 
 	/* libkeiland sends what changed. */
 	error = kl_window_set_controls(titlebar->window->kui, controls, sizeof(controls) / sizeof(controls[0]));

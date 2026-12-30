@@ -585,6 +585,8 @@ bind_frame_install(
 		host.authenticator = parent->host.authenticator;
 		host.clipboard = parent->host.clipboard;
 		host.window_opener = parent->host.window_opener;
+		host.download = parent->host.download;
+		host.saves_files = parent->host.saves_files;
 		host.pdf_viewer = parent->host.pdf_viewer;
 		host.program_fullscreen = parent->host.program_fullscreen;
 		host.import_module = parent->host.import_module;

@@ -388,6 +388,8 @@ static int prelude_import_sheet(struct vm_realm *realm, vm_value this_value, con
 static int prelude_import_rewrite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_download(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_downloads(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
 static int prelude_blob_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *type, int *has_blob, const unsigned char **bytes, size_t *length);
@@ -6363,6 +6365,76 @@ prelude_set_window_wrapper(
 		return vm_throw_type_error(realm, "setWindowWrapper: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->window_wrapper = vm_value_as_cell(wrapper);
+	return 0;
+}
+
+/*
+ * download(url, name): saves what a link with the download attribute names (url resolved already; name is the
+ * attribute).  Only a window still shown, and not being left, saves.  Reports whether the host took it.
+ */
+static int
+prelude_download(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct wb_buffer url;
+	struct wb_buffer name;
+	int url_present;
+	int name_present;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a window that is still shown, and not being left, saves, and only where the host does. */
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->unloading || window->dismissal != 0 || window->host.download == NULL)
+		return 0;
+
+	/* The URL and the name, as C strings of their own. */
+	wb_buffer_init(&url);
+	wb_buffer_init(&name);
+	status = prelude_utf8_argument(args, count, 0, &url, &url_present);
+	if (status == 0)
+		status = prelude_utf8_argument(args, count, 1, &name, &name_present);
+
+	/* The host takes it. */
+	if (status == 0 && url_present) {
+		error = window->host.download(window->host.context, window, wb_buffer_string(&url), wb_buffer_string(&name));
+		*result = vm_value_boolean(error == 0);
+	}
+	wb_buffer_release(&name);
+	wb_buffer_release(&url);
+	return status;
+}
+
+/* downloads(): whether links with the download attribute are saved here. */
+static int
+prelude_downloads(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int saves;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window of a host with a download folder. */
+	window = bind_window_of(realm);
+	saves = 0;
+	if (window != NULL && window->host.saves_files != NULL)
+		saves = window->host.saves_files(window->host.context);
+	*result = vm_value_boolean(saves != 0);
 	return 0;
 }
 
@@ -16651,6 +16723,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setWindowWrapper", 1, prelude_set_window_wrapper, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setWindowWrapper", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "download", 2, prelude_download, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "download", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "downloads", 0, prelude_downloads, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "downloads", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sandboxFlags", 0, prelude_sandbox_flags, NULL, &function);
 	if (status == 0)

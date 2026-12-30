@@ -59,6 +59,9 @@
 #define APP_UNIT_WORD		1
 #define APP_UNIT_LINE		2
 
+/* A composed sentence before it is shown: a path and its words in any language. */
+#define APP_COMPOSED_MAX	(TE_PATH_MAX + 512)
+
 /* The buttons of the dialogs, as te_app_dialog_words lists them (the first is the default). */
 #define APP_BUTTON_FIRST	0
 #define APP_BUTTON_SECOND	1
@@ -94,7 +97,8 @@ static void app_choose(struct te_app *app, int saving);
 static void app_chosen(struct te_app *app, const struct te_event *event);
 static int app_inside(const struct te_rect *rect, int x, int y);
 static void app_message_show(struct te_app *app, const char *message);
-static void app_error_message(struct te_app *app, const char *what, const char *name, int error);
+static void app_message_with(struct te_app *app, const char *pattern, const char *value);
+static void app_error_message(struct te_app *app, const char *pattern, const char *name, int error);
 
 /*
  * The text's answers to the fingers' selection (libkeiland's text view
@@ -185,7 +189,6 @@ te_app_open(
 	struct te_file_info info;
 	const char *name;
 	const char *encoding;
-	char message[160];
 	char *text;
 	size_t length;
 	int error;
@@ -211,7 +214,7 @@ te_app_open(
 
 	/* A file that cannot be edited says why. */
 	if (error != 0) {
-		app_error_message(app, "Can't open", name, error);
+		app_error_message(app, "Can't open \"{1}\": {2}", name, error);
 		return error;
 	}
 
@@ -227,10 +230,9 @@ te_app_open(
 	/* A text of another encoding says which, and it is saved in it (and when a save writes some bytes another way, that). */
 	if (info.encoding != 0) {
 		if (info.reshaped)
-			snprintf(message, sizeof(message), "Opened as %s. Saving writes some bytes another way; the characters stay.", encoding);
+			app_message_with(app, "Opened as {1}. Saving writes some bytes another way; the characters stay.", encoding);
 		else
-			snprintf(message, sizeof(message), "Opened as %s", encoding);
-		te_app_message(app, message);
+			app_message_with(app, "Opened as {1}", encoding);
 	}
 
 	/* Bytes that are not UTF-8 are kept, and said so. */
@@ -627,28 +629,29 @@ te_app_message(
 }
 
 /*
- * Shows a message that quotes what the user typed, made of before, typed
- * and after.  The frame shows the whole message; the log line says the
- * typed part only by its length unless it was asked for.
+ * Shows a message that quotes what the user typed: pattern is the English
+ * sentence with {1} where it goes.  The frame shows the whole message in the
+ * language; the log line says it in English, the typed part only by its
+ * length unless it was asked for.
  */
 void
 te_app_message_typed(
 	struct te_app *app,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
-	char message[TE_FIND_MAX + 64];
+	char message[APP_COMPOSED_MAX];
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
 	/* The message on the frame. */
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), kl_tr(pattern), typed, (const char *)NULL);
 	app_message_show(app, message);
 
 	/* The log line the tests read. */
 	said = typed_log_text(room, typed);
-	te_log("MESSAGE %s%s%s", before, said, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, said, (const char *)NULL);
+	te_log("MESSAGE %s", message);
 }
 
 /*
@@ -868,7 +871,7 @@ te_app_name(
 
 	/* No file yet. */
 	if (app->path[0] == '\0')
-		return "Untitled";
+		return kl_tr("Untitled");
 
 	/* The part after the last slash. */
 	slash = strrchr(app->path, '/');
@@ -1713,7 +1716,6 @@ app_save_to(
 	const char *path)
 {
 	char resolved[TE_PATH_MAX];
-	char message[128];
 	const char *name;
 	int same;
 	int error;
@@ -1736,7 +1738,7 @@ app_save_to(
 			name = resolved;
 		else
 			name++;
-		app_error_message(app, "Can't save", name, error);
+		app_error_message(app, "Can't save \"{1}\": {2}", name, error);
 		app->after = TE_AFTER_NOTHING;
 		return error;
 	}
@@ -1750,8 +1752,7 @@ app_save_to(
 
 	/* A text the file's encoding could not hold was saved as UTF-8, and says so. */
 	if (encoding != 0 && app->file.encoding == 0) {
-		snprintf(message, sizeof(message), "Saved as UTF-8: some characters don't exist in %s.", te_encoding_name(encoding));
-		te_app_message(app, message);
+		app_message_with(app, "Saved as UTF-8: some characters don't exist in {1}.", te_encoding_name(encoding));
 	} else {
 		te_app_message(app, "Saved");
 	}
@@ -1809,7 +1810,6 @@ app_recent(
 	struct te_app *app,
 	unsigned index)
 {
-	char message[TE_PATH_MAX + 48];
 
 	/* An item past the list does nothing. */
 	if (index >= app->recent_count)
@@ -1817,8 +1817,7 @@ app_recent(
 
 	/* A file that is gone is not opened. */
 	if (!app->recent_present[index]) {
-		snprintf(message, sizeof(message), "\"%s\" is no longer there.", app->recent[index]);
-		te_app_message(app, message);
+		app_message_with(app, "\"{1}\" is no longer there.", app->recent[index]);
 		return;
 	}
 
@@ -1913,7 +1912,9 @@ te_app_replace(
 	const char *with,
 	int all)
 {
-	char message[TE_FIND_MAX + 64];
+	const char *pattern;
+	char message[APP_COMPOSED_MAX];
+	char number[24];
 	size_t with_length;
 	size_t count;
 	int replaced;
@@ -1936,19 +1937,20 @@ te_app_replace(
 		te_log("REPLACE all count=%lu", (unsigned long)count);
 		/* Nothing replaced: the message quotes the text looked for. */
 		if (count == 0U) {
-			te_app_message_typed(app, "No matches for \"", app->find, "\"");
+			te_app_message_typed(app, "No matches for \"{1}\"", app->find);
 			return;
 		}
 
-		/* How many places were replaced. */
-		if (count == 1U) {
-			snprintf(message, sizeof(message), "Replaced 1 place");
-		} else {
-			snprintf(message, sizeof(message), "Replaced %lu places", (unsigned long)count);
-		}
-
-		/* The message, at the bottom of the card. */
-		te_app_message(app, message);
+		/* How many places were replaced, at the bottom of the card, and in English in the log. */
+		snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+		pattern = "Replaced {1} places";
+		if (count == 1U)
+			pattern = "Replaced {1} place";
+		(void)kl_tr_format(message, sizeof(message), pattern, number, (const char *)NULL);
+		te_log("MESSAGE %s", message);
+		pattern = kl_trn("Replaced {1} place", "Replaced {1} places", (unsigned long)count);
+		(void)kl_tr_format(message, sizeof(message), pattern, number, (const char *)NULL);
+		app_message_show(app, message);
 		return;
 	}
 
@@ -2028,10 +2030,8 @@ te_app_dialog_words(
 	const char *const **labels,
 	int *count)
 {
-	static const char *const unsaved[] = { "Save", "Don't Save", "Cancel" };
-	static const char *const changed[] = { "Overwrite", "Cancel" };
-	static const char *const read_only[] = { "Save As...", "Cancel" };
-	static const char *const about[] = { "OK" };
+	static const char *shown[3];
+	static char about[512];
 	const char *name;
 
 	/* The dialog's words and buttons. */
@@ -2039,26 +2039,34 @@ te_app_dialog_words(
 	*count = app_dialog_buttons(app);
 	switch (app->dialog) {
 	case TE_DIALOG_UNSAVED:
-		snprintf(title, size, "Save changes to \"%s\"?", name);
-		*words = "Your changes will be lost if you don't save them.";
-		*labels = unsaved;
+		(void)kl_tr_format(title, size, kl_tr("Save changes to \"{1}\"?"), name, (const char *)NULL);
+		*words = kl_tr("Your changes will be lost if you don't save them.");
+		shown[0] = kl_tr("Save");
+		shown[1] = kl_tr("Don't Save");
+		shown[2] = kl_tr("Cancel");
 		break;
 	case TE_DIALOG_CHANGED:
-		snprintf(title, size, "\"%s\" changed on disk.", name);
-		*words = "Overwrite it with the text here?";
-		*labels = changed;
+		(void)kl_tr_format(title, size, kl_tr("\"{1}\" changed on disk."), name, (const char *)NULL);
+		*words = kl_tr("Overwrite it with the text here?");
+		shown[0] = kl_tr("Overwrite");
+		shown[1] = kl_tr("Cancel");
 		break;
 	case TE_DIALOG_READ_ONLY:
-		snprintf(title, size, "\"%s\" is read-only.", name);
-		*words = "It can't be saved in place. Save the text with another name or in another folder.";
-		*labels = read_only;
+		(void)kl_tr_format(title, size, kl_tr("\"{1}\" is read-only."), name, (const char *)NULL);
+		*words = kl_tr("It can't be saved in place. Save the text with another name or in another folder.");
+		shown[0] = kl_tr("Save As...");
+		shown[1] = kl_tr("Cancel");
 		break;
 	default:
-		snprintf(title, size, "Text Editor");
-		*words = "A simple editor of plain text for " ZEDBSD_OS_NAME ".";
-		*labels = about;
+		snprintf(title, size, "%s", kl_tr("Text Editor"));
+		(void)kl_tr_format(about, sizeof(about), kl_tr("A simple editor of plain text for {1}."), ZEDBSD_OS_NAME, (const char *)NULL);
+		*words = about;
+		shown[0] = kl_tr("OK");
 		break;
 	}
+
+	/* The buttons in the language. */
+	*labels = shown;
 }
 
 /*
@@ -2108,12 +2116,12 @@ app_choose(
 	/* The name Save As starts with: the document's, or a new one. */
 	name = te_app_name(app);
 	if (app->path[0] == '\0')
-		name = "Untitled.txt";
+		name = kl_tr("Untitled.txt");
 
 	/* The chooser; while it is open the editor waits for its answer. */
 	error = app->host.choose(app->host.data, saving, folder, name);
 	if (error != 0) {
-		app_error_message(app, "Can't show the files of", folder, error);
+		app_error_message(app, "Can't show the files of \"{1}\": {2}", folder, error);
 		app->after = TE_AFTER_NOTHING;
 		return;
 	}
@@ -2179,46 +2187,85 @@ app_inside(
 	return 1;
 }
 
-/* Puts a message at the bottom of the frame for a while. */
+/*
+ * Puts a message at the bottom of the frame for a while, in the language (a
+ * composed one is already in it and goes through as it is).
+ */
 static void
 app_message_show(
 	struct te_app *app,
 	const char *message)
 {
-	/* The message and its end. */
-	snprintf(app->message, sizeof(app->message), "%s", message);
+	const char *shown;
+	size_t end;
+	int length;
+
+	/* The message; one cut short ends on a whole character. */
+	shown = kl_tr(message);
+	length = snprintf(app->message, sizeof(app->message), "%s", shown);
+	if (length >= 0 && (size_t)length >= sizeof(app->message)) {
+		end = sizeof(app->message) - 1U;
+		while (end > 0U && ((unsigned char)shown[end] & 0xc0U) == 0x80U)
+			end--;
+		app->message[end] = '\0';
+	}
+
+	/* Its end. */
 	app->message_until = app->now + APP_MESSAGE_MS;
 	app->dirty = 1;
 }
 
-/* Shows why a file could not be opened, saved or listed. */
+/* Shows a sentence with one value, in the language; the log line says it in English. */
+static void
+app_message_with(
+	struct te_app *app,
+	const char *pattern,
+	const char *value)
+{
+	char message[APP_COMPOSED_MAX];
+
+	/* The log line the tests read. */
+	(void)kl_tr_format(message, sizeof(message), pattern, value, (const char *)NULL);
+	te_log("MESSAGE %s", message);
+
+	/* The message on the frame. */
+	(void)kl_tr_format(message, sizeof(message), kl_tr(pattern), value, (const char *)NULL);
+	app_message_show(app, message);
+}
+
+/*
+ * Shows why a file could not be opened, saved or listed: pattern is the
+ * English sentence with {1} for the name and {2} for the system's reason.
+ */
 static void
 app_error_message(
 	struct te_app *app,
-	const char *what,
+	const char *pattern,
 	const char *name,
 	int error)
 {
-	char message[160];
+	char message[APP_COMPOSED_MAX];
+	const char *reason;
 
 	/* The reasons said in words of their own, and the rest by the system's. */
 	switch (error) {
 	case EFBIG:
-		snprintf(message, sizeof(message), "\"%s\" is too large to edit.", name);
+		app_message_with(app, "\"{1}\" is too large to edit.", name);
 		break;
 	case EILSEQ:
-		snprintf(message, sizeof(message), "\"%s\" isn't a plain text file.", name);
+		app_message_with(app, "\"{1}\" isn't a plain text file.", name);
 		break;
 	case EISDIR:
-		snprintf(message, sizeof(message), "\"%s\" is a folder.", name);
+		app_message_with(app, "\"{1}\" is a folder.", name);
 		break;
 	default:
-		snprintf(message, sizeof(message), "%s \"%s\": %s", what, name, strerror(error));
+		reason = strerror(error);
+		(void)kl_tr_format(message, sizeof(message), pattern, name, reason, (const char *)NULL);
+		te_log("MESSAGE %s", message);
+		(void)kl_tr_format(message, sizeof(message), kl_tr(pattern), name, kl_tr(reason), (const char *)NULL);
+		app_message_show(app, message);
 		break;
 	}
-
-	/* Shown. */
-	te_app_message(app, message);
 }
 
 /* The fingers' answer: the position nearest a point of the text's content. */

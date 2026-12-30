@@ -6005,6 +6005,8 @@ input_link_by_window(
 	struct net_url target;
 	struct wb_buffer left;
 	struct wb_buffer right;
+	int downloading;
+	int saves;
 	int followed;
 	int error;
 
@@ -6022,11 +6024,16 @@ input_link_by_window(
 		return 0;
 	}
 
-	/* The window downloads nothing; a javascript: URL runs there even for a download link. */
-	if (strcmp(target.scheme, "javascript") != 0 && input_link_downloads(page, node)) {
+	/*
+	 * A download link is the window's where files are saved (its follower saves it, or follows a link of another
+	 * origin); elsewhere the window leaves it.  A javascript: URL runs in the window even for a download link.
+	 */
+	downloading = strcmp(target.scheme, "javascript") != 0 && input_link_downloads(page, node);
+	if (downloading) {
+		saves = page_downloads(page);
 		net_url_release(&current);
 		net_url_release(&target);
-		return 0;
+		return saves;
 	}
 
 	/* A fragment of the document (the same URL without the fragments), a javascript: URL, or another document the page may open. */

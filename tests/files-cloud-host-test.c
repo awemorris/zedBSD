@@ -1024,8 +1024,8 @@ test_cloud_lifecycle_and_protocol(
 	uint64_t deadline;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/1", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
-	snprintf(gdrive, sizeof(gdrive), "%s/Google Drive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
+	snprintf(gdrive, sizeof(gdrive), "%s/Cloud/Google Drive", home_dir);
 	snprintf(docs, sizeof(docs), "%s/Docs", onedrive);
 	(void)mkdir_p(docs);
 	(void)mkdir_p(gdrive);
@@ -1297,7 +1297,7 @@ test_away_is_never_read(
 	int error;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/2", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(media, sizeof(media), "%s/Media", onedrive);
 	(void)mkdir_p(media);
 
@@ -1426,7 +1426,7 @@ test_priority_and_non_away(
 	uint64_t deadline;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/3", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
 	snprintf(p_subdir, sizeof(p_subdir), "%s/Folder", onedrive);
 	(void)mkdir_p(p_subdir);
@@ -1492,7 +1492,7 @@ test_drawing_and_pixel_identity(
 	uint64_t deadline;
 
 	snprintf(home_dir, sizeof(home_dir), "%s/4", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	(void)mkdir_p(onedrive);
 	snprintf(p_away, sizeof(p_away), "%s/away.jpg", onedrive);
 	snprintf(p_sync, sizeof(p_sync), "%s/sync.txt", onedrive);
@@ -1727,7 +1727,7 @@ test_trash_goes_to_the_service(
 	snprintf(home_dir, sizeof(home_dir), "%s/5", work_dir);
 	snprintf(xdg_data, sizeof(xdg_data), "%s/5d", work_dir);
 	snprintf(xdg_run, sizeof(xdg_run), "%s/5r", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
 	(void)root_dir;
 	check("t5_mkdir", mkdir_p(onedrive) == 0 && mkdir_p(local_dir) == 0 &&
@@ -1903,7 +1903,7 @@ test_trash_keeps_what_is_only_here(
 	snprintf(home_dir, sizeof(home_dir), "%s/6", work_dir);
 	snprintf(xdg_data, sizeof(xdg_data), "%s/6d", work_dir);
 	snprintf(xdg_run, sizeof(xdg_run), "%s/6r", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(folder, sizeof(folder), "%s/OnlyHere", onedrive);
 	snprintf(keep_file, sizeof(keep_file), "%s/notes.txt", folder);
 	snprintf(away_file, sizeof(away_file), "%s/remote.bin", folder);
@@ -2033,7 +2033,7 @@ test_moved_out_link(
 	snprintf(xdg_data, sizeof(xdg_data), "%s/7d", work_dir);
 	snprintf(xdg_run, sizeof(xdg_run), "%s/7r", work_dir);
 	(void)root_dir;
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	snprintf(local_dst, sizeof(local_dst), "%s/LocalDst", home_dir);
 	snprintf(src_url, sizeof(src_url), "%s/note.url", onedrive);
 	snprintf(dst_url, sizeof(dst_url), "%s/note.url", local_dst);
@@ -2197,7 +2197,7 @@ test_url_links_and_30_cases(
 
 	/* Launch test and UI rendering ("Open in cloud" + paper-with-arrow icon). */
 	snprintf(home_dir, sizeof(home_dir), "%s/8", work_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	(void)root_dir;
 	check("t8_mkdir", mkdir_p(onedrive) == 0);
 	setenv("HOME", home_dir, 1);
@@ -2265,7 +2265,7 @@ test_context_menu_combinations(
 
 	snprintf(home_dir, sizeof(home_dir), "%s/9", work_dir);
 	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
 	(void)root_dir;
 	snprintf(p_local, sizeof(p_local), "%s/outside.txt", local_dir);
 	snprintf(p_local_a, sizeof(p_local_a), "%s/a.txt", onedrive);
@@ -2545,8 +2545,8 @@ test_cloud_group(
 
 	snprintf(home_dir, sizeof(home_dir), "%s/10", work_dir);
 	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
-	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
-	snprintf(gdrive, sizeof(gdrive), "%s/Google Drive", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/Cloud/OneDrive", home_dir);
+	snprintf(gdrive, sizeof(gdrive), "%s/Cloud/Google Drive", home_dir);
 	check("t10_mkdir", mkdir_p(local_dir) == 0 && mkdir_p(onedrive) == 0 && mkdir_p(gdrive) == 0);
 	setenv("HOME", home_dir, 1);
 

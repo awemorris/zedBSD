@@ -1,0 +1,142 @@
+# Phone's texts in zh (domain phone).
+# The menus (main.c's tables) and the message's context menu.
+msg	File	文件
+msg	Quit Phone	退出电话
+msg	Conversation	会话
+msg	Call	呼叫
+msg	Send Message	发送信息
+msg	Attach File...	附加文件...
+msg	Attach Photo or Video...	附加照片或视频...
+msg	Sync Now	立即同步
+msg	Edit Contact...	编辑联系人...
+msg	Delete Contact	删除联系人
+msg	Copy	复制
+msg	Copy Link	复制链接
+# The app's name: the title, the list's heading, the carrier's channel and a name the phone gave.
+msg	Phone	电话
+# The new and edited contact, and the question before removing one.
+msg	New Contact	新建联系人
+msg	Edit Contact	编辑联系人
+msg	Name	名称
+msg	Their name	对方姓名
+msg	Number	号码
+msg	Save	保存
+msg	Cancel	取消
+msg	Delete	删除
+msg	Delete {1}?	删除 {1}？
+msg	The messages with this number are kept.	与此号码的信息会保留。
+# The list, the conversation and the writing field.
+msg	{1} — New conversation	{1} — 新会话
+msg	Search	搜索
+msg	No contacts match.	没有匹配的联系人。
+msg	No contacts yet.	还没有联系人。
+msg	No messages yet	还没有信息
+msg	No contacts yet	还没有联系人
+msg	Add one with + at the top of the list.	请用列表顶部的 + 添加。
+msg	No conversation	没有会话
+msg	Choose a contact at the left.	请在左侧选择联系人。
+msg	Write a message or call to start.	写一条信息或打电话即可开始。
+msg	Text Message	短信
+msg	RCS Message	RCS 信息
+msg	Photos & Videos	照片和视频
+msg	File…	文件…
+# The cards of the timeline and the lines of the list.
+msg	Photo	照片
+msg	Video	视频
+msg	Call not answered	呼叫未接通
+msg	Not answered	未接通
+msg	Outgoing call	去电
+msg	Missed call	未接来电
+msg	Incoming call	来电
+msg	Photo unavailable	照片不可用
+msg	Video saved in Photos	视频已存入照片
+msg	Loading photo	正在载入照片
+# A sent message's state (store.c keeps it in English in the message's file).
+msg	Sending	正在发送
+msg	Sent	已发送
+msg	Delivered	已送达
+msg	Not delivered	未送达
+# The conversations Phone keeps for messages without a number of their own (their files keep the English).
+msg	Other numbers	其他号码
+msg	No caller ID	无来电显示
+# A day's date: {1} the weekday, {2} the day of the month, {3} the month.
+ctx	date	{1}, {2} {3}	{3}{2}日 ({1})
+msg	Today	今天
+msg	Yesterday	昨天
+# The weekdays.
+ctx	weekday	Sun	周日
+ctx	weekday	Mon	周一
+ctx	weekday	Tue	周二
+ctx	weekday	Wed	周三
+ctx	weekday	Thu	周四
+ctx	weekday	Fri	周五
+ctx	weekday	Sat	周六
+# The months.
+ctx	month	Jan	1月
+ctx	month	Feb	2月
+ctx	month	Mar	3月
+ctx	month	Apr	4月
+ctx	month	May	5月
+ctx	month	Jun	6月
+ctx	month	Jul	7月
+ctx	month	Aug	8月
+ctx	month	Sep	9月
+ctx	month	Oct	10月
+ctx	month	Nov	11月
+ctx	month	Dec	12月
+# The paired phone's call.
+msg	Unknown caller	未知来电者
+msg	Calling…	正在呼叫…
+msg	Ringing…	正在响铃…
+msg	On hold	通话保持
+msg	Waiting	等待中
+msg	Answer	接听
+msg	Decline	拒绝
+msg	Hang Up	挂断
+msg	Keypad	拨号键盘
+msg	Swap	切换
+# The notifications ({1}: the other side's name).
+msg	Message from {1}	来自 {1} 的信息
+msg	New message from {1}	来自 {1} 的新信息
+# The chooser of photos, videos and files.
+msg	Attach Photos & Videos	附加照片和视频
+msg	Attach File	附加文件
+msg	Photos and Videos	照片和视频
+msg	All Files	所有文件
+# The notices at the bottom of the window.
+msg	No phone is set up: in Settings, Bluetooth, press Use as phone on your phone.	尚未设置手机：请在“设置”的“蓝牙”中，对您的手机按“用作手机”。
+msg	The phone is not connected: turn its Bluetooth on and keep it near. Settings, Bluetooth shows its state.	手机未连接：请打开手机的蓝牙并放在附近。“设置”的“蓝牙”中可查看状态。
+msg	Allow access to the messages on the phone.	请在手机上允许访问信息。
+msg	A number is needed.	需要号码。
+msg	Calls are not connected to the phone yet.	通话尚未连接到手机。
+msg	Close a viewer before opening another attachment.	打开其他附件前，请先关闭一个查看器。
+msg	Media could not be saved; sync to retry	无法保存媒体；同步后重试
+msg	No phone: the compositor has none.	没有电话：合成器没有电话功能。
+msg	Only photos and videos can be attached.	只能附加照片和视频。
+msg	Photos and videos are sent through a paired phone.	照片和视频通过已配对的手机发送。
+msg	Some dropped items could not be added to the draft.	部分拖入的项目无法添加到草稿。
+msg	Some older messages were not brought in.	部分较早的信息未导入。
+msg	Some photos or videos could not be attached.	部分照片或视频无法附加。
+msg	The attachment viewer could not be started.	无法启动附件查看器。
+msg	The browser could not be opened.	无法打开浏览器。
+msg	The contact could not be kept.	无法保存联系人。
+msg	The contact could not be removed.	无法删除联系人。
+msg	The contact is no longer there.	该联系人已不存在。
+msg	The conversation could not be started.	无法开始会话。
+msg	The file chooser could not be opened.	无法打开文件选择器。
+msg	The file could not be attached.	无法附加文件。
+msg	The media library is unavailable.	媒体资料库不可用。
+msg	The message could not be kept.	无法保存信息。
+msg	The number is taken.	该号码已被使用。
+msg	{1} already has this number.	{1} 已使用此号码。
+msg	The number or the message cannot be sent.	该号码或信息无法发送。
+msg	The phone could not be asked.	无法向手机发出请求。
+msg	The phone does not share its messages.	手机未共享信息。
+msg	The phone does not take texts to send.	手机不接受发送短信。
+msg	The photos and videos are too large for one message.	照片和视频对一条信息来说太大。
+msg	The photos and videos cannot be sent.	无法发送照片和视频。
+msg	The photos and videos could not be kept in the library.	无法将照片和视频存入资料库。
+msg	The photos and videos could not be read.	无法读取照片和视频。
+msg	The selector could not be opened.	无法打开选择器。
+msg	This desktop cannot send photos and videos to the phone.	此桌面无法将照片和视频发送到手机。
+msg	Write the contact's number.	请输入联系人的号码。

@@ -151,3 +151,9 @@ msg	Check Settings.
 msg	There are too many files, so only some are shown.
 msg	The service is having trouble.
 msg	Sync will try again automatically.
+# The synchronization daemon's notices (calendarsync/main.c).
+msg	Changes could not be synchronized
+plural	{1} calendar change needs your choice.	{1} calendar changes need your choice.
+msg	Calendar is not up to date
+msg	{1} could not be synchronized since {2} {3}.
+msg	Calendar needs your attention

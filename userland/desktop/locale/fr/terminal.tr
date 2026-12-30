@@ -1,0 +1,48 @@
+# Terminal's texts in fr (domain terminal).
+# The menus (menu.c's table).
+msg	Shell	Shell
+msg	New Window	Nouvelle fenêtre
+msg	New Tab	Nouvel onglet
+msg	Open SFTP	Ouvrir SFTP
+msg	Open File in vi...	Ouvrir un fichier dans vi...
+msg	Settings...	Paramètres...
+msg	Close Tab	Fermer l’onglet
+msg	Close Window	Fermer la fenêtre
+msg	Edit	Modifier
+msg	Copy	Copier
+msg	Paste	Coller
+msg	Select All	Tout sélectionner
+msg	Find...	Rechercher...
+msg	Find Next	Rechercher le suivant
+msg	Find Previous	Rechercher le précédent
+msg	View	Présentation
+msg	Zoom In	Zoom avant
+msg	Zoom Out	Zoom arrière
+msg	Normal Size	Taille normale
+msg	Text Size	Taille du texte
+msg	Small	Petite
+msg	Medium	Moyenne
+msg	Large	Grande
+msg	Huge	Très grande
+msg	Theme	Thème
+msg	Dark	Sombre
+msg	Light	Clair
+msg	High Contrast	Contraste élevé
+msg	Full Screen	Plein écran
+msg	Treat Ambiguous-Width Characters as Wide	Afficher en pleine largeur les caractères de largeur ambiguë
+msg	Hide keyboard for X11 tabs	Masquer le clavier pour les onglets X11
+msg	Session	Session
+msg	Send Interrupt	Envoyer une interruption
+msg	Send End of File	Envoyer une fin de fichier
+msg	Disable Input Method	Désactiver la méthode de saisie
+msg	Forget Remembered Passphrases	Oublier les phrases secrètes mémorisées
+msg	Clear Screen	Effacer l’écran
+msg	Reset Terminal	Réinitialiser le terminal
+msg	Help	Aide
+msg	About Terminal	À propos de Terminal
+# The window's title (main.c gives it, window.c and run.c translate it).
+msg	Terminal	Terminal
+# The bars over the grid's last row (render-build.c); %s is what was typed.
+msg	Find: %s	Rechercher : %s
+msg	   not found	   introuvable
+msg	A program is still running. Enter: close anyway   Esc: cancel	Un programme est encore en cours. Entrée : fermer quand même   Échap : annuler

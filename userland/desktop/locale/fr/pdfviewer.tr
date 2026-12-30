@@ -1,0 +1,95 @@
+# PDF Viewer's texts in fr (domain pdfviewer).
+# The menus and the context menu (menu.c's tables) and the titlebar's controls (titlebar.c).
+msg	File	Fichier
+msg	Open...	Ouvrir...
+msg	Annotate in Notes	Annoter dans Notes
+msg	Print	Imprimer
+msg	Close	Fermer
+msg	Quit PDF Viewer	Quitter Visionneuse PDF
+msg	Edit	Modifier
+msg	Copy	Copier
+msg	Select All	Tout sélectionner
+msg	Find...	Rechercher...
+msg	Find Next	Rechercher le suivant
+msg	Find Previous	Rechercher le précédent
+msg	View	Présentation
+msg	Page Thumbnails	Vignettes des pages
+msg	Contents	Sommaire
+msg	Continuous Scroll	Défilement continu
+msg	Single Page	Une seule page
+msg	Fit Width	Ajuster à la largeur
+msg	Fit Page	Ajuster à la page
+msg	Zoom In	Zoom avant
+msg	Zoom Out	Zoom arrière
+msg	Reset Zoom	Réinitialiser le zoom
+msg	Rotate Right	Pivoter à droite
+msg	Rotate Left	Pivoter à gauche
+msg	Go	Aller
+msg	Previous Page	Page précédente
+msg	Next Page	Page suivante
+msg	First Page	Première page
+msg	Last Page	Dernière page
+msg	Go to Page...	Aller à la page...
+msg	No document	Aucun document
+msg	Find	Rechercher
+msg	Page {1} of {2}	Page {1} sur {2}
+# The find field and the question before a print (bar.c), the sidebar's switch (contents.c).
+msg	Cancel	Annuler
+msg	Page	Page
+msg	Pages	Pages
+msg	Not a page	Pas une page
+msg	of {1}	sur {1}
+# The empty window, the notice and the password card (draw.c).
+msg	No document is open	Aucun document ouvert
+msg	Open a PDF with Ctrl+O, or from Files	Ouvrez un PDF avec Ctrl+O ou depuis Fichiers
+msg	Open…	Ouvrir…
+msg	Some content could not be shown	Certains contenus n'ont pas pu être affichés
+msg	This document is protected	Ce document est protégé
+msg	Enter the password to open {1}.	Saisissez le mot de passe pour ouvrir {1}.
+msg	The password is not correct.	Le mot de passe est incorrect.
+msg	Open	Ouvrir
+# Find's answers (find.c).
+msg	Not found (some text could not be read)	Introuvable (une partie du texte est illisible)
+msg	Not found	Introuvable
+msg	Match on page {1}	Résultat à la page {1}
+msg	Match {1} of {2}	Résultat {1} sur {2}
+plural	Copied the first {1} pages	Copied the first {1} pages	La première page ({1}) a été copiée	Les {1} premières pages ont été copiées
+plural	{1} characters could not be read	{1} characters could not be read	{1} caractère n'a pas pu être lu	{1} caractères n'ont pas pu être lus
+# The window's title, the application's name and the chooser's filters (main.c).
+msg	PDF Viewer	Visionneuse PDF
+msg	{1} — PDF Viewer	{1} — Visionneuse PDF
+msg	PDF Documents	Documents PDF
+msg	All Files	Tous les fichiers
+# The messages (main.c).
+msg	The file chooser could not be shown.	Impossible d'afficher le sélecteur de fichiers.
+msg	Notes is not installed on this system.	Notes n'est pas installé sur ce système.
+msg	Notes could not be started.	Impossible de lancer Notes.
+msg	This desktop cannot print.	Ce bureau ne peut pas imprimer.
+msg	No printer is set up. Add one in Settings.	Aucune imprimante configurée. Ajoutez-en une dans les Réglages.
+msg	The document could not be printed.	Impossible d'imprimer le document.
+msg	Print "{1}"?	Imprimer « {1} » ?
+plural	{1} page will be sent to {2}.	{1} pages will be sent to {2}.	{1} page sera envoyée à {2}.	{1} pages seront envoyées à {2}.
+msg	Sending to the printer...	Envoi à l'imprimante...
+msg	No printer took it. Add a printer in Settings.	Aucune imprimante ne l'a accepté. Ajoutez une imprimante dans les Réglages.
+msg	Printed.	Imprimé.
+msg	The printing was cancelled.	L'impression a été annulée.
+msg	The printer could not print the document.	L'imprimante n'a pas pu imprimer le document.
+# A document that cannot be opened, and why (view.c).
+msg	Cannot open {1}: {2}.	Impossible d'ouvrir {1} : {2}.
+msg	it uses PDF features this version does not read yet	il utilise des fonctions PDF que cette version ne lit pas encore
+msg	the file is damaged or is not a PDF	le fichier est endommagé ou n'est pas un PDF
+msg	there is no such file	ce fichier n'existe pas
+msg	permission denied	permission refusée
+msg	not enough memory	mémoire insuffisante
+msg	the file is too large	le fichier est trop volumineux
+msg	the document has no pages	le document n'a aucune page
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	Aucun fichier ou dossier de ce type
+msg	Permission denied	Permission refusée
+msg	No space left on device	Aucun espace libre sur le périphérique
+msg	Read-only file system	Système de fichiers en lecture seule
+msg	Input/output error	Erreur d’entrée/sortie
+msg	File exists	Le fichier existe déjà
+msg	Is a directory	Est un dossier
+msg	Operation not permitted	Opération non autorisée
+msg	Cannot allocate memory	Impossible d’allouer la mémoire

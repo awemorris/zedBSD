@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		23
+#define BROWSER_API_VERSION		24
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -288,26 +288,65 @@ int browser_audio_set(const struct browser_audio *audio);
 int browser_language_set(const char *language);
 
 /*
- * What an instance is made with: the interface's version
- * (BROWSER_API_VERSION), its storage backend (its table and context, or
- * NULL to remember nothing; the context is the instance's from the
- * creation on, and the table's close frees it), and the bytes its
- * persistent HTTP cache may take (0 for 256 MiB).
- */
-struct browser_instance_options {
-	int version;
-	const struct browser_storage_calls *storage;
-	void *storage_context;
-	size_t cache_limit;
-};
-
-/*
  * The program's wake (version 3): called from one of the library's threads
  * when the view has work for browser_view_process, once until the program
  * has called it.  It must not call into the view; it only makes the
  * program's own thread call browser_view_process soon.
  */
 typedef void (*browser_wake)(void *context);
+
+/*
+ * What an instance is made with: the interface's version
+ * (BROWSER_API_VERSION), its storage backend (its table and context, or
+ * NULL to remember nothing; the context is the instance's from the
+ * creation on, and the table's close frees it), and the bytes its
+ * persistent HTTP cache may take (0 for 256 MiB).
+ *
+ * (BROWSER_API_VERSION 24: the options gained the downloads.)  download_folder
+ * is the folder files are saved to (made when it is not there; NULL: nothing
+ * is saved, and a response that would be saved is told on the console as
+ * before).  download_wake, when not NULL, is called with download_wake_context
+ * when the list of downloads changes (a download begins or ends, and while one
+ * is written no more often than every quarter of a second), once until the
+ * program has called browser_downloads_read; it comes from one of the
+ * library's threads and must not call into the library, only make the
+ * program's own thread read the list soon.
+ */
+struct browser_instance_options {
+	int version;
+	const struct browser_storage_calls *storage;
+	void *storage_context;
+	size_t cache_limit;
+	const char *download_folder;
+	browser_wake download_wake;
+	void *download_wake_context;
+};
+
+/* How a download stands. */
+enum browser_download_state {
+	BROWSER_DOWNLOAD_GOING,
+	BROWSER_DOWNLOAD_DONE,
+	BROWSER_DOWNLOAD_FAILED,
+	BROWSER_DOWNLOAD_CANCELED
+};
+
+/*
+ * One download, as browser_downloads_read tells of it; the strings are valid
+ * only during the call of each.
+ */
+struct browser_download {
+	uint64_t id;
+	enum browser_download_state state;
+	const char *name;	/* until it ends, the name it is going to have */
+	const char *path;	/* the file now (".part" while going); "" when it failed or was canceled */
+	const char *origin;	/* "https://example.com", or ""; never the path or the query of the URL */
+	uint64_t received;	/* the bytes written */
+	uint64_t total;		/* 0 when not known */
+	int error;		/* why it FAILED, an errno value */
+};
+
+/* Called once for each download by browser_downloads_read. */
+typedef void (*browser_download_each)(void *context, const struct browser_download *download);
 
 /* An offscreen image of the engine's own, opaque to the program. */
 struct browser_offscreen;
@@ -316,7 +355,9 @@ struct browser_offscreen;
 enum browser_load_state {
 	BROWSER_LOAD_STARTED,
 	BROWSER_LOAD_STOPPED,
-	BROWSER_LOAD_FAILED
+	BROWSER_LOAD_FAILED,
+	/* (BROWSER_API_VERSION 24) The load became a download; the page shown stays as it was. */
+	BROWSER_LOAD_DOWNLOADED
 };
 
 /* What a link callback decides. */
@@ -1386,6 +1427,25 @@ int browser_instance_create(const struct browser_instance_options *options, stru
  * (NULL).
  */
 int browser_instance_destroy(struct browser_instance *instance);
+
+/*
+ * The downloads of an instance (BROWSER_API_VERSION 24), for the thread that
+ * made it.  A file is saved as "name.part" and moved to "name" when all of it
+ * is there, never over a file that is there ("name (1).zip"); a download that
+ * fails or is canceled leaves no file.  Destroying the instance cancels those
+ * under way.  The list keeps the newest hundred; no history is kept on disk.
+ *
+ * browser_downloads_read calls each with every download, the newest first,
+ * and lets the wake sound again.  Returns 0 (also for an instance without a
+ * download folder, which has none), EINVAL or ENOMEM.
+ * browser_download_cancel stops one under way (one that has ended stays);
+ * browser_download_remove takes an ended one out of the list and leaves its
+ * file.  Both return 0, EINVAL, ENOENT (no such download), and remove EBUSY
+ * for one under way.
+ */
+int browser_downloads_read(struct browser_instance *instance, browser_download_each each, void *context);
+int browser_download_cancel(struct browser_instance *instance, uint64_t id);
+int browser_download_remove(struct browser_instance *instance, uint64_t id);
 
 /* Frees memory the engine handed to the program (browser_view_dump's text); NULL does nothing. */
 void browser_free(void *memory);

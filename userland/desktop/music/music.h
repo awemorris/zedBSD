@@ -34,6 +34,9 @@
 /* The longest name, artist or album kept, with its NUL. */
 #define MU_TEXT_MAX		256U
 
+/* The longest message shown, in any language, with its NUL. */
+#define MU_MESSAGE_MAX		512U
+
 /* The largest cover kept from a file. */
 #define MU_COVER_MAX		(8U * 1024U * 1024U)
 
@@ -204,7 +207,7 @@ struct mu_view {
 	unsigned state;
 	double position;
 	double length;
-	char problem[MU_TEXT_MAX];
+	char problem[MU_MESSAGE_MAX];
 	int shuffle;
 	unsigned repeat;
 
@@ -215,7 +218,7 @@ struct mu_view {
 
 	struct mu_request requests[MU_REQUESTS_MAX];
 	size_t request_count;
-	char notice[160];
+	char notice[MU_MESSAGE_MAX];
 	uint64_t notice_until;
 	int glass;
 	int quit;
@@ -291,6 +294,7 @@ int mu_view_take_request(struct mu_view *view, struct mu_request *request);
  */
 unsigned mu_view_context(struct mu_view *view, double x, double y, uint64_t now_us);
 void mu_view_notice(struct mu_view *view, const char *message, uint64_t now_us);
+void mu_view_notice_refused(struct mu_view *view, unsigned refused, uint64_t now_us);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void mu_log(const char *format, ...) __attribute__((format(printf, 1, 2)));

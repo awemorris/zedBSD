@@ -543,7 +543,9 @@ se_dialog_draw(
 	struct kl_rect whole;
 	struct kl_rect card;
 	struct kl_rect box;
-	char steps[32];
+	char steps[64];
+	char number[16];
+	char total[16];
 	const char *cancel;
 	kl_color veil;
 	float fraction;
@@ -580,7 +582,9 @@ se_dialog_draw(
 
 	/* The step among the steps, then the title. */
 	if (dialog->steps > 1U) {
-		(void)snprintf(steps, sizeof(steps), "Step %u of %u", dialog->step, dialog->steps);
+		(void)snprintf(number, sizeof(number), "%u", dialog->step);
+		(void)snprintf(total, sizeof(total), "%u", dialog->steps);
+		(void)kl_tr_format(steps, sizeof(steps), kl_tr("Step {1} of {2}"), number, total, (const char *)NULL);
 		(void)kl_text_draw_fit(app->text, canvas, x, y + 12, steps, DIALOG_TEXT_SMALL, 0, inner, SE_COLOR_TEXT_SECONDARY);
 		y += DIALOG_SMALL_ROW;
 	}

@@ -17,7 +17,12 @@
 #include <string.h>
 
 /* How many leading bytes of a body tell its type. */
-#define RESOURCE_SNIFF_LENGTH	1445U
+#define RESOURCE_SNIFF_LENGTH	PAGE_DOCUMENT_SNIFF_BYTES
+
+/* What a declared Content-Type says of a response's type: all of it, nothing, or only that a server sent it for any file. */
+#define RESOURCE_DECLARED	0
+#define RESOURCE_UNKNOWN	1
+#define RESOURCE_VAGUE		2
 
 /* How a row of the sniffing table compares its bytes. */
 #define RESOURCE_SNIFF_SPACED	0x01U	/* leading white space is passed over */
@@ -109,6 +114,7 @@ static const char *const resource_shown_types[] = {
 static int resource_essence(const char *mime, size_t length, size_t *start, size_t *slash, size_t *end, size_t *limit);
 static size_t resource_value_end(const char *mime, size_t length, size_t position);
 static int resource_value_essence(const char *mime, size_t first, size_t last, size_t *start, size_t *slash, size_t *end, size_t *limit);
+static int resource_declaration(const char *mime, size_t mime_length, int nosniff, size_t *start, size_t *end, size_t *limit);
 static const char *resource_computed(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, size_t *computed_length);
 static const char *resource_sniff(const unsigned char *bytes, size_t length, int nosniff);
 static int resource_matches(const struct resource_pattern *pattern, const unsigned char *bytes, size_t length);
@@ -273,6 +279,30 @@ page_document_choose(
 	/* Every other markup type than HTML is read by the XML parser. */
 	if (choice->content != DOM_CONTENT_HTML)
 		choice->kind = PAGE_DOCUMENT_XML;
+}
+
+/*
+ * Tells whether a response's first bytes are needed to decide its type: the
+ * declaration is missing or says nothing, or is one servers send for any
+ * file and sniffing is not forbidden.  Such a response is decided once
+ * PAGE_DOCUMENT_SNIFF_BYTES bytes or all of it came.
+ */
+int
+page_document_sniffs(
+	const char *mime,
+	size_t mime_length,
+	int nosniff)
+{
+	size_t start;
+	size_t end;
+	size_t limit;
+	int declared;
+
+	/* What the declaration says alone. */
+	declared = resource_declaration(mime, mime_length, nosniff, &start, &end, &limit);
+
+	/* Succeeded: the bytes matter unless it names the type. */
+	return declared != RESOURCE_DECLARED;
 }
 
 /*
@@ -461,6 +491,58 @@ resource_value_essence(
 	return 0;
 }
 
+/* Tells what a declared Content-Type says of a response's type, with the essence's bounds when it says anything. */
+static int
+resource_declaration(
+	const char *mime,
+	size_t mime_length,
+	int nosniff,
+	size_t *start,
+	size_t *end,
+	size_t *limit)
+{
+	size_t slash;
+	size_t index;
+	size_t count;
+	size_t vague_length;
+	int same;
+	int differs;
+	int error;
+
+	/* A missing, empty or unreadable declaration says nothing. */
+	error = EINVAL;
+	if (mime != NULL && mime_length != 0)
+		error = resource_essence(mime, mime_length, start, &slash, end, limit);
+	if (error != 0)
+		return RESOURCE_UNKNOWN;
+
+	/* Nor does a declaration that names no type. */
+	count = sizeof(resource_unknown_types) / sizeof(resource_unknown_types[0]);
+	for (index = 0; index < count; index++) {
+		same = resource_equal(mime + *start, *end - *start, resource_unknown_types[index]);
+		if (same)
+			return RESOURCE_UNKNOWN;
+	}
+
+	/* A response that forbids sniffing keeps what it declares. */
+	if (nosniff)
+		return RESOURCE_DECLARED;
+
+	/* Whether the declared value is one of those servers send for any file. */
+	count = sizeof(resource_vague_text) / sizeof(resource_vague_text[0]);
+	for (index = 0; index < count; index++) {
+		vague_length = strlen(resource_vague_text[index]);
+		if (vague_length != *limit - *start)
+			continue;
+		differs = memcmp(mime + *start, resource_vague_text[index], vague_length);
+		if (differs == 0)
+			return RESOURCE_VAGUE;
+	}
+
+	/* Succeeded: the declaration says the type. */
+	return RESOURCE_DECLARED;
+}
+
 /* Decides the type of a response: the declared one, or one its bytes tell.  The result has no parameter. */
 static const char *
 resource_computed(
@@ -473,61 +555,21 @@ resource_computed(
 {
 	const char *computed;
 	size_t start;
-	size_t slash;
 	size_t end;
 	size_t limit;
-	size_t index;
-	size_t count;
-	size_t vague_length;
-	int unknown;
-	int vague;
-	int same;
+	int declared;
 	int binary;
-	int differs;
-	int error;
 
-	/* A missing, empty or unreadable declaration says nothing. */
-	error = EINVAL;
-	if (mime != NULL && mime_length != 0)
-		error = resource_essence(mime, mime_length, &start, &slash, &end, &limit);
-
-	/* Nor does a declaration that names no type. */
-	unknown = 1;
-	if (error == 0) {
-		unknown = 0;
-		count = sizeof(resource_unknown_types) / sizeof(resource_unknown_types[0]);
-		for (index = 0; index < count; index++) {
-			same = resource_equal(mime + start, end - start, resource_unknown_types[index]);
-			if (same)
-				unknown = 1;
-		}
-	}
-
-	/* The bytes alone tell the type then. */
-	if (unknown) {
+	/* What the declaration says; when it says nothing, the bytes alone tell the type. */
+	declared = resource_declaration(mime, mime_length, nosniff, &start, &end, &limit);
+	if (declared == RESOURCE_UNKNOWN) {
 		computed = resource_sniff(bytes, length, nosniff);
 		*computed_length = strlen(computed);
 		return computed;
 	}
 
-	/* Whether the declared value is one of those servers send for any file. */
-	vague = 0;
-	count = sizeof(resource_vague_text) / sizeof(resource_vague_text[0]);
-	for (index = 0; index < count; index++) {
-		vague_length = strlen(resource_vague_text[index]);
-		if (vague_length != limit - start)
-			continue;
-		differs = memcmp(mime + start, resource_vague_text[index], vague_length);
-		if (differs == 0)
-			vague = 1;
-	}
-
-	/* A response that forbids sniffing keeps what it declares. */
-	if (nosniff)
-		vague = 0;
-
-	/* Such a response is text unless its first bytes hold a binary one (a byte order mark is text). */
-	if (vague) {
+	/* A response sent as text for any file is text unless its first bytes hold a binary one (a byte order mark is text). */
+	if (declared == RESOURCE_VAGUE) {
 		binary = resource_binary(bytes, length);
 		computed = "text/plain";
 		if (binary)

@@ -81,9 +81,14 @@ notes_window_open(
 	if (window->app == NULL)
 		return -1;
 
+	/* Notes' words in the desktop's language, before anything is named. */
+	error = kl_tr_open("notes", kl_app_language(window->app));
+	if (error != 0)
+		printf("NOTES LANGUAGE error=%d\n", error);
+
 	/* Its window: the title, the size and the full screen asked for. */
 	memset(&options, 0, sizeof(options));
-	options.title = "Notes";
+	options.title = kl_tr("Notes");
 	options.width = width;
 	options.height = height;
 	options.present = KL_PRESENT_NONE;
@@ -287,6 +292,10 @@ window_take(
 			break;
 		if (event.kind == KL_APP_WINDOW && event.window == window->kui)
 			window_event(window, &event.input);
+		if (event.kind == KL_APP_LANGUAGE) {
+			memcpy(window->language, event.language, sizeof(window->language));
+			window->language_changed = 1;
+		}
 	}
 
 	/* Whether the compositor made the window fullscreen. */

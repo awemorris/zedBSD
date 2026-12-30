@@ -1,0 +1,45 @@
+# Terminal's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus (menu.c's table).
+msg	Shell
+msg	New Window
+msg	New Tab
+msg	Open SFTP
+msg	Open File in vi...
+msg	Settings...
+msg	Close Tab
+msg	Close Window
+msg	Edit
+msg	Copy
+msg	Paste
+msg	Select All
+msg	Find...
+msg	Find Next
+msg	Find Previous
+msg	View
+msg	Zoom In
+msg	Zoom Out
+msg	Normal Size
+msg	Text Size
+msg	Small
+msg	Medium
+msg	Large
+msg	Huge
+msg	Theme
+msg	Dark
+msg	Light
+msg	High Contrast
+msg	Full Screen
+msg	Treat Ambiguous-Width Characters as Wide
+msg	Hide keyboard for X11 tabs
+msg	Session
+msg	Send Interrupt
+msg	Send End of File
+msg	Disable Input Method
+msg	Forget Remembered Passphrases
+msg	Clear Screen
+msg	Reset Terminal
+msg	Help
+msg	About Terminal
+# The window's title (main.c gives it, window.c and run.c translate it).
+msg	Terminal
+# The bars over the grid's last row (render-build.c); %s is what was typed.

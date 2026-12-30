@@ -759,7 +759,7 @@ te_edit_find(
 	/* The next place, going round. */
 	matched = te_find(&app->buffer, app->find, app->find_length, from, forward, &found, &wrapped);
 	if (!matched) {
-		te_app_message_typed(app, "No matches for \"", app->find, "\"");
+		te_app_message_typed(app, "No matches for \"{1}\"", app->find);
 		return;
 	}
 

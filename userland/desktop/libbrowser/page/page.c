@@ -1025,6 +1025,7 @@ page_destroy(
 		layout_transition_release(&page->transition);
 	if (page->text_open)
 		text_system_close(&page->text);
+	page_download_release(page);
 	page_media_release(page);
 	page_images_release(page);
 	pdf_view_release_all(&page->pdfs);
