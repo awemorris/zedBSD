@@ -193,7 +193,8 @@ static const char *const form_widget_types[] = {
 
 static struct dom_element *form_editable(struct page *page);
 static int form_row_hidden(struct page *page, const struct dom_element *element);
-static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, long rows, unsigned modifiers, int *handled);
+static int form_typing(const char *text);
+static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, const char *text, long rows, unsigned modifiers, int *handled);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
@@ -8073,6 +8074,24 @@ page_select_typeahead(
 	return NULL;
 }
 
+/* Tells whether the text of a key begins with a character that shows (not a control). */
+static int
+form_typing(
+	const char *text)
+{
+	uint32_t code_point;
+	size_t used;
+
+	if (text == NULL || text[0] == '\0')
+		return 0;
+	used = wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point);
+	if (used == 0U || code_point < 0x20U || code_point == 0x7fU)
+		return 0;
+
+	/* It shows. */
+	return 1;
+}
+
 /*
  * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
  * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
@@ -8091,7 +8110,6 @@ page_select_key(
 	struct dom_element *select;
 	struct dom_element *chosen;
 	struct dom_element *target;
-	uint32_t code_point;
 	long rows;
 	int how;
 	int typing;
@@ -8105,7 +8123,7 @@ page_select_key(
 	/* A list box has keys of its own. */
 	rows = dom_select_list_rows(select);
 	if (rows != 0) {
-		error = form_list_box_key(page, select, key, rows, modifiers, handled);
+		error = form_list_box_key(page, select, key, text, rows, modifiers, handled);
 		return error;
 	}
 
@@ -8145,11 +8163,10 @@ page_select_key(
 			return page_picker_open(page, select);
 		}
 		typing = 1;
-	} else if (text != NULL && text[0] != '\0' &&
-	    wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) != 0U && code_point >= 0x20U && code_point != 0x7fU) {
-		typing = 1;
 	} else {
-		return 0;
+		typing = form_typing(text);
+		if (!typing)
+			return 0;
 	}
 
 	/* A key with a name moves the selection without Shift (a typed character may have it); with Shift it is consumed so it does not scroll the page. */
@@ -8209,14 +8226,16 @@ form_row_hidden(
 /*
  * The default action of a key at a list box (a select shown as rows): the arrows move the selection by an option, Page
  * Up and Down by the rows shown less one, Home and End take it to the first and last; in a multiple one, Shift selects
- * from the anchor to there.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection
- * that changed fires input and change.
+ * from the anchor to there.  A typed character takes the selection to the option whose label begins with the text
+ * typed.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection that changed fires
+ * input and change.
  */
 static int
 form_list_box_key(
 	struct page *page,
 	struct dom_element *select,
 	const char *key,
+	const char *text,
 	long rows,
 	unsigned modifiers,
 	int *handled)
@@ -8227,6 +8246,8 @@ form_list_box_key(
 	struct dom_node *owner;
 	int multiple;
 	int changed;
+	int typing;
+	int going;
 	int held;
 	int how;
 
@@ -8265,7 +8286,19 @@ form_list_box_key(
 			target = page_select_skip(page, select, current, PAGE_SELECT_PREVIOUS, rows - 1);
 		if (target == NULL)
 			target = current;
+	} else {
+		/* A character is typed; Space is one of the text while some is being typed, and does nothing otherwise. */
+		typing = form_typing(text);
+		if (typing) {
+			*handled = 1;
+			going = page->select_typed_length != 0U && page->now - page->select_typed_at <= 1000.0;
+			if (strcmp(key, " ") != 0 || going)
+				target = page_select_typeahead(page, select, current, text);
+			if (target == NULL || target == current)
+				return 0;
+		}
 	}
+
 	/* A key that goes nowhere, and any other key, is not the list box's. */
 	if (target == NULL)
 		return 0;
