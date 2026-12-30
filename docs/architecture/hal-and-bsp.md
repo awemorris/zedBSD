@@ -981,7 +981,7 @@ Create the directory `mk/platform-<board>/` containing the platform build rules:
    override BOARD        := myboard
 
    CONFIG_ROOTFS_DEVELOPMENT := y
-   CONFIG_BOOT_SPLASH        := y
+   CONFIG_BOOT_SPLASH        := n
    CONFIG_DRIVER_PCI         := y
    CONFIG_DRIVER_USB         := y
    CONFIG_DRIVER_FS_UFS      := y

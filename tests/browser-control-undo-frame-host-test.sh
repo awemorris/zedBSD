@@ -45,7 +45,7 @@ heap_flags=$(browser_host_heap_flags "$build") || { echo "FAIL (heap)"; exit 1; 
 ${CC:-clang} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra $heap_flags \
     -I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
     tests/browser-control-undo-frame-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
-    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
+    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
     -Wl,-rpath-link,"$build/lib" -lm -ldl -lpthread -o "$out/test" 2>"$out/link.log" ||
 	{ echo "FAIL (build, see $out/link.log)"; exit 1; }
 timeout 600 "$out/test" "$out"
