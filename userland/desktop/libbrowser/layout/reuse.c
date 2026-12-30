@@ -282,7 +282,8 @@ reuse_mask_take(
  * Tells whether the passes that follow the layout have nothing to do in a box's
  * subtree: it is a box of the previous tree whose content is plain flow all the
  * way down (nothing positioned, scrolled, stuck or scaled in it), laid out as it
- * was recorded.
+ * was recorded.  Boxes out of the flow in it that a box above it contains
+ * (reuse_escape) are the placing pass's to place again.
  */
 int
 layout_reuse_frozen(
@@ -752,12 +753,15 @@ reuse_replaced(
 	return entry->box;
 }
 
-/* Tells whether a recorded box may be taken and kept whole: plain, or sealed with every box out of the flow below it held by a containing block in it. */
+/*
+ * Tells whether a recorded box may be taken and kept whole: plain, or sealed.  Those out of the flow below it that a
+ * box above it contains (reuse_escape) are placed again in every layout (layout_position), as what contains them may have changed.
+ */
 static int
 reuse_whole(
 	const struct layout_box *box)
 {
-	return box->reuse_plain || (box->reuse_sealed && !box->reuse_escape && !box->atomic);
+	return box->reuse_plain || (box->reuse_sealed && !box->atomic);
 }
 
 /* Tells whether a box, on its own, lays out from its containing block alone when all around it is laid out again: plain flow, or a flex, grid or table box, or a relatively positioned one. */
