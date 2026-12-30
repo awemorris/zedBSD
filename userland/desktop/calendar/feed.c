@@ -12,9 +12,11 @@
  * take, with the part the model shows beside the local events (model.h).
  *
  * It looks every few seconds while the window is in front and every minute
- * behind it.  A table that cannot be read keeps what was read before.
- * Nothing is written.  The lock is held only to pass requests and
- * snapshots; reading and expanding are done without it.
+ * behind it; the daemon's word that a store changed (libonline/control.h)
+ * makes it read that account at once, and while in front it tells the daemon
+ * so.  A table that cannot be read keeps what was read before.  Nothing is
+ * written.  The lock is held only to pass requests and snapshots; reading
+ * and expanding are done without it.
  */
 
 #include "feed.h"
@@ -22,6 +24,7 @@
 #include "model.h"
 
 #include "userland/desktop/calendar/core/overlay.h"
+#include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/pending.h"
 
 #include <errno.h>
@@ -33,7 +36,11 @@
 #include <string.h>
 #include <time.h>
 
-/* The milliseconds between two looks, in front and behind, and before a table that failed is read again. */
+/*
+ * The milliseconds between two looks, in front and behind, before a table
+ * that failed is read again, and between two times the daemon hears the
+ * window is in front.
+ */
 #ifndef CF_LOOK_MS
 #define CF_LOOK_MS		5000
 #endif
@@ -42,6 +49,9 @@
 #endif
 #ifndef CF_RETRY_MS
 #define CF_RETRY_MS		60000
+#endif
+#ifndef CF_FRONT_MS
+#define CF_FRONT_MS		50000
 #endif
 
 /* The most accounts (as many as ol_cards_read gives), and the colors of calendars the service gives none. */
@@ -66,6 +76,7 @@ struct feed_slot {
 	struct ca_reader *reader;	/* NULL: not open */
 	struct feed_view *view;		/* the last one read; NULL: none yet */
 	uint64_t retry_ms;		/* not read again before this time; 0: at any look */
+	int told;			/* to be read now, the daemon said it changed or it is new */
 };
 
 /*
@@ -79,22 +90,26 @@ struct cf_feed {
 	pthread_t thread;
 	pthread_mutex_t lock;
 	pthread_cond_t wake;
+	struct ol_watch *watch;		/* NULL: the accounts are only looked at */
 
 	int stop;
 	int look;
+	int notified;
 	int front;
+	int came;			/* the window came to the front */
 	int has_days;
 	int days_new;
 	struct cal_days days;
 	struct cf_snapshot *snapshot;
 
-	/* The thread's: the accounts by id, whether a snapshot is due, how many accounts the last one had, and the last look. */
+	/* The thread's: the accounts by id, whether a snapshot is due, how many accounts the last one had, and the last look and word to the daemon. */
 	struct feed_slot slots[FEED_SLOTS];
 	struct feed_slot spare[FEED_SLOTS];
 	size_t slot_count;
 	size_t given;
 	int changed;
 	uint64_t looked_ms;
+	uint64_t front_sent_ms;
 };
 
 /* The holders of every view are counted under one lock, since a snapshot may outlive its feed. */
@@ -107,7 +122,9 @@ static const uint32_t feed_colors[FEED_COLORS] = {
 
 static void *feed_run(void *argument);
 static void feed_wait(struct cf_feed *feed);
+static void feed_notify(void *context);
 static void feed_cards(struct cf_feed *feed);
+static void feed_told(struct cf_feed *feed);
 static void feed_read(struct cf_feed *feed, struct feed_slot *slot, uint64_t now);
 static void feed_slot_close(struct feed_slot *slot);
 static void feed_view_hold(struct feed_view *held);
@@ -115,6 +132,7 @@ static void feed_view_release(struct feed_view *held);
 static struct cf_snapshot *feed_snapshot(const struct cf_feed *feed, const struct cal_days *days);
 static void feed_calendar(struct cal_calendar *calendar, const struct ol_card *card, const struct ca_calendar *source);
 static void feed_publish(struct cf_feed *feed, struct cf_snapshot *snapshot);
+static void feed_front(struct cf_feed *feed, int came, uint64_t now);
 static void feed_copy(char *out, size_t room, const char *text);
 static int feed_days_same(const struct cal_days *a, const struct cal_days *b);
 static uint64_t feed_now(void);
@@ -131,6 +149,7 @@ cf_open(
 	void *context,
 	struct cf_feed **feed)
 {
+	static const char *const kinds[1] = { "calendar" };
 	pthread_condattr_t attributes;
 	struct cf_feed *made;
 	int written;
@@ -177,9 +196,15 @@ cf_open(
 		return error;
 	}
 
+	/* The daemon followed on its control socket; without it the accounts are only looked at. */
+	error = ol_watch_open(kinds, 1U, "calendar", feed_notify, made, &made->watch);
+	if (error != 0)
+		made->watch = NULL;
+
 	/* The thread, which looks at once. */
 	error = pthread_create(&made->thread, NULL, feed_run, made);
 	if (error != 0) {
+		ol_watch_close(made->watch);
 		(void)pthread_cond_destroy(&made->wake);
 		(void)pthread_mutex_destroy(&made->lock);
 		free(made);
@@ -229,6 +254,8 @@ cf_front(
 	if (feed == NULL)
 		return;
 	(void)pthread_mutex_lock(&feed->lock);
+	if (front && !feed->front)
+		feed->came = 1;
 	feed->front = front != 0;
 	(void)pthread_cond_signal(&feed->wake);
 	(void)pthread_mutex_unlock(&feed->lock);
@@ -256,7 +283,9 @@ void
 cf_sync(
 	struct cf_feed *feed)
 {
-	(void)feed;
+	if (feed == NULL || feed->watch == NULL)
+		return;
+	(void)ol_watch_send(feed->watch, 0U, OL_OP_SYNC, "{}", NULL);
 }
 
 /*
@@ -290,10 +319,11 @@ cf_status(
 	struct cf_feed *feed,
 	struct ol_status *status)
 {
-	(void)feed;
-	(void)status;
+	if (feed == NULL || feed->watch == NULL)
+		return 0;
 
-	return 0;
+	/* The watch keeps the state under its own lock. */
+	return ol_watch_get(feed->watch, 0U, status);
 }
 
 /*
@@ -340,6 +370,8 @@ cf_close(
 	(void)pthread_mutex_unlock(&feed->lock);
 	(void)pthread_join(feed->thread, NULL);
 
+	/* The watch stops before the lock its notify takes goes. */
+	ol_watch_close(feed->watch);
 	for (at = 0; at < feed->slot_count; at++)
 		feed_slot_close(&feed->slots[at]);
 	cf_snapshot_free(feed->snapshot);
@@ -361,9 +393,12 @@ feed_run(
 	size_t at;
 	int stop;
 	int look;
+	int notified;
 	int front;
+	int came;
 	int has_days;
 	int days_new;
+	int word;
 
 	feed = argument;
 	for (;;) {
@@ -372,45 +407,63 @@ feed_run(
 		feed_wait(feed);
 		stop = feed->stop;
 		look = feed->look;
+		notified = feed->notified;
 		front = feed->front;
+		came = feed->came;
 		has_days = feed->has_days;
 		days_new = feed->days_new;
 		days = feed->days;
 		feed->look = 0;
+		feed->notified = 0;
+		feed->came = 0;
 		feed->days_new = 0;
 		(void)pthread_mutex_unlock(&feed->lock);
 		if (stop)
 			break;
 
-		/* A look once its time came: the accounts there are, and each one's table. */
+		/* A look once its time came reads every account; the daemon's word reads those it names. */
 		now = feed_now();
 		interval = CF_BEHIND_MS;
 		if (front)
 			interval = CF_LOOK_MS;
 		if (now - feed->looked_ms >= interval)
 			look = 1;
-		if (look) {
+		if (look || notified) {
 			feed_cards(feed);
-			for (at = 0; at < feed->slot_count; at++)
-				feed_read(feed, &feed->slots[at], now);
-			feed->looked_ms = now;
+			if (notified)
+				feed_told(feed);
+			for (at = 0; at < feed->slot_count; at++) {
+				if (look || feed->slots[at].told)
+					feed_read(feed, &feed->slots[at], now);
+				feed->slots[at].told = 0;
+			}
 		}
+		if (look)
+			feed->looked_ms = now;
+		if (front)
+			feed_front(feed, came, now);
+
+		/* The window hears of the daemon's state too, with a snapshot or without. */
+		word = notified;
 
 		/* A snapshot when something changed; none while there is and was no account. */
 		if (days_new)
 			feed->changed = 1;
 		if (feed->slot_count == 0U && feed->given == 0U)
 			feed->changed = 0;
-		if (!feed->changed || !has_days)
-			continue;
-		snapshot = feed_snapshot(feed, &days);
+		snapshot = NULL;
+		if (feed->changed && has_days)
+			snapshot = feed_snapshot(feed, &days);
 
 		/* Without memory it is made again at the next look. */
-		if (snapshot == NULL)
-			continue;
-		feed->changed = 0;
-		feed->given = feed->slot_count;
-		feed_publish(feed, snapshot);
+		if (snapshot != NULL) {
+			feed->changed = 0;
+			feed->given = feed->slot_count;
+			feed_publish(feed, snapshot);
+			word = 0;
+		}
+		if (word)
+			feed->ready(feed->context);
 	}
 
 	return NULL;
@@ -426,11 +479,13 @@ feed_wait(
 	uint64_t now;
 
 	for (;;) {
-		if (feed->stop || feed->look || feed->days_new)
+		if (feed->stop || feed->look || feed->notified || feed->came || feed->days_new)
 			return;
 		due = feed->looked_ms + CF_BEHIND_MS;
 		if (feed->front)
 			due = feed->looked_ms + CF_LOOK_MS;
+		if (feed->front && feed->front_sent_ms + CF_FRONT_MS < due)
+			due = feed->front_sent_ms + CF_FRONT_MS;
 		now = feed_now();
 		if (now >= due)
 			return;
@@ -438,6 +493,20 @@ feed_wait(
 		until.tv_nsec = (long)((due % 1000U) * 1000000U);
 		(void)pthread_cond_timedwait(&feed->wake, &feed->lock, &until);
 	}
+}
+
+/* The daemon has something (on the watch's thread): the feed's thread looks at it. */
+static void
+feed_notify(
+	void *context)
+{
+	struct cf_feed *feed;
+
+	feed = context;
+	(void)pthread_mutex_lock(&feed->lock);
+	feed->notified = 1;
+	(void)pthread_cond_signal(&feed->wake);
+	(void)pthread_mutex_unlock(&feed->lock);
 }
 
 /* Follows the account directories: a new one gets a slot, one that is gone is closed. */
@@ -470,6 +539,7 @@ feed_cards(
 				break;
 		}
 		if (old == feed->slot_count) {
+			slot->told = 1;
 			feed->changed = 1;
 		} else {
 			*slot = feed->slots[old];
@@ -493,6 +563,51 @@ feed_cards(
 	feed->slot_count = count;
 }
 
+/* Marks the accounts whose stores the daemon said changed; its answers are not looked at. */
+static void
+feed_told(
+	struct cf_feed *feed)
+{
+	char account[33];
+	char *json;
+	size_t at;
+	int different;
+	int taken;
+
+	if (feed->watch == NULL)
+		return;
+	for (;;) {
+		taken = ol_watch_store_changed(feed->watch, 0U, account);
+		if (!taken)
+			break;
+		for (at = 0; at < feed->slot_count; at++) {
+			different = strcmp(feed->slots[at].card.id, account);
+			if (different == 0)
+				feed->slots[at].told = 1;
+		}
+	}
+	for (;;) {
+		taken = ol_watch_answer(feed->watch, NULL, NULL, &json);
+		if (!taken)
+			break;
+		free(json);
+	}
+}
+
+/* Tells the daemon the window is in front, when it came there and then now and again. */
+static void
+feed_front(
+	struct cf_feed *feed,
+	int came,
+	uint64_t now)
+{
+	if (!came && now - feed->front_sent_ms < CF_FRONT_MS)
+		return;
+	feed->front_sent_ms = now;
+	if (feed->watch != NULL)
+		(void)ol_watch_send(feed->watch, 0U, OL_OP_FRONT, "{}", NULL);
+}
+
 /* Reads an account's table; a failure keeps the view read before. */
 static void
 feed_read(
@@ -508,7 +623,7 @@ feed_read(
 
 	/* The reader, opened when there is none; an account without a table is tried again at each look. */
 	if (slot->reader == NULL) {
-		if (now < slot->retry_ms)
+		if (!slot->told && now < slot->retry_ms)
 			return;
 		written = snprintf(path, sizeof(path), "%s/%s", feed->directory, slot->card.id);
 		if (written < 0 || (size_t)written >= sizeof(path))
