@@ -702,6 +702,10 @@ touch_pad(
 	if (touch->mode != TOUCH_MODE_NONE || touch->scroller == NULL)
 		return;
 
+	/* Fingers that have not moved only stop a glide; an area at rest is left alone. */
+	if (event->y == 0.0f && !touch->moving)
+		return;
+
 	/* The first move: the area under the pointer, from its scroll unless the scroller owns it already. */
 	holding = kl_scroller_axis_holding(touch->scroller);
 	if (!holding) {
