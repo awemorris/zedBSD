@@ -20,6 +20,7 @@ function round() {
     source = context.createConstantSource();
     gain = new GainNode(context, {channelCount: 32});
     source.connect(gain);
+    source.connect(gain.gain);
     if (i % 4 === 0) gain.connect(context.destination);
     made += 2;
   }
