@@ -35,11 +35,23 @@ SSH_DATA := \
 	/etc/ssh/ssh_config=$(SSH_FILES_DIR)/ssh_config
 $(eval $(call USERLAND_PACKAGE,ssh,ssh secure shell client,*,n,basic,$(SSH_SOURCES),y,base,base/ssh,base/libcrypto,,program,$(SSH_DATA),,usr/bin))
 
+#
+# The server's configuration, with whether root may log in taken from the
+# system's configuration (CONFIG_SSHD_ROOT_LOGIN).  It is replaced only when
+# its text changes.
+#
+SSHD_CONFIG := $(STANDALONE_BUILD_DIR)/packages/ssh/sshd_config
+SSHD_ROOT_LOGIN := $(if $(filter y,$(CONFIG_SSHD_ROOT_LOGIN)),yes,no)
+$(SSHD_CONFIG): $(REPO_ROOT)/$(SSH_FILES_DIR)/sshd_config FORCE
+	$(Q)mkdir -p "$(@D)"
+	$(Q)sed 's/^PermitRootLogin .*/PermitRootLogin $(SSHD_ROOT_LOGIN)/' "$<" > "$@.tmp"
+	$(Q)if cmp -s "$@.tmp" "$@"; then rm -f "$@.tmp"; else mv -f "$@.tmp" "$@"; fi
+
 # [sshd] The server, with its configuration, its service and the startup
 # script that makes the machine's host key.
 SSHD_SOURCES := $(call ssh_files,sshd-*.c) userland/base/login/verify.c $(SSH_MODULES)
 SSHD_DATA := \
-	/etc/ssh/sshd_config=$(SSH_FILES_DIR)/sshd_config \
+	/etc/ssh/sshd_config=$(SSHD_CONFIG) \
 	/etc/service.d/sshd=$(SSH_FILES_DIR)/sshd.service \
 	/usr/libexec/sshd-start=$(SSH_FILES_DIR)/sshd-start
 $(eval $(call USERLAND_PACKAGE,sshd,ssh secure shell server,*,n,basic,$(SSHD_SOURCES),y,base,base/ssh,base/libcrypto,,program,$(SSHD_DATA),,usr/sbin))
