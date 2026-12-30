@@ -13,8 +13,9 @@
  * thousand files costs no thousand rows.  Each screen is up to four functions
  * in a table: one that makes its codes, one that words a row, one that does
  * what Enter does on it and one that takes the keys of its own.  The screens
- * with no functions yet show their title and no row.  The screens of the
- * options, of typing them and of saving are in boot-menu-options.c.
+ * of the options, of typing them and of saving are in boot-menu-options.c,
+ * those of a recovery and a failed start in boot-menu-recovery.c and the
+ * command line in boot-menu-cli.c.
  */
 
 #include "bootloader/common/boot-menu-internal.h"
@@ -101,9 +102,10 @@ static const struct menu_screen_entry screens[] = {
 	{ "Options", "Added to the ones zedbsd.cfg always has.", menu_options_fill, menu_options_row, menu_options_enter, menu_options_key },
 	{ "Type options", "One or more of name=value, with a blank between them.", menu_extra_fill, menu_extra_row, menu_extra_enter, menu_extra_key },
 	{ "Save as the usual start?", "", menu_save_fill, menu_save_row, menu_save_enter, NULL },
-	{ "Recovery", "", NULL, NULL, NULL, NULL },
-	{ "zedBSD could not be started", "", NULL, NULL, NULL, NULL },
-	{ "Command line", "", NULL, NULL, NULL, NULL },
+	{ "Recovery", "Starts a system image from the EFI partition with a text console. The installed system is not used and stays as it is.",
+	  menu_recovery_fill, menu_recovery_row, menu_recovery_enter, NULL },
+	{ "zedBSD could not be started", "", menu_failed_fill, menu_failed_row, menu_failed_enter, menu_failed_key },
+	{ "Command line", "Everything the menu does, typed.", menu_cli_fill, menu_cli_row, menu_cli_enter, menu_cli_key },
 };
 
 /* The month names a date is written with. */
@@ -113,6 +115,8 @@ static const char *const month_names[12] = {
 };
 
 static int screen_is_list(enum zbl_menu_screen screen);
+static int screen_reads_disk(enum zbl_menu_screen screen);
+static enum zbl_menu_action disk_ask(struct zbl_menu *menu);
 static int list_takes(const struct zbl_menu *menu, const struct zbl_boot_item *item);
 static unsigned list_total(const struct zbl_menu *menu);
 static int list_narrows(const struct zbl_menu *menu);
@@ -126,11 +130,9 @@ static enum zbl_menu_action key_act(struct zbl_menu *menu, const struct zbl_menu
 static enum zbl_menu_action filter_act(struct zbl_menu *menu, const struct zbl_menu_key *key);
 static void note_build(struct zbl_menu *menu);
 static void changes_word(const struct zbl_menu *menu, struct menu_text *text);
-static void partition_name(const struct zbl_menu *menu, unsigned partition, struct menu_text *text);
 static void size_append(struct menu_text *text, uint64_t size);
 static void date_append(const struct zbl_menu *menu, struct menu_text *text, int64_t modified);
 static void two_digits(struct menu_text *text, unsigned number);
-static void item_detail(const struct zbl_menu *menu, const struct zbl_boot_item *item, struct menu_text *text);
 static void text_cut(struct menu_text *text);
 
 /*
@@ -154,6 +156,7 @@ zbl_menu_init(
 	menu->machine = machine;
 	menu->screen = ZBL_MENU_MAIN;
 	menu_config_init(menu);
+	menu_cli_init(menu);
 
 	/* Counts down only toward settings that can be booted. */
 	if (menu->saved_good)
@@ -247,6 +250,7 @@ zbl_menu_listed(
 	int complete)
 {
 	int list;
+	int selectable;
 
 	/* Refuses a call without its menu. */
 	if (menu == NULL)
@@ -260,9 +264,14 @@ zbl_menu_listed(
 
 	/* A list just read is placed on what is chosen. */
 	list = screen_is_list(menu->screen);
-	if (list)
+	if (list) {
 		select_current(menu);
-	else if (menu->selected >= menu->shown_count)
+		return;
+	}
+
+	/* Elsewhere a row that cannot be selected gives way to the first that can. */
+	selectable = row_selectable(menu, menu->selected);
+	if (!selectable)
 		menu_select_first(menu);
 }
 
@@ -320,6 +329,8 @@ zbl_menu_page(
 		page->space = "turn on or off";
 	else if (menu->screen == ZBL_MENU_EXTRA)
 		page->enter = "keep";
+	else if (menu->screen == ZBL_MENU_CLI)
+		page->enter = "run";
 
 	/* The screens that change or save show the settings as a line; typing shows an example. */
 	page->line = "";
@@ -347,7 +358,9 @@ zbl_menu_page(
 	} else if (menu->screen == ZBL_MENU_MAIN && notice != NULL) {
 		page->warning = notice;
 	} else if (menu->screen == ZBL_MENU_SYSTEM && !menu->boot0_ok) {
-		page->warning = "boot0= names another partition, so an image cannot be chosen.";
+		page->warning = MENU_TEXT_BOOT0_ELSEWHERE;
+	} else if (menu->screen == ZBL_MENU_RECOVERY) {
+		page->warning = menu_recovery_warning(menu);
 	}
 }
 
@@ -399,14 +412,15 @@ zbl_menu_result(
 /*
  * Leaves the shown screen for another one, remembering where it was.
  *
- * It reports ZBL_MENU_LIST the first time a list is opened before the disk
- * was read.
+ * It reports ZBL_MENU_LIST the first time a screen that needs the disk is
+ * opened before the disk was read.
  */
 enum zbl_menu_action
 menu_go(
 	struct zbl_menu *menu,
 	enum zbl_menu_screen screen)
 {
+	enum zbl_menu_action action;
 	int list;
 
 	/* A screen too deep is not opened. */
@@ -422,6 +436,14 @@ menu_go(
 	menu->screen = screen;
 	menu->filter_length = 0U;
 	menu->filter[0] = '\0';
+
+	/* The command line starts with nothing typed. */
+	if (screen == ZBL_MENU_CLI) {
+		menu->typed_length = 0U;
+		menu->typed[0] = '\0';
+	}
+
+	/* Makes its rows. */
 	menu_show(menu);
 
 	/* A list starts on what is chosen, any other screen on its first row. */
@@ -432,13 +454,35 @@ menu_go(
 		menu_select_first(menu);
 
 	/* The disk is asked for once. */
-	if (list && !menu->listed && !menu->list_asked) {
-		menu->list_asked = 1;
-		return ZBL_MENU_LIST;
-	}
+	action = disk_ask(menu);
 
-	/* Reports a screen to draw. */
-	return ZBL_MENU_DRAW;
+	/* Reports a disk to read, or a screen to draw. */
+	return action;
+}
+
+/*
+ * Shows a screen on its first row with nothing behind it.
+ */
+enum zbl_menu_action
+menu_start_over(
+	struct zbl_menu *menu,
+	enum zbl_menu_screen screen)
+{
+	enum zbl_menu_action action;
+
+	/* Forgets the screens left, and anything narrowed. */
+	menu->depth = 0U;
+	menu->screen = screen;
+	menu->filter_length = 0U;
+	menu->filter[0] = '\0';
+	menu_show(menu);
+	menu_select_first(menu);
+
+	/* The disk is asked for once. */
+	action = disk_ask(menu);
+
+	/* Reports a disk to read, or a screen to draw. */
+	return action;
 }
 
 /*
@@ -577,6 +621,8 @@ menu_show(
 		menu_text(&sub, QUOTE_RIGHT);
 	} else if (menu->screen == ZBL_MENU_SAVE) {
 		menu_save_sub(menu, &sub);
+	} else if (menu->screen == ZBL_MENU_FAILED) {
+		menu_text(&sub, menu->failure);
 	} else {
 		menu_text(&sub, screens[menu->screen].sub);
 	}
@@ -650,6 +696,97 @@ menu_row_detail(
 	menu_text(&text, detail);
 }
 
+/*
+ * Writes a partition's name; with more than one partition it carries the number.
+ */
+void
+menu_partition_name(
+	const struct zbl_menu *menu,
+	unsigned partition,
+	struct menu_text *text)
+{
+	/* One partition needs no number. */
+	menu_text(text, "zedBSD partition");
+	if (menu->machine->partition_count < 2U)
+		return;
+
+	/* Adds the number. */
+	menu_text(text, " ");
+	menu_number(text, menu->machine->partitions[partition].number);
+}
+
+/*
+ * Writes what is shown at the right of an item.
+ */
+void
+menu_item_detail(
+	const struct zbl_menu *menu,
+	const struct zbl_boot_item *item,
+	struct menu_text *text)
+{
+	struct menu_kernel saved;
+	const char *version;
+	size_t version_length;
+	int in_use;
+	int before;
+
+	/* An image says what it keeps and how large it is. */
+	if (item->kind == ZBL_BOOT_ITEM_SYSTEM) {
+		menu_text(text, "read-only image, ");
+		size_append(text, item->size);
+		return;
+	}
+
+	/* A data image says what it keeps. */
+	if (item->kind == ZBL_BOOT_ITEM_DATA) {
+		menu_text(text, "keeps changes, ");
+		size_append(text, item->size);
+		return;
+	}
+
+	/* The kernel the saved settings boot. */
+	in_use = 0;
+	if (menu->saved_good) {
+		menu_kernel_of(menu, menu->machine->saved, &saved);
+		in_use = menu_kernel_is(&saved, item);
+	}
+
+	/* Says it is in use, with its date. */
+	if (in_use) {
+		menu_text(text, "in use, ");
+		date_append(menu, text, item->modified);
+		return;
+	}
+
+	/* The one a partition keeps from before. */
+	before = 0;
+	if (item->place != ZBL_BOOT_PLACE_FAT)
+		before = menu_name_is("vmunix.old", 10U, item->name);
+
+	/* Says it is the one before. */
+	if (before) {
+		menu_text(text, "the one before, ");
+		date_append(menu, text, item->modified);
+		return;
+	}
+
+	/* A versioned kernel of the boot volume is told by its version. */
+	version = NULL;
+	version_length = 0U;
+	if (item->place == ZBL_BOOT_PLACE_FAT)
+		version_length = zbl_boot_name_version(item->name, &version);
+
+	/* Says the version. */
+	if (version_length != 0U) {
+		menu_text(text, "version ");
+		menu_text_bytes(text, version, version_length);
+		return;
+	}
+
+	/* Any other file says its date. */
+	date_append(menu, text, item->modified);
+}
+
 /* Reports whether a screen lists things from the disk. */
 static int
 screen_is_list(
@@ -667,6 +804,50 @@ screen_is_list(
 
 	/* Reports any other screen. */
 	return 0;
+}
+
+/* Reports whether a screen needs the list of the disk. */
+static int
+screen_reads_disk(
+	enum zbl_menu_screen screen)
+{
+	int list;
+
+	/* The three lists. */
+	list = screen_is_list(screen);
+	if (list)
+		return 1;
+
+	/* The recovery, the failed screen and the command line. */
+	switch (screen) {
+	case ZBL_MENU_RECOVERY:
+	case ZBL_MENU_FAILED:
+	case ZBL_MENU_CLI:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Reports any other screen. */
+	return 0;
+}
+
+/* Asks for the list the first time the shown screen needs it. */
+static enum zbl_menu_action
+disk_ask(
+	struct zbl_menu *menu)
+{
+	int reads;
+
+	/* A disk read or asked for already is not asked again. */
+	reads = screen_reads_disk(menu->screen);
+	if (reads && !menu->listed && !menu->list_asked) {
+		menu->list_asked = 1;
+		return ZBL_MENU_LIST;
+	}
+
+	/* Reports a screen to draw. */
+	return ZBL_MENU_DRAW;
 }
 
 /* Makes the rows of the main screen. */
@@ -829,7 +1010,7 @@ custom_row(
 	case CODE_CUSTOM_SYSTEM:
 		menu_row_name(row, "System");
 		if (system.kind == ZBL_MENU_SYSTEM_PARTITION)
-			partition_name(menu, system.partition, &detail);
+			menu_partition_name(menu, system.partition, &detail);
 		else
 			menu_text_bytes(&detail, system.name, system.length);
 
@@ -1046,7 +1227,7 @@ list_fill(
 		grouped = 0;
 		for (partition = 0U; partition < count; partition++) {
 			menu_text_start(&text, name, sizeof(name));
-			partition_name(menu, partition, &text);
+			menu_partition_name(menu, partition, &text);
 			matches = zbl_boot_name_matches(name, menu->filter);
 			if (!matches)
 				continue;
@@ -1134,7 +1315,7 @@ list_row(
 			menu_text(&name, menu->machine->disk);
 			menu_text(&name, ", ");
 			menu_system_effective(menu, &system);
-			partition_name(menu, system.partition, &name);
+			menu_partition_name(menu, system.partition, &name);
 			break;
 		case CODE_GROUP_EFI:
 			menu_text(&name, menu->machine->disk);
@@ -1183,7 +1364,7 @@ list_row(
 	/* A partition says where it is and how large. */
 	if (code >= CODE_PARTITION) {
 		partition = code - CODE_PARTITION;
-		partition_name(menu, partition, &name);
+		menu_partition_name(menu, partition, &name);
 		menu_text(&detail, menu->machine->disk);
 		menu_text(&detail, ", ");
 		size_append(&detail, menu->machine->partitions[partition].size);
@@ -1193,7 +1374,7 @@ list_row(
 	/* An item says what it is; images cannot be taken where boot0= points elsewhere. */
 	item = &menu->machine->list->items[code];
 	menu_text(&name, item->name);
-	item_detail(menu, item, &detail);
+	menu_item_detail(menu, item, &detail);
 	if (menu->screen == ZBL_MENU_SYSTEM && !menu->boot0_ok)
 		row->off = 1;
 }
@@ -1626,23 +1807,6 @@ changes_word(
 	}
 }
 
-/* Writes a partition's name; with more than one partition it carries the number. */
-static void
-partition_name(
-	const struct zbl_menu *menu,
-	unsigned partition,
-	struct menu_text *text)
-{
-	/* One partition needs no number. */
-	menu_text(text, "zedBSD partition");
-	if (menu->machine->partition_count < 2U)
-		return;
-
-	/* Adds the number. */
-	menu_text(text, " ");
-	menu_number(text, menu->machine->partitions[partition].number);
-}
-
 /* Writes a size in GB, MB or KB of 1,024, rounded and never 0. */
 static void
 size_append(
@@ -1725,76 +1889,6 @@ two_digits(
 
 	/* Writes the number. */
 	menu_number(text, number);
-}
-
-/* Writes what is shown at the right of an item. */
-static void
-item_detail(
-	const struct zbl_menu *menu,
-	const struct zbl_boot_item *item,
-	struct menu_text *text)
-{
-	struct menu_kernel saved;
-	const char *version;
-	size_t version_length;
-	int in_use;
-	int before;
-
-	/* An image says what it keeps and how large it is. */
-	if (item->kind == ZBL_BOOT_ITEM_SYSTEM) {
-		menu_text(text, "read-only image, ");
-		size_append(text, item->size);
-		return;
-	}
-
-	/* A data image says what it keeps. */
-	if (item->kind == ZBL_BOOT_ITEM_DATA) {
-		menu_text(text, "keeps changes, ");
-		size_append(text, item->size);
-		return;
-	}
-
-	/* The kernel the saved settings boot. */
-	in_use = 0;
-	if (menu->saved_good) {
-		menu_kernel_of(menu, menu->machine->saved, &saved);
-		in_use = menu_kernel_is(&saved, item);
-	}
-
-	/* Says it is in use, with its date. */
-	if (in_use) {
-		menu_text(text, "in use, ");
-		date_append(menu, text, item->modified);
-		return;
-	}
-
-	/* The one a partition keeps from before. */
-	before = 0;
-	if (item->place != ZBL_BOOT_PLACE_FAT)
-		before = menu_name_is("vmunix.old", 10U, item->name);
-
-	/* Says it is the one before. */
-	if (before) {
-		menu_text(text, "the one before, ");
-		date_append(menu, text, item->modified);
-		return;
-	}
-
-	/* A versioned kernel of the boot volume is told by its version. */
-	version = NULL;
-	version_length = 0U;
-	if (item->place == ZBL_BOOT_PLACE_FAT)
-		version_length = zbl_boot_name_version(item->name, &version);
-
-	/* Says the version. */
-	if (version_length != 0U) {
-		menu_text(text, "version ");
-		menu_text_bytes(text, version, version_length);
-		return;
-	}
-
-	/* Any other file says its date. */
-	date_append(menu, text, item->modified);
 }
 
 /* Ends a text that did not fit in "...", on a character's boundary. */

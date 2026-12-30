@@ -130,11 +130,12 @@ run_view_variant() {
 		failed=1
 		return
 	}
+	# WebGL's objects are left out: they need EGL, and none of the others calls them.
 	objects=$(ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
 	    make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
 	    CC="$cc_san" MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
 	    "$build_dir/lib/libbrowser.so" |
-	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/view/opener\.o$')
+	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/webgl/' | grep -v '/view/opener\.o$')
 	if [ -z "$objects" ]; then
 		echo "FAIL objects-$variant"
 		failed=1

@@ -57,7 +57,10 @@
 #define ZBL_MENU_EDITS_SIZE 1024U
 #define ZBL_MENU_TYPED_MAX 255U
 
-/* What the loader does after a key or a second. */
+/* The room of the command line's output. */
+#define ZBL_MENU_LOG_SIZE 8192U
+
+/* What the loader does after a key, a second or a failed start. */
 enum zbl_menu_action {
 	ZBL_MENU_NONE = 0,
 	ZBL_MENU_DRAW,
@@ -261,6 +264,18 @@ struct zbl_menu {
 	/* The configuration of the last boot action. */
 	const struct zbl_config *result;
 
+	/* The command line's output, each line ending in a new line. */
+	char log[ZBL_MENU_LOG_SIZE];
+	size_t log_length;
+
+	/* The configuration of the last failed start and why it failed; tried_known is 0 when there was none. */
+	struct zbl_config tried;
+	int tried_known;
+	char failure[ZBL_MENU_TEXT_SIZE];
+
+	/* The configuration of a start the choices have no part in: a recovery, or the kernel before. */
+	struct zbl_config special;
+
 	/* The texts the page points at. */
 	int refused;
 	char refusal[ZBL_MENU_TEXT_SIZE];
@@ -284,5 +299,8 @@ void zbl_menu_refuse(struct zbl_menu *menu, const char *text);
 void zbl_menu_page(const struct zbl_menu *menu, struct zbl_menu_page *page);
 void zbl_menu_row(const struct zbl_menu *menu, size_t index, struct zbl_menu_row *row);
 const struct zbl_config *zbl_menu_result(const struct zbl_menu *menu);
+
+/* Shows why a start failed and what can be done; tried is copied and may be NULL. */
+enum zbl_menu_action zbl_menu_fail(struct zbl_menu *menu, const char *reason, const struct zbl_config *tried);
 
 #endif

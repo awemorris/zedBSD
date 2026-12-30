@@ -15,10 +15,11 @@ name=browser-document-sniffs-host-test
 mkdir -p "$work" || { echo "$name: FAIL (mkdir)"; exit 1; }
 
 # The objects of the engine's library, as its build lists them.
+# WebGL's objects are left out: they need EGL, and none of the others calls them.
 objects=$(ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
     make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
     MIKUSCAPE_LINUX_BUILD="$build" "$build/lib/libbrowser.so" |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/webgl/')
 [ -n "$objects" ] || { echo "$name: FAIL (objects)"; exit 1; }
 heap_flags=$(browser_host_heap_flags "$build") || { echo "$name: FAIL (heap)"; exit 1; }
 
