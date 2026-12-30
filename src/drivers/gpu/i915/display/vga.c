@@ -117,7 +117,7 @@ drv_i915_vga_register(
 	/* Reports the client and the host bridge. */
 	client_state = (c->registered != 0) ? "registered" : "not-vga(-ENODEV)";
 	bridge_state = (c->gmch != NULL) ? "found" : "absent";
-	kern_logf("i915: vga register: client=%s gmch_bridge=%s ret=%d\n", client_state, bridge_state, reported_error);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: vga register: client=%s gmch_bridge=%s ret=%d\n", client_state, bridge_state, reported_error);
 
 	/* Succeeded: the device takes part in arbitration, or is a tolerated secondary. */
 	return 0;

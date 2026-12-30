@@ -765,13 +765,22 @@ i915_bios_report(
 		drv_i915_trace_record(trace, I915_VBT_TRACE_STAGE, I915_TRACE_ACQUIRE, "vbt:vbt_parsed", (uint64_t)vbt->version, 0U);
 	}
 
-	/* Logs the source and the parse. */
-	kern_logf("i915: VBT: source=%d vbt_found=%d version=%u child_devices=%u missing_defaults=%d\n",
-	    vbt->source,
-	    vbt->vbt_found,
-	    (unsigned)vbt->version,
-	    vbt->num_display_devices,
-	    vbt->missing_defaults_used);
+	/* Logs the source and the parse: a VBT that was not found or not parsed is for everyone. */
+	if (!vbt->vbt_found) {
+		kern_logf("i915: VBT: source=%d vbt_found=%d version=%u child_devices=%u missing_defaults=%d\n",
+		    vbt->source,
+		    vbt->vbt_found,
+		    (unsigned)vbt->version,
+		    vbt->num_display_devices,
+		    vbt->missing_defaults_used);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: VBT: source=%d vbt_found=%d version=%u child_devices=%u missing_defaults=%d\n",
+		    vbt->source,
+		    vbt->vbt_found,
+		    (unsigned)vbt->version,
+		    vbt->num_display_devices,
+		    vbt->missing_defaults_used);
+	}
 
 	/* Logs every output. */
 	for (i = 0U; i < vbt->parsed.n_encoders; i++) {
@@ -779,7 +788,7 @@ i915_bios_report(
 		port_letter = '-';
 		if (encoder->port >= 0)
 			port_letter = (char)('A' + encoder->port);
-		kern_logf("i915: VBT child[%u]: port=%c dvo_port=%u type=0x%04x aux_ch=%d ddc_pin=%d dp=%d edp=%d hdmi=%d typec=%d tbt=%d max_lanes=%d max_rate=%d hpd_invert=%d lane_reversal=%d\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: VBT child[%u]: port=%c dvo_port=%u type=0x%04x aux_ch=%d ddc_pin=%d dp=%d edp=%d hdmi=%d typec=%d tbt=%d max_lanes=%d max_rate=%d hpd_invert=%d lane_reversal=%d\n",
 		    i,
 		    port_letter,
 		    encoder->dvo_port,
