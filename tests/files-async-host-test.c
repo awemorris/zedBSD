@@ -212,6 +212,9 @@ main(
 	}
 	fm_palette_set();
 
+	/* Until the mounts are told, only the file system can tell whether a drop stays on one. */
+	check("untold: the mounts do not tell the file systems apart", fm_mounts_same(home, gate_slow) == -1);
+
 	/* The sidebar, Today and Recents over a slow mount, before and after the mounts are told. */
 	test_served_places(&text, argv[3]);
 
@@ -1709,6 +1712,9 @@ test_drops(
 	mount_slow();
 	go_folder(app, test_fast);
 	settle(app);
+	check("drop: both here are left to the disks", fm_mounts_same(test_fast, here) == -1);
+	check("drop: one mount holds both", fm_mounts_same(gate_slow, folder) == 1);
+	check("drop: a server and this computer differ", fm_mounts_same(gate_slow, here) == 0);
 
 	/* From the server to this computer. */
 	snprintf(source, sizeof(source), "%s/drop-a", gate_slow);

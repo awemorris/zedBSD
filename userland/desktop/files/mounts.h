@@ -43,6 +43,8 @@ void fm_mounts_of(const char *path, char *mount, size_t size);
  * has not told the mounts yet.  Asks no file system.
  */
 int fm_mounts_served(const char *path);
+/* Tells whether a move between two paths stays on one file system: 1 or 0, or -1 when only the file system can tell (both on this computer, or no mounts told yet). */
+int fm_mounts_same(const char *first, const char *second);
 /* Tells once whether a walk found the mounts old and wants a new reading (main.c asks the desktop). */
 int fm_mounts_wanted(void);
 

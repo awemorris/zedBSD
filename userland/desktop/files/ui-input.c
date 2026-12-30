@@ -17,6 +17,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -1181,7 +1182,8 @@ input_location_key(
 
 /*
  * Goes to the folder typed in the location field (~ is the home folder); a
- * path that is no folder is said so.
+ * path that is no folder is said so.  One on a server is gone to without
+ * asking, and its page says when it cannot be opened.
  */
 void
 fm_input_location_go(
@@ -1190,6 +1192,7 @@ fm_input_location_go(
 	struct fm_location location;
 	struct stat status;
 	size_t length;
+	int served;
 	int folder;
 	int written;
 	int error;
@@ -1213,11 +1216,14 @@ fm_input_location_go(
 		location.path[length] = '\0';
 	}
 
-	/* It must be a folder. */
-	folder = 0;
-	error = stat(location.path, &status);
-	if (error == 0)
-		folder = S_ISDIR(status.st_mode);
+	/* It must be a folder; a server is not asked, since it may keep the window waiting. */
+	served = fm_mounts_served(location.path);
+	folder = served;
+	if (served == 0) {
+		error = stat(location.path, &status);
+		if (error == 0)
+			folder = S_ISDIR(status.st_mode);
+	}
 	if (folder == 0) {
 		fm_ui_message_typed(app, kl_tr("No folder at {1}"), location.path);
 		return;
