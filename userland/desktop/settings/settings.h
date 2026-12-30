@@ -23,6 +23,7 @@
 
 #include "storage-scan.h"
 #include "storage-trash.h"
+#include "wallpaper-own.h"
 #include "arrange.h"
 #include "rotate.h"
 #include "resolution.h"
@@ -1548,8 +1549,11 @@ struct se_search {
 	int reveal;
 };
 
-/* How many pictures the Wallpaper page offers at most, the default included, and the bytes of a path. */
-#define SE_WALLPAPERS		16U
+/*
+ * How many pictures the Wallpaper page offers at most (the default, 8 of the
+ * user's own and 15 shipped), and the bytes of a path.
+ */
+#define SE_WALLPAPERS		24U
 #define SE_PATH			256U
 
 /* How many file systems the Storage page shows. */
@@ -1675,6 +1679,8 @@ struct se_look {
 	int has_default;
 	int scanned;
 	struct se_look_loader loader;
+	/* The file chooser of a picture of the user's own, while it is open; NULL otherwise. */
+	struct kl_file_chooser *chooser;
 	struct se_volume volumes[SE_VOLUMES];
 	unsigned volume_count;
 	char message[SE_MESSAGE];
@@ -2267,6 +2273,8 @@ void se_look_set_number(struct se_app *app, const char *key, int value, int fall
 void se_look_set_wallpaper(struct se_app *app, int index);
 int se_look_set(struct se_app *app, const char *key, const char *value);
 void se_look_scan(struct se_app *app);
+void se_look_choose_picture(struct se_app *app);
+void se_look_set_picture(struct se_app *app, const char *path);
 void se_look_volumes(struct se_app *app);
 void se_look_wallpaper_name(const struct se_app *app, char *name, size_t size);
 

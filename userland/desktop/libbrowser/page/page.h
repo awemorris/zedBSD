@@ -1770,6 +1770,9 @@ struct page {
 	int list_x;
 	int list_y;
 	double list_scroll_due;
+	/* The list box whose scroll bar's thumb the main button holds (a root of the heap; NULL: none), and where on the thumb it was taken. */
+	struct dom_element *bar_pressed;
+	layout_unit bar_offset;
 	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list, or of a date input (page/picker.c). */
@@ -2635,6 +2638,9 @@ int page_calendar_touch(struct page *page, int kind, const struct page_pointer *
 int page_calendar_press_default(struct page *page, const struct page_pointer *pointer, struct dom_element *element);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
+void page_list_bar_press(struct page *page, const struct page_pointer *pointer);
+void page_list_bar_drag(struct page *page, const struct page_pointer *pointer);
+void page_list_bar_release(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
@@ -3059,7 +3065,7 @@ int page_css_animations(void *context, const struct dom_node *root, struct wb_ve
 int page_css_animation_sync(void *context, struct dom_node *root, uint32_t serial, uint32_t *revision, double *motion_time, struct css_motion_listed *out);
 int page_css_animation_control(void *context, struct dom_document *document, uint32_t serial, int operation, double time, double *elapsed);
 int page_css_transition_endpoints(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
-int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
+int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);

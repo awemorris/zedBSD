@@ -38,6 +38,9 @@
 /* The word a later start hands over for the Cloud page's files view. */
 #define MAIN_CLOUD_FILES	"cloud files"
 
+/* The words that ask for a picture to be set as the wallpaper, followed by a space and its path (none when the path is too long to hand over). */
+#define MAIN_WALLPAPER_SET	"wallpaper set"
+
 /* The installer, started as App Home's Installer entry starts it: klsudo asks the person to allow it as the administrator. */
 #define MAIN_KLSUDO		KEILAND_BINDIR "/klsudo"
 
@@ -76,6 +79,7 @@ struct main_options {
 	unsigned files;
 	unsigned add;
 	char add_request[64];
+	const char *picture;
 	int welcome;
 	unsigned width;
 	unsigned height;
@@ -156,6 +160,7 @@ static int main_busy;
 static int main_parse(int argc, char **argv, struct main_options *options);
 static const char *main_value(const char *argument, const char *name);
 static int main_number(const char *text, unsigned maximum, unsigned *value);
+static int main_picture_path(const char *path);
 static int main_loop(const struct main_options *options);
 static int main_frame(void);
 static void main_slow_frame(uint64_t draw, uint64_t present);
@@ -185,15 +190,17 @@ main(
 	struct main_options options;
 	struct se_menu_state menu_state;
 	struct se_titlebar_state titlebar_state;
+	char picture_request[KL_INSTANCE_REQUEST_MAX];
 	const char *page_word;
 	VkResult result;
+	int length;
 	int status;
 	int error;
 
 	/* The command line. */
 	status = main_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE [files | add SERVICE]]\n");
+		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE [files | add SERVICE | set FILE]]\n");
 		return 2;
 	}
 
@@ -207,6 +214,14 @@ main(
 		page_word = options.add_request;
 	if (options.welcome)
 		page_word = "welcome";
+
+	/* A picture to set, its path handed over with it when it fits the line. */
+	if (options.picture != NULL) {
+		length = snprintf(picture_request, sizeof(picture_request), "%s %s", MAIN_WALLPAPER_SET, options.picture);
+		page_word = MAIN_WALLPAPER_SET;
+		if (length > 0 && (size_t)length < sizeof(picture_request))
+			page_word = picture_request;
+	}
 	error = kl_instance_open("settings", page_word, &main_instance);
 	if (error != 0) {
 		se_log("INSTANCE alone errno=%d", error);
@@ -284,6 +299,10 @@ main(
 	se_machine_open(&main_app);
 	se_network_open(&main_app);
 	se_look_open(&main_app, main_window.display);
+
+	/* The picture to set as the wallpaper, asked for on the command line. */
+	if (options.picture != NULL)
+		se_look_set_picture(&main_app, options.picture);
 	kl_window_set_title(main_window.kui, kl_tr("Settings"));
 	se_sound_open(&main_app);
 
@@ -457,6 +476,17 @@ main_parse(
 			continue;
 		}
 
+		/* The Wallpaper page's picture to set ("wallpaper set FILE"), by its whole path. */
+		status = strcmp(argv[index], "set");
+		if (status == 0 && options->page_given != 0 && options->page == SE_PAGE_WALLPAPER && index + 1 < argc) {
+			status = main_picture_path(argv[index + 1]);
+			if (status != 0)
+				return -1;
+			options->picture = argv[index + 1];
+			index++;
+			continue;
+		}
+
 		/* The page to open, which must be one of the pages' words. */
 		page = se_page_find(argv[index]);
 		if (page == NULL)
@@ -470,6 +500,27 @@ main_parse(
 		return -1;
 
 	/* Succeeded: the options are read. */
+	return 0;
+}
+
+/* Checks a picture's path to set: a whole one, without control characters.  Returns 0, or -1. */
+static int
+main_picture_path(
+	const char *path)
+{
+	const unsigned char *at;
+
+	/* From the root. */
+	if (path[0] != '/')
+		return -1;
+
+	/* No control character, which the line handed over could not carry. */
+	for (at = (const unsigned char *)path; *at != 0U; at++) {
+		if (*at < 0x20U || *at == 0x7fU)
+			return -1;
+	}
+
+	/* Succeeded: a path to set. */
 	return 0;
 }
 
@@ -1139,7 +1190,10 @@ main_handed_over(void)
 	char request[KL_INSTANCE_REQUEST_MAX];
 	char token[KL_ACTIVATION_TOKEN_MAX];
 	const struct se_page *page;
+	const char *path;
 	unsigned adding;
+	int picture;
+	int status;
 	int activated;
 	int welcome;
 	int files;
@@ -1175,6 +1229,23 @@ main_handed_over(void)
 		if (adding != 0U) {
 			se_cloud_add_show(&main_app, adding);
 			known = 1;
+		}
+
+		/* A picture to set as the wallpaper asked of the one that runs. */
+		picture = strncmp(request, MAIN_WALLPAPER_SET, sizeof(MAIN_WALLPAPER_SET) - 1U);
+		if (picture == 0) {
+			path = NULL;
+			if (request[sizeof(MAIN_WALLPAPER_SET) - 1U] == ' ') {
+				path = request + sizeof(MAIN_WALLPAPER_SET);
+				status = main_picture_path(path);
+			} else {
+				status = request[sizeof(MAIN_WALLPAPER_SET) - 1U] != '\0';
+			}
+			if (status == 0) {
+				se_ui_go(&main_app, SE_PAGE_WALLPAPER);
+				se_look_set_picture(&main_app, path);
+				known = 1;
+			}
 		}
 
 		/* The Welcome asked of the one that runs. */

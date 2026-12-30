@@ -35,6 +35,7 @@
 #define CONTEXT_ACTION_ID	1000U
 
 static void context_items(struct fm_app *app, const struct fm_menu_state *state, struct fm_context *context);
+static const struct fm_entry *context_picture(struct fm_app *app);
 static void context_trash(const struct fm_menu_state *state, struct fm_context *context);
 static void context_empty(const struct fm_menu_state *state, struct fm_context *context);
 static void context_desktop(const struct fm_menu_state *state, struct fm_context *context);
@@ -114,6 +115,7 @@ fm_ui_context_action(
 	unsigned action)
 {
 	const struct fm_tab *tab;
+	const struct fm_entry *picture;
 	struct fm_location location;
 	int item;
 
@@ -241,6 +243,14 @@ fm_ui_context_action(
 		return 1;
 	}
 
+	/* The selected picture as the wallpaper, set by Settings. */
+	if (action == FM_ACTION_SET_WALLPAPER) {
+		picture = context_picture(app);
+		if (picture != NULL)
+			fm_desktop_set_wallpaper(picture->path);
+		return 1;
+	}
+
 	/* Not a context menu's own. */
 	return 0;
 }
@@ -254,6 +264,7 @@ context_items(
 {
 	const struct fm_tab *tab;
 	const struct fm_entry *entry;
+	const struct fm_entry *picture;
 	size_t idx;
 	unsigned mark;
 	int single;
@@ -296,6 +307,13 @@ context_items(
 	/* A line, then Use System Default, enabled when the user chose a default for the type. */
 	context_add(context, CONTEXT_ALWAYS_WITH, FM_ROW_LINE, "", 0U, 1);
 	context_add(context, CONTEXT_ALWAYS_WITH, FM_ROW_ITEM, "Use System Default", FM_ACTION_USE_SYSTEM_DEFAULT, state->user_default);
+
+	/* A picture alone selected can be the wallpaper. */
+	picture = NULL;
+	if (single != 0)
+		picture = context_picture(app);
+	if (picture != NULL)
+		context_add(context, 0U, FM_ROW_ITEM, "Set as Wallpaper", FM_ACTION_SET_WALLPAPER, 1);
 
 	/* Cloud sync actions when inspecting items inside a cloud storage folder. */
 	has_away = 0;
@@ -646,6 +664,53 @@ context_move(
 	if (error != 0)
 		fm_ui_message(app, "The items could not be moved");
 	fm_paths_free(paths, count);
+}
+
+/*
+ * Gives the selected item when it alone is selected and can be a wallpaper:
+ * a PNG or a JPEG file on this computer, outside the cloud folders.  NULL
+ * otherwise.
+ */
+static const struct fm_entry *
+context_picture(
+	struct fm_app *app)
+{
+	const struct fm_tab *tab;
+	const struct fm_entry *entry;
+	const struct fm_entry *selected;
+	size_t index;
+	unsigned count;
+	int inside;
+	int png;
+	int jpeg;
+
+	/* The one item selected. */
+	tab = fm_ui_tab(app);
+	if (tab == NULL)
+		return NULL;
+	selected = NULL;
+	count = 0U;
+	for (index = 0U; index < tab->listing.count; index++) {
+		entry = &tab->listing.entries[index];
+		if (entry->selected == 0)
+			continue;
+		selected = entry;
+		count++;
+	}
+	if (count != 1U || selected->folder != 0 || selected->mime == NULL || selected->path == NULL)
+		return NULL;
+
+	/* A PNG or a JPEG, not of a cloud drive. */
+	png = strcmp(selected->mime->type, "image/png");
+	jpeg = strcmp(selected->mime->type, "image/jpeg");
+	if (png != 0 && jpeg != 0)
+		return NULL;
+	inside = fm_cloud_inside(app, selected->path);
+	if (inside != 0)
+		return NULL;
+
+	/* Succeeded: it. */
+	return selected;
 }
 
 /* Tells whether a cloud entry is a local, non-pending regular non-link file that can free space. */

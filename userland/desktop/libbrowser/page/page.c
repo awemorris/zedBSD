@@ -883,6 +883,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->bar_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
@@ -8519,7 +8520,7 @@ page_animation_elapsed(
 }
 
 /*
- * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
+ * Sets an element's animation a script gave it (state 1 running at rate, 2 held at current) from the block of an @keyframes rule, or ends it
  * (state 0).  A frame's document keeps them in its window's table; an element of any other document has none; one of its
  * document out of its tree keeps it (it shows when it comes back).  0 or ENOMEM.
  */
@@ -8533,6 +8534,7 @@ page_script_animation(
 	const struct css_animation *timing,
 	const char *easing,
 	double current,
+	double rate,
 	int state)
 {
 	static const char head[] = "@keyframes a{";
@@ -8598,7 +8600,7 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
-	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, state == 1);
+	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, rate, state == 1);
 	if (error != 0)
 		return error;
 
@@ -9284,13 +9286,11 @@ static int
 page_paint_filter_invisible(
 	const struct paint_item *group)
 {
-	int programmed;
 	int zero_alpha;
 	int index;
 
-	/* Rejects programmed filter groups faded completely out. */
-	programmed = paint_filters_programmed(group->filters, group->filter_count);
-	if (programmed && group->filter_fade <= 0.0f)
+	/* Rejects groups faded completely out. */
+	if (group->faded && group->fade <= 0.0f)
 		return 1;
 
 	/* Tracks opacity(0) across the filter chain unless a later SVG filter program can synthesize alpha. */

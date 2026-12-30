@@ -187,7 +187,9 @@ enum css_calc_operation {
 	CSS_CALC_CLAMP,
 	CSS_CALC_ROUND,
 	CSS_CALC_MOD,
-	CSS_CALC_REM
+	CSS_CALC_REM,
+	/* The square root of the sum of the squares of the arguments; one argument's is its size (abs() too). */
+	CSS_CALC_HYPOT
 };
 
 /* The kinds of declared value. */
@@ -692,6 +694,7 @@ enum css_property {
 	CSS_PROP_FONT_LANGUAGE_OVERRIDE,
 	/* font-palette: not a part of the font shorthand, so it stands outside the range above. */
 	CSS_PROP_FONT_PALETTE,
+	CSS_PROP_FIELD_SIZING,
 	CSS_PROP_COUNT
 };
 
@@ -1813,6 +1816,20 @@ int css_syntax_parse_tokens(struct wb_arena *arena, const struct css_token *toke
 int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
 int css_is_math_function(const struct css_token *token);
 int css_math_fold_constants(struct wb_arena *arena, const struct css_token *in, size_t count, struct css_token **out, size_t *out_count);
+
+/* Gives the pixels of a number of a unit (CSS_DUNIT_*, CSS_DUNIT_PERCENT for %) as an element measures them. */
+typedef double (*css_math_measure_fn)(void *context, int unit, double number);
+
+/* Tells whether css_math_measure() would replace a token. */
+int css_math_measurable(const struct css_token *tokens, size_t count);
+
+/*
+ * Copies tokens into the arena with each relative length in a math function
+ * that needs its values worked out (and each percentage in a sign()) as
+ * pixels; without one, *measured is the tokens themselves and *found 0.
+ * ENOMEM.
+ */
+int css_math_measure(struct wb_arena *arena, const struct css_token *tokens, size_t count, css_math_measure_fn measure, void *context, const struct css_token **measured, int *found);
 double css_math_round(int strategy, double value, double step);
 double css_math_modulo(int is_mod, double first, double second);
 int css_is_image_function(const struct css_token *token);

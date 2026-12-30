@@ -217,6 +217,56 @@ $('c0').style.transform = 'rotateY(180deg)'; t(at(0)); $('c0').style.transform =
 @@ preserve-3d-contains
 <div style="transform-style:preserve-3d;margin:20px;height:5px;width:50px"><div id=c style="position:fixed;top:0;left:0">x</div></div><div style="transform-style:flat;margin:20px;height:5px"><div id=d style="position:fixed;top:0;left:0">x</div></div><div style="backface-visibility:hidden;margin:20px;height:5px"><div id=e style="position:fixed;top:0;left:0">x</div></div><script>t(['c','d','e'].map(function(i){var r=$(i).getBoundingClientRect();return r.x+','+r.y}).join(' '))</script>
 = 20,20 0,0 0,0
+@@ waapi-rate-state
+<div id=a style="width:10px;height:10px"></div><script>
+function E(f){try{return f()}catch(e){return e.name}}
+var K={width:['0px','100px']},w=function(){return Math.round(parseFloat(getComputedStyle(a).width))},n;
+function mk(o){if(n)n.cancel();o=o||{};o.duration=o.duration||1000;n=a.animate(K,o);n.pause();return n}
+mk();t('init',n.playbackRate,E(function(){n.playbackRate=2;return n.playbackRate}),n.currentTime,n.playState);
+n.currentTime=250;n.playbackRate=-1;t('neg keeps time',n.currentTime,w());
+mk();n.currentTime=0;n.reverse();t('rev at 0',n.playbackRate,n.currentTime,n.playState,n.pending);
+mk();n.currentTime=400;n.reverse();t('rev at 400',n.playbackRate,n.currentTime,n.playState);n.pause();t('w',w());
+n.reverse();t('rev twice',n.playbackRate,n.currentTime);
+mk();n.finish();n.reverse();t('rev finished',n.playbackRate,n.currentTime,n.playState,w());n.finish();t('fin back',n.currentTime,n.playState,w());
+mk({iterations:Infinity});t('inf',E(function(){n.reverse();return 'ok'}),n.playbackRate,E(function(){n.playbackRate=-1;n.currentTime=null;n.cancel();n.play();return 'ok'}));
+mk();n.playbackRate=0;t('zero',E(function(){n.finish();return 'ok'}),n.playState);
+mk();n.updatePlaybackRate(3);t('upd',n.playbackRate,n.playState);
+t('nan',E(function(){n.playbackRate='x'}),E(function(){n.updatePlaybackRate(NaN)}),E(function(){n.playbackRate='2';return typeof n.playbackRate}));</script>
+= init 1 2 0 paused
+= neg keeps time 250 25
+= rev at 0 1 1000 running true
+= rev at 400 1 400 running
+= w 40
+= rev twice 1 400
+= rev finished 1 1000 running 10
+= fin back 0 finished 10
+= inf InvalidStateError 1 TypeError
+= zero InvalidStateError paused
+= upd 1 paused
+= nan TypeError TypeError number
+@@ waapi-rate-turn http
+<div id=a style="width:10px;height:10px"></div><script>
+var n=a.animate({width:['0px','100px']},{duration:200,fill:'both'}),L=[],w=function(){return Math.round(parseFloat(getComputedStyle(a).width))};
+n.onfinish=function(){L.push('fin '+n.playbackRate+' '+n.currentTime+' '+w());if(L.length==1)n.reverse();else t(L.join(' | '),n.playState,n.startTime!==null)}</script>
+= fin 1 200 100 | fin -1 0 0 finished true
+@@ waapi-rate-fast
+<div id=a style="width:10px;height:10px"></div><script>
+var n=a.animate({width:['0px','100px']},{duration:1000,fill:'both'}),s;n.playbackRate=4;n.ready.then(function(){s=performance.now()});n.finished.then(function(){var e=performance.now()-s;t(e>180&&e<400,n.currentTime)});
+setTimeout(function(){var c=n.currentTime,x=parseFloat(getComputedStyle(a).width);t(Math.abs(c/10-x)<12)},130)</script>
+= true
+= true 1000
+@@ waapi-rate-values
+<div id=a style="width:10px;height:10px"></div><script>
+var n=a.animate({width:['0px','100px']},{duration:1000,delay:200,endDelay:100,iterations:1.5,direction:'alternate',fill:'both'}),w=function(){return Math.round(parseFloat(getComputedStyle(a).width))};n.pause();n.playbackRate=-1;var o=[];[1800,1700,1500,1200,900,200,100,0].forEach(function(t){n.currentTime=t;o.push(w())});t(o.join());
+n.currentTime=5000;t(n.currentTime,n.playState);n.play();t(n.currentTime);n.currentTime=-50;t(n.playState,n.currentTime);
+n.currentTime=600;n.playbackRate=2;t(n.playState,n.currentTime);
+n.commitStyles();t(a.style.width)</script>
+= 50,50,70,100,70,0,0,0
+= 5000 paused
+= 1800
+= finished -50
+= running 600
+= 40px
 @@ card-turned-through-its-edge
 <style>body{margin:0}#c{position:absolute;left:50px;top:20px;width:100px;height:60px;background:red}#s{position:absolute;left:0;top:0;width:3000px;height:3000px;background:blue;z-index:1}</style>
 <div id=c><p style="margin:0">front <b>text</b></p><i id=s></i></div><script>
@@ -341,3 +391,8 @@ var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({wid
 = 10
 = 1 1
 = 9 1
+@@ svg-pointer-values
+<svg width=300 height=120 style="display:block"><rect id=b width=300 height=50 /><rect id=n x=0 width=30 height=30 fill=none pointer-events=all /><rect id=f x=40 width=30 height=30 fill=none style="pointer-events:fill" /><rect id=s x=80 y=5 width=30 height=30 stroke=red stroke-width=10 pointer-events=stroke /><rect id=v x=120 width=30 height=30 fill=none pointer-events=visible /><rect id=o x=160 width=30 height=30 fill=none pointer-events=visiblePainted /></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
+= n f b s v b
+= all fill visiblepainted auto

@@ -1227,16 +1227,16 @@ status_draw_sound(
 	kwl_accent_done(server, kept);
 	glass_draw_icon(server, command, muted ? GLASS_ICON_VOLUME_MUTED : GLASS_ICON_VOLUME_2, mute_x + (STATUS_MUTE_WIDTH - 20) / 2, mute_y + (STATUS_MUTE_HEIGHT - 20) / 2, 20U, muted ? white : dark);
 
-	/* The slider: the track, its filled part and the knob at the volume. */
+	/* The slider: the track, its filled part and the knob at the volume (white in the dark appearance too, as a switch's). */
 	status_slider_place(row, &left, &width, &middle);
 	glass_draw_solid(server, command, (float)left, (float)(middle - STATUS_TRACK_HEIGHT / 2), (float)width, (float)STATUS_TRACK_HEIGHT, (float)STATUS_TRACK_HEIGHT / 2.0f, track);
 	knob = left + (int32_t)((unsigned)(width - STATUS_SLIDER_KNOB) * value / 100U);
 	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, fade, fill);
 	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, (float)left, (float)(middle - STATUS_TRACK_HEIGHT / 2), (float)(knob - left + STATUS_SLIDER_KNOB / 2), (float)STATUS_TRACK_HEIGHT, (float)STATUS_TRACK_HEIGHT / 2.0f, fill);
-	kwl_accent_done(server, kept);
 	glass_draw_solid(server, command, (float)knob - 1.0f, (float)(middle - STATUS_SLIDER_KNOB / 2) - 1.0f, (float)STATUS_SLIDER_KNOB + 2.0f, (float)STATUS_SLIDER_KNOB + 2.0f, (float)STATUS_SLIDER_KNOB / 2.0f + 1.0f, edge);
 	glass_draw_solid(server, command, (float)knob, (float)(middle - STATUS_SLIDER_KNOB / 2), (float)STATUS_SLIDER_KNOB, (float)STATUS_SLIDER_KNOB, (float)STATUS_SLIDER_KNOB / 2.0f, white);
+	kwl_accent_done(server, kept);
 }
 
 /* Draws a switch with its top left at x, y: on or off, faded when it cannot be used. */

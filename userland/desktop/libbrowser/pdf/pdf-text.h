@@ -27,9 +27,11 @@ struct wb_pdf_character;
 
 /*
  * Finds the character whose box holds a point of the page (in points as
- * shown), or else the nearest: one whose height holds the point's before any
- * other, and up and down counting more than across.  Returns 1 with *index
- * set, or 0 when the page has no characters.
+ * shown), or else the nearest, up and down counting more than across: one
+ * whose height, widened by half of it above and below, holds the point's
+ * before any other, and in the same column the line at the point's own
+ * height before a nearer one above or below it.  Returns 1 with *index set,
+ * or 0 when the page has no characters.
  */
 int wb_pdf_text_nearest(const struct wb_pdf_character *characters, uint32_t count, double x, double y, uint32_t *index);
 

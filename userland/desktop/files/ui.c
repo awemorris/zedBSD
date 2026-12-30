@@ -797,6 +797,8 @@ fm_ui_wait(
 		return 0;
 	if (app->info_open != 0 && app->info.checksum_state == FM_CHECKSUM_RUNNING)
 		return 0;
+	if (app->info_open != 0 && app->info.size_state == FM_SIZE_RUNNING)
+		return 0;
 
 	/* A search typed a moment ago starts soon. */
 	if (app->search_typed_at != 0U)

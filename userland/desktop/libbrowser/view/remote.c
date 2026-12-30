@@ -7037,6 +7037,7 @@ remote_input(
 				(void)page_layout_current(page);
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
+				page_list_bar_press(page, &pointer);
 				(void)page_picker_press_default(page, &pointer);
 			} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
 				/* A menu's press places the focus and the selection, with no slider or list box. */
@@ -7053,6 +7054,7 @@ remote_input(
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
 		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_list_box_release(page, canceled);
+			page_list_bar_release(page);
 			(void)page_range_release(page);
 		}
 		remote_click(remote, &pointer);
@@ -7089,6 +7091,7 @@ remote_input(
 	if (order == 0) {
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7101,6 +7104,7 @@ remote_input(
 		page->space_armed = 0;
 		(void)page_pointer_mouse(page, PAGE_POINTER_CANCEL, &pointer, &canceled);
 		(void)page_list_box_release(page, 1);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7116,6 +7120,7 @@ remote_input(
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
 		if (!canceled) {
 			(void)page_list_box_drag(page, &pointer);
+			page_list_bar_drag(page, &pointer);
 			(void)page_range_drag(page, &pointer);
 		}
 		(void)page_selecting_drag(page, &pointer);
@@ -7146,6 +7151,7 @@ remote_input(
 			(void)page_layout_current(page);
 			(void)page_focus_pressed(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
+			page_list_bar_press(page, &pointer);
 			(void)page_picker_press_default(page, &pointer);
 		} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
 			/* A menu's press places the focus and the selection, with no slider or list box. */
@@ -7181,6 +7187,7 @@ remote_input(
 	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
 	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		(void)page_list_box_release(page, canceled);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 	}
 	/* A captured mouse's click comes wherever the button went up. */

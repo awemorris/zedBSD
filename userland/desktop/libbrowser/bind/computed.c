@@ -292,6 +292,7 @@ enum computed_property {
 	COMPUTED_LIGHTING_COLOR,
 	COMPUTED_STROKE_MITERLIMIT,
 	COMPUTED_APPEARANCE,
+	COMPUTED_FIELD_SIZING,
 	COMPUTED_ASPECT_RATIO,
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
@@ -377,7 +378,19 @@ enum computed_property {
 
 	/* The corner radii: the four physical corners (as border-radius lists them), then the flow-relative ones (start-start, start-end, end-end, end-start). */
 	COMPUTED_RADIUS_FIRST,
-	COMPUTED_RADIUS_LAST = COMPUTED_RADIUS_FIRST + 7
+	COMPUTED_RADIUS_LAST = COMPUTED_RADIUS_FIRST + 7,
+
+	/* The other shorthands that can be read, the markers and line-break. */
+	COMPUTED_BORDER_IMAGE,
+	COMPUTED_COLUMNS,
+	COMPUTED_PLACE_CONTENT,
+	COMPUTED_PLACE_SELF,
+	COMPUTED_TEXT_STROKE,
+	COMPUTED_MARKER,
+	COMPUTED_MARKER_START,
+	COMPUTED_MARKER_MID,
+	COMPUTED_MARKER_END,
+	COMPUTED_LINE_BREAK
 };
 
 /*
@@ -443,6 +456,12 @@ static int computed_style_take(struct bind_window *window, struct dom_element *e
 static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
+static int computed_pair_of(const struct css_style *style, int align, int justify, struct wb_units *out);
+static int computed_columns(const struct css_style *style, struct wb_units *out);
+static int computed_units_are(const struct wb_units *units, const char *text);
+static int computed_border_image_shorthand(const struct css_style *style, struct wb_units *out);
+static int computed_marker_url(const struct vm_string *url, struct wb_units *out);
+static int computed_same_url(const struct vm_string *one, const struct vm_string *other);
 static int computed_write_text_wrap(const struct css_style *style, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
@@ -569,7 +588,6 @@ struct computed_fallback {
 };
 
 static const struct computed_fallback computed_fallbacks[] = {
-	{ "line-break", "auto" },
 	{ "text-align-last", "auto" },
 	{ "text-size-adjust", "auto" },
 	{ "font-variant", "normal" },
@@ -836,6 +854,20 @@ static const struct computed_entry computed_entries[] = {
 	{ "justify-content", COMPUTED_JUSTIFY_CONTENT },
 	{ "justify-items", COMPUTED_JUSTIFY_ITEMS },
 	{ "place-items", COMPUTED_PLACE_ITEMS },
+	{ "border-image", COMPUTED_BORDER_IMAGE },
+	{ "-webkit-border-image", COMPUTED_BORDER_IMAGE },
+	{ "columns", COMPUTED_COLUMNS },
+	{ "-webkit-columns", COMPUTED_COLUMNS },
+	{ "place-content", COMPUTED_PLACE_CONTENT },
+	{ "place-self", COMPUTED_PLACE_SELF },
+	{ "-webkit-text-stroke", COMPUTED_TEXT_STROKE },
+	{ "-webkit-column-rule", COMPUTED_COLUMN_RULE },
+	{ "line-break", COMPUTED_LINE_BREAK },
+	{ "-webkit-line-break", COMPUTED_LINE_BREAK },
+	{ "marker", COMPUTED_MARKER },
+	{ "marker-start", COMPUTED_MARKER_START },
+	{ "marker-mid", COMPUTED_MARKER_MID },
+	{ "marker-end", COMPUTED_MARKER_END },
 	{ "align-items", COMPUTED_ALIGN_ITEMS },
 	{ "align-self", COMPUTED_ALIGN_SELF },
 	{ "justify-self", COMPUTED_JUSTIFY_SELF },
@@ -912,6 +944,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
 	{ "object-position", COMPUTED_OBJECT_POSITION },
 	{ "appearance", COMPUTED_APPEARANCE },
+	{ "field-sizing", COMPUTED_FIELD_SIZING },
 	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
@@ -1000,7 +1033,9 @@ static const char *const computed_floats[] = { "none", "left", "right", "both" }
 static const char *const computed_visibilities[] = { "visible", "hidden", "collapse" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
-static const char *const computed_pointer_events[] = { "auto", "none" };
+static const char *const computed_pointer_events[] = {
+	"auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible", "painted", "fill", "stroke", "all", "bounding-box"
+};
 
 /* The names of user-select, by its computed number (css_user_select). */
 static const char *const computed_user_selects[] = { "auto", "text", "none", "all" };
@@ -1051,6 +1086,9 @@ static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical
 
 /* What a computed font-size-adjust writes before its ratio, by enum css_font_adjust (none, and the default ex-height: nothing). */
 static const char *const computed_font_adjusts[] = { "", "", "cap-height ", "ch-width ", "ic-width ", "ic-height " };
+
+/* The keywords of field-sizing, by enum css_field_sizing. */
+static const char *const computed_field_sizings[] = { "fixed", "content" };
 
 /* The keywords of font-palette, by enum css_font_palette (a named one is written as its name). */
 static const char *const computed_font_palettes[] = { "normal", "light", "dark" };
@@ -1128,6 +1166,7 @@ static const char *const computed_white_spaces[] = {
 /* The names of white-space-collapse, by the collapse part of enum css_white_space, and of text-wrap-style. */
 static const char *const computed_white_collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces" };
 static const char *const computed_wrap_styles[] = { "auto", "balance", "stable", "pretty" };
+static const char *const computed_line_breaks[] = { "auto", "loose", "normal", "strict", "anywhere" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -2025,7 +2064,9 @@ computed_order_compare(
 
 /* The shorthands of the tables: they are read by name but not listed, as in other browsers. */
 static const char *const computed_unlisted[] = {
-	"background", "font", "gap", "mask", "outline", "place-items", NULL
+	"-webkit-border-image", "-webkit-column-rule", "-webkit-columns", "-webkit-line-break", "-webkit-text-stroke",
+	"background", "border-image", "columns", "font", "gap", "marker", "mask", "outline", "place-content",
+	"place-items", "place-self", NULL
 };
 
 /* Reports whether item() leaves a name out: a shorthand, or the name before it once more. */
@@ -5153,6 +5194,154 @@ computed_write_text_wrap(
 	return computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
 }
 
+/*
+ * Writes a place shorthand: the value of its align property, then that of its
+ * justify property when they differ.  A first baseline alignment of the
+ * content leaves the justification at start.
+ */
+static int
+computed_pair_of(
+	const struct css_style *style,
+	int align,
+	int justify,
+	struct wb_units *out)
+{
+	struct wb_units first;
+	struct wb_units second;
+	int baseline;
+	int same;
+	int error;
+
+	/* Each half on its own. */
+	wb_units_init(&first);
+	wb_units_init(&second);
+	error = computed_write_keyword(style, align, &first);
+	baseline = error == 0 && align == COMPUTED_ALIGN_CONTENT &&
+	    (style->align_content == CSS_ALIGN_BASELINE);
+	if (error == 0 && baseline)
+		error = computed_ascii("start", &second);
+	else if (error == 0)
+		error = computed_write_keyword(style, justify, &second);
+
+	/* The first, and the second when it says something else. */
+	if (error == 0)
+		error = wb_units_append(out, first.data, first.length);
+	same = first.length == second.length &&
+	    (first.length == 0U || memcmp(first.data, second.data, first.length * sizeof(*first.data)) == 0);
+	if (error == 0 && !same) {
+		error = computed_ascii(" ", out);
+		if (error == 0)
+			error = wb_units_append(out, second.data, second.length);
+	}
+	wb_units_release(&second);
+	wb_units_release(&first);
+	return error;
+}
+
+/* Writes the columns shorthand: auto, the width or the count alone when the other is auto, or both. */
+static int
+computed_columns(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	struct wb_units width;
+	struct wb_units count;
+	int width_auto;
+	int count_auto;
+	int error;
+
+	/* Each longhand on its own. */
+	wb_units_init(&width);
+	wb_units_init(&count);
+	error = computed_write_keyword(style, COMPUTED_COLUMN_WIDTH, &width);
+	if (error == 0)
+		error = computed_write_keyword(style, COMPUTED_COLUMN_COUNT, &count);
+
+	/* The ones that are not auto, or auto. */
+	width_auto = computed_units_are(&width, "auto");
+	count_auto = computed_units_are(&count, "auto");
+	if (error == 0 && !width_auto)
+		error = wb_units_append(out, width.data, width.length);
+	if (error == 0 && !width_auto && !count_auto)
+		error = computed_ascii(" ", out);
+	if (error == 0 && !count_auto)
+		error = wb_units_append(out, count.data, count.length);
+	if (error == 0 && width_auto && count_auto)
+		error = computed_ascii("auto", out);
+	wb_units_release(&count);
+	wb_units_release(&width);
+	return error;
+}
+
+/* Tells whether units are an ASCII text. */
+static int
+computed_units_are(
+	const struct wb_units *units,
+	const char *text)
+{
+	size_t index;
+
+	for (index = 0; index < units->length; index++) {
+		if (text[index] == '\0' || units->data[index] != (uint16_t)(unsigned char)text[index])
+			return 0;
+	}
+	return text[index] == '\0';
+}
+
+/*
+ * Writes the border-image shorthand: none without a source, else the source,
+ * the slice, width and outset between slashes, and the repeat.
+ */
+static int
+computed_border_image_shorthand(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	static const int parts[4] = {
+		COMPUTED_BORDER_IMAGE_SLICE, COMPUTED_BORDER_IMAGE_WIDTH, COMPUTED_BORDER_IMAGE_OUTSET, COMPUTED_BORDER_IMAGE_REPEAT
+	};
+	static const char *const joins[4] = { " ", " / ", " / ", " " };
+	struct css_border_image image;
+	size_t index;
+	int error;
+
+	/* Without a source the other longhands say nothing. */
+	css_border_image_get(style, &image);
+	if (image.image_set == NULL && image.gradient == NULL && image.image == NULL)
+		return computed_ascii("none", out);
+
+	/* The source, then each part after what joins it. */
+	error = computed_border_image(style, COMPUTED_BORDER_IMAGE_SOURCE, out);
+	for (index = 0; error == 0 && index < 4U; index++) {
+		error = computed_ascii(joins[index], out);
+		if (error == 0)
+			error = computed_border_image(style, parts[index], out);
+	}
+	return error;
+}
+
+/* Writes the value of a marker property: none, or its URL. */
+static int
+computed_marker_url(
+	const struct vm_string *url,
+	struct wb_units *out)
+{
+	if (url == NULL)
+		return computed_ascii("none", out);
+	return computed_write_url(url, out);
+}
+
+/* Tells whether two marker values are the same. */
+static int
+computed_same_url(
+	const struct vm_string *one,
+	const struct vm_string *other)
+{
+	if (one == NULL || other == NULL)
+		return one == other;
+	return vm_string_equal(one, other);
+}
+
 /* Writes a property's computed value (the ones that do not depend on the layout). */
 static int
 computed_write_keyword(
@@ -5844,7 +6033,7 @@ computed_write_keyword(
 			error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
 		break;
 	case COMPUTED_POINTER_EVENTS:
-		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
+		error = computed_name(computed_pointer_events, sizeof(computed_pointer_events) / sizeof(computed_pointer_events[0]), style->pointer_events, out);
 		break;
 	case COMPUTED_USER_SELECT:
 		error = computed_name(computed_user_selects, 4, style->user_select, out);
@@ -6183,7 +6372,7 @@ computed_write_keyword(
 			error = computed_name(computed_flex_wraps, 3, style->flex_wrap, out);
 		break;
 	case COMPUTED_JUSTIFY_CONTENT:
-		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, style->flex_keywords, 1u, out);
+		error = computed_align(style->justify_content, style->flex_keywords, 1u, out);
 		break;
 	case COMPUTED_JUSTIFY_ITEMS:
 		error = 0;
@@ -6192,32 +6381,47 @@ computed_write_keyword(
 		if (error == 0)
 			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, out);
 		break;
-	case COMPUTED_PLACE_ITEMS: {
-		struct wb_units align_part;
-		struct wb_units justify_part;
-
-		wb_units_init(&align_part);
-		wb_units_init(&justify_part);
-		if (style->last_baselines & 4u)
-			error = computed_ascii("last baseline", &align_part);
-		else
-			error = computed_align(style->align_items, style->flex_keywords, 4u, &align_part);
-		if (error == 0 && (style->flex_keywords & 0x4000000u) != 0U)
-			error = computed_ascii("legacy ", &justify_part);
-		if (error == 0)
-			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, &justify_part);
-		if (error == 0)
-			error = wb_units_append(out, align_part.data, align_part.length);
-		if (error == 0 && (align_part.length != justify_part.length ||
-		    (align_part.length != 0U && memcmp(align_part.data, justify_part.data, align_part.length * sizeof(uint16_t)) != 0))) {
-			error = computed_ascii(" ", out);
-			if (error == 0)
-				error = wb_units_append(out, justify_part.data, justify_part.length);
-		}
-		wb_units_release(&justify_part);
-		wb_units_release(&align_part);
+	case COMPUTED_PLACE_ITEMS:
+		error = computed_pair_of(style, COMPUTED_ALIGN_ITEMS, COMPUTED_JUSTIFY_ITEMS, out);
 		break;
-	}
+	case COMPUTED_PLACE_CONTENT:
+		error = computed_pair_of(style, COMPUTED_ALIGN_CONTENT, COMPUTED_JUSTIFY_CONTENT, out);
+		break;
+	case COMPUTED_PLACE_SELF:
+		error = computed_pair_of(style, COMPUTED_ALIGN_SELF, COMPUTED_JUSTIFY_SELF, out);
+		break;
+	case COMPUTED_COLUMNS:
+		error = computed_columns(style, out);
+		break;
+	case COMPUTED_TEXT_STROKE:
+		error = computed_write_keyword(style, COMPUTED_TEXT_STROKE_WIDTH, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_write_keyword(style, COMPUTED_TEXT_STROKE_COLOR, out);
+		break;
+	case COMPUTED_BORDER_IMAGE:
+		error = computed_border_image_shorthand(style, out);
+		break;
+	case COMPUTED_MARKER:
+		/* Nothing when the three differ. */
+		error = 0;
+		if (computed_same_url(style->marker_start_url, style->marker_mid_url) &&
+		    computed_same_url(style->marker_start_url, style->marker_end_url))
+			error = computed_marker_url(style->marker_start_url, out);
+		break;
+	case COMPUTED_MARKER_START:
+		error = computed_marker_url(style->marker_start_url, out);
+		break;
+	case COMPUTED_MARKER_MID:
+		error = computed_marker_url(style->marker_mid_url, out);
+		break;
+	case COMPUTED_MARKER_END:
+		error = computed_marker_url(style->marker_end_url, out);
+		break;
+	case COMPUTED_LINE_BREAK:
+		error = computed_name(computed_line_breaks, 5, style->line_break, out);
+		break;
 	case COMPUTED_ALIGN_ITEMS:
 		if (style->last_baselines & 4u)
 			error = computed_ascii("last baseline", out);
@@ -6237,7 +6441,9 @@ computed_write_keyword(
 			error = computed_align(style->justify_self, style->flex_keywords, 0x100u, out);
 		break;
 	case COMPUTED_ALIGN_CONTENT:
-		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, style->flex_keywords, 2u, out);
+		/* The initial normal is kept as stretch, which a declared one tells apart. */
+		error = computed_align(style->align_content == CSS_ALIGN_STRETCH && (style->flex_keywords & CSS_FLEX_CONTENT_STRETCH) == 0U ?
+		    CSS_ALIGN_NORMAL : style->align_content, style->flex_keywords, 2u, out);
 		break;
 	case COMPUTED_ORDER:
 		error = computed_number(style->order, out);
@@ -6358,6 +6564,9 @@ computed_write_keyword(
 		/* auto (and the theme's other keywords, which draw as it) only matters for a control itself, not its pseudo-elements. */
 		error = computed_ascii(computed_pseudo == 0 && style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL &&
 		    computed_control(computed_owner) ? "auto" : "none", out);
+		break;
+	case COMPUTED_FIELD_SIZING:
+		error = computed_name(computed_field_sizings, 2, style->field_sizing, out);
 		break;
 	case COMPUTED_ASPECT_RATIO:
 		/* The ratio is kept as width over height, so it is written over 1. */
@@ -8832,6 +9041,8 @@ computed_calc_function(
 		open = "mod(";
 	if (calc->operation == CSS_CALC_KEPT_REM)
 		open = "rem(";
+	if (calc->operation == CSS_CALC_KEPT_HYPOT)
+		open = calc->count == 1 ? "abs(" : "hypot(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);

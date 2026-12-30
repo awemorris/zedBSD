@@ -3757,6 +3757,9 @@ grid_subgrid_outer_areas(
 	struct css_grid_area_edge *edges;
 	struct css_style *own;
 	struct vm_string *cell;
+	struct vm_string *left;
+	struct vm_string *above;
+	struct vm_string *next;
 	int parent_outer_count;
 	int span;
 	int flipped;
@@ -3793,26 +3796,36 @@ grid_subgrid_outer_areas(
 		if (areas != NULL) {
 			for (row = 0; row < areas->rows; row++) {
 				for (col = 0; col < areas->columns; col++) {
-					cell = areas->cells[row * CSS_AREA_TRACKS + col];
+					cell = css_grid_area_at(areas, row, col);
 					if (cell == NULL)
 						continue;
-					if (col > 0 && areas->cells[row * CSS_AREA_TRACKS + col - 1] == cell)
+
+					/* Only the area's top left cell: one with another name, or none, left of it and above it. */
+					left = css_grid_area_at(areas, row, col - 1);
+					if (left == cell)
 						continue;
-					if (row > 0 && areas->cells[(row - 1) * CSS_AREA_TRACKS + col] == cell)
+					above = css_grid_area_at(areas, row - 1, col);
+					if (above == cell)
 						continue;
 
 					/* Measures the area's 1-based start and end lines along the requested axis. */
 					if (columns) {
 						area_start = col + 1;
 						end = col + 1;
-						while (end < areas->columns && areas->cells[row * CSS_AREA_TRACKS + end] == cell)
+						next = css_grid_area_at(areas, row, end);
+						while (next == cell) {
 							end++;
+							next = css_grid_area_at(areas, row, end);
+						}
 						area_end = end + 1;
 					} else {
 						area_start = row + 1;
 						end = row + 1;
-						while (end < areas->rows && areas->cells[end * CSS_AREA_TRACKS + col] == cell)
+						next = css_grid_area_at(areas, end, col);
+						while (next == cell) {
 							end++;
+							next = css_grid_area_at(areas, end, col);
+						}
 						area_end = end + 1;
 					}
 

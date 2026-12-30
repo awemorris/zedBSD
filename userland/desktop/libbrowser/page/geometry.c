@@ -197,6 +197,7 @@ static const struct layout_tree *geometry_unskipped_tree(struct page *page, cons
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
+static int geometry_scroll_within(const struct page *page);
 static void geometry_scroll_keep(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
@@ -2429,6 +2430,36 @@ page_scroll_settle(
 }
 
 /*
+ * Tells whether the page's scroll is surely within the range of its layout
+ * (page_scroll_limits), without the walk of every box that finds the range:
+ * the origin always is, and a document that scrolls down scrolls at least to
+ * the end of its own height.
+ */
+static int
+geometry_scroll_within(
+	const struct page *page)
+{
+	const struct layout_box *root;
+	double room;
+
+	/* A scroll along the lines is measured. */
+	if (page->scroll_x != 0.0)
+		return 0;
+	if (page->scroll_y == 0.0)
+		return 1;
+
+	/* Down the blocks of a horizontal root that is no flex container (which may start at the end). */
+	root = page->layout.root;
+	if (root == NULL || root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    root->style->display == CSS_DISPLAY_FLEX || root->style->display == CSS_DISPLAY_INLINE_FLEX)
+		return 0;
+
+	/* Within the document's height, when it is a number at all. */
+	room = layout_to_px(page->layout.document_height) - page->viewport_height;
+	return page->scroll_y > 0.0 && page->scroll_y <= room;
+}
+
+/*
  * Holds the page's own scroll within what its layout now scrolls over (the
  * document shrank, or the viewport grew); the view takes the place, and the
  * document's scroll events wait for the next rendering update.
@@ -2443,6 +2474,10 @@ geometry_scroll_keep(
 	double high_y;
 	double x;
 	double y;
+
+	/* A scroll within the document's own height is in the range, whatever else reaches past it: nothing is measured. */
+	if (geometry_scroll_within(page))
+		return;
 
 	/* The range of the layout, and the scroll held within it. */
 	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);

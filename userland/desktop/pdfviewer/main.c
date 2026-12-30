@@ -956,6 +956,8 @@ main_state(
 	state->fit = (int)main_app.fit;
 	state->thumbnails = main_app.thumbnails;
 	state->has_selection = main_app.has_selection;
+	state->has_contents = main_app.has_document && main_app.document.outline != NULL;
+	state->contents = main_app.thumbnails && main_app.contents;
 }
 
 /* After a document opened: the window's title names it, and it joins the recent files. */
@@ -1000,7 +1002,8 @@ main_annotate(void)
 {
 	struct kl_launch_options options;
 	char resolved[PATH_MAX];
-	const char *arguments[3];
+	const char *arguments[4];
+	char page[32];
 	char *absolute;
 	int usable;
 	int error;
@@ -1018,10 +1021,12 @@ main_annotate(void)
 	if (absolute == NULL)
 		snprintf(resolved, sizeof(resolved), "%s", main_app.document.path);
 
-	/* Starts Notes with the path. */
+	/* Starts Notes with the path, on the page shown here. */
+	(void)snprintf(page, sizeof(page), "--page=%lu", (unsigned long)pv_app_current_page(&main_app) + 1UL);
 	arguments[0] = MAIN_NOTES;
-	arguments[1] = resolved;
-	arguments[2] = NULL;
+	arguments[1] = page;
+	arguments[2] = resolved;
+	arguments[3] = NULL;
 	memset(&options, 0, sizeof(options));
 	options.argv = arguments;
 	options.from = main_window.kui;
@@ -1192,7 +1197,7 @@ main_print(void)
 	}
 
 	/* Answered later. */
-	pv_app_message(&main_app, "Sending to the printer...", 0U);
+	pv_app_tell(&main_app, "Sending to the printer...", 0U);
 }
 
 /* Follows the print under way: its answer, then its job to its end. */
@@ -1248,9 +1253,9 @@ main_print_follow(void)
 		pv_log("PRINT job=%u state=%u detail=%s", jobs[index].job, jobs[index].state, jobs[index].detail);
 		main_print_job = 0U;
 		if (jobs[index].state == KL_PRINT_DONE)
-			pv_app_message(&main_app, "Printed.", 4000U);
+			pv_app_tell(&main_app, "Printed.", 4000U);
 		else if (jobs[index].state == KL_PRINT_CANCELLED)
-			pv_app_message(&main_app, "The printing was cancelled.", 4000U);
+			pv_app_tell(&main_app, "The printing was cancelled.", 4000U);
 		else
 			pv_app_message(&main_app, "The printer could not print the document.", 5000U);
 	}

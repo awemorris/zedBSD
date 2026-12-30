@@ -44,6 +44,9 @@
 /* The fewest bindings a scope has before its names are found through a hash index. */
 #define SCOPE_INDEX_MIN		16U
 
+/* The slots a set of names starts with (a power of two). */
+#define SCOPE_NAMES_MIN		16U
+
 /* The name arguments, as the tree's texts are written (a constant for the life of the program). */
 static const uint16_t scope_arguments_name[SCOPE_ARGUMENTS_LENGTH] = {
 	'a', 'r', 'g', 'u', 'm', 'e', 'n', 't', 's'
@@ -53,6 +56,8 @@ static struct js_function_info *scope_function(struct js_compiler *compiler, str
 static struct js_scope *scope_new(struct js_compiler *compiler, struct js_scope *parent, struct js_function_info *function, int kind);
 static struct js_binding *scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
 static uint32_t scope_hash(const uint16_t *name, size_t length);
+static int scope_name_listed(const struct js_name_set *set, const uint16_t *name, size_t length);
+static void scope_name_list(struct js_compiler *compiler, struct js_name_set *set, const uint16_t *name, size_t length);
 static struct js_binding *scope_restored_find(const struct js_scope *scope, const uint16_t *name, size_t length);
 static int scope_in_record(const struct js_scope *scope);
 static uint32_t scope_function_depth(const struct js_function_info *function);
@@ -616,6 +621,78 @@ scope_hash(
 	return hash;
 }
 
+/* Tells whether a set of names holds a name. */
+static int
+scope_name_listed(
+	const struct js_name_set *set,
+	const uint16_t *name,
+	size_t length)
+{
+	const struct js_name_slot *held;
+	uint32_t slot;
+	int same;
+
+	/* No name yet. */
+	if (set->slots == NULL)
+		return 0;
+
+	/* From the name's hash to a free slot. */
+	for (slot = scope_hash(name, length) & set->mask; ; slot = (slot + 1U) & set->mask) {
+		held = &set->slots[slot];
+		if (held->name == NULL)
+			return 0;
+		same = js_text_equal(held->name, held->length, name, length);
+		if (same)
+			return 1;
+	}
+}
+
+/* Adds a name a set does not hold; the set gets four times the slots when it would be more than half full (the old ones stay in the arena). */
+static void
+scope_name_list(
+	struct js_compiler *compiler,
+	struct js_name_set *set,
+	const uint16_t *name,
+	size_t length)
+{
+	struct js_name_slot *slots;
+	const struct js_name_slot *held;
+	uint32_t size;
+	uint32_t index;
+	uint32_t slot;
+
+	/* Makes room. */
+	if (set->slots == NULL || (set->count + 1U) * 2U > set->mask + 1U) {
+		size = SCOPE_NAMES_MIN;
+		if (set->slots != NULL)
+			size = (set->mask + 1U) * 4U;
+		slots = wb_arena_zalloc(compiler->arena, size * sizeof(*slots));
+		if (slots == NULL)
+			js_compile_out_of_memory(compiler);
+
+		/* The names held move to it. */
+		for (index = 0; set->slots != NULL && index <= set->mask; index++) {
+			held = &set->slots[index];
+			if (held->name == NULL)
+				continue;
+			slot = scope_hash(held->name, held->length) & (size - 1U);
+			while (slots[slot].name != NULL)
+				slot = (slot + 1U) & (size - 1U);
+			slots[slot] = *held;
+		}
+		set->slots = slots;
+		set->mask = size - 1U;
+	}
+
+	/* The name in the first free slot from its hash. */
+	slot = scope_hash(name, length) & set->mask;
+	while (set->slots[slot].name != NULL)
+		slot = (slot + 1U) & set->mask;
+	set->slots[slot].name = name;
+	set->slots[slot].length = length;
+	set->count++;
+}
+
 /*
  * Keeps the hash index of a scope's bindings at most half full: made once
  * the scope has SCOPE_INDEX_MIN of them and made again, twice as large,
@@ -713,9 +790,8 @@ scope_declare_var(
 	size_t length)
 {
 	struct js_global_name *global;
-	struct js_global_name *listed;
 	struct js_binding *declared;
-	int same;
+	int listed;
 
 	/* A function's, a module's or strict eval code's var is a binding, not a global property (sloppy eval code's are listed too, for its function's eval var object). */
 	if (!js_vars_are_global(info) && info->eval != JS_EVAL_FUNCTION) {
@@ -727,11 +803,9 @@ scope_declare_var(
 	}
 
 	/* The program lists each name once. */
-	for (listed = info->global_vars; listed != NULL; listed = listed->next) {
-		same = js_text_equal(listed->name, listed->length, name, length);
-		if (same)
-			return;
-	}
+	listed = scope_name_listed(&info->var_names, name, length);
+	if (listed)
+		return;
 
 	/* A new global name. */
 	global = wb_arena_zalloc(compiler->arena, sizeof(*global));
@@ -739,6 +813,9 @@ scope_declare_var(
 		js_compile_out_of_memory(compiler);
 	global->name = name;
 	global->length = length;
+
+	/* It is found by its name from now on. */
+	scope_name_list(compiler, &info->var_names, name, length);
 
 	/* It joins the end of the list, so the globals are made in source order. */
 	if (info->global_vars_last == NULL) {
@@ -1441,8 +1518,8 @@ scope_declare_lexical(
 	int kind)
 {
 	struct js_binding *declared;
-	struct js_global_name *global;
 	struct js_node *element;
+	int listed;
 
 	/* Nothing to declare. */
 	if (target == NULL)
@@ -1456,10 +1533,9 @@ scope_declare_lexical(
 
 		/* Sloppy eval code's vars are not bindings of its scope, but are declared there too. */
 		if (scope->kind == JS_SCOPE_FUNCTION && scope->function->eval != 0) {
-			for (global = scope->function->global_vars; global != NULL; global = global->next) {
-				if (js_text_equal(global->name, global->length, target->text, target->text_length))
-					scope_redeclared(compiler, target);
-			}
+			listed = scope_name_listed(&scope->function->var_names, target->text, target->text_length);
+			if (listed)
+				scope_redeclared(compiler, target);
 		}
 		scope_declare(compiler, scope, target->text, target->text_length, kind);
 		return;
@@ -1484,10 +1560,8 @@ scope_global_lexical(
 	int is_const)
 {
 	struct js_global_lexical *lexical;
-	struct js_global_lexical *listed;
-	struct js_global_name *global;
 	struct js_node *element;
-	int same;
+	int listed;
 
 	/* Nothing to list. */
 	if (target == NULL)
@@ -1508,18 +1582,14 @@ scope_global_lexical(
 	}
 
 	/* The script may not declare the name twice, nor as a var or a function too. */
-	for (listed = info->global_lexicals; listed != NULL; listed = listed->next) {
-		same = js_text_equal(listed->name, listed->length, target->text, target->text_length);
-		if (same)
-			scope_redeclared(compiler, target);
-	}
+	listed = scope_name_listed(&info->lexical_names, target->text, target->text_length);
+	if (listed)
+		scope_redeclared(compiler, target);
 
 	/* The script's vars and functions. */
-	for (global = info->global_vars; global != NULL; global = global->next) {
-		same = js_text_equal(global->name, global->length, target->text, target->text_length);
-		if (same)
-			scope_redeclared(compiler, target);
-	}
+	listed = scope_name_listed(&info->var_names, target->text, target->text_length);
+	if (listed)
+		scope_redeclared(compiler, target);
 
 	/* The entry, at the front of the list (the order does not matter). */
 	lexical = wb_arena_zalloc(compiler->arena, sizeof(*lexical));
@@ -1528,6 +1598,7 @@ scope_global_lexical(
 	lexical->name = target->text;
 	lexical->length = target->text_length;
 	lexical->is_const = is_const;
+	scope_name_list(compiler, &info->lexical_names, target->text, target->text_length);
 	lexical->next = info->global_lexicals;
 	info->global_lexicals = lexical;
 }

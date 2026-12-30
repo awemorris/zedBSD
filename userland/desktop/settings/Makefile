@@ -60,6 +60,7 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/look.c \
 	userland/desktop/settings/palette.c \
 	userland/desktop/settings/page-look.c \
+	userland/desktop/settings/wallpaper-own.c \
 	userland/desktop/settings/page-display.c \
 	userland/desktop/settings/arrange.c \
 	userland/desktop/settings/rotate.c \
