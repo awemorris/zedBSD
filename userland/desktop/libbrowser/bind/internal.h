@@ -660,6 +660,8 @@ struct bind_window {
 	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
 	int unloading;
+	/* Set when a frame's window goes with its element or the page around it, not for another document: its history hands nothing over. */
+	int going;
 	/* Set while the window's document is hidden (visibilityState "hidden"): page_hidden or background. */
 	int hidden;
 	/* Set from the page's pagehide until it is shown again (the document is left or kept for the history). */

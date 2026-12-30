@@ -1857,7 +1857,10 @@ session_navigate(
 	return 0;
 }
 
-/* handoverPending(): whether the frame's document left for a navigation not carried out yet; handoverClear() drops it. */
+/*
+ * handoverPending(): whether the frame's document has no step left to record: it left for a navigation not carried out yet
+ * (handoverClear() drops it), or it goes with its frame.
+ */
 static int
 session_pending_native(
 	struct vm_realm *realm,
@@ -1875,8 +1878,8 @@ session_pending_native(
 	UNUSED_PARAMETER(count);
 	window = bind_window_of(realm);
 	session = session_of(window);
-	pending = 0;
-	if (session != NULL) {
+	pending = window->going;
+	if (session != NULL && !pending) {
 		wb_mutex_lock(&session->lock);
 		pending = session->pending != SESSION_NONE;
 		wb_mutex_unlock(&session->lock);
