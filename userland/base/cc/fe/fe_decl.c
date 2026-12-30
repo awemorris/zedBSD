@@ -1887,9 +1887,14 @@ parse_struct_or_union(
 		/* packed and aligned in the standard syntax after the keyword lay the type out the same way. */
 		fe_builtin_apply_record_attrs(ctx, record, &tag_attrs);
 
+		/* While a second definition is read, the first one, which the tag names, says so as well. */
 		record->being_defined = 1;
+		if (old_record != NULL)
+			old_record->being_defined = 1;
 		status = parse_member_declarations(ctx, record);
 		record->being_defined = 0;
+		if (old_record != NULL)
+			old_record->being_defined = 0;
 
 		/* A second definition that agrees with the first declares the first type; one that does not is a redefinition. */
 		if (is_redefinition != 0 && status == 0) {
@@ -2518,8 +2523,12 @@ parse_enum_definition(
 	/* Takes the opening brace and reads the enumerators. */
 	fe_advance(&ctx->lexer);
 	record->being_defined = 1;
+	if (old_record != NULL)
+		old_record->being_defined = 1;
 	status = parse_enumerators(ctx, record, old_record, loc);
 	record->being_defined = 0;
+	if (old_record != NULL)
+		old_record->being_defined = 0;
 	if (status != 0)
 		return record->type;
 
