@@ -400,6 +400,7 @@ static int run_loop(const struct terminal_run_options *options, struct run_state
 static int run_resize(const struct terminal_run_options *options, struct run_state *run);
 static int run_fallback_bundled(const char *fallback, const char *directory);
 static void run_grid(unsigned width, unsigned height, unsigned *columns, unsigned *rows);
+static void run_fit_tabs(const struct run_state *run);
 static void run_tell_size(const struct run_state *run, struct terminal_connection *connection);
 static int run_read_shell(struct terminal_connection *connection, struct terminal_screen *screen, unsigned ready);
 static int run_write_shell(struct terminal_connection *connection);
@@ -1134,7 +1135,6 @@ run_resize(
 	const struct terminal_run_options *options,
 	struct run_state *run)
 {
-	unsigned index;
 	int status;
 
 	/* The drawing at the new size. */
@@ -1147,10 +1147,7 @@ run_resize(
 	/* The grid that fits it, for every tab, told to each connection. */
 	terminal_display_size(run_display, &run->width, &run->height);
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid, or the settings' page, is drawn again. */
 	run_screen->changed = 1;
@@ -1184,6 +1181,22 @@ run_grid(
 		*columns = TERMINAL_MAX_COLUMNS;
 	if (*rows > TERMINAL_MAX_ROWS)
 		*rows = TERMINAL_MAX_ROWS;
+}
+
+/*
+ * Gives every tab's grid the window's new size and tells each connection.
+ */
+static void
+run_fit_tabs(
+	const struct run_state *run)
+{
+	unsigned index;
+
+	/* Every tab's grid; each connection is told after its grid is laid out. */
+	for (index = 0U; index < run_tab_count; index++) {
+		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
+		run_tell_size(run, run_tabs[index].connection);
+	}
 }
 
 /*
@@ -1826,7 +1839,6 @@ run_zoom(
 	struct run_state *run,
 	unsigned pixels)
 {
-	unsigned index;
 	int error;
 
 	/* The size stays within the bounds. */
@@ -1861,10 +1873,7 @@ run_zoom(
 
 	/* The grid that fits the window at the new size, for every tab, told to each shell. */
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid is drawn again. */
 	run_screen->changed = 1;
@@ -1889,7 +1898,6 @@ run_rescale(
 {
 	unsigned previous;
 	unsigned scale;
-	unsigned index;
 	int error;
 
 	/* The scale told (none is the base one); an unchanged one does nothing. */
@@ -1922,10 +1930,7 @@ run_rescale(
 
 	/* The grid that fits the window at the new cell, for every tab, told to each shell. */
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid, or the settings' page, is drawn again. */
 	run_screen->changed = 1;
