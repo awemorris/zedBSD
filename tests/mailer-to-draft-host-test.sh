@@ -62,12 +62,12 @@ compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/o
 	"$U/mailer/writing.c" "$U/mailer/restore.c" "$U/mailer/parts.c"
 compile ml "$STRICT" "$U/mailsync/draft.c" "$U/mailsync/send.c"
 compile ml "$STRICT" "$U/mailer/compose.c"
-# What the removal of an account counts (keep.c); its folder of kept mail is left out by the link.
+# What the removal of an account counts and keeps (keep.c); what it needs no more of is left out by the link.
 compile keep "$STRICT -Wno-format-truncation -ffunction-sections" "$U/mailsync/keep.c"
 compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h" \
 	"$U/libonline/db.c" "$U/libonline/json.c" "$U/libonline/sync-core.c" "$U/libonline/sync.c" \
 	"$U/libonline/queue.c" "$U/libonline/queue-run.c" "$U/libonline/pending.c" "$U/libonline/words.c" "$U/libonline/stall.c" \
-	"$U/libonline/detail.c" "$U/libonline/control.c" "$U/mediastorage/json.c" src/libc/openbsd-sha2.c
+	"$U/libonline/detail.c" "$U/libonline/control.c" "$U/libonline/keep.c" "$U/mediastorage/json.c" src/libc/openbsd-sha2.c
 # The Outbox's test is taken in whole; its functions that this test does not use are let be.
 compile test "$TEST_FLAGS -Wno-unused-function" tests/mailer-to-draft-host-test.c
 compile ml "$STRICT -Wno-format-truncation -Dmain=mailer_main -DML_CHECK_MS=2000" "$U/mailer/main.c"

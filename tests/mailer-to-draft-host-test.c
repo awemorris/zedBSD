@@ -21,6 +21,8 @@
 #include "userland/desktop/mailer/parts.h"
 #include "userland/desktop/mailsync/keep.h"
 
+#include <dirent.h>
+
 /* The bytes of the files attached to the messages of the round trip. */
 #define TRIP_BINARY_BYTES	10000U
 
@@ -122,6 +124,7 @@ static void window_moving_row(void);
 static void window_twice(void);
 static void window_account_leaving(void);
 static void removal_counts(const struct resident *resident, uint32_t sends, uint32_t drafts);
+static void removal_keeps(const struct resident *resident);
 
 int
 __wrap_main(
@@ -999,7 +1002,8 @@ window_unsure(void)
 	window_look();
 	CHECK(words_hold("It is not known whether this was sent."));
 	count = moved_drafts(&account, &unsure, &naming);
-	CHECK(count >= 1U && unsure == 1 && naming == 0U);
+	CHECK(count == 1U && unsure == 1 && naming == 0U);
+	removal_keeps(&resident);
 	window_case_end(&account);
 }
 
@@ -1154,9 +1158,11 @@ window_account_leaving(void)
 	lose_requests = -1;
 	moved_press(mail, &resident, "lost l");
 	removal_counts(&resident, 1U, 0U);
+	removal_keeps(&resident);
 	lose_requests = 0;
 	window_for(5000);
 	removal_counts(&resident, 0U, 1U);
+	removal_keeps(&resident);
 	window_case_end(&account);
 }
 
@@ -1189,6 +1195,59 @@ removal_counts(
 	CHECK(found_sends == sends && found_drafts == drafts);
 }
 
+/* The removal of the account keeping what is not sent: one file, saying it may have been sent. */
+static void
+removal_keeps(
+	const struct resident *resident)
+{
+	char parent[PATH_MAX];
+	char name[256];
+	char path[PATH_MAX + 512];
+	static char text[65536];
+	struct ol_unsent unsent;
+	const char *mark;
+	struct dirent *entry;
+	DIR *folder;
+	FILE *file;
+	size_t length;
+	unsigned files;
+	unsigned marked;
+	int error;
+
+	/* Counted first, as the removal does; the counted drafts are those kept. */
+	error = mail_unsent((struct ol_worker *)(void *)resident->account, &unsent);
+	CHECK(error == 0);
+	error = mail_keep((struct ol_worker *)(void *)resident->account, parent, sizeof(parent), name, sizeof(name));
+	CHECK(error == 0 && name[0] != '\0');
+	if (error != 0 || name[0] == '\0')
+		return;
+	(void)snprintf(path, sizeof(path), "%s/%s", parent, name);
+	folder = opendir(path);
+	CHECK(folder != NULL);
+	if (folder == NULL)
+		return;
+	files = 0U;
+	marked = 0U;
+	for (entry = readdir(folder); entry != NULL; entry = readdir(folder)) {
+		if (entry->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path), "%s/%s/%s", parent, name, entry->d_name);
+		file = fopen(path, "rb");
+		CHECK(file != NULL);
+		if (file == NULL)
+			continue;
+		length = fread(text, 1U, sizeof(text) - 1U, file);
+		(void)fclose(file);
+		text[length] = '\0';
+		files++;
+		mark = strstr(text, "X-Keiland-Unsure: 1");
+		if (mark != NULL)
+			marked++;
+	}
+	(void)closedir(folder);
+	CHECK(files == 1U && marked == 1U);
+}
+
 /* The account's table, queue and directory, as a worker of the resident gives them. */
 struct ol_db *
 ol_worker_db(
@@ -1209,6 +1268,35 @@ ol_worker_directory(
 	const struct ol_worker *worker)
 {
 	return ((const struct test_account *)(const void *)worker)->path;
+}
+
+const struct ol_account *
+ol_worker_account(
+	const struct ol_worker *worker)
+{
+	static const struct ol_account account = { "acct-a", 1U, 0U, 0U, "me@example.com" };
+
+	(void)worker;
+	return &account;
+}
+
+struct ol_cancel *
+ol_worker_cancel(
+	struct ol_worker *worker)
+{
+	(void)worker;
+	return NULL;
+}
+
+void
+ol_worker_progress(
+	struct ol_worker *worker,
+	int64_t done,
+	int64_t total)
+{
+	(void)worker;
+	(void)done;
+	(void)total;
 }
 
 /* A draft stored, stopped before or after as the run says. */
