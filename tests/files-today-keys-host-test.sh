@@ -55,7 +55,7 @@ compile test "$FILES_FLAGS -Wdeclaration-after-statement" \
 compile fm "$FILES_FLAGS" \
 	"$F/work.c" "$F/read.c" "$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 	"$F/mime.c" "$F/places.c" "$F/cloud-none.c" "$F/devices.c" "$F/mounts.c" \
-	"$F/ui-input.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
+	"$F/ui-input.c" "$F/suggest.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
 	"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \
 	"$F/ui-preview.c" "$F/ui-info.c" "$F/ui-help.c" "$F/ui-home.c" \
 	"$F/ui-search.c" "$F/ui-drag.c" "$F/touch.c" "$U/artwork/mark.c"
