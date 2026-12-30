@@ -1478,7 +1478,7 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
-With `BROWSER_CANVAS_FILLS=on` (off otherwise), a record keeps a gradient's
+Unless `BROWSER_CANVAS_FILLS=off`, a record keeps a gradient's
 fill as what it paints from: a run of quads with the gradient's geometry, the
 global alpha and the ramp of its stops (2048 premultiplied colors, made once
 for a gradient and shared by equal ones). The CPU colors such a run pixel by
