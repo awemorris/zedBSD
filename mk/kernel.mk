@@ -609,6 +609,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/video/vp9-picture.c \
 	src/drivers/gpu/video/vp9-tables.c \
 	src/drivers/gpu/video/vp9-hcp.c \
+	src/drivers/gpu/video/vp9-entropy.c \
 	src/drivers/generic/backlight.c
 KERN_CPPFLAGS += \
 	-DCONFIG_GPU_JOB_RESERVATION_MS=$(CONFIG_GPU_JOB_RESERVATION_MS) \
