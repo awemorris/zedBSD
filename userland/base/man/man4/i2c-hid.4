@@ -71,7 +71,8 @@ The input event device of a touch pad or screen is a node of the form
 .BR devfs (4)).
 .TP
 .BI /dev/input/event N
-Mode 0640, owner root, group 0.
+Owner root, group 0; the mode follows the way of logging in (see
+.BR devfs (4)).
 .SH DIAGNOSTICS
 .TP
 .BI "i2c-hid: " path " " vvvv : pppp " at 0x" aa " on " bus ": " name ", " n " fingers, " b " buttons"

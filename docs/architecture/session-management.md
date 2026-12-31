@@ -134,6 +134,18 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      (`/run/user/<uid>/rdp-<pid>.XXXXXX`) after it has become the user, under a name
      that was not there before.
    - Opens an IPC control descriptor (`control_fd`) to monitor the session's readiness.
+   - The input event nodes are not handed to the user. On a machine that boots
+     with `login=graphical`, devfs makes them root's alone (mode `0600`) from the
+     start, so they are so before `sessiond` runs and when a device is plugged
+     in; `sessiond` opens them for the compositor that holds the seat and sets
+     the same mode when it takes the seat.
+   - What was opened before is taken back: the device the login screen is given,
+     or a session that no login screen precedes (the automatic login, a session
+     started again after a crash), is made that compositor's only open
+     (`EVIOCREVOKEOTHERS`), so other processes that hold it open read nothing
+     more. A session started from the login screen is not, as the two read side
+     by side for a moment while the display is handed over; the login screen's
+     own hand-over already revoked the others.
 2. **Executing the Session Script**:
    - Switches UID, GID, and supplementary groups to the authenticated user.
    - Executes `/etc/keiland/session`, which starts `/usr/bin/wayland --session --control-fd=<fd>`
@@ -164,6 +176,56 @@ Once authenticated, `sessiond` launches the user's desktop environment:
      10 seconds) on logout or when no longer wanted.  The daemon of Remote
      Files, `remotefilesd`, is watched in the same way and is started by its
      `held` marker alone.
+5. **Log Out**:
+   - `sessiond` first starts a new greeter, then tells the session to quit
+     (`QUIT`, answered by `RELEASED` within 5 seconds), and tells the greeter to
+     take the display. The greeter shows at once, but its requests for the input
+     devices are held, unread on its seat socket, until the session before has
+     ended.
+   - A session that has not ended 20 seconds after that is killed; one that
+     still cannot be collected 3 seconds later is left behind.
+   - What the session left is then ended: the process group, and every process of
+     the user (not for root), asked with `SIGTERM`, killed with `SIGKILL` after
+     2 seconds, and killed again until none is left, for up to 3 more seconds.
+     This runs as the user in a child. Since the child has the user's identity,
+     its report alone is not taken: when it says that none is left, `sessiond`
+     counts the user's processes itself, as root. The child is run again (up to
+     three times in all) when it does not say that none is left, or the count
+     still finds one or cannot be taken. When none of the runs is confirmed, the
+     log says how many processes are left.
+   - The input devices are then opened for the greeter.
+   - The longest these waits can take, after the display is released (at most
+     5 seconds), is about 40 seconds: 20 + 3 seconds for the session's end, then
+     17 seconds for three runs of the sweep (6, 4 and 4 seconds, and 1 second
+     each to collect a run that had to be killed). The new greeter shows but has
+     no input all that time, and while the sweep runs `sessiond` answers nothing
+     else. This is reached only when the session hangs; an ordinary end takes
+     far less.
+6. **Stop** (`service stop greeter`, a shutdown or a reboot: `init` sends
+   `SIGTERM` and, 5 seconds later, `SIGKILL`):
+   - No more input devices are opened. In a session, the session is sent
+     `SIGTERM`; one that has not ended after 2.5 seconds is killed and waited for
+     0.5 seconds more. What it left is then ended by one run of the sweep that
+     kills at once, at most 1 second, confirmed by the count as at a Log Out.
+   - The devices go back to the console. The event nodes become 0640 again only
+     when nothing of a session before is left; otherwise they stay 0600 and the
+     log says so. A `sessiond` killed before it could finish (a process stuck in
+     the kernel) leaves them 0600.
+   - On the login screen the devices go back before the greeter is ended.
+7. **A session left running** (`sessiond` ended without its session, which
+   still holds the display):
+   - While a session runs, `sessiond` keeps its leader and its user in
+     `/run/session-running` (`PID UID`, root's, mode 0600). `init` removes the
+     file at each boot, so a record never names a process of an earlier boot.
+   - A `sessiond` that finds the record at its start, before the automatic
+     login and the login screen, signals the leader's group only when the
+     process is still that leader (the ID is its session's and its process
+     group's, and its user is the recorded one): `SIGTERM`, then after 20
+     seconds `SIGKILL`, looked at again just before. The user's other processes
+     are then ended as after a Log Out (not for root), whether or not the
+     leader still ran. The session is then recorded as ended in utmpx,
+     `networkd` is told that it closed, and the record is removed.
+   - A `sessiond` told to stop meanwhile leaves the record for the next one.
 
 ---
 
@@ -208,6 +270,10 @@ When `sessiond` exhausts its retry limit or detects that no display is present:
    left and the display driver confirms the boot framebuffer is shown again (the
    console is otherwise left off the display), clears any stuck boot splash, and
    restores kernel console messaging to the framebuffer or VGA text console.
+   `sessiond` also sets the input event nodes that exist to group `wheel`, mode
+   `0640`, the nodes of a console boot, and does the same when it is stopped.
+   It sets `0600` again when it next takes the seat. A node made while the
+   console has the screen still follows the boot parameter.
 3. `sessiond` outputs a clear diagnostic line explaining why the graphical login
    was abandoned (e.g. `sessiond: graphical login unavailable: no display device`).
 4. `sessiond` exits with code 0.

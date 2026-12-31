@@ -307,6 +307,11 @@ struct fm_task {
 	char error_path[FM_OPS_PATH_MAX];
 	int error_changed;
 	int error_cloud_link;
+
+	/* How many of the failures are mounts left where they are (another file system's, so nothing in them is removed), and whether the first is one. */
+	unsigned mount_count;
+	int error_mount;
+
 	int has_away;
 	int cloud_fetching;
 

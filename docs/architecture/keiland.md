@@ -2900,6 +2900,12 @@ a mount, chosen by itself, is removed as anywhere else, and a link to a mount is
 only unlinked. A bind mount of the same file system has the same `st_dev` and is
 not told apart.
 
+The task also counts these failures apart from other `EBUSY` ones (`mount_count`,
+`error_mount`), so that the message says which item is on another disk and that
+it was not deleted or is still in its old place, with how many more there are.
+When other things failed too, the message is the general one, with this reason
+when the first failure was a mount.
+
 ## Files and cloud storage badges
 
 Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
