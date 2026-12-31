@@ -169,6 +169,14 @@ msg	Operation not supported	この操作には対応していません
 msg	File exists	ファイルが既にあります
 # userland/desktop/locale/installer.keys:95
 msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	パーティションテーブルの 2 つの写しの片方が壊れています。ターミナルの「diskpart repair」で直せます。
+# userland/desktop/locale/installer.keys:97
+msg	The security chip did not answer. Choose a PIN instead.	セキュリティチップが応答しませんでした。代わりに PIN を決めてください。
+# userland/desktop/locale/installer.keys:98
+msg	Another system has locked the security chip, so the Secure PIN cannot be used.	ほかのシステムがセキュリティチップに鍵を掛けているため、Secure PIN を使えません。
+# userland/desktop/locale/installer.keys:99
+msg	This security chip cannot hold a Secure PIN.	このセキュリティチップでは Secure PIN を使えません。
+# userland/desktop/locale/installer.keys:100
+msg	The security chip takes no new PIN for now. Choose a PIN instead.	セキュリティチップは今は新しい PIN を受け付けません。代わりに PIN を決めてください。
 # userland/desktop/installer/flow.c:164, userland/desktop/installer/flow.c:179, userland/desktop/installer/flow.c:1262
 msg	The installer's helper did not answer.	インストーラの補助プログラムが応答しませんでした。
 # userland/desktop/installer/flow.c:195
@@ -251,6 +259,8 @@ msg	Restart	再起動
 msg	Back	戻る
 # userland/desktop/installer/screens.c:334
 msg	Next	次へ
+# userland/desktop/installer/screens.c:444
+msg	I Wrote It Down	書き留めました
 # userland/desktop/installer/screens.c:478
 msg	Cancel the installation?	インストールをキャンセルしますか？
 # userland/desktop/installer/screens.c:479
@@ -413,6 +423,8 @@ msg	Computer's name	コンピュータ名
 msg	Log in automatically	自動でログイン
 # userland/desktop/installer/screens.c:1887
 msg	The user is an administrator of the installed system (the wheel group).	このユーザーはインストールしたシステムの管理者（wheel グループ）になります。
+# userland/desktop/installer/screens.c:2057
+msg	Setting up the security chip. This can take a few seconds...	セキュリティチップを設定しています。数秒かかることがあります...
 # userland/desktop/installer/screens.c:1949
 msg	New PIN	新しい PIN
 # userland/desktop/installer/screens.c:1952
@@ -423,6 +435,16 @@ msg	Type it once more.	もう一度入力してください。
 msg	Use four to six digits.	4〜6 桁の数字にしてください。
 # userland/desktop/installer/screens.c:1991
 msg	The two do not match. Choose again.	2 つの入力が一致しません。もう一度決めてください。
+# userland/desktop/installer/screens.c:2178, userland/desktop/installer/screens.c:2179
+msg	Use a PIN Instead	代わりに PIN を使う
+# userland/desktop/installer/screens.c:2266
+msg	A recovery code comes next. SSH and the text screen take no password.	次に復旧コードを表示します。SSH と文字の画面ではパスワードでサインインできません。
+# userland/desktop/installer/screens.c:2271
+msg	Go without a password	パスワードを使わない
+# userland/desktop/installer/screens.c:2278
+msg	It also works for SSH and the text screen.	SSH と文字の画面でも使えます。
+# userland/desktop/installer/screens.c:2281
+msg	Choose a password	パスワードを決める
 # userland/desktop/installer/screens.c:2095, userland/desktop/installer/screens.c:2637
 msg	Password	パスワード
 # userland/desktop/installer/screens.c:2095
@@ -445,12 +467,18 @@ msg	Loader	ローダ
 msg	logs in automatically	自動でログイン
 # userland/desktop/installer/screens.c:2234, userland/desktop/installer/screens.c:2629
 msg	User	ユーザー
+# userland/desktop/installer/screens.c:2531
+msg	Secure PIN and a password	Secure PIN とパスワード
+# userland/desktop/installer/screens.c:2533
+msg	Secure PIN, no password	Secure PIN、パスワードなし
 # userland/desktop/installer/screens.c:2235
 msg	Sign-in	サインイン
 # userland/desktop/installer/screens.c:2235
 msg	PIN and a password	PIN とパスワード
 # userland/desktop/installer/screens.c:2236
 msg	Root	root
+# userland/desktop/installer/screens.c:2539
+msg	Locked.	鍵を掛けます。
 # userland/desktop/installer/screens.c:2236
 msg	Locked. Use sudo.	鍵を掛けます。管理には sudo を使います。
 # userland/desktop/installer/screens.c:2243
@@ -535,8 +563,18 @@ msg	The user and the computer's name	ユーザーとコンピュータ名
 msg	Choose a PIN	PIN を決める
 # userland/desktop/installer/screens.c:2634
 msg	Four to six digits to sign in with.	サインインに使う 4〜6 桁の数字です。
+# userland/desktop/installer/screens.c:2943
+msg	Choose a Secure PIN	Secure PIN を決める
+# userland/desktop/installer/screens.c:2944
+msg	Four to six digits to sign in with. This computer's security chip protects them.	サインインに使う 4〜6 桁の数字です。このコンピュータのセキュリティチップが守ります。
 # userland/desktop/installer/screens.c:2638
 msg	For SSH, the text screen, and when the PIN cannot be used.	SSH と文字の画面、PIN が使えない時に使います。
+# userland/desktop/installer/screens.c:2951
+msg	With the Secure PIN, a password is not required.	Secure PIN を使うので、パスワードは無くてもかまいません。
+# userland/desktop/installer/screens.c:2954
+msg	Your recovery code	復旧コード
+# userland/desktop/installer/screens.c:2955
+msg	Write this code down. It is the only way in when the security chip stops working, and it is not shown again.	このコードを書き留めてください。セキュリティチップが動かなくなった時に入る唯一の手段で、二度と表示しません。
 # userland/desktop/installer/screens.c:2641
 msg	Confirm	最終確認
 # userland/desktop/installer/screens.c:2642
