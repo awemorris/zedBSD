@@ -891,7 +891,7 @@ amdrdna_mode_set(
 	amdrdna_memory_display_start(device);
 
 	/* Says how it went. */
-	amdrdna_mark("mode set ok %ux%u@%u.%03u pclk=%ukHz (was %ux%u) start=%u frames=%u underflow=0 crc=%08x/%08x",
+	amdrdna_note("mode set ok %ux%u@%u.%03u pclk=%ukHz (was %ux%u) start=%u frames=%u underflow=0 crc=%08x/%08x",
 	    timing->width,
 	    timing->height,
 	    (unsigned)(timing->refresh_millihz / 1000U),
@@ -1075,7 +1075,7 @@ amdrdna_mode_clock_levels(
 	/* The power side's levels: the highest is the ceiling. */
 	if (error == 0) {
 		device->display.clock_ceiling_khz = highest * 1000U;
-		amdrdna_mark("display clock levels: %u from %u to %uMHz", (unsigned)count, (unsigned)lowest, (unsigned)highest);
+		amdrdna_note("display clock levels: %u from %u to %uMHz", (unsigned)count, (unsigned)lowest, (unsigned)highest);
 		return;
 	}
 
@@ -1541,7 +1541,7 @@ modeset_clocks_raise(
 	}
 
 	/* Says what the clocks run at now. */
-	amdrdna_mark("display clocks raised: display %u -> %ukHz, pipe %u -> %ukHz, word 0x%08x",
+	amdrdna_note("display clocks raised: display %u -> %ukHz, pipe %u -> %ukHz, word 0x%08x",
 	    (unsigned)now.display_khz,
 	    (unsigned)input->display_khz,
 	    (unsigned)now.pipe_khz,
