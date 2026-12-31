@@ -26,7 +26,7 @@ cc=${CC:-clang}
 directory=userland/desktop/libbrowser
 includes="-I. -I$directory"
 cflags="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread"
-wrapped="wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c base/vector.c"
+wrapped="wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/call.c wgsl/construct.c wgsl/access.c wgsl/statement.c wgsl/value.c wgsl/scalar.c wgsl/half.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 
 # The libFuzzer run: everything compiled for coverage, from a few modules and a dictionary.
@@ -42,9 +42,11 @@ if [ -n "$fuzz" ]; then
 	printf 'fn f(a: i32, b: vec3f, m: mat2x3f) { _ = a / 2 + 1; _ = b * 2 - b; _ = a << 3u; _ = !(a > 0) || a == 1; }' >"$work/corpus/d"
 	printf 'var<private> v: i32; fn g() { const k = 4; let l: i32 = v; _ = l %% k + v; const_assert k %% 3 == 1; }' >"$work/corpus/e"
 	printf 'struct S { a: vec3f, b: array<i32, 4> } var<storage, read_write> s: S; fn f(p: ptr<function, i32>) -> i32 { let q = &s.b; var x = 1; x += 2; x++; s.a.x = 1.0; (*q)[x] = *p; switch x { case 1, 2: {} default: {} } if x > 0 { return 1; } return s.b[0]; }' >"$work/corpus/f"
+	printf 'struct S { a: vec3f, b: array<i32, 2> } const t = array(vec2f(0, 1), vec2(2.5, 3)); const s = S(vec3(1), array(1, 2)); const u = bitcast<u32>(1.0f) + u32(2i); @must_use fn g(x: f32) -> i32 { return i32(x); } fn f(x: f32) { let y = g(x); _ = array(y, 1)[0] + bitcast<vec2<i32>>(vec2(x, 1.0)).x; _ = mat2x2f(mat2x2(1, 2, 3, 4)); _ = vec4(1, vec2(x), 2); }' >"$work/corpus/g"
 	: >"$work/dict"
 	for word in if else while for loop continuing break switch case default return fn struct storage read_write function ptr '.' '[' ']' '++' '--' '+=' xyz rgba p q x s m \
 		alias const override var let const_assert i32 u32 f32 bool true false vec2f vec3f mat2x3f array \
+		vec2 vec3 vec4 mat2x2 bitcast '@must_use' abs S g \
 		'@align' '@size' 0 1 2 31 32 4294967295u 2147483647i 9223372036854775807 1.5 2.0f 1e38f n o v a b \
 		'+' '-' '*' '/' '%' '==' '!=' '<=' '>=' '&' '|' '^' '<<' '>>' '&&' '||' '!' '~' '<' '>' '(' ')' \
 		'{' '}' ';' ':' ',' '='; do
