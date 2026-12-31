@@ -16,15 +16,19 @@
  *   Cr = ( 32768 R - 29763 G -  3005 B + (128 << 16) + 32768) >> 16
  *
  * each kept in 0 to 255, the chroma from the mean of 2 by 2 pixels, rounded.
- * The expected values are computed by hand from these lines.
+ * The expected values are computed by hand from these lines.  The terminal's
+ * conversion back (apps/terminal/common/rdp-h264sw.c) then gives each of
+ * 4096 colours back within one step.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
- *    -Wl,--gc-sections -I. -Iuserland/desktop/wayland tests/wayland-i420-host-test.c \
- *    userland/desktop/wayland/remote-encoder.c -o build/tmp/wayland-i420-host-test && \
+ *    -Wl,--gc-sections -I. -Iapps/terminal/common -Iuserland/desktop/wayland tests/wayland-i420-host-test.c \
+ *    userland/desktop/wayland/remote-encoder.c apps/terminal/common/rdp-h264sw.c -o build/tmp/wayland-i420-host-test && \
  *    build/tmp/wayland-i420-host-test
  */
 
 #include "userland/desktop/wayland/remote-encoder.h"
+
+#include "apps/terminal/common/rdp-decoder.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +71,8 @@ static void test_grays(void);
 static void test_pure_colours(void);
 static void test_mean(void);
 static void test_odd_size(void);
+static void test_round_trip(void);
+static int near(uint32_t pixel, unsigned red, unsigned green, unsigned blue);
 
 /*
  * Runs every case.
@@ -79,6 +85,7 @@ main(
 	test_pure_colours();
 	test_mean();
 	test_odd_size();
+	test_round_trip();
 
 	/* Reports whether every check held. */
 	if (failures != 0U) {
@@ -259,4 +266,62 @@ test_odd_size(void)
 			untouched = 0;
 	}
 	check("nothing past the chroma", untouched);
+}
+
+/* Every colour in steps of 17 comes back within one step from the terminal's conversion. */
+static void
+test_round_trip(
+	void)
+{
+	struct rdp_colour colour;
+	uint8_t pixels[2U * 2U * 4U];
+	uint8_t picture[6];
+	uint32_t back;
+	unsigned red;
+	unsigned green;
+	unsigned blue;
+	unsigned at;
+	unsigned far;
+
+	rdp_colour_choose(1U, 1, &colour);
+	far = 0U;
+	for (red = 0U; red < 256U; red += 17U) {
+		for (green = 0U; green < 256U; green += 17U) {
+			for (blue = 0U; blue < 256U; blue += 17U) {
+				for (at = 0U; at < 4U; at++)
+					put_pixel(pixels + at * 4U, 0, (uint8_t)red, (uint8_t)green, (uint8_t)blue);
+				load(pixels, 2U, 2U, 0, picture, sizeof(picture));
+				back = rdp_colour_pixel(&colour, picture[0], picture[4], picture[5]);
+				if (!near(back, red, green, blue))
+					far++;
+			}
+		}
+	}
+	if (far != 0U)
+		printf("%u colours came back too far\n", far);
+	check("round trip", far == 0U);
+}
+
+/* Reports whether each channel of pixel is within one of the colour. */
+static int
+near(
+	uint32_t pixel,
+	unsigned red,
+	unsigned green,
+	unsigned blue)
+{
+	int difference;
+
+	difference = (int)((pixel >> 16) & 0xFFU) - (int)red;
+	if (difference < -1 || difference > 1)
+		return 0;
+	difference = (int)((pixel >> 8) & 0xFFU) - (int)green;
+	if (difference < -1 || difference > 1)
+		return 0;
+	difference = (int)(pixel & 0xFFU) - (int)blue;
+	if (difference < -1 || difference > 1)
+		return 0;
+
+	/* Succeeded: the pixel is the colour. */
+	return 1;
 }
