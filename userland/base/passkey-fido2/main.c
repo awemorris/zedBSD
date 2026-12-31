@@ -958,8 +958,9 @@ main_change(
 	version = passkey_record_version(main_text, length);
 	if (error == 0 && version > PASSKEY_VERSION)
 		error = EROFS;
+	/* No longer than what can be read again: a file that fills MAIN_FILE_MAX is refused. */
 	if (error == 0)
-		error = passkey_record_edit(main_text, length, name, "fido2", field, added, main_output, sizeof(main_output), &written);
+		error = passkey_record_edit(main_text, length, name, "fido2", field, added, main_output, MAIN_FILE_MAX - 1U, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, main_output, written);
 
@@ -1614,8 +1615,9 @@ main_options_reset(
 	added = line;
 	if (defaults)
 		added = NULL;
+	/* No longer than what can be read again: a file that fills MAIN_FILE_MAX is refused. */
 	if (error == 0)
-		error = passkey_record_replace(main_text, length, name, "options", added, main_output, sizeof(main_output), &written);
+		error = passkey_record_replace(main_text, length, name, "options", added, main_output, MAIN_FILE_MAX - 1U, &written);
 	if (error == 0)
 		error = account_file_write(PASSKEY_FILE, 0600, main_output, written);
 

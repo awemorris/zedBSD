@@ -798,6 +798,20 @@ menu_partition_name(
 }
 
 /*
+ * Writes a file's date as the lists show it: with the time this year, with the
+ * year otherwise.
+ */
+void
+menu_date(
+	const struct zbl_menu *menu,
+	struct menu_text *text,
+	int64_t modified)
+{
+	/* The same form as the items of the lists. */
+	date_append(menu, text, modified);
+}
+
+/*
  * Writes what is shown at the right of an item.
  */
 void
