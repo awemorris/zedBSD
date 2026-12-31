@@ -1089,6 +1089,7 @@ page_destroy(
 	page_styles_retired_release(page);
 	css_engine_destroy(page->query_css);
 	css_motions_destroy(page->motions);
+	page_timeline_table_release(&page->timelines);
 	page_box_index_release(page);
 	page_sheets_release(page);
 	page_render_block_release(page);
@@ -14159,6 +14160,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
+	page->timelines.serial = 0;
 	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)

@@ -1233,6 +1233,18 @@ struct page_anchor {
 	uint64_t path;			/* what of its style and its ancestors' says a move is the page's own */
 };
 
+/*
+ * The names the boxes of a layout give their scroll timelines, and the
+ * elements whose timeline-scope holds names (timeline.c).  Its elements are
+ * only to be read while the layout it was gathered of stands: serial is that
+ * layout's (0: to be gathered again).
+ */
+struct page_timeline_table {
+	struct wb_vector definers;
+	struct wb_vector scopes;
+	uint32_t serial;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1263,6 +1275,8 @@ struct page {
 	struct css_motions *motions;
 	/* The search in the page browser_view_find asked for (find.c; NULL when there is none). */
 	struct page_find *find;
+	/* The names the layout gives the scroll timelines of the page's own animations. */
+	struct page_timeline_table timelines;
 	/* The engine css took the place of, kept until a layout is made of css, for what the styles changed from (NULL for none). */
 	struct css_engine *retired_css;
 	struct text_system text;
@@ -3294,6 +3308,7 @@ int page_timelines_settle(struct page *page);
 int page_child_timelines_settle(struct page *page, struct bind_window *window, const struct layout_tree *tree, double width, double height, double zoom);
 void page_timelines_changed(void *context, unsigned count);
 void page_child_timelines_changed(void *context, unsigned count);
+void page_timeline_table_release(struct page_timeline_table *table);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
 int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree, double width, double height, double zoom);
 void page_snap_forget(struct page *page);

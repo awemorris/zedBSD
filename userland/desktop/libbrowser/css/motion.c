@@ -6735,8 +6735,8 @@ motion_timelines_drop_tree(
 				continue;
 			if (state->source->node.document != record->element->node.document ||
 			    dom_is_host_including_inclusive_ancestor(node, &state->source->node)) {
+				/* The sample is kept until then, so that the next layout sees what changed. */
 				state->source = NULL;
-				state->active = 0;
 				state->laid_serial = 0;
 			}
 		}
@@ -9441,8 +9441,9 @@ motion_timeline_shows(
 	float progress;
 	int phase;
 
+	/* One with no time now shows nothing: a change when it showed a value. */
 	if (!motion_clock_ticking(clock) && !clock->has_held)
-		return 0;
+		return clock->shown_phase != 0 ? 1 : 0;
 	start = clock->start;
 	if (clock->timeline->aligned && !clock->has_held)
 		start = motion_clock_rate(clock) < 0.0 ? clock->timeline->range_end : clock->timeline->range_start;
@@ -9527,6 +9528,7 @@ css_motions_timelines_sample(
 
 			/* After a layout, a scroll alone waits for the next frame. */
 			if (phase != 0 && state->sampled && measured.active == state->active &&
+			    measured.source == state->source && measured.document == state->document && measured.horizontal == state->horizontal &&
 			    fabs(measured.origin - state->origin) <= 0.01 && fabs(measured.range - state->range) <= 0.01) {
 				*state = measured;
 				continue;
