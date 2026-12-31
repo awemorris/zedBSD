@@ -240,8 +240,8 @@ gpu_body_of(
 }
 
 /*
- * Gives the device's body of an object of the kind of a device or of one made
- * of it; NULL when the device is a husk.
+ * Gives the device's body of a device or of an object made of it; NULL when
+ * the device is a husk.
  */
 struct gpu_body *
 gpu_device_of(

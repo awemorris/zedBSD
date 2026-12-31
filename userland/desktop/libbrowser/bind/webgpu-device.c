@@ -1637,6 +1637,8 @@ gpu_device_put(
 		free(names);
 		return ENOMEM;
 	}
+
+	/* Each limit given, with its name. */
 	length = 0U;
 	count = 0U;
 	for (index = 0U; index < request->limits.count; index++) {
