@@ -6,7 +6,9 @@ login \- begin a session on the system
 .SH DESCRIPTION
 Ask for a user name (unless \fIname\fR is given; an empty line asks again) and a password, and start a login shell for the user. \fBlogin\fR must be run by the superuser, as \fBgetty\fR runs it.
 .PP
-An account may log in when it is in both the password and shadow databases, its shadow entry is not locked (beginning with \fB!\fR or \fB*\fR), its expiry day has not come (see \fBshadow\fR(5)), and the password matches: an empty shadow password accepts only an empty password; any other accepts the password whose \fBcrypt\fR hash is stored. The password is overwritten in memory whatever the answer. On failure, \fBlogin\fR writes \fBLogin incorrect\fR and exits; for an expired account the system log (facility \fBauth\fR) says why.
+An account without a password (its shadow entry is exactly \fB*passkey\fR) that has not expired and has a user ID of 1000 or more is asked for its \fBSecure PIN or recovery code\fR instead. Four to six digits are taken as the PIN, anything else as a recovery code, which may be typed with or without spaces and hyphens and in small letters. What is typed is not shown, and \fBpasskey\fR(8) checks it. A wrong one writes \fBLogin incorrect\fR; a PIN turned off after too many wrong ones, a security chip that cannot be used and a check that is busy are said instead. A security key is not asked for.
+.PP
+An account may log in when it is in both the password and shadow databases, its shadow entry is not locked (beginning with \fB!\fR or \fB*\fR; \fB*passkey\fR is not a lock, as above), its expiry day has not come (see \fBshadow\fR(5)), and the password matches: an empty shadow password accepts only an empty password; any other accepts the password whose \fBcrypt\fR hash is stored. The password is overwritten in memory whatever the answer. On failure, \fBlogin\fR writes \fBLogin incorrect\fR and exits; for an expired account the system log (facility \fBauth\fR) says why.
 .PP
 On success a child process runs the user's shell (\fB/bin/sh\fR if the account has none) as a login shell, named \fB\-sh\fR, with the user's group list, group ID and user ID, the home directory as the working directory (\fB/\fR if it cannot be entered), and a new environment holding \fBHOME\fR, \fBUSER\fR, \fBLOGNAME\fR, \fBSHELL\fR and \fBPATH\fR. The session is recorded in the user accounting database.
 .SH FILES
@@ -27,5 +29,6 @@ The login failed, or the command was not run by the superuser.
 .BR getty (8),
 .BR su (1),
 .BR passwd (1),
+.BR passkey (8),
 .BR sh (1),
 .BR shadow (5)
