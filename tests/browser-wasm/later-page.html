@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  later.js in a window, and then in a Worker.
+-->
+<html><body>
+<script src="later-modules.js"></script>
+<script src="later.js"></script>
+<script>
+var worker = new Worker('later.js');
+worker.onmessage = function (event) {
+	console.log(event.data);
+};
+worker.onerror = function (event) {
+	console.log('WASMLATER FAIL worker error ' + event.message);
+};
+</script>
+</body></html>
