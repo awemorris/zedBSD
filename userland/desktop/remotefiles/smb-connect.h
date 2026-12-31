@@ -35,7 +35,7 @@ struct rf_smb_server {
  * call->detail.
  */
 int rf_smb_connect(const struct rf_target *target, const struct rf_asker *asker, struct rf_call *call, struct rf_smb_server **server);
-void rf_smb_disconnect(struct rf_smb_server *server);	/* no request is under way */
+void rf_smb_disconnect(struct rf_smb_server *server);	/* no request is under way; its session is ended by the next sign-in */
 
 /*
  * The facts of a path in the server's tree.  A symbolic link or a junction
