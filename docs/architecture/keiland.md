@@ -2853,6 +2853,30 @@ Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
 thumbnails when size and modification time match); the preview pane displays a
 **Download Now** button for `AWAY` files.
 
+## Files and servers
+
+Files follows Remote Files' daemon (`remote`) through a second `ol_watch`
+(`userland/desktop/files/servers.c`), apart from the cloud's so that neither
+holds the other back; `cloud.c`'s begin, tick and end drive both. While the
+daemon runs and has registrations, the sidebar has a Servers group after Cloud
+and before Locations, one row a registration in the daemon's order, under the
+name the user gave it; a mounted server is not listed again under Locations.
+Without a registration or without the daemon the group and its title are not
+shown. A row is quiet while the server is not mounted, and then takes no drop.
+Its right end shows the failed mark for a failed connection, a question or
+blocked changes, else the syncing mark while connecting or while changes wait
+to be sent; a mounted server that is offline is quiet with no mark.
+
+The daemon's list of mounts (`MOUNTS`) is put into the table of mounts
+(`mounts.c`) before the sidebar is filled, so a mounted server counts as
+served by another machine from that moment, before the desktop's next answer
+lists it, and no place, favorite or row asks its file system anything.
+`fm_mounts_server` judges, by the text of the path alone, whether a path is in
+a server's mount and whether that mount takes changes (only when the daemon
+says `writable`); a path it cannot judge, one with `.` or `..`, one inside a
+deeper mount, or any path before the desktop's first answer, is not a
+server's.
+
 ## Related documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)

@@ -31,6 +31,8 @@ msg	Devices	设备
 # userland/desktop/locale/files.keys:18
 msg	Cloud	云端
 # userland/desktop/locale/files.keys:19
+msg	Servers	服务器
+# userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	尚未下载到此计算机
 # userland/desktop/locale/files.keys:20
 msg	Syncing	正在同步
