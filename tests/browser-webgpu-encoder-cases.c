@@ -204,7 +204,11 @@ static int
 submitted(
 	uint64_t serial)
 {
-	return fixture.null.serial == serial;
+	/* The null backend moves its serial on by one at each submit. */
+	if (fixture.null.serial != serial)
+		return 0;
+
+	return 1;
 }
 
 /* The boundaries of the offsets and the size of copyBufferToBuffer, between two buffers of 64 bytes. */
@@ -267,7 +271,9 @@ check_copy_ranges(
 			test_check("the steps of a copy", commands->steps.steps.count == expected);
 			if (commands->steps.steps.count == 1) {
 				step = wb_vector_at(&commands->steps.steps, 0);
-				is = step->kind == WEBGPU_STEP_COPY_BUFFER && step->u.copy.source_offset == item->source_offset;
+				is = 1;
+				if (step->kind != WEBGPU_STEP_COPY_BUFFER || step->u.copy.source_offset != item->source_offset)
+					is = 0;
 				if (item->has_size == 0 && step->u.copy.size != 64U - item->source_offset)
 					is = 0;
 				test_check("the step holds the copy", is != 0);
