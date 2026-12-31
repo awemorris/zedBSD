@@ -2196,7 +2196,9 @@ layout_paint_map_plain(
 	const struct layout_box *box,
 	const struct layout_paint_map *map)
 {
+	const struct layout_box *child;
 	float larger;
+	int blank;
 
 	/* A perspective, or a move about the eye that the painting of items one by one does not make. */
 	if (map->e != 0.0f || map->f != 0.0f || map->g != 0.0f || map->h != 0.0f)
@@ -2208,10 +2210,17 @@ layout_paint_map_plain(
 	if (map->a < 0.0f || map->d < 0.0f)
 		return 0;
 
-	/* Two factors, over something that may be text. */
+	/* About the same factor on both axes. */
 	larger = fmaxf(map->a, map->d);
-	if (box->first_child != NULL && fabsf(map->a - map->d) > 0.01f * larger)
-		return 0;
+	if (fabsf(map->a - map->d) <= 0.01f * larger)
+		return 1;
+
+	/* Two factors, over something that may be text (the spaces between a box's tags paint nothing). */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		blank = box_is_whitespace(child);
+		if (!blank)
+			return 0;
+	}
 
 	/* Succeeded: a plain scale. */
 	return 1;
@@ -7290,6 +7299,11 @@ box_transition_pseudo(
 	int *error)
 {
 	struct layout_box *box;
+
+	/* The time a script set to its animations is shown by a paused one too. */
+	if (name != NULL && pseudo >= CSS_PSEUDO_ELEMENT_VT_GROUP && pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW &&
+	    name->elapsed_set[pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP])
+		siblings |= CSS_VT_TIMED;
 
 	*error = css_engine_compute_vt_pseudo(css, element, pseudo, name != NULL ? name->name : NULL, name != NULL ? name->classes : NULL, siblings,
 	    layout_transition_elapsed(tree->transition, name, pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP), parent_style, style);

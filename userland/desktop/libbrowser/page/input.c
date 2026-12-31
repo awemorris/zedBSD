@@ -168,6 +168,7 @@ static int input_equal_folded(const struct vm_string *string, const char *ascii)
 static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
+static int input_canvas_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static int input_rendered(struct page *page, const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
@@ -5818,7 +5819,8 @@ input_frame_shown(
  * that visibility does not hide (an SVG element is drawn with the picture
  * of its outermost svg, an area with its img, input_box_node).  One in the
  * content that content-visibility auto skips now is drawn when it would be
- * with that content shown (page_auto_shown).
+ * with that content shown (page_auto_shown), and one inside a drawn canvas,
+ * which stands for what the canvas shows, when it would have a box.
  */
 static int
 input_rendered(
@@ -5838,6 +5840,11 @@ input_rendered(
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
 	if (box == NULL) {
+		/* The content of a canvas has no boxes. */
+		shown = input_canvas_rendered(page, tree, node);
+		if (shown)
+			return 1;
+
 		/* One without a box is not drawn, unless content-visibility auto skips it (the focus shows it), as it does in the page's own document only. */
 		if (tree != &page->layout)
 			return 0;
@@ -5853,6 +5860,61 @@ input_rendered(
 
 	/* The element is drawn. */
 	return 1;
+}
+
+/*
+ * Tells whether an element without a box is in the content of a canvas that is
+ * drawn, and would be drawn itself: nothing from it up to the canvas has no
+ * display, and visibility does not hide it.
+ */
+static int
+input_canvas_rendered(
+	struct page *page,
+	const struct layout_tree *tree,
+	const struct dom_node *node)
+{
+	const struct dom_node *canvas;
+	const struct dom_node *walk;
+	const struct layout_box *box;
+	struct css_style *style;
+	int found;
+	int shown;
+	int error;
+
+	/* The nearest canvas around an element. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	canvas = dom_flat_parent(node);
+	found = 0;
+	while (canvas != NULL && !found) {
+		found = dom_element_is(canvas, DOM_NS_HTML, DOM_TAG_CANVAS);
+		if (!found)
+			canvas = dom_flat_parent(canvas);
+	}
+	if (!found)
+		return 0;
+
+	/* The canvas has a box. */
+	box = layout_box_of(tree, canvas);
+	if (box == NULL)
+		return 0;
+
+	/* The styles of the element and of what is between the two, which the layout made no boxes of. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	shown = 1;
+	for (walk = node; walk != canvas && shown; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		error = page_computed_style(page, (struct dom_element *)walk, style);
+		if (error != 0 || style->display == CSS_DISPLAY_NONE || (walk == node && style->visibility != 0))
+			shown = 0;
+	}
+	free(style);
+
+	/* Reports whether it would be drawn. */
+	return shown;
 }
 
 /*

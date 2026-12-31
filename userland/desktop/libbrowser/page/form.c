@@ -295,7 +295,7 @@ static int form_range_ready(struct page *page, const struct dom_element *element
 static int form_range_upright(struct page *page, const struct dom_element *element, int x, int y);
 static int form_range_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int pressed);
 static int form_range_value(struct dom_element *element, struct wb_units *units, double *value);
-static int form_range_set(struct page *page, struct dom_element *element, double value, int *changed);
+static int form_range_set(struct page *page, struct dom_element *element, double value, int pending, int *changed);
 static int form_range_snap(struct dom_element *element, const struct layout_box *box, const struct layout_range *range_box, double along, double *ratio);
 
 /*
@@ -8023,7 +8023,6 @@ page_range_key(
 	int *handled)
 {
 	struct dom_element *element;
-	struct wb_units before;
 	int canceled;
 	int disabled;
 	int changed;
@@ -8063,12 +8062,8 @@ page_range_key(
 	error = form_range_step(page, element, move, &changed);
 
 	/* Then change, which a key does not wait for, even when input reverted the value or changed the element. */
-	if (error == 0 && changed) {
-		wb_units_init(&before);
-		dom_control_take_edit(element, &before);
-		wb_units_release(&before);
+	if (error == 0 && changed)
 		error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
-	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
 	if (error != 0)
 		return error;
@@ -8774,8 +8769,8 @@ form_range_step(
 	if (value > range.maximum)
 		value = range.maximum;
 
-	/* The value, rounded to a step, and input. */
-	error = form_range_set(page, element, value, changed);
+	/* The value, rounded to a step, and input; the key fires change itself. */
+	error = form_range_set(page, element, value, 0, changed);
 	if (error != 0)
 		return error;
 
@@ -8983,7 +8978,7 @@ form_range_point(
 	error = dom_input_range(element, &range);
 	if (error != 0)
 		return error;
-	error = form_range_set(page, element, range.minimum * (1.0 - ratio) + range.maximum * ratio, &changed);
+	error = form_range_set(page, element, range.minimum * (1.0 - ratio) + range.maximum * ratio, 1, &changed);
 	if (error != 0)
 		return error;
 
@@ -9053,18 +9048,22 @@ form_range_value(
 
 /*
  * Gives a slider a number (rounded to a step, as a script's value is) and, when that is another value, paints it
- * again and fires input; *changed says whether it was.  The caller keeps the element a root: input runs listeners.
+ * again and fires input; *changed says whether it was.  pending keeps the value from before for the commit that
+ * fires change later (a drag's); without it the caller fires change itself, and a focus that leaves during input
+ * (a listener that takes the slider out) commits nothing.  The caller keeps the element a root: input runs listeners.
  */
 static int
 form_range_set(
 	struct page *page,
 	struct dom_element *element,
 	double value,
+	int pending,
 	int *changed)
 {
 	struct wb_buffer text;
 	struct wb_units next;
 	struct wb_units current;
+	struct wb_units before;
 	double held;
 	size_t index;
 	uint16_t unit;
@@ -9110,6 +9109,13 @@ form_range_set(
 		return error;
 	if (same)
 		return 0;
+
+	/* An edit nobody commits later ends before the listeners of input run. */
+	if (!pending) {
+		wb_units_init(&before);
+		(void)dom_control_take_edit(element, &before);
+		wb_units_release(&before);
+	}
 
 	/* The slider is painted again, and input bubbles and is composed. */
 	*changed = 1;

@@ -42,17 +42,15 @@
  */
 #define CONTROL_RANGE_LIMIT	(1 << 26)
 
-/* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
-#define CONTROL_SCROLLBAR	15
-
 /* The side of the square at a corner of a box that takes its resize grip, in pixels at its zoom, as in Chromium. */
 #define CONTROL_GRIP		15
 
 /*
  * The scroll bar of a list box, in pixels at its zoom, as in Chromium's
- * Linux theme: its width (scrollbar-width auto and thin), the room left
- * free at each end of the thumb's track, the room an arrow stands in (at
- * most; half the bar's height when that is less) and the shortest thumb.
+ * Linux theme: its width (scrollbar-width auto and thin; a textarea keeps
+ * as much, whatever its zoom), the room left free at each end of the
+ * thumb's track, the room an arrow stands in (at most; half the bar's
+ * height when that is less) and the shortest thumb.
  */
 #define CONTROL_BAR_WIDTH	15
 #define CONTROL_BAR_THIN	10
@@ -420,13 +418,12 @@ layout_control_measure(
 		return 0;
 	}
 
-	/* A textarea is cols characters (and its scroll bar, unless its lines never scroll) by rows lines; its first line's baseline. */
+	/* A textarea is cols characters (and its scroll bar, as wide as the style makes it and none where its lines never scroll) by rows lines; its first line's baseline. */
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		count = control_number(element, "cols", CONTROL_COLS_DEFAULT);
 		rows = control_number(element, "rows", CONTROL_ROWS_DEFAULT);
 		box->natural_width = control_characters_width(count, average, 0);
-		if (box->style->overflow_y != CSS_OVERFLOW_HIDDEN && box->style->overflow_y != CSS_OVERFLOW_CLIP)
-			box->natural_width += CONTROL_SCROLLBAR * LAYOUT_UNIT;
+		box->natural_width += control_list_bar_width(box->style) * LAYOUT_UNIT;
 		box->natural_height = (layout_unit)rows * line;
 		box->control_baseline = ascent;
 		box->has_baseline = 1;
@@ -1735,7 +1732,7 @@ layout_list_bar(
 	bar->thumb_at = bar->track_at + layout_from_px(floorf((track - length) * place / range + 0.5f) * zoom);
 }
 
-/* The width of a list box's scroll bar in pixels before its zoom: none for scrollbar-width none or an overflow that hides it. */
+/* The width of a list box's or a textarea's scroll bar in pixels before its zoom: none for scrollbar-width none or an overflow that hides it. */
 static int
 control_list_bar_width(
 	const struct css_style *style)
