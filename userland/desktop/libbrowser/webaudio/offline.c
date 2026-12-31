@@ -20,12 +20,18 @@
  * the news of a stop or of the end are told, so that whoever asks whether
  * something is pending sees one of the two.
  *
+ * A rendering taken over (webaudio_offline_take) never waits in the queue:
+ * where it would be queued it is ready for its taker's turn instead, holding
+ * its context as a queued one does.  A thread that computes it lets it go at
+ * its next quantum.
+ *
  * A rendering is made at the first suspend or start of its context, lives as
  * long as the context and is freed by the context's last release.
  */
 
 #include "webaudio/offline.h"
 
+#include "base/os-time.h"
 #include "base/thread.h"
 #include "webaudio/graph.h"
 
@@ -46,7 +52,8 @@
 
 /*
  * The computing of one context.  Its buffer is kept from the start to the
- * end; while it is queued or on a thread (running) it holds the context too.
+ * end; while it is queued, ready for its taker or on a thread (running) it
+ * holds the context too.
  */
 struct webaudio_offline {
 	struct webaudio_offline *next;		/* in the queue */
@@ -60,8 +67,12 @@ struct webaudio_offline {
 	int started;
 	int stopped;				/* at a stop, waiting for a resume */
 	int waiting;				/* left its thread for a script processor's answer */
-	int running;				/* queued or on a thread */
+	int running;				/* queued, ready for the taker or on a thread */
 	int done;				/* computed to the end, or closed */
+	int taken;				/* computed by its taker's turns, not by the engine's threads */
+	int ready;				/* waits for its taker's turn, holding the context */
+	void (*wake)(void *owner);		/* asks the taker for a turn; NULL when not taken */
+	void *owner;				/* what the wake is given */
 };
 
 /* One of the computing threads of the process. */
@@ -83,9 +94,10 @@ static struct offline_thread offline_threads[OFFLINE_THREADS];
 static int offline_of(struct webaudio_context *context, struct webaudio_offline **offline);
 static void offline_free(struct webaudio_offline *offline);
 static int offline_enqueue(struct webaudio_offline *offline);
-static void offline_unqueue(struct webaudio_offline *offline);
+static int offline_unqueue(struct webaudio_offline *offline);
 static void offline_thread_run(void *argument);
-static void offline_render(struct webaudio_offline *offline);
+static void offline_render(struct webaudio_offline *offline, uint64_t until_ns);
+static int offline_left(const struct webaudio_offline *offline, uint64_t until_ns);
 static void offline_finish(struct webaudio_offline *offline);
 static void offline_copy(struct webaudio_offline *offline, uint64_t at);
 static void offline_tell(struct webaudio_context *context, uint32_t news);
@@ -371,6 +383,141 @@ webaudio_offline_busy(
 	return 0;
 }
 
+/*
+ * Has the caller compute a context instead of the engine's threads.
+ */
+int
+webaudio_offline_take(
+	struct webaudio_context *context,
+	void (*wake)(void *owner),
+	void *owner)
+{
+	struct webaudio_offline *offline;
+	int queued;
+	int error;
+
+	/* A wake the taker is asked for turns by. */
+	if (context == NULL || wake == NULL)
+		return EINVAL;
+
+	/* The rendering of the context, made now for one not started. */
+	error = wb_static_mutex_lock(&offline_lock);
+	if (error != 0)
+		return error;
+	error = offline_of(context, &offline);
+	if (error != 0) {
+		wb_static_mutex_unlock(&offline_lock);
+		return error;
+	}
+
+	/* One taker at a time. */
+	if (offline->taken) {
+		wb_static_mutex_unlock(&offline_lock);
+		return EBUSY;
+	}
+	offline->taken = 1;
+	offline->wake = wake;
+	offline->owner = owner;
+
+	/* One that waits for a thread is the taker's now; one on a thread is let go at its next quantum. */
+	queued = offline_unqueue(offline);
+	if (queued) {
+		offline->ready = 1;
+		offline->wake(offline->owner);
+	}
+
+	wb_static_mutex_unlock(&offline_lock);
+
+	/* Succeeded: the caller computes it. */
+	return 0;
+}
+
+/*
+ * Computes a context taken until a monotonic time.
+ */
+int
+webaudio_offline_turn(
+	struct webaudio_context *context,
+	uint64_t until_ns)
+{
+	struct webaudio_offline *offline;
+	int ready;
+	int error;
+
+	/* The rendering, when the taker has something to compute. */
+	error = wb_static_mutex_lock(&offline_lock);
+	if (error != 0)
+		return 0;
+	offline = context->offline;
+	if (offline == NULL || !offline->taken || !offline->ready) {
+		wb_static_mutex_unlock(&offline_lock);
+		return 0;
+	}
+
+	/* A time of 0 computes nothing, and there is something to compute. */
+	if (until_ns == 0) {
+		wb_static_mutex_unlock(&offline_lock);
+		return 1;
+	}
+	offline->ready = 0;
+
+	wb_static_mutex_unlock(&offline_lock);
+
+	/* The taker keeps the context, so the rendering stays once the render lets its hold go. */
+	offline_render(offline, until_ns);
+
+	/* Whether the time ran out with more to compute. */
+	(void)wb_static_mutex_lock(&offline_lock);
+
+	ready = offline->ready;
+
+	wb_static_mutex_unlock(&offline_lock);
+
+	/* Reports whether another turn computes more now. */
+	return ready;
+}
+
+/*
+ * Gives what is left of a context taken to the engine's threads.
+ */
+void
+webaudio_offline_give(
+	struct webaudio_context *context)
+{
+	struct webaudio_offline *offline;
+	int left;
+	int error;
+
+	/* The rendering, when it was taken. */
+	error = wb_static_mutex_lock(&offline_lock);
+	if (error != 0)
+		return;
+	offline = context->offline;
+	if (offline == NULL || !offline->taken) {
+		wb_static_mutex_unlock(&offline_lock);
+		return;
+	}
+	offline->taken = 0;
+	offline->wake = NULL;
+	offline->owner = NULL;
+
+	/* What waited for the taker goes back to the queue, with a hold of the queue's own. */
+	left = offline->ready;
+	offline->ready = 0;
+	if (left) {
+		/* A failure to start the only thread leaves it, as a resume's does. */
+		error = offline_enqueue(offline);
+		if (error != 0)
+			offline->waiting = 1;
+	}
+
+	wb_static_mutex_unlock(&offline_lock);
+
+	/* The hold it waited with; the taker's keeps the context. */
+	if (left)
+		webaudio_context_release(context);
+}
+
 /* Finds a context's rendering, making it the first time; the lock is held. */
 static int
 offline_of(
@@ -412,7 +559,8 @@ offline_free(
 /*
  * Puts a rendering at the end of the queue, holding its context, and starts a
  * thread unless two compute already.  A failure to start the only thread
- * takes it out again.  The lock is held.
+ * takes it out again.  One taken over is made ready for its taker instead,
+ * holding its context.  The lock is held.
  */
 static int
 offline_enqueue(
@@ -426,6 +574,15 @@ offline_enqueue(
 	/* The thread holds the context while the rendering waits or computes. */
 	(void)webaudio_context_keep(offline->context);
 	offline->running = 1;
+
+	/* One taken over waits for its taker's turn, not for a thread. */
+	if (offline->taken) {
+		offline->ready = 1;
+		offline->wake(offline->owner);
+		return 0;
+	}
+
+	/* The last in the queue. */
 	offline->next = NULL;
 	if (offline_last == NULL) {
 		offline_first = offline;
@@ -473,8 +630,8 @@ offline_enqueue(
 	return 0;
 }
 
-/* Takes a rendering out of the queue; the lock is held. */
-static void
+/* Takes a rendering out of the queue, and reports whether it was in it; the lock is held. */
+static int
 offline_unqueue(
 	struct webaudio_offline *offline)
 {
@@ -487,7 +644,7 @@ offline_unqueue(
 		while (before != NULL && before->next != offline)
 			before = before->next;
 		if (before == NULL)
-			return;
+			return 0;
 		before->next = offline->next;
 	} else {
 		offline_first = offline->next;
@@ -496,6 +653,9 @@ offline_unqueue(
 	/* The last one gives the end to the one before. */
 	if (offline_last == offline)
 		offline_last = before;
+
+	/* Succeeded: it is out of the queue. */
+	return 1;
 }
 
 /* A computing thread: takes the renderings of the queue one after another, and ends when none waits. */
@@ -519,7 +679,7 @@ offline_thread_run(
 		offline_unqueue(offline);
 
 		wb_static_mutex_unlock(&offline_lock);
-		offline_render(offline);
+		offline_render(offline, 0);
 		(void)wb_static_mutex_lock(&offline_lock);
 	}
 
@@ -534,10 +694,16 @@ offline_thread_run(
  * processor's answer not come or its context's closing, and lets go of the
  * context.  Neither the rendering nor the context is touched after that: the
  * context's last release frees both.
+ *
+ * until_ns is 0 on a thread of the engine's and the time a taker's turn ends
+ * at otherwise.  A thread of the engine's leaves a rendering taken over, and
+ * a turn leaves at its time: both leave it ready for the taker with the hold
+ * still on the context, so that it may be looked at after.
  */
 static void
 offline_render(
-	struct webaudio_offline *offline)
+	struct webaudio_offline *offline,
+	uint64_t until_ns)
 {
 	struct webaudio_context *context;
 	float *channels[WEBAUDIO_CHANNELS_MAX];
@@ -547,6 +713,7 @@ offline_render(
 	int blocked;
 	int ended;
 	int ready;
+	int left;
 
 	/* The arrays the graph computes into. */
 	context = offline->context;
@@ -590,6 +757,16 @@ offline_render(
 			break;
 		}
 
+		/* Taken over, or the turn's time is up: the rest is the taker's next turn's. */
+		left = offline_left(offline, until_ns);
+		if (left) {
+			offline->ready = 1;
+			if (until_ns == 0)
+				offline->wake(offline->owner);
+			wb_static_mutex_unlock(&offline_lock);
+			return;
+		}
+
 		/* The quantum is taken on: no stop can be asked before its end any more. */
 		at = offline->claimed;
 		offline->claimed += WEBAUDIO_QUANTUM;
@@ -613,6 +790,27 @@ offline_render(
 
 	/* The hold the queue took. */
 	webaudio_context_release(context);
+}
+
+/* Tells whether a render leaves its rendering to the taker's next turn; the lock is held. */
+static int
+offline_left(
+	const struct webaudio_offline *offline,
+	uint64_t until_ns)
+{
+	uint64_t now;
+
+	/* A thread of the engine's leaves one taken over. */
+	if (until_ns == 0)
+		return offline->taken;
+
+	/* A taker's turn leaves at its time. */
+	now = wb_os_monotonic_ns();
+	if (now >= until_ns)
+		return 1;
+
+	/* The turn goes on. */
+	return 0;
 }
 
 /* Ends a rendering, telling the news unless the context closes; the lock is held. */

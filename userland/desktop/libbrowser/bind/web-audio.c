@@ -1406,7 +1406,8 @@ web_audio_node_new(
 
 /*
  * Gives a new node of a context's graph its handle, numbered before anything
- * else can read its tag.  The handle holds the node from here.
+ * else can read its tag; a node numbered when it was made keeps its number,
+ * which another thread may be reading.  The handle holds the node from here.
  */
 static int
 web_audio_node_give(
@@ -1420,7 +1421,8 @@ web_audio_node_give(
 	int status;
 
 	/* Its number. */
-	node->tag = portable_atomic_add_fetch(&web_audio_tags, 1, PORTABLE_RELAXED);
+	if (node->tag == 0)
+		node->tag = portable_atomic_add_fetch(&web_audio_tags, 1, PORTABLE_RELAXED);
 
 	/* The handle holds the context once more, and the node. */
 	context = webaudio_context_keep(handle->holds.context);

@@ -33,6 +33,7 @@ struct webaudio_worklet_setting {
 	uint32_t outputs;			/* how many counts there are */
 	const struct webaudio_param_info *params;
 	uint32_t param_count;
+	uint32_t tag;				/* the node's number, by which its runner and webaudio_worklet_made name it */
 };
 
 /* One input or output of a call: channels arrays of WEBAUDIO_QUANTUM samples, one after another. */
@@ -65,7 +66,12 @@ struct webaudio_runner {
 
 extern const struct webaudio_kind webaudio_kind_worklet;
 
-/* Names the runner of a graph (copied), or nobody (NULL), after which no node waits to be made. */
+/*
+ * Names the runner of a graph (copied), or nobody (NULL), after which no node
+ * waits to be made, those made later included.  This, webaudio_worklet_made
+ * and a node's going only lower what holds up the graph; they wake no offline
+ * computing that waits, so the caller follows with webaudio_offline_answered.
+ */
 void webaudio_graph_set_runner(struct webaudio_graph *graph, const struct webaudio_runner *runner);
 
 /* Begins the running of a node just made. */
