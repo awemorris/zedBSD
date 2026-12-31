@@ -1,7 +1,7 @@
 <!doctype html><meta charset=utf-8><title>acts</title>
 <a id=a1 target=named href="popup.html?p=4">one</a> <a id=a2 target=named rel=noopener href="popup.html?p=5">two</a>
 <script>
-// acts.html?s=<script>: each click runs the next step of it; what they see is told on the console after "L ".
+// acts.html?s=<script>[&to=<url>][&name=<name>][&features=<features>]: each click runs the next step of it; what they see is told on the console after "L ".
 var q = new URLSearchParams(location.search), s = q.get('s'), IDP = q.get('idp'), to = q.get('to');
 var w = null, w2 = null, f = null;
 function log(x) { console.log('L ' + x); }
@@ -60,6 +60,12 @@ var SCRIPTS = {
       log('href ' + t(function () { return w.location.href; }));
       log('same ' + (w.opener === window) + ' ' + (w.window === w) + ' ' + (w.self === w) + ' ' + (w.length === 0));
     }
+  ],
+  nameit: [
+    function () { w = open(to, q.get('name'), q.get('features') || ''); log('first ' + kind(w)); }
+  ],
+  blankname: [
+    function () { w = open('', 'sign.y'); log('first ' + kind(w)); setTimeout(function () { w.location.href = to; }, 200); }
   ],
   push: [
     function () { w = open('push.html', 'named'); log('first ' + kind(w)); }

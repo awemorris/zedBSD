@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!-- AudioWorklet: past the scopes a view may have, addModule tries for a while and rejects; a later one tries again. -->
+<html><head><meta charset="utf-8"></head><body>
+<script src="helpers.js"></script>
+<script>
+run(async function () {
+  // The first is closed at the end; the rest render offline, as a page may play only so many.
+  var held = [], added = 0;
+  for (var i = 0; i < 64; i++) {
+    held.push(i === 0 ? new AudioContext() : offline());
+    if (await outcome(held[i].audioWorklet.addModule('ok.js'), 20000) === 'resolved') added++;
+  }
+  is('row19 sixty-four scopes', added, 64);
+  var over = new AudioContext();
+  var started = Date.now();
+  is('row19 one more', await outcome(over.audioWorklet.addModule('ok.js'), 20000), 'AbortError DOMException');
+  var spent = Date.now() - started;
+  check('row19 tried for a while', spent >= 900, spent);
+  await held[0].close();
+  is('row19 once one is closed', await outcome(over.audioWorklet.addModule('ok.js'), 20000), 'resolved');
+});
+</script>
+</body></html>

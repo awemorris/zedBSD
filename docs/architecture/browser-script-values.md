@@ -454,6 +454,30 @@ each store into one, and also after each collection of all the cells, which may
 put a young object in a slot whose object was replaced
 (`bind_timers_trace` does so for the queue of the timers).
 
+## Weak references
+
+`WeakRef` and `FinalizationRegistry` are natives
+([js/builtin_weakref.c](../../userland/desktop/libbrowser/js/builtin_weakref.c)).
+Their targets are in weak tables, as the keys of a `WeakMap` are: the
+collector stores the cell in use for a target that moved or was replaced, and
+takes the entry out in the collection that finds the target dead.
+
+- A script that made a `WeakRef`, or had the target from `deref()`, may count
+  on the target until its job ends. `vm_kept_add` holds it that long. The list
+  is emptied where no script runs: after a checkpoint ran the microtasks, and
+  at the end of a round (`vm_pin_round_end`). C code that runs scripts from a
+  loop of its own has to come by one of the two, or the targets never die.
+- The collector calls no script. It counts the records whose targets died and
+  puts the registry among those of the heap that wait for their calls
+  (`vm_finalization_wait`), which are roots. The calls run in the realm of the
+  cleanup function.
+- The round makes the calls (`js_finalization_run_covered`) as a task of its
+  own, ahead of the timers and for a bounded time; what is left is due in the
+  next round. A loop that collects while it is idle works out its wait again
+  after that, for the calls are due from then on.
+- A realm that is retired takes its registries off the list: a frame or a page
+  that is gone has no more calls. Neither has a registry that died itself.
+
 ## Writing a field
 
 A store into a field of a cell or of a body that already exists tells the

@@ -1901,16 +1901,17 @@ done:
 }
 
 /*
- * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType, background): asks the program for a new
- * top-level window that opens a URL (resolved already), named name ("" or _blank: none), for a link's or form's
- * request (script is false; rel is the link types, referrerPolicy the policy the element names) or window.open()
- * (script is true, with its features; only a window with no opener is opened, since the new window is not handed to
- * the page).  A body (a string or bytes, with its contentType) makes it a POST.  background true asks for the window
- * behind the page (the person's Control-click or middle click on a link).  What the asking window's own
- * state gives (its document's location and origin, the sandbox the new window is born in) is not the script's to
- * say.  A frame of another agent asks through its parent's agent.  Reports whether the request was made; a request
- * refused before the activation is asked for, or with no live user's activation, uses none up.  Once it is taken it is
- * used up, even when no window comes of it.
+ * openWindow(url, name, script, rel, referrerPolicy, features, body, contentType, background, reach): asks the program
+ * for a new top-level window that opens a URL (resolved already), named name ("" or _blank: none), for a link's or
+ * form's request (script is false; rel is the link types, referrerPolicy the policy the element names) or
+ * window.open() (script is true, with its features).  A body (a string or bytes, with its contentType) makes it a
+ * POST.  background true asks for the window behind the page (the person's Control-click or middle click on a link).
+ * reach true (of a script only) asks that the page be handed the window, where this window can reach what it opens;
+ * a script's request that is not handed one opens only a window with no opener.  What the asking window's own state
+ * gives (its document's location and origin, the sandbox the new window is born in) is not the script's to say.  A
+ * frame of another agent asks through its parent's agent.  Reports the window handed to the page when it is reached,
+ * else whether the request was made; a request refused before the activation is asked for, or with no live user's
+ * activation, uses none up.  Once it is taken it is used up, even when no window comes of it.
  */
 static int
 prelude_open_window(

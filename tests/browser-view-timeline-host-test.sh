@@ -3,8 +3,10 @@
 # (BROWSER_SCROLL_TIMELINE=on): the named ranges of a subject smaller and
 # larger than the scrollport, offsets, fill outside a range, the insets and
 # scroll-padding, moves that do not count, right-to-left and vertical scrollers,
-# a pseudo-element and an svg shape, a subject that changes size, zoom, and that
-# a subject out of sight costs no layout as the document scrolls.
+# a pseudo-element and an svg shape, a subject that changes size, zoom, sticky
+# subjects and sticky boxes around them (in a scroller, the document and from
+# the right), and that a subject out of sight costs no layout as the document
+# scrolls.
 # Last line: browser-view-timeline-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-view-timeline-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -59,6 +61,19 @@ cat > "$work/view.html" <<'HTML'
   #shape { display: block; }
   #r { z-index: -1; animation: k linear both; animation-timeline: view(); }
   #zoomed { zoom: 1.5; }
+  .hold { height: 200px; }
+  .hold.low { height: 100px; }
+  .spacer { height: 160px; }
+  .stuck { position: sticky; top: 30px; }
+  .stuck.below { top: auto; bottom: 10px; }
+  .stuck.wrap { height: 60px; }
+  .inner { position: sticky; top: 50px; }
+  .contain { animation-range: contain; }
+  .crossing { animation-range: entry-crossing; }
+  #srtl { direction: rtl; height: 30px; }
+  #srtl > div { width: 540px; height: 10px; white-space: nowrap; font-size: 0; line-height: 0; }
+  #srtl i { display: inline-block; vertical-align: top; width: 200px; height: 10px; }
+  #srtl .own { display: inline-block; vertical-align: top; position: sticky; right: 30px; width: 40px; height: 10px; animation-timeline: view(inline); }
 </style>
 <div class="scroller" id="small"><div class="before"></div><div class="s">
   <div class="p c"></div><div class="p n"></div><div class="p e"></div><div class="p x"></div><div class="p ec"></div><div class="p xc"></div>
@@ -79,6 +94,16 @@ cat > "$work/view.html" <<'HTML'
 <div class="scroller" id="growing"><div class="before"></div><div class="own" id="grows"></div><div class="after"></div></div>
 <div class="scroller" id="zoomed"><div class="before"></div><div class="own"></div><div class="after"></div></div>
 <div class="scroller" id="zoominset"><div class="before"></div><div class="own inset1" style="zoom: 1.5"></div><div class="after"></div></div>
+<div class="scroller" id="stuck"><div class="before"></div><div class="hold"><div class="own stuck"></div></div><div class="after"></div></div>
+<div class="scroller" id="stuckin"><div class="before"></div><div class="hold"><div class="own stuck contain"></div></div><div class="after"></div></div>
+<div class="scroller" id="stuckcross"><div class="before"></div><div class="hold"><div class="own stuck below crossing"></div></div><div class="after"></div></div>
+<div class="scroller" id="stuckend"><div class="before"></div><div class="hold"><div class="spacer"></div><div class="own stuck below"></div></div><div class="after"></div></div>
+<div class="scroller" id="stuckendin"><div class="before"></div><div class="hold"><div class="spacer"></div><div class="own stuck below contain"></div></div><div class="after"></div></div>
+<div class="scroller" id="limited"><div class="before"></div><div class="hold low"><div class="own stuck"></div></div><div class="after"></div></div>
+<div class="scroller" id="limitedin"><div class="before"></div><div class="hold low"><div class="own stuck contain"></div></div><div class="after"></div></div>
+<div class="scroller" id="nested"><div class="before"></div><div class="hold"><div class="stuck wrap"><div class="own inner"></div></div></div><div class="after"></div></div>
+<div class="scroller" id="within"><div class="before"></div><div class="hold"><div class="stuck wrap"><div class="own"></div></div></div><div class="after"></div></div>
+<div class="scroller" id="srtl"><div><i></i><div class="own"></div></div></div>
 <script>
 var failed = 0;
 function check(label, got, expected) {
@@ -192,7 +217,60 @@ async function at(id, x, y) {
 	/* A zoomed subject's size and insets are zoomed with it: o 200, size 60, port 100, insets 15 and 30: [130,245]. */
 	await at('zoominset', 0, 187.5);
 	check('zoomed insets', z(own('zoominset')), '50');
+
+	/* Stuck 30px from the top from 170 to 330: it leaves only after that.  cover [100,400], contain [140,360]. */
+	await at('stuck', 0, 250);
+	check('sticky top, cover', z(own('stuck')), '50');
+	await at('stuckin', 0, 195);
+	check('sticky top, contain', z(own('stuckin')), '25');
+	/* Stuck 10px from the bottom while the scroll is 150 to 310, so it enters at 100: cover [100,400], contain [140,360]. */
+	await at('stuckend', 0, 250);
+	check('sticky bottom, cover', z(own('stuckend')), '50');
+	await at('stuckendin', 0, 195);
+	check('sticky bottom, contain', z(own('stuckendin')), '25');
+	/* Placed at the top of its block, the bottom offset never holds it: entry-crossing is [100,140] as with none. */
+	await at('stuckcross', 0, 120);
+	check('sticky bottom, entry crossing', z(own('stuckcross')), '50');
+	/* Its block ends 60px below it: stuck from 170 to 230 only, cover [100,300], contain [140,260]. */
+	await at('limited', 0, 200);
+	check('sticky limited, cover', z(own('limited')), '50');
+	await at('limitedin', 0, 170);
+	check('sticky limited, contain', z(own('limitedin')), '25');
+	/* A sticky box in a sticky box: the subject stands 50px down from 150 to 310, cover [100,400]. */
+	await at('nested', 0, 250);
+	check('sticky nested', z(own('nested')), '50');
+	/* A plain subject in a sticky box: stuck from 170 to 310, cover [100,380]. */
+	await at('within', 0, 240);
+	check('sticky around', z(own('within')), '50');
+	/* From the right, stuck 30px from the start from 170 on: cover [100,540], contain [140,500]. */
+	await at('srtl', -320, 0);
+	check('sticky rtl', z(own('srtl')), '50');
 	console.log(failed ? 'RESULT FAIL' : 'RESULT PASS');
+})();
+</script>
+HTML
+
+# The document's scroller: a sticky subject at the top from 2000 to 2560, so cover runs from 2000 less the height to 2600.
+cat > "$work/document.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>sticky in the document</title>
+<style>
+  body { margin: 0; }
+  @keyframes k { from { z-index: 0; } to { z-index: 100; } }
+  .space { height: 2000px; }
+  .hold { height: 600px; }
+  #s { position: sticky; top: 0; width: 10px; height: 40px; z-index: -1; animation: k linear both; animation-timeline: view(); }
+</style>
+<div class="space"></div><div class="hold"><div id="s"></div></div><div class="space"></div>
+<script>
+function frame() {
+	return new Promise(function (resolve) { requestAnimationFrame(function () { requestAnimationFrame(resolve); }); });
+}
+(async function () {
+	await frame();
+	window.scrollTo(0, 2300 - innerHeight / 2);
+	await frame();
+	var got = getComputedStyle(document.getElementById('s')).zIndex;
+	console.log(got === '50' ? 'RESULT PASS' : 'RESULT FAIL ' + got);
 })();
 </script>
 HTML
@@ -234,6 +312,9 @@ failed=0
 
 run view
 grep -q 'RESULT PASS' "$work/view.out" || { grep 'FAIL\|RESULT' "$work/view.out" | head -40; failed=1; }
+
+run document
+grep -q 'RESULT PASS' "$work/document.out" || { grep 'RESULT' "$work/document.out"; failed=1; }
 
 run none
 run away

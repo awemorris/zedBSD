@@ -46,6 +46,8 @@ struct page_paint_moved {
 
 /* The most bytes of live cells the heap of a worker may hold. */
 #define PAGE_WORKER_HEAP_LIMIT	((size_t)512U * 1024U * 1024U)
+/* The limit of an audio worklet's heap. */
+#define PAGE_WORKLET_HEAP_LIMIT	((size_t)128U * 1024U * 1024U)
 
 /*
  * Where a page's console lines go: a function of the embedder's with its
@@ -421,6 +423,9 @@ struct page_remote_response {
 	/* The origins of the documents that embed the frame, nearest first, each ended by LF ("null" for an opaque one). */
 	const char *ancestor_origins;
 	size_t ancestor_origins_length;
+	/* What location.ancestorOrigins of the frame's document shows (bind_frame_ancestor_list), with what the iframe hides. */
+	const char *ancestor_list;
+	size_t ancestor_list_length;
 	/* The response's header lines (one "Name: value" and LF each), which the document's Content-Security-Policies are read from (NULL or empty: none). */
 	const char *headers;
 	size_t headers_length;
@@ -2469,6 +2474,8 @@ int page_integrity_attribute(const struct dom_element *element, char **metadata)
  */
 int page_integrity_judge(struct bind_window *window, const char *metadata, int readable, const char *url, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
+/* An audio worklet's addModule(): the promise tells 0 when the module ran and 1 when it could not be fetched (module.c). */
+int page_import_worklet(void *context, struct bind_window *window, const char *url, int credentials, vm_value *promise);
 /* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
 int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
 /*

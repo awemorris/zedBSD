@@ -19,6 +19,11 @@
  * register is written from zero and moved past the number registers at the
  * end, when their count is known.
  *
+ * A try's body is a range of words with a handler that goes to its catches,
+ * which are ordinary branches: each compares the exception's tag and takes
+ * what it carries.  The exception is a value of the stack under the values of
+ * the catches, so a branch out of them copies its values over it.
+ *
  * The time and the memory are in proportion to the bytes of the body and the
  * words of the code, however deep the blocks and however high the stack.
  */
@@ -84,7 +89,7 @@ struct compile_types {
 
 /* One open block: what opened it, where its values start and what a branch to it needs. */
 struct compile_block {
-	uint32_t opcode;		/* WASM_OP_BLOCK, LOOP, IF or ELSE; the function's is BLOCK */
+	uint32_t opcode;		/* WASM_OP_BLOCK, LOOP, IF, ELSE, TRY, CATCH or CATCH_ALL; the function's is BLOCK */
 	struct compile_types takes;
 	struct compile_types gives;
 	uint32_t value_base;		/* the values below what it takes */
@@ -95,6 +100,20 @@ struct compile_block {
 	uint32_t else_patch;		/* the branch of an if to its other arm, or WASM_NONE */
 	uint32_t table_serial;		/* the br_table that last looked at it */
 	uint32_t table_target;		/* where that br_table copies for it, or WASM_NONE to go straight there */
+	uint32_t body_start;		/* a try: where its body begins, in words */
+	uint32_t waiting;		/* a try whose body is open: the handlers whose landing its catches give, a list, or WASM_NONE */
+	uint32_t waiting_last;		/* the last of them */
+	uint32_t outer_try;		/* the nearest block outside this one that is a try whose body is open, or WASM_NONE */
+	uint32_t next_clause;		/* a catch: the branch to the next clause, or WASM_NONE */
+};
+
+/* A handler being made: its landing and its register are known when the catches of the try it goes to begin. */
+struct compile_handler {
+	uint32_t start;
+	uint32_t end;
+	uint32_t landing;
+	uint32_t reg;			/* among the references, counted from zero */
+	uint32_t next;			/* the next that waits for the same try, or WASM_NONE */
 };
 
 /*
@@ -145,6 +164,11 @@ struct compile_state {
 	uint32_t patch_count;
 	uint32_t patch_room;
 	uint32_t table_serial;		/* the number of the br_table being written */
+	struct compile_handler *handlers;
+	uint32_t handler_count;
+	uint32_t handler_room;
+	uint32_t leaving;		/* the handlers of delegations out of the function, a list, or WASM_NONE */
+	uint32_t leaving_last;
 	uint32_t *words;
 	uint32_t word_count;
 	uint32_t word_room;
@@ -202,6 +226,20 @@ static void compile_block_type(struct compile_state *state, struct compile_types
 static void compile_open(struct compile_state *state);
 static void compile_else(struct compile_state *state);
 static void compile_close(struct compile_state *state);
+static void compile_join(struct compile_state *state);
+static uint32_t compile_exception_register(const struct compile_state *state, const struct compile_block *block);
+static uint32_t compile_handler_new(struct compile_state *state, uint32_t start);
+static void compile_wait(struct compile_state *state, uint32_t to, uint32_t first, uint32_t last);
+static void compile_land(struct compile_state *state, uint32_t first, uint32_t landing, uint32_t reg);
+static void compile_body_close(struct compile_state *state);
+static void compile_clause(struct compile_state *state);
+static void compile_clause_test(struct compile_state *state, struct compile_block *block);
+static void compile_clause_end(struct compile_state *state);
+static void compile_delegate(struct compile_state *state);
+static void compile_throw(struct compile_state *state);
+static void compile_rethrow(struct compile_state *state);
+static void compile_leave(struct compile_state *state);
+static struct compile_types compile_tag_types(const struct compile_state *state, uint32_t tag);
 static struct compile_block *compile_label(struct compile_state *state, uint32_t depth);
 static void compile_branch(struct compile_state *state);
 static void compile_branch_if(struct compile_state *state);
@@ -232,7 +270,7 @@ static void compile_bulk(struct compile_state *state);
  * Turns a function the module defines, which wasm_module_check has passed,
  * into a model of a code unit of raw numbers.
  *
- * The model's words are allocated, and wasm_compiled_free frees them; its
+ * The model's words and handlers are allocated, and wasm_compiled_free frees them; its
  * registers, shape and type are set, type_ids having the number of each
  * function type of the module in the process.  Returns 0; E2BIG for a
  * function that needs more registers or words than a code unit has; ENOMEM;
@@ -259,6 +297,7 @@ wasm_function_compile(
 	state.module = module;
 	state.type_ids = type_ids;
 	state.result_word = WASM_NONE;
+	state.leaving = WASM_NONE;
 	state.reader.bytes = module->bytes;
 	state.reader.error = &state.message;
 	compile_function(&state, function);
@@ -284,10 +323,13 @@ void
 wasm_compiled_free(
 	struct vm_code *model)
 {
-	/* The words are the only allocation of a model. */
+	/* The words and the handlers are the only allocations of a model. */
 	free(model->words);
+	free(model->handlers);
 	model->words = NULL;
 	model->word_count = 0U;
+	model->handlers = NULL;
+	model->handler_count = 0U;
 }
 
 /*
@@ -510,9 +552,12 @@ compile_finish(
 	const uint32_t *type_ids,
 	struct vm_code *model)
 {
+	const struct compile_handler *kept;
+	struct vm_handler *handlers;
 	uint32_t type;
 	uint32_t numbers;
 	uint32_t references;
+	uint32_t index;
 
 	/* A frame has at most the registers a 16-bit number names. */
 	numbers = state->number_base + state->number_max;
@@ -526,6 +571,24 @@ compile_finish(
 	if (references != 0U)
 		compile_patch_references(state, numbers);
 
+	/* The handlers, each with its register past the number registers, in the order they were made. */
+	handlers = NULL;
+	if (state->handler_count != 0U) {
+		handlers = malloc((size_t)state->handler_count * sizeof(*handlers));
+		if (handlers == NULL) {
+			state->error = ENOMEM;
+			return;
+		}
+
+		for (index = 0U; index < state->handler_count; index++) {
+			kept = &state->handlers[index];
+			handlers[index].start = kept->start;
+			handlers[index].end = kept->end;
+			handlers[index].handler = kept->landing;
+			handlers[index].exception_register = numbers + kept->reg;
+		}
+	}
+
 	/* The words are the model's from here on. */
 	type = state->module->functions[function].type;
 	model->words = state->words;
@@ -535,6 +598,8 @@ compile_finish(
 	model->raw_shape = wasm_signature_shape(state->module, type);
 	model->raw_type = type_ids[type];
 	model->flags = VM_CODE_WASM | VM_CODE_RAW;
+	model->handlers = handlers;
+	model->handler_count = state->handler_count;
 	state->words = NULL;
 }
 
@@ -547,6 +612,7 @@ compile_release(
 	free(state->values);
 	free(state->blocks);
 	free(state->patches);
+	free(state->handlers);
 	free(state->words);
 }
 
@@ -590,6 +656,11 @@ compile_add_references(
 		/* Through a table the word's high half is the index's number register; the sum stays in the low half. */
 		if (operation == VM_RAW_CALL_WIDE || operation == VM_RAW_CALL_INDIRECT_WIDE)
 			state->words[offset + 3U] += numbers;
+		if (operation == VM_RAW_THROW)
+			state->words[offset + 2U] += numbers;
+		/* The first reference register and the exception's share the word. */
+		if (operation == VM_RAW_TAG_TAKE)
+			state->words[offset + 2U] += VM_RAW_WORD(numbers, numbers);
 		return;
 	}
 
@@ -1037,6 +1108,7 @@ compile_push_block(
 {
 	struct compile_block *blocks;
 	struct compile_block *block;
+	const struct compile_block *parent;
 	uint32_t room;
 
 	if (state->block_count == state->block_room) {
@@ -1063,6 +1135,22 @@ compile_push_block(
 	block->reference_base = state->reference_height - takes.references;
 	block->patches = WASM_NONE;
 	block->else_patch = WASM_NONE;
+	block->body_start = state->word_count;
+	block->waiting = WASM_NONE;
+	block->waiting_last = WASM_NONE;
+	block->next_clause = WASM_NONE;
+
+	/* The block around it does not change while this one is open, so its answer stands. */
+	block->outer_try = WASM_NONE;
+	if (state->block_count != 0U) {
+		parent = &state->blocks[state->block_count - 1U];
+		if (parent->opcode == WASM_OP_TRY) {
+			block->outer_try = state->block_count - 1U;
+		} else {
+			block->outer_try = parent->outer_try;
+		}
+	}
+
 	state->block_count++;
 
 	/* Succeeded: the block is open. */
@@ -1323,6 +1411,8 @@ compile_end(
 	}
 
 	compile_return(state);
+	if (state->leaving != WASM_NONE)
+		compile_leave(state);
 	state->block_count = 0U;
 }
 
@@ -1369,7 +1459,7 @@ compile_block_type(
 }
 
 /*
- * block, loop and if: every value of the stack goes into its own register, so
+ * block, loop, if and try: every value of the stack goes into its own register, so
  * that nothing inside can change what is below the block, and an if branches
  * past its first arm when its condition is zero.
  */
@@ -1469,9 +1559,32 @@ compile_else(
 	state->result_word = WASM_NONE;
 }
 
-/* The end of a block inside the function: the ways in meet with the values the block gives in their own registers. */
+/*
+ * The end of a block inside the function.  A try with no catch hands what
+ * waits for it to the try around it; a try with catches ends its last clause.
+ */
 static void
 compile_close(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+
+	block = &state->blocks[state->block_count - 1U];
+	if (block->opcode == WASM_OP_CATCH || block->opcode == WASM_OP_CATCH_ALL) {
+		compile_clause_end(state);
+		return;
+	}
+
+	if (state->dead == 0)
+		compile_settle(state, block->value_base);
+	if (block->opcode == WASM_OP_TRY)
+		compile_wait(state, block->outer_try, block->waiting, block->waiting_last);
+	compile_join(state);
+}
+
+/* The ways into a block's end meet with the values the block gives in their own registers. */
+static void
+compile_join(
 	struct compile_state *state)
 {
 	struct compile_block *block;
@@ -1481,8 +1594,6 @@ compile_close(
 	int status;
 
 	block = &state->blocks[state->block_count - 1U];
-	if (state->dead == 0)
-		compile_settle(state, block->value_base);
 
 	/* An if with no else goes here when its condition is zero, with what it takes where it gives it. */
 	if (block->else_patch != WASM_NONE)
@@ -1508,6 +1619,407 @@ compile_close(
 
 	state->settled = state->value_count;
 	state->dead = 0;
+}
+
+/* The reference register, among the references, that holds the exception of a try's catches. */
+static uint32_t
+compile_exception_register(
+	const struct compile_state *state,
+	const struct compile_block *block)
+{
+	/* The first reference above what the try takes, under the values of the catches. */
+	return state->reference_base + block->reference_base;
+}
+
+/* Keeps a handler of the range from start to here; its number, or WASM_NONE for an empty range or no memory. */
+static uint32_t
+compile_handler_new(
+	struct compile_state *state,
+	uint32_t start)
+{
+	struct compile_handler *handlers;
+	struct compile_handler *handler;
+	uint32_t room;
+
+	/* A range with no instruction catches nothing. */
+	if (start >= state->word_count || state->error != 0)
+		return WASM_NONE;
+
+	if (state->handler_count == state->handler_room) {
+		room = COMPILE_FIRST_ROOM;
+		if (state->handler_room != 0U)
+			room = state->handler_room * 2U;
+		handlers = realloc(state->handlers, (size_t)room * sizeof(*handlers));
+		if (handlers == NULL) {
+			state->error = ENOMEM;
+			return WASM_NONE;
+		}
+
+		state->handlers = handlers;
+		state->handler_room = room;
+	}
+
+	handler = &state->handlers[state->handler_count];
+	handler->start = start;
+	handler->end = state->word_count;
+	handler->landing = 0U;
+	handler->reg = 0U;
+	handler->next = WASM_NONE;
+
+	/* Succeeded: the handler waits under its number. */
+	return state->handler_count++;
+}
+
+/*
+ * Puts a list of handlers, from first to last, at the end of those waiting for
+ * the block to (WASM_NONE: for the function, which throws again).
+ */
+static void
+compile_wait(
+	struct compile_state *state,
+	uint32_t to,
+	uint32_t first,
+	uint32_t last)
+{
+	uint32_t *head;
+	uint32_t *tail;
+
+	if (first == WASM_NONE)
+		return;
+
+	head = &state->leaving;
+	tail = &state->leaving_last;
+	if (to != WASM_NONE) {
+		head = &state->blocks[to].waiting;
+		tail = &state->blocks[to].waiting_last;
+	}
+
+	if (*head == WASM_NONE) {
+		*head = first;
+	} else {
+		state->handlers[*tail].next = first;
+	}
+
+	*tail = last;
+}
+
+/* Gives the landing and the register to each handler of a list. */
+static void
+compile_land(
+	struct compile_state *state,
+	uint32_t first,
+	uint32_t landing,
+	uint32_t reg)
+{
+	struct compile_handler *handler;
+	uint32_t index;
+
+	/* Each is landed once: its list is dropped after. */
+	for (index = first; index != WASM_NONE; index = handler->next) {
+		handler = &state->handlers[index];
+		handler->landing = landing;
+		handler->reg = reg;
+	}
+}
+
+/*
+ * The first catch of a try: the body jumps to the end, its range becomes a
+ * handler, and the handlers waiting for this try land here with the exception
+ * in the register under the catches' values.
+ */
+static void
+compile_body_close(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	uint32_t handler;
+	uint32_t number;
+	int status;
+
+	number = state->block_count - 1U;
+	block = &state->blocks[number];
+	if (state->dead == 0) {
+		compile_settle(state, block->value_base);
+		compile_jump(state, block);
+	}
+
+	handler = compile_handler_new(state, block->body_start);
+	if (handler != WASM_NONE)
+		compile_wait(state, number, handler, handler);
+
+	/* The stack is as before the try, with the exception on it. */
+	while (state->value_count > block->value_base)
+		compile_pop(state);
+	status = compile_push_own(state, 1);
+	if (status != 0)
+		return;
+
+	compile_land(state, block->waiting, state->word_count, compile_exception_register(state, block));
+	block->waiting = WASM_NONE;
+	block->waiting_last = WASM_NONE;
+}
+
+/* catch and catch_all: the clause before is left, and the next one starts with the exception alone. */
+static void
+compile_clause(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	uint32_t code;
+
+	code = state->instruction.info->code;
+	block = &state->blocks[state->block_count - 1U];
+	if (block->opcode == WASM_OP_TRY) {
+		compile_body_close(state);
+		if (state->error != 0)
+			return;
+	} else {
+		if (block->opcode != WASM_OP_CATCH) {
+			state->error = EINVAL;
+			return;
+		}
+
+		/* What the clause before gives goes to the try's values, over its exception. */
+		if (state->dead == 0) {
+			compile_copies(state, block, block->gives);
+			compile_jump(state, block);
+		}
+
+		while (state->value_count > block->value_base + 1U)
+			compile_pop(state);
+
+		/* The clause before did not match: the next one is compared here. */
+		compile_patch_resolve(state, block->next_clause);
+		block->next_clause = WASM_NONE;
+	}
+
+	state->dead = 0;
+	state->settled = state->value_count;
+	state->result_word = WASM_NONE;
+
+	/* A catch_all takes every exception. */
+	if (code == WASM_OP_CATCH_ALL) {
+		block->opcode = WASM_OP_CATCH_ALL;
+		return;
+	}
+
+	block->opcode = WASM_OP_CATCH;
+	compile_clause_test(state, block);
+}
+
+/* Writes what a catch starts with: the branch past it for another tag, then what the exception carries. */
+static void
+compile_clause_test(
+	struct compile_state *state,
+	struct compile_block *block)
+{
+	struct compile_types takes;
+	uint32_t tag;
+	uint32_t exception;
+	uint32_t answer;
+	uint32_t from;
+	uint32_t first;
+	uint32_t reference_first;
+	uint32_t counts;
+	uint32_t index;
+	int reference;
+	int status;
+
+	tag = state->instruction.index;
+	takes = compile_tag_types(state, tag);
+	if (state->error != 0)
+		return;
+
+	/* The answer of the test is a number read at once by the branch. */
+	exception = compile_exception_register(state, block);
+	status = compile_push_own(state, 0);
+	if (status != 0)
+		return;
+
+	answer = compile_register(state, state->value_count - 1U);
+	compile_pop(state);
+	compile_three(state, VM_RAW_TAG_TEST, answer, exception, tag);
+	from = state->word_count;
+	compile_two(state, VM_RAW_BR_UNLESS, answer, 0U);
+	block->next_clause = compile_patch_new(state, from + 1U, from);
+
+	/* The values go into registers of their own, each kind in a run. */
+	first = state->number_base + state->number_height;
+	reference_first = state->reference_base + state->reference_height;
+	for (index = 0U; index < takes.count; index++) {
+		reference = compile_is_reference(takes.types[index]);
+		status = compile_push_own(state, reference);
+		if (status != 0)
+			return;
+	}
+
+	state->settled = state->value_count;
+	if (takes.count == 0U)
+		return;
+
+	counts = VM_RAW_WORD(takes.count - takes.references, takes.references);
+	compile_three(state, VM_RAW_TAG_TAKE, first, counts, VM_RAW_WORD(reference_first, exception));
+	compile_emit(state, tag);
+}
+
+/*
+ * The end of a try with catches: the last clause leaves it, and when it is a
+ * catch, an exception it does not match is thrown again.  The values are not
+ * settled first, as the stack's own registers of the clause are one above the
+ * ones the block gives its values in.
+ */
+static void
+compile_clause_end(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	int status;
+
+	block = &state->blocks[state->block_count - 1U];
+	if (state->dead == 0) {
+		status = compile_require(state, block->gives.count);
+		if (status != 0)
+			return;
+
+		compile_copies(state, block, block->gives);
+	}
+
+	if (block->opcode == WASM_OP_CATCH) {
+		if (state->dead == 0)
+			compile_jump(state, block);
+		compile_patch_resolve(state, block->next_clause);
+		compile_one(state, VM_RAW_THROW_REF, compile_exception_register(state, block));
+	}
+
+	compile_join(state);
+}
+
+/*
+ * delegate: the body's exceptions, and those waiting for this try, go to the
+ * try around the label, as if thrown there.
+ */
+static void
+compile_delegate(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+	uint32_t depth;
+	uint32_t to;
+	uint32_t handler;
+
+	depth = state->instruction.index;
+	block = &state->blocks[state->block_count - 1U];
+	if (block->opcode != WASM_OP_TRY || depth >= state->block_count - 1U) {
+		state->error = EINVAL;
+		return;
+	}
+
+	if (state->dead == 0)
+		compile_settle(state, block->value_base);
+
+	/* The label counts the blocks around this one; one with no open try's body passes to the try around it. */
+	to = state->block_count - 2U - depth;
+	if (state->blocks[to].opcode != WASM_OP_TRY)
+		to = state->blocks[to].outer_try;
+
+	compile_wait(state, to, block->waiting, block->waiting_last);
+	handler = compile_handler_new(state, block->body_start);
+	if (handler != WASM_NONE)
+		compile_wait(state, to, handler, handler);
+
+	compile_join(state);
+}
+
+/* The parameters of a tag's type, which an exception of it carries. */
+static struct compile_types
+compile_tag_types(
+	const struct compile_state *state,
+	uint32_t tag)
+{
+	const struct wasm_signature *signature;
+
+	/* A body that was checked names only the module's tags. */
+	if (tag >= state->module->tag_count)
+		return compile_types_of(NULL, 0U);
+
+	signature = &state->module->types[state->module->tags[tag].type];
+
+	/* Succeeded: the list. */
+	return compile_types_of(state->module->value_types + signature->first, signature->parameters);
+}
+
+/* throw: the values go into their own registers, one run of each kind, and the exception is made of them. */
+static void
+compile_throw(
+	struct compile_state *state)
+{
+	struct compile_types takes;
+	uint32_t tag;
+	uint32_t first;
+	uint32_t reference_first;
+	uint32_t counts;
+	uint32_t index;
+	int status;
+
+	tag = state->instruction.index;
+	if (tag >= state->module->tag_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	takes = compile_tag_types(state, tag);
+	status = compile_require(state, takes.count);
+	if (status != 0)
+		return;
+
+	for (index = state->value_count - takes.count; index < state->value_count; index++)
+		compile_place(state, index, compile_register(state, index));
+	for (index = 0U; index < takes.count; index++)
+		compile_pop(state);
+
+	first = state->number_base + state->number_height;
+	reference_first = state->reference_base + state->reference_height;
+	counts = VM_RAW_WORD(takes.count - takes.references, takes.references);
+	compile_three(state, VM_RAW_THROW, first, counts, reference_first);
+	compile_emit(state, tag);
+	state->dead = 1;
+}
+
+/* rethrow: the exception of an enclosing catch is thrown again. */
+static void
+compile_rethrow(
+	struct compile_state *state)
+{
+	struct compile_block *block;
+
+	block = compile_label(state, state->instruction.index);
+	if (block == NULL)
+		return;
+
+	if (block->opcode != WASM_OP_CATCH && block->opcode != WASM_OP_CATCH_ALL) {
+		state->error = EINVAL;
+		return;
+	}
+
+	compile_one(state, VM_RAW_THROW_REF, compile_exception_register(state, block));
+	state->dead = 1;
+}
+
+/*
+ * The end of the code, where delegations out of the function land: the
+ * exception, taken into the first reference register, is thrown again, past
+ * every handler of the function.
+ */
+static void
+compile_leave(
+	struct compile_state *state)
+{
+	/* The frame has that register even when the function has no reference. */
+	if (state->reference_base == 0U && state->reference_max == 0U)
+		state->reference_max = 1U;
+
+	compile_land(state, state->leaving, state->word_count, 0U);
+	compile_one(state, VM_RAW_THROW_REF, 0U);
 }
 
 /* The block a branch of a depth names, counted from the innermost; NULL with the error set for none. */
@@ -1835,8 +2347,8 @@ compile_call(
 
 /*
  * Skips an instruction of code that is never run: the blocks opened in it are
- * counted, so that only the else or end of its own block ends it.  Returns 0
- * for that one, which is translated.
+ * counted, so that only the else, catch, end or delegate of its own block ends
+ * it.  Returns 0 for that one, which is translated.
  */
 static int
 compile_skip(
@@ -1847,14 +2359,18 @@ compile_skip(
 	case WASM_OP_BLOCK:
 	case WASM_OP_LOOP:
 	case WASM_OP_IF:
+	case WASM_OP_TRY:
 		state->skip_depth++;
 		return 1;
 	case WASM_OP_ELSE:
+	case WASM_OP_CATCH:
+	case WASM_OP_CATCH_ALL:
 		if (state->skip_depth != 0U)
 			return 1;
 
 		break;
 	case WASM_OP_END:
+	case WASM_OP_DELEGATE:
 		if (state->skip_depth != 0U) {
 			state->skip_depth--;
 			return 1;
@@ -1865,7 +2381,7 @@ compile_skip(
 		return 1;
 	}
 
-	/* The else or end of the block that is not run. */
+	/* The else, catch, end or delegate of the block that is not run. */
 	return 0;
 }
 
@@ -1896,7 +2412,21 @@ compile_step(
 	case WASM_OP_BLOCK:
 	case WASM_OP_LOOP:
 	case WASM_OP_IF:
+	case WASM_OP_TRY:
 		compile_open(state);
+		break;
+	case WASM_OP_CATCH:
+	case WASM_OP_CATCH_ALL:
+		compile_clause(state);
+		break;
+	case WASM_OP_DELEGATE:
+		compile_delegate(state);
+		break;
+	case WASM_OP_THROW:
+		compile_throw(state);
+		break;
+	case WASM_OP_RETHROW:
+		compile_rethrow(state);
 		break;
 	case WASM_OP_ELSE:
 		compile_else(state);

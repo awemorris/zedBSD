@@ -524,6 +524,11 @@ builtin_install_all(
 	if (error != 0)
 		return error;
 
+	/* Installs the weak references, whose targets may be what a weak collection's keys may. */
+	error = js_builtin_install_weakref(realm);
+	if (error != 0)
+		return error;
+
 	/* Installs native Proxy after its callable, Array and property-protocol foundations are complete. */
 	error = js_builtin_install_proxy(realm);
 	if (error != 0)
