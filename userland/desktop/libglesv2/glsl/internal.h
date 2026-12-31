@@ -1064,6 +1064,9 @@ struct glsl_shader {
 	/* The levels of a web page's shader being read right now. */
 	unsigned nesting;
 
+	/* A web page's "#pragma STDGL invariant(all)": every output of the vertex shader is invariant. */
+	unsigned invariant_all;
+
 	/*
 	 * The function whose body the walk of main is in, and how many
 	 * functions it is below main.

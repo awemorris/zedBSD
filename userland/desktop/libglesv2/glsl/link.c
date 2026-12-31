@@ -87,6 +87,7 @@ static void link_blocks(struct link_state *state, struct glsl_shader **stages, u
 static const char *link_block_name(const struct glsl_symbol *symbol);
 static void link_attributes(struct link_state *state, struct glsl_shader *vertex, const struct glsl_binding *bindings, unsigned binding_count);
 static void link_varyings(struct link_state *state, struct glsl_shader *producer, struct glsl_shader *consumer);
+static void link_invariance(struct link_state *state, struct glsl_shader *vertex, struct glsl_shader *fragment);
 static const struct glsl_type *link_input_type(const struct glsl_shader *consumer, const struct glsl_symbol *input);
 static const struct glsl_type *link_output_type(const struct glsl_shader *producer, const struct glsl_symbol *output);
 static unsigned link_place_outputs(struct glsl_shader *producer, unsigned patch, unsigned location);
@@ -317,6 +318,7 @@ glsl_link_pipeline(
 	link_attributes(state, vertex, bindings, binding_count);
 	for (index = 0U; index + 1U < count; index++)
 		link_varyings(state, stages[index], stages[index + 1U]);
+	link_invariance(state, vertex, fragment);
 
 	/* The fragment outputs and the captured outputs. */
 	link_outputs(state, fragment);
@@ -1089,6 +1091,54 @@ link_varyings(
 		symbol->location = output->location;
 		if (output->interpolation == GLSL_INTERP_FLAT)
 			symbol->interpolation = GLSL_INTERP_FLAT;
+	}
+}
+
+/*
+ * In a web page's 1.00 program, holds the invariance of the two stages to
+ * each other (GLSL ES 1.00, section 4.6.4): a varying both declare is
+ * invariant in both or in neither, and an invariant gl_FragCoord or
+ * gl_PointCoord needs an invariant gl_Position or gl_PointSize.  Errors go
+ * to the log.
+ */
+static void
+link_invariance(
+	struct link_state *state,
+	struct glsl_shader *vertex,
+	struct glsl_shader *fragment)
+{
+	struct glsl_symbol *symbol;
+	struct glsl_symbol *output;
+	const char *needs;
+
+	/* Only a web page's 1.00 program has the rule here. */
+	if (fragment->webgl == 0U || !fragment->es || fragment->version >= GLSL_VERSION_ES300)
+		return;
+
+	/* Each input the fragment shader declares, used or not. */
+	for (symbol = fragment->globals; symbol != NULL; symbol = symbol->next_global) {
+		if (symbol->where != GLSL_VAR_INPUT)
+			continue;
+
+		/* A varying of the two is compared with the vertex shader's. */
+		if (symbol->builtin == GLSL_BUILTIN_NONE) {
+			output = link_find(vertex, symbol->name, GLSL_VAR_OUTPUT);
+			if (output != NULL && output->invariant != symbol->invariant)
+				link_error(state, "varying '%s' is invariant in one shader only", symbol->name);
+			continue;
+		}
+
+		/* An invariant gl_FragCoord or gl_PointCoord needs its source in the vertex shader. */
+		needs = NULL;
+		if (symbol->invariant && symbol->builtin == GLSL_BUILTIN_FRAG_COORD)
+			needs = "gl_Position";
+		if (symbol->invariant && symbol->builtin == GLSL_BUILTIN_POINT_COORD)
+			needs = "gl_PointSize";
+		if (needs == NULL)
+			continue;
+		output = link_find(vertex, needs, GLSL_VAR_OUTPUT);
+		if (output != NULL && !output->invariant)
+			link_error(state, "%s is invariant in the fragment shader and %s is not invariant", symbol->name, needs);
 	}
 }
 

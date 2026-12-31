@@ -351,6 +351,7 @@ static void expect_value(const char *name, const char *condition, const char *me
 static void test_constants(void);
 static void test_initializers(void);
 static void expect_active(const char *name, const struct glsl_program *program, const char *uniform, int active);
+static void test_invariance(void);
 
 int
 main(
@@ -410,6 +411,7 @@ main(
 	test_rules_qualifiers();
 	test_constants();
 	test_initializers();
+	test_invariance();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -5181,4 +5183,75 @@ test_initializers(
 	glsl_program_free(&program);
 }
 
+
+/*
+ * GLSL ES 1.00's invariance between the two stages of a web page's program:
+ * a varying both declare is invariant in both or in neither, the built-ins a
+ * fragment shader reads follow gl_Position and gl_PointSize, and "#pragma
+ * STDGL invariant(all)" makes every output of the vertex shader invariant.
+ */
+static void
+test_invariance(
+	void)
+{
+	static const char *vertex = "varying vec4 v;\nvoid main() { gl_PointSize = 1.0; gl_Position = v; }\n";
+	static const char *declared = "invariant varying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *separate = "varying vec4 v;\ninvariant v;\nvoid main() { gl_Position = v; }\n";
+	static const char *everything = "#pragma STDGL invariant(all)\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *after = "varying vec4 v;\nvoid main() { gl_Position = v; }\n#pragma STDGL invariant ( all )\n";
+	static const char *skipped = "#if 0\n#pragma STDGL invariant(all)\n#endif\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n";
+	static const char *position = "invariant gl_Position;\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static const char *point = "invariant gl_PointSize;\nvoid main() { gl_PointSize = 1.0; gl_Position = vec4(0.0); }\n";
+	static const char *read = FRAGMENT_HEADER "varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_invariant = FRAGMENT_HEADER "invariant varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_separate = FRAGMENT_HEADER "varying vec4 v;\ninvariant v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *read_global = "#pragma STDGL invariant(all)\n" FRAGMENT_HEADER
+		"varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+	static const char *unused = FRAGMENT_HEADER "invariant varying vec4 v;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *coord = "invariant gl_FragCoord;\nvoid main() { gl_FragColor = gl_FragCoord; }\n";
+	static const char *coord_plain = "void main() { gl_FragColor = gl_FragCoord; }\n";
+	static const char *point_coord = "precision mediump float;\ninvariant gl_PointCoord;\n"
+		"void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }\n";
+	static const char *point_coord_plain = "precision mediump float;\nvoid main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 0.0); }\n";
+	static const char *only = "invariant gl_FrontFacing;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+	static const char *attribute = "attribute vec4 a;\ninvariant a;\nvoid main() { gl_Position = a; }\n";
+	static const char *varying = "is invariant in one shader only";
+	static const char *needs = "is not invariant";
+	static const char *refused = "is not an output and cannot be invariant";
+
+	/* The fragment shader may call what it reads invariant; gl_FrontFacing and an attribute may not be. */
+	expect_rule("invariance: a fragment varying", 1U, GLSL_STAGE_FRAGMENT, read_separate, NULL);
+	expect_rule("invariance: gl_FragCoord", 1U, GLSL_STAGE_FRAGMENT, FRAGMENT_HEADER "invariant gl_FragCoord;\nvoid main() {}\n", NULL);
+	expect_rule("invariance: gl_FrontFacing", 1U, GLSL_STAGE_FRAGMENT, only, refused);
+	expect_rule("invariance: an attribute", 1U, GLSL_STAGE_VERTEX, attribute, refused);
+	expect_rule("invariance: desktop keeps the old rule", 0U, GLSL_STAGE_FRAGMENT,
+		    "#version 120\nvarying vec4 v;\ninvariant v;\nvoid main() { gl_FragColor = v; }\n", refused);
+	expect_rule("invariance: an undeclared name", 1U, GLSL_STAGE_VERTEX,
+		    "invariant v;\nvarying vec4 v;\nvoid main() { gl_Position = v; }\n", "'v' is not declared");
+
+	/* A varying of both is invariant in both or in neither. */
+	expect_program("invariance: both, declared", 1U, declared, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: both, separate", 1U, separate, 1U, read_separate, NULL, 0U, NULL);
+	expect_program("invariance: neither", 1U, vertex, 1U, read, NULL, 0U, NULL);
+	expect_program("invariance: fragment only", 1U, vertex, 1U, read_invariant, NULL, 0U, varying);
+	expect_program("invariance: vertex only", 1U, declared, 1U, read, NULL, 0U, varying);
+	expect_program("invariance: an unused fragment varying", 1U, vertex, 1U, unused, NULL, 0U, varying);
+
+	/* The pragma counts in a vertex shader, wherever it is, and not in a fragment shader or a skipped group. */
+	expect_program("invariance: the pragma and a plain fragment shader", 1U, everything, 1U, read, NULL, 0U, varying);
+	expect_program("invariance: the pragma and an invariant fragment shader", 1U, everything, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: the pragma after the declarations", 1U, after, 1U, read_invariant, NULL, 0U, NULL);
+	expect_program("invariance: the pragma in a skipped group", 1U, skipped, 1U, read_invariant, NULL, 0U, varying);
+	expect_program("invariance: the fragment shader's pragma does nothing", 1U, vertex, 1U, read_global, NULL, 0U, NULL);
+	expect_program("invariance: the pragma and the fragment shader's", 1U, declared, 1U, read_global, NULL, 0U, varying);
+	expect_program("invariance: the pragma makes gl_Position invariant", 1U, everything, 1U, coord, NULL, 0U, NULL);
+
+	/* The built-ins a fragment shader reads. */
+	expect_program("invariance: gl_FragCoord of an invariant gl_Position", 1U, position, 1U, coord, NULL, 0U, NULL);
+	expect_program("invariance: gl_FragCoord of a plain gl_Position", 1U, vertex, 1U, coord, NULL, 0U, needs);
+	expect_program("invariance: a plain gl_FragCoord", 1U, position, 1U, coord_plain, NULL, 0U, NULL);
+	expect_program("invariance: gl_PointCoord of an invariant gl_PointSize", 1U, point, 1U, point_coord, NULL, 0U, NULL);
+	expect_program("invariance: gl_PointCoord of a plain gl_PointSize", 1U, vertex, 1U, point_coord, NULL, 0U, needs);
+	expect_program("invariance: a plain gl_PointCoord", 1U, point, 1U, point_coord_plain, NULL, 0U, NULL);
+}
 #endif

@@ -215,6 +215,7 @@ glsl_check(
 	struct glsl_symbol *symbol;
 	struct glsl_function *function;
 	unsigned mask;
+	int es100;
 
 	/* A compute shader needs GLSL 4.30 or OpenGL ES 3.10. */
 	mask = glsl_version_mask(shader);
@@ -259,6 +260,15 @@ glsl_check(
 
 	/* gl_FragColor and gl_FragData are not both written. */
 	check_fragment_colors(shader);
+
+	/* A web page's 1.00 vertex shader that asked for it makes every output invariant, the built-ins too. */
+	es100 = check_es100(shader);
+	if (shader->webgl != 0U && es100 && shader->invariant_all && shader->stage == GLSL_STAGE_VERTEX) {
+		for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global) {
+			if (symbol->where == GLSL_VAR_OUTPUT)
+				symbol->invariant = 1U;
+		}
+	}
 
 	/* A compute shader says its workgroup size (ws101-p008). */
 	if (shader->stage == GLSL_STAGE_COMPUTE && shader->local_size[0] == 0U)
@@ -617,8 +627,10 @@ check_precision(
 
 /*
  * Checks "invariant NAME, ..." at global scope: each name an output of
- * the vertex shader; or "precise NAME, ...": each name a variable (the
- * parser already made the shader's operations uncontracted).
+ * the vertex shader (or, in a web page's 1.00 fragment shader, a varying
+ * it reads, gl_FragCoord or gl_PointCoord); or "precise NAME, ...": each
+ * name a variable (the parser already made the shader's operations
+ * uncontracted).
  */
 static void
 check_invariant(
@@ -627,6 +639,12 @@ check_invariant(
 {
 	struct glsl_node *name;
 	struct glsl_symbol *symbol;
+	int allowed;
+	int es100;
+
+	/* Whether a web page's 1.00 fragment shader is the one naming them. */
+	es100 = check_es100(shader);
+	es100 = es100 && shader->webgl != 0U && shader->stage == GLSL_STAGE_FRAGMENT;
 
 	/* Each name. */
 	for (name = node->child[0]; name != NULL; name = name->next) {
@@ -640,8 +658,16 @@ check_invariant(
 		if (node->precise)
 			continue;
 
-		/* Only outputs can be invariant. */
-		if (symbol->where != GLSL_VAR_OUTPUT) {
+		/* Outputs can be invariant, and what a web page's 1.00 fragment shader reads of the vertex shader; the link compares it. */
+		allowed = symbol->where == GLSL_VAR_OUTPUT;
+		if (es100 && symbol->where == GLSL_VAR_INPUT) {
+			allowed = symbol->builtin == GLSL_BUILTIN_NONE ||
+				  symbol->builtin == GLSL_BUILTIN_FRAG_COORD ||
+				  symbol->builtin == GLSL_BUILTIN_POINT_COORD;
+		}
+
+		/* Nothing else. */
+		if (!allowed) {
 			glsl_error(shader, name->line, "'%s' is not an output and cannot be invariant", name->name);
 			continue;
 		}
