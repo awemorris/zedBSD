@@ -354,6 +354,7 @@ flex_memo_state(
 	copy.min_content_asked = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
+	copy.counter_reads = NULL;
 	copy.cuts = NULL;
 	copy.cut_serial = 0;
 	copy.trace = 0;
@@ -896,6 +897,7 @@ flex_pack_box(
 	pack->count++;
 	memcpy(&copy, box, sizeof(copy));
 	copy.memo = NULL;
+	copy.counter_reads = NULL;
 	copy.cuts = NULL;
 	copy.cut_serial = 0;
 	copy.sized = 0;

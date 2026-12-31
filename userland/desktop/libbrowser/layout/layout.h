@@ -575,6 +575,17 @@ struct layout_marker_content {
 };
 
 /*
+ * A counter that the content of a box read with counter() or counters() (box.c): its name (an atom, which the heap's atom
+ * table keeps and never moves; NULL for list-item), and a hash of the values the counters of that name in scope had once
+ * the box's element was built.  A later tree takes the box only where they are the same.  In the tree's arena.
+ */
+struct layout_counter_read {
+	const struct vm_string *name;
+	uint32_t values;
+	const struct layout_counter_read *next;
+};
+
+/*
  * The glyph a stretched or large operator (upwards or across), or a root's
  * sign, is drawn with (math.c, in the tree's arena): the font and shape, its
  * place from the left of the content box and the height of its bottom below
@@ -832,7 +843,12 @@ struct layout_box {
 	const struct layout_marker_content *marker_content;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
 	int list_end;
-	/* Whether the element's boxes, or what makes them, read or set a counter or a quote the build carries on past them: such a box is not taken from the tree. */
+	/* The counters the content of the element's boxes reads (NULL: none): a tree takes the box only where they read the same. */
+	const struct layout_counter_read *counter_reads;
+	/*
+	 * Whether the element's boxes, or what makes them, moved a quote, set a counter the build carries on past them, or read
+	 * more counters than are kept: such a box is not taken from the tree.
+	 */
 	int ordered;
 	/* Whether a slot of a shadow tree is among what makes the element's boxes: what it shows changes with no mark on the elements above it in its tree. */
 	int slotted;
@@ -1599,13 +1615,23 @@ struct layout_tree {
 	/* The number the list item built last took (its list-item counter's value), for its marker. */
 	int list_value;
 	/*
-	 * Whether the build met content that reads a counter or a quote, or a style with a counter property: of the whole tree
-	 * once built (box_unskip builds nothing apart in such a tree), and, while an element's boxes are built, of that part
-	 * alone (each box keeps its own in ordered).
+	 * Whether the build met content that moves a quote, or a style with a counter property: of the whole tree once built
+	 * (box_unskip builds nothing apart in such a tree), and, while an element's boxes are built, of that part alone (each
+	 * box keeps its own in ordered).
 	 */
 	int ordered_content;
 	/* The same of a slot of a shadow tree (each box keeps its own in slotted). */
 	int slotted_content;
+	/*
+	 * The names of the counters that the content built so far read, those of the element being built from read_mark on
+	 * (box.c); each box keeps its own (counter_reads).  counter_read: anything built read one (box_unskip builds nothing
+	 * apart then).
+	 */
+	const struct vm_string **read_names;
+	size_t read_count;
+	size_t read_capacity;
+	size_t read_mark;
+	int counter_read;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
 	struct layout_ahead *ahead;
 	/* Whether the parts of the build are timed (BROWSER_LAYOUT_PAR_PROFILE), read once when the build begins. */
@@ -2576,7 +2602,9 @@ int layout_block_beside(struct layout_tree *tree, struct layout_box *box, layout
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
 int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous, size_t slack);
 void layout_reuse_close(struct layout_tree *tree);
-struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
+struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int depth);
+/* Tells whether the counters a box of the previous tree read would read the same where its element stands now, at a depth of the build (box.c). */
+int layout_counter_reads_hold(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
 void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 /* How many line stores of the previous tree the box of a box's element still has to give to anonymous blocks (0: none). */
