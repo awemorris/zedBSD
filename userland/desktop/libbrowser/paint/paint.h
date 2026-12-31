@@ -479,6 +479,8 @@ struct paint_list {
 	size_t stats_bytes;
 	/* Why the drawing may not scroll the list's items by a scroll other than the committed one (PAINT_PIN_*; 0: it may). */
 	unsigned pin_flags;
+	/* Moving the items by their pins would not draw what painting the page again draws. */
+	int pins_apart;
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
@@ -686,7 +688,8 @@ struct paint_video_layer {
  * (height + 1) / 2 rows of (width + 1) / 2 pairs (Cb, then Cr), both pitch
  * bytes apart.  colour is PAINT_VIDEO_*.  serial tells one picture from
  * another (no bitmap has it either); the pointers live until the drawing
- * ends.
+ * ends.  The planes are stored as the stream has them and shown turned by
+ * turn quarter turns clockwise (0 to 3).
  */
 struct paint_video_planes {
 	const uint8_t *luma;
@@ -697,6 +700,7 @@ struct paint_video_planes {
 	int colour;
 	int full_range;
 	uint64_t serial;
+	unsigned turn;
 };
 
 /*
@@ -1006,10 +1010,13 @@ int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *sl
 int paint_spans_hold(const struct paint_list *list);
 /*
  * Names the first thing a scene made again differs in from the page painted whole, the item's index in *at (SIZE_MAX:
- * not an item), or NULL when they draw the same.  *grown counts the groups let through with a larger rectangle than the
- * whole painting gives (a map given again grows a group around it and never shrinks it).
+ * not an item), or NULL when they draw the same at scroll_y (the scene was painted at painted_scroll; items are
+ * compared where their pins put them).  *grown counts the groups let through with a larger rectangle than the whole
+ * painting gives (a map given again grows a group around it and never shrinks it), *skipped the scene's items of pins
+ * passed over at a scroll of a fraction of a pixel.
  */
-const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, size_t *at, size_t *grown);
+const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, layout_unit scroll_y, layout_unit painted_scroll,
+    size_t *at, size_t *grown, size_t *skipped);
 
 /* The comparison of lists (compare.c). */
 /* Names the first field two items differ in, or NULL when they draw the same.  same_tree: both were painted of one layout tree (the boxes they name are compared too). */

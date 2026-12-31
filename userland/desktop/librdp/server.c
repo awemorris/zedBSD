@@ -9,6 +9,7 @@
  * I/O-independent RDP server protocol state machine.
  */
 
+#include "cliprdr.h"
 #include "rdp-internal.h"
 
 #include <crypto/crypto.h>
@@ -39,6 +40,11 @@ struct rdp_server {
 	uint16_t user_id;
 	uint16_t drdynvc_channel;
 	int has_drdynvc;
+	uint32_t channels;		/* RDP_CHANNEL_* the server was configured with. */
+	uint16_t clip_channel;		/* The clipboard's channel; 0 without one. */
+	int clip_joined;
+	struct rdp_vc_reasm clip_reasm;
+	struct rdp_clip clip;
 	int use_credssp;
 	int credssp_authed;
 	uint32_t client_requested_protocols;
@@ -68,6 +74,25 @@ static int handle_mcs_pdu(struct rdp_server *s, const uint8_t *data, size_t len)
 static int handle_io_pdu(struct rdp_server *s, const uint8_t *data, size_t len);
 static int handle_dynvc_pdu(struct rdp_server *s, const uint8_t *data, size_t len);
 static int handle_gfx_pdu(struct rdp_server *s, const uint8_t *data, size_t len);
+static int handle_clip_data(struct rdp_server *s, const uint8_t *data, size_t len);
+static int send_clip_chunk_cb(void *ctx, const uint8_t *chunk, size_t len);
+static int clip_send(void *ctx, const uint8_t *msg, size_t len);
+static void clip_ready(void *ctx);
+static void clip_offer(void *ctx, int has_text);
+static void clip_text(void *ctx, const char *text, size_t len);
+static void clip_request(void *ctx);
+
+/*
+ * What the clipboard of a server asks of it: the channel and the caller's
+ * callbacks.
+ */
+static const struct rdp_clip_ops server_clip_ops = {
+	clip_send,
+	clip_ready,
+	clip_offer,
+	clip_text,
+	clip_request
+};
 
 /* Returns nonzero when frame id a is newer than b (modulo 2^32). */
 static int
@@ -111,6 +136,11 @@ rdp_server_create(
 	rdp_buf_init(&s->vc_reasm.buf);
 	rdp_buf_init(&s->gfx_stream.buf);
 	rdp_buf_init(&s->disp_stream.buf);
+	rdp_buf_init(&s->clip_reasm.buf);
+	s->clip_reasm.limit = RDP_CLIP_MESSAGE_MAX;
+	rdp_clip_init(&s->clip, &server_clip_ops, s);
+	if (cfg != NULL)
+		s->channels = cfg->channels & RDP_CHANNEL_CLIPBOARD;
 	if (cfg != NULL && cfg->tls_cert_der != NULL &&
 	    cfg->tls_cert_der_len > 0U) {
 		const uint8_t *pk = NULL;
@@ -145,6 +175,8 @@ rdp_server_destroy(
 	rdp_vc_reasm_reset(&server->vc_reasm);
 	rdp_dynvc_stream_reset(&server->gfx_stream);
 	rdp_dynvc_stream_reset(&server->disp_stream);
+	rdp_buf_wipe(&server->clip_reasm.buf);
+	rdp_vc_reasm_reset(&server->clip_reasm);
 	rdp_credssp_wipe(&server->credssp);
 	free(server->tls_pubkey);
 	free(server);
@@ -541,6 +573,224 @@ rdp_server_unacked_frames(
 	return server->last_sent_fid - server->last_acked_fid;
 }
 
+/*
+ * Records whether the caller holds text for the clipboard and offers it.
+ */
+int
+rdp_server_clip_offer(
+	struct rdp_server *server,
+	int has_text)
+{
+	int error;
+
+	/* Refuses a missing server; a session that ended has no one to tell. */
+	if (server == NULL)
+		return RDP_ERR_INVAL;
+	if (server->state == RDP_SRV_DISCONNECTED)
+		return RDP_OK;
+
+	/* Records the offer and lists it once the clipboard is ready. */
+	error = rdp_clip_offer(&server->clip, has_text);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the offer is recorded. */
+	return RDP_OK;
+}
+
+/*
+ * Asks the client for its clipboard text, answered through on_clip_text.
+ */
+int
+rdp_server_clip_request(
+	struct rdp_server *server)
+{
+	int error;
+
+	/* Refuses a missing server; a session that ended has no one to ask. */
+	if (server == NULL)
+		return RDP_ERR_INVAL;
+	if (server->state == RDP_SRV_DISCONNECTED)
+		return RDP_OK;
+
+	/* Asks for the client's text. */
+	error = rdp_clip_request(&server->clip);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the request is out or nothing can be asked. */
+	return RDP_OK;
+}
+
+/*
+ * Answers the client's request for the clipboard text.
+ */
+int
+rdp_server_clip_send(
+	struct rdp_server *server,
+	const char *text,
+	size_t len)
+{
+	int error;
+
+	/* Refuses a missing server; a session that ended has no one to answer. */
+	if (server == NULL)
+		return RDP_ERR_INVAL;
+	if (server->state == RDP_SRV_DISCONNECTED)
+		return RDP_OK;
+
+	/* Answers the requests that wait. */
+	error = rdp_clip_send(&server->clip, text, len);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: every waiting request has its answer. */
+	return RDP_OK;
+}
+
+/*
+ * Takes a fragment of the clipboard's channel.  A broken fragment only loses
+ * its message: the clipboard never ends the connection.
+ */
+static int
+handle_clip_data(
+	struct rdp_server *s,
+	const uint8_t *data,
+	size_t len)
+{
+	const uint8_t *msg;
+	size_t msg_len;
+	int error;
+
+	/* Gathers the message. */
+	msg = NULL;
+	msg_len = 0U;
+	error = rdp_vc_reasm_feed(&s->clip_reasm, data, len, &msg, &msg_len);
+	if (error != RDP_OK) {
+		rdp_buf_wipe(&s->clip_reasm.buf);
+		rdp_vc_reasm_reset(&s->clip_reasm);
+		return RDP_OK;
+	}
+
+	/* Waits for the rest of a message. */
+	if (msg == NULL)
+		return RDP_OK;
+
+	/* Takes it and erases it, as it may hold a password. */
+	error = rdp_clip_feed(&s->clip, msg, msg_len, s->clip_reasm.cut);
+	rdp_buf_wipe(&s->clip_reasm.buf);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the message is taken. */
+	return RDP_OK;
+}
+
+/* Chunk callback sending one fragment on the clipboard's channel. */
+static int
+send_clip_chunk_cb(
+	void *ctx,
+	const uint8_t *chunk,
+	size_t len)
+{
+	struct rdp_server *s;
+	struct rdp_buf mcs;
+	int error;
+
+	/* Wraps the fragment in MCS SendDataIndication on the clipboard's channel. */
+	s = (struct rdp_server *)ctx;
+	rdp_buf_init(&mcs);
+	error = rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, s->clip_channel, chunk, len);
+	if (error == RDP_OK)
+		error = send_mcs_dt(s, &mcs);
+	rdp_buf_wipe(&mcs);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the fragment is out. */
+	return RDP_OK;
+}
+
+/* Sends a clipboard message; every chunk asks for the protocol to be shown. */
+static int
+clip_send(
+	void *ctx,
+	const uint8_t *msg,
+	size_t len)
+{
+	int error;
+
+	/* Chunks the message on the channel. */
+	error = rdp_vc_send_flagged(send_clip_chunk_cb, ctx, msg, len, RDP_CHANNEL_FLAG_SHOW_PROTOCOL);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the message is out. */
+	return RDP_OK;
+}
+
+/* Tells the caller that the clipboard is in use. */
+static void
+clip_ready(
+	void *ctx)
+{
+	struct rdp_server *s;
+
+	/* A caller that did not ask for the news is not told. */
+	s = (struct rdp_server *)ctx;
+	if (s->cb.on_clip_ready != NULL)
+		s->cb.on_clip_ready(s->user);
+}
+
+/* Tells the caller whether the client holds text. */
+static void
+clip_offer(
+	void *ctx,
+	int has_text)
+{
+	struct rdp_server *s;
+
+	/* A caller that did not ask for the news is not told. */
+	s = (struct rdp_server *)ctx;
+	if (s->cb.on_clip_offer != NULL)
+		s->cb.on_clip_offer(s->user, has_text);
+}
+
+/* Hands the caller the text it asked for. */
+static void
+clip_text(
+	void *ctx,
+	const char *text,
+	size_t len)
+{
+	struct rdp_server *s;
+
+	/* A caller that takes no text ignores it. */
+	s = (struct rdp_server *)ctx;
+	if (s->cb.on_clip_text != NULL)
+		s->cb.on_clip_text(s->user, text, len);
+}
+
+/* Asks the caller for its text; a caller that cannot give one refuses it. */
+static void
+clip_request(
+	void *ctx)
+{
+	struct rdp_server *s;
+	int error;
+
+	/* The caller answers with rdp_server_clip_send. */
+	s = (struct rdp_server *)ctx;
+	if (s->cb.on_clip_request != NULL) {
+		s->cb.on_clip_request(s->user);
+		return;
+	}
+
+	/* Without the callback no answer would ever come; a transport that failed fails its next send too. */
+	error = rdp_clip_send(&s->clip, NULL, 0U);
+	UNUSED_PARAMETER(error);
+}
+
 /* Sends raw bytes through the caller's transport callback. */
 static int
 send_raw(
@@ -797,6 +1047,11 @@ handle_mcs_pdu(
 			return error;
 		s->has_drdynvc = ci.has_drdynvc;
 		s->drdynvc_channel = ci.has_drdynvc ? ci.drdynvc_channel : 0U;
+
+		/* The clipboard is served only when configured and asked for. */
+		s->clip_channel = 0U;
+		if ((s->channels & RDP_CHANNEL_CLIPBOARD) != 0U && ci.has_cliprdr != 0)
+			s->clip_channel = ci.cliprdr_channel;
 		if (ci.width != 0U || ci.height != 0U) {
 			valid = rdp_dimensions_valid(ci.width, ci.height);
 			if (valid == 0) {
@@ -848,6 +1103,8 @@ handle_mcs_pdu(
 		else if (s->has_drdynvc != 0 &&
 			 pdu.channel_id == s->drdynvc_channel)
 			s->dynvc_joined = 1;
+		else if (s->clip_channel != 0U && pdu.channel_id == s->clip_channel)
+			s->clip_joined = 1;
 		rdp_buf_init(&out);
 		error = rdp_mcs_encode_channel_join_confirm(&out, pdu.user_id,
 							    pdu.channel_id);
@@ -855,7 +1112,8 @@ handle_mcs_pdu(
 			error = send_mcs_dt(s, &out);
 		rdp_buf_free(&out);
 		if (s->io_joined != 0 && s->user_joined != 0 &&
-		    (s->has_drdynvc == 0 || s->dynvc_joined != 0)) {
+		    (s->has_drdynvc == 0 || s->dynvc_joined != 0) &&
+		    (s->clip_channel == 0U || s->clip_joined != 0)) {
 			s->state = RDP_SRV_WAIT_INFO_PKT;
 		}
 		return error;
@@ -864,6 +1122,13 @@ handle_mcs_pdu(
 		return RDP_OK;
 	if (pdu.channel_id == RDP_MCS_IO_CHANNEL)
 		return handle_io_pdu(s, pdu.payload, pdu.payload_len);
+
+	/* The clipboard's messages are taken once the session is up. */
+	if (s->clip_channel != 0U && pdu.channel_id == s->clip_channel) {
+		if (s->state != RDP_SRV_CONNECTED)
+			return RDP_OK;
+		return handle_clip_data(s, pdu.payload, pdu.payload_len);
+	}
 	if (s->has_drdynvc != 0 && pdu.channel_id == s->drdynvc_channel) {
 		vc_msg = NULL;
 		vc_len = 0U;
@@ -974,6 +1239,10 @@ handle_io_pdu(
 							    out.len);
 		}
 		rdp_buf_free(&out);
+
+		/* The clipboard of a client that asked for it starts with the session. */
+		if (error == RDP_OK && s->clip_channel != 0U)
+			error = rdp_clip_start(&s->clip);
 		if (error != RDP_OK)
 			return error;
 		s->state = RDP_SRV_CONNECTED;

@@ -132,6 +132,10 @@ struct bind_font_file {
 /* What element_bitmap says of a picture besides its pixels. */
 #define BIND_PICTURE_BROKEN	0x1U
 #define BIND_PICTURE_TAINTED	0x2U
+/* What bind_canvas_upload_picture adds: a picture larger than an upload takes, or than there is memory for. */
+#define BIND_PICTURE_TOO_LARGE	0x4U
+/* Or a picture that has no size of its own and whose element gives it none. */
+#define BIND_PICTURE_SIZELESS	0x8U
 
 /*
  * Where a node is on the laid out page, for the geometry scripts ask for
@@ -422,8 +426,8 @@ struct bind_mse_calls {
 	int (*end)(void *context, uint32_t source, int error);	/* 0, 1 network, 2 decode; -1: an ended stream goes on (the script opened it again) */
 	int (*erase)(void *context, uint32_t source, uint32_t buffer, double start, double end);
 	/* erase: remove() (the coded frame removal; start >= 0, end > start); an ended stream goes on; 0, EINVAL */
-	int (*reset)(void *context, uint32_t source, uint32_t buffer, int change_type);
-	/* reset: abort() (0) or changeType() (1, which also takes an ended stream on): the parser's reset; 0, EINVAL */
+	int (*reset)(void *context, uint32_t source, uint32_t buffer, int change_type, unsigned kinds);
+	/* reset: abort() (0) or changeType() (1, which also takes an ended stream on, with the new type's kinds; kinds is 0 with 0): the parser's reset; 0, EINVAL, ENOMEM */
 	int (*live)(void *context, uint32_t source, int set, double start, double end);
 	/* live: setLiveSeekableRange (set 1, 0 <= start <= end) or clearLiveSeekableRange (set 0); 0, EINVAL */
 };
@@ -1352,6 +1356,11 @@ struct bind_host {
 	 * BIND_PICTURE_TAINTED when the picture is of another origin (drawing it makes the canvas's pixels unreadable).  May be NULL.
 	 */
 	const struct img_bitmap *(*element_bitmap)(void *context, struct dom_element *element, unsigned *flags);
+	/*
+	 * Draws an <img>'s vector picture at exactly a size in pixels into a new bitmap that the caller releases.
+	 * Returns 0, ENOTSUP when the element's picture is no vector one, or another errno value.  May be NULL.
+	 */
+	int (*element_vector_draw)(void *context, struct dom_element *element, int width, int height, struct img_bitmap *drawn);
 	/* The fonts a canvas's text is measured with (may be NULL: none). */
 	struct text_system *(*text_system)(void *context);
 	/* The style of a view transition pseudo-element of the root (CSS_PSEUDO_ELEMENT_VT_*; name NULL for any) for getComputedStyle; ENOENT for an element that has none. */

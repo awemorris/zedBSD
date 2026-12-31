@@ -16,9 +16,10 @@
  * frames, a request to end, and the collector keeping and following what a
  * reference register holds; and, where the heap compiles these units to
  * machine code, that a loop's unit is compiled, traps the same compiled, that
- * the collector follows a reference a compiled call passes, and that the
- * machine code of the comparisons, the shifts and the operations with an
- * immediate answers as the interpreter does.
+ * the collector follows a reference a compiled call passes, that the machine
+ * code of the comparisons, the shifts and the operations with an immediate
+ * answers as the interpreter does, and that what one task compiles and the
+ * share of the code region these units take are limited.
  */
 
 #include "vm/vm.h"
@@ -29,6 +30,7 @@
 #include "js/js.h"
 #include "js/builtin.h"
 #include "base/base.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <math.h>
@@ -56,6 +58,9 @@
 
 /* The bytes of each of the two buffers the memory may be. */
 #define TEST_MEMORY_BYTES	(2U * 65536U)
+
+/* The rounds of calls a unit is given to have its machine code, a millisecond apart. */
+#define TEST_COMPILE_ROUNDS	500U
 
 /* The words one assembled unit may have. */
 #define TEST_WORDS		8192U
@@ -227,6 +232,11 @@ static void test_young_object(struct vm_weak *weak, const char *tag);
 static void test_collecting(void);
 static int test_compiled_tier(const vm_value *function);
 static void test_compiled(void);
+static vm_value *test_add_unit(void);
+static void test_hot(vm_value function, unsigned count);
+static int test_hot_compiled(const vm_value *function, unsigned count);
+static void test_compile_limits(void);
+static void test_stop_compiled(void);
 static void test_templates(void);
 static void test_template(uint32_t op, uint32_t width, int immediate, uint32_t destination);
 static void test_float_templates(void);
@@ -345,6 +355,10 @@ main(
 	test_templates();
 	alarm(TEST_CASE_SECONDS);
 	test_float_templates();
+	alarm(TEST_CASE_SECONDS);
+	test_compile_limits();
+	alarm(TEST_CASE_SECONDS);
+	test_stop_compiled();
 	alarm(TEST_CASE_SECONDS);
 	test_checking();
 	alarm(TEST_CASE_SECONDS);
@@ -4059,6 +4073,254 @@ test_compiled(
 	test_results[0] = VM_VALUE_NULL;
 	vm_weak_remove(test_heap, &kept);
 	test_row("compiled", "machine code of a loop, of a division's traps and of a call that collects");
+}
+
+/* Makes a unit of its own that returns r0 + r0 in r1, in i64. */
+static vm_value *
+test_add_unit(
+	void)
+{
+	vm_value *function;
+
+	/* A new function with a unit of its own, so that each counts its own calls. */
+	test_begin();
+	test_binary(VM_RAW_I64_ADD, 1, 0, 0);
+	test_return(1);
+	function = test_make_in(&test_instance_slot, 2, 2, TEST_NUMBERS(1, 1), 0);
+	return function;
+}
+
+/*
+ * Calls a function of one number a count of times in the task that runs now
+ * (or in none, outside one), checking that each call gives twice the argument.
+ * test_run would begin a task of its own for each call.
+ */
+static void
+test_hot(
+	vm_value function,
+	unsigned count)
+{
+	struct vm_raw_values arguments;
+	struct vm_raw_values returned;
+	uint64_t args[1];
+	uint64_t results[1];
+	unsigned index;
+	unsigned wrong;
+	int status;
+
+	/* The calls, which make the unit's budget run out. */
+	args[0] = 21;
+	arguments.numbers = args;
+	arguments.references = test_arguments;
+	returned.numbers = results;
+	returned.references = test_results;
+	wrong = 0;
+	for (index = 0; index < count; index++) {
+		results[0] = 0;
+		status = vm_raw_call(test_realm, function, TEST_NUMBERS(1, 1), arguments, returned);
+		if (status != 0 || results[0] != 42U)
+			wrong++;
+	}
+	test_check(wrong == 0, "compile limits", "every call returns twice the argument");
+}
+
+/*
+ * Calls a function until its unit has machine code, in the task that runs now,
+ * in rounds a millisecond apart: a small code memory that filled up takes code
+ * again only after a flush, which waits a short time after the one before.
+ * Returns 1 when it has machine code.
+ */
+static int
+test_hot_compiled(
+	const vm_value *function,
+	unsigned count)
+{
+	struct timespec pause;
+	unsigned round;
+	int compiled;
+
+	/* A round of calls, then a look. */
+	pause.tv_sec = 0;
+	pause.tv_nsec = 1000000L;
+	for (round = 0; round < TEST_COMPILE_ROUNDS; round++) {
+		test_hot(*function, count);
+		compiled = test_compiled_tier(function);
+		if (compiled)
+			return 1;
+		nanosleep(&pause, NULL);
+	}
+
+	/* No round gave it machine code. */
+	return 0;
+}
+
+/*
+ * The limits on what WebAssembly's units are compiled, when the heap compiles
+ * them: past the words a task may compile, a unit waits a few times before it
+ * is compiled all the same, and a new task counts from nothing; outside a task
+ * there is no limit; past the share of the region no unit of WebAssembly's is
+ * compiled, while JavaScript's functions are.
+ */
+static void
+test_compile_limits(
+	void)
+{
+	struct vm_jit_config saved;
+	struct vm_jit_heap *jit;
+	vm_value *first;
+	vm_value *second;
+	vm_value *third;
+	vm_value *fourth;
+	vm_value *fifth;
+	vm_value *javascript;
+	int64_t retries;
+	int64_t after;
+	size_t raw_bytes;
+	unsigned calls;
+	uint32_t words;
+	int32_t per;
+	int compiled;
+
+	/* Without compiled units there is nothing to limit. */
+	jit = &test_heap->jit;
+	if (jit->wasm == 0U)
+		return;
+
+	/* The configuration is put back at the end; twice the calls that make a new unit hot. */
+	saved = jit->config;
+	per = jit->initial_budget / jit->call_weight;
+	calls = 2U * (unsigned)per;
+	jit->config.eager = 0;
+
+	/* A heap that compiles every unit at its first call keeps no count of calls, so the task's limit is not tried. */
+	if (per > 0) {
+		(void)vm_heap_task_begin(test_heap);
+		jit->config.wasm_task_words = 1;
+
+		/* The task's first unit is compiled; the second waits, and is put off. */
+		first = test_add_unit();
+		compiled = test_hot_compiled(first, calls);
+		test_check(compiled, "compile limits", "the task's first unit is compiled");
+		second = test_add_unit();
+		retries = wb_stats_get(WB_STAT_JS_JIT_BASELINE_RETRY_COUNT);
+		test_hot(*second, calls);
+		compiled = test_compiled_tier(second);
+		test_check(!compiled, "compile limits", "a unit past the task's words waits");
+		after = wb_stats_get(WB_STAT_JS_JIT_BASELINE_RETRY_COUNT);
+		test_check(after > retries, "compile limits", "the waiting unit is counted as put off");
+
+		/* After it was put off often enough, it is compiled. */
+		compiled = test_hot_compiled(second, calls);
+		test_check(compiled, "compile limits", "a unit that waited long enough is compiled");
+
+		/* A new task counts from nothing. */
+		third = test_add_unit();
+		test_hot(*third, calls);
+		compiled = test_compiled_tier(third);
+		test_check(!compiled, "compile limits", "a third unit waits in the same task");
+		vm_heap_task_end(test_heap);
+		(void)vm_heap_task_begin(test_heap);
+		compiled = test_hot_compiled(third, calls);
+		test_check(compiled, "compile limits", "a new task compiles the unit");
+		words = vm_function_fixed_part(*third)->code->word_count;
+		test_check(jit->raw_task_words == words, "compile limits", "a new task counts from nothing");
+		vm_heap_task_end(test_heap);
+	}
+
+	/* Outside a task there is no limit. */
+	jit->config.wasm_task_words = 1;
+	fourth = test_add_unit();
+	compiled = test_hot_compiled(fourth, calls + 1U);
+	test_check(compiled, "compile limits", "outside a task a unit is compiled");
+
+	/* With the share taken, no unit of WebAssembly's is compiled, and a JavaScript function is. */
+	fifth = test_add_unit();
+	raw_bytes = jit->raw_bytes;
+	jit->config.wasm_share = 1;
+	jit->raw_bytes = jit->region.reserved;
+	jit->raw_generation = jit->region.generation;
+	test_hot(*fifth, calls + 1U);
+	compiled = test_compiled_tier(fifth);
+	test_check(!compiled, "compile limits", "past the share no unit is compiled");
+	javascript = test_slot();
+	*javascript = test_evaluate("(function(){function j(x){return x+1}for(var i=0;i<999;i++)j(i);return j})()");
+	compiled = test_compiled_tier(javascript);
+	test_check(compiled, "compile limits", "past the share a JavaScript function is compiled");
+	jit->config.wasm_share = saved.wasm_share;
+	jit->raw_bytes = raw_bytes;
+	compiled = test_hot_compiled(fifth, calls + 1U);
+	test_check(compiled, "compile limits", "with room again the unit is compiled");
+
+	/* The heap goes on as it was configured. */
+	jit->config = saved;
+	test_row("compile limits", "a task's words, the share of the region and no limit outside a task");
+}
+
+/*
+ * A loop with no end in a unit that has machine code stops when another thread
+ * asks, soon after it asks.
+ */
+static void
+test_stop_compiled(
+	void)
+{
+	struct timespec before;
+	struct timespec after;
+	struct timespec pause;
+	unsigned round;
+	uint64_t args[1];
+	uint64_t results[1];
+	vm_value *function;
+	uint32_t branch;
+	uint32_t loop;
+	unsigned calls;
+	unsigned index;
+	unsigned wrong;
+	long milliseconds;
+	int compiled;
+	int status;
+
+	/* Without compiled units, the loops of the other cases are all there is. */
+	if (test_heap->jit.wasm == 0U)
+		return;
+
+	/* A jump to itself when r0 is not zero, else a return of r0. */
+	test_begin();
+	branch = test_length;
+	test_two(VM_RAW_BR_IF, 0, 0);
+	test_return(0);
+	loop = test_length;
+	test_two(VM_RAW_JUMP, 0, 0);
+	test_patch(branch, loop);
+	function = test_make_numbers(1, 1, 1);
+
+	/* Calls with zero, in rounds, until the unit is compiled (a full small code memory takes code again after a flush). */
+	calls = 2U * (unsigned)(test_heap->jit.initial_budget / test_heap->jit.call_weight) + 1U;
+	pause.tv_sec = 0;
+	pause.tv_nsec = 1000000L;
+	wrong = 0;
+	args[0] = 0;
+	compiled = 0;
+	for (round = 0; round < TEST_COMPILE_ROUNDS && !compiled; round++) {
+		for (index = 0; index < calls; index++) {
+			status = test_run(*function, args, 1, results, 1);
+			if (status != 0)
+				wrong++;
+		}
+		compiled = test_compiled_tier(function);
+		if (!compiled)
+			nanosleep(&pause, NULL);
+	}
+	test_check(wrong == 0, "stop compiled", "the calls with zero return");
+	test_check(compiled, "stop compiled", "the loop's unit has machine code");
+
+	/* The loop with no end, stopped by another thread 200 ms in. */
+	clock_gettime(CLOCK_MONOTONIC, &before);
+	test_stop_case("stop compiled loop", *function);
+	clock_gettime(CLOCK_MONOTONIC, &after);
+	milliseconds = (long)(after.tv_sec - before.tv_sec) * 1000L + (after.tv_nsec - before.tv_nsec) / 1000000L;
+	test_check(milliseconds < 2000L, "stop compiled", "the task stops within 2 seconds");
+	test_row("stop compiled", "a loop with no end in machine code stops when another thread asks");
 }
 
 /*

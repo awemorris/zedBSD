@@ -55,6 +55,9 @@ function orderProblem(win) {
   var lazyCount = SURFACE_LAZY.filter(function (entry) { return present[entry.name] === true; }).length;
   if (lazyCount !== SURFACE_LAZY.length)
     return 'only ' + lazyCount + ' of ' + SURFACE_LAZY.length + ' interfaces are there';
+  var missing = SURFACE_NAMESPACES.filter(function (entry) { return present[entry.name] !== true; });
+  if (missing.length !== 0)
+    return 'the namespaces are not all there';
   return '';
 }
 

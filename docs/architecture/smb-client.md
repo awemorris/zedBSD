@@ -218,6 +218,7 @@ handles of a tree with it.
 | --- | --- |
 | CREATE | opens a file or a folder, or with `SMB_OPEN_NEW` makes one whose name must be free.  Reading and writing ask for their rights; others may read, write and delete; no oplock; a folder is only read.  The reply holds the handle and the facts |
 | CLOSE | closes and asks for the facts the file was left with |
+| QUERY_INFO | the facts of the open file (FileAllInformation, without the reparse tag), alone and answered as a look (`smb_client_look_handle`); it answers also when the name is gone |
 | READ, WRITE | one request carries at most the server's maximum, 1 MiB, 64 KiB without large MTU, and what the credits pay; `*size` says how much.  While others are on their way, a request the credits pay less than 256 KiB of (or all of it, when it is smaller) waits with `EAGAIN`, so that a transfer is not cut into small pieces.  A place beyond 2^63 is refused |
 | FLUSH | asks the server to put what was written on its disk |
 | SET_INFO | the size first (FileEndOfFileInformation), then the times and attributes (FileBasicInformation); both make one compound of related messages, which needs two credits.  What is not set is sent as 0, which keeps it; the creation and change times are never set |

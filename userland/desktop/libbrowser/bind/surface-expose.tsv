@@ -1,6 +1,6 @@
 # What zedBSD does with the interfaces of surface-chrome.tsv, one row per decision; tab separated, '#' starts a comment line.
 #   X  <name>  <eager|lazy|alias:<name>|absent>  <construct: illegal|event:<parent init>|native:<function>|script:<group>>  <instances: none|wrap|existing:<how>>
-#   M  <interface>  <member>  <stub|native:<getter>[,<setter>]|script:<group>|absent>
+#   M  <interface>  <member>  <stub|array|native:<getter>[,<setter>]|script:<group>|absent>   array: the realm's Array.prototype method (a value iterable)
 #   R  <name>  <parent: bind:<BIND_x>|surface:<name>|global:<name>|object>
 #   T  <local name>  <interface>   the SVG elements of this local name have the prototype of the interface (whose objects exist: wrap)
 # A member with no M row of an interface whose instances are none is a stub: using it throws a TypeError, as it
@@ -1088,6 +1088,134 @@ R	TrustedHTML	object
 M	TrustedHTML	toJSON	script:trusted-types
 M	TrustedHTML	toString	script:trusted-types
 
+# CSS Typed OM: the numeric values are made by the script group "typed-om", CSSNumericValue.parse by "typed-om-parse",
+# the conversions by "typed-om-convert", the keyword, variable reference and unparsed values by "typed-om-style", and
+# the transforms and the position by "typed-om-transform", and parse and parseAll of CSSStyleValue by "typed-om-reify".
+X	CSSStyleValue	lazy	illegal	wrap
+X	CSSNumericValue	lazy	illegal	wrap
+X	CSSUnitValue	lazy	script:typed-om	wrap
+X	CSSMathValue	lazy	illegal	wrap
+X	CSSMathSum	lazy	script:typed-om	wrap
+X	CSSMathProduct	lazy	script:typed-om	wrap
+X	CSSMathNegate	lazy	script:typed-om	wrap
+X	CSSMathInvert	lazy	script:typed-om	wrap
+X	CSSMathMin	lazy	script:typed-om	wrap
+X	CSSMathMax	lazy	script:typed-om	wrap
+X	CSSMathClamp	lazy	script:typed-om	wrap
+X	CSSNumericArray	lazy	illegal	wrap
+X	CSSKeywordValue	lazy	script:typed-om-style	wrap
+X	CSSUnparsedValue	lazy	script:typed-om-style	wrap
+X	CSSVariableReferenceValue	lazy	script:typed-om-style	wrap
+X	CSSImageValue	lazy	illegal	wrap
+X	CSSTransformComponent	lazy	illegal	wrap
+X	CSSTranslate	lazy	script:typed-om-transform	wrap
+X	CSSRotate	lazy	script:typed-om-transform	wrap
+X	CSSScale	lazy	script:typed-om-transform	wrap
+X	CSSSkew	lazy	script:typed-om-transform	wrap
+X	CSSSkewX	lazy	script:typed-om-transform	wrap
+X	CSSSkewY	lazy	script:typed-om-transform	wrap
+X	CSSPerspective	lazy	script:typed-om-transform	wrap
+X	CSSMatrixComponent	lazy	script:typed-om-transform	wrap
+X	CSSTransformValue	lazy	script:typed-om-transform	wrap
+X	CSSPositionValue	lazy	script:typed-om-transform	wrap
+R	CSSStyleValue	object
+R	CSSNumericValue	surface:CSSStyleValue
+R	CSSUnitValue	surface:CSSNumericValue
+R	CSSMathValue	surface:CSSNumericValue
+R	CSSMathSum	surface:CSSMathValue
+R	CSSMathProduct	surface:CSSMathValue
+R	CSSMathNegate	surface:CSSMathValue
+R	CSSMathInvert	surface:CSSMathValue
+R	CSSMathMin	surface:CSSMathValue
+R	CSSMathMax	surface:CSSMathValue
+R	CSSMathClamp	surface:CSSMathValue
+R	CSSNumericArray	object
+R	CSSKeywordValue	surface:CSSStyleValue
+R	CSSUnparsedValue	surface:CSSStyleValue
+R	CSSVariableReferenceValue	object
+R	CSSImageValue	surface:CSSStyleValue
+R	CSSTransformComponent	object
+R	CSSTranslate	surface:CSSTransformComponent
+R	CSSRotate	surface:CSSTransformComponent
+R	CSSScale	surface:CSSTransformComponent
+R	CSSSkew	surface:CSSTransformComponent
+R	CSSSkewX	surface:CSSTransformComponent
+R	CSSSkewY	surface:CSSTransformComponent
+R	CSSPerspective	surface:CSSTransformComponent
+R	CSSMatrixComponent	surface:CSSTransformComponent
+R	CSSTransformValue	surface:CSSStyleValue
+R	CSSPositionValue	surface:CSSStyleValue
+M	CSSStyleValue	toString	script:typed-om
+M	CSSStyleValue	parse	script:typed-om-reify
+M	CSSStyleValue	parseAll	script:typed-om-reify
+M	CSSNumericValue	add	script:typed-om
+M	CSSNumericValue	div	script:typed-om
+M	CSSNumericValue	equals	script:typed-om
+M	CSSNumericValue	max	script:typed-om
+M	CSSNumericValue	min	script:typed-om
+M	CSSNumericValue	mul	script:typed-om
+M	CSSNumericValue	sub	script:typed-om
+M	CSSNumericValue	to	script:typed-om-convert
+M	CSSNumericValue	toSum	script:typed-om-convert
+M	CSSNumericValue	type	script:typed-om
+M	CSSNumericValue	parse	script:typed-om-parse
+M	CSSUnitValue	value	script:typed-om
+M	CSSUnitValue	unit	script:typed-om
+M	CSSMathValue	operator	script:typed-om
+M	CSSMathSum	values	script:typed-om
+M	CSSMathProduct	values	script:typed-om
+M	CSSMathNegate	value	script:typed-om
+M	CSSMathInvert	value	script:typed-om
+M	CSSMathMin	values	script:typed-om
+M	CSSMathMax	values	script:typed-om
+M	CSSMathClamp	lower	script:typed-om
+M	CSSMathClamp	value	script:typed-om
+M	CSSMathClamp	upper	script:typed-om
+M	CSSNumericArray	entries	array
+M	CSSNumericArray	keys	array
+M	CSSNumericArray	values	array
+M	CSSNumericArray	forEach	array
+M	CSSNumericArray	length	script:typed-om
+M	CSSNumericArray	@@iterator	array
+M	CSSKeywordValue	value	script:typed-om-style
+M	CSSVariableReferenceValue	variable	script:typed-om-style
+M	CSSVariableReferenceValue	fallback	script:typed-om-style
+M	CSSUnparsedValue	entries	array
+M	CSSUnparsedValue	keys	array
+M	CSSUnparsedValue	values	array
+M	CSSUnparsedValue	forEach	array
+M	CSSUnparsedValue	length	script:typed-om-style
+M	CSSUnparsedValue	@@iterator	array
+M	CSSTransformComponent	is2D	script:typed-om-transform
+M	CSSTransformComponent	toMatrix	script:typed-om-transform
+M	CSSTransformComponent	toString	script:typed-om-transform
+M	CSSTranslate	x	script:typed-om-transform
+M	CSSTranslate	y	script:typed-om-transform
+M	CSSTranslate	z	script:typed-om-transform
+M	CSSRotate	angle	script:typed-om-transform
+M	CSSRotate	x	script:typed-om-transform
+M	CSSRotate	y	script:typed-om-transform
+M	CSSRotate	z	script:typed-om-transform
+M	CSSScale	x	script:typed-om-transform
+M	CSSScale	y	script:typed-om-transform
+M	CSSScale	z	script:typed-om-transform
+M	CSSSkew	ax	script:typed-om-transform
+M	CSSSkew	ay	script:typed-om-transform
+M	CSSSkewX	ax	script:typed-om-transform
+M	CSSSkewY	ay	script:typed-om-transform
+M	CSSPerspective	length	script:typed-om-transform
+M	CSSMatrixComponent	matrix	script:typed-om-transform
+M	CSSTransformValue	entries	array
+M	CSSTransformValue	keys	array
+M	CSSTransformValue	values	array
+M	CSSTransformValue	forEach	array
+M	CSSTransformValue	length	script:typed-om-transform
+M	CSSTransformValue	is2D	script:typed-om-transform
+M	CSSTransformValue	toMatrix	script:typed-om-transform
+M	CSSTransformValue	@@iterator	array
+M	CSSPositionValue	x	script:typed-om-transform
+M	CSSPositionValue	y	script:typed-om-transform
+
 # URLPattern: the script group "url-pattern" (bind/surface-js/url-pattern.js).
 X	URLPattern	lazy	script:url-pattern	wrap
 R	URLPattern	object
@@ -1496,3 +1624,94 @@ M	WebGLRenderingContext	viewport	native:bind_webgl_call
 M	WebGLRenderingContext	drawingBufferFormat	absent
 M	WebGLRenderingContext	drawingBufferStorage	absent
 M	WebGLRenderingContext	makeXRCompatible	absent
+
+# CSS Typed OM's maps of declarations (attributeStyleMap and a style rule's styleMap), made by "typed-om-map".
+X	StylePropertyMapReadOnly	lazy	illegal	wrap
+R	StylePropertyMapReadOnly	object
+X	StylePropertyMap	lazy	illegal	wrap
+R	StylePropertyMap	surface:StylePropertyMapReadOnly
+M	StylePropertyMapReadOnly	size	script:typed-om-map
+M	StylePropertyMapReadOnly	get	script:typed-om-map
+M	StylePropertyMapReadOnly	getAll	script:typed-om-map
+M	StylePropertyMapReadOnly	has	script:typed-om-map
+M	StylePropertyMapReadOnly	entries	script:typed-om-map
+M	StylePropertyMapReadOnly	forEach	script:typed-om-map
+M	StylePropertyMapReadOnly	keys	script:typed-om-map
+M	StylePropertyMapReadOnly	values	script:typed-om-map
+M	StylePropertyMapReadOnly	@@iterator	script:typed-om-map
+M	StylePropertyMap	append	script:typed-om-map
+M	StylePropertyMap	clear	script:typed-om-map
+M	StylePropertyMap	delete	script:typed-om-map
+M	StylePropertyMap	set	script:typed-om-map
+# The CSS namespace
+X	CSS	lazy	illegal	none
+R	CSS	object
+M	CSS	highlights	native:bind_css_highlights
+M	CSS	Hz	native:bind_typed_om_factory
+M	CSS	Q	native:bind_typed_om_factory
+M	CSS	cap	native:bind_typed_om_factory
+M	CSS	ch	native:bind_typed_om_factory
+M	CSS	cm	native:bind_typed_om_factory
+M	CSS	cqb	native:bind_typed_om_factory
+M	CSS	cqh	native:bind_typed_om_factory
+M	CSS	cqi	native:bind_typed_om_factory
+M	CSS	cqmax	native:bind_typed_om_factory
+M	CSS	cqmin	native:bind_typed_om_factory
+M	CSS	cqw	native:bind_typed_om_factory
+M	CSS	deg	native:bind_typed_om_factory
+M	CSS	dpcm	native:bind_typed_om_factory
+M	CSS	dpi	native:bind_typed_om_factory
+M	CSS	dppx	native:bind_typed_om_factory
+M	CSS	dvb	native:bind_typed_om_factory
+M	CSS	dvh	native:bind_typed_om_factory
+M	CSS	dvi	native:bind_typed_om_factory
+M	CSS	dvmax	native:bind_typed_om_factory
+M	CSS	dvmin	native:bind_typed_om_factory
+M	CSS	dvw	native:bind_typed_om_factory
+M	CSS	em	native:bind_typed_om_factory
+M	CSS	escape	native:bind_css_escape
+M	CSS	ex	native:bind_typed_om_factory
+M	CSS	fr	native:bind_typed_om_factory
+M	CSS	grad	native:bind_typed_om_factory
+M	CSS	ic	native:bind_typed_om_factory
+M	CSS	in	native:bind_typed_om_factory
+M	CSS	kHz	native:bind_typed_om_factory
+M	CSS	lh	native:bind_typed_om_factory
+M	CSS	lvb	native:bind_typed_om_factory
+M	CSS	lvh	native:bind_typed_om_factory
+M	CSS	lvi	native:bind_typed_om_factory
+M	CSS	lvmax	native:bind_typed_om_factory
+M	CSS	lvmin	native:bind_typed_om_factory
+M	CSS	lvw	native:bind_typed_om_factory
+M	CSS	mm	native:bind_typed_om_factory
+M	CSS	ms	native:bind_typed_om_factory
+M	CSS	number	native:bind_typed_om_factory
+M	CSS	pc	native:bind_typed_om_factory
+M	CSS	percent	native:bind_typed_om_factory
+M	CSS	pt	native:bind_typed_om_factory
+M	CSS	px	native:bind_typed_om_factory
+M	CSS	rad	native:bind_typed_om_factory
+M	CSS	rcap	native:bind_typed_om_factory
+M	CSS	rch	native:bind_typed_om_factory
+M	CSS	registerProperty	native:bind_css_register_property
+M	CSS	rem	native:bind_typed_om_factory
+M	CSS	rex	native:bind_typed_om_factory
+M	CSS	ric	native:bind_typed_om_factory
+M	CSS	rlh	native:bind_typed_om_factory
+M	CSS	s	native:bind_typed_om_factory
+M	CSS	supports	native:bind_css_supports
+M	CSS	svb	native:bind_typed_om_factory
+M	CSS	svh	native:bind_typed_om_factory
+M	CSS	svi	native:bind_typed_om_factory
+M	CSS	svmax	native:bind_typed_om_factory
+M	CSS	svmin	native:bind_typed_om_factory
+M	CSS	svw	native:bind_typed_om_factory
+M	CSS	turn	native:bind_typed_om_factory
+M	CSS	vb	native:bind_typed_om_factory
+M	CSS	vh	native:bind_typed_om_factory
+M	CSS	vi	native:bind_typed_om_factory
+M	CSS	vmax	native:bind_typed_om_factory
+M	CSS	vmin	native:bind_typed_om_factory
+M	CSS	vw	native:bind_typed_om_factory
+M	CSS	x	native:bind_typed_om_factory
+M	CSS	paintWorklet	absent

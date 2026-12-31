@@ -9,7 +9,9 @@
  * Works one Remote Desktop connection window on the host: the window's own
  * source with the compositor's side, the cards and the session stood in for,
  * given keys as a user would give them, and what it sent to the server, drew
- * and asked of the compositor read back.
+ * and asked of the compositor read back.  The clipboard is stood in for too:
+ * what is offered, what is taken into it and what is read from it for the
+ * server.
  *
  *   rdp-session-window-host-test
  */
@@ -36,6 +38,9 @@
 #define KEY_END		107U
 #define KEY_PAGE_DOWN	109U
 #define KEY_DELETE	111U
+
+/* The number the stand-in gives the first read of the clipboard. */
+#define PASTE_NUMBER	7
 
 /* One key sent to the server. */
 struct sent_key {
@@ -88,6 +93,32 @@ static struct {
 	struct kl_rect present_part;
 	unsigned cards;			/* Whole presents of a card. */
 	unsigned resizes_asked;		/* kl_window_present_resize calls. */
+	int present_stuck;		/* Every present is out of date. */
+	unsigned redraws;		/* The window's own posts to be drawn again. */
+	uint32_t post_code;		/* The last one's code. */
+	int ends;			/* rdp_app_session_end says the session is over. */
+
+	/* The clipboard. */
+	int own;			/* The clipboard holds the window's own text. */
+	int can_paste;			/* It holds a text at all. */
+	unsigned offers;		/* What was told the session. */
+	int offered;
+	char board[64];			/* The stand-in clipboard. */
+	size_t board_length;
+	unsigned copies;
+	unsigned found;			/* What the next take answers with. */
+	const char *server_text;
+	unsigned gives;
+	int given_none;
+	char given[64];
+	size_t given_length;
+	int paste_error;		/* What a paste start returns. */
+	unsigned paste_starts;
+	unsigned paste_ends;
+	unsigned paste_selection;
+	char paste_type[32];
+	size_t paste_limit;
+	const char *local_text;		/* What a read that ended brings. */
 } seen;
 
 static char window_storage;
@@ -186,6 +217,8 @@ kl_window_present(struct kl_window *window, const uint32_t *pixels, size_t strid
 	(void)pixels;
 	(void)stride;
 	seen.cards++;
+	if (seen.present_stuck)
+		return EAGAIN;
 	return 0;
 }
 
@@ -204,6 +237,8 @@ kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, size_t
 		seen.present_part = parts[0];
 	error = seen.present_error;
 	seen.present_error = 0;
+	if (seen.present_stuck)
+		error = EAGAIN;
 	return error;
 }
 
@@ -330,7 +365,7 @@ rdp_app_session_end(struct rdp_app_session *session, struct rdp_app_end *end)
 {
 	(void)session;
 	memset(end, 0, sizeof(*end));
-	return 0;
+	return seen.ends;
 }
 
 int
@@ -427,6 +462,119 @@ rdp_store_known_save(const char *folder, const char *host, uint16_t port, const 
 	(void)port;
 	(void)fingerprint;
 	return 0;
+}
+
+int
+kl_window_post(struct kl_window *window, uint32_t code, void *data)
+{
+	(void)window;
+	(void)data;
+	seen.redraws++;
+	seen.post_code = code;
+	return 0;
+}
+
+int
+kl_window_selection_own(const struct kl_window *window, unsigned which)
+{
+	(void)window;
+	assert(which == KL_SELECTION_CLIPBOARD);
+	return seen.own;
+}
+
+int
+kl_window_can_paste(const struct kl_window *window)
+{
+	(void)window;
+	return seen.can_paste;
+}
+
+int
+kl_window_copy_items(struct kl_window *window, const struct kl_drag_data *items, size_t count, unsigned flags)
+{
+	(void)window;
+	assert(count == 1U && flags == 0U);
+	assert(strcmp(items[0].type, "text/plain") == 0);
+	assert(items[0].length <= sizeof(seen.board));
+	seen.copies++;
+	memcpy(seen.board, items[0].data, items[0].length);
+	seen.board_length = items[0].length;
+	return 0;
+}
+
+int
+kl_window_paste_start(struct kl_window *window, unsigned selection, const char *type, size_t limit, int32_t *number)
+{
+	(void)window;
+	seen.paste_starts++;
+	seen.paste_selection = selection;
+	(void)snprintf(seen.paste_type, sizeof(seen.paste_type), "%s", type);
+	seen.paste_limit = limit;
+	if (seen.paste_error != 0)
+		return seen.paste_error;
+	*number = PASTE_NUMBER;
+	return 0;
+}
+
+int
+kl_window_paste_data(const struct kl_window *window, int32_t number, const void **data, size_t *length)
+{
+	(void)window;
+	assert(number == PASTE_NUMBER);
+	*data = seen.local_text;
+	*length = strlen(seen.local_text);
+	return 0;
+}
+
+void
+kl_window_paste_end(struct kl_window *window, int32_t number)
+{
+	(void)window;
+	assert(number == PASTE_NUMBER);
+	seen.paste_ends++;
+}
+
+void
+rdp_app_session_clip_offer(struct rdp_app_session *session, int has_text)
+{
+	(void)session;
+	seen.offers++;
+	seen.offered = has_text;
+}
+
+unsigned
+rdp_app_session_clip_take(struct rdp_app_session *session, char **text, size_t *len)
+{
+	unsigned found;
+
+	(void)session;
+	found = seen.found;
+	seen.found = 0U;
+	*text = NULL;
+	*len = 0U;
+	if ((found & RDP_APP_CLIP_TEXT) != 0U) {
+		*len = strlen(seen.server_text);
+		*text = strdup(seen.server_text);
+		assert(*text != NULL);
+	}
+	return found;
+}
+
+void
+rdp_app_session_clip_give(struct rdp_app_session *session, const char *text, size_t len)
+{
+	(void)session;
+	seen.gives++;
+	seen.given_none = 0;
+	seen.given_length = 0U;
+	memset(seen.given, 0, sizeof(seen.given));
+	if (text == NULL) {
+		seen.given_none = 1;
+		return;
+	}
+	assert(len < sizeof(seen.given));
+	memcpy(seen.given, text, len);
+	seen.given_length = len;
 }
 
 void
@@ -975,6 +1123,240 @@ test_present_failures(void)
 	window_free();
 }
 
+/* Delivers the window's own post to draw again. */
+static void
+redraw(void)
+{
+	input(KL_WINDOW_POST, SESSION_POST_REDRAW, 0, 0);
+}
+
+/* A present out of date is drawn again after one post of the window's own, not round and round. */
+static void
+test_redraw(void)
+{
+	/* The picture: one post, and the next draw shows all of it. */
+	reset();
+	window_open("secret");
+	picture_come();
+	rdp_session_windows_draw(&app);
+	check(seen.redraws == 0U, "a picture shown asks for nothing");
+	seen.present_error = EAGAIN;
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.redraws == 1U && seen.post_code == SESSION_POST_REDRAW, "out of date posts once");
+	redraw();
+	rdp_session_windows_draw(&app);
+	check(seen.presents == 3U && seen.present_count == 0U && current->dirty == 0, "the post draws all of it");
+
+	/* Out of date every time: one post, then only input draws. */
+	seen.present_stuck = 1;
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.redraws == 2U, "a new one posts again after a success");
+	redraw();
+	rdp_session_windows_draw(&app);
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(seen.redraws == 2U, "no post while it stays out of date");
+	seen.present_stuck = 0;
+	change(10, 20, 8, 16);
+	rdp_session_windows_draw(&app);
+	check(current->dirty == 0, "shown at last");
+	window_free();
+
+	/* A card out of date posts once too. */
+	reset();
+	window_open("secret");
+	seen.present_stuck = 1;
+	rdp_session_windows_draw(&app);
+	check(seen.redraws == 1U, "a card out of date posts");
+	redraw();
+	rdp_session_windows_draw(&app);
+	check(seen.redraws == 1U && seen.cards == 2U, "and does not go round");
+	window_free();
+}
+
+/* Gives the window a change of the clipboard. */
+static void
+selection(int has_text)
+{
+	input(KL_WINDOW_SELECTION, KL_SELECTION_CLIPBOARD, has_text, 0);
+}
+
+/* Gives the window the end of a read of the clipboard. */
+static void
+pasted(int32_t number, int code)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_PASTE;
+	event.id = number;
+	event.code = (uint32_t)code;
+	rdp_session_window_event(current, &event);
+}
+
+/* The session has something of the server's clipboard. */
+static void
+clip_come(unsigned found, const char *text)
+{
+	seen.found = found;
+	seen.server_text = text;
+	rdp_session_window_post(&app, RDP_APP_POST_CLIP, &session_storage);
+}
+
+/* The keyboard comes or goes. */
+static void
+focus(int has)
+{
+	input(KL_WINDOW_FOCUS, 0U, has, 0);
+}
+
+/* What is offered to the server: another program's clipboard, not the window's own. */
+static void
+test_clip_offers(void)
+{
+	/* A text already there when the session starts. */
+	reset();
+	seen.can_paste = 1;
+	window_open("secret");
+	check(seen.offers == 1U && seen.offered == 1, "a text there is offered at the connection");
+	window_free();
+
+	reset();
+	window_open("secret");
+	check(seen.offers == 1U && seen.offered == 0, "none there, none offered");
+	selection(1);
+	check(seen.offers == 2U && seen.offered == 1, "another program's copy is offered");
+	selection(0);
+	check(seen.offers == 3U && seen.offered == 0, "and that there is no text");
+	seen.own = 1;
+	selection(1);
+	check(seen.offers == 3U, "the window's own copy is not sent back");
+	window_free();
+
+	/* A card with no session offers nothing. */
+	reset();
+	window_open("");
+	selection(1);
+	check(seen.offers == 0U, "no session, no offer");
+	window_free();
+}
+
+/* The server's text becomes this side's clipboard only with the keyboard. */
+static void
+test_clip_focus(void)
+{
+	static const char before[] = "what was here before";
+
+	reset();
+	window_open("secret");
+	picture_come();
+	memcpy(seen.board, before, sizeof(before));
+	seen.board_length = sizeof(before);
+
+	/* Without the keyboard nothing is called and the clipboard stays as it was. */
+	clip_come(RDP_APP_CLIP_TEXT, "from the server");
+	focus(1);
+	focus(0);
+	clip_come(RDP_APP_CLIP_TEXT, "from the server");
+	check(seen.copies == 0U, "no copy without the keyboard");
+	check(seen.board_length == sizeof(before) && memcmp(seen.board, before, sizeof(before)) == 0,
+	      "the clipboard is byte for byte as it was");
+
+	/* With it, one copy of the same bytes. */
+	focus(1);
+	clip_come(RDP_APP_CLIP_TEXT, "from the server");
+	check(seen.copies == 1U && seen.board_length == 15U && memcmp(seen.board, "from the server", 15U) == 0,
+	      "one copy with the keyboard");
+
+	/* An empty text changes nothing. */
+	clip_come(RDP_APP_CLIP_TEXT, "");
+	check(seen.copies == 1U, "an empty text is not copied");
+
+	/* A post with nothing does nothing. */
+	clip_come(0U, NULL);
+	check(seen.copies == 1U && seen.paste_starts == 0U && seen.gives == 0U, "an empty post does nothing");
+	window_free();
+}
+
+/* The server pastes: this side's clipboard is read and given. */
+static void
+test_clip_paste(void)
+{
+	static const int failures_of_read[] = { ETIMEDOUT, EFBIG };
+	unsigned index;
+
+	reset();
+	window_open("secret");
+	picture_come();
+	seen.local_text = "this side's text";
+	clip_come(RDP_APP_CLIP_WANTED, NULL);
+	check(seen.paste_starts == 1U && seen.paste_selection == KL_SELECTION_CLIPBOARD &&
+	      strcmp(seen.paste_type, "text/plain") == 0 && seen.paste_limit == RDP_CLIP_TEXT_MAX,
+	      "the clipboard is read");
+	clip_come(RDP_APP_CLIP_WANTED, NULL);
+	check(seen.paste_starts == 1U && seen.gives == 0U, "one read answers a second wish");
+	pasted(PASTE_NUMBER + 1, 0);
+	check(seen.gives == 0U && seen.paste_ends == 0U, "another read's end is not ours");
+	pasted(PASTE_NUMBER, 0);
+	check(seen.gives == 1U && seen.given_none == 0 && strcmp(seen.given, "this side's text") == 0 &&
+	      seen.given_length == strlen("this side's text"), "its text is given");
+	check(seen.paste_ends == 1U, "and the read let go once");
+	pasted(PASTE_NUMBER, 0);
+	check(seen.gives == 1U && seen.paste_ends == 1U, "a later end is ignored");
+
+	/* A read that did not end well is no text. */
+	for (index = 0U; index < sizeof(failures_of_read) / sizeof(failures_of_read[0]); index++) {
+		seen.gives = 0U;
+		seen.paste_ends = 0U;
+		clip_come(RDP_APP_CLIP_WANTED, NULL);
+		pasted(PASTE_NUMBER, failures_of_read[index]);
+		check(seen.gives == 1U && seen.given_none == 1 && seen.paste_ends == 1U, "a failed read gives none");
+	}
+
+	/* A read that cannot start is no text either. */
+	seen.gives = 0U;
+	seen.paste_ends = 0U;
+	seen.paste_error = ENOENT;
+	clip_come(RDP_APP_CLIP_WANTED, NULL);
+	check(seen.gives == 1U && seen.given_none == 1 && seen.paste_ends == 0U, "no read, no text");
+	window_free();
+}
+
+/* A read under way is let go when the window closes or the session ends. */
+static void
+test_clip_leave(void)
+{
+	/* The window closes: its record waits for the session's end. */
+	reset();
+	window_open("secret");
+	picture_come();
+	seen.local_text = "late";
+	clip_come(RDP_APP_CLIP_WANTED, NULL);
+	input(KL_WINDOW_CLOSE, 0U, 0, 0);
+	check(seen.paste_ends == 1U, "closing lets the read go");
+	pasted(PASTE_NUMBER, 0);
+	check(seen.gives == 0U && seen.paste_ends == 1U, "its end is ignored");
+	clip_come(RDP_APP_CLIP_TEXT | RDP_APP_CLIP_WANTED, "late server text");
+	check(seen.copies == 0U && seen.paste_starts == 1U && seen.gives == 1U && seen.given_none == 1,
+	      "a closed window takes no text and has none to give");
+	window_free();
+
+	/* The session ends. */
+	reset();
+	window_open("secret");
+	picture_come();
+	seen.local_text = "late";
+	clip_come(RDP_APP_CLIP_WANTED, NULL);
+	seen.ends = 1;
+	rdp_session_window_post(&app, RDP_APP_POST_END, &session_storage);
+	check(seen.paste_ends == 1U && seen.stopped == 1U, "the end lets the read go");
+	pasted(PASTE_NUMBER, 0);
+	check(seen.gives == 0U && seen.paste_ends == 1U, "and its end is ignored");
+	window_free();
+}
+
 int
 main(void)
 {
@@ -985,6 +1367,11 @@ main(void)
 	test_replaced();
 	test_picture();
 	test_present_failures();
+	test_redraw();
+	test_clip_offers();
+	test_clip_focus();
+	test_clip_paste();
+	test_clip_leave();
 
 	if (failures != 0) {
 		printf("rdp-session-window: FAIL (%d)\n", failures);

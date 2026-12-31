@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The numeric values of CSS Typed OM Level 1 (CSSUnitValue, the CSSMath values, CSSNumericArray and
+  CSSNumericValue's operations and parse): their values, types, texts, errors and brands, every
+  member's receiver check, the values of an iframe, and the collector.  The expected values are those
+  of the specification and of CSS Values 4, worked out by hand, and the texts and messages are those
+  of the other browsers.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the
+  end.
+-->
+<html><body>
+<iframe id="first" srcdoc="<p>first</p>"></iframe>
+<iframe id="second" srcdoc="<p>second</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why === undefined ? '' : why)); }
+}
+// Checks that run gives expected (compared as JSON).
+function is(name, run, expected) {
+  var got;
+  try { got = run(); } catch (e) { check(name, false, 'threw ' + e); return; }
+  check(name, JSON.stringify(got) === JSON.stringify(expected), JSON.stringify(got) + ' is not ' + JSON.stringify(expected));
+}
+// Checks that run throws an error of the kind type, with the message (a DOMException with its name).
+function throws(name, run, type, message, errorName) {
+  try { run(); } catch (e) {
+    check(name, e instanceof type && (message === undefined || e.message === message) && (errorName === undefined || e.name === errorName),
+      e.name + ': ' + e.message);
+    return;
+  }
+  check(name, false, 'did not throw');
+}
+var getOwn = Object.getOwnPropertyDescriptor;
+
+// The iframe that uses the values before this page does.
+var F = document.getElementById('first').contentWindow;
+var early = new F.CSSUnitValue(2, 'px');
+var earlySum = early.add(new F.CSSUnitValue(3, 'em'));
+
+var U = function (v, u) { return new CSSUnitValue(v, u); };
+var px = function (v) { return U(v, 'px'); };
+var em = function (v) { return U(v, 'em'); };
+var parse = function (s) { return CSSNumericValue.parse(s); };
+var text = function (s) { return String(parse(s)); };
+var E = "Failed to construct 'CSSUnitValue': ";
+
+// Unit values.
+is('unit-value', function () { var v = px(3); return [v.value, v.unit, String(v), v.toString()]; }, [3, 'px', '3px', '3px']);
+is('unit-case', function () { return [U(1, 'PX').unit, U(1, '%').unit, String(U(5, 'Percent')), String(U(2, 'number'))]; }, ['px', 'percent', '5%', '2']);
+is('unit-six-digits', function () { return [String(px(1 / 3)), String(px(1234567.891)), String(px(1e21)), String(px(1e-7)), String(px(-0))]; },
+  ['0.333333px', '1.23457e+06px', '1e+21px', '1e-07px', '0px']);
+is('unit-infinity', function () { return [String(px(1e308).add(px(1e308))), String(U(-1e308, 'percent').add(U(-1e308, 'percent'))), String(U(1e308, 'number').mul(10))]; },
+  ['infinity * 1px', '-infinity * 1%', 'infinity']);
+throws('unit-unknown', function () { U(1, 'foo'); }, TypeError, E + 'Invalid unit: foo');
+throws('unit-empty', function () { U(1, ''); }, TypeError, E + 'Invalid unit: ');
+throws('unit-spelling', function () { U(1, 'Foo'); }, TypeError, E + 'Invalid unit: Foo');
+throws('unit-nan', function () { U(NaN, 'px'); }, TypeError, E + 'The provided double value is non-finite.');
+throws('unit-inf', function () { U(Infinity, 'px'); }, TypeError, E + 'The provided double value is non-finite.');
+throws('unit-one-argument', function () { new CSSUnitValue(1); }, TypeError, E + '2 arguments required, but only 1 present.');
+throws('unit-call', function () { CSSUnitValue(1, 'px'); }, TypeError,
+  E + "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+throws('unit-symbol', function () { new CSSUnitValue(1, Symbol()); }, TypeError);
+throws('unit-bigint', function () { new CSSUnitValue(1n, 'px'); }, TypeError);
+is('unit-convert-arguments', function () { var v = new CSSUnitValue('4', { toString: function () { return 'em'; } }); return [v.value, v.unit]; }, [4, 'em']);
+is('unit-set', function () { var v = px(1); v.value = '7'; v.unit = 'em'; return [v.value, v.unit]; }, [7, 'px']);
+throws('unit-set-infinite', function () { px(1).value = Infinity; }, TypeError,
+  "Failed to set the 'value' property on 'CSSUnitValue': The provided double value is non-finite.");
+throws('unit-strict', function () { 'use strict'; px(1).unit = 'em'; }, TypeError);
+is('unit-own', function () { return [Object.getOwnPropertyNames(px(1)).length, Object.prototype.toString.call(px(1))]; }, [0, '[object CSSUnitValue]']);
+is('unit-derived', function () {
+  class Wide extends CSSUnitValue {}
+  var v = new Wide(2, 'px');
+  return [v instanceof Wide, v instanceof CSSUnitValue, v instanceof CSSNumericValue, v instanceof CSSStyleValue, String(v)];
+}, [true, true, true, true, '2px']);
+throws('style-value-new', function () { new CSSStyleValue(); }, TypeError);
+throws('numeric-value-new', function () { new CSSNumericValue(); }, TypeError);
+throws('array-new', function () { new CSSNumericArray(); }, TypeError);
+
+// Arithmetic.
+is('add-same', function () { var v = px(1).add(px(2), px(3)); return [v.constructor.name, String(v)]; }, ['CSSUnitValue', '6px']);
+is('add-none', function () { return String(px(1).add()); }, '1px');
+is('add-mixed', function () { var v = px(1).add(px(1), em(1), px(3)); return [v.constructor.name, String(v), v.operator]; },
+  ['CSSMathSum', 'calc(1px + 1px + 1em + 3px)', 'sum']);
+is('add-number-argument', function () { return String(U(1, 'number').add(2)); }, '3');
+is('add-flat', function () { var s = px(1).add(em(1)); return [String(s.add(px(2))), String(px(5).add(s))]; },
+  ['calc(1px + 1em + 2px)', 'calc(5px + (1px + 1em))']);
+is('sub', function () { return [String(px(5).sub(em(2))), String(px(5).sub(px(2))), String(px(1).sub(px(1).add(em(1))))]; },
+  ['calc(5px + -2em)', '3px', 'calc(1px - (1px + 1em))']);
+is('sub-negate', function () { return String(px(1).sub(new CSSMathNegate(em(1)))); }, 'calc(1px + 1em)');
+is('mul', function () { return [String(px(5).mul(2)), String(px(1).add(em(1)).mul(2)), String(px(1).mul(em(1)).mul(2))]; },
+  ['10px', 'calc((1px + 1em) * 2)', 'calc(1px * 1em * 2)']);
+is('mul-product', function () { return String(new CSSMathProduct(px(1), 2).mul(3)); }, '6px');
+is('div', function () { return [String(px(10).div(4)), String(px(1).div(em(1))), String(px(1).div(new CSSMathInvert(em(1))))]; },
+  ['2.5px', 'calc(1px / 1em)', 'calc(1px * 1em)']);
+is('div-zero-length', function () { return String(px(1).div(px(0))); }, 'calc(1px / 0px)');
+throws('div-zero', function () { px(1).div(0); }, RangeError, "Failed to execute 'div' on 'CSSNumericValue': Can't divide-by-zero");
+throws('div-minus-zero', function () { px(1).div(-0); }, RangeError);
+is('min-max', function () { return [String(px(3).min(px(1), px(2))), String(px(3).max(px(1))), String(px(1).min(em(1))),
+  String(px(1).max(em(1)).min(px(2))), String(px(1).min(em(1)).min(px(2)))]; },
+  ['1px', '3px', 'min(1px, 1em)', 'min(max(1px, 1em), 2px)', 'min(1px, 1em, 2px)']);
+is('equals', function () { return [px(1).equals(), px(1).equals(px(1), px(1)), px(1).equals(px(2)), px(1).equals(1), px(1).equals(em(1)),
+  px(1).add(em(1)).equals(px(1).add(em(1))), px(1).add(em(1)).equals(em(1).add(px(1))), parse('3px').equals(parse('calc(3px)'))]; },
+  [true, true, false, false, false, true, false, false]);
+throws('equals-nan', function () { px(1).equals(NaN); }, TypeError,
+  "Failed to execute 'equals' on 'CSSNumericValue': The provided double value is non-finite.");
+throws('add-incompatible', function () { px(1).add(U(1, 's')); }, TypeError, "Failed to execute 'add' on 'CSSNumericValue': Incompatible types");
+throws('add-number-to-length', function () { px(1).add(1); }, TypeError);
+throws('add-infinite', function () { px(1).add(Infinity); }, TypeError,
+  "Failed to execute 'add' on 'CSSNumericValue': The provided double value is non-finite.");
+
+// Conversion.
+is('to-absolute', function () { return [U(1, 'in').to('px').value, U(1, 'turn').to('deg').value, U(100, 'grad').to('deg').value,
+  U(1, 'q').to('px').value, U(1, 'mm').to('px').value, U(1, 'rad').to('deg').value, U(3, 'pt').to('px').value, U(96, 'px').to('IN').unit]; },
+  [96, 360, 90, 0.9448818897637794, 3.7795275590551176, 57.29577951308232, 4, 'in']);
+is('to-sum-value', function () { var v = px(1).add(U(1, 'cm')).to('px'); return [v.value, String(v)]; }, [1 + 96 / 2.54, '38.7953px']);
+is('to-math', function () { return [String(px(6).div(px(2)).to('number')), String(px(5).min(U(1, 'in')).to('px')),
+  String(px(1).add(px(-1)).to('px')), String(U(5, '%').to('percent'))]; }, ['3', '5px', '0px', '5%']);
+throws('to-unknown', function () { px(1).to('foo'); }, DOMException, "Failed to execute 'to' on 'CSSNumericValue': Invalid unit for conversion", 'SyntaxError');
+throws('to-incompatible', function () { px(1).to('EM'); }, TypeError, "Failed to execute 'to' on 'CSSNumericValue': Cannot convert to EM");
+throws('to-two-terms', function () { px(1).add(em(1)).to('px'); }, TypeError);
+throws('to-none', function () { px(1).to(); }, TypeError, "Failed to execute 'to' on 'CSSNumericValue': 1 argument required, but only 0 present.");
+is('to-sum', function () { return [String(px(1).toSum()), String(px(1).toSum('px', 'px')), String(px(1).toSum('EM', 'PX')),
+  String(em(1).add(px(1), em(1), U(1, 'cm')).toSum()), String(new CSSMathProduct(px(1).add(em(1)), 2).toSum()), String(px(6).div(px(2)).toSum())]; },
+  ['calc(1px)', 'calc(1px + 0px)', 'calc(0em + 1px)', 'calc(2em + 38.7953px)', 'calc(2em + 2px)', 'calc(3)']);
+throws('to-sum-leftover', function () { px(1).toSum('%'); }, TypeError,
+  "Failed to execute 'toSum' on 'CSSNumericValue': There were leftover terms that were not converted");
+throws('to-sum-squared', function () { px(1).mul(px(1)).toSum(); }, TypeError,
+  "Failed to execute 'toSum' on 'CSSNumericValue': Invalid value for conversion");
+throws('to-sum-unknown', function () { px(1).toSum('px', 'foo'); }, DOMException, undefined, 'SyntaxError');
+
+// Types.
+is('type-unit', function () { return [px(1).type(), U(1, 'number').type(), U(1, 'fr').type(), U(1, 'dpi').type()]; },
+  [{ length: 1 }, {}, { flex: 1 }, { resolution: 1 }]);
+is('type-product', function () { return [px(1).mul(px(1)).type(), px(1).div(U(1, 's')).type(), px(1).div(px(1)).type(),
+  new CSSMathInvert(U(1, '%')).type()]; }, [{ length: 2 }, { length: 1, time: -1 }, {}, { percent: -1 }]);
+is('type-percent', function () { return [px(1).add(U(1, '%')).type(), U(1, 'deg').add(U(1, '%')).type(), px(1).add(U(1, '%')).mul(U(1, '%')).type()]; },
+  [{ length: 1, percentHint: 'length' }, { angle: 1, percentHint: 'angle' }, { length: 2, percentHint: 'length' }]);
+is('type-property', function () { var d = getOwn(px(1).type(), 'length'); return [d.writable, d.enumerable, d.configurable]; }, [true, true, true]);
+throws('type-percent-number', function () { U(1, '%').add(1); }, TypeError);
+throws('type-two-hints', function () { px(1).add(U(1, '%')).add(U(1, 'deg')); }, TypeError);
+
+// type()'s members come in the order of their names.
+is('type-order', function () { return [Object.keys(px(1).add(U(1, '%')).type()), Object.keys(px(1).mul(U(1, 's')).type()),
+  Object.keys(U(1, 'deg').mul(px(1)).type()), Object.keys(px(1).add(U(1, '%')).mul(U(1, 'hz')).type())]; },
+  [['length', 'percentHint'], ['length', 'time'], ['angle', 'length'], ['frequency', 'length', 'percentHint']]);
+
+// toSum refuses units whose types do not go together, and keeps the percentages' hint of those that do.
+throws('to-sum-mixed-types', function () { px(1).toSum('px', 's'); }, TypeError, "Failed to execute 'toSum' on 'CSSNumericValue': Incompatible types");
+throws('to-sum-number-type', function () { px(1).toSum('px', 'number'); }, TypeError, "Failed to execute 'toSum' on 'CSSNumericValue': Incompatible types");
+is('to-sum-percent-type', function () { var v = px(1).toSum('px', 'percent'); return [String(v), v.type()]; },
+  ['calc(1px + 0%)', { length: 1, percentHint: 'length' }]);
+
+// The math constructors.
+is('math-sum', function () { var v = new CSSMathSum(px(1), em(-2)); return [String(v), v.values.length, v.operator]; }, ['calc(1px + -2em)', 2, 'sum']);
+is('math-negate', function () { var v = new CSSMathNegate(1); return [String(v), v.value.value, v.value.unit, v.operator, String(v.add(1))]; },
+  ['calc(-1)', 1, 'number', 'negate', 'calc((-1) + 1)']);
+is('math-negate-twice', function () { return [String(new CSSMathNegate(new CSSMathNegate(px(1)))), String(new CSSMathNegate(px(1).add(em(1))))]; },
+  ['calc(-(-1px))', 'calc(-(1px + 1em))']);
+is('math-invert', function () { var v = new CSSMathInvert(2); return [String(v), v.value.value, v.operator, String(new CSSMathInvert(new CSSMathSum(1, 2)))]; },
+  ['calc(1 / 2)', 2, 'invert', 'calc(1 / (1 + 2))']);
+is('math-product', function () { var v = new CSSMathProduct(new CSSMathNegate(px(1)), 2); return [String(v), v.operator]; }, ['calc((-1px) * 2)', 'product']);
+is('math-min-max', function () { var a = new CSSMathMin(new CSSMathSum(1, 2), new CSSMathProduct(1, 2), new CSSMathNegate(1), new CSSMathInvert(2)),
+  b = new CSSMathMax(px(1), em(1)); return [String(a), a.operator, String(b), b.values[1].unit, b.operator]; },
+  ['min(1 + 2, 1 * 2, -1, 1 / 2)', 'min', 'max(1px, 1em)', 'em', 'max']);
+is('math-clamp', function () { var v = new CSSMathClamp(px(1), em(2), px(3)); return [String(v), v.lower.value, v.value.unit, v.upper.value, v.operator]; },
+  ['clamp(1px, 2em, 3px)', 1, 'em', 3, 'clamp']);
+is('math-nested-sum', function () { return String(new CSSMathSum(new CSSMathProduct(px(1), 2), em(1))); }, 'calc((1px * 2) + 1em)');
+is('math-infinity', function () { var inf = px(1e308).add(px(1e308)); return [String(new CSSMathSum(inf, em(1))), String(new CSSMathProduct(2, new CSSMathInvert(inf)))]; },
+  ['calc(infinity * 1px + 1em)', 'calc(2 / infinity * 1px)']);
+throws('math-empty', function () { new CSSMathMin(); }, DOMException, "Failed to construct 'CSSMathMin': Arguments can't be empty", 'SyntaxError');
+throws('math-sum-empty', function () { new CSSMathSum(); }, DOMException, undefined, 'SyntaxError');
+throws('math-incompatible', function () { new CSSMathSum(px(1), U(1, 's')); }, TypeError, "Failed to construct 'CSSMathSum': Incompatible types");
+throws('math-invert-none', function () { new CSSMathInvert(); }, TypeError,
+  "Failed to construct 'CSSMathInvert': 1 argument required, but only 0 present.");
+throws('math-clamp-two', function () { new CSSMathClamp(1, 2); }, TypeError,
+  "Failed to construct 'CSSMathClamp': 3 arguments required, but only 2 present.");
+
+// CSSNumericArray.
+var sum = px(1).add(em(1)), list = sum.values;
+is('array-same', function () { return [sum.values === list, list instanceof CSSNumericArray, Object.prototype.toString.call(list), list.length]; },
+  [true, true, '[object CSSNumericArray]', 2]);
+is('array-indexes', function () { return [Object.keys(list), list[0].unit, list[1].unit, list[2] === undefined, '1' in list, '2' in list, 'length' in list,
+  list[0] === list[0], Object.getOwnPropertyNames(list)]; }, [['0', '1'], 'px', 'em', true, true, false, true, true, ['0', '1']]);
+is('array-descriptor', function () { var d = getOwn(list, '0'); return [d.value === list[0], d.writable, d.enumerable, d.configurable, getOwn(list, '2') === undefined]; },
+  [true, false, true, true, true]);
+is('array-sloppy', function () { list[0] = 9; list[7] = 9; var out = [delete list[0], delete list[5]]; return out.concat([list[0].unit, list[7] === undefined]); },
+  [false, true, 'px', true]);
+throws('array-strict', function () { 'use strict'; list[0] = 9; }, TypeError);
+throws('array-define', function () { Object.defineProperty(list, '0', { value: 1 }); }, TypeError);
+is('array-expando', function () { list.extra = 3; var out = [list.extra, Object.keys(list)]; delete list.extra; return out.concat([list.extra === undefined]); },
+  [3, ['0', '1', 'extra'], true]);
+throws('array-prevent', function () { Object.preventExtensions(list); }, TypeError);
+is('array-functions', function () { var P = CSSNumericArray.prototype; return [P[Symbol.iterator] === Array.prototype.values, P.values === Array.prototype.values,
+  P.entries === Array.prototype.entries, P.keys === Array.prototype.keys, P.forEach === Array.prototype.forEach,
+  getOwn(P, Symbol.iterator).enumerable, getOwn(P, 'values').enumerable]; }, [true, true, true, true, true, false, true]);
+is('array-iterate', function () { var units = [], seen = []; for (var v of list) units.push(v.unit);
+  list.forEach(function (v, i, all) { seen.push(i + v.unit, all === list); });
+  return [units, seen, Array.from(list).length, Array.from(list.keys()), Array.from(list.entries())[1][1] === list[1]]; },
+  [['px', 'em'], ['0px', true, '1em', true], 2, [0, 1], true]);
+throws('array-length-brand', function () { CSSNumericArray.prototype.length; }, TypeError, 'Illegal invocation');
+
+// parse.
+is('parse-values', function () { var v = parse('3px'); return [v.constructor.name, v.value, v.unit, text(' 5% '), text('-2.5'), parse('3Q').unit, text('1e2px'), text('/**/3px'), text(' calc(1px)/**/ ')]; },
+  ['CSSUnitValue', 3, 'px', '5%', '-2.5', 'q', '100px', '3px', 'calc(1px)']);
+is('parse-calc-sum', function () { var v = parse('calc(3px)'); return [v.constructor.name, String(v), v.values.length, text('calc(3px - 1px)'), text('calc(1px + 2em + 3px)')]; },
+  ['CSSMathSum', 'calc(3px)', 1, 'calc(2px)', 'calc(4px + 2em)']);
+is('parse-signs', function () { var a = parse('calc(1em + 1px - 2px)'), b = parse('calc(1px - -2em)'), c = parse('calc(1px + -2em)');
+  return [String(a), a.values[1].constructor.name, String(b), b.values[1].constructor.name, String(c), c.values[1].constructor.name, text('calc(-2em + 1px)')]; },
+  ['calc(1em - 1px)', 'CSSMathNegate', 'calc(1px + 2em)', 'CSSUnitValue', 'calc(1px - 2em)', 'CSSMathNegate', 'calc(-2em + 1px)']);
+is('parse-distribute', function () { return [text('calc(1px - (1em - 1px))'), text('calc(1px + (1em - 1px))'), text('calc(1px - (2em - 3%) - 1px)'),
+  text('calc(-2 * (1px - 2em))'), text('calc((1px + 1em) * 2 * 3)'), text('calc((1px + 1em) / 2 * 1px)'), text('calc(1px - 2em * 2)')]; },
+  ['calc(2px - 1em)', 'calc(0px + 1em)', 'calc(0px - 2em + 3%)', 'calc(-2px + 4em)', 'calc(6px + 6em)', 'calc((0.5px + 0.5em) * 1px)', 'calc(1px - 4em)']);
+is('parse-product', function () { var p = parse('calc(1px * 2em * 3)'); return [p.constructor.name, String(p), text('calc(3 * 1px * 2em)'), text('calc(1px / 2em)'),
+  text('calc(1px * 1px)'), text('calc(6px / 2px)'), text('calc(2 / 1px)'), text('calc((1px * 2em) / 2)'), text('calc(2 * (1px * 2em))')]; },
+  ['CSSMathProduct', 'calc(1px * 2em * 3)', 'calc(3px * 2em)', 'calc(1px / 2em)', 'calc(1px * 1px)', 'calc(6px / 2px)', 'calc(2 / 1px)', 'calc((1px * 2em) * 0.5)', 'calc(2 * (1px * 2em))']);
+is('parse-invert', function () { return [text('calc(1px / (2em + 1px))'), text('calc(2 * (1 / 2px))'), text('calc(1px * (1 / 2px))'), text('calc(2 / (1 / 1px))')]; },
+  ['calc(1px / (2em + 1px))', 'calc(2 / 2px)', 'calc(1px / 2px)', 'calc(2px)']);
+is('parse-absolute', function () { return [text('calc(1cm)'), text('calc(1cm + 1mm)'), text('calc(1px + 1in)'), text('calc(e * 1px)'), text('min(1cm, 2px)')]; },
+  ['calc(37.7953px)', 'calc(41.5748px)', 'calc(97px)', 'calc(2.71828px)', '2px']);
+is('parse-infinity', function () { return [text('calc(1px / 0)'), text('calc(1px / -0)'), text('calc(infinity * 1px - infinity * 1px)'), text('calc(1px / infinity)'), text('calc(PI)')]; },
+  ['calc(infinity * 1px)', 'calc(-infinity * 1px)', 'calc(NaN * 1px)', 'calc(0px)', 'calc(3.14159)']);
+is('parse-min', function () { var m = parse('min(1px, 1em)'); return [m.constructor.name, String(m), text('min(1px)'), text('max(1px, 2px)'),
+  text('min(calc(1px + 2px), 1em)'), parse('calc(min(1px, 1em))').constructor.name, text('min(1em, 2em)'), text('min(1%, 2%)'), text('min(1deg, 2deg)')]; },
+  ['CSSMathMin', 'min(1px, 1em)', '1px', '2px', 'min(3px, 1em)', 'CSSMathMin', 'min(1em, 2em)', 'min(1%, 2%)', '1deg']);
+is('parse-min-in-calc', function () { return [text('calc(min(1px, 1em) / 2)'), text('calc(-1 * min(1px, 1em))'), text('calc(min(1px, 2px) + 1px)'),
+  text('calc(2 * (1px + min(1px, 1em)))'), text('calc(1px + max(1em, 2px) * 2)'), text('calc(min(1px, 1em) + 2px)'), text('calc(1em - (min(1px, 1em) + 2px))')]; },
+  ['calc(min(1px, 1em) * 0.5)', 'calc(min(1px, 1em) * -1)', 'calc(2px)', 'calc((1px + min(1px, 1em)) * 2)',
+   'calc(1px + (max(1em, 2px) * 2))', 'calc(min(1px, 1em) + 2px)', 'calc(1em - min(1px, 1em) - 2px)']);
+is('parse-clamp', function () { return [text('clamp(1px, 2px, 3px)'), text('clamp(3px, 2px, 1px)'), text('clamp(1px, 2in, 3px)'), text('clamp(1em, 1em, 1em)'), text('CLAMP(1px, 2em, 3px'), text('calc(1px + (2em')]; },
+  ['2px', '3px', '3px', 'clamp(1em, 1em, 1em)', 'clamp(1px, 2em, 3px)', 'calc(1px + 2em)']);
+is('parse-parentheses', function () { var p = parse('calc((1px) * 1em)'); return [String(p), p.values[0].constructor.name,
+  text('calc((2em * 3) * 1px)'), text('calc(1px / (1px + 1px))'), text('calc((1px) * 2)'), text('calc(1px * calc(2px))'), text('calc((1px) + 1em)')]; },
+  ['calc((1px) * 1em)', 'CSSMathSum', 'calc((6em) * 1px)', 'calc(1px / (2px))', 'calc(2px)', 'calc(1px * (2px))', 'calc(1px + 1em)']);
+is('parse-number-place', function () { return [text('calc(2 * min(1px, 1em) * 3px)'), text('calc((2 * min(1px, 1em)) * 3)'), text('calc(2 * (1px + min(1px, 1em)))'),
+  text('calc(2 * (1px * 1em + 1px * 1em))'), text('calc(1px * 2em * 0.5 * 2)'), text('calc(1 * min(1px, 1em))'), text('calc(2 * (2 / min(1px, 1em)))')]; },
+  ['calc(2 * min(1px, 1em) * 3px)', 'calc(min(1px, 1em) * 6)', 'calc((1px + min(1px, 1em)) * 2)', 'calc(2 * ((1px * 1em) + (1px * 1em)))',
+   'calc(1px * 2em * 0.5 * 2)', 'min(1px, 1em)', 'calc(2 * (2 / min(1px, 1em)))']);
+is('parse-then-add', function () { return [String(parse('calc(1px + 1em)').add(px(2))), String(px(3).add(parse('2px'))), parse('3px').equals(px(3))]; },
+  ['calc(1px + 1em + 2px)', '5px', true]);
+// A number past a float's largest is read as it; an infinity written in calc stays one.
+is('parse-large', function () { var most = 3.4028234663852886e+38; return [parse('1e39').value === most, parse('-1e400px').value === -most,
+  text('1e39'), text('-1e400px'), text('calc(1e400)'), text('calc(infinity)'), new DOMMatrix('scale(1e39)').a === most]; },
+  [true, true, '3.40282e+38', '-3.40282e+38px', 'calc(3.40282e+38)', 'calc(infinity)', true]);
+var bad = ['foo', '', '  ', '1px 2px', '(1px)', '((1px))', '-min(1px, 1em)', 'calc()', 'calc(1px,)', 'calc(1px) x', 'min()', 'clamp(1px, 2px)',
+  'calc(-(1px))', 'calc(- 1px)', 'calc(1px +2px)', 'calc(1px/**/+/**/2px)', 'min(1px, 1s)', 'calc(1px + 1px * 1s)', 'clamp(1px, 1em, 2s)', 'calc(1fr + 1fr)',
+  'calc(1 + 1px * 0)', 'calc(1px - 2em * 1px)', 'calc(1px * (2em + 3px) + 1em)', 'calc(1px + 1)', 'calc(2 + 3px)', 'var(--x)', 'calc(var(--x))',
+  'env(a)', 'attr(a)', '3px;', '3px !important', '#fff', 'calc(1foo)', 'calc(1number)', 'foo(1px)', 'calc(1px, 2px)', ')', 'calc(e1)'];
+is('parse-invalid', function () {
+  var wrong = [];
+  bad.forEach(function (s) {
+    try { wrong.push(s + ' gave ' + CSSNumericValue.parse(s)); } catch (e) {
+      if (!(e instanceof DOMException) || e.name !== 'SyntaxError' ||
+          e.message !== "Failed to execute 'parse' on 'CSSNumericValue': Invalid math expression") wrong.push(s + ' threw ' + e);
+    }
+  });
+  return wrong;
+}, []);
+throws('parse-none', function () { CSSNumericValue.parse(); }, TypeError,
+  "Failed to execute 'parse' on 'CSSNumericValue': 1 argument required, but only 0 present.");
+is('parse-present', function () { return [typeof CSSStyleValue.parse, typeof CSSStyleValue.parseAll, typeof CSSNumericValue.parse]; },
+  ['function', 'function', 'function']);
+
+// Every member checks its receiver.
+function members(name, names, statics) {
+  is('members-' + name, function () {
+    var prototype = window[name].prototype, found = [];
+    var refused = /^Illegal invocation$/;
+    Object.getOwnPropertyNames(prototype).forEach(function (member) {
+      var d = getOwn(prototype, member);
+      if (member === 'constructor') return;
+      found.push(member);
+      if (d.value !== undefined && d.value === Array.prototype[member]) return;
+      [d.get, d.set, d.value].forEach(function (f) {
+        if (f === undefined) return;
+        [prototype, {}, null].forEach(function (receiver) {
+          try { f.call(receiver, 1); } catch (e) {
+            if (e instanceof TypeError && refused.test(e.message)) return;
+            throw new Error(member + ' threw ' + e);
+          }
+          throw new Error(member + ' did not throw');
+        });
+      });
+    });
+    var own = Object.getOwnPropertyNames(window[name]).filter(function (n) { return n !== 'prototype' && n !== 'length' && n !== 'name'; });
+    return [found.sort(), own];
+  }, [names.slice().sort(), statics]);
+}
+members('CSSStyleValue', ['toString'], ['parse', 'parseAll']);
+members('CSSNumericValue', ['add', 'sub', 'mul', 'div', 'min', 'max', 'equals', 'to', 'toSum', 'type'], ['parse']);
+members('CSSUnitValue', ['value', 'unit'], []);
+members('CSSMathValue', ['operator'], []);
+members('CSSMathSum', ['values'], []);
+members('CSSMathProduct', ['values'], []);
+members('CSSMathMin', ['values'], []);
+members('CSSMathMax', ['values'], []);
+members('CSSMathNegate', ['value'], []);
+members('CSSMathInvert', ['value'], []);
+members('CSSMathClamp', ['lower', 'value', 'upper'], []);
+members('CSSNumericArray', ['length', 'entries', 'keys', 'values', 'forEach'], []);
+is('member-lengths', function () { return [CSSUnitValue.length, CSSMathSum.length, CSSMathNegate.length, CSSMathClamp.length, CSSNumericValue.parse.length,
+  CSSNumericValue.prototype.add.length, CSSNumericValue.prototype.to.length]; }, [2, 0, 1, 3, 1, 0, 1]);
+throws('wrong-kind', function () { getOwn(CSSMathSum.prototype, 'values').get.call(new CSSMathProduct(1)); }, TypeError, 'Illegal invocation');
+throws('wrong-unit', function () { getOwn(CSSUnitValue.prototype, 'value').get.call(sum); }, TypeError, 'Illegal invocation');
+
+// Values of the two iframes and of this page, given to one another: the first iframe used its values
+// before this page did, the second after.
+function mixes(tag, G) {
+  is('iframe-' + tag + '-add', function () { var theirs = new G.CSSUnitValue(2, 'px'); return [String(px(1).add(theirs)), String(theirs.add(px(1))),
+    G.CSSUnitValue === CSSUnitValue]; }, ['3px', '3px', false]);
+  is('iframe-' + tag + '-call', function () { return [G.CSSNumericValue.prototype.toString.call(px(1)), CSSNumericValue.prototype.toString.call(new G.CSSUnitValue(1, 'px')),
+    px(2).equals(new G.CSSUnitValue(2, 'px'))]; }, ['1px', '1px', true]);
+  is('iframe-' + tag + '-values', function () { var theirs = new G.CSSUnitValue(2, 'em'), mine = px(1), s = new CSSMathSum(theirs, mine),
+    t = new G.CSSMathSum(mine, theirs); return [s.values[0] === theirs, s.values[1] === mine, t.values[0] === mine, s instanceof CSSMathSum,
+    t instanceof G.CSSMathSum, t instanceof CSSMathSum, String(s), String(t)]; },
+    [true, true, true, true, true, false, 'calc(2em + 1px)', 'calc(1px + 2em)']);
+}
+is('iframe-parse', function () { var theirs = F.CSSNumericValue.parse('2px'); return [String(theirs.add(px(1))), String(px(1).add(theirs)),
+  theirs instanceof F.CSSUnitValue, theirs instanceof CSSUnitValue]; }, ['3px', '3px', true, false]);
+is('iframe-early', function () { return [String(early), String(earlySum), early instanceof CSSUnitValue, String(px(1).add(early))]; },
+  ['2px', 'calc(2px + 3em)', false, '3px']);
+mixes('first', F);
+mixes('second', document.getElementById('second').contentWindow);
+
+// What was made stays through many collections.
+is('collected', function () {
+  var keep = [], i, j, junk;
+  for (i = 0; i < 40; i++) {
+    keep.push(px(i).add(em(i + 1)), U(i, 'deg'), parse('min(1px, ' + i + 'em)'), px(i).add(em(1)).values);
+    junk = [];
+    for (j = 0; j < 200; j++) junk.push({ a: j, b: [j, 'x' + j] });
+  }
+  for (i = 0; i < 40; i++) {
+    if (String(keep[i * 4]) !== 'calc(' + i + 'px + ' + (i + 1) + 'em)' || keep[i * 4].values[1].value !== i + 1) return 'sum ' + i;
+    if (keep[i * 4 + 1].value !== i || keep[i * 4 + 1].unit !== 'deg') return 'unit ' + i;
+    if (String(keep[i * 4 + 2]) !== 'min(1px, ' + i + 'em)') return 'min ' + i + ' ' + keep[i * 4 + 2];
+    if (keep[i * 4 + 3].length !== 2 || keep[i * 4 + 3][0].value !== i || keep[i * 4 + 3].entries !== Array.prototype.entries) return 'array ' + i;
+  }
+  return 'kept';
+}, 'kept');
+
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

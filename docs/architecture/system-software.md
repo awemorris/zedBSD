@@ -119,7 +119,9 @@ command).
   kernel copied beside `/boot`, each checked against the index), and only then
   put it in place: the units by the journaled switch, the kernel by a rename
   that keeps the previous one as `vmunix.old`. A failure before that leaves
-  the system as it was. What was fetched is removed at the end, together with
+  the system as it was. The kernel goes to `/boot/vmunix`; when `zedbsd.cfg`
+  names another file, such as a kernel kept under its own version's name, the
+  upgraded kernel is not the one that starts. What was fetched is removed at the end, together with
   what an older sysinst left in the helper's directory.
 - After the kernel is in place (also when it already was the release's, as
   with `-f`), the loader of the same archive is placed, staged and checked

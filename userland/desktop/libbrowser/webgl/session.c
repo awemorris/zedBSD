@@ -180,6 +180,27 @@ webgl_session_uncurrent(
 }
 
 /*
+ * Leaves the calling thread without a current context, whichever session's it
+ * was.
+ */
+void
+webgl_thread_leave(
+	void)
+{
+	EGLContext current;
+	EGLDisplay display;
+
+	/* A thread that drew nothing since it last left. */
+	current = eglGetCurrentContext();
+	if (current == EGL_NO_CONTEXT)
+		return;
+
+	/* What the context left open in the recording is closed, and the thread keeps nothing of it. */
+	display = eglGetCurrentDisplay();
+	(void)eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
+/*
  * Submits and waits for what is recorded in the session's surface, which every
  * context of the session records into.  A context of the session must be
  * current.  Reports 0, or EIO when the device is gone.

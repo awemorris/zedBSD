@@ -929,7 +929,7 @@
       }
       get style() { if (!this._proxy) hidden(this, '_proxy', declProxy(this)); return this._proxy; }
       set style(v) { this.style.cssText = String(v); }
-      get styleMap() { return undefined; }
+      get styleMap() { return native.ruleStyleMap(this, scratchOf); }
     }
     tag(CSSStyleRule, 'CSSStyleRule');
     class CSSNestedDeclarations extends CSSRule {

@@ -859,7 +859,8 @@ static void svg_composite_row(struct svg_canvas *canvas, int row, int left, int 
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static int svg_image_dashed(const struct dom_node *root);
 static int svg_comment_names_sheet(const struct dom_character_data *comment);
-static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed, int measure);
+static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed, int measure, int exact);
+static int svg_image_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height, int exact);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static int svg_fast_style_handles(const struct vm_string *text, size_t name_start, size_t name_length, size_t value_start, size_t value_length, int root);
 static int svg_style_attr_needs_css(const struct vm_string *style, int root);
@@ -925,7 +926,7 @@ static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_group_only_uses(const struct dom_element *element);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
-static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
+static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, int exact, float device_scale, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
 struct svg_text;
 struct svg_text_lists;
@@ -983,7 +984,7 @@ page_svg_render(
 	float device_scale;
 
 	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
-	return svg_render(svg, bitmap, out_width, out_height, 0, 1, device_scale, paint, paint != NULL ? paint->text : NULL, NULL);
+	return svg_render(svg, bitmap, out_width, out_height, 0, 1, 0, device_scale, paint, paint != NULL ? paint->text : NULL, NULL);
 }
 
 /*
@@ -1096,7 +1097,7 @@ page_svg_hit(
 	hit.hit_x = x;
 	hit.hit_y = y;
 	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
-	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+	if (svg_render(svg, NULL, width, height, 0, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return NULL;
 	return hit.hit;
 }
@@ -1124,7 +1125,7 @@ page_svg_place(
 	hit.find = element;
 	hit.place = place;
 	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
-	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+	if (svg_render(svg, NULL, width, height, 0, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return 0;
 
 	/* Succeeded: whether the element has a place. */
@@ -1161,7 +1162,7 @@ page_svg_geometry(
 	hit.matrices = 1;
 	hit.chars = chars;
 	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
-	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+	if (svg_render(svg, NULL, width, height, 0, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return 0;
 
 	/* Succeeded: whether the element was reached. */
@@ -1549,6 +1550,7 @@ svg_render(
 	int out_height,
 	int stretch,
 	int dashed,
+	int exact,
 	float device_scale,
 	const struct page_svg_paint *paint,
 	struct text_system *text_system,
@@ -1581,12 +1583,18 @@ svg_render(
 	int row;
 	int column;
 	int has_ink;
+	int bounded;
 	int error;
 	size_t index;
 	float root_opacity;
 
+	/* A drawing is held within a bitmap's bounds, unless exactly its size is asked for; a hit test draws nothing. */
+	bounded = 1;
+	if (hit != NULL || exact)
+		bounded = 0;
+
 	/* The size and the transform. */
-	error = svg_size(svg, out_width, out_height, stretch, hit == NULL, paint, &frame);
+	error = svg_size(svg, out_width, out_height, stretch, bounded, paint, &frame);
 	if (error != 0)
 		return error;
 	pixel_width = frame.pixel_width;
@@ -10637,6 +10645,54 @@ page_svg_decode(
 	int width,
 	int height)
 {
+	int error;
+
+	/* Held within the bounds of a picture that is shown. */
+	error = svg_image_decode(page, bytes, length, bitmap, width, height, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is drawn. */
+	return 0;
+}
+
+/*
+ * Draws the bytes of an SVG image as page_svg_decode does, into a bitmap of
+ * exactly the size asked, however large: the caller bounds it.
+ *
+ * Returns 0, ENOTSUP for bytes that are not SVG, or an errno value.
+ */
+int
+page_svg_decode_exact(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	struct img_bitmap *bitmap,
+	int width,
+	int height)
+{
+	int error;
+
+	/* Never drawn smaller than asked. */
+	error = svg_image_decode(page, bytes, length, bitmap, width, height, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is drawn at the size. */
+	return 0;
+}
+
+/* Parses the bytes of an SVG image and draws its first svg element (page_svg_decode). */
+static int
+svg_image_decode(
+	struct page *page,
+	const unsigned char *bytes,
+	size_t length,
+	struct img_bitmap *bitmap,
+	int width,
+	int height,
+	int exact)
+{
 	struct dom_document *document;
 	struct dom_element *svg;
 	struct vm_cell *root;
@@ -10665,7 +10721,7 @@ page_svg_decode(
 	if (error == 0 && !page->text_open && page->font_paths != NULL)
 		(void)page_open_fonts(page, page->font_paths);
 	if (error == 0)
-		error = svg_image_render(page, svg, bitmap, width, height, dashed, 0);
+		error = svg_image_render(page, svg, bitmap, width, height, dashed, 0, exact);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
 }
@@ -10685,7 +10741,7 @@ page_svg_measure_document(
 {
 	int error;
 
-	error = svg_image_render(page, svg, bitmap, 0, 0, 0, 1);
+	error = svg_image_render(page, svg, bitmap, 0, 0, 0, 1, 0);
 	if (error != 0)
 		return error;
 
@@ -10810,7 +10866,8 @@ svg_image_render(
 	int width,
 	int height,
 	int dashed,
-	int measure)
+	int measure,
+	int exact)
 {
 	struct dom_element *chain[SVG_DEPTH + 1];
 	struct page_svg_paint paint;
@@ -10838,7 +10895,7 @@ svg_image_render(
 			return error;
 		if (measure)
 			return page_svg_measure(svg, NULL, bitmap);
-		return svg_render(svg, bitmap, width, height, 1, dashed, device_scale, NULL, &page->text, NULL);
+		return svg_render(svg, bitmap, width, height, 1, dashed, exact, device_scale, NULL, &page->text, NULL);
 	}
 
 	/* The root's style, from the document's element down to it. */
@@ -10872,7 +10929,7 @@ svg_image_render(
 		if (measure)
 			error = page_svg_measure(svg, &paint, bitmap);
 		else
-			error = svg_render(svg, bitmap, width, height, 1, dashed, device_scale, &paint, &page->text, NULL);
+			error = svg_render(svg, bitmap, width, height, 1, dashed, exact, device_scale, &paint, &page->text, NULL);
 	}
 	free(styles);
 	css_engine_destroy(engine);

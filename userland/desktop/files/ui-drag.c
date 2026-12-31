@@ -88,7 +88,6 @@ static void drag_draw_place(struct fm_app *app, struct kl_canvas *canvas);
 static void drag_go_out(struct fm_app *app);
 static void drop_find(struct fm_app *app);
 static void drop_trash(struct fm_app *app, char *const *paths, size_t count);
-static int drop_in_cloud(const struct fm_app *app, const char *path);
 static int drag_spring_tick(struct fm_app *app, uint64_t now);
 static int drag_spring_tab(const struct fm_app *app);
 static int drag_edge_tick(struct fm_app *app, uint64_t now);
@@ -444,51 +443,16 @@ fm_drop_perform(
 	(void)fm_action_transfer(app, operation, paths, count, app->drop_folder);
 }
 
-/* Throws dropped paths away: each run of cloud items to the service's trash, and each of the others to this computer's. */
+/* Throws dropped paths away as the Delete key would: each by where it is. */
 static void
 drop_trash(
 	struct fm_app *app,
 	char *const *paths,
 	size_t count)
 {
-	size_t first;
-	size_t end;
-	int cloud;
-	int next;
-
-	/* Each run of one kind. */
+	/* All together, so that at most one question is asked. */
 	fm_log("DROP operation=trash items=%lu first=%s", (unsigned long)count, paths[0]);
-	for (first = 0; first < count; first = end) {
-		cloud = drop_in_cloud(app, paths[first]);
-		for (end = first + 1U; end < count; end++) {
-			next = drop_in_cloud(app, paths[end]);
-			if (next != cloud)
-				break;
-		}
-
-		/* The run's own trash. */
-		if (cloud)
-			(void)app->cloud_trash(app, &paths[first], end - first);
-		else
-			(void)fm_action_trash_fallback(app, &paths[first], end - first);
-	}
-}
-
-/* Tells whether a path is a cloud item, whose service has a trash of its own. */
-static int
-drop_in_cloud(
-	const struct fm_app *app,
-	const char *path)
-{
-	int inside;
-
-	/* Without the cloud's part nothing is. */
-	if (app->cloud_inside == NULL || app->cloud_trash == NULL)
-		return 0;
-
-	/* The cloud's own answer. */
-	inside = app->cloud_inside(app, path);
-	return inside != 0;
+	fm_action_trash_paths(app, paths, count);
 }
 
 /*

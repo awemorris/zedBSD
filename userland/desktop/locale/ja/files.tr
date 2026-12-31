@@ -497,6 +497,7 @@ msg	No such file or directory	そのようなファイルやディレクトリ�
 msg	Permission denied	許可がありません
 msg	No space left on device	デバイスの空き容量がありません
 msg	Read-only file system	読み取り専用のファイルシステムです
+msg	Device or resource busy	使用中のため変更できません
 msg	Input/output error	入出力エラーです
 msg	File exists	ファイルが既に存在します
 msg	Is a directory	ディレクトリです

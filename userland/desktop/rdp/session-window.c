@@ -27,6 +27,11 @@
  * The keys the desktop keeps for itself (the Windows key, Alt+Tab, Alt+Space,
  * Ctrl+Alt+Del) reach the server through the keys rdp_key_substitute gives,
  * in a window and in full screen alike.
+ *
+ * The text clipboard goes both ways.  Another program's copy is offered to
+ * the server and read only when the server pastes; the server's copy is
+ * taken into this side's clipboard only while the window has the keyboard,
+ * since the compositor takes it from no other window.
  */
 
 #include "app.h"
@@ -69,6 +74,9 @@
 /* How far a touch pad's fingers scroll for one notch of the server's wheel (logical pixels; the window does not follow the compositor's scale). */
 #define SESSION_NOTCH_PIXELS	60.0
 
+/* The window's own post: draw once more after a present that was out of date. */
+#define SESSION_POST_REDRAW		0x72647064U
+
 /* One connection window's record. */
 struct rdp_session_window {
 	struct rdp_app *app;
@@ -92,6 +100,9 @@ struct rdp_session_window {
 	unsigned held_count;
 	uint32_t replaced;			/* The key whose press was last replaced, while it may repeat; 0 else. */
 	double scroll_way;			/* The touch pad's fingers' way down not yet sent as a notch. */
+	int focused;				/* The window has the keyboard. */
+	int32_t paste;				/* The read of this side's clipboard for the server; 0 without one. */
+	int redraw_posted;			/* A present out of date already asked to be drawn again. */
 };
 
 static void session_free(struct rdp_session_window *w);
@@ -113,6 +124,10 @@ static int session_replace_key(struct rdp_session_window *w, const struct kl_win
 static void session_pointer(struct rdp_session_window *w, const struct kl_window_event *event);
 static void session_wheel(struct rdp_session_window *w, int down, uint16_t x, uint16_t y);
 static void session_release_held(struct rdp_session_window *w);
+static void session_redraw_soon(struct rdp_session_window *w);
+static void session_clip(struct rdp_session_window *w);
+static void session_paste_done(struct rdp_session_window *w, const struct kl_window_event *event);
+static void session_paste_drop(struct rdp_session_window *w);
 static uint64_t session_now_us(void);
 
 /*
@@ -202,7 +217,7 @@ rdp_session_window_of(
 	return NULL;
 }
 
-/* Takes a post of a session: a new frame, or its end.  A post of no window's session is dropped. */
+/* Takes a post of a session: a new frame, its clipboard, or its end.  A post of no window's session is dropped. */
 void
 rdp_session_window_post(
 	struct rdp_app *app,
@@ -229,6 +244,10 @@ rdp_session_window_post(
 		session_ended(w);
 		return;
 	}
+	if (code == RDP_APP_POST_CLIP) {
+		session_clip(w);
+		return;
+	}
 
 	/* The first frame takes the card's place; the server then takes the keys, not the text input. */
 	if (w->window == NULL)
@@ -253,8 +272,22 @@ rdp_session_window_event(
 	struct rdp_session_window *w,
 	const struct kl_window_event *event)
 {
+	int own;
+
 	if (event->kind == KL_WINDOW_CLOSE) {
 		session_close(w);
+		return;
+	}
+
+	/* The window's own wish to draw once more. */
+	if (event->kind == KL_WINDOW_POST && event->code == SESSION_POST_REDRAW) {
+		w->dirty = 1;
+		return;
+	}
+
+	/* This side's clipboard, read for the server; the card's own pastes have other numbers. */
+	if (event->kind == KL_WINDOW_PASTE && w->paste != 0 && event->id == w->paste) {
+		session_paste_done(w, event);
 		return;
 	}
 
@@ -275,8 +308,18 @@ rdp_session_window_event(
 	}
 
 	/* A window that loses the keyboard releases what the server holds. */
-	if (event->kind == KL_WINDOW_FOCUS && !event->pressed)
-		session_release_held(w);
+	if (event->kind == KL_WINDOW_FOCUS) {
+		w->focused = event->pressed;
+		if (!event->pressed)
+			session_release_held(w);
+	}
+
+	/* A new clipboard is offered to the server, but not the text the window itself put there. */
+	if (event->kind == KL_WINDOW_SELECTION && event->code == KL_SELECTION_CLIPBOARD && w->session != NULL) {
+		own = kl_window_selection_own(w->window, KL_SELECTION_CLIPBOARD);
+		if (!own)
+			rdp_app_session_clip_offer(w->session, event->pressed);
+	}
 
 	if (event->kind == KL_WINDOW_KEY) {
 		session_key(w, event);
@@ -399,6 +442,7 @@ session_close(
 	OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
 	session_view_wipe(&w->view);
 	session_release_held(w);
+	session_paste_drop(w);
 	if (w->session != NULL)
 		rdp_app_session_cancel(w->session);
 	kl_window_close(w->window);
@@ -429,6 +473,7 @@ session_connect(
 {
 	struct rdp_app_target target;
 	const char *user;
+	int has_text;
 	int error;
 
 	w->view.refused = 0;
@@ -469,7 +514,12 @@ session_connect(
 		w->session = NULL;
 		w->view.end.reason = RDP_END_MEMORY;
 		session_card(w, SESSION_CARD_ENDED);
+		return;
 	}
+
+	/* A text already in this side's clipboard is offered once the server's clipboard starts. */
+	has_text = kl_window_can_paste(w->window);
+	rdp_app_session_clip_offer(w->session, has_text);
 }
 
 /* Does what a card was told; the record may be freed. */
@@ -537,6 +587,7 @@ session_ended(
 		return;
 	connected = rdp_app_session_connected(w->session) || w->picture;
 	session_release_held(w);
+	session_paste_drop(w);
 	rdp_app_session_stop(w->session);
 	w->session = NULL;
 
@@ -721,9 +772,11 @@ session_draw(
 	error = kl_window_present(w->window, w->pixels, (size_t)w->width);
 	if (error == EAGAIN) {
 		session_resize(w);
-		w->dirty = 1;
-	} else if (error == EBUSY) {
-		w->dirty = 1;
+		session_redraw_soon(w);
+	} else {
+		w->redraw_posted = 0;
+		if (error == EBUSY)
+			w->dirty = 1;
 	}
 	kl_ui_window_text(w->ui, w->window);
 
@@ -766,6 +819,8 @@ session_show_picture(
 
 	/* What was shown is not owed any more. */
 	error = kl_window_present_parts(w->window, w->pixels, (size_t)w->width, parts, count);
+	if (error != EAGAIN)
+		w->redraw_posted = 0;
 	if (error == 0) {
 		w->whole = 0;
 		w->part_any = 0;
@@ -782,7 +837,7 @@ session_show_picture(
 	w->whole = 1;
 	if (error == EAGAIN) {
 		session_resize(w);
-		w->dirty = 1;
+		session_redraw_soon(w);
 	}
 }
 
@@ -1076,6 +1131,105 @@ session_release_held(
 		if (w->session != NULL)
 			rdp_app_session_send_key(w->session, scan, (uint16_t)(flags | RDP_KBD_FLAG_RELEASE));
 	}
+}
+
+/*
+ * A present out of date is drawn again after one post of the window's own: with
+ * no other input it would wait.  Out of date again, it waits for input, so that
+ * it does not go round without end.
+ */
+static void
+session_redraw_soon(
+	struct rdp_session_window *w)
+{
+	w->dirty = 1;
+	if (w->redraw_posted)
+		return;
+
+	/* A post that fails leaves the window to its next input. */
+	w->redraw_posted = 1;
+	(void)kl_window_post(w->window, SESSION_POST_REDRAW, NULL);
+}
+
+/* The session's clipboard: the server's text, or its wish for this side's. */
+static void
+session_clip(
+	struct rdp_session_window *w)
+{
+	struct kl_drag_data item;
+	char *text;
+	size_t len;
+	unsigned found;
+	int32_t number;
+	int error;
+
+	found = rdp_app_session_clip_take(w->session, &text, &len);
+
+	/*
+	 * The server's text becomes this side's clipboard only while the window
+	 * has the keyboard.  Without it the text is dropped: kept for later, it
+	 * would take the place of what the user copied since.
+	 */
+	if ((found & RDP_APP_CLIP_TEXT) != 0U) {
+		if (w->window != NULL && w->focused && len != 0U) {
+			memset(&item, 0, sizeof(item));
+			item.type = "text/plain";
+			item.data = text;
+			item.length = len;
+			(void)kl_window_copy_items(w->window, &item, 1U, 0U);
+		}
+		OPENSSL_cleanse(text, len);
+		free(text);
+	}
+
+	/* A read already under way answers this wish too. */
+	if ((found & RDP_APP_CLIP_WANTED) == 0U || w->paste != 0)
+		return;
+
+	/* Reads this side's clipboard; its input brings the text. */
+	error = ENOENT;
+	if (w->window != NULL)
+		error = kl_window_paste_start(w->window, KL_SELECTION_CLIPBOARD, "text/plain", RDP_CLIP_TEXT_MAX, &number);
+	if (error != 0) {
+		rdp_app_session_clip_give(w->session, NULL, 0U);
+		return;
+	}
+	w->paste = number;
+}
+
+/* The read ended: its text, or that there is none, goes to the server. */
+static void
+session_paste_done(
+	struct rdp_session_window *w,
+	const struct kl_window_event *event)
+{
+	const void *data;
+	size_t length;
+	int error;
+
+	data = NULL;
+	length = 0U;
+	error = (int)event->code;
+	if (error == 0)
+		error = kl_window_paste_data(w->window, w->paste, &data, &length);
+
+	/* Nothing read, too long a text, or one that did not come is no text. */
+	if (error == 0)
+		rdp_app_session_clip_give(w->session, (const char *)data, length);
+	else
+		rdp_app_session_clip_give(w->session, NULL, 0U);
+	session_paste_drop(w);
+}
+
+/* Lets the read of this side's clipboard go, when one is under way. */
+static void
+session_paste_drop(
+	struct rdp_session_window *w)
+{
+	if (w->paste == 0)
+		return;
+	kl_window_paste_end(w->window, w->paste);
+	w->paste = 0;
 }
 
 /* The monotonic clock in microseconds, for the card's first half second. */

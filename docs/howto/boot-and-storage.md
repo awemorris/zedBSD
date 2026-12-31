@@ -36,10 +36,14 @@ chosen configuration filesystem. On amd64 UEFI the path may instead carry the
 `rootpart:` prefix, which names an absolute path on the UFS root partition
 that `rootpart=PARTUUID=` selects (`kernel=rootpart:/boot/vmunix`); `logo=`
 takes the same prefix. The BIOS loaders do not read UFS and stop on such a
-path. Remaining lines become kernel parameters. Missing configuration, invalid
-kernel or over-limit records stop visibly; a missing file does not select a
-hidden direct-kernel fallback. UEFI LoadOptions does not replace the
-configuration file. See the exact
+path. Remaining lines become kernel parameters. A missing configuration, an
+invalid kernel or an over-limit record is shown, and no other kernel is started
+by itself: a BIOS loader stops, and the amd64 UEFI loader uses the settings
+before the current ones (`zedbsd.bak`) when `zedbsd.cfg` cannot be used, or,
+when no settings on the boot volume can be used, the copy of them that a zedBSD
+partition keeps. Otherwise it shows a
+[failure screen](#when-the-system-does-not-start). UEFI
+LoadOptions does not replace the configuration file. See the exact
 [parameter contract](../specs/kernel-boot-parameters.md).
 
 UEFI may execute the loader from an ESP while reading configuration and kernel
@@ -67,17 +71,158 @@ The [provenance reference](../specs/kernel-boot-parameters.md) explains PARTUUID
 `unavailable` and ambiguity. `boot0` is a kernel boot-filesystem selection;
 it is not proof of which ESP firmware used. The UEFI loader looks for
 `zedbsd.cfg` first on the partition it was loaded from, then on the disk's
-other FAT volumes in the firmware's order, and uses the first it finds. A
+other FAT volumes in the firmware's order, and uses the first it finds (only
+when no volume has one does it look for `zedbsd.bak`). A
 system the installer installed has its own on its own ESP, so two of them on one
 disk each start their own, chosen in the firmware's boot menu. A medium whose
 loader and configuration are on different partitions, such as a written disk
 image, can find the configuration of a system installed beside it first when
 the firmware lists that ESP earlier.
 
+## The first screen and the menu
+
+This section and the next four describe the amd64 UEFI loader. The BIOS and
+riscv64 loaders have no first screen, menu, boot keys or saved settings.
+
+Before it reads the kernel, the loader shows a white screen with the machine,
+what it is about to start and `Return: command line    Any other key: menu`,
+with a row of dots that grows while it waits. Press **Return** for the command
+line, another key for the boot menu, or nothing to start the system. The wait
+is 1 second; `menu.wait=N` in `zedbsd.cfg` sets 0 to 30 seconds. With
+`menu.wait=0` there is no first screen: tap a key other than Return while the
+loader starts, just after the machine is turned on.
+
+The menu has **Start zedBSD**, **Choose what to start** (kernel, system image,
+data image and options), **Recovery**, **Command line** (the `ok` prompt;
+`help` lists its words), **Start another system**, **Firmware settings**,
+**Restart** and **Turn off**. Nothing on the disk changes unless you save. A
+menu that is not touched for 60 seconds starts the system. Escape moves between
+the main screen and the command line.
+
+Three keys change one start without the menu. Turn the machine on, hold the
+key and tap Space:
+
+| Held | This start |
+| --- | --- |
+| Ctrl | shows the kernel's messages, and keeps the report of a panic on the screen |
+| Shift | logs in on the console |
+| Alt | starts the kernel before (`.old` added to the name in `kernel=`) |
+
+## Changing the settings for one start and for good
+
+For **one start**, open **Choose what to start**, change what you want and take
+**Start once**. At the `ok` prompt, `boot` takes the same changes:
+
+```text
+boot login=console kmsg=console
+```
+
+For **good**, make the changes, take **Save and start** and confirm it. At the
+prompt, use `setenv NAME VALUE` and then `save`. The loader writes `zedtry.cfg`
+on the boot volume and starts it once:
+
+- when that start reaches the login, the service `boot_confirm` makes it
+  `zedbsd.cfg` and keeps the file of before as `zedbsd.bak`;
+- when it does not (it stops, or you switch the machine off), the next start
+  uses the settings from before and says so.
+
+Reaching the login means that the login screen or a desktop has been on the
+display for five seconds or, on a console start, that somebody logged in on the
+console. A login over the network does not count: on a machine you reach only
+that way, log in after the start and run `bootconfirm -y` as root to keep the
+new settings, or `bootconfirm -n` to drop them. See
+[`bootconfirm(8)`](../../userland/base/bootconfirm/bootconfirm.8).
+
+You can also edit `/boot/boot0/zedbsd.cfg` as root: one `name=value` on each
+line, with no blanks and no comments. Copy it to `zedbsd.bak` first; the loader
+uses that file when `zedbsd.cfg` cannot be used. A `zedbsd.bad` there is a
+`zedbsd.cfg` that could not be used and was replaced. `/boot/zedbsd.cfg` on the
+root partition is a copy that `boot_confirm` keeps; editing it normally has no
+effect, as the loader reads the files on the boot volume. Only when none of
+them can be used does the loader start the copy, when exactly one zedBSD
+partition of the disk holds one that names it as the root (`rootpart=PARTUUID=`),
+and the screen says so.
+
+## When the system does not start
+
+Work down this list:
+
+1. Switch the machine off and on. Saved settings that did not reach the login
+   are not used again: the next start uses the ones before.
+2. After a kernel replacement or upgrade, hold **Alt** to start the kernel
+   before (`/boot/vmunix.old`). When that works, put it back as
+   [the kernel](#replacing-the-kernel-of-an-installed-system).
+3. Open the menu and change one start: another kernel, **Show kernel
+   messages** or **Text login, no desktop** under **Options**, or **Start with
+   the settings before**. Holding **Ctrl** shows the kernel's messages up to
+   the stop.
+4. Start the [recovery system](#recovery).
+
+When the loader itself cannot start the system (no usable settings and no
+usable copy of them, a missing kernel or root partition, a `video=` mode the
+screen does not have), it shows **zedBSD could not be started** with the reason
+and offers, where they exist, **Start the kernel before** and **Start with the
+settings before**, and always **Choose what to start**, **Recovery**, **Command
+line** and **Restart**. It waits there. When the start was the one-time
+`zedonce.cfg`, it restarts with the usual settings after 60 seconds unless a
+key is pressed.
+
+For a shell in place of init for one start, type `boot init=/bin/sh` at the
+`ok` prompt. It asks for no password.
+
+## Recovery
+
+**Recovery** in the menu starts a system image from the boot volume (on an
+installed system, the EFI partition) with a text console and a root shell that
+asks for no password. The installed system is not used and stays as it is. It
+works only when the files are already there, and neither the built images nor
+the installer put them there. The loader looks at the top of the boot volume
+for:
+
+| File | What it is |
+| --- | --- |
+| `rootfs-VERSION.img` | a UFS image of a zedBSD root tree |
+| `vmunix-VERSION` | the kernel of the same version |
+| `data.img` | the data image that keeps what the recovery system writes |
+
+The two `VERSION` parts must be the same (`rootfs.img` with `vmunix` also
+counts, and `data-recovery.img` is taken before `data.img`). Prepare them on
+the build host. The image build's root file system is
+`build/x86_64/x86_64-native-root-SIZEm.ufs`, where `SIZE` is `ROOT_MIB`; make
+it small enough for the boot volume, whose whole size on an installed system is
+512 MiB. The data image holds the overlay's journal, so make it with the tool,
+not with `mkfs` alone:
+
+```sh
+python3 mk/tools/make-data-image.py --backend build/x86_64/zedimage-host \
+    --size-mib 64 --output data.img
+```
+
+Then, on the running system, copy the three files as root:
+
+```sh
+cp rootfs-VERSION.img vmunix-VERSION data.img /boot/boot0/
+sync
+```
+
+Choose **Recovery** and the system image in the menu. The loader does not start
+it by itself when the installed system fails.
+
+## Starting another system
+
+**Start another system** in the menu lists what the firmware knows how to
+start. The machine restarts and starts the one you choose, this time only; the
+boot order is not changed. The row is there only when the firmware has another
+entry. **Firmware settings** restarts into the firmware's setup, where the
+order itself can be changed. An installed zedBSD on another disk or EFI
+partition is also chosen in the firmware's own boot menu.
+
 ## File-backed overlay root
 
-The generated configuration supplies the lower root image, writable data image
-and swap file, for example these lines in addition to its `kernel=` directive:
+The images the x86_64 build makes have a native UFS root (below). An overlay
+root is a configuration you set up by placing the image files yourself: it
+names a lower root image, a writable data image and a swap file, for example
+with these lines in addition to the `kernel=` directive:
 
 ```text
 overlay-root=rootfs.img
@@ -166,18 +311,23 @@ left of the limit once that swap is gone.
 
 The loader reads the kernel from the UFS root without replaying the journal,
 so the new kernel must be written to its final place on the disk before the
-next boot. Copy it under a new name, flush it, rename it over the old one and
-synchronize:
+next boot. Keep the old kernel as `/boot/vmunix.old`, copy the new one under
+another name, flush it, rename it over the old one and synchronize:
 
 ```sh
+cp /boot/vmunix /boot/vmunix.old
 cp vmunix.new /boot/vmunix.tmp
 sync
 mv /boot/vmunix.tmp /boot/vmunix
 sync
 ```
 
-Keep the old kernel under another name (for example `/boot/vmunix.old`) until
-the new one has booted, and keep a recovery medium.
+If the new kernel does not start, hold **Alt** at start to run the old one once,
+or choose it in **Choose what to start**, **Kernel**, which lists the `vmunix`
+files of the boot volume and of the zedBSD partitions' `/boot`. Keep a recovery
+medium too. A kernel kept under its own name, such as `/boot/vmunix-1.2`, can
+be made the usual one with **Save and start**; `sysinst upgrade` still writes
+`/boot/vmunix`, which is then not the kernel that starts.
 
 ## Mount paths
 
@@ -380,25 +530,31 @@ loads at the linked address and ignores this setting.
 
 ## Failure diagnosis
 
+[When the system does not start](#when-the-system-does-not-start) has the steps
+for the amd64 UEFI loader. The causes:
+
 - No loader under SeaBIOS: check whether the image is UEFI-only.
 - A graphical boot (quiet kernel messages) that stops before the login:
   on amd64 UEFI, power on and hold Ctrl and Shift while tapping Space until
-  kernel messages scroll.  That one boot shows the kernel's messages on the
+  kernel messages scroll. That one boot shows the kernel's messages on the
   console and logs in on the console, so the last message before the stop
-  stays on the screen.  Ctrl alone keeps the graphical login, Shift alone keeps
-  the logo.  `zedbsd.cfg` is not changed.  See
+  stays on the screen. Ctrl alone keeps the graphical login, Shift alone keeps
+  the logo, and Alt starts the kernel before. `zedbsd.cfg` is not changed. See
   [kernel boot parameters](../specs/kernel-boot-parameters.md#8-boot-keys-amd64-uefi), section 8.
-- Configuration/kernel error before the kernel banner: inspect the selected
-  FAT file, exact path, required directive and firmware path.
-- `loader: kernel UFS <reason>` before the kernel banner: the UEFI loader could not
-  read a `rootpart:` path. `duplicate PARTUUID` means another attached disk
+- Configuration or kernel error before the kernel banner: inspect the selected
+  FAT file, exact path, required directive and firmware path. The UEFI loader's
+  failure screen names the cause.
+- `loader: kernel UFS <reason>` before the kernel banner: the UEFI loader could
+  not read a `rootpart:` path. `duplicate PARTUUID` means another attached disk
   has a partition with the root's PARTUUID (for example a copy of the
   installed disk): detach it. Other reasons name a missing root partition, an
-  unreadable UFS volume or a missing `/boot/vmunix`; start from a recovery
-  medium and inspect the installed root.
+  unreadable UFS volume or a missing `/boot/vmunix`; hold Alt or take
+  **Start the kernel before**, or start the recovery system and inspect the
+  installed root.
 - Root-selection failure: check the complete parameter record, unique selectors,
   both overlay files and absence of conflicting `rootpart`.
-- Init failure: check the target executable and ABI; `init=/bin/sh` is an
-  explicit rescue selection, not an automatic fallback.
+- Init failure: check the target executable and ABI. `boot init=/bin/sh` at the
+  `ok` prompt, or the recovery system, gives a shell; neither is taken
+  automatically.
 - A boot-device or storage error: retain the console log and test a disposable
   copy with the matching controller. Do not repair by formatting the live root.

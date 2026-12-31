@@ -56,6 +56,9 @@ struct rdpd_client_ctx {
 	char user[64];
 	char home[256];
 	char shell[128];
+	/* The desktop's clipboard text, which the client may ask for (NULL for none). */
+	char *clip_text;
+	size_t clip_len;
 };
 
 static volatile sig_atomic_t rdpd_stop;
@@ -72,6 +75,11 @@ static void cb_on_input_key(void *user, uint16_t scancode, uint16_t flags);
 static void cb_on_input_unicode(void *user, uint16_t codepoint, uint16_t flags);
 static void cb_on_input_mouse(void *user, uint16_t flags, uint16_t x, uint16_t y);
 static void cb_on_disconnect(void *user, uint32_t error_info);
+static void cb_on_clip_offer(void *user, int has_text);
+static void cb_on_clip_text(void *user, const char *text, size_t len);
+static void cb_on_clip_request(void *user);
+static int take_clip_frame(struct rdpd_client_ctx *ctx, uint32_t size);
+static void forget_clip(struct rdpd_client_ctx *ctx);
 static int read_exact_fd(int fd, uint8_t *buf, size_t len);
 static void handle_client(int client_sock, SSL_CTX *ssl_ctx);
 static int cmd_fingerprint(int argc, char **argv);
@@ -462,6 +470,103 @@ cb_on_disconnect(
 	ctx->running = 0;
 }
 
+/* Asks for the text the client says it has copied. */
+static void
+cb_on_clip_offer(
+	void *user,
+	int has_text)
+{
+	struct rdpd_client_ctx *ctx;
+
+	ctx = (struct rdpd_client_ctx *)user;
+	if (has_text == 0)
+		return;
+
+	/* An extended display is another user's desktop, or there is no desktop yet. */
+	if (ctx->is_extend || !ctx->session_started)
+		return;
+	(void)rdp_server_clip_request(ctx->srv);
+}
+
+/* Puts the client's copied text on the desktop's clipboard. */
+static void
+cb_on_clip_text(
+	void *user,
+	const char *text,
+	size_t len)
+{
+	struct rdpd_client_ctx *ctx;
+
+	ctx = (struct rdpd_client_ctx *)user;
+
+	/* No text, or more than the desktop's clipboard takes, leaves what it has. */
+	if (text == NULL || len == 0U || len > KWL_RDP_CLIP_MAX)
+		return;
+	if (ctx->is_extend || !ctx->session_started)
+		return;
+	rdpd_session_clip(&ctx->sess, text, len);
+}
+
+/* Answers the client's paste with the desktop's text, or says there is none. */
+static void
+cb_on_clip_request(
+	void *user)
+{
+	struct rdpd_client_ctx *ctx;
+
+	ctx = (struct rdpd_client_ctx *)user;
+	(void)rdp_server_clip_send(ctx->srv, ctx->clip_text, ctx->clip_len);
+}
+
+/* Takes the desktop's clipboard text that a frame header announced, and offers it to the client. */
+static int
+take_clip_frame(
+	struct rdpd_client_ctx *ctx,
+	uint32_t size)
+{
+	char *text;
+	int rc;
+
+	/* A length no side sends means the stream is broken. */
+	if (size == 0U || size > KWL_RDP_CLIP_MAX)
+		return -1;
+
+	/* Reads the text that follows the header. */
+	text = malloc(size);
+	if (text == NULL)
+		return -1;
+	rc = read_exact_fd(ctx->sess.rdp_fd, (uint8_t *)text, size);
+	if (rc != 0) {
+		OPENSSL_cleanse(text, size);
+		free(text);
+		return -1;
+	}
+
+	/* It takes the place of the text before, and the client hears that there is text. */
+	forget_clip(ctx);
+	ctx->clip_text = text;
+	ctx->clip_len = size;
+	(void)rdp_server_clip_offer(ctx->srv, 1);
+
+	/* Succeeded: the stream is past the text. */
+	return 0;
+}
+
+/* Erases and frees the desktop's clipboard text, if any. */
+static void
+forget_clip(
+	struct rdpd_client_ctx *ctx)
+{
+	/* Nothing is held. */
+	if (ctx->clip_text == NULL)
+		return;
+
+	OPENSSL_cleanse(ctx->clip_text, ctx->clip_len);
+	free(ctx->clip_text);
+	ctx->clip_text = NULL;
+	ctx->clip_len = 0U;
+}
+
 /* Reads exactly len bytes from a stream descriptor. */
 static int
 read_exact_fd(
@@ -543,9 +648,13 @@ handle_client(
 	cb.on_input_unicode = cb_on_input_unicode;
 	cb.on_input_mouse = cb_on_input_mouse;
 	cb.on_disconnect = cb_on_disconnect;
+	cb.on_clip_offer = cb_on_clip_offer;
+	cb.on_clip_text = cb_on_clip_text;
+	cb.on_clip_request = cb_on_clip_request;
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.width = ctx.width;
 	cfg.height = ctx.height;
+	cfg.channels = RDP_CHANNEL_CLIPBOARD;
 	(void)SSL_CTX_get0_certificate_ASN1(ssl_ctx, &cfg.tls_cert_der,
 					    &cfg.tls_cert_der_len);
 	ctx.srv = rdp_server_create(&cb, &ctx, &cfg);
@@ -660,6 +769,14 @@ handle_client(
 				break;
 			}
 			kwl_rdp_unpack_frame_hdr(hdr, &flags, &pts_us, &size);
+
+			/* A clipboard's text is not a picture. */
+			if ((flags & KWL_RDP_FRAME_CLIP) != 0U) {
+				rc = take_clip_frame(&ctx, size);
+				if (rc != 0)
+					break;
+				continue;
+			}
 			if (size == 0U || size > 4194304U)
 				break;
 			if (size > au_cap) {
@@ -703,6 +820,7 @@ handle_client(
 
 	/* Releases session, HID, RDP server, TLS, and socket state. */
 	OPENSSL_cleanse(io_buf, sizeof(io_buf));
+	forget_clip(&ctx);
 	free(au_buf);
 	rdpd_session_stop(&ctx.sess);
 	rdpd_hid_close(&ctx.hid);

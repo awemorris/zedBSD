@@ -12,8 +12,11 @@
  * for each origin and thread, so that a shader that loses one device leaves
  * the page's renderer alone.
  *
- * Every call on a session and on its contexts is made on the thread that
- * opened the session.
+ * The calls on a session and on its contexts are made by one thread at a time.
+ * Threads that take turns (those of one agent, whose scripts reach each
+ * other's canvases) each call webgl_thread_leave at the end of a turn: a
+ * context is current on one thread at most, and a thread that kept one would
+ * go on naming it after another thread ended it.
  */
 
 #ifndef KEILAND_BROWSER_WEBGL_H
@@ -52,12 +55,14 @@ struct webgl_attributes {
 
 /*
  * Opens the session of an origin on the calling thread, or takes one more
- * hold of the one that is open.  Every call on the session and its contexts
- * is made on that thread.  Reports 0, ENOTSUP when EGL cannot give this
+ * hold of the one that is open.  Reports 0, ENOTSUP when EGL cannot give this
  * machine a device, EBUSY when WEBGL_SESSIONS are open, ENOMEM or EIO.
  */
 int webgl_session_open(struct gpu_share *share, const char *origin, struct webgl_session **session);
 void webgl_session_close(struct webgl_session *session);
+
+/* Leaves the calling thread without a current context, so that another thread may call or end any of them. */
+void webgl_thread_leave(void);
 
 /*
  * Makes a context of WebGL 1 or 2 and its drawing buffer.  The session lives
@@ -373,6 +378,13 @@ void webgl_tex_sub_image_picture(struct webgl_context *context, GLenum target, G
 
 /* Records INVALID_VALUE for a source that has no picture now: function is the WebGL name the page called. */
 void webgl_refuse_picture(struct webgl_context *context, const char *function);
+
+/* Records OUT_OF_MEMORY for a source's picture too large to be made. */
+void webgl_refuse_picture_size(struct webgl_context *context, const char *function);
+
+/* Records INVALID_VALUE for a source with no size at all, and leaves the level of the call 0 by 0. */
+void webgl_tex_image_sizeless(struct webgl_context *context, GLenum target, GLint level, GLint internal_format, GLenum format, GLenum type);
+void webgl_tex_sub_image_sizeless(struct webgl_context *context, GLenum target, GLint level);
 
 /* compressedTexImage2D and compressedTexSubImage2D: no compressed format is offered, so every one is refused. */
 void webgl_compressed_refuse(struct webgl_context *context, const char *function, GLenum target);

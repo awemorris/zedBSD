@@ -17,10 +17,11 @@
 
 /* Channels beyond the desktop's own that rdp_client_config.channels asks for. */
 #define RDP_CHANNEL_CLIPBOARD		0x00000001U
+#define RDP_CHANNEL_AUDIO		0x00000002U
 
 /*
- * The longest text (UTF-8 bytes) rdp_client_clip_send takes.  A text whose
- * UTF-16 form, with CR LF line ends, does not fit one 8 MiB message is refused
+ * The longest text (UTF-8 bytes) rdp_client_clip_send and
+ * rdp_server_clip_send take.  A text whose UTF-16 form, with CR LF line ends, does not fit one 8 MiB message is refused
  * too.
  */
 #define RDP_CLIP_TEXT_MAX		(4U * 1024U * 1024U)
@@ -187,14 +188,24 @@ struct rdp_callbacks {
 	void (*on_gfx_avc_release)(void *user, uint16_t surface_id);
 	int (*on_gfx_frame)(void *user, uint32_t frame_id, const uint32_t *pixels, size_t stride,
 			    uint32_t width, uint32_t height);
-	/* The clipboard of a client that asked for RDP_CHANNEL_CLIPBOARD is in use. */
+	/*
+	 * The clipboard, for both sides: a client that asked for
+	 * RDP_CHANNEL_CLIPBOARD, and a server configured with it.
+	 */
+	/* The clipboard is in use. */
 	void (*on_clip_ready)(void *user);
 	/* The other side's clipboard changed; has_text tells whether it holds text. */
 	void (*on_clip_offer)(void *user, int has_text);
-	/* The answer to rdp_client_clip_request: UTF-8 with \n line ends, or NULL when there is none. */
+	/* The answer to the clip request: UTF-8 with \n line ends, or NULL when there is none. */
 	void (*on_clip_text)(void *user, const char *text, size_t len);
-	/* The other side asks for the text offered; answer with rdp_client_clip_send. */
+	/* The other side asks for the text offered; answer with the clip send function. */
 	void (*on_clip_request)(void *user);
+	/* The sound of a client that asked for RDP_CHANNEL_AUDIO: signed 16 bit little-endian frames, interleaved. */
+	void (*on_audio_format)(void *user, uint32_t rate, uint32_t channels);
+	/* A block to play; once played it is confirmed with rdp_client_audio_confirm. */
+	void (*on_audio_data)(void *user, const uint8_t *pcm, size_t len, uint16_t stamp, uint8_t block);
+	/* The sound that on_audio_format started is over. */
+	void (*on_audio_close)(void *user);
 };
 
 /*
@@ -221,6 +232,7 @@ struct rdp_server_config {
 	uint32_t height;
 	const uint8_t *tls_cert_der;
 	size_t tls_cert_der_len;
+	uint32_t channels;		/* RDP_CHANNEL_CLIPBOARD to serve the clipboard; 0 serves none */
 };
 
 struct rdp_client;
@@ -309,6 +321,9 @@ int rdp_client_clip_request(struct rdp_client *client);
 /* Answers on_clip_request with UTF-8 of len bytes; NULL, or too long a text, says there is none. */
 int rdp_client_clip_send(struct rdp_client *client, const char *text, size_t len);
 
+/* Tells the server a block of on_audio_data was played; stamp is the block's plus the milliseconds since it came. */
+int rdp_client_audio_confirm(struct rdp_client *client, uint16_t stamp, uint8_t block);
+
 /* Server lifecycle and I/O entry points. */
 struct rdp_server *rdp_server_create(const struct rdp_callbacks *cb,
 				     void *user,
@@ -331,6 +346,12 @@ int rdp_server_send_avc_frame(struct rdp_server *server, uint16_t codec_id,
 int rdp_server_resize(struct rdp_server *server, uint32_t width,
 		      uint32_t height);
 uint32_t rdp_server_unacked_frames(const struct rdp_server *server);
+
+/* The server's text clipboard, as the client's (rdp_client_clip_*). */
+int rdp_server_clip_offer(struct rdp_server *server, int has_text);
+int rdp_server_clip_request(struct rdp_server *server);
+/* Answers on_clip_request with UTF-8 of len bytes; NULL, or too long a text, says there is none. */
+int rdp_server_clip_send(struct rdp_server *server, const char *text, size_t len);
 
 /* Computes the 16-byte NTLM NT hash = MD4(UTF16LE(password)). */
 void rdp_ntlm_nt_hash(const char *password, uint8_t out[16]);

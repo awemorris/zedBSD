@@ -292,9 +292,13 @@ struct page_cache_counts {
 	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
-	/* The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let through with a larger rectangle (paint_scene_differs). */
+	/*
+	 * The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), the groups let through
+	 * with a larger rectangle and the items passed over at a fraction of a pixel (paint_scene_differs).
+	 */
 	uint64_t scenes;
 	uint64_t scene_grown;
+	uint64_t scene_skipped;
 	/*
 	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
 	 * and the differences and kept styles of elements no longer in their document that those found.
@@ -3602,6 +3606,8 @@ struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_no
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
+/* The same, into a bitmap of exactly the size asked, which the caller bounds (svg.c). */
+int page_svg_decode_exact(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 /* The size an SVG document's root gives it, styled as an image of it is, with no pixels (svg.c). */
 int page_svg_measure_document(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap);
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
@@ -3631,10 +3637,12 @@ int page_paint_moved_note(struct page *page, const struct layout_box *box, int t
 void page_paint_moved_clear(struct page *page);
 void page_paint_drop(struct page *page);
 int page_paint_reframe(struct page *page, const struct paint_scene *old, struct paint_scene **out);
+int page_paint_verify_scene(struct page *page, const struct paint_scene *scene);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
+int page_element_vector_draw(void *context, struct dom_element *element, int width, int height, struct img_bitmap *drawn);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 

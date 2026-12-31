@@ -5092,6 +5092,10 @@ media_route_update(
 	if (media->route == PAGE_MEDIA_BITMAP || media->route == PAGE_MEDIA_TAKE_CPU) {
 		if (caps != VIEW_VIDEO_CAPS_NV12_BELOW || !media->layer_eligible || media->layer_refused || media->gpu_denied)
 			return;
+
+		/* A turned video is drawn into the window: a layer would show the samples as they are stored. */
+		if (media->status.turn != 0U)
+			return;
 		if (media->status.state != MEDIA_PLAYING || !media->status.has_video)
 			return;
 		if (now - media->eligible_since_us < MEDIA_LAYER_HOLD_US)

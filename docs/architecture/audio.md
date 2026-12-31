@@ -401,7 +401,7 @@ ends that stream only.
 ### 6.1 Keiland (the desktop)
 
 Applications that play media files (the Browser, Video Player and Music)
-decode them with `libmedia` (AAC-LC, MP3, FLAC and uncompressed PCM; see section 2
+decode them with `libmedia` (AAC-LC, MP3, FLAC, Opus and uncompressed PCM; see section 2
 of [the media library](../specs/vulkan-video.md)) before writing the samples
 to these streams.
 

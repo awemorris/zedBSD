@@ -17,66 +17,18 @@
  */
 
 #include "userland/desktop/mediafile/mediafile-private.h"
+#include "tests/webm-build.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The most packets a built or made file has. */
-#define TEST_PACKETS		2048U
-
 /* The damaged and cut files tried. */
 #define TEST_CASES		2000U
 
 /* The largest file the test loads or builds. */
 #define TEST_FILE_MAX		(4U * 1024U * 1024U)
-
-/* The EBML IDs the test writes. */
-#define ID_EBML			0x1a45dfa3U
-#define ID_DOCTYPE		0x4282U
-#define ID_SEGMENT		0x18538067U
-#define ID_INFO			0x1549a966U
-#define ID_SCALE		0x2ad7b1U
-#define ID_DURATION		0x4489U
-#define ID_TRACKS		0x1654ae6bU
-#define ID_ENTRY		0xaeU
-#define ID_NUMBER		0xd7U
-#define ID_TYPE			0x83U
-#define ID_CODEC		0x86U
-#define ID_PRIVATE		0x63a2U
-#define ID_DELAY		0x56aaU
-#define ID_PREROLL		0x56bbU
-#define ID_DEFAULT		0x23e383U
-#define ID_ENCODINGS		0x6d80U
-#define ID_ENCODING		0x6240U
-#define ID_VIDEO		0xe0U
-#define ID_WIDTH		0xb0U
-#define ID_HEIGHT		0xbaU
-#define ID_COLOUR		0x55b0U
-#define ID_MATRIX		0x55b1U
-#define ID_RANGE		0x55b9U
-#define ID_CUES			0x1c53bb6bU
-#define ID_CUEPOINT		0xbbU
-#define ID_CUETIME		0xb3U
-#define ID_CUEPOSITIONS		0xb7U
-#define ID_CUETRACK		0xf7U
-#define ID_CUECLUSTER		0xf1U
-#define ID_CLUSTER		0x1f43b675U
-#define ID_TIMECODE		0xe7U
-#define ID_SIMPLE		0xa3U
-
-/* The lacings of a block's flags. */
-#define LACE_NONE		0x00U
-#define LACE_XIPH		0x02U
-#define LACE_EBML		0x06U
-
-/* Bytes being built. */
-struct test_buffer {
-	unsigned char *data;
-	size_t length;
-	size_t room;
-};
 
 /* A file held in memory and read as a source. */
 struct test_memory {
@@ -91,34 +43,6 @@ struct test_times {
 	int error;
 };
 
-/* What one track of a built WebM says. */
-struct test_track {
-	unsigned number;
-	unsigned type;
-	const char *codec;
-	uint64_t delay_ns;
-	uint64_t preroll_ns;
-	uint64_t default_ns;
-	int encoded;
-	int has_matrix;
-	unsigned matrix;
-	int has_range;
-	unsigned range;
-};
-
-/* What a built WebM is made of. */
-struct test_webm {
-	struct test_track tracks[2];
-	unsigned track_count;
-	uint64_t scale;
-	double duration;
-	int cues;
-	struct test_buffer clusters;
-	uint64_t cluster_offset[TEST_PACKETS];
-	uint64_t cluster_time[TEST_PACKETS];
-	size_t cluster_count;
-};
-
 /* The checks made and the ones that failed. */
 static unsigned long test_checks;
 static unsigned long test_failures;
@@ -128,31 +52,15 @@ static uint32_t test_seed = 20261231U;
 
 static void test_check(int ok, const char *what, long long got, long long want);
 static uint32_t test_random(void);
-static void put_bytes(struct test_buffer *buffer, const void *data, size_t size);
-static void put_byte(struct test_buffer *buffer, unsigned value);
-static void put_number(struct test_buffer *buffer, uint64_t value, unsigned count);
-static void put_element(struct test_buffer *buffer, uint32_t id, const void *data, size_t size);
-static void put_uint(struct test_buffer *buffer, uint32_t id, uint64_t value);
-static void put_box(struct test_buffer *buffer, const char *type, const void *data, size_t size);
-static void buffer_free(struct test_buffer *buffer);
 static int memory_read(void *context, uint64_t offset, void *data, size_t size);
 static int open_memory(struct test_memory *memory, const unsigned char *data, size_t size, struct media_file **file);
 static void read_times(struct media_file *file, unsigned track, struct test_times *times);
-static void webm_start(struct test_webm *webm);
-static void webm_cluster(struct test_webm *webm, uint64_t time);
-static void webm_size(struct test_webm *webm);
-static void webm_block(struct test_webm *webm, unsigned track, int relative, unsigned flags, const unsigned char *payload, size_t size);
-static void webm_frame(struct test_webm *webm, unsigned track, int relative, unsigned toc);
-static void webm_laced(struct test_webm *webm, int relative, unsigned lacing, const unsigned char *tocs, size_t count);
-static void webm_build(const struct test_webm *webm, struct test_buffer *file);
-static void webm_entry(const struct test_track *track, struct test_buffer *tracks);
-static void webm_free(struct test_webm *webm);
-static void opus_track(struct test_webm *webm, uint64_t delay_ns, uint64_t preroll_ns, uint64_t default_ns);
 static void check_times(const char *what, const struct test_buffer *built, const int64_t *want, size_t count);
 static void test_delay(void);
 static void test_preroll(void);
 static void test_preroll_file(int cues, int video, uint64_t preroll_ns, int64_t seek_us, int64_t want_us);
 static void test_laces(void);
+static void test_lace_unknown(void);
 static void test_samples(void);
 static void test_colour(void);
 static void test_colour_case(int has_matrix, unsigned matrix, int has_range, unsigned range, int want_present, unsigned want_matrix, int want_full);
@@ -190,6 +98,7 @@ main(
 	test_delay();
 	test_preroll();
 	test_laces();
+	test_lace_unknown();
 	test_samples();
 	test_colour();
 	test_encoded();
@@ -247,125 +156,6 @@ test_random(void)
 	test_seed ^= test_seed >> 17;
 	test_seed ^= test_seed << 5;
 	return test_seed;
-}
-
-/* Appends bytes. */
-static void
-put_bytes(
-	struct test_buffer *buffer,
-	const void *data,
-	size_t size)
-{
-	unsigned char *grown;
-
-	/* Room, doubled. */
-	if (buffer->length + size > buffer->room) {
-		buffer->room = (buffer->length + size) * 2U + 64U;
-		grown = realloc(buffer->data, buffer->room);
-		if (grown == NULL)
-			exit(2);
-		buffer->data = grown;
-	}
-
-	/* The bytes. */
-	if (size != 0U)
-		memcpy(buffer->data + buffer->length, data, size);
-	buffer->length += size;
-}
-
-/* Appends one byte. */
-static void
-put_byte(
-	struct test_buffer *buffer,
-	unsigned value)
-{
-	unsigned char byte;
-
-	/* The byte. */
-	byte = (unsigned char)value;
-	put_bytes(buffer, &byte, 1U);
-}
-
-/* Appends a big-endian number of count bytes. */
-static void
-put_number(
-	struct test_buffer *buffer,
-	uint64_t value,
-	unsigned count)
-{
-	unsigned i;
-
-	/* High byte first; a byte above the value's eight is zero. */
-	for (i = 0; i < count; i++) {
-		if (count - 1U - i >= 8U)
-			put_byte(buffer, 0U);
-		else
-			put_byte(buffer, (unsigned)(value >> (8U * (count - 1U - i))) & 0xffU);
-	}
-}
-
-/* Appends an EBML element: its ID, an eight-byte size and its data. */
-static void
-put_element(
-	struct test_buffer *buffer,
-	uint32_t id,
-	const void *data,
-	size_t size)
-{
-	/* The ID as written, with no leading zero bytes. */
-	if (id > 0xffffffU)
-		put_number(buffer, id, 4U);
-	else if (id > 0xffffU)
-		put_number(buffer, id, 3U);
-	else if (id > 0xffU)
-		put_number(buffer, id, 2U);
-	else
-		put_number(buffer, id, 1U);
-
-	/* The size, always eight bytes, and the data. */
-	put_byte(buffer, 0x01U);
-	put_number(buffer, size, 7U);
-	put_bytes(buffer, data, size);
-}
-
-/* Appends an unsigned integer element of eight bytes. */
-static void
-put_uint(
-	struct test_buffer *buffer,
-	uint32_t id,
-	uint64_t value)
-{
-	struct test_buffer body;
-
-	/* The value's bytes. */
-	memset(&body, 0, sizeof(body));
-	put_number(&body, value, 8U);
-	put_element(buffer, id, body.data, body.length);
-	buffer_free(&body);
-}
-
-/* Appends an MP4 box: its size, type and data. */
-static void
-put_box(
-	struct test_buffer *buffer,
-	const char *type,
-	const void *data,
-	size_t size)
-{
-	/* The size with the header, the type and the payload. */
-	put_number(buffer, size + 8U, 4U);
-	put_bytes(buffer, type, 4U);
-	put_bytes(buffer, data, size);
-}
-
-/* Lets a buffer's bytes go. */
-static void
-buffer_free(
-	struct test_buffer *buffer)
-{
-	/* The bytes, and the buffer is empty. */
-	free(buffer->data);
-	memset(buffer, 0, sizeof(*buffer));
 }
 
 /* Reads bytes of a file in memory. */
@@ -435,294 +225,6 @@ read_times(
 
 	/* The reason the reading stopped. */
 	times->error = error;
-}
-
-/* Starts a WebM of no track and no cluster. */
-static void
-webm_start(
-	struct test_webm *webm)
-{
-	/* A millisecond a tick. */
-	memset(webm, 0, sizeof(*webm));
-	webm->scale = 1000000U;
-}
-
-/* Starts a cluster at a time (in ticks). */
-static void
-webm_cluster(
-	struct test_webm *webm,
-	uint64_t time)
-{
-	/* Where it starts, for its size and the cues. */
-	webm->cluster_offset[webm->cluster_count] = webm->clusters.length;
-	webm->cluster_time[webm->cluster_count] = time;
-	webm->cluster_count++;
-
-	/* The ID and an eight-byte size, filled as the blocks come, then the time. */
-	put_number(&webm->clusters, ID_CLUSTER, 4U);
-	put_byte(&webm->clusters, 0x01U);
-	put_number(&webm->clusters, 0U, 7U);
-	put_uint(&webm->clusters, ID_TIMECODE, time);
-	webm_size(webm);
-}
-
-/* Writes the size of the cluster being built. */
-static void
-webm_size(
-	struct test_webm *webm)
-{
-	uint64_t size;
-	size_t start;
-	unsigned i;
-
-	/* What follows the ID's four bytes and the size's eight. */
-	start = (size_t)webm->cluster_offset[webm->cluster_count - 1U];
-	size = webm->clusters.length - start - 12U;
-	for (i = 0; i < 7U; i++)
-		webm->clusters.data[start + 5U + i] = (unsigned char)(size >> (8U * (6U - i)));
-}
-
-/* Appends a SimpleBlock of a track. */
-static void
-webm_block(
-	struct test_webm *webm,
-	unsigned track,
-	int relative,
-	unsigned flags,
-	const unsigned char *payload,
-	size_t size)
-{
-	struct test_buffer body;
-
-	/* The track number, the time, the keyframe flag and lacing, and the frames. */
-	memset(&body, 0, sizeof(body));
-	put_byte(&body, 0x80U | track);
-	put_number(&body, (uint64_t)(uint16_t)relative, 2U);
-	put_byte(&body, 0x80U | flags);
-	put_bytes(&body, payload, size);
-	put_element(&webm->clusters, ID_SIMPLE, body.data, body.length);
-	buffer_free(&body);
-	webm_size(webm);
-}
-
-/* Appends a block of one Opus packet: its TOC byte and one byte. */
-static void
-webm_frame(
-	struct test_webm *webm,
-	unsigned track,
-	int relative,
-	unsigned toc)
-{
-	unsigned char payload[2];
-
-	/* The TOC byte and a byte of data. */
-	payload[0] = (unsigned char)toc;
-	payload[1] = 0;
-	webm_block(webm, track, relative, LACE_NONE, payload, 2U);
-}
-
-/* Appends a laced block of Opus packets, each two bytes long. */
-static void
-webm_laced(
-	struct test_webm *webm,
-	int relative,
-	unsigned lacing,
-	const unsigned char *tocs,
-	size_t count)
-{
-	struct test_buffer body;
-	size_t i;
-
-	/* The count less one, then the sizes of all frames but the last (2 bytes each). */
-	memset(&body, 0, sizeof(body));
-	put_byte(&body, (unsigned)count - 1U);
-	if (lacing == LACE_XIPH) {
-		for (i = 0; i + 1U < count; i++)
-			put_byte(&body, 2U);
-	}
-
-	/* EBML lacing: the first size, then differences of 0 (biased by 63). */
-	if (lacing == LACE_EBML) {
-		put_byte(&body, 0x82U);
-		for (i = 1; i + 1U < count; i++)
-			put_byte(&body, 0x80U | 63U);
-	}
-
-	/* The frames. */
-	for (i = 0; i < count; i++) {
-		put_byte(&body, tocs[i]);
-		put_byte(&body, 0U);
-	}
-
-	/* The block. */
-	webm_block(webm, 1U, relative, lacing, body.data, body.length);
-	buffer_free(&body);
-}
-
-/* Appends one track entry. */
-static void
-webm_entry(
-	const struct test_track *track,
-	struct test_buffer *tracks)
-{
-	static const unsigned char head[19] = { 'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 2, 0x38, 0x01, 0x80, 0xbb, 0, 0, 0, 0, 0 };
-	struct test_buffer body;
-	struct test_buffer video;
-	struct test_buffer colour;
-	struct test_buffer encoding;
-
-	/* The number, kind and codec. */
-	memset(&body, 0, sizeof(body));
-	put_uint(&body, ID_NUMBER, track->number);
-	put_uint(&body, ID_TYPE, track->type);
-	put_element(&body, ID_CODEC, track->codec, strlen(track->codec));
-	if (track->type == 2U)
-		put_element(&body, ID_PRIVATE, head, sizeof(head));
-
-	/* The times' settings. */
-	if (track->delay_ns != 0U)
-		put_uint(&body, ID_DELAY, track->delay_ns);
-	if (track->preroll_ns != 0U)
-		put_uint(&body, ID_PREROLL, track->preroll_ns);
-	if (track->default_ns != 0U)
-		put_uint(&body, ID_DEFAULT, track->default_ns);
-
-	/* A content encoding (compression or encryption). */
-	if (track->encoded) {
-		memset(&encoding, 0, sizeof(encoding));
-		put_element(&encoding, ID_ENCODING, "", 0U);
-		put_element(&body, ID_ENCODINGS, encoding.data, encoding.length);
-		buffer_free(&encoding);
-	}
-
-	/* A video track's size and colour. */
-	if (track->type == 1U) {
-		memset(&video, 0, sizeof(video));
-		memset(&colour, 0, sizeof(colour));
-		put_uint(&video, ID_WIDTH, 64U);
-		put_uint(&video, ID_HEIGHT, 64U);
-		if (track->has_matrix)
-			put_uint(&colour, ID_MATRIX, track->matrix);
-		if (track->has_range)
-			put_uint(&colour, ID_RANGE, track->range);
-		put_element(&video, ID_COLOUR, colour.data, colour.length);
-		put_element(&body, ID_VIDEO, video.data, video.length);
-		buffer_free(&video);
-		buffer_free(&colour);
-	}
-
-	/* The entry. */
-	put_element(tracks, ID_ENTRY, body.data, body.length);
-	buffer_free(&body);
-}
-
-/* Puts the whole file together: header, info, tracks, cues and clusters. */
-static void
-webm_build(
-	const struct test_webm *webm,
-	struct test_buffer *file)
-{
-	struct test_buffer header;
-	struct test_buffer info;
-	struct test_buffer tracks;
-	struct test_buffer cues;
-	struct test_buffer segment;
-	struct test_buffer head;
-	struct test_buffer point;
-	struct test_buffer positions;
-	uint64_t clusters_at;
-	uint64_t bits;
-	size_t i;
-	unsigned t;
-	int pass;
-
-	/* The EBML header. */
-	memset(&header, 0, sizeof(header));
-	memset(&info, 0, sizeof(info));
-	memset(&tracks, 0, sizeof(tracks));
-	memset(&cues, 0, sizeof(cues));
-	memset(&segment, 0, sizeof(segment));
-	memset(&head, 0, sizeof(head));
-	put_element(&header, ID_DOCTYPE, "webm", 4U);
-	put_element(file, ID_EBML, header.data, header.length);
-
-	/* The tick's length and the duration, when one is given. */
-	put_uint(&info, ID_SCALE, webm->scale);
-	if (webm->duration > 0.0) {
-		memcpy(&bits, &webm->duration, sizeof(bits));
-		put_uint(&info, ID_DURATION, bits);
-	}
-	put_element(&head, ID_INFO, info.data, info.length);
-
-	/* The tracks. */
-	for (t = 0; t < webm->track_count; t++)
-		webm_entry(&webm->tracks[t], &tracks);
-	put_element(&head, ID_TRACKS, tracks.data, tracks.length);
-
-	/* The cues: their length does not depend on the offsets, so a first pass finds it. */
-	clusters_at = 0;
-	for (pass = 0; webm->cues && pass < 2; pass++) {
-		buffer_free(&cues);
-		for (i = 0; i < webm->cluster_count; i++) {
-			memset(&point, 0, sizeof(point));
-			memset(&positions, 0, sizeof(positions));
-			put_uint(&point, ID_CUETIME, webm->cluster_time[i]);
-			put_uint(&positions, ID_CUETRACK, 1U);
-			put_uint(&positions, ID_CUECLUSTER, clusters_at + webm->cluster_offset[i]);
-			put_element(&point, ID_CUEPOSITIONS, positions.data, positions.length);
-			put_element(&cues, ID_CUEPOINT, point.data, point.length);
-			buffer_free(&point);
-			buffer_free(&positions);
-		}
-
-		/* Where the clusters start in the segment's data: after info, tracks and the cues element. */
-		clusters_at = head.length + cues.length + 4U + 8U;
-	}
-
-	/* The segment: info, tracks, cues and the clusters. */
-	put_bytes(&segment, head.data, head.length);
-	if (webm->cues)
-		put_element(&segment, ID_CUES, cues.data, cues.length);
-	put_bytes(&segment, webm->clusters.data, webm->clusters.length);
-	put_element(file, ID_SEGMENT, segment.data, segment.length);
-
-	/* The pieces. */
-	buffer_free(&header);
-	buffer_free(&info);
-	buffer_free(&tracks);
-	buffer_free(&cues);
-	buffer_free(&segment);
-	buffer_free(&head);
-}
-
-/* Lets a WebM's bytes go. */
-static void
-webm_free(
-	struct test_webm *webm)
-{
-	/* The clusters. */
-	buffer_free(&webm->clusters);
-}
-
-/* Adds an Opus sound track, number 1. */
-static void
-opus_track(
-	struct test_webm *webm,
-	uint64_t delay_ns,
-	uint64_t preroll_ns,
-	uint64_t default_ns)
-{
-	struct test_track *track;
-
-	/* The next slot. */
-	track = &webm->tracks[webm->track_count];
-	track->number = 1U;
-	track->type = 2U;
-	track->codec = "A_OPUS";
-	track->delay_ns = delay_ns;
-	track->preroll_ns = preroll_ns;
-	track->default_ns = default_ns;
-	webm->track_count++;
 }
 
 /* Opens a built file and checks the first track's packet times. */
@@ -970,6 +472,35 @@ test_laces(void)
 	memset(&built, 0, sizeof(built));
 	webm_build(&webm, &built);
 	check_times("laced, another codec", &built, others, 4U);
+	buffer_free(&built);
+	webm_free(&webm);
+}
+
+/*
+ * An EBML-laced block whose size difference is all ones (no value) is not
+ * handed out: the block after it is the first packet.
+ */
+static void
+test_lace_unknown(void)
+{
+	static const int64_t want[1] = { 200000 };
+	struct test_webm webm;
+	struct test_buffer built;
+	unsigned char payload[143];
+
+	/* Three frames: the first of 100 bytes, then a difference of 0xff (read as -64 it would make 36), and the rest. */
+	memset(payload, 0xf8, sizeof(payload));
+	payload[0] = 2;
+	payload[1] = 0x80U | 100U;
+	payload[2] = 0xffU;
+	webm_start(&webm);
+	opus_track(&webm, 0U, 0U, 0U);
+	webm_cluster(&webm, 0U);
+	webm_block(&webm, 1U, 100, LACE_EBML, payload, sizeof(payload));
+	webm_frame(&webm, 1U, 200, 0xf8U);
+	memset(&built, 0, sizeof(built));
+	webm_build(&webm, &built);
+	check_times("lace with an unknown difference", &built, want, 1U);
 	buffer_free(&built);
 	webm_free(&webm);
 }

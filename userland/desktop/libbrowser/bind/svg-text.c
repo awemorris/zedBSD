@@ -59,6 +59,7 @@ static const struct bind_attribute svg_element_attributes[] = {
     {"viewportElement", bind_svg_viewport_element_get, NULL},
     {"dataset", bind_dataset, NULL},
     {"style", bind_style, bind_style_set},
+    {"attributeStyleMap", bind_typed_om_attribute_map, NULL},
     {NULL, NULL, NULL}};
 
 /* The geometry of SVG's graphics elements: where they are and which viewports they are in (svg-geometry.c). */

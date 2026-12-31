@@ -122,7 +122,8 @@ glsl_webgl_extension(
 
 /*
  * Refuses a name a web page's shader may not declare: one starting with
- * webgl_ or _webgl_, which WebGL keeps to itself.
+ * webgl_ or _webgl_, which WebGL keeps to itself, or one with two
+ * underscores together, which the language keeps for itself.
  */
 void
 glsl_webgl_name(
@@ -130,6 +131,7 @@ glsl_webgl_name(
 	const char *name,
 	unsigned line)
 {
+	const char *found;
 	int differs;
 
 	/* The webgl_ prefix. */
@@ -141,8 +143,15 @@ glsl_webgl_name(
 
 	/* And the _webgl_ one. */
 	differs = strncmp(name, "_webgl_", 7U);
-	if (differs == 0)
+	if (differs == 0) {
 		glsl_error(shader, line, "names starting with '_webgl_' are reserved ('%s')", name);
+		return;
+	}
+
+	/* And two underscores anywhere in the name. */
+	found = strstr(name, "__");
+	if (found != NULL)
+		glsl_error(shader, line, "names containing '__' are reserved ('%s')", name);
 }
 
 /*

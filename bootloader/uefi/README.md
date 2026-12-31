@@ -6,8 +6,24 @@ root `/zedbsd.cfg`; the loaded filesystem is considered first and remaining
 handles retain firmware order.  Multiple matches produce a warning and use the
 first match.  Filesystems on other disks are ignored.  When there is no match
 (no `zedbsd.cfg`, and no confirmed trial or `zedbsd.bak` in its place), the
-filesystem the loader was loaded from is taken and the failure screen says
-that there is no `zedbsd.cfg`.
+filesystem the loader was loaded from is taken, and unless a copy of the
+settings is found on a zedBSD partition (below), the failure screen says that
+there is no `zedbsd.cfg`.
+
+**The copy on the zedBSD partition.** When no file of that volume can be booted
+(no valid `zedbsd.cfg`, no confirmed `zedtry.cfg` and no valid `zedbsd.bak`),
+the loader looks on the zedBSD (UFS) partitions of its own disk for the copy of
+the usual settings that `bootconfirm(8)` keeps there as `/boot/zedbsd.cfg`.  A
+copy counts when it passes the checks of a `zedbsd.cfg` and its
+`rootpart=PARTUUID=` names the partition it is on, so a copy brought over from
+another system is not taken.  A partition that cannot be mounted, or whose copy
+cannot be read, is not counted.  When exactly one copy counts and the table of
+the disk's partitions could be read whole, it is booted: the first screen says
+`zedbsd.cfg cannot be used. Its copy on the zedBSD partition is used.` and
+waits at least 10 s, and the boot menu says it too.  Otherwise the failure
+screen is shown.  The partitions are read for this only in that case, nothing is
+written, and the files on the boot volume are not repaired; saving settings in
+the boot menu makes a new `zedbsd.cfg` once they reach the login.
 
 The selected file uses the common bounded configuration grammar.  Its single
 `kernel=` value is a safe relative path on that same FAT; remaining lines form
@@ -52,7 +68,9 @@ answer stops at each page (`More`), Escape stops a command that runs, and the
 line is edited with the Control letters as well as the arrow keys; `menu`, or
 Escape at the prompt, goes to the menu, and the output and the typed line are
 there when the command line is opened again.  A start asked for here that fails comes back to the prompt with the
-reason, its settings as before.  Nothing typed here is written to the disk.
+reason, its settings as before.  Nothing typed here is written to the disk;
+only `save` leads to the Save screen, which writes once it is confirmed (below,
+"Saved settings").
 The command line's memory and the list of files are taken when a menu is
 first opened and kept; a usual start takes none, and without that memory there
 is no menu.
@@ -66,7 +84,8 @@ named to the kernel by its PARTUUID, and the kernel is still read from the
 loader's disk.  To read all of this the loader uses the firmware's Block I/O,
 device paths, file system and disk information, and, for a disk's model, one
 ATA or SCSI identification through the disk information protocol or an NVMe
-Identify.  It writes no disk, resets no device and disconnects no driver;
+Identify.  Reading them writes no disk, resets no device and disconnects no
+driver;
 only `probe-scsi` and `probe-scsi-all` connect drivers to the devices again,
 as is done once when the menu first looks for the boot disk's partitions.
 
@@ -74,8 +93,10 @@ A boot that cannot go on for want of usable settings or a kernel (no usable
 configuration, a missing `video=` mode, a missing or unusable kernel or zedBSD
 partition) shows the failure screen: the boot menu with the reason at its top,
 from which another kernel or other settings can be started, or the machine
-restarted.  It waits for a choice, starts nothing by itself and writes
-nothing.  A start from it that fails shows it again.  Escape on it goes to the
+restarted.  It waits for a choice and starts and writes nothing by itself.
+Where they exist it offers "Start the kernel before" (`/boot/vmunix.old` of the
+partition that was tried) and "Start with the settings before" (`zedbsd.bak`).
+A start from it that fails shows it again.  Escape on it goes to the
 menu's main screen, and Escape there leaves the menu: without a usable
 configuration the failure screen comes back, and otherwise (a missing `video=`
 mode, kernel or zedBSD partition) the command line opens.  Where the screen
@@ -86,6 +107,11 @@ tried from afar: when it fails, the failure screen counts down 60 seconds and
 restarts the machine, which then starts with the usual settings.  Any key
 ends the countdown for good.  Where the loader would stop, it restarts the
 machine after 60 seconds as well.
+
+Recovery can be chosen on the failure screen, and from the boot menu at any
+start.  It boots a system image of the boot volume (`rootfs-VERSION.img`, with
+its `vmunix-VERSION` and a data image) with a text console and a shell, from an
+empty configuration.  The loader never chooses Recovery by itself.
 
 Two tokens of the parameter lines are also the loader's.
 `logo=PATH` names a binary PPM (P6, maximum value 255, at most 4096 pixels a
@@ -135,10 +161,11 @@ panic.wait=0
 A rejected file shows `zedonce.cfg rejected: invalid-character (line N)` on
 the console and on the first screen, which then waits at least 10 s before
 `zedbsd.cfg` is booted, so the reason can be read.  A rejected `zedbsd.cfg`
-is not booted; when no confirmed `zedtry.cfg` and no `zedbsd.bak` can take its
-place, the failure screen shows `zedbsd.cfg cannot be used: REASON, line N.`
-The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
-the machine is left by switching it off and on.  The loader prints
+is not booted; when no confirmed `zedtry.cfg`, no `zedbsd.bak` and no copy on a
+zedBSD partition can take its place, the failure screen shows
+`zedbsd.cfg cannot be used: REASON, line N.`
+The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so
+a kernel tried this way that stops the machine is left by switching it off and on.  The loader prints
 `loader: zedonce.cfg is booted this time`, or the reason it was not used,
 on its console.  When the boot menu is opened at such a start, "Start zedBSD"
 and the end of its 60 seconds start the one-time configuration, and the menu
@@ -148,7 +175,7 @@ by leaving the menu start `zedbsd.cfg`.  From zedBSD, the volume with
 `zedbsd.cfg` is mounted at `/boot/boot0`:
 `cp test.cfg /boot/boot0/zedonce.cfg; sync; reboot`.
 
-Two keys change one boot without editing the file.  The loader reads
+Three keys change one boot without editing the file.  The loader reads
 the firmware's extended console input (`EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL`)
 when it starts, asking for exposed modifier keys, again right after it parses
 the configuration and while the first screen waits: each time it drains the key
@@ -159,13 +186,16 @@ input reports with an empty queue.  Ctrl held removes every
 its report on the screen instead of resetting the machine) and `kmsg=console`,
 and the loader wishes for a 640x480 GOP mode when `video=` names none, so the early
 console's 80 columns fill the screen.  Shift held removes every `login=` token
-and appends `login=console`.  Tokens are matched by whole name, removed before
+and appends `login=console`.  Alt held appends `.old` to the path of the
+`kernel=` line, unless it ends so already, and leaves the record as it is: the
+kernel before is booted (`/boot/vmunix.old` for `/boot/vmunix`, which
+`sysinst upgrade` keeps).  Tokens are matched by whole name, removed before
 appending (the kernel refuses a repeated known name), and an appended token
 that would pass 3071 bytes is left out.  The rewrite
 (`bootloader/common/boot-override.c`) runs before the logo and the video mode
 are chosen.  The loader then prints `Boot: kernel messages (Ctrl)`,
-`Boot: console login (Shift)` and `loader: parameter override <record>`; on screen
-they are best effort.  The way to press the keys is to hold the modifier and
+`Boot: console login (Shift)`, `Boot: previous kernel (Alt)` and `loader:
+parameter override <record>`; on screen they are best effort.  The way to press the keys is to hold the modifier and
 tap Space repeatedly after power-on: a modifier with Space is reported by
 every firmware with the extended input, a modifier alone only by firmware
 that reports the held state or honours exposed modifiers.  See
@@ -205,6 +235,58 @@ AMD64 ABI.  Firmware disk services are not used after `ExitBootServices()`;
 the kernel resolves the selected FAT and configured root through its native
 storage drivers.
 
+## Saved settings
+
+The boot menu does not change `zedbsd.cfg`.  "Save and start" (and `save` at
+the command line, through the same screen) writes the new settings to
+`zedtry.cfg` on the configuration FAT, sets the volatile firmware variable
+`ZedbsdBootTry` to the FNV-1a hash of its bytes, and boots them at once.  In
+zedBSD the service `boot_confirm` (`bootconfirm(8)`) finds the variable.  When
+that boot reaches the login it keeps `zedbsd.cfg` as `zedbsd.bak`, writes the
+mark `zedtry.ok` (the hash in hexadecimal), copies the trial to `zedbsd.cfg`
+and removes the mark and the trial.  The mark is the commit: the loader takes a
+trial that `zedtry.ok` names in place of `zedbsd.cfg`, so a copy cut short does
+no harm.  The variable does not outlive the boot (the loader removes it at
+every start), so a trial that did not reach the login is not booted again, and
+the next start says "The settings saved before did not start zedBSD. The usual
+ones are used."
+
+The loader chooses among the files in this order: a confirmed trial; then
+`zedbsd.cfg`, unless a copy into it may have been cut short and `zedbsd.bak`
+is good; then `zedbsd.bak`, with "zedbsd.cfg cannot be used. The settings
+before it are used."; and when none of these can be used, the copy on the
+zedBSD partition (above).  The rule for the files of the volume is `bootloader/common/boot-choice.c`, which
+`bootconfirm` shares.  A save is refused, with the reason on the screen, while
+an earlier one is not finished, when a file it needs cannot be read, when
+`boot0=` names another partition and when the volume cannot be written or has
+too little room.
+
+## Recovery
+
+The menu's "Recovery" lists the system images at the top of the configuration
+FAT, `rootfs.img` and `rootfs-VERSION.img`.  Each needs a kernel of its version
+(`vmunix-VERSION`, or `vmunix` for `rootfs.img`) and a data image
+(`data-recovery.img`, else `data.img`, else the first `data-*.img`); a row that
+lacks one says so and cannot be taken.  The loader boots the choice from a
+configuration it makes in memory: the two images as the overlay root, the
+kernel, `login=console`, `kmsg=console` and `init=/bin/sh`, which is a root
+shell with no password.  Neither the image build nor the installer puts these
+files there, and the loader never starts them by itself.
+
+## What the loader writes
+
+| Written | Where | When |
+| --- | --- | --- |
+| `zedtry.cfg` | configuration FAT | "Save and start"; deleted again when the trial cannot be marked |
+| `zedonce.cfg`, deleted | configuration FAT | at the start that reads it |
+| `ZedbsdBootTry` (volatile) | firmware variable, GUID `7a656442-5344-4b65-726e-656c30310001` | set by a save; removed at every start |
+| `ZedbsdBootKernel` (volatile) | firmware variable, same GUID | at every start: the path of the kernel read |
+| `BootNext` | global firmware variable | "Start another system"; removed again when the restart does not happen |
+| `OsIndications` | global firmware variable | "Firmware settings" |
+
+`zedbsd.cfg`, `zedbsd.bak`, `zedtry.ok` and `zedbsd.bad` are written from the
+running system by `bootconfirm`, not by the loader.
+
 # The riscv64 UEFI loader
 
 `BOOTRISCV64.EFI` (`bootriscv64.c`, `riscv64/`) is the same kind of
@@ -217,13 +299,15 @@ ramdisk.  It asks the firmware for the boot hart through
 flattened device tree from the configuration table, fills the riscv64
 handoff (`bootloader/include/riscv64-handoff.h`), exits boot services and
 enters the kernel at its physical entry with translation off.  It builds no
-page tables: the kernel builds its own.
+page tables: the kernel builds its own.  It has no first screen, boot menu,
+boot keys or saved settings, and passes `menu.` lines on to the kernel, which
+skips them.
 
 LLVM writes no PE/COFF object for RISC-V, so the loader is linked as a
 position-independent ELF for address 0 (`riscv64/loader.ld`) that carries
-only relative relocations.  `platform/riscv64/tools/make-bootriscv64.py`
+only relative relocations.  `mk/platform-vf2/tools/make-bootriscv64.py`
 puts a PE32+ header with two sections in front of its flat image, and the
 entry (`riscv64/start.S`) applies the relocations for the address the
-firmware loaded the image at.  `platform/riscv64/tools/check-bootriscv64.py`
+firmware loaded the image at.  `mk/platform-vf2/tools/check-bootriscv64.py`
 checks the result.  The kernel placement contract is
 `bootloader/include/riscv64-kernel-image.h`; `elf64.c` serves both machines.

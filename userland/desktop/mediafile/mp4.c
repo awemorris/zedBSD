@@ -659,8 +659,10 @@ read_track(
 			return error;
 	}
 
-	/* The track's ID (for its fragments), the edit list's shift, and the track is counted. */
+	/* The track's ID (for its fragments), a picture's turn, the edit list's shift, and the track is counted. */
 	mf_mp4_track_id(trak, &track->id);
+	if (info->kind == MEDIA_TRACK_VIDEO)
+		info->turn = mf_mp4_track_turn(trak);
 	read_edit_list(trak, state->movie_timescale, track, info);
 	file->track_count++;
 

@@ -205,10 +205,13 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/emit-expression.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-operator.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-builtin.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-pack.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-convert.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-effect.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-statement.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-call.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-path.c \
+	$(LIBBROWSER_DIR)/wgsl/emit-memory.c \
 	$(LIBBROWSER_DIR)/wgsl/emit-resource.c \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/arena.c
@@ -330,6 +333,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/surface-group.c \
 	$(LIBBROWSER_DIR)/bind/surface-geometry.c \
 	$(LIBBROWSER_DIR)/bind/highlight.c \
+	$(LIBBROWSER_DIR)/bind/typed-om.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \
@@ -446,6 +450,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/download.c \
 	$(LIBBROWSER_DIR)/storage/indexed-key.c \
 	$(LIBBROWSER_DIR)/storage/indexed-value.c \
+	$(LIBBROWSER_DIR)/storage/indexed-disk.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
