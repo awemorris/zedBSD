@@ -600,6 +600,16 @@ last way in. `styles` and `enrolled` do not tell of it.
 No program makes a code yet, and the login and lock screens do not ask for
 one.
 
+The console `login` asks an account without a password for its PIN or its
+recovery code (`Secure PIN or recovery code:`): four to six digits are checked
+as the PIN, anything else as the code. `passwd` asks the same of the account's
+own user in place of the current password, and writes the new one; the account
+then has a password, so the code signs in nobody any more, while its PIN or
+Secure PIN stays. Both do it in
+[`passkey-check.c`](../../userland/base/login/passkey-check.c), which runs
+`passkey` with nothing of the caller's and ends it when it does not answer in
+15 seconds. `su` and SSH do not ask for either.
+
 ### The Secure PIN (not used yet)
 
 **Not used yet.** `passkey-tpm` and `libsecurity` are in the tree, but
