@@ -586,6 +586,9 @@ take_line(
 		return error;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name(irq, handler, device, "mali");
+
 	/* Succeeded: the line is the driver's. */
 	return 0;
 }

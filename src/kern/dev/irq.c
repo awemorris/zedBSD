@@ -1432,6 +1432,24 @@ kern_irq_describe(
 }
 
 /*
+ * Names the driver of a numbered interrupt line it has just registered.
+ *
+ * The line has no device identity of its own, so only the name is set.  A
+ * registration that is not there is left alone: the caller has nothing to do
+ * about it, so the report of kern_irq_describe() is dropped.
+ */
+void
+kern_irq_name(
+	int irq,
+	kern_irq_handler_t handler,
+	void *argument,
+	const char *name)
+{
+	/* Records the name for the lines that lsirq lists. */
+	(void)kern_irq_describe(irq, handler, argument, KERN_SYSTEM_INTERRUPT_LINE, 0U, NULL, name);
+}
+
+/*
  * Publishes a caller-owned host message interrupt source in the table.
  */
 int

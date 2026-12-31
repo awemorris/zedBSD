@@ -784,6 +784,9 @@ install_interrupt(
 		return error;
 	}
 
+	/* Names the line for lsirq. */
+	kern_irq_name(bt->irq, interrupt_handler, bt, "bluetooth");
+
 	/* The line is let in; the UART's own enables hold every interrupt off until the power-up. */
 	kern_irq_unmask(bt->irq);
 
