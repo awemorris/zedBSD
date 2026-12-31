@@ -131,7 +131,10 @@ and not by
 .BR close (2).
 .BR sync (2)
 returns no value; its failure is only reported in the kernel log.
-An unmount may fail once with
+The first unmount of a volume that stopped taking writes fails with
+.BR EIO ,
+whoever was told of the loss before, and the next one goes on.
+An unmount of any other volume may fail once with
 .BR EIO ,
 or a few times when a mapping held changes that were not written.
 The volume stays mounted after such a failure and the unmount can be tried
