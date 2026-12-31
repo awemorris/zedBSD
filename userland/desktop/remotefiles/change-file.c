@@ -440,7 +440,10 @@ rf_change_drop_file(
 /*
  * The one rule by which a version of the server's file becomes the change's:
  * info is what the change's open file told.  ESTALE: it cannot be the
- * change's own; EIO: the server told nothing.
+ * change's own; EIO: the server told nothing.  A handle once found ESTALE is
+ * believed no further: from then only the version the change already knows is
+ * taken from it, so another's file that comes back to a size the change could
+ * have left is not taken at its close.
  */
 static int
 change_own(
@@ -452,8 +455,10 @@ change_own(
 
 	if (info->kind == RF_KIND_NONE)
 		return EIO;
-	if (info->kind != RF_KIND_FILE)
+	if (info->kind != RF_KIND_FILE) {
+		change->written = 0;
 		return ESTALE;
+	}
 	rf_version_of(info, &version);
 
 	/* With nothing written through it, any difference is another's. */
@@ -463,8 +468,10 @@ change_own(
 			return ESTALE;
 	} else {
 		/* A size that the change's own writing cannot have left is another's. */
-		if (info->size < change->size_low || info->size > change->size_high)
+		if (info->size < change->size_low || info->size > change->size_high) {
+			change->written = 0;
 			return ESTALE;
+		}
 		change->edit->seen = version;
 	}
 	change->size_low = info->size;

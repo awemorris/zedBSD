@@ -325,6 +325,9 @@ static void hold_call(void *server);
 static void test_emptying_unused(void);
 static void test_same_path(void);
 static void test_disk_full(void);
+static void grow_as_theirs(void *server);
+static void shrink_as_theirs(void *server);
+static void test_judged_handle(void);
 
 int
 main(
@@ -394,6 +397,7 @@ main(
 		test_other_renames_in_round();
 		test_other_at_the_time();
 		test_other_unchanged();
+		test_judged_handle();
 		test_time_refused();
 		test_partial_room();
 		test_single_failures();
@@ -4284,4 +4288,77 @@ test_sweep(void)
 	fsync_quick = 0;
 	(void)pthread_mutex_unlock(&fault_lock);
 	printf("sweep (%s): %u points\n", kind->name, points);
+}
+
+/* Another client appends, so that what the open file tells is not the change's own... */
+static void
+grow_as_theirs(
+	void *server)
+{
+	theirs_change(server, "a.txt", 8U * UNIT, 5000, 0);
+	spy_before(SPY_CLOSE_FILE, 1, shrink_as_theirs);
+}
+
+/* ...and before the close cuts the file back to the size it had, with other bytes in it. */
+static void
+shrink_as_theirs(
+	void *server)
+{
+	theirs_change(server, "a.txt", 4U * UNIT, 5000, 8U * UNIT);
+}
+
+/*
+ * A handle whose look found another's size is not believed again, whatever its
+ * close tells: the next try finds the other's file and leaves it.
+ */
+static void
+test_judged_handle(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result first;
+	struct fsync_result second;
+	unsigned char expected[5000];
+	unsigned char *mine;
+	void *there;
+	size_t size;
+	size_t length;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 8U * UNIT, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 2);
+	mine = content_bytes(&content, &size);
+	spy_plan(0, 0, SPY_PASS, 0, 0);
+	spy_before(SPY_LOOK_FILE, 1, grow_as_theirs);
+	result_open(&first);
+	rf_changes_sync(world.changes, content.change, result_done, &first);
+	CHECK(result_wait(&first, LONG_MS) == EIO);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+
+	/* The other's bytes, at the size the change had. */
+	there = NULL;
+	length = 0;
+	CHECK(rf_fake_get(world.host, "a.txt", &there, &length) == 0);
+	CHECK(length == 8U * UNIT);
+	pattern(expected, sizeof(expected), 77);
+	CHECK(length == 8U * UNIT && memcmp((unsigned char *)there + 4U * UNIT, expected, sizeof(expected)) == 0);
+
+	/* A new try does not put the change over them. */
+	result_open(&second);
+	rf_changes_sync(world.changes, content.change, result_done, &second);
+	CHECK(result_wait(&second, LONG_MS) == EIO);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(length == 8U * UNIT && server_is(&world, "a.txt", there, length));
+	CHECK(local_holds(&world, mine, size));
+	CHECK(ended_count(&world) == 0U);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(wait_blocked(&world, 1, LONG_MS));
+	CHECK(length == 8U * UNIT && server_is(&world, "a.txt", there, length));
+	free(there);
+	free(mine);
+	content_close(&content);
+	world_close(&world);
+	printf("a handle that found another's size: not believed again\n");
 }
