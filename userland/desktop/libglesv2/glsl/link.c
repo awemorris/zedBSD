@@ -81,6 +81,7 @@ struct link_state {
 static void link_error(struct link_state *state, const char *format, ...);
 static int link_same_type(const struct glsl_type *left, const struct glsl_type *right);
 static void link_uniforms(struct link_state *state, struct glsl_shader *shader);
+static int link_samplers(struct link_state *state, const struct glsl_type *type, const char *name, unsigned precision);
 static void link_layout(struct link_state *state);
 static void link_blocks(struct link_state *state, struct glsl_shader **stages, unsigned count);
 static const char *link_block_name(const struct glsl_symbol *symbol);
@@ -666,8 +667,11 @@ link_uniforms(
 {
 	struct glsl_symbol *symbol;
 	unsigned index;
+	unsigned root;
+	unsigned leaves;
 	int differs;
 	int same;
+	int status;
 
 	/* Each uniform the stage uses. */
 	for (symbol = shader->globals; symbol != NULL; symbol = symbol->next_global) {
@@ -706,9 +710,95 @@ link_uniforms(
 		state->uniforms[state->uniform_count].type = symbol->type;
 		state->uniforms[state->uniform_count].sampler = glsl_type_sampler_units(symbol->type);
 		state->uniforms[state->uniform_count].precision = symbol->precision;
+		state->uniforms[state->uniform_count].first_leaf = 0U;
+		state->uniforms[state->uniform_count].leaf = 0U;
 		symbol->uniform = state->uniform_count;
 		state->uniform_count++;
+
+		/* A struct's samplers are uniforms of their own, right after it. */
+		root = symbol->uniform;
+		leaves = glsl_type_leaves(symbol->type);
+		if (state->uniforms[root].sampler == 0U && leaves != 0U) {
+			state->uniforms[root].first_leaf = state->uniform_count;
+			status = link_samplers(state, symbol->type, symbol->name, symbol->precision);
+			if (status != 0)
+				return;
+		}
 	}
+}
+
+/*
+ * Adds one uniform for each sampler (or array of samplers) a type holds,
+ * in the order and with the names link_leaves lists them.  Returns 0, or
+ * -1 when there are too many.
+ */
+static int
+link_samplers(
+	struct link_state *state,
+	const struct glsl_type *type,
+	const char *name,
+	unsigned precision)
+{
+	struct glsl_link_uniform *uniform;
+	char member[LINK_NAME];
+	char *kept;
+	unsigned leaves;
+	unsigned index;
+	size_t length;
+	int status;
+
+	/* A struct: each member that holds a sampler. */
+	if (type->kind == GLSL_KIND_STRUCT) {
+		for (index = 0U; index < type->field_count; index++) {
+			leaves = glsl_type_leaves(type->fields[index].type);
+			if (leaves == 0U)
+				continue;
+			(void)snprintf(member, sizeof(member), "%s.%s", name, type->fields[index].name);
+			status = link_samplers(state, type->fields[index].type, member, precision);
+			if (status != 0)
+				return -1;
+		}
+
+		/* The members are in. */
+		return 0;
+	}
+
+	/* An array of structs: each element. */
+	if (type->kind == GLSL_KIND_ARRAY && type->element->kind == GLSL_KIND_STRUCT) {
+		for (index = 0U; index < type->length; index++) {
+			(void)snprintf(member, sizeof(member), "%s[%u]", name, index);
+			status = link_samplers(state, type->element, member, precision);
+			if (status != 0)
+				return -1;
+		}
+
+		/* The elements are in. */
+		return 0;
+	}
+
+	/* A sampler, or an array of them: a uniform. */
+	if (state->uniform_count == LINK_MAX_UNIFORMS) {
+		link_error(state, "too many uniforms");
+		return -1;
+	}
+
+	/* Its name, kept as long as the link. */
+	length = strlen(name);
+	kept = glsl_alloc(&state->arena, length + 1U);
+	memcpy(kept, name, length + 1U);
+
+	/* The uniform. */
+	uniform = &state->uniforms[state->uniform_count];
+	uniform->name = kept;
+	uniform->type = type;
+	uniform->sampler = glsl_type_sampler_units(type);
+	uniform->precision = precision;
+	uniform->first_leaf = 0U;
+	uniform->leaf = 1U;
+	state->uniform_count++;
+
+	/* Succeeded: the sampler is a uniform. */
+	return 0;
 }
 
 /*
@@ -1257,8 +1347,12 @@ link_info(
 	program->uniforms = infos;
 
 	/* Each uniform's leaves, counted as they are named so that a failure frees every name. */
-	for (index = 0U; index < state->uniform_count; index++)
+	for (index = 0U; index < state->uniform_count; index++) {
+		/* A struct's sampler is listed with its struct. */
+		if (state->uniforms[index].leaf != 0U)
+			continue;
 		link_leaves(state, state->uniforms[index].type, state->uniforms[index].name, infos, &program->uniform_count, LINK_MAX_LEAVES);
+	}
 
 	/* None of them is in a named block. */
 	for (index = 0U; index < program->uniform_count; index++)

@@ -59,7 +59,9 @@ static enum zbl_menu_action kernel_before_boot(struct zbl_menu *menu);
  *
  * The configuration tried may be one of the menu's own, so it is copied
  * before anything changes.  The choices made so far stay, the countdown is
- * over and nothing is left behind the screen shown.
+ * over and nothing is left behind the screen shown.  A start asked for on
+ * the command line shows the reason there instead, and its settings go back
+ * to those before it.
  */
 enum zbl_menu_action
 zbl_menu_fail(
@@ -73,6 +75,12 @@ zbl_menu_fail(
 	/* Refuses a call without its menu. */
 	if (menu == NULL)
 		return ZBL_MENU_NONE;
+
+	/* A start asked for on the command line goes back to it. */
+	if (menu->ok_started) {
+		action = menu_cli_failed(menu, reason);
+		return action;
+	}
 
 	/* Takes what was tried. */
 	menu->tried_known = 0;

@@ -84,7 +84,7 @@ static void words_insert(struct words *words, size_t at, const char *text, size_
 static size_t words_write(const struct words *words, char *bytes);
 static void check_mutations(long times);
 
-/* Sources with every shape of the flow of control, which are accepted. */
+/* Sources with every shape of the flow of control and of the attributes, which are accepted. */
 static const char *const seeds[] = {
 	"var<private> c: bool; var<private> x: i32;\n"
 	"fn f() { loop { if c { break; } if c { continue; } x += 1; continuing { x++; break if c; } } }\n",
@@ -97,7 +97,15 @@ static const char *const seeds[] = {
 	"fn h(a: bool) -> i32 { if a { return 1; } else { return 2; } }\n",
 	"diagnostic(off, derivative_uniformity);\n"
 	"var<private> c: bool;\n"
-	"fn f() { { for (;;) { if c { break; } } } switch 1 { case 1, default: { } } }\n"
+	"fn f() { { for (;;) { if c { break; } } } switch 1 { case 1, default: { } } }\n",
+	"@group(0) @binding(0) var<uniform> u: vec4f; @group(0) @binding(1) var<storage> s: array<f32>; @id(3) override o: i32 = 2;\n"
+	"struct V { @builtin(position) @invariant p: vec4f, @location(0) @interpolate(flat, either) c: vec4f }\n"
+	"@vertex fn v(@builtin(vertex_index) i: u32, @location(0) a: vec4f) -> V { return V(a, a); }\n"
+	"@diagnostic(off, derivative_uniformity) @fragment fn f(@location(1) @interpolate(linear, centroid) x: f32) -> @location(0) vec4f { return vec4f(x); }\n"
+	"@compute @workgroup_size(o, 4) fn g() { @diagnostic(info, a.b) { } }\n",
+	"var<workgroup> w: i32; var<private> p: i32; override k = 2;\n"
+	"fn g() { w += 1; p = w; } fn h() { g(); } @compute @workgroup_size(k) fn e() { h(); workgroupBarrier(); }\n",
+	"@fragment fn f() { discard; }\n"
 };
 
 int
@@ -114,6 +122,9 @@ main(
 
 	/* The rules, then what the steps share, then the mutations. */
 	validate_flow_cases();
+	validate_attribute_cases();
+	validate_uses_cases();
+	validate_entry_cases();
 	check_control();
 	check_mutations(MUTATIONS * times);
 
@@ -701,7 +712,11 @@ words_mutate(
 		"if c { continue ; }", "continuing { break ; }", "continuing { return ; }", "switch 1 { default : { continue ; } }",
 		"while c { }", "for ( ; ; ) { }", "let s = 1 ;", "return 1 ;"
 	};
-	static const char *const pieces[] = { "loop {", "}", "{", ";", "if c {", "else {", "continuing {", "default", "case 1" };
+	static const char *const pieces[] = {
+		"loop {", "}", "{", ";", "if c {", "else {", "continuing {", "default", "case 1",
+		"@group ( 0 )", "@binding ( 1 )", "@id ( 3 )", "@location ( 0 )", "@builtin ( position )", "@interpolate ( flat )", "@invariant",
+		"@vertex", "@fragment", "@must_use", "@workgroup_size ( 1 )", "@diagnostic ( off , a )", "- 1", "4u"
+	};
 	const char *text;
 	size_t length;
 	size_t at;

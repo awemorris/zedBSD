@@ -41,5 +41,8 @@ void validate_allocations(const char *label, const char *source);
 
 /* The cases of one group of rules each. */
 void validate_flow_cases(void);
+void validate_attribute_cases(void);
+void validate_uses_cases(void);
+void validate_entry_cases(void);
 
 #endif

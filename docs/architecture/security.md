@@ -369,7 +369,8 @@ credential, called styles:
 The PIN and the security key are conveniences for the person at the machine.
 `login` on the console, `su`, `passwd` and SSH do not take them now, and
 always take the password; [`sudo`](#sudo) takes the password, and the PIN or
-a security key of the account in its place only when it is given `--passkey`.
+a security key of the account in its place only when it is given `--passkey`,
+or when the account has no password.
 They are offered only for the people's
 accounts (user ID 1000 and up), never for root or a system account, and only
 while the account is neither locked nor expired (an account without a
@@ -437,7 +438,7 @@ NUL or another control character. Anything else is answered `bad-request`.
 
 | Operation | Fields after the account name |
 | --- | --- |
-| `auth` | the style; the password, the PIN, or the key's PIN |
+| `auth` | the style (`password`, `pin`, `fido2` or `recovery`); the password, the PIN, the key's PIN, or [the recovery code](#the-recovery-code) |
 | `auth-fido2` | `login`, `unlock` or `sudo`; the key's PIN (empty when the account asks none) |
 | `styles` | none: the styles the account has enrolled and may use now |
 | `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
@@ -517,7 +518,7 @@ disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
 computed. passkey's count starts again after a right PIN, an `auth` with the
-password or a security key, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
+password, a security key or the recovery code, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
 `enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
 that ends well. A count that cannot be read, written or made sense of also
 answers `pin-off`; the password and the keys still sign in, and they repair a
@@ -539,12 +540,13 @@ like `/etc/shadow`.
 ```text
 # zedBSD passkey 1
 <name>:<uid>:pin:<SHA-512 crypt hash>
+<name>:<uid>:recovery:<SHA-512 crypt hash>
 <name>:<uid>:fido2:<credential ID>:<COSE public key>:<signature count>:<relying party>:<label>:<date>
 ```
 
 A line counts only while both its name and its user ID match the account in
 `/etc/passwd`. The credential ID and the key are base64url. An account has at
-most one PIN and five security keys; a label has at most 32 characters, none
+most one PIN, one recovery code and five security keys; a label has at most 32 characters, none
 of them a control character or `:`. A line of a kind passkey does not know is
 kept as it is when the file is rewritten; a file whose first line names a
 later version is only read. A malformed line is ignored and logged once.
@@ -574,6 +576,29 @@ to an account whose PIN was never changed.
 Four digits give ten thousand combinations and six a million: the
 protection is the file's permissions, the limit of five attempts and the
 file of wrong attempts that a restart does not clear, not the hash.
+
+### The recovery code
+
+An account without a password (`*passkey`) may have a recovery code, so that
+its person still gets in when the PIN or the key can no longer be checked. It
+is 20 characters of the digits and the capital letters without I, L, O and U,
+100 random bits, and the account's `recovery` line keeps only its SHA-512
+crypt hash. [`recovery.c`](../../userland/base/passkey/recovery.c) makes a
+code, reads one as it was typed (spaces and hyphens left out, small letters as
+large ones, O as 0, I and L as 1) and makes the line.
+
+`auth NAME recovery CODE` answers `ok` for a right code of such an account,
+and starts the count of wrong PINs again. The line stays: the code is not used
+up, so a person who signed in with it and lost power before choosing a new PIN
+still has it. A `set-pin`, the removal of the account and a password reset
+take the line away, and it signs in nobody once the account has a password.
+The account's sign-in methods do not turn it off. Wrong codes are not counted
+and passkey does not delay them: 100 bits cannot be guessed (the screens wait
+as after any wrong secret), and a count would let anybody shut the account's
+last way in. `styles` and `enrolled` do not tell of it.
+
+No program makes a code yet, and the login and lock screens do not ask for
+one.
 
 ### The Secure PIN (not used yet)
 
@@ -699,7 +724,7 @@ code for an account without a password. A wrong one counts and waits as a
 wrong one of the lock screen does. A security key does not confirm a change of
 the PIN yet.
 
-**Not implemented yet.** `passkey` checks no recovery code, so an account that
+**Not implemented yet.** Nothing writes a recovery code yet, so an account that
 has no password and whose PIN is unset or turned off cannot confirm a change.
 A Secure PIN cannot be set or changed this way: `sessiond` refuses it
 (`chip-none`).
@@ -811,7 +836,9 @@ turned off with `style-off` before it looks at the secret (passkey-fido2 does
 the same for a key, and leaves such an account out of a key's owners). The
 console, `su`, `passwd` and SSH do not ask passkey and always take the
 password; `sudo` asks it only with `--passkey`, and takes the password
-whenever neither the PIN nor the key signs the caller in. That is how a user
+whenever neither the PIN nor the key signs the caller in. For an account without
+a password `sudo` asks it without the option too, and has no password to fall
+back on. That is how a user
 who turned the password off and lost the key gets back in. `enrolled` tells the methods as bits after `key-touch=`
 (`methods=N`: 1 the password, 2 the PIN, 4 a key).
 
@@ -905,7 +932,9 @@ user.
 - **The identity.** The caller's own account is read from the shadow file
   before anything is asked: an expired entry refuses the caller, a locked or
   missing one too unless a `NOPASSWD:` rule asks for no password, and a file
-  that cannot be read refuses. root is not asked. The target's groups are
+  that cannot be read refuses. A password field of exactly `*passkey` is not a
+  lock: that account has no password and is asked for its PIN or a security key
+  instead ([below](#the-pin-and-the-security-key)). root is not asked. The target's groups are
   built from `/etc/group`; the groups only the caller's session holds are not
   passed on.
 - **The environment** is built from nothing: the terminal's and the locale's
@@ -946,8 +975,9 @@ outcomes:
   such as a link to none or a socket, or any line): no rule of the file holds,
   not even its good lines, so that a refusing line cannot vanish while others
   stay. Only a member of `wheel` may run `/usr/sbin/visudo` with no argument,
-  as root, after that member's own password, with nothing remembered: without
-  it a system whose root password is locked could not be repaired.
+  as root, after that member's own password (or PIN or security key, for a
+  member without a password), with nothing remembered: without it a system whose
+  root password is locked could not be repaired.
 - **Unreadable** (no memory, no descriptor, an I/O error): everyone but root is
   refused, the repair too. Were it taken for a wrong file, a caller could open
   the repair by starving `sudo` of resources.
@@ -967,7 +997,7 @@ only to a caller allowed any command (`ALL`). Without the file, someone not of
 ### The memory of an authentication
 
 For five minutes (or `timestamp_timeout`) after the password, or the PIN or
-security key of `--passkey`, `sudo` does not
+security key that stood for it, `sudo` does not
 ask again from the same session on the same controlling terminal; without a
 controlling terminal, from the same parent process; with `!tty_tickets`, from
 anywhere as that user. The terminal, the session and the parent are taken from
@@ -1016,30 +1046,37 @@ root.
 
 `sudo --passkey` knows the caller by the account's PIN or a security key
 registered for the account in place of the password
-(`userland/base/sudo/passkey.c`), the PIN first. It is used only where a
-password would be asked: not for root, not under `NOPASSWD:`, not while a
-memory stands, and not with `-n`, which fails first. It is a usage error with
-`-S` (the PINs are read from the controlling terminal alone, so a password line
-can never reach a key, nor a PIN the password check), with `-K` and with `-k`
-alone. A locked or expired account is refused as without it.
+(`userland/base/sudo/passkey.c`), the PIN first. An account without a password
+(`*passkey`) is known this way with or without the option, and is never asked
+for a password. It is used only where a password would be asked: not for root,
+not under `NOPASSWD:`, not while a memory stands, and not with `-n`, which
+fails first. `--passkey` is a usage error with `-S`, with `-K` and with `-k`
+alone. `-S` reads a PIN only for a caller without a password, whose line never
+goes to a password check; for a caller with a password the PINs are read from
+the controlling terminal alone, so a password line can never reach a key. A
+locked or expired account is refused as without it.
 
 The order, each step going on to the next way when it cannot go on, the
-password last:
+password last. An account without a password has no last way: `sudo` logs `not
+authenticated`, says `authentication failed` and runs nothing.
 
 1. the caller's user ID is 1000 or more and `/usr/sbin/passkey` can be run;
-2. there is a controlling terminal, and `sudo` is in its foreground;
+2. there is a controlling terminal, and `sudo` is in its foreground (`-S`
+   needs none);
 3. `enrolled` answers for the caller, with a PIN set or a security key
-   registered, among the account's sign-in methods;
+   registered, among the account's sign-in methods (with `-S`, a PIN);
 4. with such a PIN, it is asked at that terminal, three tries, and checked by
    `auth NAME pin PIN`. An empty one goes on to the key, or to the password
-   without one. One that is not four to six digits is not sent to `passkey`
-   but counts as a try. A wrong one (`bad-secret`) is asked again; `pin-off`
+   without one; with neither it counts as a try. One that is not four to six
+   digits is not sent to `passkey` but counts as a try. With `-S` the PIN is one
+   line of standard input, read and tried once, and no key is asked after it. A wrong one (`bad-secret`) is asked again; `pin-off`
    ([Failure counts and delays](#failure-counts-and-delays)) and any other
    answer go on at once. `sudo` waits no delay between tries: `passkey` counts
    the wrong PINs and turns the PIN off;
 5. with such a key, the key's PIN is asked at that terminal, unless the
    account's `key-pin` is 0 (the choice is made in one place,
-   `passkey_pin_needed`); an empty PIN asks for the password;
+   `passkey_pin_needed`); an empty PIN asks for the password, or gives up for
+   an account without one;
 6. `auth-fido2 NAME sudo PIN` asks the key. It always takes a touch. A USB
    key of the account is used at once. Otherwise the touch is asked for, and
    only an NFC card or key that arrives after a reader was empty for 800 ms or

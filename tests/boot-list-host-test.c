@@ -29,6 +29,7 @@
 #include "bootloader/common/boot-list.h"
 #include "bootloader/common/ufs-read.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,8 +65,12 @@ static int failures;
 /* How many checks ran. */
 static int checks;
 
-/* The reader's storage and the list, which are too large for a stack. */
-static struct zbl_ufs_work work;
+/*
+ * The reader's storage and the list, which are too large for a stack.  The
+ * storage stands on a page, as the loader's does, so that a device that asks
+ * for page aligned buffers can be given every read's.
+ */
+static _Alignas(4096) struct zbl_ufs_work work;
 static struct zbl_boot_list list;
 
 static void expect(int condition, const char *what);
@@ -281,7 +286,11 @@ tree_write(
 	return 0;
 }
 
-/* Reads blocks of 512 bytes from the image in memory, counting and failing as asked. */
+/*
+ * Reads blocks of 512 bytes from the image in memory, counting and failing as
+ * asked.  It refuses a buffer off a page boundary, as a device with a large
+ * IoAlign would.
+ */
 static int
 medium_read(
 	void *context,
@@ -292,6 +301,8 @@ medium_read(
 	struct medium *medium;
 
 	medium = context;
+	if (((uintptr_t)buffer & 4095U) != 0)
+		return -1;
 	if (medium->fail_after >= 0 && medium->reads >= (unsigned long)medium->fail_after)
 		return -1;
 	medium->reads++;
