@@ -1271,6 +1271,7 @@ kwl_rdp_encode_and_send(
 		send_flags |= MEDIA_ENCODE_FORCE_KEY | MEDIA_ENCODE_HIGH_QUALITY;
 		__atomic_store_n(&rdp->need_refine, 0U, __ATOMIC_RELEASE);
 	}
+
 	/* Encodes it; a frame that is not made is not sent, so the next one starts over. */
 	err = kwl_remote_encoder_encode(&rdp->remote, (int64_t)pts_us, send_flags, &pkt);
 	if (err != 0) {

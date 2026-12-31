@@ -888,6 +888,7 @@ rdp_ext_destroy(
 		(void)pthread_join(ext->thread, NULL);
 		ext->thread_running = 0;
 	}
+
 	/* The thread is gone, so the encoder has no user. */
 	kwl_remote_encoder_close(&ext->remote);
 	free(ext->cpu_bgra);
