@@ -479,7 +479,9 @@ user ID with the account it asked about. The reasons are fixed words:
 and `not-allowed`, and for `key-owner` `none` and `many-owners`. `pin-off` is
 passkey's answer while the account's PIN is off after wrong PINs in a row
 ([Failure counts and delays](#failure-counts-and-delays)); sessiond gives it
-too, without starting passkey, while its own count has turned the PIN off. The
+too, without starting passkey, while its own count has turned the PIN off. For
+an account without a password the PIN is only off for a wait, and sessiond
+tells the screens `pin-wait`. The
 exit status is 0 for `ok`, 1 for `fail` and 2 for an internal error. sessiond
 tells a passkey that ends without an answer as `internal` (it logs how it
 ended), and refuses at once with `internal`, without counting an attempt, when
@@ -522,6 +524,22 @@ restart, which anyone at the login screen can cause, gives no new PIN
 attempts. A security key counts its own wrong PINs and locks
 itself after eight.
 
+An account without a password (`*passkey`) has none to turn its PIN on again
+with, so its PIN waits instead of staying off. After five wrong PINs passkey
+answers `pin-off` without looking at a PIN until 300 seconds have passed since
+the last one it looked at; then it looks at one. A right one clears the count,
+a wrong one leaves it at five and starts another wait. Tries made during the
+wait do not make it longer, and a try after the wait that the chip did not
+judge also leaves the count at five and waits again. The time of the last look
+is in `/var/db/passkey/UID.wait` (root's alone, mode 0600: the monotonic
+clock's seconds and a line end), written before the PIN is looked at, so that
+a try cut short gives no free one. A time that is missing, cannot be read or
+is ahead of the clock (from before a restart) starts a whole wait then, so a
+restart brings no try sooner than 300 seconds after it; a time that cannot be
+written gives no try. sessiond does not turn such an account's PIN off at
+five: it asks passkey, tells its `pin-off` as `pin-wait` at once without
+counting the try, and `STYLES` still offers the PIN.
+
 passkey counts the wrong PINs too, so that the limit of five holds for every
 root program that sends it a PIN, not only sessiond. Its count is one file for
 each account, `/var/db/passkey/UID` (root's alone, mode 0600 in a directory of
@@ -529,7 +547,8 @@ mode 0700), a digit and a line end. passkey counts a try and flushes it to the
 disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
-computed. A Secure PIN's try is counted the same way; when the chip did not
+computed (an account without a password gets one look after each wait, as
+above). A Secure PIN's try is counted the same way; when the chip did not
 judge the PIN (`chip-gone`, `chip-changed`, `chip-locked`, `chip-owned`,
 `device` or `busy`), passkey gives the try back. passkey's count starts again
 after a right PIN, an `auth` with the password, a security key or the recovery
@@ -537,7 +556,8 @@ code, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`, `enroll-tpm`,
 `enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
 that ends well. A count that cannot be read, written or made sense of also
 answers `pin-off`; the password and the keys still sign in, and they repair a
-damaged file.
+damaged file. For an account without a password, a count that makes no sense
+is read as five, and the next look after a wait repairs it.
 
 sessiond keeps its own count beside passkey's, and the same events start both
 again, with one difference: sessiond's starts again as soon as a key reset's
@@ -616,8 +636,11 @@ and passkey does not delay them: 100 bits cannot be guessed (the screens wait
 as after any wrong secret), and a count would let anybody shut the account's
 last way in. `styles` and `enrolled` do not tell of it.
 
-No program makes a code yet, and the login and lock screens do not ask for
-one.
+`sessiond` takes the code from the login and lock screens (`AUTH name
+recovery` and `UNLOCK recovery`, then the code's line), and lists `recovery`
+first in the `STYLES` of an account without a password, never beside
+`password`. A wrong code is delayed as any wrong secret. No program makes a
+code yet, and the screens do not offer it yet.
 
 The console `login` asks an account without a password for its PIN or its
 recovery code (`Secure PIN or recovery code:`): four to six digits are checked
@@ -716,7 +739,7 @@ its own.
 | Against | What the Secure PIN does |
 | --- | --- |
 | A stolen disk | The PIN cannot be searched for without the chip. The disk itself is not encrypted, so its contents are not protected. An earlier hash of the same digits may remain in free blocks: choosing new digits avoids it. |
-| A stolen machine | The screen allows five wrong tries, and the chip's count slows down another system started on it. Where the chip's lockout authorization is empty, that other system can reset the count. |
+| A stolen machine | The screen allows five wrong tries (then, for an account without a password, one every five minutes), and the chip's count slows down another system started on it. Where the chip's lockout authorization is empty, that other system can reset the count. |
 | Somebody on the chip's wires | Can make an attempt fail, and cannot make one succeed or read the PIN. One who was there at the first enrolment is not noticed. |
 | A user's program | Cannot open the node, read the lines, or use up the chip's count. |
 | root | Nothing. |
@@ -792,8 +815,9 @@ wrong one of the lock screen does, and a Secure PIN the chip did not judge does
 not ([The Secure PIN](#the-secure-pin)). A security key does not
 confirm a change of the PIN yet.
 
-**Not implemented yet.** Nothing writes a recovery code yet, so an account that
-has no password and whose PIN is unset or turned off cannot confirm a change.
+**Not implemented yet.** No program makes a recovery code yet, so an account
+that has no password and whose PIN is unset, or waits for its next try, cannot
+confirm a change.
 
 **The end.** The person's Cancel, a minute without a touch, the lock, a sleep,
 the power button, the program's window closing or five minutes in all end the

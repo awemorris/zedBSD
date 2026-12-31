@@ -9,8 +9,11 @@
  * sessiond's authentication requests (auth.h).
  *
  * The greeter's (docs/architecture/keiland.md):
- *   STYLES name                     STYLES password[ pin][ fido2]
- *   AUTH name style, then the secret's line
+ *   STYLES name                     STYLES password[ pin][ fido2], or
+ *                                   STYLES recovery[ pin][ fido2] for an
+ *                                   account without a password
+ *   AUTH name style, then the secret's line (the recovery code's for
+ *                                   "recovery")
  *                                   TOUCH..., then OK, or FAIL reason after the delay
  *   KEYOWNER                        KEYOWNER user=NAME key-pin=0|1 key-touch=0|1 card=0|1,
  *                                   or KEYOWNER REASON (none, many-owners, no-key,
@@ -19,7 +22,7 @@
  * The session's:
  *   STYLES                          the session user's
  *   UNLOCK style, then the secret's line
- *   ENROLLED                        ENROLLED pin=0|1 fido2=N
+ *   ENROLLED                        ENROLLED pin=0|1|3 fido2=N (3 is a Secure PIN)
  *   ENROLL pin, then the password's and the PIN's lines
  *   ENROLL fido2 label, then the password's and the key PIN's lines
  *   REMOVE pin, then the password's line
@@ -58,9 +61,11 @@
  */
 
 #include "auth.h"
+#include "../../base/common/account.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <shadow.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +80,9 @@
 
 /* The longest reason word passkey answers. */
 #define AUTH_REASON_MAX		32U
+
+/* The room for an account's shadow line. */
+#define AUTH_SHADOW_SIZE	4096U
 
 /* The descriptors a passkey child closes (all but its pipes). */
 #define AUTH_DESCRIPTORS_MAX	256
@@ -131,6 +139,7 @@ static uid_t auth_recent_uid;
 static int auth_command_find(const char *line);
 static int auth_parse(struct sessiond_exchange *exchange, const char *line);
 static void auth_begin(struct sessiond_exchange *exchange);
+static void auth_count_take(struct sessiond_exchange *exchange);
 static int auth_request(struct sessiond_exchange *exchange, char *request, size_t size);
 static int auth_start(struct sessiond_exchange *exchange, const char *request, size_t length, long long timeout_ms);
 static void auth_read(struct sessiond_exchange *exchange);
@@ -141,6 +150,7 @@ static void auth_granted(struct sessiond_exchange *exchange, unsigned answer_uid
 static void auth_recent_keep(const struct sessiond_exchange *exchange, uid_t uid);
 static void auth_refused(struct sessiond_exchange *exchange, const char *reason);
 static void auth_chip_unjudged(struct sessiond_exchange *exchange, enum sessiond_chip chip);
+static void auth_forgive(struct sessiond_exchange *exchange);
 static void auth_key_answer(struct sessiond_exchange *exchange, int ok, const char *reason, const char *extra);
 static void auth_owner_answer(struct sessiond_exchange *exchange, int ok, unsigned answer_uid, const char *reason, const char *extra);
 static int auth_status(struct sessiond_exchange *exchange, const char *line);
@@ -492,6 +502,39 @@ sessiond_recent_forget(
 	auth_recent_uid = (uid_t)-1;
 }
 
+/*
+ * Tells whether an account has a password: every account but one whose
+ * shadow field is just *passkey.  One that cannot be read is taken to have
+ * one, so that no password is asked for that is not needed.
+ */
+int
+sessiond_account_password(
+	const char *name)
+{
+	struct spwd shadow;
+	struct spwd *found;
+	char buffer[AUTH_SHADOW_SIZE];
+	enum account_kind kind;
+	int password;
+	int error;
+
+	/* The account's shadow line. */
+	found = NULL;
+	error = getspnam_r(name, &shadow, buffer, sizeof(buffer), &found);
+	if (error != 0 || found == NULL)
+		return 1;
+
+	/* Its password field. */
+	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
+	password = 1;
+	if (kind == ACCOUNT_KIND_PASSKEY)
+		password = 0;
+	auth_wipe(buffer, sizeof(buffer));
+
+	/* Succeeded: whether there is one. */
+	return password;
+}
+
 /* Gives the enum sessiond_command of a line's first word, or -1. */
 static int
 auth_command_find(
@@ -670,8 +713,8 @@ auth_parse(
 		return 0;
 	}
 
-	/* ENROLL and REMOVE are about the PIN or a key, not the password. */
-	if (style == SESSIOND_STYLE_PASSWORD)
+	/* ENROLL and REMOVE are about the PIN or a key, not the password or the recovery code. */
+	if (style == SESSIOND_STYLE_PASSWORD || style == SESSIOND_STYLE_RECOVERY)
 		return -1;
 
 	/*
@@ -715,8 +758,6 @@ auth_begin(
 	long long timeout;
 	long long now;
 	unsigned tries;
-	uid_t uid;
-	int known;
 	int missing;
 	int length;
 	int error;
@@ -733,6 +774,7 @@ auth_begin(
 		exchange->lines_wanted = 0U;
 		exchange->lines_have = 0U;
 		if (exchange->command == SESSIOND_COMMAND_STYLES || exchange->command == SESSIOND_COMMAND_ENROLLED) {
+			auth_count_take(exchange);
 			auth_listing(exchange, 0, "");
 			return;
 		}
@@ -763,12 +805,8 @@ auth_begin(
 		return;
 	}
 
-	/* The account's counts (the names of no account share one). */
-	uid = (uid_t)-1;
-	known = auth_lookup(exchange->name, &uid);
-	exchange->uid = uid;
-	auth_tries_load();
-	exchange->count = sessiond_policy_count(&auth_policy, known, uid);
+	/* The account's counts. */
+	auth_count_take(exchange);
 	tries = exchange->count->pin_wrong;
 
 	/* The PIN is tried only while it is offered; that is no attempt. */
@@ -843,6 +881,37 @@ auth_begin(
 		sessiond_log("SESSIOND passkey start errno=%d", error);
 		auth_reply(exchange, "FAIL internal");
 	}
+}
+
+/*
+ * Finds the account's counts (the names of no account share one) and whether
+ * it has a password, asked anew each time, since it may be given or taken
+ * away while sessiond runs.
+ */
+static void
+auth_count_take(
+	struct sessiond_exchange *exchange)
+{
+	uid_t uid;
+	int known;
+	int password;
+
+	/* The account of the name. */
+	uid = (uid_t)-1;
+	known = auth_lookup(exchange->name, &uid);
+	exchange->uid = uid;
+
+	/* Its counts, with the PIN's tries kept across restarts. */
+	auth_tries_load();
+	exchange->count = sessiond_policy_count(&auth_policy, known, uid);
+
+	/* A name of no account is taken to have a password, as any account is. */
+	password = 1;
+	if (known)
+		password = sessiond_account_password(exchange->name);
+	exchange->count->no_password = 0;
+	if (!password)
+		exchange->count->no_password = 1;
 }
 
 /*
@@ -1215,6 +1284,7 @@ auth_listing(
 	char styles[AUTH_EXTRA_MAX];
 	const char *listed;
 	const char *marked;
+	const char *fallback;
 	long long now;
 	int secure;
 
@@ -1233,11 +1303,17 @@ auth_listing(
 		return;
 	}
 
-	/* STYLES: the password at least, whatever the account (an unknown name looks like any other). */
+	/*
+	 * STYLES: the password at least (an unknown name looks like an account
+	 * with one), and the recovery code for an account without one.
+	 */
+	fallback = "password";
+	if (exchange->count->no_password)
+		fallback = "recovery";
 	listed = NULL;
 	if (ok)
 		listed = strstr(extra, "styles=");
-	snprintf(styles, sizeof(styles), "password");
+	snprintf(styles, sizeof(styles), "%s", fallback);
 	if (listed != NULL) {
 		/* A Secure PIN is told apart to the screens; a change of sessiond's own only asks for a PIN. */
 		secure = 0;
@@ -1248,9 +1324,9 @@ auth_listing(
 		sessiond_policy_styles(listed + strlen("styles="), exchange->count, secure, now, styles, sizeof(styles));
 	}
 
-	/* Nothing left to offer (none had, or the PIN alone and it is off): the password is named, so the screen has one. */
+	/* Nothing left to offer (none had, or the PIN alone and it is off): a way in is named, so the screen has one. */
 	if (styles[0] == '\0')
-		snprintf(styles, sizeof(styles), "password");
+		snprintf(styles, sizeof(styles), "%s", fallback);
 	snprintf(reply, sizeof(reply), "STYLES %s", styles);
 	auth_reply(exchange, reply);
 }
@@ -1364,6 +1440,8 @@ auth_refused(
 	int confirmed;
 	int timeout;
 	int counts;
+	int waiting;
+	int match;
 
 	/*
 	 * What failed, for syslog; the word told (the greeter's words for a
@@ -1403,6 +1481,24 @@ auth_refused(
 	if (chip != SESSIOND_CHIP_JUDGED)
 		auth_chip_unjudged(exchange, chip);
 
+	/*
+	 * passkey's pin-off for an account without a password is its wait for
+	 * the next try: nothing was looked at, so nothing counts, and the PIN is
+	 * still offered.
+	 */
+	waiting = 0;
+	if (exchange->style == SESSIOND_STYLE_PIN &&
+	    (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK ||
+	     exchange->command == SESSIOND_COMMAND_PROVE)) {
+		match = strcmp(reason, "pin-off");
+		if (match == 0 && exchange->count->no_password)
+			waiting = 1;
+	}
+	if (waiting) {
+		auth_forgive(exchange);
+		told = "pin-wait";
+	}
+
 	/* A change sessiond confirmed is no guess: confirm.c records it. */
 	confirmed = 0;
 	if (exchange->command == SESSIOND_COMMAND_SET_PIN || exchange->command == SESSIOND_COMMAND_SET_SECURE_PIN)
@@ -1414,7 +1510,7 @@ auth_refused(
 	 * nothing of the secret.
 	 */
 	delay = sessiond_policy_delay(exchange->count);
-	if (!counts || chip != SESSIOND_CHIP_JUDGED || confirmed)
+	if (!counts || chip != SESSIOND_CHIP_JUDGED || confirmed || waiting)
 		delay = 0U;
 	timeout = strcmp(reason, "timeout") == 0 || strcmp(reason, "canceled") == 0;
 	if (exchange->term_ms != 0 && timeout)
@@ -1423,6 +1519,8 @@ auth_refused(
 	/* A PIN that was not checked is no failure in a row; a confirmed change's record is confirm.c's. */
 	if (chip != SESSIOND_CHIP_JUDGED) {
 		syslog(LOG_WARNING, "could not check the PIN for %s of %s on the graphical seat (%s)", what, exchange->name, reason);
+	} else if (waiting) {
+		syslog(LOG_WARNING, "the PIN is not looked at yet for %s of %s on the graphical seat", what, exchange->name);
 	} else if (!confirmed) {
 		syslog(LOG_WARNING, "failed %s %s on the graphical seat (%u in a row)", what, exchange->name, exchange->count->wrong);
 	}
@@ -1449,13 +1547,10 @@ auth_chip_unjudged(
 	struct sessiond_exchange *exchange,
 	enum sessiond_chip chip)
 {
-	unsigned tries;
 	long long now;
 
-	/* The counts before the attempt, the PIN's in its file as well. */
-	tries = exchange->count->pin_wrong;
-	sessiond_policy_forgive(exchange->count, exchange->style);
-	auth_tries_keep(exchange, tries);
+	/* The counts before the attempt. */
+	auth_forgive(exchange);
 
 	/* A busy chip may answer the next try. */
 	if (chip == SESSIOND_CHIP_BUSY)
@@ -1472,6 +1567,19 @@ auth_chip_unjudged(
 		now = sessiond_milliseconds();
 		exchange->count->pin_back_ms = now + SESSIOND_CHIP_WAIT_MS;
 	}
+}
+
+/* Gives back the try counted for an attempt nobody judged, in memory and in the PIN's file. */
+static void
+auth_forgive(
+	struct sessiond_exchange *exchange)
+{
+	unsigned tries;
+
+	/* The counts before the attempt. */
+	tries = exchange->count->pin_wrong;
+	sessiond_policy_forgive(exchange->count, exchange->style);
+	auth_tries_keep(exchange, tries);
 }
 
 /*

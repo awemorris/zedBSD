@@ -18,16 +18,11 @@
  */
 
 #include "confirm.h"
-#include "../../base/common/account.h"
 
-#include <shadow.h>
 #include <stdio.h>
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
-
-/* The room for an account's shadow line. */
-#define CONFIRM_SHADOW_SIZE	4096U
 
 /* The longest reason word of passkey's that is passed on. */
 #define CONFIRM_REASON_MAX	32
@@ -48,7 +43,6 @@ static void confirm_need(struct sessiond_confirm *confirm);
 static void confirm_record(const struct sessiond_confirm *confirm, const char *reason);
 static void confirm_end(struct sessiond_confirm *confirm);
 static void confirm_answer(const struct sessiond_confirm *confirm, const char *line);
-static int confirm_password(const struct sessiond_confirm *confirm);
 static void confirm_wipe(void *memory, size_t size);
 
 /*
@@ -423,7 +417,7 @@ confirm_styles_told(
 	}
 
 	/* The ways; an account without a password is never asked for one. */
-	password = confirm_password(confirm);
+	password = sessiond_account_password(confirm->owner->passwd.pw_name);
 	confirm->styles = sessiond_confirm_styles(answer + 7, password);
 	if (!password) {
 		confirm->styles &= ~SESSIOND_CONFIRM_PASSWORD;
@@ -460,6 +454,7 @@ confirm_checked(
 	int match;
 	int off;
 	int allowed;
+	int waits;
 
 	/* Right: the new PIN is asked for. */
 	match = strcmp(answer, "OK");
@@ -473,8 +468,13 @@ confirm_checked(
 	if (match != 0)
 		return;
 
-	/* The PIN goes once it is off; an account left with no way has its password, or its recovery code. */
+	/* A PIN that waits for its next try is told as the PIN off, which the card says already. */
 	reason = answer + 5;
+	waits = strcmp(reason, "pin-wait");
+	if (waits == 0)
+		reason = "pin-off";
+
+	/* The PIN goes once it is off; an account left with no way has its password, or its recovery code. */
 	off = strcmp(reason, "pin-off");
 	allowed = sessiond_exchange_pin_allowed(&confirm->exchange);
 	if (off == 0 || !allowed)
@@ -624,39 +624,6 @@ confirm_answer(
 	length = snprintf(text, sizeof(text), "%s\n", line);
 	if (length > 0 && (size_t)length < sizeof(text))
 		(void)write(confirm->socket, text, (size_t)length);
-}
-
-/*
- * Tells whether the account has a password: every account but one whose
- * shadow field is just *passkey.  One that cannot be read is taken to have
- * one, so that no password is asked for that is not needed.
- */
-static int
-confirm_password(
-	const struct sessiond_confirm *confirm)
-{
-	struct spwd shadow;
-	struct spwd *found;
-	char buffer[CONFIRM_SHADOW_SIZE];
-	enum account_kind kind;
-	int password;
-	int error;
-
-	/* The account's shadow line. */
-	found = NULL;
-	error = getspnam_r(confirm->owner->passwd.pw_name, &shadow, buffer, sizeof(buffer), &found);
-	if (error != 0 || found == NULL)
-		return 1;
-
-	/* Its password field. */
-	kind = account_password_kind(shadow.sp_pwdp, strlen(shadow.sp_pwdp));
-	password = 1;
-	if (kind == ACCOUNT_KIND_PASSKEY)
-		password = 0;
-	confirm_wipe(buffer, sizeof(buffer));
-
-	/* Succeeded: whether there is one. */
-	return password;
 }
 
 /* Wipes a secret through a volatile pointer, which the compiler may not drop. */
