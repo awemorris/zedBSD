@@ -279,14 +279,14 @@ test_narrow_screen(void)
 	check_screen("narrow", &screen, want, 12U);
 
 	/* A boot line that fills two rows exactly gets no dots. */
-	facts.args = "aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=45678901";
+	facts.args = "aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456789";
 	zbl_start_screen_make(&screen, &facts, 53U);
 	check_text("two rows exactly first", screen.lines[7], "Boot device: disk0:3  File and args: /boot/vmunix aaa");
 	check_text("two rows exactly second", screen.lines[8], "aaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456789");
 	check_number("two rows exactly count", screen.count, 12U);
 
 	/* One character more ends the second row with dots. */
-	facts.args = "aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456789012";
+	facts.args = "aaaaaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=4567890";
 	zbl_start_screen_make(&screen, &facts, 53U);
 	check_text("too long second", screen.lines[8], "aaaaaaa=1 bbbbbbbbbb=2 cccccccccc=3 dddddddddd=456...");
 	check_text("too long hint", screen.lines[10], "Return: command line    Any other key: menu");
