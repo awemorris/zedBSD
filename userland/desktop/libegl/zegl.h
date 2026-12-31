@@ -319,10 +319,11 @@ struct zegl_gles {
 	/*
 	 * Called by eglMakeCurrent, after frame_closing, when the context or
 	 * its draw surface is left (changes_surface nonzero when the draw
-	 * surface is), so that what was recorded stays ahead of what the next
+	 * surface is, keeps_context nonzero when the context goes on with
+	 * another one), so that what was recorded stays ahead of what the next
 	 * one records; NULL until libGLESv2 sets it.
 	 */
-	void (*surface_leaving)(struct zegl_context *context, int changes_surface);
+	void (*surface_leaving)(struct zegl_context *context, int changes_surface, int keeps_context);
 };
 
 /*
