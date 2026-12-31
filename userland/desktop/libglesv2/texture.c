@@ -167,7 +167,7 @@ static int texture_get(const struct gles_state *state, struct gles_texture *text
 static int texture_level_get(struct zegl_context *context, GLenum target, GLint level, GLenum pname, GLint *value);
 static void texture_level_bits(const struct gles_format *format, GLint *bits, GLenum *types);
 static void texture_compressed_bits(GLenum internal, GLint *bits, GLenum *types);
-static int texture_sampling_get(const struct gles_sampling *sampling, GLenum pname, GLfloat *value);
+static int texture_sampling_get(const struct gles_state *state, const struct gles_sampling *sampling, GLenum pname, GLfloat *value);
 static struct gles_sampler_object *texture_sampler_object(struct zegl_context *context, GLuint name);
 static int texture_mipmapped(GLenum filter);
 static int texture_nearest(const struct gles_sampling *sampling);
@@ -2078,7 +2078,15 @@ gles_sampler_get(
 	create.addressModeU = texture_wrap(sampling->wrap_s);
 	create.addressModeV = texture_wrap(sampling->wrap_t);
 	create.addressModeW = texture_wrap(sampling->wrap_r);
+
+	/* Anisotropic filtering past one sample along the footprint, as much of it as the device has. */
 	create.maxAnisotropy = 1.0f;
+	if (state->anisotropy && sampling->max_anisotropy > 1.0f) {
+		create.anisotropyEnable = VK_TRUE;
+		create.maxAnisotropy = sampling->max_anisotropy;
+		if (create.maxAnisotropy > state->limits.maxSamplerAnisotropy)
+			create.maxAnisotropy = state->limits.maxSamplerAnisotropy;
+	}
 
 	/* The depth comparison (GL's compare functions are Vulkan's in the same order). */
 	create.compareOp = VK_COMPARE_OP_NEVER;
@@ -4827,6 +4835,7 @@ glGetSamplerParameterfv(
 	GLfloat *params)
 {
 	struct zegl_context *context;
+	struct gles_state *state;
 	struct gles_sampler_object *object;
 	GLfloat value;
 	int status;
@@ -4836,7 +4845,8 @@ glGetSamplerParameterfv(
 	object = texture_sampler_object(context, sampler);
 	if (object == NULL)
 		return;
-	status = texture_sampling_get(&object->sampling, pname, &value);
+	state = gles_state(context);
+	status = texture_sampling_get(state, &object->sampling, pname, &value);
 	if (status != 0) {
 		gles_error(context, GL_INVALID_ENUM);
 		return;
@@ -5170,6 +5180,7 @@ texture_sampling_initial(
 	sampling->max_lod = TEXTURE_LOD_MAX;
 	sampling->compare_mode = GL_NONE;
 	sampling->compare_func = GL_LEQUAL;
+	sampling->max_anisotropy = 1.0f;
 }
 
 /*
@@ -5706,6 +5717,7 @@ texture_sampling_parameter(
 	GLint value,
 	GLfloat number)
 {
+	const struct gles_state *state;
 	GLenum mode;
 	int mipmapped;
 
@@ -5752,6 +5764,19 @@ texture_sampling_parameter(
 		if (mode < GL_NEVER || mode > GL_ALWAYS)
 			break;
 		sampling->compare_func = mode;
+		return 0;
+	case GL_TEXTURE_MAX_ANISOTROPY_EXT:
+		/* A name only on a device that filters anisotropically. */
+		state = gles_state(context);
+		if (state == NULL || !state->anisotropy)
+			return 1;
+
+		/* Less than one sample, or not a number, is no value; more than the device has is kept as given. */
+		if (!(number >= 1.0f)) {
+			gles_error(context, GL_INVALID_VALUE);
+			return -1;
+		}
+		sampling->max_anisotropy = number;
 		return 0;
 	default:
 		return 1;
@@ -6194,7 +6219,7 @@ texture_get(
 	}
 
 	/* The sampling state. */
-	status = texture_sampling_get(&texture->sampling, pname, value);
+	status = texture_sampling_get(state, &texture->sampling, pname, value);
 	if (status != 0)
 		return -1;
 
@@ -6205,6 +6230,7 @@ texture_get(
 /* Reads one parameter of a sampling state as a float; nonzero when the name is not one. */
 static int
 texture_sampling_get(
+	const struct gles_state *state,
 	const struct gles_sampling *sampling,
 	GLenum pname,
 	GLfloat *value)
@@ -6237,6 +6263,12 @@ texture_sampling_get(
 		return 0;
 	case GL_TEXTURE_COMPARE_FUNC:
 		*value = (GLfloat)sampling->compare_func;
+		return 0;
+	case GL_TEXTURE_MAX_ANISOTROPY_EXT:
+		/* A name only on a device that filters anisotropically. */
+		if (state == NULL || !state->anisotropy)
+			break;
+		*value = sampling->max_anisotropy;
 		return 0;
 	default:
 		break;

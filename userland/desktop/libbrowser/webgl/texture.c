@@ -370,6 +370,89 @@ webgl_get_tex_parameter(
 }
 
 /*
+ * Sets the anisotropy of the texture bound to a target, the one float
+ * parameter of a texture (EXT_texture_filter_anisotropic).  OpenGL ES keeps
+ * it as given and holds it to the device's most when it samples.  Before the
+ * page asked for the extension the name is no parameter.
+ */
+void
+webgl_tex_parameter_anisotropy(
+	struct webgl_context *context,
+	GLenum target,
+	GLfloat value)
+{
+	struct webgl_texture *texture;
+	int lost;
+	int begun;
+
+	/* A lost context does nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return;
+
+	/* The target and the texture bound to it. */
+	texture = texture_kind_bound(context, target, "texParameter");
+	if (texture == NULL)
+		return;
+
+	/* A name of the extension, and at least one sample (a NaN is not). */
+	if (!context->anisotropic) {
+		webgl_error(context, "texParameter", GL_INVALID_ENUM, "pname is not a texture parameter");
+		return;
+	}
+	if (!(value >= 1.0f)) {
+		webgl_error(context, "texParameter", GL_INVALID_VALUE, "the anisotropy is less than 1");
+		return;
+	}
+
+	/* OpenGL ES's parameter, which it keeps. */
+	begun = webgl_context_begin(context);
+	if (begun != 0)
+		return;
+	glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, value);
+}
+
+/*
+ * Answers getTexParameter for the anisotropy of the texture bound to a
+ * target.  Returns 1 with the value; 0 for a refused question.
+ */
+int
+webgl_get_tex_parameter_anisotropy(
+	struct webgl_context *context,
+	GLenum target,
+	GLfloat *value)
+{
+	struct webgl_texture *texture;
+	int lost;
+	int begun;
+
+	/* A lost context gives nothing. */
+	lost = webgl_context_lost(context);
+	if (lost)
+		return 0;
+
+	/* The target and the texture bound to it. */
+	texture = texture_kind_bound(context, target, "getTexParameter");
+	if (texture == NULL)
+		return 0;
+
+	/* A name of the extension. */
+	if (!context->anisotropic) {
+		webgl_error(context, "getTexParameter", GL_INVALID_ENUM, "pname is not a texture parameter");
+		return 0;
+	}
+
+	/* OpenGL ES keeps the value. */
+	begun = webgl_context_begin(context);
+	if (begun != 0)
+		return 0;
+	glGetTexParameterfv(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, value);
+
+	/* Succeeded: answered. */
+	return 1;
+}
+
+/*
  * Makes every level below level 0 of the texture bound to a target.
  */
 void
