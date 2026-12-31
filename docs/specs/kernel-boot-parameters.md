@@ -334,6 +334,7 @@ not a diagnostic record and is drawn as before.
 | `usb` | the USB host controller, core and class drivers |
 | `net` | the Ethernet, Wi-Fi and Bluetooth chip drivers, USB ones included |
 | `input` | the HID input glue, HID over I2C and the input bridge: the fingers and slots of a touch pad or screen, how it is read (the USB HID driver is of `usb`) |
+| `acpi` | the ACPI driver: what it finds wrong in the firmware's AML, the events, queries and notifications that come, the devices and WMI blocks it lists, what it read of the hardware |
 | `gpu` | the nine GPU drivers above (not `boot`) |
 | `all` | every class |
 | `off` | no class (it adds nothing to a list) |
@@ -376,7 +377,7 @@ not a diagnostic record and is drawn as before.
   class `boot` (it is drawn only with `kmsg.debug=boot` or `all`):
 
   ```text
-  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0, platform 0, storage 0, usb 0, net 0, input 0); 0 records not timed
+  kmsg: init is starting: console drew 412 records, 31204 bytes in 52113 us; waited 80 us; debug port 9400 us; kept off the console 330 records, 25120 bytes (i915 330, xe 0, nvrtx 0, amdrdna 0, videocore 0, powervr 0, mali 0, ghci 0, venus 0, boot 0, hal 0, ucsi 0, platform 0, storage 0, usb 0, net 0, input 0, acpi 0); 0 records not timed
   ```
 
   The counts are totals since the log started. The first two numbers are the

@@ -3,8 +3,9 @@
 # other api-*.c) on the Linux host: with BROWSER_WASM=0 it is not
 # there; without it the checks of tests/browser-wasm/api-module.js,
 # api-instance.js, api-async.js, api-memory.js, api-table.js, api-global.js,
-# api-tag.js and api-exception.js pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
-# window, a Worker and two frames, served on 127.0.0.1.  tests/browser-wasm/clone.js
+# api-tag.js, api-exception.js and api-exception-old.js (the instructions try, catch, catch_all, throw, rethrow
+# and delegate) pass in "browser --js", and tests/browser-wasm/api-page.html passes in a window, a Worker and two
+# frames, served on 127.0.0.1.  tests/browser-wasm/clone.js
 # checks a Module's structured clone, whose memory is weighed last as well.  tests/browser-wasm/later.js
 # checks the compiling of a module away from the page's thread, and
 # tests/browser-wasm/later-end.js ends what waits for it (frames, Workers and
@@ -15,8 +16,9 @@
 # target, SHA-256 written in C is built for it, instantiated with the script's
 # functions and compared with the same C built for the host.  Last, scripts make and
 # let go of modules of 1 MiB, of instances whose imports hold their exports, of
-# memories of 1 MiB and of tables of a million items, where several times as
-# many must not take much more memory.  The environment's VM_GC_MOVE and VM_GC_BODIES
+# memories of 1 MiB and of tables of a million items, and run loops of try
+# blocks with and without throws, where several times as many must not take
+# much more memory.  The environment's VM_GC_MOVE and VM_GC_BODIES
 # are passed on to every run.  The files in WORK_DIR are written over, and none
 # is removed.
 # Last line: browser-wasm-api-host-test: PASS or FAIL.
@@ -85,6 +87,7 @@ script api-table.js 1 2 3 4 5 6 7 8 9 10 11 12 13 call share during reenter keep
 script api-global.js 14 15 16 17 18 19 20 21 22 23 24 25 share during reenter keep subclass
 script api-tag.js 1 2 3 4 5 6 7
 script api-exception.js 1 2 3 4 5 6 7 8 9
+script api-exception-old.js 1 2 3 4 5 6 7 8 9 10 11 13 j s v l n d t w r
 
 # The memory of 2 GiB is checked unless the machine refuses it.
 if grep -q '^SKIP large' "$work/api-memory.log"; then
@@ -231,9 +234,8 @@ wpt_run() {
 if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	wpt=$(cd "$WPT_JSAPI/../.." && pwd)
 
-	# The pages that must pass as many tests as they are known to pass.  Exception's basic page needs the
-	# instructions that throw and catch, and one test of its getArg page asks a RangeError for an index that Web
-	# IDL (and Chromium) refuse with a TypeError.
+	# The pages that must pass as many tests as they are known to pass.  One test of Exception's getArg page asks a
+	# RangeError for an index that Web IDL (and Chromium) refuse with a TypeError.
 	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
 	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
 	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
@@ -243,7 +245,7 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	    table/constructor:32:32 table/get-set:32:32 table/grow:18:18 table/length:4:4 table/toString:2:2 \
 	    global/constructor:60:60 global/value-get-set:68:68 global/valueOf:2:2 global/toString:2:2 \
 	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212 \
-	    exception/basic.tentative:0:5 exception/constructor.tentative:6:6 exception/getArg.tentative:4:5 \
+	    exception/basic.tentative:5:5 exception/constructor.tentative:6:6 exception/getArg.tentative:4:5 \
 	    exception/identity.tentative:1:1 exception/is.tentative:3:3 exception/toString.tentative:2:2 \
 	    tag/constructor.tentative:6:6 tag/toString.tentative:2:2; do
 		page_name=${entry%%:*}
@@ -455,6 +457,24 @@ JS
 	measure "$work/churn-tables-$1.js"
 }
 
+# A loop in a try block, run $1 times with the mask $2: it throws and catches when the count has no bit of the
+# mask, so never with -1 and every time with 0.
+tries_peak() {
+	cat >"$work/churn-tries-$1-$2.js" <<JS
+// A module that has a tag of an i32 and exports g(count, mask).
+var bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+	1, 10, 2, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 1, 0x7f, 0,
+	3, 2, 1, 0,
+	13, 3, 1, 0, 1,
+	7, 5, 1, 1, 103, 0, 0,
+	10, 35, 1, 33, 0, 0x03, 0x40, 0x06, 0x40, 0x20, 0, 0x20, 1, 0x71, 0x45, 0x04, 0x40, 0x20, 0, 0x08, 0, 0x0b,
+	0x07, 0, 0x1a, 0x0b, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x0b]);
+new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.g($1, $2);
+print('DONE');
+JS
+	measure "$work/churn-tries-$1-$2.js"
+}
+
 # Fails unless the peak of the larger count is at most half again that of the smaller.
 lifetime() {
 	what=$1
@@ -488,6 +508,8 @@ lifetime "modules (500, 2000)" "$(modules_peak 500)" "$(modules_peak 2000)"
 lifetime "instances (1000, 5000)" "$(instances_peak 1000)" "$(instances_peak 5000)"
 lifetime "memories (500, 5000)" "$(memories_peak 500)" "$(memories_peak 5000)"
 lifetime "tables (100, 1000)" "$(tables_peak 100)" "$(tables_peak 1000)"
+lifetime "tries (100000, 1000000)" "$(tries_peak 100000 -1)" "$(tries_peak 1000000 -1)"
+lifetime "throws (10000, 100000)" "$(tries_peak 10000 0)" "$(tries_peak 100000 0)"
 lifetime "clones (200, 1000)" "$(clones_peak 200)" "$(clones_peak 1000)"
 
 if [ $failures -eq 0 ]; then

@@ -170,6 +170,33 @@ A fixed button was pressed.
 .TP
 .BI "acpi: temperature sensor " name " flags " flags " " value " mC"
 A thermal zone or a device with a temperature was listed.
+.TP
+.BI "acpi: dev " path " _HID=" id
+A device of the namespace; the lines that follow are its address and its
+resources.
+.TP
+.BI "ACPI: GPE " n " (" level|edge ") #" count
+.TP
+.BI "ACPI: EC query " name " #" count
+A general purpose event or a query of the embedded controller came.
+The first eight of each are logged.
+.TP
+.BI "ACPI: Notify(" path ", " value ") has no handler"
+The firmware notified a device that no driver follows; nothing is done.
+.TP
+.B "acpi: the state of the lid cannot be read"
+The lid's closing and opening will not be seen.
+.PP
+What the driver read of the machine, the devices it lists, each event, query and
+notification that comes, and what it finds wrong in the firmware's code while
+it runs are diagnostic records of the class
+.BR acpi :
+the kernel's log always has them, and the console draws them only with
+.B kmsg.debug=acpi
+(see
+.BR zedbsd.cfg (5)).
+A table that did not load, a part that did not attach, an event, a wake or a
+soft-off that is lost, and an operation that failed are drawn as before.
 .SH SEE ALSO
 .BR system (4),
 .BR pci (4),
@@ -177,4 +204,5 @@ A thermal zone or a device with a temperature was listed.
 .BR dell-sm-boost (4),
 .BR lpss-i2c (4),
 .BR i2c-hid (4),
-.BR typec (4)
+.BR typec (4),
+.BR zedbsd.cfg (5)

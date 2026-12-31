@@ -6,7 +6,7 @@
  */
 
 /*
- * Runs the virtual console's escape-sequence reader on the host (ws228-p004).
+ * Runs the virtual console's escape-sequence reader on the host.
  *
  * It checks the cursor position with a row and a column, the graphic
  * rendition and the attribute byte it makes, that the one-parameter
@@ -124,10 +124,23 @@ test_plain_and_literal(
 	meaning = tty_csi_feed(&parser, 0x1bU);
 	test_expect(meaning == TTY_CSI_PENDING, "an escape is pending");
 
-	/* An escape followed by another letter is shown as it always was. */
+	/* An escape followed by another letter is dropped with it. */
 	meaning = tty_csi_feed(&parser, 'c');
-	test_expect(meaning == TTY_CSI_LITERAL, "ESC c is shown literally");
+	test_expect(meaning == TTY_CSI_DISCARDED, "ESC c is dropped");
 	test_expect(parser.state == TTY_CSI_GROUND, "ESC c returns to text");
+
+	/* So is one with an intermediate byte before the last. */
+	meaning = test_feed(&parser, "\033(");
+	test_expect(meaning == TTY_CSI_PENDING, "ESC ( waits for its last byte");
+	meaning = tty_csi_feed(&parser, 'B');
+	test_expect(meaning == TTY_CSI_DISCARDED, "ESC ( B is dropped");
+
+	/* A second escape starts over, and a control byte after an escape stands alone. */
+	meaning = test_feed(&parser, "\033\033[K");
+	test_expect(meaning == TTY_CSI_COMMAND && parser.command == 'K', "ESC ESC [ K is ESC [ K");
+	meaning = test_feed(&parser, "\033\n");
+	test_expect(meaning == TTY_CSI_PLAIN, "a newline after an escape is plain");
+	test_expect(parser.state == TTY_CSI_GROUND, "a newline after an escape returns to text");
 
 	/* A reset in the middle of a sequence returns to text. */
 	(void)test_feed(&parser, "\033[12");

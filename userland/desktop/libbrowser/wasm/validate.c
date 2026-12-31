@@ -109,6 +109,9 @@ static struct validate_types validate_signature_types(const struct wasm_module *
 static int validate_run(struct validator *validator);
 static int validate_step(struct validator *validator);
 static int validate_step_control(struct validator *validator);
+static int validate_step_exception(struct validator *validator);
+static int validate_step_clause(struct validator *validator);
+static int validate_tag(struct validator *validator, uint32_t tag, struct validate_types *takes);
 static int validate_step_branch(struct validator *validator);
 static int validate_br_table(struct validator *validator);
 static int validate_step_call(struct validator *validator);
@@ -752,7 +755,15 @@ validate_step(
 	case WASM_OP_IF:
 	case WASM_OP_ELSE:
 	case WASM_OP_END:
+	case WASM_OP_TRY:
 		status = validate_step_control(validator);
+		break;
+	case WASM_OP_CATCH:
+	case WASM_OP_CATCH_ALL:
+	case WASM_OP_THROW:
+	case WASM_OP_RETHROW:
+	case WASM_OP_DELEGATE:
+		status = validate_step_exception(validator);
 		break;
 	case WASM_OP_BR:
 	case WASM_OP_BR_IF:
@@ -803,7 +814,7 @@ validate_step(
 	return 0;
 }
 
-/* unreachable, nop, block, loop, if, else and end. */
+/* unreachable, nop, block, loop, if, else, try and end. */
 static int
 validate_step_control(
 	struct validator *validator)
@@ -830,6 +841,7 @@ validate_step_control(
 	case WASM_OP_BLOCK:
 	case WASM_OP_LOOP:
 	case WASM_OP_IF:
+	case WASM_OP_TRY:
 		status = validate_block_type(validator, &takes, &gives);
 		if (status != 0)
 			return status;
@@ -898,6 +910,151 @@ validate_step_control(
 	}
 
 	/* Succeeded: the instruction is valid. */
+	return 0;
+}
+
+/* throw, rethrow, delegate, and the clauses of a try: catch and catch_all. */
+static int
+validate_step_exception(
+	struct validator *validator)
+{
+	const struct validate_block *block;
+	struct validate_types takes;
+	struct validate_types gives;
+	uint32_t depth;
+	uint32_t offset;
+	uint16_t code;
+	int status;
+
+	code = validator->instruction.info->code;
+	offset = validator->instruction.offset;
+	depth = validator->instruction.index;
+
+	/* Each of these has its own rule. */
+	switch (code) {
+	case WASM_OP_CATCH:
+	case WASM_OP_CATCH_ALL:
+		status = validate_step_clause(validator);
+		if (status != 0)
+			return status;
+
+		break;
+	case WASM_OP_THROW:
+		status = validate_tag(validator, validator->instruction.index, &takes);
+		if (status != 0)
+			return status;
+
+		status = validate_pop_types(validator, takes);
+		if (status != 0)
+			return status;
+
+		validate_unreachable(validator);
+		break;
+	case WASM_OP_RETHROW:
+		if (depth >= validator->block_count)
+			return wasm_reader_fail(&validator->reader, offset, "unknown label %u", (unsigned)depth);
+
+		/* Only a block that is in a catch has an exception to throw again. */
+		block = &validator->blocks[validator->block_count - 1U - depth];
+		if (block->opcode != WASM_OP_CATCH && block->opcode != WASM_OP_CATCH_ALL)
+			return wasm_reader_fail(&validator->reader, offset, "rethrow not targeting catch or catch-all");
+
+		validate_unreachable(validator);
+		break;
+	default:
+		block = &validator->blocks[validator->block_count - 1U];
+		if (block->opcode != WASM_OP_TRY)
+			return wasm_reader_fail(&validator->reader, offset, "delegate does not match a try");
+
+		/* The label is counted among the blocks around this one, which the delegation closes. */
+		if (depth >= validator->block_count - 1U)
+			return wasm_reader_fail(&validator->reader, offset, "invalid branch depth: %u", (unsigned)depth);
+
+		status = validate_close_values(validator);
+		if (status != 0)
+			return status;
+
+		/* What it gives goes onto the block around it. */
+		gives = block->gives;
+		validator->block_count--;
+		status = validate_push_types(validator, gives);
+		if (status != 0)
+			return status;
+
+		break;
+	}
+
+	/* Succeeded: the instruction is valid. */
+	return 0;
+}
+
+/* catch and catch_all: what the try or the catch before gives ends it, and a catch begins with what its tag carries. */
+static int
+validate_step_clause(
+	struct validator *validator)
+{
+	struct validate_block *block;
+	struct validate_types takes;
+	uint32_t offset;
+	uint16_t code;
+	int status;
+
+	code = validator->instruction.info->code;
+	offset = validator->instruction.offset;
+
+	/* A clause follows the body of a try or an earlier catch, and nothing follows a catch_all. */
+	block = &validator->blocks[validator->block_count - 1U];
+	if (block->opcode == WASM_OP_CATCH_ALL) {
+		if (code == WASM_OP_CATCH)
+			return wasm_reader_fail(&validator->reader, offset, "catch after catch-all for try");
+
+		return wasm_reader_fail(&validator->reader, offset, "catch-all already present for try");
+	}
+
+	if (block->opcode != WASM_OP_TRY && block->opcode != WASM_OP_CATCH) {
+		if (code == WASM_OP_CATCH)
+			return wasm_reader_fail(&validator->reader, offset, "catch does not match a try");
+
+		return wasm_reader_fail(&validator->reader, offset, "catch-all does not match a try");
+	}
+
+	takes.types = NULL;
+	takes.count = 0U;
+	if (code == WASM_OP_CATCH) {
+		status = validate_tag(validator, validator->instruction.index, &takes);
+		if (status != 0)
+			return status;
+	}
+
+	status = validate_close_values(validator);
+	if (status != 0)
+		return status;
+
+	/* The clause starts with what the exception carries, and is reached on its own. */
+	block->opcode = code;
+	block->unreachable = 0U;
+	status = validate_push_types(validator, takes);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the clause is open. */
+	return 0;
+}
+
+/* Finds what an exception of a tag of the module carries. */
+static int
+validate_tag(
+	struct validator *validator,
+	uint32_t tag,
+	struct validate_types *takes)
+{
+	/* The tag must be one of the module's. */
+	if (tag >= validator->module->tag_count)
+		return wasm_reader_fail(&validator->reader, validator->instruction.offset, "unknown tag %u", (unsigned)tag);
+
+	*takes = validate_signature_types(validator->module, validator->module->tags[tag].type, 0);
+
+	/* Succeeded: the list. */
 	return 0;
 }
 

@@ -117,6 +117,7 @@ static void test_queries(struct gpu_share *share);
 static void test_lost(struct gpu_share *share);
 static void test_float_targets(struct gpu_share *share);
 static void test_float_blend(struct gpu_share *share);
+static void test_depth_textures(struct gpu_share *share);
 static GLint component_of(struct webgl_context *context);
 static GLint read_type_of(struct webgl_context *context);
 static int float_is(struct webgl_context *context, float red, float green, float blue, float alpha);
@@ -185,6 +186,7 @@ main(
 	test_lost(share);
 	test_float_targets(share);
 	test_float_blend(share);
+	test_depth_textures(share);
 
 	/* The end. */
 	gpu_share_close(share);
@@ -1852,4 +1854,89 @@ float_is(
 
 	/* Succeeded: it is. */
 	return 1;
+}
+
+/* Which place a depth texture completes, what its bits are, and what deleting one does (WEBGL_depth_texture). */
+static void
+test_depth_textures(
+	struct gpu_share *share)
+{
+	static const struct {
+		const char *name;
+		GLenum format;
+		GLenum type;
+		GLenum point;
+		GLint depth;
+		GLint stencil;
+	} kinds[3] = {
+		{ "DEPTH_COMPONENT shorts", GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, GL_DEPTH_ATTACHMENT, 16, 0 },
+		{ "DEPTH_COMPONENT integers", GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_DEPTH_ATTACHMENT, 24, 0 },
+		{ "DEPTH_STENCIL", GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, GL_DEPTH_STENCIL_ATTACHMENT, 24, 8 }
+	};
+	static const GLenum points[4] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT, GL_DEPTH_STENCIL_ATTACHMENT };
+	struct page page;
+	struct webgl_context *context;
+	struct webgl_object *texture;
+	struct webgl_object *colour;
+	struct webgl_object *framebuffer;
+	struct webgl_value value;
+	char name[160];
+	GLenum status;
+	unsigned kind;
+	unsigned point;
+	int error;
+
+	error = page_open(share, &page, 1, 0, 0, 1);
+	if (error != 0)
+		return;
+	context = page.context;
+	webgl_extension_enable(context, WEBGL_EXT_DEPTH_TEXTURE);
+	framebuffer = framebuffer_make(context);
+
+	for (kind = 0U; kind < 3U; kind++) {
+		texture = texture_make(context, 4, 4, kinds[kind].format, kinds[kind].type);
+		for (point = 0U; point < 4U; point++) {
+			webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, points[point], GL_TEXTURE_2D, texture, 0);
+			snprintf(name, sizeof(name), "%s at point %u records nothing", kinds[kind].name, point);
+			expect(context, GL_NO_ERROR, name);
+			status = status_of(context);
+			snprintf(name, sizeof(name), "%s at point %u", kinds[kind].name, point);
+			if (points[point] == kinds[kind].point)
+				check(status == GL_FRAMEBUFFER_COMPLETE, name);
+			else
+				check(status == GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, name);
+			if (points[point] != kinds[kind].point) {
+				webgl_clear(context, GL_DEPTH_BUFFER_BIT);
+				snprintf(name, sizeof(name), "%s at point %u takes no clear", kinds[kind].name, point);
+				expect(context, GL_INVALID_FRAMEBUFFER_OPERATION, name);
+			}
+			webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, points[point], GL_TEXTURE_2D, NULL, 0);
+		}
+
+		/* In its place: its bits, and it is a texture there. */
+		webgl_framebuffer_texture_2d(context, GL_FRAMEBUFFER, kinds[kind].point, GL_TEXTURE_2D, texture, 0);
+		snprintf(name, sizeof(name), "%s bits %d and %d", kinds[kind].name, kinds[kind].depth, kinds[kind].stencil);
+		check(bits_of(context, GL_DEPTH_BITS) == kinds[kind].depth &&
+		      bits_of(context, GL_STENCIL_BITS) == kinds[kind].stencil &&
+		      bits_of(context, GL_RED_BITS) == 0, name);
+		value = attachment_answer(context, kinds[kind].point, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+		snprintf(name, sizeof(name), "%s is a TEXTURE there", kinds[kind].name);
+		check(value.as.unsigneds[0] == GL_TEXTURE, name);
+
+		/* With a colour of the same size too, and the delete empties its place. */
+		colour = texture_make(context, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE);
+		give_texture(context, colour);
+		status = status_of(context);
+		snprintf(name, sizeof(name), "%s with a colour is complete", kinds[kind].name);
+		check(status == GL_FRAMEBUFFER_COMPLETE, name);
+		webgl_delete_texture(context, texture);
+		value = attachment_answer(context, kinds[kind].point, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+		snprintf(name, sizeof(name), "a deleted %s leaves its place", kinds[kind].name);
+		check(value.as.unsigneds[0] == GL_NONE && bits_of(context, GL_DEPTH_BITS) == 0, name);
+		give_texture(context, NULL);
+		snprintf(name, sizeof(name), "%s: the framebuffer records nothing", kinds[kind].name);
+		expect(context, GL_NO_ERROR, name);
+	}
+	check(framebuffer != NULL, "the framebuffer was made");
+	page_close(&page);
 }

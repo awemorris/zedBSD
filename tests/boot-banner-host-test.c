@@ -48,7 +48,9 @@ main(
 {
 	char release[8];
 	char id[128];
+	char line[KERN_BOOT_BANNER_LINE_MAX];
 	const char *text;
+	size_t length;
 	int drawn;
 	int error;
 	int difference;
@@ -82,6 +84,16 @@ main(
 	check(difference == 0, "the text");
 	drawn = kern_boot_banner_drawn();
 	check(!drawn, "asking for the text does not draw it");
+
+	/* The line a login shows is the text's own, and a short buffer cuts it. */
+	length = kern_boot_banner_line(line, sizeof(line));
+	difference = strncmp(line, text + 1, length);
+	check(difference == 0, "the line is in the text");
+	check(text[1U + length] == '\n', "the line is whole");
+	check(line[length] == '\0', "the line is ended");
+	length = kern_boot_banner_line(line, 7U);
+	difference = strcmp(line, "zedBSD");
+	check(length == 6U && difference == 0, "a short buffer for the line");
 
 	/* A hardware layer takes the same text and is remembered. */
 	text = kern_boot_banner_for_hal();

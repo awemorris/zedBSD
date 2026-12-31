@@ -81,10 +81,8 @@
 #define S905X5M_CONSOLE_POLL_MS	10U
 #define S905X5M_CONSOLE_DRAIN	64U
 
-/* The terminal's Enter and Delete, and what the line discipline expects. */
+/* The terminal's Enter. */
 #define S905X5M_CONSOLE_RETURN	0x0dU
-#define S905X5M_CONSOLE_DELETE	0x7fU
-#define S905X5M_CONSOLE_BACKSPACE	0x08U
 
 /*
  * The UART's registers, mapped once by drv_s905x5m_console_init() when the
@@ -262,8 +260,8 @@ uart_write(
 /*
  * Moves what the serial port received into the console.
  *
- * A terminal sends a carriage return for Enter and a delete for backspace;
- * the line discipline expects a newline and a backspace.
+ * A terminal sends a carriage return for Enter; the line discipline expects
+ * a newline.  The delete a terminal sends for backspace erases as it is.
  */
 static void
 console_input_worker(
@@ -288,13 +286,10 @@ console_input_worker(
 			if ((status & S905X5M_UART_RX_EMPTY) != 0)
 				break;
 
-			/* Takes the byte and translates Enter and backspace. */
+			/* Takes the byte and translates Enter. */
 			byte = (uint8_t)uart_read(S905X5M_UART_RX);
-			if (byte == S905X5M_CONSOLE_RETURN) {
+			if (byte == S905X5M_CONSOLE_RETURN)
 				byte = (uint8_t)'\n';
-			} else if (byte == S905X5M_CONSOLE_DELETE) {
-				byte = S905X5M_CONSOLE_BACKSPACE;
-			}
 
 			/* Hands the byte to the console's line discipline. */
 			tty_console_input_byte(byte);
