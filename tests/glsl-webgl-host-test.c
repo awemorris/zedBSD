@@ -3947,6 +3947,11 @@ test_struct_samplers(
 		  FRAGMENT_HEADER "struct S { sampler2D maps[2]; float k; };\nuniform S m;\n"
 		  "void main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(m.maps[i], vec2(m.k)); }\n",
 		  GLSL_STAGE_FRAGMENT, 2U, "m.maps", "" },
+		{ "a computed element of a member array passed to a function", 1U, NULL,
+		  FRAGMENT_HEADER "struct S { sampler2D maps[2]; float k; };\nuniform S m;\n"
+		  "vec4 pick(sampler2D s[2]) { vec4 r = vec4(0.0); for (int i = 0; i < 2; i++) r += texture2D(s[i], vec2(0.5)); return r; }\n"
+		  "void main() { gl_FragColor = pick(m.maps); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, "m.maps", "" },
 		{ "a data member at a computed subscript", 2U, NULL,
 		  "#version 300 es\nprecision mediump float;\nstruct Light { sampler2D map; vec3 color; };\nuniform Light lights[2];\n"
 		  "uniform int n;\nout vec4 colour;\nvoid main() { colour = vec4(lights[n].color, 1.0) + texture(lights[1].map, vec2(0.5)); }\n",
