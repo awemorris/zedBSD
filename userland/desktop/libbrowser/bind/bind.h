@@ -1772,6 +1772,20 @@ void bind_window_set_remote(struct bind_window *window, const struct bind_remote
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
 
 /*
+ * Writes the origins location.ancestorOrigins shows a document of an iframe:
+ * the parent's, then those the parent's own shows, nearest first, each ended
+ * by LF, with those the iframe's referrerpolicy hides as "null".  child is
+ * the document's origin.  Returns 0 or ENOMEM.
+ */
+int bind_frame_ancestor_list(const struct bind_window *parent, const struct dom_element *element, const struct bind_origin *child, struct wb_buffer *out);
+
+/* Gives a window the list its location.ancestorOrigins shows, made by bind_frame_ancestor_list on its parent's side. */
+int bind_window_set_ancestor_list(struct bind_window *window, const char *list, size_t length);
+
+/* Notes the referrerpolicy an iframe has as a load of it begins; inserted: at its insertion, for the load that follows too. */
+void bind_frame_container_note(struct dom_element *element, int inserted);
+
+/*
  * Workers (worker.c).  bind_window_set_worker gives a window the calls that
  * make workers (NULL calls: the window makes none, and has no Worker);
  * bind_worker_forget ends the workers of a window that goes.

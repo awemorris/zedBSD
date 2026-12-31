@@ -731,7 +731,7 @@ inspect_begin(
 	struct engine_window *window)
 {
 	engine_rig_gate(rig, 1);
-	CHECK(engine_window_send(window, WB_IDB_REQUEST_GET, GATE_NUMBER) == 0);
+	CHECK(engine_window_send(window, WB_IDB_REQUEST_ESTIMATE, GATE_NUMBER) == 0);
 	CHECK(engine_rig_wait_held(rig));
 }
 
@@ -821,7 +821,7 @@ test_open(void)
 	send_request(&first, WB_IDB_REQUEST_TOLD, 7, 1, NULL, 0);
 	CHECK(engine_window_barrier(&first, 8));
 
-	/* A transaction of an open connection is not carried out; of a closed one it ends aborted. */
+	/* A transaction of no store ends as unknown; one of a closed connection ends aborted. */
 	send_request(&first, WB_IDB_REQUEST_BEGIN, 9, 1, NULL, 0);
 	CHECK(engine_window_expect(&first, WB_IDB_ANSWER_ENDED, 9, WB_IDB_FAILURE_UNKNOWN));
 	send_request(&first, WB_IDB_REQUEST_CLOSE, 10, 1, NULL, 0);
@@ -1106,7 +1106,7 @@ test_databases(void)
 		/* A listing does not wait at a door: it takes a round a database, so a later request passes it. */
 		inspect_begin(&rig, &window);
 		send_request(&window, WB_IDB_REQUEST_DATABASES, 2, 0, NULL, 0);
-		send_request(&window, WB_IDB_REQUEST_GET, 3, 0, NULL, 0);
+		send_request(&window, WB_IDB_REQUEST_ESTIMATE, 3, 0, NULL, 0);
 		engine_rig_gate(&rig, 0);
 		CHECK(expect_failed(&window, GATE_NUMBER, WB_IDB_FAILURE_UNKNOWN));
 		CHECK(expect_failed(&window, 3, WB_IDB_FAILURE_UNKNOWN));

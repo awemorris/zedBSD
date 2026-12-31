@@ -29,6 +29,9 @@
 /* The longest a wait of the bench takes, in seconds. */
 #define ENGINE_RIG_WAIT_SECONDS	10
 
+/* A number no connection of a test takes. */
+#define ENGINE_WINDOW_NO_CONNECTION	UINT64_C(0xffffffff00000001)
+
 /* The most rings of which a window remembers the time. */
 #define ENGINE_WINDOW_TIMES	8
 
@@ -106,7 +109,7 @@ struct wb_idb_answer *engine_window_next(struct engine_window *window);
 /* Takes the next answer and tells whether it is this one (1) or not (0). */
 int engine_window_expect(struct engine_window *window, int kind, uint64_t number, int failure);
 
-/* Sends a GET and waits for its answer: what was sent before is handled.  Returns 1 on success. */
+/* Sends a BEGIN of no connection and waits for its end: what was sent before is handled.  Returns 1 on success. */
 int engine_window_barrier(struct engine_window *window, uint64_t number);
 
 /* Waits until the ring was called count times; returns 1, or 0 when it was not in time. */

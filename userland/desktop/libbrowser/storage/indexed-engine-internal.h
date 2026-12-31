@@ -30,7 +30,7 @@
  *    version); it holds one use of its database and goes once it is closed
  *    and has no transaction.
  *  - A session is one transaction as the client sees it, from BEGIN (or the
- *    change of version) to the ENDED answer.
+ *    change of version) to the ENDED answer (storage/indexed-session.c).
  */
 
 #ifndef KEILAND_BROWSER_STORAGE_INDEXED_ENGINE_INTERNAL_H
@@ -41,6 +41,7 @@
 #include "storage/indexed-engine.h"
 #include "storage/indexed-io.h"
 #include "storage/indexed-message.h"
+#include "storage/indexed-request.h"
 #include "storage/indexed-site.h"
 #include "storage/indexed-transaction.h"
 
@@ -78,6 +79,11 @@ struct idb_session {
 	struct wb_vector scope;			/* uint32_t, the ids of the stores */
 	struct idb_mail *waiting_head;		/* the requests not yet carried out */
 	struct idb_mail *waiting_tail;
+	struct wb_idb_answer *answer;		/* of the first of them while it is done in steps */
+	struct wb_idb_request_run run;		/* how far that one got */
+	uint64_t turn;				/* the engine's turn it last had */
+	int started;				/* its transaction was opened */
+	int commit;				/* COMMIT was received: nothing more is taken for it */
 	struct wb_idb_transaction *transaction;	/* NULL until it starts, and once committed or aborted */
 	struct wb_idb_answer *ended;		/* the ENDED answer, made before it was needed */
 	int finished;				/* the commit is done: result says how */
@@ -152,6 +158,7 @@ struct wb_idb_engine {
 	struct idb_mail *backlog_head;		/* read and not yet handled */
 	struct idb_mail *backlog_tail;
 	struct idb_door *doors;
+	uint64_t turns;				/* the requests of transactions given a turn so far */
 	struct idb_listing *listings_head;
 	struct idb_listing *listings_tail;
 };
@@ -200,5 +207,22 @@ void idb_connection_close(struct idb_connection *connection);
 
 /* Drops the waiting requests of a client that left and closes its connections. */
 void idb_door_client_left(struct wb_idb_client *client);
+
+/*
+ * The transactions (storage/indexed-session.c).  Accept takes over a mail of
+ * a transaction (BEGIN, COMMIT, ABORT and every request in one).  Work goes
+ * on until the deadline and returns 1 when more can be done at once.
+ */
+void idb_session_accept(struct wb_idb_engine *engine, struct idb_mail *mail);
+int idb_sessions_work(struct wb_idb_engine *engine, uint64_t deadline_ms);
+
+/* Ends a transaction that was not handed to the store to commit; its ENDED tells the failure. */
+void idb_session_abort(struct idb_session *session, int failure);
+
+/* Aborts the transactions of a client that left, but those it asked to commit. */
+void idb_sessions_client_left(struct wb_idb_client *client);
+
+/* Gives the number of transactions asked to commit that have not ended: what a close waits for. */
+size_t idb_sessions_committing(const struct wb_idb_engine *engine);
 
 #endif
