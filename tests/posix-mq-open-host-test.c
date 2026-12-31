@@ -19,6 +19,10 @@
  * The longest name, "/" and KERN_POSIX_MQ_NAME_MAX characters, is checked
  * for a caller that is not the superuser, and a longer one is refused.
  *
+ * posix_mq_describe, which the system device uses to list the named queues,
+ * is checked too: the message counts and byte sums, the longest name, a
+ * queue unlinked while open, empty slots and the end of the table.
+ *
  * Build and run from the top of the tree with
  * tests/posix-mq-open-host-test.sh.
  *
@@ -537,6 +541,147 @@ test_long_name(void)
 	test_clean("long names");
 }
 
+/* Sends a message of the given text on an open queue, without the descriptor table. */
+static void
+test_send(struct file *file, const char *text)
+{
+	struct kern_posix_mq_xfer xfer;
+	struct posix_mq_timing timing;
+	int error;
+
+	memset(&xfer, 0, sizeof(xfer));
+	memset(&timing, 0, sizeof(timing));
+	xfer.buffer = (uint64_t)(uintptr_t)text;
+	xfer.length = strlen(text);
+	error = mq_send_file(file, &xfer, &timing);
+	test_expect_int(error, 0, "describe: send a message");
+}
+
+/* Creates a queue and hands back its open file, which the caller closes. */
+static struct file *
+test_create(const char *name, const struct kern_posix_mq_attr *attr)
+{
+	intptr_t result;
+
+	result = test_open(name, O_RDWR | O_CREAT | O_EXCL, attr);
+	test_expect(result >= 0, "describe: created a queue");
+	return test_committed;
+}
+
+/* Returns the slot whose description has the given name, or -1. */
+static int
+test_slot_of(const char *name)
+{
+	struct system_mqueue_info info;
+	uint32_t index;
+	int error;
+
+	for (index = 0U; index < KERN_POSIX_MQ_SLOTS; index++) {
+		error = posix_mq_describe(index, &info);
+		if (error == 0 && strcmp(info.name, name) == 0)
+			return (int)index;
+	}
+	return -1;
+}
+
+/*
+ * posix_mq_describe: /alpha holds "abc" and "hello" (2 messages, 8 bytes),
+ * /beta "seven!!" (1 message, 7 bytes), a queue with the longest name none,
+ * and /gone is unlinked while open.
+ */
+static void
+test_describe(void)
+{
+	static const struct kern_posix_mq_attr first = {0, 5, 16, 0};
+	static const struct kern_posix_mq_attr second = {0, 3, 64, 0};
+	static char longest[KERN_POSIX_MQ_NAME_MAX + 2U];
+	struct system_mqueue_info info;
+	struct file *alpha, *beta, *wide, *gone;
+	uint32_t index;
+	unsigned listed, empty;
+	int error;
+	int slot;
+
+	memset(longest, 'z', sizeof(longest) - 1U);
+	longest[0] = '/';
+	alpha = test_create("/alpha", &first);
+	beta = test_create("/beta", &second);
+	wide = test_create(longest, &first);
+	gone = test_create("/gone", &first);
+	test_send(alpha, "abc");
+	test_send(alpha, "hello");
+	test_send(beta, "seven!!");
+	test_send(gone, "x");
+	test_expect_int(test_unlink("/gone"), 0, "describe: unlink an open queue");
+
+	/* Only the three named queues are listed; every other slot is empty. */
+	listed = 0U;
+	empty = 0U;
+	for (index = 0U; index < KERN_POSIX_MQ_SLOTS; index++) {
+		error = posix_mq_describe(index, &info);
+		if (error == 0)
+			listed++;
+		else if (error == ENXIO)
+			empty++;
+	}
+	test_expect_int((intptr_t)listed, 3, "describe: three queues listed");
+	test_expect_int((intptr_t)empty, (intptr_t)KERN_POSIX_MQ_SLOTS - 3, "describe: the other slots are empty");
+	test_expect_int(test_slot_of("/gone"), -1, "describe: an unlinked queue is not listed");
+	test_expect(test_slot_of(longest) >= 0, "describe: the longest name is listed whole");
+
+	/* The first queue's description. */
+	slot = test_slot_of("/alpha");
+	test_expect(slot >= 0, "describe: /alpha is listed");
+	if (slot >= 0) {
+		memset(&info, 0xa5, sizeof(info));
+		error = posix_mq_describe((uint32_t)slot, &info);
+		test_expect_int(error, 0, "describe: /alpha");
+		test_expect_int(info.index, slot, "describe: index");
+		test_expect_int(info.version, KERN_SYSTEM_MQUEUE_VERSION, "describe: version");
+		test_expect_int(info.struct_size, sizeof(info), "describe: struct_size");
+		test_expect_int(info.uid, 1000, "describe: uid");
+		test_expect_int(info.gid, 1000, "describe: gid");
+		test_expect_int(info.mode, 0600, "describe: mode");
+		test_expect_int(info.messages, 2, "describe: messages");
+		test_expect_int(info.maximum_messages, 5, "describe: maximum messages");
+		test_expect_int(info.message_size, 16, "describe: message size");
+		test_expect_int((intptr_t)info.used_bytes, 8, "describe: used bytes, 3 + 5");
+		test_expect_int(info.reserved0, 0, "describe: reserved0");
+		test_expect(info.reserved[0] == 0U && info.reserved[3] == 0U, "describe: reserved words");
+		test_expect(info.name[sizeof(info.name) - 1U] == '\0', "describe: nothing is left over after the name");
+	}
+
+	/* The second queue's description. */
+	slot = test_slot_of("/beta");
+	test_expect(slot >= 0, "describe: /beta is listed");
+	if (slot >= 0) {
+		error = posix_mq_describe((uint32_t)slot, &info);
+		test_expect_int(error, 0, "describe: /beta");
+		test_expect_int(info.messages, 1, "describe: messages of /beta");
+		test_expect_int((intptr_t)info.used_bytes, 7, "describe: used bytes of /beta");
+		test_expect_int(info.maximum_messages, 3, "describe: maximum messages of /beta");
+		test_expect_int(info.message_size, 64, "describe: message size of /beta");
+	}
+
+	/* The end of the table. */
+	error = posix_mq_describe(KERN_POSIX_MQ_SLOTS, &info);
+	test_expect_int(error, ENOENT, "describe: past the last slot");
+	error = posix_mq_describe(UINT32_MAX, &info);
+	test_expect_int(error, ENOENT, "describe: far past the last slot");
+	test_expect_int(sysv_ipc_lock.held, 0, "describe: the lock is released");
+
+	/* Gives everything back. */
+	file_close(alpha);
+	file_close(beta);
+	file_close(wide);
+	file_close(gone);
+	test_expect_int(test_unlink("/alpha"), 0, "describe: unlink /alpha");
+	test_expect_int(test_unlink("/beta"), 0, "describe: unlink /beta");
+	test_expect_int(test_unlink(longest), 0, "describe: unlink the longest name");
+	test_clean("after describe");
+	test_expect_int((intptr_t)test_allocs, (intptr_t)test_frees, "describe: every allocation was freed");
+}
+
 int
 main(void)
 {
@@ -549,6 +694,7 @@ main(void)
 
 	test_cases();
 	test_long_name();
+	test_describe();
 	if (test_failures != 0U) {
 		printf("posix-mq-open-host-test: FAIL %u/%u\n", test_failures, test_total);
 		return 1;

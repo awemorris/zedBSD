@@ -823,6 +823,47 @@ _Static_assert(offsetof(struct system_block_info, reserved) == 492U,
 #define KERN_SYSTEM_GET_BLOCK                                               \
 	_IOWR(KERN_SYSTEM_IOC_GROUP, 29, struct system_block_info)
 
+/*
+ * One named POSIX message queue.
+ *
+ * This interface is for the base ls commands and is not a stable ABI.
+ *
+ * The caller sets index (a slot of the name table, 0 to
+ * KERN_POSIX_MQ_SLOTS - 1 of <uapi/posix-mq.h>), version
+ * (KERN_SYSTEM_MQUEUE_VERSION), and struct_size, with all other fields
+ * zero.  ENXIO is an empty slot, ENOENT the end.  A queue that was
+ * unlinked has no name and is not listed.  messages is the number of
+ * queued messages and used_bytes the sum of their lengths; no message is
+ * given.  name holds "/", the longest name and the closing NUL.  Every
+ * field has a fixed width so one layout serves ILP32 and LP64 processes.
+ */
+#define KERN_SYSTEM_MQUEUE_VERSION	1U
+#define KERN_SYSTEM_MQUEUE_NAME_MAX	264U
+
+struct system_mqueue_info {
+	uint32_t index;
+	uint32_t version;
+	uint32_t struct_size;
+	uint32_t uid;
+	uint32_t gid;
+	uint32_t mode;
+	uint32_t messages;
+	uint32_t reserved0;
+	int64_t maximum_messages;
+	int64_t message_size;
+	uint64_t used_bytes;
+	char name[KERN_SYSTEM_MQUEUE_NAME_MAX];
+	uint32_t reserved[4];
+};
+
+_Static_assert(sizeof(struct system_mqueue_info) == 336U,
+    "message queue table ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_mqueue_info, name) == 56U,
+    "message queue table name offset is an ABI contract");
+
+#define KERN_SYSTEM_GET_MQUEUE                                              \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 30, struct system_mqueue_info)
+
 #ifdef __cplusplus
 }
 #endif
