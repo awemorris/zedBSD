@@ -42,5 +42,13 @@ int wgsl_validate_control(struct wgsl_validator *validator, uint32_t severity_wo
 
 /* The steps, in the order they are run. */
 int wgsl_flow_validate(struct wgsl_validator *validator);
+int wgsl_attributes_validate(struct wgsl_validator *validator);
+
+/* A group, binding or location: a constant i32 or u32 that is not negative (attribute.c). */
+int wgsl_attribute_index(struct wgsl_validator *validator, uint32_t attribute, int64_t *value);
+
+/* The attributes of input and output, and the locations inside one structure (attribute-io.c). */
+int wgsl_attribute_io(struct wgsl_validator *validator, uint32_t node, uint32_t type);
+int wgsl_attribute_locations(struct wgsl_validator *validator, uint32_t structure);
 
 #endif

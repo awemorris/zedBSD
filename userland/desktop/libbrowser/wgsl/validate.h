@@ -182,4 +182,7 @@ struct wgsl_validated {
 int wgsl_module_validate(const struct wgsl_checked *checked, struct wgsl_validated **validated, struct wgsl_error *error);
 void wgsl_validated_free(struct wgsl_validated *validated);
 
+/* What the attributes of a PARAMETER, a RESULT or a MEMBER say, or NULL when it has none of input and output (attribute-io.c). */
+const struct wgsl_io_attributes *wgsl_io_attributes_of(const struct wgsl_validated *validated, uint32_t node);
+
 #endif
