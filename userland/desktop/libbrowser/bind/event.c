@@ -2634,6 +2634,8 @@ bind_event_init_mouse(
  * Copies the pointer of a trusted event into it, in the CSS pixels of the window the event is fired in (the host's
  * places and distances count the window's device pixels); the place on the screen is the place in the viewport, as the
  * window sits at the screen's origin.  A MouseEvent and a WheelEvent tell whole pixels of them, which their getters make.
+ * The movement is the step between the whole CSS pixels of the two places, so that the steps of the moves add up to
+ * the change of the place.
  */
 void
 bind_event_set_mouse(
@@ -2653,6 +2655,10 @@ bind_event_set_mouse(
 	event->mouse.delta_y /= zoom;
 	event->screen_x = event->mouse.client_x;
 	event->screen_y = event->mouse.client_y;
+
+	/* How far the pointer went since the move before. */
+	event->movement_x = (int32_t)(floor(mouse->client_x / zoom) - floor((mouse->client_x - mouse->movement_x) / zoom));
+	event->movement_y = (int32_t)(floor(mouse->client_y / zoom) - floor((mouse->client_y - mouse->movement_y) / zoom));
 }
 
 /*

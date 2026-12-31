@@ -1384,6 +1384,8 @@ resource_create_sampler(
 		sampler->unnormalized = info.unnormalizedCoordinates;
 		sampler->compare_enable = info.compareEnable;
 		sampler->compare_op = info.compareOp;
+		sampler->anisotropy_enable = info.anisotropyEnable;
+		kern_memcpy(&sampler->max_anisotropy, &info.maxAnisotropy, sizeof(sampler->max_anisotropy));
 	}
 
 	/* Publishes the sampler and answers. */
