@@ -3167,6 +3167,10 @@ list_backdrop_before(
 	turns = list_box_turns(box);
 	if (turns)
 		return 0;
+
+	/* So does a mask's group that only masks and fades: it is drawn onto the page, and its backdrop is masked there. */
+	if (!list_filter_grouped(box) && !(walk->blends != 0 && list_box_blends(box)) && !list_box_isolates(walk, box) && list_mask_grouped(walk, box))
+		return 0;
 	return 1;
 }
 
@@ -16110,6 +16114,10 @@ list_mask_solid(
 
 	/* A mask of several layers, or of an operator, a clip, an origin or a mode of its own, is not tiled into the color. */
 	if (box->style->mask_more != NULL)
+		return 0;
+
+	/* A backdrop filter is masked too, which only the mask of a group does. */
+	if (box->style->backdrop_filter_count != 0)
 		return 0;
 
 	/* A <mask> element's drawing covers more than the color (it is not tiled into it). */
