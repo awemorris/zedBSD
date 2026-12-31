@@ -2302,6 +2302,7 @@ int gles_texture_sync(struct gles_state *state, struct gles_texture *texture);
 void gles_texture_used(struct gles_state *state, struct gles_texture *texture);
 void gles_record_level_copies(VkCommandBuffer command, VkImage from, VkImage to, VkImageAspectFlags aspects, uint32_t count,
 			      const VkImageCopy *copies);
+void gles_record_copy(VkCommandBuffer command, const struct gles_read *source, VkImage to, const VkImageCopy *region);
 void gles_texture_touch(struct gles_state *state, struct gles_texture *texture, uint32_t face, uint32_t level, const struct gles_dirty *box);
 void gles_textures_update(struct gles_state *state);
 int gles_texture_complete(struct gles_texture *texture, const struct gles_sampling *sampling);

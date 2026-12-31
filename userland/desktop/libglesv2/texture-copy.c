@@ -8,7 +8,8 @@
 /*
  * The copies between images OpenGL ES makes on the device, without the CPU
  * and without waiting for it: a texture's levels newer there, from the image
- * before into the one made again.
+ * before into the one made again, and a framebuffer's pixels into a level of
+ * a texture (glCopyTexImage2D, glCopyTexSubImage2D).
  */
 
 #include <string.h>
@@ -39,6 +40,34 @@ gles_record_level_copies(
 	/* At rest again, until it is let go. */
 	copy_barrier(command, from, aspects, 0U, VK_REMAINING_MIP_LEVELS, 0U, VK_REMAINING_ARRAY_LAYERS,
 		     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+/*
+ * Records the copy of a rectangle of the image a framebuffer object is read
+ * from into a level of a texture's image, both at rest before and after.
+ */
+void
+gles_record_copy(
+	VkCommandBuffer command,
+	const struct gles_read *source,
+	VkImage to,
+	const VkImageCopy *region)
+{
+	const VkImageSubresourceLayers *into;
+
+	/* The source's level and layer to be read, the texture's to be written. */
+	into = &region->dstSubresource;
+	copy_barrier(command, source->image, VK_IMAGE_ASPECT_COLOR_BIT, source->level, 1U, source->layer, 1U,
+		     source->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+	copy_barrier(command, to, VK_IMAGE_ASPECT_COLOR_BIT, into->mipLevel, 1U, into->baseArrayLayer, 1U,
+		     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+	vkCmdCopyImage(command, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, region);
+
+	/* Both at rest again. */
+	copy_barrier(command, source->image, VK_IMAGE_ASPECT_COLOR_BIT, source->level, 1U, source->layer, 1U,
+		     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, source->layout);
+	copy_barrier(command, to, VK_IMAGE_ASPECT_COLOR_BIT, into->mipLevel, 1U, into->baseArrayLayer, 1U,
+		     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 /* Records a change of the layout of levels and layers of an image, after everything recorded before and ahead of everything after. */
