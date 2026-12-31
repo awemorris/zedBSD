@@ -78,6 +78,12 @@ int rf_smb_queue_error(int error);
 int rf_smb_path(const struct rf_smb_server *server, struct rf_call *call, const char *path, char *full, size_t size);
 
 
+/* smb.c: says that the connection was lost, when nothing said why. */
+void rf_smb_lost_words(struct rf_call *call);
+
+/* smb-write.c: the table's write. */
+int rf_smb_write(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
+
 /* smb-read.c: the table's read. */
 int rf_smb_read(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, uint64_t length, int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size), void *context, uint64_t *end);
 

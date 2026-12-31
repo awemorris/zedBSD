@@ -14,7 +14,7 @@
  * leads to, in a list as in a look.  Names are given to the caller with no
  * lock held.
  *
- * The read of a file is in smb-read.c.
+ * The read of a file is in smb-read.c, its write in smb-write.c.
  */
 
 #include "userland/desktop/remotefiles/smb.h"
@@ -56,7 +56,6 @@ static int smb_list(void *server, struct rf_call *call, const char *path, int (*
 static int smb_look(void *server, struct rf_call *call, const char *path, int follow, struct rf_info *info);
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
-static int smb_write(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
 static int smb_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
 static int smb_flush(void *server, struct rf_call *call, struct rf_file *file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
@@ -84,7 +83,7 @@ const struct rf_backend rf_smb_backend = {
 	smb_read_link,
 	smb_open_file,
 	rf_smb_read,
-	smb_write,
+	rf_smb_write,
 	smb_resize,
 	smb_flush,
 	smb_close_file,
@@ -96,7 +95,6 @@ const struct rf_backend rf_smb_backend = {
 	smb_space
 };
 
-static void smb_lost_words(struct rf_call *call);
 static int smb_queue(struct smb_client *client, uint32_t tree, const struct rf_smb_request *request, uint32_t *id);
 static int smb_answer(struct rf_smb_ask *base, const struct smb_client_reply *reply);
 static void smb_answer_release(struct rf_smb_ask *base);
@@ -154,6 +152,18 @@ rf_smb_dead(
 
 	/* Succeeded: the connection works. */
 	return 0;
+}
+
+/*
+ * Says that the connection was lost, when nothing said why.
+ */
+void
+rf_smb_lost_words(
+	struct rf_call *call)
+{
+	/* The first words are the server's own, which stay. */
+	if (call->detail[0] == '\0')
+		(void)snprintf(call->detail, sizeof(call->detail), "%s", "connection lost");
 }
 
 /*
@@ -231,7 +241,7 @@ rf_smb_request(
 	/* A connection that ended gets nothing more. */
 	error = rf_smb_dead(server);
 	if (error != 0) {
-		smb_lost_words(call);
+		rf_smb_lost_words(call);
 		return error;
 	}
 
@@ -285,7 +295,7 @@ rf_smb_request(
 
 	/* The connection that went away has no words of its own here. */
 	if (error == ENOTCONN)
-		smb_lost_words(call);
+		rf_smb_lost_words(call);
 
 	/* Succeeded or not: whether the server answered. */
 	return error;
@@ -627,28 +637,6 @@ smb_open_file(
 	return 0;
 }
 
-/* Writes nothing: the backend reads only. */
-static int
-smb_write(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	uint64_t offset,
-	const void *bytes,
-	size_t size)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)offset;
-	(void)bytes;
-	(void)size;
-
-	/* Reports that nothing may be written. */
-	return EROFS;
-}
-
 /* Changes no size. */
 static int
 smb_resize(
@@ -883,16 +871,6 @@ smb_space(
 
 	/* Succeeded: the space. */
 	return 0;
-}
-
-/* Says that the connection was lost, when nothing said why. */
-static void
-smb_lost_words(
-	struct rf_call *call)
-{
-	/* The first words are the server's own, which stay. */
-	if (call->detail[0] == '\0')
-		(void)snprintf(call->detail, sizeof(call->detail), "%s", "connection lost");
 }
 
 /* Queues one request on the client. */

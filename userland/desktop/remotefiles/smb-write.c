@@ -1,0 +1,369 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The changes of the SMB backend (smb.h): the write of a file, with up to 16
+ * WRITEs under way.  The server takes a range it may write only in part, and
+ * the rest is sent again before anything after it counts.  After a refusal no
+ * more WRITE is sent, and every one under way is waited for, so that none
+ * reaches the server after what the caller does next.  A WRITE that went and
+ * was not answered may still be carried out, and the call says so.
+ */
+
+#include "userland/desktop/remotefiles/smb.h"
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The most WRITEs one write keeps under way. */
+#define SMB_WRITE_AHEAD		16U
+
+/* One past the last offset a file can have. */
+#define SMB_WRITE_LIMIT		((uint64_t)1 << 63)
+
+/* One WRITE under way; the client copies the bytes when it is queued. */
+struct smb_write_ask {
+	struct rf_smb_ask ask;
+	uint64_t offset;
+	uint32_t want;			/* of the range this one stands for */
+	uint32_t asked;			/* by the request: less than want when credits are short */
+	uint32_t written;		/* that the server took */
+	uint32_t status;
+	int garbled;			/* the answer could not be read, so what it did is not known */
+};
+
+/*
+ * What one write carries: the ring of WRITEs under way, head first, and the
+ * range and bytes of the caller.  Used by one thread with the connection's
+ * lock held.
+ */
+struct smb_writing {
+	struct rf_smb_server *server;
+	struct rf_file *file;
+	struct smb_write_ask *ring[SMB_WRITE_AHEAD];
+	unsigned head;
+	unsigned count;
+	uint32_t piece;			/* the server's largest write */
+	const uint8_t *bytes;		/* the caller's, of the range from start */
+	uint64_t start;			/* of the range to write */
+	uint64_t next;			/* the first byte not asked for yet */
+	uint64_t stop;			/* one past the range */
+};
+
+static int smb_write_fill(struct smb_writing *writing, struct rf_call *call);
+static int smb_write_rest(struct smb_writing *writing, struct rf_call *call, uint64_t offset, uint32_t length);
+static int smb_write_queue(struct smb_writing *writing, uint64_t offset, uint32_t length, struct smb_write_ask **ask);
+static int smb_write_reply(struct rf_smb_ask *base, const struct smb_client_reply *reply);
+
+/*
+ * Writes all of a range, with several WRITEs under way.
+ */
+int
+rf_smb_write(
+	void *server,
+	struct rf_call *call,
+	struct rf_file *file,
+	uint64_t offset,
+	const void *bytes,
+	size_t size)
+{
+	struct rf_smb_server *place;
+	struct smb_writing writing;
+	struct smb_client_facts facts;
+	struct smb_write_ask *ask;
+	uint64_t position;
+	uint32_t missing;
+	int answer;
+	int refused;
+	int unknown;
+	int ended;
+	int error;
+
+	/* An empty range asks the server nothing, and a connection that ended gets nothing. */
+	if (size == 0)
+		return 0;
+	place = server;
+	error = rf_smb_dead(place);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* A range past the last place a file has cannot be written. */
+	if (offset > SMB_WRITE_LIMIT || (uint64_t)size > SMB_WRITE_LIMIT - offset)
+		return EFBIG;
+
+	/* Starts with an empty ring. */
+	memset(&writing, 0, sizeof(writing));
+	writing.server = place;
+	writing.file = file;
+	writing.bytes = bytes;
+	writing.start = offset;
+	writing.next = offset;
+	writing.stop = offset + size;
+
+	/* Sends ahead and takes the answers in the order they were asked. */
+	rf_smb_lock(place->smb);
+
+	smb_client_facts(rf_smb_client(place->smb), &facts);
+	writing.piece = facts.write_max;
+	if (writing.piece == 0)
+		writing.piece = SMB_CLIENT_IO_MAX;
+	refused = 0;
+	error = 0;
+	for (;;) {
+		/* Ends once every byte was asked for and answered. */
+		if (writing.count == 0 && writing.next >= writing.stop)
+			break;
+
+		/* While nothing was refused and the call goes on, the ring is filled again. */
+		if (refused == 0) {
+			error = rf_call_ended(call);
+			if (error != 0)
+				break;
+			error = smb_write_fill(&writing, call);
+		}
+
+		/* A WRITE that could not be queued refuses the write too, unless nothing more can be waited for. */
+		if (error != 0) {
+			ended = rf_call_ended(call);
+			if (error == ENOTCONN || ended != 0)
+				break;
+			refused = error;
+			error = 0;
+		}
+
+		/* Nothing under way has nothing to wait for. */
+		if (writing.count == 0)
+			break;
+
+		/* The oldest WRITE is the first that may fail. */
+		ask = writing.ring[writing.head];
+		answer = rf_smb_ask_wait(&ask->ask, call);
+		if (ask->ask.wait.done == 0) {
+			error = answer;
+			break;
+		}
+
+		/* The answered WRITE leaves the ring. */
+		writing.head = (writing.head + 1U) % SMB_WRITE_AHEAD;
+		writing.count--;
+		if (ask->garbled != 0)
+			call->unsure = 1;
+
+		/* Where it got to, and what of its range was not taken. */
+		position = ask->offset + ask->written;
+		missing = 0;
+		if (ask->written < ask->want)
+			missing = ask->want - ask->written;
+
+		/* A success that took nothing would not end. */
+		if (answer == 0 && ask->written == 0)
+			answer = EIO;
+		if (answer == 0) {
+			/* The file is now at least this long, and the line is known to work. */
+			if (file->info.size < position)
+				file->info.size = position;
+			rf_call_progress(call);
+		} else if (refused == 0) {
+			/* The first refusal in the order of the range is the one told. */
+			refused = answer;
+			(void)rf_smb_status(call, ask->status, answer);
+		}
+
+		rf_smb_ask_leave(&ask->ask);
+
+		/* The rest of a range taken in part goes next. */
+		if (refused == 0 && missing != 0)
+			error = smb_write_rest(&writing, call, position, missing);
+	}
+
+	/* Leaves the WRITEs still under way; one not answered may have been done. */
+	unknown = 0;
+	while (writing.count != 0) {
+		ask = writing.ring[writing.head];
+		if (ask->ask.wait.done == 0)
+			unknown = 1;
+
+		/* Lets go of it; its answer is thrown away. */
+		rf_smb_ask_leave(&ask->ask);
+		writing.head = (writing.head + 1U) % SMB_WRITE_AHEAD;
+		writing.count--;
+	}
+
+	rf_smb_unlock(place->smb);
+
+	if (unknown != 0)
+		call->unsure = 1;
+
+	/* Reports the refusal, or why the answers did not all come. */
+	if (refused != 0)
+		return refused;
+	if (error == ENOTCONN)
+		rf_smb_lost_words(call);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every byte is on the server. */
+	return 0;
+}
+
+/*
+ * Queues the WRITEs of a range while the ring has a place.  A write with none
+ * under way waits for room; one with some waits for its own answers.
+ */
+static int
+smb_write_fill(
+	struct smb_writing *writing,
+	struct rf_call *call)
+{
+	struct smb_write_ask *ask;
+	uint64_t left;
+	uint32_t length;
+	int error;
+
+	/* Sends the next pieces. */
+	while (writing->count < SMB_WRITE_AHEAD && writing->next < writing->stop) {
+		/* A piece is the server's size, or what is left. */
+		left = writing->stop - writing->next;
+		length = writing->piece;
+		if (left < length)
+			length = (uint32_t)left;
+		error = smb_write_queue(writing, writing->next, length, &ask);
+		if (error == EAGAIN && writing->count != 0)
+			break;
+		if (error == EAGAIN) {
+			error = rf_smb_again(writing->server->smb, call);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Ends the filling on a WRITE that could not be sent. */
+		if (error != 0)
+			return error;
+
+		/* A piece short of credits leaves the rest to the next one. */
+		ask->want = ask->asked;
+		writing->ring[(writing->head + writing->count) % SMB_WRITE_AHEAD] = ask;
+		writing->count++;
+		writing->next += ask->asked;
+	}
+
+	/* Succeeded: at least one is under way. */
+	return 0;
+}
+
+/* Puts a WRITE of what an answer left out at the head of the ring, so that it is taken next. */
+static int
+smb_write_rest(
+	struct smb_writing *writing,
+	struct rf_call *call,
+	uint64_t offset,
+	uint32_t length)
+{
+	struct smb_write_ask *ask;
+	int error;
+
+	/* Waits while there is no room; the answers of the others make it. */
+	for (;;) {
+		error = smb_write_queue(writing, offset, length, &ask);
+		if (error != EAGAIN)
+			break;
+		error = rf_smb_again(writing->server->smb, call);
+		if (error != 0)
+			break;
+	}
+
+	/* Ends the write when the rest could not be asked for. */
+	if (error != 0)
+		return error;
+
+	/* The head's place was just freed. */
+	writing->head = (writing->head + SMB_WRITE_AHEAD - 1U) % SMB_WRITE_AHEAD;
+	writing->ring[writing->head] = ask;
+	writing->count++;
+
+	/* Succeeded: it is under way. */
+	return 0;
+}
+
+/* Queues one WRITE of a range, standing for the whole of it; EAGAIN when the client has no room. */
+static int
+smb_write_queue(
+	struct smb_writing *writing,
+	uint64_t offset,
+	uint32_t length,
+	struct smb_write_ask **ask)
+{
+	struct rf_smb_ask *base;
+	struct smb_write_ask *made;
+	struct rf_smb *smb;
+	const uint8_t *from;
+	size_t size;
+	int error;
+
+	/* Makes the request. */
+	smb = writing->server->smb;
+	error = rf_smb_ask_new(smb, sizeof(*made), smb_write_reply, &base);
+	if (error != 0)
+		return error;
+	made = (struct smb_write_ask *)base;
+	made->offset = offset;
+	made->want = length;
+
+	/* Queues it on the file's handle; the client copies the bytes and may take fewer. */
+	size = length;
+	from = writing->bytes + (size_t)(offset - writing->start);
+	error = smb_client_write(rf_smb_client(smb), &writing->file->handle, offset, from, &size, &base->id);
+	if (error != 0) {
+		rf_smb_ask_leave(base);
+		error = rf_smb_queue_error(error);
+		return error;
+	}
+
+	/* Sends it off. */
+	made->asked = (uint32_t)size;
+	rf_smb_ask_queued(base);
+
+	/* Succeeded: it is under way. */
+	*ask = made;
+	return 0;
+}
+
+/* Keeps what a WRITE told, on the link's thread. */
+static int
+smb_write_reply(
+	struct rf_smb_ask *base,
+	const struct smb_client_reply *reply)
+{
+	struct smb_write_ask *ask;
+	int refused;
+
+	/* A refusal is kept for the caller's words. */
+	ask = (struct smb_write_ask *)base;
+	ask->status = reply->status;
+	if (reply->status != 0) {
+		refused = smb_status_errno(reply->status);
+		if (refused == 0)
+			refused = EIO;
+		return refused;
+	}
+
+	/* An answer that could not be read, or says more than was asked, tells nothing. */
+	if (reply->error != 0 || reply->size > ask->asked) {
+		ask->garbled = 1;
+		return EIO;
+	}
+
+	ask->written = (uint32_t)reply->size;
+
+	/* Succeeded: the caller counts them. */
+	return 0;
+}

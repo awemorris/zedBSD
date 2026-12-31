@@ -67,7 +67,7 @@ build() {
 			-c "$root/$file" -o "$o"
 		objects="$objects $o"
 	done
-	for file in "$rf/link.c" "$rf/call.c" "$rf/smb-link.c" "$rf/smb-connect.c" "$rf/smb.c" "$rf/smb-read.c" "$rf/smb-browse.c" \
+	for file in "$rf/link.c" "$rf/call.c" "$rf/smb-link.c" "$rf/smb-connect.c" "$rf/smb.c" "$rf/smb-read.c" "$rf/smb-write.c" "$rf/smb-browse.c" \
 		"$root/tests/remote-smb-host-test.c" "$root/tests/smb-client-link.c"; do
 		o=$out/$variant/$(basename "$file" .c).o
 		# shellcheck disable=SC2086
