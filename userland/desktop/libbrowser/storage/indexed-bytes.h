@@ -11,6 +11,7 @@
  * Integers of a fixed size are little-endian.  A varint holds seven bits in
  * each byte, lowest first, the top bit set while more follow; only the
  * shortest form is accepted.  A run is a varint length and that many bytes.
+ * A text is a varint number of UTF-16 units and two bytes for each.
  *
  * Everything here is pure C over base/ and libc: no threads, no clocks, no
  * global state.  Readers trust nothing: every length is checked against the
@@ -48,5 +49,18 @@ int wb_idb_varint_read(const unsigned char *bytes, size_t length, size_t *at, ui
 
 /* Reads a run at *at, moving *at past it; *run points into bytes.  Returns 0 or EINVAL. */
 int wb_idb_run_read(const unsigned char *bytes, size_t length, size_t *at, const unsigned char **run, size_t *run_length);
+
+/*
+ * Appends a text, whatever its units (a surrogate without its pair stays).
+ * Returns 0, EINVAL or ENOMEM; on failure out's length is unchanged.
+ */
+int wb_idb_text_append(struct wb_buffer *out, const struct wb_units *text);
+
+/*
+ * Reads a text at *at, moving *at past it, and appends its units to text.
+ * The number of units is compared with the bytes that remain before memory is
+ * taken.  Returns 0, EINVAL or ENOMEM.
+ */
+int wb_idb_text_read(const unsigned char *bytes, size_t length, size_t *at, struct wb_units *text);
 
 #endif

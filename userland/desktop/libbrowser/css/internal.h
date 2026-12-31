@@ -1202,17 +1202,46 @@ struct css_condition {
 	int unknown;
 };
 
+/* A reader's answer for a leaf it made of a group that has something in it it cannot read: the condition is unknown. */
+#define CSS_CONDITION_PARTLY (-1)
+
 /*
  * Reads a whole group (parentheses or a function) into a leaf in the arena:
- * 0, EINVAL for one it does not understand, or ENOMEM.  A leaf may not point
- * at the tokens, which do not outlive the reading.  A token copied into a leaf
- * keeps its text in the tokenizer's arena, so the leaf's arena must be that one
- * or one that lives no longer.
+ * 0, CSS_CONDITION_PARTLY, EINVAL for one it does not understand, or ENOMEM.
+ * A leaf may not point at the tokens, which do not outlive the reading.  A
+ * token copied into a leaf keeps its text in the tokenizer's arena, so the
+ * leaf's arena must be that one or one that lives no longer.
  */
 typedef int (*css_condition_reader)(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
 
 /* Answers for a leaf: 1 when it holds, 0 when it does not, -1 when that is unknown. */
 typedef int (*css_condition_test)(void *context, const void *leaf);
+
+/* The forms a query inside style() takes. */
+enum css_style_form {
+	CSS_STYLE_NAMED,
+	CSS_STYLE_DECLARED,
+	CSS_STYLE_RANGE
+};
+
+/* One query inside style(): the tokens are those it was read from, or a copy of them. */
+struct css_style_query {
+	int form;
+	/* Written in parentheses of its own. */
+	int grouped;
+	/* The sides: the name; the name and the value; or the two or three values of a range (without the spaces around them). */
+	const struct css_token *sides[3];
+	size_t counts[3];
+	/* A range's comparisons, as css_range_compare takes them. */
+	int comparisons;
+	int comparison[2];
+};
+
+/* Reads tokens as one query inside style() (--x, --x: value or a range), pointing into them; 0, or EINVAL when they are none. */
+int css_style_query_read(const struct css_token *tokens, size_t count, struct css_style_query *query);
+
+/* Tells whether left stands to right as a comparison of a range says. */
+int css_range_compare(double left, int comparison, double right);
 
 /* The word in front of a media query. */
 enum css_media_restrictor {
@@ -1910,8 +1939,14 @@ struct css_custom_metrics {
 	float root_line_height;
 	float viewport_width;
 	float viewport_height;
-	/* The writing mode is a vertical one (vi and vb). */
+	/* The writing mode is a vertical one (vi, vb, cqi and cqb). */
 	int vertical;
+	/*
+	 * One axis of the size the container-relative units are measured against (vertical: the height), asked only for a value
+	 * that has one (NULL: such a value is not computed).
+	 */
+	float (*query_size)(void *context, int vertical);
+	void *query_context;
 	/* The engine that measures a font for ch, ex, cap and ic and the root's for rch, rex, rcap and ric (NULL: ratios of the em), and the zoom the lengths above are divided by. */
 	struct css_engine *engine;
 	float zoom;

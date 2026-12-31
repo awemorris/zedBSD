@@ -95,6 +95,9 @@ struct webgpu_session {
 	struct webgpu_limits limits;
 	struct wb_vector devices;	/* struct webgpu_device *: those that are not over */
 	struct wb_vector waits;		/* struct webgpu_wait: what waits for a serial, in the order it was asked */
+	struct wb_vector shapes;	/* the group layout shapes in use, ordered (layout-shape.c) */
+	struct wb_vector modules;	/* struct webgpu_module *: not looked at yet, in the order they were made, each held */
+	uint64_t next_shape;		/* the last shape number given out */
 	uint64_t next_id;
 	uint64_t completed;
 	uint8_t lost;
@@ -111,6 +114,10 @@ void webgpu_session_release(struct webgpu_session *session);
 void webgpu_session_lose(struct webgpu_session *session, const char *text);
 void webgpu_session_reply(struct webgpu_session *session, struct webgpu_reply *reply);
 void webgpu_session_forget(struct webgpu_session *session, const struct webgpu_device *device);
+
+/* The modules whose reading is not looked at yet (module.c). */
+void webgpu_session_settle(struct webgpu_session *session);
+void webgpu_session_unsettled_drop(struct webgpu_session *session);
 
 /* The waits for the GPU (wait.c), and the queue's onSubmittedWorkDone. */
 int webgpu_session_wait(struct webgpu_session *session, const struct webgpu_wait *wait);

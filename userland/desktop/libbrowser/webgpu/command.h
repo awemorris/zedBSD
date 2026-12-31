@@ -1,0 +1,339 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The commands of the stream: each is an operation of the device layer with
+ * its arguments.  The page's thread puts them with webgpu_client_put (see
+ * client.h) and the device's thread runs them with webgpu_dispatch.
+ *
+ * A pointer in a command points one level deep: to a tail of the record (see
+ * stream.h), to an object handle, or to a block of memory the command owns.  A
+ * block is freed when its command has run or is dropped.
+ *
+ * A new call of the device layer takes one operation here, one payload and one
+ * row of the table in dispatch.c.
+ */
+
+#ifndef KEILAND_BROWSER_WEBGPU_COMMAND_H
+#define KEILAND_BROWSER_WEBGPU_COMMAND_H
+
+#include "webgpu/buffer.h"
+#include "webgpu/copy.h"
+#include "webgpu/device.h"
+#include "webgpu/encoder.h"
+#include "webgpu/group.h"
+#include "webgpu/layout-object.h"
+#include "webgpu/module.h"
+#include "webgpu/sampler.h"
+#include "webgpu/session.h"
+#include "webgpu/stream.h"
+#include "webgpu/texture-object.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The operations; the value is the index of the row of the table. */
+enum webgpu_op {
+	WEBGPU_OP_RELEASE,
+	WEBGPU_OP_LABEL,
+	WEBGPU_OP_ADAPTER,
+	WEBGPU_OP_DEVICE,
+	WEBGPU_OP_DEVICE_DESTROY,
+	WEBGPU_OP_ERRORS_PUSH,
+	WEBGPU_OP_ERRORS_POP,
+	WEBGPU_OP_QUEUE_DONE,
+	WEBGPU_OP_BUFFER,
+	WEBGPU_OP_BUFFER_MAP,
+	WEBGPU_OP_BUFFER_MAP_REFUSE,
+	WEBGPU_OP_BUFFER_UNMAP,
+	WEBGPU_OP_BUFFER_DESTROY,
+	WEBGPU_OP_WRITE_BUFFER,
+	WEBGPU_OP_TEXTURE,
+	WEBGPU_OP_TEXTURE_DESTROY,
+	WEBGPU_OP_VIEW,
+	WEBGPU_OP_SAMPLER,
+	WEBGPU_OP_QUERY_SET,
+	WEBGPU_OP_QUERY_SET_DESTROY,
+	WEBGPU_OP_GROUP_LAYOUT,
+	WEBGPU_OP_PIPELINE_LAYOUT,
+	WEBGPU_OP_GROUP,
+	WEBGPU_OP_ENCODER,
+	WEBGPU_OP_ENCODER_FINISH,
+	WEBGPU_OP_COPY_BUFFER,
+	WEBGPU_OP_CLEAR_BUFFER,
+	WEBGPU_OP_DEBUG_PUSH,
+	WEBGPU_OP_DEBUG_POP,
+	WEBGPU_OP_DEBUG_MARKER,
+	WEBGPU_OP_SUBMIT,
+	WEBGPU_OP_MODULE,
+	WEBGPU_OP_MODULE_INFO,
+	WEBGPU_OP_COPY_BUFFER_TEXTURE,
+	WEBGPU_OP_COPY_TEXTURE_BUFFER,
+	WEBGPU_OP_COPY_TEXTURE,
+	WEBGPU_OP_RESOLVE_QUERIES,
+	WEBGPU_OP_WRITE_TEXTURE,
+	WEBGPU_OP_COUNT
+};
+
+/* Memory from malloc that a command takes over. */
+struct webgpu_block {
+	void *bytes;
+	uint64_t size;
+};
+
+/* The last hold of the page on a handle. */
+struct webgpu_command_release {
+	struct webgpu_object *object;
+};
+
+/* A new label of an object; the label is a tail. */
+struct webgpu_command_label {
+	struct webgpu_object *object;
+	const char *label;
+};
+
+/* requestAdapter. */
+struct webgpu_command_adapter {
+	uint64_t promise;
+};
+
+/* requestDevice; the limits, the text of their names and the label are tails. */
+struct webgpu_command_device {
+	struct webgpu_device *device;
+	uint64_t token;
+	uint64_t promise;
+	struct webgpu_device_descriptor descriptor;
+};
+
+/* GPUDevice.destroy. */
+struct webgpu_command_device_destroy {
+	struct webgpu_device *device;
+};
+
+/* pushErrorScope. */
+struct webgpu_command_errors_push {
+	struct webgpu_device *device;
+	enum webgpu_error filter;
+};
+
+/* popErrorScope and onSubmittedWorkDone, which only answer a promise. */
+struct webgpu_command_promise {
+	struct webgpu_device *device;
+	uint64_t promise;
+};
+
+/* createBuffer; the label is a tail. */
+struct webgpu_command_buffer {
+	struct webgpu_device *device;
+	struct webgpu_buffer *buffer;
+	struct webgpu_buffer_descriptor descriptor;
+};
+
+/* mapAsync. */
+struct webgpu_command_buffer_map {
+	struct webgpu_buffer *buffer;
+	uint32_t mode;
+	uint64_t offset;
+	uint64_t size;
+	uint64_t promise;
+};
+
+/* unmap, with the bytes of a mapping for writing; and the error of a mapAsync the page's side refused, and destroy, which only name a buffer. */
+struct webgpu_command_buffer_unmap {
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+	struct webgpu_block data;
+};
+
+struct webgpu_command_buffer_name {
+	struct webgpu_buffer *buffer;
+};
+
+/* writeBuffer; the bytes are a block of the command. */
+struct webgpu_command_write_buffer {
+	struct webgpu_device *device;
+	struct webgpu_buffer *buffer;
+	uint64_t offset;
+	struct webgpu_block data;
+};
+
+/* createTexture; the view formats, which the putter bounds, and the label are tails. */
+struct webgpu_command_texture {
+	struct webgpu_device *device;
+	struct webgpu_texture *texture;
+	struct webgpu_texture_descriptor descriptor;
+};
+
+/* GPUTexture.destroy. */
+struct webgpu_command_texture_destroy {
+	struct webgpu_texture *texture;
+};
+
+/* createView; the label is a tail. */
+struct webgpu_command_view {
+	struct webgpu_texture *texture;
+	struct webgpu_view *view;
+	struct webgpu_view_descriptor descriptor;
+};
+
+/* createSampler; the label is a tail. */
+struct webgpu_command_sampler {
+	struct webgpu_device *device;
+	struct webgpu_sampler *sampler;
+	struct webgpu_sampler_descriptor descriptor;
+};
+
+/* createQuerySet; the label is a tail. */
+struct webgpu_command_query_set {
+	struct webgpu_device *device;
+	struct webgpu_query_set *query_set;
+	struct webgpu_query_set_descriptor descriptor;
+};
+
+/* GPUQuerySet.destroy. */
+struct webgpu_command_query_set_destroy {
+	struct webgpu_query_set *query_set;
+};
+
+/* createBindGroupLayout; the entries, which the putter bounds, and the label are tails. */
+struct webgpu_command_group_layout {
+	struct webgpu_device *device;
+	struct webgpu_group_layout *layout;
+	struct webgpu_group_layout_descriptor descriptor;
+};
+
+/* createPipelineLayout; the handles of the group layouts and the label are tails. */
+struct webgpu_command_pipeline_layout {
+	struct webgpu_device *device;
+	struct webgpu_pipeline_layout *layout;
+	struct webgpu_pipeline_layout_descriptor descriptor;
+};
+
+/*
+ * createBindGroup; the values, which the putter bounds and which hold the
+ * handles of the resources, and the label are tails.
+ */
+struct webgpu_command_group {
+	struct webgpu_device *device;
+	struct webgpu_group *group;
+	struct webgpu_group_layout *layout;
+	const struct webgpu_binding_value *values;
+	uint32_t count;
+	const char *label;
+};
+
+/* createCommandEncoder; the label is a tail. */
+struct webgpu_command_encoder {
+	struct webgpu_device *device;
+	struct webgpu_encoder *encoder;
+	const char *label;
+};
+
+/* finish; the label of the command buffer is a tail. */
+struct webgpu_command_finish {
+	struct webgpu_encoder *encoder;
+	struct webgpu_commands *commands;
+	const char *label;
+};
+
+/* copyBufferToBuffer; has_size is 0 for a size left out. */
+struct webgpu_command_copy_buffer {
+	struct webgpu_encoder *encoder;
+	struct webgpu_buffer *source;
+	struct webgpu_buffer *target;
+	uint64_t source_offset;
+	uint64_t target_offset;
+	uint64_t size;
+	uint8_t has_size;
+};
+
+/* clearBuffer; has_size is 0 for a size left out. */
+struct webgpu_command_clear_buffer {
+	struct webgpu_encoder *encoder;
+	struct webgpu_buffer *target;
+	uint64_t offset;
+	uint64_t size;
+	uint8_t has_size;
+};
+
+/* pushDebugGroup, popDebugGroup and insertDebugMarker, of any recorder; the labels have no effect and are left out. */
+struct webgpu_command_debug {
+	struct webgpu_recorder *recorder;
+};
+
+/* submit; the handles of the command buffers are a tail. */
+struct webgpu_command_submit {
+	struct webgpu_device *device;
+	struct webgpu_commands *const *commands;
+	uint32_t count;
+};
+
+/* createShaderModule; the label is a tail, the source a block of the command which the module takes over. */
+struct webgpu_command_module {
+	struct webgpu_device *device;
+	struct webgpu_module *module;
+	const char *label;
+	struct webgpu_block source;
+};
+
+/* getCompilationInfo. */
+struct webgpu_command_module_info {
+	struct webgpu_module *module;
+	uint64_t promise;
+};
+
+/* copyBufferToTexture and copyTextureToBuffer: the two sides are named by the operation. */
+struct webgpu_command_copy_texel {
+	struct webgpu_encoder *encoder;
+	struct webgpu_buffer_place buffer;
+	struct webgpu_texture_place texture;
+	struct webgpu_extent size;
+};
+
+/* copyTextureToTexture. */
+struct webgpu_command_copy_texture {
+	struct webgpu_encoder *encoder;
+	struct webgpu_texture_place source;
+	struct webgpu_texture_place target;
+	struct webgpu_extent size;
+};
+
+/* resolveQuerySet. */
+struct webgpu_command_resolve {
+	struct webgpu_encoder *encoder;
+	struct webgpu_query_set *query_set;
+	struct webgpu_buffer *target;
+	uint64_t offset;
+	uint32_t first;
+	uint32_t count;
+};
+
+/* writeTexture; the bytes are a block of the command, whose size the write takes as its data's. */
+struct webgpu_command_write_texture {
+	struct webgpu_device *device;
+	struct webgpu_texture_write write;
+	struct webgpu_block data;
+};
+
+/*
+ * What the stream needs to know of an operation: the size of its payload, what
+ * runs it, where in the payload its block is (-1 for none), and whether it is
+ * one the device's thread must have at once.
+ */
+struct webgpu_command_info {
+	size_t size;
+	void (*run)(struct webgpu_session *session, void *command);
+	int block;
+	uint8_t flush;
+};
+
+/* The table of the operations and running the chunks (dispatch.c). */
+const struct webgpu_command_info *webgpu_command_info(enum webgpu_op op);
+void webgpu_dispatch(struct webgpu_session *session, struct webgpu_chunk *chunk);
+void webgpu_chunk_discard(struct webgpu_chunk *chunk);
+
+#endif

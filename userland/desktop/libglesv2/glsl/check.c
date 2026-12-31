@@ -20,6 +20,7 @@
 
 #include "internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -144,6 +145,9 @@ static void check_block(struct glsl_shader *shader, struct glsl_node *node, int 
 static void check_scoped(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_condition(struct glsl_shader *shader, struct glsl_node *condition);
 static void check_loop(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
+static struct glsl_symbol *check_loop_index(const struct glsl_node *init);
+static uint32_t check_loop_rounds(const struct glsl_node *node, const struct glsl_symbol *index);
+static double check_number(const struct glsl_constant *constant);
 static void check_switch(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_jump(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_return(struct glsl_shader *shader, struct glsl_node *node);
@@ -3163,7 +3167,11 @@ check_loop(
 	struct glsl_node *node,
 	struct check_breakables *breakables)
 {
+	struct glsl_symbol *index;
 	int es100;
+
+	/* The loop's rounds are not known until its parts say so. */
+	node->rounds = UINT32_MAX;
 
 	/* The loop is breakable while its body is checked. */
 	if (breakables->count == CHECK_MAX_BREAKABLE)
@@ -3180,6 +3188,13 @@ check_loop(
 			(void)check_expression(shader, node->child[2]);
 		breakables->kinds[breakables->count++] = CHECK_BREAKABLE_LOOP;
 
+		/* A web page's loop is counted by its index, unless the body writes it. */
+		index = NULL;
+		if (shader->webgl != 0U)
+			index = check_loop_index(node->child[0]);
+		if (index != NULL)
+			index->written = 0U;
+
 		/* In OpenGL ES 1.00 the body's block opens no scope of its own, so it cannot declare the init's name again. */
 		es100 = check_es100(shader);
 		if (es100 && node->child[3]->kind == GLSL_N_BLOCK) {
@@ -3187,6 +3202,12 @@ check_loop(
 		} else {
 			check_scoped(shader, node->child[3], breakables);
 		}
+
+		/* The rounds its head allows, when only the head wrote the index. */
+		if (index != NULL && !index->written)
+			node->rounds = check_loop_rounds(node, index);
+		if (index != NULL)
+			index->written = 1U;
 	} else if (node->kind == GLSL_N_WHILE) {
 		check_condition(shader, node->child[0]);
 		breakables->kinds[breakables->count++] = CHECK_BREAKABLE_LOOP;
@@ -3200,6 +3221,164 @@ check_loop(
 	/* The loop ends. */
 	breakables->count--;
 	check_pop_scope(shader);
+}
+
+/*
+ * Returns the index a for loop can be counted by: the one int or float
+ * scalar its init declares with a constant; NULL when there is none.
+ */
+static struct glsl_symbol *
+check_loop_index(
+	const struct glsl_node *init)
+{
+	const struct glsl_node *variable;
+	const struct glsl_type *type;
+
+	/* A declaration of exactly one variable. */
+	if (init == NULL || init->kind != GLSL_N_DECLARATION)
+		return NULL;
+	variable = init->child[1];
+	if (variable == NULL || variable->next != NULL || variable->symbol == NULL)
+		return NULL;
+
+	/* Starting at a constant. */
+	if (variable->child[1] == NULL || variable->child[1]->constant == NULL)
+		return NULL;
+
+	/* An int or a float scalar. */
+	type = variable->symbol->type;
+	if (type->kind != GLSL_KIND_SCALAR || (type->base != GLSL_BASE_INT && type->base != GLSL_BASE_FLOAT))
+		return NULL;
+
+	/* Succeeded: the index. */
+	return variable->symbol;
+}
+
+/*
+ * Returns the most rounds of a for loop whose condition compares its index
+ * with a constant and whose expression steps it by a constant, or
+ * UINT32_MAX when the head does not tell them or the loop may not end.
+ */
+static uint32_t
+check_loop_rounds(
+	const struct glsl_node *node,
+	const struct glsl_symbol *index)
+{
+	const struct glsl_node *condition;
+	const struct glsl_node *step;
+	const struct glsl_constant *value;
+	double start;
+	double bound;
+	double delta;
+	double span;
+	double stride;
+	double rounds;
+	double last;
+	double reach;
+	unsigned integer;
+	unsigned op;
+
+	/* The condition compares the index, on its left, with a constant. */
+	condition = node->child[1];
+	step = node->child[2];
+	if (condition == NULL || step == NULL || condition->kind != GLSL_N_BINARY)
+		return UINT32_MAX;
+	if (condition->child[0]->kind != GLSL_N_IDENTIFIER || condition->child[0]->symbol != index)
+		return UINT32_MAX;
+	value = condition->child[1]->constant;
+	if (value == NULL || value->type != index->type)
+		return UINT32_MAX;
+	integer = index->type->base == GLSL_BASE_INT;
+	bound = check_number(value);
+	start = check_number(node->child[0]->child[1]->child[1]->constant);
+
+	/* The expression steps it by one, or by a constant. */
+	delta = 0.0;
+	if (step->kind == GLSL_N_PREINC || step->kind == GLSL_N_POSTINC) {
+		delta = 1.0;
+	} else if (step->kind == GLSL_N_PREDEC || step->kind == GLSL_N_POSTDEC) {
+		delta = -1.0;
+	} else if (step->kind == GLSL_N_ASSIGN && (step->op == GLSL_P_ADD_ASSIGN || step->op == GLSL_P_SUB_ASSIGN)) {
+		value = step->child[1]->constant;
+		if (value == NULL || value->type != index->type)
+			return UINT32_MAX;
+		delta = check_number(value);
+		if (step->op == GLSL_P_SUB_ASSIGN)
+			delta = -delta;
+	}
+	if (delta == 0.0 || step->child[0]->kind != GLSL_N_IDENTIFIER || step->child[0]->symbol != index)
+		return UINT32_MAX;
+
+	/* A float step too small beside the values may be rounded away, and then the index never moves. */
+	reach = fabs(delta) * 65536.0;
+	if (!integer && (!(fabs(start) <= reach) || !(fabs(bound) <= reach)))
+		return UINT32_MAX;
+
+	/* "==" holds once at most. */
+	op = condition->op;
+	span = bound - start;
+	if (op == GLSL_P_EQ) {
+		if (span != 0.0)
+			return 0U;
+		return 1U;
+	}
+
+	/* "!=" ends only when an int index lands on the bound. */
+	if (op == GLSL_P_NE) {
+		rounds = span / delta;
+		last = floor(rounds);
+		if (!integer || !(rounds >= 0.0) || rounds != last)
+			return UINT32_MAX;
+	} else {
+		/* The four orders, with a falling loop turned into a rising one. */
+		stride = delta;
+		if (op == GLSL_P_GT || op == GLSL_P_GE) {
+			span = -span;
+			stride = -delta;
+		} else if (op != GLSL_P_LT && op != GLSL_P_LE) {
+			return UINT32_MAX;
+		}
+
+		/* A condition false at the start runs no round; a step away from the bound never ends. */
+		if (!(span >= 0.0) || (span == 0.0 && (op == GLSL_P_LT || op == GLSL_P_GT)))
+			return 0U;
+		if (!(stride > 0.0))
+			return UINT32_MAX;
+
+		/* An int's rounds exactly; a float's sums drift, so one more. */
+		if (!integer) {
+			rounds = ceil(span / stride) + 1.0;
+		} else if (op == GLSL_P_LT || op == GLSL_P_GT) {
+			rounds = ceil(span / stride);
+		} else {
+			rounds = floor(span / stride) + 1.0;
+		}
+	}
+
+	/* An int index that would pass its range wraps, and the loop goes on. */
+	last = start + rounds * delta;
+	if (integer && (last > (double)INT32_MAX || last < (double)INT32_MIN))
+		return UINT32_MAX;
+
+	/* As many rounds as are counted. */
+	if (!(rounds < (double)UINT32_MAX))
+		return UINT32_MAX;
+
+	/* Succeeded: the rounds. */
+	return (uint32_t)rounds;
+}
+
+/* Returns the number of a scalar int or float constant. */
+static double
+check_number(
+	const struct glsl_constant *constant)
+{
+	/* An int's. */
+	if (constant->type->base == GLSL_BASE_INT)
+		return (double)constant->values[0].i;
+
+	/* Succeeded: a float's. */
+	return (double)constant->values[0].f;
 }
 
 /* Checks a switch: an integer selector, constant case labels of its type, one default. */

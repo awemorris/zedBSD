@@ -243,10 +243,8 @@ mail_tidy(
 	tidy.now = now;
 	tidy.cancel = cancel;
 
-	/* The changes the window has put are taken into the queue first. */
-	error = ol_queue_take(queue, NULL);
-	if (error == 0)
-		error = tidy_work(&tidy);
+	/* The steps, each looking first at what the window has put. */
+	error = tidy_work(&tidy);
 	held_clear(&tidy.held);
 	set_free(&tidy.found);
 	set_free(&tidy.removed);
@@ -412,6 +410,14 @@ held_collect(
 
 	memset(held, 0, sizeof(*held));
 
+	/*
+	 * What the window has put is taken into the queue first, where a change
+	 * that cannot be read is told from none; ol_incoming_each passes over it.
+	 */
+	error = ol_queue_take(tidy->queue, NULL);
+	if (error != 0)
+		return error;
+
 	/* The changes of the queue, in their order. */
 	after = 0U;
 	for (;;) {
@@ -427,7 +433,7 @@ held_collect(
 			return error;
 	}
 
-	/* Those the window has put and the queue has not taken yet. */
+	/* Those the window has put since. */
 	incoming.db = tidy->db;
 	incoming.held = held;
 	incoming.error = 0;
