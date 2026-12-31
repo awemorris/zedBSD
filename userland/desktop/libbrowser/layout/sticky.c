@@ -40,7 +40,9 @@ static void sticky_follow(struct layout_box *box, const struct layout_box *stick
 static int sticky_edge(const struct css_length *length, layout_unit size, layout_unit *result);
 static layout_unit sticky_clamp(layout_unit shift, layout_unit low, layout_unit high);
 static layout_unit sticky_margin(const struct layout_box *box, int side);
-static struct layout_box *sticky_limit_box(struct layout_box *box);
+static struct layout_box *sticky_limit_box(const struct layout_box *box);
+static void sticky_limit_edges(const struct layout_box *box, const struct layout_box *block, layout_unit *left, layout_unit *right, layout_unit *top, layout_unit *bottom);
+static void sticky_rooms(layout_unit start, layout_unit end, layout_unit limit_start, layout_unit limit_end, layout_unit *low, layout_unit *high);
 static const struct layout_box *sticky_scrollport(const struct layout_box *block);
 static void sticky_axis(layout_unit start, layout_unit end, layout_unit port_start, layout_unit port_end, const struct css_length *lead, const struct css_length *trail, layout_unit limit_start, layout_unit limit_end, layout_unit *shift);
 
@@ -331,14 +333,7 @@ layout_sticky_apply(
 		/* Where the border box would be without the move or its own translation (which is added to where it sticks), and the room its containing block's content box less its margins gives. */
 		natural_x = box->x - box->sticky_dx - box->transform_dx;
 		natural_y = box->y - box->sticky_dy - box->transform_dy;
-		left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
-		right = left + block->width;
-		top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
-		bottom = top + block->height;
-		left += sticky_margin(box, CSS_LEFT);
-		right -= sticky_margin(box, CSS_RIGHT);
-		top += sticky_margin(box, CSS_TOP);
-		bottom -= sticky_margin(box, CSS_BOTTOM);
+		sticky_limit_edges(box, block, &left, &right, &top, &bottom);
 		dx = 0;
 		dy = 0;
 		sticky_axis(natural_x,
@@ -393,6 +388,63 @@ layout_sticky_apply(
 		moved = 1;
 	}
 	return moved;
+}
+
+/*
+ * Gives where a sticky box stands and how far it may move along one axis (the
+ * horizontal one when horizontal is nonzero), as the pass moves it.  Positions
+ * are those of the laid out tree with the move and the translation of the box
+ * itself taken out; the move of a box around it is in them still.  Returns 0
+ * for a box the pass does not move on the axis.
+ */
+int
+layout_sticky_limits(
+	const struct layout_box *box,
+	int horizontal,
+	struct layout_sticky_limits *limits)
+{
+	const struct layout_box *block;
+	layout_unit left;
+	layout_unit right;
+	layout_unit top;
+	layout_unit bottom;
+	layout_unit unused;
+	int lead;
+	int trail;
+
+	/* Only the boxes the pass moves, once it has resolved their offsets. */
+	if (box->style->position != CSS_POSITION_STICKY || box->out_of_flow || !box->used_inset_known)
+		return 0;
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK)
+		return 0;
+	lead = horizontal ? CSS_LEFT : CSS_TOP;
+	trail = horizontal ? CSS_RIGHT : CSS_BOTTOM;
+	block = sticky_limit_box(box);
+	if (block == NULL)
+		return 0;
+
+	/* The offsets of the axis, and the scrollport they are against. */
+	memset(limits, 0, sizeof(*limits));
+	limits->has_lead = sticky_edge(&box->style->offset[lead], 0, &unused);
+	limits->has_trail = sticky_edge(&box->style->offset[trail], 0, &unused);
+	if (!limits->has_lead && !limits->has_trail)
+		return 0;
+	limits->lead = box->used_inset[lead];
+	limits->trail = box->used_inset[trail];
+	limits->port = sticky_scrollport(block);
+
+	/* The border box where the flow put it, and the room its containing block's content box less its margins gives. */
+	sticky_limit_edges(box, block, &left, &right, &top, &bottom);
+	if (horizontal) {
+		limits->start = box->x - box->sticky_dx - box->transform_dx;
+		limits->end = limits->start + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+		sticky_rooms(limits->start, limits->end, left, right, &limits->low, &limits->high);
+	} else {
+		limits->start = box->y - box->sticky_dy - box->transform_dy;
+		limits->end = limits->start + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		sticky_rooms(limits->start, limits->end, top, bottom, &limits->low, &limits->high);
+	}
+	return 1;
 }
 
 /* Moves the boxes placed by an anchor inside a sticky box (and not themselves inside it) with it. */
@@ -718,15 +770,53 @@ sticky_axis(
 {
 	layout_unit inset;
 	layout_unit moved;
+	layout_unit low;
+	layout_unit high;
 
 	moved = 0;
 	if (sticky_edge(trail, port_end - port_start, &inset) && end > port_end - inset)
 		moved = port_end - inset - end;
 	if (sticky_edge(lead, port_end - port_start, &inset) && start + moved < port_start + inset)
 		moved = port_start + inset - start;
-	if (moved != 0)
-		moved = sticky_clamp(moved, limit_start - start < 0 ? limit_start - start : 0, limit_end - end > 0 ? limit_end - end : 0);
+	if (moved != 0) {
+		sticky_rooms(start, end, limit_start, limit_end, &low, &high);
+		moved = sticky_clamp(moved, low, high);
+	}
 	*shift = moved;
+}
+
+/* How far back and on the limits let a box from start to end move (never less than not at all). */
+static void
+sticky_rooms(
+	layout_unit start,
+	layout_unit end,
+	layout_unit limit_start,
+	layout_unit limit_end,
+	layout_unit *low,
+	layout_unit *high)
+{
+	*low = limit_start - start < 0 ? limit_start - start : 0;
+	*high = limit_end - end > 0 ? limit_end - end : 0;
+}
+
+/* The edges of the containing block's content box less a sticky box's margins. */
+static void
+sticky_limit_edges(
+	const struct layout_box *box,
+	const struct layout_box *block,
+	layout_unit *left,
+	layout_unit *right,
+	layout_unit *top,
+	layout_unit *bottom)
+{
+	*left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	*right = *left + block->width;
+	*top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	*bottom = *top + block->height;
+	*left += sticky_margin(box, CSS_LEFT);
+	*right -= sticky_margin(box, CSS_RIGHT);
+	*top += sticky_margin(box, CSS_TOP);
+	*bottom -= sticky_margin(box, CSS_BOTTOM);
 }
 
 /* The margin a sticky box keeps from its containing block's content box: an auto one counts as none. */
@@ -748,7 +838,7 @@ sticky_margin(
  */
 static struct layout_box *
 sticky_limit_box(
-	struct layout_box *box)
+	const struct layout_box *box)
 {
 	struct layout_box *up;
 	int display;

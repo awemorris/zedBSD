@@ -15557,7 +15557,8 @@ static const char prelude_source_54[] =
 	"      }\n"
 	"      target = targetOf(anim);\n"
 	"      if (anim._parked === null) {\n"
-	"        if (anim._pending === 0 && target !== null && !NODE_IS_CONNECTED(target)) park(anim);\n"
+	"        // One still pending on a timeline with no time waits with its target, so that it goes with it.\n"
+	"        if ((anim._pending === 0 || now === null) && target !== null && !NODE_IS_CONNECTED(target)) park(anim);\n"
 	"        else nativeShow(anim);\n"
 	"      }\n"
 	"    }\n"
@@ -15680,9 +15681,9 @@ static const char prelude_source_54[] =
 	"      release(anim);\n"
 	"      if (anim._timer) CLEAR_TIMEOUT(anim._timer);\n"
 	"      anim._timer = 0;\n"
-	"      anim._timeline = next;\n"
-	"      if (time !== null && (from || scroll)) time = length > 0 ? time / length * animTotal(anim) : 0;\n";
+	"      anim._timeline = next;\n";
 static const char prelude_source_55[] =
+	"      if (time !== null && (from || scroll)) time = length > 0 ? time / length * animTotal(anim) : 0;\n"
 	"      held = anim._state !== 'running' || (!scroll && anim._hold !== null);\n"
 	"      anim._auto = false;\n"
 	"      if (held) {\n"
@@ -16042,10 +16043,10 @@ static const char prelude_source_55[] =
 	"      }\n"
 	"      updatePlaybackRate(playbackRate) {\n"
 	"        var rate = +playbackRate, now, time;\n"
-	"        if (!NUMBER_IS_FINITE(rate)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');\n"
-	"        if (this._cssKind === 0) { cssAnimUpdateRate(this, rate); return; }\n"
-	"        if (this._cssKind >= 0) return;\n";
+	"        if (!NUMBER_IS_FINITE(rate)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');\n";
 static const char prelude_source_56[] =
+	"        if (this._cssKind === 0) { cssAnimUpdateRate(this, rate); return; }\n"
+	"        if (this._cssKind >= 0) return;\n"
 	"        // A finished one on a progress timeline changes at once, keeping the time its start gives.\n"
 	"        if (this._pending === 0 && this._state === 'finished' && isProgress(this) && this._start !== null && (now = timeNow(this)) !== null) {\n"
 	"          time = timeAt(this, now);\n"
@@ -16340,10 +16341,10 @@ static const char prelude_source_56[] =
 	"      } else {\n"
 	"        time = anim._hold !== null || anim._start === null ? anim._hold : timeAt(anim, now);\n"
 	"        takeRate(anim);\n"
-	"        if (anim._pending === 1 && time !== null) {\n"
-	"          anim._start = startAt(anim, now, time);\n"
-	"          anim._hold = anim._rate === 0 ? time : null;\n";
+	"        if (anim._pending === 1 && time !== null) {\n";
 static const char prelude_source_57[] =
+	"          anim._start = startAt(anim, now, time);\n"
+	"          anim._hold = anim._rate === 0 ? time : null;\n"
 	"        } else if (anim._pending === 2) {\n"
 	"          anim._hold = time;\n"
 	"          anim._start = null;\n"
