@@ -2273,6 +2273,8 @@ struct css_text_target {
 	struct css_length text_underline_offset;
 	struct css_length tab_size;
 	float font_stretch;
+	int font_adjust_metric;
+	float font_adjust;
 	float border_spacing[2];
 	uint32_t caret_color;
 	uint32_t accent_color;

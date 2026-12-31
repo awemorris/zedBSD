@@ -181,6 +181,8 @@ enum motion_field_kind {
 	MOTION_FIELD_ROTATE,
 	MOTION_FIELD_SHAPE,
 	MOTION_FIELD_BORDER_IMAGE,
+	MOTION_FIELD_FONT_ADJUST,
+	MOTION_FIELD_CONTAIN_SIZE,
 	MOTION_FIELD_DISPLAY
 };
 
@@ -336,6 +338,9 @@ static const struct motion_field motion_fields[] = {
 	{ "border-image-slice", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_SLICE },
 	{ "border-image-width", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_WIDTH },
 	{ "border-image-outset", "border-image", MOTION_FIELD_BORDER_IMAGE, MOTION_IMAGE_OUTSET },
+	{ "font-size-adjust", "font", MOTION_FIELD_FONT_ADJUST, 0 },
+	{ "contain-intrinsic-width", "contain-intrinsic-size", MOTION_FIELD_CONTAIN_SIZE, 0 },
+	{ "contain-intrinsic-height", "contain-intrinsic-size", MOTION_FIELD_CONTAIN_SIZE, 1 },
 	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
@@ -803,6 +808,8 @@ static struct css_length *motion_image_sides(struct css_border_image *image, int
 static int motion_image_alike(const struct motion_value *a, const struct motion_value *b, int which);
 static void motion_image_mix(const struct motion_value *a, const struct motion_value *b, float t, int which, struct css_calc_holder *holder, struct motion_value *out);
 static int motion_image_put(struct css_intern *intern, struct css_style *style, int which, const struct motion_value *value);
+static int motion_contain_alike(const struct motion_value *a, const struct motion_value *b);
+static void motion_contain_mix(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out);
 static int motion_names_same(const struct css_name_lines *a, const struct css_name_lines *b);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
@@ -1521,6 +1528,16 @@ motion_get(
 				if (field->side == MOTION_IMAGE_SLICE)
 					value->whole = (double)image.fill;
 				break;
+			case MOTION_FIELD_FONT_ADJUST:
+				/* What it measures (none: 0) and the ratio. */
+				value->keyword = style->font_adjust_metric;
+				value->number = style->font_adjust;
+				break;
+			case MOTION_FIELD_CONTAIN_SIZE:
+				/* The width or the height, and whether auto goes before it. */
+				value->length = style->contain_intrinsic[field->side];
+				value->keyword = style->contain_intrinsic_auto[field->side];
+				break;
 			case MOTION_FIELD_CLIP:
 				/* auto (not a rectangle) changes at once. */
 				value->keyword = !style->clip_rect;
@@ -1782,6 +1799,10 @@ motion_target(
 		break;
 	case MOTION_FIELD_FONT_WEIGHT:
 		value->number = style->text_target.font_weight;
+		break;
+	case MOTION_FIELD_FONT_ADJUST:
+		value->keyword = style->text_target.font_adjust_metric;
+		value->number = style->text_target.font_adjust;
 		break;
 	case MOTION_FIELD_PAINT:
 		if (value->keyword == 2)
@@ -2124,6 +2145,14 @@ motion_put(
 				error = motion_image_put(intern, style, field->side, value);
 				if (error != 0)
 					return error;
+				break;
+			case MOTION_FIELD_FONT_ADJUST:
+				style->font_adjust_metric = value->keyword;
+				style->font_adjust = value->number;
+				break;
+			case MOTION_FIELD_CONTAIN_SIZE:
+				style->contain_intrinsic[field->side] = value->length;
+				style->contain_intrinsic_auto[field->side] = (uint8_t)value->keyword;
 				break;
 			case MOTION_FIELD_CLIP:
 				style->clip_rect = !value->keyword;
@@ -2469,6 +2498,9 @@ motion_equal(
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
 			return a->own == b->own && (a->own == 0 || memcmp(a->turn, b->turn, sizeof(a->turn)) == 0);
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE)
+			return a->keyword == b->keyword && a->length.unit == b->length.unit && a->length.value == b->length.value &&
+			    a->length.offset == b->length.offset;
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
 			if (a->keyword != b->keyword)
 				return 0;
@@ -2640,6 +2672,50 @@ motion_image_put(
 	return 0;
 }
 
+/* Whether two values of contain-intrinsic-width or -height move: two lengths with the same auto (none does not move). */
+static int
+motion_contain_alike(
+	const struct motion_value *a,
+	const struct motion_value *b)
+{
+	int left_mixable;
+	int right_mixable;
+
+	if (a->keyword != b->keyword)
+		return 0;
+	left_mixable = motion_mixable_length(&a->length);
+	right_mixable = motion_mixable_length(&b->length);
+
+	/* Both lengths. */
+	return left_mixable && right_mixable;
+}
+
+/* Mixes two values of contain-intrinsic-width or -height, held at 0; values that do not move switch at the half. */
+static void
+motion_contain_mix(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_calc_holder *holder,
+	struct motion_value *out)
+{
+	const struct motion_value *nearer;
+	int alike;
+
+	nearer = t < 0.5f ? a : b;
+	out->keyword = nearer->keyword;
+	out->length = nearer->length;
+	alike = motion_contain_alike(a, b);
+	if (!alike)
+		return;
+
+	/* A percentage with pixels added to it and a kept calculation are left to the layout. */
+	out->length = motion_mix_length_kept(&a->length, &b->length, t, 1, holder);
+	if (out->length.value < 0.0f &&
+	    (out->length.unit == CSS_UNIT_PX || (out->length.unit == CSS_UNIT_PERCENT && out->length.offset == 0.0f)))
+		out->length.value = 0.0f;
+}
+
 /* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
 static int
 motion_track_length(
@@ -2727,6 +2803,14 @@ motion_interpolable(
 		/* Any two rotations move (none is no turn about the other's axis). */
 		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
 			return 1;
+		/* font-size-adjust moves between two ratios of one measure; none does not. */
+		if (motion_field_kind(channel) == MOTION_FIELD_FONT_ADJUST)
+			return a->keyword == b->keyword && a->keyword != CSS_FONT_ADJUST_NONE;
+		/* contain-intrinsic-size moves between two lengths with the same auto. */
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			alike = motion_contain_alike(a, b);
+			return alike;
+		}
 		if (a->keyword || b->keyword)
 			return 0;
 		if (motion_field_kind(channel) == MOTION_FIELD_SHAPE) {
@@ -3525,6 +3609,18 @@ motion_mix(
 				out->items = out->item_count > 0 ? buffer->shadows : NULL;
 				out->item_size = sizeof(struct css_shadow);
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_FONT_ADJUST) {
+			/* Ratios of one measure mix, held at 0; others switch at the half. */
+			out->keyword = t < 0.5f ? a->keyword : b->keyword;
+			out->number = t < 0.5f ? a->number : b->number;
+			if (a->keyword == b->keyword && a->keyword != CSS_FONT_ADJUST_NONE)
+				out->number = fmaxf(0.0f, motion_lerp(a->number, b->number, t));
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			motion_contain_mix(a, b, t, holder, out);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_BORDER_IMAGE) {
@@ -4884,6 +4980,10 @@ motion_scale(
 					value->offset_path.at[index] = value->edges[index];
 				}
 			}
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_CONTAIN_SIZE) {
+			motion_scale_length(&value->length, ratio, near != NULL ? &near->length : NULL, holder);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
@@ -8246,6 +8346,13 @@ css_motion_style_compose(
 				else if (above.edges[index].unit != CSS_UNIT_AUTO)
 					out.edges[index] = css_motion_length_add(&below.edges[index], &above.edges[index], holder);
 			}
+			break;
+		}
+		if (kind == MOTION_FIELD_FONT_ADJUST) {
+			/* Ratios of one measure add; otherwise the upper value stands alone. */
+			if (below.keyword != above.keyword || above.keyword == CSS_FONT_ADJUST_NONE)
+				return 0;
+			out.number = below.number + above.number;
 			break;
 		}
 		if (kind != MOTION_FIELD_ROTATE)
