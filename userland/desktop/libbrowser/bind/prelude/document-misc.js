@@ -75,3 +75,33 @@
     u(g.CharacterData, ['after', 'before', 'remove', 'replaceWith']);
     u(g.DocumentType, ['after', 'before', 'remove', 'replaceWith']);
   })();
+  // ---- document.fragmentDirective: the member-less FragmentDirective, one per document (Scroll To Text Fragment)
+  if (typeof g.Document === 'function' && !('fragmentDirective' in g.Document.prototype)) {
+    (function () {
+      var PROTO = g.Document.prototype, URL_OF = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(PROTO, 'URL').get), made = new SAFE_WEAK_MAP();
+      class FragmentDirective {
+        constructor(key = undefined) {
+          if (key !== KEY) throw illegalConstructor('FragmentDirective', new.target);
+          BRAND_PLATFORM(this, 'FragmentDirective');
+        }
+      }
+      tag(FragmentDirective, 'FragmentDirective');
+      def(g, 'FragmentDirective', FragmentDirective);
+      var holder = {
+        get fragmentDirective() {
+          var one;
+          // Reading the URL throws what a getter throws on an object that is no document.
+          URL_OF(this);
+          one = WEAK_MAP_GET(made, this);
+          if (one === undefined) {
+            one = new FragmentDirective(KEY);
+            WEAK_MAP_SET(made, this, one);
+          }
+          return one;
+        }
+      };
+      OBJECT_DEFINE_PROPERTY(PROTO, 'fragmentDirective', {
+        __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(holder, 'fragmentDirective').get, enumerable: true, configurable: true
+      });
+    })();
+  }

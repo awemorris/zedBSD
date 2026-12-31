@@ -1200,6 +1200,16 @@ struct page_opener {
 	int cross_redirected;
 };
 
+/* How the load that makes a document was started, which says whether its fragment directive may scroll. */
+struct page_text_arrival {
+	char initiator[BIND_ORIGIN_TEXT_MAX];	/* the origin of the document that started it */
+	int has_initiator;
+	int user;				/* a user's activation, or the program, stands behind it */
+	int program;				/* the program's own (its address field, a bookmark) */
+	int history;				/* a traversal or a reload */
+	int alone;				/* no other window can reach this one */
+};
+
 /*
  * The element a layout of the page is to leave where it is in the viewport (scroll anchoring): one is found in the layout
  * that stands before the page is laid out, and the scroll is moved by as much as the new one moved it.
@@ -1347,6 +1357,9 @@ struct page {
 	struct bind_origin origin;
 	/* What the window registry is told of the document, fixed when its load starts (view.c). */
 	struct page_opener opener;
+	/* What followed ":~:" in the URL the document was loaded at (which base no longer has; NULL: none), and how that load was started. */
+	char *text_directive;
+	struct page_text_arrival text_arrival;
 	/* The document's base URL page_document_base found (NULL: none yet), the location (base) and the document's base generation it was found for. */
 	char *base_url;
 	char *base_url_location;
