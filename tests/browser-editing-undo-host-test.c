@@ -780,6 +780,18 @@ test_put_back(void)
 	} else {
 		printf("PASS put-back-listener\n");
 	}
+
+	/* A host composed in: its composition ends with no event, and what was composed stays. */
+	load(PUT_BACK "document.addEventListener('compositionend',function(){log.push('end');});start('<p>x</p>');"
+	    "steps.F2=function(){back(h);h.focus();caret(h.firstChild.firstChild,3);};");
+	compose("ka");
+	named("F2", 0U);
+	undo();
+	check("put-back-composing", "<p>xka</p> \"xka\"@3");
+	type("b");
+	check("put-back-composing-type", "<p>xkab</p> \"xkab\"@4");
+	undo();
+	check("put-back-composing-undo", "<p>xka</p> \"xka\"@3" UNDONE);
 }
 
 /* Tests compositions of an input method. */
