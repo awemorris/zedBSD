@@ -2729,7 +2729,7 @@ frame_load_send(
 	 */
 	nothing = 0;
 	object = frame_load_is_object(element);
-	if (!blank && (source == NULL || frame_load_blank(source))) {
+	if (!blank && !srcdoc && (source == NULL || frame_load_blank(source))) {
 		if (element->child_context == NULL)
 			return 0;
 		nothing = 1;
