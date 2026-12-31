@@ -1657,6 +1657,7 @@ document_load_drop(
 		dom_embedder_source_take(element, source);
 		element->child_source = source;
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 	}

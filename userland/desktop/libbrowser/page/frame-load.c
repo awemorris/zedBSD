@@ -240,7 +240,7 @@ static int frame_load_stream(struct frame_load *load);
 static int frame_load_asks(struct dom_element *element, struct vm_string *target);
 static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
-static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
+static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes, int nested);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
 static int frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
@@ -557,6 +557,7 @@ frame_threads_walk(
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;
+			element->child_unload_asked = 0;
 			free(element->child_post);
 			element->child_post = NULL;
 		}
@@ -686,12 +687,15 @@ frame_unload_collect(
  * microtasks its listeners queued (no prompt is shown, so a cancel does not
  * keep a document, as for one without sticky activation); then the frames
  * of other agents fire theirs, all at once.  Stops at the first error.
+ * nested: a script of the page is running, so the events are its own
+ * dispatches, with no microtasks run after them.
  */
 static int
 frame_unload_fire(
 	struct page *page,
 	struct wb_vector *windows,
-	struct wb_vector *remotes)
+	struct wb_vector *remotes,
+	int nested)
 {
 	struct vm_cell **slots;
 	struct vm_cover cover;
@@ -732,11 +736,15 @@ frame_unload_fire(
 
 		/* No window opens while its listeners run (nor in the microtasks they queue). */
 		bind_window_dismissal(window, 1);
-		cover = vm_cover_task_begin(page->heap);
-		error = bind_fire_event_covered(cover, window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
-		if (error == 0)
-			error = bind_checkpoint_covered(cover, window);
-		vm_cover_task_end(page->heap, cover);
+		if (nested) {
+			error = bind_fire_event(window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+		} else {
+			cover = vm_cover_task_begin(page->heap);
+			error = bind_fire_event_covered(cover, window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+			if (error == 0)
+				error = bind_checkpoint_covered(cover, window);
+			vm_cover_task_end(page->heap, cover);
+		}
 		bind_window_dismissal(window, 0);
 	}
 
@@ -787,7 +795,7 @@ frame_load_ask_unload(
 			error = frame_unload_collect(&windows, &remotes, child, 1);
 	}
 	if (error == 0)
-		error = frame_unload_fire(page, &windows, &remotes);
+		error = frame_unload_fire(page, &windows, &remotes, 0);
 	wb_vector_release(&windows);
 	wb_vector_release(&remotes);
 
@@ -819,9 +827,49 @@ page_before_unload(
 	wb_vector_init(&remotes, sizeof(struct dom_element *));
 	error = frame_unload_collect(&windows, &remotes, page->window, 1);
 	if (error == 0)
-		error = frame_unload_fire(page, &windows, &remotes);
+		error = frame_unload_fire(page, &windows, &remotes, 0);
 	wb_vector_release(&windows);
 	wb_vector_release(&remotes);
+	return error;
+}
+
+/*
+ * Fires beforeunload, while a script of the frame's window runs, at the
+ * documents a navigation of the window leaves: its own and its frames', as
+ * frame_load_ask_unload does for one the scan starts.  A listener that
+ * failed does not hold the navigation back.  Returns 0 or ENOMEM.
+ */
+int
+page_frame_before_unload(
+	void *context,
+	struct bind_window *window)
+{
+	struct page *page;
+	struct wb_vector windows;
+	struct wb_vector remotes;
+	int asks;
+	int error;
+
+	/* Only a frame's window with a document to leave. */
+	page = context;
+	if (window->frame == NULL)
+		return 0;
+	asks = frame_load_asks(window->frame, NULL);
+	if (!asks)
+		return 0;
+
+	/* The documents, then their events. */
+	wb_vector_init(&windows, sizeof(struct bind_window *));
+	wb_vector_init(&remotes, sizeof(struct dom_element *));
+	error = frame_unload_collect(&windows, &remotes, window, 1);
+	if (error == 0)
+		error = frame_unload_fire(page, &windows, &remotes, 1);
+	wb_vector_release(&windows);
+	wb_vector_release(&remotes);
+
+	/* A listener that was stopped does not hold the navigation back. */
+	if (error != ENOMEM)
+		error = 0;
 	return error;
 }
 
@@ -970,6 +1018,7 @@ page_frames_stop(
 		element->child_source = source;
 		element->child_load_seen = 1;
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 		element->child_revalidate = 0;
@@ -1870,6 +1919,7 @@ frame_load_scan(
 	int starts;
 	int taken;
 	int asks;
+	int asked_already;
 	struct dom_embedder_cursor cursor;
 	struct dom_element *element;
 	struct vm_string *source;
@@ -1896,8 +1946,15 @@ frame_load_scan(
 				starts = 0;
 		}
 
+		/* Those of a navigation a script made heard beforeunload when it was made. */
+		asked_already = 0;
+		if (starts && element->child_unload_asked && target == element->child_navigation) {
+			element->child_unload_asked = 0;
+			asked_already = 1;
+		}
+
 		/* The documents it would replace hear beforeunload first: it waits for the next scan, its documents not walked. */
-		if (starts && asked != NULL) {
+		if (starts && asked != NULL && !asked_already) {
 			asks = frame_load_asks(element, target);
 			if (asks) {
 				error = wb_vector_push(asked, &element);
@@ -2087,6 +2144,7 @@ frame_load_begin(
 	if (!element->child_load_seen || !same) {
 		dom_embedder_source_take(element, source);
 		element->child_navigation = NULL;
+		element->child_unload_asked = 0;
 		free(element->child_post);
 		element->child_post = NULL;
 		replaces = frame_load_replaces(element, source);
@@ -5398,6 +5456,7 @@ page_remote_navigate(
 	bind_frame_source_take(element);
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	element->child_unload_asked = 0;
 	free(element->child_post);
 	element->child_post = posted;
 	free(element->child_rules);
