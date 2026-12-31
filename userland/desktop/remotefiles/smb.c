@@ -9,10 +9,8 @@
  * The table of the SMB backend (backend.h) on a signed-in connection
  * (smb-connect.h).  The server object is the struct rf_smb_server itself.
  *
- * Removing and renaming are not offered yet and answer EROFS, and the table
- * says it is read only.  A link or a junction the server lets be opened is
- * shown as what it leads to, in a list as in a look.  Names are given to the
- * caller with no lock held.
+ * A link or a junction the server lets be opened is shown as what it leads to,
+ * in a list as in a look.  Names are given to the caller with no lock held.
  *
  * The read of a file is in smb-read.c, the other changes in smb-write.c.
  */
@@ -57,7 +55,6 @@ static int smb_look(void *server, struct rf_call *call, const char *path, int fo
 static int smb_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int smb_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static int smb_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
-static int smb_rename(void *server, struct rf_call *call, const char *from, const char *to, unsigned flags);
 static int smb_space(void *server, struct rf_call *call, uint64_t *total, uint64_t *left);
 
 /* The SMB protocol's table; a constant that lives as long as the program. */
@@ -85,7 +82,7 @@ const struct rf_backend rf_smb_backend = {
 	rf_smb_make_folder,
 	rf_smb_remove_file,
 	rf_smb_remove_folder,
-	smb_rename,
+	rf_smb_rename,
 	smb_space
 };
 
@@ -706,26 +703,6 @@ smb_close_file(
 	return 0;
 }
 
-/* Renames nothing. */
-static int
-smb_rename(
-	void *server,
-	struct rf_call *call,
-	const char *from,
-	const char *to,
-	unsigned flags)
-{
-	/* Nothing of the server is asked. */
-	(void)server;
-	(void)call;
-	(void)from;
-	(void)to;
-	(void)flags;
-
-	/* Reports that nothing may be renamed. */
-	return EROFS;
-}
-
 /* Tells the space of the share. */
 static int
 smb_space(
@@ -804,6 +781,9 @@ smb_queue(
 		break;
 	case RF_SMB_REMOVE:
 		error = smb_client_remove(client, tree, request->path, request->folder, id);
+		break;
+	case RF_SMB_RENAME:
+		error = smb_client_rename(client, tree, request->path, request->to, request->replace, id);
 		break;
 	default:
 		error = EINVAL;

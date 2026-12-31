@@ -7,7 +7,8 @@
 
 /*
  * The changes of the SMB backend (smb.h): writing, resizing and flushing an
- * open file, setting times and making folders.  A write keeps up to 16 WRITEs
+ * open file, setting times, making folders, removing and renaming.  A removal
+ * never goes through a link.  A write keeps up to 16 WRITEs
  * under way.  A range the server takes only in part has its rest sent before
  * anything after it counts.  After a refusal no more WRITE is sent, and every
  * one under way is waited for, so that none reaches the server after what the
@@ -22,12 +23,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The most WRITEs one write keeps under way. */
 #define SMB_WRITE_AHEAD		16U
 
 /* One past the last offset, and size, a file can have. */
 #define SMB_WRITE_LIMIT		((uint64_t)1 << 63)
+
+/*
+ * The statuses of a refused replacement that say nothing of why: the target
+ * may be held open for a moment, and it may be a folder where a file is
+ * moved, or a file where a folder is.
+ */
+#define SMB_WRITE_DENIED	0xc0000022U
+#define SMB_WRITE_COLLISION	0xc0000035U
+
+/* How long a replacement refused with STATUS_ACCESS_DENIED is asked again, and how often. */
+#define SMB_RENAME_PATIENCE_MS	1000
+#define SMB_RENAME_PAUSE_NS	50000000L
 
 /* The first and the last second a server's time can say: the years 1601 to 9999. */
 #define SMB_TIME_FIRST		(-11644473600LL)
@@ -66,6 +80,8 @@ static int smb_time_check(const struct timespec *time);
 static int smb_write_remove(struct rf_smb_server *server, struct rf_call *call, const char *path, int folder);
 static int smb_write_reached(struct rf_smb_server *server, struct rf_call *call, const char *path);
 static int smb_write_is_link(const struct smb_info *info);
+static int smb_write_replace_refused(struct rf_smb_server *server, struct rf_call *call, const char *from, const char *to, uint32_t status, int error);
+static int64_t smb_write_now_ms(void);
 static int smb_write_look(struct rf_smb_server *server, struct rf_call *call, const char *full, struct smb_info *info);
 static int smb_write_fill(struct smb_writing *writing, struct rf_call *call);
 static int smb_write_rest(struct smb_writing *writing, struct rf_call *call, uint64_t offset, uint32_t length);
@@ -513,6 +529,107 @@ rf_smb_remove_folder(
 	return 0;
 }
 
+/*
+ * Renames within the share, a link itself.  Without RF_RENAME_REPLACE the
+ * server refuses a name that is taken in one step.  A replacement the server
+ * refuses because the target is open is asked again for a while; a refused
+ * one changed nothing.  A rename that was not answered is never asked again.
+ */
+int
+rf_smb_rename(
+	void *server,
+	struct rf_call *call,
+	const char *from,
+	const char *to,
+	unsigned flags)
+{
+	struct rf_smb_server *place;
+	struct rf_smb_request request;
+	struct smb_client_reply reply;
+	struct timespec pause;
+	char full_from[RF_SMB_PATH_ROOM];
+	char full_to[RF_SMB_PATH_ROOM];
+	int64_t began;
+	int64_t now;
+	size_t length;
+	int differ;
+	int ended;
+	int error;
+
+	/* A connection that ended gets nothing. */
+	place = server;
+	error = rf_smb_dead(place);
+	if (error != 0) {
+		rf_smb_lost_words(call);
+		return error;
+	}
+
+	/* The top stays, and a folder does not move into itself. */
+	if (from[0] == '\0' || to[0] == '\0')
+		return EINVAL;
+	length = strlen(from);
+	differ = strncmp(to, from, length);
+	if (differ == 0 && to[length] == '/')
+		return EINVAL;
+
+	/* Both paths under the share. */
+	error = rf_smb_path(place, call, from, full_from, sizeof(full_from));
+	if (error != 0)
+		return error;
+	error = rf_smb_path(place, call, to, full_to, sizeof(full_to));
+	if (error != 0)
+		return error;
+
+	/* What is asked. */
+	memset(&request, 0, sizeof(request));
+	request.kind = RF_SMB_RENAME;
+	request.path = full_from;
+	request.to = full_to;
+	request.changes = 1;
+	if ((flags & RF_RENAME_REPLACE) != 0)
+		request.replace = 1;
+	pause.tv_sec = 0;
+	pause.tv_nsec = SMB_RENAME_PAUSE_NS;
+
+	/* Asks, again while a replacement is refused outright and there is patience. */
+	began = smb_write_now_ms();
+	for (;;) {
+		error = rf_smb_request(place, call, &request, &reply, NULL);
+		if (error != 0)
+			return error;
+		error = rf_smb_status(call, reply.status, reply.error);
+		if (error == 0)
+			return 0;
+
+		/* Only the refusal that a moment can change is asked again. */
+		if (request.replace == 0 || reply.status != SMB_WRITE_DENIED || reply.error != 0)
+			break;
+		now = smb_write_now_ms();
+		if (now - began >= SMB_RENAME_PATIENCE_MS)
+			break;
+
+		/* Waits without the lock, unless the call or the connection ended. */
+		(void)nanosleep(&pause, NULL);
+		ended = rf_call_ended(call);
+		if (ended != 0)
+			return ended;
+		ended = rf_smb_dead(place);
+		if (ended != 0) {
+			rf_smb_lost_words(call);
+			return ended;
+		}
+
+		call->detail[0] = '\0';
+	}
+
+	/* A refused replacement is told by what is at the two names. */
+	if (request.replace != 0 && (reply.status == SMB_WRITE_DENIED || reply.status == SMB_WRITE_COLLISION))
+		error = smb_write_replace_refused(place, call, full_from, full_to, reply.status, error);
+
+	/* Reports why nothing was renamed. */
+	return error;
+}
+
 /* Refuses a time the server cannot say. */
 static int
 smb_time_check(
@@ -635,6 +752,61 @@ smb_write_is_link(
 
 	/* Succeeded: it is a link. */
 	return 1;
+}
+
+/*
+ * Gives the errno of a refused replacement: a folder where a file would go, a
+ * file where a folder would go, or a target that stays busy or taken.  Looks
+ * with a call of its own, so that the words stay the refusal's.  The refusal's
+ * own errno stays when the names cannot be looked at.
+ */
+static int
+smb_write_replace_refused(
+	struct rf_smb_server *server,
+	struct rf_call *call,
+	const char *from,
+	const char *to,
+	uint32_t status,
+	int error)
+{
+	struct rf_call probe;
+	struct smb_info source;
+	struct smb_info target;
+	int looked;
+
+	/* What is at the target, and then what was to move there. */
+	probe = *call;
+	probe.detail[0] = '\0';
+	looked = smb_write_look(server, &probe, to, &target);
+	if (looked != 0)
+		return error;
+	looked = smb_write_look(server, &probe, from, &source);
+	if (looked != 0)
+		return error;
+
+	/* A file and a folder never replace one another. */
+	if (target.kind == SMB_KIND_FOLDER && source.kind != SMB_KIND_FOLDER)
+		return EISDIR;
+	if (target.kind != SMB_KIND_FOLDER && source.kind == SMB_KIND_FOLDER)
+		return ENOTDIR;
+
+	/* The target is there and stays: it is held open, or it may not be taken. */
+	if (status == SMB_WRITE_COLLISION)
+		return EEXIST;
+	return EBUSY;
+}
+
+/* Reads the monotonic clock in milliseconds. */
+static int64_t
+smb_write_now_ms(
+	void)
+{
+	struct timespec now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+
+	/* Succeeded: the time since a fixed point. */
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 /* Looks at a name itself, once more when the server says it is not there. */
