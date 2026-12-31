@@ -9,7 +9,7 @@
  * The checks of the descriptors of WebGPU's Vulkan code
  * (libbrowser/webgpu/run-sets.c) on lavapipe: a dispatch through sets of every
  * buffer type, dynamic or not, finding a set made before, one bind group at two
- * set numbers, the oldest set of a bind group going, pools used again, and shapes beyond the GPU refused before
+ * set numbers, the set of a bind group used longest ago going, pools used again, and shapes beyond the GPU refused before
  * anything is made.  The objects are the device layer's on a run's backend; the
  * validation layer checks each set against the shader's SPIR-V.
  */
@@ -415,8 +415,8 @@ test_twice(void)
 }
 
 /*
- * A bind group used with nine shapes remembers eight: the first made goes, the
- * others are found again.
+ * A bind group used with nine shapes remembers eight: the one used longest ago
+ * goes, the others are found again.
  */
 static void
 test_evict(void)
@@ -471,7 +471,11 @@ test_evict(void)
 	}
 	run_check(sets_allocated == before + SHAPES, "nine shapes, nine sets");
 
-	/* The last is remembered; the first went and is made again, which drops the second. */
+	/*
+	 * The last is remembered; the first went and is made again, which drops
+	 * the second.  A set found again is the one used last, so the fourth goes
+	 * before the third.
+	 */
 	before = sets_allocated;
 	(void)webgpu_run_set(&run, pipelines[SHAPES - 1U]->form, 0U, groups, &set);
 	run_check(sets_allocated == before, "the newest set is remembered");
@@ -481,6 +485,10 @@ test_evict(void)
 	run_check(sets_allocated == before + 1U, "the third set stays");
 	(void)webgpu_run_set(&run, pipelines[1]->form, 0U, groups, &set);
 	run_check(sets_allocated == before + 2U, "the second went when the first came back");
+	(void)webgpu_run_set(&run, pipelines[2]->form, 0U, groups, &set);
+	run_check(sets_allocated == before + 2U, "the third set, used since, stays");
+	(void)webgpu_run_set(&run, pipelines[3]->form, 0U, groups, &set);
+	run_check(sets_allocated == before + 3U, "the fourth, used longest ago, went");
 
 	webgpu_object_release(&groups[0]->object);
 	for (index = 0U; index < SHAPES; index++)

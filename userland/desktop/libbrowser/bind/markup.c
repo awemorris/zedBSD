@@ -53,10 +53,13 @@ static int markup_template_serializable_get(struct vm_realm *realm, vm_value thi
 static int markup_template_serializable_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int markup_template_slot_assignment_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int markup_template_slot_assignment_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_registry_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int markup_template_registry_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int markup_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int markup_serialize(struct vm_realm *realm, const struct dom_node *node, int self, vm_value *result);
-static int markup_parse(struct vm_realm *realm, struct dom_element *context, vm_value text, int shadow_roots, int null_empty, struct dom_node **fragment);
-static int markup_parse_xml(struct vm_realm *realm, struct dom_element *context, const uint16_t *units, size_t length, struct dom_node **fragment);
+static int markup_parse(struct vm_realm *realm, struct dom_element *context, const struct dom_node *place, vm_value text, int shadow_roots, int null_empty, struct dom_node **fragment);
+static int markup_parse_xml(struct vm_realm *realm, struct dom_element *context, const struct dom_node *place, const uint16_t *units, size_t length, struct dom_node **fragment);
+static void markup_registries(struct dom_node *made, const struct dom_node *place);
 static int markup_xml_append_ascii(struct wb_units *out, const char *ascii);
 static int markup_xml_append_escaped(struct wb_units *out, const uint16_t *units, size_t length);
 static int markup_xml_seen(const struct wb_vector *seen, const struct vm_string *prefix);
@@ -104,6 +107,7 @@ static const struct bind_attribute template_attributes[] = {
 	{ "shadowRootClonable", markup_template_clonable_get, markup_template_clonable_set },
 	{ "shadowRootSerializable", markup_template_serializable_get, markup_template_serializable_set },
 	{ "shadowRootSlotAssignment", markup_template_slot_assignment_get, markup_template_slot_assignment_set },
+	{ "shadowRootCustomElementRegistry", markup_template_registry_get, markup_template_registry_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -348,9 +352,6 @@ markup_set_children(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
-	status = markup_parse(realm, element, text, shadow_roots, null_empty, &fragment);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
 
 	/* A shadow root takes the nodes, a template's contents, and any other element's children. */
 	if (shadow != NULL) {
@@ -360,6 +361,11 @@ markup_set_children(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
+
+	/* The nodes are read in the element's context and take the registry of the node they go into. */
+	status = markup_parse(realm, element, target, text, shadow_roots, null_empty, &fragment);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The fragment survives the listeners of the frames that are unloaded. */
 	fragment_root = &fragment->cell;
@@ -427,7 +433,7 @@ bind_markup_contextual_fragment(
 	}
 
 	/* The fragment, whose scripts may run when it goes into a document. */
-	status = markup_parse(realm, context, text, 0, 0, fragment);
+	status = markup_parse(realm, context, element, text, 0, 0, fragment);
 	if (status != 0)
 		return status;
 	status = markup_mark_scripts(*fragment, 0);
@@ -538,7 +544,7 @@ markup_set_outer(
 	status = markup_context(window, parent, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, text, 0, 1, &fragment);
+	status = markup_parse(realm, context, parent, text, 0, 1, &fragment);
 	if (status != 0)
 		return status;
 
@@ -633,7 +639,7 @@ markup_insert_text(
 	status = markup_context(window, place, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, text, 0, 0, &fragment);
+	status = markup_parse(realm, context, place, text, 0, 0, &fragment);
 	if (status != 0)
 		return status;
 
@@ -1084,6 +1090,43 @@ markup_template_slot_assignment_set(
 	return status;
 }
 
+/* Reports shadowRootCustomElementRegistry, the attribute's text. */
+static int
+markup_template_registry_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = bind_reflection_get(realm, this_value, DOM_TAG_TEMPLATE, "shadowrootcustomelementregistry", result);
+	return status;
+}
+
+/* Sets shadowRootCustomElementRegistry, the attribute's text. */
+static int
+markup_template_registry_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = bind_reflection_set(realm, this_value, DOM_TAG_TEMPLATE, "shadowrootcustomelementregistry", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute holds the text. */
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
 /* Reports a template's contents, a DocumentFragment (content). */
 static int
 markup_template_content(
@@ -1174,12 +1217,16 @@ markup_serialize(
 
 /*
  * Parses a value's string as an HTML or XML fragment in the context of an
- * element, into a new DocumentFragment of the context's document.
+ * element, into a new DocumentFragment of the context's document.  place is
+ * the node the fragment goes into (NULL: the context), whose custom element
+ * registry its nodes take.  Declarative shadow roots (shadow_roots) are read
+ * by the HTML parser in any document.
  */
 static int
 markup_parse(
 	struct vm_realm *realm,
 	struct dom_element *context,
+	const struct dom_node *place,
 	vm_value text,
 	int shadow_roots,
 	int null_empty,
@@ -1209,9 +1256,9 @@ markup_parse(
 		}
 	}
 
-	/* XML documents use the XML fragment parsing algorithm. */
-	if (context->node.document->content != DOM_CONTENT_HTML) {
-		status = markup_parse_xml(realm, context, units.data, units.length, fragment);
+	/* XML documents use the XML fragment parsing algorithm, but for setHTMLUnsafe. */
+	if (context->node.document->content != DOM_CONTENT_HTML && !shadow_roots) {
+		status = markup_parse_xml(realm, context, place, units.data, units.length, fragment);
 		wb_units_release(&units);
 		vm_heap_remove_root(realm->heap, &context_root);
 		return status;
@@ -1225,6 +1272,7 @@ markup_parse(
 		return status;
 	}
 	html_parser_set_shadow_roots(parser, shadow_roots);
+	html_parser_set_registry_place(parser, place);
 
 	/* The text goes through it, and its units are freed. */
 	status = html_parser_feed(parser, units.data, units.length);
@@ -1459,6 +1507,7 @@ static int
 markup_parse_xml(
 	struct vm_realm *realm,
 	struct dom_element *context,
+	const struct dom_node *place,
 	const uint16_t *units,
 	size_t length,
 	struct dom_node **fragment)
@@ -1549,6 +1598,10 @@ markup_parse_xml(
 		}
 	}
 
+	/* The nodes take the custom element registry of the place they go. */
+	if (status == 0)
+		markup_registries(made, place != NULL ? place : &context->node);
+
 	/* The XML parser asks no policy, so the fragment's style attributes are asked while it is held. */
 	if (status == 0)
 		status = bind_csp_styles_made(made);
@@ -1569,6 +1622,48 @@ markup_parse_xml(
 	/* Succeeded: the XML fragment. */
 	*fragment = made;
 	return 0;
+}
+
+/*
+ * Gives the elements of an XML fragment that hold no custom element registry
+ * of their own the one of place, the node the fragment goes into, when that
+ * holds one; a template element's (one not put in its contents, which take
+ * none) have the null one.  Template contents and shadow trees are not walked.
+ */
+static void
+markup_registries(
+	struct dom_node *made,
+	const struct dom_node *place)
+{
+	struct dom_node *node;
+	int template;
+
+	/* Most places hold none. */
+	template = dom_element_is(place, DOM_NS_HTML, DOM_TAG_TEMPLATE);
+	if (!template && (place->flags & DOM_NODE_REGISTRY_OWN) == 0U)
+		return;
+
+	/* The elements of the fragment, in tree order. */
+	node = made->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT && (node->flags & DOM_NODE_REGISTRY_OWN) == 0U) {
+			if (template)
+				dom_registry_set(node, NULL, 0);
+			else
+				dom_registry_inherit(node, place);
+		}
+
+		/* The next node in tree order below the fragment. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != made && node->next == NULL)
+			node = node->parent;
+		if (node == made)
+			break;
+		node = node->next;
+	}
 }
 
 /*

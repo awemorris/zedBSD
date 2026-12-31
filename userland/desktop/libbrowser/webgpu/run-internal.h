@@ -129,6 +129,24 @@ struct webgpu_run_buffer {
 	uint8_t cleared;		/* the contents are zero, or all of them are written */
 };
 
+/* How one level of one layer of an image of depth and stencil was left (run-barrier.c). */
+struct webgpu_run_part {
+	VkImageLayout layout;
+	uint8_t written;		/* the last use of it wrote */
+};
+
+/* One texture of the GPU's, on the run's list while its object lives (run-texture.c). */
+struct webgpu_run_texture {
+	struct webgpu_run_texture *next, *previous;
+	struct webgpu_object *object;
+	VkImage image;
+	struct webgpu_memory memory;
+	VkFormat format;
+	VkImageAspectFlags aspects;	/* of the VkImage */
+	VkImageUsageFlags usage;
+	struct webgpu_run_part *parts;	/* [level][layer] when both depth and stencil are in it, else NULL */
+};
+
 /* One compute pipeline the GPU has (run-pipeline.c). */
 struct webgpu_run_pipeline;
 
@@ -137,6 +155,9 @@ struct webgpu_run_sets;
 
 struct webgpu_group;
 struct webgpu_compute_pipeline;
+struct webgpu_texture;
+struct webgpu_view;
+struct webgpu_sampler;
 
 /* What one change of use of a resource makes wait, and for what (run-barrier.c). */
 struct webgpu_run_masks {
@@ -158,6 +179,14 @@ enum webgpu_retired {
 	WEBGPU_RETIRED_MEMORY
 };
 
+/* A view's VkImageView or a sampler's VkSampler, on the run's list while its object lives (run-texture.c). */
+struct webgpu_run_handle {
+	struct webgpu_run_handle *next, *previous;
+	struct webgpu_object *object;
+	enum webgpu_retired kind;	/* WEBGPU_RETIRED_VIEW or WEBGPU_RETIRED_SAMPLER */
+	uint64_t handle;
+};
+
 /*
  * One session's Vulkan device.  The caller zeroes it before webgpu_run_device_open;
  * the parts above the device add their members here.
@@ -174,6 +203,12 @@ struct webgpu_run {
 	struct webgpu_limits offered;
 	int compatibility;
 	char vendor[16], architecture[16];	/* as GPUAdapterInfo gives them; "" when unknown */
+
+	/* What the device was made with besides (run-device.c). */
+	uint8_t narrow_views;		/* VK_KHR_maintenance2: a view may ask for less than its image's usage */
+	uint8_t sliced_views;		/* VK_KHR_maintenance1: a 3d image may be drawn into slice by slice */
+	uint8_t extended_formats;	/* shaderStorageImageExtendedFormats */
+	uint8_t anisotropy;		/* samplerAnisotropy */
 
 	/* The formats (run-format.c). */
 	VkFormat formats[WEBGPU_FORMAT_COUNT];
@@ -211,6 +246,14 @@ struct webgpu_run {
 	struct webgpu_run_pipeline *pipelines;
 
 	/*
+	 * Its textures, views and samplers (run-texture.c, run-sampler.c), and
+	 * the sampler of the textures used without one.
+	 */
+	struct webgpu_run_texture *textures;
+	struct webgpu_run_handle *handles;
+	VkSampler plain;
+
+	/*
 	 * The uses of the command being recorded (run-barrier.c): its scope, that
 	 * of the buffers it must first fill with zeros, the barriers of one scope,
 	 * and a buffer it writes whole, which needs no zeros.
@@ -219,6 +262,7 @@ struct webgpu_run {
 	struct webgpu_scope *zero_scope;
 	struct wb_vector barriers;		/* struct webgpu_barrier */
 	struct wb_vector buffer_barriers;	/* VkBufferMemoryBarrier */
+	struct wb_vector image_barriers;	/* VkImageMemoryBarrier */
 	const struct webgpu_object *overwritten;
 
 	/* The descriptors (run-sets.c); NULL until the first is asked for. */
@@ -278,6 +322,26 @@ void webgpu_run_retire_close(struct webgpu_run *run);
 extern const struct webgpu_backend webgpu_run_backend;
 void webgpu_run_buffers_close(struct webgpu_run *run);
 VkBuffer webgpu_run_buffer_of(const struct webgpu_object *object);
+
+/*
+ * The textures and their views (run-texture.c), and the handles the views and
+ * samplers have.  run_texture_read_layout is the layout a shader reads a
+ * texture in, run_texture_layout the one its part is in after the uses of a
+ * scope.  The close comes after webgpu_run_submit_close.
+ */
+int webgpu_run_texture_make(struct webgpu_run *run, struct webgpu_texture *texture, const char **why);
+void webgpu_run_texture_release(struct webgpu_run *run, struct webgpu_object *object);
+int webgpu_run_view_make(struct webgpu_run *run, struct webgpu_view *view, const char **why);
+int webgpu_run_handle_keep(struct webgpu_run *run, struct webgpu_object *object, enum webgpu_retired kind, uint64_t handle);
+uint64_t webgpu_run_handle_of(const struct webgpu_object *object);
+void webgpu_run_handle_release(struct webgpu_run *run, struct webgpu_object *object);
+void webgpu_run_textures_close(struct webgpu_run *run);
+VkImageLayout run_texture_read_layout(const struct webgpu_texture *texture);
+VkImageLayout run_texture_layout(const struct webgpu_texture *texture, uint16_t uses);
+
+/* The samplers (run-sampler.c). */
+int webgpu_run_sampler_make(struct webgpu_run *run, struct webgpu_sampler *sampler, const char **why);
+int webgpu_run_plain_sampler(struct webgpu_run *run, VkSampler *made);
 
 /*
  * The descriptors (run-sets.c).  webgpu_run_form_native makes the layouts of a
