@@ -290,8 +290,9 @@ def enroll_new(test):
     test.expect("enroll", "real", enroll(), OK)
     test.counted("enroll", "0\n")
     lines = test.read("passkey").splitlines()
+    # The key's line takes the place of the PIN's lines; the others stay.
     test.check("lines %r" % [l[:30] for l in lines],
-               len(lines) == 2 and lines[1].startswith("awe:1000:tpm:1:o:"))
+               len(lines) == 3 and lines[1] == RECOVERY_LINE and lines[2].startswith("awe:1000:tpm:1:o:"))
     test.expect("sign in", "real", auth(secret=NEW_PIN), OK)
     test.check("claims %d" % chip.claims, chip.claims == 2)
     test.reset()

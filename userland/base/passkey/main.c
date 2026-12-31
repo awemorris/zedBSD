@@ -17,6 +17,12 @@
  * exit status is 0 for ok, 1 for fail, 2 for an internal error.  It reads
  * nothing from its command line or its environment.
  *
+ * A Secure PIN (an account's "tpm" line, and no "pin" line) is kept by the
+ * security chip: its sign-in, enroll-tpm, chip-state and make-line go to
+ * passkey-tpm (/usr/libexec/passkey-tpm), whose one line of answer is given
+ * once the count of wrong PINs is settled; a PIN that the chip did not
+ * judge is not counted.
+ *
  * set-pin also writes a password into /etc/shadow.  Passwords, PINs and
  * recovery codes are checked here with the C library's crypt() alone;
  * the security key style is passkey-fido2's (/usr/libexec/passkey-fido2,
@@ -62,6 +68,11 @@
 #endif
 #define PASSKEY_UID_FIRST	1000U
 
+/* The Secure PIN's program (a build without it names a path that is not installed). */
+#ifndef PASSKEY_TPM_PATH
+#define PASSKEY_TPM_PATH	"/usr/libexec/passkey-tpm"
+#endif
+
 /* The largest /etc/passkey, read and written whole. */
 #define PASSKEY_FILE_MAX	65536U
 
@@ -89,6 +100,11 @@ static int passkey_usable(const char *name, uid_t uid);
 static int passkey_file(char *text, size_t capacity, size_t *length, int need_private);
 static int passkey_pin_kind(const char *text, size_t length, const char *name, uid_t uid);
 static int passkey_auth_pin(const char *name, uid_t uid, char *pin);
+static int passkey_auth_tpm(const char *name, uid_t uid, char *pin);
+static int passkey_not_judged(const char *answer);
+static int passkey_secure_pin(int operation, uid_t uid, const char *request, size_t length);
+static int passkey_tpm(const char *request, size_t length, char *answer, size_t size);
+static int passkey_tpm_told(const char *answer);
 static int passkey_auth_recovery(const char *name, uid_t uid, char *code);
 static int passkey_styles(const char *name, uid_t uid, int enrolled);
 static int passkey_change_pin(const char *name, uid_t uid, const char *pin);
@@ -114,6 +130,7 @@ main(
 	size_t length;
 	unsigned method;
 	int proves;
+	int kept;
 	int found;
 	int same;
 	int off;
@@ -168,12 +185,27 @@ main(
 			passkey_tries_clear(account.pw_uid);
 		return status;
 	}
-	passkey_wipe(copy, sizeof(copy));
+
+	/* A line for another system's account is passkey-tpm's alone, with no account here. */
+	if (request.operation == PASSKEY_OP_MAKE_LINE) {
+		passkey_wipe(buffer, sizeof(buffer));
+		status = passkey_secure_pin(request.operation, 0U, copy, length);
+		passkey_wipe(copy, sizeof(copy));
+		return status;
+	}
+
+	/* The key of a Secure PIN and the chip's state give passkey-tpm the request, so its copy is kept for them. */
+	kept = 0;
+	if (request.operation == PASSKEY_OP_ENROLL_TPM || request.operation == PASSKEY_OP_CHIP_STATE)
+		kept = 1;
+	if (!kept)
+		passkey_wipe(copy, sizeof(copy));
 
 	/* The account. */
 	found = passkey_account(request.fields[1], &account, strings, sizeof(strings));
 	if (!found) {
 		passkey_wipe(buffer, sizeof(buffer));
+		passkey_wipe(copy, sizeof(copy));
 		return passkey_fail("no-such-user");
 	}
 
@@ -266,6 +298,12 @@ main(
 		/* sessiond confirmed the person: no old password is asked for. */
 		status = passkey_set_pin(request.fields[1], account.pw_uid, request.fields[2], request.fields[3]);
 		break;
+	case PASSKEY_OP_ENROLL_TPM:
+	case PASSKEY_OP_CHIP_STATE:
+		/* passkey-tpm's work on the request as it came; the parsed copy, with its PIN, is not needed. */
+		passkey_wipe(buffer, sizeof(buffer));
+		status = passkey_secure_pin(request.operation, account.pw_uid, copy, length);
+		break;
 	default:
 		status = passkey_fail("bad-request");
 		break;
@@ -273,6 +311,7 @@ main(
 
 	/* Nothing secret stays. */
 	passkey_wipe(buffer, sizeof(buffer));
+	passkey_wipe(copy, sizeof(copy));
 	passkey_wipe(strings, sizeof(strings));
 	return status;
 }
@@ -520,6 +559,8 @@ passkey_auth_pin(
 	int same;
 	int error;
 	int usable;
+	int pin_kind;
+	int status;
 
 	/* Six digits, a usable account, a private file with the account's PIN. */
 	if (!passkey_is_pin(pin)) {
@@ -532,6 +573,17 @@ passkey_auth_pin(
 		return passkey_fail("locked-account");
 	}
 	error = passkey_file(text, sizeof(text), &length, 1);
+	pin_kind = PASSKEY_PIN_NONE;
+	if (error == 0)
+		pin_kind = passkey_pin_kind(text, length, name, uid);
+
+	/* A Secure PIN is the security chip's to check, through passkey-tpm. */
+	if (pin_kind == PASSKEY_PIN_SECURE) {
+		status = passkey_auth_tpm(name, uid, pin);
+		return status;
+	}
+
+	/* Its hash's line. */
 	if (error == 0)
 		error = passkey_record_find(text, length, name, uid, "pin", 0U, line, sizeof(line));
 	if (error != 0) {
@@ -571,6 +623,330 @@ passkey_auth_pin(
 
 	/* Succeeded. */
 	return passkey_ok(uid, NULL);
+}
+
+/*
+ * Checks a Secure PIN with passkey-tpm, and wipes it.  The try is counted
+ * before the chip is asked; a PIN the chip did not judge gives the try back,
+ * and every other answer but the account's ok counts it as wrong.
+ */
+static int
+passkey_auth_tpm(
+	const char *name,
+	uid_t uid,
+	char *pin)
+{
+	char request[PASSKEY_REQUEST_MAX];
+	char answer[PASSKEY_REQUEST_MAX];
+	char expected[32];
+	int descriptor;
+	int written;
+	int proven;
+	int unjudged;
+	int differs;
+	int status;
+	int error;
+
+	/* Without the program nothing is judged, and nothing is counted. */
+	error = access(PASSKEY_TPM_PATH, X_OK);
+	if (error != 0) {
+		passkey_wipe(pin, strlen(pin));
+		return passkey_fail("chip-gone");
+	}
+
+	/* The try counted before the chip is asked; a PIN that is off, or uncountable, is not asked about. */
+	error = passkey_tries_begin(uid, &descriptor);
+	if (error != 0) {
+		passkey_wipe(pin, strlen(pin));
+		return passkey_fail("pin-off");
+	}
+
+	/* passkey-tpm's request; the PIN goes on only in it. */
+	written = snprintf(request, sizeof(request), "auth\n%s\npin\n%s\n", name, pin);
+	passkey_wipe(pin, strlen(pin));
+	error = passkey_tpm(request, (size_t)written, answer, sizeof(answer));
+	passkey_wipe(request, sizeof(request));
+
+	/* The account is proved by an ok with its own user ID; a program gone meanwhile judged nothing. */
+	proven = 0;
+	unjudged = 0;
+	if (error == 0) {
+		(void)snprintf(expected, sizeof(expected), "ok uid=%u\n", (unsigned)uid);
+		differs = strcmp(answer, expected);
+		if (differs == 0)
+			proven = 1;
+		unjudged = passkey_not_judged(answer);
+	} else if (error == ENOENT) {
+		unjudged = 1;
+	}
+
+	/* The count settled before the answer is out. */
+	if (unjudged) {
+		passkey_tries_undo(descriptor);
+	} else {
+		passkey_tries_end(descriptor, proven);
+	}
+
+	/* The program's answer as it came, but for another's ok; none is an internal error. */
+	differs = strncmp(answer, "ok ", 3U);
+	if (error == ENOENT) {
+		status = passkey_fail("chip-gone");
+	} else if (error != 0) {
+		status = passkey_fail("internal");
+	} else if (differs == 0 && !proven) {
+		status = passkey_fail("internal");
+	} else {
+		status = passkey_tpm_told(answer);
+	}
+
+	/* Nothing of the answer stays. */
+	passkey_wipe(answer, sizeof(answer));
+	return status;
+}
+
+/*
+ * Tells whether passkey-tpm's answer says that the chip did not judge the
+ * PIN.  A word not listed counts, so that a new one never leaves the tries
+ * unbounded.
+ */
+static int
+passkey_not_judged(
+	const char *answer)
+{
+	/* The failures that come before the chip is asked to sign. */
+	static const char *const unjudged[] = {
+		"fail chip-gone\n",
+		"fail chip-changed\n",
+		"fail chip-locked\n",
+		"fail chip-owned\n",
+		"fail device\n",
+		"fail busy\n"
+	};
+	size_t index;
+	int differs;
+
+	/* Each of them. */
+	for (index = 0U; index < sizeof(unjudged) / sizeof(unjudged[0]); index++) {
+		differs = strcmp(answer, unjudged[index]);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* The answer is a judged one. */
+	return 0;
+}
+
+/*
+ * Hands enroll-tpm, chip-state or make-line to passkey-tpm and gives its
+ * answer.  A new key proved by the chip starts the account's tries again.
+ */
+static int
+passkey_secure_pin(
+	int operation,
+	uid_t uid,
+	const char *request,
+	size_t length)
+{
+	char answer[PASSKEY_REQUEST_MAX];
+	int differs;
+	int status;
+	int error;
+
+	/* passkey-tpm's work. */
+	error = passkey_tpm(request, length, answer, sizeof(answer));
+
+	/* A system without the program has no chip to tell of, or to make a key in. */
+	if (error == ENOENT && operation == PASSKEY_OP_CHIP_STATE) {
+		status = passkey_ok(uid, "chip=none key=none owner-auth=0 lockout-auth=0 weak=0 tries=0 max=0 interval=0");
+		return status;
+	}
+
+	/* For the others, the same is a failure. */
+	if (error == ENOENT)
+		return passkey_fail("chip-none");
+
+	/* No answer. */
+	if (error != 0) {
+		passkey_wipe(answer, sizeof(answer));
+		return passkey_fail("internal");
+	}
+
+	/* The account's tries start again for its new key, before the answer is out. */
+	differs = strncmp(answer, "ok ", 3U);
+	if (operation == PASSKEY_OP_ENROLL_TPM && differs == 0)
+		passkey_tries_clear(uid);
+
+	/* The answer as it came. */
+	status = passkey_tpm_told(answer);
+	passkey_wipe(answer, sizeof(answer));
+	return status;
+}
+
+/*
+ * Runs passkey-tpm with the request on its standard input and takes its
+ * answer, one line beginning "ok " or "fail ", into answer (size bytes, at
+ * least 2).  Returns 0, ENOENT when there is no program, EIO for no answer,
+ * more than one line or one too long, or an errno value.  While it runs,
+ * passkey ignores SIGTERM, SIGHUP and SIGPIPE: sessiond's end of the work is
+ * passkey-tpm's to take, and its answer is still counted.
+ */
+static int
+passkey_tpm(
+	const char *request,
+	size_t length,
+	char *answer,
+	size_t size)
+{
+	char *argv[2];
+	char excess[256];
+	const char *newline;
+	int input[2];
+	int output[2];
+	pid_t child;
+	pid_t waited;
+	ssize_t count;
+	size_t sent;
+	size_t used;
+	size_t room;
+	size_t text_length;
+	int over;
+	int not_ok;
+	int not_fail;
+	int error;
+
+	/* No answer until the program gives one. */
+	answer[0] = '\0';
+
+	/* The program; without it nothing is asked of the chip. */
+	error = access(PASSKEY_TPM_PATH, X_OK);
+	if (error != 0)
+		return ENOENT;
+
+	/* Its standard input and output. */
+	error = pipe(input);
+	if (error != 0)
+		return errno;
+	error = pipe(output);
+	if (error != 0) {
+		error = errno;
+		(void)close(input[0]);
+		(void)close(input[1]);
+		return error;
+	}
+
+	/* The program, on the two pipes. */
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0) {
+		error = errno;
+		(void)close(input[0]);
+		(void)close(input[1]);
+		(void)close(output[0]);
+		(void)close(output[1]);
+		return error;
+	}
+
+	/* In the child, passkey-tpm in passkey's place. */
+	if (child == 0) {
+		(void)dup2(input[0], 0);
+		(void)dup2(output[1], 1);
+		(void)close(input[0]);
+		(void)close(input[1]);
+		(void)close(output[0]);
+		(void)close(output[1]);
+		argv[0] = "passkey-tpm";
+		argv[1] = NULL;
+		(void)execv(PASSKEY_TPM_PATH, argv);
+		_exit(PASSKEY_EXIT_INTERNAL);
+	}
+
+	/* The child's ends are its own; the signals are ignored only now, so that it starts with the default ones. */
+	(void)close(input[0]);
+	(void)close(output[1]);
+	(void)signal(SIGTERM, SIG_IGN);
+	(void)signal(SIGHUP, SIG_IGN);
+	(void)signal(SIGPIPE, SIG_IGN);
+
+	/* The whole request, then the end of its input. */
+	sent = 0U;
+	while (sent < length) {
+		count = write(input[1], request + sent, length - sent);
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			break;
+		sent += (size_t)count;
+	}
+
+	/* The end of the request. */
+	(void)close(input[1]);
+
+	/* The answer to its end; what does not fit is read and thrown away, so that the program is not left writing. */
+	used = 0U;
+	over = 0;
+	for (;;) {
+		room = size - 1U - used;
+		if (room == 0U) {
+			count = read(output[0], excess, sizeof(excess));
+			if (count > 0)
+				over = 1;
+		} else {
+			count = read(output[0], answer + used, room);
+			if (count > 0)
+				used += (size_t)count;
+		}
+
+		/* The end, or a failure to read. */
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			break;
+	}
+
+	/* The answer read. */
+	answer[used] = '\0';
+	(void)close(output[0]);
+	passkey_wipe(excess, sizeof(excess));
+
+	/* The program's end; how it ended does not matter, its answer does. */
+	do {
+		waited = waitpid(child, NULL, 0);
+	} while (waited < 0 && errno == EINTR);
+
+	/* One whole line, with no NUL in it. */
+	text_length = strlen(answer);
+	newline = strchr(answer, '\n');
+	if (over || text_length != used || newline == NULL || newline != answer + used - 1U)
+		return EIO;
+
+	/* A success or a failure. */
+	not_ok = strncmp(answer, "ok ", 3U);
+	not_fail = strncmp(answer, "fail ", 5U);
+	if (not_ok != 0 && not_fail != 0)
+		return EIO;
+
+	/* Succeeded: the answer. */
+	return 0;
+}
+
+/* Gives passkey-tpm's line of answer as this one's, with the status it stands for. */
+static int
+passkey_tpm_told(
+	const char *answer)
+{
+	int differs;
+
+	/* The line, out at once. */
+	(void)fputs(answer, stdout);
+	(void)fflush(stdout);
+
+	/* A failure's status. */
+	differs = strncmp(answer, "ok ", 3U);
+	if (differs != 0)
+		return PASSKEY_EXIT_FAIL;
+
+	/* Succeeded: an ok. */
+	return PASSKEY_EXIT_OK;
 }
 
 /*
