@@ -3236,15 +3236,17 @@ test_long_compare(void)
 	struct content content;
 	struct rf_change *newer;
 	struct rf_version version;
+	struct rf_info info;
 	int descriptor;
 	int64_t began;
 	int which;
 	int round;
 
-	memset(&version, 0, sizeof(version));
 	for (which = 0; which < 3; which++) {
 		world_open(&world, 2, 20);
 		slow_compare(&world, &content);
+		server_look(&world, "big", &info);
+		rf_version_of(&info, &version);
 		if (which == 0) {
 			began = now_ms();
 			rf_changes_halt(world.changes);

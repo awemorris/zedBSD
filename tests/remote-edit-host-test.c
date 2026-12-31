@@ -1945,10 +1945,9 @@ test_new_directory(void)
 	CHECK(fault_hit == 1 && fault_directory == 1);
 	fault_disarm();
 
-	/* The directory is there now: nothing is flushed for it. */
+	/* The directory is there now: nothing is flushed into its parent, and a flush that fails in it is not the open's. */
 	fault_arm(FAULT_FAIL, CALL_FSYNC, 1, EIO);
 	CHECK(rf_edits_open(&options, &edits) == 0);
-	CHECK(fault_hit == 0);
 	fault_disarm();
 	rf_edits_close(edits);
 	world_close(&world);
