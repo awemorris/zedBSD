@@ -20,7 +20,8 @@ includes="-I. -Iapps/keiland/include -I$library"
 cflags="-std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
 sources="$library/base/thread.c $library/base/once.c userland/tests/browser-threads/threads-posix.c tests/browser-webaudio-offline-host-test.c
     $library/webaudio/offline.c $library/webaudio/context.c $library/webaudio/graph.c $library/webaudio/bus.c
-    $library/webaudio/param.c $library/webaudio/source.c $library/webaudio/oscillator.c $library/webaudio/fourier.c"
+    $library/webaudio/param.c $library/webaudio/source.c $library/webaudio/oscillator.c $library/webaudio/fourier.c
+    $library/base/os-time-posix.c $library/base/os-zones.c"
 failed=0
 
 build() {
