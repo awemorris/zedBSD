@@ -26,6 +26,11 @@ the build was made.
 --merge FILE adds the lines of an earlier list (it may be given more than once),
 so a version of a file that no build can make again stays on the list.
 
+A program may hold the path it was built in, so the copy in a published release
+can differ from every local BUILD.  When a package leaves the base system, also
+take the checksums of its files from the system archives of the releases that
+had it (the CI artifacts expire), and give them with --merge.
+
 --packages lists the packages in the order a path is attributed in.  --note
 adds a comment line to the top of FILE (it is written after "# ").  A summary
 of the counts goes to standard error.

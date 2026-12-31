@@ -10,18 +10,20 @@
  *
  * Every turn of a loop first takes one from a count of the turns left, and the
  * loop is left when none is, so no shader runs for ever: a run of the shader
- * has 1,000,000 turns, shared by all its loops.  A loop that waits for the
- * workgroup, itself or in a function it calls, counts its own turns from
- * 1,000,000 each time it is entered, so that every invocation leaves it on the
- * same turn whatever the loops before it did.  A loop left this way goes on as
- * after a break.
+ * has 1,000,000 turns, shared by all its loops.  In an entry point that waits
+ * for the workgroup, itself or in a function it calls, every loop instead
+ * counts its own turns from 1,000,000 each time it is entered, so that every
+ * invocation leaves it on the same turn whatever the loops before it did: one
+ * that left early would not come to the wait the others are at.  A loop left
+ * this way goes on as after a break.
  *
  * A for loop whose turns are known before it runs takes none: a variable of
  * i32 or u32 starting at a constant, compared with a constant, stepped by a
  * constant and written nowhere in the body, when every loop around it takes
  * none either and their turns come to at most 65,536 together.  Inside a loop
  * that takes turns, also across the calls written in place, every loop takes
- * them, so that the turns of a run stay within the 1,000,000.
+ * them, so that the turns of a run stay within the 1,000,000, or those of one
+ * entry into a loop where each counts its own.
  *
  * A return inside a loop writes the result, sets a flag of the function and
  * leaves that loop; after the loop the flag is looked at, and the return goes
@@ -68,7 +70,7 @@ static int flow_trips(struct wgsl_emitter *emitter, const struct flow_parts *par
 static int flow_constant(struct wgsl_emitter *emitter, uint32_t node, int64_t *value);
 static int flow_names(const struct wgsl_emitter *emitter, uint32_t node, uint32_t variable);
 static int flow_written(const struct wgsl_emitter *emitter, uint32_t after, uint32_t last, uint32_t variable);
-static uint32_t flow_counter(struct wgsl_emitter *emitter, uint32_t node);
+static uint32_t flow_counter(struct wgsl_emitter *emitter);
 static void flow_turn(struct wgsl_emitter *emitter, uint32_t counter, uint32_t leave, uint32_t go);
 static void flow_latch(struct wgsl_emitter *emitter, const struct flow_parts *parts, uint32_t header, uint32_t leave);
 static void flow_returned(struct wgsl_emitter *emitter, uint32_t node);
@@ -303,7 +305,7 @@ wgsl_emit_loop(
 	uncounted = flow_uncounted(emitter, &parts, &product);
 	counter = 0U;
 	if (!uncounted)
-		counter = flow_counter(emitter, node);
+		counter = flow_counter(emitter);
 
 	/* The header, which says where the loop ends and where a continue goes. */
 	header = glsl_module_id(&emitter->module);
@@ -800,25 +802,30 @@ flow_written(
 }
 
 /*
- * The variable of the turns a loop takes from: the one of the whole run, or
- * for a loop that waits one of its own, set each time it is entered.
+ * The variable of the turns a loop takes from: the one of the whole run, or in
+ * an entry point that waits one of the loop's own, set each time it is entered.
  */
 static uint32_t
 flow_counter(
-	struct wgsl_emitter *emitter,
-	uint32_t node)
+	struct wgsl_emitter *emitter)
 {
 	uint32_t operands[2];
 	uint32_t type_id;
 	uint32_t full;
 	uint32_t counter;
+	uint32_t entry;
 
 	/* A count starts full. */
 	type_id = wgsl_emit_type(emitter, WGSL_TYPE_U32, WGSL_FORM_VALUE);
 	full = wgsl_emit_uint(emitter, FLOW_TURNS);
 
-	/* A loop that waits for the workgroup must give every invocation the same turns. */
-	if ((emitter->effects[node] & WGSL_EFFECT_BARRIER) != 0U) {
+	/*
+	 * Where the invocations wait for one another, a loop must give every one
+	 * of them the same turns, whether it waits itself or only what follows it
+	 * does.
+	 */
+	entry = emitter->request->entry->function;
+	if ((emitter->effects[entry] & WGSL_EFFECT_BARRIER) != 0U) {
 		counter = wgsl_emit_local(emitter, type_id, 0U);
 		operands[0] = counter;
 		operands[1] = full;

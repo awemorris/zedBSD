@@ -1215,6 +1215,17 @@ typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string
  */
 typedef int (*vm_compile_wasm)(struct vm_realm *realm, const char *who);
 
+struct wasm_compiling;
+
+/*
+ * Gives the host a module's bytes to compile away from the realm's thread
+ * (wasm/compile-job.h), and the body that waits for it (a slot): the host
+ * calls wasm_api_compiled with both when it is done.  0 when the host took
+ * compiling, else an errno value and compiling stays the caller's.  It runs no
+ * script and allocates nothing in the heap.
+ */
+typedef int (*vm_compile_wasm_later)(struct vm_realm *realm, struct wasm_compiling *compiling, const vm_value *request);
+
 /*
  * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
  * string): 1 with *string the code, else 0.  It runs nothing and allocates nothing; the string lives as long as the value.
@@ -1331,6 +1342,8 @@ struct vm_realm {
 	vm_compile_strings compile_strings;
 	/* The host's check of a WebAssembly module made from bytes (NULL: any may be made). */
 	vm_compile_wasm compile_wasm;
+	/* The host's compiling of a module away from the realm's thread (NULL: bytes are compiled at once). */
+	vm_compile_wasm_later compile_wasm_later;
 	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */
 	vm_code_like code_like;
 	/* The host's clock that Date reads (NULL: the system's clock). */

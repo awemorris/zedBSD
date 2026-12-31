@@ -27,6 +27,16 @@
  * opener_take do not ring again: the receiver takes until 0 comes back, or
  * wakes itself if it stops before that.
  *
+ * Asking, closing and addresses: a window is told the address of another one's
+ * document only when its own document has the same origin as the one that
+ * window shows.  A window ends the opener tie of itself, or of a window it
+ * opened that has shown no document yet.  A navigation is taken for a window
+ * the sender opened, and for its opener unless the sending document may
+ * navigate no window but those it opened.  A window that a script opened, or
+ * whose history has at most one entry, is closed at the asking of itself, the
+ * window that opened it, its current opener, or a window whose document has the
+ * same origin as the one it shows.
+ *
  * Lock ordering:
  *   registry lock (struct view_openers) -> frames/front lock (via ring).
  * Never call any function of this registry while holding any view lock
@@ -64,6 +74,7 @@
 #define OPENER_ORIGIN_MAX		512U
 
 struct view_openers;
+struct wb_buffer;
 
 /* Kind of item queued in a window's row of the registry. */
 enum opener_parcel_kind {
@@ -85,7 +96,8 @@ enum opener_policy {
  * origin is a text equal for two documents of one origin; NULL or an empty
  * one is an origin of the document's own, equal to no other.  redirected says
  * a redirect led to the document, hop_policy that a response on the way had
- * a policy, and blank that the document is about:blank.
+ * a policy, and blank that the document is about:blank.  url is the document's
+ * address without its user name and password (NULL: not told).
  */
 struct opener_arrival {
 	enum opener_policy policy;
@@ -93,6 +105,7 @@ struct opener_arrival {
 	int redirected;
 	int hop_policy;
 	int blank;
+	const char *url;
 };
 
 /*
@@ -105,10 +118,13 @@ struct opener_arrival {
  * registry from the sending window's row.  release may be called on any thread
  * (the sender's, the receiver's, or the one that destroys the instance), so a
  * payload must not depend on a JavaScript heap or on a particular thread.
+ * confined says that the asking document may navigate no window but those it
+ * opened.
  */
 struct opener_parcel {
 	enum opener_parcel_kind kind;
 	size_t bytes;
+	int confined;
 	uint64_t sender;
 	uint64_t group;
 	void *payload;
@@ -142,5 +158,31 @@ int opener_alone(struct view_openers *openers, void *context);
 int opener_post(struct view_openers *openers, void *context, uint64_t number, struct opener_parcel *parcel);
 int opener_send(struct view_openers *openers, void *context, uint64_t number, struct opener_parcel *parcel);
 int opener_take(struct view_openers *openers, void *context, struct opener_parcel *parcel);
+
+/* Tells where the document a window shows is now (a move inside the document), and how many entries its history has. */
+void opener_place(struct view_openers *openers, void *context, const char *url, uint32_t steps);
+
+/* Whether the window a number names is closed as the caller sees it, and whether the caller's window is its opener. */
+int opener_closed(struct view_openers *openers, const void *context, uint64_t number);
+int opener_is_mine(struct view_openers *openers, const void *context, uint64_t number);
+
+/*
+ * Appends the address of the document a window shows, for a caller whose
+ * document has the same origin (a text as opener_arrival's).  Returns 0,
+ * ENOENT (no such window), EACCES (another origin), or ENOMEM.
+ */
+int opener_url(struct view_openers *openers, const void *context, uint64_t number, const char *origin, struct wb_buffer *out);
+
+/* The number of the caller's opener (0: none), and the end of that tie: the caller's own (0), or that of a window it opened which has shown no document yet. */
+uint64_t opener_read(struct view_openers *openers, const void *context);
+int opener_disown(struct view_openers *openers, const void *context, uint64_t number);
+
+/*
+ * Asks that a window close (0: the caller's own), and takes, once, that the
+ * caller's was asked to, after the posts that came before.  Returns 0,
+ * ENOENT, or EACCES.
+ */
+int opener_close(struct view_openers *openers, const void *context, uint64_t number, const char *origin);
+int opener_close_asked(struct view_openers *openers, const void *context);
 
 #endif

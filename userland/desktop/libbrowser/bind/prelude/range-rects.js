@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Range.getClientRects() and getBoundingClientRect(): the rectangles of the text the range covers, one for each line of each text node (only the part of a node the range holds), the boxes of the outermost elements the whole of which it holds, and a collapsed range in a text is the caret's place (zero wide)
+  // ---- Range.getClientRects() and getBoundingClientRect(): the rectangles of the text the range covers, one for each line of each text node (only the part of a node the range holds), the boxes of the outermost elements the whole of which it holds, and a collapsed range in a text is the caret's place (zero wide, or in a vertical line zero tall)
   if (typeof g.Range === 'function' && typeof g.DOMRect === 'function' && !g.Range.prototype.getBoundingClientRect) (function () {
     var boxesOf = g.Element.prototype.getClientRects, BEFORE = g.Range.START_TO_START, AFTER = g.Range.END_TO_END;
     function rects(range) {
@@ -12,7 +12,7 @@
         if (!list) {
           // Preserved line feeds alone are in no line's text: their place is the caret's before them, zero wide.
           r = native.caretRect && /^\n+$/.test(text.data.substring(first, last)) ? native.caretRect(text, first) : null;
-          if (r) { out.push(new g.DOMRect(r[0], r[1], 0, r[2])); return; }
+          if (r) { out.push(new g.DOMRect(r[0], r[1], r[3], r[2])); return; }
           r = native.nodeRect(text);
           if (r) out.push(new g.DOMRect(r[0], r[1], r[2], r[3]));
           return;
@@ -23,7 +23,7 @@
         if (start.nodeType === 3 && native.caretRect) {
           var c = native.caretRect(start, range.startOffset), n;
           if (c) {
-            out.push(new g.DOMRect(c[0], c[1], 0, c[2]));
+            out.push(new g.DOMRect(c[0], c[1], c[3], c[2]));
           } else if ((n = native.nodeRect(start))) {
             out.push(new g.DOMRect(n[0], n[1], 0, n[3]));
           }

@@ -1481,6 +1481,11 @@ struct bind_host {
 	 */
 	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 	/*
+	 * Holds an element's script animation of a number at another time (seconds) of its progress timeline, which stands at its
+	 * boundary or not; nothing else of it changes.  Gives 1 when it shows another value (may be NULL).
+	 */
+	int (*script_animation_time)(void *context, struct dom_element *element, uint32_t id, double current, int edge);
+	/*
 	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
 	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
 	 * until the next change); 0 when none was seen; -1 when the page does not keep them (may be NULL).
@@ -2761,12 +2766,23 @@ int bind_performance_paint(struct bind_window *window, double time);
 /*
  * Web Audio (web-audio.c).  bind_web_audio_process tells the scripts of a page what its audio contexts came to since
  * the last call; bind_web_audio_busy tells whether a context of the page computes something a script waits for,
- * bind_web_audio_sounding whether one is heard, and bind_web_audio_leave ends every context of a page that goes,
- * without a wait.  host is the page's (bind_host.context).
+ * bind_web_audio_sounding whether one is heard, bind_web_audio_put_away holds the contexts of a page kept for the
+ * history (away nonzero) or lets them go on as it is shown again, and bind_web_audio_leave ends every context of a page
+ * that goes, without a wait.  host is the page's (bind_host.context).
  */
 void bind_web_audio_process(void *host);
 int bind_web_audio_busy(void *host);
 int bind_web_audio_sounding(void *host);
+void bind_web_audio_put_away(void *host, int away);
 void bind_web_audio_leave(void *host);
+
+/*
+ * The WebAssembly modules scripts wait for while they are compiled away from the page's thread (wasm-compile.c).
+ * bind_wasm_process ends those done, bind_wasm_busy tells whether a script of the page waits for one, and
+ * bind_wasm_leave lets go of all of a page that goes, without a wait.  host is the page's (bind_host.context).
+ */
+void bind_wasm_process(void *host);
+int bind_wasm_busy(void *host);
+void bind_wasm_leave(void *host);
 
 #endif

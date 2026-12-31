@@ -18,8 +18,11 @@
 
 #include "bind/webgl-internal.h"
 
+#include <GLES2/gl2ext.h>
+
 #include <errno.h>
 #include <math.h>
+#include <string.h>
 
 /* 2^31, past the range of a GLint; texParameterf takes a float. */
 #define WEBGL_TEXTURE_INT_PAST	2147483648.0f
@@ -149,10 +152,19 @@ webgl_texture_run(
 			return status;
 		break;
 	case WEBGL_OP_TEX_PARAMETER_F:
+		/* The anisotropy is the one parameter a float keeps. */
+		if (argument[1].number == GL_TEXTURE_MAX_ANISOTROPY_EXT) {
+			webgl_tex_parameter_anisotropy(context, argument[0].number, argument[2].real);
+			break;
+		}
 		value = webgl_texture_real(argument[2].real);
 		webgl_tex_parameter(context, call->name, argument[0].number, argument[1].number, value);
 		break;
 	case WEBGL_OP_TEX_PARAMETER_I:
+		if (argument[1].number == GL_TEXTURE_MAX_ANISOTROPY_EXT) {
+			webgl_tex_parameter_anisotropy(context, argument[0].number, (GLfloat)argument[2].integer);
+			break;
+		}
 		webgl_tex_parameter(context, call->name, argument[0].number, argument[1].number, argument[2].integer);
 		break;
 	case WEBGL_OP_TEX_SUB_IMAGE:
@@ -196,6 +208,8 @@ webgl_texture_answer(
 {
 	struct webgl_object *texture;
 	struct webgl_value value;
+	GLfloat anisotropy;
+	int answered;
 	int status;
 
 	/* A new texture, or null when the layer gives none; the wrapper takes its hold. */
@@ -205,8 +219,19 @@ webgl_texture_answer(
 		return status;
 	}
 
-	/* The answer of a query. */
-	webgl_get_tex_parameter(call->context, call->arguments[0].number, call->arguments[1].number, &value);
+	/* The answer of a query; the anisotropy is a float, a refused question null. */
+	if (call->arguments[1].number == GL_TEXTURE_MAX_ANISOTROPY_EXT) {
+		memset(&value, 0, sizeof(value));
+		anisotropy = 0.0f;
+		answered = webgl_get_tex_parameter_anisotropy(call->context, call->arguments[0].number, &anisotropy);
+		if (answered) {
+			value.kind = WEBGL_VALUE_FLOAT;
+			value.count = 1U;
+			value.as.floats[0] = anisotropy;
+		}
+	} else {
+		webgl_get_tex_parameter(call->context, call->arguments[0].number, call->arguments[1].number, &value);
+	}
 	status = bind_webgl_value(call->realm, &value, result);
 
 	/* Reports the value made, or why not. */

@@ -158,6 +158,7 @@ static void flow_endless(void);
 static void flow_counts(void);
 static void flow_waiting(void);
 static void flow_waiting_words(const char *source, unsigned loops);
+static void flow_waiting_alike(void);
 static void flow_discard(void);
 static void flow_discard_picture(const char *name, const char *source, const uint32_t *seen, const uint32_t *written);
 static void flow_random(void);
@@ -195,6 +196,7 @@ emit_flow_cases(void)
 	flow_endless();
 	flow_counts();
 	flow_waiting();
+	flow_waiting_alike();
 
 	/* Discard, and statements nested at random. */
 	flow_discard();
@@ -216,10 +218,11 @@ emit_flow_mark(
 	if (flow_marking == 0)
 		return;
 
-	/* Each loop, its ancestors being loops or statements that only hold them. */
+	/* Each loop, its ancestors being loops or statements that only hold them, and each function, which then waits too. */
 	nodes = emitter->tree->nodes;
 	for (node = 1U; node < emitter->tree->node_count; node++) {
-		if (nodes[node].kind != WGSL_NODE_LOOP && nodes[node].kind != WGSL_NODE_FOR && nodes[node].kind != WGSL_NODE_WHILE)
+		if (nodes[node].kind != WGSL_NODE_LOOP && nodes[node].kind != WGSL_NODE_FOR && nodes[node].kind != WGSL_NODE_WHILE &&
+		    nodes[node].kind != WGSL_NODE_FUNCTION)
 			continue;
 		emitter->effects[node] |= WGSL_EFFECT_BARRIER;
 	}
@@ -828,8 +831,9 @@ flow_counts(void)
 }
 
 /*
- * A loop that waits counts its own turns from 1,000,000 each time it is
- * entered, so marked loops neither take from each other nor from an outer one.
+ * Where the entry point waits, a loop counts its own turns from 1,000,000 each
+ * time it is entered, so marked loops neither take from each other nor from an
+ * outer one.
  */
 static void
 flow_waiting(void)
@@ -853,6 +857,32 @@ flow_waiting(void)
 	flow_waiting_words(flow_text, 3U);
 	flow_marking = 0;
 	flow_waiting_words(flow_text, 0U);
+}
+
+/*
+ * In an entry point that waits for the workgroup, a loop that does not wait
+ * itself counts its own turns too: what one invocation did before it must not
+ * leave it earlier than the others, who then wait for one another.
+ */
+static void
+flow_waiting_alike(void)
+{
+	static const char *source =
+		"@compute @workgroup_size(4) fn main(@builtin(local_invocation_index) li: u32) {\n"
+		"  var s = 0u; let bound = select(1u, i[0], li == 0u);\n"
+		"  for (var k = 0u; k < bound; k++) { s += 1u; }\n"
+		"  var n = 0u;\n"
+		"  for (var k = 0u; k < i[1]; k++) { n += 1u; }\n"
+		"  workgroupBarrier();\n"
+		"  o[li] = n; o[4u + li] = s;\n"
+		"}\n";
+	static const uint32_t input[2] = { 999990U, 100U };
+	static const uint32_t expected[8] = { 100U, 100U, 100U, 100U, 999990U, 1U, 1U, 1U };
+
+	/* The first invocation spends almost a whole count before the second loop, and still takes all its turns. */
+	flow_begin();
+	flow_append("%s", source);
+	emit_run("flow-waiting-alike", flow_text, input, 2U, expected, 8U);
 }
 
 /* The number of stores of 1,000,000 into a variable is the number of loops that count for themselves. */

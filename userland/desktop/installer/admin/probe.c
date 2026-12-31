@@ -510,9 +510,15 @@ probe_mark_swaps(
 }
 
 /*
- * Marks the ESP the loader came from (the kernel keeps its selector,
- * UUID= or PARTUUID=), which makes its disk live, and reports whether
- * there was one: a start through the UEFI loader.
+ * Reports whether the UEFI loader started the system, and marks the ESP it
+ * came from (the kernel keeps its selector, UUID= or PARTUUID=), which makes
+ * the ESP's disk live.
+ *
+ * Only the UEFI loader tells the kernel how many boot configurations it
+ * found, at least one, whatever partition table its medium has.  The
+ * selector alone does not tell the firmware: it is the word "unavailable",
+ * not an empty string, both after a BIOS start and after a UEFI start from
+ * an MBR medium.
  */
 static void
 probe_mark_firmware(
@@ -520,8 +526,10 @@ probe_mark_firmware(
 	int *uefi)
 {
 	static const int name[2] = { CTL_KERN, KERN_BOOT_FIRMWARE };
+	static const int matches_name[2] = { CTL_KERN, KERN_BOOT_CONFIG_MATCHES };
 	char selector[PROBE_SELECTOR_MAX];
 	struct probe_device *device;
+	uint64_t matches;
 	const char *value;
 	size_t length;
 	unsigned i;
@@ -530,15 +538,21 @@ probe_mark_firmware(
 	int uuid_diff;
 	int error;
 
-	/* The selector, empty when no UEFI loader gave one. */
+	/* The configurations the UEFI loader found, none when another loader started the system. */
 	*uefi = 0;
+	matches = 0U;
+	length = sizeof(matches);
+	error = sysctl(matches_name, 2, &matches, &length, NULL, 0);
+	if (error == 0 && matches != 0U)
+		*uefi = 1;
+
+	/* The selector, which names no device when the loader gave none. */
 	length = sizeof(selector);
 	memset(selector, 0, sizeof(selector));
 	error = sysctl(name, 2, selector, &length, NULL, 0);
-	if (error != 0 || selector[0] == '\0')
+	if (error != 0)
 		return;
 	selector[sizeof(selector) - 1U] = '\0';
-	*uefi = 1;
 
 	/* The device the selector names. */
 	for (i = 0; i < scan->count; i++) {

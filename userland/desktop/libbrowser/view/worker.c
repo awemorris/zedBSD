@@ -2189,6 +2189,9 @@ worker_task_timers(
 	if (error == 0)
 		error = page_images_checkpoint(worker->page);
 	worker_task_result(worker, error);
+
+	/* The modules compiled for its scripts, each settled with its microtasks. */
+	bind_wasm_process(worker->page);
 	vm_agent_task_end(worker->agent);
 }
 
@@ -2224,6 +2227,7 @@ worker_publish(
 	uint64_t deadline;
 	size_t requests;
 	int preparing;
+	int compiling;
 	int held;
 	int watched;
 
@@ -2235,6 +2239,11 @@ worker_publish(
 	requests = net_loader_client_pending(worker->client);
 	preparing = page_scripts_preparing(worker->page);
 	if (preparing)
+		requests++;
+
+	/* So is a module that compiles. */
+	compiling = bind_wasm_busy(worker->page);
+	if (compiling)
 		requests++;
 	held = bind_windows_event_sources(worker->page->window, worker->page->windows);
 
