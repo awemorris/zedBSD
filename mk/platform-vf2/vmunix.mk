@@ -69,7 +69,8 @@ KERN_SOURCES += \
 	src/hal/riscv64/loader.c \
 	src/hal/riscv64/cons.c \
 	src/hal/riscv64/fbcons.c \
-	src/hal/riscv64/font.c \
+	bootloader/common/gallant-font.c \
+	src/drivers/generic/text-draw.c \
 	src/hal/riscv64/bsp-visionfive2/board.c \
 	src/hal/idle-suspend-unsupported.c
 

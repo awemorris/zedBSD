@@ -31,7 +31,7 @@ BASE="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -pthread -I$ROOT"
 FLAGS="$BASE -O1 -I$OUT/shim -DRF_TIME_DIV=20 -Wl,--wrap=userfs_session_close,--wrap=rename"
 SOURCES="$ROOT/tests/remote-write-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/cloud-kernel-fake.c
 	$DIR/mount.c $DIR/content.c $DIR/folder.c $DIR/server.c $DIR/work.c $DIR/node.c $DIR/cache.c $DIR/cache-map.c
-	$DIR/units.c $DIR/call.c $DIR/names.c $DIR/edit.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c"
+	$DIR/units.c $DIR/call.c $DIR/names.c $DIR/edit.c $DIR/change.c $DIR/change-send.c $DIR/change-file.c $DIR/change-units.c $DIR/edit-hash.c"
 
 # shellcheck disable=SC2086
 "$CC" $BASE -O2 -c "$CRYPTO/cryc-sha2.c" -o "$OUT/cryc-sha2.o"

@@ -33,10 +33,11 @@
 
 /*
  * What an offered entry starts, by which one start listed twice is told: its
- * HD() node, the file in the compared form, and the size and hash of the
- * option's own data, which a start may take as its arguments.  known is 0 for
- * an entry that names no partition or too long a file; named is 1 when the
- * description gave the entry's name rather than its number.
+ * HD() node, or that of the only volume of the whole disk it names, the file in
+ * the compared form, and the size and hash of the option's own data, which a
+ * start may take as its arguments.  known is 0 for an entry that leads to no one
+ * partition or names too long a file; named is 1 when the entry names a
+ * partition and the description gave its name rather than its number.
  */
 struct zbl_uefi_entry_target {
 	int known;

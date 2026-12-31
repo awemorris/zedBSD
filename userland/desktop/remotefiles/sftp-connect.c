@@ -21,6 +21,7 @@
 
 #include "userland/desktop/remotefiles/sftp-connect.h"
 #include "userland/desktop/remotefiles/sftp-request.h"
+#include "userland/desktop/remotefiles/units.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1138,6 +1139,10 @@ connect_place(
 	if (error == 0) {
 		made->read_size = connect_size(answer->limits.read_max);
 		made->write_size = connect_size(answer->limits.write_max);
+
+		/* A WRITE ends at a multiple of RF_PIECE from where it began, so that what a cut one left is told piece by piece. */
+		if (made->write_size > RF_PIECE)
+			made->write_size -= made->write_size % RF_PIECE;
 		error = connect_top(state, sftp, &made->top);
 	}
 	free(answer);
