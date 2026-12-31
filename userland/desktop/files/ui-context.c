@@ -40,6 +40,7 @@ static void context_trash(const struct fm_menu_state *state, struct fm_context *
 static void context_empty(const struct fm_menu_state *state, struct fm_context *context);
 static void context_desktop(const struct fm_menu_state *state, struct fm_context *context);
 static void context_place(struct fm_app *app, struct fm_context *context);
+static void context_server(struct fm_app *app, unsigned action);
 static void context_drop(struct fm_context *context);
 static void context_add(struct fm_context *context, unsigned parent, unsigned kind, const char *label, unsigned action, int enabled);
 static void context_submenu(struct fm_context *context, unsigned id, const char *label, int enabled);
@@ -178,6 +179,12 @@ fm_ui_context_action(
 	if (action == FM_ACTION_PLACE_NEW_TAB) {
 		if (app->context_place >= 0 && app->context_place < app->places.count)
 			fm_tabs_new(app, &app->places.items[app->context_place].location);
+		return 1;
+	}
+
+	/* What the pressed server's row asks for. */
+	if (action == FM_ACTION_SERVER_CONNECT || action == FM_ACTION_SERVER_DISCONNECT || action == FM_ACTION_SERVER_SETTINGS) {
+		context_server(app, action);
 		return 1;
 	}
 
@@ -466,14 +473,32 @@ context_place(
 {
 	const struct fm_place *place;
 	int removable;
+	int shown;
+	int off;
 
 	/* The place pressed; none left means no rows. */
 	if (app->context_place < 0 || app->context_place >= app->places.count)
 		return;
 	place = &app->places.items[app->context_place];
 
-	/* In a new tab; a cloud folder shows its sync, a favorite folder can leave the sidebar. */
-	context_add(context, 0U, FM_ROW_ITEM, "Open in New Tab", FM_ACTION_PLACE_NEW_TAB, app->tab_count < FM_TABS);
+	/* In a new tab, once there is a folder to show; a cloud folder shows its sync, a favorite folder can leave the sidebar. */
+	shown = 1;
+	if (place->server != 0 && place->missing != 0)
+		shown = 0;
+	context_add(context, 0U, FM_ROW_ITEM, "Open in New Tab", FM_ACTION_PLACE_NEW_TAB, app->tab_count < FM_TABS && shown != 0);
+
+	/* A server connects or disconnects, and its settings are Remote Files'. */
+	if (place->server > 0 && place->server <= app->places.server_count) {
+		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
+		off = strcmp(app->places.servers[place->server - 1].phase, "off");
+		if (off == 0) {
+			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Connect"), FM_ACTION_SERVER_CONNECT, 1);
+		} else {
+			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Disconnect"), FM_ACTION_SERVER_DISCONNECT, 1);
+		}
+
+		context_add(context, 0U, FM_ROW_ITEM, kl_tr("Server Settings..."), FM_ACTION_SERVER_SETTINGS, 1);
+	}
 	if (place->cloud != 0) {
 		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
 		context_add(context, 0U, FM_ROW_ITEM, kl_tr("Sync Details..."), FM_ACTION_CLOUD_DETAILS, 1);
@@ -483,6 +508,31 @@ context_place(
 		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
 		context_add(context, 0U, FM_ROW_ITEM, "Remove from Sidebar", FM_ACTION_PLACE_REMOVE, 1);
 	}
+}
+
+/* Passes a server row's menu choice to the daemon's part, for the row pressed. */
+static void
+context_server(
+	struct fm_app *app,
+	unsigned action)
+{
+	unsigned act;
+	int server;
+
+	/* The row still there and a server's, and the part that answers it. */
+	if (app->server_act == NULL || app->context_place < 0 || app->context_place >= app->places.count)
+		return;
+	server = app->places.items[app->context_place].server;
+	if (server == 0)
+		return;
+
+	/* What the row asks. */
+	act = FM_SERVER_SETTINGS;
+	if (action == FM_ACTION_SERVER_CONNECT)
+		act = FM_SERVER_CONNECT;
+	if (action == FM_ACTION_SERVER_DISCONNECT)
+		act = FM_SERVER_DISCONNECT;
+	app->server_act(app, server - 1, act);
 }
 
 /* The rows of a drop's choice ("ask"): move, copy or link here, or cancel. */
