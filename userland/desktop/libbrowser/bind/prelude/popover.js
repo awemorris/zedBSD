@@ -68,20 +68,42 @@
     var CLOSE_OF = new SAFE_WEAK_MAP();   // the close watcher of an auto or hint popover shown
     var PREV_FOCUS = new SAFE_WEAK_MAP(); // what had the focus before an auto or hint popover was shown, which gets it back
     var SHOWN_KIND = new SAFE_WEAK_MAP(); // the kind a popover was shown as
+    var HIDING = new SAFE_WEAK_MAP();     // the popovers whose beforetoggle for being hidden is under way, and how many
+    var hiding = 0;
     var pressedPopover = null;            // what the pointerdown under way was on, for light dismiss
     var TARGET_ELEM = new SAFE_WEAK_MAP(), COMMAND_ELEM = new SAFE_WEAK_MAP();
     var NODE_CONNECTED = UNCURRY(Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get);
+    var OWNER_DOCUMENT = UNCURRY(Object.getOwnPropertyDescriptor(g.Node.prototype, 'ownerDocument').get);
     var NAMESPACE_OF = UNCURRY(Object.getOwnPropertyDescriptor(g.Element.prototype, 'namespaceURI').get);
     function open(element) { return ELEMENT_MATCHES(element, ':popover-open'); }
     function need(element) {
       if (kind(element) === null) throw new SAFE_DOM_EXCEPTION('The element has no popover attribute.', 'NotSupportedError');
     }
+    // Refuses to show an element that cannot be: one in no document or in another than doc (null: any), a modal dialog or a fullscreen one.
+    function needShowable(element, doc) {
+      var message = null;
+      if (!NODE_CONNECTED(element)) message = 'The element is not connected.';
+      else if (doc && OWNER_DOCUMENT(element) !== doc) message = 'The element was moved to another document.';
+      else if (ELEMENT_MATCHES(element, ':modal')) message = 'The element is a modal dialog, or fullscreen.';
+      else if (ELEMENT_MATCHES(element, ':fullscreen')) message = 'Invalid on fullscreen elements.';
+      if (message !== null) throw new SAFE_DOM_EXCEPTION(message, 'InvalidStateError');
+    }
     // Hides a popover; the focus in it goes back to where it was before when restore says so.
     function close(element, source, restore) {
       var previous, focused;
       if (!open(element)) return;
-      fireOwn(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'open', newState: 'closed', source: source || null }), 'beforetoggle');
-      if (!open(element)) return;
+      // One hidden by a listener of its own event is hidden at once.
+      if (!WEAK_MAP_GET(HIDING, element)) {
+        WEAK_MAP_SET(HIDING, element, true);
+        hiding++;
+        try {
+          fireOwn(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'open', newState: 'closed', source: source || null }), 'beforetoggle');
+        } finally {
+          hiding--;
+          WEAK_MAP_DELETE(HIDING, element);
+        }
+        if (!open(element)) return;
+      }
       unwatch(element);
       previous = WEAK_MAP_GET(PREV_FOCUS, element);
       WEAK_MAP_DELETE(PREV_FOCUS, element);
@@ -172,29 +194,34 @@
       return function (popover) { return within(popover, element) || (source && within(popover, source)); };
     }
     function showWithSource(element, source) {
-      var type = kind(element), focused, first;
+      var type = kind(element), doc = OWNER_DOCUMENT(element), focused, first;
       need(element);
       if (open(element)) return;
-      if (!element.isConnected) throw new SAFE_DOM_EXCEPTION('The element is not connected.', 'InvalidStateError');
-      if (ELEMENT_MATCHES(element, ':fullscreen')) throw new SAFE_DOM_EXCEPTION('Invalid on fullscreen elements.', 'InvalidStateError');
+      needShowable(element, null);
+      if (hiding) throw new SAFE_DOM_EXCEPTION('A popover is being hidden.', 'InvalidStateError');
       if (!fireOwn(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'closed', newState: 'open', source: source || null, cancelable: true }), 'beforetoggle')) return;
+      // The listener of that event may have opened it, or taken it away; so may those of what is hidden for it.
+      if (open(element)) return;
+      if (kind(element) === type) needShowable(element, doc);
       if (type === 'auto') closeAbove(around(element, source), function () { return true; }, false);
       if (type === 'hint') closeAbove(around(element, source), function (popover) { return kind(popover) === 'hint'; }, false);
-      // The listeners of those events may have opened it, or taken it away.
-      if (open(element) || !element.isConnected || kind(element) !== type) return;
+      if (open(element)) return;
+      if (kind(element) !== type) throw new SAFE_DOM_EXCEPTION('The popover attribute changed while the element was being shown.', 'InvalidStateError');
+      needShowable(element, doc);
       focused = native.focused();
       native.setPopover(element, true);
-      WEAK_MAP_SET(SHOWN_KIND, element, type);
       unwatch(element);
       unlist(element);
+      WEAK_MAP_SET(SHOWN_KIND, element, type);
       first = listed.length === 0;
       if (type !== 'manual') {
         listed[listed.length] = element;
         closePopoverCount = listed.length;
         watch(element);
       }
+      // A dialog takes the focus as it does when it is shown as one.
+      native.focus(element, NAMESPACE_OF(element) === HTML_NS && ELEMENT_MATCHES(element, 'dialog') ? 4 : 5);
       toggled(element, 'closed', 'open', source || null);
-      native.focus(element, 5);
       // The first popover shown gives the focus back when it is hidden, those shown over it do not.
       if (focused && first && type !== 'manual') WEAK_MAP_SET(PREV_FOCUS, element, focused);
       else WEAK_MAP_DELETE(PREV_FOCUS, element);
@@ -213,6 +240,8 @@
     popoverChanged = function (element) {
       var type = WEAK_MAP_GET(SHOWN_KIND, element);
       if (type !== undefined && open(element) && kind(element) !== type) hideAs(element, type, null);
+      // Without the attribute it is no popover: a toggle event under way is its last, and not joined with the next.
+      if (kind(element) === null) WEAK_MAP_DELETE(PENDING_TOGGLE, element);
     };
     // The element an invoker's attribute (popovertarget, commandfor) names: the one a property set, or the one of that id.
     function associated(invoker, name, map) {
@@ -346,12 +375,15 @@
       target = targetOf(el);
       if (!target || kind(target) === null) return;
       action = actionOf(el);
-      if (open(target) ? action !== 'show' : action !== 'hide') (open(target) ? hideWithSource : showWithSource)(target, el);
+      // What cannot be shown is not, silently.
+      try {
+        if (open(target) ? action !== 'show' : action !== 'hide') (open(target) ? hideWithSource : showWithSource)(target, el);
+      } catch (e) { }
     };
     OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'popover', {
       __proto__: null,
       get: function () { return kind(this); },
-      set: function (v) { if (v === null) ELEMENT_REMOVE_ATTRIBUTE(this, 'popover'); else ELEMENT_SET_ATTRIBUTE(this, 'popover', SAFE_STRING(v)); },
+      set: function (v) { if (v === null || v === undefined) ELEMENT_REMOVE_ATTRIBUTE(this, 'popover'); else ELEMENT_SET_ATTRIBUTE(this, 'popover', SAFE_STRING(v)); },
       configurable: true, enumerable: true
     });
     def(g.HTMLElement.prototype, 'showPopover', function showPopover(options = undefined) {
@@ -371,6 +403,7 @@
         force = options;
       }
       want = force === undefined ? !open(this) : !!force;
+      if (!open(this)) needShowable(this, null);
       if (want) showWithSource(this, src); else hideWithSource(this, src);
       return open(this);
     });
