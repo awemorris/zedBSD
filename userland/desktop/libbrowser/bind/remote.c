@@ -37,11 +37,12 @@
  * a task of its own thread.
  *
  * The bytes of ArrayBuffers, views, Blobs, Files and ImageData are not items
- * of the script's: the tape's head is the number of ports and their numbers,
- * then the number of blocks and the blocks, and the value's items name a block
- * by its place.  A block is a copy outside every heap, made once by the sender
- * (the writer's tapeBytes), with one owner at a time: the window's list of
- * the running write, then the tape, then the buffer the receiver makes of it.
+ * of the script's: the writer puts an undefined item where a block of bytes
+ * goes (it puts none anywhere else), and C puts the blocks in those places in
+ * the order they were copied.  The tape's head is the number of ports and
+ * their numbers.  A block is a copy outside every heap, made once by the
+ * sender (the writer's tapeBytes), with one owner at a time: the window's list
+ * of the running write, then the tape, then the buffer the receiver makes of it.
  * The sender's own memory is never handed over, even by a transfer: a native
  * may hold a buffer's address while it runs a page's code that transfers it,
  * and two threads would then touch and free the same bytes.  A message is read
@@ -178,11 +179,12 @@ static const char remote_source_head[] =
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
 	"  function write(value, transfer, source, what, keep) {\n"
 	"    if (keep) held.length = 0;\n"
-	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, moving = false, placed = [], i, t, kind, name, blocks = 0;\n"
+	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, moving = false, placed = [], i, t, kind, name;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
 	"    function fail(what) { return new B.DOMException(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
-	"    // The bytes of a buffer or a view go to C, which copies them into a block of the message; the tape says which block.\n"
-	"    function bytes(b) { native.tapeBytes(b); return blocks++; }\n"
+	"    // The bytes of a buffer or a view go to C, which copies them into a block of the message; the undefined this gives\n"
+	"    // the tape marks where the block goes.\n"
+	"    function bytes(b) { native.tapeBytes(b); return undefined; }\n"
 	"    if (transfer !== undefined && transfer !== null) {\n"
 	"      if (typeof transfer !== 'object' || typeof transfer[B.symbolIterator] !== 'function')\n"
 	"        throw new B.TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
@@ -261,7 +263,10 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      if (is === BUFFER) {\n"
 	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
-	"        B.mapSet(seen, x, next++); push(tape, 'X', B.abResizable(x) ? B.abMaxByteLength(x) : -1, bytes(x)); return;\n"
+	"        B.mapSet(seen, x, next++);\n"
+	"        if (B.abResizable(x)) push(tape, 'Z', B.abMaxByteLength(x), bytes(x));\n"
+	"        else push(tape, 'X', bytes(x));\n"
+	"        return;\n"
 	"      }\n"
 	"      if (is === DATA_VIEW) {\n"
 	"        B.mapSet(seen, x, next++); push(tape, 'W'); put(B.dvBuffer(x)); push(tape, B.dvByteOffset(x), B.dvByteLength(x)); return;\n"
@@ -286,7 +291,7 @@ static const char remote_source_head[] =
 	"        return;\n"
 	"      }\n"
 	"      if (is === ERROR) {\n"
-	"        B.mapSet(seen, x, next++); is = B.hasOwn(x, 'cause'); push(tape, 'E', B.String(x.name), B.String(x.message), is);\n"
+	"        B.mapSet(seen, x, next++); is = B.hasOwn(x, 'cause'); push(tape, is ? 'C' : 'E', B.String(x.name), B.String(x.message));\n"
 	"        if (is) put(x.cause);\n"
 	"        return;\n"
 	"      }\n"
@@ -335,7 +340,7 @@ static const char remote_source_head[] =
 	"        if (name === 'ImageData') {\n"
 	"          p = native.clonePrelude(); info = p && p.readImageData ? p.readImageData(x) : null;\n"
 	"          if (!info || native.detached(B.taBuffer(info.data)) || B.taLength(info.data) !== info.width * info.height * 4) throw fail('#<ImageData>');\n"
-	"          B.mapSet(seen, x, next++); push(tape, 'I', info.width, info.height, info.space, bytes(info.data)); return;\n"
+	"          B.mapSet(seen, x, next++); push(tape, 'I', info.width, info.height, B.String(info.space), bytes(info.data)); return;\n"
 	"        }\n"
 	"        if (name === 'DOMRect' || name === 'DOMRectReadOnly') {\n"
 	"          v = native.readRect(x);\n"
@@ -377,7 +382,7 @@ static const char remote_source_head[] =
 static const char remote_source_tail[] =
 	"  var HOLE = {};\n"
 	"  function read(tape) {\n"
-	"    var at = 0, refs = [], ports = [], hidden = {__proto__: null}, shown = [], blocks = [], nth = 0, count, j, r;\n"
+	"    var at = 0, refs = [], ports = [], hidden = {__proto__: null}, shown = [], nth = 0, count, j, r;\n"
 	"    function upTo(limit) {\n"
 	"      var n = tape[at++];\n"
 	"      if (typeof n !== 'number' || n !== B.mathFloor(n) || n < 0 || n > limit) throw fail('A message');\n"
@@ -389,13 +394,20 @@ static const char remote_source_tail[] =
 	"      if (s.length === 0 || s.length > BIGINT_MAX || B.reExec(BIGINT_RE, s) === null) throw fail('A message');\n"
 	"      return B.BigInt(s);\n"
 	"    }\n"
-	"    function data() { return new B.Uint8Array(blocks[upTo(blocks.length - 1)]); }\n"
+	"    // The bytes of an ArrayBuffer, a Blob, a File or an ImageData: the buffer C made of a block, or a string of one\n"
+	"    // character a byte, as a stored value of the earlier form holds them.\n"
+	"    function data() {\n"
+	"      var s = tape[at++], u, i, c;\n"
+	"      if (brand(s) === BUFFER) return new B.Uint8Array(s);\n"
+	"      if (typeof s !== 'string') throw fail('A message');\n"
+	"      u = new B.Uint8Array(s.length);\n"
+	"      for (i = 0; i < s.length; i++) { c = B.StringCharCodeAt(s, i); if (c > 255) throw fail('A message'); u[i] = c; }\n"
+	"      return u;\n"
+	"    }\n"
 	"    count = upTo(tape.length - 1);\n"
 	"    for (j = 0; j < count; j++) push(ports, native.portAdopt(tape[at++]));\n"
-	"    function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"    // Own elements, so that a setter a page put on Array.prototype takes none of them.\n"
-	"    count = upTo(tape.length - at);\n"
-	"    for (j = 0; j < count; j++) { r = tape[at++]; if (brand(r) !== BUFFER) throw fail('A message'); own(blocks, j, r); }\n"
+	"    function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"    function get() {\n"
 	"      var tag = tape[at++], r, n, i, id, k, v, s, b, u, name, off, p;\n"
 	"      switch (tag) {\n"
@@ -420,11 +432,12 @@ static const char remote_source_tail[] =
 	"      case 'S': s = text(); r = new B.String(s); push(refs, r); return r;\n"
 	"      case 'J': r = B.Object(readBigInt()); push(refs, r); return r;\n"
 	"      case 'Q': s = text(); name = text(); r = new B.DOMException(s, name); push(refs, r); return r;\n"
-	"      // n: the most a resizable one may grow to, or -1 for one of a fixed length.\n"
-	"      case 'X':\n"
-	"        n = tape[at++]; if (typeof n !== 'number') throw fail('A message');\n"
-	"        u = data(); b = B.taBuffer(u);\n"
-	"        if (n >= 0) { b = new B.ArrayBuffer(B.taLength(u), { __proto__: null, maxByteLength: n }); B.taSet(new B.Uint8Array(b), u); }\n"
+	"      case 'X': b = B.taBuffer(data()); push(refs, b); return b;\n"
+	"      // A resizable buffer; n: the most it may grow to.\n"
+	"      case 'Z':\n"
+	"        n = upTo(9007199254740991); u = data();\n"
+	"        if (n < B.taLength(u)) throw fail('A message');\n"
+	"        b = new B.ArrayBuffer(B.taLength(u), { __proto__: null, maxByteLength: n }); B.taSet(new B.Uint8Array(b), u);\n"
 	"        push(refs, b); return b;\n"
 	"      // A picture the tape's array already holds as this heap's object.\n"
 	"      case 'K':\n"
@@ -453,10 +466,11 @@ static const char remote_source_tail[] =
 	"        n = upTo(tape.length - at); r = new B.Set(); push(refs, r);\n"
 	"        for (i = 0; i < n; i++) B.setAdd(r, get());\n"
 	"        return r;\n"
-	"      case 'E':\n"
-	"        name = text(); s = text(); v = tape[at++]; if (typeof v !== 'boolean') throw fail('A message');\n"
+	"      // An Error, with a cause that follows it for 'C'.\n"
+	"      case 'E': case 'C':\n"
+	"        name = text(); s = text();\n"
 	"        r = new (B.hasOwn(B.ERRORS, name) ? B.ERRORS[name] : B.Error)(s); push(refs, r);\n"
-	"        if (v) B.ObjectDefineProperty(r, 'cause', { __proto__: null, value: get(), writable: true, enumerable: false, configurable: true });\n"
+	"        if (tag === 'C') B.ObjectDefineProperty(r, 'cause', { __proto__: null, value: get(), writable: true, enumerable: false, configurable: true });\n"
 	"        return r;\n"
 	"      case 'G':\n"
 	"        name = text(); n = upTo(tape.length - at); v = [];\n"
@@ -2541,18 +2555,28 @@ remote_make(
 	return vm_pin_return(window->realm->heap, mark, status);
 }
 
-/* Copies the prelude's tape (an array of plain items) out of the heap. */
+/*
+ * Copies the prelude's tape (an array of plain items) out of the heap.
+ *
+ * An undefined item of the array is where the next of blocks goes: the tape
+ * takes the block's bytes, and the list's item then owns none.  blocks is NULL
+ * when the write carries none.  A tape whose marks and blocks are not as many
+ * is EINVAL.
+ */
 int
 bind_remote_tape_write(
 	struct vm_realm *realm,
 	vm_value array,
-	struct bind_tape *tape)
+	struct bind_tape *tape,
+	struct wb_vector *blocks)
 {
 	struct bind_tape_item item;
+	struct bind_tape_item *block;
 	struct vm_string *string;
 	vm_value length_value;
 	vm_value value;
 	double length;
+	size_t placed;
 	size_t index;
 	size_t at;
 	size_t mark;
@@ -2578,13 +2602,19 @@ bind_remote_tape_write(
 	}
 
 	/* Each item. */
+	placed = 0;
 	for (index = 0; index < (size_t)length; index++) {
 		status = vm_get(realm, array, vm_value_int32((int32_t)index), &value);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		memset(&item, 0, sizeof(item));
+		block = NULL;
 		if (value == VM_VALUE_UNDEFINED) {
-			item.type = BIND_TAPE_UNDEFINED;
+			/* The mark of a block: the next one goes here. */
+			if (blocks == NULL || placed >= blocks->count)
+				return vm_pin_return(realm->heap, mark, EINVAL);
+			block = wb_vector_at(blocks, placed);
+			item = *block;
 		} else if (value == VM_VALUE_NULL) {
 			item.type = BIND_TAPE_NULL;
 		} else if (value == VM_VALUE_FALSE) {
@@ -2617,7 +2647,17 @@ bind_remote_tape_write(
 			}
 			return vm_pin_return(realm->heap, mark, status);
 		}
+
+		/* The tape owns a block it took: the list lets go of it at once. */
+		if (block != NULL) {
+			block->bytes = NULL;
+			placed++;
+		}
 	}
+
+	/* A block with no mark is one the tape lost. */
+	if (blocks != NULL && placed != blocks->count)
+		return vm_pin_return(realm->heap, mark, EINVAL);
 
 	/* Succeeded: the tape holds the message. */
 	return vm_pin_return(realm->heap, mark, 0);
@@ -2741,7 +2781,7 @@ remote_write(
 	if (status == 0 && !vm_value_is_object(written))
 		status = EINVAL;
 
-	/* The head (the ends, then the blocks), then the writer's items. */
+	/* The head (the ends), then the writer's items, with the blocks in their places. */
 	memset(&item, 0, sizeof(item));
 	item.type = BIND_TAPE_NUMBER;
 	item.number = (double)carried;
@@ -2752,22 +2792,11 @@ remote_write(
 		status = wb_vector_push(&tape->items, &item);
 	}
 	if (status == 0) {
-		item.number = (double)blocks.count;
-		status = wb_vector_push(&tape->items, &item);
-	}
-	for (index = 0; status == 0 && index < blocks.count; index++) {
-		/* The tape owns a block it took: the list lets go of it at once. */
-		block = wb_vector_at(&blocks, index);
-		status = wb_vector_push(&tape->items, block);
-		if (status == 0)
-			block->bytes = NULL;
-	}
-	if (status == 0) {
 		root = NULL;
 		status = vm_heap_add_root(realm->heap, &root);
 		if (status == 0) {
 			root = vm_value_as_cell(written);
-			status = bind_remote_tape_write(realm, written, tape);
+			status = bind_remote_tape_write(realm, written, tape, &blocks);
 			vm_heap_remove_root(realm->heap, &root);
 		}
 	}
