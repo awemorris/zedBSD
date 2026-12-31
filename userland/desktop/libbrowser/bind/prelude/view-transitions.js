@@ -132,7 +132,7 @@
       };
       REQUEST_ANIMATION_FRAME(frame);
     }
-    g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions = undefined) {
+    def(g.Document.prototype, 'startViewTransition', function startViewTransition(callbackOptions = undefined) {
       var t = new ViewTransition(VT), cb = callbackOptions, update = null, i, list;
       if (typeof cb === 'function') {
         update = cb;
@@ -184,7 +184,7 @@
       };
       native.renderingEnd(capture);
       return t;
-    };
+    });
     OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });
     def(g, 'ViewTransition', ViewTransition);
     def(g, 'ViewTransitionTypeSet', ViewTransitionTypeSet);

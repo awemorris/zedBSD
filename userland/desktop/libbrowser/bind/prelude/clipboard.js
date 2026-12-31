@@ -303,7 +303,7 @@
 
     function DataTransferItemList() { throw illegalConstructor('DataTransferItemList', new.target); }
     accessor(DataTransferItemList, 'length', function () { return of(LISTS, this).entries.length; }, undefined);
-    def(DataTransferItemList.prototype, 'add', function add(data, type) {
+    def(DataTransferItemList.prototype, 'add', function add(data, type = undefined) {
       var s = of(LISTS, this);
       if (arguments.length === 1) {
         if (!isFile(data)) throw new SAFE_TYPE_ERROR("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.");

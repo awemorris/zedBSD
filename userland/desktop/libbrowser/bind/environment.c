@@ -2744,7 +2744,7 @@ static const char environment_structured_clone[] =
 	"  var pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
 	"  function fail(what) { return new B.DOMException(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
-	"  return function structuredClone(value) {\n"
+	"  return { structuredClone(value) {\n"
 	"    var options = arguments[1];\n"
 	"    var seen = new B.Map(), list = [], i, t;\n"
 	"    function copy(x) {\n"
@@ -2905,7 +2905,7 @@ static const char environment_structured_clone[] =
 	"      else native.transferDetach(list[i]);\n"
 	"    }\n"
 	"    return t;\n"
-	"  };\n"
+	"  } }.structuredClone;\n"
 	"})";
 
 /* detach(buffer): an ArrayBuffer that was transferred keeps no bytes. */

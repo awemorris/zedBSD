@@ -14331,7 +14331,7 @@ static const char prelude_source_50[] =
 	"      };\n"
 	"      REQUEST_ANIMATION_FRAME(frame);\n"
 	"    }\n"
-	"    g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions = undefined) {\n"
+	"    def(g.Document.prototype, 'startViewTransition', function startViewTransition(callbackOptions = undefined) {\n"
 	"      var t = new ViewTransition(VT), cb = callbackOptions, update = null, i, list;\n"
 	"      if (typeof cb === 'function') {\n"
 	"        update = cb;\n"
@@ -14383,7 +14383,7 @@ static const char prelude_source_50[] =
 	"      };\n"
 	"      native.renderingEnd(capture);\n"
 	"      return t;\n"
-	"    };\n"
+	"    });\n"
 	"    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });\n"
 	"    def(g, 'ViewTransition', ViewTransition);\n"
 	"    def(g, 'ViewTransitionTypeSet', ViewTransitionTypeSet);\n"
@@ -18676,13 +18676,13 @@ static const char prelude_source_64[] =
 	"      return SET_ENTRIES(snap);\n"
 	"    });\n"
 	"    OBJECT_DEFINE_PROPERTY(FontFaceSet.prototype, Symbol.iterator, { __proto__: null, value: fontSetValues, writable: true, configurable: true, enumerable: false });\n"
-	"    def(FontFaceSet.prototype, 'load', function load(font, text) {\n"
+	"    def(FontFaceSet.prototype, 'load', function load(font, text = undefined) {\n"
 	"      var st = fontSetState(this);\n"
 	"      if (st === null) return PROMISE_REJECT(contextTypeError(\"Failed to execute 'load' on 'FontFaceSet': \", 'Illegal invocation'));\n"
 	"      if (arguments.length < 1) return PROMISE_REJECT(new TypeError(\"Failed to execute 'load' on 'FontFaceSet': 1 argument required, but only 0 present.\"));\n"
 	"      return st.load(font, text);\n"
 	"    });\n"
-	"    def(FontFaceSet.prototype, 'check', function check(font, text) {\n"
+	"    def(FontFaceSet.prototype, 'check', function check(font, text = undefined) {\n"
 	"      var st = fontSetState(this);\n"
 	"      if (st === null) throw illegal();\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'check' on 'FontFaceSet': 1 argument required, but only 0 present.\");\n"
@@ -23523,7 +23523,7 @@ static const char prelude_source_81[] =
 	"\n"
 	"    // StaticRange, a range that is not kept up with the document.\n"
 	"    var ENDS = new SAFE_WEAK_MAP();\n"
-	"    function StaticRange(init = undefined) {\n"
+	"    function StaticRange(init) {\n"
 	"      if (new.target === undefined) throw new SAFE_TYPE_ERROR(\"Failed to construct 'StaticRange': Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\n"
 	"      if (init === null || typeof init !== 'object' || init.startContainer === undefined || init.startOffset === undefined || init.endContainer === undefined || init.endOffset === undefined)\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'StaticRange': the range's four members are required.\");\n"
@@ -23819,9 +23819,9 @@ static const char prelude_source_81[] =
 	"      var parent = PARENT(node), i = index(node);\n"
 	"      return [parent, i, parent, i + 1];\n"
 	"    }\n"
-	"    // The range Backspace (Delete) takes from a caret; collapsed when there is nothing to take.  At the block's edge it is what\n";
+	"    // The range Backspace (Delete) takes from a caret; collapsed when there is nothing to take.  At the block's edge it is what\n"
+	"    // joins the lines (editing-blocks).\n";
 static const char prelude_source_82[] =
-	"    // joins the lines (editing-blocks).\n"
 	"    function deletion(host, node, offset, forward) {\n"
 	"      var leaf, near, range, found = null;\n"
 	"      // A line break that ends its block holds its line open, so Delete leaves it.\n"
@@ -24120,9 +24120,9 @@ static const char prelude_source_82[] =
 	"      var near, made;\n"
 	"      if (isText(node)) return [node, offset];\n"
 	"      near = childAt(node, offset - 1);\n"
-	"      if (near && isText(near)) return [near, length(near)];\n";
+	"      if (near && isText(near)) return [near, length(near)];\n"
+	"      near = childAt(node, offset);\n";
 static const char prelude_source_83[] =
-	"      near = childAt(node, offset);\n"
 	"      if (near && isText(near)) return [near, 0];\n"
 	"      made = CREATE_TEXT(OWNER(host), '');\n"
 	"      put(node, made, near);\n"
@@ -24449,9 +24449,9 @@ static const char prelude_source_83[] =
 	"    }\n"
 	"\n"
 	"    // Whether two texts are the same, a no-break space standing for the space it may be written as.\n"
-	"    function alike(a, b) {\n";
+	"    function alike(a, b) {\n"
+	"      var i;\n";
 static const char prelude_source_84[] =
-	"      var i;\n"
 	"      if (a.length !== b.length) return false;\n"
 	"      for (i = 0; i < a.length; i++) if (a[i] !== b[i] && !(REGEXP_TEST(SPACE, a[i]) && REGEXP_TEST(SPACE, b[i]))) return false;\n"
 	"      return true;\n"
@@ -28856,7 +28856,7 @@ static const char prelude_source_98[] =
 	"\n"
 	"    function DataTransferItemList() { throw illegalConstructor('DataTransferItemList', new.target); }\n"
 	"    accessor(DataTransferItemList, 'length', function () { return of(LISTS, this).entries.length; }, undefined);\n"
-	"    def(DataTransferItemList.prototype, 'add', function add(data, type) {\n"
+	"    def(DataTransferItemList.prototype, 'add', function add(data, type = undefined) {\n"
 	"      var s = of(LISTS, this);\n"
 	"      if (arguments.length === 1) {\n"
 	"        if (!isFile(data)) throw new SAFE_TYPE_ERROR(\"Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.\");\n"

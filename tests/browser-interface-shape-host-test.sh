@@ -19,9 +19,9 @@ cat > "$work/test.html" <<'HTML'
 <!DOCTYPE html><meta charset="utf-8"><title>shape</title>
 <script>
 var OWN = Object.prototype.hasOwnProperty, operations = 0, interfaces = 0, page = {}, constructed;
-// webkitURL is another name of the URL interface; the others are written without the prelude's define and still have the old shape.
-var KNOWN = /^(window\.(webkitURL|structuredClone)|(FinalizationRegistry|WeakRef)\.prototype|Document\.prototype\.startViewTransition|Animation\.prototype\._finish) /;
-['OWN', 'operations', 'interfaces', 'page', 'KNOWN', 'constructed', 'check', 'members'].forEach(function (name) { page[name] = 1; });
+// webkitURL is another name of the URL interface; the other is a name of the prelude's own, which still has the old shape.
+var KNOWN = /^(window\.webkitURL|Animation\.prototype\._finish) /;
+['OWN', 'operations', 'interfaces', 'page', 'KNOWN', 'constructed', 'kept', 'weak', 'check', 'members'].forEach(function (name) { page[name] = 1; });
 function check(label, ok) { if (!ok && !KNOWN.test(label)) console.log('FAIL ' + label); return ok; }
 function members(owner, object) {
 	Reflect.ownKeys(object).forEach(function (key) {
@@ -51,6 +51,16 @@ try { new Element.prototype.animate(); constructed = 'made'; } catch (error) { c
 check('new animate(): ' + constructed, constructed === 'TypeError');
 try { new fetch('about:blank'); constructed = 'made'; } catch (error) { constructed = error.name; }
 check('new fetch(): ' + constructed, constructed === 'TypeError');
+check('webkitURL constructs', webkitURL === URL && new webkitURL('https://host.test/').host === 'host.test');
+// A function's length is the number of its required arguments.
+check('StaticRange.length', StaticRange.length === 1);
+check('FontFaceSet load and check length', FontFaceSet.prototype.load.length === 1 && FontFaceSet.prototype.check.length === 1);
+check('DataTransferItemList add length', DataTransferItemList.prototype.add.length === 1);
+// A WeakRef shows no property of its own, and only a WeakRef has a target.
+var kept = {}, weak = new WeakRef(kept);
+check('WeakRef keeps no property', Reflect.ownKeys(weak).length === 0 && weak.deref() === kept);
+try { WeakRef.prototype.deref.call({}); constructed = 'made'; } catch (error) { constructed = error.name; }
+check('deref of no WeakRef: ' + constructed, constructed === 'TypeError');
 check('few operations: ' + operations, operations > 1200);
 check('few interfaces: ' + interfaces, interfaces > 300);
 console.log('DONE ' + operations + ' ' + interfaces);
