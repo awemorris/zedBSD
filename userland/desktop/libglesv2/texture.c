@@ -5601,7 +5601,11 @@ texture_parameter(
 		}
 	}
 
-	/* The texture's own parameters change which levels the image has, or its view: what the device drew is read back first. */
+	/*
+	 * The texture's own parameters change which levels the image has, or its
+	 * view: what is newer on the device is read back first, unless the value
+	 * is the one it has.
+	 */
 	switch (pname) {
 	case GL_TEXTURE_BASE_LEVEL:
 	case GL_TEXTURE_MAX_LEVEL:
@@ -5609,6 +5613,16 @@ texture_parameter(
 			gles_error(context, GL_INVALID_VALUE);
 			return -1;
 		}
+
+		/* A base level past the levels there are is the last of them. */
+		if (pname == GL_TEXTURE_BASE_LEVEL && value >= (GLint)GLES_LEVELS)
+			value = (GLint)GLES_LEVELS - 1;
+
+		/* The levels the texture has already leave it as it is. */
+		if (pname == GL_TEXTURE_BASE_LEVEL && value == texture->base_level)
+			return 0;
+		if (pname == GL_TEXTURE_MAX_LEVEL && value == texture->max_level)
+			return 0;
 
 		/* The levels. */
 		status = gles_texture_fetch(context, texture);
@@ -5618,8 +5632,6 @@ texture_parameter(
 			texture->base_level = value;
 		if (pname == GL_TEXTURE_MAX_LEVEL)
 			texture->max_level = value;
-		if (texture->base_level >= (GLint)GLES_LEVELS)
-			texture->base_level = (GLint)GLES_LEVELS - 1;
 		texture->dirty = 1;
 		return 0;
 	case GL_TEXTURE_SWIZZLE_R:
@@ -5635,6 +5647,10 @@ texture_parameter(
 			gles_error(context, GL_INVALID_ENUM);
 			return -1;
 		}
+
+		/* The source the channel has already leaves it as it is. */
+		if (texture->swizzle[pname - GL_TEXTURE_SWIZZLE_R] == mode)
+			return 0;
 
 		/* The channel's source, in a new view. */
 		status = gles_texture_fetch(context, texture);
