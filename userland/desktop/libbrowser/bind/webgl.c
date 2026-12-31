@@ -948,11 +948,11 @@ webgl_power_read(
 }
 
 /*
- * Writes the origin a window's session is kept for: its tuple, or "null#<id>"
- * for another.
+ * Writes the origin a window's GPU session is kept for: its tuple, or
+ * "null#<id>" for another (WebGL and WebGPU).
  */
 void
-webgl_origin_write(
+bind_gpu_origin_write(
 	const struct bind_window *window,
 	char *text,
 	size_t capacity)
@@ -1037,7 +1037,7 @@ webgl_context_open(
 	int shortage;
 
 	/* The session of the origin for the agent, which its heap stands for; sessions taken are freed by a collection too. */
-	webgl_origin_write(window, origin, sizeof(origin));
+	bind_gpu_origin_write(window, origin, sizeof(origin));
 	error = webgl_session_open(share, window->realm->heap, origin, &session);
 	shortage = error;
 	if (error == EBUSY)

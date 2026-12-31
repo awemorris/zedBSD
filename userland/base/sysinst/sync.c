@@ -60,7 +60,6 @@ static const char *const sync_helper_files[] = {
 
 static int sync_fetch_releases(char **text, size_t *length, unsigned *count);
 static int sync_store_releases(int root_fd, const char *text, size_t length);
-static int sync_read_releases(int root_fd, char **text, size_t *length);
 static int sync_ensure_directory(int root_fd);
 static int sync_target(const char *text, size_t length, const struct release_config *config, const char *part, struct release_asset *target, unsigned *offered);
 static void sync_available(int cached, unsigned offered, const struct su_base_state *state, const struct release_asset *target, char *available, size_t capacity);
@@ -218,6 +217,62 @@ su_sync_releases(
 }
 
 /*
+ * Reads the description an update kept.  Returns ENOENT, without a word,
+ * when there is none, or another errno value.
+ */
+int
+su_kept_releases(
+	int root_fd,
+	char **text,
+	size_t *length)
+{
+	struct stat status;
+	char *buffer;
+	size_t done;
+	ssize_t count;
+	int fd;
+	int error;
+
+	/* Opens the file. */
+	fd = openat(root_fd, SYSINST_RELEASES_REL, O_RDONLY | O_NOFOLLOW);
+	if (fd < 0)
+		return errno;
+
+	/* Its size has to be one the fetch would have taken. */
+	error = fstat(fd, &status);
+	if (error != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 || (unsigned long long)status.st_size >= SYNC_RELEASES_MAX) {
+		close(fd);
+		return EINVAL;
+	}
+
+	/* Reads it whole. */
+	buffer = malloc((size_t)status.st_size);
+	if (buffer == NULL) {
+		close(fd);
+		return ENOMEM;
+	}
+	done = 0;
+	while (done < (size_t)status.st_size) {
+		count = read(fd, buffer + done, (size_t)status.st_size - done);
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0) {
+			error = (count < 0) ? errno : EIO;
+			free(buffer);
+			close(fd);
+			return error;
+		}
+		done += (size_t)count;
+	}
+	close(fd);
+
+	/* Succeeded: the caller owns the text. */
+	*text = buffer;
+	*length = done;
+	return 0;
+}
+
+/*
  * Lists the base system and the packages.
  *
  * root and settings are the options -r and -c (NULL when not given).  With
@@ -291,7 +346,7 @@ su_cmd_list(
 
 	/* Otherwise, or when that failed, takes what an update kept. */
 	if (!have_text && !named) {
-		error = sync_read_releases(root_fd, &text, &length);
+		error = su_kept_releases(root_fd, &text, &length);
 		if (error == 0)
 			have_text = 1;
 	}
@@ -516,62 +571,6 @@ sync_store_releases(
 		return errno;
 
 	/* Succeeded: the description is kept. */
-	return 0;
-}
-
-/*
- * Reads the description an update kept.  Returns ENOENT, without a word,
- * when there is none, or another errno value.
- */
-static int
-sync_read_releases(
-	int root_fd,
-	char **text,
-	size_t *length)
-{
-	struct stat status;
-	char *buffer;
-	size_t done;
-	ssize_t count;
-	int fd;
-	int error;
-
-	/* Opens the file. */
-	fd = openat(root_fd, SYSINST_RELEASES_REL, O_RDONLY | O_NOFOLLOW);
-	if (fd < 0)
-		return errno;
-
-	/* Its size has to be one the fetch would have taken. */
-	error = fstat(fd, &status);
-	if (error != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 || (unsigned long long)status.st_size >= SYNC_RELEASES_MAX) {
-		close(fd);
-		return EINVAL;
-	}
-
-	/* Reads it whole. */
-	buffer = malloc((size_t)status.st_size);
-	if (buffer == NULL) {
-		close(fd);
-		return ENOMEM;
-	}
-	done = 0;
-	while (done < (size_t)status.st_size) {
-		count = read(fd, buffer + done, (size_t)status.st_size - done);
-		if (count < 0 && errno == EINTR)
-			continue;
-		if (count <= 0) {
-			error = (count < 0) ? errno : EIO;
-			free(buffer);
-			close(fd);
-			return error;
-		}
-		done += (size_t)count;
-	}
-	close(fd);
-
-	/* Succeeded: the caller owns the text. */
-	*text = buffer;
-	*length = done;
 	return 0;
 }
 

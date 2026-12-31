@@ -32,7 +32,7 @@ struct start_line {
 static const char start_indent[] = "        ";
 
 /* The hint of the keys. */
-static const char start_hint[] = "Return: command line    Any other key: menu";
+static const char start_hint[] = "Return: start now    Control-C: command line";
 
 /* The names of the parameter words that are not shown: the device already names the volume. */
 static const char *const start_hidden_names[] = { "boot0", "rootpart" };

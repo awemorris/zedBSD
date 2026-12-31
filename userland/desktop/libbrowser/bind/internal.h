@@ -377,6 +377,9 @@ struct bind_socket_pending;
 struct bind_webauthn_pending;
 struct bind_clipboard_pending;
 
+/* What a window that sees WebGPU keeps (bind/webgpu-internal.h). */
+struct gpu_window;
+
 /* A document's sandboxing flags: a set flag forbids what it names (the allow- tokens of a sandbox clear them). */
 #define BIND_SANDBOX_POPUPS		0x0001U
 #define BIND_SANDBOX_TOP		0x0002U
@@ -1053,6 +1056,8 @@ struct bind_window {
 	int webgl_behind;
 	/* A WebGL context of this window's was lost with its device: the window is given no more (bind/webgl-loss.c). */
 	int webgl_refused;
+	/* What WebGPU keeps of the window (bind/webgpu.c); NULL until it sees it. */
+	struct gpu_window *webgpu;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
@@ -1079,6 +1084,8 @@ struct bind_window {
 	/* The document's pagereveal is still to fire at a rendering update, and the view holds it until it shows the page. */
 	int reveal_due;
 	int reveal_held;
+	/* A view transition was carried to the document: its first rendering update runs though nothing hears pagereveal. */
+	int reveal_transition;
 	/* The shown view transition is to be skipped at the end of a rendering update. */
 	int transition_break_due;
 	/* The accessor pair of isTrusted, which every event the window makes has as its own property (NULL until the interfaces are made). */
@@ -1143,6 +1150,8 @@ struct bind_window {
 	 */
 	uint64_t activation_ns;
 	uint64_t activation_used_ns;
+	/* When the window's page was last shown (0: it is not); it hears the shared activations given after that. */
+	uint64_t activation_since_ns;
 	/* Greater than 0 while the window runs the listeners of its beforeunload event, in which it may open no windows. */
 	int dismissal;
 };
@@ -1691,6 +1700,8 @@ void bind_window_activate(struct bind_window *window);
 void bind_window_activate_untouched(struct bind_window *window);
 /* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
 int bind_window_activation_take(struct bind_window *window, int consume);
+/* Whether the window has ever had a user's activation (sticky activation), including one shared with the top-level window. */
+int bind_window_activated(struct bind_window *window);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */
 int bind_frame_relative(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, int top, vm_value *result);
 /* Queues a message for the target window as the sender posts it. */
@@ -1704,6 +1715,8 @@ int bind_javascript_url_run(struct bind_window *window, const uint16_t *source, 
 int bind_window_javascript_url(struct bind_window *source, struct bind_window *target, const char *url, struct wb_units *made, int *string, int *ran);
 /* bind_run_script_source for an inline script of the document that also gives the string it ended with (made: NULL when not wanted). */
 int bind_run_script_made(struct bind_window *window, const uint16_t *source, size_t length, const char *name, struct wb_units *made, int *string);
+/* A script array of a view transition's types (session.c). */
+int bind_type_list(struct bind_window *window, struct vm_string *const *types, size_t count, vm_value *out);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
     const char *base_url, struct bind_window **window);
@@ -2707,6 +2720,9 @@ int bind_image_bitmap_picture(struct vm_realm *realm, const struct bind_image_bi
 /* An OffscreenCanvas of a size without a context (offscreen.c). */
 int bind_canvas_offscreen_make(struct vm_realm *realm, uint64_t width, uint64_t height, vm_value *result);
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
+
+/* Writes the origin a window's GPU session is kept for: its tuple, or "null#<id>" for another (webgl.c). */
+void bind_gpu_origin_write(const struct bind_window *window, char *text, size_t capacity);
 
 /* Whether the window's animation callbacks wait for the device, as bind_webgl_deliver settled it (webgl.c). */
 int bind_webgl_behind(const struct bind_window *window);

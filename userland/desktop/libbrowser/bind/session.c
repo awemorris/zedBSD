@@ -149,7 +149,8 @@ static int session_pending_record(struct bind_window *window, struct bind_sessio
 static int session_directive_field(struct vm_realm *realm, vm_value item, int index, char **directive);
 static int session_swap_heard(struct bind_window *window);
 static int session_current_tape(struct bind_window *window, struct bind_tape *tape, int *has);
-static int session_swap_fire(struct bind_window *window, vm_value record, int type);
+static int session_swap_fire(struct bind_window *window, vm_value record, int type, vm_value types, int heard, int *live);
+static int session_swap_usable(struct bind_window *window);
 
 static void
 session_entry_release(
@@ -2199,32 +2200,44 @@ bind_window_history_adopt(
  * Fires pageswap at a window about to be left for next's document: type 0
  * push, 1 replace, 2 reload, 3 traverse.  shared says that the new document
  * is of the same origin and was reached through it alone; only then the event
- * tells where the navigation goes (next is NULL or shared 0 else).  Nothing
- * runs when no listener would hear it.  Returns 0, ENOMEM or VM_TERMINATED.
+ * tells where the navigation goes (next is NULL or shared 0 else).  With
+ * transition the event gives a view transition of the types, and *live tells
+ * whether it was not skipped.  Nothing runs when no listener would hear it, no
+ * transition is given and none runs (running) or waits for its capture.
+ * Returns 0, ENOMEM or VM_TERMINATED.
  */
 int
 bind_fire_page_swap(
 	struct bind_window *window,
 	struct bind_window *next,
 	int type,
-	int shared)
+	int shared,
+	struct vm_string *const *types,
+	size_t type_count,
+	int transition,
+	int running,
+	int *live)
 {
 	struct bind_tape tape;
 	vm_value record;
+	vm_value list;
 	size_t mark;
 	int heard;
+	int usable;
 	int has;
 	int status;
 
-	/* Nothing hears it. */
+	/* Nothing hears it, and no view transition is given or to be skipped. */
+	*live = 0;
 	heard = session_swap_heard(window);
-	if (!heard)
+	usable = session_swap_usable(window);
+	if (!heard && !(usable && (transition || running || window->rendering_end != NULL)))
 		return 0;
 
 	/* The new document's current entry, written out of its heap when it may be told. */
 	has = 0;
 	status = 0;
-	if (shared && next != NULL)
+	if (heard && shared && next != NULL)
 		status = session_current_tape(next, &tape, &has);
 	if (status != 0)
 		return status;
@@ -2232,15 +2245,20 @@ bind_fire_page_swap(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &record);
+	vm_pin_local(window->realm->heap, &list);
 	record = VM_VALUE_NULL;
+	list = VM_VALUE_NULL;
+	if (transition)
+		status = bind_type_list(window, types, type_count, &list);
 
 	/* The entry read back into this window's heap, then the event. */
 	if (has) {
-		status = session_value_of(window->realm, window, 1, &tape, &record);
+		if (status == 0)
+			status = session_value_of(window->realm, window, 1, &tape, &record);
 		bind_tape_release(&tape);
 	}
 	if (status == 0)
-		status = session_swap_fire(window, record, type);
+		status = session_swap_fire(window, record, type, list, heard, live);
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
@@ -2298,6 +2316,7 @@ bind_fire_frame_page_swap(
 	const char *url,
 	int shared)
 {
+	int live;
 	struct bind_session *session;
 	vm_value record;
 	size_t mark;
@@ -2335,7 +2354,7 @@ bind_fire_frame_page_swap(
 
 	/* The event. */
 	if (status == 0)
-		status = session_swap_fire(window, record, type);
+		status = session_swap_fire(window, record, type, VM_VALUE_NULL, 1, &live);
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
@@ -2463,45 +2482,130 @@ static int
 session_swap_heard(
 	struct bind_window *window)
 {
-	int terminated;
+	int usable;
 	int listens;
 
-	if (window->detached || window->page_hook == NULL)
-		return 0;
-	terminated = bind_window_was_terminated(window);
-	if (terminated)
+	usable = session_swap_usable(window);
+	if (!usable)
 		return 0;
 	listens = bind_window_listens(window, "pageswap");
 	return listens;
 }
 
-/* Calls the page's hook as (0, record, type), then runs the microtasks it queued; an exception of its is reported like a listener's. */
+/* Whether the page's hook may run: a window with one, not gone and not stopped. */
+static int
+session_swap_usable(
+	struct bind_window *window)
+{
+	int terminated;
+
+	if (window->detached || window->page_hook == NULL)
+		return 0;
+	terminated = bind_window_was_terminated(window);
+	return !terminated;
+}
+
+/*
+ * Calls the page's hook as (0, record, type, types, heard), then runs the microtasks it queued; an exception of its is
+ * reported like a listener's.  *live is what it answers: a view transition was given and not skipped.
+ */
 static int
 session_swap_fire(
 	struct bind_window *window,
 	vm_value record,
-	int type)
+	int type,
+	vm_value types,
+	int heard,
+	int *live)
 {
-	vm_value arguments[3];
+	vm_value arguments[5];
 	vm_value returned;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
+	*live = 0;
 	mark = vm_pin_enter(window->realm->heap);
 	arguments[0] = vm_value_int32(0);
 	arguments[1] = record;
 	arguments[2] = vm_value_int32(type);
-	vm_pin_local_values(window->realm->heap, arguments, 3U);
+	arguments[3] = types;
+	arguments[4] = vm_value_boolean(heard);
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
 	vm_pin_local(window->realm->heap, &returned);
 
-	status = vm_call(window->realm, vm_value_cell(window->page_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+	status = vm_call(window->realm, vm_value_cell(window->page_hook), VM_VALUE_UNDEFINED, arguments, 5, &returned);
 	status = bind_callback_status(window, status, "pageswap");
+	if (status == 0)
+		*live = vm_to_boolean(returned);
 	if (status == 0 && !window->detached)
 		status = bind_checkpoint(window);
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Settles the view transition pageswap gave, as the hook's (3, null, failed), then runs the microtasks that queues. */
+int
+bind_page_swap_done(
+	struct bind_window *window,
+	int failed)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	size_t mark;
+	int usable;
+	int status;
+
+	usable = session_swap_usable(window);
+	if (!usable)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = vm_value_int32(3);
+	arguments[1] = VM_VALUE_NULL;
+	arguments[2] = vm_value_boolean(failed);
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 3U);
+	vm_pin_local(window->realm->heap, &returned);
+
+	status = vm_call(window->realm, vm_value_cell(window->page_hook), VM_VALUE_UNDEFINED, arguments, 3, &returned);
+	status = bind_callback_status(window, status, "a view transition");
+	if (status == 0 && !window->detached)
+		status = bind_checkpoint(window);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* Makes a script array of a view transition's types.  0 or ENOMEM. */
+int
+bind_type_list(
+	struct bind_window *window,
+	struct vm_string *const *types,
+	size_t count,
+	vm_value *out)
+{
+	struct vm_realm *realm;
+	vm_value list;
+	size_t mark;
+	size_t index;
+	int status;
+
+	realm = window->realm;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list);
+	list = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	status = list == VM_VALUE_EMPTY ? ENOMEM : 0;
+	for (index = 0; status == 0 && index < count; index++)
+		status = vm_object_define(realm->heap, vm_object_of(list), vm_value_int32((int32_t)index), vm_value_cell(types[index]), VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		*out = list;
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Lets go of a copy of a window's history entries (NULL: none). */

@@ -15,7 +15,8 @@
  * version-eight handoff is checked for where its descriptors are and for
  * how they lie in the runtime window: the window's edge to the byte, a
  * 256 MiB configuration space among them, and a status that says the
- * services stayed.
+ * services stayed.  The loader's text screen record is looked for only in the
+ * bootstrap block of a UEFI boot, and only when the block reaches past it.
  *
  * Build and run:
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
@@ -53,6 +54,7 @@ static void test_framebuffer_geometry(void);
 static void test_runtime_envelope(void);
 static void test_runtime_descriptors(void);
 static void test_kernel_placement(void);
+static void test_text_screen_address(void);
 
 /* How many checks failed. */
 static int failures;
@@ -72,6 +74,7 @@ main(
 	test_runtime_envelope();
 	test_runtime_descriptors();
 	test_kernel_placement();
+	test_text_screen_address();
 
 	/* Reports a failed check. */
 	if (failures != 0) {
@@ -408,4 +411,71 @@ test_kernel_placement(
 	    "a start below the linked address refused");
 	expect(!zbl6_kernel_placement_valid(start + 0x1000ULL, start + 0x2000ULL),
 	    "an unaligned start refused");
+}
+
+/* Where the loader's text screen record may be read from. */
+static void
+test_text_screen_address(
+	void)
+{
+	struct zbl6_memory_handoff memory;
+	struct zbl6_boot_allocation allocations[2];
+	uint64_t address;
+	int placed;
+
+	/* A UEFI boot's low block of sixteen pages, after the kernel's allocation. */
+	memset(&memory, 0, sizeof(memory));
+	memset(allocations, 0, sizeof(allocations));
+	memory.source = ZBL6_MEMORY_SOURCE_UEFI;
+	memory.allocation_count = 2U;
+	memory.bootstrap_cr3 = 0x91000ULL;
+	allocations[0].base = 0x200000ULL;
+	allocations[0].size = 0x400000ULL;
+	allocations[0].owner = ZBL6_BOOT_OWNER_KERNEL;
+	allocations[1].base = 0x90000ULL;
+	allocations[1].size = 0x10000ULL;
+	allocations[1].owner = ZBL6_BOOT_OWNER_BOOTSTRAP;
+	address = 0;
+	placed = zbl6_text_screen_address(&memory, allocations, &address);
+	expect(placed == 1 && address == 0x9a200ULL, "text screen at 0xa200 of the low block");
+
+	/* A missing argument. */
+	expect(zbl6_text_screen_address(NULL, allocations, &address) == 0, "text screen without memory");
+	expect(zbl6_text_screen_address(&memory, NULL, &address) == 0, "text screen without allocations");
+	expect(zbl6_text_screen_address(&memory, allocations, NULL) == 0, "text screen without an address");
+
+	/* A BIOS boot, and more allocations than the envelope takes. */
+	memory.source = ZBL6_MEMORY_SOURCE_BIOS_E820;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen of a BIOS boot");
+	memory.source = ZBL6_MEMORY_SOURCE_UEFI;
+	memory.allocation_count = ZBL6_MAX_BOOT_ALLOCATIONS + 1U;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen with too many allocations");
+	memory.allocation_count = 2U;
+
+	/* No bootstrap block, and one that does not hold the page tables. */
+	allocations[1].owner = ZBL6_BOOT_OWNER_LOADER;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen without a bootstrap block");
+	allocations[1].owner = ZBL6_BOOT_OWNER_BOOTSTRAP;
+	memory.bootstrap_cr3 = 0x8f000ULL;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen with the page tables below the block");
+	memory.bootstrap_cr3 = 0xa0000ULL;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen with the page tables past the block");
+	memory.bootstrap_cr3 = 0x91000ULL;
+
+	/* A block that ends before the record does, and the BIOS loader's six pages. */
+	allocations[1].size = 0xa000ULL;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen past a short block");
+	allocations[1].size = 0x6000ULL;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen past six pages");
+	allocations[1].size = 0xb000ULL;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 1, "text screen in eleven pages");
+	allocations[1].size = 0x10000ULL;
+
+	/* A block above what the bootstrap maps. */
+	allocations[1].base = 0x3fff6000ULL;
+	memory.bootstrap_cr3 = 0x3fff7000ULL;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 0, "text screen past the first GiB");
+	allocations[1].base = 0x3fff0000ULL;
+	memory.bootstrap_cr3 = 0x3fff1000ULL;
+	expect(zbl6_text_screen_address(&memory, allocations, &address) == 1, "text screen below the first GiB");
 }

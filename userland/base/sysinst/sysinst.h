@@ -33,13 +33,15 @@
 
 /*
  * The records of the base system, relative to its root: the root file system's
- * (the version file), the kernel's and the previous kernel's, and the cache of
- * the releases' description.
+ * (the version file), the kernel's and the previous kernel's, the boot loader's
+ * (the release it was last brought to), and the cache of the releases'
+ * description.
  */
 #define SYSINST_VERSION_REL	"var/db/sysinst/version"
 #define SYSINST_KERNEL_REL	"var/db/sysinst/kernel"
 #define SYSINST_KERNEL_OLD_REL	"var/db/sysinst/kernel.old"
 #define SYSINST_KERNEL_UNBOOTED_REL	"var/db/sysinst/kernel-unbooted"
+#define SYSINST_LOADER_REL	"var/db/sysinst/loader"
 #define SYSINST_RELEASES_REL	"var/db/sysinst/releases.json"
 #define SYSINST_LOCK_REL	"run/sysinst.lock"
 
@@ -244,6 +246,7 @@ const char *su_package_root(const char *given);
 int su_root_given(const char *given);
 int su_cmd_update(void);
 int su_sync_releases(int root_fd, char **text, size_t *length, unsigned *count, int *kept);
+int su_kept_releases(int root_fd, char **text, size_t *length);
 int su_cmd_list(const char *root, const char *settings, int sync);
 int su_cmd_clean(const char *root, const char *settings);
 void su_clean_helper(unsigned *removed);

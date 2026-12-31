@@ -61,6 +61,7 @@ void report_warning(const char *format, ...);
 void report_loader_kept(const char *reason);
 void report_loader_updated(const char *path);
 void report_loader_not_kept(const char *reason);
+void report_loader_advice(const char *text);
 void report_part_current(const char *part, const char *tag);
 void report_part_absent(const char *part);
 void report_packages_current(void);

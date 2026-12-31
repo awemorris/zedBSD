@@ -71,6 +71,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 #include "bind/webgl.h"
+#include "bind/webgpu.h"
 #include "base/base.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -436,7 +437,7 @@ struct view_cluster {
  * documents (the pages it has shown) and text_done (the last text entry it
  * ran or dropped).  Under the frames' lock too: text (what the view's text
  * input is told of its field).  text_sent is the view's agent's holder's.
- * ending is set under the frames' lock (read through portable_atomic).
+ * ending is set under the frames' lock (read through portable_atomic, or plain under that lock).
  * unload_asked is the view's
  * agent's holder's; unload_answered is under its own lock, and answered is
  * broadcast with it when the frame answered a beforeunload.  refs counts the frame's holders
@@ -660,12 +661,22 @@ struct view_remotes {
 	struct view_text_state shown;
 	uint64_t shown_frame;
 	uint32_t text_changes;
+	/*
+	 * Shared user activation timestamps on the monotonic clock, each only moving
+	 * forward (0: never, under lock): the latest activation given by a frame of
+	 * another agent, and the latest consumption by any window of this view.
+	 */
+	uint64_t activation_given_ns;
+	uint64_t activation_used_ns;
 };
 
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int remote_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
 static int remote_info(void *context, int kind, uint64_t frame, int what);
 static int remote_history(void *context, struct bind_window *from, int op, uint64_t frame, uint32_t a, uint32_t b);
+static int remotes_activation(struct view_remotes *remotes, const struct view_remote *giver, int op, uint64_t now, uint64_t *given, uint64_t *used);
+static int remote_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
+static int child_activation(void *context, int op, uint64_t now, uint64_t *given, uint64_t *used);
 static uint64_t remote_frame_number(void *context, const struct dom_element *element);
 static int child_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
 static int child_navigate(void *context, struct bind_window *from, int kind, uint64_t frame, const char *url, int replace);
@@ -895,7 +906,8 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	NULL,
 	remote_history,
 	remote_locks,
-	remote_fullscreen_state
+	remote_fullscreen_state,
+	remote_activation
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -918,7 +930,8 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_local,
 	child_history,
 	child_locks,
-	remote_fullscreen_state
+	remote_fullscreen_state,
+	child_activation
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -4351,6 +4364,95 @@ child_frame_number(
 	return 0;
 }
 
+/*
+ * Gives, reads or takes the view's shared user activation across its agents.  A frame that is ending (giver, NULL for
+ * the view's own agent) gives and takes none.  USE takes the activation of the time *given, and returns 1 when the view has used
+ * up none at that time or later, 0 otherwise; GIVE and READ return 0.
+ */
+static int
+remotes_activation(
+	struct view_remotes *remotes,
+	const struct view_remote *giver,
+	int op,
+	uint64_t now,
+	uint64_t *given,
+	uint64_t *used)
+{
+	int taken;
+
+	/* Changes or samples the two times as one step among the view's agents. */
+	wb_mutex_lock(&remotes->lock);
+
+	taken = 0;
+	if (op == BIND_REMOTE_ACTIVATION_GIVE) {
+		/* A frame that has ended tells nothing; its page is gone, or going. */
+		if (giver == NULL || !giver->ending) {
+			if (now > remotes->activation_given_ns)
+				remotes->activation_given_ns = now;
+		}
+	} else if (op == BIND_REMOTE_ACTIVATION_USE) {
+		/* Takes the activation unless the view used one up at its time or later; a frame that has ended takes none. */
+		if ((giver == NULL || !giver->ending) && *given > remotes->activation_used_ns) {
+			taken = 1;
+			if (now > remotes->activation_used_ns)
+				remotes->activation_used_ns = now;
+		}
+	} else if (op == BIND_REMOTE_ACTIVATION_READ) {
+		/* Copies out what the caller asked for. */
+		if (given != NULL)
+			*given = remotes->activation_given_ns;
+		if (used != NULL)
+			*used = remotes->activation_used_ns;
+	}
+
+	wb_mutex_unlock(&remotes->lock);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
+}
+
+/* Shares a view's user activation for windows of the view's agent. */
+static int
+remote_activation(
+	void *context,
+	int op,
+	uint64_t now,
+	uint64_t *given,
+	uint64_t *used)
+{
+	struct view_remotes *remotes;
+	int taken;
+
+	/* Resolves the view's remote registry from the view_frames context. */
+	remotes = view_frames_remotes(context);
+	if (remotes == NULL)
+		return 0;
+	taken = remotes_activation(remotes, NULL, op, now, given, used);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
+}
+
+/* Shares a view's user activation for a frame of another agent. */
+static int
+child_activation(
+	void *context,
+	int op,
+	uint64_t now,
+	uint64_t *given,
+	uint64_t *used)
+{
+	struct view_remote *remote;
+	int taken;
+
+	/* Resolves the view's remote registry from the child frame context. */
+	remote = context;
+	taken = remotes_activation(remote->remotes, remote, op, now, given, used);
+
+	/* Succeeded: tells whether a USE took the activation. */
+	return taken;
+}
+
 /* Makes a pair of message ports' ends for a window of the view's agent or of a frame (the frames' lock taken here). */
 static int
 remote_ports_open(
@@ -6270,8 +6372,8 @@ cluster_publish(
 		if (remote->frame_waits && remotes->presents != remote->presents_seen)
 			cluster->rung = 1;
 
-		/* A script that came and is being prepared is waited for as its request was. */
-		if (remote->own != NULL && page_scripts_preparing(remote->own))
+		/* A script that came and is being prepared is waited for as its request was, and so is a promise of WebGPU. */
+		if (remote->own != NULL && (page_scripts_preparing(remote->own) || bind_webgpu_busy(remote->own)))
 			requests++;
 	}
 	cluster->due_ns = settle_ns;
@@ -6787,10 +6889,11 @@ remote_round_page(
 			error = page_images_checkpoint(remote->own);
 		(void)error;
 
-		/* The media's engines: their states and the pictures due; the news of the audio contexts; and the WebGL contexts let go. */
+		/* The media's engines: their states and the pictures due; the news of the audio contexts; the WebGL contexts let go; and WebGPU's answers. */
 		page_media_process(remote->own);
 		bind_web_audio_process(remote->own);
 		bind_webgl_process(remote->own->heap);
+		bind_webgpu_process(remote->own->heap);
 	}
 
 	/* What a layout or a scroll brought under the mouse hears of it. */

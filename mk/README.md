@@ -549,7 +549,7 @@ A rule that links or builds an output and then runs a check on it writes to `$@.
 | Tool | Contents |
 |---|---|
 | `zedbuild.py` | Helpers shared by the scripts above |
-| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py` reads the `+LICENSE` indexes and `license-components.json` for required directories, covered source paths, version variables and GPL decisions), uploading to R2 and choosing the old nightly and UAT releases that CI deletes from R2 and GitHub (`r2.py`), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
+| `release/` | Tools for releases: the nightly package (`zedbsd-nightly.mk` is used on its own and the top-level `Makefile` does not read it), the license inventory (`license-inventory.py` reads the `+LICENSE` indexes and `license-components.json` for required directories, covered source paths, version variables and GPL decisions), uploading to R2 and choosing the old nightly and UAT releases that CI deletes from R2 and GitHub (`r2.py`; a release is published with the time of its commit, so that builds that end out of order keep the order of their commits), the split of the installer's system payload into the kernel's and the root file system's tarballs (`split-system-payload.py`) and tag checks (`release-tag.py`) |
 
 `tools/` directories inside platform directories: `platform-rpi4/tools/make-rpi4-config.py` (generates `config.txt` to
 match the options), `platform-vf2/tools/` (`make-vf2-hdd-image.py`, `check-vf2-hdd-image.py`,

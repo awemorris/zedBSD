@@ -105,15 +105,45 @@
         return out;
       }
       if (typeof frames !== 'object') return [];
-      out = OBJECT_ASSIGN({}, frames);
-      if (IS_ARRAY(out.easing)) {
-        list = [];
-        for (i = 0; i < out.easing.length; i++) list[list.length] = keyframeEasing(out.easing[i]);
-        out.easing = list;
-      } else if (out.easing !== undefined) {
-        out.easing = keyframeEasing(out.easing);
+      return indexedKeyframes(OBJECT_ASSIGN({}, frames));
+    }
+    // https://drafts.csswg.org/web-animations-1/#processing-a-keyframes-argument, an object of value lists by property, as the list of
+    // keyframes it stands for: each property's values are spread evenly, those of one offset make one keyframe, and the lists of the
+    // offsets, the easings and the composites are given to the keyframes in their order (the last two repeat as needed).  The keyframes
+    // given no offset are spread evenly again, as in any list (computedOffsets).
+    function indexedKeyframes(source) {
+      var keys = OBJECT_KEYS(source), at = [], out = [], i, j, k, n, offset, values, list;
+      for (i = 0; i < keys.length; i++) {
+        if (keys[i] === 'offset' || keys[i] === 'easing' || keys[i] === 'composite') continue;
+        values = memberList(source[keys[i]]);
+        n = values.length;
+        for (j = 0; j < n; j++) {
+          offset = n === 1 ? 1 : j / (n - 1);
+          for (k = 0; k < at.length && at[k] < offset; k++);
+          if (at[k] !== offset) {
+            for (list = at.length; list > k; list--) { at[list] = at[list - 1]; out[list] = out[list - 1]; }
+            at[k] = offset;
+            out[k] = {};
+          }
+          if (values[j] !== null && values[j] !== undefined) out[k][keys[i]] = SAFE_STRING(values[j]);
+        }
       }
+      list = memberList(source.offset);
+      for (i = 0; i < out.length && i < list.length; i++) if (list[i] !== null) out[i].offset = +list[i];
+      list = memberList(source.easing);
+      for (i = 0; i < list.length; i++) list[i] = keyframeEasing(list[i]);
+      for (i = 0; list.length > 0 && i < out.length; i++) out[i].easing = list[i % list.length];
+      list = memberList(source.composite);
+      for (i = 0; list.length > 0 && i < out.length; i++) out[i].composite = SAFE_STRING(list[i % list.length]);
       return out;
+    }
+    // A copy of a member that is one value or a list of them (none is an empty list).
+    function memberList(value) {
+      var list = [], i;
+      if (value === undefined) return list;
+      if (!IS_ARRAY(value)) return [value];
+      for (i = 0; i < value.length; i++) list[i] = value[i];
+      return list;
     }
     class AnimationEffect {
       constructor(key = undefined) { if (key !== ANIM) throw new SAFE_TYPE_ERROR('Illegal constructor'); }
@@ -165,24 +195,13 @@
       setKeyframes(keyframes) { this._keyframes = keyframesFrom(keyframes); if (this._anim) nativeSync(this._anim); }
       // The keyframes as computed ones: in order, each with its offset (null if not given), computed offset, easing and composite.
       getKeyframes() {
-        var frames = this._keyframes, offsets, byOffset = {}, out = [];
-        if (Array.isArray(frames)) {
-          offsets = computedOffsets(frames);
-          return frames.map(function (f, i) {
-            var k = { offset: f.offset === undefined ? null : f.offset, easing: f.easing || 'linear', composite: f.composite || 'auto' };
-            Object.keys(f).forEach(function (p) { if (!OBJECT_HAS_OWN(k, p)) k[p] = String(f[p]); });
-            k.computedOffset = offsets[i];
-            return k;
-          });
-        }
-        Object.keys(frames).forEach(function (p) {
-          if (p === 'offset' || p === 'easing' || p === 'composite') return;
-          propertyFrames(this, p).forEach(function (f) {
-            if (!byOffset[f.offset]) out.push(byOffset[f.offset] = { offset: null, easing: 'linear', composite: 'auto', computedOffset: f.offset });
-            byOffset[f.offset][p] = f.value;
-          });
-        }, this);
-        return out.sort(function (a, b) { return a.computedOffset - b.computedOffset; });
+        var frames = this._keyframes, offsets = computedOffsets(frames);
+        return frames.map(function (f, i) {
+          var k = { offset: f.offset === undefined ? null : f.offset, easing: f.easing || 'linear', composite: f.composite || 'auto' };
+          Object.keys(f).forEach(function (p) { if (!OBJECT_HAS_OWN(k, p)) k[p] = String(f[p]); });
+          k.computedOffset = offsets[i];
+          return k;
+        });
       }
     }
     tag(KeyframeEffect, 'KeyframeEffect');
@@ -553,12 +572,16 @@
         this._arm();
         nativeSync(this);
       }
-      // A CSS animation or transition (and one of a view transition) runs at 1 and takes no other rate.
-      get playbackRate() { return this._rate === undefined || this._cssKind >= 0 ? 1 : this._rate; }
+      // A CSS animation on a progress timeline takes a rate; any other one of the style's (and one of a view transition) runs at 1.
+      get playbackRate() {
+        if (cssProgress(this)) return this._cssRate;
+        return this._rate === undefined || this._cssKind >= 0 ? 1 : this._rate;
+      }
       set playbackRate(v) {
         v = +v;
         if (!NUMBER_IS_FINITE(v)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');
-        if (this._rate !== undefined && !(this._cssKind >= 0)) setRate(this, v);
+        if (this._cssKind === 0) cssAnimSetRate(this, v);
+        else if (this._rate !== undefined && !(this._cssKind >= 0)) setRate(this, v);
       }
       get timeline() {
         if (this._cssKind === 0) return cssAnimTimeline(this);
@@ -631,6 +654,7 @@
       // A play the other way: the rate turns at the next frame, and stays as it is when the play cannot be.
       reverse() {
         var was;
+        if (this._cssKind === 0) { cssAnimReverse(this); return; }
         if (this._cssKind >= 0) return;
         was = this._pendingRate;
         this._pendingRate = -rateOf(this);
@@ -644,6 +668,7 @@
       updatePlaybackRate(playbackRate) {
         var rate = +playbackRate;
         if (!NUMBER_IS_FINITE(rate)) throw new SAFE_TYPE_ERROR('playbackRate must be finite');
+        if (this._cssKind === 0) { cssAnimUpdateRate(this, rate); return; }
         if (this._cssKind >= 0) return;
         // One that runs or waits for a frame changes at the next one (its time runs on at the old rate until then).
         if (this._pending === 0 && this._state !== 'running') { setRate(this, rate); return; }
@@ -759,7 +784,7 @@
     }
     // The names of the properties the keyframes of an animation give, as the keys of an object.
     function animatedNames(anim) {
-      var frames = anim._keyframes, list = IS_ARRAY(frames) ? frames : [frames], names = OBJECT_CREATE(null), i, j, keys, f;
+      var list = anim._keyframes, names = OBJECT_CREATE(null), i, j, keys, f;
       for (i = 0; i < list.length; i++) {
         f = list[i];
         if (f === null || typeof f !== 'object') continue;
@@ -863,22 +888,8 @@
     // The block of an @keyframes rule for an animation's keyframes, for the page's styles: a keyframe at each computed offset with the
     // properties it gives (by their CSS names), its easing and its composite.  A value that would end its declaration is left out.
     function nativeKeyframes(anim) {
-      var frames = anim._keyframes, list = [], byOffset = OBJECT_CREATE(null), text = '', i, j, f, keys, k, v, offsets, at;
-      if (IS_ARRAY(frames)) {
-        offsets = computedOffsets(frames);
-        for (i = 0; i < frames.length; i++) list[list.length] = { offset: offsets[i], f: frames[i] || {} };
-      } else if (frames !== null && typeof frames === 'object') {
-        keys = OBJECT_KEYS(frames);
-        for (j = 0; j < keys.length; j++) {
-          if (keys[j] === 'offset' || keys[j] === 'easing' || keys[j] === 'composite') continue;
-          propertyFrames(anim, keys[j]).forEach(function (p) {
-            if (p.value === null) return;
-            at = byOffset[p.offset];
-            if (at === undefined) { at = byOffset[p.offset] = { offset: p.offset, f: {} }; list[list.length] = at; }
-            at.f[keys[j]] = p.value;
-          });
-        }
-      }
+      var frames = anim._keyframes, list = [], text = '', i, j, f, keys, k, v, offsets = computedOffsets(frames);
+      for (i = 0; i < frames.length; i++) list[list.length] = { offset: offsets[i], f: frames[i] || {} };
       for (i = 0; i < list.length; i++) {
         f = list[i].f;
         if (!(list[i].offset >= 0 && list[i].offset <= 1)) continue;
@@ -1148,6 +1159,7 @@
         PROMISE_THEN(obj._ready.promise, undefined, function () {});
         cssScheduleReady(obj);
       } else if (!obj._cssPending && wasPending) {
+        cssTakeRate(obj);
         obj._ready.resolve(obj);
       }
       if (obj._cssState === 'running' && !skipArm && (isNew || wasFinished || obj._cssEndTimer === 0)) cssAnimArm(obj);
@@ -1212,6 +1224,7 @@
           }
         }
         anim._cssPending = false;
+        cssTakeRate(anim);
         anim._ready.resolve(anim);
       });
     }
@@ -1239,6 +1252,60 @@
     }
     // A CSS animation on a progress timeline (scroll() or view()): its times are percent, kept here in thousandths of one.
     function cssProgress(anim) { return anim._cssKind === 0 && anim._cssTimelineNumber !== 0; }
+    // The playback rate on a progress timeline (on the document's a CSS animation keeps none).  The clock is written at once.
+    function cssRateWrite(anim, rate) {
+      if (anim._serial === 0 || typeof native.cssAnimationControl !== 'function') return;
+      if (native.cssAnimationControl(anim._cssTarget, anim._serial, 8, rate * 1000) < 0) return;
+      anim._cssRate = rate;
+      anim._cssSyncRev = 0;
+    }
+    function cssTakeRate(anim) {
+      var rate = anim._cssPendingRate;
+      if (rate === null) return;
+      anim._cssPendingRate = null;
+      cssRateWrite(anim, rate);
+    }
+    function cssAnimSetRate(anim, rate) {
+      cssAnimToldRun();
+      cssAnimSyncIfNeeded(anim);
+      if (!cssProgress(anim)) return;
+      anim._cssPendingRate = null;
+      cssRateWrite(anim, rate);
+      // Which way it runs decides whether it has finished.
+      cssAnimSyncIfNeeded(anim);
+    }
+    // One that runs or waits for a frame changes at the next one.
+    function cssAnimUpdateRate(anim, rate) {
+      cssAnimToldRun();
+      cssAnimSyncIfNeeded(anim);
+      if (!cssProgress(anim)) return;
+      if (anim._cssState !== 'running' && !anim._cssPending) { cssAnimSetRate(anim, rate); return; }
+      anim._cssPendingRate = rate;
+      if (!anim._cssPending) cssAnimWaitFrame(anim);
+    }
+    // A play the other way, which needs a timeline with a time.
+    function cssAnimReverse(anim) {
+      var timeline, rate;
+      cssAnimToldRun();
+      cssAnimSyncIfNeeded(anim);
+      if (!cssProgress(anim)) return;
+      timeline = cssAnimTimeline(anim);
+      if (timeline === null || timeline.currentTime === null) throw new SAFE_DOM_EXCEPTION('The timeline has no time', 'InvalidStateError');
+      rate = anim._cssPendingRate === null ? anim._cssRate : anim._cssPendingRate;
+      anim._cssPendingRate = -rate;
+      if (anim._cssState !== 'running' || anim._cssPending) { cssAnimPlay(anim); return; }
+      // One that runs follows its range again (a play), the new way from the next frame.
+      if (native.cssAnimationControl(anim._cssTarget, anim._serial, 2, 0) < 0) return;
+      anim._cssSyncRev = 0;
+      cssAnimWaitFrame(anim);
+    }
+    // A CSS animation waits for the next frame, with a new ready promise.
+    function cssAnimWaitFrame(anim) {
+      anim._ready = deferred();
+      PROMISE_THEN(anim._ready.promise, undefined, function () {});
+      anim._cssPending = true;
+      cssScheduleReady(anim);
+    }
     function cssOut(anim, time) { return time === null || !cssProgress(anim) ? time : native.timelineUnit('percent', time / 1000); }
     function cssEventTime(anim) { return cssProgress(anim) ? anim._cssCurrentTime : anim.currentTime; }
     // A time a script writes, which on a progress timeline is a CSSUnitValue of percent only.
@@ -1266,6 +1333,55 @@
         anim._cssTimelineId = anim._cssTimelineNumber;
       }
       return anim._cssTimeline;
+    }
+    // animation-range as a script reads and writes it (https://drafts.csswg.org/scroll-animations-1/#named-range-get-animations):
+    // 'normal' or {rangeName, offset}; a write is a string, a CSSNumericValue or such an object, which the style then no longer changes.
+    function cssRangeDefine(proto) {
+      // The range names by css's numbers (1: an offset alone).
+      var NAMES = ['normal', null, 'cover', 'contain', 'entry', 'exit', 'entry-crossing', 'exit-crossing', 'scroll'];
+      function brand(anim) {
+        if (anim === null || anim === undefined || anim._cssKind !== 0) throw new SAFE_TYPE_ERROR('not a CSSAnimation');
+        return anim;
+      }
+      function read(anim, end) {
+        var r, offset;
+        cssAnimToldRun();
+        cssAnimSyncIfNeeded(anim);
+        r = anim._serial !== 0 ? native.cssAnimationRange(anim._cssTarget, anim._serial, end) : 'normal';
+        if (r === 'normal') return r;
+        // (CSSMathSum is made after the prelude runs: a calculation takes the global of this name.)
+        if (r[2] === 'calc') offset = new g.CSSMathSum(native.timelineUnit('percent', r[1]), native.timelineUnit('px', r[3]));
+        else offset = native.timelineUnit(r[2], r[1]);
+        return { rangeName: NAMES[r[0]], offset: offset };
+      }
+      // The text the value stands for (a CSSNumericValue gives its own), or null for an object with an offset that is not one.
+      function text(value) {
+        var name, offset, out;
+        if (value === null || typeof value !== 'object') return '' + value;
+        name = value.rangeName;
+        offset = value.offset;
+        if (name === undefined && offset === undefined) return '' + value;
+        out = name === undefined || name === null ? '' : '' + name;
+        if (offset !== undefined && offset !== null) {
+          if (typeof offset !== 'object') return null;
+          out += (out === '' ? '' : ' ') + offset;
+        }
+        return out === '' ? 'normal' : out;
+      }
+      function write(anim, end, value) {
+        var asked = text(value);
+        if (asked === null) throw new SAFE_TYPE_ERROR('not a range offset');
+        cssAnimToldRun();
+        cssAnimSyncIfNeeded(anim);
+        if (anim._serial === 0) return;
+        if (native.cssAnimationRange(anim._cssTarget, anim._serial, end, asked) === false) throw new SAFE_TYPE_ERROR('not a range offset');
+        anim._cssSyncRev = 0;
+        cssAnimSyncIfNeeded(anim);
+      }
+      OBJECT_DEFINE_PROPERTY(proto, 'rangeStart', { __proto__: null, enumerable: true, configurable: true,
+        get: function () { return read(brand(this), false); }, set: function (value) { write(brand(this), false, value); } });
+      OBJECT_DEFINE_PROPERTY(proto, 'rangeEnd', { __proto__: null, enumerable: true, configurable: true,
+        get: function () { return read(brand(this), true); }, set: function (value) { write(brand(this), true, value); } });
     }
     function cssAnimInit(self, kind) {
       hidden(self, '_serial', 0);
@@ -1296,6 +1412,9 @@
       hidden(self, '_cssTimelineNumber', 0);
       hidden(self, '_cssTimelineId', 0);
       hidden(self, '_cssTimeline', null);
+      // The playback rate on a progress timeline, and one that waits for the next frame (null: none).
+      hidden(self, '_cssRate', 1);
+      hidden(self, '_cssPendingRate', null);
     }
     function cssAnimClearTimer(self) {
       if (self._cssEndTimer) { CLEAR_TIMEOUT(self._cssEndTimer); self._cssEndTimer = 0; }
@@ -1415,6 +1534,7 @@
     function cssAnimSetStartTime(self, v) {
       var ct, r, total, wasFinished;
       cssAnimToldRun();
+      cssTakeRate(self);
       if (v === null || v === undefined) {
         if (self._cssState === 'idle') return;
         r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 6, 0) : 0;
@@ -1485,6 +1605,7 @@
     function cssAnimSetCurrentTime(self, v) {
       var r, total;
       cssAnimToldRun();
+      cssTakeRate(self);
       cssAnimSyncIfNeeded(self);
       if (v === null || v === undefined) {
         if (cssProgress(self) && cssAnimCurrentTime(self) === null) return;
@@ -1602,10 +1723,12 @@
       if (self._cssState === 'idle' || self._cssState === 'finished') return;
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
+      cssTakeRate(self);
       r = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 4, 0) : 0;
       if (r === -2) throw new SAFE_DOM_EXCEPTION('The animation has no end to finish at', 'InvalidStateError');
       t = cssAnimEffect(self) ? self._cssEffect.getTiming() : NO_TIMING;
-      total = cssAnimTotal(self);
+      // Running backwards on a progress timeline it finishes at 0.
+      total = cssProgress(self) && self._cssRate < 0 ? 0 : cssAnimTotal(self);
       self._cssCurrentTime = total;
       if (!cssProgress(self)) self._cssStartTime = timelineNow() - total;
       self._cssState = 'finished';
@@ -1631,6 +1754,7 @@
       if (self._cssState === 'idle') return;
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
+      cssTakeRate(self);
       before = cssAnimLive(self);
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._cssTarget, self._serial, 5, 0);
       if (self._cssPending) {
@@ -1665,6 +1789,7 @@
     }
     tag(CSSAnimation, 'CSSAnimation');
     def(g, 'CSSAnimation', CSSAnimation);
+    if (typeof native.timelinesEnabled === 'function' && native.timelinesEnabled()) cssRangeDefine(CSSAnimation.prototype);
     class CSSTransition extends Animation {
       constructor(key = undefined) {
         if (key !== ANIM) throw new SAFE_TYPE_ERROR('Illegal constructor');
@@ -1938,18 +2063,7 @@
     function propertyName(key) { return key === 'cssFloat' ? 'float' : key === 'cssOffset' ? 'offset' : key.charAt(0) === '-' ? key : dashOf(key); }
     // The keyframes of an animation for a property: [{ offset, value (null for the neutral keyframe) }] in order.
     function propertyFrames(anim, camel) {
-      var frames = anim._keyframes, list = [], i, n, offsets;
-      if (frames && !Array.isArray(frames) && typeof frames === 'object') {
-        var values = frames[camel];
-        if (values === undefined) return [];
-        if (!Array.isArray(values)) values = [values];
-        n = values.length;
-        for (i = 0; i < n; i++) list.push({ offset: n === 1 ? 1 : i / (n - 1), value: values[i] === null ? null : String(values[i]) });
-        return list;
-      }
-      if (!Array.isArray(frames)) return [];
-      n = frames.length;
-      offsets = computedOffsets(frames);
+      var frames = anim._keyframes, list = [], i, n = frames.length, offsets = computedOffsets(frames);
       for (i = 0; i < n; i++) {
         var f = frames[i] || {};
         list.push({ offset: offsets[i], value: f[camel] === undefined ? null : String(f[camel]) });
@@ -2651,17 +2765,13 @@
     // A script animation's keyframes for one property (propertyFrames' entries, with easing and composite).
     function scriptFrames(anim, camel) {
       var frames = anim._keyframes, list = propertyFrames(anim, camel), i, out = [], src;
-      if (list.length === 0) return out;
-      if (Array.isArray(frames)) {
-        // propertyFrames keeps every keyframe; the ones without the property are neutral and kept only when an end is needed.
-        for (i = 0; i < list.length; i++) {
-          src = frames[i] || {};
-          if (src[camel] === undefined) continue;
-          out.push({ offset: list[i].offset, value: String(src[camel]), easing: src.easing && src.easing !== 'linear' ? src.easing : null, composite: src.composite && src.composite !== 'auto' ? src.composite : null });
-        }
-        return out;
+      // propertyFrames keeps every keyframe; the ones without the property are neutral and kept only when an end is needed.
+      for (i = 0; i < list.length; i++) {
+        src = frames[i] || {};
+        if (src[camel] === undefined) continue;
+        out.push({ offset: list[i].offset, value: String(src[camel]), easing: src.easing && src.easing !== 'linear' ? src.easing : null, composite: src.composite && src.composite !== 'auto' ? src.composite : null });
       }
-      return list.map(function (f) { return { offset: f.offset, value: f.value, easing: null, composite: null }; });
+      return out;
     }
     function scriptValue(anim, el, prop, underlying) {
       var t = anim._timing, d = t.duration === 'auto' ? 0 : +t.duration, time = anim.currentTime, p, frames, camel = camelOf(prop), elapsed;

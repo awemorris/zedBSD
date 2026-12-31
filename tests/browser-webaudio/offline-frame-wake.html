@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: a rendering of an iframe's OfflineAudioContext on a view of its own threads.  Its end must wake the page
+  as one of the page's own contexts does: a timer of the page keeps it going for 8 s, and the answer must come long
+  before it (fr1).  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+
+// A rendering long enough that it ends after the call's own round.
+async function fr1() {
+  var frame = document.createElement('iframe');
+  var loaded = new Promise(function (r) { frame.onload = r; });
+  frame.srcdoc = '<p>frame</p>';
+  document.body.appendChild(frame);
+  await loaded;
+  var view = frame.contentWindow;
+  var context = new view.OfflineAudioContext(1, 48000 * 20, 48000);
+  for (var i = 0; i < 20; i++) {
+    var oscillator = new view.OscillatorNode(context, {frequency: 100 + i});
+    oscillator.connect(context.destination);
+    oscillator.start();
+  }
+  var late = setTimeout(function () {}, 8000);
+  var started = performance.now();
+  var buffer = await context.startRendering();
+  var spent = performance.now() - started;
+  clearTimeout(late);
+  check('fr1 a frame rendering wakes the page', buffer.length === 48000 * 20 && spent < 6000, spent);
+}
+
+fr1().then(function () { console.log('WEBAUDIO DONE'); },
+  function (error) { console.log('WEBAUDIO FAIL run threw ' + error.stack); });
+</script>
+</body></html>

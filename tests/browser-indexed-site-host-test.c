@@ -1422,7 +1422,13 @@ test_collision(void)
 			CHECK(same_bytes(&before, &after));
 			site = NULL;
 			result = wb_idb_site_open(bench.store, (const unsigned char *)SITE_A, strlen(SITE_A), &site);
-			if (record == 0) {
+			if (record == 0 && kind == 0) {
+				/* A damaged C is rebuilt from A's M. */
+				CHECK(result == WB_IDB_OK);
+				database = open_database(&bench, site, "x", &result);
+				CHECK(database != NULL);
+				wb_idb_site_leave(site, database);
+			} else if (record == 0) {
 				CHECK(result == WB_IDB_STOPPED);
 			} else {
 				CHECK(result == WB_IDB_OK);

@@ -25,6 +25,7 @@
 #include "bind/canvas-offscreen.h"
 #include "bind/internal.h"
 #include "bind/surface.h"
+#include "bind/webgpu.h"
 #include "base/browser-agent.h"
 #include "base/os-system.h"
 #include "base/os-time.h"
@@ -561,6 +562,7 @@ static int environment_navigator_list(struct vm_realm *realm, vm_value this_valu
 static int environment_navigator_processors(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_device_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_gpu(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_pdf_viewer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
@@ -2460,6 +2462,7 @@ environment_install_navigator(
 	vm_value key;
 	int deleted;
 	int found;
+	int shown;
 	size_t mark;
 	int error;
 
@@ -2484,6 +2487,16 @@ environment_install_navigator(
 				getter = member->native;
 			error = environment_part_accessor(realm, vm_object_of(prototype), member->name, getter, NULL, (int)(member - environment_navigator_members));
 		}
+		if (error != 0)
+			return vm_pin_return(window->realm->heap, mark, error);
+	}
+
+	/* WebGPU's GPU and the features of its language, only when BROWSER_WEBGPU asks for them (bind/webgpu.c). */
+	shown = bind_webgpu_shown();
+	if (shown) {
+		error = js_builtin_accessor_flags(realm, vm_object_of(prototype), "gpu", environment_navigator_gpu, NULL, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+		if (error == 0)
+			error = bind_webgpu_install(window);
 		if (error != 0)
 			return vm_pin_return(window->realm->heap, mark, error);
 	}
@@ -3961,6 +3974,29 @@ environment_navigator_device_memory(
 	*result = vm_value_number(gibibytes);
 
 	/* Succeeded: the number is reported. */
+	return 0;
+}
+
+/* Reports navigator.gpu, the window's WebGPU object. */
+static int
+environment_navigator_gpu(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
+	error = bind_webgpu_navigator(realm, this_value, args, count, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the GPU is reported. */
 	return 0;
 }
 

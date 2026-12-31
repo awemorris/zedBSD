@@ -6,27 +6,223 @@ Gonna change the way computing is, to reshape the way 8 billion are!
 ---
 
 <div align="center">
-  <img src="docs/imgs/screenshot1.png" alt="Screenshot 1" width="80%"><br>
+  <img src="docs/imgs/screenshot0.png" alt="Screenshot 1" width="80%"><br>
   <hr>
-  <img src="docs/imgs/screenshot2.png" alt="Screenshot 2" width="80%"><br>
+  <img src="docs/imgs/screenshot1.png" alt="Screenshot 2" width="80%"><br>
   <hr>
-  <img src="docs/imgs/screenshot3.png" alt="Screenshot 3" width="80%"><br>
+  <img src="docs/imgs/screenshot2.png" alt="Screenshot 3" width="80%"><br>
+  <hr>
+  <img src="docs/imgs/screenshot3.png" alt="Screenshot 4" width="80%"><br>
 </div><br>
 
 ---
 
-`zedBSD` is an operating system written from scratch.  It is intended
-to run on modern computers, especially on tablets.  `Keiland` is a
-next-generation desktop environment especially for power-constrained
-computers with touch displays.
+`zedBSD` is an operating system written from scratch.  It is
+intended to run on modern computers, including tablets and SBCs.
+
+`Keiland` is a next-generation desktop environment, especially for
+power-constrained computers with touch displays, but not limited to
+them.
+
+Note that `zedBSD/Keiland` is production software for inhouse computer
+chips.  It is also published under the zlib license, and runs on open
+systems such as x86_64.
+
+---
+
+## Contents
+
+- [What You Get](#what-you-get)
+- [Current Status](#current-status)
+- [Try zedBSD](#try-zedbsd)
+- [Applications](#applications)
+- [System Updates and Packages (sysinst)](#system-updates-and-packages-sysinst)
+- [Ports](#ports)
+- [Hardware Support](#hardware-support)
+- [Keiland Desktop](#keiland-desktop)
+- [Keiland Desktop on Linux](#keiland-desktop-on-linux)
+- [Keiland Desktop on FreeBSD](#keiland-desktop-on-freebsd)
+- [Web Browser](#web-browser)
+- [Design](#design)
+- [In-kernel Direct Vulkan GPU Drivers](#in-kernel-direct-vulkan-gpu-drivers)
+- [Written from Scratch](#written-from-scratch)
+- [Why a New Stack?](#why-a-new-stack)
+- [Toward UNIX Certification](#toward-unix-certification)
+- [Open Hardware and Project Hardware](#open-hardware-and-project-hardware)
+- [Building](#building)
+- [Tree](#tree)
+- [Cost Breakdown](#cost-breakdown)
+- [AI Usage](#ai-usage)
+- [License](#license)
+
+---
+
+## What You Get
+
+- **zedBSD** — kernel, HAL, drivers, libc, and base userland.
+
+- **Keiland** — Wayland compositor and client applications for
+    touch. Extensions beyond existing compositors are added so input,
+    display, and applications work as one system. The desktop also
+    runs on Linux and FreeBSD.
+
+- **Native Vulkan** — a GPU stack that does not sit on Linux DRM/KMS
+    or Mesa, and does not use user-space drivers.
+
+- **Disk images** — bootable zedBSD images with the Keiland desktop.
 
 ---
 
 ## Current Status
 
-- Under continuous UAT (images are publicly available as `UAT-nnn` releases)
-- Contains 5.3 million lines of code in C (August 2026 to December 2026)
-- 452 design&implementation tickets, 995 bug tickets (August 2026 to December 2026)
+- Under UAT. (images are publicly available in GitHub Releases)
+- Already features production-grade functionality and stability.
+
+---
+
+## Try zedBSD
+
+You do not need to build from source to boot zedBSD.  Pre-built images are
+published for real PCs and QEMU on the
+[Releases](https://github.com/awemorris/zedBSD/releases) page.
+
+### PC, Raspberry Pi, and Vision Five 2
+
+Write a disk image to a USB stick or TF card, then boot from it.
+
+Supported hardware:
+
+- x86_64
+    - CPU: Intel Core 6th to 14th gen
+    - GPU: Intel iGPU, NVIDIA RTX 20+, AMD RDNA+
+    - Wi-Fi: Intel AX211 and 8265, Realtek USB Wi-Fi
+    - Bluetooth: USB Bluetooth
+    - USB: USB 3.0, USB-C DisplayPort Alt Mode
+
+- Raspberry Pi 4/5/500
+    - GPU, USB, Wi-Fi, and Ethernet are supported
+    - The Raspberry Pi 500 uses the Raspberry Pi 5 image
+    - HDMI audio is not supported on the Raspberry Pi 5 and 500 yet
+    - The onboard Bluetooth driver is still being debugged and will be merged soon
+
+- Vision Five 2
+    - GPU, USB, Ethernet
+
+To install zedBSD on the disk of an x86_64 PC, start the **Installer**
+application from the booted image.  See
+[Boot, root storage and installation](docs/howto/boot-and-storage.md).
+
+---
+
+## Applications
+
+These applications come with the desktop image.  They are on App Home,
+the launcher of the desktop.
+
+| Application     | Command       | What it does                                                          |
+|-----------------|---------------|-----------------------------------------------------------------------|
+| Files           | `files`       | File manager with favorites, trash, search, and large previews        |
+| Browser         | `browser`     | Web browser on the project's own engine, `libbrowser`                 |
+| Mail            | `mailer`      | Mail client for IMAP and SMTP accounts                                |
+| Calendar        | `calendar`    | Month, week, and day views, repeating events, alerts                  |
+| Phone           | `phone`       | Calls, messages, and contacts of a phone paired over Bluetooth        |
+| Notes           | `notes`       | Handwritten notebook, and annotation of PDF files                     |
+| Photos          | `photos`      | Photo library with albums, favorites, and a slideshow                 |
+| Music           | `music`       | Music player for M4A, MP3, WAV, and FLAC files                        |
+| Text Editor     | `textedit`    | Plain text editor                                                     |
+| Terminal        | `terminal`    | Terminal emulator with tabs                                           |
+| Calculator      | `calculator`  | Calculator that works out whole expressions                           |
+| Image Viewer    | `imageview`   | Viewer for PNG, JPEG, and GIF images                                  |
+| Video Player    | `videoplayer` | Video player (uses FFmpeg's `libavcodec`, which is not in the image)  |
+| PDF Viewer      | `pdfviewer`   | PDF viewer with search, page thumbnails, and printing                 |
+| Remote Desktop  | `rdp`         | RDP client for the desktop of another computer                        |
+| Remote Files    | `remotefiles` | Shows the folders of SFTP and SMB servers in `~/Servers` (read-only)  |
+| DisplaySync TV  | `dispsink`    | Makes this computer a display for another computer                    |
+| System Monitor  | `monitor`     | CPU, GPU, memory, network, and disk activity                          |
+| Settings        | `settings`    | Settings of the desktop and the computer                              |
+| Installer       | `installer`   | Installs zedBSD on a disk                                             |
+
+Every application has a manual page, such as `man files`.
+
+---
+
+## System Updates and Packages (sysinst)
+
+`/sbin/sysinst` keeps the system up to date and manages added software.
+The system has two parts, the kernel and the root file system
+(`rootfs`), which come from the
+[releases](https://github.com/awemorris/zedBSD/releases) of this
+repository.  Packages come from the project's package repository.
+Releases carry the upgrade files for x86_64 only; other machines can use
+`sysinst` for packages.
+
+Upgrading the system:
+
+```sh
+sysinst list -u               # what is installed, and what is new
+sudo sysinst upgrade -n       # show what an upgrade would do
+sudo sysinst upgrade          # upgrade the kernel, the rootfs, and the packages
+sudo sysinst upgrade -p       # take the newest nightly build instead
+sudo reboot
+```
+
+- Everything is downloaded and checked before the system is changed.
+- An upgrade keeps edited configuration in `/etc`, and leaves `/var` and
+  `/usr/local` alone.
+- The previous kernel is kept as `/boot/vmunix.old`.  Hold the Alt key at
+  the boot loader to start it once, or make it the default again with
+  `sudo sysinst kernel previous`.
+
+Managing packages:
+
+```sh
+sysinst search compiler       # look for a package
+sudo sysinst install clang    # install a package and what it needs
+sudo sysinst upgrade clang    # upgrade one package
+sudo sysinst uninstall clang  # remove it
+sysinst info clang            # describe an installed package
+sysinst which /usr/local/bin/clang   # which package a file belongs to
+sysinst verify                # check the installed files
+```
+
+Each package file is checked against the size and the SHA-256 in the
+index of the repository.  The manual page is `man sysinst`.
+
+---
+
+## Ports
+
+Third-party software is not part of the base system.  It is built from
+the separate ports tree,
+[zedBSD-ports](https://github.com/awemorris/zedBSD-ports), and installs
+under `/usr/local`.
+
+Packages built from it are published for `sysinst`.  For x86_64 these
+include:
+
+| Kind        | Packages                                                       |
+|-------------|----------------------------------------------------------------|
+| Desktop     | `chromium`                                                     |
+| Editors     | `emacs` (terminal only)                                        |
+| Development | `clang`, `libcxx`, `cmake`, `ninja`, `gperf`                   |
+| Libraries   | `openssl`, `zlib`, `bzip2`, `xz`, `expat`, `libffi`, `pcre2`   |
+
+Few packages are published for other architectures so far;
+`sysinst search` shows what there is for yours.
+
+The tree also holds ports that are not published as packages, such as
+Git, Python, Perl, Ruby, Vim, PostgreSQL, nginx, and Samba.  A port is
+built on zedBSD with the base system's `make`:
+
+```sh
+sudo sysinst install clang    # the base system has no compiler
+cd archivers/zlib             # in a copy of the ports tree
+make                          # fetch, check, build, and stage
+sudo make install
+```
+
+The [README of the ports tree](https://github.com/awemorris/zedBSD-ports#readme)
+describes cross building and how to write a port.
 
 ---
 
@@ -39,12 +235,13 @@ Our current targets are the following:
 
 Main targets:
 
-| Name     | HAL CPU  | HAL BSP  | Vendor       | Board Name     | CPU Arch  | CPU Model        | GPU Arch         | GPU Model        |
-|----------|----------|----------|--------------|----------------|-----------|------------------|------------------|------------------|
-| x86_64   | x86_64   | pcat     | Generic      | PC             | x86_64    | Intel/AMD        | Intel/NVIDIA/AMD | Intel/NVIDIA/AMD |
-| rpi5     | arm64    | rpi5     | Raspberry Pi | Raspberry Pi 5 | Armv8     | Arm Cortex-A76   | VideoCore        | VideoCore VII    |
-| rpi4     | arm64    | rpi4     | Raspberry Pi | Raspberry Pi 4 | Armv8     | Arm Cortex-A72   | VideoCore        | VideoCore VI     |
-| vf2      | riscv64  | vf2      | StarFive     | Vision Five 2  | RV64GC    | StarFive JH7110  | PowerVR Rogue    | IMG BXE-4-32 MC1 |
+| Name     | HAL CPU  | HAL BSP  | Vendor       | Board Name         | CPU Arch  | CPU Model        | GPU Arch         | GPU Model        |
+|----------|----------|----------|--------------|--------------------|-----------|------------------|------------------|------------------|
+| x86_64   | x86_64   | pcat     | Generic      | PC                 | x86_64    | Intel/AMD        | Intel/NVIDIA/AMD | Intel/NVIDIA/AMD |
+| rpi5     | arm64    | rpi5     | Raspberry Pi | Raspberry Pi 5     | Armv8     | Arm Cortex-A76   | VideoCore        | VideoCore VII    |
+| rpi4     | arm64    | rpi4     | Raspberry Pi | Raspberry Pi 4     | Armv8     | Arm Cortex-A72   | VideoCore        | VideoCore VI     |
+| vf2      | riscv64  | vf2      | StarFive     | Vision Five 2      | RV64GC    | StarFive JH7110  | PowerVR Rogue    | IMG BXE-4-32 MC1 |
+| mp1      | riscv64  | mp1      | author       | Moonphaser SoC mp1 | RV64G     | Sukuna RISC sk1  | GHCI 1.2         | Lumiere GPU ATG4 |
 
 Retro and minor PC targets:
 
@@ -63,15 +260,14 @@ Retro and minor PC targets:
 | jz4770       | mips     | jz4770     | Ingenic                 | JZ4770 SoC                  |
 | riscv32-virt | riscv32  | virt       | qemu                    | qemu                        |
 
-Note that our retro and minor targets are for portability demonstration only. 
-
----
+Note that our retro and minor targets are for portability demonstration only.
 
 Intel GPU drivers (i915 and xe) are tested on:
 
 | Model              | GPU                    | GPU GEN              |
 |--------------------|------------------------|----------------------|
 | Core Ultra 5 228V  | Intel Arc 130V         | Xe2-LPG (Lunar Lake) |
+| Core Ultra 5 135U  | Intel Graphics         | Xe-LPG (Meteor Lake) |
 | Core i5 1235U      | Intel Iris Xe Graphics | Gen12 Xe-LP ADL      |
 | Core i5 1135G7     | Intel Iris Xe Graphics | Gen12 Xe-LP TGL      |
 | Core i5 8265U      | Intel UHD 620          | Gen9.5               |
@@ -91,43 +287,86 @@ AMD GPU driver is tested on:
 
 ---
 
-## Written from Scratch
+## Keiland Desktop
 
-zedBSD consists of a kernel and base system designed to conform to
-POSIX.1-2024.  It also ships with `Keiland`, a Wayland-based desktop
-environment that unifies the classic mouse UI/UX and a futuristic
-touch UI/UX.
+- The desktop server integrates Wayland, audio, Wi-Fi, Bluetooth, SMS,
+  and image/video media management.
 
-The kernel is not derived from existing \*BSD source code.  It has its
-own HAL, an advanced portability layer.
+- The compositor supports Touch Mode (single app), Desktop Mode
+  (multiple windows), and Game Mode (direct scanout).
 
-Keiland's desktop server is a Wayland compositor that adds many
-extensions that existing compositors do not have, so the display,
-input, and apps can behave as one machine rather than as a set of
-loosely coupled clients.
+- Users can seamlessly switch between modes via the touch UI/UX.
 
-The GPU stack on zedBSD is also written from scratch.  It has a
-native, direct Vulkan path, not Linux DRM/KMS or Mesa.  That said, the
-desktop is not locked to this kernel: Keiland is also ported to Linux
-and FreeBSD.
+- The compositor integrates various on-screen keyboards and
+  touch-oriented IMEs.
 
-The kernel, drivers, libc, and desktop are developed together so that
-hardware and software can ship as one product: tablets, phones, and PCs
-designed by the same person who directs the OS.
+- A unified, immediate-mode UI toolkit is used for both touch and
+  mouse inputs.
 
-Everything that runs on open hardware stays free to use.  Features
-that need the project's own hardware are still published as open
-source but run only on that hardware.
+- GTK/Qt apps are also available via the standard Wayland protocol.
 
-## Toward UNIX Certification
+---
 
-zedBSD aims to become a commercial `UNIX` in the line of macOS and
-Solaris: an operating system made for newly designed, cutting-edge
-computers and changing "the way computing works."  It is written to
-conform to `POSIX.1-2024` but is not yet a certified UNIX system.
-Conformance will continue to improve, and UNIX certification from `The
-Open Group` is a goal.  (`UNIX` is a registered trademark of `The Open
-Group`.)
+## Keiland Desktop on Linux
+
+```sh
+git clone https://github.com/awemorris/zedBSD.git
+cd zedBSD
+make -C apps/keiland/linux
+sudo make -C apps/keiland/linux install
+sudo make -C apps/keiland/linux install-session
+```
+
+`make -C apps/keiland/linux` first checks with the package manager (apt,
+dnf/yum, or pacman) that the packages the build needs are
+installed. When some are missing, it lists them and, on a terminal,
+offers to install them with sudo; otherwise it prints the command and
+stops. After a successful build, it offers to install Keiland
+immediately, which makes the `install` step above
+unnecessary. With `KEILAND_ASK=n`, it asks nothing and only
+prints. The package names are in
+[apps/keiland/linux/README.md](apps/keiland/linux/README.md).
+
+`install-session` registers the Keiland session with GDM. Then restart
+your display manager (e.g., GDM) and choose **Keiland** at the login screen.
+
+To run Keiland manually, type:
+
+```sh
+/opt/keiland/bin/keiland-desktop
+```
+
+---
+
+## Keiland Desktop on FreeBSD
+
+```sh
+git clone https://github.com/awemorris/zedBSD.git
+cd zedBSD
+gmake -C apps/keiland/freebsd
+sudo gmake -C apps/keiland/freebsd install
+```
+
+The FreeBSD build needs GNU make (`gmake`). As on Linux,
+`gmake -C apps/keiland/freebsd` checks the needed packages with
+`pkg`, offers to install the missing ones, and offers to install
+Keiland after a successful build
+([apps/keiland/freebsd/README.md](apps/keiland/freebsd/README.md)).
+
+To run Keiland manually, type:
+
+```sh
+/opt/keiland/bin/keiland-desktop
+```
+
+---
+
+## Web Browser
+
+zedBSD's libbrowser is being developed against WPT (Web Platform
+Tests), with the behavior of Chrome's V8 and Blink engines serving as
+the test oracle.  AI agents are run in a loop until the tests reach a
+95% pass rate.
 
 ---
 
@@ -207,26 +446,6 @@ tightly integrated, cohesive desktop experience directly at the OS level.
 
 ---
 
-## Keiland Desktop
-
-- The desktop server integrates Wayland, audio, Wi-Fi, Bluetooth, SMS,
-  and image/video media management.
-
-- The compositor supports Touch Mode (single app), Desktop Mode
-  (multiple windows), and Game Mode (direct scanout).
-
-- Users can seamlessly switch between modes via the touch UI/UX.
-
-- The compositor integrates various on-screen keyboards and
-  touch-oriented IMEs.
-
-- A unified, immediate-mode UI toolkit is used for both touch and
-  mouse inputs.
-
-- GTK/Qt apps are also available via the standard Wayland protocol.
-
----
-
 ## In-kernel Direct Vulkan GPU Drivers
 
 GPU support is a native, direct Vulkan stack.  It does not require
@@ -269,116 +488,33 @@ everyone that their complex model was the only choice?
 
 ---
 
-## Try zedBSD
+## Written from Scratch
 
-You do not need to build from source to boot zedBSD.  Pre-built images are
-published for real PCs and QEMU.
+zedBSD consists of a kernel and base system designed to conform to
+POSIX.1-2024.  It also ships with `Keiland`, a Wayland-based desktop
+environment that unifies the classic mouse UI/UX and a futuristic
+touch UI/UX.
 
-### PC, Raspberry Pi, and Vision Five 2
+The kernel is not derived from existing \*BSD source code.  It has its
+own HAL, an advanced portability layer.
 
-Write a disk image to a USB stick or TF card, then boot from it.
+Keiland's desktop server is a Wayland compositor that adds many
+extensions that existing compositors do not have, so the display,
+input, and apps can behave as one machine rather than as a set of
+loosely coupled clients.
 
-Supported hardware:
+The GPU stack on zedBSD is also written from scratch.  It has a
+native, direct Vulkan path, not Linux DRM/KMS or Mesa.  That said, the
+desktop is not locked to this kernel: Keiland is also ported to Linux
+and FreeBSD.
 
-- x86_64
-    - CPU: Intel Core 6th to 14th gen
-    - GPU: Intel iGPU, NVIDIA RTX 20+, AMD RDNA+
-    - Wi-Fi: Intel AX211 and 8265, Realtek USB Wi-Fi
-    - Bluetooth: USB Bluetooth
-    - USB: USB 3.0, USB-C DisplayPort Alt Mode
+The kernel, drivers, libc, and desktop are developed together so that
+hardware and software can ship as one product: tablets, phones, and PCs
+designed by the same person who directs the OS.
 
-- Raspberry Pi 4/5/500
-    - GPU, USB, Wi-Fi, and Ethernet are supported
-    - The Raspberry Pi 500 uses the Raspberry Pi 5 image
-    - HDMI audio is not supported on the Raspberry Pi 5 and 500 yet
-    - The onboard Bluetooth driver is still being debugged and will be merged soon
-
-- Vision Five 2
-    - GPU, USB, Ethernet
-
----
-
-## Keiland Desktop on Linux
-
-```sh
-git clone https://github.com/awemorris/zedBSD.git
-cd zedBSD
-make -C apps/keiland/linux
-sudo make -C apps/keiland/linux install
-sudo make -C apps/keiland/linux install-session
-```
-
-`make -C apps/keiland/linux` first checks with the package manager (apt,
-dnf/yum, or pacman) that the packages the build needs are
-installed. When some are missing, it lists them and, on a terminal,
-offers to install them with sudo; otherwise it prints the command and
-stops. After a successful build, it offers to install Keiland
-immediately, which makes the `install` step above
-unnecessary. With `KEILAND_ASK=n`, it asks nothing and only
-prints. The package names are in
-[apps/keiland/linux/README.md](apps/keiland/linux/README.md).
-
-`install-session` registers the Keiland session with GDM. Then restart
-your display manager (e.g., GDM) and choose **Keiland** at the login screen.
-
-To run Keiland manually, type:
-
-```sh
-/opt/keiland/bin/keiland-desktop
-```
-
----
-
-## Keiland Desktop on FreeBSD
-
-```sh
-git clone https://github.com/awemorris/zedBSD.git
-cd zedBSD
-gmake -C apps/keiland/freebsd
-sudo gmake -C apps/keiland/freebsd install
-```
-
-The FreeBSD build needs GNU make (`gmake`). As on Linux,
-`gmake -C apps/keiland/freebsd` checks the needed packages with
-`pkg`, offers to install the missing ones, and offers to install
-Keiland after a successful build
-([apps/keiland/freebsd/README.md](apps/keiland/freebsd/README.md)).
-
-To run Keiland manually, type:
-
-```sh
-/opt/keiland/bin/keiland-desktop
-```
-
----
-
-## Open Hardware and Project Hardware
-
-Code that runs on commercially available hardware (PCs, Raspberry Pi
-series, and other SBCs) is free for anyone to build and use.  That
-includes commercial use, modification, and redistribution under the
-[zlib License](LICENSE).  Buying project hardware is not required to
-use that part of the system, and that split is meant to stay.
-
-Some features can only be realized on hardware designed by this
-project.  Those features are still published as source, under the same
-license.  They are not a closed edition.  They depend on that
-hardware, so they do not run on a generic PC or Raspberry Pi.  The
-sold product is the computer, not a paid OS license.
-
-zedBSD stays under zlib as its long-term license.  Improvements to the
-open-hardware system stay freely usable.
-
-Our hardware projects:
-- [Lumiere GPU](https://github.com/awemorris/lumiere-gpu)
-- [Sukuna RISC](https://github.com/awemorris/sukuna-risc)
-
-My goal is to provide $50 tablets and $30 SBCs to resource-limited
-areas to help achieve things like more efficient food production and
-lower transportation costs through autonomous driving.
-
-Of course, I'd love to provide the kind of high-end laptops that geeks
-swear by as well!
+Everything that runs on open hardware stays free to use.  Features
+that need the project's own hardware are still published as open
+source but run only on that hardware.
 
 ---
 
@@ -432,34 +568,61 @@ how Windows and macOS work, and it is something Linux lacks.
 
 ---
 
-## What You Get
+## Toward UNIX Certification
 
-- **zedBSD** — kernel, HAL, drivers, libc, and base userland.
+zedBSD aims to become a commercial `UNIX` in the line of macOS and
+Solaris: an operating system made for newly designed, cutting-edge
+computers and changing "the way computing works."  It is written to
+conform to `POSIX.1-2024` but is not yet a certified UNIX system.
+Conformance will continue to improve, and UNIX certification from `The
+Open Group` is a goal.  (`UNIX` is a registered trademark of `The Open
+Group`.)
 
-- **Keiland** — Wayland compositor and client applications for
-    touch. Extensions beyond existing compositors are added so input,
-    display, and applications work as one system. The desktop also
-    runs on Linux and FreeBSD.
+---
 
-- **Native Vulkan** — a GPU stack that does not sit on Linux DRM/KMS
-    or Mesa, and does not use user-space drivers.
+## Open Hardware and Project Hardware
 
-- **Disk images** — bootable zedBSD images with the Keiland desktop.
+Code that runs on commercially available hardware (PCs, Raspberry Pi
+series, and other SBCs) is free for anyone to build and use.  That
+includes commercial use, modification, and redistribution under the
+[zlib License](LICENSE).  Buying project hardware is not required to
+use that part of the system, and that split is meant to stay.
+
+Some features can only be realized on hardware designed by this
+project.  Those features are still published as source, under the same
+license.  They are not a closed edition.  They depend on that
+hardware, so they do not run on a generic PC or Raspberry Pi.  The
+sold product is the computer, not a paid OS license.
+
+zedBSD stays under zlib as its long-term license.  Improvements to the
+open-hardware system stay freely usable.
+
+Our hardware projects:
+- [Lumiere GPU](https://github.com/awemorris/lumiere-gpu)
+- [Sukuna RISC](https://github.com/awemorris/sukuna-risc)
+
+My goal is to provide $50 tablets and $30 SBCs to resource-limited
+areas to help achieve things like more efficient food production and
+lower transportation costs through autonomous driving.
+
+Of course, I'd love to provide the kind of high-end laptops that geeks
+swear by as well!
 
 ---
 
 ## Building
 
-Host prerequisites, the configurations, the firmware licenses and the image
-layout are in the build-from-source guide (`docs/howto/build-from-source.md`).
-A build reads one configuration file of `config/`, named with `CONFIGMK=` (or
-copied to `config.mk`).  For the Raspberry Pi 5 and the Raspberry Pi 500:
+Host prerequisites, the firmware licenses, and the image layout are in
+the [build guide](docs/howto/build-from-source.md).  `PLATFORM=` names the
+target: `x86_64` (the default), `rpi5`, `rpi4`, `vf2`, and the other
+`mk/platform-*` directories.  For the Raspberry Pi 5 and the Raspberry Pi
+500:
 
 ```sh
-make CONFIGMK=config/config.rpi5.mk llvm-toolchain-cached  # prebuilt LLVM (x86_64 Linux)
-make CONFIGMK=config/config.rpi5.mk sysroot                # libc and headers
-make CONFIGMK=config/config.rpi5.mk firmware-licenses      # read and accept the firmware licenses
-make CONFIGMK=config/config.rpi5.mk -j8 disk               # build/rpi5/hdd-image.img
+make PLATFORM=rpi5 toolchain-cached   # prebuilt LLVM (x86_64 Linux)
+make PLATFORM=rpi5 sysroot            # libc and headers
+make PLATFORM=rpi5 firmware-licenses  # read and accept the firmware licenses
+make PLATFORM=rpi5 -j8 disk           # build/rpi5/hdd-image.img
 ```
 
 Other targets: `vmunix` (the kernel), `userland`, `rootfs`, `bootloader`,
@@ -476,14 +639,14 @@ Other targets: `vmunix` (the kernel), `userland`, `rootfs`, `bootloader`,
 | `src/kern/`          | Platform-neutral kernel                          |
 | `src/drivers/`       | Device and bus drivers                           |
 | `src/libc/`          | zedBSD libc                                      |
-| `userland/`          | Userland programs                                |
+| `bootloader/`        | Boot loaders                                     |
 | `userland/base/`     | Base programs and libraries (`/bin`, `/lib`)     |
-| `userland/comp/`     | Compilers                                        |
 | `userland/desktop/`  | Keiland programs                                 |
+| `userland/x11/`      | X11 programs and libraries                       |
 | `userland/firmware/` | Optional per-device firmware packages            |
-| `platform/`          | Target Makefiles and tools                       |
-| `vendor/`            | External programs                                |
-| `tools/`             | Development scripts                              |
+| `apps/`              | Keiland and its applications on other systems    |
+| `mk/`                | Build rules, one directory per platform          |
+| `docs/`              | Architecture, specifications, and guides         |
 | `tests/`             | Tests                                            |
 
 ---
@@ -532,19 +695,10 @@ To cover the initial costs, I would need to fund this project through crowdfundi
 
 ---
 
-## Web Browser
-
-zedBSD's libbrowser is being developed against WPT (Web Platform
-Tests), with the behavior of Chrome's V8 and Blink engines serving as
-the test oracle.  AI agents are run in a loop until the tests reach a
-95% pass rate.
-
----
-
 ## AI Usage
 
 Both zedBSD and Keiland Desktop are
-[architected and directed](plan/master.md)
+architected and directed
 by a solo developer and implemented via AI coding agents.
 
 Please note that the author is an enterprise systems architect who
