@@ -598,6 +598,7 @@ static int computed_paint(const struct css_style *style, int slot, const struct 
 static int computed_slot_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
 static int computed_slot_keyed_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
+static int computed_names(const struct vm_string *names, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
@@ -7050,7 +7051,7 @@ computed_write_keyword(
 		if (style->container_name == NULL)
 			error = computed_ascii("none", out);
 		else
-			error = vm_string_append_units(style->container_name, out);
+			error = computed_names(style->container_name, out);
 		if (error == 0 && property == COMPUTED_CONTAINER && style->container_type != CSS_CONTAINER_NORMAL) {
 			error = computed_ascii(" / ", out);
 			if (error == 0)
@@ -10748,6 +10749,39 @@ computed_color(
 	snprintf(text, sizeof(text), "rgba(%u, %u, %u, %g)", (unsigned)((color >> 16) & 0xffU), (unsigned)((color >> 8) & 0xffU),
 	    (unsigned)(color & 0xffU), fraction);
 	return computed_ascii(text, out);
+}
+
+/* Writes names joined by spaces, each as an identifier is written (with its escapes). */
+static int
+computed_names(
+	const struct vm_string *names,
+	struct wb_units *out)
+{
+	struct wb_units word;
+	uint16_t unit;
+	size_t index;
+	int error;
+
+	/* Each name up to its space, and the space. */
+	wb_units_init(&word);
+	error = 0;
+	for (index = 0; error == 0 && index < names->length; index++) {
+		unit = vm_string_at(names, index);
+		if (unit != ' ') {
+			error = wb_units_append(&word, &unit, 1);
+			continue;
+		}
+		error = css_serialize_ident_units(word.data, word.length, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		word.length = 0;
+	}
+
+	/* The last one. */
+	if (error == 0)
+		error = css_serialize_ident_units(word.data, word.length, out);
+	wb_units_release(&word);
+	return error;
 }
 
 /* Appends ASCII characters. */
